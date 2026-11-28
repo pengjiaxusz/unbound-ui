@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
 use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_gpu::device::{Gpu, GpuConfig};
+use unbound_gpu::device::create_headless_gpu;
 use unbound_gpu::{Camera, Renderer};
 use unbound_math::color::Color;
 use unbound_math::{Rect, Vec2};
@@ -226,7 +226,8 @@ impl ParitySession {
     pub fn new(initial_width: u32, initial_height: u32) -> Result<Self, String> {
         let width = initial_width.max(64);
         let height = initial_height.max(64);
-        let gpu = Gpu::new(GpuConfig::default()).map_err(|error| error.diagnostic_report())?;
+        let gpu =
+            create_headless_gpu(64 << 20, 4 << 20).map_err(|error| error.diagnostic_report())?;
         let mut renderer =
             Renderer::new(gpu, width, height).map_err(|error| error.diagnostic_report())?;
         let atlases =

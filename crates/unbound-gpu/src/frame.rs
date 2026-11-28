@@ -5180,16 +5180,8 @@ mod tests {
     fn ten_thousand_cubic_connectors_stay_inside_the_budget() {
         let _guard = crate::device::gpu_test_guard();
         // 一万条连接线需要比默认测试设备更大的瞬态环。
-        let gpu = match crate::device::Gpu::new(crate::device::GpuConfig {
-            pool_capacity: 64 << 20,
-            ring_capacity: 64 << 20,
-            ..Default::default()
-        }) {
-            Ok(gpu) => gpu,
-            Err(error) => {
-                eprintln!("skipping GPU test: {error}");
-                return;
-            }
+        let Some(gpu) = crate::device::try_headless_gpu(64 << 20, 64 << 20) else {
+            return;
         };
         let mut renderer = Renderer::new(gpu, 512, 512).expect("renderer");
         renderer.enable_timing().expect("timing");
@@ -5673,16 +5665,8 @@ mod tests {
     fn a_hundred_thousand_primitives_need_at_most_four_draw_calls() {
         let _guard = crate::device::gpu_test_guard();
         // 首次上传需在单个环槽位内暂存 10 万 × 64B 图元，故调大瞬态环容量。
-        let gpu = match crate::device::Gpu::new(crate::device::GpuConfig {
-            pool_capacity: 32 << 20,
-            ring_capacity: 16 << 20,
-            ..Default::default()
-        }) {
-            Ok(gpu) => gpu,
-            Err(error) => {
-                eprintln!("skipping GPU test: {error}");
-                return;
-            }
+        let Some(gpu) = crate::device::try_headless_gpu(32 << 20, 16 << 20) else {
+            return;
         };
         const COUNT: u32 = 99_840; // 320 x 312 网格
         let mut renderer = Renderer::new(gpu, 512, 512).expect("renderer");

@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use unbound_app::{collect_backdrops, scene_upload, AppContext};
 use unbound_gpu::atlas::{AtlasSet, AtlasUpload};
-use unbound_gpu::device::{Gpu, GpuConfig};
+use unbound_gpu::device::{create_headless_gpu, Gpu};
 use unbound_gpu::{Camera, GpuError, Renderer};
 use unbound_math::{Color, Vec2};
 use unbound_theme::{ThemeSet, ThemeState};
@@ -134,7 +134,7 @@ impl OffscreenPixelSource {
     /// # Errors
     /// 透传 GPU 初始化错误：无 GPU 设备的环境会在这里失败。
     pub fn new(width: u32, height: u32, scale: f32) -> Result<Self, GpuError> {
-        let gpu = Gpu::new(GpuConfig::default())?;
+        let gpu = create_headless_gpu(64 << 20, 4 << 20)?;
         Self::with_gpu(gpu, width, height, scale)
     }
 
