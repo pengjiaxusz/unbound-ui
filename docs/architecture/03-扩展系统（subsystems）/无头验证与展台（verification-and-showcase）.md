@@ -53,5 +53,5 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | **L1** | 逻辑单测 | 无 UI 运行时、无 GPU | 数学公式、状态机、数据解析与持久化 |
 | **L2** | 无头交互 | 驱动 `AppRuntime` 与 `unbound-headless` 五项几何体检，零 GPU | 事件冒泡、焦点路由、节点重叠/溢出/截断 |
-| **L3** | 离屏渲染 | `unbound_app::testing::OffscreenTestHarness`（无窗口/无交换链，共享无头 Vulkan + 软光栅兜底），接通 `on_before_render`、`AssetHub` 与 `CustomViewportPass` | 外部纹理未上屏、Z 序遮挡、空白画面、裁剪与像素漂移 |
+| **L3** | 离屏渲染 | `unbound_app::testing::OffscreenTestHarness`（无窗口/无交换链，共享无头 Vulkan + **软光栅回退**，`UNBOUND_TEST_GPU` / `UNBOUND_L3_REQUIRED` 可控），接通 `on_before_render`、`AssetHub` 与 `CustomViewportPass` | 外部纹理未上屏、Z 序遮挡、空白画面、裁剪与像素漂移 |
 | **L4** | 真机窗口 | 真实系统窗口与桌面合成器 | Win32 IME（`VK_PROCESSKEY`）、多窗拖出停靠、OLE、托盘与 DWM 合成 |

@@ -404,3 +404,7 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 **真机窗口（L4 / Native Window E2E）**：
 启动真实操作系统窗口并接入桌面合成器、Win32 输入法（IME）、多原生窗停靠与跨屏 DPI 的端到端验证层。
 *避免使用*：等级 4 测试、全功能测试
+
+**软光栅回退（Software Rasterizer Fallback）**：
+在无物理 GPU 或无显示器环境中，L3 离屏渲染自动切换至纯 CPU Vulkan 驱动（如 Lavapipe 或 SwiftShader）以跑通完整渲染管线的机制；它仍执行真实 Vulkan 着色与像素回读，不同于不渲染的**无头交互（L2）**。
+*避免使用*：走 CPU 测试、纯 CPU 假渲染
