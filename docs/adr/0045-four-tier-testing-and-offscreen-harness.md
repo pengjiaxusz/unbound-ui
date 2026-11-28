@@ -19,7 +19,11 @@ Status: accepted
 
 2. **L3 离屏设备共享与无物理 GPU 兼容**：
    - 进程内共享单实例无头 `VkInstance / VkDevice`（`OnceLock` 初始化，GPU Pass 互斥串行提交），每个 `OffscreenTestHarness` 实例保有完全独立的 `RenderTarget`、`AssetHub` 与 `AppRuntime` 状态，兼容多线程并行 `cargo test`。
-   - 优先枚举硬件 Vulkan GPU；在无物理 GPU 或无显示器的云端/CI 环境中自动回退至 Lavapipe / SwiftShader 等软光栅 Vulkan ICD（两者均不可用时显式跳过或报错）。
+- **无物理 GPU 软光栅回退策略与防假绿门禁**：
+     - 设备枚举按「硬件 GPU → `VK_PHYSICAL_DEVICE_TYPE_CPU`（Lavapipe / SwiftShader）软光栅回退」顺序选择，并在测试输出显式打印实际选中的设备名与设备类型；
+     - 通过 `UNBOUND_TEST_GPU=auto|hardware|cpu` 控制设备路由（默认 `auto`；真机专项门禁可设为 `hardware` 严禁静默降级；本地复现 CI 可设为 `cpu`）；
+     - 零可用设备时，本地默认打印安装引导并显式跳过，CI 环境通过 `UNBOUND_L3_REQUIRED=1` 强制失败以防漏配环境导致的假绿；
+     - **最小离屏扩展集契约**：L3 设备仅将核心图形/计算/传输队列与离屏 `RGBA8` 回读设为必选能力，完全不请求 `VK_KHR_surface` / `VK_KHR_swapchain`，硬件专属扩展一律改为可选探测，确保同一套 L3 代码在真机显卡与 Lavapipe/SwiftShader 上稳定双通。
 
 3. **L3 轻量像素断言定位与 L2/L3 统一驱动**：
    - L3 对外提供轻量结构与像素不变量断言（如区域非纯色/方差检测、前后帧局部差分、遮挡/纹理上屏核验与失败 PNG 截图落盘），不强制下游接入 `showcase` 的参考截图拼版宿主。
