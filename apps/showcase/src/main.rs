@@ -31,7 +31,7 @@ use unbound_app::ThemeTransitionDriver;
 use unbound_app::{AppKey, AppRuntime, DirtyFlags, Modifiers as AppModifiers};
 use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
 use unbound_gpu::data::PassLayer;
-use unbound_gpu::device::{Gpu, GpuConfig};
+use unbound_gpu::device::{create_headless_gpu, Gpu, GpuConfig};
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
 use unbound_gpu::{Camera, Renderer, SceneUpload};
@@ -1689,7 +1689,7 @@ fn render_to_png(
     show_hud: bool,
     page: Option<&str>,
 ) -> Result<(), String> {
-    let gpu = Gpu::new(GpuConfig::default()).map_err(|e| e.diagnostic_report())?;
+    let gpu = create_headless_gpu(64 << 20, 4 << 20).map_err(|e| e.diagnostic_report())?;
     let mut renderer = Renderer::new(gpu, width, height).map_err(|e| e.diagnostic_report())?;
     let atlases = Arc::new(AtlasSet::new(&renderer.gpu, 64).map_err(|e| e.diagnostic_report())?);
     renderer

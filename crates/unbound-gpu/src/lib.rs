@@ -66,11 +66,12 @@ pub use debug::{
     VALIDATION,
 };
 pub use device::{
-    explain_vk_result, filter_instance_extensions, is_13_backport_device_extension,
-    is_optional_device_extension, is_optional_instance_extension, last_init_diagnostics,
-    resolve_device_extensions, Buffer, CompressedTextureBackend, CompressedTextureCapabilities,
+    create_headless_gpu, explain_vk_result, filter_instance_extensions,
+    is_13_backport_device_extension, is_l3_required_from_env, is_optional_device_extension,
+    is_optional_instance_extension, last_init_diagnostics, resolve_device_extensions,
+    try_headless_gpu, Buffer, CompressedTextureBackend, CompressedTextureCapabilities,
     DeviceExtensionResolution, Gpu, GpuConfig, GpuError, GpuFeatures, GpuInitDiagnostics,
-    InstanceExtensionResolution, MemoryKind, Timeline,
+    InstanceExtensionResolution, MemoryKind, TestGpuMode, Timeline,
 };
 pub use frame::{Camera, FrameStats, ManagedExternalTextureDesc, Renderer, SceneUpload};
 pub use pool::{PersistentPool, PoolHandle, PoolStats, ScatterPatch};

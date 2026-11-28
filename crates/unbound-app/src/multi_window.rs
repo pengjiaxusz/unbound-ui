@@ -5235,7 +5235,15 @@ mod tests {
         assert_eq!(syncs.len(), 1);
         assert_eq!(syncs[0].0, ghost_id);
         assert_eq!(syncs[0].1.visible, Some(true));
-        assert_eq!(syncs[0].1.outer_rect, Some(target_rect));
+        if coord
+            .floating_host
+            .capabilities()
+            .supports_global_positioning
+        {
+            assert_eq!(syncs[0].1.outer_rect, Some(target_rect));
+        } else {
+            assert_eq!(syncs[0].1.outer_rect, None);
+        }
         assert!(coord.take_pending_floating_syncs().is_empty());
     }
 

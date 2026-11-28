@@ -12,7 +12,7 @@ use unbound_asset::{
     BC7_ATLAS_PAGE_SIZE,
 };
 use unbound_gpu::atlas::AtlasSet;
-use unbound_gpu::device::{Gpu, GpuConfig};
+use unbound_gpu::device::{create_headless_gpu, is_l3_required_from_env, Gpu};
 use unbound_gpu::{Camera, CustomViewportPass, ManagedExternalTextureDesc, Renderer};
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
@@ -52,20 +52,24 @@ impl fmt::Display for OffscreenInitError {
 
 impl std::error::Error for OffscreenInitError {}
 
-/// 获取进程内共享的单实例无头 Vulkan 设备。
+/// 获取进程内共享的单实例无头 Vulkan 设备（复用 `unbound-gpu` 统一工厂）。
 pub fn shared_offscreen_gpu() -> Result<Arc<Gpu>, OffscreenInitError> {
     let result = SHARED_OFFSCREEN_GPU.get_or_init(|| {
-        let validation = std::env::var("UNBOUND_VALIDATION").is_ok();
-        Gpu::new(GpuConfig {
-            validation,
-            pool_capacity: 8 << 20,
-            ring_capacity: 1 << 20,
-            ..Default::default()
-        })
-        .map(Arc::new)
-        .map_err(|err| err.to_string())
+        create_headless_gpu(8 << 20, 1 << 20)
+            .map(Arc::new)
+            .map_err(|err| err.to_string())
     });
-    result.clone().map_err(OffscreenInitError::NoVulkanDevice)
+    match result {
+        Ok(gpu) => Ok(gpu.clone()),
+        Err(msg) => {
+            if is_l3_required_from_env() {
+                panic!(
+                    "UNBOUND_L3_REQUIRED=1 is set, but L3 shared headless Vulkan device failed: {msg}"
+                );
+            }
+            Err(OffscreenInitError::NoVulkanDevice(msg.clone()))
+        }
+    }
 }
 
 /// 离屏渲染回读得到的直通 RGBA8 图像。

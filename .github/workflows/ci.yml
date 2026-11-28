@@ -55,12 +55,15 @@ jobs:
     name: linux-test
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      UNBOUND_TEST_GPU: cpu
+      UNBOUND_L3_REQUIRED: "1"
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: true
-      - name: 安装 lld 链接器
-        run: sudo apt-get update && sudo apt-get install -y lld
+      - name: 安装 lld 与 Mesa Lavapipe 软光栅驱动
+        run: sudo apt-get update && sudo apt-get install -y lld mesa-vulkan-drivers libvulkan1
       - name: 安装并锁定 Rust nightly 工具链
         run: |
           rustup toolchain install "$CI_RUST_TOOLCHAIN" --profile minimal --component rustfmt
@@ -77,6 +80,8 @@ jobs:
           cache-on-failure: true
       - name: 预构建 app-guest 动态库
         run: cargo build -p app-guest
+      - name: 核验 Lavapipe 无头 Vulkan 设备路由
+        run: cargo test -p unbound-gpu --test vulkan_probe -- --nocapture
       - name: 全量单元测试与集成测试（nextest）
         run: cargo nextest run --workspace --all-features --no-fail-fast
       - name: 全量文档测试

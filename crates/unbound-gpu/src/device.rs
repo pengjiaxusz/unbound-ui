@@ -502,6 +502,62 @@ impl From<vk::Result> for GpuError {
     }
 }
 
+/// 无头测试与离屏渲染的 Vulkan 设备路由策略。
+///
+/// 由环境变量 `UNBOUND_TEST_GPU` 控制，支持 `auto`（默认，硬件 GPU 优先、缺失时回退 CPU 软光栅）、
+/// `hardware`（强制物理 GPU，严禁静默降级）与 `cpu`（强制 `VK_PHYSICAL_DEVICE_TYPE_CPU` 软光栅）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum TestGpuMode {
+    /// 优先硬件 GPU，不可用时自动回退至 `VK_PHYSICAL_DEVICE_TYPE_CPU` 软光栅驱动。
+    #[default]
+    Auto,
+    /// 仅允许硬件 GPU（独显/核显/虚拟 GPU）；若无物理 GPU 则明确失败。
+    Hardware,
+    /// 仅允许 `VK_PHYSICAL_DEVICE_TYPE_CPU` 软光栅驱动（Lavapipe / SwiftShader）。
+    Cpu,
+}
+
+impl TestGpuMode {
+    /// 解析环境变量值字符串（大小写不敏感）。
+    ///
+    /// # Errors
+    /// 当值不属于 `auto`、`hardware` 或 `cpu` 时返回 [`GpuError::NoSuitableDevice`]。
+    pub fn parse(raw: &str) -> Result<Self, GpuError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Ok(Self::Auto),
+            "hardware" | "hw" | "gpu" => Ok(Self::Hardware),
+            "cpu" | "sw" | "software" | "lavapipe" => Ok(Self::Cpu),
+            other => Err(GpuError::NoSuitableDevice(format!(
+                "invalid UNBOUND_TEST_GPU value '{other}'; expected one of: auto, hardware, cpu"
+            ))),
+        }
+    }
+
+    /// 从环境变量 `UNBOUND_TEST_GPU` 读取设备路由模式；未设置时返回 [`TestGpuMode::Auto`]。
+    ///
+    /// # Errors
+    /// 当环境变量包含非法值时返回 [`GpuError::NoSuitableDevice`]。
+    pub fn from_env() -> Result<Self, GpuError> {
+        match std::env::var("UNBOUND_TEST_GPU") {
+            Ok(raw) => Self::parse(&raw),
+            Err(std::env::VarError::NotPresent) => Ok(Self::Auto),
+            Err(std::env::VarError::NotUnicode(_)) => Err(GpuError::NoSuitableDevice(
+                "UNBOUND_TEST_GPU contains non-UTF-8 characters".into(),
+            )),
+        }
+    }
+}
+
+/// 判断环境变量 `UNBOUND_L3_REQUIRED` 是否开启了防假绿强制门禁。
+///
+/// 当设置为 `1` 或 `true`（大小写不敏感）时，缺失可用 Vulkan 设备将直接失败而非跳过。
+#[must_use]
+pub fn is_l3_required_from_env() -> bool {
+    std::env::var("UNBOUND_L3_REQUIRED")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
 /// [`Gpu::new`] 的初始化配置。
 #[derive(Clone, Debug)]
 pub struct GpuConfig {
@@ -522,6 +578,8 @@ pub struct GpuConfig {
     pub prefer_discrete: bool,
     /// 开启校验层时同步启用 GPU 辅助校验。
     pub gpu_assisted_validation: bool,
+    /// 物理设备路由模式（默认 `Auto`，可由 `UNBOUND_TEST_GPU` 覆盖）。
+    pub test_gpu_mode: TestGpuMode,
 }
 
 impl Default for GpuConfig {
@@ -536,6 +594,7 @@ impl Default for GpuConfig {
             ring_capacity: 4 << 20,
             prefer_discrete: true,
             gpu_assisted_validation: false,
+            test_gpu_mode: TestGpuMode::Auto,
         }
     }
 }
@@ -1273,6 +1332,27 @@ impl Gpu {
                 ));
                 continue;
             }
+            match config.test_gpu_mode {
+                TestGpuMode::Auto => {}
+                TestGpuMode::Hardware => {
+                    if props.device_type == vk::PhysicalDeviceType::CPU {
+                        rejected.push(format!(
+                            "{name} (api={dev_api}, type={:?}): rejected by UNBOUND_TEST_GPU=hardware (software rasterizer disabled)",
+                            props.device_type
+                        ));
+                        continue;
+                    }
+                }
+                TestGpuMode::Cpu => {
+                    if props.device_type != vk::PhysicalDeviceType::CPU {
+                        rejected.push(format!(
+                            "{name} (api={dev_api}, type={:?}): skipped by UNBOUND_TEST_GPU=cpu (hardware GPU excluded)",
+                            props.device_type
+                        ));
+                        continue;
+                    }
+                }
+            }
             let mut score = match props.device_type {
                 vk::PhysicalDeviceType::DISCRETE_GPU => 1000,
                 vk::PhysicalDeviceType::INTEGRATED_GPU => 500,
@@ -1289,7 +1369,10 @@ impl Gpu {
                 .filter(|extension| ext_names.iter().any(|n| *n == **extension))
                 .count() as i32
                 * 10;
-            if config.prefer_discrete && props.device_type != vk::PhysicalDeviceType::DISCRETE_GPU {
+            if config.prefer_discrete
+                && config.test_gpu_mode != TestGpuMode::Cpu
+                && props.device_type != vk::PhysicalDeviceType::DISCRETE_GPU
+            {
                 score -= 100;
             }
             if best.as_ref().map(|(_, s, _, _)| score > *s).unwrap_or(true) {
@@ -1419,9 +1502,16 @@ impl Gpu {
         }
         diag.enabled_device_extensions = device_exts.clone();
 
+        // Vulkan 1.2 的 `descriptorIndexing` 汇总位要求全部 20 余项子特性同时为 true；
+        // Mesa Lavapipe 等软光栅驱动仅开启实际用到的 Bindless 子特性，因此按实际子集判定。
+        let bindless_descriptor_indexing = f12.descriptor_indexing == vk::TRUE
+            || (f12.runtime_descriptor_array == vk::TRUE
+                && f12.descriptor_binding_partially_bound == vk::TRUE
+                && f12.descriptor_binding_sampled_image_update_after_bind == vk::TRUE
+                && f12.shader_sampled_image_array_non_uniform_indexing == vk::TRUE);
         let features = GpuFeatures {
             buffer_device_address: f12.buffer_device_address == vk::TRUE,
-            descriptor_indexing: f12.descriptor_indexing == vk::TRUE,
+            descriptor_indexing: bindless_descriptor_indexing,
             runtime_descriptor_array: f12.runtime_descriptor_array == vk::TRUE,
             partially_bound_descriptors: f12.descriptor_binding_partially_bound == vk::TRUE,
             update_after_bind: f12.descriptor_binding_sampled_image_update_after_bind == vk::TRUE,
@@ -1514,7 +1604,7 @@ impl Gpu {
 
         let mut enabled_features12 = vk::PhysicalDeviceVulkan12Features::default()
             .buffer_device_address(features.buffer_device_address)
-            .descriptor_indexing(features.descriptor_indexing)
+            .descriptor_indexing(f12.descriptor_indexing == vk::TRUE)
             .runtime_descriptor_array(features.runtime_descriptor_array)
             .descriptor_binding_partially_bound(features.partially_bound_descriptors)
             .descriptor_binding_sampled_image_update_after_bind(features.update_after_bind)
@@ -1749,6 +1839,18 @@ impl Gpu {
             config,
             lifetime,
         })
+    }
+
+    /// 返回物理设备类型（如 `DISCRETE_GPU`、`INTEGRATED_GPU`、`CPU`）。
+    #[must_use]
+    pub const fn device_type(&self) -> vk::PhysicalDeviceType {
+        self.properties.device_type
+    }
+
+    /// 当选中设备为 CPU 软光栅实现（如 Mesa Lavapipe / SwiftShader）时返回 true。
+    #[must_use]
+    pub fn is_software_rasterizer(&self) -> bool {
+        self.properties.device_type == vk::PhysicalDeviceType::CPU
     }
 
     #[must_use]
@@ -2216,24 +2318,65 @@ pub fn gpu_test_guard() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 测试辅助函数：创建无头设备，不可用时跳过测试。
+/// 统一无头 Vulkan 设备工厂（无 `VK_KHR_surface` / `VK_KHR_swapchain` 依赖）。
 ///
-/// 当机器无 Vulkan 1.3 设备时返回 `None`，使无 GPU 的 CI 报告跳过而非失败。
-#[must_use]
-pub fn test_device() -> Option<Gpu> {
+/// 根据 `UNBOUND_TEST_GPU`（`auto` / `hardware` / `cpu`）选择物理设备，并在日志中打印实际
+/// 选中的设备名称与类型，供 `OffscreenTestHarness`、自举展台离屏工具与测试套件共同复用。
+///
+/// # Errors
+/// 当 `UNBOUND_TEST_GPU` 非法、加载器缺失或找不到符合路由策略的设备时返回 [`GpuError`]。
+pub fn create_headless_gpu(pool_capacity: u64, ring_capacity: u64) -> Result<Gpu, GpuError> {
+    let mode = TestGpuMode::from_env()?;
     let validation = std::env::var("UNBOUND_VALIDATION").is_ok();
-    match Gpu::new(GpuConfig {
+    let gpu = Gpu::new(GpuConfig {
         validation,
-        pool_capacity: 8 << 20,
-        ring_capacity: 1 << 20,
+        pool_capacity,
+        ring_capacity,
+        test_gpu_mode: mode,
         ..Default::default()
-    }) {
+    })?;
+    let (major, minor, patch) = gpu.api_version();
+    eprintln!(
+        "[unbound-gpu] headless Vulkan device: {} (type={:?}, api={}.{}.{}, mode={:?})",
+        gpu.device_name(),
+        gpu.device_type(),
+        major,
+        minor,
+        patch,
+        mode
+    );
+    Ok(gpu)
+}
+
+/// 尝试创建无头测试 Vulkan 设备；不可用时按 `UNBOUND_L3_REQUIRED` 决定跳过或失败。
+///
+/// - `UNBOUND_L3_REQUIRED=1` 时若无可用设备（或 `UNBOUND_TEST_GPU=hardware` 找不到物理 GPU），直接 panic 阻断假绿；
+/// - 未设置 `UNBOUND_L3_REQUIRED` 时打印安装引导并返回 `None` 以显式跳过本地测试。
+#[must_use]
+pub fn try_headless_gpu(pool_capacity: u64, ring_capacity: u64) -> Option<Gpu> {
+    match create_headless_gpu(pool_capacity, ring_capacity) {
         Ok(gpu) => Some(gpu),
-        Err(e) => {
-            eprintln!("skipping GPU test: {e}");
+        Err(err) => {
+            if is_l3_required_from_env() {
+                panic!(
+                    "UNBOUND_L3_REQUIRED=1 is set, but headless Vulkan device initialization failed: {err}"
+                );
+            }
+            eprintln!(
+                "[unbound-gpu] skipping GPU/L3 test: {err}
+[unbound-gpu] hint: install a Vulkan 1.3 GPU driver or Mesa Lavapipe (e.g. `sudo apt-get install mesa-vulkan-drivers`) and retry."
+            );
             None
         }
     }
+}
+
+/// 测试辅助函数：创建默认容量（8 MiB 池 / 1 MiB 环）的无头 Vulkan 设备。
+///
+/// 复用 [`try_headless_gpu`]，支持 `UNBOUND_TEST_GPU` 与 `UNBOUND_L3_REQUIRED=1`。
+#[must_use]
+pub fn test_device() -> Option<Gpu> {
+    try_headless_gpu(8 << 20, 1 << 20)
 }
 
 /// 持有 `Gpu::single_time_lock` 的一次性命令缓冲区 RAII 守卫。
@@ -2719,5 +2862,16 @@ mod tests {
              while a plain VRAM type exists"
         );
         gpu.destroy();
+    }
+    #[test]
+    fn test_gpu_mode_parses_all_variants_and_rejects_unknown() {
+        assert_eq!(TestGpuMode::parse("").unwrap(), TestGpuMode::Auto);
+        assert_eq!(TestGpuMode::parse("auto").unwrap(), TestGpuMode::Auto);
+        assert_eq!(
+            TestGpuMode::parse("HARDWARE").unwrap(),
+            TestGpuMode::Hardware
+        );
+        assert_eq!(TestGpuMode::parse("Cpu").unwrap(), TestGpuMode::Cpu);
+        assert!(TestGpuMode::parse("bogus").is_err());
     }
 }

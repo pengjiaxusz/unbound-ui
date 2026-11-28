@@ -55,6 +55,7 @@ fn a_continuous_slider_steps_by_one_percent_of_the_span() {
 #[test]
 fn a_vertical_slider_runs_bottom_to_top() {
     let mut desc = desc().with_orientation(Orientation::Vertical);
+    desc.label.clear();
     desc.rect = Rect::new(0.0, 0.0, 32.0, 200.0);
     let track = desc.track_rect();
     assert_eq!(track.origin.x, 14.0);
