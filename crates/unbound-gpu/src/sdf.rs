@@ -324,13 +324,15 @@ mod tests {
         eprintln!("MTSDF {TILE}x{TILE}: {median:.4} ms median, {best:.4} ms best on the GPU");
         // 参考 GPU 上的设计目标为 0.05 ms。64x64 调度受固定调度开销主导，
         // 较慢硬件可能高出 30–50%；1.5 倍阈值仍足以捕获算法退化。
-        const DESIGN_BUDGET_MS: f32 = 0.05;
-        const HARDWARE_ALLOWANCE: f32 = 1.5;
-        assert!(
-            best <= DESIGN_BUDGET_MS * HARDWARE_ALLOWANCE,
-            "the distance field took {best:.4} ms at best ({median:.4} ms median), the guard is {:.3} ms",
-            DESIGN_BUDGET_MS * HARDWARE_ALLOWANCE
-        );
+        if !gpu.is_software_rasterizer() {
+            const DESIGN_BUDGET_MS: f32 = 0.05;
+            const HARDWARE_ALLOWANCE: f32 = 1.5;
+            assert!(
+                best <= DESIGN_BUDGET_MS * HARDWARE_ALLOWANCE,
+                "the distance field took {best:.4} ms at best ({median:.4} ms median), the guard is {:.3} ms",
+                DESIGN_BUDGET_MS * HARDWARE_ALLOWANCE
+            );
+        }
     }
 
     #[test]

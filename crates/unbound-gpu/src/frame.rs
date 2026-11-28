@@ -5255,15 +5255,17 @@ mod tests {
         );
         // 参考桌面 GPU 设计预算为 0.8 ms；
         // 允许 1.5 倍余量以兼容较慢的测试硬件同时捕获真实性能退化。
-        const DESIGN_BUDGET_MS: f32 = 0.8;
-        const HARDWARE_ALLOWANCE: f32 = 1.5;
-        assert!(
-            timing.total_ms <= DESIGN_BUDGET_MS * HARDWARE_ALLOWANCE,
-            "the curve frame took {:.3} ms, the guard is {:.2} ms (design {:.1} ms)",
-            timing.total_ms,
-            DESIGN_BUDGET_MS * HARDWARE_ALLOWANCE,
-            DESIGN_BUDGET_MS
-        );
+        if !renderer.gpu.is_software_rasterizer() {
+            const DESIGN_BUDGET_MS: f32 = 0.8;
+            const HARDWARE_ALLOWANCE: f32 = 1.5;
+            assert!(
+                timing.total_ms <= DESIGN_BUDGET_MS * HARDWARE_ALLOWANCE,
+                "the curve frame took {:.3} ms, the guard is {:.2} ms (design {:.1} ms)",
+                timing.total_ms,
+                DESIGN_BUDGET_MS * HARDWARE_ALLOWANCE,
+                DESIGN_BUDGET_MS
+            );
+        }
         renderer.destroy();
     }
 
@@ -5720,15 +5722,17 @@ mod tests {
         );
         // 10 万节点参考 GPU 预算为 1.5 ms 且 MDI 批次数 <= 4；
         // 允许 1.5 倍硬件余量。
-        const DESIGN_BUDGET_MS: f32 = 1.5;
-        const HARDWARE_ALLOWANCE: f32 = 1.5;
-        assert!(
-            timing.total_ms <= DESIGN_BUDGET_MS * HARDWARE_ALLOWANCE,
-            "the frame took {:.3} ms, the guard is {:.2} ms (design {:.1} ms)",
-            timing.total_ms,
-            DESIGN_BUDGET_MS * HARDWARE_ALLOWANCE,
-            DESIGN_BUDGET_MS
-        );
+        if !renderer.gpu.is_software_rasterizer() {
+            const DESIGN_BUDGET_MS: f32 = 1.5;
+            const HARDWARE_ALLOWANCE: f32 = 1.5;
+            assert!(
+                timing.total_ms <= DESIGN_BUDGET_MS * HARDWARE_ALLOWANCE,
+                "the frame took {:.3} ms, the guard is {:.2} ms (design {:.1} ms)",
+                timing.total_ms,
+                DESIGN_BUDGET_MS * HARDWARE_ALLOWANCE,
+                DESIGN_BUDGET_MS
+            );
+        }
         assert!(
             renderer.stats.draw_calls <= 4,
             "MDI collapsed {} primitives into {} draw calls",
