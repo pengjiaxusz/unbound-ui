@@ -2038,19 +2038,18 @@ fn draw_preview_specimen(
 
     let line_h = shaped.line_height / scale;
     let x = ctx.canvas.snap_value(rect.origin.x);
-    let y = ctx.canvas.snap_value(rect.origin.y + (rect.size.y - line_h) * 0.5);
+    let y = ctx
+        .canvas
+        .snap_value(rect.origin.y + (rect.size.y - line_h) * 0.5);
     let origin = unbound_math::Vec2::new(x * scale, y * scale);
 
     let mut quads = PREVIEW_ENGINE.with(|cell| {
         let mut guard = cell.borrow_mut();
         let (ref mut engine, _) = *guard;
-        ctx.canvas.labels.cache.quads_for(
-            engine,
-            &shaped,
-            origin,
-            style.weight,
-            style.italic,
-        )
+        ctx.canvas
+            .labels
+            .cache
+            .quads_for(engine, &shaped, origin, style.weight, style.italic)
     });
     if (scale - 1.0).abs() > 1e-6 {
         for quad in &mut quads {

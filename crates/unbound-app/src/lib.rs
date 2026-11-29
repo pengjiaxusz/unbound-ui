@@ -5210,7 +5210,9 @@ impl<'a> ViewBuilder<'a> {
             second_desc.flex_basis = Dim::px(0.0);
             ui.container(key ^ 0x5350_4C54_5F32u64, second_desc, second);
         });
-        let split_pane = if let Some(gutter) = prev_spacer_rect.filter(|g| g.width() > 0.0 && g.height() > 0.0) {
+        let split_pane = if let Some(gutter) =
+            prev_spacer_rect.filter(|g| g.width() > 0.0 && g.height() > 0.0)
+        {
             split_pane.with_gutter_rect(gutter)
         } else {
             split_pane
