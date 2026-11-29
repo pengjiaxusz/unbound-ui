@@ -3764,7 +3764,6 @@ fn parity_inspector_uses_inspector_template_and_supports_view_modes() {
     assert!((app.state.parity_inspector.curtain_ratio - 0.72).abs() < 0.02);
 }
 
-
 #[test]
 fn showcase_origin_badges_and_community_filter_match_canonical_provenance() {
     use unbound_widgets::{ControlClass, ControlOrigin, WidgetCatalogId};

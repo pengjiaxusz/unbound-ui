@@ -244,12 +244,16 @@ impl ControlOrigin {
     #[must_use]
     pub const fn reference_url(self) -> &'static str {
         match self {
-            Self::WinUi3Official => "https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/",
+            Self::WinUi3Official => {
+                "https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/"
+            }
             Self::WindowsCommunityToolkit => "https://github.com/CommunityToolkit/Windows",
             Self::DevWinUI => "https://github.com/ghost1372/DevWinUI",
             Self::WinUITableView => "https://github.com/w-ahmad/WinUI.TableView",
             Self::WinUIEx => "https://github.com/dotMorten/Winuiex",
-            Self::LiveCharts2 => "https://livecharts.dev/docs/winui/2.0.0-rc1/Overview.Installation",
+            Self::LiveCharts2 => {
+                "https://livecharts.dev/docs/winui/2.0.0-rc1/Overview.Installation"
+            }
             Self::PowerToys => "https://github.com/microsoft/PowerToys",
             Self::UnboundNative => "https://github.com/pengjiaxusz/unbound-ui",
         }
@@ -1205,7 +1209,10 @@ mod tests {
 
     #[test]
     fn settings_card_and_expander_belong_to_community_toolkit() {
-        for id in [WidgetCatalogId::SettingsCard, WidgetCatalogId::SettingsExpander] {
+        for id in [
+            WidgetCatalogId::SettingsCard,
+            WidgetCatalogId::SettingsExpander,
+        ] {
             assert_eq!(id.class(), ControlClass::Community);
             assert_eq!(id.origin(), ControlOrigin::WindowsCommunityToolkit);
             assert!(id.class().participates_in_parity());
