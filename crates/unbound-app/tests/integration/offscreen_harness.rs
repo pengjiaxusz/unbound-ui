@@ -982,9 +982,18 @@ fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear()
                 );
             }
         }
-        // 激活标签页区域应有可见前景像素。
+        // 激活标签页区域应有可见前景像素（使用布局后的实际控件矩形）。
+        let tabs_rect = harness
+            .runtime()
+            .widget_rect(20)
+            .unwrap_or(Rect::new(8.0, 40.0, 420.0, 40.0));
         harness.assert_region_not_uniform(
-            Rect::new(12.0, 6.0, 120.0, 30.0),
+            Rect::new(
+                tabs_rect.origin.x + 4.0,
+                tabs_rect.origin.y + 4.0,
+                120.0_f32.min(tabs_rect.width() - 8.0),
+                (tabs_rect.height() - 8.0).max(8.0),
+            ),
             "fused_active_tab_rendered",
         );
     }

@@ -5152,11 +5152,21 @@ impl<'a> ViewBuilder<'a> {
         };
         let is_horizontal = split_pane.desc.is_horizontal();
         let handle_size = split_pane.desc.handle_size;
-        let outer_desc = if is_horizontal {
+        let mut outer_desc = if is_horizontal {
             RawNodeDesc::container().row()
         } else {
             RawNodeDesc::container().column()
         };
+        if split_pane.desc.rect.width() > 0.0 && split_pane.desc.rect.height() > 0.0 {
+            outer_desc = outer_desc.size(
+                split_pane.desc.rect.width(),
+                split_pane.desc.rect.height(),
+            );
+        } else {
+            outer_desc = outer_desc
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0));
+        }
         let node = self.container(key, outer_desc, |ui| {
             let mut first_desc = RawNodeDesc::container();
             first_desc.flex_grow = ratio.max(0.0);
