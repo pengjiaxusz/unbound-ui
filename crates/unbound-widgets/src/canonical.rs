@@ -306,7 +306,7 @@ pub const BASELINE_COUNT: usize = 71;
 pub const TOOLKIT_COUNT: usize = 22;
 
 /// Unbound 自有独有控件总数。
-pub const EXCLUSIVE_COUNT: usize = 44;
+pub const EXCLUSIVE_COUNT: usize = 45;
 
 impl WidgetCatalogId {
     /// 返回该控件所属的功能分类（编译期穷举，禁止通配符）。
@@ -409,7 +409,8 @@ impl WidgetCatalogId {
             | Self::AppBarSeparator
             | Self::CommandPalette
             | Self::StatusBar
-            | Self::ShortcutBar => ControlCategory::MenusAndToolbars,
+            | Self::ShortcutBar
+            | Self::ShortcutManager => ControlCategory::MenusAndToolbars,
             Self::ContentDialog
             | Self::AlertDialog
             | Self::Flyout
@@ -591,6 +592,7 @@ impl WidgetCatalogId {
             | Self::RichTextLine
             | Self::SelectorBar
             | Self::ShortcutBar
+            | Self::ShortcutManager
             | Self::StatusBar
             | Self::Stepper
             | Self::TagInput
@@ -696,6 +698,7 @@ impl WidgetCatalogId {
             | Self::HotkeyInput
             | Self::PinInput
             | Self::ShortcutBar
+            | Self::ShortcutManager
             | Self::Stepper
             | Self::Transfer
             | Self::Chart
@@ -901,6 +904,7 @@ impl WidgetCatalogId {
             Self::QueryBuilder => "QueryBuilder",
             Self::Ruler => "Ruler",
             Self::ShortcutBar => "ShortcutBar",
+            Self::ShortcutManager => "ShortcutManager",
             Self::StatusBar => "StatusBar",
             Self::Stepper => "Stepper",
             Self::TaskHud => "TaskHud",
@@ -1066,7 +1070,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 135);
+        assert_eq!(WidgetCatalogId::COUNT, 136);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,

@@ -3602,9 +3602,9 @@ impl UiWidget for crate::hotkey_input::HotkeyInputDesc {
 
     fn initial_state(&self) -> Self::State {
         crate::hotkey_input::HotkeyInputState {
-            chord: None,
             recording: self.recording,
             conflict: self.conflict,
+            ..Default::default()
         }
     }
 

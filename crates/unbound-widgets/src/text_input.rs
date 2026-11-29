@@ -120,6 +120,27 @@ pub enum TextInputEvent {
     ImeCancel,
 }
 
+impl TextInputEvent {
+    /// 将统一命令目录的文本命令映射为组件内部事件（保留原有手动事件兼容）。
+    #[must_use]
+    pub fn from_command(
+        id: &unbound_input::CommandId,
+        clipboard: Option<&str>,
+    ) -> Option<Self> {
+        match id.as_str() {
+            unbound_input::builtin_commands::TEXT_COPY => Some(Self::Copy),
+            unbound_input::builtin_commands::TEXT_CUT => Some(Self::Cut),
+            unbound_input::builtin_commands::TEXT_PASTE => {
+                Some(Self::Paste(clipboard.unwrap_or_default().to_owned()))
+            }
+            unbound_input::builtin_commands::TEXT_SELECT_ALL => Some(Self::SelectAll),
+            unbound_input::builtin_commands::TEXT_UNDO => Some(Self::Undo),
+            unbound_input::builtin_commands::TEXT_REDO => Some(Self::Redo),
+            _ => None,
+        }
+    }
+}
+
 /// 单次归约的输出结果。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TextInputOutcome {

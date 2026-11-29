@@ -163,7 +163,8 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::CanvasToolbar
         | WidgetCatalogId::StatusBar
         | WidgetCatalogId::AddressBar
-        | WidgetCatalogId::ShortcutBar => KNOBS_NAV,
+        | WidgetCatalogId::ShortcutBar
+        | WidgetCatalogId::ShortcutManager => KNOBS_NAV,
 
         WidgetCatalogId::Containers
         | WidgetCatalogId::SplitPane
@@ -345,6 +346,7 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::QueryBuilder => "view.add(ui_key!(\"qb\"), QueryBuilderDesc::new(rect, QueryCombinator::And, rules));",
         WidgetCatalogId::SchemaForm => "view.add(ui_key!(\"sf\"), SchemaFormDesc::new(rect, fields));",
         WidgetCatalogId::ShortcutBar => "view.add(ui_key!(\"scb\"), ShortcutBarDesc::new(rect, entries));",
+        WidgetCatalogId::ShortcutManager => "emit_shortcut_manager(node, &desc, &mgr, &reg, &ov, ctrl, text_ctx);",
         WidgetCatalogId::NavigationView => "view.add(ui_key!(\"nav\"), NavigationViewDesc::new(rect, menu_items));",
         WidgetCatalogId::TaskHud => "view.add(ui_key!(\"hud\"), TaskHudDesc::new(rect, tasks));",
         WidgetCatalogId::RichEditBox => "view.add(ui_key!(\"reb\"), RichEditBoxDesc::new(rect, \"Document\"));",
@@ -555,6 +557,7 @@ define_showcase_components! {
     QueryBuilder => "Query builder", "Visual AND/OR filter rule builder with field, operator, and value rows.", 280.0,
     SchemaForm => "Schema form", "Declarative schema-driven inspector form with dirty tracking and conditional fields.", 280.0,
     ShortcutBar => "Shortcut bar", "Contextual keycap shortcut hint bar with conflict detection.", 220.0,
+    ShortcutManager => "Shortcut manager", "Full-featured keyboard, mouse, wheel, and sequence shortcut manager.", 340.0,
     TaskHud => "Task HUD", "Background task progress stack with cancellation affordances.", 260.0,
     NavigationView => "NavigationView", "Full-height navigation panel with grouped sections, active and hovered rows, badges and a pinned footer.", 420.0,
     RichEditBox => "Rich edit box", "WinUI 3 native rich text editor area.", 320.0,
@@ -674,6 +677,7 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::SelectorBar => "选择条 (SelectorBar)",
         WidgetCatalogId::ComboBox => "下拉框 (ComboBox)",
         WidgetCatalogId::ShortcutBar => "快捷键提示栏 (Shortcut Bar)",
+        WidgetCatalogId::ShortcutManager => "快捷键管理面板 (Shortcut Manager)",
         WidgetCatalogId::NavigationView => "导航视图 (NavigationView)",
         WidgetCatalogId::Skeleton => "骨架占位屏 (Skeleton)",
         WidgetCatalogId::Slider => "滑块 (Slider)",
@@ -858,6 +862,7 @@ pub const fn component_description_localized(
         WidgetCatalogId::QueryBuilder => "带字段、操作符与值行的可视化 AND/OR 过滤规则构建器。",
         WidgetCatalogId::SchemaForm => "带脏状态跟踪与条件显隐的声明式 Schema 表单。",
         WidgetCatalogId::ShortcutBar => "带冲突检测的上下文按键帽快捷键提示栏。",
+        WidgetCatalogId::ShortcutManager => "支持键鼠滚轮录制、7 种触发时机、多步序列与冲突仲裁的管理面板。",
         WidgetCatalogId::TaskHud => "带取消操作入口的后台任务进度堆栈浮窗。",
         WidgetCatalogId::NavigationView => {
             "全高导航面板：包含分组标题、选中/悬停行、徽章与固定页脚。"
@@ -976,6 +981,7 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::SelectorBar => "选择条 分段控制器 selector bar",
         WidgetCatalogId::ComboBox => "下拉框 下拉选择器 枚举选择 combo box",
         WidgetCatalogId::ShortcutBar => "快捷键提示栏 键位冲突检测 shortcut bar",
+        WidgetCatalogId::ShortcutManager => "快捷键管理面板 冲突仲裁 序列录制 shortcut manager",
         WidgetCatalogId::NavigationView => "导航视图 侧边栏 导航面板 navigation view",
         WidgetCatalogId::Skeleton => "骨架屏 加载占位 skeleton",
         WidgetCatalogId::Slider => "滑块 区间滑块 磁吸刻度 slider range snap",

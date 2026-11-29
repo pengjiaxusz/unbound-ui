@@ -1,0 +1,963 @@
+//! 内置可视化快捷键管理面板（`ShortcutManager`）。
+//!
+//! 整合 [`CommandRegistry`]、[`KeymapOverrides`]、[`HotkeyInputState`] 与分级冲突检测，
+//! 提供开箱即用的命令搜索、按键反查、上下文/设备筛选、7 种触发时机切换、多步序列编辑、
+//! 冲突仲裁弹窗、阶段竞争/序列延时标识、单条/全局恢复默认与完整无障碍语义。
+
+use accesskit::Role;
+use unbound_a11y::A11yNode;
+use unbound_input::{
+    detect_conflicts, is_forbidden_global_left_click, CommandId, CommandRegistry,
+    ConflictSeverity, CursorKind, EffectiveBinding, HitRegion, InputChord, InputKey, InputSequence,
+    KeymapOverrides, ShortcutConflict, TriggerPhase,
+};
+use unbound_math::Rect;
+use unbound_theme::Token;
+
+use crate::hotkey_input::HotkeyInputState;
+use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::switch::CONTROL_LAYER;
+use crate::{AlignX, AlignY, ControlState, PointerPhase, TextCtx, WidgetOutput};
+
+const PANEL_RADIUS: f32 = 8.0;
+const CONTROL_RADIUS: f32 = 4.0;
+const PADDING: f32 = 12.0;
+const HEADER_HEIGHT: f32 = 36.0;
+const TOOLBAR_HEIGHT: f32 = 32.0;
+const RECORDER_BAR_HEIGHT: f32 = 36.0;
+const CONFLICT_BAR_HEIGHT: f32 = 40.0;
+
+/// 快捷键管理面板设备筛选条件。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DeviceFilter {
+    /// 全部输入设备。
+    #[default]
+    All,
+    /// 仅键盘（含独立修饰键）。
+    Keyboard,
+    /// 仅鼠标按键。
+    Mouse,
+    /// 仅滚轮方向。
+    Wheel,
+}
+
+impl DeviceFilter {
+    /// 返回筛选标签。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All Devices",
+            Self::Keyboard => "Keyboard",
+            Self::Mouse => "Mouse",
+            Self::Wheel => "Wheel",
+        }
+    }
+
+    /// 轮转切换下一个设备筛选维度。
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::All => Self::Keyboard,
+            Self::Keyboard => Self::Mouse,
+            Self::Mouse => Self::Wheel,
+            Self::Wheel => Self::All,
+        }
+    }
+
+    fn matches_key(self, key: InputKey) -> bool {
+        match self {
+            Self::All => true,
+            Self::Keyboard => key.is_keyboard(),
+            Self::Mouse => matches!(key, InputKey::Mouse(_)),
+            Self::Wheel => matches!(key, InputKey::Wheel(_)),
+        }
+    }
+}
+
+/// 硬冲突仲裁决策。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ConflictResolution {
+    /// 取消本次改键。
+    Cancel,
+    /// 替换：解绑既有互斥命令并应用新绑定。
+    Replace,
+    /// 保留两者。
+    KeepBoth,
+}
+
+/// 提交录制结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShortcutCommitOutcome {
+    /// 当前未选中命令。
+    NoSelection,
+    /// 被安全护栏拦截（如全局无修饰左键）。
+    Rejected(String),
+    /// 存在硬冲突，需弹窗仲裁。
+    NeedsArbitration(Vec<ShortcutConflict>),
+    /// 已直接写入增量覆盖表。
+    Applied,
+}
+
+/// 快捷键管理面板交互状态。
+#[derive(Clone, Debug, Default)]
+pub struct ShortcutManagerState {
+    /// 命令关键词搜索。
+    pub search_query: String,
+    /// 按键反查过滤和弦。
+    pub reverse_lookup_chord: Option<InputChord>,
+    /// 上下文过滤条件（`None` 表示全部上下文）。
+    pub context_filter: Option<String>,
+    /// 设备过滤条件。
+    pub device_filter: DeviceFilter,
+    /// 当前选中编辑的命令 ID。
+    pub selected_command: Option<CommandId>,
+    /// 内嵌的多态快捷键录制器状态。
+    pub recorder: HotkeyInputState,
+    /// 待仲裁的冲突列表。
+    pub pending_conflicts: Vec<ShortcutConflict>,
+    /// 待仲裁的候选绑定 `(command_id, sequence, phase, context)`。
+    pub pending_candidate: Option<(CommandId, InputSequence, TriggerPhase, Option<String>)>,
+    /// 状态提示文案（如拦截提示或重置反馈）。
+    pub status_message: Option<String>,
+}
+
+impl ShortcutManagerState {
+    /// 创建默认管理面板状态。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 按搜索词、按键反查、上下文与设备筛选过滤生效绑定列表。
+    #[must_use]
+    pub fn filtered_bindings(
+        &self,
+        registry: &CommandRegistry,
+        overrides: &KeymapOverrides,
+    ) -> Vec<EffectiveBinding> {
+        let query = self.search_query.trim().to_ascii_lowercase();
+        registry
+            .resolve_effective_bindings(overrides)
+            .into_iter()
+            .filter(|eff| {
+                if let Some(ref ctx_f) = self.context_filter {
+                    let eff_ctx = eff.context.as_deref().unwrap_or("Global");
+                    if !eff_ctx.eq_ignore_ascii_case(ctx_f) {
+                        return false;
+                    }
+                }
+                if self.device_filter != DeviceFilter::All {
+                    let matches_dev = eff
+                        .sequence
+                        .as_ref()
+                        .and_then(|s| s.first())
+                        .is_some_and(|c| self.device_filter.matches_key(c.key));
+                    if !matches_dev {
+                        return false;
+                    }
+                }
+                if let Some(lookup) = self.reverse_lookup_chord {
+                    let has_chord = eff
+                        .sequence
+                        .as_ref()
+                        .is_some_and(|s| s.steps().contains(&lookup));
+                    if !has_chord {
+                        return false;
+                    }
+                }
+                if !query.is_empty() {
+                    let title_hit = eff.title.to_ascii_lowercase().contains(&query);
+                    let group_hit = eff.group.to_ascii_lowercase().contains(&query);
+                    let id_hit = eff.command_id.as_str().to_ascii_lowercase().contains(&query);
+                    let chord_hit = eff
+                        .sequence
+                        .as_ref()
+                        .is_some_and(|s| s.display_label().to_ascii_lowercase().contains(&query));
+                    if !(title_hit || group_hit || id_hit || chord_hit) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect()
+    }
+
+    /// 判断某条绑定是否存在阶段竞争或序列前缀延时（需在界面显式标识）。
+    #[must_use]
+    pub fn has_phase_competition_or_prefix_delay(
+        eff: &EffectiveBinding,
+        all: &[EffectiveBinding],
+    ) -> bool {
+        let Some(seq) = &eff.sequence else {
+            return false;
+        };
+        if seq.is_multi_step() {
+            return true;
+        }
+        let conflicts = detect_conflicts(
+            &eff.command_id,
+            seq,
+            eff.phase,
+            eff.context.as_deref(),
+            all,
+        );
+        !conflicts.is_empty()
+    }
+
+    /// 选中某条命令并准备录制新绑定。
+    pub fn begin_edit_command(
+        &mut self,
+        command_id: CommandId,
+        registry: &CommandRegistry,
+        overrides: &KeymapOverrides,
+    ) {
+        let effective = registry.resolve_effective_bindings(overrides);
+        if let Some(eff) = effective.iter().find(|b| b.command_id == command_id) {
+            self.recorder.sequence = eff.sequence.clone();
+            self.recorder.phase = eff.phase;
+        } else {
+            self.recorder.sequence = None;
+            self.recorder.phase = TriggerPhase::Press;
+        }
+        self.selected_command = Some(command_id);
+        self.recorder.start_recording();
+        self.pending_conflicts.clear();
+        self.pending_candidate = None;
+        self.status_message = None;
+    }
+
+    /// 提交当前录制器中的序列与触发时机至增量覆盖表。
+    pub fn commit_recording(
+        &mut self,
+        registry: &CommandRegistry,
+        overrides: &mut KeymapOverrides,
+    ) -> ShortcutCommitOutcome {
+        let Some(cmd_id) = self.selected_command.clone() else {
+            return ShortcutCommitOutcome::NoSelection;
+        };
+        let Some(seq) = self.recorder.sequence.clone() else {
+            overrides.unbind(cmd_id);
+            self.status_message = Some("Binding cleared".to_owned());
+            return ShortcutCommitOutcome::Applied;
+        };
+        let target_ctx = registry.get(&cmd_id).and_then(|m| m.context.clone());
+        let phase = self.recorder.phase;
+
+        if is_forbidden_global_left_click(&seq, phase, target_ctx.as_deref()) {
+            let msg = "Global unmodified Left Click is forbidden".to_owned();
+            self.status_message = Some(msg.clone());
+            return ShortcutCommitOutcome::Rejected(msg);
+        }
+
+        let effective = registry.resolve_effective_bindings(overrides);
+        let conflicts =
+            detect_conflicts(&cmd_id, &seq, phase, target_ctx.as_deref(), &effective);
+        let has_hard = conflicts
+            .iter()
+            .any(|c| c.severity == ConflictSeverity::Hard);
+
+        if has_hard {
+            self.pending_conflicts = conflicts.clone();
+            self.pending_candidate = Some((cmd_id, seq, phase, target_ctx));
+            self.status_message = Some("Conflict detected: choose Cancel, Replace, or Keep Both".to_owned());
+            return ShortcutCommitOutcome::NeedsArbitration(conflicts);
+        }
+
+        overrides.set_binding(cmd_id, seq, phase, target_ctx);
+        self.pending_conflicts.clear();
+        self.pending_candidate = None;
+        self.status_message = Some(if conflicts.is_empty() {
+            "Shortcut updated".to_owned()
+        } else {
+            "Shortcut updated (coexists with complementary phase/prefix)".to_owned()
+        });
+        ShortcutCommitOutcome::Applied
+    }
+
+    /// 处理硬冲突仲裁选项。
+    pub fn resolve_conflict(
+        &mut self,
+        resolution: ConflictResolution,
+        overrides: &mut KeymapOverrides,
+    ) {
+        let Some((cmd_id, seq, phase, ctx)) = self.pending_candidate.take() else {
+            self.pending_conflicts.clear();
+            return;
+        };
+        match resolution {
+            ConflictResolution::Cancel => {
+                self.status_message = Some("Rebinding cancelled".to_owned());
+            }
+            ConflictResolution::Replace => {
+                for c in &self.pending_conflicts {
+                    if c.severity == ConflictSeverity::Hard {
+                        overrides.unbind(c.other_command_id.clone());
+                    }
+                }
+                overrides.set_binding(cmd_id, seq, phase, ctx);
+                self.status_message = Some("Replaced conflicting binding".to_owned());
+            }
+            ConflictResolution::KeepBoth => {
+                overrides.set_binding(cmd_id, seq, phase, ctx);
+                self.status_message = Some("Kept both bindings".to_owned());
+            }
+        }
+        self.pending_conflicts.clear();
+    }
+
+    /// 单条恢复默认。
+    pub fn reset_command(&mut self, command_id: &CommandId, overrides: &mut KeymapOverrides) {
+        overrides.reset_command(command_id);
+        self.status_message = Some("Restored default binding".to_owned());
+    }
+
+    /// 全局恢复全部默认。
+    pub fn reset_all(&mut self, overrides: &mut KeymapOverrides) {
+        overrides.reset_all();
+        self.pending_conflicts.clear();
+        self.pending_candidate = None;
+        self.status_message = Some("Restored all default bindings".to_owned());
+    }
+}
+
+/// 快捷键管理面板描述符。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShortcutManagerDesc {
+    /// 面板边界矩形。
+    pub rect: Rect,
+    /// 面板标题。
+    pub title: String,
+    /// 单行命令高度（默认 `32.0`，满足最小命中目标规范）。
+    pub row_height: f32,
+    /// 最多显示的命令可见行数。
+    pub max_visible_rows: usize,
+    /// 基础绘制层级。
+    pub z: u16,
+}
+
+impl ShortcutManagerDesc {
+    /// 创建快捷键管理面板描述符。
+    #[must_use]
+    pub fn new(rect: Rect) -> Self {
+        Self {
+            rect,
+            title: "Keyboard & Input Shortcuts".to_owned(),
+            row_height: 32.0,
+            max_visible_rows: 8,
+            z: 500,
+        }
+    }
+}
+
+/// 确定性子节点 ID：搜索框。
+#[must_use]
+pub const fn shortcut_manager_search_node(node: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA01
+}
+
+/// 确定性子节点 ID：设备筛选按钮。
+#[must_use]
+pub const fn shortcut_manager_device_btn_node(node: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA02
+}
+
+/// 确定性子节点 ID：全局重置按钮。
+#[must_use]
+pub const fn shortcut_manager_reset_all_node(node: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA03
+}
+
+/// 确定性子节点 ID：第 `index` 行命令项。
+#[must_use]
+pub const fn shortcut_manager_row_node(node: u64, index: usize) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xB000 + index as u64)
+}
+
+/// 确定性子节点 ID：第 `index` 行单条重置按钮。
+#[must_use]
+pub const fn shortcut_manager_row_reset_node(node: u64, index: usize) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xC000 + index as u64)
+}
+
+/// 确定性子节点 ID：冲突仲裁按钮（0=Cancel, 1=Replace, 2=KeepBoth）。
+#[must_use]
+pub const fn shortcut_manager_conflict_btn_node(node: u64, kind: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xD00 + kind)
+}
+
+/// 发射 `ShortcutManager` 可视化面板图元、命中热区与完整 `unbound-a11y` 语义树。
+#[must_use]
+pub fn emit_shortcut_manager(
+    node: u64,
+    desc: &ShortcutManagerDesc,
+    state: &ShortcutManagerState,
+    registry: &CommandRegistry,
+    overrides: &KeymapOverrides,
+    control: ControlState,
+    text_ctx: &mut TextCtx<'_>,
+) -> WidgetOutput {
+    let mut primitives = Vec::new();
+    let mut payloads = Vec::new();
+    let mut out = WidgetOutput {
+        a11y: Some(A11yNode::new(Role::Region, desc.title.clone(), desc.rect)),
+        focusable: true,
+        ..Default::default()
+    };
+
+    // 1. 外层面板底板
+    primitives.push(outlined(
+        desc.rect,
+        PANEL_RADIUS,
+        Token::SURFACE,
+        if control.phase == PointerPhase::Hovered {
+            Token::INPUT_BORDER_HOVER
+        } else {
+            Token::CARD_BORDER
+        },
+        1.0,
+        0.0,
+        desc.z,
+    ));
+
+    let inner_x = desc.rect.origin.x + PADDING;
+    let inner_w = (desc.rect.width() - PADDING * 2.0).max(160.0);
+    let mut cur_y = desc.rect.origin.y + PADDING;
+
+    // 2. 顶部标题栏 + 全局重置按钮
+    let reset_all_w = 88.0;
+    let title_r = Rect::new(inner_x, cur_y, (inner_w - reset_all_w - 8.0).max(60.0), 28.0);
+    let title_quads = text_ctx.shape_line(
+        &desc.title,
+        title_r,
+        15.0,
+        600,
+        AlignX::Left,
+        AlignY::Middle,
+    );
+    glyphs(
+        &title_quads,
+        Token::TEXT_PRIMARY,
+        desc.z + 2,
+        &mut primitives,
+        &mut payloads,
+    );
+
+    let reset_all_r = Rect::new(inner_x + inner_w - reset_all_w, cur_y, reset_all_w, 28.0);
+    let reset_all_id = shortcut_manager_reset_all_node(node);
+    primitives.push(outlined(
+        reset_all_r,
+        CONTROL_RADIUS,
+        Token::CONTROL_FILL,
+        Token::CONTROL_STROKE,
+        1.0,
+        0.0,
+        desc.z + 1,
+    ));
+    let reset_all_quads = text_ctx.shape_line(
+        "Reset All",
+        reset_all_r,
+        12.0,
+        500,
+        AlignX::Center,
+        AlignY::Middle,
+    );
+    glyphs(
+        &reset_all_quads,
+        Token::TEXT_PRIMARY,
+        desc.z + 2,
+        &mut primitives,
+        &mut payloads,
+    );
+    out.with_sub_control(
+        reset_all_id,
+        HitRegion::new(reset_all_id, CONTROL_LAYER, u32::from(desc.z) + 3, reset_all_r)
+            .with_cursor(CursorKind::Pointer),
+        A11yNode::new(Role::Button, "Reset All Shortcuts", reset_all_r).clickable(),
+        true,
+    );
+
+    cur_y += HEADER_HEIGHT;
+
+    // 3. 搜索与设备筛选工具栏
+    let dev_btn_w = 104.0;
+    let gap = 8.0;
+    let search_w = (inner_w - dev_btn_w - gap).max(80.0);
+    let search_r = Rect::new(inner_x, cur_y, search_w, TOOLBAR_HEIGHT);
+    let search_id = shortcut_manager_search_node(node);
+    primitives.push(outlined(
+        search_r,
+        CONTROL_RADIUS,
+        Token::CONTROL_FILL,
+        Token::CONTROL_STROKE,
+        1.0,
+        0.0,
+        desc.z + 1,
+    ));
+    let search_text = if state.search_query.is_empty() {
+        if let Some(lookup) = state.reverse_lookup_chord {
+            format!("Lookup: {}", lookup.display_label())
+        } else {
+            "Search commands or keys...".to_owned()
+        }
+    } else {
+        state.search_query.clone()
+    };
+    let search_color = if state.search_query.is_empty() && state.reverse_lookup_chord.is_none() {
+        Token::TEXT_SECONDARY
+    } else {
+        Token::TEXT_PRIMARY
+    };
+    let search_text_r = Rect::new(
+        search_r.origin.x + 10.0,
+        search_r.origin.y,
+        (search_r.width() - 20.0).max(20.0),
+        search_r.height(),
+    );
+    let search_quads = text_ctx.shape_line(
+        &search_text,
+        search_text_r,
+        12.5,
+        400,
+        AlignX::Left,
+        AlignY::Middle,
+    );
+    glyphs(
+        &search_quads,
+        search_color,
+        desc.z + 2,
+        &mut primitives,
+        &mut payloads,
+    );
+    out.with_sub_control(
+        search_id,
+        HitRegion::new(search_id, CONTROL_LAYER, u32::from(desc.z) + 3, search_r)
+            .with_cursor(CursorKind::Text),
+        A11yNode::new(Role::TextInput, "Search Shortcuts", search_r).clickable(),
+        true,
+    );
+
+    let dev_r = Rect::new(inner_x + search_w + gap, cur_y, dev_btn_w, TOOLBAR_HEIGHT);
+    let dev_id = shortcut_manager_device_btn_node(node);
+    primitives.push(outlined(
+        dev_r,
+        CONTROL_RADIUS,
+        Token::CONTROL_FILL,
+        Token::CONTROL_STROKE,
+        1.0,
+        0.0,
+        desc.z + 1,
+    ));
+    let dev_quads = text_ctx.shape_line(
+        state.device_filter.label(),
+        dev_r,
+        12.0,
+        500,
+        AlignX::Center,
+        AlignY::Middle,
+    );
+    glyphs(
+        &dev_quads,
+        Token::TEXT_PRIMARY,
+        desc.z + 2,
+        &mut primitives,
+        &mut payloads,
+    );
+    out.with_sub_control(
+        dev_id,
+        HitRegion::new(dev_id, CONTROL_LAYER, u32::from(desc.z) + 3, dev_r)
+            .with_cursor(CursorKind::Pointer),
+        A11yNode::new(Role::Button, state.device_filter.label(), dev_r).clickable(),
+        true,
+    );
+
+    cur_y += TOOLBAR_HEIGHT + 8.0;
+
+    // 4. 录制栏（显示当前选中命令的序列与触发时机）
+    let rec_r = Rect::new(inner_x, cur_y, inner_w, RECORDER_BAR_HEIGHT);
+    let rec_border = if state.recorder.conflict || state.recorder.rejected_reason.is_some() {
+        Token::ERROR
+    } else if state.recorder.recording {
+        Token::PRIMARY
+    } else {
+        Token::CONTROL_STROKE
+    };
+    primitives.push(outlined(
+        rec_r,
+        CONTROL_RADIUS,
+        Token::SURFACE_RAISED,
+        rec_border,
+        1.0,
+        0.0,
+        desc.z + 1,
+    ));
+    let rec_label = if let Some(ref reason) = state.recorder.rejected_reason {
+        reason.clone()
+    } else if state.recorder.recording {
+        if state.recorder.append_sequence_mode {
+            "Recording next step in sequence... (Esc to cancel)".to_owned()
+        } else {
+            "Press key, mouse button, or wheel... (Esc to cancel)".to_owned()
+        }
+    } else if let Some(formatted) = state.recorder.formatted_sequence() {
+        format!("Selected: {formatted}")
+    } else {
+        "Select a command row below to rebind".to_owned()
+    };
+    let rec_text_r = Rect::new(
+        rec_r.origin.x + 10.0,
+        rec_r.origin.y,
+        (rec_r.width() - 20.0).max(20.0),
+        rec_r.height(),
+    );
+    let rec_quads = text_ctx.shape_line(
+        &rec_label,
+        rec_text_r,
+        12.0,
+        500,
+        AlignX::Left,
+        AlignY::Middle,
+    );
+    glyphs(
+        &rec_quads,
+        Token::TEXT_PRIMARY,
+        desc.z + 2,
+        &mut primitives,
+        &mut payloads,
+    );
+
+    cur_y += RECORDER_BAR_HEIGHT + 8.0;
+
+    // 5. 冲突仲裁条（若存在硬冲突）
+    if !state.pending_conflicts.is_empty() {
+        let conf_r = Rect::new(inner_x, cur_y, inner_w, CONFLICT_BAR_HEIGHT);
+        primitives.push(outlined(
+            conf_r,
+            CONTROL_RADIUS,
+            Token::SURFACE_RAISED,
+            Token::ERROR,
+            1.0,
+            0.0,
+            desc.z + 1,
+        ));
+        let btn_labels = ["Cancel", "Replace", "Keep Both"];
+        let btns_total_w = 3.0 * 72.0 + 2.0 * 6.0 + 16.0;
+        let conf_text_r = Rect::new(
+            conf_r.origin.x + 10.0,
+            conf_r.origin.y,
+            (conf_r.width() - btns_total_w).max(40.0),
+            conf_r.height(),
+        );
+        let conf_msg = format!("Conflict with {}", state.pending_conflicts[0].other_title);
+        let conf_quads = text_ctx.shape_line(
+            &conf_msg,
+            conf_text_r,
+            12.0,
+            600,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        glyphs(
+            &conf_quads,
+            Token::ERROR,
+            desc.z + 2,
+            &mut primitives,
+            &mut payloads,
+        );
+
+        let mut bx = conf_r.max().x - 8.0;
+        for (idx, label) in btn_labels.iter().enumerate().rev() {
+            let bw = 72.0;
+            bx -= bw;
+            let br = Rect::new(bx, conf_r.origin.y + 6.0, bw, 28.0);
+            let bid = shortcut_manager_conflict_btn_node(node, idx as u64);
+            primitives.push(outlined(
+                br,
+                CONTROL_RADIUS,
+                Token::CONTROL_FILL,
+                Token::CONTROL_STROKE,
+                1.0,
+                0.0,
+                desc.z + 2,
+            ));
+            let bq = text_ctx.shape_line(
+                label,
+                br,
+                11.5,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            );
+            glyphs(
+                &bq,
+                Token::TEXT_PRIMARY,
+                desc.z + 3,
+                &mut primitives,
+                &mut payloads,
+            );
+            out.with_sub_control(
+                bid,
+                HitRegion::new(bid, CONTROL_LAYER, u32::from(desc.z) + 4, br)
+                    .with_cursor(CursorKind::Pointer),
+                A11yNode::new(Role::Button, *label, br).clickable(),
+                true,
+            );
+            bx -= 6.0;
+        }
+        cur_y += CONFLICT_BAR_HEIGHT + 8.0;
+    }
+
+    // 6. 命令列表行（受面板底部边界约束）
+    let all_effective = registry.resolve_effective_bindings(overrides);
+    let filtered = state.filtered_bindings(registry, overrides);
+    let max_y = desc.rect.max().y - PADDING;
+
+    for (idx, eff) in filtered.iter().take(desc.max_visible_rows).enumerate() {
+        if cur_y + desc.row_height > max_y {
+            break;
+        }
+        let row_r = Rect::new(inner_x, cur_y, inner_w, desc.row_height);
+        let row_id = shortcut_manager_row_node(node, idx);
+        let is_selected = state.selected_command.as_ref() == Some(&eff.command_id);
+
+        primitives.push(surface(
+            row_r,
+            CONTROL_RADIUS,
+            if is_selected {
+                Token::CONTROL_HOVER
+            } else {
+                Token::SURFACE
+            },
+            desc.z + 1,
+        ));
+
+        let reset_w = 56.0;
+        let keycap_w = 136.0;
+        let reset_r = Rect::new(
+            row_r.max().x - reset_w - 4.0,
+            row_r.origin.y + 3.0,
+            reset_w,
+            (desc.row_height - 6.0).max(24.0),
+        );
+        let reset_id = shortcut_manager_row_reset_node(node, idx);
+        let keycap_r = Rect::new(
+            reset_r.origin.x - keycap_w - 8.0,
+            row_r.origin.y + 3.0,
+            keycap_w,
+            (desc.row_height - 6.0).max(24.0),
+        );
+
+        let ctx_label = eff.context.as_deref().unwrap_or("Global");
+        let compete_or_delay =
+            ShortcutManagerState::has_phase_competition_or_prefix_delay(eff, &all_effective);
+        let title_line = if compete_or_delay {
+            format!("{} [{}] [Delay/Compete]", eff.title, ctx_label)
+        } else {
+            format!("{} [{}]", eff.title, ctx_label)
+        };
+        let title_r = Rect::new(
+            row_r.origin.x + 8.0,
+            row_r.origin.y,
+            (keycap_r.origin.x - row_r.origin.x - 16.0).max(40.0),
+            row_r.height(),
+        );
+        let title_q = text_ctx.shape_line(
+            &title_line,
+            title_r,
+            12.5,
+            if eff.overridden { 600 } else { 400 },
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        glyphs(
+            &title_q,
+            Token::TEXT_PRIMARY,
+            desc.z + 2,
+            &mut primitives,
+            &mut payloads,
+        );
+
+        primitives.push(outlined(
+            reset_r,
+            CONTROL_RADIUS,
+            Token::CONTROL_FILL,
+            Token::CONTROL_STROKE,
+            1.0,
+            0.0,
+            desc.z + 2,
+        ));
+        let rq = text_ctx.shape_line(
+            "Reset",
+            reset_r,
+            11.0,
+            500,
+            AlignX::Center,
+            AlignY::Middle,
+        );
+        glyphs(
+            &rq,
+            if eff.overridden {
+                Token::PRIMARY
+            } else {
+                Token::TEXT_SECONDARY
+            },
+            desc.z + 3,
+            &mut primitives,
+            &mut payloads,
+        );
+
+        let keycap_text = eff
+            .sequence
+            .as_ref()
+            .map_or_else(|| "Unbound".to_owned(), |s| {
+                if eff.phase == TriggerPhase::Press {
+                    s.display_label()
+                } else {
+                    format!("{} [{}]", s.display_label(), eff.phase.label())
+                }
+            });
+        primitives.push(outlined(
+            keycap_r,
+            CONTROL_RADIUS,
+            Token::CONTROL_HOVER,
+            if eff.overridden {
+                Token::PRIMARY
+            } else {
+                Token::CONTROL_STROKE
+            },
+            1.0,
+            0.0,
+            desc.z + 2,
+        ));
+        let keycap_inner = Rect::new(
+            keycap_r.origin.x + 6.0,
+            keycap_r.origin.y,
+            (keycap_r.width() - 12.0).max(20.0),
+            keycap_r.height(),
+        );
+        let kq = text_ctx.shape_line(
+            &keycap_text,
+            keycap_inner,
+            11.5,
+            500,
+            AlignX::Center,
+            AlignY::Middle,
+        );
+        glyphs(
+            &kq,
+            Token::TEXT_PRIMARY,
+            desc.z + 3,
+            &mut primitives,
+            &mut payloads,
+        );
+
+        let row_hit_r = Rect::new(
+            row_r.origin.x,
+            row_r.origin.y,
+            (reset_r.origin.x - row_r.origin.x - 4.0).max(40.0),
+            row_r.height(),
+        );
+        out.with_sub_control(
+            row_id,
+            HitRegion::new(row_id, CONTROL_LAYER, u32::from(desc.z) + 3, row_hit_r)
+                .with_cursor(CursorKind::Pointer),
+            A11yNode::new(
+                Role::ListItem,
+                format!("{} ({})", eff.title, keycap_text),
+                row_hit_r,
+            )
+            .clickable(),
+            true,
+        );
+        out.with_sub_control(
+            reset_id,
+            HitRegion::new(reset_id, CONTROL_LAYER, u32::from(desc.z) + 3, reset_r)
+                .with_cursor(CursorKind::Pointer),
+            A11yNode::new(Role::Button, format!("Reset {}", eff.title), reset_r).clickable(),
+            true,
+        );
+
+        cur_y += desc.row_height + 4.0;
+    }
+
+    primitives.push(focus_ring(
+        desc.rect,
+        PANEL_RADIUS,
+        Token::FOCUS_RING,
+        2.0,
+        desc.z + 5,
+        control.focused,
+    ));
+
+    out.primitives = primitives;
+    out.payloads = payloads;
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unbound_input::{builtin_commands, MouseButton, WheelDirection};
+
+    #[test]
+    fn shortcut_manager_search_reverse_lookup_and_conflict_arbitration() {
+        let registry = CommandRegistry::with_builtin_defaults();
+        let mut overrides = KeymapOverrides::new();
+        let mut mgr = ShortcutManagerState::new();
+
+        // 1. 关键词搜索
+        mgr.search_query = "palette".to_owned();
+        let found = mgr.filtered_bindings(&registry, &overrides);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].command_id.as_str(), builtin_commands::PALETTE_TOGGLE);
+
+        // 2. 按键反查
+        mgr.search_query.clear();
+        mgr.reverse_lookup_chord = Some(InputChord::character('c').with_ctrl());
+        let rev = mgr.filtered_bindings(&registry, &overrides);
+        assert_eq!(rev.len(), 1);
+        assert_eq!(rev[0].command_id.as_str(), builtin_commands::TEXT_COPY);
+        mgr.reverse_lookup_chord = None;
+
+        // 3. 录制鼠标/滚轮/多步序列与全局左键拦截
+        let palette_id = CommandId::new(builtin_commands::PALETTE_TOGGLE);
+        mgr.begin_edit_command(palette_id.clone(), &registry, &overrides);
+        let eff = registry.resolve_effective_bindings(&overrides);
+        let rejected = mgr.recorder.handle_input(
+            InputChord::mouse(MouseButton::Left),
+            None,
+            &eff,
+            &palette_id,
+        );
+        assert!(matches!(
+            rejected,
+            crate::hotkey_input::HotkeyRecordOutcome::Rejected { .. }
+        ));
+
+        // 录制滚轮 + Shift
+        let recorded = mgr.recorder.handle_input(
+            InputChord::wheel(WheelDirection::Up).with_shift(),
+            None,
+            &eff,
+            &palette_id,
+        );
+        assert!(matches!(
+            recorded,
+            crate::hotkey_input::HotkeyRecordOutcome::Recorded { .. }
+        ));
+
+        // 4. 冲突仲裁（与 Toggle Command Palette 同键冲突时触发 Replace）
+        let sm_id = CommandId::new(builtin_commands::SHORTCUT_MANAGER_TOGGLE);
+        mgr.begin_edit_command(sm_id.clone(), &registry, &overrides);
+        mgr.recorder.handle_input(
+            InputChord::character('p').with_ctrl().with_shift(),
+            None,
+            &eff,
+            &sm_id,
+        );
+        let outcome = mgr.commit_recording(&registry, &mut overrides);
+        assert!(matches!(outcome, ShortcutCommitOutcome::NeedsArbitration(_)));
+        mgr.resolve_conflict(ConflictResolution::Replace, &mut overrides);
+        assert!(overrides.is_overridden(&sm_id));
+        assert!(overrides.is_overridden(&palette_id));
+    }
+}

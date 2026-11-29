@@ -227,6 +227,9 @@ pub struct DemoState {
     pub selected_subsystem: usize,
     /// 进度条演示的缓动条显示值。
     pub progress_bar: ProgressState,
+    pub shortcut_registry: unbound_input::CommandRegistry,
+    pub shortcut_overrides: unbound_input::KeymapOverrides,
+    pub shortcut_manager: unbound_widgets::ShortcutManagerState,
     /// 进度条演示的缓动圆环显示值。
     pub progress_ring: ProgressState,
     /// 送入遥测图表的最近帧滑动窗口。
@@ -300,6 +303,9 @@ impl Default for DemoState {
             selected_icon: 0,
             selected_subsystem: 0,
             progress_bar: ProgressState::new(),
+            shortcut_registry: unbound_input::CommandRegistry::with_builtin_defaults(),
+            shortcut_overrides: unbound_input::KeymapOverrides::new(),
+            shortcut_manager: unbound_widgets::ShortcutManagerState::new(),
             progress_ring: ProgressState::new(),
             frame_history: VecDeque::new(),
             curve_editor: CurveEditorState::new(),
@@ -1453,6 +1459,7 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::Overlay
         | WidgetCatalogId::Image
         | WidgetCatalogId::ShortcutBar
+        | WidgetCatalogId::ShortcutManager
         | WidgetCatalogId::CommandBarFlyout
         | WidgetCatalogId::AppBarButton
         | WidgetCatalogId::AppBarSeparator

@@ -222,6 +222,7 @@ define_widget_catalog! {
         segmented,
         select,
         shortcut_bar,
+        shortcut_manager,
         skeleton,
         slider,
         spinner,
@@ -363,6 +364,7 @@ define_widget_catalog! {
         SelectorBar => segmented,
         ComboBox => select,
         ShortcutBar => shortcut_bar,
+        ShortcutManager => shortcut_manager,
         NavigationView => navigation_view,
         Skeleton => skeleton,
         Slider => slider,
@@ -519,6 +521,12 @@ pub use schema_form::{
 };
 pub use shortcut_bar::{
     emit_shortcut_bar, BindingOrigin, KeybindingManagerState, ShortcutBarDesc, ShortcutEntry,
+};
+pub use shortcut_manager::{
+    emit_shortcut_manager, shortcut_manager_conflict_btn_node, shortcut_manager_device_btn_node,
+    shortcut_manager_reset_all_node, shortcut_manager_row_node, shortcut_manager_row_reset_node,
+    shortcut_manager_search_node, ConflictResolution, DeviceFilter, ShortcutCommitOutcome,
+    ShortcutManagerDesc, ShortcutManagerState,
 };
 pub use task_hud::{emit_task_hud, TaskActivityItem, TaskHudDesc, TaskHudState, TaskStatus};
 pub use virtual_grid::{

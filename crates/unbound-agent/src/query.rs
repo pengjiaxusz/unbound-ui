@@ -235,3 +235,73 @@ impl NodeQuery {
             .all(|predicate| predicate.matches(node, focused))
     }
 }
+
+
+/// Agent 语义层消费的实时快捷键绑定摘要（直接派生自 `CommandRegistry` + `KeymapOverrides`）。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCommandBinding {
+    /// 稳定语义命令 ID。
+    pub command_id: String,
+    /// 命令标题。
+    pub title: String,
+    /// 所属分组。
+    pub group: String,
+    /// 当前生效的快捷键文案（未绑定时为 `None`）。
+    pub shortcut: Option<String>,
+    /// 触发时机名称。
+    pub phase: String,
+    /// 生效上下文（全局为 `None`）。
+    pub context: Option<String>,
+    /// 是否已被用户覆盖。
+    pub overridden: bool,
+}
+
+/// 从统一命令目录与增量覆盖表派生当前所有可发现的命令与实时快捷键。
+#[must_use]
+pub fn discover_command_shortcuts(
+    registry: &unbound_input::CommandRegistry,
+    overrides: &unbound_input::KeymapOverrides,
+) -> Vec<AgentCommandBinding> {
+    registry
+        .resolve_effective_bindings(overrides)
+        .into_iter()
+        .map(|eff| AgentCommandBinding {
+            command_id: eff.command_id.0,
+            title: eff.title,
+            group: eff.group,
+            shortcut: eff.sequence.map(|seq| seq.display_label()),
+            phase: eff.phase.label().to_owned(),
+            context: eff.context,
+            overridden: eff.overridden,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+    use unbound_input::{
+        builtin_commands, CommandId, CommandRegistry, InputChord, InputSequence, KeymapOverrides,
+        TriggerPhase,
+    };
+
+    #[test]
+    fn agent_discovers_live_overridden_shortcuts() {
+        let reg = CommandRegistry::with_builtin_defaults();
+        let mut ov = KeymapOverrides::new();
+        ov.set_binding(
+            CommandId::new(builtin_commands::PALETTE_TOGGLE),
+            InputSequence::single(InputChord::function(9)),
+            TriggerPhase::Press,
+            None,
+        );
+        let list = discover_command_shortcuts(&reg, &ov);
+        let item = list
+            .iter()
+            .find(|b| b.command_id == builtin_commands::PALETTE_TOGGLE)
+            .expect("palette command present");
+        assert_eq!(item.shortcut.as_deref(), Some("F9"));
+        assert!(item.overridden);
+    }
+}

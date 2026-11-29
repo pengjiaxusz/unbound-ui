@@ -1093,6 +1093,8 @@ pub enum DemoKind {
     },
     /// 全量汉字全拼 + 6 套双拼 + 首字母实时检索与高亮区间沙盒。
     PinyinSandbox,
+    /// 统一快捷键管理面板与实时联动演示。
+    ShortcutManager,
     Flex {
         box_model: bool,
     },
@@ -1279,6 +1281,10 @@ impl ExampleDef {
             DemoKind::TextField { selection: true } => (
                 "文本选区与输入法候选条 (Selection & IME)",
                 "展示词级/行级选区高亮矩形，以及锚定在光标下方的 IME 预编辑与候选词条。",
+            ),
+            DemoKind::ShortcutManager => (
+                "统一快捷键管理面板 (Shortcut Manager)",
+                "展示跨设备键鼠/滚轮录制、7 种触发时机、多步序列与底部快捷键栏实时联动。",
             ),
             DemoKind::PinyinSandbox => (
                 "拼音与双拼实时过滤沙盒 (Pinyin & Shuangpin Sandbox)",
@@ -1529,6 +1535,7 @@ pub fn render_demo(ctx: &mut DemoCtx<'_, '_>, demo: DemoKind) {
         DemoKind::Sliders { progress } => input::sliders(ctx, progress),
         DemoKind::TextField { selection } => input::text_field(ctx, selection),
         DemoKind::PinyinSandbox => input::pinyin_sandbox(ctx),
+        DemoKind::ShortcutManager => input::shortcut_manager(ctx),
         DemoKind::Flex { box_model } => layout::flex(ctx, box_model),
         DemoKind::Overlays { tooltips } => layout::overlays(ctx, tooltips),
         DemoKind::DragDrop => layout::drag_drop(ctx),
