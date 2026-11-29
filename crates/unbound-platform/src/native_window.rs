@@ -11,7 +11,7 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
 
-use crate::floating::{FloatingWindowCapabilities, MonitorWorkArea};
+use crate::floating::{FloatingWindowCapabilities, MonitorBounds, MonitorWorkArea};
 use crate::win32_frame::{
     clear_window_accent_tint, install_custom_frame, set_window_accent_tint, set_window_backdrop,
     set_window_dark_mode, FrameHitMetrics, WindowBackdropMaterial,
@@ -377,6 +377,41 @@ impl NativeWindow {
             NativeWindowInner::Wayland(w) => w.work_area(),
             #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
             NativeWindowInner::X11(w) => w.work_area(),
+        }
+    }
+
+    /// 查询当前窗口所在显示器的完整物理边界（`rcMonitor`）与工作区（`rcWork`）。
+    #[must_use]
+    pub fn monitor_bounds(&self) -> Option<MonitorBounds> {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.monitor_bounds(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(w) => w.monitor_bounds(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::X11(w) => w.monitor_bounds(),
+        }
+    }
+
+    /// 当前窗口是否处于系统级真全屏状态。
+    #[must_use]
+    pub fn is_fullscreen(&self) -> bool {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.is_fullscreen(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(w) => w.is_fullscreen(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::X11(w) => w.is_fullscreen(),
+        }
+    }
+
+    /// 切换跨平台系统级真全屏状态（Win32 无边框铺满 `rcMonitor` 并支持退出无损还原）。
+    pub fn set_fullscreen(&self, fullscreen: bool) {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.set_fullscreen(fullscreen),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(w) => w.set_fullscreen(fullscreen),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::X11(w) => w.set_fullscreen(fullscreen),
         }
     }
 

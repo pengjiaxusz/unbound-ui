@@ -31,6 +31,9 @@ pub enum Flow {
 /// 当 `visible == Some(true)` 时严格按 `set_outer_rect` -> `set_visible_no_activate(true)`
 /// -> `request_redraw()` 执行，确保 `SW_HIDE` 休眠窗 0ms 就位唤醒。
 pub fn apply_floating_live_sync(window: &NativeWindow, sync: crate::floating::FloatingLiveSync) {
+    if let Some(fullscreen) = sync.fullscreen {
+        window.set_fullscreen(fullscreen);
+    }
     if let Some(topmost) = sync.topmost {
         window.set_always_on_top(topmost);
     }
@@ -331,6 +334,26 @@ pub(crate) fn push_coalesced_event(events: &mut Vec<PlatformEvent>, event: Platf
 ///   完整保留最小化/最大化/关闭系统过渡动画、阴影、Win11 圆角与 `HTTOP` 双击纵向全高显示；
 ///   同时在 `resizable = true` 时保留 `WS_THICKFRAME` 以支持四边/四角缩放与 Snap Layout，
 ///   非客户区标题栏与边框统一由 `WM_NCCALCSIZE` 返回 `0` 裁切，避免出现系统白边。
+/// 判定指定窗口角色是否允许注册系统文件拖放（`DragAcceptFiles`）。
+///
+/// 幽灵覆盖层绝不接收外部文件拖放，避免透明层拦截底层窗口或桌面的拖放操作。
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn should_accept_file_drops(role: crate::floating::WindowRole) -> bool {
+    !matches!(role, crate::floating::WindowRole::Ghost)
+}
+
+/// 当窗口处于鼠标穿透态时，返回 `WM_NCHITTEST` 应直接响应的 `HTTRANSPARENT (-1)`。
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn win32_nchittest_passthrough(click_through: bool) -> Option<isize> {
+    if click_through {
+        Some(-1)
+    } else {
+        None
+    }
+}
+
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn compute_window_style(config: &WindowConfig) -> u32 {
@@ -409,18 +432,19 @@ mod win32 {
         SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_HREDRAW,
         CS_OWNDC, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
         HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-        HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE,
-        NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-        SW_SHOW, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_DESTROY,
-        WM_DPICHANGED, WM_DROPFILES, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-        WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-        WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-        WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE,
-        WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-        WM_NCMOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
-        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
-        WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST,
+        HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MINMAXINFO, MSG,
+        MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SIZE_MAXIMIZED,
+        SIZE_MINIMIZED, SIZE_RESTORED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE,
+        SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_GETMINMAXINFO,
+        WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST,
+        WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+        WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE, WM_NCCREATE,
+        WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_QUIT,
+        WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SHOWWINDOW,
+        WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
+        WS_EX_APPWINDOW, WS_EX_TOPMOST,
     };
 
     use crate::pacing::PresentWaitPolicy;
@@ -873,6 +897,10 @@ mod win32 {
         frame_extra_w: std::cell::Cell<i32>,
         frame_extra_h: std::cell::Cell<i32>,
         cursor: Arc<AtomicU32>,
+        /// 与 `Window` 共享的鼠标穿透标记，供 `WM_NCHITTEST` 即时返回 `HTTRANSPARENT (-1)`。
+        click_through: Arc<AtomicBool>,
+        /// 与 `Window` 共享的系统级真全屏标记，避免 `WM_NCCALCSIZE` 将全屏裁切至 `rcWork`。
+        fullscreen: Arc<AtomicBool>,
         tracking_leave: std::cell::Cell<bool>,
         minimized: std::cell::Cell<bool>,
         last_modifiers: std::cell::Cell<Modifiers>,
@@ -920,6 +948,10 @@ mod win32 {
 
         match msg {
             WM_NCCALCSIZE => {
+                if data.fullscreen.load(Ordering::Acquire) {
+                    // 系统级真全屏铺满完整 `rcMonitor`，不裁切至 `rcWork`。
+                    return LRESULT(0);
+                }
                 if !data.decorations {
                     if wparam.0 != 0 && unsafe { IsZoomed(hwnd) }.as_bool() {
                         let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
@@ -938,6 +970,13 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_NCHITTEST => {
+                if win32_nchittest_passthrough(data.click_through.load(Ordering::Acquire)).is_some()
+                {
+                    return LRESULT(HTTRANSPARENT as isize);
+                }
+                if data.fullscreen.load(Ordering::Acquire) {
+                    return LRESULT(HTCLIENT as isize);
+                }
                 if !data.decorations && data.resizable && !unsafe { IsZoomed(hwnd) }.as_bool() {
                     let screen_x = (lparam.0 & 0xFFFF) as i16 as i32;
                     let screen_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -1607,6 +1646,11 @@ mod win32 {
         let redraw_requested = Arc::new(AtomicBool::new(true));
         let destroyed = Arc::new(AtomicBool::new(false));
         let cursor = Arc::new(AtomicU32::new(CursorIcon::Default.to_u32()));
+        let click_through = Arc::new(AtomicBool::new(
+            config.role != crate::floating::WindowRole::Standard
+                && config.floating_policy.click_through,
+        ));
+        let fullscreen = Arc::new(AtomicBool::new(false));
         let user_data = Rc::new(WindowUserData {
             decorations: config.decorations,
             resizable: config.resizable,
@@ -1617,6 +1661,8 @@ mod win32 {
             frame_extra_w: std::cell::Cell::new(0),
             frame_extra_h: std::cell::Cell::new(0),
             cursor: Arc::clone(&cursor),
+            click_through: Arc::clone(&click_through),
+            fullscreen: Arc::clone(&fullscreen),
             tracking_leave: std::cell::Cell::new(false),
             minimized: std::cell::Cell::new(false),
             last_modifiers: std::cell::Cell::new(Modifiers::default()),
@@ -1652,7 +1698,9 @@ mod win32 {
 
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&user_data) as isize);
-            DragAcceptFiles(hwnd, true);
+            if should_accept_file_drops(config.role) {
+                DragAcceptFiles(hwnd, true);
+            }
         }
 
         if !config.decorations {
@@ -1771,6 +1819,8 @@ mod win32 {
             hinstance.0 as isize,
             config.decorations,
             cursor,
+            click_through,
+            fullscreen,
             redraw_requested,
             destroyed,
         ));
@@ -1873,6 +1923,8 @@ mod win32 {
         let redraw_requested = Arc::new(AtomicBool::new(true));
         let destroyed = Arc::new(AtomicBool::new(false));
         let cursor = Arc::new(AtomicU32::new(CursorIcon::Default.to_u32()));
+        let click_through = Arc::new(AtomicBool::new(false));
+        let fullscreen = Arc::new(AtomicBool::new(false));
         let user_data = Rc::new(WindowUserData {
             decorations: false,
             resizable: false,
@@ -1883,6 +1935,8 @@ mod win32 {
             frame_extra_w: std::cell::Cell::new(0),
             frame_extra_h: std::cell::Cell::new(0),
             cursor: Arc::clone(&cursor),
+            click_through: Arc::clone(&click_through),
+            fullscreen: Arc::clone(&fullscreen),
             tracking_leave: std::cell::Cell::new(false),
             minimized: std::cell::Cell::new(false),
             last_modifiers: std::cell::Cell::new(Modifiers::default()),
@@ -1924,6 +1978,8 @@ mod win32 {
                 hinstance.0 as isize,
                 false,
                 cursor,
+                click_through,
+                fullscreen,
                 redraw_requested,
                 destroyed,
             )
@@ -2642,5 +2698,21 @@ mod style_tests {
             zero_scan,
             crate::PlatformKey::Other(u32::from(VK_PROCESSKEY.0))
         );
+    }
+
+    #[test]
+    fn ghost_windows_skip_file_drops_and_passthrough_nchittest() {
+        assert!(should_accept_file_drops(
+            crate::floating::WindowRole::Standard
+        ));
+        assert!(should_accept_file_drops(
+            crate::floating::WindowRole::FloatingIsland
+        ));
+        assert!(!should_accept_file_drops(
+            crate::floating::WindowRole::Ghost
+        ));
+
+        assert_eq!(win32_nchittest_passthrough(true), Some(-1));
+        assert_eq!(win32_nchittest_passthrough(false), None);
     }
 }

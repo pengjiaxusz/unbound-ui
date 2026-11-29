@@ -823,6 +823,8 @@ pub struct AppContext {
     pub window_focused: bool,
     /// Whether the current native window is pinned above other windows (synced by the runner).
     pub window_always_on_top: bool,
+    /// 当前原生窗口是否处于系统级真全屏状态（由窗口运行器自动同步）。
+    pub window_fullscreen: bool,
     /// 当前原生窗口是否被完全遮挡或虚拟桌面隐藏（由窗口运行器自动同步）。
     pub window_occluded: bool,
     /// 操作系统物理显示 DPI 缩放比（第 1 层缩放，默认 `1.0`）。
@@ -943,6 +945,7 @@ impl AppContext {
             window_maximized: false,
             window_focused: true,
             window_always_on_top: false,
+            window_fullscreen: false,
             window_occluded: false,
             os_scale: 1.0,
             ui_scale: 1.0,
@@ -1706,6 +1709,30 @@ impl AppContext {
         self.window_always_on_top
     }
 
+    /// 返回当前窗口是否处于系统级真全屏状态。
+    #[must_use]
+    pub const fn is_fullscreen(&self) -> bool {
+        self.window_fullscreen
+    }
+
+    /// 请求切换当前窗口的系统级真全屏状态。
+    pub fn set_fullscreen(&mut self, fullscreen: bool) {
+        self.pending_window_commands
+            .push(WindowCommand::SetFullscreen(fullscreen));
+    }
+
+    /// 请求切换指定窗口的系统级真全屏状态（多窗口协调器定向下发）。
+    pub fn set_window_fullscreen(&mut self, id: unbound_platform::WindowId, fullscreen: bool) {
+        self.pending_window_commands
+            .push(WindowCommand::SetWindowFullscreen { id, fullscreen });
+    }
+
+    /// 返回当前窗口是否处于系统级真全屏状态。
+    #[must_use]
+    pub const fn is_fullscreen(&self) -> bool {
+        self.window_fullscreen
+    }
+
     /// 更新当前窗口的任务栏进度条状态与进度值。
     pub fn set_taskbar_progress(
         &mut self,
@@ -1989,6 +2016,8 @@ pub struct ViewContext {
     pub window_focused: bool,
     /// Whether the current window is pinned above other windows.
     pub window_always_on_top: bool,
+    /// 窗口当前是否处于系统级真全屏状态。
+    pub window_fullscreen: bool,
     /// 当前激活的标准语言区域。
     pub locale: Locale,
     /// 当前激活区域的阅读布局方向（LTR / RTL）。
@@ -5837,6 +5866,15 @@ pub enum WindowCommand {
     SetMaximized(bool),
     /// Toggles runtime always-on-top for the current window (standard or floating).
     SetAlwaysOnTop(bool),
+    /// 切换当前窗口的系统级真全屏状态（Win32 无边框铺满 `rcMonitor` 并支持退出无损还原）。
+    SetFullscreen(bool),
+    /// 切换指定窗口的系统级真全屏状态（多窗口协调器定向下发）。
+    SetWindowFullscreen {
+        /// 目标窗口标识。
+        id: unbound_platform::WindowId,
+        /// 目标真全屏状态。
+        fullscreen: bool,
+    },
     /// 更新当前原生窗口任务栏进度指示器。
     SetTaskbarProgress {
         completed: u64,
@@ -8056,6 +8094,7 @@ impl<A: Application> AppRuntime<A> {
             window_maximized: self.ctx.window_maximized,
             window_focused: self.ctx.window_focused,
             window_always_on_top: self.ctx.window_always_on_top,
+            window_fullscreen: self.ctx.window_fullscreen,
             locale: self.ctx.i18n.borrow().active_locale_enum(),
             direction: self.ctx.i18n.borrow().direction(),
             os_scale: self.ctx.os_scale,
@@ -8686,6 +8725,35 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub const fn is_always_on_top(&self) -> bool {
         self.ctx.window_always_on_top
+    }
+
+    /// 请求切换当前窗口的系统级真全屏状态。
+    pub fn set_fullscreen(&mut self, fullscreen: bool) {
+        self.ctx
+            .pending_window_commands
+            .push(WindowCommand::SetFullscreen(fullscreen));
+    }
+
+    /// 请求切换指定窗口的系统级真全屏状态。
+    pub fn set_window_fullscreen(&mut self, id: unbound_platform::WindowId, fullscreen: bool) {
+        self.ctx
+            .pending_window_commands
+            .push(WindowCommand::SetWindowFullscreen { id, fullscreen });
+    }
+
+    /// 同步运行时的系统级真全屏状态快照，并在变化时触发视图重绘。
+    pub fn sync_window_fullscreen(&mut self, fullscreen: bool) {
+        if self.ctx.window_fullscreen != fullscreen {
+            self.ctx.window_fullscreen = fullscreen;
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::PAINT);
+        }
+    }
+
+    /// 返回当前窗口是否处于系统级真全屏状态。
+    #[must_use]
+    pub const fn is_fullscreen(&self) -> bool {
+        self.ctx.window_fullscreen
     }
 
     /// 返回当前激活标题栏的（最小化、最大化、关闭）按钮节点键，供平台同步原生热区。

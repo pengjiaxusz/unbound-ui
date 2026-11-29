@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use crate::floating::{FloatingWindowPolicy, WindowRole};
+use crate::floating::{FloatingWindowPolicy, GhostPurpose, WindowRole};
 use crate::latency::LatencyTracker;
 use crate::overlay_host::OcclusionMonitor;
 use crate::pacing::{FramePacer, PresentWaitPolicy};
@@ -325,6 +325,23 @@ impl WindowConfig {
         self.floating_policy = FloatingWindowPolicy::ghost_default();
         self.decorations = false;
         self.resizable = false;
+        self
+    }
+
+    /// 配置为带明确用途标识的幽灵透明覆盖层（在多窗口协调器中按用途物理隔离）。
+    #[must_use]
+    pub const fn ghost_with_purpose(mut self, purpose: GhostPurpose) -> Self {
+        self.role = WindowRole::Ghost;
+        self.floating_policy = FloatingWindowPolicy::ghost_with_purpose(purpose);
+        self.decorations = false;
+        self.resizable = false;
+        self
+    }
+
+    /// 为当前配置附加幽灵窗用途标识。
+    #[must_use]
+    pub const fn with_ghost_purpose(mut self, purpose: GhostPurpose) -> Self {
+        self.floating_policy.ghost_purpose = Some(purpose);
         self
     }
 

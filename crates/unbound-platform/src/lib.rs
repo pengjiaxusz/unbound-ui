@@ -75,10 +75,15 @@ pub use dialogs::{
     save_file_async, set_mock_dialog_path, FileDialogConfig,
 };
 pub use floating::{
-    all_monitors, clamp_rect_to_work_area, place_anchor_rect_avoid, place_cursor_monitor_avoid,
-    resolve_floating_placement, restore_from_relative_anchor, solve_edge_snap, work_area_for_point,
-    EdgeSnapResult, FloatingLiveSync, FloatingPlacementStrategy, FloatingWindowCapabilities,
-    FloatingWindowPolicy, MonitorWorkArea, RelativeMonitorAnchor, SnapEdge, WindowRole,
+    all_monitors, clamp_rect_to_work_area, enumerate_monitors, monitor_for_logical_point,
+    monitor_for_logical_point_in, monitor_for_physical_point, monitor_for_physical_point_in,
+    place_anchor_rect_avoid, place_cursor_monitor_avoid, resolve_floating_placement,
+    restore_from_relative_anchor, solve_edge_snap, win32_click_through_ex_style,
+    work_area_for_point, EdgeSnapResult, FloatingLiveSync, FloatingPlacementStrategy,
+    FloatingWindowCapabilities, FloatingWindowPolicy, FullscreenStateMachine, GhostPurpose,
+    MonitorBounds, MonitorWorkArea, RelativeMonitorAnchor, SnapEdge, Win32FullscreenRestore,
+    Win32FullscreenSnapshot, Win32FullscreenTransition, WindowRole, WIN32_WS_EX_LAYERED,
+    WIN32_WS_EX_NOACTIVATE, WIN32_WS_EX_TOOLWINDOW, WIN32_WS_EX_TOPMOST, WIN32_WS_EX_TRANSPARENT,
 };
 pub use latency::{LatencyTracker, BUDGET as LATENCY_BUDGET};
 pub use linux_backend::{

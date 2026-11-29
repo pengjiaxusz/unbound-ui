@@ -781,6 +781,16 @@ impl<A: Application> WindowedRunner<A> {
                     window.set_always_on_top(effective);
                     self.runtime.sync_window_always_on_top(effective);
                 }
+                crate::WindowCommand::SetFullscreen(fullscreen) => {
+                    window.set_fullscreen(fullscreen);
+                    self.runtime.sync_window_fullscreen(window.is_fullscreen());
+                }
+                crate::WindowCommand::SetWindowFullscreen { id, fullscreen } => {
+                    if id == WindowId(window.id().0 as u64) {
+                        window.set_fullscreen(fullscreen);
+                        self.runtime.sync_window_fullscreen(window.is_fullscreen());
+                    }
+                }
                 crate::WindowCommand::SetTaskbarProgress {
                     completed,
                     total,
@@ -2041,6 +2051,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         );
         self.runtime.context_mut().window_maximized = window.is_maximized();
         self.runtime.context_mut().window_always_on_top = window.is_always_on_top();
+        self.runtime.context_mut().window_fullscreen = window.is_fullscreen();
 
         // 3. 原生托管控制面网关与宿主帧回调先于运行时推进执行。
         if let Some(handle) = self.control_handle.as_ref() {

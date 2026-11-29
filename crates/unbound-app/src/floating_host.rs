@@ -9,7 +9,7 @@
 use rustc_hash::FxHashMap;
 use unbound_math::Vec2;
 use unbound_platform::{
-    FloatingPlacementStrategy, FloatingWindowCapabilities, FloatingWindowPolicy,
+    FloatingPlacementStrategy, FloatingWindowCapabilities, FloatingWindowPolicy, GhostPurpose,
     RelativeMonitorAnchor, ScreenRect, SurfaceAlpha, WindowBackdropMaterial, WindowConfig,
     WindowId, WindowPosition, WindowRole,
 };
@@ -29,6 +29,7 @@ pub fn effective_policy(
         skip_taskbar: policy.skip_taskbar && caps.supports_skip_taskbar,
         click_through: policy.click_through && caps.supports_click_through,
         draggable: policy.draggable,
+        ghost_purpose: policy.ghost_purpose,
     }
 }
 
@@ -51,6 +52,18 @@ pub struct FloatingHostState {
     pub generation: u64,
     /// 最近一次边缘磁吸后记录的相对显示器锚点（用于跨屏或工作区变化后恢复）。
     pub last_snap_anchor: Option<RelativeMonitorAnchor>,
+}
+
+impl FloatingHostState {
+    /// 返回幽灵窗口的语义用途标识（非幽灵窗或未指定用途时返回 `None`）。
+    #[must_use]
+    pub const fn ghost_purpose(&self) -> Option<GhostPurpose> {
+        if matches!(self.role, WindowRole::Ghost) {
+            self.requested_policy.ghost_purpose
+        } else {
+            None
+        }
+    }
 }
 
 /// Default physical pixel offset applied from the pointer to a drag proxy ghost window.
@@ -312,8 +325,72 @@ impl FloatingHost {
             .expect("drag proxy state was just inserted")
     }
 
-    /// Binds a newly created ghost window identifier to the pending drag proxy state.
+    /// 按幽灵窗用途筛选所有已注册窗口 ID，实现多类幽灵窗物理隔离查询。
+    #[must_use]
+    pub fn ghosts_with_purpose(&self, purpose: GhostPurpose) -> Vec<WindowId> {
+        self.entries
+            .values()
+            .filter(|state| state.ghost_purpose() == Some(purpose))
+            .map(|state| state.id)
+            .collect()
+    }
+
+    /// 查找首个匹配指定 [`GhostPurpose`] 的已注册幽灵窗 ID。
+    #[must_use]
+    pub fn find_ghost_by_purpose(&self, purpose: GhostPurpose) -> Option<WindowId> {
+        self.entries
+            .values()
+            .find(|state| state.ghost_purpose() == Some(purpose))
+            .map(|state| state.id)
+    }
+
+    /// 仅当目标幽灵窗归属指定 [`GhostPurpose`] 时更新其外框矩形，防止跨用途误改位置。
+    pub fn set_ghost_rect_for_purpose(
+        &mut self,
+        purpose: GhostPurpose,
+        id: WindowId,
+        rect: ScreenRect,
+    ) -> Option<ScreenRect> {
+        if self.entries.get(&id)?.ghost_purpose() != Some(purpose) {
+            return None;
+        }
+        self.set_outer_rect(id, rect)
+    }
+
+    /// 仅当目标幽灵窗归属指定 [`GhostPurpose`] 时更新其可见性，防止跨用途劫持显隐状态。
+    pub fn set_ghost_visible_for_purpose(
+        &mut self,
+        purpose: GhostPurpose,
+        id: WindowId,
+        visible: bool,
+    ) -> bool {
+        if self
+            .entries
+            .get(&id)
+            .is_none_or(|state| state.ghost_purpose() != Some(purpose))
+        {
+            return false;
+        }
+        self.set_visible(id, visible)
+    }
+
+    /// 将新建的拖拽代理幽灵窗绑定到待定拖拽代理状态。
+    ///
+    /// 仅允许绑定 `WindowRole::Ghost` 且用途为 `Some(GhostPurpose::DragProxy)` 或未指定用途
+    /// （兼容旧调用）的幽灵窗；其他明确用途（如 `TearOutPreview`、`Custom(_)`）将被拒绝，
+    /// 确保不同用途的幽灵窗绝不互相劫持。
     pub fn bind_drag_proxy_window(&mut self, id: WindowId) -> bool {
+        if let Some(entry) = self.entries.get(&id) {
+            if entry.role != WindowRole::Ghost {
+                return false;
+            }
+            if !matches!(
+                entry.requested_policy.ghost_purpose,
+                None | Some(GhostPurpose::DragProxy)
+            ) {
+                return false;
+            }
+        }
         let Some(proxy) = self.drag_proxy.as_mut() else {
             return false;
         };
@@ -324,6 +401,12 @@ impl FloatingHost {
         proxy.spawn_pending = false;
         let rect = proxy.outer_rect;
         let visible = proxy.visible;
+        if let Some(entry) = self.entries.get_mut(&id) {
+            if entry.requested_policy.ghost_purpose.is_none() {
+                entry.requested_policy.ghost_purpose = Some(GhostPurpose::DragProxy);
+                entry.effective_policy.ghost_purpose = Some(GhostPurpose::DragProxy);
+            }
+        }
         let _ = self.set_outer_rect(id, rect);
         let _ = self.set_visible(id, visible);
         true
@@ -387,7 +470,20 @@ impl FloatingWindowSpec {
         }
     }
 
-    /// Builds a non-activating, click-through, always-on-top ghost window spec for cross-screen drag proxies.
+    /// 构造带明确 [`GhostPurpose`] 的幽灵窗规格，在多窗口协调器中按用途物理隔离。
+    #[must_use]
+    pub fn ghost_with_purpose(
+        title: impl Into<String>,
+        width: u32,
+        height: u32,
+        purpose: GhostPurpose,
+    ) -> Self {
+        let mut spec = Self::ghost(title, width, height);
+        spec.config.floating_policy = FloatingWindowPolicy::ghost_with_purpose(purpose);
+        spec
+    }
+
+    /// 构造跨屏拖拽代理专用幽灵窗规格（用途固定为 [`GhostPurpose::DragProxy`]）。
     #[must_use]
     pub fn drag_proxy_ghost(
         title: impl Into<String>,
@@ -395,15 +491,8 @@ impl FloatingWindowSpec {
         height: u32,
         screen_pos: (i32, i32),
     ) -> Self {
-        let mut spec = Self::ghost(title, width.max(1), height.max(1));
-        spec.config.role = WindowRole::Ghost;
-        spec.config.floating_policy = FloatingWindowPolicy {
-            no_activate: true,
-            always_on_top: true,
-            skip_taskbar: true,
-            click_through: true,
-            draggable: false,
-        };
+        let mut spec =
+            Self::ghost_with_purpose(title, width.max(1), height.max(1), GhostPurpose::DragProxy);
         spec.config.position = WindowPosition::Physical {
             x: screen_pos.0,
             y: screen_pos.1,
@@ -441,6 +530,13 @@ impl FloatingWindowSpec {
     #[must_use]
     pub fn with_policy(mut self, policy: FloatingWindowPolicy) -> Self {
         self.config.floating_policy = policy;
+        self
+    }
+
+    /// 为浮窗规格附加幽灵窗用途标识。
+    #[must_use]
+    pub fn with_ghost_purpose(mut self, purpose: GhostPurpose) -> Self {
+        self.config.floating_policy.ghost_purpose = Some(purpose);
         self
     }
 
@@ -637,5 +733,76 @@ mod tests {
 
         assert_eq!(host.end_drag_proxy(), Some(ghost));
         assert!(host.drag_proxy().is_none());
+    }
+
+    #[test]
+    fn ghost_purpose_isolates_drag_proxy_tear_out_preview_and_custom_ghosts() {
+        let mut host = FloatingHost::new(FloatingWindowCapabilities::win32_full());
+        let source = WindowId(1);
+        let tear_id = WindowId(10);
+        let custom_id = WindowId(20);
+        let proxy_id = WindowId(30);
+
+        let tear_rect = ScreenRect::new(100, 100, 320, 200);
+        let custom_rect = ScreenRect::new(500, 300, 240, 160);
+        let proxy_rect = ScreenRect::new(800, 400, 196, 44);
+
+        host.register(
+            tear_id,
+            WindowRole::Ghost,
+            FloatingWindowPolicy::ghost_with_purpose(GhostPurpose::TearOutPreview),
+            tear_rect,
+            false,
+        );
+        host.register(
+            custom_id,
+            WindowRole::Ghost,
+            FloatingWindowPolicy::ghost_with_purpose(GhostPurpose::Custom(7)),
+            custom_rect,
+            true,
+        );
+
+        let _ = host.begin_drag_proxy(source, "Drag Proxy", proxy_rect, true);
+        // 拖拽代理不得绑定到 TearOutPreview 或 Custom 用途的幽灵窗。
+        assert!(!host.bind_drag_proxy_window(tear_id));
+        assert!(!host.bind_drag_proxy_window(custom_id));
+        assert_eq!(host.get(tear_id).unwrap().outer_rect, tear_rect);
+        assert!(!host.get(tear_id).unwrap().visible);
+        assert_eq!(host.get(custom_id).unwrap().outer_rect, custom_rect);
+        assert!(host.get(custom_id).unwrap().visible);
+
+        // 仅允许绑定到 DragProxy 用途的幽灵窗。
+        host.register(
+            proxy_id,
+            WindowRole::Ghost,
+            FloatingWindowPolicy::drag_proxy_default(),
+            proxy_rect,
+            true,
+        );
+        assert!(host.bind_drag_proxy_window(proxy_id));
+        assert_eq!(
+            host.find_ghost_by_purpose(GhostPurpose::DragProxy),
+            Some(proxy_id)
+        );
+        assert_eq!(
+            host.find_ghost_by_purpose(GhostPurpose::TearOutPreview),
+            Some(tear_id)
+        );
+        assert_eq!(
+            host.find_ghost_by_purpose(GhostPurpose::Custom(7)),
+            Some(custom_id)
+        );
+
+        // 跨用途定向修改位置与可见性必须被拒绝。
+        assert!(host
+            .set_ghost_rect_for_purpose(
+                GhostPurpose::TearOutPreview,
+                custom_id,
+                ScreenRect::new(0, 0, 10, 10)
+            )
+            .is_none());
+        assert!(!host.set_ghost_visible_for_purpose(GhostPurpose::Custom(99), custom_id, false));
+        assert_eq!(host.get(custom_id).unwrap().outer_rect, custom_rect);
+        assert!(host.get(custom_id).unwrap().visible);
     }
 }
