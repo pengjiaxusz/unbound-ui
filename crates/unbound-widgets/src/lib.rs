@@ -23,6 +23,7 @@ pub mod diff;
 pub mod docking_overlay;
 pub mod draw_list;
 pub mod ergonomics;
+pub mod inventory;
 pub mod primitive;
 pub mod procedural_grid;
 pub mod shell;
