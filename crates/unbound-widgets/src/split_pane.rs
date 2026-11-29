@@ -2,16 +2,13 @@
 //!
 //! 该控件仅持有*分割关系*而非面板内容。调用方自行在 [`SplitLayout::first`] 与
 //! [`SplitLayout::second`] 内布局内容；分割面板仅保证两个矩形永不重叠、
-//! 分隔条可通过调整尺寸光标命中测试，且拖拽时保留最小尺寸约束。
+//! 分隔条可通过调整尺寸光标命中测试，且拖拽时保留最小尺寸与比例双钳制约束。
 //!
-//!
-//!
-//! 比例保存在状态中，几何信息保存在描述符中：移动分隔条只是纯粹更新 `state.ratio = …`，
-//! 因此动画可直接驱动同一字段而无需触碰布局树。
-//!
+//! 比例保存在状态中，几何信息保存在描述符中：移动分隔条在拖动期间仅更新临时预览比例，
+//! 释放时单次提交；非拖动期间外部受控比例每帧同步，确保外部布局变更或撤销立即生效。
 
-use std::sync::Arc;
 use core::fmt;
+use std::sync::Arc;
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -28,27 +25,27 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 分隔条的可交互厚度（逻辑像素）。
 ///
-/// 视觉上只画 1px 分隔线（WinUI `SplitViewLeftBorderThemeThickness = 0,0,1,0`），
-/// 其余宽度全部让给指针命中：1px 的线抓不住，但也不该把分隔条画成 8px 粗条。
+/// 视觉上只画 1px–2px 分隔线，其余宽度全部让给指针命中（6px–8px）：
+/// 1px 的线抓不住，但也不该把分隔条画成粗条。
 pub const SPLIT_HANDLE: f32 = 8.0;
 
-/// 分隔线厚度。
-///
-/// WinUI `SplitViewLeftBorderThemeThickness` / `SplitViewRightBorderThemeThickness`
-/// 都是 1px——分割面板只表达一条极细的分界，不画实体轨道。
+/// 分隔线静态视觉厚度（逻辑像素）。
 pub const SPLIT_DIVIDER: f32 = 1.0;
 
 /// 展开态面板宽度（WinUI `SplitViewOpenPaneThemeLength = 320`）。
-///
-/// Overlay / CompactOverlay / CompactInline 三种模式展开时面板都占 320；
-/// 折叠后保留 [`SPLIT_MIN_PANE`]（= `SplitViewCompactPaneThemeLength`）的紧凑导轨。
 pub const SPLIT_OPEN_PANE: f32 = 320.0;
 
-/// 调用方未指定时面板的最小长度。
-///
-/// 48 与 WinUI `SplitViewCompactPaneThemeLength` 一致：紧凑导轨正是这个宽度，
-/// 因此把它当作最小可用面板宽度不会与系统观感冲突。
+/// 底层 [`SplitPaneDesc`] 调用方未指定时的最小面板长度。
 pub const SPLIT_MIN_PANE: f32 = 48.0;
+
+/// 交互式 [`SplitPane`] 默认最小分割比例。
+pub const SPLIT_DEFAULT_MIN_RATIO: f32 = 0.20;
+
+/// 交互式 [`SplitPane`] 默认最大分割比例。
+pub const SPLIT_DEFAULT_MAX_RATIO: f32 = 0.80;
+
+/// 交互式 [`SplitPane`] 默认最小单栏物理/逻辑像素长度。
+pub const SPLIT_DEFAULT_MIN_PANE_EXTENT: f32 = 180.0;
 
 /// 键盘微调占分割区域的比例。
 const KEY_STEP: f32 = 0.02;
@@ -91,16 +88,20 @@ pub struct SplitPaneDesc {
     pub min_ratio: f32,
     /// 允许的最大分割比例（`0.0..=1.0`）。
     pub max_ratio: f32,
-    /// 分隔条命中热区厚度（像素，如 `4.0..=8.0`）。
+    /// 分隔条命中热区厚度（像素，如 `6.0..=8.0`）。
     pub handle_size: f32,
-    /// 分隔细线视觉厚度（像素，如 `1.0..=2.0`）。
+    /// 分隔细线静态视觉厚度（像素，如 `1.0..=2.0`）。
     pub divider_size: f32,
+    /// 拖拽接近等分位（`0.5`）时是否启用磁吸（阈值 `handle_size * 2.0`）。
+    pub snap_to_equal: bool,
+    /// 水平分栏时纵向分隔条的顶部死区高度（像素，默认 `0.0`，用于避让顶部标签栏）。
+    pub top_dead_zone: f32,
     /// 绘制顺序键。
     pub z: u16,
 }
 
 impl SplitPaneDesc {
-    /// 使用默认尺寸创建的分割面板。
+    /// 使用默认尺寸创建的底层分割面板描述符。
     #[must_use]
     pub fn new(rect: Rect, axis: ScrollAxis) -> Self {
         Self {
@@ -112,6 +113,8 @@ impl SplitPaneDesc {
             max_ratio: 1.0,
             handle_size: SPLIT_HANDLE,
             divider_size: SPLIT_DIVIDER,
+            snap_to_equal: false,
+            top_dead_zone: 0.0,
             z: 400,
         }
     }
@@ -180,6 +183,20 @@ impl SplitPaneDesc {
         self
     }
 
+    /// 开启或关闭等分位磁吸（阈值 `handle_size * 2.0`）。
+    #[must_use]
+    pub fn with_snap_to_equal(mut self, enabled: bool) -> Self {
+        self.snap_to_equal = enabled;
+        self
+    }
+
+    /// 设置水平分栏纵向分隔条的顶部死区高度（像素）。
+    #[must_use]
+    pub fn with_top_dead_zone(mut self, top_dead_zone: f32) -> Self {
+        self.top_dead_zone = top_dead_zone.max(0.0);
+        self
+    }
+
     /// 面板是否按从左到右排列。
     #[must_use]
     pub fn is_horizontal(&self) -> bool {
@@ -196,7 +213,28 @@ impl SplitPaneDesc {
         }
     }
 
-    /// 扣除分隔条后可用于面板的总长度。
+    /// 等分磁吸像素阈值（`handle_size * 2.0`）。
+    #[must_use]
+    pub fn snap_threshold_px(&self) -> f32 {
+        self.handle_size * 2.0
+    }
+
+    /// 扣除顶部死区后的有效可交互分隔条矩形（仅对水平分栏的纵向分隔条裁切顶部）。
+    #[must_use]
+    pub fn interactive_gutter(&self, gutter: Rect) -> Rect {
+        if !self.is_horizontal() {
+            return gutter;
+        }
+        let dead = self.top_dead_zone.max(0.0).min(gutter.size.y);
+        Rect::new(
+            gutter.origin.x,
+            gutter.origin.y + dead,
+            gutter.size.x,
+            (gutter.size.y - dead).max(0.0),
+        )
+    }
+
+    /// 扣除分隔条后可用于面板的总长度（`pair_extent`）。
     #[must_use]
     pub fn split_length(&self) -> f32 {
         let total = if self.is_horizontal() {
@@ -207,10 +245,10 @@ impl SplitPaneDesc {
         (total - self.handle_size).max(0.0)
     }
 
-    /// 最小面板尺寸允许的比例范围。
+    /// 比例范围与最小像素双重钳制后允许的有效比例区间。
     ///
-    /// 当两个最小值无法同时满足时，范围会坍缩到中点使两面板均匀收缩：
-    /// 完全拒绝分割比违背本就无法满足的约束更糟糕。
+    /// 当 `min_first + min_second > pair_extent`（含 `2.0 * min_pane_extent > pair_extent`）时，
+    /// 最小像素约束自动退化为 `pair_extent / 2.0`，使两侧面板保持等分而非越界。
     #[must_use]
     pub fn ratio_bounds(&self) -> (f32, f32) {
         let r_low = self.min_ratio.clamp(0.0, 1.0);
@@ -224,8 +262,16 @@ impl SplitPaneDesc {
                 (r_low, r_high)
             };
         }
-        let px_low = (self.min_first / length).clamp(0.0, 1.0);
-        let px_high = (1.0 - self.min_second / length).clamp(0.0, 1.0);
+        let min_first = self.min_first.max(0.0);
+        let min_second = self.min_second.max(0.0);
+        let (eff_first, eff_second) = if min_first + min_second > length {
+            let half = length * 0.5;
+            (half, half)
+        } else {
+            (min_first, min_second)
+        };
+        let px_low = (eff_first / length).clamp(0.0, 1.0);
+        let px_high = (1.0 - eff_second / length).clamp(0.0, 1.0);
         let low = px_low.max(r_low);
         let high = px_high.min(r_high);
         if low > high {
@@ -243,7 +289,7 @@ impl SplitPaneDesc {
         ratio.clamp(low, high)
     }
 
-    /// 将指针位置转换为沿分割轴的比例。
+    /// 将指针位置转换为沿分割轴的比例（直接按起点偏移换算）。
     #[must_use]
     pub fn ratio_at(&self, pointer: Vec2) -> f32 {
         let length = self.split_length();
@@ -257,15 +303,44 @@ impl SplitPaneDesc {
         };
         self.clamp_ratio(offset / length)
     }
+
+    /// 将指针位置按分隔条中心对称换算为目标比例，并应用双钳制与等分磁吸。
+    ///
+    /// 返回 `(最终比例, 是否触发等分磁吸)`。
+    #[must_use]
+    pub fn resolve_drag_ratio(&self, pointer: Vec2) -> (f32, bool) {
+        let length = self.split_length();
+        if length <= 0.0 {
+            return (self.clamp_ratio(0.5), false);
+        }
+        let center_offset = if self.is_horizontal() {
+            pointer.x - self.rect.origin.x - self.handle_size * 0.5
+        } else {
+            pointer.y - self.rect.origin.y - self.handle_size * 0.5
+        };
+        let clamped = self.clamp_ratio(center_offset / length);
+        if self.snap_to_equal {
+            let equal_ratio = self.clamp_ratio(0.5);
+            let dist_px = (clamped - equal_ratio).abs() * length;
+            if dist_px <= self.snap_threshold_px() {
+                return (equal_ratio, true);
+            }
+        }
+        (clamped, false)
+    }
 }
 
 /// 分割面板的实时状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SplitPaneState {
-    /// 第一个面板所占分割区域的比例（`0.0..=1.0`）。
+    /// 第一个面板已提交（或外部受控同步）的分割比例（`0.0..=1.0`）。
     pub ratio: f32,
+    /// 拖拽过程中的临时预览比例（松手提交后清空）。
+    pub preview_ratio: Option<f32>,
     /// 分隔条当前是否正在被拖拽。
     pub dragging: bool,
+    /// 拖拽过程中当前是否处于等分磁吸状态。
+    pub snapped: bool,
     /// 被折叠为零的面板（若有）。
     pub collapsed: Option<SplitSide>,
     drag_origin: Option<f32>,
@@ -283,15 +358,30 @@ impl SplitPaneState {
     pub fn new(ratio: f32) -> Self {
         Self {
             ratio: ratio.clamp(0.0, 1.0),
+            preview_ratio: None,
             dragging: false,
+            snapped: false,
             collapsed: None,
             drag_origin: None,
         }
     }
 
-    /// 经夹紧与折叠处理后，面板当前实际使用的比例。
+    /// 非拖动状态时同步外部传入的受控比例；拖动期间忽略外部覆盖以保护实时预览。
+    pub fn sync_controlled_ratio(&mut self, desc: &SplitPaneDesc, controlled_ratio: f32) {
+        if self.dragging {
+            return;
+        }
+        self.ratio = desc.clamp_ratio(controlled_ratio);
+        self.preview_ratio = None;
+        self.snapped = false;
+    }
+
+    /// 经夹紧、预览与折叠处理后，面板当前实际使用的比例。
     #[must_use]
     pub fn effective_ratio(&self, desc: &SplitPaneDesc) -> f32 {
+        if self.dragging {
+            return desc.clamp_ratio(self.preview_ratio.unwrap_or(self.ratio));
+        }
         match self.collapsed {
             Some(SplitSide::First) => 0.0,
             Some(SplitSide::Second) => 1.0,
@@ -326,33 +416,78 @@ impl SplitPaneState {
         }
     }
 
-    /// 在按下时捕获指针。
+    /// 在按下时捕获指针并初始化预览比例。
     pub fn begin_drag(&mut self, desc: &SplitPaneDesc, pointer: Vec2) {
         self.dragging = true;
+        self.snapped = false;
         self.drag_origin = Some(if desc.is_horizontal() {
             pointer.x
         } else {
             pointer.y
         });
         // 拖拽已折叠的分割面板意味着将其展开：拒绝移动的分隔条会让用户以为坏掉了，而非“已锁定”。
-        //
         self.collapsed = None;
+        self.preview_ratio = Some(desc.clamp_ratio(self.ratio));
     }
 
-    /// 根据指针位置更新比例。
+    /// 拖动过程中仅更新临时预览比例（实时渲染跟随，不覆写已提交的 `ratio`）。
+    pub fn drag_to_preview(&mut self, desc: &SplitPaneDesc, pointer: Vec2) {
+        if !self.dragging {
+            return;
+        }
+        let (next, snapped) = desc.resolve_drag_ratio(pointer);
+        self.preview_ratio = Some(next);
+        self.snapped = snapped;
+    }
+
+    /// 根据指针位置直接更新比例（保留底层兼容接口）。
     ///
     /// 比例直接跟随指针而非累加增量，因此丢帧或合并移动事件绝不会让分隔条落后于光标。
     pub fn drag_to(&mut self, desc: &SplitPaneDesc, pointer: Vec2) {
         if !self.dragging {
             return;
         }
-        self.ratio = desc.ratio_at(pointer);
+        let next = desc.ratio_at(pointer);
+        self.ratio = next;
+        self.preview_ratio = Some(next);
+        self.snapped = false;
     }
 
-    /// 释放指针。
-    pub fn end_drag(&mut self) {
+    /// 结束拖拽并提交预览比例；若预览值相对拖拽前发生变化则返回单次提交的新比例。
+    pub fn commit_drag(&mut self, desc: &SplitPaneDesc) -> Option<f32> {
+        if !self.dragging {
+            return None;
+        }
+        let before = desc.clamp_ratio(self.ratio);
+        let committed = desc.clamp_ratio(self.preview_ratio.unwrap_or(self.ratio));
+        self.ratio = committed;
+        self.preview_ratio = None;
         self.dragging = false;
+        self.snapped = false;
         self.drag_origin = None;
+        ((committed - before).abs() > 1e-5).then_some(committed)
+    }
+
+    /// 释放指针（提交已有预览比例并清理拖拽状态）。
+    pub fn end_drag(&mut self) {
+        if let Some(preview) = self.preview_ratio.take() {
+            self.ratio = preview.clamp(0.0, 1.0);
+        }
+        self.dragging = false;
+        self.snapped = false;
+        self.drag_origin = None;
+    }
+
+    /// 一键复位至等分比例（`0.5`，按当前约束钳制），返回复位后的比例。
+    pub fn reset_to_equal(&mut self, desc: &SplitPaneDesc) -> f32 {
+        let target = desc.clamp_ratio(0.5);
+        self.ratio = target;
+        self.preview_ratio = None;
+        self.dragging = false;
+        self.snapped = false;
+        self.collapsed = None;
+        self.drag_origin = None;
+        target
     }
 
     /// 折叠指定侧；若已折叠则展开。
@@ -363,6 +498,8 @@ impl SplitPaneState {
             Some(side)
         };
         self.dragging = false;
+        self.preview_ratio = None;
+        self.snapped = false;
         self.drag_origin = None;
     }
 
@@ -378,6 +515,8 @@ impl SplitPaneState {
             return;
         }
         self.collapsed = None;
+        self.preview_ratio = None;
+        self.snapped = false;
         self.ratio = desc.clamp_ratio(self.ratio + pixels / length);
     }
 
@@ -446,7 +585,7 @@ pub fn reduce_split_key(desc: &SplitPaneDesc, state: &mut SplitPaneState, key: S
 pub struct SplitPaneTokens {
     /// 分隔条轨道。
     pub track: Token,
-    /// 悬停或拖拽时的分隔条轨道。
+    /// 悬停、拖拽或磁吸时的分隔条轨道。
     pub track_active: Token,
     /// 抓手把手。
     pub grip: Token,
@@ -461,11 +600,9 @@ impl SplitPaneTokens {
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            // 空闲态是一条极细分隔线：WinUI 的 SplitView 分隔由 `SplitViewLeftBorderThemeThickness`
-            // 的 1px 描边表达，框架里对应的语义色是 `DIVIDER`（而不是实心凹陷表面）。
+            // 空闲态是一条极细分隔线，使用语义令牌 `DIVIDER`。
             track: Token::DIVIDER,
-            // 悬停或拖动时升为强调色 `AccentFillColorDefault`（= `PRIMARY`），
-            // 与焦点环、拖放预览使用同一套强调色节奏。
+            // 悬停、拖动或磁吸时升为强调色 `PRIMARY`。
             track_active: Token::PRIMARY,
             grip: Token::OUTLINE,
             grip_active: Token::PRIMARY,
@@ -502,9 +639,11 @@ fn draw_split_pane_with_gutter(
     if let Some(gutter) = gutter_override.filter(|g| g.width() > 0.0 && g.height() > 0.0) {
         layout.gutter = gutter;
     }
+    let interactive_gutter = desc.interactive_gutter(layout.gutter);
     let disabled = control.disabled;
-    let active =
-        matches!(control.phase, PointerPhase::Hovered | PointerPhase::Pressed) || state.dragging;
+    let active = matches!(control.phase, PointerPhase::Hovered | PointerPhase::Pressed)
+        || state.dragging
+        || state.snapped;
 
     let track = if disabled {
         Token::CONTROL_DISABLED_BG
@@ -522,36 +661,40 @@ fn draw_split_pane_with_gutter(
     };
 
     let mut primitives = Vec::with_capacity(5);
-    // 空闲态绘制 1px–2px 视觉细线，悬停或拖拽时适当加粗并切换高亮令牌以提供清晰反馈。
-    // 圆角 0 对应 WinUI `SplitViewPaneRootCornerRadius = 0`——分隔线是直线，不是胶囊。
+    // 静态绘制 1px–2px 视觉细线；悬停/拖拽高亮至 2px，磁吸态高亮至 3px 主题色。
     let base_divider = desc.divider_size.clamp(1.0, 2.0).min(desc.handle_size);
-    let divider_thickness = if active && !disabled {
+    let divider_thickness = if disabled {
+        base_divider
+    } else if state.dragging && state.snapped {
+        3.0_f32.min(desc.handle_size).max(base_divider)
+    } else if active {
         base_divider.max(2.0).min(desc.handle_size)
     } else {
         base_divider
     };
     let divider = if desc.is_horizontal() {
         Rect::new(
-            layout.gutter.origin.x + (layout.gutter.size.x - divider_thickness) * 0.5,
-            layout.gutter.origin.y,
+            interactive_gutter.origin.x + (interactive_gutter.size.x - divider_thickness) * 0.5,
+            interactive_gutter.origin.y,
             divider_thickness,
-            layout.gutter.size.y,
+            interactive_gutter.size.y,
         )
     } else {
         Rect::new(
-            layout.gutter.origin.x,
-            layout.gutter.origin.y + (layout.gutter.size.y - divider_thickness) * 0.5,
-            layout.gutter.size.x,
+            interactive_gutter.origin.x,
+            interactive_gutter.origin.y + (interactive_gutter.size.y - divider_thickness) * 0.5,
+            interactive_gutter.size.x,
             divider_thickness,
         )
     };
-    primitives.push(surface(divider, 0.0, track, desc.z));
+    if divider.width() > 0.0 && divider.height() > 0.0 {
+        primitives.push(surface(divider, 0.0, track, desc.z));
+    }
 
-    // 沿分隔条的三个圆点无需字形即可提供拖拽视觉提示，因此即使字体缺少“⋮”也能渲染出可用把手。
-    //
+    // 沿分隔条的三个圆点无需字形即可提供拖拽视觉提示。
     let (cx, cy) = (
-        layout.gutter.origin.x + layout.gutter.size.x * 0.5,
-        layout.gutter.origin.y + layout.gutter.size.y * 0.5,
+        interactive_gutter.origin.x + interactive_gutter.size.x * 0.5,
+        interactive_gutter.origin.y + interactive_gutter.size.y * 0.5,
     );
     let dot = (desc.handle_size * 0.22).clamp(1.0, 2.5);
     for offset in [-1.0f32, 0.0, 1.0] {
@@ -560,10 +703,10 @@ fn draw_split_pane_with_gutter(
         } else {
             Vec2::new(cx + offset * dot * 3.0, cy)
         };
-        if desc.is_horizontal() && layout.gutter.size.y < dot * 9.0 {
+        if desc.is_horizontal() && interactive_gutter.size.y < dot * 9.0 {
             continue;
         }
-        if !desc.is_horizontal() && layout.gutter.size.x < dot * 9.0 {
+        if !desc.is_horizontal() && interactive_gutter.size.x < dot * 9.0 {
             continue;
         }
         primitives.push(dot_primitive(centre, dot, grip_color, desc.z));
@@ -571,7 +714,7 @@ fn draw_split_pane_with_gutter(
 
     // 焦点环始终输出；聚焦仅改变其不透明度。
     primitives.push(crate::primitive::focus_ring(
-        layout.gutter.inflate(1.0),
+        interactive_gutter.inflate(1.0),
         3.0,
         tokens.focus_ring,
         2.0,
@@ -579,12 +722,13 @@ fn draw_split_pane_with_gutter(
         control.focused,
     ));
 
-    let hit = (!disabled).then(|| {
-        HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), layout.gutter)
-            .with_cursor(desc.cursor())
-    });
+    let hit = (!disabled && interactive_gutter.width() > 0.0 && interactive_gutter.height() > 0.0)
+        .then(|| {
+            HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), interactive_gutter)
+                .with_cursor(desc.cursor())
+        });
     let percent = (state.effective_ratio(desc) * 100.0).round();
-    let mut a11y = A11yNode::new(Role::Splitter, "", layout.gutter)
+    let mut a11y = A11yNode::new(Role::Splitter, "", interactive_gutter)
         .clickable()
         .disabled(disabled);
     a11y.value = format!("{percent:.0}%");
@@ -623,14 +767,6 @@ fn dot_primitive(centre: Vec2, radius: f32, color: Token, z: u16) -> GpuPrimitiv
 }
 
 /// 若调用方希望由分割面板绘制背景，则输出两个面板的底色。
-///
-/// 多数调用方会自绘面板；提供此辅助函数是为了让裸分割面板
-/// 也能显示两侧区域，而非一整块透明矩形。
-///
-/// 令牌选择对齐 WinUI `SplitView`：`fill` 是面板底色，对应模板的 `PaneBackground`
-/// （`SURFACE_RAISED`）；`surface_token` 是面板 1px 描边，对应
-/// `SplitViewLeftBorderThemeThickness`；Overlay 模式的遮罩层用 `OVERLAY_BG`
-/// （模板的 `SplitViewLightDismissOverlayBackground`）。
 #[must_use]
 pub fn emit_split_pane_panes(
     desc: &SplitPaneDesc,
@@ -672,20 +808,18 @@ pub fn emit_split_pane_panes(
     }
 }
 
-
-
-/// 开箱即用的可交互分割面板组件。
+/// 开箱即用的受控可交互分割面板组件。
 ///
-/// 封装 [`SplitPaneDesc`]、初始比例、最小/最大比例钳制、配色令牌与比例变更回调：
-/// - 内置水平/垂直分隔热区（默认 `8px` 命中带与 `1px–2px` 视觉细线）；
-/// - 自动发射双向缩放光标（`ResizeEastWest` / `ResizeNorthSouth`）；
-/// - 悬停与拖拽时自动切换高亮令牌与视觉细线反馈；
-/// - 支持最小/最大比例与像素下限双重钳制，并在有效比例变化时触发 `on_ratio_change` 回调。
+/// 封装 [`SplitPaneDesc`]、受控比例、双钳制（默认 `[0.20, 0.80]` + `180px` 最小单栏）、
+/// 等分磁吸、双击复位、顶部死区与预览/提交分离回调：
+/// - 静态绘制 `1px–2px` 细线，悬停/拖拽/磁吸高亮 `2px–3px` 主题色，命中热区 `6px–8px`；
+/// - 拖动过程中仅更新临时预览比例并触发 `on_ratio_change`，松手时单次触发 `on_ratio_commit`；
+/// - 双击分隔条一键复位 `0.5` 并触发单次提交。
 #[derive(Clone)]
 pub struct SplitPane {
     /// 底层分割面板几何与约束描述符。
     pub desc: SplitPaneDesc,
-    /// 首次挂载时的默认分割比例（`0.0..=1.0`）。
+    /// 受控分割比例（`0.0..=1.0`，非拖动期间每帧同步至 [`SplitPaneState`]）。
     pub initial_ratio: f32,
     /// 配色令牌。
     pub tokens: SplitPaneTokens,
@@ -697,8 +831,10 @@ pub struct SplitPane {
     pub pane_border: Token,
     /// 可选的外部布局分隔条矩形（缺省时由 `desc.rect` 与当前比例推算）。
     pub gutter_rect: Option<Rect>,
-    /// 比例变更回调。
+    /// 实时预览比例变更回调（拖拽预览、双击复位与键盘微调时调用）。
     on_ratio_change: Option<Arc<dyn Fn(f32) + Send + Sync>>,
+    /// 单次提交回调（拖拽松手、双击复位与键盘微调时触发）。
+    on_ratio_commit: Option<Arc<dyn Fn(f32) + Send + Sync>>,
 }
 
 impl fmt::Debug for SplitPane {
@@ -709,16 +845,23 @@ impl fmt::Debug for SplitPane {
             .field("tokens", &self.tokens)
             .field("paint_panes", &self.paint_panes)
             .field("has_on_ratio_change", &self.on_ratio_change.is_some())
+            .field("has_on_ratio_commit", &self.on_ratio_commit.is_some())
             .finish()
     }
 }
 
 impl SplitPane {
-    /// 创建指定轴向的交互式分割面板。
+    /// 创建指定轴向的受控交互式分割面板。
+    ///
+    /// 默认启用 `[0.20, 0.80]` 比例钳制、`180.0` 最小面板像素与等分磁吸。
     #[must_use]
     pub fn new(axis: ScrollAxis) -> Self {
+        let desc = SplitPaneDesc::new(Rect::ZERO, axis)
+            .with_ratio_bounds(SPLIT_DEFAULT_MIN_RATIO, SPLIT_DEFAULT_MAX_RATIO)
+            .with_minimums(SPLIT_DEFAULT_MIN_PANE_EXTENT, SPLIT_DEFAULT_MIN_PANE_EXTENT)
+            .with_snap_to_equal(true);
         Self {
-            desc: SplitPaneDesc::new(Rect::ZERO, axis),
+            desc,
             initial_ratio: 0.5,
             tokens: SplitPaneTokens::standard(),
             paint_panes: false,
@@ -726,6 +869,7 @@ impl SplitPane {
             pane_border: Token::DIVIDER,
             gutter_rect: None,
             on_ratio_change: None,
+            on_ratio_commit: None,
         }
     }
 
@@ -756,7 +900,7 @@ impl SplitPane {
         pane
     }
 
-    /// 设置初始分割比例（`0.0..=1.0`）。
+    /// 设置受控分割比例（`0.0..=1.0`）。
     #[must_use]
     pub fn with_ratio(mut self, ratio: f32) -> Self {
         self.initial_ratio = ratio.clamp(0.0, 1.0);
@@ -791,7 +935,7 @@ impl SplitPane {
         self
     }
 
-    /// 设置分隔热区厚度（逻辑像素，建议 `4.0..=8.0`）。
+    /// 设置分隔热区厚度（逻辑像素，建议 `6.0..=8.0`）。
     #[must_use]
     pub fn with_handle_size(mut self, handle_size: f32) -> Self {
         self.desc = self.desc.with_handle(handle_size);
@@ -802,6 +946,20 @@ impl SplitPane {
     #[must_use]
     pub fn with_divider_size(mut self, divider_size: f32) -> Self {
         self.desc = self.desc.with_divider_size(divider_size);
+        self
+    }
+
+    /// 开启或关闭等分位磁吸（阈值 `handle_size * 2.0`）。
+    #[must_use]
+    pub fn with_snap_to_equal(mut self, enabled: bool) -> Self {
+        self.desc = self.desc.with_snap_to_equal(enabled);
+        self
+    }
+
+    /// 设置水平分栏纵向分隔条的顶部死区高度（像素，默认 `0.0`）。
+    #[must_use]
+    pub fn with_top_dead_zone(mut self, top_dead_zone: f32) -> Self {
+        self.desc = self.desc.with_top_dead_zone(top_dead_zone);
         self
     }
 
@@ -828,10 +986,17 @@ impl SplitPane {
         self
     }
 
-    /// 注册比例变更回调（在拖拽或键盘微调导致有效比例变更时调用）。
+    /// 注册比例预览/变更回调（在拖拽预览、双击复位或键盘微调导致有效比例变更时调用）。
     #[must_use]
     pub fn on_ratio_change(mut self, cb: impl Fn(f32) + Send + Sync + 'static) -> Self {
         self.on_ratio_change = Some(Arc::new(cb));
+        self
+    }
+
+    /// 注册单次提交回调（拖拽松手、双击复位或键盘微调完成时触发，适合写回外部受控状态或撤销栈）。
+    #[must_use]
+    pub fn on_ratio_commit(mut self, cb: impl Fn(f32) + Send + Sync + 'static) -> Self {
+        self.on_ratio_commit = Some(Arc::new(cb));
         self
     }
 
@@ -843,12 +1008,19 @@ impl SplitPane {
         state.layout(&desc)
     }
 
-    /// 判断当前是否应响应比例变更并触发回调。
+    /// 触发实时预览变更回调。
     fn notify_if_changed(&self, prev_ratio: f32, new_ratio: f32) {
         if (new_ratio - prev_ratio).abs() > 1e-5 {
             if let Some(cb) = &self.on_ratio_change {
                 cb(new_ratio);
             }
+        }
+    }
+
+    /// 触发单次提交回调。
+    fn notify_commit(&self, committed_ratio: f32) {
+        if let Some(cb) = &self.on_ratio_commit {
+            cb(committed_ratio);
         }
     }
 }
@@ -861,7 +1033,10 @@ impl UiWidget for SplitPane {
     }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        Vec2::new(self.desc.rect.width().max(240.0), self.desc.rect.height().max(160.0))
+        Vec2::new(
+            self.desc.rect.width().max(240.0),
+            self.desc.rect.height().max(160.0),
+        )
     }
 
     fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
@@ -870,13 +1045,22 @@ impl UiWidget for SplitPane {
         let prev_ratio = state.effective_ratio(&desc);
         let prev_dragging = state.dragging;
         let prev_collapsed = state.collapsed;
+        let prev_snapped = state.snapped;
+        let mut committed: Option<f32> = None;
 
         match event {
             WidgetInputEvent::PointerDown { pos, click_count } => {
-                let gutter = state.layout(&desc).gutter;
-                if gutter.contains_point(*pos) {
+                let base_gutter = self
+                    .gutter_rect
+                    .filter(|g| g.width() > 0.0 && g.height() > 0.0)
+                    .unwrap_or_else(|| state.layout(&desc).gutter);
+                let hit_gutter = desc.interactive_gutter(base_gutter);
+                if hit_gutter.contains_point(*pos) {
                     if *click_count >= 2 {
-                        state.toggle_collapsed(SplitSide::Second);
+                        let reset_ratio = state.reset_to_equal(&desc);
+                        if (reset_ratio - prev_ratio).abs() > 1e-5 {
+                            committed = Some(reset_ratio);
+                        }
                     } else {
                         state.begin_drag(&desc, *pos);
                     }
@@ -884,12 +1068,12 @@ impl UiWidget for SplitPane {
             }
             WidgetInputEvent::PointerDrag { pos } => {
                 if state.dragging {
-                    state.drag_to(&desc, *pos);
+                    state.drag_to_preview(&desc, *pos);
                 }
             }
             WidgetInputEvent::PointerUp { .. } => {
                 if state.dragging {
-                    state.end_drag();
+                    committed = state.commit_drag(&desc);
                 }
             }
             WidgetInputEvent::KeyDown(chord) if !chord.ctrl && !chord.alt && !chord.meta => {
@@ -901,7 +1085,9 @@ impl UiWidget for SplitPane {
                     _ => None,
                 };
                 if let Some(k) = split_key {
-                    let _ = reduce_split_key(&desc, state, k);
+                    if reduce_split_key(&desc, state, k) {
+                        committed = Some(state.effective_ratio(&desc));
+                    }
                 }
             }
             _ => {}
@@ -909,9 +1095,14 @@ impl UiWidget for SplitPane {
 
         let new_ratio = state.effective_ratio(&desc);
         self.notify_if_changed(prev_ratio, new_ratio);
+        if let Some(ratio) = committed {
+            self.notify_commit(ratio);
+        }
         (new_ratio - prev_ratio).abs() > 1e-5
             || state.dragging != prev_dragging
             || state.collapsed != prev_collapsed
+            || state.snapped != prev_snapped
+            || committed.is_some()
     }
 
     fn emit_laid_out(
@@ -924,14 +1115,8 @@ impl UiWidget for SplitPane {
     ) -> WidgetOutput {
         let mut desc = self.desc.clone();
         desc.rect = rect;
-        let mut out = draw_split_pane_with_gutter(
-            node,
-            &desc,
-            state,
-            control,
-            self.tokens,
-            self.gutter_rect,
-        );
+        let mut out =
+            draw_split_pane_with_gutter(node, &desc, state, control, self.tokens, self.gutter_rect);
         if self.paint_panes {
             let panes = emit_split_pane_panes(&desc, state, self.pane_fill, self.pane_border);
             let mut merged = Vec::with_capacity(panes.primitives.len() + out.primitives.len());
@@ -1151,22 +1336,30 @@ mod tests {
     }
 
     #[test]
-    fn split_pane_widget_drags_clamps_and_fires_callback() {
+    fn split_pane_widget_drags_clamps_and_fires_preview_and_commit_callbacks() {
         use std::sync::atomic::{AtomicU32, Ordering};
-        let calls = Arc::new(AtomicU32::new(0));
-        let last_ratio = Arc::new(std::sync::Mutex::new(0.0_f32));
-        let calls_c = Arc::clone(&calls);
-        let last_c = Arc::clone(&last_ratio);
+        let preview_calls = Arc::new(AtomicU32::new(0));
+        let commit_calls = Arc::new(AtomicU32::new(0));
+        let last_preview = Arc::new(std::sync::Mutex::new(0.0_f32));
+        let last_commit = Arc::new(std::sync::Mutex::new(0.0_f32));
+        let preview_calls_c = Arc::clone(&preview_calls);
+        let commit_calls_c = Arc::clone(&commit_calls);
+        let last_preview_c = Arc::clone(&last_preview);
+        let last_commit_c = Arc::clone(&last_commit);
 
-        let rect = Rect::new(0.0, 0.0, 400.0, 200.0);
+        let rect = Rect::new(0.0, 0.0, 1000.0, 200.0);
         let widget = SplitPane::with_rect(rect, ScrollAxis::Horizontal)
             .with_ratio(0.5)
             .with_ratio_bounds(0.2, 0.8)
             .with_handle_size(8.0)
             .with_divider_size(2.0)
             .on_ratio_change(move |r| {
-                calls_c.fetch_add(1, Ordering::Relaxed);
-                *last_c.lock().expect("lock") = r;
+                preview_calls_c.fetch_add(1, Ordering::Relaxed);
+                *last_preview_c.lock().expect("lock") = r;
+            })
+            .on_ratio_commit(move |r| {
+                commit_calls_c.fetch_add(1, Ordering::Relaxed);
+                *last_commit_c.lock().expect("lock") = r;
             });
 
         let mut engine = unbound_text::TextEngine::new();
@@ -1194,12 +1387,12 @@ mod tests {
             SplitPaneTokens::standard().track_active.raw() as u32
         );
 
-        // 拖拽至最右侧，应被 max_ratio=0.8 钳制并触发回调。
+        // 拖拽至最右侧：预览比例被 max_ratio=0.8 钳制，松手前不触发 commit。
         let _ = widget.reduce(
             &mut state,
             rect,
             &WidgetInputEvent::PointerDown {
-                pos: Vec2::new(200.0, 100.0),
+                pos: Vec2::new(500.0, 100.0),
                 click_count: 1,
             },
         );
@@ -1208,22 +1401,102 @@ mod tests {
             &mut state,
             rect,
             &WidgetInputEvent::PointerDrag {
-                pos: Vec2::new(390.0, 100.0),
+                pos: Vec2::new(980.0, 100.0),
             },
         );
         assert!(changed);
-        assert!((state.ratio - 0.8).abs() < 1e-3);
-        assert!(calls.load(Ordering::Relaxed) >= 1);
-        assert!((*last_ratio.lock().expect("lock") - 0.8).abs() < 1e-3);
+        assert!((state.effective_ratio(&widget.desc) - 0.8).abs() < 1e-3);
+        assert!(
+            (state.ratio - 0.5).abs() < 1e-3,
+            "committed ratio stays unchanged during drag"
+        );
+        assert!(preview_calls.load(Ordering::Relaxed) >= 1);
+        assert_eq!(commit_calls.load(Ordering::Relaxed), 0);
+        assert!((*last_preview.lock().expect("lock") - 0.8).abs() < 1e-3);
 
         let _ = widget.reduce(
             &mut state,
             rect,
             &WidgetInputEvent::PointerUp {
-                pos: Vec2::new(390.0, 100.0),
+                pos: Vec2::new(980.0, 100.0),
             },
         );
         assert!(!state.dragging);
+        assert!((state.ratio - 0.8).abs() < 1e-3);
+        assert_eq!(commit_calls.load(Ordering::Relaxed), 1);
+        assert!((*last_commit.lock().expect("lock") - 0.8).abs() < 1e-3);
+    }
+
+    #[test]
+    fn split_pane_snap_double_click_reset_and_top_dead_zone() {
+        let rect = Rect::new(0.0, 0.0, 1000.0, 400.0);
+        let widget = SplitPane::with_rect(rect, ScrollAxis::Horizontal)
+            .with_ratio(0.35)
+            .with_handle_size(6.0)
+            .with_top_dead_zone(40.0);
+        let mut state = widget.initial_state();
+        let gutter_x = state.layout(&widget.desc).gutter.center().x;
+
+        // 点击顶部死区（y=20 < 40）不得进入拖拽。
+        let _ = widget.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                pos: Vec2::new(gutter_x, 20.0),
+                click_count: 1,
+            },
+        );
+        assert!(!state.dragging);
+
+        // 点击有效热区并拖至距离中线 8px 处（阈值 6*2=12px），应磁吸至 0.5。
+        let _ = widget.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                pos: Vec2::new(gutter_x, 200.0),
+                click_count: 1,
+            },
+        );
+        assert!(state.dragging);
+        let _ = widget.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDrag {
+                pos: Vec2::new(508.0, 200.0),
+            },
+        );
+        assert!(state.snapped);
+        assert!((state.effective_ratio(&widget.desc) - 0.5).abs() < 1e-4);
+
+        // 拖至 700px 并松手，再双击分隔条复位 0.5。
+        let _ = widget.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDrag {
+                pos: Vec2::new(700.0, 200.0),
+            },
+        );
+        assert!(!state.snapped);
+        let _ = widget.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerUp {
+                pos: Vec2::new(700.0, 200.0),
+            },
+        );
+        assert!(state.ratio > 0.65);
+
+        let new_gutter_x = state.layout(&widget.desc).gutter.center().x;
+        let _ = widget.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                pos: Vec2::new(new_gutter_x, 200.0),
+                click_count: 2,
+            },
+        );
+        assert!(!state.dragging);
+        assert!((state.ratio - 0.5).abs() < 1e-4);
     }
 
     #[test]

@@ -2079,6 +2079,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "unbound-workspace"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "unbound-world"
 version = "0.1.0"
 dependencies = [

@@ -24,6 +24,7 @@ members = [
     "crates/unbound-agent",
     "crates/app-guest",
     "crates/unbound-kpi",
+    "crates/unbound-workspace",
     "apps/gallery",
     "apps/showcase",
 ]
@@ -59,6 +60,7 @@ unbound-agent = { path = "crates/unbound-agent" }
 unbound-kpi = { path = "crates/unbound-kpi" }
 unbound-theme = { path = "crates/unbound-theme" }
 unbound-widgets = { path = "crates/unbound-widgets" }
+unbound-workspace = { path = "crates/unbound-workspace" }
 
 crossbeam-channel = { version = "0.5", default-features = false, features = ["std"] }
 png = { version = "0.18", default-features = false }

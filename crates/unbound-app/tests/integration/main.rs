@@ -26,6 +26,7 @@ mod settings_and_select;
 mod shortcut_command_system;
 mod shortcut_manager_l3;
 mod split_pane_clip;
+mod split_pane_drag;
 mod tooltip_rich;
 mod transform_obb_rdrag;
 mod video_surface;
