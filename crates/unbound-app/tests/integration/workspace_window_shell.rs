@@ -57,19 +57,22 @@ impl WorkspaceDelegate for MinimalDelegate {
     }
 }
 
+/// 观测到的内容挂载作用域记录：`Arc<Mutex<Vec<(ContentId, 最终键, top_inset, 嵌套深度)>>>`。
+type MountObservationLog = Arc<Mutex<Vec<(ContentId, u64, f32, usize)>>>;
+
+/// 生命周期事件记录句柄。
+type LifecycleEventLog = Arc<Mutex<Vec<WorkspaceLifecycleEvent>>>;
+
 /// 带关闭拦截、生命周期日志与挂载作用域观测的测试用 `WorkspaceDelegate`。
 struct RecordingDelegate {
     next_id: u64,
     cancel_close_for: Option<ContentId>,
-    lifecycle_events: Arc<Mutex<Vec<WorkspaceLifecycleEvent>>>,
-    observed_mount_keys: Arc<Mutex<Vec<(ContentId, u64, f32, usize)>>>,
+    lifecycle_events: LifecycleEventLog,
+    observed_mount_keys: MountObservationLog,
 }
 
 impl RecordingDelegate {
-    fn new(
-        lifecycle_events: Arc<Mutex<Vec<WorkspaceLifecycleEvent>>>,
-        observed_mount_keys: Arc<Mutex<Vec<(ContentId, u64, f32, usize)>>>,
-    ) -> Self {
+    fn new(lifecycle_events: LifecycleEventLog, observed_mount_keys: MountObservationLog) -> Self {
         Self {
             next_id: 100,
             cancel_close_for: None,
@@ -140,11 +143,7 @@ impl RefCellShellApp {
     fn new(
         workspace: Workspace,
         config: WorkspaceShellConfig,
-    ) -> (
-        Self,
-        Arc<Mutex<Vec<WorkspaceLifecycleEvent>>>,
-        Arc<Mutex<Vec<(ContentId, u64, f32, usize)>>>,
-    ) {
+    ) -> (Self, LifecycleEventLog, MountObservationLog) {
         let lifecycle_events = Arc::new(Mutex::new(Vec::new()));
         let observed_mount_keys = Arc::new(Mutex::new(Vec::new()));
         let app = Self {
@@ -244,7 +243,10 @@ fn real_pointer_flow_verifies_fused_shell_hotzone_complementarity() {
         rt.drain_window_commands().is_empty(),
         "pressing close button must not bubble to title bar window drag"
     );
-    rt.pointer_up(Vec2::new(close_center.x + 30.0, close_center.y), PointerButton::Left);
+    rt.pointer_up(
+        Vec2::new(close_center.x + 30.0, close_center.y),
+        PointerButton::Left,
+    );
     rt.frame(1.0 / 60.0);
 
     // 2. 在第 2 张 Tab 卡片非关闭钮主体区域起拖：独占自身区域并启动 Tab 拖拽，不得触发窗口拖动。
@@ -265,7 +267,10 @@ fn real_pointer_flow_verifies_fused_shell_hotzone_complementarity() {
         rt.drain_window_commands().is_empty(),
         "tab card drag must not emit window StartDrag"
     );
-    rt.pointer_up(Vec2::new(tab2_body.x + 20.0, tab2_body.y), PointerButton::Left);
+    rt.pointer_up(
+        Vec2::new(tab2_body.x + 20.0, tab2_body.y),
+        PointerButton::Left,
+    );
     rt.frame(1.0 / 60.0);
 
     // 3. 空白标题拖动区（严格位于标签条右侧与控制钮左侧之间）：
@@ -309,7 +314,12 @@ fn real_pointer_flow_verifies_fused_shell_hotzone_complementarity() {
     rt.pointer_up(close_center, PointerButton::Left);
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.app().shell.borrow().workspace().root().top_level_slot_count(),
+        rt.app()
+            .shell
+            .borrow()
+            .workspace()
+            .root()
+            .top_level_slot_count(),
         2,
         "before_close Cancel must keep tab alive"
     );
@@ -321,7 +331,12 @@ fn real_pointer_flow_verifies_fused_shell_hotzone_complementarity() {
     rt.pointer_up(close_center, PointerButton::Left);
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.app().shell.borrow().workspace().root().top_level_slot_count(),
+        rt.app()
+            .shell
+            .borrow()
+            .workspace()
+            .root()
+            .top_level_slot_count(),
         1
     );
     assert!(
@@ -551,8 +566,10 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
     ws.activate_tab(root_group, nested_slot)
         .expect("activate nested");
 
-    let mut cfg = WorkspaceShellConfig::default();
-    cfg.allow_chrome_collapse = true;
+    let cfg = WorkspaceShellConfig {
+        allow_chrome_collapse: true,
+        ..WorkspaceShellConfig::default()
+    };
     let (app, _, _) = RefCellShellApp::new(ws, cfg);
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 700.0));
     rt.frame(0.0);
@@ -614,7 +631,12 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
     rt.pointer_move(Vec2::new(400.0, 320.0));
     rt.frame(0.016);
     rt.frame(1.300);
-    assert!(rt.app().shell.borrow().chrome_collapse_state().is_collapsed());
+    assert!(rt
+        .app()
+        .shell
+        .borrow()
+        .chrome_collapse_state()
+        .is_collapsed());
 
     rt.app().shell.borrow_mut().set_docking_overlay_active(true);
     rt.frame(0.016);
@@ -624,10 +646,18 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
     );
 
     // 结束拖拽再次折叠后，分屏必须自动强制展开。
-    rt.app().shell.borrow_mut().set_docking_overlay_active(false);
+    rt.app()
+        .shell
+        .borrow_mut()
+        .set_docking_overlay_active(false);
     rt.frame(0.016);
     rt.frame(1.300);
-    assert!(rt.app().shell.borrow().chrome_collapse_state().is_collapsed());
+    assert!(rt
+        .app()
+        .shell
+        .borrow()
+        .chrome_collapse_state()
+        .is_collapsed());
 
     rt.app()
         .shell

@@ -547,18 +547,18 @@ impl WorkspaceTabStripLayout {
                 card_h,
             );
             let visible = raw.intersect(&viewport_rect);
-            let close = if item.closable && !item.pinned && visible.size.x >= TAB_CLOSE_HIT_SIZE + 16.0
-            {
-                let hit_size = TAB_CLOSE_HIT_SIZE.min(visible.size.y.max(1.0));
-                Some(Rect::new(
-                    visible.max().x - hit_size - 4.0,
-                    visible.origin.y + (visible.size.y - hit_size) * 0.5,
-                    hit_size,
-                    hit_size,
-                ))
-            } else {
-                None
-            };
+            let close =
+                if item.closable && !item.pinned && visible.size.x >= TAB_CLOSE_HIT_SIZE + 16.0 {
+                    let hit_size = TAB_CLOSE_HIT_SIZE.min(visible.size.y.max(1.0));
+                    Some(Rect::new(
+                        visible.max().x - hit_size - 4.0,
+                        visible.origin.y + (visible.size.y - hit_size) * 0.5,
+                        hit_size,
+                        hit_size,
+                    ))
+                } else {
+                    None
+                };
             tab_rects.push(visible);
             close_rects.push(close);
         }
@@ -612,7 +612,11 @@ impl WorkspaceTabStripLayout {
 
     /// 命中测试：关闭按钮 `×` 严格优先于 Tab 卡片主体，保证悬停/按下 `×` 绝不误触发 Tab 起拖。
     #[must_use]
-    pub fn hit_test(&self, items: &[WorkspaceTabVisualItem], pos: Vec2) -> Option<WorkspaceTabStripHit> {
+    pub fn hit_test(
+        &self,
+        items: &[WorkspaceTabVisualItem],
+        pos: Vec2,
+    ) -> Option<WorkspaceTabStripHit> {
         if let Some(ov) = self.overflow_button_rect {
             if ov.contains_point(pos) {
                 return Some(WorkspaceTabStripHit::OverflowButton);
@@ -700,7 +704,9 @@ pub fn compute_fused_title_bar_layout(
         bar_rect.size.y,
     );
 
-    let left_pad = left_reserved_width.max(0.0).min((total_w - caption_w).max(0.0));
+    let left_pad = left_reserved_width
+        .max(0.0)
+        .min((total_w - caption_w).max(0.0));
     let remaining_after_caption = (total_w - caption_w - left_pad).max(0.0);
     let min_drag = TITLE_BAR_MIN_DRAG_WIDTH.min(remaining_after_caption);
     let max_tab_strip_w = (remaining_after_caption - min_drag).max(0.0);
@@ -722,7 +728,9 @@ pub fn compute_fused_title_bar_layout(
     );
 
     // 空白拖动带严格从标签条实际占用右沿起始，止于窗口控制钮左沿。
-    let drag_x = tab_strip.occupied_right_x.min(caption_buttons_rect.origin.x);
+    let drag_x = tab_strip
+        .occupied_right_x
+        .min(caption_buttons_rect.origin.x);
     let drag_w = (caption_buttons_rect.origin.x - drag_x).max(0.0);
     let drag_strip_rect = Rect::new(drag_x, bar_rect.origin.y, drag_w, bar_rect.size.y);
 
@@ -1008,7 +1016,13 @@ impl UiWidget for WorkspaceTabStripWidget {
                     AlignX::Left,
                     AlignY::Middle,
                 );
-                glyphs(&shaped, text_token, text_z, &mut out.primitives, &mut out.payloads);
+                glyphs(
+                    &shaped,
+                    text_token,
+                    text_z,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
             }
 
             // Tab 卡片独占自身热区（位于空白拖动带之上）。
@@ -1058,14 +1072,8 @@ impl UiWidget for WorkspaceTabStripWidget {
             );
             ov_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(ov_z, opacity);
             out.primitives.push(ov_prim);
-            let shaped = text_ctx.shape_line(
-                "v",
-                ov_rect,
-                11.0,
-                500,
-                AlignX::Center,
-                AlignY::Middle,
-            );
+            let shaped =
+                text_ctx.shape_line("v", ov_rect, 11.0, 500, AlignX::Center, AlignY::Middle);
             glyphs(
                 &shaped,
                 Token::TEXT_PRIMARY,
@@ -1096,14 +1104,8 @@ impl UiWidget for WorkspaceTabStripWidget {
             );
             add_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(add_z, opacity);
             out.primitives.push(add_prim);
-            let shaped = text_ctx.shape_line(
-                "+",
-                add_rect,
-                13.0,
-                500,
-                AlignX::Center,
-                AlignY::Middle,
-            );
+            let shaped =
+                text_ctx.shape_line("+", add_rect, 13.0, 500, AlignX::Center, AlignY::Middle);
             glyphs(
                 &shaped,
                 Token::TEXT_PRIMARY,
@@ -1119,7 +1121,11 @@ impl UiWidget for WorkspaceTabStripWidget {
             }
         }
 
-        out.a11y = Some(A11yNode::new(Role::TabList, "Workspace Tabs".to_owned(), rect));
+        out.a11y = Some(A11yNode::new(
+            Role::TabList,
+            "Workspace Tabs".to_owned(),
+            rect,
+        ));
         out
     }
 }

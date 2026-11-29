@@ -769,7 +769,12 @@ pub fn probe_external_drag_feedback(
 ) -> ExternalDragFeedback {
     #[cfg(windows)]
     {
-        win32::probe_external_drag_feedback(cursor_screen, source_integrity, negotiated_effect, filter)
+        win32::probe_external_drag_feedback(
+            cursor_screen,
+            source_integrity,
+            negotiated_effect,
+            filter,
+        )
     }
     #[cfg(not(windows))]
     {
@@ -840,11 +845,9 @@ mod win32 {
     use core::ffi::c_void;
     use std::cell::RefCell;
 
-    use ::windows::core::{implement, s, w, BOOL, PCWSTR, Ref};
+    use ::windows::core::{implement, s, w, Ref, BOOL, PCWSTR};
     use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT, POINTL};
-    use ::windows::Win32::System::Com::{
-        IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL,
-    };
+    use ::windows::Win32::System::Com::{IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
     use ::windows::Win32::System::DataExchange::RegisterClipboardFormatW;
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use ::windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
@@ -856,8 +859,8 @@ mod win32 {
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use ::windows::Win32::UI::Shell::DragAcceptFiles;
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        ChangeWindowMessageFilterEx, GetCursorInfo, GetCursorPos, LoadCursorW, CURSORINFO,
-        IDC_NO, MSGFLT_ALLOW, WM_COPYDATA, WM_DROPFILES,
+        ChangeWindowMessageFilterEx, GetCursorInfo, GetCursorPos, LoadCursorW, CURSORINFO, IDC_NO,
+        MSGFLT_ALLOW, WM_COPYDATA, WM_DROPFILES,
     };
 
     use super::{
@@ -1473,7 +1476,10 @@ mod tests {
 
         // 普通非 URL 文本不误判为 URL
         let plain_text = encode_cf_unicodetext("just normal prose").expect("encode");
-        assert_eq!(extract_url_with_text_fallback(None, Some(&plain_text)), None);
+        assert_eq!(
+            extract_url_with_text_fallback(None, Some(&plain_text)),
+            None
+        );
     }
 
     #[test]

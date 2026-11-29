@@ -1140,13 +1140,31 @@ impl ThemeSet {
             (Token::PILL_INPUT_FILL, Color::BLACK),
             (Token::ITEM_SELECTED_BG, Color::from_srgb8(255, 230, 0, 255)),
             (Token::ITEM_SELECTED_BORDER, Color::WHITE),
-            (Token::WORKSPACE_NESTED_BG_1, Color::from_srgb8(12, 12, 12, 255)),
-            (Token::WORKSPACE_NESTED_BG_2, Color::from_srgb8(24, 24, 24, 255)),
-            (Token::WORKSPACE_NESTED_BG_3, Color::from_srgb8(36, 36, 36, 255)),
+            (
+                Token::WORKSPACE_NESTED_BG_1,
+                Color::from_srgb8(12, 12, 12, 255),
+            ),
+            (
+                Token::WORKSPACE_NESTED_BG_2,
+                Color::from_srgb8(24, 24, 24, 255),
+            ),
+            (
+                Token::WORKSPACE_NESTED_BG_3,
+                Color::from_srgb8(36, 36, 36, 255),
+            ),
             (Token::WORKSPACE_NESTED_BORDER_1, Color::WHITE),
-            (Token::WORKSPACE_NESTED_BORDER_2, Color::from_srgb8(0, 230, 255, 255)),
-            (Token::WORKSPACE_NESTED_BORDER_3, Color::from_srgb8(255, 230, 0, 255)),
-            (Token::WORKSPACE_PANE_FOCUS_BORDER, Color::from_srgb8(255, 230, 0, 255)),
+            (
+                Token::WORKSPACE_NESTED_BORDER_2,
+                Color::from_srgb8(0, 230, 255, 255),
+            ),
+            (
+                Token::WORKSPACE_NESTED_BORDER_3,
+                Color::from_srgb8(255, 230, 0, 255),
+            ),
+            (
+                Token::WORKSPACE_PANE_FOCUS_BORDER,
+                Color::from_srgb8(255, 230, 0, 255),
+            ),
             (
                 Token::CONTROL_DISABLED_BG,
                 Color::from_srgb8(32, 32, 32, 255),

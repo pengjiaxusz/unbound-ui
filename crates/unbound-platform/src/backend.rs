@@ -447,11 +447,12 @@ mod win32 {
         IMR_QUERYCHARPOSITION,
     };
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetCapture, GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, MapVirtualKeyW, ReleaseCapture,
-        SetCapture, ToUnicode, TrackMouseEvent, MAPVK_VSC_TO_VK, TME_LEAVE, TME_NONCLIENT,
-        TRACKMOUSEEVENT, VK_APPS, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
-        VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR,
-        VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+        GetCapture, GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, MapVirtualKeyW,
+        ReleaseCapture, SetCapture, ToUnicode, TrackMouseEvent, MAPVK_VSC_TO_VK, TME_LEAVE,
+        TME_NONCLIENT, TRACKMOUSEEVENT, VK_APPS, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE,
+        VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU,
+        VK_NEXT, VK_PRIOR, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
+        VK_UP,
     };
     use ::windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
     use ::windows::Win32::UI::WindowsAndMessaging::{
@@ -464,15 +465,16 @@ mod win32 {
         HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE,
         NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED,
         SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-        SW_SHOW, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
-        WM_DPICHANGED, WM_DROPFILES, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-        WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-        WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-        WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE,
-        WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-        WM_NCMOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
-        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
-        WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST,
+        SW_SHOW, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_CHAR,
+        WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_GETMINMAXINFO, WM_IME_COMPOSITION,
+        WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT,
+        WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+        WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR,
+        WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
+        WS_EX_APPWINDOW, WS_EX_TOPMOST,
     };
 
     use crate::pacing::PresentWaitPolicy;
@@ -1652,11 +1654,10 @@ mod win32 {
                         let mut buf = vec![0u16; (len + 1) as usize];
                         let copied = unsafe { DragQueryFileW(hdrop, i, Some(&mut buf)) };
                         if copied > 0 {
-                            let path = PathBuf::from(String::from_utf16_lossy(&buf[..copied as usize]));
+                            let path =
+                                PathBuf::from(String::from_utf16_lossy(&buf[..copied as usize]));
                             dropped_paths.push(path.clone());
-                            data.events
-                                .borrow_mut()
-                                .push(PlatformEvent::FileDrop(path));
+                            data.events.borrow_mut().push(PlatformEvent::FileDrop(path));
                         }
                     }
                 }
@@ -2263,7 +2264,8 @@ mod win32 {
             crate::overlay_host::DEFAULT_OCCLUSION_POLL_INTERVAL;
         let elevated_drop_fallback = crate::drag_bridge::select_inbound_drop_strategy(
             crate::drag_bridge::current_process_elevation(),
-        ) == crate::drag_bridge::InboundDropStrategy::ElevatedWmDropFilesFallback;
+        )
+            == crate::drag_bridge::InboundDropStrategy::ElevatedWmDropFilesFallback;
         let mut elevated_hover_poller = crate::drag_bridge::ElevatedDropHoverPoller::new();
 
         'main_loop: while !windows.is_empty() {
@@ -2348,8 +2350,12 @@ mod win32 {
                     }
                 }
 
-                let inbound_payloads: Vec<(crate::drag_bridge::PlatformDragPayload, bool)> =
-                    entry.user_data.inbound_payloads.borrow_mut().drain(..).collect();
+                let inbound_payloads: Vec<(crate::drag_bridge::PlatformDragPayload, bool)> = entry
+                    .user_data
+                    .inbound_payloads
+                    .borrow_mut()
+                    .drain(..)
+                    .collect();
                 for (payload, dropped) in inbound_payloads {
                     app.on_inbound_drag_payload(&entry.window, &payload, dropped);
                 }
@@ -2408,42 +2414,40 @@ mod win32 {
 
             let probe_now = Instant::now();
             if elevated_drop_fallback {
-                let any_mouse_down_inside = windows
-                    .iter()
-                    .any(|e| e.user_data.mouse_down_inside.get());
+                let any_mouse_down_inside =
+                    windows.iter().any(|e| e.user_data.mouse_down_inside.get());
                 let gate = crate::drag_bridge::ElevatedHoverPollGate {
                     mouse_down_inside: any_mouse_down_inside,
                     internal_drag_active: app.is_internal_drag_active(),
                 };
-                let (left_button_down, cursor_over_app_window, cursor_screen) = if gate.allows_poll()
-                {
-                    let excluded: Vec<isize> = windows
-                        .iter()
-                        .filter(|e| e.user_data.is_ghost)
-                        .map(|e| e.hwnd.0 as isize)
-                        .chain(popup_windows.iter().map(|(_, p)| p.hwnd.0 as isize))
-                        .collect();
-                    let targets: Vec<isize> = windows
-                        .iter()
-                        .filter(|e| !e.user_data.is_ghost)
-                        .map(|e| e.hwnd.0 as isize)
-                        .collect();
-                    let filter = crate::z_order::ZOrderProbeFilter::for_current_process()
-                        .with_excluded_hwnds(excluded)
-                        .with_app_target_hwnds(targets);
-                    crate::drag_bridge::sample_elevated_drag_hover(&filter)
-                } else {
-                    (false, None, (0, 0))
-                };
-                let transition = elevated_hover_poller.step(
-                    crate::drag_bridge::ElevatedHoverSample {
+                let (left_button_down, cursor_over_app_window, cursor_screen) =
+                    if gate.allows_poll() {
+                        let excluded: Vec<isize> = windows
+                            .iter()
+                            .filter(|e| e.user_data.is_ghost)
+                            .map(|e| e.hwnd.0 as isize)
+                            .chain(popup_windows.iter().map(|(_, p)| p.hwnd.0 as isize))
+                            .collect();
+                        let targets: Vec<isize> = windows
+                            .iter()
+                            .filter(|e| !e.user_data.is_ghost)
+                            .map(|e| e.hwnd.0 as isize)
+                            .collect();
+                        let filter = crate::z_order::ZOrderProbeFilter::for_current_process()
+                            .with_excluded_hwnds(excluded)
+                            .with_app_target_hwnds(targets);
+                        crate::drag_bridge::sample_elevated_drag_hover(&filter)
+                    } else {
+                        (false, None, (0, 0))
+                    };
+                let transition =
+                    elevated_hover_poller.step(crate::drag_bridge::ElevatedHoverSample {
                         now: probe_now,
                         gate,
                         left_button_down,
                         cursor_over_app_window,
                         cursor_screen,
-                    },
-                );
+                    });
                 match transition {
                     crate::drag_bridge::ElevatedHoverTransition::HoverEntered {
                         target_hwnd,

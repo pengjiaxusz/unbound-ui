@@ -23,12 +23,11 @@ use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::{
     compute_fused_title_bar_layout, workspace_overflow_item_node, workspace_tab_add_node,
     workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node, ButtonDesc,
-    ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
-    ChromeCollapseState, FusedTitleBarLayout, NestedFrameMetrics, SplitPane, TitleBarDesc,
-    WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
-    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
-    TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, WORKSPACE_TAB_MAX_WIDTH,
-    WORKSPACE_TAB_MIN_WIDTH,
+    ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState,
+    FusedTitleBarLayout, NestedFrameMetrics, SplitPane, TitleBarDesc, WindowCaptionButtons,
+    WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget, WorkspaceTabStripLayout,
+    WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer, TITLE_BAR_DRAG_ID,
+    TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
 };
 use unbound_workspace::{
     CloseTabOutcome, ContentId, EscCancelContext, EscCancelStep, LayoutNode,
@@ -45,7 +44,8 @@ use crate::{mix_key, AppContext, AppEvent, AppKey, DirtyFlags, EventOutcome, Vie
 pub const WORKSPACE_SHELL_BASE_KEY: u64 = 0x5753_5348_0000_0000;
 
 /// `L3 WindowContentOverlay` 拦截层默认节点键。
-pub const WORKSPACE_CONTENT_OVERLAY_NODE_KEY: u64 = WORKSPACE_SHELL_BASE_KEY ^ 0x0000_0000_0000_00A1;
+pub const WORKSPACE_CONTENT_OVERLAY_NODE_KEY: u64 =
+    WORKSPACE_SHELL_BASE_KEY ^ 0x0000_0000_0000_00A1;
 
 /// 工作区窗口外壳配置。
 #[derive(Clone, Debug, PartialEq)]
@@ -257,9 +257,7 @@ impl WorkspaceWindowShell {
     /// 一旦分屏，自动退回标准标题栏 + 各窗格内嵌标签栏。
     #[must_use]
     pub fn is_shell_fused(&self) -> bool {
-        self.config.enable_shell_fusion
-            && self.workspace.policy().shell_fusion
-            && !self.is_split()
+        self.config.enable_shell_fusion && self.workspace.policy().shell_fusion && !self.is_split()
     }
 
     /// 获取沉浸式单窗格顶栏折叠状态机只读引用。
@@ -339,7 +337,10 @@ impl WorkspaceWindowShell {
     /// 获取指定标签组当前的横向滚动偏移（dp）。
     #[must_use]
     pub fn tab_scroll_offset(&self, group_id: WorkspaceNodeId) -> f32 {
-        self.tab_scroll_offsets.get(&group_id).copied().unwrap_or(0.0)
+        self.tab_scroll_offsets
+            .get(&group_id)
+            .copied()
+            .unwrap_or(0.0)
     }
 
     /// 获取上一帧融合标题栏的互补热区布局快照。
@@ -363,7 +364,10 @@ impl WorkspaceWindowShell {
     /// 将队列中待提交的受控分屏权重回写到 `Workspace`（单次原子事务）。
     pub fn flush_pending_split_commits(&mut self) -> bool {
         let commits: Vec<PendingSplitCommit> = {
-            let mut guard = self.pending_split_commits.lock().expect("split commit lock");
+            let mut guard = self
+                .pending_split_commits
+                .lock()
+                .expect("split commit lock");
             core::mem::take(&mut *guard)
         };
         if commits.is_empty() {
@@ -588,8 +592,7 @@ impl WorkspaceWindowShell {
                     if let Some(group) = self.workspace.root().find_group(group_id) {
                         let items = self.build_tab_items(group, delegate);
                         let current = self.tab_scroll_offset(group_id);
-                        let fused = self.is_shell_fused()
-                            && self.workspace.root().id() == group_id;
+                        let fused = self.is_shell_fused() && self.workspace.root().id() == group_id;
                         let layout = if fused {
                             compute_fused_title_bar_layout(
                                 rect,
@@ -694,7 +697,9 @@ impl WorkspaceWindowShell {
         self.last_fused_layout = None;
 
         // 同步强制展开不变量（分屏 / 拖拽停靠期）。
-        if self.is_split() || self.docking_overlay_active || self.tab_drag.is_some_and(|s| s.dragging)
+        if self.is_split()
+            || self.docking_overlay_active
+            || self.tab_drag.is_some_and(|s| s.dragging)
         {
             self.chrome_collapse.force_expand();
         }
@@ -801,15 +806,12 @@ impl WorkspaceWindowShell {
                         // L4 系统窗口控制按钮组（贴齐右上角，始终位于 L3 内容覆盖层之上）。
                         if effective_bar_h > 1.0 {
                             let caption_w = caption.total_width();
-                            let caption_desc = RawNodeDesc::container()
-                                .row()
-                                .absolute()
-                                .bounds(
-                                    (viewport.width() - caption_w).max(0.0),
-                                    0.0,
-                                    caption_w,
-                                    effective_bar_h,
-                                );
+                            let caption_desc = RawNodeDesc::container().row().absolute().bounds(
+                                (viewport.width() - caption_w).max(0.0),
+                                0.0,
+                                caption_w,
+                                effective_bar_h,
+                            );
                             let caption_aligned = caption.height(effective_bar_h.max(24.0));
                             bar.container(
                                 mix_key(TITLE_BAR_DRAG_ID, 0x4341_5054),
@@ -946,8 +948,10 @@ impl WorkspaceWindowShell {
                         .get(&ov_group_id)
                         .copied()
                         .unwrap_or_else(|| Rect::new(0.0, effective_bar_h, 300.0, 36.0));
-                    let popup_x = (strip_r.max().x - popup_w).clamp(4.0, (viewport.width() - popup_w - 4.0).max(4.0));
-                    let popup_y = (strip_r.max().y + 4.0).min((viewport.height() - popup_h - 4.0).max(4.0));
+                    let popup_x = (strip_r.max().x - popup_w)
+                        .clamp(4.0, (viewport.width() - popup_w - 4.0).max(4.0));
+                    let popup_y =
+                        (strip_r.max().y + 4.0).min((viewport.height() - popup_h - 4.0).max(4.0));
                     let popup_bounds = Rect::new(popup_x, popup_y, popup_w, popup_h);
                     let entry = OverlayEntry::menu(popup_key, anchor_key, popup_bounds);
 
@@ -963,7 +967,8 @@ impl WorkspaceWindowShell {
                         list_desc.min_height = Dim::px(0.0);
                         menu_ui.container(mix_key(popup_key, 1), list_desc, |list| {
                             for item in &items {
-                                let item_key = workspace_overflow_item_node(group_key, item.slot_id);
+                                let item_key =
+                                    workspace_overflow_item_node(group_key, item.slot_id);
                                 let btn = ButtonDesc::list_item(item.title.clone(), item.active);
                                 list.button(item_key, btn);
                             }
@@ -1048,11 +1053,14 @@ impl WorkspaceWindowShell {
                 let commits = Arc::clone(&self.pending_split_commits);
                 let split_id = split.id;
                 pane = pane.on_ratio_commit(move |committed| {
-                    commits.lock().expect("split commit lock").push(PendingSplitCommit {
-                        split_id,
-                        divider_index: 0,
-                        new_first_ratio: f64::from(committed),
-                    });
+                    commits
+                        .lock()
+                        .expect("split commit lock")
+                        .push(PendingSplitCommit {
+                            split_id,
+                            divider_index: 0,
+                            new_first_ratio: f64::from(committed),
+                        });
                 });
             }
 
@@ -1133,24 +1141,33 @@ impl WorkspaceWindowShell {
 
         ui.container(split_key, container_desc, |split_ui| {
             let mut cursor = 0.0_f32;
-            for (idx, (child, &weight)) in split.children.iter().zip(split.weights.iter()).enumerate()
+            for (idx, (child, &weight)) in
+                split.children.iter().zip(split.weights.iter()).enumerate()
             {
                 let w_f32 = weight as f32;
                 let child_rect = if is_horizontal {
                     let cw = (bounds.width() * w_f32).max(1.0);
-                    let r = Rect::new(bounds.origin.x + cursor, bounds.origin.y, cw, bounds.height());
+                    let r = Rect::new(
+                        bounds.origin.x + cursor,
+                        bounds.origin.y,
+                        cw,
+                        bounds.height(),
+                    );
                     cursor += cw;
                     r
                 } else {
                     let ch = (bounds.height() * w_f32).max(1.0);
-                    let r = Rect::new(bounds.origin.x, bounds.origin.y + cursor, bounds.width(), ch);
+                    let r = Rect::new(
+                        bounds.origin.x,
+                        bounds.origin.y + cursor,
+                        bounds.width(),
+                        ch,
+                    );
                     cursor += ch;
                     r
                 };
 
-                let mut slot_desc = RawNodeDesc::container()
-                    .column()
-                    .flags(NodeFlags::CLIP);
+                let mut slot_desc = RawNodeDesc::container().column().flags(NodeFlags::CLIP);
                 slot_desc.min_width = Dim::px(0.0);
                 slot_desc.min_height = Dim::px(0.0);
                 slot_desc.flex_grow = w_f32.max(0.0);
@@ -1295,7 +1312,11 @@ impl WorkspaceWindowShell {
                             |content_ui| {
                                 content_ui.unscoped(|unscoped_ui| {
                                     unscoped_ui.scope(mount_key, |scoped_ui| {
-                                        delegate.render_content(*content_id, &render_ctx, scoped_ui);
+                                        delegate.render_content(
+                                            *content_id,
+                                            &render_ctx,
+                                            scoped_ui,
+                                        );
                                     });
                                 });
                             },

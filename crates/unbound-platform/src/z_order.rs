@@ -252,9 +252,7 @@ mod win32 {
         LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, WS_EX_LAYERED, WS_EX_TRANSPARENT,
     };
 
-    use super::{
-        TopLevelWindowEntry, ZOrderHitTarget, ZOrderProbeFilter, MAX_Z_ORDER_SCAN,
-    };
+    use super::{TopLevelWindowEntry, ZOrderHitTarget, ZOrderProbeFilter, MAX_Z_ORDER_SCAN};
     use crate::window::ScreenRect;
 
     /// 将 Win32 `HWND` 采集为 [`TopLevelWindowEntry`]。

@@ -616,7 +616,9 @@ pub(crate) mod win32 {
         ImmSetCompositionWindow, CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, HIMC,
         IACE_CHILDREN, IACE_DEFAULT,
     };
-    use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetFocus, ReleaseCapture, SetCapture};
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetCapture, GetFocus, ReleaseCapture, SetCapture,
+    };
     use ::windows::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, CreateCaret, DestroyCaret, GetClientRect, GetCursorPos,
         GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,

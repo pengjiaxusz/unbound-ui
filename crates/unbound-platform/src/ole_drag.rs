@@ -399,7 +399,9 @@ pub fn parse_cf_hdrop_payload(bytes: &[u8]) -> Result<Vec<PathBuf>, PlatformErro
                 if current.is_empty() {
                     break;
                 }
-                paths.push(PathBuf::from(String::from_utf8_lossy(&current).into_owned()));
+                paths.push(PathBuf::from(
+                    String::from_utf8_lossy(&current).into_owned(),
+                ));
                 current.clear();
             } else {
                 current.push(byte);
@@ -578,8 +580,7 @@ mod win32 {
     /// `RPC_E_TOO_LATE`（`0x80010119`）。
     const RPC_E_TOO_LATE_RAW: i32 = 0x8001_0119u32 as i32;
 
-    type ConvertSddlFn =
-        unsafe extern "system" fn(PCWSTR, u32, *mut *mut c_void, *mut u32) -> BOOL;
+    type ConvertSddlFn = unsafe extern "system" fn(PCWSTR, u32, *mut *mut c_void, *mut u32) -> BOOL;
     type LocalFreeFn = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
     type CoInitializeSecurityFn = unsafe extern "system" fn(
         *const c_void,
@@ -615,10 +616,9 @@ mod win32 {
             else {
                 return ComSecurityInitStatus::Failed(-2);
             };
-            let Some(co_init_sec) = resolve_proc::<CoInitializeSecurityFn>(
-                w!("ole32.dll"),
-                s!("CoInitializeSecurity"),
-            ) else {
+            let Some(co_init_sec) =
+                resolve_proc::<CoInitializeSecurityFn>(w!("ole32.dll"), s!("CoInitializeSecurity"))
+            else {
                 return ComSecurityInitStatus::Failed(-3);
             };
 
