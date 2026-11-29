@@ -1299,6 +1299,8 @@ pub struct SceneCollector {
     clip_stack: Vec<(u32, Rect)>,
     /// 当前激活的变换作用域：`(transform index, cumulative translation)`。
     transform_stack: Vec<(u32, unbound_math::Affine2)>,
+    /// 当前激活的不透明度作用域栈（按嵌套层累乘后的归一化值 `0.0..=1.0`）。
+    opacity_stack: Vec<f32>,
 }
 
 /// 将裁剪槽位的 `(centre, half-extent)` 形式还原为矩形。
@@ -1334,6 +1336,7 @@ impl SceneCollector {
         self.backdrops.clear();
         self.clip_stack.clear();
         self.transform_stack.clear();
+        self.opacity_stack.clear();
         self.semantic_nodes.clear();
         self.semantics.reset(root);
         // 语义根节点必须存在：AccessKit 的树以它为根，语义路径也从它起步。
@@ -1507,6 +1510,28 @@ impl SceneCollector {
         self.transform_stack.pop();
     }
 
+    /// 开启嵌套不透明度作用域（与外层作用域累乘后应用于后续所有图元）。
+    pub fn push_opacity(&mut self, opacity: f32) {
+        let local = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let parent = self.current_opacity();
+        self.opacity_stack.push((parent * local).clamp(0.0, 1.0));
+    }
+
+    /// 关闭最内层不透明度作用域。
+    pub fn pop_opacity(&mut self) {
+        self.opacity_stack.pop();
+    }
+
+    /// 返回当前最内层不透明度作用域的累积不透明度（无作用域时为 `1.0`）。
+    #[must_use]
+    pub fn current_opacity(&self) -> f32 {
+        self.opacity_stack.last().copied().unwrap_or(1.0)
+    }
+
     /// 返回当前最内层变换作用域累积的屏幕空间平移偏移量。
     #[must_use]
     pub fn active_offset(&self) -> Vec2 {
@@ -1581,6 +1606,15 @@ impl SceneCollector {
 
     /// 追加单个控件的输出并记录其拥有的图元区间。
     pub fn push(&mut self, key: u64, mut output: WidgetOutput) {
+        let active_opacity = self.current_opacity();
+        if active_opacity < 0.9999 {
+            for primitive in &mut output.primitives {
+                let scaled = (primitive.opacity() * active_opacity).clamp(0.0, 1.0);
+                primitive.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), scaled);
+            }
+        }
+
         let active_transform = self.transform_stack.last().copied();
         if let Some((transform_idx, affine)) = active_transform {
             for primitive in &mut output.primitives {

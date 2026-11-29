@@ -70,6 +70,7 @@ pub mod guest_bridge;
 pub mod i18n;
 pub mod inspector;
 pub mod key_scope;
+pub mod layer_transition;
 pub mod multi_window;
 pub mod overlay_manager;
 pub mod prelude;
@@ -106,6 +107,10 @@ pub use guest_bridge::GuestAppAdapter;
 pub use i18n::{global_locale, set_global_locale, I18nBundle, LayoutDirection, Locale};
 pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};
 pub use key_scope::KeyScope;
+pub use layer_transition::{
+    CrossFadeLayer, LayerCrossFadeState, OpacityEasing, OpacityTransitionConfig,
+    DEFAULT_CROSS_FADE_DURATION, DEFAULT_MIN_VISIBLE_OPACITY,
+};
 pub use multi_window::{
     run_multi_window, run_multi_window_with_config, BeforeRenderHook, CrossWindowDragRoute,
     CrossWindowDragTargetState, MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory,
@@ -2139,6 +2144,10 @@ pub struct ExternalTextureDesc {
     pub tiling_mode: unbound_widgets::TilingMode,
     /// 可选显式平铺裁剪视口（为 `None` 时默认使用当前控件布局矩形）。
     pub tiling_viewport: Option<Rect>,
+    /// 图元不透明度（范围 `0.0..=1.0`，默认 `1.0`）。
+    pub opacity: f32,
+    /// 零拷贝 GPU 高斯模糊与暗化层参数（默认 `TextureBlurParams::NONE` 直通）。
+    pub blur: unbound_gpu::TextureBlurParams,
 }
 
 impl ExternalTextureDesc {
@@ -2170,6 +2179,8 @@ impl ExternalTextureDesc {
             address_mode: unbound_gpu::TextureAddressMode::ClampToEdge,
             tiling_mode: unbound_widgets::TilingMode::None,
             tiling_viewport: None,
+            opacity: 1.0,
+            blur: unbound_gpu::TextureBlurParams::NONE,
         }
     }
 
@@ -2328,9 +2339,85 @@ impl ExternalTextureDesc {
         self.tiling_viewport = Some(viewport);
         self
     }
+
+    /// 设置外部纹理图元不透明度（范围 `0.0..=1.0`）。
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self
+    }
+
+    /// 设置外部纹理图元不透明度（无前缀别名）。
+    #[must_use]
+    pub fn opacity(self, opacity: f32) -> Self {
+        self.with_opacity(opacity)
+    }
+
+    /// 设置零拷贝 GPU 高斯模糊与暗化层参数。
+    #[must_use]
+    pub const fn with_blur(mut self, blur: unbound_gpu::TextureBlurParams) -> Self {
+        self.blur = blur;
+        self
+    }
+
+    /// 仅设置 GPU 高斯模糊半径（`<= 0.0` 时零拷贝直通原纹理）。
+    #[must_use]
+    pub const fn with_blur_radius(mut self, radius: f32) -> Self {
+        self.blur.radius = radius;
+        self
+    }
+
+    /// 设置模糊结果之上的暗化层不透明度与 RGBA8 颜色。
+    #[must_use]
+    pub const fn with_blur_darken(mut self, alpha: f32, color: [u8; 4]) -> Self {
+        self.blur.darken_alpha = alpha;
+        self.blur.darken_color = color;
+        self
+    }
 }
 
 /// Convert a finite non-identity `RawNodeDesc::transform` array into an `Affine2`.
+/// 当纹理或视频表面配置了可见暗化层时，构造与之贴合的直通 RGBA8 暗化遮罩图元。
+fn make_blur_darken_primitive(
+    rect: Rect,
+    radii: [f32; 4],
+    blur: unbound_gpu::TextureBlurParams,
+    z: u16,
+    opacity: f32,
+) -> Option<GpuPrimitiveInstance> {
+    if !blur.has_darken() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return None;
+    }
+    let mut overlay = unbound_widgets::primitive::instance(
+        rect,
+        radii,
+        unbound_theme::Token::NONE,
+        unbound_theme::Token::NONE,
+        0.0,
+        0.0,
+        PrimType::RoundedRect,
+        SubElement::Background,
+        z,
+    );
+    overlay.fill_token_or_uv = blur.effective_darken_rgba_u32();
+    overlay.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+        PrimType::RoundedRect,
+        BlendMode::Normal,
+        PrimFlags::with_sub(SubElement::Background, PrimFlags::DIRECT_RGBA_FILL).bits(),
+    );
+    let clamped_opacity = if opacity.is_finite() {
+        opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    overlay.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, clamped_opacity);
+    Some(overlay)
+}
+
 fn raw_transform_to_affine(m: [f32; 6]) -> Option<unbound_math::Affine2> {
     if !m.iter().all(|v| v.is_finite()) {
         return None;
@@ -2440,6 +2527,10 @@ pub enum WidgetSpec {
     TransformScopeBegin { transform: [f32; 6] },
     /// End the innermost 2D affine transform scope.
     TransformScopeEnd,
+    /// 开启嵌套不透明度作用域（累乘至子树全部图元）。
+    OpacityScopeBegin { opacity: f32 },
+    /// 结束最内层不透明度作用域。
+    OpacityScopeEnd,
     /// 声明式视频表面控件（未就绪或被驱逐时绘制受控圆角占位图元，就绪后采样绑定槽位）。
     VideoSurface(VideoSurfaceDesc),
     /// 3D 视口控件（绑定离屏 Vulkan 渲染目标或软件降级外部纹理）。
@@ -3357,6 +3448,67 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
+    /// 声明式不透明度作用域：将 `opacity`（`0.0..=1.0`）累乘透传给子树内所有节点与图层图元。
+    pub fn opacity(&mut self, key: u64, opacity: f32, build: impl FnOnce(&mut Self)) -> NodeId {
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.container_with_opacity(key, RawNodeDesc::container(), clamped, build)
+    }
+
+    /// 声明式带不透明度作用域的布局容器：同时将 `opacity` 透传给自身表面与全部子孙图元。
+    pub fn container_with_opacity(
+        &mut self,
+        key: u64,
+        mut desc: RawNodeDesc,
+        opacity: f32,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        // 将容器自身不透明度保持为 1.0，交由外层 `OpacityScopeBegin` 统一累乘，避免表面被二次缩放。
+        desc.opacity = 1.0;
+        let z_base = self.z_base;
+        let anchor_node = self.parent;
+        self.pending.push(PendingWidget {
+            key: 0,
+            node: anchor_node,
+            spec: WidgetSpec::OpacityScopeBegin { opacity: clamped },
+            z_base,
+        });
+        let node = self.container(key, desc, build);
+        self.pending.push(PendingWidget {
+            key: 0,
+            node,
+            spec: WidgetSpec::OpacityScopeEnd,
+            z_base,
+        });
+        node
+    }
+
+    /// 声明式多图层交叉淡入淡出宿主：按 [`LayerCrossFadeState`] 的渲染顺序逐层建立独立 `opacity` 作用域。
+    pub fn cross_fade_layers<K: Clone + PartialEq>(
+        &mut self,
+        base_key: u64,
+        state: &LayerCrossFadeState<K>,
+        mut render_layer: impl FnMut(&mut Self, &CrossFadeLayer<K>),
+    ) {
+        for (idx, layer) in state.layers().iter().enumerate() {
+            let layer_key = base_key
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .wrapping_add(u64::from(layer.z_order))
+                .wrapping_add(idx as u64 + 1);
+            self.opacity(layer_key, layer.opacity, |ui| {
+                render_layer(ui, layer);
+            });
+        }
+    }
+
     /// 在当前容器中放置控件；实际发射在布局完成后进行。
     pub fn widget(&mut self, key: u64, mut desc: RawNodeDesc, spec: WidgetSpec) -> NodeId {
         desc.key = key;
@@ -3475,7 +3627,9 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::ScrollScopeBegin { .. }
             | WidgetSpec::ScrollScopeEnd
             | WidgetSpec::TransformScopeBegin { .. }
-            | WidgetSpec::TransformScopeEnd => None,
+            | WidgetSpec::TransformScopeEnd
+            | WidgetSpec::OpacityScopeBegin { .. }
+            | WidgetSpec::OpacityScopeEnd => None,
         };
         if let Some(size) = intrinsic {
             desc = desc.size(size.x, size.y);
@@ -9278,7 +9432,9 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
                     | WidgetSpec::TransformScopeBegin { .. }
-                    | WidgetSpec::TransformScopeEnd => None,
+                    | WidgetSpec::TransformScopeEnd
+                    | WidgetSpec::OpacityScopeBegin { .. }
+                    | WidgetSpec::OpacityScopeEnd => None,
                 };
                 if let Some(size) = intrinsic {
                     if let Some(data) = self.world.get_mut(entry.node) {
@@ -9393,6 +9549,8 @@ impl<A: Application> AppRuntime<A> {
                 entry.spec,
                 WidgetSpec::TransformScopeBegin { .. }
                     | WidgetSpec::TransformScopeEnd
+                    | WidgetSpec::OpacityScopeBegin { .. }
+                    | WidgetSpec::OpacityScopeEnd
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
             );
@@ -9617,12 +9775,33 @@ impl<A: Application> AppRuntime<A> {
                         desc.rect = rect;
                     }
                     desc.z = entry.z_base.saturating_add(desc.z);
-                    let out = unbound_widgets::emit_image_with_assets(
+                    let mut out = unbound_widgets::emit_image_with_assets(
                         entry.key,
                         &desc,
                         state,
                         &self.asset_hub,
                     );
+                    let ext_alpha = if ext.opacity.is_finite() {
+                        ext.opacity.clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    if ext_alpha < 1.0 {
+                        for primitive in &mut out.primitives {
+                            let scaled = (primitive.opacity() * ext_alpha).clamp(0.0, 1.0);
+                            primitive.z_and_opacity =
+                                GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), scaled);
+                        }
+                    }
+                    if let Some(darken) = make_blur_darken_primitive(
+                        draw_rect,
+                        ext.radius,
+                        ext.blur,
+                        desc.z.saturating_add(1),
+                        ext_alpha,
+                    ) {
+                        out.primitives.push(darken);
+                    }
                     self.collector.push(entry.key, out);
                 }
                 WidgetSpec::ProceduralGrid(desc) => {
@@ -9697,7 +9876,7 @@ impl<A: Application> AppRuntime<A> {
                                 tint: ext.tint,
                                 channel_mask: ext.channel_mask,
                                 enable_alpha: ext.enable_alpha,
-                                opacity: 1.0,
+                                opacity: ext.opacity.clamp(0.0, 1.0),
                                 z: entry.z_base.saturating_add(ext.z),
                             };
                             let (out, local_tf) = unbound_widgets::emit_tiled_image(&tiled_desc);
@@ -9814,6 +9993,12 @@ impl<A: Application> AppRuntime<A> {
                     self.collector.pop_transform();
                     active_transform_nodes.pop();
                 }
+                WidgetSpec::OpacityScopeBegin { opacity } => {
+                    self.collector.push_opacity(*opacity);
+                }
+                WidgetSpec::OpacityScopeEnd => {
+                    self.collector.pop_opacity();
+                }
                 WidgetSpec::VideoSurface(desc) => {
                     // 零宽或零高退化布局矩形直接安全跳过，避免产生除零或退化图元。
                     if rect.width() <= 0.0 || rect.height() <= 0.0 {
@@ -9918,6 +10103,15 @@ impl<A: Application> AppRuntime<A> {
                             primitive.z_and_opacity =
                                 GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), alpha);
                         }
+                    }
+                    if let Some(darken) = make_blur_darken_primitive(
+                        rect,
+                        desc.radius,
+                        desc.blur,
+                        z.saturating_add(1),
+                        alpha,
+                    ) {
+                        out.primitives.push(darken);
                     }
                     self.collector.push(entry.key, out);
                 }
