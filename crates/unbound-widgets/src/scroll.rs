@@ -1366,6 +1366,7 @@ pub struct AnchoredZoomStep {
 /// 在滚动偏移坐标系（内容坐标 `content = (cursor + scroll_offset) / scale`）下，
 /// 计算以 `cursor_in_viewport` 为锚点的缩放步进结果。
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn compute_anchored_zoom_scroll_offset(
     current_scale: f32,
     target_scale: f32,
@@ -1389,6 +1390,7 @@ pub fn compute_anchored_zoom_scroll_offset(
 /// 在画布平移坐标系（屏幕坐标 `screen = content * scale + pan`）下，
 /// 计算以 `cursor_in_viewport` 为锚点的缩放步进结果。
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn compute_anchored_zoom_pan(
     current_scale: f32,
     target_scale: f32,
@@ -1491,6 +1493,7 @@ impl SmoothWheel2D {
     }
 
     /// 按光标锚点缩放一步并更新双轴目标偏移（滚动偏移坐标系），返回钳制后的新缩放比。
+    #[allow(clippy::too_many_arguments)]
     pub fn push_anchored_zoom_step(
         &mut self,
         current_scale: f32,
