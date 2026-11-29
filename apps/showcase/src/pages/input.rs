@@ -1053,3 +1053,71 @@ pub fn pinyin_sandbox(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 }
+
+
+pub fn shortcut_manager(ctx: &mut DemoCtx<'_, '_>) {
+    let rect = ctx.rect;
+    let mgr_rect = Rect::new(
+        rect.origin.x + 12.0,
+        rect.origin.y + 8.0,
+        (rect.size.x - 24.0).max(260.0),
+        (rect.size.y - 52.0).max(240.0),
+    );
+    let bar_rect = Rect::new(
+        mgr_rect.origin.x,
+        mgr_rect.max().y + 8.0,
+        mgr_rect.size.x,
+        32.0,
+    );
+
+    let mut engine = unbound_text::TextEngine::new();
+    let mut cache = unbound_text::GlyphCache::new();
+    let mut text_ctx = unbound_widgets::TextCtx {
+        engine: &mut engine,
+        cache: &mut cache,
+        atlas_clock: 1,
+        raster_scale: 1.0,
+    };
+    let desc = unbound_widgets::ShortcutManagerDesc::new(mgr_rect);
+    let mgr_out = unbound_widgets::emit_shortcut_manager(
+        94_100,
+        &desc,
+        &ctx.state.demo.shortcut_manager,
+        &ctx.state.demo.shortcut_registry,
+        &ctx.state.demo.shortcut_overrides,
+        unbound_widgets::ControlState::default(),
+        &mut text_ctx,
+    );
+    ctx.canvas
+        .widget_output(WidgetCatalogId::ShortcutManager, 94_100, &mgr_out);
+
+    let bar_desc = unbound_widgets::ShortcutBarDesc::from_registry(
+        bar_rect,
+        &ctx.state.demo.shortcut_registry,
+        &ctx.state.demo.shortcut_overrides,
+        None,
+    );
+    let mut bar_quads = Vec::new();
+    let mut cursor_x = bar_rect.origin.x + 12.0;
+    for entry in bar_desc.entries.iter().take(4) {
+        let label = format!("{}: {}", entry.chord, entry.label);
+        let q = text_ctx.shape_line(
+            &label,
+            Rect::new(cursor_x, bar_rect.origin.y, 160.0, bar_rect.height()),
+            11.5,
+            500,
+            unbound_widgets::AlignX::Left,
+            unbound_widgets::AlignY::Middle,
+        );
+        bar_quads.extend(q);
+        cursor_x += 170.0;
+    }
+    let bar_out = unbound_widgets::emit_shortcut_bar(
+        94_101,
+        &bar_desc,
+        unbound_widgets::ControlState::default(),
+        &bar_quads,
+    );
+    ctx.canvas
+        .widget_output(WidgetCatalogId::ShortcutBar, 94_101, &bar_out);
+}

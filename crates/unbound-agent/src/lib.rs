@@ -37,7 +37,7 @@ pub use assert::{Assertion, AssertionFailure, BoundsExpect};
 pub use bridge::{srgb8, AgentBridge, AgentBridgeHandle, AgentReply, AgentRequest};
 pub use log::{ActionLog, RecordedStep};
 pub use pixel::{CapturedFrame, OffscreenPixelSource, PixelSource};
-pub use query::{NodePredicate, NodeQuery, SpatialRelation};
+pub use query::{discover_command_shortcuts, AgentCommandBinding, NodePredicate, NodeQuery, SpatialRelation};
 pub use replay::{minimize_failing_steps, MinimalReproduction};
 pub use session::{ActionError, AgentSession};
 pub use snapshot::{SemanticsEntry, SessionSnapshot, SnapshotError};

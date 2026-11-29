@@ -4,7 +4,11 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName};
+use unbound_input::{
+    detect_conflicts, is_forbidden_global_left_click, CommandId, ConflictSeverity, CursorKind,
+    EffectiveBinding, HitRegion, InputChord, InputKey, InputSequence, KeyChord, KeyName,
+    ShortcutConflict, TriggerPhase,
+};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -45,14 +49,53 @@ pub fn is_modifier_only_chord(chord: &KeyChord) -> bool {
 }
 
 /// [`HotkeyInputDesc`] 的交互状态。
+/// 多态录制器单次输入捕获结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HotkeyRecordOutcome {
+    /// 未处于录制态或被忽略。
+    Ignored,
+    /// 按下 `Escape` 取消录制，保留旧绑定。
+    Cancelled,
+    /// 按下 `Backspace` / `Delete` 清除当前绑定。
+    Cleared,
+    /// 拦截系统保留键或全局无修饰左键。
+    Rejected { reason: String },
+    /// 成功录制（或追加序列步），附带分级冲突列表。
+    Recorded { conflicts: Vec<ShortcutConflict> },
+}
+
+/// 判断和弦是否为系统保留键组合（如 `Ctrl+Alt+Delete`、`Alt+F4`、`Meta+L`）。
+#[must_use]
+pub fn is_reserved_system_chord(chord: InputChord) -> bool {
+    match chord.key {
+        InputKey::Named("Delete") if chord.ctrl && chord.alt => true,
+        InputKey::Function(4) if chord.alt && !chord.ctrl && !chord.shift && !chord.meta => true,
+        InputKey::Char('l' | 'L') if chord.meta && !chord.ctrl && !chord.alt && !chord.shift => {
+            true
+        }
+        _ => false,
+    }
+}
+
+/// [`HotkeyInputDesc`] 的交互状态（兼容单键 `KeyChord` 与全维度多步/多设备录制）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HotkeyInputState {
-    /// 当前绑定的快捷键组合。
+    /// 当前绑定的单步键盘组合（向后兼容旧接口）。
     pub chord: Option<KeyChord>,
-    /// 是否正在积极监听下一次按键。
+    /// 当前录制的多设备 N 步和弦序列。
+    pub sequence: Option<InputSequence>,
+    /// 当前选择的触发时机（7 种生命周期阶段）。
+    pub phase: TriggerPhase,
+    /// 是否处于 `+ Sequence` 追加多步序列模式。
+    pub append_sequence_mode: bool,
+    /// 是否正在积极监听下一次输入。
     pub recording: bool,
-    /// 捕获的组合键是否与其他绑定冲突。
+    /// 捕获的组合键是否与其他绑定存在硬冲突。
     pub conflict: bool,
+    /// 最近一次拦截原因（如全局无修饰左键或系统保留键）。
+    pub rejected_reason: Option<String>,
+    /// 最近一次检测到的分级冲突列表。
+    pub conflicts: Vec<ShortcutConflict>,
 }
 
 /// 快捷键清除/录制指示按钮的确定性子节点 ID。
@@ -143,8 +186,107 @@ impl HotkeyInputState {
         }
         self.conflict = existing_bindings.contains(&chord);
         self.chord = Some(chord);
+        self.sequence = Some(InputSequence::single(InputChord::from(chord)));
         self.recording = false;
         !self.conflict
+    }
+
+    /// 切换触发时机（7 种阶段）。
+    pub fn set_phase(&mut self, phase: TriggerPhase) {
+        self.phase = phase;
+    }
+
+    /// 进入 `+ Sequence` 追加模式，等待录制下一步和弦。
+    pub fn begin_append_sequence(&mut self) {
+        self.recording = true;
+        self.append_sequence_mode = true;
+        self.rejected_reason = None;
+    }
+
+    /// 返回包含多步序列与触发时机的完整格式化文案。
+    #[must_use]
+    pub fn formatted_sequence(&self) -> Option<String> {
+        let seq_text = self
+            .sequence
+            .as_ref()
+            .map(InputSequence::display_label)
+            .or_else(|| self.formatted_chord())?;
+        if self.phase == TriggerPhase::Press {
+            Some(seq_text)
+        } else {
+            Some(format!("{seq_text} [{}]", self.phase.label()))
+        }
+    }
+
+    /// 捕获键盘（含独立修饰键）、鼠标全按键与滚轮输入，支持多步序列追加与安全护栏拦截。
+    pub fn handle_input(
+        &mut self,
+        chord: InputChord,
+        target_context: Option<&str>,
+        existing: &[EffectiveBinding],
+        command_id: &CommandId,
+    ) -> HotkeyRecordOutcome {
+        if !self.recording {
+            return HotkeyRecordOutcome::Ignored;
+        }
+        self.rejected_reason = None;
+
+        if chord.has_no_modifiers() {
+            if let InputKey::Named(name) = chord.key {
+                if name.eq_ignore_ascii_case("Escape") || name.eq_ignore_ascii_case("Esc") {
+                    self.recording = false;
+                    self.append_sequence_mode = false;
+                    return HotkeyRecordOutcome::Cancelled;
+                }
+                if name.eq_ignore_ascii_case("Backspace") || name.eq_ignore_ascii_case("Delete") {
+                    self.clear();
+                    self.sequence = None;
+                    self.append_sequence_mode = false;
+                    self.conflicts.clear();
+                    return HotkeyRecordOutcome::Cleared;
+                }
+            }
+        }
+
+        if is_reserved_system_chord(chord) {
+            let reason = "Reserved system shortcut cannot be bound".to_owned();
+            self.rejected_reason = Some(reason.clone());
+            return HotkeyRecordOutcome::Rejected { reason };
+        }
+
+        let candidate_seq = if self.append_sequence_mode {
+            let mut steps = self
+                .sequence
+                .as_ref()
+                .map(|s| s.steps().to_vec())
+                .unwrap_or_default();
+            steps.push(chord);
+            InputSequence::from(steps)
+        } else {
+            InputSequence::single(chord)
+        };
+
+        if is_forbidden_global_left_click(&candidate_seq, self.phase, target_context) {
+            let reason = "Global unmodified Left Click is forbidden".to_owned();
+            self.rejected_reason = Some(reason.clone());
+            return HotkeyRecordOutcome::Rejected { reason };
+        }
+
+        let conflicts = detect_conflicts(
+            command_id,
+            &candidate_seq,
+            self.phase,
+            target_context,
+            existing,
+        );
+        self.conflict = conflicts
+            .iter()
+            .any(|c| c.severity == ConflictSeverity::Hard);
+        self.conflicts = conflicts.clone();
+        self.sequence = Some(candidate_seq);
+        self.recording = false;
+        self.append_sequence_mode = false;
+        HotkeyRecordOutcome::Recorded { conflicts }
     }
 }
 

@@ -19,6 +19,8 @@ mod router_navigation;
 mod runtime_headless;
 mod runtime_subsystems;
 mod settings_and_select;
+mod shortcut_command_system;
+mod shortcut_manager_l3;
 mod tooltip_rich;
 mod transform_obb_rdrag;
 mod video_surface;

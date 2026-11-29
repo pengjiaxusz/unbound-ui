@@ -228,6 +228,7 @@ fn component_name(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::Pivot => "pivot",
         WidgetCatalogId::QueryBuilder => "query_builder",
         WidgetCatalogId::SchemaForm => "schema_form",
+        WidgetCatalogId::ShortcutManager => "shortcut_manager",
         WidgetCatalogId::ShortcutBar => "shortcut_bar",
         WidgetCatalogId::NavigationView => "navigation_view",
         WidgetCatalogId::TaskHud => "task_hud",
@@ -335,7 +336,7 @@ fn the_probe_covers_every_component() {
     );
     // 控件目录的条目数：这个数字是门禁——新增控件必须同步更新，
     // 否则「每个控件都被探针覆盖」这句话就不再成立。
-    assert_eq!(WidgetCatalogId::COUNT, 135);
+    assert_eq!(WidgetCatalogId::COUNT, 136);
 }
 
 #[test]
