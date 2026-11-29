@@ -114,13 +114,13 @@ impl WidgetCapabilities {
     }
 }
 
-/// 组件在三合一清单中的分类。
+/// 组件在三合一清单中的工程对齐层级（ADR-0048）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ControlClass {
     /// WinUI 3 官方存在的基准对齐控件，可进入一对一参考图差分。
     Baseline,
-    /// Windows Community Toolkit 中的标准扩展控件。
-    Toolkit,
+    /// Windows Community Toolkit 及主流开源社区库中的扩展控件。
+    Community,
     /// WinUI 3 不存在的 Unbound 自有独有控件，走 Fluent 规律巡检。
     Exclusive,
 }
@@ -129,7 +129,7 @@ impl ControlClass {
     /// 该分类是否参与一对一参考图像素差分。
     #[must_use]
     pub const fn participates_in_parity(self) -> bool {
-        matches!(self, Self::Baseline | Self::Toolkit)
+        matches!(self, Self::Baseline | Self::Community)
     }
 
     /// 分类的稳定标识，用于报告与测试。
@@ -137,8 +137,150 @@ impl ControlClass {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Baseline => "baseline",
-            Self::Toolkit => "toolkit",
+            Self::Community => "community",
             Self::Exclusive => "exclusive",
+        }
+    }
+}
+
+/// 控件在真实 WinUI 3 生态中的具体出处项目（ADR-0048）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ControlOrigin {
+    /// Microsoft WinUI 3 / Windows App SDK 官方控件库。
+    WinUi3Official,
+    /// Windows Community Toolkit 官方社区扩展库。
+    WindowsCommunityToolkit,
+    /// DevWinUI 开源组件库。
+    DevWinUI,
+    /// WinUI.TableView 开源数据表组件。
+    WinUITableView,
+    /// WinUIEx 开源窗口与增强输入组件库。
+    WinUIEx,
+    /// LiveCharts2 开源图表组件库。
+    LiveCharts2,
+    /// Microsoft PowerToys 开源工具箱组件。
+    PowerToys,
+    /// Unbound 原生自有组件。
+    UnboundNative,
+}
+
+impl ControlOrigin {
+    /// 按展台来历分组顺序排列的全部 8 个具体出处项目。
+    pub const ALL: [Self; 8] = [
+        Self::WinUi3Official,
+        Self::WindowsCommunityToolkit,
+        Self::DevWinUI,
+        Self::WinUITableView,
+        Self::WinUIEx,
+        Self::LiveCharts2,
+        Self::PowerToys,
+        Self::UnboundNative,
+    ];
+
+    /// 出处项目总数。
+    pub const COUNT: usize = Self::ALL.len();
+
+    /// 出处项目的稳定短标识，用于路由与测试。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WinUi3Official => "winui3-official",
+            Self::WindowsCommunityToolkit => "windows-community-toolkit",
+            Self::DevWinUI => "dev-winui",
+            Self::WinUITableView => "winui-tableview",
+            Self::WinUIEx => "winui-ex",
+            Self::LiveCharts2 => "livecharts2",
+            Self::PowerToys => "powertoys",
+            Self::UnboundNative => "unbound-native",
+        }
+    }
+
+    /// 出处项目的英文完整显示名称。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::WinUi3Official => "Microsoft WinUI 3",
+            Self::WindowsCommunityToolkit => "Windows Community Toolkit",
+            Self::DevWinUI => "DevWinUI",
+            Self::WinUITableView => "WinUI.TableView",
+            Self::WinUIEx => "WinUIEx",
+            Self::LiveCharts2 => "LiveCharts2",
+            Self::PowerToys => "PowerToys",
+            Self::UnboundNative => "Unbound Native",
+        }
+    }
+
+    /// 展台卡片右上角使用的紧凑英文来源角标文案。
+    #[must_use]
+    pub const fn badge_label(self) -> &'static str {
+        match self {
+            Self::WinUi3Official => "WinUI 3",
+            Self::WindowsCommunityToolkit => "Toolkit",
+            Self::DevWinUI => "DevWinUI",
+            Self::WinUITableView => "TableView",
+            Self::WinUIEx => "WinUIEx",
+            Self::LiveCharts2 => "LiveCharts2",
+            Self::PowerToys => "PowerToys",
+            Self::UnboundNative => "Unbound",
+        }
+    }
+
+    /// 该出处项目默认对应的工程对齐层级。
+    #[must_use]
+    pub const fn default_class(self) -> ControlClass {
+        match self {
+            Self::WinUi3Official => ControlClass::Baseline,
+            Self::WindowsCommunityToolkit
+            | Self::DevWinUI
+            | Self::WinUITableView
+            | Self::WinUIEx
+            | Self::LiveCharts2
+            | Self::PowerToys => ControlClass::Community,
+            Self::UnboundNative => ControlClass::Exclusive,
+        }
+    }
+
+    /// 出处项目的官方文档或开源仓库地址。
+    #[must_use]
+    pub const fn reference_url(self) -> &'static str {
+        match self {
+            Self::WinUi3Official => "https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/",
+            Self::WindowsCommunityToolkit => "https://github.com/CommunityToolkit/Windows",
+            Self::DevWinUI => "https://github.com/ghost1372/DevWinUI",
+            Self::WinUITableView => "https://github.com/w-ahmad/WinUI.TableView",
+            Self::WinUIEx => "https://github.com/dotMorten/Winuiex",
+            Self::LiveCharts2 => "https://livecharts.dev/docs/winui/2.0.0-rc1/Overview.Installation",
+            Self::PowerToys => "https://github.com/microsoft/PowerToys",
+            Self::UnboundNative => "https://github.com/pengjiaxusz/unbound-ui",
+        }
+    }
+}
+
+/// 控件工程实现状态（ADR-0048）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ControlStatus {
+    /// 已实现真实发射器并纳入 `WidgetCatalogId`。
+    Implemented,
+    /// 登记于 `ControlRoadmap`、尚未实现但在展台提前可见的规划占位。
+    Planned,
+}
+
+impl ControlStatus {
+    /// 状态的稳定短标识。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Implemented => "implemented",
+            Self::Planned => "planned",
+        }
+    }
+
+    /// 状态的英文显示名称。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Implemented => "Implemented",
+            Self::Planned => "Planned",
         }
     }
 }
@@ -299,11 +441,11 @@ impl ControlCategory {
     }
 }
 
-/// 基准对齐控件总数（含 Community Toolkit 之外的 WinUI 3 标准控件与变体）。
-pub const BASELINE_COUNT: usize = 73;
+/// 基准对齐控件总数（WinUI 3 官方标准控件与变体）。
+pub const BASELINE_COUNT: usize = 71;
 
-/// Community Toolkit 对齐控件总数。
-pub const TOOLKIT_COUNT: usize = 20;
+/// 社区生态对齐控件总数（含 Windows Community Toolkit 与开源社区组件）。
+pub const COMMUNITY_COUNT: usize = 22;
 
 /// Unbound 自有独有控件总数。
 pub const EXCLUSIVE_COUNT: usize = 45;
@@ -655,7 +797,7 @@ impl WidgetCatalogId {
     #[must_use]
     pub const fn class(self) -> ControlClass {
         match self {
-            // Community Toolkit 对齐控件。
+            // Windows Community Toolkit 及社区生态对齐控件。
             Self::DataGrid
             | Self::Table
             | Self::GenericDataTable
@@ -675,7 +817,9 @@ impl WidgetCatalogId {
             | Self::OrbitView
             | Self::BladeView
             | Self::HeaderedContentControl
-            | Self::ImageCropper => ControlClass::Toolkit,
+            | Self::ImageCropper
+            | Self::SettingsCard
+            | Self::SettingsExpander => ControlClass::Community,
 
             // Unbound 自有独有控件。
             Self::NodeGraph
@@ -795,10 +939,25 @@ impl WidgetCatalogId {
             | Self::RefreshContainer
             | Self::TeachingTip
             | Self::AnnotatedScrollBar
-            | Self::ItemsView
-            | Self::SettingsCard
-            | Self::SettingsExpander => ControlClass::Baseline,
+            | Self::ItemsView => ControlClass::Baseline,
         }
+    }
+
+    /// 该组件在 WinUI 3 生态中的具体出处项目（编译期穷举）。
+    #[must_use]
+    #[deny(unreachable_patterns)]
+    pub const fn origin(self) -> ControlOrigin {
+        match self.class() {
+            ControlClass::Baseline => ControlOrigin::WinUi3Official,
+            ControlClass::Community => ControlOrigin::WindowsCommunityToolkit,
+            ControlClass::Exclusive => ControlOrigin::UnboundNative,
+        }
+    }
+
+    /// 该目录组件的实现状态（`WidgetCatalogId` 仅收录已实现控件）。
+    #[must_use]
+    pub const fn status(self) -> ControlStatus {
+        ControlStatus::Implemented
     }
 
     /// 该组件对应的 WinUI 3 官方规范名（自有独有控件返回自身显示名）。
@@ -1001,12 +1160,20 @@ impl WidgetCatalogId {
         matches!(self.class(), ControlClass::Exclusive)
     }
 
-    /// 按分类筛选目录标识。
+    /// 按工程对齐层级筛选目录标识。
     pub fn ids_in_class(class: ControlClass) -> impl Iterator<Item = Self> {
         Self::ALL
             .iter()
             .copied()
             .filter(move |id| id.class() == class)
+    }
+
+    /// 按具体出处项目筛选目录标识。
+    pub fn ids_in_origin(origin: ControlOrigin) -> impl Iterator<Item = Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .filter(move |id| id.origin() == origin)
     }
 }
 
@@ -1028,12 +1195,43 @@ mod tests {
     #[test]
     fn the_three_way_inventory_totals_match_the_spec() {
         let baseline = WidgetCatalogId::ids_in_class(ControlClass::Baseline).count();
-        let toolkit = WidgetCatalogId::ids_in_class(ControlClass::Toolkit).count();
+        let community = WidgetCatalogId::ids_in_class(ControlClass::Community).count();
         let exclusive = WidgetCatalogId::ids_in_class(ControlClass::Exclusive).count();
         assert_eq!(baseline, BASELINE_COUNT);
-        assert_eq!(toolkit, TOOLKIT_COUNT);
+        assert_eq!(community, COMMUNITY_COUNT);
         assert_eq!(exclusive, EXCLUSIVE_COUNT);
-        assert_eq!(baseline + toolkit + exclusive, WidgetCatalogId::COUNT);
+        assert_eq!(baseline + community + exclusive, WidgetCatalogId::COUNT);
+    }
+
+    #[test]
+    fn settings_card_and_expander_belong_to_community_toolkit() {
+        for id in [WidgetCatalogId::SettingsCard, WidgetCatalogId::SettingsExpander] {
+            assert_eq!(id.class(), ControlClass::Community);
+            assert_eq!(id.origin(), ControlOrigin::WindowsCommunityToolkit);
+            assert!(id.class().participates_in_parity());
+        }
+    }
+
+    #[test]
+    fn orthogonal_provenance_metadata_partitions_all_catalog_variants() {
+        let winui = WidgetCatalogId::ids_in_origin(ControlOrigin::WinUi3Official).count();
+        let wct = WidgetCatalogId::ids_in_origin(ControlOrigin::WindowsCommunityToolkit).count();
+        let unbound = WidgetCatalogId::ids_in_origin(ControlOrigin::UnboundNative).count();
+        assert_eq!(winui, BASELINE_COUNT);
+        assert_eq!(wct, COMMUNITY_COUNT);
+        assert_eq!(unbound, EXCLUSIVE_COUNT);
+        assert_eq!(winui + wct + unbound, WidgetCatalogId::COUNT);
+
+        for &id in WidgetCatalogId::ALL {
+            assert_eq!(id.status(), ControlStatus::Implemented);
+            assert_eq!(id.origin().default_class(), id.class());
+            assert!(!id.origin().label().is_empty());
+            assert!(!id.origin().badge_label().is_empty());
+            assert!(!id.origin().reference_url().is_empty());
+        }
+        assert!(ControlClass::Baseline.participates_in_parity());
+        assert!(ControlClass::Community.participates_in_parity());
+        assert!(!ControlClass::Exclusive.participates_in_parity());
     }
 
     #[test]

@@ -1925,9 +1925,9 @@ pub fn draw_control_tile(
         star_bg,
     );
 
-    // 来源徽章（WinUI 3 / Toolkit / Unbound）：由 `badge_right_aligned` 精确贴合在星标左侧并保留 8px 间距
-    let badge_text = super::control_class_badge(id.class());
-    let (b_fg, b_bg) = super::home::origin_badge_colors(palette, id.class());
+    // 来源徽章（按 ControlOrigin 展示具体出处项目）：由 `badge_right_aligned` 精确贴合在星标左侧并保留 8px 间距
+    let badge_text = super::control_origin_badge(id.origin());
+    let (b_fg, b_bg) = super::home::origin_badge_colors_for_origin(palette, id.origin());
     let badge_rect = crate::widgets::badge_right_aligned(
         canvas,
         star_rect.origin.x - 8.0,
@@ -2017,7 +2017,7 @@ pub fn draw_category_hub(
         .count();
     let n_tk = scoped
         .iter()
-        .filter(|id| id.class() == unbound_widgets::ControlClass::Toolkit)
+        .filter(|id| id.class() == unbound_widgets::ControlClass::Community)
         .count();
     let n_ex = scoped
         .iter()
@@ -2041,8 +2041,8 @@ pub fn draw_category_hub(
         ),
         (
             2u8,
-            Some(unbound_widgets::ControlClass::Toolkit),
-            format!("Toolkit ({n_tk})"),
+            Some(unbound_widgets::ControlClass::Community),
+            format!("Community ({n_tk})"),
         ),
         (
             3u8,

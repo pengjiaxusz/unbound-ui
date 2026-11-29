@@ -6,7 +6,7 @@ use accesskit::Role;
 use unbound_app::Locale;
 use unbound_input::CursorKind;
 use unbound_math::Rect;
-use unbound_widgets::{ControlCategory, ControlClass, WidgetCatalogId};
+use unbound_widgets::{ControlCategory, ControlClass, ControlOrigin, WidgetCatalogId};
 
 use super::{
     category_localized_label, category_localized_summary, DemoCtx, DemoKind, ExampleDef, PageId,
@@ -684,9 +684,9 @@ fn draw_landing_hero(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect, 
             )
         };
         let line2 = format!(
-            "WinUI 3 {} · Toolkit {} · Unbound {}",
+            "WinUI 3 {} · Community {} · Unbound {}",
             unbound_widgets::BASELINE_COUNT,
-            unbound_widgets::TOOLKIT_COUNT,
+            unbound_widgets::COMMUNITY_COUNT,
             unbound_widgets::EXCLUSIVE_COUNT
         );
         canvas.text(
@@ -761,8 +761,26 @@ pub const fn origin_badge_colors(
 ) -> (u16, u16) {
     match class {
         ControlClass::Baseline => (palette.primary, palette.primary_soft),
-        ControlClass::Toolkit => (palette.success, palette.success_soft),
+        ControlClass::Community => (palette.success, palette.success_soft),
         ControlClass::Exclusive => (palette.secondary, palette.secondary_soft),
+    }
+}
+
+/// 按具体出处项目返回徽章配色。
+#[must_use]
+pub const fn origin_badge_colors_for_origin(
+    palette: crate::gallery::Palette,
+    origin: ControlOrigin,
+) -> (u16, u16) {
+    match origin {
+        ControlOrigin::WinUi3Official => (palette.primary, palette.primary_soft),
+        ControlOrigin::WindowsCommunityToolkit => (palette.success, palette.success_soft),
+        ControlOrigin::DevWinUI
+        | ControlOrigin::WinUITableView
+        | ControlOrigin::WinUIEx
+        | ControlOrigin::LiveCharts2
+        | ControlOrigin::PowerToys => (palette.warning, palette.warning_soft),
+        ControlOrigin::UnboundNative => (palette.secondary, palette.secondary_soft),
     }
 }
 

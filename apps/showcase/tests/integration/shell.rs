@@ -3763,3 +3763,25 @@ fn parity_inspector_uses_inspector_template_and_supports_view_modes() {
     app.pointer_move(unbound_math::Vec2::new(target_x, target_y));
     assert!((app.state.parity_inspector.curtain_ratio - 0.72).abs() < 0.02);
 }
+
+
+#[test]
+fn showcase_origin_badges_and_community_filter_match_canonical_provenance() {
+    use unbound_widgets::{ControlClass, ControlOrigin, WidgetCatalogId};
+
+    let mut app = app();
+    app.navigate_to_category(None);
+    app.state.control_origin_filter = Some(ControlClass::Community);
+    let filtered = showcase::pages::components::filtered_hub_controls(&app.state);
+    assert_eq!(filtered.len(), unbound_widgets::COMMUNITY_COUNT);
+    assert!(filtered.contains(&WidgetCatalogId::SettingsCard));
+    assert!(filtered.contains(&WidgetCatalogId::SettingsExpander));
+    assert_eq!(
+        showcase::pages::control_origin_badge(WidgetCatalogId::SettingsCard.origin()),
+        ControlOrigin::WindowsCommunityToolkit.badge_label()
+    );
+    assert_eq!(
+        showcase::pages::control_origin_badge(WidgetCatalogId::Button.origin()),
+        ControlOrigin::WinUi3Official.badge_label()
+    );
+}

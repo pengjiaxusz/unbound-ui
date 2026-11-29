@@ -215,9 +215,15 @@ pub const fn category_localized_summary(
 pub const fn control_class_badge(class: unbound_widgets::ControlClass) -> &'static str {
     match class {
         unbound_widgets::ControlClass::Baseline => "WinUI 3",
-        unbound_widgets::ControlClass::Toolkit => "Toolkit",
+        unbound_widgets::ControlClass::Community => "Community",
         unbound_widgets::ControlClass::Exclusive => "Unbound",
     }
+}
+
+/// 返回具体出处项目的紧凑徽章文本（用于展台卡片角标）。
+#[must_use]
+pub const fn control_origin_badge(origin: unbound_widgets::ControlOrigin) -> &'static str {
+    origin.badge_label()
 }
 
 /// 为 10 个功能分类分配清晰的语义图标。
