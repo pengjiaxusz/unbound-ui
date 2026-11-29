@@ -852,7 +852,9 @@ pub const fn component_description_localized(
         WidgetCatalogId::QueryBuilder => "带字段、操作符与值行的可视化 AND/OR 过滤规则构建器。",
         WidgetCatalogId::SchemaForm => "带脏状态跟踪与条件显隐的声明式 Schema 表单。",
         WidgetCatalogId::ShortcutBar => "带冲突检测的上下文按键帽快捷键提示栏。",
-        WidgetCatalogId::ShortcutManager => "支持键鼠滚轮录制、7 种触发时机、多步序列与冲突仲裁的管理面板。",
+        WidgetCatalogId::ShortcutManager => {
+            "支持键鼠滚轮录制、7 种触发时机、多步序列与冲突仲裁的管理面板。"
+        }
         WidgetCatalogId::TaskHud => "带取消操作入口的后台任务进度堆栈浮窗。",
         WidgetCatalogId::NavigationView => {
             "全高导航面板：包含分组标题、选中/悬停行、徽章与固定页脚。"

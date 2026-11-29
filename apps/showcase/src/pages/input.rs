@@ -1054,7 +1054,6 @@ pub fn pinyin_sandbox(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-
 pub fn shortcut_manager(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let mgr_rect = Rect::new(

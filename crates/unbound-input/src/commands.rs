@@ -12,8 +12,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::shortcut::{
-    InputChord, InputKey, InputSequence, MouseButton, ShortcutBinding, ShortcutEngine,
-    TriggerPhase,
+    InputChord, InputKey, InputSequence, MouseButton, ShortcutBinding, ShortcutEngine, TriggerPhase,
 };
 
 /// 稳定语义命令标识（例如 `"unbound.text_input.copy"`）。
@@ -250,32 +249,44 @@ impl CommandRegistry {
                 .with_source(CommandSource::Builtin)
                 .with_context("TextInput")
                 .with_keywords(&["copy", "clipboard"])
-                .with_default_binding(DefaultBinding::press(InputChord::character('c').with_ctrl())),
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('c').with_ctrl(),
+                )),
             CommandMeta::new(builtin_commands::TEXT_CUT, "Cut", "Editing")
                 .with_source(CommandSource::Builtin)
                 .with_context("TextInput")
                 .with_keywords(&["cut", "clipboard"])
-                .with_default_binding(DefaultBinding::press(InputChord::character('x').with_ctrl())),
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('x').with_ctrl(),
+                )),
             CommandMeta::new(builtin_commands::TEXT_PASTE, "Paste", "Editing")
                 .with_source(CommandSource::Builtin)
                 .with_context("TextInput")
                 .with_keywords(&["paste", "clipboard"])
-                .with_default_binding(DefaultBinding::press(InputChord::character('v').with_ctrl())),
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('v').with_ctrl(),
+                )),
             CommandMeta::new(builtin_commands::TEXT_SELECT_ALL, "Select All", "Editing")
                 .with_source(CommandSource::Builtin)
                 .with_context("TextInput")
                 .with_keywords(&["select", "all"])
-                .with_default_binding(DefaultBinding::press(InputChord::character('a').with_ctrl())),
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('a').with_ctrl(),
+                )),
             CommandMeta::new(builtin_commands::TEXT_UNDO, "Undo", "Editing")
                 .with_source(CommandSource::Builtin)
                 .with_context("TextInput")
                 .with_keywords(&["undo", "history"])
-                .with_default_binding(DefaultBinding::press(InputChord::character('z').with_ctrl())),
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('z').with_ctrl(),
+                )),
             CommandMeta::new(builtin_commands::TEXT_REDO, "Redo", "Editing")
                 .with_source(CommandSource::Builtin)
                 .with_context("TextInput")
                 .with_keywords(&["redo", "history"])
-                .with_default_binding(DefaultBinding::press(InputChord::character('y').with_ctrl())),
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('y').with_ctrl(),
+                )),
             CommandMeta::new(builtin_commands::TEXT_SUBMIT, "Submit Input", "Editing")
                 .with_source(CommandSource::Builtin)
                 .with_context("TextInput")
@@ -295,10 +306,14 @@ impl CommandRegistry {
                     InputChord::named("ArrowDown"),
                     TriggerPhase::PressRepeat,
                 )),
-            CommandMeta::new(builtin_commands::NAV_CONFIRM, "Confirm Selection", "Navigation")
-                .with_source(CommandSource::Builtin)
-                .with_context("List")
-                .with_default_binding(DefaultBinding::press(InputChord::named("Enter"))),
+            CommandMeta::new(
+                builtin_commands::NAV_CONFIRM,
+                "Confirm Selection",
+                "Navigation",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context("List")
+            .with_default_binding(DefaultBinding::press(InputChord::named("Enter"))),
             CommandMeta::new(builtin_commands::NAV_CANCEL, "Cancel / Close", "Navigation")
                 .with_source(CommandSource::Builtin)
                 .with_context("Modal")
@@ -306,7 +321,9 @@ impl CommandRegistry {
             CommandMeta::new(builtin_commands::TAB_CLOSE, "Close Tab", "Tabs")
                 .with_source(CommandSource::Builtin)
                 .with_context("TabView")
-                .with_default_binding(DefaultBinding::press(InputChord::character('w').with_ctrl())),
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('w').with_ctrl(),
+                )),
             CommandMeta::new(builtin_commands::TAB_NEXT, "Next Tab", "Tabs")
                 .with_source(CommandSource::Builtin)
                 .with_context("TabView")
@@ -776,8 +793,7 @@ mod tests {
         overrides.set_binding(copy_id.clone(), new_seq.clone(), TriggerPhase::Press, None);
 
         let bytes = postcard::to_allocvec(&overrides).expect("serialize overrides");
-        let decoded: KeymapOverrides =
-            postcard::from_bytes(&bytes).expect("deserialize overrides");
+        let decoded: KeymapOverrides = postcard::from_bytes(&bytes).expect("deserialize overrides");
         assert_eq!(decoded, overrides);
 
         let label = registry.shortcut_label_for(&copy_id, &decoded);
@@ -826,7 +842,10 @@ mod tests {
         stack.push("Pane", Some(10));
         stack.push("TextInput", Some(42));
 
-        assert_eq!(stack.resolve_target_for_context(Some("TextInput")), Some(42));
+        assert_eq!(
+            stack.resolve_target_for_context(Some("TextInput")),
+            Some(42)
+        );
         assert_eq!(stack.resolve_target_for_context(Some("Pane")), Some(10));
         assert_eq!(stack.resolve_target_for_context(None), Some(42));
 
