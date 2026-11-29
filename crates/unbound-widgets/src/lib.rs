@@ -21,6 +21,7 @@ pub mod catalog;
 pub mod column_header_bar;
 pub mod diff;
 pub mod docking_overlay;
+pub mod drag_hud;
 pub mod draw_list;
 pub mod ergonomics;
 pub mod inventory;
@@ -90,6 +91,12 @@ pub use column_header_bar::{
     ColumnHeaderEvent, ColumnHeaderHitKind, ColumnHeaderSpec, ColumnResizeDrag,
     COLUMN_DEFAULT_MAX_WIDTH, COLUMN_DEFAULT_MIN_WIDTH, COLUMN_DIVIDER_WIDTH,
     COLUMN_FILTER_BUTTON_WIDTH, COLUMN_HEADER_BAR_HEIGHT, COLUMN_RESIZE_HANDLE_WIDTH,
+};
+pub use drag_hud::{
+    build_drag_hud_layout, emit_drag_feedback_hud, emit_drag_feedback_hud_with_text,
+    position_drag_hud_rect, DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone,
+    ExternalDropHint, DRAG_HUD_BORDER_WIDTH, DRAG_HUD_CORNER_RADIUS, DRAG_HUD_CURSOR_OFFSET,
+    DRAG_HUD_MAX_WIDTH, DRAG_HUD_MIN_WIDTH, DRAG_HUD_SINGLE_LINE_HEIGHT, DRAG_HUD_TWO_LINE_HEIGHT,
 };
 pub use draw_list::{emit_draw_list, Draw2dCommand};
 pub use shell::{

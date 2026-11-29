@@ -127,7 +127,19 @@ pub use theme_driver::{
     make_theme_snapshot_key, ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver,
 };
 pub use unbound_input::CustomCursorId;
+pub use unbound_widgets::{
+    build_drag_hud_layout, emit_drag_feedback_hud, emit_drag_feedback_hud_with_text,
+    position_drag_hud_rect, DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone,
+    ExternalDropHint,
+};
 pub use unbound_widgets::{emit_draw_list, Draw2dCommand};
+pub use unbound_workspace::{
+    negotiate_drop_target, resolve_file_drop_effect, ActiveDragKind, DragConflict, DragGatePhase,
+    DragImageData, DragModifiers, DragMoveOutcome, DragPayload, DragReleaseOutcome,
+    DragSessionArbitrator, DragSourceGate, DragStartSurface, DragTypeId, DropContext, DropEffect,
+    DropResponse, DropTarget, HoldGate, StandardPayload, TabHoverActivateTimer, TabHoverActivated,
+    TabHoverTarget, VirtualFileDesc,
+};
 
 /// 将输入层 [`CursorKind`] 映射为平台层 [`unbound_platform::CursorIcon`]。
 #[must_use]

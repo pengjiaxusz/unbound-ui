@@ -33,6 +33,7 @@ fn main() {
         "column_header_bar",
         "diff",
         "docking_overlay",
+        "drag_hud",
         "draw_list",
         "ergonomics",
         "inventory",

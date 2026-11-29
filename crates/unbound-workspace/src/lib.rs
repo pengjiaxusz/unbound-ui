@@ -2,12 +2,18 @@
 //!
 //! 提供强类型身份标识、N 路同向展平工作区布局树、五步原子布局事务（`Clone → Mutate → Normalize → Validate → Commit`）、
 //! 焦点窗格与 Pane Zoom 视图态、固定标签分区隔离、尾标签与关闭激活策略、标签克隆原语、
-//! 精准生命周期事件、关闭前拦截钩子、单窗拓扑撤销栈、命令集、四级 `Esc` 取消链及开箱即用策略配置。
+//! 多层嵌套工作台约束与冻结基准树停靠模拟器、进程级四态关闭历史栈、多屏会话容错持久化、
+//! 进程级拖拽互斥仲裁与开放式多形态载荷、精准生命周期事件、关闭前拦截钩子、单窗拓扑撤销栈、
+//! 命令集、四级 `Esc` 取消链及开箱即用策略配置。
 
 pub mod command;
+pub mod docking;
+pub mod drag;
 pub mod error;
 pub mod events;
+pub mod history;
 pub mod id;
+pub mod persistence;
 pub mod policy;
 pub mod transaction;
 pub mod tree;
@@ -15,12 +21,42 @@ pub mod undo;
 pub mod workspace;
 
 pub use command::{BatchCloseScope, EscCancelContext, EscCancelStep, WorkspaceCommand};
+pub use docking::{
+    is_group_visible_in_active_chain, is_nested_inner_page, is_target_inside_nested_body,
+    simulate_drop, wrap_tree_as_nested, BaselineHitSnapshot, DockCandidate, DockCandidateValidity,
+    DockEdge, DockError, DockForbidReason, DockSession, DockSessionUpdate,
+    DragModifiers as DockDragModifiers, DragSource, EvaluatedDockCandidate, GroupHitSnapshot,
+    LayoutRect, LevelBreadcrumb, LevelStep, NestingAncestor, Point2D, SnapshotLayoutMetrics,
+    TabCardHitSnapshot, WindowHitSnapshot, DEFAULT_HYSTERESIS_MARGIN_DP, MAX_HYSTERESIS_MARGIN_DP,
+    MIN_HYSTERESIS_MARGIN_DP, ROOT_EDGE_THRESHOLD_DP,
+};
+pub use drag::{
+    negotiate_drop_target, resolve_file_drop_effect, ActiveDragKind, DragConflict, DragGatePhase,
+    DragImageData, DragModifiers, DragMoveOutcome, DragPayload, DragReleaseOutcome,
+    DragSessionArbitrator, DragSourceGate, DragStartSurface, DragTypeId, DropContext, DropEffect,
+    DropResponse, DropTarget, HoldGate, StandardPayload, TabHoverActivateTimer, TabHoverActivated,
+    TabHoverTarget, VirtualFileDesc, DEFAULT_DOUBLE_CLICK_GUARD_MS,
+    DEFAULT_DRAG_START_THRESHOLD_DP, DEFAULT_HOLD_GATE_CHAIN_MS, DEFAULT_HOLD_GATE_CHAIN_WINDOW_MS,
+    DEFAULT_HOLD_GATE_INITIAL_MS, DEFAULT_TAB_HOVER_ACTIVATE_MS,
+};
 pub use error::WorkspaceError;
 pub use events::{
     AllowAllCloseHook, BeforeCloseContext, BeforeCloseHook, CloneOutcome, CloneProvider,
     CloseDecision, CloseReason, CloseTabOutcome, WorkspaceLifecycleEvent,
 };
+pub use history::{
+    resolve_restore_plan, resolve_single_item_restore_plan, BatchRestoreItemPlan, ClosedEntry,
+    ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabItem, ClosedTabPayload, ExistingTabLocation,
+    PersistedClosedHistory, RestoreAnchor, RestoreContext, RestorePlan, RestoreTarget,
+    DEFAULT_CLOSED_HISTORY_LIMIT,
+};
 pub use id::{ContentId, IdGenerator, NodeId, SlotId, WindowId};
+pub use persistence::{
+    clamp_window_to_work_areas, restore_session_tolerant, PrimaryClosePolicy,
+    RestoredWindowSession, RestoredWorkspaceSession, SessionRestoreError, SkippedCorruptedPage,
+    WindowGeometrySnapshot, WindowSessionSnapshot, WorkAreaRect, WorkspaceSessionSnapshot,
+    MIN_VISIBLE_TITLEBAR_HEIGHT, MIN_VISIBLE_TITLEBAR_WIDTH, WORKSPACE_SESSION_SCHEMA_VERSION,
+};
 pub use policy::{CloseActivationOrder, DragPolicy, LastTabPolicy, WorkspacePolicy};
 pub use transaction::{TransactionCommit, WorkspaceTransaction};
 pub use tree::{
