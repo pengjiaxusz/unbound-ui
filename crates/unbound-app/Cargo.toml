@@ -20,6 +20,7 @@ unbound-theme.workspace = true
 unbound-gpu.workspace = true
 unbound-anim.workspace = true
 unbound-widgets.workspace = true
+unbound-workspace = { workspace = true }
 unbound-world.workspace = true
 unbound-layout.workspace = true
 unbound-text.workspace = true

@@ -189,6 +189,33 @@ fn platform_window_id(window: &NativeWindow) -> WindowId {
     WindowId(window.id().0 as u64)
 }
 
+#[inline]
+const fn to_workspace_window_id(id: WindowId) -> unbound_workspace::WindowId {
+    unbound_workspace::WindowId::new(id.0)
+}
+
+#[inline]
+const fn drag_kind_for_dock_source(
+    source_window: WindowId,
+    source: unbound_widgets::DockDragSource,
+) -> unbound_workspace::ActiveDragKind {
+    match source {
+        unbound_widgets::DockDragSource::Tab { tab_id, .. } => {
+            unbound_workspace::ActiveDragKind::TabDrag {
+                source_window: to_workspace_window_id(source_window),
+                slot_id: unbound_workspace::SlotId::new(tab_id),
+                duplicate: false,
+            }
+        }
+        unbound_widgets::DockDragSource::Shell { .. } => {
+            unbound_workspace::ActiveDragKind::WindowDrag {
+                source_window: to_workspace_window_id(source_window),
+                dockable: true,
+            }
+        }
+    }
+}
+
 /// 单个窗口的独立运行时与渲染上下文。
 ///
 /// 底层 [`Gpu`] 与 [`AtlasSet`] 由 [`MultiWindowCoordinator`] 统一共享，
@@ -1312,6 +1339,12 @@ pub struct MultiWindowCoordinator<A: Application> {
     shared_theme_trigger: Option<(ThemeSnapshotKey, f64)>,
     /// Active live cross-window drag routing session, if any.
     active_cross_window_drag: Option<ActiveCrossWindowDrag>,
+    /// 进程级唯一拖拽会话互斥仲裁器（防止数据拖拽与工作区拖拽串台）。
+    drag_arbitrator: unbound_workspace::DragSessionArbitrator,
+    /// 当前驱动 `GhostPurpose::DragProxy` 展示的统一无焦点反馈胶囊规格。
+    active_drag_hud: Option<unbound_widgets::DragFeedbackHudSpec>,
+    /// 数据拖拽悬停未激活 Tab 的 500ms 自动切页计时器。
+    tab_hover_timer: unbound_workspace::TabHoverActivateTimer,
     /// 多窗口共享的控制面网关配置。
     control_config: ControlPlaneConfig,
     /// 多窗口共享的控制面网关实例。
@@ -1353,6 +1386,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             theme_clock_epoch: Instant::now(),
             shared_theme_trigger: None,
             active_cross_window_drag: None,
+            drag_arbitrator: unbound_workspace::DragSessionArbitrator::new(),
+            active_drag_hud: None,
+            tab_hover_timer: unbound_workspace::TabHoverActivateTimer::new(),
             control_config: ControlPlaneConfig::default(),
             control_gateway: None,
             control_handles: FxHashMap::default(),
@@ -2182,6 +2218,148 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.floating_host.drag_proxy()
     }
 
+    /// 返回当前进程级唯一激活的拖拽会话类别。
+    #[must_use]
+    pub const fn active_drag_kind(&self) -> unbound_workspace::ActiveDragKind {
+        self.drag_arbitrator.active()
+    }
+
+    /// 只读访问进程级拖拽互斥仲裁器。
+    #[must_use]
+    pub const fn drag_arbitrator(&self) -> &unbound_workspace::DragSessionArbitrator {
+        &self.drag_arbitrator
+    }
+
+    /// 尝试开启进程级拖拽会话；若已有其他会话占坑则返回冲突错误。
+    pub fn try_begin_drag_session(
+        &mut self,
+        kind: unbound_workspace::ActiveDragKind,
+    ) -> Result<(), unbound_workspace::DragConflict> {
+        self.drag_arbitrator.try_begin(kind)
+    }
+
+    /// 结束与 `expected` 匹配的进程级拖拽会话，并同步清理悬停计时器与反馈胶囊幽灵窗。
+    pub fn end_drag_session(&mut self, expected: unbound_workspace::ActiveDragKind) -> bool {
+        let ended = self.drag_arbitrator.end(expected);
+        if ended {
+            self.tab_hover_timer.reset();
+            if self.active_drag_hud.take().is_some() {
+                self.close_drag_proxy_ghost_window();
+            }
+        }
+        ended
+    }
+
+    /// 强制取消当前全部活跃拖拽会话（含跨窗停靠路由、悬停切页计时器与反馈胶囊）。
+    pub fn force_cancel_drag_session(&mut self) -> unbound_workspace::ActiveDragKind {
+        let prev = self.drag_arbitrator.force_cancel();
+        let _ = self.finish_cross_window_drag(true);
+        self.tab_hover_timer.reset();
+        self.active_drag_hud = None;
+        self.close_drag_proxy_ghost_window();
+        prev
+    }
+
+    /// 当前是否允许文件/数据投放区响应（工作区拖拽期间强制静默）。
+    #[must_use]
+    pub const fn allows_file_drop_zone(&self) -> bool {
+        self.drag_arbitrator.allows_file_drop_zone()
+    }
+
+    /// 当前是否允许工作区停靠与分屏预览（数据拖拽期间强制屏蔽）。
+    #[must_use]
+    pub const fn allows_workspace_docking(&self) -> bool {
+        self.drag_arbitrator.allows_workspace_docking()
+    }
+
+    /// 返回当前同步中的统一拖拽反馈胶囊规格（若有）。
+    #[must_use]
+    pub fn active_drag_hud(&self) -> Option<&unbound_widgets::DragFeedbackHudSpec> {
+        self.active_drag_hud.as_ref()
+    }
+
+    /// 构建并同步统一无焦点拖拽反馈胶囊至 `GhostPurpose::DragProxy` 幽灵窗。
+    ///
+    /// 自动结合多屏工作区边界与光标避让偏移计算安全屏幕矩形，避免遮挡光标或跨屏裁切。
+    pub fn sync_drag_feedback_hud(
+        &mut self,
+        source_window: WindowId,
+        cursor_screen_physical: Vec2,
+        spec: unbound_widgets::DragFeedbackHudSpec,
+    ) -> unbound_widgets::DragFeedbackHudLayout {
+        let layout = unbound_widgets::build_drag_hud_layout(&spec);
+        let monitor_rects: Vec<unbound_math::Rect> = self
+            .headless_work_areas
+            .iter()
+            .map(|area| {
+                unbound_math::Rect::new(
+                    area.work_area.x as f32,
+                    area.work_area.y as f32,
+                    area.work_area.width as f32,
+                    area.work_area.height as f32,
+                )
+            })
+            .collect();
+        let placed = unbound_widgets::position_drag_hud_rect(
+            cursor_screen_physical,
+            layout.preferred_size,
+            &monitor_rects,
+            unbound_widgets::DRAG_HUD_CURSOR_OFFSET,
+        );
+        let screen_rect = ScreenRect::new(
+            placed.origin.x.round() as i32,
+            placed.origin.y.round() as i32,
+            placed.size.x.round().max(1.0) as u32,
+            placed.size.y.round().max(1.0) as u32,
+        );
+        self.sync_drag_proxy_ghost_state_with_purpose(
+            source_window,
+            &layout.primary_label,
+            screen_rect,
+            true,
+            GhostPurpose::DragProxy,
+        );
+        self.active_drag_hud = Some(spec);
+        layout
+    }
+
+    /// 清除当前拖拽反馈胶囊并关闭关联的 `GhostPurpose::DragProxy` 幽灵窗。
+    pub fn clear_drag_feedback_hud(&mut self) {
+        self.active_drag_hud = None;
+        self.close_drag_proxy_ghost_window();
+    }
+
+    /// 配置数据拖拽悬停未激活 Tab 的自动切页延迟（默认 `500ms`）。
+    pub fn set_tab_hover_activate_delay_ms(&mut self, delay_ms: u64) {
+        self.tab_hover_timer.set_delay_ms(delay_ms);
+    }
+
+    /// 返回当前数据拖拽悬停未激活 Tab 的自动切页延迟（毫秒）。
+    #[must_use]
+    pub const fn tab_hover_activate_delay_ms(&self) -> u64 {
+        self.tab_hover_timer.delay_ms()
+    }
+
+    /// 推进数据拖拽悬停未激活 Tab 的切页计时器；非 `ActiveDragKind::DataDrag` 时强制静音。
+    pub fn update_drag_tab_hover(
+        &mut self,
+        target: Option<unbound_workspace::TabHoverTarget>,
+        is_target_already_active: bool,
+        now_ms: u64,
+    ) -> Option<unbound_workspace::TabHoverActivated> {
+        self.tab_hover_timer.update(
+            self.drag_arbitrator.active(),
+            target,
+            is_target_already_active,
+            now_ms,
+        )
+    }
+
+    /// 复位数据拖拽悬停切页计时器。
+    pub fn reset_drag_tab_hover(&mut self) {
+        self.tab_hover_timer.reset();
+    }
+
     fn collect_dock_candidate_panes(
         &self,
     ) -> Vec<(WindowId, Vec<unbound_widgets::DockCandidatePane>)> {
@@ -2359,7 +2537,16 @@ impl<A: Application> MultiWindowCoordinator<A> {
         pointer_local: Vec2,
         proxy_size: (u32, u32),
     ) -> Option<CrossWindowDragRoute> {
-        let _ = self.finish_cross_window_drag(true);
+        if !self.drag_arbitrator.allows_workspace_docking() {
+            return None;
+        }
+        if self.active_cross_window_drag.is_some() {
+            let _ = self.finish_cross_window_drag(true);
+        }
+        let drag_kind = drag_kind_for_dock_source(source_window, source);
+        if self.drag_arbitrator.try_begin(drag_kind).is_err() {
+            return None;
+        }
         let mut overlay = unbound_widgets::DockOverlayState::new();
         overlay.begin_drag(source, pointer_local);
         let clamped_size = (proxy_size.0.max(1), proxy_size.1.max(1));
@@ -2477,6 +2664,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
     /// Finishes or cancels the active cross-window drag session, clearing target previews and closing the ghost proxy.
     pub fn finish_cross_window_drag(&mut self, _cancelled: bool) -> Option<CrossWindowDragRoute> {
         let active = self.active_cross_window_drag.take()?;
+        let drag_kind = drag_kind_for_dock_source(active.source_window, active.source);
+        let _ = self.drag_arbitrator.end(drag_kind);
+        self.active_drag_hud = None;
         if let Some(old_id) = active.last_target_window {
             if let Some(old_ctx) = self.registry.get_mut(old_id) {
                 old_ctx.runtime.set_cross_window_drag_target(None);
@@ -3803,13 +3993,38 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 ctx.sync_appearance(window);
             }
             PlatformEvent::FileHover(path) => {
-                ctx.runtime.file_hover(vec![path]);
+                if self.drag_arbitrator.allows_file_drop_zone() {
+                    let external = unbound_workspace::ActiveDragKind::DataDrag {
+                        source_window: None,
+                        is_external: true,
+                    };
+                    let _ = self.drag_arbitrator.try_begin(external);
+                    ctx.runtime.file_hover(vec![path]);
+                }
             }
             PlatformEvent::FileDrop(path) => {
-                ctx.runtime.file_drop(vec![path]);
+                if self.drag_arbitrator.allows_file_drop_zone() {
+                    ctx.runtime.file_drop(vec![path]);
+                    let external = unbound_workspace::ActiveDragKind::DataDrag {
+                        source_window: None,
+                        is_external: true,
+                    };
+                    let _ = self.drag_arbitrator.end(external);
+                    self.tab_hover_timer.reset();
+                    self.active_drag_hud = None;
+                }
             }
             PlatformEvent::FileHoverCancelled => {
-                ctx.runtime.file_hover_cancelled();
+                if self.drag_arbitrator.allows_file_drop_zone() {
+                    ctx.runtime.file_hover_cancelled();
+                    let external = unbound_workspace::ActiveDragKind::DataDrag {
+                        source_window: None,
+                        is_external: true,
+                    };
+                    let _ = self.drag_arbitrator.end(external);
+                    self.tab_hover_timer.reset();
+                    self.active_drag_hud = None;
+                }
             }
             PlatformEvent::Focused(focused) => {
                 let no_activate = ctx.config.role != WindowRole::Standard
@@ -6225,5 +6440,129 @@ mod tests {
         assert!(coord.drain_deferred_window_closes().is_empty());
         assert!(coord.schedule_deferred_window_close(WindowId(999)));
         assert!(coord.drain_deferred_window_closes().is_empty());
+    }
+
+    #[test]
+    fn coordinator_enforces_drag_arbitration_hud_sync_and_tab_hover_timer() {
+        let primary_cfg = WindowConfig::default().with_title("Main");
+        let mut coord =
+            MultiWindowCoordinator::new(primary_cfg.clone(), |id: WindowId, _: &WindowConfig| {
+                TaggedApp {
+                    window_id: id,
+                    events: Vec::new(),
+                }
+            });
+        let main_id = WindowId(1);
+        coord.register_headless_window(main_id, primary_cfg);
+        coord.set_headless_work_areas(vec![MonitorWorkArea {
+            monitor_bounds: ScreenRect::new(0, 0, 1920, 1080),
+            work_area: ScreenRect::new(0, 0, 1920, 1080),
+            scale_factor: 1.0,
+            is_primary: true,
+        }]);
+
+        // 1. 数据拖拽激活期间：允许文件投放区、强制屏蔽工作区跨窗停靠。
+        let data_drag = unbound_workspace::ActiveDragKind::DataDrag {
+            source_window: Some(unbound_workspace::WindowId::new(1)),
+            is_external: false,
+        };
+        assert_eq!(coord.try_begin_drag_session(data_drag), Ok(()));
+        assert!(coord.allows_file_drop_zone());
+        assert!(!coord.allows_workspace_docking());
+        assert!(coord
+            .begin_cross_window_drag(
+                main_id,
+                unbound_widgets::DockDragSource::Tab {
+                    window_id: 1,
+                    pane_id: 1,
+                    tab_id: 7,
+                },
+                "Blocked Tab",
+                Vec2::new(20.0, 20.0),
+                (180, 44),
+            )
+            .is_none());
+
+        // 2. 数据拖拽悬停未激活 Tab 满 500ms 触发切页事件。
+        let hover_target = unbound_workspace::TabHoverTarget {
+            window_id: unbound_workspace::WindowId::new(1),
+            group_id: unbound_workspace::NodeId::new(3),
+            slot_id: unbound_workspace::SlotId::new(9),
+        };
+        assert_eq!(
+            coord.update_drag_tab_hover(Some(hover_target), false, 1000),
+            None
+        );
+        assert_eq!(
+            coord.update_drag_tab_hover(Some(hover_target), false, 1499),
+            None
+        );
+        assert_eq!(
+            coord.update_drag_tab_hover(Some(hover_target), false, 1500),
+            Some(unbound_workspace::TabHoverActivated {
+                window_id: unbound_workspace::WindowId::new(1),
+                group_id: unbound_workspace::NodeId::new(3),
+                slot_id: unbound_workspace::SlotId::new(9),
+            })
+        );
+
+        // 3. 同步统一无焦点反馈胶囊至 GhostPurpose::DragProxy，且角落光标自动翻转不越界。
+        let hud_layout = coord.sync_drag_feedback_hud(
+            main_id,
+            Vec2::new(1910.0, 1070.0),
+            unbound_widgets::DragFeedbackHudSpec::InAppFileDrag {
+                effect: unbound_workspace::DropEffect::Move,
+                item_count: 2,
+                target_label: Some("Assets".to_owned()),
+                hold_progress: Some(0.5),
+                reject_reason: None,
+            },
+        );
+        assert_eq!(hud_layout.primary_label, "Move 2 items to Assets");
+        let ghost = coord
+            .drag_proxy_ghost()
+            .expect("DragFeedbackHud sync must drive DragProxy ghost");
+        assert_eq!(ghost.purpose, GhostPurpose::DragProxy);
+        assert_eq!(ghost.title, "Move 2 items to Assets");
+        assert!(ghost.outer_rect.x >= 0);
+        assert!(ghost.outer_rect.x + ghost.outer_rect.width as i32 <= 1920);
+        assert!(ghost.outer_rect.y >= 0);
+        assert!(ghost.outer_rect.y + ghost.outer_rect.height as i32 <= 1080);
+
+        // 4. 结束数据拖拽后开启 Tab 拖拽：强制静默文件投放区，且悬停 Tab 切页计时器静音。
+        assert!(coord.end_drag_session(data_drag));
+        assert!(coord.active_drag_hud().is_none());
+        let route = coord.begin_cross_window_drag(
+            main_id,
+            unbound_widgets::DockDragSource::Tab {
+                window_id: 1,
+                pane_id: 1,
+                tab_id: 7,
+            },
+            "Editor Tab",
+            Vec2::new(40.0, 40.0),
+            (180, 44),
+        );
+        assert!(route.is_some());
+        assert!(!coord.allows_file_drop_zone());
+        assert!(coord.allows_workspace_docking());
+        assert_eq!(
+            coord.update_drag_tab_hover(Some(hover_target), false, 3000),
+            None
+        );
+        assert_eq!(
+            coord.update_drag_tab_hover(Some(hover_target), false, 3600),
+            None
+        );
+
+        // 5. 强制取消复位全部拖拽状态。
+        let cancelled = coord.force_cancel_drag_session();
+        assert!(cancelled.is_workspace_drag());
+        assert_eq!(
+            coord.active_drag_kind(),
+            unbound_workspace::ActiveDragKind::None
+        );
+        assert!(coord.allows_file_drop_zone());
+        assert!(coord.allows_workspace_docking());
     }
 }

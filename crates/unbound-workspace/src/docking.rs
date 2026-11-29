@@ -1,0 +1,2629 @@
+//! 多层嵌套工作台约束、5 区精确停靠热区矩阵、滚轮/方向键层级切换与冻结基准树模拟器。
+//!
+//! 本模块保持零 GPU、零平台、零渲染依赖的纯逻辑形态，提供：
+//! 1. 三条创建 `TabSlotKind::Nested` 的纯逻辑事务封装（`dock_nest`、`wrap_tree_as_nested`、`create_nested_workbench`）；
+//! 2. 嵌套深度上限（`policy.max_nesting_depth`）、防循环自嵌套（`is_target_inside_nested_body`）、
+//!    嵌套内部普通 `Page` 的 `RootEdge` 免疫以及后台未激活嵌套隔离；
+//! 3. 基于冻结基准几何快照（`BaselineHitSnapshot`）的 5 区精确热区判定、滞回防振荡与 `simulate_drop` 预测布局树；
+//! 4. 滚轮与四方向键层级切换（`LevelStep`）、层级面包屑（`LevelBreadcrumb`）及超距自动复位。
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::WorkspaceError;
+use crate::events::WorkspaceLifecycleEvent;
+use crate::id::{ContentId, NodeId, SlotId, WindowId};
+use crate::policy::{CloseActivationOrder, DragPolicy, WorkspacePolicy};
+use crate::tree::{
+    normalize_tree, LayoutNode, SplitDirection, SplitNode, TabGroupNode, TabSlot, TabSlotKind,
+};
+use crate::undo::TopologyChangeKind;
+use crate::workspace::Workspace;
+
+/// 窗口外框极边触发 `RootEdge` 的距离阈值（单位：dp）。
+pub const ROOT_EDGE_THRESHOLD_DP: f64 = 20.0;
+
+/// 停靠热区边界默认滞回边距（单位：dp）。
+pub const DEFAULT_HYSTERESIS_MARGIN_DP: f64 = 7.0;
+
+/// 停靠热区边界允许配置的最小滞回边距（单位：dp）。
+pub const MIN_HYSTERESIS_MARGIN_DP: f64 = 6.0;
+
+/// 停靠热区边界允许配置的最大滞回边距（单位：dp）。
+pub const MAX_HYSTERESIS_MARGIN_DP: f64 = 8.0;
+
+/// 二维逻辑坐标点（单位：dp）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Point2D {
+    /// 横坐标（dp）。
+    pub x: f64,
+    /// 纵坐标（dp）。
+    pub y: f64,
+}
+
+impl Point2D {
+    /// 构造二维逻辑坐标点。
+    pub const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+
+    /// 计算与另一点之间的欧氏距离（单位：dp）。
+    pub fn distance_to(self, other: Self) -> f64 {
+        let dx = self.x - other.x;
+        let dy = self.y - other.y;
+        (dx * dx + dy * dy).sqrt()
+    }
+}
+
+/// 纯几何逻辑矩形（单位：dp）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LayoutRect {
+    /// 左上角 X 坐标（dp）。
+    pub x: f64,
+    /// 左上角 Y 坐标（dp）。
+    pub y: f64,
+    /// 矩形宽度（dp）。
+    pub width: f64,
+    /// 矩形高度（dp）。
+    pub height: f64,
+}
+
+impl LayoutRect {
+    /// 构造逻辑矩形。
+    pub const fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// 返回矩形右边界 X 坐标。
+    pub fn right(self) -> f64 {
+        self.x + self.width
+    }
+
+    /// 返回矩形下边界 Y 坐标。
+    pub fn bottom(self) -> f64 {
+        self.y + self.height
+    }
+
+    /// 返回矩形几何中心点。
+    pub fn center(self) -> Point2D {
+        Point2D::new(self.x + self.width * 0.5, self.y + self.height * 0.5)
+    }
+
+    /// 判断点是否落在矩形内（包含边界）。
+    pub fn contains(self, point: Point2D) -> bool {
+        self.width > 0.0
+            && self.height > 0.0
+            && point.x >= self.x
+            && point.x <= self.right()
+            && point.y >= self.y
+            && point.y <= self.bottom()
+    }
+
+    /// 判断点是否落在向外膨胀 `margin` 后的矩形包络内。
+    pub fn contains_expanded(self, point: Point2D, margin: f64) -> bool {
+        self.width > 0.0
+            && self.height > 0.0
+            && point.x >= self.x - margin
+            && point.x <= self.right() + margin
+            && point.y >= self.y - margin
+            && point.y <= self.bottom() + margin
+    }
+
+    /// 将矩形向内收缩指定边距（宽高下限钳制为 `0.0`）。
+    pub fn inset(self, amount: f64) -> Self {
+        let clamped = amount.max(0.0);
+        let width = (self.width - clamped * 2.0).max(0.0);
+        let height = (self.height - clamped * 2.0).max(0.0);
+        Self {
+            x: self.x + clamped,
+            y: self.y + clamped,
+            width,
+            height,
+        }
+    }
+}
+
+/// 从 `Workspace` 推导确定性几何快照时使用的布局度量参数。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotLayoutMetrics {
+    /// 每个标签组顶部标签条高度（单位：dp，默认 `36.0`）。
+    pub tab_bar_height_dp: f64,
+    /// 嵌套工作台相对父级内容区的内缩边距（单位：dp，默认 `0.0`）。
+    pub nested_inset_dp: f64,
+}
+
+impl Default for SnapshotLayoutMetrics {
+    fn default() -> Self {
+        Self {
+            tab_bar_height_dp: 36.0,
+            nested_inset_dp: 0.0,
+        }
+    }
+}
+
+/// 嵌套祖先层级链条目（按从外到内顺序排列）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NestingAncestor {
+    /// 承载该嵌套槽位的外层标签组标识。
+    pub group_id: NodeId,
+    /// 外层标签组中对应的 `Nested` 槽位标识。
+    pub nested_slot_id: SlotId,
+    /// 该祖先层在面包屑中的英文展示标签。
+    pub label: String,
+    /// 外层标签组对应的冻结几何矩形。
+    pub bounds: LayoutRect,
+}
+
+/// 冻结的单个 Tab 卡片几何快照。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TabCardHitSnapshot {
+    /// 标签槽位标识。
+    pub slot_id: SlotId,
+    /// 槽位在组内的索引。
+    pub index: usize,
+    /// 标签卡片矩形（dp）。
+    pub rect: LayoutRect,
+    /// 是否为固定标签。
+    pub pinned: bool,
+    /// 是否为嵌套工作台标签。
+    pub is_nested: bool,
+}
+
+/// 冻结的可见 `TabGroup` 几何与拓扑快照。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroupHitSnapshot {
+    /// 所属窗口标识。
+    pub window_id: WindowId,
+    /// 标签组节点标识。
+    pub group_id: NodeId,
+    /// 整个标签组窗格矩形（含标签条与内容区）。
+    pub bounds: LayoutRect,
+    /// 顶部标签条矩形。
+    pub tab_bar_rect: LayoutRect,
+    /// 窗格内容区矩形。
+    pub content_rect: LayoutRect,
+    /// 组内每张 Tab 卡片的冻结矩形。
+    pub tab_cards: Vec<TabCardHitSnapshot>,
+    /// 组内当前激活槽位标识。
+    pub active_slot_id: Option<SlotId>,
+    /// 组内固定标签数量。
+    pub pinned_count: usize,
+    /// 组内总槽位数量。
+    pub slot_count: usize,
+    /// 该标签组所处的嵌套深度（顶层为 `0`）。
+    pub nesting_depth: usize,
+    /// 从外到内的嵌套祖先层级链。
+    pub ancestor_chain: Vec<NestingAncestor>,
+}
+
+/// 冻结的单窗口命中测试快照。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowHitSnapshot {
+    /// 窗口唯一标识。
+    pub window_id: WindowId,
+    /// 窗口外框矩形（dp）。
+    pub bounds: LayoutRect,
+    /// 该窗口内所有沿激活链可见的 `TabGroup` 快照。
+    pub groups: Vec<GroupHitSnapshot>,
+}
+
+/// 起拖瞬间冻结的全局基准命中快照。
+///
+/// 仅包含沿每一层祖先 `active_slot` 均处于激活状态的可见子树，彻底隔离后台未激活嵌套工作台。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BaselineHitSnapshot {
+    /// 参与命中测试的窗口快照列表（按视觉层级顺序排列）。
+    pub windows: Vec<WindowHitSnapshot>,
+}
+
+impl BaselineHitSnapshot {
+    /// 从单个 `Workspace` 与窗口外框构造确定性冻结基准快照。
+    ///
+    /// 构建过程中沿祖先链逐层校验 `active_slot`，仅激活可见的嵌套子树会进入快照。
+    pub fn from_workspace(
+        workspace: &Workspace,
+        window_bounds: LayoutRect,
+        metrics: SnapshotLayoutMetrics,
+    ) -> Self {
+        let mut groups = Vec::new();
+        let mut ancestors = Vec::new();
+        let ctx = SnapshotBuildCtx {
+            window_id: workspace.window_id(),
+            metrics,
+        };
+        collect_active_group_snapshots(
+            &ctx,
+            workspace.root(),
+            window_bounds,
+            0,
+            &mut ancestors,
+            &mut groups,
+        );
+        Self {
+            windows: vec![WindowHitSnapshot {
+                window_id: workspace.window_id(),
+                bounds: window_bounds,
+                groups,
+            }],
+        }
+    }
+
+    /// 由多个窗口快照组合构建跨窗命中基准快照。
+    pub fn from_windows(windows: Vec<WindowHitSnapshot>) -> Self {
+        Self { windows }
+    }
+
+    /// 按窗口标识查找窗口快照。
+    pub fn window(&self, window_id: WindowId) -> Option<&WindowHitSnapshot> {
+        self.windows.iter().find(|w| w.window_id == window_id)
+    }
+
+    /// 在指定窗口中查找标签组快照。
+    pub fn find_group(&self, window_id: WindowId, group_id: NodeId) -> Option<&GroupHitSnapshot> {
+        self.window(window_id)
+            .and_then(|w| w.groups.iter().find(|g| g.group_id == group_id))
+    }
+
+    /// 判断快照中是否包含指定标签组（可用于验证后台未激活嵌套隔离）。
+    pub fn contains_group(&self, group_id: NodeId) -> bool {
+        self.windows
+            .iter()
+            .any(|w| w.groups.iter().any(|g| g.group_id == group_id))
+    }
+}
+
+/// 停靠四边枚举。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DockEdge {
+    /// 左边缘。
+    Left,
+    /// 右边缘。
+    Right,
+    /// 上边缘。
+    Top,
+    /// 下边缘。
+    Bottom,
+}
+
+impl DockEdge {
+    /// 转换为对应的 `SplitDirection`。
+    pub const fn to_split_direction(self) -> SplitDirection {
+        match self {
+            Self::Left => SplitDirection::Left,
+            Self::Right => SplitDirection::Right,
+            Self::Top => SplitDirection::Up,
+            Self::Bottom => SplitDirection::Down,
+        }
+    }
+
+    /// 从 `SplitDirection` 转换为对应的 `DockEdge`。
+    pub const fn from_split_direction(direction: SplitDirection) -> Self {
+        match direction {
+            SplitDirection::Left => Self::Left,
+            SplitDirection::Right => Self::Right,
+            SplitDirection::Up => Self::Top,
+            SplitDirection::Down => Self::Bottom,
+        }
+    }
+}
+
+/// 拖拽过程中的修饰键状态。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DragModifiers {
+    /// 是否按住 `Alt` 键（悬停普通 Tab 卡片或窗格中心时切换为 `Nest` 语义）。
+    pub alt: bool,
+}
+
+/// 起拖时冻结的源标签元信息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DragSource {
+    /// 来源窗口标识。
+    pub source_window_id: WindowId,
+    /// 来源标签组标识。
+    pub source_group_id: NodeId,
+    /// 被拖拽的槽位标识。
+    pub slot_id: SlotId,
+    /// 源槽位是否为固定标签。
+    pub is_pinned: bool,
+    /// 源槽位是否为嵌套工作台。
+    pub is_nested: bool,
+    /// 源槽位携带的额外嵌套深度（普通 `Page` 为 `0`，`Nested(sub)` 为 `1 + sub.max_nesting_depth()`）。
+    pub source_subtree_depth: usize,
+    /// 起拖瞬间来源标签组的槽位总数（用于单标签自停靠 No-Op 保护）。
+    pub source_group_slot_count: usize,
+    /// 是否受嵌套内部普通 `Page` 的 `RootEdge` 空间闭环保护。
+    pub root_edge_protected: bool,
+}
+
+impl DragSource {
+    /// 从工作区中提取指定槽位的冻结拖拽源描述。
+    pub fn from_workspace(workspace: &Workspace, slot_id: SlotId) -> Result<Self, WorkspaceError> {
+        let source_group_id = workspace
+            .root()
+            .find_slot_group(slot_id)
+            .ok_or(WorkspaceError::SlotNotFound(slot_id))?;
+        let group = workspace
+            .root()
+            .find_group(source_group_id)
+            .ok_or(WorkspaceError::GroupNotFound(source_group_id))?;
+        let slot = group
+            .find_slot(slot_id)
+            .ok_or(WorkspaceError::SlotNotFound(slot_id))?;
+        let (is_nested, source_subtree_depth) = match &slot.kind {
+            TabSlotKind::Page(_) => (false, 0),
+            TabSlotKind::Nested(sub) => (true, 1 + sub.max_nesting_depth()),
+        };
+        let root_edge_protected = is_nested_inner_page(workspace.root(), slot_id);
+        Ok(Self {
+            source_window_id: workspace.window_id(),
+            source_group_id,
+            slot_id,
+            is_pinned: slot.pinned,
+            is_nested,
+            source_subtree_depth,
+            source_group_slot_count: group.slots.len(),
+            root_edge_protected,
+        })
+    }
+}
+
+/// 5 区热区矩阵产出的停靠候选语义。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DockCandidate {
+    /// 区域 1：插入或重排到目标标签条指定索引（遵守固定标签分区）。
+    TabBarInsert {
+        /// 目标窗口标识。
+        window_id: WindowId,
+        /// 目标标签组标识。
+        target_group_id: NodeId,
+        /// 目标插入索引。
+        insert_index: usize,
+    },
+    /// 区域 1/3（按住 `Alt`）：与目标槽位合并为新嵌套工作台，或并入已有嵌套工作台。
+    Nest {
+        /// 目标窗口标识。
+        window_id: WindowId,
+        /// 目标标签组标识。
+        target_group_id: NodeId,
+        /// 目标锚点槽位标识。
+        target_slot_id: SlotId,
+    },
+    /// 区域 2：沿目标窗格内容区四边分屏停靠。
+    EdgeSplit {
+        /// 目标窗口标识。
+        window_id: WindowId,
+        /// 目标标签组标识。
+        target_group_id: NodeId,
+        /// 目标分屏边缘。
+        edge: DockEdge,
+    },
+    /// 区域 2（窗口极边 `<= 20.0dp`）：沿整个窗口根外缘分屏停靠。
+    RootEdge {
+        /// 目标窗口标识。
+        window_id: WindowId,
+        /// 目标窗口根边缘。
+        edge: DockEdge,
+    },
+    /// 区域 3：合入目标窗格内容区中心（等价于并入目标标签组）。
+    CenterMerge {
+        /// 目标窗口标识。
+        window_id: WindowId,
+        /// 目标标签组标识。
+        target_group_id: NodeId,
+    },
+    /// 区域 4：单标签源组拖回自身四边或中心的自停靠保护空操作。
+    NoOp,
+    /// 区域 5：落在所有窗口之外的自由空间，撕出为独立窗口。
+    TearOut,
+}
+
+/// 停靠候选被禁止的具体原因。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DockForbidReason {
+    /// 策略禁止创建或停靠嵌套工作台。
+    NestedWorkbenchDisabled,
+    /// 超出 `policy.max_nesting_depth` 限制。
+    MaxNestingDepthExceeded {
+        /// 策略允许的最大嵌套深度。
+        max_depth: usize,
+        /// 本次操作尝试达到的嵌套深度。
+        attempted_depth: usize,
+    },
+    /// 检测到循环自嵌套（试图将 `Nested` 停靠进自身子树）。
+    CyclicSelfNesting {
+        /// 触发循环检测的槽位标识。
+        slot_id: SlotId,
+    },
+    /// 嵌套内部普通 `Page` 受 `RootEdge` 空间闭环免疫保护。
+    RootEdgeProtected,
+    /// 违反固定标签分区隔离约束。
+    PinnedPartitionViolation {
+        /// 违例槽位标识。
+        slot_id: SlotId,
+        /// 目标索引。
+        target_index: usize,
+    },
+}
+
+/// 停靠候选的合法性判定结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DockCandidateValidity {
+    /// 合法可执行。
+    Allowed,
+    /// 非法被禁止，并附带结构化禁止原因。
+    Forbidden(DockForbidReason),
+}
+
+impl DockCandidateValidity {
+    /// 判断该候选是否合法。
+    pub const fn is_allowed(&self) -> bool {
+        matches!(self, Self::Allowed)
+    }
+
+    /// 若被禁止则返回具体禁止原因。
+    pub const fn forbid_reason(&self) -> Option<&DockForbidReason> {
+        match self {
+            Self::Allowed => None,
+            Self::Forbidden(reason) => Some(reason),
+        }
+    }
+}
+
+/// 经过合法性评估后的停靠候选条目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvaluatedDockCandidate {
+    /// 候选停靠语义。
+    pub candidate: DockCandidate,
+    /// 合法性状态。
+    pub validity: DockCandidateValidity,
+    /// 该候选层在面包屑中的英文展示名。
+    pub label: String,
+    /// 候选所属的嵌套深度（顶层及根层为 `0`）。
+    pub nesting_depth: usize,
+}
+
+/// 停靠事务与模拟器执行错误。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DockError {
+    /// 底层工作区事务或拓扑校验错误。
+    Workspace(WorkspaceError),
+    /// 停靠规则显式禁止（如 `RootEdge` 免疫、超深度或循环自嵌套）。
+    Forbidden(DockForbidReason),
+}
+
+impl fmt::Display for DockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Workspace(err) => write!(f, "{err}"),
+            Self::Forbidden(reason) => match reason {
+                DockForbidReason::NestedWorkbenchDisabled => {
+                    write!(f, "nested workbench is disabled by policy")
+                }
+                DockForbidReason::MaxNestingDepthExceeded {
+                    max_depth,
+                    attempted_depth,
+                } => write!(
+                    f,
+                    "nesting depth {attempted_depth} exceeds max_nesting_depth {max_depth}"
+                ),
+                DockForbidReason::CyclicSelfNesting { slot_id } => {
+                    write!(f, "cyclic self-nesting forbidden for slot {slot_id}")
+                }
+                DockForbidReason::RootEdgeProtected => {
+                    write!(f, "nested inner page is protected from root edge docking")
+                }
+                DockForbidReason::PinnedPartitionViolation {
+                    slot_id,
+                    target_index,
+                } => write!(
+                    f,
+                    "pinned partition violation for slot {slot_id} at index {target_index}"
+                ),
+            },
+        }
+    }
+}
+
+impl std::error::Error for DockError {}
+
+impl From<WorkspaceError> for DockError {
+    fn from(value: WorkspaceError) -> Self {
+        Self::Workspace(value)
+    }
+}
+
+/// 滚轮与四方向键层级切换步进指令。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LevelStep {
+    /// 鼠标滚轮向上：上浮外层（`level + 1`）。
+    WheelUp,
+    /// 鼠标滚轮向下：下钻内层（`level - 1`）。
+    WheelDown,
+    /// 方向键上：上浮外层（`level + 1`）。
+    ArrowUp,
+    /// 方向键下：下钻内层（`level - 1`）。
+    ArrowDown,
+    /// 方向键左：上浮外层（`level + 1`）。
+    ArrowLeft,
+    /// 方向键右：下钻内层（`level - 1`）。
+    ArrowRight,
+}
+
+impl LevelStep {
+    /// 判断该步进是否朝外层上浮（`level + 1`）。
+    pub const fn moves_outward(self) -> bool {
+        matches!(self, Self::WheelUp | Self::ArrowUp | Self::ArrowLeft)
+    }
+}
+
+/// 层级切换面包屑状态（按从最深活跃层到最外层排列）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LevelBreadcrumb {
+    /// 各候选层级的英文标签列表。
+    pub segments: Vec<String>,
+    /// 当前激活层级索引（`0` 表示默认最深活跃层）。
+    pub active_index: usize,
+    /// 当前命中栈的可切换总层数。
+    pub total_levels: usize,
+}
+
+/// `DockSession` 单次指针更新或层级切换后的输出快照。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DockSessionUpdate {
+    /// 当前最终生效（含滞回稳定与层级选择）的候选条目。
+    pub hit: EvaluatedDockCandidate,
+    /// 有效候选是否相对上次发生实质变化。
+    pub candidate_changed: bool,
+    /// 仅当有效候选合法且产生布局变化时，由 `simulate_drop` 产出的预测布局树。
+    pub predicted_layout: Option<LayoutNode>,
+    /// 当前命中栈对应的层级面包屑。
+    pub breadcrumb: LevelBreadcrumb,
+}
+
+/// 判断目标标签组 `target_group_id` 是否位于源槽位 `source_slot_id` 对应的嵌套工作台子树内部。
+///
+/// 命中层与事务层均调用此函数实现双层防循环自嵌套保护。
+pub fn is_target_inside_nested_body(
+    root: &LayoutNode,
+    source_slot_id: SlotId,
+    target_group_id: NodeId,
+) -> bool {
+    let Some(source_group_id) = root.find_slot_group(source_slot_id) else {
+        return false;
+    };
+    let Some(source_slot) = root
+        .find_group(source_group_id)
+        .and_then(|g| g.find_slot(source_slot_id))
+    else {
+        return false;
+    };
+    match &source_slot.kind {
+        TabSlotKind::Page(_) => false,
+        TabSlotKind::Nested(sub) => sub.contains_node(target_group_id),
+    }
+}
+
+/// 判断指定槽位是否属于嵌套工作台内部的普通 `Page`（深度 `>= 1` 且为 `TabSlotKind::Page`）。
+///
+/// 此类页面启用 `RootEdge` 免疫：严禁压入 `root` 候选层且事务层拒绝 `RootEdge` 停靠，
+/// 但允许拖入外层可见标签条或撕出成独立窗口。
+pub fn is_nested_inner_page(root: &LayoutNode, slot_id: SlotId) -> bool {
+    let Some(group_id) = root.find_slot_group(slot_id) else {
+        return false;
+    };
+    let Some(depth) = root.group_nesting_depth(group_id) else {
+        return false;
+    };
+    if depth == 0 {
+        return false;
+    }
+    let Some(slot) = root.find_group(group_id).and_then(|g| g.find_slot(slot_id)) else {
+        return false;
+    };
+    matches!(slot.kind, TabSlotKind::Page(_))
+}
+
+/// 沿祖先链逐层校验每一级 `active_slot`，判断指定标签组当前是否处于激活可见子树中。
+pub fn is_group_visible_in_active_chain(root: &LayoutNode, target_group_id: NodeId) -> bool {
+    match root {
+        LayoutNode::TabGroup(group) => {
+            if group.id == target_group_id {
+                return true;
+            }
+            let Some(active_id) = group.active_slot else {
+                return false;
+            };
+            let Some(active_slot) = group.find_slot(active_id) else {
+                return false;
+            };
+            match &active_slot.kind {
+                TabSlotKind::Page(_) => false,
+                TabSlotKind::Nested(sub) => is_group_visible_in_active_chain(sub, target_group_id),
+            }
+        }
+        LayoutNode::Split(split) => split
+            .children
+            .iter()
+            .any(|child| is_group_visible_in_active_chain(child, target_group_id)),
+    }
+}
+
+/// 创建入口 2（副窗整窗回靠）：将副窗布局树按内容复杂度包装为 `TabSlot`。
+///
+/// - 多标签或含分屏的副窗树自动包装为 `TabSlotKind::Nested`（校验策略开关与深度上限）；
+/// - 仅剩单个标签的副窗树直接拆包返回裸 `TabSlot`，避免产生无意义嵌套外壳。
+pub fn wrap_tree_as_nested(
+    tree: LayoutNode,
+    nested_slot_id: SlotId,
+    custom_title: Option<String>,
+    policy: &WorkspacePolicy,
+) -> Result<TabSlot, WorkspaceError> {
+    let normalized = normalize_tree(tree, policy).ok_or(WorkspaceError::EmptyRoot)?;
+
+    if let LayoutNode::TabGroup(mut group) = normalized {
+        if group.slots.len() == 1 {
+            // 单标签副窗回靠直接拆包返回裸 TabSlot。
+            if let Some(only) = group.slots.pop() {
+                return Ok(only);
+            }
+        }
+        let tree_node = LayoutNode::TabGroup(group);
+        return build_validated_nested_slot(tree_node, nested_slot_id, custom_title, policy);
+    }
+
+    build_validated_nested_slot(normalized, nested_slot_id, custom_title, policy)
+}
+
+/// 校验嵌套策略与深度上限并构造 `TabSlotKind::Nested`。
+fn build_validated_nested_slot(
+    normalized: LayoutNode,
+    nested_slot_id: SlotId,
+    custom_title: Option<String>,
+    policy: &WorkspacePolicy,
+) -> Result<TabSlot, WorkspaceError> {
+    if !policy.allow_nested_workbench {
+        return Err(WorkspaceError::NestedWorkbenchDisabled);
+    }
+    let attempted_depth = 1 + normalized.max_nesting_depth();
+    if attempted_depth > policy.max_nesting_depth {
+        return Err(WorkspaceError::MaxNestingDepthExceeded {
+            max_depth: policy.max_nesting_depth,
+            attempted_depth,
+        });
+    }
+    Ok(TabSlot::nested(nested_slot_id, normalized, custom_title))
+}
+
+impl Workspace {
+    /// 创建入口 1（`Alt` 停靠嵌套）：
+    /// 将 `source_slot_id` 与 `target_group_id` 中的 `target_slot_id` 合并为新嵌套工作台，
+    /// 若 `target_slot_id` 已是 `Nested` 则直接将源标签并入该嵌套工作台的顶层首组。
+    ///
+    /// 事务层严格校验策略开关、最大嵌套深度与防循环自嵌套。
+    pub fn dock_nest(
+        &mut self,
+        source_slot_id: SlotId,
+        target_group_id: NodeId,
+        target_slot_id: SlotId,
+        custom_title: Option<String>,
+    ) -> Result<(SlotId, Vec<WorkspaceLifecycleEvent>), WorkspaceError> {
+        if !self.policy.allow_nested_workbench {
+            return Err(WorkspaceError::NestedWorkbenchDisabled);
+        }
+        let source_group_id = self
+            .root
+            .find_slot_group(source_slot_id)
+            .ok_or(WorkspaceError::SlotNotFound(source_slot_id))?;
+        let target_group = self
+            .root
+            .find_group(target_group_id)
+            .ok_or(WorkspaceError::GroupNotFound(target_group_id))?;
+        let target_slot = target_group
+            .find_slot(target_slot_id)
+            .ok_or(WorkspaceError::SlotNotFound(target_slot_id))?;
+
+        if source_slot_id == target_slot_id
+            || is_target_inside_nested_body(&self.root, source_slot_id, target_group_id)
+        {
+            return Err(WorkspaceError::CyclicNesting {
+                slot_id: source_slot_id,
+            });
+        }
+
+        let source_slot = self
+            .root
+            .find_group(source_group_id)
+            .and_then(|g| g.find_slot(source_slot_id))
+            .ok_or(WorkspaceError::SlotNotFound(source_slot_id))?;
+        let source_extra_depth = match &source_slot.kind {
+            TabSlotKind::Page(_) => 0,
+            TabSlotKind::Nested(sub) => 1 + sub.max_nesting_depth(),
+        };
+
+        let target_depth = self
+            .root
+            .group_nesting_depth(target_group_id)
+            .ok_or(WorkspaceError::GroupNotFound(target_group_id))?;
+        let target_is_nested = matches!(target_slot.kind, TabSlotKind::Nested(_));
+
+        // 无论合并为新嵌套工作台还是并入已有嵌套工作台，内部顶层组的深度均为 target_depth + 1。
+        let attempted_depth = target_depth + 1 + source_extra_depth;
+        if attempted_depth > self.policy.max_nesting_depth {
+            return Err(WorkspaceError::MaxNestingDepthExceeded {
+                max_depth: self.policy.max_nesting_depth,
+                attempted_depth,
+            });
+        }
+
+        let close_order = self.policy.close_activation_order;
+        let mut tx = self.begin_transaction();
+        let removed_source = remove_slot_from_group_local(
+            tx.draft_root_mut(),
+            source_group_id,
+            source_slot_id,
+            close_order,
+        )?;
+        let mut content_ids = Vec::new();
+        removed_source.collect_content_ids(&mut content_ids);
+
+        let (result_slot_id, dest_group_id) = if target_is_nested {
+            let group = tx
+                .draft_root_mut()
+                .find_group_mut(target_group_id)
+                .ok_or(WorkspaceError::GroupNotFound(target_group_id))?;
+            let target_mut = group
+                .find_slot_mut(target_slot_id)
+                .ok_or(WorkspaceError::SlotNotFound(target_slot_id))?;
+            let inner_dest_group_id = match &mut target_mut.kind {
+                TabSlotKind::Nested(sub) => {
+                    let first_gid = sub.first_group_id().ok_or(WorkspaceError::EmptyRoot)?;
+                    let inner_group = sub
+                        .find_group_mut(first_gid)
+                        .ok_or(WorkspaceError::GroupNotFound(first_gid))?;
+                    insert_slot_at_partition_end(inner_group, removed_source);
+                    inner_group.active_slot = Some(source_slot_id);
+                    first_gid
+                }
+                TabSlotKind::Page(_) => return Err(WorkspaceError::SlotNotFound(target_slot_id)),
+            };
+            group.active_slot = Some(target_slot_id);
+            (target_slot_id, inner_dest_group_id)
+        } else {
+            let inner_group_id = tx.ids_mut().next_node_id();
+            let nested_slot_id = tx.ids_mut().next_slot_id();
+            let group = tx
+                .draft_root_mut()
+                .find_group_mut(target_group_id)
+                .ok_or(WorkspaceError::GroupNotFound(target_group_id))?;
+            let target_idx = group
+                .slot_index(target_slot_id)
+                .ok_or(WorkspaceError::SlotNotFound(target_slot_id))?;
+            let outer_pinned = group.slots[target_idx].pinned;
+            let original_target = group.slots.remove(target_idx);
+
+            let mut inner_group =
+                TabGroupNode::new(inner_group_id, vec![original_target, removed_source]);
+            inner_group.active_slot = Some(source_slot_id);
+
+            let nested_slot = TabSlot {
+                id: nested_slot_id,
+                pinned: outer_pinned,
+                custom_title,
+                kind: TabSlotKind::Nested(Box::new(LayoutNode::TabGroup(inner_group))),
+            };
+            group.slots.insert(target_idx, nested_slot);
+            group.active_slot = Some(nested_slot_id);
+            (nested_slot_id, inner_group_id)
+        };
+
+        tx.set_focused_group(dest_group_id);
+        tx.mark_exit_zoom();
+        tx.record_topology_undo(TopologyChangeKind::DockWithinWindow);
+        tx.push_event(WorkspaceLifecycleEvent::MovedWithinWindow {
+            slot_id: source_slot_id,
+            content_ids,
+            from_group: source_group_id,
+            to_group: dest_group_id,
+        });
+        let commit = tx.commit()?;
+        Ok((result_slot_id, commit.events))
+    }
+
+    /// 创建入口 3（显式命令）：在指定 `target_group_id` 中创建包含初始页面的嵌套工作台。
+    ///
+    /// 返回 `(nested_slot_id, inner_group_id)`；严格校验 `allow_nested_workbench` 与 `max_nesting_depth`。
+    pub fn create_nested_workbench(
+        &mut self,
+        target_group_id: NodeId,
+        initial_contents: Vec<ContentId>,
+        custom_title: Option<String>,
+    ) -> Result<(SlotId, NodeId), WorkspaceError> {
+        if !self.policy.allow_nested_workbench {
+            return Err(WorkspaceError::NestedWorkbenchDisabled);
+        }
+        if initial_contents.is_empty() {
+            return Err(WorkspaceError::EmptyRoot);
+        }
+        let parent_depth = self
+            .root
+            .group_nesting_depth(target_group_id)
+            .ok_or(WorkspaceError::GroupNotFound(target_group_id))?;
+        let attempted_depth = parent_depth + 1;
+        if attempted_depth > self.policy.max_nesting_depth {
+            return Err(WorkspaceError::MaxNestingDepthExceeded {
+                max_depth: self.policy.max_nesting_depth,
+                attempted_depth,
+            });
+        }
+
+        let mut tx = self.begin_transaction();
+        let inner_group_id = tx.ids_mut().next_node_id();
+        let mut inner_slots = Vec::with_capacity(initial_contents.len());
+        for cid in initial_contents {
+            let sid = tx.ids_mut().next_slot_id();
+            inner_slots.push(TabSlot::page(sid, cid));
+        }
+        let inner_group = TabGroupNode::new(inner_group_id, inner_slots);
+        let nested_slot_id = tx.ids_mut().next_slot_id();
+        let nested_slot = TabSlot::nested(
+            nested_slot_id,
+            LayoutNode::TabGroup(inner_group),
+            custom_title,
+        );
+
+        let group = tx
+            .draft_root_mut()
+            .find_group_mut(target_group_id)
+            .ok_or(WorkspaceError::GroupNotFound(target_group_id))?;
+        group.slots.push(nested_slot);
+        group.active_slot = Some(nested_slot_id);
+        tx.set_focused_group(inner_group_id);
+        tx.mark_exit_zoom();
+        tx.record_topology_undo(TopologyChangeKind::DockWithinWindow);
+        tx.commit()?;
+        Ok((nested_slot_id, inner_group_id))
+    }
+
+    /// 窗口根边缘停靠事务：将 `slot_id` 迁出并沿窗口最外缘 `edge` 新建顶层分屏。
+    ///
+    /// 事务层强制校验嵌套内部普通 `Page` 的 `RootEdge` 免疫，违例直接拒绝返回 `DockError::Forbidden(DockForbidReason::RootEdgeProtected)`。
+    pub fn dock_root_edge(
+        &mut self,
+        slot_id: SlotId,
+        edge: DockEdge,
+    ) -> Result<(NodeId, Vec<WorkspaceLifecycleEvent>), DockError> {
+        if is_nested_inner_page(&self.root, slot_id) {
+            return Err(DockError::Forbidden(DockForbidReason::RootEdgeProtected));
+        }
+        let source_group_id = self
+            .root
+            .find_slot_group(slot_id)
+            .ok_or(WorkspaceError::SlotNotFound(slot_id))?;
+
+        // 仅存在单一顶层标签组且只剩 1 张标签时，根边缘分屏会导致原树为空，直接拒绝。
+        let top_groups = self.root.collect_top_level_group_ids();
+        if top_groups.len() == 1 && top_groups[0] == source_group_id {
+            if let Some(g) = self.root.find_group(source_group_id) {
+                if g.slots.len() <= 1 {
+                    return Err(DockError::Workspace(WorkspaceError::EmptyRoot));
+                }
+            }
+        }
+
+        let close_order = self.policy.close_activation_order;
+        let mut tx = self.begin_transaction();
+        let slot = remove_slot_from_group_local(
+            tx.draft_root_mut(),
+            source_group_id,
+            slot_id,
+            close_order,
+        )?;
+        let mut content_ids = Vec::new();
+        slot.collect_content_ids(&mut content_ids);
+
+        let new_group_id = tx.ids_mut().next_node_id();
+        let new_split_id = tx.ids_mut().next_node_id();
+        let new_group = LayoutNode::TabGroup(TabGroupNode::new(new_group_id, vec![slot]));
+        let direction = edge.to_split_direction();
+
+        let placeholder = LayoutNode::TabGroup(TabGroupNode {
+            id: NodeId(0),
+            slots: Vec::new(),
+            active_slot: None,
+        });
+        let existing_root = std::mem::replace(tx.draft_root_mut(), placeholder);
+        let children = if direction.inserts_before() {
+            vec![new_group, existing_root]
+        } else {
+            vec![existing_root, new_group]
+        };
+        *tx.draft_root_mut() = LayoutNode::Split(SplitNode::new_equal(
+            new_split_id,
+            direction.orientation(),
+            children,
+        ));
+
+        tx.set_focused_group(new_group_id);
+        tx.mark_exit_zoom();
+        tx.record_topology_undo(TopologyChangeKind::DockWithinWindow);
+        tx.push_event(WorkspaceLifecycleEvent::MovedWithinWindow {
+            slot_id,
+            content_ids,
+            from_group: source_group_id,
+            to_group: new_group_id,
+        });
+        let commit = tx.commit()?;
+        Ok((new_group_id, commit.events))
+    }
+
+    /// 按已判定的 `DockCandidate` 执行对应的同窗停靠事务。
+    pub fn apply_dock_candidate(
+        &mut self,
+        source: &DragSource,
+        candidate: &DockCandidate,
+    ) -> Result<Vec<WorkspaceLifecycleEvent>, DockError> {
+        match candidate {
+            DockCandidate::NoOp => Ok(Vec::new()),
+            DockCandidate::TearOut => {
+                let (_, events, _) = self.detach_tab_for_transfer(source.slot_id)?;
+                Ok(events)
+            }
+            DockCandidate::TabBarInsert {
+                target_group_id,
+                insert_index,
+                ..
+            } => {
+                if source.source_group_id == *target_group_id {
+                    let Some(group) = self.root.find_group(*target_group_id) else {
+                        return Err(DockError::Workspace(WorkspaceError::GroupNotFound(
+                            *target_group_id,
+                        )));
+                    };
+                    let Some(current_idx) = group.slot_index(source.slot_id) else {
+                        return Err(DockError::Workspace(WorkspaceError::SlotNotFound(
+                            source.slot_id,
+                        )));
+                    };
+                    let len = group.slots.len();
+                    let pinned_count = group.pinned_count();
+                    let raw_target = if *insert_index > current_idx {
+                        insert_index.saturating_sub(1)
+                    } else {
+                        *insert_index
+                    };
+                    let clamped_target = if source.is_pinned {
+                        raw_target.min(pinned_count.saturating_sub(1))
+                    } else {
+                        raw_target.clamp(pinned_count, len.saturating_sub(1))
+                    };
+                    if clamped_target == current_idx {
+                        return Ok(Vec::new());
+                    }
+                    self.reorder_tab(*target_group_id, source.slot_id, clamped_target)?;
+                    Ok(Vec::new())
+                } else {
+                    let events = self.dock_tab_within_window(
+                        source.slot_id,
+                        *target_group_id,
+                        Some(*insert_index),
+                    )?;
+                    Ok(events)
+                }
+            }
+            DockCandidate::CenterMerge {
+                target_group_id, ..
+            } => {
+                let events = self.dock_tab_within_window(source.slot_id, *target_group_id, None)?;
+                Ok(events)
+            }
+            DockCandidate::EdgeSplit {
+                target_group_id,
+                edge,
+                ..
+            } => {
+                let (_, events) = self.dock_tab_as_split(
+                    source.slot_id,
+                    *target_group_id,
+                    edge.to_split_direction(),
+                )?;
+                Ok(events)
+            }
+            DockCandidate::RootEdge { edge, .. } => {
+                let (_, events) = self.dock_root_edge(source.slot_id, *edge)?;
+                Ok(events)
+            }
+            DockCandidate::Nest {
+                target_group_id,
+                target_slot_id,
+                ..
+            } => {
+                let (_, events) =
+                    self.dock_nest(source.slot_id, *target_group_id, *target_slot_id, None)?;
+                Ok(events)
+            }
+        }
+    }
+}
+
+/// 在克隆工作区上运行原子归一化与校验，预测松手后的布局树（绝不修改原工作区）。
+///
+/// - `DockCandidate::NoOp` 返回 `Ok(None)`；
+/// - `DockCandidate::TearOut` 若导致原窗口清空则返回 `Ok(None)`，否则返回剩余归一化树；
+/// - 其余合法候选返回松手后归一化完成的 `Ok(Some(LayoutNode))`。
+pub fn simulate_drop(
+    baseline: &Workspace,
+    source: &DragSource,
+    candidate: &DockCandidate,
+) -> Result<Option<LayoutNode>, DockError> {
+    if matches!(candidate, DockCandidate::NoOp) {
+        return Ok(None);
+    }
+
+    let mut cloned = baseline.clone();
+    match candidate {
+        DockCandidate::TearOut => {
+            let (_, _, window_became_empty) = cloned.detach_tab_for_transfer(source.slot_id)?;
+            if window_became_empty {
+                Ok(None)
+            } else {
+                Ok(Some(cloned.root().clone()))
+            }
+        }
+        other => {
+            cloned.apply_dock_candidate(source, other)?;
+            Ok(Some(cloned.root().clone()))
+        }
+    }
+}
+
+/// 冻结基准树驱动的停靠交互会话。
+///
+/// 持有起拖冻结的 `BaselineHitSnapshot`、基准 `Workspace` 克隆、上次命中候选、
+/// 热区边界滞回边距（`6.0..=8.0dp`，默认 `7.0dp`）以及滚轮/方向键层级切换状态。
+#[derive(Debug, Clone)]
+pub struct DockSession {
+    baseline_workspace: Workspace,
+    snapshot: BaselineHitSnapshot,
+    source: DragSource,
+    hysteresis_margin_dp: f64,
+    active_level: usize,
+    level_anchor_cursor: Option<Point2D>,
+    last_cursor: Option<Point2D>,
+    last_modifiers: DragModifiers,
+    last_stack: Vec<EvaluatedDockCandidate>,
+    last_hit: Option<EvaluatedDockCandidate>,
+    predicted_layout: Option<LayoutNode>,
+    simulation_count: u64,
+}
+
+impl DockSession {
+    /// 基于显式冻结的基准工作区、几何快照与拖拽源创建停靠会话。
+    pub fn new(
+        baseline_workspace: &Workspace,
+        snapshot: BaselineHitSnapshot,
+        source: DragSource,
+    ) -> Self {
+        Self {
+            baseline_workspace: baseline_workspace.clone(),
+            snapshot,
+            source,
+            hysteresis_margin_dp: DEFAULT_HYSTERESIS_MARGIN_DP,
+            active_level: 0,
+            level_anchor_cursor: None,
+            last_cursor: None,
+            last_modifiers: DragModifiers::default(),
+            last_stack: Vec::new(),
+            last_hit: None,
+            predicted_layout: None,
+            simulation_count: 0,
+        }
+    }
+
+    /// 直接从当前 `Workspace` 与窗口外框冻结基准快照并开启停靠会话。
+    pub fn from_workspace(
+        baseline_workspace: &Workspace,
+        window_bounds: LayoutRect,
+        metrics: SnapshotLayoutMetrics,
+        slot_id: SlotId,
+    ) -> Result<Self, WorkspaceError> {
+        let source = DragSource::from_workspace(baseline_workspace, slot_id)?;
+        let snapshot =
+            BaselineHitSnapshot::from_workspace(baseline_workspace, window_bounds, metrics);
+        Ok(Self::new(baseline_workspace, snapshot, source))
+    }
+
+    /// 配置滞回边距（自动钳制在 `6.0..=8.0dp` 区间内）。
+    pub fn with_hysteresis_margin(mut self, margin_dp: f64) -> Self {
+        let safe = if margin_dp.is_finite() {
+            margin_dp.clamp(MIN_HYSTERESIS_MARGIN_DP, MAX_HYSTERESIS_MARGIN_DP)
+        } else {
+            DEFAULT_HYSTERESIS_MARGIN_DP
+        };
+        self.hysteresis_margin_dp = safe;
+        self
+    }
+
+    /// 返回当前生效的滞回边距（单位：dp）。
+    pub const fn hysteresis_margin_dp(&self) -> f64 {
+        self.hysteresis_margin_dp
+    }
+
+    /// 返回当前选中的嵌套层级索引（`0` 为最深活跃层）。
+    pub const fn active_level(&self) -> usize {
+        self.active_level
+    }
+
+    /// 返回自会话开始以来 `simulate_drop` 的实际调用次数。
+    pub const fn simulation_count(&self) -> u64 {
+        self.simulation_count
+    }
+
+    /// 获取起拖冻结的基准工作区只读引用。
+    pub const fn baseline_workspace(&self) -> &Workspace {
+        &self.baseline_workspace
+    }
+
+    /// 获取起拖冻结的基准几何快照只读引用。
+    pub const fn snapshot(&self) -> &BaselineHitSnapshot {
+        &self.snapshot
+    }
+
+    /// 获取拖拽源元信息只读引用。
+    pub const fn source(&self) -> &DragSource {
+        &self.source
+    }
+
+    /// 获取最近一次命中评估结果。
+    pub fn last_hit(&self) -> Option<&EvaluatedDockCandidate> {
+        self.last_hit.as_ref()
+    }
+
+    /// 获取最近一次预测布局树（仅当有效候选合法且改变布局时存在）。
+    pub fn predicted_layout(&self) -> Option<&LayoutNode> {
+        self.predicted_layout.as_ref()
+    }
+
+    /// 获取当前光标下的完整候选层级栈（索引 `0` 为默认最深活跃层）。
+    pub fn candidate_stack(&self) -> &[EvaluatedDockCandidate] {
+        &self.last_stack
+    }
+
+    /// 构建当前候选层级栈对应的层级面包屑。
+    pub fn level_breadcrumb(&self) -> LevelBreadcrumb {
+        let total_levels = self.last_stack.len();
+        let active_index = if total_levels == 0 {
+            0
+        } else {
+            self.active_level.min(total_levels - 1)
+        };
+        let segments = self.last_stack.iter().map(|c| c.label.clone()).collect();
+        LevelBreadcrumb {
+            segments,
+            active_index,
+            total_levels,
+        }
+    }
+
+    /// 更新光标位置与修饰键状态，执行 5 区命中判定、滞回防振荡与按需 `simulate_drop` 预测。
+    pub fn update_pointer(
+        &mut self,
+        cursor: Point2D,
+        modifiers: DragModifiers,
+    ) -> DockSessionUpdate {
+        // 若光标自上次切层级位置移动超过 level_reset_distance_dp，则自动复位回默认最深活跃层（level 0）。
+        let reset_dist = self
+            .baseline_workspace
+            .policy()
+            .drag
+            .level_reset_distance_dp;
+        if self.active_level > 0 {
+            if let Some(anchor) = self.level_anchor_cursor {
+                if cursor.distance_to(anchor) > reset_dist {
+                    self.active_level = 0;
+                    self.level_anchor_cursor = None;
+                }
+            }
+        }
+
+        let stack = build_candidate_stack(
+            &self.baseline_workspace,
+            &self.snapshot,
+            &self.source,
+            cursor,
+            modifiers,
+        );
+        self.last_stack = stack;
+
+        let effective_level = if self.last_stack.is_empty() {
+            0
+        } else {
+            self.active_level.min(self.last_stack.len() - 1)
+        };
+        let raw_hit = self
+            .last_stack
+            .get(effective_level)
+            .cloned()
+            .unwrap_or_else(|| EvaluatedDockCandidate {
+                candidate: DockCandidate::TearOut,
+                validity: DockCandidateValidity::Allowed,
+                label: "Free Space".to_string(),
+                nesting_depth: 0,
+            });
+
+        // 当修饰键未变化且前次候选仍处于膨胀滞回包络内时，抑制边界抖动。
+        let stabilized_hit = if modifiers == self.last_modifiers {
+            if let Some(prev) = &self.last_hit {
+                if prev.candidate != raw_hit.candidate
+                    && should_retain_with_hysteresis(
+                        &self.snapshot,
+                        &self.baseline_workspace.policy().drag,
+                        prev,
+                        &raw_hit,
+                        cursor,
+                        self.hysteresis_margin_dp,
+                    )
+                {
+                    prev.clone()
+                } else {
+                    raw_hit
+                }
+            } else {
+                raw_hit
+            }
+        } else {
+            raw_hit
+        };
+
+        self.last_cursor = Some(cursor);
+        self.last_modifiers = modifiers;
+        self.commit_hit_and_simulate(stabilized_hit)
+    }
+
+    /// 通过滚轮或四方向键切换嵌套命中层级，并返回更新后的候选与面包屑。
+    pub fn step_level(&mut self, step: LevelStep) -> Option<DockSessionUpdate> {
+        if self.last_stack.is_empty() {
+            return None;
+        }
+        let max_level = self.last_stack.len() - 1;
+        let next_level = if step.moves_outward() {
+            (self.active_level + 1).min(max_level)
+        } else {
+            self.active_level.saturating_sub(1)
+        };
+        self.active_level = next_level;
+        self.level_anchor_cursor = self.last_cursor;
+
+        let selected = self.last_stack[next_level].clone();
+        Some(self.commit_hit_and_simulate(selected))
+    }
+
+    /// 仅当有效候选发生实质变化时触发 `simulate_drop`，更新会话状态并返回更新快照。
+    fn commit_hit_and_simulate(&mut self, hit: EvaluatedDockCandidate) -> DockSessionUpdate {
+        let candidate_changed = self
+            .last_hit
+            .as_ref()
+            .is_none_or(|prev| prev.candidate != hit.candidate || prev.validity != hit.validity);
+
+        if candidate_changed {
+            if hit.validity.is_allowed()
+                && !matches!(hit.candidate, DockCandidate::NoOp)
+                && self
+                    .baseline_workspace
+                    .policy()
+                    .drag
+                    .enable_live_layout_preview
+            {
+                self.simulation_count = self.simulation_count.saturating_add(1);
+                self.predicted_layout =
+                    simulate_drop(&self.baseline_workspace, &self.source, &hit.candidate)
+                        .ok()
+                        .flatten();
+            } else {
+                self.predicted_layout = None;
+            }
+        }
+
+        self.last_hit = Some(hit.clone());
+        DockSessionUpdate {
+            hit,
+            candidate_changed,
+            predicted_layout: self.predicted_layout.clone(),
+            breadcrumb: self.level_breadcrumb(),
+        }
+    }
+}
+
+/// 构造冻结基准快照时共享的上下文参数。
+struct SnapshotBuildCtx {
+    window_id: WindowId,
+    metrics: SnapshotLayoutMetrics,
+}
+
+/// 递归采集沿激活可见链展开的 `GroupHitSnapshot`。
+fn collect_active_group_snapshots(
+    ctx: &SnapshotBuildCtx,
+    node: &LayoutNode,
+    bounds: LayoutRect,
+    nesting_depth: usize,
+    ancestors: &mut Vec<NestingAncestor>,
+    out: &mut Vec<GroupHitSnapshot>,
+) {
+    match node {
+        LayoutNode::TabGroup(group) => {
+            let tab_bar_h = ctx.metrics.tab_bar_height_dp.clamp(0.0, bounds.height);
+            let tab_bar_rect = LayoutRect::new(bounds.x, bounds.y, bounds.width, tab_bar_h);
+            let content_rect = LayoutRect::new(
+                bounds.x,
+                bounds.y + tab_bar_h,
+                bounds.width,
+                (bounds.height - tab_bar_h).max(0.0),
+            );
+
+            let slot_count = group.slots.len();
+            let card_w = if slot_count == 0 {
+                0.0
+            } else {
+                tab_bar_rect.width / (slot_count as f64)
+            };
+            let mut tab_cards = Vec::with_capacity(slot_count);
+            for (index, slot) in group.slots.iter().enumerate() {
+                let rect = LayoutRect::new(
+                    tab_bar_rect.x + card_w * (index as f64),
+                    tab_bar_rect.y,
+                    card_w,
+                    tab_bar_rect.height,
+                );
+                tab_cards.push(TabCardHitSnapshot {
+                    slot_id: slot.id,
+                    index,
+                    rect,
+                    pinned: slot.pinned,
+                    is_nested: matches!(slot.kind, TabSlotKind::Nested(_)),
+                });
+            }
+
+            out.push(GroupHitSnapshot {
+                window_id: ctx.window_id,
+                group_id: group.id,
+                bounds,
+                tab_bar_rect,
+                content_rect,
+                tab_cards,
+                active_slot_id: group.active_slot,
+                pinned_count: group.pinned_count(),
+                slot_count,
+                nesting_depth,
+                ancestor_chain: ancestors.clone(),
+            });
+
+            // 后台未激活嵌套隔离：严格仅展开当前 active_slot 指向的嵌套子树。
+            if let Some(active_id) = group.active_slot {
+                if let Some(active_slot) = group.find_slot(active_id) {
+                    if let TabSlotKind::Nested(sub) = &active_slot.kind {
+                        let nested_bounds = content_rect.inset(ctx.metrics.nested_inset_dp);
+                        let label = active_slot
+                            .custom_title
+                            .clone()
+                            .unwrap_or_else(|| format!("Nested {}", active_slot.id));
+                        ancestors.push(NestingAncestor {
+                            group_id: group.id,
+                            nested_slot_id: active_slot.id,
+                            label,
+                            bounds,
+                        });
+                        collect_active_group_snapshots(
+                            ctx,
+                            sub,
+                            nested_bounds,
+                            nesting_depth + 1,
+                            ancestors,
+                            out,
+                        );
+                        ancestors.pop();
+                    }
+                }
+            }
+        }
+        LayoutNode::Split(split) => {
+            let mut offset = 0.0;
+            for (child, &weight) in split.children.iter().zip(split.weights.iter()) {
+                let child_rect = match split.orientation {
+                    crate::tree::SplitOrientation::Horizontal => LayoutRect::new(
+                        bounds.x + bounds.width * offset,
+                        bounds.y,
+                        bounds.width * weight,
+                        bounds.height,
+                    ),
+                    crate::tree::SplitOrientation::Vertical => LayoutRect::new(
+                        bounds.x,
+                        bounds.y + bounds.height * offset,
+                        bounds.width,
+                        bounds.height * weight,
+                    ),
+                };
+                collect_active_group_snapshots(
+                    ctx,
+                    child,
+                    child_rect,
+                    nesting_depth,
+                    ancestors,
+                    out,
+                );
+                offset += weight;
+            }
+        }
+    }
+}
+
+/// 依据 5 区热区矩阵与多层嵌套层级链，为当前光标构建从最深到最浅排序的候选层级栈。
+fn build_candidate_stack(
+    baseline: &Workspace,
+    snapshot: &BaselineHitSnapshot,
+    source: &DragSource,
+    cursor: Point2D,
+    modifiers: DragModifiers,
+) -> Vec<EvaluatedDockCandidate> {
+    let Some(win) = snapshot.windows.iter().find(|w| w.bounds.contains(cursor)) else {
+        return vec![EvaluatedDockCandidate {
+            candidate: DockCandidate::TearOut,
+            validity: DockCandidateValidity::Allowed,
+            label: "Free Space".to_string(),
+            nesting_depth: 0,
+        }];
+    };
+
+    let mut matched_groups: Vec<&GroupHitSnapshot> = win
+        .groups
+        .iter()
+        .filter(|g| g.bounds.contains(cursor))
+        .collect();
+    // 从最深嵌套层到最外层排列（index 0 为默认最深活跃层）。
+    matched_groups.sort_by_key(|a| std::cmp::Reverse(a.nesting_depth));
+
+    if matched_groups.is_empty() {
+        return vec![EvaluatedDockCandidate {
+            candidate: DockCandidate::TearOut,
+            validity: DockCandidateValidity::Allowed,
+            label: "Free Space".to_string(),
+            nesting_depth: 0,
+        }];
+    }
+
+    let deepest_in_tab_bar = matched_groups[0].tab_bar_rect.contains(cursor);
+    let root_edge_hit = if deepest_in_tab_bar {
+        None
+    } else {
+        detect_root_edge(win.bounds, cursor)
+    };
+
+    // 单窗口且仅 1 个顶层组且该组仅剩 1 张标签时，根边停靠与自停靠等价，应归为 NoOp。
+    let is_single_group_single_tab_window = win.window_id == source.source_window_id
+        && win.groups.iter().filter(|g| g.nesting_depth == 0).count() == 1
+        && source.source_group_slot_count <= 1
+        && matched_groups
+            .iter()
+            .any(|g| g.nesting_depth == 0 && g.group_id == source.source_group_id);
+
+    let mut stack = Vec::new();
+    let policy = baseline.policy();
+
+    // 当光标位于窗口极边（<= 20.0dp）、非标签条区域且源不受 RootEdge 免疫保护时：
+    // 若当前无多层嵌套则直接命中 RootEdge；若存在多层嵌套则将 RootEdge 置于最外层供上浮切换。
+    let allow_root_edge_layer = root_edge_hit.is_some()
+        && !source.root_edge_protected
+        && !is_single_group_single_tab_window;
+
+    if allow_root_edge_layer && matched_groups.len() == 1 {
+        if let Some(edge) = root_edge_hit {
+            let candidate = DockCandidate::RootEdge {
+                window_id: win.window_id,
+                edge,
+            };
+            let validity = evaluate_candidate_validity(baseline, source, &candidate);
+            stack.push(EvaluatedDockCandidate {
+                candidate,
+                validity,
+                label: "Window Root".to_string(),
+                nesting_depth: 0,
+            });
+            return stack;
+        }
+    }
+
+    for group in &matched_groups {
+        let candidate = classify_group_hit(group, source, cursor, modifiers, &policy.drag);
+        let validity = evaluate_candidate_validity(baseline, source, &candidate);
+        let label = format_group_level_label(group);
+        stack.push(EvaluatedDockCandidate {
+            candidate,
+            validity,
+            label,
+            nesting_depth: group.nesting_depth,
+        });
+    }
+
+    // 仅在非 RootEdge 免疫且满足极边条件时，向最外层压入 Window Root 候选层。
+    if allow_root_edge_layer {
+        if let Some(edge) = root_edge_hit {
+            let candidate = DockCandidate::RootEdge {
+                window_id: win.window_id,
+                edge,
+            };
+            let validity = evaluate_candidate_validity(baseline, source, &candidate);
+            stack.push(EvaluatedDockCandidate {
+                candidate,
+                validity,
+                label: "Window Root".to_string(),
+                nesting_depth: 0,
+            });
+        }
+    }
+
+    stack
+}
+
+/// 对单个命中窗格执行 5 区热区判定（标签条、四边分屏、中心合并、Alt 嵌套、单标签自停靠 NoOp）。
+fn classify_group_hit(
+    group: &GroupHitSnapshot,
+    source: &DragSource,
+    cursor: Point2D,
+    modifiers: DragModifiers,
+    drag_policy: &DragPolicy,
+) -> DockCandidate {
+    // 区域 1：标签条内。
+    if group.tab_bar_rect.contains(cursor) {
+        if modifiers.alt {
+            if let Some(card) = group.tab_cards.iter().find(|c| c.rect.contains(cursor)) {
+                if card.slot_id != source.slot_id {
+                    return DockCandidate::Nest {
+                        window_id: group.window_id,
+                        target_group_id: group.group_id,
+                        target_slot_id: card.slot_id,
+                    };
+                }
+            }
+        }
+        let insert_index = compute_tab_bar_insert_index(group, source, cursor);
+        return DockCandidate::TabBarInsert {
+            window_id: group.window_id,
+            target_group_id: group.group_id,
+            insert_index,
+        };
+    }
+
+    // 区域 4：单标签源组自停靠 No-Op 保护（拖回自身内容区四边或中心均返回 NoOp）。
+    if group.window_id == source.source_window_id
+        && group.group_id == source.source_group_id
+        && source.source_group_slot_count <= 1
+    {
+        return DockCandidate::NoOp;
+    }
+
+    // 区域 2：窗格内容区四边（外圈 ratio 钳制在 [min_dp, max_dp]）。
+    if let Some(edge) = detect_content_edge(group.content_rect, cursor, drag_policy) {
+        return DockCandidate::EdgeSplit {
+            window_id: group.window_id,
+            target_group_id: group.group_id,
+            edge,
+        };
+    }
+
+    // 区域 3：窗格内容区中心（按住 Alt 切为 Nest，否则为 CenterMerge）。
+    if modifiers.alt {
+        if let Some(target_slot_id) = group.active_slot_id {
+            if target_slot_id != source.slot_id {
+                return DockCandidate::Nest {
+                    window_id: group.window_id,
+                    target_group_id: group.group_id,
+                    target_slot_id,
+                };
+            }
+        }
+    }
+
+    DockCandidate::CenterMerge {
+        window_id: group.window_id,
+        target_group_id: group.group_id,
+    }
+}
+
+/// 根据光标横坐标计算标签条插入索引，并严格遵守固定标签分区边界。
+fn compute_tab_bar_insert_index(
+    group: &GroupHitSnapshot,
+    source: &DragSource,
+    cursor: Point2D,
+) -> usize {
+    let mut raw_index = group.tab_cards.len();
+    for card in &group.tab_cards {
+        if cursor.x < card.rect.center().x {
+            raw_index = card.index;
+            break;
+        }
+    }
+    if source.is_pinned {
+        raw_index.min(group.pinned_count)
+    } else {
+        raw_index.clamp(group.pinned_count, group.slot_count)
+    }
+}
+
+/// 检测光标是否落在窗口外框极边（`<= ROOT_EDGE_THRESHOLD_DP`），返回距离最近的边缘。
+fn detect_root_edge(window_bounds: LayoutRect, cursor: Point2D) -> Option<DockEdge> {
+    let dist_left = cursor.x - window_bounds.x;
+    let dist_right = window_bounds.right() - cursor.x;
+    let dist_top = cursor.y - window_bounds.y;
+    let dist_bottom = window_bounds.bottom() - cursor.y;
+
+    let candidates = [
+        (DockEdge::Left, dist_left),
+        (DockEdge::Right, dist_right),
+        (DockEdge::Top, dist_top),
+        (DockEdge::Bottom, dist_bottom),
+    ];
+
+    candidates
+        .into_iter()
+        .filter(|(_, dist)| *dist >= 0.0 && *dist <= ROOT_EDGE_THRESHOLD_DP)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(edge, _)| edge)
+}
+
+/// 计算窗格内容区水平与垂直边缘热区厚度（按 `edge_zone_ratio` 计算并钳制在 `[min_dp, max_dp]`）。
+fn compute_edge_zone_thickness(content_rect: LayoutRect, drag_policy: &DragPolicy) -> (f64, f64) {
+    let edge_w = (content_rect.width * drag_policy.edge_zone_ratio)
+        .clamp(drag_policy.edge_zone_min_dp, drag_policy.edge_zone_max_dp)
+        .min(content_rect.width * 0.5);
+    let edge_h = (content_rect.height * drag_policy.edge_zone_ratio)
+        .clamp(drag_policy.edge_zone_min_dp, drag_policy.edge_zone_max_dp)
+        .min(content_rect.height * 0.5);
+    (edge_w, edge_h)
+}
+
+/// 检测光标是否落在窗格内容区四边热区内，若同时命中相邻两边则按归一化相对深度最浅者胜出。
+fn detect_content_edge(
+    content_rect: LayoutRect,
+    cursor: Point2D,
+    drag_policy: &DragPolicy,
+) -> Option<DockEdge> {
+    if !content_rect.contains(cursor) {
+        return None;
+    }
+    let (edge_w, edge_h) = compute_edge_zone_thickness(content_rect, drag_policy);
+    if edge_w <= 0.0 || edge_h <= 0.0 {
+        return None;
+    }
+
+    let dist_left = cursor.x - content_rect.x;
+    let dist_right = content_rect.right() - cursor.x;
+    let dist_top = cursor.y - content_rect.y;
+    let dist_bottom = content_rect.bottom() - cursor.y;
+
+    let candidates = [
+        (DockEdge::Left, dist_left, edge_w),
+        (DockEdge::Right, dist_right, edge_w),
+        (DockEdge::Top, dist_top, edge_h),
+        (DockEdge::Bottom, dist_bottom, edge_h),
+    ];
+
+    candidates
+        .into_iter()
+        .filter(|(_, dist, limit)| *dist >= 0.0 && *dist <= *limit)
+        .min_by(|a, b| {
+            let ratio_a = a.1 / a.2;
+            let ratio_b = b.1 / b.2;
+            ratio_a
+                .total_cmp(&ratio_b)
+                .then_with(|| a.1.total_cmp(&b.1))
+        })
+        .map(|(edge, _, _)| edge)
+}
+
+/// 评估候选停靠语义的合法性（深度上限、防循环自嵌套、策略开关与 `RootEdge` 免疫）。
+fn evaluate_candidate_validity(
+    baseline: &Workspace,
+    source: &DragSource,
+    candidate: &DockCandidate,
+) -> DockCandidateValidity {
+    let policy = baseline.policy();
+    let root = baseline.root();
+
+    match candidate {
+        DockCandidate::NoOp | DockCandidate::TearOut => DockCandidateValidity::Allowed,
+        DockCandidate::RootEdge { .. } => {
+            if source.root_edge_protected || is_nested_inner_page(root, source.slot_id) {
+                DockCandidateValidity::Forbidden(DockForbidReason::RootEdgeProtected)
+            } else {
+                DockCandidateValidity::Allowed
+            }
+        }
+        DockCandidate::TabBarInsert {
+            target_group_id,
+            insert_index,
+            ..
+        } => {
+            if is_target_inside_nested_body(root, source.slot_id, *target_group_id) {
+                return DockCandidateValidity::Forbidden(DockForbidReason::CyclicSelfNesting {
+                    slot_id: source.slot_id,
+                });
+            }
+            if let Some(group) = root.find_group(*target_group_id) {
+                let pinned_count = group.pinned_count();
+                if source.is_pinned && *insert_index > pinned_count {
+                    return DockCandidateValidity::Forbidden(
+                        DockForbidReason::PinnedPartitionViolation {
+                            slot_id: source.slot_id,
+                            target_index: *insert_index,
+                        },
+                    );
+                }
+                if !source.is_pinned && *insert_index < pinned_count {
+                    return DockCandidateValidity::Forbidden(
+                        DockForbidReason::PinnedPartitionViolation {
+                            slot_id: source.slot_id,
+                            target_index: *insert_index,
+                        },
+                    );
+                }
+            }
+            check_target_group_depth(root, policy, source, *target_group_id, 0)
+        }
+        DockCandidate::CenterMerge {
+            target_group_id, ..
+        }
+        | DockCandidate::EdgeSplit {
+            target_group_id, ..
+        } => {
+            if is_target_inside_nested_body(root, source.slot_id, *target_group_id) {
+                return DockCandidateValidity::Forbidden(DockForbidReason::CyclicSelfNesting {
+                    slot_id: source.slot_id,
+                });
+            }
+            check_target_group_depth(root, policy, source, *target_group_id, 0)
+        }
+        DockCandidate::Nest {
+            target_group_id,
+            target_slot_id,
+            ..
+        } => {
+            if !policy.allow_nested_workbench {
+                return DockCandidateValidity::Forbidden(DockForbidReason::NestedWorkbenchDisabled);
+            }
+            if source.slot_id == *target_slot_id
+                || is_target_inside_nested_body(root, source.slot_id, *target_group_id)
+            {
+                return DockCandidateValidity::Forbidden(DockForbidReason::CyclicSelfNesting {
+                    slot_id: source.slot_id,
+                });
+            }
+            check_target_group_depth(root, policy, source, *target_group_id, 1)
+        }
+    }
+}
+
+/// 校验将 `source` 放入 `target_group_id`（并附加 `extra_level` 嵌套层级）后是否超出 `max_nesting_depth`。
+fn check_target_group_depth(
+    root: &LayoutNode,
+    policy: &WorkspacePolicy,
+    source: &DragSource,
+    target_group_id: NodeId,
+    extra_level: usize,
+) -> DockCandidateValidity {
+    let Some(target_depth) = root.group_nesting_depth(target_group_id) else {
+        return DockCandidateValidity::Allowed;
+    };
+    let attempted_depth = target_depth + extra_level + source.source_subtree_depth;
+    if attempted_depth > policy.max_nesting_depth {
+        return DockCandidateValidity::Forbidden(DockForbidReason::MaxNestingDepthExceeded {
+            max_depth: policy.max_nesting_depth,
+            attempted_depth,
+        });
+    }
+    DockCandidateValidity::Allowed
+}
+
+/// 判断新光标是否仍落在前次候选热区的膨胀滞回包络内，从而抑制边界抖动。
+fn should_retain_with_hysteresis(
+    snapshot: &BaselineHitSnapshot,
+    drag_policy: &DragPolicy,
+    prev: &EvaluatedDockCandidate,
+    raw: &EvaluatedDockCandidate,
+    cursor: Point2D,
+    margin_dp: f64,
+) -> bool {
+    // 离开窗口触发 TearOut 或切换嵌套深度时不阻止切换。
+    if matches!(raw.candidate, DockCandidate::TearOut) || prev.nesting_depth != raw.nesting_depth {
+        return false;
+    }
+
+    match &prev.candidate {
+        DockCandidate::EdgeSplit {
+            window_id,
+            target_group_id,
+            edge,
+        } => {
+            let Some(group) = snapshot.find_group(*window_id, *target_group_id) else {
+                return false;
+            };
+            if !group.content_rect.contains(cursor) {
+                return false;
+            }
+            let (edge_w, edge_h) = compute_edge_zone_thickness(group.content_rect, drag_policy);
+            let dist = distance_to_rect_edge(group.content_rect, cursor, *edge);
+            let limit = match edge {
+                DockEdge::Left | DockEdge::Right => edge_w,
+                DockEdge::Top | DockEdge::Bottom => edge_h,
+            };
+            dist >= 0.0 && dist <= limit + margin_dp
+        }
+        DockCandidate::CenterMerge {
+            window_id,
+            target_group_id,
+        } => {
+            let Some(group) = snapshot.find_group(*window_id, *target_group_id) else {
+                return false;
+            };
+            if !group.content_rect.contains(cursor) {
+                return false;
+            }
+            let (edge_w, edge_h) = compute_edge_zone_thickness(group.content_rect, drag_policy);
+            let inner = LayoutRect::new(
+                group.content_rect.x + edge_w,
+                group.content_rect.y + edge_h,
+                (group.content_rect.width - edge_w * 2.0).max(0.0),
+                (group.content_rect.height - edge_h * 2.0).max(0.0),
+            );
+            inner.contains_expanded(cursor, margin_dp)
+        }
+        DockCandidate::RootEdge { window_id, edge } => {
+            let Some(win) = snapshot.window(*window_id) else {
+                return false;
+            };
+            if !win.bounds.contains(cursor) {
+                return false;
+            }
+            let dist = distance_to_rect_edge(win.bounds, cursor, *edge);
+            dist >= 0.0 && dist <= ROOT_EDGE_THRESHOLD_DP + margin_dp
+        }
+        DockCandidate::TabBarInsert {
+            window_id,
+            target_group_id,
+            insert_index,
+        } => {
+            let Some(group) = snapshot.find_group(*window_id, *target_group_id) else {
+                return false;
+            };
+            if !group.tab_bar_rect.contains_expanded(cursor, margin_dp) {
+                return false;
+            }
+            // 若光标仍在原插入索引对应分界线的滞回带内，则保持原索引。
+            if let DockCandidate::TabBarInsert {
+                target_group_id: raw_gid,
+                ..
+            } = &raw.candidate
+            {
+                if raw_gid == target_group_id {
+                    let prev_divider_x = if *insert_index == 0 {
+                        group.tab_bar_rect.x
+                    } else if let Some(card) = group.tab_cards.get(*insert_index - 1) {
+                        card.rect.right()
+                    } else {
+                        group.tab_bar_rect.right()
+                    };
+                    return (cursor.x - prev_divider_x).abs() <= margin_dp;
+                }
+            }
+            false
+        }
+        DockCandidate::Nest { .. } | DockCandidate::NoOp | DockCandidate::TearOut => false,
+    }
+}
+
+/// 计算点到矩形指定边缘的距离（dp）。
+fn distance_to_rect_edge(rect: LayoutRect, point: Point2D, edge: DockEdge) -> f64 {
+    match edge {
+        DockEdge::Left => point.x - rect.x,
+        DockEdge::Right => rect.right() - point.x,
+        DockEdge::Top => point.y - rect.y,
+        DockEdge::Bottom => rect.bottom() - point.y,
+    }
+}
+
+/// 生成标签组在面包屑中的英文层级标签。
+fn format_group_level_label(group: &GroupHitSnapshot) -> String {
+    if let Some(parent) = group.ancestor_chain.last() {
+        format!("{} / Group {}", parent.label, group.group_id)
+    } else {
+        format!("Group {}", group.group_id)
+    }
+}
+
+/// 从指定标签组移除槽位并按 `CloseActivationOrder` 更新剩余激活槽位。
+fn remove_slot_from_group_local(
+    root: &mut LayoutNode,
+    group_id: NodeId,
+    slot_id: SlotId,
+    order: CloseActivationOrder,
+) -> Result<TabSlot, WorkspaceError> {
+    let group = root
+        .find_group_mut(group_id)
+        .ok_or(WorkspaceError::GroupNotFound(group_id))?;
+    let idx = group
+        .slot_index(slot_id)
+        .ok_or(WorkspaceError::SlotNotFound(slot_id))?;
+    let was_active = group.active_slot == Some(slot_id);
+    let removed = group.slots.remove(idx);
+
+    if group.slots.is_empty() {
+        group.active_slot = None;
+    } else if was_active {
+        let next_idx = match order {
+            CloseActivationOrder::PreviousSibling => idx.saturating_sub(1),
+            CloseActivationOrder::NextSibling => idx.min(group.slots.len() - 1),
+        };
+        group.active_slot = Some(group.slots[next_idx].id);
+    }
+    Ok(removed)
+}
+
+/// 按固定标签分区边界将槽位追加至目标组对应分区末尾。
+fn insert_slot_at_partition_end(group: &mut TabGroupNode, slot: TabSlot) {
+    if slot.pinned {
+        let idx = group.pinned_count();
+        group.slots.insert(idx, slot);
+    } else {
+        group.slots.push(slot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::SplitOrientation;
+
+    fn make_workspace_with_tabs(contents: &[u64]) -> (Workspace, NodeId, Vec<SlotId>) {
+        let mut ws = Workspace::new(
+            WindowId(1),
+            true,
+            ContentId(contents[0]),
+            WorkspacePolicy::default(),
+        );
+        let root_group = ws.focused_group_id();
+        let first_slot = ws.root().find_group(root_group).expect("root group").slots[0].id;
+        let mut slots = vec![first_slot];
+        for &cid in &contents[1..] {
+            let sid = ws
+                .add_tab(root_group, ContentId(cid), false)
+                .expect("add tab");
+            slots.push(sid);
+        }
+        (ws, root_group, slots)
+    }
+
+    #[test]
+    fn entry_dock_nest_merges_pages_and_appends_to_existing_nested() {
+        let (mut ws, group_id, slots) = make_workspace_with_tabs(&[1, 2, 3]);
+
+        // 入口 1a：Alt 停靠将普通页 slots[1] 与 slots[0] 合并为新嵌套工作台。
+        let (nested_slot_id, events) = ws
+            .dock_nest(slots[1], group_id, slots[0], Some("Merged".to_string()))
+            .expect("dock_nest should merge two pages");
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            events[0],
+            WorkspaceLifecycleEvent::MovedWithinWindow { slot_id, .. } if slot_id == slots[1]
+        ));
+
+        let group = ws.root().find_group(group_id).expect("root group");
+        assert_eq!(group.slots.len(), 2);
+        let nested_slot = group.find_slot(nested_slot_id).expect("nested slot");
+        match &nested_slot.kind {
+            TabSlotKind::Nested(sub) => {
+                let inner_gid = sub.first_group_id().expect("inner group");
+                let inner = sub.find_group(inner_gid).expect("inner group node");
+                assert_eq!(inner.slots.len(), 2);
+                assert_eq!(inner.active_slot, Some(slots[1]));
+            }
+            TabSlotKind::Page(_) => panic!("expected nested slot"),
+        }
+
+        // 入口 1b：将第 3 张普通页 slots[2] 并入已有嵌套工作台。
+        let (reused_nested_id, _) = ws
+            .dock_nest(slots[2], group_id, nested_slot_id, None)
+            .expect("dock_nest should append into existing nested");
+        assert_eq!(reused_nested_id, nested_slot_id);
+        let group_after = ws.root().find_group(group_id).expect("root group");
+        assert_eq!(group_after.slots.len(), 1);
+        match &group_after.slots[0].kind {
+            TabSlotKind::Nested(sub) => {
+                let inner_gid = sub.first_group_id().expect("inner group");
+                let inner = sub.find_group(inner_gid).expect("inner group node");
+                assert_eq!(inner.slots.len(), 3);
+                assert_eq!(inner.active_slot, Some(slots[2]));
+            }
+            TabSlotKind::Page(_) => panic!("expected nested slot"),
+        }
+    }
+
+    #[test]
+    fn entry_wrap_tree_as_nested_unwraps_single_tab_and_wraps_multi_or_split() {
+        let policy = WorkspacePolicy::default();
+
+        // 单标签副窗回靠：直接拆包返回裸 TabSlot。
+        let single_tree = LayoutNode::TabGroup(TabGroupNode::new(
+            NodeId(10),
+            vec![TabSlot::page(SlotId(100), ContentId(500))],
+        ));
+        let unwrapped = wrap_tree_as_nested(single_tree, SlotId(999), None, &policy)
+            .expect("single tab tree should unwrap");
+        assert_eq!(unwrapped.id, SlotId(100));
+        assert!(matches!(unwrapped.kind, TabSlotKind::Page(ContentId(500))));
+
+        // 多标签副窗回靠：自动包装为 Nested。
+        let multi_tree = LayoutNode::TabGroup(TabGroupNode::new(
+            NodeId(11),
+            vec![
+                TabSlot::page(SlotId(101), ContentId(501)),
+                TabSlot::page(SlotId(102), ContentId(502)),
+            ],
+        ));
+        let wrapped_multi =
+            wrap_tree_as_nested(multi_tree, SlotId(1000), Some("Sub".to_string()), &policy)
+                .expect("multi tab tree should wrap");
+        assert_eq!(wrapped_multi.id, SlotId(1000));
+        assert!(matches!(wrapped_multi.kind, TabSlotKind::Nested(_)));
+
+        // 分屏副窗回靠：自动包装为 Nested。
+        let split_tree = LayoutNode::Split(SplitNode::new_equal(
+            NodeId(12),
+            SplitOrientation::Horizontal,
+            vec![
+                LayoutNode::TabGroup(TabGroupNode::new(
+                    NodeId(13),
+                    vec![TabSlot::page(SlotId(103), ContentId(503))],
+                )),
+                LayoutNode::TabGroup(TabGroupNode::new(
+                    NodeId(14),
+                    vec![TabSlot::page(SlotId(104), ContentId(504))],
+                )),
+            ],
+        ));
+        let wrapped_split = wrap_tree_as_nested(split_tree, SlotId(1001), None, &policy)
+            .expect("split tree should wrap");
+        assert_eq!(wrapped_split.id, SlotId(1001));
+        assert!(matches!(wrapped_split.kind, TabSlotKind::Nested(_)));
+    }
+
+    #[test]
+    fn entry_create_nested_workbench_respects_policy_and_depth() {
+        let (mut ws, root_group, _) = make_workspace_with_tabs(&[1]);
+        let (nested_slot, inner_group) = ws
+            .create_nested_workbench(
+                root_group,
+                vec![ContentId(2), ContentId(3)],
+                Some("Workbench A".to_string()),
+            )
+            .expect("create nested workbench");
+        assert_eq!(ws.root().group_nesting_depth(inner_group), Some(1));
+        assert!(ws
+            .root()
+            .find_group(root_group)
+            .and_then(|g| g.find_slot(nested_slot))
+            .is_some());
+
+        // 策略关闭 allow_nested_workbench 时拒绝创建。
+        ws.policy_mut().allow_nested_workbench = false;
+        let err = ws
+            .create_nested_workbench(root_group, vec![ContentId(4), ContentId(5)], None)
+            .expect_err("disabled policy must reject");
+        assert_eq!(err, WorkspaceError::NestedWorkbenchDisabled);
+    }
+
+    #[test]
+    fn max_nesting_depth_3_enforced_in_candidate_and_transaction() {
+        let (mut ws, g0, _) = make_workspace_with_tabs(&[1]);
+        // 构造深度 1 -> 2 -> 3（满足默认 max_nesting_depth == 3）。
+        let (_, g1) = ws
+            .create_nested_workbench(g0, vec![ContentId(10), ContentId(11)], Some("L1".into()))
+            .expect("depth 1");
+        let (_, g2) = ws
+            .create_nested_workbench(g1, vec![ContentId(20), ContentId(21)], Some("L2".into()))
+            .expect("depth 2");
+        let (_, g3) = ws
+            .create_nested_workbench(g2, vec![ContentId(30), ContentId(31)], Some("L3".into()))
+            .expect("depth 3");
+        assert_eq!(ws.root().group_nesting_depth(g3), Some(3));
+
+        // 事务层在深度 3 中再创建第 4 层嵌套必须被拒绝。
+        let err = ws
+            .create_nested_workbench(g3, vec![ContentId(40), ContentId(41)], Some("L4".into()))
+            .expect_err("depth 4 must fail");
+        assert_eq!(
+            err,
+            WorkspaceError::MaxNestingDepthExceeded {
+                max_depth: 3,
+                attempted_depth: 4,
+            }
+        );
+
+        // 深度 3 内两张普通页执行 dock_nest（试图产生深度 4）在事务层与候选层同步禁止。
+        let g3_slots: Vec<SlotId> = ws
+            .root()
+            .find_group(g3)
+            .expect("g3")
+            .slots
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        let nest_err = ws
+            .dock_nest(g3_slots[1], g3, g3_slots[0], None)
+            .expect_err("dock_nest at depth 3 must fail");
+        assert_eq!(
+            nest_err,
+            WorkspaceError::MaxNestingDepthExceeded {
+                max_depth: 3,
+                attempted_depth: 4,
+            }
+        );
+
+        let bounds = LayoutRect::new(0.0, 0.0, 1000.0, 800.0);
+        let mut session =
+            DockSession::from_workspace(&ws, bounds, SnapshotLayoutMetrics::default(), g3_slots[1])
+                .expect("session");
+        let g3_snap = session
+            .snapshot()
+            .find_group(WindowId(1), g3)
+            .expect("g3 snapshot");
+        let target_card_center = g3_snap.tab_cards[0].rect.center();
+        let update = session.update_pointer(target_card_center, DragModifiers { alt: true });
+        assert_eq!(
+            update.hit.validity,
+            DockCandidateValidity::Forbidden(DockForbidReason::MaxNestingDepthExceeded {
+                max_depth: 3,
+                attempted_depth: 4,
+            })
+        );
+        assert!(update.predicted_layout.is_none());
+    }
+
+    #[test]
+    fn cyclic_self_nesting_blocked_in_hit_and_transaction() {
+        let (mut ws, g0, _) = make_workspace_with_tabs(&[1]);
+        let (nested_slot, inner_group) = ws
+            .create_nested_workbench(
+                g0,
+                vec![ContentId(2), ContentId(3)],
+                Some("Inner".to_string()),
+            )
+            .expect("create nested");
+
+        assert!(is_target_inside_nested_body(
+            ws.root(),
+            nested_slot,
+            inner_group
+        ));
+
+        // 事务层禁止将 nested_slot 嵌套进自身内部组。
+        let inner_slot = ws.root().find_group(inner_group).expect("inner").slots[0].id;
+        let err = ws
+            .dock_nest(nested_slot, inner_group, inner_slot, None)
+            .expect_err("cyclic nest must fail");
+        assert_eq!(
+            err,
+            WorkspaceError::CyclicNesting {
+                slot_id: nested_slot,
+            }
+        );
+
+        // 命中层将 nested_slot 拖向自身内部组中心时，候选必须标记 CyclicSelfNesting。
+        let bounds = LayoutRect::new(0.0, 0.0, 1000.0, 600.0);
+        let mut session =
+            DockSession::from_workspace(&ws, bounds, SnapshotLayoutMetrics::default(), nested_slot)
+                .expect("session");
+        let inner_snap = session
+            .snapshot()
+            .find_group(WindowId(1), inner_group)
+            .expect("inner snap");
+        let update =
+            session.update_pointer(inner_snap.content_rect.center(), DragModifiers::default());
+        assert_eq!(
+            update.hit.validity,
+            DockCandidateValidity::Forbidden(DockForbidReason::CyclicSelfNesting {
+                slot_id: nested_slot,
+            })
+        );
+    }
+
+    #[test]
+    fn inactive_nested_subtree_isolated_from_hit_snapshot() {
+        let (mut ws, g0, slots) = make_workspace_with_tabs(&[1]);
+        let (nested_slot, inner_group) = ws
+            .create_nested_workbench(
+                g0,
+                vec![ContentId(2), ContentId(3)],
+                Some("Background".to_string()),
+            )
+            .expect("create nested");
+
+        // 当前 nested_slot 处于激活态，内部组可见。
+        assert!(is_group_visible_in_active_chain(ws.root(), inner_group));
+        let bounds = LayoutRect::new(0.0, 0.0, 800.0, 600.0);
+        let snap_active =
+            BaselineHitSnapshot::from_workspace(&ws, bounds, SnapshotLayoutMetrics::default());
+        assert!(snap_active.contains_group(inner_group));
+
+        // 切换回普通标签 slots[0]，嵌套进入后台未激活态，内部组彻底从快照中隔离。
+        ws.activate_tab(g0, slots[0]).expect("activate page");
+        assert!(!is_group_visible_in_active_chain(ws.root(), inner_group));
+        let snap_inactive =
+            BaselineHitSnapshot::from_workspace(&ws, bounds, SnapshotLayoutMetrics::default());
+        assert!(!snap_inactive.contains_group(inner_group));
+
+        // 重新激活 nested_slot 后，内部组恢复可见。
+        ws.activate_tab(g0, nested_slot).expect("reactivate nested");
+        let snap_reactivated =
+            BaselineHitSnapshot::from_workspace(&ws, bounds, SnapshotLayoutMetrics::default());
+        assert!(snap_reactivated.contains_group(inner_group));
+    }
+
+    #[test]
+    fn nested_inner_page_root_edge_immunity_and_outer_tab_bar_or_tear_out_allowed() {
+        let (mut ws, g0, _) = make_workspace_with_tabs(&[1]);
+        let (_, inner_group) = ws
+            .create_nested_workbench(
+                g0,
+                vec![ContentId(2), ContentId(3)],
+                Some("Nested".to_string()),
+            )
+            .expect("create nested");
+        let inner_page_slot = ws.root().find_group(inner_group).expect("inner").slots[0].id;
+
+        assert!(is_nested_inner_page(ws.root(), inner_page_slot));
+
+        // 事务层直接拒绝嵌套内部普通页的 RootEdge 停靠。
+        let err = ws
+            .dock_root_edge(inner_page_slot, DockEdge::Left)
+            .expect_err("inner page must be protected from RootEdge");
+        assert_eq!(
+            err,
+            DockError::Forbidden(DockForbidReason::RootEdgeProtected)
+        );
+
+        let bounds = LayoutRect::new(0.0, 0.0, 1000.0, 600.0);
+        let mut session = DockSession::from_workspace(
+            &ws,
+            bounds,
+            SnapshotLayoutMetrics::default(),
+            inner_page_slot,
+        )
+        .expect("session");
+
+        // 光标落在窗口极边（x = 8.0 <= 20.0dp）：严禁压入 RootEdge 候选层，命中内层窗格 EdgeSplit。
+        let edge_update =
+            session.update_pointer(Point2D::new(8.0, 300.0), DragModifiers::default());
+        assert!(matches!(
+            edge_update.hit.candidate,
+            DockCandidate::EdgeSplit {
+                target_group_id,
+                edge: DockEdge::Left,
+                ..
+            } if target_group_id == inner_group
+        ));
+        assert!(session
+            .candidate_stack()
+            .iter()
+            .all(|c| !matches!(c.candidate, DockCandidate::RootEdge { .. })));
+
+        // 允许拖入外层可见标签条（y = 18.0 落在 g0 的 tab_bar_rect 内）。
+        let outer_tab_bar_update =
+            session.update_pointer(Point2D::new(200.0, 18.0), DragModifiers::default());
+        assert!(matches!(
+            outer_tab_bar_update.hit.candidate,
+            DockCandidate::TabBarInsert {
+                target_group_id,
+                ..
+            } if target_group_id == g0
+        ));
+        assert!(outer_tab_bar_update.hit.validity.is_allowed());
+
+        // 允许撕出到所有窗口之外的自由空间。
+        let tear_out_update =
+            session.update_pointer(Point2D::new(1500.0, 300.0), DragModifiers::default());
+        assert_eq!(tear_out_update.hit.candidate, DockCandidate::TearOut);
+        assert!(tear_out_update.hit.validity.is_allowed());
+    }
+
+    #[test]
+    fn five_zone_matrix_tab_bar_edge_clamp_root_edge_center_and_tear_out() {
+        let (mut ws, g0, slots) = make_workspace_with_tabs(&[1, 2, 3]);
+        // 将 slots[0] 设为固定标签，验证标签条插入遵守固定分区。
+        ws.set_tab_pinned(g0, slots[0], true).expect("pin slot 0");
+
+        // 1. 中等宽度窗格（1000x600）：内容区宽 1000，0.25*1000=250 -> 钳制到 120dp。
+        let wide_bounds = LayoutRect::new(0.0, 0.0, 1000.0, 600.0);
+        let mut session = DockSession::from_workspace(
+            &ws,
+            wide_bounds,
+            SnapshotLayoutMetrics::default(),
+            slots[2],
+        )
+        .expect("session");
+
+        // 区域 1a：非固定标签拖到固定标签最左侧（x = 5.0），插入索引被钳制到 pinned_count (1)。
+        let bar_insert = session.update_pointer(Point2D::new(5.0, 18.0), DragModifiers::default());
+        assert_eq!(
+            bar_insert.hit.candidate,
+            DockCandidate::TabBarInsert {
+                window_id: WindowId(1),
+                target_group_id: g0,
+                insert_index: 1,
+            }
+        );
+
+        // 区域 1b：按住 Alt 悬停普通卡片 slots[1] 切为 Nest。
+        let g0_snap = session.snapshot().find_group(WindowId(1), g0).expect("g0");
+        let card1_center = g0_snap.tab_cards[1].rect.center();
+        let bar_nest = session.update_pointer(card1_center, DragModifiers { alt: true });
+        assert_eq!(
+            bar_nest.hit.candidate,
+            DockCandidate::Nest {
+                window_id: WindowId(1),
+                target_group_id: g0,
+                target_slot_id: slots[1],
+            }
+        );
+
+        // 区域 2a：窗口极边 <= 20.0dp -> RootEdge(Left)。
+        let root_edge = session.update_pointer(Point2D::new(15.0, 300.0), DragModifiers::default());
+        assert_eq!(
+            root_edge.hit.candidate,
+            DockCandidate::RootEdge {
+                window_id: WindowId(1),
+                edge: DockEdge::Left,
+            }
+        );
+
+        // 区域 2b：宽窗格边缘钳制上限 120.0dp（x = 115.0 命中 EdgeSplit，x = 135.0 落入 CenterMerge）。
+        let edge_max = session.update_pointer(Point2D::new(115.0, 300.0), DragModifiers::default());
+        assert_eq!(
+            edge_max.hit.candidate,
+            DockCandidate::EdgeSplit {
+                window_id: WindowId(1),
+                target_group_id: g0,
+                edge: DockEdge::Left,
+            }
+        );
+        let center_hit =
+            session.update_pointer(Point2D::new(135.0, 300.0), DragModifiers::default());
+        assert_eq!(
+            center_hit.hit.candidate,
+            DockCandidate::CenterMerge {
+                window_id: WindowId(1),
+                target_group_id: g0,
+            }
+        );
+
+        // 区域 3（Alt）：窗格内容区中心按住 Alt 切为 Nest（锚点为当前激活槽位）。
+        ws.activate_tab(g0, slots[1]).expect("activate slot 1");
+        let mut alt_center_session = DockSession::from_workspace(
+            &ws,
+            wide_bounds,
+            SnapshotLayoutMetrics::default(),
+            slots[2],
+        )
+        .expect("alt session");
+        let center_nest = alt_center_session
+            .update_pointer(Point2D::new(500.0, 300.0), DragModifiers { alt: true });
+        assert_eq!(
+            center_nest.hit.candidate,
+            DockCandidate::Nest {
+                window_id: WindowId(1),
+                target_group_id: g0,
+                target_slot_id: slots[1],
+            }
+        );
+
+        // 区域 5：窗口之外 -> TearOut。
+        let tear_out = session.update_pointer(Point2D::new(-10.0, 300.0), DragModifiers::default());
+        assert_eq!(tear_out.hit.candidate, DockCandidate::TearOut);
+
+        // 2. 窄窗格（160x300）：0.25*160=40 -> 钳制到下限 48.0dp。
+        let narrow_bounds = LayoutRect::new(0.0, 0.0, 160.0, 300.0);
+        let mut narrow_session = DockSession::from_workspace(
+            &ws,
+            narrow_bounds,
+            SnapshotLayoutMetrics::default(),
+            slots[2],
+        )
+        .expect("narrow session");
+        let narrow_edge =
+            narrow_session.update_pointer(Point2D::new(45.0, 150.0), DragModifiers::default());
+        assert_eq!(
+            narrow_edge.hit.candidate,
+            DockCandidate::EdgeSplit {
+                window_id: WindowId(1),
+                target_group_id: g0,
+                edge: DockEdge::Left,
+            }
+        );
+        let narrow_center =
+            narrow_session.update_pointer(Point2D::new(80.0, 150.0), DragModifiers::default());
+        assert_eq!(
+            narrow_center.hit.candidate,
+            DockCandidate::CenterMerge {
+                window_id: WindowId(1),
+                target_group_id: g0,
+            }
+        );
+    }
+
+    #[test]
+    fn single_tab_source_group_self_dock_returns_noop() {
+        let (ws, _g0, slots) = make_workspace_with_tabs(&[1]);
+        let bounds = LayoutRect::new(0.0, 0.0, 800.0, 600.0);
+        let mut session =
+            DockSession::from_workspace(&ws, bounds, SnapshotLayoutMetrics::default(), slots[0])
+                .expect("session");
+
+        // 拖回自身左边缘、窗口极边与中心均触发 NoOp 保护。
+        for pt in [
+            Point2D::new(10.0, 300.0),
+            Point2D::new(60.0, 300.0),
+            Point2D::new(400.0, 300.0),
+            Point2D::new(760.0, 300.0),
+        ] {
+            let update = session.update_pointer(pt, DragModifiers::default());
+            assert_eq!(update.hit.candidate, DockCandidate::NoOp);
+            assert!(update.predicted_layout.is_none());
+        }
+    }
+
+    #[test]
+    fn hysteresis_margin_prevents_boundary_oscillation() {
+        let (ws, g0, slots) = make_workspace_with_tabs(&[1, 2]);
+        // 内容区宽 400dp -> edge_w = 100.0dp，默认滞回边距 7.0dp。
+        let bounds = LayoutRect::new(0.0, 0.0, 400.0, 400.0);
+        let mut session =
+            DockSession::from_workspace(&ws, bounds, SnapshotLayoutMetrics::default(), slots[1])
+                .expect("session");
+        assert!((session.hysteresis_margin_dp() - DEFAULT_HYSTERESIS_MARGIN_DP).abs() < 1e-6);
+
+        // 先落入左侧 EdgeSplit（x = 95.0 <= 100.0）。
+        let u1 = session.update_pointer(Point2D::new(95.0, 200.0), DragModifiers::default());
+        assert_eq!(
+            u1.hit.candidate,
+            DockCandidate::EdgeSplit {
+                window_id: WindowId(1),
+                target_group_id: g0,
+                edge: DockEdge::Left,
+            }
+        );
+        assert_eq!(session.simulation_count(), 1);
+
+        // 在边界外抖动 4.0dp（x = 104.0 <= 100.0 + 7.0）：滞回保持 EdgeSplit，不重复调用 simulate_drop。
+        let u2 = session.update_pointer(Point2D::new(104.0, 200.0), DragModifiers::default());
+        assert_eq!(u2.hit.candidate, u1.hit.candidate);
+        assert!(!u2.candidate_changed);
+        assert_eq!(session.simulation_count(), 1);
+
+        // 继续移动越过滞回带（x = 110.0 > 107.0）：切换为 CenterMerge 并触发一次新的预测。
+        let u3 = session.update_pointer(Point2D::new(110.0, 200.0), DragModifiers::default());
+        assert_eq!(
+            u3.hit.candidate,
+            DockCandidate::CenterMerge {
+                window_id: WindowId(1),
+                target_group_id: g0,
+            }
+        );
+        assert!(u3.candidate_changed);
+        assert_eq!(session.simulation_count(), 2);
+    }
+
+    #[test]
+    fn simulate_drop_predicts_normalized_tree_without_mutating_baseline() {
+        let (ws, g0, slots) = make_workspace_with_tabs(&[1, 2]);
+        let original_root = ws.root().clone();
+        let source = DragSource::from_workspace(&ws, slots[1]).expect("source");
+
+        let predicted = simulate_drop(
+            &ws,
+            &source,
+            &DockCandidate::EdgeSplit {
+                window_id: WindowId(1),
+                target_group_id: g0,
+                edge: DockEdge::Right,
+            },
+        )
+        .expect("simulate_drop should succeed")
+        .expect("predicted tree should exist");
+
+        // 预测树应为左右二路分屏，且原工作区保持完全未变。
+        assert!(matches!(predicted, LayoutNode::Split(_)));
+        assert_eq!(ws.root(), &original_root);
+    }
+
+    #[test]
+    fn level_switching_wheel_arrows_breadcrumb_and_72dp_auto_reset() {
+        let (mut ws, g0, _) = make_workspace_with_tabs(&[1]);
+        let (_, g1) = ws
+            .create_nested_workbench(g0, vec![ContentId(10), ContentId(11)], Some("Outer".into()))
+            .expect("depth 1");
+        let (_, g2) = ws
+            .create_nested_workbench(g1, vec![ContentId(20), ContentId(21)], Some("Inner".into()))
+            .expect("depth 2");
+        let drag_slot = ws.root().find_group(g2).expect("g2").slots[1].id;
+
+        let bounds = LayoutRect::new(0.0, 0.0, 1000.0, 700.0);
+        let mut session =
+            DockSession::from_workspace(&ws, bounds, SnapshotLayoutMetrics::default(), drag_slot)
+                .expect("session");
+
+        // 初始落入最深层 g2 的内容区中心（3 层候选栈：g2 -> g1 -> g0）。
+        let anchor = Point2D::new(500.0, 400.0);
+        let u0 = session.update_pointer(anchor, DragModifiers::default());
+        assert_eq!(u0.breadcrumb.total_levels, 3);
+        assert_eq!(u0.breadcrumb.active_index, 0);
+        assert!(matches!(
+            u0.hit.candidate,
+            DockCandidate::CenterMerge { target_group_id, .. } if target_group_id == g2
+        ));
+
+        // WheelUp 上浮到 g1（level 1）。
+        let u1 = session.step_level(LevelStep::WheelUp).expect("wheel up");
+        assert_eq!(session.active_level(), 1);
+        assert_eq!(u1.breadcrumb.active_index, 1);
+        assert!(matches!(
+            u1.hit.candidate,
+            DockCandidate::CenterMerge { target_group_id, .. } if target_group_id == g1
+        ));
+
+        // ArrowUp / ArrowLeft 上浮到最外层 g0（level 2）。
+        let u2 = session.step_level(LevelStep::ArrowUp).expect("arrow up");
+        assert_eq!(session.active_level(), 2);
+        assert_eq!(u2.breadcrumb.active_index, 2);
+        assert!(matches!(
+            u2.hit.candidate,
+            DockCandidate::CenterMerge { target_group_id, .. } if target_group_id == g0
+        ));
+
+        // ArrowDown 下钻回 g1（level 1），ArrowRight 再下钻回 g2（level 0），ArrowLeft 再上浮回 g1。
+        let u3 = session
+            .step_level(LevelStep::ArrowDown)
+            .expect("arrow down");
+        assert_eq!(u3.breadcrumb.active_index, 1);
+        let u4 = session
+            .step_level(LevelStep::ArrowRight)
+            .expect("arrow right");
+        assert_eq!(u4.breadcrumb.active_index, 0);
+        let u5 = session
+            .step_level(LevelStep::ArrowLeft)
+            .expect("arrow left");
+        assert_eq!(u5.breadcrumb.active_index, 1);
+        let u6 = session
+            .step_level(LevelStep::WheelDown)
+            .expect("wheel down");
+        assert_eq!(u6.breadcrumb.active_index, 0);
+
+        // 切回 level 1 后，微移 50dp（<= 72.0dp）仍保持 level 1。
+        let _ = session
+            .step_level(LevelStep::WheelUp)
+            .expect("back to level 1");
+        let stay = session.update_pointer(Point2D::new(550.0, 400.0), DragModifiers::default());
+        assert_eq!(session.active_level(), 1);
+        assert_eq!(stay.breadcrumb.active_index, 1);
+
+        // 继续移动至距锚点 80dp（> 72.0dp）：自动复位到默认最深活跃层 level 0。
+        let reset = session.update_pointer(Point2D::new(580.0, 400.0), DragModifiers::default());
+        assert_eq!(session.active_level(), 0);
+        assert_eq!(reset.breadcrumb.active_index, 0);
+        assert!(matches!(
+            reset.hit.candidate,
+            DockCandidate::CenterMerge { target_group_id, .. } if target_group_id == g2
+        ));
+    }
+}
