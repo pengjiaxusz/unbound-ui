@@ -1806,7 +1806,7 @@ fn hub_columns(width: f32) -> usize {
     }
 }
 
-/// 按当前分类与来源层级过滤控件列表。
+/// 按当前分类、来源层级与具体出处项目过滤控件列表。
 #[must_use]
 pub fn filtered_hub_controls(state: &crate::state::GalleryState) -> Vec<WidgetCatalogId> {
     WidgetCatalogId::ALL
@@ -1818,8 +1818,18 @@ pub fn filtered_hub_controls(state: &crate::state::GalleryState) -> Vec<WidgetCa
                     return false;
                 }
             }
+            if let Some(origin) = state.active_origin {
+                if id.origin() != origin {
+                    return false;
+                }
+            }
             if let Some(class) = state.control_origin_filter {
                 if id.class() != class {
+                    return false;
+                }
+            }
+            if let Some(origin) = state.control_specific_origin_filter {
+                if id.origin() != origin {
                     return false;
                 }
             }
@@ -1834,13 +1844,15 @@ pub fn hub_height(width: f32, state: &crate::state::GalleryState) -> f32 {
     let items = filtered_hub_controls(state);
     let cols = hub_columns(width);
     let rows = items.len().max(1).div_ceil(cols);
-    let cat_strip = if state.active_category.is_none() {
+    let cat_strip = if state.active_category.is_none() && state.active_origin.is_none() {
         HUB_CAT_STRIP_H + HUB_GAP
     } else {
         0.0
     };
+    let origin_strip = HUB_CAT_STRIP_H + HUB_GAP;
     HUB_FILTER_H
         + HUB_GAP
+        + origin_strip
         + cat_strip
         + rows as f32 * HUB_CARD_H
         + (rows.saturating_sub(1)) as f32 * HUB_GAP
@@ -2008,7 +2020,10 @@ pub fn draw_category_hub(
     let scoped: Vec<WidgetCatalogId> = WidgetCatalogId::ALL
         .iter()
         .copied()
-        .filter(|id| state.active_category.is_none_or(|c| id.category() == c))
+        .filter(|id| {
+            state.active_category.is_none_or(|c| id.category() == c)
+                && state.active_origin.is_none_or(|o| id.origin() == o)
+        })
         .collect();
     let n_all = scoped.len();
     let n_base = scoped
@@ -2091,8 +2106,112 @@ pub fn draw_category_hub(
     }
     y += HUB_FILTER_H + HUB_GAP;
 
+    // 1.5 具体出处项目（ControlOrigin）筛选条：All Origins + 有效项目计数
+    let mut ox = body.origin.x;
+    let all_origins_label = if zh {
+        format!("全部出处 ({})", scoped.len())
+    } else {
+        format!("All Origins ({})", scoped.len())
+    };
+    let all_ow = canvas.labels.measure(&all_origins_label, 10.0).x + 16.0;
+    let all_opill = Rect::new(ox, y, all_ow, HUB_CAT_STRIP_H);
+    let all_oactive = state.control_specific_origin_filter.is_none();
+    let all_onode = crate::target::id(crate::target::Target::ControlOriginFilter(0));
+    let all_ovisual = canvas.visual(all_onode, all_oactive);
+    let all_ofill = if all_oactive {
+        palette.primary
+    } else if all_ovisual.is_hovered() {
+        palette.primary_soft
+    } else {
+        palette.surface
+    };
+    let all_ofg = if all_oactive {
+        palette.on_primary
+    } else {
+        palette.text
+    };
+    canvas.rect(
+        all_opill,
+        12.0,
+        all_ofill,
+        palette.card_border,
+        if all_oactive { 0.0 } else { 1.0 },
+        0.0,
+    );
+    canvas.text(
+        &all_origins_label,
+        all_opill,
+        10.0,
+        all_ofg,
+        AlignX::Center,
+        AlignY::Center,
+    );
+    canvas.control(
+        all_onode,
+        all_opill,
+        accesskit::Role::Button,
+        &all_origins_label,
+        unbound_input::CursorKind::Pointer,
+        all_oactive,
+        false,
+    );
+    ox += all_ow + 6.0;
+    for (o_idx, origin) in unbound_widgets::ControlOrigin::ALL
+        .iter()
+        .copied()
+        .enumerate()
+    {
+        let count = scoped.iter().filter(|id| id.origin() == origin).count();
+        if count == 0 {
+            continue;
+        }
+        let label = format!("{} ({count})", origin.badge_label());
+        let w = canvas.labels.measure(&label, 10.0).x + 16.0;
+        if ox + w > body.max().x {
+            break;
+        }
+        let pill = Rect::new(ox, y, w, HUB_CAT_STRIP_H);
+        let active = state.control_specific_origin_filter == Some(origin);
+        let node = crate::target::id(crate::target::Target::ControlOriginFilter(
+            (o_idx + 1) as u8,
+        ));
+        let visual = canvas.visual(node, active);
+        let fill = if active {
+            palette.primary
+        } else if visual.is_hovered() {
+            palette.primary_soft
+        } else {
+            palette.surface
+        };
+        let fg = if active {
+            palette.on_primary
+        } else {
+            palette.text
+        };
+        canvas.rect(
+            pill,
+            12.0,
+            fill,
+            palette.card_border,
+            if active { 0.0 } else { 1.0 },
+            0.0,
+        );
+        canvas.text(&label, pill, 10.0, fg, AlignX::Center, AlignY::Center);
+        canvas.control(
+            node,
+            pill,
+            accesskit::Role::Button,
+            &label,
+            unbound_input::CursorKind::Pointer,
+            active,
+            false,
+        );
+        ox += w + 6.0;
+    }
+    y += HUB_CAT_STRIP_H + HUB_GAP;
+
     // 2. 在 All Controls 总览页提供快捷分类跳转胶囊
-    if state.active_category.is_none() {
+    if state.active_category.is_none() && state.active_origin.is_none() {
         let mut cx = body.origin.x;
         for cat in unbound_widgets::ControlCategory::ALL {
             let label = super::category_localized_label(cat, state.locale);

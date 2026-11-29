@@ -3784,3 +3784,50 @@ fn showcase_origin_badges_and_community_filter_match_canonical_provenance() {
         ControlOrigin::WinUi3Official.badge_label()
     );
 }
+
+#[test]
+fn sidebar_nav_mode_switch_and_origin_filtering_cover_all_implemented_controls() {
+    use showcase::state::NavTreeMode;
+    use showcase::target::{self, Target};
+    use unbound_widgets::{ControlOrigin, WidgetCatalogId};
+
+    let mut app = app();
+    assert_eq!(app.state.nav_tree_mode, NavTreeMode::ByCategory);
+
+    // 切换到按组件来历视图模式
+    click_node(&mut app, target::id(Target::NavTreeModeToggle(1)));
+    assert_eq!(app.state.nav_tree_mode, NavTreeMode::ByOrigin);
+
+    // 导航到具体来历分组并验证筛选结果
+    click_node(
+        &mut app,
+        target::id(Target::NavOrigin(
+            ControlOrigin::WindowsCommunityToolkit as u8,
+        )),
+    );
+    assert_eq!(
+        app.state.active_origin,
+        Some(ControlOrigin::WindowsCommunityToolkit)
+    );
+    let wct_items = showcase::pages::components::filtered_hub_controls(&app.state);
+    assert_eq!(wct_items.len(), unbound_widgets::COMMUNITY_COUNT);
+
+    // 切回按功能分类视图并验证列表具体出处筛选条
+    click_node(&mut app, target::id(Target::NavTreeModeToggle(0)));
+    assert_eq!(app.state.nav_tree_mode, NavTreeMode::ByCategory);
+    app.navigate_to_category(None);
+    app.rebuild(VIEWPORT);
+    click_node(&mut app, target::id(Target::ControlOriginFilter(1)));
+    let winui_items = showcase::pages::components::filtered_hub_controls(&app.state);
+    assert_eq!(winui_items.len(), unbound_widgets::BASELINE_COUNT);
+
+    // 逐页遍历所有已实现控件，确认详情页出处说明卡与真实发射器覆盖率保持 100%
+    let mut seen = rustc_hash::FxHashSet::default();
+    for &id in WidgetCatalogId::ALL {
+        app.navigate_to_component(id);
+        app.rebuild(VIEWPORT);
+        assert_eq!(app.state.active_component, Some(id));
+        seen.extend(app.emitted_widgets().iter().copied());
+    }
+    assert_eq!(seen.len(), WidgetCatalogId::COUNT);
+}

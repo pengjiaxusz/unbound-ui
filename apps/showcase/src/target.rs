@@ -74,6 +74,12 @@ pub enum Target {
     ContentNavCategory(u8),
     /// 页面内容区（首页快捷区/分类卡片）导航到指定目录控件，与侧边栏 `NavComponent` 隔离 `NodeId`。
     ContentNavComponent(u8),
+    /// 切换侧边栏组件树视图模式（`0` = 按功能分类，`1` = 按组件来历）。
+    NavTreeModeToggle(u8),
+    /// 导航到指定具体出处项目索引页（`0..ControlOrigin::COUNT`）。
+    NavOrigin(u8),
+    /// 切换列表页具体出处项目筛选（`0` = All Origins，`1..=ControlOrigin::COUNT`）。
+    ControlOriginFilter(u8),
 }
 
 const TAG_NAV_TOGGLE: u64 = 1;
@@ -108,6 +114,9 @@ const TAG_HOME_QUICK_TAB: u64 = 30;
 const TAG_CONTENT_NAV_PAGE: u64 = 31;
 const TAG_CONTENT_NAV_CATEGORY: u64 = 32;
 const TAG_CONTENT_NAV_COMPONENT: u64 = 33;
+const TAG_NAV_TREE_MODE: u64 = 34;
+const TAG_NAV_ORIGIN: u64 = 35;
+const TAG_CONTROL_ORIGIN_FILTER: u64 = 36;
 
 /// 展厅的语义根节点。
 pub const ROOT: u64 = 1;
@@ -172,6 +181,9 @@ pub const fn id(target: Target) -> u64 {
         Target::ContentNavPage(page) => tag(TAG_CONTENT_NAV_PAGE) | page as u64,
         Target::ContentNavCategory(cat) => tag(TAG_CONTENT_NAV_CATEGORY) | cat as u64,
         Target::ContentNavComponent(comp) => tag(TAG_CONTENT_NAV_COMPONENT) | comp as u64,
+        Target::NavTreeModeToggle(mode) => tag(TAG_NAV_TREE_MODE) | mode as u64,
+        Target::NavOrigin(origin) => tag(TAG_NAV_ORIGIN) | origin as u64,
+        Target::ControlOriginFilter(filter) => tag(TAG_CONTROL_ORIGIN_FILTER) | filter as u64,
     }
 }
 
@@ -226,6 +238,9 @@ pub const fn decode(value: u64) -> Option<Target> {
         TAG_CONTENT_NAV_PAGE => Target::ContentNavPage((low & 0xff) as u8),
         TAG_CONTENT_NAV_CATEGORY => Target::ContentNavCategory((low & 0xff) as u8),
         TAG_CONTENT_NAV_COMPONENT => Target::ContentNavComponent((low & 0xff) as u8),
+        TAG_NAV_TREE_MODE => Target::NavTreeModeToggle((low & 0xff) as u8),
+        TAG_NAV_ORIGIN => Target::NavOrigin((low & 0xff) as u8),
+        TAG_CONTROL_ORIGIN_FILTER => Target::ControlOriginFilter((low & 0xff) as u8),
         _ => return None,
     })
 }

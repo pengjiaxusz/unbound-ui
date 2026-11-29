@@ -31,7 +31,7 @@ use unbound_widgets::{
 use crate::canvas::{AlignX, AlignY, Canvas, RangeZone};
 use crate::gallery::{self, Labels, Palette};
 use crate::layout_tree::{CardLayout, KnobRow, PageLayout, ShellLayout, ShellTree};
-use unbound_widgets::{ControlCategory, ControlClass};
+use unbound_widgets::{ControlCategory, ControlClass, ControlOrigin};
 
 use crate::pages::{self, CategoryId, DemoCtx, KnobSpec, PageId, PageTemplate};
 use crate::state::{EditorId, GalleryState, ThemeMode, ZOOM_STEPS};
@@ -348,8 +348,14 @@ struct LayoutKey {
     active_component: u16,
     /// 当前激活的分类索引 ID；`u8::MAX` 表示 All Controls 或非分类页。
     active_category: u8,
+    /// 侧边栏导航视图模式（0 = 按功能分类，1 = 按组件来历）。
+    nav_tree_mode: u8,
+    /// 当前激活的组件来历索引；`u8::MAX` 表示未按来历过滤。
+    active_origin: u8,
     /// 当前来源筛选标识。
     origin_filter: u8,
+    /// 当前具体出处项目筛选标识。
+    specific_origin_filter: u8,
     /// 首页快捷区标签索引。
     home_quick_tab: u8,
     /// 处于打开状态的代码面板（支持最多 192 张卡片）。
@@ -418,7 +424,10 @@ impl GalleryApp {
                 locale: u8::MAX,
                 active_component: u16::MAX,
                 active_category: u8::MAX,
+                nav_tree_mode: 0,
+                active_origin: u8::MAX,
                 origin_filter: 0,
+                specific_origin_filter: 0,
                 home_quick_tab: 0,
                 code_mask: [0; 3],
                 parity_cases: u32::MAX,
@@ -1209,7 +1218,16 @@ impl GalleryApp {
                 .state
                 .active_category
                 .map_or(u8::MAX, |cat| cat.index() as u8),
+            nav_tree_mode: match self.state.nav_tree_mode {
+                crate::state::NavTreeMode::ByCategory => 0,
+                crate::state::NavTreeMode::ByOrigin => 1,
+            },
+            active_origin: self.state.active_origin.map_or(u8::MAX, |o| o as u8),
             origin_filter,
+            specific_origin_filter: self
+                .state
+                .control_specific_origin_filter
+                .map_or(0, |o| o as u8 + 1),
             home_quick_tab: self.state.home_quick_tab,
             code_mask,
             parity_cases: self
@@ -2708,6 +2726,30 @@ impl GalleryApp {
                 };
                 self.state.content_scroll = 0.0;
                 self.state.bump();
+            }
+            Target::ControlOriginFilter(filter) => {
+                self.state.control_specific_origin_filter = if filter == 0 {
+                    None
+                } else {
+                    ControlOrigin::ALL.get((filter - 1) as usize).copied()
+                };
+                self.state.content_scroll = 0.0;
+                self.state.bump();
+            }
+            Target::NavTreeModeToggle(mode) => {
+                self.state.nav_tree_mode = if mode == 1 {
+                    crate::state::NavTreeMode::ByOrigin
+                } else {
+                    crate::state::NavTreeMode::ByCategory
+                };
+                let next_desc = build_navigation_view_desc(&self.state, self.layout.viewport, None);
+                self.nav_view = NavigationViewState::from_desc(&next_desc);
+                self.state.bump();
+            }
+            Target::NavOrigin(origin_idx) => {
+                if let Some(&origin) = ControlOrigin::ALL.get(origin_idx as usize) {
+                    self.state.navigate_to_origin(origin);
+                }
             }
             Target::FavoriteToggle(comp_idx) => {
                 if let Some(&id) = WidgetCatalogId::ALL.get(comp_idx as usize) {
@@ -4946,9 +4988,40 @@ fn build_navigation_view_desc(
     ));
     menu_items.push(NavigationViewMenuItem::separator());
 
-    // 域一：组件目录（All Controls + 10 个默认折叠的功能分类，由 WidgetCatalogId 穷举元数据派生）
+    // 域一：组件目录（支持“按功能分类 / 按组件来历”两种视图模式切换）
     menu_items.push(NavigationViewMenuItem::header(
         CategoryId::Components.localized_label(state.locale),
+    ));
+    let zh = state.locale.is_zh();
+    let mode_cat_label = if zh {
+        if state.nav_tree_mode == crate::state::NavTreeMode::ByCategory {
+            "● 按功能分类" // lang-ok: zh-CN localized UI label
+        } else {
+            "○ 按功能分类" // lang-ok: zh-CN localized UI label
+        }
+    } else if state.nav_tree_mode == crate::state::NavTreeMode::ByCategory {
+        "● By Category"
+    } else {
+        "○ By Category"
+    };
+    let mode_origin_label = if zh {
+        if state.nav_tree_mode == crate::state::NavTreeMode::ByOrigin {
+            "● 按组件来历" // lang-ok: zh-CN localized UI label
+        } else {
+            "○ 按组件来历" // lang-ok: zh-CN localized UI label
+        }
+    } else if state.nav_tree_mode == crate::state::NavTreeMode::ByOrigin {
+        "● By Origin"
+    } else {
+        "○ By Origin"
+    };
+    menu_items.push(NavigationViewMenuItem::item(
+        NavigationViewItem::new(target::id(Target::NavTreeModeToggle(0)), mode_cat_label)
+            .with_icon(ShellIcon::Grid),
+    ));
+    menu_items.push(NavigationViewMenuItem::item(
+        NavigationViewItem::new(target::id(Target::NavTreeModeToggle(1)), mode_origin_label)
+            .with_icon(ShellIcon::Layers),
     ));
     menu_items.push(NavigationViewMenuItem::item(
         NavigationViewItem::new(
@@ -4957,27 +5030,58 @@ fn build_navigation_view_desc(
         )
         .with_icon(ShellIcon::Grid),
     ));
-    for cat in ControlCategory::ALL {
-        let children: Vec<NavigationViewMenuItem> = cat
-            .controls()
-            .map(|comp_id| {
-                NavigationViewMenuItem::item(
+    match state.nav_tree_mode {
+        crate::state::NavTreeMode::ByCategory => {
+            for cat in ControlCategory::ALL {
+                let children: Vec<NavigationViewMenuItem> = cat
+                    .controls()
+                    .map(|comp_id| {
+                        NavigationViewMenuItem::item(
+                            NavigationViewItem::new(
+                                target::id(Target::NavComponent(comp_id as u8)),
+                                pages::component_nav_label_localized(comp_id, state.locale),
+                            )
+                            .with_icon(ShellIcon::Dot),
+                        )
+                    })
+                    .collect();
+                menu_items.push(NavigationViewMenuItem::item(
                     NavigationViewItem::new(
-                        target::id(Target::NavComponent(comp_id as u8)),
-                        pages::component_nav_label_localized(comp_id, state.locale),
+                        target::id(Target::NavCategory(cat.index() as u8)),
+                        pages::category_localized_label(cat, state.locale),
                     )
-                    .with_icon(ShellIcon::Dot),
-                )
-            })
-            .collect();
-        menu_items.push(NavigationViewMenuItem::item(
-            NavigationViewItem::new(
-                target::id(Target::NavCategory(cat.index() as u8)),
-                pages::category_localized_label(cat, state.locale),
-            )
-            .with_icon(pages::category_shell_icon(cat))
-            .with_children(children),
-        ));
+                    .with_icon(pages::category_shell_icon(cat))
+                    .with_children(children),
+                ));
+            }
+        }
+        crate::state::NavTreeMode::ByOrigin => {
+            for (o_idx, origin) in ControlOrigin::ALL.iter().copied().enumerate() {
+                let children: Vec<NavigationViewMenuItem> = WidgetCatalogId::ids_in_origin(origin)
+                    .map(|comp_id| {
+                        NavigationViewMenuItem::item(
+                            NavigationViewItem::new(
+                                target::id(Target::NavComponent(comp_id as u8)),
+                                pages::component_nav_label_localized(comp_id, state.locale),
+                            )
+                            .with_icon(ShellIcon::Dot),
+                        )
+                    })
+                    .collect();
+                if children.is_empty() {
+                    continue;
+                }
+                let group_label = format!("{} ({})", origin.badge_label(), children.len());
+                menu_items.push(NavigationViewMenuItem::item(
+                    NavigationViewItem::new(
+                        target::id(Target::NavOrigin(o_idx as u8)),
+                        group_label,
+                    )
+                    .with_icon(ShellIcon::Layers)
+                    .with_children(children),
+                ));
+            }
+        }
     }
 
     // 域二：引擎与设计实验室
@@ -5020,6 +5124,8 @@ fn build_navigation_view_desc(
     let selected = if state.active_page == PageId::Components {
         if let Some(comp_id) = state.active_component {
             Some(target::id(Target::NavComponent(comp_id as u8)))
+        } else if let Some(origin) = state.active_origin {
+            Some(target::id(Target::NavOrigin(origin as u8)))
         } else if let Some(cat) = state.active_category {
             Some(target::id(Target::NavCategory(cat.index() as u8)))
         } else {
@@ -5186,7 +5292,15 @@ fn draw_page(
         PageTemplate::CategoryHub => {
             let title_owned: String;
             let desc_owned: String;
-            if let Some(cat) = state.active_category {
+            if let Some(origin) = state.active_origin {
+                let cnt = WidgetCatalogId::ids_in_origin(origin).count();
+                title_owned = format!("{} ({cnt})", origin.label());
+                desc_owned = format!(
+                    "{} · {}",
+                    origin.default_class().as_str(),
+                    origin.reference_url()
+                );
+            } else if let Some(cat) = state.active_category {
                 title_owned = format!(
                     "{} ({})",
                     pages::category_localized_label(cat, state.locale),
@@ -5329,29 +5443,80 @@ fn draw_page(
                         AlignY::Top,
                     );
 
-                    // 来源徽章 + 模块标签 + 收藏切换按钮
-                    let badge_text = pages::control_class_badge(comp_id.class());
-                    let (b_fg, b_bg) = pages::home::origin_badge_colors(palette, comp_id.class());
+                    // 顶部出处说明卡：具体 ControlOrigin + 工程对齐层级 + 像素差分策略 + 模块名
+                    let origin = comp_id.origin();
+                    let class = comp_id.class();
+                    let card_rect = Rect::new(
+                        page.header.origin.x,
+                        page.header.origin.y + 86.0,
+                        (page.header.size.x - 140.0).max(360.0),
+                        28.0,
+                    );
+                    canvas.rect(
+                        card_rect,
+                        6.0,
+                        palette.card_bg,
+                        palette.card_border,
+                        1.0,
+                        0.0,
+                    );
+                    let (b_fg, b_bg) = pages::home::origin_badge_colors_for_origin(palette, origin);
                     let origin_badge = widgets::badge_sized(
                         canvas,
-                        Rect::new(page.header.origin.x, page.header.origin.y + 90.0, 0.0, 20.0),
-                        badge_text,
+                        Rect::new(
+                            card_rect.origin.x + 6.0,
+                            card_rect.origin.y + 4.0,
+                            0.0,
+                            20.0,
+                        ),
+                        origin.label(),
                         b_fg,
                         b_bg,
                         10.5,
                     );
-                    widgets::badge_sized(
+                    let class_badge = widgets::badge_sized(
                         canvas,
                         Rect::new(
                             origin_badge.max().x + 6.0,
-                            page.header.origin.y + 90.0,
+                            card_rect.origin.y + 4.0,
+                            0.0,
+                            20.0,
+                        ),
+                        pages::control_class_badge(class),
+                        palette.text,
+                        palette.surface,
+                        10.5,
+                    );
+                    let parity_label = if class.participates_in_parity() {
+                        "Parity: 1:1 Reference Diff"
+                    } else {
+                        "Parity: Fluent Rule Audit"
+                    };
+                    let parity_badge = widgets::badge_sized(
+                        canvas,
+                        Rect::new(
+                            class_badge.max().x + 6.0,
+                            card_rect.origin.y + 4.0,
+                            0.0,
+                            20.0,
+                        ),
+                        parity_label,
+                        palette.primary,
+                        palette.primary_soft,
+                        10.0,
+                    );
+                    widgets::badge_sized(
+                        canvas,
+                        Rect::new(
+                            parity_badge.max().x + 6.0,
+                            card_rect.origin.y + 4.0,
                             0.0,
                             20.0,
                         ),
                         comp_id.module_name(),
                         palette.text_muted,
                         palette.surface,
-                        10.5,
+                        10.0,
                     );
                     let starred = state.is_favorite(comp_id);
                     let fav_label = if starred {
