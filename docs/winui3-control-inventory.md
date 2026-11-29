@@ -1,25 +1,23 @@
 # WinUI 3 控件对齐、缺失与自有独有控件全量清单
 
-本文档是 `unbound-ui` 控件体系对标 Windows 11 Fluent（WinUI 3 / Windows App SDK 1.8 + Windows Community Toolkit）的**单一事实源清单**。
-所有命名均**以 WinUI 3 官方规范名为主键**，服务于三项工程目标：
+本文档是 `unbound-ui` 控件体系对标 WinUI 3 全生态（[Microsoft WinUI 3](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/) + [Windows Community Toolkit](https://github.com/CommunityToolkit/Windows) + 主流开源社区项目）的**生态清单与扩充路线图**。
+依据 **ADR-0048**，后续将由 `crates/unbound-widgets` 中的 `WidgetCatalogId`（已实现）与 `ControlRoadmap`（未实现）作为单一事实源，通过 `just gen-inventory` 自动生成并校验本清单。
 
-1. **命名对齐与像素差分闭环**：明确本框架现有 **133 个目录组件**（120 个源码模块 + `title_bar` 等外壳模块）中，哪些是 WinUI 3 的**基准对齐控件**、它们的 WinUI 3 官方规范名是什么、命名是否已与规范名一致。
-2. **缺失控件追踪**：列出 WinUI 3 官方画廊（WinUI 3 Gallery）与 Community Toolkit 中尚未实现的控件，区分**核心必补（P0/P1）**与**社区扩展选补（P2）**。
-3. **自有独有控件清单**：界定 WinUI 3 不存在、属于 `unbound-ui` 面向专业工作台/DCC/IDE 场景的**自有独有控件**，后续通过 `.agents/skills/fluent-control-design` 技能将基准控件总结出的外观与行为规律统一迁移到这些独有组件上。
+所有命名均**以官方/原项目规范名为主键**，按三正交维度管理：**`ControlClass`（工程对齐层级） × `ControlOrigin`（具体出处项目） × `ControlStatus`（实现状态）**。
 
 ---
 
-## 一、总览统计
+## 一、总览统计（对齐 `canonical.rs` 现状 + 生态规划）
 
-| 分类 | 数量 | 说明 |
-| --- | --- | --- |
-| **1. 已实现 · WinUI 3 基准对齐控件** | **70 个** | 已在 `unbound-widgets` 中实现，目录枚举、展台展示名与展示文档均统一使用 WinUI 3 官方名称，可直接纳入批量像素差分 |
-| **2. 已实现 · Community Toolkit 社区标准对齐控件** | **20 个** | 对应 `CommunityToolkit.WinUI.Controls` 中的高频官方扩展组件（如 `Segmented`、`SettingsCard`、`TokenizingTextBox` 等） |
-| **3. 已实现 · Unbound 自有独有控件** | **43 个** | WinUI 3 无对应物，属于本框架面向节点图、时间轴、代码/终端、数据工作台等场景的自有独有组件 |
-| **4. 待实现 · WinUI 3 缺失必补控件（P1）** | **0 个**（11 项已全部落地并对齐） | P0 的 7 个缺失控件与 P1 的 11 项均已落地为独立目录变体并完成视觉对齐；`PipsPager` 变体以 `PaginationStyle::Dots` 纯圆点样式承载 |
-| **5. 待实现 · Community Toolkit 选补控件（P2）** | **0 个**（6 项已全部落地并对齐） | Windows Community Toolkit 的 6 个选补控件均已实现并完成对齐 |
+| 分类 | `ControlClass` | 当前数量 | 说明 |
+| --- | --- | --- | --- |
+| **1. 已实现 · WinUI 3 官方基准对齐控件** | `Baseline` | **73 个**（含待迁出的 `SettingsCard` / `SettingsExpander`） | 已在 `unbound-widgets` 中实现并纳入 `WidgetCatalogId`，直接参与 1:1 像素差分 |
+| **2. 已实现 · Community Toolkit 社区扩展控件** | `Community`（原 `Toolkit`） | **20 个**（归属修正后为 22 个） | 对应 `CommunityToolkit.WinUI.Controls` 中的高频扩展组件（`SettingsCard` / `SettingsExpander` 将随 ADR-0048 实施一并归入本层） |
+| **3. 已实现 · Unbound 自有独有控件** | `Exclusive` | **45 个** | WinUI 3 无对应物，面向节点图、时间轴、代码/终端、数据工作台等场景的自有组件 |
+| **4. 历史 P0/P1/P2 缺口** | — | **已全部清零** | 早期梳理的 P0（7 项）、P1（11 项）、P2（6 项）均已落地为 `WidgetCatalogId` 独立变体 |
+| **5. 未实现 · 全生态扩充规划（`ControlRoadmap`）** | `Baseline` / `Community` | **38 项规划中**（T1: 14 / T2: 12 / T3: 12） | 登记于 `ControlRoadmap`，在 `apps/showcase` 中提前以“未实现”占位状态展示，按 T1 → T2 → T3 梯队推进 |
 
-> 汇总：70 + 20 + 43 = **133 个目录变体**，与 `WidgetCatalogId::COUNT` 及稳定形状探针一致。
+> 已实现汇总：73 + 20 + 45 = **138 个目录变体**（与 `crates/unbound-widgets/src/canonical.rs` 中 `WidgetCatalogId::COUNT` 一致）。
 
 ---
 
@@ -204,3 +202,73 @@
 | | `Overlay` | `overlay.rs` | 锚点定位浮层基础原语展示 |
 | | `AvatarGroup` | `avatar.rs` | 多头像叠放组 |
 | | `Banner` / `Callout` / `Popconfirm` / `Tour` | 各对应模块 | 在保留独立复合易用 API 的同时，底层视觉令牌与 `InfoBar` / `TeachingTip` 严格对齐 |
+---
+
+## 六、未实现 · WinUI 3 全生态扩充路线图（`ControlRoadmap`）
+
+以下组件尚未在 `unbound-widgets` 中落地为独立目录控件，依据 **ADR-0048** 统一登记在 `ControlRoadmap` 中，提前在 `apps/showcase` 以**虚线占位卡片 + `未实现` 状态徽章 + 具体来历徽章**展示，开发完成后迁入 `WidgetCatalogId`。
+
+### 6.1 T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件（`WinUi3Official` · 14 项）
+
+参考：[Windows Controls and patterns](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/)、[WinUI 3 Gallery](https://github.com/microsoft/Xaml-Controls-Gallery)
+
+| 梯队 | 官方规范名 | `ControlCategory` | 现状与目标形态说明 | 状态 |
+| --- | --- | --- | --- | --- |
+| **T1** | **TitleBar** | Navigation / Windowing | 已存在 `title_bar.rs`（WinAppSDK 1.5+ 壳层融合标题栏），需补入 `WidgetCatalogId` 与展台详情页 | `Planned`（待入目录） |
+| **T1** | **TwoPaneView** | Layout & Containers | 双窗格自适应容器（左右并排 / 上下堆叠自动切换，支持最小宽/高阈值） | `Planned` |
+| **T1** | **SemanticZoom** | Collections & Data | 语义缩放双视图容器（ZoomedIn 明细视图 ↔ ZoomedOut 分组索引视图平滑切换） | `Planned` |
+| **T1** | **ItemsRepeater** | Collections & Data | 面向自定义 `Layout` 驱动的高性能虚拟化数据重复容器原语 | `Planned` |
+| **T1** | **AnimatedIcon** | Status, Media & Scrolling | 随交互状态（悬停/按下/展开）触发关键帧插值的矢量动态图标 | `Planned` |
+| **T1** | **MediaPlayerElement** | Status, Media & Scrolling | 视频与音频播放控件（含内置 `MediaTransportControls` 传输条与全屏切换） | `Planned` |
+| **T1** | **ParallaxView** | Status, Media & Scrolling | 绑定外层滚动视口驱动前景/背景视差位移的容器 | `Planned` |
+| **T1** | **InkCanvas / InkToolbar** | Canvas, Graph & DevTools | 压感墨迹画布与笔刷/橡皮擦/标尺工具条（WASDK Experimental） | `Planned` |
+| **T1** | **SplitMenuFlyoutItem** | Menus & Toolbars | Windows App SDK 2.0 新增：主操作 + 右侧子菜单箭头分离的菜单项 | `Planned` |
+| **T1** | **Popup（通用原语页）** | Dialogs & Overlays | 脱离固定锚点限制的通用浮层承载原语（区分 `Flyout` / `TeachingTip`） | `Planned` |
+| **T1** | **MapControl** | Status, Media & Scrolling | 地图瓦片与地理标记点承载视图 | `Planned` |
+| **T1** | **TableView (WASDK Experimental)** | Collections & Data | Windows App SDK 实验性官方可编辑/排序表格形态对齐 | `Planned` |
+| **T1** | **Chart (WASDK Experimental)** | Collections & Data | Windows App SDK 实验性官方 Cartesian（折线/面积/柱状）图表形态对齐 | `Planned` |
+| **T1** | **DropDownButton（独立形态对齐补全）** | Basic Input | 补全独立于 `SplitButton` 的纯下拉触发视觉细节与参考截图对齐 | `Planned` |
+
+### 6.2 T2 · Windows Community Toolkit 8.x & Labs（`WindowsCommunityToolkit` · 12 项）
+
+参考：[CommunityToolkit/Windows](https://github.com/CommunityToolkit/Windows)、[NuGet Packages Wiki](https://github.com/CommunityToolkit/Windows/wiki/NuGet-Packages)
+
+| 梯队 | Community Toolkit 规范名 | `ControlCategory` | 所属子包与目标定位 | 状态 |
+| --- | --- | --- | --- | --- |
+| **T2** | **MarkdownTextBlock** | Text & Form | 原生排版渲染 Markdown 文本、代码块、引用与内联链接 | `Planned` |
+| **T2** | **RichSuggestBox** | Text & Form | 支持 `@成员` / `#标签` 前缀触发浮层补全与 Token 嵌入的富输入建议框 | `Planned` |
+| **T2** | **UniformGrid** | Layout & Containers | 等宽等高自动行列网格布局容器（`Controls.Primitives`） | `Planned` |
+| **T2** | **ConstrainedBox** | Layout & Containers | 比例/最大宽高/网格对齐约束容器（`Controls.Primitives`） | `Planned` |
+| **T2** | **DockPanel** | Layout & Containers | 上/下/左/右停靠 + 中心填充布局面板（`Controls.Primitives`） | `Planned` |
+| **T2** | **SwitchPresenter** | Layout & Containers | 按枚举/状态值切换展示不同子视图的声明式容器 | `Planned` |
+| **T2** | **MarqueeText** | Status, Media & Scrolling | 超长文本横向平滑跑马灯滚动组件（Toolkit Labs） | `Planned` |
+| **T2** | **Eyedropper** | Basic Input | 全屏/窗口级像素吸管取色器与放大镜预览 | `Planned` |
+| **T2** | **TabbedCommandBar** | Menus & Toolbars | 多标签页分组命令栏（轻量 Ribbon 替代方案，Toolkit Labs） | `Planned` |
+| **T2** | **AdaptiveGridView** | Collections & Data | 根据容器宽度自动计算列数与等比例拉伸的响应式网格视图 | `Planned` |
+| **T2** | **DropShadowPanel** | Layout & Containers | 任意子元素的可配置投影面板 | `Planned` |
+| **T2** | **MetadataControl / AlignmentGrid** | Canvas, Graph & DevTools | 元数据键值点隔展示条与开发期像素对齐参考网格（`DeveloperTools`） | `Planned` |
+
+### 6.3 T3 · 主流开源社区项目标杆控件（12 项）
+
+参考：[DevWinUI](https://github.com/ghost1372/DevWinUI)、[WinUI.TableView](https://github.com/w-ahmad/WinUI.TableView)、[WinUIEx](https://github.com/dotMorten/Winuiex)、[LiveCharts2](https://livecharts.dev/docs/winui/2.0.0-rc1/Overview.Installation)、[PowerToys](https://github.com/microsoft/PowerToys)
+
+| 梯队 | 组件规范名 | `ControlOrigin` | `ControlCategory` | 目标定位与复用价值 | 状态 |
+| --- | --- | --- | --- | --- | --- |
+| **T3** | **Growl** | `DevWinUI` | Dialogs & Overlays | 右下角/顶部可堆叠、自动消失、带操作按钮的应用内消息卡片栈 | `Planned` |
+| **T3** | **Shield** | `DevWinUI` | Status, Media & Scrolling | 类似 Shields.io 的双段式状态徽章（左标签 + 右语义状态值） | `Planned` |
+| **T3** | **StepBar / MorphingWizard** | `DevWinUI` | Navigation | 水平/垂直步骤指示条与带过渡动效的多步向导容器 | `Planned` |
+| **T3** | **CheckBoxWithDescription** | `DevWinUI` | Basic Input | 主标签 + 次级描述文本组合复选框（Win11 设置页高频模式） | `Planned` |
+| **T3** | **FlipSide** | `DevWinUI` | Layout & Containers | 正反双面 3D 翻转卡片容器 | `Planned` |
+| **T3** | **AnalogClock** | `DevWinUI` | Date & Time | Fluent 风格指针式模拟时钟展示组件 | `Planned` |
+| **T3** | **Magnifier** | `DevWinUI` | Canvas, Graph & DevTools | 局部像素放大镜检视器（适配设计与调试场景） | `Planned` |
+| **T3** | **ExcelColumnFilterTable** | `WinUITableView` | Collections & Data | 补齐类 Excel 列头下拉多选筛选、三态排序徽章与一键导出交互 | `Planned` |
+| **T3** | **SplashScreen** | `WinUIEx` | Dialogs & Overlays | 应用启动期平滑过渡骨架/品牌启动屏窗口宿主 | `Planned` |
+| **T3** | **ExpressionNumberBox** | `WinUIEx` | Text & Form | 支持算术表达式实时求值与类型泛型约束的增强数值框 | `Planned` |
+| **T3** | **Cartesian / Polar / Pie Chart Suite** | `LiveCharts2` | Collections & Data | 补齐面积图、散点图、饼图/环形图、雷达图与交互式 Tooltip 十字准星 | `Planned` |
+| **T3** | **ShortcutControl / KeyVisual** | `PowerToys` | Basic Input | 标准 Win11 键帽组合视觉组件（区别于纯录制态的 `HotkeyInput`） | `Planned` |
+
+### 6.4 T4 · 商业企业套件参考池（按业务需求按需评估）
+
+来自 [Syncfusion WinUI](https://www.syncfusion.com/blogs/post/top-10-features-of-winui-3-datagrid-control-for-efficient-data-handling) / DevExpress / Telerik 生态的重型垂直组件，仅在具体上层应用提出明确业务需求时按需纳入 `ControlRoadmap`：
+- **办公与排期**：`Ribbon`（Office 多层功能区）、`Scheduler`（日/周/月日程排班网格）、`KanbanBoard`（泳道看板）
+- **专业表单与文档**：`MaskedTextBox`（正则/固定掩码输入）、`TimeSpanPicker`、`PdfViewer`、`Barcode / QRCode`

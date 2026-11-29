@@ -326,7 +326,7 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 ## 展台信息架构与像素对照检视台
 
 **控件分类元数据（Control Catalog Metadata）**：
-挂载在 `WidgetCatalogId` 上的穷举编译期元数据，声明每个目录控件的 10 项功能分类（`ControlCategory`）、三层来源归属（`ControlOrigin`：`WinUi3` / `Toolkit` / `Unbound`）与一句话用途简述；导航树、分类索引网格与覆盖率门禁全部由此派生。
+挂载在 `WidgetCatalogId` 上的穷举编译期元数据，声明每个目录控件的 10 项功能分类（`ControlCategory`）、工程对齐层级（`ControlClass`）、具体出处项目（`ControlOrigin`）与一句话用途简述；导航树、分类索引网格与覆盖率门禁全部由此派生。
 *避免使用*：硬编码组件计数、侧边栏扁平组件清单
 
 **展台页面模板（Showcase Page Template）**：
@@ -448,3 +448,20 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 **实例发现清单（Instance Discovery Manifest）**：
 启用控制面网关的应用在用户私有运行时目录写入的轻量进程元数据（进程号、应用名、窗口清单、动态回环端口与本地令牌），用于多窗口/多实例无冲突自动发现。
 *避免使用*：固定写死端口号、全局共享无权文件
+## WinUI 3 生态来历与规划路线
+
+**控件对齐层级（ControlClass）**：
+决定控件工程验证与视觉对齐策略的三档分类：`Baseline`（WinUI 3 官方基准，参与 1:1 参考图差分）、`Community`（Windows Community Toolkit 及开源社区生态扩展）与 `Exclusive`（Unbound 自有独有控件，走 Fluent 规律巡检）。
+*避免使用*：混用 `ControlOrigin` 作为差分开关
+
+**控件出处项目（ControlOrigin）**：
+标识控件在真实 WinUI 3 生态中的具体来源项目或规范出处（如 `WinUi3Official`、`WindowsCommunityToolkit`、`DevWinUI`、`WinUITableView`、`WinUIEx`、`LiveCharts2`、`PowerToys`、`UnboundNative`），用于自举展台的来历分组浏览与详情页归属展示。
+*避免使用*：笼统的“第三方控件”标签
+
+**控件实现状态（ControlStatus）**：
+区分控件当前工程成熟度的两态标识：`Implemented`（已实现真实发射器并入库 `WidgetCatalogId`）与 `Planned`（登记于 `ControlRoadmap`、尚未实现但在展台提前可见的规划占位）。
+*避免使用*：假人控件、占位 `WidgetCatalogId`
+
+**生态规划路线表（ControlRoadmap）**：
+独立于 `WidgetCatalogId` 的静态全量生态规划注册表，专门登记尚未实现的 WinUI 3 官方与社区组件（含出处、分类、优先级与简述），供展台“未实现”预览与 `docs/winui3-control-inventory.md` 自动生成共源读取；不参与 `Stable Shape` 与发射器覆盖率门禁。
+*避免使用*：手写 Markdown 缺失清单、未实现枚举变体
