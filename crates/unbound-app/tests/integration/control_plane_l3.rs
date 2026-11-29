@@ -220,11 +220,11 @@ fn control_plane_settle_keeps_tree_and_offscreen_screenshot_consistent() {
     let latest_frame = std::sync::Arc::new(std::sync::Mutex::new(
         harness.render_frame(0.0).expect("initial render_frame"),
     ));
-    let mut last_updates = harness.runtime().semantics().updates();
+    let mut last_active = harness.runtime().state().active;
     while !stop.load(Ordering::Relaxed) {
-        let cur_updates = harness.runtime().semantics().updates();
-        if cur_updates != last_updates {
-            last_updates = cur_updates;
+        let cur_active = harness.runtime().state().active;
+        if cur_active != last_active {
+            last_active = cur_active;
             harness.runtime_mut().invalidate();
             let img = harness.render_frame(0.0).expect("render_frame");
             *latest_frame.lock().expect("frame lock") = img;
