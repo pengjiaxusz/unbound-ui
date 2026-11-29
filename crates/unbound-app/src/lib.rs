@@ -7604,6 +7604,17 @@ impl<A: Application> AppRuntime<A> {
             }
             _ => hit_nodes,
         };
+        let path: Vec<u64> = if overlay_blocks_wheel {
+            let scrim_key = self
+                .window_content_overlay
+                .active()
+                .map(|a| a.key.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1));
+            path.into_iter()
+                .filter(|node| Some(*node) != scrim_key)
+                .collect()
+        } else {
+            path
+        };
         if path.is_empty() {
             if overlay_blocks_wheel {
                 return scroll_dirty;
