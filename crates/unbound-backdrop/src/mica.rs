@@ -136,6 +136,35 @@ pub struct MicaImage {
 /// 返回 `None` 表示拿不到静态壁纸或主屏尺寸（调用方回退纯色底）。
 /// 该函数会读盘并做 CPU 密集运算，只应在工作线程调用。
 #[must_use]
+/// 从内存中的壁纸 RGBA8 像素直接生成 Mica / MicaAlt 纹理（供离屏测试与无盘壁纸路径复用）。
+#[must_use]
+pub fn generate_from_rgba8(
+    wallpaper_width: u32,
+    wallpaper_height: u32,
+    wallpaper_rgba: Vec<u8>,
+    request: &MicaRequest,
+) -> Option<Vec<u8>> {
+    let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(
+        wallpaper_width.max(1),
+        wallpaper_height.max(1),
+        wallpaper_rgba,
+    )?;
+    let wallpaper = DynamicImage::ImageRgba8(buffer);
+    let screen = (request.screen_width.max(1), request.screen_height.max(1));
+    let rendered = render_texture(
+        &wallpaper,
+        screen,
+        (0, 0, screen.0, screen.1),
+        request.max_width.max(1),
+        request.sigma.max(0.0),
+    )?;
+    let tinted = tint(
+        &rendered.blurred,
+        &ToneRecipe::for_material(request.material, request.dark),
+    );
+    Some(tinted.into_raw())
+}
+
 pub fn generate(request: &MicaRequest) -> Option<MicaImage> {
     let screen = (request.screen_width.max(1), request.screen_height.max(1));
     let (wallpaper, ..) = load_wallpaper().ok()?;

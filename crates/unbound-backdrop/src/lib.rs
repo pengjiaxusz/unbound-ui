@@ -36,7 +36,9 @@ pub mod wallpaper;
 #[cfg(test)]
 mod test_support;
 
-pub use mica::{generate, MicaImage, MicaRequest, DEFAULT_MAX_WIDTH, DEFAULT_SIGMA};
+pub use mica::{
+    generate, generate_from_rgba8, MicaImage, MicaRequest, DEFAULT_MAX_WIDTH, DEFAULT_SIGMA,
+};
 pub use plan::{
     material_channel, sample_uv, system_material_request, AcrylicTintPreset,
     BackdropCompositeAlpha, BackdropInputs, BackdropPlan, DwmMaterial, MaterialChannel,

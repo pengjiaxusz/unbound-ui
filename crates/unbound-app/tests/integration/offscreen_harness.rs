@@ -318,13 +318,79 @@ mod l3_offscreen {
         }
     }
 
+    fn explorer_shell_descriptors() -> (
+        unbound_widgets::tabs::TabsDesc,
+        unbound_widgets::address_bar::AddressBarDesc,
+        unbound_widgets::toolbar::ToolbarDesc,
+    ) {
+        use unbound_widgets::address_bar::{AddressBarDesc, PathSegment, ADDRESS_BAR_HEIGHT};
+        use unbound_widgets::tabs::{TabItem, TabViewStyle, TabsDesc};
+        use unbound_widgets::toolbar::{ToolbarDesc, ToolbarItem, TOOLBAR_HEIGHT};
+        use unbound_widgets::ShellIcon;
+
+        let tabs_desc = TabsDesc::new(
+            Rect::new(0.0, 0.0, 820.0, 40.0),
+            vec![TabItem::new(1001, "Home"), TabItem::new(1002, "Workspace")],
+        )
+        .with_style(TabViewStyle::ShellChrome);
+
+        let addr_desc = AddressBarDesc::with_path_segments(
+            Rect::new(12.0, 48.0, 936.0, ADDRESS_BAR_HEIGHT),
+            "C:/Workspace/Assets/Shaders",
+            vec![
+                PathSegment::new("C:", "C:").with_icon(ShellIcon::Folder),
+                PathSegment::new("Workspace", "C:/Workspace"),
+                PathSegment::new("Assets", "C:/Workspace/Assets"),
+                PathSegment::new("Shaders", "C:/Workspace/Assets/Shaders").with_subfolders(false),
+            ],
+        )
+        .with_nav_buttons(true)
+        .with_refresh(true)
+        .with_history_paths(vec!["C:/Users/Alice".to_owned()])
+        .with_search("Search Shaders");
+
+        let items = vec![
+            ToolbarItem::button(3001, "New").with_width(88.0),
+            ToolbarItem::separator(),
+            ToolbarItem::button(3002, "Cut").with_width(80.0),
+            ToolbarItem::button(3003, "Copy").with_width(80.0),
+            ToolbarItem::button(3004, "Paste").with_width(84.0),
+            ToolbarItem::button(3005, "Rename").with_width(92.0),
+            ToolbarItem::button(3006, "Share").with_width(84.0),
+            ToolbarItem::button(3007, "Delete").with_width(88.0),
+            ToolbarItem::separator(),
+            ToolbarItem::button(3008, "Sort").with_width(88.0),
+            ToolbarItem::button(3009, "View").with_width(88.0),
+            ToolbarItem::button(3010, "Filter").with_width(88.0),
+            ToolbarItem::spacer(),
+            ToolbarItem::toggle(3100, "Details")
+                .with_width(96.0)
+                .pinned_right(),
+            ToolbarItem::toggle(3101, "Preview")
+                .with_width(96.0)
+                .pinned_right(),
+        ];
+        let tb_desc = ToolbarDesc::new(Rect::new(0.0, 92.0, 960.0, TOOLBAR_HEIGHT), items);
+        (tabs_desc, addr_desc, tb_desc)
+    }
+
     #[derive(Default)]
-    struct Win11ExplorerTopShellApp;
+    struct Win11ExplorerTopShellApp {
+        mica_alt_backdrop: Option<ExternalTextureHandle>,
+    }
+
+    struct Win11ExplorerTopShellState {
+        backdrop_uploaded: bool,
+    }
 
     impl Application for Win11ExplorerTopShellApp {
-        type State = ();
+        type State = Win11ExplorerTopShellState;
 
-        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            Win11ExplorerTopShellState {
+                backdrop_uploaded: false,
+            }
+        }
 
         fn reduce(
             &mut self,
@@ -336,25 +402,20 @@ mod l3_offscreen {
         }
 
         fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
-            use unbound_widgets::address_bar::{
-                compute_layout as compute_address_bar_layout, emit_address_bar, AddressBarDesc,
-                AddressBarState, PathSegment, ADDRESS_BAR_HEIGHT,
-            };
-            use unbound_widgets::tabs::{
-                emit_tab, emit_tabs_strip, TabItem, TabViewStyle, TabsDesc, TabsState, TabsTokens,
-            };
+            use unbound_widgets::address_bar::{emit_address_bar, AddressBarState};
+            use unbound_widgets::tabs::{emit_tab, emit_tabs_strip, TabsState, TabsTokens};
             use unbound_widgets::toolbar::{
-                emit_toolbar, emit_toolbar_item, emit_toolbar_overflow, ToolbarDesc, ToolbarItem,
-                ToolbarState, ToolbarTokens, TOOLBAR_HEIGHT,
+                emit_toolbar, emit_toolbar_item, emit_toolbar_overflow, ToolbarState, ToolbarTokens,
             };
-            use unbound_widgets::{ControlState, ShellIcon};
+            use unbound_widgets::{ControlState, ObjectFit};
+
+            if let Some(handle) = self.mica_alt_backdrop {
+                view.image_external(400, handle, Vec2::new(960.0, 200.0), ObjectFit::Fill);
+            }
+
+            let (tabs_desc, addr_desc, tb_desc) = explorer_shell_descriptors();
 
             // 1. 融合标签栏（TabView ShellChrome）
-            let tabs_desc = TabsDesc::new(
-                Rect::new(0.0, 0.0, 800.0, 40.0),
-                vec![TabItem::new(1001, "Home"), TabItem::new(1002, "Workspace")],
-            )
-            .with_style(TabViewStyle::ShellChrome);
             let tabs_state = TabsState::new();
             let tabs_tokens = TabsTokens::standard();
             view.push(1000, emit_tabs_strip(&tabs_desc, &tabs_state, tabs_tokens));
@@ -375,51 +436,13 @@ mod l3_offscreen {
             }
 
             // 2. AddressBar（960px 窄窗布局）
-            let addr_desc = AddressBarDesc::with_path_segments(
-                Rect::new(12.0, 48.0, 936.0, ADDRESS_BAR_HEIGHT),
-                "C:/Workspace/Assets/Shaders",
-                vec![
-                    PathSegment::new("C:", "C:").with_icon(ShellIcon::Folder),
-                    PathSegment::new("Workspace", "C:/Workspace"),
-                    PathSegment::new("Assets", "C:/Workspace/Assets"),
-                    PathSegment::new("Shaders", "C:/Workspace/Assets/Shaders")
-                        .with_subfolders(false),
-                ],
-            )
-            .with_nav_buttons(true)
-            .with_refresh(true)
-            .with_history_paths(vec!["C:/Users/Alice".to_owned()])
-            .with_search("Search Shaders");
             let addr_state = AddressBarState::new();
-            let _addr_layout = compute_address_bar_layout(&addr_desc);
             view.push(
                 2000,
                 emit_address_bar(2000, &addr_desc, &addr_state, ControlState::default(), &[]),
             );
 
             // 3. CommandBar（48px 行高 + 中间可溢出项 + 右侧固定主操作区）
-            let items = vec![
-                ToolbarItem::button(3001, "New").with_width(88.0),
-                ToolbarItem::separator(),
-                ToolbarItem::button(3002, "Cut").with_width(80.0),
-                ToolbarItem::button(3003, "Copy").with_width(80.0),
-                ToolbarItem::button(3004, "Paste").with_width(84.0),
-                ToolbarItem::button(3005, "Rename").with_width(92.0),
-                ToolbarItem::button(3006, "Share").with_width(84.0),
-                ToolbarItem::button(3007, "Delete").with_width(88.0),
-                ToolbarItem::separator(),
-                ToolbarItem::button(3008, "Sort").with_width(88.0),
-                ToolbarItem::button(3009, "View").with_width(88.0),
-                ToolbarItem::button(3010, "Filter").with_width(88.0),
-                ToolbarItem::spacer(),
-                ToolbarItem::toggle(3100, "Details")
-                    .with_width(96.0)
-                    .pinned_right(),
-                ToolbarItem::toggle(3101, "Preview")
-                    .with_width(96.0)
-                    .pinned_right(),
-            ];
-            let tb_desc = ToolbarDesc::new(Rect::new(0.0, 92.0, 960.0, TOOLBAR_HEIGHT), items);
             let mut tb_state = ToolbarState::new();
             tb_state.toggle(3100);
             let tb_layout = tb_desc.layout();
@@ -458,24 +481,43 @@ mod l3_offscreen {
 
     #[test]
     fn l3_offscreen_win11_explorer_metrics_zero_clipping_and_low_saturation_topbar() {
+        use unbound_backdrop::{generate_from_rgba8, MaterialKind, MicaRequest};
         use unbound_theme::{ThemeMode, ThemeSet};
-        use unbound_widgets::address_bar::{
-            compute_layout as compute_address_bar_layout, AddressBarDesc, PathSegment,
-            ADDRESS_BAR_HEIGHT,
-        };
-        use unbound_widgets::toolbar::{ToolbarDesc, ToolbarItem, TOOLBAR_HEIGHT};
-        use unbound_widgets::ShellIcon;
+        use unbound_widgets::address_bar::compute_layout as compute_address_bar_layout;
+        use unbound_widgets::tabs::TabsState;
 
-        let mut harness = match OffscreenTestHarness::try_new(Win11ExplorerTopShellApp, 960, 200) {
-            Ok(h) => h.with_on_before_render(|rt| {
-                rt.set_theme_set(ThemeSet::win11(), ThemeMode::Dark);
-            }),
-            Err(OffscreenInitError::NoVulkanDevice(reason)) => {
-                eprintln!("skipping L3 win11 explorer metrics test: {reason}");
-                return;
-            }
-            Err(err) => panic!("unexpected L3 init error: {err}"),
-        };
+        let mut harness =
+            match OffscreenTestHarness::try_new(Win11ExplorerTopShellApp::default(), 960, 200) {
+                Ok(h) => h.with_on_before_render(|rt| {
+                    rt.set_theme_set(ThemeSet::win11(), ThemeMode::Dark);
+                    if !rt.state().backdrop_uploaded {
+                        // 构造高饱和彩色壁纸经深色 MicaAlt 配方压色后上传，验证真实顶栏叠色效果
+                        let vivid_w = 128u32;
+                        let vivid_h = 64u32;
+                        let mut vivid_rgba = Vec::with_capacity((vivid_w * vivid_h * 4) as usize);
+                        for _ in 0..(vivid_w * vivid_h) {
+                            vivid_rgba.extend_from_slice(&[255, 32, 112, 255]);
+                        }
+                        let mut req = MicaRequest::new(960, 200, true);
+                        req.material = MaterialKind::MicaAlt;
+                        req.max_width = 128;
+                        req.sigma = 8.0;
+                        let mica_rgba = generate_from_rgba8(vivid_w, vivid_h, vivid_rgba, &req)
+                            .expect("generate dark MicaAlt backdrop");
+                        let handle = rt
+                            .asset_hub_mut()
+                            .upload_external_rgba8(128, 27, true, mica_rgba);
+                        rt.application_mut().mica_alt_backdrop = Some(handle);
+                        rt.state_mut().backdrop_uploaded = true;
+                        rt.invalidate();
+                    }
+                }),
+                Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                    eprintln!("skipping L3 win11 explorer metrics test: {reason}");
+                    return;
+                }
+                Err(err) => panic!("unexpected L3 init error: {err}"),
+            };
 
         let frame = harness
             .render_frame(1.0 / 60.0)
@@ -488,58 +530,35 @@ mod l3_offscreen {
             frame.save_png(&shot_path).expect("save l3 screenshot");
         }
 
-        // 1. 断言 AddressBar 导航按钮中心距、呼吸间距与无常驻下拉箭头，且离屏像素非空
-        let addr_desc = AddressBarDesc::with_path_segments(
-            Rect::new(12.0, 48.0, 936.0, ADDRESS_BAR_HEIGHT),
-            "C:/Workspace/Assets/Shaders",
-            vec![
-                PathSegment::new("C:", "C:").with_icon(ShellIcon::Folder),
-                PathSegment::new("Workspace", "C:/Workspace"),
-                PathSegment::new("Assets", "C:/Workspace/Assets"),
-                PathSegment::new("Shaders", "C:/Workspace/Assets/Shaders").with_subfolders(false),
-            ],
-        )
-        .with_nav_buttons(true)
-        .with_refresh(true)
-        .with_history_paths(vec!["C:/Users/Alice".to_owned()])
-        .with_search("Search Shaders");
+        let (tabs_desc, addr_desc, tb_desc) = explorer_shell_descriptors();
+
+        // 1. 断言 TabView 在 960px 下零越界且激活标签页已渲染
+        assert!(tabs_desc.rect.max().x <= 960.0 + 1e-3);
+        let tabs_state = TabsState::new();
+        let first_tab_r = tabs_desc.tab_rect(0, tabs_state.scroll_x);
+        assert!(first_tab_r.max().x <= tabs_desc.rect.max().x + 1e-3);
+        harness.assert_region_not_uniform(first_tab_r, "tab_view_active_tab_rendered");
+
+        // 2. 断言 AddressBar 导航按钮间距、搜索框比例与无常驻下拉箭头，且离屏像素非空
         let addr_layout = compute_address_bar_layout(&addr_desc);
         assert!(addr_layout.history_dropdown_rect.is_none());
         let back_r = addr_layout.back_rect.expect("back_rect");
         let fwd_r = addr_layout.forward_rect.expect("forward_rect");
         let ref_r = addr_layout.refresh_rect.expect("refresh_rect");
+        assert!((32.0..=34.0).contains(&back_r.width()));
+        assert!((back_r.height() - 32.0).abs() < f32::EPSILON);
+        assert!((4.0..=6.0).contains(&(fwd_r.origin.x - back_r.max().x)));
         assert!(fwd_r.center().x - back_r.center().x >= 38.0);
-        assert!(addr_layout.address_rect.origin.x - ref_r.max().x >= 8.0);
+        let nav_to_addr = addr_layout.address_rect.origin.x - ref_r.max().x;
+        assert!((8.0..=12.0).contains(&nav_to_addr));
+        let sr = addr_layout.search_rect.expect("search_rect");
+        assert!((240.0..=300.0).contains(&sr.width()));
+        assert!(((sr.origin.x - addr_layout.address_rect.max().x) - 8.0).abs() < 1e-3);
         harness.assert_region_not_uniform(back_r, "address_bar_nav_back_rendered");
         harness.assert_region_not_uniform(addr_layout.address_rect, "address_bar_box_rendered");
-        harness.assert_region_not_uniform(
-            addr_layout.search_rect.expect("search_rect"),
-            "address_bar_search_rendered",
-        );
+        harness.assert_region_not_uniform(sr, "address_bar_search_rendered");
 
-        // 2. 断言 CommandBar 在 960px 宽度下自动溢出且右侧固定区零裁切
-        let items = vec![
-            ToolbarItem::button(3001, "New").with_width(88.0),
-            ToolbarItem::separator(),
-            ToolbarItem::button(3002, "Cut").with_width(80.0),
-            ToolbarItem::button(3003, "Copy").with_width(80.0),
-            ToolbarItem::button(3004, "Paste").with_width(84.0),
-            ToolbarItem::button(3005, "Rename").with_width(92.0),
-            ToolbarItem::button(3006, "Share").with_width(84.0),
-            ToolbarItem::button(3007, "Delete").with_width(88.0),
-            ToolbarItem::separator(),
-            ToolbarItem::button(3008, "Sort").with_width(88.0),
-            ToolbarItem::button(3009, "View").with_width(88.0),
-            ToolbarItem::button(3010, "Filter").with_width(88.0),
-            ToolbarItem::spacer(),
-            ToolbarItem::toggle(3100, "Details")
-                .with_width(96.0)
-                .pinned_right(),
-            ToolbarItem::toggle(3101, "Preview")
-                .with_width(96.0)
-                .pinned_right(),
-        ];
-        let tb_desc = ToolbarDesc::new(Rect::new(0.0, 92.0, 960.0, TOOLBAR_HEIGHT), items);
+        // 3. 断言 CommandBar 在 960px 宽度下自动溢出且右侧固定区零裁切
         let tb_layout = tb_desc.layout();
         let ov_r = tb_layout.overflow.expect("overflow button at 960");
         assert!(!tb_layout.hidden.is_empty());
@@ -551,7 +570,7 @@ mod l3_offscreen {
             "command_bar_pinned_toggle_rendered",
         );
 
-        // 3. 断言深色顶栏空余区域像素呈低饱和中性灰基调
+        // 4. 断言高饱和壁纸经深色 MicaAlt 合成后的顶栏空余区域呈低饱和中性灰基调
         for y in 6..34u32 {
             for x in [620u32, 700, 860, 920] {
                 let px = frame.pixel(x, y);
@@ -559,11 +578,11 @@ mod l3_offscreen {
                 let min_c = px[0].min(px[1]).min(px[2]);
                 assert!(
                     max_c - min_c <= 8,
-                    "dark topbar pixel ({x},{y})={px:?} must remain low-saturation neutral gray"
+                    "dark MicaAlt topbar pixel ({x},{y})={px:?} must remain low-saturation neutral gray"
                 );
                 assert!(
                     max_c <= 64,
-                    "dark topbar pixel ({x},{y})={px:?} must remain dark"
+                    "dark MicaAlt topbar pixel ({x},{y})={px:?} must remain dark"
                 );
             }
         }

@@ -435,13 +435,35 @@ impl ToolbarDesc {
     }
 }
 
+/// 溢出弹出菜单内边距（`4px`）。
+const OVERFLOW_MENU_PADDING: f32 = 4.0;
+/// 溢出弹出菜单单行高度（`32px`）。
+const OVERFLOW_MENU_ROW_HEIGHT: f32 = 32.0;
+/// 溢出弹出菜单最小宽度（`140px`）。
+const OVERFLOW_MENU_MIN_WIDTH: f32 = 140.0;
+/// 溢出弹出菜单与工具栏之间的垂直间距（`4px`）。
+const OVERFLOW_MENU_GAP: f32 = 4.0;
+/// 溢出菜单文本字符估算宽度（`8px`）。
+const OVERFLOW_MENU_CHAR_WIDTH: f32 = 8.0;
+/// 溢出菜单行水平内边距总和（`32px`）。
+const OVERFLOW_MENU_HORIZONTAL_PAD: f32 = 32.0;
+
+/// 溢出弹出菜单中的单个菜单项几何布局。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolbarOverflowMenuItem {
+    /// 在 [`ToolbarDesc::items`] 中的原始索引。
+    pub index: usize,
+    /// 该项在溢出菜单中的行矩形。
+    pub rect: Rect,
+}
+
 /// 工具栏溢出弹出菜单的几何布局。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolbarOverflowMenuLayout {
     /// 弹出菜单容器矩形（锚定于 `...` 溢出按钮下方）。
     pub popup_rect: Rect,
-    /// 每个被隐藏项在菜单中的行矩形（与 `ToolbarLayout::hidden` 一一对应）。
-    pub item_rects: Vec<(usize, Rect)>,
+    /// 每个被隐藏项在菜单中的行布局。
+    pub item_rects: Vec<ToolbarOverflowMenuItem>,
 }
 
 /// 工具栏布局结果。
@@ -469,35 +491,43 @@ impl ToolbarLayout {
         if interactive_hidden.is_empty() {
             return None;
         }
-        let pad = 4.0;
-        let row_h = 32.0;
         let menu_w = interactive_hidden
             .iter()
             .filter_map(|&idx| desc.items.get(idx))
-            .map(|it| (it.label.chars().count() as f32 * 8.0 + 32.0).max(140.0))
-            .fold(140.0_f32, f32::max)
-            .min(desc.rect.size.x.max(140.0));
-        let menu_h = interactive_hidden.len() as f32 * row_h + pad * 2.0;
+            .map(|it| {
+                (it.label.chars().count() as f32 * OVERFLOW_MENU_CHAR_WIDTH
+                    + OVERFLOW_MENU_HORIZONTAL_PAD)
+                    .max(OVERFLOW_MENU_MIN_WIDTH)
+            })
+            .fold(OVERFLOW_MENU_MIN_WIDTH, f32::max)
+            .min(desc.rect.size.x.max(OVERFLOW_MENU_MIN_WIDTH));
+        let menu_h = interactive_hidden.len() as f32 * OVERFLOW_MENU_ROW_HEIGHT
+            + OVERFLOW_MENU_PADDING * 2.0;
         let popup_x = ov_r
             .origin
             .x
             .min(desc.rect.max().x - menu_w)
             .max(desc.rect.origin.x);
-        let popup_rect = Rect::new(popup_x, desc.rect.max().y + 4.0, menu_w, menu_h);
-        let row_w = (menu_w - pad * 2.0).max(16.0);
+        let popup_rect = Rect::new(
+            popup_x,
+            desc.rect.max().y + OVERFLOW_MENU_GAP,
+            menu_w,
+            menu_h,
+        );
+        let row_w = (menu_w - OVERFLOW_MENU_PADDING * 2.0).max(16.0);
         let item_rects = interactive_hidden
             .into_iter()
             .enumerate()
-            .map(|(row_idx, item_idx)| {
-                (
-                    item_idx,
-                    Rect::new(
-                        popup_rect.origin.x + pad,
-                        popup_rect.origin.y + pad + row_idx as f32 * row_h,
-                        row_w,
-                        row_h - 2.0,
-                    ),
-                )
+            .map(|(row_idx, index)| ToolbarOverflowMenuItem {
+                index,
+                rect: Rect::new(
+                    popup_rect.origin.x + OVERFLOW_MENU_PADDING,
+                    popup_rect.origin.y
+                        + OVERFLOW_MENU_PADDING
+                        + row_idx as f32 * OVERFLOW_MENU_ROW_HEIGHT,
+                    row_w,
+                    OVERFLOW_MENU_ROW_HEIGHT - 2.0,
+                ),
             })
             .collect();
         Some(ToolbarOverflowMenuLayout {
@@ -547,18 +577,13 @@ impl ToolbarState {
     }
 
     /// 处理工具栏与溢出菜单的点击事件；命中可交互项时返回其 `id`（命中 `...` 按钮则切换溢出菜单并返回 `None`）。
-    pub fn handle_click(
-        &mut self,
-        desc: &ToolbarDesc,
-        _overflow_node: u64,
-        point: Vec2,
-    ) -> Option<u64> {
+    pub fn handle_click(&mut self, desc: &ToolbarDesc, point: Vec2) -> Option<u64> {
         let layout = desc.layout();
         if self.overflow_open {
             if let Some(menu) = layout.overflow_menu_layout(desc) {
-                for (item_idx, row_r) in &menu.item_rects {
-                    if row_r.contains_point(point) {
-                        if let Some(item) = desc.items.get(*item_idx) {
+                for entry in &menu.item_rects {
+                    if entry.rect.contains_point(point) {
+                        if let Some(item) = desc.items.get(entry.index) {
                             if item.kind == ToolbarItemKind::Toggle {
                                 self.toggle(item.id);
                             }
@@ -814,6 +839,65 @@ pub fn emit_toolbar_overflow(
                 .disabled(disabled),
         ),
         focusable: !disabled,
+        ..Default::default()
+    }
+}
+
+/// 输出展开后的 `...` 溢出弹出菜单（含浮层底板、行高光与可点击子命中区）。
+#[must_use]
+pub fn emit_toolbar_overflow_menu(
+    desc: &ToolbarDesc,
+    layout: &ToolbarLayout,
+    state: &ToolbarState,
+    tokens: ToolbarTokens,
+) -> WidgetOutput {
+    if !state.overflow_open {
+        return WidgetOutput::default();
+    }
+    let Some(menu) = layout.overflow_menu_layout(desc) else {
+        return WidgetOutput::default();
+    };
+    let z = desc.z.saturating_add(40);
+    let mut primitives = Vec::with_capacity(1 + menu.item_rects.len());
+    let mut sub_hits = Vec::with_capacity(menu.item_rects.len());
+    let mut sub_a11y = Vec::with_capacity(menu.item_rects.len());
+    primitives.push(outlined(
+        menu.popup_rect,
+        8.0,
+        Token::OVERLAY_BG,
+        Token::CARD_BORDER,
+        1.0,
+        4.0,
+        z,
+    ));
+    for entry in &menu.item_rects {
+        let Some(item) = desc.items.get(entry.index) else {
+            continue;
+        };
+        let on = item.kind == ToolbarItemKind::Toggle && state.is_on(item.id);
+        let row_fill = if on { tokens.item_on } else { Token::NONE };
+        primitives.push(outlined(
+            entry.rect,
+            4.0,
+            row_fill,
+            Token::NONE,
+            0.0,
+            0.0,
+            z + 1,
+        ));
+        sub_hits.push(
+            HitRegion::new(item.id, CONTROL_LAYER, u32::from(z + 1), entry.rect)
+                .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                .with_cursor(CursorKind::Pointer),
+        );
+        let mut a11y = A11yNode::new(Role::MenuItem, item.label.clone(), entry.rect).clickable();
+        a11y.selected = on;
+        sub_a11y.push(a11y);
+    }
+    WidgetOutput {
+        primitives,
+        sub_hits,
+        sub_a11y,
         ..Default::default()
     }
 }
@@ -1218,18 +1302,26 @@ mod tests {
             }
         }
 
-        // 点击 `...` 展开溢出菜单并点击其中被折叠项触发对应 id
+        // 点击 `...` 展开溢出菜单、验证菜单发射输出并点击其中被折叠项触发对应 id
         let mut state = ToolbarState::new();
-        assert_eq!(state.handle_click(&narrow_desc, 999, ov_r.center()), None);
+        assert_eq!(state.handle_click(&narrow_desc, ov_r.center()), None);
         assert!(state.overflow_open);
         let menu = narrow_layout
             .overflow_menu_layout(&narrow_desc)
             .expect("overflow menu layout");
         assert!(menu.popup_rect.max().x <= 960.0 + 1e-3);
-        let (first_hidden_idx, first_row_r) = menu.item_rects[0];
-        let expected_id = narrow_desc.items[first_hidden_idx].id;
+        let menu_out = emit_toolbar_overflow_menu(
+            &narrow_desc,
+            &narrow_layout,
+            &state,
+            ToolbarTokens::standard(),
+        );
+        assert!(!menu_out.primitives.is_empty());
+        assert_eq!(menu_out.sub_hits.len(), menu.item_rects.len());
+        let first_entry = menu.item_rects[0];
+        let expected_id = narrow_desc.items[first_entry.index].id;
         assert_eq!(
-            state.handle_click(&narrow_desc, 999, first_row_r.center()),
+            state.handle_click(&narrow_desc, first_entry.rect.center()),
             Some(expected_id)
         );
         assert!(!state.overflow_open);
