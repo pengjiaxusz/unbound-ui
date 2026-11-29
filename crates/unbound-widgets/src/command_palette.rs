@@ -8,7 +8,7 @@ use accesskit::Role;
 use rustc_hash::FxHashMap;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{CommandId, CommandMeta, CommandRegistry, CursorKind, HitRegion, KeymapOverrides, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -46,6 +46,8 @@ pub struct Command {
     pub keywords: Vec<String>,
     /// 显示在右侧的快捷键提示。
     pub shortcut: Option<String>,
+    /// 关联的语义命令标识（用于与命令目录同步）。
+    pub command_id: Option<CommandId>,
 }
 
 impl Command {
@@ -58,6 +60,7 @@ impl Command {
             group: group.into(),
             keywords: Vec::new(),
             shortcut: None,
+            command_id: None,
         }
     }
 
@@ -73,6 +76,24 @@ impl Command {
     pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
         self.shortcut = Some(shortcut.into());
         self
+    }
+
+    /// 从中心化命令目录元数据构造命令条目。
+    #[must_use]
+    pub fn from_meta(meta: &CommandMeta, shortcut: Option<String>) -> Self {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in meta.id.as_str().as_bytes() {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        Self {
+            id: hash,
+            title: meta.title.clone(),
+            group: meta.group.clone(),
+            keywords: meta.keywords.clone(),
+            shortcut,
+            command_id: Some(meta.id.clone()),
+        }
     }
 }
 
@@ -251,6 +272,37 @@ impl CommandPaletteState {
     /// 隐藏面板。
     pub fn close(&mut self) {
         self.open = false;
+    }
+
+    /// 从中心化命令目录与当前增量覆盖表构建命令面板状态。
+    #[must_use]
+    pub fn from_registry(registry: &CommandRegistry, overrides: &KeymapOverrides) -> Self {
+        let effective = registry.resolve_effective_bindings(overrides);
+        let commands = registry
+            .all()
+            .iter()
+            .map(|meta| {
+                let shortcut = effective
+                    .iter()
+                    .find(|e| e.command_id == meta.id)
+                    .and_then(|e| e.sequence.as_ref().map(|seq| seq.display_label()));
+                Command::from_meta(meta, shortcut)
+            })
+            .collect();
+        Self::new(commands)
+    }
+
+    /// 根据最新命令目录与覆盖表实时同步所有命令的快捷键展示文案。
+    pub fn sync_shortcuts(&mut self, registry: &CommandRegistry, overrides: &KeymapOverrides) {
+        let effective = registry.resolve_effective_bindings(overrides);
+        for cmd in &mut self.commands {
+            if let Some(ref cid) = cmd.command_id {
+                cmd.shortcut = effective
+                    .iter()
+                    .find(|e| &e.command_id == cid)
+                    .and_then(|e| e.sequence.as_ref().map(|seq| seq.display_label()));
+            }
+        }
     }
 
     /// 替换查询并重置高亮索引。

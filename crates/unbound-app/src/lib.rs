@@ -36,8 +36,11 @@ use unbound_gpu::data::{
     SubElement, CLIP_NONE,
 };
 use unbound_input::{
-    CursorKind, FocusCause, FocusKey, FocusManager, KeyChord, KeyName, Keymap, PointerButton,
-    PointerEvent, Router,
+    detect_conflicts, is_forbidden_global_left_click, should_isolate_for_text_input, CommandId,
+    CommandMeta, CommandRegistry, CursorKind, EffectiveBinding, FocusCause, FocusKey, FocusManager,
+    InputChord, InputSequence, KeyChord, KeyName, Keymap, KeymapOverrides, MouseButton,
+    PointerButton, PointerEvent, Router, ShortcutConflict, ShortcutContextStack, ShortcutEngine,
+    ShortcutInputEvent, TriggerPhase, WheelDirection,
 };
 use unbound_layout::{LayoutEngine, LayoutStats};
 use unbound_math::{Rect, Vec2};
@@ -622,6 +625,12 @@ pub enum AppEvent {
     ContextMenu { node: u64, pos: Vec2 },
     /// 键盘快捷键匹配了 [`Keymap`] 绑定。
     Shortcut { action: u64 },
+    /// 统一命令目录快捷键触发。
+    Command {
+        id: CommandId,
+        target: Option<u64>,
+        phase: TriggerPhase,
+    },
     /// 按键被按下或释放。
     Key {
         key: AppKey,
@@ -5864,6 +5873,8 @@ struct ActiveContextMenu {
 }
 
 /// 负责事件归约与场景 diff 的应用运行时。
+type KeymapOverridesCallback = Box<dyn FnMut(&KeymapOverrides)>;
+
 pub struct AppRuntime<A: Application> {
     app: A,
     state: A::State,
@@ -5895,6 +5906,11 @@ pub struct AppRuntime<A: Application> {
     async_rx: Receiver<AppEvent>,
     keymap: Keymap,
     key_context: Option<String>,
+    command_registry: CommandRegistry,
+    keymap_overrides: KeymapOverrides,
+    shortcut_engine: ShortcutEngine<CommandId>,
+    shortcut_context_stack: ShortcutContextStack,
+    on_keymap_override_changed: Option<KeymapOverridesCallback>,
     last_focused: Option<u64>,
     inspector: Inspector,
     debug_sanitizers: bool,
@@ -6018,6 +6034,11 @@ impl<A: Application> AppRuntime<A> {
             async_rx,
             keymap: Keymap::new(),
             key_context: None,
+            command_registry: CommandRegistry::new(),
+            keymap_overrides: KeymapOverrides::new(),
+            shortcut_engine: ShortcutEngine::new(),
+            shortcut_context_stack: ShortcutContextStack::new(),
+            on_keymap_override_changed: None,
             last_focused: None,
             inspector: Inspector::new(),
             debug_sanitizers: false,
@@ -6082,6 +6103,153 @@ impl<A: Application> AppRuntime<A> {
     pub fn set_key_context(&mut self, context: Option<&str>) {
         self.key_context = context.map(str::to_owned);
         self.keymap.clear_pending();
+    }
+
+    /// 返回中心化命令目录只读引用。
+    #[must_use]
+    pub const fn command_registry(&self) -> &CommandRegistry {
+        &self.command_registry
+    }
+
+    /// 注册单条命令并重建运行时快捷键引擎。
+    pub fn register_command(&mut self, meta: CommandMeta) {
+        self.command_registry.register(meta);
+        self.rebuild_shortcut_engine();
+    }
+
+    /// 注册框架内置标准交互组件默认命令集。
+    pub fn register_builtin_commands(&mut self) {
+        self.command_registry.register_builtin_defaults();
+        self.rebuild_shortcut_engine();
+    }
+
+    /// 返回增量键绑定覆盖表。
+    #[must_use]
+    pub const fn keymap_overrides(&self) -> &KeymapOverrides {
+        &self.keymap_overrides
+    }
+
+    /// 整体替换增量键绑定覆盖表并重建引擎，同时触发变更回调。
+    pub fn set_keymap_overrides(&mut self, overrides: KeymapOverrides) {
+        self.keymap_overrides = overrides;
+        self.rebuild_shortcut_engine();
+        self.notify_keymap_overrides_changed();
+    }
+
+    /// 增量修改单条命令的绑定；若命中全局无修饰左键保护则返回 `false`。
+    pub fn apply_keymap_override(
+        &mut self,
+        id: CommandId,
+        sequence: InputSequence,
+        phase: TriggerPhase,
+        context: Option<String>,
+    ) -> bool {
+        if is_forbidden_global_left_click(&sequence, phase, context.as_deref()) {
+            return false;
+        }
+        self.keymap_overrides
+            .set_binding(id, sequence, phase, context);
+        self.rebuild_shortcut_engine();
+        self.notify_keymap_overrides_changed();
+        true
+    }
+
+    /// 恢复单条命令至默认绑定。
+    pub fn reset_keymap_override(&mut self, id: &CommandId) {
+        self.keymap_overrides.reset_command(id);
+        self.rebuild_shortcut_engine();
+        self.notify_keymap_overrides_changed();
+    }
+
+    /// 全局重置全部增量键绑定覆盖。
+    pub fn reset_all_keymap_overrides(&mut self) {
+        self.keymap_overrides.reset_all();
+        self.rebuild_shortcut_engine();
+        self.notify_keymap_overrides_changed();
+    }
+
+    /// 注册增量键绑定覆盖表变更回调（由宿主负责持久化）。
+    pub fn on_keymap_overrides_changed(&mut self, cb: impl FnMut(&KeymapOverrides) + 'static) {
+        self.on_keymap_override_changed = Some(Box::new(cb));
+    }
+
+    /// 返回运行时快捷键上下文栈。
+    #[must_use]
+    pub const fn shortcut_context_stack(&self) -> &ShortcutContextStack {
+        &self.shortcut_context_stack
+    }
+
+    /// 可变访问运行时快捷键上下文栈，并在变更时清除挂起序列。
+    pub fn shortcut_context_stack_mut(&mut self) -> &mut ShortcutContextStack {
+        self.shortcut_engine.clear_pending_sequence();
+        &mut self.shortcut_context_stack
+    }
+
+    /// 整体更新运行时快捷键上下文栈。
+    pub fn set_shortcut_context_stack(&mut self, stack: ShortcutContextStack) {
+        self.shortcut_context_stack = stack;
+        self.shortcut_engine.clear_pending_sequence();
+    }
+
+    /// 查询某条命令当前的快捷键文案。
+    #[must_use]
+    pub fn shortcut_label_for(&self, id: &str) -> Option<String> {
+        self.command_registry
+            .shortcut_label_for(&CommandId::new(id), &self.keymap_overrides)
+    }
+
+    /// 解析当前所有生效绑定。
+    #[must_use]
+    pub fn effective_bindings(&self) -> Vec<EffectiveBinding> {
+        self.command_registry
+            .resolve_effective_bindings(&self.keymap_overrides)
+    }
+
+    /// 检测候选绑定与当前生效绑定集合之间的分级冲突。
+    #[must_use]
+    pub fn detect_command_conflicts(
+        &self,
+        candidate_id: &CommandId,
+        candidate_seq: &InputSequence,
+        candidate_phase: TriggerPhase,
+        candidate_ctx: Option<&str>,
+    ) -> Vec<ShortcutConflict> {
+        let effective = self.effective_bindings();
+        detect_conflicts(
+            candidate_id,
+            candidate_seq,
+            candidate_phase,
+            candidate_ctx,
+            &effective,
+        )
+    }
+
+    fn rebuild_shortcut_engine(&mut self) {
+        self.shortcut_engine = self.command_registry.build_engine(&self.keymap_overrides);
+    }
+
+    fn notify_keymap_overrides_changed(&mut self) {
+        if let Some(ref mut cb) = self.on_keymap_override_changed {
+            cb(&self.keymap_overrides);
+        }
+    }
+
+    fn dispatch_shortcut_matches(
+        &mut self,
+        matches: Vec<unbound_input::ShortcutMatch<CommandId>>,
+    ) -> DirtyFlags {
+        let mut dirty = DirtyFlags::NONE;
+        for m in matches {
+            let target = self
+                .shortcut_context_stack
+                .resolve_target_for_context(m.context.as_deref());
+            dirty = dirty.merge(self.dispatch(AppEvent::Command {
+                id: m.action,
+                target,
+                phase: m.phase,
+            }));
+        }
+        dirty
     }
 
     /// DevTools 检查器状态。
@@ -6525,8 +6693,17 @@ impl<A: Application> AppRuntime<A> {
     pub fn tick_with_clock(&mut self, anim_dt: f32, clock_dt: f32) -> DirtyFlags {
         self.advance_with_clock(anim_dt, clock_dt);
         let timer_dirty = self.poll_timers();
+        let mut shortcut_dirty = DirtyFlags::NONE;
+        if !self.shortcut_engine.bindings().is_empty() {
+            let ctx_names = self.shortcut_context_stack.context_names();
+            let matches = self.shortcut_engine.process(
+                ShortcutInputEvent::Tick { now: self.time },
+                &ctx_names,
+            );
+            shortcut_dirty = self.dispatch_shortcut_matches(matches);
+        }
         let tick_dirty = self.dispatch(AppEvent::Tick { dt: anim_dt });
-        timer_dirty.merge(tick_dirty)
+        timer_dirty.merge(tick_dirty).merge(shortcut_dirty)
     }
 
     /// 获取当前应用上下文。
@@ -6823,6 +7000,28 @@ impl<A: Application> AppRuntime<A> {
         let event = self.router.pointer_down_button(pos, button, self.time);
         self.ctx.pointer = pos;
         flags = flags.merge(event.map_or(DirtyFlags::NONE, |event| self.reduce_pointer(event)));
+        if !self.shortcut_engine.bindings().is_empty()
+            && !self.ctx.ime_preedit_active
+            && self.router.pick(pos).is_none()
+        {
+            let mut chord = InputChord::mouse(MouseButton::from(button));
+            chord.ctrl = self.current_modifiers.ctrl;
+            chord.shift = self.current_modifiers.shift;
+            chord.alt = self.current_modifiers.alt;
+            chord.meta = self.current_modifiers.meta;
+            let ctx_names = self.shortcut_context_stack.context_names();
+            let matches = self.shortcut_engine.process(
+                ShortcutInputEvent::Press {
+                    chord,
+                    position: pos,
+                    now: self.time,
+                },
+                &ctx_names,
+            );
+            if !matches.is_empty() {
+                flags = flags.merge(self.dispatch_shortcut_matches(matches));
+            }
+        }
         self.sync_router_context();
         self.mark(flags.merge(DirtyFlags::PAINT));
         flags
@@ -6847,6 +7046,25 @@ impl<A: Application> AppRuntime<A> {
             flags = flags.merge(self.reduce_pointer(event));
         }
         self.suppress_context_menu_on_up = false;
+        if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
+            let mut chord = InputChord::mouse(MouseButton::from(button));
+            chord.ctrl = self.current_modifiers.ctrl;
+            chord.shift = self.current_modifiers.shift;
+            chord.alt = self.current_modifiers.alt;
+            chord.meta = self.current_modifiers.meta;
+            let ctx_names = self.shortcut_context_stack.context_names();
+            let matches = self.shortcut_engine.process(
+                ShortcutInputEvent::Release {
+                    chord,
+                    position: pos,
+                    now: self.time,
+                },
+                &ctx_names,
+            );
+            if !matches.is_empty() {
+                flags = flags.merge(self.dispatch_shortcut_matches(matches));
+            }
+        }
         self.sync_router_context();
         self.mark(flags);
         flags
@@ -7004,6 +7222,45 @@ impl<A: Application> AppRuntime<A> {
         }
         self.ctx.event_target = None;
         trace.finish(&mut self.inspector);
+        if (remaining - delta).length() <= 0.01
+            && !self.shortcut_engine.bindings().is_empty()
+            && !self.ctx.ime_preedit_active
+        {
+            let dir = if delta.y.abs() >= delta.x.abs() {
+                if delta.y > 0.0 {
+                    Some(WheelDirection::Up)
+                } else if delta.y < 0.0 {
+                    Some(WheelDirection::Down)
+                } else {
+                    None
+                }
+            } else if delta.x < 0.0 {
+                Some(WheelDirection::Left)
+            } else if delta.x > 0.0 {
+                Some(WheelDirection::Right)
+            } else {
+                None
+            };
+            if let Some(dir) = dir {
+                let mut chord = InputChord::wheel(dir);
+                chord.ctrl = self.current_modifiers.ctrl;
+                chord.shift = self.current_modifiers.shift;
+                chord.alt = self.current_modifiers.alt;
+                chord.meta = self.current_modifiers.meta;
+                let ctx_names = self.shortcut_context_stack.context_names();
+                let matches = self.shortcut_engine.process(
+                    ShortcutInputEvent::Wheel {
+                        chord,
+                        position: pos,
+                        now: self.time,
+                    },
+                    &ctx_names,
+                );
+                if !matches.is_empty() {
+                    flags = flags.merge(self.dispatch_shortcut_matches(matches));
+                }
+            }
+        }
         flags
     }
 
@@ -7118,15 +7375,56 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
 
+            let legacy_chord = key.chord(modifiers);
+            let input_chord = InputChord::from(legacy_chord);
+            if !self.shortcut_engine.bindings().is_empty()
+                && !should_isolate_for_text_input(
+                    input_chord,
+                    self.ctx.ime_preedit_active,
+                    &self.shortcut_context_stack,
+                )
+            {
+                let ctx_names = self.shortcut_context_stack.context_names();
+                let matches = self.shortcut_engine.process(
+                    ShortcutInputEvent::Press {
+                        chord: input_chord,
+                        position: self.ctx.pointer,
+                        now: self.time,
+                    },
+                    &ctx_names,
+                );
+                if !matches.is_empty() {
+                    let flags = self.dispatch_shortcut_matches(matches).merge(flags);
+                    self.mark(flags);
+                    return flags;
+                }
+            }
+
             // 已绑定的组合键是命令而非文本：归约它而非原始按键，
             // 可防止聚焦的文本字段同时插入该字符。
-            let action =
-                self.keymap
-                    .feed(key.chord(modifiers), self.key_context.as_deref(), self.time);
-            if let Some(action) = action {
-                let flags = self.dispatch(AppEvent::Shortcut { action }).merge(flags);
-                self.mark(flags);
-                return flags;
+            if !self.ctx.ime_preedit_active {
+                let action =
+                    self.keymap
+                        .feed(legacy_chord, self.key_context.as_deref(), self.time);
+                if let Some(action) = action {
+                    let flags = self.dispatch(AppEvent::Shortcut { action }).merge(flags);
+                    self.mark(flags);
+                    return flags;
+                }
+            }
+        } else if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
+            let input_chord = InputChord::from(key.chord(modifiers));
+            let ctx_names = self.shortcut_context_stack.context_names();
+            let matches = self.shortcut_engine.process(
+                ShortcutInputEvent::Release {
+                    chord: input_chord,
+                    position: self.ctx.pointer,
+                    now: self.time,
+                },
+                &ctx_names,
+            );
+            if !matches.is_empty() {
+                flags = self.dispatch_shortcut_matches(matches).merge(flags);
             }
         }
 

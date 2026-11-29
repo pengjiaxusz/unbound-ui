@@ -771,6 +771,46 @@ impl TabsState {
         }
     }
 
+    /// 处理统一命令目录的标签页命令（保留原有点击/拖拽接口兼容）。
+    pub fn handle_command(
+        &mut self,
+        id: &unbound_input::CommandId,
+        tab_ids: &[u64],
+    ) -> Option<TabViewEvent> {
+        if tab_ids.is_empty() {
+            return None;
+        }
+        let len = tab_ids.len();
+        match id.as_str() {
+            unbound_input::builtin_commands::TAB_NEXT => {
+                self.active = (self.active + 1) % len;
+                Some(TabViewEvent::Selected {
+                    id: tab_ids[self.active],
+                    index: self.active,
+                })
+            }
+            unbound_input::builtin_commands::TAB_PREV => {
+                self.active = if self.active == 0 {
+                    len - 1
+                } else {
+                    self.active - 1
+                };
+                Some(TabViewEvent::Selected {
+                    id: tab_ids[self.active],
+                    index: self.active,
+                })
+            }
+            unbound_input::builtin_commands::TAB_CLOSE => {
+                let idx = self.active.min(len - 1);
+                Some(TabViewEvent::CloseRequested {
+                    id: tab_ids[idx],
+                    index: idx,
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// 夹紧到当前标签页数量的激活索引。
     #[must_use]
     pub fn active_index(&self, desc: &TabsDesc) -> usize {

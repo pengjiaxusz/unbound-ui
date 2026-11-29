@@ -5,7 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion};
+use unbound_input::{CommandId, CommandRegistry, CursorKind, EffectiveBinding, HitRegion, KeymapOverrides};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -100,6 +100,25 @@ impl ShortcutEntry {
     pub const fn is_overridden(&self) -> bool {
         matches!(self.origin, BindingOrigin::LocalOverride)
     }
+
+    /// 从命令目录的生效绑定构造展示条目。
+    #[must_use]
+    pub fn from_effective(eff: &EffectiveBinding, default_chord: Option<String>) -> Option<Self> {
+        let chord = eff.sequence.as_ref()?.display_label();
+        let scope = eff.context.clone().unwrap_or_else(|| "global".to_owned());
+        let origin = if eff.overridden {
+            BindingOrigin::LocalOverride
+        } else {
+            BindingOrigin::Default
+        };
+        let mut entry = Self::new(eff.command_id.as_str(), eff.title.clone(), chord)
+            .with_scope(scope)
+            .with_origin(origin);
+        if let Some(def) = default_chord {
+            entry = entry.with_default_chord(def);
+        }
+        Some(entry)
+    }
 }
 
 /// 快捷键管理器状态（支持作用域继承/覆盖、关键词与组合键过滤、恢复默认及冲突检测）。
@@ -111,6 +130,28 @@ pub struct KeybindingManagerState {
 }
 
 impl KeybindingManagerState {
+    /// 从中心化命令目录与覆盖表构建管理状态。
+    #[must_use]
+    pub fn from_registry(registry: &CommandRegistry, overrides: &KeymapOverrides) -> Self {
+        let effective = registry.resolve_effective_bindings(overrides);
+        let bindings = effective
+            .iter()
+            .filter_map(|eff| {
+                let def_chord = registry
+                    .get(&eff.command_id)
+                    .and_then(|m| m.default_binding.as_ref().map(|d| d.sequence.display_label()));
+                ShortcutEntry::from_effective(eff, def_chord)
+            })
+            .collect();
+        Self::new(bindings)
+    }
+
+    /// 检查指定命令 ID 是否存在于当前状态。
+    #[must_use]
+    pub fn find_entry(&self, command_id: &CommandId) -> Option<&ShortcutEntry> {
+        self.bindings.iter().find(|b| b.action_id == command_id.as_str())
+    }
+
     #[must_use]
     pub fn new(bindings: Vec<ShortcutEntry>) -> Self {
         Self {
@@ -225,6 +266,27 @@ pub struct ShortcutBarDesc {
 }
 
 impl ShortcutBarDesc {
+    /// 从命令目录、覆盖表及可选上下文过滤条件直接构造底部快捷键提示栏。
+    #[must_use]
+    pub fn from_registry(
+        rect: Rect,
+        registry: &CommandRegistry,
+        overrides: &KeymapOverrides,
+        active_context: Option<&str>,
+    ) -> Self {
+        let effective = registry.resolve_effective_bindings(overrides);
+        let entries = effective
+            .iter()
+            .filter(|eff| match (eff.context.as_deref(), active_context) {
+                (None, _) => true,
+                (Some(c), Some(active)) => c == active,
+                (Some(_), None) => false,
+            })
+            .filter_map(|eff| ShortcutEntry::from_effective(eff, None))
+            .collect();
+        Self::new(rect, entries)
+    }
+
     #[must_use]
     pub fn new(rect: Rect, entries: Vec<ShortcutEntry>) -> Self {
         Self {

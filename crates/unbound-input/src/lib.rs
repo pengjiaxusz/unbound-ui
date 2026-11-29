@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod commands;
 pub mod cursor;
 pub mod dnd;
 pub mod focus;
@@ -21,6 +22,12 @@ pub mod pointer;
 pub mod router;
 pub mod shortcut;
 
+pub use commands::{
+    builtin_commands, contexts_overlap, detect_conflicts, is_forbidden_global_left_click,
+    should_isolate_for_text_input, CommandId, CommandMeta, CommandRegistry, CommandSource,
+    ConflictSeverity, DefaultBinding, EffectiveBinding, KeymapOverrideEntry, KeymapOverrideKind,
+    KeymapOverrides, ShortcutConflict, ShortcutContextFrame, ShortcutContextStack,
+};
 pub use cursor::{CursorKind, CursorSource, CursorStack, CustomCursorId};
 pub use dnd::{DragOver, DragPayload, PayloadArena};
 pub use focus::{
