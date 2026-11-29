@@ -45,7 +45,7 @@ use crate::{
     QueryBuilderDesc, QueryCombinator, QueryRule, RadioDesc, RadioGroupDesc, RadioTokens,
     ResolvedImage, RichTextDesc, RulerDesc, RulerState, SchemaFieldKind, SchemaFieldSpec,
     SchemaFormDesc, SchemaFormState, SchemaValue, ScrollState, ScrollViewDesc, SegmentedDesc,
-    SegmentedTokens, SelectDesc, SelectState, SelectionMode, Severity, ShortcutBarDesc,
+    SegmentedTokens, SelectDesc, SelectState, SelectionMode, Severity, ShortcutBarDesc, ShortcutManagerDesc, ShortcutManagerState, emit_shortcut_manager,
     ShortcutEntry, SkeletonDesc, SkeletonState, SliderDesc, SliderTokens, SplitPaneDesc,
     SplitPaneState, SplitPaneTokens, StackDesc, StatusBarDesc, SwitchDesc, SwitchTokens, TableDesc,
     TableState, TabsDesc, TabsState, TabsTokens, TagInputDesc, TagInputState, TaskActivityItem,
@@ -3695,6 +3695,27 @@ where
                 ));
             }
             emit_schema_form(node, &desc, &sf_state, state, &glyphs)
+        }
+        WidgetCatalogId::ShortcutManager => {
+            let mgr_r = Rect::new(
+                rect.origin.x + 8.0,
+                rect.origin.y + 8.0,
+                (rect.width() - 16.0).max(260.0),
+                (rect.height() - 16.0).max(220.0),
+            );
+            let desc = ShortcutManagerDesc::new(mgr_r);
+            let reg = unbound_input::CommandRegistry::with_builtin_defaults();
+            let ov = unbound_input::KeymapOverrides::new();
+            let st = ShortcutManagerState::new();
+            let mut engine = unbound_text::TextEngine::new();
+            let mut cache = unbound_text::GlyphCache::new();
+            let mut text_ctx = crate::TextCtx {
+                engine: &mut engine,
+                cache: &mut cache,
+                atlas_clock: 1,
+                raster_scale: 1.0,
+            };
+            emit_shortcut_manager(node, &desc, &st, &reg, &ov, state, &mut text_ctx)
         }
         WidgetCatalogId::ShortcutBar => {
             let sb_r = Rect::new(o.x, o.y, rect.size.x, 34.0);
