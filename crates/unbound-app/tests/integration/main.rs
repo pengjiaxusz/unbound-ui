@@ -6,6 +6,10 @@
 mod appearance_ledger;
 mod asset_pipeline;
 mod bc7_atlas_pipeline;
+mod control_plane;
+#[cfg(feature = "offscreen-test")]
+mod control_plane_l3;
+mod ctl_cli;
 mod declarative_ergonomics;
 mod event_bubbling;
 mod form_binding;

@@ -53,12 +53,11 @@ pub use unbound_gpu::{
 pub use unbound_input::{
     builtin_commands, detect_conflicts, is_forbidden_global_left_click,
     should_isolate_for_text_input, CommandId, CommandMeta, CommandRegistry, CommandSource,
-    ConflictSeverity, CursorKind, CustomCursorId, DefaultBinding, DragDirection,
-    EffectiveBinding, InputChord, InputKey, InputSequence, KeyChord, KeyName,
-    KeymapOverrideEntry, KeymapOverrideKind, KeymapOverrides, ModifierKey, MouseButton,
-    PointerButton, PointerEvent, ShortcutBinding, ShortcutConflict, ShortcutContextFrame,
-    ShortcutContextStack, ShortcutEngine, ShortcutInputEvent, ShortcutMatch, TriggerConfig,
-    TriggerPhase, WheelDirection,
+    ConflictSeverity, CursorKind, CustomCursorId, DefaultBinding, DragDirection, EffectiveBinding,
+    InputChord, InputKey, InputSequence, KeyChord, KeyName, KeymapOverrideEntry,
+    KeymapOverrideKind, KeymapOverrides, ModifierKey, MouseButton, PointerButton, PointerEvent,
+    ShortcutBinding, ShortcutConflict, ShortcutContextFrame, ShortcutContextStack, ShortcutEngine,
+    ShortcutInputEvent, ShortcutMatch, TriggerConfig, TriggerPhase, WheelDirection,
 };
 pub use unbound_math::{Affine2, Color, Rect, Vec2};
 pub use unbound_platform::{
@@ -122,6 +121,10 @@ pub use unbound_widgets::{
     SplitButtonState, SplitPane, SplitPaneDesc, SplitPaneState, SwitchDesc, TabItem, TabViewEvent,
     TabViewStyle, TabWidthMode, TableDesc, TableRow, TableState, TabsDesc, TabsState,
     TaskActivityItem, TaskHudDesc, TerminalViewDesc, TerminalViewState, TextEditState,
+    ShortcutManagerState, SliderDesc, SliderOrientation, SmoothWheelHandler, SortDir,
+    SortDirection, SplitButtonDesc, SplitButtonState, SplitPaneDesc, SplitPaneState, SwitchDesc,
+    TabItem, TabViewEvent, TabViewStyle, TabWidthMode, TableDesc, TableRow, TableState, TabsDesc,
+    TabsState, TaskActivityItem, TaskHudDesc, TerminalViewDesc, TerminalViewState, TextEditState,
     TextInputDesc, ThemeSettingsState, TimelineTrackDesc, TimelineTrackState, TitleBarDesc,
     ToggleButtonDesc, ToggleButtonState, TooltipDesc, TooltipLayout, TooltipPadding, TooltipState,
     TourDesc, TransferDesc, TransferState, TreeRowIcon, TreeTableDesc, TreeTableState,

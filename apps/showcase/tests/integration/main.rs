@@ -7,6 +7,7 @@
 pub(crate) static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 mod backdrop;
+mod ctl_e2e;
 mod frame_plan;
 mod gallery;
 mod i18n_regression;

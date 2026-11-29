@@ -62,6 +62,8 @@ pub mod appearance;
 pub mod assets;
 pub mod backdrop;
 pub mod bc7_assets;
+pub mod control_plane;
+pub mod ctl;
 pub mod floating_host;
 pub mod form;
 pub mod guest_bridge;
@@ -6798,10 +6800,9 @@ impl<A: Application> AppRuntime<A> {
         let mut shortcut_dirty = DirtyFlags::NONE;
         if !self.shortcut_engine.bindings().is_empty() {
             let ctx_names = self.shortcut_context_stack.context_names();
-            let matches = self.shortcut_engine.process(
-                ShortcutInputEvent::Tick { now: self.time },
-                &ctx_names,
-            );
+            let matches = self
+                .shortcut_engine
+                .process(ShortcutInputEvent::Tick { now: self.time }, &ctx_names);
             shortcut_dirty = self.dispatch_shortcut_matches(matches);
         }
         let tick_dirty = self.dispatch(AppEvent::Tick { dt: anim_dt });
@@ -7505,9 +7506,9 @@ impl<A: Application> AppRuntime<A> {
             // 已绑定的组合键是命令而非文本：归约它而非原始按键，
             // 可防止聚焦的文本字段同时插入该字符。
             if !self.ctx.ime_preedit_active {
-                let action =
-                    self.keymap
-                        .feed(legacy_chord, self.key_context.as_deref(), self.time);
+                let action = self
+                    .keymap
+                    .feed(legacy_chord, self.key_context.as_deref(), self.time);
                 if let Some(action) = action {
                     let flags = self.dispatch(AppEvent::Shortcut { action }).merge(flags);
                     self.mark(flags);

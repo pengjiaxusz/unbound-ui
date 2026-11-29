@@ -19,10 +19,10 @@ description: >-
 
 | 场景分类 | 是否使用 bque？ | 推荐调用方式 | 选型理由 |
 | :--- | :---: | :--- | :--- |
-| **重型编译构建**（`cargo build`、`cmake --build`、`ninja`、`pnpm build`、`tsc`） | **必须（`heavy`）** | `just build` 或 `bque run -- <命令>` | 默认 `weight=100` 保持重编译串行；若持续 10s CPU `<5%` 会自动进入 `Yielding` 让出配额 |
+| **重型编译构建**（`cargo build`、`cmake --build`、`ninja`、`pnpm build`、`tsc`） | **必须（自适应）** | `just build` 或 `bque run -- <命令>` | 默认按 CPU/RAM 自适应推导权重（单路仍享 100% 软上限，显式独占用 `--weight heavy`）；自动按仓库/target 互斥，跨仓自动并行 |
 | **工作区全量检查与测试**（`cargo clippy --workspace`、`cargo test --workspace`） | **必须（`heavy`/`medium`）** | `just check` / `just test` 或 `bque run --weight medium -- <命令>` | 降为 `Idle` 优先级防卡前台；中等负载可用 `medium`（`50`）允许双任务并发 |
 | **单包轻量检查 / 单测 / Linter** | **推荐（`light`）** | `bque run --weight light -- cargo check -p <crate>` | 仅占 `25/100` 预算，可与其他轻任务并发或通过 Backfill 利用空闲配额 |
-| **共享构建目录防踩踏**（如同一 CMake/Ninja 构建目录） | **必须（`--scope`）** | `bque run --scope <目录键> -- <命令>` | 同一 Scope 严格互斥——**即使持有者进入 `Yielding` 也不会并发** |
+| **同仓多工作树 / 共享构建目录**（如共用 `CARGO_TARGET_DIR` 或 CMake 目录） | **必须（自动 / `--scope`）** | `bque run -- <命令>` 或 `--scope <目录键>` | 默认按 `CARGO_TARGET_DIR` / git 公共目录 / `cwd` 自动推导 Scope（可用 `--no-scope` 关闭），**即使 `Yielding` 也绝不并发** |
 | **Agent / 自动化长任务**（防 0% CPU 挂死或死循环） | **推荐（看门狗）** | `bque run --stall-timeout 300 --max-duration 1800 -- <命令>` | 保留原生 TTY，连续 `<0.5%` CPU 或超总时长时强杀进程树并返回退出码 **`124`** |
 | **性能跑分与基准测试**（`cargo bench`、`perf`、耗时画像） | **必须（`bench`）** | `just bench` 或 `bque bench -- <命令>` | **纯净跑分模式**：带 RAII 守卫冻结所有活跃任务与观察者，提权至 `High`，退出自动恢复 |
 | **常驻服务**（dev server、watch 循环、`xtask dev`、`pnpm dev`） | **必须（`--observer`）** | `bque run --observer -- <命令>` | 登记状态并限流，但消耗 `0` 预算、绝不阻塞队列 |
@@ -54,7 +54,7 @@ AI 助手在开发机终端中**严禁**直接裸跑重型编译、测试或基�
 ### 阶梯 1：优先使用 `just` 统一入口
 优先查阅仓库 `justfile`，标准配方已默认接入 `bque`：
 ```powershell
-just build           # 预算排队 + Idle 优先级构建（默认 weight=100，支持自动让槽）
+just build           # 预算排队 + Idle 优先级构建（自适应权重、同仓自动互斥、跨仓并行、支持自动让槽）
 just check           # 排队代码检查
 just test            # 排队运行测试
 just bench           # 纯净基准测试（安全冻结全部活跃任务与观察者）
@@ -68,8 +68,11 @@ just doctor          # 自检工具链、bque 版本与机器资源档位（bque
 ### 阶梯 2：原生 `bque` CLI 直调（定制权重、作用域与看门狗）
 需要精细控制 `--weight`、`--scope`、`--stall-timeout`、`--max-duration`、`--observer` 或 `--cwd` 时，直接调用原生 CLI：
 ```powershell
-# 默认重型构建（weight=100，持续 10s CPU <5% 自动让槽）
+# 默认自适应构建（按 CPU/RAM 自动并发、单路跑满 100% 软上限、同仓/同 target 自动互斥）
 bque run -- cargo build --release
+
+# 跨仓库强制严格独占（100 预算）
+bque run --weight heavy -- cargo build --release
 
 # 单包轻量并发检查（weight=25）
 bque run --weight light -- cargo clippy -p my-crate

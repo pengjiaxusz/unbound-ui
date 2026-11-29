@@ -148,7 +148,8 @@ mod l3_offscreen {
         }
         harness.runtime_mut().resize(Vec2::new(760.0, 520.0));
         let frame_conflict = harness.render_frame(1.0 / 60.0).expect("render conflict");
-        let diff_ratio = frame_normal.diff_region_ratio(&frame_conflict, Rect::new(20.0, 20.0, 720.0, 460.0), 4);
+        let diff_ratio =
+            frame_normal.diff_region_ratio(&frame_conflict, Rect::new(20.0, 20.0, 720.0, 460.0), 4);
         assert!(
             diff_ratio > 0.0,
             "conflict arbitration state must alter rendered pixels"

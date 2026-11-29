@@ -34,6 +34,12 @@ pub enum Command {
 pub struct GalleryOptions {
     /// 启动后直接停留的页面（如 `ParityReport`）。
     pub page: Option<String>,
+    /// 以无窗后台控制宿主模式运行（`<app> --headless --ctl`）。
+    pub headless: bool,
+    /// 显式开启控制面网关。
+    pub ctl: bool,
+    /// 开发调试期显式关闭控制面鉴权。
+    pub ctl_no_auth: bool,
 }
 
 /// 差分参数：路径、缓存开关与用例筛选。
@@ -150,10 +156,16 @@ fn parse_gallery(args: &[String]) -> Result<GalleryOptions, String> {
     let mut options = GalleryOptions::default();
     let mut index = 0;
     while index < args.len() {
-        if args[index] == "--page" {
-            options.page = Some(take_value(args, &mut index, "--page")?.to_string());
-        } else {
-            return Err(format!("unexpected argument `{}`\n{USAGE}", args[index]));
+        match args[index].as_str() {
+            "--page" => {
+                options.page = Some(take_value(args, &mut index, "--page")?.to_string());
+            }
+            "--headless" => options.headless = true,
+            "--ctl" => options.ctl = true,
+            "--ctl-no-auth" => options.ctl_no_auth = true,
+            other => {
+                return Err(format!("unexpected argument `{other}`\n{USAGE}"));
+            }
         }
         index += 1;
     }
@@ -320,7 +332,8 @@ mod tests {
         assert_eq!(
             parse_args(&["gallery", "--page", "ParityReport"]).unwrap(),
             Command::Gallery(GalleryOptions {
-                page: Some("ParityReport".to_string())
+                page: Some("ParityReport".to_string()),
+                ..Default::default()
             })
         );
     }
