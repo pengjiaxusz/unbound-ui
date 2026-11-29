@@ -496,7 +496,19 @@ impl<A: Application> OffscreenTestHarness<A> {
                 report.aux_changed,
             );
 
-            renderer.set_clear_alpha(self.runtime.clear_alpha());
+            let mut appearance = crate::appearance::WindowAppearance::new();
+            appearance.set_host_clear_alpha(self.runtime.clear_alpha());
+            let caps = crate::appearance::AppearanceCaps::new(
+                Some(26100),
+                true,
+                true,
+            );
+            let _ = appearance.set_intent(
+                self.runtime.backdrop_intent(),
+                caps,
+                self.runtime.context().theme,
+            );
+            renderer.set_clear_alpha(appearance.applied_clear_alpha());
             renderer.render(&scene).map_err(|e| e.to_string())?;
             let bgra = renderer.read_pixels().map_err(|e| e.to_string())?;
             let image = RgbaImage::from_bgra8(actual_w, actual_h, bgra);
