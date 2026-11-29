@@ -1181,7 +1181,6 @@ impl WidgetCatalogId {
     }
 }
 
-
 /// 生态规划扩充梯队（ADR-0048）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RoadmapTier {
