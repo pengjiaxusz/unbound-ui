@@ -161,7 +161,15 @@ fn control_plane_settle_keeps_tree_and_offscreen_screenshot_consistent() {
     let addr_bg = addr.clone();
     let auth_bg = auth.clone();
 
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
     let client = std::thread::spawn(move || {
+        let _guard = StopOnDrop(stop_bg);
         // 1. 初始树与初始截图
         let (st, tree_before) = http_req(&addr_bg, &auth_bg, "GET", "/tree", None);
         assert_eq!(st, 200);
@@ -184,6 +192,7 @@ fn control_plane_settle_keeps_tree_and_offscreen_screenshot_consistent() {
         assert_eq!(st, 200);
         assert!(act_res.contains("Active ON"));
 
+        std::thread::sleep(Duration::from_millis(50));
         // 3. 再次截图（通过 MCP tools/call 验证）
         let (st, mcp_shot) = http_req(
             &addr_bg,
@@ -205,16 +214,21 @@ fn control_plane_settle_keeps_tree_and_offscreen_screenshot_consistent() {
             png_before, png_after,
             "settled screenshot pixels must reflect semantic action state change"
         );
-        stop_bg.store(true, Ordering::Relaxed);
     });
 
     // 在当前线程用 OffscreenTestHarness 驱动运行时并响应截图回读
     let latest_frame = std::sync::Arc::new(std::sync::Mutex::new(
         harness.render_frame(0.0).expect("initial render_frame"),
     ));
+    let mut last_updates = harness.runtime().semantics().updates();
     while !stop.load(Ordering::Relaxed) {
-        let img = harness.render_frame(0.0).expect("render_frame");
-        *latest_frame.lock().expect("frame lock") = img;
+        let cur_updates = harness.runtime().semantics().updates();
+        if cur_updates != last_updates {
+            last_updates = cur_updates;
+            harness.runtime_mut().invalidate();
+            let img = harness.render_frame(0.0).expect("render_frame");
+            *latest_frame.lock().expect("frame lock") = img;
+        }
 
         let frame_ref = std::sync::Arc::clone(&latest_frame);
         let mut local_shot: ScreenshotCallback<VisualToggleApp> = Box::new(move |_rt| {
