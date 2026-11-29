@@ -135,7 +135,6 @@ pub struct MicaImage {
 ///
 /// 返回 `None` 表示拿不到静态壁纸或主屏尺寸（调用方回退纯色底）。
 /// 该函数会读盘并做 CPU 密集运算，只应在工作线程调用。
-#[must_use]
 /// 从内存中的壁纸 RGBA8 像素直接生成 Mica / MicaAlt 纹理（供离屏测试与无盘壁纸路径复用）。
 #[must_use]
 pub fn generate_from_rgba8(
@@ -165,6 +164,7 @@ pub fn generate_from_rgba8(
     Some(tinted.into_raw())
 }
 
+#[must_use]
 pub fn generate(request: &MicaRequest) -> Option<MicaImage> {
     let screen = (request.screen_width.max(1), request.screen_height.max(1));
     let (wallpaper, ..) = load_wallpaper().ok()?;
