@@ -535,3 +535,90 @@ fn headless_control_host_serves_and_cleans_manifest_on_shutdown() {
     assert!(select_manifest(&instances_dir, Some("headless-test-app"), None).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn stale_manifest_pruned_on_closed_port_even_with_live_pid() {
+    let dir = temp_runtime_dir("stale_prune");
+    let instances_dir = dir.join("instances");
+    std::fs::create_dir_all(&instances_dir).expect("mkdir");
+
+    // 绑定一个临时端口后立即释放，模拟进程被强杀或 OS PID 复用后的陈旧清单
+    let closed_port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind temp");
+        l.local_addr().expect("addr").port()
+    };
+    let stale_manifest = unbound_app::control_plane::InstanceManifest {
+        app_name: "stale-test-app".to_owned(),
+        pid: std::process::id(), // 故意使用当前存活 PID 模拟 OS PID 复用
+        addr: format!("127.0.0.1:{closed_port}"),
+        token: Some("stale-token".to_owned()),
+        no_auth: false,
+        headless: false,
+        started_at_ms: 1,
+        executable: "stale-test-app".to_owned(),
+        windows: Vec::new(),
+    };
+    let stale_path = instances_dir.join("stale-test-app-999999.json");
+    std::fs::write(
+        &stale_path,
+        serde_json::to_vec(&stale_manifest).expect("json"),
+    )
+    .expect("write");
+    assert!(stale_path.exists());
+
+    // 启动真实存活网关
+    let gw = ControlPlaneGateway::start(ControlPlaneConfig {
+        app_name: "stale-test-app".to_owned(),
+        policy: unbound_app::control_plane::ControlPlanePolicy::Enabled,
+        no_auth: false,
+        headless: false,
+        runtime_dir: Some(dir.clone()),
+    })
+    .expect("start live gateway");
+
+    // list_active_manifests 与 select_manifest 必须自动清理陈旧清单，且只选中唯一存活实例
+    let selected = select_manifest(&instances_dir, Some("stale-test-app"), None)
+        .expect("should auto-prune stale manifest and select live instance");
+    assert_eq!(selected.addr, gw.addr().to_string());
+    assert!(!stale_path.exists(), "stale manifest file must be deleted");
+
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn same_process_duplicate_manifest_path_rejected() {
+    let dir = temp_runtime_dir("dup_guard");
+    let gw1 = ControlPlaneGateway::start(ControlPlaneConfig {
+        app_name: "dup-app".to_owned(),
+        policy: unbound_app::control_plane::ControlPlanePolicy::Enabled,
+        no_auth: true,
+        headless: false,
+        runtime_dir: Some(dir.clone()),
+    })
+    .expect("start first gateway");
+
+    let err = ControlPlaneGateway::start(ControlPlaneConfig {
+        app_name: "dup-app".to_owned(),
+        policy: unbound_app::control_plane::ControlPlanePolicy::Enabled,
+        no_auth: true,
+        headless: false,
+        runtime_dir: Some(dir.clone()),
+    })
+    .err()
+    .expect("duplicate gateway on same manifest path must fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+
+    drop(gw1);
+    // 销毁后应允许重新启动
+    let gw2 = ControlPlaneGateway::start(ControlPlaneConfig {
+        app_name: "dup-app".to_owned(),
+        policy: unbound_app::control_plane::ControlPlanePolicy::Enabled,
+        no_auth: true,
+        headless: false,
+        runtime_dir: Some(dir.clone()),
+    })
+    .expect("restart after drop must succeed");
+    drop(gw2);
+    let _ = std::fs::remove_dir_all(dir);
+}

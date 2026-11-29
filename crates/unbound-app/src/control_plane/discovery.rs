@@ -182,11 +182,45 @@ pub fn is_pid_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        // 若无法在未链接 Win32 进程权限时精确探测，先通过 TCP 连通性兜底校验；
-        // 清单读取时还会再结合回环端口连接确认。
-        let _ = pid;
-        true
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const STILL_ACTIVE: u32 = 259;
+        const ERROR_ACCESS_DENIED: u32 = 5;
+
+        unsafe extern "system" {
+            fn OpenProcess(
+                dwDesiredAccess: u32,
+                bInheritHandle: i32,
+                dwProcessId: u32,
+            ) -> *mut core::ffi::c_void;
+            fn GetExitCodeProcess(hProcess: *mut core::ffi::c_void, lpExitCode: *mut u32) -> i32;
+            fn CloseHandle(hObject: *mut core::ffi::c_void) -> i32;
+            fn GetLastError() -> u32;
+        }
+
+        // SAFETY: Win32 句柄查询后立即关闭，不跨越线程或保留悬空句柄。
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return GetLastError() == ERROR_ACCESS_DENIED;
+            }
+            let mut exit_code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut exit_code);
+            let _ = CloseHandle(handle);
+            ok != 0 && exit_code == STILL_ACTIVE
+        }
     }
+}
+
+/// 轻量回环端口探活：用于识别已被强杀、端口已关闭或因 OS PID 复用产生的陈旧清单。
+#[must_use]
+pub fn is_endpoint_reachable(addr: &str) -> bool {
+    let Ok(sock_addr) = addr.parse::<std::net::SocketAddr>() else {
+        return false;
+    };
+    // 本机回环内核 TCP 握手在端口存活时通常 <1ms 完成；
+    // Windows 对已关闭端口会重试 SYN 约 1-2s（短超时下表现为 TimedOut 而非立即 ConnectionRefused），
+    // 因此超时未连通同样视为陈旧端点。
+    std::net::TcpStream::connect_timeout(&sock_addr, std::time::Duration::from_millis(150)).is_ok()
 }
 
 /// 列举当前活跃的实例发现清单（自动过滤并删除已死进程的陈旧清单）。
@@ -216,7 +250,7 @@ pub fn list_active_manifests(
         let Ok(manifest) = serde_json::from_slice::<InstanceManifest>(&bytes) else {
             continue;
         };
-        if !is_pid_alive(manifest.pid) {
+        if !is_pid_alive(manifest.pid) || !is_endpoint_reachable(&manifest.addr) {
             let _ = fs::remove_file(&path);
             continue;
         }
@@ -231,17 +265,21 @@ pub fn list_active_manifests(
     manifests
 }
 
-/// 按应用名与可选 PID 查找唯一匹配实例。
-pub fn select_manifest(
+/// 按应用名与可选 PID 查找唯一匹配实例，并返回其清单文件路径。
+pub fn select_manifest_with_path(
     instances_dir: &Path,
     app_name: Option<&str>,
     pid: Option<u32>,
-) -> Result<InstanceManifest, String> {
+) -> Result<(InstanceManifest, PathBuf), String> {
     let manifests = list_active_manifests(instances_dir, app_name);
     if let Some(target_pid) = pid {
         return manifests
             .into_iter()
             .find(|m| m.pid == target_pid)
+            .map(|m| {
+                let p = manifest_path(instances_dir, &m.app_name, m.pid);
+                (m, p)
+            })
             .ok_or_else(|| format!("no active control plane instance found for pid {target_pid}"));
     }
     if manifests.is_empty() {
@@ -257,5 +295,16 @@ pub fn select_manifest(
             pids.join(", ")
         ));
     }
-    Ok(manifests.into_iter().next().expect("checked non-empty"))
+    let m = manifests.into_iter().next().expect("checked non-empty");
+    let p = manifest_path(instances_dir, &m.app_name, m.pid);
+    Ok((m, p))
+}
+
+/// 按应用名与可选 PID 查找唯一匹配实例。
+pub fn select_manifest(
+    instances_dir: &Path,
+    app_name: Option<&str>,
+    pid: Option<u32>,
+) -> Result<InstanceManifest, String> {
+    select_manifest_with_path(instances_dir, app_name, pid).map(|(m, _)| m)
 }

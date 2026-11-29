@@ -11,7 +11,7 @@ pub mod server;
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -26,8 +26,8 @@ pub use bridge::{
     ControlBridgeHandle, ExtensionCallback, ScreenshotCallback,
 };
 pub use discovery::{
-    list_active_manifests, remove_manifest, resolve_instances_dir, select_manifest, write_manifest,
-    InstanceManifest,
+    list_active_manifests, remove_manifest, resolve_instances_dir, select_manifest,
+    select_manifest_with_path, write_manifest, InstanceManifest,
 };
 pub use protocol::{
     decode_base64, encode_base64, ActionOutcome, CommandInfo, ControlStatus, NodeQuerySpec,
@@ -217,6 +217,7 @@ impl ControlPlaneGateway {
         let instances_dir = resolve_instances_dir(config.runtime_dir.as_deref());
         let manifest_path =
             discovery::manifest_path(&instances_dir, &config.app_name, std::process::id());
+        register_active_manifest_path(&manifest_path)?;
 
         let gateway = Self {
             state,
@@ -367,10 +368,41 @@ impl ControlPlaneGateway {
     }
 }
 
+static ACTIVE_MANIFEST_PATHS: std::sync::OnceLock<Mutex<Vec<PathBuf>>> = std::sync::OnceLock::new();
+
+fn active_manifest_registry() -> &'static Mutex<Vec<PathBuf>> {
+    ACTIVE_MANIFEST_PATHS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn register_active_manifest_path(path: &Path) -> std::io::Result<()> {
+    let mut guard = active_manifest_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if guard.iter().any(|p| p == path) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrInUse,
+            format!(
+                "control plane gateway already active for manifest {}",
+                path.display()
+            ),
+        ));
+    }
+    guard.push(path.to_path_buf());
+    Ok(())
+}
+
+fn unregister_active_manifest_path(path: &Path) {
+    let mut guard = active_manifest_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.retain(|p| p != path);
+}
+
 impl Drop for ControlPlaneGateway {
     fn drop(&mut self) {
         self.state.shutdown.store(true, Ordering::Relaxed);
         remove_manifest(&self.manifest_path);
+        unregister_active_manifest_path(&self.manifest_path);
         if let Some(handle) = self.server_thread.take() {
             let _ = handle.join();
         }

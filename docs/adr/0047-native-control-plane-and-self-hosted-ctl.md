@@ -21,6 +21,7 @@ Status: accepted
 3. **动态回环网关、MCP 双接入与多窗口实例发现**：
    - 控制面网关监听 `127.0.0.1:<动态空闲端口>`，同时暴露简洁 HTTP/JSON 接口与原生 `/mcp`（Model Context Protocol）端点；`<app> ctl mcp` 则提供零配置 stdio ↔ 本地实例 MCP 桥接。
    - 进程在用户私有运行时目录写入**实例发现清单**（含 PID、应用名、窗口列表、监听地址与本地令牌），支持多开进程与多窗口（主窗 / 焦点窗 / `--pid` / `--window`）无冲突寻址。
+   - **陈旧清单双层自愈与连接重试**：`list_active_manifests` 同时执行平台级进程存活探测（Linux `/proc`、macOS `kill -0`、Windows `OpenProcess` + `GetExitCodeProcess == STILL_ACTIVE`）与回环端口轻量探活（`ConnectionRefused` 立即自愈剔除，免疫强杀残留与 PID 复用）；`ctl` 连接阶段若遇到 `ConnectionRefused` 且未显式指定 `--addr`，自动清理失效清单并重试筛选剩余活跃实例；同运行目录下同应用同 PID 仅允许唯一活跃网关实例；Windows CLI 入口自动尝试 `AttachConsole(ATTACH_PARENT_PROCESS)` 确保 GUI 子系统下终端输出可见。
 
 4. **能力边界与帧稳定同步（`settle`）**：
    - 框架通用能力 100% 开箱即用：语义树查询与定位（严守禁止外部坐标契约、禁止 OS 级鼠键注入红线）、语义动作、等待条件、帧回读截图、最小复现导出，以及直接列出/触发 `CommandRegistry` 已注册命令；宿主可通过 `CommandRegistry` 或自定义 `app.*` 扩展处理器挂载业务指令。

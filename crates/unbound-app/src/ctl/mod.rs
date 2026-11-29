@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::control_plane::{
-    decode_base64, list_active_manifests, resolve_instances_dir, select_manifest, ControlStatus,
-    InstanceManifest, NodeSnapshot, TreeSnapshot, WindowSummary,
+    decode_base64, list_active_manifests, remove_manifest, resolve_instances_dir,
+    select_manifest_with_path, ControlStatus, InstanceManifest, NodeSnapshot, TreeSnapshot,
+    WindowSummary,
 };
 
 /// 控制端连接选项。
@@ -57,11 +58,27 @@ pub fn maybe_run_ctl_for(app_name: &str) -> Option<i32> {
     maybe_run_ctl_with_default_app(Some(app_name))
 }
 
+#[cfg(windows)]
+fn attach_parent_console_if_needed() {
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe extern "system" {
+        fn AttachConsole(dwProcessId: u32) -> i32;
+    }
+    // SAFETY: 仅在 CLI 子命令入口尝试附着父控制台；若已附着或无父控制台则忽略返回值。
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console_if_needed() {}
+
 fn maybe_run_ctl_with_default_app(default_app: Option<&str>) -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) != Some("ctl") {
         return None;
     }
+    attach_parent_console_if_needed();
     let code = match run_ctl_args(&args[2..], default_app) {
         Ok(()) => 0,
         Err(err) => {
@@ -74,6 +91,7 @@ fn maybe_run_ctl_with_default_app(default_app: Option<&str>) -> Option<i32> {
 
 /// 供独立多应用开发工具（如 `unbound-ctl`）调用的 CLI 入口。
 pub fn run_ctl_cli_from_env(default_app: Option<&str>) -> i32 {
+    attach_parent_console_if_needed();
     let args: Vec<String> = std::env::args().collect();
     let slice = args.get(1..).unwrap_or_default();
     match run_ctl_args(slice, default_app) {
@@ -93,13 +111,55 @@ pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), St
         return Ok(());
     }
 
-    let endpoint = resolve_endpoint(&opts)?;
+    let mut last_err = None;
+    for attempt in 0..4 {
+        let endpoint = resolve_endpoint(&opts)?;
+        match execute_ctl_subcommand(&endpoint, &opts, &rest) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.is_connection_refused && opts.addr.is_none() && attempt < 3 => {
+                if let Some(ref path) = endpoint.manifest_path {
+                    remove_manifest(path);
+                }
+                last_err = Some(err.message);
+                continue;
+            }
+            Err(err) => return Err(err.message),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| "failed to connect to control plane".to_owned()))
+}
+
+struct CtlCallError {
+    message: String,
+    is_connection_refused: bool,
+}
+
+impl From<String> for CtlCallError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            is_connection_refused: false,
+        }
+    }
+}
+
+impl From<CtlCallError> for String {
+    fn from(err: CtlCallError) -> Self {
+        err.message
+    }
+}
+
+fn execute_ctl_subcommand(
+    endpoint: &ResolvedEndpoint,
+    opts: &CtlConnectionOptions,
+    rest: &[String],
+) -> Result<(), CtlCallError> {
     let cmd = rest[0].as_str();
     let tail = &rest[1..];
 
     match cmd {
         "status" => {
-            let val = http_call(&endpoint, "GET", "/status", None)?;
+            let val = http_call(endpoint, "GET", "/status", None)?;
             if opts.json {
                 println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
             } else {
@@ -118,7 +178,7 @@ pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), St
             }
         }
         "windows" => {
-            let val = http_call(&endpoint, "GET", "/windows", None)?;
+            let val = http_call(endpoint, "GET", "/windows", None)?;
             if opts.json {
                 println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
             } else {
@@ -134,7 +194,7 @@ pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), St
         }
         "tree" => {
             let path = with_window_query("/tree", opts.window.as_deref());
-            let val = http_call(&endpoint, "GET", &path, None)?;
+            let val = http_call(endpoint, "GET", &path, None)?;
             if opts.json {
                 println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
             } else {
@@ -152,12 +212,12 @@ pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), St
             }
         }
         "find" => {
-            let query = parse_find_query(tail)?;
+            let query = parse_find_query(tail).map_err(CtlCallError::from)?;
             let mut body = json!({ "query": query });
             if let Some(ref w) = opts.window {
                 body["window"] = json!(w);
             }
-            let val = http_call(&endpoint, "POST", "/find", Some(&body))?;
+            let val = http_call(endpoint, "POST", "/find", Some(&body))?;
             if opts.json {
                 println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
             } else {
@@ -169,24 +229,24 @@ pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), St
             }
         }
         "act" => {
-            let action = parse_act_args(tail)?;
-            run_action(&endpoint, &opts, action)?;
+            let action = parse_act_args(tail).map_err(CtlCallError::from)?;
+            run_action(endpoint, opts, action)?;
         }
         "click" => {
-            let node = parse_node_id(tail.first())?;
-            run_action(&endpoint, &opts, json!({ "kind": "click", "node": node }))?;
+            let node = parse_node_id(tail.first()).map_err(CtlCallError::from)?;
+            run_action(endpoint, opts, json!({ "kind": "click", "node": node }))?;
         }
         "type" => {
-            let node = parse_node_id(tail.first())?;
+            let node = parse_node_id(tail.first()).map_err(CtlCallError::from)?;
             let text = tail.get(1..).unwrap_or_default().join(" ");
             run_action(
-                &endpoint,
-                &opts,
+                endpoint,
+                opts,
                 json!({ "kind": "setText", "node": node, "text": text }),
             )?;
         }
         "scroll" => {
-            let node = parse_node_id(tail.first())?;
+            let node = parse_node_id(tail.first()).map_err(CtlCallError::from)?;
             let dx = tail
                 .get(1)
                 .and_then(|s| s.parse::<f32>().ok())
@@ -196,8 +256,8 @@ pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), St
                 .and_then(|s| s.parse::<f32>().ok())
                 .ok_or_else(|| "usage: ctl scroll <node> <dx> <dy>".to_owned())?;
             run_action(
-                &endpoint,
-                &opts,
+                endpoint,
+                opts,
                 json!({ "kind": "scroll", "node": node, "dx": dx, "dy": dy }),
             )?;
         }
@@ -207,7 +267,7 @@ pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), St
             if let Some(ref w) = opts.window {
                 body["window"] = json!(w);
             }
-            let val = http_call(&endpoint, "POST", "/wait", Some(&body))?;
+            let val = http_call(endpoint, "POST", "/wait", Some(&body))?;
             if opts.json {
                 println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
             } else {
@@ -219,7 +279,7 @@ pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), St
             match sub {
                 "list" => {
                     let path = with_window_query("/commands", opts.window.as_deref());
-                    let val = http_call(&endpoint, "GET", &path, None)?;
+                    let val = http_call(endpoint, "GET", &path, None)?;
                     if opts.json {
                         println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
                     } else if let Some(arr) = val.as_array() {
@@ -239,7 +299,7 @@ pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), St
                     if let Some(ref w) = opts.window {
                         body["window"] = json!(w);
                     }
-                    let val = http_call(&endpoint, "POST", "/commands/run", Some(&body))?;
+                    let val = http_call(endpoint, "POST", "/commands/run", Some(&body))?;
                     if opts.json {
                         println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
                     } else {
@@ -249,7 +309,11 @@ pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), St
                         );
                     }
                 }
-                _ => return Err("usage: ctl cmd <list|run> [command-id]".to_owned()),
+                _ => {
+                    return Err(CtlCallError::from(
+                        "usage: ctl cmd <list|run> [command-id]".to_owned(),
+                    ))
+                }
             }
         }
         "ext" => {
@@ -266,12 +330,12 @@ pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), St
             if let Some(ref w) = opts.window {
                 body["window"] = json!(w);
             }
-            let val = http_call(&endpoint, "POST", "/ext", Some(&body))?;
+            let val = http_call(endpoint, "POST", "/ext", Some(&body))?;
             println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
         }
         "screenshot" => {
             let path = with_window_query("/screenshot", opts.window.as_deref());
-            let val = http_call(&endpoint, "GET", &path, None)?;
+            let val = http_call(endpoint, "GET", &path, None)?;
             let out_file = tail.first();
             if let Some(file_path) = out_file {
                 let b64 = val["base64"]
@@ -296,14 +360,16 @@ pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), St
             }
         }
         "repro" => {
-            let val = http_call(&endpoint, "GET", "/repro", None)?;
+            let val = http_call(endpoint, "GET", "/repro", None)?;
             println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
         }
         "mcp" => {
-            run_stdio_mcp_bridge(&endpoint)?;
+            run_stdio_mcp_bridge(endpoint)?;
         }
         other => {
-            return Err(format!("unknown ctl subcommand `{other}`"));
+            return Err(CtlCallError::from(format!(
+                "unknown ctl subcommand `{other}`"
+            )));
         }
     }
 
@@ -343,6 +409,7 @@ pub struct ResolvedEndpoint {
     pub addr: String,
     /// 可选 Bearer 令牌。
     pub token: Option<String>,
+    pub manifest_path: Option<std::path::PathBuf>,
 }
 
 fn parse_global_options(
@@ -404,13 +471,14 @@ fn resolve_endpoint(opts: &CtlConnectionOptions) -> Result<ResolvedEndpoint, Str
             } else {
                 opts.token.clone()
             },
+            manifest_path: None,
         });
     }
 
     let instances_dir = resolve_instances_dir(opts.runtime_dir.as_deref());
-    let found = select_manifest(&instances_dir, opts.app_name.as_deref(), opts.pid);
-    let manifest: InstanceManifest = match found {
-        Ok(m) => m,
+    let found = select_manifest_with_path(&instances_dir, opts.app_name.as_deref(), opts.pid);
+    let (manifest, manifest_path): (InstanceManifest, Option<std::path::PathBuf>) = match found {
+        Ok((m, p)) => (m, Some(p)),
         Err(_err) if opts.launch => {
             let exe = std::env::current_exe()
                 .map_err(|e| format!("cannot locate current executable for --launch: {e}"))?;
@@ -429,7 +497,12 @@ fn resolve_endpoint(opts: &CtlConnectionOptions) -> Result<ResolvedEndpoint, Str
             loop {
                 let list = list_active_manifests(&instances_dir, opts.app_name.as_deref());
                 if let Some(m) = list.into_iter().next() {
-                    break m;
+                    let p = crate::control_plane::discovery::manifest_path(
+                        &instances_dir,
+                        &m.app_name,
+                        m.pid,
+                    );
+                    break (m, Some(p));
                 }
                 if Instant::now() >= deadline {
                     return Err("timed out waiting for launched instance manifest".to_owned());
@@ -447,6 +520,7 @@ fn resolve_endpoint(opts: &CtlConnectionOptions) -> Result<ResolvedEndpoint, Str
         } else {
             opts.token.clone().or(manifest.token)
         },
+        manifest_path,
     })
 }
 
@@ -455,9 +529,11 @@ fn http_call(
     method: &str,
     path: &str,
     body: Option<&Value>,
-) -> Result<Value, String> {
-    let mut stream = TcpStream::connect(&endpoint.addr)
-        .map_err(|e| format!("failed to connect to {}: {e}", endpoint.addr))?;
+) -> Result<Value, CtlCallError> {
+    let mut stream = TcpStream::connect(&endpoint.addr).map_err(|e| CtlCallError {
+        is_connection_refused: e.kind() == std::io::ErrorKind::ConnectionRefused,
+        message: format!("failed to connect to {}: {e}", endpoint.addr),
+    })?;
     stream
         .set_read_timeout(Some(Duration::from_secs(15)))
         .map_err(|e| e.to_string())?;
@@ -512,7 +588,7 @@ fn http_call(
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| resp_body.to_owned());
-        return Err(format!("HTTP {status}: {msg}"));
+        return Err(CtlCallError::from(format!("HTTP {status}: {msg}")));
     }
     Ok(parsed)
 }
