@@ -14,7 +14,8 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs, instance, outlined};
+use crate::primitive::{focus_ring, glyphs, instance, outlined};
+use crate::shell::{emit_shell_icon_primitives, ShellIcon};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -54,7 +55,7 @@ pub enum ToolbarItemKind {
 }
 
 /// 单个工具栏项。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ToolbarItem {
     /// 稳定标识；分隔符与占位符为 0。
     pub id: u64,
@@ -62,6 +63,10 @@ pub struct ToolbarItem {
     pub kind: ToolbarItemKind,
     /// 标签或工具提示文本。
     pub label: String,
+    /// 是否固定在右侧主操作区（窄窗下永不折叠进 `...` 溢出菜单）。
+    pub pinned_right: bool,
+    /// 可选显式宽度覆盖（如带文本标签的命令按钮）。
+    pub custom_width: Option<f32>,
 }
 
 impl ToolbarItem {
@@ -72,6 +77,8 @@ impl ToolbarItem {
             id,
             kind: ToolbarItemKind::Button,
             label: label.into(),
+            pinned_right: false,
+            custom_width: None,
         }
     }
 
@@ -82,6 +89,8 @@ impl ToolbarItem {
             id,
             kind: ToolbarItemKind::Toggle,
             label: label.into(),
+            pinned_right: false,
+            custom_width: None,
         }
     }
 
@@ -92,6 +101,8 @@ impl ToolbarItem {
             id: 0,
             kind: ToolbarItemKind::Separator,
             label: String::new(),
+            pinned_right: false,
+            custom_width: None,
         }
     }
 
@@ -102,6 +113,8 @@ impl ToolbarItem {
             id: 0,
             kind: ToolbarItemKind::Spacer,
             label: String::new(),
+            pinned_right: false,
+            custom_width: None,
         }
     }
 
@@ -112,7 +125,30 @@ impl ToolbarItem {
             id: 0,
             kind: ToolbarItemKind::Label,
             label: text.into(),
+            pinned_right: false,
+            custom_width: None,
         }
+    }
+
+    /// 标记为右侧固定主操作区项（窄窗溢出时优先保留，不进入 `...` 菜单）。
+    #[must_use]
+    pub fn pinned_right(mut self) -> Self {
+        self.pinned_right = true;
+        self
+    }
+
+    /// 配置是否固定在右侧主操作区。
+    #[must_use]
+    pub fn with_pinned_right(mut self, pinned: bool) -> Self {
+        self.pinned_right = pinned;
+        self
+    }
+
+    /// 显式指定该项的固定宽度。
+    #[must_use]
+    pub fn with_width(mut self, width: f32) -> Self {
+        self.custom_width = Some(width.max(0.0));
+        self
     }
 
     /// 该项是否可点击。
@@ -155,6 +191,9 @@ impl ToolbarDesc {
     /// 单个项的自然宽度。
     #[must_use]
     pub fn item_width(&self, item: &ToolbarItem) -> f32 {
+        if let Some(w) = item.custom_width {
+            return w.max(0.0);
+        }
         match item.kind {
             ToolbarItemKind::Button | ToolbarItemKind::Toggle => self.button_size.x,
             ToolbarItemKind::Separator => TOOLBAR_SEPARATOR,
@@ -169,6 +208,9 @@ impl ToolbarDesc {
     /// 溢出点之前的弹性空白会吸收剩余宽度，因此带有一个弹性空白的工具栏外观与以往一致。
     #[must_use]
     pub fn layout(&self) -> ToolbarLayout {
+        if self.items.iter().any(|item| item.pinned_right) {
+            return self.layout_with_pinned_right();
+        }
         let available = self.rect.size.x;
         let count = self.items.len();
         let mut widths: Vec<f32> = self
@@ -258,6 +300,170 @@ impl ToolbarDesc {
             hidden,
         }
     }
+
+    /// 区分左侧/中间可溢出动作组与右侧固定主操作区的双区自适应布局。
+    fn layout_with_pinned_right(&self) -> ToolbarLayout {
+        let available = self.rect.size.x.max(0.0);
+        let count = self.items.len();
+        let mut widths: Vec<f32> = self
+            .items
+            .iter()
+            .map(|item| self.item_width(item))
+            .collect();
+
+        let left_indices: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| !item.pinned_right)
+            .map(|(idx, _)| idx)
+            .collect();
+        let pinned_indices: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.pinned_right)
+            .map(|(idx, _)| idx)
+            .collect();
+
+        let pinned_gaps = pinned_indices.len().saturating_sub(1) as f32 * self.gap;
+        let pinned_w: f32 = pinned_indices.iter().map(|&i| widths[i]).sum::<f32>() + pinned_gaps;
+
+        let zone_gap = if !left_indices.is_empty() && !pinned_indices.is_empty() {
+            self.gap
+        } else {
+            0.0
+        };
+        let left_budget = (available - pinned_w - zone_gap).max(0.0);
+        let left_gaps = left_indices.len().saturating_sub(1) as f32 * self.gap;
+        let left_fixed: f32 = left_indices.iter().map(|&i| widths[i]).sum::<f32>() + left_gaps;
+
+        let overflow_needed = left_fixed > left_budget && !left_indices.is_empty();
+        let mut visible_left = Vec::with_capacity(left_indices.len());
+        let mut hidden = Vec::new();
+
+        if overflow_needed {
+            let overflow_slot = self.button_size.x + self.gap;
+            let visible_budget = (left_budget - overflow_slot).max(0.0);
+            let mut used = 0.0_f32;
+            let mut stopped = false;
+            for &idx in &left_indices {
+                if self.items[idx].kind == ToolbarItemKind::Spacer {
+                    continue;
+                }
+                let w = widths[idx];
+                let extra_gap = if visible_left.is_empty() {
+                    0.0
+                } else {
+                    self.gap
+                };
+                if !stopped && used + extra_gap + w <= visible_budget + 1e-3 {
+                    used += extra_gap + w;
+                    visible_left.push(idx);
+                } else {
+                    stopped = true;
+                    hidden.push(idx);
+                }
+            }
+        } else {
+            visible_left.extend_from_slice(&left_indices);
+            let visible_spacers = visible_left
+                .iter()
+                .filter(|&&i| self.items[i].kind == ToolbarItemKind::Spacer)
+                .count();
+            if visible_spacers > 0 {
+                let leftover = (left_budget - left_fixed).max(0.0);
+                let each = leftover / visible_spacers as f32;
+                for &idx in &visible_left {
+                    if self.items[idx].kind == ToolbarItemKind::Spacer {
+                        widths[idx] = each;
+                    }
+                }
+            }
+        }
+
+        let mut rects = vec![None; count];
+        let button_height = self.button_size.y.min(self.rect.size.y);
+        let item_rect = |x: f32, width: f32, item: &ToolbarItem| -> Rect {
+            if item.interactive() {
+                Rect::new(
+                    x,
+                    self.rect.origin.y + (self.rect.size.y - button_height) * 0.5,
+                    width,
+                    button_height,
+                )
+            } else {
+                Rect::new(x, self.rect.origin.y, width, self.rect.size.y)
+            }
+        };
+
+        let mut x = self.rect.origin.x;
+        for &idx in &visible_left {
+            let w = widths[idx];
+            rects[idx] = Some(item_rect(x, w, &self.items[idx]));
+            x += w + self.gap;
+        }
+
+        let pinned_start_x = (self.rect.max().x - pinned_w).max(self.rect.origin.x);
+        let overflow = overflow_needed.then(|| {
+            let max_ov_x = if pinned_indices.is_empty() {
+                self.rect.max().x - self.button_size.x
+            } else {
+                pinned_start_x - self.gap - self.button_size.x
+            };
+            let ov_x = x.min(max_ov_x).max(self.rect.origin.x);
+            Rect::new(
+                ov_x,
+                self.rect.origin.y + (self.rect.size.y - button_height) * 0.5,
+                self.button_size.x,
+                button_height,
+            )
+        });
+
+        let mut px = pinned_start_x;
+        for &idx in &pinned_indices {
+            let w = widths[idx];
+            rects[idx] = Some(item_rect(px, w, &self.items[idx]));
+            px += w + self.gap;
+        }
+
+        ToolbarLayout {
+            rects,
+            overflow,
+            hidden,
+        }
+    }
+}
+
+/// 溢出弹出菜单内边距（`4px`）。
+const OVERFLOW_MENU_PADDING: f32 = 4.0;
+/// 溢出弹出菜单单行高度（`32px`）。
+const OVERFLOW_MENU_ROW_HEIGHT: f32 = 32.0;
+/// 溢出弹出菜单最小宽度（`140px`）。
+const OVERFLOW_MENU_MIN_WIDTH: f32 = 140.0;
+/// 溢出弹出菜单与工具栏之间的垂直间距（`4px`）。
+const OVERFLOW_MENU_GAP: f32 = 4.0;
+/// 溢出菜单文本字符估算宽度（`8px`）。
+const OVERFLOW_MENU_CHAR_WIDTH: f32 = 8.0;
+/// 溢出菜单行水平内边距总和（`32px`）。
+const OVERFLOW_MENU_HORIZONTAL_PAD: f32 = 32.0;
+
+/// 溢出弹出菜单中的单个菜单项几何布局。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolbarOverflowMenuItem {
+    /// 在 [`ToolbarDesc::items`] 中的原始索引。
+    pub index: usize,
+    /// 该项在溢出菜单中的行矩形。
+    pub rect: Rect,
+}
+
+/// 工具栏溢出弹出菜单的几何布局。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolbarOverflowMenuLayout {
+    /// 弹出菜单容器矩形（锚定于 `...` 溢出按钮下方）。
+    pub popup_rect: Rect,
+    /// 每个被隐藏项在菜单中的行布局。
+    pub item_rects: Vec<ToolbarOverflowMenuItem>,
 }
 
 /// 工具栏布局结果。
@@ -265,10 +471,70 @@ impl ToolbarDesc {
 pub struct ToolbarLayout {
     /// 每个项对应的可选矩形。
     pub rects: Vec<Option<Rect>>,
-    /// 当尾部放不下时出现的溢出按钮矩形。
+    /// 当空间不足时出现的溢出按钮矩形。
     pub overflow: Option<Rect>,
     /// 被隐藏的项索引列表。
     pub hidden: Vec<usize>,
+}
+
+impl ToolbarLayout {
+    /// 计算展开后的 `...` 溢出弹出菜单几何布局（自动夹紧在工具栏水平范围内）。
+    #[must_use]
+    pub fn overflow_menu_layout(&self, desc: &ToolbarDesc) -> Option<ToolbarOverflowMenuLayout> {
+        let ov_r = self.overflow?;
+        let interactive_hidden: Vec<usize> = self
+            .hidden
+            .iter()
+            .copied()
+            .filter(|&idx| desc.items.get(idx).is_some_and(ToolbarItem::interactive))
+            .collect();
+        if interactive_hidden.is_empty() {
+            return None;
+        }
+        let menu_w = interactive_hidden
+            .iter()
+            .filter_map(|&idx| desc.items.get(idx))
+            .map(|it| {
+                (it.label.chars().count() as f32 * OVERFLOW_MENU_CHAR_WIDTH
+                    + OVERFLOW_MENU_HORIZONTAL_PAD)
+                    .max(OVERFLOW_MENU_MIN_WIDTH)
+            })
+            .fold(OVERFLOW_MENU_MIN_WIDTH, f32::max)
+            .min(desc.rect.size.x.max(OVERFLOW_MENU_MIN_WIDTH));
+        let menu_h = interactive_hidden.len() as f32 * OVERFLOW_MENU_ROW_HEIGHT
+            + OVERFLOW_MENU_PADDING * 2.0;
+        let popup_x = ov_r
+            .origin
+            .x
+            .min(desc.rect.max().x - menu_w)
+            .max(desc.rect.origin.x);
+        let popup_rect = Rect::new(
+            popup_x,
+            desc.rect.max().y + OVERFLOW_MENU_GAP,
+            menu_w,
+            menu_h,
+        );
+        let row_w = (menu_w - OVERFLOW_MENU_PADDING * 2.0).max(16.0);
+        let item_rects = interactive_hidden
+            .into_iter()
+            .enumerate()
+            .map(|(row_idx, index)| ToolbarOverflowMenuItem {
+                index,
+                rect: Rect::new(
+                    popup_rect.origin.x + OVERFLOW_MENU_PADDING,
+                    popup_rect.origin.y
+                        + OVERFLOW_MENU_PADDING
+                        + row_idx as f32 * OVERFLOW_MENU_ROW_HEIGHT,
+                    row_w,
+                    OVERFLOW_MENU_ROW_HEIGHT - 2.0,
+                ),
+            })
+            .collect();
+        Some(ToolbarOverflowMenuLayout {
+            popup_rect,
+            item_rects,
+        })
+    }
 }
 
 /// 工具栏的实时状态。
@@ -308,6 +574,47 @@ impl ToolbarState {
     pub fn toggle_overflow(&mut self) -> bool {
         self.overflow_open = !self.overflow_open;
         self.overflow_open
+    }
+
+    /// 处理工具栏与溢出菜单的点击事件；命中可交互项时返回其 `id`（命中 `...` 按钮则切换溢出菜单并返回 `None`）。
+    pub fn handle_click(&mut self, desc: &ToolbarDesc, point: Vec2) -> Option<u64> {
+        let layout = desc.layout();
+        if self.overflow_open {
+            if let Some(menu) = layout.overflow_menu_layout(desc) {
+                for entry in &menu.item_rects {
+                    if entry.rect.contains_point(point) {
+                        if let Some(item) = desc.items.get(entry.index) {
+                            if item.kind == ToolbarItemKind::Toggle {
+                                self.toggle(item.id);
+                            }
+                            self.overflow_open = false;
+                            return Some(item.id);
+                        }
+                    }
+                }
+            }
+        }
+        if layout.overflow.is_some_and(|r| r.contains_point(point)) {
+            self.toggle_overflow();
+            return None;
+        }
+        for (idx, rect_opt) in layout.rects.iter().enumerate() {
+            if let Some(r) = rect_opt {
+                if r.contains_point(point) {
+                    if let Some(item) = desc.items.get(idx) {
+                        if item.interactive() {
+                            if item.kind == ToolbarItemKind::Toggle {
+                                self.toggle(item.id);
+                            }
+                            self.overflow_open = false;
+                            return Some(item.id);
+                        }
+                    }
+                }
+            }
+        }
+        self.overflow_open = false;
+        None
     }
 }
 
@@ -488,7 +795,7 @@ pub fn emit_toolbar_item(
     }
 }
 
-/// 输出“»”溢出按钮。
+/// 输出“...”溢出按钮（对齐 Win11 CommandBar 三点更多图标）。
 #[must_use]
 pub fn emit_toolbar_overflow(
     node: u64,
@@ -508,29 +815,15 @@ pub fn emit_toolbar_overflow(
     let mut payloads = Vec::with_capacity(4);
     // WinUI `ControlCornerRadius` = 4。
     primitives.push(outlined(rect, 4.0, fill, Token::NONE, 0.0, 0.0, z));
-    let cx = rect.origin.x + rect.size.x * 0.5;
-    let cy = rect.origin.y + rect.size.y * 0.5;
-    let arm = (rect.size.y * 0.14).clamp(2.5, 4.5);
-    for dx in [-arm * 0.7, arm * 0.5] {
-        curve_stroke(
-            [cx + dx - arm * 0.6, cy - arm],
-            [cx + dx + arm * 0.4, cy],
-            1.5,
-            tokens.icon,
-            z,
-            &mut primitives,
-            &mut payloads,
-        );
-        curve_stroke(
-            [cx + dx + arm * 0.4, cy],
-            [cx + dx - arm * 0.6, cy + arm],
-            1.5,
-            tokens.icon,
-            z,
-            &mut primitives,
-            &mut payloads,
-        );
-    }
+    emit_shell_icon_primitives(
+        ShellIcon::MoreHorizontal,
+        rect,
+        tokens.icon,
+        fill,
+        z + 1,
+        &mut primitives,
+        &mut payloads,
+    );
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)
             .with_shape(Shape::Rounded { radii: [4.0; 4] })
@@ -546,6 +839,65 @@ pub fn emit_toolbar_overflow(
                 .disabled(disabled),
         ),
         focusable: !disabled,
+        ..Default::default()
+    }
+}
+
+/// 输出展开后的 `...` 溢出弹出菜单（含浮层底板、行高光与可点击子命中区）。
+#[must_use]
+pub fn emit_toolbar_overflow_menu(
+    desc: &ToolbarDesc,
+    layout: &ToolbarLayout,
+    state: &ToolbarState,
+    tokens: ToolbarTokens,
+) -> WidgetOutput {
+    if !state.overflow_open {
+        return WidgetOutput::default();
+    }
+    let Some(menu) = layout.overflow_menu_layout(desc) else {
+        return WidgetOutput::default();
+    };
+    let z = desc.z.saturating_add(40);
+    let mut primitives = Vec::with_capacity(1 + menu.item_rects.len());
+    let mut sub_hits = smallvec::SmallVec::with_capacity(menu.item_rects.len());
+    let mut sub_a11y = smallvec::SmallVec::with_capacity(menu.item_rects.len());
+    primitives.push(outlined(
+        menu.popup_rect,
+        8.0,
+        Token::OVERLAY_BG,
+        Token::CARD_BORDER,
+        1.0,
+        4.0,
+        z,
+    ));
+    for entry in &menu.item_rects {
+        let Some(item) = desc.items.get(entry.index) else {
+            continue;
+        };
+        let on = item.kind == ToolbarItemKind::Toggle && state.is_on(item.id);
+        let row_fill = if on { tokens.item_on } else { Token::NONE };
+        primitives.push(outlined(
+            entry.rect,
+            4.0,
+            row_fill,
+            Token::NONE,
+            0.0,
+            0.0,
+            z + 1,
+        ));
+        sub_hits.push(
+            HitRegion::new(item.id, CONTROL_LAYER, u32::from(z + 1), entry.rect)
+                .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                .with_cursor(CursorKind::Pointer),
+        );
+        let mut a11y = A11yNode::new(Role::MenuItem, item.label.clone(), entry.rect).clickable();
+        a11y.selected = on;
+        sub_a11y.push((item.id, a11y));
+    }
+    WidgetOutput {
+        primitives,
+        sub_hits,
+        sub_a11y,
         ..Default::default()
     }
 }
@@ -887,5 +1239,91 @@ mod tests {
         let output = emit_status_segment(&desc, rect, &segment, &[], ToolbarTokens::standard());
         assert_eq!(output.a11y.expect("reachable").role, Role::Label);
         assert!(output.hit.is_none());
+    }
+
+    #[test]
+    fn command_bar_44_48px_metrics_and_pinned_right_overflow_at_960_and_1600() {
+        assert!((44.0..=48.0).contains(&TOOLBAR_HEIGHT));
+        assert!((TOOLBAR_BUTTON - 32.0).abs() < f32::EPSILON);
+
+        let items = vec![
+            ToolbarItem::button(1, "New").with_width(88.0),
+            ToolbarItem::separator(),
+            ToolbarItem::button(2, "Cut").with_width(80.0),
+            ToolbarItem::button(3, "Copy").with_width(80.0),
+            ToolbarItem::button(4, "Paste").with_width(84.0),
+            ToolbarItem::button(5, "Rename").with_width(92.0),
+            ToolbarItem::button(6, "Share").with_width(84.0),
+            ToolbarItem::button(7, "Delete").with_width(88.0),
+            ToolbarItem::separator(),
+            ToolbarItem::button(8, "Sort").with_width(88.0),
+            ToolbarItem::button(9, "View").with_width(88.0),
+            ToolbarItem::button(10, "Filter").with_width(88.0),
+            ToolbarItem::button(11, "Properties").with_width(108.0),
+            ToolbarItem::spacer(),
+            ToolbarItem::toggle(100, "Details")
+                .with_width(96.0)
+                .pinned_right(),
+            ToolbarItem::toggle(101, "Preview")
+                .with_width(96.0)
+                .pinned_right(),
+        ];
+
+        // 1600px 宽屏：所有项均可见，无溢出按钮，右侧固定项紧贴右边界且零裁切
+        let wide_desc =
+            ToolbarDesc::new(Rect::new(0.0, 0.0, 1600.0, TOOLBAR_HEIGHT), items.clone());
+        assert!((4.0..=8.0).contains(&wide_desc.gap));
+        let wide_layout = wide_desc.layout();
+        assert!(wide_layout.overflow.is_none());
+        assert!(wide_layout.hidden.is_empty());
+        let p100_wide = wide_layout.rects[14].expect("pinned 100 at 1600");
+        let p101_wide = wide_layout.rects[15].expect("pinned 101 at 1600");
+        assert!((p101_wide.max().x - 1600.0).abs() < 1e-3);
+        assert!(p100_wide.max().x <= p101_wide.origin.x);
+
+        // 960px 窄窗：中间低频项自动收进 `...` 溢出菜单，右侧固定项零裁切且零重叠
+        let narrow_desc = ToolbarDesc::new(Rect::new(0.0, 0.0, 960.0, TOOLBAR_HEIGHT), items);
+        let narrow_layout = narrow_desc.layout();
+        let ov_r = narrow_layout.overflow.expect("overflow button at 960");
+        assert!(!narrow_layout.hidden.is_empty());
+        let p100 = narrow_layout.rects[14].expect("pinned 100 at 960");
+        let p101 = narrow_layout.rects[15].expect("pinned 101 at 960");
+        assert!(p100.origin.x >= 0.0);
+        assert!(p101.max().x <= 960.0 + 1e-3);
+        assert!(ov_r.max().x <= p100.origin.x + 1e-3);
+        for (idx, r_opt) in narrow_layout.rects.iter().enumerate() {
+            if idx < 14 {
+                if let Some(r) = r_opt {
+                    assert!(
+                        r.max().x <= ov_r.origin.x + 1e-3,
+                        "visible middle item {idx} overlaps overflow button"
+                    );
+                }
+            }
+        }
+
+        // 点击 `...` 展开溢出菜单、验证菜单发射输出并点击其中被折叠项触发对应 id
+        let mut state = ToolbarState::new();
+        assert_eq!(state.handle_click(&narrow_desc, ov_r.center()), None);
+        assert!(state.overflow_open);
+        let menu = narrow_layout
+            .overflow_menu_layout(&narrow_desc)
+            .expect("overflow menu layout");
+        assert!(menu.popup_rect.max().x <= 960.0 + 1e-3);
+        let menu_out = emit_toolbar_overflow_menu(
+            &narrow_desc,
+            &narrow_layout,
+            &state,
+            ToolbarTokens::standard(),
+        );
+        assert!(!menu_out.primitives.is_empty());
+        assert_eq!(menu_out.sub_hits.len(), menu.item_rects.len());
+        let first_entry = menu.item_rects[0];
+        let expected_id = narrow_desc.items[first_entry.index].id;
+        assert_eq!(
+            state.handle_click(&narrow_desc, first_entry.rect.center()),
+            Some(expected_id)
+        );
+        assert!(!state.overflow_open);
     }
 }

@@ -135,6 +135,35 @@ pub struct MicaImage {
 ///
 /// 返回 `None` 表示拿不到静态壁纸或主屏尺寸（调用方回退纯色底）。
 /// 该函数会读盘并做 CPU 密集运算，只应在工作线程调用。
+/// 从内存中的壁纸 RGBA8 像素直接生成 Mica / MicaAlt 纹理（供离屏测试与无盘壁纸路径复用）。
+#[must_use]
+pub fn generate_from_rgba8(
+    wallpaper_width: u32,
+    wallpaper_height: u32,
+    wallpaper_rgba: Vec<u8>,
+    request: &MicaRequest,
+) -> Option<Vec<u8>> {
+    let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(
+        wallpaper_width.max(1),
+        wallpaper_height.max(1),
+        wallpaper_rgba,
+    )?;
+    let wallpaper = DynamicImage::ImageRgba8(buffer);
+    let screen = (request.screen_width.max(1), request.screen_height.max(1));
+    let rendered = render_texture(
+        &wallpaper,
+        screen,
+        (0, 0, screen.0, screen.1),
+        request.max_width.max(1),
+        request.sigma.max(0.0),
+    )?;
+    let tinted = tint(
+        &rendered.blurred,
+        &ToneRecipe::for_material(request.material, request.dark),
+    );
+    Some(tinted.into_raw())
+}
+
 #[must_use]
 pub fn generate(request: &MicaRequest) -> Option<MicaImage> {
     let screen = (request.screen_width.max(1), request.screen_height.max(1));
@@ -364,8 +393,8 @@ impl ToneRecipe {
                     minimum: 22.0,
                     maximum: 40.0,
                     luminance_keep: 0.10,
-                    chroma_keep: 0.16,
-                    chroma_limit: 5.0,
+                    chroma_keep: 0.12,
+                    chroma_limit: 3.5,
                     depth_base: 24.0,
                     depth_keep: 0.75,
                 }
@@ -802,5 +831,29 @@ mod tests {
             len: 300,
         });
         assert!(!base.matches(&repainted));
+    }
+
+    #[test]
+    fn dark_mica_alt_keeps_low_saturation_neutral_gray_over_vivid_wallpaper() {
+        for vivid in [
+            Rgba([255, 0, 0, 255]),
+            Rgba([0, 255, 0, 255]),
+            Rgba([0, 102, 255, 255]),
+            Rgba([255, 0, 255, 255]),
+        ] {
+            let image = ImageBuffer::from_pixel(4, 4, vivid);
+            let tinted = tint_with(&image, MaterialKind::MicaAlt, true);
+            let px = tinted.get_pixel(0, 0).0;
+            let max_c = px[0].max(px[1]).max(px[2]);
+            let min_c = px[0].min(px[1]).min(px[2]);
+            assert!(
+                max_c - min_c <= 8,
+                "dark MicaAlt must suppress vivid wallpaper saturation into neutral gray, got {px:?} for {vivid:?}"
+            );
+            assert!(
+                (20..=40).contains(&max_c),
+                "dark MicaAlt luminance must stay in calm dark band, got {px:?}"
+            );
+        }
     }
 }

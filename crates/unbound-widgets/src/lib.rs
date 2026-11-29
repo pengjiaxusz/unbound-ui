@@ -787,8 +787,9 @@ pub use toggle_button::{
 };
 pub use toolbar::{
     emit_status_bar, emit_status_segment, emit_toolbar, emit_toolbar_item, emit_toolbar_overflow,
-    StatusAlign, StatusBarDesc, StatusSegment, ToolbarDesc, ToolbarItem, ToolbarItemKind,
-    ToolbarLayout, ToolbarState, ToolbarTokens,
+    emit_toolbar_overflow_menu, StatusAlign, StatusBarDesc, StatusSegment, ToolbarDesc,
+    ToolbarItem, ToolbarItemKind, ToolbarLayout, ToolbarOverflowMenuItem,
+    ToolbarOverflowMenuLayout, ToolbarState, ToolbarTokens,
 };
 pub use tooltip::{
     emit_tooltip, wrap_text, TooltipDelay, TooltipDesc, TooltipLayout, TooltipPadding,

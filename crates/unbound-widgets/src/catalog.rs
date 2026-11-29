@@ -2371,6 +2371,12 @@ where
                 10,
             );
             merge_output(&mut out, overflow);
+            let _overflow_menu = crate::toolbar::emit_toolbar_overflow_menu(
+                &desc,
+                &layout,
+                &ToolbarState::new(),
+                ToolbarTokens::standard(),
+            );
             out
         }
         WidgetCatalogId::ToolTip => {
