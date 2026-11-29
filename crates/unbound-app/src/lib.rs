@@ -5143,7 +5143,9 @@ impl<'a> ViewBuilder<'a> {
         clamped_desc.rect = prev_rect;
         let ratio: f32 = {
             let mut store = self.widget_state.borrow_mut();
-            let is_new = store.get::<unbound_widgets::SplitPaneState>(effective_key).is_none();
+            let is_new = store
+                .get::<unbound_widgets::SplitPaneState>(effective_key)
+                .is_none();
             let state = store.entry::<unbound_widgets::SplitPaneState>(effective_key);
             if is_new {
                 *state = unbound_widgets::SplitPaneState::new(
@@ -5160,10 +5162,8 @@ impl<'a> ViewBuilder<'a> {
             RawNodeDesc::container().column()
         };
         if split_pane.desc.rect.width() > 0.0 && split_pane.desc.rect.height() > 0.0 {
-            outer_desc = outer_desc.size(
-                split_pane.desc.rect.width(),
-                split_pane.desc.rect.height(),
-            );
+            outer_desc =
+                outer_desc.size(split_pane.desc.rect.width(), split_pane.desc.rect.height());
         } else {
             outer_desc = outer_desc
                 .width(Dim::percent(100.0))

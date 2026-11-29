@@ -652,7 +652,11 @@ fn l2_consecutive_double_split_reflow_preserves_glyph_uvs_and_clips() {
                 10,
                 false,
                 |ui| {
-                    ui.text(21, format!("Stage {} Left", state.stage), TextStyle::sized(14.0));
+                    ui.text(
+                        21,
+                        format!("Stage {} Left", state.stage),
+                        TextStyle::sized(14.0),
+                    );
                     if state.stage >= 1 {
                         ui.text(22, "First Split Content", TextStyle::sized(14.0));
                     }
@@ -669,9 +673,15 @@ fn l2_consecutive_double_split_reflow_preserves_glyph_uvs_and_clips() {
 
     let mut harness = HeadlessTestHarness::new(DoubleSplitApp, 800, 480);
     harness.step_frames(1, 1.0 / 60.0);
-    harness.key_tap(unbound_app::AppKey::Enter, unbound_app::Modifiers::default());
+    harness.key_tap(
+        unbound_app::AppKey::Enter,
+        unbound_app::Modifiers::default(),
+    );
     harness.step_frames(1, 1.0 / 60.0);
-    harness.key_tap(unbound_app::AppKey::Enter, unbound_app::Modifiers::default());
+    harness.key_tap(
+        unbound_app::AppKey::Enter,
+        unbound_app::Modifiers::default(),
+    );
     harness.step_frames(1, 1.0 / 60.0);
 
     let scene = harness.runtime().scene();
@@ -781,7 +791,11 @@ fn l3_consecutive_double_split_reflow_renders_all_panes_cleanly() {
 
         fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
             ui.dock(30, &state.dock);
-            ui.text(40, format!("Header Stage {}", state.stage), TextStyle::sized(14.0));
+            ui.text(
+                40,
+                format!("Header Stage {}", state.stage),
+                TextStyle::sized(14.0),
+            );
         }
     }
 
@@ -795,17 +809,32 @@ fn l3_consecutive_double_split_reflow_renders_all_panes_cleanly() {
     };
 
     let _f0 = harness.render_frame(1.0 / 60.0).expect("render stage 0");
-    harness.key_tap(unbound_app::AppKey::Enter, unbound_app::Modifiers::default());
+    harness.key_tap(
+        unbound_app::AppKey::Enter,
+        unbound_app::Modifiers::default(),
+    );
     let _f1 = harness.render_frame(1.0 / 60.0).expect("render stage 1");
-    harness.key_tap(unbound_app::AppKey::Enter, unbound_app::Modifiers::default());
+    harness.key_tap(
+        unbound_app::AppKey::Enter,
+        unbound_app::Modifiers::default(),
+    );
     let f2 = harness.render_frame(1.0 / 60.0).expect("render stage 2");
     assert_eq!(f2.width, 800);
     assert_eq!(f2.height, 480);
 
     // 验证三次重排后左半区（pane1）与右半区上下两个窗格（pane2、pane3）标签栏均清晰渲染。
-    harness.assert_region_not_uniform(Rect::new(0.0, 0.0, 380.0, 36.0), "pane1_tab_after_double_split");
-    harness.assert_region_not_uniform(Rect::new(400.0, 0.0, 380.0, 36.0), "pane2_tab_after_double_split");
-    harness.assert_region_not_uniform(Rect::new(400.0, 240.0, 380.0, 36.0), "pane3_tab_after_double_split");
+    harness.assert_region_not_uniform(
+        Rect::new(0.0, 0.0, 380.0, 36.0),
+        "pane1_tab_after_double_split",
+    );
+    harness.assert_region_not_uniform(
+        Rect::new(400.0, 0.0, 380.0, 36.0),
+        "pane2_tab_after_double_split",
+    );
+    harness.assert_region_not_uniform(
+        Rect::new(400.0, 240.0, 380.0, 36.0),
+        "pane3_tab_after_double_split",
+    );
 }
 
 /// L2/L3 回归：验证 `SplitPane` 拖拽调比与 `DockDragProxy` 无外部预塑形字形时的文本可见性。
@@ -839,14 +868,15 @@ fn l3_split_pane_drag_and_drag_proxy_text_visibility() {
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
             let log = Arc::clone(&self.ratio_log);
-            let split = SplitPane::with_rect(Rect::new(0.0, 0.0, 640.0, 360.0), ScrollAxis::Horizontal)
-                .with_ratio(0.5)
-                .with_ratio_bounds(0.25, 0.75)
-                .with_handle_size(8.0)
-                .with_divider_size(2.0)
-                .on_ratio_change(move |r| {
-                    log.lock().expect("lock").push(r);
-                });
+            let split =
+                SplitPane::with_rect(Rect::new(0.0, 0.0, 640.0, 360.0), ScrollAxis::Horizontal)
+                    .with_ratio(0.5)
+                    .with_ratio_bounds(0.25, 0.75)
+                    .with_handle_size(8.0)
+                    .with_divider_size(2.0)
+                    .on_ratio_change(move |r| {
+                        log.lock().expect("lock").push(r);
+                    });
 
             ui.split_pane_with(
                 10,
@@ -879,7 +909,9 @@ fn l3_split_pane_drag_and_drag_proxy_text_visibility() {
         Err(err) => panic!("unexpected L3 init error: {err}"),
     };
 
-    let frame1 = harness.render_frame(1.0 / 60.0).expect("render initial frame");
+    let frame1 = harness
+        .render_frame(1.0 / 60.0)
+        .expect("render initial frame");
     assert_eq!(frame1.width, 640);
 
     // 验证 DockDragProxy 悬浮卡片区域已渲染非均匀像素（背景/边框/文本）。
@@ -891,7 +923,9 @@ fn l3_split_pane_drag_and_drag_proxy_text_visibility() {
     // 拖拽 SplitPane 分隔条（x=320 -> x=460）。
     harness.drag(Vec2::new(320.0, 180.0), Vec2::new(460.0, 180.0), 4);
 
-    let _frame2 = harness.render_frame(1.0 / 60.0).expect("render after split drag");
+    let _frame2 = harness
+        .render_frame(1.0 / 60.0)
+        .expect("render after split drag");
     let ratios = ratio_log.lock().expect("lock");
     assert!(
         !ratios.is_empty(),
@@ -945,10 +979,7 @@ fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear()
             );
             // 融合标签栏（TabViewStyle::ShellChrome）
             let tabs = TabsDesc::new(Rect::new(8.0, 0.0, 420.0, 40.0), &[])
-                .with_items(vec![
-                    TabItem::new(101, "Alpha"),
-                    TabItem::new(102, "Beta"),
-                ])
+                .with_items(vec![TabItem::new(101, "Alpha"), TabItem::new(102, "Beta")])
                 .with_style(TabViewStyle::ShellChrome)
                 .with_width_mode(TabWidthMode::adaptive_default());
             ui.tabs(20, tabs);

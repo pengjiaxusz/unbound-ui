@@ -4172,7 +4172,9 @@ where
             let sc_r = Rect::new(
                 o.x,
                 o.y,
-                rect.size.x.min(crate::settings_card::SETTINGS_CARD_DEFAULT_WIDTH),
+                rect.size
+                    .x
+                    .min(crate::settings_card::SETTINGS_CARD_DEFAULT_WIDTH),
                 crate::settings_card::SETTINGS_CARD_MIN_HEIGHT,
             );
             let desc = crate::settings_card::SettingsCardDesc::new(sc_r, "SettingsCard")
@@ -4200,12 +4202,7 @@ where
                 crate::settings_card::SETTINGS_CARD_HEADER_FONT_SIZE,
             );
             crate::settings_card::emit_settings_card(
-                node,
-                &desc,
-                state,
-                &h_glyphs,
-                &d_glyphs,
-                &a_glyphs,
+                node, &desc, state, &h_glyphs, &d_glyphs, &a_glyphs,
             )
         }
         WidgetCatalogId::SettingsExpander => {
@@ -4225,14 +4222,17 @@ where
             let se_r = Rect::new(
                 o.x,
                 o.y,
-                rect.size.x.min(crate::settings_card::SETTINGS_CARD_DEFAULT_WIDTH),
+                rect.size
+                    .x
+                    .min(crate::settings_card::SETTINGS_CARD_DEFAULT_WIDTH),
                 total_h,
             );
-            let desc = crate::settings_expander::SettingsExpanderDesc::new(se_r, "SettingsExpander")
-                .with_description("Expandable group with nested setting rows")
-                .with_icon(crate::shell::ShellIcon::Layers)
-                .expanded(expanded)
-                .with_items(items);
+            let desc =
+                crate::settings_expander::SettingsExpanderDesc::new(se_r, "SettingsExpander")
+                    .with_description("Expandable group with nested setting rows")
+                    .with_icon(crate::shell::ShellIcon::Layers)
+                    .expanded(expanded)
+                    .with_items(items);
             let header_r = desc.header_rect();
             let text_x = desc.text_left_x();
             let mut out = WidgetOutput::default();
@@ -4270,7 +4270,11 @@ where
             crate::shell::emit_shell_icon_primitives(
                 crate::shell::ShellIcon::Layers,
                 desc.icon_rect(),
-                if state.disabled { Token::TEXT_DISABLED } else { Token::TEXT_PRIMARY },
+                if state.disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_PRIMARY
+                },
                 Token::CARD_BG,
                 desc.z + 1,
                 &mut out.primitives,
@@ -4283,7 +4287,11 @@ where
                     crate::shell::ShellIcon::ChevronDown
                 },
                 desc.chevron_rect(),
-                if state.disabled { Token::TEXT_DISABLED } else { Token::TEXT_SECONDARY },
+                if state.disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_SECONDARY
+                },
                 Token::CARD_BG,
                 desc.z + 1,
                 &mut out.primitives,
@@ -4291,14 +4299,22 @@ where
             );
             crate::primitive::glyphs(
                 &h_glyphs,
-                if state.disabled { Token::TEXT_DISABLED } else { Token::TEXT_PRIMARY },
+                if state.disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_PRIMARY
+                },
                 desc.z + 2,
                 &mut out.primitives,
                 &mut out.payloads,
             );
             crate::primitive::glyphs(
                 &d_glyphs,
-                if state.disabled { Token::TEXT_DISABLED } else { Token::TEXT_SECONDARY },
+                if state.disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_SECONDARY
+                },
                 desc.z + 2,
                 &mut out.primitives,
                 &mut out.payloads,
@@ -4331,7 +4347,11 @@ where
                     );
                     crate::primitive::glyphs(
                         &ig,
-                        if state.disabled { Token::TEXT_DISABLED } else { Token::TEXT_PRIMARY },
+                        if state.disabled {
+                            Token::TEXT_DISABLED
+                        } else {
+                            Token::TEXT_PRIMARY
+                        },
                         desc.z + 2,
                         &mut out.primitives,
                         &mut out.payloads,
@@ -4347,12 +4367,21 @@ where
                 state.focused && !state.disabled,
             ));
             out.hit = (!state.disabled).then(|| {
-                unbound_input::HitRegion::new(node, crate::switch::CONTROL_LAYER, u32::from(desc.z + 1), header_r)
-                    .with_cursor(unbound_input::CursorKind::Pointer)
+                unbound_input::HitRegion::new(
+                    node,
+                    crate::switch::CONTROL_LAYER,
+                    u32::from(desc.z + 1),
+                    header_r,
+                )
+                .with_cursor(unbound_input::CursorKind::Pointer)
             });
-            let mut a11y = unbound_a11y::A11yNode::new(accesskit::Role::DisclosureTriangle, desc.header.clone(), header_r)
-                .with_description(desc.description.clone())
-                .disabled(state.disabled);
+            let mut a11y = unbound_a11y::A11yNode::new(
+                accesskit::Role::DisclosureTriangle,
+                desc.header.clone(),
+                header_r,
+            )
+            .with_description(desc.description.clone())
+            .disabled(state.disabled);
             a11y.expanded = Some(desc.expanded);
             a11y.focusable = !state.disabled;
             out.a11y = Some(a11y);

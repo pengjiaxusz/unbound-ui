@@ -498,11 +498,7 @@ impl<A: Application> OffscreenTestHarness<A> {
 
             let mut appearance = crate::appearance::WindowAppearance::new();
             appearance.set_host_clear_alpha(self.runtime.clear_alpha());
-            let caps = crate::appearance::AppearanceCaps::new(
-                Some(26100),
-                true,
-                true,
-            );
+            let caps = crate::appearance::AppearanceCaps::new(Some(26100), true, true);
             let _ = appearance.set_intent(
                 self.runtime.backdrop_intent(),
                 caps,

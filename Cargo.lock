@@ -1472,6 +1472,7 @@ dependencies = [
  "png",
  "raw-window-handle",
  "rustc-hash",
+ "serde_json",
  "slotmap",
  "unbound-a11y",
  "unbound-abi",

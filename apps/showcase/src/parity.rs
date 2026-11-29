@@ -3625,26 +3625,46 @@ fn emit_case(
             fixture.total_size
         }
         "SettingsCard" => {
-            let w = if rect.width() > 0.0 { rect.width() } else { 420.0 };
-            let r = Rect::new(rect.origin.x, rect.origin.y, w, unbound_widgets::SETTINGS_CARD_MIN_HEIGHT);
+            let w = if rect.width() > 0.0 {
+                rect.width()
+            } else {
+                420.0
+            };
+            let r = Rect::new(
+                rect.origin.x,
+                rect.origin.y,
+                w,
+                unbound_widgets::SETTINGS_CARD_MIN_HEIGHT,
+            );
             let desc = unbound_widgets::SettingsCardDesc::new(r, "SettingsCard")
                 .with_description("Configure application behavior and preferences")
                 .with_action_label("Enabled")
                 .click_enabled(false)
                 .disabled(control.disabled);
-            let mut out = unbound_widgets::shape_and_emit_settings_card(700, &desc, control, text_ctx);
+            let mut out =
+                unbound_widgets::shape_and_emit_settings_card(700, &desc, control, text_ctx);
             push(scene, std::mem::take(&mut out));
             r.size
         }
         "SettingsExpander" => {
-            let w = if rect.width() > 0.0 { rect.width() } else { 420.0 };
+            let w = if rect.width() > 0.0 {
+                rect.width()
+            } else {
+                420.0
+            };
             let expanded = true;
             let items = vec![
                 unbound_widgets::SettingsExpanderItem::new("First option").with_action_label("On"),
-                unbound_widgets::SettingsExpanderItem::new("Second option").with_action_label("Auto"),
+                unbound_widgets::SettingsExpanderItem::new("Second option")
+                    .with_action_label("Auto"),
             ];
             let mut desc = unbound_widgets::SettingsExpanderDesc::new(
-                Rect::new(rect.origin.x, rect.origin.y, w, unbound_widgets::SETTINGS_CARD_MIN_HEIGHT),
+                Rect::new(
+                    rect.origin.x,
+                    rect.origin.y,
+                    w,
+                    unbound_widgets::SETTINGS_CARD_MIN_HEIGHT,
+                ),
                 "SettingsExpander",
             )
             .with_description("Expandable group with nested setting rows")
@@ -3653,7 +3673,8 @@ fn emit_case(
             .with_items(items);
             let h = desc.total_height();
             desc.rect.size.y = h;
-            let mut out = unbound_widgets::shape_and_emit_settings_expander(700, &desc, control, text_ctx);
+            let mut out =
+                unbound_widgets::shape_and_emit_settings_expander(700, &desc, control, text_ctx);
             push(scene, std::mem::take(&mut out));
             Vec2::new(w, h)
         }

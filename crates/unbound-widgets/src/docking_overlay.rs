@@ -1400,16 +1400,16 @@ pub fn emit_drag_proxy_with_text(
             let bottom_h = (rect.max().y - bottom_y - 3.0).max(11.0);
 
             let mut title_w = text_w;
-            if let Some(badge) = proxy.badge.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+            if let Some(badge) = proxy
+                .badge
+                .as_deref()
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+            {
                 let badge_m = ctx.measure_line(badge, 10.5, 600);
                 let badge_w = badge_m.x.min(text_w * 0.45);
                 if badge_w > 4.0 {
-                    let badge_rect = Rect::new(
-                        text_x + text_w - badge_w,
-                        top_y,
-                        badge_w,
-                        top_h,
-                    );
+                    let badge_rect = Rect::new(text_x + text_w - badge_w, top_y, badge_w, top_h);
                     let badge_quads = ctx.shape_line_ellipsized(
                         badge,
                         badge_rect,
@@ -1419,13 +1419,7 @@ pub fn emit_drag_proxy_with_text(
                         AlignY::Middle,
                     );
                     if !badge_quads.is_empty() {
-                        glyphs(
-                            &badge_quads,
-                            border,
-                            z,
-                            &mut primitives,
-                            &mut payloads,
-                        );
+                        glyphs(&badge_quads, border, z, &mut primitives, &mut payloads);
                     }
                     title_w = (text_w - badge_w - 6.0).max(0.0);
                 }
@@ -1794,7 +1788,10 @@ mod tests {
     #[test]
     fn drag_proxy_new_has_non_empty_default_hint_and_text_fallback() {
         let proxy = DockDragProxy::new("Tab Alpha", Vec2::new(120.0, 80.0));
-        assert!(!proxy.hint.trim().is_empty(), "default hint must be non-empty");
+        assert!(
+            !proxy.hint.trim().is_empty(),
+            "default hint must be non-empty"
+        );
         assert_eq!(proxy.effective_hint(), "Dock Here");
 
         let detached = DockDragProxy::new("   ", Vec2::new(120.0, 80.0))
@@ -1825,12 +1822,14 @@ mod tests {
             Some(&mut ctx),
             100,
         );
-        assert!(out.primitives.len() >= 2, "drag proxy card must emit background/border");
+        assert!(
+            out.primitives.len() >= 2,
+            "drag proxy card must emit background/border"
+        );
         let _glyph_count = out
             .primitives
             .iter()
             .filter(|p| p.prim_type() == PrimType::Glyph)
             .count();
     }
-
 }

@@ -810,7 +810,9 @@ pub const fn component_description_localized(
         WidgetCatalogId::ListView => "基于树状数组（Fenwick）的变高虚拟列表行。",
         WidgetCatalogId::Expander => "带平滑弹簧展开进度的单节折叠面板。",
         WidgetCatalogId::SettingsCard => "对齐 Windows Community Toolkit 的 Win11 设置项卡片。",
-        WidgetCatalogId::SettingsExpander => "带头部卡片与可展开分隔子项列表的 Win11 设置折叠容器。",
+        WidgetCatalogId::SettingsExpander => {
+            "带头部卡片与可展开分隔子项列表的 Win11 设置折叠容器。"
+        }
         WidgetCatalogId::Masonry => "最短列自适应瀑布流网格与固定比例盒。",
         WidgetCatalogId::PipsPager => "带省略号折叠与页容量信息的页码导航条。",
         WidgetCatalogId::PasswordBox => "带按住显密按钮的掩码密码输入框。",
