@@ -22,7 +22,7 @@ use unbound_widgets::curve_editor::CurveEditorState;
 use unbound_widgets::progress::ProgressState;
 use unbound_widgets::text_input::TextEditState;
 use unbound_widgets::{
-    CalendarSelectionMode, CalendarState, ControlCategory, ControlClass, DatePickerDesc, NaiveDate,
+    CalendarSelectionMode, CalendarState, ControlCategory, ControlClass, ControlOrigin, DatePickerDesc, NaiveDate,
     WidgetCatalogId,
 };
 use unbound_world::virtualize::{VirtualList, WindowUpdate};
@@ -397,6 +397,16 @@ fn procedural_tile_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
 
 /// 完整的展厅状态。
 #[derive(Debug)]
+/// 侧边栏组件目录导航视图模式（ADR-0048）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub enum NavTreeMode {
+    /// 按 10 大功能分类分组浏览。
+    #[default]
+    ByCategory,
+    /// 按具体出处项目（`ControlOrigin`）分组浏览。
+    ByOrigin,
+}
+
 pub struct GalleryState {
     pub active_page: PageId,
     /// 用户的后景选择：材质种类与来源两个正交维度。
@@ -434,8 +444,14 @@ pub struct GalleryState {
     pub active_component: Option<WidgetCatalogId>,
     /// 当浏览分类索引页时记录当前激活的功能分类；`None` 表示 All Controls 总览页。
     pub active_category: Option<ControlCategory>,
+    /// 侧边栏组件树视图模式（按功能分类 / 按组件来历）。
+    pub nav_tree_mode: NavTreeMode,
+    /// 当按组件来历浏览具体出处分组时记录当前激活的 `ControlOrigin`。
+    pub active_origin: Option<ControlOrigin>,
     /// 分类索引页的来源层级筛选；`None` 表示全部。
     pub control_origin_filter: Option<ControlClass>,
+    /// 分类索引页的具体出处项目筛选；`None` 表示全部。
+    pub control_specific_origin_filter: Option<ControlOrigin>,
     /// 最近访问的目录控件列表（头部最新，上限 12 项）。
     pub recent_controls: VecDeque<WidgetCatalogId>,
     /// 用户星标收藏的目录控件列表。
@@ -504,7 +520,10 @@ impl Default for GalleryState {
             window_screen_rect: None,
             active_component: None,
             active_category: None,
+            nav_tree_mode: NavTreeMode::ByCategory,
+            active_origin: None,
             control_origin_filter: None,
+            control_specific_origin_filter: None,
             recent_controls: VecDeque::new(),
             favorite_controls: Vec::new(),
             home_quick_tab: 0,
@@ -927,11 +946,14 @@ impl GalleryState {
         if self.active_page != page
             || self.active_component.is_some()
             || self.active_category.is_some()
+            || self.active_origin.is_some()
         {
             self.active_page = page;
             self.active_component = None;
             self.active_category = None;
+            self.active_origin = None;
             self.control_origin_filter = None;
+            self.control_specific_origin_filter = None;
             self.content_scroll = 0.0;
             self.demo.modal_open = false;
             self.demo.dropdown_open = false;
@@ -947,7 +969,26 @@ impl GalleryState {
         self.active_page = PageId::Components;
         self.active_component = None;
         self.active_category = category;
+        self.active_origin = None;
         self.control_origin_filter = None;
+        self.control_specific_origin_filter = None;
+        self.content_scroll = 0.0;
+        self.demo.modal_open = false;
+        self.demo.dropdown_open = false;
+        self.lang_dropdown_open = false;
+        self.zoom_dropdown_open = false;
+        self.blur_editors();
+        self.bump();
+    }
+
+    /// 导航到指定具体出处项目索引页。
+    pub fn navigate_to_origin(&mut self, origin: ControlOrigin) {
+        self.active_page = PageId::Components;
+        self.active_component = None;
+        self.active_category = None;
+        self.active_origin = Some(origin);
+        self.control_origin_filter = None;
+        self.control_specific_origin_filter = Some(origin);
         self.content_scroll = 0.0;
         self.demo.modal_open = false;
         self.demo.dropdown_open = false;
@@ -962,6 +1003,7 @@ impl GalleryState {
         self.active_page = PageId::Components;
         self.active_component = Some(id);
         self.active_category = Some(id.category());
+        self.active_origin = Some(id.origin());
         self.content_scroll = 0.0;
         self.recent_controls.retain(|&existing| existing != id);
         self.recent_controls.push_front(id);
