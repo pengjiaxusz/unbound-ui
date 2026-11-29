@@ -3629,9 +3629,8 @@ fn emit_case(
             let r = Rect::new(rect.origin.x, rect.origin.y, w, unbound_widgets::SETTINGS_CARD_MIN_HEIGHT);
             let desc = unbound_widgets::SettingsCardDesc::new(r, "SettingsCard")
                 .with_description("Configure application behavior and preferences")
-                .with_icon(unbound_widgets::ShellIcon::Grid)
                 .with_action_label("Enabled")
-                .click_enabled(true)
+                .click_enabled(false)
                 .disabled(control.disabled);
             let mut out = unbound_widgets::shape_and_emit_settings_card(700, &desc, control, text_ctx);
             push(scene, std::mem::take(&mut out));
@@ -3649,7 +3648,6 @@ fn emit_case(
                 "SettingsExpander",
             )
             .with_description("Expandable group with nested setting rows")
-            .with_icon(unbound_widgets::ShellIcon::Layers)
             .expanded(expanded)
             .disabled(control.disabled)
             .with_items(items);

@@ -1096,18 +1096,14 @@ internal static class Catalog
                     Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
                     BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
                 };
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var icon = new FontIcon { Glyph = "\uE713", FontSize = 18, Margin = new Thickness(0, 0, 16, 0), VerticalAlignment = VerticalAlignment.Center };
-                Grid.SetColumn(icon, 0);
                 var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
                 stack.Children.Add(new TextBlock { Text = "SettingsCard" });
                 stack.Children.Add(new TextBlock { Text = "Configure application behavior and preferences", Opacity = 0.72, FontSize = 12 });
-                Grid.SetColumn(stack, 1);
+                Grid.SetColumn(stack, 0);
                 var action = new TextBlock { Text = "Enabled", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
-                Grid.SetColumn(action, 2);
-                grid.Children.Add(icon);
+                Grid.SetColumn(action, 1);
                 grid.Children.Add(stack);
                 grid.Children.Add(action);
                 element = grid;
@@ -1123,7 +1119,23 @@ internal static class Catalog
                     VerticalAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     Padding = new Thickness(0),
-                    Header = new TextBlock { Text = "SettingsExpander" },
+                    Header = new Grid
+                    {
+                        Height = 66,
+                        Children =
+                        {
+                            new StackPanel
+                            {
+                                VerticalAlignment = VerticalAlignment.Center,
+                                Spacing = 2,
+                                Children =
+                                {
+                                    new TextBlock { Text = "SettingsExpander" },
+                                    new TextBlock { Text = "Expandable group with nested setting rows", Opacity = 0.72, FontSize = 12 },
+                                }
+                            }
+                        }
+                    },
                 };
                 var items = new StackPanel { Spacing = 0 };
                 items.Children.Add(new Border { Height = 52, Padding = new Thickness(16, 0, 16, 0), Child = new TextBlock { Text = "First option", VerticalAlignment = VerticalAlignment.Center } });
