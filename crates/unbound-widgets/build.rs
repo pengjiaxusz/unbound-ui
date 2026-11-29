@@ -40,6 +40,8 @@ fn main() {
         "procedural_grid",
         "shell",
         "slot_fixture",
+        "surface_fill",
+        "tiling",
         "title_bar",
     ];
 
