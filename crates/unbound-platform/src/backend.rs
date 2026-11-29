@@ -142,6 +142,58 @@ pub trait PlatformApp {
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
         let _ = waker;
     }
+
+    /// 查询进程级拖拽仲裁器当前是否处于激活态（`ActiveDragKind != None`）。
+    ///
+    /// 供管理员模式 30ms 非侵入式外部拖入悬停轮询执行双门禁检查，避免内部拖拽期间误触发外部提示。
+    fn is_internal_drag_active(&self) -> bool {
+        false
+    }
+
+    /// 管理员降级模式下由 30ms 非侵入式悬停轮询检测到的外部拖拽悬停变化回调。
+    fn on_elevated_drag_hover(
+        &mut self,
+        window: &NativeWindow,
+        hovering: bool,
+        cursor_screen: (i32, i32),
+    ) {
+        let _ = (window, hovering, cursor_screen);
+    }
+
+    /// 收到跨程序拖入的多形态标准载荷（含 `Files` / `Text` / `Url`）时的结构化回调。
+    ///
+    /// `dropped == false` 表示悬停进入/更新，`dropped == true` 表示已释放投递。
+    fn on_inbound_drag_payload(
+        &mut self,
+        window: &NativeWindow,
+        payload: &crate::drag_bridge::PlatformDragPayload,
+        dropped: bool,
+    ) {
+        let _ = (window, payload, dropped);
+    }
+}
+
+/// 纯逻辑判定是否应拦截并抑制 `WM_MOUSELEAVE` / `WM_NCMOUSELEAVE` 假性离窗事件。
+///
+/// 拖拽期或鼠标按键按下持有原生 `SetCapture` 时，指针快速移出窗口客户区会触发系统离窗通知；
+/// 若将其翻译为离窗事件会错误中断拖拽，因此只要窗口仍持有捕获或指针仍在客户区内均予以拦截。
+#[must_use]
+pub const fn should_suppress_mouse_leave(has_capture: bool, inside_client: bool) -> bool {
+    has_capture || inside_client
+}
+
+/// 纯逻辑判定是否应吞掉 `WM_SYSKEYUP` 防止 `Alt` 激活系统菜单并劫持焦点。
+///
+/// 匹配 `VK_MENU (0x12)`、`VK_LMENU (0xA4)` 与 `VK_RMENU (0xA5)`。
+#[must_use]
+pub const fn should_swallow_sys_key_up(vk: u16) -> bool {
+    matches!(vk, 0x12 | 0xA4 | 0xA5)
+}
+
+/// 纯逻辑判定是否应吞掉 `WM_SYSCOMMAND`（拦截 `SC_KEYMENU = 0xF100`，放行 `SC_CLOSE` 等常规命令）。
+#[must_use]
+pub const fn should_swallow_sys_command(wparam_raw: usize) -> bool {
+    ((wparam_raw & 0xFFF0) as u32) == 0xF100
 }
 
 /// 平台窗口：持有初始窗口配置与原生 Win32 事件循环。
@@ -395,13 +447,13 @@ mod win32 {
         IMR_QUERYCHARPOSITION,
     };
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, MapVirtualKeyW, ReleaseCapture,
+        GetCapture, GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, MapVirtualKeyW, ReleaseCapture,
         SetCapture, ToUnicode, TrackMouseEvent, MAPVK_VSC_TO_VK, TME_LEAVE, TME_NONCLIENT,
         TRACKMOUSEEVENT, VK_APPS, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
         VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR,
         VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
     };
-    use ::windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
+    use ::windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
     use ::windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
         GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsZoomed, LoadCursorW,
@@ -412,14 +464,14 @@ mod win32 {
         HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE,
         NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED,
         SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-        SW_SHOW, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_DESTROY,
+        SW_SHOW, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
         WM_DPICHANGED, WM_DROPFILES, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
         WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
         WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
         WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE,
         WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
         WM_NCMOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
-        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
         WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST,
     };
 
@@ -876,9 +928,60 @@ mod win32 {
         tracking_leave: std::cell::Cell<bool>,
         minimized: std::cell::Cell<bool>,
         last_modifiers: std::cell::Cell<Modifiers>,
+        is_ghost: bool,
+        mouse_down_inside: std::cell::Cell<bool>,
+        inbound_drop_reg: std::cell::Cell<Option<crate::drag_bridge::InboundDropRegistration>>,
+        inbound_payloads: RefCell<Vec<(crate::drag_bridge::PlatformDragPayload, bool)>>,
         events: RefCell<Vec<PlatformEvent>>,
         redraw_requested: Arc<AtomicBool>,
         destroyed: Arc<AtomicBool>,
+    }
+
+    struct WindowDropSink {
+        user_data: std::rc::Weak<WindowUserData>,
+    }
+
+    impl crate::drag_bridge::InboundDropSink for WindowDropSink {
+        fn on_hover(&self, payload: crate::drag_bridge::PlatformDragPayload) {
+            let Some(data) = self.user_data.upgrade() else {
+                return;
+            };
+            {
+                let mut events = data.events.borrow_mut();
+                for path in &payload.files {
+                    events.push(PlatformEvent::FileHover(path.clone()));
+                }
+            }
+            data.inbound_payloads.borrow_mut().push((payload, false));
+            data.redraw_requested.store(true, Ordering::Release);
+        }
+
+        fn on_leave(&self) {
+            let Some(data) = self.user_data.upgrade() else {
+                return;
+            };
+            data.events
+                .borrow_mut()
+                .push(PlatformEvent::FileHoverCancelled);
+            data.inbound_payloads
+                .borrow_mut()
+                .push((crate::drag_bridge::PlatformDragPayload::default(), false));
+            data.redraw_requested.store(true, Ordering::Release);
+        }
+
+        fn on_drop(&self, payload: crate::drag_bridge::PlatformDragPayload) {
+            let Some(data) = self.user_data.upgrade() else {
+                return;
+            };
+            {
+                let mut events = data.events.borrow_mut();
+                for path in &payload.files {
+                    events.push(PlatformEvent::FileDrop(path.clone()));
+                }
+            }
+            data.inbound_payloads.borrow_mut().push((payload, true));
+            data.redraw_requested.store(true, Ordering::Release);
+        }
     }
 
     /// 探测指定 Win32 窗口是否处于最小化、`DWMWA_CLOAKED` 或被上方至多 64 层不透明窗口完全遮挡。
@@ -938,7 +1041,11 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_NCHITTEST => {
-                if !data.decorations && data.resizable && !unsafe { IsZoomed(hwnd) }.as_bool() {
+                if !data.decorations {
+                    if !data.resizable || unsafe { IsZoomed(hwnd) }.as_bool() {
+                        // 最大化或不可缩放无边框窗一律返回 HTCLIENT，严禁返回 HTCAPTION。
+                        return LRESULT(HTCLIENT as isize);
+                    }
                     let screen_x = (lparam.0 & 0xFFFF) as i16 as i32;
                     let screen_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                     let mut pt = POINT {
@@ -1042,6 +1149,9 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_DESTROY => {
+                if let Some(reg) = data.inbound_drop_reg.take() {
+                    crate::drag_bridge::revoke_inbound_drop_bridge(hwnd.0 as isize, reg);
+                }
                 data.destroyed.store(true, Ordering::Release);
                 unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1184,6 +1294,7 @@ mod win32 {
             }
             WM_MOUSELEAVE => {
                 data.tracking_leave.set(false);
+                let has_capture = unsafe { GetCapture() } == hwnd;
                 let mut pt = POINT::default();
                 let mut rect = RECT::default();
                 let inside_client = unsafe {
@@ -1195,7 +1306,7 @@ mod win32 {
                         && pt.y >= rect.top
                         && pt.y < rect.bottom
                 };
-                if !inside_client {
+                if !should_suppress_mouse_leave(has_capture, inside_client) {
                     data.events
                         .borrow_mut()
                         .push(PlatformEvent::CursorMoved { x: -1.0, y: -1.0 });
@@ -1225,12 +1336,21 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_NCMOUSELEAVE => {
-                data.events
-                    .borrow_mut()
-                    .push(PlatformEvent::CursorMoved { x: -1.0, y: -1.0 });
+                let has_capture = unsafe { GetCapture() } == hwnd;
+                if !should_suppress_mouse_leave(has_capture, false) {
+                    data.events
+                        .borrow_mut()
+                        .push(PlatformEvent::CursorMoved { x: -1.0, y: -1.0 });
+                }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
+            WM_CAPTURECHANGED => {
+                data.mouse_down_inside.set(false);
+                data.tracking_leave.set(false);
+                LRESULT(0)
+            }
             WM_LBUTTONDOWN => {
+                data.mouse_down_inside.set(true);
                 let _ = unsafe { SetCapture(hwnd) };
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Pressed,
@@ -1239,7 +1359,12 @@ mod win32 {
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
-                let _ = unsafe { ReleaseCapture() };
+                data.mouse_down_inside.set(false);
+                // 仅在无其他鼠标键按住时释放捕获，避免多键拖拽提前丢失捕获。
+                const MK_OTHER_BUTTONS: usize = 0x0002 | 0x0010; // MK_RBUTTON | MK_MBUTTON
+                if (wparam.0 & MK_OTHER_BUTTONS) == 0 && unsafe { GetCapture() } == hwnd {
+                    let _ = unsafe { ReleaseCapture() };
+                }
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Released,
                     button: MouseButton::Left,
@@ -1362,12 +1487,21 @@ mod win32 {
                     scan_code,
                     physical_key,
                 });
-                // 必须交由 DefWindowProcW 处理 WM_SYSKEYDOWN / WM_SYSKEYUP，
-                // 才能保障 Alt+F4 -> SC_CLOSE -> WM_CLOSE 与 Alt+Space 系统菜单正常触发。
+                // 吞掉 WM_SYSKEYUP(VK_MENU / VK_LMENU / VK_RMENU)，防止裸 Alt 激活系统菜单劫持焦点；
+                // 其余系统键（如 Alt+F4 -> SC_CLOSE -> WM_CLOSE）继续交由 DefWindowProcW 处理。
+                if msg == WM_SYSKEYUP && should_swallow_sys_key_up(vk) {
+                    return LRESULT(0);
+                }
                 if msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP {
                     return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
                 }
                 LRESULT(0)
+            }
+            WM_SYSCOMMAND => {
+                if should_swallow_sys_command(wparam.0) {
+                    return LRESULT(0);
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_CHAR | WM_SYSCHAR => {
                 // Alt+F4 等系统字符交由 DefWindowProcW
@@ -1511,20 +1645,28 @@ mod win32 {
             WM_DROPFILES => {
                 let hdrop = HDROP(wparam.0 as *mut c_void);
                 let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
+                let mut dropped_paths = Vec::with_capacity(count as usize);
                 for i in 0..count {
                     let len = unsafe { DragQueryFileW(hdrop, i, None) };
                     if len > 0 {
                         let mut buf = vec![0u16; (len + 1) as usize];
                         let copied = unsafe { DragQueryFileW(hdrop, i, Some(&mut buf)) };
                         if copied > 0 {
-                            let path = String::from_utf16_lossy(&buf[..copied as usize]);
+                            let path = PathBuf::from(String::from_utf16_lossy(&buf[..copied as usize]));
+                            dropped_paths.push(path.clone());
                             data.events
                                 .borrow_mut()
-                                .push(PlatformEvent::FileDrop(PathBuf::from(path)));
+                                .push(PlatformEvent::FileDrop(path));
                         }
                     }
                 }
                 unsafe { DragFinish(hdrop) };
+                if !dropped_paths.is_empty() {
+                    data.inbound_payloads.borrow_mut().push((
+                        crate::drag_bridge::PlatformDragPayload::from_files(dropped_paths),
+                        true,
+                    ));
+                }
                 LRESULT(0)
             }
             WM_APP_WAKE => {
@@ -1620,6 +1762,10 @@ mod win32 {
             tracking_leave: std::cell::Cell::new(false),
             minimized: std::cell::Cell::new(false),
             last_modifiers: std::cell::Cell::new(Modifiers::default()),
+            is_ghost: config.role == crate::floating::WindowRole::Ghost,
+            mouse_down_inside: std::cell::Cell::new(false),
+            inbound_drop_reg: std::cell::Cell::new(None),
+            inbound_payloads: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
             redraw_requested: Arc::clone(&redraw_requested),
             destroyed: Arc::clone(&destroyed),
@@ -1652,7 +1798,18 @@ mod win32 {
 
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&user_data) as isize);
-            DragAcceptFiles(hwnd, true);
+        }
+        // 幽灵覆盖窗不作为跨程序拖放目标，避免干扰下层真实窗口。
+        if config.role != crate::floating::WindowRole::Ghost {
+            let elevation = crate::drag_bridge::current_process_elevation();
+            let reg = crate::drag_bridge::install_inbound_drop_bridge(
+                hwnd.0 as isize,
+                elevation,
+                WindowDropSink {
+                    user_data: Rc::downgrade(&user_data),
+                },
+            );
+            user_data.inbound_drop_reg.set(Some(reg));
         }
 
         if !config.decorations {
@@ -1886,6 +2043,10 @@ mod win32 {
             tracking_leave: std::cell::Cell::new(false),
             minimized: std::cell::Cell::new(false),
             last_modifiers: std::cell::Cell::new(Modifiers::default()),
+            is_ghost: true,
+            mouse_down_inside: std::cell::Cell::new(false),
+            inbound_drop_reg: std::cell::Cell::new(None),
+            inbound_payloads: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
             redraw_requested: Arc::clone(&redraw_requested),
             destroyed: Arc::clone(&destroyed),
@@ -2018,6 +2179,9 @@ mod win32 {
             // SAFETY: 必须在创建窗口、泵消息的同一线程、且在输入法首次激活之前调用。
             let result = unsafe { OleInitialize(None) };
             let initialized = result.is_ok();
+            // 启动早期初始化 COM Low Mandatory Label（S:(ML;;NW;;;LW)），
+            // 解决高权限管理员进程向普通权限外部程序外拖时回调 IDataObject 触发 RPC_E_ACCESS_DENIED。
+            let _ = crate::ole_drag::init_com_low_mandatory_security();
             let code = result.as_ref().err().map_or(0, |err| err.code().0);
             ime_trace(format!(
                 "OleInitialize hr=0x{code:08X} ok={initialized} (0x80010106=thread already STA)"
@@ -2097,6 +2261,10 @@ mod win32 {
         let mut last_occlusion_probe = Instant::now();
         const OCCLUSION_PROBE_INTERVAL: Duration =
             crate::overlay_host::DEFAULT_OCCLUSION_POLL_INTERVAL;
+        let elevated_drop_fallback = crate::drag_bridge::select_inbound_drop_strategy(
+            crate::drag_bridge::current_process_elevation(),
+        ) == crate::drag_bridge::InboundDropStrategy::ElevatedWmDropFilesFallback;
+        let mut elevated_hover_poller = crate::drag_bridge::ElevatedDropHoverPoller::new();
 
         'main_loop: while !windows.is_empty() {
             let mut modal_exit = false;
@@ -2170,11 +2338,20 @@ mod win32 {
                         break;
                     }
 
+                    if matches!(platform_event, PlatformEvent::FileDrop(_)) {
+                        elevated_hover_poller.clear_on_drop();
+                    }
                     for out in apply(&mut entry.state, &platform_event, now) {
                         if app.event(&mut entry.state, &entry.window, out) == Flow::Exit {
                             break 'main_loop;
                         }
                     }
+                }
+
+                let inbound_payloads: Vec<(crate::drag_bridge::PlatformDragPayload, bool)> =
+                    entry.user_data.inbound_payloads.borrow_mut().drain(..).collect();
+                for (payload, dropped) in inbound_payloads {
+                    app.on_inbound_drag_payload(&entry.window, &payload, dropped);
                 }
             }
 
@@ -2230,6 +2407,68 @@ mod win32 {
             }
 
             let probe_now = Instant::now();
+            if elevated_drop_fallback {
+                let any_mouse_down_inside = windows
+                    .iter()
+                    .any(|e| e.user_data.mouse_down_inside.get());
+                let gate = crate::drag_bridge::ElevatedHoverPollGate {
+                    mouse_down_inside: any_mouse_down_inside,
+                    internal_drag_active: app.is_internal_drag_active(),
+                };
+                let (left_button_down, cursor_over_app_window, cursor_screen) = if gate.allows_poll()
+                {
+                    let excluded: Vec<isize> = windows
+                        .iter()
+                        .filter(|e| e.user_data.is_ghost)
+                        .map(|e| e.hwnd.0 as isize)
+                        .chain(popup_windows.iter().map(|(_, p)| p.hwnd.0 as isize))
+                        .collect();
+                    let targets: Vec<isize> = windows
+                        .iter()
+                        .filter(|e| !e.user_data.is_ghost)
+                        .map(|e| e.hwnd.0 as isize)
+                        .collect();
+                    let filter = crate::z_order::ZOrderProbeFilter::for_current_process()
+                        .with_excluded_hwnds(excluded)
+                        .with_app_target_hwnds(targets);
+                    crate::drag_bridge::sample_elevated_drag_hover(&filter)
+                } else {
+                    (false, None, (0, 0))
+                };
+                let transition = elevated_hover_poller.step(
+                    crate::drag_bridge::ElevatedHoverSample {
+                        now: probe_now,
+                        gate,
+                        left_button_down,
+                        cursor_over_app_window,
+                        cursor_screen,
+                    },
+                );
+                match transition {
+                    crate::drag_bridge::ElevatedHoverTransition::HoverEntered {
+                        target_hwnd,
+                        cursor_screen,
+                    }
+                    | crate::drag_bridge::ElevatedHoverTransition::HoverMoved {
+                        target_hwnd,
+                        cursor_screen,
+                    } => {
+                        if let Some(entry) =
+                            windows.iter().find(|e| e.hwnd.0 as isize == target_hwnd)
+                        {
+                            app.on_elevated_drag_hover(&entry.window, true, cursor_screen);
+                        }
+                    }
+                    crate::drag_bridge::ElevatedHoverTransition::HoverLeft { previous_hwnd } => {
+                        if let Some(entry) =
+                            windows.iter().find(|e| e.hwnd.0 as isize == previous_hwnd)
+                        {
+                            app.on_elevated_drag_hover(&entry.window, false, cursor_screen);
+                        }
+                    }
+                    crate::drag_bridge::ElevatedHoverTransition::None => {}
+                }
+            }
             if probe_now.saturating_duration_since(last_occlusion_probe) >= OCCLUSION_PROBE_INTERVAL
             {
                 last_occlusion_probe = probe_now;
@@ -2610,6 +2849,31 @@ mod style_tests {
             duration_to_win32_relative_due_time(Duration::MAX),
             -i64::MAX
         );
+    }
+
+    #[test]
+    fn mouse_leave_suppression_protects_active_capture_from_false_leave() {
+        assert!(should_suppress_mouse_leave(true, false));
+        assert!(should_suppress_mouse_leave(true, true));
+        assert!(should_suppress_mouse_leave(false, true));
+        assert!(!should_suppress_mouse_leave(false, false));
+    }
+
+    #[test]
+    fn alt_menu_and_sc_keymenu_are_swallowed_while_sc_close_passes_through() {
+        // VK_MENU / VK_LMENU / VK_RMENU 均被吞掉
+        assert!(should_swallow_sys_key_up(0x12));
+        assert!(should_swallow_sys_key_up(0xA4));
+        assert!(should_swallow_sys_key_up(0xA5));
+        // F4 (0x73) 等常规键放行
+        assert!(!should_swallow_sys_key_up(0x73));
+
+        // SC_KEYMENU (0xF100) 及其带低 4 位系统标志的变体均被吞掉
+        assert!(should_swallow_sys_command(0xF100));
+        assert!(should_swallow_sys_command(0xF104));
+        // SC_CLOSE (0xF060) / SC_MINIMIZE (0xF020) 放行
+        assert!(!should_swallow_sys_command(0xF060));
+        assert!(!should_swallow_sys_command(0xF020));
     }
 
     #[cfg(windows)]

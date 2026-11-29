@@ -528,6 +528,34 @@ impl NativeWindow {
         }
     }
 
+    /// 拖拽期显式启用原生鼠标捕获（Windows 下调用 `SetCapture`）。
+    pub fn set_mouse_capture(&self) {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.set_mouse_capture(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {}
+        }
+    }
+
+    /// 释放本窗口持有的原生鼠标捕获（Windows 下调用 `ReleaseCapture`）。
+    pub fn release_mouse_capture(&self) {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.release_mouse_capture(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {}
+        }
+    }
+
+    /// 查询当前窗口是否正持有原生鼠标捕获。
+    #[must_use]
+    pub fn has_mouse_capture(&self) -> bool {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.has_mouse_capture(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => false,
+        }
+    }
+
     /// 安装无边框自定义帧命中指标（Windows 下接管 `WM_NCHITTEST` 与 Snap Layout，Wayland 下用于 CSD 命中）。
     pub fn install_custom_frame(&self, metrics: Arc<FrameHitMetrics>) -> bool {
         match &self.inner {

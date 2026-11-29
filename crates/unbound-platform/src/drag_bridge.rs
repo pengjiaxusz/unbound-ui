@@ -1,0 +1,1710 @@
+//! Windows 全权限双向文件拖拽闭环、本进程内直通路由、Text/Url 编解码与管理员 30ms 双门禁轮询。
+//!
+//! 本模块与 [`crate::ole_drag`]、[`crate::z_order`] 协同落地 ADR-0051 架构裁决：
+//! 1. **本进程内直通路由（`In-Process Fast Path`）**：无论当前进程是否为管理员权限，
+//!    同窗同 Tab、同窗跨 Tab 与跨窗口拖拽均走本进程内直通通道，保持 100% 实时路径、
+//!    悬停切页与 `HoldGate` 零降级；
+//! 2. **跨程序外拖 30ms 外部反馈探测**：周期采样外部目标进程名、`GetCursorInfo(IDC_NO)`
+//!    与目标完整性级别，精准识别非管理员向管理员外拖的 UIPI 硬禁止态并输出结构化反馈；
+//! 3. **跨程序拖入权限分流**：非管理员注册原生 OLE `IDropTarget`；管理员自动放行
+//!    `ChangeWindowMessageFilterEx(WM_DROPFILES / WM_COPYDATA / 0x0049)` 并调用
+//!    `RevokeDragDrop()` 触发降级，同时由受 `mouse_down_inside == false && ActiveDragKind == None`
+//!    双门禁保护的 30ms 非侵入式悬停轮询补齐实时视觉提示；
+//! 4. **多形态标准载荷编解码**：一期支持 `Files` (`CF_HDROP`)、`Text` (`CF_UNICODETEXT`)、
+//!    `Url` (`UniformResourceLocatorW` / `CF_UNICODETEXT` 回退)，并预留 `Image` 与 `VirtualFiles`
+//!    平台扩展位。
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crate::overlay_host::FileDragEffect;
+use crate::window::{Modifiers, PlatformError};
+use crate::z_order::{ZOrderHitTarget, ZOrderProbeFilter};
+
+/// Win32 标准剪贴板格式 `CF_UNICODETEXT`（值为 13）。
+pub const CF_UNICODETEXT_FORMAT: u16 = 13;
+/// Win32 标准剪贴板格式 `CF_HDROP`（值为 15）。
+pub const CF_HDROP_FORMAT: u16 = 15;
+/// Win32 标准剪贴板格式 `CF_DIBV5`（值为 17，二期图像扩展位）。
+pub const CF_DIBV5_FORMAT: u16 = 17;
+/// Windows 拖拽降级链路所需的未公开消息编号 `WM_COPYGLOBALDATA`（`0x0049`）。
+pub const WM_COPYGLOBALDATA: u32 = 0x0049;
+
+/// Windows 注册剪贴板格式名：宽字符 URL（`UniformResourceLocatorW`）。
+pub const UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME: &str = "UniformResourceLocatorW";
+/// 二期虚拟文件描述符剪贴板格式名（`FileGroupDescriptorW`）。
+pub const CFSTR_FILEDESCRIPTORW_FORMAT_NAME: &str = "FileGroupDescriptorW";
+/// 二期虚拟文件内容流剪贴板格式名（`FileContents`）。
+pub const CFSTR_FILECONTENTS_FORMAT_NAME: &str = "FileContents";
+/// 二期 PNG 位图剪贴板格式名（`PNG`）。
+pub const PNG_CLIPBOARD_FORMAT_NAME: &str = "PNG";
+
+/// 跨程序外拖期间的外部目标与禁止态探测间隔（30ms）。
+pub const EXTERNAL_DRAG_PROBE_INTERVAL: Duration = Duration::from_millis(30);
+/// 管理员模式下非侵入式外部拖入悬停轮询间隔（30ms）。
+pub const ELEVATED_HOVER_POLL_INTERVAL: Duration = Duration::from_millis(30);
+
+/// 当前进程权限提权状态。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ProcessElevationLevel {
+    /// 非 Windows 或无法查询令牌状态时的保守回退。
+    #[default]
+    Unknown,
+    /// 标准用户权限（非管理员）。
+    Standard,
+    /// 管理员提权进程（UAC Elevated）。
+    Elevated,
+}
+
+/// Windows 强制完整性级别（Mandatory Integrity Level），用于判定 UIPI 跨权限拦截。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ProcessIntegrityLevel {
+    /// 无法获取或非 Windows 平台。
+    #[default]
+    Unknown,
+    /// 低完整性级别（`SECURITY_MANDATORY_LOW_RID = 0x1000`）。
+    Low,
+    /// 中完整性级别（标准桌面进程，`SECURITY_MANDATORY_MEDIUM_RID = 0x2000`）。
+    Medium,
+    /// 高完整性级别（管理员提权进程，`SECURITY_MANDATORY_HIGH_RID = 0x3000`）。
+    High,
+    /// 系统完整性级别（`SECURITY_MANDATORY_SYSTEM_RID = 0x4000`）。
+    System,
+}
+
+impl ProcessIntegrityLevel {
+    /// 根据 Windows Integrity SID 的 RID 数值映射为 [`ProcessIntegrityLevel`]。
+    #[must_use]
+    pub const fn from_win32_rid(rid: u32) -> Self {
+        if rid >= 0x4000 {
+            Self::System
+        } else if rid >= 0x3000 {
+            Self::High
+        } else if rid >= 0x2000 {
+            Self::Medium
+        } else if rid >= 0x1000 {
+            Self::Low
+        } else {
+            Self::Unknown
+        }
+    }
+
+    /// 判断从当前源完整性级别向 `target` 投递 OLE/窗口消息是否会触发 UIPI 硬拦截。
+    #[must_use]
+    pub const fn is_uipi_blocked_targeting(self, target: Self) -> bool {
+        matches!(
+            (self, target),
+            (Self::Low, Self::Medium | Self::High | Self::System)
+                | (Self::Medium, Self::High | Self::System)
+                | (Self::High, Self::System)
+        )
+    }
+}
+
+/// 二期扩展位：平台层图像载荷（预留对接 `CF_DIBV5` / `PNG`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlatformImagePayload {
+    /// 图像像素宽度。
+    pub width: u32,
+    /// 图像像素高度。
+    pub height: u32,
+    /// 负载格式 MIME（如 `image/png`、`image/bmp`）。
+    pub mime: String,
+    /// 编码后的原始字节流。
+    pub bytes: Vec<u8>,
+}
+
+/// 二期扩展位：平台层虚拟文件流描述（预留对接 `CFSTR_FILEDESCRIPTORW` / `CFSTR_FILECONTENTS`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlatformVirtualFileDescriptor {
+    /// 虚拟文件建议文件名。
+    pub file_name: String,
+    /// 可选字节长度。
+    pub file_size: Option<u64>,
+    /// 可选 MIME 类型。
+    pub mime: Option<String>,
+}
+
+/// 平台层统一多形态拖拽载荷。
+///
+/// 一期完整打通 `files` (`CF_HDROP`)、`text` (`CF_UNICODETEXT`) 与 `url`
+/// (`UniformResourceLocatorW` / `CF_UNICODETEXT` 回退)，同时预留 `image` 与 `virtual_files` 扩展位。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlatformDragPayload {
+    /// 本地文件路径列表（对应 `CF_HDROP`）。
+    pub files: Vec<PathBuf>,
+    /// 纯文本内容（对应 `CF_UNICODETEXT`）。
+    pub text: Option<String>,
+    /// URL 地址（对应 `UniformResourceLocatorW` 或文本回退）。
+    pub url: Option<String>,
+    /// 二期扩展位：位图图像载荷。
+    pub image: Option<PlatformImagePayload>,
+    /// 二期扩展位：虚拟文件流描述符列表。
+    pub virtual_files: Vec<PlatformVirtualFileDescriptor>,
+}
+
+impl PlatformDragPayload {
+    /// 载荷是否完全为空。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+            && self.text.as_ref().is_none_or(String::is_empty)
+            && self.url.as_ref().is_none_or(String::is_empty)
+            && self.image.is_none()
+            && self.virtual_files.is_empty()
+    }
+
+    /// 构造仅包含文件路径列表的载荷。
+    #[must_use]
+    pub fn from_files(files: Vec<PathBuf>) -> Self {
+        Self {
+            files,
+            ..Self::default()
+        }
+    }
+
+    /// 构造仅包含纯文本的载荷。
+    #[must_use]
+    pub fn from_text(text: impl Into<String>) -> Self {
+        Self {
+            text: Some(text.into()),
+            ..Self::default()
+        }
+    }
+
+    /// 构造包含 URL（同时写入文本回退）的载荷。
+    #[must_use]
+    pub fn from_url(url: impl Into<String>) -> Self {
+        let url_str = url.into();
+        Self {
+            text: Some(url_str.clone()),
+            url: Some(url_str),
+            ..Self::default()
+        }
+    }
+}
+
+/// 将字符串编码为 Win32 `CF_UNICODETEXT`（UTF-16LE，单 NUL 终止）字节流。
+///
+/// # Errors
+/// 当字符串包含内嵌 NUL 字符时返回 [`PlatformError::Window`]。
+pub fn encode_cf_unicodetext(text: &str) -> Result<Vec<u8>, PlatformError> {
+    if text.contains('\0') {
+        return Err(PlatformError::Window(
+            "CF_UNICODETEXT payload must not contain interior NUL characters".to_string(),
+        ));
+    }
+    let units: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
+    let mut bytes = Vec::with_capacity(units.len() * 2);
+    for unit in units {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    Ok(bytes)
+}
+
+/// 从 Win32 `CF_UNICODETEXT`（UTF-16LE）字节流解码文本，遇首个 `0x0000` 终止。
+///
+/// # Errors
+/// 当输入字节长度为奇数且不足一个 UTF-16 码元时返回 [`PlatformError::Window`]。
+pub fn decode_cf_unicodetext(bytes: &[u8]) -> Result<String, PlatformError> {
+    if bytes.is_empty() {
+        return Ok(String::new());
+    }
+    if bytes.len() % 2 != 0 {
+        return Err(PlatformError::Window(
+            "CF_UNICODETEXT payload byte length must be even".to_string(),
+        ));
+    }
+    let mut units = Vec::with_capacity(bytes.len() / 2);
+    for chunk in bytes.chunks_exact(2) {
+        let unit = u16::from_le_bytes([chunk[0], chunk[1]]);
+        if unit == 0 {
+            break;
+        }
+        units.push(unit);
+    }
+    Ok(String::from_utf16_lossy(&units))
+}
+
+/// 判断字符串是否符合常见 URL 方案前缀（用于 `CF_UNICODETEXT` 向 `Url` 回退识别）。
+#[must_use]
+pub fn looks_like_url(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("file://")
+        || lower.starts_with("ftp://")
+        || lower.starts_with("mailto:")
+}
+
+/// 将 URL 编码为 Windows `UniformResourceLocatorW`（UTF-16LE 单 NUL 终止）字节流。
+///
+/// # Errors
+/// 当 URL 为空、不含合法方案或包含内嵌 NUL 时返回 [`PlatformError::Window`]。
+pub fn encode_uniform_resource_locator_w(url: &str) -> Result<Vec<u8>, PlatformError> {
+    let trimmed = url.trim();
+    if !looks_like_url(trimmed) {
+        return Err(PlatformError::Window(
+            "UniformResourceLocatorW payload must be a valid URL".to_string(),
+        ));
+    }
+    encode_cf_unicodetext(trimmed)
+}
+
+/// 从 Windows `UniformResourceLocatorW` 字节流解码 URL。
+///
+/// # Errors
+/// 当字节流格式非法或解码结果不是合法 URL 时返回 [`PlatformError::Window`]。
+pub fn decode_uniform_resource_locator_w(bytes: &[u8]) -> Result<String, PlatformError> {
+    let decoded = decode_cf_unicodetext(bytes)?;
+    let trimmed = decoded.trim();
+    if !looks_like_url(trimmed) {
+        return Err(PlatformError::Window(
+            "UniformResourceLocatorW payload does not contain a valid URL".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 优先从 `UniformResourceLocatorW` 解析 URL，缺失时回退至 `CF_UNICODETEXT` 自动识别。
+#[must_use]
+pub fn extract_url_with_text_fallback(
+    url_w_bytes: Option<&[u8]>,
+    unicode_text_bytes: Option<&[u8]>,
+) -> Option<String> {
+    if let Some(raw) = url_w_bytes {
+        if let Ok(url) = decode_uniform_resource_locator_w(raw) {
+            return Some(url);
+        }
+    }
+    if let Some(raw) = unicode_text_bytes {
+        if let Ok(text) = decode_cf_unicodetext(raw) {
+            let trimmed = text.trim();
+            if looks_like_url(trimmed) {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// 本进程内文件拖拽直通路由的目标分类。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum InProcessDragRoute {
+    /// 指针位于发起拖拽的同一窗口上方（同窗同 Tab 或同窗跨 Tab 悬停切页）。
+    SameWindow { window_hwnd: isize },
+    /// 指针位于本进程的另一扇未被第三方遮挡的窗口上方（跨窗口直通）。
+    CrossWindow {
+        source_hwnd: isize,
+        target_hwnd: isize,
+    },
+    /// 指针已离开本应用窗口或位于第三方遮挡窗口上方，应转交跨程序 OLE 通道。
+    External {
+        target_hwnd: Option<isize>,
+        target_process_id: Option<u32>,
+    },
+}
+
+/// 本进程内文件拖拽释放后交付给目标窗口的直通载荷。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InProcessDragDropResult {
+    /// 发起拖拽的源窗口句柄。
+    pub source_hwnd: isize,
+    /// 接收释放的目标窗口句柄。
+    pub target_hwnd: isize,
+    /// 释放时的屏幕物理坐标。
+    pub cursor_screen: (i32, i32),
+    /// 释放时的修饰键状态。
+    pub modifiers: Modifiers,
+    /// 完整多形态拖拽载荷。
+    pub payload: PlatformDragPayload,
+}
+
+/// 本进程内文件拖拽直通状态机（`In-Process Fast Path`）。
+///
+/// 无论当前进程运行在管理员还是非管理员权限下，只要指针停留在未被第三方遮挡的本应用窗口上，
+/// 均经本状态机保持 100% 完整实时路径、悬停切页与 `HoldGate` 零降级；仅当指针离开本应用窗口
+/// 进入第三方外部窗口或桌面空白区时，才标记需要切入跨程序 OLE 外拖。
+#[derive(Clone, Debug, Default)]
+pub struct InProcessFileDragSession {
+    active: bool,
+    source_hwnd: isize,
+    payload: PlatformDragPayload,
+    allowed_effect_mask: u32,
+    route: Option<InProcessDragRoute>,
+    cursor_screen: (i32, i32),
+    modifiers: Modifiers,
+    hold_gate_armed: bool,
+    external_ole_handed_off: bool,
+}
+
+impl InProcessFileDragSession {
+    /// 创建空闲态直通路由会话。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 在源窗口上启动一次进程内文件拖拽直通会话。
+    pub fn begin(
+        &mut self,
+        source_hwnd: isize,
+        payload: PlatformDragPayload,
+        allowed_effect_mask: u32,
+        cursor_screen: (i32, i32),
+    ) -> bool {
+        if source_hwnd == 0 || payload.is_empty() {
+            return false;
+        }
+        self.active = true;
+        self.source_hwnd = source_hwnd;
+        self.payload = payload;
+        self.allowed_effect_mask = allowed_effect_mask;
+        self.route = Some(InProcessDragRoute::SameWindow {
+            window_hwnd: source_hwnd,
+        });
+        self.cursor_screen = cursor_screen;
+        self.modifiers = Modifiers::default();
+        self.hold_gate_armed = false;
+        self.external_ole_handed_off = false;
+        true
+    }
+
+    /// 基于最新屏幕坐标、修饰键与 OS 真实 Z 序探测结果更新当前直通路由。
+    pub fn update_pointer(
+        &mut self,
+        cursor_screen: (i32, i32),
+        modifiers: Modifiers,
+        z_hit: &ZOrderHitTarget,
+    ) -> Option<InProcessDragRoute> {
+        if !self.active {
+            return None;
+        }
+        self.cursor_screen = cursor_screen;
+        self.modifiers = modifiers;
+
+        let route = match *z_hit {
+            ZOrderHitTarget::AppWindow { hwnd, .. } if hwnd == self.source_hwnd => {
+                InProcessDragRoute::SameWindow { window_hwnd: hwnd }
+            }
+            ZOrderHitTarget::AppWindow { hwnd, .. } => InProcessDragRoute::CrossWindow {
+                source_hwnd: self.source_hwnd,
+                target_hwnd: hwnd,
+            },
+            ZOrderHitTarget::ExternalWindow {
+                hwnd, process_id, ..
+            } => InProcessDragRoute::External {
+                target_hwnd: Some(hwnd),
+                target_process_id: Some(process_id),
+            },
+            ZOrderHitTarget::None => InProcessDragRoute::External {
+                target_hwnd: None,
+                target_process_id: None,
+            },
+        };
+        self.route = Some(route);
+        Some(route)
+    }
+
+    /// 同步上层 `HoldGate` 武装状态（例如按住修饰键切换复制/移动预览时防止过早切出）。
+    pub fn set_hold_gate_armed(&mut self, armed: bool) {
+        self.hold_gate_armed = armed;
+    }
+
+    /// 当前是否处于活跃进程内直通会话中。
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// 当前路由结果。
+    #[must_use]
+    pub const fn current_route(&self) -> Option<InProcessDragRoute> {
+        self.route
+    }
+
+    /// 当前会话载荷引用。
+    #[must_use]
+    pub const fn payload(&self) -> &PlatformDragPayload {
+        &self.payload
+    }
+
+    /// 当前会话允许的 `DROPEFFECT_*` 位掩码。
+    #[must_use]
+    pub const fn allowed_effect_mask(&self) -> u32 {
+        self.allowed_effect_mask
+    }
+
+    /// 当前是否应该切入跨程序 OLE 外拖（位于外部区域、未武装 `HoldGate` 且尚未移交 OLE）。
+    #[must_use]
+    pub const fn should_handoff_to_external_ole(&self) -> bool {
+        self.active
+            && !self.hold_gate_armed
+            && !self.external_ole_handed_off
+            && matches!(self.route, Some(InProcessDragRoute::External { .. }))
+    }
+
+    /// 标记本次会话已交由系统 OLE `DoDragDrop` 接管。
+    pub fn mark_external_ole_handed_off(&mut self) {
+        self.external_ole_handed_off = true;
+    }
+
+    /// 在本应用窗口内释放指针，提交并返回直通落点载荷；若当前位于外部区域则返回 `None`。
+    pub fn finish_drop(&mut self) -> Option<InProcessDragDropResult> {
+        if !self.active {
+            return None;
+        }
+        let target_hwnd = match self.route {
+            Some(InProcessDragRoute::SameWindow { window_hwnd }) => Some(window_hwnd),
+            Some(InProcessDragRoute::CrossWindow { target_hwnd, .. }) => Some(target_hwnd),
+            _ => None,
+        };
+        let source_hwnd = self.source_hwnd;
+        let cursor_screen = self.cursor_screen;
+        let modifiers = self.modifiers;
+        let payload = core::mem::take(&mut self.payload);
+        self.reset();
+
+        target_hwnd.map(|target_hwnd| InProcessDragDropResult {
+            source_hwnd,
+            target_hwnd,
+            cursor_screen,
+            modifiers,
+            payload,
+        })
+    }
+
+    /// 取消当前进程内拖拽会话并清理全部状态。
+    pub fn cancel(&mut self) {
+        self.reset();
+    }
+
+    fn reset(&mut self) {
+        self.active = false;
+        self.source_hwnd = 0;
+        self.payload = PlatformDragPayload::default();
+        self.allowed_effect_mask = 0;
+        self.route = None;
+        self.hold_gate_armed = false;
+        self.external_ole_handed_off = false;
+    }
+}
+
+/// 跨程序外拖时外部目标拒绝接收的结构化原因（直接驱动 `DragFeedbackHud`）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ExternalDropRejectReason {
+    /// UIPI 权限隔离：当前进程完整性级别低于外部目标（例如非管理员拖向管理员窗口），系统强制禁止投递。
+    UipiElevationBlocked,
+    /// 外部目标明确拒绝当前拖拽载荷（光标显示 `IDC_NO` 或协商效果为 `DROPEFFECT_NONE`）。
+    TargetRejected,
+}
+
+/// 跨程序外拖期间每 30ms 采样得到的外部目标反馈快照。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalDragFeedback {
+    /// 当前命中的外部目标窗口句柄（若在桌面空白区或本应用窗口上方则为 `None`）。
+    pub target_hwnd: Option<isize>,
+    /// 外部目标进程 ID。
+    pub target_process_id: Option<u32>,
+    /// 外部目标进程可执行文件名（如 `explorer.exe`）。
+    pub target_process_name: Option<String>,
+    /// 外部目标进程的完整性级别。
+    pub target_integrity: ProcessIntegrityLevel,
+    /// 系统光标当前是否为禁止图标（`IDC_NO`）。
+    pub cursor_is_no_drop: bool,
+    /// OLE `GiveFeedback` 协商后的有效拖放动作。
+    pub negotiated_effect: FileDragEffect,
+    /// 若不可投递，给出明确原因；可投递时为 `None`。
+    pub reject_reason: Option<ExternalDropRejectReason>,
+}
+
+/// 纯逻辑判定跨程序外拖反馈状态与 UIPI 禁止原因。
+#[must_use]
+pub fn classify_external_drag_feedback(
+    source_integrity: ProcessIntegrityLevel,
+    target_hwnd: Option<isize>,
+    target_process_id: Option<u32>,
+    target_process_name: Option<String>,
+    target_integrity: ProcessIntegrityLevel,
+    cursor_is_no_drop: bool,
+    negotiated_effect: FileDragEffect,
+) -> ExternalDragFeedback {
+    let blocked_or_none = cursor_is_no_drop || negotiated_effect == FileDragEffect::None;
+    let reject_reason = if target_hwnd.is_some()
+        && source_integrity.is_uipi_blocked_targeting(target_integrity)
+        && blocked_or_none
+    {
+        Some(ExternalDropRejectReason::UipiElevationBlocked)
+    } else if target_hwnd.is_some() && blocked_or_none {
+        Some(ExternalDropRejectReason::TargetRejected)
+    } else {
+        None
+    };
+
+    ExternalDragFeedback {
+        target_hwnd,
+        target_process_id,
+        target_process_name,
+        target_integrity,
+        cursor_is_no_drop,
+        negotiated_effect,
+        reject_reason,
+    }
+}
+
+/// 跨程序拖入通道的权限分流策略。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum InboundDropStrategy {
+    /// 非管理员进程：注册原生 OLE `IDropTarget` 接收文件/文本/URL 拖入与实时悬停。
+    NativeOleDropTarget,
+    /// 管理员进程：放行 `ChangeWindowMessageFilterEx(WM_DROPFILES / WM_COPYDATA / 0x0049)`
+    /// 并调用 `RevokeDragDrop()` 触发降级，同时启用 30ms 双门禁非侵入式悬停轮询。
+    ElevatedWmDropFilesFallback,
+}
+
+/// 按当前进程权限选择跨程序拖入通道策略。
+#[must_use]
+pub const fn select_inbound_drop_strategy(elevation: ProcessElevationLevel) -> InboundDropStrategy {
+    match elevation {
+        ProcessElevationLevel::Elevated => InboundDropStrategy::ElevatedWmDropFilesFallback,
+        ProcessElevationLevel::Standard | ProcessElevationLevel::Unknown => {
+            InboundDropStrategy::NativeOleDropTarget
+        }
+    }
+}
+
+/// 管理员模式下 30ms 非侵入式外部悬停轮询的双门禁状态。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ElevatedHoverPollGate {
+    /// 鼠标左键是否在本应用窗口内部按下（为 `true` 时禁止外部悬停轮询）。
+    pub mouse_down_inside: bool,
+    /// 进程级 `ActiveDragKind` 是否处于激活态（为 `true` 时禁止外部悬停轮询）。
+    pub internal_drag_active: bool,
+}
+
+impl ElevatedHoverPollGate {
+    /// 双门禁全部放行（`mouse_down_inside == false && ActiveDragKind == None`）时返回 `true`。
+    #[must_use]
+    pub const fn allows_poll(self) -> bool {
+        !self.mouse_down_inside && !self.internal_drag_active
+    }
+}
+
+/// 管理员模式非侵入式外部悬停轮询的单次只读采样输入。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ElevatedHoverSample {
+    /// 当前采样时间戳。
+    pub now: Instant,
+    /// 双门禁状态。
+    pub gate: ElevatedHoverPollGate,
+    /// 操作系统全局鼠标左键当前是否处于按下态（`GetAsyncKeyState(VK_LBUTTON) < 0`）。
+    pub left_button_down: bool,
+    /// 经真实 OS Z 序探测后指针命中的本应用目标窗口句柄（被第三方遮挡或在窗外时为 `None`）。
+    pub cursor_over_app_window: Option<isize>,
+    /// 当前指针屏幕物理坐标。
+    pub cursor_screen: (i32, i32),
+}
+
+/// 管理员模式 30ms 非侵入式外部悬停轮询的状态转换输出。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ElevatedHoverTransition {
+    /// 未达到轮询周期或悬停状态未发生变化。
+    None,
+    /// 检测到外部拖拽进入本应用窗口上方。
+    HoverEntered {
+        target_hwnd: isize,
+        cursor_screen: (i32, i32),
+    },
+    /// 外部拖拽正在本应用窗口上方移动或切入另一扇本应用窗口。
+    HoverMoved {
+        target_hwnd: isize,
+        cursor_screen: (i32, i32),
+    },
+    /// 外部拖拽已离开本应用窗口、松手释放或被双门禁静默。
+    HoverLeft { previous_hwnd: isize },
+}
+
+/// 管理员模式下受双门禁保护的 30ms 非侵入式外部悬停轮询状态机。
+#[derive(Clone, Debug)]
+pub struct ElevatedDropHoverPoller {
+    poll_interval: Duration,
+    last_poll: Option<Instant>,
+    active_hwnd: Option<isize>,
+    last_cursor: (i32, i32),
+}
+
+impl Default for ElevatedDropHoverPoller {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ElevatedDropHoverPoller {
+    /// 创建默认 30ms 节流间隔的悬停轮询状态机。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            poll_interval: ELEVATED_HOVER_POLL_INTERVAL,
+            last_poll: None,
+            active_hwnd: None,
+            last_cursor: (0, 0),
+        }
+    }
+
+    /// 使用自定义节流间隔创建状态机（供测试或特殊调优使用）。
+    #[must_use]
+    pub const fn with_interval(poll_interval: Duration) -> Self {
+        Self {
+            poll_interval,
+            last_poll: None,
+            active_hwnd: None,
+            last_cursor: (0, 0),
+        }
+    }
+
+    /// 当前是否正处于检测到的外部悬停态，若是则返回目标窗口句柄。
+    #[must_use]
+    pub const fn active_hover_hwnd(&self) -> Option<isize> {
+        self.active_hwnd
+    }
+
+    /// 在收到 `WM_DROPFILES` 真实投递后强制清零悬停态，避免残影滞留。
+    pub fn clear_on_drop(&mut self) -> Option<isize> {
+        self.active_hwnd.take()
+    }
+
+    /// 推进一次非侵入式悬停采样。
+    ///
+    /// - 当双门禁关闭或左键已释放时，若先前处于悬停态则立即撤销并返回 `HoverLeft`（不受 30ms 延迟阻塞）；
+    /// - 正常轮询严格按 `poll_interval`（默认 30ms）节流。
+    pub fn step(&mut self, sample: ElevatedHoverSample) -> ElevatedHoverTransition {
+        if !sample.gate.allows_poll() || !sample.left_button_down {
+            if let Some(prev) = self.active_hwnd.take() {
+                self.last_poll = Some(sample.now);
+                return ElevatedHoverTransition::HoverLeft {
+                    previous_hwnd: prev,
+                };
+            }
+            return ElevatedHoverTransition::None;
+        }
+
+        if let Some(last) = self.last_poll {
+            if sample.now.saturating_duration_since(last) < self.poll_interval {
+                return ElevatedHoverTransition::None;
+            }
+        }
+        self.last_poll = Some(sample.now);
+
+        match (self.active_hwnd, sample.cursor_over_app_window) {
+            (None, Some(hwnd)) => {
+                self.active_hwnd = Some(hwnd);
+                self.last_cursor = sample.cursor_screen;
+                ElevatedHoverTransition::HoverEntered {
+                    target_hwnd: hwnd,
+                    cursor_screen: sample.cursor_screen,
+                }
+            }
+            (Some(prev), Some(hwnd)) => {
+                if prev != hwnd || self.last_cursor != sample.cursor_screen {
+                    self.active_hwnd = Some(hwnd);
+                    self.last_cursor = sample.cursor_screen;
+                    ElevatedHoverTransition::HoverMoved {
+                        target_hwnd: hwnd,
+                        cursor_screen: sample.cursor_screen,
+                    }
+                } else {
+                    ElevatedHoverTransition::None
+                }
+            }
+            (Some(prev), None) => {
+                self.active_hwnd = None;
+                ElevatedHoverTransition::HoverLeft {
+                    previous_hwnd: prev,
+                }
+            }
+            (None, None) => ElevatedHoverTransition::None,
+        }
+    }
+}
+
+/// 查询当前进程是否以管理员权限运行（非 Windows 返回 [`ProcessElevationLevel::Unknown`]）。
+#[must_use]
+pub fn current_process_elevation() -> ProcessElevationLevel {
+    #[cfg(windows)]
+    {
+        win32::current_process_elevation()
+    }
+    #[cfg(not(windows))]
+    {
+        ProcessElevationLevel::Unknown
+    }
+}
+
+/// 查询当前进程的强制完整性级别（非 Windows 返回 [`ProcessIntegrityLevel::Unknown`]）。
+#[must_use]
+pub fn current_process_integrity() -> ProcessIntegrityLevel {
+    #[cfg(windows)]
+    {
+        win32::current_process_integrity()
+    }
+    #[cfg(not(windows))]
+    {
+        ProcessIntegrityLevel::Unknown
+    }
+}
+
+/// 执行一次跨程序外拖外部目标探测（采样 Z 序外部窗口、进程名、`GetCursorInfo(IDC_NO)` 与 UIPI 完整性级别）。
+///
+/// 非 Windows 平台返回空目标反馈。
+#[must_use]
+pub fn probe_external_drag_feedback(
+    cursor_screen: (i32, i32),
+    source_integrity: ProcessIntegrityLevel,
+    negotiated_effect: FileDragEffect,
+    filter: &ZOrderProbeFilter,
+) -> ExternalDragFeedback {
+    #[cfg(windows)]
+    {
+        win32::probe_external_drag_feedback(cursor_screen, source_integrity, negotiated_effect, filter)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (cursor_screen, filter);
+        classify_external_drag_feedback(
+            source_integrity,
+            None,
+            None,
+            None,
+            ProcessIntegrityLevel::Unknown,
+            false,
+            negotiated_effect,
+        )
+    }
+}
+
+/// 管理员模式下执行一次只读非侵入式全局按键与 Z 序采样。
+///
+/// 返回 `(left_button_down, hovered_app_hwnd, cursor_screen)`。非 Windows 平台返回 `(false, None, (0, 0))`。
+#[must_use]
+pub fn sample_elevated_drag_hover(filter: &ZOrderProbeFilter) -> (bool, Option<isize>, (i32, i32)) {
+    #[cfg(windows)]
+    {
+        win32::sample_elevated_drag_hover(filter)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = filter;
+        (false, None, (0, 0))
+    }
+}
+
+/// 窗口级跨程序拖入事件回调接口（供 Win32 OLE `IDropTarget` 回传事件到 `WindowUserData`）。
+#[cfg(windows)]
+pub(crate) trait InboundDropSink: 'static {
+    /// 外部载荷悬停进入或移动时回调。
+    fn on_hover(&self, payload: PlatformDragPayload);
+    /// 外部载荷离开窗口时回调。
+    fn on_leave(&self);
+    /// 外部载荷释放投递时回调。
+    fn on_drop(&self, payload: PlatformDragPayload);
+}
+
+/// 窗口已安装的跨程序拖入桥接句柄。
+#[cfg(windows)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InboundDropRegistration {
+    pub strategy: InboundDropStrategy,
+    pub ole_registered: bool,
+}
+
+#[cfg(windows)]
+pub(crate) fn install_inbound_drop_bridge<S: InboundDropSink>(
+    hwnd: isize,
+    elevation: ProcessElevationLevel,
+    sink: S,
+) -> InboundDropRegistration {
+    win32::install_inbound_drop_bridge(hwnd, elevation, sink)
+}
+
+#[cfg(windows)]
+pub(crate) fn revoke_inbound_drop_bridge(hwnd: isize, registration: InboundDropRegistration) {
+    win32::revoke_inbound_drop_bridge(hwnd, registration);
+}
+
+#[cfg(windows)]
+mod win32 {
+    use core::ffi::c_void;
+    use std::cell::RefCell;
+
+    use ::windows::core::{implement, s, w, BOOL, PCWSTR, Ref};
+    use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT, POINTL};
+    use ::windows::Win32::System::Com::{
+        IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL,
+    };
+    use ::windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+    use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+    use ::windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use ::windows::Win32::System::Ole::{
+        IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+        DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
+    };
+    use ::windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS};
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    use ::windows::Win32::UI::Shell::DragAcceptFiles;
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        ChangeWindowMessageFilterEx, GetCursorInfo, GetCursorPos, LoadCursorW, CURSORINFO,
+        IDC_NO, MSGFLT_ALLOW, WM_COPYDATA, WM_DROPFILES,
+    };
+
+    use super::{
+        classify_external_drag_feedback, decode_cf_unicodetext, extract_url_with_text_fallback,
+        select_inbound_drop_strategy, ExternalDragFeedback, InboundDropRegistration,
+        InboundDropSink, InboundDropStrategy, PlatformDragPayload, ProcessElevationLevel,
+        ProcessIntegrityLevel, CF_HDROP_FORMAT, CF_UNICODETEXT_FORMAT,
+        UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME, WM_COPYGLOBALDATA,
+    };
+    use crate::ole_drag::parse_cf_hdrop_payload;
+    use crate::overlay_host::FileDragEffect;
+    use crate::z_order::{probe_topmost_window_at_point, ZOrderHitTarget, ZOrderProbeFilter};
+
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ELEVATION_CLASS: u32 = 20;
+    const TOKEN_INTEGRITY_LEVEL_CLASS: u32 = 25;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+    type GetCurrentProcessFn = unsafe extern "system" fn() -> HANDLE;
+    type OpenProcessFn = unsafe extern "system" fn(u32, BOOL, u32) -> HANDLE;
+    type QueryFullProcessImageNameWFn =
+        unsafe extern "system" fn(HANDLE, u32, *mut u16, *mut u32) -> BOOL;
+    type OpenProcessTokenFn = unsafe extern "system" fn(HANDLE, u32, *mut HANDLE) -> BOOL;
+    type GetTokenInformationFn =
+        unsafe extern "system" fn(HANDLE, u32, *mut c_void, u32, *mut u32) -> BOOL;
+    type GetSidSubAuthorityCountFn = unsafe extern "system" fn(*const c_void) -> *const u8;
+    type GetSidSubAuthorityFn = unsafe extern "system" fn(*const c_void, u32) -> *const u32;
+
+    #[repr(C)]
+    struct TokenElevation {
+        token_is_elevated: u32,
+    }
+
+    #[repr(C)]
+    struct SidAndAttributes {
+        sid: *mut c_void,
+        attributes: u32,
+    }
+
+    #[repr(C)]
+    struct TokenMandatoryLabel {
+        label: SidAndAttributes,
+    }
+
+    fn resolve_proc<T>(dll: PCWSTR, symbol: ::windows::core::PCSTR) -> Option<T> {
+        // SAFETY: 通过 `GetModuleHandleW` / `LoadLibraryW` 与 `GetProcAddress` 动态解析系统 DLL 导出，
+        // 避免强制引入额外的 `windows` crate feature。
+        unsafe {
+            let module = GetModuleHandleW(dll).or_else(|_| LoadLibraryW(dll)).ok()?;
+            let proc = GetProcAddress(module, symbol)?;
+            Some(core::mem::transmute_copy(&proc))
+        }
+    }
+
+    fn query_token_elevation(process: HANDLE) -> ProcessElevationLevel {
+        let Some(open_token) =
+            resolve_proc::<OpenProcessTokenFn>(w!("advapi32.dll"), s!("OpenProcessToken"))
+        else {
+            return ProcessElevationLevel::Unknown;
+        };
+        let Some(get_info) =
+            resolve_proc::<GetTokenInformationFn>(w!("advapi32.dll"), s!("GetTokenInformation"))
+        else {
+            return ProcessElevationLevel::Unknown;
+        };
+
+        let mut token = HANDLE::default();
+        // SAFETY: `process` 为有效进程句柄，`token` 为有效输出指针。
+        if !unsafe { open_token(process, TOKEN_QUERY, &mut token) }.as_bool() {
+            return ProcessElevationLevel::Unknown;
+        }
+        let mut elev = TokenElevation {
+            token_is_elevated: 0,
+        };
+        let mut returned: u32 = 0;
+        let ok = unsafe {
+            get_info(
+                token,
+                TOKEN_ELEVATION_CLASS,
+                (&raw mut elev).cast::<c_void>(),
+                core::mem::size_of::<TokenElevation>() as u32,
+                &mut returned,
+            )
+        }
+        .as_bool();
+        unsafe {
+            let _ = CloseHandle(token);
+        }
+        if !ok {
+            return ProcessElevationLevel::Unknown;
+        }
+        if elev.token_is_elevated != 0 {
+            ProcessElevationLevel::Elevated
+        } else {
+            ProcessElevationLevel::Standard
+        }
+    }
+
+    fn query_token_integrity(process: HANDLE) -> ProcessIntegrityLevel {
+        let Some(open_token) =
+            resolve_proc::<OpenProcessTokenFn>(w!("advapi32.dll"), s!("OpenProcessToken"))
+        else {
+            return ProcessIntegrityLevel::Unknown;
+        };
+        let Some(get_info) =
+            resolve_proc::<GetTokenInformationFn>(w!("advapi32.dll"), s!("GetTokenInformation"))
+        else {
+            return ProcessIntegrityLevel::Unknown;
+        };
+        let Some(get_count) = resolve_proc::<GetSidSubAuthorityCountFn>(
+            w!("advapi32.dll"),
+            s!("GetSidSubAuthorityCount"),
+        ) else {
+            return ProcessIntegrityLevel::Unknown;
+        };
+        let Some(get_sub) =
+            resolve_proc::<GetSidSubAuthorityFn>(w!("advapi32.dll"), s!("GetSidSubAuthority"))
+        else {
+            return ProcessIntegrityLevel::Unknown;
+        };
+
+        let mut token = HANDLE::default();
+        if !unsafe { open_token(process, TOKEN_QUERY, &mut token) }.as_bool() {
+            return ProcessIntegrityLevel::Unknown;
+        }
+        let mut needed: u32 = 0;
+        unsafe {
+            let _ = get_info(
+                token,
+                TOKEN_INTEGRITY_LEVEL_CLASS,
+                core::ptr::null_mut(),
+                0,
+                &mut needed,
+            );
+        }
+        if needed < core::mem::size_of::<TokenMandatoryLabel>() as u32 || needed > 4096 {
+            unsafe {
+                let _ = CloseHandle(token);
+            }
+            return ProcessIntegrityLevel::Unknown;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let ok = unsafe {
+            get_info(
+                token,
+                TOKEN_INTEGRITY_LEVEL_CLASS,
+                buf.as_mut_ptr().cast::<c_void>(),
+                needed,
+                &mut needed,
+            )
+        }
+        .as_bool();
+        let level = if ok {
+            // SAFETY: `buf` 长度不少于 `TokenMandatoryLabel`，且由系统写入有效 SID 指针。
+            unsafe {
+                let label = &*(buf.as_ptr().cast::<TokenMandatoryLabel>());
+                if label.label.sid.is_null() {
+                    ProcessIntegrityLevel::Unknown
+                } else {
+                    let count_ptr = get_count(label.label.sid);
+                    if count_ptr.is_null() || *count_ptr == 0 {
+                        ProcessIntegrityLevel::Unknown
+                    } else {
+                        let last_idx = u32::from(*count_ptr - 1);
+                        let rid_ptr = get_sub(label.label.sid, last_idx);
+                        if rid_ptr.is_null() {
+                            ProcessIntegrityLevel::Unknown
+                        } else {
+                            ProcessIntegrityLevel::from_win32_rid(*rid_ptr)
+                        }
+                    }
+                }
+            }
+        } else {
+            ProcessIntegrityLevel::Unknown
+        };
+        unsafe {
+            let _ = CloseHandle(token);
+        }
+        level
+    }
+
+    pub(super) fn current_process_elevation() -> ProcessElevationLevel {
+        let Some(get_current) =
+            resolve_proc::<GetCurrentProcessFn>(w!("kernel32.dll"), s!("GetCurrentProcess"))
+        else {
+            return ProcessElevationLevel::Unknown;
+        };
+        let handle = unsafe { get_current() };
+        query_token_elevation(handle)
+    }
+
+    pub(super) fn current_process_integrity() -> ProcessIntegrityLevel {
+        let Some(get_current) =
+            resolve_proc::<GetCurrentProcessFn>(w!("kernel32.dll"), s!("GetCurrentProcess"))
+        else {
+            return ProcessIntegrityLevel::Unknown;
+        };
+        let handle = unsafe { get_current() };
+        query_token_integrity(handle)
+    }
+
+    fn query_external_process_info(
+        pid: u32,
+        source_integrity: ProcessIntegrityLevel,
+    ) -> (ProcessIntegrityLevel, Option<String>) {
+        if pid == 0 {
+            return (ProcessIntegrityLevel::Unknown, None);
+        }
+        let Some(open_process) =
+            resolve_proc::<OpenProcessFn>(w!("kernel32.dll"), s!("OpenProcess"))
+        else {
+            return (ProcessIntegrityLevel::Unknown, None);
+        };
+        let handle = unsafe { open_process(PROCESS_QUERY_LIMITED_INFORMATION, BOOL(0), pid) };
+        if handle.is_invalid() || handle.0.is_null() {
+            // 若标准用户（Medium IL）因权限不足无法打开目标进程，通常表明目标为高完整性/管理员进程。
+            let inferred = if source_integrity == ProcessIntegrityLevel::Medium {
+                ProcessIntegrityLevel::High
+            } else {
+                ProcessIntegrityLevel::Unknown
+            };
+            return (inferred, None);
+        }
+
+        let mut integrity = query_token_integrity(handle);
+        if integrity == ProcessIntegrityLevel::Unknown
+            && source_integrity == ProcessIntegrityLevel::Medium
+        {
+            // 若能打开进程句柄但无法查询其令牌，同样按 UIPI 高权限目标保守标记。
+            integrity = ProcessIntegrityLevel::High;
+        }
+
+        let name = if let Some(query_name) = resolve_proc::<QueryFullProcessImageNameWFn>(
+            w!("kernel32.dll"),
+            s!("QueryFullProcessImageNameW"),
+        ) {
+            let mut buf = vec![0u16; 512];
+            let mut len = buf.len() as u32;
+            if unsafe { query_name(handle, 0, buf.as_mut_ptr(), &mut len) }.as_bool() && len > 0 {
+                let full = String::from_utf16_lossy(&buf[..len as usize]);
+                let file_name = std::path::Path::new(&full)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string);
+                file_name
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        (integrity, name)
+    }
+
+    fn is_system_cursor_no_drop() -> bool {
+        let mut ci = CURSORINFO {
+            cbSize: core::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `ci.cbSize` 已初始化，仅只读查询当前全局光标句柄。
+        if unsafe { GetCursorInfo(&mut ci) }.is_err() {
+            return false;
+        }
+        let Ok(no_cursor) = (unsafe { LoadCursorW(None, IDC_NO) }) else {
+            return false;
+        };
+        ci.hCursor == no_cursor
+    }
+
+    pub(super) fn probe_external_drag_feedback(
+        cursor_screen: (i32, i32),
+        source_integrity: ProcessIntegrityLevel,
+        negotiated_effect: FileDragEffect,
+        filter: &ZOrderProbeFilter,
+    ) -> ExternalDragFeedback {
+        let cursor_is_no_drop = is_system_cursor_no_drop();
+        match probe_topmost_window_at_point(cursor_screen.0, cursor_screen.1, filter) {
+            ZOrderHitTarget::ExternalWindow {
+                hwnd, process_id, ..
+            } => {
+                let (target_integrity, target_name) =
+                    query_external_process_info(process_id, source_integrity);
+                classify_external_drag_feedback(
+                    source_integrity,
+                    Some(hwnd),
+                    Some(process_id),
+                    target_name,
+                    target_integrity,
+                    cursor_is_no_drop,
+                    negotiated_effect,
+                )
+            }
+            ZOrderHitTarget::AppWindow { .. } | ZOrderHitTarget::None => {
+                classify_external_drag_feedback(
+                    source_integrity,
+                    None,
+                    None,
+                    None,
+                    ProcessIntegrityLevel::Unknown,
+                    cursor_is_no_drop,
+                    negotiated_effect,
+                )
+            }
+        }
+    }
+
+    pub(super) fn sample_elevated_drag_hover(
+        filter: &ZOrderProbeFilter,
+    ) -> (bool, Option<isize>, (i32, i32)) {
+        // SAFETY: 仅只读查询全局左键位与鼠标屏幕坐标，绝不抢占焦点或访问剪贴板。
+        let left_down = (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } as u16 & 0x8000) != 0;
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return (left_down, None, (0, 0));
+        }
+        let hovered_app = if left_down {
+            probe_topmost_window_at_point(pt.x, pt.y, filter).app_hwnd()
+        } else {
+            None
+        };
+        (left_down, hovered_app, (pt.x, pt.y))
+    }
+
+    fn read_hglobal_bytes(data_obj: &IDataObject, cf_format: u16) -> Option<Vec<u8>> {
+        let fmt = FORMATETC {
+            cfFormat: cf_format,
+            ptd: core::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+        };
+        // SAFETY: 按 COM `IDataObject::GetData` 契约读取后必须通过 `ReleaseStgMedium` 释放介质。
+        let mut medium = unsafe { data_obj.GetData(&fmt) }.ok()?;
+        let result = unsafe {
+            let hglobal = medium.u.hGlobal;
+            let size = GlobalSize(hglobal);
+            if size == 0 {
+                None
+            } else {
+                let ptr = GlobalLock(hglobal).cast::<u8>();
+                if ptr.is_null() {
+                    None
+                } else {
+                    let slice = core::slice::from_raw_parts(ptr, size);
+                    let owned = slice.to_vec();
+                    let _ = GlobalUnlock(hglobal);
+                    Some(owned)
+                }
+            }
+        };
+        unsafe {
+            ReleaseStgMedium(&mut medium);
+        }
+        result
+    }
+
+    fn register_url_w_format() -> u16 {
+        let wide: Vec<u16> = UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME
+            .encode_utf16()
+            .chain(core::iter::once(0))
+            .collect();
+        // SAFETY: `wide` 以 NUL 终止且在调用期间有效。
+        unsafe { RegisterClipboardFormatW(PCWSTR(wide.as_ptr())) as u16 }
+    }
+
+    fn extract_payload_from_data_object(data_obj: &IDataObject) -> PlatformDragPayload {
+        let mut payload = PlatformDragPayload::default();
+
+        if let Some(hdrop_bytes) = read_hglobal_bytes(data_obj, CF_HDROP_FORMAT) {
+            if let Ok(paths) = parse_cf_hdrop_payload(&hdrop_bytes) {
+                payload.files = paths;
+            }
+        }
+
+        let url_fmt = register_url_w_format();
+        let url_bytes = if url_fmt != 0 {
+            read_hglobal_bytes(data_obj, url_fmt)
+        } else {
+            None
+        };
+        let text_bytes = read_hglobal_bytes(data_obj, CF_UNICODETEXT_FORMAT);
+
+        if let Some(ref raw_text) = text_bytes {
+            if let Ok(text) = decode_cf_unicodetext(raw_text) {
+                if !text.is_empty() {
+                    payload.text = Some(text);
+                }
+            }
+        }
+        payload.url = extract_url_with_text_fallback(url_bytes.as_deref(), text_bytes.as_deref());
+
+        payload
+    }
+
+    fn negotiate_ole_effect(
+        allowed: DROPEFFECT,
+        key_state: MODIFIERKEYS_FLAGS,
+        has_payload: bool,
+    ) -> DROPEFFECT {
+        if !has_payload {
+            return DROPEFFECT_NONE;
+        }
+        let ctrl = (key_state.0 & MK_CONTROL.0) != 0;
+        let shift = (key_state.0 & MK_SHIFT.0) != 0;
+        if ctrl && shift && (allowed.0 & DROPEFFECT_LINK.0) != 0 {
+            DROPEFFECT_LINK
+        } else if shift && (allowed.0 & DROPEFFECT_MOVE.0) != 0 {
+            DROPEFFECT_MOVE
+        } else if (allowed.0 & DROPEFFECT_COPY.0) != 0 {
+            DROPEFFECT_COPY
+        } else if (allowed.0 & DROPEFFECT_MOVE.0) != 0 {
+            DROPEFFECT_MOVE
+        } else if (allowed.0 & DROPEFFECT_LINK.0) != 0 {
+            DROPEFFECT_LINK
+        } else {
+            DROPEFFECT_NONE
+        }
+    }
+
+    #[implement(IDropTarget)]
+    struct NativeOleDropTarget {
+        sink: Box<dyn InboundDropSink>,
+        hovering_payload: RefCell<Option<PlatformDragPayload>>,
+    }
+
+    impl IDropTarget_Impl for NativeOleDropTarget_Impl {
+        fn DragEnter(
+            &self,
+            pdataobj: Ref<'_, IDataObject>,
+            grfkeystate: MODIFIERKEYS_FLAGS,
+            _pt: &POINTL,
+            pdweffect: *mut DROPEFFECT,
+        ) -> windows_core::Result<()> {
+            let payload = pdataobj
+                .as_ref()
+                .map(extract_payload_from_data_object)
+                .unwrap_or_default();
+            let has_payload = !payload.is_empty();
+            if has_payload {
+                *self.hovering_payload.borrow_mut() = Some(payload.clone());
+                self.sink.on_hover(payload);
+            } else {
+                *self.hovering_payload.borrow_mut() = None;
+            }
+            if !pdweffect.is_null() {
+                // SAFETY: 按 COM `IDropTarget::DragEnter` 契约读写输出效果指针。
+                unsafe {
+                    *pdweffect = negotiate_ole_effect(*pdweffect, grfkeystate, has_payload);
+                }
+            }
+            Ok(())
+        }
+
+        fn DragOver(
+            &self,
+            grfkeystate: MODIFIERKEYS_FLAGS,
+            _pt: &POINTL,
+            pdweffect: *mut DROPEFFECT,
+        ) -> windows_core::Result<()> {
+            let has_payload = self.hovering_payload.borrow().is_some();
+            if !pdweffect.is_null() {
+                // SAFETY: 按 COM `IDropTarget::DragOver` 契约读写输出效果指针。
+                unsafe {
+                    *pdweffect = negotiate_ole_effect(*pdweffect, grfkeystate, has_payload);
+                }
+            }
+            Ok(())
+        }
+
+        fn DragLeave(&self) -> windows_core::Result<()> {
+            if self.hovering_payload.borrow_mut().take().is_some() {
+                self.sink.on_leave();
+            }
+            Ok(())
+        }
+
+        fn Drop(
+            &self,
+            pdataobj: Ref<'_, IDataObject>,
+            grfkeystate: MODIFIERKEYS_FLAGS,
+            _pt: &POINTL,
+            pdweffect: *mut DROPEFFECT,
+        ) -> windows_core::Result<()> {
+            let cached = self.hovering_payload.borrow_mut().take();
+            let payload = pdataobj
+                .as_ref()
+                .map(extract_payload_from_data_object)
+                .filter(|p| !p.is_empty())
+                .or(cached)
+                .unwrap_or_default();
+            let has_payload = !payload.is_empty();
+            if has_payload {
+                self.sink.on_drop(payload);
+            }
+            if !pdweffect.is_null() {
+                // SAFETY: 按 COM `IDropTarget::Drop` 契约读写输出效果指针。
+                unsafe {
+                    *pdweffect = negotiate_ole_effect(*pdweffect, grfkeystate, has_payload);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) fn install_inbound_drop_bridge<S: InboundDropSink>(
+        hwnd_raw: isize,
+        elevation: ProcessElevationLevel,
+        sink: S,
+    ) -> InboundDropRegistration {
+        let hwnd = HWND(hwnd_raw as *mut c_void);
+        let strategy = select_inbound_drop_strategy(elevation);
+        match strategy {
+            InboundDropStrategy::ElevatedWmDropFilesFallback => {
+                // 管理员进程：放行 WM_DROPFILES / WM_COPYDATA / 0x0049 并显式撤销 OLE IDropTarget 触发降级。
+                // SAFETY: `hwnd` 为当前线程刚创建的有效窗口句柄。
+                unsafe {
+                    let _ = ChangeWindowMessageFilterEx(hwnd, WM_DROPFILES, MSGFLT_ALLOW, None);
+                    let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
+                    let _ =
+                        ChangeWindowMessageFilterEx(hwnd, WM_COPYGLOBALDATA, MSGFLT_ALLOW, None);
+                    let _ = RevokeDragDrop(hwnd);
+                    DragAcceptFiles(hwnd, true);
+                }
+                InboundDropRegistration {
+                    strategy,
+                    ole_registered: false,
+                }
+            }
+            InboundDropStrategy::NativeOleDropTarget => {
+                let target: IDropTarget = NativeOleDropTarget {
+                    sink: Box::new(sink),
+                    hovering_payload: RefCell::new(None),
+                }
+                .into();
+                // SAFETY: 当前线程已处于 OLE STA 套间，`hwnd` 为有效窗口句柄。
+                let ole_ok = unsafe { RegisterDragDrop(hwnd, &target) }.is_ok();
+                if !ole_ok {
+                    // 若 OLE 注册失败，自动安全回退到 WM_DROPFILES 通道。
+                    unsafe {
+                        DragAcceptFiles(hwnd, true);
+                    }
+                }
+                InboundDropRegistration {
+                    strategy,
+                    ole_registered: ole_ok,
+                }
+            }
+        }
+    }
+
+    pub(super) fn revoke_inbound_drop_bridge(
+        hwnd_raw: isize,
+        registration: InboundDropRegistration,
+    ) {
+        if hwnd_raw == 0 || !registration.ole_registered {
+            return;
+        }
+        let hwnd = HWND(hwnd_raw as *mut c_void);
+        // SAFETY: 仅在曾成功 `RegisterDragDrop` 的窗口销毁前配对撤销。
+        unsafe {
+            let _ = RevokeDragDrop(hwnd);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window::ScreenRect;
+
+    #[test]
+    fn unicodetext_roundtrip_preserves_ascii_and_unicode() {
+        // 使用 Unicode 转义保持代码字符串字面量符合英文守卫。
+        let sample = "Hello \u{4E2D}\u{6587} 123";
+        let encoded = encode_cf_unicodetext(sample).expect("encode valid text");
+        assert_eq!(encoded.len() % 2, 0);
+        assert_eq!(&encoded[encoded.len() - 2..], &[0, 0]);
+        assert_eq!(
+            decode_cf_unicodetext(&encoded).expect("decode valid text"),
+            sample
+        );
+
+        // 内嵌 NUL 必须拒绝编码
+        assert!(encode_cf_unicodetext("bad\0text").is_err());
+        // 奇数长度字节必须拒绝解码
+        assert!(decode_cf_unicodetext(&[0x41, 0x00, 0x42]).is_err());
+    }
+
+    #[test]
+    fn url_w_and_text_fallback_encode_decode_properly() {
+        let url = "https://example.com/assets/sample?id=42";
+        let raw = encode_uniform_resource_locator_w(url).expect("encode url");
+        assert_eq!(
+            decode_uniform_resource_locator_w(&raw).expect("decode url"),
+            url
+        );
+
+        // 非法 URL 拒绝编码
+        assert!(encode_uniform_resource_locator_w("not a url").is_err());
+        assert!(encode_uniform_resource_locator_w("plain_filename.png").is_err());
+
+        // 当 UniformResourceLocatorW 缺失时，回退至 CF_UNICODETEXT 识别合法 URL
+        let text_url = encode_cf_unicodetext("file:///C:/Users/demo/test.png").expect("encode");
+        assert_eq!(
+            extract_url_with_text_fallback(None, Some(&text_url)),
+            Some("file:///C:/Users/demo/test.png".to_string())
+        );
+
+        // 普通非 URL 文本不误判为 URL
+        let plain_text = encode_cf_unicodetext("just normal prose").expect("encode");
+        assert_eq!(extract_url_with_text_fallback(None, Some(&plain_text)), None);
+    }
+
+    #[test]
+    fn in_process_fast_path_routes_same_window_cross_window_and_external() {
+        let mut session = InProcessFileDragSession::new();
+        let payload = PlatformDragPayload::from_files(vec![PathBuf::from("C:\\tmp\\a.png")]);
+        assert!(session.begin(100, payload.clone(), 1, (10, 10)));
+        assert_eq!(
+            session.current_route(),
+            Some(InProcessDragRoute::SameWindow { window_hwnd: 100 })
+        );
+        assert!(!session.should_handoff_to_external_ole());
+
+        // 跨窗口移动至本进程另一扇未被遮挡窗口（hwnd=200）：直通不降级
+        let route_cross = session.update_pointer(
+            (500, 200),
+            Modifiers::default(),
+            &ZOrderHitTarget::AppWindow {
+                hwnd: 200,
+                rect: ScreenRect::new(400, 0, 800, 600),
+            },
+        );
+        assert_eq!(
+            route_cross,
+            Some(InProcessDragRoute::CrossWindow {
+                source_hwnd: 100,
+                target_hwnd: 200,
+            })
+        );
+        assert!(!session.should_handoff_to_external_ole());
+
+        // 移至第三方遮挡窗上方：切入 External 路由；若 HoldGate 武装则暂缓移交 OLE
+        session.set_hold_gate_armed(true);
+        let route_ext = session.update_pointer(
+            (900, 300),
+            Modifiers::default(),
+            &ZOrderHitTarget::ExternalWindow {
+                hwnd: 999,
+                process_id: 7777,
+                rect: ScreenRect::new(800, 0, 500, 500),
+            },
+        );
+        assert_eq!(
+            route_ext,
+            Some(InProcessDragRoute::External {
+                target_hwnd: Some(999),
+                target_process_id: Some(7777),
+            })
+        );
+        assert!(!session.should_handoff_to_external_ole());
+
+        session.set_hold_gate_armed(false);
+        assert!(session.should_handoff_to_external_ole());
+
+        // 拖回本应用目标窗后直接松手完成进程内直通投递
+        let _ = session.update_pointer(
+            (450, 120),
+            Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+            &ZOrderHitTarget::AppWindow {
+                hwnd: 200,
+                rect: ScreenRect::new(400, 0, 800, 600),
+            },
+        );
+        let drop_res = session.finish_drop().expect("in-process drop result");
+        assert_eq!(drop_res.source_hwnd, 100);
+        assert_eq!(drop_res.target_hwnd, 200);
+        assert!(drop_res.modifiers.control);
+        assert_eq!(drop_res.payload, payload);
+        assert!(!session.is_active());
+    }
+
+    #[test]
+    fn uipi_and_inbound_drop_strategy_decisions_are_accurate() {
+        assert_eq!(
+            select_inbound_drop_strategy(ProcessElevationLevel::Standard),
+            InboundDropStrategy::NativeOleDropTarget
+        );
+        assert_eq!(
+            select_inbound_drop_strategy(ProcessElevationLevel::Unknown),
+            InboundDropStrategy::NativeOleDropTarget
+        );
+        assert_eq!(
+            select_inbound_drop_strategy(ProcessElevationLevel::Elevated),
+            InboundDropStrategy::ElevatedWmDropFilesFallback
+        );
+
+        // 非管理员（Medium）向管理员（High）外拖且光标为 IDC_NO -> UIPI 禁止态
+        let uipi_blocked = classify_external_drag_feedback(
+            ProcessIntegrityLevel::Medium,
+            Some(555),
+            Some(8888),
+            Some("admin_tool.exe".to_string()),
+            ProcessIntegrityLevel::High,
+            true,
+            FileDragEffect::None,
+        );
+        assert_eq!(
+            uipi_blocked.reject_reason,
+            Some(ExternalDropRejectReason::UipiElevationBlocked)
+        );
+        assert_eq!(
+            uipi_blocked.target_process_name.as_deref(),
+            Some("admin_tool.exe")
+        );
+
+        // 同权限（Medium -> Medium）拒绝 -> 普通目标拒绝
+        let normal_reject = classify_external_drag_feedback(
+            ProcessIntegrityLevel::Medium,
+            Some(556),
+            Some(8889),
+            Some("notepad.exe".to_string()),
+            ProcessIntegrityLevel::Medium,
+            true,
+            FileDragEffect::None,
+        );
+        assert_eq!(
+            normal_reject.reject_reason,
+            Some(ExternalDropRejectReason::TargetRejected)
+        );
+
+        // 管理员（High）向普通程序（Medium）投递成功 -> 无拒绝原因
+        let high_to_medium_ok = classify_external_drag_feedback(
+            ProcessIntegrityLevel::High,
+            Some(557),
+            Some(8890),
+            Some("explorer.exe".to_string()),
+            ProcessIntegrityLevel::Medium,
+            false,
+            FileDragEffect::Copy,
+        );
+        assert_eq!(high_to_medium_ok.reject_reason, None);
+    }
+
+    #[test]
+    fn elevated_hover_poller_enforces_dual_gate_and_30ms_throttle() {
+        let mut poller = ElevatedDropHoverPoller::new();
+        let t0 = Instant::now();
+
+        // 门禁 1 阻止：mouse_down_inside == true 时绝不触发外部悬停
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0,
+                gate: ElevatedHoverPollGate {
+                    mouse_down_inside: true,
+                    internal_drag_active: false,
+                },
+                left_button_down: true,
+                cursor_over_app_window: Some(10),
+                cursor_screen: (100, 100),
+            }),
+            ElevatedHoverTransition::None
+        );
+
+        // 门禁 2 阻止：ActiveDragKind != None 时绝不触发外部悬停
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(40),
+                gate: ElevatedHoverPollGate {
+                    mouse_down_inside: false,
+                    internal_drag_active: true,
+                },
+                left_button_down: true,
+                cursor_over_app_window: Some(10),
+                cursor_screen: (100, 100),
+            }),
+            ElevatedHoverTransition::None
+        );
+
+        // 双门禁放行 + 左键按下 + 位于本应用窗口上方 -> 进入悬停态
+        let open_gate = ElevatedHoverPollGate {
+            mouse_down_inside: false,
+            internal_drag_active: false,
+        };
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(80),
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: Some(10),
+                cursor_screen: (120, 140),
+            }),
+            ElevatedHoverTransition::HoverEntered {
+                target_hwnd: 10,
+                cursor_screen: (120, 140),
+            }
+        );
+
+        // 15ms 后尚未满 30ms 节流间隔 -> 返回 None
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(95),
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: Some(10),
+                cursor_screen: (150, 160),
+            }),
+            ElevatedHoverTransition::None
+        );
+
+        // 满 30ms 且坐标移动 -> HoverMoved
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(115),
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: Some(10),
+                cursor_screen: (150, 160),
+            }),
+            ElevatedHoverTransition::HoverMoved {
+                target_hwnd: 10,
+                cursor_screen: (150, 160),
+            }
+        );
+
+        // 一旦内部拖拽激活（门禁关闭），即使不足 30ms 也必须立即撤回悬停态
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(120),
+                gate: ElevatedHoverPollGate {
+                    mouse_down_inside: false,
+                    internal_drag_active: true,
+                },
+                left_button_down: true,
+                cursor_over_app_window: Some(10),
+                cursor_screen: (150, 160),
+            }),
+            ElevatedHoverTransition::HoverLeft { previous_hwnd: 10 }
+        );
+        assert_eq!(poller.active_hover_hwnd(), None);
+    }
+}
