@@ -1,0 +1,926 @@
+//! 回环 HTTP/JSON 与原生 `/mcp`（Model Context Protocol）控制面网关服务器。
+//!
+//! 仅绑定 `127.0.0.1:<动态空闲端口>`，强制校验 `Host` 头防 DNS Rebinding，
+//! 并在非 `--no-auth` 模式下强制校验随机 Bearer Token。
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use super::bridge::{BridgeCommand, BridgeResponse, ControlBridge, DEFAULT_BRIDGE_TIMEOUT};
+use super::protocol::{
+    ControlStatus, NodeQuerySpec, ReproBundle, ReproStep, SemanticActionSpec, WaitConditionSpec,
+    WindowSummary, WindowTarget,
+};
+
+/// 注册在网关内的单窗口端点。
+#[derive(Clone)]
+pub(crate) struct GatewayWindowEntry {
+    pub(crate) summary: WindowSummary,
+    pub(crate) bridge: ControlBridge,
+}
+
+/// 网关共享状态（多窗口路由、令牌、唤醒器与复现记录）。
+pub(crate) struct GatewayState {
+    pub(crate) app_name: String,
+    pub(crate) addr: SocketAddr,
+    pub(crate) token: Option<String>,
+    pub(crate) headless: bool,
+    pub(crate) started_at: Instant,
+    pub(crate) windows: Mutex<HashMap<u64, GatewayWindowEntry>>,
+    pub(crate) waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    pub(crate) repro_steps: Mutex<Vec<ReproStep>>,
+    pub(crate) shutdown: AtomicBool,
+}
+
+impl GatewayState {
+    fn wake(&self) {
+        if let Some(cb) = self.waker.lock().ok().and_then(|g| g.clone()) {
+            cb();
+        }
+    }
+
+    pub(crate) fn windows_snapshot(&self) -> Vec<WindowSummary> {
+        let guard = self.windows.lock().expect("windows lock poisoned");
+        let mut list: Vec<WindowSummary> = guard.values().map(|e| e.summary.clone()).collect();
+        list.sort_by_key(|w| (!w.is_main, w.id));
+        list
+    }
+
+    pub(crate) fn resolve_window(
+        &self,
+        target: &WindowTarget,
+    ) -> Result<GatewayWindowEntry, String> {
+        let guard = self.windows.lock().expect("windows lock poisoned");
+        if guard.is_empty() {
+            return Err("no active windows registered in control plane".to_owned());
+        }
+        match target {
+            WindowTarget::Id(id) => guard
+                .get(id)
+                .cloned()
+                .ok_or_else(|| format!("window {id} not found")),
+            WindowTarget::Focused => guard
+                .values()
+                .find(|w| w.summary.is_focused)
+                .or_else(|| guard.values().find(|w| w.summary.is_main))
+                .or_else(|| guard.values().next())
+                .cloned()
+                .ok_or_else(|| "no active window available".to_owned()),
+            WindowTarget::Main => guard
+                .values()
+                .find(|w| w.summary.is_main)
+                .or_else(|| guard.values().next())
+                .cloned()
+                .ok_or_else(|| "no main window available".to_owned()),
+        }
+    }
+}
+
+/// 启动回环 TCP 监听线程并返回后台线程句柄。
+pub(crate) fn spawn_gateway_server(
+    listener: TcpListener,
+    state: Arc<GatewayState>,
+) -> std::io::Result<JoinHandle<()>> {
+    listener.set_nonblocking(true)?;
+
+    let server_state = Arc::clone(&state);
+    let handle = std::thread::Builder::new()
+        .name("unbound-ctl-gateway".to_owned())
+        .spawn(move || {
+            while !server_state.shutdown.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _peer)) => {
+                        let conn_state = Arc::clone(&server_state);
+                        std::thread::spawn(move || {
+                            let _ = handle_connection(stream, &conn_state);
+                        });
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        })?;
+    Ok(handle)
+}
+
+struct HttpRequest {
+    method: String,
+    target: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream);
+    let mut request_line = String::new();
+    let n = reader
+        .read_line(&mut request_line)
+        .map_err(|e| format!("read request line failed: {e}"))?;
+    if n == 0 {
+        return Err("empty connection".to_owned());
+    }
+    let parts: Vec<&str> = request_line.trim_end().split_whitespace().collect();
+    if parts.len() < 2 {
+        return Err("malformed HTTP request line".to_owned());
+    }
+    let method = parts[0].to_ascii_uppercase();
+    let target = parts[1].to_owned();
+
+    let mut headers = HashMap::new();
+    loop {
+        let mut line = String::new();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("read header failed: {e}"))?;
+        if read == 0 {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+        }
+    }
+
+    let content_length = headers
+        .get("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    if content_length > 16 * 1024 * 1024 {
+        return Err("request body too large".to_owned());
+    }
+    let mut body = vec![0u8; content_length];
+    if content_length > 0 {
+        reader
+            .read_exact(&mut body)
+            .map_err(|e| format!("read body failed: {e}"))?;
+    }
+
+    Ok(HttpRequest {
+        method,
+        target,
+        headers,
+        body,
+    })
+}
+
+fn write_http_response(stream: &mut TcpStream, status: u16, reason: &str, body: &[u8]) {
+    let header = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+fn write_json(stream: &mut TcpStream, status: u16, reason: &str, value: &Value) {
+    let bytes = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
+    write_http_response(stream, status, reason, &bytes);
+}
+
+/// 严格校验 `Host` 请求头，防止 DNS Rebinding 攻击。
+fn is_valid_loopback_host(host_header: Option<&str>, expected_port: u16) -> bool {
+    let Some(raw) = host_header else {
+        return false;
+    };
+    let expected_ip = format!("127.0.0.1:{expected_port}");
+    let expected_lh = format!("localhost:{expected_port}");
+    raw == expected_ip || raw.eq_ignore_ascii_case(&expected_lh)
+}
+
+/// 常量时间字节比较，防止时序侧信道泄露 Bearer 令牌。
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_authorized(headers: &HashMap<String, String>, expected_token: Option<&str>) -> bool {
+    let Some(token) = expected_token else {
+        return true;
+    };
+    let Some(auth) = headers.get("authorization") else {
+        return false;
+    };
+    let Some(provided) = auth
+        .strip_prefix("Bearer ")
+        .or_else(|| auth.strip_prefix("bearer "))
+    else {
+        return false;
+    };
+    constant_time_eq(provided.trim().as_bytes(), token.as_bytes())
+}
+
+fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), String> {
+    let req = match read_http_request(&mut stream) {
+        Ok(r) => r,
+        Err(err) => {
+            write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+            return Ok(());
+        }
+    };
+
+    if !is_valid_loopback_host(
+        req.headers.get("host").map(String::as_str),
+        state.addr.port(),
+    ) {
+        write_json(
+            &mut stream,
+            403,
+            "Forbidden",
+            &json!({ "error": "invalid or missing Host header (DNS rebinding protection)" }),
+        );
+        return Ok(());
+    }
+
+    if !is_authorized(&req.headers, state.token.as_deref()) {
+        write_json(
+            &mut stream,
+            401,
+            "Unauthorized",
+            &json!({ "error": "missing or invalid Bearer token" }),
+        );
+        return Ok(());
+    }
+
+    let (path, query_str) = req
+        .target
+        .split_once('?')
+        .unwrap_or((req.target.as_str(), ""));
+    let query_window = parse_query_param(query_str, "window");
+
+    if path == "/mcp" && req.method == "POST" {
+        let resp = handle_mcp_request(&req.body, state);
+        match resp {
+            Some(val) => write_json(&mut stream, 200, "OK", &val),
+            None => write_http_response(&mut stream, 202, "Accepted", b"{}"),
+        }
+        return Ok(());
+    }
+
+    match (req.method.as_str(), path) {
+        ("GET", "/health") => write_json(&mut stream, 200, "OK", &json!({ "ok": true })),
+        ("GET", "/status") => {
+            let status = ControlStatus {
+                pid: std::process::id(),
+                app_name: state.app_name.clone(),
+                addr: state.addr.to_string(),
+                headless: state.headless,
+                no_auth: state.token.is_none(),
+                windows: state.windows_snapshot(),
+                uptime_ms: state.started_at.elapsed().as_millis() as u64,
+            };
+            write_json(
+                &mut stream,
+                200,
+                "OK",
+                &serde_json::to_value(status).unwrap_or(Value::Null),
+            );
+        }
+        ("GET", "/windows") => {
+            let windows = state.windows_snapshot();
+            write_json(
+                &mut stream,
+                200,
+                "OK",
+                &serde_json::to_value(windows).unwrap_or(Value::Null),
+            );
+        }
+        ("GET", "/repro") => {
+            let steps = state
+                .repro_steps
+                .lock()
+                .expect("repro lock poisoned")
+                .clone();
+            let bundle = ReproBundle {
+                app_name: state.app_name.clone(),
+                steps,
+            };
+            write_json(
+                &mut stream,
+                200,
+                "OK",
+                &serde_json::to_value(bundle).unwrap_or(Value::Null),
+            );
+        }
+        ("GET", "/tree") => {
+            let target = match query_window.as_deref().map(WindowTarget::parse).transpose() {
+                Ok(t) => t.unwrap_or_default(),
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(&mut stream, state, &target, BridgeCommand::QueryTree);
+        }
+        ("POST", "/find") => {
+            let body: Value = parse_json_body(&req.body).unwrap_or_else(|_| json!({}));
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let query_val = body.get("query").cloned().unwrap_or(body);
+            let query: NodeQuerySpec = match serde_json::from_value(query_val) {
+                Ok(q) => q,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid query: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::FindNodes { query },
+            );
+        }
+        ("POST", "/act") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let settle = body.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            let include_tree = body
+                .get("includeTree")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let action_val = body.get("action").cloned().unwrap_or(body);
+            let action: SemanticActionSpec = match serde_json::from_value(action_val) {
+                Ok(a) => a,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid action: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::PerformAction {
+                    action,
+                    settle,
+                    include_tree,
+                },
+            );
+        }
+        ("POST", "/wait") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let timeout_ms = body
+                .get("timeoutMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(5000);
+            let cond_val = body.get("condition").cloned().unwrap_or(body);
+            let condition: WaitConditionSpec = match serde_json::from_value(cond_val) {
+                Ok(c) => c,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid wait condition: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::WaitCondition {
+                    condition,
+                    timeout_ms,
+                },
+            );
+        }
+        ("GET", "/commands") => {
+            let target = match query_window.as_deref().map(WindowTarget::parse).transpose() {
+                Ok(t) => t.unwrap_or_default(),
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(&mut stream, state, &target, BridgeCommand::ListCommands);
+        }
+        ("POST", "/commands/run") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let Some(id) = body.get("id").and_then(Value::as_str).map(str::to_owned) else {
+                write_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &json!({ "error": "missing command `id`" }),
+                );
+                return Ok(());
+            };
+            let settle = body.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::RunCommand { id, settle },
+            );
+        }
+        ("POST", p) if p == "/ext" || p.starts_with("/ext/") => {
+            let body: Value = parse_json_body(&req.body).unwrap_or_else(|_| json!({}));
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let method = p.strip_prefix("/ext/").map(str::to_owned).or_else(|| {
+                body.get("method")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+            let Some(method) = method else {
+                write_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &json!({ "error": "missing `method` (e.g. `app.ping`)" }),
+                );
+                return Ok(());
+            };
+            let params = body.get("params").cloned().unwrap_or(Value::Null);
+            let settle = body.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::CallExtension {
+                    method,
+                    params,
+                    settle,
+                },
+            );
+        }
+        ("GET" | "POST", "/screenshot") => {
+            let body: Value = if req.body.is_empty() {
+                json!({})
+            } else {
+                parse_json_body(&req.body).unwrap_or_else(|_| json!({}))
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(&mut stream, state, &target, BridgeCommand::Screenshot);
+        }
+        _ => write_json(
+            &mut stream,
+            404,
+            "Not Found",
+            &json!({ "error": format!("unknown endpoint `{} {path}`", req.method) }),
+        ),
+    }
+    Ok(())
+}
+
+fn dispatch_window_json(
+    stream: &mut TcpStream,
+    state: &GatewayState,
+    target: &WindowTarget,
+    command: BridgeCommand,
+) {
+    match execute_on_window(state, target, command) {
+        Ok(val) => write_json(stream, 200, "OK", &val),
+        Err(err) => write_json(stream, 400, "Bad Request", &json!({ "error": err })),
+    }
+}
+
+fn execute_on_window(
+    state: &GatewayState,
+    target: &WindowTarget,
+    command: BridgeCommand,
+) -> Result<Value, String> {
+    let entry = state.resolve_window(target)?;
+    let timeout = match &command {
+        BridgeCommand::WaitCondition { timeout_ms, .. } => {
+            Duration::from_millis(timeout_ms.saturating_add(1000))
+        }
+        _ => DEFAULT_BRIDGE_TIMEOUT,
+    };
+    state.wake();
+    let reply = entry.bridge.send_and_wait(command, timeout)?;
+    match reply {
+        BridgeResponse::Tree(t) => Ok(serde_json::to_value(t).unwrap_or(Value::Null)),
+        BridgeResponse::Nodes(n) => Ok(serde_json::to_value(n).unwrap_or(Value::Null)),
+        BridgeResponse::Action(a) => Ok(serde_json::to_value(a).unwrap_or(Value::Null)),
+        BridgeResponse::Waited { elapsed_ms } => Ok(json!({ "ok": true, "elapsedMs": elapsed_ms })),
+        BridgeResponse::Commands(c) => Ok(serde_json::to_value(c).unwrap_or(Value::Null)),
+        BridgeResponse::CommandRan { settled_frames } => {
+            Ok(json!({ "ok": true, "settledFrames": settled_frames }))
+        }
+        BridgeResponse::Extension {
+            result,
+            settled_frames,
+        } => Ok(json!({ "ok": true, "result": result, "settledFrames": settled_frames })),
+        BridgeResponse::Screenshot(s) => Ok(serde_json::to_value(s).unwrap_or(Value::Null)),
+        BridgeResponse::Error(err) => Err(err),
+    }
+}
+
+/// 处理原生 Model Context Protocol (JSON-RPC 2.0) 请求。
+fn handle_mcp_request(body: &[u8], state: &GatewayState) -> Option<Value> {
+    let req: Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(err) => {
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32700, "message": format!("parse error: {err}") }
+            }));
+        }
+    };
+    let id = req.get("id").cloned();
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    if id.is_none() || method == "notifications/initialized" {
+        return None;
+    }
+    let id = id.unwrap_or(Value::Null);
+
+    let result = match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": { "tools": {} },
+            "serverInfo": {
+                "name": format!("{}-control-plane", state.app_name),
+                "version": env!("CARGO_PKG_VERSION")
+            }
+        })),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": mcp_tools_schema() })),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            call_mcp_tool(name, args, state)
+        }
+        other => Err((-32601, format!("method `{other}` not found"))),
+    };
+
+    Some(match result {
+        Ok(res) => json!({ "jsonrpc": "2.0", "id": id, "result": res }),
+        Err((code, msg)) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": code, "message": msg }
+        }),
+    })
+}
+
+fn mcp_tools_schema() -> Value {
+    json!([
+        {
+            "name": "status",
+            "description": "Get control plane status and active window list",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "list_windows",
+            "description": "List all windows in the running application",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "get_tree",
+            "description": "Read the settled semantic accessibility tree for a window",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "window": { "type": "string", "description": "main, focused, or numeric window id" } }
+            }
+        },
+        {
+            "name": "find_nodes",
+            "description": "Find semantic nodes matching role, label, or value filters",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "role": { "type": "string" },
+                    "name": { "type": "string" },
+                    "nameContains": { "type": "string" },
+                    "value": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "perform_action",
+            "description": "Execute a semantic action (click, focus, toggle, setText, setValue, expand, scroll) on a node id",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "settle": { "type": "boolean" },
+                    "action": { "type": "object" }
+                }
+            }
+        },
+        {
+            "name": "wait_condition",
+            "description": "Wait for a semantic or settle condition",
+            "inputSchema": {
+                "type": "object",
+                "required": ["condition"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "timeoutMs": { "type": "integer" },
+                    "condition": { "type": "object" }
+                }
+            }
+        },
+        {
+            "name": "list_commands",
+            "description": "List registered CommandRegistry commands and active shortcuts",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            }
+        },
+        {
+            "name": "run_command",
+            "description": "Execute a CommandRegistry command by id",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "id": { "type": "string" },
+                    "settle": { "type": "boolean" }
+                }
+            }
+        },
+        {
+            "name": "call_extension",
+            "description": "Call a host-registered app.* extension handler",
+            "inputSchema": {
+                "type": "object",
+                "required": ["method"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "method": { "type": "string" },
+                    "params": {}
+                }
+            }
+        },
+        {
+            "name": "screenshot",
+            "description": "Capture a settled PNG frame readback of the target window",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            }
+        },
+        {
+            "name": "export_repro",
+            "description": "Export recorded control plane actions as a minimal reproduction bundle",
+            "inputSchema": { "type": "object", "properties": {} }
+        }
+    ])
+}
+
+fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value, (i32, String)> {
+    let target = extract_window_target(&args, None).map_err(|e| (-32602, e))?;
+    match name {
+        "status" => {
+            let status = ControlStatus {
+                pid: std::process::id(),
+                app_name: state.app_name.clone(),
+                addr: state.addr.to_string(),
+                headless: state.headless,
+                no_auth: state.token.is_none(),
+                windows: state.windows_snapshot(),
+                uptime_ms: state.started_at.elapsed().as_millis() as u64,
+            };
+            let text = serde_json::to_string_pretty(&status).unwrap_or_default();
+            Ok(json!({ "content": [{ "type": "text", "text": text }] }))
+        }
+        "list_windows" => {
+            let text = serde_json::to_string_pretty(&state.windows_snapshot()).unwrap_or_default();
+            Ok(json!({ "content": [{ "type": "text", "text": text }] }))
+        }
+        "get_tree" => mcp_window_call(state, &target, BridgeCommand::QueryTree),
+        "find_nodes" => {
+            let query: NodeQuerySpec = serde_json::from_value(args)
+                .map_err(|e| (-32602, format!("invalid query: {e}")))?;
+            mcp_window_call(state, &target, BridgeCommand::FindNodes { query })
+        }
+        "perform_action" => {
+            let settle = args.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            let action_val = args.get("action").cloned().unwrap_or(args);
+            let action: SemanticActionSpec = serde_json::from_value(action_val)
+                .map_err(|e| (-32602, format!("invalid action: {e}")))?;
+            mcp_window_call(
+                state,
+                &target,
+                BridgeCommand::PerformAction {
+                    action,
+                    settle,
+                    include_tree: true,
+                },
+            )
+        }
+        "wait_condition" => {
+            let timeout_ms = args
+                .get("timeoutMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(5000);
+            let cond_val = args.get("condition").cloned().unwrap_or(args);
+            let condition: WaitConditionSpec = serde_json::from_value(cond_val)
+                .map_err(|e| (-32602, format!("invalid condition: {e}")))?;
+            mcp_window_call(
+                state,
+                &target,
+                BridgeCommand::WaitCondition {
+                    condition,
+                    timeout_ms,
+                },
+            )
+        }
+        "list_commands" => mcp_window_call(state, &target, BridgeCommand::ListCommands),
+        "run_command" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| (-32602, "missing `id`".to_owned()))?;
+            let settle = args.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            mcp_window_call(state, &target, BridgeCommand::RunCommand { id, settle })
+        }
+        "call_extension" => {
+            let method = args
+                .get("method")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| (-32602, "missing `method`".to_owned()))?;
+            let params = args.get("params").cloned().unwrap_or(Value::Null);
+            let settle = args.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            mcp_window_call(
+                state,
+                &target,
+                BridgeCommand::CallExtension {
+                    method,
+                    params,
+                    settle,
+                },
+            )
+        }
+        "screenshot" => {
+            let val = execute_on_window(state, &target, BridgeCommand::Screenshot)
+                .map_err(|e| (-32000, e))?;
+            let base64 = val
+                .get("base64")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            Ok(json!({
+                "content": [
+                    { "type": "image", "data": base64, "mimeType": "image/png" }
+                ]
+            }))
+        }
+        "export_repro" => {
+            let steps = state
+                .repro_steps
+                .lock()
+                .expect("repro lock poisoned")
+                .clone();
+            let bundle = ReproBundle {
+                app_name: state.app_name.clone(),
+                steps,
+            };
+            let text = serde_json::to_string_pretty(&bundle).unwrap_or_default();
+            Ok(json!({ "content": [{ "type": "text", "text": text }] }))
+        }
+        other => Err((-32601, format!("unknown tool `{other}`"))),
+    }
+}
+
+fn mcp_window_call(
+    state: &GatewayState,
+    target: &WindowTarget,
+    command: BridgeCommand,
+) -> Result<Value, (i32, String)> {
+    match execute_on_window(state, target, command) {
+        Ok(val) => {
+            let text = serde_json::to_string_pretty(&val).unwrap_or_default();
+            Ok(json!({ "content": [{ "type": "text", "text": text }] }))
+        }
+        Err(err) => Ok(json!({
+            "isError": true,
+            "content": [{ "type": "text", "text": err }]
+        })),
+    }
+}
+
+fn parse_json_body(bytes: &[u8]) -> Result<Value, String> {
+    if bytes.is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(bytes).map_err(|e| format!("invalid JSON body: {e}"))
+}
+
+fn parse_query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn extract_window_target(body: &Value, query_window: Option<&str>) -> Result<WindowTarget, String> {
+    if let Some(raw) = query_window {
+        return WindowTarget::parse(raw);
+    }
+    if let Some(val) = body.get("window") {
+        if let Some(s) = val.as_str() {
+            return WindowTarget::parse(s);
+        }
+        if let Some(id) = val.as_u64() {
+            return Ok(WindowTarget::Id(id));
+        }
+    }
+    Ok(WindowTarget::Main)
+}

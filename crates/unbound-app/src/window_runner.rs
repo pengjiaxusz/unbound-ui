@@ -30,6 +30,9 @@ use unbound_platform::{
 use unbound_theme::ThemeSet;
 
 use crate::appearance::{AppearanceCaps, AppearanceDiff, WindowAppearance};
+use crate::control_plane::{
+    ControlBridgeHandle, ControlPlaneConfig, ControlPlaneGateway, ExtensionCallback, WindowSummary,
+};
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, ExternalTextureHandle, ExternalTextureOp, ImeUpdate,
     Modifiers as AppModifiers, ThemeKind, VideoSurfaceOp,
@@ -272,6 +275,16 @@ pub struct WindowedRunner<A: Application> {
     viewport_pass_factories: Vec<ViewportPassFactory>,
     /// 缓存最近一次同步到原生窗口的 IME 允许状态，仅在变化时下发平台调用。
     ime_allowed: Option<bool>,
+    /// 控制面网关配置。
+    control_config: ControlPlaneConfig,
+    /// 原生托管的控制面网关实例（按安全策略按需启用）。
+    control_gateway: Option<ControlPlaneGateway>,
+    /// 主窗口控制面接收句柄（每帧由 UI 线程自动排空）。
+    control_handle: Option<ControlBridgeHandle>,
+    /// 宿主自定义 `app.*` 扩展处理器。
+    control_extension: Option<ExtensionCallback<A>>,
+    /// 主窗口标题快照。
+    control_title: String,
 }
 
 impl<A: Application> WindowedRunner<A> {
@@ -344,6 +357,11 @@ impl<A: Application> WindowedRunner<A> {
             was_suspended: false,
             viewport_pass_factories: Vec::new(),
             ime_allowed: None,
+            control_config: ControlPlaneConfig::default(),
+            control_gateway: None,
+            control_handle: None,
+            control_extension: None,
+            control_title: config.title.clone(),
         }
     }
 
@@ -366,6 +384,47 @@ impl<A: Application> WindowedRunner<A> {
     ) -> Self {
         self.on_frame = Some(Box::new(callback));
         self
+    }
+
+    /// 覆盖控制面网关启动配置（如显式策略或测试隔离目录）。
+    #[must_use]
+    pub fn with_control_plane_config(mut self, config: ControlPlaneConfig) -> Self {
+        self.control_config = config;
+        self
+    }
+
+    /// 注册宿主自定义 `app.*` 控制面扩展处理器。
+    #[must_use]
+    pub fn with_control_extension(
+        mut self,
+        handler: impl FnMut(&mut AppRuntime<A>, &str, serde_json::Value) -> Result<serde_json::Value, String>
+            + Send
+            + 'static,
+    ) -> Self {
+        self.control_extension = Some(Box::new(handler));
+        self
+    }
+
+    fn ensure_control_gateway_started(&mut self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
+        if self.control_gateway.is_none() {
+            if let Ok(Some(gw)) = ControlPlaneGateway::start_if_enabled(self.control_config.clone())
+            {
+                let (w, h) = self.committed_request;
+                let handle = gw.register_window(WindowSummary {
+                    id: 1,
+                    title: self.control_title.clone(),
+                    is_main: true,
+                    is_focused: true,
+                    width: w,
+                    height: h,
+                });
+                self.control_handle = Some(handle);
+                self.control_gateway = Some(gw);
+            }
+        }
+        if let (Some(gw), Some(w)) = (&self.control_gateway, waker) {
+            gw.set_waker(w);
+        }
     }
 
     /// 访问底层应用运行时。
@@ -1426,6 +1485,7 @@ impl<A: Application> WindowedRunner<A> {
 
 impl<A: Application> PlatformApp for WindowedRunner<A> {
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
+        self.ensure_control_gateway_started(Some(Arc::clone(&waker)));
         self.runtime.set_waker(Arc::new(SignalWaker(waker)));
     }
 
@@ -1944,8 +2004,20 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         self.runtime.context_mut().window_maximized = window.is_maximized();
         self.runtime.context_mut().window_always_on_top = window.is_always_on_top();
 
-        // 3. 宿主帧回调先于运行时推进执行：Agent 能力在这里排空跨线程请求，
-        //    动作走完整事件管线后，本帧的场景构建就会带上变化。
+        // 3. 原生托管控制面网关与宿主帧回调先于运行时推进执行。
+        if let Some(handle) = self.control_handle.as_ref() {
+            let mut step_repro = Vec::new();
+            handle.drain(
+                &mut self.runtime,
+                1,
+                self.control_extension.as_mut(),
+                None,
+                Some(&mut step_repro),
+            );
+            if let Some(gw) = self.control_gateway.as_ref() {
+                gw.record_repro_steps(step_repro);
+            }
+        }
         if let Some(callback) = self.on_frame.as_mut() {
             callback(&mut self.runtime);
         }
