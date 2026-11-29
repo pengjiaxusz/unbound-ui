@@ -5138,7 +5138,20 @@ impl<'a> ViewBuilder<'a> {
         } else {
             key
         };
-        let prev_rect = self.widget_rect(key).unwrap_or(split_pane.desc.rect);
+        // 使用 `effective_key` 读取上一帧已布局矩形；首帧若尚未布局且未指定显式尺寸，则回退到视口矩形，
+        // 避免首帧以 `Rect::ZERO` 跳过最小像素钳制而与布局求解后的 `spacer_desc` 发生偏移。
+        let prev_rect = self
+            .widget_rect(effective_key)
+            .filter(|r| r.width() > 0.0 && r.height() > 0.0)
+            .unwrap_or_else(|| {
+                if split_pane.desc.rect.width() > 0.0 && split_pane.desc.rect.height() > 0.0 {
+                    split_pane.desc.rect
+                } else {
+                    self.viewport_rect()
+                }
+            });
+        let spacer_key = effective_key ^ 0x5350_4C54_5F47u64;
+        let prev_spacer_rect = self.widget_rect(spacer_key);
         let mut clamped_desc = split_pane.desc.clone();
         clamped_desc.rect = prev_rect;
         let ratio: f32 = {
@@ -5170,7 +5183,11 @@ impl<'a> ViewBuilder<'a> {
                 .height(Dim::percent(100.0));
         }
         let node = self.container(key, outer_desc, |ui| {
-            let mut first_desc = RawNodeDesc::container();
+            // 显式归零最小宽高并开启 `NodeFlags::CLIP`：防止 Taffy 默认 `min-width/height: auto`
+            // 被宽子节点撑破 `ratio` 分配并将另一侧面板挤出视口。
+            let mut first_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
+            first_desc.min_width = Dim::px(0.0);
+            first_desc.min_height = Dim::px(0.0);
             first_desc.flex_grow = ratio.max(0.0);
             first_desc.flex_shrink = 1.0;
             first_desc.flex_basis = Dim::px(0.0);
@@ -5185,12 +5202,21 @@ impl<'a> ViewBuilder<'a> {
             }
             ui.container(key ^ 0x5350_4C54_5F47u64, spacer_desc, |_| {});
 
-            let mut second_desc = RawNodeDesc::container();
+            let mut second_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
+            second_desc.min_width = Dim::px(0.0);
+            second_desc.min_height = Dim::px(0.0);
             second_desc.flex_grow = (1.0_f32 - ratio).max(0.0);
             second_desc.flex_shrink = 1.0;
             second_desc.flex_basis = Dim::px(0.0);
             ui.container(key ^ 0x5350_4C54_5F32u64, second_desc, second);
         });
+        let split_pane = if let Some(gutter) =
+            prev_spacer_rect.filter(|g| g.width() > 0.0 && g.height() > 0.0)
+        {
+            split_pane.with_gutter_rect(gutter)
+        } else {
+            split_pane
+        };
         self.pending.push(PendingWidget {
             key: effective_key,
             node,

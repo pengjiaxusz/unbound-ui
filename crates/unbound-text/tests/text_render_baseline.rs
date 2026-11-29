@@ -10,7 +10,7 @@ use std::time::Instant;
 use unbound_math::Vec2;
 use unbound_text::{
     AtlasConfig, CapabilityStatus, GlyphAtlas, GlyphCache, GlyphKey, InvalidationTier, PhaseMode,
-    RasterBackend, TextCapabilities, TextEngine, TextStyle,
+    RasterBackend, TextCapabilities, TextEngine, TextRenderSettings, TextStyle,
 };
 
 static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -392,5 +392,101 @@ fn baseline_runtime_switch_throughput_and_leak_freedom() {
         total_ms <= 50.0,
         "100 consecutive switches must complete within 50 ms in Release mode, got {:.3} ms",
         total_ms
+    );
+}
+
+/// L1 回归：验证 `letter_spacing` 按像素换算为 `em`（1 px 不得被误当成 1 em = 20 px），
+/// 且在 `shape`、`shape_wrapped` 与 `shape_laid_out` 三条路径下均保持一致的逐字形步进增量。
+#[test]
+fn regression_letter_spacing_px_to_em_conversion() {
+    let _guard = ENV_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
+
+    let mut engine = TextEngine::new();
+    let style = TextStyle::sized(20.0);
+    let sample = "ABCDE";
+
+    let base_shape = engine.shape(sample, &style);
+    let base_wrapped = engine.shape_wrapped(sample, &style, 1000.0);
+    let base_laid_out = engine
+        .shape_laid_out(sample, &style)
+        .expect("shape_laid_out must return Some for ASCII sample");
+
+    assert!(base_shape.glyphs.len() >= 5, "expected at least 5 glyphs");
+
+    let old_settings = engine.settings().clone();
+    let spaced_settings = TextRenderSettings {
+        letter_spacing: 1.0,
+        ..Default::default()
+    };
+    engine.apply_settings(&old_settings, &spaced_settings);
+
+    let spaced_shape = engine.shape(sample, &style);
+    let spaced_wrapped = engine.shape_wrapped(sample, &style, 1000.0);
+    let spaced_laid_out = engine
+        .shape_laid_out(sample, &style)
+        .expect("shape_laid_out must return Some with letter_spacing");
+
+    for (label, base, spaced) in [
+        ("shape", base_shape, spaced_shape),
+        ("shape_wrapped", base_wrapped, spaced_wrapped),
+        ("shape_laid_out", base_laid_out, spaced_laid_out),
+    ] {
+        assert_eq!(
+            spaced.glyphs.len(),
+            base.glyphs.len(),
+            "{label}: glyph count must not change with letter_spacing"
+        );
+        let n = base.glyphs.len() as f32;
+        let width_delta = spaced.width - base.width;
+        assert!(
+            width_delta >= (n - 1.0) * 0.5 && width_delta <= n * 2.0,
+            "{label}: 1 px letter_spacing at 20 px font_size must increase width by ~1 px/glyph (got delta={width_delta:.3}, n={n})"
+        );
+
+        for idx in 1..base.glyphs.len() {
+            let x_delta = spaced.glyphs[idx].x - base.glyphs[idx].x;
+            let expected_min = (idx as f32) * 0.5;
+            let expected_max = (idx as f32) * 2.0;
+            assert!(
+                x_delta >= expected_min && x_delta <= expected_max,
+                "{label}: glyph[{idx}] x delta must be ~{idx} px (not 20*{idx} px!), got {x_delta:.3}"
+            );
+        }
+    }
+}
+
+/// L1 回归：验证两个独立的 `TextEngine` 实例拥有互不干扰的 `TextRenderSettings`。
+#[test]
+fn regression_text_engine_settings_isolation() {
+    let _guard = ENV_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
+
+    let mut engine_a = TextEngine::new();
+    let mut engine_b = TextEngine::new();
+    let mut baseline_engine = TextEngine::new();
+
+    let style = TextStyle::sized(20.0);
+    let sample = "Isolation";
+
+    let prev = engine_a.settings().clone();
+    let modified = TextRenderSettings {
+        letter_spacing: 2.0,
+        ..Default::default()
+    };
+    engine_a.apply_settings(&prev, &modified);
+
+    assert_eq!(engine_a.settings().letter_spacing, 2.0);
+    assert_eq!(engine_b.settings().letter_spacing, 0.0);
+
+    let shaped_a = engine_a.shape(sample, &style);
+    let shaped_b = engine_b.shape(sample, &style);
+    let shaped_baseline = baseline_engine.shape(sample, &style);
+
+    assert!(
+        shaped_a.width > shaped_b.width,
+        "engine_a with 2 px letter_spacing must be wider than isolated engine_b"
+    );
+    assert!(
+        (shaped_b.width - shaped_baseline.width).abs() < 1e-4,
+        "engine_b width must remain identical to untouched baseline engine"
     );
 }

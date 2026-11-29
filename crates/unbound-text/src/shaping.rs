@@ -982,14 +982,17 @@ impl TextEngine {
             features.disable(cosmic_text::FeatureTag::CONTEXTUAL_ALTERNATES);
             attrs = attrs.font_features(features);
         }
-        // 字距调整：全局设置优先（非零时使用全局值，否则回退到 style 局部值）
-        let spacing = if self.settings.letter_spacing != 0.0 {
+        // 字距调整：全局设置优先（非零时使用全局值，否则回退到 style 局部值）。
+        // `TextRenderSettings` / `TextStyle` 中的字距单位为逻辑像素，而 `cosmic_text::Attrs::letter_spacing`
+        // 接收 `em` 单位，因此按当前字号换算为 `em`（`0.0` 保持 `0.0` 不变）。
+        let spacing_px = if self.settings.letter_spacing != 0.0 {
             self.settings.letter_spacing
         } else {
             style.letter_spacing
         };
-        if spacing != 0.0 {
-            attrs = attrs.letter_spacing(spacing);
+        if spacing_px != 0.0 {
+            let spacing_em = spacing_px / style.font_size.max(1.0);
+            attrs = attrs.letter_spacing(spacing_em);
         }
         attrs
     }
@@ -1083,7 +1086,10 @@ impl TextEngine {
         }
         let shaped = self.shape(text, style);
         #[cfg(all(windows, feature = "backend-directwrite"))]
-        let corrected = {
+        let corrected = if self.settings.letter_spacing != 0.0 || style.letter_spacing != 0.0 {
+            // DirectWrite 簇位置校正尚不接收字距参数，存在非零字距时保留 cosmic-text 的字距塑形结果。
+            shaped
+        } else {
             let face_id = shaped.faces.first().copied()?;
             // 多字体回退（CJK、Emoji）时字形分属不同字体面，单一
             // DirectWrite 布局无法给出正确位置，直接放弃校正。

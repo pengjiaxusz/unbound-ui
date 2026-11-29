@@ -485,7 +485,23 @@ pub fn emit_split_pane(
     control: ControlState,
     tokens: SplitPaneTokens,
 ) -> WidgetOutput {
-    let layout = state.layout(desc);
+    draw_split_pane_with_gutter(node, desc, state, control, tokens, None)
+}
+
+/// 输出分隔条：轨道、抓手与调整尺寸命中区域，可选传入布局求解后的真实分隔条矩形。
+#[must_use]
+fn draw_split_pane_with_gutter(
+    node: u64,
+    desc: &SplitPaneDesc,
+    state: &SplitPaneState,
+    control: ControlState,
+    tokens: SplitPaneTokens,
+    gutter_override: Option<Rect>,
+) -> WidgetOutput {
+    let mut layout = state.layout(desc);
+    if let Some(gutter) = gutter_override.filter(|g| g.width() > 0.0 && g.height() > 0.0) {
+        layout.gutter = gutter;
+    }
     let disabled = control.disabled;
     let active =
         matches!(control.phase, PointerPhase::Hovered | PointerPhase::Pressed) || state.dragging;
@@ -679,6 +695,8 @@ pub struct SplitPane {
     pub pane_fill: Token,
     /// 面板边框令牌（`paint_panes == true` 时生效）。
     pub pane_border: Token,
+    /// 可选的外部布局分隔条矩形（缺省时由 `desc.rect` 与当前比例推算）。
+    pub gutter_rect: Option<Rect>,
     /// 比例变更回调。
     on_ratio_change: Option<Arc<dyn Fn(f32) + Send + Sync>>,
 }
@@ -706,8 +724,16 @@ impl SplitPane {
             paint_panes: false,
             pane_fill: Token::SURFACE_RAISED,
             pane_border: Token::DIVIDER,
+            gutter_rect: None,
             on_ratio_change: None,
         }
+    }
+
+    /// 显式指定布局求解后的分隔条矩形，使渲染与命中热区对齐真实布局槽位。
+    #[must_use]
+    pub fn with_gutter_rect(mut self, gutter: Rect) -> Self {
+        self.gutter_rect = Some(gutter);
+        self
     }
 
     /// 创建左右并排的交互式分割面板（垂直分隔条，水平缩放光标）。
@@ -898,7 +924,14 @@ impl UiWidget for SplitPane {
     ) -> WidgetOutput {
         let mut desc = self.desc.clone();
         desc.rect = rect;
-        let mut out = emit_split_pane(node, &desc, state, control, self.tokens);
+        let mut out = draw_split_pane_with_gutter(
+            node,
+            &desc,
+            state,
+            control,
+            self.tokens,
+            self.gutter_rect,
+        );
         if self.paint_panes {
             let panes = emit_split_pane_panes(&desc, state, self.pane_fill, self.pane_border);
             let mut merged = Vec::with_capacity(panes.primitives.len() + out.primitives.len());
@@ -1191,5 +1224,38 @@ mod tests {
             },
         );
         assert!(!state.dragging);
+    }
+
+    #[test]
+    fn emit_laid_out_aligns_divider_with_outer_rect_and_optional_gutter() {
+        let rect = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let widget = SplitPane::horizontal().with_ratio(0.5);
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+        };
+        let state = widget.initial_state();
+        let out = widget.emit_laid_out(1, rect, ControlState::default(), &state, &mut text_ctx);
+        let divider = out.primitives[0];
+        let divider_center_x = divider.local_pos[0] + divider.size[0] * 0.5;
+        assert!((divider_center_x - 400.0).abs() < 1e-3);
+        assert!((out.hit.expect("hit").bounds.center().x - 400.0).abs() < 1e-3);
+
+        let override_gutter = Rect::new(350.0, 0.0, 8.0, 600.0);
+        let overridden = widget.with_gutter_rect(override_gutter).emit_laid_out(
+            1,
+            rect,
+            ControlState::default(),
+            &state,
+            &mut text_ctx,
+        );
+        let overridden_div = overridden.primitives[0];
+        let overridden_center_x = overridden_div.local_pos[0] + overridden_div.size[0] * 0.5;
+        assert!((overridden_center_x - 354.0).abs() < 1e-3);
+        assert!((overridden.hit.expect("hit").bounds.center().x - 354.0).abs() < 1e-3);
     }
 }

@@ -714,3 +714,128 @@ fn multiple_title_bars_hit_independently_and_route_custom_close_keys() {
     assert_eq!(rt.drain_window_commands(), vec![WindowCommand::StartDrag]);
     rt.pointer_up(second_bar_blank, PointerButton::Left);
 }
+
+#[test]
+fn custom_title_bar_software_drag_emits_drag_start_on_root_key() {
+    const CUSTOM_SOFT_TB_ROOT: u64 = 900_300;
+    const CUSTOM_SOFT_TB_BADGE: u64 = 900_301;
+    const CUSTOM_SOFT_TB_INPUT: u64 = 900_302;
+    const CUSTOM_SOFT_TB_ACTION: u64 = 900_303;
+    const CUSTOM_SOFT_TB_CLOSE: u64 = 900_304;
+
+    #[derive(Default)]
+    struct SoftDragProbe {
+        drag_starts: Vec<u64>,
+        drags: Vec<u64>,
+        drag_ends: Vec<u64>,
+    }
+
+    struct SoftDragTitleBarApp;
+
+    impl Application for SoftDragTitleBarApp {
+        type State = SoftDragProbe;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            SoftDragProbe::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::DragStart { node, .. } => state.drag_starts.push(node),
+                AppEvent::Drag { node, .. } => state.drags.push(node),
+                AppEvent::DragEnd { node, .. } => state.drag_ends.push(node),
+                _ => {}
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            view.column(ui_key!("custom_soft_tb_page"), |col| {
+                col.title_bar_custom(
+                    TitleBarDesc::new("Custom Soft Drag")
+                        .id(CUSTOM_SOFT_TB_ROOT)
+                        .close_id(CUSTOM_SOFT_TB_CLOSE)
+                        .software_drag(true),
+                    TitleBarSlots::default()
+                        .left(|left| {
+                            left.badge(CUSTOM_SOFT_TB_BADGE, BadgeDesc::label("Online"));
+                        })
+                        .center(|center| {
+                            center.text_input(
+                                CUSTOM_SOFT_TB_INPUT,
+                                TextInputDesc::text("").placeholder("Search"),
+                            );
+                        })
+                        .actions(|actions| {
+                            actions.button(CUSTOM_SOFT_TB_ACTION, ButtonDesc::label("Action"));
+                        }),
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(SoftDragTitleBarApp, Vec2::new(1000.0, 600.0));
+    rt.frame(0.0);
+
+    // 取左侧徽章与中间输入框之间的空白拖拽区坐标。
+    let badge_right = rt
+        .widget_rect(CUSTOM_SOFT_TB_BADGE)
+        .expect("badge must be mounted")
+        .max()
+        .x;
+    let search_left = rt
+        .widget_rect(CUSTOM_SOFT_TB_INPUT)
+        .expect("search input must be mounted")
+        .origin
+        .x;
+    assert!(
+        search_left > badge_right,
+        "left slot and center slot must leave a blank drag gap"
+    );
+    let blank = Vec2::new((badge_right + search_left) * 0.5, 18.0);
+
+    // 开启 software_drag(true) 后按下空白区不得触发原生 StartDrag。
+    rt.pointer_down(blank, PointerButton::Left);
+    assert!(
+        !rt.drain_window_commands()
+            .contains(&WindowCommand::StartDrag),
+        "software_drag(true) must not emit WindowCommand::StartDrag"
+    );
+
+    // 越过拖拽阈值后，DragStart / Drag / DragEnd 必须精确命中自定义标题栏 root_key。
+    let drag_start_pos = Vec2::new(blank.x + 24.0, blank.y + 12.0);
+    rt.pointer_move(drag_start_pos);
+    assert_eq!(
+        rt.state().drag_starts,
+        vec![CUSTOM_SOFT_TB_ROOT],
+        "DragStart must fire with node == root_key"
+    );
+
+    let drag_move_pos = Vec2::new(blank.x + 48.0, blank.y + 24.0);
+    rt.pointer_move(drag_move_pos);
+    assert!(
+        rt.state().drags.contains(&CUSTOM_SOFT_TB_ROOT),
+        "Drag must fire with node == root_key"
+    );
+
+    rt.pointer_up(drag_move_pos, PointerButton::Left);
+    assert_eq!(
+        rt.state().drag_ends,
+        vec![CUSTOM_SOFT_TB_ROOT],
+        "DragEnd must fire with node == root_key"
+    );
+
+    // 右侧窗口关闭按钮仍正常工作。
+    let close_point = rt
+        .widget_rect(CUSTOM_SOFT_TB_CLOSE)
+        .expect("close button must be mounted")
+        .center();
+    rt.pointer_down(close_point, PointerButton::Left);
+    rt.pointer_up(close_point, PointerButton::Left);
+    assert_eq!(rt.drain_window_commands(), vec![WindowCommand::Close]);
+}

@@ -393,6 +393,12 @@ impl<A: Application> OffscreenTestHarness<A> {
         &self.runtime
     }
 
+    /// 返回当前离屏渲染器持有的独立 [`Arc<AtlasSet>`] 句柄。
+    #[must_use]
+    pub const fn atlases(&self) -> &Arc<AtlasSet> {
+        &self.atlases
+    }
+
     /// 可变借用内部 [`AppRuntime`]。
     pub fn runtime_mut(&mut self) -> &mut AppRuntime<A> {
         &mut self.runtime
