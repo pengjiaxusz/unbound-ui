@@ -380,6 +380,45 @@ impl Token {
     pub const ITEM_SELECTED_BG: Self = Self(104);
     /// 列表/网格项中性选中态 1px 浅灰白细描边（配合近直角 2px 圆角）。
     pub const ITEM_SELECTED_BORDER: Self = Self(105);
+
+    // ---- 嵌套工作台层级视觉令牌与聚焦窗格高亮（106..=112）----------------
+
+    /// 嵌套深度 1 工作台背景表面色（较顶层工作区递增一个亮度/对比阶梯）。
+    pub const WORKSPACE_NESTED_BG_1: Self = Self(106);
+    /// 嵌套深度 2 工作台背景表面色。
+    pub const WORKSPACE_NESTED_BG_2: Self = Self(107);
+    /// 嵌套深度 3 及以上工作台背景表面色。
+    pub const WORKSPACE_NESTED_BG_3: Self = Self(108);
+    /// 嵌套深度 1 工作台外框描边色。
+    pub const WORKSPACE_NESTED_BORDER_1: Self = Self(109);
+    /// 嵌套深度 2 工作台外框描边色。
+    pub const WORKSPACE_NESTED_BORDER_2: Self = Self(110);
+    /// 嵌套深度 3 及以上工作台外框描边色。
+    pub const WORKSPACE_NESTED_BORDER_3: Self = Self(111);
+    /// 当前聚焦工作区窗格的轻量视觉高亮描边色。
+    pub const WORKSPACE_PANE_FOCUS_BORDER: Self = Self(112);
+
+    /// 按嵌套深度返回递进的工作台背景表面令牌（深度 `0` 为顶层主工作区）。
+    #[must_use]
+    pub const fn workspace_nested_bg(depth: usize) -> Self {
+        match depth {
+            0 => Self::WORKSPACE_SURFACE,
+            1 => Self::WORKSPACE_NESTED_BG_1,
+            2 => Self::WORKSPACE_NESTED_BG_2,
+            _ => Self::WORKSPACE_NESTED_BG_3,
+        }
+    }
+
+    /// 按嵌套深度返回递进的工作台边框令牌（深度 `0` 为常规分隔线）。
+    #[must_use]
+    pub const fn workspace_nested_border(depth: usize) -> Self {
+        match depth {
+            0 => Self::DIVIDER,
+            1 => Self::WORKSPACE_NESTED_BORDER_1,
+            2 => Self::WORKSPACE_NESTED_BORDER_2,
+            _ => Self::WORKSPACE_NESTED_BORDER_3,
+        }
+    }
 }
 
 /// 设计系统定义的全部语义令牌集合。
@@ -389,7 +428,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 105] = [
+pub const TOKENS: [Token; 112] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -495,6 +534,13 @@ pub const TOKENS: [Token; 105] = [
     Token::PILL_INPUT_FILL,
     Token::ITEM_SELECTED_BG,
     Token::ITEM_SELECTED_BORDER,
+    Token::WORKSPACE_NESTED_BG_1,
+    Token::WORKSPACE_NESTED_BG_2,
+    Token::WORKSPACE_NESTED_BG_3,
+    Token::WORKSPACE_NESTED_BORDER_1,
+    Token::WORKSPACE_NESTED_BORDER_2,
+    Token::WORKSPACE_NESTED_BORDER_3,
+    Token::WORKSPACE_PANE_FOCUS_BORDER,
 ];
 
 /// 当前激活的主题。
@@ -708,6 +754,34 @@ impl ThemeSet {
                     Color::from_srgb8(140, 140, 140, 255),
                 ),
                 (
+                    Token::WORKSPACE_NESTED_BG_1,
+                    Color::from_srgb8(247, 248, 250, 255),
+                ),
+                (
+                    Token::WORKSPACE_NESTED_BG_2,
+                    Color::from_srgb8(239, 241, 245, 255),
+                ),
+                (
+                    Token::WORKSPACE_NESTED_BG_3,
+                    Color::from_srgb8(231, 234, 240, 255),
+                ),
+                (
+                    Token::WORKSPACE_NESTED_BORDER_1,
+                    Color::from_srgb8(216, 220, 228, 255),
+                ),
+                (
+                    Token::WORKSPACE_NESTED_BORDER_2,
+                    Color::from_srgb8(194, 200, 212, 255),
+                ),
+                (
+                    Token::WORKSPACE_NESTED_BORDER_3,
+                    Color::from_srgb8(170, 178, 194, 255),
+                ),
+                (
+                    Token::WORKSPACE_PANE_FOCUS_BORDER,
+                    Color::from_srgb8(38, 110, 255, 160),
+                ),
+                (
                     Token::CONTROL_DISABLED_BG,
                     Color::from_srgb8(241, 242, 246, 255),
                 ),
@@ -881,6 +955,34 @@ impl ThemeSet {
                     Color::from_srgb8(200, 200, 200, 160),
                 ),
                 (
+                    Token::WORKSPACE_NESTED_BG_1,
+                    Color::from_srgb8(31, 32, 36, 255),
+                ),
+                (
+                    Token::WORKSPACE_NESTED_BG_2,
+                    Color::from_srgb8(38, 40, 46, 255),
+                ),
+                (
+                    Token::WORKSPACE_NESTED_BG_3,
+                    Color::from_srgb8(46, 48, 56, 255),
+                ),
+                (
+                    Token::WORKSPACE_NESTED_BORDER_1,
+                    Color::from_srgb8(54, 57, 66, 255),
+                ),
+                (
+                    Token::WORKSPACE_NESTED_BORDER_2,
+                    Color::from_srgb8(70, 74, 86, 255),
+                ),
+                (
+                    Token::WORKSPACE_NESTED_BORDER_3,
+                    Color::from_srgb8(88, 94, 110, 255),
+                ),
+                (
+                    Token::WORKSPACE_PANE_FOCUS_BORDER,
+                    Color::from_srgb8(96, 165, 250, 170),
+                ),
+                (
                     Token::CONTROL_DISABLED_BG,
                     Color::from_srgb8(34, 36, 43, 255),
                 ),
@@ -1038,6 +1140,13 @@ impl ThemeSet {
             (Token::PILL_INPUT_FILL, Color::BLACK),
             (Token::ITEM_SELECTED_BG, Color::from_srgb8(255, 230, 0, 255)),
             (Token::ITEM_SELECTED_BORDER, Color::WHITE),
+            (Token::WORKSPACE_NESTED_BG_1, Color::from_srgb8(12, 12, 12, 255)),
+            (Token::WORKSPACE_NESTED_BG_2, Color::from_srgb8(24, 24, 24, 255)),
+            (Token::WORKSPACE_NESTED_BG_3, Color::from_srgb8(36, 36, 36, 255)),
+            (Token::WORKSPACE_NESTED_BORDER_1, Color::WHITE),
+            (Token::WORKSPACE_NESTED_BORDER_2, Color::from_srgb8(0, 230, 255, 255)),
+            (Token::WORKSPACE_NESTED_BORDER_3, Color::from_srgb8(255, 230, 0, 255)),
+            (Token::WORKSPACE_PANE_FOCUS_BORDER, Color::from_srgb8(255, 230, 0, 255)),
             (
                 Token::CONTROL_DISABLED_BG,
                 Color::from_srgb8(32, 32, 32, 255),

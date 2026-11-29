@@ -29,6 +29,15 @@ pub use crate::testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use crate::window_runner::{
     run_windowed, run_windowed_with_hwnd, ViewportPassFactory, WindowedRunner,
 };
+pub use crate::workspace_delegate::{
+    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContextMenuContext,
+    WorkspaceContentRenderContext, WorkspaceContentSnapshot, WorkspaceDelegate,
+    WorkspaceMenuAction, WorkspaceTabMeta,
+};
+pub use crate::workspace_shell::{
+    ShellTabDragSession, WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
+    WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
+};
 pub use crate::{
     const_fnv1a_hash, cursor_icon_from_kind, global_locale, mix_key, set_global_locale, ui_key,
     AppContext, AppEvent, AppEventSender, AppKey, AppRuntime, Application, ClipboardProvider,
@@ -134,6 +143,14 @@ pub use unbound_widgets::{
     TAB_STRIP_HEIGHT, TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID,
     TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MINIMIZE_ID,
     TITLE_BAR_MIN_DRAG_WIDTH, TREE_DIVIDER_HEIGHT, TREE_FONT_SIZE, TREE_ICON_GAP, TREE_ROW_COMPACT,
+    compute_fused_title_bar_layout, workspace_overflow_item_node, workspace_tab_add_node,
+    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
+    ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState,
+    FusedTitleBarLayout, NestedFrameMetrics, WorkspaceContentOverlayScrim,
+    WorkspacePaneFrameWidget, WorkspaceTabStripHit, WorkspaceTabStripLayout,
+    WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
+    WORKSPACE_Z_DOCKING_OVERLAY, WORKSPACE_Z_FUSED_TAB_STRIP, WORKSPACE_Z_MODAL_POPUP,
+    WORKSPACE_Z_PANE, WORKSPACE_Z_TITLE_BAR_CONTROLS, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,
 };
 pub use unbound_widgets::{
     emit_menu, emit_menu_with_rows, menu_item_node, Command, CommandPaletteDesc,
