@@ -1839,6 +1839,53 @@ fn page_by_name(name: &str) -> Option<showcase::pages::PageId> {
 
 /// 打开交互式展厅；`--page` 可指定启动后停留的页面。
 fn run_gallery(options: GalleryOptions) {
+    if options.headless {
+        let mut app = GalleryRuntime::new();
+        if let Some(ref page_name) = options.page {
+            let Some(page) = page_by_name(page_name) else {
+                eprintln!("unknown page: {page_name}");
+                std::process::exit(2);
+            };
+            app.state.active_page = page;
+        }
+        let cfg = unbound_app::control_plane::ControlPlaneConfig::default()
+            .with_app_name("showcase")
+            .with_no_auth(options.ctl_no_auth);
+        let ext: unbound_app::control_plane::ExtensionCallback<GalleryRuntime> =
+            Box::new(|rt, method, params| match method {
+                "app.info" => Ok(serde_json::json!({
+                    "app": "showcase",
+                    "page": format!("{:?}", rt.app().state.active_page),
+                })),
+                "app.navigate" => {
+                    let name = params
+                        .get("page")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| "missing `page` parameter".to_owned())?;
+                    let page =
+                        page_by_name(name).ok_or_else(|| format!("unknown page `{name}`"))?;
+                    rt.application_mut().state.active_page = page;
+                    rt.invalidate();
+                    Ok(serde_json::json!({
+                        "page": format!("{:?}", rt.app().state.active_page),
+                    }))
+                }
+                other => Err(format!("unknown showcase extension `{other}`")),
+            });
+        if let Err(err) = unbound_app::control_plane::run_headless_control_host(
+            app,
+            cfg,
+            1280,
+            800,
+            Some(ext),
+            None,
+            None,
+        ) {
+            eprintln!("headless control host failed: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let mut app = Showcase::new();
     if let Some(name) = options.page.as_deref() {
         let Some(page) = page_by_name(name) else {
@@ -2005,6 +2052,10 @@ fn run_backdrop_compare(options: BackdropCompareOptions) {
 }
 
 fn main() {
+    if let Some(code) = unbound_app::ctl::maybe_run_ctl_for("showcase") {
+        std::process::exit(code);
+    }
+
     let args: Vec<String> = std::env::args().collect();
     let command = match cli::parse(&args) {
         Ok(command) => command,

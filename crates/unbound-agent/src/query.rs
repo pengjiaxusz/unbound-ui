@@ -236,7 +236,6 @@ impl NodeQuery {
     }
 }
 
-
 /// Agent 语义层消费的实时快捷键绑定摘要（直接派生自 `CommandRegistry` + `KeymapOverrides`）。
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

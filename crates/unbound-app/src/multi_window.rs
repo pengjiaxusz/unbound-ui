@@ -37,6 +37,9 @@ use unbound_platform::{
 use unbound_theme::ThemeSet;
 
 use crate::appearance::{AppearanceCaps, AppearanceDiff, WindowAppearance};
+use crate::control_plane::{
+    ControlBridgeHandle, ControlPlaneConfig, ControlPlaneGateway, ExtensionCallback, WindowSummary,
+};
 use crate::floating_host::FloatingHost;
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureHandle,
@@ -1253,6 +1256,14 @@ pub struct MultiWindowCoordinator<A: Application> {
     shared_theme_trigger: Option<(ThemeSnapshotKey, f64)>,
     /// Active live cross-window drag routing session, if any.
     active_cross_window_drag: Option<ActiveCrossWindowDrag>,
+    /// 多窗口共享的控制面网关配置。
+    control_config: ControlPlaneConfig,
+    /// 多窗口共享的控制面网关实例。
+    control_gateway: Option<ControlPlaneGateway>,
+    /// 各窗口对应的控制面接收句柄。
+    control_handles: FxHashMap<WindowId, ControlBridgeHandle>,
+    /// 宿主自定义 `app.*` 扩展处理器。
+    control_extension: Option<ExtensionCallback<A>>,
 }
 
 impl<A: Application> MultiWindowCoordinator<A> {
@@ -1285,6 +1296,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
             theme_clock_epoch: Instant::now(),
             shared_theme_trigger: None,
             active_cross_window_drag: None,
+            control_config: ControlPlaneConfig::default(),
+            control_gateway: None,
+            control_handles: FxHashMap::default(),
+            control_extension: None,
         }
     }
 
@@ -1316,6 +1331,84 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.on_before_render = Some(Box::new(hook));
     }
 
+    /// 覆盖多窗口控制面网关启动配置。
+    #[must_use]
+    pub fn with_control_plane_config(mut self, config: ControlPlaneConfig) -> Self {
+        self.control_config = config;
+        self
+    }
+
+    /// 注册多窗口共享的 `app.*` 控制面扩展处理器。
+    #[must_use]
+    pub fn with_control_extension(
+        mut self,
+        handler: impl FnMut(&mut AppRuntime<A>, &str, serde_json::Value) -> Result<serde_json::Value, String>
+            + Send
+            + 'static,
+    ) -> Self {
+        self.control_extension = Some(Box::new(handler));
+        self
+    }
+
+    /// 确保多窗口控制面网关按策略启动并注册指定窗口。
+    pub fn register_control_window(
+        &mut self,
+        id: WindowId,
+        title: &str,
+        is_main: bool,
+        is_focused: bool,
+        width: u32,
+        height: u32,
+    ) {
+        if self.control_gateway.is_none() {
+            if let Ok(Some(gw)) = ControlPlaneGateway::start_if_enabled(self.control_config.clone())
+            {
+                if let Some(ref waker) = self.waker {
+                    gw.set_waker(Arc::clone(waker));
+                }
+                self.control_gateway = Some(gw);
+            }
+        }
+        if let Some(ref gw) = self.control_gateway {
+            let handle = gw.register_window(WindowSummary {
+                id: id.0,
+                title: title.to_owned(),
+                is_main,
+                is_focused,
+                width,
+                height,
+            });
+            self.control_handles.insert(id, handle);
+        }
+    }
+
+    /// 排空指定窗口的控制面请求。
+    pub fn drain_control_window(&mut self, id: WindowId) {
+        let Some(handle) = self.control_handles.get(&id) else {
+            return;
+        };
+        let Some(ctx) = self.registry.get_mut(id) else {
+            return;
+        };
+        let mut step_repro = Vec::new();
+        handle.drain(
+            &mut ctx.runtime,
+            id.0,
+            self.control_extension.as_mut(),
+            None,
+            Some(&mut step_repro),
+        );
+        if let Some(ref gw) = self.control_gateway {
+            gw.record_repro_steps(step_repro);
+        }
+    }
+
+    /// 返回当前多窗口共享的控制面网关（若已启用）。
+    #[must_use]
+    pub fn control_gateway(&self) -> Option<&ControlPlaneGateway> {
+        self.control_gateway.as_ref()
+    }
+
     fn invoke_before_render(
         hook: &mut Option<BeforeRenderHook<A>>,
         id: WindowId,
@@ -1341,9 +1434,23 @@ impl<A: Application> MultiWindowCoordinator<A> {
         id: WindowId,
         dt: f32,
     ) -> Option<(DirtyFlags, crate::FrameReport)> {
+        self.drain_control_window(id);
         let ctx = self.registry.get_mut(id)?;
         if ctx.should_skip_frame_for_throttle() {
             return None;
+        }
+        if let Some(handle) = self.control_handles.get(&id) {
+            let mut step_repro = Vec::new();
+            handle.drain(
+                &mut ctx.runtime,
+                id.0,
+                self.control_extension.as_mut(),
+                None,
+                Some(&mut step_repro),
+            );
+            if let Some(ref gw) = self.control_gateway {
+                gw.record_repro_steps(step_repro);
+            }
         }
         let before_render_dirty = Self::invoke_before_render(&mut self.on_before_render, id, ctx);
 
