@@ -27,11 +27,15 @@ const LAYER: u8 = 1;
 pub const ADDRESS_BAR_HEIGHT: f32 = 36.0;
 /// 地址栏、面包屑与内联搜索框默认正文基准字号（`14px`，对齐 Win11 `font_size::BODY`）。
 pub const ADDRESS_BAR_FONT_SIZE: f32 = unbound_theme::typography::font_size::BODY;
-/// 外部导航按钮尺寸（`32×32px`）。
-const NAV_BUTTON_SIZE: f32 = 32.0;
-/// 外部导航按钮间距（`4px`）。
-const NAV_BUTTON_GAP: f32 = 4.0;
-/// 三段区域之间的水平间距（`8px`）。
+/// 外部导航按钮宽度（`34px`，落在 Win11 `32–34px` 区间）。
+const NAV_BUTTON_WIDTH: f32 = 34.0;
+/// 外部导航按钮高度（`32px`）。
+const NAV_BUTTON_HEIGHT: f32 = 32.0;
+/// 外部导航按钮净间距（`5px`，落在 `4–6px` 区间，中心距 `39px ≥ 38px`）。
+const NAV_BUTTON_GAP: f32 = 5.0;
+/// 外部导航按钮组与主地址框之间的呼吸间距（`10px`，落在 `8–12px` 区间）。
+const NAV_TO_ADDRESS_GAP: f32 = 10.0;
+/// 主地址框与右侧内联搜索框之间的水平间距（`8px`）。
 const SECTION_GAP: f32 = 8.0;
 /// 传统描边地址框与搜索框圆角（`4px`）。
 const BAR_RADIUS: f32 = 4.0;
@@ -55,8 +59,6 @@ const DEFAULT_ADDRESS_BAR_Z: u16 = 450;
 const SEARCH_COLLAPSE_THRESHOLD: f32 = 420.0;
 /// 编辑态主地址框右侧清除按钮（`×`）尺寸（`22×22px`）。
 const EDIT_CLEAR_SIZE: f32 = 22.0;
-/// 主地址框最右侧历史下拉箭头按钮（`⌄`）宽度（`24px`）。
-const HISTORY_DROPDOWN_BUTTON_WIDTH: f32 = 24.0;
 /// 历史/补全下拉浮层单行高度（`32px`，适配 `14px` 正文字号）。
 const DROPDOWN_ROW_HEIGHT: f32 = 32.0;
 /// 历史/补全下拉浮层内边距（`4px`）。
@@ -667,32 +669,33 @@ fn estimate_segment_label_width(label: &str) -> f32 {
 #[must_use]
 pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
     let r = desc.rect;
-    let btn_size = NAV_BUTTON_SIZE.min(r.size.y.max(16.0));
-    let btn_y = r.origin.y + (r.size.y - btn_size) * 0.5;
+    let btn_w = NAV_BUTTON_WIDTH.min(r.size.x.max(16.0));
+    let btn_h = NAV_BUTTON_HEIGHT.min(r.size.y.max(16.0));
+    let btn_y = r.origin.y + (r.size.y - btn_h) * 0.5;
     let mut left_x = r.origin.x;
 
     let (back_rect, forward_rect, up_rect) = if desc.show_nav_buttons {
-        let back = Rect::new(left_x, btn_y, btn_size, btn_size);
-        left_x += btn_size + NAV_BUTTON_GAP;
-        let forward = Rect::new(left_x, btn_y, btn_size, btn_size);
-        left_x += btn_size + NAV_BUTTON_GAP;
-        let up = Rect::new(left_x, btn_y, btn_size, btn_size);
-        left_x += btn_size + NAV_BUTTON_GAP;
+        let back = Rect::new(left_x, btn_y, btn_w, btn_h);
+        left_x += btn_w + NAV_BUTTON_GAP;
+        let forward = Rect::new(left_x, btn_y, btn_w, btn_h);
+        left_x += btn_w + NAV_BUTTON_GAP;
+        let up = Rect::new(left_x, btn_y, btn_w, btn_h);
+        left_x += btn_w + NAV_BUTTON_GAP;
         (Some(back), Some(forward), Some(up))
     } else {
         (None, None, None)
     };
 
     let refresh_rect = if desc.show_refresh {
-        let refresh = Rect::new(left_x, btn_y, btn_size, btn_size);
-        left_x += btn_size + NAV_BUTTON_GAP;
+        let refresh = Rect::new(left_x, btn_y, btn_w, btn_h);
+        left_x += btn_w + NAV_BUTTON_GAP;
         Some(refresh)
     } else {
         None
     };
 
     if desc.show_nav_buttons || desc.show_refresh {
-        left_x += SECTION_GAP - NAV_BUTTON_GAP;
+        left_x += NAV_TO_ADDRESS_GAP - NAV_BUTTON_GAP;
     }
 
     let (search_rect, search_collapsed, search_icon_rect, search_clear_rect, right_limit) = if desc
@@ -702,7 +705,7 @@ pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
         let sw = if collapsed {
             r.size.y.clamp(28.0, ADDRESS_BAR_HEIGHT)
         } else {
-            (r.size.x * 0.28).clamp(220.0, 340.0)
+            (r.size.x * 0.26).clamp(240.0, 300.0)
         };
         let sx = (r.max().x - sw).max(left_x);
         let sr = Rect::new(sx, r.origin.y, (r.max().x - sx).max(0.0), r.size.y);
@@ -775,20 +778,8 @@ pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
 
     let inner_y = address_rect.origin.y + 3.0;
     let inner_h = (address_rect.size.y - 6.0).max(16.0);
-    let history_dropdown_rect = if !desc.history_paths.is_empty()
-        && address_rect.width() >= ROOT_ICON_SIZE + HISTORY_DROPDOWN_BUTTON_WIDTH + 16.0
-    {
-        let hd_x =
-            (address_rect.max().x - HISTORY_DROPDOWN_BUTTON_WIDTH - 4.0).max(address_rect.origin.x);
-        Some(Rect::new(
-            hd_x,
-            inner_y,
-            HISTORY_DROPDOWN_BUTTON_WIDTH,
-            inner_h,
-        ))
-    } else {
-        None
-    };
+    // 对齐 Win11 资源管理器：移除地址框尾部常驻冗余下拉箭头，历史浮层通过进入编辑态或显式调用展开。
+    let history_dropdown_rect: Option<Rect> = None;
     let clear_s = EDIT_CLEAR_SIZE
         .min(address_rect.size.y)
         .min(address_rect.size.x);
@@ -3598,23 +3589,14 @@ mod tests {
         ];
         let desc = sample_desc().with_history_paths(history.clone());
         let layout = compute_layout(&desc);
-        let hd_r = layout
-            .history_dropdown_rect
-            .expect("history dropdown button rect");
-        let clear_r = layout.edit_clear_rect.expect("edit clear rect");
         assert!(
-            clear_r.max().x <= hd_r.origin.x,
-            "edit clear button must sit to the left of history dropdown button"
+            layout.history_dropdown_rect.is_none(),
+            "address bar must not show a permanent trailing history dropdown arrow"
         );
 
         let mut state = AddressBarState::new();
-        assert_eq!(
-            state.hit_test(&desc, hd_r.center()),
-            Some(AddressBarHitKind::HistoryDropdownButton)
-        );
-
-        // 点击下拉按钮展开历史浮层
-        assert!(state.handle_click(&desc, hd_r.center()));
+        // 显式展开历史浮层
+        assert!(state.open_history_dropdown(&desc));
         assert!(state.dropdown_open);
         assert_eq!(
             state.drain_events(),
@@ -3686,7 +3668,7 @@ mod tests {
         );
 
         // 非编辑态再次展开历史浮层，按 Esc 收起
-        assert!(state.handle_click(&desc, hd_r.center()));
+        assert!(state.open_history_dropdown(&desc));
         let _ = state.drain_events();
         assert!(state.handle_key(&desc, KeyChord::named("Escape")));
         assert!(!state.dropdown_open);
@@ -3779,5 +3761,79 @@ mod tests {
         let desc = sample_desc();
         let layout = compute_layout(&desc);
         assert!((layout.address_rect.size.y - ADDRESS_BAR_HEIGHT).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn win11_explorer_address_bar_metrics_and_no_overlap_at_960_and_1600() {
+        assert!((32.0..=36.0).contains(&ADDRESS_BAR_HEIGHT));
+        for width in [960.0_f32, 1600.0_f32] {
+            let desc = AddressBarDesc::with_path_segments(
+                Rect::new(0.0, 0.0, width, ADDRESS_BAR_HEIGHT),
+                "C:/Workspace/Assets/Shaders",
+                vec![
+                    PathSegment::new("C:", "C:").with_icon(ShellIcon::Folder),
+                    PathSegment::new("Workspace", "C:/Workspace"),
+                    PathSegment::new("Assets", "C:/Workspace/Assets"),
+                    PathSegment::new("Shaders", "C:/Workspace/Assets/Shaders")
+                        .with_subfolders(false),
+                ],
+            )
+            .with_nav_buttons(true)
+            .with_refresh(true)
+            .with_history_paths(vec!["C:/Users/Alice".to_owned()])
+            .with_search("Search Shaders");
+
+            let layout = compute_layout(&desc);
+            assert!(
+                layout.history_dropdown_rect.is_none(),
+                "address bar must not render a permanent trailing dropdown arrow at width={width}"
+            );
+
+            let nav_rects = [
+                layout.back_rect.expect("back_rect"),
+                layout.forward_rect.expect("forward_rect"),
+                layout.up_rect.expect("up_rect"),
+                layout.refresh_rect.expect("refresh_rect"),
+            ];
+            for nr in nav_rects {
+                assert!((32.0..=34.0).contains(&nr.width()));
+                assert!((nr.height() - 32.0).abs() < f32::EPSILON);
+            }
+            for pair in nav_rects.windows(2) {
+                let net_gap = pair[1].origin.x - pair[0].max().x;
+                let center_dist = pair[1].center().x - pair[0].center().x;
+                assert!(
+                    (4.0..=6.0).contains(&net_gap),
+                    "nav button net gap {net_gap} out of 4..=6 at width={width}"
+                );
+                assert!(
+                    center_dist >= 38.0,
+                    "nav button center distance {center_dist} < 38 at width={width}"
+                );
+            }
+
+            let nav_to_addr_gap = layout.address_rect.origin.x - nav_rects[3].max().x;
+            assert!(
+                (8.0..=12.0).contains(&nav_to_addr_gap),
+                "nav-to-address gap {nav_to_addr_gap} out of 8..=12 at width={width}"
+            );
+
+            let sr = layout.search_rect.expect("search_rect");
+            assert!(!layout.search_collapsed);
+            assert!(
+                (240.0..=300.0).contains(&sr.width()),
+                "search_rect width {} out of 240..=300 at width={width}",
+                sr.width()
+            );
+            let addr_to_search_gap = sr.origin.x - layout.address_rect.max().x;
+            assert!(
+                (addr_to_search_gap - 8.0).abs() < 1e-3,
+                "address-to-search gap {addr_to_search_gap} != 8.0 at width={width}"
+            );
+            assert!(sr.max().x <= width + 1e-3);
+            let search_text = layout.search_text_rect(false).expect("search_text_rect");
+            assert!(search_text.origin.x >= sr.origin.x);
+            assert!(search_text.max().x <= sr.max().x);
+        }
     }
 }
