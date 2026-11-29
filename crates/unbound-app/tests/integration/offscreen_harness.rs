@@ -200,6 +200,102 @@ mod l3_offscreen {
     }
 
     #[test]
+    fn l3_offscreen_dual_window_text_atlases_isolated_and_pixels_preserved() {
+        struct TextWindowApp {
+            label: &'static str,
+        }
+
+        impl Application for TextWindowApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+                view.text_primary(101, self.label, 20.0, 600);
+            }
+        }
+
+        let mut win1 = match OffscreenTestHarness::try_new(
+            TextWindowApp {
+                label: "Window One: Alpha 12345",
+            },
+            320,
+            120,
+        ) {
+            Ok(h) => h,
+            Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                eprintln!("skipping L3 dual-window atlas isolation test: {reason}");
+                return;
+            }
+            Err(err) => panic!("unexpected L3 init error for win1: {err}"),
+        };
+
+        let mut win2 = match OffscreenTestHarness::try_new(
+            TextWindowApp {
+                label: "Window Two: Omega 67890",
+            },
+            320,
+            120,
+        ) {
+            Ok(h) => h,
+            Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                eprintln!("skipping L3 dual-window atlas isolation test: {reason}");
+                return;
+            }
+            Err(err) => panic!("unexpected L3 init error for win2: {err}"),
+        };
+
+        assert!(
+            !Arc::ptr_eq(win1.atlases(), win2.atlases()),
+            "dual windows must own distinct AtlasSet instances"
+        );
+
+        let win1_before = win1.render_frame(1.0 / 60.0).expect("win1 initial frame");
+        let win1_text_rect = win1
+            .runtime()
+            .widget_rect(101)
+            .unwrap_or(Rect::new(0.0, 0.0, 320.0, 48.0));
+        win1.assert_region_not_uniform(win1_text_rect, "win1_text_rendered");
+
+        let win2_frame = win2.render_frame(1.0 / 60.0).expect("win2 frame");
+        let win2_text_rect = win2
+            .runtime()
+            .widget_rect(101)
+            .unwrap_or(Rect::new(0.0, 0.0, 320.0, 48.0));
+        win2.assert_region_not_uniform(win2_text_rect, "win2_text_rendered");
+        let win2_bg = win2_frame.pixel(319, 119);
+        assert!(
+            !win2_frame.region_is_uniform(win2_text_rect)
+                && (0..win2_text_rect.width().ceil() as u32).any(|dx| {
+                    (0..win2_text_rect.height().ceil() as u32).any(|dy| {
+                        win2_frame.pixel(
+                            win2_text_rect.origin.x as u32 + dx,
+                            win2_text_rect.origin.y as u32 + dy,
+                        ) != win2_bg
+                    })
+                }),
+            "Window 2 text region must contain non-background pixels"
+        );
+
+        win1.runtime_mut().invalidate();
+        let win1_after = win1.render_frame(1.0 / 60.0).expect("win1 after win2");
+        assert_eq!(
+            win1_after.diff_region_max_delta(&win1_before, win1_text_rect),
+            0,
+            "Window 1 text pixel fingerprint must remain identical after Window 2 renders"
+        );
+    }
+
+    #[test]
     fn l3_offscreen_renders_click_diff_and_before_render_hook() {
         let mut harness = match OffscreenTestHarness::try_new(CounterToggleApp, 400, 300) {
             Ok(h) => h.with_on_before_render(|rt| {

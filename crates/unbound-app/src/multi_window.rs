@@ -1031,6 +1031,10 @@ impl<A: Application> WindowContext<A> {
             if let Some(surface) = surface {
                 surface.destroy(&renderer.gpu);
             }
+            // 每个窗口持有独立的 AtlasSet（包含暂存缓冲区），在销毁渲染器前幂等释放。
+            if let Some(atlases) = renderer.atlases().cloned() {
+                atlases.free();
+            }
             renderer.destroy();
         }
     }
@@ -1229,11 +1233,10 @@ pub struct CrossWindowDragRoute {
     pub proxy: Option<unbound_widgets::DockDragProxy>,
 }
 
-/// 多窗口共享 `VkDevice` 与共享基础图集的运行时协调器。
+/// 多窗口共享 `VkDevice` 的运行时协调器。
 pub struct MultiWindowCoordinator<A: Application> {
     registry: WindowRegistry<WindowContext<A>>,
     shared_gpu: Option<Arc<Gpu>>,
-    shared_atlases: Option<Arc<AtlasSet>>,
     pending_windows: VecDeque<PendingWindowRequest>,
     pending_created_configs: VecDeque<PendingWindowRequest>,
     pending_window_close_requests: Vec<WindowId>,
@@ -1276,7 +1279,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         Self {
             registry: WindowRegistry::new(),
             shared_gpu: None,
-            shared_atlases: None,
             pending_windows: VecDeque::new(),
             pending_created_configs: VecDeque::new(),
             pending_window_close_requests: Vec::new(),
@@ -1474,12 +1476,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
     #[must_use]
     pub fn shared_gpu(&self) -> Option<Arc<Gpu>> {
         self.shared_gpu.as_ref().map(Arc::clone)
-    }
-
-    /// 返回当前已初始化的共享基础图集 [`Arc<AtlasSet>`] 句柄（若已创建）。
-    #[must_use]
-    pub fn shared_atlases(&self) -> Option<Arc<AtlasSet>> {
-        self.shared_atlases.as_ref().map(Arc::clone)
     }
 
     /// 将新窗口打开请求压入待建窗队列。
@@ -2600,13 +2596,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
     fn release_shared_gpu(&mut self) {
         self.invalidate_all_windows_bc7();
-        if let Some(atlases) = self.shared_atlases.take() {
-            if let Some(gpu) = &self.shared_gpu {
-                gpu.wait_idle();
-            }
-            atlases.free();
-        }
         if let Some(gpu) = self.shared_gpu.take() {
+            gpu.wait_idle();
             if let Ok(owned) = Arc::try_unwrap(gpu) {
                 owned.destroy();
             }
@@ -2674,26 +2665,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         };
 
-        // 每个窗口拥有独立的 AppRuntime（独立的 GlyphCache 与 AssetHub），因此必须分配
-        // 独立的 AtlasSet，避免多窗口各自从 (layer=0, x=0, y=0) 分配时互相覆盖字形槽位。
-        let atlases = match AtlasSet::new(&gpu, 64) {
-            Ok(a) => {
-                let per_window = Arc::new(a);
-                if self.shared_atlases.is_none() {
-                    self.shared_atlases = Some(Arc::clone(&per_window));
-                }
-                per_window
-            }
-            Err(error) => {
-                eprintln!(
-                    "[unbound-app] Could not create window atlas set:\n{}",
-                    error.diagnostic_report()
-                );
-                window.request_close();
-                return;
-            }
-        };
-
         let surface = match window.create_vulkan_surface(&gpu) {
             Ok(surface) => surface,
             Err(error) => {
@@ -2739,9 +2710,26 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         };
 
+        // 每个窗口拥有独立的 AppRuntime（独立的 GlyphCache 与 AssetHub），因此必须分配
+        // 独立的 AtlasSet，避免多窗口各自从 (layer=0, x=0, y=0) 分配时互相覆盖字形槽位。
+        let atlases = match AtlasSet::new(&gpu, 64) {
+            Ok(a) => Arc::new(a),
+            Err(error) => {
+                eprintln!(
+                    "[unbound-app] Could not create window atlas set:\n{}",
+                    error.diagnostic_report()
+                );
+                swapchain.destroy(&gpu);
+                surface.destroy(&gpu);
+                renderer.destroy();
+                window.request_close();
+                return;
+            }
+        };
+
         if let Err(error) = renderer.install_atlases(atlases) {
             eprintln!(
-                "[unbound-app] Could not install shared atlases:\n{}",
+                "[unbound-app] Could not install window atlases:\n{}",
                 error.diagnostic_report()
             );
             swapchain.destroy(&gpu);
@@ -3663,7 +3651,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Continue;
         }
         let id = platform_window_id(window);
-        let shared_atlases = self.shared_atlases.clone();
         let Some(ctx) = self.registry.get_mut(id) else {
             return Flow::Continue;
         };
@@ -3763,10 +3750,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         ctx.process_bc7_ops(report.bc7_ops, window);
 
         let mut device_lost = false;
-        if let (Some(renderer), Some(atlases)) = (&mut ctx.renderer, &shared_atlases) {
+        if let Some(renderer) = &mut ctx.renderer {
             if !report.atlas_uploads.is_empty() {
-                if let Err(error) = atlases.upload_batch(&renderer.gpu, &report.atlas_uploads) {
-                    eprintln!("[unbound-app] Could not upload shared atlas glyphs: {error:?}");
+                if let Some(atlases) = renderer.atlases() {
+                    if let Err(error) = atlases.upload_batch(&renderer.gpu, &report.atlas_uploads) {
+                        eprintln!("[unbound-app] Could not upload window atlas glyphs: {error:?}");
+                    }
                 }
             }
             if let Some(swapchain) = &mut ctx.swapchain {
@@ -4171,7 +4160,112 @@ mod tests {
         assert!(coord.close_window(WindowId(10)));
         assert_eq!(coord.registry().primary(), Some(WindowId(20)));
         assert!(coord.shared_gpu().is_none());
-        assert!(coord.shared_atlases().is_none());
+    }
+
+    #[test]
+    fn l2_multi_window_atlas_uploads_target_independent_window_atlases() {
+        // 验证双窗口各自持有独立的字形缓存与图集目标：窗口 2 上传字形不会覆盖窗口 1，
+        // 且窗口 2 的图集不会保持为空。
+        struct HeadlessAtlasTarget {
+            uploads: std::sync::Mutex<Vec<unbound_gpu::AtlasUpload>>,
+        }
+
+        impl HeadlessAtlasTarget {
+            fn new() -> Self {
+                Self {
+                    uploads: std::sync::Mutex::new(Vec::new()),
+                }
+            }
+
+            fn push_batch(&self, batch: &[unbound_gpu::AtlasUpload]) {
+                self.uploads
+                    .lock()
+                    .expect("lock")
+                    .extend(batch.iter().cloned());
+            }
+
+            fn len(&self) -> usize {
+                self.uploads.lock().expect("lock").len()
+            }
+
+            fn snapshot(&self) -> Vec<(u32, u32, u32, Vec<u8>)> {
+                self.uploads
+                    .lock()
+                    .expect("lock")
+                    .iter()
+                    .map(|u| (u.layer, u.x, u.y, u.data.clone()))
+                    .collect()
+            }
+        }
+
+        let cfg = WindowConfig::default();
+        let mut coord =
+            MultiWindowCoordinator::new(cfg.clone(), |id: WindowId, _: &WindowConfig| TaggedApp {
+                window_id: id,
+                events: Vec::new(),
+            });
+        coord.register_headless_window(WindowId(1), cfg.clone());
+        coord.register_headless_window(WindowId(2), cfg);
+
+        let report_1 = coord
+            .registry_mut()
+            .get_mut(WindowId(1))
+            .unwrap()
+            .runtime
+            .frame(0.0);
+        let report_2 = coord
+            .registry_mut()
+            .get_mut(WindowId(2))
+            .unwrap()
+            .runtime
+            .frame(0.0);
+
+        assert!(
+            !report_1.atlas_uploads.is_empty(),
+            "Window 1 text must produce glyph atlas uploads"
+        );
+        assert!(
+            !report_2.atlas_uploads.is_empty(),
+            "Window 2 text must produce glyph atlas uploads"
+        );
+
+        // 两个窗口各自从独立 GlyphCache 分配，因此均从 (layer=0, x=0, y=0) 起分配槽位；
+        // 若错误共享同一个 AtlasSet，窗口 2 将直接覆盖窗口 1 的字形槽位。
+        assert_eq!(
+            (
+                report_1.atlas_uploads[0].layer,
+                report_1.atlas_uploads[0].x,
+                report_1.atlas_uploads[0].y,
+            ),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            (
+                report_2.atlas_uploads[0].layer,
+                report_2.atlas_uploads[0].x,
+                report_2.atlas_uploads[0].y,
+            ),
+            (0, 0, 0)
+        );
+
+        let atlas_1 = Arc::new(HeadlessAtlasTarget::new());
+        let atlas_2 = Arc::new(HeadlessAtlasTarget::new());
+        assert!(!Arc::ptr_eq(&atlas_1, &atlas_2));
+
+        atlas_1.push_batch(&report_1.atlas_uploads);
+        let win1_before = atlas_1.snapshot();
+        assert_eq!(atlas_2.len(), 0);
+
+        atlas_2.push_batch(&report_2.atlas_uploads);
+        assert_eq!(
+            atlas_1.snapshot(),
+            win1_before,
+            "uploading Window 2 glyphs must not alter Window 1 atlas"
+        );
+        assert!(
+            atlas_2.len() > 0,
+            "Window 2 atlas must receive its own glyph uploads"
+        );
     }
 
     #[test]

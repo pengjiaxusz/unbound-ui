@@ -1390,10 +1390,11 @@ impl GalleryApp {
         // 导致满载的图集永远驱逐左上角相同的那几个字形。
         //
         labels.cache.begin_frame(atlas_clock);
-        // 应用运行期文本渲染设置，若产生位图级或排版级变更则按需清空缓存，并同步只读生效报告。
+        // 仅向共享字形缓存同步位图级与报告状态，不修改全局 `labels.engine` 塑形设置，
+        // 避免 TextRender 页面的字距/行高/连字等预览参数污染首页、顶栏与其他页面。
         labels
             .cache
-            .apply_settings(&state.text_render.settings, Some(&mut labels.engine));
+            .apply_settings(&state.text_render.settings, None);
         state.text_render.report = labels.cache.report();
         let mut canvas = Canvas::new(
             scene,
@@ -3364,7 +3365,7 @@ impl GalleryApp {
                             .apply_preset(pages::text_render::TextRenderPreset::WinuiNative, &caps);
                         self.labels.cache.apply_settings(
                             &self.state.text_render.settings,
-                            Some(&mut self.labels.engine),
+                            None,
                         );
                         self.state.text_render.report = self.labels.cache.report();
                         self.state.bump();
@@ -3376,7 +3377,7 @@ impl GalleryApp {
                         );
                         self.labels.cache.apply_settings(
                             &self.state.text_render.settings,
-                            Some(&mut self.labels.engine),
+                            None,
                         );
                         self.state.text_render.report = self.labels.cache.report();
                         self.state.bump();
@@ -3387,7 +3388,7 @@ impl GalleryApp {
                             .apply_preset(pages::text_render::TextRenderPreset::Pixel, &caps);
                         self.labels.cache.apply_settings(
                             &self.state.text_render.settings,
-                            Some(&mut self.labels.engine),
+                            None,
                         );
                         self.state.text_render.report = self.labels.cache.report();
                         self.state.bump();
@@ -3407,7 +3408,7 @@ impl GalleryApp {
                                 unbound_text::RasterBackend::DirectWrite;
                             self.labels.cache.apply_settings(
                                 &self.state.text_render.settings,
-                                Some(&mut self.labels.engine),
+                                None,
                             );
                             self.state.text_render.report = self.labels.cache.report();
                             self.state.bump();
@@ -3424,7 +3425,7 @@ impl GalleryApp {
                                 unbound_text::RasterBackend::Cosmic;
                             self.labels.cache.apply_settings(
                                 &self.state.text_render.settings,
-                                Some(&mut self.labels.engine),
+                                None,
                             );
                             self.state.text_render.report = self.labels.cache.report();
                             self.state.bump();
@@ -3600,7 +3601,7 @@ impl GalleryApp {
                                         unbound_text::EmojiPresentation::Color;
                                     self.labels.cache.apply_settings(
                                         &self.state.text_render.settings,
-                                        Some(&mut self.labels.engine),
+                                        None,
                                     );
                                     self.state.text_render.report = self.labels.cache.report();
                                     self.state.bump();
@@ -3611,7 +3612,7 @@ impl GalleryApp {
                                     unbound_text::EmojiPresentation::Mono;
                                 self.labels.cache.apply_settings(
                                     &self.state.text_render.settings,
-                                    Some(&mut self.labels.engine),
+                                    None,
                                 );
                                 self.state.text_render.report = self.labels.cache.report();
                                 self.state.bump();
@@ -3621,7 +3622,7 @@ impl GalleryApp {
                                     unbound_text::EmojiBackend::Follow;
                                 self.labels.cache.apply_settings(
                                     &self.state.text_render.settings,
-                                    Some(&mut self.labels.engine),
+                                    None,
                                 );
                                 self.state.text_render.report = self.labels.cache.report();
                                 self.state.bump();
@@ -3638,7 +3639,7 @@ impl GalleryApp {
                                         unbound_text::EmojiBackend::DirectWrite;
                                     self.labels.cache.apply_settings(
                                         &self.state.text_render.settings,
-                                        Some(&mut self.labels.engine),
+                                        None,
                                     );
                                     self.state.text_render.report = self.labels.cache.report();
                                     self.state.bump();
@@ -3649,7 +3650,7 @@ impl GalleryApp {
                                     unbound_text::EmojiBackend::Cosmic;
                                 self.labels.cache.apply_settings(
                                     &self.state.text_render.settings,
-                                    Some(&mut self.labels.engine),
+                                    None,
                                 );
                                 self.state.text_render.report = self.labels.cache.report();
                                 self.state.bump();

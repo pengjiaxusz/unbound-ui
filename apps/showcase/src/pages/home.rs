@@ -232,7 +232,9 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
             1,
             index as u16 + 1,
         ));
+        canvas.begin_clip(cell);
         widgets::feature_card(canvas, node, cell, *icon, title, subtitle, title, index);
+        canvas.end_clip();
     }
     let cap_rows = CAPABILITIES.len().div_ceil(cap_cols);
     y +=
@@ -283,7 +285,9 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
                 q_w,
                 QUICK_CARD_H,
             );
+            canvas.begin_clip(cell);
             super::components::draw_control_tile(canvas, state, cell, comp_id);
+            canvas.end_clip();
         }
         let q_rows = items.len().div_ceil(q_cols);
         y += q_rows as f32 * QUICK_CARD_H
@@ -619,12 +623,20 @@ fn draw_landing_hero(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect, 
     );
 
     let cta_y = left.max().y - 34.0;
+    let cta_max_x = if compact {
+        left.max().x
+    } else {
+        (stat.origin.x - 16.0).min(left.max().x)
+    };
+    let cta_avail = (cta_max_x - left.origin.x).max(0.0);
     let primary_label = if zh {
         "浏览全部 133 控件"
     } else {
         "Browse 133 Controls"
     };
-    let primary_w = (canvas.labels.measure(primary_label, 12.0).x + 28.0).max(150.0);
+    let primary_w = (canvas.labels.measure(primary_label, 12.0).x + 28.0)
+        .max(150.0)
+        .min(cta_avail);
     let primary = Rect::new(left.origin.x, cta_y, primary_w, 34.0);
     widgets::button(
         canvas,
@@ -639,20 +651,26 @@ fn draw_landing_hero(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect, 
     } else {
         "Open Canvas Studio"
     };
-    let secondary_w = (canvas.labels.measure(secondary_label, 12.0).x + 28.0).max(142.0);
-    let secondary = Rect::new(primary.max().x + 10.0, cta_y, secondary_w, 34.0);
-    widgets::button(
-        canvas,
-        target::id(Target::Demo(PageId::Home.index() as u8, 0, 2)),
-        secondary,
-        secondary_label,
-        ButtonVariant::OnHeroSecondary,
-        true,
-    );
+    let secondary_avail = (cta_max_x - (primary.max().x + 10.0)).max(0.0);
+    let secondary_w = (canvas.labels.measure(secondary_label, 12.0).x + 28.0)
+        .max(142.0)
+        .min(secondary_avail);
+    if secondary_w > 0.0 {
+        let secondary = Rect::new(primary.max().x + 10.0, cta_y, secondary_w, 34.0);
+        widgets::button(
+            canvas,
+            target::id(Target::Demo(PageId::Home.index() as u8, 0, 2)),
+            secondary,
+            secondary_label,
+            ButtonVariant::OnHeroSecondary,
+            true,
+        );
+    }
 
     // 右侧实时引擎状态胶囊（仅宽屏展示，使用标准卡片表面令牌以保障深浅双主题可读性）
     if !compact {
         canvas.rect(stat, 12.0, palette.card_bg, palette.border, 1.0, 0.0);
+        canvas.begin_clip(stat);
         canvas.text(
             if zh {
                 "引擎与控件概览"
@@ -733,6 +751,7 @@ fn draw_landing_hero(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect, 
             ButtonVariant::Primary,
             true,
         );
+        canvas.end_clip();
     }
 
     canvas.semantic(

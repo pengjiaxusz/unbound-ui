@@ -2000,6 +2000,72 @@ fn draw_typography_group(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRend
     }
 }
 
+thread_local! {
+    /// TextRender 页面预览区专用的独立塑形引擎与上次生效设置快照，
+    /// 避免将控制台排版参数写入全局共享的 `labels.engine`。
+    static PREVIEW_ENGINE: std::cell::RefCell<(unbound_text::TextEngine, TextRenderSettings)> =
+        std::cell::RefCell::new((unbound_text::TextEngine::new(), TextRenderSettings::default()));
+}
+
+/// 使用 TextRender 预览区专用引擎绘制单行对照样本，不污染全局 `labels.engine`。
+fn draw_preview_specimen(
+    ctx: &mut DemoCtx<'_, '_>,
+    text: &str,
+    rect: Rect,
+    style: &unbound_text::TextStyle,
+    settings: &TextRenderSettings,
+    color: u16,
+) {
+    let scale = ctx.canvas.labels.raster_scale();
+    let mut scaled_style = style.clone();
+    scaled_style.font_size *= scale;
+    scaled_style.line_height *= scale;
+    scaled_style.letter_spacing *= scale;
+
+    let mut scaled_settings = settings.clone();
+    scaled_settings.line_height *= scale;
+    scaled_settings.letter_spacing *= scale;
+
+    let shaped = PREVIEW_ENGINE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let (ref mut engine, ref mut prev_settings) = *guard;
+        if prev_settings != &scaled_settings {
+            engine.apply_settings(prev_settings, &scaled_settings);
+            *prev_settings = scaled_settings.clone();
+        }
+        engine.shape(text, &scaled_style)
+    });
+
+    let line_h = shaped.line_height / scale;
+    let x = ctx.canvas.snap_value(rect.origin.x);
+    let y = ctx.canvas.snap_value(rect.origin.y + (rect.size.y - line_h) * 0.5);
+    let origin = unbound_math::Vec2::new(x * scale, y * scale);
+
+    let mut quads = PREVIEW_ENGINE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let (ref mut engine, _) = *guard;
+        ctx.canvas.labels.cache.quads_for(
+            engine,
+            &shaped,
+            origin,
+            style.weight,
+            style.italic,
+        )
+    });
+    if (scale - 1.0).abs() > 1e-6 {
+        for quad in &mut quads {
+            quad.rect.origin.x /= scale;
+            quad.rect.origin.y /= scale;
+            quad.rect.size.x /= scale;
+            quad.rect.size.y /= scale;
+        }
+    }
+
+    ctx.canvas.begin_clip(rect);
+    ctx.canvas.glyphs(&quads, color);
+    ctx.canvas.end_clip();
+}
+
 /// 绘制右侧文本实时对照预览区。
 fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRenderSettings) {
     let palette = *ctx.canvas.palette;
@@ -2068,8 +2134,8 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
         weight: settings.weight,
         italic: settings.italic,
         family: settings.family.clone(),
-        line_height: 0.0,
-        letter_spacing: 0.0,
+        line_height: settings.line_height,
+        letter_spacing: settings.letter_spacing,
     };
 
     let start_y = rect.origin.y + padding + header_h + 4.0;
@@ -2085,7 +2151,8 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
         0.5,
         0.0,
     );
-    ctx.canvas.text_styled(
+    draw_preview_specimen(
+        ctx,
         "Unbound UI 文本渲染引擎 DirectWrite & Swash 灰度抗锯齿 The quick brown fox jumps over the lazy dog 1234567890.",
         Rect::new(
             sample1_rect.origin.x + 8.0,
@@ -2094,9 +2161,8 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
             sample1_rect.size.y - 12.0,
         ),
         &preview_style,
+        settings,
         palette.text,
-        AlignX::Start,
-        AlignY::Center,
     );
 
     // 样本 2：纯汉字一行
@@ -2111,7 +2177,8 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
         0.5,
         0.0,
     );
-    ctx.canvas.text_styled(
+    draw_preview_specimen(
+        ctx,
         "天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏",
         Rect::new(
             sample2_rect.origin.x + 8.0,
@@ -2120,9 +2187,8 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
             sample2_rect.size.y - 8.0,
         ),
         &preview_style,
+        settings,
         palette.text,
-        AlignX::Start,
-        AlignY::Center,
     );
 
     // 样本 3：Emoji 符号一行
@@ -2137,7 +2203,8 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
         0.5,
         0.0,
     );
-    ctx.canvas.text_styled(
+    draw_preview_specimen(
+        ctx,
         "😀 😃 😄 😁 🎨 🚀 🦀 ⚡ 🌈 💻 📦 ⚙️ 🔍 🔬 💡",
         Rect::new(
             sample3_rect.origin.x + 8.0,
@@ -2146,9 +2213,8 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
             sample3_rect.size.y - 8.0,
         ),
         &preview_style,
+        settings,
         palette.text,
-        AlignX::Start,
-        AlignY::Center,
     );
 }
 

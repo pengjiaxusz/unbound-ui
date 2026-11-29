@@ -85,6 +85,8 @@ pub struct TitleBarChrome {
     pub right_reserved_width: f32,
     /// 右侧系统窗口控制按钮区预留宽度（默认 `46 × 3 = 138`）。
     pub caption_reserved_width: f32,
+    /// 拖拽命中区域归属的逻辑节点键；为 `None` 时回退到当前挂载节点自身。
+    pub drag_hit_id: Option<u64>,
 }
 
 impl Default for TitleBarChrome {
@@ -103,10 +105,11 @@ impl TitleBarChrome {
             left_reserved_width: 0.0,
             right_reserved_width: 0.0,
             caption_reserved_width: TITLE_BAR_CAPTION_RESERVE,
+            drag_hit_id: None,
         }
     }
 
-    /// 从 [`TitleBarDesc`] 构造同步配置的背景装饰控件。
+    /// 从 [`TitleBarDesc`] 构造同步配置的背景装饰控件，并将拖拽命中键对齐到 `desc.id`。
     #[must_use]
     pub fn from_desc(desc: &TitleBarDesc, focused: bool) -> Self {
         let caption = desc.caption_buttons(focused);
@@ -116,7 +119,15 @@ impl TitleBarChrome {
             left_reserved_width: desc.left_reserved_width.max(0.0),
             right_reserved_width: desc.right_reserved_width.max(0.0),
             caption_reserved_width: caption.total_width(),
+            drag_hit_id: Some(desc.id),
         }
+    }
+
+    /// 显式指定拖拽命中区域归属的逻辑节点键（使 `DragStart` 等单目标事件直达标题栏根键）。
+    #[must_use]
+    pub const fn with_drag_hit_id(mut self, id: u64) -> Self {
+        self.drag_hit_id = Some(id);
+        self
     }
 
     /// 设置是否显示底部 1px 分隔线。
@@ -212,7 +223,8 @@ impl UiWidget for TitleBarChrome {
         // 发射 layer=0、层内 z=0 的最低优先级命中区：标题栏空白处的按压由它作为冒泡起点。
         // 命中区自动扣除右侧窗口控制按钮列与自定义操作槽，并保证拖拽区宽度至少保留 48px。
         let drag = self.drag_rect(rect);
-        output.hit = Some(HitRegion::new(node, 0, 0, drag));
+        let hit_node = self.drag_hit_id.unwrap_or(node);
+        output.hit = Some(HitRegion::new(hit_node, 0, 0, drag));
         output
     }
 }
@@ -1566,5 +1578,24 @@ mod tests {
 
         let disabled = enabled.software_drag(false);
         assert!(!disabled.software_drag);
+    }
+
+    #[test]
+    fn title_bar_chrome_from_desc_routes_hit_region_to_desc_id() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut font = text_ctx(&mut engine, &mut cache);
+        let custom_root = 0x1122_3344_5566_7788;
+        let desc = TitleBarDesc::new("Custom").id(custom_root);
+        let chrome = TitleBarChrome::from_desc(&desc, true);
+        let out = chrome.emit_laid_out(
+            0xDEAD_BEEF,
+            Rect::new(0.0, 0.0, 800.0, TITLE_BAR_HEIGHT),
+            ControlState::default(),
+            &(),
+            &mut font,
+        );
+        let hit = out.hit.expect("drag region");
+        assert_eq!(hit.node, custom_root);
     }
 }
