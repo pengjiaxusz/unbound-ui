@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 use unbound_app::control_plane::{
     resolve_enabled_policy, run_headless_control_host, select_manifest, ControlPlaneConfig,
-    ControlPlaneGateway, ControlPlanePolicy, WindowSummary,
+    ControlPlaneGateway, ControlPlanePolicy, ExtensionCallback, WindowSummary,
 };
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
@@ -310,21 +310,20 @@ fn gateway_multi_window_routing_commands_extensions_settle_and_mcp() {
         );
         let _ = rt_aux.frame(0.0);
 
-        let mut ext: Box<
-            dyn FnMut(&mut AppRuntime<ControlTestApp>, &str, Value) -> Result<Value, String> + Send,
-        > = Box::new(|rt, method, params| match method {
-            "app.set_note" => {
-                let note = params
-                    .get("note")
-                    .and_then(Value::as_str)
-                    .unwrap_or("updated")
-                    .to_owned();
-                rt.state_mut().ext_note = note.clone();
-                rt.invalidate();
-                Ok(json!({ "note": note }))
-            }
-            other => Err(format!("unknown extension `{other}`")),
-        });
+        let mut ext: ExtensionCallback<ControlTestApp> =
+            Box::new(|rt, method, params| match method {
+                "app.set_note" => {
+                    let note = params
+                        .get("note")
+                        .and_then(Value::as_str)
+                        .unwrap_or("updated")
+                        .to_owned();
+                    rt.state_mut().ext_note = note.clone();
+                    rt.invalidate();
+                    Ok(json!({ "note": note }))
+                }
+                other => Err(format!("unknown extension `{other}`")),
+            });
 
         while !stop_ui.load(Ordering::Relaxed) {
             handle_main.drain(&mut rt_main, 1, Some(&mut ext), None, None);
