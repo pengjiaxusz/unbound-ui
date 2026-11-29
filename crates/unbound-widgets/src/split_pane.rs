@@ -1050,10 +1050,9 @@ impl UiWidget for SplitPane {
 
         match event {
             WidgetInputEvent::PointerDown { pos, click_count } => {
-                let base_gutter = self
-                    .gutter_rect
-                    .filter(|g| g.width() > 0.0 && g.height() > 0.0)
-                    .unwrap_or_else(|| state.layout(&desc).gutter);
+                // 直接以当前帧布局容器 `rect` 与当前生效比例计算分隔条位置，
+                // 避免 `view()` 阶段采集的上一帧 `gutter_rect` 在比例刚变更后滞后一帧导致连续拖动未命中。
+                let base_gutter = state.layout(&desc).gutter;
                 let hit_gutter = desc.interactive_gutter(base_gutter);
                 if hit_gutter.contains_point(*pos) {
                     if *click_count >= 2 {
