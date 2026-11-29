@@ -30,13 +30,17 @@ use unbound_widgets::{
     TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
 };
 use unbound_workspace::{
-    CloseTabOutcome, ContentId, EscCancelContext, EscCancelStep, LayoutNode,
-    NodeId as WorkspaceNodeId, SlotId, SplitNode, SplitOrientation, TabGroupNode, TabSlotKind,
-    Workspace,
+    CloseTabOutcome, ContentId, EscCancelContext, EscCancelStep, LayoutNode, LayoutRect,
+    NodeId as WorkspaceNodeId, SlotId, SnapshotLayoutMetrics, SplitNode, SplitOrientation,
+    TabGroupNode, TabSlotKind, Workspace,
 };
 
 use crate::workspace_delegate::{
     DelegateCloseHook, WorkspaceContentRenderContext, WorkspaceDelegate,
+};
+use crate::workspace_drag::{
+    LivePreviewRenderMode, TitleBarDragAction, WorkspaceWindowDescriptor,
+    DEFAULT_SECONDARY_DRAG_OPACITY,
 };
 use crate::{mix_key, AppContext, AppEvent, AppKey, DirtyFlags, EventOutcome, ViewBuilder};
 
@@ -151,6 +155,8 @@ pub struct WorkspaceWindowShell {
     window_content_overlay_active: bool,
     modal_active: bool,
     docking_overlay_active: bool,
+    hover_preview_suppressed_override: bool,
+    live_preview_mode: Option<LivePreviewRenderMode>,
     overflow_menu_group: Option<WorkspaceNodeId>,
     tab_scroll_offsets: FxHashMap<WorkspaceNodeId, f32>,
     last_pointer_pos: Option<Vec2>,
@@ -181,6 +187,8 @@ impl WorkspaceWindowShell {
             window_content_overlay_active: false,
             modal_active: false,
             docking_overlay_active: false,
+            hover_preview_suppressed_override: false,
+            live_preview_mode: None,
             overflow_menu_group: None,
             tab_scroll_offsets: FxHashMap::default(),
             last_pointer_pos: None,
@@ -316,6 +324,66 @@ impl WorkspaceWindowShell {
     #[must_use]
     pub fn is_underlying_interaction_blocked(&self) -> bool {
         self.window_content_overlay_active || self.modal_active
+    }
+
+    /// 拖拽期间对外暴露的降噪状态：为 `true` 时自动暂停悬停预览与试听。
+    #[must_use]
+    pub fn is_hover_preview_suppressed(&self) -> bool {
+        self.hover_preview_suppressed_override
+            || self.docking_overlay_active
+            || self.tab_drag.is_some_and(|session| session.dragging)
+    }
+
+    /// 同步外部拖拽协调器的降噪抑制状态。
+    pub fn set_hover_preview_suppressed(&mut self, suppressed: bool) {
+        self.hover_preview_suppressed_override = suppressed;
+    }
+
+    /// 根据主/副窗身份返回空白标题区按压拖动的分流策略。
+    #[must_use]
+    pub const fn title_bar_drag_action(&self) -> TitleBarDragAction {
+        if self.workspace.is_main_window() {
+            TitleBarDragAction::OsNativeMove
+        } else {
+            TitleBarDragAction::SecondaryTranslucentFollow {
+                opacity: DEFAULT_SECONDARY_DRAG_OPACITY,
+            }
+        }
+    }
+
+    /// 导出当前窗口的冻结快照描述，供 [`crate::WorkspaceDragCoordinator`] 统一仲裁多窗停靠。
+    #[must_use]
+    pub fn window_snapshot_descriptor(&self, bounds: LayoutRect) -> WorkspaceWindowDescriptor {
+        let tab_bar_height_dp = if self.is_shell_fused() {
+            f64::from(self.config.fused_title_bar_height)
+        } else {
+            f64::from(self.config.embedded_tab_bar_height)
+        };
+        WorkspaceWindowDescriptor::new(
+            self.workspace.window_id(),
+            self.workspace.is_main_window(),
+            bounds,
+            self.workspace.clone(),
+            SnapshotLayoutMetrics {
+                tab_bar_height_dp,
+                nested_inset_dp: 0.0,
+            },
+        )
+    }
+
+    /// 设置当前窗口的阶段 2 实时停靠预览渲染模式（同步维护 `docking_overlay_active`）。
+    pub fn set_live_preview_mode(&mut self, mode: Option<LivePreviewRenderMode>) {
+        self.docking_overlay_active = mode.is_some();
+        if self.docking_overlay_active {
+            self.chrome_collapse.force_expand();
+        }
+        self.live_preview_mode = mode;
+    }
+
+    /// 获取当前窗口的阶段 2 实时停靠预览渲染模式只读引用。
+    #[must_use]
+    pub fn live_preview_mode(&self) -> Option<&LivePreviewRenderMode> {
+        self.live_preview_mode.as_ref()
     }
 
     /// 获取当前正在进行的 Tab 拖拽会话（仅用于状态查询与测试验证）。

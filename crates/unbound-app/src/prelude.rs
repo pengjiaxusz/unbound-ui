@@ -34,6 +34,15 @@ pub use crate::workspace_delegate::{
     WorkspaceContentRenderContext, WorkspaceContentSnapshot, WorkspaceDelegate,
     WorkspaceMenuAction, WorkspaceTabMeta,
 };
+pub use crate::workspace_drag::{
+    AnimatedPanePreview, DragCancelReason, DragCoordinatorUpdate, DragWatchdog, FocusSwitchTarget,
+    GhostWindowDirective, LivePreviewRenderMode, SecondaryDockPackaging, SlotTransferRequest,
+    TabDragPhase, TabDragStartParams, TitleBarDragAction, WatchdogTickInput, WatchdogVerdict,
+    WindowDragStartParams, WorkspaceDragCommit, WorkspaceDragCoordinator, WorkspaceDragModifiers,
+    WorkspaceDragStartError, WorkspaceWindowDescriptor, DEFAULT_PREVIEW_BORDER_ALPHA,
+    DEFAULT_PREVIEW_BORDER_WIDTH_DP, DEFAULT_SECONDARY_DRAG_OPACITY, DEFAULT_TEAR_OUT_PREVIEW_SIZE,
+    DEFAULT_WATCHDOG_INTERVAL_MS,
+};
 pub use crate::workspace_shell::{
     ShellTabDragSession, WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
     WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
