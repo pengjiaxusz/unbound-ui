@@ -1087,10 +1087,12 @@ internal static class Catalog
                 var grid = new Grid
                 {
                     Width = 420,
-                    MinHeight = 68,
+                    Height = 68,
                     Padding = new Thickness(16, 12, 16, 12),
                     CornerRadius = new CornerRadius(4),
                     BorderThickness = new Thickness(1),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
                     Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
                     BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
                 };
@@ -1117,13 +1119,15 @@ internal static class Catalog
                 {
                     Width = 420,
                     IsExpanded = true,
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Padding = new Thickness(0),
                     Header = new TextBlock { Text = "SettingsExpander" },
                 };
                 var items = new StackPanel { Spacing = 0 };
-                items.Children.Add(new TextBlock { Text = "First option", Margin = new Thickness(16, 10, 16, 10) });
-                items.Children.Add(new TextBlock { Text = "Second option", Margin = new Thickness(16, 10, 16, 10) });
+                items.Children.Add(new Border { Height = 52, Padding = new Thickness(16, 0, 16, 0), Child = new TextBlock { Text = "First option", VerticalAlignment = VerticalAlignment.Center } });
+                items.Children.Add(new Border { Height = 52, Padding = new Thickness(16, 0, 16, 0), Child = new TextBlock { Text = "Second option", VerticalAlignment = VerticalAlignment.Center } });
                 exp.Content = items;
                 element = exp;
                 return true;

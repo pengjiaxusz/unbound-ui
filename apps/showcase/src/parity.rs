@@ -3639,7 +3639,7 @@ fn emit_case(
         }
         "SettingsExpander" => {
             let w = if rect.width() > 0.0 { rect.width() } else { 420.0 };
-            let expanded = !control.disabled;
+            let expanded = true;
             let items = vec![
                 unbound_widgets::SettingsExpanderItem::new("First option").with_action_label("On"),
                 unbound_widgets::SettingsExpanderItem::new("Second option").with_action_label("Auto"),
