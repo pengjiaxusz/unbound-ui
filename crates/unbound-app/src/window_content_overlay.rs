@@ -1,0 +1,562 @@
+//! 窗口级全窗内容覆盖层插槽与遮挡剔除契约。
+//!
+//! 提供 [`WindowContentOverlayMode`]、[`WindowContentOverlayDesc`] 与 [`WindowContentOverlayState`]，
+//! 支持避让标题栏（[`WindowContentOverlayMode::BelowTitleBar`]）与全窗沉浸覆盖标题栏
+//! （[`WindowContentOverlayMode::FullWindow`]）两种布局模式，并强制执行
+//! `opaque_occludes_background` 遮挡剔除契约：
+//! - 当覆盖层激活且 `opaque_occludes_background == true` 时，跳过底层工作区子树的构建、
+//!   布局求解与绘制命令提交，并屏蔽底层工作区滚轮、拖放与未映射键盘事件穿透；
+//! - 当 `opaque_occludes_background == false` 时，正常透出底层工作区。
+
+use unbound_abi::PORTAL_Z_BASE;
+use unbound_math::{Rect, Vec2};
+use unbound_widgets::TITLE_BAR_HEIGHT;
+
+/// 窗口级内容覆盖层的默认基准 Z 值。
+///
+/// 位于 `PORTAL_Z_BASE` 之上以压过普通工作区与标题栏，同时低于弹窗/菜单/模态层
+/// （`PORTAL_Z_BASE + 100`），使覆盖层内弹出的菜单或对话框仍保持在最顶层。
+pub const WINDOW_CONTENT_OVERLAY_Z_BASE: u16 = (PORTAL_Z_BASE as u16).saturating_add(20);
+
+/// 窗口级内容覆盖层的覆盖区域模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WindowContentOverlayMode {
+    /// 避让窗口标题栏，覆盖标题栏以下全部内容区域。
+    #[default]
+    BelowTitleBar,
+    /// 全窗沉浸模式，覆盖包含标题栏在内的整个窗口客户区。
+    FullWindow,
+}
+
+/// 窗口级内容覆盖层描述符。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct WindowContentOverlayDesc {
+    /// 覆盖层唯一节点键（用于 `OverlayHub` 退栈与 `AppEvent::OverlayDismissed` 标识）。
+    pub key: u64,
+    /// 覆盖区域模式（默认 [`WindowContentOverlayMode::BelowTitleBar`]）。
+    pub mode: WindowContentOverlayMode,
+    /// 显式遮挡剔除契约：为 `true` 时彻底跳过底层工作区布局与绘制，并阻断底层事件穿透；
+    /// 为 `false` 时正常透出底层工作区。
+    pub opaque_occludes_background: bool,
+    /// 标题栏保留高度（仅在 [`WindowContentOverlayMode::BelowTitleBar`] 生效，默认 [`TITLE_BAR_HEIGHT`]）。
+    pub title_bar_height: f32,
+    /// 按 `Esc` 时是否由 `OverlayHub` 确定性关闭（默认 `true`）。
+    pub escape_dismissible: bool,
+    /// 在不透明覆盖层激活时是否允许系统文件拖放事件透传（默认 `false`）。
+    pub allow_file_drop: bool,
+    /// 覆盖层绘制基准 Z 值（默认 [`WINDOW_CONTENT_OVERLAY_Z_BASE`]）。
+    pub z_index: u16,
+}
+
+impl WindowContentOverlayDesc {
+    /// 构造默认的窗口级内容覆盖层描述符（`BelowTitleBar`、不透明遮挡底层、支持 `Esc` 关闭）。
+    #[must_use]
+    pub const fn new(key: u64) -> Self {
+        Self {
+            key,
+            mode: WindowContentOverlayMode::BelowTitleBar,
+            opaque_occludes_background: true,
+            title_bar_height: TITLE_BAR_HEIGHT,
+            escape_dismissible: true,
+            allow_file_drop: false,
+            z_index: WINDOW_CONTENT_OVERLAY_Z_BASE,
+        }
+    }
+
+    /// 设置覆盖模式。
+    #[must_use]
+    pub const fn mode(mut self, mode: WindowContentOverlayMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// 切换为避让标题栏模式（[`WindowContentOverlayMode::BelowTitleBar`]）。
+    #[must_use]
+    pub const fn below_title_bar(mut self) -> Self {
+        self.mode = WindowContentOverlayMode::BelowTitleBar;
+        self
+    }
+
+    /// 切换为全窗沉浸覆盖模式（[`WindowContentOverlayMode::FullWindow`]）。
+    #[must_use]
+    pub const fn full_window(mut self) -> Self {
+        self.mode = WindowContentOverlayMode::FullWindow;
+        self
+    }
+
+    /// 设置是否开启不透明遮挡剔除契约。
+    #[must_use]
+    pub const fn opaque_occludes_background(mut self, opaque: bool) -> Self {
+        self.opaque_occludes_background = opaque;
+        self
+    }
+
+    /// 设置 `BelowTitleBar` 模式下避让的标题栏高度（逻辑像素）。
+    #[must_use]
+    pub const fn title_bar_height(mut self, height: f32) -> Self {
+        self.title_bar_height = height;
+        self
+    }
+
+    /// 设置是否允许按 `Esc` 关闭此覆盖层。
+    #[must_use]
+    pub const fn escape_dismissible(mut self, dismissible: bool) -> Self {
+        self.escape_dismissible = dismissible;
+        self
+    }
+
+    /// 设置不透明覆盖层激活时是否放行系统文件拖放事件。
+    #[must_use]
+    pub const fn allow_file_drop(mut self, allow: bool) -> Self {
+        self.allow_file_drop = allow;
+        self
+    }
+
+    /// 覆盖基准 Z 值。
+    #[must_use]
+    pub const fn z_index(mut self, z: u16) -> Self {
+        self.z_index = z;
+        self
+    }
+
+    /// 按当前窗口逻辑视口尺寸解析覆盖层的绝对布局矩形。
+    #[must_use]
+    pub fn resolve_bounds(&self, viewport: Vec2) -> Rect {
+        let w = viewport.x.max(0.0);
+        let h = viewport.y.max(0.0);
+        match self.mode {
+            WindowContentOverlayMode::BelowTitleBar => {
+                let top = self.title_bar_height.clamp(0.0, h);
+                Rect::new(0.0, top, w, (h - top).max(0.0))
+            }
+            WindowContentOverlayMode::FullWindow => Rect::new(0.0, 0.0, w, h),
+        }
+    }
+}
+
+/// 当前帧已激活的窗口级内容覆盖层快照。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ActiveWindowContentOverlay {
+    /// 作用域化后的有效节点键。
+    pub key: u64,
+    /// 当前生效的覆盖模式。
+    pub mode: WindowContentOverlayMode,
+    /// 是否激活不透明遮挡剔除契约。
+    pub opaque_occludes_background: bool,
+    /// 覆盖层解析后的绝对矩形边界。
+    pub bounds: Rect,
+    /// 是否允许按 `Esc` 关闭。
+    pub escape_dismissible: bool,
+    /// 是否放行文件拖放事件。
+    pub allow_file_drop: bool,
+    /// 覆盖层基准 Z 值。
+    pub z_index: u16,
+}
+
+/// 遮挡剔除统计信息，用于运行时诊断与单元测试验证。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct OcclusionCullingStats {
+    /// 最近一帧是否完整跳过了底层工作区子树的布局与绘制提交。
+    pub last_frame_workspace_skipped: bool,
+    /// 最近一帧底层工作区提交的待布局/绘制控件数量（剔除时为 `0`）。
+    pub last_frame_workspace_pending: usize,
+    /// 最近一帧底层工作区（非 Portal 层）提交的图元数量（剔除时为 `0`）。
+    pub last_frame_workspace_primitives: usize,
+    /// 累计实际执行底层工作区构建的次数。
+    pub workspace_build_count: u64,
+    /// 累计因不透明覆盖层激活而跳过底层工作区的帧数。
+    pub culled_frame_count: u64,
+}
+
+/// 窗口级内容覆盖层的运行时状态与事件屏蔽判定器。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WindowContentOverlayState {
+    active: Option<ActiveWindowContentOverlay>,
+    stats: OcclusionCullingStats,
+}
+
+impl WindowContentOverlayState {
+    /// 创建空状态。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 在单帧视图重建开始前重置本帧快照，返回上一帧激活覆盖层的键（若有）。
+    pub(crate) fn begin_frame(&mut self) -> Option<u64> {
+        let prev = self.active.take().map(|entry| entry.key);
+        self.stats.last_frame_workspace_skipped = false;
+        self.stats.last_frame_workspace_pending = 0;
+        self.stats.last_frame_workspace_primitives = 0;
+        prev
+    }
+
+    /// 标记本帧激活的窗口级内容覆盖层。
+    pub(crate) fn activate(&mut self, active: ActiveWindowContentOverlay) {
+        self.active = Some(active);
+    }
+
+    /// 清除当前活跃覆盖层。
+    pub fn clear(&mut self) {
+        self.active = None;
+    }
+
+    /// 返回当前活跃的窗口级内容覆盖层快照。
+    #[must_use]
+    pub const fn active(&self) -> Option<&ActiveWindowContentOverlay> {
+        self.active.as_ref()
+    }
+
+    /// 当前是否存在激活的窗口级内容覆盖层。
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// 当前是否存在激活且开启 `opaque_occludes_background` 契约的覆盖层。
+    #[must_use]
+    pub const fn is_occluding_background(&self) -> bool {
+        match self.active {
+            Some(ref entry) => entry.opaque_occludes_background,
+            None => false,
+        }
+    }
+
+    /// 只读访问遮挡剔除统计数据。
+    #[must_use]
+    pub const fn stats(&self) -> &OcclusionCullingStats {
+        &self.stats
+    }
+
+    /// 判断 `pos` 处的滚轮事件是否应屏蔽底层工作区穿透。
+    #[must_use]
+    pub fn blocks_workspace_wheel(&self, pos: Vec2) -> bool {
+        self.active.as_ref().is_some_and(|entry| {
+            entry.opaque_occludes_background && entry.bounds.contains_point(pos)
+        })
+    }
+
+    /// 判断 `pos` 处的指针拖拽是否位于不透明覆盖层区域内（屏蔽底层工作区拖拽）。
+    #[must_use]
+    pub fn blocks_workspace_drag(&self, pos: Vec2) -> bool {
+        self.active.as_ref().is_some_and(|entry| {
+            entry.opaque_occludes_background && entry.bounds.contains_point(pos)
+        })
+    }
+
+    /// 判断系统文件拖放事件是否应被屏蔽（不穿透到底层工作区）。
+    #[must_use]
+    pub const fn blocks_workspace_file_drop(&self) -> bool {
+        match self.active {
+            Some(ref entry) => entry.opaque_occludes_background && !entry.allow_file_drop,
+            None => false,
+        }
+    }
+
+    /// 判断未映射键盘事件是否应被屏蔽（不穿透到底层工作区）。
+    #[must_use]
+    pub const fn blocks_workspace_key(&self) -> bool {
+        self.is_occluding_background()
+    }
+
+    /// 记录本帧在视图构建阶段已跳过底层工作区子树。
+    pub(crate) fn record_workspace_skipped(&mut self) {
+        self.stats.last_frame_workspace_skipped = true;
+        self.stats.last_frame_workspace_pending = 0;
+        self.stats.last_frame_workspace_primitives = 0;
+        self.stats.culled_frame_count = self.stats.culled_frame_count.saturating_add(1);
+    }
+
+    /// 记录本帧底层工作区子树正常构建的待布局控件数。
+    pub(crate) fn record_workspace_built(&mut self, pending_count: usize) {
+        self.stats.last_frame_workspace_skipped = false;
+        self.stats.last_frame_workspace_pending = self
+            .stats
+            .last_frame_workspace_pending
+            .saturating_add(pending_count);
+        self.stats.workspace_build_count = self.stats.workspace_build_count.saturating_add(1);
+    }
+
+    /// 记录本帧在后置声明不透明覆盖层时，底层工作区待布局/绘制控件已被整段剥离。
+    pub(crate) fn record_workspace_culled_post_build(&mut self) {
+        self.stats.last_frame_workspace_skipped = true;
+        self.stats.last_frame_workspace_pending = 0;
+        self.stats.last_frame_workspace_primitives = 0;
+        self.stats.culled_frame_count = self.stats.culled_frame_count.saturating_add(1);
+    }
+
+    /// 写入本帧布局/发射结束后观测到的底层工作区（非 Portal 层）图元数量。
+    pub(crate) fn set_last_frame_workspace_primitives(&mut self, count: usize) {
+        self.stats.last_frame_workspace_primitives = count;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
+        ViewBuilder,
+    };
+    use std::cell::Cell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use unbound_abi::RawNodeDesc;
+    use unbound_theme::Token;
+
+    const WORKSPACE_CARD_KEY: u64 = 10_001;
+    const OVERLAY_KEY: u64 = 20_001;
+    const OVERLAY_BODY_KEY: u64 = 20_002;
+
+    #[derive(Clone, Debug)]
+    struct HarnessState {
+        overlay: Option<WindowContentOverlayDesc>,
+        two_step_order: bool,
+        workspace_wheel_hits: u32,
+        workspace_key_hits: u32,
+        workspace_file_drop_hits: u32,
+        dismissed_nodes: Vec<u64>,
+    }
+
+    struct OverlayHarnessApp {
+        initial: HarnessState,
+        workspace_build_counter: Rc<Cell<u32>>,
+    }
+
+    impl Application for OverlayHarnessApp {
+        type State = HarnessState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            self.initial.clone()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Wheel { .. } => {
+                    state.workspace_wheel_hits += 1;
+                    EventOutcome::new(DirtyFlags::PAINT)
+                }
+                AppEvent::Key { pressed: true, .. } => {
+                    state.workspace_key_hits += 1;
+                    EventOutcome::new(DirtyFlags::PAINT)
+                }
+                AppEvent::FileDrop(_) | AppEvent::FileHover(_) => {
+                    state.workspace_file_drop_hits += 1;
+                    EventOutcome::new(DirtyFlags::PAINT)
+                }
+                AppEvent::OverlayDismissed { node } => {
+                    state.dismissed_nodes.push(node);
+                    if state.overlay.is_some_and(|o| o.key == node) {
+                        state.overlay = None;
+                    }
+                    EventOutcome::new(DirtyFlags::ALL)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let counter = Rc::clone(&self.workspace_build_counter);
+            let build_workspace = move |v: &mut ViewBuilder<'_>| {
+                counter.set(counter.get() + 1);
+                let card = RawNodeDesc::container()
+                    .bounds(16.0, 48.0, 320.0, 200.0)
+                    .fill(u32::from(Token::SURFACE.raw()));
+                v.container(WORKSPACE_CARD_KEY, card, |_| {});
+            };
+            let build_overlay = |v: &mut ViewBuilder<'_>, bounds: Rect| {
+                let body = RawNodeDesc::container()
+                    .bounds(0.0, 0.0, bounds.width().max(1.0), bounds.height().max(1.0))
+                    .fill(u32::from(Token::SURFACE_RAISED.raw()));
+                v.container(OVERLAY_BODY_KEY, body, |_| {});
+            };
+
+            if state.two_step_order {
+                view.workspace_content(build_workspace);
+                if let Some(desc) = state.overlay {
+                    let _ = view.window_content_overlay(desc, build_overlay);
+                }
+            } else {
+                let _ =
+                    view.window_content_overlay_slot(state.overlay, build_workspace, build_overlay);
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_bounds_distinguishes_below_title_bar_and_full_window_modes() {
+        let viewport = Vec2::new(1280.0, 720.0);
+        let below = WindowContentOverlayDesc::new(OVERLAY_KEY).below_title_bar();
+        assert_eq!(
+            below.resolve_bounds(viewport),
+            Rect::new(0.0, TITLE_BAR_HEIGHT, 1280.0, 720.0 - TITLE_BAR_HEIGHT)
+        );
+
+        let custom_below = WindowContentOverlayDesc::new(OVERLAY_KEY)
+            .below_title_bar()
+            .title_bar_height(40.0);
+        assert_eq!(
+            custom_below.resolve_bounds(viewport),
+            Rect::new(0.0, 40.0, 1280.0, 680.0)
+        );
+
+        let full = WindowContentOverlayDesc::new(OVERLAY_KEY).full_window();
+        assert_eq!(
+            full.resolve_bounds(viewport),
+            Rect::new(0.0, 0.0, 1280.0, 720.0)
+        );
+    }
+
+    #[test]
+    fn opaque_overlay_skips_workspace_layout_and_draw_submission_completely() {
+        let build_counter = Rc::new(Cell::new(0));
+        let desc = WindowContentOverlayDesc::new(OVERLAY_KEY)
+            .below_title_bar()
+            .opaque_occludes_background(true);
+        let app = OverlayHarnessApp {
+            initial: HarnessState {
+                overlay: Some(desc),
+                two_step_order: false,
+                workspace_wheel_hits: 0,
+                workspace_key_hits: 0,
+                workspace_file_drop_hits: 0,
+                dismissed_nodes: Vec::new(),
+            },
+            workspace_build_counter: Rc::clone(&build_counter),
+        };
+        let mut runtime = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
+        let _ = runtime.frame(1.0 / 60.0);
+
+        // 底层工作区构建闭包完全未执行，待布局控件数与底层图元数均为 0。
+        assert_eq!(build_counter.get(), 0);
+        assert!(runtime.window_content_overlay().is_occluding_background());
+        let stats = runtime.window_content_overlay().stats();
+        assert!(stats.last_frame_workspace_skipped);
+        assert_eq!(stats.last_frame_workspace_pending, 0);
+        assert_eq!(stats.last_frame_workspace_primitives, 0);
+        assert_eq!(stats.culled_frame_count, 1);
+
+        // 活跃覆盖层边界严格避让标题栏。
+        let active = runtime
+            .window_content_overlay()
+            .active()
+            .expect("active overlay should exist");
+        assert_eq!(
+            active.bounds,
+            Rect::new(0.0, TITLE_BAR_HEIGHT, 1000.0, 600.0 - TITLE_BAR_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn non_opaque_overlay_preserves_workspace_layout_and_draw_submission() {
+        let build_counter = Rc::new(Cell::new(0));
+        let desc = WindowContentOverlayDesc::new(OVERLAY_KEY)
+            .full_window()
+            .opaque_occludes_background(false);
+        let app = OverlayHarnessApp {
+            initial: HarnessState {
+                overlay: Some(desc),
+                two_step_order: false,
+                workspace_wheel_hits: 0,
+                workspace_key_hits: 0,
+                workspace_file_drop_hits: 0,
+                dismissed_nodes: Vec::new(),
+            },
+            workspace_build_counter: Rc::clone(&build_counter),
+        };
+        let mut runtime = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
+        let _ = runtime.frame(1.0 / 60.0);
+
+        assert_eq!(build_counter.get(), 1);
+        assert!(runtime.window_content_overlay().is_active());
+        assert!(!runtime.window_content_overlay().is_occluding_background());
+        let stats = runtime.window_content_overlay().stats();
+        assert!(!stats.last_frame_workspace_skipped);
+        assert!(stats.last_frame_workspace_pending > 0);
+        assert!(stats.last_frame_workspace_primitives > 0);
+
+        // FullWindow 模式覆盖整个窗口客户区。
+        let active = runtime
+            .window_content_overlay()
+            .active()
+            .expect("active overlay should exist");
+        assert_eq!(active.bounds, Rect::new(0.0, 0.0, 1000.0, 600.0));
+    }
+
+    #[test]
+    fn two_step_post_declared_opaque_overlay_culls_workspace_pending_entries() {
+        let build_counter = Rc::new(Cell::new(0));
+        let desc = WindowContentOverlayDesc::new(OVERLAY_KEY)
+            .full_window()
+            .opaque_occludes_background(true);
+        let app = OverlayHarnessApp {
+            initial: HarnessState {
+                overlay: Some(desc),
+                two_step_order: true,
+                workspace_wheel_hits: 0,
+                workspace_key_hits: 0,
+                workspace_file_drop_hits: 0,
+                dismissed_nodes: Vec::new(),
+            },
+            workspace_build_counter: Rc::clone(&build_counter),
+        };
+        let mut runtime = AppRuntime::new(app, Vec2::new(960.0, 540.0));
+        let _ = runtime.frame(1.0 / 60.0);
+
+        // 即使先调用了 workspace_content，后置不透明覆盖层仍会在布局前剥离底层待提交控件。
+        let stats = runtime.window_content_overlay().stats();
+        assert!(stats.last_frame_workspace_skipped);
+        assert_eq!(stats.last_frame_workspace_pending, 0);
+        assert_eq!(stats.last_frame_workspace_primitives, 0);
+    }
+
+    #[test]
+    fn opaque_overlay_blocks_workspace_wheel_file_drop_and_unmapped_keys_until_escape() {
+        let build_counter = Rc::new(Cell::new(0));
+        let desc = WindowContentOverlayDesc::new(OVERLAY_KEY)
+            .full_window()
+            .opaque_occludes_background(true);
+        let app = OverlayHarnessApp {
+            initial: HarnessState {
+                overlay: Some(desc),
+                two_step_order: false,
+                workspace_wheel_hits: 0,
+                workspace_key_hits: 0,
+                workspace_file_drop_hits: 0,
+                dismissed_nodes: Vec::new(),
+            },
+            workspace_build_counter: Rc::clone(&build_counter),
+        };
+        let mut runtime = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
+        let _ = runtime.frame(1.0 / 60.0);
+
+        // 覆盖层激活期间，滚轮、系统文件拖放与未映射键盘事件均不得穿透到底层工作区。
+        let _ = runtime.wheel(Vec2::new(500.0, 300.0), Vec2::new(0.0, -3.0));
+        let _ = runtime.file_hover(vec![PathBuf::from("sample.png")]);
+        let _ = runtime.file_drop(vec![PathBuf::from("sample.png")]);
+        let _ = runtime.key(AppKey::Character('k'), true, Modifiers::default());
+        assert_eq!(runtime.state().workspace_wheel_hits, 0);
+        assert_eq!(runtime.state().workspace_file_drop_hits, 0);
+        assert_eq!(runtime.state().workspace_key_hits, 0);
+
+        // 按 Esc 经由 OverlayHub 确定性关闭覆盖层并通知应用。
+        let _ = runtime.key(AppKey::Escape, true, Modifiers::default());
+        assert_eq!(runtime.state().dismissed_nodes, vec![OVERLAY_KEY]);
+        let _ = runtime.frame(1.0 / 60.0);
+        assert!(!runtime.window_content_overlay().is_active());
+        assert_eq!(build_counter.get(), 1);
+
+        // 关闭覆盖层后，底层工作区重新正常接收滚轮、拖放与键盘事件。
+        let _ = runtime.wheel(Vec2::new(500.0, 300.0), Vec2::new(0.0, -3.0));
+        let _ = runtime.file_drop(vec![PathBuf::from("sample.png")]);
+        let _ = runtime.key(AppKey::Character('k'), true, Modifiers::default());
+        assert_eq!(runtime.state().workspace_wheel_hits, 1);
+        assert_eq!(runtime.state().workspace_file_drop_hits, 1);
+        assert_eq!(runtime.state().workspace_key_hits, 1);
+    }
+}

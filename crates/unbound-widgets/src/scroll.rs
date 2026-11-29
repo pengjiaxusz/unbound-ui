@@ -1222,7 +1222,46 @@ pub fn scrollbar_thumb_primitive(
     primitive
 }
 
-/// 临界阻尼平滑滚轮插值器。
+/// 默认临界阻尼平滑滚轮角频率（rad/s）。
+pub const DEFAULT_SMOOTH_WHEEL_OMEGA: f32 = 22.0;
+
+/// 默认临界阻尼平滑滚轮收敛阈值（像素 / 单位）。
+pub const DEFAULT_SMOOTH_WHEEL_EPSILON: f32 = 0.05;
+
+/// 平滑滚轮动力学配置。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SmoothWheelConfig {
+    /// 临界阻尼弹簧自然角频率（越大收敛越快，默认 `22.0`）。
+    pub omega: f32,
+    /// 位置与速度收敛阈值（默认 `0.05`）。
+    pub settle_epsilon: f32,
+    /// 是否遵循系统减少动态效果偏好（为 `true` 时直接瞬时吸附，不执行惯性插值）。
+    pub reduced_motion: bool,
+}
+
+impl Default for SmoothWheelConfig {
+    fn default() -> Self {
+        Self {
+            omega: DEFAULT_SMOOTH_WHEEL_OMEGA,
+            settle_epsilon: DEFAULT_SMOOTH_WHEEL_EPSILON,
+            reduced_motion: false,
+        }
+    }
+}
+
+impl SmoothWheelConfig {
+    /// 构造开启 `reduced_motion` 的配置。
+    #[must_use]
+    pub const fn reduced_motion() -> Self {
+        Self {
+            omega: DEFAULT_SMOOTH_WHEEL_OMEGA,
+            settle_epsilon: DEFAULT_SMOOTH_WHEEL_EPSILON,
+            reduced_motion: true,
+        }
+    }
+}
+
+/// 临界阻尼平滑滚轮插值器（单轴）。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct SmoothWheelHandler {
     pub current: f32,
@@ -1242,23 +1281,261 @@ impl SmoothWheelHandler {
 
     /// 注入滚轮脉冲并钳制在 `[min, max]` 范围内。
     pub fn push_wheel_delta(&mut self, delta: f32, min: f32, max: f32) {
-        self.target = (self.target + delta).clamp(min, max);
+        let lo = min.min(max);
+        let hi = min.max(max);
+        self.target = (self.target + delta).clamp(lo, hi);
+    }
+
+    /// 注入滚轮脉冲并根据 `reduced_motion` 决定是否瞬时吸附到位。
+    pub fn push_wheel_delta_with_motion(
+        &mut self,
+        delta: f32,
+        min: f32,
+        max: f32,
+        reduced_motion: bool,
+    ) {
+        self.push_wheel_delta(delta, min, max);
+        if reduced_motion {
+            self.current = self.target;
+            self.velocity = 0.0;
+        }
+    }
+
+    /// 无动画瞬时定位到 `value` 并清零速度。
+    pub fn snap_to(&mut self, value: f32) {
+        self.current = value;
+        self.target = value;
+        self.velocity = 0.0;
+    }
+
+    /// 当前是否仍在逼近目标位置。
+    #[must_use]
+    pub fn is_moving(&self) -> bool {
+        (self.target - self.current).abs() >= DEFAULT_SMOOTH_WHEEL_EPSILON
+            || self.velocity.abs() >= DEFAULT_SMOOTH_WHEEL_EPSILON
     }
 
     /// 推进单帧阻尼弹簧步进（返回是否仍在运动）。
     pub fn tick(&mut self, dt: f32) -> bool {
-        let diff = self.target - self.current;
-        if diff.abs() < 0.05 && self.velocity.abs() < 0.05 {
+        self.tick_with_config(dt, SmoothWheelConfig::default())
+    }
+
+    /// 推进单帧步进并尊重 `reduced_motion`（为 `true` 时直接吸附至目标并返回 `false`）。
+    pub fn tick_with_motion(&mut self, dt: f32, reduced_motion: bool) -> bool {
+        self.tick_with_config(
+            dt,
+            SmoothWheelConfig {
+                reduced_motion,
+                ..SmoothWheelConfig::default()
+            },
+        )
+    }
+
+    /// 按给定 [`SmoothWheelConfig`] 推进单帧临界阻尼步进。
+    pub fn tick_with_config(&mut self, dt: f32, config: SmoothWheelConfig) -> bool {
+        if config.reduced_motion {
             self.current = self.target;
             self.velocity = 0.0;
             return false;
         }
-        let omega = 22.0_f32;
+        let eps = config.settle_epsilon.max(1e-4);
+        let diff = self.target - self.current;
+        if diff.abs() < eps && self.velocity.abs() < eps {
+            self.current = self.target;
+            self.velocity = 0.0;
+            return false;
+        }
+        let omega = config.omega.max(1.0);
         let step = dt.clamp(0.001, 0.05);
         let accel = omega * omega * diff - 2.0 * omega * self.velocity;
         self.velocity += accel * step;
         self.current += self.velocity * step;
         true
+    }
+}
+
+/// 光标锚点缩放步进计算结果。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct AnchoredZoomStep {
+    /// 钳制后的新缩放倍率。
+    pub scale: f32,
+    /// 保持光标下内容点不变所需的新偏移量（滚动偏移或平移偏移，视调用函数约定而定）。
+    pub offset: Vec2,
+}
+
+/// 在滚动偏移坐标系（内容坐标 `content = (cursor + scroll_offset) / scale`）下，
+/// 计算以 `cursor_in_viewport` 为锚点的缩放步进结果。
+#[must_use]
+pub fn compute_anchored_zoom_scroll_offset(
+    current_scale: f32,
+    target_scale: f32,
+    current_offset: Vec2,
+    cursor_in_viewport: Vec2,
+    min_scale: f32,
+    max_scale: f32,
+) -> AnchoredZoomStep {
+    let lo = min_scale.min(max_scale).max(1e-4);
+    let hi = min_scale.max(max_scale).max(lo);
+    let safe_old = current_scale.max(1e-4);
+    let next_scale = target_scale.clamp(lo, hi);
+    let ratio = next_scale / safe_old;
+    let next_offset = (current_offset + cursor_in_viewport) * ratio - cursor_in_viewport;
+    AnchoredZoomStep {
+        scale: next_scale,
+        offset: next_offset,
+    }
+}
+
+/// 在画布平移坐标系（屏幕坐标 `screen = content * scale + pan`）下，
+/// 计算以 `cursor_in_viewport` 为锚点的缩放步进结果。
+#[must_use]
+pub fn compute_anchored_zoom_pan(
+    current_scale: f32,
+    target_scale: f32,
+    current_pan: Vec2,
+    cursor_in_viewport: Vec2,
+    min_scale: f32,
+    max_scale: f32,
+) -> AnchoredZoomStep {
+    let lo = min_scale.min(max_scale).max(1e-4);
+    let hi = min_scale.max(max_scale).max(lo);
+    let safe_old = current_scale.max(1e-4);
+    let next_scale = target_scale.clamp(lo, hi);
+    let ratio = next_scale / safe_old;
+    let next_pan = cursor_in_viewport - (cursor_in_viewport - current_pan) * ratio;
+    AnchoredZoomStep {
+        scale: next_scale,
+        offset: next_pan,
+    }
+}
+
+/// 横纵双轴临界阻尼平滑滚轮插值器，内置 `reduced_motion` 尊重与光标锚点缩放步进辅助。
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct SmoothWheel2D {
+    /// 水平轴插值器。
+    pub x: SmoothWheelHandler,
+    /// 垂直轴插值器。
+    pub y: SmoothWheelHandler,
+    /// 动力学与减少动态效果配置。
+    pub config: SmoothWheelConfig,
+}
+
+impl SmoothWheel2D {
+    /// 以默认配置创建双轴插值器。
+    #[must_use]
+    pub fn new(initial: Vec2) -> Self {
+        Self::with_config(initial, SmoothWheelConfig::default())
+    }
+
+    /// 以指定配置创建双轴插值器。
+    #[must_use]
+    pub const fn with_config(initial: Vec2, config: SmoothWheelConfig) -> Self {
+        Self {
+            x: SmoothWheelHandler::new(initial.x),
+            y: SmoothWheelHandler::new(initial.y),
+            config,
+        }
+    }
+
+    /// 动态切换是否遵循 `reduced_motion`。
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.config.reduced_motion = reduced;
+        if reduced {
+            self.x.current = self.x.target;
+            self.x.velocity = 0.0;
+            self.y.current = self.y.target;
+            self.y.velocity = 0.0;
+        }
+    }
+
+    /// 当前双轴插值位置。
+    #[must_use]
+    pub const fn current(&self) -> Vec2 {
+        Vec2::new(self.x.current, self.y.current)
+    }
+
+    /// 当前双轴目标位置。
+    #[must_use]
+    pub const fn target(&self) -> Vec2 {
+        Vec2::new(self.x.target, self.y.target)
+    }
+
+    /// 当前双轴速度向量。
+    #[must_use]
+    pub const fn velocity(&self) -> Vec2 {
+        Vec2::new(self.x.velocity, self.y.velocity)
+    }
+
+    /// 任一轴是否仍在运动。
+    #[must_use]
+    pub fn is_moving(&self) -> bool {
+        if self.config.reduced_motion {
+            return false;
+        }
+        self.x.is_moving() || self.y.is_moving()
+    }
+
+    /// 无动画瞬时定位双轴位置并清零速度。
+    pub fn snap_to(&mut self, pos: Vec2) {
+        self.x.snap_to(pos.x);
+        self.y.snap_to(pos.y);
+    }
+
+    /// 同时向横纵双轴注入滚轮脉冲并按 `[min, max]` 钳制。
+    pub fn push_wheel_delta(&mut self, delta: Vec2, min: Vec2, max: Vec2) {
+        let reduced = self.config.reduced_motion;
+        self.x
+            .push_wheel_delta_with_motion(delta.x, min.x, max.x, reduced);
+        self.y
+            .push_wheel_delta_with_motion(delta.y, min.y, max.y, reduced);
+    }
+
+    /// 按光标锚点缩放一步并更新双轴目标偏移（滚动偏移坐标系），返回钳制后的新缩放比。
+    pub fn push_anchored_zoom_step(
+        &mut self,
+        current_scale: f32,
+        target_scale: f32,
+        cursor_in_viewport: Vec2,
+        min_scale: f32,
+        max_scale: f32,
+        min_offset: Vec2,
+        max_offset: Vec2,
+    ) -> AnchoredZoomStep {
+        let step = compute_anchored_zoom_scroll_offset(
+            current_scale,
+            target_scale,
+            self.target(),
+            cursor_in_viewport,
+            min_scale,
+            max_scale,
+        );
+        let lo_x = min_offset.x.min(max_offset.x);
+        let hi_x = min_offset.x.max(max_offset.x);
+        let lo_y = min_offset.y.min(max_offset.y);
+        let hi_y = min_offset.y.max(max_offset.y);
+        let clamped = Vec2::new(
+            step.offset.x.clamp(lo_x, hi_x),
+            step.offset.y.clamp(lo_y, hi_y),
+        );
+        self.x.target = clamped.x;
+        self.y.target = clamped.y;
+        if self.config.reduced_motion {
+            self.x.current = clamped.x;
+            self.x.velocity = 0.0;
+            self.y.current = clamped.y;
+            self.y.velocity = 0.0;
+        }
+        AnchoredZoomStep {
+            scale: step.scale,
+            offset: clamped,
+        }
+    }
+
+    /// 推进单帧横纵双轴阻尼步进（返回是否仍有任一轴在运动）。
+    pub fn tick(&mut self, dt: f32) -> bool {
+        let moving_x = self.x.tick_with_config(dt, self.config);
+        let moving_y = self.y.tick_with_config(dt, self.config);
+        moving_x || moving_y
     }
 }
 
@@ -1778,5 +2055,87 @@ mod tests {
         assert!(hidden.output.primitives.is_empty());
         assert!(hidden.hits.is_empty());
         assert!(hidden.output.hit.is_some());
+    }
+
+    #[test]
+    fn smooth_wheel_2d_damps_both_axes_and_converges_without_overshoot() {
+        let mut wheel = SmoothWheel2D::new(Vec2::ZERO);
+        wheel.push_wheel_delta(
+            Vec2::new(180.0, 320.0),
+            Vec2::ZERO,
+            Vec2::new(1000.0, 2000.0),
+        );
+        assert!(wheel.is_moving());
+        assert_eq!(wheel.target(), Vec2::new(180.0, 320.0));
+
+        let mut prev = Vec2::ZERO;
+        let mut settled = false;
+        for _ in 0..180 {
+            let moving = wheel.tick(1.0 / 60.0);
+            let cur = wheel.current();
+            assert!(cur.x >= prev.x - 1e-3 && cur.x <= 180.5);
+            assert!(cur.y >= prev.y - 1e-3 && cur.y <= 320.5);
+            prev = cur;
+            if !moving {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "SmoothWheel2D failed to converge within 3 seconds");
+        assert_eq!(wheel.current(), Vec2::new(180.0, 320.0));
+        assert_eq!(wheel.velocity(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn smooth_wheel_respects_reduced_motion_on_single_and_dual_axis() {
+        let mut single = SmoothWheelHandler::new(0.0);
+        single.push_wheel_delta_with_motion(240.0, 0.0, 1000.0, true);
+        assert_eq!(single.current, 240.0);
+        assert_eq!(single.velocity, 0.0);
+        assert!(!single.tick_with_motion(1.0 / 60.0, true));
+
+        let mut dual = SmoothWheel2D::with_config(Vec2::ZERO, SmoothWheelConfig::reduced_motion());
+        dual.push_wheel_delta(Vec2::new(150.0, 280.0), Vec2::ZERO, Vec2::new(500.0, 500.0));
+        assert_eq!(dual.current(), Vec2::new(150.0, 280.0));
+        assert!(!dual.is_moving());
+        assert!(!dual.tick(1.0 / 60.0));
+    }
+
+    #[test]
+    fn anchored_zoom_keeps_content_point_under_cursor_invariant() {
+        // 滚动偏移坐标系：content = (cursor + offset) / scale
+        let cursor = Vec2::new(320.0, 180.0);
+        let old_scale = 1.0;
+        let old_offset = Vec2::new(100.0, 60.0);
+        let content_before = (cursor + old_offset) / old_scale;
+
+        let step =
+            compute_anchored_zoom_scroll_offset(old_scale, 2.0, old_offset, cursor, 0.25, 8.0);
+        assert_eq!(step.scale, 2.0);
+        let content_after = (cursor + step.offset) / step.scale;
+        assert!((content_after - content_before).length() < 1e-4);
+
+        // 平移坐标系：content = (cursor - pan) / scale
+        let old_pan = Vec2::new(-40.0, 25.0);
+        let pan_content_before = (cursor - old_pan) / old_scale;
+        let pan_step = compute_anchored_zoom_pan(old_scale, 2.5, old_pan, cursor, 0.25, 8.0);
+        assert_eq!(pan_step.scale, 2.5);
+        let pan_content_after = (cursor - pan_step.offset) / pan_step.scale;
+        assert!((pan_content_after - pan_content_before).length() < 1e-4);
+
+        // SmoothWheel2D 光标锚点缩放步进集成
+        let mut wheel = SmoothWheel2D::new(old_offset);
+        let integrated = wheel.push_anchored_zoom_step(
+            old_scale,
+            2.0,
+            cursor,
+            0.25,
+            8.0,
+            Vec2::ZERO,
+            Vec2::new(4000.0, 4000.0),
+        );
+        assert_eq!(integrated.scale, 2.0);
+        assert_eq!(wheel.target(), integrated.offset);
+        assert!(wheel.is_moving());
     }
 }

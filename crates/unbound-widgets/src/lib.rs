@@ -712,7 +712,8 @@ pub use number_input::{
 };
 pub use overlay::{
     place_anchored_popup, place_combo_popup, place_tooltip_in_window, BackdropRequest,
-    OverlayEntry, OverlayKind, OverlayStack, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN,
+    OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind, OverlayLayerKind,
+    OverlayStack, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN,
 };
 pub use pagination::{emit_pagination, PaginationDesc, PaginationState, PaginationStyle};
 pub use pin_input::{emit_pin_input, PinInputDesc, PinInputState};
@@ -747,10 +748,12 @@ pub use ruler::{
     RULER_MINOR_PER_MAJOR, RULER_MIN_STEP,
 };
 pub use scroll::{
-    emit_scroll_view, emit_scrollbar, scrollbar_thumb_node, scrollbar_track_node,
-    update_virtual_list, ScrollAxis, ScrollBarDesc, ScrollBarOutput, ScrollBarVisibility,
+    compute_anchored_zoom_pan, compute_anchored_zoom_scroll_offset, emit_scroll_view,
+    emit_scrollbar, scrollbar_thumb_node, scrollbar_track_node, update_virtual_list,
+    AnchoredZoomStep, ScrollAxis, ScrollBarDesc, ScrollBarOutput, ScrollBarVisibility,
     ScrollPointerEvent, ScrollState, ScrollViewDesc, ScrollViewOutput, ScrollViewWidget,
-    ScrollbarAxis, SmoothWheelHandler, VirtualWindow, SCROLLBAR_EDGE_INSET,
+    ScrollbarAxis, SmoothWheel2D, SmoothWheelConfig, SmoothWheelHandler, VirtualWindow,
+    DEFAULT_SMOOTH_WHEEL_EPSILON, DEFAULT_SMOOTH_WHEEL_OMEGA, SCROLLBAR_EDGE_INSET,
     SCROLLBAR_EXPANDED_OPACITY, SCROLLBAR_HORIZONTAL_THUMB_HIT_MASK,
     SCROLLBAR_HORIZONTAL_TRACK_HIT_MASK, SCROLLBAR_IDLE_OPACITY, SCROLLBAR_THUMB_IDLE_WIDTH,
     SCROLLBAR_THUMB_WIDTH, SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_VERTICAL_THUMB_HIT_MASK,

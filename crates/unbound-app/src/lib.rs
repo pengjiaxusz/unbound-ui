@@ -81,6 +81,7 @@ pub mod state_store;
 pub mod testing;
 pub mod theme_driver;
 pub mod video;
+pub mod window_content_overlay;
 pub mod window_runner;
 
 pub use appearance::{
@@ -131,6 +132,10 @@ pub use unbound_widgets::{
     emit_checkerboard, emit_draw_list, emit_gradient_surface, emit_tiled_image,
     triangulate_polygon, CheckerboardDesc, Draw2dCommand, GradientDirection, GradientSurfaceDesc,
     TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+};
+pub use window_content_overlay::{
+    ActiveWindowContentOverlay, OcclusionCullingStats, WindowContentOverlayDesc,
+    WindowContentOverlayMode, WindowContentOverlayState, WINDOW_CONTENT_OVERLAY_Z_BASE,
 };
 
 /// 将输入层 [`CursorKind`] 映射为平台层 [`unbound_platform::CursorIcon`]。
@@ -2705,6 +2710,8 @@ pub struct ViewBuilder<'a> {
     focus: &'a mut FocusManager,
     declared_overlays: &'a mut FxHashSet<u64>,
     overlay_pending_ranges: &'a mut Vec<(u64, NodeId, usize, usize)>,
+    window_content_overlay: &'a mut WindowContentOverlayState,
+    workspace_pending_ranges: &'a mut Vec<(usize, usize)>,
     /// 当前是否处于 `OverlayKind::Tooltip` 构建作用域内（用于强制剥离命中区与焦点）。
     in_tooltip_overlay: bool,
     /// 本帧通过 `tooltip_for` / `tooltip_for_with` 声明的托管工具提示锚点表：`anchor_key -> delay_ms`。
@@ -4320,6 +4327,120 @@ impl<'a> ViewBuilder<'a> {
         self.overlay_pending_ranges
             .push((effective_key, overlay_node, pending_start, pending_end));
         overlay_node
+    }
+
+    /// 声明底层工作区内容子树；若当前已激活不透明 [`WindowContentOverlayDesc`]，则直接跳过构建与布局提交。
+    pub fn workspace_content(&mut self, build: impl FnOnce(&mut Self)) {
+        if self.window_content_overlay.is_occluding_background() {
+            self.window_content_overlay.record_workspace_skipped();
+            return;
+        }
+        let start = self.pending.len();
+        build(self);
+        let end = self.pending.len();
+        self.workspace_pending_ranges.push((start, end));
+        self.window_content_overlay
+            .record_workspace_built(end.saturating_sub(start));
+    }
+
+    /// 声明窗口级内容覆盖层（支持 `BelowTitleBar` 避让标题栏与 `FullWindow` 全窗沉浸模式）。
+    pub fn window_content_overlay(
+        &mut self,
+        desc: WindowContentOverlayDesc,
+        build: impl FnOnce(&mut Self, Rect),
+    ) -> Option<NodeId> {
+        let effective_key = self.scoped_key(desc.key);
+        self.declared_overlays.insert(effective_key);
+        if self.overlays.is_dismissed(effective_key) {
+            return None;
+        }
+        let layer_kind = if desc.escape_dismissible {
+            unbound_widgets::overlay::OverlayLayerKind::Transient
+        } else {
+            unbound_widgets::overlay::OverlayLayerKind::Persistent
+        };
+        let _ = self.overlays.register_hub_overlay_with_escape(
+            effective_key,
+            layer_kind,
+            0,
+            desc.escape_dismissible,
+        );
+        let bounds = desc.resolve_bounds(self.ctx.viewport);
+        let overlay_z = desc.z_index.max(WINDOW_CONTENT_OVERLAY_Z_BASE);
+        self.window_content_overlay
+            .activate(ActiveWindowContentOverlay {
+                key: effective_key,
+                mode: desc.mode,
+                opaque_occludes_background: desc.opaque_occludes_background,
+                bounds,
+                escape_dismissible: desc.escape_dismissible,
+                allow_file_drop: desc.allow_file_drop,
+                z_index: overlay_z,
+            });
+
+        let parent_saved = core::mem::replace(&mut self.parent, self.world.root());
+        let z_saved = core::mem::replace(&mut self.z_base, overlay_z);
+        let depth_saved = self.depth;
+        self.depth = self.depth.saturating_add(1);
+
+        let container_desc = RawNodeDesc::container()
+            .column()
+            .absolute()
+            .bounds(
+                bounds.origin.x,
+                bounds.origin.y,
+                bounds.width().max(1.0),
+                bounds.height().max(1.0),
+            )
+            .z_index(i32::from(overlay_z))
+            .portal_root();
+        let (_, overlay_node) =
+            self.reconcile_node(desc.key, container_desc, core::panic::Location::caller());
+        if desc.opaque_occludes_background {
+            self.pending.push(PendingWidget {
+                key: effective_key
+                    .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    .wrapping_add(1),
+                node: overlay_node,
+                spec: WidgetSpec::BoxSurface {
+                    fill: 0,
+                    border: 0,
+                    border_width: 0.0,
+                    radii: [0.0; 4],
+                    shadow_blur: 0.0,
+                    z: overlay_z,
+                    hit_scrim: true,
+                },
+                z_base: overlay_z,
+            });
+        }
+        self.parent = overlay_node;
+        build(self, bounds);
+
+        self.depth = depth_saved;
+        self.z_base = z_saved;
+        self.parent = parent_saved;
+        Some(overlay_node)
+    }
+
+    /// 标准窗口级内容覆盖层插槽：在不透明覆盖层激活时跳过底层工作区子树构建、布局与绘制提交。
+    pub fn window_content_overlay_slot(
+        &mut self,
+        overlay: Option<WindowContentOverlayDesc>,
+        build_workspace: impl FnOnce(&mut Self),
+        build_overlay: impl FnOnce(&mut Self, Rect),
+    ) -> Option<NodeId> {
+        if let Some(desc) = overlay {
+            let effective_key = self.scoped_key(desc.key);
+            if !self.overlays.is_dismissed(effective_key) && desc.opaque_occludes_background {
+                self.window_content_overlay.record_workspace_skipped();
+                return self.window_content_overlay(desc, build_overlay);
+            }
+            self.workspace_content(build_workspace);
+            return self.window_content_overlay(desc, build_overlay);
+        }
+        self.workspace_content(build_workspace);
+        None
     }
 
     /// 声明式锚定气泡框浮层：自动交由 [`OverlayManager`] 管理关闭与锚点失效裁剪。
@@ -6226,6 +6347,7 @@ pub struct AppRuntime<A: Application> {
     last_layout_stats: LayoutStats,
     layout_initialized: bool,
     overlays: OverlayManager,
+    window_content_overlay: WindowContentOverlayState,
     scroll_regions: Vec<(u64, Rect, Vec2, bool)>,
     last_pointer_down_target: Option<u64>,
     suppress_context_menu_on_up: bool,
@@ -6344,6 +6466,7 @@ impl<A: Application> AppRuntime<A> {
             last_layout_stats: LayoutStats::default(),
             layout_initialized: false,
             overlays: OverlayManager::new(),
+            window_content_overlay: WindowContentOverlayState::new(),
             scroll_regions: Vec::new(),
             last_pointer_down_target: None,
             suppress_context_menu_on_up: false,
@@ -7224,6 +7347,12 @@ impl<A: Application> AppRuntime<A> {
         &mut self.overlays
     }
 
+    /// 借用窗口级内容覆盖层状态与遮挡剔除统计信息。
+    #[must_use]
+    pub const fn window_content_overlay(&self) -> &WindowContentOverlayState {
+        &self.window_content_overlay
+    }
+
     /// 打开覆盖层，并自动管理焦点陷阱与焦点恢复。
     pub fn open_overlay(&mut self, entry: unbound_widgets::overlay::OverlayEntry) -> u64 {
         let is_blocking = entry.kind != unbound_widgets::overlay::OverlayKind::Tooltip;
@@ -7399,12 +7528,13 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
-        // 若当前存在位于 Portal / 模态层的滚动区或遮罩覆盖，背景层的滚动区不得越界抢夺滚轮。
-        let has_portal_layer = self
-            .router
-            .regions()
-            .iter()
-            .any(|r| r.layer == unbound_input::PORTAL_LAYER && r.bounds.contains_point(pos));
+        // 若当前存在不透明窗口内容覆盖层或 Portal 遮罩，背景层的滚动区不得越界抢夺滚轮。
+        let overlay_blocks_wheel = self.window_content_overlay.blocks_workspace_wheel(pos);
+        let has_portal_layer =
+            overlay_blocks_wheel
+                || self.router.regions().iter().any(|r| {
+                    r.layer == unbound_input::PORTAL_LAYER && r.bounds.contains_point(pos)
+                });
         for &(scroll_key, viewport_rect, content_size, vertical) in self.scroll_regions.iter().rev()
         {
             let in_portal = self.node_keys.get(&scroll_key).copied().is_some_and(|id| {
@@ -7480,6 +7610,9 @@ impl<A: Application> AppRuntime<A> {
             _ => hit_nodes,
         };
         if path.is_empty() {
+            if overlay_blocks_wheel {
+                return scroll_dirty;
+            }
             return self
                 .dispatch(AppEvent::Wheel {
                     pos,
@@ -7514,6 +7647,7 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.event_target = None;
         trace.finish(&mut self.inspector);
         if (remaining - delta).length() <= 0.01
+            && !overlay_blocks_wheel
             && !self.shortcut_engine.bindings().is_empty()
             && !self.ctx.ime_preedit_active
         {
@@ -7593,7 +7727,29 @@ impl<A: Application> AppRuntime<A> {
         // 则不再交由外层覆盖层 Escape、焦点导航或全局快捷键兜底截胡。
         let mut stopped = false;
         let mut dispatched_to_app = false;
-        if let Some(focused_key) = self.ctx.focused {
+        let occludes_workspace = self.window_content_overlay.blocks_workspace_key();
+        let focused_in_portal = self.ctx.focused.is_some_and(|fk| {
+            self.node_keys.get(&fk).copied().is_some_and(|mut cur| {
+                for _ in 0..MAX_BUBBLE_DEPTH {
+                    let Some(d) = self.world.get(cur) else {
+                        break;
+                    };
+                    if d.desc.has(NodeFlags::PORTAL_ROOT) || d.desc.z_index >= PORTAL_Z_BASE {
+                        return true;
+                    }
+                    if d.parent == cur {
+                        break;
+                    }
+                    cur = d.parent;
+                }
+                false
+            })
+        });
+        if let Some(focused_key) = self
+            .ctx
+            .focused
+            .filter(|_| !occludes_workspace || focused_in_portal)
+        {
             dispatched_to_app = true;
             let path = self.ancestors_of(focused_key);
             let mut trace = BubbleTrace::new("Key", self.inspector.enabled());
@@ -7719,7 +7875,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        if !dispatched_to_app {
+        if !dispatched_to_app && !occludes_workspace {
             flags = self
                 .dispatch(AppEvent::Key {
                     key,
@@ -7755,16 +7911,25 @@ impl<A: Application> AppRuntime<A> {
 
     /// 系统文件悬停在窗口上方。
     pub fn file_hover(&mut self, paths: Vec<std::path::PathBuf>) -> DirtyFlags {
+        if self.window_content_overlay.blocks_workspace_file_drop() {
+            return DirtyFlags::NONE;
+        }
         self.dispatch(AppEvent::FileHover(paths))
     }
 
     /// 系统文件拖放至窗口。
     pub fn file_drop(&mut self, paths: Vec<std::path::PathBuf>) -> DirtyFlags {
+        if self.window_content_overlay.blocks_workspace_file_drop() {
+            return DirtyFlags::NONE;
+        }
         self.dispatch(AppEvent::FileDrop(paths))
     }
 
     /// 系统文件悬停已取消。
     pub fn file_hover_cancelled(&mut self) -> DirtyFlags {
+        if self.window_content_overlay.blocks_workspace_file_drop() {
+            return DirtyFlags::NONE;
+        }
         self.dispatch(AppEvent::FileHoverCancelled)
     }
 
@@ -8106,6 +8271,8 @@ impl<A: Application> AppRuntime<A> {
         self.glyph_cache.begin_frame(self.frame_count);
         let mut declared_overlays = FxHashSet::default();
         let mut overlay_pending_ranges = Vec::new();
+        let mut workspace_pending_ranges = Vec::new();
+        let prev_window_overlay_key = self.window_content_overlay.begin_frame();
         let event_sender = self.ctx.event_sender();
         if !self.ctx.window_focused || self.has_tooltip_blocking_overlay() {
             let now_ms = self.now_ms();
@@ -8140,6 +8307,8 @@ impl<A: Application> AppRuntime<A> {
             focus: &mut self.focus,
             declared_overlays: &mut declared_overlays,
             overlay_pending_ranges: &mut overlay_pending_ranges,
+            window_content_overlay: &mut self.window_content_overlay,
+            workspace_pending_ranges: &mut workspace_pending_ranges,
             in_tooltip_overlay: false,
             managed_tooltip_anchors: &mut self.managed_tooltip.registered_anchors,
             active_managed_tooltip_anchor,
@@ -8150,7 +8319,20 @@ impl<A: Application> AppRuntime<A> {
         self.app.view(&self.state, &mut view);
         view.render_open_select_popups();
         drop(view);
-        self.finalize_declared_overlays(&declared_overlays, &overlay_pending_ranges);
+        if let Some(prev_key) = prev_window_overlay_key {
+            let still_active = self
+                .window_content_overlay
+                .active()
+                .is_some_and(|active| active.key == prev_key);
+            if !still_active {
+                self.overlays.unregister_hub_overlay(prev_key);
+            }
+        }
+        self.finalize_declared_overlays(
+            &declared_overlays,
+            &overlay_pending_ranges,
+            &workspace_pending_ranges,
+        );
         self.reconcile_managed_tooltip_after_view();
         self.sync_native_popups();
         let vanished: Vec<(u64, NodeId)> = self
@@ -8166,6 +8348,14 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         self.layout_pending();
+        let workspace_primitives = self
+            .collector
+            .primitives
+            .iter()
+            .filter(|p| p.depth_u16() < PORTAL_Z_BASE as u16)
+            .count();
+        self.window_content_overlay
+            .set_last_frame_workspace_primitives(workspace_primitives);
         // 语义标注在布局求解之后应用：控件的最终矩形此时已确定。
         self.apply_semantic_intents();
         // 语义层级依据世界树重建，使 Agent 看到的嵌套与界面视觉一致。
@@ -8788,6 +8978,7 @@ impl<A: Application> AppRuntime<A> {
         &mut self,
         declared_overlays: &FxHashSet<u64>,
         overlay_pending_ranges: &[(u64, NodeId, usize, usize)],
+        workspace_pending_ranges: &[(usize, usize)],
     ) {
         self.tooltip_pending_indices.clear();
         let _ = self.overlays.sync_declared_overlays(
@@ -8796,7 +8987,9 @@ impl<A: Application> AppRuntime<A> {
             &self.hit_owners,
             &mut self.focus,
         );
-        if overlay_pending_ranges.is_empty() {
+        let cull_workspace = self.window_content_overlay.is_occluding_background()
+            && !workspace_pending_ranges.is_empty();
+        if overlay_pending_ranges.is_empty() && !cull_workspace {
             return;
         }
         let mut is_overlay_idx = vec![false; self.pending.len()];
@@ -8806,10 +8999,33 @@ impl<A: Application> AppRuntime<A> {
                 *flag = true;
             }
         }
+        let mut is_culled_workspace_idx = vec![false; self.pending.len()];
+        if cull_workspace {
+            for &(start, end) in workspace_pending_ranges {
+                let end = end.min(self.pending.len());
+                for flag in is_culled_workspace_idx.iter_mut().take(end).skip(start) {
+                    *flag = true;
+                }
+            }
+            self.window_content_overlay
+                .record_workspace_culled_post_build();
+        }
         let old_pending = core::mem::take(&mut self.pending);
         let mut base_pending = Vec::with_capacity(old_pending.len());
         let mut slots: Vec<Option<PendingWidget>> = old_pending.into_iter().map(Some).collect();
         for (idx, flag) in is_overlay_idx.iter().enumerate() {
+            if is_culled_workspace_idx[idx] {
+                if let Some(culled) = slots[idx].take() {
+                    if culled.key != 0 {
+                        self.seen_keys.remove(&culled.key);
+                        self.node_keys.remove(&culled.key);
+                    }
+                    if self.world.get(culled.node).is_some() {
+                        self.world.remove(culled.node);
+                    }
+                }
+                continue;
+            }
             if !*flag {
                 if let Some(item) = slots[idx].take() {
                     base_pending.push(item);
