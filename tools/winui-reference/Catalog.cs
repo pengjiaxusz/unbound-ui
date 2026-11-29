@@ -1100,7 +1100,7 @@ internal static class Catalog
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
                 stack.Children.Add(new TextBlock { Text = "SettingsCard" });
-                stack.Children.Add(new TextBlock { Text = "Configure application behavior and preferences", Opacity = 0.72, FontSize = 12 });
+                stack.Children.Add(new TextBlock { Text = "Configure application behavior and preferences", Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"], FontSize = 12 });
                 Grid.SetColumn(stack, 0);
                 var action = new TextBlock { Text = "Enabled", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
                 Grid.SetColumn(action, 1);
@@ -1121,7 +1121,7 @@ internal static class Catalog
                     Padding = new Thickness(0),
                     Header = new Grid
                     {
-                        Height = 66,
+                        Height = 65,
                         Children =
                         {
                             new StackPanel
@@ -1131,7 +1131,7 @@ internal static class Catalog
                                 Children =
                                 {
                                     new TextBlock { Text = "SettingsExpander" },
-                                    new TextBlock { Text = "Expandable group with nested setting rows", Opacity = 0.72, FontSize = 12 },
+                                    new TextBlock { Text = "Expandable group with nested setting rows", Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"], FontSize = 12 },
                                 }
                             }
                         }
