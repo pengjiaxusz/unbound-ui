@@ -596,7 +596,7 @@ pub fn emit_drag_feedback_hud_with_text(
                 badge_h,
             );
             primitives.push(surface(badge_rect, badge_h * 0.5, tokens.badge_bg, z));
-            if let Some(ctx) = text_ctx.as_deref_mut() {
+            if let Some(ctx) = text_ctx.as_mut() {
                 let shaped = ctx.shape_line_ellipsized(
                     badge,
                     badge_rect,
@@ -657,7 +657,7 @@ pub fn emit_drag_feedback_hud_with_text(
             &mut primitives,
             &mut payloads,
         );
-    } else if let Some(ctx) = text_ctx.as_deref_mut() {
+    } else if let Some(ctx) = text_ctx.as_mut() {
         if primary_w > 4.0 {
             let primary_h = if layout.secondary_label.is_some() {
                 (content_h * 0.55).max(14.0)
@@ -692,7 +692,7 @@ pub fn emit_drag_feedback_hud_with_text(
             &mut payloads,
         );
     } else if let (Some(secondary), Some(ctx)) =
-        (layout.secondary_label.as_deref(), text_ctx.as_deref_mut())
+        (layout.secondary_label.as_deref(), text_ctx.as_mut())
     {
         if secondary_w > 4.0 {
             let secondary_y = rect.origin.y + (content_h * 0.52).max(16.0);
