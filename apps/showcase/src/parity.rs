@@ -43,7 +43,7 @@ use crate::theme;
 /// 前 6 个是首批试点，其后 12 个为「基础输入与文本类」批次，再后 28 个为
 /// 「导航、浮层、集合与日期类」批次，后续包含补齐与扩展控件。
 /// 控件名统一使用 WinUI 3 官方规范名。
-pub const SUPPORTED_CONTROLS: [&str; 74] = [
+pub const SUPPORTED_CONTROLS: [&str; 76] = [
     // 首批试点（6）
     "Button",
     "CheckBox",
@@ -79,6 +79,8 @@ pub const SUPPORTED_CONTROLS: [&str; 74] = [
     "SelectorBar",
     "PipsPager",
     "Expander",
+    "SettingsCard",
+    "SettingsExpander",
     "SplitView",
     "Border",
     "Card",
@@ -3621,6 +3623,41 @@ fn emit_case(
             );
             push(scene, fixture.output);
             fixture.total_size
+        }
+        "SettingsCard" => {
+            let w = if rect.width() > 0.0 { rect.width() } else { 420.0 };
+            let r = Rect::new(rect.origin.x, rect.origin.y, w, unbound_widgets::SETTINGS_CARD_MIN_HEIGHT);
+            let desc = unbound_widgets::SettingsCardDesc::new(r, "SettingsCard")
+                .with_description("Configure application behavior and preferences")
+                .with_icon(unbound_widgets::ShellIcon::Grid)
+                .with_action_label("Enabled")
+                .click_enabled(true)
+                .disabled(control.disabled);
+            let mut out = unbound_widgets::shape_and_emit_settings_card(700, &desc, control, text_ctx);
+            push(scene, std::mem::take(&mut out));
+            r.size
+        }
+        "SettingsExpander" => {
+            let w = if rect.width() > 0.0 { rect.width() } else { 420.0 };
+            let expanded = !control.disabled;
+            let items = vec![
+                unbound_widgets::SettingsExpanderItem::new("First option").with_action_label("On"),
+                unbound_widgets::SettingsExpanderItem::new("Second option").with_action_label("Auto"),
+            ];
+            let mut desc = unbound_widgets::SettingsExpanderDesc::new(
+                Rect::new(rect.origin.x, rect.origin.y, w, unbound_widgets::SETTINGS_CARD_MIN_HEIGHT),
+                "SettingsExpander",
+            )
+            .with_description("Expandable group with nested setting rows")
+            .with_icon(unbound_widgets::ShellIcon::Layers)
+            .expanded(expanded)
+            .disabled(control.disabled)
+            .with_items(items);
+            let h = desc.total_height();
+            desc.rect.size.y = h;
+            let mut out = unbound_widgets::shape_and_emit_settings_expander(700, &desc, control, text_ctx);
+            push(scene, std::mem::take(&mut out));
+            Vec2::new(w, h)
         }
         "SplitView" => {
             let fixture_state = FixtureState::from_control_state(control, checked);

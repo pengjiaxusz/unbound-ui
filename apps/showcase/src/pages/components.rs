@@ -171,6 +171,8 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::Dock
         | WidgetCatalogId::ExpanderGroup
         | WidgetCatalogId::Expander
+        | WidgetCatalogId::SettingsCard
+        | WidgetCatalogId::SettingsExpander
         | WidgetCatalogId::EmptyState
         | WidgetCatalogId::Watermark
         | WidgetCatalogId::LoadingOverlay
@@ -252,6 +254,8 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::CodeBlock => "view.add(ui_key!(\"cb\"), CodeBlockDesc::new(rect, code, \"rust\"));",
         WidgetCatalogId::CodeEditor => "view.add(ui_key!(\"ce\"), CodeEditorDesc::new(rect, buffer));",
         WidgetCatalogId::Expander => "view.add(ui_key!(\"col\"), CollapsibleDesc::new(rect, \"Details\"));",
+        WidgetCatalogId::SettingsCard => "view.add(ui_key!(\"sc\"), SettingsCardDesc::new(rect, \"SettingsCard\"));",
+        WidgetCatalogId::SettingsExpander => "view.add(ui_key!(\"se\"), SettingsExpanderDesc::new(rect, \"SettingsExpander\"));",
         WidgetCatalogId::ColorPicker => "view.add(ui_key!(\"cp\"), ColorPickerDesc::new(rect));",
         WidgetCatalogId::ColorSwatch => "view.color_swatch(ui_key!(\"csw\"), ColorSwatchDesc::swatch(Token::accent_swatch(0), \"Accent\"));",
         WidgetCatalogId::ComboBoxEditable => "view.add(ui_key!(\"cmb\"), ComboboxDesc::new(rect, items));",
@@ -498,6 +502,8 @@ define_showcase_components! {
     TreeView => "Tree view", "An expandable row with keyboard navigation.", 320.0,
     ListView => "ListView", "A Fenwick-backed variable-height virtual row.", 240.0,
     Expander => "Expander", "Single-section disclosure panel with smooth spring progress.", 240.0,
+    SettingsCard => "SettingsCard", "Win11 settings row card with icon, description, and trailing action.", 360.0,
+    SettingsExpander => "SettingsExpander", "Expandable Win11 settings card with nested child rows.", 360.0,
     Masonry => "Masonry grid", "Shortest-column adaptive waterfall grid and aspect-ratio box.", 280.0,
     PipsPager => "PipsPager", "Page buttons with ellipsis folding and page-size metadata.", 220.0,
     PasswordBox => "Password box", "Masked text field with a press-and-hold reveal button.", 240.0,
@@ -605,6 +611,8 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::CodeBlock => "代码块 (Code Block)",
         WidgetCatalogId::CodeEditor => "代码编辑器 (Code Editor)",
         WidgetCatalogId::Expander => "可展开面板 (Expander)",
+        WidgetCatalogId::SettingsCard => "设置卡片 (SettingsCard)",
+        WidgetCatalogId::SettingsExpander => "设置折叠卡片 (SettingsExpander)",
         WidgetCatalogId::ColorPicker => "颜色选择器 (Color Picker)",
         WidgetCatalogId::ColorSwatch => "颜色色块 (Color Swatch)",
         WidgetCatalogId::ComboBoxEditable => "可编辑下拉框 (ComboBox)",
@@ -797,6 +805,8 @@ pub const fn component_description_localized(
         WidgetCatalogId::TreeView => "支持展开折叠与键盘导航的树形目录行。",
         WidgetCatalogId::ListView => "基于树状数组（Fenwick）的变高虚拟列表行。",
         WidgetCatalogId::Expander => "带平滑弹簧展开进度的单节折叠面板。",
+        WidgetCatalogId::SettingsCard => "对齐 Windows Community Toolkit 的 Win11 设置项卡片。",
+        WidgetCatalogId::SettingsExpander => "带头部卡片与可展开分隔子项列表的 Win11 设置折叠容器。",
         WidgetCatalogId::Masonry => "最短列自适应瀑布流网格与固定比例盒。",
         WidgetCatalogId::PipsPager => "带省略号折叠与页容量信息的页码导航条。",
         WidgetCatalogId::PasswordBox => "带按住显密按钮的掩码密码输入框。",
@@ -901,6 +911,8 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::CodeBlock => "代码块 语法高亮 code block",
         WidgetCatalogId::CodeEditor => "代码编辑器 着色器编辑 code editor",
         WidgetCatalogId::Expander => "可展开面板 展开收起 expander",
+        WidgetCatalogId::SettingsCard => "设置卡片 settings card win11",
+        WidgetCatalogId::SettingsExpander => "设置折叠卡片 settings expander win11",
         WidgetCatalogId::ColorPicker => "颜色选择器 调色盘 材质球色彩 color picker",
         WidgetCatalogId::ColorSwatch => "颜色色块 品牌色板 调色板方块 color swatch",
         WidgetCatalogId::ComboBoxEditable => "可编辑下拉框 组合框 combo box editable",
