@@ -328,11 +328,8 @@ mod l3_offscreen {
         use unbound_widgets::toolbar::{ToolbarDesc, ToolbarItem, TOOLBAR_HEIGHT};
         use unbound_widgets::ShellIcon;
 
-        let tabs_desc = TabsDesc::new(
-            Rect::new(0.0, 0.0, 820.0, 40.0),
-            vec![TabItem::new(1001, "Home"), TabItem::new(1002, "Workspace")],
-        )
-        .with_style(TabViewStyle::ShellChrome);
+        let tabs_desc = TabsDesc::new(Rect::new(0.0, 0.0, 820.0, 40.0), &["Home", "Workspace"])
+            .with_style(TabViewStyle::ShellChrome);
 
         let addr_desc = AddressBarDesc::with_path_segments(
             Rect::new(12.0, 48.0, 936.0, ADDRESS_BAR_HEIGHT),
