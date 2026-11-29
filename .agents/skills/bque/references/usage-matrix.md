@@ -5,10 +5,10 @@
 
 | 原始原生命令 | 推荐执行方式（接入 bque） | 权重 / 模式 | 进程优先级类别 |
 | :--- | :--- | :--- | :--- |
-| `cargo build` | `just build` | `heavy`（`100`，支持自动让槽） | `Idle`（子进程树全量继承） |
+| `cargo build` | `just build` | 自适应权重 + 自动 Scope | `Idle`（子进程树全量继承） |
 | `cargo check --workspace` | `just check` | `heavy`（`100`）或 `--weight medium`（`50`） | `Idle` |
 | `cargo clippy -p <crate>` | `bque run --weight light -- cargo clippy -p <crate>` | `light`（`25`，可并发） | `Idle` |
-| `cargo test --workspace` | `just test` | `heavy`（`100`，支持自动让槽） | `Idle` |
+| `cargo test --workspace` | `just test` | 自适应权重 + 自动 Scope | `Idle` |
 | `cargo test -p <crate> --lib` | `bque run --weight light -- cargo test -p <crate> --lib` | `light`（`25`，可并发） | `Idle` |
 | `pnpm build` / `tsc` | `just build` 或 `bque run -- pnpm build` | `heavy`（`100`） | `Idle` |
 | `cmake --build target/debug` | `just build` 或 `bque run --scope cmake-debug -- cmake --build target/debug` | `heavy` + `--scope` | `Idle` |
@@ -21,9 +21,9 @@
 
 ### 核心调度机制（v0.3.0+）
 
-- **100 单位预算与有限 Backfill**：整机共享 `100` 预算。多个 `light`（`25`）或 `medium`（`50`）任务可直接并发；当队头重任务暂时放不下时，更小的等待者可在剩余预算内插队（Backfill），但队头等待满 `60s` 后锁定插队防止饥饿。
+- **自适应默认权重与 100 单位预算**：整机共享 `100` 预算。省略 `--weight` 时，按 `slots = min(cores / 4, ram_gb / 8).max(1)`（无路数上限）自动推导默认权重 `weight = (100 / slots).max(1)`，并在已有活跃任务时以宿主机总 CPU `<70%` 作为并发准入门槛；单路运行时仍享 `100%` 软上限。显式传 `--weight heavy`（`100`）可强制跨仓独占。
 - **自动让槽（Yielding）与软超发（Oversubscription）**：任意运行中任务若整棵进程树连续 `--yield-after` 秒（默认 `10s`）整机 CPU `<5%`，自动进入 `Yielding` 并把预算临时借给等待者，不杀进程（可用 `--no-yield` 关闭）。若原任务之后恢复高 CPU，双方以软超发（`OVERSUBSCRIBED`）共生，由 Governor 按权重平分 CPU 软上限并暂停放行新任务。
-- **局部互斥作用域（`--scope <key>`）**：相同 Scope 键的任务**即使持有者进入 `Yielding` 也绝不并发**，用于保护共享构建目录。
+- **自动与显式局部互斥（`--scope <key>` / `--no-scope`）**：未传 `--scope` 时自动按 `CARGO_TARGET_DIR` > `git-common-dir` > `cwd` 推导作用域，使同仓共用 `target/` 的工作树自动串行、跨仓库自动并行（可用 `--no-scope` 关闭）。同 Scope 任务**即使持有者进入 `Yielding` 也绝不并发**。
 - **可选看门狗（退出码 `124`）**：`--stall-timeout <秒>` 在进程树持续 `<0.5%` CPU 时强杀；`--max-duration <秒>` 限制硬总时长。两者均保留 `Stdio::inherit()` 原生 TTY 输出并返回退出码 `124`。
 - **跨平台边界**：`bque` 原生支持 Windows 与 Linux/WSL2。模板 `justfile` 的 `[unix]` 分支保持直跑透传是为了让 CI 零依赖；Linux/WSL2 开发机按需直接调原生 `bque` CLI 即可。
 
