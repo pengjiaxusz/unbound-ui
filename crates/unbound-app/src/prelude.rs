@@ -111,7 +111,7 @@ pub use unbound_widgets::{
     ScrollBarOutput, ScrollBarVisibility, ScrollbarAxis, SelectDesc, SelectState, SeriesKind,
     Severity, ShellIcon, ShellIconDesc, ShortcutBarDesc, ShortcutEntry, SliderDesc,
     SliderOrientation, SmoothWheelHandler, SortDir, SortDirection, SplitButtonDesc,
-    SplitButtonState, SplitPaneDesc, SplitPaneState, SwitchDesc, TabItem, TabViewEvent,
+    SplitButtonState, SplitPane, SplitPaneDesc, SplitPaneState, SwitchDesc, TabItem, TabViewEvent,
     TabViewStyle, TabWidthMode, TableDesc, TableRow, TableState, TabsDesc, TabsState,
     TaskActivityItem, TaskHudDesc, TerminalViewDesc, TerminalViewState, TextEditState,
     TextInputDesc, ThemeSettingsState, TimelineTrackDesc, TimelineTrackState, TitleBarDesc,
