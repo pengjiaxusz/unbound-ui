@@ -1468,6 +1468,8 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::CalendarDatePicker
         | WidgetCatalogId::Callout
         | WidgetCatalogId::Expander
+        | WidgetCatalogId::SettingsCard
+        | WidgetCatalogId::SettingsExpander
         | WidgetCatalogId::ContentDialog
         | WidgetCatalogId::SplitView
         | WidgetCatalogId::Flyout

@@ -303,7 +303,7 @@ impl ControlCategory {
 pub const BASELINE_COUNT: usize = 71;
 
 /// Community Toolkit 对齐控件总数。
-pub const TOOLKIT_COUNT: usize = 20;
+pub const TOOLKIT_COUNT: usize = 22;
 
 /// Unbound 自有独有控件总数。
 pub const EXCLUSIVE_COUNT: usize = 44;
@@ -378,6 +378,7 @@ impl WidgetCatalogId {
             | Self::StackPanel
             | Self::Wrap
             | Self::Expander
+            | Self::SettingsExpander
             | Self::ExpanderGroup
             | Self::SplitView
             | Self::SplitPane
@@ -385,6 +386,7 @@ impl WidgetCatalogId {
             | Self::Dock
             | Self::BladeView
             | Self::HeaderedContentControl
+            | Self::SettingsCard
             | Self::AspectRatioBox
             | Self::Divider
             | Self::NinePatch
@@ -551,7 +553,7 @@ impl WidgetCatalogId {
             }
 
             // 9. 无内部滚动容器：带几何动画且文本可截断的控件。
-            Self::Expander | Self::SplitView | Self::SwipeControl => {
+            Self::Expander | Self::SettingsExpander | Self::SplitView | Self::SwipeControl => {
                 WidgetCapabilities::NONE.elidable().animated_geometry()
             }
 
@@ -578,6 +580,7 @@ impl WidgetCatalogId {
             | Self::Chip
             | Self::ContentDialog
             | Self::HeaderedContentControl
+            | Self::SettingsCard
             | Self::HyperlinkButton
             | Self::InfoBar
             | Self::PasswordBox
@@ -789,7 +792,9 @@ impl WidgetCatalogId {
             | Self::RefreshContainer
             | Self::TeachingTip
             | Self::AnnotatedScrollBar
-            | Self::ItemsView => ControlClass::Baseline,
+            | Self::ItemsView
+            | Self::SettingsCard
+            | Self::SettingsExpander => ControlClass::Baseline,
         }
     }
 
@@ -928,6 +933,8 @@ impl WidgetCatalogId {
             Self::OrbitView => "OrbitView",
             Self::BladeView => "BladeView",
             Self::HeaderedContentControl => "HeaderedContentControl",
+            Self::SettingsCard => "SettingsCard",
+            Self::SettingsExpander => "SettingsExpander",
             Self::ImageCropper => "ImageCropper",
         }
     }
@@ -973,6 +980,8 @@ impl WidgetCatalogId {
                 | Self::Form
                 | Self::Masonry
                 | Self::TeachingTip
+                | Self::SettingsCard
+                | Self::SettingsExpander
         )
     }
 

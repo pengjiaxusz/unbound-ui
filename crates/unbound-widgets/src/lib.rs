@@ -276,6 +276,8 @@ define_widget_catalog! {
         kbd,
         virtual_grid,
         viewport_3d,
+        settings_card,
+        settings_expander,
     ],
     catalog: [
         ExpanderGroup => accordion,
@@ -413,6 +415,8 @@ define_widget_catalog! {
         SwipeControl => swipe_control,
         TeachingTip => teaching_tip,
         Viewport3D => viewport_3d,
+        SettingsCard => settings_card,
+        SettingsExpander => settings_expander,
     ],
 }
 
@@ -960,10 +964,17 @@ pub type BorderDesc = CardDesc;
 pub type TableViewDesc = TableDesc;
 /// Community Toolkit `TokenizingTextBox` 的规范名别名。
 pub type TokenizingTextBoxDesc = TagInputDesc;
-/// Community Toolkit `SettingsCard` 的规范名别名。
-pub type SettingsCardDesc = FormDesc;
-/// Community Toolkit `SettingsExpander` 的规范名别名。
-pub type SettingsExpanderDesc = DescriptionsDesc;
+pub use settings_card::{
+    emit_settings_card, shape_and_emit_settings_card, SettingsCardDesc, SettingsCardState,
+    SETTINGS_CARD_CHEVRON_SIZE, SETTINGS_CARD_COMPACT_HEIGHT, SETTINGS_CARD_DEFAULT_WIDTH,
+    SETTINGS_CARD_DESCRIPTION_FONT_SIZE, SETTINGS_CARD_HEADER_FONT_SIZE, SETTINGS_CARD_ICON_GAP,
+    SETTINGS_CARD_ICON_SIZE, SETTINGS_CARD_MIN_HEIGHT, SETTINGS_CARD_PADDING_X,
+    SETTINGS_CARD_PADDING_Y, SETTINGS_CARD_RADIUS,
+};
+pub use settings_expander::{
+    shape_and_emit_settings_expander, SettingsExpanderDesc, SettingsExpanderItem,
+    SettingsExpanderState, EXPANDER_CONTENT_BG_TOKEN, SETTINGS_EXPANDER_ITEM_HEIGHT,
+};
 /// Community Toolkit `WrapPanel` 的规范名别名。
 pub type WrapPanelDesc = WrapDesc;
 /// Community Toolkit `StaggeredPanel` 的规范名别名。

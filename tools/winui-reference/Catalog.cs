@@ -161,7 +161,7 @@ internal static class Catalog
         // 第二批：导航、浮层、集合与日期类（28）
         "InfoBar", "TeachingTip", "ContentDialog", "Flyout", "MenuFlyout", "MenuBar",
         "CommandBar", "NavigationView", "TabView", "Pivot", "BreadcrumbBar", "SelectorBar",
-        "PipsPager", "Expander", "SplitView", "Border", "Card", "StackPanel", "ScrollView",
+        "PipsPager", "Expander", "SettingsCard", "SettingsExpander", "SplitView", "Border", "Card", "StackPanel", "ScrollView",
         "TreeView", "ListView", "FlipView", "CalendarView", "TimePicker", "PersonPicture",
         "Image", "FontIcon", "TitleBar",
         // 第三批：后续补齐的 WinUI 3 控件（11）
@@ -240,7 +240,7 @@ internal static class Catalog
             "NavigationViewTop" or "NavigationViewHierarchical" or "NavigationViewChrome" or
             "NavigationViewOverflow" or "NavigationViewLeftClosedOverflow" or
             "TabView" or "Pivot" or "BreadcrumbBar" or "SelectorBar" or "PipsPager" or
-            "Expander" or "SplitView" or "Border" or "Card" or "StackPanel" or
+            "Expander" or "SettingsCard" or "SettingsExpander" or "SplitView" or "Border" or "Card" or "StackPanel" or
             "ScrollView" or "TreeView" or "ListView" or "FlipView" or "CalendarView" or
             "TimePicker" or "TitleBar" or "RichEditBox" or "GridView" or "ListBox" or
             "CommandBarFlyout" or "SwipeControl" or "RefreshContainer" or
@@ -1082,6 +1082,50 @@ internal static class Catalog
                 };
                 return true;
 
+            case "SettingsCard":
+            {
+                var grid = new Grid
+                {
+                    Width = 420,
+                    MinHeight = 68,
+                    Padding = new Thickness(16, 12, 16, 12),
+                    CornerRadius = new CornerRadius(4),
+                    BorderThickness = new Thickness(1),
+                    Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+                    BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+                };
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var icon = new FontIcon { Glyph = "\uE713", FontSize = 18, Margin = new Thickness(0, 0, 16, 0), VerticalAlignment = VerticalAlignment.Center };
+                Grid.SetColumn(icon, 0);
+                var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
+                stack.Children.Add(new TextBlock { Text = "SettingsCard" });
+                stack.Children.Add(new TextBlock { Text = "Configure application behavior and preferences", Opacity = 0.72, FontSize = 12 });
+                Grid.SetColumn(stack, 1);
+                var action = new TextBlock { Text = "Enabled", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+                Grid.SetColumn(action, 2);
+                grid.Children.Add(icon);
+                grid.Children.Add(stack);
+                grid.Children.Add(action);
+                return grid;
+            }
+            case "SettingsExpander":
+            {
+                var exp = new Expander
+                {
+                    Width = 420,
+                    IsExpanded = !spec.IsDisabled,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Header = new TextBlock { Text = "SettingsExpander" },
+                };
+                var items = new StackPanel { Spacing = 0 };
+                items.Children.Add(new TextBlock { Text = "First option", Margin = new Thickness(16, 10, 16, 10) });
+                items.Children.Add(new TextBlock { Text = "Second option", Margin = new Thickness(16, 10, 16, 10) });
+                exp.Content = items;
+                return exp;
+            }
             case "SplitView":
                 element = new SplitView
                 {

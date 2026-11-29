@@ -4146,6 +4146,197 @@ where
                     .with_alt("3D viewport");
             crate::viewport_3d::emit_viewport_3d(node, vp_r, &desc, state)
         }
+        WidgetCatalogId::SettingsCard => {
+            let sc_r = Rect::new(
+                o.x,
+                o.y,
+                rect.size.x.min(crate::settings_card::SETTINGS_CARD_DEFAULT_WIDTH),
+                crate::settings_card::SETTINGS_CARD_MIN_HEIGHT,
+            );
+            let desc = crate::settings_card::SettingsCardDesc::new(sc_r, "SettingsCard")
+                .with_description("Configure application behavior and preferences")
+                .with_icon(crate::shell::ShellIcon::Grid)
+                .with_action_label("Enabled")
+                .click_enabled(params.active || variant_idx % 2 == 0);
+            let title_r = desc.text_area_rect();
+            let mut h_glyphs = shape(
+                &desc.header,
+                Vec2::new(title_r.origin.x, title_r.origin.y + 2.0),
+                crate::settings_card::SETTINGS_CARD_HEADER_FONT_SIZE,
+            );
+            let mut d_glyphs = shape(
+                &desc.description,
+                Vec2::new(title_r.origin.x, title_r.origin.y + 24.0),
+                crate::settings_card::SETTINGS_CARD_DESCRIPTION_FONT_SIZE,
+            );
+            let a_glyphs = shape(
+                &desc.action_label,
+                Vec2::new(
+                    desc.content_slot_rect().max().x - 56.0,
+                    sc_r.origin.y + 24.0,
+                ),
+                crate::settings_card::SETTINGS_CARD_HEADER_FONT_SIZE,
+            );
+            crate::settings_card::emit_settings_card(
+                node,
+                &desc,
+                state,
+                &mut h_glyphs,
+                &mut d_glyphs,
+                &a_glyphs,
+            )
+        }
+        WidgetCatalogId::SettingsExpander => {
+            let expanded = params.active || variant_idx % 2 == 0;
+            let items = vec![
+                crate::settings_expander::SettingsExpanderItem::new("First option")
+                    .with_action_label("On"),
+                crate::settings_expander::SettingsExpanderItem::new("Second option")
+                    .with_action_label("Auto"),
+            ];
+            let total_h = if expanded {
+                crate::settings_card::SETTINGS_CARD_MIN_HEIGHT
+                    + items.len() as f32 * crate::settings_expander::SETTINGS_EXPANDER_ITEM_HEIGHT
+            } else {
+                crate::settings_card::SETTINGS_CARD_MIN_HEIGHT
+            };
+            let se_r = Rect::new(
+                o.x,
+                o.y,
+                rect.size.x.min(crate::settings_card::SETTINGS_CARD_DEFAULT_WIDTH),
+                total_h,
+            );
+            let desc = crate::settings_expander::SettingsExpanderDesc::new(se_r, "SettingsExpander")
+                .with_description("Expandable group with nested setting rows")
+                .with_icon(crate::shell::ShellIcon::Layers)
+                .expanded(expanded)
+                .with_items(items);
+            let header_r = desc.header_rect();
+            let text_x = desc.text_left_x();
+            let mut out = WidgetOutput::default();
+            let h_glyphs = shape(
+                &desc.header,
+                Vec2::new(text_x, header_r.origin.y + 14.0),
+                crate::settings_card::SETTINGS_CARD_HEADER_FONT_SIZE,
+            );
+            let d_glyphs = shape(
+                &desc.description,
+                Vec2::new(text_x, header_r.origin.y + 36.0),
+                crate::settings_card::SETTINGS_CARD_DESCRIPTION_FONT_SIZE,
+            );
+            out.primitives.push(crate::primitive::outlined(
+                header_r,
+                desc.corner_radius,
+                if state.disabled {
+                    Token::CONTROL_DISABLED_BG
+                } else {
+                    match state.phase {
+                        crate::PointerPhase::Idle => Token::CARD_BG,
+                        crate::PointerPhase::Hovered => Token::HOVER,
+                        crate::PointerPhase::Pressed => Token::PRESSED,
+                    }
+                },
+                if state.disabled {
+                    Token::CONTROL_DISABLED_BORDER
+                } else {
+                    Token::CARD_BORDER
+                },
+                1.0,
+                0.0,
+                desc.z,
+            ));
+            crate::shell::emit_shell_icon_primitives(
+                crate::shell::ShellIcon::Layers,
+                desc.icon_rect(),
+                if state.disabled { Token::TEXT_DISABLED } else { Token::TEXT_PRIMARY },
+                Token::CARD_BG,
+                desc.z + 1,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            crate::shell::emit_shell_icon_primitives(
+                if desc.expanded {
+                    crate::shell::ShellIcon::ChevronUp
+                } else {
+                    crate::shell::ShellIcon::ChevronDown
+                },
+                desc.chevron_rect(),
+                if state.disabled { Token::TEXT_DISABLED } else { Token::TEXT_SECONDARY },
+                Token::CARD_BG,
+                desc.z + 1,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            crate::primitive::glyphs(
+                &h_glyphs,
+                if state.disabled { Token::TEXT_DISABLED } else { Token::TEXT_PRIMARY },
+                desc.z + 2,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            crate::primitive::glyphs(
+                &d_glyphs,
+                if state.disabled { Token::TEXT_DISABLED } else { Token::TEXT_SECONDARY },
+                desc.z + 2,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            if desc.expanded {
+                let items_r = desc.items_container_rect();
+                out.primitives.push(crate::primitive::outlined(
+                    items_r,
+                    desc.corner_radius,
+                    crate::settings_expander::EXPANDER_CONTENT_BG_TOKEN,
+                    Token::CARD_BORDER,
+                    1.0,
+                    0.0,
+                    desc.z,
+                ));
+                for (idx, item) in desc.items.iter().enumerate() {
+                    let ir = desc.item_rect(idx);
+                    if idx > 0 {
+                        out.primitives.push(crate::primitive::surface(
+                            Rect::new(ir.origin.x + 1.0, ir.origin.y, ir.width() - 2.0, 1.0),
+                            0.0,
+                            Token::DIVIDER,
+                            desc.z + 1,
+                        ));
+                    }
+                    let ig = shape(
+                        &item.header,
+                        Vec2::new(text_x, ir.origin.y + 18.0),
+                        crate::settings_card::SETTINGS_CARD_HEADER_FONT_SIZE,
+                    );
+                    crate::primitive::glyphs(
+                        &ig,
+                        if state.disabled { Token::TEXT_DISABLED } else { Token::TEXT_PRIMARY },
+                        desc.z + 2,
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                }
+            }
+            out.primitives.push(crate::primitive::focus_ring(
+                header_r.inflate(1.0),
+                desc.corner_radius + 1.0,
+                Token::FOCUS_RING,
+                2.0,
+                desc.z + 10,
+                state.focused && !state.disabled,
+            ));
+            out.hit = (!state.disabled).then(|| {
+                unbound_input::HitRegion::new(node, crate::switch::CONTROL_LAYER, u32::from(desc.z + 1), header_r)
+                    .with_cursor(unbound_input::CursorKind::Pointer)
+            });
+            let mut a11y = unbound_a11y::A11yNode::new(accesskit::Role::DisclosureTriangle, desc.header.clone(), header_r)
+                .with_description(desc.description.clone())
+                .disabled(state.disabled);
+            a11y.expanded = Some(desc.expanded);
+            a11y.focusable = !state.disabled;
+            out.a11y = Some(a11y);
+            out.focusable = !state.disabled;
+            out
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));
