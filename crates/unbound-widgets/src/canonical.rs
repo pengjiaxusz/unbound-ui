@@ -300,10 +300,10 @@ impl ControlCategory {
 }
 
 /// 基准对齐控件总数（含 Community Toolkit 之外的 WinUI 3 标准控件与变体）。
-pub const BASELINE_COUNT: usize = 71;
+pub const BASELINE_COUNT: usize = 73;
 
 /// Community Toolkit 对齐控件总数。
-pub const TOOLKIT_COUNT: usize = 22;
+pub const TOOLKIT_COUNT: usize = 20;
 
 /// Unbound 自有独有控件总数。
 pub const EXCLUSIVE_COUNT: usize = 45;
@@ -1070,7 +1070,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 136);
+        assert_eq!(WidgetCatalogId::COUNT, 138);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,
