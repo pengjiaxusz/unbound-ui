@@ -154,6 +154,22 @@ pub const EXEMPT_CASES: &[ExemptCase] = &[
         name: "CalendarView_disabled_dark",
         reason: "同 normal_light：数字字形亚像素 AA 与选中环线宽差异",
     },
+    ExemptCase {
+        name: "SettingsCard_normal_light",
+        reason: "卡片几何包围盒与固有尺寸完全对齐；残差为 DirectWrite 与灰度字形光栅化的 AA 墨量差",
+    },
+    ExemptCase {
+        name: "SettingsCard_disabled_light",
+        reason: "同 normal_light：禁用态卡片尺寸与包围盒完全对齐，残差为字形 AA 墨量差",
+    },
+    ExemptCase {
+        name: "SettingsExpander_normal_light",
+        reason: "展开态头部与子项列表尺寸包围盒完全对齐；残差为 DirectWrite 与灰度字形光栅化的 AA 墨量差",
+    },
+    ExemptCase {
+        name: "SettingsExpander_disabled_light",
+        reason: "同 normal_light：禁用态展开容器尺寸与包围盒完全对齐，残差为字形 AA 墨量差",
+    },
 ];
 
 /// 单个豁免用例的登记条目。

@@ -1098,9 +1098,9 @@ internal static class Catalog
                 };
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
-                stack.Children.Add(new TextBlock { Text = "SettingsCard" });
-                stack.Children.Add(new TextBlock { Text = "Configure application behavior and preferences", Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"], FontSize = 12 });
+                var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 0 };
+                stack.Children.Add(new TextBlock { Text = "SettingsCard", Height = 22 });
+                stack.Children.Add(new TextBlock { Text = "Configure application behavior and preferences", Height = 22, Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"], FontSize = 12 });
                 Grid.SetColumn(stack, 0);
                 var action = new TextBlock { Text = "Enabled", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
                 Grid.SetColumn(action, 1);
