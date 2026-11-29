@@ -290,6 +290,8 @@ define_widget_catalog! {
         viewport_3d,
         settings_card,
         settings_expander,
+        media_transport_controls,
+        markdown_text_block,
     ],
     catalog: [
         ExpanderGroup => accordion,
@@ -501,6 +503,22 @@ pub use inline_editable_text::{
 pub use kbd::{
     emit_kbd, emit_kbd_chord, key_labels_from_chord, normalize_key_label, KbdChordDesc, KbdDesc,
     KbdSize,
+};
+pub use markdown_text_block::{
+    emit_markdown_text_block, markdown_link_node, parse_inline_markdown, parse_markdown_document,
+    MarkdownAlignment, MarkdownBlock, MarkdownInline, MarkdownLayout, MarkdownLink,
+    MarkdownLinkRect, MarkdownTextBlockDesc, MarkdownTextBlockState, MARKDOWN_BLOCK_GAP,
+    MARKDOWN_INDENT, MARKDOWN_LINE_HEIGHT,
+};
+pub use media_transport_controls::{
+    compute_thumbnail_preview_rect, emit_media_progress_bar, emit_media_transport_controls,
+    format_media_time, media_ratio_from_x, media_transport_part_node, MediaProgressBarDesc,
+    MediaProgressBarState, MediaRepeatMode, MediaTransportControlsDesc,
+    MediaTransportControlsLayout, MediaTransportControlsState, MediaTransportLayout,
+    MediaTransportPart, TimeDisplayFormat, TimeDisplayMode, MEDIA_DEFAULT_FPS,
+    MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS, MEDIA_PREVIEW_GAP,
+    MEDIA_PROGRESS_THUMB_DIAMETER, MEDIA_PROGRESS_TRACK_ACTIVE_HEIGHT, MEDIA_PROGRESS_TRACK_HEIGHT,
+    MEDIA_TRANSPORT_COMPACT_HEIGHT, MEDIA_TRANSPORT_FULL_HEIGHT,
 };
 pub use pipeline_view::{
     emit_pipeline_view, PipelineStageItem, PipelineStageStatus, PipelineSubStep, PipelineViewDesc,
