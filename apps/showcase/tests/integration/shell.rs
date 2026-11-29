@@ -3831,3 +3831,34 @@ fn sidebar_nav_mode_switch_and_origin_filtering_cover_all_implemented_controls()
     }
     assert_eq!(seen.len(), WidgetCatalogId::COUNT);
 }
+
+#[test]
+fn planned_roadmap_toggle_and_placeholder_pages_keep_full_coverage() {
+    use showcase::target::{self, Target};
+    use unbound_widgets::{ControlRoadmap, WidgetCatalogId};
+
+    let mut app = app();
+    app.navigate_to_category(None);
+    app.rebuild(VIEWPORT);
+    assert!(!app.state.include_planned_controls);
+    assert_eq!(
+        showcase::pages::components::filtered_hub_entries(&app.state).len(),
+        WidgetCatalogId::COUNT
+    );
+
+    // 切换为“含规划中”，完整呈现 138 + 38 = 176 项条目
+    click_node(&mut app, target::id(Target::RoadmapFilterToggle(1)));
+    assert!(app.state.include_planned_controls);
+    assert_eq!(
+        showcase::pages::components::filtered_hub_entries(&app.state).len(),
+        WidgetCatalogId::COUNT + ControlRoadmap::COUNT
+    );
+
+    // 遍历全部 38 项规划占位详情页
+    for idx in 0..ControlRoadmap::COUNT {
+        app.state.navigate_to_roadmap(idx);
+        app.rebuild(VIEWPORT);
+        assert_eq!(app.state.active_roadmap, Some(idx));
+        assert!(app.state.active_component.is_none());
+    }
+}

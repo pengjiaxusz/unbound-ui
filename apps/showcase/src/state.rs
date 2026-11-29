@@ -23,7 +23,7 @@ use unbound_widgets::progress::ProgressState;
 use unbound_widgets::text_input::TextEditState;
 use unbound_widgets::{
     CalendarSelectionMode, CalendarState, ControlCategory, ControlClass, ControlOrigin,
-    DatePickerDesc, NaiveDate, WidgetCatalogId,
+    ControlRoadmap, DatePickerDesc, NaiveDate, WidgetCatalogId,
 };
 use unbound_world::virtualize::{VirtualList, WindowUpdate};
 
@@ -452,6 +452,10 @@ pub struct GalleryState {
     pub control_origin_filter: Option<ControlClass>,
     /// 分类索引页的具体出处项目筛选；`None` 表示全部。
     pub control_specific_origin_filter: Option<ControlOrigin>,
+    /// 是否在列表与侧边栏中包含 `ControlRoadmap` 未实现规划控件。
+    pub include_planned_controls: bool,
+    /// 当前正在查看的未实现规划控件在 `ControlRoadmap::ALL` 中的索引。
+    pub active_roadmap: Option<usize>,
     /// 最近访问的目录控件列表（头部最新，上限 12 项）。
     pub recent_controls: VecDeque<WidgetCatalogId>,
     /// 用户星标收藏的目录控件列表。
@@ -524,6 +528,8 @@ impl Default for GalleryState {
             active_origin: None,
             control_origin_filter: None,
             control_specific_origin_filter: None,
+            include_planned_controls: false,
+            active_roadmap: None,
             recent_controls: VecDeque::new(),
             favorite_controls: Vec::new(),
             home_quick_tab: 0,
@@ -947,9 +953,11 @@ impl GalleryState {
             || self.active_component.is_some()
             || self.active_category.is_some()
             || self.active_origin.is_some()
+            || self.active_roadmap.is_some()
         {
             self.active_page = page;
             self.active_component = None;
+            self.active_roadmap = None;
             self.active_category = None;
             self.active_origin = None;
             self.control_origin_filter = None;
@@ -968,6 +976,7 @@ impl GalleryState {
     pub fn navigate_to_category(&mut self, category: Option<ControlCategory>) {
         self.active_page = PageId::Components;
         self.active_component = None;
+        self.active_roadmap = None;
         self.active_category = category;
         self.active_origin = None;
         self.control_origin_filter = None;
@@ -985,6 +994,7 @@ impl GalleryState {
     pub fn navigate_to_origin(&mut self, origin: ControlOrigin) {
         self.active_page = PageId::Components;
         self.active_component = None;
+        self.active_roadmap = None;
         self.active_category = None;
         self.active_origin = Some(origin);
         self.control_origin_filter = None;
@@ -999,9 +1009,28 @@ impl GalleryState {
     }
 
     /// 导航到指定目录控件的独立详情页，并记录到最近访问列表。
+    /// 导航到指定未实现规划控件的详情占位页。
+    pub fn navigate_to_roadmap(&mut self, index: usize) {
+        if let Some(entry) = ControlRoadmap::ALL.get(index) {
+            self.active_page = PageId::Components;
+            self.active_component = None;
+            self.active_roadmap = Some(index);
+            self.active_category = Some(entry.category);
+            self.active_origin = Some(entry.origin);
+            self.content_scroll = 0.0;
+            self.demo.modal_open = false;
+            self.demo.dropdown_open = false;
+            self.lang_dropdown_open = false;
+            self.zoom_dropdown_open = false;
+            self.blur_editors();
+            self.bump();
+        }
+    }
+
     pub fn navigate_to_component(&mut self, id: WidgetCatalogId) {
         self.active_page = PageId::Components;
         self.active_component = Some(id);
+        self.active_roadmap = None;
         self.active_category = Some(id.category());
         self.active_origin = Some(id.origin());
         self.content_scroll = 0.0;
