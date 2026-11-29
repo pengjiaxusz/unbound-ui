@@ -3191,7 +3191,7 @@ impl Renderer {
         let half_desc = unbound_graph::TextureDesc::new(
             plan.half_size.0,
             plan.half_size.1,
-            TextureFormat::Rgba8,
+            unbound_graph::TextureFormat::Rgba8,
         );
         let half = self.blur.pool.acquire(half_desc);
         let (half_view, half_image, half_new) =
@@ -3199,7 +3199,8 @@ impl Renderer {
 
         let mut quarter_handle = None;
         let (quarter_view, quarter_image, quarter_new) = if let Some((qw, qh)) = plan.quarter_size {
-            let quarter_desc = unbound_graph::TextureDesc::new(qw, qh, TextureFormat::Rgba8);
+            let quarter_desc =
+                unbound_graph::TextureDesc::new(qw, qh, unbound_graph::TextureFormat::Rgba8);
             let quarter = self.blur.pool.acquire(quarter_desc);
             quarter_handle = Some(quarter);
             self.blur.ensure(&self.gpu, quarter.slot, quarter_desc)?
