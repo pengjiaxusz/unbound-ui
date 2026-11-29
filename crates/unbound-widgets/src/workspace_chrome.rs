@@ -12,7 +12,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
-use crate::primitive::{instance, outlined, surface};
+use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
 use crate::title_bar::{
     TITLE_BAR_CAPTION_Z, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH,
@@ -1000,16 +1000,15 @@ impl UiWidget for WorkspaceTabStripWidget {
                 } else {
                     Token::TEXT_SECONDARY
                 };
-                text_ctx.emit_aligned(
-                    &mut out,
+                let shaped = text_ctx.shape_line_ellipsized(
                     &item.title,
-                    12.0,
                     label_rect,
-                    AlignX::Start,
-                    AlignY::Center,
-                    text_token,
-                    text_z,
+                    12.0,
+                    500,
+                    AlignX::Left,
+                    AlignY::Middle,
                 );
+                glyphs(&shaped, text_token, text_z, &mut out.primitives, &mut out.payloads);
             }
 
             // Tab 卡片独占自身热区（位于空白拖动带之上）。
@@ -1029,6 +1028,7 @@ impl UiWidget for WorkspaceTabStripWidget {
                     Token::NONE,
                     Token::TEXT_SECONDARY,
                     1.0,
+                    0.0,
                     close_z,
                 );
                 close_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(close_z, opacity);
@@ -1047,18 +1047,31 @@ impl UiWidget for WorkspaceTabStripWidget {
         if let Some(ov_rect) = strip_layout.overflow_button_rect {
             let ov_key = workspace_tab_overflow_node(self.group_key);
             let ov_z = base_z.saturating_add(35);
-            let mut ov_prim = outlined(ov_rect, 4.0, Token::CONTROL_FILL, Token::CONTROL_STROKE, 1.0, ov_z);
+            let mut ov_prim = outlined(
+                ov_rect,
+                4.0,
+                Token::CONTROL_FILL,
+                Token::CONTROL_STROKE,
+                1.0,
+                0.0,
+                ov_z,
+            );
             ov_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(ov_z, opacity);
             out.primitives.push(ov_prim);
-            text_ctx.emit_aligned(
-                &mut out,
+            let shaped = text_ctx.shape_line(
                 "v",
-                11.0,
                 ov_rect,
+                11.0,
+                500,
                 AlignX::Center,
-                AlignY::Center,
+                AlignY::Middle,
+            );
+            glyphs(
+                &shaped,
                 Token::TEXT_PRIMARY,
                 ov_z.saturating_add(2),
+                &mut out.primitives,
+                &mut out.payloads,
             );
             if !self.interaction_blocked {
                 out.sub_hits.push(
@@ -1072,18 +1085,31 @@ impl UiWidget for WorkspaceTabStripWidget {
         if let Some(add_rect) = strip_layout.add_button_rect {
             let add_key = workspace_tab_add_node(self.group_key);
             let add_z = base_z.saturating_add(30);
-            let mut add_prim = outlined(add_rect, 4.0, Token::CONTROL_FILL, Token::CONTROL_STROKE, 1.0, add_z);
+            let mut add_prim = outlined(
+                add_rect,
+                4.0,
+                Token::CONTROL_FILL,
+                Token::CONTROL_STROKE,
+                1.0,
+                0.0,
+                add_z,
+            );
             add_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(add_z, opacity);
             out.primitives.push(add_prim);
-            text_ctx.emit_aligned(
-                &mut out,
+            let shaped = text_ctx.shape_line(
                 "+",
-                13.0,
                 add_rect,
+                13.0,
+                500,
                 AlignX::Center,
-                AlignY::Center,
+                AlignY::Middle,
+            );
+            glyphs(
+                &shaped,
                 Token::TEXT_PRIMARY,
                 add_z.saturating_add(2),
+                &mut out.primitives,
+                &mut out.payloads,
             );
             if !self.interaction_blocked {
                 out.sub_hits.push(
@@ -1153,6 +1179,7 @@ impl UiWidget for WorkspacePaneFrameWidget {
             metrics.surface_token,
             border_token,
             border_width,
+            0.0,
             self.z,
         ));
         out
