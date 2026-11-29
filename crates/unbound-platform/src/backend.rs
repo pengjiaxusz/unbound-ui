@@ -334,6 +334,7 @@ pub(crate) fn push_coalesced_event(events: &mut Vec<PlatformEvent>, event: Platf
 ///   完整保留最小化/最大化/关闭系统过渡动画、阴影、Win11 圆角与 `HTTOP` 双击纵向全高显示；
 ///   同时在 `resizable = true` 时保留 `WS_THICKFRAME` 以支持四边/四角缩放与 Snap Layout，
 ///   非客户区标题栏与边框统一由 `WM_NCCALCSIZE` 返回 `0` 裁切，避免出现系统白边。
+///
 /// 判定指定窗口角色是否允许注册系统文件拖放（`DragAcceptFiles`）。
 ///
 /// 幽灵覆盖层绝不接收外部文件拖放，避免透明层拦截底层窗口或桌面的拖放操作。
