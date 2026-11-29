@@ -13,6 +13,8 @@ unbound-vector.workspace = true
 unbound-canvas.workspace = true
 unbound-abi.workspace = true
 rustc-hash.workspace = true
+smallvec.workspace = true
+serde.workspace = true
 
 [lints]
 workspace = true

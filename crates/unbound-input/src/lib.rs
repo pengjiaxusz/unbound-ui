@@ -19,6 +19,7 @@ pub mod hit;
 pub mod keymap;
 pub mod pointer;
 pub mod router;
+pub mod shortcut;
 
 pub use cursor::{CursorKind, CursorSource, CursorStack, CustomCursorId};
 pub use dnd::{DragOver, DragPayload, PayloadArena};
@@ -33,3 +34,7 @@ pub use hit::{
 pub use keymap::{KeyBinding, KeyChord, KeyName, Keymap};
 pub use pointer::{Buttons, PointerButton, PointerConfig, PointerEvent, PointerState};
 pub use router::Router;
+pub use shortcut::{
+    DragDirection, InputChord, InputKey, InputSequence, ModifierKey, MouseButton, ShortcutBinding,
+    ShortcutEngine, ShortcutInputEvent, ShortcutMatch, TriggerConfig, TriggerPhase, WheelDirection,
+};
