@@ -237,7 +237,10 @@ impl IdeWorkspaceDelegate {
         } else {
             "Tear Out Tab"
         };
-        let restore_label = format!("Restore Closed ({})", self.status_snapshot.closed_history_len);
+        let restore_label = format!(
+            "Restore Closed ({})",
+            self.status_snapshot.closed_history_len
+        );
 
         bar.row_wrap(ui_key!("showcase_toolbar"), 6.0, |row| {
             row.button(
@@ -583,12 +586,9 @@ impl IdeWorkspaceApp {
         state.closed_history_len = self.closed_history.len();
     }
 
-    fn apply_drag_update(
-        &mut self,
-        state: &mut IdeShowcaseState,
-        update: &DragCoordinatorUpdate,
-    ) {
-        self.shell.set_live_preview_mode(update.live_preview.clone());
+    fn apply_drag_update(&mut self, state: &mut IdeShowcaseState, update: &DragCoordinatorUpdate) {
+        self.shell
+            .set_live_preview_mode(update.live_preview.clone());
         self.shell
             .set_hover_preview_suppressed(update.hover_preview_suppressed);
         state.live_preview_active = update.live_preview.is_some();
@@ -661,12 +661,15 @@ impl IdeWorkspaceApp {
             "nested_inspector.rs".to_owned(),
             "Nested workbench inner pane B".to_owned(),
         );
-        if let Ok((nested_slot, inner_gid)) = self
-            .shell
-            .workspace_mut()
-            .create_nested_workbench(group_id, vec![c1, c2], Some("Workbench".to_owned()))
-        {
-            let _ = self.shell.workspace_mut().activate_tab(group_id, nested_slot);
+        if let Ok((nested_slot, inner_gid)) = self.shell.workspace_mut().create_nested_workbench(
+            group_id,
+            vec![c1, c2],
+            Some("Workbench".to_owned()),
+        ) {
+            let _ = self
+                .shell
+                .workspace_mut()
+                .activate_tab(group_id, nested_slot);
             let _ = self.shell.workspace_mut().focus_group(inner_gid);
             state.last_status = "Created nested workbench (wheel/arrows switch levels)".to_owned();
         }
@@ -684,7 +687,9 @@ impl IdeWorkspaceApp {
 
     fn handle_toggle_live_preview(&mut self, state: &mut IdeShowcaseState) {
         if self.coordinator.active_drag_kind().is_active() {
-            let _ = self.coordinator.cancel_active_drag(DragCancelReason::EscapeKey);
+            let _ = self
+                .coordinator
+                .cancel_active_drag(DragCancelReason::EscapeKey);
             self.shell.set_live_preview_mode(None);
             self.shell.set_hover_preview_suppressed(false);
             state.live_preview_active = false;
@@ -808,17 +813,27 @@ impl IdeWorkspaceApp {
                 if let WorkspaceDragCommit::SecondaryWindowDock { packaging, .. } =
                     self.coordinator.commit_window_drag()
                 {
-                    let slot = match packaging {
-                        SecondaryDockPackaging::UnwrappedSingleTab(s)
-                        | SecondaryDockPackaging::WrappedNestedWorkbench(s) => s,
-                    };
                     let target_group = self.shell.workspace().focused_group_id();
-                    if self
-                        .shell
-                        .workspace_mut()
-                        .attach_tab_from_transfer(slot, target_group, None)
-                        .is_ok()
-                    {
+                    let docked = match packaging {
+                        SecondaryDockPackaging::UnwrappedSingleTab(s) => match s.kind {
+                            TabSlotKind::Page(cid) => self
+                                .shell
+                                .workspace_mut()
+                                .add_tab(target_group, cid, s.pinned)
+                                .is_ok(),
+                            TabSlotKind::Nested(_) => self
+                                .shell
+                                .workspace_mut()
+                                .attach_tab_from_transfer(s, target_group, None)
+                                .is_ok(),
+                        },
+                        SecondaryDockPackaging::WrappedNestedWorkbench(s) => self
+                            .shell
+                            .workspace_mut()
+                            .attach_tab_from_transfer(s, target_group, None)
+                            .is_ok(),
+                    };
+                    if docked {
                         self.secondary_workspace = None;
                         state.has_secondary_window = false;
                         state.last_status =
@@ -860,8 +875,10 @@ impl IdeWorkspaceApp {
             .is_ok()
         {
             if let WorkspaceDragCommit::TearOutNewWindow(req) = self.coordinator.commit_tab_drag() {
-                if let Ok((detached_slot, _events, became_empty)) =
-                    self.shell.workspace_mut().detach_tab_for_transfer(req.slot_id)
+                if let Ok((detached_slot, _events, became_empty)) = self
+                    .shell
+                    .workspace_mut()
+                    .detach_tab_for_transfer(req.slot_id)
                 {
                     if !became_empty {
                         if let TabSlotKind::Page(cid) = detached_slot.kind {
@@ -907,10 +924,10 @@ impl IdeWorkspaceApp {
             }
             RestorePlan::RestoreSingleTab { payload, target } => {
                 if let Some(cid) = self.delegate.restore_from_snapshot(&payload) {
-                    let _ = self
-                        .shell
-                        .workspace_mut()
-                        .add_tab(target.group_id, cid, payload.pinned);
+                    let _ =
+                        self.shell
+                            .workspace_mut()
+                            .add_tab(target.group_id, cid, payload.pinned);
                     state.last_status = format!("Restored closed tab: {}", payload.title);
                 }
             }
@@ -938,15 +955,14 @@ impl IdeWorkspaceApp {
                 target,
                 ..
             } => {
-                let _ = self
-                    .shell
-                    .workspace_mut()
-                    .add_nested_tab(target.group_id, body_tree, title);
+                let _ =
+                    self.shell
+                        .workspace_mut()
+                        .add_nested_tab(target.group_id, body_tree, title);
                 state.last_status = "Restored closed nested workbench".to_owned();
             }
             RestorePlan::RecreateWindow { payloads, .. } => {
-                state.last_status =
-                    format!("Recreated closed window with {} tabs", payloads.len());
+                state.last_status = format!("Recreated closed window with {} tabs", payloads.len());
             }
             RestorePlan::NoAvailableTarget => {
                 state.last_status = "No live pane available for restore".to_owned();

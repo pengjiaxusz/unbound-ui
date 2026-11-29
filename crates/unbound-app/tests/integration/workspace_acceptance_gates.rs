@@ -41,6 +41,7 @@ use unbound_workspace::{
 };
 
 const SETTINGS_SINGLETON_ID: ContentId = ContentId::new(900);
+const PROFILE_SINGLETON_ID: ContentId = ContentId::new(901);
 
 /// 自定义多形态拖拽载荷，用于验证与内置 `Files` / `Text` / `Url` 同会话混装及双保险类型隔离。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -184,7 +185,7 @@ impl WorkspaceDelegate for GateDelegate {
     }
 
     fn is_singleton(&self, content_id: ContentId) -> bool {
-        content_id == SETTINGS_SINGLETON_ID
+        content_id == SETTINGS_SINGLETON_ID || content_id == PROFILE_SINGLETON_ID
     }
 
     fn singleton_key(&self, content_id: ContentId) -> Option<String> {
@@ -287,7 +288,7 @@ fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiati
     let (singleton_nested_slot, _inner_gid) = ws
         .create_nested_workbench(
             root_gid,
-            vec![SETTINGS_SINGLETON_ID],
+            vec![PROFILE_SINGLETON_ID],
             Some("SingletonNest".to_owned()),
         )
         .expect("create singleton nested workbench");
@@ -575,7 +576,7 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
         WorkspacePolicy::default(),
     );
     let g0 = nway_ws.focused_group_id();
-    let g1 = nway_ws
+    let (g1, _, _) = nway_ws
         .split_group(g0, SplitDirection::Right, ContentId::new(2))
         .expect("split 2-way");
     let _g2 = nway_ws
@@ -583,7 +584,11 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
         .expect("split 3-way");
     let (split_id, initial_third_weight) = match nway_ws.root() {
         LayoutNode::Split(split) => {
-            assert_eq!(split.children.len(), 3, "same-axis splits must flatten N-way");
+            assert_eq!(
+                split.children.len(),
+                3,
+                "same-axis splits must flatten N-way"
+            );
             (split.id, split.weights[2])
         }
         LayoutNode::TabGroup(_) => panic!("expected N-way split root"),
@@ -648,9 +653,15 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
     let ng = narrow_ws.focused_group_id();
     let mut slots = vec![narrow_ws.root().find_group(ng).expect("g").slots[0].id];
     for id in 2..=6 {
-        slots.push(narrow_ws.add_tab(ng, ContentId::new(id), false).expect("add tab"));
+        slots.push(
+            narrow_ws
+                .add_tab(ng, ContentId::new(id), false)
+                .expect("add tab"),
+        );
     }
-    narrow_ws.activate_tab(ng, slots[0]).expect("activate slot 0");
+    narrow_ws
+        .activate_tab(ng, slots[0])
+        .expect("activate slot 0");
 
     let mut rt_narrow = AppRuntime::new(
         GateShellApp::new(narrow_ws, WorkspaceShellConfig::default()),
@@ -693,7 +704,10 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
     let _ = rt_narrow.pointer_down(ov_center, PointerButton::Left);
     let _ = rt_narrow.pointer_up(ov_center, PointerButton::Left);
     rt_narrow.frame(1.0 / 60.0);
-    assert_eq!(rt_narrow.app().shell.borrow().open_overflow_menu_group(), Some(ng));
+    assert_eq!(
+        rt_narrow.app().shell.borrow().open_overflow_menu_group(),
+        Some(ng)
+    );
 
     let group_key = rt_narrow.app().shell.borrow().group_node_key(ng);
     let last_item_key = workspace_overflow_item_node(group_key, slots[5].raw());
@@ -840,7 +854,10 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
     let u_down = coord
         .step_level(LevelStep::ArrowDown, 1.0 / 60.0)
         .expect("arrow down level");
-    assert_eq!(u_down.breadcrumb.as_ref().expect("breadcrumb").active_index, 0);
+    assert_eq!(
+        u_down.breadcrumb.as_ref().expect("breadcrumb").active_index,
+        0
+    );
 
     let u_alt = coord
         .update_tab_drag(
@@ -977,11 +994,17 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
     ));
 
     // 3. 6 级 Z 序单调递增与 L3 WindowContentOverlay 遮挡底层拖拽、放行 L4 控制钮验证。
-    assert!(WORKSPACE_Z_PANE < WORKSPACE_Z_FUSED_TAB_STRIP);
-    assert!(WORKSPACE_Z_FUSED_TAB_STRIP < WORKSPACE_Z_DOCKING_OVERLAY);
-    assert!(WORKSPACE_Z_DOCKING_OVERLAY < WORKSPACE_Z_WINDOW_CONTENT_OVERLAY);
-    assert!(WORKSPACE_Z_WINDOW_CONTENT_OVERLAY < WORKSPACE_Z_TITLE_BAR_CONTROLS);
-    assert!(WORKSPACE_Z_TITLE_BAR_CONTROLS < WORKSPACE_Z_MODAL_POPUP);
+    let z_layers = [
+        WORKSPACE_Z_PANE,
+        WORKSPACE_Z_FUSED_TAB_STRIP,
+        WORKSPACE_Z_DOCKING_OVERLAY,
+        WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,
+        WORKSPACE_Z_TITLE_BAR_CONTROLS,
+        WORKSPACE_Z_MODAL_POPUP,
+    ];
+    for pair in z_layers.windows(2) {
+        assert!(pair[0] < pair[1]);
+    }
     assert_eq!(
         WorkspaceZLayer::WindowContentOverlay.z_base(),
         WORKSPACE_Z_WINDOW_CONTENT_OVERLAY
