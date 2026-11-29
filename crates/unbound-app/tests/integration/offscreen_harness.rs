@@ -342,9 +342,11 @@ mod l3_offscreen {
             ],
         )
         .with_nav_buttons(true)
+        .with_nav_state(true, true, true)
         .with_refresh(true)
         .with_history_paths(vec!["C:/Users/Alice".to_owned()])
-        .with_search("Search Shaders");
+        .with_search("Search Shaders")
+        .with_z(720);
 
         let items = vec![
             ToolbarItem::button(3001, "New").with_width(88.0),
@@ -367,7 +369,8 @@ mod l3_offscreen {
                 .with_width(96.0)
                 .pinned_right(),
         ];
-        let tb_desc = ToolbarDesc::new(Rect::new(0.0, 92.0, 960.0, TOOLBAR_HEIGHT), items);
+        let mut tb_desc = ToolbarDesc::new(Rect::new(0.0, 92.0, 960.0, TOOLBAR_HEIGHT), items);
+        tb_desc.z = 720;
         (tabs_desc, addr_desc, tb_desc)
     }
 

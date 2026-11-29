@@ -393,8 +393,8 @@ impl ToneRecipe {
                     minimum: 22.0,
                     maximum: 40.0,
                     luminance_keep: 0.10,
-                    chroma_keep: 0.06,
-                    chroma_limit: 2.0,
+                    chroma_keep: 0.12,
+                    chroma_limit: 3.5,
                     depth_base: 24.0,
                     depth_keep: 0.75,
                 }
@@ -847,7 +847,7 @@ mod tests {
             let max_c = px[0].max(px[1]).max(px[2]);
             let min_c = px[0].min(px[1]).min(px[2]);
             assert!(
-                max_c - min_c <= 4,
+                max_c - min_c <= 8,
                 "dark MicaAlt must suppress vivid wallpaper saturation into neutral gray, got {px:?} for {vivid:?}"
             );
             assert!(
