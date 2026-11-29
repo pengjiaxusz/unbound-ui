@@ -63,6 +63,7 @@ pub mod assets;
 pub mod backdrop;
 pub mod bc7_assets;
 pub mod control_plane;
+pub mod ctl;
 pub mod floating_host;
 pub mod form;
 pub mod guest_bridge;

@@ -1,0 +1,719 @@
+//! 内嵌单二进制自托管 `<app> ctl` 控制端与 stdio MCP 桥接。
+//!
+//! 在宿主应用 `main()` 入口调用 [`maybe_run_ctl`] 或 [`maybe_run_ctl_for`]：
+//! 当首个命令行参数为 `ctl` 时，直接跳过窗口创建与 GPU 初始化，作为轻量 CLI 客户端
+//! 读取用户私有运行时目录中的实例发现清单并操控运行中的同应用主实例。
+
+use std::io::{BufRead, Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use crate::control_plane::{
+    decode_base64, list_active_manifests, resolve_instances_dir, select_manifest, ControlStatus,
+    InstanceManifest, NodeSnapshot, TreeSnapshot, WindowSummary,
+};
+
+/// 控制端连接选项。
+#[derive(Clone, Debug, Default)]
+pub struct CtlConnectionOptions {
+    /// 目标应用名（`None` 表示不限应用名，由发现清单自动匹配）。
+    pub app_name: Option<String>,
+    /// 显式指定目标进程 PID。
+    pub pid: Option<u32>,
+    /// 目标窗口路由（`main` / `focused` / 窗口 ID）。
+    pub window: Option<String>,
+    /// 显式指定网关地址（跳过清单发现）。
+    pub addr: Option<String>,
+    /// 显式指定 Bearer 令牌。
+    pub token: Option<String>,
+    /// 是否不携带鉴权头（仅用于 `--ctl-no-auth` 调试实例）。
+    pub no_auth: bool,
+    /// 若目标应用尚未运行，自动以后台模式拉起主实例并等待就绪。
+    pub launch: bool,
+    /// 是否以机器可读 JSON 输出结果。
+    pub json: bool,
+    /// 可选覆盖运行时目录（测试隔离用）。
+    pub runtime_dir: Option<PathBuf>,
+}
+
+/// 在应用 `main()` 最顶部拦截 `<app> ctl ...` 入口。
+///
+/// 若首个参数不是 `ctl`，立即返回 `None` 以便正常启动窗口或子命令；
+/// 若命中 `ctl`，则执行控制端逻辑并返回退出码（不创建任何窗口或 GPU 上下文）。
+#[must_use]
+pub fn maybe_run_ctl() -> Option<i32> {
+    let default_app = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_owned));
+    maybe_run_ctl_with_default_app(default_app.as_deref())
+}
+
+/// 在指定默认应用名的宿主 `main()` 最顶部拦截 `<app> ctl ...` 入口。
+#[must_use]
+pub fn maybe_run_ctl_for(app_name: &str) -> Option<i32> {
+    maybe_run_ctl_with_default_app(Some(app_name))
+}
+
+fn maybe_run_ctl_with_default_app(default_app: Option<&str>) -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) != Some("ctl") {
+        return None;
+    }
+    let code = match run_ctl_args(&args[2..], default_app) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("ctl error: {err}");
+            1
+        }
+    };
+    Some(code)
+}
+
+/// 供独立多应用开发工具（如 `unbound-ctl`）调用的 CLI 入口。
+pub fn run_ctl_cli_from_env(default_app: Option<&str>) -> i32 {
+    let args: Vec<String> = std::env::args().collect();
+    let slice = args.get(1..).unwrap_or_default();
+    match run_ctl_args(slice, default_app) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("ctl error: {err}");
+            1
+        }
+    }
+}
+
+/// 执行解析后的 `ctl` 参数序列（不依赖全局 `env::args`，便于测试调用）。
+pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), String> {
+    let (opts, rest) = parse_global_options(args, default_app)?;
+    if rest.is_empty() || matches!(rest[0].as_str(), "help" | "--help" | "-h") {
+        print_usage();
+        return Ok(());
+    }
+
+    let endpoint = resolve_endpoint(&opts)?;
+    let cmd = rest[0].as_str();
+    let tail = &rest[1..];
+
+    match cmd {
+        "status" => {
+            let val = http_call(&endpoint, "GET", "/status", None)?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let status: ControlStatus =
+                    serde_json::from_value(val).map_err(|e| format!("invalid status: {e}"))?;
+                println!(
+                    "app={} pid={} addr={} headless={} auth={} windows={} uptime_ms={}",
+                    status.app_name,
+                    status.pid,
+                    status.addr,
+                    status.headless,
+                    !status.no_auth,
+                    status.windows.len(),
+                    status.uptime_ms
+                );
+            }
+        }
+        "windows" => {
+            let val = http_call(&endpoint, "GET", "/windows", None)?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let windows: Vec<WindowSummary> =
+                    serde_json::from_value(val).map_err(|e| format!("invalid windows: {e}"))?;
+                for w in windows {
+                    println!(
+                        "id={} title={:?} main={} focused={} size={}x{}",
+                        w.id, w.title, w.is_main, w.is_focused, w.width, w.height
+                    );
+                }
+            }
+        }
+        "tree" => {
+            let path = with_window_query("/tree", opts.window.as_deref());
+            let val = http_call(&endpoint, "GET", &path, None)?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let tree: TreeSnapshot =
+                    serde_json::from_value(val).map_err(|e| format!("invalid tree: {e}"))?;
+                println!(
+                    "root={} focus={} nodes={}",
+                    tree.root,
+                    tree.focus,
+                    tree.nodes.len()
+                );
+                for node in &tree.nodes {
+                    print_node_line(node);
+                }
+            }
+        }
+        "find" => {
+            let query = parse_find_query(tail)?;
+            let mut body = json!({ "query": query });
+            if let Some(ref w) = opts.window {
+                body["window"] = json!(w);
+            }
+            let val = http_call(&endpoint, "POST", "/find", Some(&body))?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let nodes: Vec<NodeSnapshot> =
+                    serde_json::from_value(val).map_err(|e| format!("invalid find result: {e}"))?;
+                for node in &nodes {
+                    print_node_line(node);
+                }
+            }
+        }
+        "act" => {
+            let action = parse_act_args(tail)?;
+            run_action(&endpoint, &opts, action)?;
+        }
+        "click" => {
+            let node = parse_node_id(tail.first())?;
+            run_action(&endpoint, &opts, json!({ "kind": "click", "node": node }))?;
+        }
+        "type" => {
+            let node = parse_node_id(tail.first())?;
+            let text = tail.get(1..).unwrap_or_default().join(" ");
+            run_action(
+                &endpoint,
+                &opts,
+                json!({ "kind": "setText", "node": node, "text": text }),
+            )?;
+        }
+        "scroll" => {
+            let node = parse_node_id(tail.first())?;
+            let dx = tail
+                .get(1)
+                .and_then(|s| s.parse::<f32>().ok())
+                .unwrap_or(0.0);
+            let dy = tail
+                .get(2)
+                .and_then(|s| s.parse::<f32>().ok())
+                .ok_or_else(|| "usage: ctl scroll <node> <dx> <dy>".to_owned())?;
+            run_action(
+                &endpoint,
+                &opts,
+                json!({ "kind": "scroll", "node": node, "dx": dx, "dy": dy }),
+            )?;
+        }
+        "wait" => {
+            let (condition, timeout_ms) = parse_wait_args(tail)?;
+            let mut body = json!({ "condition": condition, "timeoutMs": timeout_ms });
+            if let Some(ref w) = opts.window {
+                body["window"] = json!(w);
+            }
+            let val = http_call(&endpoint, "POST", "/wait", Some(&body))?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                println!("ok elapsed_ms={}", val["elapsedMs"].as_u64().unwrap_or(0));
+            }
+        }
+        "cmd" => {
+            let sub = tail.first().map(String::as_str).unwrap_or("");
+            match sub {
+                "list" => {
+                    let path = with_window_query("/commands", opts.window.as_deref());
+                    let val = http_call(&endpoint, "GET", &path, None)?;
+                    if opts.json {
+                        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+                    } else if let Some(arr) = val.as_array() {
+                        for item in arr {
+                            let id = item["id"].as_str().unwrap_or("");
+                            let title = item["title"].as_str().unwrap_or("");
+                            let shortcut = item["shortcut"].as_str().unwrap_or("-");
+                            println!("{id}\t{title}\t[{shortcut}]");
+                        }
+                    }
+                }
+                "run" => {
+                    let id = tail
+                        .get(1)
+                        .ok_or_else(|| "usage: ctl cmd run <command-id>".to_owned())?;
+                    let mut body = json!({ "id": id, "settle": true });
+                    if let Some(ref w) = opts.window {
+                        body["window"] = json!(w);
+                    }
+                    let val = http_call(&endpoint, "POST", "/commands/run", Some(&body))?;
+                    if opts.json {
+                        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+                    } else {
+                        println!(
+                            "ok settled_frames={}",
+                            val["settledFrames"].as_u64().unwrap_or(0)
+                        );
+                    }
+                }
+                _ => return Err("usage: ctl cmd <list|run> [command-id]".to_owned()),
+            }
+        }
+        "ext" => {
+            let method = tail
+                .first()
+                .ok_or_else(|| "usage: ctl ext <app.method> [json-params]".to_owned())?;
+            let params = match tail.get(1) {
+                Some(raw) => {
+                    serde_json::from_str(raw).map_err(|e| format!("invalid JSON params: {e}"))?
+                }
+                None => Value::Null,
+            };
+            let mut body = json!({ "method": method, "params": params, "settle": true });
+            if let Some(ref w) = opts.window {
+                body["window"] = json!(w);
+            }
+            let val = http_call(&endpoint, "POST", "/ext", Some(&body))?;
+            println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+        }
+        "screenshot" => {
+            let path = with_window_query("/screenshot", opts.window.as_deref());
+            let val = http_call(&endpoint, "GET", &path, None)?;
+            let out_file = tail.first();
+            if let Some(file_path) = out_file {
+                let b64 = val["base64"]
+                    .as_str()
+                    .ok_or_else(|| "missing base64 screenshot data".to_owned())?;
+                let bytes = decode_base64(b64)?;
+                std::fs::write(file_path, bytes)
+                    .map_err(|e| format!("failed to write screenshot `{file_path}`: {e}"))?;
+            }
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let w = val["width"].as_u64().unwrap_or(0);
+                let h = val["height"].as_u64().unwrap_or(0);
+                match out_file {
+                    Some(p) => println!("saved {w}x{h} png -> {p}"),
+                    None => println!(
+                        "captured {w}x{h} png ({} bytes base64)",
+                        val["base64"].as_str().map_or(0, str::len)
+                    ),
+                }
+            }
+        }
+        "repro" => {
+            let val = http_call(&endpoint, "GET", "/repro", None)?;
+            println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+        }
+        "mcp" => {
+            run_stdio_mcp_bridge(&endpoint)?;
+        }
+        other => {
+            return Err(format!("unknown ctl subcommand `{other}`"));
+        }
+    }
+
+    Ok(())
+}
+
+/// 运行 stdio ↔ 本地控制面 `/mcp` 桥接循环（供 MCP 客户端零配置接入）。
+pub fn run_stdio_mcp_bridge(endpoint: &ResolvedEndpoint) -> Result<(), String> {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|e| format!("stdin read failed: {e}"))?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let body: Value =
+            serde_json::from_str(trimmed).map_err(|e| format!("invalid JSON-RPC line: {e}"))?;
+        let resp = http_call(endpoint, "POST", "/mcp", Some(&body))?;
+        if body.get("id").is_some()
+            && body.get("method").and_then(Value::as_str) != Some("notifications/initialized")
+        {
+            let serialized = serde_json::to_string(&resp).unwrap_or_default();
+            writeln!(out, "{serialized}").map_err(|e| format!("stdout write failed: {e}"))?;
+            out.flush()
+                .map_err(|e| format!("stdout flush failed: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// 解析后的目标网关连接信息。
+#[derive(Clone, Debug)]
+pub struct ResolvedEndpoint {
+    /// `127.0.0.1:<port>`。
+    pub addr: String,
+    /// 可选 Bearer 令牌。
+    pub token: Option<String>,
+}
+
+fn parse_global_options(
+    args: &[String],
+    default_app: Option<&str>,
+) -> Result<(CtlConnectionOptions, Vec<String>), String> {
+    let mut opts = CtlConnectionOptions {
+        app_name: default_app.map(str::to_owned),
+        ..Default::default()
+    };
+    let mut positional = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--pid" => {
+                i += 1;
+                let v = args.get(i).ok_or("--pid requires a value")?;
+                opts.pid = Some(
+                    v.parse::<u32>()
+                        .map_err(|_| format!("invalid --pid `{v}`"))?,
+                );
+            }
+            "--window" => {
+                i += 1;
+                let v = args.get(i).ok_or("--window requires a value")?;
+                opts.window = Some(v.clone());
+            }
+            "--addr" => {
+                i += 1;
+                let v = args.get(i).ok_or("--addr requires a value")?;
+                opts.addr = Some(v.clone());
+            }
+            "--token" => {
+                i += 1;
+                let v = args.get(i).ok_or("--token requires a value")?;
+                opts.token = Some(v.clone());
+            }
+            "--app" => {
+                i += 1;
+                let v = args.get(i).ok_or("--app requires a value")?;
+                opts.app_name = Some(v.clone());
+            }
+            "--no-auth" => opts.no_auth = true,
+            "--launch" => opts.launch = true,
+            "--json" => opts.json = true,
+            other => positional.push(other.to_owned()),
+        }
+        i += 1;
+    }
+    Ok((opts, positional))
+}
+
+fn resolve_endpoint(opts: &CtlConnectionOptions) -> Result<ResolvedEndpoint, String> {
+    if let Some(ref addr) = opts.addr {
+        return Ok(ResolvedEndpoint {
+            addr: addr.clone(),
+            token: if opts.no_auth {
+                None
+            } else {
+                opts.token.clone()
+            },
+        });
+    }
+
+    let instances_dir = resolve_instances_dir(opts.runtime_dir.as_deref());
+    let found = select_manifest(&instances_dir, opts.app_name.as_deref(), opts.pid);
+    let manifest: InstanceManifest = match found {
+        Ok(m) => m,
+        Err(_err) if opts.launch => {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("cannot locate current executable for --launch: {e}"))?;
+            let mut cmd = std::process::Command::new(exe);
+            cmd.arg("--ctl");
+            if opts.no_auth {
+                cmd.arg("--ctl-no-auth");
+            }
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| format!("failed to launch instance: {e}"))?;
+
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let list = list_active_manifests(&instances_dir, opts.app_name.as_deref());
+                if let Some(m) = list.into_iter().next() {
+                    break m;
+                }
+                if Instant::now() >= deadline {
+                    return Err("timed out waiting for launched instance manifest".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        Err(err) => return Err(err),
+    };
+
+    Ok(ResolvedEndpoint {
+        addr: manifest.addr,
+        token: if opts.no_auth {
+            None
+        } else {
+            opts.token.clone().or(manifest.token)
+        },
+    })
+}
+
+fn http_call(
+    endpoint: &ResolvedEndpoint,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Value, String> {
+    let mut stream = TcpStream::connect(&endpoint.addr)
+        .map_err(|e| format!("failed to connect to {}: {e}", endpoint.addr))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .map_err(|e| e.to_string())?;
+
+    let body_bytes = body
+        .map(serde_json::to_vec)
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+        endpoint.addr
+    );
+    if let Some(ref tok) = endpoint.token {
+        req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+    }
+    if !body_bytes.is_empty() || method == "POST" {
+        req.push_str("Content-Type: application/json\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
+    }
+    req.push_str("\r\n");
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("http write failed: {e}"))?;
+    if !body_bytes.is_empty() {
+        stream
+            .write_all(&body_bytes)
+            .map_err(|e| format!("http body write failed: {e}"))?;
+    }
+    stream.flush().map_err(|e| e.to_string())?;
+
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("http read failed: {e}"))?;
+    let raw_str = String::from_utf8_lossy(&raw);
+    let (head, resp_body) = raw_str
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "malformed HTTP response".to_owned())?;
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| "missing HTTP status code".to_owned())?;
+
+    let parsed: Value =
+        serde_json::from_str(resp_body).unwrap_or_else(|_| json!({ "raw": resp_body }));
+    if status >= 400 {
+        let msg = parsed["error"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| resp_body.to_owned());
+        return Err(format!("HTTP {status}: {msg}"));
+    }
+    Ok(parsed)
+}
+
+fn with_window_query(base: &str, window: Option<&str>) -> String {
+    match window {
+        Some(w) if !w.trim().is_empty() => format!("{base}?window={w}"),
+        _ => base.to_owned(),
+    }
+}
+
+fn run_action(
+    endpoint: &ResolvedEndpoint,
+    opts: &CtlConnectionOptions,
+    action: Value,
+) -> Result<(), String> {
+    let mut body = json!({ "action": action, "settle": true, "includeTree": false });
+    if let Some(ref w) = opts.window {
+        body["window"] = json!(w);
+    }
+    let val = http_call(endpoint, "POST", "/act", Some(&body))?;
+    if opts.json {
+        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+    } else {
+        println!(
+            "ok settled_frames={}",
+            val["settledFrames"].as_u64().unwrap_or(0)
+        );
+    }
+    Ok(())
+}
+
+fn parse_node_id(raw: Option<&String>) -> Result<u64, String> {
+    let s = raw.ok_or_else(|| "missing node id".to_owned())?;
+    s.parse::<u64>()
+        .map_err(|_| format!("invalid node id `{s}`"))
+}
+
+fn parse_find_query(args: &[String]) -> Result<Value, String> {
+    let mut role = None;
+    let mut name = None;
+    let mut name_contains = None;
+    let mut value = None;
+    let mut focused_only = false;
+    let mut within = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--role" => {
+                i += 1;
+                role = Some(args.get(i).ok_or("--role requires a value")?.clone());
+            }
+            "--name" => {
+                i += 1;
+                name = Some(args.get(i).ok_or("--name requires a value")?.clone());
+            }
+            "--name-contains" => {
+                i += 1;
+                name_contains = Some(
+                    args.get(i)
+                        .ok_or("--name-contains requires a value")?
+                        .clone(),
+                );
+            }
+            "--value" => {
+                i += 1;
+                value = Some(args.get(i).ok_or("--value requires a value")?.clone());
+            }
+            "--focused" => focused_only = true,
+            "--within" => {
+                i += 1;
+                let v = args.get(i).ok_or("--within requires a node id")?;
+                within = Some(
+                    v.parse::<u64>()
+                        .map_err(|_| format!("invalid --within `{v}`"))?,
+                );
+            }
+            other => return Err(format!("unknown find flag `{other}`")),
+        }
+        i += 1;
+    }
+    Ok(json!({
+        "role": role,
+        "name": name,
+        "nameContains": name_contains,
+        "value": value,
+        "focusedOnly": focused_only,
+        "within": within,
+    }))
+}
+
+fn parse_act_args(args: &[String]) -> Result<Value, String> {
+    let node = parse_node_id(args.first())?;
+    let kind = args
+        .get(1)
+        .map(String::as_str)
+        .ok_or_else(|| "usage: ctl act <node> <action> [args...]".to_owned())?;
+    match kind {
+        "click" => Ok(json!({ "kind": "click", "node": node })),
+        "focus" => Ok(json!({ "kind": "focus", "node": node })),
+        "toggle" => Ok(json!({ "kind": "toggle", "node": node })),
+        "scroll-into-view" => Ok(json!({ "kind": "scrollIntoView", "node": node })),
+        "set-text" => {
+            let text = args.get(2..).unwrap_or_default().join(" ");
+            Ok(json!({ "kind": "setText", "node": node, "text": text }))
+        }
+        "select-option" => {
+            let option = args
+                .get(2)
+                .ok_or_else(|| "usage: ctl act <node> select-option <option>".to_owned())?;
+            Ok(json!({ "kind": "selectOption", "node": node, "option": option }))
+        }
+        "set-value" => {
+            let v: f32 = args
+                .get(2)
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| "usage: ctl act <node> set-value <number>".to_owned())?;
+            Ok(json!({ "kind": "setValue", "node": node, "value": v }))
+        }
+        "expand" => {
+            let expanded = args
+                .get(2)
+                .map(|s| s != "false" && s != "0")
+                .unwrap_or(true);
+            Ok(json!({ "kind": "expand", "node": node, "expanded": expanded }))
+        }
+        "scroll" => {
+            let dx: f32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            let dy: f32 = args
+                .get(3)
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| "usage: ctl act <node> scroll <dx> <dy>".to_owned())?;
+            Ok(json!({ "kind": "scroll", "node": node, "dx": dx, "dy": dy }))
+        }
+        other => Err(format!("unknown action `{other}`")),
+    }
+}
+
+fn parse_wait_args(args: &[String]) -> Result<(Value, u64), String> {
+    let mut timeout_ms = 5000u64;
+    let mut filtered = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--timeout-ms" {
+            i += 1;
+            let v = args.get(i).ok_or("--timeout-ms requires a value")?;
+            timeout_ms = v
+                .parse::<u64>()
+                .map_err(|_| format!("invalid --timeout-ms `{v}`"))?;
+        } else {
+            filtered.push(args[i].clone());
+        }
+        i += 1;
+    }
+
+    let kind = filtered.first().map(String::as_str).unwrap_or("settled");
+    let cond = match kind {
+        "settled" => json!({ "kind": "settled" }),
+        "node-exists" => {
+            let name = filtered.get(1).cloned();
+            json!({ "kind": "nodeExists", "query": { "name": name } })
+        }
+        "node-absent" => {
+            let name = filtered.get(1).cloned();
+            json!({ "kind": "nodeAbsent", "query": { "name": name } })
+        }
+        "node-value" => {
+            let node = parse_node_id(filtered.get(1))?;
+            let value = filtered
+                .get(2)
+                .ok_or_else(|| "usage: ctl wait node-value <node> <value>".to_owned())?;
+            json!({ "kind": "nodeHasValue", "node": node, "value": value })
+        }
+        "node-focused" => {
+            let node = parse_node_id(filtered.get(1))?;
+            json!({ "kind": "nodeFocused", "node": node })
+        }
+        other => return Err(format!("unknown wait condition `{other}`")),
+    };
+    Ok((cond, timeout_ms))
+}
+
+fn print_node_line(node: &NodeSnapshot) {
+    let val_part = if node.value.is_empty() {
+        String::new()
+    } else {
+        format!(" value={:?}", node.value)
+    };
+    println!("#{} [{}] {:?}{}", node.id, node.role, node.label, val_part);
+}
+
+fn print_usage() {
+    println!(
+        "usage: <app> ctl [--pid <pid>] [--window <main|focused|id>] [--addr <host:port>] [--launch] [--json] [--no-auth] <subcommand>\n\
+         subcommands:\n\
+         \x20 status | windows\n\
+         \x20 tree | find [--role <r>] [--name <n>] [--name-contains <s>] [--value <v>] [--focused]\n\
+         \x20 act <node> <click|focus|toggle|set-text|select-option|set-value|expand|scroll-into-view|scroll> ...\n\
+         \x20 click <node> | type <node> <text> | scroll <node> <dx> <dy> | wait <condition>\n\
+         \x20 cmd list | cmd run <command-id>\n\
+         \x20 ext <app.method> [json-params]\n\
+         \x20 screenshot [<out.png>] | repro | mcp"
+    );
+}
