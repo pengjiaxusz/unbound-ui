@@ -248,7 +248,17 @@ pub struct WindowedRunner<A: Application> {
     /// 窗口外观意图账本。
     appearance: WindowAppearance,
     /// 已上传至当前渲染器的外部纹理句柄映射：`handle -> (slot, width, height, srgb)`。
-    external_gpu_slots: FxHashMap<ExternalTextureHandle, (u32, u32, u32, bool)>,
+    external_gpu_slots: FxHashMap<
+        ExternalTextureHandle,
+        (
+            u32,
+            u32,
+            u32,
+            bool,
+            unbound_gpu::ExternalTextureFilter,
+            unbound_gpu::TextureAddressMode,
+        ),
+    >,
     /// 非 BC7 硬件降级路径下的 RGBA8 图集页缓冲：`page_id -> (bindless_slot, rgba_canvas)`。
     bc7_fallback_pages: FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     /// 非 BC7 硬件降级路径下的独立大图外部槽映射：`asset_id -> bindless_slot`。
@@ -878,13 +888,17 @@ impl<A: Application> WindowedRunner<A> {
                     width,
                     height,
                     srgb,
+                    filter,
+                    address_mode,
                     rgba,
                 } => {
-                    let desc = ManagedExternalTextureDesc::new(width, height, srgb);
+                    let desc = ManagedExternalTextureDesc::new(width, height, srgb)
+                        .with_filter(filter)
+                        .with_address_mode(address_mode);
                     match renderer.upload_external_rgba8(desc, &rgba) {
                         Ok(slot) => {
                             self.external_gpu_slots
-                                .insert(handle, (slot, width, height, srgb));
+                                .insert(handle, (slot, width, height, srgb, filter, address_mode));
                             self.runtime
                                 .asset_hub_mut()
                                 .commit_external_texture_slot(handle, Ok(slot));
@@ -907,7 +921,7 @@ impl<A: Application> WindowedRunner<A> {
                     height,
                     rgba,
                 } => {
-                    let Some((slot, cur_w, cur_h, srgb)) =
+                    let Some((slot, cur_w, cur_h, srgb, filter, address_mode)) =
                         self.external_gpu_slots.get(&handle).copied()
                     else {
                         eprintln!(
@@ -932,11 +946,15 @@ impl<A: Application> WindowedRunner<A> {
                             );
                         }
                         self.external_gpu_slots.remove(&handle);
-                        let desc = ManagedExternalTextureDesc::new(width, height, srgb);
+                        let desc = ManagedExternalTextureDesc::new(width, height, srgb)
+                            .with_filter(filter)
+                            .with_address_mode(address_mode);
                         match renderer.upload_external_rgba8(desc, &rgba) {
                             Ok(new_slot) => {
-                                self.external_gpu_slots
-                                    .insert(handle, (new_slot, width, height, srgb));
+                                self.external_gpu_slots.insert(
+                                    handle,
+                                    (new_slot, width, height, srgb, filter, address_mode),
+                                );
                                 self.runtime
                                     .asset_hub_mut()
                                     .commit_external_texture_slot(handle, Ok(new_slot));
@@ -954,8 +972,28 @@ impl<A: Application> WindowedRunner<A> {
                         needs_redraw = true;
                     }
                 }
+                ExternalTextureOp::SetSampler {
+                    handle,
+                    filter,
+                    address_mode,
+                } => {
+                    if let Some(entry) = self.external_gpu_slots.get_mut(&handle) {
+                        let slot = entry.0;
+                        if let Err(error) =
+                            renderer.set_external_texture_sampler(slot, filter, address_mode)
+                        {
+                            eprintln!(
+                                "[unbound-app] Could not update sampler for external texture {handle:?} (slot {slot}): {error:?}"
+                            );
+                        } else {
+                            entry.4 = filter;
+                            entry.5 = address_mode;
+                            needs_redraw = true;
+                        }
+                    }
+                }
                 ExternalTextureOp::Release { handle } => {
-                    if let Some((slot, _, _, _)) = self.external_gpu_slots.remove(&handle) {
+                    if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
                         if let Err(error) = renderer.destroy_external_texture(slot) {
                             eprintln!(
                                 "[unbound-app] Could not destroy external texture {handle:?} (slot {slot}): {error:?}"

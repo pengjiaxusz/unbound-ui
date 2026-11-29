@@ -505,17 +505,40 @@ pub struct ManagedExternalTextureDesc {
     pub height: u32,
     /// 标记源像素语义是否为 sRGB（底层统一按 `R8G8B8A8_UNORM` 创建，由片元着色器统一执行单次 `srgb_to_linear` 解码）。
     pub srgb: bool,
+    /// 纹理采样过滤模式（默认线性过滤）。
+    pub filter: crate::pipeline::ExternalTextureFilter,
+    /// 纹理 UV 寻址模式（默认边缘钳制，可切换为 `Repeat` 零缝隙平铺）。
+    pub address_mode: crate::pipeline::TextureAddressMode,
 }
 
 impl ManagedExternalTextureDesc {
-    /// 构造外部 RGBA8 纹理描述。
+    /// 构造外部 RGBA8 纹理描述（默认线性过滤 + 边缘钳制）。
     #[must_use]
     pub const fn new(width: u32, height: u32, srgb: bool) -> Self {
         Self {
             width,
             height,
             srgb,
+            filter: crate::pipeline::ExternalTextureFilter::Linear,
+            address_mode: crate::pipeline::TextureAddressMode::ClampToEdge,
         }
+    }
+
+    /// 设置外部纹理采样过滤模式。
+    #[must_use]
+    pub const fn with_filter(mut self, filter: crate::pipeline::ExternalTextureFilter) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// 设置外部纹理 UV 寻址模式。
+    #[must_use]
+    pub const fn with_address_mode(
+        mut self,
+        address_mode: crate::pipeline::TextureAddressMode,
+    ) -> Self {
+        self.address_mode = address_mode;
+        self
     }
 
     /// 计算该描述对应的 RGBA8 像素字节长度，并校验尺寸合法性与乘法不溢出。
@@ -2917,12 +2940,11 @@ impl Renderer {
             self.external_slots.release(slot);
             return Err(error);
         }
-        if let Err(error) = self.pipelines.bind_external_texture(
-            &self.gpu,
-            slot,
-            texture.view,
-            self.pipelines.sampler,
-        ) {
+        let sampler = self.pipelines.sampler_for(desc.filter, desc.address_mode);
+        if let Err(error) =
+            self.pipelines
+                .bind_external_texture(&self.gpu, slot, texture.view, sampler)
+        {
             // SAFETY: 描述符绑定失败，无帧引用该纹理，可立即销毁。
             unsafe { texture.destroy(&self.gpu) };
             self.external_slots.release(slot);
@@ -2930,6 +2952,36 @@ impl Renderer {
         }
         self.managed_external.insert(slot, texture);
         Ok(slot)
+    }
+
+    /// 动态切换已托管外部 RGBA8 纹理槽的采样过滤与 UV 寻址模式（零像素重传）。
+    ///
+    /// # Errors
+    /// 当 `slot` 非托管外部槽位时返回 [`GpuError::InvalidArgument`]；底层描述符更新失败时透传 [`GpuError`]。
+    pub fn set_external_texture_sampler(
+        &mut self,
+        slot: u32,
+        filter: crate::pipeline::ExternalTextureFilter,
+        address_mode: crate::pipeline::TextureAddressMode,
+    ) -> Result<(), GpuError> {
+        if !ExternalTextureSlots::owns(slot) {
+            return Err(GpuError::InvalidArgument(format!(
+                "bindless slot {slot} is not an external texture slot ({}..{})",
+                crate::pipeline::EXTERNAL_TEXTURE_BASE,
+                crate::pipeline::MAX_RGBA_BINDLESS_SLOTS
+            )));
+        }
+        let Some(texture) = self.managed_external.get_mut(&slot) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "bindless slot {slot} is not a managed external texture"
+            )));
+        };
+        let sampler = self.pipelines.sampler_for(filter, address_mode);
+        self.pipelines
+            .bind_external_texture(&self.gpu, slot, texture.view, sampler)?;
+        texture.desc.filter = filter;
+        texture.desc.address_mode = address_mode;
+        Ok(())
     }
 
     /// 对已托管外部 RGBA8 纹理槽执行同尺寸原地像素覆写。

@@ -261,7 +261,17 @@ pub struct OffscreenTestHarness<A: Application> {
     atlases: Arc<AtlasSet>,
     theme_driver: ThemeTransitionDriver,
     on_before_render: Option<BeforeRenderHookFn<A>>,
-    external_gpu_slots: FxHashMap<ExternalTextureHandle, (u32, u32, u32, bool)>,
+    external_gpu_slots: FxHashMap<
+        ExternalTextureHandle,
+        (
+            u32,
+            u32,
+            u32,
+            bool,
+            unbound_gpu::ExternalTextureFilter,
+            unbound_gpu::TextureAddressMode,
+        ),
+    >,
     bc7_fallback_pages: FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     bc7_fallback_standalone: FxHashMap<AssetId, u32>,
     scene_generation: u64,
@@ -553,13 +563,17 @@ impl<A: Application> OffscreenTestHarness<A> {
                     width,
                     height,
                     srgb,
+                    filter,
+                    address_mode,
                     rgba,
                 } => {
-                    let desc = ManagedExternalTextureDesc::new(width, height, srgb);
+                    let desc = ManagedExternalTextureDesc::new(width, height, srgb)
+                        .with_filter(filter)
+                        .with_address_mode(address_mode);
                     match renderer.upload_external_rgba8(desc, &rgba) {
                         Ok(slot) => {
                             self.external_gpu_slots
-                                .insert(handle, (slot, width, height, srgb));
+                                .insert(handle, (slot, width, height, srgb, filter, address_mode));
                             self.runtime
                                 .asset_hub_mut()
                                 .commit_external_texture_slot(handle, Ok(slot));
@@ -579,7 +593,7 @@ impl<A: Application> OffscreenTestHarness<A> {
                     height,
                     rgba,
                 } => {
-                    let Some((slot, cur_w, cur_h, srgb)) =
+                    let Some((slot, cur_w, cur_h, srgb, filter, address_mode)) =
                         self.external_gpu_slots.get(&handle).copied()
                     else {
                         continue;
@@ -594,11 +608,15 @@ impl<A: Application> OffscreenTestHarness<A> {
                     } else {
                         let _ = renderer.destroy_external_texture(slot);
                         self.external_gpu_slots.remove(&handle);
-                        let desc = ManagedExternalTextureDesc::new(width, height, srgb);
+                        let desc = ManagedExternalTextureDesc::new(width, height, srgb)
+                            .with_filter(filter)
+                            .with_address_mode(address_mode);
                         match renderer.upload_external_rgba8(desc, &rgba) {
                             Ok(new_slot) => {
-                                self.external_gpu_slots
-                                    .insert(handle, (new_slot, width, height, srgb));
+                                self.external_gpu_slots.insert(
+                                    handle,
+                                    (new_slot, width, height, srgb, filter, address_mode),
+                                );
                                 self.runtime
                                     .asset_hub_mut()
                                     .commit_external_texture_slot(handle, Ok(new_slot));
@@ -613,8 +631,25 @@ impl<A: Application> OffscreenTestHarness<A> {
                         needs_rebuild = true;
                     }
                 }
+                ExternalTextureOp::SetSampler {
+                    handle,
+                    filter,
+                    address_mode,
+                } => {
+                    if let Some(entry) = self.external_gpu_slots.get_mut(&handle) {
+                        let slot = entry.0;
+                        if renderer
+                            .set_external_texture_sampler(slot, filter, address_mode)
+                            .is_ok()
+                        {
+                            entry.4 = filter;
+                            entry.5 = address_mode;
+                            needs_rebuild = true;
+                        }
+                    }
+                }
                 ExternalTextureOp::Release { handle } => {
-                    if let Some((slot, _, _, _)) = self.external_gpu_slots.remove(&handle) {
+                    if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
                         let _ = renderer.destroy_external_texture(slot);
                     }
                 }

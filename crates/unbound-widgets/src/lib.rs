@@ -28,6 +28,8 @@ pub mod primitive;
 pub mod procedural_grid;
 pub mod shell;
 pub mod slot_fixture;
+pub mod surface_fill;
+pub mod tiling;
 pub mod title_bar;
 
 pub use slot_fixture::{
@@ -91,11 +93,19 @@ pub use column_header_bar::{
     COLUMN_DEFAULT_MAX_WIDTH, COLUMN_DEFAULT_MIN_WIDTH, COLUMN_DIVIDER_WIDTH,
     COLUMN_FILTER_BUTTON_WIDTH, COLUMN_HEADER_BAR_HEIGHT, COLUMN_RESIZE_HANDLE_WIDTH,
 };
-pub use draw_list::{emit_draw_list, Draw2dCommand};
+pub use draw_list::{emit_draw_list, triangulate_polygon, Draw2dCommand};
 pub use shell::{
     emit_brand_badge, emit_feature_card, emit_hero_backdrop, emit_icon_button,
     emit_shell_icon_primitives, emit_widget_icon_primitives, AppBrandBadgeDesc, FeatureCardDesc,
     HeroBackdropDesc, IconButtonDesc, ShellIcon, ShellIconDesc, WidgetIcon,
+};
+pub use surface_fill::{
+    checkerboard_cell_parity, emit_checkerboard, emit_gradient_surface, CheckerboardDesc,
+    GradientDirection, GradientSurfaceDesc,
+};
+pub use tiling::{
+    compute_tiling_range, emit_tiled_image, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+    MAX_TILING_INSTANCES,
 };
 pub use title_bar::{
     emit_window_caption_buttons, TitleBarChrome, TitleBarDesc, WindowCaptionButton,
@@ -1119,7 +1129,7 @@ impl WidgetOutput {
         self
     }
 
-    /// 判断图元是否引用载荷表（字形、彩色字形、图像、贝塞尔曲线、程序化网格或线性渐变）。
+    /// 判断图元是否引用载荷表（字形、图像、贝塞尔曲线、程序化网格、三角形、渐变或棋盘格）。
     #[must_use]
     pub fn primitive_uses_payload(prim: &GpuPrimitiveInstance) -> bool {
         let uses_by_type = matches!(
@@ -1129,11 +1139,14 @@ impl WidgetOutput {
                 | unbound_gpu::data::PrimType::Image
                 | unbound_gpu::data::PrimType::Curve
                 | unbound_gpu::data::PrimType::ProceduralGrid
+                | unbound_gpu::data::PrimType::Triangle
         );
-        let has_gradient = ((prim.prim_type_and_flags >> 16) as u16
-            & unbound_gpu::data::PrimFlags::GRADIENT_LINEAR.bits())
+        let flags = (prim.prim_type_and_flags >> 16) as u16;
+        let has_payload_flag = (flags
+            & (unbound_gpu::data::PrimFlags::GRADIENT_ANY.bits()
+                | unbound_gpu::data::PrimFlags::CHECKERBOARD.bits()))
             != 0;
-        uses_by_type || has_gradient
+        uses_by_type || has_payload_flag
     }
 
     /// 追加一条局部裁剪节点并返回其局部索引。

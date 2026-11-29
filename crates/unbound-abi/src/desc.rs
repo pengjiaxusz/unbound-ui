@@ -370,6 +370,100 @@ bitflags_like! {
         /// 事件边界与绘制 `z_index` 完全解耦；高 `z_index` 只影响绘制顺序与命中层，
         /// 不再隐含「浮层」语义。
         const PORTAL_ROOT       = 1 << 14;
+        /// `RawNodeDesc::fill` 携带小端打包的直接 sRGB RGBA8 颜色，而非主题令牌。
+        const FILL_RGBA         = 1 << 15;
+        /// `RawNodeDesc::border_color` 携带小端打包的直接 sRGB RGBA8 颜色，而非主题令牌。
+        const BORDER_RGBA       = 1 << 16;
+    }
+}
+
+/// 将 RGBA8 四字节按小端打包为 `u32`（与 GPU 侧 `unpackUnorm4x8` 字节序一致）。
+#[inline]
+#[must_use]
+pub const fn pack_rgba8(rgba: [u8; 4]) -> u32 {
+    (rgba[0] as u32) | ((rgba[1] as u32) << 8) | ((rgba[2] as u32) << 16) | ((rgba[3] as u32) << 24)
+}
+
+/// 将小端打包的 `u32` 解包回 RGBA8 四字节数组。
+#[inline]
+#[must_use]
+pub const fn unpack_rgba8(packed: u32) -> [u8; 4] {
+    [
+        (packed & 0xFF) as u8,
+        ((packed >> 8) & 0xFF) as u8,
+        ((packed >> 16) & 0xFF) as u8,
+        ((packed >> 24) & 0xFF) as u8,
+    ]
+}
+
+/// 节点表面颜色规格：支持语义主题令牌或直接 sRGB RGBA8 颜色共存。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FillColor {
+    /// 主题 LUT 语义令牌索引（`0` 表示透明无填充）。
+    Token(u16),
+    /// 直接 sRGB RGBA8 颜色值 `[r, g, b, a]`。
+    Rgba([u8; 4]),
+}
+
+impl Default for FillColor {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+impl FillColor {
+    /// 透明无颜色常量（等价于 `Token(0)`）。
+    pub const NONE: Self = Self::Token(0);
+
+    /// 以 RGBA8 分量构造直接颜色。
+    #[inline]
+    #[must_use]
+    pub const fn from_rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self::Rgba([r, g, b, a])
+    }
+
+    /// 以不透明 RGB8 分量构造直接颜色（`a = 255`）。
+    #[inline]
+    #[must_use]
+    pub const fn from_rgb(r: u8, g: u8, b: u8) -> Self {
+        Self::Rgba([r, g, b, 255])
+    }
+
+    /// 颜色是否具有可见绘制贡献（非零令牌或非零 Alpha 的 RGBA8）。
+    #[inline]
+    #[must_use]
+    pub const fn is_visible(self) -> bool {
+        match self {
+            Self::Token(tok) => tok != 0,
+            Self::Rgba([_, _, _, a]) => a != 0,
+        }
+    }
+
+    /// 是否为直接 RGBA8 颜色变体。
+    #[inline]
+    #[must_use]
+    pub const fn is_rgba(self) -> bool {
+        matches!(self, Self::Rgba(_))
+    }
+
+    /// 若为主题令牌则返回其原始 `u16` 索引。
+    #[inline]
+    #[must_use]
+    pub const fn as_token(self) -> Option<u16> {
+        match self {
+            Self::Token(tok) => Some(tok),
+            Self::Rgba(_) => None,
+        }
+    }
+
+    /// 若为直接 RGBA8 颜色则返回 `[r, g, b, a]`。
+    #[inline]
+    #[must_use]
+    pub const fn as_rgba(self) -> Option<[u8; 4]> {
+        match self {
+            Self::Rgba(rgba) => Some(rgba),
+            Self::Token(_) => None,
+        }
     }
 }
 
@@ -588,6 +682,7 @@ impl RawNodeDesc {
     #[must_use]
     pub fn fill_token(mut self, token: u32) -> Self {
         self.fill = token;
+        self.flags &= !NodeFlags::FILL_RGBA.bits();
         self
     }
 
@@ -601,7 +696,40 @@ impl RawNodeDesc {
     #[must_use]
     pub fn fill(mut self, token: impl Into<u32>) -> Self {
         self.fill = token.into();
+        self.flags &= !NodeFlags::FILL_RGBA.bits();
         self
+    }
+
+    /// 直接设置任意 sRGB RGBA8 背景填充颜色（与主题令牌共存）。
+    #[must_use]
+    pub fn fill_rgba(mut self, rgba: [u8; 4]) -> Self {
+        self.fill = pack_rgba8(rgba);
+        self.flags |= NodeFlags::FILL_RGBA.bits();
+        self
+    }
+
+    /// 使用 [`FillColor`] 设置背景填充颜色。
+    #[must_use]
+    pub fn fill_color(self, color: FillColor) -> Self {
+        match color {
+            FillColor::Token(tok) => self.fill_token(u32::from(tok)),
+            FillColor::Rgba(rgba) => self.fill_rgba(rgba),
+        }
+    }
+
+    /// 解析当前节点的背景填充颜色规格（自动区分主题令牌与直接 RGBA8）。
+    #[must_use]
+    pub const fn resolved_fill_color(&self) -> FillColor {
+        if (self.flags & NodeFlags::FILL_RGBA.bits()) != 0 {
+            FillColor::Rgba(unpack_rgba8(self.fill))
+        } else {
+            let tok = if self.fill > u16::MAX as u32 {
+                u16::MAX
+            } else {
+                self.fill as u16
+            };
+            FillColor::Token(tok)
+        }
     }
 
     /// 设置弹性增长系数。
@@ -622,7 +750,41 @@ impl RawNodeDesc {
     pub fn border(mut self, color: impl Into<u32>, width: f32) -> Self {
         self.border_color = color.into();
         self.border_width = width;
+        self.flags &= !NodeFlags::BORDER_RGBA.bits();
         self
+    }
+
+    /// 直接设置任意 sRGB RGBA8 边框颜色与线宽。
+    #[must_use]
+    pub fn border_rgba(mut self, rgba: [u8; 4], width: f32) -> Self {
+        self.border_color = pack_rgba8(rgba);
+        self.border_width = width;
+        self.flags |= NodeFlags::BORDER_RGBA.bits();
+        self
+    }
+
+    /// 使用 [`FillColor`] 设置边框颜色与线宽。
+    #[must_use]
+    pub fn border_color_value(self, color: FillColor, width: f32) -> Self {
+        match color {
+            FillColor::Token(tok) => self.border(u32::from(tok), width),
+            FillColor::Rgba(rgba) => self.border_rgba(rgba, width),
+        }
+    }
+
+    /// 解析当前节点的边框颜色规格（自动区分主题令牌与直接 RGBA8）。
+    #[must_use]
+    pub const fn resolved_border_color(&self) -> FillColor {
+        if (self.flags & NodeFlags::BORDER_RGBA.bits()) != 0 {
+            FillColor::Rgba(unpack_rgba8(self.border_color))
+        } else {
+            let tok = if self.border_color > u16::MAX as u32 {
+                u16::MAX
+            } else {
+                self.border_color as u16
+            };
+            FillColor::Token(tok)
+        }
     }
 
     /// 设置绘制层级（>= [`PORTAL_Z_BASE`] 时按 Portal 层抬升表面与命中区域深度）。
@@ -647,6 +809,13 @@ impl RawNodeDesc {
     #[must_use]
     pub fn radius(mut self, r: f32) -> Self {
         self.radius = [r; 4];
+        self
+    }
+
+    /// 分别设置四角独立圆角半径 `[左上, 右上, 右下, 左下]`。
+    #[must_use]
+    pub fn radii(mut self, radii: [f32; 4]) -> Self {
+        self.radius = radii;
         self
     }
 
@@ -910,5 +1079,49 @@ mod tests {
         assert_eq!(e.top, 2.0);
         assert_eq!(e.right, 3.0);
         assert_eq!(e.bottom, 4.0);
+    }
+
+    #[test]
+    fn pack_and_unpack_rgba8_round_trips_little_endian() {
+        let rgba = [0x12, 0x34, 0x56, 0x78];
+        let packed = pack_rgba8(rgba);
+        assert_eq!(packed, 0x7856_3412);
+        assert_eq!(unpack_rgba8(packed), rgba);
+    }
+
+    #[test]
+    fn fill_rgba_and_border_rgba_coexist_with_tokens_without_growing_desc() {
+        let size = core::mem::size_of::<RawNodeDesc>();
+        assert_eq!(size % 8, 0);
+        assert!(size <= 512);
+
+        let rgba_node = RawNodeDesc::container()
+            .fill_rgba([16, 32, 48, 200])
+            .border_rgba([255, 128, 0, 255], 2.0)
+            .radii([0.0, 4.0, 8.0, 12.0]);
+        assert!(rgba_node.has(NodeFlags::FILL_RGBA));
+        assert!(rgba_node.has(NodeFlags::BORDER_RGBA));
+        assert_eq!(
+            rgba_node.resolved_fill_color(),
+            FillColor::Rgba([16, 32, 48, 200])
+        );
+        assert_eq!(
+            rgba_node.resolved_border_color(),
+            FillColor::Rgba([255, 128, 0, 255])
+        );
+        assert_eq!(rgba_node.radius, [0.0, 4.0, 8.0, 12.0]);
+
+        // 切回主题令牌时自动清除直接 RGBA 标志。
+        let token_node = rgba_node.fill(42u32).border(7u32, 1.0);
+        assert!(!token_node.has(NodeFlags::FILL_RGBA));
+        assert!(!token_node.has(NodeFlags::BORDER_RGBA));
+        assert_eq!(token_node.resolved_fill_color(), FillColor::Token(42));
+        assert_eq!(token_node.resolved_border_color(), FillColor::Token(7));
+
+        // 透明色判定。
+        assert!(!FillColor::NONE.is_visible());
+        assert!(!FillColor::from_rgba(255, 255, 255, 0).is_visible());
+        assert!(FillColor::from_rgba(0, 0, 0, 1).is_visible());
+        assert!(FillColor::Token(1).is_visible());
     }
 }

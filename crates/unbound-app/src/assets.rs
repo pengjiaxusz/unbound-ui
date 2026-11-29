@@ -18,7 +18,7 @@ use unbound_asset::{
 use unbound_gpu::atlas::{AtlasKind, AtlasUpload, PAGE_SIZE};
 use unbound_gpu::device::CompressedTextureCapabilities;
 use unbound_gpu::pipeline::EXTERNAL_TEXTURE_BASE;
-use unbound_gpu::VideoUploadTier;
+use unbound_gpu::{ExternalTextureFilter, TextureAddressMode, VideoUploadTier};
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextEngine;
 use unbound_widgets::{ImageAssetResolver, ResolvedImage};
@@ -69,6 +69,10 @@ pub enum ExternalTextureOp {
         height: u32,
         /// 为 `true` 时按 sRGB 采样，否则按线性 UNORM 采样。
         srgb: bool,
+        /// 纹理采样过滤模式（默认线性过滤）。
+        filter: ExternalTextureFilter,
+        /// 纹理 UV 寻址模式（默认边缘钳制）。
+        address_mode: TextureAddressMode,
         /// 紧凑 RGBA8 像素字节（长度等于 `width * height * 4`）。
         rgba: Vec<u8>,
     },
@@ -82,6 +86,15 @@ pub enum ExternalTextureOp {
         height: u32,
         /// 紧凑 RGBA8 像素字节（长度等于 `width * height * 4`）。
         rgba: Vec<u8>,
+    },
+    /// 动态切换已存在外部纹理的采样过滤与 UV 寻址模式（零像素重传）。
+    SetSampler {
+        /// 逻辑句柄。
+        handle: ExternalTextureHandle,
+        /// 目标采样过滤模式。
+        filter: ExternalTextureFilter,
+        /// 目标 UV 寻址模式。
+        address_mode: TextureAddressMode,
     },
     /// 销毁外部纹理并归还其 GPU Bindless 槽位。
     Release {
@@ -403,6 +416,26 @@ impl AssetHub {
         srgb: bool,
         rgba: Vec<u8>,
     ) -> ExternalTextureHandle {
+        self.upload_external_rgba8_with_sampler(
+            width,
+            height,
+            srgb,
+            ExternalTextureFilter::Linear,
+            TextureAddressMode::ClampToEdge,
+            rgba,
+        )
+    }
+
+    /// 提交原始 RGBA8 像素并显式指定采样过滤模式与 UV 寻址模式（支持 `Nearest` 与 `Repeat`）。
+    pub fn upload_external_rgba8_with_sampler(
+        &mut self,
+        width: u32,
+        height: u32,
+        srgb: bool,
+        filter: ExternalTextureFilter,
+        address_mode: TextureAddressMode,
+        rgba: Vec<u8>,
+    ) -> ExternalTextureHandle {
         let handle = ExternalTextureHandle(self.next_external_id);
         self.next_external_id = self.next_external_id.wrapping_add(1).max(1);
         if !validate_rgba8_len(width, height, rgba.len()) {
@@ -430,10 +463,36 @@ impl AssetHub {
             width,
             height,
             srgb,
+            filter,
+            address_mode,
             rgba,
         });
         self.external_dirty = true;
         handle
+    }
+
+    /// 请求动态切换已注册外部纹理的采样过滤与 UV 寻址模式（零像素重传）。
+    pub fn set_external_texture_sampler(
+        &mut self,
+        handle: ExternalTextureHandle,
+        filter: ExternalTextureFilter,
+        address_mode: TextureAddressMode,
+    ) -> bool {
+        let Some(record) = self.external_textures.get(&handle) else {
+            return false;
+        };
+        match record.state {
+            ExternalTextureState::Pending | ExternalTextureState::Ready { .. } => {
+                self.external_ops.push(ExternalTextureOp::SetSampler {
+                    handle,
+                    filter,
+                    address_mode,
+                });
+                self.external_dirty = true;
+                true
+            }
+            ExternalTextureState::Failed | ExternalTextureState::Released => false,
+        }
     }
 
     /// 请求原地更新已注册外部纹理的 RGBA8 像素。
@@ -496,7 +555,8 @@ impl AssetHub {
         // 丢弃该句柄尚未出队的上传或更新操作。
         self.external_ops.retain(|op| match op {
             ExternalTextureOp::Upload { handle: h, .. }
-            | ExternalTextureOp::Update { handle: h, .. } => *h != handle,
+            | ExternalTextureOp::Update { handle: h, .. }
+            | ExternalTextureOp::SetSampler { handle: h, .. } => *h != handle,
             ExternalTextureOp::Release { .. } => true,
         });
         let was_failed = record.state == ExternalTextureState::Failed;
@@ -956,6 +1016,8 @@ mod tests {
                 width: 4,
                 height: 4,
                 srgb: true,
+                filter: ExternalTextureFilter::Linear,
+                address_mode: TextureAddressMode::ClampToEdge,
                 rgba: data,
             } if *h == handle && data.len() == 64
         ));
@@ -1027,5 +1089,45 @@ mod tests {
             Some(ExternalTextureState::Failed)
         );
         assert!(hub.take_external_texture_ops().is_empty());
+    }
+
+    #[test]
+    fn external_texture_sampler_filter_and_repeat_mode_propagate_through_ops() {
+        let mut hub = AssetHub::new();
+        let h = hub.upload_external_rgba8_with_sampler(
+            2,
+            2,
+            true,
+            ExternalTextureFilter::Nearest,
+            TextureAddressMode::Repeat,
+            vec![255u8; 16],
+        );
+        let ops = hub.take_external_texture_ops();
+        assert_eq!(ops.len(), 1);
+        assert!(matches!(
+            &ops[0],
+            ExternalTextureOp::Upload {
+                handle,
+                filter: ExternalTextureFilter::Nearest,
+                address_mode: TextureAddressMode::Repeat,
+                ..
+            } if *handle == h
+        ));
+
+        hub.commit_external_texture_slot(h, Ok(50));
+        assert!(hub.set_external_texture_sampler(
+            h,
+            ExternalTextureFilter::Linear,
+            TextureAddressMode::ClampToEdge,
+        ));
+        let ops2 = hub.take_external_texture_ops();
+        assert_eq!(
+            ops2,
+            vec![ExternalTextureOp::SetSampler {
+                handle: h,
+                filter: ExternalTextureFilter::Linear,
+                address_mode: TextureAddressMode::ClampToEdge,
+            }]
+        );
     }
 }

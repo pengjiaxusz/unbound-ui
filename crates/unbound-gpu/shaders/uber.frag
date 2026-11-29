@@ -86,7 +86,7 @@ void main() {
     uint flags = (type_flags >> 16) & 0xFFFFu;
     uint clip_idx = v_tokens.w;
 
-    vec4 fill = theme_color(v_tokens.x);
+    vec4 fill = resolve_color(v_tokens.x, (flags & FLAG_DIRECT_RGBA_FILL) != 0u);
     float opacity = v_opacity;
 
     vec2 size = max(v_size, vec2(1e-4));
@@ -150,6 +150,20 @@ void main() {
         vec4 g = gradient_color(pl, t);
         // 叠加 1 LSB 蓝噪声抖动：在线性交换链上，8 位输出量化会使长渐变出现马赫带。
         surface = vec4(g.rgb + gradient_dither(gl_FragCoord.xy), g.a * self_alpha);
+    }
+
+    // ---- 像素级正方形程序化棋盘格 ----------------------------------------
+    //
+    // 基于图元局部逻辑像素坐标 `v_local` 计算棋盘格索引，不随窗口或容器宽高比拉伸变形。
+    if (prim_type == PRIM_ROUNDED_RECT && (flags & FLAG_CHECKERBOARD) != 0u) {
+        Payload pl = PayloadBuf(pc.payloads_bda).p[v_misc.x];
+        float cell_size = max(pl.p1.x, 1.0);
+        vec2 cell = floor((v_local - pl.p0) / cell_size);
+        float parity = mod(cell.x + cell.y, 2.0);
+        vec4 ca = unpack_srgb_rgba8(pl.extra);
+        vec4 cb = unpack_srgb_rgba8(pl.flags);
+        vec4 chosen = mix(ca, cb, step(0.5, parity));
+        surface = vec4(chosen.rgb, chosen.a * self_alpha);
     }
 
     if (prim_type == PRIM_GLYPH || prim_type == PRIM_GLYPH_COLOR || prim_type == PRIM_IMAGE) {
@@ -280,10 +294,43 @@ void main() {
             ? step(d, w)
             : clamp((w - d) / aa + 0.5, 0.0, 1.0);
         surface = vec4(fill.rgb, fill.a * cov);
+    } else if (prim_type == PRIM_TRIANGLE) {
+        // 任意填充三角形：内部共享边采用严格左上角半平面归属规则（零缝隙、零双重混合），
+        // 外轮廓边（`pl.flags` 低 3 位标记）使用 1px 解析抗锯齿。
+        Payload pl = PayloadBuf(pc.payloads_bda).p[v_misc.x];
+        vec2 e0 = pl.p1 - pl.p0;
+        vec2 e1 = pl.p2 - pl.p1;
+        vec2 e2 = pl.p0 - pl.p2;
+        float area2 = e0.x * (pl.p2.y - pl.p0.y) - e0.y * (pl.p2.x - pl.p0.x);
+        float sgn = area2 >= 0.0 ? 1.0 : -1.0;
+
+        float c0 = sgn * (e0.x * (v_local.y - pl.p0.y) - e0.y * (v_local.x - pl.p0.x));
+        float c1 = sgn * (e1.x * (v_local.y - pl.p1.y) - e1.y * (v_local.x - pl.p1.x));
+        float c2 = sgn * (e2.x * (v_local.y - pl.p2.y) - e2.y * (v_local.x - pl.p2.x));
+
+        vec2 ne0 = sgn * e0;
+        vec2 ne1 = sgn * e1;
+        vec2 ne2 = sgn * e2;
+        bool tl0 = (ne0.y > 0.0) || (ne0.y == 0.0 && ne0.x > 0.0);
+        bool tl1 = (ne1.y > 0.0) || (ne1.y == 0.0 && ne1.x > 0.0);
+        bool tl2 = (ne2.y > 0.0) || (ne2.y == 0.0 && ne2.x > 0.0);
+
+        float cov0 = ((pl.flags & 1u) != 0u)
+            ? clamp(0.5 + (c0 / max(length(e0), 1e-6)) / aa, 0.0, 1.0)
+            : ((c0 > 0.0 || (c0 == 0.0 && tl0)) ? 1.0 : 0.0);
+        float cov1 = ((pl.flags & 2u) != 0u)
+            ? clamp(0.5 + (c1 / max(length(e1), 1e-6)) / aa, 0.0, 1.0)
+            : ((c1 > 0.0 || (c1 == 0.0 && tl1)) ? 1.0 : 0.0);
+        float cov2 = ((pl.flags & 4u) != 0u)
+            ? clamp(0.5 + (c2 / max(length(e2), 1e-6)) / aa, 0.0, 1.0)
+            : ((c2 > 0.0 || (c2 == 0.0 && tl2)) ? 1.0 : 0.0);
+
+        float tri_cov = min(cov0, min(cov1, cov2));
+        surface = vec4(fill.rgb, fill.a * tri_cov);
     } else if (prim_type == PRIM_STROKE) {
         // 描边即无填充的边框：颜色存放在边框令牌中，填充令牌保持为“无”，
         // 与有边框无内部填充的圆角矩形完全一致。
-        vec4 stroke = theme_color(v_tokens.y);
+        vec4 stroke = resolve_color(v_tokens.y, (flags & FLAG_DIRECT_RGBA_BORDER) != 0u);
         float bw = max(v_border_pad.x, 0.5);
         float outer = self_alpha;
         float inner = coverage_from_sd(sd + bw, aa);
@@ -294,7 +341,7 @@ void main() {
         //
         // 外环覆盖率为 `self_alpha - inner_a` 而非 `1 - inner_a`：在图元外部 `inner_a` 为 0，
         // `1 - inner_a` 会把边框颜色涂满矩形周围的整个区域。
-        vec4 border = theme_color(v_tokens.y);
+        vec4 border = resolve_color(v_tokens.y, (flags & FLAG_DIRECT_RGBA_BORDER) != 0u);
         float inner_a = coverage_from_sd(sd + v_border_pad.x, aa);
         float fill_a = surface.a * inner_a;
         float border_a = border.a * max(self_alpha - inner_a, 0.0);

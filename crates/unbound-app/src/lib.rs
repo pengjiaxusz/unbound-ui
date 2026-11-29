@@ -125,8 +125,13 @@ pub use testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use theme_driver::{
     make_theme_snapshot_key, ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver,
 };
+pub use unbound_abi::FillColor;
 pub use unbound_input::CustomCursorId;
-pub use unbound_widgets::{emit_draw_list, Draw2dCommand};
+pub use unbound_widgets::{
+    emit_checkerboard, emit_draw_list, emit_gradient_surface, emit_tiled_image,
+    triangulate_polygon, CheckerboardDesc, Draw2dCommand, GradientDirection, GradientSurfaceDesc,
+    TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+};
 
 /// 将输入层 [`CursorKind`] 映射为平台层 [`unbound_platform::CursorIcon`]。
 #[must_use]
@@ -154,7 +159,9 @@ pub use unbound_asset::{
     UploadPacingBudget,
 };
 pub use unbound_gpu::device::{CompressedTextureBackend, CompressedTextureCapabilities};
-pub use unbound_gpu::{ImageChannelMask, VideoUploadTier};
+pub use unbound_gpu::{
+    ExternalTextureFilter, ImageChannelMask, TextureAddressMode, VideoUploadTier,
+};
 pub use unbound_input::{FocusGroup, FocusGroupMode, RovingKey, RovingOrientation};
 pub use unbound_platform::WindowBackdropMaterial;
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
@@ -2096,6 +2103,14 @@ pub struct ExternalTextureDesc {
     pub enable_alpha: bool,
     /// 图像是否接受指针点击。
     pub interactive: bool,
+    /// 外部纹理采样过滤模式（默认线性过滤）。
+    pub filter: unbound_gpu::ExternalTextureFilter,
+    /// 外部纹理 UV 寻址模式（默认边缘钳制，可切换 `Repeat` 零缝隙平铺）。
+    pub address_mode: unbound_gpu::TextureAddressMode,
+    /// 外部纹理无限平铺模式（默认不平铺）。
+    pub tiling_mode: unbound_widgets::TilingMode,
+    /// 可选显式平铺裁剪视口（为 `None` 时默认使用当前控件布局矩形）。
+    pub tiling_viewport: Option<Rect>,
 }
 
 impl ExternalTextureDesc {
@@ -2123,7 +2138,21 @@ impl ExternalTextureDesc {
             channel_mask: unbound_gpu::ImageChannelMask::Rgba,
             enable_alpha: true,
             interactive: false,
+            filter: unbound_gpu::ExternalTextureFilter::Linear,
+            address_mode: unbound_gpu::TextureAddressMode::ClampToEdge,
+            tiling_mode: unbound_widgets::TilingMode::None,
+            tiling_viewport: None,
         }
+    }
+
+    /// 构造显式零圆角直角铺满的外部纹理描述符（`radius = [0.0; 4]`）。
+    #[must_use]
+    pub const fn sharp(
+        handle: ExternalTextureHandle,
+        size: Vec2,
+        fit: unbound_widgets::ObjectFit,
+    ) -> Self {
+        Self::new(handle, size, fit).with_radius(0.0)
     }
 
     /// Set an explicit normalized sampling UV sub-rectangle.
@@ -2237,6 +2266,40 @@ impl ExternalTextureDesc {
         self.interactive = interactive;
         self
     }
+
+    /// 将四角圆角半径显式清零，以直角铺满目标区域。
+    #[must_use]
+    pub const fn with_sharp_corners(self) -> Self {
+        self.with_radius(0.0)
+    }
+
+    /// 设置外部纹理采样过滤模式。
+    #[must_use]
+    pub const fn with_filter(mut self, filter: unbound_gpu::ExternalTextureFilter) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// 设置外部纹理 UV 寻址模式（`ClampToEdge` 或 `Repeat`）。
+    #[must_use]
+    pub const fn with_address_mode(mut self, mode: unbound_gpu::TextureAddressMode) -> Self {
+        self.address_mode = mode;
+        self
+    }
+
+    /// 设置外部纹理无限平铺模式。
+    #[must_use]
+    pub const fn with_tiling_mode(mut self, mode: unbound_widgets::TilingMode) -> Self {
+        self.tiling_mode = mode;
+        self
+    }
+
+    /// 设置外部纹理平铺裁剪视口（不设置时默认取控件自身布局矩形）。
+    #[must_use]
+    pub const fn with_tiling_viewport(mut self, viewport: Rect) -> Self {
+        self.tiling_viewport = Some(viewport);
+        self
+    }
 }
 
 /// Convert a finite non-identity `RawNodeDesc::transform` array into an `Affine2`.
@@ -2283,16 +2346,21 @@ pub enum WidgetSpec {
     },
     /// Single-line colored `TextSpan` rich text widget.
     RichTextLine(unbound_widgets::RichTextLineDesc),
-    /// 容器或卡片表面背景、边框与阴影图元。
+    /// 容器或卡片表面背景、边框与阴影图元（支持主题令牌或任意 RGBA8 填充）。
     BoxSurface {
-        fill: u16,
-        border: u16,
+        fill: unbound_abi::FillColor,
+        border: unbound_abi::FillColor,
         border_width: f32,
         radii: [f32; 4],
         shadow_blur: f32,
+        opacity: f32,
         z: u16,
         hit_scrim: bool,
     },
+    /// 四向自定义双色 GPU 渐变表面。
+    GradientSurface(unbound_widgets::GradientSurfaceDesc),
+    /// 严格像素级正方形程序化棋盘格表面。
+    Checkerboard(unbound_widgets::CheckerboardDesc),
     /// 可交互容器的纯命中区域注册（不发射绘制图元，直接绑定容器逻辑键）。
     InteractiveHit { z: u16, cursor: CursorKind },
     /// 轻量级 2D 批量绘制列表（单个 Taffy 节点承载任意数量 2D 原语，零子节点开销）。
@@ -3178,8 +3246,10 @@ impl<'a> ViewBuilder<'a> {
         desc: RawNodeDesc,
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
-        let has_surface = desc.fill != 0
-            || (desc.border_width > 0.0 && desc.border_color != 0)
+        let fill_color = desc.resolved_fill_color();
+        let border_color = desc.resolved_border_color();
+        let has_surface = fill_color.is_visible()
+            || (desc.border_width > 0.0 && border_color.is_visible())
             || desc.shadow_blur > 0.0;
         let is_interactive = desc.has(NodeFlags::INTERACTIVE);
         let next_z_base = if desc.z_index >= PORTAL_Z_BASE {
@@ -3218,18 +3288,19 @@ impl<'a> ViewBuilder<'a> {
             let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
             let surface_z = next_z_base.saturating_add(depth_z);
             let hit_scrim = i32::from(next_z_base) >= PORTAL_Z_BASE
-                && desc.fill == u32::from(unbound_theme::Token::SCRIM.raw());
+                && fill_color == unbound_abi::FillColor::Token(unbound_theme::Token::SCRIM.raw());
             self.pending.push(PendingWidget {
                 key: effective_key
                     .wrapping_mul(0x9E37_79B9_7F4A_7C15)
                     .wrapping_add(1),
                 node,
                 spec: WidgetSpec::BoxSurface {
-                    fill: u16::try_from(desc.fill).unwrap_or(u16::MAX),
-                    border: u16::try_from(desc.border_color).unwrap_or(u16::MAX),
+                    fill: fill_color,
+                    border: border_color,
                     border_width: desc.border_width,
                     radii: desc.radius,
                     shadow_blur: desc.shadow_blur,
+                    opacity: desc.opacity,
                     z: surface_z,
                     hit_scrim,
                 },
@@ -3317,6 +3388,11 @@ impl<'a> ViewBuilder<'a> {
             WidgetSpec::ProceduralGrid(grid) => (grid.rect.width() > 0.0
                 || grid.rect.height() > 0.0)
                 .then_some(Vec2::new(grid.rect.width(), grid.rect.height())),
+            WidgetSpec::GradientSurface(grad) => (grad.rect.width() > 0.0
+                || grad.rect.height() > 0.0)
+                .then_some(Vec2::new(grad.rect.width(), grad.rect.height())),
+            WidgetSpec::Checkerboard(cb) => (cb.rect.width() > 0.0 || cb.rect.height() > 0.0)
+                .then_some(Vec2::new(cb.rect.width(), cb.rect.height())),
             WidgetSpec::ExternalImage(desc) => {
                 Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
             }
@@ -3764,6 +3840,54 @@ impl<'a> ViewBuilder<'a> {
         desc: unbound_widgets::ProceduralGridDesc,
     ) -> NodeId {
         self.widget(key, layout, WidgetSpec::ProceduralGrid(desc))
+    }
+
+    /// 声明式四向自定义双色 GPU 渐变表面。
+    pub fn gradient_surface(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::GradientSurfaceDesc,
+    ) -> NodeId {
+        let mut node_desc = RawNodeDesc::container();
+        if desc.rect.width() > 0.0 {
+            node_desc = node_desc.width(Dim::px(desc.rect.width()));
+        }
+        if desc.rect.height() > 0.0 {
+            node_desc = node_desc.height(Dim::px(desc.rect.height()));
+        }
+        self.gradient_surface_with_layout(key, node_desc, desc)
+    }
+
+    /// 带自定义布局描述符的声明式四向自定义双色 GPU 渐变表面。
+    pub fn gradient_surface_with_layout(
+        &mut self,
+        key: u64,
+        layout: RawNodeDesc,
+        desc: unbound_widgets::GradientSurfaceDesc,
+    ) -> NodeId {
+        self.widget(key, layout, WidgetSpec::GradientSurface(desc))
+    }
+
+    /// 声明式严格像素级正方形程序化棋盘格表面。
+    pub fn checkerboard(&mut self, key: u64, desc: unbound_widgets::CheckerboardDesc) -> NodeId {
+        let mut node_desc = RawNodeDesc::container();
+        if desc.rect.width() > 0.0 {
+            node_desc = node_desc.width(Dim::px(desc.rect.width()));
+        }
+        if desc.rect.height() > 0.0 {
+            node_desc = node_desc.height(Dim::px(desc.rect.height()));
+        }
+        self.checkerboard_with_layout(key, node_desc, desc)
+    }
+
+    /// 带自定义布局描述符的声明式严格像素级正方形程序化棋盘格表面。
+    pub fn checkerboard_with_layout(
+        &mut self,
+        key: u64,
+        layout: RawNodeDesc,
+        desc: unbound_widgets::CheckerboardDesc,
+    ) -> NodeId {
+        self.widget(key, layout, WidgetSpec::Checkerboard(desc))
     }
 
     /// 声明式外部纹理图像控件：外部纹理未就绪时自动绘制同尺寸占位框，就绪后绑定真实外部槽位与 UV。
@@ -8806,6 +8930,12 @@ impl<A: Application> AppRuntime<A> {
                     WidgetSpec::ProceduralGrid(grid) => (grid.rect.width() > 0.0
                         || grid.rect.height() > 0.0)
                         .then_some(Vec2::new(grid.rect.width(), grid.rect.height())),
+                    WidgetSpec::GradientSurface(grad) => (grad.rect.width() > 0.0
+                        || grad.rect.height() > 0.0)
+                        .then_some(Vec2::new(grad.rect.width(), grad.rect.height())),
+                    WidgetSpec::Checkerboard(cb) => (cb.rect.width() > 0.0
+                        || cb.rect.height() > 0.0)
+                        .then_some(Vec2::new(cb.rect.width(), cb.rect.height())),
                     WidgetSpec::ExternalImage(desc) => {
                         Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
                     }
@@ -9217,6 +9347,30 @@ impl<A: Application> AppRuntime<A> {
                     let out = unbound_widgets::emit_procedural_grid(&desc);
                     self.collector.push(entry.key, out);
                 }
+                WidgetSpec::GradientSurface(desc) => {
+                    let mut desc = *desc;
+                    if rect.width() > 0.0 && rect.height() > 0.0 {
+                        desc.rect = rect;
+                    }
+                    if desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
+                        continue;
+                    }
+                    desc.z = entry.z_base.saturating_add(desc.z);
+                    let out = unbound_widgets::emit_gradient_surface(&desc);
+                    self.collector.push(entry.key, out);
+                }
+                WidgetSpec::Checkerboard(desc) => {
+                    let mut desc = *desc;
+                    if rect.width() > 0.0 && rect.height() > 0.0 {
+                        desc.rect = rect;
+                    }
+                    if desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
+                        continue;
+                    }
+                    desc.z = entry.z_base.saturating_add(desc.z);
+                    let out = unbound_widgets::emit_checkerboard(&desc);
+                    self.collector.push(entry.key, out);
+                }
                 WidgetSpec::ExternalImage(ext) => {
                     let draw_rect = if rect.width() > 0.0 && rect.height() > 0.0 {
                         rect
@@ -9224,6 +9378,50 @@ impl<A: Application> AppRuntime<A> {
                         Rect::new(rect.origin.x, rect.origin.y, ext.size.x, ext.size.y)
                     };
                     let resolved_slot = self.asset_hub.external_texture_slot(ext.handle);
+                    let sample_uv = ext.sample_uv.or_else(|| {
+                        let crop = ext.crop_rect?;
+                        let (_, w, h) = resolved_slot?;
+                        if w == 0 || h == 0 {
+                            return None;
+                        }
+                        Some(Rect::new(
+                            crop.origin.x / w as f32,
+                            crop.origin.y / h as f32,
+                            crop.size.x / w as f32,
+                            crop.size.y / h as f32,
+                        ))
+                    });
+                    if ext.tiling_mode != unbound_widgets::TilingMode::None {
+                        if let Some((slot, _, _)) = resolved_slot {
+                            let viewport = ext.tiling_viewport.unwrap_or(draw_rect);
+                            let tiled_desc = unbound_widgets::TiledImageDesc {
+                                tile_rect: draw_rect,
+                                viewport,
+                                texture_layer: slot,
+                                tiling_mode: ext.tiling_mode,
+                                address_mode: ext.address_mode,
+                                rotation: ext.rotation,
+                                flip_x: ext.flip_x,
+                                flip_y: ext.flip_y,
+                                sample_uv,
+                                tint: ext.tint,
+                                channel_mask: ext.channel_mask,
+                                enable_alpha: ext.enable_alpha,
+                                opacity: 1.0,
+                                z: entry.z_base.saturating_add(ext.z),
+                            };
+                            let (out, local_tf) = unbound_widgets::emit_tiled_image(&tiled_desc);
+                            if let Some(affine) = local_tf {
+                                self.collector
+                                    .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+                            }
+                            self.collector.push(entry.key, out);
+                            if local_tf.is_some() {
+                                self.collector.pop_transform();
+                            }
+                            continue;
+                        }
+                    }
                     let mut desc = if let Some((slot, w, h)) = resolved_slot {
                         unbound_widgets::ImageDesc::new(
                             draw_rect,
@@ -9242,19 +9440,7 @@ impl<A: Application> AppRuntime<A> {
                     desc.channel_mask = ext.channel_mask;
                     desc.enable_alpha = ext.enable_alpha;
                     desc.interactive = ext.interactive;
-                    desc.sample_uv = ext.sample_uv.or_else(|| {
-                        let crop = ext.crop_rect?;
-                        let (_, w, h) = resolved_slot?;
-                        if w == 0 || h == 0 {
-                            return None;
-                        }
-                        Some(Rect::new(
-                            crop.origin.x / w as f32,
-                            crop.origin.y / h as f32,
-                            crop.size.x / w as f32,
-                            crop.size.y / h as f32,
-                        ))
-                    });
+                    desc.sample_uv = sample_uv;
                     desc.z = entry.z_base.saturating_add(ext.z);
                     let out = unbound_widgets::emit_image_with_assets(
                         entry.key,
@@ -10533,15 +10719,15 @@ impl<A: Application> AppRuntime<A> {
                     border_width,
                     radii,
                     shadow_blur,
+                    opacity,
                     z,
                     hit_scrim,
                 } => {
                     if rect.width() > 0.0 && rect.height() > 0.0 {
                         let mut primitives = Vec::with_capacity(2);
-                        let fill_tok = unbound_theme::Token::new(*fill);
-                        let border_tok = unbound_theme::Token::new(*border);
+                        let clamped_opacity = opacity.clamp(0.0, 1.0);
                         if *shadow_blur > 0.0 {
-                            primitives.push(unbound_widgets::primitive::instance(
+                            let mut shadow = unbound_widgets::primitive::instance(
                                 rect,
                                 *radii,
                                 unbound_theme::Token::NONE,
@@ -10551,19 +10737,75 @@ impl<A: Application> AppRuntime<A> {
                                 PrimType::Shadow,
                                 SubElement::Shadow,
                                 *z,
-                            ));
+                            );
+                            shadow.z_and_opacity =
+                                GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
+                            primitives.push(shadow);
                         }
-                        primitives.push(unbound_widgets::primitive::instance(
+                        let mut extra_flags = unbound_gpu::PrimFlags::EMPTY;
+                        let (fill_word, fill_tok) = match *fill {
+                            unbound_abi::FillColor::Token(tok) => {
+                                (u32::from(tok), unbound_theme::Token::new(tok))
+                            }
+                            unbound_abi::FillColor::Rgba(rgba) => {
+                                extra_flags =
+                                    extra_flags | unbound_gpu::PrimFlags::DIRECT_RGBA_FILL;
+                                (unbound_gpu::pack_rgba8(rgba), unbound_theme::Token::NONE)
+                            }
+                        };
+                        let (border_word, border_tok, eff_border_width) = match *border {
+                            unbound_abi::FillColor::Token(tok) => {
+                                let t = unbound_theme::Token::new(tok);
+                                let bw = if t == unbound_theme::Token::NONE {
+                                    0.0
+                                } else {
+                                    border_width.max(0.0)
+                                };
+                                (u32::from(tok), t, bw)
+                            }
+                            unbound_abi::FillColor::Rgba(rgba) => {
+                                extra_flags =
+                                    extra_flags | unbound_gpu::PrimFlags::DIRECT_RGBA_BORDER;
+                                let bw = if rgba[3] == 0 {
+                                    0.0
+                                } else {
+                                    border_width.max(0.0)
+                                };
+                                (
+                                    unbound_gpu::pack_rgba8(rgba),
+                                    unbound_theme::Token::NONE,
+                                    bw,
+                                )
+                            }
+                        };
+                        let mut surface = unbound_widgets::primitive::instance(
                             rect,
                             *radii,
                             fill_tok,
                             border_tok,
-                            *border_width,
+                            eff_border_width,
                             0.0,
                             PrimType::RoundedRect,
                             SubElement::Background,
                             *z,
-                        ));
+                        );
+                        surface.fill_token_or_uv = fill_word;
+                        surface.border_token_or_tex = border_word;
+                        surface.set_border_width(eff_border_width);
+                        if extra_flags != unbound_gpu::PrimFlags::EMPTY {
+                            surface.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+                                PrimType::RoundedRect,
+                                unbound_gpu::BlendMode::Normal,
+                                unbound_gpu::PrimFlags::with_sub(
+                                    SubElement::Background,
+                                    extra_flags,
+                                )
+                                .bits(),
+                            );
+                        }
+                        surface.z_and_opacity =
+                            GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
+                        primitives.push(surface);
                         let hit = if *hit_scrim {
                             Some(unbound_input::HitRegion::new(
                                 entry.key,
