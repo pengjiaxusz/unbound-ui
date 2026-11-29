@@ -606,7 +606,8 @@ pub use dock::{
     DockState, DockTab, DockTokens, DockTree, DockZone,
 };
 pub use docking_overlay::{
-    clamp_rect_to_bounds, elide_hint_label, emit_docking_overlay, emit_drag_proxy,
+    clamp_rect_to_bounds, elide_hint_label, emit_docking_overlay, emit_docking_overlay_with_text,
+    emit_drag_proxy, emit_drag_proxy_with_text,
     layout_hint_pill, resolve_candidates, DockCandidatePane, DockCandidateWindow, DockDragProxy,
     DockDragSource, DockDropKind, DockDropSemantic, DockDropTarget, DockEdge, DockOverlayState,
     DockOverlayTokens, ALLOWED_FILL_ALPHA, BLOCKED_FILL_ALPHA, HINT_PILL_HEIGHT,
@@ -742,7 +743,8 @@ pub use split_button::{
     DROPDOWN_WIDTH,
 };
 pub use split_pane::{
-    emit_split_pane, emit_split_pane_panes, reduce_split_key, SplitKey, SplitLayout, SplitPaneDesc,
+    emit_split_pane, emit_split_pane_panes, reduce_split_key, SplitKey, SplitLayout, SplitPane,
+    SplitPaneDesc,
     SplitPaneState, SplitPaneTokens, SplitSide,
 };
 pub use stepper::{emit_stepper, StepItem, StepStatus, StepperDesc, StepperOrientation};

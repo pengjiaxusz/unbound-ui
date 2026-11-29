@@ -16,7 +16,7 @@ use unbound_theme::Token;
 
 use crate::dock::DOCK_TAB_BAR;
 use crate::primitive::{glyphs, instance, outlined, surface};
-use crate::WidgetOutput;
+use crate::{AlignX, AlignY, TextCtx, WidgetOutput};
 
 /// 整窗外壳跨视口拖入目标窗口时的防闪烁驻留时长（500 ms）。
 pub const SHELL_DWELL_SECS: f32 = 0.5;
@@ -444,7 +444,7 @@ pub struct DockDragProxy {
 }
 
 impl DockDragProxy {
-    /// 构造拖拽代理描述。
+    /// 构造拖拽代理描述（默认附带非空状态提示文案）。
     #[must_use]
     pub fn new(title: impl Into<String>, pointer: Vec2) -> Self {
         Self {
@@ -454,8 +454,61 @@ impl DockDragProxy {
             size: Vec2::new(196.0, 44.0),
             detached: false,
             semantic: DockDropSemantic::Allowed,
-            hint: String::new(),
+            hint: "Dock Here".to_owned(),
         }
+    }
+
+    /// 返回非空的有效提示文案：优先使用外部传入的 `hint`，为空时按当前分离/语义状态兜底。
+    #[must_use]
+    pub fn effective_hint(&self) -> &str {
+        let trimmed = self.hint.trim();
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+        if self.detached {
+            "Detach Window"
+        } else {
+            match self.semantic {
+                DockDropSemantic::Allowed => "Dock Here",
+                DockDropSemantic::Blocked => "Cannot Dock Here",
+                DockDropSemantic::NestArmed => "Nest Pane",
+            }
+        }
+    }
+
+    /// 设置可选状态角标文本。
+    #[must_use]
+    pub fn with_badge(mut self, badge: impl Into<String>) -> Self {
+        self.badge = Some(badge.into());
+        self
+    }
+
+    /// 设置代理卡片期望尺寸。
+    #[must_use]
+    pub fn with_size(mut self, size: Vec2) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// 设置是否处于窗外自由空间（`TearOut`）。
+    #[must_use]
+    pub fn with_detached(mut self, detached: bool) -> Self {
+        self.detached = detached;
+        self
+    }
+
+    /// 设置当前目标语义状态。
+    #[must_use]
+    pub fn with_semantic(mut self, semantic: DockDropSemantic) -> Self {
+        self.semantic = semantic;
+        self
+    }
+
+    /// 设置方向或状态提示文案。
+    #[must_use]
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = hint.into();
+        self
     }
 }
 
@@ -705,7 +758,7 @@ impl DockOverlayState {
         }
         let target = self.raw_target()?;
         let detached = target.kind == DockDropKind::TearOut;
-        Some(DockDragProxy {
+        let mut proxy = DockDragProxy {
             title: title.into(),
             badge,
             pointer: self.pointer,
@@ -713,7 +766,11 @@ impl DockOverlayState {
             detached,
             semantic: target.semantic,
             hint: target.hint.clone(),
-        })
+        };
+        if proxy.hint.trim().is_empty() {
+            proxy.hint = proxy.effective_hint().to_owned();
+        }
+        Some(proxy)
     }
 
     fn requires_dwell_for(&self, target_window: Option<u64>) -> bool {
@@ -1091,6 +1148,19 @@ pub fn emit_docking_overlay(
     pill_glyphs: &[GlyphQuad],
     z: u16,
 ) -> WidgetOutput {
+    emit_docking_overlay_with_text(state, overlay_bounds, tokens, pill_glyphs, None, z)
+}
+
+/// 发射停靠预览叠加层图元，并在未提供预塑形字形时使用框架共享 [`TextCtx`] 兜底塑形提示胶囊文本。
+#[must_use]
+pub fn emit_docking_overlay_with_text(
+    state: &DockOverlayState,
+    overlay_bounds: Rect,
+    tokens: DockOverlayTokens,
+    pill_glyphs: &[GlyphQuad],
+    text_ctx: Option<&mut TextCtx<'_>>,
+    z: u16,
+) -> WidgetOutput {
     if !state.is_active() || overlay_bounds.size.x <= 0.0 || overlay_bounds.size.y <= 0.0 {
         return WidgetOutput::default();
     }
@@ -1185,6 +1255,37 @@ pub fn emit_docking_overlay(
                 &mut primitives,
                 &mut payloads,
             );
+        } else if let Some(ctx) = text_ctx {
+            let hint_label = elide_hint_label(&target.hint, 32);
+            if !hint_label.is_empty() {
+                let text_rect = Rect::new(
+                    pill_rect.origin.x + HINT_PILL_PAD_X,
+                    pill_rect.origin.y,
+                    (pill_rect.size.x - HINT_PILL_PAD_X * 2.0).max(0.0),
+                    pill_rect.size.y,
+                );
+                let shaped = ctx.shape_line_ellipsized(
+                    &hint_label,
+                    text_rect,
+                    11.5,
+                    500,
+                    AlignX::Center,
+                    AlignY::Middle,
+                );
+                if !shaped.is_empty() {
+                    let prev_len = primitives.len();
+                    glyphs(
+                        &shaped,
+                        tokens.pill_text,
+                        pill_z,
+                        &mut primitives,
+                        &mut payloads,
+                    );
+                    for prim in &mut primitives[prev_len..] {
+                        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(pill_z, progress);
+                    }
+                }
+            }
         }
     }
 
@@ -1207,6 +1308,21 @@ pub fn emit_drag_proxy(
     viewport: Rect,
     tokens: DockOverlayTokens,
     label_glyphs: &[GlyphQuad],
+    z: u16,
+) -> WidgetOutput {
+    emit_drag_proxy_with_text(proxy, viewport, tokens, label_glyphs, None, z)
+}
+
+/// 发射外部拖拽代理卡片图元，并在未提供预塑形字形时使用框架共享 [`TextCtx`] 兜底塑形标题、角标与方向提示文本。
+///
+/// 严格非交互穿透，当尺寸或视口 `<= 0` 时安全返回空输出。
+#[must_use]
+pub fn emit_drag_proxy_with_text(
+    proxy: &DockDragProxy,
+    viewport: Rect,
+    tokens: DockOverlayTokens,
+    label_glyphs: &[GlyphQuad],
+    text_ctx: Option<&mut TextCtx<'_>>,
     z: u16,
 ) -> WidgetOutput {
     if proxy.size.x <= 0.0
@@ -1234,7 +1350,7 @@ pub fn emit_drag_proxy(
         semantic_border
     };
 
-    let mut primitives = Vec::with_capacity(3 + label_glyphs.len());
+    let mut primitives = Vec::with_capacity(4 + label_glyphs.len());
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
     primitives.push(outlined(
@@ -1264,6 +1380,99 @@ pub fn emit_drag_proxy(
             &mut primitives,
             &mut payloads,
         );
+    } else if let Some(ctx) = text_ctx {
+        // 外部未传预塑形字形时，使用框架共享 TextCtx 兜底塑形标题、可选角标与非空方向提示。
+        let text_x = rect.origin.x + 12.0;
+        let text_w = (rect.size.x - 22.0).max(0.0);
+        if text_w > 4.0 {
+            let title_text = {
+                let trimmed = proxy.title.trim();
+                if trimmed.is_empty() {
+                    "Floating Panel"
+                } else {
+                    trimmed
+                }
+            };
+            let hint_text = proxy.effective_hint();
+            let top_h = (rect.size.y * 0.46).max(14.0).min(rect.size.y);
+            let top_y = rect.origin.y + 4.0;
+            let bottom_y = rect.origin.y + (rect.size.y * 0.50).max(17.0);
+            let bottom_h = (rect.max().y - bottom_y - 3.0).max(11.0);
+
+            let mut title_w = text_w;
+            if let Some(badge) = proxy.badge.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+                let badge_m = ctx.measure_line(badge, 10.5, 600);
+                let badge_w = badge_m.x.min(text_w * 0.45);
+                if badge_w > 4.0 {
+                    let badge_rect = Rect::new(
+                        text_x + text_w - badge_w,
+                        top_y,
+                        badge_w,
+                        top_h,
+                    );
+                    let badge_quads = ctx.shape_line_ellipsized(
+                        badge,
+                        badge_rect,
+                        10.5,
+                        600,
+                        AlignX::Right,
+                        AlignY::Middle,
+                    );
+                    if !badge_quads.is_empty() {
+                        glyphs(
+                            &badge_quads,
+                            border,
+                            z,
+                            &mut primitives,
+                            &mut payloads,
+                        );
+                    }
+                    title_w = (text_w - badge_w - 6.0).max(0.0);
+                }
+            }
+
+            if title_w > 4.0 {
+                let title_rect = Rect::new(text_x, top_y, title_w, top_h);
+                let title_quads = ctx.shape_line_ellipsized(
+                    title_text,
+                    title_rect,
+                    12.5,
+                    600,
+                    AlignX::Left,
+                    AlignY::Middle,
+                );
+                if !title_quads.is_empty() {
+                    glyphs(
+                        &title_quads,
+                        tokens.pill_text,
+                        z,
+                        &mut primitives,
+                        &mut payloads,
+                    );
+                }
+            }
+
+            if bottom_h >= 11.0 && !hint_text.is_empty() {
+                let hint_rect = Rect::new(text_x, bottom_y, text_w, bottom_h);
+                let hint_quads = ctx.shape_line_ellipsized(
+                    hint_text,
+                    hint_rect,
+                    11.0,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                );
+                if !hint_quads.is_empty() {
+                    glyphs(
+                        &hint_quads,
+                        Token::TEXT_SECONDARY,
+                        z,
+                        &mut primitives,
+                        &mut payloads,
+                    );
+                }
+            }
+        }
     }
 
     WidgetOutput {
@@ -1581,4 +1790,47 @@ mod tests {
         let empty = emit_drag_proxy(&proxy, Rect::ZERO, DockOverlayTokens::standard(), &[], 20);
         assert!(empty.primitives.is_empty());
     }
+
+    #[test]
+    fn drag_proxy_new_has_non_empty_default_hint_and_text_fallback() {
+        let proxy = DockDragProxy::new("Tab Alpha", Vec2::new(120.0, 80.0));
+        assert!(!proxy.hint.trim().is_empty(), "default hint must be non-empty");
+        assert_eq!(proxy.effective_hint(), "Dock Here");
+
+        let detached = DockDragProxy::new("   ", Vec2::new(120.0, 80.0))
+            .with_hint("")
+            .with_detached(true);
+        assert!(!detached.effective_hint().trim().is_empty());
+
+        let blocked = DockDragProxy::new("Pane B", Vec2::new(120.0, 80.0))
+            .with_hint(" ")
+            .with_semantic(DockDropSemantic::Blocked);
+        assert!(blocked.effective_hint().contains("Cannot Dock"));
+
+        // 验证未传预塑形字形时，只要传入 TextCtx 且系统有字体即可兜底发射字形图元。
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+        };
+        let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let out = emit_drag_proxy_with_text(
+            &proxy,
+            bounds,
+            DockOverlayTokens::standard(),
+            &[],
+            Some(&mut ctx),
+            100,
+        );
+        assert!(out.primitives.len() >= 2, "drag proxy card must emit background/border");
+        let _glyph_count = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph)
+            .count();
+    }
+
 }

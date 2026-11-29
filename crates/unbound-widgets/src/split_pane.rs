@@ -10,13 +10,17 @@
 //! 因此动画可直接驱动同一字段而无需触碰布局树。
 //!
 
+use std::sync::Arc;
+use core::fmt;
+
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{CursorKind, HitRegion};
+use unbound_input::{CursorKind, HitRegion, KeyName};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
+use crate::ergonomics::{TextCtx, UiWidget, WidgetInputEvent};
 use crate::primitive::{instance, outlined, surface};
 use crate::scroll::ScrollAxis;
 use crate::switch::CONTROL_LAYER;
@@ -83,8 +87,14 @@ pub struct SplitPaneDesc {
     pub min_first: f32,
     /// 第二个面板允许的最小长度（像素）。
     pub min_second: f32,
-    /// 分隔条厚度（像素）。
+    /// 允许的最小分割比例（`0.0..=1.0`）。
+    pub min_ratio: f32,
+    /// 允许的最大分割比例（`0.0..=1.0`）。
+    pub max_ratio: f32,
+    /// 分隔条命中热区厚度（像素，如 `4.0..=8.0`）。
     pub handle_size: f32,
+    /// 分隔细线视觉厚度（像素，如 `1.0..=2.0`）。
+    pub divider_size: f32,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -98,7 +108,10 @@ impl SplitPaneDesc {
             axis,
             min_first: SPLIT_MIN_PANE,
             min_second: SPLIT_MIN_PANE,
+            min_ratio: 0.0,
+            max_ratio: 1.0,
             handle_size: SPLIT_HANDLE,
+            divider_size: SPLIT_DIVIDER,
             z: 400,
         }
     }
@@ -123,10 +136,47 @@ impl SplitPaneDesc {
         self
     }
 
-    /// 替换分隔条厚度。
+    /// 替换最小/最大分割比例范围（自动钳制在 `0.0..=1.0` 且保证 `min <= max`）。
+    #[must_use]
+    pub fn with_ratio_bounds(mut self, min_ratio: f32, max_ratio: f32) -> Self {
+        let low = min_ratio.clamp(0.0, 1.0);
+        let high = max_ratio.clamp(0.0, 1.0);
+        if low <= high {
+            self.min_ratio = low;
+            self.max_ratio = high;
+        } else {
+            let mid = (low + high) * 0.5;
+            self.min_ratio = mid;
+            self.max_ratio = mid;
+        }
+        self
+    }
+
+    /// 设置允许的最小分割比例。
+    #[must_use]
+    pub fn with_min_ratio(self, min_ratio: f32) -> Self {
+        let max_r = self.max_ratio.max(min_ratio.clamp(0.0, 1.0));
+        self.with_ratio_bounds(min_ratio, max_r)
+    }
+
+    /// 设置允许的最大分割比例。
+    #[must_use]
+    pub fn with_max_ratio(self, max_ratio: f32) -> Self {
+        let min_r = self.min_ratio.min(max_ratio.clamp(0.0, 1.0));
+        self.with_ratio_bounds(min_r, max_ratio)
+    }
+
+    /// 替换分隔条命中热区厚度。
     #[must_use]
     pub fn with_handle(mut self, handle: f32) -> Self {
         self.handle_size = handle.max(1.0);
+        self
+    }
+
+    /// 替换分隔细线视觉厚度（钳制在 `1.0..=2.0`）。
+    #[must_use]
+    pub fn with_divider_size(mut self, divider: f32) -> Self {
+        self.divider_size = divider.clamp(1.0, 2.0);
         self
     }
 
@@ -163,14 +213,23 @@ impl SplitPaneDesc {
     /// 完全拒绝分割比违背本就无法满足的约束更糟糕。
     #[must_use]
     pub fn ratio_bounds(&self) -> (f32, f32) {
+        let r_low = self.min_ratio.clamp(0.0, 1.0);
+        let r_high = self.max_ratio.clamp(0.0, 1.0);
         let length = self.split_length();
         if length <= 0.0 {
-            return (0.0, 0.0);
+            return if r_low > r_high {
+                let mid = (r_low + r_high) * 0.5;
+                (mid, mid)
+            } else {
+                (r_low, r_high)
+            };
         }
-        let low = (self.min_first / length).clamp(0.0, 1.0);
-        let high = (1.0 - self.min_second / length).clamp(0.0, 1.0);
+        let px_low = (self.min_first / length).clamp(0.0, 1.0);
+        let px_high = (1.0 - self.min_second / length).clamp(0.0, 1.0);
+        let low = px_low.max(r_low);
+        let high = px_high.min(r_high);
         if low > high {
-            let mid = 0.5;
+            let mid = ((low + high) * 0.5).clamp(0.0, 1.0);
             (mid, mid)
         } else {
             (low, high)
@@ -447,21 +506,27 @@ pub fn emit_split_pane(
     };
 
     let mut primitives = Vec::with_capacity(5);
-    // 分隔线只画 1px：可交互带仍是 `handle_size` 宽，但视觉上只有一条细线。
+    // 空闲态绘制 1px–2px 视觉细线，悬停或拖拽时适当加粗并切换高亮令牌以提供清晰反馈。
     // 圆角 0 对应 WinUI `SplitViewPaneRootCornerRadius = 0`——分隔线是直线，不是胶囊。
+    let base_divider = desc.divider_size.clamp(1.0, 2.0).min(desc.handle_size);
+    let divider_thickness = if active && !disabled {
+        base_divider.max(2.0).min(desc.handle_size)
+    } else {
+        base_divider
+    };
     let divider = if desc.is_horizontal() {
         Rect::new(
-            layout.gutter.origin.x + (layout.gutter.size.x - SPLIT_DIVIDER) * 0.5,
+            layout.gutter.origin.x + (layout.gutter.size.x - divider_thickness) * 0.5,
             layout.gutter.origin.y,
-            SPLIT_DIVIDER,
+            divider_thickness,
             layout.gutter.size.y,
         )
     } else {
         Rect::new(
             layout.gutter.origin.x,
-            layout.gutter.origin.y + (layout.gutter.size.y - SPLIT_DIVIDER) * 0.5,
+            layout.gutter.origin.y + (layout.gutter.size.y - divider_thickness) * 0.5,
             layout.gutter.size.x,
-            SPLIT_DIVIDER,
+            divider_thickness,
         )
     };
     primitives.push(surface(divider, 0.0, track, desc.z));
@@ -588,6 +653,260 @@ pub fn emit_split_pane_panes(
         a11y: None,
         focusable: false,
         ..Default::default()
+    }
+}
+
+
+
+/// 开箱即用的可交互分割面板组件。
+///
+/// 封装 [`SplitPaneDesc`]、初始比例、最小/最大比例钳制、配色令牌与比例变更回调：
+/// - 内置水平/垂直分隔热区（默认 `8px` 命中带与 `1px–2px` 视觉细线）；
+/// - 自动发射双向缩放光标（`ResizeEastWest` / `ResizeNorthSouth`）；
+/// - 悬停与拖拽时自动切换高亮令牌与视觉细线反馈；
+/// - 支持最小/最大比例与像素下限双重钳制，并在有效比例变化时触发 `on_ratio_change` 回调。
+#[derive(Clone)]
+pub struct SplitPane {
+    /// 底层分割面板几何与约束描述符。
+    pub desc: SplitPaneDesc,
+    /// 首次挂载时的默认分割比例（`0.0..=1.0`）。
+    pub initial_ratio: f32,
+    /// 配色令牌。
+    pub tokens: SplitPaneTokens,
+    /// 是否同时绘制两侧面板默认底色与边框（无自绘背景宿主时可开启）。
+    pub paint_panes: bool,
+    /// 面板背景填充令牌（`paint_panes == true` 时生效）。
+    pub pane_fill: Token,
+    /// 面板边框令牌（`paint_panes == true` 时生效）。
+    pub pane_border: Token,
+    /// 比例变更回调。
+    on_ratio_change: Option<Arc<dyn Fn(f32) + Send + Sync>>,
+}
+
+impl fmt::Debug for SplitPane {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SplitPane")
+            .field("desc", &self.desc)
+            .field("initial_ratio", &self.initial_ratio)
+            .field("tokens", &self.tokens)
+            .field("paint_panes", &self.paint_panes)
+            .field("has_on_ratio_change", &self.on_ratio_change.is_some())
+            .finish()
+    }
+}
+
+impl SplitPane {
+    /// 创建指定轴向的交互式分割面板。
+    #[must_use]
+    pub fn new(axis: ScrollAxis) -> Self {
+        Self {
+            desc: SplitPaneDesc::new(Rect::ZERO, axis),
+            initial_ratio: 0.5,
+            tokens: SplitPaneTokens::standard(),
+            paint_panes: false,
+            pane_fill: Token::SURFACE_RAISED,
+            pane_border: Token::DIVIDER,
+            on_ratio_change: None,
+        }
+    }
+
+    /// 创建左右并排的交互式分割面板（垂直分隔条，水平缩放光标）。
+    #[must_use]
+    pub fn horizontal() -> Self {
+        Self::new(ScrollAxis::Horizontal)
+    }
+
+    /// 创建上下堆叠的交互式分割面板（水平分隔条，垂直缩放光标）。
+    #[must_use]
+    pub fn vertical() -> Self {
+        Self::new(ScrollAxis::Vertical)
+    }
+
+    /// 创建带显式初始矩形的交互式分割面板。
+    #[must_use]
+    pub fn with_rect(rect: Rect, axis: ScrollAxis) -> Self {
+        let mut pane = Self::new(axis);
+        pane.desc.rect = rect;
+        pane
+    }
+
+    /// 设置初始分割比例（`0.0..=1.0`）。
+    #[must_use]
+    pub fn with_ratio(mut self, ratio: f32) -> Self {
+        self.initial_ratio = ratio.clamp(0.0, 1.0);
+        self
+    }
+
+    /// 设置最小/最大比例钳制范围（`0.0..=1.0`）。
+    #[must_use]
+    pub fn with_ratio_bounds(mut self, min_ratio: f32, max_ratio: f32) -> Self {
+        self.desc = self.desc.with_ratio_bounds(min_ratio, max_ratio);
+        self
+    }
+
+    /// 设置最小分割比例。
+    #[must_use]
+    pub fn with_min_ratio(mut self, min_ratio: f32) -> Self {
+        self.desc = self.desc.with_min_ratio(min_ratio);
+        self
+    }
+
+    /// 设置最大分割比例。
+    #[must_use]
+    pub fn with_max_ratio(mut self, max_ratio: f32) -> Self {
+        self.desc = self.desc.with_max_ratio(max_ratio);
+        self
+    }
+
+    /// 设置两侧面板允许的最小像素长度。
+    #[must_use]
+    pub fn with_minimums(mut self, first: f32, second: f32) -> Self {
+        self.desc = self.desc.with_minimums(first, second);
+        self
+    }
+
+    /// 设置分隔热区厚度（逻辑像素，建议 `4.0..=8.0`）。
+    #[must_use]
+    pub fn with_handle_size(mut self, handle_size: f32) -> Self {
+        self.desc = self.desc.with_handle(handle_size);
+        self
+    }
+
+    /// 设置分隔视觉细线厚度（逻辑像素，`1.0..=2.0`）。
+    #[must_use]
+    pub fn with_divider_size(mut self, divider_size: f32) -> Self {
+        self.desc = self.desc.with_divider_size(divider_size);
+        self
+    }
+
+    /// 替换配色令牌。
+    #[must_use]
+    pub fn with_tokens(mut self, tokens: SplitPaneTokens) -> Self {
+        self.tokens = tokens;
+        self
+    }
+
+    /// 开启并配置两侧面板的默认背景填充与边框令牌。
+    #[must_use]
+    pub fn with_panes_background(mut self, fill: Token, border: Token) -> Self {
+        self.paint_panes = true;
+        self.pane_fill = fill;
+        self.pane_border = border;
+        self
+    }
+
+    /// 设置绘制顺序键。
+    #[must_use]
+    pub fn with_z(mut self, z: u16) -> Self {
+        self.desc.z = z;
+        self
+    }
+
+    /// 注册比例变更回调（在拖拽或键盘微调导致有效比例变更时调用）。
+    #[must_use]
+    pub fn on_ratio_change(mut self, cb: impl Fn(f32) + Send + Sync + 'static) -> Self {
+        self.on_ratio_change = Some(Arc::new(cb));
+        self
+    }
+
+    /// 计算给定状态在目标矩形下的三段布局。
+    #[must_use]
+    pub fn layout_in(&self, state: &SplitPaneState, rect: Rect) -> SplitLayout {
+        let mut desc = self.desc.clone();
+        desc.rect = rect;
+        state.layout(&desc)
+    }
+
+    /// 判断当前是否应响应比例变更并触发回调。
+    fn notify_if_changed(&self, prev_ratio: f32, new_ratio: f32) {
+        if (new_ratio - prev_ratio).abs() > 1e-5 {
+            if let Some(cb) = &self.on_ratio_change {
+                cb(new_ratio);
+            }
+        }
+    }
+}
+
+impl UiWidget for SplitPane {
+    type State = SplitPaneState;
+
+    fn initial_state(&self) -> Self::State {
+        SplitPaneState::new(self.desc.clamp_ratio(self.initial_ratio))
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.desc.rect.width().max(240.0), self.desc.rect.height().max(160.0))
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        let mut desc = self.desc.clone();
+        desc.rect = rect;
+        let prev_ratio = state.effective_ratio(&desc);
+        let prev_dragging = state.dragging;
+        let prev_collapsed = state.collapsed;
+
+        match event {
+            WidgetInputEvent::PointerDown { pos, click_count } => {
+                let gutter = state.layout(&desc).gutter;
+                if gutter.contains_point(*pos) {
+                    if *click_count >= 2 {
+                        state.toggle_collapsed(SplitSide::Second);
+                    } else {
+                        state.begin_drag(&desc, *pos);
+                    }
+                }
+            }
+            WidgetInputEvent::PointerDrag { pos } => {
+                if state.dragging {
+                    state.drag_to(&desc, *pos);
+                }
+            }
+            WidgetInputEvent::PointerUp { .. } => {
+                if state.dragging {
+                    state.end_drag();
+                }
+            }
+            WidgetInputEvent::KeyDown(chord) if !chord.ctrl && !chord.alt && !chord.meta => {
+                let split_key = match (desc.is_horizontal(), chord.key) {
+                    (true, KeyName::Named("ArrowLeft")) => Some(SplitKey::Back),
+                    (true, KeyName::Named("ArrowRight")) => Some(SplitKey::Forward),
+                    (false, KeyName::Named("ArrowUp")) => Some(SplitKey::Back),
+                    (false, KeyName::Named("ArrowDown")) => Some(SplitKey::Forward),
+                    _ => None,
+                };
+                if let Some(k) = split_key {
+                    let _ = reduce_split_key(&desc, state, k);
+                }
+            }
+            _ => {}
+        }
+
+        let new_ratio = state.effective_ratio(&desc);
+        self.notify_if_changed(prev_ratio, new_ratio);
+        (new_ratio - prev_ratio).abs() > 1e-5
+            || state.dragging != prev_dragging
+            || state.collapsed != prev_collapsed
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.desc.clone();
+        desc.rect = rect;
+        let mut out = emit_split_pane(node, &desc, state, control, self.tokens);
+        if self.paint_panes {
+            let panes = emit_split_pane_panes(&desc, state, self.pane_fill, self.pane_border);
+            let mut merged = Vec::with_capacity(panes.primitives.len() + out.primitives.len());
+            merged.extend(panes.primitives);
+            merged.extend(out.primitives);
+            out.primitives = merged;
+        }
+        out
     }
 }
 
@@ -796,5 +1115,79 @@ mod tests {
         let (low, high) = desc.ratio_bounds();
         assert_eq!(low, high);
         assert_eq!(desc.clamp_ratio(0.1), 0.5);
+    }
+
+    #[test]
+    fn split_pane_widget_drags_clamps_and_fires_callback() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let calls = Arc::new(AtomicU32::new(0));
+        let last_ratio = Arc::new(std::sync::Mutex::new(0.0_f32));
+        let calls_c = Arc::clone(&calls);
+        let last_c = Arc::clone(&last_ratio);
+
+        let rect = Rect::new(0.0, 0.0, 400.0, 200.0);
+        let widget = SplitPane::with_rect(rect, ScrollAxis::Horizontal)
+            .with_ratio(0.5)
+            .with_ratio_bounds(0.2, 0.8)
+            .with_handle_size(8.0)
+            .with_divider_size(2.0)
+            .on_ratio_change(move |r| {
+                calls_c.fetch_add(1, Ordering::Relaxed);
+                *last_c.lock().expect("lock") = r;
+            });
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+        };
+
+        let mut state = widget.initial_state();
+        let out = widget.emit_laid_out(1, rect, ControlState::default(), &state, &mut text_ctx);
+        let hit = out.hit.expect("split pane gutter hit");
+        assert_eq!(hit.cursor, Some(CursorKind::ResizeEastWest));
+
+        // 悬停高亮应发射 Active 态色标。
+        let mut hover_ctrl = ControlState::default();
+        hover_ctrl.phase = PointerPhase::Hovered;
+        let hover_out = widget.emit_laid_out(1, rect, hover_ctrl, &state, &mut text_ctx);
+        assert_eq!(
+            hover_out.primitives[0].fill_token_or_uv,
+            SplitPaneTokens::standard().track_active.raw() as u32
+        );
+
+        // 拖拽至最右侧，应被 max_ratio=0.8 钳制并触发回调。
+        let _ = widget.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                pos: Vec2::new(200.0, 100.0),
+                click_count: 1,
+            },
+        );
+        assert!(state.dragging);
+        let changed = widget.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDrag {
+                pos: Vec2::new(390.0, 100.0),
+            },
+        );
+        assert!(changed);
+        assert!((state.ratio - 0.8).abs() < 1e-3);
+        assert!(calls.load(Ordering::Relaxed) >= 1);
+        assert!((*last_ratio.lock().expect("lock") - 0.8).abs() < 1e-3);
+
+        let _ = widget.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerUp {
+                pos: Vec2::new(390.0, 100.0),
+            },
+        );
+        assert!(!state.dragging);
     }
 }

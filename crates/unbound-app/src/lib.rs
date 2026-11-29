@@ -2603,6 +2603,12 @@ pub struct ViewBuilder<'a> {
     managed_tooltip_anchors: &'a mut FxHashMap<u64, u64>,
     /// 本帧处于激活显示态的托管工具提示锚点键（未激活时 `tooltip_for_with` 闭包不求值）。
     active_managed_tooltip_anchor: Option<u64>,
+    /// 框架共享文本排版引擎（供 `drag_proxy` / `docking_overlay` 兜底塑形字形）。
+    text_engine: &'a mut unbound_text::TextEngine,
+    /// 框架共享字形光栅化缓存（遵循 ADR-0044 零私有图集不变式）。
+    glyph_cache: &'a mut unbound_text::GlyphCache,
+    /// 当前帧图集淘汰时钟。
+    atlas_clock: u64,
 }
 
 impl<'a> ViewBuilder<'a> {
@@ -2716,8 +2722,20 @@ impl<'a> ViewBuilder<'a> {
         };
         let overlay_z = (PORTAL_Z_BASE as u16).saturating_add(400);
         let bounds = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
-        let mut output =
-            unbound_widgets::emit_docking_overlay(state, bounds, tokens, pill_glyphs, overlay_z);
+        let mut text_ctx = unbound_widgets::TextCtx {
+            engine: self.text_engine,
+            cache: self.glyph_cache,
+            atlas_clock: self.atlas_clock,
+            raster_scale: self.ctx.effective_scale,
+        };
+        let mut output = unbound_widgets::emit_docking_overlay_with_text(
+            state,
+            bounds,
+            tokens,
+            pill_glyphs,
+            Some(&mut text_ctx),
+            overlay_z,
+        );
         // 强制保证纯视觉穿透：零命中、零焦点、零语义抢占。
         output.hit = None;
         output.sub_hits.clear();
@@ -2743,8 +2761,20 @@ impl<'a> ViewBuilder<'a> {
         };
         let proxy_z = (PORTAL_Z_BASE as u16).saturating_add(420);
         let bounds = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
-        let mut output =
-            unbound_widgets::emit_drag_proxy(proxy, bounds, tokens, label_glyphs, proxy_z);
+        let mut text_ctx = unbound_widgets::TextCtx {
+            engine: self.text_engine,
+            cache: self.glyph_cache,
+            atlas_clock: self.atlas_clock,
+            raster_scale: self.ctx.effective_scale,
+        };
+        let mut output = unbound_widgets::emit_drag_proxy_with_text(
+            proxy,
+            bounds,
+            tokens,
+            label_glyphs,
+            Some(&mut text_ctx),
+            proxy_z,
+        );
         output.hit = None;
         output.sub_hits.clear();
         output.focusable = false;
@@ -5068,7 +5098,7 @@ impl<'a> ViewBuilder<'a> {
         scroll_node
     }
 
-    /// 声明式分栏容器快捷方式。
+    /// 声明式分栏容器快捷方式（内置可拖拽分隔条与比例状态）。
     pub fn split_pane(
         &mut self,
         key: u64,
@@ -5076,15 +5106,77 @@ impl<'a> ViewBuilder<'a> {
         first: impl FnOnce(&mut Self),
         second: impl FnOnce(&mut Self),
     ) -> NodeId {
-        let desc = if vertical {
-            RawNodeDesc::container().column()
+        let pane = if vertical {
+            unbound_widgets::SplitPane::vertical()
         } else {
-            RawNodeDesc::container().row()
+            unbound_widgets::SplitPane::horizontal()
         };
-        self.container(key, desc, |ui| {
-            first(ui);
-            second(ui);
-        })
+        self.split_pane_with(key, pane, first, second)
+    }
+
+    /// 带完整配置（比例范围、热区/细线尺寸、配色与比例变更回调）的可交互分栏容器。
+    pub fn split_pane_with(
+        &mut self,
+        key: u64,
+        split_pane: unbound_widgets::SplitPane,
+        first: impl FnOnce(&mut Self),
+        second: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
+        };
+        let prev_rect = self.widget_rect(key).unwrap_or(split_pane.desc.rect);
+        let mut clamped_desc = split_pane.desc.clone();
+        clamped_desc.rect = prev_rect;
+        let ratio: f32 = {
+            let mut store = self.widget_state.borrow_mut();
+            let is_new = store.get::<unbound_widgets::SplitPaneState>(effective_key).is_none();
+            let state = store.entry::<unbound_widgets::SplitPaneState>(effective_key);
+            if is_new {
+                *state = unbound_widgets::SplitPaneState::new(
+                    clamped_desc.clamp_ratio(split_pane.initial_ratio),
+                );
+            }
+            state.effective_ratio(&clamped_desc)
+        };
+        let is_horizontal = split_pane.desc.is_horizontal();
+        let handle_size = split_pane.desc.handle_size;
+        let outer_desc = if is_horizontal {
+            RawNodeDesc::container().row()
+        } else {
+            RawNodeDesc::container().column()
+        };
+        let node = self.container(key, outer_desc, |ui| {
+            let mut first_desc = RawNodeDesc::container();
+            first_desc.flex_grow = ratio.max(0.0);
+            first_desc.flex_shrink = 1.0;
+            first_desc.flex_basis = Dim::px(0.0);
+            ui.container(key ^ 0x5350_4C54_5F31u64, first_desc, first);
+
+            let mut spacer_desc = RawNodeDesc::container();
+            spacer_desc.flex_shrink = 0.0;
+            if is_horizontal {
+                spacer_desc = spacer_desc.width(Dim::px(handle_size));
+            } else {
+                spacer_desc = spacer_desc.height(Dim::px(handle_size));
+            }
+            ui.container(key ^ 0x5350_4C54_5F47u64, spacer_desc, |_| {});
+
+            let mut second_desc = RawNodeDesc::container();
+            second_desc.flex_grow = (1.0_f32 - ratio).max(0.0);
+            second_desc.flex_shrink = 1.0;
+            second_desc.flex_basis = Dim::px(0.0);
+            ui.container(key ^ 0x5350_4C54_5F32u64, second_desc, second);
+        });
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node,
+            spec: WidgetSpec::UiWidget(Arc::new(split_pane)),
+            z_base: self.z_base,
+        });
+        node
     }
 
     /// 放置自动换行段落。其跨越容器宽度，测量高度来自 [`TextEngine::wrap`]。
@@ -7522,6 +7614,7 @@ impl<A: Application> AppRuntime<A> {
         }
         self.managed_tooltip.registered_anchors.clear();
         let active_managed_tooltip_anchor = self.managed_tooltip.visible_anchor();
+        self.glyph_cache.begin_frame(self.frame_count);
         let mut view = ViewBuilder {
             collector: &mut self.collector,
             ctx: view_ctx,
@@ -7551,6 +7644,9 @@ impl<A: Application> AppRuntime<A> {
             in_tooltip_overlay: false,
             managed_tooltip_anchors: &mut self.managed_tooltip.registered_anchors,
             active_managed_tooltip_anchor,
+            text_engine: &mut self.text_engine,
+            glyph_cache: &mut self.glyph_cache,
+            atlas_clock: self.frame_count,
         };
         self.app.view(&self.state, &mut view);
         view.render_open_select_popups();
@@ -11067,7 +11163,15 @@ impl<A: Application> AppRuntime<A> {
                     let changed = widget.reduce_erased(*node, rect, &w_evt, &mut store);
                     drop(store);
                     if changed {
-                        if self.sync_form_binding(*node) {
+                        let is_split_pane = self
+                            .widget_state
+                            .borrow()
+                            .get::<unbound_widgets::SplitPaneState>(*node)
+                            .is_some();
+                        if is_split_pane {
+                            self.force_rebuild = true;
+                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                        } else if self.sync_form_binding(*node) {
                             widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                         } else {
                             widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);

@@ -586,3 +586,99 @@ mod l3_offscreen {
         }
     }
 }
+
+/// L2/L3 回归：验证 `SplitPane` 拖拽调比与 `DockDragProxy` 无外部预塑形字形时的文本可见性。
+#[cfg(feature = "offscreen-test")]
+#[test]
+fn l3_split_pane_drag_and_drag_proxy_text_visibility() {
+    use std::sync::{Arc, Mutex};
+    use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
+    use unbound_app::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder};
+    use unbound_math::{Rect, Vec2};
+    use unbound_text::TextStyle;
+    use unbound_widgets::{DockDragProxy, DockOverlayTokens, ScrollAxis, SplitPane};
+
+    struct SplitAndProxyApp {
+        ratio_log: Arc<Mutex<Vec<f32>>>,
+    }
+
+    impl Application for SplitAndProxyApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let log = Arc::clone(&self.ratio_log);
+            let split = SplitPane::with_rect(Rect::new(0.0, 0.0, 640.0, 360.0), ScrollAxis::Horizontal)
+                .with_ratio(0.5)
+                .with_ratio_bounds(0.25, 0.75)
+                .with_handle_size(8.0)
+                .with_divider_size(2.0)
+                .on_ratio_change(move |r| {
+                    log.lock().expect("lock").push(r);
+                });
+
+            ui.split_pane_with(
+                10,
+                split,
+                |ui| {
+                    ui.text(11, "Left Pane", TextStyle::sized(14.0));
+                },
+                |ui| {
+                    ui.text(12, "Right Pane", TextStyle::sized(14.0));
+                },
+            );
+            let proxy = DockDragProxy::new("Inspector Tab", Vec2::new(180.0, 120.0));
+            ui.drag_proxy(20, &proxy, DockOverlayTokens::standard(), &[]);
+        }
+    }
+
+    let ratio_log = Arc::new(Mutex::new(Vec::new()));
+    let mut harness = match OffscreenTestHarness::try_new(
+        SplitAndProxyApp {
+            ratio_log: Arc::clone(&ratio_log),
+        },
+        640,
+        360,
+    ) {
+        Ok(h) => h,
+        Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+            eprintln!("skipping L3 split_pane_drag_and_drag_proxy_text_visibility: {reason}");
+            return;
+        }
+        Err(err) => panic!("unexpected L3 init error: {err}"),
+    };
+
+    let frame1 = harness.render_frame(1.0 / 60.0).expect("render initial frame");
+    assert_eq!(frame1.width, 640);
+
+    // 验证 DockDragProxy 悬浮卡片区域已渲染非均匀像素（背景/边框/文本）。
+    harness.assert_region_not_uniform(
+        Rect::new(180.0, 120.0, 180.0, 44.0),
+        "dock_drag_proxy_card_rendered",
+    );
+
+    // 拖拽 SplitPane 分隔条（x=320 -> x=460）。
+    harness.drag(Vec2::new(320.0, 180.0), Vec2::new(460.0, 180.0), 4);
+
+    let _frame2 = harness.render_frame(1.0 / 60.0).expect("render after split drag");
+    let ratios = ratio_log.lock().expect("lock");
+    assert!(
+        !ratios.is_empty(),
+        "dragging SplitPane divider must emit ratio change callback"
+    );
+    let last = *ratios.last().expect("last ratio");
+    assert!(
+        last > 0.5 && last <= 0.75 + 1e-3,
+        "dragged ratio {last} must increase and clamp at max_ratio=0.75"
+    );
+}
