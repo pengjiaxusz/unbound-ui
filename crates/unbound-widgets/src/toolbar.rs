@@ -859,8 +859,8 @@ pub fn emit_toolbar_overflow_menu(
     };
     let z = desc.z.saturating_add(40);
     let mut primitives = Vec::with_capacity(1 + menu.item_rects.len());
-    let mut sub_hits = Vec::with_capacity(menu.item_rects.len());
-    let mut sub_a11y = Vec::with_capacity(menu.item_rects.len());
+    let mut sub_hits = smallvec::SmallVec::with_capacity(menu.item_rects.len());
+    let mut sub_a11y = smallvec::SmallVec::with_capacity(menu.item_rects.len());
     primitives.push(outlined(
         menu.popup_rect,
         8.0,
@@ -892,7 +892,7 @@ pub fn emit_toolbar_overflow_menu(
         );
         let mut a11y = A11yNode::new(Role::MenuItem, item.label.clone(), entry.rect).clickable();
         a11y.selected = on;
-        sub_a11y.push(a11y);
+        sub_a11y.push((item.id, a11y));
     }
     WidgetOutput {
         primitives,
