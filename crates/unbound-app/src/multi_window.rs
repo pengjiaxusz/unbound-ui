@@ -5776,12 +5776,12 @@ mod tests {
             coord.window_outer_rect(tear_id),
             Some(ScreenRect::new(100, 120, 400, 260))
         );
-        assert_eq!(coord.registry().is_visible(tear_id), Some(false));
+        assert_eq!(coord.window_visible(tear_id), Some(false));
         assert_eq!(
             coord.window_outer_rect(custom_id),
             Some(ScreenRect::new(20, 40, 240, 140))
         );
-        assert_eq!(coord.registry().is_visible(custom_id), Some(true));
+        assert_eq!(coord.window_visible(custom_id), Some(true));
         assert_eq!(
             coord.ghost_purpose(tear_id),
             Some(GhostPurpose::TearOutPreview)
