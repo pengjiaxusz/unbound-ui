@@ -82,6 +82,8 @@ pub mod testing;
 pub mod theme_driver;
 pub mod video;
 pub mod window_runner;
+pub mod workspace_delegate;
+pub mod workspace_shell;
 
 pub use appearance::{
     apply_appearance_diff_to_platform, apply_appearance_diff_to_window, backdrop_channel_request,
@@ -181,6 +183,15 @@ pub use video::{
 pub use window_runner::{
     run_windowed, run_windowed_with_frame_callback, run_windowed_with_hooks,
     run_windowed_with_hwnd, ViewportPassFactory, WindowedRunner,
+};
+pub use workspace_delegate::{
+    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContextMenuContext,
+    WorkspaceContentRenderContext, WorkspaceContentSnapshot, WorkspaceDelegate,
+    WorkspaceMenuAction, WorkspaceTabMeta,
+};
+pub use workspace_shell::{
+    ShellTabDragSession, WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
+    WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
 };
 
 /// [`ui_key!`] 使用的编译期 64 位 FNV-1a 哈希。
@@ -2001,6 +2012,8 @@ pub struct ViewContext {
     pub direction: LayoutDirection,
     /// 当前操作系统 DPI 缩放比例。
     pub os_scale: f32,
+    /// 自运行时启动以来累计流逝时间（秒），与 [`AppContext::time`] 同步。
+    pub elapsed_secs: f64,
     /// 当前全局 UI 缩放比例（`0.75..=2.0`）。
     pub ui_scale: f32,
     /// 当前生效的物理/逻辑总缩放比例（`os_scale * ui_scale`）。
@@ -5486,6 +5499,35 @@ impl<'a> ViewBuilder<'a> {
         Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y)
     }
 
+    /// 返回当前窗口是否处于激活聚焦态。
+    #[must_use]
+    pub const fn window_focused(&self) -> bool {
+        self.ctx.window_focused
+    }
+
+    /// 注册自定义标题栏冒泡兜底绑定（供 [`WorkspaceWindowShell`] 壳层融合标题栏使用）。
+    ///
+    /// 注册后，未消费的空白拖动区双击将自动发出 `WindowCommand::ToggleMaximize`，
+    /// 按压拖动发出 `WindowCommand::StartDrag`，点击对应控制钮发出最小化/最大化/关闭命令。
+    pub fn register_title_bar_binding(
+        &mut self,
+        root_key: u64,
+        minimize_id: u64,
+        maximize_id: u64,
+        close_id: u64,
+        software_drag: bool,
+    ) {
+        self.title_bar_bindings.insert(
+            root_key,
+            TitleBarBinding {
+                minimize_id,
+                maximize_id,
+                close_id,
+                software_drag,
+            },
+        );
+    }
+
     /// 为本帧挂载且处于展开态（`open == true`）的下拉选择框自动在顶层渲染选项列表浮层。
     pub fn render_open_select_popups(&mut self) {
         let registered = core::mem::take(self.registered_selects);
@@ -7947,6 +7989,7 @@ impl<A: Application> AppRuntime<A> {
             locale: self.ctx.i18n.borrow().active_locale_enum(),
             direction: self.ctx.i18n.borrow().direction(),
             os_scale: self.ctx.os_scale,
+            elapsed_secs: self.time,
             ui_scale: self.ctx.ui_scale,
             effective_scale: self.ctx.effective_scale(),
             scale_osd_remaining: self.ctx.scale_osd_remaining,

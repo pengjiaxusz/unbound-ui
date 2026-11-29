@@ -26,6 +26,7 @@ pub mod backend;
 pub mod clipboard;
 pub mod custom_cursor;
 pub mod dialogs;
+pub mod drag_bridge;
 pub mod floating;
 pub mod latency;
 pub mod linux_backend;
@@ -55,12 +56,16 @@ pub mod windows;
 pub mod windows_build;
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
 pub mod x11_backend;
+pub mod z_order;
 
 pub use a11y_bridge::{action_request, A11yBridge, A11yRequest, A11yTransport};
 pub use a11y_linux::{A11yWindowBounds, LinuxA11y};
 pub use a11y_platform::PlatformA11y;
 pub use a11y_win32::Win32A11y;
-pub use backend::{apply_floating_live_sync, Flow, PlatformApp, PlatformWindow};
+pub use backend::{
+    apply_floating_live_sync, should_suppress_mouse_leave, should_swallow_sys_command,
+    should_swallow_sys_key_up, Flow, PlatformApp, PlatformWindow,
+};
 pub use clipboard::{
     decode_gnome_copied_files, encode_gnome_copied_files, is_headless_clipboard_loopback_enabled,
     set_headless_clipboard_loopback, ClipboardError, ClipboardFileDropEffect, ClipboardProvider,
@@ -73,6 +78,20 @@ pub use custom_cursor::{
 pub use dialogs::{
     open_file, open_file_async, open_files, pick_folder, pick_folder_async, save_file,
     save_file_async, set_mock_dialog_path, FileDialogConfig,
+};
+pub use drag_bridge::{
+    classify_external_drag_feedback, current_process_elevation, current_process_integrity,
+    decode_cf_unicodetext, decode_uniform_resource_locator_w, encode_cf_unicodetext,
+    encode_uniform_resource_locator_w, extract_url_with_text_fallback, looks_like_url,
+    probe_external_drag_feedback, sample_elevated_drag_hover, select_inbound_drop_strategy,
+    ElevatedDropHoverPoller, ElevatedHoverPollGate, ElevatedHoverSample, ElevatedHoverTransition,
+    ExternalDragFeedback, ExternalDropRejectReason, InProcessDragDropResult, InProcessDragRoute,
+    InProcessFileDragSession, InboundDropStrategy, PlatformDragPayload, PlatformImagePayload,
+    PlatformVirtualFileDescriptor, ProcessElevationLevel, ProcessIntegrityLevel,
+    CFSTR_FILECONTENTS_FORMAT_NAME, CFSTR_FILEDESCRIPTORW_FORMAT_NAME, CF_DIBV5_FORMAT,
+    CF_HDROP_FORMAT, CF_UNICODETEXT_FORMAT, ELEVATED_HOVER_POLL_INTERVAL,
+    EXTERNAL_DRAG_PROBE_INTERVAL, PNG_CLIPBOARD_FORMAT_NAME,
+    UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME, WM_COPYGLOBALDATA,
 };
 pub use floating::{
     all_monitors, clamp_rect_to_work_area, place_anchor_rect_avoid, place_cursor_monitor_avoid,
@@ -93,8 +112,10 @@ pub use linux_dnd::{
 };
 pub use native_window::NativeWindow;
 pub use ole_drag::{
-    begin_outbound_file_drag, build_cf_hdrop_payload, OutboundFileDragOutcome,
-    OutboundFileDragRequest,
+    begin_outbound_drag, begin_outbound_file_drag, build_cf_hdrop_payload,
+    evaluate_ole_continue_drag, init_com_low_mandatory_security, parse_cf_hdrop_payload,
+    ComSecurityInitStatus, OleContinueAction, OutboundDragRequest, OutboundFileDragOutcome,
+    OutboundFileDragRequest, COM_LOW_MANDATORY_LABEL_SDDL,
 };
 pub use pacing::{
     renderer_present_config, FramePacer, PresentSync, PresentWaitPolicy, RenderThrottlePolicy,
@@ -137,9 +158,9 @@ pub use wayland_logic::{
     WaylandPopupPlacement,
 };
 pub use win32_frame::{
-    accent_policy_export_available, clear_window_accent_tint, install_custom_frame,
-    probe_immersive_backdrop, set_window_accent_tint, set_window_backdrop, set_window_dark_mode,
-    FrameHitMetrics, WindowBackdropMaterial,
+    accent_policy_export_available, clear_window_accent_tint, evaluate_frame_nchittest,
+    install_custom_frame, probe_immersive_backdrop, set_window_accent_tint, set_window_backdrop,
+    set_window_dark_mode, FrameHitMetrics, FrameHitResult, WindowBackdropMaterial,
 };
 pub use win32_window::{
     CursorIcon, PhysicalPosition, PhysicalSize, ResizeDirection, Window, WindowId as NativeWindowId,
@@ -152,6 +173,11 @@ pub use window::{
 };
 pub use windows::{WindowId, WindowRegistry, WindowSlot};
 pub use windows_build::windows_build;
+pub use z_order::{
+    enumerate_top_level_windows_z_order, probe_topmost_window_at_point,
+    resolve_topmost_window_at_point, TopLevelWindowEntry, ZOrderHitTarget, ZOrderProbeFilter,
+    MAX_Z_ORDER_SCAN,
+};
 
 pub use overlay_host::{
     is_rect_fully_covered, place_popup_in_work_area, probe_hwnd_occluded, rects_cover,

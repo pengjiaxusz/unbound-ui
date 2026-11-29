@@ -42,6 +42,7 @@ fn main() {
         "shell",
         "slot_fixture",
         "title_bar",
+        "workspace_chrome",
     ];
 
     for line in lib_rs.lines() {

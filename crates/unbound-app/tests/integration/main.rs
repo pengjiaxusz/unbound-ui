@@ -31,3 +31,4 @@ mod tooltip_rich;
 mod transform_obb_rdrag;
 mod video_surface;
 mod viewport_3d;
+mod workspace_window_shell;

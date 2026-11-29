@@ -30,6 +30,7 @@ pub mod procedural_grid;
 pub mod shell;
 pub mod slot_fixture;
 pub mod title_bar;
+pub mod workspace_chrome;
 
 pub use slot_fixture::{
     apply_recursive_disabled_propagation, emit_canonical_annotated_scroll_bar_fixture,
@@ -111,6 +112,20 @@ pub use title_bar::{
     WindowCaptionKind, TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID,
     TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MINIMIZE_ID,
     TITLE_BAR_MIN_DRAG_WIDTH,
+};
+pub use workspace_chrome::{
+    compute_fused_title_bar_layout, workspace_overflow_item_node, workspace_tab_add_node,
+    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
+    ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState,
+    FusedTitleBarLayout, NestedFrameMetrics, WorkspaceContentOverlayScrim,
+    WorkspacePaneFrameWidget, WorkspaceTabStripHit, WorkspaceTabStripLayout,
+    WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
+    DEFAULT_CHROME_COLLAPSE_DWELL_MS, DEFAULT_CHROME_COLLAPSE_FADE_MS,
+    DEFAULT_CHROME_EDGE_TRIGGER_DP, DEFAULT_CHROME_SLIDE_IN_MS, WORKSPACE_ADD_BUTTON_WIDTH,
+    WORKSPACE_OVERFLOW_BUTTON_HEIGHT, WORKSPACE_OVERFLOW_BUTTON_WIDTH, WORKSPACE_STRIP_BUTTON_GAP,
+    WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH, WORKSPACE_Z_DOCKING_OVERLAY,
+    WORKSPACE_Z_FUSED_TAB_STRIP, WORKSPACE_Z_MODAL_POPUP, WORKSPACE_Z_PANE,
+    WORKSPACE_Z_TITLE_BAR_CONTROLS, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,
 };
 
 /// 声明所有业务组件模块并派生穷举目录。

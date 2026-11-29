@@ -4,7 +4,7 @@
 //! - 无缝无边框窗口，通过 `WM_NCCALCSIZE` 钳制到显示器工作区（最大化零溢出）。
 //! - 原生 `WM_NCHITTEST` 子类化：
 //!   - 在自定义最大化按钮上映射 `HTMAXBUTTON`，激活 Windows 11 贴靠布局悬停菜单。
-//!   - 在标题栏区域映射 `HTCAPTION`，支持系统级窗口拖拽与 Aero 贴靠（`Win + 方向键`）。
+//!   - 严格禁止返回 `HTCAPTION`（最大化与标题栏空白区一律返回 `HTCLIENT`，标题栏拖动权收归 UI 命中层）。
 //!   - 按 DPI 缩放比例映射 `HTLEFT..HTBOTTOMRIGHT` 实现窗口四边与四角拖拽调整大小。
 //! - DWM 窗口属性：
 //!   - Windows 11 圆角窗口（`DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND`）。
@@ -229,6 +229,146 @@ impl FrameHitMetrics {
     }
 }
 
+/// 跨平台纯几何 `WM_NCHITTEST` 命中结果（刻意不包含 `HTCAPTION`，从类型层杜绝原生标题栏劫持）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FrameHitResult {
+    /// 常规客户区（`HTCLIENT`）。
+    Client,
+    /// 最大化按钮（`HTMAXBUTTON`，用于激活 Win11 Snap Layout）。
+    MaxButton,
+    /// 最小化按钮（`HTMINBUTTON`）。
+    MinButton,
+    /// 关闭按钮（`HTCLOSE`）。
+    CloseButton,
+    /// 外圈左边框缩放热区（`HTLEFT`）。
+    Left,
+    /// 外圈右边框缩放热区（`HTRIGHT`）。
+    Right,
+    /// 外圈顶边框缩放热区（`HTTOP`）。
+    Top,
+    /// 外圈底边框缩放热区（`HTBOTTOM`）。
+    Bottom,
+    /// 外圈左上角缩放热区（`HTTOPLEFT`）。
+    TopLeft,
+    /// 外圈右上角缩放热区（`HTTOPRIGHT`）。
+    TopRight,
+    /// 外圈左下角缩放热区（`HTBOTTOMLEFT`）。
+    BottomLeft,
+    /// 外圈右下角缩放热区（`HTBOTTOMRIGHT`）。
+    BottomRight,
+    /// 透明覆盖层鼠标穿透区域（`HTTRANSPARENT`）。
+    Transparent,
+}
+
+/// 纯几何评估无边框窗口的 `WM_NCHITTEST` 命中结果。
+///
+/// 遵循 ADR-0051 裁决：
+/// - 严禁返回 `HTCAPTION`（即使 `metrics.title_bar_height > 0` 也一律交由客户区 UI 命中层仲裁）；
+/// - 最大化时跳过外圈四边/四角缩放热区（非按钮区域一律返回 [`FrameHitResult::Client`]）；
+/// - 非最大化且允许缩放时，仅窗口外圈缩放边框返回对应方向，窗口按钮优先于边框缩放。
+#[must_use]
+pub fn evaluate_frame_nchittest(
+    metrics: &FrameHitMetrics,
+    client_pt_x: i32,
+    client_pt_y: i32,
+    client_width: i32,
+    client_height: i32,
+    is_maximized: bool,
+    resizable: bool,
+) -> FrameHitResult {
+    let scale = metrics.scale_factor().max(0.5);
+    let logical_x = (client_pt_x as f32 / scale).round() as i32;
+    let logical_y = (client_pt_y as f32 / scale).round() as i32;
+
+    // 1. 窗口按钮优先于外圈缩放边框（最大化按钮用于触发 Win11 Snap Layout）。
+    if metrics.contains_logical(
+        logical_x,
+        logical_y,
+        &metrics.max_btn_left,
+        &metrics.max_btn_top,
+        &metrics.max_btn_right,
+        &metrics.max_btn_bottom,
+    ) {
+        return FrameHitResult::MaxButton;
+    }
+    if metrics.contains_logical(
+        logical_x,
+        logical_y,
+        &metrics.min_btn_left,
+        &metrics.min_btn_top,
+        &metrics.min_btn_right,
+        &metrics.min_btn_bottom,
+    ) {
+        return FrameHitResult::MinButton;
+    }
+    if metrics.contains_logical(
+        logical_x,
+        logical_y,
+        &metrics.close_btn_left,
+        &metrics.close_btn_top,
+        &metrics.close_btn_right,
+        &metrics.close_btn_bottom,
+    ) {
+        return FrameHitResult::CloseButton;
+    }
+
+    // 2. 非最大化且可缩放窗口：检查外圈缩放边框（四角采用 corner_extent 扩大热区）。
+    if !is_maximized && resizable && client_width > 0 && client_height > 0 {
+        let border_thickness = (6.0 * scale).round().max(4.0) as i32;
+        let corner_extent = (16.0 * scale).round().max(8.0) as i32;
+
+        let on_left = client_pt_x < border_thickness;
+        let on_right = client_pt_x >= client_width - border_thickness;
+        let on_top = client_pt_y < border_thickness;
+        let on_bottom = client_pt_y >= client_height - border_thickness;
+
+        let in_left_corner = client_pt_x < corner_extent;
+        let in_right_corner = client_pt_x >= client_width - corner_extent;
+        let in_top_corner = client_pt_y < corner_extent;
+        let in_bottom_corner = client_pt_y >= client_height - corner_extent;
+
+        if (on_top && in_left_corner) || (on_left && in_top_corner) {
+            return FrameHitResult::TopLeft;
+        }
+        if (on_top && in_right_corner) || (on_right && in_top_corner) {
+            return FrameHitResult::TopRight;
+        }
+        if (on_bottom && in_left_corner) || (on_left && in_bottom_corner) {
+            return FrameHitResult::BottomLeft;
+        }
+        if (on_bottom && in_right_corner) || (on_right && in_bottom_corner) {
+            return FrameHitResult::BottomRight;
+        }
+        if on_top {
+            return FrameHitResult::Top;
+        }
+        if on_bottom {
+            return FrameHitResult::Bottom;
+        }
+        if on_left {
+            return FrameHitResult::Left;
+        }
+        if on_right {
+            return FrameHitResult::Right;
+        }
+    }
+
+    // 3. 透明覆盖层穿透策略：非交互空白区返回 HTTRANSPARENT。
+    if let Ok(guard) = metrics.pass_through_policy.read() {
+        if let Some(policy) = guard.as_ref() {
+            let pt_logical = unbound_math::Vec2::new(logical_x as f32, logical_y as f32);
+            if policy.evaluate(pt_logical)
+                == crate::overlay_host::OverlayHitDisposition::PassThrough
+            {
+                return FrameHitResult::Transparent;
+            }
+        }
+    }
+
+    // 4. 最大化或常规标题栏空白区一律返回 HTCLIENT，绝不返回 HTCAPTION。
+    FrameHitResult::Client
+}
+
 #[cfg(windows)]
 mod win32 {
     use super::*;
@@ -247,8 +387,8 @@ mod win32 {
     use ::windows::Win32::UI::Controls::MARGINS;
     use ::windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, IsZoomed, SetWindowPos, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-        HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+        GetClientRect, IsZoomed, SetWindowPos, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT,
+        HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
         NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCCALCSIZE,
         WM_NCDESTROY, WM_NCHITTEST,
     };
@@ -495,118 +635,30 @@ mod win32 {
                     let _ = GetClientRect(hwnd, &mut client_rect);
 
                     let is_max = IsZoomed(hwnd).as_bool();
-                    let scale = metrics.scale_factor().max(0.5);
-                    let border_thickness = if is_max {
-                        0
-                    } else {
-                        (6.0 * scale).round().max(4.0) as i32
-                    };
-                    let corner_extent = if is_max {
-                        0
-                    } else {
-                        (16.0 * scale).round().max(8.0) as i32
-                    };
-
-                    // 将客户区物理坐标转换为逻辑坐标，用于窗口按钮命中测试。
-                    let logical_x = (pt.x as f32 / scale).round() as i32;
-                    let logical_y = (pt.y as f32 / scale).round() as i32;
-
-                    // 1. 窗口按钮优先于边框缩放：按钮锚定在右上角，若先判定边框，
-                    // 其上沿会被误判为 HTTOP / HTTOPRIGHT 而无法点击。
-                    // 最大化按钮返回 HTMAXBUTTON 可触发 Win11 贴靠布局。
-                    if metrics.contains_logical(
-                        logical_x,
-                        logical_y,
-                        &metrics.max_btn_left,
-                        &metrics.max_btn_top,
-                        &metrics.max_btn_right,
-                        &metrics.max_btn_bottom,
-                    ) {
-                        return LRESULT(HTMAXBUTTON as isize);
+                    let hit = evaluate_frame_nchittest(
+                        metrics,
+                        pt.x,
+                        pt.y,
+                        client_rect.right - client_rect.left,
+                        client_rect.bottom - client_rect.top,
+                        is_max,
+                        true,
+                    );
+                    match hit {
+                        FrameHitResult::MaxButton => LRESULT(HTMAXBUTTON as isize),
+                        FrameHitResult::MinButton => LRESULT(HTMINBUTTON as isize),
+                        FrameHitResult::CloseButton => LRESULT(HTCLOSE as isize),
+                        FrameHitResult::TopLeft => LRESULT(HTTOPLEFT as isize),
+                        FrameHitResult::TopRight => LRESULT(HTTOPRIGHT as isize),
+                        FrameHitResult::BottomLeft => LRESULT(HTBOTTOMLEFT as isize),
+                        FrameHitResult::BottomRight => LRESULT(HTBOTTOMRIGHT as isize),
+                        FrameHitResult::Top => LRESULT(HTTOP as isize),
+                        FrameHitResult::Bottom => LRESULT(HTBOTTOM as isize),
+                        FrameHitResult::Left => LRESULT(HTLEFT as isize),
+                        FrameHitResult::Right => LRESULT(HTRIGHT as isize),
+                        FrameHitResult::Transparent => LRESULT(-1),
+                        FrameHitResult::Client => LRESULT(HTCLIENT as isize),
                     }
-
-                    // 2. 最小化按钮。
-                    if metrics.contains_logical(
-                        logical_x,
-                        logical_y,
-                        &metrics.min_btn_left,
-                        &metrics.min_btn_top,
-                        &metrics.min_btn_right,
-                        &metrics.min_btn_bottom,
-                    ) {
-                        return LRESULT(HTMINBUTTON as isize);
-                    }
-
-                    // 3. 关闭按钮。
-                    if metrics.contains_logical(
-                        logical_x,
-                        logical_y,
-                        &metrics.close_btn_left,
-                        &metrics.close_btn_top,
-                        &metrics.close_btn_right,
-                        &metrics.close_btn_bottom,
-                    ) {
-                        return LRESULT(HTCLOSE as isize);
-                    }
-
-                    // 4. 检查用于调整大小的窗口边框（四角采用 corner_extent 扩大热区）。
-                    if !is_max {
-                        let on_left = pt.x < border_thickness;
-                        let on_right = pt.x >= client_rect.right - border_thickness;
-                        let on_top = pt.y < border_thickness;
-                        let on_bottom = pt.y >= client_rect.bottom - border_thickness;
-
-                        let in_left_corner = pt.x < corner_extent;
-                        let in_right_corner = pt.x >= client_rect.right - corner_extent;
-                        let in_top_corner = pt.y < corner_extent;
-                        let in_bottom_corner = pt.y >= client_rect.bottom - corner_extent;
-
-                        if (on_top && in_left_corner) || (on_left && in_top_corner) {
-                            return LRESULT(HTTOPLEFT as isize);
-                        }
-                        if (on_top && in_right_corner) || (on_right && in_top_corner) {
-                            return LRESULT(HTTOPRIGHT as isize);
-                        }
-                        if (on_bottom && in_left_corner) || (on_left && in_bottom_corner) {
-                            return LRESULT(HTBOTTOMLEFT as isize);
-                        }
-                        if (on_bottom && in_right_corner) || (on_right && in_bottom_corner) {
-                            return LRESULT(HTBOTTOMRIGHT as isize);
-                        }
-                        if on_top {
-                            return LRESULT(HTTOP as isize);
-                        }
-                        if on_bottom {
-                            return LRESULT(HTBOTTOM as isize);
-                        }
-                        if on_left {
-                            return LRESULT(HTLEFT as isize);
-                        }
-                        if on_right {
-                            return LRESULT(HTRIGHT as isize);
-                        }
-                    }
-
-                    // 5. 标题栏空白区域 -> HTCAPTION（Aero 拖拽与贴靠）。
-                    let title_height = metrics.title_bar_height.load(Ordering::Acquire);
-                    if title_height > 0 && logical_y < title_height {
-                        return LRESULT(HTCAPTION as isize);
-                    }
-
-                    // 6. 若配置了透明覆盖层穿透策略，则对非交互空白区返回 HTTRANSPARENT (-1)。
-                    if let Ok(guard) = metrics.pass_through_policy.read() {
-                        if let Some(policy) = guard.as_ref() {
-                            let pt_logical = unbound_math::Vec2::new(logical_x as f32, logical_y as f32);
-                            if policy.evaluate(pt_logical)
-                                == crate::overlay_host::OverlayHitDisposition::PassThrough
-                            {
-                                return LRESULT(-1); // HTTRANSPARENT
-                            }
-                        }
-                    }
-
-                    // 7. 其余情况交由常规客户区交互处理。
-                    LRESULT(HTCLIENT as isize)
                 }
                 0x0086 /* WM_NCACTIVATE */ => {
                     // 传入 LPARAM(-1) 阻止 DefWindowProc 重绘非客户区 GDI 边框/旧标题栏，
@@ -1010,5 +1062,71 @@ mod tests {
         assert!(!hit(749, inside_y));
         // 上边界为 0：负坐标必然在外。
         assert!(!hit(inside_x, -1));
+    }
+
+    #[test]
+    fn evaluate_nchittest_never_returns_caption_and_returns_client_when_maximized() {
+        let metrics = FrameHitMetrics::new();
+        metrics.set_scale_factor(1.0);
+        // 即使调用方写入了 title_bar_height，WM_NCHITTEST 也绝不返回 HTCAPTION。
+        metrics.set_title_bar_height(48.0);
+        metrics.set_maximize_button_rect(Rect::new(900.0, 0.0, 46.0, 32.0));
+
+        // 标题栏空白区（非外圈 6px 缩放边框）必须返回 Client
+        assert_eq!(
+            evaluate_frame_nchittest(&metrics, 200, 20, 1000, 700, false, true),
+            FrameHitResult::Client
+        );
+        // 非最大化下外圈四边与四角返回缩放方向
+        assert_eq!(
+            evaluate_frame_nchittest(&metrics, 2, 2, 1000, 700, false, true),
+            FrameHitResult::TopLeft
+        );
+        assert_eq!(
+            evaluate_frame_nchittest(&metrics, 998, 2, 1000, 700, false, true),
+            FrameHitResult::TopRight
+        );
+        assert_eq!(
+            evaluate_frame_nchittest(&metrics, 2, 698, 1000, 700, false, true),
+            FrameHitResult::BottomLeft
+        );
+        assert_eq!(
+            evaluate_frame_nchittest(&metrics, 998, 698, 1000, 700, false, true),
+            FrameHitResult::BottomRight
+        );
+        assert_eq!(
+            evaluate_frame_nchittest(&metrics, 500, 2, 1000, 700, false, true),
+            FrameHitResult::Top
+        );
+        assert_eq!(
+            evaluate_frame_nchittest(&metrics, 500, 698, 1000, 700, false, true),
+            FrameHitResult::Bottom
+        );
+        assert_eq!(
+            evaluate_frame_nchittest(&metrics, 2, 350, 1000, 700, false, true),
+            FrameHitResult::Left
+        );
+        assert_eq!(
+            evaluate_frame_nchittest(&metrics, 998, 350, 1000, 700, false, true),
+            FrameHitResult::Right
+        );
+        // 最大化按钮优先于顶边缩放
+        assert_eq!(
+            evaluate_frame_nchittest(&metrics, 910, 2, 1000, 700, false, true),
+            FrameHitResult::MaxButton
+        );
+        // 最大化状态下四边与四角均返回 Client（不再触发外圈缩放）
+        assert_eq!(
+            evaluate_frame_nchittest(&metrics, 0, 0, 1920, 1040, true, true),
+            FrameHitResult::Client
+        );
+        assert_eq!(
+            evaluate_frame_nchittest(&metrics, 1919, 1039, 1920, 1040, true, true),
+            FrameHitResult::Client
+        );
+        assert_eq!(
+            evaluate_frame_nchittest(&metrics, 500, 2, 1920, 1040, true, true),
+            FrameHitResult::Client
+        );
     }
 }
