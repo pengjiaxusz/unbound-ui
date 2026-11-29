@@ -802,7 +802,8 @@ fn custom_title_bar_software_drag_emits_drag_start_on_root_key() {
     // 开启 software_drag(true) 后按下空白区不得触发原生 StartDrag。
     rt.pointer_down(blank, PointerButton::Left);
     assert!(
-        !rt.drain_window_commands().contains(&WindowCommand::StartDrag),
+        !rt.drain_window_commands()
+            .contains(&WindowCommand::StartDrag),
         "software_drag(true) must not emit WindowCommand::StartDrag"
     );
 
