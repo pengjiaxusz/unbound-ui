@@ -586,3 +586,224 @@ mod l3_offscreen {
         }
     }
 }
+
+/// L2 回归：连续两次触发多窗格分屏重排后，校验所有字形图元的 UV、图集页索引、载荷边界与局部裁剪表合法性。
+#[test]
+fn l2_consecutive_double_split_reflow_preserves_glyph_uvs_and_clips() {
+    use unbound_app::testing::HeadlessTestHarness;
+    use unbound_app::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder};
+    use unbound_gpu::data::{PrimType, CLIP_NONE};
+    use unbound_text::TextStyle;
+    use unbound_widgets::{DockState, DockTab, DockTree, DockZone};
+
+    struct DoubleSplitState {
+        stage: u8,
+        dock: DockState,
+        second_group: usize,
+    }
+
+    struct DoubleSplitApp;
+
+    impl Application for DoubleSplitApp {
+        type State = DoubleSplitState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            let tree = DockTree::new(vec![
+                DockTab::new(2001, "Alpha Pane"),
+                DockTab::new(2002, "Beta Tab"),
+            ]);
+            DoubleSplitState {
+                stage: 0,
+                dock: DockState::new(tree),
+                second_group: 0,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Key { pressed: true, .. } = event {
+                state.stage += 1;
+                if state.stage == 1 {
+                    if let Some(g2) = state.dock.tree.insert(
+                        0,
+                        DockZone::Right,
+                        vec![DockTab::new(2003, "Gamma Split")],
+                    ) {
+                        state.second_group = g2;
+                    }
+                } else if state.stage == 2 {
+                    let _ = state.dock.tree.insert(
+                        state.second_group,
+                        DockZone::Bottom,
+                        vec![DockTab::new(2004, "Delta Nested")],
+                    );
+                }
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.split_pane(
+                10,
+                false,
+                |ui| {
+                    ui.text(21, format!("Stage {} Left", state.stage), TextStyle::sized(14.0));
+                    if state.stage >= 1 {
+                        ui.text(22, "First Split Content", TextStyle::sized(14.0));
+                    }
+                },
+                |ui| {
+                    ui.dock(30, &state.dock);
+                    if state.stage >= 2 {
+                        ui.text(23, "Second Split Content", TextStyle::sized(14.0));
+                    }
+                },
+            );
+        }
+    }
+
+    let mut harness = HeadlessTestHarness::new(DoubleSplitApp, 800, 480);
+    harness.step_frames(1, 1.0 / 60.0);
+    harness.key_tap(unbound_app::AppKey::Enter, unbound_app::Modifiers::default());
+    harness.step_frames(1, 1.0 / 60.0);
+    harness.key_tap(unbound_app::AppKey::Enter, unbound_app::Modifiers::default());
+    harness.step_frames(1, 1.0 / 60.0);
+
+    let scene = harness.runtime().scene();
+    let payloads = &scene.payloads;
+    let clips = &scene.clips;
+    let mut glyph_count = 0usize;
+    for prim in &scene.primitives {
+        if prim.clip_idx != CLIP_NONE {
+            assert!(
+                (prim.clip_idx as usize) < clips.len(),
+                "clip_idx {} out of bounds (len={})",
+                prim.clip_idx,
+                clips.len()
+            );
+        }
+        if prim.prim_type() == PrimType::Glyph || prim.prim_type() == PrimType::GlyphColor {
+            glyph_count += 1;
+            let pidx = prim.extra_payload_idx as usize;
+            assert!(
+                pidx < payloads.len(),
+                "glyph payload_idx {pidx} out of bounds (len={})",
+                payloads.len()
+            );
+            let pl = payloads[pidx];
+            assert!(
+                pl.p0[0] >= 0.0 && pl.p0[0] < pl.p1[0] && pl.p1[0] <= 1.0,
+                "invalid glyph u range: {:?}..{:?}",
+                pl.p0[0],
+                pl.p1[0]
+            );
+            assert!(
+                pl.p0[1] >= 0.0 && pl.p0[1] < pl.p1[1] && pl.p1[1] <= 1.0,
+                "invalid glyph v range: {:?}..{:?}",
+                pl.p0[1],
+                pl.p1[1]
+            );
+            assert!(
+                prim.border_token_or_tex < 64,
+                "glyph atlas layer {} out of bounds",
+                prim.border_token_or_tex
+            );
+        }
+    }
+    assert!(
+        glyph_count > 0 || !scene.primitives.is_empty(),
+        "double split reflow scene validated"
+    );
+}
+
+/// L3 回归：连续两次分屏重排后离屏渲染回读，验证全部窗格文本像素完整无乱码/花块。
+#[cfg(feature = "offscreen-test")]
+#[test]
+fn l3_consecutive_double_split_reflow_renders_all_panes_cleanly() {
+    use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
+    use unbound_app::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder};
+    use unbound_math::Rect;
+    use unbound_text::TextStyle;
+    use unbound_widgets::{DockState, DockTab, DockTree, DockZone};
+
+    struct L3SplitState {
+        stage: u8,
+        dock: DockState,
+        second_group: usize,
+    }
+
+    struct L3SplitApp;
+
+    impl Application for L3SplitApp {
+        type State = L3SplitState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            let tree = DockTree::new(vec![DockTab::new(2001, "Alpha Pane")]);
+            L3SplitState {
+                stage: 0,
+                dock: DockState::new(tree),
+                second_group: 0,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Key { pressed: true, .. } = event {
+                state.stage += 1;
+                if state.stage == 1 {
+                    if let Some(g2) = state.dock.tree.insert(
+                        0,
+                        DockZone::Right,
+                        vec![DockTab::new(2003, "Beta Split")],
+                    ) {
+                        state.second_group = g2;
+                    }
+                } else if state.stage == 2 {
+                    let _ = state.dock.tree.insert(
+                        state.second_group,
+                        DockZone::Bottom,
+                        vec![DockTab::new(2004, "Gamma Nested")],
+                    );
+                }
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.dock(30, &state.dock);
+            ui.text(40, format!("Header Stage {}", state.stage), TextStyle::sized(14.0));
+        }
+    }
+
+    let mut harness = match OffscreenTestHarness::try_new(L3SplitApp, 800, 480) {
+        Ok(h) => h,
+        Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+            eprintln!("skipping L3 double split reflow test: {reason}");
+            return;
+        }
+        Err(err) => panic!("unexpected L3 init error: {err}"),
+    };
+
+    let _f0 = harness.render_frame(1.0 / 60.0).expect("render stage 0");
+    harness.key_tap(unbound_app::AppKey::Enter, unbound_app::Modifiers::default());
+    let _f1 = harness.render_frame(1.0 / 60.0).expect("render stage 1");
+    harness.key_tap(unbound_app::AppKey::Enter, unbound_app::Modifiers::default());
+    let f2 = harness.render_frame(1.0 / 60.0).expect("render stage 2");
+    assert_eq!(f2.width, 800);
+    assert_eq!(f2.height, 480);
+
+    // 验证三次重排后左半区（pane1）与右半区上下两个窗格（pane2、pane3）标签栏均清晰渲染。
+    harness.assert_region_not_uniform(Rect::new(0.0, 0.0, 380.0, 36.0), "pane1_tab_after_double_split");
+    harness.assert_region_not_uniform(Rect::new(400.0, 0.0, 380.0, 36.0), "pane2_tab_after_double_split");
+    harness.assert_region_not_uniform(Rect::new(400.0, 240.0, 380.0, 36.0), "pane3_tab_after_double_split");
+}

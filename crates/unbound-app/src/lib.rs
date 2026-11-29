@@ -7513,6 +7513,7 @@ impl<A: Application> AppRuntime<A> {
             scale_osd_remaining: self.ctx.scale_osd_remaining,
         };
         let mut focus_groups = Vec::new();
+        self.glyph_cache.begin_frame(self.frame_count);
         let mut declared_overlays = FxHashSet::default();
         let mut overlay_pending_ranges = Vec::new();
         let event_sender = self.ctx.event_sender();
