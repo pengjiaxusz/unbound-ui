@@ -108,6 +108,8 @@ pub enum DragFeedbackHudSpec {
         hierarchy_breadcrumb: Vec<String>,
         /// 是否处于复制模式（渲染 `+ Copy` 角标）。
         duplicate_copy: bool,
+        /// 是否处于 `Alt` 嵌套模式（渲染次级强调色胶囊）。
+        nest_mode: bool,
         /// 是否处于禁止停靠态。
         blocked: bool,
         /// 可选禁止原因说明。
@@ -124,6 +126,8 @@ pub enum DragHudTone {
     Accent,
     /// 复制模式态（高亮 `+ Copy` 或复制动作）。
     Copy,
+    /// 嵌套停靠态（`Alt` 嵌套工作台紫色/次级强调色语义）。
+    Nest,
     /// 禁止/拒绝态。
     Blocked,
 }
@@ -143,6 +147,8 @@ pub struct DragHudTokens {
     pub accent: Token,
     /// 复制态强调色令牌。
     pub copy_accent: Token,
+    /// 嵌套态次级强调色令牌。
+    pub nest_accent: Token,
     /// 禁止态强调色令牌。
     pub blocked_accent: Token,
     /// `+ Copy` 角标背景令牌。
@@ -172,6 +178,7 @@ impl DragHudTokens {
             secondary_text: Token::TEXT_SECONDARY,
             accent: Token::PRIMARY,
             copy_accent: Token::SUCCESS,
+            nest_accent: Token::ACCENT,
             blocked_accent: Token::ERROR,
             badge_bg: Token::PRIMARY,
             badge_text: Token::ON_PRIMARY,
@@ -187,6 +194,7 @@ impl DragHudTokens {
             DragHudTone::Neutral => self.border,
             DragHudTone::Accent => self.accent,
             DragHudTone::Copy => self.copy_accent,
+            DragHudTone::Nest => self.nest_accent,
             DragHudTone::Blocked => self.blocked_accent,
         }
     }
@@ -362,6 +370,7 @@ pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayou
             intent_label,
             hierarchy_breadcrumb,
             duplicate_copy,
+            nest_mode,
             blocked,
             reject_reason,
         } => {
@@ -399,6 +408,8 @@ pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayou
             };
             let tone = if is_blocked {
                 DragHudTone::Blocked
+            } else if *nest_mode {
+                DragHudTone::Nest
             } else if *duplicate_copy {
                 DragHudTone::Copy
             } else {
@@ -818,6 +829,7 @@ mod tests {
                 "Pane 2".to_owned(),
             ],
             duplicate_copy: true,
+            nest_mode: false,
             blocked: false,
             reject_reason: None,
         });
@@ -892,6 +904,7 @@ mod tests {
             intent_label: "Merge Tab".to_owned(),
             hierarchy_breadcrumb: vec!["Root".to_owned(), "Pane A".to_owned()],
             duplicate_copy: true,
+            nest_mode: false,
             blocked: false,
             reject_reason: None,
         };

@@ -83,6 +83,7 @@ pub mod theme_driver;
 pub mod video;
 pub mod window_runner;
 pub mod workspace_delegate;
+pub mod workspace_drag;
 pub mod workspace_shell;
 
 pub use appearance::{
@@ -188,6 +189,15 @@ pub use workspace_delegate::{
     DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContextMenuContext,
     WorkspaceContentRenderContext, WorkspaceContentSnapshot, WorkspaceDelegate,
     WorkspaceMenuAction, WorkspaceTabMeta,
+};
+pub use workspace_drag::{
+    AnimatedPanePreview, DragCancelReason, DragCoordinatorUpdate, DragWatchdog, FocusSwitchTarget,
+    GhostWindowDirective, LivePreviewRenderMode, SecondaryDockPackaging, SlotTransferRequest,
+    TabDragPhase, TabDragStartParams, TitleBarDragAction, WatchdogTickInput, WatchdogVerdict,
+    WindowDragStartParams, WorkspaceDragCommit, WorkspaceDragCoordinator, WorkspaceDragModifiers,
+    WorkspaceDragStartError, WorkspaceWindowDescriptor, DEFAULT_PREVIEW_BORDER_ALPHA,
+    DEFAULT_PREVIEW_BORDER_WIDTH_DP, DEFAULT_SECONDARY_DRAG_OPACITY,
+    DEFAULT_TEAR_OUT_PREVIEW_SIZE, DEFAULT_WATCHDOG_INTERVAL_MS,
 };
 pub use workspace_shell::{
     ShellTabDragSession, WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
