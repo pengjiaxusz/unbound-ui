@@ -1108,14 +1108,15 @@ internal static class Catalog
                 grid.Children.Add(icon);
                 grid.Children.Add(stack);
                 grid.Children.Add(action);
-                return grid;
+                element = grid;
+                return true;
             }
             case "SettingsExpander":
             {
                 var exp = new Expander
                 {
                     Width = 420,
-                    IsExpanded = !spec.IsDisabled,
+                    IsExpanded = true,
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     Header = new TextBlock { Text = "SettingsExpander" },
@@ -1124,7 +1125,8 @@ internal static class Catalog
                 items.Children.Add(new TextBlock { Text = "First option", Margin = new Thickness(16, 10, 16, 10) });
                 items.Children.Add(new TextBlock { Text = "Second option", Margin = new Thickness(16, 10, 16, 10) });
                 exp.Content = items;
-                return exp;
+                element = exp;
+                return true;
             }
             case "SplitView":
                 element = new SplitView
