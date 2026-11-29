@@ -1195,7 +1195,7 @@ impl GalleryApp {
         let origin_filter = match self.state.control_origin_filter {
             None => 0,
             Some(ControlClass::Baseline) => 1,
-            Some(ControlClass::Toolkit) => 2,
+            Some(ControlClass::Community) => 2,
             Some(ControlClass::Exclusive) => 3,
         };
         LayoutKey {
@@ -2702,7 +2702,7 @@ impl GalleryApp {
             Target::ControlFilter(filter) => {
                 self.state.control_origin_filter = match filter {
                     1 => Some(ControlClass::Baseline),
-                    2 => Some(ControlClass::Toolkit),
+                    2 => Some(ControlClass::Community),
                     3 => Some(ControlClass::Exclusive),
                     _ => None,
                 };
