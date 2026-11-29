@@ -5088,17 +5088,18 @@ fn build_navigation_view_desc(
         }
         crate::state::NavTreeMode::ByOrigin => {
             for (o_idx, origin) in ControlOrigin::ALL.iter().copied().enumerate() {
-                let mut children: Vec<NavigationViewMenuItem> = WidgetCatalogId::ids_in_origin(origin)
-                    .map(|comp_id| {
-                        NavigationViewMenuItem::item(
-                            NavigationViewItem::new(
-                                target::id(Target::NavComponent(comp_id as u8)),
-                                pages::component_nav_label_localized(comp_id, state.locale),
+                let mut children: Vec<NavigationViewMenuItem> =
+                    WidgetCatalogId::ids_in_origin(origin)
+                        .map(|comp_id| {
+                            NavigationViewMenuItem::item(
+                                NavigationViewItem::new(
+                                    target::id(Target::NavComponent(comp_id as u8)),
+                                    pages::component_nav_label_localized(comp_id, state.locale),
+                                )
+                                .with_icon(ShellIcon::Dot),
                             )
-                            .with_icon(ShellIcon::Dot),
-                        )
-                    })
-                    .collect();
+                        })
+                        .collect();
                 if state.include_planned_controls {
                     for (r_idx, entry) in ControlRoadmap::ALL.iter().enumerate() {
                         if entry.origin == origin {
@@ -5338,7 +5339,10 @@ fn draw_page(
         PageTemplate::CategoryHub => {
             let title_owned: String;
             let desc_owned: String;
-            if let Some(entry) = state.active_roadmap.and_then(|i| ControlRoadmap::ALL.get(i)) {
+            if let Some(entry) = state
+                .active_roadmap
+                .and_then(|i| ControlRoadmap::ALL.get(i))
+            {
                 title_owned = format!("{} [{}]", entry.canonical_name, entry.tier.label());
                 desc_owned = format!(
                     "{} · {} · {}",

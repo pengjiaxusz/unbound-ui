@@ -2054,11 +2054,7 @@ pub fn draw_control_tile(
 }
 
 /// 沿矩形四边绘制虚线边框，用于区分未实现规划占位卡片与舞台。
-fn draw_dashed_border(
-    canvas: &mut crate::canvas::Canvas<'_>,
-    rect: Rect,
-    color: u16,
-) {
+fn draw_dashed_border(canvas: &mut crate::canvas::Canvas<'_>, rect: Rect, color: u16) {
     let dash = 6.0_f32;
     let gap = 4.0_f32;
     let step = dash + gap;
@@ -2230,21 +2226,35 @@ fn draw_planned_detail(
     );
     canvas.text_wrapped(
         entry.summary,
-        Rect::new(stage.origin.x + pad, stage.origin.y + pad + 34.0, inner_w, 44.0),
+        Rect::new(
+            stage.origin.x + pad,
+            stage.origin.y + pad + 34.0,
+            inner_w,
+            44.0,
+        ),
         12.5,
         palette.text_muted,
     );
 
     let meta_lines = [
-        format!("Roadmap Tier: {} ({})", entry.tier.label(), entry.tier.summary()),
-        format!("Origin: {} ({})", entry.origin.label(), entry.origin.reference_url()),
+        format!(
+            "Roadmap Tier: {} ({})",
+            entry.tier.label(),
+            entry.tier.summary()
+        ),
+        format!(
+            "Origin: {} ({})",
+            entry.origin.label(),
+            entry.origin.reference_url()
+        ),
         format!(
             "Category: {} · Alignment Class: {:?}",
             entry.category.label(),
             entry.class()
         ),
         if zh {
-            "契约红线：未实现控件不伪造交互假人，不计入 WidgetCatalogId 与真实发射器覆盖率门禁。".to_string() // lang-ok: zh-CN localized notice
+            "契约红线：未实现控件不伪造交互假人，不计入 WidgetCatalogId 与真实发射器覆盖率门禁。"
+                .to_string() // lang-ok: zh-CN localized notice
         } else {
             "Contract Guard: Planned entries never emit mock widgets and stay isolated from WidgetCatalogId coverage.".to_string()
         },
@@ -2259,7 +2269,11 @@ fn draw_planned_detail(
                 20.0,
             ),
             11.5,
-            if i == 3 { palette.warning } else { palette.text },
+            if i == 3 {
+                palette.warning
+            } else {
+                palette.text
+            },
             AlignX::Start,
             AlignY::Center,
         );
@@ -2379,16 +2393,19 @@ pub fn draw_category_hub(
             "仅看已实现".to_string() // lang-ok: zh-CN localized toggle
         }
     } else if state.include_planned_controls {
-        format!("Include Planned (+{})", unbound_widgets::ControlRoadmap::COUNT)
+        format!(
+            "Include Planned (+{})",
+            unbound_widgets::ControlRoadmap::COUNT
+        )
     } else {
         "Implemented Only".to_string()
     };
     let tw = canvas.labels.measure(&toggle_label, 11.0).x + 20.0;
     let t_pill = Rect::new(fx + 8.0, y, tw, 28.0);
     let t_active = state.include_planned_controls;
-    let t_node = crate::target::id(crate::target::Target::RoadmapFilterToggle(
-        u8::from(!t_active),
-    ));
+    let t_node = crate::target::id(crate::target::Target::RoadmapFilterToggle(u8::from(
+        !t_active,
+    )));
     let t_visual = canvas.visual(t_node, t_active);
     let t_fill = if t_active {
         palette.warning_soft
@@ -2406,11 +2423,22 @@ pub fn draw_category_hub(
         t_pill,
         14.0,
         t_fill,
-        if t_active { palette.warning } else { palette.card_border },
+        if t_active {
+            palette.warning
+        } else {
+            palette.card_border
+        },
         1.0,
         0.0,
     );
-    canvas.text(&toggle_label, t_pill, 11.0, t_fg, AlignX::Center, AlignY::Center);
+    canvas.text(
+        &toggle_label,
+        t_pill,
+        11.0,
+        t_fg,
+        AlignX::Center,
+        AlignY::Center,
+    );
     canvas.control(
         t_node,
         t_pill,

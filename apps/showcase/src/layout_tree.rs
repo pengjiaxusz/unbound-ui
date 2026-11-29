@@ -636,7 +636,11 @@ impl ShellTree {
 
     /// 在用户导航或切换单控件详情后重建页面子树。
     fn ensure_page(&mut self, state: &GalleryState) {
-        let key = (state.active_page, state.active_component, state.active_roadmap);
+        let key = (
+            state.active_page,
+            state.active_component,
+            state.active_roadmap,
+        );
         if self.page_key == Some(key) {
             return;
         }
