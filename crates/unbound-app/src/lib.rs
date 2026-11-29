@@ -5151,13 +5151,7 @@ impl<'a> ViewBuilder<'a> {
                     self.viewport_rect()
                 }
             });
-        let raw_spacer_key = key ^ 0x5350_4C54_5F47u64;
-        let spacer_key = if !self.key_scope.is_root() && raw_spacer_key != 0 {
-            self.key_scope.key(raw_spacer_key)
-        } else {
-            raw_spacer_key
-        };
-        let prev_spacer_rect = self.widget_rect(spacer_key);
+
         let mut clamped_desc = split_pane.desc.clone();
         clamped_desc.rect = prev_rect;
         let ratio: f32 = {
@@ -5219,13 +5213,7 @@ impl<'a> ViewBuilder<'a> {
             second_desc.flex_basis = Dim::px(0.0);
             ui.container(key ^ 0x5350_4C54_5F32u64, second_desc, second);
         });
-        let split_pane = if let Some(gutter) =
-            prev_spacer_rect.filter(|g| g.width() > 0.0 && g.height() > 0.0)
-        {
-            split_pane.with_gutter_rect(gutter)
-        } else {
-            split_pane
-        };
+
         self.pending.push(PendingWidget {
             key: effective_key,
             node,
