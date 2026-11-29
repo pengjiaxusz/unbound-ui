@@ -71,6 +71,7 @@ pub mod i18n;
 pub mod inspector;
 pub mod key_scope;
 pub mod layer_transition;
+pub mod local_hover;
 pub mod multi_window;
 pub mod overlay_manager;
 pub mod prelude;
@@ -111,6 +112,7 @@ pub use layer_transition::{
     CrossFadeLayer, LayerCrossFadeState, OpacityEasing, OpacityTransitionConfig,
     DEFAULT_CROSS_FADE_DURATION, DEFAULT_MIN_VISIBLE_OPACITY,
 };
+pub use local_hover::LocalHoverState;
 pub use multi_window::{
     run_multi_window, run_multi_window_with_config, BeforeRenderHook, CrossWindowDragRoute,
     CrossWindowDragTargetState, MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory,
@@ -131,7 +133,7 @@ pub use testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use theme_driver::{
     make_theme_snapshot_key, ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver,
 };
-pub use unbound_abi::FillColor;
+pub use unbound_abi::{FillColor, NodeCursorIcon};
 pub use unbound_input::CustomCursorId;
 pub use unbound_widgets::{
     emit_checkerboard, emit_draw_list, emit_gradient_surface, emit_tiled_image,
@@ -142,6 +144,28 @@ pub use window_content_overlay::{
     ActiveWindowContentOverlay, OcclusionCullingStats, WindowContentOverlayDesc,
     WindowContentOverlayMode, WindowContentOverlayState, WINDOW_CONTENT_OVERLAY_Z_BASE,
 };
+
+/// 将节点描述符声明的 [`NodeCursorIcon`] 映射为输入层 [`CursorKind`]。
+///
+/// 未声明（[`NodeCursorIcon::Inherit`]）时返回 `None`，由命中测试沿用默认光标策略。
+#[must_use]
+pub const fn cursor_kind_from_node_icon(icon: NodeCursorIcon) -> Option<CursorKind> {
+    match icon {
+        NodeCursorIcon::Inherit => None,
+        NodeCursorIcon::Default => Some(CursorKind::Default),
+        NodeCursorIcon::Pointer => Some(CursorKind::Pointer),
+        NodeCursorIcon::Text => Some(CursorKind::Text),
+        NodeCursorIcon::Grab => Some(CursorKind::Grab),
+        NodeCursorIcon::Grabbing => Some(CursorKind::Grabbing),
+        NodeCursorIcon::Crosshair => Some(CursorKind::Crosshair),
+        NodeCursorIcon::Move => Some(CursorKind::Move),
+        NodeCursorIcon::NsResize => Some(CursorKind::ResizeNorthSouth),
+        NodeCursorIcon::EwResize => Some(CursorKind::ResizeEastWest),
+        NodeCursorIcon::NwseResize => Some(CursorKind::ResizeNorthWestSouthEast),
+        NodeCursorIcon::NeswResize => Some(CursorKind::ResizeNorthEastSouthWest),
+        NodeCursorIcon::NotAllowed => Some(CursorKind::NotAllowed),
+    }
+}
 
 /// 将输入层 [`CursorKind`] 映射为平台层 [`unbound_platform::CursorIcon`]。
 #[must_use]
@@ -607,6 +631,12 @@ pub struct ImeUpdate {
 pub enum AppEvent {
     /// 指针移动；`hovered` 为其下方的节点。
     PointerMove { pos: Vec2, hovered: Option<u64> },
+    /// 指针进入指定命中节点，携带相对该节点左上角的局部逻辑坐标。
+    NodePointerEnter { node: u64, local_pos: Vec2 },
+    /// 指针在当前悬停节点内部移动，携带相对该节点左上角的局部逻辑坐标。
+    NodePointerMove { node: u64, local_pos: Vec2 },
+    /// 指针离开先前悬停的命中节点。
+    NodePointerLeave { node: u64 },
     /// 鼠标按键在 `target` 上按下。
     PointerDown {
         pos: Vec2,
@@ -731,7 +761,10 @@ impl AppEvent {
             | AppEvent::PointerUp { target, .. }
             | AppEvent::Wheel { target, .. } => *target,
             AppEvent::A11y { target, .. } => Some(*target),
-            AppEvent::OverlayDismissed { node } => Some(*node),
+            AppEvent::OverlayDismissed { node }
+            | AppEvent::NodePointerEnter { node, .. }
+            | AppEvent::NodePointerMove { node, .. }
+            | AppEvent::NodePointerLeave { node } => Some(*node),
             _ => None,
         }
     }
@@ -3392,7 +3425,8 @@ impl<'a> ViewBuilder<'a> {
                 z_base: next_z_base,
             });
         }
-        if is_interactive && effective_key != 0 {
+        let declared_cursor = cursor_kind_from_node_icon(desc.resolved_cursor_icon());
+        if (is_interactive || declared_cursor.is_some()) && effective_key != 0 {
             let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
             let hit_z = next_z_base.saturating_add(depth_z);
             self.pending.push(PendingWidget {
@@ -3400,7 +3434,7 @@ impl<'a> ViewBuilder<'a> {
                 node,
                 spec: WidgetSpec::InteractiveHit {
                     z: hit_z,
-                    cursor: CursorKind::Pointer,
+                    cursor: declared_cursor.unwrap_or(CursorKind::Pointer),
                 },
                 z_base: next_z_base,
             });
@@ -6463,6 +6497,8 @@ pub struct AppRuntime<A: Application> {
     mounted_widgets: FxHashMap<u64, (Rect, Arc<dyn ErasedUiWidget>)>,
     /// 上一次收到 `PointerMove` 悬停通知的已挂载 `UiWidget` 宿主键，用于指针移出时清理子项悬停态。
     last_hovered_widget: Option<u64>,
+    /// 节点级精确局部悬停状态机（仅跟踪单次命中节点，避免每帧全表扫描矩形）。
+    local_hover: LocalHoverState,
     widget_state: Rc<RefCell<WidgetStateStore>>,
     timers: TimerQueue,
     async_rx: Receiver<AppEvent>,
@@ -6592,6 +6628,7 @@ impl<A: Application> AppRuntime<A> {
             pending: Vec::new(),
             mounted_widgets: FxHashMap::default(),
             last_hovered_widget: None,
+            local_hover: LocalHoverState::new(),
             widget_state,
             timers,
             async_rx,
@@ -7478,11 +7515,29 @@ impl<A: Application> AppRuntime<A> {
         if let Some(event) = event {
             flags = flags.merge(self.reduce_pointer(event));
         }
+        let hovered_with_rect = self.router.hover().and_then(|node| {
+            let rect = self.widget_rect(node).or_else(|| {
+                self.router
+                    .pick(pos)
+                    .filter(|region| region.node == node)
+                    .map(|region| region.bounds)
+            })?;
+            Some((node, rect))
+        });
+        for hover_event in self.local_hover.update(pos, hovered_with_rect) {
+            flags = flags.merge(self.dispatch(hover_event));
+        }
         if self.update_managed_tooltip_pointer() {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
         self.mark(flags);
         flags
+    }
+
+    /// 只读借用节点级精确局部悬停状态机。
+    #[must_use]
+    pub const fn local_hover(&self) -> &LocalHoverState {
+        &self.local_hover
     }
 
     /// 借用运行时覆盖层与焦点陷阱管理器。
@@ -7648,6 +7703,9 @@ impl<A: Application> AppRuntime<A> {
         self.viewport_3d_tracker.on_capture_lost();
         let _ = self.router.cancel();
         self.sync_router_context();
+        if let Some(leave_event) = self.local_hover.clear() {
+            let _ = self.dispatch(leave_event);
+        }
         self.managed_tooltip.last_pointer_hover = None;
         let _ = self.dismiss_managed_tooltip(false);
         self.mark(DirtyFlags::LAYOUT);
@@ -9047,12 +9105,17 @@ impl<A: Application> AppRuntime<A> {
     pub fn set_window_focused(&mut self, focused: bool) -> DirtyFlags {
         if self.ctx.window_focused != focused {
             self.ctx.window_focused = focused;
+            let mut extra_flags = DirtyFlags::NONE;
             if !focused {
+                if let Some(leave_event) = self.local_hover.clear() {
+                    extra_flags = extra_flags.merge(self.dispatch(leave_event));
+                }
                 self.managed_tooltip.last_pointer_hover = None;
                 let _ = self.dismiss_managed_tooltip(false);
             }
             let flags = self
                 .dispatch(AppEvent::WindowFocused(focused))
+                .merge(extra_flags)
                 .merge(DirtyFlags::PAINT);
             self.force_rebuild = true;
             self.mark(flags);
@@ -15153,5 +15216,172 @@ mod tests {
         let _ = rt.set_window_focused(false);
         let _ = rt.set_window_focused(true);
         assert_eq!(rt.app().focus_events, vec![false, true]);
+    }
+
+    #[test]
+    fn node_cursor_icon_overrides_default_hit_cursor_and_falls_back_when_unset() {
+        const SPLIT_KEY: u64 = 0x3910_0001;
+        const GRAB_KEY: u64 = 0x3910_0002;
+        const DEFAULT_BTN_KEY: u64 = 0x3910_0003;
+
+        struct CursorApp;
+        impl Application for CursorApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
+                view.container(
+                    0x3910_0000,
+                    RawNodeDesc::container().size(400.0, 200.0),
+                    |v| {
+                        v.container(
+                            SPLIT_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(10.0, 10.0, 60.0, 80.0)
+                                .flags(NodeFlags::INTERACTIVE)
+                                .cursor_icon(NodeCursorIcon::EwResize),
+                            |_| {},
+                        );
+                        v.container(
+                            GRAB_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(100.0, 10.0, 60.0, 80.0)
+                                .cursor_icon(NodeCursorIcon::Grab),
+                            |_| {},
+                        );
+                        v.container(
+                            DEFAULT_BTN_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(190.0, 10.0, 60.0, 80.0)
+                                .flags(NodeFlags::INTERACTIVE),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(CursorApp, Vec2::new(400.0, 200.0));
+        let _ = rt.frame(0.0);
+
+        // 显式声明 EwResize 的交互节点应优先解析为 ResizeEastWest。
+        let _ = rt.pointer_move(Vec2::new(30.0, 40.0));
+        assert_eq!(rt.cursor(), CursorKind::ResizeEastWest);
+        assert_eq!(
+            cursor_icon_from_kind(rt.cursor()),
+            unbound_platform::CursorIcon::EwResize
+        );
+
+        // 仅声明 Grab 的节点也应命中并呈现 Grab 光标。
+        let _ = rt.pointer_move(Vec2::new(120.0, 40.0));
+        assert_eq!(rt.cursor(), CursorKind::Grab);
+
+        // 未声明 cursor_icon 的交互节点保持默认 Pointer 行为。
+        let _ = rt.pointer_move(Vec2::new(210.0, 40.0));
+        assert_eq!(rt.cursor(), CursorKind::Pointer);
+
+        // 移出至空白区域恢复 Default。
+        let _ = rt.pointer_move(Vec2::new(350.0, 180.0));
+        assert_eq!(rt.cursor(), CursorKind::Default);
+    }
+
+    #[test]
+    fn node_pointer_enter_move_leave_events_dispatch_with_local_coordinates() {
+        const NODE_A: u64 = 0x3911_0001;
+        const NODE_B: u64 = 0x3911_0002;
+
+        struct LocalHoverApp {
+            events: Vec<AppEvent>,
+        }
+        impl Application for LocalHoverApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                event: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                if matches!(
+                    event,
+                    AppEvent::NodePointerEnter { .. }
+                        | AppEvent::NodePointerMove { .. }
+                        | AppEvent::NodePointerLeave { .. }
+                ) {
+                    self.events.push(event);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
+                view.container(
+                    0x3911_0000,
+                    RawNodeDesc::container().size(400.0, 200.0),
+                    |v| {
+                        v.container(
+                            NODE_A,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(40.0, 20.0, 100.0, 60.0)
+                                .flags(NodeFlags::INTERACTIVE),
+                            |_| {},
+                        );
+                        v.container(
+                            NODE_B,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(180.0, 20.0, 100.0, 60.0)
+                                .flags(NodeFlags::INTERACTIVE),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            LocalHoverApp { events: Vec::new() },
+            Vec2::new(400.0, 200.0),
+        );
+        let _ = rt.frame(0.0);
+
+        // 进入 NODE_A (40, 20)：世界坐标 (55, 35) -> 局部坐标 (15, 15)。
+        let _ = rt.pointer_move(Vec2::new(55.0, 35.0));
+        // 在 NODE_A 内移动：世界坐标 (70, 50) -> 局部坐标 (30, 30)。
+        let _ = rt.pointer_move(Vec2::new(70.0, 50.0));
+        // 直接切入 NODE_B (180, 20)：世界坐标 (190, 25) -> 先 Leave(A) 再 Enter(B, (10, 5))。
+        let _ = rt.pointer_move(Vec2::new(190.0, 25.0));
+        // 窗口失焦：应自动清理悬停态并派发 Leave(B)。
+        let _ = rt.set_window_focused(false);
+
+        assert_eq!(
+            rt.app().events,
+            vec![
+                AppEvent::NodePointerEnter {
+                    node: NODE_A,
+                    local_pos: Vec2::new(15.0, 15.0),
+                },
+                AppEvent::NodePointerMove {
+                    node: NODE_A,
+                    local_pos: Vec2::new(30.0, 30.0),
+                },
+                AppEvent::NodePointerLeave { node: NODE_A },
+                AppEvent::NodePointerEnter {
+                    node: NODE_B,
+                    local_pos: Vec2::new(10.0, 5.0),
+                },
+                AppEvent::NodePointerLeave { node: NODE_B },
+            ]
+        );
+        assert_eq!(rt.local_hover().hovered_node(), None);
     }
 }

@@ -493,6 +493,71 @@ impl GridTrack {
     }
 }
 
+/// 节点声明的悬停光标形态（存放在 [`RawNodeDesc::cursor_icon`] 中）。
+///
+/// `0`（[`Self::Inherit`]）表示未声明自定义光标，命中测试时沿用节点或控件的默认行为。
+#[repr(u8)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NodeCursorIcon {
+    /// 未声明，沿用运行时或控件默认光标。
+    #[default]
+    Inherit = 0,
+    /// 系统默认箭头光标。
+    Default = 1,
+    /// 手型可点击光标。
+    Pointer = 2,
+    /// 文本输入工字光标。
+    Text = 3,
+    /// 张开手掌（可平移/抓取）。
+    Grab = 4,
+    /// 握紧手掌（正在平移/拖拽）。
+    Grabbing = 5,
+    /// 十字准星。
+    Crosshair = 6,
+    /// 四向移动光标。
+    Move = 7,
+    /// 垂直双向调整光标（`NsResize`）。
+    NsResize = 8,
+    /// 水平双向调整光标（`EwResize`）。
+    EwResize = 9,
+    /// 主对角线双向调整光标（`NwseResize`）。
+    NwseResize = 10,
+    /// 副对角线双向调整光标（`NeswResize`）。
+    NeswResize = 11,
+    /// 禁止操作光标。
+    NotAllowed = 12,
+}
+
+impl NodeCursorIcon {
+    /// 将原始字节安全归一化为 [`NodeCursorIcon`]；未知字节回退至 [`Self::Inherit`]。
+    #[inline]
+    #[must_use]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Default,
+            2 => Self::Pointer,
+            3 => Self::Text,
+            4 => Self::Grab,
+            5 => Self::Grabbing,
+            6 => Self::Crosshair,
+            7 => Self::Move,
+            8 => Self::NsResize,
+            9 => Self::EwResize,
+            10 => Self::NwseResize,
+            11 => Self::NeswResize,
+            12 => Self::NotAllowed,
+            _ => Self::Inherit,
+        }
+    }
+
+    /// 节点是否显式声明了悬停光标（非 [`Self::Inherit`]）。
+    #[inline]
+    #[must_use]
+    pub const fn is_declared(self) -> bool {
+        !matches!(self, Self::Inherit)
+    }
+}
+
 /// 扁平 POD 节点描述符。
 ///
 /// 字段顺序按访问频率分组：几何字段最前（每次布局都会读取），
@@ -540,7 +605,8 @@ pub struct RawNodeDesc {
     pub align_self: u8,
     pub justify: u8,
     pub position: u8,
-    pub _pad0: u8,
+    /// 可选节点级悬停光标图标（[`NodeCursorIcon`] 编码，`0` 表示未声明并沿用默认行为）。
+    pub cursor_icon: u8,
     pub flags: u32,
     /// 跨重建的稳定键——用于 diff 与记忆化（memoization）的句柄。
     pub key: u64,
@@ -600,7 +666,7 @@ impl Default for RawNodeDesc {
             align_self: Align::Stretch as u8,
             justify: Justify::FlexStart as u8,
             position: Position::Relative as u8,
-            _pad0: 0,
+            cursor_icon: NodeCursorIcon::Inherit as u8,
             flags: 0,
             key: 0,
             payload: 0,
@@ -937,6 +1003,20 @@ impl RawNodeDesc {
         self
     }
 
+    /// 声明节点悬停时应呈现的光标形态（默认 [`NodeCursorIcon::Inherit`] 表示沿用默认行为）。
+    #[must_use]
+    pub fn cursor_icon(mut self, icon: NodeCursorIcon) -> Self {
+        self.cursor_icon = icon as u8;
+        self
+    }
+
+    /// 解析节点声明的悬停光标形态（未知字节安全归一化为 [`NodeCursorIcon::Inherit`]）。
+    #[inline]
+    #[must_use]
+    pub const fn resolved_cursor_icon(&self) -> NodeCursorIcon {
+        NodeCursorIcon::from_u8(self.cursor_icon)
+    }
+
     #[inline]
     #[must_use]
     pub const fn kind(&self) -> NodeTag {
@@ -1123,5 +1203,26 @@ mod tests {
         assert!(!FillColor::from_rgba(255, 255, 255, 0).is_visible());
         assert!(FillColor::from_rgba(0, 0, 0, 1).is_visible());
         assert!(FillColor::Token(1).is_visible());
+    }
+
+    #[test]
+    fn node_cursor_icon_round_trips_without_growing_desc() {
+        let size = core::mem::size_of::<RawNodeDesc>();
+        assert_eq!(size % 8, 0);
+        assert!(size <= 512);
+
+        let default_node = RawNodeDesc::default();
+        assert_eq!(default_node.cursor_icon, 0);
+        assert_eq!(default_node.resolved_cursor_icon(), NodeCursorIcon::Inherit);
+        assert!(!default_node.resolved_cursor_icon().is_declared());
+
+        let resize_node = RawNodeDesc::container().cursor_icon(NodeCursorIcon::EwResize);
+        assert_eq!(resize_node.resolved_cursor_icon(), NodeCursorIcon::EwResize);
+        assert!(resize_node.resolved_cursor_icon().is_declared());
+
+        // 未知字节安全归一化为 Inherit。
+        let mut unknown = RawNodeDesc::default();
+        unknown.cursor_icon = 250;
+        assert_eq!(unknown.resolved_cursor_icon(), NodeCursorIcon::Inherit);
     }
 }

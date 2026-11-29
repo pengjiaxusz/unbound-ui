@@ -27,6 +27,7 @@ pub mod clipboard;
 pub mod custom_cursor;
 pub mod dialogs;
 pub mod floating;
+pub mod global_input;
 pub mod latency;
 pub mod linux_backend;
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
@@ -84,6 +85,13 @@ pub use floating::{
     MonitorBounds, MonitorWorkArea, RelativeMonitorAnchor, SnapEdge, Win32FullscreenRestore,
     Win32FullscreenSnapshot, Win32FullscreenTransition, WindowRole, WIN32_WS_EX_LAYERED,
     WIN32_WS_EX_NOACTIVATE, WIN32_WS_EX_TOOLWINDOW, WIN32_WS_EX_TOPMOST, WIN32_WS_EX_TRANSPARENT,
+};
+pub use global_input::{
+    is_key_physical_down, logical_to_physical_cursor_pos, monitor_local_logical_to_physical,
+    set_cursor_pos_logical, set_cursor_pos_physical, GlobalPointerTracker, KeyHoldWatchdog,
+    KeyHoldWatchdogHandle, KeyReleaseReason, PhysicalKey, PointerDelta, PointerWrapFilter,
+    RawPointerSample, DEFAULT_KEY_HOLD_WATCHDOG_INTERVAL, DEFAULT_MAX_STALE_PACKETS,
+    DEFAULT_WRAP_TOLERANCE_PX, WIN32_LLMHF_INJECTED,
 };
 pub use latency::{LatencyTracker, BUDGET as LATENCY_BUDGET};
 pub use linux_backend::{
