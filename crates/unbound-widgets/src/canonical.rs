@@ -1181,6 +1181,446 @@ impl WidgetCatalogId {
     }
 }
 
+
+/// 生态规划扩充梯队（ADR-0048）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum RoadmapTier {
+    /// T1：WinUI 3 / Windows App SDK 官方未覆盖或待补齐控件。
+    T1,
+    /// T2：Windows Community Toolkit 8.x & Labs 高频扩展控件。
+    T2,
+    /// T3：主流开源社区项目标杆控件。
+    T3,
+    /// T4：商业企业套件参考池（按业务需求评估）。
+    T4,
+}
+
+impl RoadmapTier {
+    /// 梯队的稳定短标识。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::T1 => "t1",
+            Self::T2 => "t2",
+            Self::T3 => "t3",
+            Self::T4 => "t4",
+        }
+    }
+
+    /// 梯队的简短英文显示标签。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::T1 => "T1",
+            Self::T2 => "T2",
+            Self::T3 => "T3",
+            Self::T4 => "T4",
+        }
+    }
+
+    /// 梯队的英文说明。
+    #[must_use]
+    pub const fn summary(self) -> &'static str {
+        match self {
+            Self::T1 => "Microsoft WinUI 3 / Windows App SDK Official Extensions",
+            Self::T2 => "Windows Community Toolkit 8.x & Labs",
+            Self::T3 => "Community Open-Source Ecosystem Benchmarks",
+            Self::T4 => "Enterprise Suite Reference Pool",
+        }
+    }
+}
+
+/// 独立于 `WidgetCatalogId` 的单条未实现生态规划控件元数据（ADR-0048）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ControlRoadmapEntry {
+    /// 稳定短标识（用于路由与测试索引）。
+    pub id: &'static str,
+    /// 官方或原项目规范名称。
+    pub canonical_name: &'static str,
+    /// 具体出处项目。
+    pub origin: ControlOrigin,
+    /// 所属 10 大功能分类。
+    pub category: ControlCategory,
+    /// 扩充梯队（T1 / T2 / T3 / T4）。
+    pub tier: RoadmapTier,
+    /// 一句话英文用途简述。
+    pub summary: &'static str,
+}
+
+impl ControlRoadmapEntry {
+    /// 该规划条目对应的工程对齐层级。
+    #[must_use]
+    pub const fn class(&self) -> ControlClass {
+        self.origin.default_class()
+    }
+
+    /// 该规划条目的实现状态（固定为 `ControlStatus::Planned`）。
+    #[must_use]
+    pub const fn status(&self) -> ControlStatus {
+        ControlStatus::Planned
+    }
+}
+
+/// 生态规划路线表静态注册表（ADR-0048）。
+///
+/// 仅登记尚未落地为 `WidgetCatalogId` 的生态规划控件，不参与 `Stable Shape`
+/// 探针与真实发射器覆盖率门禁。
+pub struct ControlRoadmap;
+
+impl ControlRoadmap {
+    /// T1 梯队规划数量（WinUI 3 官方 14 项）。
+    pub const T1_COUNT: usize = 14;
+    /// T2 梯队规划数量（Windows Community Toolkit 12 项）。
+    pub const T2_COUNT: usize = 12;
+    /// T3 梯队规划数量（开源社区标杆 12 项）。
+    pub const T3_COUNT: usize = 12;
+
+    /// 全量 38 项生态规划条目（T1 14 + T2 12 + T3 12）。
+    pub const ALL: &'static [ControlRoadmapEntry] = &[
+        // T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件（14 项）
+        ControlRoadmapEntry {
+            id: "title-bar-catalog",
+            canonical_name: "TitleBar",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::Navigation,
+            tier: RoadmapTier::T1,
+            summary: "WinAppSDK shell-fused title bar control with drag region and caption buttons.",
+        },
+        ControlRoadmapEntry {
+            id: "two-pane-view",
+            canonical_name: "TwoPaneView",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T1,
+            summary: "Adaptive dual-pane container switching between side-by-side and stacked layouts.",
+        },
+        ControlRoadmapEntry {
+            id: "semantic-zoom",
+            canonical_name: "SemanticZoom",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::CollectionsAndData,
+            tier: RoadmapTier::T1,
+            summary: "Dual-view container toggling smoothly between zoomed-in detail and group index views.",
+        },
+        ControlRoadmapEntry {
+            id: "items-repeater",
+            canonical_name: "ItemsRepeater",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::CollectionsAndData,
+            tier: RoadmapTier::T1,
+            summary: "High-performance virtualized data repeater primitive driven by custom layouts.",
+        },
+        ControlRoadmapEntry {
+            id: "animated-icon",
+            canonical_name: "AnimatedIcon",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "Vector animated icon interpolating keyframes on hover, press, and expand states.",
+        },
+        ControlRoadmapEntry {
+            id: "media-player-element",
+            canonical_name: "MediaPlayerElement",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "Audio and video playback surface with built-in transport controls and fullscreen toggle.",
+        },
+        ControlRoadmapEntry {
+            id: "parallax-view",
+            canonical_name: "ParallaxView",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "Scroll-linked container driving depth parallax motion between foreground and background.",
+        },
+        ControlRoadmapEntry {
+            id: "ink-canvas",
+            canonical_name: "InkCanvas / InkToolbar",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::CanvasGraphAndDevTools,
+            tier: RoadmapTier::T1,
+            summary: "Pressure-sensitive digital ink canvas paired with brush, eraser, and ruler toolbar.",
+        },
+        ControlRoadmapEntry {
+            id: "split-menu-flyout-item",
+            canonical_name: "SplitMenuFlyoutItem",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::MenusAndToolbars,
+            tier: RoadmapTier::T1,
+            summary: "Windows App SDK 2.0 menu item separating primary action from submenu chevron trigger.",
+        },
+        ControlRoadmapEntry {
+            id: "popup-primitive",
+            canonical_name: "Popup",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::DialogsAndOverlays,
+            tier: RoadmapTier::T1,
+            summary: "General-purpose unanchored overlay primitive distinct from Flyout and TeachingTip.",
+        },
+        ControlRoadmapEntry {
+            id: "map-control",
+            canonical_name: "MapControl",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "Interactive map tile viewport with geographic pin markers and camera controls.",
+        },
+        ControlRoadmapEntry {
+            id: "table-view-wasdk",
+            canonical_name: "TableView (WASDK Experimental)",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::CollectionsAndData,
+            tier: RoadmapTier::T1,
+            summary: "Windows App SDK experimental editable and sortable tabular data view alignment.",
+        },
+        ControlRoadmapEntry {
+            id: "chart-wasdk",
+            canonical_name: "Chart (WASDK Experimental)",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::CollectionsAndData,
+            tier: RoadmapTier::T1,
+            summary: "Windows App SDK experimental Cartesian line, area, and bar chart alignment.",
+        },
+        ControlRoadmapEntry {
+            id: "dropdown-button-parity",
+            canonical_name: "DropDownButton (Standalone Parity)",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::BasicInput,
+            tier: RoadmapTier::T1,
+            summary: "Standalone visual and reference-screenshot parity completion for pure dropdown button.",
+        },
+        // T2 · Windows Community Toolkit 8.x & Labs（12 项）
+        ControlRoadmapEntry {
+            id: "markdown-text-block",
+            canonical_name: "MarkdownTextBlock",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::TextAndForm,
+            tier: RoadmapTier::T2,
+            summary: "Native rich text block rendering Markdown headings, code blocks, quotes, and links.",
+        },
+        ControlRoadmapEntry {
+            id: "rich-suggest-box",
+            canonical_name: "RichSuggestBox",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::TextAndForm,
+            tier: RoadmapTier::T2,
+            summary: "Prefix-triggered mention and tag suggestion input with inline token embedding.",
+        },
+        ControlRoadmapEntry {
+            id: "uniform-grid",
+            canonical_name: "UniformGrid",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "Equal-width, equal-height automatic row and column grid layout container.",
+        },
+        ControlRoadmapEntry {
+            id: "constrained-box",
+            canonical_name: "ConstrainedBox",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "Layout container enforcing aspect ratio, maximum bounds, and scale alignment.",
+        },
+        ControlRoadmapEntry {
+            id: "dock-panel",
+            canonical_name: "DockPanel",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "Edge-docking layout panel supporting top, bottom, left, right, and fill regions.",
+        },
+        ControlRoadmapEntry {
+            id: "switch-presenter",
+            canonical_name: "SwitchPresenter",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "Declarative conditional presenter switching child views by enum or state value.",
+        },
+        ControlRoadmapEntry {
+            id: "marquee-text",
+            canonical_name: "MarqueeText",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T2,
+            summary: "Smooth horizontal scrolling marquee banner for overflowing status text.",
+        },
+        ControlRoadmapEntry {
+            id: "eyedropper",
+            canonical_name: "Eyedropper",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::BasicInput,
+            tier: RoadmapTier::T2,
+            summary: "Screen and window pixel color sampler with magnified loupe preview.",
+        },
+        ControlRoadmapEntry {
+            id: "tabbed-command-bar",
+            canonical_name: "TabbedCommandBar",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::MenusAndToolbars,
+            tier: RoadmapTier::T2,
+            summary: "Multi-tabbed command bar providing a lightweight Ribbon-style action surface.",
+        },
+        ControlRoadmapEntry {
+            id: "adaptive-grid-view",
+            canonical_name: "AdaptiveGridView",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::CollectionsAndData,
+            tier: RoadmapTier::T2,
+            summary: "Responsive grid view computing column counts and item widths from container size.",
+        },
+        ControlRoadmapEntry {
+            id: "drop-shadow-panel",
+            canonical_name: "DropShadowPanel",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "Configurable elevation shadow wrapper around any child element.",
+        },
+        ControlRoadmapEntry {
+            id: "metadata-alignment-grid",
+            canonical_name: "MetadataControl / AlignmentGrid",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::CanvasGraphAndDevTools,
+            tier: RoadmapTier::T2,
+            summary: "Dot-separated key-value metadata strip and developer pixel alignment grid overlay.",
+        },
+        // T3 · 主流开源社区项目标杆控件（12 项）
+        ControlRoadmapEntry {
+            id: "growl",
+            canonical_name: "Growl",
+            origin: ControlOrigin::DevWinUI,
+            category: ControlCategory::DialogsAndOverlays,
+            tier: RoadmapTier::T3,
+            summary: "Stackable corner notification cards with auto-dismiss timers and inline actions.",
+        },
+        ControlRoadmapEntry {
+            id: "shield",
+            canonical_name: "Shield",
+            origin: ControlOrigin::DevWinUI,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T3,
+            summary: "Two-segment Shields.io-style status badge with label and semantic value.",
+        },
+        ControlRoadmapEntry {
+            id: "step-bar-wizard",
+            canonical_name: "StepBar / MorphingWizard",
+            origin: ControlOrigin::DevWinUI,
+            category: ControlCategory::Navigation,
+            tier: RoadmapTier::T3,
+            summary: "Horizontal or vertical step indicator paired with animated multi-step wizard container.",
+        },
+        ControlRoadmapEntry {
+            id: "checkbox-with-description",
+            canonical_name: "CheckBoxWithDescription",
+            origin: ControlOrigin::DevWinUI,
+            category: ControlCategory::BasicInput,
+            tier: RoadmapTier::T3,
+            summary: "CheckBox pairing primary label with secondary descriptive text for settings pages.",
+        },
+        ControlRoadmapEntry {
+            id: "flip-side",
+            canonical_name: "FlipSide",
+            origin: ControlOrigin::DevWinUI,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T3,
+            summary: "Two-sided card container with smooth front-to-back 3D flip transition.",
+        },
+        ControlRoadmapEntry {
+            id: "analog-clock",
+            canonical_name: "AnalogClock",
+            origin: ControlOrigin::DevWinUI,
+            category: ControlCategory::DateAndTime,
+            tier: RoadmapTier::T3,
+            summary: "Fluent-styled analog clock face with hour, minute, and second hands.",
+        },
+        ControlRoadmapEntry {
+            id: "magnifier",
+            canonical_name: "Magnifier",
+            origin: ControlOrigin::DevWinUI,
+            category: ControlCategory::CanvasGraphAndDevTools,
+            tier: RoadmapTier::T3,
+            summary: "Local pixel zoom loupe inspector for design and debugging workflows.",
+        },
+        ControlRoadmapEntry {
+            id: "excel-column-filter-table",
+            canonical_name: "ExcelColumnFilterTable",
+            origin: ControlOrigin::WinUITableView,
+            category: ControlCategory::CollectionsAndData,
+            tier: RoadmapTier::T3,
+            summary: "Data table with Excel-like column header multi-select filters, tri-state sort, and export.",
+        },
+        ControlRoadmapEntry {
+            id: "splash-screen",
+            canonical_name: "SplashScreen",
+            origin: ControlOrigin::WinUIEx,
+            category: ControlCategory::DialogsAndOverlays,
+            tier: RoadmapTier::T3,
+            summary: "Smooth startup splash window host transitioning into the main application shell.",
+        },
+        ControlRoadmapEntry {
+            id: "expression-number-box",
+            canonical_name: "ExpressionNumberBox",
+            origin: ControlOrigin::WinUIEx,
+            category: ControlCategory::TextAndForm,
+            tier: RoadmapTier::T3,
+            summary: "Enhanced numeric input evaluating inline arithmetic expressions with typed bounds.",
+        },
+        ControlRoadmapEntry {
+            id: "livecharts-suite",
+            canonical_name: "Cartesian / Polar / Pie Chart Suite",
+            origin: ControlOrigin::LiveCharts2,
+            category: ControlCategory::CollectionsAndData,
+            tier: RoadmapTier::T3,
+            summary: "Area, scatter, pie, donut, and radar chart suite with interactive crosshair tooltips.",
+        },
+        ControlRoadmapEntry {
+            id: "shortcut-control-key-visual",
+            canonical_name: "ShortcutControl / KeyVisual",
+            origin: ControlOrigin::PowerToys,
+            category: ControlCategory::BasicInput,
+            tier: RoadmapTier::T3,
+            summary: "Win11 PowerToys-style keycap visual display distinct from recording HotkeyInput.",
+        },
+    ];
+
+    /// 规划条目总数（当前为 38 项）。
+    pub const COUNT: usize = Self::ALL.len();
+
+    /// 返回全部规划条目切片。
+    #[must_use]
+    pub const fn entries() -> &'static [ControlRoadmapEntry] {
+        Self::ALL
+    }
+
+    /// 按稳定标识查找规划条目。
+    #[must_use]
+    pub fn find_by_id(id: &str) -> Option<&'static ControlRoadmapEntry> {
+        Self::ALL.iter().find(|entry| entry.id == id)
+    }
+
+    /// 按扩充梯队筛选规划条目。
+    pub fn by_tier(tier: RoadmapTier) -> impl Iterator<Item = &'static ControlRoadmapEntry> {
+        Self::ALL.iter().filter(move |entry| entry.tier == tier)
+    }
+
+    /// 按具体出处项目筛选规划条目。
+    pub fn by_origin(origin: ControlOrigin) -> impl Iterator<Item = &'static ControlRoadmapEntry> {
+        Self::ALL.iter().filter(move |entry| entry.origin == origin)
+    }
+
+    /// 按功能分类筛选规划条目。
+    pub fn by_category(
+        category: ControlCategory,
+    ) -> impl Iterator<Item = &'static ControlRoadmapEntry> {
+        Self::ALL
+            .iter()
+            .filter(move |entry| entry.category == category)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1343,5 +1783,69 @@ mod tests {
             sum += count;
         }
         assert_eq!(sum, WidgetCatalogId::COUNT);
+    }
+
+    #[test]
+    fn roadmap_contains_all_thirty_eight_entries_across_t1_t2_t3() {
+        use std::collections::BTreeSet;
+
+        assert_eq!(ControlRoadmap::COUNT, 38);
+        assert_eq!(
+            ControlRoadmap::by_tier(RoadmapTier::T1).count(),
+            ControlRoadmap::T1_COUNT
+        );
+        assert_eq!(
+            ControlRoadmap::by_tier(RoadmapTier::T2).count(),
+            ControlRoadmap::T2_COUNT
+        );
+        assert_eq!(
+            ControlRoadmap::by_tier(RoadmapTier::T3).count(),
+            ControlRoadmap::T3_COUNT
+        );
+        assert_eq!(
+            ControlRoadmap::T1_COUNT + ControlRoadmap::T2_COUNT + ControlRoadmap::T3_COUNT,
+            ControlRoadmap::COUNT
+        );
+
+        let mut ids = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        for entry in ControlRoadmap::entries() {
+            assert!(!entry.id.is_empty());
+            assert!(!entry.canonical_name.is_empty());
+            assert!(!entry.summary.is_empty());
+            assert_eq!(entry.status(), ControlStatus::Planned);
+            assert_eq!(entry.class(), entry.origin.default_class());
+            assert!(ids.insert(entry.id), "duplicate roadmap id: {}", entry.id);
+            assert!(
+                names.insert(entry.canonical_name.to_ascii_lowercase()),
+                "duplicate roadmap canonical_name: {}",
+                entry.canonical_name
+            );
+            assert_eq!(ControlRoadmap::find_by_id(entry.id), Some(entry));
+        }
+    }
+
+    #[test]
+    fn roadmap_has_zero_name_collisions_with_widget_catalog() {
+        for entry in ControlRoadmap::entries() {
+            for &catalog_id in WidgetCatalogId::ALL {
+                assert!(
+                    !entry
+                        .canonical_name
+                        .eq_ignore_ascii_case(catalog_id.winui3_name()),
+                    "roadmap entry '{}' collides with WidgetCatalogId::{:?} ('{}')",
+                    entry.canonical_name,
+                    catalog_id,
+                    catalog_id.winui3_name()
+                );
+                assert_ne!(
+                    entry.id,
+                    catalog_id.module_name(),
+                    "roadmap id '{}' collides with WidgetCatalogId::{:?} module_name",
+                    entry.id,
+                    catalog_id
+                );
+            }
+        }
     }
 }
