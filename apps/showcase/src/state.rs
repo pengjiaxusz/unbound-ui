@@ -396,7 +396,6 @@ fn procedural_tile_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
 }
 
 /// 完整的展厅状态。
-#[derive(Debug)]
 /// 侧边栏组件目录导航视图模式（ADR-0048）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub enum NavTreeMode {
@@ -407,6 +406,7 @@ pub enum NavTreeMode {
     ByOrigin,
 }
 
+#[derive(Debug)]
 pub struct GalleryState {
     pub active_page: PageId,
     /// 用户的后景选择：材质种类与来源两个正交维度。
