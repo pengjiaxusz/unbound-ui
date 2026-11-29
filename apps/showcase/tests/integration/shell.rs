@@ -3822,10 +3822,12 @@ fn sidebar_nav_mode_switch_and_origin_filtering_cover_all_implemented_controls()
     assert_eq!(winui_items.len(), unbound_widgets::BASELINE_COUNT);
 
     // 逐页遍历所有已实现控件，确认详情页出处说明卡与真实发射器覆盖率保持 100%
+    let mut seen = rustc_hash::FxHashSet::default();
     for &id in WidgetCatalogId::ALL {
         app.navigate_to_component(id);
         app.rebuild(VIEWPORT);
         assert_eq!(app.state.active_component, Some(id));
+        seen.extend(app.emitted_widgets().iter().copied());
     }
-    assert_eq!(app.emitted_widgets().len(), WidgetCatalogId::COUNT);
+    assert_eq!(seen.len(), WidgetCatalogId::COUNT);
 }
