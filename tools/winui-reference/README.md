@@ -19,6 +19,31 @@
 - Windows 10 1809+（本机需能显示 WinUI 3 窗口）
 - Windows App SDK 运行时：`just parity capture` 以 `WindowsAppSDKSelfContained=true` 构建，运行机无需预装 Windows App SDK 1.8 运行时。
 
+### SDK 前置检查与错误建议
+
+`just parity` / `just parity review` / `just parity capture` 在构建前会先跑
+`scripts/parity/resolve-dotnet-sdk.ps1`，按 `DOTNET_ROOT` → 当前 `PATH` → 用户/机器持久化 `PATH`
+的顺序找出带 .NET 8+ SDK 的 `dotnet.exe`（只有 runtime 的不算），并把绝对路径交给构建命令。
+因此即使 `C:\Program Files\dotnet` 里只有运行时、且排在前面，也不再需要手动改 `DOTNET_ROOT`
+才能让构建命中真正装了 SDK 的那个 `dotnet`。
+
+找不到 SDK 时，构建在进 bque 队列之前就失败，并直接打印可照做的建议，而不是把
+`dotnet` muxer 那句含糊的 `No .NET SDKs were found / The application 'build' does not exist`
+原样丢出来：
+
+```text
+[parity] No .NET 8+ SDK found (effective dotnet: C:\Program Files\dotnet\dotnet.exe).
+  Fix (pick one):
+    winget install Microsoft.DotNet.SDK.8
+    scoop install dotnet8-sdk
+    https://aka.ms/dotnet/download
+  If an SDK is already installed but not picked up, set DOTNET_ROOT to its root directory ...
+  Verify with: just doctor
+```
+
+安装后可用 `just doctor` 复检（它也会跑同一个 .NET SDK 检查项）；刚装完没重开终端时，
+可显式设置 `$env:DOTNET_ROOT = '<SDK 根目录，即含 dotnet.exe 的目录>'` 再重试。
+
 ## 构建与运行
 
 在仓库根目录执行。只有一个入口：`just parity <动词>`，它会自己完成构建（`_parity-build`，经 bque 全局排队）再运行宿主，

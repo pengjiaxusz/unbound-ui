@@ -129,11 +129,12 @@ parity-report *ARGS:
     @"{{CARGO_TARGET_DIR}}/debug/showcase" gallery --page ParityReport {{ARGS}}
 
 # WinUI 3 参考宿主的唯一构建入口；WinAppSDK 走自包含，不要求机器预装 Windows App Runtime。
-# Windows 的 PATH 里 `C:\Program Files\dotnet` 只有 runtime、没有 SDK，且排在 scoop 的 dotnet8-sdk 之前，
-# 直接写 `dotnet build` 会解析到空壳并报 "No .NET SDKs were found"；这里优先用 DOTNET_ROOT 指向的 SDK。
+# Windows 的 PATH 里 `C:\Program Files\dotnet` 只有 runtime、没有 SDK，直接写 `dotnet build`
+# 会解析到空壳并报 "No .NET SDKs were found"；前置解析脚本会挑出带 SDK 的 dotnet，
+# 找不到时直接给出可照做的建议（安装 SDK / 设置 DOTNET_ROOT）并以非零退出。
 [windows]
 _parity-build:
-    @bque run -- $(if ($env:DOTNET_ROOT) { "$env:DOTNET_ROOT\dotnet.exe" } else { "dotnet" }) build tools/winui-reference/WinUiReference.csproj -c Release -p:Platform=x64 -p:WindowsAppSDKSelfContained=true -r win-x64
+    @$sdk = & pwsh -NoProfile -File "{{justfile_directory()}}/scripts/parity/resolve-dotnet-sdk.ps1"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; bque run -- "$sdk" build tools/winui-reference/WinUiReference.csproj -c Release -p:Platform=x64 -p:WindowsAppSDKSelfContained=true -r win-x64
 
 # 直接运行参考宿主（开窗程序不占全局锁；编译段已经在 _parity-build 里排过队）
 [windows]
