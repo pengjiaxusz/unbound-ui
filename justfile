@@ -237,3 +237,28 @@ export CARGO_TARGET_DIR := if os_family() == "windows" {
 } else {
     `PATH="${XDG_DATA_HOME:-$HOME/.local/share}/pengj-templates/bin:$HOME/.local/bin:$PATH"; command -v pengj-templates-cli >/dev/null 2>&1 && pengj-templates-cli worktree target-dir --dir . 2>/dev/null || printf '%s' "${CARGO_TARGET_DIR:-target}"`
 }
+
+# ---------------------------------------------------------------------------
+# 控件清单单源自动生成与一致性门禁（ADR-0048）
+# ---------------------------------------------------------------------------
+
+# 由 WidgetCatalogId 与 ControlRoadmap 自动生成 docs/winui3-control-inventory.md
+[windows]
+gen-inventory:
+    @bque run -- cargo run -p unbound-widgets --example gen_inventory -- --write docs/winui3-control-inventory.md
+[unix]
+gen-inventory:
+    @cargo run -p unbound-widgets --example gen_inventory -- --write docs/winui3-control-inventory.md
+
+# 只读校验 docs/winui3-control-inventory.md 是否与编译期元数据一致
+[windows]
+check-inventory:
+    @bque run -- cargo run -p unbound-widgets --example gen_inventory -- --check docs/winui3-control-inventory.md
+[unix]
+check-inventory:
+    @cargo run -p unbound-widgets --example gen_inventory -- --check docs/winui3-control-inventory.md
+
+# 覆盖框架 gate-check：在语言守卫之外同步校验清单文档一致性
+gate-check:
+    @pengj-templates-cli gate check
+    @just check-inventory

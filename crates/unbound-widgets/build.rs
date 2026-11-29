@@ -35,6 +35,7 @@ fn main() {
         "docking_overlay",
         "draw_list",
         "ergonomics",
+        "inventory",
         "primitive",
         "procedural_grid",
         "shell",
