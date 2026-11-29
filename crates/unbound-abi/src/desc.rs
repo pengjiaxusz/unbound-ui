@@ -1221,8 +1221,10 @@ mod tests {
         assert!(resize_node.resolved_cursor_icon().is_declared());
 
         // 未知字节安全归一化为 Inherit。
-        let mut unknown = RawNodeDesc::default();
-        unknown.cursor_icon = 250;
+        let unknown = RawNodeDesc {
+            cursor_icon: 250,
+            ..RawNodeDesc::default()
+        };
         assert_eq!(unknown.resolved_cursor_icon(), NodeCursorIcon::Inherit);
     }
 }
