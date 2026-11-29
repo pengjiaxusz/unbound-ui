@@ -1084,11 +1084,13 @@ impl WorkspaceWindowShell {
 
             let first_child = &split.children[0];
             let second_child = &split.children[1];
+            let shared = std::cell::RefCell::new((self, delegate));
             ui.split_pane_with(
                 split_key,
                 pane,
                 |first_ui| {
-                    self.render_layout_node(
+                    let (shell, del) = &mut *shared.borrow_mut();
+                    shell.render_layout_node(
                         first_ui,
                         first_child,
                         first_rect,
@@ -1096,11 +1098,12 @@ impl WorkspaceWindowShell {
                         inherited_top_inset,
                         false,
                         interaction_blocked,
-                        delegate,
+                        *del,
                     );
                 },
                 |second_ui| {
-                    self.render_layout_node(
+                    let (shell, del) = &mut *shared.borrow_mut();
+                    shell.render_layout_node(
                         second_ui,
                         second_child,
                         second_rect,
@@ -1108,7 +1111,7 @@ impl WorkspaceWindowShell {
                         inherited_top_inset,
                         false,
                         interaction_blocked,
-                        delegate,
+                        *del,
                     );
                 },
             );
