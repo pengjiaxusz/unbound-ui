@@ -1,0 +1,19 @@
+[package]
+name = "unbound-workspace"
+description = "Pure-logic N-way workspace layout tree, atomic transactions, policies, and topology undo stack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints.rust]
+# 禁止任何 unsafe 代码，保证工作区纯逻辑内核的内存安全。
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"

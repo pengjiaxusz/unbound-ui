@@ -146,8 +146,9 @@ pub use win32_window::{
 };
 pub use window::{
     apply, enumerate_monitor_work_areas, resolve_window_placement, ButtonState, DisplayWorkArea,
-    ImeEvent, ImeState, Modifiers, MouseButton, PlatformError, PlatformEvent, PlatformKey,
-    PlatformState, ScreenRect, SurfaceAlpha, WindowConfig, WindowPlacement, WindowPosition,
+    GhostPurpose, ImeEvent, ImeState, Modifiers, MouseButton, PlatformError, PlatformEvent,
+    PlatformKey, PlatformState, ScreenRect, SurfaceAlpha, WindowConfig, WindowLaunchToken,
+    WindowPlacement, WindowPosition,
 };
 pub use windows::{WindowId, WindowRegistry, WindowSlot};
 pub use windows_build::windows_build;

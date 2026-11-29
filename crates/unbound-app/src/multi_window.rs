@@ -47,6 +47,21 @@ use crate::{
     WindowCommand,
 };
 
+pub use unbound_platform::window::{GhostPurpose, WindowLaunchToken};
+
+/// 辅助窗口的获取与复用策略。
+///
+/// 默认采用按需创建（[`WindowAcquireStrategy::OnDemand`]），
+/// 并预留 [`WindowAcquireStrategy::Pooled`] 扩展变体以便后续演进为隐藏窗口对象池。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WindowAcquireStrategy {
+    /// 每次打开辅助窗口时按需创建原生窗口与渲染资源，关闭时销毁。
+    #[default]
+    OnDemand,
+    /// 预留扩展：从可复用窗口池借出与归还隐藏辅助窗口。
+    Pooled,
+}
+
 /// 为新打开的窗口构造对应 [`Application`] 实例的工厂契约。
 pub trait MultiWindowFactory<A: Application> {
     /// 当协调器打开或注册编号为 `id` 的窗口时，根据其配置构造应用实例。
@@ -1130,6 +1145,42 @@ impl PendingWindowRequest {
     }
 }
 
+fn ensure_launch_token(config: &mut WindowConfig) -> WindowLaunchToken {
+    if let Some(token) = config.launch_token {
+        token
+    } else {
+        let token = WindowLaunchToken::next();
+        config.launch_token = Some(token);
+        token
+    }
+}
+
+const fn is_drag_proxy_purpose(purpose: Option<GhostPurpose>) -> bool {
+    matches!(
+        purpose,
+        Some(GhostPurpose::DragProxy | GhostPurpose::TearOutPreview)
+    )
+}
+
+fn matches_pending_drag_proxy(config: &WindowConfig, proxy: &crate::DragProxyGhostState) -> bool {
+    if !proxy.spawn_pending || config.role != WindowRole::Ghost {
+        return false;
+    }
+    if let Some(purpose) = config.ghost_purpose {
+        if !matches!(
+            purpose,
+            GhostPurpose::DragProxy | GhostPurpose::TearOutPreview
+        ) {
+            return false;
+        }
+    }
+    match (proxy.launch_token, config.launch_token) {
+        (Some(expected), Some(actual)) => expected == actual,
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
+}
+
 /// Physical screen-space geometry snapshot for a registered application window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowGeometry {
@@ -1240,6 +1291,8 @@ pub struct MultiWindowCoordinator<A: Application> {
     pending_windows: VecDeque<PendingWindowRequest>,
     pending_created_configs: VecDeque<PendingWindowRequest>,
     pending_window_close_requests: Vec<WindowId>,
+    deferred_window_closes: Vec<WindowId>,
+    window_acquire_strategy: WindowAcquireStrategy,
     pending_popup_syncs: Vec<(u64, PopupWindowConfig)>,
     pending_popup_closes: Vec<u64>,
     native_popup_owners: FxHashMap<WindowId, (u64, WindowId)>,
@@ -1282,6 +1335,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
             pending_windows: VecDeque::new(),
             pending_created_configs: VecDeque::new(),
             pending_window_close_requests: Vec::new(),
+            deferred_window_closes: Vec::new(),
+            window_acquire_strategy: WindowAcquireStrategy::default(),
             pending_popup_syncs: Vec::new(),
             pending_popup_closes: Vec::new(),
             native_popup_owners: FxHashMap::default(),
@@ -1478,11 +1533,131 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.shared_gpu.as_ref().map(Arc::clone)
     }
 
-    /// 将新窗口打开请求压入待建窗队列。
+    /// 分配一个单调递增且全局唯一的 [`WindowLaunchToken`]。
+    #[must_use]
+    pub fn allocate_launch_token(&mut self) -> WindowLaunchToken {
+        WindowLaunchToken::next()
+    }
+
+    /// 返回当前协调器采用的辅助窗口获取策略（默认 [`WindowAcquireStrategy::OnDemand`]）。
+    #[must_use]
+    pub const fn window_acquire_strategy(&self) -> WindowAcquireStrategy {
+        self.window_acquire_strategy
+    }
+
+    /// 链式配置辅助窗口获取策略。
+    #[must_use]
+    pub const fn with_window_acquire_strategy(mut self, strategy: WindowAcquireStrategy) -> Self {
+        self.window_acquire_strategy = strategy;
+        self
+    }
+
+    /// 运行期更新辅助窗口获取策略。
+    pub fn set_window_acquire_strategy(&mut self, strategy: WindowAcquireStrategy) {
+        self.window_acquire_strategy = strategy;
+    }
+
+    /// 将新窗口打开请求压入待建窗队列（若未显式设置令牌则自动分配 [`WindowLaunchToken`]）。
     pub fn queue_window(&mut self, mut config: WindowConfig) {
         config.decorations = false;
+        let _ = ensure_launch_token(&mut config);
         self.pending_windows
             .push_back(PendingWindowRequest::plain(config));
+    }
+
+    /// 按 [`WindowLaunchToken`] 从待建窗队列中精确取出对应配置并转入待完成表。
+    pub fn take_pending_window_by_token(
+        &mut self,
+        token: WindowLaunchToken,
+    ) -> Option<WindowConfig> {
+        let idx = self
+            .pending_windows
+            .iter()
+            .position(|req| req.config.launch_token == Some(token))?;
+        let req = self.pending_windows.remove(idx)?;
+        let config = req.config.clone();
+        self.pending_created_configs.push_back(req);
+        Some(config)
+    }
+
+    /// 按 [`WindowLaunchToken`] 从已派发待完成表中精确匹配并取出建窗配置。
+    pub fn take_created_config_by_token(
+        &mut self,
+        token: WindowLaunchToken,
+    ) -> Option<WindowConfig> {
+        let idx = self
+            .pending_created_configs
+            .iter()
+            .position(|req| req.config.launch_token == Some(token))?;
+        self.pending_created_configs
+            .remove(idx)
+            .map(|req| req.config)
+    }
+
+    /// 无头模式下按 [`WindowLaunchToken`] 精确匹配建窗载荷并完成窗口注册与发起方回调通知。
+    pub fn register_headless_window_by_token(
+        &mut self,
+        id: WindowId,
+        token: WindowLaunchToken,
+    ) -> Option<WindowConfig> {
+        let idx = self
+            .pending_created_configs
+            .iter()
+            .position(|req| req.config.launch_token == Some(token))?;
+        let req = self.pending_created_configs.remove(idx)?;
+        let config = req.config.clone();
+        self.register_headless_window(id, req.config);
+        if let Some((requester_id, tag)) = req.floating_origin {
+            if self.registry.get(id).is_some() {
+                self.floating_window_owners.insert(id, requester_id);
+                if let Some(requester_ctx) = self.registry.get_mut(requester_id) {
+                    let _ = requester_ctx
+                        .runtime
+                        .dispatch(crate::AppEvent::FloatingWindowCreated { tag, id });
+                    requester_ctx.pacer.note_activity(Instant::now());
+                }
+            }
+        }
+        Some(config)
+    }
+
+    /// 预约在当前回调栈外、事件循环帧尾异步销毁指定辅助窗口（去重入队，绝不重入销毁）。
+    ///
+    /// 返回 `true` 表示首次加入延迟销毁队列，`false` 表示该窗口已在队列中。
+    pub fn schedule_deferred_window_close(&mut self, window_id: WindowId) -> bool {
+        if self.deferred_window_closes.contains(&window_id) {
+            return false;
+        }
+        self.deferred_window_closes.push(window_id);
+        true
+    }
+
+    /// 返回当前是否存在待帧尾异步销毁的窗口。
+    #[must_use]
+    pub fn has_deferred_window_closes(&self) -> bool {
+        !self.deferred_window_closes.is_empty()
+    }
+
+    /// 返回当前帧尾异步销毁队列中的窗口数量。
+    #[must_use]
+    pub fn deferred_window_close_count(&self) -> usize {
+        self.deferred_window_closes.len()
+    }
+
+    /// 在事件循环帧尾安全排空并销毁所有已预约关闭的窗口，返回本次实际关闭的窗口 ID 列表。
+    pub fn drain_deferred_window_closes(&mut self) -> Vec<WindowId> {
+        if self.deferred_window_closes.is_empty() {
+            return Vec::new();
+        }
+        let queued = core::mem::take(&mut self.deferred_window_closes);
+        let mut closed = Vec::with_capacity(queued.len());
+        for window_id in queued {
+            if self.close_window(window_id) {
+                self.pending_window_close_requests.push(window_id);
+                closed.push(window_id);
+            }
+        }
+        closed
     }
 
     fn default_fallback_work_area() -> MonitorWorkArea {
@@ -1647,16 +1822,17 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .floating_host
             .register(id, role, policy, outer_rect, visible);
         let state_no_activate = state.effective_policy.no_activate;
-        if role == WindowRole::Ghost
-            && self
-                .floating_host
-                .drag_proxy()
-                .is_some_and(|proxy| proxy.spawn_pending)
+        if self
+            .floating_host
+            .drag_proxy()
+            .is_some_and(|proxy| matches_pending_drag_proxy(&config, proxy))
             && self.floating_host.bind_drag_proxy_window(id)
         {
             if let Some(proxy) = self.floating_host.drag_proxy().cloned() {
                 self.registry.set_visible(id, proxy.visible);
                 if let Some(bound_ctx) = self.registry.get_mut(id) {
+                    bound_ctx.config.title = proxy.title.clone();
+                    bound_ctx.config.ghost_purpose = Some(proxy.purpose);
                     bound_ctx.set_screen_origin((proxy.outer_rect.x, proxy.outer_rect.y));
                     bound_ctx.set_outer_bounds(proxy.outer_rect);
                 }
@@ -2036,7 +2212,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// Synchronizes position and visibility of the cross-screen drag proxy ghost window.
+    /// 同步跨屏拖拽代理幽灵窗的位置、可见性与元数据（默认用途为 [`GhostPurpose::DragProxy`]）。
     pub fn sync_drag_proxy_ghost_state(
         &mut self,
         source_window: WindowId,
@@ -2044,31 +2220,64 @@ impl<A: Application> MultiWindowCoordinator<A> {
         desired_rect: ScreenRect,
         visible: bool,
     ) {
+        self.sync_drag_proxy_ghost_state_with_purpose(
+            source_window,
+            title,
+            desired_rect,
+            visible,
+            GhostPurpose::DragProxy,
+        );
+    }
+
+    /// 同步指定结构化用途的跨屏拖拽代理幽灵窗状态（覆盖首次入队、待建队列复用与已建窗口复用）。
+    pub fn sync_drag_proxy_ghost_state_with_purpose(
+        &mut self,
+        source_window: WindowId,
+        title: &str,
+        desired_rect: ScreenRect,
+        visible: bool,
+        purpose: GhostPurpose,
+    ) {
         let clamped_rect = self.clamp_drag_proxy_rect(desired_rect);
         if self.floating_host.drag_proxy().is_none() {
             if !visible {
                 return;
             }
-            let _ = self
-                .floating_host
-                .begin_drag_proxy(source_window, title, clamped_rect, true);
+            let token = self.allocate_launch_token();
+            let _ = self.floating_host.begin_drag_proxy_with_purpose(
+                source_window,
+                title,
+                clamped_rect,
+                true,
+                purpose,
+                Some(token),
+            );
             let (ghost_cfg, _) = crate::FloatingWindowSpec::drag_proxy_ghost(
                 title,
                 clamped_rect.width,
                 clamped_rect.height,
                 (clamped_rect.x, clamped_rect.y),
             )
+            .with_ghost_purpose(purpose)
+            .with_launch_token(token)
             .build();
             self.pending_windows
                 .push_back(PendingWindowRequest::plain(ghost_cfg));
             return;
         }
 
-        if let Some((applied_rect, applied_visible, Some(id))) =
-            self.floating_host.update_drag_proxy(clamped_rect, visible)
-        {
+        let Some((applied_rect, applied_visible, bound_id)) = self
+            .floating_host
+            .update_drag_proxy_with_metadata(title, clamped_rect, visible, purpose)
+        else {
+            return;
+        };
+
+        if let Some(id) = bound_id {
             self.registry.set_visible(id, applied_visible);
             if let Some(ctx) = self.registry.get_mut(id) {
+                ctx.config.title = title.to_owned();
+                ctx.config.ghost_purpose = Some(purpose);
                 ctx.set_screen_origin((applied_rect.x, applied_rect.y));
                 ctx.set_outer_bounds(applied_rect);
             }
@@ -2081,17 +2290,57 @@ impl<A: Application> MultiWindowCoordinator<A> {
             {
                 sync.outer_rect = Some(applied_rect);
             }
+        } else {
+            // 代理窗尚未完成原生创建时，同步刷新待建队列中对应载荷的标题、用途、几何与可见性。
+            let proxy_token = self
+                .floating_host
+                .drag_proxy()
+                .and_then(|proxy| proxy.launch_token);
+            let update_req = |req: &mut PendingWindowRequest| {
+                let matched = match proxy_token {
+                    Some(tok) => req.config.launch_token == Some(tok),
+                    None => {
+                        req.config.role == WindowRole::Ghost
+                            && is_drag_proxy_purpose(req.config.ghost_purpose)
+                    }
+                };
+                if matched {
+                    req.config.title = title.to_owned();
+                    req.config.ghost_purpose = Some(purpose);
+                    req.config.visible = applied_visible;
+                    req.config.width = applied_rect.width.max(1);
+                    req.config.height = applied_rect.height.max(1);
+                    req.config.position = WindowPosition::Physical {
+                        x: applied_rect.x,
+                        y: applied_rect.y,
+                    };
+                }
+            };
+            for req in &mut self.pending_windows {
+                update_req(req);
+            }
+            for req in &mut self.pending_created_configs {
+                update_req(req);
+            }
         }
     }
 
-    /// Closes the active cross-screen drag proxy ghost window and drops queued ghost spawn requests.
+    /// 关闭当前活跃的跨屏拖拽代理幽灵窗，并按令牌精确清理尚未创建的代理请求（绝不误删自定义幽灵窗）。
     pub fn close_drag_proxy_ghost_window(&mut self) {
         if let Some(proxy) = self.floating_host.drag_proxy() {
             if proxy.spawn_pending {
+                let proxy_token = proxy.launch_token;
                 let proxy_title = proxy.title.clone();
-                self.pending_windows.retain(|req| {
-                    !(req.config.role == WindowRole::Ghost && req.config.title == proxy_title)
-                });
+                let should_drop = |req: &PendingWindowRequest| match proxy_token {
+                    Some(tok) => req.config.launch_token == Some(tok),
+                    None => {
+                        req.config.role == WindowRole::Ghost
+                            && is_drag_proxy_purpose(req.config.ghost_purpose)
+                            && req.config.title == proxy_title
+                    }
+                };
+                self.pending_windows.retain(|req| !should_drop(req));
+                self.pending_created_configs.retain(|req| !should_drop(req));
             }
         }
         if let Some(ghost_id) = self.floating_host.end_drag_proxy() {
@@ -2200,9 +2449,21 @@ impl<A: Application> MultiWindowCoordinator<A> {
             crate::DEFAULT_DRAG_PROXY_CURSOR_OFFSET,
         );
         if route.tear_out {
-            self.sync_drag_proxy_ghost_state(source_id, &active.title, proxy_rect, true);
+            self.sync_drag_proxy_ghost_state_with_purpose(
+                source_id,
+                &active.title,
+                proxy_rect,
+                true,
+                GhostPurpose::TearOutPreview,
+            );
         } else if self.floating_host.drag_proxy().is_some() {
-            self.sync_drag_proxy_ghost_state(source_id, &active.title, proxy_rect, false);
+            self.sync_drag_proxy_ghost_state_with_purpose(
+                source_id,
+                &active.title,
+                proxy_rect,
+                false,
+                GhostPurpose::DragProxy,
+            );
         }
 
         active.last_target_window = route.target_window;
@@ -2476,11 +2737,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
             match cmd {
                 WindowCommand::OpenWindow(mut config) => {
                     config.decorations = false;
+                    let _ = ensure_launch_token(&mut config);
                     self.pending_windows
                         .push_back(PendingWindowRequest::plain(config));
                 }
                 WindowCommand::OpenFloatingWindow { config, placement } => {
-                    let resolved = self.resolve_open_floating_config(config, placement);
+                    let mut resolved = self.resolve_open_floating_config(config, placement);
+                    let _ = ensure_launch_token(&mut resolved);
                     self.pending_windows
                         .push_back(PendingWindowRequest::floating(resolved, source_id, 0));
                 }
@@ -2489,7 +2752,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     placement,
                     tag,
                 } => {
-                    let resolved = self.resolve_open_floating_config(config, placement);
+                    let mut resolved = self.resolve_open_floating_config(config, placement);
+                    let _ = ensure_launch_token(&mut resolved);
                     self.pending_windows
                         .push_back(PendingWindowRequest::floating(resolved, source_id, tag));
                 }
@@ -2808,11 +3072,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
             let eff = state.effective_policy;
             let mut initial_visible = visible;
             let mut initial_rect = outer_rect;
-            if role == WindowRole::Ghost
-                && self
-                    .floating_host
-                    .drag_proxy()
-                    .is_some_and(|proxy| proxy.spawn_pending)
+            if self
+                .floating_host
+                .drag_proxy()
+                .is_some_and(|proxy| matches_pending_drag_proxy(&config, proxy))
                 && self.floating_host.bind_drag_proxy_window(id)
             {
                 if let Some(proxy) = self.floating_host.drag_proxy().cloned() {
@@ -2820,6 +3083,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     initial_rect = proxy.outer_rect;
                     self.registry.set_visible(id, initial_visible);
                     if let Some(bound_ctx) = self.registry.get_mut(id) {
+                        bound_ctx.config.title = proxy.title.clone();
+                        bound_ctx.config.ghost_purpose = Some(proxy.purpose);
                         bound_ctx.set_screen_origin((initial_rect.x, initial_rect.y));
                         bound_ctx.set_outer_bounds(initial_rect);
                     }
@@ -2902,6 +3167,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     }
                     WindowCommand::OpenWindow(mut config) => {
                         config.decorations = false;
+                        let _ = ensure_launch_token(&mut config);
                         self.pending_windows
                             .push_back(PendingWindowRequest::plain(config));
                     }
@@ -3039,6 +3305,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         } else {
                             self.resolve_open_floating_config(config, placement)
                         };
+                        let mut resolved = resolved;
+                        let _ = ensure_launch_token(&mut resolved);
                         self.pending_windows
                             .push_back(PendingWindowRequest::floating(resolved, id, 0));
                     }
@@ -3072,6 +3340,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         } else {
                             self.resolve_open_floating_config(config, placement)
                         };
+                        let mut resolved = resolved;
+                        let _ = ensure_launch_token(&mut resolved);
                         self.pending_windows
                             .push_back(PendingWindowRequest::floating(resolved, id, tag));
                     }
@@ -3287,6 +3557,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
     }
 
     fn take_window_close_requests(&mut self) -> Vec<WindowId> {
+        let _ = self.drain_deferred_window_closes();
         core::mem::take(&mut self.pending_window_close_requests)
     }
 
@@ -3895,6 +4166,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 ctx.ime_allowed = Some(ime_needed);
                 window.set_ime_allowed(ime_needed);
             }
+        }
+        if !self.drain_deferred_window_closes().is_empty() && self.registry.is_empty() {
+            return Flow::Exit;
         }
         Flow::Continue
     }
@@ -5619,5 +5893,337 @@ mod tests {
             unbound_platform::resolve_window_placement(&req_cfg, (0, 0, 2560, 1400), 1.5);
         assert_eq!(resolved.width, 450);
         assert_eq!(resolved.height, 300);
+    }
+
+    #[test]
+    fn ghost_purpose_and_window_config_builders_remain_backward_compatible() {
+        assert_eq!(GhostPurpose::default(), GhostPurpose::Custom(0));
+
+        let default_cfg = WindowConfig::default();
+        assert_eq!(default_cfg.ghost_purpose, None);
+        assert_eq!(default_cfg.launch_token, None);
+
+        let tok_a = WindowLaunchToken::next();
+        let tok_b = WindowLaunchToken::next();
+        assert!(tok_a.raw() > 0);
+        assert!(tok_b.raw() > tok_a.raw());
+
+        let custom_cfg = WindowConfig::default()
+            .ghost()
+            .with_title("Custom Ghost")
+            .with_ghost_purpose(GhostPurpose::Custom(99))
+            .with_launch_token(tok_a);
+        assert_eq!(custom_cfg.role, WindowRole::Ghost);
+        assert_eq!(custom_cfg.ghost_purpose, Some(GhostPurpose::Custom(99)));
+        assert_eq!(custom_cfg.launch_token, Some(tok_a));
+    }
+
+    #[test]
+    fn concurrent_ghost_windows_across_purposes_never_cross_bind() {
+        let primary_cfg = WindowConfig::default().with_title("Main");
+        let mut coord =
+            MultiWindowCoordinator::new(primary_cfg.clone(), |id: WindowId, _: &WindowConfig| {
+                TaggedApp {
+                    window_id: id,
+                    events: Vec::new(),
+                }
+            });
+        coord.set_headless_capabilities(FloatingWindowCapabilities::win32_full());
+        let main_id = WindowId(1);
+        coord.register_headless_window(main_id, primary_cfg);
+
+        // 同时并发入队三类幽灵窗：DragProxy、TearOutPreview 与 Custom(77)。
+        coord.sync_drag_proxy_ghost_state_with_purpose(
+            main_id,
+            "Tab Proxy",
+            ScreenRect::new(120, 140, 220, 48),
+            true,
+            GhostPurpose::DragProxy,
+        );
+        let drag_proxy_token = coord
+            .drag_proxy_ghost()
+            .and_then(|p| p.launch_token)
+            .expect("drag proxy must allocate a launch token");
+
+        let tear_preview_token = coord.allocate_launch_token();
+        let tear_preview_cfg = WindowConfig::default()
+            .ghost()
+            .with_title("Tear Out Preview")
+            .with_ghost_purpose(GhostPurpose::TearOutPreview)
+            .with_launch_token(tear_preview_token);
+        coord.queue_window(tear_preview_cfg);
+
+        let custom_token = coord.allocate_launch_token();
+        let custom_cfg = WindowConfig::default()
+            .ghost()
+            .with_title("Custom Overlay")
+            .with_ghost_purpose(GhostPurpose::Custom(77))
+            .with_launch_token(custom_token);
+        coord.queue_window(custom_cfg);
+
+        // 依次取出三个建窗请求，但故意按 Custom -> TearOutPreview -> DragProxy 的乱序完成原生创建。
+        let req_drag = coord
+            .take_window_request()
+            .expect("drag proxy request should be queued");
+        let req_tear = coord
+            .take_window_request()
+            .expect("tear out preview request should be queued");
+        let req_custom = coord
+            .take_window_request()
+            .expect("custom ghost request should be queued");
+        assert_eq!(req_drag.ghost_purpose, Some(GhostPurpose::DragProxy));
+        assert_eq!(req_drag.launch_token, Some(drag_proxy_token));
+        assert_eq!(req_tear.ghost_purpose, Some(GhostPurpose::TearOutPreview));
+        assert_eq!(req_tear.launch_token, Some(tear_preview_token));
+        assert_eq!(req_custom.ghost_purpose, Some(GhostPurpose::Custom(77)));
+        assert_eq!(req_custom.launch_token, Some(custom_token));
+
+        let custom_id = WindowId(301);
+        coord.register_headless_window(custom_id, req_custom);
+        assert!(
+            coord
+                .drag_proxy_ghost()
+                .is_some_and(|p| p.window_id.is_none() && p.spawn_pending),
+            "custom ghost completion must never bind to pending drag proxy"
+        );
+
+        let tear_id = WindowId(302);
+        coord.register_headless_window(tear_id, req_tear);
+        assert!(
+            coord
+                .drag_proxy_ghost()
+                .is_some_and(|p| p.window_id.is_none() && p.spawn_pending),
+            "different launch token tear-out preview must not hijack drag proxy binding"
+        );
+
+        let drag_id = WindowId(303);
+        coord.register_headless_window(drag_id, req_drag);
+        assert_eq!(
+            coord.drag_proxy_ghost().and_then(|p| p.window_id),
+            Some(drag_id)
+        );
+        assert_eq!(
+            coord
+                .registry()
+                .get(custom_id)
+                .unwrap()
+                .config
+                .ghost_purpose,
+            Some(GhostPurpose::Custom(77))
+        );
+        assert_eq!(
+            coord.registry().get(tear_id).unwrap().config.ghost_purpose,
+            Some(GhostPurpose::TearOutPreview)
+        );
+        assert_eq!(
+            coord.registry().get(drag_id).unwrap().config.ghost_purpose,
+            Some(GhostPurpose::DragProxy)
+        );
+    }
+
+    #[test]
+    fn drag_proxy_reuse_updates_title_purpose_and_geometry_while_pending_and_live() {
+        let primary_cfg = WindowConfig::default().with_title("Main");
+        let mut coord =
+            MultiWindowCoordinator::new(primary_cfg.clone(), |id: WindowId, _: &WindowConfig| {
+                TaggedApp {
+                    window_id: id,
+                    events: Vec::new(),
+                }
+            });
+        coord.set_headless_capabilities(FloatingWindowCapabilities::win32_full());
+        let main_id = WindowId(1);
+        coord.register_headless_window(main_id, primary_cfg);
+
+        // 首次触发：以 DragProxy 入队，尚未取出。
+        coord.sync_drag_proxy_ghost_state_with_purpose(
+            main_id,
+            "Initial Tab",
+            ScreenRect::new(100, 100, 200, 44),
+            true,
+            GhostPurpose::DragProxy,
+        );
+
+        // 在尚处 pending_windows 期间再次更新标题、用途为 TearOutPreview 与新几何。
+        let pending_rect = ScreenRect::new(260, 180, 260, 56);
+        coord.sync_drag_proxy_ghost_state_with_purpose(
+            main_id,
+            "Detached Pane Preview",
+            pending_rect,
+            true,
+            GhostPurpose::TearOutPreview,
+        );
+        let state = coord.drag_proxy_ghost().expect("drag proxy state exists");
+        assert_eq!(state.title, "Detached Pane Preview");
+        assert_eq!(state.purpose, GhostPurpose::TearOutPreview);
+        assert_eq!(state.outer_rect, pending_rect);
+
+        let req_cfg = coord
+            .take_window_request()
+            .expect("pending drag proxy config");
+        assert_eq!(req_cfg.title, "Detached Pane Preview");
+        assert_eq!(req_cfg.ghost_purpose, Some(GhostPurpose::TearOutPreview));
+        assert_eq!(req_cfg.width, 260);
+        assert_eq!(req_cfg.height, 56);
+        assert_eq!(
+            req_cfg.position,
+            WindowPosition::Physical { x: 260, y: 180 }
+        );
+
+        // 绑定原生窗口后再次复用更新：标题、用途、几何与可见性均同步刷新。
+        let proxy_id = WindowId(401);
+        coord.register_headless_window(proxy_id, req_cfg);
+        assert_eq!(
+            coord.drag_proxy_ghost().and_then(|p| p.window_id),
+            Some(proxy_id)
+        );
+
+        let live_rect = ScreenRect::new(420, 310, 240, 50);
+        coord.sync_drag_proxy_ghost_state_with_purpose(
+            main_id,
+            "Reused Proxy Title",
+            live_rect,
+            false,
+            GhostPurpose::DragProxy,
+        );
+        let live_state = coord.drag_proxy_ghost().expect("live drag proxy state");
+        assert_eq!(live_state.title, "Reused Proxy Title");
+        assert_eq!(live_state.purpose, GhostPurpose::DragProxy);
+        assert_eq!(live_state.outer_rect, live_rect);
+        assert!(!live_state.visible);
+
+        let proxy_ctx = coord
+            .registry()
+            .get(proxy_id)
+            .expect("proxy window context");
+        assert_eq!(proxy_ctx.config.title, "Reused Proxy Title");
+        assert_eq!(
+            proxy_ctx.config.ghost_purpose,
+            Some(GhostPurpose::DragProxy)
+        );
+        assert_eq!(proxy_ctx.outer_bounds(), live_rect);
+        assert_eq!(coord.window_visible(proxy_id), Some(false));
+    }
+
+    #[test]
+    fn window_launch_token_pairs_concurrent_windows_out_of_order() {
+        let primary_cfg = WindowConfig::default().with_title("Main");
+        let mut coord =
+            MultiWindowCoordinator::new(primary_cfg.clone(), |id: WindowId, _: &WindowConfig| {
+                TaggedApp {
+                    window_id: id,
+                    events: Vec::new(),
+                }
+            });
+        let main_id = WindowId(1);
+        coord.register_headless_window(main_id, primary_cfg);
+
+        let tok_a = coord.allocate_launch_token();
+        let tok_b = coord.allocate_launch_token();
+        let tok_c = coord.allocate_launch_token();
+
+        coord.queue_window(
+            WindowConfig::default()
+                .ghost()
+                .with_title("Ghost A")
+                .with_ghost_purpose(GhostPurpose::DragProxy)
+                .with_launch_token(tok_a),
+        );
+        coord.queue_window(
+            WindowConfig::default()
+                .ghost()
+                .with_title("Ghost B")
+                .with_ghost_purpose(GhostPurpose::TearOutPreview)
+                .with_launch_token(tok_b),
+        );
+        coord.queue_window(
+            WindowConfig::default()
+                .ghost()
+                .with_title("Ghost C")
+                .with_ghost_purpose(GhostPurpose::Custom(505))
+                .with_launch_token(tok_c),
+        );
+
+        // 按 B -> C -> A 乱序出队并配对注册。
+        let cfg_b = coord
+            .take_pending_window_by_token(tok_b)
+            .expect("token B must match pending window");
+        let cfg_c = coord
+            .take_pending_window_by_token(tok_c)
+            .expect("token C must match pending window");
+        let cfg_a = coord
+            .take_pending_window_by_token(tok_a)
+            .expect("token A must match pending window");
+        assert_eq!(cfg_b.title, "Ghost B");
+        assert_eq!(cfg_c.title, "Ghost C");
+        assert_eq!(cfg_a.title, "Ghost A");
+
+        let matched_c = coord
+            .register_headless_window_by_token(WindowId(503), tok_c)
+            .expect("token C must match created config");
+        let matched_a = coord
+            .register_headless_window_by_token(WindowId(501), tok_a)
+            .expect("token A must match created config");
+        let matched_b = coord
+            .register_headless_window_by_token(WindowId(502), tok_b)
+            .expect("token B must match created config");
+
+        assert_eq!(matched_a.ghost_purpose, Some(GhostPurpose::DragProxy));
+        assert_eq!(matched_b.ghost_purpose, Some(GhostPurpose::TearOutPreview));
+        assert_eq!(matched_c.ghost_purpose, Some(GhostPurpose::Custom(505)));
+        assert!(coord.take_created_config_by_token(tok_a).is_none());
+        assert_eq!(
+            coord.registry().get(WindowId(503)).unwrap().config.title,
+            "Ghost C"
+        );
+    }
+
+    #[test]
+    fn deferred_window_close_drains_outside_callback_and_acquire_strategy_defaults_on_demand() {
+        let primary_cfg = WindowConfig::default().with_title("Main");
+        let mut coord =
+            MultiWindowCoordinator::new(primary_cfg.clone(), |id: WindowId, _: &WindowConfig| {
+                TaggedApp {
+                    window_id: id,
+                    events: Vec::new(),
+                }
+            });
+        assert_eq!(
+            coord.window_acquire_strategy(),
+            WindowAcquireStrategy::OnDemand
+        );
+        coord.set_window_acquire_strategy(WindowAcquireStrategy::Pooled);
+        assert_eq!(
+            coord.window_acquire_strategy(),
+            WindowAcquireStrategy::Pooled
+        );
+        coord.set_window_acquire_strategy(WindowAcquireStrategy::OnDemand);
+
+        let main_id = WindowId(1);
+        let aux_id = WindowId(2);
+        coord.register_headless_window(main_id, primary_cfg);
+        coord.register_headless_window(aux_id, WindowConfig::default().with_title("Aux Pane"));
+        assert_eq!(coord.registry().len(), 2);
+
+        // 预约帧尾销毁（支持去重，且不会在预约瞬间销毁窗口）。
+        assert!(coord.schedule_deferred_window_close(aux_id));
+        assert!(!coord.schedule_deferred_window_close(aux_id));
+        assert!(coord.has_deferred_window_closes());
+        assert_eq!(coord.deferred_window_close_count(), 1);
+        assert!(coord.registry().get(aux_id).is_some());
+
+        // 帧尾排空后安全销毁被抽空的副窗，同时主窗保持存活。
+        let closed = coord.drain_deferred_window_closes();
+        assert_eq!(closed, vec![aux_id]);
+        assert!(!coord.has_deferred_window_closes());
+        assert_eq!(coord.deferred_window_close_count(), 0);
+        assert!(coord.registry().get(aux_id).is_none());
+        assert!(coord.registry().get(main_id).is_some());
+        assert_eq!(coord.take_window_close_requests(), vec![aux_id]);
+
+        // 再次排空与预约不存在窗口均为幂等安全操作。
+        assert!(coord.drain_deferred_window_closes().is_empty());
+        assert!(coord.schedule_deferred_window_close(WindowId(999)));
+        assert!(coord.drain_deferred_window_closes().is_empty());
     }
 }
