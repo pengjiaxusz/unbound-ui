@@ -131,7 +131,7 @@ fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
     if n == 0 {
         return Err("empty connection".to_owned());
     }
-    let parts: Vec<&str> = request_line.trim_end().split_whitespace().collect();
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 {
         return Err("malformed HTTP request line".to_owned());
     }
