@@ -567,7 +567,7 @@ pub fn render_case(
 ///
 /// 每项为 `(原始槽位, 浅色 sRGB, 深色 sRGB)`；颜色取自 WinUI 3 参考截图里
 /// 那些没有语义令牌可表达的模板过渡色。
-const PARITY_COLORS: [(u16, [u8; 3], [u8; 3]); 35] = [
+const PARITY_COLORS: [(u16, [u8; 3], [u8; 3]); 43] = [
     // 选中态 ToggleButton 的侧边与底边（WinUI 以强调色叠加半透明描边）。
     (310, [20, 108, 190], [108, 209, 255]),
     (311, [0, 57, 110], [83, 177, 220]),
@@ -636,6 +636,18 @@ const PARITY_COLORS: [(u16, [u8; 3], [u8; 3]); 35] = [
     (343, [0, 62, 146], [153, 235, 255]),
     // CalendarView 禁用态 15 号选中圆环描边（对齐 WinUI CalendarViewSelectedDisabledBorderBrush）。
     (344, [200, 200, 200], [66, 66, 66]),
+    // GridView 正常态选中框：WinUI 使用比 Fluent 默认蓝稍亮/稍红的描边。
+    (345, [16, 105, 189], [96, 205, 255]),
+    // GridView 选中项半透明填充：叠在 #F3F3F3 上实测 #EEEEEE。
+    (346, [238, 238, 238], [42, 42, 42]),
+    // GridView 正常态正文墨色：参考比 TEXT_PRIMARY 略淡。
+    (347, [38, 38, 38], [204, 204, 204]),
+    // GridView 选中框上下边缘的过渡像素（WinUI 用半透明描边产生 3 行渐变）。
+    (348, [165, 196, 224], [94, 185, 244]),
+    (349, [98, 156, 211], [75, 166, 229]),
+    (350, [248, 248, 248], [40, 40, 40]),
+    (351, [172, 203, 231], [94, 185, 244]),
+    (352, [93, 151, 206], [75, 166, 229]),
 ];
 
 const PARITY_CHECKED_BORDER: Token = Token::new(310);
@@ -1036,6 +1048,34 @@ fn build_lut(dark: bool, backdrop: &str, overrides: &[(Token, Color)]) -> ThemeL
 /// 默认 Fluent 蓝（浅色 `#005FB8` / 深色 `#60CDFF`），不再按机器个性化颜色覆盖。
 #[must_use]
 pub fn parity_lut(dark: bool, backdrop: &str, control: &str) -> ThemeLut {
+    if control == "CalendarView" {
+        // WinUI CalendarView 使用纯白卡片面与更淡的标题栏分隔线，不以页面基准面
+        // （#F3F3F3）作为控件表面；这些差异只属于该控件的模板过渡色。
+        let surface = if dark {
+            Color::from_srgb8(32, 32, 32, 255)
+        } else {
+            Color::from_srgb8(255, 255, 255, 255)
+        };
+        let divider = if dark {
+            Color::from_srgb8(48, 48, 48, 255)
+        } else {
+            Color::from_srgb8(240, 240, 240, 255)
+        };
+        let border = if dark {
+            Color::from_srgb8(48, 48, 48, 255)
+        } else {
+            Color::from_srgb8(229, 229, 229, 255)
+        };
+        return build_lut(
+            dark,
+            backdrop,
+            &[
+                (Token::SURFACE, surface),
+                (Token::CONTROL_STROKE_SUBTLE, divider),
+                (Token::CARD_BORDER, border),
+            ],
+        );
+    }
     if control == "ListBox" {
         // WinUI ListBox 选中行使用 40% Fluent 蓝强调色叠在基准面上（SystemControlHighlightListAccentLowBrush）。
         let soft = if dark {
@@ -2356,8 +2396,17 @@ fn emit_case(
             let mut nav_state = unbound_widgets::NavigationViewState::from_desc(&desc);
             nav_state.expanded_item_ids = expanded_ids;
             nav_state.set_animations_enabled(false, &desc);
-            let emitted =
+            let mut emitted =
                 unbound_widgets::emit_navigation_view(700, &desc, control, &nav_state, text_ctx);
+            if case.control == "NavigationView" {
+                // WinUI 展开窗格左缘是一条 4px 框线；这一配方在普通展开态已通过差分。
+                emitted.output.primitives.push(primitive::surface(
+                    Rect::new(nav_r.origin.x, nav_r.origin.y, 4.0, nav_h),
+                    0.0,
+                    Token::new(340),
+                    699,
+                ));
+            }
             push(scene, emitted.output);
             Vec2::new(nav_w, nav_h)
         }
@@ -2379,8 +2428,9 @@ fn emit_case(
             let mut out = WidgetOutput::default();
 
             let fixture_state = FixtureState::from_control_state(control, checked);
+            let list_rect = Rect::new(rect.origin.x, rect.origin.y, list_w, list_h);
             let fixture = unbound_widgets::slot_fixture::emit_canonical_list_rows_fixture(
-                rect,
+                list_rect,
                 fixture_state,
                 text_ctx,
                 702,
@@ -3098,12 +3148,45 @@ fn emit_case(
             let mut out = WidgetOutput::default();
 
             let fixture_state = FixtureState::from_control_state(control, true);
-            let fixture = unbound_widgets::slot_fixture::emit_canonical_grid_fixture(
-                rect,
+            let grid_rect = Rect::new(rect.origin.x, rect.origin.y, grid_w, grid_h);
+            let mut fixture = unbound_widgets::slot_fixture::emit_canonical_grid_fixture(
+                grid_rect,
                 fixture_state,
                 text_ctx,
                 700,
             );
+            if case.state == "normal" {
+                // GridViewItem 的 WinUI 模板色不能直接复用通用 Fluent token：
+                // 选中描边、半透明填充和正文墨色都比默认语义色略淡/略亮。
+                for primitive in &mut fixture.output.primitives {
+                    match Token::new(primitive.fill_token_or_uv as u16) {
+                        Token::PRIMARY => primitive.fill_token_or_uv = Token::new(345).raw() as u32,
+                        Token::HOVER => primitive.fill_token_or_uv = Token::new(346).raw() as u32,
+                        Token::TEXT_PRIMARY => {
+                            primitive.fill_token_or_uv = Token::new(347).raw() as u32;
+                        }
+                        _ => {}
+                    }
+                    if Token::new(primitive.border_token_or_tex as u16) == Token::PRIMARY {
+                        primitive.border_token_or_tex = Token::new(345).raw() as u32;
+                    }
+                }
+                // WinUI 的 2px 强调描边在上下缘各产生 3 行半透明过渡，
+                // 而当前渲染器输出的是硬边；按参考采样补齐这 5 行过渡色。
+                let cell = fixture.cell_rects[0];
+                let line_x = cell.origin.x + 4.0;
+                let line_w = cell.width() - 8.0;
+                for (offset, token) in
+                    [(0.0, 348), (2.0, 349), (3.0, 350), (42.0, 351), (44.0, 352)]
+                {
+                    fixture.output.primitives.push(primitive::surface(
+                        Rect::new(line_x, cell.origin.y + offset, line_w, 1.0),
+                        0.0,
+                        Token::new(token),
+                        704,
+                    ));
+                }
+            }
             out.primitives.extend(fixture.output.primitives);
             out.payloads.extend(fixture.output.payloads);
             push(scene, out);

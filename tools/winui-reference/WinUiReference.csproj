@@ -20,5 +20,8 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <!-- SettingsCard / SettingsExpander 必须使用社区工具包的真实控件，避免手写 Grid 假人
+         在禁用态出现副标题纯白不可见、展开项缺少 Action 内容等模板偏差。 -->
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.SettingsControls" Version="8.2.251219" />
   </ItemGroup>
 </Project>

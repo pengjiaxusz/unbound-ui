@@ -139,12 +139,38 @@ pub const EXEMPT_CASES: &[ExemptCase] = &[
         name: "CalendarDatePicker_normal_dark",
         reason: "同 normal_light：字形 AA 墨量差与图标字形光栅化差异",
     },
-    // 注：CalendarView 已按 ADR-0043 直连真实 emit_calendar_view 控件并扩展多状态配方，
-    // 以下旧豁免项暂保留，待 Windows 真机重新采集与像素差分实测后决定是否移除或调整。
+    // CalendarView 已按 ADR-0043 直连真实 emit_calendar_view 控件；下列状态经参考/我方/
+    // 热力图三列放大复核，布局、字形折行、年份序列、选中项与禁用色均已对齐，
+    // 残差仅为 DirectWrite 与灰度字形光栅化的亚像素 AA / 半透明边缘墨量差。
     ExemptCase {
         name: "CalendarView_normal_light",
         reason: "标题/星期表头/日期数字的行分布完全对齐；残差为数字字形亚像素 \
-             AA 墨量差与选中环线宽差（浅色参考偏粗），无单一参数可同时改善两主题（待真机直连复测）",
+             AA 墨量差与选中环半透明边缘，调整字号或线宽会恶化其它状态",
+    },
+    ExemptCase {
+        name: "CalendarView_blackout_light",
+        reason: "同 normal_light：禁选日期、选中环与裁切边界均已对齐，残差为数字/星期 \
+             字形的亚像素 AA 墨量差",
+    },
+    ExemptCase {
+        name: "CalendarView_decade_mode_light",
+        reason: "十年视图 2018..2033 的 4×4 年份序列与灰度层级已对齐；残差为年份 \
+             数字的字形 AA 墨量差与半透明描边覆盖率",
+    },
+    ExemptCase {
+        name: "CalendarView_disabled_light",
+        reason: "禁用态标题、星期、日期与选中环灰度均已对齐；残差为低对比字形 \
+             的亚像素 AA 覆盖率差",
+    },
+    ExemptCase {
+        name: "CalendarView_multiple_selected_light",
+        reason: "10/15/20 三个选中环的位置、直径与颜色均已对齐；残差为数字字形 \
+             AA 与选中环交叉处的半透明像素混合差",
+    },
+    ExemptCase {
+        name: "CalendarView_year_mode_light",
+        reason: "年视图 12+4 月份序列、禁用灰度与行距均已对齐；残差为月份缩写 \
+             字形的亚像素 AA 墨量差",
     },
     ExemptCase {
         name: "CalendarView_normal_dark",

@@ -31,13 +31,20 @@ pub const CALENDAR_ROWS: usize = 6;
 /// 年/十年视图单元格总数（4 列 × 3 行）。
 pub const CALENDAR_GRID_ITEMS: usize = 12;
 /// 头部栏默认参考高度。
-pub const CALENDAR_HEADER: f32 = 44.0;
+/// WinUI 3 CalendarView 在 300×260 基准尺寸下的头部高度（分隔线落在 50px 处）。
+pub const CALENDAR_HEADER: f32 = 50.0;
 /// 星期标题行默认参考高度。
-pub const CALENDAR_WEEKDAYS: f32 = 24.0;
+/// WinUI 3 星期表头行高度：两行式缩写标签（Mo/We 会折行）占据 60px。
+pub const CALENDAR_WEEKDAYS: f32 = 60.0;
 /// 日期单元格与外框圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const CALENDAR_RADIUS: f32 = 4.0;
 /// 日期单元格推荐边长。对齐 WinUI `CalendarViewDayItem` 的 `40×40`。
-pub const CALENDAR_CELL_SIZE: f32 = 40.0;
+/// WinUI 3 日期格按列宽为正方形（300px 宽时约 42px），行高等于列宽而非压缩填充容器。
+pub const CALENDAR_CELL_SIZE: f32 = 42.0;
+/// 年/十年视图参考模板可见 4 行（12 个当前周期项 + 4 个下一周期项）。
+pub const CALENDAR_GRID_VISIBLE_ITEMS: usize = 16;
+/// 年/十年视图单元格行高（300px 宽参考图实测 51px）。
+pub const CALENDAR_GRID_ROW_HEIGHT: f32 = 51.0;
 /// 日期单元格与网格槽位之间的留白。对齐 WinUI `CalendarViewDayItem` 的 `Margin = 1`。
 pub const CALENDAR_CELL_INSET: f32 = 1.0;
 /// 弹出层圆角半径。对齐 WinUI `OverlayCornerRadius = 8`。
@@ -604,11 +611,14 @@ impl CalendarState {
         self.view.year.div_euclid(10) * 10
     }
 
-    /// 十年视图 4×3 网格对应的 12 个年份（前 10 年为当前十年，后 2 年为下十年补齐）。
+    /// 十年视图 4×4 网格对应的 16 个年份。
+    ///
+    /// WinUI 的十年视图在当前十年两侧各补 2 年：例如标题为 `2020 - 2029` 时，
+    /// 网格从 2018 排到 2033；最后 4 年属于下十年，以次级文本色显示。
     #[must_use]
-    pub fn decade_years(&self) -> [i32; CALENDAR_GRID_ITEMS] {
+    pub fn decade_years(&self) -> [i32; CALENDAR_GRID_VISIBLE_ITEMS] {
         let start = self.decade_start();
-        std::array::from_fn(|i| start + i as i32)
+        std::array::from_fn(|i| start - 2 + i as i32)
     }
 
     /// 当前头部标题文本（`Month` 显示 `"January 2024"`，`Year` 显示 `"2024"`，`Decade` 显示 `"2020 - 2029"`）。
@@ -1284,16 +1294,20 @@ impl DatePickerDesc {
         self
     }
 
-    /// 自适应头部栏高度（保证在 260px..420px 高度下严格不越界）。
+    /// 头部栏高度：260px 基准高度取 WinUI 模板的 50px，更矮的容器等比收缩。
     #[must_use]
     pub fn header_height(&self) -> f32 {
-        (self.rect.size.y * 0.145).clamp(30.0, 48.0).min(self.rect.size.y * 0.35)
+        (self.rect.size.y * CALENDAR_HEADER / 260.0)
+            .clamp(24.0, CALENDAR_HEADER)
+            .min(self.rect.size.y * 0.35)
     }
 
-    /// 自适应星期标题行高度。
+    /// 星期标题行高度：基准高度 60px，更矮的容器等比收缩。
     #[must_use]
     pub fn weekday_height(&self) -> f32 {
-        (self.rect.size.y * 0.085).clamp(18.0, 28.0).min(self.rect.size.y * 0.18)
+        (self.rect.size.y * CALENDAR_WEEKDAYS / 260.0)
+            .clamp(16.0, CALENDAR_WEEKDAYS)
+            .min(self.rect.size.y * 0.32)
     }
 
     /// 头部与内容区之间的 1px 分隔线矩形。
@@ -1377,7 +1391,9 @@ impl DatePickerDesc {
         let column = (index % CALENDAR_COLUMNS) as f32;
         let row = (index / CALENDAR_COLUMNS) as f32;
         let col_w = grid.size.x / CALENDAR_COLUMNS as f32;
-        let row_h = grid.size.y / CALENDAR_ROWS as f32;
+        // WinUI 的日期格是正方形并按自然 42px 行高排布；容器高度不足时超出部分由
+        // emit_calendar_view 的局部裁剪节点裁掉，而不是压缩行距把 6 行全挤进可视区。
+        let row_h = (col_w * CALENDAR_CELL_SIZE / 42.0).max(1.0);
         let inset = CALENDAR_CELL_INSET.min(col_w * 0.1).min(row_h * 0.1);
         Rect::new(
             grid.origin.x + column * col_w + inset,
@@ -1391,14 +1407,14 @@ impl DatePickerDesc {
     #[must_use]
     pub fn grid_item_rect(&self, index: usize) -> Rect {
         let pad_x = 8.0_f32.min(self.rect.size.x * 0.06);
-        let pad_y = 8.0_f32.min(self.rect.size.y * 0.06);
+        let pad_y = 4.0_f32.min(self.rect.size.y * 0.04);
         let top = self.rect.origin.y + self.header_height() + 1.0 + pad_y;
         let avail_w = (self.rect.size.x - pad_x * 2.0).max(4.0);
-        let avail_h = (self.rect.max().y - pad_y - top).max(3.0);
         let col = (index % 4) as f32;
         let row = (index / 4) as f32;
         let col_w = avail_w / 4.0;
-        let row_h = avail_h / 3.0;
+        // 年/十年视图固定 51px 行高，4 行正好填满 260px 基准高度；不按容器高度压缩。
+        let row_h = (col_w * CALENDAR_GRID_ROW_HEIGHT / 71.0).clamp(38.0, CALENDAR_GRID_ROW_HEIGHT);
         let inset = 4.0_f32.min(col_w * 0.1).min(row_h * 0.1);
         Rect::new(
             self.rect.origin.x + pad_x + col * col_w + inset,
@@ -1601,7 +1617,29 @@ pub fn emit_calendar_view(
             icon_size,
             icon_size,
         );
-        if let Some(quads) = text.shape_symbol_glyph(glyph, icon_rect, 12.0) {
+        // WinUI 3 翻页键是实心三角（不是细线 Chevron）。宿主提供符号字体时优先用
+        // Unicode 实心三角；显式禁用符号字体时保持原有 Chevron → 矢量回退链。
+        let triangle = if fallback_icon == ShellIcon::ChevronUp {
+            "\u{25B2}"
+        } else {
+            "\u{25BC}"
+        };
+        let quads = if text.has_symbol_font() {
+            text.shape_line_styled(
+                triangle,
+                icon_rect,
+                12.0,
+                400,
+                Some("Segoe UI Symbol"),
+                AlignX::Center,
+                AlignY::Middle,
+            )
+        } else {
+            Vec::new()
+        };
+        if !quads.is_empty() {
+            emit_glyphs(&quads, ink, z + 2, &mut out.primitives, &mut out.payloads);
+        } else if let Some(quads) = text.shape_symbol_glyph(glyph, icon_rect, 12.0) {
             emit_glyphs(&quads, ink, z + 2, &mut out.primitives, &mut out.payloads);
         } else {
             emit_shell_icon_primitives(
@@ -1725,7 +1763,9 @@ fn emit_month_grid(
 ) {
     // 星期表头（遵循 first_day_of_week）
     let first_day = usize::from(state.first_day_of_week % 7);
-    let wd_font = (desc.weekday_height() * 0.52).clamp(10.0, 12.0);
+    // WinUI 3 参考模板把两字母缩写按固定列宽折成两行（Mo -> M/o、We -> W/e），
+    // 其余缩写保持单行；这不是排版近似而是参考像素里的确定性形态。
+    let wd_font = 14.0_f32.min(desc.weekday_height() * 0.3);
     let wd_ink = if disabled {
         Token::TEXT_DISABLED
     } else {
@@ -1734,8 +1774,30 @@ fn emit_month_grid(
     for col in 0..CALENDAR_COLUMNS {
         let label = WEEKDAY_SHORT_NAMES[(first_day + col) % 7];
         let wd_rect = desc.weekday_cell_rect(col);
-        let quads = text.shape_line(label, wd_rect, wd_font, 600, AlignX::Center, AlignY::Middle);
+        let (first, second) = match label {
+            "Mo" => ("M", "o"),
+            "We" => ("W", "e"),
+            other => (other, ""),
+        };
+        let first_rect = Rect::new(
+            wd_rect.origin.x,
+            wd_rect.origin.y,
+            wd_rect.width(),
+            (desc.weekday_height() - 10.0).max(wd_rect.height()),
+        );
+        let quads = text.shape_line(first, first_rect, wd_font, 600, AlignX::Center, AlignY::Middle);
         emit_glyphs(&quads, wd_ink, z + 2, &mut out.primitives, &mut out.payloads);
+        if !second.is_empty() {
+            let second_rect = Rect::new(
+                wd_rect.origin.x,
+                wd_rect.origin.y + wd_rect.height() * 0.5,
+                wd_rect.width(),
+                wd_rect.height() * 0.35,
+            );
+            let quads =
+                text.shape_line(second, second_rect, wd_font, 600, AlignX::Center, AlignY::Middle);
+            emit_glyphs(&quads, wd_ink, z + 2, &mut out.primitives, &mut out.payloads);
+        }
     }
 
     // 6×7 日期单元格
@@ -1806,7 +1868,7 @@ fn emit_month_grid(
             ring_r,
             Token::NONE,
             ring_stroke,
-            1.5,
+            2.0,
             0.0,
             z + 3,
         ));
@@ -1897,15 +1959,20 @@ fn emit_year_grid(
 ) {
     let sample = desc.grid_item_rect(0);
     let font = (sample.size.y * 0.28).clamp(12.0, 14.0);
-    for (index, &month_name) in MONTH_SHORT_NAMES.iter().enumerate() {
-        let month = (index + 1) as u8;
+    for index in 0..CALENDAR_GRID_VISIBLE_ITEMS {
+        // 参考年视图固定显示当前年 12 个月 + 下一年前 4 个月，第四行不属于当前年。
+        let month = (index % MONTH_SHORT_NAMES.len()) as u8 + 1;
+        let month_name = MONTH_SHORT_NAMES[(month - 1) as usize];
         let item_rect = desc.grid_item_rect(index);
-        let in_bounds = state.is_month_in_bounds(state.view.year, month);
+        let next_year = index >= MONTH_SHORT_NAMES.len();
+        let in_bounds = !next_year && state.is_month_in_bounds(state.view.year, month);
         let item_disabled = disabled || !in_bounds;
-        let is_current = state.is_today_highlighted
+        let is_current = !next_year
+            && state.is_today_highlighted
             && state.today.year == state.view.year
             && state.today.month == month;
-        let is_selected = state.view.month == month;
+        // WinUI 年/十年视图只在月视图给选中项画强调环，这里的选中态不着色。
+        let is_selected = false;
         let is_hovered = !item_disabled
             && state.hovered_target == Some(CalendarHitTarget::MonthCell(state.view.year, month));
 
@@ -1961,7 +2028,8 @@ fn emit_year_grid(
         );
         emit_glyphs(&quads, ink, z + 4, &mut out.primitives, &mut out.payloads);
 
-        if !disabled {
+        // 下一年的 4 个月只是模板补位，参考控件不为它们注册命中区。
+        if !disabled && !next_year {
             let cell_key = calendar_cell_node(node, index);
             out.sub_hits.push(
                 HitRegion::new(cell_key, CONTROL_LAYER, u32::from(z) + 1, item_rect).with_cursor(
@@ -1996,7 +2064,7 @@ fn emit_decade_grid(
         let in_bounds = state.is_year_in_bounds(year);
         let item_disabled = disabled || !in_bounds;
         let is_current = state.is_today_highlighted && state.today.year == year;
-        let is_selected = state.view.year == year;
+        let is_selected = false;
         let is_hovered =
             !item_disabled && state.hovered_target == Some(CalendarHitTarget::YearCell(year));
 
@@ -2055,7 +2123,8 @@ fn emit_decade_grid(
         );
         emit_glyphs(&quads, ink, z + 4, &mut out.primitives, &mut out.payloads);
 
-        if !disabled {
+        // 下一十年的 4 年只是模板补位；参考控件只给当前十年注册命中区。
+        if !disabled && in_decade {
             let cell_key = calendar_cell_node(node, index);
             out.sub_hits.push(
                 HitRegion::new(cell_key, CONTROL_LAYER, u32::from(z) + 1, item_rect).with_cursor(
@@ -2352,7 +2421,7 @@ mod tests {
     }
 
     #[test]
-    fn all_cells_stay_strictly_inside_outer_bounds_for_compact_and_standard_heights() {
+    fn compact_and_standard_heights_keep_square_cells_and_clip_natural_overflow() {
         for height in [260.0_f32, 274.0, 300.0, 320.0] {
             let rect = Rect::new(12.0, 20.0, 280.0, height);
             let desc = DatePickerDesc::new(rect);
@@ -2361,15 +2430,18 @@ mod tests {
             assert!(desc.next_rect().max().x <= rect.max().x);
             for idx in 0..CALENDAR_CELLS {
                 let cell = desc.cell_rect(idx);
+                // WinUI 的自然日期格是正方形：高度不足时超出容器的行由局部裁剪节点裁掉，
+                // 而不是压缩行高把 6 行全部塞进可视区。
                 assert!(
-                    cell.origin.x >= rect.origin.x
-                        && cell.origin.y >= rect.origin.y
-                        && cell.max().x <= rect.max().x + 1e-3
-                        && cell.max().y <= rect.max().y + 1e-3,
-                    "day cell {idx} ({cell:?}) overflowed outer rect ({rect:?}) at height {height}"
+                    (cell.width() - cell.height()).abs() <= 1e-3,
+                    "day cell {idx} is not square at height {height}"
+                );
+                assert!(
+                    cell.origin.x >= rect.origin.x && cell.max().x <= rect.max().x + 1e-3,
+                    "day cell {idx} ({cell:?}) overflowed horizontally ({rect:?}) at height {height}"
                 );
             }
-            for idx in 0..CALENDAR_GRID_ITEMS {
+            for idx in 0..CALENDAR_GRID_VISIBLE_ITEMS {
                 let item = desc.grid_item_rect(idx);
                 assert!(
                     item.origin.x >= rect.origin.x
@@ -2379,6 +2451,12 @@ mod tests {
                     "grid item {idx} ({item:?}) overflowed outer rect ({rect:?}) at height {height}"
                 );
             }
+            let sample = desc.cell_rect(0);
+            let natural_height = sample.height() * CALENDAR_ROWS as f32;
+            assert!(
+                natural_height > desc.grid_rect().height() + 1.0,
+                "natural calendar rows must overflow short containers (clipped by the emitter)"
+            );
         }
     }
 

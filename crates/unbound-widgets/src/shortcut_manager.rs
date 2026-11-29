@@ -12,6 +12,7 @@ use unbound_input::{
     KeymapOverrides, ShortcutConflict, TriggerPhase,
 };
 use unbound_math::Rect;
+use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::hotkey_input::HotkeyInputState;
@@ -396,6 +397,36 @@ pub fn emit_shortcut_manager(
     control: ControlState,
     text_ctx: &mut TextCtx<'_>,
 ) -> WidgetOutput {
+    emit_shortcut_manager_with_shaper(
+        node,
+        desc,
+        state,
+        registry,
+        overrides,
+        control,
+        |text, rect, size, weight, align_x, align_y| {
+            text_ctx.shape_line(text, rect, size, weight, align_x, align_y)
+        },
+    )
+}
+
+/// 与外部共享文本塑形器的 `ShortcutManager` 发射入口。
+///
+/// 目录穷举器只能拿到塑形回调、不能创建私有 TextEngine/GlyphCache（ADR-0044），
+/// 因此把真正的发射逻辑放在这里，由调用方注入字形。
+#[must_use]
+pub fn emit_shortcut_manager_with_shaper<F>(
+    node: u64,
+    desc: &ShortcutManagerDesc,
+    state: &ShortcutManagerState,
+    registry: &CommandRegistry,
+    overrides: &KeymapOverrides,
+    control: ControlState,
+    mut shape: F,
+) -> WidgetOutput
+where
+    F: FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
+{
     let mut primitives = Vec::new();
     let mut payloads = Vec::new();
     let mut out = WidgetOutput {
@@ -426,7 +457,7 @@ pub fn emit_shortcut_manager(
     // 2. 顶部标题栏 + 全局重置按钮
     let reset_all_w = 88.0;
     let title_r = Rect::new(inner_x, cur_y, (inner_w - reset_all_w - 8.0).max(60.0), 28.0);
-    let title_quads = text_ctx.shape_line(
+    let title_quads = shape(
         &desc.title,
         title_r,
         15.0,
@@ -453,7 +484,7 @@ pub fn emit_shortcut_manager(
         0.0,
         desc.z + 1,
     ));
-    let reset_all_quads = text_ctx.shape_line(
+    let reset_all_quads = shape(
         "Reset All",
         reset_all_r,
         12.0,
@@ -513,7 +544,7 @@ pub fn emit_shortcut_manager(
         (search_r.width() - 20.0).max(20.0),
         search_r.height(),
     );
-    let search_quads = text_ctx.shape_line(
+    let search_quads = shape(
         &search_text,
         search_text_r,
         12.5,
@@ -547,7 +578,7 @@ pub fn emit_shortcut_manager(
         0.0,
         desc.z + 1,
     ));
-    let dev_quads = text_ctx.shape_line(
+    let dev_quads = shape(
         state.device_filter.label(),
         dev_r,
         12.0,
@@ -609,7 +640,7 @@ pub fn emit_shortcut_manager(
         (rec_r.width() - 20.0).max(20.0),
         rec_r.height(),
     );
-    let rec_quads = text_ctx.shape_line(
+    let rec_quads = shape(
         &rec_label,
         rec_text_r,
         12.0,
@@ -648,7 +679,7 @@ pub fn emit_shortcut_manager(
             conf_r.height(),
         );
         let conf_msg = format!("Conflict with {}", state.pending_conflicts[0].other_title);
-        let conf_quads = text_ctx.shape_line(
+        let conf_quads = shape(
             &conf_msg,
             conf_text_r,
             12.0,
@@ -679,7 +710,7 @@ pub fn emit_shortcut_manager(
                 0.0,
                 desc.z + 2,
             ));
-            let bq = text_ctx.shape_line(
+            let bq = shape(
                 label,
                 br,
                 11.5,
@@ -760,7 +791,7 @@ pub fn emit_shortcut_manager(
             (keycap_r.origin.x - row_r.origin.x - 16.0).max(40.0),
             row_r.height(),
         );
-        let title_q = text_ctx.shape_line(
+        let title_q = shape(
             &title_line,
             title_r,
             12.5,
@@ -785,7 +816,7 @@ pub fn emit_shortcut_manager(
             0.0,
             desc.z + 2,
         ));
-        let rq = text_ctx.shape_line(
+        let rq = shape(
             "Reset",
             reset_r,
             11.0,
@@ -834,7 +865,7 @@ pub fn emit_shortcut_manager(
             (keycap_r.width() - 12.0).max(20.0),
             keycap_r.height(),
         );
-        let kq = text_ctx.shape_line(
+        let kq = shape(
             &keycap_text,
             keycap_inner,
             11.5,

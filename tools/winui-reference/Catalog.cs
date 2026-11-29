@@ -15,6 +15,8 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Xaml.Markup;
 using Windows.UI;
+// SettingsCard / SettingsExpander 的参考真源来自 Community Toolkit，而不是手写模板。
+using CommunityToolkit.WinUI.Controls;
 
 namespace WinUiReference;
 
@@ -372,6 +374,25 @@ internal static class Catalog
             (_, true) => Color.FromArgb(255, 32, 32, 32),
         };
         return new SolidColorBrush(color);
+    }
+
+    /// <summary>
+    /// 社区设置卡片的折行阈值必须在控件自身资源里覆盖：模板通过 ThemeResource 查找，
+    /// 应用级字典会被控件默认样式的字典遮蔽。默认 476/286px 会把 420px 卡片折成纵向布局。
+    /// </summary>
+    private static ResourceDictionary SettingsLayoutResources()
+    {
+        var resources = new ResourceDictionary();
+        foreach (var theme in new[] { "Light", "Dark" })
+        {
+            var themeResources = new ResourceDictionary
+            {
+                ["SettingsCardWrapThreshold"] = 300.0,
+                ["SettingsCardWrapNoIconThreshold"] = 200.0,
+            };
+            resources.ThemeDictionaries[theme] = themeResources;
+        }
+        return resources;
     }
 
     public static bool TryCreate(string name, out FrameworkElement element)
@@ -1084,63 +1105,51 @@ internal static class Catalog
 
             case "SettingsCard":
             {
-                var grid = new Grid
+                // 真源必须是社区工具包控件：手写 Grid 会让 TextFillColorSecondaryBrush
+                // 落在错误的命名作用域上，禁用态副标题变成纯白不可见。
+                element = new SettingsCard
                 {
+                    Resources = SettingsLayoutResources(),
                     Width = 420,
                     Height = 68,
-                    Padding = new Thickness(16, 12, 16, 12),
-                    CornerRadius = new CornerRadius(4),
-                    BorderThickness = new Thickness(1),
-                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Header = "SettingsCard",
+                    Description = "Configure application behavior and preferences",
+                    Content = new TextBlock
+                    {
+                        Text = "Enabled",
+                        VerticalAlignment = VerticalAlignment.Center,
+                    },
+                    // 社区模板的根 Grid 绑定 HorizontalAlignment：Center 会让它按内容
+                    // 收缩到 ~285px，只有 Stretch 才能让 420px 的参考边界完整填充。
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
-                    BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
                 };
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 0 };
-                stack.Children.Add(new TextBlock { Text = "SettingsCard", Height = 22 });
-                stack.Children.Add(new TextBlock { Text = "Configure application behavior and preferences", Height = 22, Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"], FontSize = 12 });
-                Grid.SetColumn(stack, 0);
-                var action = new TextBlock { Text = "Enabled", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
-                Grid.SetColumn(action, 1);
-                grid.Children.Add(stack);
-                grid.Children.Add(action);
-                element = grid;
                 return true;
             }
             case "SettingsExpander":
             {
-                var exp = new Expander
+                // 子项同样使用社区工具包的 SettingsCard，保证 Action 内容与分隔线
+                // 都来自真实模板，而不是缺失右侧文字的裸 Border。
+                var exp = new SettingsExpander
                 {
+                    Resources = SettingsLayoutResources(),
                     Width = 420,
                     IsExpanded = true,
-                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Header = "SettingsExpander",
+                    Description = "Expandable group with nested setting rows",
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
                     VerticalAlignment = VerticalAlignment.Center,
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                    Padding = new Thickness(0),
-                    Header = new Grid
-                    {
-                        Height = 65,
-                        Children =
-                        {
-                            new StackPanel
-                            {
-                                VerticalAlignment = VerticalAlignment.Center,
-                                Spacing = 2,
-                                Children =
-                                {
-                                    new TextBlock { Text = "SettingsExpander" },
-                                    new TextBlock { Text = "Expandable group with nested setting rows", Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"], FontSize = 12 },
-                                }
-                            }
-                        }
-                    },
                 };
-                var items = new StackPanel { Spacing = 0 };
-                items.Children.Add(new Border { Height = 52, Padding = new Thickness(16, 0, 16, 0), Child = new TextBlock { Text = "First option", VerticalAlignment = VerticalAlignment.Center } });
-                items.Children.Add(new Border { Height = 52, Padding = new Thickness(16, 0, 16, 0), Child = new TextBlock { Text = "Second option", VerticalAlignment = VerticalAlignment.Center } });
-                exp.Content = items;
+                exp.Items.Add(new SettingsCard
+                {
+                    Header = "First option",
+                    Content = new TextBlock { Text = "On", VerticalAlignment = VerticalAlignment.Center },
+                });
+                exp.Items.Add(new SettingsCard
+                {
+                    Header = "Second option",
+                    Content = new TextBlock { Text = "Auto", VerticalAlignment = VerticalAlignment.Center },
+                });
                 element = exp;
                 return true;
             }

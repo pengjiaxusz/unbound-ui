@@ -300,9 +300,9 @@ pub fn emit_settings_card(
     let rect = desc.rect;
     let z = desc.z;
 
-    let (bg_token, border_token) = if disabled {
-        (Token::CONTROL_DISABLED_BG, Token::CONTROL_DISABLED_BORDER)
-    } else if desc.is_click_enabled {
+    // Community Toolkit 的 SettingsCard 禁用态只衰减文字，卡片面与描边仍是
+    // CardBackgroundFillColorDefault / CardStrokeColorDefault，不能换成通用禁用底板。
+    let (bg_token, border_token) = if desc.is_click_enabled && !disabled {
         match control.phase {
             PointerPhase::Idle => (Token::CARD_BG, Token::CARD_BORDER),
             PointerPhase::Hovered => (Token::HOVER, Token::CARD_BORDER),
@@ -395,9 +395,15 @@ pub fn emit_settings_card(
         );
     }
     if !action_glyphs.is_empty() {
+        // 右侧值在社区模板里是主文本色，不随副标题走次级文本画笔。
+        let action_ink = if disabled {
+            Token::TEXT_DISABLED
+        } else {
+            Token::TEXT_PRIMARY
+        };
         emit_glyphs(
             action_glyphs,
-            desc_ink,
+            action_ink,
             z + 2,
             &mut primitives,
             &mut payloads,
@@ -454,9 +460,10 @@ pub fn shape_and_emit_settings_card(
     let has_desc = !desc.description.is_empty();
 
     let header_rect = if has_desc {
+        // WinUI 模板的标题基线比“padding 顶边”低 4px（参考字形从 y=38 起）。
         Rect::new(
             text_area.origin.x,
-            text_area.origin.y,
+            text_area.origin.y + 4.0,
             text_area.width(),
             20.0,
         )
@@ -480,9 +487,9 @@ pub fn shape_and_emit_settings_card(
     let description_quads = if has_desc {
         let desc_rect = Rect::new(
             text_area.origin.x,
-            text_area.origin.y + 22.0,
+            text_area.origin.y + 24.0,
             text_area.width(),
-            (text_area.height() - 22.0).max(16.0),
+            (text_area.height() - 24.0).max(16.0),
         );
         text_ctx.shape_line_styled(
             &desc.description,
@@ -506,7 +513,7 @@ pub fn shape_and_emit_settings_card(
         };
         let action_rect = Rect::new(
             (action_right - 120.0).max(text_area.origin.x),
-            desc.rect.origin.y + desc.padding[1],
+            desc.rect.origin.y + desc.padding[1] + 1.0,
             120.0,
             (desc.rect.height() - desc.padding[1] - desc.padding[3]).max(0.0),
         );

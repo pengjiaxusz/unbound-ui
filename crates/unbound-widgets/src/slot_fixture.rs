@@ -1749,7 +1749,10 @@ pub fn emit_canonical_tab_view_fixture(
     let mut cur_x = total_r.origin.x + 4.0;
     for (idx, &title) in CANONICAL_TAB_ITEMS.iter().enumerate() {
         let is_selected = idx == selected_idx;
+        // 参考图里选中卡片从控件顶部 8px 开始、到分隔线（39px）截止；
+        // 文本与关闭图标沿用 32px 的内容条带，因此单独保留内容矩形。
         let t_rect = Rect::new(cur_x, total_r.origin.y + 8.0, tab_item_w, strip_h - 7.0);
+        let t_content_r = Rect::new(t_rect.origin.x, t_rect.origin.y, tab_item_w, strip_h - 7.0);
         tab_rects.push(t_rect);
 
         if is_selected {
@@ -1786,10 +1789,10 @@ pub fn emit_canonical_tab_view_fixture(
         };
 
         let label_r = Rect::new(
-            t_rect.origin.x + 12.0,
-            t_rect.origin.y + 1.0,
-            t_rect.width() - 36.0,
-            t_rect.height(),
+            t_content_r.origin.x + 12.0,
+            t_content_r.origin.y + 1.0,
+            t_content_r.width() - 36.0,
+            t_content_r.height(),
         );
         let weight = if is_selected { 600 } else { 400 };
         let quads = text_ctx.shape_line_styled(
@@ -1815,10 +1818,10 @@ pub fn emit_canonical_tab_view_fixture(
             Token::TEXT_SECONDARY
         };
         let close_r = Rect::new(
-            t_rect.max().x - 26.0,
-            t_rect.origin.y,
+            t_content_r.max().x - 26.0,
+            t_content_r.origin.y,
             16.0,
-            t_rect.height(),
+            t_content_r.height(),
         );
         crate::shell::emit_shell_icon_primitives(
             crate::shell::ShellIcon::Close,

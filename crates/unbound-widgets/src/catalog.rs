@@ -24,8 +24,8 @@ use crate::{
     emit_address_bar, emit_address_bar_chrome, emit_address_bar_dropdown_text_layer,
     emit_address_bar_text_layer, emit_address_bar_with_dropdown, emit_address_bar_with_visual,
     emit_generic_data_table, emit_pipeline_view, emit_query_builder, emit_schema_form,
-    emit_shortcut_bar, emit_shortcut_manager, emit_task_hud, emit_tree_row_divider, layout_form,
-    layout_tags, parse_markdown, AccordionDesc, AccordionSection, AccordionState, AccordionTokens,
+    emit_shortcut_bar, emit_task_hud, emit_tree_row_divider, layout_form, layout_tags,
+    parse_markdown, AccordionDesc, AccordionSection, AccordionState, AccordionTokens,
     AddressBarDesc, AddressBarState, AddressBarTextVisual, AlertDesc, AlertDialogDesc,
     AspectRatioBoxDesc, AvatarDesc, AvatarGroupDesc, BadgeDesc, BreadcrumbDesc, BreadcrumbState,
     BreadcrumbTokens, ButtonDesc, CalendarState, CanvasToolbarDesc, CanvasToolbarState, CardDesc,
@@ -3708,15 +3708,53 @@ where
             let reg = unbound_input::CommandRegistry::with_builtin_defaults();
             let ov = unbound_input::KeymapOverrides::new();
             let st = ShortcutManagerState::new();
-            let mut engine = unbound_text::TextEngine::new();
-            let mut cache = unbound_text::GlyphCache::new();
-            let mut text_ctx = crate::TextCtx {
-                engine: &mut engine,
-                cache: &mut cache,
-                atlas_clock: 1,
-                raster_scale: 1.0,
-            };
-            emit_shortcut_manager(node, &desc, &st, &reg, &ov, state, &mut text_ctx)
+            // 复用目录穷举器提供的外部塑形回调，避免在目录层创建私有文本引擎/图集（ADR-0044）。
+            crate::emit_shortcut_manager_with_shaper(
+                node,
+                &desc,
+                &st,
+                &reg,
+                &ov,
+                state,
+                |text, text_r, size, _weight, align_x, align_y| {
+                    use crate::ergonomics::{AlignX, AlignY};
+                    let mut quads = shape(text, text_r.origin, size);
+                    if quads.is_empty() {
+                        return quads;
+                    }
+                    let min_x = quads
+                        .iter()
+                        .map(|q| q.rect.origin.x)
+                        .fold(f32::INFINITY, f32::min);
+                    let max_x = quads
+                        .iter()
+                        .map(|q| q.rect.max().x)
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    let min_y = quads
+                        .iter()
+                        .map(|q| q.rect.origin.y)
+                        .fold(f32::INFINITY, f32::min);
+                    let max_y = quads
+                        .iter()
+                        .map(|q| q.rect.max().y)
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    let dx = match align_x {
+                        AlignX::Left => text_r.origin.x - min_x,
+                        AlignX::Center => text_r.center().x - (min_x + max_x) * 0.5,
+                        AlignX::Right => text_r.max().x - max_x,
+                    };
+                    let dy = match align_y {
+                        AlignY::Top => text_r.origin.y - min_y,
+                        AlignY::Middle => text_r.center().y - (min_y + max_y) * 0.5,
+                        AlignY::Bottom => text_r.max().y - max_y,
+                    };
+                    for quad in &mut quads {
+                        quad.rect.origin.x += dx;
+                        quad.rect.origin.y += dy;
+                    }
+                    quads
+                },
+            )
         }
         WidgetCatalogId::ShortcutBar => {
             let sb_r = Rect::new(o.x, o.y, rect.size.x, 34.0);

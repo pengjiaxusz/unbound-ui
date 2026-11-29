@@ -2,7 +2,7 @@
 //!
 //! 复刻 Windows Community Toolkit `SettingsExpander` 的两段式结构：
 //! 1. **头部卡片**：与 `SettingsCard` 同源的左图标槽、主标题、副标题描述、右侧内容槽，
-//!    以及整行可点击的展开/收起触发器与右侧旋转指示箭头（收起 `ChevronDown` / 展开 `ChevronUp`）；
+//!    以及整行可点击的展开/收起触发器与右侧旋转指示箭头（收起 `ChevronDown` / 展开 `ChevronLeft`）；
 //! 2. **展开子项列表**：位于头部下方，采用 WinUI `ExpanderContentBackground` 次级表面与 1px
 //!    `CardStrokeColorDefault` 边框，子项之间自动插入 1px 水平分隔线（`Token::DIVIDER`），
 //!    左侧文本缩进与头部卡片严格对齐。
@@ -28,6 +28,10 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 子项行单行最小高度（52px）。
 pub const SETTINGS_EXPANDER_ITEM_HEIGHT: f32 = 52.0;
+/// 子项文本相对头部文本的额外右缩进：社区模板为子项预留图标槽。
+pub const SETTINGS_EXPANDER_ITEM_TEXT_INSET_X: f32 = 43.0;
+/// 子项右侧 Action 的额外右缩进：社区模板为子项预留尾部箭头槽。
+pub const SETTINGS_EXPANDER_ITEM_ACTION_INSET_RIGHT: f32 = 29.0;
 /// 展开内容区次级表面令牌（对齐 WinUI `ExpanderContentBackground`：浅 #F4F4F4 / 深 #272727）。
 pub const EXPANDER_CONTENT_BG_TOKEN: Token = Token::new(324);
 
@@ -353,7 +357,8 @@ impl SettingsExpanderDesc {
         let cy = header.origin.y + header.height() * 0.5;
         Rect::new(
             header.max().x - self.padding[2] - SETTINGS_CARD_CHEVRON_SIZE,
-            cy - SETTINGS_CARD_CHEVRON_SIZE * 0.5,
+            // 社区模板的展开箭头比卡片垂直中心低 2px（参考字形 y=47..57）。
+            cy - SETTINGS_CARD_CHEVRON_SIZE * 0.5 + 2.0,
             SETTINGS_CARD_CHEVRON_SIZE,
             SETTINGS_CARD_CHEVRON_SIZE,
         )
@@ -368,6 +373,12 @@ impl SettingsExpanderDesc {
         } else {
             base
         }
+    }
+
+    /// 展开子项文本左边界：子项使用真实 `SettingsCard`，即使无图标也预留图标槽。
+    #[must_use]
+    pub fn item_text_left_x(&self) -> f32 {
+        self.text_left_x() + SETTINGS_EXPANDER_ITEM_TEXT_INSET_X
     }
 }
 
@@ -385,13 +396,14 @@ pub fn shape_and_emit_settings_expander(
     let z = desc.z;
     let header_r = desc.header_rect();
 
+    // 禁用态只衰减文字；社区 Toolkit 的头部和展开容器仍使用卡片面与卡片描边。
     let (header_bg, header_border) = if disabled {
-        (Token::CONTROL_DISABLED_BG, Token::CONTROL_DISABLED_BORDER)
+        (Token::CARD_BG, Token::CONTROL_STROKE_SUBTLE)
     } else {
         match control.phase {
-            PointerPhase::Idle => (Token::CARD_BG, Token::CARD_BORDER),
-            PointerPhase::Hovered => (Token::HOVER, Token::CARD_BORDER),
-            PointerPhase::Pressed => (Token::PRESSED, Token::CARD_BORDER),
+            PointerPhase::Idle => (Token::CARD_BG, Token::CONTROL_STROKE_SUBTLE),
+            PointerPhase::Hovered => (Token::HOVER, Token::CONTROL_STROKE_SUBTLE),
+            PointerPhase::Pressed => (Token::PRESSED, Token::CONTROL_STROKE_SUBTLE),
         }
     };
 
@@ -428,15 +440,16 @@ pub fn shape_and_emit_settings_expander(
     }
 
     // 3. 头部右侧展开/收起指示箭头
+    // 参考控件展开后显示向左的小箭头（收起时向下），不是向上箭头。
     let chevron_icon = if desc.expanded {
-        ShellIcon::ChevronUp
+        ShellIcon::ChevronLeft
     } else {
         ShellIcon::ChevronDown
     };
     let chevron_ink = if disabled {
         Token::TEXT_DISABLED
     } else {
-        Token::TEXT_SECONDARY
+        Token::TEXT_PRIMARY
     };
     emit_shell_icon_primitives(
         chevron_icon,
@@ -450,6 +463,7 @@ pub fn shape_and_emit_settings_expander(
 
     // 4. 头部主标题、副标题描述与右侧辅助文本
     let text_left = desc.text_left_x();
+    let item_text_left = desc.item_text_left_x();
     let mut text_right = desc.chevron_rect().origin.x - SETTINGS_CARD_ACTION_GAP;
     if !desc.action_label.is_empty() {
         text_right -= 96.0;
@@ -467,14 +481,20 @@ pub fn shape_and_emit_settings_expander(
         Token::TEXT_SECONDARY
     };
 
+    // 参考模板的头部标题比 padding 顶边低 6px、右移 1px。
     let header_text_r = if has_desc {
-        Rect::new(text_left, header_r.origin.y + desc.padding[1], text_w, 20.0)
+        Rect::new(
+            text_left + 1.0,
+            header_r.origin.y + desc.padding[1] + 6.0,
+            text_w,
+            20.0,
+        )
     } else {
         Rect::new(
-            text_left,
-            header_r.origin.y + desc.padding[1],
+            text_left + 1.0,
+            header_r.origin.y + desc.padding[1] + 6.0,
             text_w,
-            (header_r.height() - desc.padding[1] - desc.padding[3]).max(0.0),
+            (header_r.height() - desc.padding[1] - desc.padding[3] - 6.0).max(0.0),
         )
     };
     let header_quads = text_ctx.shape_line_styled(
@@ -500,8 +520,8 @@ pub fn shape_and_emit_settings_expander(
 
     if has_desc {
         let desc_text_r = Rect::new(
-            text_left,
-            header_r.origin.y + desc.padding[1] + 22.0,
+            text_left + 1.0,
+            header_r.origin.y + desc.padding[1] + 25.0,
             text_w,
             18.0,
         );
@@ -526,7 +546,7 @@ pub fn shape_and_emit_settings_expander(
     if !desc.action_label.is_empty() {
         let action_r = Rect::new(
             (desc.chevron_rect().origin.x - SETTINGS_CARD_ACTION_GAP - 110.0).max(text_left),
-            header_r.origin.y + desc.padding[1],
+            header_r.origin.y + desc.padding[1] + 1.0,
             110.0,
             (header_r.height() - desc.padding[1] - desc.padding[3]).max(0.0),
         );
@@ -539,9 +559,14 @@ pub fn shape_and_emit_settings_expander(
             AlignX::Right,
             AlignY::Middle,
         );
+        let action_ink = if disabled {
+            Token::TEXT_DISABLED
+        } else {
+            Token::TEXT_PRIMARY
+        };
         emit_glyphs(
             &action_quads,
-            desc_ink,
+            action_ink,
             z + 2,
             &mut primitives,
             &mut payloads,
@@ -551,16 +576,9 @@ pub fn shape_and_emit_settings_expander(
     // 5. 展开态子项容器与带 1px 分隔线的子项列表
     if desc.expanded && !desc.items.is_empty() {
         let items_r = desc.items_container_rect();
-        let content_bg = if disabled {
-            Token::CONTROL_DISABLED_BG
-        } else {
-            EXPANDER_CONTENT_BG_TOKEN
-        };
-        let content_border = if disabled {
-            Token::CONTROL_DISABLED_BORDER
-        } else {
-            Token::CARD_BORDER
-        };
+        // 社区 Toolkit 的展开容器沿用卡片面，参考图禁用态也只是文字变淡。
+        let content_bg = Token::CARD_BG;
+        let content_border = Token::CONTROL_STROKE_SUBTLE;
         primitives.push(outlined(
             items_r,
             desc.corner_radius,
@@ -572,9 +590,9 @@ pub fn shape_and_emit_settings_expander(
         ));
         // 头部底部分隔线
         primitives.push(surface(
-            Rect::new(header_r.origin.x, header_r.max().y - 1.0, header_r.width(), 1.0),
+            Rect::new(header_r.origin.x, header_r.max().y + 1.0, header_r.width(), 1.0),
             0.0,
-            content_border,
+            Token::CONTROL_STROKE_SUBTLE,
             z + 1,
         ));
 
@@ -600,12 +618,13 @@ pub fn shape_and_emit_settings_expander(
                 Token::TEXT_SECONDARY
             };
             let item_has_desc = !item.description.is_empty();
-            let item_text_w = (item_r.max().x - desc.padding[2] - text_left - 80.0).max(0.0);
+            let item_text_w =
+                (item_r.max().x - desc.padding[2] - item_text_left - 80.0).max(0.0);
             let item_title_r = if item_has_desc {
-                Rect::new(text_left, item_r.origin.y + 8.0, item_text_w, 18.0)
+                Rect::new(item_text_left, item_r.origin.y + 8.0, item_text_w, 18.0)
             } else {
                 Rect::new(
-                    text_left,
+                    item_text_left,
                     item_r.origin.y,
                     item_text_w,
                     item_r.height(),
@@ -633,7 +652,12 @@ pub fn shape_and_emit_settings_expander(
             );
 
             if item_has_desc {
-                let item_desc_r = Rect::new(text_left, item_r.origin.y + 27.0, item_text_w, 16.0);
+                let item_desc_r = Rect::new(
+                    item_text_left,
+                    item_r.origin.y + 27.0,
+                    item_text_w,
+                    16.0,
+                );
                 let item_desc_quads = text_ctx.shape_line_styled(
                     &item.description,
                     item_desc_r,
@@ -654,7 +678,11 @@ pub fn shape_and_emit_settings_expander(
 
             if !item.action_label.is_empty() {
                 let item_action_r = Rect::new(
-                    (item_r.max().x - desc.padding[2] - 96.0).max(text_left),
+                    (item_r.max().x
+                        - desc.padding[2]
+                        - SETTINGS_EXPANDER_ITEM_ACTION_INSET_RIGHT
+                        - 96.0)
+                        .max(item_text_left),
                     item_r.origin.y,
                     96.0,
                     item_r.height(),
@@ -668,9 +696,14 @@ pub fn shape_and_emit_settings_expander(
                     AlignX::Right,
                     AlignY::Middle,
                 );
+                let item_action_ink = if item_disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_PRIMARY
+                };
                 emit_glyphs(
                     &item_action_quads,
-                    item_desc_ink,
+                    item_action_ink,
                     z + 2,
                     &mut primitives,
                     &mut payloads,

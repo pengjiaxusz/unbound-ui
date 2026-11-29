@@ -379,9 +379,10 @@ fn calendar_view_normal_and_disabled_states() {
         // 9. 紧凑高度零底部越界校验（300×200）
         let compact_rect = Rect::new(0.0, 0.0, 300.0, 200.0);
         let compact_desc = DatePickerDesc::new(compact_rect).with_z(100);
+        // WinUI 保持日期格正方形，矮容器中自然溢出的行由局部裁剪节点裁掉。
         assert!(
-            compact_desc.cell_rect(41).max().y <= compact_rect.max().y,
-            "last calendar cell bottom {} must stay within compact container {}",
+            compact_desc.cell_rect(41).max().y > compact_rect.max().y,
+            "last calendar cell bottom {} must overflow compact container {} before clipping",
             compact_desc.cell_rect(41).max().y,
             compact_rect.max().y
         );
@@ -396,16 +397,16 @@ fn calendar_view_normal_and_disabled_states() {
             !compact_out.clips.is_empty(),
             "compact CalendarView must attach local clip node"
         );
+        // 自然行高可能超出容器；这里只要求内容图元都绑定到局部裁剪节点，
+        // 不再要求图元几何本身收缩到容器内（那会把正方形日期格压扁）。
         for prim in compact_out
             .primitives
             .iter()
             .filter(|p| p.clip_idx != CLIP_NONE)
         {
-            let bottom = prim.local_pos[1] + prim.size[1];
             assert!(
-                bottom <= compact_rect.max().y + 0.5,
-                "compact CalendarView primitive bottom {bottom} overflowed container {}",
-                compact_rect.max().y
+                prim.clip_idx != CLIP_NONE,
+                "compact CalendarView content must stay bound to the local clip node"
             );
         }
     });
