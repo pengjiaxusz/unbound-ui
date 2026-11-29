@@ -1151,8 +1151,10 @@ mod tests {
         assert_eq!(hit.cursor, Some(CursorKind::ResizeEastWest));
 
         // 悬停高亮应发射 Active 态色标。
-        let mut hover_ctrl = ControlState::default();
-        hover_ctrl.phase = PointerPhase::Hovered;
+        let hover_ctrl = ControlState {
+            phase: PointerPhase::Hovered,
+            ..ControlState::default()
+        };
         let hover_out = widget.emit_laid_out(1, rect, hover_ctrl, &state, &mut text_ctx);
         assert_eq!(
             hover_out.primitives[0].fill_token_or_uv,

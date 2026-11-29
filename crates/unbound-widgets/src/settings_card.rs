@@ -249,7 +249,7 @@ impl SettingsCardDesc {
         } else {
             self.rect.max().x - self.padding[2]
         };
-        let slot_w = (slot_right - self.text_area_rect().max().x).max(0.0).min(160.0);
+        let slot_w = (slot_right - self.text_area_rect().max().x).clamp(0.0, 160.0);
         let top = self.rect.origin.y + self.padding[1];
         let h = (self.rect.height() - self.padding[1] - self.padding[3]).max(0.0);
         Rect::new(slot_right - slot_w, top, slot_w, h)

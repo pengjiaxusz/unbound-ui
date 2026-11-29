@@ -4159,12 +4159,12 @@ where
                 .with_action_label("Enabled")
                 .click_enabled(params.active || variant_idx % 2 == 0);
             let title_r = desc.text_area_rect();
-            let mut h_glyphs = shape(
+            let h_glyphs = shape(
                 &desc.header,
                 Vec2::new(title_r.origin.x, title_r.origin.y + 2.0),
                 crate::settings_card::SETTINGS_CARD_HEADER_FONT_SIZE,
             );
-            let mut d_glyphs = shape(
+            let d_glyphs = shape(
                 &desc.description,
                 Vec2::new(title_r.origin.x, title_r.origin.y + 24.0),
                 crate::settings_card::SETTINGS_CARD_DESCRIPTION_FONT_SIZE,
@@ -4181,8 +4181,8 @@ where
                 node,
                 &desc,
                 state,
-                &mut h_glyphs,
-                &mut d_glyphs,
+                &h_glyphs,
+                &d_glyphs,
                 &a_glyphs,
             )
         }
