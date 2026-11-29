@@ -324,7 +324,7 @@ mod l3_offscreen {
         unbound_widgets::toolbar::ToolbarDesc,
     ) {
         use unbound_widgets::address_bar::{AddressBarDesc, PathSegment, ADDRESS_BAR_HEIGHT};
-        use unbound_widgets::tabs::{TabItem, TabViewStyle, TabsDesc};
+        use unbound_widgets::tabs::{TabViewStyle, TabsDesc};
         use unbound_widgets::toolbar::{ToolbarDesc, ToolbarItem, TOOLBAR_HEIGHT};
         use unbound_widgets::ShellIcon;
 
@@ -416,18 +416,16 @@ mod l3_offscreen {
             let (tabs_desc, addr_desc, tb_desc) = explorer_shell_descriptors();
 
             // 1. 融合标签栏（TabView ShellChrome）
-            let tabs_state = TabsState::new();
+            let tabs_state = TabsState::new(0);
             let tabs_tokens = TabsTokens::standard();
             view.push(1000, emit_tabs_strip(&tabs_desc, &tabs_state, tabs_tokens));
             for idx in 0..tabs_desc.count() {
-                let tab_r = tabs_desc.tab_rect(idx, tabs_state.scroll_x);
                 view.push(
                     1010 + idx as u64,
                     emit_tab(
                         &tabs_desc,
                         &tabs_state,
                         idx,
-                        tab_r,
                         ControlState::default(),
                         &[],
                         tabs_tokens,
@@ -482,14 +480,14 @@ mod l3_offscreen {
     #[test]
     fn l3_offscreen_win11_explorer_metrics_zero_clipping_and_low_saturation_topbar() {
         use unbound_backdrop::{generate_from_rgba8, MaterialKind, MicaRequest};
-        use unbound_theme::{ThemeMode, ThemeSet};
+        use unbound_theme::ThemeKind;
         use unbound_widgets::address_bar::compute_layout as compute_address_bar_layout;
         use unbound_widgets::tabs::TabsState;
 
         let mut harness =
             match OffscreenTestHarness::try_new(Win11ExplorerTopShellApp::default(), 960, 200) {
                 Ok(h) => h.with_on_before_render(|rt| {
-                    rt.set_theme_set(ThemeSet::win11(), ThemeMode::Dark);
+                    rt.set_theme(ThemeKind::Dark);
                     if !rt.state().backdrop_uploaded {
                         // 构造高饱和彩色壁纸经深色 MicaAlt 配方压色后上传，验证真实顶栏叠色效果
                         let vivid_w = 128u32;
@@ -534,7 +532,7 @@ mod l3_offscreen {
 
         // 1. 断言 TabView 在 960px 下零越界且激活标签页已渲染
         assert!(tabs_desc.rect.max().x <= 960.0 + 1e-3);
-        let tabs_state = TabsState::new();
+        let tabs_state = TabsState::new(0);
         let first_tab_r = tabs_desc.tab_rect(0, tabs_state.scroll_x);
         assert!(first_tab_r.max().x <= tabs_desc.rect.max().x + 1e-3);
         harness.assert_region_not_uniform(first_tab_r, "tab_view_active_tab_rendered");
