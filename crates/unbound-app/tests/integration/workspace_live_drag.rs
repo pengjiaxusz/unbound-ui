@@ -8,13 +8,12 @@ use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_anim::MotionPolicy;
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DragCancelReason, EventOutcome,
-    FocusSwitchTarget, GhostPurpose, LivePreviewRenderMode,
-    MultiWindowCoordinator, SecondaryDockPackaging, TabDragPhase, TabDragStartParams,
-    TitleBarDragAction, ViewBuilder, WatchdogTickInput, WatchdogVerdict, WindowDragStartParams,
-    WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceDragCommit,
-    WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig, WorkspaceTabMeta,
-    WorkspaceWindowDescriptor, WorkspaceWindowShell, DEFAULT_SECONDARY_DRAG_OPACITY,
-    DEFAULT_WATCHDOG_INTERVAL_MS,
+    FocusSwitchTarget, GhostPurpose, LivePreviewRenderMode, MultiWindowCoordinator,
+    SecondaryDockPackaging, TabDragPhase, TabDragStartParams, TitleBarDragAction, ViewBuilder,
+    WatchdogTickInput, WatchdogVerdict, WindowDragStartParams, WorkspaceContentRenderContext,
+    WorkspaceDelegate, WorkspaceDragCommit, WorkspaceDragCoordinator, WorkspaceDragModifiers,
+    WorkspaceShellConfig, WorkspaceTabMeta, WorkspaceWindowDescriptor, WorkspaceWindowShell,
+    DEFAULT_SECONDARY_DRAG_OPACITY, DEFAULT_WATCHDOG_INTERVAL_MS,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
@@ -80,7 +79,9 @@ impl Application for ShellHostApp {
     ) -> EventOutcome {
         let mut shell = self.shell.borrow_mut();
         let mut delegate = self.delegate.borrow_mut();
-        shell.handle_event(&event, ctx, &mut *delegate).into_event_outcome()
+        shell
+            .handle_event(&event, ctx, &mut *delegate)
+            .into_event_outcome()
     }
 
     fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
@@ -164,7 +165,11 @@ fn real_pointer_flow_three_stage_tab_drag_and_multi_window_ghost_routing() {
     // 启动框架唯一拖拽协调器并冻结双窗快照。
     let main_bounds = LayoutRect::new(0.0, 0.0, 1000.0, 600.0);
     let sec_bounds = LayoutRect::new(1100.0, 0.0, 800.0, 600.0);
-    let main_desc = rt.app().shell.borrow().window_snapshot_descriptor(main_bounds);
+    let main_desc = rt
+        .app()
+        .shell
+        .borrow()
+        .window_snapshot_descriptor(main_bounds);
     let sec_desc = WorkspaceWindowDescriptor::new(
         WorkspaceWindowId::new(2),
         false,
@@ -327,7 +332,11 @@ fn ctrl_copy_singleton_alt_nest_and_wheel_arrow_level_navigation_with_72dp_reset
     let (mut ws, top_slots) = make_workspace(1, true, &[1, 2]);
     let root_gid = ws.focused_group_id();
     let (_nested_slot, inner_gid) = ws
-        .create_nested_workbench(root_gid, vec![ContentId::new(100), ContentId::new(101)], Some("Editor".to_owned()))
+        .create_nested_workbench(
+            root_gid,
+            vec![ContentId::new(100), ContentId::new(101)],
+            Some("Editor".to_owned()),
+        )
         .expect("create nested workbench");
     let _ = ws
         .split_group(inner_gid, SplitDirection::Right, ContentId::new(102))

@@ -31,11 +31,11 @@ use unbound_widgets::{
 };
 use unbound_workspace::{
     simulate_drop, wrap_tree_as_nested, ActiveDragKind, BaselineHitSnapshot, ContentId,
-    DockCandidate, DockDragModifiers, DockEdge, DockForbidReason,
-    DockSession, DragConflict, DragSessionArbitrator, DragSource, EvaluatedDockCandidate,
-    LayoutNode, LayoutRect, LevelBreadcrumb, LevelStep, NodeId as WorkspaceNodeId, Point2D,
-    SlotId, SnapshotLayoutMetrics, SplitOrientation, TabSlot, TabSlotKind,
-    WindowId as WorkspaceWindowId, Workspace, WorkspaceError,
+    DockCandidate, DockDragModifiers, DockEdge, DockForbidReason, DockSession, DragConflict,
+    DragSessionArbitrator, DragSource, EvaluatedDockCandidate, LayoutNode, LayoutRect,
+    LevelBreadcrumb, LevelStep, NodeId as WorkspaceNodeId, Point2D, SlotId, SnapshotLayoutMetrics,
+    SplitOrientation, TabSlot, TabSlotKind, WindowId as WorkspaceWindowId, Workspace,
+    WorkspaceError,
 };
 
 use crate::{Application, MultiWindowCoordinator};
@@ -730,6 +730,7 @@ impl LayoutPreviewAnimator {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_predicted_layout(
         &mut self,
         window_id: WorkspaceWindowId,
@@ -1067,6 +1068,14 @@ impl WorkspaceDragCoordinator {
     }
 
     /// 查询当前分屏拖动中的生效权重（取消回滚后返回 `None`）。
+    /// 返回当前分屏拖拽会话的基线权重（供失焦或取消时回滚恢复）。
+    #[must_use]
+    pub fn split_resize_baseline_weights(&self) -> Option<&[f64]> {
+        self.split_resize
+            .as_ref()
+            .map(|s| s.baseline_weights.as_slice())
+    }
+
     #[must_use]
     pub fn split_resize_preview_weights(&self) -> Option<&[f64]> {
         self.split_resize
@@ -1095,7 +1104,9 @@ impl WorkspaceDragCoordinator {
         let source_desc = windows
             .iter()
             .find(|w| w.window_id == params.source_window)
-            .ok_or(WorkspaceDragStartError::WindowNotFound(params.source_window))?;
+            .ok_or(WorkspaceDragStartError::WindowNotFound(
+                params.source_window,
+            ))?;
         let drag_source = DragSource::from_workspace(&source_desc.workspace, params.slot_id)
             .map_err(WorkspaceDragStartError::Workspace)?;
 
@@ -1283,11 +1294,7 @@ impl WorkspaceDragCoordinator {
     }
 
     /// 通过滚轮或四方向键实时切换嵌套层级，同步变形预览并更新胶囊面包屑。
-    pub fn step_level(
-        &mut self,
-        step: LevelStep,
-        dt_secs: f32,
-    ) -> Option<DragCoordinatorUpdate> {
+    pub fn step_level(&mut self, step: LevelStep, dt_secs: f32) -> Option<DragCoordinatorUpdate> {
         let dock_update = self.tab_drag.as_mut()?.dock_session.step_level(step)?;
         Some(self.finalize_tab_dock_update(dock_update.hit, dock_update.breadcrumb, dt_secs))
     }
@@ -1299,9 +1306,7 @@ impl WorkspaceDragCoordinator {
             let animated = self.animator.snapshot();
             match preview {
                 LivePreviewRenderMode::SameWindowLiveContent { animated_panes, .. }
-                | LivePreviewRenderMode::CrossWindowStructuralPreview {
-                    animated_panes, ..
-                } => {
+                | LivePreviewRenderMode::CrossWindowStructuralPreview { animated_panes, .. } => {
                     *animated_panes = animated;
                 }
             }
@@ -1395,7 +1400,9 @@ impl WorkspaceDragCoordinator {
         let source_desc = windows
             .iter()
             .find(|w| w.window_id == params.source_window)
-            .ok_or(WorkspaceDragStartError::WindowNotFound(params.source_window))?;
+            .ok_or(WorkspaceDragStartError::WindowNotFound(
+                params.source_window,
+            ))?;
 
         // 主窗口空白标题区交由 OS 原生移动，保留 Aero Snap / Snap Layout。
         if source_desc.is_main_window {
@@ -1625,7 +1632,10 @@ impl WorkspaceDragCoordinator {
 
         let is_nested_pkg = is_multi_or_split_workspace(&session.source_workspace);
         let intent_label = if is_nested_pkg {
-            format!("Dock as Nested ({})", format_candidate_intent(&hit.candidate))
+            format!(
+                "Dock as Nested ({})",
+                format_candidate_intent(&hit.candidate)
+            )
         } else {
             format!("Dock Tab ({})", format_candidate_intent(&hit.candidate))
         };
@@ -1866,8 +1876,7 @@ impl WorkspaceDragCoordinator {
         }
 
         // 阶段 2：窗内或跨窗实时布局预览（严格仅在脏候选变化时重算 `simulate_drop`）。
-        let target_window_id =
-            candidate_window_id(&hit.candidate).unwrap_or(session.source_window);
+        let target_window_id = candidate_window_id(&hit.candidate).unwrap_or(session.source_window);
         let same_window = target_window_id == session.source_window;
         let mut layout_recomputed = false;
 
@@ -1995,12 +2004,8 @@ impl WorkspaceDragCoordinator {
                 .forbid_reason()
                 .map(format_forbid_reason_english),
         };
-        let ghost = build_drag_proxy_directive(
-            cursor,
-            hud_spec,
-            &self.monitor_bounds,
-            &session.tab_title,
-        );
+        let ghost =
+            build_drag_proxy_directive(cursor, hud_spec, &self.monitor_bounds, &session.tab_title);
 
         let phase = TabDragPhase::LiveDockPreview {
             target_window_id,
@@ -2197,7 +2202,8 @@ fn package_secondary_tree_slot(
     source_workspace: &Workspace,
     target_policy: &unbound_workspace::WorkspacePolicy,
 ) -> Result<TabSlot, WorkspaceError> {
-    let synthetic_nested_id = SlotId::new(0x7000_0000_0000_0000 | source_workspace.window_id().raw());
+    let synthetic_nested_id =
+        SlotId::new(0x7000_0000_0000_0000 | source_workspace.window_id().raw());
     wrap_tree_as_nested(
         source_workspace.root().clone(),
         synthetic_nested_id,
@@ -2420,8 +2426,12 @@ mod tests {
 
     #[test]
     fn three_stage_tab_drag_and_zero_recompute_in_same_hotzone() {
-        let (win1, slots1) =
-            make_single_window(1, true, LayoutRect::new(0.0, 0.0, 1000.0, 600.0), &[10, 20, 30]);
+        let (win1, slots1) = make_single_window(
+            1,
+            true,
+            LayoutRect::new(0.0, 0.0, 1000.0, 600.0),
+            &[10, 20, 30],
+        );
         let mut coord = WorkspaceDragCoordinator::new();
         assert!(!coord.is_hover_preview_suppressed());
 
@@ -2647,8 +2657,12 @@ mod tests {
         ));
 
         // 多 Tab/分屏副窗回靠自动包成 Nested 工作台。
-        let (mut sec_multi, _) =
-            make_single_window(3, false, LayoutRect::new(1100.0, 0.0, 600.0, 500.0), &[50, 51]);
+        let (mut sec_multi, _) = make_single_window(
+            3,
+            false,
+            LayoutRect::new(1100.0, 0.0, 600.0, 500.0),
+            &[50, 51],
+        );
         let g = sec_multi.workspace.focused_group_id();
         let _ = sec_multi
             .workspace
