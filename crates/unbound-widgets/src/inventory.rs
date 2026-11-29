@@ -107,9 +107,15 @@ pub fn render_winui3_inventory_markdown() -> String {
         "## 四、已实现控件清单（`WidgetCatalogId` · 共 {implemented_total} 项）\n"
     );
     for (section_title, class) in [
-        ("4.1 WinUI 3 官方基准对齐控件（Baseline）", ControlClass::Baseline),
+        (
+            "4.1 WinUI 3 官方基准对齐控件（Baseline）",
+            ControlClass::Baseline,
+        ),
         ("4.2 社区生态扩展控件（Community）", ControlClass::Community),
-        ("4.3 Unbound 自有独有控件（Exclusive）", ControlClass::Exclusive),
+        (
+            "4.3 Unbound 自有独有控件（Exclusive）",
+            ControlClass::Exclusive,
+        ),
     ] {
         let items: Vec<WidgetCatalogId> = WidgetCatalogId::ids_in_class(class).collect();
         let _ = writeln!(out, "### {section_title}（{} 项）\n", items.len());
