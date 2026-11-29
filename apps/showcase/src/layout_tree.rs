@@ -203,7 +203,7 @@ pub struct ShellTree {
     chrome: ChromeNodes,
     cards: Vec<CardNodes>,
     template_body: Option<NodeId>,
-    page_key: Option<(PageId, Option<WidgetCatalogId>)>,
+    page_key: Option<(PageId, Option<WidgetCatalogId>, Option<usize>)>,
     /// 上次求解的统计信息。
     last_stats: LayoutStats,
 }
@@ -636,7 +636,11 @@ impl ShellTree {
 
     /// 在用户导航或切换单控件详情后重建页面子树。
     fn ensure_page(&mut self, state: &GalleryState) {
-        let key = (state.active_page, state.active_component);
+        let key = (
+            state.active_page,
+            state.active_component,
+            state.active_roadmap,
+        );
         if self.page_key == Some(key) {
             return;
         }

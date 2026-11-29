@@ -31,7 +31,7 @@ use unbound_widgets::{
 use crate::canvas::{AlignX, AlignY, Canvas, RangeZone};
 use crate::gallery::{self, Labels, Palette};
 use crate::layout_tree::{CardLayout, KnobRow, PageLayout, ShellLayout, ShellTree};
-use unbound_widgets::{ControlCategory, ControlClass, ControlOrigin};
+use unbound_widgets::{ControlCategory, ControlClass, ControlOrigin, ControlRoadmap};
 
 use crate::pages::{self, CategoryId, DemoCtx, KnobSpec, PageId, PageTemplate};
 use crate::state::{EditorId, GalleryState, ThemeMode, ZOOM_STEPS};
@@ -356,6 +356,10 @@ struct LayoutKey {
     origin_filter: u8,
     /// 当前具体出处项目筛选标识。
     specific_origin_filter: u8,
+    /// 是否包含规划中条目。
+    include_planned: bool,
+    /// 当前激活的规划条目索引；`u16::MAX` 表示未查看规划详情。
+    active_roadmap: u16,
     /// 首页快捷区标签索引。
     home_quick_tab: u8,
     /// 处于打开状态的代码面板（支持最多 192 张卡片）。
@@ -428,6 +432,8 @@ impl GalleryApp {
                 active_origin: u8::MAX,
                 origin_filter: 0,
                 specific_origin_filter: 0,
+                include_planned: false,
+                active_roadmap: u16::MAX,
                 home_quick_tab: 0,
                 code_mask: [0; 3],
                 parity_cases: u32::MAX,
@@ -1228,6 +1234,8 @@ impl GalleryApp {
                 .state
                 .control_specific_origin_filter
                 .map_or(0, |o| o as u8 + 1),
+            include_planned: self.state.include_planned_controls,
+            active_roadmap: self.state.active_roadmap.map_or(u16::MAX, |i| i as u16),
             home_quick_tab: self.state.home_quick_tab,
             code_mask,
             parity_cases: self
@@ -2750,6 +2758,16 @@ impl GalleryApp {
                 if let Some(&origin) = ControlOrigin::ALL.get(origin_idx as usize) {
                     self.state.navigate_to_origin(origin);
                 }
+            }
+            Target::RoadmapFilterToggle(mode) => {
+                self.state.include_planned_controls = mode != 0;
+                self.state.content_scroll = 0.0;
+                let next_desc = build_navigation_view_desc(&self.state, self.layout.viewport, None);
+                self.nav_view = NavigationViewState::from_desc(&next_desc);
+                self.state.bump();
+            }
+            Target::NavRoadmap(idx) | Target::ContentNavRoadmap(idx) => {
+                self.state.navigate_to_roadmap(idx as usize);
             }
             Target::FavoriteToggle(comp_idx) => {
                 if let Some(&id) = WidgetCatalogId::ALL.get(comp_idx as usize) {
@@ -5033,7 +5051,7 @@ fn build_navigation_view_desc(
     match state.nav_tree_mode {
         crate::state::NavTreeMode::ByCategory => {
             for cat in ControlCategory::ALL {
-                let children: Vec<NavigationViewMenuItem> = cat
+                let mut children: Vec<NavigationViewMenuItem> = cat
                     .controls()
                     .map(|comp_id| {
                         NavigationViewMenuItem::item(
@@ -5045,6 +5063,19 @@ fn build_navigation_view_desc(
                         )
                     })
                     .collect();
+                if state.include_planned_controls {
+                    for (r_idx, entry) in ControlRoadmap::ALL.iter().enumerate() {
+                        if entry.category == cat {
+                            children.push(NavigationViewMenuItem::item(
+                                NavigationViewItem::new(
+                                    target::id(Target::NavRoadmap(r_idx as u8)),
+                                    format!("{} [Planned]", entry.canonical_name),
+                                )
+                                .with_icon(ShellIcon::Dot),
+                            ));
+                        }
+                    }
+                }
                 menu_items.push(NavigationViewMenuItem::item(
                     NavigationViewItem::new(
                         target::id(Target::NavCategory(cat.index() as u8)),
@@ -5057,17 +5088,31 @@ fn build_navigation_view_desc(
         }
         crate::state::NavTreeMode::ByOrigin => {
             for (o_idx, origin) in ControlOrigin::ALL.iter().copied().enumerate() {
-                let children: Vec<NavigationViewMenuItem> = WidgetCatalogId::ids_in_origin(origin)
-                    .map(|comp_id| {
-                        NavigationViewMenuItem::item(
-                            NavigationViewItem::new(
-                                target::id(Target::NavComponent(comp_id as u8)),
-                                pages::component_nav_label_localized(comp_id, state.locale),
+                let mut children: Vec<NavigationViewMenuItem> =
+                    WidgetCatalogId::ids_in_origin(origin)
+                        .map(|comp_id| {
+                            NavigationViewMenuItem::item(
+                                NavigationViewItem::new(
+                                    target::id(Target::NavComponent(comp_id as u8)),
+                                    pages::component_nav_label_localized(comp_id, state.locale),
+                                )
+                                .with_icon(ShellIcon::Dot),
                             )
-                            .with_icon(ShellIcon::Dot),
-                        )
-                    })
-                    .collect();
+                        })
+                        .collect();
+                if state.include_planned_controls {
+                    for (r_idx, entry) in ControlRoadmap::ALL.iter().enumerate() {
+                        if entry.origin == origin {
+                            children.push(NavigationViewMenuItem::item(
+                                NavigationViewItem::new(
+                                    target::id(Target::NavRoadmap(r_idx as u8)),
+                                    format!("{} [Planned]", entry.canonical_name),
+                                )
+                                .with_icon(ShellIcon::Dot),
+                            ));
+                        }
+                    }
+                }
                 if children.is_empty() {
                     continue;
                 }
@@ -5122,7 +5167,9 @@ fn build_navigation_view_desc(
     ];
 
     let selected = if state.active_page == PageId::Components {
-        if let Some(comp_id) = state.active_component {
+        if let Some(r_idx) = state.active_roadmap {
+            Some(target::id(Target::NavRoadmap(r_idx as u8)))
+        } else if let Some(comp_id) = state.active_component {
             Some(target::id(Target::NavComponent(comp_id as u8)))
         } else if let Some(origin) = state.active_origin {
             Some(target::id(Target::NavOrigin(origin as u8)))
@@ -5292,7 +5339,18 @@ fn draw_page(
         PageTemplate::CategoryHub => {
             let title_owned: String;
             let desc_owned: String;
-            if let Some(origin) = state.active_origin {
+            if let Some(entry) = state
+                .active_roadmap
+                .and_then(|i| ControlRoadmap::ALL.get(i))
+            {
+                title_owned = format!("{} [{}]", entry.canonical_name, entry.tier.label());
+                desc_owned = format!(
+                    "{} · {} · {}",
+                    entry.origin.label(),
+                    entry.category.label(),
+                    entry.origin.reference_url()
+                );
+            } else if let Some(origin) = state.active_origin {
                 let cnt = WidgetCatalogId::ids_in_origin(origin).count();
                 title_owned = format!("{} ({cnt})", origin.label());
                 desc_owned = format!(

@@ -1806,6 +1806,50 @@ fn hub_columns(width: f32) -> usize {
     }
 }
 
+/// 分类索引页卡片条目：已实现目录控件或规划中生态占位条目。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum HubEntry {
+    /// 已实现并拥有真实发射器的控件。
+    Implemented(WidgetCatalogId),
+    /// 登记于 `ControlRoadmap` 的未实现规划条目（索引）。
+    Planned(usize),
+}
+
+/// 按当前分类、来源层级、具体出处与规划开关过滤展台条目。
+#[must_use]
+pub fn filtered_hub_entries(state: &crate::state::GalleryState) -> Vec<HubEntry> {
+    let mut entries: Vec<HubEntry> = filtered_hub_controls(state)
+        .into_iter()
+        .map(HubEntry::Implemented)
+        .collect();
+    if state.include_planned_controls {
+        for (idx, entry) in unbound_widgets::ControlRoadmap::ALL.iter().enumerate() {
+            if let Some(cat) = state.active_category {
+                if entry.category != cat {
+                    continue;
+                }
+            }
+            if let Some(origin) = state.active_origin {
+                if entry.origin != origin {
+                    continue;
+                }
+            }
+            if let Some(class) = state.control_origin_filter {
+                if entry.class() != class {
+                    continue;
+                }
+            }
+            if let Some(origin) = state.control_specific_origin_filter {
+                if entry.origin != origin {
+                    continue;
+                }
+            }
+            entries.push(HubEntry::Planned(idx));
+        }
+    }
+    entries
+}
+
 /// 按当前分类、来源层级与具体出处项目过滤控件列表。
 #[must_use]
 pub fn filtered_hub_controls(state: &crate::state::GalleryState) -> Vec<WidgetCatalogId> {
@@ -1841,7 +1885,10 @@ pub fn filtered_hub_controls(state: &crate::state::GalleryState) -> Vec<WidgetCa
 /// 返回分类索引页在指定宽度下的总高度。
 #[must_use]
 pub fn hub_height(width: f32, state: &crate::state::GalleryState) -> f32 {
-    let items = filtered_hub_controls(state);
+    if state.active_roadmap.is_some() {
+        return 320.0;
+    }
+    let items = filtered_hub_entries(state);
     let cols = hub_columns(width);
     let rows = items.len().max(1).div_ceil(cols);
     let cat_strip = if state.active_category.is_none() && state.active_origin.is_none() {
@@ -2006,12 +2053,245 @@ pub fn draw_control_tile(
     );
 }
 
+/// 沿矩形四边绘制虚线边框，用于区分未实现规划占位卡片与舞台。
+fn draw_dashed_border(canvas: &mut crate::canvas::Canvas<'_>, rect: Rect, color: u16) {
+    let dash = 6.0_f32;
+    let gap = 4.0_f32;
+    let step = dash + gap;
+    let t = 1.2_f32;
+
+    let mut x = rect.origin.x + 4.0;
+    let x_end = rect.max().x - 4.0;
+    while x < x_end {
+        let w = (x_end - x).min(dash);
+        canvas.rect(Rect::new(x, rect.origin.y, w, t), 0.0, color, 0, 0.0, 0.0);
+        canvas.rect(
+            Rect::new(x, rect.max().y - t, w, t),
+            0.0,
+            color,
+            0,
+            0.0,
+            0.0,
+        );
+        x += step;
+    }
+
+    let mut y = rect.origin.y + 4.0;
+    let y_end = rect.max().y - 4.0;
+    while y < y_end {
+        let h = (y_end - y).min(dash);
+        canvas.rect(Rect::new(rect.origin.x, y, t, h), 0.0, color, 0, 0.0, 0.0);
+        canvas.rect(
+            Rect::new(rect.max().x - t, y, t, h),
+            0.0,
+            color,
+            0,
+            0.0,
+            0.0,
+        );
+        y += step;
+    }
+}
+
+/// 绘制单张未实现规划占位卡片（虚线边框 + `Planned` 徽章 + 具体来历徽章）。
+pub fn draw_planned_tile(
+    canvas: &mut crate::canvas::Canvas<'_>,
+    state: &crate::state::GalleryState,
+    rect: Rect,
+    index: usize,
+    entry: &unbound_widgets::ControlRoadmapEntry,
+) {
+    let palette = *canvas.palette;
+    let zh = state.locale.is_zh();
+    let nav_node = crate::target::id(crate::target::Target::ContentNavRoadmap(index as u8));
+    let visual = canvas.visual(nav_node, false);
+    let bg = if visual.is_pressed() || visual.is_hovered() {
+        palette.primary_soft
+    } else {
+        palette.surface
+    };
+    canvas.rect(rect, 10.0, bg, 0, 0.0, 0.0);
+    draw_dashed_border(
+        canvas,
+        rect,
+        if visual.is_hovered() {
+            palette.primary
+        } else {
+            palette.text_muted
+        },
+    );
+    canvas.begin_clip(rect);
+
+    let (accent_fg, accent_bg) = super::home::category_accent(palette, entry.category.index());
+    let icon_box = Rect::new(
+        rect.origin.x + 12.0,
+        rect.origin.y + (rect.size.y - 36.0) * 0.5,
+        36.0,
+        36.0,
+    );
+    canvas.rect(icon_box, 8.0, accent_bg, 0, 0.0, 0.0);
+    crate::widgets::icon(
+        canvas,
+        super::home::category_widget_icon(entry.category),
+        Rect::new(icon_box.origin.x + 9.0, icon_box.origin.y + 9.0, 18.0, 18.0),
+        accent_fg,
+        accent_bg,
+    );
+
+    // 右上角依次排列：具体来历徽章 + 未实现状态徽章
+    let origin_badge = crate::widgets::badge_right_aligned(
+        canvas,
+        rect.max().x - 10.0,
+        rect.origin.y + 11.0,
+        18.0,
+        entry.origin.badge_label(),
+        super::home::origin_badge_colors_for_origin(palette, entry.origin).0,
+        super::home::origin_badge_colors_for_origin(palette, entry.origin).1,
+        9.5,
+    );
+    let status_label = if zh {
+        "未实现" // lang-ok: zh-CN localized planned badge
+    } else {
+        "Planned"
+    };
+    let status_badge = crate::widgets::badge_right_aligned(
+        canvas,
+        origin_badge.origin.x - 6.0,
+        rect.origin.y + 11.0,
+        18.0,
+        status_label,
+        palette.warning,
+        palette.warning_soft,
+        9.5,
+    );
+
+    let title_x = icon_box.max().x + 10.0;
+    let title_w = (status_badge.origin.x - title_x - 8.0).max(24.0);
+    canvas.text_elided(
+        entry.canonical_name,
+        Rect::new(title_x, rect.origin.y + 11.0, title_w, 18.0),
+        12.0,
+        palette.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    let desc_w = (rect.max().x - title_x - 12.0).max(40.0);
+    canvas.text_wrapped_clamped(
+        entry.summary,
+        Rect::new(title_x, rect.origin.y + 34.0, desc_w, 34.0),
+        10.0,
+        palette.text_muted,
+        2,
+    );
+    canvas.end_clip();
+
+    canvas.control(
+        nav_node,
+        rect,
+        accesskit::Role::Link,
+        entry.canonical_name,
+        unbound_input::CursorKind::Pointer,
+        false,
+        false,
+    );
+}
+
+/// 绘制未实现规划控件的详情占位页（展示目标定位、参考出处、分类与梯队，不伪造交互控件）。
+fn draw_planned_detail(
+    canvas: &mut crate::canvas::Canvas<'_>,
+    state: &crate::state::GalleryState,
+    body: Rect,
+    entry: &unbound_widgets::ControlRoadmapEntry,
+) {
+    let palette = *canvas.palette;
+    let zh = state.locale.is_zh();
+    let stage = Rect::new(body.origin.x, body.origin.y, body.size.x, 260.0);
+    canvas.rect(stage, 12.0, palette.surface, 0, 0.0, 0.0);
+    draw_dashed_border(canvas, stage, palette.text_muted);
+
+    let pad = 24.0;
+    let inner_w = (stage.size.x - pad * 2.0).max(120.0);
+    let heading = if zh {
+        "规划占位舞台 · 尚未实现真实控件" // lang-ok: zh-CN localized placeholder title
+    } else {
+        "Planned Roadmap Placeholder · Not Yet Implemented"
+    };
+    canvas.text(
+        heading,
+        Rect::new(stage.origin.x + pad, stage.origin.y + pad, inner_w, 24.0),
+        16.0,
+        palette.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    canvas.text_wrapped(
+        entry.summary,
+        Rect::new(
+            stage.origin.x + pad,
+            stage.origin.y + pad + 34.0,
+            inner_w,
+            44.0,
+        ),
+        12.5,
+        palette.text_muted,
+    );
+
+    let meta_lines = [
+        format!(
+            "Roadmap Tier: {} ({})",
+            entry.tier.label(),
+            entry.tier.summary()
+        ),
+        format!(
+            "Origin: {} ({})",
+            entry.origin.label(),
+            entry.origin.reference_url()
+        ),
+        format!(
+            "Category: {} · Alignment Class: {:?}",
+            entry.category.label(),
+            entry.class()
+        ),
+        if zh {
+            "契约红线：未实现控件不伪造交互假人，不计入 WidgetCatalogId 与真实发射器覆盖率门禁。"
+                .to_string() // lang-ok: zh-CN localized notice
+        } else {
+            "Contract Guard: Planned entries never emit mock widgets and stay isolated from WidgetCatalogId coverage.".to_string()
+        },
+    ];
+    for (i, line) in meta_lines.iter().enumerate() {
+        canvas.text(
+            line,
+            Rect::new(
+                stage.origin.x + pad,
+                stage.origin.y + pad + 92.0 + i as f32 * 26.0,
+                inner_w,
+                20.0,
+            ),
+            11.5,
+            if i == 3 {
+                palette.warning
+            } else {
+                palette.text
+            },
+            AlignX::Start,
+            AlignY::Center,
+        );
+    }
+}
+
 /// 绘制分类索引页 / 全部控件总览页（脱离 `ExampleCard` 外框）。
 pub fn draw_category_hub(
     canvas: &mut crate::canvas::Canvas<'_>,
     state: &crate::state::GalleryState,
     body: Rect,
 ) {
+    if let Some(idx) = state.active_roadmap {
+        if let Some(entry) = unbound_widgets::ControlRoadmap::ALL.get(idx) {
+            draw_planned_detail(canvas, state, body, entry);
+            return;
+        }
+    }
     let palette = *canvas.palette;
     let zh = state.locale.is_zh();
     let mut y = body.origin.y;
@@ -2104,6 +2384,97 @@ pub fn draw_category_hub(
         );
         fx += w + 8.0;
     }
+
+    // 1.2 仅看已实现 / 含规划中 切换胶囊与生态进度统计
+    let toggle_label = if zh {
+        if state.include_planned_controls {
+            format!("含规划中 (+{})", unbound_widgets::ControlRoadmap::COUNT) // lang-ok: zh-CN localized toggle
+        } else {
+            "仅看已实现".to_string() // lang-ok: zh-CN localized toggle
+        }
+    } else if state.include_planned_controls {
+        format!(
+            "Include Planned (+{})",
+            unbound_widgets::ControlRoadmap::COUNT
+        )
+    } else {
+        "Implemented Only".to_string()
+    };
+    let tw = canvas.labels.measure(&toggle_label, 11.0).x + 20.0;
+    let t_pill = Rect::new(fx + 8.0, y, tw, 28.0);
+    let t_active = state.include_planned_controls;
+    let t_node = crate::target::id(crate::target::Target::RoadmapFilterToggle(u8::from(
+        !t_active,
+    )));
+    let t_visual = canvas.visual(t_node, t_active);
+    let t_fill = if t_active {
+        palette.warning_soft
+    } else if t_visual.is_hovered() {
+        palette.primary_soft
+    } else {
+        palette.card_bg
+    };
+    let t_fg = if t_active {
+        palette.warning
+    } else {
+        palette.text
+    };
+    canvas.rect(
+        t_pill,
+        14.0,
+        t_fill,
+        if t_active {
+            palette.warning
+        } else {
+            palette.card_border
+        },
+        1.0,
+        0.0,
+    );
+    canvas.text(
+        &toggle_label,
+        t_pill,
+        11.0,
+        t_fg,
+        AlignX::Center,
+        AlignY::Center,
+    );
+    canvas.control(
+        t_node,
+        t_pill,
+        accesskit::Role::Button,
+        &toggle_label,
+        unbound_input::CursorKind::Pointer,
+        t_active,
+        false,
+    );
+
+    let ecosystem_total =
+        unbound_widgets::WidgetCatalogId::COUNT + unbound_widgets::ControlRoadmap::COUNT;
+    let progress_text = if zh {
+        format!(
+            "已实现 {} / 生态总计 {}", // lang-ok: zh-CN localized progress
+            unbound_widgets::WidgetCatalogId::COUNT,
+            ecosystem_total
+        )
+    } else {
+        format!(
+            "Implemented {} / Ecosystem {}",
+            unbound_widgets::WidgetCatalogId::COUNT,
+            ecosystem_total
+        )
+    };
+    let pw = canvas.labels.measure(&progress_text, 10.5).x + 12.0;
+    if t_pill.max().x + 12.0 + pw <= body.max().x {
+        canvas.text(
+            &progress_text,
+            Rect::new(body.max().x - pw, y, pw, 28.0),
+            10.5,
+            palette.text_muted,
+            AlignX::End,
+            AlignY::Center,
+        );
+    }
     y += HUB_FILTER_H + HUB_GAP;
 
     // 1.5 具体出处项目（ControlOrigin）筛选条：All Origins + 有效项目计数
@@ -2161,7 +2532,18 @@ pub fn draw_category_hub(
         .copied()
         .enumerate()
     {
-        let count = scoped.iter().filter(|id| id.origin() == origin).count();
+        let impl_count = scoped.iter().filter(|id| id.origin() == origin).count();
+        let plan_count = if state.include_planned_controls {
+            unbound_widgets::ControlRoadmap::by_origin(origin)
+                .filter(|entry| {
+                    state.active_category.is_none_or(|c| entry.category == c)
+                        && state.active_origin.is_none_or(|o| entry.origin == o)
+                })
+                .count()
+        } else {
+            0
+        };
+        let count = impl_count + plan_count;
         if count == 0 {
             continue;
         }
@@ -2251,8 +2633,8 @@ pub fn draw_category_hub(
         y += HUB_CAT_STRIP_H + HUB_GAP;
     }
 
-    // 3. 响应式控件卡片网格
-    let items = filtered_hub_controls(state);
+    // 3. 响应式控件卡片网格（含已实现控件与可选规划占位卡片）
+    let items = filtered_hub_entries(state);
     if items.is_empty() {
         let empty = Rect::new(body.origin.x, y, body.size.x, 76.0);
         canvas.rect(empty, 10.0, palette.card_bg, palette.card_border, 1.0, 0.0);
@@ -2276,7 +2658,7 @@ pub fn draw_category_hub(
     let visible_top = canvas.viewport.origin.y - 60.0;
     let visible_bottom = canvas.viewport.max().y + 60.0;
 
-    for (idx, comp_id) in items.iter().copied().enumerate() {
+    for (idx, entry) in items.iter().copied().enumerate() {
         let col = idx % cols;
         let row = idx / cols;
         let cell = Rect::new(
@@ -2288,6 +2670,13 @@ pub fn draw_category_hub(
         if cell.max().y < visible_top || cell.origin.y > visible_bottom {
             continue;
         }
-        draw_control_tile(canvas, state, cell, comp_id);
+        match entry {
+            HubEntry::Implemented(comp_id) => draw_control_tile(canvas, state, cell, comp_id),
+            HubEntry::Planned(roadmap_idx) => {
+                if let Some(roadmap_entry) = unbound_widgets::ControlRoadmap::ALL.get(roadmap_idx) {
+                    draw_planned_tile(canvas, state, cell, roadmap_idx, roadmap_entry);
+                }
+            }
+        }
     }
 }

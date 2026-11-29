@@ -80,6 +80,12 @@ pub enum Target {
     NavOrigin(u8),
     /// 切换列表页具体出处项目筛选（`0` = All Origins，`1..=ControlOrigin::COUNT`）。
     ControlOriginFilter(u8),
+    /// 切换“仅看已实现 / 含规划中”筛选状态（`0` = 仅看已实现，`1` = 含规划中）。
+    RoadmapFilterToggle(u8),
+    /// 侧边栏导航到指定未实现规划控件详情页（`0..ControlRoadmap::COUNT`）。
+    NavRoadmap(u8),
+    /// 内容区卡片导航到指定未实现规划控件详情页（`0..ControlRoadmap::COUNT`）。
+    ContentNavRoadmap(u8),
 }
 
 const TAG_NAV_TOGGLE: u64 = 1;
@@ -117,6 +123,9 @@ const TAG_CONTENT_NAV_COMPONENT: u64 = 33;
 const TAG_NAV_TREE_MODE: u64 = 34;
 const TAG_NAV_ORIGIN: u64 = 35;
 const TAG_CONTROL_ORIGIN_FILTER: u64 = 36;
+const TAG_ROADMAP_FILTER: u64 = 37;
+const TAG_NAV_ROADMAP: u64 = 38;
+const TAG_CONTENT_NAV_ROADMAP: u64 = 39;
 
 /// 展厅的语义根节点。
 pub const ROOT: u64 = 1;
@@ -184,6 +193,9 @@ pub const fn id(target: Target) -> u64 {
         Target::NavTreeModeToggle(mode) => tag(TAG_NAV_TREE_MODE) | mode as u64,
         Target::NavOrigin(origin) => tag(TAG_NAV_ORIGIN) | origin as u64,
         Target::ControlOriginFilter(filter) => tag(TAG_CONTROL_ORIGIN_FILTER) | filter as u64,
+        Target::RoadmapFilterToggle(mode) => tag(TAG_ROADMAP_FILTER) | mode as u64,
+        Target::NavRoadmap(idx) => tag(TAG_NAV_ROADMAP) | idx as u64,
+        Target::ContentNavRoadmap(idx) => tag(TAG_CONTENT_NAV_ROADMAP) | idx as u64,
     }
 }
 
@@ -241,6 +253,9 @@ pub const fn decode(value: u64) -> Option<Target> {
         TAG_NAV_TREE_MODE => Target::NavTreeModeToggle((low & 0xff) as u8),
         TAG_NAV_ORIGIN => Target::NavOrigin((low & 0xff) as u8),
         TAG_CONTROL_ORIGIN_FILTER => Target::ControlOriginFilter((low & 0xff) as u8),
+        TAG_ROADMAP_FILTER => Target::RoadmapFilterToggle((low & 0xff) as u8),
+        TAG_NAV_ROADMAP => Target::NavRoadmap((low & 0xff) as u8),
+        TAG_CONTENT_NAV_ROADMAP => Target::ContentNavRoadmap((low & 0xff) as u8),
         _ => return None,
     })
 }
