@@ -805,6 +805,23 @@ fn l3_split_pane_drag_and_drag_proxy_text_visibility() {
     }
 
     impl Application for SplitAndProxyApp {
+/// L3 回归：验证启用 `Tabbed` / `Mica` 原生后景时，根清屏与融合标题栏/标签栏保持合法透明通路。
+#[cfg(feature = "offscreen-test")]
+#[test]
+fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear() {
+    use unbound_abi::{Dim, RawNodeDesc};
+    use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
+    use unbound_app::{
+        AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        WindowBackdropMaterial,
+    };
+    use unbound_math::Rect;
+    use unbound_theme::ThemeKind;
+    use unbound_widgets::{TabItem, TabViewStyle, TabWidthMode, TabsDesc, TitleBarChrome};
+
+    struct BackdropChromeApp;
+
+    impl Application for BackdropChromeApp {
         type State = ();
 
         fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
@@ -895,4 +912,57 @@ fn l3_split_pane_drag_and_drag_proxy_text_visibility() {
         last > 0.5 && last <= 0.75 + 1e-3,
         "dragged ratio {last} must increase and clamp at max_ratio=0.75"
     );
+            // 融合标题栏背景（Token::HEADER_BG）
+            ui.add_with_layout(
+                10,
+                RawNodeDesc::container()
+                    .width(Dim::px(640.0))
+                    .height(Dim::px(40.0)),
+                TitleBarChrome::new(true),
+            );
+            // 融合标签栏（TabViewStyle::ShellChrome）
+            let tabs = TabsDesc::new(Rect::new(8.0, 0.0, 420.0, 40.0), &[])
+                .with_items(vec![
+                    TabItem::new(101, "Alpha"),
+                    TabItem::new(102, "Beta"),
+                ])
+                .with_style(TabViewStyle::ShellChrome)
+                .with_width_mode(TabWidthMode::adaptive_default());
+            ui.tabs(20, tabs);
+        }
+    }
+
+    for material in [WindowBackdropMaterial::Tabbed, WindowBackdropMaterial::Mica] {
+        let mut harness = match OffscreenTestHarness::try_new(BackdropChromeApp, 640, 120) {
+            Ok(h) => h.with_on_before_render(move |rt| {
+                rt.set_theme(ThemeKind::Dark);
+                rt.set_backdrop(Some(material));
+            }),
+            Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                eprintln!("skipping L3 tabbed/mica transparency test: {reason}");
+                return;
+            }
+            Err(err) => panic!("unexpected L3 init error: {err}"),
+        };
+
+        let frame = harness
+            .render_frame(1.0 / 60.0)
+            .expect("render tabbed/mica chrome");
+
+        // 标题栏与标签栏右侧空白区域必须保持全透明（alpha == 0），不得被不透明黑底遮挡。
+        for y in 8..32u32 {
+            for x in [480u32, 540, 600] {
+                let px = frame.pixel(x, y);
+                assert_eq!(
+                    px[3], 0,
+                    "{material:?} titlebar empty pixel ({x},{y})={px:?} must remain transparent (alpha=0)"
+                );
+            }
+        }
+        // 激活标签页区域应有可见前景像素。
+        harness.assert_region_not_uniform(
+            Rect::new(12.0, 6.0, 120.0, 30.0),
+            "fused_active_tab_rendered",
+        );
+    }
 }

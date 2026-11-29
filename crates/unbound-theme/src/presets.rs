@@ -322,7 +322,7 @@ impl ThemeSet {
                 set_tok(
                     &mut dark_entries,
                     Token::HEADER_BG,
-                    Color::from_srgb8(17, 18, 23, 255),
+                    Color::from_srgb8(17, 18, 23, 0),
                 );
                 set_tok(
                     &mut dark_entries,
