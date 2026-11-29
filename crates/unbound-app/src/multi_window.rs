@@ -2567,23 +2567,23 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         };
 
-        let atlases = if let Some(existing) = &self.shared_atlases {
-            Arc::clone(existing)
-        } else {
-            match AtlasSet::new(&gpu, 64) {
-                Ok(a) => {
-                    let shared = Arc::new(a);
-                    self.shared_atlases = Some(Arc::clone(&shared));
-                    shared
+        // 每个窗口拥有独立的 AppRuntime（独立的 GlyphCache 与 AssetHub），因此必须分配
+        // 独立的 AtlasSet，避免多窗口各自从 (layer=0, x=0, y=0) 分配时互相覆盖字形槽位。
+        let atlases = match AtlasSet::new(&gpu, 64) {
+            Ok(a) => {
+                let per_window = Arc::new(a);
+                if self.shared_atlases.is_none() {
+                    self.shared_atlases = Some(Arc::clone(&per_window));
                 }
-                Err(error) => {
-                    eprintln!(
-                        "[unbound-app] Could not create shared atlas set:\n{}",
-                        error.diagnostic_report()
-                    );
-                    window.request_close();
-                    return;
-                }
+                per_window
+            }
+            Err(error) => {
+                eprintln!(
+                    "[unbound-app] Could not create window atlas set:\n{}",
+                    error.diagnostic_report()
+                );
+                window.request_close();
+                return;
             }
         };
 
