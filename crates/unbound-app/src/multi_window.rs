@@ -5718,7 +5718,13 @@ mod tests {
         struct IsolationApp;
         impl crate::Application for IsolationApp {
             type State = ();
-            fn event(&mut self, _: &mut Self::State, _: &crate::AppEvent) -> EventOutcome {
+            fn init(&mut self, _: &mut crate::AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: crate::AppEvent,
+                _: &mut crate::AppContext,
+            ) -> EventOutcome {
                 EventOutcome::new(DirtyFlags::NONE)
             }
             fn view(&mut self, _: &Self::State, _: &mut ViewBuilder<'_>) {}
@@ -5817,7 +5823,13 @@ mod tests {
         struct FullscreenApp;
         impl crate::Application for FullscreenApp {
             type State = ();
-            fn event(&mut self, _: &mut Self::State, _: &crate::AppEvent) -> EventOutcome {
+            fn init(&mut self, _: &mut crate::AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: crate::AppEvent,
+                _: &mut crate::AppContext,
+            ) -> EventOutcome {
                 EventOutcome::new(DirtyFlags::NONE)
             }
             fn view(&mut self, _: &Self::State, _: &mut ViewBuilder<'_>) {}

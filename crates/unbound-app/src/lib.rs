@@ -1732,12 +1732,6 @@ impl AppContext {
             .push(WindowCommand::SetWindowFullscreen { id, fullscreen });
     }
 
-    /// 返回当前窗口是否处于系统级真全屏状态。
-    #[must_use]
-    pub const fn is_fullscreen(&self) -> bool {
-        self.window_fullscreen
-    }
-
     /// 更新当前窗口的任务栏进度条状态与进度值。
     pub fn set_taskbar_progress(
         &mut self,
