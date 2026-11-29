@@ -2156,7 +2156,11 @@ pub fn draw_category_hub(
         false,
     );
     ox += all_ow + 6.0;
-    for (o_idx, origin) in unbound_widgets::ControlOrigin::ALL.iter().copied().enumerate() {
+    for (o_idx, origin) in unbound_widgets::ControlOrigin::ALL
+        .iter()
+        .copied()
+        .enumerate()
+    {
         let count = scoped.iter().filter(|id| id.origin() == origin).count();
         if count == 0 {
             continue;
@@ -2168,7 +2172,9 @@ pub fn draw_category_hub(
         }
         let pill = Rect::new(ox, y, w, HUB_CAT_STRIP_H);
         let active = state.control_specific_origin_filter == Some(origin);
-        let node = crate::target::id(crate::target::Target::ControlOriginFilter((o_idx + 1) as u8));
+        let node = crate::target::id(crate::target::Target::ControlOriginFilter(
+            (o_idx + 1) as u8,
+        ));
         let visual = canvas.visual(node, active);
         let fill = if active {
             palette.primary

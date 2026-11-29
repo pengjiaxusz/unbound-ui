@@ -3785,7 +3785,6 @@ fn showcase_origin_badges_and_community_filter_match_canonical_provenance() {
     );
 }
 
-
 #[test]
 fn sidebar_nav_mode_switch_and_origin_filtering_cover_all_implemented_controls() {
     use showcase::state::NavTreeMode;

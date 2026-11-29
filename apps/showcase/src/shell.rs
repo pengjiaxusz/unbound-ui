@@ -1222,10 +1222,7 @@ impl GalleryApp {
                 crate::state::NavTreeMode::ByCategory => 0,
                 crate::state::NavTreeMode::ByOrigin => 1,
             },
-            active_origin: self
-                .state
-                .active_origin
-                .map_or(u8::MAX, |o| o as u8),
+            active_origin: self.state.active_origin.map_or(u8::MAX, |o| o as u8),
             origin_filter,
             specific_origin_filter: self
                 .state
@@ -5463,11 +5460,15 @@ fn draw_page(
                         1.0,
                         0.0,
                     );
-                    let (b_fg, b_bg) =
-                        pages::home::origin_badge_colors_for_origin(palette, origin);
+                    let (b_fg, b_bg) = pages::home::origin_badge_colors_for_origin(palette, origin);
                     let origin_badge = widgets::badge_sized(
                         canvas,
-                        Rect::new(card_rect.origin.x + 6.0, card_rect.origin.y + 4.0, 0.0, 20.0),
+                        Rect::new(
+                            card_rect.origin.x + 6.0,
+                            card_rect.origin.y + 4.0,
+                            0.0,
+                            20.0,
+                        ),
                         origin.label(),
                         b_fg,
                         b_bg,
@@ -5475,7 +5476,12 @@ fn draw_page(
                     );
                     let class_badge = widgets::badge_sized(
                         canvas,
-                        Rect::new(origin_badge.max().x + 6.0, card_rect.origin.y + 4.0, 0.0, 20.0),
+                        Rect::new(
+                            origin_badge.max().x + 6.0,
+                            card_rect.origin.y + 4.0,
+                            0.0,
+                            20.0,
+                        ),
                         pages::control_class_badge(class),
                         palette.text,
                         palette.surface,
@@ -5488,7 +5494,12 @@ fn draw_page(
                     };
                     let parity_badge = widgets::badge_sized(
                         canvas,
-                        Rect::new(class_badge.max().x + 6.0, card_rect.origin.y + 4.0, 0.0, 20.0),
+                        Rect::new(
+                            class_badge.max().x + 6.0,
+                            card_rect.origin.y + 4.0,
+                            0.0,
+                            20.0,
+                        ),
                         parity_label,
                         palette.primary,
                         palette.primary_soft,
@@ -5496,7 +5507,12 @@ fn draw_page(
                     );
                     widgets::badge_sized(
                         canvas,
-                        Rect::new(parity_badge.max().x + 6.0, card_rect.origin.y + 4.0, 0.0, 20.0),
+                        Rect::new(
+                            parity_badge.max().x + 6.0,
+                            card_rect.origin.y + 4.0,
+                            0.0,
+                            20.0,
+                        ),
                         comp_id.module_name(),
                         palette.text_muted,
                         palette.surface,

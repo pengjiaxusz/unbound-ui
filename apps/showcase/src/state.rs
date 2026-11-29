@@ -22,8 +22,8 @@ use unbound_widgets::curve_editor::CurveEditorState;
 use unbound_widgets::progress::ProgressState;
 use unbound_widgets::text_input::TextEditState;
 use unbound_widgets::{
-    CalendarSelectionMode, CalendarState, ControlCategory, ControlClass, ControlOrigin, DatePickerDesc, NaiveDate,
-    WidgetCatalogId,
+    CalendarSelectionMode, CalendarState, ControlCategory, ControlClass, ControlOrigin,
+    DatePickerDesc, NaiveDate, WidgetCatalogId,
 };
 use unbound_world::virtualize::{VirtualList, WindowUpdate};
 
