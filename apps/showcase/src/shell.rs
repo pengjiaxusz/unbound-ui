@@ -4995,9 +4995,9 @@ fn build_navigation_view_desc(
     let zh = state.locale.is_zh();
     let mode_cat_label = if zh {
         if state.nav_tree_mode == crate::state::NavTreeMode::ByCategory {
-            "● 按功能分类"
+            "● 按功能分类" // lang-ok: zh-CN localized UI label
         } else {
-            "○ 按功能分类"
+            "○ 按功能分类" // lang-ok: zh-CN localized UI label
         }
     } else if state.nav_tree_mode == crate::state::NavTreeMode::ByCategory {
         "● By Category"
@@ -5006,9 +5006,9 @@ fn build_navigation_view_desc(
     };
     let mode_origin_label = if zh {
         if state.nav_tree_mode == crate::state::NavTreeMode::ByOrigin {
-            "● 按组件来历"
+            "● 按组件来历" // lang-ok: zh-CN localized UI label
         } else {
-            "○ 按组件来历"
+            "○ 按组件来历" // lang-ok: zh-CN localized UI label
         }
     } else if state.nav_tree_mode == crate::state::NavTreeMode::ByOrigin {
         "● By Origin"
