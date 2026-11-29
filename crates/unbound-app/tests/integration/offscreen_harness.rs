@@ -789,6 +789,25 @@ fn l3_consecutive_double_split_reflow_renders_all_panes_cleanly() {
         Ok(h) => h,
         Err(OffscreenInitError::NoVulkanDevice(reason)) => {
             eprintln!("skipping L3 double split reflow test: {reason}");
+            return;
+        }
+        Err(err) => panic!("unexpected L3 init error: {err}"),
+    };
+
+    let _f0 = harness.render_frame(1.0 / 60.0).expect("render stage 0");
+    harness.key_tap(unbound_app::AppKey::Enter, unbound_app::Modifiers::default());
+    let _f1 = harness.render_frame(1.0 / 60.0).expect("render stage 1");
+    harness.key_tap(unbound_app::AppKey::Enter, unbound_app::Modifiers::default());
+    let f2 = harness.render_frame(1.0 / 60.0).expect("render stage 2");
+    assert_eq!(f2.width, 800);
+    assert_eq!(f2.height, 480);
+
+    // 验证三次重排后左半区（pane1）与右半区上下两个窗格（pane2、pane3）标签栏均清晰渲染。
+    harness.assert_region_not_uniform(Rect::new(0.0, 0.0, 380.0, 36.0), "pane1_tab_after_double_split");
+    harness.assert_region_not_uniform(Rect::new(400.0, 0.0, 380.0, 36.0), "pane2_tab_after_double_split");
+    harness.assert_region_not_uniform(Rect::new(400.0, 240.0, 380.0, 36.0), "pane3_tab_after_double_split");
+}
+
 /// L2/L3 回归：验证 `SplitPane` 拖拽调比与 `DockDragProxy` 无外部预塑形字形时的文本可见性。
 #[cfg(feature = "offscreen-test")]
 #[test]
@@ -805,23 +824,6 @@ fn l3_split_pane_drag_and_drag_proxy_text_visibility() {
     }
 
     impl Application for SplitAndProxyApp {
-/// L3 回归：验证启用 `Tabbed` / `Mica` 原生后景时，根清屏与融合标题栏/标签栏保持合法透明通路。
-#[cfg(feature = "offscreen-test")]
-#[test]
-fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear() {
-    use unbound_abi::{Dim, RawNodeDesc};
-    use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
-    use unbound_app::{
-        AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder,
-        WindowBackdropMaterial,
-    };
-    use unbound_math::Rect;
-    use unbound_theme::ThemeKind;
-    use unbound_widgets::{TabItem, TabViewStyle, TabWidthMode, TabsDesc, TitleBarChrome};
-
-    struct BackdropChromeApp;
-
-    impl Application for BackdropChromeApp {
         type State = ();
 
         fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
@@ -877,18 +879,6 @@ fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear()
         Err(err) => panic!("unexpected L3 init error: {err}"),
     };
 
-    let _f0 = harness.render_frame(1.0 / 60.0).expect("render stage 0");
-    harness.key_tap(unbound_app::AppKey::Enter, unbound_app::Modifiers::default());
-    let _f1 = harness.render_frame(1.0 / 60.0).expect("render stage 1");
-    harness.key_tap(unbound_app::AppKey::Enter, unbound_app::Modifiers::default());
-    let f2 = harness.render_frame(1.0 / 60.0).expect("render stage 2");
-    assert_eq!(f2.width, 800);
-    assert_eq!(f2.height, 480);
-
-    // 验证三次重排后左半区（pane1）与右半区上下两个窗格（pane2、pane3）标签栏均清晰渲染。
-    harness.assert_region_not_uniform(Rect::new(0.0, 0.0, 380.0, 36.0), "pane1_tab_after_double_split");
-    harness.assert_region_not_uniform(Rect::new(400.0, 0.0, 380.0, 36.0), "pane2_tab_after_double_split");
-    harness.assert_region_not_uniform(Rect::new(400.0, 240.0, 380.0, 36.0), "pane3_tab_after_double_split");
     let frame1 = harness.render_frame(1.0 / 60.0).expect("render initial frame");
     assert_eq!(frame1.width, 640);
 
@@ -912,6 +902,39 @@ fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear()
         last > 0.5 && last <= 0.75 + 1e-3,
         "dragged ratio {last} must increase and clamp at max_ratio=0.75"
     );
+}
+
+/// L3 回归：验证启用 `Tabbed` / `Mica` 原生后景时，根清屏与融合标题栏/标签栏保持合法透明通路。
+#[cfg(feature = "offscreen-test")]
+#[test]
+fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear() {
+    use unbound_abi::{Dim, RawNodeDesc};
+    use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
+    use unbound_app::{
+        AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        WindowBackdropMaterial,
+    };
+    use unbound_math::Rect;
+    use unbound_theme::ThemeKind;
+    use unbound_widgets::{TabItem, TabViewStyle, TabWidthMode, TabsDesc, TitleBarChrome};
+
+    struct BackdropChromeApp;
+
+    impl Application for BackdropChromeApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
             // 融合标题栏背景（Token::HEADER_BG）
             ui.add_with_layout(
                 10,
