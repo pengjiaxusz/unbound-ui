@@ -154,6 +154,7 @@ pub struct WorkspaceWindowShell {
     overflow_menu_group: Option<WorkspaceNodeId>,
     tab_scroll_offsets: FxHashMap<WorkspaceNodeId, f32>,
     last_pointer_pos: Option<Vec2>,
+    last_clock_secs: Option<f64>,
     hovered_close_slot: Option<(WorkspaceNodeId, SlotId)>,
     tab_drag: Option<ShellTabDragSession>,
     /// 本帧已渲染标签条的逻辑矩形快照（供滚轮与溢出清单定位使用）。
@@ -183,6 +184,7 @@ impl WorkspaceWindowShell {
             overflow_menu_group: None,
             tab_scroll_offsets: FxHashMap::default(),
             last_pointer_pos: None,
+            last_clock_secs: None,
             hovered_close_slot: None,
             tab_drag: None,
             strip_rects: FxHashMap::default(),
@@ -413,12 +415,53 @@ impl WorkspaceWindowShell {
             outcome.dirty |= DirtyFlags::LAYOUT;
         }
 
+        let clock_advanced = self.sync_chrome_collapse_clock(ctx.time);
+        if clock_advanced {
+            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+        }
+
         match event {
             AppEvent::Tick { dt } => {
-                let changed = self.step_chrome_collapse(*dt * 1000.0);
-                if changed {
+                if !clock_advanced && self.step_chrome_collapse(*dt * 1000.0) {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }
+            }
+            AppEvent::DragStart { node, pos } | AppEvent::Drag { node, pos, .. } => {
+                self.last_pointer_pos = Some(*pos);
+                if !self.is_underlying_interaction_blocked() {
+                    let resolved = self.resolve_tab_card_node(*node);
+                    if let Some(session) = self.tab_drag.as_mut() {
+                        if resolved == Some((session.group_id, session.slot_id)) {
+                            session.current_pos = *pos;
+                            let dx = pos.x - session.press_pos.x;
+                            let dy = pos.y - session.press_pos.y;
+                            if !session.dragging
+                                && (dx * dx + dy * dy).sqrt() >= self.config.tab_drag_threshold_dp
+                            {
+                                session.dragging = true;
+                                self.chrome_collapse.force_expand();
+                            }
+                            if session.dragging {
+                                outcome.handled = true;
+                                outcome.dirty |= DirtyFlags::PAINT;
+                            }
+                        }
+                    }
+                } else if self.tab_drag.take().is_some() {
+                    outcome.dirty |= DirtyFlags::PAINT;
+                }
+                if self.step_chrome_collapse(0.0) {
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }
+            }
+            AppEvent::DragEnd {
+                button: PointerButton::Left,
+                ..
+            } => {
+                if self.tab_drag.take().is_some() {
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::PAINT;
                 }
             }
             AppEvent::PointerMove { pos, hovered } => {
@@ -691,6 +734,7 @@ impl WorkspaceWindowShell {
         render_overlay: impl FnOnce(&mut ViewBuilder<'_>),
     ) {
         self.flush_pending_split_commits();
+        let _ = self.sync_chrome_collapse_clock(ui.ctx.elapsed_secs);
         self.strip_rects.clear();
         self.rendered_top_insets.clear();
         self.rendered_depth_tokens.clear();
@@ -1384,6 +1428,20 @@ impl WorkspaceWindowShell {
                 }
             })
             .collect()
+    }
+
+    fn sync_chrome_collapse_clock(&mut self, now_secs: f64) -> bool {
+        let Some(prev) = self.last_clock_secs else {
+            self.last_clock_secs = Some(now_secs);
+            return false;
+        };
+        let dt_secs = (now_secs - prev).max(0.0);
+        self.last_clock_secs = Some(now_secs);
+        if dt_secs > 0.0 {
+            self.step_chrome_collapse((dt_secs * 1000.0) as f32)
+        } else {
+            false
+        }
     }
 
     fn step_chrome_collapse(&mut self, dt_ms: f32) -> bool {

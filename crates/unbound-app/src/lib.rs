@@ -2012,6 +2012,8 @@ pub struct ViewContext {
     pub direction: LayoutDirection,
     /// 当前操作系统 DPI 缩放比例。
     pub os_scale: f32,
+    /// 自运行时启动以来累计流逝时间（秒），与 [`AppContext::time`] 同步。
+    pub elapsed_secs: f64,
     /// 当前全局 UI 缩放比例（`0.75..=2.0`）。
     pub ui_scale: f32,
     /// 当前生效的物理/逻辑总缩放比例（`os_scale * ui_scale`）。
@@ -7987,6 +7989,7 @@ impl<A: Application> AppRuntime<A> {
             locale: self.ctx.i18n.borrow().active_locale_enum(),
             direction: self.ctx.i18n.borrow().direction(),
             os_scale: self.ctx.os_scale,
+            elapsed_secs: self.time,
             ui_scale: self.ctx.ui_scale,
             effective_scale: self.ctx.effective_scale(),
             scale_osd_remaining: self.ctx.scale_osd_remaining,
