@@ -340,7 +340,7 @@ pub fn settle_runtime<A: Application>(
         let _ = runtime.tick(dt);
         let report = runtime.frame(0.0);
         frames += 1;
-        if report.dirty == DirtyFlags::NONE && runtime.semantics().pending() == 0 {
+        if report.dirty == DirtyFlags::NONE {
             return frames;
         }
     }
@@ -348,10 +348,7 @@ pub fn settle_runtime<A: Application>(
         let dirty = runtime.tick(dt);
         let report = runtime.frame(0.0);
         frames += 1;
-        if dirty == DirtyFlags::NONE
-            && report.dirty == DirtyFlags::NONE
-            && runtime.semantics().pending() == 0
-        {
+        if dirty == DirtyFlags::NONE && report.dirty == DirtyFlags::NONE {
             break;
         }
     }
@@ -526,7 +523,7 @@ fn check_wait_condition(
             semantics.get(*node).is_some_and(|n| n.value == *value)
         }
         WaitConditionSpec::NodeFocused { node } => semantics.focus() == *node,
-        WaitConditionSpec::Settled => settled_frames <= 1,
+        WaitConditionSpec::Settled => settled_frames < MAX_SETTLE_FRAMES,
     }
 }
 
