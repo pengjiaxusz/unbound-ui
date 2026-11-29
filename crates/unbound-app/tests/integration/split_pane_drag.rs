@@ -30,17 +30,16 @@ struct ControlledSplitApp {
     commit_log: Arc<Mutex<Vec<f32>>>,
 }
 
+/// 共享分屏比例与回调日志类型别名。
+type SharedRatio = Arc<Mutex<f32>>;
+type RatioLog = Arc<Mutex<Vec<f32>>>;
+
 impl ControlledSplitApp {
     fn new(
         initial_ratio: f32,
         handle_size: f32,
         top_dead_zone: f32,
-    ) -> (
-        Self,
-        Arc<Mutex<f32>>,
-        Arc<Mutex<Vec<f32>>>,
-        Arc<Mutex<Vec<f32>>>,
-    ) {
+    ) -> (Self, SharedRatio, RatioLog, RatioLog) {
         let shared_ratio = Arc::new(Mutex::new(initial_ratio));
         let preview_log = Arc::new(Mutex::new(Vec::new()));
         let commit_log = Arc::new(Mutex::new(Vec::new()));
