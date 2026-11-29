@@ -878,12 +878,10 @@ impl UiWidget for WorkspaceTabStripWidget {
         Vec2::new(320.0, h)
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        if self.interaction_blocked {
-            return false;
-        }
-        // 在标签条内命中关闭钮、溢出钮或 `+` 钮时消费 PointerDown，避免冒泡到标题栏拖动区。
-        matches!(event, WidgetInputEvent::PointerDown { .. })
+    fn reduce(&self, _state: &mut Self::State, _rect: Rect, _event: &WidgetInputEvent) -> bool {
+        // 交互消费由 `WorkspaceWindowShell::handle_event` 按子热区精确判定，
+        // 避免此处无差别消费导致融合态空白拖动带无法冒泡至标题栏根容器。
+        false
     }
 
     fn emit_laid_out(

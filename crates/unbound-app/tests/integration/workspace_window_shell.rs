@@ -598,22 +598,26 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
     // 2. 验证单窗格 `allow_chrome_collapse` 沉浸顶栏状态机：
     //    指针移出顶栏 -> 700ms 停顿 -> 500ms 淡出 -> 折叠；悬停顶边滑出；拖拽/分屏强制展开。
     rt.pointer_move(Vec2::new(400.0, 320.0));
-    rt.frame(0.016);
+    rt.tick(0.016);
+    rt.frame(0.0);
     assert_eq!(
         rt.app().shell.borrow().chrome_collapse_state().phase(),
         ChromeCollapsePhase::Holding
     );
-    rt.frame(0.600);
+    rt.tick(0.600);
+    rt.frame(0.0);
     assert_eq!(
         rt.app().shell.borrow().chrome_collapse_state().phase(),
         ChromeCollapsePhase::Holding
     );
-    rt.frame(0.350);
+    rt.tick(0.350);
+    rt.frame(0.0);
     assert_eq!(
         rt.app().shell.borrow().chrome_collapse_state().phase(),
         ChromeCollapsePhase::FadingOut
     );
-    rt.frame(0.300);
+    rt.tick(0.300);
+    rt.frame(0.0);
     assert_eq!(
         rt.app().shell.borrow().chrome_collapse_state().phase(),
         ChromeCollapsePhase::Collapsed
@@ -621,7 +625,8 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
 
     // 悬停顶边（y = 3dp <= 6dp）滑出展开。
     rt.pointer_move(Vec2::new(400.0, 3.0));
-    rt.frame(0.200);
+    rt.tick(0.200);
+    rt.frame(0.0);
     assert_eq!(
         rt.app().shell.borrow().chrome_collapse_state().phase(),
         ChromeCollapsePhase::Expanded
@@ -629,8 +634,9 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
 
     // 再次折叠后，进入拖拽停靠期必须强制立即展开。
     rt.pointer_move(Vec2::new(400.0, 320.0));
-    rt.frame(0.016);
-    rt.frame(1.300);
+    rt.tick(0.016);
+    rt.tick(1.300);
+    rt.frame(0.0);
     assert!(rt
         .app()
         .shell
@@ -650,8 +656,9 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
         .shell
         .borrow_mut()
         .set_docking_overlay_active(false);
-    rt.frame(0.016);
-    rt.frame(1.300);
+    rt.tick(0.016);
+    rt.tick(1.300);
+    rt.frame(0.0);
     assert!(rt
         .app()
         .shell
