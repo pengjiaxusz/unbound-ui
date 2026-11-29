@@ -225,7 +225,7 @@ impl MarkdownBlock {
         let base_lh = line_height.max(12.0);
         match self {
             Self::Heading { level, .. } => {
-                let scale = HEADING_SCALE[(level.clamp(1, 6) - 1) as usize];
+                let scale = HEADING_SCALE[((*level).clamp(1, 6) - 1) as usize];
                 (RICH_TEXT_SIZE * scale * 1.35).max(base_lh)
             }
             Self::Paragraph { .. } => base_lh,
