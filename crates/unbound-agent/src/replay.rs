@@ -220,7 +220,10 @@ fn partition_event_blocks(events: &[RecordedEvent]) -> Vec<Vec<RecordedEvent>> {
 /// 2. **事件级精简**：对保留下来的序列继续做细粒度 ddmin，在每次探测前强制校验手势生命周期闭合合法，
 ///    绝不删除 `Begin` 留下孤儿 `Move`/`Commit`，也绝不删除 `Commit`/`Cancel` 留下未闭合会话。
 #[must_use]
-pub fn minimize_failing_events<F>(events: &[RecordedEvent], mut still_fails: F) -> Vec<RecordedEvent>
+pub fn minimize_failing_events<F>(
+    events: &[RecordedEvent],
+    mut still_fails: F,
+) -> Vec<RecordedEvent>
 where
     F: FnMut(&[RecordedEvent]) -> bool,
 {
@@ -321,7 +324,10 @@ fn format_ctl_semantic(action: &SemanticAction) -> String {
             format!("<app> ctl type {node} {}", quote_cli_arg(text))
         }
         SemanticAction::SelectOption { node, option } => {
-            format!("<app> ctl act select-option {node} {}", quote_cli_arg(option))
+            format!(
+                "<app> ctl act select-option {node} {}",
+                quote_cli_arg(option)
+            )
         }
         SemanticAction::SetValue { node, value } => {
             format!("<app> ctl act set-value {node} {value}")

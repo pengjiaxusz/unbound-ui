@@ -9,7 +9,9 @@ pub const VIRTUAL_FRAME_DT_SECS: f32 = 1.0 / 60.0;
 const STEP_EPSILON_SECS: f64 = 1e-6;
 
 /// 运行时时钟模式。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum ClockMode {
     /// 确定性虚拟时钟：无 `sleep`，以固定帧步长精确推进，用于 L2/L3 与 `--headless --ctl`。

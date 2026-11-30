@@ -16,9 +16,9 @@ use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
     GestureCancelReason, ViewBuilder,
 };
-use unbound_platform::{PlatformDragProbe, ProcessIntegrityLevel};
 use unbound_input::{CommandMeta, CommandSource};
 use unbound_math::{Rect, Vec2};
+use unbound_platform::{PlatformDragProbe, ProcessIntegrityLevel};
 use unbound_widgets::button::emit_button;
 use unbound_widgets::{ButtonDesc, ButtonVariant};
 
@@ -690,26 +690,14 @@ fn staged_gesture_transient_protection_and_mcp_tools() {
         .to_owned();
 
     // 2. 手势中途只读查询 /drag/status、/gesture/status 与 /screenshot 绝不结束手势会话
-    let (st, drag_body) = raw_http_request(
-        &addr,
-        "GET",
-        "/drag/status",
-        Some(&addr),
-        Some(&auth),
-        None,
-    );
+    let (st, drag_body) =
+        raw_http_request(&addr, "GET", "/drag/status", Some(&addr), Some(&auth), None);
     assert_eq!(st, 200);
     let drag_json: Value = serde_json::from_str(&drag_body).expect("drag json");
     assert_eq!(drag_json["sessionId"].as_str(), Some(session_id.as_str()));
 
-    let (st, shot_body) = raw_http_request(
-        &addr,
-        "GET",
-        "/screenshot",
-        Some(&addr),
-        Some(&auth),
-        None,
-    );
+    let (st, shot_body) =
+        raw_http_request(&addr, "GET", "/screenshot", Some(&addr), Some(&auth), None);
     assert_eq!(st, 200);
     assert!(shot_body.contains("\"format\":\"png\""));
 
@@ -733,7 +721,9 @@ fn staged_gesture_transient_protection_and_mcp_tools() {
         "/gesture",
         Some(&addr),
         Some(&auth),
-        Some(r#"{"action":{"kind":"move","target":{"kind":"rawWindowPoint","window":1,"x":120.0,"y":60.0},"steps":2}}"#),
+        Some(
+            r#"{"action":{"kind":"move","target":{"kind":"rawWindowPoint","window":1,"x":120.0,"y":60.0},"steps":2}}"#,
+        ),
     );
     assert_eq!(st_reject_raw, 400);
 
@@ -743,7 +733,9 @@ fn staged_gesture_transient_protection_and_mcp_tools() {
         "/gesture",
         Some(&addr),
         Some(&auth),
-        Some(r#"{"allowRawCoords":true,"action":{"kind":"move","target":{"kind":"rawWindowPoint","window":1,"x":120.0,"y":60.0},"steps":2}}"#),
+        Some(
+            r#"{"allowRawCoords":true,"action":{"kind":"move","target":{"kind":"rawWindowPoint","window":1,"x":120.0,"y":60.0},"steps":2}}"#,
+        ),
     );
     assert_eq!(st_allow_raw, 200);
 
@@ -1088,7 +1080,10 @@ fn dnd_inject_drives_virtual_platform_dnd_and_release_mode_rejects_403() {
             Some(&auth_rel),
             Some(body),
         );
-        assert_eq!(st_forbidden, 403, "expected 403 for {path}, got {resp_body}");
+        assert_eq!(
+            st_forbidden, 403,
+            "expected 403 for {path}, got {resp_body}"
+        );
         assert!(
             resp_body.contains(TEST_INJECTORS_DISABLED_CODE),
             "expected error code in response: {resp_body}"

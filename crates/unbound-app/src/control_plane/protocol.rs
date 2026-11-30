@@ -564,7 +564,11 @@ pub enum DndInjectSpec {
         #[serde(default = "default_to_external_process", alias = "toExternalProcess")]
         to_external_process: bool,
         /// 可选目标进程 ID。
-        #[serde(default, skip_serializing_if = "Option::is_none", alias = "targetProcessId")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            alias = "targetProcessId"
+        )]
         target_process_id: Option<u32>,
     },
 }

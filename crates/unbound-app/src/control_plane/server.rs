@@ -251,10 +251,7 @@ fn is_authorized(headers: &HashMap<String, String>, expected_token: Option<&str>
 }
 
 fn is_test_injector_path(path: &str) -> bool {
-    path == "/dnd"
-        || path.starts_with("/dnd/")
-        || path == "/clock"
-        || path.starts_with("/clock/")
+    path == "/dnd" || path.starts_with("/dnd/") || path == "/clock" || path.starts_with("/clock/")
 }
 
 fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), String> {
@@ -1275,11 +1272,7 @@ fn execute_screenshot(
             Ok(single.into_scoped())
         }
         ScreenshotScope::Desktop => {
-            let desktop_cb = state
-                .desktop_screenshot
-                .lock()
-                .ok()
-                .and_then(|g| g.clone());
+            let desktop_cb = state.desktop_screenshot.lock().ok().and_then(|g| g.clone());
             if let Some(cb) = desktop_cb {
                 state.wake();
                 let (width, height, rgba, metadata) = cb()?;

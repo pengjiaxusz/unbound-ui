@@ -7,9 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use unbound_abi::RawNodeDesc;
-use unbound_app::testing::{
-    GestureEvidenceStageMetadata, VirtualDesktopHarness, VirtualMonitor,
-};
+use unbound_app::testing::{GestureEvidenceStageMetadata, VirtualDesktopHarness, VirtualMonitor};
 use unbound_app::{
     AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, GhostPurpose, Modifiers,
     SemanticAnchorTarget, TabDragPhase, TabDragStartParams, ViewBuilder, WindowDragStartParams,
@@ -259,8 +257,7 @@ fn multi_monitor_window_lifecycle_tokens_roles_and_empty_secondary_recycle() {
     );
 
     // 生成浮岛、TearOutPreview 与 DragProxy 幽灵窗并校验角色与用途路由。
-    let island_id =
-        harness.spawn_floating_island("Island", ScreenRect::new(200, 200, 240, 120));
+    let island_id = harness.spawn_floating_island("Island", ScreenRect::new(200, 200, 240, 120));
     let tear_out_id = harness.spawn_ghost_window(
         GhostPurpose::TearOutPreview,
         "TearOut",
@@ -319,13 +316,15 @@ fn split_pane_divider_staged_gesture_drag_and_snap_to_center() {
     let shared_clone = Arc::clone(&shared_ratio);
     let commits_clone = Arc::clone(&commit_log);
 
-    let mut harness = VirtualDesktopHarness::new_with_size(1000, 600, move |_: unbound_platform::WindowId, _: &WindowConfig| {
-        ControlledSplitApp {
+    let mut harness = VirtualDesktopHarness::new_with_size(
+        1000,
+        600,
+        move |_: unbound_platform::WindowId, _: &WindowConfig| ControlledSplitApp {
             initial_ratio: 0.35,
             shared_ratio: Arc::clone(&shared_clone),
             commit_log: Arc::clone(&commits_clone),
-        }
-    });
+        },
+    );
     let _ = harness.step_frame(0.0);
 
     let primary_id = harness.primary_window_id();
@@ -560,7 +559,10 @@ fn tear_out_outside_window_spawns_ghost_and_commits_new_window() {
 
     // 使用窗外相对坐标拖至主窗右侧自由空间。
     let moved = harness
-        .gesture_move(SemanticAnchorTarget::outside_window(primary_id.0, 180.0, 0.0), 4)
+        .gesture_move(
+            SemanticAnchorTarget::outside_window(primary_id.0, 180.0, 0.0),
+            4,
+        )
         .expect("move outside window");
     assert_eq!(moved.snapshot.hit_window, None);
 
@@ -622,7 +624,9 @@ fn tear_out_outside_window_spawns_ghost_and_commits_new_window() {
             let (new_win_id, paired_token) = harness.open_window_with_token(new_cfg);
             assert_eq!(paired_token, token);
             assert_eq!(harness.window_role(new_win_id), Some(WindowRole::Standard));
-            assert!(harness.ghosts_by_purpose(GhostPurpose::TearOutPreview).is_empty());
+            assert!(harness
+                .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+                .is_empty());
         }
         other => panic!("expected TearOutNewWindow commit, got {other:?}"),
     }
@@ -712,10 +716,9 @@ fn virtual_dnd_cross_privilege_uipi_occlusion_and_interrupt_rollback() {
         harness.virtual_dnd().inbound_drop_strategy(),
         InboundDropStrategy::NativeOleDropTarget
     );
-    harness.virtual_dnd().set_process_privilege(
-        ProcessElevationLevel::Elevated,
-        ProcessIntegrityLevel::High,
-    );
+    harness
+        .virtual_dnd()
+        .set_process_privilege(ProcessElevationLevel::Elevated, ProcessIntegrityLevel::High);
     assert_eq!(
         harness.virtual_dnd().inbound_drop_strategy(),
         InboundDropStrategy::ElevatedWmDropFilesFallback
@@ -733,14 +736,16 @@ fn virtual_dnd_cross_privilege_uipi_occlusion_and_interrupt_rollback() {
         .gesture_move(SemanticAnchorTarget::node(TARGET_BTN_KEY), 3)
         .expect("move onto target");
 
-    harness.virtual_dnd().set_external_target(VirtualExternalTarget {
-        hwnd: Some(9001),
-        process_id: Some(7777),
-        process_name: Some("elevated_host.exe".to_owned()),
-        integrity: ProcessIntegrityLevel::High,
-        rect: ScreenRect::new(0, 0, 800, 600),
-        cursor_is_no_drop: true,
-    });
+    harness
+        .virtual_dnd()
+        .set_external_target(VirtualExternalTarget {
+            hwnd: Some(9001),
+            process_id: Some(7777),
+            process_name: Some("elevated_host.exe".to_owned()),
+            integrity: ProcessIntegrityLevel::High,
+            rect: ScreenRect::new(0, 0, 800, 600),
+            cursor_is_no_drop: true,
+        });
     harness.virtual_dnd().set_occluded_by_external(true);
 
     let occluded_snap = harness.drag_snapshot();
@@ -795,7 +800,9 @@ fn virtual_dnd_cross_privilege_uipi_occlusion_and_interrupt_rollback() {
     assert!(action.should_cancel());
 
     // 触发取消回滚后手势会话清理、左键释放。
-    let _ = harness.gesture_cancel().expect("cancel gesture on interrupt");
+    let _ = harness
+        .gesture_cancel()
+        .expect("cancel gesture on interrupt");
     assert!(!harness.gesture_manager().is_active());
     assert!(!harness.virtual_dnd().left_button_down());
 }
@@ -866,7 +873,9 @@ mod l3_virtual_desktop {
         let _ = harness.step_frame(0.0);
 
         // 单窗离屏渲染验证：主窗与副窗均为非纯色有效渲染。
-        let main_img = harness.render_window(primary_id).expect("render main window");
+        let main_img = harness
+            .render_window(primary_id)
+            .expect("render main window");
         assert_eq!((main_img.width, main_img.height), (400, 300));
         assert!(!main_img.region_is_uniform(Rect::new(0.0, 0.0, 400.0, 300.0)));
 

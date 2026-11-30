@@ -129,7 +129,10 @@ impl ControlBridge {
 
     /// 创建指定窗口 ID 与时钟模式的控制面桥接句柄。
     #[must_use]
-    pub(crate) fn new_with_clock(window_id: u64, clock_mode: ClockMode) -> (Self, ControlBridgeHandle) {
+    pub(crate) fn new_with_clock(
+        window_id: u64,
+        clock_mode: ClockMode,
+    ) -> (Self, ControlBridgeHandle) {
         let (tx, rx) = channel();
         let state = ControlBridgeWindowState {
             gestures: GestureSessionManager::new().with_window_id(window_id),

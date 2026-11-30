@@ -265,8 +265,12 @@ fn collect_ctl_evidence(
             String::from_utf8_lossy(&status_out.stderr).trim()
         ));
     }
-    fs::write(&diag_path, &status_out.stdout)
-        .map_err(|e| format!("failed to write diagnostics file {}: {e}", diag_path.display()))?;
+    fs::write(&diag_path, &status_out.stdout).map_err(|e| {
+        format!(
+            "failed to write diagnostics file {}: {e}",
+            diag_path.display()
+        )
+    })?;
 
     let shot_path_str = shot_path.to_string_lossy().into_owned();
     let shot_out = Command::new(target_bin)
@@ -290,7 +294,10 @@ fn collect_ctl_evidence(
 }
 
 /// 生成并写出探针验收报告。
-pub fn execute_probe(cfg: &ProbeConfig, env_check: DesktopEnvironmentCheck) -> Result<UipiProbeReport, String> {
+pub fn execute_probe(
+    cfg: &ProbeConfig,
+    env_check: DesktopEnvironmentCheck,
+) -> Result<UipiProbeReport, String> {
     fs::create_dir_all(&cfg.out_dir).map_err(|e| {
         format!(
             "failed to create evidence output directory {}: {e}",
@@ -373,8 +380,9 @@ pub fn execute_probe(cfg: &ProbeConfig, env_check: DesktopEnvironmentCheck) -> R
                     outcome: "skipped".to_owned(),
                     diagnostics_file: None,
                     screenshot_file: None,
-                    detail: "no running target binary supplied; pass --target-bin <path> or --dry-run"
-                        .to_owned(),
+                    detail:
+                        "no running target binary supplied; pass --target-bin <path> or --dry-run"
+                            .to_owned(),
                 });
             }
         }
@@ -468,22 +476,10 @@ mod tests {
     fn scenario_matrix_covers_four_uipi_paths() {
         let all = UipiScenario::parse_filter("all").expect("all scenarios");
         assert_eq!(all.len(), 4);
-        assert_eq!(
-            all[0].integrity_pair(),
-            ("medium", "medium")
-        );
-        assert_eq!(
-            all[1].integrity_pair(),
-            ("high", "medium")
-        );
-        assert_eq!(
-            all[2].integrity_pair(),
-            ("medium", "high")
-        );
-        assert_eq!(
-            all[3].integrity_pair(),
-            ("medium", "high")
-        );
+        assert_eq!(all[0].integrity_pair(), ("medium", "medium"));
+        assert_eq!(all[1].integrity_pair(), ("high", "medium"));
+        assert_eq!(all[2].integrity_pair(), ("medium", "high"));
+        assert_eq!(all[3].integrity_pair(), ("medium", "high"));
     }
 
     #[test]
@@ -508,10 +504,7 @@ mod tests {
 
     #[test]
     fn dry_run_and_skip_write_structured_report_json() {
-        let tmp = env::temp_dir().join(format!(
-            "unbound-uipi-probe-test-{}",
-            std::process::id()
-        ));
+        let tmp = env::temp_dir().join(format!("unbound-uipi-probe-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let cfg = ProbeConfig {
             target_bin: None,

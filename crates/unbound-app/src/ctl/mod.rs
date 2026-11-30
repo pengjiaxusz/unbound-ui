@@ -464,8 +464,8 @@ fn execute_ctl_subcommand(
             if opts.json {
                 println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
             } else {
-                let snap: DragDiagnosticsSnapshot = serde_json::from_value(val)
-                    .map_err(|e| format!("invalid drag status: {e}"))?;
+                let snap: DragDiagnosticsSnapshot =
+                    serde_json::from_value(val).map_err(|e| format!("invalid drag status: {e}"))?;
                 println!(
                     "session={} drag={} pointer=[{:.1},{:.1}] hit_window={} occluded={}",
                     snap.session_id.as_deref().unwrap_or("-"),
@@ -585,7 +585,9 @@ fn parse_gesture_args(args: &[String]) -> Result<ParsedGestureCli, String> {
             }
             "--outside-window" => {
                 i += 1;
-                let v = flags.get(i).ok_or("--outside-window requires a window id")?;
+                let v = flags
+                    .get(i)
+                    .ok_or("--outside-window requires a window id")?;
                 outside_window = Some(
                     v.parse::<u64>()
                         .map_err(|_| format!("invalid --outside-window `{v}`"))?,
@@ -602,12 +604,18 @@ fn parse_gesture_args(args: &[String]) -> Result<ParsedGestureCli, String> {
             "--dx" => {
                 i += 1;
                 let v = flags.get(i).ok_or("--dx requires a number")?;
-                dx = Some(v.parse::<f32>().map_err(|_| format!("invalid --dx `{v}`"))?);
+                dx = Some(
+                    v.parse::<f32>()
+                        .map_err(|_| format!("invalid --dx `{v}`"))?,
+                );
             }
             "--dy" => {
                 i += 1;
                 let v = flags.get(i).ok_or("--dy requires a number")?;
-                dy = Some(v.parse::<f32>().map_err(|_| format!("invalid --dy `{v}`"))?);
+                dy = Some(
+                    v.parse::<f32>()
+                        .map_err(|_| format!("invalid --dy `{v}`"))?,
+                );
             }
             "--x" => {
                 i += 1;
@@ -629,11 +637,16 @@ fn parse_gesture_args(args: &[String]) -> Result<ParsedGestureCli, String> {
             "--ms" => {
                 i += 1;
                 let v = flags.get(i).ok_or("--ms requires an integer")?;
-                ms = Some(v.parse::<u64>().map_err(|_| format!("invalid --ms `{v}`"))?);
+                ms = Some(
+                    v.parse::<u64>()
+                        .map_err(|_| format!("invalid --ms `{v}`"))?,
+                );
             }
             "--button" => {
                 i += 1;
-                let v = flags.get(i).ok_or("--button requires `left|right|middle`")?;
+                let v = flags
+                    .get(i)
+                    .ok_or("--button requires `left|right|middle`")?;
                 button = match v.to_ascii_lowercase().as_str() {
                     "left" => GesturePointerButton::Left,
                     "right" => GesturePointerButton::Right,
@@ -832,8 +845,12 @@ fn dump_gesture_evidence(
 
     let json_path = dump_dir.join(format!("{stem}.json"));
     let serialized = serde_json::to_string_pretty(&dump_json).unwrap_or_else(|_| "{}".to_owned());
-    std::fs::write(&json_path, serialized)
-        .map_err(|e| format!("failed to write gesture dump `{}`: {e}", json_path.display()))?;
+    std::fs::write(&json_path, serialized).map_err(|e| {
+        format!(
+            "failed to write gesture dump `{}`: {e}",
+            json_path.display()
+        )
+    })?;
     Ok(())
 }
 
@@ -879,7 +896,9 @@ fn parse_dnd_args(args: &[String]) -> Result<DndInjectSpec, String> {
         match flags[i].as_str() {
             "--files" => {
                 i += 1;
-                let v = flags.get(i).ok_or("--files requires comma-separated paths")?;
+                let v = flags
+                    .get(i)
+                    .ok_or("--files requires comma-separated paths")?;
                 for part in v.split(',') {
                     let trimmed = part.trim();
                     if !trimmed.is_empty() {
@@ -897,7 +916,9 @@ fn parse_dnd_args(args: &[String]) -> Result<DndInjectSpec, String> {
             }
             "--il" => {
                 i += 1;
-                let v = flags.get(i).ok_or("--il requires `low|medium|high|system`")?;
+                let v = flags
+                    .get(i)
+                    .ok_or("--il requires `low|medium|high|system`")?;
                 integrity = Some(DndIntegrityLevelSpec::parse(v)?);
             }
             "--occluded" => {
@@ -1020,7 +1041,10 @@ fn parse_clock_args(args: &[String]) -> Result<u64, String> {
             "--ms" => {
                 i += 1;
                 let v = flags.get(i).ok_or("--ms requires an integer")?;
-                ms = Some(v.parse::<u64>().map_err(|_| format!("invalid --ms `{v}`"))?);
+                ms = Some(
+                    v.parse::<u64>()
+                        .map_err(|_| format!("invalid --ms `{v}`"))?,
+                );
             }
             other if ms.is_none() => {
                 ms = Some(
@@ -1064,7 +1088,9 @@ fn parse_bool_strict(raw: &str, flag: &str) -> Result<bool, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" => Ok(true),
         "false" | "0" | "no" => Ok(false),
-        _ => Err(format!("invalid {flag} `{raw}` (expected `true` or `false`)")),
+        _ => Err(format!(
+            "invalid {flag} `{raw}` (expected `true` or `false`)"
+        )),
     }
 }
 

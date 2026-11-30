@@ -941,12 +941,32 @@ mod tests {
         let url_payload = PlatformDragPayload::from_url("https://example.com/item/404");
 
         // 通过克隆共享句柄注入完整生命周期事件，验证线程安全共享语义
-        cloned_handle.inject_external_enter(101, (20, 30), Modifiers::default(), files_payload.clone());
+        cloned_handle.inject_external_enter(
+            101,
+            (20, 30),
+            Modifiers::default(),
+            files_payload.clone(),
+        );
         cloned_handle.inject_external_move(101, (40, 50), Modifiers::default());
-        cloned_handle.inject_external_drop(101, (40, 50), Modifiers::default(), files_payload.clone());
-        cloned_handle.inject_external_enter(102, (60, 70), Modifiers::default(), text_payload.clone());
+        cloned_handle.inject_external_drop(
+            101,
+            (40, 50),
+            Modifiers::default(),
+            files_payload.clone(),
+        );
+        cloned_handle.inject_external_enter(
+            102,
+            (60, 70),
+            Modifiers::default(),
+            text_payload.clone(),
+        );
         cloned_handle.inject_external_leave(102);
-        cloned_handle.inject_external_drop(103, (80, 90), Modifiers::default(), url_payload.clone());
+        cloned_handle.inject_external_drop(
+            103,
+            (80, 90),
+            Modifiers::default(),
+            url_payload.clone(),
+        );
 
         assert_eq!(dnd.pending_external_drop_event_count(), 6);
         let drained = dnd.drain_external_drop_events();
@@ -988,7 +1008,10 @@ mod tests {
                 payload: text_payload,
             }
         );
-        assert_eq!(drained[4], VirtualExternalDropEvent::Leave { target_hwnd: 102 });
+        assert_eq!(
+            drained[4],
+            VirtualExternalDropEvent::Leave { target_hwnd: 102 }
+        );
         assert_eq!(
             drained[5],
             VirtualExternalDropEvent::Drop {

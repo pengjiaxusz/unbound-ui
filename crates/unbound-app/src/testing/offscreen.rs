@@ -1124,12 +1124,9 @@ impl OffscreenSurface {
                     ctx.theme_transition,
                 )
             };
-            let outcome = self.theme_driver.sync_preset(
-                key,
-                sys_accent,
-                transition_cfg,
-                Some(&mut renderer),
-            );
+            let outcome =
+                self.theme_driver
+                    .sync_preset(key, sys_accent, transition_cfg, Some(&mut renderer));
             runtime.context_mut().theme_transition_remaining_secs = outcome.remaining_secs;
 
             if !report.atlas_uploads.is_empty() {
@@ -1158,11 +1155,7 @@ impl OffscreenSurface {
             let mut appearance = crate::appearance::WindowAppearance::new();
             appearance.set_host_clear_alpha(runtime.clear_alpha());
             let caps = crate::appearance::AppearanceCaps::new(Some(26100), true, true);
-            let _ = appearance.set_intent(
-                runtime.backdrop_intent(),
-                caps,
-                runtime.context().theme,
-            );
+            let _ = appearance.set_intent(runtime.backdrop_intent(), caps, runtime.context().theme);
             renderer.set_clear_alpha(appearance.applied_clear_alpha());
             renderer.render(&scene).map_err(|e| e.to_string())?;
             let bgra = renderer.read_pixels().map_err(|e| e.to_string())?;

@@ -154,10 +154,7 @@ mod tests {
             SemanticAnchor::parse("right-edge"),
             Ok(SemanticAnchor::RightEdge)
         );
-        assert_eq!(
-            SemanticAnchor::parse("tab_bar"),
-            Ok(SemanticAnchor::TabBar)
-        );
+        assert_eq!(SemanticAnchor::parse("tab_bar"), Ok(SemanticAnchor::TabBar));
         assert_eq!(SemanticAnchor::parse("gutter"), Ok(SemanticAnchor::Gutter));
         assert!(SemanticAnchor::parse("invalid").is_err());
     }

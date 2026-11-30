@@ -1300,7 +1300,10 @@ impl<A: Application> VirtualDesktopHarness<A> {
     }
 
     /// 模拟真机物理按键事件（`Esc` 时抢占取消活跃手势会话）。
-    pub fn preempt_gesture_by_physical_key_down(&mut self, key: AppKey) -> Option<GestureTermination> {
+    pub fn preempt_gesture_by_physical_key_down(
+        &mut self,
+        key: AppKey,
+    ) -> Option<GestureTermination> {
         let session_window = self.current_gesture_window();
         let term = {
             let ctx = self.coordinator.registry_mut().get_mut(session_window)?;
@@ -1537,10 +1540,9 @@ impl<A: Application> VirtualDesktopHarness<A> {
                     &filter,
                 );
                 let (decision, reason) = match feedback.reject_reason {
-                    Some(ExternalDropRejectReason::UipiElevationBlocked) => (
-                        "reject".to_owned(),
-                        Some("uipiElevationBlocked".to_owned()),
-                    ),
+                    Some(ExternalDropRejectReason::UipiElevationBlocked) => {
+                        ("reject".to_owned(), Some("uipiElevationBlocked".to_owned()))
+                    }
                     Some(ExternalDropRejectReason::TargetRejected) => {
                         ("reject".to_owned(), Some("targetRejected".to_owned()))
                     }
@@ -1572,42 +1574,36 @@ impl<A: Application> VirtualDesktopHarness<A> {
             }
         });
 
-        let (hud_text, hud_position) = if self.hud_text_override.is_some()
-            || self.hud_position_override.is_some()
-        {
-            (self.hud_text_override.clone(), self.hud_position_override)
-        } else if let Some(spec) = self.coordinator.active_drag_hud() {
-            let layout = build_drag_hud_layout(spec);
-            let pos = self
-                .coordinator
-                .drag_proxy_ghost()
-                .map(|g| [g.outer_rect.x as f32, g.outer_rect.y as f32]);
-            (Some(layout.primary_label), pos)
-        } else if let Some(ghost) = self.coordinator.drag_proxy_ghost() {
-            if ghost.visible {
-                (
-                    Some(ghost.title.clone()),
-                    Some([ghost.outer_rect.x as f32, ghost.outer_rect.y as f32]),
-                )
+        let (hud_text, hud_position) =
+            if self.hud_text_override.is_some() || self.hud_position_override.is_some() {
+                (self.hud_text_override.clone(), self.hud_position_override)
+            } else if let Some(spec) = self.coordinator.active_drag_hud() {
+                let layout = build_drag_hud_layout(spec);
+                let pos = self
+                    .coordinator
+                    .drag_proxy_ghost()
+                    .map(|g| [g.outer_rect.x as f32, g.outer_rect.y as f32]);
+                (Some(layout.primary_label), pos)
+            } else if let Some(ghost) = self.coordinator.drag_proxy_ghost() {
+                if ghost.visible {
+                    (
+                        Some(ghost.title.clone()),
+                        Some([ghost.outer_rect.x as f32, ghost.outer_rect.y as f32]),
+                    )
+                } else {
+                    (None, None)
+                }
             } else {
                 (None, None)
-            }
-        } else {
-            (None, None)
-        };
+            };
 
         let windows = ordered
             .iter()
             .map(|rec| DragWindowSummary {
                 id: rec.id.0,
                 title: rec.title.clone(),
-                purpose: purpose_name(
-                    rec.id,
-                    self.primary_window_id,
-                    rec.role,
-                    rec.ghost_purpose,
-                )
-                .to_owned(),
+                purpose: purpose_name(rec.id, self.primary_window_id, rec.role, rec.ghost_purpose)
+                    .to_owned(),
                 bounds: [
                     rec.bounds.x as f32,
                     rec.bounds.y as f32,
@@ -1795,13 +1791,9 @@ impl<A: Application> VirtualDesktopHarness<A> {
         let snapshot = self.drag_snapshot();
         let composite_metadata = Some(self.desktop_composite_metadata());
         let image = self.render_window(window_id)?;
-        Ok(self.evidence.push_visual_stage(
-            label,
-            clock_ms,
-            snapshot,
-            composite_metadata,
-            image,
-        ))
+        Ok(self
+            .evidence
+            .push_visual_stage(label, clock_ms, snapshot, composite_metadata, image))
     }
 
     /// 只读借用内部手势取证包 [`GestureEvidenceBundle`]。

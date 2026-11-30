@@ -835,7 +835,9 @@ where
         let _ = harness.pump_pending_windows();
         sync_virtual_desktop_windows(&gateway, &harness, &mut handles);
 
-        let any_active_gesture = handles.values().any(ControlBridgeHandle::has_active_gesture);
+        let any_active_gesture = handles
+            .values()
+            .any(ControlBridgeHandle::has_active_gesture);
         if !any_active_gesture {
             let _ = harness.step_frame(1.0 / 60.0);
             sync_virtual_desktop_windows(&gateway, &harness, &mut handles);

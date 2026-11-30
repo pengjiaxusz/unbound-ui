@@ -20,11 +20,11 @@ use unbound_app::ctl::run_ctl_args;
 use unbound_app::testing::{
     shared_offscreen_gpu, DesktopCompositeMetadata, OffscreenInitError, OffscreenTestHarness,
 };
-use unbound_platform::{GhostPurpose, ScreenRect, WindowConfig, WindowPosition};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
 };
 use unbound_math::{Color, Rect};
+use unbound_platform::{GhostPurpose, ScreenRect, WindowConfig, WindowPosition};
 use unbound_widgets::button::emit_button;
 use unbound_widgets::{ButtonDesc, ButtonVariant};
 
@@ -328,16 +328,8 @@ fn headless_offscreen_single_window_staged_gesture_and_ctl_screenshots() {
             .with_app_name("l3-headless-single")
             .with_runtime_dir(dir_host)
             .with_offscreen(true);
-        run_headless_control_host(
-            VisualToggleApp,
-            cfg,
-            320,
-            260,
-            None,
-            None,
-            Some(stop_host),
-        )
-        .expect("run_headless_control_host offscreen");
+        run_headless_control_host(VisualToggleApp, cfg, 320, 260, None, None, Some(stop_host))
+            .expect("run_headless_control_host offscreen");
     });
 
     let manifest = wait_for_manifest(&runtime_dir, "l3-headless-single");
@@ -465,7 +457,10 @@ fn headless_offscreen_single_window_staged_gesture_and_ctl_screenshots() {
         std::fs::read_to_string(dump_dir.join("step-002-move.json")).expect("read dump json");
     let move_json: Value = serde_json::from_str(&move_json_text).expect("parse dump json");
     assert_eq!(move_json["active"], Value::Bool(true));
-    assert_eq!(move_json["screenshotScope"], Value::String("desktop".to_owned()));
+    assert_eq!(
+        move_json["screenshotScope"],
+        Value::String("desktop".to_owned())
+    );
     assert!(move_json["desktopMetadata"]["windows"].is_array());
 
     // 7. 提交手势并清理宿主线程
@@ -605,7 +600,10 @@ fn headless_offscreen_multi_window_virtual_desktop_composite_screenshot() {
     assert_eq!(meta.origin_x, 0);
     assert_eq!(meta.origin_y, 0);
     assert_eq!(meta.windows.len(), 3);
-    assert!(meta.windows.iter().any(|w| w.purpose == "main" && w.role == "standard" && w.visible));
+    assert!(meta
+        .windows
+        .iter()
+        .any(|w| w.purpose == "main" && w.role == "standard" && w.visible));
     assert!(meta
         .windows
         .iter()

@@ -203,7 +203,10 @@ fn staged_gesture_full_lifecycle_routes_through_app_runtime_and_preserves_transi
     let snap = harness.drag_snapshot();
     assert_eq!(status.frames_stepped, 0);
     assert_eq!(harness.runtime().state().tick_count, ticks_before_status);
-    assert_eq!(harness.runtime().state().pointer_ups.len(), ups_before_status);
+    assert_eq!(
+        harness.runtime().state().pointer_ups.len(),
+        ups_before_status
+    );
     assert!(harness.gesture_manager().is_active());
     assert!(harness.runtime().state().transient_preview_active);
     assert_eq!(snap.session_id.as_deref(), Some(session_id.as_str()));

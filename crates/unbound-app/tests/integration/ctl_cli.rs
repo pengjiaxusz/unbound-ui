@@ -168,16 +168,8 @@ fn ctl_cli_executes_enhanced_gesture_dnd_clock_and_drag_status_with_dump_dir() {
             .with_runtime_dir(dir_bg);
         let shot: ScreenshotCallback<CtlDemoApp> =
             Box::new(|_rt| Ok((2, 2, vec![128u8; 2 * 2 * 4])));
-        run_headless_control_host(
-            CtlDemoApp,
-            cfg,
-            400,
-            300,
-            None,
-            Some(shot),
-            Some(stop_bg),
-        )
-        .expect("run headless host");
+        run_headless_control_host(CtlDemoApp, cfg, 400, 300, None, Some(shot), Some(stop_bg))
+            .expect("run headless host");
     });
 
     let manifest = (0..50)
@@ -248,7 +240,17 @@ fn ctl_cli_executes_enhanced_gesture_dnd_clock_and_drag_status_with_dump_dir() {
 
     // 原始坐标缺少 --allow-raw-coords 必须被拒绝
     assert!(
-        run(&["gesture", "move", "--raw-window", "1", "--x", "50", "--y", "50"]).is_err(),
+        run(&[
+            "gesture",
+            "move",
+            "--raw-window",
+            "1",
+            "--x",
+            "50",
+            "--y",
+            "50"
+        ])
+        .is_err(),
         "raw coords without --allow-raw-coords must fail"
     );
     run(&[
@@ -294,8 +296,17 @@ fn ctl_cli_executes_enhanced_gesture_dnd_clock_and_drag_status_with_dump_dir() {
         "80",
     ])
     .expect("dnd inject-enter");
-    run(&["dnd", "inject-move", "--x", "140", "--y", "90", "--occluded", "false"])
-        .expect("dnd inject-move");
+    run(&[
+        "dnd",
+        "inject-move",
+        "--x",
+        "140",
+        "--y",
+        "90",
+        "--occluded",
+        "false",
+    ])
+    .expect("dnd inject-move");
     run(&[
         "dnd",
         "inject-drop",

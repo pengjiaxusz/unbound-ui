@@ -6,12 +6,12 @@ mod virtual_desktop;
 
 #[cfg(feature = "offscreen-test")]
 pub use offscreen::{shared_offscreen_gpu, OffscreenInitError, OffscreenTestHarness, RgbaImage};
+#[cfg(feature = "offscreen-test")]
+pub use virtual_desktop::{composite_rgba_layers, VirtualDesktopComposite};
 pub use virtual_desktop::{
     DesktopCompositeMetadata, DesktopWindowCompositeEntry, GestureEvidenceBundle,
     GestureEvidenceStage, GestureEvidenceStageMetadata, VirtualDesktopHarness, VirtualMonitor,
 };
-#[cfg(feature = "offscreen-test")]
-pub use virtual_desktop::{composite_rgba_layers, VirtualDesktopComposite};
 
 use unbound_input::PointerButton;
 use unbound_math::Vec2;
@@ -270,8 +270,7 @@ impl<A: Application> HeadlessTestHarness<A> {
 
     /// 在活跃手势会话中保持当前落点悬停并推进确定性时钟 `ms` 毫秒。
     pub fn gesture_hover(&mut self, ms: u64) -> Result<GestureStepOutcome, GestureSessionError> {
-        self.gestures
-            .hover(ms, &mut self.runtime, &mut self.clock)
+        self.gestures.hover(ms, &mut self.runtime, &mut self.clock)
     }
 
     /// 在活跃手势会话中切换键盘修饰键状态。
@@ -321,8 +320,7 @@ impl<A: Application> HeadlessTestHarness<A> {
 
     /// 轮询活跃手势租约超时并在过期时自动回滚。
     pub fn poll_gesture_lease(&mut self) -> Option<GestureTermination> {
-        self.gestures
-            .poll_lease(&mut self.runtime, &mut self.clock)
+        self.gestures.poll_lease(&mut self.runtime, &mut self.clock)
     }
 
     /// 模拟真机物理鼠标按下事件以抢占取消活跃控制面手势。
@@ -332,7 +330,10 @@ impl<A: Application> HeadlessTestHarness<A> {
     }
 
     /// 模拟真机物理按键事件（`Esc` 时抢占取消活跃控制面手势）。
-    pub fn preempt_gesture_by_physical_key_down(&mut self, key: AppKey) -> Option<GestureTermination> {
+    pub fn preempt_gesture_by_physical_key_down(
+        &mut self,
+        key: AppKey,
+    ) -> Option<GestureTermination> {
         self.gestures
             .on_physical_key_down(key, &mut self.runtime, &mut self.clock)
     }

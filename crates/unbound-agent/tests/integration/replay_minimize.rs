@@ -417,11 +417,11 @@ fn event_exporters_emit_ctl_script_and_rust_regression_skeleton() {
     let ctl_script = ctl_script_of_events(log.events());
     assert!(ctl_script.contains("<app> ctl click 104"));
     assert!(ctl_script.contains("<app> ctl gesture begin --node 201 --anchor tab-bar"));
-    assert!(ctl_script.contains("<app> ctl gesture move --outside-window 1 --dx 40 --dy 0 --steps 4"));
     assert!(
-        ctl_script
-            .contains("<app> ctl gesture modifier --alt true --ctrl false --shift false --meta false")
+        ctl_script.contains("<app> ctl gesture move --outside-window 1 --dx 40 --dy 0 --steps 4")
     );
+    assert!(ctl_script
+        .contains("<app> ctl gesture modifier --alt true --ctrl false --shift false --meta false"));
     assert!(ctl_script.contains("<app> ctl gesture hover --ms 500"));
     assert!(ctl_script.contains("<app> ctl gesture commit"));
     assert!(ctl_script.contains("<app> ctl clock advance --ms 500"));
@@ -437,7 +437,9 @@ fn event_exporters_emit_ctl_script_and_rust_regression_skeleton() {
     assert!(skeleton.contains("log.record_gesture(unbound_agent::StagedGestureAction::Begin"));
     assert!(skeleton.contains("log.record_gesture(unbound_agent::StagedGestureAction::Commit);"));
     assert!(skeleton.contains("log.record_clock_advance(500);"));
-    assert!(skeleton.contains("log.record_dnd_inject(\"enter\", \"--files sample.txt --il medium\");"));
+    assert!(
+        skeleton.contains("log.record_dnd_inject(\"enter\", \"--files sample.txt --il medium\");")
+    );
     assert!(skeleton.contains("log.record_dnd_interrupt(\"alt-tab\");"));
     assert!(skeleton.contains("assert_eq!(log.events().len(), 9);"));
 }

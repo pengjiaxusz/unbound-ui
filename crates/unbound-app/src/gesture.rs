@@ -23,7 +23,9 @@ const TAB_BAR_ANCHOR_MAX_Y_DP: f32 = 18.0;
 const OUTSIDE_ZERO_FALLBACK_DP: f32 = 32.0;
 
 /// 语义节点上的相对区域锚点。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum SemanticAnchor {
     /// 节点几何中心。
@@ -226,7 +228,9 @@ pub fn resolve_outside_window_point(window_rect: Rect, dx: f32, dy: f32) -> Vec2
 }
 
 /// 手势会话可序列化的鼠标按键类型。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum GesturePointerButton {
     /// 鼠标左键。

@@ -45,9 +45,9 @@ pub mod resize;
 pub mod screen_capture;
 pub mod system_accent;
 pub mod tray;
-pub mod virtual_dnd;
 #[cfg(windows)]
 pub mod uia_win32;
+pub mod virtual_dnd;
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
 pub mod wayland_backend;
 pub mod wayland_logic;

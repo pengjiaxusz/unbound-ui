@@ -366,9 +366,7 @@ impl GestureSessionManager {
                 runtime,
                 clock,
             ),
-            StagedGestureAction::Key { key, pressed } => {
-                self.key(&key, pressed, runtime, clock)
-            }
+            StagedGestureAction::Key { key, pressed } => self.key(&key, pressed, runtime, clock),
             StagedGestureAction::Wheel { dx, dy } => self.wheel(dx, dy, runtime, clock),
             StagedGestureAction::Status => Ok(self.status(runtime)),
             StagedGestureAction::Commit => self.commit(runtime, clock),
@@ -443,17 +441,17 @@ impl GestureSessionManager {
     ) -> Result<GestureStepOutcome, GestureSessionError> {
         self.ensure_active_and_valid_lease(runtime, clock)?;
         let dest = self.resolve_target(target, runtime)?;
-        let from = self
-            .active
-            .as_ref()
-            .map_or(dest, |session| session.pointer);
+        let from = self.active.as_ref().map_or(dest, |session| session.pointer);
         let steps = steps.max(1);
 
         let mut dirty = DirtyFlags::NONE;
         let mut total_secs = 0.0f64;
         for i in 1..=steps {
             let t = (i as f32) / (steps as f32);
-            let pos = Vec2::new(from.x + (dest.x - from.x) * t, from.y + (dest.y - from.y) * t);
+            let pos = Vec2::new(
+                from.x + (dest.x - from.x) * t,
+                from.y + (dest.y - from.y) * t,
+            );
             dirty = dirty.merge(runtime.pointer_move(pos));
             let dt = clock.sample_delta_secs();
             total_secs += f64::from(dt);
@@ -713,7 +711,8 @@ impl GestureSessionManager {
             .active
             .as_ref()
             .map_or(runtime.context().pointer, |session| session.pointer);
-        let term = self.rollback_active_session(runtime, clock, GestureCancelReason::ExplicitCancel);
+        let term =
+            self.rollback_active_session(runtime, clock, GestureCancelReason::ExplicitCancel);
         let snapshot = self.drag_snapshot(runtime);
         Ok(GestureStepOutcome {
             session_id: Some(term.session_id),
@@ -731,7 +730,10 @@ impl GestureSessionManager {
     ///
     /// 该方法不修改运行时状态、不结束活跃会话、也不触发 `settle`。
     #[must_use]
-    pub fn drag_snapshot<A: Application>(&self, runtime: &AppRuntime<A>) -> DragDiagnosticsSnapshot {
+    pub fn drag_snapshot<A: Application>(
+        &self,
+        runtime: &AppRuntime<A>,
+    ) -> DragDiagnosticsSnapshot {
         let ctx = runtime.context();
         let viewport = ctx.viewport;
         let window_rect = Rect::new(0.0, 0.0, viewport.x, viewport.y);
@@ -815,11 +817,8 @@ impl GestureSessionManager {
         match verdict {
             GestureLeaseVerdict::Active { .. } => Ok(()),
             GestureLeaseVerdict::Expired { overdue_ms } => {
-                let term = self.rollback_active_session(
-                    runtime,
-                    clock,
-                    GestureCancelReason::LeaseExpired,
-                );
+                let term =
+                    self.rollback_active_session(runtime, clock, GestureCancelReason::LeaseExpired);
                 Err(GestureSessionError::LeaseExpired {
                     session_id: term.session_id,
                     overdue_ms,
