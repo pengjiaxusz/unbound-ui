@@ -211,6 +211,49 @@ pub fn curve_stroke(
     primitives.push(prim);
 }
 
+/// 发射单图元解析圆弧描边（无分段接缝，天然支持圆头端帽与半透明混合）。
+#[allow(clippy::too_many_arguments)]
+pub fn arc_stroke(
+    center: [f32; 2],
+    radius: f32,
+    start_angle: f32,
+    sweep_angle: f32,
+    thickness: f32,
+    color: Token,
+    opacity: f32,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    let pad = (thickness * 0.5 + 1.5).ceil();
+    let half = radius + pad;
+    let origin_x = center[0] - half;
+    let origin_y = center[1] - half;
+    let size = half * 2.0;
+    let payload_idx = payloads.len() as u32;
+    payloads.push(GpuPayload::arc(
+        [half, half],
+        radius,
+        start_angle,
+        sweep_angle,
+        thickness,
+    ));
+    let mut prim = instance(
+        Rect::new(origin_x, origin_y, size, size),
+        [0.0; 4],
+        color,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::Arc,
+        SubElement::Content,
+        z,
+    );
+    prim.extra_payload_idx = payload_idx;
+    prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
+    primitives.push(prim);
+}
+
 /// 发射带硬件线性渐变的圆角矩形表面。
 #[allow(clippy::too_many_arguments)]
 pub fn gradient_surface(

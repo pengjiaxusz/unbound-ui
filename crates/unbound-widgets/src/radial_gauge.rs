@@ -5,13 +5,13 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, instance};
+use crate::primitive::{arc_stroke, curve_stroke, focus_ring, glyphs as emit_glyphs};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -137,7 +137,7 @@ impl RadialGaugeDesc {
     }
 }
 
-/// 使用固定分段二次贝塞尔曲线绘制圆弧（天然带圆头端帽）。
+/// 使用单图元解析圆弧绘制圆弧（天然带圆头端帽，无分段接缝）。
 #[allow(clippy::too_many_arguments)]
 fn emit_arc(
     center: unbound_math::Vec2,
@@ -151,50 +151,18 @@ fn emit_arc(
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
 ) {
-    let step = sweep / ARC_SEGMENTS as f32;
-    let half = step * 0.5;
-    let cos_half = half.cos().max(0.1);
-    let ctrl_radius = radius / cos_half;
-    let pad = (thickness * 0.5 + 1.5).ceil();
-
-    for i in 0..ARC_SEGMENTS {
-        let a0 = start_angle + i as f32 * step;
-        let a1 = a0 + step;
-        let mid = (a0 + a1) * 0.5;
-        let p0 = [center.x + a0.cos() * radius, center.y + a0.sin() * radius];
-        let p1 = [
-            center.x + mid.cos() * ctrl_radius,
-            center.y + mid.sin() * ctrl_radius,
-        ];
-        let p2 = [center.x + a1.cos() * radius, center.y + a1.sin() * radius];
-
-        let min_x = p0[0].min(p1[0]).min(p2[0]) - pad;
-        let min_y = p0[1].min(p1[1]).min(p2[1]) - pad;
-        let max_x = p0[0].max(p1[0]).max(p2[0]) + pad;
-        let max_y = p0[1].max(p1[1]).max(p2[1]) + pad;
-
-        let payload_idx = payloads.len() as u32;
-        payloads.push(GpuPayload::curve(
-            [p0[0] - min_x, p0[1] - min_y],
-            [p1[0] - min_x, p1[1] - min_y],
-            [p2[0] - min_x, p2[1] - min_y],
-            thickness,
-        ));
-        let mut prim = instance(
-            Rect::new(min_x, min_y, max_x - min_x, max_y - min_y),
-            [0.0; 4],
-            color,
-            Token::NONE,
-            0.0,
-            0.0,
-            PrimType::Curve,
-            SubElement::Content,
-            z,
-        );
-        prim.extra_payload_idx = payload_idx;
-        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
-        primitives.push(prim);
-    }
+    arc_stroke(
+        [center.x, center.y],
+        radius,
+        start_angle,
+        sweep,
+        thickness,
+        color,
+        opacity,
+        z,
+        primitives,
+        payloads,
+    );
 }
 
 /// 输出环形仪表的图元、命中区域与语义节点。
@@ -240,7 +208,7 @@ pub fn emit_radial_gauge(
     } else if disabled {
         0.31
     } else {
-        0.81
+        0.96
     };
     let active_token = if hovered {
         Token::PRIMARY_HOVER

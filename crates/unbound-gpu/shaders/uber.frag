@@ -294,6 +294,14 @@ void main() {
             ? step(d, w)
             : clamp((w - d) / aa + 0.5, 0.0, 1.0);
         surface = vec4(fill.rgb, fill.a * cov);
+    } else if (prim_type == PRIM_ARC) {
+        Payload pl = PayloadBuf(pc.payloads_bda).p[v_misc.x];
+        float d = sd_arc(v_local, pl.p0, pl.p1.x, pl.p2.x, pl.p2.y);
+        float w = max(pl.line_width * 0.5, 0.5);
+        float cov = ((flags & FLAG_NO_AA) != 0u)
+            ? step(d, w)
+            : clamp((w - d) / aa + 0.5, 0.0, 1.0);
+        surface = vec4(fill.rgb, fill.a * cov);
     } else if (prim_type == PRIM_TRIANGLE) {
         // 任意填充三角形：内部共享边采用严格左上角半平面归属规则（零缝隙、零双重混合），
         // 外轮廓边（`pl.flags` 低 3 位标记）使用 1px 解析抗锯齿。

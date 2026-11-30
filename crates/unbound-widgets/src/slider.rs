@@ -23,7 +23,7 @@ pub const SLIDER_TRACK: f32 = 4.0;
 pub const SLIDER_THUMB: f32 = 20.0;
 
 /// 拇指内圆点直径。对齐 WinUI `SliderThumbBackground` 内圈 12px。
-pub const SLIDER_THUMB_DOT: f32 = 12.0;
+pub const SLIDER_THUMB_DOT: f32 = 10.0;
 
 /// 非空标签滑块的顶部标签与间距预留高度（顶部 16px 标签区 + 4px 间距）。
 pub const SLIDER_LABEL_AREA_HEIGHT: f32 = 20.0;
@@ -567,11 +567,19 @@ pub fn emit_slider(
     // WinUI 的滑块拇指是「20px 外盘 + 12px 强调色内圆点」：
     // 参考截图中外盘浅色纯白、深色 #454545，内圆点大小为 12px。
     // 旧实现把整个 18px 圆用强调色填满，既不透明也没有白色底盘。
+    let thumb_border = if state.disabled {
+        tokens.thumb_border_disabled
+    } else {
+        tokens.thumb_border
+    };
     let thumb = desc.thumb_rect();
-    primitives.push(surface(
+    primitives.push(outlined(
         thumb,
         desc.thumb_size * 0.5,
         Token::SLIDER_THUMB_DISK,
+        thumb_border,
+        1.0,
+        0.0,
         z,
     ));
     let dot = Rect::new(
@@ -583,10 +591,13 @@ pub fn emit_slider(
     primitives.push(surface(dot, SLIDER_THUMB_DOT * 0.5, thumb_fill, z));
 
     if let Some(start) = desc.range_start_thumb_rect() {
-        primitives.push(surface(
+        primitives.push(outlined(
             start,
             desc.thumb_size * 0.5,
             Token::SLIDER_THUMB_DISK,
+            thumb_border,
+            1.0,
+            0.0,
             z,
         ));
         let ring = Rect::new(

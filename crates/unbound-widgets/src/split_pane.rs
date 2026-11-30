@@ -96,8 +96,22 @@ pub struct SplitPaneDesc {
     pub snap_to_equal: bool,
     /// 水平分栏时纵向分隔条的顶部死区高度（像素，默认 `0.0`，用于避让顶部标签栏）。
     pub top_dead_zone: f32,
+    /// 是否绘制贯穿全长的分隔细线（默认 `true`；WinUI `GridSplitter` 设为 `false` 仅保留中央胶囊抓手）。
+    pub show_divider: bool,
+    /// 抓手样式（默认三圆点；WinUI `GridSplitter` 使用单一胶囊条 `SplitGripStyle::Pill`）。
+    pub grip_style: SplitGripStyle,
     /// 绘制顺序键。
     pub z: u16,
+}
+
+/// 分隔条中央抓手视觉样式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SplitGripStyle {
+    /// 传统三圆点抓手（向后兼容默认）。
+    #[default]
+    Dots,
+    /// WinUI 3 / Community Toolkit `GridSplitter` 单一圆角胶囊抓手（4×24px）。
+    Pill,
 }
 
 impl SplitPaneDesc {
@@ -115,6 +129,8 @@ impl SplitPaneDesc {
             divider_size: SPLIT_DIVIDER,
             snap_to_equal: false,
             top_dead_zone: 0.0,
+            show_divider: true,
+            grip_style: SplitGripStyle::Dots,
             z: 400,
         }
     }
@@ -194,6 +210,20 @@ impl SplitPaneDesc {
     #[must_use]
     pub fn with_top_dead_zone(mut self, top_dead_zone: f32) -> Self {
         self.top_dead_zone = top_dead_zone.max(0.0);
+        self
+    }
+
+    /// 设置是否绘制贯穿全长的分隔细线。
+    #[must_use]
+    pub fn with_divider(mut self, show: bool) -> Self {
+        self.show_divider = show;
+        self
+    }
+
+    /// 设置分隔条中央抓手样式。
+    #[must_use]
+    pub fn with_grip_style(mut self, style: SplitGripStyle) -> Self {
+        self.grip_style = style;
         self
     }
 
@@ -687,29 +717,44 @@ fn draw_split_pane_with_gutter(
             divider_thickness,
         )
     };
-    if divider.width() > 0.0 && divider.height() > 0.0 {
+    if desc.show_divider && divider.width() > 0.0 && divider.height() > 0.0 {
         primitives.push(surface(divider, 0.0, track, desc.z));
     }
 
-    // 沿分隔条的三个圆点无需字形即可提供拖拽视觉提示。
     let (cx, cy) = (
         interactive_gutter.origin.x + interactive_gutter.size.x * 0.5,
         interactive_gutter.origin.y + interactive_gutter.size.y * 0.5,
     );
-    let dot = (desc.handle_size * 0.22).clamp(1.0, 2.5);
-    for offset in [-1.0f32, 0.0, 1.0] {
-        let centre = if desc.is_horizontal() {
-            Vec2::new(cx, cy + offset * dot * 3.0)
-        } else {
-            Vec2::new(cx + offset * dot * 3.0, cy)
-        };
-        if desc.is_horizontal() && interactive_gutter.size.y < dot * 9.0 {
-            continue;
+    match desc.grip_style {
+        SplitGripStyle::Pill => {
+            let (pw, ph) = if desc.is_horizontal() {
+                (4.0, 24.0_f32.min(interactive_gutter.size.y))
+            } else {
+                (24.0_f32.min(interactive_gutter.size.x), 4.0)
+            };
+            if pw > 0.0 && ph > 0.0 {
+                let pill_r = Rect::new(cx - pw * 0.5, cy - ph * 0.5, pw, ph);
+                primitives.push(surface(pill_r, 2.0, grip_color, desc.z));
+            }
         }
-        if !desc.is_horizontal() && interactive_gutter.size.x < dot * 9.0 {
-            continue;
+        SplitGripStyle::Dots => {
+            // 沿分隔条的三个圆点无需字形即可提供拖拽视觉提示。
+            let dot = (desc.handle_size * 0.22).clamp(1.0, 2.5);
+            for offset in [-1.0f32, 0.0, 1.0] {
+                let centre = if desc.is_horizontal() {
+                    Vec2::new(cx, cy + offset * dot * 3.0)
+                } else {
+                    Vec2::new(cx + offset * dot * 3.0, cy)
+                };
+                if desc.is_horizontal() && interactive_gutter.size.y < dot * 9.0 {
+                    continue;
+                }
+                if !desc.is_horizontal() && interactive_gutter.size.x < dot * 9.0 {
+                    continue;
+                }
+                primitives.push(dot_primitive(centre, dot, grip_color, desc.z));
+            }
         }
-        primitives.push(dot_primitive(centre, dot, grip_color, desc.z));
     }
 
     // 焦点环始终输出；聚焦仅改变其不透明度。

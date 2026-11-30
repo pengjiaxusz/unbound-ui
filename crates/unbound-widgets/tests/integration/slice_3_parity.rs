@@ -78,7 +78,7 @@ fn tree_view_normal_and_disabled_and_focused_states() {
             .output
             .primitives
             .iter()
-            .filter(|p| p.prim_type() == PrimType::Curve)
+            .filter(|p| matches!(p.prim_type(), PrimType::Arc | PrimType::Curve))
             .count();
         assert_eq!(curve_strokes, 2, "chevron consists of 2 curve strokes");
 
@@ -313,7 +313,7 @@ fn flip_view_normal_and_disabled_states() {
             .output
             .primitives
             .iter()
-            .filter(|p| p.prim_type() == PrimType::Curve)
+            .filter(|p| matches!(p.prim_type(), PrimType::Arc | PrimType::Curve))
             .count();
         assert_eq!(
             chevron_curves, 0,
@@ -347,6 +347,28 @@ fn sample_curve_ink_bbox(output: &WidgetOutput) -> [f32; 4] {
     let mut max_y = f32::NEG_INFINITY;
 
     for prim in &output.primitives {
+        if prim.prim_type() == PrimType::Arc {
+            let payload = &output.payloads[prim.extra_payload_idx as usize];
+            let cx = prim.local_pos[0] + payload.p0[0];
+            let cy = prim.local_pos[1] + payload.p0[1];
+            let radius = payload.p1[0];
+            let half_w = payload.line_width * 0.5;
+            let mid = payload.p2[0];
+            let half_ap = payload.p2[1];
+            let start = mid - half_ap;
+            let end = mid + half_ap;
+            for step in 0_u16..=64 {
+                let t = f32::from(step) / 64.0;
+                let a = start + (end - start) * t;
+                let x = cx + radius * a.cos();
+                let y = cy + radius * a.sin();
+                min_x = min_x.min(x - half_w);
+                min_y = min_y.min(y - half_w);
+                max_x = max_x.max(x + half_w);
+                max_y = max_y.max(y + half_w);
+            }
+            continue;
+        }
         if prim.prim_type() != PrimType::Curve {
             continue;
         }
@@ -395,13 +417,13 @@ fn refresh_container_normal_and_disabled_states() {
             .output
             .primitives
             .iter()
-            .filter(|p| p.prim_type() == PrimType::Curve)
+            .filter(|p| matches!(p.prim_type(), PrimType::Arc | PrimType::Curve))
             .map(|p| Token::new(p.fill_token_or_uv as u16))
             .collect();
         assert_eq!(
             normal_curves.len(),
-            6,
-            "normal RefreshContainer must emit 6 curve primitives (4 arc + 2 arrow)"
+            3,
+            "normal RefreshContainer must emit 3 arc/curve primitives (1 arc + 2 arrow)"
         );
         assert!(
             normal_curves.iter().all(|&tok| tok == Token::TEXT_DISABLED),
@@ -425,13 +447,13 @@ fn refresh_container_normal_and_disabled_states() {
             .output
             .primitives
             .iter()
-            .filter(|p| p.prim_type() == PrimType::Curve)
+            .filter(|p| matches!(p.prim_type(), PrimType::Arc | PrimType::Curve))
             .map(|p| Token::new(p.fill_token_or_uv as u16))
             .collect();
         assert_eq!(
             disabled_curves.len(),
-            6,
-            "disabled RefreshContainer must emit the same 6 curve primitives"
+            3,
+            "disabled RefreshContainer must emit the same 3 arc/curve primitives"
         );
         assert!(
             disabled_curves
