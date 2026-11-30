@@ -16,6 +16,10 @@ fn main() -> ExitCode {
     );
 
     let generated = unbound_widgets::inventory::render_winui3_inventory_markdown();
+    let reference_backed = unbound_widgets::WidgetCatalogId::ids_with_parity_coverage(
+        unbound_widgets::ParityCoverage::ReferenceBacked,
+    )
+    .count();
 
     match mode.as_str() {
         "--write" => {
@@ -32,9 +36,10 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
             println!(
-                "generated {} ({} implemented, {} planned)",
+                "generated {} ({} implemented, {} reference-backed, {} planned)",
                 path.display(),
                 unbound_widgets::WidgetCatalogId::COUNT,
+                reference_backed,
                 unbound_widgets::ControlRoadmap::COUNT
             );
             ExitCode::SUCCESS
@@ -49,9 +54,10 @@ fn main() -> ExitCode {
             };
             if existing == normalize_newlines(&generated) {
                 println!(
-                    "inventory up-to-date: {} ({} implemented, {} planned)",
+                    "inventory up-to-date: {} ({} implemented, {} reference-backed, {} planned)",
                     path.display(),
                     unbound_widgets::WidgetCatalogId::COUNT,
+                    reference_backed,
                     unbound_widgets::ControlRoadmap::COUNT
                 );
                 ExitCode::SUCCESS

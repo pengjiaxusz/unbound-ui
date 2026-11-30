@@ -1,20 +1,20 @@
 //! lang-allow: 自动生成中文 WinUI 3 生态控件清单文档（docs/winui3-control-inventory.md）
 //!
 //! 以 [`WidgetCatalogId`]（已实现）与 [`ControlRoadmap`]（未实现）为单一事实源，
-//! 渲染全量控件统计、按来历分组的已实现列表与规划路线表。
+//! 渲染全量控件统计、按真机对照覆盖边界汇总、按来历与分类汇总的已实现列表及规划路线表。
 
 use std::fmt::Write as _;
 
 use crate::canonical::{
-    ControlCategory, ControlClass, ControlOrigin, ControlRoadmap, RoadmapTier, BASELINE_COUNT,
-    COMMUNITY_COUNT, EXCLUSIVE_COUNT,
+    ControlCategory, ControlClass, ControlOrigin, ControlRoadmap, ParityCoverage, RoadmapTier,
+    BASELINE_COUNT, COMMUNITY_COUNT, EXCLUSIVE_COUNT,
 };
 use crate::WidgetCatalogId;
 
 /// 由编译期元数据生成完整的 `docs/winui3-control-inventory.md` 内容。
 #[must_use]
 pub fn render_winui3_inventory_markdown() -> String {
-    let mut out = String::with_capacity(16 * 1024);
+    let mut out = String::with_capacity(24 * 1024);
     let implemented_total = WidgetCatalogId::COUNT;
     let planned_total = ControlRoadmap::COUNT;
     let ecosystem_total = implemented_total + planned_total;
@@ -26,7 +26,7 @@ pub fn render_winui3_inventory_markdown() -> String {
     );
     let _ = writeln!(
         out,
-        "所有命名均以官方/原项目规范名为主键，按三正交维度管理：**`ControlClass`（工程对齐层级） × `ControlOrigin`（具体出处项目） × `ControlStatus`（实现状态）**。\n"
+        "所有命名均以官方/原项目规范名为主键，按四正交维度管理：**`ControlClass`（工程对齐层级） × `ControlOrigin`（具体出处项目） × `ControlStatus`（实现状态） × `ParityCoverage`（真机像素对照边界）**。\n"
     );
 
     // 一、总览统计
@@ -35,7 +35,7 @@ pub fn render_winui3_inventory_markdown() -> String {
     let _ = writeln!(out, "| --- | --- | --- | --- |");
     let _ = writeln!(
         out,
-        "| **已实现 · WinUI 3 官方基准对齐控件** | `Baseline` | **{BASELINE_COUNT}** | 已实现真实发射器并纳入 `WidgetCatalogId`，直接参与 1:1 像素差分 |"
+        "| **已实现 · WinUI 3 官方基准对齐控件** | `Baseline` | **{BASELINE_COUNT}** | 已实现真实发射器并纳入 `WidgetCatalogId`，直接参与 1:1 像素差分（含 1 项内部原语） |"
     );
     let _ = writeln!(
         out,
@@ -61,8 +61,49 @@ pub fn render_winui3_inventory_markdown() -> String {
         "| **生态总计** | — | **{ecosystem_total}** | 已实现 ({implemented_total}) + 规划中 ({planned_total}) |\n"
     );
 
-    // 二、按来历汇总
-    let _ = writeln!(out, "## 二、按具体出处项目（`ControlOrigin`）汇总\n");
+    // 二、按真机像素对照覆盖边界（ParityCoverage）汇总
+    let _ = writeln!(out, "## 二、按真机对照覆盖边界（`ParityCoverage`）汇总\n");
+    let _ = writeln!(
+        out,
+        "| `ParityCoverage` | 显示标签 | Baseline | Community | Exclusive | 合计 | 真机对照资格 | 说明 |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- | --- |");
+    for coverage in ParityCoverage::ALL {
+        let baseline_cnt = WidgetCatalogId::ids_with_parity_coverage(coverage)
+            .filter(|id| id.class() == ControlClass::Baseline)
+            .count();
+        let community_cnt = WidgetCatalogId::ids_with_parity_coverage(coverage)
+            .filter(|id| id.class() == ControlClass::Community)
+            .count();
+        let exclusive_cnt = WidgetCatalogId::ids_with_parity_coverage(coverage)
+            .filter(|id| id.class() == ControlClass::Exclusive)
+            .count();
+        let total = baseline_cnt + community_cnt + exclusive_cnt;
+        let eligibility = if coverage.expects_reference_parity() {
+            "纳入 1:1 真机差分"
+        } else {
+            "不纳入 1:1 差分"
+        };
+        let description = match coverage {
+            ParityCoverage::ReferenceBacked => "具备真实 WinUI 3 / 社区 8.x NuGet 真机参考宿主配方",
+            ParityCoverage::NoUpstreamWinUi3Package => {
+                "停留在 UWP 7.x 或无原生 WinUI 3 对应包，严禁手写假人凑对照"
+            }
+            ParityCoverage::InternalPrimitive => "行级或内部合成原语，由上层完整控件承担真机对照",
+            ParityCoverage::ExclusiveNative => {
+                "Unbound 自有独有控件，WinUI 3 无对应物，走 Fluent 规律巡检"
+            }
+        };
+        let _ = writeln!(
+            out,
+            "| `{coverage:?}` | {} | {baseline_cnt} | {community_cnt} | {exclusive_cnt} | **{total}** | {eligibility} | {description} |",
+            coverage.label()
+        );
+    }
+    let _ = writeln!(out);
+
+    // 三、按来历汇总
+    let _ = writeln!(out, "## 三、按具体出处项目（`ControlOrigin`）汇总\n");
     let _ = writeln!(
         out,
         "| `ControlOrigin` | 显示名称 | `ControlClass` | 已实现 | 规划中 | 合计 | 参考来源 |"
@@ -82,8 +123,8 @@ pub fn render_winui3_inventory_markdown() -> String {
     }
     let _ = writeln!(out);
 
-    // 三、按功能分类汇总
-    let _ = writeln!(out, "## 三、按功能分类（`ControlCategory`）汇总\n");
+    // 四、按功能分类汇总
+    let _ = writeln!(out, "## 四、按功能分类（`ControlCategory`）汇总\n");
     let _ = writeln!(
         out,
         "| `ControlCategory` | 英文标签 | 已实现 | 规划中 | 合计 |"
@@ -101,19 +142,19 @@ pub fn render_winui3_inventory_markdown() -> String {
     }
     let _ = writeln!(out);
 
-    // 四、已实现控件全量清单
+    // 五、已实现控件全量清单
     let _ = writeln!(
         out,
-        "## 四、已实现控件清单（`WidgetCatalogId` · 共 {implemented_total} 项）\n"
+        "## 五、已实现控件清单（`WidgetCatalogId` · 共 {implemented_total} 项）\n"
     );
     for (section_title, class) in [
         (
-            "4.1 WinUI 3 官方基准对齐控件（Baseline）",
+            "5.1 WinUI 3 官方基准对齐控件（Baseline）",
             ControlClass::Baseline,
         ),
-        ("4.2 社区生态扩展控件（Community）", ControlClass::Community),
+        ("5.2 社区生态扩展控件（Community）", ControlClass::Community),
         (
-            "4.3 Unbound 自有独有控件（Exclusive）",
+            "5.3 Unbound 自有独有控件（Exclusive）",
             ControlClass::Exclusive,
         ),
     ] {
@@ -121,37 +162,38 @@ pub fn render_winui3_inventory_markdown() -> String {
         let _ = writeln!(out, "### {section_title}（{} 项）\n", items.len());
         let _ = writeln!(
             out,
-            "| `WidgetCatalogId` | 规范名 | `ControlCategory` | `ControlOrigin` | 源码模块 |"
+            "| `WidgetCatalogId` | 规范名 | `ControlCategory` | `ControlOrigin` | `ParityCoverage` | 源码模块 |"
         );
-        let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+        let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
         for id in items {
             let _ = writeln!(
                 out,
-                "| `{id:?}` | {} | `{}` | `{}` | `{}.rs` |",
+                "| `{id:?}` | {} | `{}` | `{}` | `{:?}` | `{}.rs` |",
                 id.winui3_name(),
                 id.category().label(),
                 id.origin().label(),
+                id.parity_coverage(),
                 id.module_name()
             );
         }
         let _ = writeln!(out);
     }
 
-    // 五、未实现生态规划路线图
+    // 六、未实现生态规划路线图
     let _ = writeln!(
         out,
-        "## 五、未实现生态扩充路线图（`ControlRoadmap` · 共 {planned_total} 项）\n"
+        "## 六、未实现生态扩充路线图（`ControlRoadmap` · 共 {planned_total} 项）\n"
     );
     for (title, tier) in [
         (
-            "5.1 T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件",
+            "6.1 T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件",
             RoadmapTier::T1,
         ),
         (
-            "5.2 T2 · Windows Community Toolkit 8.x & Labs",
+            "6.2 T2 · Windows Community Toolkit 8.x & Labs",
             RoadmapTier::T2,
         ),
-        ("5.3 T3 · 主流开源社区项目标杆控件", RoadmapTier::T3),
+        ("6.3 T3 · 主流开源社区项目标杆控件", RoadmapTier::T3),
     ] {
         let entries: Vec<_> = ControlRoadmap::by_tier(tier).collect();
         let _ = writeln!(out, "### {title}（{} 项）\n", entries.len());

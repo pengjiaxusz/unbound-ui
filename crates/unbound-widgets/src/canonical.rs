@@ -7,8 +7,10 @@
 //! 2. [`WidgetCatalogId::from_winui3_name`] 按官方规范名反查目录标识；
 //! 3. [`WidgetCatalogId::class`] 区分基准对齐控件、Community Toolkit 控件与
 //!    自有独有控件，供批量差分与风格巡检筛选；
-//! 4. [`WidgetCatalogId::capabilities`] 声明全部 134 个变体的 [`WidgetCapabilities`]
-//!    （含 [`OverflowStrategy`]、文本截断、浮层贴边翻转与几何动画标记，遵循 ADR-0031）。
+//! 4. [`WidgetCatalogId::capabilities`] 声明全部 138 个变体的 [`WidgetCapabilities`]
+//!    （含 [`OverflowStrategy`]、文本截断、浮层贴边翻转与几何动画标记，遵循 ADR-0031）；
+//! 5. [`WidgetCatalogId::parity_coverage`] 声明全部 138 个变体的 [`ParityCoverage`]
+//!    真机像素对照边界（遵循 ADR-0053）。
 //!
 //! 所有映射均为无通配符穷举 `match`，新增目录变体时若不在此处归类会直接触发 `E0004` 编译失败。
 
@@ -289,6 +291,79 @@ impl ControlStatus {
     }
 }
 
+/// 控件在真机像素对照（Parity）中的覆盖边界（ADR-0053）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ParityCoverage {
+    /// 具备真实 WinUI 3 / 社区 8.x NuGet 真机参考宿主配方，纳入 1:1 像素对照报告。
+    ReferenceBacked,
+    /// 停留在 UWP 7.x 或无原生 WinUI 3 对应包（如 `BladeView`、`OrbitView`），严禁手写假人凑对照。
+    NoUpstreamWinUi3Package,
+    /// 行级或内部合成原语（如 `RichTextLine`），由上层完整控件承担真机对照。
+    InternalPrimitive,
+    /// Unbound 自有独有控件，WinUI 3 无对应物，不参与 1:1 像素差分而走 Fluent 规律巡检。
+    ExclusiveNative,
+}
+
+impl ParityCoverage {
+    /// 按清单统计顺序排列的全部 4 种真机对照覆盖边界。
+    pub const ALL: [Self; 4] = [
+        Self::ReferenceBacked,
+        Self::NoUpstreamWinUi3Package,
+        Self::InternalPrimitive,
+        Self::ExclusiveNative,
+    ];
+
+    /// 覆盖边界变体总数。
+    pub const COUNT: usize = Self::ALL.len();
+
+    /// 覆盖边界的稳定短标识，用于报告与测试。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReferenceBacked => "reference-backed",
+            Self::NoUpstreamWinUi3Package => "no-upstream-winui3-package",
+            Self::InternalPrimitive => "internal-primitive",
+            Self::ExclusiveNative => "exclusive-native",
+        }
+    }
+
+    /// 覆盖边界的英文显示名称。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ReferenceBacked => "Reference-Backed",
+            Self::NoUpstreamWinUi3Package => "No Upstream WinUI 3 Package",
+            Self::InternalPrimitive => "Internal Primitive",
+            Self::ExclusiveNative => "Exclusive Native",
+        }
+    }
+
+    /// 覆盖边界的一句话英文说明。
+    #[must_use]
+    pub const fn summary(self) -> &'static str {
+        match self {
+            Self::ReferenceBacked => {
+                "Backed by a real WinUI 3 or Community Toolkit 8.x NuGet reference host recipe."
+            }
+            Self::NoUpstreamWinUi3Package => {
+                "Remained on UWP 7.x without a native WinUI 3 package; never uses hand-drawn mock references."
+            }
+            Self::InternalPrimitive => {
+                "Line-level or internal composition primitive covered indirectly by higher-level controls."
+            }
+            Self::ExclusiveNative => {
+                "Unbound-native control with no WinUI 3 counterpart; governed by Fluent design checks."
+            }
+        }
+    }
+
+    /// 该覆盖边界是否应纳入 1:1 真机像素对照报告。
+    #[must_use]
+    pub const fn expects_reference_parity(self) -> bool {
+        matches!(self, Self::ReferenceBacked)
+    }
+}
+
 /// 目录控件的 10 个功能分类（展台导航树、分类索引与首页导览的唯一事实源）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ControlCategory {
@@ -453,6 +528,18 @@ pub const COMMUNITY_COUNT: usize = 22;
 
 /// Unbound 自有独有控件总数。
 pub const EXCLUSIVE_COUNT: usize = 45;
+
+/// 具备 WinUI 3 / 社区 8.x 原生真机参考配方覆盖的控件总数（Baseline 70 + Community 20）。
+pub const REFERENCE_BACKED_COUNT: usize = 90;
+
+/// 停留在 UWP 7.x 或无原生 WinUI 3 对应包的社区控件总数（`BladeView`、`OrbitView`）。
+pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 2;
+
+/// 行级或内部合成原语控件总数（`RichTextLine`）。
+pub const INTERNAL_PRIMITIVE_COUNT: usize = 1;
+
+/// Unbound 自有独有控件的 Parity 边界总数（与 `EXCLUSIVE_COUNT` 一致）。
+pub const EXCLUSIVE_NATIVE_COUNT: usize = 45;
 
 impl WidgetCatalogId {
     /// 返回该控件所属的功能分类（编译期穷举，禁止通配符）。
@@ -964,6 +1051,158 @@ impl WidgetCatalogId {
         ControlStatus::Implemented
     }
 
+    /// 该组件在真机像素对照中的覆盖边界（编译期穷举，禁止通配符）。
+    #[must_use]
+    #[deny(unreachable_patterns)]
+    pub const fn parity_coverage(self) -> ParityCoverage {
+        match self {
+            // 1. 行级或内部合成原语（由上层完整控件承担真机对照）。
+            Self::RichTextLine => ParityCoverage::InternalPrimitive,
+
+            // 2. 停留在 UWP 7.x、无原生 WinUI 3 对应包的社区控件。
+            Self::BladeView | Self::OrbitView => ParityCoverage::NoUpstreamWinUi3Package,
+
+            // 3. Unbound 自有独有控件（45 项）。
+            Self::NodeGraph
+            | Self::CanvasToolbar
+            | Self::Minimap
+            | Self::Gizmo
+            | Self::Ruler
+            | Self::CurveEditor
+            | Self::GradientEditor
+            | Self::TimelineTrack
+            | Self::CodeBlock
+            | Self::CodeEditor
+            | Self::TerminalView
+            | Self::CommandPalette
+            | Self::Dock
+            | Self::StatusBar
+            | Self::AddressBar
+            | Self::Cascader
+            | Self::DateRangePicker
+            | Self::HotkeyInput
+            | Self::PinInput
+            | Self::ShortcutBar
+            | Self::ShortcutManager
+            | Self::Stepper
+            | Self::Transfer
+            | Self::Chart
+            | Self::PropertyGrid
+            | Self::PipelineView
+            | Self::QueryBuilder
+            | Self::TaskHud
+            | Self::TreeTable
+            | Self::Timeline
+            | Self::Chip
+            | Self::Divider
+            | Self::EmptyState
+            | Self::FileDrop
+            | Self::NotificationCenter
+            | Self::Watermark
+            | Self::AspectRatioBox
+            | Self::NinePatch
+            | Self::Overlay
+            | Self::AvatarGroup
+            | Self::Banner
+            | Self::Callout
+            | Self::Popconfirm
+            | Self::Tour
+            | Self::Viewport3D => ParityCoverage::ExclusiveNative,
+
+            // 4. 具备真实 WinUI 3 官方或社区 8.x NuGet 真机参考配方的控件（Baseline 70 + Community 20）。
+            Self::ExpanderGroup
+            | Self::InfoBar
+            | Self::AlertDialog
+            | Self::AutoSuggestBox
+            | Self::PersonPicture
+            | Self::InfoBadge
+            | Self::BreadcrumbBar
+            | Self::Button
+            | Self::CalendarDatePicker
+            | Self::FlipView
+            | Self::CheckBox
+            | Self::Expander
+            | Self::ColorPicker
+            | Self::ComboBoxEditable
+            | Self::Containers
+            | Self::ContextMenu
+            | Self::CalendarView
+            | Self::DatePicker
+            | Self::SplitView
+            | Self::DropDownButton
+            | Self::HoverCard
+            | Self::HyperlinkButton
+            | Self::FontIcon
+            | Self::Image
+            | Self::LoadingOverlay
+            | Self::MenuFlyout
+            | Self::MenuBar
+            | Self::ContentDialog
+            | Self::NumberBox
+            | Self::PipsPager
+            | Self::PasswordBox
+            | Self::Pivot
+            | Self::Flyout
+            | Self::ProgressBar
+            | Self::RadioButton
+            | Self::RatingControl
+            | Self::RepeatButton
+            | Self::RichTextBlock
+            | Self::ScrollView
+            | Self::SelectorBar
+            | Self::ComboBox
+            | Self::NavigationView
+            | Self::Slider
+            | Self::ProgressRing
+            | Self::SplitButton
+            | Self::StackPanel
+            | Self::ToggleSwitch
+            | Self::TabView
+            | Self::TextBoxMultiline
+            | Self::TextBox
+            | Self::TimePicker
+            | Self::Toast
+            | Self::ToggleButton
+            | Self::ToggleSplitButton
+            | Self::CommandBar
+            | Self::ToolTip
+            | Self::TreeView
+            | Self::ListView
+            | Self::RichEditBox
+            | Self::GridView
+            | Self::ListBox
+            | Self::CommandBarFlyout
+            | Self::AppBarButton
+            | Self::AppBarToggleButton
+            | Self::AppBarSeparator
+            | Self::SwipeControl
+            | Self::RefreshContainer
+            | Self::TeachingTip
+            | Self::AnnotatedScrollBar
+            | Self::ItemsView
+            | Self::DataGrid
+            | Self::Table
+            | Self::GenericDataTable
+            | Self::SplitPane
+            | Self::MultiSplit
+            | Self::TagInput
+            | Self::Form
+            | Self::Descriptions
+            | Self::SchemaForm
+            | Self::Wrap
+            | Self::Masonry
+            | Self::VirtualMasonry
+            | Self::Skeleton
+            | Self::ColorSwatch
+            | Self::RangeSelector
+            | Self::RadialGauge
+            | Self::HeaderedContentControl
+            | Self::ImageCropper
+            | Self::SettingsCard
+            | Self::SettingsExpander => ParityCoverage::ReferenceBacked,
+        }
+    }
+
     /// 该组件对应的 WinUI 3 官方规范名（自有独有控件返回自身显示名）。
     #[must_use]
     pub const fn winui3_name(self) -> &'static str {
@@ -1179,6 +1418,14 @@ impl WidgetCatalogId {
             .copied()
             .filter(move |id| id.origin() == origin)
     }
+
+    /// 按真机像素对照覆盖边界筛选目录标识。
+    pub fn ids_with_parity_coverage(coverage: ParityCoverage) -> impl Iterator<Item = Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .filter(move |id| id.parity_coverage() == coverage)
+    }
 }
 
 /// 生态规划扩充梯队（ADR-0048）。
@@ -1267,16 +1514,16 @@ impl ControlRoadmapEntry {
 pub struct ControlRoadmap;
 
 impl ControlRoadmap {
-    /// T1 梯队规划数量（WinUI 3 官方 14 项）。
-    pub const T1_COUNT: usize = 14;
-    /// T2 梯队规划数量（Windows Community Toolkit 12 项）。
-    pub const T2_COUNT: usize = 12;
+    /// T1 梯队规划数量（WinUI 3 官方 40 项）。
+    pub const T1_COUNT: usize = 40;
+    /// T2 梯队规划数量（Windows Community Toolkit 38 项）。
+    pub const T2_COUNT: usize = 38;
     /// T3 梯队规划数量（开源社区标杆 12 项）。
     pub const T3_COUNT: usize = 12;
 
-    /// 全量 38 项生态规划条目（T1 14 + T2 12 + T3 12）。
+    /// 全量 90 项生态规划条目（T1 40 + T2 38 + T3 12）。
     pub const ALL: &'static [ControlRoadmapEntry] = &[
-        // T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件（14 项）
+        // T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件（40 项）
         ControlRoadmapEntry {
             id: "title-bar-catalog",
             canonical_name: "TitleBar",
@@ -1389,7 +1636,215 @@ impl ControlRoadmap {
             tier: RoadmapTier::T1,
             summary: "Standalone visual and reference-screenshot parity completion for pure dropdown button.",
         },
-        // T2 · Windows Community Toolkit 8.x & Labs（12 项）
+        ControlRoadmapEntry {
+            id: "app-window",
+            canonical_name: "AppWindow",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T1,
+            summary: "Top-level WinAppSDK window host managing presenters, title bar, and display bounds.",
+        },
+        ControlRoadmapEntry {
+            id: "frame",
+            canonical_name: "Frame",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::Navigation,
+            tier: RoadmapTier::T1,
+            summary: "Page navigation container maintaining back/forward stack and page transition animations.",
+        },
+        ControlRoadmapEntry {
+            id: "web-view-2",
+            canonical_name: "WebView2",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "Chromium-based embedded web content host supporting bidirectional host-script messaging.",
+        },
+        ControlRoadmapEntry {
+            id: "media-transport-controls",
+            canonical_name: "MediaTransportControls",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "Media playback transport bar with play/pause, timeline scrub, volume, and caption controls.",
+        },
+        ControlRoadmapEntry {
+            id: "scroll-presenter",
+            canonical_name: "ScrollPresenter",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "Low-level scrollable viewport primitive powering ScrollView pan, zoom, and snap points.",
+        },
+        ControlRoadmapEntry {
+            id: "scroll-viewer",
+            canonical_name: "ScrollViewer",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "Classic XAML scrolling and zooming container hosting ScrollContentPresenter and scrollbars.",
+        },
+        ControlRoadmapEntry {
+            id: "swap-chain-panel",
+            canonical_name: "SwapChainPanel",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::CanvasGraphAndDevTools,
+            tier: RoadmapTier::T1,
+            summary: "High-performance DirectX swap-chain composition surface embedded in XAML visual trees.",
+        },
+        ControlRoadmapEntry {
+            id: "ink-presenter",
+            canonical_name: "InkPresenter",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::CanvasGraphAndDevTools,
+            tier: RoadmapTier::T1,
+            summary: "Low-latency digital ink input processing and wet-to-dry stroke rendering surface.",
+        },
+        ControlRoadmapEntry {
+            id: "grid-panel",
+            canonical_name: "Grid",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T1,
+            summary: "Row-and-column star, auto, and fixed tabular layout panel with row and column spans.",
+        },
+        ControlRoadmapEntry {
+            id: "canvas-panel",
+            canonical_name: "Canvas",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T1,
+            summary: "Absolute coordinate positioning layout panel placing children by explicit left and top offsets.",
+        },
+        ControlRoadmapEntry {
+            id: "relative-panel",
+            canonical_name: "RelativePanel",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T1,
+            summary: "Constraint-based layout panel positioning siblings relative to panel edges or peer elements.",
+        },
+        ControlRoadmapEntry {
+            id: "variable-sized-wrap-grid",
+            canonical_name: "VariableSizedWrapGrid",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T1,
+            summary: "Grid layout panel wrapping variable-span tiles across sequential rows or columns.",
+        },
+        ControlRoadmapEntry {
+            id: "viewbox",
+            canonical_name: "Viewbox",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T1,
+            summary: "Scaling decorator stretching or uniformly fitting a single child element to available bounds.",
+        },
+        ControlRoadmapEntry {
+            id: "content-presenter",
+            canonical_name: "ContentPresenter",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T1,
+            summary: "Templated content host displaying arbitrary data via DataTemplate or direct UIElement children.",
+        },
+        ControlRoadmapEntry {
+            id: "items-control",
+            canonical_name: "ItemsControl",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::CollectionsAndData,
+            tier: RoadmapTier::T1,
+            summary: "Non-selectable base collection presenter rendering bound items with custom panels and templates.",
+        },
+        ControlRoadmapEntry {
+            id: "capture-element",
+            canonical_name: "CaptureElement",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "Live camera preview rendering surface bound to a Windows MediaCapture stream.",
+        },
+        ControlRoadmapEntry {
+            id: "rich-text-block-overflow",
+            canonical_name: "RichTextBlockOverflow",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::TextAndForm,
+            tier: RoadmapTier::T1,
+            summary: "Linked text flow container receiving overflow columns from a primary RichTextBlock.",
+        },
+        ControlRoadmapEntry {
+            id: "text-block",
+            canonical_name: "TextBlock",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::TextAndForm,
+            tier: RoadmapTier::T1,
+            summary: "Lightweight read-only typography element with inline runs, wrapping, and trimming.",
+        },
+        ControlRoadmapEntry {
+            id: "radio-buttons",
+            canonical_name: "RadioButtons",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::BasicInput,
+            tier: RoadmapTier::T1,
+            summary: "Grouped mutually exclusive radio option container with automatic multi-column keyboard navigation.",
+        },
+        ControlRoadmapEntry {
+            id: "app-bar-element-container",
+            canonical_name: "AppBarElementContainer",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::MenusAndToolbars,
+            tier: RoadmapTier::T1,
+            summary: "Host wrapper embedding arbitrary non-command controls inside a CommandBar.",
+        },
+        ControlRoadmapEntry {
+            id: "symbol-icon",
+            canonical_name: "SymbolIcon",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "Standard Segoe Fluent icon element addressed by built-in Symbol enumeration values.",
+        },
+        ControlRoadmapEntry {
+            id: "bitmap-icon",
+            canonical_name: "BitmapIcon",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "Raster image icon element supporting monochrome foreground tinting and URI sources.",
+        },
+        ControlRoadmapEntry {
+            id: "path-icon",
+            canonical_name: "PathIcon",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "Vector path geometry icon element rendered with theme-aware foreground brushes.",
+        },
+        ControlRoadmapEntry {
+            id: "image-icon",
+            canonical_name: "ImageIcon",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "Full-color image source icon element preserving original bitmap colors in icon slots.",
+        },
+        ControlRoadmapEntry {
+            id: "animated-visual-player",
+            canonical_name: "AnimatedVisualPlayer",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "Hardware-accelerated Lottie and vector composition playback control with progress scrubbing.",
+        },
+        ControlRoadmapEntry {
+            id: "lottie-visual-source",
+            canonical_name: "LottieVisualSource",
+            origin: ControlOrigin::WinUi3Official,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T1,
+            summary: "JSON-backed Lottie animation source driving AnimatedVisualPlayer and AnimatedIcon visuals.",
+        },
+        // T2 · Windows Community Toolkit 8.x & Labs（38 项）
         ControlRoadmapEntry {
             id: "markdown-text-block",
             canonical_name: "MarkdownTextBlock",
@@ -1485,6 +1940,214 @@ impl ControlRoadmap {
             category: ControlCategory::CanvasGraphAndDevTools,
             tier: RoadmapTier::T2,
             summary: "Dot-separated key-value metadata strip and developer pixel alignment grid overlay.",
+        },
+        ControlRoadmapEntry {
+            id: "wct-segmented",
+            canonical_name: "Segmented",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::BasicInput,
+            tier: RoadmapTier::T2,
+            summary: "Multi-option segmented pill selector supporting single and multiple selection modes.",
+        },
+        ControlRoadmapEntry {
+            id: "camera-preview",
+            canonical_name: "CameraPreview",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T2,
+            summary: "Ready-to-use webcam preview control wrapping MediaCapture initialization and device selection.",
+        },
+        ControlRoadmapEntry {
+            id: "color-picker-button",
+            canonical_name: "ColorPickerButton",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::BasicInput,
+            tier: RoadmapTier::T2,
+            summary: "Compact color swatch button opening a flyout ColorPicker for inline palette selection.",
+        },
+        ControlRoadmapEntry {
+            id: "data-table-panel",
+            canonical_name: "DataTable",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::CollectionsAndData,
+            tier: RoadmapTier::T2,
+            summary: "Lightweight headered column layout panel aligning tabular list items with resizable columns.",
+        },
+        ControlRoadmapEntry {
+            id: "headered-items-control",
+            canonical_name: "HeaderedItemsControl",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::CollectionsAndData,
+            tier: RoadmapTier::T2,
+            summary: "ItemsControl paired with a themed header region for titled item collections.",
+        },
+        ControlRoadmapEntry {
+            id: "headered-tree-view",
+            canonical_name: "HeaderedTreeView",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::CollectionsAndData,
+            tier: RoadmapTier::T2,
+            summary: "TreeView wrapper adding a styled header band above hierarchical tree nodes.",
+        },
+        ControlRoadmapEntry {
+            id: "headered-text-block",
+            canonical_name: "HeaderedTextBlock",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::TextAndForm,
+            tier: RoadmapTier::T2,
+            summary: "Read-only text display pairing a muted label header with selectable value text.",
+        },
+        ControlRoadmapEntry {
+            id: "layout-transform-control",
+            canonical_name: "LayoutTransformControl",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "Container applying rotate, scale, or skew transforms during the layout measure and arrange pass.",
+        },
+        ControlRoadmapEntry {
+            id: "opacity-mask-view",
+            canonical_name: "OpacityMaskView",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "Composition wrapper applying an alpha opacity mask element over arbitrary child visuals.",
+        },
+        ControlRoadmapEntry {
+            id: "pipeline-visual",
+            canonical_name: "PipelineVisual",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::CanvasGraphAndDevTools,
+            tier: RoadmapTier::T2,
+            summary: "Declarative Win2D and Composition shader effect pipeline visual host.",
+        },
+        ControlRoadmapEntry {
+            id: "property-sizer",
+            canonical_name: "PropertySizer",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "Interactive drag handle resizing a bound numeric property such as pane width or height.",
+        },
+        ControlRoadmapEntry {
+            id: "content-sizer",
+            canonical_name: "ContentSizer",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "Drag handle resizing an adjacent target FrameworkElement directly within a layout.",
+        },
+        ControlRoadmapEntry {
+            id: "rive-player",
+            canonical_name: "RivePlayer",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T2,
+            summary: "Interactive vector state-machine animation player powered by the Rive runtime.",
+        },
+        ControlRoadmapEntry {
+            id: "radial-gradient-brush",
+            canonical_name: "RadialGradientBrush",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T2,
+            summary: "Composition radial gradient brush supporting focal origin, radius, and spread modes.",
+        },
+        ControlRoadmapEntry {
+            id: "attached-shadow",
+            canonical_name: "Shadow",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "Attached drop-shadow and card-shadow system rendering elevation shadows without wrapper panels.",
+        },
+        ControlRoadmapEntry {
+            id: "staggered-layout",
+            canonical_name: "StaggeredLayout",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::CollectionsAndData,
+            tier: RoadmapTier::T2,
+            summary: "Virtualized masonry ItemsRepeater layout arranging variable-height cards into balanced columns.",
+        },
+        ControlRoadmapEntry {
+            id: "transition-helper",
+            canonical_name: "TransitionHelper",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::DialogsAndOverlays,
+            tier: RoadmapTier::T2,
+            summary: "Coordinated element morph and shared-axis transition helper across visual states.",
+        },
+        ControlRoadmapEntry {
+            id: "wrap-layout",
+            canonical_name: "WrapLayout",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "Virtualized wrapping ItemsRepeater layout flowing items across sequential rows or columns.",
+        },
+        ControlRoadmapEntry {
+            id: "canvas-layout",
+            canonical_name: "CanvasLayout",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "Virtualized ItemsRepeater layout positioning realized elements at explicit coordinates.",
+        },
+        ControlRoadmapEntry {
+            id: "dock-layout",
+            canonical_name: "DockLayout",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "Virtualized edge-docking layout for ItemsRepeater panels.",
+        },
+        ControlRoadmapEntry {
+            id: "uniform-grid-layout",
+            canonical_name: "UniformGridLayout",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "Equal-cell virtualized grid layout for ItemsRepeater collections.",
+        },
+        ControlRoadmapEntry {
+            id: "canvas-view",
+            canonical_name: "CanvasView",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::LayoutAndContainers,
+            tier: RoadmapTier::T2,
+            summary: "ItemsControl variant hosting bound items on an absolute-positioned Canvas panel.",
+        },
+        ControlRoadmapEntry {
+            id: "token-view",
+            canonical_name: "TokenView",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::BasicInput,
+            tier: RoadmapTier::T2,
+            summary: "Selectable token and filter chip collection control with keyboard navigation and removal.",
+        },
+        ControlRoadmapEntry {
+            id: "stacked-notifications-behavior",
+            canonical_name: "StackedNotificationsBehavior",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::DialogsAndOverlays,
+            tier: RoadmapTier::T2,
+            summary: "Queued notification banner manager stacking sequential InfoBar or toast alerts.",
+        },
+        ControlRoadmapEntry {
+            id: "image-ex",
+            canonical_name: "ImageEx",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T2,
+            summary: "Enhanced image control with async download caching, placeholder visual, and fade-in transition.",
+        },
+        ControlRoadmapEntry {
+            id: "tile-control",
+            canonical_name: "TileControl",
+            origin: ControlOrigin::WindowsCommunityToolkit,
+            category: ControlCategory::StatusMediaAndScrolling,
+            tier: RoadmapTier::T2,
+            summary: "Seamless repeating background image tile surface with scroll parallax synchronization.",
         },
         // T3 · 主流开源社区项目标杆控件（12 项）
         ControlRoadmapEntry {
@@ -1585,7 +2248,7 @@ impl ControlRoadmap {
         },
     ];
 
-    /// 规划条目总数（当前为 38 项）。
+    /// 规划条目总数（当前为 90 项）。
     pub const COUNT: usize = Self::ALL.len();
 
     /// 返回全部规划条目切片。
@@ -1785,10 +2448,10 @@ mod tests {
     }
 
     #[test]
-    fn roadmap_contains_all_thirty_eight_entries_across_t1_t2_t3() {
+    fn roadmap_contains_all_entries_across_t1_t2_t3() {
         use std::collections::BTreeSet;
 
-        assert_eq!(ControlRoadmap::COUNT, 38);
+        assert_eq!(ControlRoadmap::COUNT, 90);
         assert_eq!(
             ControlRoadmap::by_tier(RoadmapTier::T1).count(),
             ControlRoadmap::T1_COUNT
@@ -1845,6 +2508,72 @@ mod tests {
                     catalog_id
                 );
             }
+        }
+    }
+
+    #[test]
+    fn parity_coverage_partitions_all_catalog_variants_and_boundaries() {
+        use std::collections::BTreeSet;
+
+        let reference_backed =
+            WidgetCatalogId::ids_with_parity_coverage(ParityCoverage::ReferenceBacked).count();
+        let no_upstream =
+            WidgetCatalogId::ids_with_parity_coverage(ParityCoverage::NoUpstreamWinUi3Package)
+                .count();
+        let internal_primitive =
+            WidgetCatalogId::ids_with_parity_coverage(ParityCoverage::InternalPrimitive).count();
+        let exclusive_native =
+            WidgetCatalogId::ids_with_parity_coverage(ParityCoverage::ExclusiveNative).count();
+
+        assert_eq!(reference_backed, REFERENCE_BACKED_COUNT);
+        assert_eq!(no_upstream, NO_UPSTREAM_WINUI3_PACKAGE_COUNT);
+        assert_eq!(internal_primitive, INTERNAL_PRIMITIVE_COUNT);
+        assert_eq!(exclusive_native, EXCLUSIVE_NATIVE_COUNT);
+        assert_eq!(
+            reference_backed + no_upstream + internal_primitive + exclusive_native,
+            WidgetCatalogId::COUNT
+        );
+
+        assert_eq!(
+            WidgetCatalogId::BladeView.parity_coverage(),
+            ParityCoverage::NoUpstreamWinUi3Package
+        );
+        assert_eq!(
+            WidgetCatalogId::OrbitView.parity_coverage(),
+            ParityCoverage::NoUpstreamWinUi3Package
+        );
+        assert_eq!(
+            WidgetCatalogId::RichTextLine.parity_coverage(),
+            ParityCoverage::InternalPrimitive
+        );
+
+        for &id in WidgetCatalogId::ALL {
+            match id.parity_coverage() {
+                ParityCoverage::ReferenceBacked => {
+                    assert!(id.class().participates_in_parity());
+                    assert!(id.parity_coverage().expects_reference_parity());
+                }
+                ParityCoverage::NoUpstreamWinUi3Package => {
+                    assert_eq!(id.class(), ControlClass::Community);
+                    assert!(!id.parity_coverage().expects_reference_parity());
+                }
+                ParityCoverage::InternalPrimitive => {
+                    assert_eq!(id.class(), ControlClass::Baseline);
+                    assert!(!id.parity_coverage().expects_reference_parity());
+                }
+                ParityCoverage::ExclusiveNative => {
+                    assert_eq!(id.class(), ControlClass::Exclusive);
+                    assert!(!id.parity_coverage().expects_reference_parity());
+                }
+            }
+        }
+
+        let mut slugs = BTreeSet::new();
+        for coverage in ParityCoverage::ALL {
+            assert!(!coverage.as_str().is_empty());
+            assert!(!coverage.label().is_empty());
+            assert!(!coverage.summary().is_empty());
+            assert!(slugs.insert(coverage.as_str()));
         }
     }
 }
