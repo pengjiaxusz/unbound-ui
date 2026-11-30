@@ -9,11 +9,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 use unbound_app::control_plane::{
     resolve_enabled_policy, run_headless_control_host, select_manifest, ControlPlaneConfig,
-    ControlPlaneGateway, ControlPlanePolicy, ExtensionCallback, WindowSummary,
+    ControlPlaneGateway, ControlPlanePolicy, ExtensionCallback, ScreenshotCallback, WindowSummary,
+    TEST_INJECTORS_DISABLED_CODE,
 };
 use unbound_app::{
-    AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
+    GestureCancelReason, ViewBuilder,
 };
+use unbound_platform::{PlatformDragProbe, ProcessIntegrityLevel};
 use unbound_input::{CommandMeta, CommandSource};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::button::emit_button;
@@ -572,6 +575,7 @@ fn stale_manifest_pruned_on_closed_port_even_with_live_pid() {
         policy: unbound_app::control_plane::ControlPlanePolicy::Enabled,
         no_auth: false,
         headless: false,
+        allow_test_injectors: false,
         runtime_dir: Some(dir.clone()),
     })
     .expect("start live gateway");
@@ -594,6 +598,7 @@ fn same_process_duplicate_manifest_path_rejected() {
         policy: unbound_app::control_plane::ControlPlanePolicy::Enabled,
         no_auth: true,
         headless: false,
+        allow_test_injectors: false,
         runtime_dir: Some(dir.clone()),
     })
     .expect("start first gateway");
@@ -603,6 +608,7 @@ fn same_process_duplicate_manifest_path_rejected() {
         policy: unbound_app::control_plane::ControlPlanePolicy::Enabled,
         no_auth: true,
         headless: false,
+        allow_test_injectors: false,
         runtime_dir: Some(dir.clone()),
     })
     .err()
@@ -616,9 +622,495 @@ fn same_process_duplicate_manifest_path_rejected() {
         policy: unbound_app::control_plane::ControlPlanePolicy::Enabled,
         no_auth: true,
         headless: false,
+        allow_test_injectors: false,
         runtime_dir: Some(dir.clone()),
     })
     .expect("restart after drop must succeed");
     drop(gw2);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn staged_gesture_transient_protection_and_mcp_tools() {
+    let dir = temp_runtime_dir("gesture_mcp");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("gesture-mcp-app")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_test_injectors(true)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+    let addr = gw.addr().to_string();
+    let auth = format!("Bearer {}", gw.token().expect("token"));
+
+    let handle = gw.register_window(WindowSummary {
+        id: 1,
+        title: "Gesture Window".to_owned(),
+        is_main: true,
+        is_focused: true,
+        width: 800,
+        height: 600,
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_ui = Arc::clone(&stop);
+    let ui_thread = std::thread::spawn(move || {
+        let mut rt = AppRuntime::new(ControlTestApp::new("Gesture"), Vec2::new(800.0, 600.0));
+        let _ = rt.frame(0.0);
+        let mut shot: ScreenshotCallback<ControlTestApp> =
+            Box::new(|_rt| Ok((2, 2, vec![200u8; 2 * 2 * 4])));
+
+        while !stop_ui.load(Ordering::Relaxed) {
+            handle.drain(&mut rt, 1, None, Some(&mut shot), None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    // 1. 开启分阶段手势（语义锚点 + 偏移）
+    let (st, begin_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/gesture",
+        Some(&addr),
+        Some(&auth),
+        Some(
+            r#"{"action":{"kind":"begin","target":{"kind":"node","node":7001,"anchor":"leftEdge","offset_dp":[2.0,0.0]}}}"#,
+        ),
+    );
+    assert_eq!(st, 200);
+    let begin_json: Value = serde_json::from_str(&begin_body).expect("begin json");
+    assert_eq!(begin_json["ok"], json!(true));
+    assert_eq!(begin_json["active"], json!(true));
+    let session_id = begin_json["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    // 2. 手势中途只读查询 /drag/status、/gesture/status 与 /screenshot 绝不结束手势会话
+    let (st, drag_body) = raw_http_request(
+        &addr,
+        "GET",
+        "/drag/status",
+        Some(&addr),
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st, 200);
+    let drag_json: Value = serde_json::from_str(&drag_body).expect("drag json");
+    assert_eq!(drag_json["sessionId"].as_str(), Some(session_id.as_str()));
+
+    let (st, shot_body) = raw_http_request(
+        &addr,
+        "GET",
+        "/screenshot",
+        Some(&addr),
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st, 200);
+    assert!(shot_body.contains("\"format\":\"png\""));
+
+    let (st, status_body) = raw_http_request(
+        &addr,
+        "GET",
+        "/gesture/status",
+        Some(&addr),
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st, 200);
+    let status_json: Value = serde_json::from_str(&status_body).expect("status json");
+    assert_eq!(status_json["active"], json!(true));
+    assert_eq!(status_json["sessionId"].as_str(), Some(session_id.as_str()));
+
+    // 3. 原始窗口坐标默认拒绝，仅在 allowRawCoords=true 时放行
+    let (st_reject_raw, _) = raw_http_request(
+        &addr,
+        "POST",
+        "/gesture",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"action":{"kind":"move","target":{"kind":"rawWindowPoint","window":1,"x":120.0,"y":60.0},"steps":2}}"#),
+    );
+    assert_eq!(st_reject_raw, 400);
+
+    let (st_allow_raw, _) = raw_http_request(
+        &addr,
+        "POST",
+        "/gesture",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"allowRawCoords":true,"action":{"kind":"move","target":{"kind":"rawWindowPoint","window":1,"x":120.0,"y":60.0},"steps":2}}"#),
+    );
+    assert_eq!(st_allow_raw, 200);
+
+    // 4. hover / modifier / key / wheel / commit 全流程
+    for payload in [
+        r#"{"action":{"kind":"hover","ms":200}}"#,
+        r#"{"action":{"kind":"modifier","alt":true,"shift":true}}"#,
+        r#"{"action":{"kind":"key","key":"Tab","pressed":true}}"#,
+        r#"{"action":{"kind":"wheel","dx":0.0,"dy":1.0}}"#,
+    ] {
+        let (st_step, body_step) = raw_http_request(
+            &addr,
+            "POST",
+            "/gesture",
+            Some(&addr),
+            Some(&auth),
+            Some(payload),
+        );
+        assert_eq!(st_step, 200, "step failed: {body_step}");
+    }
+
+    let (st_commit, commit_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/gesture",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"action":{"kind":"commit"}}"#),
+    );
+    assert_eq!(st_commit, 200);
+    let commit_json: Value = serde_json::from_str(&commit_body).expect("commit json");
+    assert_eq!(commit_json["active"], json!(false));
+
+    // 5. MCP tools/list 与 4 个新增工具调用
+    let (st, mcp_list) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"jsonrpc":"2.0","id":10,"method":"tools/list","params":{}}"#),
+    );
+    assert_eq!(st, 200);
+    for tool_name in ["gesture", "dnd_inject", "clock_advance", "drag_status"] {
+        assert!(
+            mcp_list.contains(tool_name),
+            "MCP tools/list missing `{tool_name}`"
+        );
+    }
+
+    let (st, mcp_clock) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        Some(&auth),
+        Some(
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"clock_advance","arguments":{"ms":100}}}"#,
+        ),
+    );
+    assert_eq!(st, 200);
+    assert!(mcp_clock.contains("requestedMs"));
+
+    let (st, mcp_drag) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        Some(&auth),
+        Some(
+            r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"drag_status","arguments":{}}}"#,
+        ),
+    );
+    assert_eq!(st, 200);
+    assert!(mcp_drag.contains("pointerScreen"));
+
+    stop.store(true, Ordering::Relaxed);
+    ui_thread.join().expect("join ui thread");
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn gesture_lease_timeout_auto_rolls_back_and_physical_preempts() {
+    let dir = temp_runtime_dir("lease_preempt");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("lease-preempt-app")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_test_injectors(true)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+    let addr = gw.addr().to_string();
+    let auth = format!("Bearer {}", gw.token().expect("token"));
+
+    let handle = gw.register_window(WindowSummary {
+        id: 1,
+        title: "Lease Window".to_owned(),
+        is_main: true,
+        is_focused: true,
+        width: 800,
+        height: 600,
+    });
+    handle.set_gesture_lease_timeout_ms(500);
+
+    let trigger_esc = Arc::new(AtomicBool::new(false));
+    let trigger_ptr = Arc::new(AtomicBool::new(false));
+    let esc_ui = Arc::clone(&trigger_esc);
+    let ptr_ui = Arc::clone(&trigger_ptr);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_ui = Arc::clone(&stop);
+
+    let ui_thread = std::thread::spawn(move || {
+        let mut rt = AppRuntime::new(ControlTestApp::new("Lease"), Vec2::new(800.0, 600.0));
+        let _ = rt.frame(0.0);
+        while !stop_ui.load(Ordering::Relaxed) {
+            handle.drain(&mut rt, 1, None, None, None);
+            if esc_ui.swap(false, Ordering::AcqRel) {
+                let term = handle.preempt_physical_key_down(AppKey::Escape, &mut rt);
+                assert_eq!(
+                    term.map(|t| t.reason),
+                    Some(GestureCancelReason::HumanEscapePreempt)
+                );
+            }
+            if ptr_ui.swap(false, Ordering::AcqRel) {
+                let term = handle.preempt_physical_pointer_down(&mut rt);
+                assert_eq!(
+                    term.map(|t| t.reason),
+                    Some(GestureCancelReason::HumanPointerPreempt)
+                );
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    // 1. 开启手势后推进确定性虚拟时钟超过租约阈值 -> 自动安全回滚
+    let (st, _) = raw_http_request(
+        &addr,
+        "POST",
+        "/gesture",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"action":{"kind":"begin","target":{"kind":"node","node":7001}}}"#),
+    );
+    assert_eq!(st, 200);
+
+    let (st, clock_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/clock/advance",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"ms":600}"#),
+    );
+    assert_eq!(st, 200);
+    let clock_json: Value = serde_json::from_str(&clock_body).expect("clock json");
+    assert_eq!(
+        clock_json["expiredGesture"]["reason"].as_str(),
+        Some("leaseExpired")
+    );
+
+    let (st, status_body) = raw_http_request(
+        &addr,
+        "GET",
+        "/gesture/status",
+        Some(&addr),
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st, 200);
+    let status_json: Value = serde_json::from_str(&status_body).expect("status json");
+    assert_eq!(status_json["active"], json!(false));
+    assert_eq!(
+        status_json["lastTermination"]["reason"].as_str(),
+        Some("leaseExpired")
+    );
+
+    // 2. 物理 Esc 抢占取消
+    let (st, _) = raw_http_request(
+        &addr,
+        "POST",
+        "/gesture",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"action":{"kind":"begin","target":{"kind":"node","node":7001}}}"#),
+    );
+    assert_eq!(st, 200);
+    trigger_esc.store(true, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(40));
+    let (st, status_esc) = raw_http_request(
+        &addr,
+        "GET",
+        "/gesture/status",
+        Some(&addr),
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st, 200);
+    let status_esc_json: Value = serde_json::from_str(&status_esc).expect("status esc");
+    assert_eq!(status_esc_json["active"], json!(false));
+    assert_eq!(
+        status_esc_json["lastTermination"]["reason"].as_str(),
+        Some("humanEscapePreempt")
+    );
+
+    // 3. 物理鼠标按下抢占取消
+    let (st, _) = raw_http_request(
+        &addr,
+        "POST",
+        "/gesture",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"action":{"kind":"begin","target":{"kind":"node","node":7001}}}"#),
+    );
+    assert_eq!(st, 200);
+    trigger_ptr.store(true, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(40));
+    let (st, status_ptr) = raw_http_request(
+        &addr,
+        "GET",
+        "/gesture/status",
+        Some(&addr),
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st, 200);
+    let status_ptr_json: Value = serde_json::from_str(&status_ptr).expect("status ptr");
+    assert_eq!(status_ptr_json["active"], json!(false));
+    assert_eq!(
+        status_ptr_json["lastTermination"]["reason"].as_str(),
+        Some("humanPointerPreempt")
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    ui_thread.join().expect("join ui thread");
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn dnd_inject_drives_virtual_platform_dnd_and_release_mode_rejects_403() {
+    // 1. 允许测试注入模式：验证 POST /dnd 驱动 VirtualPlatformDnD
+    let dir_ok = temp_runtime_dir("dnd_ok");
+    let cfg_ok = ControlPlaneConfig::default()
+        .with_app_name("dnd-ok-app")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_test_injectors(true)
+        .with_runtime_dir(dir_ok.clone());
+    let gw_ok = ControlPlaneGateway::start(cfg_ok).expect("start ok gateway");
+    let addr_ok = gw_ok.addr().to_string();
+    let auth_ok = format!("Bearer {}", gw_ok.token().expect("token"));
+
+    let handle_ok = gw_ok.register_window(WindowSummary {
+        id: 1,
+        title: "DnD Window".to_owned(),
+        is_main: true,
+        is_focused: true,
+        width: 800,
+        height: 600,
+    });
+    let virtual_dnd = handle_ok.virtual_dnd();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_ui = Arc::clone(&stop);
+    let ui_thread = std::thread::spawn(move || {
+        let mut rt = AppRuntime::new(ControlTestApp::new("DnD"), Vec2::new(800.0, 600.0));
+        let _ = rt.frame(0.0);
+        while !stop_ui.load(Ordering::Relaxed) {
+            handle_ok.drain(&mut rt, 1, None, None, None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    let (st, enter_body) = raw_http_request(
+        &addr_ok,
+        "POST",
+        "/dnd",
+        Some(&addr_ok),
+        Some(&auth_ok),
+        Some(
+            r#"{"dnd":{"kind":"injectEnter","x":120,"y":80,"payload":{"files":["/tmp/sample.png"]},"integrity":"high","occluded":true}}"#,
+        ),
+    );
+    assert_eq!(st, 200, "injectEnter failed: {enter_body}");
+    let (st, _) = raw_http_request(
+        &addr_ok,
+        "POST",
+        "/dnd",
+        Some(&addr_ok),
+        Some(&auth_ok),
+        Some(r#"{"dnd":{"kind":"interrupt","interrupt":"captureLost"}}"#),
+    );
+    assert_eq!(st, 200);
+
+    assert_eq!(
+        virtual_dnd.current_process_integrity(),
+        ProcessIntegrityLevel::High
+    );
+    assert!(virtual_dnd.is_occluded_by_external());
+    assert_eq!(virtual_dnd.drain_external_drop_events().len(), 1);
+    assert_eq!(virtual_dnd.drain_interrupts().len(), 1);
+
+    let (st, drag_body) = raw_http_request(
+        &addr_ok,
+        "GET",
+        "/drag/status",
+        Some(&addr_ok),
+        Some(&auth_ok),
+        None,
+    );
+    assert_eq!(st, 200);
+    assert!(drag_body.contains("\"occludedByExternal\":true"));
+
+    stop.store(true, Ordering::Relaxed);
+    ui_thread.join().expect("join dnd ui thread");
+    drop(gw_ok);
+    let _ = std::fs::remove_dir_all(dir_ok);
+
+    // 2. Release 常规 GUI 安全模式（!headless && !allow_test_injectors）：拒绝 /dnd 与 /clock/advance 返回 403
+    let dir_rel = temp_runtime_dir("release_guard");
+    let cfg_rel = ControlPlaneConfig::default()
+        .with_app_name("release-guard-app")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_headless(false)
+        .with_test_injectors(false)
+        .with_runtime_dir(dir_rel.clone());
+    assert!(!cfg_rel.test_injectors_enabled());
+    let gw_rel = ControlPlaneGateway::start(cfg_rel).expect("start release gateway");
+    assert!(!gw_rel.test_injectors_enabled());
+    let addr_rel = gw_rel.addr().to_string();
+    let auth_rel = format!("Bearer {}", gw_rel.token().expect("token"));
+
+    for (path, body) in [
+        ("/dnd", r#"{"dnd":{"kind":"injectLeave"}}"#),
+        ("/dnd/inject-enter", r#"{"x":10,"y":20}"#),
+        ("/clock/advance", r#"{"ms":100}"#),
+    ] {
+        let (st_forbidden, resp_body) = raw_http_request(
+            &addr_rel,
+            "POST",
+            path,
+            Some(&addr_rel),
+            Some(&auth_rel),
+            Some(body),
+        );
+        assert_eq!(st_forbidden, 403, "expected 403 for {path}, got {resp_body}");
+        assert!(
+            resp_body.contains(TEST_INJECTORS_DISABLED_CODE),
+            "expected error code in response: {resp_body}"
+        );
+    }
+
+    // MCP 工具 dnd_inject 与 clock_advance 在 Release 常规 GUI 模式下同样拒绝
+    for tool_req in [
+        r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"dnd_inject","arguments":{"dnd":{"kind":"injectLeave"}}}}"#,
+        r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"clock_advance","arguments":{"ms":50}}}"#,
+    ] {
+        let (st_mcp, mcp_body) = raw_http_request(
+            &addr_rel,
+            "POST",
+            "/mcp",
+            Some(&addr_rel),
+            Some(&auth_rel),
+            Some(tool_req),
+        );
+        assert_eq!(st_mcp, 200);
+        assert!(
+            mcp_body.contains(TEST_INJECTORS_DISABLED_CODE),
+            "expected MCP rejection code: {mcp_body}"
+        );
+    }
+
+    drop(gw_rel);
+    let _ = std::fs::remove_dir_all(dir_rel);
 }

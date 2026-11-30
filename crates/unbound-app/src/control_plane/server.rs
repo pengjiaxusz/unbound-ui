@@ -2,6 +2,7 @@
 //!
 //! 仅绑定 `127.0.0.1:<动态空闲端口>`，强制校验 `Host` 头防 DNS Rebinding，
 //! 并在非 `--no-auth` 模式下强制校验随机 Bearer Token。
+//! Release 常规 GUI 模式下默认拒绝 `/dnd/*` 与 `/clock/*` 测试注入请求（HTTP 403）。
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -13,10 +14,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::gesture::StagedGestureAction;
+
 use super::bridge::{BridgeCommand, BridgeResponse, ControlBridge, DEFAULT_BRIDGE_TIMEOUT};
 use super::protocol::{
-    ControlStatus, NodeQuerySpec, ReproBundle, ReproStep, SemanticActionSpec, WaitConditionSpec,
-    WindowSummary, WindowTarget,
+    ControlStatus, DndInjectSpec, NodeQuerySpec, ReproBundle, ReproStep, SemanticActionSpec,
+    WaitConditionSpec, WindowSummary, WindowTarget, TEST_INJECTORS_DISABLED_CODE,
 };
 
 /// 注册在网关内的单窗口端点。
@@ -26,12 +29,13 @@ pub(crate) struct GatewayWindowEntry {
     pub(crate) bridge: ControlBridge,
 }
 
-/// 网关共享状态（多窗口路由、令牌、唤醒器与复现记录）。
+/// 网关共享状态（多窗口路由、令牌、测试注入开关、唤醒器与复现记录）。
 pub(crate) struct GatewayState {
     pub(crate) app_name: String,
     pub(crate) addr: SocketAddr,
     pub(crate) token: Option<String>,
     pub(crate) headless: bool,
+    pub(crate) allow_test_injectors: bool,
     pub(crate) started_at: Instant,
     pub(crate) windows: Mutex<HashMap<u64, GatewayWindowEntry>>,
     pub(crate) waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -40,6 +44,11 @@ pub(crate) struct GatewayState {
 }
 
 impl GatewayState {
+    /// 当前网关是否允许测试注入接口（`/dnd/*` 与 `/clock/*`）。
+    pub(crate) fn test_injectors_enabled(&self) -> bool {
+        self.headless || self.allow_test_injectors
+    }
+
     fn wake(&self) {
         if let Some(cb) = self.waker.lock().ok().and_then(|g| g.clone()) {
             cb();
@@ -231,6 +240,13 @@ fn is_authorized(headers: &HashMap<String, String>, expected_token: Option<&str>
     constant_time_eq(provided.trim().as_bytes(), token.as_bytes())
 }
 
+fn is_test_injector_path(path: &str) -> bool {
+    path == "/dnd"
+        || path.starts_with("/dnd/")
+        || path == "/clock"
+        || path.starts_with("/clock/")
+}
+
 fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), String> {
     let req = match read_http_request(&mut stream) {
         Ok(r) => r,
@@ -268,6 +284,19 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
         .split_once('?')
         .unwrap_or((req.target.as_str(), ""));
     let query_window = parse_query_param(query_str, "window");
+
+    if is_test_injector_path(path) && !state.test_injectors_enabled() {
+        write_json(
+            &mut stream,
+            403,
+            "Forbidden",
+            &json!({
+                "code": TEST_INJECTORS_DISABLED_CODE,
+                "error": format!("{TEST_INJECTORS_DISABLED_CODE}: test injectors (/dnd/* and /clock/*) are disabled in release GUI mode")
+            }),
+        );
+        return Ok(());
+    }
 
     if path == "/mcp" && req.method == "POST" {
         let resp = handle_mcp_request(&req.body, state);
@@ -541,6 +570,143 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
             };
             dispatch_window_json(&mut stream, state, &target, BridgeCommand::Screenshot);
         }
+        ("POST", "/gesture") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let allow_raw_coords = body
+                .get("allowRawCoords")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let action_val = body.get("action").cloned().unwrap_or(body);
+            let action: StagedGestureAction = match serde_json::from_value(action_val) {
+                Ok(a) => a,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid gesture action: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::Gesture {
+                    action,
+                    allow_raw_coords,
+                },
+            );
+        }
+        ("GET", "/gesture/status") => {
+            let target = match query_window.as_deref().map(WindowTarget::parse).transpose() {
+                Ok(t) => t.unwrap_or_default(),
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(&mut stream, state, &target, BridgeCommand::GestureStatus);
+        }
+        ("GET", "/drag/status") => {
+            let target = match query_window.as_deref().map(WindowTarget::parse).transpose() {
+                Ok(t) => t.unwrap_or_default(),
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(&mut stream, state, &target, BridgeCommand::DragStatus);
+        }
+        ("POST", p) if p == "/dnd" || p.starts_with("/dnd/") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let mut dnd_val = body.get("dnd").cloned().unwrap_or(body);
+            if let Some(sub) = p.strip_prefix("/dnd/") {
+                if let Some(obj) = dnd_val.as_object_mut() {
+                    if !obj.contains_key("kind") {
+                        if let Some(kind) = dnd_path_subaction_to_kind(sub) {
+                            obj.insert("kind".to_owned(), json!(kind));
+                        }
+                    }
+                }
+            }
+            let spec: DndInjectSpec = match serde_json::from_value(dnd_val) {
+                Ok(s) => s,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid dnd payload: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::DndInject { spec },
+            );
+        }
+        ("POST", "/clock/advance") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let Some(ms) = body.get("ms").and_then(Value::as_u64) else {
+                write_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &json!({ "error": "missing integer `ms` for /clock/advance" }),
+                );
+                return Ok(());
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::ClockAdvance { ms },
+            );
+        }
         _ => write_json(
             &mut stream,
             404,
@@ -549,6 +715,17 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
         ),
     }
     Ok(())
+}
+
+fn dnd_path_subaction_to_kind(sub: &str) -> Option<&'static str> {
+    match sub {
+        "inject-enter" | "injectEnter" => Some("injectEnter"),
+        "inject-move" | "injectMove" => Some("injectMove"),
+        "inject-drop" | "injectDrop" => Some("injectDrop"),
+        "inject-leave" | "injectLeave" => Some("injectLeave"),
+        "interrupt" => Some("interrupt"),
+        _ => None,
+    }
 }
 
 fn dispatch_window_json(
@@ -591,6 +768,10 @@ fn execute_on_window(
             settled_frames,
         } => Ok(json!({ "ok": true, "result": result, "settledFrames": settled_frames })),
         BridgeResponse::Screenshot(s) => Ok(serde_json::to_value(s).unwrap_or(Value::Null)),
+        BridgeResponse::Gesture(g) => Ok(serde_json::to_value(g).unwrap_or(Value::Null)),
+        BridgeResponse::DragStatus(d) => Ok(serde_json::to_value(d).unwrap_or(Value::Null)),
+        BridgeResponse::DndInject(d) => Ok(serde_json::to_value(d).unwrap_or(Value::Null)),
+        BridgeResponse::ClockAdvance(c) => Ok(serde_json::to_value(c).unwrap_or(Value::Null)),
         BridgeResponse::Error(err) => Err(err),
     }
 }
@@ -744,7 +925,52 @@ fn mcp_tools_schema() -> Value {
         },
         {
             "name": "screenshot",
-            "description": "Capture a settled PNG frame readback of the target window",
+            "description": "Capture a PNG frame readback of the target window (preserves transient preview when a gesture is active)",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            }
+        },
+        {
+            "name": "gesture",
+            "description": "Execute a staged stateful gesture step (begin, move, hover, modifier, key, wheel, status, commit, cancel)",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "allowRawCoords": { "type": "boolean" },
+                    "action": { "type": "object" }
+                }
+            }
+        },
+        {
+            "name": "dnd_inject",
+            "description": "Inject virtual platform drag-and-drop events or system interrupts (headless/test mode only)",
+            "inputSchema": {
+                "type": "object",
+                "required": ["dnd"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "dnd": { "type": "object" }
+                }
+            }
+        },
+        {
+            "name": "clock_advance",
+            "description": "Deterministically advance the virtual test clock by fixed frame steps (headless/test mode only)",
+            "inputSchema": {
+                "type": "object",
+                "required": ["ms"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "ms": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "drag_status",
+            "description": "Read the read-only DragDiagnosticsSnapshot without settling or ending any active gesture",
             "inputSchema": {
                 "type": "object",
                 "properties": { "window": { "type": "string" } }
@@ -858,6 +1084,49 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
                 ]
             }))
         }
+        "gesture" => {
+            let allow_raw_coords = args
+                .get("allowRawCoords")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let action_val = args.get("action").cloned().unwrap_or(args);
+            let action: StagedGestureAction = serde_json::from_value(action_val)
+                .map_err(|e| (-32602, format!("invalid gesture action: {e}")))?;
+            mcp_window_call(
+                state,
+                &target,
+                BridgeCommand::Gesture {
+                    action,
+                    allow_raw_coords,
+                },
+            )
+        }
+        "dnd_inject" => {
+            if !state.test_injectors_enabled() {
+                return Err((
+                    -32003,
+                    format!("{TEST_INJECTORS_DISABLED_CODE}: dnd_inject is disabled in release GUI mode"),
+                ));
+            }
+            let dnd_val = args.get("dnd").cloned().unwrap_or(args);
+            let spec: DndInjectSpec = serde_json::from_value(dnd_val)
+                .map_err(|e| (-32602, format!("invalid dnd payload: {e}")))?;
+            mcp_window_call(state, &target, BridgeCommand::DndInject { spec })
+        }
+        "clock_advance" => {
+            if !state.test_injectors_enabled() {
+                return Err((
+                    -32003,
+                    format!("{TEST_INJECTORS_DISABLED_CODE}: clock_advance is disabled in release GUI mode"),
+                ));
+            }
+            let ms = args
+                .get("ms")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| (-32602, "missing integer `ms`".to_owned()))?;
+            mcp_window_call(state, &target, BridgeCommand::ClockAdvance { ms })
+        }
+        "drag_status" => mcp_window_call(state, &target, BridgeCommand::DragStatus),
         "export_repro" => {
             let steps = state
                 .repro_steps

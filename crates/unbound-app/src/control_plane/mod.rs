@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use unbound_math::Vec2;
 
+use crate::clock::ClockMode;
 use crate::{AppRuntime, Application};
 
 pub use bridge::{
@@ -30,9 +31,11 @@ pub use discovery::{
     select_manifest_with_path, write_manifest, InstanceManifest,
 };
 pub use protocol::{
-    decode_base64, encode_base64, ActionOutcome, CommandInfo, ControlStatus, NodeQuerySpec,
-    NodeSnapshot, ReproBundle, ReproStep, ScreenshotResult, SemanticActionSpec, TreeSnapshot,
-    WaitConditionSpec, WindowSummary, WindowTarget,
+    decode_base64, encode_base64, ActionOutcome, ClockAdvanceOutcome, CommandInfo, ControlStatus,
+    DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec,
+    GestureOutcome, GestureRequest, NodeQuerySpec, NodeSnapshot, ReproBundle, ReproStep,
+    ScreenshotResult, SemanticActionSpec, TreeSnapshot, WaitConditionSpec, WindowSummary,
+    WindowTarget, TEST_INJECTORS_DISABLED_CODE,
 };
 use server::{spawn_gateway_server, GatewayState, GatewayWindowEntry};
 
@@ -61,6 +64,11 @@ pub struct ControlPlaneConfig {
     pub runtime_dir: Option<PathBuf>,
     /// 是否处于无头后台宿主模式。
     pub headless: bool,
+    /// 是否允许测试注入接口（`/dnd/*` 与 `/clock/*`）。
+    ///
+    /// 默认仅在 `headless == true` 或 Debug 构建（`cfg!(debug_assertions)`）时允许；
+    /// Release 常规 GUI 实例（`!headless && !allow_test_injectors`）默认拒绝注入并返回 HTTP 403。
+    pub allow_test_injectors: bool,
 }
 
 impl Default for ControlPlaneConfig {
@@ -79,6 +87,7 @@ impl Default for ControlPlaneConfig {
             app_name,
             runtime_dir: None,
             headless: false,
+            allow_test_injectors: cfg!(debug_assertions),
         }
     }
 }
@@ -117,6 +126,19 @@ impl ControlPlaneConfig {
     pub const fn with_headless(mut self, headless: bool) -> Self {
         self.headless = headless;
         self
+    }
+
+    /// 显式控制是否允许测试注入接口（`/dnd/*` 与 `/clock/*`）。
+    #[must_use]
+    pub const fn with_test_injectors(mut self, allow: bool) -> Self {
+        self.allow_test_injectors = allow;
+        self
+    }
+
+    /// 判定当前配置下是否允许测试注入接口（`/dnd/*` 与 `/clock/*`）。
+    #[must_use]
+    pub const fn test_injectors_enabled(&self) -> bool {
+        self.headless || self.allow_test_injectors
     }
 
     /// 判定当前环境与配置下是否应当启动控制面网关。
@@ -206,6 +228,7 @@ impl ControlPlaneGateway {
             addr,
             token,
             headless: config.headless,
+            allow_test_injectors: config.allow_test_injectors,
             started_at: Instant::now(),
             windows: Mutex::new(HashMap::new()),
             waker: Mutex::new(None),
@@ -256,6 +279,12 @@ impl ControlPlaneGateway {
         &self.manifest_path
     }
 
+    /// 返回当前网关是否允许测试注入接口（`/dnd/*` 与 `/clock/*`）。
+    #[must_use]
+    pub fn test_injectors_enabled(&self) -> bool {
+        self.state.test_injectors_enabled()
+    }
+
     /// 注册唤醒回调函数，收到控制面请求时立即唤醒 UI 事件循环。
     pub fn set_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
         if let Ok(mut guard) = self.state.waker.lock() {
@@ -265,7 +294,12 @@ impl ControlPlaneGateway {
 
     /// 注册一个受管窗口并返回其 UI 线程接收句柄。
     pub fn register_window(&self, summary: WindowSummary) -> ControlBridgeHandle {
-        let (bridge, handle) = ControlBridge::new();
+        let clock_mode = if self.state.test_injectors_enabled() {
+            ClockMode::Virtual
+        } else {
+            ClockMode::Wall
+        };
+        let (bridge, handle) = ControlBridge::new_with_clock(summary.id, clock_mode);
         {
             let mut guard = self.state.windows.lock().expect("windows lock poisoned");
             guard.insert(summary.id, GatewayWindowEntry { summary, bridge });
@@ -421,6 +455,7 @@ pub fn run_headless_control_host<A: Application>(
 ) -> std::io::Result<()> {
     let config = config
         .with_headless(true)
+        .with_test_injectors(true)
         .with_policy(ControlPlanePolicy::Enabled);
     let gateway = ControlPlaneGateway::start(config)?;
     let handle = gateway.register_window(WindowSummary {
@@ -454,8 +489,10 @@ pub fn run_headless_control_host<A: Application>(
             Some(&mut step_repro),
         );
         gateway.record_repro_steps(step_repro);
-        let _ = runtime.tick(1.0 / 60.0);
-        let _ = runtime.frame(0.0);
+        if !handle.has_active_gesture() {
+            let _ = runtime.tick(1.0 / 60.0);
+            let _ = runtime.frame(0.0);
+        }
         if runtime
             .drain_window_commands()
             .iter()

@@ -1,9 +1,16 @@
 //! 控制面网关与自托管客户端共享的纯值协议类型。
 //!
 //! 所有跨线程、跨进程与 MCP 载荷均使用本模块定义的可序列化数据结构，
-//! 严格遵守「禁止外部坐标契约」「禁止第二套语义」原则。
+//! 严格遵守 ADR-0047 与 ADR-0052 寻址边界与「禁止第二套语义」原则。
 
 use serde::{Deserialize, Serialize};
+
+use crate::clock::ClockMode;
+use crate::gesture::{DragDiagnosticsSnapshot, DragModifiersSnapshot, StagedGestureAction};
+use crate::gesture_session::GestureTermination;
+
+/// Release 常规 GUI 模式下拒绝测试注入接口时返回的稳定英文错误码。
+pub const TEST_INJECTORS_DISABLED_CODE: &str = "test_injectors_disabled_in_release";
 
 /// 节点语义快照。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -298,6 +305,246 @@ pub struct ActionOutcome {
     /// 若请求了快照，附带稳定后的语义树。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<TreeSnapshot>,
+}
+
+/// 控制面分阶段手势请求载荷（`POST /gesture`）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GestureRequest {
+    /// 要执行的分阶段手势动作。
+    pub action: StagedGestureAction,
+    /// 若动作目标为 `RawWindowPoint`，必须显式设为 `true` 才允许执行。
+    #[serde(default)]
+    pub allow_raw_coords: bool,
+}
+
+/// 控制面分阶段手势执行回执（`POST /gesture` 与 `GET /gesture/status`）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GestureOutcome {
+    /// 是否执行成功。
+    pub ok: bool,
+    /// 本步关联的活跃或刚结束手势会话 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// 本步动作名称。
+    pub action: String,
+    /// 本步结束时的窗口局部指针位置 `[x, y]`。
+    pub pointer: [f32; 2],
+    /// 本步推进的虚拟/逻辑毫秒数。
+    pub advanced_ms: u64,
+    /// 本步推进的帧数。
+    pub frames_stepped: usize,
+    /// 当前手势会话是否仍处于活跃态。
+    pub active: bool,
+    /// 若本步开启新会话前自动回滚了旧孤儿会话，附带其终止记录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preempted_orphan: Option<GestureTermination>,
+    /// 最近一次取消/超时/抢占终止记录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_termination: Option<GestureTermination>,
+    /// 本步结束时的只读拖拽诊断快照。
+    pub snapshot: DragDiagnosticsSnapshot,
+}
+
+/// 虚拟平台拖拽载荷描述（`POST /dnd`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DndPayloadSpec {
+    /// 本地文件路径列表。
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// 纯文本内容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// URL 地址。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// 虚拟进程强制完整性级别描述（`POST /dnd`）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DndIntegrityLevelSpec {
+    /// 低完整性级别。
+    Low,
+    /// 中完整性级别（标准桌面进程）。
+    Medium,
+    /// 高完整性级别（管理员提权进程）。
+    High,
+    /// 系统完整性级别。
+    System,
+}
+
+impl DndIntegrityLevelSpec {
+    /// 解析字符串完整性级别名。
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "low" => Ok(Self::Low),
+            "medium" | "med" => Ok(Self::Medium),
+            "high" | "elevated" => Ok(Self::High),
+            "system" => Ok(Self::System),
+            _ => Err(format!(
+                "invalid integrity level `{raw}` (expected `low`, `medium`, `high`, or `system`)"
+            )),
+        }
+    }
+}
+
+/// 虚拟系统级拖拽中断类型（`POST /dnd`）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DndInterruptSpec {
+    /// `Alt+Tab` 切窗中断。
+    AltTab,
+    /// 前台活动目标进程切换。
+    TargetSwitched,
+    /// 系统发送 `WM_CAPTURECHANGED` 失去捕获。
+    CaptureLost,
+    /// 拖拽期间右键取消。
+    RightClick,
+    /// 系统会话锁屏（`WTS_SESSION_LOCK`）。
+    Lock,
+}
+
+const fn default_to_external_process() -> bool {
+    true
+}
+
+/// 虚拟平台拖拽注入请求载荷（`POST /dnd`）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DndInjectSpec {
+    /// 注入外部拖入进入事件。
+    InjectEnter {
+        /// 屏幕物理 X 坐标。
+        #[serde(default)]
+        x: i32,
+        /// 屏幕物理 Y 坐标。
+        #[serde(default)]
+        y: i32,
+        /// 多形态拖拽载荷。
+        #[serde(default)]
+        payload: DndPayloadSpec,
+        /// 可选设置虚拟进程完整性级别。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        integrity: Option<DndIntegrityLevelSpec>,
+        /// 可选设置第三方外部遮挡窗开关。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occluded: Option<bool>,
+        /// 可选修饰键状态。
+        #[serde(default)]
+        modifiers: DragModifiersSnapshot,
+    },
+    /// 注入外部拖入移动事件。
+    InjectMove {
+        /// 屏幕物理 X 坐标。
+        #[serde(default)]
+        x: i32,
+        /// 屏幕物理 Y 坐标。
+        #[serde(default)]
+        y: i32,
+        /// 可选设置虚拟进程完整性级别。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        integrity: Option<DndIntegrityLevelSpec>,
+        /// 可选设置第三方外部遮挡窗开关。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occluded: Option<bool>,
+        /// 可选修饰键状态。
+        #[serde(default)]
+        modifiers: DragModifiersSnapshot,
+    },
+    /// 注入外部拖入释放投递事件。
+    InjectDrop {
+        /// 屏幕物理 X 坐标。
+        #[serde(default)]
+        x: i32,
+        /// 屏幕物理 Y 坐标。
+        #[serde(default)]
+        y: i32,
+        /// 多形态拖拽载荷。
+        #[serde(default)]
+        payload: DndPayloadSpec,
+        /// 可选设置虚拟进程完整性级别。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        integrity: Option<DndIntegrityLevelSpec>,
+        /// 可选设置第三方外部遮挡窗开关。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occluded: Option<bool>,
+        /// 可选修饰键状态。
+        #[serde(default)]
+        modifiers: DragModifiersSnapshot,
+    },
+    /// 注入外部拖入离开事件。
+    InjectLeave,
+    /// 注入系统级拖拽异常中断事件。
+    Interrupt {
+        /// 中断类型。
+        interrupt: DndInterruptSpec,
+        /// 对 `AltTab` / `TargetSwitched` 指示切往目标是否为外部进程（默认 `true`）。
+        #[serde(default = "default_to_external_process", alias = "toExternalProcess")]
+        to_external_process: bool,
+        /// 可选目标进程 ID。
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "targetProcessId")]
+        target_process_id: Option<u32>,
+    },
+}
+
+impl DndInjectSpec {
+    /// 返回稳定短名称，用于日志与复现记录。
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::InjectEnter { .. } => "inject-enter",
+            Self::InjectMove { .. } => "inject-move",
+            Self::InjectDrop { .. } => "inject-drop",
+            Self::InjectLeave => "inject-leave",
+            Self::Interrupt { .. } => "interrupt",
+        }
+    }
+}
+
+/// 虚拟平台拖拽注入执行回执（`POST /dnd`）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DndInjectOutcome {
+    /// 是否注入成功。
+    pub ok: bool,
+    /// 注入动作名称。
+    pub kind: String,
+    /// 当前模拟进程完整性级别名称。
+    pub process_integrity: String,
+    /// 当前第三方外部遮挡窗开关状态。
+    pub occluded_by_external: bool,
+    /// 当前模拟全局光标屏幕坐标 `[x, y]`。
+    pub cursor_screen: [i32; 2],
+    /// 当前队列中待消费的外部拖入事件数。
+    pub pending_drop_events: usize,
+    /// 当前队列中待消费的系统中断事件数。
+    pub pending_interrupts: usize,
+}
+
+/// 确定性虚拟时钟推进回执（`POST /clock/advance`）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClockAdvanceOutcome {
+    /// 是否推进成功。
+    pub ok: bool,
+    /// 当前窗口时钟模式。
+    pub mode: ClockMode,
+    /// 请求推进的毫秒数。
+    pub requested_ms: u64,
+    /// 实际拆分的固定帧步进次数。
+    pub steps: usize,
+    /// 本次基准帧步长（秒）。
+    pub frame_dt_secs: f32,
+    /// 本次累计推进的秒数。
+    pub total_secs: f64,
+    /// 推进完成后的时钟毫秒时间戳。
+    pub now_ms: u64,
+    /// 若推进时钟触发活跃手势租约超时自动回滚，附带终止记录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expired_gesture: Option<GestureTermination>,
 }
 
 /// 最小复现步骤记录。

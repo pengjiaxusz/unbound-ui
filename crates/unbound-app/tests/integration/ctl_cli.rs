@@ -145,3 +145,182 @@ fn ctl_cli_executes_all_subcommands_against_headless_host() {
     host.join().expect("join host");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn ctl_cli_executes_enhanced_gesture_dnd_clock_and_drag_status_with_dump_dir() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "unbound-ctl-cli-enhanced-{}-{nanos}",
+        std::process::id()
+    ));
+    let instances_dir = dir.join("instances");
+    let dump_dir = dir.join("gesture-dump");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let dir_bg = dir.clone();
+
+    let host = std::thread::spawn(move || {
+        let cfg = ControlPlaneConfig::default()
+            .with_app_name("ctl-cli-enhanced")
+            .with_runtime_dir(dir_bg);
+        let shot: ScreenshotCallback<CtlDemoApp> =
+            Box::new(|_rt| Ok((2, 2, vec![128u8; 2 * 2 * 4])));
+        run_headless_control_host(
+            CtlDemoApp,
+            cfg,
+            400,
+            300,
+            None,
+            Some(shot),
+            Some(stop_bg),
+        )
+        .expect("run headless host");
+    });
+
+    let manifest = (0..50)
+        .find_map(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            select_manifest(&instances_dir, Some("ctl-cli-enhanced"), None).ok()
+        })
+        .expect("discover manifest");
+    let addr = manifest.addr;
+    let tok = manifest.token.expect("token");
+    let dump_str = dump_dir.to_str().expect("dump dir str").to_owned();
+
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "--addr".to_owned(),
+            addr.clone(),
+            "--token".to_owned(),
+            tok.clone(),
+        ];
+        args.extend(extra.iter().map(|s| (*s).to_owned()));
+        run_ctl_args(&args, Some("ctl-cli-enhanced"))
+    };
+
+    // 1. 分阶段手势 + --dump-dir 编号落盘
+    run(&[
+        "gesture",
+        "begin",
+        "--node",
+        "9101",
+        "--anchor",
+        "center",
+        "--offset",
+        "2,-1",
+        "--dump-dir",
+        &dump_str,
+    ])
+    .expect("gesture begin");
+    run(&[
+        "gesture",
+        "move",
+        "--node",
+        "9101",
+        "--anchor",
+        "right-edge",
+        "--steps",
+        "3",
+        "--dump-dir",
+        &dump_str,
+    ])
+    .expect("gesture move");
+    run(&["gesture", "hover", "--ms", "120", "--dump-dir", &dump_str]).expect("gesture hover");
+    run(&["gesture", "modifier", "--alt", "--shift"]).expect("gesture modifier");
+    run(&["gesture", "key", "--key", "Tab", "--pressed", "true"]).expect("gesture key");
+    run(&["gesture", "wheel", "--wheel", "0,2"]).expect("gesture wheel");
+    run(&["--json", "drag", "status"]).expect("drag status mid-gesture");
+    run(&["gesture", "status"]).expect("gesture status");
+    run(&[
+        "gesture",
+        "move",
+        "--outside-window",
+        "1",
+        "--dx",
+        "40",
+        "--dy",
+        "0",
+    ])
+    .expect("gesture move outside-window");
+
+    // 原始坐标缺少 --allow-raw-coords 必须被拒绝
+    assert!(
+        run(&["gesture", "move", "--raw-window", "1", "--x", "50", "--y", "50"]).is_err(),
+        "raw coords without --allow-raw-coords must fail"
+    );
+    run(&[
+        "gesture",
+        "move",
+        "--raw-window",
+        "1",
+        "--x",
+        "50",
+        "--y",
+        "50",
+        "--allow-raw-coords",
+    ])
+    .expect("gesture move raw-window with flag");
+    run(&["gesture", "commit", "--dump-dir", &dump_str]).expect("gesture commit");
+
+    // 验证 cancel
+    run(&["gesture", "begin", "--node", "9101"]).expect("gesture begin for cancel");
+    run(&["gesture", "cancel"]).expect("gesture cancel");
+
+    // 验证 --dump-dir 落盘了编号 JSON 与 PNG 截图
+    assert!(dump_dir.join("step-001-begin.json").exists());
+    assert!(dump_dir.join("step-001-begin.png").exists());
+    assert!(dump_dir.join("step-002-move.json").exists());
+    assert!(dump_dir.join("step-003-hover.json").exists());
+    assert!(dump_dir.join("step-004-commit.json").exists());
+    let png_bytes = std::fs::read(dump_dir.join("step-001-begin.png")).expect("read step png");
+    assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    // 2. 虚拟平台拖拽注入与全部 5 类系统中断
+    run(&[
+        "dnd",
+        "inject-enter",
+        "--files",
+        "/tmp/a.png,/tmp/b.png",
+        "--il",
+        "high",
+        "--occluded",
+        "true",
+        "--x",
+        "120",
+        "--y",
+        "80",
+    ])
+    .expect("dnd inject-enter");
+    run(&["dnd", "inject-move", "--x", "140", "--y", "90", "--occluded", "false"])
+        .expect("dnd inject-move");
+    run(&[
+        "dnd",
+        "inject-drop",
+        "--text",
+        "hello",
+        "--url",
+        "https://example.com",
+        "--x",
+        "140",
+        "--y",
+        "90",
+    ])
+    .expect("dnd inject-drop");
+    run(&["dnd", "inject-leave"]).expect("dnd inject-leave");
+    run(&["dnd", "interrupt", "--alt-tab"]).expect("dnd interrupt alt-tab");
+    run(&["dnd", "interrupt", "--target-switched"]).expect("dnd interrupt target-switched");
+    run(&["dnd", "interrupt", "--capture-lost"]).expect("dnd interrupt capture-lost");
+    run(&["dnd", "interrupt", "--right-click"]).expect("dnd interrupt right-click");
+    run(&["dnd", "interrupt", "--lock"]).expect("dnd interrupt lock");
+
+    // 3. 虚拟时钟推进与只读拖拽状态
+    run(&["--json", "clock", "advance", "--ms", "250"]).expect("clock advance");
+    run(&["drag", "status"]).expect("drag status");
+
+    stop.store(true, Ordering::Relaxed);
+    host.join().expect("join host");
+    let _ = std::fs::remove_dir_all(dir);
+}
