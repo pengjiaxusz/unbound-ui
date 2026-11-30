@@ -319,7 +319,7 @@ fn split_pane_divider_staged_gesture_drag_and_snap_to_center() {
     let shared_clone = Arc::clone(&shared_ratio);
     let commits_clone = Arc::clone(&commit_log);
 
-    let mut harness = VirtualDesktopHarness::new_with_size(1000, 600, move |_, _| {
+    let mut harness = VirtualDesktopHarness::new_with_size(1000, 600, move |_: WindowId, _: &WindowConfig| {
         ControlledSplitApp {
             initial_ratio: 0.35,
             shared_ratio: Arc::clone(&shared_clone),
