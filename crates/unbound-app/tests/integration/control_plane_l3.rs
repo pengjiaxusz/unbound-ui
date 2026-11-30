@@ -532,9 +532,17 @@ fn headless_offscreen_multi_window_virtual_desktop_composite_screenshot() {
     let token = manifest.token.clone().expect("bearer token");
     let auth = format!("Bearer {token}");
 
-    let (st, status_body) = http_req(&addr, &auth, "GET", "/status", None);
-    assert_eq!(st, 200);
-    let status_json: Value = serde_json::from_str(&status_body).expect("status json");
+    // 等待多窗宿主完成全部 3 个虚拟桌面窗口向网关的初始同步注册。
+    let mut status_json: Value = Value::Null;
+    for _ in 0..80 {
+        let (st, status_body) = http_req(&addr, &auth, "GET", "/status", None);
+        assert_eq!(st, 200);
+        status_json = serde_json::from_str(&status_body).expect("status json");
+        if status_json["windows"].as_array().map(Vec::len) == Some(3) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
     assert_eq!(status_json["headless"], Value::Bool(true));
     assert_eq!(status_json["offscreen"], Value::Bool(true));
     assert_eq!(
