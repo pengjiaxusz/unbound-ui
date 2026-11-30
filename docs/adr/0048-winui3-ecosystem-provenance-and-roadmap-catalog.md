@@ -1,6 +1,6 @@
 # ADR-0048: WinUI 3 生态双层来历模型、规划注册表与全量清单自动生成
 
-Status: accepted
+Status: accepted（后续演进见 [ADR-0053](0053-showcase-controls-navigation-and-community-parity.md)）
 
 ## 背景
 

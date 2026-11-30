@@ -547,3 +547,17 @@ L4 真机交互式桌面下由非管理员（Medium IL）与管理员（High IL�
 **手势租约与真人抢占（Gesture Lease & Human Preemption）**：
 控制面有状态手势会话的防卡死安全机制，通过会话租约超时自动回滚以及真机物理输入或 `Esc` 即时抢占取消，确保脚本或 Agent 异常断连时不锁死界面。
 *避免使用*：无超时挂起手势、与真人争抢鼠标控制权
+
+## 展台导航解耦与社区 Parity 边界
+
+**Parity 覆盖边界（ParityCoverage）**：
+控件编译期元数据中用于声明其真机像素对照资格的枚举维度，区分具备真实 WinUI 3 / 社区 8.x NuGet 参考宿主的 `ReferenceBacked`、停留在旧代生态无原生包的 `NoUpstreamWinUi3Package`，以及由上层控件代为覆盖的 `InternalPrimitive`。
+*避免使用*：手写假人凑对照、未标注边界的遗漏清单
+
+**检视台锁屏滚动布局（Locked Viewport Inspector Layout）**：
+像素对照检视台占满窗口内容视口高度、顶部概览与筛选栏常驻吸顶、仅左侧用例列表区通过独立可视滚动条滚动而右侧舞台自适应剩余空间的布局契约，用于杜绝外层双滚动条与标题被滚出视口。
+*避免使用*：固定超长高度外层滚动、无滚动条纯滚轮裁剪列表
+
+**侧边栏视图切换器（Sidebar Grouping Switcher）**：
+展台壳层在侧边栏 `Controls` 区域顶部独立绘制的分段切换控件（`Category | Origin`）及轻量 `Planned` 显隐开关，将分组视角切换与 `NavigationView` 页面导航项彻底解耦，避免伪导航项污染高亮态与 `NavigationView` 真机对照契约。
+*避免使用*：把单选模式伪装成 NavigationViewItem
