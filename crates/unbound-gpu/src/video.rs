@@ -1247,6 +1247,14 @@ impl VideoSurfaceManager {
         self.surfaces.contains_key(&slot)
     }
 
+    /// 查询已绑定视频表面槽位的目标 RGBA8 图像视图与像素尺寸（供零拷贝 GPU 模糊复用）。
+    #[must_use]
+    pub(crate) fn slot_view_and_size(&self, slot: u32) -> Option<(vk::ImageView, u32, u32)> {
+        self.surfaces
+            .get(&slot)
+            .map(|surface| (surface.target_rgba.view, surface.width, surface.height))
+    }
+
     #[must_use]
     pub(crate) fn pending_destroys(&self) -> usize {
         self.deferred_destroys.len()

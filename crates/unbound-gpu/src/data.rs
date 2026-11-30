@@ -38,6 +38,8 @@ pub enum PrimType {
     Line = 7,
     /// 单图元程序化解析抗锯齿网格（次/主两级网格线由片元着色器求值）。
     ProceduralGrid = 8,
+    /// 任意填充三角形（顶点存放在 `GpuPayload::{p0, p1, p2}`，供任意多边形三角剖分使用）。
+    Triangle = 9,
 }
 
 impl PrimType {
@@ -52,6 +54,7 @@ impl PrimType {
             6 => Self::Shadow,
             7 => Self::Line,
             8 => Self::ProceduralGrid,
+            9 => Self::Triangle,
             _ => Self::RoundedRect,
         }
     }
@@ -510,11 +513,35 @@ pub enum ImageChannelMask {
 /// [`GpuPayload::flags`] 第 3 位：置位时忽略源纹理 Alpha 通道，以不透明方式预览图像。
 pub const IMAGE_FLAG_DISABLE_ALPHA: u32 = 1 << 3;
 
+/// 渐变载荷标志：置位时从 `GpuPayload::extra` 与 `GpuPayload::_reserved[0]` 读取直接 sRGB RGBA8 色标。
+pub const GRADIENT_FLAG_DIRECT_RGBA: u32 = 1 << 0;
+
+/// 三角形外边抗锯齿掩码：边 `p0 -> p1` 为多边形外轮廓边。
+pub const TRIANGLE_EDGE_AA_0: u32 = 1 << 0;
+/// 三角形外边抗锯齿掩码：边 `p1 -> p2` 为多边形外轮廓边。
+pub const TRIANGLE_EDGE_AA_1: u32 = 1 << 1;
+/// 三角形外边抗锯齿掩码：边 `p2 -> p0` 为多边形外轮廓边。
+pub const TRIANGLE_EDGE_AA_2: u32 = 1 << 2;
+/// 三角形全部三条边均开启抗锯齿。
+pub const TRIANGLE_EDGE_AA_ALL: u32 = TRIANGLE_EDGE_AA_0 | TRIANGLE_EDGE_AA_1 | TRIANGLE_EDGE_AA_2;
+
 /// 将 RGBA8 四字节打包为小端 `u32`（与 GLSL `unpackUnorm4x8` 字节序一致）。
 #[inline]
 #[must_use]
 pub const fn pack_rgba8(rgba: [u8; 4]) -> u32 {
     (rgba[0] as u32) | ((rgba[1] as u32) << 8) | ((rgba[2] as u32) << 16) | ((rgba[3] as u32) << 24)
+}
+
+/// 将小端打包的 `u32` 解包回 RGBA8 四字节数组。
+#[inline]
+#[must_use]
+pub const fn unpack_rgba8(packed: u32) -> [u8; 4] {
+    [
+        (packed & 0xFF) as u8,
+        ((packed >> 8) & 0xFF) as u8,
+        ((packed >> 16) & 0xFF) as u8,
+        ((packed >> 24) & 0xFF) as u8,
+    ]
 }
 
 /// 曲线、渐变、图像通道检视与程序化网格共用的 48B 载荷头。
@@ -604,6 +631,102 @@ impl GpuPayload {
     #[must_use]
     pub fn gradient_exponent(&self) -> f32 {
         self.p2[1]
+    }
+
+    /// 构造使用任意直接 sRGB RGBA8 双色的线性渐变载荷。
+    #[must_use]
+    pub fn gradient_linear_rgba(
+        from: [f32; 2],
+        to: [f32; 2],
+        start_rgba: [u8; 4],
+        end_rgba: [u8; 4],
+        exponent: f32,
+    ) -> Self {
+        Self::gradient_rgba(from, to, start_rgba, end_rgba, exponent)
+    }
+
+    /// 构造使用任意直接 sRGB RGBA8 双色的径向渐变载荷。
+    #[must_use]
+    pub fn gradient_radial_rgba(
+        center: [f32; 2],
+        radius: [f32; 2],
+        start_rgba: [u8; 4],
+        end_rgba: [u8; 4],
+        exponent: f32,
+    ) -> Self {
+        Self::gradient_rgba(center, radius, start_rgba, end_rgba, exponent)
+    }
+
+    fn gradient_rgba(
+        p0: [f32; 2],
+        p1: [f32; 2],
+        start_rgba: [u8; 4],
+        end_rgba: [u8; 4],
+        exponent: f32,
+    ) -> Self {
+        Self {
+            p0,
+            p1,
+            p2: [0.0, exponent],
+            line_width: 0.0,
+            extra: pack_rgba8(start_rgba),
+            flags: GRADIENT_FLAG_DIRECT_RGBA,
+            _reserved: [pack_rgba8(end_rgba), 0, 0],
+        }
+    }
+
+    /// 判断当前渐变载荷是否使用直接 RGBA8 双色编码。
+    #[must_use]
+    pub const fn is_direct_rgba_gradient(&self) -> bool {
+        (self.flags & GRADIENT_FLAG_DIRECT_RGBA) != 0
+    }
+
+    /// 提取直接 RGBA8 渐变色标（若非直接 RGBA8 渐变则返回 `None`）。
+    #[must_use]
+    pub const fn gradient_rgba_stops(&self) -> Option<([u8; 4], [u8; 4])> {
+        if self.is_direct_rgba_gradient() {
+            Some((unpack_rgba8(self.extra), unpack_rgba8(self._reserved[0])))
+        } else {
+            None
+        }
+    }
+
+    /// 构造严格像素级正方形程序化棋盘格载荷（自定义格长与双色，不随容器拉伸变形）。
+    #[must_use]
+    pub fn checkerboard(
+        origin_offset: [f32; 2],
+        cell_size: f32,
+        color_a: [u8; 4],
+        color_b: [u8; 4],
+    ) -> Self {
+        let clamped_cell = if cell_size.is_finite() {
+            cell_size.max(1.0)
+        } else {
+            8.0
+        };
+        Self {
+            p0: origin_offset,
+            p1: [clamped_cell, 0.0],
+            p2: [0.0, 0.0],
+            line_width: 0.0,
+            extra: pack_rgba8(color_a),
+            flags: pack_rgba8(color_b),
+            _reserved: [0; 3],
+        }
+    }
+
+    /// 构造任意填充三角形载荷（顶点位于图元局部空间，低 3 位 `flags` 标记外轮廓抗锯齿边）。
+    #[must_use]
+    pub fn triangle(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], exterior_edge_mask: u32) -> Self {
+        Self {
+            p0,
+            p1,
+            p2,
+            line_width: 0.0,
+            extra: 0,
+            flags: exterior_edge_mask & TRIANGLE_EDGE_AA_ALL,
+            _reserved: [0; 3],
+        }
     }
 
     /// 构造携带通道掩码与 Alpha 预览开关的图像采样载荷。
@@ -740,6 +863,12 @@ impl PrimFlags {
     /// WinUI 的复选框勾选标记由 Composition 几何绘制，参考截图中是一条硬边
     /// 折线（覆盖率只有 0 或 1）。普通曲线保留解析抗锯齿。
     pub const NO_AA: Self = Self(1 << 11);
+    /// `fill_token_or_uv` 直接携带小端 sRGB RGBA8 颜色，而非主题 LUT 令牌。
+    pub const DIRECT_RGBA_FILL: Self = Self(1 << 12);
+    /// `border_token_or_tex` 直接携带小端 sRGB RGBA8 边框/描边颜色，而非主题 LUT 令牌。
+    pub const DIRECT_RGBA_BORDER: Self = Self(1 << 13);
+    /// 使用 `extra_payload_idx` 中的程序化像素正方形棋盘格载荷填充。
+    pub const CHECKERBOARD: Self = Self(1 << 14);
 
     /// 任意渐变标记掩码。
     pub const GRADIENT_ANY: Self = Self(Self::GRADIENT_LINEAR.0 | Self::GRADIENT_RADIAL.0);
@@ -1239,6 +1368,67 @@ mod tests {
         assert_eq!(pl.p2, [1.0, 2.0]);
         assert_eq!(pl.extra, 0x4433_2211);
         assert_eq!(pl.flags, 0xDDCC_BBAA);
+        assert_eq!(size_of::<GpuPayload>(), 48);
+    }
+
+    #[test]
+    fn direct_rgba_flags_gradient_rgba_checkerboard_and_triangle_payloads_pack_cleanly() {
+        assert_eq!(PrimType::Triangle as u8, 9);
+        assert_eq!(PrimType::from_u8(9), PrimType::Triangle);
+        assert!(!PrimType::Triangle.is_text());
+
+        // 标志位互不重叠。
+        let new_flags = [
+            PrimFlags::DIRECT_RGBA_FILL,
+            PrimFlags::DIRECT_RGBA_BORDER,
+            PrimFlags::CHECKERBOARD,
+        ];
+        for flag in new_flags {
+            assert_eq!(flag.bits() & PrimFlags::SUB_ELEMENT_MASK.bits(), 0);
+            assert_eq!(flag.bits() & PrimFlags::GRADIENT_ANY.bits(), 0);
+            assert_eq!(flag.bits() & PrimFlags::NO_AA.bits(), 0);
+        }
+        assert_eq!(
+            PrimFlags::DIRECT_RGBA_FILL.bits() & PrimFlags::DIRECT_RGBA_BORDER.bits(),
+            0
+        );
+        assert_eq!(
+            PrimFlags::DIRECT_RGBA_FILL.bits() & PrimFlags::CHECKERBOARD.bits(),
+            0
+        );
+
+        // 直接 RGBA8 渐变载荷。
+        let start = [20, 40, 60, 255];
+        let end = [200, 180, 160, 128];
+        let g = GpuPayload::gradient_linear_rgba([0.0, 0.5], [1.0, 0.5], start, end, 1.0);
+        assert!(g.is_direct_rgba_gradient());
+        assert_eq!(g.gradient_rgba_stops(), Some((start, end)));
+        assert_eq!(g.gradient_exponent(), 1.0);
+
+        let token_g = GpuPayload::gradient_linear([0.0, 0.0], [1.0, 1.0], 2, 5, 1.0);
+        assert!(!token_g.is_direct_rgba_gradient());
+        assert_eq!(token_g.gradient_rgba_stops(), None);
+
+        // 棋盘格载荷。
+        let cb =
+            GpuPayload::checkerboard([2.0, 3.0], 12.0, [220, 220, 220, 255], [180, 180, 180, 255]);
+        assert_eq!(cb.p0, [2.0, 3.0]);
+        assert_eq!(cb.p1[0], 12.0);
+        assert_eq!(unpack_rgba8(cb.extra), [220, 220, 220, 255]);
+        assert_eq!(unpack_rgba8(cb.flags), [180, 180, 180, 255]);
+
+        // 三角形载荷。
+        let tri = GpuPayload::triangle(
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [5.0, 10.0],
+            TRIANGLE_EDGE_AA_0 | TRIANGLE_EDGE_AA_2,
+        );
+        assert_eq!(tri.p0, [0.0, 0.0]);
+        assert_eq!(tri.p1, [10.0, 0.0]);
+        assert_eq!(tri.p2, [5.0, 10.0]);
+        assert_eq!(tri.flags, TRIANGLE_EDGE_AA_0 | TRIANGLE_EDGE_AA_2);
+        assert_eq!(size_of::<GpuPrimitiveInstance>(), 64);
         assert_eq!(size_of::<GpuPayload>(), 48);
     }
 }

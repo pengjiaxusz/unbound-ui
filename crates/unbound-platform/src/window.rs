@@ -372,10 +372,11 @@ impl WindowConfig {
         self
     }
 
-    /// 设置幽灵窗的结构化用途标识。
+    /// 设置幽灵窗的结构化用途标识（同步写入配置与浮窗策略，保持双边一致）。
     #[must_use]
     pub const fn with_ghost_purpose(mut self, purpose: GhostPurpose) -> Self {
         self.ghost_purpose = Some(purpose);
+        self.floating_policy.ghost_purpose = Some(purpose);
         self
     }
 
@@ -391,6 +392,17 @@ impl WindowConfig {
     pub const fn ghost(mut self) -> Self {
         self.role = WindowRole::Ghost;
         self.floating_policy = FloatingWindowPolicy::ghost_default();
+        self.decorations = false;
+        self.resizable = false;
+        self
+    }
+
+    /// 配置为带明确用途标识的幽灵透明覆盖层（在多窗口协调器中按用途物理隔离）。
+    #[must_use]
+    pub const fn ghost_with_purpose(mut self, purpose: GhostPurpose) -> Self {
+        self.role = WindowRole::Ghost;
+        self.floating_policy = FloatingWindowPolicy::ghost_with_purpose(purpose);
+        self.ghost_purpose = Some(purpose);
         self.decorations = false;
         self.resizable = false;
         self

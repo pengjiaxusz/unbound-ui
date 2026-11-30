@@ -33,6 +33,60 @@ pub const MAX_ATLAS_LAYERS: u32 = 64;
 ///
 /// `0..EXTERNAL_TEXTURE_BASE` 为内部图集页；`48..304` 共 256 个扩展外部槽位在运行时通过
 /// [`crate::frame::Renderer::register_external_texture`] 或 [`crate::inspector::ExtendedExternalSlots`] 注册。
+/// 外部纹理采样过滤模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ExternalTextureFilter {
+    /// 双线性平滑过滤（默认，适合常规缩放与摄影图像）。
+    #[default]
+    Linear,
+    /// 最近邻点采样（适合高倍放大检视像素网格与像素画）。
+    Nearest,
+}
+
+impl ExternalTextureFilter {
+    /// 映射为对应的 Vulkan 过滤枚举。
+    #[inline]
+    #[must_use]
+    pub const fn vk_filter(self) -> vk::Filter {
+        match self {
+            Self::Linear => vk::Filter::LINEAR,
+            Self::Nearest => vk::Filter::NEAREST,
+        }
+    }
+
+    /// 映射为对应的 Vulkan Mipmap 过滤枚举。
+    #[inline]
+    #[must_use]
+    pub const fn vk_mipmap_mode(self) -> vk::SamplerMipmapMode {
+        match self {
+            Self::Linear => vk::SamplerMipmapMode::LINEAR,
+            Self::Nearest => vk::SamplerMipmapMode::NEAREST,
+        }
+    }
+}
+
+/// 外部纹理 UV 寻址模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextureAddressMode {
+    /// 超出 `[0, 1]` 的 UV 钳制到边缘纹素（默认）。
+    #[default]
+    ClampToEdge,
+    /// 超出 `[0, 1]` 的 UV 周期性重复平铺（零缝隙无限平铺）。
+    Repeat,
+}
+
+impl TextureAddressMode {
+    /// 映射为对应的 Vulkan 采样器寻址模式。
+    #[inline]
+    #[must_use]
+    pub const fn vk_address_mode(self) -> vk::SamplerAddressMode {
+        match self {
+            Self::ClampToEdge => vk::SamplerAddressMode::CLAMP_TO_EDGE,
+            Self::Repeat => vk::SamplerAddressMode::REPEAT,
+        }
+    }
+}
+
 pub const EXTERNAL_TEXTURE_BASE: u32 = 48;
 /// 为外部纹理预留的扩展 Bindless 槽位数量（256 槽，对齐 `inspector::EXTENDED_EXTERNAL_SLOTS`）。
 pub const EXTERNAL_TEXTURE_SLOTS: u32 = crate::inspector::EXTENDED_EXTERNAL_SLOTS;
@@ -253,7 +307,14 @@ pub struct Pipelines {
     graphics_shaders: GraphicsShaderModules,
     /// 按颜色附件格式懒缓存的 4 条窗口图形管线变体。
     format_cache: FormatPipelineCache<GraphicsPipelineSet>,
+    /// 默认线性过滤 + 边缘钳制采样器（`LINEAR` + `CLAMP_TO_EDGE`）。
     pub sampler: vk::Sampler,
+    /// 最近邻过滤 + 边缘钳制采样器（`NEAREST` + `CLAMP_TO_EDGE`，高倍像素检视用）。
+    pub sampler_nearest: vk::Sampler,
+    /// 线性过滤 + 无限重复采样器（`LINEAR` + `REPEAT`，无缝平铺用）。
+    pub sampler_linear_repeat: vk::Sampler,
+    /// 最近邻过滤 + 无限重复采样器（`NEAREST` + `REPEAT`，高倍平铺检视用）。
+    pub sampler_nearest_repeat: vk::Sampler,
     pub dummy_r8: DummyTexture,
     pub dummy_rgba: DummyTexture,
     /// 真实的 Bindless 图集；在渲染器安装前为 `None`。
@@ -588,20 +649,39 @@ impl Pipelines {
             )
             .map_err(GpuError::from)?;
 
-        // 采样器与占位纹理
-        let sampler = device
-            .create_sampler(
-                &vk::SamplerCreateInfo::default()
-                    .mag_filter(vk::Filter::LINEAR)
-                    .min_filter(vk::Filter::LINEAR)
-                    .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
-                    .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                    .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                    .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                    .max_lod(16.0),
-                None,
-            )
-            .map_err(GpuError::from)?;
+        // 采样器矩阵（Linear/Nearest × ClampToEdge/Repeat）与占位纹理
+        let create_tex_sampler = |filter: ExternalTextureFilter,
+                                  address: TextureAddressMode|
+         -> Result<vk::Sampler, GpuError> {
+            let vk_f = filter.vk_filter();
+            let vk_m = filter.vk_mipmap_mode();
+            let vk_a = address.vk_address_mode();
+            device
+                .create_sampler(
+                    &vk::SamplerCreateInfo::default()
+                        .mag_filter(vk_f)
+                        .min_filter(vk_f)
+                        .mipmap_mode(vk_m)
+                        .address_mode_u(vk_a)
+                        .address_mode_v(vk_a)
+                        .address_mode_w(vk_a)
+                        .max_lod(16.0),
+                    None,
+                )
+                .map_err(GpuError::from)
+        };
+        let sampler = create_tex_sampler(
+            ExternalTextureFilter::Linear,
+            TextureAddressMode::ClampToEdge,
+        )?;
+        let sampler_nearest = create_tex_sampler(
+            ExternalTextureFilter::Nearest,
+            TextureAddressMode::ClampToEdge,
+        )?;
+        let sampler_linear_repeat =
+            create_tex_sampler(ExternalTextureFilter::Linear, TextureAddressMode::Repeat)?;
+        let sampler_nearest_repeat =
+            create_tex_sampler(ExternalTextureFilter::Nearest, TextureAddressMode::Repeat)?;
 
         let dummy_r8 = create_dummy_texture(gpu, vk::Format::R8_UNORM)?;
         let dummy_rgba = create_dummy_texture(gpu, vk::Format::R8G8B8A8_UNORM)?;
@@ -629,6 +709,9 @@ impl Pipelines {
             graphics_shaders,
             format_cache,
             sampler,
+            sampler_nearest,
+            sampler_linear_repeat,
+            sampler_nearest_repeat,
             dummy_r8,
             dummy_rgba,
             atlases: None,
@@ -753,6 +836,28 @@ impl Pipelines {
     ///
     /// # Errors
     /// 当 `slot` 不属于外部槽位范围时返回 [`GpuError::InvalidArgument`]。
+    /// 按过滤模式与 UV 寻址模式选取对应的预创建 Vulkan 采样器句柄。
+    #[inline]
+    #[must_use]
+    pub const fn sampler_for(
+        &self,
+        filter: ExternalTextureFilter,
+        address_mode: TextureAddressMode,
+    ) -> vk::Sampler {
+        match (filter, address_mode) {
+            (ExternalTextureFilter::Linear, TextureAddressMode::ClampToEdge) => self.sampler,
+            (ExternalTextureFilter::Nearest, TextureAddressMode::ClampToEdge) => {
+                self.sampler_nearest
+            }
+            (ExternalTextureFilter::Linear, TextureAddressMode::Repeat) => {
+                self.sampler_linear_repeat
+            }
+            (ExternalTextureFilter::Nearest, TextureAddressMode::Repeat) => {
+                self.sampler_nearest_repeat
+            }
+        }
+    }
+
     pub fn bind_external_texture(
         &self,
         gpu: &Gpu,
@@ -937,6 +1042,9 @@ impl Pipelines {
         device.destroy_pipeline_layout(self.blur_layout, None);
         device.destroy_descriptor_set_layout(self.blur_set_layout, None);
         device.destroy_sampler(self.sampler, None);
+        device.destroy_sampler(self.sampler_nearest, None);
+        device.destroy_sampler(self.sampler_linear_repeat, None);
+        device.destroy_sampler(self.sampler_nearest_repeat, None);
         for tex in [&self.dummy_r8, &self.dummy_rgba] {
             device.destroy_image_view(tex.view, None);
             device.destroy_image(tex.image, None);
@@ -1366,5 +1474,42 @@ mod tests {
         assert_eq!(got_rgba_again, 20);
         assert_eq!(build_calls, 1);
         assert_eq!(cache.variant_count(), 1);
+    }
+
+    #[test]
+    fn external_texture_filter_and_address_mode_map_to_vulkan_enums() {
+        assert_eq!(
+            ExternalTextureFilter::default(),
+            ExternalTextureFilter::Linear
+        );
+        assert_eq!(
+            ExternalTextureFilter::Linear.vk_filter(),
+            vk::Filter::LINEAR
+        );
+        assert_eq!(
+            ExternalTextureFilter::Nearest.vk_filter(),
+            vk::Filter::NEAREST
+        );
+        assert_eq!(
+            ExternalTextureFilter::Linear.vk_mipmap_mode(),
+            vk::SamplerMipmapMode::LINEAR
+        );
+        assert_eq!(
+            ExternalTextureFilter::Nearest.vk_mipmap_mode(),
+            vk::SamplerMipmapMode::NEAREST
+        );
+
+        assert_eq!(
+            TextureAddressMode::default(),
+            TextureAddressMode::ClampToEdge
+        );
+        assert_eq!(
+            TextureAddressMode::ClampToEdge.vk_address_mode(),
+            vk::SamplerAddressMode::CLAMP_TO_EDGE
+        );
+        assert_eq!(
+            TextureAddressMode::Repeat.vk_address_mode(),
+            vk::SamplerAddressMode::REPEAT
+        );
     }
 }

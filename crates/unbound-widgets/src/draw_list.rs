@@ -5,11 +5,13 @@
 //! 直接打包为 [`GpuPrimitiveInstance`] 与 [`GpuPayload`] 并可选挂载单一 AABB 裁剪节点。
 
 use unbound_gpu::data::{
-    GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimType, SubElement, CLIP_NONE,
+    pack_rgba8, BlendMode, GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType,
+    SubElement, CLIP_NONE, TRIANGLE_EDGE_AA_0, TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
+use crate::surface_fill::GradientDirection;
 use crate::{primitive, WidgetOutput};
 
 /// 单条 2D 批量绘制命令（坐标均相对于容器 `bounds.origin`）。
@@ -55,6 +57,32 @@ pub enum Draw2dCommand {
         fill: Token,
         stroke: Token,
         stroke_width: f32,
+        opacity: f32,
+    },
+    /// 半透明任意简单多边形填充（支持凸/凹多边形与直接 sRGB RGBA8 颜色）。
+    FillPolygon {
+        points: Vec<Vec2>,
+        color: [u8; 4],
+        opacity: f32,
+    },
+    /// 四向自定义双色 GPU 渐变矩形。
+    GradientRect {
+        rect: Rect,
+        direction: GradientDirection,
+        start_rgba: [u8; 4],
+        end_rgba: [u8; 4],
+        exponent: f32,
+        radii: [f32; 4],
+        opacity: f32,
+    },
+    /// 严格像素级正方形程序化棋盘格矩形。
+    CheckerboardRect {
+        rect: Rect,
+        cell_size: f32,
+        color_a: [u8; 4],
+        color_b: [u8; 4],
+        origin_offset: Vec2,
+        radii: [f32; 4],
         opacity: f32,
     },
 }
@@ -122,7 +150,55 @@ impl Draw2dCommand {
         }
     }
 
-    /// 为矩形、圆角矩形或圆形附加描边颜色与线宽（直线与折线保持不变）。
+    /// 构造默认不透明度 `1.0` 的任意多边形填充命令（支持直接 RGBA8 半透明颜色）。
+    #[must_use]
+    pub fn fill_polygon(points: Vec<Vec2>, color: [u8; 4]) -> Self {
+        Self::FillPolygon {
+            points,
+            color,
+            opacity: 1.0,
+        }
+    }
+
+    /// 构造默认不透明度 `1.0` 的四向自定义双色渐变矩形命令。
+    #[must_use]
+    pub const fn gradient_rect(
+        rect: Rect,
+        direction: GradientDirection,
+        start_rgba: [u8; 4],
+        end_rgba: [u8; 4],
+    ) -> Self {
+        Self::GradientRect {
+            rect,
+            direction,
+            start_rgba,
+            end_rgba,
+            exponent: 1.0,
+            radii: [0.0; 4],
+            opacity: 1.0,
+        }
+    }
+
+    /// 构造默认不透明度 `1.0` 的像素级正方形程序化棋盘格矩形命令。
+    #[must_use]
+    pub const fn checkerboard_rect(
+        rect: Rect,
+        cell_size: f32,
+        color_a: [u8; 4],
+        color_b: [u8; 4],
+    ) -> Self {
+        Self::CheckerboardRect {
+            rect,
+            cell_size,
+            color_a,
+            color_b,
+            origin_offset: Vec2::ZERO,
+            radii: [0.0; 4],
+            opacity: 1.0,
+        }
+    }
+
+    /// 为矩形、圆角矩形或圆形附加描边颜色与线宽（其他命令保持不变）。
     #[must_use]
     pub fn with_stroke(mut self, stroke: Token, stroke_width: f32) -> Self {
         match &mut self {
@@ -144,7 +220,11 @@ impl Draw2dCommand {
                 *s = stroke;
                 *w = stroke_width;
             }
-            Self::Line { .. } | Self::Polyline { .. } => {}
+            Self::Line { .. }
+            | Self::Polyline { .. }
+            | Self::FillPolygon { .. }
+            | Self::GradientRect { .. }
+            | Self::CheckerboardRect { .. } => {}
         }
         self
     }
@@ -157,7 +237,10 @@ impl Draw2dCommand {
             | Self::RoundedRect { opacity: o, .. }
             | Self::Line { opacity: o, .. }
             | Self::Polyline { opacity: o, .. }
-            | Self::Circle { opacity: o, .. } => {
+            | Self::Circle { opacity: o, .. }
+            | Self::FillPolygon { opacity: o, .. }
+            | Self::GradientRect { opacity: o, .. }
+            | Self::CheckerboardRect { opacity: o, .. } => {
                 *o = opacity;
             }
         }
@@ -336,6 +419,126 @@ pub fn emit_draw_list(
                     );
                 }
             }
+            Draw2dCommand::FillPolygon {
+                points,
+                color,
+                opacity,
+            } => {
+                emit_filled_polygon(
+                    &mut output,
+                    origin,
+                    points,
+                    *color,
+                    *opacity,
+                    z_base,
+                    clip_idx,
+                );
+            }
+            Draw2dCommand::GradientRect {
+                rect,
+                direction,
+                start_rgba,
+                end_rgba,
+                exponent,
+                radii,
+                opacity,
+            } => {
+                if rect.width() <= 0.0 || rect.height() <= 0.0 || *opacity <= 0.0 {
+                    continue;
+                }
+                let world_rect = Rect::new(
+                    origin.x + rect.origin.x,
+                    origin.y + rect.origin.y,
+                    rect.width(),
+                    rect.height(),
+                );
+                let (p0, p1) = direction.normalized_endpoints();
+                let exp = if exponent.is_finite() && *exponent > 0.0 {
+                    *exponent
+                } else {
+                    1.0
+                };
+                let payload = match direction {
+                    GradientDirection::Radial => {
+                        GpuPayload::gradient_radial_rgba(p0, p1, *start_rgba, *end_rgba, exp)
+                    }
+                    GradientDirection::Horizontal
+                    | GradientDirection::Vertical
+                    | GradientDirection::Diagonal => {
+                        GpuPayload::gradient_linear_rgba(p0, p1, *start_rgba, *end_rgba, exp)
+                    }
+                };
+                let payload_idx = u32::try_from(output.payloads.len()).unwrap_or(u32::MAX);
+                output.payloads.push(payload);
+                let mut prim = primitive::instance(
+                    world_rect,
+                    *radii,
+                    Token::NONE,
+                    Token::NONE,
+                    0.0,
+                    0.0,
+                    PrimType::RoundedRect,
+                    SubElement::Background,
+                    z_base,
+                );
+                prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+                    PrimType::RoundedRect,
+                    BlendMode::Normal,
+                    PrimFlags::with_sub(SubElement::Background, direction.prim_flag()).bits(),
+                );
+                prim.extra_payload_idx = payload_idx;
+                prim.clip_idx = clip_idx;
+                prim.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(z_base, opacity.clamp(0.0, 1.0));
+                output.primitives.push(prim);
+            }
+            Draw2dCommand::CheckerboardRect {
+                rect,
+                cell_size,
+                color_a,
+                color_b,
+                origin_offset,
+                radii,
+                opacity,
+            } => {
+                if rect.width() <= 0.0 || rect.height() <= 0.0 || *opacity <= 0.0 {
+                    continue;
+                }
+                let world_rect = Rect::new(
+                    origin.x + rect.origin.x,
+                    origin.y + rect.origin.y,
+                    rect.width(),
+                    rect.height(),
+                );
+                let payload_idx = u32::try_from(output.payloads.len()).unwrap_or(u32::MAX);
+                output.payloads.push(GpuPayload::checkerboard(
+                    [origin_offset.x, origin_offset.y],
+                    *cell_size,
+                    *color_a,
+                    *color_b,
+                ));
+                let mut prim = primitive::instance(
+                    world_rect,
+                    *radii,
+                    Token::NONE,
+                    Token::NONE,
+                    0.0,
+                    0.0,
+                    PrimType::RoundedRect,
+                    SubElement::Background,
+                    z_base,
+                );
+                prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+                    PrimType::RoundedRect,
+                    BlendMode::Normal,
+                    PrimFlags::with_sub(SubElement::Background, PrimFlags::CHECKERBOARD).bits(),
+                );
+                prim.extra_payload_idx = payload_idx;
+                prim.clip_idx = clip_idx;
+                prim.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(z_base, opacity.clamp(0.0, 1.0));
+                output.primitives.push(prim);
+            }
         }
     }
 
@@ -439,6 +642,228 @@ fn emit_segment(
     prim.extra_payload_idx = payload_idx;
     prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_base, opacity.clamp(0.0, 1.0));
     output.primitives.push(prim);
+}
+
+/// 2D 向量叉积 `(b - a) × (c - a)`。
+#[inline]
+fn cross2d(a: Vec2, b: Vec2, c: Vec2) -> f32 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+/// 计算简单多边形的 2 倍有向面积（逆时针为正、顺时针为负）。
+#[must_use]
+fn signed_area2(points: &[Vec2]) -> f32 {
+    let n = points.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0f32;
+    for i in 0..n {
+        let p = points[i];
+        let q = points[(i + 1) % n];
+        sum += p.x * q.y - q.x * p.y;
+    }
+    sum
+}
+
+/// 判断点 `p` 是否严格位于或落于逆时针三角形 `(a, b, c)` 内部（排除顶点重合）。
+#[inline]
+fn point_in_ccw_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+    let c0 = cross2d(a, b, p);
+    let c1 = cross2d(b, c, p);
+    let c2 = cross2d(c, a, p);
+    c0 >= -1e-5 && c1 >= -1e-5 && c2 >= -1e-5
+}
+
+/// 使用耳切法（Ear Clipping）将任意简单多边形（凸或凹）剖分为互不重叠的三角形索引列表。
+///
+/// 自动清理相邻重复点并兼容顺时针与逆时针绕序；退化（少于 3 个有效顶点或面积近似为零）时返回空。
+#[must_use]
+pub fn triangulate_polygon(points: &[Vec2]) -> Vec<[usize; 3]> {
+    // 过滤非有限坐标与相邻重复顶点。
+    let mut ring: Vec<usize> = Vec::with_capacity(points.len());
+    for (idx, pt) in points.iter().enumerate() {
+        if !pt.x.is_finite() || !pt.y.is_finite() {
+            continue;
+        }
+        if let Some(&prev_idx) = ring.last() {
+            let prev = points[prev_idx];
+            if (pt.x - prev.x).hypot(pt.y - prev.y) < 1e-5 {
+                continue;
+            }
+        }
+        ring.push(idx);
+    }
+    while ring.len() > 1 {
+        let first = points[ring[0]];
+        let last = points[*ring.last().unwrap()];
+        if (first.x - last.x).hypot(first.y - last.y) < 1e-5 {
+            ring.pop();
+        } else {
+            break;
+        }
+    }
+    if ring.len() < 3 {
+        return Vec::new();
+    }
+
+    let cleaned_pts: Vec<Vec2> = ring.iter().map(|&i| points[i]).collect();
+    let area2 = signed_area2(&cleaned_pts);
+    if area2.abs() < 1e-5 {
+        return Vec::new();
+    }
+    if area2 < 0.0 {
+        ring.reverse();
+    }
+
+    let mut triangles = Vec::with_capacity(ring.len().saturating_sub(2));
+    let mut guard = ring.len() * ring.len() + 8;
+
+    while ring.len() > 3 && guard > 0 {
+        guard -= 1;
+        let len = ring.len();
+        let mut ear_found = false;
+        for i in 0..len {
+            let prev = ring[(i + len - 1) % len];
+            let curr = ring[i];
+            let next = ring[(i + 1) % len];
+            let a = points[prev];
+            let b = points[curr];
+            let c = points[next];
+            if cross2d(a, b, c) <= 1e-5 {
+                continue;
+            }
+            let mut has_interior_vertex = false;
+            for &other in &ring {
+                if other == prev || other == curr || other == next {
+                    continue;
+                }
+                if point_in_ccw_triangle(points[other], a, b, c) {
+                    has_interior_vertex = true;
+                    break;
+                }
+            }
+            if !has_interior_vertex {
+                triangles.push([prev, curr, next]);
+                ring.remove(i);
+                ear_found = true;
+                break;
+            }
+        }
+        if !ear_found {
+            // 存在共线顶点时剥离一个面积接近零的顶点以继续推进。
+            let mut removed_collinear = false;
+            for i in 0..len {
+                let prev = ring[(i + len - 1) % len];
+                let curr = ring[i];
+                let next = ring[(i + 1) % len];
+                if cross2d(points[prev], points[curr], points[next]).abs() <= 1e-5 {
+                    ring.remove(i);
+                    removed_collinear = true;
+                    break;
+                }
+            }
+            if !removed_collinear {
+                // 极端自交输入回退为扇形收尾，避免死循环。
+                break;
+            }
+        }
+    }
+
+    if ring.len() == 3 {
+        let [i0, i1, i2] = [ring[0], ring[1], ring[2]];
+        if cross2d(points[i0], points[i1], points[i2]).abs() > 1e-5 {
+            triangles.push([i0, i1, i2]);
+        }
+    }
+    triangles
+}
+
+/// 判断无向边 `(u, v)` 是否位于原始闭合多边形的外轮廓上。
+#[inline]
+fn is_polygon_boundary_edge(u: usize, v: usize, vertex_count: usize) -> bool {
+    if vertex_count < 3 {
+        return false;
+    }
+    let diff = u.abs_diff(v);
+    diff == 1 || diff == vertex_count - 1
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_filled_polygon(
+    output: &mut WidgetOutput,
+    origin: Vec2,
+    points: &[Vec2],
+    color: [u8; 4],
+    opacity: f32,
+    z_base: u16,
+    clip_idx: u32,
+) {
+    if points.len() < 3 || color[3] == 0 || opacity <= 0.0 {
+        return;
+    }
+    let triangles = triangulate_polygon(points);
+    if triangles.is_empty() {
+        return;
+    }
+    let packed_rgba = pack_rgba8(color);
+    let clamped_opacity = opacity.clamp(0.0, 1.0);
+    let vertex_count = points.len();
+    output.primitives.reserve(triangles.len());
+    output.payloads.reserve(triangles.len());
+
+    for [i0, i1, i2] in triangles {
+        let a = origin + points[i0];
+        let b = origin + points[i1];
+        let c = origin + points[i2];
+        let min_x = a.x.min(b.x).min(c.x) - 1.0;
+        let min_y = a.y.min(b.y).min(c.y) - 1.0;
+        let max_x = a.x.max(b.x).max(c.x) + 1.0;
+        let max_y = a.y.max(b.y).max(c.y) + 1.0;
+        let size_x = max_x - min_x;
+        let size_y = max_y - min_y;
+        if size_x <= 0.0 || size_y <= 0.0 {
+            continue;
+        }
+        let mut edge_mask = 0u32;
+        if is_polygon_boundary_edge(i0, i1, vertex_count) {
+            edge_mask |= TRIANGLE_EDGE_AA_0;
+        }
+        if is_polygon_boundary_edge(i1, i2, vertex_count) {
+            edge_mask |= TRIANGLE_EDGE_AA_1;
+        }
+        if is_polygon_boundary_edge(i2, i0, vertex_count) {
+            edge_mask |= TRIANGLE_EDGE_AA_2;
+        }
+        let payload_idx = u32::try_from(output.payloads.len()).unwrap_or(u32::MAX);
+        output.payloads.push(GpuPayload::triangle(
+            [a.x - min_x, a.y - min_y],
+            [b.x - min_x, b.y - min_y],
+            [c.x - min_x, c.y - min_y],
+            edge_mask,
+        ));
+        let mut prim = primitive::instance(
+            Rect::new(min_x, min_y, size_x, size_y),
+            [0.0; 4],
+            Token::NONE,
+            Token::NONE,
+            0.0,
+            0.0,
+            PrimType::Triangle,
+            SubElement::Content,
+            z_base,
+        );
+        prim.fill_token_or_uv = packed_rgba;
+        prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+            PrimType::Triangle,
+            BlendMode::Normal,
+            PrimFlags::with_sub(SubElement::Content, PrimFlags::DIRECT_RGBA_FILL).bits(),
+        );
+        prim.clip_idx = clip_idx;
+        prim.extra_payload_idx = payload_idx;
+        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_base, clamped_opacity);
+        output.primitives.push(prim);
+    }
 }
 
 #[cfg(test)]
@@ -578,5 +1003,81 @@ mod tests {
         assert_eq!(out.primitives.len(), 1100);
         assert_eq!(out.payloads.len(), 300);
         assert_eq!(out.clips.len(), 1);
+    }
+
+    #[test]
+    fn fill_polygon_triangulates_convex_and_concave_shapes_with_direct_rgba() {
+        let bounds = Rect::new(10.0, 20.0, 200.0, 200.0);
+        // 凹 L 形 6 边形（顺时针绕序），应剖分为 4 个互不重叠三角形。
+        let l_shape = vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(80.0, 0.0),
+            Vec2::new(80.0, 20.0),
+            Vec2::new(20.0, 20.0),
+            Vec2::new(20.0, 80.0),
+            Vec2::new(0.0, 80.0),
+        ];
+        let tris = triangulate_polygon(&l_shape);
+        assert_eq!(tris.len(), 4);
+        // 校验三角剖分总面积精确等于 L 形真实面积：80*20 + 20*60 = 2800。
+        let total_area: f32 = tris
+            .iter()
+            .map(|&[i0, i1, i2]| cross2d(l_shape[i0], l_shape[i1], l_shape[i2]).abs() * 0.5)
+            .sum();
+        assert!((total_area - 2800.0).abs() < 1e-2);
+
+        let rgba = [255, 64, 128, 128];
+        let cmds = vec![Draw2dCommand::fill_polygon(l_shape, rgba).with_opacity(0.6)];
+        let out = emit_draw_list(bounds, &cmds, 77, true);
+        assert_eq!(out.primitives.len(), 4);
+        assert_eq!(out.payloads.len(), 4);
+        for (idx, prim) in out.primitives.iter().enumerate() {
+            assert_eq!(prim.prim_type(), PrimType::Triangle);
+            assert!(WidgetOutput::primitive_uses_payload(prim));
+            assert_eq!(prim.fill_token_or_uv, pack_rgba8(rgba));
+            let (_, _, flags) = GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
+            assert_ne!(flags & PrimFlags::DIRECT_RGBA_FILL.bits(), 0);
+            assert_eq!(prim.extra_payload_idx, idx as u32);
+            assert_eq!(prim.clip_idx, 0);
+            assert_eq!(prim.depth_u16(), 77);
+        }
+
+        // 退化多边形（少于 3 点或透明色）应跳过发射。
+        let degenerate = vec![
+            Draw2dCommand::fill_polygon(vec![Vec2::ZERO, Vec2::new(10.0, 0.0)], rgba),
+            Draw2dCommand::fill_polygon(
+                vec![Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(0.0, 10.0)],
+                [255, 0, 0, 0],
+            ),
+        ];
+        assert!(emit_draw_list(bounds, &degenerate, 10, false)
+            .primitives
+            .is_empty());
+    }
+
+    #[test]
+    fn emits_gradient_rect_and_checkerboard_rect_commands_in_draw_list() {
+        let bounds = Rect::new(0.0, 0.0, 300.0, 200.0);
+        let cmds = vec![
+            Draw2dCommand::gradient_rect(
+                Rect::new(0.0, 0.0, 120.0, 80.0),
+                GradientDirection::Diagonal,
+                [10, 20, 30, 255],
+                [240, 230, 220, 255],
+            ),
+            Draw2dCommand::checkerboard_rect(
+                Rect::new(130.0, 0.0, 120.0, 80.0),
+                12.0,
+                [200, 200, 200, 255],
+                [140, 140, 140, 255],
+            ),
+        ];
+        let out = emit_draw_list(bounds, &cmds, 50, false);
+        assert_eq!(out.primitives.len(), 2);
+        assert_eq!(out.payloads.len(), 2);
+        assert!(out.payloads[0].is_direct_rgba_gradient());
+        assert_eq!(out.payloads[1].p1[0], 12.0);
+        assert!(WidgetOutput::primitive_uses_payload(&out.primitives[0]));
+        assert!(WidgetOutput::primitive_uses_payload(&out.primitives[1]));
     }
 }

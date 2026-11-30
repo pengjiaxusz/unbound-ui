@@ -44,8 +44,10 @@ void main() {
     // 容器必须满足双重不透明：图元自身不透明度与填充主题色的 alpha 均须为 1。
     // 半透明面板不得拥有核心，否则会遮挡本应与之混合的后方内容。
     float opacity = float(p.z_opacity & 0xFFFFu) / 65535.0;
-    vec4 fill = theme_color(p.fill);
+    uint flags = (p.type_flags >> 16) & 0xFFFFu;
+    vec4 fill = resolve_color(p.fill, (flags & FLAG_DIRECT_RGBA_FILL) != 0u);
     bool eligible = (p.type_flags & 0xFFu) == PRIM_ROUNDED_RECT
+        && (flags & (FLAG_GRADIENT_ANY | FLAG_CHECKERBOARD)) == 0u
         && opacity >= 0.999
         && fill.a >= 0.999
         && p.clip_idx == CLIP_NONE

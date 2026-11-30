@@ -1,17 +1,21 @@
 //! 运行时覆盖层栈与焦点陷阱管理器。
 //!
-//! 封装 [`OverlayStack`]，协调 [`FocusManager`] 焦点陷阱、点击外部轻关闭、
-//! `Escape` 关闭以及将焦点归还至触发元素。
+//! 封装 [`OverlayStack`] 与不依赖焦点链的确定性 [`OverlayHub`]，协调 [`FocusManager`]
+//! 焦点陷阱、点击外部轻关闭、按 [`OverlayEscapeFilter`] 过滤的 `Escape` 逐层退栈
+//! 以及将焦点归还至触发元素。
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_input::{FocusCause, FocusManager};
 use unbound_math::Vec2;
-use unbound_widgets::overlay::{OverlayEntry, OverlayStack};
+use unbound_widgets::overlay::{
+    OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayLayerKind, OverlayStack,
+};
 
-/// 协调已打开的覆盖层、模态焦点陷阱与焦点恢复。
+/// 协调已打开的覆盖层、确定性 [`OverlayHub`] 退栈表、模态焦点陷阱与焦点恢复。
 #[derive(Debug, Default)]
 pub struct OverlayManager {
     stack: OverlayStack,
+    hub: OverlayHub,
     return_focus: Vec<(u64, Option<u64>)>,
     dismissed: FxHashSet<u64>,
 }
@@ -34,6 +38,41 @@ impl OverlayManager {
         &mut self.stack
     }
 
+    /// 借用确定性分层退栈注册表 [`OverlayHub`]。
+    #[must_use]
+    pub fn hub(&self) -> &OverlayHub {
+        &self.hub
+    }
+
+    /// 可变借用确定性分层退栈注册表 [`OverlayHub`]。
+    pub fn hub_mut(&mut self) -> &mut OverlayHub {
+        &mut self.hub
+    }
+
+    /// 向 [`OverlayHub`] 注册一个不依赖焦点链的浮层条目，返回其注册序号。
+    pub fn register_hub_overlay(&mut self, id: u64, kind: OverlayLayerKind) -> u64 {
+        self.dismissed.remove(&id);
+        self.hub.register(id, kind)
+    }
+
+    /// 向 [`OverlayHub`] 注册带显式优先级与 `Esc` 消费开关的浮层条目，返回其注册序号。
+    pub fn register_hub_overlay_with_escape(
+        &mut self,
+        id: u64,
+        kind: OverlayLayerKind,
+        priority: i32,
+        escape_dismissible: bool,
+    ) -> u64 {
+        self.dismissed.remove(&id);
+        self.hub
+            .register_with_escape(id, kind, priority, escape_dismissible)
+    }
+
+    /// 从 [`OverlayHub`] 注销指定浮层。
+    pub fn unregister_hub_overlay(&mut self, id: u64) -> bool {
+        self.hub.unregister(id)
+    }
+
     /// 当前是否存在模态覆盖层正在捕获焦点并锁定背景滚动。
     #[must_use]
     pub fn is_modal_active(&self) -> bool {
@@ -46,41 +85,72 @@ impl OverlayManager {
     /// 确保 `stack.entries().len()` 与返回焦点记录严格有界。
     pub fn open(&mut self, entry: OverlayEntry, focus: &mut FocusManager) -> u64 {
         let node = entry.node;
+        let layer_kind = OverlayLayerKind::from(entry.kind);
         self.dismissed.remove(&node);
         let prev = focus.focused();
         if !self.stack.contains(node) {
             self.return_focus.push((node, prev));
         }
         let key = self.stack.push(entry);
+        let _ = self.hub.register(node, layer_kind);
         self.sync_focus_trap(focus);
         key
     }
 
     /// 按 `node` 关闭指定覆盖层，恢复其触发元素焦点并更新陷阱。
     pub fn close(&mut self, node: u64, focus: &mut FocusManager) -> bool {
-        if !self.stack.close(node) {
+        let closed_stack = self.stack.close(node);
+        let closed_hub = self.hub.unregister(node);
+        if !closed_stack && !closed_hub {
             return false;
         }
         self.dismissed.insert(node);
-        self.restore_and_sync(node, focus);
+        if closed_stack {
+            self.restore_and_sync(node, focus);
+        }
         true
     }
 
     /// 处理 `point` 处的主指针按下事件，若点击落在最顶层可轻关闭覆盖层之外则将其关闭。
-    ///
     pub fn handle_pointer_down(&mut self, point: Vec2, focus: &mut FocusManager) -> Option<u64> {
         let closed = self.stack.close_outside(point)?;
+        self.hub.unregister(closed);
         self.dismissed.insert(closed);
         self.restore_and_sync(closed, focus);
         Some(closed)
     }
 
-    /// 处理 `Escape` 键，关闭最顶层可按 Esc 关闭的覆盖层并恢复焦点。
+    /// 处理 `Escape` 键：按默认 [`OverlayEscapeFilter::TransientOnly`] 过滤，
+    /// 跳过常驻浮层（`Persistent`），关闭最顶层临时弹层并恢复焦点。
     pub fn handle_escape(&mut self, focus: &mut FocusManager) -> Option<u64> {
-        let closed = self.stack.close_on_escape()?;
-        self.dismissed.insert(closed);
-        self.restore_and_sync(closed, focus);
-        Some(closed)
+        self.handle_escape_with_filter(OverlayEscapeFilter::TransientOnly, focus)
+    }
+
+    /// 按指定 [`OverlayEscapeFilter`] 确定性关闭最顶层匹配的浮层（不依赖焦点链）。
+    ///
+    /// 若不存在匹配浮层（例如仅存在 `Persistent` 常驻浮层或栈为空），返回 `None` 以便 `Esc` 透传。
+    pub fn handle_escape_with_filter(
+        &mut self,
+        filter: OverlayEscapeFilter,
+        focus: &mut FocusManager,
+    ) -> Option<u64> {
+        if let Some(entry) = self.hub.dismiss_top_on_escape(filter) {
+            let closed = entry.id;
+            let closed_stack = self.stack.close(closed);
+            self.dismissed.insert(closed);
+            if closed_stack {
+                self.restore_and_sync(closed, focus);
+            }
+            return Some(closed);
+        }
+        // 兼容直接经 `stack_mut().push(...)` 写入但未同步注册至 `hub` 的调用路径。
+        if filter == OverlayEscapeFilter::TransientOnly {
+            let closed = self.stack.close_on_escape()?;
+            self.dismissed.insert(closed);
+            self.restore_and_sync(closed, focus);
+            return Some(closed);
+        }
+        None
     }
 
     /// 清理锚点已不存在的覆盖层并更新焦点陷阱。
@@ -89,8 +159,14 @@ impl OverlayManager {
         valid: impl FnMut(u64) -> bool,
         focus: &mut FocusManager,
     ) -> usize {
+        let before_nodes: Vec<u64> = self.stack.entries().iter().map(|e| e.node).collect();
         let removed = self.stack.prune_anchors(valid);
         if removed > 0 {
+            for node in before_nodes {
+                if !self.stack.contains(node) {
+                    self.hub.unregister(node);
+                }
+            }
             self.return_focus
                 .retain(|(node, _)| self.stack.contains(*node));
             self.sync_focus_trap(focus);
@@ -194,6 +270,7 @@ mod tests {
         let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
         assert_eq!(pruned, 1);
         assert!(!manager.stack().contains(MENU_KEY));
+        assert!(!manager.hub().contains(MENU_KEY));
     }
 
     #[test]
@@ -205,9 +282,42 @@ mod tests {
             let _ = manager.open(OverlayEntry::modal(77, bounds, Vec::new()), &mut focus);
         }
         assert_eq!(manager.stack().entries().len(), 1);
+        assert_eq!(manager.hub().len(), 1);
         assert_eq!(
             manager.stack().entries()[0].bounds,
             Rect::new(79.0, 40.0, 380.0, 300.0)
         );
+    }
+
+    #[test]
+    fn overlay_hub_escape_is_focus_independent_and_passes_through_persistent_panels() {
+        let mut manager = OverlayManager::new();
+        // 故意保持 FocusManager 无任何焦点，验证退栈完全不依赖焦点链。
+        let mut focus = FocusManager::new(unbound_input::FocusConfig::default());
+        assert_eq!(focus.focused(), None);
+
+        const INFO_PANEL: u64 = 101;
+        const PREVIEW_OVERLAY: u64 = 102;
+        const POPUP_MENU: u64 = 103;
+        const INSPECTOR_HUD: u64 = 104;
+
+        manager.register_hub_overlay(INFO_PANEL, OverlayLayerKind::Persistent);
+        manager.register_hub_overlay(PREVIEW_OVERLAY, OverlayLayerKind::Transient);
+        manager.register_hub_overlay(POPUP_MENU, OverlayLayerKind::ContextMenu);
+        manager.register_hub_overlay(INSPECTOR_HUD, OverlayLayerKind::Persistent);
+
+        // 第一次 Esc 跳过栈顶 Persistent(INSPECTOR_HUD)，精准关闭 ContextMenu(POPUP_MENU)。
+        assert_eq!(manager.handle_escape(&mut focus), Some(POPUP_MENU));
+        assert!(manager.is_dismissed(POPUP_MENU));
+        assert!(manager.hub().contains(INSPECTOR_HUD));
+
+        // 第二次 Esc 关闭下层 Transient(PREVIEW_OVERLAY)。
+        assert_eq!(manager.handle_escape(&mut focus), Some(PREVIEW_OVERLAY));
+        assert!(manager.is_dismissed(PREVIEW_OVERLAY));
+
+        // 仅剩 Persistent 常驻浮层时，Esc 返回 None 实现透传，且两个常驻面板保持打开。
+        assert_eq!(manager.handle_escape(&mut focus), None);
+        assert!(manager.hub().contains(INFO_PANEL));
+        assert!(manager.hub().contains(INSPECTOR_HUD));
     }
 }

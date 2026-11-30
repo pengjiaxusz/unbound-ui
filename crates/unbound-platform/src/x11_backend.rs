@@ -34,7 +34,7 @@ use x11rb::xcb_ffi::XCBConnection;
 use x11rb::COPY_DEPTH_FROM_PARENT;
 
 use crate::backend::{push_coalesced_event, Flow, PlatformApp};
-use crate::floating::{FloatingWindowCapabilities, MonitorWorkArea, WindowRole};
+use crate::floating::{FloatingWindowCapabilities, MonitorBounds, MonitorWorkArea, WindowRole};
 use crate::linux_backend::{
     compute_interactive_resize_rect, place_x11_popup_in_work_area, set_active_linux_backend,
     LinuxBackendKind,
@@ -69,6 +69,10 @@ enum X11Command {
     SetMaximized {
         window: X11WindowId,
         maximized: bool,
+    },
+    SetFullscreen {
+        window: X11WindowId,
+        fullscreen: bool,
     },
     SetVisible {
         window: X11WindowId,
@@ -264,6 +268,7 @@ struct X11WindowShared {
     screen_origin: Mutex<(i32, i32)>,
     scale_bits: AtomicU64,
     maximized: AtomicBool,
+    fullscreen: AtomicBool,
     always_on_top: AtomicBool,
     visible: AtomicBool,
     destroyed: AtomicBool,
@@ -446,6 +451,22 @@ impl X11WindowHandle {
     pub(crate) fn work_area(&self) -> Option<MonitorWorkArea> {
         let rect = self.client_rect_on_screen();
         crate::floating::work_area_for_point(rect.x, rect.y)
+    }
+
+    pub(crate) fn monitor_bounds(&self) -> Option<MonitorBounds> {
+        self.work_area().map(MonitorBounds::from)
+    }
+
+    pub(crate) fn is_fullscreen(&self) -> bool {
+        self.shared.fullscreen.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_fullscreen(&self, fullscreen: bool) {
+        self.shared.fullscreen.store(fullscreen, Ordering::Release);
+        self.send(X11Command::SetFullscreen {
+            window: self.shared.xid,
+            fullscreen,
+        });
     }
 
     pub(crate) fn set_minimized(&self, minimized: bool) {
@@ -744,6 +765,7 @@ struct X11Atoms {
     net_wm_state: Atom,
     net_wm_state_maximized_horz: Atom,
     net_wm_state_maximized_vert: Atom,
+    net_wm_state_fullscreen: Atom,
     net_wm_state_above: Atom,
     net_wm_state_skip_taskbar: Atom,
     net_wm_state_skip_pager: Atom,
@@ -786,6 +808,7 @@ impl X11Atoms {
             net_wm_state: intern(b"_NET_WM_STATE")?,
             net_wm_state_maximized_horz: intern(b"_NET_WM_STATE_MAXIMIZED_HORZ")?,
             net_wm_state_maximized_vert: intern(b"_NET_WM_STATE_MAXIMIZED_VERT")?,
+            net_wm_state_fullscreen: intern(b"_NET_WM_STATE_FULLSCREEN")?,
             net_wm_state_above: intern(b"_NET_WM_STATE_ABOVE")?,
             net_wm_state_skip_taskbar: intern(b"_NET_WM_STATE_SKIP_TASKBAR")?,
             net_wm_state_skip_pager: intern(b"_NET_WM_STATE_SKIP_PAGER")?,
@@ -1210,6 +1233,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             screen_origin: Mutex::new((i32::from(x), i32::from(y))),
             scale_bits: AtomicU64::new(1.0_f64.to_bits()),
             maximized: AtomicBool::new(false),
+            fullscreen: AtomicBool::new(false),
             always_on_top: AtomicBool::new(cfg.floating_policy.always_on_top),
             visible: AtomicBool::new(cfg.visible),
             destroyed: AtomicBool::new(false),
@@ -1752,6 +1776,29 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         ev,
                     );
                 }
+                X11Command::SetFullscreen { window, fullscreen } => {
+                    let action = u32::from(fullscreen);
+                    let ev = ClientMessageEvent {
+                        response_type: x11rb::protocol::xproto::CLIENT_MESSAGE_EVENT,
+                        format: 32,
+                        sequence: 0,
+                        window,
+                        type_: atoms.net_wm_state,
+                        data: ClientMessageData::from([
+                            action,
+                            atoms.net_wm_state_fullscreen,
+                            0,
+                            1,
+                            0,
+                        ]),
+                    };
+                    let _ = conn.send_event(
+                        false,
+                        root,
+                        EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                        ev,
+                    );
+                }
                 X11Command::SetVisible { window, visible } => {
                     if visible {
                         let _ = conn.map_window(window);
@@ -2081,6 +2128,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         screen_origin: Mutex::new((placed.x, placed.y)),
                         scale_bits: AtomicU64::new(1.0_f64.to_bits()),
                         maximized: AtomicBool::new(false),
+                        fullscreen: AtomicBool::new(false),
                         always_on_top: AtomicBool::new(false),
                         visible: AtomicBool::new(true),
                         destroyed: AtomicBool::new(false),

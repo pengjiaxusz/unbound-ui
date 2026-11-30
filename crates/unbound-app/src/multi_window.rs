@@ -247,7 +247,17 @@ pub struct WindowContext<A: Application> {
     /// 本窗口的主题过渡驱动器（多可见窗口共享协调器时间戳同步推进）。
     theme_driver: ThemeTransitionDriver,
     appearance: WindowAppearance,
-    external_gpu_slots: FxHashMap<ExternalTextureHandle, (u32, u32, u32, bool)>,
+    external_gpu_slots: FxHashMap<
+        ExternalTextureHandle,
+        (
+            u32,
+            u32,
+            u32,
+            bool,
+            unbound_gpu::ExternalTextureFilter,
+            unbound_gpu::TextureAddressMode,
+        ),
+    >,
     bc7_fallback_pages: FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     bc7_fallback_standalone: FxHashMap<AssetId, u32>,
     popup_host: PopupHostRegistry,
@@ -613,13 +623,17 @@ impl<A: Application> WindowContext<A> {
                     width,
                     height,
                     srgb,
+                    filter,
+                    address_mode,
                     rgba,
                 } => {
-                    let desc = ManagedExternalTextureDesc::new(width, height, srgb);
+                    let desc = ManagedExternalTextureDesc::new(width, height, srgb)
+                        .with_filter(filter)
+                        .with_address_mode(address_mode);
                     match renderer.upload_external_rgba8(desc, &rgba) {
                         Ok(slot) => {
                             self.external_gpu_slots
-                                .insert(handle, (slot, width, height, srgb));
+                                .insert(handle, (slot, width, height, srgb, filter, address_mode));
                             self.runtime
                                 .asset_hub_mut()
                                 .commit_external_texture_slot(handle, Ok(slot));
@@ -642,7 +656,7 @@ impl<A: Application> WindowContext<A> {
                     height,
                     rgba,
                 } => {
-                    let Some((slot, cur_w, cur_h, srgb)) =
+                    let Some((slot, cur_w, cur_h, srgb, filter, address_mode)) =
                         self.external_gpu_slots.get(&handle).copied()
                     else {
                         continue;
@@ -659,11 +673,15 @@ impl<A: Application> WindowContext<A> {
                     } else {
                         let _ = renderer.destroy_external_texture(slot);
                         self.external_gpu_slots.remove(&handle);
-                        let desc = ManagedExternalTextureDesc::new(width, height, srgb);
+                        let desc = ManagedExternalTextureDesc::new(width, height, srgb)
+                            .with_filter(filter)
+                            .with_address_mode(address_mode);
                         match renderer.upload_external_rgba8(desc, &rgba) {
                             Ok(new_slot) => {
-                                self.external_gpu_slots
-                                    .insert(handle, (new_slot, width, height, srgb));
+                                self.external_gpu_slots.insert(
+                                    handle,
+                                    (new_slot, width, height, srgb, filter, address_mode),
+                                );
                                 self.runtime
                                     .asset_hub_mut()
                                     .commit_external_texture_slot(handle, Ok(new_slot));
@@ -681,8 +699,28 @@ impl<A: Application> WindowContext<A> {
                     }
                     needs_redraw = true;
                 }
+                ExternalTextureOp::SetSampler {
+                    handle,
+                    filter,
+                    address_mode,
+                } => {
+                    if let Some(entry) = self.external_gpu_slots.get_mut(&handle) {
+                        let slot = entry.0;
+                        if let Err(error) =
+                            renderer.set_external_texture_sampler(slot, filter, address_mode)
+                        {
+                            eprintln!(
+                                "[unbound-app] Could not update sampler for external texture {handle:?} (slot {slot}): {error:?}"
+                            );
+                        } else {
+                            entry.4 = filter;
+                            entry.5 = address_mode;
+                            needs_redraw = true;
+                        }
+                    }
+                }
                 ExternalTextureOp::Release { handle } => {
-                    if let Some((slot, _, _, _)) = self.external_gpu_slots.remove(&handle) {
+                    if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
                         if let Err(error) = renderer.destroy_external_texture(slot) {
                             eprintln!(
                                 "[unbound-app] Could not destroy external texture {handle:?} (slot {slot}): {error:?}"
@@ -1193,7 +1231,10 @@ fn matches_pending_drag_proxy(config: &WindowConfig, proxy: &crate::DragProxyGho
     if !proxy.spawn_pending || config.role != WindowRole::Ghost {
         return false;
     }
-    if let Some(purpose) = config.ghost_purpose {
+    if let Some(purpose) = config
+        .ghost_purpose
+        .or(config.floating_policy.ghost_purpose)
+    {
         if !matches!(
             purpose,
             GhostPurpose::DragProxy | GhostPurpose::TearOutPreview
@@ -1869,6 +1910,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 if let Some(bound_ctx) = self.registry.get_mut(id) {
                     bound_ctx.config.title = proxy.title.clone();
                     bound_ctx.config.ghost_purpose = Some(proxy.purpose);
+                    bound_ctx.config.floating_policy.ghost_purpose = Some(proxy.purpose);
                     bound_ctx.set_screen_origin((proxy.outer_rect.x, proxy.outer_rect.y));
                     bound_ctx.set_outer_bounds(proxy.outer_rect);
                 }
@@ -1919,6 +1961,50 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .get(id)
             .map(|s| s.role)
             .or_else(|| self.registry.get(id).map(|c| c.config.role))
+    }
+
+    /// 查询指定幽灵窗口的语义用途标识（非幽灵窗或未指定用途返回 `None`）。
+    #[must_use]
+    pub fn ghost_purpose(&self, id: WindowId) -> Option<GhostPurpose> {
+        if let Some(state) = self.floating_host.get(id) {
+            if let Some(purpose) = state.ghost_purpose() {
+                return Some(purpose);
+            }
+        }
+        self.registry.get(id).and_then(|c| {
+            (c.config.role == WindowRole::Ghost)
+                .then(|| {
+                    c.config
+                        .ghost_purpose
+                        .or(c.config.floating_policy.ghost_purpose)
+                })
+                .flatten()
+        })
+    }
+
+    /// 返回当前已注册且归属指定 [`GhostPurpose`] 的全部幽灵窗 ID。
+    #[must_use]
+    pub fn ghosts_by_purpose(&self, purpose: GhostPurpose) -> Vec<WindowId> {
+        self.floating_host.ghosts_with_purpose(purpose)
+    }
+
+    /// 查询指定窗口当前是否处于系统级真全屏状态。
+    #[must_use]
+    pub fn is_fullscreen(&self, id: WindowId) -> bool {
+        self.registry
+            .get(id)
+            .is_some_and(|ctx| ctx.runtime.is_fullscreen())
+    }
+
+    /// 切换指定窗口的系统级真全屏状态，并排入待同步的跨窗口热更新队列。
+    pub fn set_fullscreen(&mut self, id: WindowId, fullscreen: bool) -> bool {
+        let Some(target_ctx) = self.registry.get_mut(id) else {
+            return false;
+        };
+        target_ctx.runtime.sync_window_fullscreen(fullscreen);
+        let sync = self.pending_floating_live_syncs.entry(id).or_default();
+        sync.fullscreen = Some(fullscreen);
+        true
     }
 
     /// 查询指定浮窗当前生效的策略。
@@ -2456,6 +2542,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             if let Some(ctx) = self.registry.get_mut(id) {
                 ctx.config.title = title.to_owned();
                 ctx.config.ghost_purpose = Some(purpose);
+                ctx.config.floating_policy.ghost_purpose = Some(purpose);
                 ctx.set_screen_origin((applied_rect.x, applied_rect.y));
                 ctx.set_outer_bounds(applied_rect);
             }
@@ -2485,6 +2572,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 if matched {
                     req.config.title = title.to_owned();
                     req.config.ghost_purpose = Some(purpose);
+                    req.config.floating_policy.ghost_purpose = Some(purpose);
                     req.config.visible = applied_visible;
                     req.config.width = applied_rect.width.max(1);
                     req.config.height = applied_rect.height.max(1);
@@ -2513,7 +2601,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     Some(tok) => req.config.launch_token == Some(tok),
                     None => {
                         req.config.role == WindowRole::Ghost
-                            && is_drag_proxy_purpose(req.config.ghost_purpose)
+                            && is_drag_proxy_purpose(
+                                req.config
+                                    .ghost_purpose
+                                    .or(req.config.floating_policy.ghost_purpose),
+                            )
                             && req.config.title == proxy_title
                     }
                 };
@@ -2893,6 +2985,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     sync.outer_rect = Some(snap.rect);
                 }
             }
+            WindowCommand::SetWindowFullscreen { id, fullscreen } => {
+                let _ = self.set_fullscreen(*id, *fullscreen);
+            }
             _ => {}
         }
     }
@@ -2979,12 +3074,16 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     };
                     self.apply_floating_command_state(&cmd);
                 }
+                WindowCommand::SetFullscreen(fullscreen) => {
+                    let _ = self.set_fullscreen(source_id, fullscreen);
+                }
                 cmd @ (WindowCommand::UpdateFloatingPolicy { .. }
                 | WindowCommand::SetWindowVisibleNoActivate { .. }
                 | WindowCommand::SetWindowAlwaysOnTop { .. }
                 | WindowCommand::SetWindowClickThrough { .. }
                 | WindowCommand::SetWindowOuterRect { .. }
-                | WindowCommand::SnapFloatingWindow { .. }) => {
+                | WindowCommand::SnapFloatingWindow { .. }
+                | WindowCommand::SetWindowFullscreen { .. }) => {
                     self.apply_floating_command_state(&cmd);
                 }
                 WindowCommand::StartDrag
@@ -3275,6 +3374,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     if let Some(bound_ctx) = self.registry.get_mut(id) {
                         bound_ctx.config.title = proxy.title.clone();
                         bound_ctx.config.ghost_purpose = Some(proxy.purpose);
+                        bound_ctx.config.floating_policy.ghost_purpose = Some(proxy.purpose);
                         bound_ctx.set_screen_origin((initial_rect.x, initial_rect.y));
                         bound_ctx.set_outer_bounds(initial_rect);
                     }
@@ -3413,6 +3513,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     WindowCommand::SetAlwaysOnTop(topmost) => {
                         deferred_floating.push(WindowCommand::SetWindowAlwaysOnTop { id, topmost });
                     }
+                    WindowCommand::SetFullscreen(fullscreen) => {
+                        window.set_fullscreen(fullscreen);
+                        ctx.runtime.sync_window_fullscreen(window.is_fullscreen());
+                    }
                     WindowCommand::SetTaskbarProgress {
                         completed,
                         total,
@@ -3434,7 +3538,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     | WindowCommand::SetWindowAlwaysOnTop { .. }
                     | WindowCommand::SetWindowClickThrough { .. }
                     | WindowCommand::SetWindowOuterRect { .. }
-                    | WindowCommand::SnapFloatingWindow { .. }) => {
+                    | WindowCommand::SnapFloatingWindow { .. }
+                    | WindowCommand::SetWindowFullscreen { .. }) => {
                         deferred_floating.push(other);
                     }
                     other @ (WindowCommand::BeginCrossWindowDrag { .. }
@@ -4208,6 +4313,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             ctx.set_normal_bounds(Some(ctx.outer_bounds));
         }
         ctx.runtime.context_mut().window_always_on_top = window.is_always_on_top();
+        ctx.runtime.context_mut().window_fullscreen = window.is_fullscreen();
 
         let before_render_dirty = Self::invoke_before_render(&mut self.on_before_render, id, ctx);
 
@@ -6108,6 +6214,179 @@ mod tests {
             unbound_platform::resolve_window_placement(&req_cfg, (0, 0, 2560, 1400), 1.5);
         assert_eq!(resolved.width, 450);
         assert_eq!(resolved.height, 300);
+    }
+
+    #[test]
+    fn ghost_purpose_physically_isolates_multiple_ghosts_in_coordinator() {
+        struct IsolationApp;
+        impl crate::Application for IsolationApp {
+            type State = ();
+            fn init(&mut self, _: &mut crate::AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: crate::AppEvent,
+                _: &mut crate::AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, _: &mut ViewBuilder<'_>) {}
+        }
+
+        let main_cfg = WindowConfig::default();
+        let mut coord =
+            MultiWindowCoordinator::new(main_cfg.clone(), |_: WindowId, _: &WindowConfig| {
+                IsolationApp
+            });
+        let main_id = WindowId(1);
+        coord.register_headless_window(main_id, main_cfg);
+
+        // 先发起一个跨屏拖拽代理请求（此时处于 spawn_pending 状态，标题为 "Shared Title"）
+        let proxy_rect = ScreenRect::new(600, 300, 200, 48);
+        coord.sync_drag_proxy_ghost_state(main_id, "Shared Title", proxy_rect, true);
+        assert!(coord.drag_proxy_ghost().is_some_and(|p| p.spawn_pending));
+
+        // 同时向待创建队列推入一个同名但用途为 Custom(42) 的幽灵窗请求
+        let custom_queued_cfg = WindowConfig::default()
+            .with_title("Shared Title")
+            .with_size(320, 180)
+            .ghost_with_purpose(GhostPurpose::Custom(42));
+        coord
+            .registry_mut()
+            .get_mut(main_id)
+            .unwrap()
+            .runtime
+            .context_mut()
+            .open_floating_window(custom_queued_cfg, None);
+        assert!(coord.route_window_commands(main_id).is_empty());
+
+        // 注册 TearOutPreview 与 Custom(7) 幽灵窗：绝不能被 pending 的 DragProxy 劫持位置或可见性
+        let tear_id = WindowId(10);
+        let mut tear_cfg = WindowConfig::default()
+            .with_title("Tear Out Preview")
+            .with_size(400, 260)
+            .at_physical(100, 120)
+            .ghost_with_purpose(GhostPurpose::TearOutPreview);
+        tear_cfg.visible = false;
+        coord.register_headless_window(tear_id, tear_cfg);
+
+        let custom_id = WindowId(11);
+        let mut custom_cfg = WindowConfig::default()
+            .with_title("Custom Ghost")
+            .with_size(240, 140)
+            .at_physical(20, 40)
+            .ghost_with_purpose(GhostPurpose::Custom(7));
+        custom_cfg.visible = true;
+        coord.register_headless_window(custom_id, custom_cfg);
+
+        assert!(coord.drag_proxy_ghost().is_some_and(|p| p.spawn_pending));
+        assert_eq!(coord.drag_proxy_ghost().and_then(|p| p.window_id), None);
+        assert_eq!(
+            coord.window_outer_rect(tear_id),
+            Some(ScreenRect::new(100, 120, 400, 260))
+        );
+        assert_eq!(coord.window_visible(tear_id), Some(false));
+        assert_eq!(
+            coord.window_outer_rect(custom_id),
+            Some(ScreenRect::new(20, 40, 240, 140))
+        );
+        assert_eq!(coord.window_visible(custom_id), Some(true));
+        assert_eq!(
+            coord.ghost_purpose(tear_id),
+            Some(GhostPurpose::TearOutPreview)
+        );
+        assert_eq!(
+            coord.ghost_purpose(custom_id),
+            Some(GhostPurpose::Custom(7))
+        );
+        assert_eq!(
+            coord.ghosts_by_purpose(GhostPurpose::TearOutPreview),
+            vec![tear_id]
+        );
+        assert_eq!(
+            coord.ghosts_by_purpose(GhostPurpose::Custom(7)),
+            vec![custom_id]
+        );
+
+        // 关闭尚未创建的 DragProxy 仅应丢弃 DragProxy 请求，保留同名 Custom(42) 排队请求
+        coord.close_drag_proxy_ghost_window();
+        assert!(coord.drag_proxy_ghost().is_none());
+        let remaining_req = coord
+            .take_window_request()
+            .expect("custom ghost request must not be dropped by drag proxy close");
+        assert_eq!(
+            remaining_req.floating_policy.ghost_purpose,
+            Some(GhostPurpose::Custom(42))
+        );
+        assert!(coord.take_window_request().is_none());
+    }
+
+    #[test]
+    fn multi_window_coordinator_fullscreen_command_and_live_sync() {
+        struct FullscreenApp;
+        impl crate::Application for FullscreenApp {
+            type State = ();
+            fn init(&mut self, _: &mut crate::AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: crate::AppEvent,
+                _: &mut crate::AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, _: &mut ViewBuilder<'_>) {}
+        }
+
+        let main_cfg = WindowConfig::default();
+        let mut coord =
+            MultiWindowCoordinator::new(main_cfg.clone(), |_: WindowId, _: &WindowConfig| {
+                FullscreenApp
+            });
+        let win1 = WindowId(1);
+        let win2 = WindowId(2);
+        coord.register_headless_window(win1, main_cfg.clone());
+        coord.register_headless_window(win2, main_cfg);
+
+        assert!(!coord.is_fullscreen(win1));
+        assert!(!coord.is_fullscreen(win2));
+
+        // 窗口 1 通过 WindowCommand::SetFullscreen(true) 切入全屏
+        coord
+            .registry_mut()
+            .get_mut(win1)
+            .unwrap()
+            .runtime
+            .set_fullscreen(true);
+        assert!(coord.route_window_commands(win1).is_empty());
+        assert!(coord.is_fullscreen(win1));
+        assert!(!coord.is_fullscreen(win2));
+
+        let syncs = coord.take_pending_floating_syncs();
+        assert_eq!(syncs.len(), 1);
+        assert_eq!(syncs[0].0, win1);
+        assert_eq!(syncs[0].1.fullscreen, Some(true));
+
+        // 窗口 1 定向命令窗口 2 进入全屏，随后退出窗口 1 全屏
+        coord
+            .registry_mut()
+            .get_mut(win1)
+            .unwrap()
+            .runtime
+            .set_window_fullscreen(win2, true);
+        assert!(coord.route_window_commands(win1).is_empty());
+        assert!(coord.is_fullscreen(win2));
+
+        assert!(coord.set_fullscreen(win1, false));
+        assert!(!coord.is_fullscreen(win1));
+        assert!(coord.is_fullscreen(win2));
+        let syncs_after = coord.take_pending_floating_syncs();
+        assert!(syncs_after
+            .iter()
+            .any(|(id, s)| *id == win1 && s.fullscreen == Some(false)));
+        assert!(syncs_after
+            .iter()
+            .any(|(id, s)| *id == win2 && s.fullscreen == Some(true)));
     }
 
     #[test]

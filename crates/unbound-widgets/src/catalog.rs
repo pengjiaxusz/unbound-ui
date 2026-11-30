@@ -4523,6 +4523,38 @@ pub fn probe_workbench_widgets(state: ControlState) -> Vec<WidgetOutput> {
         state,
         &glyphs,
     );
+    let media_bar_desc = crate::media_transport_controls::MediaProgressBarDesc::new(Rect::new(
+        0.0, 80.0, 320.0, 24.0,
+    ))
+    .with_buffered_ratio(0.65);
+    let mut media_bar_state = crate::media_transport_controls::MediaProgressBarState::new(120.0);
+    media_bar_state.set_position_seconds(42.0);
+    outputs.push(crate::media_transport_controls::emit_media_progress_bar(
+        9012,
+        &media_bar_desc,
+        &media_bar_state,
+        state,
+        &glyphs,
+    ));
+    let mtc_desc = crate::media_transport_controls::MediaTransportControlsDesc::new(Rect::new(
+        0.0, 0.0, 560.0, 88.0,
+    ));
+    let mtc_state = crate::media_transport_controls::MediaTransportControlsState::new(120.0);
+    outputs.push(
+        crate::media_transport_controls::emit_media_transport_controls(
+            9013, &mtc_desc, &mtc_state, state, &glyphs,
+        ),
+    );
+    let md_desc =
+        crate::markdown_text_block::MarkdownTextBlockDesc::new(Rect::new(0.0, 0.0, 420.0, 260.0));
+    let md_state = crate::markdown_text_block::MarkdownTextBlockState::from_markdown(
+        "# Title
+
+Paragraph with [Link](https://example.com).",
+    );
+    outputs.push(crate::markdown_text_block::emit_markdown_text_block(
+        9014, &md_desc, &md_state, state, &glyphs,
+    ));
     outputs
 }
 

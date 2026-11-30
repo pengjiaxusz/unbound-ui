@@ -176,6 +176,9 @@ impl Application for GalleryApp {
             | AppEvent::ExternalFileDragFinished(_)
             | AppEvent::NativePopupDismissed { .. }
             | AppEvent::OverlayDismissed { .. }
+            | AppEvent::NodePointerEnter { .. }
+            | AppEvent::NodePointerMove { .. }
+            | AppEvent::NodePointerLeave { .. }
             | AppEvent::DragEnd { .. }
             | AppEvent::Moved { .. }
             | AppEvent::CloseRequested

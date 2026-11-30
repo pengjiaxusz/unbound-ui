@@ -60,7 +60,7 @@ use wayland_protocols::wp::text_input::zv3::client::{
 use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_toplevel};
 
 use crate::backend::{push_coalesced_event, Flow, PlatformApp};
-use crate::floating::{FloatingWindowCapabilities, MonitorWorkArea, WindowRole};
+use crate::floating::{FloatingWindowCapabilities, MonitorBounds, MonitorWorkArea, WindowRole};
 use crate::native_window::NativeWindow;
 use crate::pacing::PresentWaitPolicy;
 use crate::popup_host::PopupWindowConfig;
@@ -96,6 +96,10 @@ enum WaylandCommand {
     SetMaximized {
         id: isize,
         maximized: bool,
+    },
+    SetFullscreen {
+        id: isize,
+        fullscreen: bool,
     },
     SetVisible {
         id: isize,
@@ -306,6 +310,7 @@ struct WaylandWindowShared {
     inner_size: Mutex<PhysicalSize>,
     scale_bits: AtomicU64,
     maximized: AtomicBool,
+    fullscreen: AtomicBool,
     visible: AtomicBool,
     destroyed: AtomicBool,
     redraw_requested: AtomicBool,
@@ -450,6 +455,22 @@ impl WaylandWindowHandle {
 
     pub(crate) fn work_area(&self) -> Option<MonitorWorkArea> {
         crate::floating::work_area_for_point(0, 0)
+    }
+
+    pub(crate) fn monitor_bounds(&self) -> Option<MonitorBounds> {
+        self.work_area().map(MonitorBounds::from)
+    }
+
+    pub(crate) fn is_fullscreen(&self) -> bool {
+        self.shared.fullscreen.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_fullscreen(&self, fullscreen: bool) {
+        self.shared.fullscreen.store(fullscreen, Ordering::Release);
+        self.send(WaylandCommand::SetFullscreen {
+            id: self.shared.id,
+            fullscreen,
+        });
     }
 
     pub(crate) fn set_minimized(&self, minimized: bool) {
@@ -890,6 +911,7 @@ impl WaylandState {
             inner_size: Mutex::new(PhysicalSize::new(phys_w.max(1), phys_h.max(1))),
             scale_bits: AtomicU64::new(init_scale.to_bits()),
             maximized: AtomicBool::new(false),
+            fullscreen: AtomicBool::new(false),
             visible: AtomicBool::new(config.visible),
             destroyed: AtomicBool::new(false),
             redraw_requested: AtomicBool::new(true),
@@ -1038,6 +1060,7 @@ impl WaylandState {
             )),
             scale_bits: AtomicU64::new(owner_scale.to_bits()),
             maximized: AtomicBool::new(false),
+            fullscreen: AtomicBool::new(false),
             visible: AtomicBool::new(true),
             destroyed: AtomicBool::new(false),
             redraw_requested: AtomicBool::new(true),
@@ -1131,6 +1154,15 @@ impl WaylandState {
                         entry.sctk_window.set_maximized();
                     } else {
                         entry.sctk_window.unset_maximized();
+                    }
+                }
+            }
+            WaylandCommand::SetFullscreen { id, fullscreen } => {
+                if let Some(entry) = self.window_by_id_mut(id) {
+                    if fullscreen {
+                        entry.sctk_window.set_fullscreen(None);
+                    } else {
+                        entry.sctk_window.unset_fullscreen();
                     }
                 }
             }
@@ -1448,6 +1480,8 @@ impl WindowHandler for WaylandState {
             let scale = entry.native_window.scale_factor();
             let maximized = configure.is_maximized();
             entry.shared.maximized.store(maximized, Ordering::Release);
+            let fullscreen = configure.is_fullscreen();
+            entry.shared.fullscreen.store(fullscreen, Ordering::Release);
             if configure.is_activated() {
                 entry.throttle.set_hidden_or_minimized(false);
             }

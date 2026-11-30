@@ -28,6 +28,7 @@ pub mod custom_cursor;
 pub mod dialogs;
 pub mod drag_bridge;
 pub mod floating;
+pub mod global_input;
 pub mod latency;
 pub mod linux_backend;
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
@@ -94,10 +95,22 @@ pub use drag_bridge::{
     UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME, WM_COPYGLOBALDATA,
 };
 pub use floating::{
-    all_monitors, clamp_rect_to_work_area, place_anchor_rect_avoid, place_cursor_monitor_avoid,
-    resolve_floating_placement, restore_from_relative_anchor, solve_edge_snap, work_area_for_point,
-    EdgeSnapResult, FloatingLiveSync, FloatingPlacementStrategy, FloatingWindowCapabilities,
-    FloatingWindowPolicy, MonitorWorkArea, RelativeMonitorAnchor, SnapEdge, WindowRole,
+    all_monitors, clamp_rect_to_work_area, enumerate_monitors, monitor_for_logical_point,
+    monitor_for_logical_point_in, monitor_for_physical_point, monitor_for_physical_point_in,
+    place_anchor_rect_avoid, place_cursor_monitor_avoid, resolve_floating_placement,
+    restore_from_relative_anchor, solve_edge_snap, win32_click_through_ex_style,
+    work_area_for_point, EdgeSnapResult, FloatingLiveSync, FloatingPlacementStrategy,
+    FloatingWindowCapabilities, FloatingWindowPolicy, FullscreenStateMachine, MonitorBounds,
+    MonitorWorkArea, RelativeMonitorAnchor, SnapEdge, Win32FullscreenRestore,
+    Win32FullscreenSnapshot, Win32FullscreenTransition, WindowRole, WIN32_WS_EX_LAYERED,
+    WIN32_WS_EX_NOACTIVATE, WIN32_WS_EX_TOOLWINDOW, WIN32_WS_EX_TOPMOST, WIN32_WS_EX_TRANSPARENT,
+};
+pub use global_input::{
+    is_key_physical_down, logical_to_physical_cursor_pos, monitor_local_logical_to_physical,
+    set_cursor_pos_logical, set_cursor_pos_physical, GlobalPointerTracker, KeyHoldWatchdog,
+    KeyHoldWatchdogHandle, KeyReleaseReason, PhysicalKey, PointerDelta, PointerWrapFilter,
+    RawPointerSample, DEFAULT_KEY_HOLD_WATCHDOG_INTERVAL, DEFAULT_MAX_STALE_PACKETS,
+    DEFAULT_WRAP_TOLERANCE_PX, WIN32_LLMHF_INJECTED,
 };
 pub use latency::{LatencyTracker, BUDGET as LATENCY_BUDGET};
 pub use linux_backend::{

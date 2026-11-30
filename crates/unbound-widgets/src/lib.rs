@@ -29,6 +29,8 @@ pub mod primitive;
 pub mod procedural_grid;
 pub mod shell;
 pub mod slot_fixture;
+pub mod surface_fill;
+pub mod tiling;
 pub mod title_bar;
 pub mod workspace_chrome;
 
@@ -99,11 +101,19 @@ pub use drag_hud::{
     ExternalDropHint, DRAG_HUD_BORDER_WIDTH, DRAG_HUD_CORNER_RADIUS, DRAG_HUD_CURSOR_OFFSET,
     DRAG_HUD_MAX_WIDTH, DRAG_HUD_MIN_WIDTH, DRAG_HUD_SINGLE_LINE_HEIGHT, DRAG_HUD_TWO_LINE_HEIGHT,
 };
-pub use draw_list::{emit_draw_list, Draw2dCommand};
+pub use draw_list::{emit_draw_list, triangulate_polygon, Draw2dCommand};
 pub use shell::{
     emit_brand_badge, emit_feature_card, emit_hero_backdrop, emit_icon_button,
     emit_shell_icon_primitives, emit_widget_icon_primitives, AppBrandBadgeDesc, FeatureCardDesc,
     HeroBackdropDesc, IconButtonDesc, ShellIcon, ShellIconDesc, WidgetIcon,
+};
+pub use surface_fill::{
+    checkerboard_cell_parity, emit_checkerboard, emit_gradient_surface, CheckerboardDesc,
+    GradientDirection, GradientSurfaceDesc,
+};
+pub use tiling::{
+    compute_tiling_range, emit_tiled_image, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+    MAX_TILING_INSTANCES,
 };
 pub use title_bar::{
     emit_window_caption_buttons, TitleBarChrome, TitleBarDesc, WindowCaptionButton,
@@ -302,6 +312,8 @@ define_widget_catalog! {
         viewport_3d,
         settings_card,
         settings_expander,
+        media_transport_controls,
+        markdown_text_block,
     ],
     catalog: [
         ExpanderGroup => accordion,
@@ -514,6 +526,22 @@ pub use kbd::{
     emit_kbd, emit_kbd_chord, key_labels_from_chord, normalize_key_label, KbdChordDesc, KbdDesc,
     KbdSize,
 };
+pub use markdown_text_block::{
+    emit_markdown_text_block, markdown_link_node, parse_inline_markdown, parse_markdown_document,
+    MarkdownAlignment, MarkdownBlock, MarkdownInline, MarkdownLayout, MarkdownLink,
+    MarkdownLinkRect, MarkdownTextBlockDesc, MarkdownTextBlockState, MARKDOWN_BLOCK_GAP,
+    MARKDOWN_INDENT, MARKDOWN_LINE_HEIGHT,
+};
+pub use media_transport_controls::{
+    compute_thumbnail_preview_rect, emit_media_progress_bar, emit_media_transport_controls,
+    format_media_time, media_ratio_from_x, media_transport_part_node, MediaProgressBarDesc,
+    MediaProgressBarState, MediaRepeatMode, MediaTransportControlsDesc,
+    MediaTransportControlsLayout, MediaTransportControlsState, MediaTransportLayout,
+    MediaTransportPart, TimeDisplayFormat, TimeDisplayMode, MEDIA_DEFAULT_FPS,
+    MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS, MEDIA_PREVIEW_GAP,
+    MEDIA_PROGRESS_THUMB_DIAMETER, MEDIA_PROGRESS_TRACK_ACTIVE_HEIGHT, MEDIA_PROGRESS_TRACK_HEIGHT,
+    MEDIA_TRANSPORT_COMPACT_HEIGHT, MEDIA_TRANSPORT_FULL_HEIGHT,
+};
 pub use pipeline_view::{
     emit_pipeline_view, PipelineStageItem, PipelineStageStatus, PipelineSubStep, PipelineViewDesc,
     PipelineViewState,
@@ -724,7 +752,8 @@ pub use number_input::{
 };
 pub use overlay::{
     place_anchored_popup, place_combo_popup, place_tooltip_in_window, BackdropRequest,
-    OverlayEntry, OverlayKind, OverlayStack, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN,
+    OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind, OverlayLayerKind,
+    OverlayStack, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN,
 };
 pub use pagination::{emit_pagination, PaginationDesc, PaginationState, PaginationStyle};
 pub use pin_input::{emit_pin_input, PinInputDesc, PinInputState};
@@ -759,10 +788,12 @@ pub use ruler::{
     RULER_MINOR_PER_MAJOR, RULER_MIN_STEP,
 };
 pub use scroll::{
-    emit_scroll_view, emit_scrollbar, scrollbar_thumb_node, scrollbar_track_node,
-    update_virtual_list, ScrollAxis, ScrollBarDesc, ScrollBarOutput, ScrollBarVisibility,
+    compute_anchored_zoom_pan, compute_anchored_zoom_scroll_offset, emit_scroll_view,
+    emit_scrollbar, scrollbar_thumb_node, scrollbar_track_node, update_virtual_list,
+    AnchoredZoomStep, ScrollAxis, ScrollBarDesc, ScrollBarOutput, ScrollBarVisibility,
     ScrollPointerEvent, ScrollState, ScrollViewDesc, ScrollViewOutput, ScrollViewWidget,
-    ScrollbarAxis, SmoothWheelHandler, VirtualWindow, SCROLLBAR_EDGE_INSET,
+    ScrollbarAxis, SmoothWheel2D, SmoothWheelConfig, SmoothWheelHandler, VirtualWindow,
+    DEFAULT_SMOOTH_WHEEL_EPSILON, DEFAULT_SMOOTH_WHEEL_OMEGA, SCROLLBAR_EDGE_INSET,
     SCROLLBAR_EXPANDED_OPACITY, SCROLLBAR_HORIZONTAL_THUMB_HIT_MASK,
     SCROLLBAR_HORIZONTAL_TRACK_HIT_MASK, SCROLLBAR_IDLE_OPACITY, SCROLLBAR_THUMB_IDLE_WIDTH,
     SCROLLBAR_THUMB_WIDTH, SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_VERTICAL_THUMB_HIT_MASK,
@@ -1141,7 +1172,7 @@ impl WidgetOutput {
         self
     }
 
-    /// 判断图元是否引用载荷表（字形、彩色字形、图像、贝塞尔曲线、程序化网格或线性渐变）。
+    /// 判断图元是否引用载荷表（字形、图像、贝塞尔曲线、程序化网格、三角形、渐变或棋盘格）。
     #[must_use]
     pub fn primitive_uses_payload(prim: &GpuPrimitiveInstance) -> bool {
         let uses_by_type = matches!(
@@ -1151,11 +1182,14 @@ impl WidgetOutput {
                 | unbound_gpu::data::PrimType::Image
                 | unbound_gpu::data::PrimType::Curve
                 | unbound_gpu::data::PrimType::ProceduralGrid
+                | unbound_gpu::data::PrimType::Triangle
         );
-        let has_gradient = ((prim.prim_type_and_flags >> 16) as u16
-            & unbound_gpu::data::PrimFlags::GRADIENT_LINEAR.bits())
+        let flags = (prim.prim_type_and_flags >> 16) as u16;
+        let has_payload_flag = (flags
+            & (unbound_gpu::data::PrimFlags::GRADIENT_ANY.bits()
+                | unbound_gpu::data::PrimFlags::CHECKERBOARD.bits()))
             != 0;
-        uses_by_type || has_gradient
+        uses_by_type || has_payload_flag
     }
 
     /// 追加一条局部裁剪节点并返回其局部索引。
@@ -1305,6 +1339,8 @@ pub struct SceneCollector {
     clip_stack: Vec<(u32, Rect)>,
     /// 当前激活的变换作用域：`(transform index, cumulative translation)`。
     transform_stack: Vec<(u32, unbound_math::Affine2)>,
+    /// 当前激活的不透明度作用域栈（按嵌套层累乘后的归一化值 `0.0..=1.0`）。
+    opacity_stack: Vec<f32>,
 }
 
 /// 将裁剪槽位的 `(centre, half-extent)` 形式还原为矩形。
@@ -1340,6 +1376,7 @@ impl SceneCollector {
         self.backdrops.clear();
         self.clip_stack.clear();
         self.transform_stack.clear();
+        self.opacity_stack.clear();
         self.semantic_nodes.clear();
         self.semantics.reset(root);
         // 语义根节点必须存在：AccessKit 的树以它为根，语义路径也从它起步。
@@ -1513,6 +1550,28 @@ impl SceneCollector {
         self.transform_stack.pop();
     }
 
+    /// 开启嵌套不透明度作用域（与外层作用域累乘后应用于后续所有图元）。
+    pub fn push_opacity(&mut self, opacity: f32) {
+        let local = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let parent = self.current_opacity();
+        self.opacity_stack.push((parent * local).clamp(0.0, 1.0));
+    }
+
+    /// 关闭最内层不透明度作用域。
+    pub fn pop_opacity(&mut self) {
+        self.opacity_stack.pop();
+    }
+
+    /// 返回当前最内层不透明度作用域的累积不透明度（无作用域时为 `1.0`）。
+    #[must_use]
+    pub fn current_opacity(&self) -> f32 {
+        self.opacity_stack.last().copied().unwrap_or(1.0)
+    }
+
     /// 返回当前最内层变换作用域累积的屏幕空间平移偏移量。
     #[must_use]
     pub fn active_offset(&self) -> Vec2 {
@@ -1587,6 +1646,15 @@ impl SceneCollector {
 
     /// 追加单个控件的输出并记录其拥有的图元区间。
     pub fn push(&mut self, key: u64, mut output: WidgetOutput) {
+        let active_opacity = self.current_opacity();
+        if active_opacity < 0.9999 {
+            for primitive in &mut output.primitives {
+                let scaled = (primitive.opacity() * active_opacity).clamp(0.0, 1.0);
+                primitive.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), scaled);
+            }
+        }
+
         let active_transform = self.transform_stack.last().copied();
         if let Some((transform_idx, affine)) = active_transform {
             for primitive in &mut output.primitives {

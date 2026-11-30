@@ -70,6 +70,8 @@ pub mod guest_bridge;
 pub mod i18n;
 pub mod inspector;
 pub mod key_scope;
+pub mod layer_transition;
+pub mod local_hover;
 pub mod multi_window;
 pub mod overlay_manager;
 pub mod prelude;
@@ -81,6 +83,7 @@ pub mod state_store;
 pub mod testing;
 pub mod theme_driver;
 pub mod video;
+pub mod window_content_overlay;
 pub mod window_runner;
 pub mod workspace_delegate;
 pub mod workspace_drag;
@@ -108,6 +111,11 @@ pub use guest_bridge::GuestAppAdapter;
 pub use i18n::{global_locale, set_global_locale, I18nBundle, LayoutDirection, Locale};
 pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};
 pub use key_scope::KeyScope;
+pub use layer_transition::{
+    CrossFadeLayer, LayerCrossFadeState, OpacityEasing, OpacityTransitionConfig,
+    DEFAULT_CROSS_FADE_DURATION, DEFAULT_MIN_VISIBLE_OPACITY,
+};
+pub use local_hover::LocalHoverState;
 pub use multi_window::{
     run_multi_window, run_multi_window_with_config, BeforeRenderHook, CrossWindowDragRoute,
     CrossWindowDragTargetState, GhostPurpose, MultiWindowConfig, MultiWindowCoordinator,
@@ -129,13 +137,15 @@ pub use testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use theme_driver::{
     make_theme_snapshot_key, ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver,
 };
+pub use unbound_abi::{FillColor, NodeCursorIcon};
 pub use unbound_input::CustomCursorId;
 pub use unbound_widgets::{
-    build_drag_hud_layout, emit_drag_feedback_hud, emit_drag_feedback_hud_with_text,
-    position_drag_hud_rect, DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone,
-    ExternalDropHint,
+    build_drag_hud_layout, emit_checkerboard, emit_drag_feedback_hud,
+    emit_drag_feedback_hud_with_text, emit_draw_list, emit_gradient_surface, emit_tiled_image,
+    position_drag_hud_rect, triangulate_polygon, CheckerboardDesc, DragFeedbackHudLayout,
+    DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dCommand, ExternalDropHint,
+    GradientDirection, GradientSurfaceDesc, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
 };
-pub use unbound_widgets::{emit_draw_list, Draw2dCommand};
 pub use unbound_workspace::{
     negotiate_drop_target, resolve_file_drop_effect, ActiveDragKind, DragConflict, DragGatePhase,
     DragImageData, DragModifiers, DragMoveOutcome, DragPayload, DragReleaseOutcome,
@@ -143,6 +153,32 @@ pub use unbound_workspace::{
     DropResponse, DropTarget, HoldGate, StandardPayload, TabHoverActivateTimer, TabHoverActivated,
     TabHoverTarget, VirtualFileDesc,
 };
+pub use window_content_overlay::{
+    ActiveWindowContentOverlay, OcclusionCullingStats, WindowContentOverlayDesc,
+    WindowContentOverlayMode, WindowContentOverlayState, WINDOW_CONTENT_OVERLAY_Z_BASE,
+};
+
+/// 将节点描述符声明的 [`NodeCursorIcon`] 映射为输入层 [`CursorKind`]。
+///
+/// 未声明（[`NodeCursorIcon::Inherit`]）时返回 `None`，由命中测试沿用默认光标策略。
+#[must_use]
+pub const fn cursor_kind_from_node_icon(icon: NodeCursorIcon) -> Option<CursorKind> {
+    match icon {
+        NodeCursorIcon::Inherit => None,
+        NodeCursorIcon::Default => Some(CursorKind::Default),
+        NodeCursorIcon::Pointer => Some(CursorKind::Pointer),
+        NodeCursorIcon::Text => Some(CursorKind::Text),
+        NodeCursorIcon::Grab => Some(CursorKind::Grab),
+        NodeCursorIcon::Grabbing => Some(CursorKind::Grabbing),
+        NodeCursorIcon::Crosshair => Some(CursorKind::Crosshair),
+        NodeCursorIcon::Move => Some(CursorKind::Move),
+        NodeCursorIcon::NsResize => Some(CursorKind::ResizeNorthSouth),
+        NodeCursorIcon::EwResize => Some(CursorKind::ResizeEastWest),
+        NodeCursorIcon::NwseResize => Some(CursorKind::ResizeNorthWestSouthEast),
+        NodeCursorIcon::NeswResize => Some(CursorKind::ResizeNorthEastSouthWest),
+        NodeCursorIcon::NotAllowed => Some(CursorKind::NotAllowed),
+    }
+}
 
 /// 将输入层 [`CursorKind`] 映射为平台层 [`unbound_platform::CursorIcon`]。
 #[must_use]
@@ -170,7 +206,9 @@ pub use unbound_asset::{
     UploadPacingBudget,
 };
 pub use unbound_gpu::device::{CompressedTextureBackend, CompressedTextureCapabilities};
-pub use unbound_gpu::{ImageChannelMask, VideoUploadTier};
+pub use unbound_gpu::{
+    ExternalTextureFilter, ImageChannelMask, TextureAddressMode, VideoUploadTier,
+};
 pub use unbound_input::{FocusGroup, FocusGroupMode, RovingKey, RovingOrientation};
 pub use unbound_platform::WindowBackdropMaterial;
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
@@ -624,6 +662,12 @@ pub struct ImeUpdate {
 pub enum AppEvent {
     /// 指针移动；`hovered` 为其下方的节点。
     PointerMove { pos: Vec2, hovered: Option<u64> },
+    /// 指针进入指定命中节点，携带相对该节点左上角的局部逻辑坐标。
+    NodePointerEnter { node: u64, local_pos: Vec2 },
+    /// 指针在当前悬停节点内部移动，携带相对该节点左上角的局部逻辑坐标。
+    NodePointerMove { node: u64, local_pos: Vec2 },
+    /// 指针离开先前悬停的命中节点。
+    NodePointerLeave { node: u64 },
     /// 鼠标按键在 `target` 上按下。
     PointerDown {
         pos: Vec2,
@@ -748,7 +792,10 @@ impl AppEvent {
             | AppEvent::PointerUp { target, .. }
             | AppEvent::Wheel { target, .. } => *target,
             AppEvent::A11y { target, .. } => Some(*target),
-            AppEvent::OverlayDismissed { node } => Some(*node),
+            AppEvent::OverlayDismissed { node }
+            | AppEvent::NodePointerEnter { node, .. }
+            | AppEvent::NodePointerMove { node, .. }
+            | AppEvent::NodePointerLeave { node } => Some(*node),
             _ => None,
         }
     }
@@ -850,6 +897,8 @@ pub struct AppContext {
     pub window_focused: bool,
     /// Whether the current native window is pinned above other windows (synced by the runner).
     pub window_always_on_top: bool,
+    /// 当前原生窗口是否处于系统级真全屏状态（由窗口运行器自动同步）。
+    pub window_fullscreen: bool,
     /// 当前原生窗口是否被完全遮挡或虚拟桌面隐藏（由窗口运行器自动同步）。
     pub window_occluded: bool,
     /// 操作系统物理显示 DPI 缩放比（第 1 层缩放，默认 `1.0`）。
@@ -970,6 +1019,7 @@ impl AppContext {
             window_maximized: false,
             window_focused: true,
             window_always_on_top: false,
+            window_fullscreen: false,
             window_occluded: false,
             os_scale: 1.0,
             ui_scale: 1.0,
@@ -1733,6 +1783,24 @@ impl AppContext {
         self.window_always_on_top
     }
 
+    /// 返回当前窗口是否处于系统级真全屏状态。
+    #[must_use]
+    pub const fn is_fullscreen(&self) -> bool {
+        self.window_fullscreen
+    }
+
+    /// 请求切换当前窗口的系统级真全屏状态。
+    pub fn set_fullscreen(&mut self, fullscreen: bool) {
+        self.pending_window_commands
+            .push(WindowCommand::SetFullscreen(fullscreen));
+    }
+
+    /// 请求切换指定窗口的系统级真全屏状态（多窗口协调器定向下发）。
+    pub fn set_window_fullscreen(&mut self, id: unbound_platform::WindowId, fullscreen: bool) {
+        self.pending_window_commands
+            .push(WindowCommand::SetWindowFullscreen { id, fullscreen });
+    }
+
     /// 更新当前窗口的任务栏进度条状态与进度值。
     pub fn set_taskbar_progress(
         &mut self,
@@ -2016,6 +2084,8 @@ pub struct ViewContext {
     pub window_focused: bool,
     /// Whether the current window is pinned above other windows.
     pub window_always_on_top: bool,
+    /// 窗口当前是否处于系统级真全屏状态。
+    pub window_fullscreen: bool,
     /// 当前激活的标准语言区域。
     pub locale: Locale,
     /// 当前激活区域的阅读布局方向（LTR / RTL）。
@@ -2132,6 +2202,18 @@ pub struct ExternalTextureDesc {
     pub enable_alpha: bool,
     /// 图像是否接受指针点击。
     pub interactive: bool,
+    /// 外部纹理采样过滤模式（默认线性过滤）。
+    pub filter: unbound_gpu::ExternalTextureFilter,
+    /// 外部纹理 UV 寻址模式（默认边缘钳制，可切换 `Repeat` 零缝隙平铺）。
+    pub address_mode: unbound_gpu::TextureAddressMode,
+    /// 外部纹理无限平铺模式（默认不平铺）。
+    pub tiling_mode: unbound_widgets::TilingMode,
+    /// 可选显式平铺裁剪视口（为 `None` 时默认使用当前控件布局矩形）。
+    pub tiling_viewport: Option<Rect>,
+    /// 图元不透明度（范围 `0.0..=1.0`，默认 `1.0`）。
+    pub opacity: f32,
+    /// 零拷贝 GPU 高斯模糊与暗化层参数（默认 `TextureBlurParams::NONE` 直通）。
+    pub blur: unbound_gpu::TextureBlurParams,
 }
 
 impl ExternalTextureDesc {
@@ -2159,7 +2241,23 @@ impl ExternalTextureDesc {
             channel_mask: unbound_gpu::ImageChannelMask::Rgba,
             enable_alpha: true,
             interactive: false,
+            filter: unbound_gpu::ExternalTextureFilter::Linear,
+            address_mode: unbound_gpu::TextureAddressMode::ClampToEdge,
+            tiling_mode: unbound_widgets::TilingMode::None,
+            tiling_viewport: None,
+            opacity: 1.0,
+            blur: unbound_gpu::TextureBlurParams::NONE,
         }
+    }
+
+    /// 构造显式零圆角直角铺满的外部纹理描述符（`radius = [0.0; 4]`）。
+    #[must_use]
+    pub const fn sharp(
+        handle: ExternalTextureHandle,
+        size: Vec2,
+        fit: unbound_widgets::ObjectFit,
+    ) -> Self {
+        Self::new(handle, size, fit).with_radius(0.0)
     }
 
     /// Set an explicit normalized sampling UV sub-rectangle.
@@ -2273,9 +2371,119 @@ impl ExternalTextureDesc {
         self.interactive = interactive;
         self
     }
+
+    /// 将四角圆角半径显式清零，以直角铺满目标区域。
+    #[must_use]
+    pub const fn with_sharp_corners(self) -> Self {
+        self.with_radius(0.0)
+    }
+
+    /// 设置外部纹理采样过滤模式。
+    #[must_use]
+    pub const fn with_filter(mut self, filter: unbound_gpu::ExternalTextureFilter) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// 设置外部纹理 UV 寻址模式（`ClampToEdge` 或 `Repeat`）。
+    #[must_use]
+    pub const fn with_address_mode(mut self, mode: unbound_gpu::TextureAddressMode) -> Self {
+        self.address_mode = mode;
+        self
+    }
+
+    /// 设置外部纹理无限平铺模式。
+    #[must_use]
+    pub const fn with_tiling_mode(mut self, mode: unbound_widgets::TilingMode) -> Self {
+        self.tiling_mode = mode;
+        self
+    }
+
+    /// 设置外部纹理平铺裁剪视口（不设置时默认取控件自身布局矩形）。
+    #[must_use]
+    pub const fn with_tiling_viewport(mut self, viewport: Rect) -> Self {
+        self.tiling_viewport = Some(viewport);
+        self
+    }
+
+    /// 设置外部纹理图元不透明度（范围 `0.0..=1.0`）。
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self
+    }
+
+    /// 设置外部纹理图元不透明度（无前缀别名）。
+    #[must_use]
+    pub fn opacity(self, opacity: f32) -> Self {
+        self.with_opacity(opacity)
+    }
+
+    /// 设置零拷贝 GPU 高斯模糊与暗化层参数。
+    #[must_use]
+    pub const fn with_blur(mut self, blur: unbound_gpu::TextureBlurParams) -> Self {
+        self.blur = blur;
+        self
+    }
+
+    /// 仅设置 GPU 高斯模糊半径（`<= 0.0` 时零拷贝直通原纹理）。
+    #[must_use]
+    pub const fn with_blur_radius(mut self, radius: f32) -> Self {
+        self.blur.radius = radius;
+        self
+    }
+
+    /// 设置模糊结果之上的暗化层不透明度与 RGBA8 颜色。
+    #[must_use]
+    pub const fn with_blur_darken(mut self, alpha: f32, color: [u8; 4]) -> Self {
+        self.blur.darken_alpha = alpha;
+        self.blur.darken_color = color;
+        self
+    }
 }
 
 /// Convert a finite non-identity `RawNodeDesc::transform` array into an `Affine2`.
+/// 当纹理或视频表面配置了可见暗化层时，构造与之贴合的直通 RGBA8 暗化遮罩图元。
+fn make_blur_darken_primitive(
+    rect: Rect,
+    radii: [f32; 4],
+    blur: unbound_gpu::TextureBlurParams,
+    z: u16,
+    opacity: f32,
+) -> Option<GpuPrimitiveInstance> {
+    if !blur.has_darken() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return None;
+    }
+    let mut overlay = unbound_widgets::primitive::instance(
+        rect,
+        radii,
+        unbound_theme::Token::NONE,
+        unbound_theme::Token::NONE,
+        0.0,
+        0.0,
+        PrimType::RoundedRect,
+        SubElement::Background,
+        z,
+    );
+    overlay.fill_token_or_uv = blur.effective_darken_rgba_u32();
+    overlay.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+        PrimType::RoundedRect,
+        BlendMode::Normal,
+        PrimFlags::with_sub(SubElement::Background, PrimFlags::DIRECT_RGBA_FILL).bits(),
+    );
+    let clamped_opacity = if opacity.is_finite() {
+        opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    overlay.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, clamped_opacity);
+    Some(overlay)
+}
+
 fn raw_transform_to_affine(m: [f32; 6]) -> Option<unbound_math::Affine2> {
     if !m.iter().all(|v| v.is_finite()) {
         return None;
@@ -2319,16 +2527,21 @@ pub enum WidgetSpec {
     },
     /// Single-line colored `TextSpan` rich text widget.
     RichTextLine(unbound_widgets::RichTextLineDesc),
-    /// 容器或卡片表面背景、边框与阴影图元。
+    /// 容器或卡片表面背景、边框与阴影图元（支持主题令牌或任意 RGBA8 填充）。
     BoxSurface {
-        fill: u16,
-        border: u16,
+        fill: unbound_abi::FillColor,
+        border: unbound_abi::FillColor,
         border_width: f32,
         radii: [f32; 4],
         shadow_blur: f32,
+        opacity: f32,
         z: u16,
         hit_scrim: bool,
     },
+    /// 四向自定义双色 GPU 渐变表面。
+    GradientSurface(unbound_widgets::GradientSurfaceDesc),
+    /// 严格像素级正方形程序化棋盘格表面。
+    Checkerboard(unbound_widgets::CheckerboardDesc),
     /// 可交互容器的纯命中区域注册（不发射绘制图元，直接绑定容器逻辑键）。
     InteractiveHit { z: u16, cursor: CursorKind },
     /// 轻量级 2D 批量绘制列表（单个 Taffy 节点承载任意数量 2D 原语，零子节点开销）。
@@ -2380,6 +2593,10 @@ pub enum WidgetSpec {
     TransformScopeBegin { transform: [f32; 6] },
     /// End the innermost 2D affine transform scope.
     TransformScopeEnd,
+    /// 开启嵌套不透明度作用域（累乘至子树全部图元）。
+    OpacityScopeBegin { opacity: f32 },
+    /// 结束最内层不透明度作用域。
+    OpacityScopeEnd,
     /// 声明式视频表面控件（未就绪或被驱逐时绘制受控圆角占位图元，就绪后采样绑定槽位）。
     VideoSurface(VideoSurfaceDesc),
     /// 3D 视口控件（绑定离屏 Vulkan 渲染目标或软件降级外部纹理）。
@@ -2644,6 +2861,8 @@ pub struct ViewBuilder<'a> {
     focus: &'a mut FocusManager,
     declared_overlays: &'a mut FxHashSet<u64>,
     overlay_pending_ranges: &'a mut Vec<(u64, NodeId, usize, usize)>,
+    window_content_overlay: &'a mut WindowContentOverlayState,
+    workspace_pending_ranges: &'a mut Vec<(usize, usize)>,
     /// 当前是否处于 `OverlayKind::Tooltip` 构建作用域内（用于强制剥离命中区与焦点）。
     in_tooltip_overlay: bool,
     /// 本帧通过 `tooltip_for` / `tooltip_for_with` 声明的托管工具提示锚点表：`anchor_key -> delay_ms`。
@@ -3214,8 +3433,10 @@ impl<'a> ViewBuilder<'a> {
         desc: RawNodeDesc,
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
-        let has_surface = desc.fill != 0
-            || (desc.border_width > 0.0 && desc.border_color != 0)
+        let fill_color = desc.resolved_fill_color();
+        let border_color = desc.resolved_border_color();
+        let has_surface = fill_color.is_visible()
+            || (desc.border_width > 0.0 && border_color.is_visible())
             || desc.shadow_blur > 0.0;
         let is_interactive = desc.has(NodeFlags::INTERACTIVE);
         let next_z_base = if desc.z_index >= PORTAL_Z_BASE {
@@ -3237,7 +3458,8 @@ impl<'a> ViewBuilder<'a> {
                 z_base: next_z_base,
             });
         }
-        if is_interactive && effective_key != 0 {
+        let declared_cursor = cursor_kind_from_node_icon(desc.resolved_cursor_icon());
+        if (is_interactive || declared_cursor.is_some()) && effective_key != 0 {
             let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
             let hit_z = next_z_base.saturating_add(depth_z);
             self.pending.push(PendingWidget {
@@ -3245,7 +3467,7 @@ impl<'a> ViewBuilder<'a> {
                 node,
                 spec: WidgetSpec::InteractiveHit {
                     z: hit_z,
-                    cursor: CursorKind::Pointer,
+                    cursor: declared_cursor.unwrap_or(CursorKind::Pointer),
                 },
                 z_base: next_z_base,
             });
@@ -3254,18 +3476,19 @@ impl<'a> ViewBuilder<'a> {
             let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
             let surface_z = next_z_base.saturating_add(depth_z);
             let hit_scrim = i32::from(next_z_base) >= PORTAL_Z_BASE
-                && desc.fill == u32::from(unbound_theme::Token::SCRIM.raw());
+                && fill_color == unbound_abi::FillColor::Token(unbound_theme::Token::SCRIM.raw());
             self.pending.push(PendingWidget {
                 key: effective_key
                     .wrapping_mul(0x9E37_79B9_7F4A_7C15)
                     .wrapping_add(1),
                 node,
                 spec: WidgetSpec::BoxSurface {
-                    fill: u16::try_from(desc.fill).unwrap_or(u16::MAX),
-                    border: u16::try_from(desc.border_color).unwrap_or(u16::MAX),
+                    fill: fill_color,
+                    border: border_color,
                     border_width: desc.border_width,
                     radii: desc.radius,
                     shadow_blur: desc.shadow_blur,
+                    opacity: desc.opacity,
                     z: surface_z,
                     hit_scrim,
                 },
@@ -3290,6 +3513,67 @@ impl<'a> ViewBuilder<'a> {
         self.z_base = prev_z_base;
         self.parent = parent;
         node
+    }
+
+    /// 声明式不透明度作用域：将 `opacity`（`0.0..=1.0`）累乘透传给子树内所有节点与图层图元。
+    pub fn opacity(&mut self, key: u64, opacity: f32, build: impl FnOnce(&mut Self)) -> NodeId {
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.container_with_opacity(key, RawNodeDesc::container(), clamped, build)
+    }
+
+    /// 声明式带不透明度作用域的布局容器：同时将 `opacity` 透传给自身表面与全部子孙图元。
+    pub fn container_with_opacity(
+        &mut self,
+        key: u64,
+        mut desc: RawNodeDesc,
+        opacity: f32,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        // 将容器自身不透明度保持为 1.0，交由外层 `OpacityScopeBegin` 统一累乘，避免表面被二次缩放。
+        desc.opacity = 1.0;
+        let z_base = self.z_base;
+        let anchor_node = self.parent;
+        self.pending.push(PendingWidget {
+            key: 0,
+            node: anchor_node,
+            spec: WidgetSpec::OpacityScopeBegin { opacity: clamped },
+            z_base,
+        });
+        let node = self.container(key, desc, build);
+        self.pending.push(PendingWidget {
+            key: 0,
+            node,
+            spec: WidgetSpec::OpacityScopeEnd,
+            z_base,
+        });
+        node
+    }
+
+    /// 声明式多图层交叉淡入淡出宿主：按 [`LayerCrossFadeState`] 的渲染顺序逐层建立独立 `opacity` 作用域。
+    pub fn cross_fade_layers<K: Clone + PartialEq>(
+        &mut self,
+        base_key: u64,
+        state: &LayerCrossFadeState<K>,
+        mut render_layer: impl FnMut(&mut Self, &CrossFadeLayer<K>),
+    ) {
+        for (idx, layer) in state.layers().iter().enumerate() {
+            let layer_key = base_key
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .wrapping_add(u64::from(layer.z_order))
+                .wrapping_add(idx as u64 + 1);
+            self.opacity(layer_key, layer.opacity, |ui| {
+                render_layer(ui, layer);
+            });
+        }
     }
 
     /// 在当前容器中放置控件；实际发射在布局完成后进行。
@@ -3353,6 +3637,11 @@ impl<'a> ViewBuilder<'a> {
             WidgetSpec::ProceduralGrid(grid) => (grid.rect.width() > 0.0
                 || grid.rect.height() > 0.0)
                 .then_some(Vec2::new(grid.rect.width(), grid.rect.height())),
+            WidgetSpec::GradientSurface(grad) => (grad.rect.width() > 0.0
+                || grad.rect.height() > 0.0)
+                .then_some(Vec2::new(grad.rect.width(), grad.rect.height())),
+            WidgetSpec::Checkerboard(cb) => (cb.rect.width() > 0.0 || cb.rect.height() > 0.0)
+                .then_some(Vec2::new(cb.rect.width(), cb.rect.height())),
             WidgetSpec::ExternalImage(desc) => {
                 Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
             }
@@ -3405,7 +3694,9 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::ScrollScopeBegin { .. }
             | WidgetSpec::ScrollScopeEnd
             | WidgetSpec::TransformScopeBegin { .. }
-            | WidgetSpec::TransformScopeEnd => None,
+            | WidgetSpec::TransformScopeEnd
+            | WidgetSpec::OpacityScopeBegin { .. }
+            | WidgetSpec::OpacityScopeEnd => None,
         };
         if let Some(size) = intrinsic {
             desc = desc.size(size.x, size.y);
@@ -3800,6 +4091,54 @@ impl<'a> ViewBuilder<'a> {
         desc: unbound_widgets::ProceduralGridDesc,
     ) -> NodeId {
         self.widget(key, layout, WidgetSpec::ProceduralGrid(desc))
+    }
+
+    /// 声明式四向自定义双色 GPU 渐变表面。
+    pub fn gradient_surface(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::GradientSurfaceDesc,
+    ) -> NodeId {
+        let mut node_desc = RawNodeDesc::container();
+        if desc.rect.width() > 0.0 {
+            node_desc = node_desc.width(Dim::px(desc.rect.width()));
+        }
+        if desc.rect.height() > 0.0 {
+            node_desc = node_desc.height(Dim::px(desc.rect.height()));
+        }
+        self.gradient_surface_with_layout(key, node_desc, desc)
+    }
+
+    /// 带自定义布局描述符的声明式四向自定义双色 GPU 渐变表面。
+    pub fn gradient_surface_with_layout(
+        &mut self,
+        key: u64,
+        layout: RawNodeDesc,
+        desc: unbound_widgets::GradientSurfaceDesc,
+    ) -> NodeId {
+        self.widget(key, layout, WidgetSpec::GradientSurface(desc))
+    }
+
+    /// 声明式严格像素级正方形程序化棋盘格表面。
+    pub fn checkerboard(&mut self, key: u64, desc: unbound_widgets::CheckerboardDesc) -> NodeId {
+        let mut node_desc = RawNodeDesc::container();
+        if desc.rect.width() > 0.0 {
+            node_desc = node_desc.width(Dim::px(desc.rect.width()));
+        }
+        if desc.rect.height() > 0.0 {
+            node_desc = node_desc.height(Dim::px(desc.rect.height()));
+        }
+        self.checkerboard_with_layout(key, node_desc, desc)
+    }
+
+    /// 带自定义布局描述符的声明式严格像素级正方形程序化棋盘格表面。
+    pub fn checkerboard_with_layout(
+        &mut self,
+        key: u64,
+        layout: RawNodeDesc,
+        desc: unbound_widgets::CheckerboardDesc,
+    ) -> NodeId {
+        self.widget(key, layout, WidgetSpec::Checkerboard(desc))
     }
 
     /// 声明式外部纹理图像控件：外部纹理未就绪时自动绘制同尺寸占位框，就绪后绑定真实外部槽位与 UV。
@@ -4203,6 +4542,121 @@ impl<'a> ViewBuilder<'a> {
         self.overlay_pending_ranges
             .push((effective_key, overlay_node, pending_start, pending_end));
         overlay_node
+    }
+
+    /// 声明底层工作区内容子树；若当前已激活不透明 [`WindowContentOverlayDesc`]，则直接跳过构建与布局提交。
+    pub fn workspace_content(&mut self, build: impl FnOnce(&mut Self)) {
+        if self.window_content_overlay.is_occluding_background() {
+            self.window_content_overlay.record_workspace_skipped();
+            return;
+        }
+        let start = self.pending.len();
+        build(self);
+        let end = self.pending.len();
+        self.workspace_pending_ranges.push((start, end));
+        self.window_content_overlay
+            .record_workspace_built(end.saturating_sub(start));
+    }
+
+    /// 声明窗口级内容覆盖层（支持 `BelowTitleBar` 避让标题栏与 `FullWindow` 全窗沉浸模式）。
+    pub fn window_content_overlay(
+        &mut self,
+        desc: WindowContentOverlayDesc,
+        build: impl FnOnce(&mut Self, Rect),
+    ) -> Option<NodeId> {
+        let effective_key = self.scoped_key(desc.key);
+        self.declared_overlays.insert(effective_key);
+        if self.overlays.is_dismissed(effective_key) {
+            return None;
+        }
+        let layer_kind = if desc.escape_dismissible {
+            unbound_widgets::overlay::OverlayLayerKind::Transient
+        } else {
+            unbound_widgets::overlay::OverlayLayerKind::Persistent
+        };
+        let _ = self.overlays.register_hub_overlay_with_escape(
+            effective_key,
+            layer_kind,
+            0,
+            desc.escape_dismissible,
+        );
+        let bounds = desc.resolve_bounds(self.ctx.viewport);
+        let overlay_z = desc.z_index.max(WINDOW_CONTENT_OVERLAY_Z_BASE);
+        self.window_content_overlay
+            .activate(ActiveWindowContentOverlay {
+                key: effective_key,
+                mode: desc.mode,
+                opaque_occludes_background: desc.opaque_occludes_background,
+                bounds,
+                escape_dismissible: desc.escape_dismissible,
+                allow_file_drop: desc.allow_file_drop,
+                z_index: overlay_z,
+            });
+
+        let parent_saved = core::mem::replace(&mut self.parent, self.world.root());
+        let z_saved = core::mem::replace(&mut self.z_base, overlay_z);
+        let depth_saved = self.depth;
+        self.depth = self.depth.saturating_add(1);
+
+        let container_desc = RawNodeDesc::container()
+            .column()
+            .absolute()
+            .bounds(
+                bounds.origin.x,
+                bounds.origin.y,
+                bounds.width().max(1.0),
+                bounds.height().max(1.0),
+            )
+            .z_index(i32::from(overlay_z))
+            .portal_root();
+        let (_, overlay_node) =
+            self.reconcile_node(desc.key, container_desc, core::panic::Location::caller());
+        if desc.opaque_occludes_background {
+            self.pending.push(PendingWidget {
+                key: effective_key
+                    .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    .wrapping_add(1),
+                node: overlay_node,
+                spec: WidgetSpec::BoxSurface {
+                    fill: FillColor::Token(0),
+                    border: FillColor::Token(0),
+                    border_width: 0.0,
+                    radii: [0.0; 4],
+                    shadow_blur: 0.0,
+                    opacity: 1.0,
+                    z: overlay_z,
+                    hit_scrim: true,
+                },
+                z_base: overlay_z,
+            });
+        }
+        self.parent = overlay_node;
+        build(self, bounds);
+
+        self.depth = depth_saved;
+        self.z_base = z_saved;
+        self.parent = parent_saved;
+        Some(overlay_node)
+    }
+
+    /// 标准窗口级内容覆盖层插槽：在不透明覆盖层激活时跳过底层工作区子树构建、布局与绘制提交。
+    pub fn window_content_overlay_slot(
+        &mut self,
+        overlay: Option<WindowContentOverlayDesc>,
+        build_workspace: impl FnOnce(&mut Self),
+        build_overlay: impl FnOnce(&mut Self, Rect),
+    ) -> Option<NodeId> {
+        if let Some(desc) = overlay {
+            let effective_key = self.scoped_key(desc.key);
+            if !self.overlays.is_dismissed(effective_key) && desc.opaque_occludes_background {
+                self.window_content_overlay.record_workspace_skipped();
+                return self.window_content_overlay(desc, build_overlay);
+            }
+            self.workspace_content(build_workspace);
+            return self.window_content_overlay(desc, build_overlay);
+        }
+        self.workspace_content(build_workspace);
+        None
     }
 
     /// 声明式锚定气泡框浮层：自动交由 [`OverlayManager`] 管理关闭与锚点失效裁剪。
@@ -5774,6 +6228,15 @@ pub enum WindowCommand {
     SetMaximized(bool),
     /// Toggles runtime always-on-top for the current window (standard or floating).
     SetAlwaysOnTop(bool),
+    /// 切换当前窗口的系统级真全屏状态（Win32 无边框铺满 `rcMonitor` 并支持退出无损还原）。
+    SetFullscreen(bool),
+    /// 切换指定窗口的系统级真全屏状态（多窗口协调器定向下发）。
+    SetWindowFullscreen {
+        /// 目标窗口标识。
+        id: unbound_platform::WindowId,
+        /// 目标真全屏状态。
+        fullscreen: bool,
+    },
     /// 更新当前原生窗口任务栏进度指示器。
     SetTaskbarProgress {
         completed: u64,
@@ -6092,6 +6555,8 @@ pub struct AppRuntime<A: Application> {
     mounted_widgets: FxHashMap<u64, (Rect, Arc<dyn ErasedUiWidget>)>,
     /// 上一次收到 `PointerMove` 悬停通知的已挂载 `UiWidget` 宿主键，用于指针移出时清理子项悬停态。
     last_hovered_widget: Option<u64>,
+    /// 节点级精确局部悬停状态机（仅跟踪单次命中节点，避免每帧全表扫描矩形）。
+    local_hover: LocalHoverState,
     widget_state: Rc<RefCell<WidgetStateStore>>,
     timers: TimerQueue,
     async_rx: Receiver<AppEvent>,
@@ -6125,6 +6590,7 @@ pub struct AppRuntime<A: Application> {
     last_layout_stats: LayoutStats,
     layout_initialized: bool,
     overlays: OverlayManager,
+    window_content_overlay: WindowContentOverlayState,
     scroll_regions: Vec<(u64, Rect, Vec2, bool)>,
     last_pointer_down_target: Option<u64>,
     /// 当前正在拖拽的分割面板控件键（在 `PointerDown` 命中分隔条或子热区时建立，避免 `Drag` 不冒泡导致丢失）。
@@ -6222,6 +6688,7 @@ impl<A: Application> AppRuntime<A> {
             pending: Vec::new(),
             mounted_widgets: FxHashMap::default(),
             last_hovered_widget: None,
+            local_hover: LocalHoverState::new(),
             widget_state,
             timers,
             async_rx,
@@ -6245,6 +6712,7 @@ impl<A: Application> AppRuntime<A> {
             last_layout_stats: LayoutStats::default(),
             layout_initialized: false,
             overlays: OverlayManager::new(),
+            window_content_overlay: WindowContentOverlayState::new(),
             scroll_regions: Vec::new(),
             last_pointer_down_target: None,
             active_split_drag: None,
@@ -7108,11 +7576,29 @@ impl<A: Application> AppRuntime<A> {
         if let Some(event) = event {
             flags = flags.merge(self.reduce_pointer(event));
         }
+        let hovered_with_rect = self.router.hover().and_then(|node| {
+            let rect = self.widget_rect(node).or_else(|| {
+                self.router
+                    .pick(pos)
+                    .filter(|region| region.node == node)
+                    .map(|region| region.bounds)
+            })?;
+            Some((node, rect))
+        });
+        for hover_event in self.local_hover.update(pos, hovered_with_rect) {
+            flags = flags.merge(self.dispatch(hover_event));
+        }
         if self.update_managed_tooltip_pointer() {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
         self.mark(flags);
         flags
+    }
+
+    /// 只读借用节点级精确局部悬停状态机。
+    #[must_use]
+    pub const fn local_hover(&self) -> &LocalHoverState {
+        &self.local_hover
     }
 
     /// 借用运行时覆盖层与焦点陷阱管理器。
@@ -7124,6 +7610,12 @@ impl<A: Application> AppRuntime<A> {
     /// 可变借用运行时覆盖层与焦点陷阱管理器。
     pub fn overlays_mut(&mut self) -> &mut OverlayManager {
         &mut self.overlays
+    }
+
+    /// 借用窗口级内容覆盖层状态与遮挡剔除统计信息。
+    #[must_use]
+    pub const fn window_content_overlay(&self) -> &WindowContentOverlayState {
+        &self.window_content_overlay
     }
 
     /// 打开覆盖层，并自动管理焦点陷阱与焦点恢复。
@@ -7272,6 +7764,9 @@ impl<A: Application> AppRuntime<A> {
         self.viewport_3d_tracker.on_capture_lost();
         let _ = self.router.cancel();
         self.sync_router_context();
+        if let Some(leave_event) = self.local_hover.clear() {
+            let _ = self.dispatch(leave_event);
+        }
         self.managed_tooltip.last_pointer_hover = None;
         let _ = self.dismiss_managed_tooltip(false);
         self.mark(DirtyFlags::LAYOUT);
@@ -7301,12 +7796,13 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
-        // 若当前存在位于 Portal / 模态层的滚动区或遮罩覆盖，背景层的滚动区不得越界抢夺滚轮。
-        let has_portal_layer = self
-            .router
-            .regions()
-            .iter()
-            .any(|r| r.layer == unbound_input::PORTAL_LAYER && r.bounds.contains_point(pos));
+        // 若当前存在不透明窗口内容覆盖层或 Portal 遮罩，背景层的滚动区不得越界抢夺滚轮。
+        let overlay_blocks_wheel = self.window_content_overlay.blocks_workspace_wheel(pos);
+        let has_portal_layer =
+            overlay_blocks_wheel
+                || self.router.regions().iter().any(|r| {
+                    r.layer == unbound_input::PORTAL_LAYER && r.bounds.contains_point(pos)
+                });
         for &(scroll_key, viewport_rect, content_size, vertical) in self.scroll_regions.iter().rev()
         {
             let in_portal = self.node_keys.get(&scroll_key).copied().is_some_and(|id| {
@@ -7381,7 +7877,21 @@ impl<A: Application> AppRuntime<A> {
             }
             _ => hit_nodes,
         };
+        let path: Vec<u64> = if overlay_blocks_wheel {
+            let scrim_key = self
+                .window_content_overlay
+                .active()
+                .map(|a| a.key.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1));
+            path.into_iter()
+                .filter(|node| Some(*node) != scrim_key)
+                .collect()
+        } else {
+            path
+        };
         if path.is_empty() {
+            if overlay_blocks_wheel {
+                return scroll_dirty;
+            }
             return self
                 .dispatch(AppEvent::Wheel {
                     pos,
@@ -7416,6 +7926,7 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.event_target = None;
         trace.finish(&mut self.inspector);
         if (remaining - delta).length() <= 0.01
+            && !overlay_blocks_wheel
             && !self.shortcut_engine.bindings().is_empty()
             && !self.ctx.ime_preedit_active
         {
@@ -7495,7 +8006,29 @@ impl<A: Application> AppRuntime<A> {
         // 则不再交由外层覆盖层 Escape、焦点导航或全局快捷键兜底截胡。
         let mut stopped = false;
         let mut dispatched_to_app = false;
-        if let Some(focused_key) = self.ctx.focused {
+        let occludes_workspace = self.window_content_overlay.blocks_workspace_key();
+        let focused_in_portal = self.ctx.focused.is_some_and(|fk| {
+            self.node_keys.get(&fk).copied().is_some_and(|mut cur| {
+                for _ in 0..MAX_BUBBLE_DEPTH {
+                    let Some(d) = self.world.get(cur) else {
+                        break;
+                    };
+                    if d.desc.has(NodeFlags::PORTAL_ROOT) || d.desc.z_index >= PORTAL_Z_BASE {
+                        return true;
+                    }
+                    if d.parent == cur {
+                        break;
+                    }
+                    cur = d.parent;
+                }
+                false
+            })
+        });
+        if let Some(focused_key) = self
+            .ctx
+            .focused
+            .filter(|_| !occludes_workspace || focused_in_portal)
+        {
             dispatched_to_app = true;
             let path = self.ancestors_of(focused_key);
             let mut trace = BubbleTrace::new("Key", self.inspector.enabled());
@@ -7621,7 +8154,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        if !dispatched_to_app {
+        if !dispatched_to_app && !occludes_workspace {
             flags = self
                 .dispatch(AppEvent::Key {
                     key,
@@ -7657,16 +8190,25 @@ impl<A: Application> AppRuntime<A> {
 
     /// 系统文件悬停在窗口上方。
     pub fn file_hover(&mut self, paths: Vec<std::path::PathBuf>) -> DirtyFlags {
+        if self.window_content_overlay.blocks_workspace_file_drop() {
+            return DirtyFlags::NONE;
+        }
         self.dispatch(AppEvent::FileHover(paths))
     }
 
     /// 系统文件拖放至窗口。
     pub fn file_drop(&mut self, paths: Vec<std::path::PathBuf>) -> DirtyFlags {
+        if self.window_content_overlay.blocks_workspace_file_drop() {
+            return DirtyFlags::NONE;
+        }
         self.dispatch(AppEvent::FileDrop(paths))
     }
 
     /// 系统文件悬停已取消。
     pub fn file_hover_cancelled(&mut self) -> DirtyFlags {
+        if self.window_content_overlay.blocks_workspace_file_drop() {
+            return DirtyFlags::NONE;
+        }
         self.dispatch(AppEvent::FileHoverCancelled)
     }
 
@@ -7996,6 +8538,7 @@ impl<A: Application> AppRuntime<A> {
             window_maximized: self.ctx.window_maximized,
             window_focused: self.ctx.window_focused,
             window_always_on_top: self.ctx.window_always_on_top,
+            window_fullscreen: self.ctx.window_fullscreen,
             locale: self.ctx.i18n.borrow().active_locale_enum(),
             direction: self.ctx.i18n.borrow().direction(),
             os_scale: self.ctx.os_scale,
@@ -8008,6 +8551,8 @@ impl<A: Application> AppRuntime<A> {
         self.glyph_cache.begin_frame(self.frame_count);
         let mut declared_overlays = FxHashSet::default();
         let mut overlay_pending_ranges = Vec::new();
+        let mut workspace_pending_ranges = Vec::new();
+        let prev_window_overlay_key = self.window_content_overlay.begin_frame();
         let event_sender = self.ctx.event_sender();
         if !self.ctx.window_focused || self.has_tooltip_blocking_overlay() {
             let now_ms = self.now_ms();
@@ -8042,6 +8587,8 @@ impl<A: Application> AppRuntime<A> {
             focus: &mut self.focus,
             declared_overlays: &mut declared_overlays,
             overlay_pending_ranges: &mut overlay_pending_ranges,
+            window_content_overlay: &mut self.window_content_overlay,
+            workspace_pending_ranges: &mut workspace_pending_ranges,
             in_tooltip_overlay: false,
             managed_tooltip_anchors: &mut self.managed_tooltip.registered_anchors,
             active_managed_tooltip_anchor,
@@ -8052,7 +8599,20 @@ impl<A: Application> AppRuntime<A> {
         self.app.view(&self.state, &mut view);
         view.render_open_select_popups();
         drop(view);
-        self.finalize_declared_overlays(&declared_overlays, &overlay_pending_ranges);
+        if let Some(prev_key) = prev_window_overlay_key {
+            let still_active = self
+                .window_content_overlay
+                .active()
+                .is_some_and(|active| active.key == prev_key);
+            if !still_active {
+                self.overlays.unregister_hub_overlay(prev_key);
+            }
+        }
+        self.finalize_declared_overlays(
+            &declared_overlays,
+            &overlay_pending_ranges,
+            &workspace_pending_ranges,
+        );
         self.reconcile_managed_tooltip_after_view();
         self.sync_native_popups();
         let vanished: Vec<(u64, NodeId)> = self
@@ -8068,6 +8628,14 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         self.layout_pending();
+        let workspace_primitives = self
+            .collector
+            .primitives
+            .iter()
+            .filter(|p| p.depth_u16() < PORTAL_Z_BASE as u16)
+            .count();
+        self.window_content_overlay
+            .set_last_frame_workspace_primitives(workspace_primitives);
         // 语义标注在布局求解之后应用：控件的最终矩形此时已确定。
         self.apply_semantic_intents();
         // 语义层级依据世界树重建，使 Agent 看到的嵌套与界面视觉一致。
@@ -8599,12 +9167,17 @@ impl<A: Application> AppRuntime<A> {
     pub fn set_window_focused(&mut self, focused: bool) -> DirtyFlags {
         if self.ctx.window_focused != focused {
             self.ctx.window_focused = focused;
+            let mut extra_flags = DirtyFlags::NONE;
             if !focused {
+                if let Some(leave_event) = self.local_hover.clear() {
+                    extra_flags = extra_flags.merge(self.dispatch(leave_event));
+                }
                 self.managed_tooltip.last_pointer_hover = None;
                 let _ = self.dismiss_managed_tooltip(false);
             }
             let flags = self
                 .dispatch(AppEvent::WindowFocused(focused))
+                .merge(extra_flags)
                 .merge(DirtyFlags::PAINT);
             self.force_rebuild = true;
             self.mark(flags);
@@ -8627,6 +9200,35 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub const fn is_always_on_top(&self) -> bool {
         self.ctx.window_always_on_top
+    }
+
+    /// 请求切换当前窗口的系统级真全屏状态。
+    pub fn set_fullscreen(&mut self, fullscreen: bool) {
+        self.ctx
+            .pending_window_commands
+            .push(WindowCommand::SetFullscreen(fullscreen));
+    }
+
+    /// 请求切换指定窗口的系统级真全屏状态。
+    pub fn set_window_fullscreen(&mut self, id: unbound_platform::WindowId, fullscreen: bool) {
+        self.ctx
+            .pending_window_commands
+            .push(WindowCommand::SetWindowFullscreen { id, fullscreen });
+    }
+
+    /// 同步运行时的系统级真全屏状态快照，并在变化时触发视图重绘。
+    pub fn sync_window_fullscreen(&mut self, fullscreen: bool) {
+        if self.ctx.window_fullscreen != fullscreen {
+            self.ctx.window_fullscreen = fullscreen;
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::PAINT);
+        }
+    }
+
+    /// 返回当前窗口是否处于系统级真全屏状态。
+    #[must_use]
+    pub const fn is_fullscreen(&self) -> bool {
+        self.ctx.window_fullscreen
     }
 
     /// 返回当前激活标题栏的（最小化、最大化、关闭）按钮节点键，供平台同步原生热区。
@@ -8661,6 +9263,7 @@ impl<A: Application> AppRuntime<A> {
         &mut self,
         declared_overlays: &FxHashSet<u64>,
         overlay_pending_ranges: &[(u64, NodeId, usize, usize)],
+        workspace_pending_ranges: &[(usize, usize)],
     ) {
         self.tooltip_pending_indices.clear();
         let _ = self.overlays.sync_declared_overlays(
@@ -8669,7 +9272,9 @@ impl<A: Application> AppRuntime<A> {
             &self.hit_owners,
             &mut self.focus,
         );
-        if overlay_pending_ranges.is_empty() {
+        let cull_workspace = self.window_content_overlay.is_occluding_background()
+            && !workspace_pending_ranges.is_empty();
+        if overlay_pending_ranges.is_empty() && !cull_workspace {
             return;
         }
         let mut is_overlay_idx = vec![false; self.pending.len()];
@@ -8679,10 +9284,33 @@ impl<A: Application> AppRuntime<A> {
                 *flag = true;
             }
         }
+        let mut is_culled_workspace_idx = vec![false; self.pending.len()];
+        if cull_workspace {
+            for &(start, end) in workspace_pending_ranges {
+                let end = end.min(self.pending.len());
+                for flag in is_culled_workspace_idx.iter_mut().take(end).skip(start) {
+                    *flag = true;
+                }
+            }
+            self.window_content_overlay
+                .record_workspace_culled_post_build();
+        }
         let old_pending = core::mem::take(&mut self.pending);
         let mut base_pending = Vec::with_capacity(old_pending.len());
         let mut slots: Vec<Option<PendingWidget>> = old_pending.into_iter().map(Some).collect();
         for (idx, flag) in is_overlay_idx.iter().enumerate() {
+            if is_culled_workspace_idx[idx] {
+                if let Some(culled) = slots[idx].take() {
+                    if culled.key != 0 {
+                        self.seen_keys.remove(&culled.key);
+                        self.node_keys.remove(&culled.key);
+                    }
+                    if self.world.get(culled.node).is_some() {
+                        self.world.remove(culled.node);
+                    }
+                }
+                continue;
+            }
             if !*flag {
                 if let Some(item) = slots[idx].take() {
                     base_pending.push(item);
@@ -8871,6 +9499,12 @@ impl<A: Application> AppRuntime<A> {
                     WidgetSpec::ProceduralGrid(grid) => (grid.rect.width() > 0.0
                         || grid.rect.height() > 0.0)
                         .then_some(Vec2::new(grid.rect.width(), grid.rect.height())),
+                    WidgetSpec::GradientSurface(grad) => (grad.rect.width() > 0.0
+                        || grad.rect.height() > 0.0)
+                        .then_some(Vec2::new(grad.rect.width(), grad.rect.height())),
+                    WidgetSpec::Checkerboard(cb) => (cb.rect.width() > 0.0
+                        || cb.rect.height() > 0.0)
+                        .then_some(Vec2::new(cb.rect.width(), cb.rect.height())),
                     WidgetSpec::ExternalImage(desc) => {
                         Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
                     }
@@ -8923,7 +9557,9 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
                     | WidgetSpec::TransformScopeBegin { .. }
-                    | WidgetSpec::TransformScopeEnd => None,
+                    | WidgetSpec::TransformScopeEnd
+                    | WidgetSpec::OpacityScopeBegin { .. }
+                    | WidgetSpec::OpacityScopeEnd => None,
                 };
                 if let Some(size) = intrinsic {
                     if let Some(data) = self.world.get_mut(entry.node) {
@@ -9038,6 +9674,8 @@ impl<A: Application> AppRuntime<A> {
                 entry.spec,
                 WidgetSpec::TransformScopeBegin { .. }
                     | WidgetSpec::TransformScopeEnd
+                    | WidgetSpec::OpacityScopeBegin { .. }
+                    | WidgetSpec::OpacityScopeEnd
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
             );
@@ -9282,6 +9920,30 @@ impl<A: Application> AppRuntime<A> {
                     let out = unbound_widgets::emit_procedural_grid(&desc);
                     self.collector.push(entry.key, out);
                 }
+                WidgetSpec::GradientSurface(desc) => {
+                    let mut desc = *desc;
+                    if rect.width() > 0.0 && rect.height() > 0.0 {
+                        desc.rect = rect;
+                    }
+                    if desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
+                        continue;
+                    }
+                    desc.z = entry.z_base.saturating_add(desc.z);
+                    let out = unbound_widgets::emit_gradient_surface(&desc);
+                    self.collector.push(entry.key, out);
+                }
+                WidgetSpec::Checkerboard(desc) => {
+                    let mut desc = *desc;
+                    if rect.width() > 0.0 && rect.height() > 0.0 {
+                        desc.rect = rect;
+                    }
+                    if desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
+                        continue;
+                    }
+                    desc.z = entry.z_base.saturating_add(desc.z);
+                    let out = unbound_widgets::emit_checkerboard(&desc);
+                    self.collector.push(entry.key, out);
+                }
                 WidgetSpec::ExternalImage(ext) => {
                     let draw_rect = if rect.width() > 0.0 && rect.height() > 0.0 {
                         rect
@@ -9289,6 +9951,50 @@ impl<A: Application> AppRuntime<A> {
                         Rect::new(rect.origin.x, rect.origin.y, ext.size.x, ext.size.y)
                     };
                     let resolved_slot = self.asset_hub.external_texture_slot(ext.handle);
+                    let sample_uv = ext.sample_uv.or_else(|| {
+                        let crop = ext.crop_rect?;
+                        let (_, w, h) = resolved_slot?;
+                        if w == 0 || h == 0 {
+                            return None;
+                        }
+                        Some(Rect::new(
+                            crop.origin.x / w as f32,
+                            crop.origin.y / h as f32,
+                            crop.size.x / w as f32,
+                            crop.size.y / h as f32,
+                        ))
+                    });
+                    if ext.tiling_mode != unbound_widgets::TilingMode::None {
+                        if let Some((slot, _, _)) = resolved_slot {
+                            let viewport = ext.tiling_viewport.unwrap_or(draw_rect);
+                            let tiled_desc = unbound_widgets::TiledImageDesc {
+                                tile_rect: draw_rect,
+                                viewport,
+                                texture_layer: slot,
+                                tiling_mode: ext.tiling_mode,
+                                address_mode: ext.address_mode,
+                                rotation: ext.rotation,
+                                flip_x: ext.flip_x,
+                                flip_y: ext.flip_y,
+                                sample_uv,
+                                tint: ext.tint,
+                                channel_mask: ext.channel_mask,
+                                enable_alpha: ext.enable_alpha,
+                                opacity: ext.opacity.clamp(0.0, 1.0),
+                                z: entry.z_base.saturating_add(ext.z),
+                            };
+                            let (out, local_tf) = unbound_widgets::emit_tiled_image(&tiled_desc);
+                            if let Some(affine) = local_tf {
+                                self.collector
+                                    .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+                            }
+                            self.collector.push(entry.key, out);
+                            if local_tf.is_some() {
+                                self.collector.pop_transform();
+                            }
+                            continue;
+                        }
+                    }
                     let mut desc = if let Some((slot, w, h)) = resolved_slot {
                         unbound_widgets::ImageDesc::new(
                             draw_rect,
@@ -9307,26 +10013,35 @@ impl<A: Application> AppRuntime<A> {
                     desc.channel_mask = ext.channel_mask;
                     desc.enable_alpha = ext.enable_alpha;
                     desc.interactive = ext.interactive;
-                    desc.sample_uv = ext.sample_uv.or_else(|| {
-                        let crop = ext.crop_rect?;
-                        let (_, w, h) = resolved_slot?;
-                        if w == 0 || h == 0 {
-                            return None;
-                        }
-                        Some(Rect::new(
-                            crop.origin.x / w as f32,
-                            crop.origin.y / h as f32,
-                            crop.size.x / w as f32,
-                            crop.size.y / h as f32,
-                        ))
-                    });
+                    desc.sample_uv = sample_uv;
                     desc.z = entry.z_base.saturating_add(ext.z);
-                    let out = unbound_widgets::emit_image_with_assets(
+                    let mut out = unbound_widgets::emit_image_with_assets(
                         entry.key,
                         &desc,
                         state,
                         &self.asset_hub,
                     );
+                    let ext_alpha = if ext.opacity.is_finite() {
+                        ext.opacity.clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    if ext_alpha < 1.0 {
+                        for primitive in &mut out.primitives {
+                            let scaled = (primitive.opacity() * ext_alpha).clamp(0.0, 1.0);
+                            primitive.z_and_opacity =
+                                GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), scaled);
+                        }
+                    }
+                    if let Some(darken) = make_blur_darken_primitive(
+                        draw_rect,
+                        ext.radius,
+                        ext.blur,
+                        desc.z.saturating_add(1),
+                        ext_alpha,
+                    ) {
+                        out.primitives.push(darken);
+                    }
                     let has_local_tf = (ext.rotation.abs() > 1e-6 && ext.rotation.is_finite())
                         || ext.flip_x
                         || ext.flip_y;
@@ -9402,6 +10117,12 @@ impl<A: Application> AppRuntime<A> {
                 WidgetSpec::TransformScopeEnd => {
                     self.collector.pop_transform();
                     active_transform_nodes.pop();
+                }
+                WidgetSpec::OpacityScopeBegin { opacity } => {
+                    self.collector.push_opacity(*opacity);
+                }
+                WidgetSpec::OpacityScopeEnd => {
+                    self.collector.pop_opacity();
                 }
                 WidgetSpec::VideoSurface(desc) => {
                     // 零宽或零高退化布局矩形直接安全跳过，避免产生除零或退化图元。
@@ -9507,6 +10228,15 @@ impl<A: Application> AppRuntime<A> {
                             primitive.z_and_opacity =
                                 GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), alpha);
                         }
+                    }
+                    if let Some(darken) = make_blur_darken_primitive(
+                        rect,
+                        desc.radius,
+                        desc.blur,
+                        z.saturating_add(1),
+                        alpha,
+                    ) {
+                        out.primitives.push(darken);
                     }
                     self.collector.push(entry.key, out);
                 }
@@ -10598,15 +11328,15 @@ impl<A: Application> AppRuntime<A> {
                     border_width,
                     radii,
                     shadow_blur,
+                    opacity,
                     z,
                     hit_scrim,
                 } => {
                     if rect.width() > 0.0 && rect.height() > 0.0 {
                         let mut primitives = Vec::with_capacity(2);
-                        let fill_tok = unbound_theme::Token::new(*fill);
-                        let border_tok = unbound_theme::Token::new(*border);
+                        let clamped_opacity = opacity.clamp(0.0, 1.0);
                         if *shadow_blur > 0.0 {
-                            primitives.push(unbound_widgets::primitive::instance(
+                            let mut shadow = unbound_widgets::primitive::instance(
                                 rect,
                                 *radii,
                                 unbound_theme::Token::NONE,
@@ -10616,19 +11346,75 @@ impl<A: Application> AppRuntime<A> {
                                 PrimType::Shadow,
                                 SubElement::Shadow,
                                 *z,
-                            ));
+                            );
+                            shadow.z_and_opacity =
+                                GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
+                            primitives.push(shadow);
                         }
-                        primitives.push(unbound_widgets::primitive::instance(
+                        let mut extra_flags = unbound_gpu::PrimFlags::EMPTY;
+                        let (fill_word, fill_tok) = match *fill {
+                            unbound_abi::FillColor::Token(tok) => {
+                                (u32::from(tok), unbound_theme::Token::new(tok))
+                            }
+                            unbound_abi::FillColor::Rgba(rgba) => {
+                                extra_flags =
+                                    extra_flags | unbound_gpu::PrimFlags::DIRECT_RGBA_FILL;
+                                (unbound_gpu::pack_rgba8(rgba), unbound_theme::Token::NONE)
+                            }
+                        };
+                        let (border_word, border_tok, eff_border_width) = match *border {
+                            unbound_abi::FillColor::Token(tok) => {
+                                let t = unbound_theme::Token::new(tok);
+                                let bw = if t == unbound_theme::Token::NONE {
+                                    0.0
+                                } else {
+                                    border_width.max(0.0)
+                                };
+                                (u32::from(tok), t, bw)
+                            }
+                            unbound_abi::FillColor::Rgba(rgba) => {
+                                extra_flags =
+                                    extra_flags | unbound_gpu::PrimFlags::DIRECT_RGBA_BORDER;
+                                let bw = if rgba[3] == 0 {
+                                    0.0
+                                } else {
+                                    border_width.max(0.0)
+                                };
+                                (
+                                    unbound_gpu::pack_rgba8(rgba),
+                                    unbound_theme::Token::NONE,
+                                    bw,
+                                )
+                            }
+                        };
+                        let mut surface = unbound_widgets::primitive::instance(
                             rect,
                             *radii,
                             fill_tok,
                             border_tok,
-                            *border_width,
+                            eff_border_width,
                             0.0,
                             PrimType::RoundedRect,
                             SubElement::Background,
                             *z,
-                        ));
+                        );
+                        surface.fill_token_or_uv = fill_word;
+                        surface.border_token_or_tex = border_word;
+                        surface.set_border_width(eff_border_width);
+                        if extra_flags != unbound_gpu::PrimFlags::EMPTY {
+                            surface.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+                                PrimType::RoundedRect,
+                                unbound_gpu::BlendMode::Normal,
+                                unbound_gpu::PrimFlags::with_sub(
+                                    SubElement::Background,
+                                    extra_flags,
+                                )
+                                .bits(),
+                            );
+                        }
+                        surface.z_and_opacity =
+                            GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
+                        primitives.push(surface);
                         let hit = if *hit_scrim {
                             Some(unbound_input::HitRegion::new(
                                 entry.key,
@@ -14581,5 +15367,172 @@ mod tests {
         let _ = rt.set_window_focused(false);
         let _ = rt.set_window_focused(true);
         assert_eq!(rt.app().focus_events, vec![false, true]);
+    }
+
+    #[test]
+    fn node_cursor_icon_overrides_default_hit_cursor_and_falls_back_when_unset() {
+        const SPLIT_KEY: u64 = 0x3910_0001;
+        const GRAB_KEY: u64 = 0x3910_0002;
+        const DEFAULT_BTN_KEY: u64 = 0x3910_0003;
+
+        struct CursorApp;
+        impl Application for CursorApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
+                view.container(
+                    0x3910_0000,
+                    RawNodeDesc::container().size(400.0, 200.0),
+                    |v| {
+                        v.container(
+                            SPLIT_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(10.0, 10.0, 60.0, 80.0)
+                                .flags(NodeFlags::INTERACTIVE)
+                                .cursor_icon(NodeCursorIcon::EwResize),
+                            |_| {},
+                        );
+                        v.container(
+                            GRAB_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(100.0, 10.0, 60.0, 80.0)
+                                .cursor_icon(NodeCursorIcon::Grab),
+                            |_| {},
+                        );
+                        v.container(
+                            DEFAULT_BTN_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(190.0, 10.0, 60.0, 80.0)
+                                .flags(NodeFlags::INTERACTIVE),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(CursorApp, Vec2::new(400.0, 200.0));
+        let _ = rt.frame(0.0);
+
+        // 显式声明 EwResize 的交互节点应优先解析为 ResizeEastWest。
+        let _ = rt.pointer_move(Vec2::new(30.0, 40.0));
+        assert_eq!(rt.cursor(), CursorKind::ResizeEastWest);
+        assert_eq!(
+            cursor_icon_from_kind(rt.cursor()),
+            unbound_platform::CursorIcon::EwResize
+        );
+
+        // 仅声明 Grab 的节点也应命中并呈现 Grab 光标。
+        let _ = rt.pointer_move(Vec2::new(120.0, 40.0));
+        assert_eq!(rt.cursor(), CursorKind::Grab);
+
+        // 未声明 cursor_icon 的交互节点保持默认 Pointer 行为。
+        let _ = rt.pointer_move(Vec2::new(210.0, 40.0));
+        assert_eq!(rt.cursor(), CursorKind::Pointer);
+
+        // 移出至空白区域恢复 Default。
+        let _ = rt.pointer_move(Vec2::new(350.0, 180.0));
+        assert_eq!(rt.cursor(), CursorKind::Default);
+    }
+
+    #[test]
+    fn node_pointer_enter_move_leave_events_dispatch_with_local_coordinates() {
+        const NODE_A: u64 = 0x3911_0001;
+        const NODE_B: u64 = 0x3911_0002;
+
+        struct LocalHoverApp {
+            events: Vec<AppEvent>,
+        }
+        impl Application for LocalHoverApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                event: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                if matches!(
+                    event,
+                    AppEvent::NodePointerEnter { .. }
+                        | AppEvent::NodePointerMove { .. }
+                        | AppEvent::NodePointerLeave { .. }
+                ) {
+                    self.events.push(event);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
+                view.container(
+                    0x3911_0000,
+                    RawNodeDesc::container().size(400.0, 200.0),
+                    |v| {
+                        v.container(
+                            NODE_A,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(40.0, 20.0, 100.0, 60.0)
+                                .flags(NodeFlags::INTERACTIVE),
+                            |_| {},
+                        );
+                        v.container(
+                            NODE_B,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(180.0, 20.0, 100.0, 60.0)
+                                .flags(NodeFlags::INTERACTIVE),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            LocalHoverApp { events: Vec::new() },
+            Vec2::new(400.0, 200.0),
+        );
+        let _ = rt.frame(0.0);
+
+        // 进入 NODE_A (40, 20)：世界坐标 (55, 35) -> 局部坐标 (15, 15)。
+        let _ = rt.pointer_move(Vec2::new(55.0, 35.0));
+        // 在 NODE_A 内移动：世界坐标 (70, 50) -> 局部坐标 (30, 30)。
+        let _ = rt.pointer_move(Vec2::new(70.0, 50.0));
+        // 直接切入 NODE_B (180, 20)：世界坐标 (190, 25) -> 先 Leave(A) 再 Enter(B, (10, 5))。
+        let _ = rt.pointer_move(Vec2::new(190.0, 25.0));
+        // 窗口失焦：应自动清理悬停态并派发 Leave(B)。
+        let _ = rt.set_window_focused(false);
+
+        assert_eq!(
+            rt.app().events,
+            vec![
+                AppEvent::NodePointerEnter {
+                    node: NODE_A,
+                    local_pos: Vec2::new(15.0, 15.0),
+                },
+                AppEvent::NodePointerMove {
+                    node: NODE_A,
+                    local_pos: Vec2::new(30.0, 30.0),
+                },
+                AppEvent::NodePointerLeave { node: NODE_A },
+                AppEvent::NodePointerEnter {
+                    node: NODE_B,
+                    local_pos: Vec2::new(10.0, 5.0),
+                },
+                AppEvent::NodePointerLeave { node: NODE_B },
+            ]
+        );
+        assert_eq!(rt.local_hover().hovered_node(), None);
     }
 }

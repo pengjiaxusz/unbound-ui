@@ -40,6 +40,7 @@ pub mod sort;
 pub mod surface;
 pub mod surface_extensions;
 pub mod swapchain;
+pub mod texture_blur;
 pub mod timing;
 pub mod tlsf;
 pub mod video;
@@ -56,10 +57,11 @@ pub use custom_pass::{
     ViewportReadback, ViewportRenderPassDesc, MAX_VIEWPORT_RENDER_SCALE, MIN_VIEWPORT_RENDER_SCALE,
 };
 pub use data::{
-    pack_rgba8, BlendMode, DrawIndirectCommand, FramePushConstants, GpuClipNode, GpuPayload,
-    GpuPrimitiveInstance, GpuScatterPatch, GpuTransform, ImageChannelMask, PassLayer, PrimFlags,
-    PrimType, PushConstants, SortedEntry, SubElement, TransformFlags, CLIP_NONE,
-    IMAGE_FLAG_DISABLE_ALPHA, PRIMITIVE_STRIDE, TRANSFORM_ANIMATED_BIT,
+    pack_rgba8, unpack_rgba8, BlendMode, DrawIndirectCommand, FramePushConstants, GpuClipNode,
+    GpuPayload, GpuPrimitiveInstance, GpuScatterPatch, GpuTransform, ImageChannelMask, PassLayer,
+    PrimFlags, PrimType, PushConstants, SortedEntry, SubElement, TransformFlags, CLIP_NONE,
+    GRADIENT_FLAG_DIRECT_RGBA, IMAGE_FLAG_DISABLE_ALPHA, PRIMITIVE_STRIDE, TRANSFORM_ANIMATED_BIT,
+    TRIANGLE_EDGE_AA_0, TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2, TRIANGLE_EDGE_AA_ALL,
 };
 pub use debug::{
     is_device_lost, recover_with, RecoveryError, RecoveryPolicy, RenderDoc, ValidationCounter,
@@ -90,7 +92,12 @@ pub use inspector::{
     EXTENDED_EXTERNAL_SLOTS,
 };
 pub use pipeline::{
-    EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, MAX_ATLAS_LAYERS, MAX_RGBA_BINDLESS_SLOTS,
+    ExternalTextureFilter, TextureAddressMode, EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS,
+    MAX_ATLAS_LAYERS, MAX_RGBA_BINDLESS_SLOTS,
+};
+pub use texture_blur::{
+    KawasePassKind, KawasePassStep, TextureBlurParams, TextureBlurPlan, TextureBlurSlotTracker,
+    TextureBlurSyncDecision, DEFAULT_MAX_BLUR_RADIUS, MAX_KAWASE_ROUNDS, MIN_TWO_LEVEL_EXTENT,
 };
 pub use video::{
     convert_video_frame_cpu, convert_yuv_pixel_cpu, convert_yuv_pixel_cpu_with_peak,

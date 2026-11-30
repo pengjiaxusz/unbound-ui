@@ -725,14 +725,13 @@ impl OverlayStack {
         Some(node)
     }
 
-    /// 处理 `Escape`：关闭最顶层可关闭的浮层。
+    /// 处理 `Escape`：跳过不消费 `Escape` 的浮层，关闭最顶层可关闭的浮层。
     pub fn close_on_escape(&mut self) -> Option<u64> {
         let node = self
             .entries
             .iter()
-            .filter(|entry| !entry.anchor_clipped)
-            .max_by_key(|entry| self.key_of(entry))
-            .filter(|entry| entry.kind.escape_closes())?
+            .filter(|entry| !entry.anchor_clipped && entry.kind.escape_closes())
+            .max_by_key(|entry| self.key_of(entry))?
             .node;
         self.close(node);
         Some(node)
@@ -797,6 +796,268 @@ impl OverlayStack {
             PassLayer::Debug => 255,
         };
         (layer << 56) | self.sort_key(index, self.order)
+    }
+}
+
+/// 浮层在 [`OverlayHub`] 中的层级角色。
+///
+/// 显式区分会消费 `Esc` 的临时弹层与不消费 `Esc` 的常驻浮层（如侧边信息面板、浮动工具条）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OverlayLayerKind {
+    /// 模态对话框（消费 `Esc`）。
+    Modal,
+    /// 弹出层或气泡框（消费 `Esc`）。
+    Popup,
+    /// 上下文或下拉菜单（消费 `Esc`）。
+    ContextMenu,
+    /// 临时浮层（如搜索浮窗、全窗内容覆盖层等，消费 `Esc`）。
+    Transient,
+    /// 常驻浮层（如信息面板、非模态检视面板等，不消费 `Esc`）。
+    Persistent,
+}
+
+impl OverlayLayerKind {
+    /// 该层级角色在默认策略下是否消费 `Esc`。
+    #[must_use]
+    pub const fn consumes_escape(self) -> bool {
+        match self {
+            Self::Modal | Self::Popup | Self::ContextMenu | Self::Transient => true,
+            Self::Persistent => false,
+        }
+    }
+}
+
+impl From<OverlayKind> for OverlayLayerKind {
+    fn from(kind: OverlayKind) -> Self {
+        match kind {
+            OverlayKind::Modal => Self::Modal,
+            OverlayKind::Popover => Self::Popup,
+            OverlayKind::Menu => Self::ContextMenu,
+            OverlayKind::Tooltip => Self::Persistent,
+        }
+    }
+}
+
+/// `Esc` 退栈过滤器，决定哪些浮层会被本次 `Esc` 消费与关闭。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum OverlayEscapeFilter {
+    /// 默认策略：仅关闭可消费 `Esc` 的临时弹层（`Modal / Popup / ContextMenu / Transient`），
+    /// 跳过 `Persistent` 常驻浮层并允许 `Esc` 继续向下穿透。
+    #[default]
+    TransientOnly,
+    /// 仅匹配模态弹层（`Modal`）。
+    ModalOnly,
+    /// 匹配全部已注册浮层（含 `Persistent` 常驻浮层，用于显式全部清空场景）。
+    All,
+}
+
+impl OverlayEscapeFilter {
+    /// 判断指定层级角色是否允许被本过滤器命中。
+    #[must_use]
+    pub const fn allows_kind(self, kind: OverlayLayerKind) -> bool {
+        match self {
+            Self::TransientOnly => kind.consumes_escape(),
+            Self::ModalOnly => matches!(kind, OverlayLayerKind::Modal),
+            Self::All => true,
+        }
+    }
+
+    /// 判断单条 [`OverlayHubEntry`] 是否应被本过滤器命中。
+    #[must_use]
+    pub const fn matches(self, entry: &OverlayHubEntry) -> bool {
+        match self {
+            Self::TransientOnly => entry.consumes_escape(),
+            Self::ModalOnly => {
+                matches!(entry.kind, OverlayLayerKind::Modal) && entry.escape_dismissible
+            }
+            Self::All => true,
+        }
+    }
+}
+
+/// 注册到 [`OverlayHub`] 的单条浮层记录（不依赖焦点链）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverlayHubEntry {
+    /// 浮层唯一节点键。
+    pub id: u64,
+    /// 浮层层级角色。
+    pub kind: OverlayLayerKind,
+    /// 单调递增的注册序号，决定确定性栈顶顺序。
+    pub order: u64,
+    /// 是否允许通过 `Esc` 关闭（默认与 `kind.consumes_escape()` 一致）。
+    pub escape_dismissible: bool,
+    /// 层级优先级（数值越大越靠近栈顶；同优先级按 `order` 确定性逆序退栈）。
+    pub priority: i32,
+}
+
+impl OverlayHubEntry {
+    /// 构造默认优先级的浮层记录。
+    #[must_use]
+    pub const fn new(id: u64, kind: OverlayLayerKind, order: u64) -> Self {
+        Self {
+            id,
+            kind,
+            order,
+            escape_dismissible: kind.consumes_escape(),
+            priority: 0,
+        }
+    }
+
+    /// 当前条目在默认 `Esc` 退栈规则下是否应消费 `Esc`。
+    #[must_use]
+    pub const fn consumes_escape(&self) -> bool {
+        self.kind.consumes_escape() && self.escape_dismissible
+    }
+}
+
+/// 不依赖焦点链的确定性分层退栈注册表。
+///
+/// 按 `(priority, order)` 维护全部浮层的栈顶顺序，并在处理 `Esc` 时
+/// 通过 [`OverlayEscapeFilter`] 精确跳过不消费 `Esc` 的常驻浮层（`Persistent`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OverlayHub {
+    entries: Vec<OverlayHubEntry>,
+    next_order: u64,
+}
+
+impl OverlayHub {
+    /// 创建空的浮层注册表。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 当前已注册浮层总数（含临时弹层与常驻浮层）。
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// 注册表是否为空。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// 只读查看全部已注册浮层条目。
+    #[must_use]
+    pub fn entries(&self) -> &[OverlayHubEntry] {
+        &self.entries
+    }
+
+    /// 判断指定 `id` 是否已注册。
+    #[must_use]
+    pub fn contains(&self, id: u64) -> bool {
+        self.entries.iter().any(|entry| entry.id == id)
+    }
+
+    /// 按 `id` 查找已注册浮层条目。
+    #[must_use]
+    pub fn get(&self, id: u64) -> Option<&OverlayHubEntry> {
+        self.entries.iter().find(|entry| entry.id == id)
+    }
+
+    /// 是否存在至少一个会消费 `Esc` 的临时弹层。
+    #[must_use]
+    pub fn has_transient(&self) -> bool {
+        self.entries.iter().any(OverlayHubEntry::consumes_escape)
+    }
+
+    /// 清空全部已注册浮层。
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// 注册或原地更新一个默认优先级的浮层，返回其注册序号 `order`。
+    ///
+    /// 若同 `id` 已存在，则原地更新其 `kind` 与默认 `escape_dismissible` 并保留原 `order`，
+    /// 避免每帧声明式重建导致栈序抖动。
+    pub fn register(&mut self, id: u64, kind: OverlayLayerKind) -> u64 {
+        self.register_with_escape(id, kind, 0, kind.consumes_escape())
+    }
+
+    /// 注册或原地更新带自定义优先级的浮层，返回其注册序号 `order`。
+    pub fn register_with_priority(
+        &mut self,
+        id: u64,
+        kind: OverlayLayerKind,
+        priority: i32,
+    ) -> u64 {
+        self.register_with_escape(id, kind, priority, kind.consumes_escape())
+    }
+
+    /// 注册或原地更新带显式 `priority` 与 `escape_dismissible` 的浮层，返回注册序号 `order`。
+    pub fn register_with_escape(
+        &mut self,
+        id: u64,
+        kind: OverlayLayerKind,
+        priority: i32,
+        escape_dismissible: bool,
+    ) -> u64 {
+        if let Some(existing) = self.entries.iter_mut().find(|entry| entry.id == id) {
+            existing.kind = kind;
+            existing.priority = priority;
+            existing.escape_dismissible = escape_dismissible;
+            return existing.order;
+        }
+        self.next_order = self.next_order.wrapping_add(1);
+        let order = self.next_order;
+        self.entries.push(OverlayHubEntry {
+            id,
+            kind,
+            order,
+            escape_dismissible,
+            priority,
+        });
+        order
+    }
+
+    /// 将指定 `id` 提升至当前注册栈顶。
+    pub fn bring_to_front(&mut self, id: u64) -> bool {
+        let Some(existing) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+            return false;
+        };
+        self.next_order = self.next_order.wrapping_add(1);
+        existing.order = self.next_order;
+        true
+    }
+
+    /// 按 `id` 注销指定浮层，返回此前是否存在。
+    pub fn unregister(&mut self, id: u64) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.id != id);
+        before != self.entries.len()
+    }
+
+    /// 按谓词保留条目，返回被移除的数量。
+    pub fn retain(&mut self, mut predicate: impl FnMut(&OverlayHubEntry) -> bool) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|entry| predicate(entry));
+        before - self.entries.len()
+    }
+
+    /// 预览下一次 `Esc` 将关闭的确定性栈顶条目（不修改栈状态）。
+    #[must_use]
+    pub fn peek_escape_target(&self, filter: OverlayEscapeFilter) -> Option<&OverlayHubEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| filter.matches(entry))
+            .max_by_key(|entry| (entry.priority, entry.order))
+    }
+
+    /// 按过滤器弹出并返回确定性栈顶条目；若无匹配条目则返回 `None` 以便 `Esc` 透传。
+    pub fn dismiss_top_on_escape(
+        &mut self,
+        filter: OverlayEscapeFilter,
+    ) -> Option<OverlayHubEntry> {
+        let target_idx = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| filter.matches(entry))
+            .max_by_key(|(_, entry)| (entry.priority, entry.order))
+            .map(|(idx, _)| idx)?;
+        Some(self.entries.remove(target_idx))
     }
 }
 
@@ -1107,5 +1368,111 @@ mod tests {
         assert_eq!(stack.len(), 1);
         assert_eq!(stack.entries()[0].node, 42);
         assert_eq!(stack.entries()[0].bounds, b2);
+    }
+
+    #[test]
+    fn overlay_hub_dismisses_transient_layers_in_deterministic_lifo_order_skipping_persistent() {
+        let mut hub = OverlayHub::new();
+        hub.register(10, OverlayLayerKind::Persistent);
+        hub.register(20, OverlayLayerKind::Modal);
+        hub.register(30, OverlayLayerKind::Popup);
+        hub.register(40, OverlayLayerKind::Persistent);
+        hub.register(50, OverlayLayerKind::ContextMenu);
+        hub.register(60, OverlayLayerKind::Transient);
+
+        // 栈顶为 Transient(60)，依次退栈 ContextMenu(50) -> Popup(30) -> Modal(20)，
+        // 中间的 Persistent(40) 与底部的 Persistent(10) 均不受影响。
+        assert_eq!(
+            hub.dismiss_top_on_escape(OverlayEscapeFilter::TransientOnly)
+                .map(|e| e.id),
+            Some(60)
+        );
+        assert_eq!(
+            hub.dismiss_top_on_escape(OverlayEscapeFilter::TransientOnly)
+                .map(|e| e.id),
+            Some(50)
+        );
+        assert_eq!(
+            hub.dismiss_top_on_escape(OverlayEscapeFilter::TransientOnly)
+                .map(|e| e.id),
+            Some(30)
+        );
+        assert_eq!(
+            hub.dismiss_top_on_escape(OverlayEscapeFilter::TransientOnly)
+                .map(|e| e.id),
+            Some(20)
+        );
+
+        // 仅剩 Persistent 常驻浮层时，TransientOnly 返回 None，允许 Esc 透传。
+        assert_eq!(
+            hub.dismiss_top_on_escape(OverlayEscapeFilter::TransientOnly),
+            None
+        );
+        assert!(hub.contains(10));
+        assert!(hub.contains(40));
+        assert!(!hub.has_transient());
+
+        // 使用 All 过滤器时可显式按栈顶顺序关闭剩余常驻浮层。
+        assert_eq!(
+            hub.dismiss_top_on_escape(OverlayEscapeFilter::All)
+                .map(|e| e.id),
+            Some(40)
+        );
+        assert_eq!(
+            hub.dismiss_top_on_escape(OverlayEscapeFilter::All)
+                .map(|e| e.id),
+            Some(10)
+        );
+        assert!(hub.is_empty());
+    }
+
+    #[test]
+    fn overlay_hub_respects_priority_and_modal_only_filter() {
+        let mut hub = OverlayHub::new();
+        hub.register_with_priority(1, OverlayLayerKind::Modal, 1);
+        hub.register_with_priority(2, OverlayLayerKind::Popup, 5);
+        hub.register_with_priority(3, OverlayLayerKind::Modal, 2);
+
+        // ModalOnly 过滤器应跳过高优先级 Popup(2)，直接命中优先级更高的 Modal(3)。
+        assert_eq!(
+            hub.peek_escape_target(OverlayEscapeFilter::ModalOnly)
+                .map(|e| e.id),
+            Some(3)
+        );
+        assert_eq!(
+            hub.dismiss_top_on_escape(OverlayEscapeFilter::ModalOnly)
+                .map(|e| e.id),
+            Some(3)
+        );
+        // TransientOnly 下高优先级 Popup(2) 排在 Modal(1) 之前。
+        assert_eq!(
+            hub.dismiss_top_on_escape(OverlayEscapeFilter::TransientOnly)
+                .map(|e| e.id),
+            Some(2)
+        );
+        assert_eq!(
+            hub.dismiss_top_on_escape(OverlayEscapeFilter::TransientOnly)
+                .map(|e| e.id),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn overlay_stack_escape_passes_through_tooltip_to_close_underlying_popover() {
+        let mut stack = OverlayStack::new();
+        stack.push(OverlayEntry::popover(
+            1,
+            10,
+            Rect::new(0.0, 0.0, 120.0, 80.0),
+        ));
+        stack.push(OverlayEntry::tooltip(
+            2,
+            10,
+            Rect::new(10.0, 10.0, 80.0, 24.0),
+        ));
+        assert_eq!(stack.close_on_escape(), Some(1));
+        assert!(!stack.contains(1));
+        assert!(stack.contains(2));
+        assert_eq!(stack.close_on_escape(), None);
     }
 }

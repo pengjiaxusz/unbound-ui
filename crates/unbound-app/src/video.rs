@@ -6,7 +6,7 @@
 use rustc_hash::FxHashMap;
 
 use unbound_asset::{LatestFrameMailbox, VideoFrameError, VideoFramePayload, VideoPixelFormat};
-use unbound_gpu::{ImageChannelMask, VideoUploadTier};
+use unbound_gpu::{ImageChannelMask, TextureBlurParams, VideoUploadTier};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::ObjectFit;
@@ -149,6 +149,8 @@ pub struct VideoSurfaceDesc {
     pub enable_alpha: bool,
     /// 是否接受指针命中交互（默认 `false`，不抢占焦点）。
     pub interactive: bool,
+    /// 零拷贝 GPU 高斯模糊与暗化层参数（默认 [`TextureBlurParams::NONE`] 直通）。
+    pub blur: TextureBlurParams,
 }
 
 impl VideoSurfaceDesc {
@@ -171,6 +173,7 @@ impl VideoSurfaceDesc {
             channel_mask: ImageChannelMask::Rgba,
             enable_alpha: true,
             interactive: false,
+            blur: TextureBlurParams::NONE,
         }
     }
 
@@ -275,6 +278,28 @@ impl VideoSurfaceDesc {
     #[must_use]
     pub const fn with_interactive(mut self, interactive: bool) -> Self {
         self.interactive = interactive;
+        self
+    }
+
+    /// 设置零拷贝 GPU 高斯模糊与暗化层参数。
+    #[must_use]
+    pub const fn with_blur(mut self, blur: TextureBlurParams) -> Self {
+        self.blur = blur;
+        self
+    }
+
+    /// 仅设置 GPU 高斯模糊半径（`<= 0.0` 时零拷贝直通原视频纹理）。
+    #[must_use]
+    pub const fn with_blur_radius(mut self, radius: f32) -> Self {
+        self.blur.radius = radius;
+        self
+    }
+
+    /// 设置模糊结果之上的暗化层不透明度与 RGBA8 颜色。
+    #[must_use]
+    pub const fn with_blur_darken(mut self, alpha: f32, color: [u8; 4]) -> Self {
+        self.blur.darken_alpha = alpha;
+        self.blur.darken_color = color;
         self
     }
 }

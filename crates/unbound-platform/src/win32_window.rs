@@ -13,7 +13,11 @@ use raw_window_handle::{
     RawWindowHandle, Win32WindowHandle, WindowHandle, WindowsDisplayHandle,
 };
 
-use crate::floating::{FloatingWindowCapabilities, MonitorWorkArea};
+#[cfg(not(windows))]
+use crate::floating::Win32FullscreenSnapshot;
+use crate::floating::{
+    FloatingWindowCapabilities, FullscreenStateMachine, MonitorBounds, MonitorWorkArea,
+};
 use crate::resize::Extent;
 use crate::window::{PlatformError, ScreenRect};
 
@@ -149,6 +153,12 @@ pub struct Window {
     decorated: bool,
     popup_id: Option<u64>,
     cursor: Arc<AtomicU32>,
+    /// 与 `wnd_proc` 共享的鼠标穿透状态，用于 `WM_NCHITTEST` 即时返回 `HTTRANSPARENT`。
+    click_through: Arc<AtomicBool>,
+    /// 与 `wnd_proc` 共享的系统级真全屏状态标记。
+    fullscreen: Arc<AtomicBool>,
+    /// 系统级真全屏状态机（保存全屏前的常规样式、外框与最大化状态）。
+    fullscreen_state: Cell<FullscreenStateMachine>,
     /// 缓存最近一次同步到 Win32 的 IME 允许状态（`None` 表示尚未显式下发）。
     ime_allowed: Cell<Option<bool>>,
     /// 缓存正常（非最大化）窗口几何，用于最大化/还原时写入 `WINDOWPLACEMENT.rcNormalPosition`。
@@ -159,11 +169,14 @@ pub struct Window {
 
 impl Window {
     #[cfg_attr(not(windows), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         hwnd: isize,
         hinstance: isize,
         decorated: bool,
         cursor: Arc<AtomicU32>,
+        click_through: Arc<AtomicBool>,
+        fullscreen: Arc<AtomicBool>,
         redraw_requested: Arc<AtomicBool>,
         destroyed: Arc<AtomicBool>,
     ) -> Self {
@@ -173,6 +186,9 @@ impl Window {
             decorated,
             popup_id: None,
             cursor,
+            click_through,
+            fullscreen,
+            fullscreen_state: Cell::new(FullscreenStateMachine::default()),
             ime_allowed: Cell::new(None),
             normal_bounds_cache: Cell::new(None),
             redraw_requested,
@@ -405,10 +421,9 @@ impl Window {
 
     /// 运行时无闪烁切换窗口鼠标穿透状态。
     pub fn set_click_through(&self, click_through: bool) {
+        self.click_through.store(click_through, Ordering::Release);
         #[cfg(windows)]
         win32::set_click_through(self.hwnd, click_through);
-        #[cfg(not(windows))]
-        let _ = click_through;
     }
 
     /// 运行时设置窗口外框在屏幕坐标系中的物理矩形（不激活窗口）。
@@ -435,6 +450,63 @@ impl Window {
         #[cfg(not(windows))]
         {
             None
+        }
+    }
+
+    /// 查询当前窗口所在显示器的完整物理边界（`rcMonitor`）与工作区（`rcWork`）。
+    #[must_use]
+    pub fn monitor_bounds(&self) -> Option<MonitorBounds> {
+        self.work_area().map(MonitorBounds::from)
+    }
+
+    /// 当前窗口是否处于系统级真全屏状态。
+    #[must_use]
+    pub fn is_fullscreen(&self) -> bool {
+        self.fullscreen.load(Ordering::Acquire)
+    }
+
+    /// 切换系统级真全屏状态。
+    ///
+    /// 进入全屏前会记录常规外框、样式与最大化状态并切换无边框铺满所在显示器 `rcMonitor`；
+    /// 退出全屏时无损还原进入前的样式、外框与最大化状态。
+    pub fn set_fullscreen(&self, fullscreen: bool) {
+        let mut sm = self.fullscreen_state.get();
+        if fullscreen {
+            if sm.is_fullscreen() {
+                return;
+            }
+            #[cfg(windows)]
+            {
+                let Some((snapshot, monitor_rect)) = win32::capture_fullscreen_snapshot(self.hwnd)
+                else {
+                    return;
+                };
+                if let Some(transition) = sm.enter(snapshot, monitor_rect) {
+                    self.fullscreen_state.set(sm);
+                    self.fullscreen.store(true, Ordering::Release);
+                    win32::apply_fullscreen_enter(self.hwnd, transition, snapshot.was_maximized);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let snapshot = Win32FullscreenSnapshot {
+                    style: 0,
+                    ex_style: 0,
+                    was_maximized: false,
+                    outer_rect: self.client_rect_on_screen(),
+                };
+                if sm.enter(snapshot, snapshot.outer_rect).is_some() {
+                    self.fullscreen_state.set(sm);
+                    self.fullscreen.store(true, Ordering::Release);
+                }
+            }
+        } else if let Some(restore) = sm.exit() {
+            self.fullscreen_state.set(sm);
+            self.fullscreen.store(false, Ordering::Release);
+            #[cfg(windows)]
+            win32::apply_fullscreen_exit(self.hwnd, restore);
+            #[cfg(not(windows))]
+            let _ = restore;
         }
     }
 
@@ -601,6 +673,10 @@ impl HasDisplayHandle for Window {
 #[cfg(windows)]
 pub(crate) mod win32 {
     use super::*;
+    use crate::floating::{
+        win32_click_through_ex_style, Win32FullscreenRestore, Win32FullscreenSnapshot,
+        Win32FullscreenTransition,
+    };
     use core::ffi::c_void;
 
     use ::windows::core::{BOOL, PCWSTR};
@@ -623,14 +699,14 @@ pub(crate) mod win32 {
         BringWindowToTop, CreateCaret, DestroyCaret, GetClientRect, GetCursorPos,
         GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
         LoadCursorW, PostMessageW, SetCaretPos, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
-        SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow, GWL_EXSTYLE, HCURSOR,
-        HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO,
-        IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MONITORINFOF_PRIMARY,
-        SC_SIZE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-        SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
-        WINDOWPLACEMENT, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT,
-        WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_CLOSE, WM_NCLBUTTONDOWN, WM_SYSCOMMAND,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
+        HCURSOR, HTCAPTION, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND,
+        IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
+        MONITORINFOF_PRIMARY, SC_SIZE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MINIMIZE,
+        SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WINDOWPLACEMENT,
+        WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP,
+        WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_CLOSE, WM_NCLBUTTONDOWN, WM_SYSCOMMAND, WS_EX_TOPMOST,
     };
 
     #[inline]
@@ -886,13 +962,9 @@ pub(crate) mod win32 {
     pub(crate) fn set_click_through(hwnd: isize, click_through: bool) {
         let hwnd = hwnd_from_isize(hwnd);
         unsafe {
-            let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            if click_through {
-                ex_style |= WS_EX_TRANSPARENT.0;
-            } else {
-                ex_style &= !WS_EX_TRANSPARENT.0;
-            }
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style as isize);
+            let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let updated = win32_click_through_ex_style(current, click_through);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, updated as isize);
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -902,6 +974,94 @@ pub(crate) mod win32 {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
+        }
+    }
+
+    /// 采集进入系统级真全屏前的常规样式、外框与目标显示器 `rcMonitor`。
+    pub(crate) fn capture_fullscreen_snapshot(
+        hwnd: isize,
+    ) -> Option<(Win32FullscreenSnapshot, ScreenRect)> {
+        let raw_hwnd = hwnd_from_isize(hwnd);
+        let style = unsafe { GetWindowLongPtrW(raw_hwnd, GWL_STYLE) } as u32;
+        let ex_style = unsafe { GetWindowLongPtrW(raw_hwnd, GWL_EXSTYLE) } as u32;
+        let was_maximized = unsafe { IsZoomed(raw_hwnd) }.as_bool();
+        let outer_rect = if was_maximized {
+            normal_bounds(hwnd)
+        } else {
+            None
+        }
+        .or_else(|| {
+            let mut rect = RECT::default();
+            if unsafe { GetWindowRect(raw_hwnd, &mut rect) }.is_ok() {
+                Some(ScreenRect::new(
+                    rect.left,
+                    rect.top,
+                    (rect.right - rect.left).max(1) as u32,
+                    (rect.bottom - rect.top).max(1) as u32,
+                ))
+            } else {
+                None
+            }
+        })?;
+        let monitor_rect = work_area_for_window(hwnd)
+            .map(|m| m.monitor_bounds)
+            .unwrap_or(outer_rect);
+        Some((
+            Win32FullscreenSnapshot {
+                style,
+                ex_style,
+                was_maximized,
+                outer_rect,
+            },
+            monitor_rect,
+        ))
+    }
+
+    /// 应用 Win32 系统级真全屏：切换无边框样式并铺满目标显示器完整边界 `rcMonitor`。
+    pub(crate) fn apply_fullscreen_enter(
+        hwnd: isize,
+        transition: Win32FullscreenTransition,
+        was_maximized: bool,
+    ) {
+        let hwnd = hwnd_from_isize(hwnd);
+        let rect = transition.target_rect;
+        unsafe {
+            if was_maximized {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetWindowLongPtrW(hwnd, GWL_STYLE, transition.style as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, transition.ex_style as isize);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                rect.x,
+                rect.y,
+                rect.width.max(1) as i32,
+                rect.height.max(1) as i32,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            );
+        }
+    }
+
+    /// 退出 Win32 系统级真全屏：无损还原进入前的常规样式、外框矩形与最大化状态。
+    pub(crate) fn apply_fullscreen_exit(hwnd: isize, restore: Win32FullscreenRestore) {
+        let hwnd = hwnd_from_isize(hwnd);
+        let rect = restore.outer_rect;
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, restore.style as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, restore.ex_style as isize);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                rect.x,
+                rect.y,
+                rect.width.max(1) as i32,
+                rect.height.max(1) as i32,
+                SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+            );
+            if restore.was_maximized {
+                let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+            }
         }
     }
 

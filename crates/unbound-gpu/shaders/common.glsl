@@ -33,6 +33,7 @@
 #define PRIM_SHADOW       6u
 #define PRIM_LINE            7u
 #define PRIM_PROCEDURAL_GRID 8u
+#define PRIM_TRIANGLE        9u
 
 // 图元标志位，镜像 Rust 侧的 `PrimFlags`。它们位于 `type_flags` 的高 16 位，
 // 使顶点和片元阶段无需第二套解包约定即可直接读取。
@@ -45,8 +46,12 @@
 #define FLAG_GRADIENT_LINEAR (1u << 8)
 #define FLAG_GRADIENT_RADIAL (1u << 9)
 #define FLAG_INNER_SHADOW    (1u << 10)
-#define FLAG_NO_AA           (1u << 11)
-#define FLAG_GRADIENT_ANY    (FLAG_GRADIENT_LINEAR | FLAG_GRADIENT_RADIAL)
+#define FLAG_NO_AA              (1u << 11)
+#define FLAG_DIRECT_RGBA_FILL   (1u << 12)
+#define FLAG_DIRECT_RGBA_BORDER (1u << 13)
+#define FLAG_CHECKERBOARD       (1u << 14)
+#define FLAG_GRADIENT_ANY       (FLAG_GRADIENT_LINEAR | FLAG_GRADIENT_RADIAL)
+#define GRADIENT_FLAG_DIRECT_RGBA 1u
 
 // `SubElement::InnerShadow`，位于标志字的低 3 位。
 #define SUB_INNER_SHADOW 3u
@@ -181,11 +186,32 @@ vec4 theme_color(uint token) {
     return vec4(unpackHalf2x16(e.x), unpackHalf2x16(e.y));
 }
 
-// 渐变色标作为两个 16 位主题令牌打包在 `Payload::p2.x` 的位中（参见 `GpuPayload::gradient_linear`）。
+// 将小端打包的 sRGB RGBA8 解码为线性 RGBA。
+vec4 unpack_srgb_rgba8(uint packed) {
+    vec4 c = unpackUnorm4x8(packed);
+    vec3 lo = c.rgb / 12.92;
+    vec3 hi = pow((c.rgb + 0.055) / 1.055, vec3(2.4));
+    return vec4(mix(lo, hi, step(vec3(0.04045), c.rgb)), c.a);
+}
+
+// 统一解析颜色字：支持直接 RGBA8 或主题 LUT 令牌。
+vec4 resolve_color(uint token_or_rgba, bool is_direct) {
+    return is_direct ? unpack_srgb_rgba8(token_or_rgba) : theme_color(token_or_rgba);
+}
+
+// 渐变色标：默认从 `Payload::p2.x` 读取双 16 位主题令牌；若置位 `GRADIENT_FLAG_DIRECT_RGBA`
+// 则从 `Payload::extra` 与 `Payload::pad0` 读取直接 sRGB RGBA8 双色。
 vec4 gradient_color(Payload pl, float t) {
-    uint packed = floatBitsToUint(pl.p2.x);
-    vec4 c0 = theme_color(packed & 0xFFFFu);
-    vec4 c1 = theme_color(packed >> 16);
+    vec4 c0;
+    vec4 c1;
+    if ((pl.flags & GRADIENT_FLAG_DIRECT_RGBA) != 0u) {
+        c0 = unpack_srgb_rgba8(pl.extra);
+        c1 = unpack_srgb_rgba8(pl.pad0);
+    } else {
+        uint packed = floatBitsToUint(pl.p2.x);
+        c0 = theme_color(packed & 0xFFFFu);
+        c1 = theme_color(packed >> 16);
+    }
     return mix(c0, c1, clamp(t, 0.0, 1.0));
 }
 

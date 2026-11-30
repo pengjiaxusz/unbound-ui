@@ -505,17 +505,40 @@ pub struct ManagedExternalTextureDesc {
     pub height: u32,
     /// 标记源像素语义是否为 sRGB（底层统一按 `R8G8B8A8_UNORM` 创建，由片元着色器统一执行单次 `srgb_to_linear` 解码）。
     pub srgb: bool,
+    /// 纹理采样过滤模式（默认线性过滤）。
+    pub filter: crate::pipeline::ExternalTextureFilter,
+    /// 纹理 UV 寻址模式（默认边缘钳制，可切换为 `Repeat` 零缝隙平铺）。
+    pub address_mode: crate::pipeline::TextureAddressMode,
 }
 
 impl ManagedExternalTextureDesc {
-    /// 构造外部 RGBA8 纹理描述。
+    /// 构造外部 RGBA8 纹理描述（默认线性过滤 + 边缘钳制）。
     #[must_use]
     pub const fn new(width: u32, height: u32, srgb: bool) -> Self {
         Self {
             width,
             height,
             srgb,
+            filter: crate::pipeline::ExternalTextureFilter::Linear,
+            address_mode: crate::pipeline::TextureAddressMode::ClampToEdge,
         }
+    }
+
+    /// 设置外部纹理采样过滤模式。
+    #[must_use]
+    pub const fn with_filter(mut self, filter: crate::pipeline::ExternalTextureFilter) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// 设置外部纹理 UV 寻址模式。
+    #[must_use]
+    pub const fn with_address_mode(
+        mut self,
+        address_mode: crate::pipeline::TextureAddressMode,
+    ) -> Self {
+        self.address_mode = address_mode;
+        self
     }
 
     /// 计算该描述对应的 RGBA8 像素字节长度，并校验尺寸合法性与乘法不溢出。
@@ -578,6 +601,7 @@ struct ManagedExternalTexture {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    storage_capable: bool,
 }
 
 impl ManagedExternalTexture {
@@ -948,6 +972,34 @@ fn create_managed_external_image(
     gpu: &Gpu,
     desc: ManagedExternalTextureDesc,
 ) -> Result<ManagedExternalTexture, GpuError> {
+    create_managed_external_image_with_usage(
+        gpu,
+        desc,
+        vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
+        false,
+    )
+}
+
+fn create_managed_external_storage_image(
+    gpu: &Gpu,
+    desc: ManagedExternalTextureDesc,
+) -> Result<ManagedExternalTexture, GpuError> {
+    create_managed_external_image_with_usage(
+        gpu,
+        desc,
+        vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::STORAGE
+            | vk::ImageUsageFlags::TRANSFER_DST,
+        true,
+    )
+}
+
+fn create_managed_external_image_with_usage(
+    gpu: &Gpu,
+    desc: ManagedExternalTextureDesc,
+    usage: vk::ImageUsageFlags,
+    storage_capable: bool,
+) -> Result<ManagedExternalTexture, GpuError> {
     let format = desc.vk_format();
     // SAFETY: 顺序创建图像、显存与视图；任意步骤失败都会回滚已创建对象。
     unsafe {
@@ -966,7 +1018,7 @@ fn create_managed_external_image(
                     .array_layers(1)
                     .samples(vk::SampleCountFlags::TYPE_1)
                     .tiling(vk::ImageTiling::OPTIMAL)
-                    .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST)
+                    .usage(usage)
                     .initial_layout(vk::ImageLayout::UNDEFINED),
                 None,
             )
@@ -1025,6 +1077,7 @@ fn create_managed_external_image(
             image,
             memory,
             view,
+            storage_capable,
         })
     }
 }
@@ -2917,12 +2970,11 @@ impl Renderer {
             self.external_slots.release(slot);
             return Err(error);
         }
-        if let Err(error) = self.pipelines.bind_external_texture(
-            &self.gpu,
-            slot,
-            texture.view,
-            self.pipelines.sampler,
-        ) {
+        let sampler = self.pipelines.sampler_for(desc.filter, desc.address_mode);
+        if let Err(error) =
+            self.pipelines
+                .bind_external_texture(&self.gpu, slot, texture.view, sampler)
+        {
             // SAFETY: 描述符绑定失败，无帧引用该纹理，可立即销毁。
             unsafe { texture.destroy(&self.gpu) };
             self.external_slots.release(slot);
@@ -2930,6 +2982,36 @@ impl Renderer {
         }
         self.managed_external.insert(slot, texture);
         Ok(slot)
+    }
+
+    /// 动态切换已托管外部 RGBA8 纹理槽的采样过滤与 UV 寻址模式（零像素重传）。
+    ///
+    /// # Errors
+    /// 当 `slot` 非托管外部槽位时返回 [`GpuError::InvalidArgument`]；底层描述符更新失败时透传 [`GpuError`]。
+    pub fn set_external_texture_sampler(
+        &mut self,
+        slot: u32,
+        filter: crate::pipeline::ExternalTextureFilter,
+        address_mode: crate::pipeline::TextureAddressMode,
+    ) -> Result<(), GpuError> {
+        if !ExternalTextureSlots::owns(slot) {
+            return Err(GpuError::InvalidArgument(format!(
+                "bindless slot {slot} is not an external texture slot ({}..{})",
+                crate::pipeline::EXTERNAL_TEXTURE_BASE,
+                crate::pipeline::MAX_RGBA_BINDLESS_SLOTS
+            )));
+        }
+        let Some(texture) = self.managed_external.get_mut(&slot) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "bindless slot {slot} is not a managed external texture"
+            )));
+        };
+        let sampler = self.pipelines.sampler_for(filter, address_mode);
+        self.pipelines
+            .bind_external_texture(&self.gpu, slot, texture.view, sampler)?;
+        texture.desc.filter = filter;
+        texture.desc.address_mode = address_mode;
+        Ok(())
     }
 
     /// 对已托管外部 RGBA8 纹理槽执行同尺寸原地像素覆写。
@@ -3052,6 +3134,239 @@ impl Renderer {
     #[must_use]
     pub fn pending_video_surface_destroys(&self) -> usize {
         self.video.pending_destroys()
+    }
+
+    /// 对任意托管外部纹理槽位或视频表面槽位执行零拷贝 GPU Dual-Kawase 高斯模糊。
+    ///
+    /// * 当 `params.is_passthrough()`（即 `radius <= 0.0`）时直接返回 `source_slot`（零拷贝直通，
+    ///   不分配中间显存且不调度计算着色器）。
+    /// * 当 `output_slot` 为 `Some(slot)` 且该槽位为同尺寸可存储外部纹理时，直接复用同一份 GPU 显存，
+    ///   供视频表面逐帧更新时零拷贝同步模糊输出。
+    /// * 全程在设备本地显存内完成降采样与升采样，零 CPU 回读。
+    ///
+    /// # Errors
+    /// 当 `source_slot` 无效、槽位耗尽或底层 Vulkan 计算调度失败时返回 [`GpuError`]。
+    pub fn blur_external_texture_zero_copy(
+        &mut self,
+        source_slot: u32,
+        output_slot: Option<u32>,
+        params: crate::texture_blur::TextureBlurParams,
+    ) -> Result<u32, GpuError> {
+        let (source_view, width, height) = if let Some(tex) =
+            self.managed_external.get(&source_slot)
+        {
+            (tex.view, tex.desc.width, tex.desc.height)
+        } else if let Some(video_src) = self.video.slot_view_and_size(source_slot) {
+            video_src
+        } else {
+            return Err(GpuError::InvalidArgument(format!(
+                "source bindless slot {source_slot} is neither a managed external texture nor a video surface"
+            )));
+        };
+
+        let plan = crate::texture_blur::TextureBlurPlan::compute(width, height, params);
+        if plan.passthrough {
+            return Ok(source_slot);
+        }
+
+        // 决定复用既有同尺寸可存储输出槽位，或分配新的托管外部存储纹理槽位。
+        let (dst_slot, dst_image, dst_view, dst_newly_created) =
+            if let Some(existing_slot) = output_slot {
+                if let Some(existing) = self.managed_external.get(&existing_slot) {
+                    if existing.storage_capable
+                        && existing.desc.width == width
+                        && existing.desc.height == height
+                    {
+                        (existing_slot, existing.image, existing.view, false)
+                    } else {
+                        self.allocate_blur_output_slot(width, height)?
+                    }
+                } else {
+                    self.allocate_blur_output_slot(width, height)?
+                }
+            } else {
+                self.allocate_blur_output_slot(width, height)?
+            };
+
+        let half_desc = unbound_graph::TextureDesc::new(
+            plan.half_size.0,
+            plan.half_size.1,
+            unbound_graph::TextureFormat::Rgba8,
+        );
+        let half = self.blur.pool.acquire(half_desc);
+        let (half_view, half_image, half_new) =
+            self.blur.ensure(&self.gpu, half.slot, half_desc)?;
+
+        let mut quarter_handle = None;
+        let (quarter_view, quarter_image, quarter_new) = if let Some((qw, qh)) = plan.quarter_size {
+            let quarter_desc =
+                unbound_graph::TextureDesc::new(qw, qh, unbound_graph::TextureFormat::Rgba8);
+            let quarter = self.blur.pool.acquire(quarter_desc);
+            quarter_handle = Some(quarter);
+            self.blur.ensure(&self.gpu, quarter.slot, quarter_desc)?
+        } else {
+            (vk::ImageView::null(), vk::Image::null(), false)
+        };
+
+        let gpu = Arc::clone(&self.gpu);
+        let cmd = gpu.begin_single_time()?;
+        if half_new {
+            self.transition_blur_image(*cmd, half_image);
+        }
+        if quarter_new {
+            self.transition_blur_image(*cmd, quarter_image);
+        }
+        let (dst_old_layout, src_stage, src_access) = if dst_newly_created {
+            (
+                vk::ImageLayout::UNDEFINED,
+                vk::PipelineStageFlags2::TOP_OF_PIPE,
+                vk::AccessFlags2::NONE,
+            )
+        } else {
+            (
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                vk::AccessFlags2::SHADER_SAMPLED_READ,
+            )
+        };
+        let to_general = [image_barrier(
+            dst_image,
+            dst_old_layout,
+            vk::ImageLayout::GENERAL,
+            src_stage,
+            src_access,
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_STORAGE_WRITE | vk::AccessFlags2::SHADER_SAMPLED_READ,
+            false,
+        )];
+        // SAFETY: 向一次性命令缓冲区录制目标图像布局转换屏障。
+        unsafe {
+            gpu.device.cmd_pipeline_barrier2(
+                *cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_general),
+            );
+        }
+
+        let mut round_source_view = source_view;
+        let mut round_source_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        for step in &plan.steps {
+            let (pipeline, step_src_view, step_src_layout, step_dst_view) = match step.kind {
+                crate::texture_blur::KawasePassKind::Downsample => {
+                    if step.iteration == 0 {
+                        (
+                            self.pipelines.blur_down,
+                            round_source_view,
+                            round_source_layout,
+                            half_view,
+                        )
+                    } else {
+                        (
+                            self.pipelines.blur_down,
+                            half_view,
+                            vk::ImageLayout::GENERAL,
+                            quarter_view,
+                        )
+                    }
+                }
+                crate::texture_blur::KawasePassKind::Upsample => {
+                    if step.iteration == 1 {
+                        (
+                            self.pipelines.blur_up,
+                            quarter_view,
+                            vk::ImageLayout::GENERAL,
+                            half_view,
+                        )
+                    } else {
+                        (
+                            self.pipelines.blur_up,
+                            half_view,
+                            vk::ImageLayout::GENERAL,
+                            dst_view,
+                        )
+                    }
+                }
+            };
+            self.blur_pass(
+                *cmd,
+                step.descriptor_set_index,
+                pipeline,
+                step_src_view,
+                step_src_layout,
+                step_dst_view,
+                step.dst_size,
+                step.src_size,
+                step.offset_radius,
+                step.iteration,
+            );
+            if matches!(step.kind, crate::texture_blur::KawasePassKind::Upsample)
+                && step.iteration == 0
+            {
+                round_source_view = dst_view;
+                round_source_layout = vk::ImageLayout::GENERAL;
+            }
+        }
+
+        let to_read = [image_barrier(
+            dst_image,
+            vk::ImageLayout::GENERAL,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_STORAGE_WRITE,
+            vk::PipelineStageFlags2::FRAGMENT_SHADER,
+            vk::AccessFlags2::SHADER_SAMPLED_READ,
+            false,
+        )];
+        // SAFETY: 录制完成后将输出纹理转换回片元着色器只读采样布局。
+        unsafe {
+            gpu.device.cmd_pipeline_barrier2(
+                *cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+            );
+        }
+
+        let submit_result = gpu.end_single_time(cmd);
+        self.blur.pool.release(half);
+        if let Some(quarter) = quarter_handle {
+            self.blur.pool.release(quarter);
+        }
+        submit_result?;
+        Ok(dst_slot)
+    }
+
+    /// 分配支持计算存储写入的托管外部模糊输出纹理并绑定至新 Bindless 槽位。
+    fn allocate_blur_output_slot(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<(u32, vk::Image, vk::ImageView, bool), GpuError> {
+        let slot = self.external_slots.allocate().ok_or_else(|| {
+            GpuError::InvalidArgument(format!(
+                "all {} external bindless slots are in use",
+                crate::pipeline::EXTERNAL_TEXTURE_SLOTS
+            ))
+        })?;
+        let desc = ManagedExternalTextureDesc::new(width, height, false);
+        let texture = match create_managed_external_storage_image(&self.gpu, desc) {
+            Ok(tex) => tex,
+            Err(error) => {
+                self.external_slots.release(slot);
+                return Err(error);
+            }
+        };
+        let sampler = self.pipelines.sampler_for(desc.filter, desc.address_mode);
+        if let Err(error) =
+            self.pipelines
+                .bind_external_texture(&self.gpu, slot, texture.view, sampler)
+        {
+            // SAFETY: 绑定失败且无帧引用，可立即销毁纹理对象。
+            unsafe { texture.destroy(&self.gpu) };
+            self.external_slots.release(slot);
+            return Err(error);
+        }
+        let image = texture.image;
+        let view = texture.view;
+        self.managed_external.insert(slot, texture);
+        Ok((slot, image, view, true))
     }
 
     /// 回收已完成全部在飞帧引用的延迟销毁外部纹理。
