@@ -1060,6 +1060,17 @@ fn build_lut(dark: bool, backdrop: &str, overrides: &[(Token, Color)]) -> ThemeL
 /// 默认 Fluent 蓝（浅色 `#005FB8` / 深色 `#60CDFF`），不再按机器个性化颜色覆盖。
 #[must_use]
 pub fn parity_lut(dark: bool, backdrop: &str, control: &str) -> ThemeLut {
+    if !dark && matches!(control, "TableView" | "DataGrid") {
+        // WinUI.TableView 浅色模式表头与选中行填充为精确 #EAEAEA，行网格线为 #E5E5E5。
+        return build_lut(
+            dark,
+            backdrop,
+            &[
+                (Token::HOVER, Color::from_srgb8(234, 234, 234, 255)),
+                (Token::DIVIDER, Color::from_srgb8(229, 229, 229, 255)),
+            ],
+        );
+    }
     if control == "CalendarView" {
         // WinUI CalendarView 使用独立卡片表面与标题栏分隔线（浅 #FFFFFF / 深 #1F1F1F），
         // 且非当月/非当前年/非当前十年的次级数字使用固定灰度（浅 #616161 / 深 #CCCCCC）。
