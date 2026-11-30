@@ -133,6 +133,16 @@ impl TabSlot {
             TabSlotKind::Nested(sub) => sub.collect_content_ids_into(out),
         }
     }
+
+    /// 判断该槽位内部包含的全部叶子页面是否均为全局单例。
+    ///
+    /// - 普通 `Page` 槽位直接以 `is_singleton(cid)` 判定；
+    /// - `Nested` 嵌套工作台递归展开全部叶子 `ContentId`，非空且全部为单例时返回 `true`。
+    pub fn is_all_singletons(&self, is_singleton: impl Fn(ContentId) -> bool) -> bool {
+        let mut content_ids = Vec::new();
+        self.collect_content_ids(&mut content_ids);
+        !content_ids.is_empty() && content_ids.into_iter().all(is_singleton)
+    }
 }
 
 /// 标签组叶子节点。
@@ -485,11 +495,26 @@ impl LayoutNode {
         }
     }
 
-    /// 统计当前顶层工作区包含的槽位总数（用于判定是否正在关闭窗口内最后一个标签）。
+    /// 统计当前顶层工作区包含的槽位总数（不穿透进入 `Nested` 子树）。
     pub fn top_level_slot_count(&self) -> usize {
         match self {
             Self::TabGroup(group) => group.slots.len(),
             Self::Split(split) => split.children.iter().map(Self::top_level_slot_count).sum(),
+        }
+    }
+
+    /// 递归统计整棵布局树（含全部 `Nested` 子树）内的 `Page` 叶子标签总数。
+    pub fn total_leaf_tab_count(&self) -> usize {
+        match self {
+            Self::TabGroup(group) => group
+                .slots
+                .iter()
+                .map(|slot| match &slot.kind {
+                    TabSlotKind::Page(_) => 1,
+                    TabSlotKind::Nested(sub) => sub.total_leaf_tab_count(),
+                })
+                .sum(),
+            Self::Split(split) => split.children.iter().map(Self::total_leaf_tab_count).sum(),
         }
     }
 

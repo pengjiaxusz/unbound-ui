@@ -1384,6 +1384,10 @@ pub struct MultiWindowCoordinator<A: Application> {
     drag_arbitrator: unbound_workspace::DragSessionArbitrator,
     /// 当前驱动 `GhostPurpose::DragProxy` 展示的统一无焦点反馈胶囊规格。
     active_drag_hud: Option<unbound_widgets::DragFeedbackHudSpec>,
+    /// 当前驱动 `GhostPurpose::TearOutPreview` 幽灵窗贴图的真实帧 RGBA8 快照（若有）。
+    active_tear_out_snapshot: Option<crate::TearOutFrameSnapshot>,
+    /// 副窗 `WindowDrag` 期间同步的半透明不透明度表（默认 `1.0`，拖动中通常为 `0.55`）。
+    window_opacities: FxHashMap<WindowId, f32>,
     /// 数据拖拽悬停未激活 Tab 的 500ms 自动切页计时器。
     tab_hover_timer: unbound_workspace::TabHoverActivateTimer,
     /// 多窗口共享的控制面网关配置。
@@ -1429,6 +1433,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
             active_cross_window_drag: None,
             drag_arbitrator: unbound_workspace::DragSessionArbitrator::new(),
             active_drag_hud: None,
+            active_tear_out_snapshot: None,
+            window_opacities: FxHashMap::default(),
             tab_hover_timer: unbound_workspace::TabHoverActivateTimer::new(),
             control_config: ControlPlaneConfig::default(),
             control_gateway: None,
@@ -2364,6 +2370,244 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.active_drag_hud.as_ref()
     }
 
+    /// 更新当前同步中的统一拖拽反馈胶囊规格（不单独重建幽灵窗）。
+    pub fn set_active_drag_hud(&mut self, spec: Option<unbound_widgets::DragFeedbackHudSpec>) {
+        self.active_drag_hud = spec;
+    }
+
+    /// 返回当前同步中的 `TearOutPreview` 真实帧像素快照（若有）。
+    #[must_use]
+    pub fn active_tear_out_snapshot(&self) -> Option<&crate::TearOutFrameSnapshot> {
+        self.active_tear_out_snapshot.as_ref()
+    }
+
+    /// 更新当前 `TearOutPreview` 真实帧像素快照。
+    pub fn set_active_tear_out_snapshot(&mut self, snapshot: Option<crate::TearOutFrameSnapshot>) {
+        self.active_tear_out_snapshot = snapshot;
+    }
+
+    /// 使用当前缓存的 `active_drag_hud` 规格统一发射 `DragFeedbackHud` 渲染图元。
+    #[must_use]
+    pub fn emit_active_drag_feedback_hud(
+        &self,
+        rect: unbound_math::Rect,
+        text_ctx: Option<&mut unbound_widgets::TextCtx<'_>>,
+        z: u16,
+    ) -> Option<unbound_widgets::WidgetOutput> {
+        let spec = self.active_drag_hud.as_ref()?;
+        Some(unbound_widgets::emit_drag_feedback_hud_with_text(
+            spec,
+            rect,
+            unbound_widgets::DragHudTokens::standard(),
+            &[],
+            &[],
+            text_ctx,
+            z,
+        ))
+    }
+
+    /// 为内建 `GhostPurpose::TearOutPreview` 幽灵窗生成默认渲染图元：
+    /// - 当存在 [`crate::TearOutFrameSnapshot`] 且宿主已上传为 GPU 纹理句柄时，渲染半透明真实窗口壳 Chrome + 真实快照纹理；
+    /// - 无 GPU 纹理或无快照时，自动回退为结构化窗口骨架（标题栏 + 活动标签胶囊 + 内容区面板）。
+    #[must_use]
+    pub fn emit_tear_out_preview_ghost(
+        &self,
+        rect: unbound_math::Rect,
+        snapshot_texture_handle: Option<u32>,
+        text_ctx: Option<&mut unbound_widgets::TextCtx<'_>>,
+        z: u16,
+    ) -> unbound_widgets::WidgetOutput {
+        use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+        use unbound_theme::Token;
+        use unbound_widgets::primitive::{instance, outlined, surface};
+
+        let mut out = unbound_widgets::WidgetOutput::default();
+        if rect.size.x <= 1.0 || rect.size.y <= 1.0 {
+            return out;
+        }
+
+        // 1. 半透明真实窗口壳 Chrome 外框与阴影。
+        let mut shell_bg = outlined(
+            rect,
+            8.0,
+            Token::SURFACE_RAISED,
+            Token::PRIMARY,
+            1.5,
+            14.0,
+            z,
+        );
+        shell_bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, 0.92);
+        out.primitives.push(shell_bg);
+
+        // 2. 顶部 32dp 标题栏条带 + 标签页胶囊占位。
+        let chrome_h = 32.0_f32.min(rect.size.y * 0.35).max(16.0);
+        let chrome_rect = unbound_math::Rect::new(
+            rect.origin.x + 1.0,
+            rect.origin.y + 1.0,
+            (rect.size.x - 2.0).max(1.0),
+            chrome_h,
+        );
+        let mut chrome_bar = surface(chrome_rect, 6.0, Token::SURFACE_SUNKEN, z.saturating_add(1));
+        chrome_bar.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z.saturating_add(1), 0.94);
+        out.primitives.push(chrome_bar);
+
+        let tab_pill_w = 136.0_f32.min((chrome_rect.size.x - 24.0).max(24.0));
+        let tab_pill = unbound_math::Rect::new(
+            chrome_rect.origin.x + 8.0,
+            chrome_rect.origin.y + 4.0,
+            tab_pill_w,
+            (chrome_h - 8.0).max(8.0),
+        );
+        out.primitives.push(outlined(
+            tab_pill,
+            4.0,
+            Token::SURFACE,
+            Token::OUTLINE,
+            1.0,
+            0.0,
+            z.saturating_add(2),
+        ));
+
+        // 3. 内容视口区域：优先渲染真实帧快照纹理，无 GPU 时回退结构化骨架。
+        let content_rect = unbound_math::Rect::new(
+            rect.origin.x + 2.0,
+            rect.origin.y + chrome_h + 2.0,
+            (rect.size.x - 4.0).max(1.0),
+            (rect.size.y - chrome_h - 4.0).max(1.0),
+        );
+        if let (Some(_snapshot), Some(tex_id)) = (
+            self.active_tear_out_snapshot.as_ref(),
+            snapshot_texture_handle,
+        ) {
+            let mut img = instance(
+                content_rect,
+                [4.0; 4],
+                Token::NONE,
+                Token::NONE,
+                0.0,
+                0.0,
+                PrimType::Image,
+                SubElement::Content,
+                z.saturating_add(2),
+            );
+            img.fill_token_or_uv = u32::from(Token::NONE.raw());
+            img.border_token_or_tex = tex_id;
+            img.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z.saturating_add(2), 0.92);
+            out.primitives.push(img);
+        } else {
+            // 结构化骨架回退：侧栏 + 主内容区横条。
+            let mut body_bg = surface(content_rect, 4.0, Token::SURFACE, z.saturating_add(1));
+            body_bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z.saturating_add(1), 0.88);
+            out.primitives.push(body_bg);
+
+            let pad = 12.0_f32;
+            let bar_w = (content_rect.size.x - pad * 2.0).max(16.0);
+            for row in 0..3 {
+                let y = content_rect.origin.y + pad + row as f32 * 22.0;
+                if y + 10.0 >= content_rect.max().y {
+                    break;
+                }
+                let factor = match row {
+                    0 => 0.55,
+                    1 => 0.82,
+                    _ => 0.68,
+                };
+                let bar = unbound_math::Rect::new(
+                    content_rect.origin.x + pad,
+                    y,
+                    (bar_w * factor).max(12.0),
+                    10.0,
+                );
+                let mut skel = surface(bar, 3.0, Token::SURFACE_SUNKEN, z.saturating_add(2));
+                skel.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(z.saturating_add(2), 0.72);
+                out.primitives.push(skel);
+            }
+        }
+
+        // 4. 若同步携带了拖拽反馈胶囊规格，在底部安全内缩处叠加 HUD。
+        if let Some(spec) = self.active_drag_hud.as_ref() {
+            let hud_layout = unbound_widgets::build_drag_hud_layout(spec);
+            let hud_w = hud_layout
+                .preferred_size
+                .x
+                .min((rect.size.x - 16.0).max(40.0));
+            let hud_h = hud_layout
+                .preferred_size
+                .y
+                .min((rect.size.y - 16.0).max(24.0));
+            let hud_rect = unbound_math::Rect::new(
+                rect.origin.x + 8.0,
+                (rect.max().y - hud_h - 8.0).max(rect.origin.y + 8.0),
+                hud_w,
+                hud_h,
+            );
+            let hud_out = unbound_widgets::emit_drag_feedback_hud_with_text(
+                spec,
+                hud_rect,
+                unbound_widgets::DragHudTokens::standard(),
+                &[],
+                &[],
+                text_ctx,
+                z.saturating_add(4),
+            );
+            out.primitives.extend(hud_out.primitives);
+            out.payloads.extend(hud_out.payloads);
+        }
+
+        out
+    }
+
+    /// 同步副窗 `WindowDrag` 期间的半透明不透明度（典型值为 `0.55`；传入 `1.0` 恢复不透明）。
+    pub fn sync_window_drag_opacity(&mut self, window_id: WindowId, opacity: f32) -> bool {
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.05, 1.0)
+        } else {
+            1.0
+        };
+        if (clamped - 1.0).abs() < 1e-4 {
+            self.window_opacities.remove(&window_id);
+        } else {
+            self.window_opacities.insert(window_id, clamped);
+        }
+        if let Some(ctx) = self.registry.get_mut(window_id) {
+            ctx.runtime.mark_dirty(DirtyFlags::PAINT);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 查询指定窗口当前的拖拽不透明度（未设置时返回 `1.0`）。
+    #[must_use]
+    pub fn window_drag_opacity(&self, window_id: WindowId) -> f32 {
+        self.window_opacities
+            .get(&window_id)
+            .copied()
+            .unwrap_or(1.0)
+    }
+
+    /// 复位指定窗口的不透明度为 `1.0`。
+    pub fn reset_window_drag_opacity(&mut self, window_id: WindowId) {
+        let _ = self.sync_window_drag_opacity(window_id, 1.0);
+    }
+
+    /// 供主事件循环定期调用的 `16ms` 拖拽异常中断看门狗巡检接口；
+    /// 一旦裁决取消并回滚，立即清理幽灵窗、HUD、帧快照与副窗半透明状态。
+    pub fn tick_drag_watchdog(
+        &mut self,
+        drag_coordinator: &mut crate::WorkspaceDragCoordinator,
+        input: crate::WatchdogTickInput,
+    ) -> crate::WatchdogVerdict {
+        let verdict = drag_coordinator.tick_watchdog(input);
+        if matches!(verdict, crate::WatchdogVerdict::CancelAndRollback(_)) {
+            self.clear_drag_feedback_hud();
+            self.window_opacities.clear();
+            let _ = self.drag_arbitrator.force_cancel();
+        }
+        verdict
+    }
+
     /// 构建并同步统一无焦点拖拽反馈胶囊至 `GhostPurpose::DragProxy` 幽灵窗。
     ///
     /// 自动结合多屏工作区边界与光标避让偏移计算安全屏幕矩形，避免遮挡光标或跨屏裁切。
@@ -2409,9 +2653,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
         layout
     }
 
-    /// 清除当前拖拽反馈胶囊并关闭关联的 `GhostPurpose::DragProxy` 幽灵窗。
+    /// 清除当前拖拽反馈胶囊、真实帧快照并关闭关联的拖拽幽灵窗。
     pub fn clear_drag_feedback_hud(&mut self) {
         self.active_drag_hud = None;
+        self.active_tear_out_snapshot = None;
         self.close_drag_proxy_ghost_window();
     }
 
@@ -2759,6 +3004,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let drag_kind = drag_kind_for_dock_source(active.source_window, active.source);
         let _ = self.drag_arbitrator.end(drag_kind);
         self.active_drag_hud = None;
+        self.active_tear_out_snapshot = None;
         if let Some(old_id) = active.last_target_window {
             if let Some(old_ctx) = self.registry.get_mut(old_id) {
                 old_ctx.runtime.set_cross_window_drag_target(None);

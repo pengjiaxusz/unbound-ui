@@ -129,13 +129,40 @@ impl LayoutRect {
     }
 }
 
+const fn default_nested_tab_bar_height_dp() -> f32 {
+    36.0
+}
+
+const fn default_tab_min_width_dp() -> f32 {
+    100.0
+}
+
+const fn default_tab_max_width_dp() -> f32 {
+    240.0
+}
+
 /// 从 `Workspace` 推导确定性几何快照时使用的布局度量参数。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotLayoutMetrics {
-    /// 每个标签组顶部标签条高度（单位：dp，默认 `36.0`）。
+    /// 顶层标签组顶部标签条高度（单位：dp，默认 `36.0`）。
     pub tab_bar_height_dp: f64,
     /// 嵌套工作台相对父级内容区的内缩边距（单位：dp，默认 `0.0`）。
     pub nested_inset_dp: f64,
+    /// 顶层工作区上方的窗口标题栏/Chrome 偏移高度（单位：dp，默认 `0.0`，非融合分屏态可传 `32.0`）。
+    #[serde(default)]
+    pub top_chrome_offset_dp: f32,
+    /// 嵌套工作台内部标签条高度（单位：dp，默认 `36.0`）。
+    #[serde(default = "default_nested_tab_bar_height_dp")]
+    pub nested_tab_bar_height_dp: f32,
+    /// 顶层标签条右侧窗口控制按钮/操作区预留宽度（单位：dp，默认 `0.0`）。
+    #[serde(default)]
+    pub right_controls_reserve_dp: f32,
+    /// 单张标签卡片最小估算宽度（单位：dp，默认 `100.0`）。
+    #[serde(default = "default_tab_min_width_dp")]
+    pub tab_min_width_dp: f32,
+    /// 单张标签卡片最大估算宽度（单位：dp，默认 `240.0`）。
+    #[serde(default = "default_tab_max_width_dp")]
+    pub tab_max_width_dp: f32,
 }
 
 impl Default for SnapshotLayoutMetrics {
@@ -143,6 +170,11 @@ impl Default for SnapshotLayoutMetrics {
         Self {
             tab_bar_height_dp: 36.0,
             nested_inset_dp: 0.0,
+            top_chrome_offset_dp: 0.0,
+            nested_tab_bar_height_dp: default_nested_tab_bar_height_dp(),
+            right_controls_reserve_dp: 0.0,
+            tab_min_width_dp: default_tab_min_width_dp(),
+            tab_max_width_dp: default_tab_max_width_dp(),
         }
     }
 }
@@ -233,14 +265,22 @@ impl BaselineHitSnapshot {
     ) -> Self {
         let mut groups = Vec::new();
         let mut ancestors = Vec::new();
+        let top_offset = f64::from(metrics.top_chrome_offset_dp).clamp(0.0, window_bounds.height);
+        let root_bounds = LayoutRect::new(
+            window_bounds.x,
+            window_bounds.y + top_offset,
+            window_bounds.width,
+            (window_bounds.height - top_offset).max(0.0),
+        );
         let ctx = SnapshotBuildCtx {
             window_id: workspace.window_id(),
+            window_bounds,
             metrics,
         };
         collect_active_group_snapshots(
             &ctx,
             workspace.root(),
-            window_bounds,
+            root_bounds,
             0,
             &mut ancestors,
             &mut groups,
@@ -421,6 +461,12 @@ pub enum DockCandidate {
     NoOp,
     /// 区域 5：落在所有窗口之外的自由空间，撕出为独立窗口。
     TearOut,
+    /// 区域 5（单顶层槽位撕出保护）：当前窗口仅剩唯一的顶层槽位（单普通 Tab 或唯一顶层嵌套工作台整壳）
+    /// 且指针移出窗口边界，禁止创建重复副窗，自动升级为整窗移动。
+    UpgradeToWindowMove {
+        /// 被升级为整窗移动的源窗口标识。
+        window_id: WindowId,
+    },
 }
 
 /// 停靠候选被禁止的具体原因。
@@ -761,9 +807,10 @@ impl Workspace {
             });
         }
 
+        let window_id = self.window_id;
         let close_order = self.policy.close_activation_order;
         let mut tx = self.begin_transaction();
-        let removed_source = remove_slot_from_group_local(
+        let mut removed_source = remove_slot_from_group_local(
             tx.draft_root_mut(),
             source_group_id,
             source_slot_id,
@@ -771,6 +818,10 @@ impl Workspace {
         )?;
         let mut content_ids = Vec::new();
         removed_source.collect_content_ids(&mut content_ids);
+        let unpinned_by_drag = removed_source.pinned;
+        if unpinned_by_drag {
+            removed_source.pinned = false;
+        }
 
         let (result_slot_id, dest_group_id) = if target_is_nested {
             let group = tx
@@ -825,6 +876,14 @@ impl Workspace {
         tx.set_focused_group(dest_group_id);
         tx.mark_exit_zoom();
         tx.record_topology_undo(TopologyChangeKind::DockWithinWindow);
+        if unpinned_by_drag {
+            tx.push_event(WorkspaceLifecycleEvent::UnpinnedByDrag {
+                slot_id: source_slot_id,
+                content_ids: content_ids.clone(),
+                window_id,
+                group_id: dest_group_id,
+            });
+        }
         tx.push_event(WorkspaceLifecycleEvent::MovedWithinWindow {
             slot_id: source_slot_id,
             content_ids,
@@ -916,9 +975,10 @@ impl Workspace {
             }
         }
 
+        let window_id = self.window_id;
         let close_order = self.policy.close_activation_order;
         let mut tx = self.begin_transaction();
-        let slot = remove_slot_from_group_local(
+        let mut slot = remove_slot_from_group_local(
             tx.draft_root_mut(),
             source_group_id,
             slot_id,
@@ -926,6 +986,10 @@ impl Workspace {
         )?;
         let mut content_ids = Vec::new();
         slot.collect_content_ids(&mut content_ids);
+        let unpinned_by_drag = slot.pinned;
+        if unpinned_by_drag {
+            slot.pinned = false;
+        }
 
         let new_group_id = tx.ids_mut().next_node_id();
         let new_split_id = tx.ids_mut().next_node_id();
@@ -952,6 +1016,14 @@ impl Workspace {
         tx.set_focused_group(new_group_id);
         tx.mark_exit_zoom();
         tx.record_topology_undo(TopologyChangeKind::DockWithinWindow);
+        if unpinned_by_drag {
+            tx.push_event(WorkspaceLifecycleEvent::UnpinnedByDrag {
+                slot_id,
+                content_ids: content_ids.clone(),
+                window_id,
+                group_id: new_group_id,
+            });
+        }
         tx.push_event(WorkspaceLifecycleEvent::MovedWithinWindow {
             slot_id,
             content_ids,
@@ -969,7 +1041,7 @@ impl Workspace {
         candidate: &DockCandidate,
     ) -> Result<Vec<WorkspaceLifecycleEvent>, DockError> {
         match candidate {
-            DockCandidate::NoOp => Ok(Vec::new()),
+            DockCandidate::NoOp | DockCandidate::UpgradeToWindowMove { .. } => Ok(Vec::new()),
             DockCandidate::TearOut => {
                 let (_, events, _) = self.detach_tab_for_transfer(source.slot_id)?;
                 Ok(events)
@@ -1061,7 +1133,10 @@ pub fn simulate_drop(
     source: &DragSource,
     candidate: &DockCandidate,
 ) -> Result<Option<LayoutNode>, DockError> {
-    if matches!(candidate, DockCandidate::NoOp) {
+    if matches!(
+        candidate,
+        DockCandidate::NoOp | DockCandidate::UpgradeToWindowMove { .. }
+    ) {
         return Ok(None);
     }
 
@@ -1249,12 +1324,7 @@ impl DockSession {
             .last_stack
             .get(effective_level)
             .cloned()
-            .unwrap_or_else(|| EvaluatedDockCandidate {
-                candidate: DockCandidate::TearOut,
-                validity: DockCandidateValidity::Allowed,
-                label: "Free Space".to_string(),
-                nesting_depth: 0,
-            });
+            .unwrap_or_else(|| free_space_candidate(&self.baseline_workspace, &self.source));
 
         // 当修饰键未变化且前次候选仍处于膨胀滞回包络内时，抑制边界抖动。
         let stabilized_hit = if modifiers == self.last_modifiers {
@@ -1312,7 +1382,10 @@ impl DockSession {
 
         if candidate_changed {
             if hit.validity.is_allowed()
-                && !matches!(hit.candidate, DockCandidate::NoOp)
+                && !matches!(
+                    hit.candidate,
+                    DockCandidate::NoOp | DockCandidate::UpgradeToWindowMove { .. }
+                )
                 && self
                     .baseline_workspace
                     .policy()
@@ -1342,6 +1415,7 @@ impl DockSession {
 /// 构造冻结基准快照时共享的上下文参数。
 struct SnapshotBuildCtx {
     window_id: WindowId,
+    window_bounds: LayoutRect,
     metrics: SnapshotLayoutMetrics,
 }
 
@@ -1356,8 +1430,20 @@ fn collect_active_group_snapshots(
 ) {
     match node {
         LayoutNode::TabGroup(group) => {
-            let tab_bar_h = ctx.metrics.tab_bar_height_dp.clamp(0.0, bounds.height);
-            let tab_bar_rect = LayoutRect::new(bounds.x, bounds.y, bounds.width, tab_bar_h);
+            let raw_tab_bar_h = if nesting_depth == 0 {
+                ctx.metrics.tab_bar_height_dp
+            } else {
+                f64::from(ctx.metrics.nested_tab_bar_height_dp)
+            };
+            let tab_bar_h = raw_tab_bar_h.clamp(0.0, bounds.height);
+            let reserve =
+                if nesting_depth == 0 && (bounds.right() - ctx.window_bounds.right()).abs() < 1.0 {
+                    f64::from(ctx.metrics.right_controls_reserve_dp).clamp(0.0, bounds.width)
+                } else {
+                    0.0
+                };
+            let usable_tab_bar_w = (bounds.width - reserve).max(0.0);
+            let tab_bar_rect = LayoutRect::new(bounds.x, bounds.y, usable_tab_bar_w, tab_bar_h);
             let content_rect = LayoutRect::new(
                 bounds.x,
                 bounds.y + tab_bar_h,
@@ -1366,10 +1452,17 @@ fn collect_active_group_snapshots(
             );
 
             let slot_count = group.slots.len();
+            let min_w = f64::from(ctx.metrics.tab_min_width_dp).max(0.0);
+            let max_w = f64::from(ctx.metrics.tab_max_width_dp).max(min_w);
             let card_w = if slot_count == 0 {
                 0.0
             } else {
-                tab_bar_rect.width / (slot_count as f64)
+                let equal_w = usable_tab_bar_w / (slot_count as f64);
+                if max_w > 0.0 {
+                    equal_w.clamp(min_w, max_w)
+                } else {
+                    equal_w
+                }
             };
             let mut tab_cards = Vec::with_capacity(slot_count);
             for (index, slot) in group.slots.iter().enumerate() {
@@ -1461,6 +1554,32 @@ fn collect_active_group_snapshots(
     }
 }
 
+/// 判定光标离开窗口进入自由空间时的候选：
+/// 若被拖槽位是当前窗口唯一的顶层槽位（单普通 Tab 或唯一的顶层嵌套工作台整壳），
+/// 禁止返回 `TearOut`，自动升级为 `UpgradeToWindowMove`；
+/// 若拖拽的是嵌套工作台内部的子 Tab，则允许正常 `TearOut` 到新副窗。
+fn free_space_candidate(baseline: &Workspace, source: &DragSource) -> EvaluatedDockCandidate {
+    let is_sole_top_level_slot = baseline.root().top_level_slot_count() <= 1
+        && baseline.root().group_nesting_depth(source.source_group_id) == Some(0);
+    if is_sole_top_level_slot {
+        EvaluatedDockCandidate {
+            candidate: DockCandidate::UpgradeToWindowMove {
+                window_id: source.source_window_id,
+            },
+            validity: DockCandidateValidity::Allowed,
+            label: "Move Window".to_string(),
+            nesting_depth: 0,
+        }
+    } else {
+        EvaluatedDockCandidate {
+            candidate: DockCandidate::TearOut,
+            validity: DockCandidateValidity::Allowed,
+            label: "Free Space".to_string(),
+            nesting_depth: 0,
+        }
+    }
+}
+
 /// 依据 5 区热区矩阵与多层嵌套层级链，为当前光标构建从最深到最浅排序的候选层级栈。
 fn build_candidate_stack(
     baseline: &Workspace,
@@ -1470,12 +1589,7 @@ fn build_candidate_stack(
     modifiers: DragModifiers,
 ) -> Vec<EvaluatedDockCandidate> {
     let Some(win) = snapshot.windows.iter().find(|w| w.bounds.contains(cursor)) else {
-        return vec![EvaluatedDockCandidate {
-            candidate: DockCandidate::TearOut,
-            validity: DockCandidateValidity::Allowed,
-            label: "Free Space".to_string(),
-            nesting_depth: 0,
-        }];
+        return vec![free_space_candidate(baseline, source)];
     };
 
     let mut matched_groups: Vec<&GroupHitSnapshot> = win
@@ -1487,12 +1601,7 @@ fn build_candidate_stack(
     matched_groups.sort_by_key(|a| std::cmp::Reverse(a.nesting_depth));
 
     if matched_groups.is_empty() {
-        return vec![EvaluatedDockCandidate {
-            candidate: DockCandidate::TearOut,
-            validity: DockCandidateValidity::Allowed,
-            label: "Free Space".to_string(),
-            nesting_depth: 0,
-        }];
+        return vec![free_space_candidate(baseline, source)];
     }
 
     let deepest_in_tab_bar = matched_groups[0].tab_bar_rect.contains(cursor);
@@ -1646,7 +1755,10 @@ fn compute_tab_bar_insert_index(
             break;
         }
     }
-    if source.is_pinned {
+    if source.is_pinned
+        && group.window_id == source.source_window_id
+        && group.group_id == source.source_group_id
+    {
         raw_index.min(group.pinned_count)
     } else {
         raw_index.clamp(group.pinned_count, group.slot_count)
@@ -1734,7 +1846,9 @@ fn evaluate_candidate_validity(
     let root = baseline.root();
 
     match candidate {
-        DockCandidate::NoOp | DockCandidate::TearOut => DockCandidateValidity::Allowed,
+        DockCandidate::NoOp
+        | DockCandidate::TearOut
+        | DockCandidate::UpgradeToWindowMove { .. } => DockCandidateValidity::Allowed,
         DockCandidate::RootEdge { .. } => {
             if source.root_edge_protected || is_nested_inner_page(root, source.slot_id) {
                 DockCandidateValidity::Forbidden(DockForbidReason::RootEdgeProtected)
@@ -1743,9 +1857,9 @@ fn evaluate_candidate_validity(
             }
         }
         DockCandidate::TabBarInsert {
+            window_id,
             target_group_id,
             insert_index,
-            ..
         } => {
             if is_target_inside_nested_body(root, source.slot_id, *target_group_id) {
                 return DockCandidateValidity::Forbidden(DockForbidReason::CyclicSelfNesting {
@@ -1754,7 +1868,9 @@ fn evaluate_candidate_validity(
             }
             if let Some(group) = root.find_group(*target_group_id) {
                 let pinned_count = group.pinned_count();
-                if source.is_pinned && *insert_index > pinned_count {
+                let same_group = *window_id == source.source_window_id
+                    && *target_group_id == source.source_group_id;
+                if source.is_pinned && same_group && *insert_index > pinned_count {
                     return DockCandidateValidity::Forbidden(
                         DockForbidReason::PinnedPartitionViolation {
                             slot_id: source.slot_id,
@@ -1762,7 +1878,7 @@ fn evaluate_candidate_validity(
                         },
                     );
                 }
-                if !source.is_pinned && *insert_index < pinned_count {
+                if (!source.is_pinned || !same_group) && *insert_index < pinned_count {
                     return DockCandidateValidity::Forbidden(
                         DockForbidReason::PinnedPartitionViolation {
                             slot_id: source.slot_id,
@@ -1836,8 +1952,12 @@ fn should_retain_with_hysteresis(
     cursor: Point2D,
     margin_dp: f64,
 ) -> bool {
-    // 离开窗口触发 TearOut 或切换嵌套深度时不阻止切换。
-    if matches!(raw.candidate, DockCandidate::TearOut) || prev.nesting_depth != raw.nesting_depth {
+    // 离开窗口触发 TearOut / UpgradeToWindowMove 或切换嵌套深度时不阻止切换。
+    if matches!(
+        raw.candidate,
+        DockCandidate::TearOut | DockCandidate::UpgradeToWindowMove { .. }
+    ) || prev.nesting_depth != raw.nesting_depth
+    {
         return false;
     }
 
@@ -1920,7 +2040,10 @@ fn should_retain_with_hysteresis(
             }
             false
         }
-        DockCandidate::Nest { .. } | DockCandidate::NoOp | DockCandidate::TearOut => false,
+        DockCandidate::Nest { .. }
+        | DockCandidate::NoOp
+        | DockCandidate::TearOut
+        | DockCandidate::UpgradeToWindowMove { .. } => false,
     }
 }
 
@@ -2625,5 +2748,120 @@ mod tests {
             reset.hit.candidate,
             DockCandidate::CenterMerge { target_group_id, .. } if target_group_id == g2
         ));
+    }
+
+    #[test]
+    fn single_top_level_slot_tear_out_upgrades_to_window_move_while_inner_tab_allows_tear_out() {
+        let bounds = LayoutRect::new(0.0, 0.0, 800.0, 600.0);
+
+        // 1. 仅 1 个普通 Tab 的窗口拖出窗外 -> UpgradeToWindowMove。
+        let (ws_single, _g0, slots) = make_workspace_with_tabs(&[1]);
+        let mut session = DockSession::from_workspace(
+            &ws_single,
+            bounds,
+            SnapshotLayoutMetrics::default(),
+            slots[0],
+        )
+        .expect("single tab session");
+        let outside = session.update_pointer(Point2D::new(950.0, 300.0), DragModifiers::default());
+        assert_eq!(
+            outside.hit.candidate,
+            DockCandidate::UpgradeToWindowMove {
+                window_id: WindowId(1),
+            }
+        );
+        assert!(outside.hit.validity.is_allowed());
+        assert!(outside.predicted_layout.is_none());
+
+        // 2. 顶层仅 1 个 Nested 工作台（内部含 2 个叶子 Tab）：
+        //    - 拖外层 Nested 整壳出窗外 -> UpgradeToWindowMove；
+        //    - 拖内部某个叶子 Tab 出窗外 -> 正常 TearOut。
+        let inner_group = TabGroupNode::new(
+            NodeId(20),
+            vec![
+                TabSlot::page(SlotId(21), ContentId(201)),
+                TabSlot::page(SlotId(22), ContentId(202)),
+            ],
+        );
+        let nested_slot_id = SlotId(10);
+        let root = LayoutNode::TabGroup(TabGroupNode::new(
+            NodeId(1),
+            vec![TabSlot::nested(
+                nested_slot_id,
+                LayoutNode::TabGroup(inner_group),
+                Some("Workbench".to_string()),
+            )],
+        ));
+        let ws_nested = Workspace::from_tree(WindowId(7), false, root, WorkspacePolicy::default())
+            .expect("nested workspace");
+
+        let mut outer_session = DockSession::from_workspace(
+            &ws_nested,
+            bounds,
+            SnapshotLayoutMetrics::default(),
+            nested_slot_id,
+        )
+        .expect("outer nested session");
+        let outer_out =
+            outer_session.update_pointer(Point2D::new(-50.0, 300.0), DragModifiers::default());
+        assert_eq!(
+            outer_out.hit.candidate,
+            DockCandidate::UpgradeToWindowMove {
+                window_id: WindowId(7),
+            }
+        );
+        assert!(outer_out.hit.validity.is_allowed());
+
+        let mut inner_session = DockSession::from_workspace(
+            &ws_nested,
+            bounds,
+            SnapshotLayoutMetrics::default(),
+            SlotId(21),
+        )
+        .expect("inner tab session");
+        let inner_out =
+            inner_session.update_pointer(Point2D::new(-50.0, 300.0), DragModifiers::default());
+        assert_eq!(inner_out.hit.candidate, DockCandidate::TearOut);
+        assert!(inner_out.hit.validity.is_allowed());
+    }
+
+    #[test]
+    fn snapshot_layout_metrics_calibrates_top_chrome_nested_bar_reserve_and_card_width() {
+        let (mut ws, g0, _) = make_workspace_with_tabs(&[1]);
+        let (_, inner_group) = ws
+            .create_nested_workbench(
+                g0,
+                vec![ContentId(2), ContentId(3)],
+                Some("Nested".to_string()),
+            )
+            .expect("create nested");
+
+        let bounds = LayoutRect::new(0.0, 0.0, 1200.0, 800.0);
+        let metrics = SnapshotLayoutMetrics {
+            tab_bar_height_dp: 40.0,
+            nested_inset_dp: 0.0,
+            top_chrome_offset_dp: 32.0,
+            nested_tab_bar_height_dp: 36.0,
+            right_controls_reserve_dp: 140.0,
+            tab_min_width_dp: 100.0,
+            tab_max_width_dp: 240.0,
+        };
+        let snap = BaselineHitSnapshot::from_workspace(&ws, bounds, metrics);
+
+        let g0_snap = snap.find_group(WindowId(1), g0).expect("g0 snap");
+        assert!((g0_snap.bounds.y - 32.0).abs() < 1e-6);
+        assert!((g0_snap.bounds.height - 768.0).abs() < 1e-6);
+        assert!((g0_snap.tab_bar_rect.height - 40.0).abs() < 1e-6);
+        assert!((g0_snap.tab_bar_rect.width - 1060.0).abs() < 1e-6);
+        // 2 个标签在 1060dp 内均分 530dp，应钳制至 tab_max_width_dp (240.0)。
+        assert!((g0_snap.tab_cards[0].rect.width - 240.0).abs() < 1e-6);
+
+        let inner_snap = snap
+            .find_group(WindowId(1), inner_group)
+            .expect("inner snap");
+        assert!((inner_snap.bounds.y - 72.0).abs() < 1e-6);
+        assert!((inner_snap.tab_bar_rect.height - 36.0).abs() < 1e-6);
+        // 嵌套层不扣除顶层窗口右侧按钮区。
+        assert!((inner_snap.tab_bar_rect.width - 1200.0).abs() < 1e-6);
     }
 }

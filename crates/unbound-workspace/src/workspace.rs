@@ -86,6 +86,65 @@ impl Workspace {
         })
     }
 
+    /// 统一撕出建窗原语：将从源窗口摘离的 `TabSlot` 构造为新的独立副窗工作区。
+    ///
+    /// - 若 `slot.kind` 为 `TabSlotKind::Nested(body)`，自动拆去外层嵌套壳，直接以 `body` 作为新副窗根节点；
+    /// - 若 `slot.kind` 为 `TabSlotKind::Page(_)`，自动清除 `pinned = false` 并建单组单页工作区。
+    pub fn from_detached_slot(
+        window_id: WindowId,
+        mut slot: TabSlot,
+        policy: WorkspacePolicy,
+    ) -> Self {
+        match slot.kind {
+            TabSlotKind::Nested(body) => {
+                let root = normalize_tree(*body, &policy).unwrap_or_else(|| {
+                    let mut ids = IdGenerator::new();
+                    let gid = ids.next_node_id();
+                    LayoutNode::TabGroup(TabGroupNode {
+                        id: gid,
+                        slots: Vec::new(),
+                        active_slot: None,
+                    })
+                });
+                let focused_group_id = root.first_group_id().unwrap_or_else(|| root.id());
+                let mut ids = IdGenerator::new();
+                ids.sync_from_tree(&root);
+                Self {
+                    window_id,
+                    is_main_window: false,
+                    root,
+                    focused_group_id,
+                    zoomed_group_id: None,
+                    policy,
+                    ids,
+                    undo_stack: TopologyUndoStack::default(),
+                }
+            }
+            TabSlotKind::Page(_) => {
+                slot.pinned = false;
+                let mut ids = IdGenerator::new();
+                let group_id = ids.next_node_id();
+                let root = LayoutNode::TabGroup(TabGroupNode::new(group_id, vec![slot]));
+                ids.sync_from_tree(&root);
+                Self {
+                    window_id,
+                    is_main_window: false,
+                    root,
+                    focused_group_id: group_id,
+                    zoomed_group_id: None,
+                    policy,
+                    ids,
+                    undo_stack: TopologyUndoStack::default(),
+                }
+            }
+        }
+    }
+
+    /// 递归统计当前窗口布局树（含全部 `Nested` 子树）内的 `Page` 叶子标签总数。
+    pub fn total_leaf_tab_count(&self) -> usize {
+        self.root.total_leaf_tab_count()
+    }
+
     /// 开启一次五步原子布局事务（`Clone → Mutate → Normalize → Validate → Commit`）。
     pub fn begin_transaction(&mut self) -> WorkspaceTransaction<'_> {
         WorkspaceTransaction::begin(self)
@@ -398,23 +457,44 @@ impl Workspace {
             return Ok(Vec::new());
         }
 
+        let window_id = self.window_id;
         let close_order = self.policy.close_activation_order;
         let mut tx = self.begin_transaction();
-        let slot =
+        let mut slot =
             remove_slot_from_group(tx.draft_root_mut(), source_group_id, slot_id, close_order)?;
         let mut content_ids = Vec::new();
         slot.collect_content_ids(&mut content_ids);
+        let unpinned_by_drag = slot.pinned;
+        if unpinned_by_drag {
+            slot.pinned = false;
+        }
 
         let target_group = tx
             .draft_root_mut()
             .find_group_mut(target_group_id)
             .ok_or(WorkspaceError::GroupNotFound(target_group_id))?;
-        insert_slot_respecting_pinned(target_group, slot, target_index)?;
+        let effective_index = if unpinned_by_drag {
+            target_index.map(|idx| {
+                idx.max(target_group.pinned_count())
+                    .min(target_group.slots.len())
+            })
+        } else {
+            target_index
+        };
+        insert_slot_respecting_pinned(target_group, slot, effective_index)?;
         target_group.active_slot = Some(slot_id);
 
         tx.set_focused_group(target_group_id);
         tx.mark_exit_zoom();
         tx.record_topology_undo(TopologyChangeKind::DockWithinWindow);
+        if unpinned_by_drag {
+            tx.push_event(WorkspaceLifecycleEvent::UnpinnedByDrag {
+                slot_id,
+                content_ids: content_ids.clone(),
+                window_id,
+                group_id: target_group_id,
+            });
+        }
         tx.push_event(WorkspaceLifecycleEvent::MovedWithinWindow {
             slot_id,
             content_ids,
@@ -450,12 +530,17 @@ impl Workspace {
             }
         }
 
+        let window_id = self.window_id;
         let close_order = self.policy.close_activation_order;
         let mut tx = self.begin_transaction();
-        let slot =
+        let mut slot =
             remove_slot_from_group(tx.draft_root_mut(), source_group_id, slot_id, close_order)?;
         let mut content_ids = Vec::new();
         slot.collect_content_ids(&mut content_ids);
+        let unpinned_by_drag = slot.pinned;
+        if unpinned_by_drag {
+            slot.pinned = false;
+        }
 
         let new_group_id = tx.ids_mut().next_node_id();
         let new_split_id = tx.ids_mut().next_node_id();
@@ -475,6 +560,14 @@ impl Workspace {
         tx.set_focused_group(new_group_id);
         tx.mark_exit_zoom();
         tx.record_topology_undo(TopologyChangeKind::DockWithinWindow);
+        if unpinned_by_drag {
+            tx.push_event(WorkspaceLifecycleEvent::UnpinnedByDrag {
+                slot_id,
+                content_ids: content_ids.clone(),
+                window_id,
+                group_id: new_group_id,
+            });
+        }
         tx.push_event(WorkspaceLifecycleEvent::MovedWithinWindow {
             slot_id,
             content_ids,
@@ -596,13 +689,17 @@ impl Workspace {
     /// 明确不写入 `TopologyUndoStack`（避免跨窗反向拉回），自动同步 ID 水位线并退出 Pane Zoom。
     pub fn attach_tab_from_transfer(
         &mut self,
-        slot: TabSlot,
+        mut slot: TabSlot,
         target_group_id: NodeId,
         target_index: Option<usize>,
     ) -> Result<Vec<WorkspaceLifecycleEvent>, WorkspaceError> {
         let slot_id = slot.id;
         let mut content_ids = Vec::new();
         slot.collect_content_ids(&mut content_ids);
+        let unpinned_by_drag = slot.pinned;
+        if unpinned_by_drag {
+            slot.pinned = false;
+        }
 
         let to_window = self.window_id;
         let mut tx = self.begin_transaction();
@@ -613,13 +710,29 @@ impl Workspace {
             .draft_root_mut()
             .find_group_mut(target_group_id)
             .ok_or(WorkspaceError::GroupNotFound(target_group_id))?;
-        insert_slot_respecting_pinned(target_group, slot, target_index)?;
+        let effective_index = if unpinned_by_drag {
+            target_index.map(|idx| {
+                idx.max(target_group.pinned_count())
+                    .min(target_group.slots.len())
+            })
+        } else {
+            target_index
+        };
+        insert_slot_respecting_pinned(target_group, slot, effective_index)?;
         target_group.active_slot = Some(slot_id);
         // 推进 SlotId 水位线避免后续新建槽位冲突。
         tx.mutate(|root, ids| ids.sync_from_tree(root));
 
         tx.set_focused_group(target_group_id);
         tx.mark_exit_zoom();
+        if unpinned_by_drag {
+            tx.push_event(WorkspaceLifecycleEvent::UnpinnedByDrag {
+                slot_id,
+                content_ids: content_ids.clone(),
+                window_id: to_window,
+                group_id: target_group_id,
+            });
+        }
         tx.push_event(WorkspaceLifecycleEvent::AttachedFromTransfer {
             slot_id,
             content_ids,
@@ -650,11 +763,12 @@ impl Workspace {
             .root
             .find_group(group_id)
             .ok_or(WorkspaceError::GroupNotFound(group_id))?;
-        let slot = group
-            .find_slot(slot_id)
+        let tab_index = group
+            .slot_index(slot_id)
             .ok_or(WorkspaceError::SlotNotFound(slot_id))?;
+        let closed_slot = group.slots[tab_index].clone();
         let mut content_ids = Vec::new();
-        slot.collect_content_ids(&mut content_ids);
+        closed_slot.collect_content_ids(&mut content_ids);
 
         let ctx = BeforeCloseContext {
             window_id: self.window_id,
@@ -670,7 +784,9 @@ impl Workspace {
         let close_order = self.policy.close_activation_order;
         let mut probe_root = self.root.clone();
         let _ = remove_slot_from_group(&mut probe_root, group_id, slot_id, close_order)?;
-        let would_empty_window = normalize_tree(probe_root, &self.policy).is_none();
+        let would_empty_window = normalize_tree(probe_root, &self.policy)
+            .as_ref()
+            .is_none_or(|root| root.total_leaf_tab_count() == 0);
 
         if would_empty_window {
             match self.policy.last_tab_policy(self.is_main_window) {
@@ -684,6 +800,8 @@ impl Workspace {
                             slot_id,
                             content_ids,
                             from_group: group_id,
+                            tab_index,
+                            closed_slot: Some(closed_slot),
                         }],
                     });
                 }
@@ -704,6 +822,8 @@ impl Workspace {
                         slot_id,
                         content_ids,
                         from_group: group_id,
+                        tab_index,
+                        closed_slot: Some(closed_slot),
                     });
                     let commit = tx.commit()?;
                     return Ok(CloseTabOutcome::ReplacedWithDefault {
@@ -733,6 +853,8 @@ impl Workspace {
             slot_id,
             content_ids,
             from_group: group_id,
+            tab_index,
+            closed_slot: Some(closed_slot),
         });
         let commit = tx.commit()?;
         Ok(CloseTabOutcome::Closed {
@@ -763,7 +885,7 @@ impl Workspace {
             BatchCloseScope::Others => CloseReason::BatchOthers,
         };
 
-        let mut candidates: Vec<(SlotId, Vec<ContentId>)> = Vec::new();
+        let mut candidates: Vec<(SlotId, usize, TabSlot, Vec<ContentId>)> = Vec::new();
         for (idx, slot) in group.slots.iter().enumerate() {
             // 严格跳过固定标签以及锚点标签本身。
             if slot.pinned || idx == anchor_idx {
@@ -787,7 +909,7 @@ impl Workspace {
                 reason,
             };
             if hook.before_close(&ctx) == CloseDecision::Allow {
-                candidates.push((slot.id, content_ids));
+                candidates.push((slot.id, idx, slot.clone(), content_ids));
             }
         }
 
@@ -801,7 +923,7 @@ impl Workspace {
             .find_group_mut(group_id)
             .ok_or(WorkspaceError::GroupNotFound(group_id))?;
         let mut active_was_closed = false;
-        for (sid, _) in &candidates {
+        for (sid, _, _, _) in &candidates {
             if group.active_slot == Some(*sid) {
                 active_was_closed = true;
             }
@@ -810,11 +932,13 @@ impl Workspace {
         if active_was_closed {
             group.active_slot = Some(anchor_slot_id);
         }
-        for (sid, content_ids) in candidates {
+        for (sid, tab_index, closed_slot, content_ids) in candidates {
             tx.push_event(WorkspaceLifecycleEvent::Closed {
                 slot_id: sid,
                 content_ids,
                 from_group: group_id,
+                tab_index,
+                closed_slot: Some(closed_slot),
             });
         }
         let commit = tx.commit()?;

@@ -55,6 +55,62 @@ pub const DEFAULT_WATCHDOG_INTERVAL_MS: u64 = 16;
 /// 自由空间 `TearOutPreview` 默认等大轮廓尺寸（宽 × 高，逻辑像素）。
 pub const DEFAULT_TEAR_OUT_PREVIEW_SIZE: (f64, f64) = (960.0, 640.0);
 
+/// 自由空间 `TearOutPreview` 与新副窗的最小尺寸下限（宽 × 高，逻辑像素）。
+pub const MIN_TEAR_OUT_PREVIEW_SIZE: (f64, f64) = (480.0, 360.0);
+
+/// 自由空间 `TearOutPreview` 与新副窗相对当前屏幕工作区的最大占比上限（`90%`）。
+pub const MAX_TEAR_OUT_WORK_AREA_RATIO: f64 = 0.90;
+
+/// 拖出瞬间捕获的源视图真实帧 RGBA8 像素快照（供 `TearOutPreview` 幽灵窗直接贴图展示）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TearOutFrameSnapshot {
+    /// 快照像素宽度（px）。
+    pub width: u32,
+    /// 快照像素高度（px）。
+    pub height: u32,
+    /// RGBA8 紧凑像素缓冲（长度应不少于 `width * height * 4`）。
+    pub rgba: Vec<u8>,
+}
+
+impl TearOutFrameSnapshot {
+    /// 构造并校验 RGBA8 帧快照；当尺寸为 0 或缓冲长度不足时返回 `None`。
+    #[must_use]
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if expected == 0 || rgba.len() < expected {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
+/// 单页/全壳拖出窗外自动升级为整窗移动的模式状态。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum DragUpgradeMode {
+    /// 普通 Tab 拖拽，未触发整窗移动升级。
+    #[default]
+    None,
+    /// 已命中 `DockCandidate::UpgradeToWindowMove`：升级为整窗移动语义。
+    WindowMove {
+        /// 被升级移动的源窗口标识。
+        window_id: WorkspaceWindowId,
+        /// 窗口目标左上角逻辑坐标（dp）。
+        target_origin: Point2D,
+        /// 是否为副窗（副窗启用 `0.55` 半透明跟随与 `500ms / 12dp` 悬停回靠）。
+        is_secondary: bool,
+        /// 当前窗口拖动不透明度（主窗 `1.0`，副窗 `0.55`）。
+        opacity: f32,
+        /// 副窗整窗回靠是否已通过 `500ms / 12dp` 驻留武装。
+        dock_armed: bool,
+    },
+}
+
 /// 拖拽过程中的实时修饰键状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct WorkspaceDragModifiers {
@@ -120,18 +176,41 @@ pub struct TabDragStartParams {
     pub tab_title: String,
     /// 被拖拽目标是否为不可复制的全局单例（按住 `Ctrl` 时自动退化为移动并诚实提示）。
     pub is_singleton: bool,
+    /// 被拖拽槽位（含嵌套工作台子树）是否全部由全局单例组成（可由 `slot.is_all_singletons(...)` 传入）。
+    pub all_singletons: bool,
+    /// 被拖拽槽位起拖时是否处于固定区（越界拖拽时将在 HUD 中提示 `已取消固定`）。
+    pub pinned: bool,
     /// 起拖按下点的统一逻辑坐标（dp）。
     pub press_cursor: Point2D,
     /// 当前指针统一逻辑坐标（dp）。
     pub current_cursor: Point2D,
     /// 初始修饰键状态。
     pub modifiers: WorkspaceDragModifiers,
-    /// 自由空间 `TearOutPreview` 等大轮廓目标尺寸（宽, 高，dp）；为空时沿用来源窗口尺寸。
+    /// 自由空间 `TearOutPreview` 等大轮廓目标尺寸（宽, 高，dp）；为空时按源窗格/窗口等比推导。
     pub tear_out_size: Option<(f64, f64)>,
     /// 初始单调时间戳（毫秒）。
     pub now_ms: u64,
     /// 初始显示器 DPI 缩放比（供看门狗检测 DPI 突变）。
     pub dpi_scale: f32,
+}
+
+impl Default for TabDragStartParams {
+    fn default() -> Self {
+        Self {
+            source_window: WorkspaceWindowId::new(0),
+            slot_id: SlotId::new(0),
+            tab_title: String::new(),
+            is_singleton: false,
+            all_singletons: false,
+            pinned: false,
+            press_cursor: Point2D::new(0.0, 0.0),
+            current_cursor: Point2D::new(0.0, 0.0),
+            modifiers: WorkspaceDragModifiers::default(),
+            tear_out_size: None,
+            now_ms: 0,
+            dpi_scale: 1.0,
+        }
+    }
 }
 
 /// 发起副窗/主窗标题栏拖拽时传入的初始化参数。
@@ -174,6 +253,17 @@ pub enum TabDragPhase {
     TearOutPreview {
         /// 自由空间幽灵窗外框矩形（dp）。
         outline_rect: LayoutRect,
+    },
+    /// 单页/全壳拖出窗外自动升级为整窗移动语义（禁止新建空副窗）。
+    UpgradedToWindowMove {
+        /// 被移动的来源窗口标识。
+        window_id: WorkspaceWindowId,
+        /// 窗口目标左上角逻辑坐标（dp）。
+        target_origin: Point2D,
+        /// 当前窗口拖动不透明度（主窗 `1.0`，副窗 `0.55`）。
+        opacity: f32,
+        /// 副窗整窗回靠是否已通过 `500ms / 12dp` 驻留武装。
+        dock_armed: bool,
     },
 }
 
@@ -238,10 +328,12 @@ pub struct GhostWindowDirective {
     pub rect: LayoutRect,
     /// 幽灵窗标题。
     pub title: String,
-    /// 关联的无焦点拖拽反馈胶囊规格（仅 `DragProxy` 态携带）。
+    /// 关联的无焦点拖拽反馈胶囊规格。
     pub hud_spec: Option<DragFeedbackHudSpec>,
     /// 编译后的胶囊布局。
     pub hud_layout: Option<DragFeedbackHudLayout>,
+    /// 可选真实帧像素快照（`TearOutPreview` 态下用于直接贴图呈现源视图帧）。
+    pub snapshot: Option<TearOutFrameSnapshot>,
 }
 
 /// 主窗与副窗标题栏空白区拖动的分流结论。
@@ -338,6 +430,13 @@ pub enum WorkspaceDragCommit {
         source_window: WorkspaceWindowId,
         /// 松手后的副窗左上角坐标（dp）。
         new_origin: Point2D,
+    },
+    /// 单页/全壳拖出窗外命中 `UpgradeToWindowMove` 后松手：执行整窗移动而非新建副窗。
+    WindowMove {
+        /// 被移动的窗口标识。
+        window_id: WorkspaceWindowId,
+        /// 松手后的窗口左上角坐标（dp）。
+        target_origin: Point2D,
     },
 }
 
@@ -618,6 +717,8 @@ pub struct DragCoordinatorUpdate {
     pub secondary_dock_armed: bool,
     /// 拖拽期间是否应自动暂停悬停预览与试听。
     pub hover_preview_suppressed: bool,
+    /// 单页/全壳拖出窗外自动升级为整窗移动的模式状态。
+    pub upgrade_mode: DragUpgradeMode,
 }
 
 /// 单个窗格矩形的 4 通道 `Tween` 动画状态（`x, y, width, height`）。
@@ -800,6 +901,8 @@ struct ActiveTabDragSession {
     slot_id: SlotId,
     tab_title: String,
     is_singleton: bool,
+    all_singletons: bool,
+    pinned: bool,
     press_cursor: Point2D,
     current_cursor: Point2D,
     modifiers: WorkspaceDragModifiers,
@@ -811,6 +914,10 @@ struct ActiveTabDragSession {
     predicted_layout: Option<(WorkspaceWindowId, LayoutNode)>,
     recompute_count: u64,
     left_strip_band: bool,
+    upgrade_dwell_target: Option<WorkspaceWindowId>,
+    upgrade_dwell_anchor: Point2D,
+    upgrade_dwell_elapsed_ms: u64,
+    upgrade_dock_armed: bool,
 }
 
 /// 活跃副窗标题栏拖拽内部会话状态。
@@ -864,6 +971,8 @@ pub struct WorkspaceDragCoordinator {
     last_ghost_directive: Option<GhostWindowDirective>,
     last_live_preview: Option<LivePreviewRenderMode>,
     last_cancel_reason: Option<DragCancelReason>,
+    tear_out_snapshot: Option<TearOutFrameSnapshot>,
+    upgrade_mode: DragUpgradeMode,
 }
 
 impl Default for WorkspaceDragCoordinator {
@@ -888,6 +997,8 @@ impl WorkspaceDragCoordinator {
             last_ghost_directive: None,
             last_live_preview: None,
             last_cancel_reason: None,
+            tear_out_snapshot: None,
+            upgrade_mode: DragUpgradeMode::None,
         }
     }
 
@@ -950,6 +1061,28 @@ impl WorkspaceDragCoordinator {
     #[must_use]
     pub fn ghost_directive(&self) -> Option<&GhostWindowDirective> {
         self.last_ghost_directive.as_ref()
+    }
+
+    /// 注入或清除拖出瞬间捕获的源视图真实帧快照（供 GPU/离屏宿主直接贴给 `TearOutPreview` 幽灵窗）。
+    pub fn set_tear_out_frame_snapshot(&mut self, snapshot: Option<TearOutFrameSnapshot>) {
+        self.tear_out_snapshot = snapshot.clone();
+        if let Some(directive) = self.last_ghost_directive.as_mut() {
+            if directive.purpose == GhostPurpose::TearOutPreview {
+                directive.snapshot = snapshot;
+            }
+        }
+    }
+
+    /// 查询当前缓存的 `TearOutPreview` 真实帧快照。
+    #[must_use]
+    pub fn tear_out_frame_snapshot(&self) -> Option<&TearOutFrameSnapshot> {
+        self.tear_out_snapshot.as_ref()
+    }
+
+    /// 返回当前是否已由 `UpgradeToWindowMove` 升级为整窗移动语义。
+    #[must_use]
+    pub const fn drag_upgrade_mode(&self) -> DragUpgradeMode {
+        self.upgrade_mode
     }
 
     /// 返回当前阶段 2 实时布局预览渲染模式。
@@ -1110,7 +1243,8 @@ impl WorkspaceDragCoordinator {
         let drag_source = DragSource::from_workspace(&source_desc.workspace, params.slot_id)
             .map_err(WorkspaceDragStartError::Workspace)?;
 
-        let effective_duplicate = params.modifiers.ctrl && !params.is_singleton;
+        let effective_singleton = params.is_singleton || params.all_singletons;
+        let effective_duplicate = params.modifiers.ctrl && !effective_singleton;
         let kind = ActiveDragKind::TabDrag {
             source_window: params.source_window,
             slot_id: params.slot_id,
@@ -1134,18 +1268,21 @@ impl WorkspaceDragCoordinator {
         let source_entry = window_map
             .get(&params.source_window)
             .expect("source window exists");
-        let tear_out_size = params.tear_out_size.unwrap_or((
-            source_entry
-                .bounds
-                .width
-                .max(320.0)
-                .min(DEFAULT_TEAR_OUT_PREVIEW_SIZE.0),
-            source_entry
-                .bounds
-                .height
-                .max(240.0)
-                .min(DEFAULT_TEAR_OUT_PREVIEW_SIZE.1),
-        ));
+        let base_tear_out_size = params.tear_out_size.unwrap_or_else(|| {
+            if let Some(group_snap) =
+                multi_snapshot.find_group(params.source_window, drag_source.source_group_id)
+            {
+                (group_snap.group_rect.width, group_snap.group_rect.height)
+            } else {
+                (source_entry.bounds.width, source_entry.bounds.height)
+            }
+        });
+        let tear_out_size = compute_proportional_tear_out_size(
+            base_tear_out_size,
+            &self.monitor_bounds,
+            params.current_cursor,
+        );
+        let is_pinned = params.pinned || drag_source.is_pinned;
         let dock_session =
             DockSession::new(&source_entry.workspace, multi_snapshot, drag_source.clone());
 
@@ -1156,6 +1293,7 @@ impl WorkspaceDragCoordinator {
             source_entry.metrics,
         );
         self.last_cancel_reason = None;
+        self.upgrade_mode = DragUpgradeMode::None;
         self.watchdog.arm(params.now_ms, params.dpi_scale);
 
         self.tab_drag = Some(ActiveTabDragSession {
@@ -1164,6 +1302,8 @@ impl WorkspaceDragCoordinator {
             slot_id: params.slot_id,
             tab_title: params.tab_title,
             is_singleton: params.is_singleton,
+            all_singletons: params.all_singletons,
+            pinned: is_pinned,
             press_cursor: params.press_cursor,
             current_cursor: params.current_cursor,
             modifiers: params.modifiers,
@@ -1175,6 +1315,10 @@ impl WorkspaceDragCoordinator {
             predicted_layout: None,
             recompute_count: 0,
             left_strip_band: false,
+            upgrade_dwell_target: None,
+            upgrade_dwell_anchor: params.current_cursor,
+            upgrade_dwell_elapsed_ms: 0,
+            upgrade_dock_armed: false,
         });
 
         Ok(self
@@ -1193,8 +1337,9 @@ impl WorkspaceDragCoordinator {
         session.current_cursor = cursor;
         session.modifiers = modifiers;
 
-        let effective_duplicate = modifiers.ctrl && !session.is_singleton;
-        let singleton_degraded = modifiers.ctrl && session.is_singleton;
+        let effective_singleton = session.is_singleton || session.all_singletons;
+        let effective_duplicate = modifiers.ctrl && !effective_singleton;
+        let singleton_degraded = modifiers.ctrl && effective_singleton;
 
         // 同步进程级仲裁器中的 `duplicate` 标记。
         let next_kind = ActiveDragKind::TabDrag {
@@ -1249,6 +1394,19 @@ impl WorkspaceDragCoordinator {
             session.predicted_layout = None;
             self.last_live_preview = None;
 
+            self.upgrade_mode = DragUpgradeMode::None;
+            let can_nest = session
+                .dock_session
+                .baseline_workspace()
+                .policy()
+                .allow_nested_workbench;
+            let key_hints = DragFeedbackHudSpec::build_tab_drag_key_hints(
+                can_nest,
+                !effective_singleton,
+                false,
+                singleton_degraded,
+                false,
+            );
             let intent = if singleton_degraded {
                 "Reorder Tab (Singleton: Move)".to_owned()
             } else if effective_duplicate {
@@ -1263,6 +1421,7 @@ impl WorkspaceDragCoordinator {
                 nest_mode: false,
                 blocked: false,
                 reject_reason: None,
+                key_hints,
             };
             let ghost = build_drag_proxy_directive(
                 cursor,
@@ -1283,6 +1442,7 @@ impl WorkspaceDragCoordinator {
                 secondary_window_opacity: 1.0,
                 secondary_dock_armed: false,
                 hover_preview_suppressed: true,
+                upgrade_mode: DragUpgradeMode::None,
             });
         }
 
@@ -1328,9 +1488,12 @@ impl WorkspaceDragCoordinator {
         self.animator.clear();
         self.last_ghost_directive = None;
         self.last_live_preview = None;
+        self.tear_out_snapshot = None;
+        self.upgrade_mode = DragUpgradeMode::None;
 
-        let effective_duplicate = session.modifiers.ctrl && !session.is_singleton;
-        let singleton_degraded = session.modifiers.ctrl && session.is_singleton;
+        let effective_singleton = session.is_singleton || session.all_singletons;
+        let effective_duplicate = session.modifiers.ctrl && !effective_singleton;
+        let singleton_degraded = session.modifiers.ctrl && effective_singleton;
 
         match session.last_phase {
             Some(TabDragPhase::SameGroupReorder {
@@ -1355,12 +1518,25 @@ impl WorkspaceDragCoordinator {
                     launch_token: Some(WindowLaunchToken::next()),
                 })
             }
+            Some(TabDragPhase::UpgradedToWindowMove {
+                window_id,
+                target_origin,
+                ..
+            }) => WorkspaceDragCommit::WindowMove {
+                window_id,
+                target_origin,
+            },
             Some(TabDragPhase::LiveDockPreview {
                 target_window_id,
                 same_window,
                 hit,
             }) => {
-                if !hit.validity.is_allowed() || matches!(hit.candidate, DockCandidate::NoOp) {
+                if !hit.validity.is_allowed()
+                    || matches!(
+                        hit.candidate,
+                        DockCandidate::NoOp | DockCandidate::UpgradeToWindowMove { .. }
+                    )
+                {
                     return WorkspaceDragCommit::NoOp;
                 }
                 if same_window {
@@ -1523,6 +1699,7 @@ impl WorkspaceDragCoordinator {
                     secondary_window_opacity: session.opacity,
                     secondary_dock_armed: false,
                     hover_preview_suppressed: true,
+                    upgrade_mode: DragUpgradeMode::None,
                 });
             }
             Some(target_win) => {
@@ -1563,6 +1740,7 @@ impl WorkspaceDragCoordinator {
                 secondary_window_opacity: session.opacity,
                 secondary_dock_armed: false,
                 hover_preview_suppressed: true,
+                upgrade_mode: DragUpgradeMode::None,
             });
         }
 
@@ -1639,6 +1817,13 @@ impl WorkspaceDragCoordinator {
         } else {
             format!("Dock Tab ({})", format_candidate_intent(&hit.candidate))
         };
+        let key_hints = DragFeedbackHudSpec::build_tab_drag_key_hints(
+            false,
+            false,
+            dock_update.breadcrumb.segments.len() > 1,
+            false,
+            false,
+        );
         let hud_spec = DragFeedbackHudSpec::TabDrag {
             intent_label,
             hierarchy_breadcrumb: dock_update.breadcrumb.segments.clone(),
@@ -1649,6 +1834,7 @@ impl WorkspaceDragCoordinator {
                 .validity
                 .forbid_reason()
                 .map(format_forbid_reason_english),
+            key_hints,
         };
         let ghost = build_drag_proxy_directive(
             cursor,
@@ -1669,6 +1855,7 @@ impl WorkspaceDragCoordinator {
             secondary_window_opacity: session.opacity,
             secondary_dock_armed: true,
             hover_preview_suppressed: true,
+            upgrade_mode: DragUpgradeMode::None,
         })
     }
 
@@ -1766,6 +1953,8 @@ impl WorkspaceDragCoordinator {
             directive.rect.width.round().max(1.0) as u32,
             directive.rect.height.round().max(1.0) as u32,
         );
+        coordinator.set_active_drag_hud(directive.hud_spec.clone());
+        coordinator.set_active_tear_out_snapshot(directive.snapshot.clone());
         coordinator.sync_drag_proxy_ghost_state_with_purpose(
             source_window,
             &directive.title,
@@ -1784,6 +1973,8 @@ impl WorkspaceDragCoordinator {
         self.animator.clear();
         self.last_ghost_directive = None;
         self.last_live_preview = None;
+        self.tear_out_snapshot = None;
+        self.upgrade_mode = DragUpgradeMode::None;
         self.last_cancel_reason = Some(reason);
         prev
     }
@@ -1824,18 +2015,153 @@ impl WorkspaceDragCoordinator {
     ) -> DragCoordinatorUpdate {
         let session = self.tab_drag.as_mut().expect("active tab drag session");
         let cursor = session.current_cursor;
-        let effective_duplicate = session.modifiers.ctrl && !session.is_singleton;
-        let singleton_degraded = session.modifiers.ctrl && session.is_singleton;
+        let effective_singleton = session.is_singleton || session.all_singletons;
+        let effective_duplicate = session.modifiers.ctrl && !effective_singleton;
+        let singleton_degraded = session.modifiers.ctrl && effective_singleton;
         let is_nest = matches!(hit.candidate, DockCandidate::Nest { .. });
+        let can_nest = session
+            .dock_session
+            .baseline_workspace()
+            .policy()
+            .allow_nested_workbench;
 
         let candidate_changed = session
             .last_hit
             .as_ref()
             .is_none_or(|prev| prev.candidate != hit.candidate || prev.validity != hit.validity);
 
-        // 阶段 3：自由空间等大轮廓 `TearOutPreview`。
+        // 单页/全壳拖出窗外：自动升级为整窗移动语义（绝不发射 TearOutPreview 建新窗指令）。
+        if let DockCandidate::UpgradeToWindowMove { window_id } = hit.candidate {
+            let (is_secondary, target_origin, dwell_threshold_ms, dwell_jitter_dp) =
+                if let Some(src_desc) = session.windows.get(&window_id) {
+                    let grab_offset_x = session.press_cursor.x - src_desc.bounds.x;
+                    let grab_offset_y = session.press_cursor.y - src_desc.bounds.y;
+                    let policy_drag = src_desc.workspace.policy().drag;
+                    (
+                        !src_desc.is_main_window,
+                        Point2D::new(cursor.x - grab_offset_x, cursor.y - grab_offset_y),
+                        policy_drag.secondary_dock_dwell_ms,
+                        policy_drag.secondary_dock_jitter_dp,
+                    )
+                } else {
+                    (false, cursor, 500, 12.0)
+                };
+            let opacity = if is_secondary {
+                DEFAULT_SECONDARY_DRAG_OPACITY
+            } else {
+                1.0
+            };
+
+            if is_secondary {
+                let dt_ms = (dt_secs.max(0.0) * 1000.0).round() as u64;
+                let hovered_other = session
+                    .windows
+                    .values()
+                    .find(|w| w.window_id != window_id && w.bounds.contains(cursor))
+                    .map(|w| w.window_id);
+                match hovered_other {
+                    None => {
+                        session.upgrade_dwell_target = None;
+                        session.upgrade_dwell_anchor = cursor;
+                        session.upgrade_dwell_elapsed_ms = 0;
+                        session.upgrade_dock_armed = false;
+                    }
+                    Some(other_id) => {
+                        if !session.upgrade_dock_armed {
+                            if session.upgrade_dwell_target != Some(other_id) {
+                                session.upgrade_dwell_target = Some(other_id);
+                                session.upgrade_dwell_anchor = cursor;
+                                session.upgrade_dwell_elapsed_ms = 0;
+                            } else if cursor.distance_to(session.upgrade_dwell_anchor)
+                                > dwell_jitter_dp
+                            {
+                                session.upgrade_dwell_anchor = cursor;
+                                session.upgrade_dwell_elapsed_ms = 0;
+                            } else {
+                                session.upgrade_dwell_elapsed_ms =
+                                    session.upgrade_dwell_elapsed_ms.saturating_add(dt_ms);
+                                if session.upgrade_dwell_elapsed_ms >= dwell_threshold_ms {
+                                    session.upgrade_dock_armed = true;
+                                }
+                            }
+                        } else {
+                            session.upgrade_dwell_target = Some(other_id);
+                        }
+                    }
+                }
+            } else {
+                session.upgrade_dock_armed = false;
+            }
+
+            let dock_armed = session.upgrade_dock_armed;
+            let upgrade_mode = DragUpgradeMode::WindowMove {
+                window_id,
+                target_origin,
+                is_secondary,
+                opacity,
+                dock_armed,
+            };
+            let phase = TabDragPhase::UpgradedToWindowMove {
+                window_id,
+                target_origin,
+                opacity,
+                dock_armed,
+            };
+            session.last_phase = Some(phase.clone());
+            session.last_hit = Some(hit);
+            session.predicted_layout = None;
+            self.animator.clear();
+            self.last_live_preview = None;
+            self.upgrade_mode = upgrade_mode;
+
+            let intent_label = if dock_armed {
+                "Move Window (Dock Armed)".to_owned()
+            } else {
+                "Move Window".to_owned()
+            };
+            let key_hints =
+                DragFeedbackHudSpec::build_tab_drag_key_hints(false, false, false, false, false);
+            let hud_spec = DragFeedbackHudSpec::TabDrag {
+                intent_label,
+                hierarchy_breadcrumb: Vec::new(),
+                duplicate_copy: false,
+                nest_mode: false,
+                blocked: false,
+                reject_reason: None,
+                key_hints,
+            };
+            let ghost = build_drag_proxy_directive(
+                cursor,
+                hud_spec,
+                &self.monitor_bounds,
+                &session.tab_title,
+            );
+            self.last_ghost_directive = Some(ghost.clone());
+
+            return DragCoordinatorUpdate {
+                active_drag: self.arbitrator.active(),
+                tab_phase: Some(phase),
+                live_preview: None,
+                ghost_directive: Some(ghost),
+                breadcrumb: Some(breadcrumb),
+                layout_recomputed: false,
+                recompute_count: session.recompute_count,
+                secondary_window_opacity: opacity,
+                secondary_dock_armed: dock_armed,
+                hover_preview_suppressed: true,
+                upgrade_mode,
+            };
+        }
+
+        self.upgrade_mode = DragUpgradeMode::None;
+
+        // 阶段 3：自由空间等大轮廓 `TearOutPreview`（尺寸基于源视口等比生成，并钳制在 480×360..=90% 屏工作区）。
         if matches!(hit.candidate, DockCandidate::TearOut) {
-            let (tw, th) = session.tear_out_size;
+            let (tw, th) = compute_proportional_tear_out_size(
+                session.tear_out_size,
+                &self.monitor_bounds,
+                cursor,
+            );
             let outline_rect = LayoutRect::new(cursor.x - tw * 0.5, cursor.y - 24.0, tw, th);
             let phase = TabDragPhase::TearOutPreview { outline_rect };
             session.last_phase = Some(phase.clone());
@@ -1851,13 +2177,35 @@ impl WorkspaceDragCoordinator {
             } else {
                 session.tab_title.clone()
             };
+            let key_hints = DragFeedbackHudSpec::build_tab_drag_key_hints(
+                can_nest,
+                !effective_singleton,
+                breadcrumb.segments.len() > 1,
+                singleton_degraded,
+                session.pinned,
+            );
+            let hud_spec = DragFeedbackHudSpec::TabDrag {
+                intent_label: if singleton_degraded {
+                    "Tear Out Window (Singleton: Move)".to_owned()
+                } else {
+                    "Tear Out Window".to_owned()
+                },
+                hierarchy_breadcrumb: format_active_breadcrumb_segments(&breadcrumb),
+                duplicate_copy: effective_duplicate,
+                nest_mode: false,
+                blocked: false,
+                reject_reason: None,
+                key_hints,
+            };
+            let hud_layout = build_drag_hud_layout(&hud_spec);
             let ghost = GhostWindowDirective {
                 purpose: GhostPurpose::TearOutPreview,
                 visible: true,
                 rect: outline_rect,
                 title,
-                hud_spec: None,
-                hud_layout: None,
+                hud_spec: Some(hud_spec),
+                hud_layout: Some(hud_layout),
+                snapshot: self.tear_out_snapshot.clone(),
             };
             self.last_ghost_directive = Some(ghost.clone());
 
@@ -1872,6 +2220,7 @@ impl WorkspaceDragCoordinator {
                 secondary_window_opacity: 1.0,
                 secondary_dock_armed: false,
                 hover_preview_suppressed: true,
+                upgrade_mode: DragUpgradeMode::None,
             };
         }
 
@@ -1993,6 +2342,23 @@ impl WorkspaceDragCoordinator {
         } else {
             base_intent.to_owned()
         };
+        let unpinned_notice = session.pinned
+            && !matches!(hit.candidate, DockCandidate::NoOp)
+            && !matches!(
+                hit.candidate,
+                DockCandidate::TabBarInsert {
+                    window_id,
+                    target_group_id,
+                    ..
+                } if window_id == session.source_window && target_group_id == session.source_group
+            );
+        let key_hints = DragFeedbackHudSpec::build_tab_drag_key_hints(
+            can_nest,
+            !effective_singleton,
+            breadcrumb.segments.len() > 1,
+            singleton_degraded,
+            unpinned_notice,
+        );
         let hud_spec = DragFeedbackHudSpec::TabDrag {
             intent_label,
             hierarchy_breadcrumb: format_active_breadcrumb_segments(&breadcrumb),
@@ -2003,6 +2369,7 @@ impl WorkspaceDragCoordinator {
                 .validity
                 .forbid_reason()
                 .map(format_forbid_reason_english),
+            key_hints,
         };
         let ghost =
             build_drag_proxy_directive(cursor, hud_spec, &self.monitor_bounds, &session.tab_title);
@@ -2028,6 +2395,7 @@ impl WorkspaceDragCoordinator {
             secondary_window_opacity: 1.0,
             secondary_dock_armed: false,
             hover_preview_suppressed: true,
+            upgrade_mode: DragUpgradeMode::None,
         }
     }
 }
@@ -2048,13 +2416,64 @@ pub enum WorkspaceDragStartError {
 // ============================================================================
 
 /// 提取停靠候选指向的目标窗口标识。
+/// 基于源视口/窗口尺寸等比计算 `TearOutPreview` 与新副窗尺寸（下限 `480×360`，上限为当前屏幕工作区 `90%`）。
+fn compute_proportional_tear_out_size(
+    base_size: (f64, f64),
+    monitor_bounds: &[Rect],
+    cursor: Point2D,
+) -> (f64, f64) {
+    let (min_w, min_h) = MIN_TEAR_OUT_PREVIEW_SIZE;
+    let raw_w = if base_size.0.is_finite() && base_size.0 > 1.0 {
+        base_size.0
+    } else {
+        DEFAULT_TEAR_OUT_PREVIEW_SIZE.0
+    };
+    let raw_h = if base_size.1.is_finite() && base_size.1 > 1.0 {
+        base_size.1
+    } else {
+        DEFAULT_TEAR_OUT_PREVIEW_SIZE.1
+    };
+
+    let work_area = monitor_bounds
+        .iter()
+        .find(|r| r.contains_point(Vec2::new(cursor.x as f32, cursor.y as f32)))
+        .or_else(|| monitor_bounds.first());
+
+    let (max_w, max_h) = if let Some(area) = work_area {
+        (
+            (f64::from(area.width()) * MAX_TEAR_OUT_WORK_AREA_RATIO).max(min_w),
+            (f64::from(area.height()) * MAX_TEAR_OUT_WORK_AREA_RATIO).max(min_h),
+        )
+    } else {
+        (raw_w.max(min_w), raw_h.max(min_h))
+    };
+
+    let mut w = raw_w;
+    let mut h = raw_h;
+
+    let scale_up = (min_w / w).max(min_h / h);
+    if scale_up > 1.0 {
+        w *= scale_up;
+        h *= scale_up;
+    }
+
+    let scale_down = (max_w / w).min(max_h / h);
+    if scale_down < 1.0 {
+        w *= scale_down;
+        h *= scale_down;
+    }
+
+    (w.clamp(min_w, max_w), h.clamp(min_h, max_h))
+}
+
 fn candidate_window_id(candidate: &DockCandidate) -> Option<WorkspaceWindowId> {
     match candidate {
         DockCandidate::TabBarInsert { window_id, .. }
         | DockCandidate::Nest { window_id, .. }
         | DockCandidate::EdgeSplit { window_id, .. }
         | DockCandidate::RootEdge { window_id, .. }
-        | DockCandidate::CenterMerge { window_id, .. } => Some(*window_id),
+        | DockCandidate::CenterMerge { window_id, .. }
+        | DockCandidate::UpgradeToWindowMove { window_id } => Some(*window_id),
         DockCandidate::NoOp | DockCandidate::TearOut => None,
     }
 }
@@ -2074,7 +2493,10 @@ fn candidate_target_group(candidate: &DockCandidate) -> Option<WorkspaceNodeId> 
         | DockCandidate::CenterMerge {
             target_group_id, ..
         } => Some(*target_group_id),
-        DockCandidate::RootEdge { .. } | DockCandidate::NoOp | DockCandidate::TearOut => None,
+        DockCandidate::RootEdge { .. }
+        | DockCandidate::NoOp
+        | DockCandidate::TearOut
+        | DockCandidate::UpgradeToWindowMove { .. } => None,
     }
 }
 
@@ -2098,6 +2520,7 @@ fn format_candidate_intent(candidate: &DockCandidate) -> &'static str {
         DockCandidate::CenterMerge { .. } => "Merge Tab",
         DockCandidate::NoOp => "Keep Position",
         DockCandidate::TearOut => "Tear Out Window",
+        DockCandidate::UpgradeToWindowMove { .. } => "Move Window",
     }
 }
 
@@ -2186,6 +2609,7 @@ fn build_drag_proxy_directive(
         title,
         hud_spec: Some(hud_spec),
         hud_layout: Some(hud_layout),
+        snapshot: None,
     }
 }
 
@@ -2303,7 +2727,9 @@ fn simulate_cross_window_slot_drop(
                 .ok()?;
             Some(cloned.root().clone())
         }
-        DockCandidate::NoOp | DockCandidate::TearOut => None,
+        DockCandidate::NoOp
+        | DockCandidate::TearOut
+        | DockCandidate::UpgradeToWindowMove { .. } => None,
     }
 }
 
@@ -2443,6 +2869,8 @@ mod tests {
                     slot_id: slots1[0],
                     tab_title: "Tab 10".to_owned(),
                     is_singleton: false,
+                    all_singletons: false,
+                    pinned: false,
                     press_cursor: Point2D::new(100.0, 18.0),
                     current_cursor: Point2D::new(500.0, 28.0),
                     modifiers: WorkspaceDragModifiers::default(),
@@ -2529,6 +2957,8 @@ mod tests {
                     slot_id: slots1[0],
                     tab_title: "Settings".to_owned(),
                     is_singleton: true,
+                    all_singletons: true,
+                    pinned: false,
                     press_cursor: Point2D::new(100.0, 18.0),
                     current_cursor: Point2D::new(500.0, 300.0),
                     modifiers: WorkspaceDragModifiers {
@@ -2709,6 +3139,8 @@ mod tests {
                     slot_id: slots1[0],
                     tab_title: "Tab 10".to_owned(),
                     is_singleton: false,
+                    all_singletons: false,
+                    pinned: false,
                     press_cursor: Point2D::new(100.0, 18.0),
                     current_cursor: Point2D::new(500.0, 300.0),
                     modifiers: WorkspaceDragModifiers::default(),

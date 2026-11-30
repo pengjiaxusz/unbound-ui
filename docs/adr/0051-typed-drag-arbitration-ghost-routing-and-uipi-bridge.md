@@ -25,3 +25,12 @@
 - 框架内置开箱即用的多类型跨权限拖拽能力，外部应用通过 `DragSource`、`DropTarget::negotiate` 与 `DragPolicy` 即可自由消费内置类型或扩展 `Custom<T>`。
 - 一期先打穿 `Files` 全权限双向闭环与 `Text/Url`，`Image` 与 `VirtualFiles` 平台流编解码按二期增量补齐，但公开类型与协商接口一期到位。
 - 关联规格追踪：Ref #373。
+
+## 2026-11 修订：真实内容撕出预览、单标签升级整窗移动与固定标签越界自动解固
+
+在工作区拖拽端到端 UX 质检中，补充以下四项强约束并回写至框架核心契约：
+
+1. **`GhostPurpose::TearOutPreview` 升级为真实内容预览窗**：不再仅渲染抽象轮廓线框，而是在拖出窗外瞬间捕获源视图帧快照并套用半透明真实窗口外壳，尺寸 1:1 跟随源视口（并在拆壳建窗时通过 `Workspace::from_detached_slot` 保持内容与结构连续性）。
+2. **单顶层槽位拖出自动升级整窗移动（`DockCandidate::UpgradeToWindowMove`）**：当窗口仅剩唯一的顶层槽位（单普通 Tab 或唯一顶层嵌套工作台整壳）且指针离开窗口边界时，停靠判定禁止返回 `DockCandidate::TearOut`，改为返回合法候选 `DockCandidate::UpgradeToWindowMove { window_id }`，由多窗协调器直接切换为整窗移动；若顶层仅 1 个嵌套工作台但内部含 ≥2 个叶子 Tab，拖拽内部子 Tab 仍允许正常 `TearOut` 建新副窗。
+3. **常驻按键引导提示**：拖拽反馈胶囊（`DragFeedbackHud`）在工作区拖拽全程保持简洁的修饰键与层级操作引导（如 `Alt` 嵌套、`Wheel / Arrows` 切层级、`Esc` 取消），避免用户因隐藏快捷键而难以发现高阶能力。
+4. **固定标签（Pinned）越界自动解固**：固定标签在同组内仍严格遵守左侧固定分区隔离；一旦跨出原固定分区（拖入其他标签组、拖向分屏边缘/窗口根边、并入嵌套工作台、跨窗挂载或撕出为独立副窗），内核自动清除 `pinned = false` 并发出可观测的 `WorkspaceLifecycleEvent::UnpinnedByDrag` 事件，避免跨区停靠被分区错误阻断。

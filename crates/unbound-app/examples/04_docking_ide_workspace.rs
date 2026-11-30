@@ -714,6 +714,8 @@ impl IdeWorkspaceApp {
                 slot_id,
                 tab_title,
                 is_singleton,
+                all_singletons: is_singleton,
+                pinned: false,
                 press_cursor: Point2D::new(120.0, 20.0),
                 current_cursor: Point2D::new(1180.0, 400.0),
                 modifiers: WorkspaceDragModifiers::default(),
@@ -749,6 +751,9 @@ impl IdeWorkspaceApp {
                     nest_mode: false,
                     blocked: false,
                     reject_reason: None,
+                    key_hints: DragFeedbackHudSpec::build_tab_drag_key_hints(
+                        true, true, false, false, false,
+                    ),
                 });
                 state.active_hud = Some(hud);
                 state.last_status = "Cloned active tab (Ctrl copy)".to_owned();
@@ -764,6 +769,9 @@ impl IdeWorkspaceApp {
                     nest_mode: false,
                     blocked: false,
                     reject_reason: Some("Singleton tab cannot be duplicated".to_owned()),
+                    key_hints: DragFeedbackHudSpec::build_tab_drag_key_hints(
+                        true, false, false, true, false,
+                    ),
                 });
                 state.active_hud = Some(hud);
                 state.last_status = "Singleton protected: Ctrl copy degraded to move".to_owned();
@@ -863,6 +871,8 @@ impl IdeWorkspaceApp {
                     slot_id,
                     tab_title,
                     is_singleton: content_id.is_some_and(|cid| self.delegate.is_singleton(cid)),
+                    all_singletons: false,
+                    pinned: false,
                     press_cursor: Point2D::new(120.0, 20.0),
                     current_cursor: Point2D::new(1600.0, 320.0),
                     modifiers: WorkspaceDragModifiers::default(),
@@ -881,18 +891,15 @@ impl IdeWorkspaceApp {
                     .detach_tab_for_transfer(req.slot_id)
                 {
                     if !became_empty {
-                        if let TabSlotKind::Page(cid) = detached_slot.kind {
-                            let sec_ws = Workspace::new(
-                                SECONDARY_WINDOW_ID,
-                                false,
-                                cid,
-                                WorkspacePolicy::default(),
-                            );
-                            self.secondary_workspace = Some(sec_ws);
-                            state.has_secondary_window = true;
-                            state.last_status =
-                                "Tab torn out into detached secondary window".to_owned();
-                        }
+                        let sec_ws = Workspace::from_detached_slot(
+                            SECONDARY_WINDOW_ID,
+                            detached_slot,
+                            WorkspacePolicy::default(),
+                        );
+                        self.secondary_workspace = Some(sec_ws);
+                        state.has_secondary_window = true;
+                        state.last_status =
+                            "Slot torn out into detached secondary window".to_owned();
                     }
                 }
             }

@@ -12,7 +12,7 @@ use crate::id::{ContentId, NodeId, SlotId, WindowId};
 use crate::persistence::{
     clamp_window_to_work_areas, prune_layout_slots, WindowGeometrySnapshot, WorkAreaRect,
 };
-use crate::tree::LayoutNode;
+use crate::tree::{LayoutNode, TabSlot, TabSlotKind};
 use crate::workspace::Workspace;
 
 /// 进程级关闭历史栈默认最大条目数。
@@ -362,6 +362,46 @@ impl ClosedTabHistory {
             payloads,
         });
         Some(entry_id)
+    }
+
+    /// 按完整已关闭槽位自动路由入栈，确保嵌套工作台保留完整子树结构与原始锚点而不再拆散为单页。
+    ///
+    /// - `TabSlotKind::Page(cid)` 记为 `ClosedEntry::SingleTab`（并同步 `slot.pinned`）；
+    /// - `TabSlotKind::Nested(body)` 记为 `ClosedEntry::NestedWorkbench`，完整保留 `custom_title`、`pinned`、`body_tree` 与 `anchor`。
+    pub fn push_closed_slot<F>(
+        &mut self,
+        slot: &TabSlot,
+        anchor: RestoreAnchor,
+        policy: ClosedTabCapturePolicy,
+        closed_at_epoch_ms: u64,
+        mut build_payload: F,
+    ) -> Option<u64>
+    where
+        F: FnMut(ContentId) -> ClosedTabPayload,
+    {
+        match &slot.kind {
+            TabSlotKind::Page(cid) => {
+                let mut payload = build_payload(*cid);
+                payload.pinned = slot.pinned;
+                self.push_single_tab(payload, anchor, policy, closed_at_epoch_ms)
+            }
+            TabSlotKind::Nested(body) => {
+                let payloads = body
+                    .collect_content_ids()
+                    .into_iter()
+                    .map(build_payload)
+                    .collect();
+                self.push_nested_workbench(
+                    slot.custom_title.clone(),
+                    slot.pinned,
+                    (**body).clone(),
+                    payloads,
+                    anchor,
+                    policy,
+                    closed_at_epoch_ms,
+                )
+            }
+        }
     }
 
     /// 弹出最新一条关闭历史记录（对应快捷键 `Ctrl+Shift+T`）。
@@ -1282,6 +1322,53 @@ mod tests {
                 assert_eq!(payload.content_id, ContentId::new(16));
             }
             other => panic!("unexpected entry: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn push_closed_slot_preserves_nested_workbench_tree_and_tab_index() {
+        let nested_tree = LayoutNode::TabGroup(TabGroupNode::new(
+            NodeId::new(70),
+            vec![
+                TabSlot::page(SlotId::new(71), ContentId::new(701)),
+                TabSlot::page(SlotId::new(72), ContentId::new(702)),
+            ],
+        ));
+        let nested_slot = TabSlot::nested(
+            SlotId::new(70),
+            nested_tree.clone(),
+            Some("Nested Desk".to_owned()),
+        );
+        let anchor = make_anchor(1, 2, 3);
+
+        let mut history = ClosedTabHistory::default();
+        let entry_id = history
+            .push_closed_slot(
+                &nested_slot,
+                anchor,
+                ClosedTabCapturePolicy::normal(),
+                9000,
+                |cid| make_payload(cid.0, &format!("Page-{}", cid.0), true),
+            )
+            .expect("push nested slot");
+
+        assert_eq!(history.len(), 1);
+        match history.take_by_id(entry_id).expect("entry") {
+            ClosedEntry::NestedWorkbench {
+                title,
+                pinned,
+                body_tree,
+                payloads,
+                anchor: saved_anchor,
+                ..
+            } => {
+                assert_eq!(title.as_deref(), Some("Nested Desk"));
+                assert!(!pinned);
+                assert_eq!(body_tree, nested_tree);
+                assert_eq!(payloads.len(), 2);
+                assert_eq!(saved_anchor, anchor);
+            }
+            other => panic!("expected NestedWorkbench, got {other:?}"),
         }
     }
 }

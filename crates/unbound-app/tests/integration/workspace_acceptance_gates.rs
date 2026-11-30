@@ -821,6 +821,8 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
                 slot_id: top_slot,
                 tab_title: "Doc 1".to_owned(),
                 is_singleton: false,
+                all_singletons: false,
+                pinned: false,
                 press_cursor: Point2D::new(80.0, 20.0),
                 current_cursor: Point2D::new(260.0, 360.0),
                 modifiers: WorkspaceDragModifiers {
@@ -960,6 +962,8 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
                 slot_id: slot0,
                 tab_title: "Doc 1".to_owned(),
                 is_singleton: false,
+                all_singletons: false,
+                pinned: false,
                 press_cursor: Point2D::new(80.0, 20.0),
                 current_cursor: Point2D::new(920.0, 300.0),
                 modifiers: WorkspaceDragModifiers::default(),
@@ -1174,6 +1178,9 @@ fn l3_theme_token_sync_across_light_dark_high_contrast_and_valid_primitives() {
             nest_mode: false,
             blocked: false,
             reject_reason: None,
+            key_hints: DragFeedbackHudSpec::build_tab_drag_key_hints(
+                true, true, true, false, false,
+            ),
         },
         DragFeedbackHudSpec::TabDrag {
             intent_label: "Nest Into".to_owned(),
@@ -1182,6 +1189,9 @@ fn l3_theme_token_sync_across_light_dark_high_contrast_and_valid_primitives() {
             nest_mode: true,
             blocked: false,
             reject_reason: None,
+            key_hints: DragFeedbackHudSpec::build_tab_drag_key_hints(
+                true, true, true, false, false,
+            ),
         },
         DragFeedbackHudSpec::TabDrag {
             intent_label: "Forbidden".to_owned(),
@@ -1190,6 +1200,9 @@ fn l3_theme_token_sync_across_light_dark_high_contrast_and_valid_primitives() {
             nest_mode: false,
             blocked: true,
             reject_reason: Some("Max nesting depth reached".to_owned()),
+            key_hints: DragFeedbackHudSpec::build_tab_drag_key_hints(
+                false, true, false, false, false,
+            ),
         },
     ];
     for spec in &specs {

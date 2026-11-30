@@ -99,7 +99,8 @@ pub use drag_hud::{
     build_drag_hud_layout, emit_drag_feedback_hud, emit_drag_feedback_hud_with_text,
     position_drag_hud_rect, DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone,
     ExternalDropHint, DRAG_HUD_BORDER_WIDTH, DRAG_HUD_CORNER_RADIUS, DRAG_HUD_CURSOR_OFFSET,
-    DRAG_HUD_MAX_WIDTH, DRAG_HUD_MIN_WIDTH, DRAG_HUD_SINGLE_LINE_HEIGHT, DRAG_HUD_TWO_LINE_HEIGHT,
+    DRAG_HUD_MAX_WIDTH, DRAG_HUD_MIN_WIDTH, DRAG_HUD_SINGLE_LINE_HEIGHT,
+    DRAG_HUD_THREE_LINE_HEIGHT, DRAG_HUD_TWO_LINE_HEIGHT,
 };
 pub use draw_list::{emit_draw_list, triangulate_polygon, Draw2dCommand};
 pub use shell::{
@@ -124,15 +125,16 @@ pub use title_bar::{
     TITLE_BAR_MIN_DRAG_WIDTH,
 };
 pub use workspace_chrome::{
-    compute_fused_title_bar_layout, workspace_overflow_item_node, workspace_tab_add_node,
-    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
-    ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState,
-    FusedTitleBarLayout, NestedFrameMetrics, WorkspaceContentOverlayScrim,
+    compute_fused_title_bar_layout, format_unnamed_nested_title, workspace_overflow_item_node,
+    workspace_tab_add_node, workspace_tab_card_node, workspace_tab_close_node,
+    workspace_tab_overflow_node, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
+    ChromeCollapseState, FusedTitleBarLayout, NestedFrameMetrics, WorkspaceContentOverlayScrim,
     WorkspacePaneFrameWidget, WorkspaceTabStripHit, WorkspaceTabStripLayout,
     WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
     DEFAULT_CHROME_COLLAPSE_DWELL_MS, DEFAULT_CHROME_COLLAPSE_FADE_MS,
     DEFAULT_CHROME_EDGE_TRIGGER_DP, DEFAULT_CHROME_SLIDE_IN_MS, WORKSPACE_ADD_BUTTON_WIDTH,
-    WORKSPACE_OVERFLOW_BUTTON_HEIGHT, WORKSPACE_OVERFLOW_BUTTON_WIDTH, WORKSPACE_STRIP_BUTTON_GAP,
+    WORKSPACE_OVERFLOW_BUTTON_HEIGHT, WORKSPACE_OVERFLOW_BUTTON_WIDTH,
+    WORKSPACE_PINNED_DIVIDER_GAP, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_STRIP_BUTTON_GAP,
     WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH, WORKSPACE_Z_DOCKING_OVERLAY,
     WORKSPACE_Z_FUSED_TAB_STRIP, WORKSPACE_Z_MODAL_POPUP, WORKSPACE_Z_PANE,
     WORKSPACE_Z_TITLE_BAR_CONTROLS, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,

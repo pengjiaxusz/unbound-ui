@@ -494,6 +494,8 @@ fn last_tab_policy_main_prevent_secondary_close_and_replace_default() {
                     slot_id: rs,
                     content_ids: vec![ContentId(10)],
                     from_group: rg,
+                    tab_index: 0,
+                    closed_slot: Some(TabSlot::page(rs, ContentId(10))),
                 }]
             );
             assert_eq!(rep_ws.root().collect_content_ids(), vec![ContentId(777)]);
@@ -753,6 +755,8 @@ fn before_close_hook_cancels_single_and_selective_batch_close() {
             slot_id: s3,
             content_ids: vec![ContentId(3)],
             from_group: gid,
+            tab_index: 2,
+            closed_slot: Some(TabSlot::page(s3, ContentId(3))),
         }]
     );
     let remaining: Vec<SlotId> = ws
@@ -1020,5 +1024,159 @@ fn nested_workbench_cyclic_nesting_and_max_depth_rejected() {
             max_depth: 3,
             attempted_depth: 4,
         })
+    );
+}
+
+#[test]
+fn recursive_leaf_count_and_last_tab_policy_inside_sole_nested_workbench() {
+    let inner_group_id = NodeId(20);
+    let inner_s1 = SlotId(21);
+    let inner_s2 = SlotId(22);
+    let inner = LayoutNode::TabGroup(TabGroupNode::new(
+        inner_group_id,
+        vec![
+            TabSlot::page(inner_s1, ContentId(201)),
+            TabSlot::page(inner_s2, ContentId(202)),
+        ],
+    ));
+    let root = LayoutNode::TabGroup(TabGroupNode::new(
+        NodeId(1),
+        vec![TabSlot::nested(
+            SlotId(10),
+            inner,
+            Some("Named Desk".to_string()),
+        )],
+    ));
+    let policy = WorkspacePolicy {
+        main_window_last_tab_policy: LastTabPolicy::PreventClose,
+        ..WorkspacePolicy::default()
+    };
+    let mut ws = Workspace::from_tree(WindowId(1), true, root, policy).expect("ws");
+    assert_eq!(ws.root().top_level_slot_count(), 1);
+    assert_eq!(ws.total_leaf_tab_count(), 2);
+
+    // 顶层仅 1 个嵌套工作台但内部有 2 个叶子 Tab：关闭第 1 个内部 Tab 应正常成功，不触发 LastTabPolicy。
+    let first_close = ws
+        .close_tab(inner_group_id, inner_s1, &mut AllowAllCloseHook, || {
+            ContentId(999)
+        })
+        .expect("close first inner tab");
+    assert!(matches!(first_close, CloseTabOutcome::Closed { .. }));
+    assert_eq!(ws.total_leaf_tab_count(), 1);
+
+    // 关闭全窗最后 1 个叶子 Tab 时触发 LastTabPolicy::PreventClose。
+    let last_close = ws
+        .close_tab(inner_group_id, inner_s2, &mut AllowAllCloseHook, || {
+            ContentId(999)
+        })
+        .expect("prevent last leaf close");
+    assert_eq!(
+        last_close,
+        CloseTabOutcome::PreventedLastTab { slot_id: inner_s2 }
+    );
+}
+
+#[test]
+fn tab_slot_is_all_singletons_and_from_detached_slot_unwraps_nested_and_unpins_page() {
+    let singleton_page = TabSlot::pinned_page(SlotId(1), ContentId(100));
+    assert!(singleton_page.is_all_singletons(|cid| cid == ContentId(100)));
+    assert!(!singleton_page.is_all_singletons(|cid| cid == ContentId(200)));
+
+    let nested_mixed = TabSlot::nested(
+        SlotId(2),
+        LayoutNode::TabGroup(TabGroupNode::new(
+            NodeId(50),
+            vec![
+                TabSlot::page(SlotId(51), ContentId(100)),
+                TabSlot::page(SlotId(52), ContentId(101)),
+            ],
+        )),
+        Some("Desk".to_string()),
+    );
+    assert!(!nested_mixed.is_all_singletons(|cid| cid == ContentId(100)));
+    assert!(nested_mixed.is_all_singletons(|cid| cid == ContentId(100) || cid == ContentId(101)));
+
+    // from_detached_slot(Page): 自动清除 pinned 并构建单组单页副窗。
+    let ws_page =
+        Workspace::from_detached_slot(WindowId(10), singleton_page, WorkspacePolicy::default());
+    assert!(!ws_page.is_main_window());
+    let g_page = ws_page
+        .root()
+        .find_group(ws_page.focused_group_id())
+        .expect("page group");
+    assert_eq!(g_page.slots.len(), 1);
+    assert!(!g_page.slots[0].pinned);
+
+    // from_detached_slot(Nested): 自动拆去外层嵌套壳，直接以 body 作为新副窗根。
+    let ws_nested =
+        Workspace::from_detached_slot(WindowId(11), nested_mixed, WorkspacePolicy::default());
+    assert!(!ws_nested.is_main_window());
+    assert_eq!(ws_nested.root().max_nesting_depth(), 0);
+    assert_eq!(ws_nested.total_leaf_tab_count(), 2);
+}
+
+#[test]
+fn pinned_tab_auto_unpins_with_event_on_cross_group_split_and_transfer() {
+    let mut win_a = Workspace::new(WindowId(1), true, ContentId(1), WorkspacePolicy::default());
+    let g1 = win_a.focused_group_id();
+    let pinned_s1 = win_a.add_tab(g1, ContentId(2), true).expect("pin s1");
+    let pinned_s2 = win_a.add_tab(g1, ContentId(3), true).expect("pin s2");
+    let (g2, _, _) = win_a
+        .split_group(g1, SplitDirection::Right, ContentId(4))
+        .expect("split g2");
+
+    // 1. 跨组移动固定标签 -> 自动解固并发出 UnpinnedByDrag。
+    let move_events = win_a
+        .dock_tab_within_window(pinned_s1, g2, None)
+        .expect("cross group move");
+    assert!(move_events
+        .iter()
+        .any(WorkspaceLifecycleEvent::is_unpinned_by_drag));
+    assert!(
+        !win_a
+            .root()
+            .find_group(g2)
+            .and_then(|g| g.find_slot(pinned_s1))
+            .expect("moved slot")
+            .pinned
+    );
+
+    // 2. 分屏停靠固定标签 -> 自动解固并发出 UnpinnedByDrag。
+    let (g3, split_events) = win_a
+        .dock_tab_as_split(pinned_s2, g2, SplitDirection::Down)
+        .expect("split pinned");
+    assert!(split_events
+        .iter()
+        .any(WorkspaceLifecycleEvent::is_unpinned_by_drag));
+    assert!(
+        !win_a
+            .root()
+            .find_group(g3)
+            .and_then(|g| g.find_slot(pinned_s2))
+            .expect("split slot")
+            .pinned
+    );
+
+    // 3. 跨窗挂载固定标签 -> 自动解固并发出 UnpinnedByDrag。
+    let mut win_b = Workspace::new(
+        WindowId(2),
+        false,
+        ContentId(10),
+        WorkspacePolicy::default(),
+    );
+    let gb = win_b.focused_group_id();
+    let attach_events = win_b
+        .attach_tab_from_transfer(TabSlot::pinned_page(SlotId(99), ContentId(99)), gb, None)
+        .expect("attach pinned");
+    assert!(attach_events
+        .iter()
+        .any(WorkspaceLifecycleEvent::is_unpinned_by_drag));
+    assert!(
+        !win_b
+            .root()
+            .find_group(gb)
+            .and_then(|g| g.find_slot(SlotId(99)))
+            .expect("attached slot")
+            .pinned
     );
 }

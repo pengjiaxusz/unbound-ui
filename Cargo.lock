@@ -1807,6 +1807,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "uipi-probe"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "unbound-a11y"
 version = "0.1.0"
 dependencies = [
