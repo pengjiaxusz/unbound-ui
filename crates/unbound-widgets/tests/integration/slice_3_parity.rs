@@ -78,7 +78,7 @@ fn tree_view_normal_and_disabled_and_focused_states() {
             .output
             .primitives
             .iter()
-            .filter(|p| p.prim_type() == PrimType::Curve)
+            .filter(|p| matches!(p.prim_type(), PrimType::Arc | PrimType::Curve))
             .count();
         assert_eq!(curve_strokes, 2, "chevron consists of 2 curve strokes");
 
@@ -313,7 +313,7 @@ fn flip_view_normal_and_disabled_states() {
             .output
             .primitives
             .iter()
-            .filter(|p| p.prim_type() == PrimType::Curve)
+            .filter(|p| matches!(p.prim_type(), PrimType::Arc | PrimType::Curve))
             .count();
         assert_eq!(
             chevron_curves, 0,
@@ -395,13 +395,13 @@ fn refresh_container_normal_and_disabled_states() {
             .output
             .primitives
             .iter()
-            .filter(|p| p.prim_type() == PrimType::Curve)
+            .filter(|p| matches!(p.prim_type(), PrimType::Arc | PrimType::Curve))
             .map(|p| Token::new(p.fill_token_or_uv as u16))
             .collect();
         assert_eq!(
             normal_curves.len(),
-            6,
-            "normal RefreshContainer must emit 6 curve primitives (4 arc + 2 arrow)"
+            3,
+            "normal RefreshContainer must emit 3 arc/curve primitives (1 arc + 2 arrow)"
         );
         assert!(
             normal_curves.iter().all(|&tok| tok == Token::TEXT_DISABLED),
@@ -425,13 +425,13 @@ fn refresh_container_normal_and_disabled_states() {
             .output
             .primitives
             .iter()
-            .filter(|p| p.prim_type() == PrimType::Curve)
+            .filter(|p| matches!(p.prim_type(), PrimType::Arc | PrimType::Curve))
             .map(|p| Token::new(p.fill_token_or_uv as u16))
             .collect();
         assert_eq!(
             disabled_curves.len(),
-            6,
-            "disabled RefreshContainer must emit the same 6 curve primitives"
+            3,
+            "disabled RefreshContainer must emit the same 3 arc/curve primitives"
         );
         assert!(
             disabled_curves
