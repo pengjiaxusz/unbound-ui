@@ -170,11 +170,12 @@ fn execute_ctl_subcommand(
                 let status: ControlStatus =
                     serde_json::from_value(val).map_err(|e| format!("invalid status: {e}"))?;
                 println!(
-                    "app={} pid={} addr={} headless={} auth={} windows={} uptime_ms={}",
+                    "app={} pid={} addr={} headless={} offscreen={} auth={} windows={} uptime_ms={}",
                     status.app_name,
                     status.pid,
                     status.addr,
                     status.headless,
+                    status.offscreen,
                     !status.no_auth,
                     status.windows.len(),
                     status.uptime_ms
@@ -338,14 +339,24 @@ fn execute_ctl_subcommand(
             println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
         }
         "screenshot" => {
-            let path = with_window_query("/screenshot", opts.window.as_deref());
+            let parsed = parse_screenshot_args(tail).map_err(CtlCallError::from)?;
+            let path = build_screenshot_path(opts.window.as_deref(), parsed.desktop);
             let val = http_call(endpoint, "GET", &path, None)?;
-            let out_file = tail.first();
-            if let Some(file_path) = out_file {
+            if let Some(ref file_path) = parsed.out_file {
                 let b64 = val["base64"]
                     .as_str()
                     .ok_or_else(|| "missing base64 screenshot data".to_owned())?;
                 let bytes = decode_base64(b64)?;
+                if let Some(parent) = Path::new(file_path).parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent).map_err(|e| {
+                            format!(
+                                "failed to create screenshot dir `{}`: {e}",
+                                parent.display()
+                            )
+                        })?;
+                    }
+                }
                 std::fs::write(file_path, bytes)
                     .map_err(|e| format!("failed to write screenshot `{file_path}`: {e}"))?;
             }
@@ -354,10 +365,11 @@ fn execute_ctl_subcommand(
             } else {
                 let w = val["width"].as_u64().unwrap_or(0);
                 let h = val["height"].as_u64().unwrap_or(0);
-                match out_file {
-                    Some(p) => println!("saved {w}x{h} png -> {p}"),
+                let scope_tag = if parsed.desktop { "desktop png" } else { "png" };
+                match parsed.out_file.as_deref() {
+                    Some(p) => println!("saved {w}x{h} {scope_tag} -> {p}"),
                     None => println!(
-                        "captured {w}x{h} png ({} bytes base64)",
+                        "captured {w}x{h} {scope_tag} ({} bytes base64)",
                         val["base64"].as_str().map_or(0, str::len)
                     ),
                 }
@@ -379,8 +391,15 @@ fn execute_ctl_subcommand(
                 http_call(endpoint, "POST", "/gesture", Some(&body))?
             };
             if let Some(ref dump_dir) = parsed.dump_dir {
-                dump_gesture_evidence(endpoint, opts, dump_dir, parsed.subcommand, &val)
-                    .map_err(CtlCallError::from)?;
+                dump_gesture_evidence(
+                    endpoint,
+                    opts,
+                    dump_dir,
+                    parsed.subcommand,
+                    parsed.desktop,
+                    &val,
+                )
+                .map_err(CtlCallError::from)?;
             }
             if opts.json {
                 println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
@@ -476,11 +495,37 @@ fn execute_ctl_subcommand(
     Ok(())
 }
 
+struct ParsedScreenshotCli {
+    desktop: bool,
+    out_file: Option<String>,
+}
+
+fn parse_screenshot_args(args: &[String]) -> Result<ParsedScreenshotCli, String> {
+    let mut desktop = false;
+    let mut out_file: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--desktop" => desktop = true,
+            other if other.starts_with('-') => {
+                return Err(format!("unknown screenshot flag `{other}`"));
+            }
+            other if out_file.is_none() => out_file = Some(other.to_owned()),
+            other => {
+                return Err(format!(
+                    "unexpected extra argument `{other}` (usage: ctl screenshot [--desktop] [<out.png>])"
+                ));
+            }
+        }
+    }
+    Ok(ParsedScreenshotCli { desktop, out_file })
+}
+
 struct ParsedGestureCli {
     subcommand: &'static str,
     action: StagedGestureAction,
     allow_raw_coords: bool,
     dump_dir: Option<PathBuf>,
+    desktop: bool,
 }
 
 fn parse_gesture_args(args: &[String]) -> Result<ParsedGestureCli, String> {
@@ -488,6 +533,7 @@ fn parse_gesture_args(args: &[String]) -> Result<ParsedGestureCli, String> {
     let flags = args.get(1..).unwrap_or_default();
 
     let mut dump_dir: Option<PathBuf> = None;
+    let mut desktop = false;
     let mut allow_raw_coords = false;
     let mut node_id: Option<u64> = None;
     let mut anchor = SemanticAnchor::Center;
@@ -517,6 +563,7 @@ fn parse_gesture_args(args: &[String]) -> Result<ParsedGestureCli, String> {
                 let v = flags.get(i).ok_or("--dump-dir requires a directory path")?;
                 dump_dir = Some(PathBuf::from(v));
             }
+            "--desktop" => desktop = true,
             "--allow-raw-coords" => allow_raw_coords = true,
             "--node" => {
                 i += 1;
@@ -741,6 +788,7 @@ fn parse_gesture_args(args: &[String]) -> Result<ParsedGestureCli, String> {
         action,
         allow_raw_coords,
         dump_dir,
+        desktop,
     })
 }
 
@@ -749,27 +797,43 @@ fn dump_gesture_evidence(
     opts: &CtlConnectionOptions,
     dump_dir: &Path,
     subcommand: &str,
+    desktop: bool,
     step_json: &Value,
 ) -> Result<(), String> {
     std::fs::create_dir_all(dump_dir)
         .map_err(|e| format!("failed to create dump dir `{}`: {e}", dump_dir.display()))?;
     let next_index = next_dump_step_index(dump_dir);
     let stem = format!("step-{next_index:03}-{subcommand}");
-    let json_path = dump_dir.join(format!("{stem}.json"));
-    let serialized = serde_json::to_string_pretty(step_json).unwrap_or_else(|_| "{}".to_owned());
-    std::fs::write(&json_path, serialized)
-        .map_err(|e| format!("failed to write gesture dump `{}`: {e}", json_path.display()))?;
+    let mut dump_json = step_json.clone();
 
-    // 若目标窗口支持帧回读截图，同步落盘同序号瞬态截图（不支持时静默跳过，不阻塞诊断 JSON）。
-    let shot_path = with_window_query("/screenshot", opts.window.as_deref());
+    // 若目标窗口/离屏宿主支持帧回读截图，同步落盘同序号瞬态截图（不支持时静默跳过，不阻塞诊断 JSON）。
+    let shot_path = build_screenshot_path(opts.window.as_deref(), desktop);
     if let Ok(shot_val) = http_call(endpoint, "GET", &shot_path, None) {
         if let Some(b64) = shot_val["base64"].as_str() {
             if let Ok(png_bytes) = decode_base64(b64) {
-                let png_path = dump_dir.join(format!("{stem}.png"));
-                let _ = std::fs::write(&png_path, png_bytes);
+                let png_name = format!("{stem}.png");
+                let png_path = dump_dir.join(&png_name);
+                if std::fs::write(&png_path, png_bytes).is_ok() {
+                    if let Some(obj) = dump_json.as_object_mut() {
+                        obj.insert("pngFile".to_owned(), json!(png_name));
+                    }
+                }
+            }
+        }
+        if let Some(obj) = dump_json.as_object_mut() {
+            if let Some(scope) = shot_val.get("scope").and_then(Value::as_str) {
+                obj.insert("screenshotScope".to_owned(), json!(scope));
+            }
+            if let Some(meta) = shot_val.get("desktopMetadata").filter(|v| !v.is_null()) {
+                obj.insert("desktopMetadata".to_owned(), meta.clone());
             }
         }
     }
+
+    let json_path = dump_dir.join(format!("{stem}.json"));
+    let serialized = serde_json::to_string_pretty(&dump_json).unwrap_or_else(|_| "{}".to_owned());
+    std::fs::write(&json_path, serialized)
+        .map_err(|e| format!("failed to write gesture dump `{}`: {e}", json_path.display()))?;
     Ok(())
 }
 
@@ -1239,6 +1303,24 @@ fn with_window_query(base: &str, window: Option<&str>) -> String {
     }
 }
 
+fn build_screenshot_path(window: Option<&str>, desktop: bool) -> String {
+    let mut params = Vec::new();
+    if let Some(w) = window {
+        let trimmed = w.trim();
+        if !trimmed.is_empty() {
+            params.push(format!("window={trimmed}"));
+        }
+    }
+    if desktop {
+        params.push("desktop=true".to_owned());
+    }
+    if params.is_empty() {
+        "/screenshot".to_owned()
+    } else {
+        format!("/screenshot?{}", params.join("&"))
+    }
+}
+
 fn run_action(
     endpoint: &ResolvedEndpoint,
     opts: &CtlConnectionOptions,
@@ -1427,12 +1509,12 @@ fn print_usage() {
          \x20 tree | find [--role <r>] [--name <n>] [--name-contains <s>] [--value <v>] [--focused]\n\
          \x20 act <node> <click|focus|toggle|set-text|select-option|set-value|expand|scroll-into-view|scroll> ...\n\
          \x20 click <node> | type <node> <text> | scroll <node> <dx> <dy> | wait <condition>\n\
-         \x20 gesture <begin|move|hover|modifier|key|wheel|commit|cancel|status> [flags...] [--dump-dir <dir>]\n\
+         \x20 gesture <begin|move|hover|modifier|key|wheel|commit|cancel|status> [flags...] [--dump-dir <dir>] [--desktop]\n\
          \x20 dnd <inject-enter|inject-move|inject-drop|inject-leave|interrupt> [flags...]\n\
          \x20 clock advance --ms <N>\n\
          \x20 drag status\n\
          \x20 cmd list | cmd run <command-id>\n\
          \x20 ext <app.method> [json-params]\n\
-         \x20 screenshot [<out.png>] | repro | mcp"
+         \x20 screenshot [--desktop] [<out.png>] | repro | mcp"
     );
 }

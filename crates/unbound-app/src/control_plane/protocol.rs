@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::clock::ClockMode;
 use crate::gesture::{DragDiagnosticsSnapshot, DragModifiersSnapshot, StagedGestureAction};
 use crate::gesture_session::GestureTermination;
+use crate::testing::DesktopCompositeMetadata;
 
 /// Release 常规 GUI 模式下拒绝测试注入接口时返回的稳定英文错误码。
 pub const TEST_INJECTORS_DISABLED_CODE: &str = "test_injectors_disabled_in_release";
@@ -258,6 +259,39 @@ impl WindowTarget {
     }
 }
 
+/// 控制面截屏范围（单窗口或虚拟桌面全景合成）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScreenshotScope {
+    /// 单窗口帧回读截屏。
+    #[default]
+    Window,
+    /// 虚拟桌面多窗 Z 序全景合成截屏。
+    Desktop,
+}
+
+impl ScreenshotScope {
+    /// 返回稳定英文协议范围名（`"window"` 或 `"desktop"`）。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::Desktop => "desktop",
+        }
+    }
+
+    /// 从字符串解析截屏范围（支持 `"window"` 或 `"desktop"`）。
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "window" => Ok(Self::Window),
+            "desktop" => Ok(Self::Desktop),
+            other => Err(format!(
+                "invalid screenshot scope `{other}` (expected `window` or `desktop`)"
+            )),
+        }
+    }
+}
+
 /// 帧回读截图结果。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -274,6 +308,48 @@ pub struct ScreenshotResult {
     pub base64: String,
 }
 
+impl ScreenshotResult {
+    /// 包装为带 `"window"` 范围标记的扩展截屏结果。
+    #[must_use]
+    pub fn into_scoped(self) -> DesktopScreenshotResult {
+        DesktopScreenshotResult {
+            scope: ScreenshotScope::Window.as_str().to_owned(),
+            window_id: self.window_id,
+            width: self.width,
+            height: self.height,
+            format: self.format,
+            base64: self.base64,
+            desktop_metadata: None,
+        }
+    }
+}
+
+fn default_screenshot_scope() -> String {
+    ScreenshotScope::Window.as_str().to_owned()
+}
+
+/// 扩展帧回读截屏结果（兼容单窗截屏与 `--desktop` 虚拟桌面 Z 序合成图）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopScreenshotResult {
+    /// 截屏范围（`"window"` 或 `"desktop"`）。
+    #[serde(default = "default_screenshot_scope")]
+    pub scope: String,
+    /// 截图所属窗口 ID（`desktop` 合成模式下为 `0` 或主窗 ID）。
+    pub window_id: u64,
+    /// 像素宽度。
+    pub width: u32,
+    /// 像素高度。
+    pub height: u32,
+    /// 编码格式（固定为 `png`）。
+    pub format: String,
+    /// Base64 编码的 PNG 字节流。
+    pub base64: String,
+    /// 虚拟桌面全景合成元数据（仅 `desktop` 范围下返回，含画布尺寸与各窗口外框/角色/用途/可见性/Z 序）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_metadata: Option<DesktopCompositeMetadata>,
+}
+
 /// 控制面运行状态摘要。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -286,6 +362,9 @@ pub struct ControlStatus {
     pub addr: String,
     /// 是否以无头后台模式运行。
     pub headless: bool,
+    /// 是否启用无窗离屏 Vulkan 渲染模式。
+    #[serde(default)]
+    pub offscreen: bool,
     /// 是否显式关闭了本地令牌鉴权。
     pub no_auth: bool,
     /// 当前存活窗口列表。

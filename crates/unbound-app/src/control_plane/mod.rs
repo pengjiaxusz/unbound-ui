@@ -18,8 +18,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use unbound_math::Vec2;
+use unbound_platform::{WindowConfig, WindowId};
 
 use crate::clock::ClockMode;
+use crate::multi_window::MultiWindowFactory;
+use crate::testing::{DesktopCompositeMetadata, VirtualDesktopHarness};
 use crate::{AppRuntime, Application};
 
 pub use bridge::{
@@ -32,11 +35,12 @@ pub use discovery::{
 };
 pub use protocol::{
     decode_base64, encode_base64, ActionOutcome, ClockAdvanceOutcome, CommandInfo, ControlStatus,
-    DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec,
-    GestureOutcome, GestureRequest, NodeQuerySpec, NodeSnapshot, ReproBundle, ReproStep,
-    ScreenshotResult, SemanticActionSpec, TreeSnapshot, WaitConditionSpec, WindowSummary,
-    WindowTarget, TEST_INJECTORS_DISABLED_CODE,
+    DesktopScreenshotResult, DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec,
+    DndInterruptSpec, DndPayloadSpec, GestureOutcome, GestureRequest, NodeQuerySpec, NodeSnapshot,
+    ReproBundle, ReproStep, ScreenshotResult, ScreenshotScope, SemanticActionSpec, TreeSnapshot,
+    WaitConditionSpec, WindowSummary, WindowTarget, TEST_INJECTORS_DISABLED_CODE,
 };
+pub use server::DesktopScreenshotCallback;
 use server::{spawn_gateway_server, GatewayState, GatewayWindowEntry};
 
 /// 控制面启用策略。
@@ -64,6 +68,8 @@ pub struct ControlPlaneConfig {
     pub runtime_dir: Option<PathBuf>,
     /// 是否处于无头后台宿主模式。
     pub headless: bool,
+    /// 是否启用无窗离屏 Vulkan 渲染模式（需启用 `offscreen-test` 特性；无硬件 GPU 时自动回退 Lavapipe/SwiftShader）。
+    pub offscreen: bool,
     /// 是否允许测试注入接口（`/dnd/*` 与 `/clock/*`）。
     ///
     /// 默认仅在 `headless == true` 或 Debug 构建（`cfg!(debug_assertions)`）时允许；
@@ -81,12 +87,16 @@ impl Default for ControlPlaneConfig {
         let no_auth = args.iter().any(|a| a == "--ctl-no-auth")
             || std::env::var("UNBOUND_CTL_NO_AUTH")
                 .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let offscreen = args.iter().any(|a| a == "--offscreen")
+            || std::env::var("UNBOUND_OFFSCREEN")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         Self {
             policy: ControlPlanePolicy::Auto,
             no_auth,
             app_name,
             runtime_dir: None,
             headless: false,
+            offscreen,
             allow_test_injectors: cfg!(debug_assertions),
         }
     }
@@ -125,6 +135,13 @@ impl ControlPlaneConfig {
     #[must_use]
     pub const fn with_headless(mut self, headless: bool) -> Self {
         self.headless = headless;
+        self
+    }
+
+    /// 标记是否启用无窗离屏 Vulkan 渲染模式（`--offscreen`）。
+    #[must_use]
+    pub const fn with_offscreen(mut self, offscreen: bool) -> Self {
+        self.offscreen = offscreen;
         self
     }
 
@@ -228,10 +245,12 @@ impl ControlPlaneGateway {
             addr,
             token,
             headless: config.headless,
+            offscreen: config.offscreen,
             allow_test_injectors: config.allow_test_injectors,
             started_at: Instant::now(),
             windows: Mutex::new(HashMap::new()),
             waker: Mutex::new(None),
+            desktop_screenshot: Mutex::new(None),
             repro_steps: Mutex::new(Vec::new()),
             shutdown: AtomicBool::new(false),
         });
@@ -285,10 +304,23 @@ impl ControlPlaneGateway {
         self.state.test_injectors_enabled()
     }
 
+    /// 返回当前网关是否处于无窗离屏 Vulkan 渲染模式。
+    #[must_use]
+    pub fn offscreen_enabled(&self) -> bool {
+        self.state.offscreen
+    }
+
     /// 注册唤醒回调函数，收到控制面请求时立即唤醒 UI 事件循环。
     pub fn set_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
         if let Ok(mut guard) = self.state.waker.lock() {
             *guard = Some(waker);
+        }
+    }
+
+    /// 注册虚拟桌面全景合成截屏回调（供 `GET/POST /screenshot?desktop=true` 与 MCP `desktop: true` 使用）。
+    pub fn set_desktop_screenshot(&self, callback: DesktopScreenshotCallback) {
+        if let Ok(mut guard) = self.state.desktop_screenshot.lock() {
+            *guard = Some(callback);
         }
     }
 
@@ -444,6 +476,9 @@ impl Drop for ControlPlaneGateway {
 }
 
 /// 在无窗口后台宿主模式下运行 [`Application`] 并托管控制面网关（`<app> --headless --ctl`）。
+///
+/// 当 `config.offscreen == true` 且启用 `offscreen-test` 特性时，自动在无 OS 窗口与交换链的条件下
+/// 复用离屏 Vulkan 渲染管线（无硬件 GPU 时自动回退 Lavapipe/SwiftShader），响应单窗与 `--desktop` 截屏。
 pub fn run_headless_control_host<A: Application>(
     app: A,
     config: ControlPlaneConfig,
@@ -453,6 +488,28 @@ pub fn run_headless_control_host<A: Application>(
     screenshot: Option<ScreenshotCallback<A>>,
     stop_signal: Option<Arc<AtomicBool>>,
 ) -> std::io::Result<()> {
+    if config.offscreen {
+        #[cfg(feature = "offscreen-test")]
+        {
+            return run_headless_offscreen_control_host(
+                app,
+                config,
+                width,
+                height,
+                extension,
+                screenshot,
+                stop_signal,
+            );
+        }
+        #[cfg(not(feature = "offscreen-test"))]
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "offscreen rendering requires the `offscreen-test` feature",
+            ));
+        }
+    }
+
     let config = config
         .with_headless(true)
         .with_test_injectors(true)
@@ -504,4 +561,387 @@ pub fn run_headless_control_host<A: Application>(
     }
 
     Ok(())
+}
+
+/// 单窗无头离屏 Vulkan 控制面宿主实现（`offscreen-test` 特性下启用）。
+#[cfg(feature = "offscreen-test")]
+fn run_headless_offscreen_control_host<A: Application>(
+    app: A,
+    config: ControlPlaneConfig,
+    width: u32,
+    height: u32,
+    extension: Option<ExtensionCallback<A>>,
+    screenshot: Option<ScreenshotCallback<A>>,
+    stop_signal: Option<Arc<AtomicBool>>,
+) -> std::io::Result<()> {
+    use crate::testing::{DesktopWindowCompositeEntry, OffscreenTestHarness};
+
+    let w = width.max(1);
+    let h = height.max(1);
+    let mut harness = OffscreenTestHarness::try_new(app, w, h)
+        .map_err(|err| std::io::Error::other(err.to_string()))?;
+    let initial_frame = harness.render_frame(0.0).map_err(std::io::Error::other)?;
+    let latest_frame = Arc::new(Mutex::new(initial_frame));
+
+    let config = config
+        .with_headless(true)
+        .with_offscreen(true)
+        .with_test_injectors(true)
+        .with_policy(ControlPlanePolicy::Enabled);
+    let gateway = ControlPlaneGateway::start(config)?;
+    let handle = gateway.register_window(WindowSummary {
+        id: 1,
+        title: "Headless Offscreen Main".to_owned(),
+        is_main: true,
+        is_focused: true,
+        width: w,
+        height: h,
+    });
+
+    let (desktop_tx, desktop_rx) = std::sync::mpsc::channel::<
+        std::sync::mpsc::Sender<Result<(u32, u32, Vec<u8>, DesktopCompositeMetadata), String>>,
+    >();
+    let desktop_tx_shared = Mutex::new(desktop_tx);
+    gateway.set_desktop_screenshot(Arc::new(move || {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        {
+            let sender = desktop_tx_shared
+                .lock()
+                .map_err(|_| "desktop screenshot channel poisoned".to_owned())?;
+            sender
+                .send(reply_tx)
+                .map_err(|_| "headless offscreen host is no longer running".to_owned())?;
+        }
+        reply_rx
+            .recv_timeout(bridge::DEFAULT_BRIDGE_TIMEOUT)
+            .map_err(|_| "desktop screenshot request timed out".to_owned())?
+    }));
+
+    let mut ext = extension;
+    let mut shot: Option<ScreenshotCallback<A>> = match screenshot {
+        Some(custom) => Some(custom),
+        None => {
+            let frame_ref = Arc::clone(&latest_frame);
+            Some(Box::new(move |_rt| {
+                let guard = frame_ref
+                    .lock()
+                    .map_err(|_| "offscreen frame buffer lock poisoned".to_owned())?;
+                Ok((guard.width, guard.height, guard.rgba.clone()))
+            }))
+        }
+    };
+
+    loop {
+        if let Some(ref flag) = stop_signal {
+            if flag.load(Ordering::Relaxed) {
+                break;
+            }
+        }
+
+        let mut step_repro = Vec::new();
+        handle.drain(
+            harness.runtime_mut(),
+            1,
+            ext.as_mut(),
+            shot.as_mut(),
+            Some(&mut step_repro),
+        );
+        let had_mutating_step = !step_repro.is_empty();
+        gateway.record_repro_steps(step_repro);
+
+        if !handle.has_active_gesture() {
+            if let Ok(img) = harness.render_frame(1.0 / 60.0) {
+                if let Ok(mut guard) = latest_frame.lock() {
+                    *guard = img;
+                }
+            }
+        } else if had_mutating_step {
+            if let Ok(img) = harness.render_frame(0.0) {
+                if let Ok(mut guard) = latest_frame.lock() {
+                    *guard = img;
+                }
+            }
+        }
+
+        while let Ok(reply_tx) = desktop_rx.try_recv() {
+            let res = harness.render_frame(0.0).map(|img| {
+                if let Ok(mut guard) = latest_frame.lock() {
+                    *guard = img.clone();
+                }
+                let meta = DesktopCompositeMetadata {
+                    canvas_width: img.width,
+                    canvas_height: img.height,
+                    origin_x: 0,
+                    origin_y: 0,
+                    windows: vec![DesktopWindowCompositeEntry {
+                        id: 1,
+                        title: "Headless Offscreen Main".to_owned(),
+                        role: "standard".to_owned(),
+                        purpose: "main".to_owned(),
+                        bounds: [0, 0, img.width as i32, img.height as i32],
+                        canvas_rect: [0, 0, img.width, img.height],
+                        visible: true,
+                        z_index: 0,
+                    }],
+                };
+                (img.width, img.height, img.rgba, meta)
+            });
+            let _ = reply_tx.send(res);
+        }
+
+        if harness
+            .runtime_mut()
+            .drain_window_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, crate::WindowCommand::Close))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+
+    Ok(())
+}
+
+/// 在无窗口多窗协调器宿主模式下运行 [`Application`] 并托管控制面网关。
+///
+/// 当 `config.offscreen == true` 且启用 `offscreen-test` 特性时，复用 [`VirtualDesktopHarness`]
+/// 在不创建任何 OS 窗口与交换链的情况下真实渲染单窗 RGBA/PNG 与多窗 Z 序虚拟桌面合成图
+/// （无硬件 GPU 时自动走 Lavapipe/SwiftShader 回退）。
+pub fn run_headless_multi_window_control_host<A, F>(
+    primary_config: WindowConfig,
+    factory: F,
+    config: ControlPlaneConfig,
+    mut on_harness_ready: Option<Box<dyn FnMut(&mut VirtualDesktopHarness<A>)>>,
+    stop_signal: Option<Arc<AtomicBool>>,
+) -> std::io::Result<()>
+where
+    A: Application,
+    F: MultiWindowFactory<A> + 'static,
+{
+    #[cfg(not(feature = "offscreen-test"))]
+    if config.offscreen {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "offscreen rendering requires the `offscreen-test` feature",
+        ));
+    }
+
+    #[cfg(feature = "offscreen-test")]
+    let offscreen_enabled = config.offscreen;
+
+    #[cfg(feature = "offscreen-test")]
+    let mut harness = if offscreen_enabled {
+        VirtualDesktopHarness::try_new_offscreen(primary_config, factory)
+            .map_err(|err| std::io::Error::other(err.to_string()))?
+    } else {
+        VirtualDesktopHarness::new(primary_config, factory)
+    };
+
+    #[cfg(not(feature = "offscreen-test"))]
+    let mut harness = VirtualDesktopHarness::new(primary_config, factory);
+
+    if let Some(ref mut setup) = on_harness_ready {
+        setup(&mut harness);
+    }
+    let _ = harness.step_frame(1.0 / 60.0);
+
+    let config = config
+        .with_headless(true)
+        .with_test_injectors(true)
+        .with_policy(ControlPlanePolicy::Enabled);
+    let gateway = ControlPlaneGateway::start(config)?;
+
+    let (desktop_tx, desktop_rx) = std::sync::mpsc::channel::<
+        std::sync::mpsc::Sender<Result<(u32, u32, Vec<u8>, DesktopCompositeMetadata), String>>,
+    >();
+    let desktop_tx_shared = Mutex::new(desktop_tx);
+    gateway.set_desktop_screenshot(Arc::new(move || {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        {
+            let sender = desktop_tx_shared
+                .lock()
+                .map_err(|_| "desktop screenshot channel poisoned".to_owned())?;
+            sender
+                .send(reply_tx)
+                .map_err(|_| "headless multi-window host is no longer running".to_owned())?;
+        }
+        reply_rx
+            .recv_timeout(bridge::DEFAULT_BRIDGE_TIMEOUT)
+            .map_err(|_| "desktop screenshot request timed out".to_owned())?
+    }));
+
+    let mut handles: HashMap<u64, ControlBridgeHandle> = HashMap::new();
+    #[cfg(feature = "offscreen-test")]
+    let mut cached_frames: HashMap<u64, Arc<Mutex<crate::testing::RgbaImage>>> = HashMap::new();
+
+    sync_virtual_desktop_windows(&gateway, &harness, &mut handles);
+    #[cfg(feature = "offscreen-test")]
+    if offscreen_enabled {
+        refresh_virtual_desktop_frames(&mut harness, &mut cached_frames);
+    }
+
+    loop {
+        if let Some(ref flag) = stop_signal {
+            if flag.load(Ordering::Relaxed) {
+                break;
+            }
+        }
+
+        sync_virtual_desktop_windows(&gateway, &harness, &mut handles);
+        let window_ids = harness.window_ids();
+        let mut had_mutating_step = false;
+
+        for win_id in &window_ids {
+            let Some(handle) = handles.get(&win_id.0) else {
+                continue;
+            };
+            let mut step_repro = Vec::new();
+
+            #[cfg(feature = "offscreen-test")]
+            let mut shot_cb: Option<ScreenshotCallback<A>> = if offscreen_enabled {
+                cached_frames.get(&win_id.0).map(|frame_ref| {
+                    let frame_clone = Arc::clone(frame_ref);
+                    Box::new(move |_rt: &mut AppRuntime<A>| {
+                        let guard = frame_clone
+                            .lock()
+                            .map_err(|_| "offscreen frame buffer lock poisoned".to_owned())?;
+                        Ok((guard.width, guard.height, guard.rgba.clone()))
+                    }) as ScreenshotCallback<A>
+                })
+            } else {
+                None
+            };
+
+            #[cfg(not(feature = "offscreen-test"))]
+            let mut shot_cb: Option<ScreenshotCallback<A>> = None;
+
+            if let Some(runtime) = harness.runtime_mut(*win_id) {
+                handle.drain(
+                    runtime,
+                    win_id.0,
+                    None,
+                    shot_cb.as_mut(),
+                    Some(&mut step_repro),
+                );
+            }
+            if !step_repro.is_empty() {
+                had_mutating_step = true;
+            }
+            gateway.record_repro_steps(step_repro);
+        }
+
+        let _ = harness.pump_pending_windows();
+        sync_virtual_desktop_windows(&gateway, &harness, &mut handles);
+
+        let any_active_gesture = handles.values().any(ControlBridgeHandle::has_active_gesture);
+        if !any_active_gesture {
+            let _ = harness.step_frame(1.0 / 60.0);
+            sync_virtual_desktop_windows(&gateway, &harness, &mut handles);
+        }
+
+        #[cfg(feature = "offscreen-test")]
+        if offscreen_enabled && (!any_active_gesture || had_mutating_step) {
+            refresh_virtual_desktop_frames(&mut harness, &mut cached_frames);
+        }
+        #[cfg(not(feature = "offscreen-test"))]
+        let _ = had_mutating_step;
+
+        while let Ok(reply_tx) = desktop_rx.try_recv() {
+            #[cfg(feature = "offscreen-test")]
+            let res = if offscreen_enabled {
+                harness.render_desktop_composite().map(|comp| {
+                    (
+                        comp.image.width,
+                        comp.image.height,
+                        comp.image.rgba,
+                        comp.metadata,
+                    )
+                })
+            } else {
+                Err(
+                    "desktop screenshot requires offscreen mode (`ControlPlaneConfig::with_offscreen(true)`)"
+                        .to_owned(),
+                )
+            };
+            #[cfg(not(feature = "offscreen-test"))]
+            let res: Result<(u32, u32, Vec<u8>, DesktopCompositeMetadata), String> = Err(
+                "desktop screenshot requires the `offscreen-test` feature and offscreen mode"
+                    .to_owned(),
+            );
+            let _ = reply_tx.send(res);
+        }
+
+        if harness.window_ids().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+
+    Ok(())
+}
+
+/// 将 [`VirtualDesktopHarness`] 中的全部存活窗口同步注册/更新到控制面网关。
+fn sync_virtual_desktop_windows<A: Application>(
+    gateway: &ControlPlaneGateway,
+    harness: &VirtualDesktopHarness<A>,
+    handles: &mut HashMap<u64, ControlBridgeHandle>,
+) {
+    let alive: Vec<WindowId> = harness.window_ids();
+    let stale: Vec<u64> = handles
+        .keys()
+        .copied()
+        .filter(|id| !alive.contains(&WindowId(*id)))
+        .collect();
+    for id in stale {
+        handles.remove(&id);
+        gateway.unregister_window(id);
+    }
+
+    let primary_id = harness.primary_window_id();
+    let focused_id = harness.coordinator().focused_window_id();
+    for win_id in alive {
+        let title = harness
+            .coordinator()
+            .registry()
+            .get(win_id)
+            .map(|ctx| ctx.config.title.clone())
+            .unwrap_or_else(|| format!("Window {}", win_id.0));
+        let bounds = harness.coordinator().outer_bounds(win_id);
+        let summary = WindowSummary {
+            id: win_id.0,
+            title,
+            is_main: win_id == primary_id,
+            is_focused: focused_id == Some(win_id),
+            width: bounds.map_or(1, |b| b.width.max(1)),
+            height: bounds.map_or(1, |b| b.height.max(1)),
+        };
+        if handles.contains_key(&win_id.0) {
+            gateway.update_window(summary);
+        } else {
+            let handle = gateway.register_window(summary);
+            handles.insert(win_id.0, handle);
+        }
+    }
+}
+
+/// 在离屏模式下刷新所有存活窗口的缓存 RGBA 帧，供单窗 `/screenshot` 零等待回读。
+#[cfg(feature = "offscreen-test")]
+fn refresh_virtual_desktop_frames<A: Application>(
+    harness: &mut VirtualDesktopHarness<A>,
+    cached_frames: &mut HashMap<u64, Arc<Mutex<crate::testing::RgbaImage>>>,
+) {
+    let alive: Vec<WindowId> = harness.window_ids();
+    cached_frames.retain(|id, _| alive.contains(&WindowId(*id)));
+    for win_id in alive {
+        if let Ok(img) = harness.render_window(win_id) {
+            if let Some(slot) = cached_frames.get(&win_id.0) {
+                if let Ok(mut guard) = slot.lock() {
+                    *guard = img;
+                }
+            } else {
+                cached_frames.insert(win_id.0, Arc::new(Mutex::new(img)));
+            }
+        }
+    }
 }
