@@ -1,6 +1,6 @@
 # ADR 0036：展台信息架构重构与主从式像素对照检视台
 
-**Status**: accepted
+**Status**: accepted（后续演进见 [ADR-0053](0053-showcase-controls-navigation-and-community-parity.md)）
 
 ## Context
 
