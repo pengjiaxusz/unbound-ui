@@ -460,12 +460,17 @@ pub fn emit_wct_grid_splitter_fixture(
         120.0
     };
     let split_rect = Rect::new(rect.origin.x, rect.origin.y, width, height);
-    let mut desc = SplitPaneDesc::horizontal(split_rect).with_handle(12.0);
+    let mut desc = SplitPaneDesc::horizontal(split_rect)
+        .with_handle(12.0)
+        .with_divider(false)
+        .with_grip_style(unbound_widgets::split_pane::SplitGripStyle::Pill);
     desc.z = z + 2;
     let state = SplitPaneState::new(0.5);
     let layout = state.layout(&desc);
 
-    let mut out = emit_split_pane(node, &desc, &state, control, SplitPaneTokens::standard());
+    let mut tokens = SplitPaneTokens::standard();
+    tokens.grip = Token::CONTROL_TRACK_STROKE;
+    let mut out = emit_split_pane(node, &desc, &state, control, tokens);
 
     let disabled = control.disabled;
     let pane_fill = if disabled {

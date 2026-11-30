@@ -906,13 +906,20 @@ pub fn emit_canonical_tree_fixture(
     let root_r = Rect::new(rect.origin.x + 4.0, root_y, (tree_w - 8.0).max(1.0), item_h);
     let root_selected = state.checked || state.selected_index == 0;
 
+    // WinUI 3 TreeView 选中背景胶囊高 28px（比 32px 行高上下各缩 2px 呼吸边距）。
+    let root_bg_r = Rect::new(
+        root_r.origin.x,
+        root_y,
+        root_r.width(),
+        (item_h - 4.0).max(1.0),
+    );
     if root_selected {
         out.primitives
-            .push(primitive::surface(root_r, 4.0, Token::HOVER, z + 2));
+            .push(primitive::surface(root_bg_r, 4.0, Token::HOVER, z + 2));
 
         let pill = Rect::new(
             root_r.origin.x,
-            root_y + (item_h - STANDARD_PILL_HEIGHT) * 0.5,
+            root_y + (root_bg_r.height() - STANDARD_PILL_HEIGHT) * 0.5,
             STANDARD_PILL_WIDTH,
             STANDARD_PILL_HEIGHT,
         );
@@ -937,7 +944,7 @@ pub fn emit_canonical_tree_fixture(
 
     // 根节点折叠/展开指示箭头（已展开：朝下箭头）
     let chevron_cx = root_r.origin.x + 16.0;
-    let chevron_cy = root_y + item_h * 0.5;
+    let chevron_cy = root_y + root_bg_r.height() * 0.5;
     let chevron_ink = if state.disabled {
         Token::TEXT_DISABLED
     } else {
@@ -982,9 +989,9 @@ pub fn emit_canonical_tree_fixture(
     let root_weight = if root_selected { 600 } else { 400 };
     let root_label_r = Rect::new(
         root_r.origin.x + 32.0,
-        root_r.origin.y,
+        root_bg_r.origin.y,
         (root_r.max().x - (root_r.origin.x + 32.0)).max(1.0),
-        root_r.height(),
+        root_bg_r.height(),
     );
     let root_quads = text_ctx.shape_line_styled(
         CANONICAL_TREE_ROOT,
@@ -1742,31 +1749,108 @@ pub fn emit_canonical_tab_view_fixture(
 
     let mut tab_rects = Vec::with_capacity(CANONICAL_TAB_ITEMS.len());
 
-    let line_r = Rect::new(total_r.origin.x, total_r.origin.y + strip_h, tab_w, 1.0);
-    out.primitives
-        .push(primitive::surface(line_r, 0.0, Token::CARD_BORDER, z + 1));
+    let ear_r = 4.0_f32;
+    let divider_y = total_r.origin.y + strip_h;
+    let active_x = total_r.origin.x + 4.0 + selected_idx as f32 * tab_item_w;
+    let active_max_x = active_x + tab_item_w;
+    // 仅在激活标签页左右两侧绘制底部分隔线，激活标签页底部无横线。
+    let left_end = (active_x - ear_r).max(total_r.origin.x);
+    if left_end > total_r.origin.x {
+        out.primitives.push(primitive::surface(
+            Rect::new(
+                total_r.origin.x,
+                divider_y,
+                left_end - total_r.origin.x,
+                1.0,
+            ),
+            0.0,
+            Token::CARD_BORDER,
+            z + 1,
+        ));
+    }
+    let right_start = (active_max_x + ear_r).min(total_r.max().x);
+    if total_r.max().x > right_start {
+        out.primitives.push(primitive::surface(
+            Rect::new(right_start, divider_y, total_r.max().x - right_start, 1.0),
+            0.0,
+            Token::CARD_BORDER,
+            z + 1,
+        ));
+    }
 
     let mut cur_x = total_r.origin.x + 4.0;
     for (idx, &title) in CANONICAL_TAB_ITEMS.iter().enumerate() {
         let is_selected = idx == selected_idx;
-        // 参考图里选中卡片从控件顶部 8px 开始、到分隔线（39px）截止；
-        // 文本与关闭图标沿用 32px 的内容条带，因此单独保留内容矩形。
+        // 参考图里选中卡片从控件顶部 8px 开始、向下延伸至分隔线下方，与内容区无缝衔接。
         let t_rect = Rect::new(cur_x, total_r.origin.y + 8.0, tab_item_w, strip_h - 7.0);
         let t_content_r = Rect::new(t_rect.origin.x, t_rect.origin.y, tab_item_w, strip_h - 7.0);
         tab_rects.push(t_rect);
 
         if is_selected {
+            let fill_r = Rect::new(
+                t_rect.origin.x,
+                t_rect.origin.y,
+                t_rect.width(),
+                strip_h - 7.0,
+            );
             out.primitives
-                .push(primitive::surface(t_rect, 7.0, Token::CARD_BG, z + 2));
-            out.primitives.push(primitive::outlined(
-                t_rect,
+                .push(primitive::surface(fill_r, 7.0, Token::CARD_BG, z + 2));
+            // 底部矩形覆盖，消除底端内圆角，并与下方内容区平齐。
+            out.primitives.push(primitive::surface(
+                Rect::new(t_rect.origin.x, divider_y - 7.0, t_rect.width(), 8.0),
+                0.0,
+                Token::CARD_BG,
+                z + 2,
+            ));
+            // 上、左、右三边描边（通过局部裁剪截掉底边）。
+            let border_clip_idx = out.clips.len() as u32;
+            out.clips.push(unbound_gpu::data::GpuClipNode::from_aabb([
+                t_rect.origin.x - 1.0,
+                t_rect.origin.y - 1.0,
+                t_rect.max().x + 1.0,
+                divider_y - ear_r + 0.5,
+            ]));
+            let mut border_prim = primitive::outlined(
+                Rect::new(
+                    t_rect.origin.x,
+                    t_rect.origin.y,
+                    t_rect.width(),
+                    strip_h - 6.0,
+                ),
                 7.0,
                 Token::NONE,
                 Token::CARD_BORDER,
                 1.0,
                 0.0,
                 z + 2,
-            ));
+            );
+            border_prim.clip_idx = border_clip_idx;
+            out.primitives.push(border_prim);
+            // 底角向外外翻圆角（左右两只外圆角耳廓，平滑衔接底部分隔线）。
+            primitive::arc_stroke(
+                [t_rect.origin.x - ear_r, divider_y - ear_r],
+                ear_r,
+                0.0,
+                std::f32::consts::FRAC_PI_2,
+                1.0,
+                Token::CARD_BORDER,
+                1.0,
+                z + 2,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            primitive::arc_stroke(
+                [t_rect.max().x + ear_r, divider_y - ear_r],
+                ear_r,
+                std::f32::consts::FRAC_PI_2,
+                std::f32::consts::FRAC_PI_2,
+                1.0,
+                Token::CARD_BORDER,
+                1.0,
+                z + 2,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
         }
 
         if is_selected && state.focused && !disabled {
@@ -2090,63 +2174,25 @@ fn emit_refresh_ring_icon(
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<unbound_gpu::data::GpuPayload>,
 ) {
-    #[allow(clippy::too_many_arguments)]
-    fn quad_curve_stroke(
-        p0: [f32; 2],
-        p1: [f32; 2],
-        p2: [f32; 2],
-        thickness: f32,
-        color: Token,
-        z: u16,
-        primitives: &mut Vec<GpuPrimitiveInstance>,
-        payloads: &mut Vec<unbound_gpu::data::GpuPayload>,
-    ) {
-        let pad = (thickness * 0.5 + 1.5).ceil();
-        let origin_x = p0[0].min(p1[0]).min(p2[0]) - pad;
-        let origin_y = p0[1].min(p1[1]).min(p2[1]) - pad;
-        let w = (p0[0].max(p1[0]).max(p2[0]) - origin_x + pad).max(1.0);
-        let h = (p0[1].max(p1[1]).max(p2[1]) - origin_y + pad).max(1.0);
-        let payload_idx = payloads.len() as u32;
-        payloads.push(unbound_gpu::data::GpuPayload::curve(
-            [p0[0] - origin_x, p0[1] - origin_y],
-            [p1[0] - origin_x, p1[1] - origin_y],
-            [p2[0] - origin_x, p2[1] - origin_y],
-            thickness,
-        ));
-        let mut prim = primitive::instance(
-            Rect::new(origin_x, origin_y, w, h),
-            [0.0; 4],
-            color,
-            Token::NONE,
-            0.0,
-            0.0,
-            PrimType::Curve,
-            SubElement::Content,
-            z,
-        );
-        prim.extra_payload_idx = payload_idx;
-        primitives.push(prim);
-    }
-
     let r = 9.2_f32;
     let stroke = 1.5_f32;
-    // 顺时针开口圆弧：从 2°（3 点钟方向）顺时针旋转至 328°（右上缺口处），等分为 4 段。
+    // 顺时针开口圆弧：从 2°（3 点钟方向）顺时针旋转至 328°（右上缺口处），单图元解析绘制无分段接缝。
     let start_deg = 2.0_f32;
     let end_deg = 328.0_f32;
-    let step_deg = (end_deg - start_deg) / 4.0;
-    let half_step_rad = (step_deg * 0.5).to_radians();
-    // 使每段二次贝塞尔曲线的中点精确落在半径 `r` 的圆弧上，避免大角度弧段向外鼓出。
-    let ctrl_r = r * (2.0 - half_step_rad.cos());
-
-    for seg in 0_u8..4 {
-        let a0 = (start_deg + step_deg * f32::from(seg)).to_radians();
-        let a1 = (start_deg + step_deg * f32::from(seg + 1)).to_radians();
-        let mid = (a0 + a1) * 0.5;
-        let p0 = [cx + r * a0.cos(), cy + r * a0.sin()];
-        let p1 = [cx + ctrl_r * mid.cos(), cy + ctrl_r * mid.sin()];
-        let p2 = [cx + r * a1.cos(), cy + r * a1.sin()];
-        quad_curve_stroke(p0, p1, p2, stroke, color, z, primitives, payloads);
-    }
+    let start_rad = start_deg.to_radians();
+    let sweep_rad = (end_deg - start_deg).to_radians();
+    primitive::arc_stroke(
+        [cx, cy],
+        r,
+        start_rad,
+        sweep_rad,
+        stroke,
+        color,
+        1.0,
+        z,
+        primitives,
+        payloads,
+    );
 
     // 右上角 V 形箭头（2 段直线描边），尖端衔接圆弧终点。
     let end_rad = end_deg.to_radians();
@@ -2405,7 +2451,7 @@ pub fn emit_canonical_info_bar_fixture(
         .push(primitive::surface(icon_r, 7.5, badge_fill, z + 1));
     let badge_ink = Token::ON_PRIMARY;
     let info_quads =
-        text_ctx.shape_line_styled("i", icon_r, 11.0, 600, None, AlignX::Center, AlignY::Middle);
+        text_ctx.shape_line_styled("i", icon_r, 9.0, 600, None, AlignX::Center, AlignY::Middle);
     primitive::glyphs(
         &info_quads,
         badge_ink,

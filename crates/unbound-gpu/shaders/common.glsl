@@ -34,6 +34,7 @@
 #define PRIM_LINE            7u
 #define PRIM_PROCEDURAL_GRID 8u
 #define PRIM_TRIANGLE        9u
+#define PRIM_ARC             10u
 
 // 图元标志位，镜像 Rust 侧的 `PrimFlags`。它们位于 `type_flags` 的高 16 位，
 // 使顶点和片元阶段无需第二套解包约定即可直接读取。
@@ -345,6 +346,21 @@ float sd_quadratic_bezier(vec2 pos, vec2 p0, vec2 p1, vec2 p2) {
             min(dot2(d + (c + b * t.y) * t.y), dot2(d + (c + b * t.z) * t.z)));
     }
     return sqrt(res);
+}
+
+// 解析圆弧有向距离（到圆弧中心线的无符号距离，带圆头端帽）。
+float sd_arc(vec2 pos, vec2 center, float radius, float mid_angle, float half_aperture) {
+    vec2 p = pos - center;
+    if (half_aperture >= 3.1414) {
+        return abs(length(p) - radius);
+    }
+    float c = cos(mid_angle);
+    float s = sin(mid_angle);
+    vec2 q = vec2(abs(-p.x * s + p.y * c), p.x * c + p.y * s);
+    vec2 sc = vec2(sin(half_aperture), cos(half_aperture));
+    return (sc.y * q.x > sc.x * q.y)
+        ? length(q - sc * radius)
+        : abs(length(q) - radius);
 }
 
 // sRGB 编码的 8 位纹素 → 线性光。

@@ -63,6 +63,8 @@ pub const BACKDROP_FILTER_PART: u16 = 9_021;
 pub const SORT_MODE_PART: u16 = 9_022;
 /// 重置全部筛选条件。
 pub const RESET_FILTER_PART: u16 = 9_023;
+/// 切换是否仅查看禁用态（Disabled）对比。
+pub const DISABLED_TOGGLE_PART: u16 = 9_024;
 /// 视图模式切换基址（`0` = SideBySide、`1` = Curtain、`2` = Overlay）。
 pub const VIEW_MODE_BASE: u16 = 9_030;
 /// 缩放档位切换基址（`0` = 1x、`1` = 2x、`2` = 4x）。
@@ -71,6 +73,10 @@ pub const ZOOM_BASE: u16 = 9_040;
 pub const CURTAIN_STAGE_PART: u16 = 9_050;
 /// 卷帘锁定开关按钮。
 pub const CURTAIN_LOCK_PART: u16 = 9_051;
+/// 卷帘自动快速往返扫描开关按钮。
+pub const CURTAIN_AUTO_PART: u16 = 9_052;
+/// 卷帘扫描方向切换按钮（左右 / 上下）。
+pub const CURTAIN_DIR_PART: u16 = 9_053;
 /// 叠加模式源切换（`0` = unbound-ui、`1` = ROI ΔE 热力图）。
 pub const OVERLAY_SOURCE_BASE: u16 = 9_060;
 /// 叠加模式混合比例基址（`0` = 25%、`1` = 50%、`2` = 75%、`3` = 100%）。
@@ -398,10 +404,18 @@ pub struct ParityInspectorState {
     /// 当前选中的用例名（在筛选或刷新时尽量维持同一用例）。
     pub selected_case: Option<String>,
     pub view_mode: ParityViewMode,
+    /// 仅查看禁用态对比开关（开启时仅显示 `disabled` 用例，关闭时隐藏 `disabled` 使列表减半）。
+    pub show_disabled: bool,
     /// 卷帘分界线归一化位置（`0.02..=0.98`）。
     pub curtain_ratio: f32,
     /// 为 `true` 时冻结卷帘分界线，不再随鼠标移动变化。
     pub curtain_locked: bool,
+    /// 为 `true` 时开启卷帘自动快速往返扫描。
+    pub curtain_auto_sweep: bool,
+    /// 为 `true` 时卷帘方向为上下（垂直），否则为左右（水平）。
+    pub curtain_vertical: bool,
+    /// 自动往返扫描方向（`+1.0` 或 `-1.0`）。
+    pub curtain_sweep_dir: f32,
     /// 叠加模式下为 `true` 时叠加热力图，为 `false` 时叠加本框架渲染。
     pub overlay_show_heatmap: bool,
     /// 叠加模式下的对比剖分/显现比例（0.25 / 0.50 / 0.75 / 1.0）。
@@ -429,8 +443,12 @@ impl Default for ParityInspectorState {
             sort_mode: ParitySortMode::SeverityThenDeDesc,
             selected_case: None,
             view_mode: ParityViewMode::Curtain,
+            show_disabled: false,
             curtain_ratio: 0.5,
             curtain_locked: false,
+            curtain_auto_sweep: false,
+            curtain_vertical: false,
+            curtain_sweep_dir: 1.0,
             overlay_show_heatmap: true,
             overlay_split: 0.5,
             zoom: 1,
@@ -461,6 +479,7 @@ impl ParityInspectorState {
         self.status_filter = ParityStatusFilter::All;
         self.theme_filter = ParityThemeFilter::All;
         self.backdrop_filter = ParityBackdropFilter::All;
+        self.show_disabled = false;
         self.list_scroll = 0.0;
     }
 
@@ -470,25 +489,58 @@ impl ParityInspectorState {
         self.status_filter != ParityStatusFilter::All
             || self.theme_filter != ParityThemeFilter::All
             || self.backdrop_filter != ParityBackdropFilter::All
+            || self.show_disabled
     }
 
-    /// 根据指针 X 坐标更新卷帘分界线（仅在卷帘模式且未锁定时生效）。
+    /// 根据指针坐标更新卷帘分界线（仅在卷帘模式、未锁定且未开启自动扫描时生效）。
     pub fn scrub_curtain(&mut self, pointer: Vec2) -> bool {
-        if self.view_mode != ParityViewMode::Curtain || self.curtain_locked {
+        if self.view_mode != ParityViewMode::Curtain
+            || self.curtain_locked
+            || self.curtain_auto_sweep
+        {
             return false;
         }
         let Some(rect) = self.curtain_stage_rect.get() else {
             return false;
         };
-        if !rect.contains_point(pointer) || rect.size.x <= 1.0 {
+        if !rect.contains_point(pointer) || rect.size.x <= 1.0 || rect.size.y <= 1.0 {
             return false;
         }
-        let ratio = ((pointer.x - rect.origin.x) / rect.size.x).clamp(0.02, 0.98);
+        let ratio = if self.curtain_vertical {
+            (pointer.y - rect.origin.y) / rect.size.y
+        } else {
+            (pointer.x - rect.origin.x) / rect.size.x
+        }
+        .clamp(0.02, 0.98);
         if (ratio - self.curtain_ratio).abs() > 0.002 {
             self.curtain_ratio = ratio;
             return true;
         }
         false
+    }
+
+    /// 推进卷帘自动快速往返扫描动画。
+    pub fn tick_curtain(&mut self, dt: f32) -> bool {
+        if self.view_mode != ParityViewMode::Curtain
+            || !self.curtain_auto_sweep
+            || self.curtain_locked
+        {
+            return false;
+        }
+        let step = dt.clamp(0.0, 0.05) * 2.8;
+        if step <= 0.0 {
+            return false;
+        }
+        let mut next = self.curtain_ratio + self.curtain_sweep_dir * step;
+        if next >= 0.98 {
+            next = 0.98;
+            self.curtain_sweep_dir = -1.0;
+        } else if next <= 0.02 {
+            next = 0.02;
+            self.curtain_sweep_dir = 1.0;
+        }
+        self.curtain_ratio = next;
+        true
     }
 
     /// 键盘上下移动当前选中用例。
@@ -691,6 +743,12 @@ pub fn filtered_case_indices(
             }
             if !inspector.backdrop_filter.matches(&case.backdrop) {
                 return false;
+            }
+            if !case.state.is_empty() {
+                let is_disabled = case.state.eq_ignore_ascii_case("disabled");
+                if inspector.show_disabled != is_disabled {
+                    return false;
+                }
             }
             if !needle.is_empty() {
                 let hay = format!(
@@ -1113,11 +1171,27 @@ fn draw_toolbar(
         );
         rx -= 6.0;
     }
+    let disabled_label = if inspector.show_disabled {
+        if zh {
+            "禁用态: 开"
+        } else {
+            "Disabled: On"
+        }
+    } else if zh {
+        "禁用态: 关"
+    } else {
+        "Disabled: Off"
+    };
     for (part, label, active) in [
         (
             SORT_MODE_PART,
             sort_label,
             inspector.sort_mode == ParitySortMode::NameAsc,
+        ),
+        (
+            DISABLED_TOGGLE_PART,
+            disabled_label,
+            inspector.show_disabled,
         ),
         (
             BACKDROP_FILTER_PART,
@@ -1525,15 +1599,39 @@ fn draw_detail_stage(
             } else {
                 format!("Hover Scrub {:.0}%", inspector.curtain_ratio * 100.0)
             };
-            let w = canvas.labels.measure(&lock_label, 10.0).x + 18.0;
-            if cx + w + 8.0 <= rx {
-                draw_filter_pill(
-                    canvas,
-                    Rect::new(cx + 8.0, ctrl_y, w, 26.0),
-                    parity_node(CURTAIN_LOCK_PART),
-                    &lock_label,
+            let auto_label = if zh { "自动扫描" } else { "Auto Sweep" };
+            let dir_label = if inspector.curtain_vertical {
+                if zh {
+                    "方向: 上下"
+                } else {
+                    "Dir: V"
+                }
+            } else if zh {
+                "方向: 左右"
+            } else {
+                "Dir: H"
+            };
+            let mut ox = cx + 8.0;
+            for (part, label, active) in [
+                (
+                    CURTAIN_LOCK_PART,
+                    lock_label.as_str(),
                     inspector.curtain_locked,
-                );
+                ),
+                (CURTAIN_AUTO_PART, auto_label, inspector.curtain_auto_sweep),
+                (CURTAIN_DIR_PART, dir_label, inspector.curtain_vertical),
+            ] {
+                let w = canvas.labels.measure(label, 10.0).x + 16.0;
+                if ox + w <= rx {
+                    draw_filter_pill(
+                        canvas,
+                        Rect::new(ox, ctrl_y, w, 26.0),
+                        parity_node(part),
+                        label,
+                        active,
+                    );
+                    ox += w + 4.0;
+                }
             }
         }
         ParityViewMode::Overlay => {
@@ -1656,54 +1754,102 @@ fn draw_curtain_view(
 
     canvas.rect(frame, 10.0, palette.stage_bg, palette.stage_grid, 1.0, 0.0);
     let zoom = f32::from(inspector.zoom.max(1));
-    let split_x = frame.origin.x + frame.size.x * inspector.curtain_ratio.clamp(0.02, 0.98);
+    let ratio = inspector.curtain_ratio.clamp(0.02, 0.98);
+    if inspector.curtain_vertical {
+        let split_y = frame.origin.y + frame.size.y * ratio;
+        let top_clip = Rect::new(
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.x,
+            (split_y - frame.origin.y).max(0.0),
+        );
+        canvas.begin_clip(top_clip);
+        draw_zoomed_asset(canvas, state, frame, case.images[0], zoom, 300);
+        canvas.end_clip();
 
-    // 左侧裁剪区：WinUI 3 参考图
-    let left_clip = Rect::new(
-        frame.origin.x,
-        frame.origin.y,
-        (split_x - frame.origin.x).max(0.0),
-        frame.size.y,
-    );
-    canvas.begin_clip(left_clip);
-    draw_zoomed_asset(canvas, state, frame, case.images[0], zoom, 300);
-    canvas.end_clip();
+        let bottom_clip = Rect::new(
+            frame.origin.x,
+            split_y,
+            frame.size.x,
+            (frame.max().y - split_y).max(0.0),
+        );
+        canvas.begin_clip(bottom_clip);
+        draw_zoomed_asset(canvas, state, frame, case.images[1], zoom, 301);
+        canvas.end_clip();
 
-    // 右侧裁剪区：unbound-ui 本框架渲染
-    let right_clip = Rect::new(
-        split_x,
-        frame.origin.y,
-        (frame.max().x - split_x).max(0.0),
-        frame.size.y,
-    );
-    canvas.begin_clip(right_clip);
-    draw_zoomed_asset(canvas, state, frame, case.images[1], zoom, 301);
-    canvas.end_clip();
+        canvas.rect(
+            Rect::new(frame.origin.x, split_y - 1.0, frame.size.x, 2.0),
+            1.0,
+            palette.primary,
+            0,
+            0.0,
+            0.0,
+        );
+        let handle = Rect::new(
+            frame.origin.x + frame.size.x * 0.5 - 14.0,
+            split_y - 14.0,
+            28.0,
+            28.0,
+        );
+        canvas.rect(handle, 14.0, palette.primary, palette.on_primary, 1.5, 4.0);
+        canvas.text(
+            "↕",
+            handle,
+            12.0,
+            palette.on_primary,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    } else {
+        let split_x = frame.origin.x + frame.size.x * ratio;
 
-    // 分界线与中央抓手胶囊
-    canvas.rect(
-        Rect::new(split_x - 1.0, frame.origin.y, 2.0, frame.size.y),
-        1.0,
-        palette.primary,
-        0,
-        0.0,
-        0.0,
-    );
-    let handle = Rect::new(
-        split_x - 14.0,
-        frame.origin.y + frame.size.y * 0.5 - 14.0,
-        28.0,
-        28.0,
-    );
-    canvas.rect(handle, 14.0, palette.primary, palette.on_primary, 1.5, 4.0);
-    canvas.text(
-        "↔",
-        handle,
-        12.0,
-        palette.on_primary,
-        AlignX::Center,
-        AlignY::Center,
-    );
+        // 左侧裁剪区：WinUI 3 参考图
+        let left_clip = Rect::new(
+            frame.origin.x,
+            frame.origin.y,
+            (split_x - frame.origin.x).max(0.0),
+            frame.size.y,
+        );
+        canvas.begin_clip(left_clip);
+        draw_zoomed_asset(canvas, state, frame, case.images[0], zoom, 300);
+        canvas.end_clip();
+
+        // 右侧裁剪区：unbound-ui 本框架渲染
+        let right_clip = Rect::new(
+            split_x,
+            frame.origin.y,
+            (frame.max().x - split_x).max(0.0),
+            frame.size.y,
+        );
+        canvas.begin_clip(right_clip);
+        draw_zoomed_asset(canvas, state, frame, case.images[1], zoom, 301);
+        canvas.end_clip();
+
+        // 分界线与中央抓手胶囊
+        canvas.rect(
+            Rect::new(split_x - 1.0, frame.origin.y, 2.0, frame.size.y),
+            1.0,
+            palette.primary,
+            0,
+            0.0,
+            0.0,
+        );
+        let handle = Rect::new(
+            split_x - 14.0,
+            frame.origin.y + frame.size.y * 0.5 - 14.0,
+            28.0,
+            28.0,
+        );
+        canvas.rect(handle, 14.0, palette.primary, palette.on_primary, 1.5, 4.0);
+        canvas.text(
+            "↔",
+            handle,
+            12.0,
+            palette.on_primary,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
 
     // 左右角标
     widgets::badge(
@@ -1726,9 +1872,9 @@ fn draw_curtain_view(
 
     canvas.text(
         if zh {
-            "在画布上移动鼠标即可实时对比，点击画布锁定/解锁分界线；按 ↑/↓ 切换用例"
+            "在画布上移动鼠标即可实时对比，点击画布锁定/解锁分界线；按 ↑/↓/←/→ 切换用例"
         } else {
-            "Move pointer across the stage to scrub; click to lock/unlock split; press ↑/↓ to switch cases"
+            "Move pointer across the stage to scrub; click to lock/unlock split; press ↑/↓/←/→ to switch cases"
         },
         Rect::new(frame.origin.x, frame.max().y + 5.0, frame.size.x, 16.0),
         10.0,

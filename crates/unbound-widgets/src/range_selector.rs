@@ -19,7 +19,7 @@ pub const RANGE_TRACK_HEIGHT: f32 = 4.0;
 /// 拇指外盘边长（对齐 WinUI 3 Fluent 滑块 22px 外径）。
 pub const RANGE_THUMB_SIZE: f32 = 22.0;
 /// 拇指内圆点直径（对齐 WinUI 3 Fluent 滑块 12px 内圆）。
-pub const RANGE_THUMB_DOT: f32 = 12.0;
+pub const RANGE_THUMB_DOT: f32 = 10.0;
 
 /// 区间选择器描述符。
 #[derive(Clone, Debug, PartialEq)]

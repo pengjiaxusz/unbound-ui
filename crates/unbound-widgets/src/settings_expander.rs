@@ -219,7 +219,12 @@ impl SettingsExpanderDesc {
     #[must_use]
     pub fn labeled(header: impl Into<String>) -> Self {
         Self::new(
-            Rect::new(0.0, 0.0, SETTINGS_CARD_DEFAULT_WIDTH, SETTINGS_CARD_MIN_HEIGHT),
+            Rect::new(
+                0.0,
+                0.0,
+                SETTINGS_CARD_DEFAULT_WIDTH,
+                SETTINGS_CARD_MIN_HEIGHT,
+            ),
             header,
         )
     }
@@ -439,10 +444,9 @@ pub fn shape_and_emit_settings_expander(
         );
     }
 
-    // 3. 头部右侧展开/收起指示箭头
-    // 参考控件展开后显示向左的小箭头（收起时向下），不是向上箭头。
+    // 3. 头部右侧展开/收起指示箭头（展开时向上，收起时向下）
     let chevron_icon = if desc.expanded {
-        ShellIcon::ChevronLeft
+        ShellIcon::ChevronUp
     } else {
         ShellIcon::ChevronDown
     };
@@ -534,13 +538,7 @@ pub fn shape_and_emit_settings_expander(
             AlignX::Left,
             AlignY::Top,
         );
-        emit_glyphs(
-            &desc_quads,
-            desc_ink,
-            z + 2,
-            &mut primitives,
-            &mut payloads,
-        );
+        emit_glyphs(&desc_quads, desc_ink, z + 2, &mut primitives, &mut payloads);
     }
 
     if !desc.action_label.is_empty() {
@@ -590,7 +588,12 @@ pub fn shape_and_emit_settings_expander(
         ));
         // 头部底部分隔线
         primitives.push(surface(
-            Rect::new(header_r.origin.x, header_r.max().y + 1.0, header_r.width(), 1.0),
+            Rect::new(
+                header_r.origin.x,
+                header_r.max().y + 1.0,
+                header_r.width(),
+                1.0,
+            ),
             0.0,
             Token::CONTROL_STROKE_SUBTLE,
             z + 1,
@@ -600,7 +603,12 @@ pub fn shape_and_emit_settings_expander(
             let item_r = desc.item_rect(idx);
             if idx > 0 {
                 primitives.push(surface(
-                    Rect::new(item_r.origin.x + 1.0, item_r.origin.y, item_r.width() - 2.0, 1.0),
+                    Rect::new(
+                        item_r.origin.x + 1.0,
+                        item_r.origin.y,
+                        item_r.width() - 2.0,
+                        1.0,
+                    ),
                     0.0,
                     Token::DIVIDER,
                     z + 1,
@@ -618,8 +626,7 @@ pub fn shape_and_emit_settings_expander(
                 Token::TEXT_SECONDARY
             };
             let item_has_desc = !item.description.is_empty();
-            let item_text_w =
-                (item_r.max().x - desc.padding[2] - item_text_left - 80.0).max(0.0);
+            let item_text_w = (item_r.max().x - desc.padding[2] - item_text_left - 80.0).max(0.0);
             let item_title_r = if item_has_desc {
                 Rect::new(item_text_left, item_r.origin.y + 8.0, item_text_w, 18.0)
             } else {
@@ -652,12 +659,8 @@ pub fn shape_and_emit_settings_expander(
             );
 
             if item_has_desc {
-                let item_desc_r = Rect::new(
-                    item_text_left,
-                    item_r.origin.y + 27.0,
-                    item_text_w,
-                    16.0,
-                );
+                let item_desc_r =
+                    Rect::new(item_text_left, item_r.origin.y + 27.0, item_text_w, 16.0);
                 let item_desc_quads = text_ctx.shape_line_styled(
                     &item.description,
                     item_desc_r,
@@ -781,7 +784,12 @@ impl UiWidget for SettingsExpanderDesc {
         if self.disabled {
             return false;
         }
-        let header_rect = Rect::new(rect.origin.x, rect.origin.y, rect.width(), self.header_height());
+        let header_rect = Rect::new(
+            rect.origin.x,
+            rect.origin.y,
+            rect.width(),
+            self.header_height(),
+        );
         match event {
             WidgetInputEvent::PointerDown { pos, .. } if header_rect.contains_point(*pos) => {
                 state.toggle();

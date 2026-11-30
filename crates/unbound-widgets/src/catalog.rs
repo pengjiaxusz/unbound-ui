@@ -1862,13 +1862,32 @@ where
         }
         WidgetCatalogId::RichTextBlock => {
             let desc = RichTextDesc::new(rect);
-            let document = parse_markdown("# Title\n\nMarkdown rendered as styled runs.");
-            let layout = desc.layout(&document, &[28.0, 20.0]);
-            let mut glyphs = shape("Rich Text Heading", Vec2::new(o.x + 12.0, o.y + 10.0), 17.0);
+            let md = concat!(
+                "# Release Notes v2.4\n\n",
+                "GPU-accelerated Markdown block with **bold**, `inline code`, and [links](https://example.com).\n\n",
+                "## Highlights\n",
+                "- Analytical SDF arcs and curves\n",
+                "- Multi-weight DirectWrite glyph runs\n",
+                "- Theme-aware surface and accent tokens",
+            );
+            let document = parse_markdown(md);
+            let layout = desc.layout(&document, &[28.0, 22.0, 24.0, 20.0, 20.0, 20.0]);
+            let mut glyphs = shape("Release Notes v2.4", Vec2::new(o.x + 12.0, o.y + 8.0), 16.5);
             glyphs.extend(shape(
-                "Markdown parsed into styled GPU glyph runs.",
-                Vec2::new(o.x + 12.0, o.y + 40.0),
-                13.0,
+                "GPU-accelerated Markdown with bold, inline code & links.",
+                Vec2::new(o.x + 12.0, o.y + 34.0),
+                12.5,
+            ));
+            glyphs.extend(shape("Highlights", Vec2::new(o.x + 12.0, o.y + 58.0), 14.0));
+            glyphs.extend(shape(
+                "• Analytical SDF arcs & curves",
+                Vec2::new(o.x + 16.0, o.y + 80.0),
+                12.0,
+            ));
+            glyphs.extend(shape(
+                "• Multi-weight DirectWrite glyph runs",
+                Vec2::new(o.x + 16.0, o.y + 98.0),
+                12.0,
             ));
             crate::rich_text::emit_rich_text(node, &desc, &document, &layout, &glyphs, state)
         }
@@ -2271,9 +2290,25 @@ where
         }
         WidgetCatalogId::TextBoxMultiline => {
             let desc = TextAreaDesc::new(rect);
-            let area = TextAreaState::with_text("one\ntwo");
-            let mut glyphs = shape("one", Vec2::new(o.x + 42.0, o.y + 10.0), 13.0);
-            glyphs.extend(shape("two", Vec2::new(o.x + 42.0, o.y + 30.0), 13.0));
+            let area = TextAreaState::with_text(
+                "First line: notes\nSecond line: metrics\nThird line: parity\nFourth line: ready",
+            );
+            let mut glyphs = shape("First line: notes", Vec2::new(o.x + 42.0, o.y + 10.0), 13.0);
+            glyphs.extend(shape(
+                "Second line: metrics",
+                Vec2::new(o.x + 42.0, o.y + 28.0),
+                13.0,
+            ));
+            glyphs.extend(shape(
+                "Third line: parity",
+                Vec2::new(o.x + 42.0, o.y + 46.0),
+                13.0,
+            ));
+            glyphs.extend(shape(
+                "Fourth line: ready",
+                Vec2::new(o.x + 42.0, o.y + 64.0),
+                13.0,
+            ));
             crate::text_area::emit_text_area(
                 node,
                 &desc,
@@ -3871,14 +3906,29 @@ where
         WidgetCatalogId::RichEditBox => {
             let is_composite = variant_idx % 2 == 1;
             if !is_composite {
-                let re_r = Rect::new(o.x, o.y, rect.size.x, rect.size.y.max(96.0));
+                let re_r = Rect::new(o.x, o.y, rect.size.x, rect.size.y.max(112.0));
                 let desc = crate::rich_edit_box::RichEditBoxDesc::new(re_r, "Rich text");
                 let editor = desc.editor_rect();
                 let mut glyphs = Vec::new();
                 glyphs.extend(shape(
-                    "Formatted document body",
+                    "Project Design Brief",
                     Vec2::new(editor.origin.x, editor.origin.y + 2.0),
-                    14.0,
+                    15.0,
+                ));
+                glyphs.extend(shape(
+                    "Supports bold, italic, underline and multi-line editing.",
+                    Vec2::new(editor.origin.x, editor.origin.y + 24.0),
+                    12.5,
+                ));
+                glyphs.extend(shape(
+                    "• Paragraph 1: Fluent WinUI 3 surface & focus ring",
+                    Vec2::new(editor.origin.x + 4.0, editor.origin.y + 44.0),
+                    12.0,
+                ));
+                glyphs.extend(shape(
+                    "• Paragraph 2: Undo/redo & clipboard integration",
+                    Vec2::new(editor.origin.x + 4.0, editor.origin.y + 62.0),
+                    12.0,
                 ));
                 crate::rich_edit_box::emit_rich_edit_box(node, &desc, state, &mut glyphs)
             } else {

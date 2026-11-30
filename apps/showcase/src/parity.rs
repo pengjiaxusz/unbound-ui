@@ -2698,7 +2698,7 @@ fn emit_case(
             ));
 
             // 3. 底部栏分隔线与主操作按钮（对齐 Catalog.cs：Padding 24,16,24,16 + MinWidth 120）
-            let footer_h = 64.0;
+            let footer_h = 66.0;
             let footer_y = dialog_r.max().y - footer_h;
             out.primitives.push(primitive::surface(
                 Rect::new(dialog_r.origin.x, footer_y, dialog_w, 1.0),

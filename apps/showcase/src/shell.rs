@@ -1585,6 +1585,8 @@ impl GalleryApp {
         );
         let nav_moving = self.nav_view.tick(dt, &nav_desc);
         let demo_moving = self.state.tick(dt);
+        let curtain_moving = self.state.active_page == PageId::Parity
+            && self.state.parity_inspector.tick_curtain(dt);
         let tooltip_hover = if !self.state.search.focused
             && !self.state.lang_dropdown_open
             && !self.state.zoom_dropdown_open
@@ -1615,10 +1617,10 @@ impl GalleryApp {
             self.state.bump();
         }
         let tooltip_pending = self.tooltip.delay().is_some() && !self.tooltip.visible();
-        if nav_moving || demo_moving {
+        if nav_moving || demo_moving || curtain_moving {
             self.state.bump();
         }
-        nav_moving || demo_moving || tooltip_changed || tooltip_pending
+        nav_moving || demo_moving || curtain_moving || tooltip_changed || tooltip_pending
     }
 
     /// 根据最新悬停节点同步壳层 Tooltip 延迟状态机与 `TimerQueue` 单次唤醒定时器（ADR-0035）。
@@ -2470,7 +2472,7 @@ impl GalleryApp {
         }
         if self.state.active_page == PageId::Parity && !modifiers.control {
             match key {
-                PlatformKey::Named(name) if name == "ArrowDown" => {
+                PlatformKey::Named(name) if name == "ArrowDown" || name == "ArrowRight" => {
                     if let Some(report) = self.state.demo.parity_report.as_ref() {
                         if self.state.parity_inspector.step_selection(
                             report,
@@ -2482,7 +2484,7 @@ impl GalleryApp {
                     }
                     return;
                 }
-                PlatformKey::Named(name) if name == "ArrowUp" => {
+                PlatformKey::Named(name) if name == "ArrowUp" || name == "ArrowLeft" => {
                     if let Some(report) = self.state.demo.parity_report.as_ref() {
                         if self.state.parity_inspector.step_selection(
                             report,
@@ -3202,9 +3204,10 @@ impl GalleryApp {
             PageId::Parity => {
                 use pages::parity_report::{
                     ParityStatusFilter, ParityViewMode, BACKDROP_FILTER_PART, CASE_ROW_BASE,
-                    CURTAIN_LOCK_PART, CURTAIN_STAGE_PART, OVERLAY_SOURCE_BASE, OVERLAY_SPLIT_BASE,
-                    REFRESH_PART, RESET_FILTER_PART, SORT_MODE_PART, STATUS_FILTER_BASE,
-                    THEME_FILTER_PART, VIEW_MODE_BASE, ZOOM_BASE,
+                    CURTAIN_AUTO_PART, CURTAIN_DIR_PART, CURTAIN_LOCK_PART, CURTAIN_STAGE_PART,
+                    DISABLED_TOGGLE_PART, OVERLAY_SOURCE_BASE, OVERLAY_SPLIT_BASE, REFRESH_PART,
+                    RESET_FILTER_PART, SORT_MODE_PART, STATUS_FILTER_BASE, THEME_FILTER_PART,
+                    VIEW_MODE_BASE, ZOOM_BASE,
                 };
                 if part == REFRESH_PART {
                     self.state.demo.parity_reload = true;
@@ -3230,6 +3233,28 @@ impl GalleryApp {
                     self.state.parity_inspector.sort_mode =
                         self.state.parity_inspector.sort_mode.toggled();
                     self.state.bump();
+                } else if part == DISABLED_TOGGLE_PART {
+                    let next = !self.state.parity_inspector.show_disabled;
+                    self.state.parity_inspector.show_disabled = next;
+                    self.state.parity_inspector.list_scroll = 0.0;
+                    if let (Some(report), Some(cur_name)) = (
+                        self.state.demo.parity_report.as_ref(),
+                        self.state.parity_inspector.selected_case.clone(),
+                    ) {
+                        if let Some(cur) = report.cases.iter().find(|c| c.name == cur_name) {
+                            let target_state = if next { "disabled" } else { "normal" };
+                            if let Some(matched) = report.cases.iter().find(|c| {
+                                c.control == cur.control
+                                    && c.theme == cur.theme
+                                    && c.backdrop == cur.backdrop
+                                    && c.state == target_state
+                            }) {
+                                self.state.parity_inspector.selected_case =
+                                    Some(matched.name.clone());
+                            }
+                        }
+                    }
+                    self.state.bump();
                 } else if part == RESET_FILTER_PART {
                     self.state.parity_inspector.reset_filters();
                     self.state.bump();
@@ -3245,6 +3270,17 @@ impl GalleryApp {
                 } else if part == CURTAIN_STAGE_PART || part == CURTAIN_LOCK_PART {
                     self.state.parity_inspector.curtain_locked =
                         !self.state.parity_inspector.curtain_locked;
+                    self.state.bump();
+                } else if part == CURTAIN_AUTO_PART {
+                    self.state.parity_inspector.curtain_auto_sweep =
+                        !self.state.parity_inspector.curtain_auto_sweep;
+                    if self.state.parity_inspector.curtain_auto_sweep {
+                        self.state.parity_inspector.curtain_locked = false;
+                    }
+                    self.state.bump();
+                } else if part == CURTAIN_DIR_PART {
+                    self.state.parity_inspector.curtain_vertical =
+                        !self.state.parity_inspector.curtain_vertical;
                     self.state.bump();
                 } else if (OVERLAY_SOURCE_BASE..OVERLAY_SOURCE_BASE + 2).contains(&part) {
                     self.state.parity_inspector.overlay_show_heatmap =

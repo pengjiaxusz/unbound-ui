@@ -40,6 +40,8 @@ pub enum PrimType {
     ProceduralGrid = 8,
     /// 任意填充三角形（顶点存放在 `GpuPayload::{p0, p1, p2}`，供任意多边形三角剖分使用）。
     Triangle = 9,
+    /// 单图元解析圆弧（圆心、半径、中心角与半扫角存放在 `GpuPayload`，无分段接缝）。
+    Arc = 10,
 }
 
 impl PrimType {
@@ -55,6 +57,7 @@ impl PrimType {
             7 => Self::Line,
             8 => Self::ProceduralGrid,
             9 => Self::Triangle,
+            10 => Self::Arc,
             _ => Self::RoundedRect,
         }
     }
@@ -571,6 +574,28 @@ impl GpuPayload {
             p0,
             p1,
             p2,
+            line_width,
+            extra: 0,
+            flags: 0,
+            _reserved: [0; 3],
+        }
+    }
+
+    /// 构造单图元解析圆弧载荷（局部坐标圆心、`[radius, line_width]`、`[mid_angle, half_aperture]`）。
+    #[must_use]
+    pub fn arc(
+        center: [f32; 2],
+        radius: f32,
+        start_angle: f32,
+        sweep_angle: f32,
+        line_width: f32,
+    ) -> Self {
+        let mid_angle = start_angle + sweep_angle * 0.5;
+        let half_aperture = (sweep_angle.abs() * 0.5).min(std::f32::consts::PI);
+        Self {
+            p0: center,
+            p1: [radius, line_width],
+            p2: [mid_angle, half_aperture],
             line_width,
             extra: 0,
             flags: 0,
