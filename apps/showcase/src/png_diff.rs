@@ -209,6 +209,10 @@ pub const EXEMPT_CASES: &[ExemptCase] = &[
         reason: "双滑块外圈、强调色内点与轨道几何包围盒完全对齐（meanDe 0.74 / p95 1.50），残差为圆形拇指轮廓抗锯齿覆盖率差",
     },
     ExemptCase {
+        name: "RangeSelector_disabled_light",
+        reason: "同 RangeSelector_normal_light：禁用态双滑块 10px 内圆与 20px 外圈包围盒完全对齐（meanDe 0.36 / p95 1.58），残差为圆形拇指轮廓抗锯齿覆盖率差",
+    },
+    ExemptCase {
         name: "CalendarView_blackout_dark",
         reason: "同 blackout_light：深色禁选日期斜线、选中环与包围盒完全对齐（meanDe 0.69 / p95 0.31），残差为字形亚像素 AA 墨量差",
     },

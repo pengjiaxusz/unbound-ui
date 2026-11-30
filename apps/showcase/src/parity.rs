@@ -2711,7 +2711,7 @@ fn emit_case(
             let btn_h = 32.0;
             let btn_r = Rect::new(
                 dialog_r.max().x - 25.0 - btn_w,
-                footer_y + (footer_h - btn_h) * 0.5 - 1.0,
+                footer_y + 17.0,
                 btn_w,
                 btn_h,
             );
