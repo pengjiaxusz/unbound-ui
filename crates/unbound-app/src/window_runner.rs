@@ -259,6 +259,8 @@ pub struct WindowedRunner<A: Application> {
             unbound_gpu::TextureAddressMode,
         ),
     >,
+    /// 外部纹理与视频表面零拷贝 GPU 高斯模糊槽位复用跟踪器。
+    blur_tracker: unbound_gpu::TextureBlurSlotTracker,
     /// 非 BC7 硬件降级路径下的 RGBA8 图集页缓冲：`page_id -> (bindless_slot, rgba_canvas)`。
     bc7_fallback_pages: FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     /// 非 BC7 硬件降级路径下的独立大图外部槽映射：`asset_id -> bindless_slot`。
@@ -354,6 +356,7 @@ impl<A: Application> WindowedRunner<A> {
             frame_metrics: None,
             appearance: WindowAppearance::new(),
             external_gpu_slots: FxHashMap::default(),
+            blur_tracker: unbound_gpu::TextureBlurSlotTracker::new(),
             bc7_fallback_pages: FxHashMap::default(),
             bc7_fallback_standalone: FxHashMap::default(),
             primary_window_id: None,
@@ -950,6 +953,12 @@ impl<A: Application> WindowedRunner<A> {
                         }
                         needs_redraw = true;
                     } else {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.destroy_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
                         if let Err(error) = renderer.destroy_external_texture(slot) {
                             eprintln!(
                                 "[unbound-app] Could not destroy resized external texture {handle:?} (slot {slot}): {error:?}"
@@ -1004,6 +1013,12 @@ impl<A: Application> WindowedRunner<A> {
                 }
                 ExternalTextureOp::Release { handle } => {
                     if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.destroy_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
                         if let Err(error) = renderer.destroy_external_texture(slot) {
                             eprintln!(
                                 "[unbound-app] Could not destroy external texture {handle:?} (slot {slot}): {error:?}"
@@ -1045,6 +1060,12 @@ impl<A: Application> WindowedRunner<A> {
                             result.vram_bytes,
                         );
                         if let Some(stale_slot) = old_slot {
+                            if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot) {
+                                let _ = renderer.destroy_external_texture(blur_slot);
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_blurred_texture_slot(stale_slot, None);
+                            }
                             if let Err(error) = renderer.destroy_video_surface(stale_slot) {
                                 eprintln!(
                                     "[unbound-app] Could not destroy previous video surface {handle:?} (slot {stale_slot}): {error:?}"
@@ -1063,6 +1084,12 @@ impl<A: Application> WindowedRunner<A> {
                     }
                 },
                 VideoSurfaceOp::Evict { handle, slot } => {
+                    if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                        let _ = renderer.destroy_external_texture(blur_slot);
+                        self.runtime
+                            .asset_hub_mut()
+                            .commit_blurred_texture_slot(slot, None);
+                    }
                     if let Err(error) = renderer.destroy_video_surface(slot) {
                         eprintln!(
                             "[unbound-app] Could not destroy evicted video surface {handle:?} (slot {slot}): {error:?}"
@@ -1072,6 +1099,12 @@ impl<A: Application> WindowedRunner<A> {
                 }
                 VideoSurfaceOp::Release { handle, slot } => {
                     if let Some(slot) = slot {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.destroy_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
                         if let Err(error) = renderer.destroy_video_surface(slot) {
                             eprintln!(
                                 "[unbound-app] Could not destroy released video surface {handle:?} (slot {slot}): {error:?}"
@@ -1088,6 +1121,30 @@ impl<A: Application> WindowedRunner<A> {
     }
 
     /// 同步本帧活跃的 3D 视口离屏渲染目标、暂停未挂载/零尺寸视口，并回写 Bindless 槽位及派发计数。
+    /// 执行本帧外部纹理与视频表面的零拷贝 GPU 高斯模糊 Pass 并缓存输出槽位。
+    fn process_texture_blurs(
+        &mut self,
+        requests: &[crate::TextureBlurRequest],
+        window: &NativeWindow,
+    ) {
+        if requests.is_empty() {
+            return;
+        }
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        let slot_changed = crate::process_texture_blurs(
+            renderer,
+            &mut self.blur_tracker,
+            self.runtime.asset_hub_mut(),
+            requests,
+        );
+        if slot_changed {
+            self.runtime.invalidate();
+            window.request_redraw();
+        }
+    }
+
     fn sync_viewports_3d(
         &mut self,
         entries: &[crate::Viewport3DFrameEntry],
@@ -1373,6 +1430,7 @@ impl<A: Application> WindowedRunner<A> {
 
     fn destroy_vulkan(&mut self) {
         self.external_gpu_slots.clear();
+        self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
         self.bc7_fallback_pages.clear();
         self.bc7_fallback_standalone.clear();
         self.runtime
@@ -1405,6 +1463,7 @@ impl<A: Application> WindowedRunner<A> {
         // `ERROR_NATIVE_WINDOW_IN_USE_KHR`。必须先销毁子对象，再让持有设备的
         // renderer 拆除设备本身。
         self.external_gpu_slots.clear();
+        self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
         self.bc7_fallback_pages.clear();
         self.bc7_fallback_standalone.clear();
         self.runtime
@@ -2083,6 +2142,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
 
         self.process_external_texture_ops(report.external_texture_ops, window);
         self.process_video_surface_ops(report.video_surface_ops, window);
+        self.process_texture_blurs(&report.texture_blurs, window);
         self.sync_viewports_3d(&report.viewports_3d, window);
         self.process_bc7_ops(report.bc7_ops, window);
 

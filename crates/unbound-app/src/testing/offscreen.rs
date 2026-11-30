@@ -272,6 +272,7 @@ pub struct OffscreenTestHarness<A: Application> {
             unbound_gpu::TextureAddressMode,
         ),
     >,
+    blur_tracker: unbound_gpu::TextureBlurSlotTracker,
     bc7_fallback_pages: FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     bc7_fallback_standalone: FxHashMap<AssetId, u32>,
     scene_generation: u64,
@@ -327,6 +328,7 @@ impl<A: Application> OffscreenTestHarness<A> {
             theme_driver,
             on_before_render: None,
             external_gpu_slots: FxHashMap::default(),
+            blur_tracker: unbound_gpu::TextureBlurSlotTracker::new(),
             bc7_fallback_pages: FxHashMap::default(),
             bc7_fallback_standalone: FxHashMap::default(),
             scene_generation: 0,
@@ -465,6 +467,12 @@ impl<A: Application> OffscreenTestHarness<A> {
                 &mut renderer,
                 std::mem::take(&mut report.video_surface_ops),
             );
+            needs_rebuild |= crate::process_texture_blurs(
+                &mut renderer,
+                &mut self.blur_tracker,
+                self.runtime.asset_hub_mut(),
+                &report.texture_blurs,
+            );
             needs_rebuild |= self.sync_viewports_3d(&mut renderer, &report.viewports_3d);
             needs_rebuild |=
                 self.process_bc7_ops(&mut renderer, std::mem::take(&mut report.bc7_ops));
@@ -490,6 +498,12 @@ impl<A: Application> OffscreenTestHarness<A> {
                 );
                 let _ =
                     self.process_video_surface_ops(&mut renderer, follow.video_surface_ops.clone());
+                let _ = crate::process_texture_blurs(
+                    &mut renderer,
+                    &mut self.blur_tracker,
+                    self.runtime.asset_hub_mut(),
+                    &follow.texture_blurs,
+                );
                 let _ = self.sync_viewports_3d(&mut renderer, &follow.viewports_3d);
                 let _ = self.process_bc7_ops(&mut renderer, follow.bc7_ops.clone());
                 report = follow;
@@ -606,6 +620,12 @@ impl<A: Application> OffscreenTestHarness<A> {
                         }
                         needs_rebuild = true;
                     } else {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.destroy_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
                         let _ = renderer.destroy_external_texture(slot);
                         self.external_gpu_slots.remove(&handle);
                         let desc = ManagedExternalTextureDesc::new(width, height, srgb)
@@ -650,6 +670,12 @@ impl<A: Application> OffscreenTestHarness<A> {
                 }
                 ExternalTextureOp::Release { handle } => {
                     if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.destroy_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
                         let _ = renderer.destroy_external_texture(slot);
                     }
                 }
@@ -681,6 +707,12 @@ impl<A: Application> OffscreenTestHarness<A> {
                             result.vram_bytes,
                         );
                         if let Some(stale_slot) = old_slot {
+                            if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot) {
+                                let _ = renderer.destroy_external_texture(blur_slot);
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_blurred_texture_slot(stale_slot, None);
+                            }
                             let _ = renderer.destroy_video_surface(stale_slot);
                         }
                         if target_slot != Some(result.slot) {
@@ -689,11 +721,23 @@ impl<A: Application> OffscreenTestHarness<A> {
                     }
                 }
                 VideoSurfaceOp::Evict { slot, .. } => {
+                    if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                        let _ = renderer.destroy_external_texture(blur_slot);
+                        self.runtime
+                            .asset_hub_mut()
+                            .commit_blurred_texture_slot(slot, None);
+                    }
                     let _ = renderer.destroy_video_surface(slot);
                     needs_rebuild = true;
                 }
                 VideoSurfaceOp::Release { slot, .. } => {
                     if let Some(slot) = slot {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.destroy_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
                         let _ = renderer.destroy_video_surface(slot);
                     }
                 }
