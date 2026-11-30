@@ -6,15 +6,19 @@
 
 use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use crate::control_plane::{
     decode_base64, list_active_manifests, remove_manifest, resolve_instances_dir,
-    select_manifest_with_path, ControlStatus, InstanceManifest, NodeSnapshot, TreeSnapshot,
-    WindowSummary,
+    select_manifest_with_path, ControlStatus, DndInjectSpec, DndIntegrityLevelSpec,
+    DndInterruptSpec, DndPayloadSpec, InstanceManifest, NodeSnapshot, TreeSnapshot, WindowSummary,
+};
+use crate::gesture::{
+    DragDiagnosticsSnapshot, DragModifiersSnapshot, GesturePointerButton, SemanticAnchor,
+    SemanticAnchorTarget, StagedGestureAction,
 };
 
 /// 控制端连接选项。
@@ -166,11 +170,12 @@ fn execute_ctl_subcommand(
                 let status: ControlStatus =
                     serde_json::from_value(val).map_err(|e| format!("invalid status: {e}"))?;
                 println!(
-                    "app={} pid={} addr={} headless={} auth={} windows={} uptime_ms={}",
+                    "app={} pid={} addr={} headless={} offscreen={} auth={} windows={} uptime_ms={}",
                     status.app_name,
                     status.pid,
                     status.addr,
                     status.headless,
+                    status.offscreen,
                     !status.no_auth,
                     status.windows.len(),
                     status.uptime_ms
@@ -334,14 +339,24 @@ fn execute_ctl_subcommand(
             println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
         }
         "screenshot" => {
-            let path = with_window_query("/screenshot", opts.window.as_deref());
+            let parsed = parse_screenshot_args(tail).map_err(CtlCallError::from)?;
+            let path = build_screenshot_path(opts.window.as_deref(), parsed.desktop);
             let val = http_call(endpoint, "GET", &path, None)?;
-            let out_file = tail.first();
-            if let Some(file_path) = out_file {
+            if let Some(ref file_path) = parsed.out_file {
                 let b64 = val["base64"]
                     .as_str()
                     .ok_or_else(|| "missing base64 screenshot data".to_owned())?;
                 let bytes = decode_base64(b64)?;
+                if let Some(parent) = Path::new(file_path).parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent).map_err(|e| {
+                            format!(
+                                "failed to create screenshot dir `{}`: {e}",
+                                parent.display()
+                            )
+                        })?;
+                    }
+                }
                 std::fs::write(file_path, bytes)
                     .map_err(|e| format!("failed to write screenshot `{file_path}`: {e}"))?;
             }
@@ -350,13 +365,117 @@ fn execute_ctl_subcommand(
             } else {
                 let w = val["width"].as_u64().unwrap_or(0);
                 let h = val["height"].as_u64().unwrap_or(0);
-                match out_file {
-                    Some(p) => println!("saved {w}x{h} png -> {p}"),
+                let scope_tag = if parsed.desktop { "desktop png" } else { "png" };
+                match parsed.out_file.as_deref() {
+                    Some(p) => println!("saved {w}x{h} {scope_tag} -> {p}"),
                     None => println!(
-                        "captured {w}x{h} png ({} bytes base64)",
+                        "captured {w}x{h} {scope_tag} ({} bytes base64)",
                         val["base64"].as_str().map_or(0, str::len)
                     ),
                 }
+            }
+        }
+        "gesture" => {
+            let parsed = parse_gesture_args(tail).map_err(CtlCallError::from)?;
+            let val = if matches!(parsed.action, StagedGestureAction::Status) {
+                let path = with_window_query("/gesture/status", opts.window.as_deref());
+                http_call(endpoint, "GET", &path, None)?
+            } else {
+                let mut body = json!({
+                    "action": parsed.action,
+                    "allowRawCoords": parsed.allow_raw_coords,
+                });
+                if let Some(ref w) = opts.window {
+                    body["window"] = json!(w);
+                }
+                http_call(endpoint, "POST", "/gesture", Some(&body))?
+            };
+            if let Some(ref dump_dir) = parsed.dump_dir {
+                dump_gesture_evidence(
+                    endpoint,
+                    opts,
+                    dump_dir,
+                    parsed.subcommand,
+                    parsed.desktop,
+                    &val,
+                )
+                .map_err(CtlCallError::from)?;
+            }
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let action = val["action"].as_str().unwrap_or(parsed.subcommand);
+                let session = val["sessionId"].as_str().unwrap_or("-");
+                let active = val["active"].as_bool().unwrap_or(false);
+                let px = val["pointer"][0].as_f64().unwrap_or(0.0);
+                let py = val["pointer"][1].as_f64().unwrap_or(0.0);
+                let frames = val["framesStepped"].as_u64().unwrap_or(0);
+                println!(
+                    "ok action={action} session={session} active={active} pointer=[{px:.1},{py:.1}] frames={frames}"
+                );
+            }
+        }
+        "dnd" => {
+            let spec = parse_dnd_args(tail).map_err(CtlCallError::from)?;
+            let mut body = json!({ "dnd": spec });
+            if let Some(ref w) = opts.window {
+                body["window"] = json!(w);
+            }
+            let val = http_call(endpoint, "POST", "/dnd", Some(&body))?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                println!(
+                    "ok kind={} il={} occluded={} pending_drops={} pending_interrupts={}",
+                    val["kind"].as_str().unwrap_or("-"),
+                    val["processIntegrity"].as_str().unwrap_or("-"),
+                    val["occludedByExternal"].as_bool().unwrap_or(false),
+                    val["pendingDropEvents"].as_u64().unwrap_or(0),
+                    val["pendingInterrupts"].as_u64().unwrap_or(0),
+                );
+            }
+        }
+        "clock" => {
+            let ms = parse_clock_args(tail).map_err(CtlCallError::from)?;
+            let mut body = json!({ "ms": ms });
+            if let Some(ref w) = opts.window {
+                body["window"] = json!(w);
+            }
+            let val = http_call(endpoint, "POST", "/clock/advance", Some(&body))?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                println!(
+                    "ok mode={} requested_ms={} steps={} now_ms={}",
+                    val["mode"].as_str().unwrap_or("-"),
+                    val["requestedMs"].as_u64().unwrap_or(ms),
+                    val["steps"].as_u64().unwrap_or(0),
+                    val["nowMs"].as_u64().unwrap_or(0),
+                );
+            }
+        }
+        "drag" => {
+            let sub = tail.first().map(String::as_str).unwrap_or("");
+            if sub != "status" {
+                return Err(CtlCallError::from("usage: ctl drag status".to_owned()));
+            }
+            let path = with_window_query("/drag/status", opts.window.as_deref());
+            let val = http_call(endpoint, "GET", &path, None)?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let snap: DragDiagnosticsSnapshot =
+                    serde_json::from_value(val).map_err(|e| format!("invalid drag status: {e}"))?;
+                println!(
+                    "session={} drag={} pointer=[{:.1},{:.1}] hit_window={} occluded={}",
+                    snap.session_id.as_deref().unwrap_or("-"),
+                    snap.active_drag_kind.as_deref().unwrap_or("-"),
+                    snap.pointer_screen[0],
+                    snap.pointer_screen[1],
+                    snap.hit_window
+                        .map_or_else(|| "-".to_owned(), |id| id.to_string()),
+                    snap.occluded_by_external,
+                );
             }
         }
         "repro" => {
@@ -374,6 +493,616 @@ fn execute_ctl_subcommand(
     }
 
     Ok(())
+}
+
+struct ParsedScreenshotCli {
+    desktop: bool,
+    out_file: Option<String>,
+}
+
+fn parse_screenshot_args(args: &[String]) -> Result<ParsedScreenshotCli, String> {
+    let mut desktop = false;
+    let mut out_file: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--desktop" => desktop = true,
+            other if other.starts_with('-') => {
+                return Err(format!("unknown screenshot flag `{other}`"));
+            }
+            other if out_file.is_none() => out_file = Some(other.to_owned()),
+            other => {
+                return Err(format!(
+                    "unexpected extra argument `{other}` (usage: ctl screenshot [--desktop] [<out.png>])"
+                ));
+            }
+        }
+    }
+    Ok(ParsedScreenshotCli { desktop, out_file })
+}
+
+struct ParsedGestureCli {
+    subcommand: &'static str,
+    action: StagedGestureAction,
+    allow_raw_coords: bool,
+    dump_dir: Option<PathBuf>,
+    desktop: bool,
+}
+
+fn parse_gesture_args(args: &[String]) -> Result<ParsedGestureCli, String> {
+    let sub = args.first().map(String::as_str).unwrap_or("");
+    let flags = args.get(1..).unwrap_or_default();
+
+    let mut dump_dir: Option<PathBuf> = None;
+    let mut desktop = false;
+    let mut allow_raw_coords = false;
+    let mut node_id: Option<u64> = None;
+    let mut anchor = SemanticAnchor::Center;
+    let mut offset_dp = [0.0f32, 0.0f32];
+    let mut outside_window: Option<u64> = None;
+    let mut raw_window: Option<u64> = None;
+    let mut dx: Option<f32> = None;
+    let mut dy: Option<f32> = None;
+    let mut x: Option<f32> = None;
+    let mut y: Option<f32> = None;
+    let mut steps: usize = 4;
+    let mut ms: Option<u64> = None;
+    let mut button = GesturePointerButton::Left;
+    let mut alt = false;
+    let mut ctrl = false;
+    let mut shift = false;
+    let mut meta = false;
+    let mut key: Option<String> = None;
+    let mut pressed = true;
+    let mut wheel: Option<[f32; 2]> = None;
+
+    let mut i = 0;
+    while i < flags.len() {
+        match flags[i].as_str() {
+            "--dump-dir" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--dump-dir requires a directory path")?;
+                dump_dir = Some(PathBuf::from(v));
+            }
+            "--desktop" => desktop = true,
+            "--allow-raw-coords" => allow_raw_coords = true,
+            "--node" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--node requires a node id")?;
+                node_id = Some(
+                    v.parse::<u64>()
+                        .map_err(|_| format!("invalid --node `{v}`"))?,
+                );
+            }
+            "--anchor" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--anchor requires a value")?;
+                anchor = SemanticAnchor::parse(v)?;
+            }
+            "--offset" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--offset requires `dx,dy`")?;
+                offset_dp = parse_f32_pair(v, "--offset")?;
+            }
+            "--outside-window" => {
+                i += 1;
+                let v = flags
+                    .get(i)
+                    .ok_or("--outside-window requires a window id")?;
+                outside_window = Some(
+                    v.parse::<u64>()
+                        .map_err(|_| format!("invalid --outside-window `{v}`"))?,
+                );
+            }
+            "--raw-window" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--raw-window requires a window id")?;
+                raw_window = Some(
+                    v.parse::<u64>()
+                        .map_err(|_| format!("invalid --raw-window `{v}`"))?,
+                );
+            }
+            "--dx" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--dx requires a number")?;
+                dx = Some(
+                    v.parse::<f32>()
+                        .map_err(|_| format!("invalid --dx `{v}`"))?,
+                );
+            }
+            "--dy" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--dy requires a number")?;
+                dy = Some(
+                    v.parse::<f32>()
+                        .map_err(|_| format!("invalid --dy `{v}`"))?,
+                );
+            }
+            "--x" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--x requires a number")?;
+                x = Some(v.parse::<f32>().map_err(|_| format!("invalid --x `{v}`"))?);
+            }
+            "--y" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--y requires a number")?;
+                y = Some(v.parse::<f32>().map_err(|_| format!("invalid --y `{v}`"))?);
+            }
+            "--steps" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--steps requires an integer")?;
+                steps = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --steps `{v}`"))?;
+            }
+            "--ms" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--ms requires an integer")?;
+                ms = Some(
+                    v.parse::<u64>()
+                        .map_err(|_| format!("invalid --ms `{v}`"))?,
+                );
+            }
+            "--button" => {
+                i += 1;
+                let v = flags
+                    .get(i)
+                    .ok_or("--button requires `left|right|middle`")?;
+                button = match v.to_ascii_lowercase().as_str() {
+                    "left" => GesturePointerButton::Left,
+                    "right" => GesturePointerButton::Right,
+                    "middle" => GesturePointerButton::Middle,
+                    _ => return Err(format!("invalid --button `{v}`")),
+                };
+            }
+            "--alt" => {
+                let (val, consumed) = parse_optional_bool_flag(flags.get(i + 1));
+                alt = val;
+                if consumed {
+                    i += 1;
+                }
+            }
+            "--ctrl" => {
+                let (val, consumed) = parse_optional_bool_flag(flags.get(i + 1));
+                ctrl = val;
+                if consumed {
+                    i += 1;
+                }
+            }
+            "--shift" => {
+                let (val, consumed) = parse_optional_bool_flag(flags.get(i + 1));
+                shift = val;
+                if consumed {
+                    i += 1;
+                }
+            }
+            "--meta" => {
+                let (val, consumed) = parse_optional_bool_flag(flags.get(i + 1));
+                meta = val;
+                if consumed {
+                    i += 1;
+                }
+            }
+            "--key" => {
+                i += 1;
+                key = Some(flags.get(i).ok_or("--key requires a key name")?.clone());
+            }
+            "--pressed" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--pressed requires `true|false`")?;
+                pressed = parse_bool_strict(v, "--pressed")?;
+            }
+            "--wheel" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--wheel requires `dx,dy`")?;
+                wheel = Some(parse_f32_pair(v, "--wheel")?);
+            }
+            other => return Err(format!("unknown gesture flag `{other}`")),
+        }
+        i += 1;
+    }
+
+    let build_target = || -> Result<SemanticAnchorTarget, String> {
+        let mut count = 0u8;
+        if node_id.is_some() {
+            count += 1;
+        }
+        if outside_window.is_some() {
+            count += 1;
+        }
+        if raw_window.is_some() {
+            count += 1;
+        }
+        if count == 0 {
+            return Err(
+                "missing gesture target: provide `--node <id>`, `--outside-window <id>`, or `--raw-window <id> --x <x> --y <y> --allow-raw-coords`"
+                    .to_owned(),
+            );
+        }
+        if count > 1 {
+            return Err(
+                "ambiguous gesture target: specify only one of `--node`, `--outside-window`, or `--raw-window`"
+                    .to_owned(),
+            );
+        }
+        if let Some(node) = node_id {
+            return Ok(SemanticAnchorTarget::Node {
+                node,
+                anchor,
+                offset_dp,
+                window: None,
+            });
+        }
+        if let Some(win) = outside_window {
+            return Ok(SemanticAnchorTarget::OutsideWindow {
+                window: win,
+                dx: dx.unwrap_or(0.0),
+                dy: dy.unwrap_or(0.0),
+            });
+        }
+        let win = raw_window.expect("checked above");
+        let px = x.ok_or("--raw-window requires `--x <x>`")?;
+        let py = y.ok_or("--raw-window requires `--y <y>`")?;
+        Ok(SemanticAnchorTarget::RawWindowPoint {
+            window: win,
+            x: px,
+            y: py,
+        })
+    };
+
+    let (subcommand, action) = match sub {
+        "begin" => (
+            "begin",
+            StagedGestureAction::Begin {
+                target: build_target()?,
+                button,
+            },
+        ),
+        "move" => (
+            "move",
+            StagedGestureAction::Move {
+                target: build_target()?,
+                steps,
+            },
+        ),
+        "hover" => {
+            let duration = ms.ok_or("usage: ctl gesture hover --ms <N>")?;
+            ("hover", StagedGestureAction::Hover { ms: duration })
+        }
+        "modifier" => (
+            "modifier",
+            StagedGestureAction::Modifier {
+                alt,
+                ctrl,
+                shift,
+                meta,
+            },
+        ),
+        "key" => {
+            let k = key.ok_or("usage: ctl gesture key --key <k> [--pressed <bool>]")?;
+            ("key", StagedGestureAction::Key { key: k, pressed })
+        }
+        "wheel" => {
+            let [wx, wy] = wheel.unwrap_or([dx.unwrap_or(0.0), dy.unwrap_or(0.0)]);
+            ("wheel", StagedGestureAction::Wheel { dx: wx, dy: wy })
+        }
+        "commit" => ("commit", StagedGestureAction::Commit),
+        "cancel" => ("cancel", StagedGestureAction::Cancel),
+        "status" => ("status", StagedGestureAction::Status),
+        _ => {
+            return Err(
+                "usage: ctl gesture <begin|move|hover|modifier|key|wheel|commit|cancel|status> [flags...]"
+                    .to_owned(),
+            );
+        }
+    };
+
+    Ok(ParsedGestureCli {
+        subcommand,
+        action,
+        allow_raw_coords,
+        dump_dir,
+        desktop,
+    })
+}
+
+fn dump_gesture_evidence(
+    endpoint: &ResolvedEndpoint,
+    opts: &CtlConnectionOptions,
+    dump_dir: &Path,
+    subcommand: &str,
+    desktop: bool,
+    step_json: &Value,
+) -> Result<(), String> {
+    std::fs::create_dir_all(dump_dir)
+        .map_err(|e| format!("failed to create dump dir `{}`: {e}", dump_dir.display()))?;
+    let next_index = next_dump_step_index(dump_dir);
+    let stem = format!("step-{next_index:03}-{subcommand}");
+    let mut dump_json = step_json.clone();
+
+    // 若目标窗口/离屏宿主支持帧回读截图，同步落盘同序号瞬态截图（不支持时静默跳过，不阻塞诊断 JSON）。
+    let shot_path = build_screenshot_path(opts.window.as_deref(), desktop);
+    if let Ok(shot_val) = http_call(endpoint, "GET", &shot_path, None) {
+        if let Some(b64) = shot_val["base64"].as_str() {
+            if let Ok(png_bytes) = decode_base64(b64) {
+                let png_name = format!("{stem}.png");
+                let png_path = dump_dir.join(&png_name);
+                if std::fs::write(&png_path, png_bytes).is_ok() {
+                    if let Some(obj) = dump_json.as_object_mut() {
+                        obj.insert("pngFile".to_owned(), json!(png_name));
+                    }
+                }
+            }
+        }
+        if let Some(obj) = dump_json.as_object_mut() {
+            if let Some(scope) = shot_val.get("scope").and_then(Value::as_str) {
+                obj.insert("screenshotScope".to_owned(), json!(scope));
+            }
+            if let Some(meta) = shot_val.get("desktopMetadata").filter(|v| !v.is_null()) {
+                obj.insert("desktopMetadata".to_owned(), meta.clone());
+            }
+        }
+    }
+
+    let json_path = dump_dir.join(format!("{stem}.json"));
+    let serialized = serde_json::to_string_pretty(&dump_json).unwrap_or_else(|_| "{}".to_owned());
+    std::fs::write(&json_path, serialized).map_err(|e| {
+        format!(
+            "failed to write gesture dump `{}`: {e}",
+            json_path.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn next_dump_step_index(dump_dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dump_dir) else {
+        return 1;
+    };
+    let mut max_idx = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if let Some(rest) = name_str.strip_prefix("step-") {
+            if let Some((num_part, _)) = rest.split_once('-') {
+                if let Ok(idx) = num_part.parse::<usize>() {
+                    max_idx = max_idx.max(idx);
+                }
+            }
+        }
+    }
+    max_idx + 1
+}
+
+fn parse_dnd_args(args: &[String]) -> Result<DndInjectSpec, String> {
+    let sub = args.first().map(String::as_str).unwrap_or("");
+    let flags = args.get(1..).unwrap_or_default();
+
+    let mut files: Vec<String> = Vec::new();
+    let mut text: Option<String> = None;
+    let mut url: Option<String> = None;
+    let mut integrity: Option<DndIntegrityLevelSpec> = None;
+    let mut occluded: Option<bool> = None;
+    let mut x: i32 = 0;
+    let mut y: i32 = 0;
+    let mut modifiers = DragModifiersSnapshot::default();
+    let mut interrupt: Option<DndInterruptSpec> = None;
+    let mut to_external_process = true;
+    let mut target_process_id: Option<u32> = None;
+
+    let mut i = 0;
+    while i < flags.len() {
+        match flags[i].as_str() {
+            "--files" => {
+                i += 1;
+                let v = flags
+                    .get(i)
+                    .ok_or("--files requires comma-separated paths")?;
+                for part in v.split(',') {
+                    let trimmed = part.trim();
+                    if !trimmed.is_empty() {
+                        files.push(trimmed.to_owned());
+                    }
+                }
+            }
+            "--text" => {
+                i += 1;
+                text = Some(flags.get(i).ok_or("--text requires a value")?.clone());
+            }
+            "--url" => {
+                i += 1;
+                url = Some(flags.get(i).ok_or("--url requires a value")?.clone());
+            }
+            "--il" => {
+                i += 1;
+                let v = flags
+                    .get(i)
+                    .ok_or("--il requires `low|medium|high|system`")?;
+                integrity = Some(DndIntegrityLevelSpec::parse(v)?);
+            }
+            "--occluded" => {
+                let (val, consumed) = parse_optional_bool_flag(flags.get(i + 1));
+                occluded = Some(val);
+                if consumed {
+                    i += 1;
+                }
+            }
+            "--x" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--x requires an integer")?;
+                x = parse_i32_or_rounded(v, "--x")?;
+            }
+            "--y" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--y requires an integer")?;
+                y = parse_i32_or_rounded(v, "--y")?;
+            }
+            "--alt" => {
+                let (val, consumed) = parse_optional_bool_flag(flags.get(i + 1));
+                modifiers.alt = val;
+                if consumed {
+                    i += 1;
+                }
+            }
+            "--ctrl" => {
+                let (val, consumed) = parse_optional_bool_flag(flags.get(i + 1));
+                modifiers.ctrl = val;
+                if consumed {
+                    i += 1;
+                }
+            }
+            "--shift" => {
+                let (val, consumed) = parse_optional_bool_flag(flags.get(i + 1));
+                modifiers.shift = val;
+                if consumed {
+                    i += 1;
+                }
+            }
+            "--meta" => {
+                let (val, consumed) = parse_optional_bool_flag(flags.get(i + 1));
+                modifiers.meta = val;
+                if consumed {
+                    i += 1;
+                }
+            }
+            "--alt-tab" => interrupt = Some(DndInterruptSpec::AltTab),
+            "--target-switched" => interrupt = Some(DndInterruptSpec::TargetSwitched),
+            "--capture-lost" => interrupt = Some(DndInterruptSpec::CaptureLost),
+            "--right-click" => interrupt = Some(DndInterruptSpec::RightClick),
+            "--lock" => interrupt = Some(DndInterruptSpec::Lock),
+            "--internal" => to_external_process = false,
+            "--target-pid" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--target-pid requires a pid")?;
+                target_process_id = Some(
+                    v.parse::<u32>()
+                        .map_err(|_| format!("invalid --target-pid `{v}`"))?,
+                );
+            }
+            other => return Err(format!("unknown dnd flag `{other}`")),
+        }
+        i += 1;
+    }
+
+    let payload = DndPayloadSpec { files, text, url };
+    match sub {
+        "inject-enter" => Ok(DndInjectSpec::InjectEnter {
+            x,
+            y,
+            payload,
+            integrity,
+            occluded,
+            modifiers,
+        }),
+        "inject-move" => Ok(DndInjectSpec::InjectMove {
+            x,
+            y,
+            integrity,
+            occluded,
+            modifiers,
+        }),
+        "inject-drop" => Ok(DndInjectSpec::InjectDrop {
+            x,
+            y,
+            payload,
+            integrity,
+            occluded,
+            modifiers,
+        }),
+        "inject-leave" => Ok(DndInjectSpec::InjectLeave),
+        "interrupt" => {
+            let kind = interrupt.ok_or(
+                "usage: ctl dnd interrupt <--alt-tab|--target-switched|--capture-lost|--right-click|--lock>",
+            )?;
+            Ok(DndInjectSpec::Interrupt {
+                interrupt: kind,
+                to_external_process,
+                target_process_id,
+            })
+        }
+        _ => Err(
+            "usage: ctl dnd <inject-enter|inject-move|inject-drop|inject-leave|interrupt> [flags...]"
+                .to_owned(),
+        ),
+    }
+}
+
+fn parse_clock_args(args: &[String]) -> Result<u64, String> {
+    let sub = args.first().map(String::as_str).unwrap_or("");
+    if sub != "advance" {
+        return Err("usage: ctl clock advance --ms <N>".to_owned());
+    }
+    let flags = args.get(1..).unwrap_or_default();
+    let mut ms: Option<u64> = None;
+    let mut i = 0;
+    while i < flags.len() {
+        match flags[i].as_str() {
+            "--ms" => {
+                i += 1;
+                let v = flags.get(i).ok_or("--ms requires an integer")?;
+                ms = Some(
+                    v.parse::<u64>()
+                        .map_err(|_| format!("invalid --ms `{v}`"))?,
+                );
+            }
+            other if ms.is_none() => {
+                ms = Some(
+                    other
+                        .parse::<u64>()
+                        .map_err(|_| format!("unknown clock flag `{other}`"))?,
+                );
+            }
+            other => return Err(format!("unknown clock flag `{other}`")),
+        }
+        i += 1;
+    }
+    ms.ok_or_else(|| "usage: ctl clock advance --ms <N>".to_owned())
+}
+
+fn parse_f32_pair(raw: &str, flag: &str) -> Result<[f32; 2], String> {
+    let (a, b) = raw
+        .split_once(',')
+        .ok_or_else(|| format!("invalid {flag} `{raw}` (expected `dx,dy`)"))?;
+    let x = a
+        .trim()
+        .parse::<f32>()
+        .map_err(|_| format!("invalid {flag} x `{a}`"))?;
+    let y = b
+        .trim()
+        .parse::<f32>()
+        .map_err(|_| format!("invalid {flag} y `{b}`"))?;
+    Ok([x, y])
+}
+
+fn parse_i32_or_rounded(raw: &str, flag: &str) -> Result<i32, String> {
+    if let Ok(v) = raw.parse::<i32>() {
+        return Ok(v);
+    }
+    raw.parse::<f32>()
+        .map(|f| f.round() as i32)
+        .map_err(|_| format!("invalid {flag} `{raw}`"))
+}
+
+fn parse_bool_strict(raw: &str, flag: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Ok(true),
+        "false" | "0" | "no" => Ok(false),
+        _ => Err(format!(
+            "invalid {flag} `{raw}` (expected `true` or `false`)"
+        )),
+    }
+}
+
+fn parse_optional_bool_flag(next: Option<&String>) -> (bool, bool) {
+    let Some(raw) = next else {
+        return (true, false);
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" => (true, true),
+        "false" | "0" => (false, true),
+        _ => (true, false),
+    }
 }
 
 /// 运行 stdio ↔ 本地控制面 `/mcp` 桥接循环（供 MCP 客户端零配置接入）。
@@ -600,6 +1329,24 @@ fn with_window_query(base: &str, window: Option<&str>) -> String {
     }
 }
 
+fn build_screenshot_path(window: Option<&str>, desktop: bool) -> String {
+    let mut params = Vec::new();
+    if let Some(w) = window {
+        let trimmed = w.trim();
+        if !trimmed.is_empty() {
+            params.push(format!("window={trimmed}"));
+        }
+    }
+    if desktop {
+        params.push("desktop=true".to_owned());
+    }
+    if params.is_empty() {
+        "/screenshot".to_owned()
+    } else {
+        format!("/screenshot?{}", params.join("&"))
+    }
+}
+
 fn run_action(
     endpoint: &ResolvedEndpoint,
     opts: &CtlConnectionOptions,
@@ -788,8 +1535,12 @@ fn print_usage() {
          \x20 tree | find [--role <r>] [--name <n>] [--name-contains <s>] [--value <v>] [--focused]\n\
          \x20 act <node> <click|focus|toggle|set-text|select-option|set-value|expand|scroll-into-view|scroll> ...\n\
          \x20 click <node> | type <node> <text> | scroll <node> <dx> <dy> | wait <condition>\n\
+         \x20 gesture <begin|move|hover|modifier|key|wheel|commit|cancel|status> [flags...] [--dump-dir <dir>] [--desktop]\n\
+         \x20 dnd <inject-enter|inject-move|inject-drop|inject-leave|interrupt> [flags...]\n\
+         \x20 clock advance --ms <N>\n\
+         \x20 drag status\n\
          \x20 cmd list | cmd run <command-id>\n\
          \x20 ext <app.method> [json-params]\n\
-         \x20 screenshot [<out.png>] | repro | mcp"
+         \x20 screenshot [--desktop] [<out.png>] | repro | mcp"
     );
 }

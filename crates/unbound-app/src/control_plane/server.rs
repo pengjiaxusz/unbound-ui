@@ -2,6 +2,7 @@
 //!
 //! 仅绑定 `127.0.0.1:<动态空闲端口>`，强制校验 `Host` 头防 DNS Rebinding，
 //! 并在非 `--no-auth` 模式下强制校验随机 Bearer Token。
+//! Release 常规 GUI 模式下默认拒绝 `/dnd/*` 与 `/clock/*` 测试注入请求（HTTP 403）。
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -13,11 +14,21 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::bridge::{BridgeCommand, BridgeResponse, ControlBridge, DEFAULT_BRIDGE_TIMEOUT};
-use super::protocol::{
-    ControlStatus, NodeQuerySpec, ReproBundle, ReproStep, SemanticActionSpec, WaitConditionSpec,
-    WindowSummary, WindowTarget,
+use crate::gesture::StagedGestureAction;
+use crate::testing::{DesktopCompositeMetadata, DesktopWindowCompositeEntry};
+
+use super::bridge::{
+    encode_rgba_png, BridgeCommand, BridgeResponse, ControlBridge, DEFAULT_BRIDGE_TIMEOUT,
 };
+use super::protocol::{
+    encode_base64, ControlStatus, DesktopScreenshotResult, DndInjectSpec, NodeQuerySpec,
+    ReproBundle, ReproStep, ScreenshotResult, ScreenshotScope, SemanticActionSpec,
+    WaitConditionSpec, WindowSummary, WindowTarget, TEST_INJECTORS_DISABLED_CODE,
+};
+
+/// 网关级虚拟桌面全景合成截屏回调（返回 `(width, height, rgba8_bytes, metadata)`）。
+pub type DesktopScreenshotCallback =
+    Arc<dyn Fn() -> Result<(u32, u32, Vec<u8>, DesktopCompositeMetadata), String> + Send + Sync>;
 
 /// 注册在网关内的单窗口端点。
 #[derive(Clone)]
@@ -26,20 +37,28 @@ pub(crate) struct GatewayWindowEntry {
     pub(crate) bridge: ControlBridge,
 }
 
-/// 网关共享状态（多窗口路由、令牌、唤醒器与复现记录）。
+/// 网关共享状态（多窗口路由、令牌、测试注入开关、唤醒器与复现记录）。
 pub(crate) struct GatewayState {
     pub(crate) app_name: String,
     pub(crate) addr: SocketAddr,
     pub(crate) token: Option<String>,
     pub(crate) headless: bool,
+    pub(crate) offscreen: bool,
+    pub(crate) allow_test_injectors: bool,
     pub(crate) started_at: Instant,
     pub(crate) windows: Mutex<HashMap<u64, GatewayWindowEntry>>,
     pub(crate) waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    pub(crate) desktop_screenshot: Mutex<Option<DesktopScreenshotCallback>>,
     pub(crate) repro_steps: Mutex<Vec<ReproStep>>,
     pub(crate) shutdown: AtomicBool,
 }
 
 impl GatewayState {
+    /// 当前网关是否允许测试注入接口（`/dnd/*` 与 `/clock/*`）。
+    pub(crate) fn test_injectors_enabled(&self) -> bool {
+        self.headless || self.allow_test_injectors
+    }
+
     fn wake(&self) {
         if let Some(cb) = self.waker.lock().ok().and_then(|g| g.clone()) {
             cb();
@@ -231,6 +250,10 @@ fn is_authorized(headers: &HashMap<String, String>, expected_token: Option<&str>
     constant_time_eq(provided.trim().as_bytes(), token.as_bytes())
 }
 
+fn is_test_injector_path(path: &str) -> bool {
+    path == "/dnd" || path.starts_with("/dnd/") || path == "/clock" || path.starts_with("/clock/")
+}
+
 fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), String> {
     let req = match read_http_request(&mut stream) {
         Ok(r) => r,
@@ -269,6 +292,19 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
         .unwrap_or((req.target.as_str(), ""));
     let query_window = parse_query_param(query_str, "window");
 
+    if is_test_injector_path(path) && !state.test_injectors_enabled() {
+        write_json(
+            &mut stream,
+            403,
+            "Forbidden",
+            &json!({
+                "code": TEST_INJECTORS_DISABLED_CODE,
+                "error": format!("{TEST_INJECTORS_DISABLED_CODE}: test injectors (/dnd/* and /clock/*) are disabled in release GUI mode")
+            }),
+        );
+        return Ok(());
+    }
+
     if path == "/mcp" && req.method == "POST" {
         let resp = handle_mcp_request(&req.body, state);
         match resp {
@@ -286,6 +322,7 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
                 app_name: state.app_name.clone(),
                 addr: state.addr.to_string(),
                 headless: state.headless,
+                offscreen: state.offscreen,
                 no_auth: state.token.is_none(),
                 windows: state.windows_snapshot(),
                 uptime_ms: state.started_at.elapsed().as_millis() as u64,
@@ -539,7 +576,159 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
                     return Ok(());
                 }
             };
-            dispatch_window_json(&mut stream, state, &target, BridgeCommand::Screenshot);
+            let scope = match extract_screenshot_scope(&body, query_str) {
+                Ok(s) => s,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            match execute_screenshot(state, &target, scope) {
+                Ok(result) => write_json(
+                    &mut stream,
+                    200,
+                    "OK",
+                    &serde_json::to_value(result).unwrap_or(Value::Null),
+                ),
+                Err(err) => write_json(&mut stream, 400, "Bad Request", &json!({ "error": err })),
+            }
+        }
+        ("POST", "/gesture") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let allow_raw_coords = body
+                .get("allowRawCoords")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let action_val = body.get("action").cloned().unwrap_or(body);
+            let action: StagedGestureAction = match serde_json::from_value(action_val) {
+                Ok(a) => a,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid gesture action: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::Gesture {
+                    action,
+                    allow_raw_coords,
+                },
+            );
+        }
+        ("GET", "/gesture/status") => {
+            let target = match query_window.as_deref().map(WindowTarget::parse).transpose() {
+                Ok(t) => t.unwrap_or_default(),
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(&mut stream, state, &target, BridgeCommand::GestureStatus);
+        }
+        ("GET", "/drag/status") => {
+            let target = match query_window.as_deref().map(WindowTarget::parse).transpose() {
+                Ok(t) => t.unwrap_or_default(),
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(&mut stream, state, &target, BridgeCommand::DragStatus);
+        }
+        ("POST", p) if p == "/dnd" || p.starts_with("/dnd/") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let mut dnd_val = body.get("dnd").cloned().unwrap_or(body);
+            if let Some(sub) = p.strip_prefix("/dnd/") {
+                if let Some(obj) = dnd_val.as_object_mut() {
+                    if !obj.contains_key("kind") {
+                        if let Some(kind) = dnd_path_subaction_to_kind(sub) {
+                            obj.insert("kind".to_owned(), json!(kind));
+                        }
+                    }
+                }
+            }
+            let spec: DndInjectSpec = match serde_json::from_value(dnd_val) {
+                Ok(s) => s,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid dnd payload: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::DndInject { spec },
+            );
+        }
+        ("POST", "/clock/advance") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let Some(ms) = body.get("ms").and_then(Value::as_u64) else {
+                write_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &json!({ "error": "missing integer `ms` for /clock/advance" }),
+                );
+                return Ok(());
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::ClockAdvance { ms },
+            );
         }
         _ => write_json(
             &mut stream,
@@ -549,6 +738,17 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
         ),
     }
     Ok(())
+}
+
+fn dnd_path_subaction_to_kind(sub: &str) -> Option<&'static str> {
+    match sub {
+        "inject-enter" | "injectEnter" => Some("injectEnter"),
+        "inject-move" | "injectMove" => Some("injectMove"),
+        "inject-drop" | "injectDrop" => Some("injectDrop"),
+        "inject-leave" | "injectLeave" => Some("injectLeave"),
+        "interrupt" => Some("interrupt"),
+        _ => None,
+    }
 }
 
 fn dispatch_window_json(
@@ -591,6 +791,10 @@ fn execute_on_window(
             settled_frames,
         } => Ok(json!({ "ok": true, "result": result, "settledFrames": settled_frames })),
         BridgeResponse::Screenshot(s) => Ok(serde_json::to_value(s).unwrap_or(Value::Null)),
+        BridgeResponse::Gesture(g) => Ok(serde_json::to_value(g).unwrap_or(Value::Null)),
+        BridgeResponse::DragStatus(d) => Ok(serde_json::to_value(d).unwrap_or(Value::Null)),
+        BridgeResponse::DndInject(d) => Ok(serde_json::to_value(d).unwrap_or(Value::Null)),
+        BridgeResponse::ClockAdvance(c) => Ok(serde_json::to_value(c).unwrap_or(Value::Null)),
         BridgeResponse::Error(err) => Err(err),
     }
 }
@@ -744,7 +948,56 @@ fn mcp_tools_schema() -> Value {
         },
         {
             "name": "screenshot",
-            "description": "Capture a settled PNG frame readback of the target window",
+            "description": "Capture a PNG frame readback of the target window or Z-ordered virtual desktop composite (preserves transient preview when a gesture is active)",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string", "description": "main, focused, or numeric window id" },
+                    "desktop": { "type": "boolean", "description": "Capture Z-ordered virtual desktop composite PNG with window bounds metadata" },
+                    "scope": { "type": "string", "enum": ["window", "desktop"], "description": "Screenshot scope: single window or virtual desktop composite" }
+                }
+            }
+        },
+        {
+            "name": "gesture",
+            "description": "Execute a staged stateful gesture step (begin, move, hover, modifier, key, wheel, status, commit, cancel)",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "allowRawCoords": { "type": "boolean" },
+                    "action": { "type": "object" }
+                }
+            }
+        },
+        {
+            "name": "dnd_inject",
+            "description": "Inject virtual platform drag-and-drop events or system interrupts (headless/test mode only)",
+            "inputSchema": {
+                "type": "object",
+                "required": ["dnd"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "dnd": { "type": "object" }
+                }
+            }
+        },
+        {
+            "name": "clock_advance",
+            "description": "Deterministically advance the virtual test clock by fixed frame steps (headless/test mode only)",
+            "inputSchema": {
+                "type": "object",
+                "required": ["ms"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "ms": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "drag_status",
+            "description": "Read the read-only DragDiagnosticsSnapshot without settling or ending any active gesture",
             "inputSchema": {
                 "type": "object",
                 "properties": { "window": { "type": "string" } }
@@ -767,6 +1020,7 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
                 app_name: state.app_name.clone(),
                 addr: state.addr.to_string(),
                 headless: state.headless,
+                offscreen: state.offscreen,
                 no_auth: state.token.is_none(),
                 windows: state.windows_snapshot(),
                 uptime_ms: state.started_at.elapsed().as_millis() as u64,
@@ -845,19 +1099,65 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
             )
         }
         "screenshot" => {
-            let val = execute_on_window(state, &target, BridgeCommand::Screenshot)
-                .map_err(|e| (-32000, e))?;
-            let base64 = val
-                .get("base64")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            Ok(json!({
-                "content": [
-                    { "type": "image", "data": base64, "mimeType": "image/png" }
-                ]
-            }))
+            let scope = extract_screenshot_scope(&args, "").map_err(|e| (-32602, e))?;
+            let shot = execute_screenshot(state, &target, scope).map_err(|e| (-32000, e))?;
+            let mut content = vec![json!({
+                "type": "image",
+                "data": shot.base64,
+                "mimeType": "image/png"
+            })];
+            if let Some(ref meta) = shot.desktop_metadata {
+                let text = serde_json::to_string_pretty(meta).unwrap_or_default();
+                content.push(json!({
+                    "type": "text",
+                    "text": text
+                }));
+            }
+            Ok(json!({ "content": content }))
         }
+        "gesture" => {
+            let allow_raw_coords = args
+                .get("allowRawCoords")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let action_val = args.get("action").cloned().unwrap_or(args);
+            let action: StagedGestureAction = serde_json::from_value(action_val)
+                .map_err(|e| (-32602, format!("invalid gesture action: {e}")))?;
+            mcp_window_call(
+                state,
+                &target,
+                BridgeCommand::Gesture {
+                    action,
+                    allow_raw_coords,
+                },
+            )
+        }
+        "dnd_inject" => {
+            if !state.test_injectors_enabled() {
+                return Err((
+                    -32003,
+                    format!("{TEST_INJECTORS_DISABLED_CODE}: dnd_inject is disabled in release GUI mode"),
+                ));
+            }
+            let dnd_val = args.get("dnd").cloned().unwrap_or(args);
+            let spec: DndInjectSpec = serde_json::from_value(dnd_val)
+                .map_err(|e| (-32602, format!("invalid dnd payload: {e}")))?;
+            mcp_window_call(state, &target, BridgeCommand::DndInject { spec })
+        }
+        "clock_advance" => {
+            if !state.test_injectors_enabled() {
+                return Err((
+                    -32003,
+                    format!("{TEST_INJECTORS_DISABLED_CODE}: clock_advance is disabled in release GUI mode"),
+                ));
+            }
+            let ms = args
+                .get("ms")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| (-32602, "missing integer `ms`".to_owned()))?;
+            mcp_window_call(state, &target, BridgeCommand::ClockAdvance { ms })
+        }
+        "drag_status" => mcp_window_call(state, &target, BridgeCommand::DragStatus),
         "export_repro" => {
             let steps = state
                 .repro_steps
@@ -923,4 +1223,106 @@ fn extract_window_target(body: &Value, query_window: Option<&str>) -> Result<Win
         }
     }
     Ok(WindowTarget::Main)
+}
+
+fn parse_query_bool(raw: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Ok(true),
+        "false" | "0" | "no" => Ok(false),
+        other => Err(format!(
+            "invalid boolean query parameter `{other}` (expected `true` or `false`)"
+        )),
+    }
+}
+
+fn extract_screenshot_scope(body: &Value, query_str: &str) -> Result<ScreenshotScope, String> {
+    if let Some(raw_scope) = parse_query_param(query_str, "scope") {
+        return ScreenshotScope::parse(&raw_scope);
+    }
+    if let Some(raw_desktop) = parse_query_param(query_str, "desktop") {
+        return Ok(if parse_query_bool(&raw_desktop)? {
+            ScreenshotScope::Desktop
+        } else {
+            ScreenshotScope::Window
+        });
+    }
+    if let Some(scope_val) = body.get("scope").and_then(Value::as_str) {
+        return ScreenshotScope::parse(scope_val);
+    }
+    if let Some(desktop_val) = body.get("desktop").and_then(Value::as_bool) {
+        return Ok(if desktop_val {
+            ScreenshotScope::Desktop
+        } else {
+            ScreenshotScope::Window
+        });
+    }
+    Ok(ScreenshotScope::Window)
+}
+
+fn execute_screenshot(
+    state: &GatewayState,
+    target: &WindowTarget,
+    scope: ScreenshotScope,
+) -> Result<DesktopScreenshotResult, String> {
+    match scope {
+        ScreenshotScope::Window => {
+            let val = execute_on_window(state, target, BridgeCommand::Screenshot)?;
+            let single: ScreenshotResult = serde_json::from_value(val)
+                .map_err(|e| format!("invalid screenshot response: {e}"))?;
+            Ok(single.into_scoped())
+        }
+        ScreenshotScope::Desktop => {
+            let desktop_cb = state.desktop_screenshot.lock().ok().and_then(|g| g.clone());
+            if let Some(cb) = desktop_cb {
+                state.wake();
+                let (width, height, rgba, metadata) = cb()?;
+                let png_bytes = encode_rgba_png(width, height, &rgba)?;
+                return Ok(DesktopScreenshotResult {
+                    scope: ScreenshotScope::Desktop.as_str().to_owned(),
+                    window_id: 0,
+                    width,
+                    height,
+                    format: "png".to_owned(),
+                    base64: encode_base64(&png_bytes),
+                    desktop_metadata: Some(metadata),
+                });
+            }
+
+            // 未注册多窗合成回调时，回退至主窗帧回读并生成单窗虚拟桌面元数据。
+            let val = execute_on_window(state, &WindowTarget::Main, BridgeCommand::Screenshot)?;
+            let single: ScreenshotResult = serde_json::from_value(val)
+                .map_err(|e| format!("invalid screenshot response: {e}"))?;
+            let windows_snap = state.windows_snapshot();
+            let main_title = windows_snap
+                .iter()
+                .find(|w| w.id == single.window_id)
+                .map(|w| w.title.clone())
+                .unwrap_or_else(|| "Main".to_owned());
+            let metadata = DesktopCompositeMetadata {
+                canvas_width: single.width,
+                canvas_height: single.height,
+                origin_x: 0,
+                origin_y: 0,
+                windows: vec![DesktopWindowCompositeEntry {
+                    id: single.window_id,
+                    title: main_title,
+                    role: "standard".to_owned(),
+                    purpose: "main".to_owned(),
+                    bounds: [0, 0, single.width as i32, single.height as i32],
+                    canvas_rect: [0, 0, single.width, single.height],
+                    visible: true,
+                    z_index: 0,
+                }],
+            };
+            Ok(DesktopScreenshotResult {
+                scope: ScreenshotScope::Desktop.as_str().to_owned(),
+                window_id: single.window_id,
+                width: single.width,
+                height: single.height,
+                format: single.format,
+                base64: single.base64,
+                desktop_metadata: Some(metadata),
+            })
+        }
+    }
 }

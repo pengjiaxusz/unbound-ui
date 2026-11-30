@@ -47,6 +47,7 @@ pub mod system_accent;
 pub mod tray;
 #[cfg(windows)]
 pub mod uia_win32;
+pub mod virtual_dnd;
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
 pub mod wayland_backend;
 pub mod wayland_logic;
@@ -83,16 +84,20 @@ pub use dialogs::{
 pub use drag_bridge::{
     classify_external_drag_feedback, current_process_elevation, current_process_integrity,
     decode_cf_unicodetext, decode_uniform_resource_locator_w, encode_cf_unicodetext,
-    encode_uniform_resource_locator_w, extract_url_with_text_fallback, looks_like_url,
-    probe_external_drag_feedback, sample_elevated_drag_hover, select_inbound_drop_strategy,
-    ElevatedDropHoverPoller, ElevatedHoverPollGate, ElevatedHoverSample, ElevatedHoverTransition,
-    ExternalDragFeedback, ExternalDropRejectReason, InProcessDragDropResult, InProcessDragRoute,
-    InProcessFileDragSession, InboundDropStrategy, PlatformDragPayload, PlatformImagePayload,
+    encode_uniform_resource_locator_w, evaluate_drag_interrupt, extract_url_with_text_fallback,
+    looks_like_url, probe_external_drag_feedback, sample_elevated_drag_hover,
+    select_inbound_drop_strategy, ElevatedDropHoverPoller, ElevatedHoverPollGate,
+    ElevatedHoverSample, ElevatedHoverTransition, ExternalDragFeedback, ExternalDropRejectReason,
+    InProcessDragDropResult, InProcessDragRoute, InProcessFileDragSession, InboundDropStrategy,
+    NativePlatformDragProbe, PlatformDragCategory, PlatformDragInterrupt,
+    PlatformDragInterruptAction, PlatformDragPayload, PlatformDragProbe, PlatformImagePayload,
     PlatformVirtualFileDescriptor, ProcessElevationLevel, ProcessIntegrityLevel,
+    VirtualExternalDropEvent, VirtualExternalTarget, VirtualPlatformDnD,
     CFSTR_FILECONTENTS_FORMAT_NAME, CFSTR_FILEDESCRIPTORW_FORMAT_NAME, CF_DIBV5_FORMAT,
     CF_HDROP_FORMAT, CF_UNICODETEXT_FORMAT, ELEVATED_HOVER_POLL_INTERVAL,
     EXTERNAL_DRAG_PROBE_INTERVAL, PNG_CLIPBOARD_FORMAT_NAME,
-    UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME, WM_COPYGLOBALDATA,
+    UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME, VIRTUAL_EXTERNAL_OCCLUDER_HWND,
+    VIRTUAL_EXTERNAL_OCCLUDER_PID, WM_COPYGLOBALDATA,
 };
 pub use floating::{
     all_monitors, clamp_rect_to_work_area, enumerate_monitors, monitor_for_logical_point,

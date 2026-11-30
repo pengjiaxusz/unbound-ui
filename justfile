@@ -250,3 +250,14 @@ check-inventory:
 gate-check:
     @pengj-templates-cli gate check
     @just check-inventory
+# ---------------------------------------------------------------------------
+# L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）
+# ---------------------------------------------------------------------------
+
+# 在 Windows 交互式真机桌面运行双进程 UIPI 探针（CI 或非 Windows 环境显式打印原因并跳过）
+[windows]
+verify-uipi-l4 *ARGS:
+    @bque run -- cargo run -p uipi-probe -- {{ARGS}}
+[unix]
+verify-uipi-l4 *ARGS:
+    @echo "SKIP: verify-uipi-l4 requires an interactive Windows desktop session (non-Windows host)"

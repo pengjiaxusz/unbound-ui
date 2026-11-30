@@ -1,23 +1,38 @@
-//! UI 线程侧控制面请求桥与语义动作 / 命令 / 帧稳定化执行器。
+//! UI 线程侧控制面请求桥与语义动作 / 手势会话 / 虚拟拖拽 / 时钟执行器。
 //!
 //! 严守三条不可让步的约定：
-//! 1. **禁止外部坐标契约**：动作仅接受节点 ID，内部从 `Semantics` 节点矩形计算中心点；
-//! 2. **禁止 OS 级输入注入**：仅向 `AppRuntime` 注入合成指针/键盘/文本事件；
+//! 1. **语义优先、禁止外部原始坐标滥用**：语义动作仅接受节点 ID；分阶段手势优先使用
+//!    [`SemanticAnchorTarget`] 语义锚点与窗外相对坐标，原始窗口坐标必须显式开启调试开关；
+//! 2. **禁止 OS 级输入注入**：仅向 `AppRuntime` 注入进程内合成指针/键盘/文本事件，
+//!    或通过 `VirtualPlatformDnD` 驱动测试期虚拟平台拖拽契约；
 //! 3. **禁止第二套语义**：树快照与节点查询直接消费 `unbound_a11y::Semantics`。
 
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashSet;
 use unbound_a11y::{A11yNode, Semantics};
 use unbound_input::{CommandId, TriggerPhase};
 use unbound_math::Vec2;
+use unbound_platform::{
+    PlatformDragInterrupt, PlatformDragPayload, PlatformDragProbe, ProcessElevationLevel,
+    ProcessIntegrityLevel, VirtualPlatformDnD,
+};
 
+use crate::clock::{ClockMode, TestClock};
+use crate::gesture::{
+    DragDiagnosticsSnapshot, DragModifiersSnapshot, SemanticAnchorTarget, StagedGestureAction,
+};
+use crate::gesture_session::{GestureSessionManager, GestureStepOutcome, GestureTermination};
 use crate::{AppEvent, AppKey, AppRuntime, Application, DirtyFlags, Modifiers};
 
 use super::protocol::{
-    encode_base64, ActionOutcome, CommandInfo, NodeQuerySpec, NodeSnapshot, ReproStep,
-    ScreenshotResult, SemanticActionSpec, TreeSnapshot, WaitConditionSpec,
+    encode_base64, ActionOutcome, ClockAdvanceOutcome, CommandInfo, DndInjectOutcome,
+    DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, GestureOutcome,
+    NodeQuerySpec, NodeSnapshot, ReproStep, ScreenshotResult, SemanticActionSpec, TreeSnapshot,
+    WaitConditionSpec,
 };
 
 /// 默认单次请求等待 UI 线程回执的超时时间。
@@ -53,8 +68,21 @@ pub(crate) enum BridgeCommand {
         params: serde_json::Value,
         settle: bool,
     },
-    /// 帧稳定后截取当前窗口画面。
+    /// 截取当前窗口画面（手势激活期间跳过默认 `settle` 以保护瞬态预览）。
     Screenshot,
+    /// 执行一条分阶段有状态手势动作。
+    Gesture {
+        action: StagedGestureAction,
+        allow_raw_coords: bool,
+    },
+    /// 只读查询当前手势会话与拖拽诊断状态（不结束会话，不触发 `settle`）。
+    GestureStatus,
+    /// 只读查询完整拖拽诊断快照（不结束会话，不触发 `settle`）。
+    DragStatus,
+    /// 驱动当前窗口绑定的 [`VirtualPlatformDnD`] 测试注入器。
+    DndInject { spec: DndInjectSpec },
+    /// 在无头/测试模式下按固定帧步长推进确定性虚拟时钟。
+    ClockAdvance { ms: u64 },
 }
 
 /// 内部控制面回执。
@@ -74,6 +102,10 @@ pub(crate) enum BridgeResponse {
         settled_frames: u32,
     },
     Screenshot(ScreenshotResult),
+    Gesture(GestureOutcome),
+    DragStatus(DragDiagnosticsSnapshot),
+    DndInject(DndInjectOutcome),
+    ClockAdvance(ClockAdvanceOutcome),
     Error(String),
 }
 
@@ -89,11 +121,31 @@ pub struct ControlBridge {
 }
 
 impl ControlBridge {
-    /// 创建一对跨线程发送端与 UI 线程接收端。
+    /// 创建一对跨线程发送端与 UI 线程接收端（默认使用虚拟时钟，窗口 ID 为 `1`）。
     #[must_use]
     pub fn new() -> (Self, ControlBridgeHandle) {
+        Self::new_with_clock(1, ClockMode::Virtual)
+    }
+
+    /// 创建指定窗口 ID 与时钟模式的控制面桥接句柄。
+    #[must_use]
+    pub(crate) fn new_with_clock(
+        window_id: u64,
+        clock_mode: ClockMode,
+    ) -> (Self, ControlBridgeHandle) {
         let (tx, rx) = channel();
-        (Self { tx }, ControlBridgeHandle { rx })
+        let state = ControlBridgeWindowState {
+            gestures: GestureSessionManager::new().with_window_id(window_id),
+            clock: TestClock::new(clock_mode),
+            virtual_dnd: VirtualPlatformDnD::new(),
+        };
+        (
+            Self { tx },
+            ControlBridgeHandle {
+                rx,
+                state: Mutex::new(state),
+            },
+        )
     }
 
     pub(crate) fn send_and_wait(
@@ -110,9 +162,19 @@ impl ControlBridge {
     }
 }
 
+struct ControlBridgeWindowState {
+    gestures: GestureSessionManager,
+    clock: TestClock,
+    virtual_dnd: VirtualPlatformDnD,
+}
+
 /// UI 线程侧控制面接收句柄。
+///
+/// 内部封装本窗口专属的 [`GestureSessionManager`]、[`TestClock`] 与 [`VirtualPlatformDnD`]，
+/// 支持每帧 `drain` 自动租约轮询与真机物理输入/`Esc` 抢占取消。
 pub struct ControlBridgeHandle {
     rx: Receiver<PendingBridgeItem>,
+    state: Mutex<ControlBridgeWindowState>,
 }
 
 /// 宿主自定义 `app.*` 扩展处理器回调。
@@ -126,7 +188,7 @@ pub type ScreenshotCallback<A> =
     Box<dyn FnMut(&mut AppRuntime<A>) -> Result<(u32, u32, Vec<u8>), String>>;
 
 impl ControlBridgeHandle {
-    /// 在 UI 线程每帧排空控制面请求并自动完成 `settle` 帧稳定同步。
+    /// 在 UI 线程每帧排空控制面请求、轮询手势租约超时并按需完成 `settle` 帧稳定同步。
     pub fn drain<A: Application>(
         &self,
         runtime: &mut AppRuntime<A>,
@@ -135,23 +197,146 @@ impl ControlBridgeHandle {
         mut screenshot: Option<&mut ScreenshotCallback<A>>,
         mut repro_sink: Option<&mut Vec<ReproStep>>,
     ) {
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let ControlBridgeWindowState {
+                gestures, clock, ..
+            } = &mut *state;
+            let _ = gestures.poll_lease(runtime, clock);
+        }
+
         while let Ok(item) = self.rx.try_recv() {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let response = execute_bridge_command(
                 runtime,
                 window_id,
+                &mut state,
                 item.command,
                 extension.as_deref_mut(),
                 screenshot.as_deref_mut(),
                 repro_sink.as_deref_mut(),
             );
+            let ControlBridgeWindowState {
+                gestures, clock, ..
+            } = &mut *state;
+            let _ = gestures.poll_lease(runtime, clock);
+            drop(state);
             let _ = item.reply.send(response);
         }
+    }
+
+    /// 真机物理鼠标按下抢占接口：若存在活跃 `ctl` 手势会话，立即安全回滚并归还控制权。
+    pub fn preempt_physical_pointer_down<A: Application>(
+        &self,
+        runtime: &mut AppRuntime<A>,
+    ) -> Option<GestureTermination> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ControlBridgeWindowState {
+            gestures, clock, ..
+        } = &mut *state;
+        gestures.on_physical_pointer_down(runtime, clock)
+    }
+
+    /// 真机物理按键抢占接口：检测到真实 `Esc` 按下时立即取消活跃 `ctl` 手势会话。
+    pub fn preempt_physical_key_down<A: Application>(
+        &self,
+        key: AppKey,
+        runtime: &mut AppRuntime<A>,
+    ) -> Option<GestureTermination> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ControlBridgeWindowState {
+            gestures, clock, ..
+        } = &mut *state;
+        gestures.on_physical_key_down(key, runtime, clock)
+    }
+
+    /// 返回本窗口绑定的 [`VirtualPlatformDnD`] 共享句柄（线程安全可克隆）。
+    #[must_use]
+    pub fn virtual_dnd(&self) -> VirtualPlatformDnD {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .virtual_dnd
+            .clone()
+    }
+
+    /// 当前窗口是否存在活跃的 `ctl` 手势会话。
+    #[must_use]
+    pub fn has_active_gesture(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .gestures
+            .is_active()
+    }
+
+    /// 返回当前活跃手势会话 ID（无活跃会话时返回 `None`）。
+    #[must_use]
+    pub fn active_gesture_session_id(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .gestures
+            .active_session()
+            .map(|s| s.session_id().to_owned())
+    }
+
+    /// 返回最近一次手势取消、租约超时或物理抢占终止记录。
+    #[must_use]
+    pub fn last_gesture_termination(&self) -> Option<GestureTermination> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .gestures
+            .last_termination()
+            .cloned()
+    }
+
+    /// 动态配置本窗口后续新建手势会话的租约超时时长（毫秒）。
+    pub fn set_gesture_lease_timeout_ms(&self, timeout_ms: u64) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .gestures
+            .set_lease_timeout_ms(timeout_ms);
+    }
+
+    /// 切换本窗口的运行时时钟模式（[`ClockMode::Virtual`] 或 [`ClockMode::Wall`]）。
+    pub fn set_clock_mode(&self, mode: ClockMode) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.clock = TestClock::new(mode);
+    }
+
+    /// 读取本窗口当前时钟时间戳（毫秒）。
+    #[must_use]
+    pub fn clock_now_ms(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clock
+            .now_ms()
     }
 }
 
 fn execute_bridge_command<A: Application>(
     runtime: &mut AppRuntime<A>,
     window_id: u64,
+    state: &mut ControlBridgeWindowState,
     command: BridgeCommand,
     extension: Option<&mut ExtensionCallback<A>>,
     screenshot: Option<&mut ScreenshotCallback<A>>,
@@ -159,11 +344,15 @@ fn execute_bridge_command<A: Application>(
 ) -> BridgeResponse {
     match command {
         BridgeCommand::QueryTree => {
-            settle_runtime(runtime, false);
+            if !state.gestures.is_active() {
+                settle_runtime(runtime, false);
+            }
             BridgeResponse::Tree(snapshot_tree(runtime.semantics()))
         }
         BridgeCommand::FindNodes { query } => {
-            settle_runtime(runtime, false);
+            if !state.gestures.is_active() {
+                settle_runtime(runtime, false);
+            }
             let tree = snapshot_tree(runtime.semantics());
             let matched = filter_nodes(&tree, &query);
             BridgeResponse::Nodes(matched)
@@ -306,7 +495,10 @@ fn execute_bridge_command<A: Application>(
             }
         }
         BridgeCommand::Screenshot => {
-            settle_runtime(runtime, false);
+            // 手势会话激活期间严格保护瞬态预览，跳过默认 `settle` 且绝不结束手势。
+            if !state.gestures.is_active() {
+                settle_runtime(runtime, false);
+            }
             let Some(capture) = screenshot else {
                 return BridgeResponse::Error(
                     "screenshot readback is not available on this window".to_owned(),
@@ -326,6 +518,295 @@ fn execute_bridge_command<A: Application>(
                 Err(err) => BridgeResponse::Error(err),
             }
         }
+        BridgeCommand::Gesture {
+            action,
+            allow_raw_coords,
+        } => {
+            if action_uses_raw_window_point(&action) && !allow_raw_coords {
+                return BridgeResponse::Error(
+                    "raw window coordinates require explicit `allowRawCoords: true`".to_owned(),
+                );
+            }
+            let is_readonly = matches!(action, StagedGestureAction::Status);
+            let repro_payload = if !is_readonly && repro_sink.is_some() {
+                Some(serde_json::to_value(&action).unwrap_or(serde_json::Value::Null))
+            } else {
+                None
+            };
+            let ControlBridgeWindowState {
+                gestures,
+                clock,
+                virtual_dnd,
+            } = state;
+            match gestures.execute(action, runtime, clock) {
+                Ok(mut step) => {
+                    if let (Some(sink), Some(payload)) = (repro_sink, repro_payload) {
+                        let idx = sink.len();
+                        sink.push(ReproStep {
+                            index: idx,
+                            kind: "gesture".to_owned(),
+                            payload,
+                            window_id,
+                        });
+                    }
+                    step.snapshot.occluded_by_external = virtual_dnd.is_occluded_by_external();
+                    BridgeResponse::Gesture(step_outcome_to_protocol(
+                        step,
+                        gestures.is_active(),
+                        gestures.last_termination().cloned(),
+                    ))
+                }
+                Err(err) => BridgeResponse::Error(err.to_string()),
+            }
+        }
+        BridgeCommand::GestureStatus => {
+            // 严格只读：不触发 `settle`，不结束活跃手势会话。
+            let mut step = state.gestures.status(runtime);
+            step.snapshot.occluded_by_external = state.virtual_dnd.is_occluded_by_external();
+            BridgeResponse::Gesture(step_outcome_to_protocol(
+                step,
+                state.gestures.is_active(),
+                state.gestures.last_termination().cloned(),
+            ))
+        }
+        BridgeCommand::DragStatus => {
+            // 严格只读：不触发 `settle`，不结束活跃手势会话。
+            let mut snapshot = state.gestures.drag_snapshot(runtime);
+            snapshot.occluded_by_external = state.virtual_dnd.is_occluded_by_external();
+            BridgeResponse::DragStatus(snapshot)
+        }
+        BridgeCommand::DndInject { spec } => {
+            if let Some(sink) = repro_sink {
+                let idx = sink.len();
+                let kind = match spec {
+                    DndInjectSpec::Interrupt { .. } => "dnd_interrupt",
+                    DndInjectSpec::InjectEnter { .. }
+                    | DndInjectSpec::InjectMove { .. }
+                    | DndInjectSpec::InjectDrop { .. }
+                    | DndInjectSpec::InjectLeave => "dnd_inject",
+                };
+                sink.push(ReproStep {
+                    index: idx,
+                    kind: kind.to_owned(),
+                    payload: serde_json::to_value(&spec).unwrap_or(serde_json::Value::Null),
+                    window_id,
+                });
+            }
+            let outcome = execute_dnd_inject(&state.virtual_dnd, window_id, &spec);
+            BridgeResponse::DndInject(outcome)
+        }
+        BridgeCommand::ClockAdvance { ms } => {
+            if let Some(sink) = repro_sink {
+                let idx = sink.len();
+                sink.push(ReproStep {
+                    index: idx,
+                    kind: "clock_advance".to_owned(),
+                    payload: serde_json::json!({ "ms": ms }),
+                    window_id,
+                });
+            }
+            let ControlBridgeWindowState {
+                gestures, clock, ..
+            } = state;
+            let report = clock.advance_ms_with(ms, |dt| {
+                let _ = runtime.tick(dt);
+                let _ = runtime.frame(0.0);
+            });
+            let expired_gesture = gestures.poll_lease(runtime, clock);
+            BridgeResponse::ClockAdvance(ClockAdvanceOutcome {
+                ok: true,
+                mode: clock.mode(),
+                requested_ms: report.requested_ms,
+                steps: report.steps,
+                frame_dt_secs: report.frame_dt_secs,
+                total_secs: report.total_secs,
+                now_ms: report.now_ms,
+                expired_gesture,
+            })
+        }
+    }
+}
+
+fn action_uses_raw_window_point(action: &StagedGestureAction) -> bool {
+    matches!(
+        action,
+        StagedGestureAction::Begin {
+            target: SemanticAnchorTarget::RawWindowPoint { .. },
+            ..
+        } | StagedGestureAction::Move {
+            target: SemanticAnchorTarget::RawWindowPoint { .. },
+            ..
+        }
+    )
+}
+
+fn step_outcome_to_protocol(
+    step: GestureStepOutcome,
+    active: bool,
+    last_termination: Option<GestureTermination>,
+) -> GestureOutcome {
+    GestureOutcome {
+        ok: true,
+        session_id: step.session_id,
+        action: step.action.to_owned(),
+        pointer: [step.pointer.x, step.pointer.y],
+        advanced_ms: step.advanced_ms,
+        frames_stepped: step.frames_stepped,
+        active,
+        preempted_orphan: step.preempted_orphan,
+        last_termination,
+        snapshot: step.snapshot,
+    }
+}
+
+fn execute_dnd_inject(
+    dnd: &VirtualPlatformDnD,
+    window_id: u64,
+    spec: &DndInjectSpec,
+) -> DndInjectOutcome {
+    let target_hwnd = window_id as isize;
+    let apply_common = |x: i32,
+                        y: i32,
+                        integrity: Option<DndIntegrityLevelSpec>,
+                        occluded: Option<bool>,
+                        modifiers: DragModifiersSnapshot| {
+        if let Some(il) = integrity {
+            let (elevation, level) = match il {
+                DndIntegrityLevelSpec::Low => {
+                    (ProcessElevationLevel::Standard, ProcessIntegrityLevel::Low)
+                }
+                DndIntegrityLevelSpec::Medium => (
+                    ProcessElevationLevel::Standard,
+                    ProcessIntegrityLevel::Medium,
+                ),
+                DndIntegrityLevelSpec::High => {
+                    (ProcessElevationLevel::Elevated, ProcessIntegrityLevel::High)
+                }
+                DndIntegrityLevelSpec::System => (
+                    ProcessElevationLevel::Elevated,
+                    ProcessIntegrityLevel::System,
+                ),
+            };
+            dnd.set_process_privilege(elevation, level);
+        }
+        if let Some(occ) = occluded {
+            dnd.set_occluded_by_external(occ);
+        }
+        dnd.set_cursor_screen((x, y));
+        dnd.set_modifiers(drag_modifiers_to_platform(modifiers));
+    };
+
+    match spec {
+        DndInjectSpec::InjectEnter {
+            x,
+            y,
+            payload,
+            integrity,
+            occluded,
+            modifiers,
+        } => {
+            apply_common(*x, *y, *integrity, *occluded, *modifiers);
+            let plat_mods = drag_modifiers_to_platform(*modifiers);
+            dnd.inject_external_enter(
+                target_hwnd,
+                (*x, *y),
+                plat_mods,
+                payload_spec_to_platform(payload),
+            );
+        }
+        DndInjectSpec::InjectMove {
+            x,
+            y,
+            integrity,
+            occluded,
+            modifiers,
+        } => {
+            apply_common(*x, *y, *integrity, *occluded, *modifiers);
+            let plat_mods = drag_modifiers_to_platform(*modifiers);
+            dnd.inject_external_move(target_hwnd, (*x, *y), plat_mods);
+        }
+        DndInjectSpec::InjectDrop {
+            x,
+            y,
+            payload,
+            integrity,
+            occluded,
+            modifiers,
+        } => {
+            apply_common(*x, *y, *integrity, *occluded, *modifiers);
+            let plat_mods = drag_modifiers_to_platform(*modifiers);
+            dnd.inject_external_drop(
+                target_hwnd,
+                (*x, *y),
+                plat_mods,
+                payload_spec_to_platform(payload),
+            );
+        }
+        DndInjectSpec::InjectLeave => {
+            dnd.inject_external_leave(target_hwnd);
+        }
+        DndInjectSpec::Interrupt {
+            interrupt,
+            to_external_process,
+            target_process_id,
+        } => {
+            let plat_interrupt = match interrupt {
+                DndInterruptSpec::AltTab => PlatformDragInterrupt::AltTab {
+                    to_external_process: *to_external_process,
+                },
+                DndInterruptSpec::TargetSwitched => PlatformDragInterrupt::TargetProcessSwitched {
+                    to_external_process: *to_external_process,
+                    target_process_id: *target_process_id,
+                },
+                DndInterruptSpec::CaptureLost => PlatformDragInterrupt::CaptureChanged,
+                DndInterruptSpec::RightClick => PlatformDragInterrupt::RightClickCancel,
+                DndInterruptSpec::Lock => PlatformDragInterrupt::SessionLocked,
+            };
+            dnd.inject_interrupt(plat_interrupt);
+        }
+    }
+
+    let cursor = dnd.cursor_screen();
+    let integrity_name = match dnd.current_process_integrity() {
+        ProcessIntegrityLevel::Low => "low",
+        ProcessIntegrityLevel::Medium => "medium",
+        ProcessIntegrityLevel::High => "high",
+        ProcessIntegrityLevel::System => "system",
+        ProcessIntegrityLevel::Unknown => "unknown",
+    };
+
+    DndInjectOutcome {
+        ok: true,
+        kind: spec.name().to_owned(),
+        process_integrity: integrity_name.to_owned(),
+        occluded_by_external: dnd.is_occluded_by_external(),
+        cursor_screen: [cursor.0, cursor.1],
+        pending_drop_events: dnd.pending_external_drop_event_count(),
+        pending_interrupts: dnd.pending_interrupt_count(),
+    }
+}
+
+fn payload_spec_to_platform(spec: &DndPayloadSpec) -> PlatformDragPayload {
+    let mut payload = PlatformDragPayload {
+        files: spec.files.iter().map(PathBuf::from).collect(),
+        text: spec.text.clone(),
+        url: spec.url.clone(),
+        ..PlatformDragPayload::default()
+    };
+    if payload.text.is_none() {
+        if let Some(ref url) = payload.url {
+            payload.text = Some(url.clone());
+        }
+    }
+    payload
+}
+
+fn drag_modifiers_to_platform(m: DragModifiersSnapshot) -> unbound_platform::window::Modifiers {
+    unbound_platform::window::Modifiers {
+        shift: m.shift,
+        control: m.ctrl,
+        alt: m.alt,
+        meta: m.meta,
     }
 }
 

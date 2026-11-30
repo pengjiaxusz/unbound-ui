@@ -1024,3 +1024,154 @@ impl<A: Application> Drop for OffscreenTestHarness<A> {
         }
     }
 }
+
+/// 供多窗虚拟桌面宿主复用的单窗离屏 Vulkan 渲染表面。
+///
+/// 复用进程级共享无头 [`Gpu`]，为每个活跃窗口维护独立的 [`Renderer`] 与 [`AtlasSet`]，
+/// 绝不创建 OS 窗口或交换链。
+pub(crate) struct OffscreenSurface {
+    renderer: Option<Renderer>,
+    atlases: Arc<AtlasSet>,
+    theme_driver: ThemeTransitionDriver,
+    scene_generation: u64,
+}
+
+impl OffscreenSurface {
+    /// 基于共享无头 Vulkan 设备为指定像素尺寸与运行时创建独立离屏表面。
+    pub(crate) fn try_new<A: Application>(
+        width: u32,
+        height: u32,
+        runtime: &mut AppRuntime<A>,
+    ) -> Result<Self, OffscreenInitError> {
+        let w = width.max(1);
+        let h = height.max(1);
+        let gpu = shared_offscreen_gpu()?;
+        let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+
+        let mut renderer = Renderer::new_shared(Arc::clone(&gpu), w, h)
+            .map_err(|e| OffscreenInitError::RendererInit(e.to_string()))?;
+        let atlases = match AtlasSet::new(&renderer.gpu, 64) {
+            Ok(a) => Arc::new(a),
+            Err(e) => {
+                let msg = e.to_string();
+                renderer.destroy();
+                return Err(OffscreenInitError::RendererInit(msg));
+            }
+        };
+        if let Err(err) = renderer.install_atlases(Arc::clone(&atlases)) {
+            renderer.destroy();
+            return Err(OffscreenInitError::RendererInit(err.to_string()));
+        }
+
+        let video_tier = renderer.video_upload_capabilities().active_tier;
+        runtime.asset_hub_mut().set_video_upload_tier(video_tier);
+        let bc7_caps = renderer.compressed_texture_capabilities();
+        runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
+        runtime.asset_hub_mut().set_bc7_gpu_backed(true);
+        runtime.invalidate();
+
+        let ctx = runtime.context();
+        let theme_driver = ThemeTransitionDriver::new(
+            ThemeSet::for_product_with_system_accent(
+                ctx.preset,
+                ctx.accent,
+                ctx.resolved_system_accent(),
+            ),
+            ctx.theme,
+        );
+
+        Ok(Self {
+            renderer: Some(renderer),
+            atlases,
+            theme_driver,
+            scene_generation: 0,
+        })
+    }
+
+    /// 调整离屏渲染目标像素尺寸（仅在尺寸变化时触发重建）。
+    pub(crate) fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
+        let w = width.max(1);
+        let h = height.max(1);
+        let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let renderer = self
+            .renderer
+            .as_mut()
+            .ok_or_else(|| "offscreen surface already destroyed".to_string())?;
+        if renderer.size() != (w, h) {
+            renderer.resize(w, h).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// 渲染当前窗口场景并回读 RGBA8 图像（不推进时钟，绝不抹掉手势瞬态预览）。
+    pub(crate) fn render_runtime<A: Application>(
+        &mut self,
+        runtime: &mut AppRuntime<A>,
+    ) -> Result<RgbaImage, String> {
+        let report = runtime.frame(0.0);
+        let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut renderer) = self.renderer.take() else {
+            return Err("offscreen surface already destroyed".to_string());
+        };
+
+        let result = (|| -> Result<RgbaImage, String> {
+            let (key, sys_accent, transition_cfg) = {
+                let ctx = runtime.context();
+                let sys_accent = ctx.resolved_system_accent();
+                (
+                    make_theme_snapshot_key(ctx.theme, ctx.preset, ctx.accent, sys_accent),
+                    sys_accent,
+                    ctx.theme_transition,
+                )
+            };
+            let outcome =
+                self.theme_driver
+                    .sync_preset(key, sys_accent, transition_cfg, Some(&mut renderer));
+            runtime.context_mut().theme_transition_remaining_secs = outcome.remaining_secs;
+
+            if !report.atlas_uploads.is_empty() {
+                self.atlases
+                    .upload_batch(&renderer.gpu, &report.atlas_uploads)
+                    .map_err(|e| e.to_string())?;
+            }
+
+            if self.scene_generation == 0 || report.diff.bumps_generation() {
+                self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
+            }
+            let (actual_w, actual_h) = renderer.size();
+            let effective_scale = runtime.context().effective_scale();
+            let camera = Camera::ui((actual_w as f32, actual_h as f32), effective_scale);
+            let backdrops = crate::collect_backdrops(&report.backdrops, effective_scale);
+            let scene_data = runtime.scene();
+            let scene = crate::scene_upload(
+                scene_data,
+                &backdrops,
+                camera,
+                self.scene_generation,
+                report.diff.ranges(),
+                report.aux_changed,
+            );
+
+            let mut appearance = crate::appearance::WindowAppearance::new();
+            appearance.set_host_clear_alpha(runtime.clear_alpha());
+            let caps = crate::appearance::AppearanceCaps::new(Some(26100), true, true);
+            let _ = appearance.set_intent(runtime.backdrop_intent(), caps, runtime.context().theme);
+            renderer.set_clear_alpha(appearance.applied_clear_alpha());
+            renderer.render(&scene).map_err(|e| e.to_string())?;
+            let bgra = renderer.read_pixels().map_err(|e| e.to_string())?;
+            Ok(RgbaImage::from_bgra8(actual_w, actual_h, bgra))
+        })();
+
+        self.renderer = Some(renderer);
+        result
+    }
+}
+
+impl Drop for OffscreenSurface {
+    fn drop(&mut self) {
+        if let Some(renderer) = self.renderer.take() {
+            let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+            renderer.destroy();
+        }
+    }
+}
