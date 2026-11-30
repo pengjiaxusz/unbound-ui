@@ -17,30 +17,42 @@ use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
 use unbound_abi::{Dim, Edges, NodeFlags, RawNodeDesc};
-use unbound_input::PointerButton;
+use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_input::{CursorKind, HitRegion, PointerButton};
 use unbound_math::{Rect, Vec2};
+use unbound_theme::Token;
 use unbound_widgets::overlay::OverlayEntry;
+use unbound_widgets::primitive::{instance, surface};
 use unbound_widgets::{
-    compute_fused_title_bar_layout, workspace_overflow_item_node, workspace_tab_add_node,
-    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node, ButtonDesc,
-    ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState,
-    FusedTitleBarLayout, NestedFrameMetrics, SplitPane, TitleBarDesc, WindowCaptionButtons,
-    WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget, WorkspaceTabStripLayout,
-    WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer, TITLE_BAR_DRAG_ID,
-    TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
+    build_drag_hud_layout, compute_fused_title_bar_layout, emit_drag_feedback_hud_with_text,
+    format_unnamed_nested_title, position_drag_hud_rect, workspace_overflow_item_node,
+    workspace_tab_add_node, workspace_tab_card_node, workspace_tab_close_node,
+    workspace_tab_overflow_node, ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput,
+    ChromeCollapsePhase, ChromeCollapseState, ControlState, DragFeedbackHudSpec, DragHudTokens,
+    FusedTitleBarLayout, NestedFrameMetrics, SplitPane, TextCtx, TitleBarDesc, UiWidget,
+    WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
+    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
+    DRAG_HUD_CURSOR_OFFSET, MULTI_SPLIT_GUTTER_SIZE, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
+    TITLE_BAR_HEIGHT, WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
 };
 use unbound_workspace::{
-    CloseTabOutcome, ContentId, EscCancelContext, EscCancelStep, LayoutNode, LayoutRect,
-    NodeId as WorkspaceNodeId, SlotId, SnapshotLayoutMetrics, SplitNode, SplitOrientation,
-    TabGroupNode, TabSlotKind, Workspace,
+    resolve_restore_plan, BatchRestoreItemPlan, CloneOutcome, CloseTabOutcome,
+    ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ContentId, DragSource,
+    EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, LayoutRect, LevelStep,
+    NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId,
+    SnapshotLayoutMetrics, SplitNode, SplitOrientation, TabGroupNode, TabSlotKind,
+    WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceLifecycleEvent,
 };
 
 use crate::workspace_delegate::{
-    DelegateCloseHook, WorkspaceContentRenderContext, WorkspaceDelegate,
+    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext,
+    WorkspaceContentRenderContext, WorkspaceDelegate,
 };
 use crate::workspace_drag::{
-    LivePreviewRenderMode, TitleBarDragAction, WorkspaceWindowDescriptor,
-    DEFAULT_SECONDARY_DRAG_OPACITY,
+    DragCancelReason, DragCoordinatorUpdate, LivePreviewRenderMode, SlotTransferRequest,
+    TabDragStartParams, TitleBarDragAction, WorkspaceDragCommit, WorkspaceDragCoordinator,
+    WorkspaceDragModifiers, WorkspaceWindowDescriptor, DEFAULT_PREVIEW_BORDER_ALPHA,
+    DEFAULT_PREVIEW_BORDER_WIDTH_DP, DEFAULT_SECONDARY_DRAG_OPACITY,
 };
 use crate::{mix_key, AppContext, AppEvent, AppKey, DirtyFlags, EventOutcome, ViewBuilder};
 
@@ -147,6 +159,179 @@ struct PendingSplitCommit {
     new_first_ratio: f64,
 }
 
+/// N 路分屏（`N >= 3`）相邻分隔条拖动状态。
+#[derive(Clone, Debug)]
+struct MultiSplitGutterDrag {
+    split_id: WorkspaceNodeId,
+    divider_index: usize,
+    horizontal: bool,
+    last_axis_pos: f32,
+    total_extent: f32,
+    baseline_weights: Vec<f64>,
+}
+
+/// 顶层 `DragFeedbackHud` 胶囊渲染包装控件（真实穿透调用 `emit_drag_feedback_hud_with_text`）。
+#[derive(Clone, Debug)]
+struct DragFeedbackHudOverlayWidget {
+    spec: DragFeedbackHudSpec,
+    z: u16,
+}
+
+impl UiWidget for DragFeedbackHudOverlayWidget {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        build_drag_hud_layout(&self.spec).preferred_size
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        rect: Rect,
+        _control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        emit_drag_feedback_hud_with_text(
+            &self.spec,
+            rect,
+            DragHudTokens::standard(),
+            &[],
+            &[],
+            Some(text_ctx),
+            self.z,
+        )
+    }
+}
+
+/// `L2 DockingOverlay` 实时布局预览目标落点高亮边框控件（严格非交互穿透）。
+#[derive(Clone, Debug)]
+struct LivePreviewBorderWidget {
+    border_token: Token,
+    border_width: f32,
+    alpha: f32,
+    z: u16,
+}
+
+impl UiWidget for LivePreviewBorderWidget {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(1.0, 1.0)
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        rect: Rect,
+        _control: ControlState,
+        _state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut out = WidgetOutput::default();
+        if rect.size.x <= 1.0 || rect.size.y <= 1.0 {
+            return out;
+        }
+        let mut tint = surface(rect, 4.0, self.border_token, self.z);
+        tint.z_and_opacity =
+            GpuPrimitiveInstance::pack_z_opacity(self.z, (self.alpha * 0.25).clamp(0.04, 0.25));
+        out.primitives.push(tint);
+
+        let mut border = instance(
+            rect,
+            [4.0; 4],
+            Token::NONE,
+            self.border_token,
+            self.border_width.max(1.0),
+            0.0,
+            PrimType::Stroke,
+            SubElement::FocusRing,
+            self.z.saturating_add(1),
+        );
+        border.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+            self.z.saturating_add(1),
+            self.alpha.clamp(0.15, 1.0),
+        );
+        out.primitives.push(border);
+        out
+    }
+}
+
+/// N 路分屏（`N >= 3`）相邻子窗格之间的可拖拽分隔条热区控件。
+#[derive(Clone, Debug)]
+struct MultiSplitGutterWidget {
+    horizontal: bool,
+    active: bool,
+    interaction_blocked: bool,
+}
+
+impl UiWidget for MultiSplitGutterWidget {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        if self.horizontal {
+            Vec2::new(MULTI_SPLIT_GUTTER_SIZE, 16.0)
+        } else {
+            Vec2::new(16.0, MULTI_SPLIT_GUTTER_SIZE)
+        }
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut out = WidgetOutput::default();
+        if rect.size.x <= 0.0 || rect.size.y <= 0.0 {
+            return out;
+        }
+        let highlighted = self.active
+            || matches!(
+                control.phase,
+                unbound_widgets::PointerPhase::Hovered | unbound_widgets::PointerPhase::Pressed
+            );
+        let thickness = if highlighted { 2.0 } else { 1.0 };
+        let line_rect = if self.horizontal {
+            Rect::new(
+                rect.origin.x + (rect.size.x - thickness) * 0.5,
+                rect.origin.y,
+                thickness,
+                rect.size.y,
+            )
+        } else {
+            Rect::new(
+                rect.origin.x,
+                rect.origin.y + (rect.size.y - thickness) * 0.5,
+                rect.size.x,
+                thickness,
+            )
+        };
+        let color = if highlighted {
+            Token::PRIMARY
+        } else {
+            Token::OUTLINE
+        };
+        let base_z = WorkspaceZLayer::WorkspacePane.z_base();
+        out.primitives
+            .push(surface(line_rect, 0.5, color, base_z.saturating_add(2)));
+        if !self.interaction_blocked {
+            let cursor = if self.horizontal {
+                CursorKind::ResizeEastWest
+            } else {
+                CursorKind::ResizeNorthSouth
+            };
+            out.hit = Some(
+                HitRegion::new(node, 0, u32::from(base_z.saturating_add(3)), rect)
+                    .with_cursor(cursor),
+            );
+        }
+        out
+    }
+}
+
 /// 内置工作区窗口外壳。
 pub struct WorkspaceWindowShell {
     workspace: Workspace,
@@ -161,8 +346,28 @@ pub struct WorkspaceWindowShell {
     tab_scroll_offsets: FxHashMap<WorkspaceNodeId, f32>,
     last_pointer_pos: Option<Vec2>,
     last_clock_secs: Option<f64>,
+    last_viewport: Rect,
+    clock_ms: u64,
+    fallback_content_seed: u64,
+    current_modifiers: WorkspaceDragModifiers,
     hovered_close_slot: Option<(WorkspaceNodeId, SlotId)>,
     tab_drag: Option<ShellTabDragSession>,
+    /// 内置或跨窗共享的工作区拖拽协调器。
+    drag_coordinator: Arc<Mutex<WorkspaceDragCoordinator>>,
+    /// 内置关闭标签与嵌套工作台历史栈（支持 `Ctrl+Shift+T` 还原）。
+    closed_history: ClosedTabHistory,
+    /// 当前活跃拖拽反馈胶囊规格（在顶层叠加层渲染）。
+    active_hud_spec: Option<DragFeedbackHudSpec>,
+    /// 当前活跃拖拽反馈胶囊逻辑矩形。
+    active_hud_rect: Option<Rect>,
+    /// 拖拽松手产生的待交接跨窗/撕出请求队列。
+    pending_transfers: Vec<SlotTransferRequest>,
+    /// `UpgradeToWindowMove` 松手产生的待执行整窗移动指令队列。
+    pending_window_moves: Vec<(WorkspaceWindowId, Point2D)>,
+    /// N 路分屏（`N >= 3`）当前正在拖动的分隔条会话。
+    multi_split_gutter_drag: Option<MultiSplitGutterDrag>,
+    /// 本帧已渲染 N 路分屏（`N >= 3`）容器外框与轴向快照。
+    multi_split_bounds: FxHashMap<WorkspaceNodeId, (Rect, bool)>,
     /// 本帧已渲染标签条的逻辑矩形快照（供滚轮与溢出清单定位使用）。
     strip_rects: FxHashMap<WorkspaceNodeId, Rect>,
     /// 本帧已渲染融合标题栏的互补热区快照（供查询与测试断言使用）。
@@ -193,13 +398,194 @@ impl WorkspaceWindowShell {
             tab_scroll_offsets: FxHashMap::default(),
             last_pointer_pos: None,
             last_clock_secs: None,
+            last_viewport: Rect::new(0.0, 0.0, 1280.0, 800.0),
+            clock_ms: 0,
+            fallback_content_seed: 0x1000_0000,
+            current_modifiers: WorkspaceDragModifiers::default(),
             hovered_close_slot: None,
             tab_drag: None,
+            drag_coordinator: Arc::new(Mutex::new(WorkspaceDragCoordinator::new())),
+            closed_history: ClosedTabHistory::default(),
+            active_hud_spec: None,
+            active_hud_rect: None,
+            pending_transfers: Vec::new(),
+            pending_window_moves: Vec::new(),
+            multi_split_gutter_drag: None,
+            multi_split_bounds: FxHashMap::default(),
             strip_rects: FxHashMap::default(),
             last_fused_layout: None,
             rendered_top_insets: FxHashMap::default(),
             rendered_depth_tokens: FxHashMap::default(),
             pending_split_commits: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// 链式绑定外部共享的 [`WorkspaceDragCoordinator`]（用于多窗口协同拖拽）。
+    #[must_use]
+    pub fn with_shared_drag_coordinator(
+        mut self,
+        coordinator: Arc<Mutex<WorkspaceDragCoordinator>>,
+    ) -> Self {
+        self.drag_coordinator = coordinator;
+        self
+    }
+
+    /// 替换当前外壳绑定的 [`WorkspaceDragCoordinator`]。
+    pub fn set_shared_drag_coordinator(
+        &mut self,
+        coordinator: Arc<Mutex<WorkspaceDragCoordinator>>,
+    ) {
+        self.drag_coordinator = coordinator;
+    }
+
+    /// 获取当前外壳绑定的 [`WorkspaceDragCoordinator`] 共享句柄。
+    #[must_use]
+    pub fn drag_coordinator(&self) -> &Arc<Mutex<WorkspaceDragCoordinator>> {
+        &self.drag_coordinator
+    }
+
+    /// 获取内置关闭历史栈只读引用。
+    #[must_use]
+    pub const fn closed_history(&self) -> &ClosedTabHistory {
+        &self.closed_history
+    }
+
+    /// 获取内置关闭历史栈可变引用。
+    pub fn closed_history_mut(&mut self) -> &mut ClosedTabHistory {
+        &mut self.closed_history
+    }
+
+    /// 查询当前顶层渲染中的拖拽反馈胶囊规格（若有）。
+    #[must_use]
+    pub fn active_drag_hud(&self) -> Option<&DragFeedbackHudSpec> {
+        self.active_hud_spec.as_ref()
+    }
+
+    /// 显式同步外部拖拽反馈胶囊规格与目标矩形（传 `None` 清除）。
+    pub fn set_active_drag_hud(&mut self, spec: Option<DragFeedbackHudSpec>, rect: Option<Rect>) {
+        self.active_hud_spec = spec;
+        self.active_hud_rect = rect;
+    }
+
+    /// 取出本窗口拖拽松手后产生的待交接 `SlotTransferRequest` 队列（含跨窗迁移与自由空间撕出新副窗）。
+    pub fn drain_pending_transfers(&mut self) -> Vec<SlotTransferRequest> {
+        core::mem::take(&mut self.pending_transfers)
+    }
+
+    /// 取出因 `UpgradeToWindowMove` 升级触发的待执行整窗移动指令队列。
+    pub fn drain_pending_window_moves(&mut self) -> Vec<(WorkspaceWindowId, Point2D)> {
+        core::mem::take(&mut self.pending_window_moves)
+    }
+
+    /// 派生 N 路分屏（`N >= 3`）第 `divider_index` 根分隔条热区的确定性节点键。
+    #[must_use]
+    pub fn multi_split_gutter_node_key(
+        &self,
+        split_id: WorkspaceNodeId,
+        divider_index: usize,
+    ) -> u64 {
+        mix_key(
+            self.split_node_key(split_id) ^ 0x4755_5454,
+            divider_index as u64,
+        )
+    }
+
+    /// 从内置 [`ClosedTabHistory`] 弹出最新关闭条目并还原到当前工作区（对应 `Ctrl+Shift+T`）。
+    pub fn reopen_last_closed<D: WorkspaceDelegate>(&mut self, delegate: &mut D) -> bool {
+        let Some(entry) = self.closed_history.pop_latest() else {
+            return false;
+        };
+        let monitors = [WorkAreaRect::new(
+            0,
+            0,
+            self.last_viewport.width().round().max(640.0) as i32,
+            self.last_viewport.height().round().max(480.0) as i32,
+        )];
+        let plan = {
+            let live_windows = [&self.workspace];
+            let ctx = RestoreContext {
+                live_windows: &live_windows,
+                focused_window_id: Some(self.workspace.window_id()),
+                monitors: &monitors,
+            };
+            resolve_restore_plan(&entry, &ctx, |cid| {
+                if !delegate.is_singleton(cid) {
+                    return None;
+                }
+                for gid in self.workspace.root().collect_group_ids() {
+                    if let Some(group) = self.workspace.root().find_group(gid) {
+                        for slot in &group.slots {
+                            if matches!(slot.kind, TabSlotKind::Page(existing) if existing == cid) {
+                                return Some(unbound_workspace::ExistingTabLocation {
+                                    window_id: self.workspace.window_id(),
+                                    group_id: gid,
+                                    slot_id: slot.id,
+                                });
+                            }
+                        }
+                    }
+                }
+                None
+            })
+        };
+
+        match plan {
+            RestorePlan::ActivateExistingSingleton {
+                group_id, slot_id, ..
+            } => self.workspace.activate_tab(group_id, slot_id).is_ok(),
+            RestorePlan::RestoreSingleTab { payload, target } => {
+                let cid = delegate
+                    .restore_from_snapshot(&payload)
+                    .unwrap_or(payload.content_id);
+                self.workspace
+                    .add_tab(target.group_id, cid, payload.pinned)
+                    .is_ok()
+            }
+            RestorePlan::RestoreBatchTabs { items, .. } => {
+                let mut restored_any = false;
+                for item in items {
+                    if let BatchRestoreItemPlan::RestoreTab { payload, target } = item {
+                        let cid = delegate
+                            .restore_from_snapshot(&payload)
+                            .unwrap_or(payload.content_id);
+                        if self
+                            .workspace
+                            .add_tab(target.group_id, cid, payload.pinned)
+                            .is_ok()
+                        {
+                            restored_any = true;
+                        }
+                    }
+                }
+                restored_any
+            }
+            RestorePlan::RestoreNestedWorkbench {
+                title,
+                body_tree,
+                target,
+                ..
+            } => self
+                .workspace
+                .add_nested_tab(target.group_id, body_tree, title)
+                .is_ok(),
+            RestorePlan::RecreateWindow { payloads, .. } => {
+                let target_group = self.workspace.focused_group_id();
+                let mut restored_any = false;
+                for payload in payloads {
+                    let cid = delegate
+                        .restore_from_snapshot(&payload)
+                        .unwrap_or(payload.content_id);
+                    if self
+                        .workspace
+                        .add_tab(target_group, cid, payload.pinned)
+                        .is_ok()
+                    {
+                        restored_any = true;
+                    }
+                }
+                restored_any
+            }
+            RestorePlan::NoAvailableTarget => false,
         }
     }
 
@@ -354,10 +740,21 @@ impl WorkspaceWindowShell {
     /// 导出当前窗口的冻结快照描述，供 [`crate::WorkspaceDragCoordinator`] 统一仲裁多窗停靠。
     #[must_use]
     pub fn window_snapshot_descriptor(&self, bounds: LayoutRect) -> WorkspaceWindowDescriptor {
-        let tab_bar_height_dp = if self.is_shell_fused() {
+        let fused = self.is_shell_fused();
+        let tab_bar_height_dp = if fused {
             f64::from(self.config.fused_title_bar_height)
         } else {
             f64::from(self.config.embedded_tab_bar_height)
+        };
+        let top_chrome_offset_dp = if fused {
+            0.0
+        } else {
+            self.config.split_title_bar_height
+        };
+        let right_controls_reserve_dp = if fused {
+            self.config.caption_buttons.total_width()
+        } else {
+            0.0
         };
         WorkspaceWindowDescriptor::new(
             self.workspace.window_id(),
@@ -367,6 +764,11 @@ impl WorkspaceWindowShell {
             SnapshotLayoutMetrics {
                 tab_bar_height_dp,
                 nested_inset_dp: 0.0,
+                top_chrome_offset_dp,
+                nested_tab_bar_height_dp: self.config.embedded_tab_bar_height,
+                right_controls_reserve_dp,
+                tab_min_width_dp: self.config.min_tab_width,
+                tab_max_width_dp: self.config.max_tab_width,
             },
         )
     }
@@ -488,36 +890,58 @@ impl WorkspaceWindowShell {
             outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
         }
 
+        self.clock_ms = (ctx.time.max(0.0) * 1000.0).round() as u64;
+
         match event {
             AppEvent::Tick { dt } => {
                 if !clock_advanced && self.step_chrome_collapse(*dt * 1000.0) {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
-            }
-            AppEvent::DragStart { node, pos } | AppEvent::Drag { node, pos, .. } => {
-                self.last_pointer_pos = Some(*pos);
-                if !self.is_underlying_interaction_blocked() {
-                    let resolved = self.resolve_tab_card_node(*node);
-                    if let Some(session) = self.tab_drag.as_mut() {
-                        if resolved == Some((session.group_id, session.slot_id)) {
-                            session.current_pos = *pos;
-                            let dx = pos.x - session.press_pos.x;
-                            let dy = pos.y - session.press_pos.y;
-                            if !session.dragging
-                                && (dx * dx + dy * dy).sqrt() >= self.config.tab_drag_threshold_dp
-                            {
-                                session.dragging = true;
-                                self.chrome_collapse.force_expand();
-                            }
-                            if session.dragging {
-                                outcome.handled = true;
-                                outcome.dirty |= DirtyFlags::PAINT;
-                            }
+                if self.tab_drag.is_some_and(|s| s.dragging) {
+                    let moving = {
+                        let mut coord = self
+                            .drag_coordinator
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let moving = coord.step_preview_animation(*dt);
+                        if moving {
+                            self.live_preview_mode = coord.live_preview().cloned();
                         }
+                        moving
+                    };
+                    if moving {
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     }
-                } else if self.tab_drag.take().is_some() {
-                    outcome.dirty |= DirtyFlags::PAINT;
+                }
+            }
+            AppEvent::WindowFocused(false) => {
+                if self.tab_drag.is_some()
+                    || self.docking_overlay_active
+                    || self.multi_split_gutter_drag.is_some()
+                {
+                    let reason = if self.multi_split_gutter_drag.is_some() {
+                        DragCancelReason::SplitResizeFocusLost
+                    } else {
+                        DragCancelReason::CaptureLost
+                    };
+                    self.cancel_shell_drag(reason);
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }
+            }
+            AppEvent::DragStart { pos, .. } | AppEvent::Drag { pos, .. } => {
+                self.last_pointer_pos = Some(*pos);
+                if self.handle_multi_split_gutter_move(*pos) {
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                } else if !self.is_underlying_interaction_blocked() {
+                    if self.advance_shell_tab_drag(*pos, 0.0, delegate) {
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    }
+                } else if self.tab_drag.is_some() {
+                    self.cancel_shell_drag(DragCancelReason::CaptureLost);
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
                 if self.step_chrome_collapse(0.0) {
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -527,36 +951,44 @@ impl WorkspaceWindowShell {
                 button: PointerButton::Left,
                 ..
             } => {
-                if self.tab_drag.take().is_some() {
+                if self.finish_multi_split_gutter_drag() || self.commit_shell_tab_drag(delegate) {
                     outcome.handled = true;
-                    outcome.dirty |= DirtyFlags::PAINT;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
             }
             AppEvent::PointerMove { pos, hovered } => {
                 self.last_pointer_pos = Some(*pos);
                 self.hovered_close_slot = hovered.and_then(|node| self.resolve_close_node(node));
 
-                // 若在底层未被屏蔽且存在待激活的 Tab 按下会话，检查是否跨过起拖位移阈值。
-                if !self.is_underlying_interaction_blocked() {
-                    if let Some(session) = self.tab_drag.as_mut() {
-                        session.current_pos = *pos;
-                        if !session.dragging {
-                            let dx = pos.x - session.press_pos.x;
-                            let dy = pos.y - session.press_pos.y;
-                            if (dx * dx + dy * dy).sqrt() >= self.config.tab_drag_threshold_dp {
-                                session.dragging = true;
-                                self.chrome_collapse.force_expand();
-                                outcome.handled = true;
-                                outcome.dirty |= DirtyFlags::PAINT;
-                            }
-                        }
+                if self.handle_multi_split_gutter_move(*pos) {
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                } else if !self.is_underlying_interaction_blocked() {
+                    if self.advance_shell_tab_drag(*pos, 0.0, delegate) {
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     }
-                } else if self.tab_drag.take().is_some() {
-                    outcome.dirty |= DirtyFlags::PAINT;
+                } else if self.tab_drag.is_some() {
+                    self.cancel_shell_drag(DragCancelReason::CaptureLost);
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
 
                 if self.step_chrome_collapse(0.0) {
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }
+            }
+            AppEvent::PointerDown {
+                button: PointerButton::Right,
+                ..
+            } => {
+                if self.tab_drag.is_some()
+                    || self.docking_overlay_active
+                    || self.multi_split_gutter_drag.is_some()
+                {
+                    self.cancel_shell_drag(DragCancelReason::RightButtonCancel);
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
                 }
             }
             AppEvent::PointerDown {
@@ -572,11 +1004,51 @@ impl WorkspaceWindowShell {
 
                 // L3 内容覆盖层或 L5 模态框激活时，强制阻断底层工作区 Tab 起拖与切换。
                 if self.is_underlying_interaction_blocked() {
-                    self.tab_drag = None;
+                    self.cancel_shell_drag(DragCancelReason::CaptureLost);
                     if hit_node == WORKSPACE_CONTENT_OVERLAY_NODE_KEY {
                         outcome.handled = true;
                     }
                     return outcome;
+                }
+
+                // 命中 N 路分屏（`N >= 3`）相邻分隔条热区：启动可拖拽分隔条调整。
+                if let Some((split_id, divider_index)) =
+                    self.resolve_multi_split_gutter_node(hit_node)
+                {
+                    if let Some((bounds, horizontal)) =
+                        self.multi_split_bounds.get(&split_id).copied()
+                    {
+                        if let Some(split) = self.workspace.root().find_split(split_id) {
+                            let baseline_weights = split.weights.clone();
+                            let total_extent = if horizontal {
+                                bounds.width().max(1.0)
+                            } else {
+                                bounds.height().max(1.0)
+                            };
+                            let axis_pos = if horizontal { pos.x } else { pos.y };
+                            if let Ok(mut coord) = self.drag_coordinator.lock() {
+                                let _ = coord.begin_split_resize(
+                                    self.workspace.window_id(),
+                                    split_id,
+                                    divider_index,
+                                    baseline_weights.clone(),
+                                    self.clock_ms,
+                                    1.0,
+                                );
+                            }
+                            self.multi_split_gutter_drag = Some(MultiSplitGutterDrag {
+                                split_id,
+                                divider_index,
+                                horizontal,
+                                last_axis_pos: axis_pos,
+                                total_extent,
+                                baseline_weights,
+                            });
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                    }
                 }
 
                 // 命中 `×` 关闭钮：明确禁止 Tab 起拖，等待 Click 触发关闭。
@@ -587,11 +1059,9 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 命中 Tab 卡片主体：立即切换激活并记录潜在起拖起点（非关闭钮区）。
+                // 命中 Tab 卡片主体：仅记录潜在起拖起点，延迟至无拖拽单击（Click）时再切换激活，
+                // 避免起拖未激活标签时瞬间切走当前展开的嵌套工作台导致无法向其拖入。
                 if let Some((group_id, slot_id)) = self.resolve_tab_card_node(hit_node) {
-                    if self.workspace.activate_tab(group_id, slot_id).is_ok() {
-                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                    }
                     self.tab_drag = Some(ShellTabDragSession {
                         group_id,
                         slot_id,
@@ -607,9 +1077,9 @@ impl WorkspaceWindowShell {
                 button: PointerButton::Left,
                 ..
             } => {
-                if self.tab_drag.take().is_some() {
+                if self.finish_multi_split_gutter_drag() || self.commit_shell_tab_drag(delegate) {
                     outcome.handled = true;
-                    outcome.dirty |= DirtyFlags::PAINT;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
             }
             AppEvent::Click { node, .. } => {
@@ -652,26 +1122,44 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 点击 `×` 关闭钮：经 `before_close` -> `close_tab` -> `on_lifecycle_event` 闭环。
+                // 点击 `×` 关闭钮：经 `before_close` -> `close_tab` -> `ClosedTabHistory` -> `on_lifecycle_event` 闭环。
                 if let Some((group_id, slot_id)) = self.resolve_close_node(*node) {
+                    let will_replace = self
+                        .workspace
+                        .policy()
+                        .last_tab_policy(self.workspace.is_main_window())
+                        == LastTabPolicy::ReplaceWithDefault
+                        && self.workspace.total_leaf_tab_count() <= 1;
+                    let mut precreated_default = if will_replace {
+                        delegate.create_default_content()
+                    } else {
+                        None
+                    };
+                    let mut fallback_seed = self.fallback_content_seed;
                     let close_result = {
-                        let mut fallback_seed = 0x1000_0000u64;
                         let mut hook = DelegateCloseHook::new(delegate);
                         self.workspace.close_tab(group_id, slot_id, &mut hook, || {
-                            fallback_seed += 1;
-                            ContentId::new(fallback_seed)
+                            if let Some(cid) = precreated_default.take() {
+                                cid
+                            } else {
+                                fallback_seed = fallback_seed.saturating_add(1);
+                                ContentId::new(fallback_seed)
+                            }
                         })
                     };
+                    self.fallback_content_seed = fallback_seed;
                     if let Ok(close_outcome) = close_result {
                         match close_outcome {
                             CloseTabOutcome::Closed { events, .. }
                             | CloseTabOutcome::ReplacedWithDefault { events, .. } => {
+                                self.record_closed_events_to_history(&events, delegate);
                                 for ev in &events {
                                     delegate.on_lifecycle_event(ev);
                                 }
                                 outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                             }
                             CloseTabOutcome::CloseWindowRequested { events, .. } => {
+                                self.record_closed_events_to_history(&events, delegate);
                                 for ev in &events {
                                     delegate.on_lifecycle_event(ev);
                                 }
@@ -697,6 +1185,27 @@ impl WorkspaceWindowShell {
             }
             AppEvent::Wheel { pos, delta, .. } => {
                 if self.is_underlying_interaction_blocked() {
+                    return outcome;
+                }
+                // 活跃 Tab 拖拽中滚动鼠标滚轮：实时切换嵌套层级。
+                if self.tab_drag.is_some_and(|s| s.dragging) {
+                    let step = if delta.y > 0.0 {
+                        LevelStep::WheelUp
+                    } else {
+                        LevelStep::WheelDown
+                    };
+                    let update = {
+                        let mut coord = self
+                            .drag_coordinator
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        coord.step_level(step, 0.0)
+                    };
+                    if let Some(upd) = update {
+                        self.apply_coordinator_update(&upd, delegate);
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    }
                     return outcome;
                 }
                 if let Some((group_id, rect)) = self.find_strip_containing(*pos) {
@@ -737,36 +1246,107 @@ impl WorkspaceWindowShell {
                 }
             }
             AppEvent::Key {
-                key: AppKey::Escape,
-                pressed: true,
-                ..
+                key,
+                pressed,
+                modifiers,
             } => {
-                let esc_ctx = EscCancelContext {
-                    has_active_drag: self.tab_drag.is_some() || self.docking_overlay_active,
-                    has_open_popup: self.overflow_menu_group.is_some() || self.modal_active,
-                    has_window_overlay: self.window_content_overlay_active,
-                    has_pane_zoom: self.workspace.zoomed_group_id().is_some(),
+                let next_mods = WorkspaceDragModifiers {
+                    ctrl: modifiers.ctrl,
+                    alt: modifiers.alt,
+                    shift: modifiers.shift,
                 };
-                if let Some(step) = EscCancelStep::resolve(&esc_ctx) {
-                    match step {
-                        EscCancelStep::CancelActiveDrag => {
-                            self.tab_drag = None;
-                            self.docking_overlay_active = false;
+                let mods_changed = next_mods != self.current_modifiers;
+                self.current_modifiers = next_mods;
+
+                if *pressed && matches!(key, AppKey::Escape) {
+                    let esc_ctx = EscCancelContext {
+                        has_active_drag: self.tab_drag.is_some()
+                            || self.docking_overlay_active
+                            || self.multi_split_gutter_drag.is_some(),
+                        has_open_popup: self.overflow_menu_group.is_some() || self.modal_active,
+                        has_window_overlay: self.window_content_overlay_active,
+                        has_pane_zoom: self.workspace.zoomed_group_id().is_some(),
+                    };
+                    if let Some(step) = EscCancelStep::resolve(&esc_ctx) {
+                        match step {
+                            EscCancelStep::CancelActiveDrag => {
+                                self.cancel_shell_drag(DragCancelReason::EscapeKey);
+                            }
+                            EscCancelStep::CloseTopPopup => {
+                                self.overflow_menu_group = None;
+                                self.modal_active = false;
+                            }
+                            EscCancelStep::DismissWindowOverlay => {
+                                self.window_content_overlay_active = false;
+                            }
+                            EscCancelStep::ExitPaneZoom => {
+                                let _ = self.workspace.exit_zoom();
+                            }
                         }
-                        EscCancelStep::CloseTopPopup => {
-                            self.overflow_menu_group = None;
-                            self.modal_active = false;
-                        }
-                        EscCancelStep::DismissWindowOverlay => {
-                            self.window_content_overlay_active = false;
-                        }
-                        EscCancelStep::ExitPaneZoom => {
-                            let _ = self.workspace.exit_zoom();
+                        outcome.handled = true;
+                        outcome.esc_step = Some(step);
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
+
+                // Ctrl+Shift+T：从内置 ClosedTabHistory 还原最新关闭的标签或嵌套工作台。
+                if *pressed
+                    && modifiers.ctrl
+                    && modifiers.shift
+                    && matches!(key, AppKey::Character('t' | 'T'))
+                    && !self.is_underlying_interaction_blocked()
+                    && self.reopen_last_closed(delegate)
+                {
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+
+                // 活跃 Tab 拖拽中的方向键层级导航与修饰键实时刷新。
+                if self.tab_drag.is_some_and(|s| s.dragging) {
+                    if *pressed {
+                        let step = match key {
+                            AppKey::Up | AppKey::Left => Some(LevelStep::ArrowUp),
+                            AppKey::Down | AppKey::Right => Some(LevelStep::ArrowDown),
+                            _ => None,
+                        };
+                        if let Some(step) = step {
+                            let update = {
+                                let mut coord = self
+                                    .drag_coordinator
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                coord.step_level(step, 0.0)
+                            };
+                            if let Some(upd) = update {
+                                self.apply_coordinator_update(&upd, delegate);
+                                outcome.handled = true;
+                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                                return outcome;
+                            }
                         }
                     }
-                    outcome.handled = true;
-                    outcome.esc_step = Some(step);
-                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    if mods_changed {
+                        if let Some(session) = self.tab_drag {
+                            let cursor = Point2D::new(
+                                f64::from(session.current_pos.x),
+                                f64::from(session.current_pos.y),
+                            );
+                            let update = {
+                                let mut coord = self
+                                    .drag_coordinator
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                coord.update_tab_drag(cursor, self.current_modifiers, 0.0)
+                            };
+                            if let Some(upd) = update {
+                                self.apply_coordinator_update(&upd, delegate);
+                                outcome.handled = true;
+                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            }
+                        }
+                    }
                 }
             }
             AppEvent::OverlayDismissed { node } => {
@@ -804,6 +1384,7 @@ impl WorkspaceWindowShell {
         self.flush_pending_split_commits();
         let _ = self.sync_chrome_collapse_clock(ui.ctx.elapsed_secs);
         self.strip_rects.clear();
+        self.multi_split_bounds.clear();
         self.rendered_top_insets.clear();
         self.rendered_depth_tokens.clear();
         self.last_fused_layout = None;
@@ -817,6 +1398,9 @@ impl WorkspaceWindowShell {
         }
 
         let viewport = ui.viewport_rect();
+        if viewport.width() > 1.0 && viewport.height() > 1.0 {
+            self.last_viewport = viewport;
+        }
         let fused = self.is_shell_fused();
         let blocked = self.is_underlying_interaction_blocked();
         let focused_window = ui.window_focused();
@@ -848,8 +1432,44 @@ impl WorkspaceWindowShell {
         shell_desc.min_height = Dim::px(0.0);
 
         let shell_root_key = self.config.base_key;
-        let root_tree = self.workspace.root().clone();
-        let zoomed_group = self.workspace.zoomed_group_id();
+        // 若存在活跃阶段 2 实时停靠预览预测树，本帧直接渲染预测树以呈现真实让位与落点效果。
+        let preview_overlay_spec = self.live_preview_mode.as_ref().map(|mode| match mode {
+            LivePreviewRenderMode::SameWindowLiveContent {
+                predicted_layout,
+                animated_panes,
+                preview_border_token,
+                preview_border_alpha,
+                preview_border_width_dp,
+                ..
+            } => (
+                predicted_layout.clone(),
+                animated_panes.clone(),
+                *preview_border_token,
+                *preview_border_alpha,
+                *preview_border_width_dp,
+            ),
+            LivePreviewRenderMode::CrossWindowStructuralPreview {
+                predicted_layout,
+                animated_panes,
+                preview_border_token,
+                ..
+            } => (
+                predicted_layout.clone(),
+                animated_panes.clone(),
+                *preview_border_token,
+                DEFAULT_PREVIEW_BORDER_ALPHA,
+                DEFAULT_PREVIEW_BORDER_WIDTH_DP,
+            ),
+        });
+        let root_tree = preview_overlay_spec
+            .as_ref()
+            .map(|(predicted, ..)| predicted.clone())
+            .unwrap_or_else(|| self.workspace.root().clone());
+        let zoomed_group = if preview_overlay_spec.is_some() {
+            None
+        } else {
+            self.workspace.zoomed_group_id()
+        };
 
         ui.container(shell_root_key, shell_desc, |root_ui| {
             // ----------------------------------------------------------------
@@ -1003,6 +1623,44 @@ impl WorkspaceWindowShell {
             });
 
             // ----------------------------------------------------------------
+            // L2：DockingOverlay 实时预览落点高亮边框（淡强调色 / Alt 嵌套紫色）
+            // ----------------------------------------------------------------
+            if let Some((_, animated_panes, border_token, border_alpha, border_width)) =
+                &preview_overlay_spec
+            {
+                let z_dock = WorkspaceZLayer::DockingOverlay.z_base();
+                for (idx, pane) in animated_panes
+                    .iter()
+                    .filter(|p| p.is_preview_target)
+                    .enumerate()
+                {
+                    let r = pane.current_rect;
+                    let border_desc = RawNodeDesc::container()
+                        .absolute()
+                        .bounds(
+                            r.x as f32,
+                            r.y as f32,
+                            (r.width as f32).max(1.0),
+                            (r.height as f32).max(1.0),
+                        )
+                        .z_index(i32::from(z_dock));
+                    root_ui.add_with_layout(
+                        mix_key(
+                            shell_root_key ^ 0x4C50_5256,
+                            idx as u64 ^ pane.group_id.raw(),
+                        ),
+                        border_desc,
+                        LivePreviewBorderWidget {
+                            border_token: *border_token,
+                            border_width: *border_width,
+                            alpha: *border_alpha,
+                            z: z_dock,
+                        },
+                    );
+                }
+            }
+
+            // ----------------------------------------------------------------
             // L3：WindowContentOverlay（位于 L0/L1/L2 之上、L4 窗口控制钮之下）
             // ----------------------------------------------------------------
             if self.window_content_overlay_active {
@@ -1087,6 +1745,42 @@ impl WorkspaceWindowShell {
                         });
                     });
                 }
+            }
+
+            // ----------------------------------------------------------------
+            // L5：顶层拖拽反馈胶囊（DragFeedbackHud，严格非交互穿透）
+            // ----------------------------------------------------------------
+            if let Some(hud_spec) = self.active_hud_spec.clone() {
+                let hud_layout = build_drag_hud_layout(&hud_spec);
+                let hud_rect = self.active_hud_rect.unwrap_or_else(|| {
+                    let cursor = self
+                        .last_pointer_pos
+                        .unwrap_or(Vec2::new(viewport.width() * 0.5, viewport.height() * 0.5));
+                    position_drag_hud_rect(
+                        cursor,
+                        hud_layout.preferred_size,
+                        &[viewport],
+                        DRAG_HUD_CURSOR_OFFSET,
+                    )
+                });
+                let hud_z = WorkspaceZLayer::ModalPopup.z_base();
+                let hud_desc = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(
+                        hud_rect.origin.x,
+                        hud_rect.origin.y,
+                        hud_rect.width().max(1.0),
+                        hud_rect.height().max(1.0),
+                    )
+                    .z_index(i32::from(hud_z));
+                root_ui.add_with_layout(
+                    mix_key(shell_root_key, 0x4448_5544),
+                    hud_desc,
+                    DragFeedbackHudOverlayWidget {
+                        spec: hud_spec,
+                        z: hud_z,
+                    },
+                );
             }
         });
     }
@@ -1238,7 +1932,9 @@ impl WorkspaceWindowShell {
             return;
         }
 
-        // N 路展平分屏（N >= 3）：按归一化权重排布，所有子槽严格 `min_size = 0 + CLIP`。
+        // N 路展平分屏（N >= 3）：在每对相邻子窗格 `(i, i + 1)` 之间真实发射可拖拽分隔条热区，并回写 `commit_split_weights`。
+        self.multi_split_bounds
+            .insert(split.id, (bounds, is_horizontal));
         let mut container_desc = if is_horizontal {
             RawNodeDesc::container().row()
         } else {
@@ -1251,6 +1947,15 @@ impl WorkspaceWindowShell {
         container_desc.min_width = Dim::px(0.0);
         container_desc.min_height = Dim::px(0.0);
 
+        let child_count = split.children.len();
+        let gutter_count = child_count.saturating_sub(1);
+        let gutter_total = gutter_count as f32 * MULTI_SPLIT_GUTTER_SIZE;
+        let usable_extent = if is_horizontal {
+            (bounds.width() - gutter_total).max(1.0)
+        } else {
+            (bounds.height() - gutter_total).max(1.0)
+        };
+
         ui.container(split_key, container_desc, |split_ui| {
             let mut cursor = 0.0_f32;
             for (idx, (child, &weight)) in
@@ -1258,7 +1963,7 @@ impl WorkspaceWindowShell {
             {
                 let w_f32 = weight as f32;
                 let child_rect = if is_horizontal {
-                    let cw = (bounds.width() * w_f32).max(1.0);
+                    let cw = (usable_extent * w_f32).max(1.0);
                     let r = Rect::new(
                         bounds.origin.x + cursor,
                         bounds.origin.y,
@@ -1268,7 +1973,7 @@ impl WorkspaceWindowShell {
                     cursor += cw;
                     r
                 } else {
-                    let ch = (bounds.height() * w_f32).max(1.0);
+                    let ch = (usable_extent * w_f32).max(1.0);
                     let r = Rect::new(
                         bounds.origin.x,
                         bounds.origin.y + cursor,
@@ -1298,6 +2003,35 @@ impl WorkspaceWindowShell {
                         delegate,
                     );
                 });
+
+                // 在相邻子窗格 `(idx, idx + 1)` 之间插入真实可拖拽分隔条热区。
+                if idx + 1 < child_count {
+                    cursor += MULTI_SPLIT_GUTTER_SIZE;
+                    let gutter_key = self.multi_split_gutter_node_key(split.id, idx);
+                    let is_active = self
+                        .multi_split_gutter_drag
+                        .as_ref()
+                        .is_some_and(|d| d.split_id == split.id && d.divider_index == idx);
+                    let mut gutter_desc = if is_horizontal {
+                        RawNodeDesc::container()
+                            .width(Dim::px(MULTI_SPLIT_GUTTER_SIZE))
+                            .height(Dim::percent(100.0))
+                    } else {
+                        RawNodeDesc::container()
+                            .width(Dim::percent(100.0))
+                            .height(Dim::px(MULTI_SPLIT_GUTTER_SIZE))
+                    };
+                    gutter_desc.flex_shrink = 0.0;
+                    split_ui.add_with_layout(
+                        gutter_key,
+                        gutter_desc,
+                        MultiSplitGutterWidget {
+                            horizontal: is_horizontal,
+                            active: is_active,
+                            interaction_blocked,
+                        },
+                    );
+                }
             }
         });
     }
@@ -1479,20 +2213,32 @@ impl WorkspaceWindowShell {
                             closable: meta.closable && !slot.pinned,
                             is_nested: false,
                             dirty: meta.dirty,
+                            badge: meta.badge,
                         }
                     }
-                    TabSlotKind::Nested(_) => WorkspaceTabVisualItem {
-                        slot_id: slot.id.raw(),
-                        title: slot
-                            .custom_title
-                            .clone()
-                            .unwrap_or_else(|| "Nested Workbench".to_owned()),
-                        active,
-                        pinned: slot.pinned,
-                        closable: !slot.pinned,
-                        is_nested: true,
-                        dirty: false,
-                    },
+                    TabSlotKind::Nested(sub_tree) => {
+                        let title = slot.custom_title.clone().unwrap_or_else(|| {
+                            let first_title = sub_tree
+                                .collect_content_ids()
+                                .into_iter()
+                                .next()
+                                .map(|cid| delegate.tab_meta(cid).title);
+                            format_unnamed_nested_title(
+                                first_title.as_deref(),
+                                sub_tree.total_leaf_tab_count(),
+                            )
+                        });
+                        WorkspaceTabVisualItem {
+                            slot_id: slot.id.raw(),
+                            title,
+                            active,
+                            pinned: slot.pinned,
+                            closable: !slot.pinned,
+                            is_nested: true,
+                            dirty: false,
+                            badge: None,
+                        }
+                    }
                 }
             })
             .collect()
@@ -1636,5 +2382,386 @@ impl WorkspaceWindowShell {
             current
         };
         self.tab_scroll_offsets.insert(group_id, next);
+    }
+
+    fn advance_shell_tab_drag<D: WorkspaceDelegate>(
+        &mut self,
+        pos: Vec2,
+        dt_secs: f32,
+        delegate: &mut D,
+    ) -> bool {
+        let Some(mut session) = self.tab_drag else {
+            return false;
+        };
+        session.current_pos = pos;
+        let dx = pos.x - session.press_pos.x;
+        let dy = pos.y - session.press_pos.y;
+        let just_started =
+            !session.dragging && (dx * dx + dy * dy).sqrt() >= self.config.tab_drag_threshold_dp;
+        if just_started {
+            session.dragging = true;
+            self.chrome_collapse.force_expand();
+        }
+        self.tab_drag = Some(session);
+
+        if just_started {
+            let bounds = LayoutRect::new(
+                0.0,
+                0.0,
+                f64::from(self.last_viewport.width().max(640.0)),
+                f64::from(self.last_viewport.height().max(480.0)),
+            );
+            let win_desc = self.window_snapshot_descriptor(bounds);
+            let (tab_title, is_singleton, all_singletons, pinned) = self
+                .workspace
+                .root()
+                .find_group(session.group_id)
+                .and_then(|g| g.find_slot(session.slot_id))
+                .map(|slot| {
+                    let all_s = slot.is_all_singletons(|cid| {
+                        delegate.is_singleton(cid) || !delegate.can_clone(cid)
+                    });
+                    let title = match &slot.kind {
+                        TabSlotKind::Page(cid) => slot
+                            .custom_title
+                            .clone()
+                            .unwrap_or_else(|| delegate.tab_meta(*cid).title),
+                        TabSlotKind::Nested(sub) => {
+                            slot.custom_title.clone().unwrap_or_else(|| {
+                                let first_title = sub
+                                    .collect_content_ids()
+                                    .into_iter()
+                                    .next()
+                                    .map(|cid| delegate.tab_meta(cid).title);
+                                format_unnamed_nested_title(
+                                    first_title.as_deref(),
+                                    sub.total_leaf_tab_count(),
+                                )
+                            })
+                        }
+                    };
+                    (title, all_s, all_s, slot.pinned)
+                })
+                .unwrap_or_else(|| ("Tab".to_owned(), false, false, false));
+
+            let params = TabDragStartParams {
+                source_window: self.workspace.window_id(),
+                slot_id: session.slot_id,
+                tab_title,
+                is_singleton,
+                all_singletons,
+                pinned,
+                press_cursor: Point2D::new(
+                    f64::from(session.press_pos.x),
+                    f64::from(session.press_pos.y),
+                ),
+                current_cursor: Point2D::new(f64::from(pos.x), f64::from(pos.y)),
+                modifiers: self.current_modifiers,
+                tear_out_size: None,
+                now_ms: self.clock_ms,
+                dpi_scale: 1.0,
+            };
+            let started = {
+                let mut coord = self
+                    .drag_coordinator
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                coord.begin_tab_drag(params, vec![win_desc]).ok()
+            };
+            if let Some(upd) = started {
+                self.apply_coordinator_update(&upd, delegate);
+            }
+            return true;
+        }
+
+        if session.dragging {
+            let cursor = Point2D::new(f64::from(pos.x), f64::from(pos.y));
+            let updated = {
+                let mut coord = self
+                    .drag_coordinator
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                coord.update_tab_drag(cursor, self.current_modifiers, dt_secs)
+            };
+            if let Some(upd) = updated {
+                self.apply_coordinator_update(&upd, delegate);
+            }
+            return true;
+        }
+
+        false
+    }
+
+    fn apply_coordinator_update<D: WorkspaceDelegate>(
+        &mut self,
+        update: &DragCoordinatorUpdate,
+        delegate: &D,
+    ) {
+        self.set_live_preview_mode(update.live_preview.clone());
+        if let Some(directive) = &update.ghost_directive {
+            if let Some(raw_spec) = &directive.hud_spec {
+                let (slot_id, content_id) = self
+                    .tab_drag
+                    .map(|s| {
+                        let cid = self
+                            .workspace
+                            .root()
+                            .find_group(s.group_id)
+                            .and_then(|g| g.find_slot(s.slot_id))
+                            .and_then(|slot| match slot.kind {
+                                TabSlotKind::Page(cid) => Some(cid),
+                                TabSlotKind::Nested(_) => None,
+                            });
+                        (Some(s.slot_id), cid)
+                    })
+                    .unwrap_or((None, None));
+                let custom = delegate.customize_drag_hud(
+                    &DragHudCustomizeContext {
+                        active_drag: update.active_drag,
+                        slot_id,
+                        content_id,
+                    },
+                    raw_spec.clone(),
+                );
+                let hud_rect = Rect::new(
+                    directive.rect.x as f32,
+                    directive.rect.y as f32,
+                    directive.rect.width as f32,
+                    directive.rect.height as f32,
+                );
+                self.active_hud_spec = Some(custom);
+                self.active_hud_rect =
+                    if directive.purpose == unbound_platform::GhostPurpose::DragProxy {
+                        Some(hud_rect)
+                    } else {
+                        None
+                    };
+            } else {
+                self.active_hud_spec = None;
+                self.active_hud_rect = None;
+            }
+        } else {
+            self.active_hud_spec = None;
+            self.active_hud_rect = None;
+        }
+    }
+
+    fn commit_shell_tab_drag<D: WorkspaceDelegate>(&mut self, delegate: &mut D) -> bool {
+        let Some(session) = self.tab_drag.take() else {
+            return false;
+        };
+        self.set_live_preview_mode(None);
+        self.active_hud_spec = None;
+        self.active_hud_rect = None;
+
+        if !session.dragging {
+            let _ = self
+                .workspace
+                .activate_tab(session.group_id, session.slot_id);
+            return true;
+        }
+
+        let commit = {
+            let mut coord = self
+                .drag_coordinator
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            coord.commit_tab_drag()
+        };
+
+        match commit {
+            WorkspaceDragCommit::SameGroupReorder {
+                group_id,
+                slot_id,
+                insert_index,
+                ..
+            } => {
+                let _ = self.workspace.reorder_tab(group_id, slot_id, insert_index);
+            }
+            WorkspaceDragCommit::SameWindowDock {
+                source_group,
+                slot_id,
+                candidate,
+                duplicate,
+                ..
+            } => {
+                let effective_slot_id = if duplicate {
+                    let fallback_seed = self.fallback_content_seed;
+                    let clone_res = {
+                        let mut provider = DelegateCloneProvider::new(delegate, fallback_seed);
+                        self.workspace
+                            .clone_tab(source_group, slot_id, None, &mut provider)
+                    };
+                    self.fallback_content_seed = self.fallback_content_seed.saturating_add(16);
+                    match clone_res {
+                        Ok((CloneOutcome::Cloned { new_slot_id, .. }, events)) => {
+                            for ev in &events {
+                                delegate.on_lifecycle_event(ev);
+                            }
+                            Some(new_slot_id)
+                        }
+                        Ok((CloneOutcome::FallbackToMoveSingleton { .. }, events)) => {
+                            for ev in &events {
+                                delegate.on_lifecycle_event(ev);
+                            }
+                            Some(slot_id)
+                        }
+                        Ok((CloneOutcome::RejectedAllSingletons { .. }, _)) | Err(_) => None,
+                    }
+                } else {
+                    Some(slot_id)
+                };
+
+                if let Some(target_slot) = effective_slot_id {
+                    if let Ok(source) = DragSource::from_workspace(&self.workspace, target_slot) {
+                        if let Ok(events) = self.workspace.apply_dock_candidate(&source, &candidate)
+                        {
+                            for ev in &events {
+                                delegate.on_lifecycle_event(ev);
+                            }
+                        }
+                    }
+                }
+            }
+            WorkspaceDragCommit::TearOutNewWindow(req)
+            | WorkspaceDragCommit::CrossWindowTransfer(req) => {
+                self.pending_transfers.push(req);
+            }
+            WorkspaceDragCommit::WindowMove {
+                window_id,
+                target_origin,
+            } => {
+                self.pending_window_moves.push((window_id, target_origin));
+            }
+            WorkspaceDragCommit::NoOp
+            | WorkspaceDragCommit::SecondaryWindowDock { .. }
+            | WorkspaceDragCommit::SecondaryWindowReposition { .. } => {}
+        }
+        true
+    }
+
+    fn cancel_shell_drag(&mut self, reason: DragCancelReason) {
+        self.tab_drag = None;
+        self.set_live_preview_mode(None);
+        self.active_hud_spec = None;
+        self.active_hud_rect = None;
+        if let Some(gutter) = self.multi_split_gutter_drag.take() {
+            // 失焦/取消时立即回滚 N 路分屏权重。
+            if let Some(split) = self.workspace.root().find_split(gutter.split_id) {
+                if gutter.divider_index + 1 < split.weights.len()
+                    && gutter.divider_index < gutter.baseline_weights.len()
+                {
+                    let delta = gutter.baseline_weights[gutter.divider_index]
+                        - split.weights[gutter.divider_index];
+                    if delta.abs() > 1e-6 {
+                        let _ = self.workspace.commit_split_weights(
+                            gutter.split_id,
+                            gutter.divider_index,
+                            delta,
+                        );
+                    }
+                }
+            }
+        }
+        if let Ok(mut coord) = self.drag_coordinator.lock() {
+            if coord.active_drag_kind().is_active() {
+                let _ = coord.cancel_active_drag(reason);
+            }
+        }
+    }
+
+    fn handle_multi_split_gutter_move(&mut self, pos: Vec2) -> bool {
+        let Some(drag) = self.multi_split_gutter_drag.as_mut() else {
+            return false;
+        };
+        let axis_pos = if drag.horizontal { pos.x } else { pos.y };
+        let delta_px = axis_pos - drag.last_axis_pos;
+        if delta_px.abs() < 0.5 {
+            return true;
+        }
+        let delta_weight = f64::from(delta_px / drag.total_extent.max(1.0));
+        let split_id = drag.split_id;
+        let divider_index = drag.divider_index;
+        drag.last_axis_pos = axis_pos;
+        if self
+            .workspace
+            .commit_split_weights(split_id, divider_index, delta_weight)
+            .is_ok()
+        {
+            if let Some(split) = self.workspace.root().find_split(split_id) {
+                if let Ok(mut coord) = self.drag_coordinator.lock() {
+                    coord.update_split_resize(split.weights.clone());
+                }
+            }
+        }
+        true
+    }
+
+    fn finish_multi_split_gutter_drag(&mut self) -> bool {
+        if self.multi_split_gutter_drag.take().is_some() {
+            if let Ok(mut coord) = self.drag_coordinator.lock() {
+                let _ = coord.commit_split_resize();
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn resolve_multi_split_gutter_node(&self, node: u64) -> Option<(WorkspaceNodeId, usize)> {
+        for &split_id in self.multi_split_bounds.keys() {
+            if let Some(split) = self.workspace.root().find_split(split_id) {
+                for idx in 0..split.children.len().saturating_sub(1) {
+                    if self.multi_split_gutter_node_key(split_id, idx) == node {
+                        return Some((split_id, idx));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn record_closed_events_to_history<D: WorkspaceDelegate>(
+        &mut self,
+        events: &[WorkspaceLifecycleEvent],
+        delegate: &D,
+    ) {
+        let window_id = self.workspace.window_id();
+        let now_ms = self.clock_ms;
+        for ev in events {
+            if let WorkspaceLifecycleEvent::Closed {
+                from_group,
+                tab_index,
+                closed_slot: Some(slot),
+                ..
+            } = ev
+            {
+                let anchor = RestoreAnchor {
+                    window_id,
+                    group_id: *from_group,
+                    tab_index: *tab_index,
+                };
+                let mut policy = ClosedTabCapturePolicy::normal();
+                if let TabSlotKind::Page(cid) = slot.kind {
+                    if let Some(snap) = delegate.snapshot_state(cid) {
+                        policy = snap.capture_policy;
+                    }
+                }
+                let _ = self
+                    .closed_history
+                    .push_closed_slot(slot, anchor, policy, now_ms, |cid| {
+                        let meta = delegate.tab_meta(cid);
+                        let snap = delegate.snapshot_state(cid).unwrap_or_default();
+                        ClosedTabPayload {
+                            content_id: cid,
+                            title: meta.title,
+                            icon_key: snap.icon_key,
+                            pinned: slot.pinned,
+                            opaque_state: snap.opaque_state,
+                            persistable: snap.capture_policy.persistable,
+                        }
+                    });
+            }
+        }
     }
 }

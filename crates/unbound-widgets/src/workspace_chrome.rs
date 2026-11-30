@@ -12,7 +12,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
-use crate::primitive::{glyphs, instance, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs, instance, outlined, surface};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
 use crate::title_bar::{
     TITLE_BAR_CAPTION_Z, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH,
@@ -49,6 +49,12 @@ pub const WORKSPACE_TAB_MIN_WIDTH: f32 = TAB_MIN_WIDTH;
 
 /// 标签栏单标签最大宽度钳制值（240dp）。
 pub const WORKSPACE_TAB_MAX_WIDTH: f32 = TAB_MAX_WIDTH;
+
+/// 固定标签（Pinned Tab）的紧凑宽度（逻辑像素）。
+pub const WORKSPACE_PINNED_TAB_WIDTH: f32 = 56.0;
+
+/// 固定标签区与普通标签区之间的垂直分隔线槽宽（含两侧留白，逻辑像素）。
+pub const WORKSPACE_PINNED_DIVIDER_GAP: f32 = 9.0;
 
 /// 溢出下拉清单触发按钮宽度（逻辑像素）。
 pub const WORKSPACE_OVERFLOW_BUTTON_WIDTH: f32 = 28.0;
@@ -396,7 +402,7 @@ impl ChromeCollapseState {
 // ============================================================================
 
 /// 单个工作区标签在标签条内的展示项描述。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceTabVisualItem {
     /// 对应 `unbound_workspace::SlotId` 的原始数值键。
     pub slot_id: u64,
@@ -404,14 +410,58 @@ pub struct WorkspaceTabVisualItem {
     pub title: String,
     /// 是否处于激活选中态。
     pub active: bool,
-    /// 是否处于固定区（固定标签不展示 `×` 关闭钮）。
+    /// 是否处于固定区（固定标签采用紧凑宽度、绘制图钉标识且不展示 `×` 关闭钮）。
     pub pinned: bool,
     /// 是否允许关闭（展示 `×` 关闭钮）。
     pub closable: bool,
-    /// 是否为嵌套工作台标签。
+    /// 是否为嵌套工作台标签（渲染嵌套工作台专属标识）。
     pub is_nested: bool,
     /// 是否标记有未保存修改圆点。
     pub dirty: bool,
+    /// 可选紧凑角标文案（非空时在标签右侧渲染紧凑角标）。
+    pub badge: Option<String>,
+}
+
+impl WorkspaceTabVisualItem {
+    /// 构造默认普通可关闭标签描述项。
+    #[must_use]
+    pub fn new(slot_id: u64, title: impl Into<String>) -> Self {
+        Self {
+            slot_id,
+            title: title.into(),
+            active: false,
+            pinned: false,
+            closable: true,
+            is_nested: false,
+            dirty: false,
+            badge: None,
+        }
+    }
+
+    /// 链式设置可选紧凑角标。
+    #[must_use]
+    pub fn with_badge(mut self, badge: Option<String>) -> Self {
+        self.badge = badge;
+        self
+    }
+}
+
+/// 为未命名的嵌套工作台推导动态默认标题。
+///
+/// - 有非空首标签且 `total_leaf_count > 1`：返回 `format!("{} +{}", title, total_leaf_count - 1)`；
+/// - 有非空首标签且 `total_leaf_count <= 1`：返回首标签标题；
+/// - 无标题或仅空白字符：返回 `format!("Workbench · {}", total_leaf_count)`。
+#[must_use]
+pub fn format_unnamed_nested_title(
+    first_leaf_title: Option<&str>,
+    total_leaf_count: usize,
+) -> String {
+    let clean_title = first_leaf_title.map(str::trim).filter(|s| !s.is_empty());
+    match clean_title {
+        Some(title) if total_leaf_count > 1 => format!("{title} +{}", total_leaf_count - 1),
+        Some(title) => title.to_owned(),
+        None => format!("Workbench · {total_leaf_count}"),
+    }
 }
 
 /// 单个工作区标签的确定性子热区键派生函数（标签卡片主体）。
@@ -465,6 +515,8 @@ pub struct WorkspaceTabStripLayout {
     pub tab_rects: Vec<Rect>,
     /// 每个标签的独立 `×` 关闭钮矩形（无关闭钮或空间不足时为 `None`）。
     pub close_rects: Vec<Option<Rect>>,
+    /// 最后一个固定标签与第一个普通标签之间的垂直分隔线矩形（无分区边界或不可见时为 `None`）。
+    pub pinned_divider_rect: Option<Rect>,
     /// 右侧溢出下拉清单触发钮矩形（仅在 `is_overflowing` 为真时存在）。
     pub overflow_button_rect: Option<Rect>,
     /// 末尾 `+` 新建标签按钮矩形（仅在允许新建时存在）。
@@ -507,9 +559,20 @@ impl WorkspaceTabStripLayout {
         };
         let avail_without_overflow = (bounds.size.x - add_reserve).max(0.0);
         let count = items.len();
+        let pinned_count = items.iter().filter(|item| item.pinned).count();
+        let regular_count = count.saturating_sub(pinned_count);
+        let pinned_divider_after_index = items
+            .windows(2)
+            .rposition(|pair| pair[0].pinned && !pair[1].pinned);
+        let pinned_w = WORKSPACE_PINNED_TAB_WIDTH.min(min_w);
+        let divider_w = if pinned_divider_after_index.is_some() {
+            WORKSPACE_PINNED_DIVIDER_GAP
+        } else {
+            0.0
+        };
 
-        // 先判断是否在最小宽度钳制下发生溢出。
-        let min_total = count as f32 * min_w;
+        // 先判断是否在最小宽度钳制下发生溢出（固定标签采用更紧凑的 `pinned_w`）。
+        let min_total = pinned_count as f32 * pinned_w + divider_w + regular_count as f32 * min_w;
         let is_overflowing = count > 0 && min_total > avail_without_overflow + 0.5;
         let overflow_reserve = if is_overflowing {
             WORKSPACE_OVERFLOW_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP
@@ -518,12 +581,18 @@ impl WorkspaceTabStripLayout {
         };
 
         let viewport_w = (bounds.size.x - add_reserve - overflow_reserve).max(0.0);
-        let effective_tab_width = if count == 0 {
-            max_w
+        let regular_avail_w = (viewport_w - pinned_count as f32 * pinned_w - divider_w).max(0.0);
+        let effective_tab_width = if regular_count == 0 {
+            if pinned_count > 0 {
+                pinned_w
+            } else {
+                max_w
+            }
         } else {
-            (viewport_w / count as f32).clamp(min_w, max_w)
+            (regular_avail_w / regular_count as f32).clamp(min_w, max_w)
         };
-        let total_content_width = count as f32 * effective_tab_width;
+        let total_content_width =
+            pinned_count as f32 * pinned_w + divider_w + regular_count as f32 * effective_tab_width;
         let max_scroll_x = (total_content_width - viewport_w).max(0.0);
         let clamped_scroll = scroll_x.clamp(0.0, max_scroll_x);
 
@@ -538,14 +607,18 @@ impl WorkspaceTabStripLayout {
         let viewport_rect = Rect::new(bounds.origin.x, card_y, viewport_w, card_h);
         let mut tab_rects = Vec::with_capacity(count);
         let mut close_rects = Vec::with_capacity(count);
+        let mut pinned_divider_rect = None;
+        let mut x_cursor = bounds.origin.x - clamped_scroll;
 
         for (index, item) in items.iter().enumerate() {
-            let raw = Rect::new(
-                bounds.origin.x + index as f32 * effective_tab_width - clamped_scroll,
-                card_y,
-                effective_tab_width,
-                card_h,
-            );
+            let item_w = if item.pinned {
+                pinned_w
+            } else {
+                effective_tab_width
+            };
+            let raw = Rect::new(x_cursor, card_y, item_w, card_h);
+            x_cursor += item_w;
+
             let visible = raw.intersect(&viewport_rect);
             let close =
                 if item.closable && !item.pinned && visible.size.x >= TAB_CLOSE_HIT_SIZE + 16.0 {
@@ -561,6 +634,21 @@ impl WorkspaceTabStripLayout {
                 };
             tab_rects.push(visible);
             close_rects.push(close);
+
+            if pinned_divider_after_index == Some(index) {
+                let div_h = (card_h - 12.0).max(8.0).min(card_h);
+                let raw_div = Rect::new(
+                    x_cursor + (WORKSPACE_PINNED_DIVIDER_GAP - 1.0) * 0.5,
+                    card_y + (card_h - div_h) * 0.5,
+                    1.0,
+                    div_h,
+                );
+                let vis_div = raw_div.intersect(&viewport_rect);
+                if vis_div.size.x > 0.0 && vis_div.size.y > 0.0 {
+                    pinned_divider_rect = Some(vis_div);
+                }
+                x_cursor += WORKSPACE_PINNED_DIVIDER_GAP;
+            }
         }
 
         // 非溢出时，右侧辅助按钮紧跟最后一张标签卡片，腾出右侧大片空白给标题栏拖动带；
@@ -604,6 +692,7 @@ impl WorkspaceTabStripLayout {
             scroll_x: clamped_scroll,
             tab_rects,
             close_rects,
+            pinned_divider_rect,
             overflow_button_rect,
             add_button_rect,
             occupied_right_x,
@@ -864,6 +953,84 @@ impl WorkspaceTabStripWidget {
             interaction_blocked: false,
         }
     }
+
+    /// 为未命名的嵌套工作台推导动态默认标题（转发至 [`format_unnamed_nested_title`]）。
+    #[must_use]
+    pub fn format_unnamed_nested_title(
+        first_leaf_title: Option<&str>,
+        total_leaf_count: usize,
+    ) -> String {
+        format_unnamed_nested_title(first_leaf_title, total_leaf_count)
+    }
+}
+
+/// 在关闭按钮热区内绘制居中的 `×` 交叉几何字形（替代空方框）。
+fn emit_tab_close_glyph(
+    close_rect: Rect,
+    color: Token,
+    z: u16,
+    opacity: f32,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<unbound_gpu::data::GpuPayload>,
+) {
+    let cx = close_rect.origin.x + close_rect.size.x * 0.5;
+    let cy = close_rect.origin.y + close_rect.size.y * 0.5;
+    let min_dim = close_rect.size.x.min(close_rect.size.y);
+    let half_span = (8.0_f32.min((min_dim - 6.0).max(3.5)).max(3.5)) * 0.5;
+    let thickness = 1.4;
+    for (start, end) in [
+        (
+            [cx - half_span, cy - half_span],
+            [cx + half_span, cy + half_span],
+        ),
+        (
+            [cx + half_span, cy - half_span],
+            [cx - half_span, cy + half_span],
+        ),
+    ] {
+        curve_stroke(start, end, thickness, color, z, primitives, payloads);
+        if let Some(prim) = primitives.last_mut() {
+            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
+        }
+    }
+}
+
+/// 在固定标签左侧绘制紧凑图钉几何标识。
+fn emit_tab_pin_glyph(
+    origin_x: f32,
+    center_y: f32,
+    color: Token,
+    z: u16,
+    opacity: f32,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<unbound_gpu::data::GpuPayload>,
+) {
+    let top_y = center_y - 5.5;
+    let mut head = surface(Rect::new(origin_x + 2.0, top_y, 6.0, 3.0), 1.5, color, z);
+    head.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
+    primitives.push(head);
+
+    let mut collar = surface(
+        Rect::new(origin_x + 1.0, top_y + 3.5, 8.0, 2.0),
+        1.0,
+        color,
+        z,
+    );
+    collar.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
+    primitives.push(collar);
+
+    curve_stroke(
+        [origin_x + 5.0, top_y + 5.5],
+        [origin_x + 5.0, top_y + 10.5],
+        1.3,
+        color,
+        z,
+        primitives,
+        payloads,
+    );
+    if let Some(needle) = primitives.last_mut() {
+        needle.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
+    }
 }
 
 impl UiWidget for WorkspaceTabStripWidget {
@@ -991,13 +1158,130 @@ impl UiWidget for WorkspaceTabStripWidget {
             card_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(card_z, opacity);
             out.primitives.push(card_prim);
 
+            // 嵌套工作台顶部强调指示条（与普通 Tab 一眼区分）。
+            if item.is_nested && card_rect.size.x > 8.0 {
+                let mut nested_bar = surface(
+                    Rect::new(
+                        card_rect.origin.x + 4.0,
+                        card_rect.origin.y,
+                        (card_rect.size.x - 8.0).max(2.0),
+                        2.0,
+                    ),
+                    1.0,
+                    Token::ACCENT,
+                    card_z.saturating_add(5),
+                );
+                nested_bar.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(card_z.saturating_add(5), opacity);
+                out.primitives.push(nested_bar);
+            }
+
+            // 左侧前置装饰槽：固定图钉标识 / 嵌套工作台图标 / 未保存修改圆点。
+            let card_cy = card_rect.origin.y + card_rect.size.y * 0.5;
+            let mut content_left = card_rect.origin.x + if item.pinned { 7.0 } else { 9.0 };
+            let mut content_right = strip_layout.close_rects[index]
+                .map_or(card_rect.max().x - 7.0, |c| c.origin.x - 4.0);
+
+            if item.pinned && card_rect.size.x >= 20.0 {
+                let pin_token = if item.active {
+                    Token::PRIMARY
+                } else {
+                    Token::TEXT_SECONDARY
+                };
+                emit_tab_pin_glyph(
+                    content_left,
+                    card_cy,
+                    pin_token,
+                    text_z,
+                    opacity,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+                content_left += 13.0;
+            }
+
+            if item.is_nested && content_left + 13.0 <= content_right {
+                let icon_rect = Rect::new(content_left, card_cy - 5.5, 11.0, 11.0);
+                let mut frame = outlined(
+                    icon_rect,
+                    2.0,
+                    Token::ACCENT_SOFT,
+                    Token::ACCENT,
+                    1.2,
+                    0.0,
+                    text_z,
+                );
+                frame.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(text_z, opacity);
+                out.primitives.push(frame);
+                let mut split = surface(
+                    Rect::new(icon_rect.origin.x + 5.0, icon_rect.origin.y + 1.5, 1.0, 8.0),
+                    0.0,
+                    Token::ACCENT,
+                    text_z.saturating_add(1),
+                );
+                split.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(text_z.saturating_add(1), opacity);
+                out.primitives.push(split);
+                content_left += 15.0;
+            }
+
+            if item.dirty && content_left + 8.0 <= content_right {
+                let dot_rect = Rect::new(content_left, card_cy - 3.0, 6.0, 6.0);
+                let mut dot = surface(dot_rect, 3.0, Token::PRIMARY, text_z);
+                dot.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(text_z, opacity);
+                out.primitives.push(dot);
+                content_left += 10.0;
+            }
+
+            // 右侧紧凑角标（位于标题与关闭钮之间）。
+            if let Some(badge_text) = item
+                .badge
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let badge_w = (badge_text.chars().count() as f32 * 6.2 + 10.0).clamp(18.0, 44.0);
+                let badge_h = 16.0_f32.min((card_rect.size.y - 8.0).max(12.0));
+                if content_right - badge_w >= content_left + 12.0 {
+                    let badge_rect = Rect::new(
+                        content_right - badge_w,
+                        card_rect.origin.y + (card_rect.size.y - badge_h) * 0.5,
+                        badge_w,
+                        badge_h,
+                    );
+                    let (badge_bg, badge_fg) = if item.is_nested {
+                        (Token::ACCENT_SOFT, Token::ACCENT)
+                    } else {
+                        (Token::PRIMARY_SOFT, Token::PRIMARY)
+                    };
+                    let mut badge_prim = surface(badge_rect, badge_h * 0.5, badge_bg, text_z);
+                    badge_prim.z_and_opacity =
+                        GpuPrimitiveInstance::pack_z_opacity(text_z, opacity);
+                    out.primitives.push(badge_prim);
+                    let shaped = text_ctx.shape_line_ellipsized(
+                        badge_text,
+                        badge_rect,
+                        10.0,
+                        600,
+                        AlignX::Center,
+                        AlignY::Middle,
+                    );
+                    glyphs(
+                        &shaped,
+                        badge_fg,
+                        text_z.saturating_add(1),
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                    content_right = badge_rect.origin.x - 4.0;
+                }
+            }
+
             // 标签标题文本。
-            let label_right = strip_layout.close_rects[index]
-                .map_or(card_rect.max().x - 8.0, |c| c.origin.x - 4.0);
             let label_rect = Rect::new(
-                card_rect.origin.x + 10.0,
+                content_left,
                 card_rect.origin.y,
-                (label_right - (card_rect.origin.x + 10.0)).max(0.0),
+                (content_right - content_left).max(0.0),
                 card_rect.size.y,
             );
             if label_rect.size.x > 4.0 {
@@ -1031,20 +1315,23 @@ impl UiWidget for WorkspaceTabStripWidget {
                 );
             }
 
-            // 独立 `×` 关闭钮：热区 Z 值高于 Tab 卡片主体，保证悬停/按下 `×` 严格屏蔽 Tab 起拖。
+            // 独立 `×` 关闭钮：热区 Z 值高于 Tab 卡片主体，保证悬停/按下 `×` 严格屏蔽 Tab 起拖；
+            // 使用双交叉几何描边绘制清晰 `×` 字形，彻底替代旧版空方框。
             if let Some(close_rect) = strip_layout.close_rects[index] {
                 let close_key = workspace_tab_close_node(self.group_key, item.slot_id);
-                let mut close_prim = outlined(
+                let close_token = if item.active {
+                    Token::TEXT_PRIMARY
+                } else {
+                    Token::TEXT_SECONDARY
+                };
+                emit_tab_close_glyph(
                     close_rect,
-                    4.0,
-                    Token::NONE,
-                    Token::TEXT_SECONDARY,
-                    1.0,
-                    0.0,
-                    close_z,
+                    close_token,
+                    close_z.saturating_add(1),
+                    opacity,
+                    &mut out.primitives,
+                    &mut out.payloads,
                 );
-                close_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(close_z, opacity);
-                out.primitives.push(close_prim);
 
                 if !self.interaction_blocked {
                     out.sub_hits.push(
@@ -1053,6 +1340,14 @@ impl UiWidget for WorkspaceTabStripWidget {
                     );
                 }
             }
+        }
+
+        // 最后一个固定标签与第一个普通标签之间的垂直分隔线。
+        if let Some(div_rect) = strip_layout.pinned_divider_rect {
+            let div_z = card_z.saturating_add(5);
+            let mut div_prim = surface(div_rect, 0.5, Token::OUTLINE_STRONG, div_z);
+            div_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(div_z, opacity);
+            out.primitives.push(div_prim);
         }
 
         // 右侧溢出下拉清单触发钮（仅在窄分屏溢出时发射）。
@@ -1286,6 +1581,7 @@ mod tests {
                 closable: true,
                 is_nested: false,
                 dirty: false,
+                badge: None,
             },
             WorkspaceTabVisualItem {
                 slot_id: 2,
@@ -1295,6 +1591,7 @@ mod tests {
                 closable: true,
                 is_nested: false,
                 dirty: false,
+                badge: None,
             },
         ];
         let layout = compute_fused_title_bar_layout(
@@ -1408,6 +1705,7 @@ mod tests {
                 closable: true,
                 is_nested: false,
                 dirty: false,
+                badge: None,
             })
             .collect();
         let layout = WorkspaceTabStripLayout::compute(
@@ -1439,5 +1737,101 @@ mod tests {
         assert_ne!(d0.surface_token, d1.surface_token);
         assert_ne!(d1.surface_token, d2.surface_token);
         assert_ne!(d1.border_token, d2.border_token);
+    }
+
+    #[test]
+    fn pinned_tabs_use_compact_width_and_emit_divider_before_regular_tabs() {
+        let items = vec![
+            WorkspaceTabVisualItem {
+                slot_id: 1,
+                title: "Pin A".to_owned(),
+                active: false,
+                pinned: true,
+                closable: false,
+                is_nested: false,
+                dirty: true,
+                badge: None,
+            },
+            WorkspaceTabVisualItem {
+                slot_id: 2,
+                title: "Pin B".to_owned(),
+                active: false,
+                pinned: true,
+                closable: false,
+                is_nested: false,
+                dirty: false,
+                badge: None,
+            },
+            WorkspaceTabVisualItem {
+                slot_id: 3,
+                title: "Main".to_owned(),
+                active: true,
+                pinned: false,
+                closable: true,
+                is_nested: true,
+                dirty: false,
+                badge: Some("3".to_owned()),
+            },
+        ];
+        let layout = WorkspaceTabStripLayout::compute(
+            Rect::new(0.0, 0.0, 600.0, 36.0),
+            &items,
+            0.0,
+            WORKSPACE_TAB_MIN_WIDTH,
+            WORKSPACE_TAB_MAX_WIDTH,
+            true,
+            false,
+        );
+        assert!((layout.tab_rects[0].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
+        assert!((layout.tab_rects[1].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
+        assert!(layout.tab_rects[2].size.x >= WORKSPACE_TAB_MIN_WIDTH);
+        assert!(layout.close_rects[0].is_none());
+        assert!(layout.close_rects[1].is_none());
+        assert!(layout.close_rects[2].is_some());
+
+        let divider = layout
+            .pinned_divider_rect
+            .expect("divider between last pinned and first regular tab");
+        assert!(divider.origin.x >= layout.tab_rects[1].max().x);
+        assert!(divider.max().x <= layout.tab_rects[2].origin.x);
+    }
+
+    #[test]
+    fn close_and_pin_glyph_helpers_emit_geometric_strokes() {
+        let mut primitives = Vec::new();
+        let mut payloads = Vec::new();
+        emit_tab_close_glyph(
+            Rect::new(100.0, 6.0, 24.0, 24.0),
+            Token::TEXT_PRIMARY,
+            241,
+            1.0,
+            &mut primitives,
+            &mut payloads,
+        );
+        assert_eq!(primitives.len(), 2);
+        assert_eq!(payloads.len(), 2);
+
+        emit_tab_pin_glyph(
+            12.0,
+            18.0,
+            Token::PRIMARY,
+            230,
+            1.0,
+            &mut primitives,
+            &mut payloads,
+        );
+        assert_eq!(primitives.len(), 5);
+        assert_eq!(payloads.len(), 3);
+    }
+
+    #[test]
+    fn format_unnamed_nested_title_handles_multi_single_and_unnamed_cases() {
+        assert_eq!(format_unnamed_nested_title(Some("Editor"), 3), "Editor +2");
+        assert_eq!(
+            WorkspaceTabStripWidget::format_unnamed_nested_title(Some("  Editor  "), 1),
+            "Editor"
+        );
+        assert_eq!(format_unnamed_nested_title(None, 4), "Workbench · 4");
+        assert_eq!(format_unnamed_nested_title(Some("   "), 2), "Workbench · 2");
     }
 }

@@ -13,7 +13,7 @@ use crate::undo::{TopologyChangeKind, TopologySnapshot};
 use crate::workspace::Workspace;
 
 /// 事务成功提交后的返回结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TransactionCommit {
     /// 本次事务精准产出的内容生命周期事件列表。
     pub events: Vec<WorkspaceLifecycleEvent>,
@@ -136,6 +136,7 @@ impl<'a> WorkspaceTransaction<'a> {
                 }
                 WorkspaceLifecycleEvent::MovedWithinWindow { .. }
                 | WorkspaceLifecycleEvent::AttachedFromTransfer { .. }
+                | WorkspaceLifecycleEvent::UnpinnedByDrag { .. }
                 | WorkspaceLifecycleEvent::PrunedOrphans { .. } => {}
             }
         }

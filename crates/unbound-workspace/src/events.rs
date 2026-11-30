@@ -3,9 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::{ContentId, NodeId, SlotId, WindowId};
+use crate::tree::TabSlot;
 
 /// 事务提交后精准产出的内容生命周期事件，取代宿主全树孤儿扫描。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WorkspaceLifecycleEvent {
     /// 标签在同窗口内从一个标签组移动到另一个标签组（同窗 `ContentId` 零重建）。
     MovedWithinWindow {
@@ -40,7 +41,7 @@ pub enum WorkspaceLifecycleEvent {
         /// 目标标签组。
         to_group: NodeId,
     },
-    /// 标签已关闭，宿主可释放对应页面状态。
+    /// 标签已关闭，宿主可释放对应页面状态；同时携带关闭前原始索引与完整槽位快照（保留嵌套子树）。
     Closed {
         /// 已关闭的槽位标识。
         slot_id: SlotId,
@@ -48,12 +49,36 @@ pub enum WorkspaceLifecycleEvent {
         content_ids: Vec<ContentId>,
         /// 关闭前所属标签组。
         from_group: NodeId,
+        /// 关闭前在标签组内的原始索引。
+        #[serde(default)]
+        tab_index: usize,
+        /// 关闭前的完整槽位快照（普通页为 `TabSlotKind::Page`，嵌套工作台保留完整 `TabSlotKind::Nested` 子树）。
+        #[serde(default)]
+        closed_slot: Option<TabSlot>,
+    },
+    /// 固定标签在跨组、分屏或跨窗拖拽越界时被自动解除固定。
+    UnpinnedByDrag {
+        /// 被自动解除固定的槽位标识。
+        slot_id: SlotId,
+        /// 随槽位迁移的全部内容标识。
+        content_ids: Vec<ContentId>,
+        /// 目标窗口标识。
+        window_id: WindowId,
+        /// 目标标签组标识。
+        group_id: NodeId,
     },
     /// 归一化或自定义事务裁剪后检测到未显式关闭/迁出的孤儿内容。
     PrunedOrphans {
         /// 被清理的孤儿内容标识列表。
         content_ids: Vec<ContentId>,
     },
+}
+
+impl WorkspaceLifecycleEvent {
+    /// 判断该事件是否为拖拽越界触发的自动解除固定事件。
+    pub const fn is_unpinned_by_drag(&self) -> bool {
+        matches!(self, Self::UnpinnedByDrag { .. })
+    }
 }
 
 /// 关闭前拦截钩子的决策结果。
@@ -121,7 +146,7 @@ impl BeforeCloseHook for AllowAllCloseHook {
 }
 
 /// 单个标签关闭操作的最终结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CloseTabOutcome {
     /// 标签已正常关闭。
     Closed {

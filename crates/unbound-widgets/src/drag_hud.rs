@@ -23,13 +23,16 @@ pub const DRAG_HUD_CURSOR_OFFSET: Vec2 = Vec2::new(16.0, 18.0);
 pub const DRAG_HUD_MIN_WIDTH: f32 = 136.0;
 
 /// 反馈胶囊最大宽度。
-pub const DRAG_HUD_MAX_WIDTH: f32 = 340.0;
+pub const DRAG_HUD_MAX_WIDTH: f32 = 440.0;
 
 /// 单行反馈胶囊高度。
 pub const DRAG_HUD_SINGLE_LINE_HEIGHT: f32 = 32.0;
 
-/// 双行（含次级说明、面包屑或进度条）反馈胶囊高度。
+/// 双行（含次级说明、面包屑、常驻按键提示或进度条）反馈胶囊高度。
 pub const DRAG_HUD_TWO_LINE_HEIGHT: f32 = 48.0;
+
+/// 三行（主文案 + 次级说明/面包屑 + 底部常驻按键提示行）反馈胶囊高度。
+pub const DRAG_HUD_THREE_LINE_HEIGHT: f32 = 66.0;
 
 /// 反馈胶囊圆角半径。
 pub const DRAG_HUD_CORNER_RADIUS: f32 = 8.0;
@@ -114,7 +117,70 @@ pub enum DragFeedbackHudSpec {
         blocked: bool,
         /// 可选禁止原因说明。
         reject_reason: Option<String>,
+        /// 常驻底部按键引导提示条目（例如 `["Alt Nest", "Ctrl Copy", "Esc Cancel"]`）。
+        /// 非空时即使未按下修饰键也会在胶囊底部独立成行渲染。
+        key_hints: Vec<String>,
     },
+}
+
+impl DragFeedbackHudSpec {
+    /// 构造默认配置的标签页拖拽反馈规格（空面包屑、无修饰态、空按键提示）。
+    #[must_use]
+    pub fn tab_drag(intent_label: impl Into<String>) -> Self {
+        Self::TabDrag {
+            intent_label: intent_label.into(),
+            hierarchy_breadcrumb: Vec::new(),
+            duplicate_copy: false,
+            nest_mode: false,
+            blocked: false,
+            reject_reason: None,
+            key_hints: Vec::new(),
+        }
+    }
+
+    /// 为标签页拖拽规格附加常驻底部按键引导提示（非 `TabDrag` 变体原样返回）。
+    #[must_use]
+    pub fn with_key_hints(mut self, hints: Vec<String>) -> Self {
+        if let Self::TabDrag { key_hints, .. } = &mut self {
+            *key_hints = hints;
+        }
+        self
+    }
+
+    /// 根据当前标签拖拽上下文构造常驻底部按键引导提示条目列表。
+    ///
+    /// - `can_nest`：当前是否允许按 `Alt` 嵌套为子工作台；
+    /// - `can_copy`：当前是否允许按 `Ctrl` 复制标签（当 `singleton_copy_blocked` 为真时改为展示Singleton cannot copy提示）；
+    /// - `can_step_level`：当前是否存在多层嵌套可供滚轮/方向键切换层级；
+    /// - `singleton_copy_blocked`：用户尝试复制单例页面并被降级为移动时展示明确提示；
+    /// - `unpinned_notice`：固定标签在本次拖拽中被自动取消固定时展示明确提示。
+    #[must_use]
+    pub fn build_tab_drag_key_hints(
+        can_nest: bool,
+        can_copy: bool,
+        can_step_level: bool,
+        singleton_copy_blocked: bool,
+        unpinned_notice: bool,
+    ) -> Vec<String> {
+        let mut hints = Vec::with_capacity(5);
+        if unpinned_notice {
+            hints.push("Unpinned".to_owned());
+        }
+        if singleton_copy_blocked {
+            hints.push("Singleton cannot copy; moving instead".to_owned());
+        }
+        if can_nest {
+            hints.push("Alt Nest".to_owned());
+        }
+        if can_copy && !singleton_copy_blocked {
+            hints.push("Ctrl Copy".to_owned());
+        }
+        if can_step_level {
+            hints.push("Wheel/Arrows Level".to_owned());
+        }
+        hints.push("Esc Cancel".to_owned());
+        hints
+    }
 }
 
 /// 拖拽反馈胶囊的视觉语义色调。
@@ -205,8 +271,10 @@ impl DragHudTokens {
 pub struct DragFeedbackHudLayout {
     /// 主文案行（英文）。
     pub primary_label: String,
-    /// 次级说明、禁止原因或层级面包屑（英文，可选）。
+    /// 次级说明、禁止原因或层级面包屑（可选）。
     pub secondary_label: Option<String>,
+    /// 底部常驻按键引导提示行文本（由 `key_hints` 拼接而成，可选）。
+    pub key_hints_label: Option<String>,
     /// 可选角标（例如 `"+ Copy"`）。
     pub badge_label: Option<String>,
     /// 可选 `HoldGate` 武装进度（已钳制到 `0.0..=1.0`）。
@@ -232,205 +300,234 @@ fn clean_optional_text(text: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// 估算单行文本的逻辑像素宽度（区分 ASCII 与 CJK 宽字符，避免中文按键提示被裁剪）。
+fn estimate_text_width(text: &str, ascii_px: f32, wide_px: f32) -> f32 {
+    text.chars()
+        .map(|c| if c.is_ascii() { ascii_px } else { wide_px })
+        .sum()
+}
+
 /// 将 [`DragFeedbackHudSpec`] 编译为确定性的纯渲染描述 [`DragFeedbackHudLayout`]。
 #[must_use]
 pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayout {
-    let (primary_label, secondary_label, badge_label, hold_progress, tone) = match spec {
-        DragFeedbackHudSpec::InAppFileDrag {
-            effect,
-            item_count,
-            target_label,
-            hold_progress,
-            reject_reason,
-        } => {
-            if let Some(reason) = clean_optional_text(reject_reason.as_deref()) {
-                (
-                    "Drop Blocked".to_owned(),
-                    Some(reason),
-                    None,
-                    None,
-                    DragHudTone::Blocked,
-                )
-            } else {
-                let verb = match effect {
-                    DropEffect::None => "Drag",
-                    DropEffect::Copy => "Copy",
-                    DropEffect::Move => "Move",
-                    DropEffect::Link => "Link",
-                };
-                let items = format_item_count(*item_count, "item", "items");
-                let primary = match clean_optional_text(target_label.as_deref()) {
-                    Some(target) => format!("{verb} {items} to {target}"),
-                    None => format!("{verb} {items}"),
-                };
-                let clamped_progress = hold_progress.map(|p| {
-                    if p.is_finite() {
-                        p.clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    }
-                });
-                let secondary = clamped_progress.map(|p| {
-                    if p >= 1.0 {
-                        "Ready to drop".to_owned()
-                    } else {
-                        "Hold to confirm".to_owned()
-                    }
-                });
-                let tone = match effect {
-                    DropEffect::Copy => DragHudTone::Copy,
-                    DropEffect::None => DragHudTone::Neutral,
-                    DropEffect::Move | DropEffect::Link => DragHudTone::Accent,
-                };
-                (primary, secondary, None, clamped_progress, tone)
+    let (primary_label, secondary_label, key_hints_label, badge_label, hold_progress, tone) =
+        match spec {
+            DragFeedbackHudSpec::InAppFileDrag {
+                effect,
+                item_count,
+                target_label,
+                hold_progress,
+                reject_reason,
+            } => {
+                if let Some(reason) = clean_optional_text(reject_reason.as_deref()) {
+                    (
+                        "Drop Blocked".to_owned(),
+                        Some(reason),
+                        None,
+                        None,
+                        None,
+                        DragHudTone::Blocked,
+                    )
+                } else {
+                    let verb = match effect {
+                        DropEffect::None => "Drag",
+                        DropEffect::Copy => "Copy",
+                        DropEffect::Move => "Move",
+                        DropEffect::Link => "Link",
+                    };
+                    let items = format_item_count(*item_count, "item", "items");
+                    let primary = match clean_optional_text(target_label.as_deref()) {
+                        Some(target) => format!("{verb} {items} to {target}"),
+                        None => format!("{verb} {items}"),
+                    };
+                    let clamped_progress = hold_progress.map(|p| {
+                        if p.is_finite() {
+                            p.clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        }
+                    });
+                    let secondary = clamped_progress.map(|p| {
+                        if p >= 1.0 {
+                            "Ready to drop".to_owned()
+                        } else {
+                            "Hold to confirm".to_owned()
+                        }
+                    });
+                    let tone = match effect {
+                        DropEffect::Copy => DragHudTone::Copy,
+                        DropEffect::None => DragHudTone::Neutral,
+                        DropEffect::Move | DropEffect::Link => DragHudTone::Accent,
+                    };
+                    (primary, secondary, None, None, clamped_progress, tone)
+                }
             }
-        }
-        DragFeedbackHudSpec::OutboundExternalDrag {
-            effect,
-            item_count,
-            target_process,
-            blocked,
-            reject_reason,
-        } => {
-            let proc_name = clean_optional_text(target_process.as_deref());
-            let reason = clean_optional_text(reject_reason.as_deref());
-            if *blocked || reason.is_some() || *effect == DropEffect::None {
-                let primary = match proc_name {
-                    Some(proc_label) => format!("Blocked by {proc_label}"),
-                    None => "External Drop Blocked".to_owned(),
+            DragFeedbackHudSpec::OutboundExternalDrag {
+                effect,
+                item_count,
+                target_process,
+                blocked,
+                reject_reason,
+            } => {
+                let proc_name = clean_optional_text(target_process.as_deref());
+                let reason = clean_optional_text(reject_reason.as_deref());
+                if *blocked || reason.is_some() || *effect == DropEffect::None {
+                    let primary = match proc_name {
+                        Some(proc_label) => format!("Blocked by {proc_label}"),
+                        None => "External Drop Blocked".to_owned(),
+                    };
+                    (primary, reason, None, None, None, DragHudTone::Blocked)
+                } else {
+                    let verb = effect.label();
+                    let items = format_item_count(*item_count, "item", "items");
+                    let primary = match proc_name {
+                        Some(proc_label) => format!("{verb} {items} -> {proc_label}"),
+                        None => format!("{verb} {items}"),
+                    };
+                    let tone = if *effect == DropEffect::Copy {
+                        DragHudTone::Copy
+                    } else {
+                        DragHudTone::Accent
+                    };
+                    (primary, None, None, None, None, tone)
+                }
+            }
+            DragFeedbackHudSpec::InboundExternalDrag {
+                hint,
+                effect,
+                target_label,
+                reject_reason,
+            } => {
+                if let Some(reason) = clean_optional_text(reject_reason.as_deref()) {
+                    (
+                        "Import Blocked".to_owned(),
+                        Some(reason),
+                        None,
+                        None,
+                        None,
+                        DragHudTone::Blocked,
+                    )
+                } else {
+                    let target = clean_optional_text(target_label.as_deref());
+                    match hint {
+                        ExternalDropHint::ExactCount {
+                            item_count,
+                            primary_name,
+                        } => {
+                            let primary = if *item_count <= 1 {
+                                match clean_optional_text(primary_name.as_deref()) {
+                                    Some(name) => format!("Import {name}"),
+                                    None => "Import 1 file".to_owned(),
+                                }
+                            } else {
+                                let files = format_item_count(*item_count, "file", "files");
+                                format!("Import {files}")
+                            };
+                            let tone = if *effect == DropEffect::Copy {
+                                DragHudTone::Copy
+                            } else {
+                                DragHudTone::Accent
+                            };
+                            (primary, target, None, None, None, tone)
+                        }
+                        ExternalDropHint::ElevatedGenericImport => {
+                            let secondary =
+                                target.or_else(|| Some("Elevated mode (WM_DROPFILES)".to_owned()));
+                            (
+                                "Drop files to import".to_owned(),
+                                secondary,
+                                None,
+                                None,
+                                None,
+                                DragHudTone::Accent,
+                            )
+                        }
+                    }
+                }
+            }
+            DragFeedbackHudSpec::TabDrag {
+                intent_label,
+                hierarchy_breadcrumb,
+                duplicate_copy,
+                nest_mode,
+                blocked,
+                reject_reason,
+                key_hints,
+            } => {
+                let trimmed_intent = intent_label.trim();
+                let base_intent = if trimmed_intent.is_empty() {
+                    "Move Tab"
+                } else {
+                    trimmed_intent
                 };
-                (primary, reason, None, None, DragHudTone::Blocked)
-            } else {
-                let verb = effect.label();
-                let items = format_item_count(*item_count, "item", "items");
-                let primary = match proc_name {
-                    Some(proc_label) => format!("{verb} {items} -> {proc_label}"),
-                    None => format!("{verb} {items}"),
+                let reason = clean_optional_text(reject_reason.as_deref());
+                let is_blocked = *blocked || reason.is_some();
+                let primary = if is_blocked {
+                    format!("Blocked: {base_intent}")
+                } else {
+                    base_intent.to_owned()
                 };
-                let tone = if *effect == DropEffect::Copy {
+                let breadcrumb_text = {
+                    let parts: Vec<&str> = hierarchy_breadcrumb
+                        .iter()
+                        .map(String::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if parts.is_empty() {
+                        None
+                    } else {
+                        Some(parts.join(" > "))
+                    }
+                };
+                let hints_text = {
+                    let parts: Vec<&str> = key_hints
+                        .iter()
+                        .map(String::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if parts.is_empty() {
+                        None
+                    } else {
+                        Some(parts.join(" · "))
+                    }
+                };
+                let secondary = reason.or(breadcrumb_text);
+                let badge = if *duplicate_copy {
+                    Some("+ Copy".to_owned())
+                } else {
+                    None
+                };
+                let tone = if is_blocked {
+                    DragHudTone::Blocked
+                } else if *nest_mode {
+                    DragHudTone::Nest
+                } else if *duplicate_copy {
                     DragHudTone::Copy
                 } else {
                     DragHudTone::Accent
                 };
-                (primary, None, None, None, tone)
+                (primary, secondary, hints_text, badge, None, tone)
             }
-        }
-        DragFeedbackHudSpec::InboundExternalDrag {
-            hint,
-            effect,
-            target_label,
-            reject_reason,
-        } => {
-            if let Some(reason) = clean_optional_text(reject_reason.as_deref()) {
-                (
-                    "Import Blocked".to_owned(),
-                    Some(reason),
-                    None,
-                    None,
-                    DragHudTone::Blocked,
-                )
-            } else {
-                let target = clean_optional_text(target_label.as_deref());
-                match hint {
-                    ExternalDropHint::ExactCount {
-                        item_count,
-                        primary_name,
-                    } => {
-                        let primary = if *item_count <= 1 {
-                            match clean_optional_text(primary_name.as_deref()) {
-                                Some(name) => format!("Import {name}"),
-                                None => "Import 1 file".to_owned(),
-                            }
-                        } else {
-                            let files = format_item_count(*item_count, "file", "files");
-                            format!("Import {files}")
-                        };
-                        let tone = if *effect == DropEffect::Copy {
-                            DragHudTone::Copy
-                        } else {
-                            DragHudTone::Accent
-                        };
-                        (primary, target, None, None, tone)
-                    }
-                    ExternalDropHint::ElevatedGenericImport => {
-                        let secondary =
-                            target.or_else(|| Some("Elevated mode (WM_DROPFILES)".to_owned()));
-                        (
-                            "Drop files to import".to_owned(),
-                            secondary,
-                            None,
-                            None,
-                            DragHudTone::Accent,
-                        )
-                    }
-                }
-            }
-        }
-        DragFeedbackHudSpec::TabDrag {
-            intent_label,
-            hierarchy_breadcrumb,
-            duplicate_copy,
-            nest_mode,
-            blocked,
-            reject_reason,
-        } => {
-            let trimmed_intent = intent_label.trim();
-            let base_intent = if trimmed_intent.is_empty() {
-                "Move Tab"
-            } else {
-                trimmed_intent
-            };
-            let reason = clean_optional_text(reject_reason.as_deref());
-            let is_blocked = *blocked || reason.is_some();
-            let primary = if is_blocked {
-                format!("Blocked: {base_intent}")
-            } else {
-                base_intent.to_owned()
-            };
-            let breadcrumb_text = {
-                let parts: Vec<&str> = hierarchy_breadcrumb
-                    .iter()
-                    .map(String::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                if parts.is_empty() {
-                    None
-                } else {
-                    Some(parts.join(" > "))
-                }
-            };
-            let secondary = reason.or(breadcrumb_text);
-            let badge = if *duplicate_copy {
-                Some("+ Copy".to_owned())
-            } else {
-                None
-            };
-            let tone = if is_blocked {
-                DragHudTone::Blocked
-            } else if *nest_mode {
-                DragHudTone::Nest
-            } else if *duplicate_copy {
-                DragHudTone::Copy
-            } else {
-                DragHudTone::Accent
-            };
-            (primary, secondary, badge, None, tone)
-        }
-    };
+        };
 
-    let primary_chars = primary_label.chars().count() as f32;
-    let secondary_chars = secondary_label
-        .as_ref()
-        .map_or(0.0, |s| s.chars().count() as f32);
     let badge_extra = badge_label
         .as_ref()
-        .map_or(0.0, |b| b.chars().count() as f32 * 6.8 + 20.0);
-    let est_primary_w = primary_chars * 7.2 + badge_extra;
-    let est_secondary_w = secondary_chars * 6.2;
-    let width = (est_primary_w.max(est_secondary_w) + DRAG_HUD_PAD_X * 2.0 + 10.0)
+        .map_or(0.0, |b| estimate_text_width(b, 6.8, 11.0) + 20.0);
+    let est_primary_w = estimate_text_width(&primary_label, 7.2, 12.2) + badge_extra;
+    let est_secondary_w = secondary_label
+        .as_deref()
+        .map_or(0.0, |s| estimate_text_width(s, 6.2, 10.6));
+    let est_hints_w = key_hints_label
+        .as_deref()
+        .map_or(0.0, |k| estimate_text_width(k, 5.8, 10.2));
+    let width = (est_primary_w.max(est_secondary_w).max(est_hints_w) + DRAG_HUD_PAD_X * 2.0 + 10.0)
         .clamp(DRAG_HUD_MIN_WIDTH, DRAG_HUD_MAX_WIDTH);
-    let height = if secondary_label.is_some() || hold_progress.is_some() {
+    let has_secondary_band = secondary_label.is_some() || hold_progress.is_some();
+    let height = if key_hints_label.is_some() && has_secondary_band {
+        DRAG_HUD_THREE_LINE_HEIGHT
+    } else if key_hints_label.is_some() || has_secondary_band {
         DRAG_HUD_TWO_LINE_HEIGHT
     } else {
         DRAG_HUD_SINGLE_LINE_HEIGHT
@@ -439,6 +536,7 @@ pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayou
     DragFeedbackHudLayout {
         primary_label,
         secondary_label,
+        key_hints_label,
         badge_label,
         hold_progress,
         tone,
@@ -654,11 +752,57 @@ pub fn emit_drag_feedback_hud_with_text(
         }
     }
 
-    // 5. 主/次文案字形层。
+    // 5. 主文案、次级说明与底部常驻按键提示行字形层（保证三行互不重叠、不裁剪）。
     let text_x = rect.origin.x + DRAG_HUD_PAD_X + 2.0;
     let primary_w = (rect.size.x - DRAG_HUD_PAD_X * 2.0 - 2.0 - badge_reserved_w).max(0.0);
     let secondary_w = (rect.size.x - DRAG_HUD_PAD_X * 2.0 - 2.0).max(0.0);
     let content_h = (rect.size.y - progress_reserved_h).max(12.0);
+    let has_secondary = !secondary_glyphs.is_empty() || layout.secondary_label.is_some();
+    let has_hints = layout.key_hints_label.is_some();
+
+    let (primary_rect, secondary_rect, hints_rect) = match (has_secondary, has_hints) {
+        (true, true) => {
+            let usable_h = (content_h - 6.0).max(36.0);
+            let p_y = rect.origin.y + 3.0;
+            let p_h = (usable_h * 0.36).max(14.0);
+            let s_y = p_y + p_h;
+            let s_h = (usable_h * 0.31).max(12.0);
+            let h_y = s_y + s_h + 2.0;
+            let h_h = (rect.origin.y + content_h - 3.0 - h_y).max(12.0);
+            (
+                Rect::new(text_x, p_y, primary_w, p_h),
+                Rect::new(text_x, s_y, secondary_w, s_h),
+                Rect::new(text_x, h_y, secondary_w, h_h),
+            )
+        }
+        (false, true) => {
+            let usable_h = (content_h - 6.0).max(24.0);
+            let p_y = rect.origin.y + 3.0;
+            let p_h = (usable_h * 0.52).max(15.0);
+            let h_y = p_y + p_h + 2.0;
+            let h_h = (rect.origin.y + content_h - 3.0 - h_y).max(12.0);
+            (
+                Rect::new(text_x, p_y, primary_w, p_h),
+                Rect::new(text_x, p_y, 0.0, 0.0),
+                Rect::new(text_x, h_y, secondary_w, h_h),
+            )
+        }
+        (true, false) => {
+            let p_h = (content_h * 0.55).max(14.0);
+            let s_y = rect.origin.y + (content_h * 0.52).max(16.0);
+            let s_h = (content_h - (s_y - rect.origin.y)).max(12.0);
+            (
+                Rect::new(text_x, rect.origin.y + 2.0, primary_w, p_h),
+                Rect::new(text_x, s_y, secondary_w, s_h),
+                Rect::new(text_x, s_y, 0.0, 0.0),
+            )
+        }
+        (false, false) => (
+            Rect::new(text_x, rect.origin.y + 2.0, primary_w, content_h),
+            Rect::new(text_x, rect.origin.y, 0.0, 0.0),
+            Rect::new(text_x, rect.origin.y, 0.0, 0.0),
+        ),
+    };
 
     if !primary_glyphs.is_empty() {
         glyphs(
@@ -669,13 +813,7 @@ pub fn emit_drag_feedback_hud_with_text(
             &mut payloads,
         );
     } else if let Some(ctx) = text_ctx.as_mut() {
-        if primary_w > 4.0 {
-            let primary_h = if layout.secondary_label.is_some() {
-                (content_h * 0.55).max(14.0)
-            } else {
-                content_h
-            };
-            let primary_rect = Rect::new(text_x, rect.origin.y + 2.0, primary_w, primary_h);
+        if primary_rect.size.x > 4.0 {
             let shaped = ctx.shape_line_ellipsized(
                 &layout.primary_label,
                 primary_rect,
@@ -705,10 +843,7 @@ pub fn emit_drag_feedback_hud_with_text(
     } else if let (Some(secondary), Some(ctx)) =
         (layout.secondary_label.as_deref(), text_ctx.as_mut())
     {
-        if secondary_w > 4.0 {
-            let secondary_y = rect.origin.y + (content_h * 0.52).max(16.0);
-            let secondary_h = (content_h - (secondary_y - rect.origin.y)).max(12.0);
-            let secondary_rect = Rect::new(text_x, secondary_y, secondary_w, secondary_h);
+        if secondary_rect.size.x > 4.0 {
             let shaped = ctx.shape_line_ellipsized(
                 secondary,
                 secondary_rect,
@@ -724,6 +859,36 @@ pub fn emit_drag_feedback_hud_with_text(
                 &mut primitives,
                 &mut payloads,
             );
+        }
+    }
+
+    // 6. 底部常驻按键引导提示行（即使未按 Alt/Ctrl，只要 `key_hints` 非空即布局并渲染）。
+    if let Some(hints_text) = layout.key_hints_label.as_deref() {
+        if hints_rect.size.x > 4.0 {
+            let sep_rect = Rect::new(
+                hints_rect.origin.x,
+                (hints_rect.origin.y - 1.5).max(rect.origin.y + 2.0),
+                hints_rect.size.x,
+                1.0,
+            );
+            primitives.push(surface(sep_rect, 0.0, Token::DIVIDER, z));
+            if let Some(ctx) = text_ctx.as_mut() {
+                let shaped = ctx.shape_line_ellipsized(
+                    hints_text,
+                    hints_rect,
+                    10.0,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                );
+                glyphs(
+                    &shaped,
+                    tokens.secondary_text,
+                    z,
+                    &mut primitives,
+                    &mut payloads,
+                );
+            }
         }
     }
 
@@ -832,6 +997,7 @@ mod tests {
             nest_mode: false,
             blocked: false,
             reject_reason: None,
+            key_hints: Vec::new(),
         });
         assert_eq!(tab_copy.primary_label, "Split Right");
         assert_eq!(
@@ -907,10 +1073,77 @@ mod tests {
             nest_mode: false,
             blocked: false,
             reject_reason: None,
+            key_hints: Vec::new(),
         };
         let tab_out =
             emit_drag_feedback_hud(&tab_spec, rect, DragHudTokens::standard(), &[], &[], 900);
         // 底板 + 左侧色条 + `+ Copy` 角标底板 = 至少 3 个图元。
         assert!(tab_out.primitives.len() >= 3);
+    }
+
+    #[test]
+    fn tab_drag_key_hints_builder_and_layout_expand_without_modifiers() {
+        let base_hints =
+            DragFeedbackHudSpec::build_tab_drag_key_hints(true, true, false, false, false);
+        assert_eq!(base_hints, vec!["Alt Nest", "Ctrl Copy", "Esc Cancel"]);
+
+        let nested_hints =
+            DragFeedbackHudSpec::build_tab_drag_key_hints(true, true, true, false, false);
+        assert_eq!(
+            nested_hints,
+            vec!["Alt Nest", "Ctrl Copy", "Wheel/Arrows Level", "Esc Cancel"]
+        );
+
+        let notice_hints =
+            DragFeedbackHudSpec::build_tab_drag_key_hints(true, true, false, true, true);
+        assert_eq!(
+            notice_hints,
+            vec![
+                "Unpinned",
+                "Singleton cannot copy; moving instead",
+                "Alt Nest",
+                "Esc Cancel",
+            ]
+        );
+
+        // 未按 Alt/Ctrl 时，仅携带 key_hints 即自动撑高为双行胶囊。
+        let two_line_spec = DragFeedbackHudSpec::tab_drag("Move Tab").with_key_hints(base_hints);
+        let two_line = build_drag_hud_layout(&two_line_spec);
+        assert_eq!(
+            two_line.key_hints_label.as_deref(),
+            Some("Alt Nest · Ctrl Copy · Esc Cancel")
+        );
+        assert_eq!(two_line.preferred_size.y, DRAG_HUD_TWO_LINE_HEIGHT);
+        assert!(two_line.preferred_size.x > DRAG_HUD_MIN_WIDTH);
+
+        // 同时存在面包屑与 key_hints 时自动撑高为三行胶囊，并输出分隔线图元。
+        let three_line_spec = DragFeedbackHudSpec::TabDrag {
+            intent_label: "Split Right".to_owned(),
+            hierarchy_breadcrumb: vec!["Root".to_owned(), "Workbench".to_owned()],
+            duplicate_copy: false,
+            nest_mode: false,
+            blocked: false,
+            reject_reason: None,
+            key_hints: nested_hints,
+        };
+        let three_line = build_drag_hud_layout(&three_line_spec);
+        assert_eq!(three_line.preferred_size.y, DRAG_HUD_THREE_LINE_HEIGHT);
+        let out = emit_drag_feedback_hud(
+            &three_line_spec,
+            Rect::new(
+                0.0,
+                0.0,
+                three_line.preferred_size.x,
+                three_line.preferred_size.y,
+            ),
+            DragHudTokens::standard(),
+            &[],
+            &[],
+            900,
+        );
+        // 底板 + 左侧色条 + 底部按键提示分隔线 = 至少 3 个图元。
+        assert!(out.primitives.len() >= 3);
+        assert!(out.hit.is_none());
+        assert!(!out.focusable);
     }
 }

@@ -1379,6 +1379,9 @@ impl<A: Application> VirtualDesktopHarness<A> {
                     } => ("center".to_owned(), Some(target_group_id.raw())),
                     DockCandidate::NoOp => ("noOp".to_owned(), None),
                     DockCandidate::TearOut => ("tearOut".to_owned(), None),
+                    DockCandidate::UpgradeToWindowMove { .. } => {
+                        ("upgradeToWindowMove".to_owned(), None)
+                    }
                 };
                 Some(DockCandidateSnapshot {
                     target_window: Some(target_window_id.raw()),
@@ -1408,6 +1411,14 @@ impl<A: Application> VirtualDesktopHarness<A> {
                 zone: "tabBar".to_owned(),
                 preview_bounds: None,
             }),
+            Some(TabDragPhase::UpgradedToWindowMove { window_id, .. }) => {
+                Some(DockCandidateSnapshot {
+                    target_window: Some(window_id.raw()),
+                    target_node: None,
+                    zone: "upgradeToWindowMove".to_owned(),
+                    preview_bounds: None,
+                })
+            }
             None => None,
         };
 
