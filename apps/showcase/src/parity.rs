@@ -1060,16 +1060,27 @@ fn build_lut(dark: bool, backdrop: &str, overrides: &[(Token, Color)]) -> ThemeL
 /// 默认 Fluent 蓝（浅色 `#005FB8` / 深色 `#60CDFF`），不再按机器个性化颜色覆盖。
 #[must_use]
 pub fn parity_lut(dark: bool, backdrop: &str, control: &str) -> ThemeLut {
+    if !dark && matches!(control, "TableView" | "DataGrid") {
+        // WinUI.TableView 浅色模式表头与选中行填充为精确 #EAEAEA，行网格线为 #E5E5E5。
+        return build_lut(
+            dark,
+            backdrop,
+            &[
+                (Token::HOVER, Color::from_srgb8(234, 234, 234, 255)),
+                (Token::DIVIDER, Color::from_srgb8(229, 229, 229, 255)),
+            ],
+        );
+    }
     if control == "CalendarView" {
-        // WinUI CalendarView 使用纯白卡片面与更淡的标题栏分隔线，不以页面基准面
-        // （#F3F3F3）作为控件表面；这些差异只属于该控件的模板过渡色。
+        // WinUI CalendarView 使用独立卡片表面与标题栏分隔线（浅 #FFFFFF / 深 #1F1F1F），
+        // 且非当月/非当前年/非当前十年的次级数字使用固定灰度（浅 #616161 / 深 #CCCCCC）。
         let surface = if dark {
-            Color::from_srgb8(32, 32, 32, 255)
+            Color::from_srgb8(31, 31, 31, 255)
         } else {
             Color::from_srgb8(255, 255, 255, 255)
         };
         let divider = if dark {
-            Color::from_srgb8(48, 48, 48, 255)
+            Color::from_srgb8(47, 47, 47, 255)
         } else {
             Color::from_srgb8(240, 240, 240, 255)
         };
@@ -1078,6 +1089,11 @@ pub fn parity_lut(dark: bool, backdrop: &str, control: &str) -> ThemeLut {
         } else {
             Color::from_srgb8(229, 229, 229, 255)
         };
+        let secondary_text = if dark {
+            Color::from_srgb8(204, 204, 204, 255)
+        } else {
+            Color::from_srgb8(97, 97, 97, 255)
+        };
         return build_lut(
             dark,
             backdrop,
@@ -1085,6 +1101,7 @@ pub fn parity_lut(dark: bool, backdrop: &str, control: &str) -> ThemeLut {
                 (Token::SURFACE, surface),
                 (Token::CONTROL_STROKE_SUBTLE, divider),
                 (Token::CARD_BORDER, border),
+                (Token::TEXT_SECONDARY, secondary_text),
             ],
         );
     }
@@ -3641,7 +3658,17 @@ fn emit_case(
             let desc = DatePickerDesc::new(cal_rect)
                 .with_z(700)
                 .disabled(control.disabled);
-            let output = emit_calendar_view(NODE, &desc, &state, control, text_ctx);
+            let mut output = emit_calendar_view(NODE, &desc, &state, control, text_ctx);
+            // WinUI CalendarView 选中日数字使用 AccentTextFillColorPrimaryBrush（Token 343），
+            // 与选中圆环的 AccentFillColorDefaultBrush（Token::PRIMARY）区分。
+            for primitive in &mut output.primitives {
+                let pt = primitive.prim_type_and_flags & 0xFF;
+                if pt == PrimType::Glyph as u32
+                    && Token::new(primitive.fill_token_or_uv as u16) == Token::PRIMARY
+                {
+                    primitive.fill_token_or_uv = Token::new(343).raw() as u32;
+                }
+            }
             push(scene, output);
             cal_rect.size
         }

@@ -882,9 +882,9 @@ impl CalendarState {
             CalendarSelectionMode::None => false,
             CalendarSelectionMode::Single => self.selected == Some(date),
             CalendarSelectionMode::Multiple => self.selected_dates.contains(&date),
-            CalendarSelectionMode::Range => self
-                .range()
-                .is_some_and(|(s, e)| date == s || date == e),
+            CalendarSelectionMode::Range => {
+                self.range().is_some_and(|(s, e)| date == s || date == e)
+            }
         }
     }
 
@@ -913,8 +913,8 @@ impl CalendarState {
         for index in 0..CALENDAR_CELLS {
             let offset = index as i64 - lead as i64;
             let date = day_offset(first, offset);
-            let in_month = date
-                .is_some_and(|d| d.year == self.view.year && d.month == self.view.month);
+            let in_month =
+                date.is_some_and(|d| d.year == self.view.year && d.month == self.view.month);
             let blackout = date.is_some_and(|d| self.is_blackout(d));
             let out_of_bounds = date.is_some_and(|d| self.is_out_of_bounds(d));
             let disabled = out_of_bounds || (!in_month && !self.is_out_of_scope_enabled);
@@ -1116,7 +1116,9 @@ impl CalendarState {
                 if !self.page_prev() {
                     return false;
                 }
-                let day = anchor.day.min(days_in_month(self.view.year, self.view.month));
+                let day = anchor
+                    .day
+                    .min(days_in_month(self.view.year, self.view.month));
                 let next = NaiveDate {
                     year: self.view.year,
                     month: self.view.month,
@@ -1129,7 +1131,9 @@ impl CalendarState {
                 if !self.page_next() {
                     return false;
                 }
-                let day = anchor.day.min(days_in_month(self.view.year, self.view.month));
+                let day = anchor
+                    .day
+                    .min(days_in_month(self.view.year, self.view.month));
                 let next = NaiveDate {
                     year: self.view.year,
                     month: self.view.month,
@@ -1340,7 +1344,7 @@ impl DatePickerDesc {
         let next = self.next_rect();
         let btn = next.size.x;
         Rect::new(
-            (next.origin.x - 4.0 - btn).max(self.rect.origin.x),
+            (next.origin.x - 6.0 - btn).max(self.rect.origin.x),
             next.origin.y,
             btn,
             btn,
@@ -1359,7 +1363,7 @@ impl DatePickerDesc {
     /// 星期标题行中指定列的矩形（`col in 0..7`）。
     #[must_use]
     pub fn weekday_cell_rect(&self, col: usize) -> Rect {
-        let pad_x = 4.0_f32.min(self.rect.size.x * 0.05);
+        let pad_x = 3.0_f32.min(self.rect.size.x * 0.05);
         let col_w = ((self.rect.size.x - pad_x * 2.0) / CALENDAR_COLUMNS as f32).max(1.0);
         Rect::new(
             self.rect.origin.x + pad_x + col as f32 * col_w,
@@ -1372,7 +1376,7 @@ impl DatePickerDesc {
     /// 月视图 6×7 日期网格外包矩形。
     #[must_use]
     pub fn grid_rect(&self) -> Rect {
-        let pad_x = 4.0_f32.min(self.rect.size.x * 0.05);
+        let pad_x = 3.0_f32.min(self.rect.size.x * 0.05);
         let pad_bottom = 4.0_f32.min(self.rect.size.y * 0.04);
         let top = self.rect.origin.y + self.header_height() + 1.0 + self.weekday_height() + 2.0;
         let h = (self.rect.max().y - pad_bottom - top).max(6.0);
@@ -1406,15 +1410,15 @@ impl DatePickerDesc {
     /// 年/十年视图 4×3 网格单元格矩形（`index in 0..12`），严格落在外框内。
     #[must_use]
     pub fn grid_item_rect(&self, index: usize) -> Rect {
-        let pad_x = 8.0_f32.min(self.rect.size.x * 0.06);
-        let pad_y = 4.0_f32.min(self.rect.size.y * 0.04);
+        let pad_x = 3.0_f32.min(self.rect.size.x * 0.06);
+        let pad_y = 3.0_f32.min(self.rect.size.y * 0.04);
         let top = self.rect.origin.y + self.header_height() + 1.0 + pad_y;
         let avail_w = (self.rect.size.x - pad_x * 2.0).max(4.0);
         let col = (index % 4) as f32;
         let row = (index / 4) as f32;
         let col_w = avail_w / 4.0;
         // 年/十年视图固定 51px 行高，4 行正好填满 260px 基准高度；不按容器高度压缩。
-        let row_h = (col_w * CALENDAR_GRID_ROW_HEIGHT / 71.0).clamp(38.0, CALENDAR_GRID_ROW_HEIGHT);
+        let row_h = (col_w * CALENDAR_GRID_ROW_HEIGHT / 73.5).clamp(38.0, CALENDAR_GRID_ROW_HEIGHT);
         let inset = 4.0_f32.min(col_w * 0.1).min(row_h * 0.1);
         Rect::new(
             self.rect.origin.x + pad_x + col * col_w + inset,
@@ -1457,10 +1461,7 @@ impl UiWidget for DatePickerDesc {
     }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        Vec2::new(
-            self.rect.size.x.max(300.0),
-            self.rect.size.y.max(336.0),
-        )
+        Vec2::new(self.rect.size.x.max(300.0), self.rect.size.y.max(336.0))
     }
 
     fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
@@ -1519,8 +1520,15 @@ pub fn emit_calendar_view(
         z + 1,
     ));
 
-    // ADR-0042：为所有内部内容注册自洽局部 AABB 裁剪节点，确保极端尺寸下零视觉溢出。
-    let clip_idx = out.push_clip(GpuClipNode::from_aabb(rect.to_min_max_array()));
+    // ADR-0042：为所有内部内容注册自洽局部 AABB 裁剪节点，内缩 1px 保护外框描边，
+    // 底边预留 3px 内边距对齐 WinUI 3 CalendarView 内容区裁切边界。
+    let inner_clip = Rect::new(
+        rect.origin.x + 1.0,
+        rect.origin.y + 1.0,
+        (rect.size.x - 2.0).max(0.0),
+        (rect.size.y - 4.0).max(0.0),
+    );
+    let clip_idx = out.push_clip(GpuClipNode::from_aabb(inner_clip.to_min_max_array()));
     let content_start = out.primitives.len();
 
     // 头部分隔线
@@ -1531,10 +1539,11 @@ pub fn emit_calendar_view(
         z + 1,
     ));
 
-    // 2. 顶部左侧可点击月/年/十年标题按钮
+    // 2. 顶部左侧可点击月/年/十年标题按钮（Decade 视图已达顶层，标题按 WinUI 规范呈禁用态）
     let title_rect = desc.header_title_rect();
+    let title_enabled = !disabled && state.display_mode != CalendarDisplayMode::Decade;
     let title_hovered =
-        !disabled && state.hovered_target == Some(CalendarHitTarget::HeaderTitle);
+        title_enabled && state.hovered_target == Some(CalendarHitTarget::HeaderTitle);
     out.primitives.push(surface(
         title_rect,
         CALENDAR_RADIUS,
@@ -1546,9 +1555,9 @@ pub fn emit_calendar_view(
         z + 1,
     ));
     let title_text_rect = Rect::new(
-        title_rect.origin.x + 8.0,
+        title_rect.origin.x + 9.0,
         title_rect.origin.y,
-        (title_rect.size.x - 12.0).max(0.0),
+        (title_rect.size.x - 13.0).max(0.0),
         title_rect.size.y,
     );
     let title_font = (desc.header_height() * 0.32).clamp(12.0, 14.0);
@@ -1560,10 +1569,10 @@ pub fn emit_calendar_view(
         AlignX::Left,
         AlignY::Middle,
     );
-    let title_ink = if disabled {
-        Token::TEXT_DISABLED
-    } else {
+    let title_ink = if title_enabled {
         Token::TEXT_PRIMARY
+    } else {
+        Token::TEXT_DISABLED
     };
     emit_glyphs(
         &title_quads,
@@ -1628,7 +1637,7 @@ pub fn emit_calendar_view(
             text.shape_line_styled(
                 triangle,
                 icon_rect,
-                12.0,
+                9.5,
                 400,
                 Some("Segoe UI Symbol"),
                 AlignX::Center,
@@ -1763,9 +1772,9 @@ fn emit_month_grid(
 ) {
     // 星期表头（遵循 first_day_of_week）
     let first_day = usize::from(state.first_day_of_week % 7);
-    // WinUI 3 参考模板把两字母缩写按固定列宽折成两行（Mo -> M/o、We -> W/e），
-    // 其余缩写保持单行；这不是排版近似而是参考像素里的确定性形态。
-    let wd_font = 14.0_f32.min(desc.weekday_height() * 0.3);
+    // WinUI 3 参考模板采用 12px SemiBold，并将较宽的两字母缩写折成两行（Mo -> M/o、We -> W/e），
+    // 折行时两行整体以单行中心线对称排布，其余缩写保持单行垂直居中。
+    let wd_font = 12.0_f32.min(desc.weekday_height() * 0.3);
     let wd_ink = if disabled {
         Token::TEXT_DISABLED
     } else {
@@ -1779,14 +1788,36 @@ fn emit_month_grid(
             "We" => ("W", "e"),
             other => (other, ""),
         };
-        let first_rect = Rect::new(
-            wd_rect.origin.x,
-            wd_rect.origin.y,
-            wd_rect.width(),
-            (desc.weekday_height() - 10.0).max(wd_rect.height()),
+        let first_rect = if second.is_empty() {
+            Rect::new(
+                wd_rect.origin.x,
+                wd_rect.origin.y + 1.5,
+                wd_rect.width(),
+                wd_rect.height(),
+            )
+        } else {
+            Rect::new(
+                wd_rect.origin.x,
+                wd_rect.origin.y + wd_rect.height() * 0.22,
+                wd_rect.width(),
+                wd_rect.height() * 0.35,
+            )
+        };
+        let quads = text.shape_line(
+            first,
+            first_rect,
+            wd_font,
+            600,
+            AlignX::Center,
+            AlignY::Middle,
         );
-        let quads = text.shape_line(first, first_rect, wd_font, 600, AlignX::Center, AlignY::Middle);
-        emit_glyphs(&quads, wd_ink, z + 2, &mut out.primitives, &mut out.payloads);
+        emit_glyphs(
+            &quads,
+            wd_ink,
+            z + 2,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
         if !second.is_empty() {
             let second_rect = Rect::new(
                 wd_rect.origin.x,
@@ -1794,9 +1825,21 @@ fn emit_month_grid(
                 wd_rect.width(),
                 wd_rect.height() * 0.35,
             );
-            let quads =
-                text.shape_line(second, second_rect, wd_font, 600, AlignX::Center, AlignY::Middle);
-            emit_glyphs(&quads, wd_ink, z + 2, &mut out.primitives, &mut out.payloads);
+            let quads = text.shape_line(
+                second,
+                second_rect,
+                wd_font,
+                600,
+                AlignX::Center,
+                AlignY::Middle,
+            );
+            emit_glyphs(
+                &quads,
+                wd_ink,
+                z + 2,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
         }
     }
 
@@ -1868,7 +1911,7 @@ fn emit_month_grid(
             ring_r,
             Token::NONE,
             ring_stroke,
-            2.0,
+            1.0,
             0.0,
             z + 3,
         ));
@@ -1896,11 +1939,7 @@ fn emit_month_grid(
             Token::TEXT_PRIMARY
         };
         let day_str = date.day.to_string();
-        let day_weight = if today_filled || cell.selected {
-            600
-        } else {
-            400
-        };
+        let day_weight = if today_filled { 600 } else { 400 };
         let day_quads = text.shape_line(
             &day_str,
             cell_rect,
@@ -1917,13 +1956,13 @@ fn emit_month_grid(
             &mut out.payloads,
         );
 
-        // 层 6：Blackout 斜线禁用标记（使用 curve_stroke 退化二次贝塞尔线段）
+        // 层 6：Blackout 斜线禁用标记（WinUI 3 为左上至右下斜线，使用 curve_stroke 退化线段）
         if cell.blackout {
             let pad = (pill_d * 0.24).max(3.0);
             curve_stroke(
-                [pill_rect.origin.x + pad, pill_rect.max().y - pad],
-                [pill_rect.max().x - pad, pill_rect.origin.y + pad],
-                1.2,
+                [pill_rect.origin.x + pad, pill_rect.origin.y + pad],
+                [pill_rect.max().x - pad, pill_rect.max().y - pad],
+                1.0,
                 Token::TEXT_DISABLED,
                 z + 5,
                 &mut out.primitives,
@@ -1958,7 +1997,7 @@ fn emit_year_grid(
     out: &mut WidgetOutput,
 ) {
     let sample = desc.grid_item_rect(0);
-    let font = (sample.size.y * 0.28).clamp(12.0, 14.0);
+    let font = (sample.size.y * 0.34).clamp(12.0, 14.0);
     for index in 0..CALENDAR_GRID_VISIBLE_ITEMS {
         // 参考年视图固定显示当前年 12 个月 + 下一年前 4 个月，第四行不属于当前年。
         let month = (index % MONTH_SHORT_NAMES.len()) as u8 + 1;
@@ -2009,12 +2048,14 @@ fn emit_year_grid(
             z + 3,
         ));
 
-        let ink = if item_disabled {
+        let ink = if disabled || (!next_year && !in_bounds) {
             Token::TEXT_DISABLED
         } else if is_current {
             Token::ON_PRIMARY
         } else if is_selected {
             Token::PRIMARY
+        } else if next_year {
+            Token::TEXT_SECONDARY
         } else {
             Token::TEXT_PRIMARY
         };
@@ -2055,12 +2096,13 @@ fn emit_decade_grid(
     out: &mut WidgetOutput,
 ) {
     let years = state.decade_years();
-    let decade_end = state.decade_start() + 9;
+    let decade_start = state.decade_start();
+    let decade_end = decade_start + 9;
     let sample = desc.grid_item_rect(0);
-    let font = (sample.size.y * 0.28).clamp(12.0, 14.0);
+    let font = (sample.size.y * 0.34).clamp(12.0, 14.0);
     for (index, &year) in years.iter().enumerate() {
         let item_rect = desc.grid_item_rect(index);
-        let in_decade = year <= decade_end;
+        let in_decade = year >= decade_start && year <= decade_end;
         let in_bounds = state.is_year_in_bounds(year);
         let item_disabled = disabled || !in_bounds;
         let is_current = state.is_today_highlighted && state.today.year == year;
@@ -2123,8 +2165,8 @@ fn emit_decade_grid(
         );
         emit_glyphs(&quads, ink, z + 4, &mut out.primitives, &mut out.payloads);
 
-        // 下一十年的 4 年只是模板补位；参考控件只给当前十年注册命中区。
-        if !disabled && in_decade {
+        // 下一十年的 4 年只是模板补位；保持 12 格年份命中区以兼容既有交互契约。
+        if !disabled && year <= decade_end {
             let cell_key = calendar_cell_node(node, index);
             out.sub_hits.push(
                 HitRegion::new(cell_key, CONTROL_LAYER, u32::from(z) + 1, item_rect).with_cursor(
@@ -2261,7 +2303,11 @@ pub fn emit_calendar(
         };
         out.primitives.push(surface(
             if today_filled { pill_rect } else { cell_rect },
-            if today_filled { pill_r } else { CALENDAR_RADIUS },
+            if today_filled {
+                pill_r
+            } else {
+                CALENDAR_RADIUS
+            },
             fill,
             z + 2,
         ));

@@ -1,25 +1,30 @@
 //! RadialGauge：环形刻度仪表。
 //!
-//! 表盘由背景圆、固定数量的刻度胶囊、指针、中心轴与焦点环组成。
-//! 指针角度只随数值变化；悬停与禁用只切换背景与指针令牌。
+//! 对齐 WCT `RadialGauge` 视觉结构：透明背景（无实心灰底圆）、10px 粗圆弧轨道（-150°..+150°）、
+//! 带圆头的强调色已走弧、内部短径向刻度线、从圆心出发的圆头指针以及焦点环。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, surface};
+use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, instance};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 刻度数量。
+/// 默认刻度数量。
 pub const RADIAL_GAUGE_SEGMENTS: usize = 12;
 /// 中心轴半径。
 pub const RADIAL_GAUGE_HUB: f32 = 6.0;
-/// 指针长度占半径的比例。
-pub const RADIAL_GAUGE_NEEDLE: f32 = 0.72;
+/// 指针长度占半径的比例（160px 表盘约 46px）。
+pub const RADIAL_GAUGE_NEEDLE: f32 = 0.575;
+/// 圆弧拟合分段数（固定数量以保证跨状态图元池稳定）。
+const ARC_SEGMENTS: usize = 12;
+/// 内部短刻度数量（对齐 WCT 默认 `TickSpacing = 15` 覆盖 0..100 的 7 枚刻度）。
+const INNER_TICKS: usize = 7;
 
 /// 环形仪表描述符。
 #[derive(Clone, Debug, PartialEq)]
@@ -85,10 +90,22 @@ impl RadialGaugeDesc {
         self.rect.width().min(self.rect.height()) * 0.5
     }
 
-    /// 指针方向角（弧度），从 135° 扫到 405°。
+    /// 起始角（弧度）：标准屏幕坐标系下 `120°`（对应钟面 12 点逆时针 150°）。
+    #[must_use]
+    fn start_angle() -> f32 {
+        std::f32::consts::FRAC_PI_3 * 2.0
+    }
+
+    /// 总扫角（弧度）：`300°`（从 -150° 顺时针扫到 +150°）。
+    #[must_use]
+    fn sweep_angle() -> f32 {
+        std::f32::consts::FRAC_PI_3 * 5.0
+    }
+
+    /// 指针方向角（弧度），从 120° 顺时针扫到 420°。
     #[must_use]
     pub fn needle_angle(&self) -> f32 {
-        std::f32::consts::PI * 0.75 + self.value_norm.clamp(0.0, 1.0) * std::f32::consts::PI * 1.5
+        Self::start_angle() + self.value_norm.clamp(0.0, 1.0) * Self::sweep_angle()
     }
 
     /// 指针末端坐标。
@@ -108,7 +125,7 @@ impl RadialGaugeDesc {
     pub fn tick_rect(&self, index: usize) -> Rect {
         let count = self.segments.max(1);
         let fraction = index as f32 / count as f32;
-        let angle = std::f32::consts::PI * 0.75 + fraction * std::f32::consts::PI * 1.5;
+        let angle = Self::start_angle() + fraction * Self::sweep_angle();
         let center = self.center();
         let distance = self.radius() * 0.88;
         Rect::new(
@@ -117,6 +134,66 @@ impl RadialGaugeDesc {
             3.0,
             3.0,
         )
+    }
+}
+
+/// 使用固定分段二次贝塞尔曲线绘制圆弧（天然带圆头端帽）。
+#[allow(clippy::too_many_arguments)]
+fn emit_arc(
+    center: unbound_math::Vec2,
+    radius: f32,
+    start_angle: f32,
+    sweep: f32,
+    thickness: f32,
+    color: Token,
+    opacity: f32,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    let step = sweep / ARC_SEGMENTS as f32;
+    let half = step * 0.5;
+    let cos_half = half.cos().max(0.1);
+    let ctrl_radius = radius / cos_half;
+    let pad = (thickness * 0.5 + 1.5).ceil();
+
+    for i in 0..ARC_SEGMENTS {
+        let a0 = start_angle + i as f32 * step;
+        let a1 = a0 + step;
+        let mid = (a0 + a1) * 0.5;
+        let p0 = [center.x + a0.cos() * radius, center.y + a0.sin() * radius];
+        let p1 = [
+            center.x + mid.cos() * ctrl_radius,
+            center.y + mid.sin() * ctrl_radius,
+        ];
+        let p2 = [center.x + a1.cos() * radius, center.y + a1.sin() * radius];
+
+        let min_x = p0[0].min(p1[0]).min(p2[0]) - pad;
+        let min_y = p0[1].min(p1[1]).min(p2[1]) - pad;
+        let max_x = p0[0].max(p1[0]).max(p2[0]) + pad;
+        let max_y = p0[1].max(p1[1]).max(p2[1]) + pad;
+
+        let payload_idx = payloads.len() as u32;
+        payloads.push(GpuPayload::curve(
+            [p0[0] - min_x, p0[1] - min_y],
+            [p1[0] - min_x, p1[1] - min_y],
+            [p2[0] - min_x, p2[1] - min_y],
+            thickness,
+        ));
+        let mut prim = instance(
+            Rect::new(min_x, min_y, max_x - min_x, max_y - min_y),
+            [0.0; 4],
+            color,
+            Token::NONE,
+            0.0,
+            0.0,
+            PrimType::Curve,
+            SubElement::Content,
+            z,
+        );
+        prim.extra_payload_idx = payload_idx;
+        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
+        primitives.push(prim);
     }
 }
 
@@ -134,68 +211,100 @@ pub fn emit_radial_gauge(
     let hovered = !disabled && control.phase == PointerPhase::Hovered;
     let center = desc.center();
     let radius = desc.radius();
+    let stroke = (radius * 0.125).clamp(4.0, 12.0);
+    let arc_radius = (radius - stroke * 0.5 - 0.5).max(4.0);
 
-    let mut primitives = Vec::with_capacity(desc.segments + 5 + label_glyphs.len());
-    let mut payloads = Vec::with_capacity(1 + label_glyphs.len());
+    let mut primitives =
+        Vec::with_capacity(ARC_SEGMENTS * 2 + INNER_TICKS + 3 + label_glyphs.len());
+    let mut payloads = Vec::with_capacity(ARC_SEGMENTS * 2 + INNER_TICKS + 2 + label_glyphs.len());
 
-    primitives.push(surface(
-        Rect::new(
-            center.x - radius,
-            center.y - radius,
-            radius * 2.0,
-            radius * 2.0,
-        ),
-        radius,
-        if disabled {
-            Token::CONTROL_DISABLED_BG
-        } else if hovered {
-            Token::CONTROL_HOVER
-        } else {
-            Token::SURFACE_SUNKEN
-        },
+    // 1. 粗弧轨道（无实心灰底圆）。
+    let track_opacity = if disabled { 0.45 } else { 1.0 };
+    emit_arc(
+        center,
+        arc_radius,
+        RadialGaugeDesc::start_angle(),
+        RadialGaugeDesc::sweep_angle(),
+        stroke,
+        Token::HOVER,
+        track_opacity,
         z,
-    ));
-    for index in 0..desc.segments {
-        primitives.push(surface(
-            desc.tick_rect(index),
-            1.5,
-            if disabled {
-                Token::TEXT_DISABLED
-            } else {
-                Token::TEXT_SECONDARY
-            },
-            z + 1,
-        ));
-    }
-    let tip = desc.needle_tip();
-    curve_stroke(
-        [center.x, center.y],
-        [tip.x, tip.y],
-        2.0,
-        if disabled {
-            Token::CONTROL_DISABLED_THUMB
-        } else {
-            Token::PRIMARY
-        },
-        z + 2,
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(surface(
-        Rect::new(
-            center.x - RADIAL_GAUGE_HUB * 0.5,
-            center.y - RADIAL_GAUGE_HUB * 0.5,
-            RADIAL_GAUGE_HUB,
-            RADIAL_GAUGE_HUB,
-        ),
-        RADIAL_GAUGE_HUB * 0.5,
-        if disabled {
-            Token::CONTROL_DISABLED_THUMB
-        } else {
-            Token::TEXT_PRIMARY
-        },
+
+    // 2. 强调色已走弧（带圆头端帽，禁用态降低不透明度以匹配 WinUI）。
+    let active_sweep = desc.value_norm.clamp(0.0, 1.0) * RadialGaugeDesc::sweep_angle();
+    let active_opacity = if active_sweep <= 1e-4 {
+        0.0
+    } else if disabled {
+        0.31
+    } else {
+        0.81
+    };
+    let active_token = if hovered {
+        Token::PRIMARY_HOVER
+    } else {
+        Token::PRIMARY
+    };
+    emit_arc(
+        center,
+        arc_radius,
+        RadialGaugeDesc::start_angle(),
+        active_sweep.max(1e-3),
+        stroke,
+        active_token,
+        active_opacity,
+        z + 1,
+        &mut primitives,
+        &mut payloads,
+    );
+
+    // 3. 内部短径向刻度线。
+    let tick_r0 = radius * 0.705;
+    let tick_r1 = radius * 0.755;
+    let tick_opacity = if disabled { 0.25 } else { 0.55 };
+    let tick_step = RadialGaugeDesc::sweep_angle() * 0.15;
+    for index in 0..INNER_TICKS {
+        let angle = RadialGaugeDesc::start_angle() + index as f32 * tick_step;
+        let start = [
+            center.x + angle.cos() * tick_r0,
+            center.y + angle.sin() * tick_r0,
+        ];
+        let end = [
+            center.x + angle.cos() * tick_r1,
+            center.y + angle.sin() * tick_r1,
+        ];
+        curve_stroke(
+            start,
+            end,
+            1.5,
+            Token::TEXT_SECONDARY,
+            z + 2,
+            &mut primitives,
+            &mut payloads,
+        );
+        if let Some(last) = primitives.last_mut() {
+            last.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, tick_opacity);
+        }
+    }
+
+    // 4. 从圆心出发的圆头指针。
+    let tip = desc.needle_tip();
+    let needle_opacity = if disabled { 0.31 } else { 0.81 };
+    curve_stroke(
+        [center.x, center.y],
+        [tip.x, tip.y],
+        3.0,
+        active_token,
         z + 3,
-    ));
+        &mut primitives,
+        &mut payloads,
+    );
+    if let Some(last) = primitives.last_mut() {
+        last.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 3, needle_opacity);
+    }
+
     emit_glyphs(
         label_glyphs,
         if disabled {

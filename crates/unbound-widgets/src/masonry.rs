@@ -65,6 +65,12 @@ pub struct MasonryDesc {
     pub label: String,
     /// 基础 z-index。
     pub z: u16,
+    /// 是否绘制外层容器背景与描边（WinUI `StaggeredPanel` 透明无外框时设为 `false`）。
+    pub show_frame: bool,
+    /// 可选左侧内边距覆盖；为 `None` 时沿用 `gap`。
+    pub padding_left: Option<f32>,
+    /// 可选固定列宽覆盖（对齐 WCT `StaggeredPanel.DesiredColumnWidth`）；为 `None` 时自动等分容器宽度。
+    pub column_width: Option<f32>,
 }
 
 impl MasonryDesc {
@@ -78,6 +84,9 @@ impl MasonryDesc {
             items,
             label: "Masonry Grid".to_owned(),
             z: 600,
+            show_frame: true,
+            padding_left: None,
+            column_width: None,
         }
     }
 }
@@ -86,7 +95,10 @@ impl MasonryDesc {
 #[must_use]
 pub fn layout_masonry(desc: &MasonryDesc) -> Vec<Rect> {
     let cols = desc.columns.max(1);
-    let col_w = ((desc.rect.width() - desc.gap * (cols as f32 + 1.0)) / cols as f32).max(8.0);
+    let col_w = desc.column_width.unwrap_or_else(|| {
+        ((desc.rect.width() - desc.gap * (cols as f32 + 1.0)) / cols as f32).max(8.0)
+    });
+    let pad_left = desc.padding_left.unwrap_or(desc.gap);
     let mut col_y = vec![desc.rect.origin.y + desc.gap; cols];
     let mut out = Vec::with_capacity(desc.items.len());
     for item in &desc.items {
@@ -95,7 +107,7 @@ pub fn layout_masonry(desc: &MasonryDesc) -> Vec<Rect> {
             .enumerate()
             .min_by(|a, b| a.1.total_cmp(b.1))
             .expect("cols >= 1");
-        let x = desc.rect.origin.x + desc.gap + best_col as f32 * (col_w + desc.gap);
+        let x = desc.rect.origin.x + pad_left + best_col as f32 * (col_w + desc.gap);
         let h = item.height.max(12.0);
         out.push(Rect::new(x, best_y, col_w, h));
         col_y[best_col] = best_y + h + desc.gap;
@@ -110,7 +122,7 @@ pub fn emit_masonry(node: u64, desc: &MasonryDesc, state: ControlState) -> Widge
     let payloads = Vec::new();
 
     let hovered = state.phase == PointerPhase::Hovered;
-    primitives.push(outlined(
+    let mut frame = outlined(
         desc.rect,
         6.0,
         Token::SURFACE_SUNKEN,
@@ -122,26 +134,31 @@ pub fn emit_masonry(node: u64, desc: &MasonryDesc, state: ControlState) -> Widge
         1.0,
         0.0,
         desc.z,
-    ));
+    );
+    if !desc.show_frame {
+        frame.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(frame.depth_u16(), 0.0);
+    }
+    primitives.push(frame);
+
+    let tile_fill = if !desc.show_frame {
+        Token::CARD_BG
+    } else if hovered {
+        Token::SURFACE_RAISED
+    } else {
+        Token::SURFACE
+    };
+    let tile_border = if !desc.show_frame {
+        Token::CONTROL_STROKE
+    } else {
+        Token::CARD_BORDER
+    };
 
     let rects = layout_masonry(desc);
     for idx in 0..MAX_MASONRY_ITEMS {
         let r_opt = rects.get(idx).copied();
         let r =
             r_opt.unwrap_or_else(|| Rect::new(desc.rect.origin.x, desc.rect.origin.y, 12.0, 12.0));
-        let mut tile_inst = outlined(
-            r,
-            4.0,
-            if hovered {
-                Token::SURFACE_RAISED
-            } else {
-                Token::SURFACE
-            },
-            Token::CARD_BORDER,
-            1.0,
-            0.0,
-            desc.z + 1,
-        );
+        let mut tile_inst = outlined(r, 4.0, tile_fill, tile_border, 1.0, 0.0, desc.z + 1);
         if r_opt.is_none() {
             tile_inst.z_and_opacity =
                 GpuPrimitiveInstance::pack_z_opacity(tile_inst.depth_u16(), 0.0);

@@ -1,11 +1,12 @@
 //! HeaderedContentControl：统一的「上方标题 + 下方内容」包装器。
 //!
 //! WinUI 的 `HeaderedContentControl` 把标题排版抽成公共能力，供 `ToggleSwitch`、
-//! `Slider`、`TextBox` 等控件复用。本模块只负责容器外观：填充分隔线把标题条
-//! 与内容区分开，内容本身由调用方绘制。
+//! `Slider`、`TextBox` 等控件复用。本模块既支持带外框与分隔线的分组样式，
+//! 也支持对齐 WinUI 3 默认无外框透明堆叠模式（`chrome = false`）。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
@@ -31,6 +32,8 @@ pub struct HeaderedContentDesc {
     pub header_height: f32,
     /// 圆角半径。
     pub radius: f32,
+    /// 是否绘制外框、标题底色与分隔线（WinUI 默认无外框透明堆叠时设为 `false`）。
+    pub chrome: bool,
     /// 禁用交互。
     pub disabled: bool,
     /// 绘制顺序键。
@@ -46,6 +49,7 @@ impl HeaderedContentDesc {
             header: header.into(),
             header_height: HEADERED_HEADER_HEIGHT,
             radius: HEADERED_RADIUS,
+            chrome: true,
             disabled: false,
             z: 726,
         }
@@ -55,6 +59,13 @@ impl HeaderedContentDesc {
     #[must_use]
     pub fn with_header_height(mut self, height: f32) -> Self {
         self.header_height = height.max(0.0);
+        self
+    }
+
+    /// 控制是否绘制外框与标题背景装饰。
+    #[must_use]
+    pub fn with_chrome(mut self, chrome: bool) -> Self {
+        self.chrome = chrome;
         self
     }
 
@@ -105,7 +116,9 @@ pub fn emit_headered_content(
     let mut primitives = Vec::with_capacity(4 + header_glyphs.len());
     let mut payloads = Vec::with_capacity(header_glyphs.len());
 
-    primitives.push(outlined(
+    let chrome_opacity = if desc.chrome { 1.0 } else { 0.0 };
+
+    let mut frame = outlined(
         rect,
         desc.radius,
         if disabled {
@@ -123,9 +136,12 @@ pub fn emit_headered_content(
         1.0,
         0.0,
         z,
-    ));
+    );
+    frame.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, chrome_opacity);
+    primitives.push(frame);
+
     let header = desc.header_rect();
-    primitives.push(surface(
+    let mut header_bg = surface(
         header,
         desc.radius,
         if disabled {
@@ -134,20 +150,29 @@ pub fn emit_headered_content(
             Token::SURFACE_SUNKEN
         },
         z + 1,
-    ));
-    primitives.push(surface(
+    );
+    header_bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, chrome_opacity);
+    primitives.push(header_bg);
+
+    let mut divider = surface(
         Rect::new(header.origin.x, header.max().y - 1.0, header.width(), 1.0),
         0.0,
         Token::DIVIDER,
         z + 2,
-    ));
+    );
+    divider.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, chrome_opacity);
+    primitives.push(divider);
+
+    let header_ink = if !desc.chrome {
+        Token::TEXT_PRIMARY
+    } else if disabled {
+        Token::TEXT_DISABLED
+    } else {
+        Token::TEXT_SECONDARY
+    };
     emit_glyphs(
         header_glyphs,
-        if disabled {
-            Token::TEXT_DISABLED
-        } else {
-            Token::TEXT_SECONDARY
-        },
+        header_ink,
         z + 3,
         &mut primitives,
         &mut payloads,

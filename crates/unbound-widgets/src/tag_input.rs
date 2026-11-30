@@ -18,7 +18,11 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use unbound_gpu::data::{PrimType, SubElement};
+
+use crate::primitive::{
+    curve_stroke, focus_ring, glyphs as emit_glyphs, instance, outlined, surface,
+};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     focus_underline, reduce_text_input, TextEditState, TextInputDesc, TextInputEvent,
@@ -373,6 +377,29 @@ pub fn emit_tag_input(
         desc.z,
     ));
 
+    // 底边强描边（WinUI `ControlStrongStrokeColorDefault`，与 TextBox 保持一致）。
+    let underline_inset = TAG_RADIUS.min(rect.size.x * 0.5);
+    primitives.push(instance(
+        Rect::new(
+            rect.origin.x + underline_inset,
+            rect.max().y - 1.0,
+            (rect.size.x - underline_inset * 2.0).max(0.0),
+            1.0,
+        ),
+        [0.0; 4],
+        if control.focused && !control.disabled {
+            Token::NONE
+        } else {
+            Token::CONTROL_STROKE_STRONG
+        },
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::RoundedRect,
+        SubElement::Border,
+        desc.z,
+    ));
+
     // 聚焦态底部 2px 强调条（`TextControlBorderThemeThicknessFocused = 1,1,1,2`）。
     primitives.push(focus_underline(
         rect,
@@ -385,34 +412,36 @@ pub fn emit_tag_input(
         },
     ));
 
+    // 对齐 WCT `TokenizingTextBoxItem`：4px 圆角白底细边卡片（非蓝底胶囊）。
+    let close_ink = if control.disabled {
+        Token::TEXT_DISABLED
+    } else {
+        Token::TEXT_SECONDARY
+    };
     for (index, chip) in layout.chips.iter().enumerate() {
         let selected = state.selected == Some(index);
-        primitives.push(surface(
+        primitives.push(outlined(
             *chip,
-            TAG_HEIGHT * 0.5,
-            Token::PRIMARY_SOFT,
+            TAG_RADIUS,
+            Token::CARD_BG,
+            if selected {
+                Token::PRIMARY
+            } else {
+                Token::CONTROL_STROKE_SUBTLE
+            },
+            1.0,
+            0.0,
             desc.z,
         ));
-        if selected {
-            primitives.push(outlined(
-                *chip,
-                TAG_HEIGHT * 0.5,
-                Token::NONE,
-                Token::PRIMARY,
-                1.0,
-                0.0,
-                desc.z,
-            ));
-        }
         if let Some(close) = layout.close.get(index) {
             let cx = close.center().x;
             let cy = close.center().y;
-            let arm = 3.0;
+            let arm = 3.5;
             curve_stroke(
                 [cx - arm, cy - arm],
                 [cx + arm, cy + arm],
-                1.5,
-                Token::TEXT_SECONDARY,
+                1.0,
+                close_ink,
                 desc.z,
                 &mut primitives,
                 &mut payloads,
@@ -420,8 +449,8 @@ pub fn emit_tag_input(
             curve_stroke(
                 [cx + arm, cy - arm],
                 [cx - arm, cy + arm],
-                1.5,
-                Token::TEXT_SECONDARY,
+                1.0,
+                close_ink,
                 desc.z,
                 &mut primitives,
                 &mut payloads,

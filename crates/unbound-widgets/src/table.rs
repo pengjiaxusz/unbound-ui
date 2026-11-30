@@ -21,7 +21,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, instance, surface};
+use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
 use crate::scroll::{
     emit_scrollbar, ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc,
 };
@@ -143,6 +143,10 @@ pub struct TableDesc {
     pub row_height: f32,
     /// 是否启用斑马纹交替行背景。
     pub striped: bool,
+    /// 可选左侧选中指示槽宽度（WinUI `TableView` 约 17px；默认 `0.0`）。
+    pub gutter_width: f32,
+    /// 是否绘制外框 1px 细描边与 WinUI 风格表头底色及列分隔线（默认 `false` 保持旧布局兼容）。
+    pub show_border: bool,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -158,6 +162,8 @@ impl TableDesc {
             header_height: 32.0, // TableViewHeaderCellPaddingMedium（32px 行）
             row_height: 32.0,    // TableViewRowMinHeightMedium = 32
             striped: true,
+            gutter_width: 0.0,
+            show_border: false,
             z: 640,
         }
     }
@@ -213,11 +219,13 @@ impl TableDesc {
     /// 指定列相对于表格前导边缘的 x 偏移。
     #[must_use]
     pub fn column_x(&self, index: usize) -> f32 {
-        self.columns
-            .iter()
-            .take(index)
-            .map(|column| column.width)
-            .sum()
+        self.gutter_width
+            + self
+                .columns
+                .iter()
+                .take(index)
+                .map(|column| column.width)
+                .sum::<f32>()
     }
 
     /// 单个表头单元格矩形。
@@ -598,51 +606,140 @@ pub fn emit_table(
     let mut primitives = Vec::with_capacity(6 + rows.len() * 4 + header_glyphs.len());
     let mut payloads = Vec::with_capacity(rows.len() + header_glyphs.len());
 
+    if desc.show_border {
+        primitives.push(outlined(
+            desc.rect,
+            0.0,
+            Token::NONE,
+            Token::CONTROL_STROKE,
+            1.0,
+            0.0,
+            desc.z,
+        ));
+    }
+
+    let header_fill = if desc.show_border {
+        Token::HOVER
+    } else {
+        tokens.header
+    };
+    let header_bg_rect = if desc.show_border {
+        Rect::new(
+            desc.rect.origin.x + 1.0,
+            desc.rect.origin.y + 1.0,
+            (desc.rect.size.x - 2.0).max(0.0),
+            (desc.header_height - 1.0).max(0.0),
+        )
+    } else {
+        desc.header_rect()
+    };
     primitives.push(surface(
-        desc.header_rect(),
-        4.0, // TableViewHeaderSingleCornerRadius = 4
-        tokens.header,
+        header_bg_rect,
+        if desc.show_border { 0.0 } else { 4.0 },
+        header_fill,
         desc.z,
     ));
     primitives.push(line(
         Rect::new(
             desc.rect.origin.x,
-            desc.rect.origin.y + desc.header_height - 1.0,
+            desc.rect.origin.y + desc.header_height,
             desc.rect.size.x,
             1.0,
         ),
         tokens.rule,
         desc.z + 1,
     ));
+    if desc.show_border {
+        if desc.gutter_width > 0.0 {
+            let gx = desc.rect.origin.x + desc.gutter_width;
+            if gx < desc.rect.max().x - 1.0 {
+                primitives.push(line(
+                    Rect::new(
+                        gx,
+                        desc.rect.origin.y + 1.0,
+                        1.0,
+                        (desc.header_height - 1.0).max(0.0),
+                    ),
+                    tokens.rule,
+                    desc.z + 1,
+                ));
+            }
+        }
+        for col_idx in 0..desc.columns.len() {
+            let sep_x = desc.rect.origin.x + desc.column_x(col_idx) + desc.columns[col_idx].width;
+            if sep_x < desc.rect.max().x - 1.0 {
+                primitives.push(line(
+                    Rect::new(
+                        sep_x,
+                        desc.rect.origin.y + 1.0,
+                        1.0,
+                        (desc.header_height - 1.0).max(0.0),
+                    ),
+                    tokens.rule,
+                    desc.z + 1,
+                ));
+            }
+        }
+    }
     glyphs(
         header_glyphs,
-        tokens.header_text,
+        if desc.show_border {
+            Token::TEXT_PRIMARY
+        } else {
+            tokens.header_text
+        },
         desc.z + 2,
         &mut primitives,
         &mut payloads,
     );
 
+    let body = desc.body_rect();
     for row in rows {
         let rect = desc.row_rect(row.index, state.offset());
-        if rect.origin.y + rect.size.y <= desc.body_rect().origin.y
-            || rect.origin.y >= desc.body_rect().max().y
-        {
+        if rect.origin.y + rect.size.y <= body.origin.y || rect.origin.y >= body.max().y {
             continue;
         }
+        let clipped_h = (body.max().y - rect.origin.y).min(rect.size.y).max(0.0);
+        let draw_rect = Rect::new(rect.origin.x, rect.origin.y, rect.size.x, clipped_h);
         let base = if desc.striped && row.index % 2 == 1 {
             tokens.row_alt
         } else {
             tokens.row
         };
-        primitives.push(surface(rect, 0.0, base, desc.z));
+        primitives.push(surface(draw_rect, 0.0, base, desc.z));
         if state.is_selected(row.index) {
-            primitives.push(surface(rect, 0.0, tokens.selected, desc.z + 1));
+            if desc.gutter_width > 0.0 {
+                let sel_rect = Rect::new(
+                    draw_rect.origin.x + 1.0,
+                    draw_rect.origin.y + 1.0,
+                    (draw_rect.size.x - 2.0).max(0.0),
+                    (draw_rect.size.y - 2.0).max(0.0),
+                );
+                primitives.push(surface(sel_rect, 0.0, tokens.selected, desc.z + 1));
+                let pill_h = 16.0_f32.min((draw_rect.size.y - 6.0).max(0.0));
+                let pill_y = draw_rect.origin.y + (draw_rect.size.y - pill_h) * 0.5;
+                let pill_color = if control.disabled {
+                    Token::SLIDER_THUMB_DISABLED
+                } else {
+                    Token::PRIMARY
+                };
+                primitives.push(surface(
+                    Rect::new(draw_rect.origin.x + 3.0, pill_y, 3.0, pill_h),
+                    1.5,
+                    pill_color,
+                    desc.z + 2,
+                ));
+            } else {
+                primitives.push(surface(draw_rect, 0.0, tokens.selected, desc.z + 1));
+            }
         }
-        primitives.push(line(
-            Rect::new(rect.origin.x, rect.max().y - 1.0, rect.size.x, 1.0),
-            tokens.rule,
-            desc.z + 2,
-        ));
+        if rect.max().y <= body.max().y {
+            primitives.push(line(
+                Rect::new(rect.origin.x, rect.max().y - 1.0, rect.size.x, 1.0),
+                tokens.rule,
+                desc.z + 2,
+            ));
+        }
         glyphs(
             row.glyphs,
             tokens.text,
@@ -708,7 +805,7 @@ pub fn emit_table(
     };
 
     if !control.disabled {
-        let mut col_x = desc.rect.origin.x;
+        let mut col_x = desc.rect.origin.x + desc.gutter_width;
         let header_y = desc.rect.origin.y;
         let header_h = desc.header_height;
         for (col_idx, col) in desc.columns.iter().enumerate() {
