@@ -948,10 +948,7 @@ impl WorkspaceWindowShell {
                 button: PointerButton::Left,
                 ..
             } => {
-                if self.finish_multi_split_gutter_drag() {
-                    outcome.handled = true;
-                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                } else if self.commit_shell_tab_drag(delegate) {
+                if self.finish_multi_split_gutter_drag() || self.commit_shell_tab_drag(delegate) {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
@@ -1079,10 +1076,7 @@ impl WorkspaceWindowShell {
                 button: PointerButton::Left,
                 ..
             } => {
-                if self.finish_multi_split_gutter_drag() {
-                    outcome.handled = true;
-                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                } else if self.commit_shell_tab_drag(delegate) {
+                if self.finish_multi_split_gutter_drag() || self.commit_shell_tab_drag(delegate) {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
@@ -1303,12 +1297,11 @@ impl WorkspaceWindowShell {
                     && modifiers.shift
                     && matches!(key, AppKey::Character('t' | 'T'))
                     && !self.is_underlying_interaction_blocked()
+                    && self.reopen_last_closed(delegate)
                 {
-                    if self.reopen_last_closed(delegate) {
-                        outcome.handled = true;
-                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                        return outcome;
-                    }
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
                 }
 
                 // 活跃 Tab 拖拽中的方向键层级导航与修饰键实时刷新。
@@ -2696,7 +2689,7 @@ impl WorkspaceWindowShell {
     }
 
     fn resolve_multi_split_gutter_node(&self, node: u64) -> Option<(WorkspaceNodeId, usize)> {
-        for (&split_id, _) in &self.multi_split_bounds {
+        for &split_id in self.multi_split_bounds.keys() {
             if let Some(split) = self.workspace.root().find_split(split_id) {
                 for idx in 0..split.children.len().saturating_sub(1) {
                     if self.multi_split_gutter_node_key(split_id, idx) == node {
