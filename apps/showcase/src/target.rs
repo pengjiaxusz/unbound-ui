@@ -88,6 +88,8 @@ pub enum Target {
     NavRoadmap(u8),
     /// 内容区卡片导航到指定未实现规划控件详情页（`0..ControlRoadmap::COUNT`）。
     ContentNavRoadmap(u8),
+    /// 侧边栏独立视图切换器中的轻量 Planned 显隐开关（`0` = 仅看已实现，`1` = 含规划中）。
+    ControlPlannedToggle(u8),
 }
 
 const TAG_NAV_TOGGLE: u64 = 1;
@@ -129,6 +131,7 @@ const TAG_ROADMAP_FILTER: u64 = 37;
 const TAG_NAV_ROADMAP: u64 = 38;
 const TAG_CONTENT_NAV_ROADMAP: u64 = 39;
 const TAG_PARITY_LIST_SCROLLBAR: u64 = 40;
+const TAG_CONTROL_PLANNED_TOGGLE: u64 = 41;
 
 /// 展厅的语义根节点。
 pub const ROOT: u64 = 1;
@@ -200,6 +203,7 @@ pub const fn id(target: Target) -> u64 {
         Target::RoadmapFilterToggle(mode) => tag(TAG_ROADMAP_FILTER) | mode as u64,
         Target::NavRoadmap(idx) => tag(TAG_NAV_ROADMAP) | idx as u64,
         Target::ContentNavRoadmap(idx) => tag(TAG_CONTENT_NAV_ROADMAP) | idx as u64,
+        Target::ControlPlannedToggle(mode) => tag(TAG_CONTROL_PLANNED_TOGGLE) | mode as u64,
     }
 }
 
@@ -261,6 +265,7 @@ pub const fn decode(value: u64) -> Option<Target> {
         TAG_ROADMAP_FILTER => Target::RoadmapFilterToggle((low & 0xff) as u8),
         TAG_NAV_ROADMAP => Target::NavRoadmap((low & 0xff) as u8),
         TAG_CONTENT_NAV_ROADMAP => Target::ContentNavRoadmap((low & 0xff) as u8),
+        TAG_CONTROL_PLANNED_TOGGLE => Target::ControlPlannedToggle((low & 0xff) as u8),
         _ => return None,
     })
 }
@@ -305,6 +310,9 @@ mod tests {
             Target::ContentNavPage(12),
             Target::ContentNavCategory(3),
             Target::ContentNavComponent(42),
+            Target::NavTreeModeToggle(1),
+            Target::RoadmapFilterToggle(1),
+            Target::ControlPlannedToggle(1),
         ];
         for target in targets {
             assert_eq!(decode(id(target)), Some(target), "{target:?}");
@@ -329,6 +337,10 @@ mod tests {
         assert_ne!(
             id(Target::Knob(1, 2, 3)),
             id(Target::KnobOption(1, 2, 3, 0))
+        );
+        assert_ne!(
+            id(Target::RoadmapFilterToggle(1)),
+            id(Target::ControlPlannedToggle(1))
         );
     }
 }

@@ -40,6 +40,10 @@ use crate::widgets::{self, Icon};
 
 /// `NavigationView` 展开窗格宽度（与展厅壳层既有设计一致）。
 const NAV_OPEN_PANE_LENGTH: f32 = 248.0;
+/// 侧边栏顶部独立视图切换器（`Category | Origin` 分段切换条 + 轻量 `Planned` 开关）预留槽位高度。
+const NAV_SWITCHER_SLOT_HEIGHT: f32 = 38.0;
+/// 侧边栏视图切换器可见所需的最小展开宽度阈值（折叠为 48px 图标轨时自动隐藏）。
+const NAV_SWITCHER_MIN_PANE_WIDTH: f32 = 180.0;
 /// `NavigationView` 控件的稳定节点标识（高位标签避开 `target.rs` 的 1..=26）。
 const NAV_VIEW_NODE: u64 = 94u64 << 56;
 /// `NavigationView` 垂直滚动条滑块子命中节点标识。
@@ -392,7 +396,7 @@ impl GalleryApp {
         let mut state = GalleryState::default();
         state.text_render.report = labels.cache.report();
         let init_viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
-        let init_nav_desc = build_navigation_view_desc(&state, init_viewport, None);
+        let init_nav_desc = build_navigation_view_desc(&state, init_viewport, None, true);
         let nav_view = NavigationViewState::from_desc(&init_nav_desc);
         // 10 个控件分类默认折叠，首屏导航树保持简洁直观（ADR 0036）。
         let nav_layout = init_nav_desc.compute_layout(&nav_view);
@@ -873,7 +877,12 @@ impl GalleryApp {
     /// 当前帧与自定义标题栏双向同步的 `NavigationView` 快照（ADR-0026）。
     #[must_use]
     pub fn nav_title_bar_sync(&self) -> NavigationViewTitleBarSync {
-        let desc = build_navigation_view_desc(&self.state, self.layout.viewport, None);
+        let desc = build_navigation_view_desc(
+            &self.state,
+            self.layout.viewport,
+            None,
+            self.nav_view.is_pane_open,
+        );
         self.nav_view.title_bar_sync(&desc)
     }
 
@@ -1265,9 +1274,16 @@ impl GalleryApp {
         let hover = inter.hovered;
         let pressed = inter.pressed;
         let nav_hovered = hover.filter(|&id| is_nav_item_node(id));
-        let nav_desc = build_navigation_view_desc(&self.state, viewport_rect, nav_hovered);
+        let mut nav_desc = build_navigation_view_desc(
+            &self.state,
+            viewport_rect,
+            nav_hovered,
+            self.nav_view.is_pane_open,
+        );
         self.nav_view.sync_viewport(&nav_desc, viewport_rect.size.x);
         self.drain_navigation_view_events();
+        // 视口档位切换若引起 `is_pane_open` 改变，立即同步顶部切换条槽位让位高度。
+        nav_desc.rect = nav_body_rect(viewport_rect, self.nav_view.is_pane_open);
         self.nav_view.hovered_item_id = nav_hovered;
         let pre_nav_layout = nav_desc.compute_layout(&self.nav_view);
         self.nav_view.scroll_max = (pre_nav_layout.menu_content_height
@@ -1442,9 +1458,10 @@ impl GalleryApp {
         );
         // NavigationView 前 2 个图元为窗格透明底与圆角内容区容器，需位于页面内容下方；
         // 其余窗格行、Overlay 浮层与子菜单 Flyout 在页面内容之上发射，确保紧凑/极简浮层覆盖页面。
-        draw_navigation_view_shell_backdrop(&mut canvas, &nav_output.output);
+        draw_navigation_view_shell_backdrop(&mut canvas, &nav_output.output, &layout);
         draw_page(&mut canvas, state, &layout, &page_layout);
         draw_navigation_view_pane(&mut canvas, &nav_output.output, &resolved_nav_layout);
+        draw_sidebar_grouping_switcher(&mut canvas, state, &layout, &resolved_nav_layout, nav_view);
         draw_hud(&mut canvas, state, &layout, page_layout.cards.len());
         draw_search_overlay(&mut canvas, state, &layout);
         draw_top_bar_dropdowns(&mut canvas, state, &layout);
@@ -1560,7 +1577,12 @@ impl GalleryApp {
 
     /// 推进时间驱动的演示、`NavigationView` 弹簧动效与顶栏 Tooltip 延迟计时器。
     pub fn tick(&mut self, dt: f32) -> bool {
-        let nav_desc = build_navigation_view_desc(&self.state, self.layout.viewport, None);
+        let nav_desc = build_navigation_view_desc(
+            &self.state,
+            self.layout.viewport,
+            None,
+            self.nav_view.is_pane_open,
+        );
         let nav_moving = self.nav_view.tick(dt, &nav_desc);
         let demo_moving = self.state.tick(dt);
         let tooltip_hover = if !self.state.search.focused
@@ -1726,7 +1748,12 @@ impl GalleryApp {
                 _ => {}
             }
         }
-        let nav_desc = build_navigation_view_desc(&self.state, self.layout.viewport, None);
+        let nav_desc = build_navigation_view_desc(
+            &self.state,
+            self.layout.viewport,
+            None,
+            self.nav_view.is_pane_open,
+        );
         if self.nav_view.scrollbar_drag.is_some() {
             if self
                 .nav_view
@@ -1856,7 +1883,12 @@ impl GalleryApp {
             return;
         }
         // 当 NavigationView 处于 Overlay 浮层或子菜单 Flyout 打开态时，点击外部区域自动轻闭。
-        let nav_desc = build_navigation_view_desc(&self.state, self.layout.viewport, None);
+        let nav_desc = build_navigation_view_desc(
+            &self.state,
+            self.layout.viewport,
+            None,
+            self.nav_view.is_pane_open,
+        );
         if self.nav_view.has_open_transient_surface(&nav_desc) {
             let inside_overlay = self
                 .nav_layout
@@ -1866,8 +1898,14 @@ impl GalleryApp {
                 .nav_layout
                 .flyout_rect
                 .is_some_and(|r| r.contains_point(position));
+            let inside_switcher = sidebar_switcher_bar_rect(
+                self.layout.top_bar,
+                &self.nav_layout,
+                self.nav_view.is_pane_open,
+            )
+            .is_some_and(|r| r.contains_point(position));
             let on_toggle = target == Some(target::id(Target::NavToggle));
-            if !inside_overlay && !inside_flyout && !on_toggle {
+            if !inside_overlay && !inside_flyout && !inside_switcher && !on_toggle {
                 if self.nav_view.open_flyout_parent_id.is_some() {
                     self.nav_view.open_flyout_parent_id = None;
                     self.state.bump();
@@ -2511,7 +2549,12 @@ impl GalleryApp {
                 }
             }
             PlatformKey::Named(name) if name == "Escape" => {
-                let nav_desc = build_navigation_view_desc(&self.state, self.layout.viewport, None);
+                let nav_desc = build_navigation_view_desc(
+                    &self.state,
+                    self.layout.viewport,
+                    None,
+                    self.nav_view.is_pane_open,
+                );
                 if self.nav_view.has_open_transient_surface(&nav_desc) {
                     self.nav_view.request_back(&nav_desc);
                     self.drain_navigation_view_events();
@@ -2762,7 +2805,12 @@ impl GalleryApp {
                     Target::ContentNavComponent(comp_idx) => Target::NavComponent(comp_idx),
                     other => other,
                 };
-                let nav_desc = build_navigation_view_desc(&self.state, self.layout.viewport, None);
+                let nav_desc = build_navigation_view_desc(
+                    &self.state,
+                    self.layout.viewport,
+                    None,
+                    self.nav_view.is_pane_open,
+                );
                 self.nav_view
                     .invoke_item(&nav_desc, target::id(sidebar_target));
                 self.drain_navigation_view_events();
@@ -2833,8 +2881,15 @@ impl GalleryApp {
                 } else {
                     crate::state::NavTreeMode::ByCategory
                 };
-                let next_desc = build_navigation_view_desc(&self.state, self.layout.viewport, None);
-                self.nav_view = NavigationViewState::from_desc(&next_desc);
+                let was_open = self.nav_view.is_pane_open;
+                let animations_enabled = self.nav_view.animations_enabled;
+                let next_desc =
+                    build_navigation_view_desc(&self.state, self.layout.viewport, None, was_open);
+                let mut next_nav = NavigationViewState::from_desc(&next_desc);
+                next_nav.animations_enabled = animations_enabled;
+                next_nav.is_pane_open = was_open;
+                next_nav.snap_animations(&next_desc);
+                self.nav_view = next_nav;
                 self.state.bump();
             }
             Target::NavOrigin(origin_idx) => {
@@ -2842,11 +2897,18 @@ impl GalleryApp {
                     self.state.navigate_to_origin(origin);
                 }
             }
-            Target::RoadmapFilterToggle(mode) => {
+            Target::RoadmapFilterToggle(mode) | Target::ControlPlannedToggle(mode) => {
                 self.state.include_planned_controls = mode != 0;
                 self.state.content_scroll = 0.0;
-                let next_desc = build_navigation_view_desc(&self.state, self.layout.viewport, None);
-                self.nav_view = NavigationViewState::from_desc(&next_desc);
+                let was_open = self.nav_view.is_pane_open;
+                let animations_enabled = self.nav_view.animations_enabled;
+                let next_desc =
+                    build_navigation_view_desc(&self.state, self.layout.viewport, None, was_open);
+                let mut next_nav = NavigationViewState::from_desc(&next_desc);
+                next_nav.animations_enabled = animations_enabled;
+                next_nav.is_pane_open = was_open;
+                next_nav.snap_animations(&next_desc);
+                self.nav_view = next_nav;
                 self.state.bump();
             }
             Target::NavRoadmap(idx) | Target::ContentNavRoadmap(idx) => {
@@ -2862,7 +2924,12 @@ impl GalleryApp {
                 self.state.bump();
             }
             Target::NavToggle => {
-                let nav_desc = build_navigation_view_desc(&self.state, self.layout.viewport, None);
+                let nav_desc = build_navigation_view_desc(
+                    &self.state,
+                    self.layout.viewport,
+                    None,
+                    self.nav_view.is_pane_open,
+                );
                 self.nav_view.toggle_pane(&nav_desc);
                 self.drain_navigation_view_events();
                 self.state.bump();
@@ -2920,7 +2987,12 @@ impl GalleryApp {
             }
             Target::EditorMenuItem(_) => {}
             Target::Footer(_) => {
-                let nav_desc = build_navigation_view_desc(&self.state, self.layout.viewport, None);
+                let nav_desc = build_navigation_view_desc(
+                    &self.state,
+                    self.layout.viewport,
+                    None,
+                    self.nav_view.is_pane_open,
+                );
                 self.nav_view.invoke_item(&nav_desc, target::id(target));
                 self.drain_navigation_view_events();
             }
@@ -3933,6 +4005,16 @@ impl GalleryApp {
         bundle_controls(&mut builder, &self.layout);
         builder.close();
 
+        // 侧边栏顶部独立视图切换器（展开态下绘制于 `NavigationView` 顶部槽位）。
+        if let Some(switcher_bar) = sidebar_switcher_bar_rect(
+            self.layout.top_bar,
+            &self.nav_layout,
+            self.nav_view.is_pane_open,
+        ) {
+            builder.open(NodeKind::Container, switcher_bar, "SidebarGroupingSwitcher");
+            builder.close();
+        }
+
         // 导航窗格（由 `NavigationView` 布局结果驱动）。
         let nav_rect = self
             .nav_layout
@@ -4860,7 +4942,11 @@ fn tooltip_target_of(
                 placement: Placement::Right,
             }
         }
-        Target::NavPage(_) | Target::NavCategory(_) | Target::NavComponent(_) => {
+        Target::NavPage(_)
+        | Target::NavCategory(_)
+        | Target::NavOrigin(_)
+        | Target::NavComponent(_)
+        | Target::NavRoadmap(_) => {
             let row = nav_layout
                 .rows
                 .iter()
@@ -5032,7 +5118,9 @@ const fn is_nav_item_node(node: u64) -> bool {
         Some(
             Target::NavPage(_)
                 | Target::NavCategory(_)
+                | Target::NavOrigin(_)
                 | Target::NavComponent(_)
+                | Target::NavRoadmap(_)
                 | Target::Footer(_)
         )
     )
@@ -5057,18 +5145,82 @@ const fn nav_page_icon(page: PageId) -> ShellIcon {
     }
 }
 
-/// 构造当前展厅状态对应的规范 [`NavigationViewDesc`]（ADR-0026）。
+/// 计算 `NavigationView` 主体矩形：侧边栏展开时在顶部为独立视图切换器预留固定槽位高度。
+fn nav_body_rect(viewport: Rect, pane_open: bool) -> Rect {
+    let top_inset = if pane_open {
+        NAV_SWITCHER_SLOT_HEIGHT
+    } else {
+        0.0
+    };
+    let top = viewport.origin.y + crate::layout_tree::TOP_BAR_HEIGHT + top_inset;
+    Rect::new(
+        viewport.origin.x,
+        top,
+        viewport.size.x,
+        (viewport.origin.y + viewport.size.y - top).max(0.0),
+    )
+}
+
+/// 计算侧边栏顶部独立视图切换器的外框矩形；侧边栏收起或宽度不足时返回 `None` 自动隐藏。
+fn sidebar_switcher_bar_rect(
+    top_bar: Rect,
+    nav_layout: &NavigationViewLayout,
+    is_pane_open: bool,
+) -> Option<Rect> {
+    if !is_pane_open || nav_layout.is_top {
+        return None;
+    }
+    let active_pane = nav_layout.overlay_rect.unwrap_or(nav_layout.pane_rect);
+    if active_pane.width() < NAV_SWITCHER_MIN_PANE_WIDTH {
+        return None;
+    }
+    Some(Rect::new(
+        active_pane.origin.x,
+        top_bar.max().y,
+        active_pane.width(),
+        NAV_SWITCHER_SLOT_HEIGHT,
+    ))
+}
+
+/// 侧边栏分类分组的紧凑中英文标题（搭配尾部计数时在 248px 窗格内不溢出截断）。
+const fn category_sidebar_label(cat: ControlCategory, locale: unbound_app::Locale) -> &'static str {
+    if locale.is_zh() {
+        match cat {
+            ControlCategory::BasicInput => "基础输入", // lang-ok: zh-CN localized sidebar category
+            ControlCategory::TextAndForm => "文本与表单", // lang-ok: zh-CN localized sidebar category
+            ControlCategory::DateAndTime => "日期与时间", // lang-ok: zh-CN localized sidebar category
+            ControlCategory::CollectionsAndData => "集合与数据", // lang-ok: zh-CN localized sidebar category
+            ControlCategory::LayoutAndContainers => "布局与容器", // lang-ok: zh-CN localized sidebar category
+            ControlCategory::Navigation => "导航与路径", // lang-ok: zh-CN localized sidebar category
+            ControlCategory::MenusAndToolbars => "菜单与工具栏", // lang-ok: zh-CN localized sidebar category
+            ControlCategory::DialogsAndOverlays => "对话框与浮层", // lang-ok: zh-CN localized sidebar category
+            ControlCategory::StatusMediaAndScrolling => "状态与媒体", // lang-ok: zh-CN localized sidebar category
+            ControlCategory::CanvasGraphAndDevTools => "画布与工作台", // lang-ok: zh-CN localized sidebar category
+        }
+    } else {
+        match cat {
+            ControlCategory::BasicInput => "Basic Input",
+            ControlCategory::TextAndForm => "Text & Form",
+            ControlCategory::DateAndTime => "Date & Time",
+            ControlCategory::CollectionsAndData => "Collections",
+            ControlCategory::LayoutAndContainers => "Layout",
+            ControlCategory::Navigation => "Navigation",
+            ControlCategory::MenusAndToolbars => "Menus & Bars",
+            ControlCategory::DialogsAndOverlays => "Dialogs",
+            ControlCategory::StatusMediaAndScrolling => "Status & Media",
+            ControlCategory::CanvasGraphAndDevTools => "Canvas & Dev",
+        }
+    }
+}
+
+/// 构造当前展厅状态对应的规范 [`NavigationViewDesc`]（ADR-0026、ADR-0053）。
 fn build_navigation_view_desc(
     state: &GalleryState,
     viewport: Rect,
     hovered_item: Option<u64>,
+    pane_open: bool,
 ) -> NavigationViewDesc {
-    let body_rect = Rect::new(
-        viewport.origin.x,
-        viewport.origin.y + crate::layout_tree::TOP_BAR_HEIGHT,
-        viewport.size.x,
-        (viewport.size.y - crate::layout_tree::TOP_BAR_HEIGHT).max(0.0),
-    );
+    let body_rect = nav_body_rect(viewport, pane_open);
 
     let mut menu_items = Vec::with_capacity(64);
     menu_items.push(NavigationViewMenuItem::item(
@@ -5080,40 +5232,9 @@ fn build_navigation_view_desc(
     ));
     menu_items.push(NavigationViewMenuItem::separator());
 
-    // 域一：组件目录（支持“按功能分类 / 按组件来历”两种视图模式切换）
+    // 域一：组件目录（分组模式切换由壳层顶部独立切换器承载，导航树保持纯洁）
     menu_items.push(NavigationViewMenuItem::header(
         CategoryId::Components.localized_label(state.locale),
-    ));
-    let zh = state.locale.is_zh();
-    let mode_cat_label = if zh {
-        if state.nav_tree_mode == crate::state::NavTreeMode::ByCategory {
-            "● 按功能分类" // lang-ok: zh-CN localized UI label
-        } else {
-            "○ 按功能分类" // lang-ok: zh-CN localized UI label
-        }
-    } else if state.nav_tree_mode == crate::state::NavTreeMode::ByCategory {
-        "● By Category"
-    } else {
-        "○ By Category"
-    };
-    let mode_origin_label = if zh {
-        if state.nav_tree_mode == crate::state::NavTreeMode::ByOrigin {
-            "● 按组件来历" // lang-ok: zh-CN localized UI label
-        } else {
-            "○ 按组件来历" // lang-ok: zh-CN localized UI label
-        }
-    } else if state.nav_tree_mode == crate::state::NavTreeMode::ByOrigin {
-        "● By Origin"
-    } else {
-        "○ By Origin"
-    };
-    menu_items.push(NavigationViewMenuItem::item(
-        NavigationViewItem::new(target::id(Target::NavTreeModeToggle(0)), mode_cat_label)
-            .with_icon(ShellIcon::Grid),
-    ));
-    menu_items.push(NavigationViewMenuItem::item(
-        NavigationViewItem::new(target::id(Target::NavTreeModeToggle(1)), mode_origin_label)
-            .with_icon(ShellIcon::Layers),
     ));
     menu_items.push(NavigationViewMenuItem::item(
         NavigationViewItem::new(
@@ -5137,9 +5258,12 @@ fn build_navigation_view_desc(
                         )
                     })
                     .collect();
-                if state.include_planned_controls {
-                    for (r_idx, entry) in ControlRoadmap::ALL.iter().enumerate() {
-                        if entry.category == cat {
+                let impl_count = children.len();
+                let mut planned_count = 0usize;
+                for (r_idx, entry) in ControlRoadmap::ALL.iter().enumerate() {
+                    if entry.category == cat {
+                        planned_count += 1;
+                        if state.include_planned_controls {
                             children.push(NavigationViewMenuItem::item(
                                 NavigationViewItem::new(
                                     target::id(Target::NavRoadmap(r_idx as u8)),
@@ -5150,10 +5274,17 @@ fn build_navigation_view_desc(
                         }
                     }
                 }
+                let total_count = impl_count + planned_count;
+                let short_label = category_sidebar_label(cat, state.locale);
+                let group_label = if state.include_planned_controls && planned_count > 0 {
+                    format!("{short_label} ({impl_count}/{total_count})")
+                } else {
+                    format!("{short_label} ({impl_count})")
+                };
                 menu_items.push(NavigationViewMenuItem::item(
                     NavigationViewItem::new(
                         target::id(Target::NavCategory(cat.index() as u8)),
-                        pages::category_localized_label(cat, state.locale),
+                        group_label,
                     )
                     .with_icon(pages::category_shell_icon(cat))
                     .with_children(children),
@@ -5287,16 +5418,196 @@ fn build_navigation_view_desc(
 }
 
 /// 发射 `NavigationView` 底层背景（窗格透明底与内容区圆角卡片），需置于页面内容之前。
-fn draw_navigation_view_shell_backdrop(canvas: &mut Canvas<'_>, nav_output: &WidgetOutput) {
+fn draw_navigation_view_shell_backdrop(
+    canvas: &mut Canvas<'_>,
+    nav_output: &WidgetOutput,
+    layout: &ShellLayout,
+) {
     let backdrop_count = nav_output.primitives.len().min(2);
     if backdrop_count == 0 {
         return;
     }
+    let mut primitives = nav_output.primitives[..backdrop_count].to_vec();
+    // 侧边栏顶部为独立视图切换器预留槽位时，右侧内容区圆角卡片仍须贴齐标题栏下沿。
+    if let Some(content_card) = primitives.get_mut(1) {
+        content_card.local_pos[1] = layout.content.origin.y;
+        content_card.size[1] = layout.content.size.y;
+    }
     let slice = WidgetOutput {
-        primitives: nav_output.primitives[..backdrop_count].to_vec(),
+        primitives,
         ..Default::default()
     };
     canvas.control_output(0, &slice);
+}
+
+/// 在侧边栏顶部独立槽位绘制紧凑的视图切换器（`Category | Origin` 分段切换条 + 轻量 `Planned` 显隐开关，ADR-0053）。
+fn draw_sidebar_grouping_switcher(
+    canvas: &mut Canvas<'_>,
+    state: &GalleryState,
+    layout: &ShellLayout,
+    nav_layout: &NavigationViewLayout,
+    nav_view: &NavigationViewState,
+) {
+    let Some(bar_rect) =
+        sidebar_switcher_bar_rect(layout.top_bar, nav_layout, nav_view.is_pane_open)
+    else {
+        return;
+    };
+    let palette = *canvas.palette;
+    let zh = state.locale.is_zh();
+
+    // Compact/Minimal 浮层展开态下为顶部切换条补齐不透明面板底色，避免下方页面文字透出。
+    if nav_layout.overlay_rect.is_some() {
+        canvas.rect(bar_rect, 0.0, palette.overlay_bg, 0, 0.0, 0.0);
+    }
+    canvas.divider(
+        bar_rect.origin.x + 8.0,
+        bar_rect.max().y - 1.0,
+        (bar_rect.width() - 16.0).max(0.0),
+    );
+
+    let pad_x = 8.0_f32;
+    let gap = 6.0_f32;
+    let ctrl_h = 26.0_f32;
+    let inner_x = bar_rect.origin.x + pad_x;
+    let inner_w = (bar_rect.width() - pad_x * 2.0).max(120.0);
+    let ctrl_y = bar_rect.origin.y + (bar_rect.height() - ctrl_h) * 0.5;
+
+    let planned_label = if zh {
+        "规划" // lang-ok: zh-CN localized sidebar toggle
+    } else {
+        "Planned"
+    };
+    let planned_w = (canvas.labels.measure(planned_label, 11.0).x + 18.0).clamp(52.0, 74.0);
+    let seg_w = (inner_w - planned_w - gap).max(96.0);
+    let seg_rect = Rect::new(inner_x, ctrl_y, seg_w, ctrl_h);
+    let planned_x = seg_rect.max().x + gap;
+    let planned_rect = Rect::new(
+        planned_x,
+        ctrl_y,
+        (bar_rect.max().x - pad_x - planned_x).max(44.0),
+        ctrl_h,
+    );
+
+    // 左侧分段切换条外轨：与导航项行样式清晰区隔，仅切换分组模式不改变当前页面高亮。
+    canvas.rect(
+        seg_rect,
+        6.0,
+        palette.surface,
+        palette.card_border,
+        1.0,
+        0.0,
+    );
+
+    let inset = 2.0_f32;
+    let seg_inner_h = (ctrl_h - inset * 2.0).max(16.0);
+    let half_w = ((seg_rect.width() - inset * 2.0) * 0.5).max(40.0);
+    let cat_rect = Rect::new(
+        seg_rect.origin.x + inset,
+        seg_rect.origin.y + inset,
+        half_w,
+        seg_inner_h,
+    );
+    let origin_rect = Rect::new(
+        cat_rect.max().x,
+        seg_rect.origin.y + inset,
+        (seg_rect.max().x - inset - cat_rect.max().x).max(40.0),
+        seg_inner_h,
+    );
+
+    let cat_label = if zh {
+        "按分类" // lang-ok: zh-CN localized sidebar switcher
+    } else {
+        "Category"
+    };
+    let origin_label = if zh {
+        "按来历" // lang-ok: zh-CN localized sidebar switcher
+    } else {
+        "Origin"
+    };
+    let is_cat = state.nav_tree_mode == crate::state::NavTreeMode::ByCategory;
+    let is_origin = state.nav_tree_mode == crate::state::NavTreeMode::ByOrigin;
+
+    for (mode, rect, label, active) in [
+        (0u8, cat_rect, cat_label, is_cat),
+        (1u8, origin_rect, origin_label, is_origin),
+    ] {
+        let node = target::id(Target::NavTreeModeToggle(mode));
+        let start = canvas.span_start();
+        let visual = canvas.visual(node, false);
+        let fill = if active {
+            palette.primary_soft
+        } else if visual.is_hovered() {
+            palette.control_hover
+        } else {
+            0
+        };
+        let border = if active { palette.primary } else { 0 };
+        let border_w = if active { 1.0 } else { 0.0 };
+        let fg = if active {
+            palette.primary
+        } else if visual.is_hovered() {
+            palette.text
+        } else {
+            palette.text_muted
+        };
+        canvas.rect(rect, 4.5, fill, border, border_w, 0.0);
+        canvas.text(label, rect, 11.0, fg, AlignX::Center, AlignY::Center);
+        canvas.record_span(node, start);
+        canvas.control(
+            node,
+            rect,
+            Role::Button,
+            label,
+            CursorKind::Pointer,
+            false,
+            active,
+        );
+    }
+
+    // 右侧轻量 Planned 显隐胶囊开关：与内容页 `include_planned_controls` 双向同步。
+    let planned_active = state.include_planned_controls;
+    let planned_node = target::id(Target::ControlPlannedToggle(u8::from(!planned_active)));
+    let start = canvas.span_start();
+    let visual = canvas.visual(planned_node, false);
+    let fill = if planned_active {
+        palette.warning_soft
+    } else if visual.is_hovered() {
+        palette.primary_soft
+    } else {
+        palette.card_bg
+    };
+    let border = if planned_active {
+        palette.warning
+    } else {
+        palette.card_border
+    };
+    let fg = if planned_active {
+        palette.warning
+    } else if visual.is_hovered() {
+        palette.text
+    } else {
+        palette.text_muted
+    };
+    canvas.rect(planned_rect, ctrl_h * 0.5, fill, border, 1.0, 0.0);
+    canvas.text(
+        planned_label,
+        planned_rect,
+        11.0,
+        fg,
+        AlignX::Center,
+        AlignY::Center,
+    );
+    canvas.record_span(planned_node, start);
+    canvas.control(
+        planned_node,
+        planned_rect,
+        Role::Button,
+        planned_label,
+        CursorKind::Pointer,
+        false,
+        planned_active,
+    );
 }
 
 /// 发射 `NavigationView` 窗格条目、Overlay 浮层与子菜单 Flyout，并将子热区标识还原为规范 `target::id`。

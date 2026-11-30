@@ -4282,3 +4282,209 @@ fn parity_inspector_left_list_scrollbar_supports_drag_track_click_wheel_and_keyb
     assert!(app.state.parity_inspector.list_scrollbar.get().is_none());
     assert!(!app.regions.iter().any(|r| r.node == bar_node));
 }
+
+#[test]
+fn sidebar_grouping_switcher_decouples_mode_from_navigation_and_syncs_planned() {
+    use showcase::state::NavTreeMode;
+    use unbound_app::Locale;
+    use unbound_widgets::navigation_view::NavigationViewRowKind;
+    use unbound_widgets::{ControlCategory, ControlRoadmap, WidgetCatalogId};
+
+    let mut app = app();
+    app.nav_view.animations_enabled = false;
+    app.navigate_to_category(None);
+    app.rebuild(VIEWPORT);
+
+    // 1. 导航树中不再存在 `● By Category` / `○ By Origin` 伪菜单项。
+    let cat_toggle_id = target::id(Target::NavTreeModeToggle(0));
+    let origin_toggle_id = target::id(Target::NavTreeModeToggle(1));
+    for row in &app.nav_layout.rows {
+        assert_ne!(
+            row.item_id(),
+            Some(cat_toggle_id),
+            "NavTreeModeToggle(0) must not be a NavigationView menu item"
+        );
+        assert_ne!(
+            row.item_id(),
+            Some(origin_toggle_id),
+            "NavTreeModeToggle(1) must not be a NavigationView menu item"
+        );
+        if let NavigationViewRowKind::Item { item, .. } = &row.kind {
+            assert!(
+                !item.content.contains("By Category") && !item.content.contains("By Origin"),
+                "pseudo grouping menu item must be removed, found {:?}",
+                item.content
+            );
+        }
+    }
+
+    // 2. 独立分段切换条与轻量 Planned 开关存在于命中区，彼此不重叠且与所有导航项矩形零重叠。
+    let planned_off_id = target::id(Target::ControlPlannedToggle(0));
+    let cat_rect = app
+        .regions
+        .iter()
+        .find(|r| r.node == cat_toggle_id)
+        .expect("Category segment must be rendered in sidebar switcher")
+        .rect;
+    let origin_rect = app
+        .regions
+        .iter()
+        .find(|r| r.node == origin_toggle_id)
+        .expect("Origin segment must be rendered in sidebar switcher")
+        .rect;
+    let planned_rect = app
+        .regions
+        .iter()
+        .find(|r| r.node == planned_off_id)
+        .expect("Sidebar Planned toggle must be rendered when include_planned_controls is true")
+        .rect;
+
+    assert!(
+        !cat_rect.intersects(&origin_rect),
+        "Category and Origin segments must not overlap"
+    );
+    assert!(
+        !origin_rect.intersects(&planned_rect),
+        "Origin segment and Planned toggle must not overlap"
+    );
+    for btn_rect in [cat_rect, origin_rect, planned_rect] {
+        assert!(
+            btn_rect.max().y <= app.nav_layout.menu_viewport_rect.origin.y + 0.5,
+            "sidebar switcher {btn_rect:?} must stay above NavigationView menu viewport {:?}",
+            app.nav_layout.menu_viewport_rect
+        );
+        for row in &app.nav_layout.rows {
+            assert!(
+                !btn_rect.intersects(&row.rect),
+                "sidebar switcher {btn_rect:?} must not overlap nav row {:?}",
+                row.rect
+            );
+        }
+    }
+
+    // 3. 点击分段切换条仅切换分组视图，不改变当前选中页面与导航高亮态。
+    app.navigate(PageId::Settings);
+    app.rebuild(VIEWPORT);
+    let expected_selected = Some(target::id(Target::NavPage(PageId::Settings.index() as u8)));
+    assert_eq!(app.nav_view.selected_item_id, expected_selected);
+
+    click_node(&mut app, origin_toggle_id);
+    assert_eq!(app.state.nav_tree_mode, NavTreeMode::ByOrigin);
+    assert_eq!(app.state.active_page, PageId::Settings);
+    assert_eq!(app.nav_view.selected_item_id, expected_selected);
+
+    click_node(&mut app, cat_toggle_id);
+    assert_eq!(app.state.nav_tree_mode, NavTreeMode::ByCategory);
+    assert_eq!(app.state.active_page, PageId::Settings);
+    assert_eq!(app.nav_view.selected_item_id, expected_selected);
+
+    // 4. 侧边栏轻量 Planned 开关与内容页 `include_planned_controls` 双向同步，并刷新分组计数。
+    app.navigate_to_category(None);
+    app.rebuild(VIEWPORT);
+    assert!(app.state.include_planned_controls);
+
+    let basic_cat_id = target::id(Target::NavCategory(
+        ControlCategory::BasicInput.index() as u8
+    ));
+    let basic_impl = ControlCategory::BasicInput.controls().count();
+    let basic_planned = ControlRoadmap::ALL
+        .iter()
+        .filter(|e| e.category == ControlCategory::BasicInput)
+        .count();
+    let basic_label_with_planned = app
+        .nav_layout
+        .rows
+        .iter()
+        .find_map(|row| match &row.kind {
+            NavigationViewRowKind::Item { item, .. } if item.id == basic_cat_id => {
+                Some(item.content.clone())
+            }
+            _ => None,
+        })
+        .expect("BasicInput category must exist in ByCategory sidebar");
+    if basic_planned > 0 {
+        assert!(
+            basic_label_with_planned
+                .ends_with(&format!("({basic_impl}/{})", basic_impl + basic_planned)),
+            "category label should show impl/total count, got {basic_label_with_planned:?}"
+        );
+    }
+
+    // 点击侧边栏 Planned 开关关闭规划项：内容页条目与侧边栏计数同步刷新。
+    click_node(&mut app, planned_off_id);
+    assert!(!app.state.include_planned_controls);
+    assert_eq!(
+        showcase::pages::components::filtered_hub_entries(&app.state).len(),
+        WidgetCatalogId::COUNT
+    );
+    let basic_label_impl_only = app
+        .nav_layout
+        .rows
+        .iter()
+        .find_map(|row| match &row.kind {
+            NavigationViewRowKind::Item { item, .. } if item.id == basic_cat_id => {
+                Some(item.content.clone())
+            }
+            _ => None,
+        })
+        .expect("BasicInput category must exist in implemented-only mode");
+    assert!(
+        basic_label_impl_only.ends_with(&format!("({basic_impl})")),
+        "category label should show implemented-only count, got {basic_label_impl_only:?}"
+    );
+    assert!(
+        app.regions
+            .iter()
+            .any(|r| r.node == target::id(Target::ControlPlannedToggle(1))),
+        "sidebar Planned toggle must expose enable target when off"
+    );
+
+    // 在内容页重新打开规划项，验证侧边栏同步回到开启态。
+    click_node(&mut app, target::id(Target::RoadmapFilterToggle(1)));
+    assert!(app.state.include_planned_controls);
+    assert_eq!(
+        showcase::pages::components::filtered_hub_entries(&app.state).len(),
+        WidgetCatalogId::COUNT + ControlRoadmap::COUNT
+    );
+    assert!(
+        app.regions.iter().any(|r| r.node == planned_off_id),
+        "sidebar Planned toggle must sync back to active state after content page toggle"
+    );
+
+    // 5. 切换中文语种时切换器与分组计数均正常渲染且无重叠。
+    app.state.set_locale(Locale::ZhCn);
+    app.rebuild(VIEWPORT);
+    let zh_cat_rect = app
+        .regions
+        .iter()
+        .find(|r| r.node == cat_toggle_id)
+        .expect("zh Category segment")
+        .rect;
+    let zh_origin_rect = app
+        .regions
+        .iter()
+        .find(|r| r.node == origin_toggle_id)
+        .expect("zh Origin segment")
+        .rect;
+    let zh_planned_rect = app
+        .regions
+        .iter()
+        .find(|r| r.node == planned_off_id)
+        .expect("zh Planned toggle")
+        .rect;
+    assert!(!zh_cat_rect.intersects(&zh_origin_rect));
+    assert!(!zh_origin_rect.intersects(&zh_planned_rect));
+
+    // 6. 侧边栏折叠为 48px 图标轨时自动隐藏视图切换器，再次展开后恢复。
+    click_node(&mut app, target::id(Target::NavToggle));
+    assert!(!app.nav_view.is_pane_open);
+    assert!(!app.regions.iter().any(|r| r.node == cat_toggle_id));
+    assert!(!app.regions.iter().any(|r| r.node == origin_toggle_id));
+    assert!(!app.regions.iter().any(|r| r.node == planned_off_id));
+
+    click_node(&mut app, target::id(Target::NavToggle));
+    assert!(app.nav_view.is_pane_open);
+    assert!(app.regions.iter().any(|r| r.node == cat_toggle_id));
+    assert!(app.regions.iter().any(|r| r.node == origin_toggle_id));
+    assert!(app.regions.iter().any(|r| r.node == planned_off_id));
+}
