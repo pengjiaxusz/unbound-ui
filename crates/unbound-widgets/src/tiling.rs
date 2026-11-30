@@ -1,9 +1,11 @@
 //! 外部纹理无限平铺几何计算与 GPU 实例化/硬件 `REPEAT` 无缝发射。
 //!
-//! 支持任意旋转角度下的正交基向量投影、四向/双向水平/双向垂直平铺，以及两类渲染路径：
-//! - **硬件 `REPEAT` 零缝隙单图元路径**：当外部纹理采用 [`TextureAddressMode::Repeat`] 且无局部裁切时，
+//! 支持任意旋转角度下的正交基向量投影、四向/双向水平/双向垂直/镜像/半砖错位平铺，以及两类渲染路径：
+//! - **硬件 `REPEAT` 零缝隙单图元路径**：当外部纹理采用 [`TextureAddressMode::Repeat`]、无局部裁切
+//!   且平铺模式支持硬件重复（`FourWay`/`HorizontalTwoWay`/`VerticalTwoWay`）时，
 //!   在旋转后的局部坐标系中发射单个扩展四边形并设置超出 `[0, 1]` 的 UV 跨度，彻底消除图块接缝与抗锯齿发丝线；
-//! - **GPU 实例化平铺路径**：当使用 `ClampToEdge` 或子矩形裁切时，按可见晶格范围发射逐图块实例并共享旋转变换。
+//! - **GPU 实例化平铺路径**：当使用 `ClampToEdge`、子矩形裁切或 `Mirror`/`HalfBrick` 模式时，
+//!   按可见晶格范围发射逐图块实例并共享旋转变换。
 
 use unbound_gpu::data::{
     GpuClipNode, GpuPayload, GpuPrimitiveInstance, ImageChannelMask, PrimType, SubElement,
@@ -30,6 +32,10 @@ pub enum TilingMode {
     HorizontalTwoWay,
     /// 垂直双向无限平铺（仅沿旋转后的局部 Y 轴双向延展）。
     VerticalTwoWay,
+    /// 四向镜像平铺（相邻瓦片沿局部 X/Y 轴交替翻转 UV，消除边缘接缝）。
+    Mirror,
+    /// 四向半砖错位平铺（奇数行沿局部 X 轴错位半个瓦片宽度）。
+    HalfBrick,
 }
 
 impl TilingMode {
@@ -37,14 +43,32 @@ impl TilingMode {
     #[inline]
     #[must_use]
     pub const fn repeats_x(self) -> bool {
-        matches!(self, Self::FourWay | Self::HorizontalTwoWay)
+        matches!(
+            self,
+            Self::FourWay | Self::HorizontalTwoWay | Self::Mirror | Self::HalfBrick
+        )
     }
 
     /// 是否沿局部 Y 轴平铺。
     #[inline]
     #[must_use]
     pub const fn repeats_y(self) -> bool {
-        matches!(self, Self::FourWay | Self::VerticalTwoWay)
+        matches!(
+            self,
+            Self::FourWay | Self::VerticalTwoWay | Self::Mirror | Self::HalfBrick
+        )
+    }
+
+    /// 是否允许走硬件 `REPEAT` 单图元零缝隙路径。
+    ///
+    /// [`Self::Mirror`]（交替翻转 UV）与 [`Self::HalfBrick`]（奇数行半格错位）需走 GPU 实例化瓦片路径。
+    #[inline]
+    #[must_use]
+    pub const fn supports_hardware_repeat(self) -> bool {
+        matches!(
+            self,
+            Self::FourWay | Self::HorizontalTwoWay | Self::VerticalTwoWay
+        )
     }
 }
 
@@ -192,8 +216,17 @@ pub fn compute_tiling_range(basis: TilingBasis, viewport: Rect, mode: TilingMode
     }
 
     let (min_x, max_x) = if mode.repeats_x() {
-        // 瓦片中心在整数 `i` 处覆盖 `[i - 0.5, i + 0.5]`，额外外扩 0.5 防止浮点边界漏缝。
-        ((min_u - 0.5).floor() as i32, (max_u + 0.5).ceil() as i32)
+        // 瓦片中心在整数 `i` 处覆盖 `[i - 0.5, i + 0.5]`，额外外扩 0.5 防止浮点边界漏缝；
+        // 半砖模式奇数行沿 +X 偏移 0.5 个瓦片，左边界多外扩 0.5 格确保奇数行左侧无漏白。
+        let extra_left = if mode == TilingMode::HalfBrick {
+            1.0
+        } else {
+            0.5
+        };
+        (
+            (min_u - extra_left).floor() as i32,
+            (max_u + 0.5).ceil() as i32,
+        )
     } else {
         (0, 0)
     };
@@ -247,9 +280,11 @@ pub struct TiledImageDesc {
 /// 发射无限平铺外部纹理的 GPU 图元集合，并同时返回需推入渲染收集器的局部旋转变换（若存在）。
 ///
 /// 返回 `(WidgetOutput, Option<Affine2>)`：
-/// - 当 `address_mode == TextureAddressMode::Repeat` 且 `sample_uv.is_none()` 时，
+/// - 当 `address_mode == TextureAddressMode::Repeat`、`sample_uv.is_none()` 且
+///   `tiling_mode.supports_hardware_repeat()` 时，
 ///   使用单个扩展四边形配合硬件 `REPEAT` 采样实现真正零缝隙无限平铺；
-/// - 否则按可见晶格范围发射 GPU 实例化瓦片（受 [`MAX_TILING_INSTANCES`] 保护）。
+/// - 否则（含 `Mirror` 镜像交替翻转 UV 与 `HalfBrick` 奇数行半格错位）按可见晶格范围发射 GPU 实例化瓦片
+///   （受 [`MAX_TILING_INSTANCES`] 保护）。
 #[must_use]
 pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>) {
     if desc.tile_rect.width() <= 0.0
@@ -271,8 +306,9 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
     ]));
 
     let has_rotation = desc.rotation.abs() > 1e-6 && desc.rotation.is_finite();
-    let use_hardware_repeat =
-        desc.address_mode == TextureAddressMode::Repeat && desc.sample_uv.is_none();
+    let use_hardware_repeat = desc.address_mode == TextureAddressMode::Repeat
+        && desc.sample_uv.is_none()
+        && desc.tiling_mode.supports_hardware_repeat();
     let opacity = desc.opacity.clamp(0.0, 1.0);
 
     if use_hardware_repeat {
@@ -332,39 +368,76 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
         return (output, local_tf);
     }
 
-    // 实例化平铺路径：按可见晶格逐图块发射实例，共享单一旋转变换与单一载荷。
+    // 实例化平铺路径：按可见晶格逐图块发射实例，共享单一旋转变换。
     let uv = desc.sample_uv.unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0));
-    let (u0, u1) = if desc.flip_x {
-        (uv.origin.x + uv.width(), uv.origin.x)
+    let u_min = uv.origin.x;
+    let u_max = uv.origin.x + uv.width();
+    let v_min = uv.origin.y;
+    let v_max = uv.origin.y + uv.height();
+
+    let is_mirror = desc.tiling_mode == TilingMode::Mirror;
+    let is_half_brick = desc.tiling_mode == TilingMode::HalfBrick;
+
+    if is_mirror {
+        // 预建 4 组 UV 翻转组合：索引 = (flip_x as u32) | ((flip_y as u32) << 1)。
+        for fy in [false, true] {
+            for fx in [false, true] {
+                let (pu0, pu1) = if fx { (u_max, u_min) } else { (u_min, u_max) };
+                let (pv0, pv1) = if fy { (v_max, v_min) } else { (v_min, v_max) };
+                output.payloads.push(GpuPayload::image_with_channel(
+                    [pu0, pv0],
+                    [pu1, pv1],
+                    desc.channel_mask,
+                    desc.enable_alpha,
+                ));
+            }
+        }
     } else {
-        (uv.origin.x, uv.origin.x + uv.width())
-    };
-    let (v0, v1) = if desc.flip_y {
-        (uv.origin.y + uv.height(), uv.origin.y)
-    } else {
-        (uv.origin.y, uv.origin.y + uv.height())
-    };
-    output.payloads.push(GpuPayload::image_with_channel(
-        [u0, v0],
-        [u1, v1],
-        desc.channel_mask,
-        desc.enable_alpha,
-    ));
+        let (u0, u1) = if desc.flip_x {
+            (u_max, u_min)
+        } else {
+            (u_min, u_max)
+        };
+        let (v0, v1) = if desc.flip_y {
+            (v_max, v_min)
+        } else {
+            (v_min, v_max)
+        };
+        output.payloads.push(GpuPayload::image_with_channel(
+            [u0, v0],
+            [u1, v1],
+            desc.channel_mask,
+            desc.enable_alpha,
+        ));
+    }
 
     let capped = range.total_tiles().min(MAX_TILING_INSTANCES);
     output.primitives.reserve(capped);
     let mut emitted = 0usize;
     'outer: for iy in range.min_y..=range.max_y {
+        let odd_y = iy.rem_euclid(2) == 1;
+        let row_offset_x = if is_half_brick && odd_y {
+            0.5 * desc.tile_rect.width()
+        } else {
+            0.0
+        };
         for ix in range.min_x..=range.max_x {
             if emitted >= MAX_TILING_INSTANCES {
                 break 'outer;
             }
             let tile_rect = Rect::new(
-                desc.tile_rect.origin.x + (ix as f32) * desc.tile_rect.width(),
+                desc.tile_rect.origin.x + (ix as f32) * desc.tile_rect.width() + row_offset_x,
                 desc.tile_rect.origin.y + (iy as f32) * desc.tile_rect.height(),
                 desc.tile_rect.width(),
                 desc.tile_rect.height(),
             );
+            let payload_idx = if is_mirror {
+                let tile_flip_x = desc.flip_x ^ (ix.rem_euclid(2) == 1);
+                let tile_flip_y = desc.flip_y ^ odd_y;
+                u32::from(tile_flip_x) | (u32::from(tile_flip_y) << 1)
+            } else {
+                0
+            };
             let mut prim = instance(
                 tile_rect,
                 [0.0; 4],
@@ -377,7 +450,7 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
                 desc.z,
             );
             prim.border_token_or_tex = desc.texture_layer;
-            prim.extra_payload_idx = 0;
+            prim.extra_payload_idx = payload_idx;
             prim.clip_idx = clip_idx;
             prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(desc.z, opacity);
             output.primitives.push(prim);
@@ -436,6 +509,17 @@ mod tests {
 
         let four = compute_tiling_range(basis, viewport, TilingMode::FourWay);
         assert!(four.count_x() >= 5 && four.count_y() >= 4);
+
+        let mirror = compute_tiling_range(basis, viewport, TilingMode::Mirror);
+        assert_eq!(mirror, four);
+
+        let half_brick = compute_tiling_range(basis, viewport, TilingMode::HalfBrick);
+        assert!(half_brick.min_x <= four.min_x);
+        assert_eq!(half_brick.max_x, four.max_x);
+        assert_eq!(
+            (half_brick.min_y, half_brick.max_y),
+            (four.min_y, four.max_y)
+        );
     }
 
     #[test]
@@ -493,5 +577,126 @@ mod tests {
         // 水平镜像翻转 UV 端点。
         assert_eq!(out.payloads[0].p0[0], 1.0);
         assert_eq!(out.payloads[0].p1[0], 0.0);
+    }
+
+    #[test]
+    fn vertical_two_way_emits_column_only_tiles_along_y() {
+        let desc = TiledImageDesc {
+            tile_rect: Rect::new(80.0, 100.0, 50.0, 50.0),
+            viewport: Rect::new(0.0, 0.0, 300.0, 250.0),
+            texture_layer: 61,
+            tiling_mode: TilingMode::VerticalTwoWay,
+            address_mode: TextureAddressMode::ClampToEdge,
+            rotation: 0.0,
+            flip_x: false,
+            flip_y: false,
+            sample_uv: None,
+            tint: Token::NONE,
+            channel_mask: ImageChannelMask::Rgba,
+            enable_alpha: true,
+            opacity: 1.0,
+            z: 500,
+        };
+        let (out, tf) = emit_tiled_image(&desc);
+        assert!(tf.is_none());
+        assert!(out.primitives.len() >= 5);
+        for prim in &out.primitives {
+            // 仅沿 Y 轴扩展，所有瓦片的 X 坐标与宽度保持与基准瓦片一致。
+            assert!((prim.local_pos[0] - 80.0).abs() < 1e-4);
+            assert!((prim.size[0] - 50.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn mirror_mode_uses_instanced_tiles_with_alternating_flipped_uvs() {
+        let desc = TiledImageDesc {
+            tile_rect: Rect::new(100.0, 100.0, 50.0, 50.0),
+            viewport: Rect::new(0.0, 0.0, 200.0, 200.0),
+            texture_layer: 62,
+            tiling_mode: TilingMode::Mirror,
+            // 即使传入 Repeat 也必须走实例化路径，以保证相邻瓦片 UV 镜像翻转。
+            address_mode: TextureAddressMode::Repeat,
+            rotation: 0.0,
+            flip_x: false,
+            flip_y: false,
+            sample_uv: None,
+            tint: Token::NONE,
+            channel_mask: ImageChannelMask::Rgba,
+            enable_alpha: true,
+            opacity: 1.0,
+            z: 500,
+        };
+        let (out, tf) = emit_tiled_image(&desc);
+        assert!(tf.is_none());
+        assert!(out.primitives.len() > 1);
+        assert_eq!(out.payloads.len(), 4);
+
+        let find_uv = |x: f32, y: f32| -> ([f32; 2], [f32; 2]) {
+            let prim = out
+                .primitives
+                .iter()
+                .find(|p| (p.local_pos[0] - x).abs() < 1e-3 && (p.local_pos[1] - y).abs() < 1e-3)
+                .unwrap_or_else(|| panic!("expected tile at ({x}, {y})"));
+            let pl = out.payloads[prim.extra_payload_idx as usize];
+            (pl.p0, pl.p1)
+        };
+
+        // (ix=0, iy=0) 基准瓦片：正向 UV。
+        assert_eq!(find_uv(100.0, 100.0), ([0.0, 0.0], [1.0, 1.0]));
+        // (ix=1, iy=0) 与 (ix=-1, iy=0)：水平翻转。
+        assert_eq!(find_uv(150.0, 100.0), ([1.0, 0.0], [0.0, 1.0]));
+        assert_eq!(find_uv(50.0, 100.0), ([1.0, 0.0], [0.0, 1.0]));
+        // (ix=0, iy=1) 与 (ix=0, iy=-1)：垂直翻转。
+        assert_eq!(find_uv(100.0, 150.0), ([0.0, 1.0], [1.0, 0.0]));
+        assert_eq!(find_uv(100.0, 50.0), ([0.0, 1.0], [1.0, 0.0]));
+        // (ix=1, iy=1)：水平与垂直同时翻转。
+        assert_eq!(find_uv(150.0, 150.0), ([1.0, 1.0], [0.0, 0.0]));
+    }
+
+    #[test]
+    fn half_brick_mode_offsets_odd_rows_by_half_tile_width() {
+        let desc = TiledImageDesc {
+            tile_rect: Rect::new(0.0, 0.0, 60.0, 40.0),
+            viewport: Rect::new(0.0, 0.0, 180.0, 120.0),
+            texture_layer: 63,
+            tiling_mode: TilingMode::HalfBrick,
+            // 即使传入 Repeat 也必须走实例化路径，以保证奇数行半格错位。
+            address_mode: TextureAddressMode::Repeat,
+            rotation: 0.0,
+            flip_x: false,
+            flip_y: false,
+            sample_uv: None,
+            tint: Token::NONE,
+            channel_mask: ImageChannelMask::Rgba,
+            enable_alpha: true,
+            opacity: 1.0,
+            z: 500,
+        };
+        let (out, tf) = emit_tiled_image(&desc);
+        assert!(tf.is_none());
+        assert!(out.primitives.len() > 1);
+        assert_eq!(out.payloads.len(), 1);
+
+        let even_row_xs: Vec<f32> = out
+            .primitives
+            .iter()
+            .filter(|p| (p.local_pos[1] - 0.0).abs() < 1e-3)
+            .map(|p| p.local_pos[0])
+            .collect();
+        let odd_row_xs: Vec<f32> = out
+            .primitives
+            .iter()
+            .filter(|p| (p.local_pos[1] - 40.0).abs() < 1e-3)
+            .map(|p| p.local_pos[0])
+            .collect();
+
+        assert!(even_row_xs.contains(&0.0));
+        assert!(even_row_xs.contains(&60.0));
+        assert!(even_row_xs.contains(&120.0));
+        // 奇数行（iy=1, y=40）沿 +X 错位半个瓦片宽度（30px），且左边界应覆盖 x=0（含 -30.0）。
+        assert!(odd_row_xs.contains(&-30.0));
+        assert!(odd_row_xs.contains(&30.0));
+        assert!(odd_row_xs.contains(&90.0));
+        assert!(odd_row_xs.contains(&150.0));
     }
 }

@@ -258,6 +258,7 @@ pub struct WindowContext<A: Application> {
             unbound_gpu::TextureAddressMode,
         ),
     >,
+    blur_tracker: unbound_gpu::TextureBlurSlotTracker,
     bc7_fallback_pages: FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     bc7_fallback_standalone: FxHashMap<AssetId, u32>,
     popup_host: PopupHostRegistry,
@@ -322,6 +323,7 @@ impl<A: Application> WindowContext<A> {
             theme_driver,
             appearance: WindowAppearance::new(),
             external_gpu_slots: FxHashMap::default(),
+            blur_tracker: unbound_gpu::TextureBlurSlotTracker::new(),
             bc7_fallback_pages: FxHashMap::default(),
             bc7_fallback_standalone: FxHashMap::default(),
             popup_host: PopupHostRegistry::new(),
@@ -671,6 +673,12 @@ impl<A: Application> WindowContext<A> {
                                 .commit_external_texture_slot(handle, Err(format!("{error:?}")));
                         }
                     } else {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.destroy_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
                         let _ = renderer.destroy_external_texture(slot);
                         self.external_gpu_slots.remove(&handle);
                         let desc = ManagedExternalTextureDesc::new(width, height, srgb)
@@ -721,6 +729,12 @@ impl<A: Application> WindowContext<A> {
                 }
                 ExternalTextureOp::Release { handle } => {
                     if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.destroy_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
                         if let Err(error) = renderer.destroy_external_texture(slot) {
                             eprintln!(
                                 "[unbound-app] Could not destroy external texture {handle:?} (slot {slot}): {error:?}"
@@ -762,6 +776,12 @@ impl<A: Application> WindowContext<A> {
                             result.vram_bytes,
                         );
                         if let Some(stale_slot) = old_slot {
+                            if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot) {
+                                let _ = renderer.destroy_external_texture(blur_slot);
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_blurred_texture_slot(stale_slot, None);
+                            }
                             if let Err(error) = renderer.destroy_video_surface(stale_slot) {
                                 eprintln!(
                                     "[unbound-app] Could not destroy previous video surface {handle:?} (slot {stale_slot}): {error:?}"
@@ -780,6 +800,12 @@ impl<A: Application> WindowContext<A> {
                     }
                 },
                 VideoSurfaceOp::Evict { handle, slot } => {
+                    if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                        let _ = renderer.destroy_external_texture(blur_slot);
+                        self.runtime
+                            .asset_hub_mut()
+                            .commit_blurred_texture_slot(slot, None);
+                    }
                     if let Err(error) = renderer.destroy_video_surface(slot) {
                         eprintln!(
                             "[unbound-app] Could not destroy evicted video surface {handle:?} (slot {slot}): {error:?}"
@@ -789,6 +815,12 @@ impl<A: Application> WindowContext<A> {
                 }
                 VideoSurfaceOp::Release { handle, slot } => {
                     if let Some(slot) = slot {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.destroy_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
                         if let Err(error) = renderer.destroy_video_surface(slot) {
                             eprintln!(
                                 "[unbound-app] Could not destroy released video surface {handle:?} (slot {slot}): {error:?}"
@@ -799,6 +831,30 @@ impl<A: Application> WindowContext<A> {
             }
         }
         if needs_redraw {
+            self.runtime.invalidate();
+            window.request_redraw();
+        }
+    }
+
+    /// 执行本窗口外部纹理与视频表面的零拷贝 GPU 高斯模糊 Pass 并缓存输出槽位。
+    fn process_texture_blurs(
+        &mut self,
+        requests: &[crate::TextureBlurRequest],
+        window: &NativeWindow,
+    ) {
+        if requests.is_empty() {
+            return;
+        }
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        let slot_changed = crate::process_texture_blurs(
+            renderer,
+            &mut self.blur_tracker,
+            self.runtime.asset_hub_mut(),
+            requests,
+        );
+        if slot_changed {
             self.runtime.invalidate();
             window.request_redraw();
         }
@@ -1091,6 +1147,7 @@ impl<A: Application> WindowContext<A> {
     /// 严格按“先停用交换链与表面、再释放窗口级 `Renderer`”的顺序回收本窗口 GPU 资源。
     pub fn destroy_vulkan(&mut self) {
         self.external_gpu_slots.clear();
+        self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
         self.bc7_fallback_pages.clear();
         self.bc7_fallback_standalone.clear();
         self.runtime
@@ -4338,6 +4395,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         ctx.sync_appearance(window);
         ctx.process_external_texture_ops(report.external_texture_ops, window);
         ctx.process_video_surface_ops(report.video_surface_ops, window);
+        ctx.process_texture_blurs(&report.texture_blurs, window);
         ctx.sync_viewports_3d(&report.viewports_3d, window);
         ctx.process_bc7_ops(report.bc7_ops, window);
 

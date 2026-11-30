@@ -99,6 +99,7 @@ pub use appearance::{
 };
 pub use assets::{
     AssetHub, AssetResidency, ExternalTextureHandle, ExternalTextureOp, ExternalTextureState,
+    TextureBlurRequest,
 };
 pub use backdrop::{
     fallback_reason_zh, is_mica_ready_event, material_name_zh, plan_summary_zh, MicaBackdrop,
@@ -2462,6 +2463,156 @@ impl ExternalTextureDesc {
 
 /// Convert a finite non-identity `RawNodeDesc::transform` array into an `Affine2`.
 /// 当纹理或视频表面配置了可见暗化层时，构造与之贴合的直通 RGBA8 暗化遮罩图元。
+/// 将外部纹理可选的局部平铺视口（相对父容器原点）转换为窗口绝对坐标系。
+fn resolve_tiling_viewport(
+    world: &UiWorld,
+    node: NodeId,
+    draw_rect: Rect,
+    tiling_viewport: Option<Rect>,
+) -> Rect {
+    let Some(local_vp) = tiling_viewport else {
+        return draw_rect;
+    };
+    let container_origin = world
+        .get(node)
+        .and_then(|data| {
+            if data.parent == node {
+                None
+            } else {
+                world
+                    .get(data.parent)
+                    .map(|parent| parent.world_rect.origin)
+            }
+        })
+        .unwrap_or(Vec2::ZERO);
+    local_vp.translate(container_origin)
+}
+
+/// 记录或合并本帧对指定源纹理槽位的零拷贝 GPU 高斯模糊请求。
+fn record_texture_blur_request(
+    requests: &mut Vec<TextureBlurRequest>,
+    source_slot: u32,
+    width: u32,
+    height: u32,
+    source_generation: u64,
+    params: unbound_gpu::TextureBlurParams,
+) {
+    let norm = params.normalized();
+    if norm.is_passthrough() || width == 0 || height == 0 {
+        return;
+    }
+    if let Some(existing) = requests.iter_mut().find(|r| r.source_slot == source_slot) {
+        existing.width = width;
+        existing.height = height;
+        existing.source_generation = existing.source_generation.max(source_generation);
+        existing.params = norm;
+    } else {
+        requests.push(TextureBlurRequest {
+            source_slot,
+            width,
+            height,
+            source_generation,
+            params: norm,
+        });
+    }
+}
+
+/// 在 GPU 渲染前执行本帧零拷贝外部纹理/视频表面模糊 Pass，并缓存复用输出槽位。
+///
+/// 返回 `true` 表示至少有一个源槽位绑定的模糊输出槽位发生变化（需要重建场景以采样新槽位）。
+pub(crate) fn process_texture_blurs(
+    renderer: &mut unbound_gpu::Renderer,
+    blur_tracker: &mut unbound_gpu::TextureBlurSlotTracker,
+    asset_hub: &mut AssetHub,
+    requests: &[TextureBlurRequest],
+) -> bool {
+    let mut slot_changed = false;
+    for req in requests {
+        if req.params.is_passthrough() {
+            continue;
+        }
+        let current_gen = asset_hub
+            .source_slot_generation(req.source_slot)
+            .max(req.source_generation);
+        match blur_tracker.evaluate(
+            req.source_slot,
+            req.width,
+            req.height,
+            current_gen,
+            req.params,
+        ) {
+            unbound_gpu::TextureBlurSyncDecision::Passthrough { .. } => {}
+            unbound_gpu::TextureBlurSyncDecision::Cached { output_slot } => {
+                if asset_hub.blurred_texture_slot(req.source_slot) != Some(output_slot) {
+                    asset_hub.commit_blurred_texture_slot(req.source_slot, Some(output_slot));
+                    slot_changed = true;
+                }
+            }
+            unbound_gpu::TextureBlurSyncDecision::ReuseAndBlur { output_slot, .. } => {
+                match renderer.blur_external_texture_zero_copy(
+                    req.source_slot,
+                    Some(output_slot),
+                    req.params,
+                ) {
+                    Ok(actual_slot) => {
+                        if actual_slot != output_slot {
+                            let _ = renderer.destroy_external_texture(output_slot);
+                            slot_changed = true;
+                        }
+                        blur_tracker.commit(
+                            req.source_slot,
+                            actual_slot,
+                            req.width,
+                            req.height,
+                            current_gen,
+                            req.params,
+                        );
+                        if asset_hub.blurred_texture_slot(req.source_slot) != Some(actual_slot) {
+                            asset_hub
+                                .commit_blurred_texture_slot(req.source_slot, Some(actual_slot));
+                            slot_changed = true;
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[unbound-app] Could not refresh zero-copy blur for slot {}: {error:?}",
+                            req.source_slot
+                        );
+                    }
+                }
+            }
+            unbound_gpu::TextureBlurSyncDecision::AllocateAndBlur {
+                stale_output_slot, ..
+            } => {
+                if let Some(stale) = stale_output_slot {
+                    let _ = renderer.destroy_external_texture(stale);
+                }
+                match renderer.blur_external_texture_zero_copy(req.source_slot, None, req.params) {
+                    Ok(new_slot) => {
+                        blur_tracker.commit(
+                            req.source_slot,
+                            new_slot,
+                            req.width,
+                            req.height,
+                            current_gen,
+                            req.params,
+                        );
+                        asset_hub.commit_blurred_texture_slot(req.source_slot, Some(new_slot));
+                        slot_changed = true;
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[unbound-app] Could not allocate zero-copy blur for slot {}: {error:?}",
+                            req.source_slot
+                        );
+                    }
+                }
+            }
+        }
+    }
+    slot_changed
+}
+
 fn make_blur_darken_primitive(
     rect: Rect,
     radii: [f32; 4],
@@ -6492,6 +6643,8 @@ pub struct FrameReport {
     pub external_texture_ops: Vec<ExternalTextureOp>,
     /// 本帧待窗口运行器或测试驱动执行的视频表面上传、驱逐与释放操作队列。
     pub video_surface_ops: Vec<VideoSurfaceOp>,
+    /// 本帧待 GPU 渲染运行器执行的外部纹理/视频表面零拷贝高斯模糊请求列表。
+    pub texture_blurs: Vec<TextureBlurRequest>,
     /// 累计派发上传的视频帧总数。
     pub video_frame_upload_count: u64,
     /// 累计因 Latest-Wins 覆盖丢弃的未读视频帧总数。
@@ -6654,6 +6807,7 @@ pub struct AppRuntime<A: Application> {
     viewport_3d_pending_gestures: Vec<unbound_widgets::Viewport3DGestureEvent>,
     /// 最近一帧活跃的 3D 视口同步条目快照。
     viewport_3d_last_entries: Vec<Viewport3DFrameEntry>,
+    last_texture_blurs: Vec<TextureBlurRequest>,
     /// 窗口运行器上报的待结算 3D 视口通道派发次数。
     viewport_3d_pending_dispatches: u32,
     /// 运行时动态覆写的 3D 视口渲染倍率表（不触发布局脏标志）。
@@ -6753,6 +6907,7 @@ impl<A: Application> AppRuntime<A> {
             viewport_3d_tracker: unbound_widgets::Viewport3DPointerTracker::new(),
             viewport_3d_pending_gestures: Vec::new(),
             viewport_3d_last_entries: Vec::new(),
+            last_texture_blurs: Vec::new(),
             viewport_3d_pending_dispatches: 0,
             viewport_3d_render_scale_overrides: FxHashMap::default(),
             viewport_3d_scale_dirty: false,
@@ -8490,6 +8645,7 @@ impl<A: Application> AppRuntime<A> {
                 atlas_uploads: self.collect_atlas_uploads(),
                 external_texture_ops: self.asset_hub.take_external_texture_ops(),
                 video_surface_ops: Vec::new(),
+                texture_blurs: self.last_texture_blurs.clone(),
                 video_frame_upload_count: video_metrics.frame_upload_count,
                 video_frame_dropped_count: video_metrics.frame_dropped_count,
                 active_video_surfaces: video_metrics.active_surfaces,
@@ -8807,6 +8963,7 @@ impl<A: Application> AppRuntime<A> {
             atlas_uploads: self.collect_atlas_uploads(),
             external_texture_ops: self.asset_hub.take_external_texture_ops(),
             video_surface_ops,
+            texture_blurs: self.last_texture_blurs.clone(),
             video_frame_upload_count: video_metrics.frame_upload_count,
             video_frame_dropped_count: video_metrics.frame_dropped_count,
             active_video_surfaces: video_metrics.active_surfaces,
@@ -9430,6 +9587,7 @@ impl<A: Application> AppRuntime<A> {
         if self.pending.is_empty() && !self.world.topology_dirty() {
             self.viewport_3d_nodes.clear();
             self.viewport_3d_last_entries.clear();
+            self.last_texture_blurs.clear();
             self.viewport_3d_frame_resize_count = 0;
             self.viewport_3d_scale_dirty = false;
             let boundaries = self.world.dirty_boundaries();
@@ -9633,6 +9791,7 @@ impl<A: Application> AppRuntime<A> {
         self.active_context_menus.clear();
         self.viewport_3d_nodes.clear();
         self.viewport_3d_last_entries.clear();
+        self.last_texture_blurs.clear();
         self.viewport_3d_frame_resize_count = 0;
         self.viewport_3d_scale_dirty = false;
         let pending = core::mem::take(&mut self.pending);
@@ -9965,6 +10124,23 @@ impl<A: Application> AppRuntime<A> {
                         Rect::new(rect.origin.x, rect.origin.y, ext.size.x, ext.size.y)
                     };
                     let resolved_slot = self.asset_hub.external_texture_slot(ext.handle);
+                    let display_slot = resolved_slot.map(|(slot, w, h)| {
+                        if !ext.blur.is_passthrough() {
+                            let generation = self.asset_hub.source_slot_generation(slot);
+                            record_texture_blur_request(
+                                &mut self.last_texture_blurs,
+                                slot,
+                                w,
+                                h,
+                                generation,
+                                ext.blur,
+                            );
+                            let blurred = self.asset_hub.blurred_texture_slot(slot).unwrap_or(slot);
+                            (blurred, w, h)
+                        } else {
+                            (slot, w, h)
+                        }
+                    });
                     let sample_uv = ext.sample_uv.or_else(|| {
                         let crop = ext.crop_rect?;
                         let (_, w, h) = resolved_slot?;
@@ -9979,8 +10155,20 @@ impl<A: Application> AppRuntime<A> {
                         ))
                     });
                     if ext.tiling_mode != unbound_widgets::TilingMode::None {
-                        if let Some((slot, _, _)) = resolved_slot {
-                            let viewport = ext.tiling_viewport.unwrap_or(draw_rect);
+                        if ext.address_mode == unbound_gpu::TextureAddressMode::Repeat {
+                            self.asset_hub.ensure_external_texture_sampler(
+                                ext.handle,
+                                ext.filter,
+                                ext.address_mode,
+                            );
+                        }
+                        if let Some((slot, _, _)) = display_slot {
+                            let viewport = resolve_tiling_viewport(
+                                &self.world,
+                                entry.node,
+                                draw_rect,
+                                ext.tiling_viewport,
+                            );
                             let tiled_desc = unbound_widgets::TiledImageDesc {
                                 tile_rect: draw_rect,
                                 viewport,
@@ -10009,7 +10197,7 @@ impl<A: Application> AppRuntime<A> {
                             continue;
                         }
                     }
-                    let mut desc = if let Some((slot, w, h)) = resolved_slot {
+                    let mut desc = if let Some((slot, w, h)) = display_slot {
                         unbound_widgets::ImageDesc::new(
                             draw_rect,
                             Vec2::new(w as f32, h as f32),
@@ -10150,10 +10338,24 @@ impl<A: Application> AppRuntime<A> {
                     let mut out = if let Some((slot, w, h)) =
                         self.asset_hub.video_surface_slot(desc.handle)
                     {
+                        let display_slot = if !desc.blur.is_passthrough() {
+                            let generation = self.asset_hub.source_slot_generation(slot);
+                            record_texture_blur_request(
+                                &mut self.last_texture_blurs,
+                                slot,
+                                w,
+                                h,
+                                generation,
+                                desc.blur,
+                            );
+                            self.asset_hub.blurred_texture_slot(slot).unwrap_or(slot)
+                        } else {
+                            slot
+                        };
                         let mut img = unbound_widgets::ImageDesc::new(
                             rect,
                             Vec2::new(w as f32, h as f32),
-                            slot,
+                            display_slot,
                         )
                         .with_fit(desc.fit)
                         .with_radii(desc.radius)
@@ -15548,5 +15750,226 @@ mod tests {
             ]
         );
         assert_eq!(rt.local_hover().hovered_node(), None);
+    }
+
+    #[test]
+    fn tiled_external_image_offsets_local_viewport_by_container_origin_and_switches_repeat_sampler()
+    {
+        struct TiledOffsetState {
+            handle: Option<ExternalTextureHandle>,
+        }
+        struct TiledOffsetApp;
+        impl Application for TiledOffsetApp {
+            type State = TiledOffsetState;
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                TiledOffsetState { handle: None }
+            }
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x4280_0001,
+                    RawNodeDesc::container().size(800.0, 600.0),
+                    |ui| {
+                        // 模拟顶栏 + 左侧栏偏移后的画布容器：原点位于 (40, 72)。
+                        ui.container(
+                            0x4280_0002,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(40.0, 72.0, 400.0, 300.0),
+                            |ui| {
+                                if let Some(handle) = state.handle {
+                                    let desc = ExternalTextureDesc::sharp(
+                                        handle,
+                                        Vec2::new(64.0, 64.0),
+                                        unbound_widgets::ObjectFit::Fill,
+                                    )
+                                    .with_filter(unbound_gpu::ExternalTextureFilter::Linear)
+                                    .with_address_mode(unbound_gpu::TextureAddressMode::Repeat)
+                                    .with_tiling_mode(unbound_widgets::TilingMode::FourWay)
+                                    .with_tiling_viewport(Rect::new(0.0, 0.0, 320.0, 240.0));
+                                    ui.image_external_with(0x4280_0003, desc);
+                                }
+                            },
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(TiledOffsetApp, Vec2::new(800.0, 600.0));
+        // 使用默认 upload_external_rgba8（ClampToEdge）上传外部纹理。
+        let handle = rt
+            .asset_hub_mut()
+            .upload_external_rgba8(4, 4, true, vec![255u8; 4 * 4 * 4]);
+        assert_eq!(
+            rt.asset_hub().external_texture_sampler(handle),
+            Some((
+                unbound_gpu::ExternalTextureFilter::Linear,
+                unbound_gpu::TextureAddressMode::ClampToEdge,
+            ))
+        );
+        let _ = rt.frame(0.0);
+
+        // 提交槽位后渲染平铺节点：应自动入队一次 Repeat 采样器切换操作，且裁剪视口按容器原点 (40, 72) 偏移。
+        rt.asset_hub_mut()
+            .commit_external_texture_slot(handle, Ok(52));
+        rt.state_mut().handle = Some(handle);
+        rt.invalidate();
+        let report = rt.frame(0.0);
+
+        assert!(report.external_texture_ops.iter().any(|op| matches!(
+            op,
+            ExternalTextureOp::SetSampler {
+                handle: h,
+                filter: unbound_gpu::ExternalTextureFilter::Linear,
+                address_mode: unbound_gpu::TextureAddressMode::Repeat,
+            } if *h == handle
+        )));
+        assert_eq!(
+            rt.asset_hub().external_texture_sampler(handle),
+            Some((
+                unbound_gpu::ExternalTextureFilter::Linear,
+                unbound_gpu::TextureAddressMode::Repeat,
+            ))
+        );
+
+        let scene = rt.scene();
+        let tiled_prim = scene
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 52)
+            .expect("tiled image primitive must be emitted");
+        let clip = scene.clips[tiled_prim.clip_idx as usize];
+        assert!((clip.aabb_clip[0] - 40.0).abs() < 1e-3);
+        assert!((clip.aabb_clip[1] - 72.0).abs() < 1e-3);
+        assert!((clip.aabb_clip[2] - 360.0).abs() < 1e-3);
+        assert!((clip.aabb_clip[3] - 312.0).abs() < 1e-3);
+
+        // 下一帧采样器已为 Repeat，不应重复入队 SetSampler 造成无效重绘循环。
+        rt.invalidate();
+        let report_next = rt.frame(0.0);
+        assert!(report_next.external_texture_ops.is_empty());
+    }
+
+    #[test]
+    fn external_image_and_video_surface_emit_blur_requests_and_bind_blurred_slots() {
+        struct BlurState {
+            ext_handle: Option<ExternalTextureHandle>,
+            video_handle: Option<VideoSurfaceHandle>,
+            blur_radius: f32,
+        }
+        struct BlurApp;
+        impl Application for BlurApp {
+            type State = BlurState;
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                BlurState {
+                    ext_handle: None,
+                    video_handle: None,
+                    blur_radius: 16.0,
+                }
+            }
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x4281_0001,
+                    RawNodeDesc::container().size(640.0, 480.0),
+                    |ui| {
+                        if let Some(handle) = state.ext_handle {
+                            let desc = ExternalTextureDesc::sharp(
+                                handle,
+                                Vec2::new(200.0, 120.0),
+                                unbound_widgets::ObjectFit::Cover,
+                            )
+                            .with_blur(
+                                unbound_gpu::TextureBlurParams::new(state.blur_radius)
+                                    .with_darken_alpha(0.35),
+                            );
+                            ui.image_external_with(0x4281_0002, desc);
+                        }
+                        if let Some(video) = state.video_handle {
+                            let desc = VideoSurfaceDesc::new(video, Vec2::new(320.0, 180.0))
+                                .with_blur_radius(state.blur_radius);
+                            ui.video_surface(0x4281_0003, desc);
+                        }
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(BlurApp, Vec2::new(640.0, 480.0));
+        let ext = rt
+            .asset_hub_mut()
+            .upload_external_rgba8(16, 16, true, vec![128u8; 16 * 16 * 4]);
+        let video = rt.asset_hub_mut().create_video_surface();
+        rt.asset_hub_mut().commit_external_texture_slot(ext, Ok(54));
+        let _ = rt.asset_hub_mut().commit_video_surface_slot(
+            video,
+            55,
+            320,
+            180,
+            unbound_asset::VideoPixelFormat::Nv12,
+            320 * 180 * 4,
+        );
+        rt.state_mut().ext_handle = Some(ext);
+        rt.state_mut().video_handle = Some(video);
+        rt.invalidate();
+
+        let report1 = rt.frame(0.0);
+        assert_eq!(report1.texture_blurs.len(), 2);
+        assert!(report1
+            .texture_blurs
+            .iter()
+            .any(|r| r.source_slot == 54 && (r.params.radius - 16.0).abs() < 1e-4));
+        assert!(report1
+            .texture_blurs
+            .iter()
+            .any(|r| r.source_slot == 55 && (r.params.radius - 16.0).abs() < 1e-4));
+
+        // 模拟 GPU 运行器完成零拷贝模糊并回写模糊输出槽位。
+        rt.asset_hub_mut().commit_blurred_texture_slot(54, Some(64));
+        rt.asset_hub_mut().commit_blurred_texture_slot(55, Some(65));
+        rt.invalidate();
+        let _ = rt.frame(0.0);
+
+        let image_slots: Vec<u32> = rt
+            .scene()
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .map(|p| p.border_token_or_tex)
+            .collect();
+        assert!(image_slots.contains(&64));
+        assert!(image_slots.contains(&65));
+        assert!(!image_slots.contains(&54));
+        assert!(!image_slots.contains(&55));
+
+        // 切回 radius = 0.0（直通模式）：不发射模糊请求，且直接绑定源纹理槽位。
+        rt.state_mut().blur_radius = 0.0;
+        rt.invalidate();
+        let report_passthrough = rt.frame(0.0);
+        assert!(report_passthrough.texture_blurs.is_empty());
+        let passthrough_slots: Vec<u32> = rt
+            .scene()
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .map(|p| p.border_token_or_tex)
+            .collect();
+        assert!(passthrough_slots.contains(&54));
+        assert!(passthrough_slots.contains(&55));
     }
 }

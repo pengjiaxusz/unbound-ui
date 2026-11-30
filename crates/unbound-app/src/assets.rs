@@ -18,7 +18,7 @@ use unbound_asset::{
 use unbound_gpu::atlas::{AtlasKind, AtlasUpload, PAGE_SIZE};
 use unbound_gpu::device::CompressedTextureCapabilities;
 use unbound_gpu::pipeline::EXTERNAL_TEXTURE_BASE;
-use unbound_gpu::{ExternalTextureFilter, TextureAddressMode, VideoUploadTier};
+use unbound_gpu::{ExternalTextureFilter, TextureAddressMode, TextureBlurParams, VideoUploadTier};
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextEngine;
 use unbound_widgets::{ImageAssetResolver, ResolvedImage};
@@ -103,11 +103,28 @@ pub enum ExternalTextureOp {
     },
 }
 
+/// 单帧中请求对外部纹理或视频表面执行零拷贝 GPU 高斯模糊的任务条目。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TextureBlurRequest {
+    /// 源纹理 Bindless 槽位（托管外部纹理槽位或视频表面槽位）。
+    pub source_slot: u32,
+    /// 源纹理像素宽度。
+    pub width: u32,
+    /// 源纹理像素高度。
+    pub height: u32,
+    /// 源纹理内容代次（像素更新或新视频帧提交时递增，驱动模糊缓存原地刷新）。
+    pub source_generation: u64,
+    /// 归一化后的模糊参数（保证 `!params.is_passthrough()`）。
+    pub params: TextureBlurParams,
+}
+
 #[derive(Copy, Clone, Debug)]
 struct ExternalTextureRecord {
     state: ExternalTextureState,
     width: u32,
     height: u32,
+    filter: ExternalTextureFilter,
+    address_mode: TextureAddressMode,
 }
 
 fn validate_rgba8_len(width: u32, height: u32, len: usize) -> bool {
@@ -225,6 +242,8 @@ pub struct AssetHub {
     external_ops: Vec<ExternalTextureOp>,
     next_external_id: u64,
     external_dirty: bool,
+    blurred_slots: FxHashMap<u32, u32>,
+    slot_generations: FxHashMap<u32, u64>,
     video_surfaces: VideoSurfaceManager,
     bc7: Bc7AssetPool,
 }
@@ -264,6 +283,8 @@ impl AssetHub {
             external_ops: Vec::new(),
             next_external_id: 1,
             external_dirty: false,
+            blurred_slots: FxHashMap::default(),
+            slot_generations: FxHashMap::default(),
             video_surfaces: VideoSurfaceManager::new(),
             bc7: Bc7AssetPool::new(),
         }
@@ -445,6 +466,8 @@ impl AssetHub {
                     state: ExternalTextureState::Failed,
                     width,
                     height,
+                    filter,
+                    address_mode,
                 },
             );
             self.external_dirty = true;
@@ -456,6 +479,8 @@ impl AssetHub {
                 state: ExternalTextureState::Pending,
                 width,
                 height,
+                filter,
+                address_mode,
             },
         );
         self.external_ops.push(ExternalTextureOp::Upload {
@@ -478,11 +503,13 @@ impl AssetHub {
         filter: ExternalTextureFilter,
         address_mode: TextureAddressMode,
     ) -> bool {
-        let Some(record) = self.external_textures.get(&handle) else {
+        let Some(record) = self.external_textures.get_mut(&handle) else {
             return false;
         };
         match record.state {
             ExternalTextureState::Pending | ExternalTextureState::Ready { .. } => {
+                record.filter = filter;
+                record.address_mode = address_mode;
                 self.external_ops.push(ExternalTextureOp::SetSampler {
                     handle,
                     filter,
@@ -493,6 +520,34 @@ impl AssetHub {
             }
             ExternalTextureState::Failed | ExternalTextureState::Released => false,
         }
+    }
+
+    /// 若已注册外部纹理当前采样过滤或 UV 寻址模式与目标不一致，则入队 `SetSampler` 切换操作。
+    ///
+    /// 返回 `true` 表示本次入队了新的采样器切换操作；若已匹配或句柄不可用则返回 `false`。
+    pub fn ensure_external_texture_sampler(
+        &mut self,
+        handle: ExternalTextureHandle,
+        filter: ExternalTextureFilter,
+        address_mode: TextureAddressMode,
+    ) -> bool {
+        let Some(record) = self.external_textures.get(&handle) else {
+            return false;
+        };
+        if record.filter == filter && record.address_mode == address_mode {
+            return false;
+        }
+        self.set_external_texture_sampler(handle, filter, address_mode)
+    }
+
+    /// 查询已注册外部纹理当前记录的采样过滤与 UV 寻址模式。
+    #[must_use]
+    pub fn external_texture_sampler(
+        &self,
+        handle: ExternalTextureHandle,
+    ) -> Option<(ExternalTextureFilter, TextureAddressMode)> {
+        let record = self.external_textures.get(&handle)?;
+        Some((record.filter, record.address_mode))
     }
 
     /// 请求原地更新已注册外部纹理的 RGBA8 像素。
@@ -521,6 +576,8 @@ impl AssetHub {
                         width,
                         height,
                     };
+                    let gen = self.slot_generations.entry(slot).or_insert(0);
+                    *gen = gen.saturating_add(1).max(1);
                 }
                 self.external_ops.push(ExternalTextureOp::Update {
                     handle,
@@ -559,8 +616,16 @@ impl AssetHub {
             | ExternalTextureOp::SetSampler { handle: h, .. } => *h != handle,
             ExternalTextureOp::Release { .. } => true,
         });
+        let prev_slot = match record.state {
+            ExternalTextureState::Ready { slot, .. } => Some(slot),
+            _ => None,
+        };
         let was_failed = record.state == ExternalTextureState::Failed;
         record.state = ExternalTextureState::Released;
+        if let Some(slot) = prev_slot {
+            self.blurred_slots.remove(&slot);
+            self.slot_generations.remove(&slot);
+        }
         if !had_pending_upload && !was_failed {
             self.external_ops
                 .push(ExternalTextureOp::Release { handle });
@@ -617,6 +682,8 @@ impl AssetHub {
                     width: record.width,
                     height: record.height,
                 };
+                let gen = self.slot_generations.entry(slot).or_insert(0);
+                *gen = gen.saturating_add(1).max(1);
             }
             Err(_) => {
                 record.state = ExternalTextureState::Failed;
@@ -631,6 +698,8 @@ impl AssetHub {
     /// 防止渲染阶段继续采样失效的外部槽位索引。
     pub fn invalidate_all_external_textures(&mut self) {
         self.external_ops.clear();
+        self.blurred_slots.clear();
+        self.slot_generations.clear();
         for record in self.external_textures.values_mut() {
             match record.state {
                 ExternalTextureState::Pending | ExternalTextureState::Ready { .. } => {
@@ -713,8 +782,50 @@ impl AssetHub {
         format: VideoPixelFormat,
         vram_bytes: u64,
     ) -> Option<u32> {
-        self.video_surfaces
-            .commit_slot(handle, slot, width, height, format, vram_bytes)
+        let old = self
+            .video_surfaces
+            .commit_slot(handle, slot, width, height, format, vram_bytes);
+        if let Some(stale) = old {
+            self.blurred_slots.remove(&stale);
+            self.slot_generations.remove(&stale);
+        }
+        let gen = self.slot_generations.entry(slot).or_insert(0);
+        *gen = gen.saturating_add(1).max(1);
+        old
+    }
+
+    /// 查询源纹理槽位（外部纹理或视频表面）当前绑定的零拷贝模糊输出槽位。
+    #[must_use]
+    pub fn blurred_texture_slot(&self, source_slot: u32) -> Option<u32> {
+        self.blurred_slots.get(&source_slot).copied()
+    }
+
+    /// 由 GPU 渲染运行器回写或清除源纹理槽位对应的模糊输出槽位。
+    pub fn commit_blurred_texture_slot(&mut self, source_slot: u32, output_slot: Option<u32>) {
+        match output_slot {
+            Some(out) => {
+                self.blurred_slots.insert(source_slot, out);
+            }
+            None => {
+                self.blurred_slots.remove(&source_slot);
+            }
+        }
+    }
+
+    /// 查询指定源纹理槽位的内容代次（用于判断零拷贝模糊缓存是否需要原地刷新）。
+    #[must_use]
+    pub fn source_slot_generation(&self, source_slot: u32) -> u64 {
+        self.slot_generations
+            .get(&source_slot)
+            .copied()
+            .unwrap_or(1)
+    }
+
+    /// 手动递增源纹理槽位的内容代次（例如原地像素覆写后通知模糊管线刷新）。
+    pub fn bump_slot_generation(&mut self, source_slot: u32) -> u64 {
+        let gen = self.slot_generations.entry(source_slot).or_insert(0);
+        *gen = gen.saturating_add(1).max(1);
+        *gen
     }
 
     /// 查询当前视频表面子系统的帧级观测指标快照。
@@ -726,6 +837,8 @@ impl AssetHub {
     /// 在 GPU 设备丢失或重建上下文时清空所有视频表面的活跃槽位绑定。
     pub fn invalidate_all_video_surfaces(&mut self) {
         self.video_surfaces.invalidate_all();
+        self.blurred_slots.clear();
+        self.slot_generations.clear();
     }
 
     /// 同步当前 GPU 的 BC7 压缩纹理硬件能力快照。
