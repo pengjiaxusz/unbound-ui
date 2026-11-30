@@ -265,8 +265,8 @@ fn make_workspace(
 
 /// 从真实渲染场景 `SceneCollector::regions` 定位任意子热区（融合/内嵌标签卡、`×` 关闭钮均适用）。
 fn hit_region_rect(rt: &AppRuntime<QaShellApp>, node_key: u64) -> Option<Rect> {
-    rt.scene()
-        .regions
+    rt.router()
+        .regions()
         .iter()
         .find(|r| r.node == node_key)
         .map(|r| r.bounds)
