@@ -56,6 +56,8 @@ issue tracker 的配置应当已经提供给你；如果没有，请提示用户
 - **中间人（Middle Man）**：一个类或函数绝大部分代码只是把调用原封不动转发给别人。→ 砍掉它，直接调用真正目标。
 - **被拒绝的遗赠（Refused Bequest）**：子类或实现方忽略或覆写了所继承内容的大部分。→ 放弃继承，改用组合。
 
+针对 Rust 改动，同步对照 `clippy::all` / `clippy::pedantic` 惯用法、官方 Rust API Guidelines、Microsoft Pragmatic Rust Guidelines 与 Google Rust Style Guide 评审（重点留意多余 `.clone()`、glob import、库代码无理由 `unwrap`/`expect`、可用 `#[expect]` 替代的 `#[allow]` 及缺失 `// SAFETY:` 注释；与项目本地约定如中文编程冲突时以项目为准，且跳过工具链已自动拦截的项）。
+
 ### 4. 并行拉起两个 sub-agent
 
 在前台同时发起两个 sub-agent 调用，并汇总它们返回的报告。
