@@ -1882,6 +1882,48 @@ pub fn filtered_hub_controls(state: &crate::state::GalleryState) -> Vec<WidgetCa
         .collect()
 }
 
+/// 估算具体出处项目（`ControlOrigin`）筛选条在指定宽度下占用的行数。
+fn origin_strip_rows(width: f32, state: &crate::state::GalleryState) -> usize {
+    let avail = width.max(240.0);
+    let mut rows = 1usize;
+    let mut x = 148.0f32;
+    for origin in unbound_widgets::ControlOrigin::ALL {
+        let impl_count = unbound_widgets::WidgetCatalogId::ids_in_origin(origin)
+            .filter(|id| {
+                state.active_category.is_none_or(|c| id.category() == c)
+                    && state.active_origin.is_none_or(|o| id.origin() == o)
+            })
+            .count();
+        let plan_count = if state.include_planned_controls {
+            unbound_widgets::ControlRoadmap::by_origin(origin)
+                .filter(|entry| {
+                    state.active_category.is_none_or(|c| entry.category == c)
+                        && state.active_origin.is_none_or(|o| entry.origin == o)
+                })
+                .count()
+        } else {
+            0
+        };
+        let total_count = impl_count + plan_count;
+        if total_count == 0 {
+            continue;
+        }
+        let label = if state.include_planned_controls {
+            format!("{} ({impl_count}/{total_count})", origin.badge_label())
+        } else {
+            format!("{} ({impl_count})", origin.badge_label())
+        };
+        let w = label.chars().count() as f32 * 7.0 + 20.0;
+        if x > 0.0 && x + w > avail {
+            rows += 1;
+            x = w + 6.0;
+        } else {
+            x += w + 6.0;
+        }
+    }
+    rows
+}
+
 /// 返回分类索引页在指定宽度下的总高度。
 #[must_use]
 pub fn hub_height(width: f32, state: &crate::state::GalleryState) -> f32 {
@@ -1896,7 +1938,9 @@ pub fn hub_height(width: f32, state: &crate::state::GalleryState) -> f32 {
     } else {
         0.0
     };
-    let origin_strip = HUB_CAT_STRIP_H + HUB_GAP;
+    let origin_rows = origin_strip_rows(width, state);
+    let origin_strip =
+        origin_rows as f32 * HUB_CAT_STRIP_H + origin_rows.saturating_sub(1) as f32 * 6.0 + HUB_GAP;
     HUB_FILTER_H
         + HUB_GAP
         + origin_strip
@@ -2296,7 +2340,7 @@ pub fn draw_category_hub(
     let zh = state.locale.is_zh();
     let mut y = body.origin.y;
 
-    // 1. 来源层级筛选条：All / WinUI 3 / Toolkit / Unbound
+    // 1. 来源层级筛选条：All / WinUI 3 / Community / Unbound
     let scoped: Vec<WidgetCatalogId> = WidgetCatalogId::ALL
         .iter()
         .copied()
@@ -2305,6 +2349,18 @@ pub fn draw_category_hub(
                 && state.active_origin.is_none_or(|o| id.origin() == o)
         })
         .collect();
+    let scoped_planned: Vec<&unbound_widgets::ControlRoadmapEntry> =
+        if state.include_planned_controls {
+            unbound_widgets::ControlRoadmap::ALL
+                .iter()
+                .filter(|entry| {
+                    state.active_category.is_none_or(|c| entry.category == c)
+                        && state.active_origin.is_none_or(|o| entry.origin == o)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
     let n_all = scoped.len();
     let n_base = scoped
         .iter()
@@ -2318,31 +2374,51 @@ pub fn draw_category_hub(
         .iter()
         .filter(|id| id.class() == unbound_widgets::ControlClass::Exclusive)
         .count();
+    let p_all = scoped_planned.len();
+    let p_base = scoped_planned
+        .iter()
+        .filter(|entry| entry.class() == unbound_widgets::ControlClass::Baseline)
+        .count();
+    let p_tk = scoped_planned
+        .iter()
+        .filter(|entry| entry.class() == unbound_widgets::ControlClass::Community)
+        .count();
+    let p_ex = scoped_planned
+        .iter()
+        .filter(|entry| entry.class() == unbound_widgets::ControlClass::Exclusive)
+        .count();
 
+    let fmt_count = |implemented: usize, planned: usize| -> String {
+        if state.include_planned_controls {
+            format!("{implemented}/{}", implemented + planned)
+        } else {
+            implemented.to_string()
+        }
+    };
     let filters = [
         (
             0u8,
             None,
             if zh {
-                format!("全部 ({n_all})")
+                format!("全部 ({})", fmt_count(n_all, p_all))
             } else {
-                format!("All ({n_all})")
+                format!("All ({})", fmt_count(n_all, p_all))
             },
         ),
         (
             1u8,
             Some(unbound_widgets::ControlClass::Baseline),
-            format!("WinUI 3 ({n_base})"),
+            format!("WinUI 3 ({})", fmt_count(n_base, p_base)),
         ),
         (
             2u8,
             Some(unbound_widgets::ControlClass::Community),
-            format!("Community ({n_tk})"),
+            format!("Community ({})", fmt_count(n_tk, p_tk)),
         ),
         (
             3u8,
             Some(unbound_widgets::ControlClass::Exclusive),
-            format!("Unbound ({n_ex})"),
+            format!("Unbound ({})", fmt_count(n_ex, p_ex)),
         ),
     ];
     let mut fx = body.origin.x;
@@ -2477,12 +2553,12 @@ pub fn draw_category_hub(
     }
     y += HUB_FILTER_H + HUB_GAP;
 
-    // 1.5 具体出处项目（ControlOrigin）筛选条：All Origins + 有效项目计数
+    // 1.5 具体出处项目（ControlOrigin）筛选条：All Origins + 各项目计数（含零实现社区库并自动换行）
     let mut ox = body.origin.x;
     let all_origins_label = if zh {
-        format!("全部出处 ({})", scoped.len())
+        format!("全部出处 ({})", fmt_count(n_all, p_all))
     } else {
-        format!("All Origins ({})", scoped.len())
+        format!("All Origins ({})", fmt_count(n_all, p_all))
     };
     let all_ow = canvas.labels.measure(&all_origins_label, 10.0).x + 16.0;
     let all_opill = Rect::new(ox, y, all_ow, HUB_CAT_STRIP_H);
@@ -2533,24 +2609,24 @@ pub fn draw_category_hub(
         .enumerate()
     {
         let impl_count = scoped.iter().filter(|id| id.origin() == origin).count();
-        let plan_count = if state.include_planned_controls {
-            unbound_widgets::ControlRoadmap::by_origin(origin)
-                .filter(|entry| {
-                    state.active_category.is_none_or(|c| entry.category == c)
-                        && state.active_origin.is_none_or(|o| entry.origin == o)
-                })
-                .count()
-        } else {
-            0
-        };
-        let count = impl_count + plan_count;
-        if count == 0 {
+        let plan_count = scoped_planned
+            .iter()
+            .filter(|entry| entry.origin == origin)
+            .count();
+        let total_count = impl_count + plan_count;
+        if total_count == 0 {
             continue;
         }
-        let label = format!("{} ({count})", origin.badge_label());
+        let label = format!(
+            "{} ({})",
+            origin.badge_label(),
+            fmt_count(impl_count, plan_count)
+        );
         let w = canvas.labels.measure(&label, 10.0).x + 16.0;
-        if ox + w > body.max().x {
-            break;
+        // 胶囊超出当前行宽时自动折行，确保 DevWinUI / WinUI.TableView / WinUIEx / LiveCharts2 / PowerToys 全部可见可点击。
+        if ox > body.origin.x && ox + w > body.max().x {
+            ox = body.origin.x;
+            y += HUB_CAT_STRIP_H + 6.0;
         }
         let pill = Rect::new(ox, y, w, HUB_CAT_STRIP_H);
         let active = state.control_specific_origin_filter == Some(origin);
@@ -2636,14 +2712,43 @@ pub fn draw_category_hub(
     // 3. 响应式控件卡片网格（含已实现控件与可选规划占位卡片）
     let items = filtered_hub_entries(state);
     if items.is_empty() {
+        let hidden_planned = if !state.include_planned_controls {
+            unbound_widgets::ControlRoadmap::ALL
+                .iter()
+                .filter(|entry| {
+                    state.active_category.is_none_or(|c| entry.category == c)
+                        && state.active_origin.is_none_or(|o| entry.origin == o)
+                        && state
+                            .control_origin_filter
+                            .is_none_or(|class| entry.class() == class)
+                        && state
+                            .control_specific_origin_filter
+                            .is_none_or(|o| entry.origin == o)
+                })
+                .count()
+        } else {
+            0
+        };
+        let empty_msg = if hidden_planned > 0 {
+            if zh {
+                format!(
+                    "当前筛选下暂无已实现控件（另有 {hidden_planned} 项规划中组件，可点击上方“仅看已实现”切换显示）。" // lang-ok: zh-CN localized empty hint
+                )
+            } else {
+                format!(
+                    "No implemented controls match this filter ({hidden_planned} planned controls available; enable 'Include Planned' above to view them)."
+                )
+            }
+        } else if zh {
+            "当前来源筛选下暂无控件，点击上方“全部”可恢复显示。".to_string() // lang-ok: zh-CN localized empty hint
+        } else {
+            "No controls match this origin filter. Select 'All' above to view every control."
+                .to_string()
+        };
         let empty = Rect::new(body.origin.x, y, body.size.x, 76.0);
         canvas.rect(empty, 10.0, palette.card_bg, palette.card_border, 1.0, 0.0);
         canvas.text(
-            if zh {
-                "当前来源筛选下暂无控件，点击上方“全部”可恢复显示。"
-            } else {
-                "No controls match this origin filter. Select 'All' above to view every control."
-            },
+            &empty_msg,
             empty,
             12.0,
             palette.text_muted,

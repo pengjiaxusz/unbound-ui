@@ -3840,27 +3840,239 @@ fn planned_roadmap_toggle_and_placeholder_pages_keep_full_coverage() {
     let mut app = app();
     app.navigate_to_category(None);
     app.rebuild(VIEWPORT);
-    assert!(!app.state.include_planned_controls);
-    assert_eq!(
-        showcase::pages::components::filtered_hub_entries(&app.state).len(),
-        WidgetCatalogId::COUNT
-    );
-
-    // 切换为“含规划中”，完整呈现 138 + 38 = 176 项条目
-    click_node(&mut app, target::id(Target::RoadmapFilterToggle(1)));
+    // 默认启动即包含全部 `ControlRoadmap` 规划组件（ADR-0053 Q3）。
     assert!(app.state.include_planned_controls);
     assert_eq!(
         showcase::pages::components::filtered_hub_entries(&app.state).len(),
         WidgetCatalogId::COUNT + ControlRoadmap::COUNT
     );
 
-    // 遍历全部 38 项规划占位详情页
+    // 切换为“仅看已实现”后应隐藏全部规划项，并记录壳层与总览页的基线 `emitted_widgets`。
+    click_node(&mut app, target::id(Target::RoadmapFilterToggle(0)));
+    assert!(!app.state.include_planned_controls);
+    assert_eq!(
+        showcase::pages::components::filtered_hub_entries(&app.state).len(),
+        WidgetCatalogId::COUNT
+    );
+    let baseline_emitted = app.emitted_widgets().clone();
+
+    // 再次切回“含规划中”后恢复全量条目，且总览页真实发射器集合不被规划卡片污染。
+    click_node(&mut app, target::id(Target::RoadmapFilterToggle(1)));
+    assert!(app.state.include_planned_controls);
+    assert_eq!(
+        showcase::pages::components::filtered_hub_entries(&app.state).len(),
+        WidgetCatalogId::COUNT + ControlRoadmap::COUNT
+    );
+    assert!(
+        app.emitted_widgets().is_subset(&baseline_emitted),
+        "All Components with planned cards must not pollute emitted_widgets: {:?} vs baseline {:?}",
+        app.emitted_widgets(),
+        baseline_emitted
+    );
+
+    // 遍历全部规划占位详情页，并验证不会向 `emitted_widgets` 注入任何额外发射器。
     for idx in 0..ControlRoadmap::COUNT {
         app.state.navigate_to_roadmap(idx);
         app.rebuild(VIEWPORT);
         assert_eq!(app.state.active_roadmap, Some(idx));
         assert!(app.state.active_component.is_none());
+        assert!(
+            app.emitted_widgets().is_subset(&baseline_emitted),
+            "planned placeholder page {idx} must not pollute emitted_widgets: {:?} vs baseline {:?}",
+            app.emitted_widgets(),
+            baseline_emitted
+        );
     }
+}
+
+#[test]
+fn zero_impl_community_origins_visible_in_sidebar_and_all_components_by_default() {
+    use showcase::pages::components::HubEntry;
+    use showcase::state::NavTreeMode;
+    use showcase::target::{self, Target};
+    use unbound_widgets::navigation_view::NavigationViewRowKind;
+    use unbound_widgets::{ControlOrigin, ControlRoadmap, WidgetCatalogId};
+
+    const ZERO_IMPL_ORIGINS: [ControlOrigin; 5] = [
+        ControlOrigin::DevWinUI,
+        ControlOrigin::WinUITableView,
+        ControlOrigin::WinUIEx,
+        ControlOrigin::LiveCharts2,
+        ControlOrigin::PowerToys,
+    ];
+
+    let mut app = app();
+    assert!(
+        app.state.include_planned_controls,
+        "include_planned_controls must default to true"
+    );
+
+    // 先记录仅看已实现模式下的基线发射器集合，用于后续验证零污染。
+    app.navigate_to_category(None);
+    app.rebuild(VIEWPORT);
+    click_node(&mut app, target::id(Target::RoadmapFilterToggle(0)));
+    let baseline_emitted = app.emitted_widgets().clone();
+    click_node(&mut app, target::id(Target::RoadmapFilterToggle(1)));
+
+    // 1. 按来历视图下保留全部零实现社区库，并展示 `已实现/总计` 计数。
+    click_node(&mut app, target::id(Target::NavTreeModeToggle(1)));
+    assert_eq!(app.state.nav_tree_mode, NavTreeMode::ByOrigin);
+
+    let winui_impl = WidgetCatalogId::ids_in_origin(ControlOrigin::WinUi3Official).count();
+    let winui_total = winui_impl + ControlRoadmap::by_origin(ControlOrigin::WinUi3Official).count();
+    let winui_row_label = app
+        .nav_layout
+        .rows
+        .iter()
+        .find_map(|row| match &row.kind {
+            NavigationViewRowKind::Item { item, .. }
+                if item.id
+                    == target::id(Target::NavOrigin(ControlOrigin::WinUi3Official as u8)) =>
+            {
+                Some(item.content.clone())
+            }
+            _ => None,
+        })
+        .expect("WinUI 3 origin group must exist in ByOrigin sidebar");
+    assert_eq!(
+        winui_row_label,
+        format!(
+            "{} ({winui_impl}/{winui_total})",
+            ControlOrigin::WinUi3Official.badge_label()
+        )
+    );
+
+    for origin in ZERO_IMPL_ORIGINS {
+        // 每次点击前重置为折叠态的 ByOrigin 树，避免前序分组展开后将尾部来历挤出视口裁剪区。
+        click_node(&mut app, target::id(Target::NavTreeModeToggle(1)));
+        let planned_count = ControlRoadmap::by_origin(origin).count();
+        assert!(
+            planned_count > 0,
+            "zero-impl community origin {origin:?} must have roadmap entries"
+        );
+        let nav_id = target::id(Target::NavOrigin(origin as u8));
+        let row_label = app
+            .nav_layout
+            .rows
+            .iter()
+            .find_map(|row| match &row.kind {
+                NavigationViewRowKind::Item { item, .. } if item.id == nav_id => {
+                    Some(item.content.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!("zero-impl origin {origin:?} must remain visible in ByOrigin sidebar")
+            });
+        assert_eq!(
+            row_label,
+            format!("{} (0/{planned_count})", origin.badge_label())
+        );
+
+        // 点击零实现社区库分组进入来历页：标题展示 `0/总计`，卡片列表非空且全部为 `Planned`。
+        click_node(&mut app, nav_id);
+        assert_eq!(app.state.active_origin, Some(origin));
+        let expected_heading = format!("{} (0/{planned_count})", origin.label());
+        assert!(
+            app.semantics
+                .iter()
+                .any(|(_, node)| node.role == accesskit::Role::Heading
+                    && node.label == expected_heading),
+            "origin page heading for {origin:?} must equal {expected_heading:?}"
+        );
+        let entries = showcase::pages::components::filtered_hub_entries(&app.state);
+        assert_eq!(entries.len(), planned_count);
+        assert!(entries
+            .iter()
+            .all(|entry| matches!(entry, HubEntry::Planned(_))));
+
+        // 点击首张规划卡片可正常打开规划详情页且不污染 `emitted_widgets`。
+        let HubEntry::Planned(first_idx) = entries[0] else {
+            unreachable!("verified all entries are Planned above");
+        };
+        click_node(
+            &mut app,
+            target::id(Target::ContentNavRoadmap(first_idx as u8)),
+        );
+        assert_eq!(app.state.active_roadmap, Some(first_idx));
+        assert!(app.state.active_component.is_none());
+        assert!(
+            app.emitted_widgets().is_subset(&baseline_emitted),
+            "planned detail page for {origin:?} must not pollute emitted_widgets: {:?} vs baseline {:?}",
+            app.emitted_widgets(),
+            baseline_emitted
+        );
+    }
+
+    // 2. 在 `All Components` 中核查所有零实现社区库筛选胶囊均可见、可点击并能进入详情页。
+    app.navigate_to_category(None);
+    app.rebuild(VIEWPORT);
+    for origin in ZERO_IMPL_ORIGINS {
+        let pill_id = target::id(Target::ControlOriginFilter(origin as u8 + 1));
+        assert!(
+            app.regions.iter().any(|r| r.node == pill_id),
+            "ControlOriginFilter pill for {origin:?} must be rendered in All Components"
+        );
+        click_node(&mut app, pill_id);
+        let entries = showcase::pages::components::filtered_hub_entries(&app.state);
+        let planned_count = ControlRoadmap::by_origin(origin).count();
+        assert_eq!(entries.len(), planned_count);
+        assert!(entries
+            .iter()
+            .all(|entry| matches!(entry, HubEntry::Planned(_))));
+        let HubEntry::Planned(first_idx) = entries[0] else {
+            unreachable!("verified all entries are Planned above");
+        };
+        click_node(
+            &mut app,
+            target::id(Target::ContentNavRoadmap(first_idx as u8)),
+        );
+        assert_eq!(app.state.active_roadmap, Some(first_idx));
+        // 返回 All Components 继续检验下一项。
+        app.navigate_to_category(None);
+        app.rebuild(VIEWPORT);
+    }
+
+    // 3. 切换为“仅看已实现”后隐藏规划组件，且 ByOrigin 侧边栏隐藏零实现社区库并改用单数字计数。
+    click_node(&mut app, target::id(Target::RoadmapFilterToggle(0)));
+    assert!(!app.state.include_planned_controls);
+    let impl_entries = showcase::pages::components::filtered_hub_entries(&app.state);
+    assert_eq!(impl_entries.len(), WidgetCatalogId::COUNT);
+    assert!(impl_entries
+        .iter()
+        .all(|entry| matches!(entry, HubEntry::Implemented(_))));
+
+    for origin in ZERO_IMPL_ORIGINS {
+        let nav_id = target::id(Target::NavOrigin(origin as u8));
+        assert!(
+            !app.nav_layout
+                .rows
+                .iter()
+                .any(|row| row.item_id() == Some(nav_id)),
+            "zero-impl origin {origin:?} should be hidden when include_planned_controls is false"
+        );
+    }
+    let winui_impl_only_label = app
+        .nav_layout
+        .rows
+        .iter()
+        .find_map(|row| match &row.kind {
+            NavigationViewRowKind::Item { item, .. }
+                if item.id
+                    == target::id(Target::NavOrigin(ControlOrigin::WinUi3Official as u8)) =>
+            {
+                Some(item.content.clone())
+            }
+            _ => None,
+        })
+        .expect("WinUI 3 origin group must stay visible in Implemented Only mode");
+    assert_eq!(
+        winui_impl_only_label,
+        format!(
+            "{} ({winui_impl})",
+            ControlOrigin::WinUi3Official.badge_label()
+        )
+    );
 }
 
 fn synthetic_parity_report(

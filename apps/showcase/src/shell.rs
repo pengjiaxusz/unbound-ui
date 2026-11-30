@@ -443,7 +443,7 @@ impl GalleryApp {
                 active_origin: u8::MAX,
                 origin_filter: 0,
                 specific_origin_filter: 0,
-                include_planned: false,
+                include_planned: true,
                 active_roadmap: u16::MAX,
                 home_quick_tab: 0,
                 code_mask: [0; 3],
@@ -2809,11 +2809,21 @@ impl GalleryApp {
                 self.state.bump();
             }
             Target::ControlOriginFilter(filter) => {
-                self.state.control_specific_origin_filter = if filter == 0 {
+                let selected = if filter == 0 {
                     None
                 } else {
                     ControlOrigin::ALL.get((filter - 1) as usize).copied()
                 };
+                self.state.control_specific_origin_filter = selected;
+                if let Some(origin) = selected {
+                    if self
+                        .state
+                        .control_origin_filter
+                        .is_some_and(|class| class != origin.default_class())
+                    {
+                        self.state.control_origin_filter = None;
+                    }
+                }
                 self.state.content_scroll = 0.0;
                 self.state.bump();
             }
@@ -5164,9 +5174,12 @@ fn build_navigation_view_desc(
                             )
                         })
                         .collect();
-                if state.include_planned_controls {
-                    for (r_idx, entry) in ControlRoadmap::ALL.iter().enumerate() {
-                        if entry.origin == origin {
+                let impl_count = children.len();
+                let mut planned_count = 0usize;
+                for (r_idx, entry) in ControlRoadmap::ALL.iter().enumerate() {
+                    if entry.origin == origin {
+                        planned_count += 1;
+                        if state.include_planned_controls {
                             children.push(NavigationViewMenuItem::item(
                                 NavigationViewItem::new(
                                     target::id(Target::NavRoadmap(r_idx as u8)),
@@ -5177,10 +5190,20 @@ fn build_navigation_view_desc(
                         }
                     }
                 }
-                if children.is_empty() {
-                    continue;
-                }
-                let group_label = format!("{} ({})", origin.badge_label(), children.len());
+                let total_count = impl_count + planned_count;
+                let group_label = if state.include_planned_controls {
+                    // 含规划组件模式下保留零实现社区来历分组，统一展示 `已实现/总计`（ADR-0053）。
+                    if total_count == 0 {
+                        continue;
+                    }
+                    format!("{} ({impl_count}/{total_count})", origin.badge_label())
+                } else {
+                    // 仅看已实现模式下隐藏零实现社区来历分组，仅展示已实现数量。
+                    if impl_count == 0 {
+                        continue;
+                    }
+                    format!("{} ({impl_count})", origin.badge_label())
+                };
                 menu_items.push(NavigationViewMenuItem::item(
                     NavigationViewItem::new(
                         target::id(Target::NavOrigin(o_idx as u8)),
@@ -5415,23 +5438,61 @@ fn draw_page(
                     entry.origin.reference_url()
                 );
             } else if let Some(origin) = state.active_origin {
-                let cnt = WidgetCatalogId::ids_in_origin(origin).count();
-                title_owned = format!("{} ({cnt})", origin.label());
-                desc_owned = format!(
-                    "{} · {}",
-                    origin.default_class().as_str(),
-                    origin.reference_url()
-                );
+                let impl_count = WidgetCatalogId::ids_in_origin(origin).count();
+                let planned_count = ControlRoadmap::by_origin(origin).count();
+                let total_count = impl_count + planned_count;
+                title_owned = if state.include_planned_controls {
+                    format!("{} ({impl_count}/{total_count})", origin.label())
+                } else {
+                    format!("{} ({impl_count})", origin.label())
+                };
+                desc_owned =
+                    if state.include_planned_controls && impl_count == 0 && planned_count > 0 {
+                        if state.locale.is_zh() {
+                            format!(
+                                "规划中 {planned_count} 项 · {} · {}", // lang-ok: zh-CN localized planned count
+                                origin.default_class().as_str(),
+                                origin.reference_url()
+                            )
+                        } else {
+                            format!(
+                                "{planned_count} Planned · {} · {}",
+                                origin.default_class().as_str(),
+                                origin.reference_url()
+                            )
+                        }
+                    } else {
+                        format!(
+                            "{} · {}",
+                            origin.default_class().as_str(),
+                            origin.reference_url()
+                        )
+                    };
             } else if let Some(cat) = state.active_category {
-                title_owned = format!(
-                    "{} ({})",
-                    pages::category_localized_label(cat, state.locale),
-                    cat.count()
-                );
+                let impl_count = cat.count();
+                let planned_count = ControlRoadmap::by_category(cat).count();
+                let total_count = impl_count + planned_count;
+                title_owned = if state.include_planned_controls {
+                    format!(
+                        "{} ({impl_count}/{total_count})",
+                        pages::category_localized_label(cat, state.locale)
+                    )
+                } else {
+                    format!(
+                        "{} ({impl_count})",
+                        pages::category_localized_label(cat, state.locale)
+                    )
+                };
                 desc_owned = pages::category_localized_summary(cat, state.locale).to_string();
             } else {
                 let info = page.page.localized_info(state.locale);
-                title_owned = format!("{} ({})", info.short, WidgetCatalogId::COUNT);
+                let impl_count = WidgetCatalogId::COUNT;
+                let total_count = impl_count + ControlRoadmap::COUNT;
+                title_owned = if state.include_planned_controls {
+                    format!("{} ({impl_count}/{total_count})", info.short)
+                } else {
+                    format!("{} ({impl_count})", info.short)
+                };
                 desc_owned = info.description.to_string();
             }
             canvas.semantic(
