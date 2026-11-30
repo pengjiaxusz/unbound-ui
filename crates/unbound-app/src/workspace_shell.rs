@@ -2555,6 +2555,9 @@ impl WorkspaceWindowShell {
         self.active_hud_rect = None;
 
         if !session.dragging {
+            let _ = self
+                .workspace
+                .activate_tab(session.group_id, session.slot_id);
             return true;
         }
 
