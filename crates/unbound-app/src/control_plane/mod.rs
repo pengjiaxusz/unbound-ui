@@ -708,6 +708,7 @@ fn run_headless_offscreen_control_host<A: Application>(
 /// 当 `config.offscreen == true` 且启用 `offscreen-test` 特性时，复用 [`VirtualDesktopHarness`]
 /// 在不创建任何 OS 窗口与交换链的情况下真实渲染单窗 RGBA/PNG 与多窗 Z 序虚拟桌面合成图
 /// （无硬件 GPU 时自动走 Lavapipe/SwiftShader 回退）。
+#[allow(clippy::type_complexity)]
 pub fn run_headless_multi_window_control_host<A, F>(
     primary_config: WindowConfig,
     factory: F,
@@ -916,11 +917,14 @@ fn sync_virtual_desktop_windows<A: Application>(
             width: bounds.map_or(1, |b| b.width.max(1)),
             height: bounds.map_or(1, |b| b.height.max(1)),
         };
-        if handles.contains_key(&win_id.0) {
-            gateway.update_window(summary);
-        } else {
-            let handle = gateway.register_window(summary);
-            handles.insert(win_id.0, handle);
+        match handles.entry(win_id.0) {
+            std::collections::hash_map::Entry::Occupied(_) => {
+                gateway.update_window(summary);
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let handle = gateway.register_window(summary);
+                slot.insert(handle);
+            }
         }
     }
 }
