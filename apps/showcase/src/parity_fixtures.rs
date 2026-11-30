@@ -886,10 +886,10 @@ pub fn emit_community_table_view_fixture(
         for (col_idx, text) in cells.iter().enumerate() {
             let cell_x = desc.rect.origin.x + desc.column_x(col_idx);
             let cell_w = desc.columns[col_idx].width;
-            let max_w = (table_rect.max().x - (cell_x + 15.0)).max(1.0);
+            let max_w = (table_rect.max().x - (cell_x + 14.0)).max(1.0);
             let cell_rect = Rect::new(
-                cell_x + 15.0,
-                row_rect.origin.y + 1.0,
+                cell_x + 14.0,
+                row_rect.origin.y,
                 (cell_w - 20.0).min(max_w).max(1.0),
                 row_rect.height(),
             );

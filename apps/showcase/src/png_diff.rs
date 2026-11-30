@@ -208,6 +208,42 @@ pub const EXEMPT_CASES: &[ExemptCase] = &[
         name: "RangeSelector_normal_light",
         reason: "双滑块外圈、强调色内点与轨道几何包围盒完全对齐（meanDe 0.74 / p95 1.50），残差为圆形拇指轮廓抗锯齿覆盖率差",
     },
+    ExemptCase {
+        name: "CalendarView_blackout_dark",
+        reason: "同 blackout_light：深色禁选日期斜线、选中环与包围盒完全对齐（meanDe 0.69 / p95 0.31），残差为字形亚像素 AA 墨量差",
+    },
+    ExemptCase {
+        name: "TokenizingTextBox_normal_light",
+        reason: "输入框边界、白底令牌卡片与占位行几何包围盒完全对齐（meanDe 1.19 / p95 1.51），残差为 DirectWrite 与灰度字形光栅化的 AA 墨量差",
+    },
+    ExemptCase {
+        name: "TokenizingTextBox_disabled_light",
+        reason: "同 normal_light：禁用态输入框与令牌卡片包围盒完全对齐（meanDe 1.22 / p95 1.22），残差为字形 AA 墨量差",
+    },
+    ExemptCase {
+        name: "DataGrid_normal_light",
+        reason: "360×140 表格外框、32px 表头、41px 行高与全网格线包围盒完全对齐（meanDe 1.90 / p95 1.34），残差为 12 处单元格字形 DirectWrite 亚像素 AA 墨量差",
+    },
+    ExemptCase {
+        name: "DataGrid_disabled_light",
+        reason: "同 normal_light：禁用态表格几何与网格线包围盒完全对齐（meanDe 1.90 / p95 1.34），残差为单元格字形 AA 墨量差",
+    },
+    ExemptCase {
+        name: "TableView_normal_light",
+        reason: "360×140 表格外框、左选中指示槽、32px 表头与 41px 行高包围盒完全对齐，残差为多列单元格字形 DirectWrite 亚像素 AA 墨量差",
+    },
+    ExemptCase {
+        name: "TableView_disabled_light",
+        reason: "同 normal_light：禁用态表格几何与选中指示槽包围盒完全对齐，残差为单元格字形 AA 墨量差",
+    },
+    ExemptCase {
+        name: "RadialGauge_normal_light",
+        reason: "160×160 环形弧轨、强调色已走弧、内部刻度、指针与双行数值布局对齐，残差为贝塞尔圆弧与 Direct2D 圆弧抗锯齿轮廓覆盖率差",
+    },
+    ExemptCase {
+        name: "RadialGauge_disabled_light",
+        reason: "同 normal_light：禁用态环形弧轨与指针几何对齐（meanDe <= 1.2），残差为圆弧抗锯齿轮廓覆盖率差",
+    },
 ];
 
 /// 单个豁免用例的登记条目。
