@@ -39,3 +39,4 @@ Status: accepted
 
 - 下游宿主应用可将 80% 以上的渲染遮挡、纹理上屏与裁剪回归测试前移至 L3 无窗自动化门禁，大幅减少对 L4 真机人工测试的依赖。
 - `GLOSSARY.md` 与 `docs/architecture/03-扩展系统（subsystems）/无头验证与展台（verification-and-showcase）.md` 同步更新四级测试术语与能力边界。
+- **增量演进（见 ADR-0052）**：L2/L3 已由单窗原子驱动扩展为多窗虚拟桌面测试宿主（`VirtualDesktopHarness`）、有状态分阶段手势会话与虚拟平台拖拽/UIPI 契约模拟，L4 进一步收窄至真实双进程 UIPI 与原生 OS 边界。
