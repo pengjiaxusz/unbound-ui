@@ -9838,33 +9838,12 @@ impl<A: Application> AppRuntime<A> {
                         desc.rect = rect;
                     }
                     desc.z = entry.z_base.saturating_add(desc.z);
-                    let mut out = unbound_widgets::emit_image_with_assets(
+                    let out = unbound_widgets::emit_image_with_assets(
                         entry.key,
                         &desc,
                         state,
                         &self.asset_hub,
                     );
-                    let ext_alpha = if ext.opacity.is_finite() {
-                        ext.opacity.clamp(0.0, 1.0)
-                    } else {
-                        1.0
-                    };
-                    if ext_alpha < 1.0 {
-                        for primitive in &mut out.primitives {
-                            let scaled = (primitive.opacity() * ext_alpha).clamp(0.0, 1.0);
-                            primitive.z_and_opacity =
-                                GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), scaled);
-                        }
-                    }
-                    if let Some(darken) = make_blur_darken_primitive(
-                        draw_rect,
-                        ext.radius,
-                        ext.blur,
-                        desc.z.saturating_add(1),
-                        ext_alpha,
-                    ) {
-                        out.primitives.push(darken);
-                    }
                     self.collector.push(entry.key, out);
                 }
                 WidgetSpec::ProceduralGrid(desc) => {
@@ -9974,12 +9953,33 @@ impl<A: Application> AppRuntime<A> {
                     desc.interactive = ext.interactive;
                     desc.sample_uv = sample_uv;
                     desc.z = entry.z_base.saturating_add(ext.z);
-                    let out = unbound_widgets::emit_image_with_assets(
+                    let mut out = unbound_widgets::emit_image_with_assets(
                         entry.key,
                         &desc,
                         state,
                         &self.asset_hub,
                     );
+                    let ext_alpha = if ext.opacity.is_finite() {
+                        ext.opacity.clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    if ext_alpha < 1.0 {
+                        for primitive in &mut out.primitives {
+                            let scaled = (primitive.opacity() * ext_alpha).clamp(0.0, 1.0);
+                            primitive.z_and_opacity =
+                                GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), scaled);
+                        }
+                    }
+                    if let Some(darken) = make_blur_darken_primitive(
+                        draw_rect,
+                        ext.radius,
+                        ext.blur,
+                        desc.z.saturating_add(1),
+                        ext_alpha,
+                    ) {
+                        out.primitives.push(darken);
+                    }
                     let has_local_tf = (ext.rotation.abs() > 1e-6 && ext.rotation.is_finite())
                         || ext.flip_x
                         || ext.flip_y;
