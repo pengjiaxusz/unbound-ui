@@ -44,7 +44,7 @@ doctor *ARGS:
 # 示例：just showcase 或 just showcase -- --shot shot.png
 [windows]
 showcase *ARGS:
-    @bque run -- cargo build -p showcase
+    @bque run --observer -- cargo build -p showcase
     @& "{{CARGO_TARGET_DIR}}/debug/showcase.exe" {{ARGS}}
 [unix]
 showcase *ARGS:
