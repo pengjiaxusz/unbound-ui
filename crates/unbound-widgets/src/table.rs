@@ -710,12 +710,12 @@ pub fn emit_table(
         if state.is_selected(row.index) {
             if desc.gutter_width > 0.0 {
                 let sel_rect = Rect::new(
-                    draw_rect.origin.x + 2.0,
-                    draw_rect.origin.y + 2.0,
-                    (draw_rect.size.x - 4.0).max(0.0),
-                    (draw_rect.size.y - 4.0).max(0.0),
+                    draw_rect.origin.x + 1.0,
+                    draw_rect.origin.y + 1.0,
+                    (draw_rect.size.x - 2.0).max(0.0),
+                    (draw_rect.size.y - 2.0).max(0.0),
                 );
-                primitives.push(surface(sel_rect, 4.0, tokens.selected, desc.z + 1));
+                primitives.push(surface(sel_rect, 0.0, tokens.selected, desc.z + 1));
                 let pill_h = 16.0_f32.min((draw_rect.size.y - 6.0).max(0.0));
                 let pill_y = draw_rect.origin.y + (draw_rect.size.y - pill_h) * 0.5;
                 let pill_color = if control.disabled {
