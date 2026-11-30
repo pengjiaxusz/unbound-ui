@@ -33,6 +33,7 @@ mod tooltip_rich;
 mod transform_obb_rdrag;
 mod video_surface;
 mod viewport_3d;
+mod virtual_desktop_harness;
 mod workspace_acceptance_gates;
 mod workspace_live_drag;
 mod workspace_window_shell;
