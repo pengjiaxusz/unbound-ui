@@ -43,7 +43,7 @@ use crate::theme;
 /// 前 6 个是首批试点，其后 12 个为「基础输入与文本类」批次，再后 28 个为
 /// 「导航、浮层、集合与日期类」批次，后续包含补齐与扩展控件。
 /// 控件名统一使用 WinUI 3 官方规范名。
-pub const SUPPORTED_CONTROLS: [&str; 83] = [
+pub const SUPPORTED_CONTROLS: [&str; 86] = [
     // 首批试点（6）
     "Button",
     "CheckBox",
@@ -136,6 +136,10 @@ pub const SUPPORTED_CONTROLS: [&str; 83] = [
     "GridSplitter",
     "Shimmer",
     "ColorPalette",
+    // 第九批：社区复合控件（3：ImageCropper、TableView、DataGrid）
+    "ImageCropper",
+    "TableView",
+    "DataGrid",
 ];
 
 /// 把一个 WinUI 3 规范名解析为目录标识。
@@ -3756,6 +3760,26 @@ fn emit_case(
             push(scene, fixture.output);
             fixture.total_size
         }
+        "ImageCropper" => {
+            let fixture =
+                crate::parity_fixtures::emit_wct_image_cropper_fixture(NODE, rect, control, 700);
+            push(scene, fixture.output);
+            fixture.total_size
+        }
+        "TableView" => {
+            let fixture = crate::parity_fixtures::emit_community_table_view_fixture(
+                NODE, rect, control, text_ctx, 700,
+            );
+            push(scene, fixture.output);
+            fixture.total_size
+        }
+        "DataGrid" => {
+            let fixture = crate::parity_fixtures::emit_community_data_grid_fixture(
+                NODE, rect, control, text_ctx, 700,
+            );
+            push(scene, fixture.output);
+            fixture.total_size
+        }
         other => return Err(format!("unimplemented parity control: {other}")),
     };
 
@@ -4627,5 +4651,93 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_complex_community_controls_emit_and_match_catalog_cs() {
+        let complex_controls = [
+            (
+                "ImageCropper",
+                unbound_widgets::WidgetCatalogId::ImageCropper,
+            ),
+            ("TableView", unbound_widgets::WidgetCatalogId::Table),
+            ("DataGrid", unbound_widgets::WidgetCatalogId::DataGrid),
+        ];
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+        };
+        let bounds = Rect::new(0.0, 0.0, 360.0, 180.0);
+
+        for (name, expected_id) in complex_controls {
+            assert!(
+                SUPPORTED_CONTROLS.contains(&name),
+                "missing complex community control in SUPPORTED_CONTROLS: {name}"
+            );
+            assert_eq!(
+                catalog_id_for(name),
+                Some(expected_id),
+                "unexpected catalog_id_for({name})"
+            );
+            for state in ["normal", "disabled", "focused"] {
+                let case = ParityCase::new(name, state, "light");
+                let mut scene = Gallery::new();
+                let mut texture_quads = Vec::new();
+                let size = emit_case(&case, bounds, &mut scene, &mut text_ctx, &mut texture_quads)
+                    .expect("complex community parity fixture should emit cleanly");
+                assert!(size.x > 0.0 && size.y > 0.0, "{name} returned empty size");
+                assert!(
+                    !scene.primitives.is_empty(),
+                    "{name} in state {state} emitted no primitives"
+                );
+            }
+        }
+
+        // 核验 SUPPORTED_CONTROLS 与 tools/winui-reference/Catalog.cs 中的 ControlNameList 1:1 匹配。
+        let catalog_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/winui-reference/Catalog.cs");
+        let catalog_src = std::fs::read_to_string(&catalog_path)
+            .expect("failed to read tools/winui-reference/Catalog.cs");
+        let start = catalog_src
+            .find("ControlNameList =")
+            .expect("ControlNameList declaration not found in Catalog.cs");
+        let body_start = catalog_src[start..]
+            .find('{')
+            .map(|offset| start + offset + 1)
+            .expect("ControlNameList opening brace not found");
+        let body_end = catalog_src[body_start..]
+            .find("};")
+            .map(|offset| body_start + offset)
+            .expect("ControlNameList closing brace not found");
+        let mut cs_names = Vec::new();
+        for line in catalog_src[body_start..body_end].lines() {
+            let code = line.split("//").next().unwrap_or("");
+            let mut rest = code;
+            while let Some(open) = rest.find('"') {
+                let after = &rest[open + 1..];
+                if let Some(close) = after.find('"') {
+                    cs_names.push(after[..close].to_owned());
+                    rest = &after[close + 1..];
+                } else {
+                    break;
+                }
+            }
+        }
+        let mut cs_sorted = cs_names;
+        cs_sorted.sort();
+        let mut rs_sorted: Vec<String> = SUPPORTED_CONTROLS
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        rs_sorted.sort();
+        assert_eq!(
+            rs_sorted, cs_sorted,
+            "SUPPORTED_CONTROLS must match Catalog.cs ControlNameList 1:1"
+        );
     }
 }

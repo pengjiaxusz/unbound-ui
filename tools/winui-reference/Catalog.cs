@@ -13,10 +13,13 @@ using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Markup;
 using Windows.UI;
-// SettingsCard / SettingsExpander 的参考真源来自 Community Toolkit，而不是手写模板。
+// SettingsCard / SettingsExpander 与 WCT 8.x 社区控件的参考真源来自 Community Toolkit，而不是手写模板。
 using CommunityToolkit.WinUI.Controls;
+// TableView 与 DataGrid 的真机参考载体来自原生 WinUI 3 开源数据表包 WinUI.TableView。
+using WinUI.TableView;
 
 namespace WinUiReference;
 
@@ -182,6 +185,8 @@ internal static class Catalog
         "WrapPanel", "StaggeredPanel", "TokenizingTextBox", "RangeSelector",
         "RadialGauge", "HeaderedContentControl", "GridSplitter", "Shimmer",
         "ColorPalette",
+        // 第八批：社区复合控件（3：ImageCropper、TableView、DataGrid）
+        "ImageCropper", "TableView", "DataGrid",
     };
 
     private static readonly string[] ImplementedStateList =
@@ -254,7 +259,7 @@ internal static class Catalog
             "HyperlinkButton" or "RepeatButton" or "DropDownButton" or "ToggleSplitButton" or
             "WrapPanel" or "StaggeredPanel" or "TokenizingTextBox" or "RangeSelector" or
             "RadialGauge" or "HeaderedContentControl" or "GridSplitter" or "Shimmer" or
-            "ColorPalette";
+            "ColorPalette" or "ImageCropper" or "TableView" or "DataGrid";
     }
 
     /// <summary>
@@ -1849,6 +1854,40 @@ internal static class Catalog
                     return true;
                 }
 
+            // ------------------------------------------------------------------
+            // 第八批：社区复合控件（3）
+            // ------------------------------------------------------------------
+
+            case "ImageCropper":
+                // 使用纯内存生成的确定性 280x180 WriteableBitmap，避免任何外部文件或网络依赖。
+                element = new ImageCropper
+                {
+                    Width = 280,
+                    Height = 180,
+                    CropShape = CropShape.Rectangular,
+                    ThumbPlacement = ThumbPlacement.All,
+                    Source = CreateDeterministicImageSource(280, 180),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+
+            case "TableView":
+                // 使用 WinUI.TableView 行选区 + 水平网格线模式，与 Rust 侧 emit_table 配方 1:1 对齐。
+                element = CreateTableViewReference(
+                    TableViewGridLinesVisibility.Horizontal,
+                    TableViewSelectionUnit.Row);
+                return true;
+
+            case "DataGrid":
+                // CommunityToolkit.WinUI.UI.Controls.DataGrid 仅停留在 WCT 7.1.2（net5.0 / WindowsAppSDK 1.0），
+                // WCT 8.x 未发布兼容 .NET 8 / WindowsAppSDK 1.8 的 DataGrid 包；
+                // 因此使用原生 WinUI 3 数据表控件 WinUI.TableView（单元格选区 + 全网格线模式）作为真机参考载体。
+                element = CreateTableViewReference(
+                    TableViewGridLinesVisibility.All,
+                    TableViewSelectionUnit.Cell);
+                return true;
+
             default:
                 return false;
         }
@@ -2017,4 +2056,74 @@ internal static class Catalog
         stream.Write(pixels, 0, pixels.Length);
         return bmp;
     }
+
+    /// <summary>
+    /// 构造确定性的 WinUI.TableView 参考实例（360×140、3 列 × 3 行、首行选中），
+    /// 供 TableView 与 DataGrid 配方共享，确保无外部数据源依赖且尺寸/文案与 Rust 侧一致。
+    /// </summary>
+    private static TableView CreateTableViewReference(
+        TableViewGridLinesVisibility gridLines,
+        TableViewSelectionUnit selectionUnit)
+    {
+        var table = new TableView
+        {
+            Width = 360,
+            Height = 140,
+            AutoGenerateColumns = false,
+            IsReadOnly = true,
+            CanSortColumns = false,
+            CanFilterColumns = false,
+            ShowExportOptions = false,
+            CornerButtonMode = TableViewCornerButtonMode.None,
+            SelectionMode = ListViewSelectionMode.Single,
+            SelectionUnit = selectionUnit,
+            GridLinesVisibility = gridLines,
+            HeaderRowHeight = 32,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        table.Columns.Add(new TableViewTextColumn
+        {
+            Header = "Name",
+            Width = new GridLength(120),
+            Binding = new Binding { Path = new PropertyPath(nameof(ParityTableRow.Name)) },
+        });
+        table.Columns.Add(new TableViewTextColumn
+        {
+            Header = "Role",
+            Width = new GridLength(120),
+            Binding = new Binding { Path = new PropertyPath(nameof(ParityTableRow.Role)) },
+        });
+        table.Columns.Add(new TableViewTextColumn
+        {
+            Header = "Status",
+            Width = new GridLength(120),
+            Binding = new Binding { Path = new PropertyPath(nameof(ParityTableRow.Status)) },
+        });
+        table.ItemsSource = new[]
+        {
+            new ParityTableRow("Alice", "Designer", "Active"),
+            new ParityTableRow("Bob", "Engineer", "Review"),
+            new ParityTableRow("Carol", "Manager", "Ready"),
+        };
+        table.SelectedIndex = 0;
+        return table;
+    }
+}
+
+/// <summary>供 WinUI.TableView XAML 反射绑定使用的公开确定性行数据模型。</summary>
+public sealed class ParityTableRow
+{
+    public ParityTableRow(string name, string role, string status)
+    {
+        Name = name;
+        Role = role;
+        Status = status;
+    }
+
+    public string Name { get; }
+
+    public string Role { get; }
+
+    public string Status { get; }
 }

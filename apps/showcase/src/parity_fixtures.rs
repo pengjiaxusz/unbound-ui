@@ -8,11 +8,13 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::primitive;
 use unbound_widgets::{
-    emit_color_swatch, emit_headered_content, emit_masonry, emit_radial_gauge, emit_range_selector,
-    emit_skeleton, emit_split_pane, emit_tag_input, layout_tags, AlignX, AlignY, ColorSwatchDesc,
-    ControlState, HeaderedContentDesc, MasonryDesc, MasonryItem, RadialGaugeDesc,
+    emit_color_swatch, emit_data_grid, emit_headered_content, emit_image_cropper, emit_masonry,
+    emit_radial_gauge, emit_range_selector, emit_skeleton, emit_split_pane, emit_table,
+    emit_tag_input, layout_tags, AlignX, AlignY, ColorSwatchDesc, ColumnSpec, ControlState,
+    DataGridDesc, HeaderedContentDesc, ImageCropperDesc, MasonryDesc, MasonryItem, RadialGaugeDesc,
     RangeSelectorDesc, SkeletonDesc, SkeletonState, SplitPaneDesc, SplitPaneState, SplitPaneTokens,
-    TagInputDesc, TagInputState, TextCtx, WidgetOutput, WrapDesc, SWATCH_GAP, SWATCH_SIZE,
+    TableDesc, TableRow, TableState, TagInputDesc, TagInputState, TextCtx, WidgetOutput, WrapDesc,
+    SWATCH_GAP, SWATCH_SIZE,
 };
 
 pub use unbound_widgets::slot_fixture::*;
@@ -522,5 +524,212 @@ pub fn emit_wct_color_palette_fixture(
     CommunityFixtureOutput {
         output: out,
         total_size: Vec2::new(intrinsic_w, intrinsic_h),
+    }
+}
+
+/// 社区复合数据表共享的确定性列名与行数据（与 `Catalog.cs` 的 `CreateTableViewReference` 严格一致）。
+const PARITY_TABLE_HEADERS: [&str; 3] = ["Name", "Role", "Status"];
+const PARITY_TABLE_ROWS: [[&str; 3]; 3] = [
+    ["Alice", "Designer", "Active"],
+    ["Bob", "Engineer", "Review"],
+    ["Carol", "Manager", "Ready"],
+];
+
+/// 构造 `ImageCropper`（对应 `ImageCropperDesc` / `emit_image_cropper`）确定性 Parity 夹具。
+///
+/// 对齐 `Catalog.cs`：280×180 矩形裁剪区域与 8 枚角/边手柄。
+#[must_use]
+pub fn emit_wct_image_cropper_fixture(
+    node: u64,
+    rect: Rect,
+    control: ControlState,
+    z: u16,
+) -> CommunityFixtureOutput {
+    let width = if rect.width() > 0.0 {
+        rect.width()
+    } else {
+        280.0
+    };
+    let height = if rect.height() > 0.0 {
+        rect.height()
+    } else {
+        180.0
+    };
+    let cropper_rect = Rect::new(rect.origin.x, rect.origin.y, width, height);
+    let mut desc = ImageCropperDesc::new(cropper_rect).disabled(control.disabled);
+    desc.label = "ImageCropper".to_owned();
+    desc.z = z;
+    let out = emit_image_cropper(node, &desc, control, &mut []);
+    CommunityFixtureOutput {
+        output: out,
+        total_size: Vec2::new(width, height),
+    }
+}
+
+/// 构造 `TableView`（对应 `TableDesc` / `emit_table`）确定性 Parity 夹具。
+///
+/// 对齐 `Catalog.cs`：360×140 容器、32px 表头与行高、3 列（`Name` / `Role` / `Status`）× 3 行、首行选中。
+#[must_use]
+pub fn emit_community_table_view_fixture(
+    node: u64,
+    rect: Rect,
+    control: ControlState,
+    text_ctx: &mut TextCtx<'_>,
+    z: u16,
+) -> CommunityFixtureOutput {
+    let width = if rect.width() > 0.0 {
+        rect.width()
+    } else {
+        360.0
+    };
+    let height = if rect.height() > 0.0 {
+        rect.height()
+    } else {
+        140.0
+    };
+    let table_rect = Rect::new(rect.origin.x, rect.origin.y, width, height);
+    let col_w = (width / PARITY_TABLE_HEADERS.len() as f32).max(48.0);
+    let columns: Vec<ColumnSpec> = PARITY_TABLE_HEADERS
+        .iter()
+        .map(|title| ColumnSpec::new(*title, col_w))
+        .collect();
+    let mut desc = TableDesc::new(table_rect, columns).with_label("TableView");
+    desc.striped = false;
+    desc.z = z;
+
+    let mut state = TableState::new();
+    state.set_row_count(PARITY_TABLE_ROWS.len());
+    state.select_row(0);
+
+    let mut header_glyphs = Vec::new();
+    for (col_idx, title) in PARITY_TABLE_HEADERS.iter().enumerate() {
+        if let Some(col_rect) = desc.column_rect(col_idx) {
+            let label_rect = Rect::new(
+                col_rect.origin.x + 12.0,
+                col_rect.origin.y,
+                (col_rect.width() - 24.0).max(1.0),
+                col_rect.height(),
+            );
+            header_glyphs.extend(text_ctx.shape_line(
+                title,
+                label_rect,
+                13.0,
+                600,
+                AlignX::Left,
+                AlignY::Middle,
+            ));
+        }
+    }
+
+    let mut row_glyph_storage: Vec<Vec<unbound_text::GlyphQuad>> =
+        Vec::with_capacity(PARITY_TABLE_ROWS.len());
+    for (row_idx, cells) in PARITY_TABLE_ROWS.iter().enumerate() {
+        let row_rect = desc.row_rect(row_idx, 0.0);
+        let mut glyphs = Vec::new();
+        for (col_idx, text) in cells.iter().enumerate() {
+            let cell_x = desc.rect.origin.x + desc.column_x(col_idx);
+            let cell_w = desc.columns[col_idx].width;
+            let cell_rect = Rect::new(
+                cell_x + 12.0,
+                row_rect.origin.y,
+                (cell_w - 24.0).max(1.0),
+                row_rect.height(),
+            );
+            glyphs.extend(text_ctx.shape_line(
+                text,
+                cell_rect,
+                13.0,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+            ));
+        }
+        row_glyph_storage.push(glyphs);
+    }
+
+    let rows: Vec<TableRow<'_>> = row_glyph_storage
+        .iter()
+        .enumerate()
+        .map(|(index, glyphs)| TableRow { index, glyphs })
+        .collect();
+
+    let out = emit_table(node, &desc, &state, &rows, &header_glyphs, control);
+    CommunityFixtureOutput {
+        output: out,
+        total_size: Vec2::new(width, height),
+    }
+}
+
+/// 构造 `DataGrid`（对应 `DataGridDesc` / `emit_data_grid`）确定性 Parity 夹具。
+///
+/// 对齐 `Catalog.cs`：360×140 容器、表头行 + 3 行 × 3 列固定单元格矩阵，首个数据单元格 `(1, 0)` 激活。
+#[must_use]
+pub fn emit_community_data_grid_fixture(
+    node: u64,
+    rect: Rect,
+    control: ControlState,
+    text_ctx: &mut TextCtx<'_>,
+    z: u16,
+) -> CommunityFixtureOutput {
+    let width = if rect.width() > 0.0 {
+        rect.width()
+    } else {
+        360.0
+    };
+    let height = if rect.height() > 0.0 {
+        rect.height()
+    } else {
+        140.0
+    };
+    let grid_rect = Rect::new(rect.origin.x, rect.origin.y, width, height);
+    let col_w = (width / PARITY_TABLE_HEADERS.len() as f32).max(48.0);
+    let columns: Vec<ColumnSpec> = PARITY_TABLE_HEADERS
+        .iter()
+        .map(|title| ColumnSpec::new(*title, col_w))
+        .collect();
+
+    let mut cells: Vec<Vec<String>> = Vec::with_capacity(1 + PARITY_TABLE_ROWS.len());
+    cells.push(
+        PARITY_TABLE_HEADERS
+            .iter()
+            .map(|h| (*h).to_owned())
+            .collect(),
+    );
+    for row in &PARITY_TABLE_ROWS {
+        cells.push(row.iter().map(|cell| (*cell).to_owned()).collect());
+    }
+
+    let mut desc = DataGridDesc::new(grid_rect, (1, 0), false)
+        .with_columns(columns)
+        .with_cells(cells);
+    desc.label = "DataGrid".to_owned();
+    desc.z = z;
+
+    let mut label_glyphs = Vec::new();
+    for (r, row) in desc.cells.iter().enumerate() {
+        let weight = if r == 0 { 600 } else { 400 };
+        for (c, text) in row.iter().enumerate() {
+            let cell_rect = desc.cell_rect(r, c);
+            let text_rect = Rect::new(
+                cell_rect.origin.x + 8.0,
+                cell_rect.origin.y,
+                (cell_rect.width() - 16.0).max(1.0),
+                cell_rect.height(),
+            );
+            label_glyphs.extend(text_ctx.shape_line(
+                text,
+                text_rect,
+                13.0,
+                weight,
+                AlignX::Left,
+                AlignY::Middle,
+            ));
+        }
+    }
+
+    let out = emit_data_grid(node, &desc, control, &label_glyphs);
+    CommunityFixtureOutput {
+        output: out,
+        total_size: Vec2::new(width, height),
     }
 }
