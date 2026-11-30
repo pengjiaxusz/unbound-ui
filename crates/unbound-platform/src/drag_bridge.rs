@@ -410,6 +410,18 @@ impl InProcessFileDragSession {
         Some(route)
     }
 
+    /// 经可注入的 [`PlatformDragProbe`] 探测当前坐标顶层窗口并更新直通路由。
+    pub fn update_pointer_with_probe<P: PlatformDragProbe + ?Sized>(
+        &mut self,
+        probe: &P,
+        cursor_screen: (i32, i32),
+        modifiers: Modifiers,
+        filter: &ZOrderProbeFilter,
+    ) -> Option<InProcessDragRoute> {
+        let z_hit = probe.probe_topmost_window_at_point(cursor_screen.0, cursor_screen.1, filter);
+        self.update_pointer(cursor_screen, modifiers, &z_hit)
+    }
+
     /// 同步上层 `HoldGate` 武装状态（例如按住修饰键切换复制/移动预览时防止过早切出）。
     pub fn set_hold_gate_armed(&mut self, armed: bool) {
         self.hold_gate_armed = armed;
@@ -729,7 +741,115 @@ impl ElevatedDropHoverPoller {
             (None, None) => ElevatedHoverTransition::None,
         }
     }
+
+    /// 经可注入的 [`PlatformDragProbe`] 采样全局左键与 Z 序命中，并推进一次非侵入式悬停轮询。
+    pub fn step_with_probe<P: PlatformDragProbe + ?Sized>(
+        &mut self,
+        probe: &P,
+        now: Instant,
+        gate: ElevatedHoverPollGate,
+        filter: &ZOrderProbeFilter,
+    ) -> ElevatedHoverTransition {
+        let (left_button_down, cursor_over_app_window, cursor_screen) =
+            probe.sample_elevated_drag_hover(filter);
+        self.step(ElevatedHoverSample {
+            now,
+            gate,
+            left_button_down,
+            cursor_over_app_window,
+            cursor_screen,
+        })
+    }
 }
+
+/// 可注入的高层平台拖拽权限、Z 序与悬停探测接缝（ADR-0052）。
+///
+/// 生产环境使用 [`NativePlatformDragProbe`] 透传系统原生查询；
+/// 无窗虚拟桌面宿主与跨权限测试使用 [`VirtualPlatformDnD`] 编程注入权限、光标、
+/// 第三方遮挡窗与外部目标反馈，在不依赖真实 OS 窗口的前提下全链路驱动 `drag_bridge`。
+pub trait PlatformDragProbe: Send + Sync {
+    /// 查询当前进程是否以管理员权限运行。
+    fn current_process_elevation(&self) -> ProcessElevationLevel;
+
+    /// 查询当前进程的强制完整性级别。
+    fn current_process_integrity(&self) -> ProcessIntegrityLevel;
+
+    /// 探测指定屏幕物理坐标处的最顶层有效实体窗口（防穿透第三方遮挡窗）。
+    fn probe_topmost_window_at_point(
+        &self,
+        screen_x: i32,
+        screen_y: i32,
+        filter: &ZOrderProbeFilter,
+    ) -> ZOrderHitTarget;
+
+    /// 执行一次跨程序外拖外部目标探测（采样目标窗口、进程名、禁止光标与 UIPI 完整性级别）。
+    fn probe_external_drag_feedback(
+        &self,
+        cursor_screen: (i32, i32),
+        source_integrity: ProcessIntegrityLevel,
+        negotiated_effect: FileDragEffect,
+        filter: &ZOrderProbeFilter,
+    ) -> ExternalDragFeedback;
+
+    /// 管理员模式下执行一次只读非侵入式全局左键与 Z 序采样。
+    ///
+    /// 返回 `(left_button_down, hovered_app_hwnd, cursor_screen)`。
+    fn sample_elevated_drag_hover(
+        &self,
+        filter: &ZOrderProbeFilter,
+    ) -> (bool, Option<isize>, (i32, i32));
+
+    /// 按当前进程权限计算跨程序拖入通道策略（默认透传 [`select_inbound_drop_strategy`]）。
+    fn inbound_drop_strategy(&self) -> InboundDropStrategy {
+        select_inbound_drop_strategy(self.current_process_elevation())
+    }
+}
+
+/// 生产环境默认平台拖拽探测实现，100% 透传现有原生平台查询函数（零回归）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativePlatformDragProbe;
+
+impl PlatformDragProbe for NativePlatformDragProbe {
+    fn current_process_elevation(&self) -> ProcessElevationLevel {
+        current_process_elevation()
+    }
+
+    fn current_process_integrity(&self) -> ProcessIntegrityLevel {
+        current_process_integrity()
+    }
+
+    fn probe_topmost_window_at_point(
+        &self,
+        screen_x: i32,
+        screen_y: i32,
+        filter: &ZOrderProbeFilter,
+    ) -> ZOrderHitTarget {
+        crate::z_order::probe_topmost_window_at_point(screen_x, screen_y, filter)
+    }
+
+    fn probe_external_drag_feedback(
+        &self,
+        cursor_screen: (i32, i32),
+        source_integrity: ProcessIntegrityLevel,
+        negotiated_effect: FileDragEffect,
+        filter: &ZOrderProbeFilter,
+    ) -> ExternalDragFeedback {
+        probe_external_drag_feedback(cursor_screen, source_integrity, negotiated_effect, filter)
+    }
+
+    fn sample_elevated_drag_hover(
+        &self,
+        filter: &ZOrderProbeFilter,
+    ) -> (bool, Option<isize>, (i32, i32)) {
+        sample_elevated_drag_hover(filter)
+    }
+}
+
+pub use crate::virtual_dnd::{
+    evaluate_drag_interrupt, PlatformDragCategory, PlatformDragInterrupt,
+    PlatformDragInterruptAction, VirtualExternalDropEvent, VirtualExternalTarget,
+    VirtualPlatformDnD, VIRTUAL_EXTERNAL_OCCLUDER_HWND, VIRTUAL_EXTERNAL_OCCLUDER_PID,
+};
 
 /// 查询当前进程是否以管理员权限运行（非 Windows 返回 [`ProcessElevationLevel::Unknown`]）。
 #[must_use]
