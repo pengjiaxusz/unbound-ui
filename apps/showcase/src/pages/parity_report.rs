@@ -82,8 +82,114 @@ pub const CASE_ROW_BASE: u16 = 1_000;
 const TOOLBAR_HEIGHT: f32 = 96.0;
 const TOOLBAR_GAP: f32 = 12.0;
 const SPLIT_GAP: f32 = 12.0;
+const LIST_PAD: f32 = 8.0;
 const LIST_ROW_H: f32 = 52.0;
 const LIST_ROW_GAP: f32 = 6.0;
+/// 左侧用例列表可视滚动条轨道宽度。
+const LIST_SCROLLBAR_W: f32 = 6.0;
+/// 滚动条轨道右侧距列表卡片内边缘的距离。
+const LIST_SCROLLBAR_INSET_RIGHT: f32 = 5.0;
+/// 列表行右侧与滚动条轨道之间的水平间距。
+const LIST_SCROLLBAR_GAP: f32 = 5.0;
+/// 左侧列表滚动条滑块最小高度。
+const LIST_SCROLLBAR_MIN_THUMB: f32 = 24.0;
+
+/// 左侧用例列表可视滚动条几何信息，供绘制与指针拖拽/轨道点击共用。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ParityListScrollbar {
+    /// 可见滚动轨道矩形。
+    pub track: Rect,
+    /// 扩大后的指针命中热区（更易抓取且停留在列表面板内）。
+    pub hit_rect: Rect,
+    /// 滑块高度。
+    pub thumb_h: f32,
+    /// 最大合法纵向滚动偏移。
+    pub max_scroll: f32,
+}
+
+impl ParityListScrollbar {
+    /// 根据当前滚动偏移返回滑块顶部 Y 坐标。
+    #[must_use]
+    pub fn thumb_top(&self, scroll: f32) -> f32 {
+        let t = if self.max_scroll > 0.0 {
+            (scroll / self.max_scroll).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.track.origin.y + (self.track.size.y - self.thumb_h) * t
+    }
+
+    /// 根据当前滚动偏移返回滑块绘制矩形。
+    #[must_use]
+    pub fn thumb_rect(&self, scroll: f32) -> Rect {
+        Rect::new(
+            self.track.origin.x,
+            self.thumb_top(scroll),
+            self.track.size.x,
+            self.thumb_h,
+        )
+    }
+
+    /// 根据滑块顶部 Y 坐标反算钳位后的滚动偏移。
+    #[must_use]
+    pub fn scroll_for(&self, thumb_top: f32) -> f32 {
+        let span = (self.track.size.y - self.thumb_h).max(1.0);
+        let t = ((thumb_top - self.track.origin.y) / span).clamp(0.0, 1.0);
+        t * self.max_scroll
+    }
+}
+
+/// 计算给定数量用例在左侧列表中的内容总高度。
+#[must_use]
+pub fn list_content_height(case_count: usize) -> f32 {
+    if case_count == 0 {
+        0.0
+    } else {
+        case_count as f32 * LIST_ROW_H + case_count.saturating_sub(1) as f32 * LIST_ROW_GAP
+    }
+}
+
+/// 计算左侧列表扣除上下内边距后的可视高度。
+#[must_use]
+pub fn list_viewport_height(pane: Rect) -> f32 {
+    (pane.size.y - LIST_PAD * 2.0).max(0.0)
+}
+
+/// 计算左侧列表最大合法纵向滚动距离。
+#[must_use]
+pub fn list_max_scroll(pane: Rect, case_count: usize) -> f32 {
+    (list_content_height(case_count) - list_viewport_height(pane)).max(0.0)
+}
+
+/// 计算左侧用例列表可视滚动条几何信息；内容未溢出时返回 `None`。
+#[must_use]
+pub fn list_scrollbar_geometry(pane: Rect, case_count: usize) -> Option<ParityListScrollbar> {
+    let viewport_h = list_viewport_height(pane);
+    let content_h = list_content_height(case_count);
+    let max_scroll = (content_h - viewport_h).max(0.0);
+    if max_scroll <= 1.0 || viewport_h <= 1.0 {
+        return None;
+    }
+    let track = Rect::new(
+        pane.max().x - LIST_SCROLLBAR_INSET_RIGHT - LIST_SCROLLBAR_W,
+        pane.origin.y + LIST_PAD,
+        LIST_SCROLLBAR_W,
+        viewport_h,
+    );
+    let hit_w = 14.0_f32.min(pane.size.x);
+    let hit_x = (track.origin.x - 4.0)
+        .max(pane.origin.x)
+        .min(pane.max().x - hit_w);
+    let hit_rect = Rect::new(hit_x, track.origin.y, hit_w, track.size.y);
+    let thumb_h = (track.size.y * viewport_h / content_h.max(1.0))
+        .clamp(LIST_SCROLLBAR_MIN_THUMB, track.size.y);
+    Some(ParityListScrollbar {
+        track,
+        hit_rect,
+        thumb_h,
+        max_scroll,
+    })
+}
 
 /// 兼容布局树调用：返回检视台在给定容器下的最小推荐高度。
 #[must_use]
@@ -310,6 +416,8 @@ pub struct ParityInspectorState {
     pub curtain_stage_rect: core::cell::Cell<Option<Rect>>,
     /// 最近一帧左侧用例列表视口矩形，用于滚轮独立滚动。
     pub list_pane_rect: core::cell::Cell<Option<Rect>>,
+    /// 最近一帧左侧用例列表滚动条几何信息，用于拖拽与轨道点击跳转。
+    pub list_scrollbar: core::cell::Cell<Option<ParityListScrollbar>>,
 }
 
 impl Default for ParityInspectorState {
@@ -330,6 +438,7 @@ impl Default for ParityInspectorState {
             initialized_for_report: false,
             curtain_stage_rect: core::cell::Cell::new(None),
             list_pane_rect: core::cell::Cell::new(None),
+            list_scrollbar: core::cell::Cell::new(None),
         }
     }
 }
@@ -406,10 +515,15 @@ impl ParityInspectorState {
             if row_top < self.list_scroll {
                 self.list_scroll = row_top;
             } else if let Some(pane) = self.list_pane_rect.get() {
+                let viewport_h = list_viewport_height(pane);
                 let row_bottom = row_top + LIST_ROW_H;
-                if row_bottom > self.list_scroll + pane.size.y {
-                    self.list_scroll = (row_bottom - pane.size.y).max(0.0);
+                if row_bottom > self.list_scroll + viewport_h {
+                    self.list_scroll = (row_bottom - viewport_h).max(0.0);
                 }
+            }
+            if let Some(pane) = self.list_pane_rect.get() {
+                let max_scroll = list_max_scroll(pane, filtered.len());
+                self.list_scroll = self.list_scroll.clamp(0.0, max_scroll);
             }
             return true;
         }
@@ -699,6 +813,7 @@ pub fn draw_inspector(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect)
     let zh = state.locale.is_zh();
     state.parity_inspector.curtain_stage_rect.set(None);
     state.parity_inspector.list_pane_rect.set(None);
+    state.parity_inspector.list_scrollbar.set(None);
 
     let Some(report) = state.demo.parity_report.as_ref() else {
         draw_empty_card(
@@ -751,7 +866,7 @@ pub fn draw_inspector(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect)
 
     // 2. 主从分栏主体（左侧紧凑用例列表 + 右侧大尺寸检视舞台）
     let body_top = toolbar.max().y + TOOLBAR_GAP;
-    let body_h = (rect.max().y - body_top).max(380.0);
+    let body_h = (rect.max().y - body_top).max(120.0);
     let left_w = (rect.size.x * 0.30)
         .clamp(228.0, 330.0)
         .min((rect.size.x - 280.0).max(180.0));
@@ -1117,15 +1232,22 @@ fn draw_master_list(
         .unwrap_or(filtered[0]);
 
     let inner = Rect::new(
-        rect.origin.x + 8.0,
-        rect.origin.y + 8.0,
-        rect.size.x - 16.0,
-        rect.size.y - 16.0,
+        rect.origin.x + LIST_PAD,
+        rect.origin.y + LIST_PAD,
+        (rect.size.x - LIST_PAD * 2.0).max(0.0),
+        (rect.size.y - LIST_PAD * 2.0).max(0.0),
     );
+    let scrollbar = list_scrollbar_geometry(rect, filtered.len());
+    inspector.list_scrollbar.set(scrollbar);
+    let scroll = scrollbar.map_or(0.0, |bar| inspector.list_scroll.clamp(0.0, bar.max_scroll));
+    let row_w = match scrollbar {
+        Some(bar) => (bar.track.origin.x - LIST_SCROLLBAR_GAP - inner.origin.x).max(40.0),
+        None => inner.size.x,
+    };
     canvas.begin_clip(inner);
-    let mut y = inner.origin.y - inspector.list_scroll;
+    let mut y = inner.origin.y - scroll;
     for (pos, &case_idx) in filtered.iter().enumerate() {
-        let row = Rect::new(inner.origin.x, y, inner.size.x, LIST_ROW_H);
+        let row = Rect::new(inner.origin.x, y, row_w, LIST_ROW_H);
         y += LIST_ROW_H + LIST_ROW_GAP;
         if row.max().y < inner.origin.y - 4.0 || row.origin.y > inner.max().y + 4.0 {
             continue;
@@ -1212,6 +1334,33 @@ fn draw_master_list(
         );
     }
     canvas.end_clip();
+
+    if let Some(bar) = scrollbar {
+        let bar_node = target::id(Target::ParityListScrollbar);
+        let visual = canvas.visual(bar_node, false);
+        let thumb_fill = if visual.is_pressed() {
+            palette.primary_pressed
+        } else if visual.is_hovered() {
+            palette.primary_hover
+        } else {
+            palette.primary
+        };
+        canvas.rect(bar.track, 3.0, palette.control_track, 0, 0.0, 0.0);
+        canvas.rect(bar.thumb_rect(scroll), 3.0, thumb_fill, 0, 0.0, 0.0);
+        canvas.control(
+            bar_node,
+            bar.hit_rect,
+            Role::ScrollBar,
+            if zh {
+                "用例列表滚动条"
+            } else {
+                "Parity case list scrollbar"
+            },
+            CursorKind::Pointer,
+            false,
+            false,
+        );
+    }
 
     Some(selected_idx)
 }
@@ -1434,7 +1583,7 @@ fn draw_detail_stage(
         rect.origin.x + 16.0,
         ctrl_y + 38.0,
         rect.size.x - 32.0,
-        (rect.max().y - (ctrl_y + 38.0) - 16.0).max(200.0),
+        (rect.max().y - (ctrl_y + 38.0) - 16.0).max(80.0),
     );
     match inspector.view_mode {
         ParityViewMode::SideBySide => draw_side_by_side(canvas, state, case, stage, zh),
@@ -1453,7 +1602,7 @@ fn draw_side_by_side(
     let palette = *canvas.palette;
     let gap = 10.0;
     let col_w = (stage.size.x - gap * 2.0) / 3.0;
-    let img_h = (stage.size.y - 24.0).max(120.0);
+    let img_h = (stage.size.y - 24.0).max(60.0);
     let zoom = f32::from(state.parity_inspector.zoom.max(1));
     let captions = [
         if zh {
@@ -1501,7 +1650,7 @@ fn draw_curtain_view(
         stage.origin.x,
         stage.origin.y,
         stage.size.x,
-        (stage.size.y - 24.0).max(160.0),
+        (stage.size.y - 24.0).max(60.0),
     );
     inspector.curtain_stage_rect.set(Some(frame));
 
@@ -1616,7 +1765,7 @@ fn draw_overlay_view(
         stage.origin.x,
         stage.origin.y,
         stage.size.x,
-        (stage.size.y - 24.0).max(160.0),
+        (stage.size.y - 24.0).max(60.0),
     );
     canvas.rect(frame, 10.0, palette.stage_bg, palette.stage_grid, 1.0, 0.0);
 
@@ -1938,5 +2087,73 @@ mod tests {
         let cases = parse_cases(json);
         assert_eq!(cases.len(), 1);
         assert_eq!(cases[0].status, ParityStatus::Pass);
+    }
+
+    #[test]
+    fn list_scrollbar_geometry_handles_non_overflow_and_clamps_scroll() {
+        let pane = Rect::new(20.0, 120.0, 280.0, 320.0);
+        assert!(list_scrollbar_geometry(pane, 0).is_none());
+        assert!(list_scrollbar_geometry(pane, 4).is_none());
+
+        let bar =
+            list_scrollbar_geometry(pane, 24).expect("overflowing list should have scrollbar");
+        assert!(bar.max_scroll > 0.0);
+        assert!(bar.thumb_h >= LIST_SCROLLBAR_MIN_THUMB);
+        assert!(bar.hit_rect.origin.x >= pane.origin.x);
+        assert!(bar.hit_rect.max().x <= pane.max().x);
+        assert!((bar.thumb_top(0.0) - bar.track.origin.y).abs() < 1e-3);
+        let bottom_thumb = bar.thumb_rect(bar.max_scroll);
+        assert!((bottom_thumb.max().y - bar.track.max().y).abs() < 1e-3);
+        assert_eq!(bar.scroll_for(bar.track.origin.y - 50.0), 0.0);
+        assert!((bar.scroll_for(bar.track.max().y + 50.0) - bar.max_scroll).abs() < 1e-3);
+    }
+
+    #[test]
+    fn step_selection_syncs_and_clamps_list_scroll() {
+        let cases: Vec<ParityCase> = (0..20)
+            .map(|i| ParityCase {
+                name: format!("Control_{i:02}_dark"),
+                control: format!("Control{i:02}"),
+                state: "normal".into(),
+                theme: "dark".into(),
+                backdrop: "solid".into(),
+                mean_de: 2.0 + i as f32 * 0.1,
+                p95_de: 4.0,
+                p99_de: 5.0,
+                over_limit_ratio: 0.05,
+                intrinsic_matches: true,
+                cache_hit: false,
+                bbox_delta: [0; 4],
+                status: ParityStatus::Fail,
+                images: [None; 3],
+                image_keys: [0; 3],
+            })
+            .collect();
+        let report = ParityReport {
+            passed: 0,
+            failed: cases.len(),
+            invalid: 0,
+            exempt: 0,
+            cache_hits: 0,
+            cases,
+            error: None,
+            hint: String::new(),
+        };
+        let pane = Rect::new(0.0, 0.0, 260.0, 240.0);
+        let max_scroll = list_max_scroll(pane, report.cases.len());
+        let mut inspector = ParityInspectorState::default();
+        inspector.list_pane_rect.set(Some(pane));
+
+        for _ in 0..19 {
+            assert!(inspector.step_selection(&report, "", 1));
+            assert!(inspector.list_scroll >= 0.0);
+            assert!(inspector.list_scroll <= max_scroll + 1e-3);
+        }
+        assert!(inspector.list_scroll > 0.0);
+
+        for _ in 0..19 {
+            assert!(inspector.step_selection(&report, "", -1));
+        }
+        assert!((inspector.list_scroll - 0.0).abs() < 1e-3);
     }
 }

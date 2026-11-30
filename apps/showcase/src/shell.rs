@@ -170,9 +170,17 @@ impl Scrollbar {
     }
 }
 
+/// 计算内容区外层最大纵向滚动距离；锁屏检视台模板禁用外层滚动。
+fn content_max_scroll(layout: &ShellLayout, page: &PageLayout) -> f32 {
+    if page.template == PageTemplate::Inspector {
+        return 0.0;
+    }
+    (page.content_height - layout.content.size.y + 48.0).max(0.0)
+}
+
 /// 页面滚动条；当页面无需滚动时为 `None`。
 fn content_scrollbar(layout: &ShellLayout, page: &PageLayout) -> Option<Scrollbar> {
-    let max_scroll = (page.content_height - layout.content.size.y + 48.0).max(0.0);
+    let max_scroll = content_max_scroll(layout, page);
     if max_scroll <= 1.0 {
         return None;
     }
@@ -257,6 +265,8 @@ pub struct GalleryApp {
     scroll_drag: Option<f32>,
     /// 虚拟列表滚动条拖拽状态：`(card, grab offset)`。
     list_scroll_drag: Option<(usize, f32)>,
+    /// Parity 检视台左侧用例列表滚动条拖拽过程中的滑块抓取偏移量。
+    parity_list_scroll_drag: Option<f32>,
     /// 上次重建中发生变化的图元范围。
     ///
     /// 空列表表示“整个场景已变化”，渲染器需全量上传；非空列表表示“仅这些切片变化”，
@@ -419,6 +429,7 @@ impl GalleryApp {
             scrollbar: None,
             scroll_drag: None,
             list_scroll_drag: None,
+            parity_list_scroll_drag: None,
             dirty_ranges: Vec::new(),
             layout_key: LayoutKey {
                 width: 0,
@@ -1324,10 +1335,12 @@ impl GalleryApp {
         }
         let layout = self.layout;
         let content_height = self.tree.content_height();
-        self.state.content_scroll = self.state.content_scroll.clamp(
-            0.0,
-            (content_height - layout.content.size.y + 48.0).max(0.0),
-        );
+        let max_content_scroll = if self.state.page_template() == PageTemplate::Inspector {
+            0.0
+        } else {
+            (content_height - layout.content.size.y + 48.0).max(0.0)
+        };
+        self.state.content_scroll = self.state.content_scroll.clamp(0.0, max_content_scroll);
         let page_layout = self
             .tree
             .page_layout(&self.state, self.state.content_scroll);
@@ -1524,6 +1537,19 @@ impl GalleryApp {
         self.layout = layout;
         self.page_layout = Some(page_layout);
         self.scrollbar = scrollbar;
+        if self.state.active_page == PageId::Parity {
+            let max_scroll = self
+                .state
+                .parity_inspector
+                .list_scrollbar
+                .get()
+                .map_or(0.0, |bar| bar.max_scroll);
+            self.state.parity_inspector.list_scroll = self
+                .state
+                .parity_inspector
+                .list_scroll
+                .clamp(0.0, max_scroll);
+        }
         self.nav_layout = resolved_nav_layout;
         self.last_revision = self.state.revision;
         self.last_hover = hover;
@@ -1664,6 +1690,7 @@ impl GalleryApp {
     pub fn pointer_move(&mut self, position: Vec2) {
         self.pointer = position;
         if self.state.active_page == PageId::Parity
+            && self.parity_list_scroll_drag.is_none()
             && self.state.parity_inspector.scrub_curtain(position)
         {
             self.state.bump();
@@ -1738,6 +1765,17 @@ impl GalleryApp {
                 if (scroll - self.state.demo.list_scroll[card]).abs() > 0.01 {
                     self.state.demo.list_scroll[card] = scroll;
                     self.state.bump();
+                }
+            }
+        }
+        if let Some(grab) = self.parity_list_scroll_drag {
+            if self.state.active_page == PageId::Parity {
+                if let Some(bar) = self.state.parity_inspector.list_scrollbar.get() {
+                    let scroll = bar.scroll_for(position.y - grab);
+                    if (scroll - self.state.parity_inspector.list_scroll).abs() > 0.01 {
+                        self.state.parity_inspector.list_scroll = scroll;
+                        self.state.bump();
+                    }
                 }
             }
         }
@@ -1946,6 +1984,7 @@ impl GalleryApp {
         }
         self.scroll_drag = None;
         self.list_scroll_drag = None;
+        self.parity_list_scroll_drag = None;
         self.dragging_range = None;
         self.panning = None;
         // 编辑器拖拽也必须释放：否则失焦后仍会跟随指针拖动选区。
@@ -2024,12 +2063,13 @@ impl GalleryApp {
                         )
                         .len()
                     });
-                    let total_h = count as f32 * 58.0;
-                    let max_scroll = (total_h - pane.size.y + 16.0).max(0.0);
-                    self.state.parity_inspector.list_scroll =
-                        (self.state.parity_inspector.list_scroll - delta_y * 44.0)
-                            .clamp(0.0, max_scroll);
-                    self.state.bump();
+                    let max_scroll = pages::parity_report::list_max_scroll(pane, count);
+                    let next = (self.state.parity_inspector.list_scroll - delta_y * 44.0)
+                        .clamp(0.0, max_scroll);
+                    if (next - self.state.parity_inspector.list_scroll).abs() > 0.01 {
+                        self.state.parity_inspector.list_scroll = next;
+                        self.state.bump();
+                    }
                     return;
                 }
             }
@@ -2066,11 +2106,15 @@ impl GalleryApp {
             }
             return;
         }
-        let max = self.page_layout.as_ref().map_or(0.0, |page| {
-            (page.content_height - self.layout.content.size.y + 48.0).max(0.0)
-        });
-        self.state.content_scroll = (self.state.content_scroll - delta_y * 52.0).clamp(0.0, max);
-        self.state.bump();
+        let max = self
+            .page_layout
+            .as_ref()
+            .map_or(0.0, |page| content_max_scroll(&self.layout, page));
+        let next = (self.state.content_scroll - delta_y * 52.0).clamp(0.0, max);
+        if (next - self.state.content_scroll).abs() > 0.01 {
+            self.state.content_scroll = next;
+            self.state.bump();
+        }
     }
 
     /// 文本控件是否持有键盘焦点。
@@ -2520,9 +2564,10 @@ impl GalleryApp {
             "End" => f32::INFINITY,
             _ => return,
         };
-        let max = self.page_layout.as_ref().map_or(0.0, |page| {
-            (page.content_height - self.layout.content.size.y + 48.0).max(0.0)
-        });
+        let max = self
+            .page_layout
+            .as_ref()
+            .map_or(0.0, |page| content_max_scroll(&self.layout, page));
         let next = if step.is_infinite() {
             if step > 0.0 {
                 max
@@ -2571,7 +2616,12 @@ impl GalleryApp {
         }
         matches!(
             target::decode(node),
-            Some(Target::ContentScrollbar | Target::Knob(..) | Target::Demo(..))
+            Some(
+                Target::ContentScrollbar
+                    | Target::ParityListScrollbar
+                    | Target::Knob(..)
+                    | Target::Demo(..)
+            )
         )
     }
     /// 开始拖拽页面滚动条滑块。
@@ -2619,6 +2669,25 @@ impl GalleryApp {
         }
     }
 
+    /// 开始拖拽 Parity 检视台左侧用例列表滚动条滑块，或点击轨道跳转。
+    fn begin_parity_list_scrollbar_drag(&mut self, position: Vec2) {
+        let Some(bar) = self.state.parity_inspector.list_scrollbar.get() else {
+            return;
+        };
+        let thumb_top = bar.thumb_top(self.state.parity_inspector.list_scroll);
+        let grab = position.y - thumb_top;
+        self.parity_list_scroll_drag = Some(grab);
+        if !(0.0..=bar.thumb_h).contains(&grab) {
+            let centred = position.y - bar.thumb_h * 0.5;
+            let scroll = bar.scroll_for(centred);
+            if (scroll - self.state.parity_inspector.list_scroll).abs() > 0.01 {
+                self.state.parity_inspector.list_scroll = scroll;
+                self.state.bump();
+            }
+            self.parity_list_scroll_drag = Some(bar.thumb_h * 0.5);
+        }
+    }
+
     /// 开始按压捕获式交互。
     ///
     /// 仅需要*捕获*指针的控件在按压时响应：内容滚动条、滑块与可拖拽演示舞台。
@@ -2636,6 +2705,9 @@ impl GalleryApp {
         match target {
             Target::ContentScrollbar => {
                 self.begin_scrollbar_drag(position);
+            }
+            Target::ParityListScrollbar => {
+                self.begin_parity_list_scrollbar_drag(position);
             }
             Target::Knob(page, card, knob) => {
                 // 仅滑块捕获指针。开关或复选框属于离散控件，等待释放。
@@ -2953,7 +3025,7 @@ impl GalleryApp {
             Target::WindowClose => {
                 self.pending_window = Some(WindowCommand::Close);
             }
-            Target::ContentScrollbar => {
+            Target::ContentScrollbar | Target::ParityListScrollbar => {
                 // 滚动条在按压时生效，而非释放时。
             }
         }
@@ -3685,6 +3757,7 @@ impl GalleryApp {
     fn finish_drag(&mut self, position: Vec2) {
         self.scroll_drag = None;
         self.list_scroll_drag = None;
+        self.parity_list_scroll_drag = None;
         if let Some(start) = self.state.demo.marquee.map(|(start, _)| start) {
             let marquee = Rect::from_points(start, position);
             for index in 0..12u16 {

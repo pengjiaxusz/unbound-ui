@@ -521,7 +521,7 @@ impl ShellTree {
         // 若弹性行空间不足，第二遍会将面板折叠到下方。
         //
         let avail_body_h =
-            (viewport.size.y - TOP_BAR_HEIGHT - PAGE_PAD_TOP - PAGE_PAD_BOTTOM).max(560.0);
+            (viewport.size.y - TOP_BAR_HEIGHT - PAGE_PAD_TOP - PAGE_PAD_BOTTOM).max(0.0);
         self.update_page(state, page_width, avail_body_h, false);
         self.last_stats = self.engine.solve(&mut self.world, self.root, viewport.size);
         if self.options_folded() {
@@ -835,6 +835,13 @@ impl ShellTree {
         let page = state.active_page;
         let template = state.page_template();
 
+        // 锁屏检视台模板禁用外层内容区纵向滚动，消除双滚动条与顶栏被滚出视口问题。
+        self.world.node_mut(self.content).desc.flags = if template == PageTemplate::Inspector {
+            NodeFlags::CLIP.bits()
+        } else {
+            (NodeFlags::CLIP | NodeFlags::SCROLL_Y).bits()
+        };
+
         // 根据页面模板动态调整页头高度：首页落地页与 Parity 检视台自带顶栏，不保留冗长默认页头。
         let header_h = match template {
             PageTemplate::Landing | PageTemplate::Inspector => 0.0,
@@ -851,7 +858,7 @@ impl ShellTree {
                 PageTemplate::CategoryHub => {
                     crate::pages::components::hub_height(page_width, state)
                 }
-                PageTemplate::Inspector => avail_body_h.max(PARITY_STAGE_MIN),
+                PageTemplate::Inspector => avail_body_h,
                 PageTemplate::Workshop => 0.0,
             };
             let desc = &mut self.world.node_mut(body_node).desc;
@@ -877,14 +884,7 @@ impl ShellTree {
             };
             let folded = folded && nodes.knobs.is_some();
             let stage_height = if matches!(example.demo, DemoKind::ParityReport) {
-                state
-                    .demo
-                    .parity_report
-                    .as_ref()
-                    .map_or(PARITY_STAGE_MIN, |report| {
-                        crate::pages::parity_report::stage_height(report.cases.len(), inner)
-                            .max(PARITY_STAGE_MIN)
-                    })
+                avail_body_h.max(PARITY_STAGE_MIN)
             } else {
                 example.stage_height
             };

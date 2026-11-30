@@ -3862,3 +3862,211 @@ fn planned_roadmap_toggle_and_placeholder_pages_keep_full_coverage() {
         assert!(app.state.active_component.is_none());
     }
 }
+
+fn synthetic_parity_report(
+    fail_count: usize,
+    pass_count: usize,
+) -> showcase::pages::parity_report::ParityReport {
+    use showcase::pages::parity_report::{ParityCase, ParityReport, ParityStatus};
+
+    let mut cases = Vec::with_capacity(fail_count + pass_count);
+    for idx in 0..fail_count {
+        cases.push(ParityCase {
+            name: format!("ControlFail_{idx:02}_dark"),
+            control: format!("ControlFail{idx:02}"),
+            state: "hover".into(),
+            theme: "dark".into(),
+            backdrop: "mica".into(),
+            mean_de: 5.0 + idx as f32 * 0.1,
+            p95_de: 8.5,
+            p99_de: 10.0,
+            over_limit_ratio: 0.12,
+            intrinsic_matches: true,
+            cache_hit: false,
+            bbox_delta: [0; 4],
+            status: ParityStatus::Fail,
+            images: [None; 3],
+            image_keys: [0; 3],
+        });
+    }
+    for idx in 0..pass_count {
+        cases.push(ParityCase {
+            name: format!("ControlPass_{idx:02}_light"),
+            control: format!("ControlPass{idx:02}"),
+            state: "normal".into(),
+            theme: "light".into(),
+            backdrop: "solid".into(),
+            mean_de: 0.25,
+            p95_de: 0.6,
+            p99_de: 0.9,
+            over_limit_ratio: 0.0,
+            intrinsic_matches: true,
+            cache_hit: true,
+            bbox_delta: [0; 4],
+            status: ParityStatus::Pass,
+            images: [None; 3],
+            image_keys: [0; 3],
+        });
+    }
+    ParityReport {
+        passed: pass_count,
+        failed: fail_count,
+        invalid: 0,
+        exempt: 0,
+        cache_hits: pass_count,
+        cases,
+        error: None,
+        hint: String::new(),
+    }
+}
+
+#[test]
+fn parity_inspector_locks_viewport_without_outer_scrollbar() {
+    use showcase::pages::PageTemplate;
+
+    let mut app = app();
+    app.state.demo.parity_report = Some(synthetic_parity_report(24, 6));
+    app.navigate(PageId::Parity);
+
+    for viewport in [VIEWPORT, (1280.0, 560.0)] {
+        app.rebuild(viewport);
+        let page = app.page_layout().expect("parity page layout");
+        assert_eq!(page.template, PageTemplate::Inspector);
+        assert!(
+            page.content_height <= app.layout.content.size.y + 0.5,
+            "parity page height {} must not exceed content viewport {} at {:?}",
+            page.content_height,
+            app.layout.content.size.y,
+            viewport
+        );
+        assert!(
+            !app.regions
+                .iter()
+                .any(|r| r.node == target::id(Target::ContentScrollbar)),
+            "parity inspector must not emit an outer content scrollbar at {:?}",
+            viewport
+        );
+
+        // 在右侧对比舞台上方滚动滚轮不应触发外层页面滚动，顶部工具栏始终吸顶。
+        let stage_center = app
+            .state
+            .parity_inspector
+            .curtain_stage_rect
+            .get()
+            .expect("curtain stage rect")
+            .center();
+        app.pointer_move(stage_center);
+        app.wheel(-5.0);
+        assert_eq!(
+            app.state.content_scroll, 0.0,
+            "outer content scroll must stay locked at 0 on parity inspector"
+        );
+    }
+}
+
+#[test]
+fn parity_inspector_left_list_scrollbar_supports_drag_track_click_wheel_and_keyboard() {
+    use showcase::pages::parity_report::{CASE_ROW_BASE, STATUS_FILTER_BASE};
+
+    let mut app = app();
+    app.state.demo.parity_report = Some(synthetic_parity_report(28, 2));
+    app.navigate(PageId::Parity);
+    app.rebuild(VIEWPORT);
+
+    let bar_node = target::id(Target::ParityListScrollbar);
+    let bar_hit = rect_of(&app, bar_node);
+    let bar = app
+        .state
+        .parity_inspector
+        .list_scrollbar
+        .get()
+        .expect("overflowing parity case list must expose scrollbar geometry");
+    assert!(bar.max_scroll > 0.0);
+    assert_eq!(app.state.parity_inspector.list_scroll, 0.0);
+
+    // 列表行宽度必须避让右侧滚动条热区，不产生命中重叠。
+    let first_row = rect_of(
+        &app,
+        target::id(Target::Demo(PageId::Parity.index() as u8, 0, CASE_ROW_BASE)),
+    );
+    assert!(
+        first_row.max().x <= bar_hit.origin.x + 0.5,
+        "list row right edge {} must clear scrollbar hit left {}",
+        first_row.max().x,
+        bar_hit.origin.x
+    );
+
+    // 1. 抓取滑块向下拖拽至轨道底部，验证滚动单调推进并正确钳位。
+    let grab = Vec2::new(bar_hit.center().x, bar.track.origin.y + 8.0);
+    app.pointer_move(grab);
+    app.pointer_down(grab, 0.0);
+    let mut previous = 0.0;
+    let bottom = bar.track.max().y - 2.0;
+    for step in 1..=10 {
+        let y = grab.y + (bottom - grab.y) * step as f32 / 10.0;
+        app.pointer_move(Vec2::new(grab.x, y));
+        let current = app.state.parity_inspector.list_scroll;
+        assert!(
+            current >= previous,
+            "step {step}: scroll {current} must not move backward from {previous}"
+        );
+        assert!(current <= bar.max_scroll + 0.5);
+        previous = current;
+    }
+    assert!(previous > bar.max_scroll * 0.8);
+    app.pointer_up(Vec2::new(grab.x, bottom), 0.1);
+    app.rebuild(VIEWPORT);
+    let after_drag = app.state.parity_inspector.list_scroll;
+
+    // 松手后继续移动指针不应再驱动滚动偏移。
+    app.pointer_move(Vec2::new(grab.x, bar.track.origin.y + 4.0));
+    assert!((app.state.parity_inspector.list_scroll - after_drag).abs() < 0.01);
+
+    // 2. 点击滑块上方轨道，验证快速向上跳转。
+    let above = Vec2::new(bar_hit.center().x, bar.track.origin.y + 2.0);
+    app.pointer_move(above);
+    app.pointer_down(above, 0.0);
+    app.pointer_up(above, 0.1);
+    app.rebuild(VIEWPORT);
+    let after_jump = app.state.parity_inspector.list_scroll;
+    assert!(
+        after_jump < after_drag,
+        "clicking track above thumb must jump upward: {after_drag} -> {after_jump}"
+    );
+
+    // 3. 在左侧列表区域内滚轮滚动并验证钳位。
+    let pane = app
+        .state
+        .parity_inspector
+        .list_pane_rect
+        .get()
+        .expect("list pane rect");
+    app.pointer_move(pane.center());
+    app.wheel(-4.0);
+    let after_wheel_down = app.state.parity_inspector.list_scroll;
+    assert!(after_wheel_down > after_jump);
+    assert!(after_wheel_down <= bar.max_scroll + 0.5);
+    app.wheel(100.0);
+    assert_eq!(app.state.parity_inspector.list_scroll, 0.0);
+
+    // 4. 键盘 ↓ 连续切换用例时，列表滚动条同步推进且不越界。
+    for _ in 0..20 {
+        app.key(
+            &PlatformKey::Named("ArrowDown".to_string()),
+            Modifiers::default(),
+        );
+    }
+    assert!(app.state.parity_inspector.list_scroll > 0.0);
+    assert!(app.state.parity_inspector.list_scroll <= bar.max_scroll + 0.5);
+
+    // 5. 切换到仅含 2 条结果的 Pass 筛选，验证滚动归零且非溢出时隐藏滚动条。
+    let pass_pill = target::id(Target::Demo(
+        PageId::Parity.index() as u8,
+        0,
+        STATUS_FILTER_BASE + 5,
+    ));
+    click_node(&mut app, pass_pill);
+    assert_eq!(app.state.parity_inspector.list_scroll, 0.0);
+    assert!(app.state.parity_inspector.list_scrollbar.get().is_none());
+    assert!(!app.regions.iter().any(|r| r.node == bar_node));
+}

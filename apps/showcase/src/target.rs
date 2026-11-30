@@ -53,6 +53,8 @@ pub enum Target {
     WindowClose,
     /// 拖拽页面的垂直滚动条。
     ContentScrollbar,
+    /// 拖拽 Parity 检视台左侧用例列表的垂直滚动条。
+    ParityListScrollbar,
     /// 选择 FPS 上限预设（`0` = 60，`1` = 120，`2` = 144，`3` = 240，
     /// `4` = 无限制）。
     FpsPreset(u8),
@@ -126,6 +128,7 @@ const TAG_CONTROL_ORIGIN_FILTER: u64 = 36;
 const TAG_ROADMAP_FILTER: u64 = 37;
 const TAG_NAV_ROADMAP: u64 = 38;
 const TAG_CONTENT_NAV_ROADMAP: u64 = 39;
+const TAG_PARITY_LIST_SCROLLBAR: u64 = 40;
 
 /// 展厅的语义根节点。
 pub const ROOT: u64 = 1;
@@ -180,6 +183,7 @@ pub const fn id(target: Target) -> u64 {
         Target::WindowMaximize => tag(TAG_WINDOW_MAXIMIZE),
         Target::WindowClose => tag(TAG_WINDOW_CLOSE),
         Target::ContentScrollbar => tag(TAG_CONTENT_SCROLLBAR),
+        Target::ParityListScrollbar => tag(TAG_PARITY_LIST_SCROLLBAR),
         Target::FpsPreset(index) => tag(TAG_FPS_PRESET) | index as u64,
         Target::FpsInput => tag(TAG_FPS_INPUT),
         Target::EditorMenuItem(index) => tag(TAG_EDITOR_MENU_ITEM) | index as u64,
@@ -240,6 +244,7 @@ pub const fn decode(value: u64) -> Option<Target> {
         TAG_WINDOW_MAXIMIZE => Target::WindowMaximize,
         TAG_WINDOW_CLOSE => Target::WindowClose,
         TAG_CONTENT_SCROLLBAR => Target::ContentScrollbar,
+        TAG_PARITY_LIST_SCROLLBAR => Target::ParityListScrollbar,
         TAG_FPS_PRESET => Target::FpsPreset((low & 0xff) as u8),
         TAG_FPS_INPUT => Target::FpsInput,
         TAG_EDITOR_MENU_ITEM => Target::EditorMenuItem((low & 0xff) as u8),
@@ -289,6 +294,7 @@ mod tests {
             Target::WindowMaximize,
             Target::WindowClose,
             Target::ContentScrollbar,
+            Target::ParityListScrollbar,
             Target::FpsPreset(4),
             Target::FpsInput,
             Target::EditorMenuItem(2),
