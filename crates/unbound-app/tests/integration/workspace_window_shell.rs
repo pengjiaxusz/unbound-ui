@@ -1,0 +1,682 @@
+//! L2 无头集成测试：通过真实指针坐标流验证 `WorkspaceDelegate` 与 `WorkspaceWindowShell`。
+//!
+//! 严格经由 `pointer_move -> pointer_down -> pointer_move -> pointer_up`、`wheel` 与 `frame(dt)`
+//! 驱动，严禁手工构造 `AppEvent::Drag` 绕过命中测试。
+//! 覆盖：
+//! 1. 仅实现 2 个必填方法的最小 `WorkspaceDelegate`；
+//! 2. 壳层融合热区严格互补（Tab 卡片独占、悬停 `×` 禁用起拖、空白标题拖动带、双击最大化/还原）；
+//! 3. 分屏自动退回各窗格内嵌标签栏 + 同窗 `ContentId` 跨组/分屏零重建；
+//! 4. 6 级 Z 序遮挡屏蔽（`WindowContentOverlay` 与模态框屏蔽底层分屏/标签拖拽，且不遮挡 L4 控制钮）；
+//! 5. 窄分屏标签最小宽度钳制（`100..=240dp`）+ 横向滚轮滚动 + 右侧溢出下拉清单；
+//! 6. 沉浸顶栏折叠状态机（`700ms` 停顿 + `500ms` 淡出 + 顶边滑出 + 拖拽/分屏强制展开）；
+//! 7. 嵌套工作台自动级联 `top_inset` 与按深度递进主题视觉 Token。
+
+use std::sync::{Arc, Mutex};
+
+use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
+use unbound_app::{
+    AppContext, AppEvent, AppKey, AppRuntime, Application, EventOutcome, Modifiers, ViewBuilder,
+    WindowCommand, WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceShellConfig,
+    WorkspaceTabMeta, WorkspaceWindowShell,
+};
+use unbound_input::PointerButton;
+use unbound_math::Vec2;
+use unbound_theme::Token;
+use unbound_widgets::{
+    workspace_overflow_item_node, ChromeCollapsePhase, WorkspaceZLayer, TITLE_BAR_MAXIMIZE_ID,
+    WORKSPACE_TAB_MIN_WIDTH,
+};
+use unbound_workspace::{
+    BeforeCloseContext, CloseDecision, ContentId, LayoutNode, NodeId as WorkspaceNodeId, SlotId,
+    SplitDirection, TabGroupNode, TabSlot, WindowId, Workspace, WorkspaceLifecycleEvent,
+    WorkspacePolicy,
+};
+
+/// 仅实现 `tab_meta` 与 `render_content` 两个必填方法的最小 `WorkspaceDelegate`，
+/// 用于编译期验证其余所有扩展方法均具备默认实现。
+struct MinimalDelegate;
+
+impl WorkspaceDelegate for MinimalDelegate {
+    fn tab_meta(&self, content_id: ContentId) -> WorkspaceTabMeta {
+        WorkspaceTabMeta::new(format!("Doc {}", content_id.raw()))
+    }
+
+    fn render_content(
+        &mut self,
+        _content_id: ContentId,
+        ctx: &WorkspaceContentRenderContext,
+        ui: &mut ViewBuilder<'_>,
+    ) {
+        let mut desc = RawNodeDesc::container()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0))
+            .flags(NodeFlags::CLIP);
+        desc.min_width = Dim::px(0.0);
+        desc.min_height = Dim::px(0.0);
+        ui.container(ctx.mount_key ^ 0x1, desc, |_| {});
+    }
+}
+
+/// 观测到的内容挂载作用域记录：`Arc<Mutex<Vec<(ContentId, 最终键, top_inset, 嵌套深度)>>>`。
+type MountObservationLog = Arc<Mutex<Vec<(ContentId, u64, f32, usize)>>>;
+
+/// 生命周期事件记录句柄。
+type LifecycleEventLog = Arc<Mutex<Vec<WorkspaceLifecycleEvent>>>;
+
+/// 带关闭拦截、生命周期日志与挂载作用域观测的测试用 `WorkspaceDelegate`。
+struct RecordingDelegate {
+    next_id: u64,
+    cancel_close_for: Option<ContentId>,
+    lifecycle_events: LifecycleEventLog,
+    observed_mount_keys: MountObservationLog,
+}
+
+impl RecordingDelegate {
+    fn new(lifecycle_events: LifecycleEventLog, observed_mount_keys: MountObservationLog) -> Self {
+        Self {
+            next_id: 100,
+            cancel_close_for: None,
+            lifecycle_events,
+            observed_mount_keys,
+        }
+    }
+}
+
+impl WorkspaceDelegate for RecordingDelegate {
+    fn tab_meta(&self, content_id: ContentId) -> WorkspaceTabMeta {
+        WorkspaceTabMeta::new(format!("Tab {}", content_id.raw()))
+    }
+
+    fn render_content(
+        &mut self,
+        content_id: ContentId,
+        ctx: &WorkspaceContentRenderContext,
+        ui: &mut ViewBuilder<'_>,
+    ) {
+        // 记录本帧在作用域内解析出的最终节点键、top_inset 与嵌套深度，验证同窗零重建。
+        let effective_leaf_key = ui.scoped_key(0xBEEF_u64);
+        self.observed_mount_keys.lock().expect("lock").push((
+            content_id,
+            effective_leaf_key,
+            ctx.top_inset,
+            ctx.nesting_depth,
+        ));
+        let mut desc = RawNodeDesc::container()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0))
+            .flags(NodeFlags::CLIP);
+        desc.min_width = Dim::px(0.0);
+        desc.min_height = Dim::px(0.0);
+        ui.container(0xBEEF_u64, desc, |_| {});
+    }
+
+    fn create_default_content(&mut self) -> Option<ContentId> {
+        self.next_id += 1;
+        Some(ContentId::new(self.next_id))
+    }
+
+    fn before_close(&mut self, ctx: &BeforeCloseContext) -> CloseDecision {
+        if let Some(blocked) = self.cancel_close_for {
+            if ctx.content_ids.contains(&blocked) {
+                return CloseDecision::Cancel;
+            }
+        }
+        CloseDecision::Allow
+    }
+
+    fn on_lifecycle_event(&mut self, event: &WorkspaceLifecycleEvent) {
+        self.lifecycle_events
+            .lock()
+            .expect("lock")
+            .push(event.clone());
+    }
+}
+
+/// 使用 `RefCell` 包装可变外壳与代理的真实无头运行宿主，完整走通 `AppRuntime::frame` 管线。
+struct RefCellShellApp {
+    shell: std::cell::RefCell<WorkspaceWindowShell>,
+    delegate: std::cell::RefCell<RecordingDelegate>,
+    last_esc_step: std::cell::Cell<Option<unbound_workspace::EscCancelStep>>,
+}
+
+impl RefCellShellApp {
+    fn new(
+        workspace: Workspace,
+        config: WorkspaceShellConfig,
+    ) -> (Self, LifecycleEventLog, MountObservationLog) {
+        let lifecycle_events = Arc::new(Mutex::new(Vec::new()));
+        let observed_mount_keys = Arc::new(Mutex::new(Vec::new()));
+        let app = Self {
+            shell: std::cell::RefCell::new(WorkspaceWindowShell::new(workspace, config)),
+            delegate: std::cell::RefCell::new(RecordingDelegate::new(
+                Arc::clone(&lifecycle_events),
+                Arc::clone(&observed_mount_keys),
+            )),
+            last_esc_step: std::cell::Cell::new(None),
+        };
+        (app, lifecycle_events, observed_mount_keys)
+    }
+}
+
+impl Application for RefCellShellApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        ctx: &mut AppContext,
+    ) -> EventOutcome {
+        let mut shell = self.shell.borrow_mut();
+        let mut delegate = self.delegate.borrow_mut();
+        let out = shell.handle_event(&event, ctx, &mut *delegate);
+        if out.esc_step.is_some() {
+            self.last_esc_step.set(out.esc_step);
+        }
+        out.into_event_outcome()
+    }
+
+    fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let mut shell = self.shell.borrow_mut();
+        let mut delegate = self.delegate.borrow_mut();
+        shell.render(ui, &mut *delegate);
+    }
+}
+
+#[test]
+fn minimal_delegate_requires_only_two_methods() {
+    let mut delegate = MinimalDelegate;
+    let meta = delegate.tab_meta(ContentId::new(7));
+    assert_eq!(meta.title, "Doc 7");
+    assert!(!delegate.is_singleton(ContentId::new(7)));
+    assert!(delegate.can_clone(ContentId::new(7)));
+    assert!(delegate.clone_content(ContentId::new(7)).is_none());
+    assert!(delegate.snapshot_state(ContentId::new(7)).is_none());
+    assert_eq!(delegate.window_title(Some(ContentId::new(7))), "Doc 7");
+}
+
+#[test]
+fn real_pointer_flow_verifies_fused_shell_hotzone_complementarity() {
+    let mut ws = Workspace::new(
+        WindowId::new(1),
+        true,
+        ContentId::new(1),
+        WorkspacePolicy::default(),
+    );
+    let root_group = ws.root().first_group_id().expect("root group");
+    let slot2 = ws
+        .add_tab(root_group, ContentId::new(2), false)
+        .expect("add tab 2");
+    let slot1 = ws.root().find_group(root_group).expect("group").slots[0].id;
+    ws.activate_tab(root_group, slot1).expect("activate slot 1");
+
+    let (app, lifecycle_events, _) = RefCellShellApp::new(ws, WorkspaceShellConfig::default());
+    let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
+    rt.frame(0.0);
+
+    let fused_layout = rt
+        .app()
+        .shell
+        .borrow()
+        .last_fused_layout()
+        .expect("fused layout")
+        .clone();
+    assert!(rt.app().shell.borrow().is_shell_fused());
+
+    // 1. 悬停并拖动第 1 张标签的 `×` 关闭钮：严格禁止 Tab 起拖，且不得触发窗口拖动。
+    let close_rect = fused_layout.tab_strip.close_rects[0].expect("close rect");
+    let close_center = close_rect.center();
+    rt.pointer_move(close_center);
+    assert_eq!(
+        rt.app().shell.borrow().hovered_close_slot(),
+        Some((root_group, slot1))
+    );
+    rt.pointer_down(close_center, PointerButton::Left);
+    rt.pointer_move(Vec2::new(close_center.x + 30.0, close_center.y));
+    assert!(
+        rt.app().shell.borrow().active_tab_drag().is_none(),
+        "dragging from close button must never start tab drag"
+    );
+    assert!(
+        rt.drain_window_commands().is_empty(),
+        "pressing close button must not bubble to title bar window drag"
+    );
+    rt.pointer_up(
+        Vec2::new(close_center.x + 30.0, close_center.y),
+        PointerButton::Left,
+    );
+    rt.frame(1.0 / 60.0);
+
+    // 2. 在第 2 张 Tab 卡片非关闭钮主体区域起拖：独占自身区域并启动 Tab 拖拽，不得触发窗口拖动。
+    let tab2_rect = fused_layout.tab_strip.tab_rects[1];
+    let tab2_body = Vec2::new(tab2_rect.origin.x + 24.0, tab2_rect.center().y);
+    rt.pointer_move(tab2_body);
+    rt.pointer_down(tab2_body, PointerButton::Left);
+    rt.pointer_move(Vec2::new(tab2_body.x + 20.0, tab2_body.y));
+    assert!(
+        rt.app()
+            .shell
+            .borrow()
+            .active_tab_drag()
+            .is_some_and(|s| s.dragging && s.slot_id == slot2),
+        "dragging tab body past threshold must activate tab drag"
+    );
+    assert!(
+        rt.drain_window_commands().is_empty(),
+        "tab card drag must not emit window StartDrag"
+    );
+    rt.pointer_up(
+        Vec2::new(tab2_body.x + 20.0, tab2_body.y),
+        PointerButton::Left,
+    );
+    rt.frame(1.0 / 60.0);
+
+    // 3. 空白标题拖动区（严格位于标签条右侧与控制钮左侧之间）：
+    //    单击按压触发窗口拖动，双击触发最大化/还原。
+    let drag_center = fused_layout.drag_strip_rect.center();
+    assert!(fused_layout.tab_strip.occupied_right_x <= fused_layout.drag_strip_rect.origin.x + 0.5);
+    assert!(
+        fused_layout.drag_strip_rect.max().x <= fused_layout.caption_buttons_rect.origin.x + 0.5
+    );
+
+    rt.pointer_move(drag_center);
+    rt.pointer_down(drag_center, PointerButton::Left);
+    let cmds_single = rt.drain_window_commands();
+    assert!(
+        cmds_single.contains(&WindowCommand::StartDrag),
+        "pressing blank title drag strip must emit StartDrag, got {cmds_single:?}"
+    );
+    assert!(rt.app().shell.borrow().active_tab_drag().is_none());
+    rt.pointer_up(drag_center, PointerButton::Left);
+
+    // 推进 0.6s 清除上一次双击计数窗口，随后执行真实双击空白标题区。
+    rt.frame(0.6);
+    rt.pointer_move(drag_center);
+    rt.pointer_down(drag_center, PointerButton::Left);
+    rt.pointer_up(drag_center, PointerButton::Left);
+    let _ = rt.drain_window_commands();
+    rt.frame(0.05);
+    rt.pointer_down(drag_center, PointerButton::Left);
+    rt.pointer_up(drag_center, PointerButton::Left);
+    let cmds_double = rt.drain_window_commands();
+    assert!(
+        cmds_double.contains(&WindowCommand::ToggleMaximize),
+        "double-clicking blank title drag strip must emit ToggleMaximize, got {cmds_double:?}"
+    );
+
+    // 4. 真实点击 `×` 关闭钮：先测试 `before_close` 拦截取消，再放行并触发 `Closed` 生命周期事件。
+    rt.app().delegate.borrow_mut().cancel_close_for = Some(ContentId::new(1));
+    rt.frame(0.6);
+    rt.pointer_move(close_center);
+    rt.pointer_down(close_center, PointerButton::Left);
+    rt.pointer_up(close_center, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.app()
+            .shell
+            .borrow()
+            .workspace()
+            .root()
+            .top_level_slot_count(),
+        2,
+        "before_close Cancel must keep tab alive"
+    );
+
+    rt.app().delegate.borrow_mut().cancel_close_for = None;
+    rt.frame(0.6);
+    rt.pointer_move(close_center);
+    rt.pointer_down(close_center, PointerButton::Left);
+    rt.pointer_up(close_center, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.app()
+            .shell
+            .borrow()
+            .workspace()
+            .root()
+            .top_level_slot_count(),
+        1
+    );
+    assert!(
+        lifecycle_events
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|e| matches!(e, WorkspaceLifecycleEvent::Closed { .. })),
+        "closing tab must deliver WorkspaceLifecycleEvent::Closed"
+    );
+}
+
+#[test]
+fn real_pointer_flow_verifies_6_level_z_blocking_and_content_id_zero_rebuild() {
+    let mut ws = Workspace::new(
+        WindowId::new(1),
+        true,
+        ContentId::new(10),
+        WorkspacePolicy::default(),
+    );
+    let group_a = ws.root().first_group_id().expect("group a");
+    let slot_a = ws.root().find_group(group_a).expect("g").slots[0].id;
+    let (group_b, _, _) = ws
+        .split_group(group_a, SplitDirection::Right, ContentId::new(20))
+        .expect("split right");
+
+    let (app, _, observed_mounts) = RefCellShellApp::new(ws, WorkspaceShellConfig::default());
+    let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
+    rt.frame(0.0);
+
+    // 1. 分屏后自动退回非融合态，且验证 6 级 Z 序严格递增。
+    assert!(!rt.app().shell.borrow().is_shell_fused());
+    for pair in WorkspaceZLayer::ALL.windows(2) {
+        assert!(pair[0].z_base() < pair[1].z_base());
+    }
+
+    // 记录分屏前 ContentId(10) 在 group_a 中的实际挂载键。
+    let mount_key_before = observed_mounts
+        .lock()
+        .expect("lock")
+        .iter()
+        .find(|(cid, _, _, _)| *cid == ContentId::new(10))
+        .expect("content 10 mounted")
+        .1;
+
+    // 2. 激活 L3 WindowContentOverlay：验证底层分屏分隔条拖动被屏蔽，而 L4 最大化控制钮仍可点击。
+    rt.app()
+        .shell
+        .borrow_mut()
+        .set_window_content_overlay_active(true);
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    let split_id = rt.app().shell.borrow().workspace().root().id();
+    let split_key = rt.app().shell.borrow().split_node_key(split_id);
+    let spacer_key = split_key ^ 0x5350_4C54_5F47u64;
+    let spacer_center = rt.widget_rect(spacer_key).expect("spacer").center();
+
+    // 尝试用真实指针坐标流拖动分隔条至 x=700。
+    rt.pointer_move(spacer_center);
+    rt.pointer_down(spacer_center, PointerButton::Left);
+    rt.pointer_move(Vec2::new(700.0, spacer_center.y));
+    rt.pointer_up(Vec2::new(700.0, spacer_center.y), PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+
+    let weights_after_blocked_drag = match rt.app().shell.borrow().workspace().root() {
+        LayoutNode::Split(s) => s.weights.clone(),
+        _ => panic!("expected split root"),
+    };
+    assert!(
+        (weights_after_blocked_drag[0] - 0.5).abs() < 1e-4,
+        "WindowContentOverlay must block underlying split divider drag"
+    );
+
+    // 点击右上角 L4 最大化按钮（TITLE_BAR_MAXIMIZE_ID）：L3 不得遮挡 L4 控制钮。
+    let max_btn_rect = rt
+        .widget_rect(TITLE_BAR_MAXIMIZE_ID)
+        .expect("maximize button rect");
+    let _ = rt.drain_window_commands();
+    rt.pointer_move(max_btn_rect.center());
+    rt.pointer_down(max_btn_rect.center(), PointerButton::Left);
+    rt.pointer_up(max_btn_rect.center(), PointerButton::Left);
+    let cmds = rt.drain_window_commands();
+    assert!(
+        cmds.contains(&WindowCommand::ToggleMaximize),
+        "L4 TitleBar maximize button must remain clickable above L3 WindowContentOverlay"
+    );
+
+    // 按 Esc 沿四级取消链关闭 L3 WindowContentOverlay。
+    rt.key(AppKey::Escape, true, Modifiers::default());
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.app().shell.borrow().is_window_content_overlay_active());
+
+    // 3. 将 ContentId(10) 从 group_a 跨组迁移至 group_b：同窗 `ContentId` 挂载键必须 100% 恒定（零重建）。
+    observed_mounts.lock().expect("lock").clear();
+    rt.app()
+        .shell
+        .borrow_mut()
+        .workspace_mut()
+        .dock_tab_within_window(slot_a, group_b, None)
+        .expect("dock tab within window");
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    let mount_key_after = observed_mounts
+        .lock()
+        .expect("lock")
+        .iter()
+        .find(|(cid, _, _, _)| *cid == ContentId::new(10))
+        .expect("content 10 mounted after move")
+        .1;
+    assert_eq!(
+        mount_key_before, mount_key_after,
+        "ContentId mount key must stay identical across group/split moves (zero rebuild)"
+    );
+}
+
+#[test]
+fn real_pointer_flow_verifies_narrow_overflow_menu_and_wheel_scroll() {
+    let mut ws = Workspace::new(
+        WindowId::new(1),
+        true,
+        ContentId::new(1),
+        WorkspacePolicy::default(),
+    );
+    let root_group = ws.root().first_group_id().expect("root group");
+    let mut slots: Vec<SlotId> = vec![ws.root().find_group(root_group).expect("g").slots[0].id];
+    for id in 2..=6 {
+        let s = ws
+            .add_tab(root_group, ContentId::new(id), false)
+            .expect("add tab");
+        slots.push(s);
+    }
+    ws.activate_tab(root_group, slots[0]).expect("activate 0");
+
+    let (app, _, _) = RefCellShellApp::new(ws, WorkspaceShellConfig::default());
+    // 窄视口 460px，6 个标签按 100dp 最小宽度钳制必然溢出。
+    let mut rt = AppRuntime::new(app, Vec2::new(460.0, 500.0));
+    rt.frame(0.0);
+
+    let layout = rt
+        .app()
+        .shell
+        .borrow()
+        .last_fused_layout()
+        .expect("fused layout")
+        .clone();
+    assert!((layout.tab_strip.effective_tab_width - WORKSPACE_TAB_MIN_WIDTH).abs() < 1e-4);
+    assert!(layout.tab_strip.is_overflowing);
+    let ov_rect = layout
+        .tab_strip
+        .overflow_button_rect
+        .expect("overflow button must exist in narrow strip");
+
+    // 1. 真实滚轮事件横向滚动标签栏。
+    let strip_pos = layout.tab_strip.viewport_rect.center();
+    rt.wheel(strip_pos, Vec2::new(0.0, -3.0));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.app().shell.borrow().tab_scroll_offset(root_group) > 0.0,
+        "wheel scroll on overflowing tab strip must advance horizontal scroll offset"
+    );
+
+    // 2. 真实点击右侧溢出下拉按钮弹出 L5 清单，再点击第 6 个标签项激活。
+    rt.pointer_move(ov_rect.center());
+    rt.pointer_down(ov_rect.center(), PointerButton::Left);
+    rt.pointer_up(ov_rect.center(), PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.app().shell.borrow().open_overflow_menu_group(),
+        Some(root_group)
+    );
+
+    let group_key = rt.app().shell.borrow().group_node_key(root_group);
+    let last_slot = slots[5];
+    let last_item_key = workspace_overflow_item_node(group_key, last_slot.raw());
+    let last_item_rect = rt
+        .widget_rect(last_item_key)
+        .expect("overflow menu item rect");
+    rt.pointer_move(last_item_rect.center());
+    rt.pointer_down(last_item_rect.center(), PointerButton::Left);
+    rt.pointer_up(last_item_rect.center(), PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(
+        rt.app()
+            .shell
+            .borrow()
+            .workspace()
+            .root()
+            .find_group(root_group)
+            .and_then(|g| g.active_slot),
+        Some(last_slot),
+        "clicking item in overflow menu must activate that tab"
+    );
+    assert!(rt.app().shell.borrow().open_overflow_menu_group().is_none());
+}
+
+#[test]
+fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
+    // 构造深度 0 -> 深度 1 -> 深度 2 的嵌套工作台。
+    let inner_d2_group = WorkspaceNodeId::new(202);
+    let inner_d1_group = WorkspaceNodeId::new(201);
+    let nested_d2 = LayoutNode::TabGroup(TabGroupNode::new(
+        inner_d2_group,
+        vec![TabSlot::page(SlotId::new(302), ContentId::new(302))],
+    ));
+    let nested_d1 = LayoutNode::TabGroup(TabGroupNode::new(
+        inner_d1_group,
+        vec![TabSlot::nested(
+            SlotId::new(301),
+            nested_d2,
+            Some("Level 2".to_owned()),
+        )],
+    ));
+
+    let mut ws = Workspace::new(
+        WindowId::new(1),
+        true,
+        ContentId::new(1),
+        WorkspacePolicy::default(),
+    );
+    let root_group = ws.root().first_group_id().expect("root group");
+    let nested_slot = ws
+        .add_nested_tab(root_group, nested_d1, Some("Level 1".to_owned()))
+        .expect("add nested tab");
+    ws.activate_tab(root_group, nested_slot)
+        .expect("activate nested");
+
+    let cfg = WorkspaceShellConfig {
+        allow_chrome_collapse: true,
+        ..WorkspaceShellConfig::default()
+    };
+    let (app, _, _) = RefCellShellApp::new(ws, cfg);
+    let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 700.0));
+    rt.frame(0.0);
+
+    // 1. 验证嵌套工作台级联 `top_inset` 与按深度递进主题视觉 Token。
+    {
+        let shell = rt.app().shell.borrow();
+        let inset_d0 = shell.rendered_top_inset(root_group).expect("d0 inset");
+        let inset_d1 = shell.rendered_top_inset(inner_d1_group).expect("d1 inset");
+        let inset_d2 = shell.rendered_top_inset(inner_d2_group).expect("d2 inset");
+        assert!(
+            inset_d0 > 0.0 && inset_d1 > inset_d0 && inset_d2 > inset_d1,
+            "nested top_inset must strictly cascade: d0={inset_d0}, d1={inset_d1}, d2={inset_d2}"
+        );
+
+        let m0 = shell.rendered_depth_metrics(root_group).expect("m0");
+        let m1 = shell.rendered_depth_metrics(inner_d1_group).expect("m1");
+        let m2 = shell.rendered_depth_metrics(inner_d2_group).expect("m2");
+        assert_eq!(m0.surface_token, Token::WORKSPACE_SURFACE);
+        assert_eq!(m1.surface_token, Token::WORKSPACE_NESTED_BG_1);
+        assert_eq!(m2.surface_token, Token::WORKSPACE_NESTED_BG_2);
+        assert_eq!(m1.border_token, Token::WORKSPACE_NESTED_BORDER_1);
+        assert_eq!(m2.border_token, Token::WORKSPACE_NESTED_BORDER_2);
+    }
+
+    // 2. 验证单窗格 `allow_chrome_collapse` 沉浸顶栏状态机：
+    //    指针移出顶栏 -> 700ms 停顿 -> 500ms 淡出 -> 折叠；悬停顶边滑出；拖拽/分屏强制展开。
+    rt.pointer_move(Vec2::new(400.0, 320.0));
+    rt.tick(0.016);
+    rt.frame(0.0);
+    assert_eq!(
+        rt.app().shell.borrow().chrome_collapse_state().phase(),
+        ChromeCollapsePhase::Holding
+    );
+    rt.tick(0.600);
+    rt.frame(0.0);
+    assert_eq!(
+        rt.app().shell.borrow().chrome_collapse_state().phase(),
+        ChromeCollapsePhase::Holding
+    );
+    rt.tick(0.350);
+    rt.frame(0.0);
+    assert_eq!(
+        rt.app().shell.borrow().chrome_collapse_state().phase(),
+        ChromeCollapsePhase::FadingOut
+    );
+    rt.tick(0.300);
+    rt.frame(0.0);
+    assert_eq!(
+        rt.app().shell.borrow().chrome_collapse_state().phase(),
+        ChromeCollapsePhase::Collapsed
+    );
+
+    // 悬停顶边（y = 3dp <= 6dp）滑出展开。
+    rt.pointer_move(Vec2::new(400.0, 3.0));
+    rt.tick(0.200);
+    rt.frame(0.0);
+    assert_eq!(
+        rt.app().shell.borrow().chrome_collapse_state().phase(),
+        ChromeCollapsePhase::Expanded
+    );
+
+    // 再次折叠后，进入拖拽停靠期必须强制立即展开。
+    rt.pointer_move(Vec2::new(400.0, 320.0));
+    rt.tick(0.016);
+    rt.tick(1.300);
+    rt.frame(0.0);
+    assert!(rt
+        .app()
+        .shell
+        .borrow()
+        .chrome_collapse_state()
+        .is_collapsed());
+
+    rt.app().shell.borrow_mut().set_docking_overlay_active(true);
+    rt.frame(0.016);
+    assert_eq!(
+        rt.app().shell.borrow().chrome_collapse_state().phase(),
+        ChromeCollapsePhase::Expanded
+    );
+
+    // 结束拖拽再次折叠后，分屏必须自动强制展开。
+    rt.app()
+        .shell
+        .borrow_mut()
+        .set_docking_overlay_active(false);
+    rt.tick(0.016);
+    rt.tick(1.300);
+    rt.frame(0.0);
+    assert!(rt
+        .app()
+        .shell
+        .borrow()
+        .chrome_collapse_state()
+        .is_collapsed());
+
+    rt.app()
+        .shell
+        .borrow_mut()
+        .workspace_mut()
+        .split_group(root_group, SplitDirection::Right, ContentId::new(999))
+        .expect("split group");
+    rt.invalidate();
+    rt.frame(0.016);
+    assert_eq!(
+        rt.app().shell.borrow().chrome_collapse_state().phase(),
+        ChromeCollapsePhase::Expanded
+    );
+    assert!(!rt.app().shell.borrow().is_shell_fused());
+}

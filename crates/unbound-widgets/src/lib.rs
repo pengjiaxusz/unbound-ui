@@ -21,6 +21,7 @@ pub mod catalog;
 pub mod column_header_bar;
 pub mod diff;
 pub mod docking_overlay;
+pub mod drag_hud;
 pub mod draw_list;
 pub mod ergonomics;
 pub mod inventory;
@@ -31,6 +32,7 @@ pub mod slot_fixture;
 pub mod surface_fill;
 pub mod tiling;
 pub mod title_bar;
+pub mod workspace_chrome;
 
 pub use slot_fixture::{
     apply_recursive_disabled_propagation, emit_canonical_annotated_scroll_bar_fixture,
@@ -93,6 +95,12 @@ pub use column_header_bar::{
     COLUMN_DEFAULT_MAX_WIDTH, COLUMN_DEFAULT_MIN_WIDTH, COLUMN_DIVIDER_WIDTH,
     COLUMN_FILTER_BUTTON_WIDTH, COLUMN_HEADER_BAR_HEIGHT, COLUMN_RESIZE_HANDLE_WIDTH,
 };
+pub use drag_hud::{
+    build_drag_hud_layout, emit_drag_feedback_hud, emit_drag_feedback_hud_with_text,
+    position_drag_hud_rect, DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone,
+    ExternalDropHint, DRAG_HUD_BORDER_WIDTH, DRAG_HUD_CORNER_RADIUS, DRAG_HUD_CURSOR_OFFSET,
+    DRAG_HUD_MAX_WIDTH, DRAG_HUD_MIN_WIDTH, DRAG_HUD_SINGLE_LINE_HEIGHT, DRAG_HUD_TWO_LINE_HEIGHT,
+};
 pub use draw_list::{emit_draw_list, triangulate_polygon, Draw2dCommand};
 pub use shell::{
     emit_brand_badge, emit_feature_card, emit_hero_backdrop, emit_icon_button,
@@ -114,6 +122,20 @@ pub use title_bar::{
     WindowCaptionKind, TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID,
     TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MINIMIZE_ID,
     TITLE_BAR_MIN_DRAG_WIDTH,
+};
+pub use workspace_chrome::{
+    compute_fused_title_bar_layout, workspace_overflow_item_node, workspace_tab_add_node,
+    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
+    ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState,
+    FusedTitleBarLayout, NestedFrameMetrics, WorkspaceContentOverlayScrim,
+    WorkspacePaneFrameWidget, WorkspaceTabStripHit, WorkspaceTabStripLayout,
+    WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
+    DEFAULT_CHROME_COLLAPSE_DWELL_MS, DEFAULT_CHROME_COLLAPSE_FADE_MS,
+    DEFAULT_CHROME_EDGE_TRIGGER_DP, DEFAULT_CHROME_SLIDE_IN_MS, WORKSPACE_ADD_BUTTON_WIDTH,
+    WORKSPACE_OVERFLOW_BUTTON_HEIGHT, WORKSPACE_OVERFLOW_BUTTON_WIDTH, WORKSPACE_STRIP_BUTTON_GAP,
+    WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH, WORKSPACE_Z_DOCKING_OVERLAY,
+    WORKSPACE_Z_FUSED_TAB_STRIP, WORKSPACE_Z_MODAL_POPUP, WORKSPACE_Z_PANE,
+    WORKSPACE_Z_TITLE_BAR_CONTROLS, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,
 };
 
 /// 声明所有业务组件模块并派生穷举目录。

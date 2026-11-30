@@ -622,6 +622,31 @@ impl Window {
         #[cfg(not(windows))]
         let _ = (position, size);
     }
+
+    /// 拖拽期显式启用原生窗口鼠标捕获（`SetCapture`），防止快速拖出客户区触发假性离窗中断。
+    pub fn set_mouse_capture(&self) {
+        #[cfg(windows)]
+        win32::set_mouse_capture(self.hwnd);
+    }
+
+    /// 释放本窗口持有的原生鼠标捕获（`ReleaseCapture`）。
+    pub fn release_mouse_capture(&self) {
+        #[cfg(windows)]
+        win32::release_mouse_capture(self.hwnd);
+    }
+
+    /// 查询当前窗口是否正持有原生鼠标捕获（`GetCapture() == hwnd`）。
+    #[must_use]
+    pub fn has_mouse_capture(&self) -> bool {
+        #[cfg(windows)]
+        {
+            win32::has_mouse_capture(self.hwnd)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
 }
 
 impl HasWindowHandle for Window {
@@ -667,7 +692,9 @@ pub(crate) mod win32 {
         ImmSetCompositionWindow, CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, HIMC,
         IACE_CHILDREN, IACE_DEFAULT,
     };
-    use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, ReleaseCapture};
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetCapture, GetFocus, ReleaseCapture, SetCapture,
+    };
     use ::windows::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, CreateCaret, DestroyCaret, GetClientRect, GetCursorPos,
         GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
@@ -1169,6 +1196,33 @@ pub(crate) mod win32 {
         unsafe {
             let _ = PostMessageW(Some(hwnd_from_isize(hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
+    }
+
+    pub(crate) fn set_mouse_capture(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let _ = SetCapture(hwnd_from_isize(hwnd));
+        }
+    }
+
+    pub(crate) fn release_mouse_capture(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            if GetCapture() == hwnd_from_isize(hwnd) {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
+    pub(crate) fn has_mouse_capture(hwnd: isize) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        unsafe { GetCapture() == hwnd_from_isize(hwnd) }
     }
 
     fn packed_cursor_lparam() -> LPARAM {

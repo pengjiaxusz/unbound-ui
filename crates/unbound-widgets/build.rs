@@ -33,6 +33,7 @@ fn main() {
         "column_header_bar",
         "diff",
         "docking_overlay",
+        "drag_hud",
         "draw_list",
         "ergonomics",
         "inventory",
@@ -43,6 +44,7 @@ fn main() {
         "surface_fill",
         "tiling",
         "title_bar",
+        "workspace_chrome",
     ];
 
     for line in lib_rs.lines() {

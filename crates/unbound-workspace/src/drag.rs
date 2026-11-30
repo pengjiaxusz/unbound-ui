@@ -1,0 +1,1761 @@
+//! 进程级拖拽互斥仲裁、开放式多形态载荷、起拖消歧与安全门控。
+//!
+//! 本模块纯逻辑、零平台与零渲染依赖，提供：
+//! - 进程级唯一拖拽会话仲裁器 [`DragSessionArbitrator`]（杜绝数据拖拽与工作区拖拽串台）；
+//! - 一等五类标准载荷 [`StandardPayload`] 与开放式多形态容器 [`DragPayload`]（支持自定义类型、降级提取与宿主覆写）；
+//! - 延迟提交起拖消歧 [`DragSourceGate`]（默认 `5.0dp` 位移阈值、双击防抖门控与空白区 `MarqueeSelect` 框选消歧）；
+//! - 桌面标准文件修饰键矩阵 [`resolve_file_drop_effect`]；
+//! - 强类型投放协商 [`DropTarget`] / [`DropResponse`]；
+//! - 基于单调墙钟时间戳的防误操作门控 [`HoldGate`]（`500ms` 首次 / `3500ms` 连拖窗内 `120ms` / 复制与外部拖入即时武装）；
+//! - 数据拖拽悬停未激活标签页自动切页计时器 [`TabHoverActivateTimer`]（默认 `500ms`，非 `DataDrag` 强制静音）。
+
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::id::{NodeId, SlotId, WindowId};
+
+/// 默认起拖位移阈值（单位：dp）。
+pub const DEFAULT_DRAG_START_THRESHOLD_DP: f64 = 5.0;
+
+/// 默认双击防抖窗口时长（单位：毫秒）。
+pub const DEFAULT_DOUBLE_CLICK_GUARD_MS: u64 = 280;
+
+/// 默认内部文件移动首次长按武装门控时长（单位：毫秒）。
+pub const DEFAULT_HOLD_GATE_INITIAL_MS: u64 = 500;
+
+/// 默认内部文件移动成功后的快速连拖记忆窗口（单位：毫秒）。
+pub const DEFAULT_HOLD_GATE_CHAIN_WINDOW_MS: u64 = 3500;
+
+/// 默认快速连拖窗口内的加速武装门控时长（单位：毫秒）。
+pub const DEFAULT_HOLD_GATE_CHAIN_MS: u64 = 120;
+
+/// 默认数据拖拽悬停未激活标签页的切页延迟（单位：毫秒）。
+pub const DEFAULT_TAB_HOVER_ACTIVATE_MS: u64 = 500;
+
+// ============================================================================
+// 1. 进程级拖拽互斥仲裁器
+// ============================================================================
+
+/// 进程级唯一激活的拖拽会话类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ActiveDragKind {
+    /// 当前无任何活跃拖拽会话。
+    #[default]
+    None,
+    /// 数据拖拽（进程内或操作系统外部拖入的文件、文本、URL、图像或自定义载荷）。
+    DataDrag {
+        /// 发起拖拽的源窗口；系统外部拖入时为 `None`。
+        source_window: Option<WindowId>,
+        /// 是否源自进程外部（例如操作系统文件管理器）。
+        is_external: bool,
+    },
+    /// 工作区标签页拖拽（标签重排、分屏停靠、跨窗迁移或按住修饰键复制）。
+    TabDrag {
+        /// 发起拖拽的源窗口。
+        source_window: WindowId,
+        /// 被拖拽的标签槽位标识。
+        slot_id: SlotId,
+        /// 是否处于复制模式（例如按住 `Ctrl` 克隆标签）。
+        duplicate: bool,
+    },
+    /// 顶层窗口外壳拖拽（移动窗口或停靠并入其他工作区窗口）。
+    WindowDrag {
+        /// 被拖拽的源窗口。
+        source_window: WindowId,
+        /// 是否允许该窗口停靠合并到其他窗口。
+        dockable: bool,
+    },
+    /// 分屏分隔条拖拽（实时调整相邻窗格权重）。
+    SplitResizeDrag {
+        /// 所属窗口标识。
+        window_id: WindowId,
+        /// 分屏容器节点标识。
+        split_id: NodeId,
+        /// 被拖拽的分隔条索引。
+        divider_index: usize,
+    },
+}
+
+impl ActiveDragKind {
+    /// 当前是否存在活跃拖拽会话。
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// 是否处于数据拖拽会话。
+    #[must_use]
+    pub const fn is_data_drag(self) -> bool {
+        matches!(self, Self::DataDrag { .. })
+    }
+
+    /// 是否处于工作区结构拖拽会话（标签、窗口外壳或分屏分隔条）。
+    #[must_use]
+    pub const fn is_workspace_drag(self) -> bool {
+        matches!(
+            self,
+            Self::TabDrag { .. } | Self::WindowDrag { .. } | Self::SplitResizeDrag { .. }
+        )
+    }
+}
+
+/// 尝试开启新拖拽会话时发生的进程级互斥冲突。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DragConflict {
+    /// 当前已占据进程唯一槽位的活跃拖拽类别。
+    pub active: ActiveDragKind,
+    /// 本次试图抢占但被拒绝的拖拽类别。
+    pub requested: ActiveDragKind,
+}
+
+impl fmt::Display for DragConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "drag session conflict: active={:?}, requested={:?}",
+            self.active, self.requested
+        )
+    }
+}
+
+impl std::error::Error for DragConflict {}
+
+/// 全进程唯一拖拽会话互斥仲裁器。
+///
+/// 同一时刻全进程严格仅允许存在一个非 [`ActiveDragKind::None`] 激活态：
+/// - 工作区拖拽期间（`TabDrag` / `WindowDrag` / `SplitResizeDrag`）强制静默文件投放区；
+/// - 数据拖拽期间（`DataDrag`）强制屏蔽工作区停靠预览与分屏合窗。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DragSessionArbitrator {
+    active: ActiveDragKind,
+    generation: u64,
+}
+
+impl DragSessionArbitrator {
+    /// 创建处于空闲态的进程级仲裁器。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            active: ActiveDragKind::None,
+            generation: 0,
+        }
+    }
+
+    /// 返回当前激活的拖拽会话类别。
+    #[must_use]
+    pub const fn active(&self) -> ActiveDragKind {
+        self.active
+    }
+
+    /// 当前是否存在活跃拖拽会话。
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.active.is_active()
+    }
+
+    /// 返回会话代次计数（每次成功开启新会话递增）。
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// 尝试开启新的拖拽会话；若已有其他会话占据槽位则返回 [`DragConflict`]。
+    pub fn try_begin(&mut self, kind: ActiveDragKind) -> Result<(), DragConflict> {
+        if self.active.is_active() {
+            return Err(DragConflict {
+                active: self.active,
+                requested: kind,
+            });
+        }
+        if kind.is_active() {
+            self.active = kind;
+            self.generation = self.generation.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    /// 结束与 `expected` 匹配的当前拖拽会话；若不匹配或当前空闲则返回 `false`。
+    pub fn end(&mut self, expected: ActiveDragKind) -> bool {
+        if expected.is_active() && self.active == expected {
+            self.active = ActiveDragKind::None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 无条件强制取消当前拖拽会话（用于 `Esc`、窗口失焦或异常中断），返回先前的会话类别。
+    pub fn force_cancel(&mut self) -> ActiveDragKind {
+        let prev = self.active;
+        self.active = ActiveDragKind::None;
+        prev
+    }
+
+    /// 当前是否允许文件/数据投放区响应（仅 `None` 或 `DataDrag` 为真，工作区拖拽期间强制静默）。
+    #[must_use]
+    pub const fn allows_file_drop_zone(&self) -> bool {
+        matches!(
+            self.active,
+            ActiveDragKind::None | ActiveDragKind::DataDrag { .. }
+        )
+    }
+
+    /// 当前是否允许工作区停靠与分屏预览（`DataDrag` 期间强制屏蔽）。
+    #[must_use]
+    pub const fn allows_workspace_docking(&self) -> bool {
+        !matches!(self.active, ActiveDragKind::DataDrag { .. })
+    }
+}
+
+// ============================================================================
+// 2. 开放式多形态拖拽载荷
+// ============================================================================
+
+/// 图像拖拽载荷数据。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DragImageData {
+    /// 图像像素宽度。
+    pub width: u32,
+    /// 图像像素高度。
+    pub height: u32,
+    /// 原始 RGBA8 像素或编码后的字节流（如 PNG/JPEG）。
+    pub rgba_or_encoded_bytes: Vec<u8>,
+    /// 图像载荷 MIME 类型（例如 `"image/rgba8"` 或 `"image/png"`）。
+    pub mime: String,
+}
+
+/// 虚拟文件描述（用于延迟物化场景，如压缩包成员或远端对象）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VirtualFileDesc {
+    /// 虚拟文件名（含扩展名）。
+    pub name: String,
+    /// 可选预估字节大小提示。
+    pub size_hint: Option<u64>,
+    /// 可选 MIME 类型提示。
+    pub mime: Option<String>,
+}
+
+/// 一等内置的五类标准拖拽载荷。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StandardPayload {
+    /// 本地文件系统路径列表。
+    Files(Vec<PathBuf>),
+    /// 纯文本内容。
+    Text(String),
+    /// URL 链接及可选标题。
+    Url {
+        /// 目标 URL 字符串。
+        url: String,
+        /// 可选链接标题。
+        title: Option<String>,
+    },
+    /// 图像数据载荷。
+    Image(DragImageData),
+    /// 虚拟文件描述列表。
+    VirtualFiles(Vec<VirtualFileDesc>),
+}
+
+impl StandardPayload {
+    /// 返回该标准载荷对应的 [`DragTypeId`]。
+    #[must_use]
+    pub const fn type_id(&self) -> DragTypeId {
+        match self {
+            Self::Files(_) => DragTypeId::Files,
+            Self::Text(_) => DragTypeId::Text,
+            Self::Url { .. } => DragTypeId::Url,
+            Self::Image(_) => DragTypeId::Image,
+            Self::VirtualFiles(_) => DragTypeId::VirtualFiles,
+        }
+    }
+}
+
+/// 载荷类型唯一标识：区分五类标准类型、自定义命名空间与 Rust 编译期 [`TypeId`]。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DragTypeId {
+    /// 内置标准类型：本地文件列表。
+    Files,
+    /// 内置标准类型：纯文本。
+    Text,
+    /// 内置标准类型：URL。
+    Url,
+    /// 内置标准类型：图像。
+    Image,
+    /// 内置标准类型：虚拟文件列表。
+    VirtualFiles,
+    /// 自定义字符串命名空间（例如 `"app.asset/material"`）。
+    CustomNamespace(String),
+    /// 基于 Rust `TypeId` 的强类型自定义载荷标识。
+    CustomType(TypeId),
+}
+
+impl DragTypeId {
+    /// 构造自定义命名空间类型标识。
+    #[must_use]
+    pub fn custom_namespace(namespace: impl Into<String>) -> Self {
+        Self::CustomNamespace(namespace.into())
+    }
+
+    /// 构造指定 Rust 类型的强类型载荷标识。
+    #[must_use]
+    pub fn of<T: Any + Send + Sync + 'static>() -> Self {
+        Self::CustomType(TypeId::of::<T>())
+    }
+
+    /// 判断是否属于五类一等标准载荷类型之一。
+    #[must_use]
+    pub const fn is_standard(&self) -> bool {
+        matches!(
+            self,
+            Self::Files | Self::Text | Self::Url | Self::Image | Self::VirtualFiles
+        )
+    }
+}
+
+/// 开放式多形态拖拽载荷容器。
+///
+/// 单次拖拽会话可同时挂载多种 [`StandardPayload`] 与任意 `Custom<T: Any + Send + Sync + 'static>`，
+/// 支持按键读取、标准类型降级/下采样提取，以及宿主对内置类型处理的拦截覆写。
+#[derive(Clone, Default)]
+pub struct DragPayload {
+    standards: HashMap<DragTypeId, StandardPayload>,
+    customs: HashMap<DragTypeId, Arc<dyn Any + Send + Sync>>,
+    host_overrides: HashMap<DragTypeId, Arc<dyn Any + Send + Sync>>,
+}
+
+impl fmt::Debug for DragPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DragPayload")
+            .field("standard_types", &self.standards.keys().collect::<Vec<_>>())
+            .field("custom_types", &self.customs.keys().collect::<Vec<_>>())
+            .field(
+                "host_overrides",
+                &self.host_overrides.keys().collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+impl DragPayload {
+    /// 创建空的多形态载荷容器。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 便捷构造仅含文件列表的标准载荷。
+    #[must_use]
+    pub fn from_files(paths: Vec<PathBuf>) -> Self {
+        Self::new().with_standard(StandardPayload::Files(paths))
+    }
+
+    /// 便捷构造仅含纯文本的标准载荷。
+    #[must_use]
+    pub fn from_text(text: impl Into<String>) -> Self {
+        Self::new().with_standard(StandardPayload::Text(text.into()))
+    }
+
+    /// 便捷构造仅含 URL 的标准载荷。
+    #[must_use]
+    pub fn from_url(url: impl Into<String>, title: Option<String>) -> Self {
+        Self::new().with_standard(StandardPayload::Url {
+            url: url.into(),
+            title,
+        })
+    }
+
+    /// 链式挂载一项标准载荷（同类型后者覆盖前者）。
+    #[must_use]
+    pub fn with_standard(mut self, payload: StandardPayload) -> Self {
+        self.insert_standard(payload);
+        self
+    }
+
+    /// 原地挂载一项标准载荷（同类型后者覆盖前者）。
+    pub fn insert_standard(&mut self, payload: StandardPayload) {
+        let key = payload.type_id();
+        self.standards.insert(key, payload);
+    }
+
+    /// 链式挂载一项按 Rust [`TypeId`] 索引的强类型自定义载荷。
+    #[must_use]
+    pub fn with_custom<T: Any + Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.insert_custom(value);
+        self
+    }
+
+    /// 原地挂载一项按 Rust [`TypeId`] 索引的强类型自定义载荷。
+    pub fn insert_custom<T: Any + Send + Sync + 'static>(&mut self, value: T) {
+        self.customs.insert(DragTypeId::of::<T>(), Arc::new(value));
+    }
+
+    /// 链式挂载一项按自定义命名空间索引的载荷。
+    #[must_use]
+    pub fn with_namespaced<T: Any + Send + Sync + 'static>(
+        mut self,
+        namespace: impl Into<String>,
+        value: T,
+    ) -> Self {
+        self.insert_namespaced(namespace, value);
+        self
+    }
+
+    /// 原地挂载一项按自定义命名空间索引的载荷。
+    pub fn insert_namespaced<T: Any + Send + Sync + 'static>(
+        &mut self,
+        namespace: impl Into<String>,
+        value: T,
+    ) {
+        self.customs
+            .insert(DragTypeId::custom_namespace(namespace), Arc::new(value));
+    }
+
+    /// 允许宿主为指定内置或自定义类型注册拦截覆写数据，而不破坏底层原始载荷。
+    pub fn set_host_override<T: Any + Send + Sync + 'static>(
+        &mut self,
+        target_type: DragTypeId,
+        override_value: T,
+    ) {
+        self.host_overrides
+            .insert(target_type, Arc::new(override_value));
+    }
+
+    /// 读取宿主针对指定类型注册的拦截覆写数据。
+    #[must_use]
+    pub fn get_host_override<T: Any + Send + Sync + 'static>(
+        &self,
+        target_type: &DragTypeId,
+    ) -> Option<&T> {
+        self.host_overrides
+            .get(target_type)
+            .and_then(|v| v.downcast_ref::<T>())
+    }
+
+    /// 判断宿主是否针对指定类型挂载了拦截覆写。
+    #[must_use]
+    pub fn has_host_override(&self, target_type: &DragTypeId) -> bool {
+        self.host_overrides.contains_key(target_type)
+    }
+
+    /// 移除宿主针对指定类型的拦截覆写。
+    pub fn clear_host_override(&mut self, target_type: &DragTypeId) -> bool {
+        self.host_overrides.remove(target_type).is_some()
+    }
+
+    /// 判断容器中是否直接包含指定类型标识（含标准类型与自定义类型）。
+    #[must_use]
+    pub fn contains(&self, ty: &DragTypeId) -> bool {
+        self.standards.contains_key(ty) || self.customs.contains_key(ty)
+    }
+
+    /// 容器是否未挂载任何载荷。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.standards.is_empty() && self.customs.is_empty()
+    }
+
+    /// 列出容器内全部已挂载的类型标识。
+    #[must_use]
+    pub fn type_ids(&self) -> Vec<DragTypeId> {
+        let mut out = Vec::with_capacity(self.standards.len() + self.customs.len());
+        out.extend(self.standards.keys().cloned());
+        out.extend(self.customs.keys().cloned());
+        out
+    }
+
+    /// 按键读取标准载荷。
+    #[must_use]
+    pub fn get_standard(&self, ty: &DragTypeId) -> Option<&StandardPayload> {
+        self.standards.get(ty)
+    }
+
+    /// 按 Rust 类型读取强类型自定义载荷。
+    #[must_use]
+    pub fn get_custom<T: Any + Send + Sync + 'static>(&self) -> Option<&T> {
+        self.customs
+            .get(&DragTypeId::of::<T>())
+            .and_then(|v| v.downcast_ref::<T>())
+    }
+
+    /// 按命名空间字符串读取自定义载荷并向下转型为 `T`。
+    #[must_use]
+    pub fn get_namespaced<T: Any + Send + Sync + 'static>(&self, namespace: &str) -> Option<&T> {
+        self.customs
+            .get(&DragTypeId::CustomNamespace(namespace.to_owned()))
+            .and_then(|v| v.downcast_ref::<T>())
+    }
+
+    /// 读取标准本地文件列表。
+    #[must_use]
+    pub fn files(&self) -> Option<&[PathBuf]> {
+        match self.standards.get(&DragTypeId::Files) {
+            Some(StandardPayload::Files(paths)) => Some(paths.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// 读取标准纯文本。
+    #[must_use]
+    pub fn text(&self) -> Option<&str> {
+        match self.standards.get(&DragTypeId::Text) {
+            Some(StandardPayload::Text(s)) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    /// 读取标准 URL 与可选标题。
+    #[must_use]
+    pub fn url(&self) -> Option<(&str, Option<&str>)> {
+        match self.standards.get(&DragTypeId::Url) {
+            Some(StandardPayload::Url { url, title }) => Some((url.as_str(), title.as_deref())),
+            _ => None,
+        }
+    }
+
+    /// 读取标准图像载荷。
+    #[must_use]
+    pub fn image(&self) -> Option<&DragImageData> {
+        match self.standards.get(&DragTypeId::Image) {
+            Some(StandardPayload::Image(img)) => Some(img),
+            _ => None,
+        }
+    }
+
+    /// 读取标准虚拟文件描述列表。
+    #[must_use]
+    pub fn virtual_files(&self) -> Option<&[VirtualFileDesc]> {
+        match self.standards.get(&DragTypeId::VirtualFiles) {
+            Some(StandardPayload::VirtualFiles(files)) => Some(files.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// 下采样/降级提取纯文本：优先原生 `Text`，其次依次从 `Url`、`Files`、`VirtualFiles` 降级生成。
+    #[must_use]
+    pub fn extract_text_fallback(&self) -> Option<String> {
+        if let Some(text) = self.text() {
+            return Some(text.to_owned());
+        }
+        if let Some((url, _)) = self.url() {
+            return Some(url.to_owned());
+        }
+        if let Some(files) = self.files().filter(|f| !f.is_empty()) {
+            let joined = files
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Some(joined);
+        }
+        if let Some(vfiles) = self.virtual_files().filter(|f| !f.is_empty()) {
+            let joined = vfiles
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Some(joined);
+        }
+        None
+    }
+
+    /// 下采样/降级提取 URL：优先原生 `Url`，其次将首个 `Files` 转为 `file://` URI 或从合规 `Text` 中提取。
+    #[must_use]
+    pub fn extract_url_fallback(&self) -> Option<String> {
+        if let Some((url, _)) = self.url() {
+            return Some(url.to_owned());
+        }
+        if let Some(files) = self.files() {
+            if let Some(first) = files.first() {
+                let normalized = first.to_string_lossy().replace('\\', "/");
+                if normalized.starts_with('/') {
+                    return Some(format!("file://{normalized}"));
+                }
+                return Some(format!("file:///{normalized}"));
+            }
+        }
+        if let Some(text) = self.text() {
+            let trimmed = text.trim();
+            if trimmed.starts_with("http://")
+                || trimmed.starts_with("https://")
+                || trimmed.starts_with("file://")
+            {
+                return Some(trimmed.to_owned());
+            }
+        }
+        None
+    }
+
+    /// 提取指定标准类型；若未精确命中则尝试安全降级提取（支持降级至 `Text` 与 `Url`）。
+    #[must_use]
+    pub fn extract_standard_with_fallback(&self, desired: &DragTypeId) -> Option<StandardPayload> {
+        if let Some(exact) = self.standards.get(desired) {
+            return Some(exact.clone());
+        }
+        match desired {
+            DragTypeId::Text => self.extract_text_fallback().map(StandardPayload::Text),
+            DragTypeId::Url => self
+                .extract_url_fallback()
+                .map(|url| StandardPayload::Url { url, title: None }),
+            _ => None,
+        }
+    }
+}
+
+// ============================================================================
+// 3. 起拖消歧（DragSourceGate）
+// ============================================================================
+
+/// 指针按下时的交互表面类型（用于区分常规起拖与空白区框选）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DragStartSurface {
+    /// 按在可拖拽条目上，越过阈值后进入 `Committed` 拖拽态。
+    #[default]
+    DraggableItem,
+    /// 按在列表/画布空白背景区，越过阈值后进入 `MarqueeSelect` 框选态。
+    EmptySpace,
+}
+
+/// [`DragSourceGate`] 的内部状态机阶段。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DragGatePhase {
+    /// 空闲态，未按下指针。
+    Idle,
+    /// 已按下但尚未越过起拖阈值（此时松手必须保留单击，绝不吞事件）。
+    Pending {
+        /// 指针按下起点坐标 `[x, y]`（dp）。
+        origin: [f64; 2],
+        /// 按下命中的表面类型。
+        surface: DragStartSurface,
+        /// 按下时的单调墙钟时间戳（毫秒）。
+        pressed_at_ms: u64,
+        /// 本次按下的连续点击次数（`>= 2` 时启用双击防抖门控）。
+        click_count: u8,
+    },
+    /// 已越过阈值，正式提交为拖拽会话。
+    Committed {
+        /// 起拖原点坐标 `[x, y]`（dp）。
+        origin: [f64; 2],
+        /// 最新指针坐标 `[x, y]`（dp）。
+        current: [f64; 2],
+    },
+    /// 空白区越过阈值，进入矩形框选模式而非数据拖拽。
+    MarqueeSelect {
+        /// 框选起点坐标 `[x, y]`（dp）。
+        origin: [f64; 2],
+        /// 框选当前终点坐标 `[x, y]`（dp）。
+        current: [f64; 2],
+    },
+}
+
+/// 指针移动后 [`DragSourceGate::on_pointer_move`] 产出的消歧结果。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DragMoveOutcome {
+    /// 门控空闲，无活跃手势。
+    Inactive,
+    /// 仍处于 `Pending` 延迟提交阶段（位移未越阈值或处于双击防抖窗口内）。
+    StillPending,
+    /// 刚刚从 `Pending` 越过阈值提交为正式拖拽。
+    CommittedDrag {
+        /// 起拖原点坐标。
+        origin: [f64; 2],
+        /// 当前指针坐标。
+        current: [f64; 2],
+    },
+    /// 已处于正式拖拽阶段并继续移动。
+    Dragging {
+        /// 起拖原点坐标。
+        origin: [f64; 2],
+        /// 当前指针坐标。
+        current: [f64; 2],
+    },
+    /// 空白区刚刚越过阈值，启动框选。
+    StartedMarquee {
+        /// 框选起点坐标。
+        origin: [f64; 2],
+        /// 框选当前终点坐标。
+        current: [f64; 2],
+    },
+    /// 已处于框选阶段并继续更新选区。
+    UpdatingMarquee {
+        /// 框选起点坐标。
+        origin: [f64; 2],
+        /// 框选当前终点坐标。
+        current: [f64; 2],
+    },
+}
+
+/// 指针松手后 [`DragSourceGate::on_pointer_up`] 产出的结果。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DragReleaseOutcome {
+    /// 门控原本即为空闲态。
+    None,
+    /// 在 `Pending` 阶段松手：未越起拖阈值，必须保留单击语义，绝不吞单击。
+    PreserveClick,
+    /// 结束一次已提交的正式拖拽。
+    FinishDrag {
+        /// 起拖原点坐标。
+        origin: [f64; 2],
+        /// 松手坐标。
+        release: [f64; 2],
+    },
+    /// 结束一次空白区矩形框选。
+    FinishMarquee {
+        /// 框选起点坐标。
+        origin: [f64; 2],
+        /// 框选松手坐标。
+        release: [f64; 2],
+    },
+}
+
+/// 起拖消歧门控：`Pending → Committed` 延迟提交、双击防抖与空白区框选消歧。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DragSourceGate {
+    threshold_dp: f64,
+    double_click_guard_ms: u64,
+    phase: DragGatePhase,
+}
+
+impl Default for DragSourceGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DragSourceGate {
+    /// 使用默认 `5.0dp` 位移阈值与 `280ms` 双击防抖窗口创建起拖门控。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            threshold_dp: DEFAULT_DRAG_START_THRESHOLD_DP,
+            double_click_guard_ms: DEFAULT_DOUBLE_CLICK_GUARD_MS,
+            phase: DragGatePhase::Idle,
+        }
+    }
+
+    /// 使用自定义位移阈值（dp）与双击防抖时长（ms）创建起拖门控。
+    #[must_use]
+    pub fn with_config(threshold_dp: f64, double_click_guard_ms: u64) -> Self {
+        let clamped_threshold = if threshold_dp.is_finite() && threshold_dp > 0.0 {
+            threshold_dp
+        } else {
+            DEFAULT_DRAG_START_THRESHOLD_DP
+        };
+        Self {
+            threshold_dp: clamped_threshold,
+            double_click_guard_ms,
+            phase: DragGatePhase::Idle,
+        }
+    }
+
+    /// 返回当前位移阈值（dp）。
+    #[must_use]
+    pub const fn threshold_dp(&self) -> f64 {
+        self.threshold_dp
+    }
+
+    /// 返回当前双击防抖窗口时长（ms）。
+    #[must_use]
+    pub const fn double_click_guard_ms(&self) -> u64 {
+        self.double_click_guard_ms
+    }
+
+    /// 返回当前状态机阶段。
+    #[must_use]
+    pub const fn phase(&self) -> DragGatePhase {
+        self.phase
+    }
+
+    /// 记录指针按下事件，进入 `Pending` 延迟提交阶段。
+    pub fn on_pointer_down(
+        &mut self,
+        origin: [f64; 2],
+        surface: DragStartSurface,
+        now_ms: u64,
+        click_count: u8,
+    ) {
+        self.phase = DragGatePhase::Pending {
+            origin,
+            surface,
+            pressed_at_ms: now_ms,
+            click_count: click_count.max(1),
+        };
+    }
+
+    /// 处理指针移动并根据位移阈值、双击防抖与表面类型推进状态机。
+    pub fn on_pointer_move(&mut self, pos: [f64; 2], now_ms: u64) -> DragMoveOutcome {
+        match self.phase {
+            DragGatePhase::Idle => DragMoveOutcome::Inactive,
+            DragGatePhase::Pending {
+                origin,
+                surface,
+                pressed_at_ms,
+                click_count,
+            } => {
+                // 双击（及以上）按下后的防抖窗口内屏蔽微小抖动，防止吞掉双击。
+                if click_count >= 2
+                    && now_ms.saturating_sub(pressed_at_ms) < self.double_click_guard_ms
+                {
+                    return DragMoveOutcome::StillPending;
+                }
+                let dx = pos[0] - origin[0];
+                let dy = pos[1] - origin[1];
+                let distance = dx.hypot(dy);
+                if distance < self.threshold_dp {
+                    return DragMoveOutcome::StillPending;
+                }
+                match surface {
+                    DragStartSurface::DraggableItem => {
+                        self.phase = DragGatePhase::Committed {
+                            origin,
+                            current: pos,
+                        };
+                        DragMoveOutcome::CommittedDrag {
+                            origin,
+                            current: pos,
+                        }
+                    }
+                    DragStartSurface::EmptySpace => {
+                        self.phase = DragGatePhase::MarqueeSelect {
+                            origin,
+                            current: pos,
+                        };
+                        DragMoveOutcome::StartedMarquee {
+                            origin,
+                            current: pos,
+                        }
+                    }
+                }
+            }
+            DragGatePhase::Committed { origin, .. } => {
+                self.phase = DragGatePhase::Committed {
+                    origin,
+                    current: pos,
+                };
+                DragMoveOutcome::Dragging {
+                    origin,
+                    current: pos,
+                }
+            }
+            DragGatePhase::MarqueeSelect { origin, .. } => {
+                self.phase = DragGatePhase::MarqueeSelect {
+                    origin,
+                    current: pos,
+                };
+                DragMoveOutcome::UpdatingMarquee {
+                    origin,
+                    current: pos,
+                }
+            }
+        }
+    }
+
+    /// 处理指针释放事件并复位为空闲态；`Pending` 阶段松手必定返回 [`DragReleaseOutcome::PreserveClick`]。
+    pub fn on_pointer_up(&mut self, pos: [f64; 2]) -> DragReleaseOutcome {
+        let prev = self.phase;
+        self.phase = DragGatePhase::Idle;
+        match prev {
+            DragGatePhase::Idle => DragReleaseOutcome::None,
+            DragGatePhase::Pending { .. } => DragReleaseOutcome::PreserveClick,
+            DragGatePhase::Committed { origin, .. } => DragReleaseOutcome::FinishDrag {
+                origin,
+                release: pos,
+            },
+            DragGatePhase::MarqueeSelect { origin, .. } => DragReleaseOutcome::FinishMarquee {
+                origin,
+                release: pos,
+            },
+        }
+    }
+
+    /// 取消当前手势并复位为空闲态。
+    pub fn cancel(&mut self) {
+        self.phase = DragGatePhase::Idle;
+    }
+}
+
+// ============================================================================
+// 4. 修饰键矩阵与标准文件操作推导
+// ============================================================================
+
+/// 拖拽期间相关的键盘修饰键状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct DragModifiers {
+    /// 是否按下 `Ctrl` 键。
+    pub ctrl: bool,
+    /// 是否按下 `Shift` 键。
+    pub shift: bool,
+    /// 是否按下 `Alt` 键。
+    pub alt: bool,
+}
+
+impl DragModifiers {
+    /// 无任何修饰键按下。
+    pub const NONE: Self = Self {
+        ctrl: false,
+        shift: false,
+        alt: false,
+    };
+}
+
+/// 拖拽投放生效的操作语义。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum DropEffect {
+    /// 禁止或无操作。
+    #[default]
+    None,
+    /// 复制（不删除源数据）。
+    Copy,
+    /// 移动（从源位置迁移至目标位置）。
+    Move,
+    /// 创建链接/快捷方式。
+    Link,
+}
+
+impl DropEffect {
+    /// 返回英文标准动作标签，供反馈胶囊与无障碍文本使用。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Copy => "Copy",
+            Self::Move => "Move",
+            Self::Link => "Link",
+        }
+    }
+}
+
+/// 根据标准桌面文件修饰键矩阵与是否同卷推导文件投放语义。
+///
+/// 规则：
+/// - `Alt`（或 `Ctrl+Shift`）：[`DropEffect::Link`]；
+/// - `Ctrl`：[`DropEffect::Copy`]；
+/// - `Shift`：[`DropEffect::Move`]；
+/// - 无修饰键：同卷 [`DropEffect::Move`]、跨卷 [`DropEffect::Copy`]。
+#[must_use]
+pub const fn resolve_file_drop_effect(modifiers: DragModifiers, same_volume: bool) -> DropEffect {
+    if modifiers.alt || (modifiers.ctrl && modifiers.shift) {
+        DropEffect::Link
+    } else if modifiers.ctrl {
+        DropEffect::Copy
+    } else if modifiers.shift || same_volume {
+        DropEffect::Move
+    } else {
+        DropEffect::Copy
+    }
+}
+
+// ============================================================================
+// 5. 强类型投放目标协商（DropTarget / DropResponse）
+// ============================================================================
+
+/// 传入 [`DropTarget::negotiate`] 的实时投放上下文。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DropContext {
+    /// 指针在目标局部坐标系下的位置 `[x, y]`。
+    pub pointer: [f32; 2],
+    /// 当前按下的键盘修饰键。
+    pub modifiers: DragModifiers,
+    /// 源与目标是否位于同一存储卷。
+    pub same_volume: bool,
+    /// 本次拖拽是否来自进程外部。
+    pub is_external: bool,
+}
+
+/// 投放目标协商响应（类型不匹配返回 [`DropResponse::Ignore`]，构成第二道防串台防线）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum DropResponse {
+    /// 目标不接受当前载荷类型，静默忽略并允许事件继续透传。
+    Ignore,
+    /// 目标识别了载荷类型，但因业务约束拒绝接收（如只读目录、禁止自拖入）。
+    Reject {
+        /// 拒绝原因英文说明（用于反馈胶囊展示）。
+        reason: String,
+    },
+    /// 目标接受该载荷并声明生效语义、高亮区域与长按门控需求。
+    Accept {
+        /// 协商确定的操作语义。
+        effect: DropEffect,
+        /// 目标展示名称（英文）。
+        target_label: String,
+        /// 可选视觉高亮区域 `[x, y, width, height]`。
+        highlight_rect: Option<[f32; 4]>,
+        /// 是否必须通过 [`HoldGate`] 武装后才允许最终提交。
+        requires_hold_gate: bool,
+    },
+}
+
+/// 可接收强类型拖拽载荷的投放目标契约。
+pub trait DropTarget {
+    /// 声明本目标关心的载荷类型列表；若载荷中无任意匹配项，前置守卫直接返回 [`DropResponse::Ignore`]。
+    fn accepted_types(&self) -> &[DragTypeId];
+
+    /// 基于当前载荷与上下文执行投放协商。
+    fn negotiate(&self, payload: &DragPayload, ctx: &DropContext) -> DropResponse;
+}
+
+/// 带类型隔离前置守卫的投放协商入口。
+///
+/// 当 `payload` 不包含 `target.accepted_types()` 中任何类型时，直接短路返回 [`DropResponse::Ignore`]，
+/// 确保无关控件绝不会误收跨类型拖拽载荷。
+#[must_use]
+pub fn negotiate_drop_target(
+    target: &dyn DropTarget,
+    payload: &DragPayload,
+    ctx: &DropContext,
+) -> DropResponse {
+    let accepted = target.accepted_types();
+    if accepted.is_empty() || !accepted.iter().any(|ty| payload.contains(ty)) {
+        return DropResponse::Ignore;
+    }
+    target.negotiate(payload, ctx)
+}
+
+// ============================================================================
+// 6. 防误移动门控（HoldGate）
+// ============================================================================
+
+/// 内部移动防误操作长按门控。
+///
+/// 行为约定：
+/// - 内部移动首次持续按住 `500ms` 后武装；
+/// - 成功完成一次移动后，在 `3500ms` 快速连拖窗口内再次发起内部移动仅需 `120ms` 即可武装；
+/// - 复制操作与外部拖入通过 [`HoldGate::arm_immediately`] 即时武装；
+/// - 全程使用单调墙钟时间戳（`now_ms: u64`）计算差值，防止 OS 模态拖拽循环阻塞帧时钟导致计时器冻结。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoldGate {
+    initial_hold_ms: u64,
+    chain_window_ms: u64,
+    chain_hold_ms: u64,
+    hold_started_at_ms: Option<u64>,
+    last_move_completed_at_ms: Option<u64>,
+    armed_immediately: bool,
+    required_hold_ms: u64,
+}
+
+impl Default for HoldGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HoldGate {
+    /// 使用默认参数（首次 `500ms` / 连拖窗口 `3500ms` / 连拖 `120ms`）创建门控。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            initial_hold_ms: DEFAULT_HOLD_GATE_INITIAL_MS,
+            chain_window_ms: DEFAULT_HOLD_GATE_CHAIN_WINDOW_MS,
+            chain_hold_ms: DEFAULT_HOLD_GATE_CHAIN_MS,
+            hold_started_at_ms: None,
+            last_move_completed_at_ms: None,
+            armed_immediately: false,
+            required_hold_ms: DEFAULT_HOLD_GATE_INITIAL_MS,
+        }
+    }
+
+    /// 使用自定义时长参数创建门控。
+    #[must_use]
+    pub const fn with_durations(
+        initial_hold_ms: u64,
+        chain_window_ms: u64,
+        chain_hold_ms: u64,
+    ) -> Self {
+        Self {
+            initial_hold_ms,
+            chain_window_ms,
+            chain_hold_ms,
+            hold_started_at_ms: None,
+            last_move_completed_at_ms: None,
+            armed_immediately: false,
+            required_hold_ms: initial_hold_ms,
+        }
+    }
+
+    /// 在单调墙钟时刻 `now_ms` 启动一次内部移动长按门控。
+    ///
+    /// 若距离上次成功移动不超过 `chain_window_ms`（默认 `3500ms`），自动切换至 `chain_hold_ms`（默认 `120ms`）。
+    pub fn begin_internal_move(&mut self, now_ms: u64) {
+        let in_chain = self.in_fast_chain_window(now_ms);
+        self.required_hold_ms = if in_chain {
+            self.chain_hold_ms
+        } else {
+            self.initial_hold_ms
+        };
+        self.hold_started_at_ms = Some(now_ms);
+        self.armed_immediately = false;
+    }
+
+    /// 复制模式与外部拖入调用：跳过长按等待，即时武装。
+    pub fn arm_immediately(&mut self) {
+        self.armed_immediately = true;
+        self.required_hold_ms = 0;
+        self.hold_started_at_ms = None;
+    }
+
+    /// 判断 `now_ms` 时刻是否处于上次成功移动后的快速连拖窗口内。
+    #[must_use]
+    pub const fn in_fast_chain_window(&self, now_ms: u64) -> bool {
+        match self.last_move_completed_at_ms {
+            Some(last) => now_ms.saturating_sub(last) <= self.chain_window_ms,
+            None => false,
+        }
+    }
+
+    /// 返回当前会话生效的门控所需时长（毫秒）。
+    #[must_use]
+    pub const fn required_duration_ms(&self) -> u64 {
+        self.required_hold_ms
+    }
+
+    /// 判断在单调墙钟时刻 `now_ms` 门控是否已武装就绪。
+    #[must_use]
+    pub const fn is_armed(&self, now_ms: u64) -> bool {
+        if self.armed_immediately {
+            return true;
+        }
+        match self.hold_started_at_ms {
+            Some(start) => now_ms.saturating_sub(start) >= self.required_hold_ms,
+            None => false,
+        }
+    }
+
+    /// 返回 `now_ms` 时刻的武装进度（`0.0..=1.0`），供反馈胶囊绘制进度条。
+    #[must_use]
+    pub fn progress(&self, now_ms: u64) -> f32 {
+        if self.armed_immediately {
+            return 1.0;
+        }
+        let Some(start) = self.hold_started_at_ms else {
+            return 0.0;
+        };
+        if self.required_hold_ms == 0 {
+            return 1.0;
+        }
+        let elapsed = now_ms.saturating_sub(start);
+        (elapsed as f32 / self.required_hold_ms as f32).clamp(0.0, 1.0)
+    }
+
+    /// 记录一次内部移动成功完成，刷新 `3500ms` 快速连拖窗口并清空本次会话状态。
+    pub fn record_move_completed(&mut self, now_ms: u64) {
+        self.last_move_completed_at_ms = Some(now_ms);
+        self.hold_started_at_ms = None;
+        self.armed_immediately = false;
+    }
+
+    /// 重置当前拖拽会话的武装状态（保留连拖记忆窗口）。
+    pub fn reset_session(&mut self) {
+        self.hold_started_at_ms = None;
+        self.armed_immediately = false;
+    }
+
+    /// 清空全部状态（含连拖历史时间戳）。
+    pub fn reset_all(&mut self) {
+        self.hold_started_at_ms = None;
+        self.last_move_completed_at_ms = None;
+        self.armed_immediately = false;
+        self.required_hold_ms = self.initial_hold_ms;
+    }
+}
+
+// ============================================================================
+// 7. 数据拖拽悬停未激活 Tab 切页计时器
+// ============================================================================
+
+/// 正在被数据拖拽悬停的标签页目标标识。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TabHoverTarget {
+    /// 标签所在窗口标识。
+    pub window_id: WindowId,
+    /// 标签所属标签组节点标识。
+    pub group_id: NodeId,
+    /// 悬停命中的标签槽位标识。
+    pub slot_id: SlotId,
+}
+
+/// 悬停未激活标签页满阈值后产出的切页事件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TabHoverActivated {
+    /// 需切页的窗口标识。
+    pub window_id: WindowId,
+    /// 需切页的标签组节点标识。
+    pub group_id: NodeId,
+    /// 需激活的目标标签槽位标识。
+    pub slot_id: SlotId,
+}
+
+/// 数据拖拽悬停未激活 Tab 切页计时器。
+///
+/// 仅当进程级仲裁器处于 [`ActiveDragKind::DataDrag`] 且光标停留在**未激活**标签页上时开始计时，
+/// 悬停满 `delay_ms`（默认 `500ms`，可配置）后产出一次 [`TabHoverActivated`]；
+/// 任何非 `DataDrag` 状态（如 `None`、`TabDrag`、`WindowDrag`、`SplitResizeDrag`）均强制静音并复位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabHoverActivateTimer {
+    delay_ms: u64,
+    hovered: Option<TabHoverTarget>,
+    entered_at_ms: Option<u64>,
+    fired: bool,
+}
+
+impl Default for TabHoverActivateTimer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TabHoverActivateTimer {
+    /// 使用默认 `500ms` 悬停延迟创建计时器。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self::with_delay_ms(DEFAULT_TAB_HOVER_ACTIVATE_MS)
+    }
+
+    /// 使用自定义悬停延迟（毫秒）创建计时器。
+    #[must_use]
+    pub const fn with_delay_ms(delay_ms: u64) -> Self {
+        Self {
+            delay_ms,
+            hovered: None,
+            entered_at_ms: None,
+            fired: false,
+        }
+    }
+
+    /// 返回当前配置的悬停触发延迟（毫秒）。
+    #[must_use]
+    pub const fn delay_ms(&self) -> u64 {
+        self.delay_ms
+    }
+
+    /// 运行期更新悬停触发延迟（毫秒）。
+    pub fn set_delay_ms(&mut self, delay_ms: u64) {
+        self.delay_ms = delay_ms;
+    }
+
+    /// 返回当前正在计时的悬停标签目标。
+    #[must_use]
+    pub const fn current_target(&self) -> Option<TabHoverTarget> {
+        self.hovered
+    }
+
+    /// 推进悬停计时器状态；仅在 `ActiveDragKind::DataDrag` 下对未激活标签计时，满阈产出一次切页事件。
+    pub fn update(
+        &mut self,
+        active_drag: ActiveDragKind,
+        target: Option<TabHoverTarget>,
+        is_target_already_active: bool,
+        now_ms: u64,
+    ) -> Option<TabHoverActivated> {
+        if !active_drag.is_data_drag() || is_target_already_active {
+            self.reset();
+            return None;
+        }
+        let Some(target) = target else {
+            self.reset();
+            return None;
+        };
+        if self.hovered != Some(target) {
+            self.hovered = Some(target);
+            self.entered_at_ms = Some(now_ms);
+            self.fired = false;
+            if self.delay_ms == 0 {
+                self.fired = true;
+                return Some(TabHoverActivated {
+                    window_id: target.window_id,
+                    group_id: target.group_id,
+                    slot_id: target.slot_id,
+                });
+            }
+            return None;
+        }
+        if !self.fired
+            && self
+                .entered_at_ms
+                .is_some_and(|entered| now_ms.saturating_sub(entered) >= self.delay_ms)
+        {
+            self.fired = true;
+            return Some(TabHoverActivated {
+                window_id: target.window_id,
+                group_id: target.group_id,
+                slot_id: target.slot_id,
+            });
+        }
+        None
+    }
+
+    /// 返回当前悬停计时进度（`0.0..=1.0`）。
+    #[must_use]
+    pub fn progress(&self, now_ms: u64) -> f32 {
+        let Some(entered) = self.entered_at_ms else {
+            return 0.0;
+        };
+        if self.fired || self.delay_ms == 0 {
+            return 1.0;
+        }
+        let elapsed = now_ms.saturating_sub(entered);
+        (elapsed as f32 / self.delay_ms as f32).clamp(0.0, 1.0)
+    }
+
+    /// 复位计时器状态。
+    pub fn reset(&mut self) {
+        self.hovered = None;
+        self.entered_at_ms = None;
+        self.fired = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CustomAssetToken {
+        asset_id: u64,
+        tag: String,
+    }
+
+    struct FileFolderTarget {
+        accepted: Vec<DragTypeId>,
+        read_only: bool,
+        label: String,
+    }
+
+    impl DropTarget for FileFolderTarget {
+        fn accepted_types(&self) -> &[DragTypeId] {
+            &self.accepted
+        }
+
+        fn negotiate(&self, _payload: &DragPayload, ctx: &DropContext) -> DropResponse {
+            if self.read_only {
+                return DropResponse::Reject {
+                    reason: "Target folder is read-only".to_owned(),
+                };
+            }
+            let effect = resolve_file_drop_effect(ctx.modifiers, ctx.same_volume);
+            DropResponse::Accept {
+                effect,
+                target_label: self.label.clone(),
+                highlight_rect: Some([10.0, 20.0, 200.0, 120.0]),
+                requires_hold_gate: !ctx.is_external && effect == DropEffect::Move,
+            }
+        }
+    }
+
+    #[test]
+    fn arbitrator_enforces_process_wide_mutex_and_channel_isolation() {
+        let mut arb = DragSessionArbitrator::new();
+        assert_eq!(arb.active(), ActiveDragKind::None);
+        assert!(arb.allows_file_drop_zone());
+        assert!(arb.allows_workspace_docking());
+
+        let tab_drag = ActiveDragKind::TabDrag {
+            source_window: WindowId::new(1),
+            slot_id: SlotId::new(42),
+            duplicate: false,
+        };
+        assert_eq!(arb.try_begin(tab_drag), Ok(()));
+        assert_eq!(arb.generation(), 1);
+        // 工作区拖拽期间强制静默文件投放区，仍允许工作区停靠。
+        assert!(!arb.allows_file_drop_zone());
+        assert!(arb.allows_workspace_docking());
+
+        // 另一拖拽类别试图抢占必须返回冲突错误。
+        let data_drag = ActiveDragKind::DataDrag {
+            source_window: None,
+            is_external: true,
+        };
+        let err = arb.try_begin(data_drag).expect_err("must reject conflict");
+        assert_eq!(err.active, tab_drag);
+        assert_eq!(err.requested, data_drag);
+
+        // 非持有方不能结束当前会话。
+        assert!(!arb.end(data_drag));
+        assert_eq!(arb.active(), tab_drag);
+
+        // 持有方正常结束后，允许数据拖拽接管并屏蔽工作区停靠。
+        assert!(arb.end(tab_drag));
+        assert_eq!(arb.try_begin(data_drag), Ok(()));
+        assert_eq!(arb.generation(), 2);
+        assert!(arb.allows_file_drop_zone());
+        assert!(!arb.allows_workspace_docking());
+
+        // 强制取消应立刻复位并释放槽位。
+        assert_eq!(arb.force_cancel(), data_drag);
+        assert_eq!(arb.active(), ActiveDragKind::None);
+
+        // 分屏调整与整窗拖拽同样静默文件投放区。
+        let split_drag = ActiveDragKind::SplitResizeDrag {
+            window_id: WindowId::new(1),
+            split_id: NodeId::new(7),
+            divider_index: 0,
+        };
+        assert_eq!(arb.try_begin(split_drag), Ok(()));
+        assert!(!arb.allows_file_drop_zone());
+        assert!(arb.allows_workspace_docking());
+        assert!(arb.end(split_drag));
+
+        let win_drag = ActiveDragKind::WindowDrag {
+            source_window: WindowId::new(2),
+            dockable: true,
+        };
+        assert_eq!(arb.try_begin(win_drag), Ok(()));
+        assert!(!arb.allows_file_drop_zone());
+        assert!(arb.allows_workspace_docking());
+    }
+
+    #[test]
+    fn polymorphic_payload_supports_mixed_types_fallbacks_and_host_overrides() {
+        let mut payload = DragPayload::new()
+            .with_standard(StandardPayload::Files(vec![
+                PathBuf::from("/tmp/alpha.png"),
+                PathBuf::from("/tmp/beta.png"),
+            ]))
+            .with_standard(StandardPayload::Image(DragImageData {
+                width: 2,
+                height: 2,
+                rgba_or_encoded_bytes: vec![255; 16],
+                mime: "image/rgba8".to_owned(),
+            }))
+            .with_standard(StandardPayload::VirtualFiles(vec![VirtualFileDesc {
+                name: "archive_entry.txt".to_owned(),
+                size_hint: Some(1024),
+                mime: Some("text/plain".to_owned()),
+            }]))
+            .with_custom(CustomAssetToken {
+                asset_id: 99,
+                tag: "hero".to_owned(),
+            })
+            .with_namespaced("app.material/slot", 7_u32);
+
+        assert!(payload.contains(&DragTypeId::Files));
+        assert!(payload.contains(&DragTypeId::Image));
+        assert!(payload.contains(&DragTypeId::VirtualFiles));
+        assert!(payload.contains(&DragTypeId::of::<CustomAssetToken>()));
+        assert!(payload.contains(&DragTypeId::custom_namespace("app.material/slot")));
+        assert!(!payload.contains(&DragTypeId::Text));
+
+        assert_eq!(payload.files().map(<[PathBuf]>::len), Some(2));
+        assert_eq!(payload.image().map(|i| (i.width, i.height)), Some((2, 2)));
+        assert_eq!(
+            payload.get_custom::<CustomAssetToken>(),
+            Some(&CustomAssetToken {
+                asset_id: 99,
+                tag: "hero".to_owned(),
+            })
+        );
+        assert_eq!(
+            payload.get_namespaced::<u32>("app.material/slot"),
+            Some(&7_u32)
+        );
+
+        // 下采样降级提取：无原生 Text/Url 时可从 Files 降级生成。
+        assert_eq!(
+            payload.extract_text_fallback().as_deref(),
+            Some("/tmp/alpha.png\n/tmp/beta.png")
+        );
+        assert_eq!(
+            payload.extract_url_fallback().as_deref(),
+            Some("file:///tmp/alpha.png")
+        );
+        assert_eq!(
+            payload.extract_standard_with_fallback(&DragTypeId::Text),
+            Some(StandardPayload::Text(
+                "/tmp/alpha.png\n/tmp/beta.png".to_owned()
+            ))
+        );
+
+        // 挂载原生 Url 后优先返回原生值。
+        payload.insert_standard(StandardPayload::Url {
+            url: "https://example.com/item".to_owned(),
+            title: Some("Example Item".to_owned()),
+        });
+        assert_eq!(
+            payload.extract_url_fallback().as_deref(),
+            Some("https://example.com/item")
+        );
+        assert_eq!(
+            payload.extract_text_fallback().as_deref(),
+            Some("https://example.com/item")
+        );
+
+        // 宿主拦截覆写内置类型处理，但不破坏原始 Files 载荷。
+        payload.set_host_override(DragTypeId::Files, "custom-host-file-handler".to_owned());
+        assert!(payload.has_host_override(&DragTypeId::Files));
+        assert_eq!(
+            payload
+                .get_host_override::<String>(&DragTypeId::Files)
+                .map(String::as_str),
+            Some("custom-host-file-handler")
+        );
+        assert_eq!(payload.files().map(<[PathBuf]>::len), Some(2));
+    }
+
+    #[test]
+    fn drag_source_gate_preserves_click_guards_double_click_and_separates_marquee() {
+        let mut gate = DragSourceGate::new();
+        assert_eq!(gate.threshold_dp(), 5.0);
+
+        // 1. 未越 5.0dp 阈值松手：必须返回 PreserveClick，绝不吞单击。
+        gate.on_pointer_down([100.0, 100.0], DragStartSurface::DraggableItem, 1000, 1);
+        assert_eq!(
+            gate.on_pointer_move([103.0, 103.0], 1016),
+            DragMoveOutcome::StillPending
+        );
+        assert_eq!(
+            gate.on_pointer_up([103.0, 103.0]),
+            DragReleaseOutcome::PreserveClick
+        );
+        assert_eq!(gate.phase(), DragGatePhase::Idle);
+
+        // 2. 越过 5.0dp 阈值：延迟提交进入 Committed。
+        gate.on_pointer_down([100.0, 100.0], DragStartSurface::DraggableItem, 2000, 1);
+        assert_eq!(
+            gate.on_pointer_move([105.0, 100.0], 2016),
+            DragMoveOutcome::CommittedDrag {
+                origin: [100.0, 100.0],
+                current: [105.0, 100.0],
+            }
+        );
+        assert_eq!(
+            gate.on_pointer_move([120.0, 110.0], 2032),
+            DragMoveOutcome::Dragging {
+                origin: [100.0, 100.0],
+                current: [120.0, 110.0],
+            }
+        );
+        assert_eq!(
+            gate.on_pointer_up([120.0, 110.0]),
+            DragReleaseOutcome::FinishDrag {
+                origin: [100.0, 100.0],
+                release: [120.0, 110.0],
+            }
+        );
+
+        // 3. 双击防抖窗口内，即使位移超过 5dp 也不误触发拖拽；过窗后正常提交。
+        gate.on_pointer_down([50.0, 50.0], DragStartSurface::DraggableItem, 3000, 2);
+        assert_eq!(
+            gate.on_pointer_move([60.0, 50.0], 3100),
+            DragMoveOutcome::StillPending
+        );
+        assert_eq!(
+            gate.on_pointer_move([60.0, 50.0], 3300),
+            DragMoveOutcome::CommittedDrag {
+                origin: [50.0, 50.0],
+                current: [60.0, 50.0],
+            }
+        );
+        gate.cancel();
+
+        // 4. 空白区越阈值进入 MarqueeSelect 框选而非数据拖拽。
+        gate.on_pointer_down([10.0, 10.0], DragStartSurface::EmptySpace, 4000, 1);
+        assert_eq!(
+            gate.on_pointer_move([20.0, 25.0], 4016),
+            DragMoveOutcome::StartedMarquee {
+                origin: [10.0, 10.0],
+                current: [20.0, 25.0],
+            }
+        );
+        assert_eq!(
+            gate.on_pointer_up([40.0, 50.0]),
+            DragReleaseOutcome::FinishMarquee {
+                origin: [10.0, 10.0],
+                release: [40.0, 50.0],
+            }
+        );
+    }
+
+    #[test]
+    fn file_drop_effect_matrix_matches_desktop_semantics() {
+        // 无修饰：同卷移动、跨卷复制。
+        assert_eq!(
+            resolve_file_drop_effect(DragModifiers::NONE, true),
+            DropEffect::Move
+        );
+        assert_eq!(
+            resolve_file_drop_effect(DragModifiers::NONE, false),
+            DropEffect::Copy
+        );
+        // Ctrl：复制。
+        assert_eq!(
+            resolve_file_drop_effect(
+                DragModifiers {
+                    ctrl: true,
+                    shift: false,
+                    alt: false,
+                },
+                true,
+            ),
+            DropEffect::Copy
+        );
+        // Shift：移动。
+        assert_eq!(
+            resolve_file_drop_effect(
+                DragModifiers {
+                    ctrl: false,
+                    shift: true,
+                    alt: false,
+                },
+                false,
+            ),
+            DropEffect::Move
+        );
+        // Alt：链接。
+        assert_eq!(
+            resolve_file_drop_effect(
+                DragModifiers {
+                    ctrl: false,
+                    shift: false,
+                    alt: true,
+                },
+                true,
+            ),
+            DropEffect::Link
+        );
+    }
+
+    #[test]
+    fn drop_target_negotiate_isolates_mismatched_types_and_reports_reject_or_accept() {
+        let folder = FileFolderTarget {
+            accepted: vec![DragTypeId::Files],
+            read_only: false,
+            label: "Assets".to_owned(),
+        };
+        let ctx = DropContext {
+            pointer: [30.0, 40.0],
+            modifiers: DragModifiers::NONE,
+            same_volume: true,
+            is_external: false,
+        };
+
+        // 文本载荷与文件投放区类型不匹配 -> Ignore（第二道防串台防线）。
+        let text_payload = DragPayload::from_text("hello");
+        assert_eq!(
+            negotiate_drop_target(&folder, &text_payload, &ctx),
+            DropResponse::Ignore
+        );
+
+        // 文件载荷匹配 -> Accept（内部移动需要 HoldGate）。
+        let file_payload = DragPayload::from_files(vec![PathBuf::from("photo.jpg")]);
+        assert_eq!(
+            negotiate_drop_target(&folder, &file_payload, &ctx),
+            DropResponse::Accept {
+                effect: DropEffect::Move,
+                target_label: "Assets".to_owned(),
+                highlight_rect: Some([10.0, 20.0, 200.0, 120.0]),
+                requires_hold_gate: true,
+            }
+        );
+
+        // 只读目标 -> Reject。
+        let readonly_folder = FileFolderTarget {
+            accepted: vec![DragTypeId::Files],
+            read_only: true,
+            label: "System".to_owned(),
+        };
+        assert_eq!(
+            negotiate_drop_target(&readonly_folder, &file_payload, &ctx),
+            DropResponse::Reject {
+                reason: "Target folder is read-only".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn hold_gate_uses_monotonic_wall_clock_for_500ms_3500ms_120ms_and_immediate_arm() {
+        let mut gate = HoldGate::new();
+
+        // 首次内部移动：500ms 门控，单调墙钟时间戳跳变兜底防止模态循环冻结。
+        gate.begin_internal_move(10_000);
+        assert_eq!(gate.required_duration_ms(), 500);
+        assert!(!gate.is_armed(10_250));
+        assert!((gate.progress(10_250) - 0.5).abs() < 1e-5);
+        assert!(!gate.is_armed(10_499));
+        assert!(gate.is_armed(10_500));
+        assert_eq!(gate.progress(10_600), 1.0);
+
+        // 完成一次移动后，在 3500ms 内再次内部移动进入 120ms 快速连拖窗口。
+        gate.record_move_completed(10_600);
+        assert!(gate.in_fast_chain_window(12_000));
+        gate.begin_internal_move(12_000);
+        assert_eq!(gate.required_duration_ms(), 120);
+        assert!(!gate.is_armed(12_119));
+        assert!(gate.is_armed(12_120));
+
+        // 超过 3500ms 后恢复 500ms 首次门控。
+        gate.record_move_completed(12_200);
+        assert!(!gate.in_fast_chain_window(15_701));
+        gate.begin_internal_move(15_701);
+        assert_eq!(gate.required_duration_ms(), 500);
+        assert!(!gate.is_armed(16_200));
+        assert!(gate.is_armed(16_201));
+
+        // 复制或外部拖入调用 arm_immediately() 即时武装。
+        gate.reset_session();
+        gate.arm_immediately();
+        assert!(gate.is_armed(16_201));
+        assert_eq!(gate.progress(16_201), 1.0);
+    }
+
+    #[test]
+    fn tab_hover_activate_timer_fires_at_500ms_only_for_inactive_tabs_during_data_drag() {
+        let mut timer = TabHoverActivateTimer::new();
+        let data_drag = ActiveDragKind::DataDrag {
+            source_window: Some(WindowId::new(1)),
+            is_external: false,
+        };
+        let tab_drag = ActiveDragKind::TabDrag {
+            source_window: WindowId::new(1),
+            slot_id: SlotId::new(1),
+            duplicate: false,
+        };
+        let target = TabHoverTarget {
+            window_id: WindowId::new(1),
+            group_id: NodeId::new(10),
+            slot_id: SlotId::new(2),
+        };
+
+        // 非 DataDrag（None / TabDrag）必须完全静音。
+        assert_eq!(
+            timer.update(ActiveDragKind::None, Some(target), false, 1000),
+            None
+        );
+        assert_eq!(timer.update(tab_drag, Some(target), false, 1600), None);
+        assert_eq!(timer.current_target(), None);
+
+        // 已激活标签页不应触发切页。
+        assert_eq!(timer.update(data_drag, Some(target), true, 2000), None);
+        assert_eq!(timer.current_target(), None);
+
+        // DataDrag 悬停未激活标签页：499ms 未触发，500ms 精确触发一次，之后不重复触发。
+        assert_eq!(timer.update(data_drag, Some(target), false, 3000), None);
+        assert_eq!(timer.update(data_drag, Some(target), false, 3499), None);
+        assert_eq!(
+            timer.update(data_drag, Some(target), false, 3500),
+            Some(TabHoverActivated {
+                window_id: WindowId::new(1),
+                group_id: NodeId::new(10),
+                slot_id: SlotId::new(2),
+            })
+        );
+        assert_eq!(timer.update(data_drag, Some(target), false, 4000), None);
+
+        // 切换到另一个未激活标签页后重新开始计时。
+        let other = TabHoverTarget {
+            window_id: WindowId::new(1),
+            group_id: NodeId::new(10),
+            slot_id: SlotId::new(3),
+        };
+        assert_eq!(timer.update(data_drag, Some(other), false, 4100), None);
+        assert_eq!(
+            timer.update(data_drag, Some(other), false, 4600),
+            Some(TabHoverActivated {
+                window_id: WindowId::new(1),
+                group_id: NodeId::new(10),
+                slot_id: SlotId::new(3),
+            })
+        );
+    }
+}

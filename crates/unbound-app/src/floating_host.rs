@@ -11,7 +11,7 @@ use unbound_math::Vec2;
 use unbound_platform::{
     FloatingPlacementStrategy, FloatingWindowCapabilities, FloatingWindowPolicy, GhostPurpose,
     RelativeMonitorAnchor, ScreenRect, SurfaceAlpha, WindowBackdropMaterial, WindowConfig,
-    WindowId, WindowPosition, WindowRole,
+    WindowId, WindowLaunchToken, WindowPosition, WindowRole,
 };
 
 /// 基于平台能力矩阵计算实际生效的浮窗策略。
@@ -96,6 +96,10 @@ pub struct DragProxyGhostState {
     pub visible: bool,
     /// Whether a native ghost window creation request is currently in flight.
     pub spawn_pending: bool,
+    /// 当前拖拽代理幽灵窗的结构化用途标识（例如 `DragProxy` 或 `TearOutPreview`）。
+    pub purpose: GhostPurpose,
+    /// 建窗请求配对令牌，用于在并发建窗场景下精确绑定目标幽灵窗。
+    pub launch_token: Option<WindowLaunchToken>,
 }
 
 /// 管理所有已注册浮窗状态与平台能力的宿主控制器。
@@ -298,7 +302,7 @@ impl FloatingHost {
         self.drag_proxy.as_ref()
     }
 
-    /// Starts or refreshes the cross-screen drag proxy ghost lifecycle state.
+    /// 启动或刷新跨屏拖拽代理幽灵窗的生命周期状态（默认用途为 [`GhostPurpose::DragProxy`]）。
     pub fn begin_drag_proxy(
         &mut self,
         source_window: WindowId,
@@ -306,7 +310,28 @@ impl FloatingHost {
         initial_rect: ScreenRect,
         visible: bool,
     ) -> &DragProxyGhostState {
+        self.begin_drag_proxy_with_purpose(
+            source_window,
+            title,
+            initial_rect,
+            visible,
+            GhostPurpose::DragProxy,
+            None,
+        )
+    }
+
+    /// 启动或刷新带结构化用途与启动配对令牌的跨屏拖拽代理幽灵窗生命周期状态。
+    pub fn begin_drag_proxy_with_purpose(
+        &mut self,
+        source_window: WindowId,
+        title: impl Into<String>,
+        initial_rect: ScreenRect,
+        visible: bool,
+        purpose: GhostPurpose,
+        launch_token: Option<WindowLaunchToken>,
+    ) -> &DragProxyGhostState {
         let existing_window = self.drag_proxy.as_ref().and_then(|p| p.window_id);
+        let existing_token = self.drag_proxy.as_ref().and_then(|p| p.launch_token);
         let spawn_pending = existing_window.is_none();
         self.drag_proxy = Some(DragProxyGhostState {
             window_id: existing_window,
@@ -315,6 +340,8 @@ impl FloatingHost {
             outer_rect: initial_rect,
             visible,
             spawn_pending,
+            purpose,
+            launch_token: launch_token.or(existing_token),
         });
         if let Some(win_id) = existing_window {
             let _ = self.set_outer_rect(win_id, initial_rect);
@@ -380,15 +407,17 @@ impl FloatingHost {
     /// （兼容旧调用）的幽灵窗；其他明确用途（如 `TearOutPreview`、`Custom(_)`）将被拒绝，
     /// 确保不同用途的幽灵窗绝不互相劫持。
     pub fn bind_drag_proxy_window(&mut self, id: WindowId) -> bool {
+        let Some(proxy_purpose) = self.drag_proxy.as_ref().map(|proxy| proxy.purpose) else {
+            return false;
+        };
         if let Some(entry) = self.entries.get(&id) {
             if entry.role != WindowRole::Ghost {
                 return false;
             }
-            if !matches!(
-                entry.requested_policy.ghost_purpose,
-                None | Some(GhostPurpose::DragProxy)
-            ) {
-                return false;
+            if let Some(entry_purpose) = entry.requested_policy.ghost_purpose {
+                if entry_purpose != proxy_purpose {
+                    return false;
+                }
             }
         }
         let Some(proxy) = self.drag_proxy.as_mut() else {
@@ -403,8 +432,8 @@ impl FloatingHost {
         let visible = proxy.visible;
         if let Some(entry) = self.entries.get_mut(&id) {
             if entry.requested_policy.ghost_purpose.is_none() {
-                entry.requested_policy.ghost_purpose = Some(GhostPurpose::DragProxy);
-                entry.effective_policy.ghost_purpose = Some(GhostPurpose::DragProxy);
+                entry.requested_policy.ghost_purpose = Some(proxy_purpose);
+                entry.effective_policy.ghost_purpose = Some(proxy_purpose);
             }
         }
         let _ = self.set_outer_rect(id, rect);
@@ -419,6 +448,36 @@ impl FloatingHost {
         visible: bool,
     ) -> Option<(ScreenRect, bool, Option<WindowId>)> {
         let proxy = self.drag_proxy.as_mut()?;
+        if self.capabilities.supports_global_positioning {
+            proxy.outer_rect = rect;
+        } else {
+            proxy.outer_rect.width = rect.width;
+            proxy.outer_rect.height = rect.height;
+        }
+        proxy.visible = visible;
+        let applied_rect = proxy.outer_rect;
+        let win_id = proxy.window_id;
+        if let Some(id) = win_id {
+            let _ = self.set_outer_rect(id, applied_rect);
+            let _ = self.set_visible(id, visible);
+        }
+        Some((applied_rect, visible, win_id))
+    }
+
+    /// 同步更新拖拽代理幽灵窗的标题、结构化用途、外框矩形与可见性，不重建底层窗口。
+    pub fn update_drag_proxy_with_metadata(
+        &mut self,
+        title: &str,
+        rect: ScreenRect,
+        visible: bool,
+        purpose: GhostPurpose,
+    ) -> Option<(ScreenRect, bool, Option<WindowId>)> {
+        let proxy = self.drag_proxy.as_mut()?;
+        if proxy.title != title {
+            proxy.title.clear();
+            proxy.title.push_str(title);
+        }
+        proxy.purpose = purpose;
         if self.capabilities.supports_global_positioning {
             proxy.outer_rect = rect;
         } else {
@@ -480,6 +539,7 @@ impl FloatingWindowSpec {
     ) -> Self {
         let mut spec = Self::ghost(title, width, height);
         spec.config.floating_policy = FloatingWindowPolicy::ghost_with_purpose(purpose);
+        spec.config.ghost_purpose = Some(purpose);
         spec
     }
 
@@ -498,6 +558,7 @@ impl FloatingWindowSpec {
             y: screen_pos.1,
         };
         spec.config.visible = true;
+        spec.config.ghost_purpose = Some(GhostPurpose::DragProxy);
         spec
     }
 
@@ -533,13 +594,6 @@ impl FloatingWindowSpec {
         self
     }
 
-    /// 为浮窗规格附加幽灵窗用途标识。
-    #[must_use]
-    pub fn with_ghost_purpose(mut self, purpose: GhostPurpose) -> Self {
-        self.config.floating_policy.ghost_purpose = Some(purpose);
-        self
-    }
-
     /// 设置初始可见性。
     #[must_use]
     pub fn with_visible(mut self, visible: bool) -> Self {
@@ -558,6 +612,21 @@ impl FloatingWindowSpec {
     #[must_use]
     pub fn with_backdrop(mut self, backdrop: Option<WindowBackdropMaterial>) -> Self {
         self.config.backdrop = backdrop;
+        self
+    }
+
+    /// 设置幽灵窗的结构化用途标识（同步写入配置与浮窗策略）。
+    #[must_use]
+    pub fn with_ghost_purpose(mut self, purpose: GhostPurpose) -> Self {
+        self.config.ghost_purpose = Some(purpose);
+        self.config.floating_policy.ghost_purpose = Some(purpose);
+        self
+    }
+
+    /// 设置窗口启动配对令牌。
+    #[must_use]
+    pub fn with_launch_token(mut self, token: WindowLaunchToken) -> Self {
+        self.config.launch_token = Some(token);
         self
     }
 

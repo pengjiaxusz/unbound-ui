@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use crate::floating::{FloatingWindowPolicy, GhostPurpose, WindowRole};
+use crate::floating::{FloatingWindowPolicy, WindowRole};
 use crate::latency::LatencyTracker;
 use crate::overlay_host::OcclusionMonitor;
 use crate::pacing::{FramePacer, PresentWaitPolicy};
@@ -127,6 +127,54 @@ pub enum SurfaceAlpha {
     PreMultiplied,
 }
 
+/// 幽灵窗（`Ghost`）的结构化用途标识。
+///
+/// 用于在并发创建多类幽灵窗时精确区分拖拽代理窗、拖出预览窗与业务自定义幽灵窗，
+/// 避免依赖标题字符串或入队顺序猜测归属导致串台。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GhostPurpose {
+    /// 跨窗拖拽跟随光标的代理幽灵窗。
+    DragProxy,
+    /// 拖出窗口独立成窗前的预览幽灵窗。
+    TearOutPreview,
+    /// 业务侧自定义幽灵窗用途标识。
+    Custom(u64),
+}
+
+impl Default for GhostPurpose {
+    fn default() -> Self {
+        Self::Custom(0)
+    }
+}
+
+/// 窗口启动配对令牌。
+///
+/// 用于在多个窗口或幽灵窗并发入队时按令牌精确匹配建窗载荷，
+/// 避免仅依赖 FIFO 队列顺序导致的配对错位。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WindowLaunchToken(pub u64);
+
+impl WindowLaunchToken {
+    /// 从全局单调递增分配器获取下一个唯一非零启动令牌。
+    #[must_use]
+    pub fn next() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_LAUNCH_TOKEN: AtomicU64 = AtomicU64::new(1);
+        let raw = NEXT_LAUNCH_TOKEN.fetch_add(1, Ordering::Relaxed);
+        if raw == 0 {
+            Self(NEXT_LAUNCH_TOKEN.fetch_add(1, Ordering::Relaxed))
+        } else {
+            Self(raw)
+        }
+    }
+
+    /// 返回令牌对应的原始 `u64` 数值。
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
 /// 平台窗口的配置参数。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowConfig {
@@ -180,6 +228,10 @@ pub struct WindowConfig {
     pub role: WindowRole,
     /// 浮窗行为策略（无激活、置顶、跳过任务栏、点击穿透、可拖拽）。
     pub floating_policy: FloatingWindowPolicy,
+    /// 幽灵窗的结构化用途标识（非幽灵窗或未显式指定时为 `None`）。
+    pub ghost_purpose: Option<GhostPurpose>,
+    /// 可选的窗口启动配对令牌，用于在并发建窗场景下精确匹配建窗载荷。
+    pub launch_token: Option<WindowLaunchToken>,
 }
 
 impl Default for WindowConfig {
@@ -202,6 +254,8 @@ impl Default for WindowConfig {
             backdrop: None,
             role: WindowRole::Standard,
             floating_policy: FloatingWindowPolicy::default(),
+            ghost_purpose: None,
+            launch_token: None,
         }
     }
 }
@@ -318,6 +372,21 @@ impl WindowConfig {
         self
     }
 
+    /// 设置幽灵窗的结构化用途标识（同步写入配置与浮窗策略，保持双边一致）。
+    #[must_use]
+    pub const fn with_ghost_purpose(mut self, purpose: GhostPurpose) -> Self {
+        self.ghost_purpose = Some(purpose);
+        self.floating_policy.ghost_purpose = Some(purpose);
+        self
+    }
+
+    /// 设置窗口启动配对令牌。
+    #[must_use]
+    pub const fn with_launch_token(mut self, token: WindowLaunchToken) -> Self {
+        self.launch_token = Some(token);
+        self
+    }
+
     /// 配置为幽灵透明覆盖层（无边框、不可缩放、无激活、置顶、跳过任务栏、鼠标穿透）。
     #[must_use]
     pub const fn ghost(mut self) -> Self {
@@ -333,15 +402,9 @@ impl WindowConfig {
     pub const fn ghost_with_purpose(mut self, purpose: GhostPurpose) -> Self {
         self.role = WindowRole::Ghost;
         self.floating_policy = FloatingWindowPolicy::ghost_with_purpose(purpose);
+        self.ghost_purpose = Some(purpose);
         self.decorations = false;
         self.resizable = false;
-        self
-    }
-
-    /// 为当前配置附加幽灵窗用途标识。
-    #[must_use]
-    pub const fn with_ghost_purpose(mut self, purpose: GhostPurpose) -> Self {
-        self.floating_policy.ghost_purpose = Some(purpose);
         self
     }
 

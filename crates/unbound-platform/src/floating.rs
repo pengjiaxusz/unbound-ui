@@ -7,6 +7,7 @@
 //! * [`clamp_rect_to_work_area`]、[`place_cursor_monitor_avoid`]、[`place_anchor_rect_avoid`]、
 //!   [`solve_edge_snap`] 与 [`restore_from_relative_anchor`] 实现无头可单测的防越界与跨 DPI 锚点恢复。
 
+pub use crate::window::GhostPurpose;
 use crate::window::ScreenRect;
 
 /// 待同步到跨窗口目标 `NativeWindow` 的运行期热更新状态。
@@ -18,17 +19,6 @@ pub struct FloatingLiveSync {
     pub outer_rect: Option<ScreenRect>,
     /// 可选系统级真全屏切换目标。
     pub fullscreen: Option<bool>,
-}
-
-/// 幽灵窗口的语义用途标识，用于在多窗口协调器中按用途物理隔离不同幽灵窗实例。
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum GhostPurpose {
-    /// 跨屏或跨窗口拖拽代理幽灵窗。
-    DragProxy,
-    /// 标签页或面板撕出预览幽灵窗。
-    TearOutPreview,
-    /// 调用方自定义的幽灵窗用途通道（由唯一 64 位整数物理隔离）。
-    Custom(u64),
 }
 
 /// 窗口在平台层的语义角色。

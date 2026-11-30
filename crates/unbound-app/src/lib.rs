@@ -85,6 +85,9 @@ pub mod theme_driver;
 pub mod video;
 pub mod window_content_overlay;
 pub mod window_runner;
+pub mod workspace_delegate;
+pub mod workspace_drag;
+pub mod workspace_shell;
 
 pub use appearance::{
     apply_appearance_diff_to_platform, apply_appearance_diff_to_window, backdrop_channel_request,
@@ -115,8 +118,9 @@ pub use layer_transition::{
 pub use local_hover::LocalHoverState;
 pub use multi_window::{
     run_multi_window, run_multi_window_with_config, BeforeRenderHook, CrossWindowDragRoute,
-    CrossWindowDragTargetState, MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory,
-    WindowContext, WindowCreatedHook, WindowGeometry,
+    CrossWindowDragTargetState, GhostPurpose, MultiWindowConfig, MultiWindowCoordinator,
+    MultiWindowFactory, WindowAcquireStrategy, WindowContext, WindowCreatedHook, WindowGeometry,
+    WindowLaunchToken,
 };
 pub use overlay_manager::OverlayManager;
 pub use router::{RouteEntry, RouterStack, TransitionDirection};
@@ -136,9 +140,18 @@ pub use theme_driver::{
 pub use unbound_abi::{FillColor, NodeCursorIcon};
 pub use unbound_input::CustomCursorId;
 pub use unbound_widgets::{
-    emit_checkerboard, emit_draw_list, emit_gradient_surface, emit_tiled_image,
-    triangulate_polygon, CheckerboardDesc, Draw2dCommand, GradientDirection, GradientSurfaceDesc,
-    TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+    build_drag_hud_layout, emit_checkerboard, emit_drag_feedback_hud,
+    emit_drag_feedback_hud_with_text, emit_draw_list, emit_gradient_surface, emit_tiled_image,
+    position_drag_hud_rect, triangulate_polygon, CheckerboardDesc, DragFeedbackHudLayout,
+    DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dCommand, ExternalDropHint,
+    GradientDirection, GradientSurfaceDesc, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+};
+pub use unbound_workspace::{
+    negotiate_drop_target, resolve_file_drop_effect, ActiveDragKind, DragConflict, DragGatePhase,
+    DragImageData, DragModifiers, DragMoveOutcome, DragPayload, DragReleaseOutcome,
+    DragSessionArbitrator, DragSourceGate, DragStartSurface, DragTypeId, DropContext, DropEffect,
+    DropResponse, DropTarget, HoldGate, StandardPayload, TabHoverActivateTimer, TabHoverActivated,
+    TabHoverTarget, VirtualFileDesc,
 };
 pub use window_content_overlay::{
     ActiveWindowContentOverlay, OcclusionCullingStats, WindowContentOverlayDesc,
@@ -209,6 +222,24 @@ pub use video::{
 pub use window_runner::{
     run_windowed, run_windowed_with_frame_callback, run_windowed_with_hooks,
     run_windowed_with_hwnd, ViewportPassFactory, WindowedRunner,
+};
+pub use workspace_delegate::{
+    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContextMenuContext,
+    WorkspaceContentRenderContext, WorkspaceContentSnapshot, WorkspaceDelegate,
+    WorkspaceMenuAction, WorkspaceTabMeta,
+};
+pub use workspace_drag::{
+    AnimatedPanePreview, DragCancelReason, DragCoordinatorUpdate, DragWatchdog, FocusSwitchTarget,
+    GhostWindowDirective, LivePreviewRenderMode, SecondaryDockPackaging, SlotTransferRequest,
+    TabDragPhase, TabDragStartParams, TitleBarDragAction, WatchdogTickInput, WatchdogVerdict,
+    WindowDragStartParams, WorkspaceDragCommit, WorkspaceDragCoordinator, WorkspaceDragModifiers,
+    WorkspaceDragStartError, WorkspaceWindowDescriptor, DEFAULT_PREVIEW_BORDER_ALPHA,
+    DEFAULT_PREVIEW_BORDER_WIDTH_DP, DEFAULT_SECONDARY_DRAG_OPACITY, DEFAULT_TEAR_OUT_PREVIEW_SIZE,
+    DEFAULT_WATCHDOG_INTERVAL_MS,
+};
+pub use workspace_shell::{
+    ShellTabDragSession, WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
+    WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
 };
 
 /// [`ui_key!`] 使用的编译期 64 位 FNV-1a 哈希。
@@ -2061,6 +2092,8 @@ pub struct ViewContext {
     pub direction: LayoutDirection,
     /// 当前操作系统 DPI 缩放比例。
     pub os_scale: f32,
+    /// 自运行时启动以来累计流逝时间（秒），与 [`AppContext::time`] 同步。
+    pub elapsed_secs: f64,
     /// 当前全局 UI 缩放比例（`0.75..=2.0`）。
     pub ui_scale: f32,
     /// 当前生效的物理/逻辑总缩放比例（`os_scale * ui_scale`）。
@@ -5607,8 +5640,7 @@ impl<'a> ViewBuilder<'a> {
                     self.viewport_rect()
                 }
             });
-        let spacer_key = effective_key ^ 0x5350_4C54_5F47u64;
-        let prev_spacer_rect = self.widget_rect(spacer_key);
+
         let mut clamped_desc = split_pane.desc.clone();
         clamped_desc.rect = prev_rect;
         let ratio: f32 = {
@@ -5621,6 +5653,9 @@ impl<'a> ViewBuilder<'a> {
                 *state = unbound_widgets::SplitPaneState::new(
                     clamped_desc.clamp_ratio(split_pane.initial_ratio),
                 );
+            } else if !state.dragging {
+                // 受控模式单一事实源：非拖动期间每帧同步外部受控比例，确保外部变更或撤销立即生效。
+                state.sync_controlled_ratio(&clamped_desc, split_pane.initial_ratio);
             }
             state.effective_ratio(&clamped_desc)
         };
@@ -5667,13 +5702,7 @@ impl<'a> ViewBuilder<'a> {
             second_desc.flex_basis = Dim::px(0.0);
             ui.container(key ^ 0x5350_4C54_5F32u64, second_desc, second);
         });
-        let split_pane = if let Some(gutter) =
-            prev_spacer_rect.filter(|g| g.width() > 0.0 && g.height() > 0.0)
-        {
-            split_pane.with_gutter_rect(gutter)
-        } else {
-            split_pane
-        };
+
         self.pending.push(PendingWidget {
             key: effective_key,
             node,
@@ -5932,6 +5961,35 @@ impl<'a> ViewBuilder<'a> {
     #[must_use]
     pub fn viewport_rect(&self) -> Rect {
         Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y)
+    }
+
+    /// 返回当前窗口是否处于激活聚焦态。
+    #[must_use]
+    pub const fn window_focused(&self) -> bool {
+        self.ctx.window_focused
+    }
+
+    /// 注册自定义标题栏冒泡兜底绑定（供 [`WorkspaceWindowShell`] 壳层融合标题栏使用）。
+    ///
+    /// 注册后，未消费的空白拖动区双击将自动发出 `WindowCommand::ToggleMaximize`，
+    /// 按压拖动发出 `WindowCommand::StartDrag`，点击对应控制钮发出最小化/最大化/关闭命令。
+    pub fn register_title_bar_binding(
+        &mut self,
+        root_key: u64,
+        minimize_id: u64,
+        maximize_id: u64,
+        close_id: u64,
+        software_drag: bool,
+    ) {
+        self.title_bar_bindings.insert(
+            root_key,
+            TitleBarBinding {
+                minimize_id,
+                maximize_id,
+                close_id,
+                software_drag,
+            },
+        );
     }
 
     /// 为本帧挂载且处于展开态（`open == true`）的下拉选择框自动在顶层渲染选项列表浮层。
@@ -6535,6 +6593,8 @@ pub struct AppRuntime<A: Application> {
     window_content_overlay: WindowContentOverlayState,
     scroll_regions: Vec<(u64, Rect, Vec2, bool)>,
     last_pointer_down_target: Option<u64>,
+    /// 当前正在拖拽的分割面板控件键（在 `PointerDown` 命中分隔条或子热区时建立，避免 `Drag` 不冒泡导致丢失）。
+    active_split_drag: Option<u64>,
     suppress_context_menu_on_up: bool,
     /// 按下那刻展开的冒泡路径，供释放时校验目标一致性（路径不再随帧间树变化漂移）。
     last_pointer_down_path: Vec<u64>,
@@ -6655,6 +6715,7 @@ impl<A: Application> AppRuntime<A> {
             window_content_overlay: WindowContentOverlayState::new(),
             scroll_regions: Vec::new(),
             last_pointer_down_target: None,
+            active_split_drag: None,
             suppress_context_menu_on_up: false,
             last_pointer_down_path: Vec::new(),
             title_bar_bindings: FxHashMap::default(),
@@ -8481,6 +8542,7 @@ impl<A: Application> AppRuntime<A> {
             locale: self.ctx.i18n.borrow().active_locale_enum(),
             direction: self.ctx.i18n.borrow().direction(),
             os_scale: self.ctx.os_scale,
+            elapsed_secs: self.time,
             ui_scale: self.ctx.ui_scale,
             effective_scale: self.ctx.effective_scale(),
             scale_osd_remaining: self.ctx.scale_osd_remaining,
@@ -11577,6 +11639,16 @@ impl<A: Application> AppRuntime<A> {
         self.pending = pending;
     }
 
+    /// 在候选节点链中查找当前已进入拖拽态的 `SplitPane` 控件键。
+    fn find_dragging_split_pane(&self, candidates: &[u64]) -> Option<u64> {
+        let store = self.widget_state.borrow();
+        candidates.iter().copied().find(|key| {
+            store
+                .get::<unbound_widgets::SplitPaneState>(*key)
+                .is_some_and(|st| st.dragging)
+        })
+    }
+
     fn reduce_pointer(&mut self, event: PointerEvent) -> DirtyFlags {
         match event {
             PointerEvent::Down {
@@ -11623,6 +11695,7 @@ impl<A: Application> AppRuntime<A> {
                             };
                             if handled {
                                 self.last_pointer_down_target = None;
+                                self.active_split_drag = None;
                                 self.last_pointer_down_path.clear();
                                 self.force_rebuild = true;
                                 let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
@@ -11639,7 +11712,7 @@ impl<A: Application> AppRuntime<A> {
                 };
                 self.last_pointer_down_target = target;
                 self.last_pointer_down_path = down_path;
-                match target {
+                let flags = match target {
                     Some(node) => self.dispatch_bubbling("PointerDown", node, |ancestor| {
                         AppEvent::PointerDown {
                             pos: position,
@@ -11654,7 +11727,14 @@ impl<A: Application> AppRuntime<A> {
                         button,
                         click_count,
                     }),
+                };
+                if button == PointerButton::Left {
+                    // 若按下命中了分隔条热区或子占位节点（如 `spacer_key`），记录挂载的 `SplitPane` 控件键，
+                    // 确保后续不冒泡的 `DragStart` / `Drag` / `Up` 稳定路由到该分栏控件。
+                    self.active_split_drag =
+                        self.find_dragging_split_pane(&self.last_pointer_down_path);
                 }
+                flags
             }
             // 高频连续事件与拖拽保持单目标直达，不沿祖先链冒泡。
             PointerEvent::Move {
@@ -11665,10 +11745,13 @@ impl<A: Application> AppRuntime<A> {
                 pos: position,
                 hovered: target.or_else(|| self.router.hover()),
             }),
-            PointerEvent::DragStart { target, position } => self.dispatch(AppEvent::DragStart {
-                node: target,
-                pos: position,
-            }),
+            PointerEvent::DragStart { target, position } => {
+                let effective_target = self.active_split_drag.unwrap_or(target);
+                self.dispatch(AppEvent::DragStart {
+                    node: effective_target,
+                    pos: position,
+                })
+            }
             PointerEvent::Drag {
                 target,
                 position,
@@ -11703,8 +11786,9 @@ impl<A: Application> AppRuntime<A> {
                         return dirty;
                     }
                 }
+                let effective_target = self.active_split_drag.unwrap_or(target);
                 self.dispatch(AppEvent::Drag {
-                    node: target,
+                    node: effective_target,
                     pos: position,
                     delta,
                 })
@@ -11713,11 +11797,14 @@ impl<A: Application> AppRuntime<A> {
                 target,
                 position,
                 button,
-            } => self.dispatch(AppEvent::DragEnd {
-                node: target,
-                pos: position,
-                button,
-            }),
+            } => {
+                let effective_target = self.active_split_drag.unwrap_or(target);
+                self.dispatch(AppEvent::DragEnd {
+                    node: effective_target,
+                    pos: position,
+                    button,
+                })
+            }
             PointerEvent::Up {
                 target,
                 position,
@@ -11743,6 +11830,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 if scroll_released {
                     self.last_pointer_down_target = None;
+                    self.active_split_drag = None;
                     self.last_pointer_down_path.clear();
                     let dirty = DirtyFlags::PAINT;
                     self.mark(dirty);
@@ -11760,6 +11848,11 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                 }
+                let split_drag_target = if button == PointerButton::Left {
+                    self.active_split_drag.take()
+                } else {
+                    None
+                };
                 let mut flags = match target {
                     Some(node) => {
                         self.dispatch_bubbling("PointerUp", node, |ancestor| AppEvent::PointerUp {
@@ -11774,6 +11867,20 @@ impl<A: Application> AppRuntime<A> {
                         button,
                     }),
                 };
+                if let Some(split_key) = split_drag_target {
+                    let still_dragging = self
+                        .widget_state
+                        .borrow()
+                        .get::<unbound_widgets::SplitPaneState>(split_key)
+                        .is_some_and(|st| st.dragging);
+                    if still_dragging {
+                        flags = flags.merge(self.dispatch(AppEvent::PointerUp {
+                            pos: position,
+                            target: Some(split_key),
+                            button,
+                        }));
+                    }
+                }
                 // 仅当释放位置仍在被按下的节点上时，辅助点击才打开菜单。
                 //
                 if button == PointerButton::Right && !self.suppress_context_menu_on_up {
@@ -11840,6 +11947,14 @@ impl<A: Application> AppRuntime<A> {
             PointerEvent::CaptureLost { .. } => {
                 self.last_pointer_down_target = None;
                 self.last_pointer_down_path.clear();
+                if let Some(split_key) = self.active_split_drag.take() {
+                    let mut store = self.widget_state.borrow_mut();
+                    if let Some(st) = store.get_mut::<unbound_widgets::SplitPaneState>(split_key) {
+                        st.end_drag();
+                        self.force_rebuild = true;
+                        return DirtyFlags::ALL;
+                    }
+                }
                 DirtyFlags::NONE
             }
         }
@@ -12271,11 +12386,39 @@ impl<A: Application> AppRuntime<A> {
                         let changed = widget.reduce_erased(*target_key, rect, &w_evt, &mut store);
                         drop(store);
                         if changed {
-                            if self.sync_form_binding(*target_key) {
+                            let is_split_pane = self
+                                .widget_state
+                                .borrow()
+                                .get::<unbound_widgets::SplitPaneState>(*target_key)
+                                .is_some();
+                            if is_split_pane {
+                                self.force_rebuild = true;
+                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                            } else if self.sync_form_binding(*target_key) {
                                 widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                             } else {
                                 widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                             }
+                            widget_consumed = true;
+                        }
+                    }
+                }
+            }
+            AppEvent::DragStart { node, pos } => {
+                let is_split_dragging = self
+                    .widget_state
+                    .borrow()
+                    .get::<unbound_widgets::SplitPaneState>(*node)
+                    .is_some_and(|st| st.dragging);
+                if is_split_dragging {
+                    if let Some((rect, widget)) = self.mounted_widgets.get(node).cloned() {
+                        let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
+                        let mut store = self.widget_state.borrow_mut();
+                        let changed = widget.reduce_erased(*node, rect, &w_evt, &mut store);
+                        drop(store);
+                        if changed {
+                            self.force_rebuild = true;
+                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                             widget_consumed = true;
                         }
                     }
@@ -12316,7 +12459,15 @@ impl<A: Application> AppRuntime<A> {
                     let changed = widget.reduce_erased(*target_key, rect, &w_evt, &mut store);
                     drop(store);
                     if changed {
-                        if self.sync_form_binding(*target_key) {
+                        let is_split_pane = self
+                            .widget_state
+                            .borrow()
+                            .get::<unbound_widgets::SplitPaneState>(*target_key)
+                            .is_some();
+                        if is_split_pane {
+                            self.force_rebuild = true;
+                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                        } else if self.sync_form_binding(*target_key) {
                             widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                         } else {
                             widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);

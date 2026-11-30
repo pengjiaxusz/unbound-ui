@@ -268,6 +268,13 @@ impl ThemeSet {
                     Token::PILL_INPUT_FILL,
                     Token::ITEM_SELECTED_BG,
                     Token::ITEM_SELECTED_BORDER,
+                    Token::WORKSPACE_NESTED_BG_1,
+                    Token::WORKSPACE_NESTED_BG_2,
+                    Token::WORKSPACE_NESTED_BG_3,
+                    Token::WORKSPACE_NESTED_BORDER_1,
+                    Token::WORKSPACE_NESTED_BORDER_2,
+                    Token::WORKSPACE_NESTED_BORDER_3,
+                    Token::WORKSPACE_PANE_FOCUS_BORDER,
                 ] {
                     set_tok(&mut dark_entries, token, win11_dark.color(token));
                 }
@@ -288,6 +295,13 @@ impl ThemeSet {
                     Token::PILL_INPUT_FILL,
                     Token::ITEM_SELECTED_BG,
                     Token::ITEM_SELECTED_BORDER,
+                    Token::WORKSPACE_NESTED_BG_1,
+                    Token::WORKSPACE_NESTED_BG_2,
+                    Token::WORKSPACE_NESTED_BG_3,
+                    Token::WORKSPACE_NESTED_BORDER_1,
+                    Token::WORKSPACE_NESTED_BORDER_2,
+                    Token::WORKSPACE_NESTED_BORDER_3,
+                    Token::WORKSPACE_PANE_FOCUS_BORDER,
                 ] {
                     set_tok(&mut light_entries, token, win11_light.color(token));
                 }

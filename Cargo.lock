@@ -1877,6 +1877,7 @@ dependencies = [
  "unbound-theme",
  "unbound-vector",
  "unbound-widgets",
+ "unbound-workspace",
  "unbound-world",
 ]
 
@@ -2075,7 +2076,16 @@ dependencies = [
  "unbound-text",
  "unbound-theme",
  "unbound-vector",
+ "unbound-workspace",
  "unbound-world",
+]
+
+[[package]]
+name = "unbound-workspace"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
