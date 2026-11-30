@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build a self-contained WinUI 3 parity handoff bundle for external review.
 
-Inputs are the products of `just parity-capture --no-cache` and
-`just parity --no-cache`: target/parity/report.json, reference/ours/heat PNGs and
+Inputs are the products of `just parity capture --refresh` and
+`just parity diff --refresh`: target/parity/report.json, reference/ours/heat PNGs and
 the WinUI capture metadata. The output bundle contains side-by-side comparison
 images, ROI zoom images, per-case machine-readable diagnostics, a summary index
 and a Chinese handoff document rendered from HANDOFF_TEMPLATE.md.
@@ -49,6 +49,8 @@ REFERENCE_DOCS = (
     ("docs/adr/0013-text-antialiasing-is-grayscale-only.md", "adr/0013-text-antialiasing-is-grayscale-only.md"),
     ("docs/adr/0015-dynamic-multi-control-parity-pages.md", "adr/0015-dynamic-multi-control-parity-pages.md"),
     ("docs/adr/0016-parity-recipe-single-source-of-truth.md", "adr/0016-parity-recipe-single-source-of-truth.md"),
+    ("docs/adr/0027-parity-command-family-and-manual-review.md", "adr/0027-parity-command-family-and-manual-review.md"),
+    ("docs/adr/0028-general-parity-exemption.md", "adr/0028-general-parity-exemption.md"),
 )
 
 BASE_SOURCE_FILES = (
@@ -59,7 +61,7 @@ BASE_SOURCE_FILES = (
     "crates/unbound-widgets/src/slot_fixture.rs",
 )
 
-STATUS_ORDER = {"fail": 0, "invalid": 1, "known-aa": 2, "pass": 3}
+STATUS_ORDER = {"fail": 0, "invalid": 1, "known-aa": 2, "exempt": 3, "pass": 4}
 COLOR_TEXT = (232, 234, 240)
 COLOR_MUTED = (150, 158, 176)
 COLOR_PANEL = (28, 31, 40)
@@ -468,6 +470,7 @@ def build(args: argparse.Namespace) -> int:
                 "known-aa": 0,
                 "fail": 0,
                 "invalid": 0,
+                "exempt": 0,
                 "failedGates": {},
             },
         )
@@ -567,8 +570,8 @@ def build(args: argparse.Namespace) -> int:
         "generatedAtUtc": dt.datetime.now(dt.timezone.utc).isoformat(),
         "gitHead": git_head(),
         "source": {
-            "reference": "tools/winui-reference/captures (regenerated with --no-cache --theme all)",
-            "diff": "target/parity (regenerated with --no-cache)",
+            "reference": "tools/winui-reference/captures (regenerated with --refresh --theme all)",
+            "diff": "target/parity (regenerated with --refresh)",
             "report": "target/parity/report.json",
         },
         "counts": counts,
@@ -628,8 +631,8 @@ def build(args: argparse.Namespace) -> int:
         f"gitHead={summary['gitHead']}",
         f"reportSha256={sha256_file(REPORT)}",
         f"caseCount={total}",
-        "captureCommand=just parity-capture --no-cache --theme all",
-        "diffCommand=just parity --no-cache",
+        "captureCommand=just parity capture --refresh --theme all",
+        "diffCommand=just parity diff --refresh",
         f"dotnetRoot={os.environ.get('DOTNET_ROOT', '(unset)')}",
         "agentRules=just check / just test / just gate-check",
         f"missingImages={len(missing_images)}",
@@ -652,6 +655,7 @@ def build(args: argparse.Namespace) -> int:
                 str(stats["total"]),
                 str(stats["fail"] + stats["invalid"]),
                 str(stats["pass"]),
+                str(stats["exempt"]),
                 str(stats["known-aa"]),
                 ", ".join(
                     f"{gate}×{count}"
@@ -685,19 +689,21 @@ def build(args: argparse.Namespace) -> int:
     template = TEMPLATE.read_text(encoding="utf-8")
     invalid_names = [item["name"] for item in case_index if item["status"] == "invalid"]
     known_names = [item["name"] for item in case_index if item["status"] == "known-aa"]
+    exempt_names = [item["name"] for item in case_index if item["status"] == "exempt"]
     handoff = (
         template.replace("{{GENERATED_AT}}", summary["generatedAtUtc"])
         .replace("{{GIT_HEAD}}", summary["gitHead"])
         .replace("{{TOTAL}}", str(total))
         .replace(
             "{{COUNTS}}",
-            f"pass {counts['pass']} / known-aa {counts['known-aa']} / fail {counts['fail']} / invalid {counts['invalid']}",
+            f"pass {counts['pass']} / known-aa {counts['known-aa']} / exempt {counts['exempt']} / "
+            f"fail {counts['fail']} / invalid {counts['invalid']}",
         )
         .replace("{{GATE_TABLE}}", markdown_table(["failed gate", "cases"], gate_rows))
         .replace(
             "{{CONTROL_TABLE}}",
             markdown_table(
-                ["control", "total", "fail+invalid", "pass", "known-aa", "top failed gates"],
+                ["control", "total", "fail+invalid", "pass", "exempt", "known-aa", "top failed gates"],
                 control_rows,
             ),
         )
@@ -710,6 +716,7 @@ def build(args: argparse.Namespace) -> int:
         )
         .replace("{{INVALID_LIST}}", ", ".join(invalid_names) or "none")
         .replace("{{KNOWN_AA_LIST}}", ", ".join(known_names) or "none")
+        .replace("{{EXEMPT_LIST}}", ", ".join(exempt_names) or "none")
         .replace("{{MISSING_IMAGES}}", str(len(missing_images)))
         .replace("{{ACTIONABLE_COUNT}}", str(len(fail_cases)))
     )

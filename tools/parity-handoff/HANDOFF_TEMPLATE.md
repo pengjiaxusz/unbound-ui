@@ -8,7 +8,7 @@
 
 ## 0. 一句话结论
 
-本轮参考图已在 **禁用双端指纹缓存**（`--no-cache`）的前提下重新采集；本次交付再次全量禁用缓存重新离屏渲染并重跑四重门禁，共 **{{TOTAL}}** 个用例：
+本包基于仓库现有 `tools/winui-reference/captures/` 参考图与 `target/parity/report.json` 差分报告生成，共 **{{TOTAL}}** 个用例；如需复现请先按第 7 节用 `--refresh` 全量重采重跑：
 
 **{{COUNTS}}**
 
@@ -31,7 +31,8 @@ parity_bundle/
 ├── cases/
 │   ├── fail/<用例名>/       # compare.png / roi_zoom.png / reference.png / ours.png / heat.png / *.json / metrics.json
 │   ├── invalid/<用例名>/    # 同上，附 invalidReason
-│   ├── known-aa/<用例名>/   # 已复核的白名单，通常无需修复
+│   ├── exempt/<用例名>/     # ADR 0028 通用豁免，带登记理由，通常无需修复
+│   ├── known-aa/<用例名>/   # 旧报告兼容：豁免的旧称
 │   └── pass/<用例名>/       # 通过用例，用于回归对照
 ```
 
@@ -81,7 +82,7 @@ parity_bundle/
 补充规则：
 
 - 任一侧内容像素占比 < 0.1%、内容包围盒为空、`controlBounds` 越界 → `invalid`，**不得计入 pass**（ADR 0009）。
-- `known-aa` 是经放大图复核、仅剩轮廓抗锯齿差异的显式白名单，豁免条件为几何/尺寸已对齐且 `meanDe ≤ 2.0`，新增条目需按 ADR 0010 留复核记录。
+- `exempt` 是经放大图复核、写明理由的通用豁免（ADR 0028），条件为几何/尺寸已对齐且 `meanDe ≤ 2.0`；旧报告中的 `known-aa` 视为其旧称，新增条目按 ADR 0010 / 0028 留复核记录。
 - ROI 以双端内容包围盒与控件边界的并集计算，避免把大面积背景稀释进统计（ADR 0008）。
 
 ### 3.1 本轮失败门禁分布（一个用例可命中多个门禁）
@@ -104,11 +105,17 @@ parity_bundle/
 
 这些不是"画得不对"，而是**参考采集或内容有效性契约未满足**（例如 `controlBounds` 内无非背景像素）。请先检查 `tools/winui-reference/Catalog.cs` 与 `CaptureWindow.xaml.cs` 的槽位/等待逻辑，不要直接改渲染代码去迎合空图。
 
-## 5. `known-aa` 白名单
+## 5. `known-aa` 白名单（旧报告兼容）
 
 {{KNOWN_AA_LIST}}
 
 这些用例已人工复核，仅剩 1px 边缘抗锯齿差异，**通常不需要修复**。若要动字形覆盖率逻辑，必须重新复核整组。
+
+### 5.1 通用豁免（exempt）
+
+{{EXEMPT_LIST}}
+
+这些用例按 ADR 0028 登记为带理由的通用豁免，不计入 `fail`，但也不等于 `pass`。若修复触及对应控件，必须重新评估豁免是否仍然成立。
 
 ---
 
@@ -132,14 +139,14 @@ parity_bundle/
 1. **先几何后颜色**：按 `diagnosis.failedGates` 中 `contentBBox` / `intrinsicSize` 优先；位置错了再调色毫无意义。
 2. **按控件批量修**：同控件的 light/dark、normal/disabled/checked 往往共享同一处模板或令牌错误，修一处可清掉 4~6 例；参考 `summary.json` → `controls`。
 3. **再看 ROI 放大图**：`significantPixelRatio` 高而包围盒/尺寸已对齐时，通常是描边宽度、圆角半径、文字基线或图标字形覆盖率问题。
-4. **不要降低门槛**：不要修改 `png_diff.rs` 阈值、不要扩展 `KNOWN_AA_CASES`、不要改参考截图或缓存指纹来"让测试变绿"。
-5. **每批修复后全量回归**：先 `--no-cache` 重跑，确认没有把原本 pass 的用例打回 fail。
+4. **不要降低门槛**：不要修改 `png_diff.rs` 阈值、不要扩展 `EXEMPT_CASES`、不要改参考截图或缓存指纹来"让测试变绿"。
+5. **每批修复后全量回归**：先 `--refresh` 重跑，确认没有把原本 pass 的用例打回 fail。
 
 ### 6.3 环境注意事项
 
 - 参考图来自真机 WinUI 3，采集宿主 `CaptureWindow.xaml` 已将系统强调色统一钉死为 Fluent 默认蓝（浅色 `#005FB8` / 深色 `#60CDFF`），共 128 处资源覆盖；当前源码中**不存在** `SYSTEM_ACCENT_CONTROLS` 还原机制，不要按旧文档的"红色强调色"假设改动差分层。
 - 已修复的强调色陷阱：旧参考图曾因系统强调色（本机为红色 `B45A4E`）泄漏而污染缓存。现在采集指纹与元数据同时记录 `systemAccent` 与 `pinnedAccent`；`just parity` 遇到缺钉死色元数据或钉死色不匹配的旧图会打印 accent-stale 预警。这类预警表示**参考图该重采**，不是渲染器色值错误，切勿通过改色值去迎合旧图。
-- `reference_docs/` 与 `source_snapshot/` 让本包自包含：前者是 Fluent 规律、ADR 0008/0009/0010/0013/0015/0016 与术语表，后者是未通过用例涉及的控件源码以及 `parity.rs` / `png_diff.rs` / `win11.rs`。分析可直接基于包内文件进行；真正修复时仍以仓库最新源码为准。
+- `reference_docs/` 与 `source_snapshot/` 让本包自包含：前者是 Fluent 规律、ADR 0008/0009/0010/0013/0015/0016/0027/0028 与术语表，后者是未通过用例涉及的控件源码以及 `parity.rs` / `png_diff.rs` / `win11.rs`。分析可直接基于包内文件进行；真正修复时仍以仓库最新源码为准。
 - 本机 .NET 8 SDK 在 `D:\pengj\scoop\apps\dotnet8-sdk\8.0.428`（`DOTNET_ROOT` 指向 `...\dotnet8-sdk\current`）；默认 PATH 里的 `C:\Program Files\dotnet` 只有运行时，需显式把 SDK 目录前置到 PATH（见下方命令）。
 - 生成时缺失的图像文件数：{{MISSING_IMAGES}}（若为 0 则全部用例都有完整四联图）。
 
@@ -154,10 +161,10 @@ $env:DOTNET_ROOT = "D:\pengj\scoop\apps\dotnet8-sdk\current"
 $env:PATH = "D:\pengj\scoop\apps\dotnet8-sdk\8.0.428;" + $env:PATH
 
 # 1. 重新采集 WinUI 3 参考图（全量，跳过双端指纹缓存）
-just parity-capture --no-cache --theme all
+just parity capture --refresh --theme all
 
 # 2. 重新离屏渲染 + ROI 差分（全量，跳过缓存）
-just parity --no-cache
+just parity diff --refresh
 
 # 3. 验证（重型命令统一经 just 排队）
 just check
@@ -167,7 +174,7 @@ just gate-check
 
 产物路径：`target/parity/report.json`、`target/parity/ours/`、`target/parity/heat/`、`tools/winui-reference/captures/`。
 
-**验收标准**：`just parity --no-cache` 的 `fail` 与 `invalid` 均为 0（`known-aa` 允许存在但必须保持白名单原意），且 `just check` / `just test` / `just gate-check` 全绿。
+**验收标准**：`just parity diff --refresh` 的 `fail` 与 `invalid` 均为 0（`exempt` 允许存在但必须保持登记理由有效），且 `just check` / `just test` / `just gate-check` 全绿。
 
 ---
 
