@@ -1476,7 +1476,7 @@ fn qa_09_unnamed_nested_dynamic_titles_vs_custom_title_collapse_boundary() {
 
     let probe_drag_title = |rt: &mut AppRuntime<QaShellApp>, slot: SlotId| -> String {
         let start = tab_body_point(rt, root_gid, slot);
-        real_drag_to(rt, start, Vec2::new(start.x + 16.0, start.y + 4.0));
+        real_drag_to(rt, start, Vec2::new(-120.0, 220.0));
         let title = rt
             .app()
             .shell

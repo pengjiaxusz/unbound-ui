@@ -1059,11 +1059,9 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 命中 Tab 卡片主体：立即切换激活并记录潜在起拖起点（非关闭钮区）。
+                // 命中 Tab 卡片主体：仅记录潜在起拖起点，延迟至无拖拽单击（Click）时再切换激活，
+                // 避免起拖未激活标签时瞬间切走当前展开的嵌套工作台导致无法向其拖入。
                 if let Some((group_id, slot_id)) = self.resolve_tab_card_node(hit_node) {
-                    if self.workspace.activate_tab(group_id, slot_id).is_ok() {
-                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                    }
                     self.tab_drag = Some(ShellTabDragSession {
                         group_id,
                         slot_id,
