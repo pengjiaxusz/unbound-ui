@@ -525,17 +525,11 @@ fn execute_bridge_command<A: Application>(
                 );
             }
             let is_readonly = matches!(action, StagedGestureAction::Status);
-            if !is_readonly {
-                if let Some(sink) = repro_sink {
-                    let idx = sink.len();
-                    sink.push(ReproStep {
-                        index: idx,
-                        kind: format!("gesture:{}", action.name()),
-                        payload: serde_json::to_value(&action).unwrap_or(serde_json::Value::Null),
-                        window_id,
-                    });
-                }
-            }
+            let repro_payload = if !is_readonly && repro_sink.is_some() {
+                Some(serde_json::to_value(&action).unwrap_or(serde_json::Value::Null))
+            } else {
+                None
+            };
             let ControlBridgeWindowState {
                 gestures,
                 clock,
@@ -543,6 +537,15 @@ fn execute_bridge_command<A: Application>(
             } = state;
             match gestures.execute(action, runtime, clock) {
                 Ok(mut step) => {
+                    if let (Some(sink), Some(payload)) = (repro_sink, repro_payload) {
+                        let idx = sink.len();
+                        sink.push(ReproStep {
+                            index: idx,
+                            kind: "gesture".to_owned(),
+                            payload,
+                            window_id,
+                        });
+                    }
                     step.snapshot.occluded_by_external = virtual_dnd.is_occluded_by_external();
                     BridgeResponse::Gesture(step_outcome_to_protocol(
                         step,
@@ -572,9 +575,16 @@ fn execute_bridge_command<A: Application>(
         BridgeCommand::DndInject { spec } => {
             if let Some(sink) = repro_sink {
                 let idx = sink.len();
+                let kind = match spec {
+                    DndInjectSpec::Interrupt { .. } => "dnd_interrupt",
+                    DndInjectSpec::InjectEnter { .. }
+                    | DndInjectSpec::InjectMove { .. }
+                    | DndInjectSpec::InjectDrop { .. }
+                    | DndInjectSpec::InjectLeave => "dnd_inject",
+                };
                 sink.push(ReproStep {
                     index: idx,
-                    kind: format!("dnd:{}", spec.name()),
+                    kind: kind.to_owned(),
                     payload: serde_json::to_value(&spec).unwrap_or(serde_json::Value::Null),
                     window_id,
                 });
@@ -587,7 +597,7 @@ fn execute_bridge_command<A: Application>(
                 let idx = sink.len();
                 sink.push(ReproStep {
                     index: idx,
-                    kind: "clock:advance".to_owned(),
+                    kind: "clock_advance".to_owned(),
                     payload: serde_json::json!({ "ms": ms }),
                     window_id,
                 });

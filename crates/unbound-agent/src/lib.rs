@@ -43,12 +43,15 @@ pub use gesture::{
     GesturePointerButton, SemanticAnchor, SemanticAnchorTarget, StagedGestureAction,
     DEFAULT_GESTURE_LEASE_TIMEOUT_MS,
 };
-pub use log::{ActionLog, RecordedStep};
+pub use log::{ActionLog, RecordedEvent, RecordedStep};
 pub use pixel::{CapturedFrame, OffscreenPixelSource, PixelSource};
 pub use query::{
     discover_command_shortcuts, AgentCommandBinding, NodePredicate, NodeQuery, SpatialRelation,
 };
-pub use replay::{minimize_failing_steps, MinimalReproduction};
+pub use replay::{
+    ctl_script_of_events, minimize_failing_events, minimize_failing_steps,
+    rust_regression_skeleton_of_events, script_of, MinimalReproduction,
+};
 pub use session::{ActionError, AgentSession};
 pub use snapshot::{SemanticsEntry, SessionSnapshot, SnapshotError};
 pub use view::{AgentView, NodeSnapshot, TreeSnapshot};

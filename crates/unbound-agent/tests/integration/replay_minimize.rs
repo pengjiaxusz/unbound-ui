@@ -1,4 +1,5 @@
-//! 回放与最小复现验收：录 20 步 → 注入失败 → 剪出最短的复现序列。
+//! 回放与最小复现验收：录 20 步 → 注入失败 → 剪出最短的复现序列，
+//! 以及扩展事件（多步手势 + 虚拟时钟 + 外部拖拽注入/中断）的录制、生命周期保护缩减与脚本导出。
 //!
 //! 「界面上点了 20 下之后坏了」对任何人都没用；「点了 5 下就坏了」才有用。
 //! 这一组测试要证明的正是后者：**剪枝后的序列仍然能复现问题，且明显更短**。
@@ -7,7 +8,11 @@ use std::any::Any;
 use std::sync::Arc;
 
 use accesskit::Role;
-use unbound_agent::{AgentSession, RecordedStep};
+use unbound_agent::{
+    ctl_script_of_events, minimize_failing_events, rust_regression_skeleton_of_events, ActionLog,
+    AgentSession, GesturePointerButton, RecordedEvent, RecordedStep, SemanticAction,
+    SemanticAnchor, SemanticAnchorTarget, StagedGestureAction,
+};
 use unbound_app::prelude::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
 };
@@ -92,6 +97,40 @@ fn record(
     (baseline, steps)
 }
 
+/// 校验扩展事件序列中的手势会话 `Begin ... Commit/Cancel` 是否严格配对闭合。
+fn has_balanced_gesture_lifecycle(events: &[RecordedEvent]) -> bool {
+    let mut active = false;
+    for event in events {
+        if let RecordedEvent::StagedGesture(action) = event {
+            match action {
+                StagedGestureAction::Begin { .. } => {
+                    if active {
+                        return false;
+                    }
+                    active = true;
+                }
+                StagedGestureAction::Move { .. }
+                | StagedGestureAction::Hover { .. }
+                | StagedGestureAction::Modifier { .. }
+                | StagedGestureAction::Key { .. }
+                | StagedGestureAction::Wheel { .. } => {
+                    if !active {
+                        return false;
+                    }
+                }
+                StagedGestureAction::Commit | StagedGestureAction::Cancel => {
+                    if !active {
+                        return false;
+                    }
+                    active = false;
+                }
+                StagedGestureAction::Status => {}
+            }
+        }
+    }
+    !active
+}
+
 /// 回放能把录好的动作重新执行一遍。
 #[test]
 fn a_recorded_sequence_can_be_replayed() {
@@ -173,4 +212,232 @@ fn a_failure_is_minimized_to_its_shortest_reproduction() {
         minimal.len(),
         "the script must have one line per step"
     );
+}
+
+/// 扩展录制模型：多步手势 + 虚拟时钟 + 外部拖拽注入/中断同时录制，且不破坏既有 `steps()`。
+#[test]
+fn extended_action_log_records_gestures_clock_and_dnd_without_breaking_steps() {
+    let mut log = ActionLog::new();
+    log.record(SemanticAction::Click { node: BUTTON_KEY });
+    log.record_gesture(StagedGestureAction::Begin {
+        target: SemanticAnchorTarget::node_anchor(201, SemanticAnchor::TabBar),
+        button: GesturePointerButton::Left,
+    });
+    log.record_gesture(StagedGestureAction::Move {
+        target: SemanticAnchorTarget::node_anchor(202, SemanticAnchor::RightEdge),
+        steps: 4,
+    });
+    log.record_gesture(StagedGestureAction::Modifier {
+        alt: true,
+        ctrl: false,
+        shift: false,
+        meta: false,
+    });
+    log.record_gesture(StagedGestureAction::Hover { ms: 500 });
+    log.record_gesture(StagedGestureAction::Commit);
+    log.record_clock_advance(500);
+    log.record_dnd_inject("enter", "--files demo.txt --il medium --x 120 --y 80");
+    log.record_dnd_interrupt("alt-tab");
+
+    // 既有 steps() 仅记录语义步骤，保持 100% 向后兼容。
+    assert_eq!(log.steps().len(), 1);
+    assert_eq!(
+        log.steps()[0],
+        RecordedStep::Action(SemanticAction::Click { node: BUTTON_KEY })
+    );
+
+    // 扩展 events() 按时序完整保留 9 条事件。
+    assert_eq!(log.events().len(), 9);
+    assert!(has_balanced_gesture_lifecycle(log.events()));
+    assert!(matches!(
+        log.events()[6],
+        RecordedEvent::ClockAdvance { ms: 500 }
+    ));
+    assert!(matches!(
+        log.events()[7],
+        RecordedEvent::DndInject { ref kind, .. } if kind == "enter"
+    ));
+    assert!(matches!(
+        log.events()[8],
+        RecordedEvent::DndInterrupt { ref kind } if kind == "alt-tab"
+    ));
+}
+
+/// 成对手势生命周期保护：缩减时剔除无关噪声与冗余中间步骤，但绝不产生孤儿或未闭合手势。
+#[test]
+fn minimize_failing_events_preserves_paired_gesture_lifecycle() {
+    let mut log = ActionLog::new();
+    // 噪声语义点击。
+    log.record(SemanticAction::Click { node: BUTTON_KEY });
+    // 无关的完整手势会话 #1（应被整段剪除）。
+    log.record_gesture(StagedGestureAction::Begin {
+        target: SemanticAnchorTarget::node(301),
+        button: GesturePointerButton::Left,
+    });
+    log.record_gesture(StagedGestureAction::Move {
+        target: SemanticAnchorTarget::node(302),
+        steps: 2,
+    });
+    log.record_gesture(StagedGestureAction::Commit);
+
+    // 触发失败的关键手势会话 #2（其中包含冗余 Hover，应只保留 Begin + Modifier + 目标 Move + Commit）。
+    log.record_gesture(StagedGestureAction::Begin {
+        target: SemanticAnchorTarget::node_anchor(201, SemanticAnchor::TabBar),
+        button: GesturePointerButton::Left,
+    });
+    log.record_gesture(StagedGestureAction::Hover { ms: 120 });
+    log.record_gesture(StagedGestureAction::Modifier {
+        alt: true,
+        ctrl: false,
+        shift: false,
+        meta: false,
+    });
+    log.record_gesture(StagedGestureAction::Move {
+        target: SemanticAnchorTarget::outside_window(1, 40.0, 0.0),
+        steps: 4,
+    });
+    log.record_gesture(StagedGestureAction::Commit);
+
+    // 触发失败所需的虚拟时钟与外部拖拽注入，以及一条无关中断噪声。
+    log.record_clock_advance(500);
+    log.record_dnd_inject("enter", "--files sample.txt --il high");
+    log.record_dnd_interrupt("right-click");
+
+    let mut probed_broken_lifecycle = false;
+    let minimal = minimize_failing_events(log.events(), |candidate| {
+        if !has_balanced_gesture_lifecycle(candidate) {
+            probed_broken_lifecycle = true;
+            return false;
+        }
+        let has_alt_modifier = candidate.iter().any(|ev| {
+            matches!(
+                ev,
+                RecordedEvent::StagedGesture(StagedGestureAction::Modifier { alt: true, .. })
+            )
+        });
+        let has_outside_move = candidate.iter().any(|ev| {
+            matches!(
+                ev,
+                RecordedEvent::StagedGesture(StagedGestureAction::Move {
+                    target: SemanticAnchorTarget::OutsideWindow { window: 1, .. },
+                    ..
+                })
+            )
+        });
+        let has_clock = candidate
+            .iter()
+            .any(|ev| matches!(ev, RecordedEvent::ClockAdvance { ms: 500 }));
+        let has_dnd = candidate
+            .iter()
+            .any(|ev| matches!(ev, RecordedEvent::DndInject { kind, .. } if kind == "enter"));
+
+        has_alt_modifier && has_outside_move && has_clock && has_dnd
+    });
+
+    assert!(
+        !probed_broken_lifecycle,
+        "minimizer must never probe an unclosed or orphan gesture sequence"
+    );
+    assert!(
+        has_balanced_gesture_lifecycle(&minimal),
+        "minimized event sequence must preserve paired Begin/Commit lifecycle"
+    );
+    assert_eq!(
+        minimal.len(),
+        6,
+        "expected Begin + Modifier + Move + Commit + ClockAdvance + DndInject"
+    );
+    assert!(matches!(
+        minimal[0],
+        RecordedEvent::StagedGesture(StagedGestureAction::Begin { .. })
+    ));
+    assert!(matches!(
+        minimal[3],
+        RecordedEvent::StagedGesture(StagedGestureAction::Commit)
+    ));
+}
+
+/// 无关的整段手势会话应能被块级 ddmin 一次性完整剪除。
+#[test]
+fn minimize_failing_events_drops_entire_irrelevant_gesture_session() {
+    let mut log = ActionLog::new();
+    log.record_gesture(StagedGestureAction::Begin {
+        target: SemanticAnchorTarget::node(401),
+        button: GesturePointerButton::Left,
+    });
+    log.record_gesture(StagedGestureAction::Move {
+        target: SemanticAnchorTarget::node(402),
+        steps: 3,
+    });
+    log.record_gesture(StagedGestureAction::Hover { ms: 250 });
+    log.record_gesture(StagedGestureAction::Cancel);
+    log.record_clock_advance(100);
+    log.record_dnd_interrupt("lock");
+
+    let minimal = minimize_failing_events(log.events(), |candidate| {
+        candidate
+            .iter()
+            .any(|ev| matches!(ev, RecordedEvent::DndInterrupt { kind } if kind == "lock"))
+    });
+
+    assert_eq!(
+        minimal,
+        vec![RecordedEvent::DndInterrupt {
+            kind: "lock".to_owned()
+        }]
+    );
+    assert!(has_balanced_gesture_lifecycle(&minimal));
+}
+
+/// 导出器验证：生成可执行 `<app> ctl` 命令序列与 L2/L3 Rust 回归测试骨架。
+#[test]
+fn event_exporters_emit_ctl_script_and_rust_regression_skeleton() {
+    let mut log = ActionLog::new();
+    log.record(SemanticAction::Click { node: BUTTON_KEY });
+    log.record_gesture(StagedGestureAction::Begin {
+        target: SemanticAnchorTarget::node_anchor(201, SemanticAnchor::TabBar),
+        button: GesturePointerButton::Left,
+    });
+    log.record_gesture(StagedGestureAction::Move {
+        target: SemanticAnchorTarget::outside_window(1, 40.0, 0.0),
+        steps: 4,
+    });
+    log.record_gesture(StagedGestureAction::Modifier {
+        alt: true,
+        ctrl: false,
+        shift: false,
+        meta: false,
+    });
+    log.record_gesture(StagedGestureAction::Hover { ms: 500 });
+    log.record_gesture(StagedGestureAction::Commit);
+    log.record_clock_advance(500);
+    log.record_dnd_inject("enter", "--files sample.txt --il medium");
+    log.record_dnd_interrupt("alt-tab");
+
+    let ctl_script = ctl_script_of_events(log.events());
+    assert!(ctl_script.contains("<app> ctl click 104"));
+    assert!(ctl_script.contains("<app> ctl gesture begin --node 201 --anchor tab-bar"));
+    assert!(ctl_script.contains("<app> ctl gesture move --outside-window 1 --dx 40 --dy 0 --steps 4"));
+    assert!(
+        ctl_script
+            .contains("<app> ctl gesture modifier --alt true --ctrl false --shift false --meta false")
+    );
+    assert!(ctl_script.contains("<app> ctl gesture hover --ms 500"));
+    assert!(ctl_script.contains("<app> ctl gesture commit"));
+    assert!(ctl_script.contains("<app> ctl clock advance --ms 500"));
+    assert!(ctl_script.contains("<app> ctl dnd inject-enter --files sample.txt --il medium"));
+    assert!(ctl_script.contains("<app> ctl dnd interrupt --alt-tab"));
+    assert_eq!(ctl_script.lines().count(), log.events().len());
+
+    let skeleton = rust_regression_skeleton_of_events("dock-alt-hover-repro", log.events());
+    assert!(skeleton.contains("#[test]"));
+    assert!(skeleton.contains("fn dock_alt_hover_repro() {"));
+    assert!(skeleton.contains("let mut log = unbound_agent::ActionLog::new();"));
+    assert!(skeleton.contains("log.record(unbound_agent::SemanticAction::Click { node: 104 });"));
+    assert!(skeleton.contains("log.record_gesture(unbound_agent::StagedGestureAction::Begin"));
+    assert!(skeleton.contains("log.record_gesture(unbound_agent::StagedGestureAction::Commit);"));
+    assert!(skeleton.contains("log.record_clock_advance(500);"));
+    assert!(skeleton.contains("log.record_dnd_inject(\"enter\", \"--files sample.txt --il medium\");"));
+    assert!(skeleton.contains("log.record_dnd_interrupt(\"alt-tab\");"));
+    assert!(skeleton.contains("assert_eq!(log.events().len(), 9);"));
 }
