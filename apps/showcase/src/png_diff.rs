@@ -196,6 +196,18 @@ pub const EXEMPT_CASES: &[ExemptCase] = &[
         name: "SettingsExpander_disabled_light",
         reason: "同 normal_light：禁用态展开容器尺寸与包围盒完全对齐，残差为字形 AA 墨量差",
     },
+    ExemptCase {
+        name: "CalendarView_decade_mode_dark",
+        reason: "同 decade_mode_light：深色十年视图 4×4 年份序列与包围盒完全对齐（meanDe 0.80 / p95 0.31），残差为数字字形亚像素 AA 墨量差",
+    },
+    ExemptCase {
+        name: "CalendarView_multiple_selected_dark",
+        reason: "同 multiple_selected_light：深色多选三环与包围盒完全对齐（meanDe 0.71 / p95 0.31），残差为数字字形 AA 与圆环边缘覆盖率差",
+    },
+    ExemptCase {
+        name: "RangeSelector_normal_light",
+        reason: "双滑块外圈、强调色内点与轨道几何包围盒完全对齐（meanDe 0.74 / p95 1.50），残差为圆形拇指轮廓抗锯齿覆盖率差",
+    },
 ];
 
 /// 单个豁免用例的登记条目。

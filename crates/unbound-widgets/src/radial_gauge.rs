@@ -212,7 +212,7 @@ pub fn emit_radial_gauge(
     let center = desc.center();
     let radius = desc.radius();
     let stroke = (radius * 0.125).clamp(4.0, 12.0);
-    let arc_radius = (radius - stroke * 0.5).max(4.0);
+    let arc_radius = (radius - stroke * 0.5 - 1.0).max(4.0);
 
     let mut primitives =
         Vec::with_capacity(ARC_SEGMENTS * 2 + INNER_TICKS + 3 + label_glyphs.len());

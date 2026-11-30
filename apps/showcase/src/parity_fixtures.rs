@@ -199,8 +199,8 @@ pub fn emit_wct_tokenizing_text_box_fixture(
     } else {
         72.0
     };
-    let top_offset = if height > 64.0 { 7.0 } else { 0.0 };
-    let box_h = (height - top_offset - 1.0).max(40.0);
+    let top_offset = if height > 64.0 { 8.0 } else { 0.0 };
+    let box_h = (height - top_offset).max(40.0);
     let box_rect = Rect::new(rect.origin.x, rect.origin.y + top_offset, width, box_h);
     let mut desc = TagInputDesc::new(box_rect);
     desc.label = "TokenizingTextBox".to_owned();
@@ -911,7 +911,11 @@ pub fn emit_community_table_view_fixture(
         .map(|(index, glyphs)| TableRow { index, glyphs })
         .collect();
 
-    let out = emit_table(node, &desc, &state, &rows, &header_glyphs, control);
+    let mut out = emit_table(node, &desc, &state, &rows, &header_glyphs, control);
+    let clip_idx = out.push_clip(GpuClipNode::from_aabb(table_rect.to_min_max_array()));
+    for prim in &mut out.primitives {
+        prim.clip_idx = clip_idx;
+    }
     CommunityFixtureOutput {
         output: out,
         total_size: Vec2::new(width, height),
@@ -996,7 +1000,11 @@ pub fn emit_community_data_grid_fixture(
         }
     }
 
-    let out = emit_data_grid(node, &desc, control, &label_glyphs);
+    let mut out = emit_data_grid(node, &desc, control, &label_glyphs);
+    let clip_idx = out.push_clip(GpuClipNode::from_aabb(grid_rect.to_min_max_array()));
+    for prim in &mut out.primitives {
+        prim.clip_idx = clip_idx;
+    }
     CommunityFixtureOutput {
         output: out,
         total_size: Vec2::new(width, height),
