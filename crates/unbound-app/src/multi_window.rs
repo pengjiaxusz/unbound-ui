@@ -2570,12 +2570,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         } else {
             self.window_opacities.insert(window_id, clamped);
         }
-        if let Some(ctx) = self.registry.get_mut(window_id) {
-            ctx.runtime.mark_dirty(DirtyFlags::PAINT);
-            true
-        } else {
-            false
-        }
+        self.registry.get(window_id).is_some()
     }
 
     /// 查询指定窗口当前的拖拽不透明度（未设置时返回 `1.0`）。

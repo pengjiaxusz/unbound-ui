@@ -171,6 +171,7 @@ struct MultiSplitGutterDrag {
 }
 
 /// 顶层 `DragFeedbackHud` 胶囊渲染包装控件（真实穿透调用 `emit_drag_feedback_hud_with_text`）。
+#[derive(Clone, Debug)]
 struct DragFeedbackHudOverlayWidget {
     spec: DragFeedbackHudSpec,
     z: u16,
@@ -204,6 +205,7 @@ impl UiWidget for DragFeedbackHudOverlayWidget {
 }
 
 /// `L2 DockingOverlay` 实时布局预览目标落点高亮边框控件（严格非交互穿透）。
+#[derive(Clone, Debug)]
 struct LivePreviewBorderWidget {
     border_token: Token,
     border_width: f32,
@@ -256,6 +258,7 @@ impl UiWidget for LivePreviewBorderWidget {
 }
 
 /// N 路分屏（`N >= 3`）相邻子窗格之间的可拖拽分隔条热区控件。
+#[derive(Clone, Debug)]
 struct MultiSplitGutterWidget {
     horizontal: bool,
     active: bool,
@@ -285,7 +288,11 @@ impl UiWidget for MultiSplitGutterWidget {
         if rect.size.x <= 0.0 || rect.size.y <= 0.0 {
             return out;
         }
-        let highlighted = self.active || control.hovered || control.pressed;
+        let highlighted = self.active
+            || matches!(
+                control.phase,
+                unbound_widgets::PointerPhase::Hovered | unbound_widgets::PointerPhase::Pressed
+            );
         let thickness = if highlighted { 2.0 } else { 1.0 };
         let line_rect = if self.horizontal {
             Rect::new(
@@ -491,8 +498,8 @@ impl WorkspaceWindowShell {
         let monitors = [WorkAreaRect::new(
             0,
             0,
-            self.last_viewport.width().round().max(640.0) as u32,
-            self.last_viewport.height().round().max(480.0) as u32,
+            self.last_viewport.width().round().max(640.0) as i32,
+            self.last_viewport.height().round().max(480.0) as i32,
         )];
         let plan = {
             let live_windows = [&self.workspace];
@@ -509,7 +516,11 @@ impl WorkspaceWindowShell {
                     if let Some(group) = self.workspace.root().find_group(gid) {
                         for slot in &group.slots {
                             if matches!(slot.kind, TabSlotKind::Page(existing) if existing == cid) {
-                                return Some((self.workspace.window_id(), gid, slot.id));
+                                return Some(unbound_workspace::ExistingTabLocation {
+                                    window_id: self.workspace.window_id(),
+                                    group_id: gid,
+                                    slot_id: slot.id,
+                                });
                             }
                         }
                     }

@@ -1272,7 +1272,7 @@ impl WorkspaceDragCoordinator {
             if let Some(group_snap) =
                 multi_snapshot.find_group(params.source_window, drag_source.source_group_id)
             {
-                (group_snap.group_rect.width, group_snap.group_rect.height)
+                (group_snap.bounds.width, group_snap.bounds.height)
             } else {
                 (source_entry.bounds.width, source_entry.bounds.height)
             }
@@ -2036,7 +2036,7 @@ impl WorkspaceDragCoordinator {
                 if let Some(src_desc) = session.windows.get(&window_id) {
                     let grab_offset_x = session.press_cursor.x - src_desc.bounds.x;
                     let grab_offset_y = session.press_cursor.y - src_desc.bounds.y;
-                    let policy_drag = src_desc.workspace.policy().drag;
+                    let policy_drag = &src_desc.workspace.policy().drag;
                     (
                         !src_desc.is_main_window,
                         Point2D::new(cursor.x - grab_offset_x, cursor.y - grab_offset_y),
