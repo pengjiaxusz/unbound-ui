@@ -395,9 +395,11 @@ fn qa_01_close_glyph_cross_strokes_nested_close_unwrap_and_last_tab_policies() {
         vec![TabSlot::nested(outer_nested_slot, inner_tree, None)],
     ));
 
-    let mut policy = WorkspacePolicy::default();
-    policy.main_window_last_tab_policy = LastTabPolicy::PreventClose;
-    policy.auto_unwrap_single_nested = true;
+    let policy = WorkspacePolicy {
+        main_window_last_tab_policy: LastTabPolicy::PreventClose,
+        auto_unwrap_single_nested: true,
+        ..WorkspacePolicy::default()
+    };
     let ws = Workspace::from_tree(WorkspaceWindowId::new(1), true, root_tree, policy)
         .expect("build sole nested workspace");
 
@@ -2061,8 +2063,10 @@ fn qa_15_watchdog_abnormal_interrupt_self_heals_shell_and_multi_window() {
 // ============================================================================
 #[test]
 fn qa_16_max_nesting_depth_reached_alt_nest_rejected_gracefully_without_panic() {
-    let mut policy = WorkspacePolicy::default();
-    policy.max_nesting_depth = 2;
+    let policy = WorkspacePolicy {
+        max_nesting_depth: 2,
+        ..WorkspacePolicy::default()
+    };
 
     let d2_gid = WorkspaceNodeId::new(202);
     let d1_gid = WorkspaceNodeId::new(201);

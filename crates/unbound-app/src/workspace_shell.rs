@@ -900,7 +900,10 @@ impl WorkspaceWindowShell {
                 }
                 if self.tab_drag.is_some_and(|s| s.dragging) {
                     let moving = {
-                        let mut coord = self.drag_coordinator.lock().expect("drag coord lock");
+                        let mut coord = self
+                            .drag_coordinator
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         let moving = coord.step_preview_animation(*dt);
                         if moving {
                             self.live_preview_mode = coord.live_preview().cloned();
@@ -1128,12 +1131,7 @@ impl WorkspaceWindowShell {
                         .policy()
                         .last_tab_policy(self.workspace.is_main_window())
                         == LastTabPolicy::ReplaceWithDefault
-                        && self.workspace.root().collect_group_ids().len() == 1
-                        && self
-                            .workspace
-                            .root()
-                            .find_group(group_id)
-                            .is_some_and(|g| g.slots.len() <= 1);
+                        && self.workspace.total_leaf_tab_count() <= 1;
                     let mut precreated_default = if will_replace {
                         delegate.create_default_content()
                     } else {
@@ -1199,7 +1197,10 @@ impl WorkspaceWindowShell {
                         LevelStep::WheelDown
                     };
                     let update = {
-                        let mut coord = self.drag_coordinator.lock().expect("drag coord lock");
+                        let mut coord = self
+                            .drag_coordinator
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         coord.step_level(step, 0.0)
                     };
                     if let Some(upd) = update {
@@ -1314,8 +1315,10 @@ impl WorkspaceWindowShell {
                         };
                         if let Some(step) = step {
                             let update = {
-                                let mut coord =
-                                    self.drag_coordinator.lock().expect("drag coord lock");
+                                let mut coord = self
+                                    .drag_coordinator
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
                                 coord.step_level(step, 0.0)
                             };
                             if let Some(upd) = update {
@@ -1333,8 +1336,10 @@ impl WorkspaceWindowShell {
                                 f64::from(session.current_pos.y),
                             );
                             let update = {
-                                let mut coord =
-                                    self.drag_coordinator.lock().expect("drag coord lock");
+                                let mut coord = self
+                                    .drag_coordinator
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
                                 coord.update_tab_drag(cursor, self.current_modifiers, 0.0)
                             };
                             if let Some(upd) = update {
@@ -2459,7 +2464,10 @@ impl WorkspaceWindowShell {
                 dpi_scale: 1.0,
             };
             let started = {
-                let mut coord = self.drag_coordinator.lock().expect("drag coord lock");
+                let mut coord = self
+                    .drag_coordinator
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 coord.begin_tab_drag(params, vec![win_desc]).ok()
             };
             if let Some(upd) = started {
@@ -2471,7 +2479,10 @@ impl WorkspaceWindowShell {
         if session.dragging {
             let cursor = Point2D::new(f64::from(pos.x), f64::from(pos.y));
             let updated = {
-                let mut coord = self.drag_coordinator.lock().expect("drag coord lock");
+                let mut coord = self
+                    .drag_coordinator
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 coord.update_tab_drag(cursor, self.current_modifiers, dt_secs)
             };
             if let Some(upd) = updated {
@@ -2521,7 +2532,11 @@ impl WorkspaceWindowShell {
                     directive.rect.height as f32,
                 );
                 self.active_hud_spec = Some(custom);
-                self.active_hud_rect = Some(hud_rect);
+                self.active_hud_rect = if directive.purpose == GhostPurpose::DragProxy {
+                    Some(hud_rect)
+                } else {
+                    None
+                };
             } else {
                 self.active_hud_spec = None;
                 self.active_hud_rect = None;
@@ -2545,7 +2560,10 @@ impl WorkspaceWindowShell {
         }
 
         let commit = {
-            let mut coord = self.drag_coordinator.lock().expect("drag coord lock");
+            let mut coord = self
+                .drag_coordinator
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             coord.commit_tab_drag()
         };
 
