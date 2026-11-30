@@ -4325,19 +4325,19 @@ fn sidebar_grouping_switcher_decouples_mode_from_navigation_and_syncs_planned() 
         .iter()
         .find(|r| r.node == cat_toggle_id)
         .expect("Category segment must be rendered in sidebar switcher")
-        .rect;
+        .bounds;
     let origin_rect = app
         .regions
         .iter()
         .find(|r| r.node == origin_toggle_id)
         .expect("Origin segment must be rendered in sidebar switcher")
-        .rect;
+        .bounds;
     let planned_rect = app
         .regions
         .iter()
         .find(|r| r.node == planned_off_id)
         .expect("Sidebar Planned toggle must be rendered when include_planned_controls is true")
-        .rect;
+        .bounds;
 
     assert!(
         !cat_rect.intersects(&origin_rect),
@@ -4459,19 +4459,19 @@ fn sidebar_grouping_switcher_decouples_mode_from_navigation_and_syncs_planned() 
         .iter()
         .find(|r| r.node == cat_toggle_id)
         .expect("zh Category segment")
-        .rect;
+        .bounds;
     let zh_origin_rect = app
         .regions
         .iter()
         .find(|r| r.node == origin_toggle_id)
         .expect("zh Origin segment")
-        .rect;
+        .bounds;
     let zh_planned_rect = app
         .regions
         .iter()
         .find(|r| r.node == planned_off_id)
         .expect("zh Planned toggle")
-        .rect;
+        .bounds;
     assert!(!zh_cat_rect.intersects(&zh_origin_rect));
     assert!(!zh_origin_rect.intersects(&zh_planned_rect));
 
