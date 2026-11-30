@@ -60,7 +60,7 @@ description: >-
 | `tests/integration/pilot_geometry.rs` | 试点基准控件与标准输入行的 `32px` 高度、`4px` 圆角、`ToggleSwitch(Header)` `53px` 尺寸 | 已固化看守 |
 | `tests/integration/fluent_conformance.rs` | 43 个自有独有控件的分类与计数（43 个 `Exclusive`）、零硬编码颜色构造、生产代码圆角字面量仅允许 `0/4/8` | 已固化看守 |
 
-巡检结果以 `cargo test -p unbound-widgets` 为准；新增控件或修改既有控件时必须让上述编译期门禁与集成测试 100% 通过，并对照 `REFERENCE.md` 第 8 节的规约执行验收。
+巡检结果以 `cargo nextest run -p unbound-widgets` 为准；新增控件或修改既有控件时必须让上述编译期门禁与集成测试 100% 通过，并对照 `REFERENCE.md` 第 8 节的规约执行验收。
 
 ## 详细数值与映射参考
 

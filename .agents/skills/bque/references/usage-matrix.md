@@ -8,8 +8,8 @@
 | `cargo build` | `just build` | 自适应权重 + 自动 Scope | `Idle`（子进程树全量继承） |
 | `cargo check --workspace` | `just check` | `heavy`（`100`）或 `--weight medium`（`50`） | `Idle` |
 | `cargo clippy -p <crate>` | `bque run --weight light -- cargo clippy -p <crate>` | `light`（`25`，可并发） | `Idle` |
-| `cargo test --workspace` | `just test` | 自适应权重 + 自动 Scope | `Idle` |
-| `cargo test -p <crate> --lib` | `bque run --weight light -- cargo test -p <crate> --lib` | `light`（`25`，可并发） | `Idle` |
+| `cargo nextest run --workspace` | `just test` | 自适应权重 + 自动 Scope | `Idle` |
+| `cargo nextest run -p <crate> --lib` | `bque run --weight light -- cargo nextest run -p <crate> --lib` | `light`（`25`，可并发） | `Idle` |
 | `pnpm build` / `tsc` | `just build` 或 `bque run -- pnpm build` | `heavy`（`100`） | `Idle` |
 | `cmake --build target/debug` | `just build` 或 `bque run --scope cmake-debug -- cmake --build target/debug` | `heavy` + `--scope` | `Idle` |
 | `ninja -C target/debug <目标>` | `just test-build <目标>` 或 `bque run --scope cmake-debug -- ninja ...` | `heavy` + `--scope` | `Idle` |
@@ -34,13 +34,13 @@
 ### 致命陷阱（反例）
 ```powershell
 # 严禁写法（反例）：千万不要这样写！
-cargo test 2>&1 | Select-Object -First 100  # pipeline-hygiene: ok 反例演示
+cargo nextest run 2>&1 | Select-Object -First 100  # pipeline-hygiene: ok 反例演示
 ```
 PowerShell 匿名管道缓冲区仅 4KB，`Select-Object -First 100` 提前关闭读端后，上游原生编译器会在 Win32 `WriteFile` 上无限阻塞。
 
 ### 正确姿势（先重定向落盘，再读取截断）
 ```powershell
-cargo test *> test_out.log
+cargo nextest run *> test_out.log
 Get-Content test_out.log -TotalCount 100
 Remove-Item test_out.log -ErrorAction SilentlyContinue
 ```
