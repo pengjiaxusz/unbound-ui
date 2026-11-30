@@ -14,8 +14,8 @@
 //!
 //! 三条不可让步的约定：
 //!
-//! * **禁止坐标契约**：对外的动作接口只接受节点标识，坐标是内部实现细节
-//!   （由节点矩形算出中心点后注入合成事件）。
+//! * **语义优先、禁止外部绝对坐标契约**：常规动作仅接受节点标识；连续交互支持
+//!   语义锚点寻址与窗外相对落点（见 ADR-0052），原始窗口坐标仅保留显式调试开关。
 //! * **禁止操作系统级输入注入**：只走框架自身的事件管线，不碰系统光标，
 //!   因此 Agent 操作时用户仍可正常使用电脑。
 //! * **禁止第二套语义**：Agent 视图与无障碍视图恒等。
@@ -23,6 +23,7 @@
 pub mod action;
 pub mod assert;
 pub mod bridge;
+pub mod gesture;
 pub mod log;
 pub mod pixel;
 pub mod query;
@@ -35,6 +36,13 @@ pub mod wait;
 pub use action::SemanticAction;
 pub use assert::{Assertion, AssertionFailure, BoundsExpect};
 pub use bridge::{srgb8, AgentBridge, AgentBridgeHandle, AgentReply, AgentRequest};
+pub use gesture::{
+    resolve_anchor_point, resolve_outside_window_point, resolve_target_in_view,
+    DockCandidateSnapshot, DragDiagnosticsSnapshot, DragModifiersSnapshot, DragWindowSummary,
+    DropNegotiationSnapshot, GestureCancelReason, GestureLeaseState, GestureLeaseVerdict,
+    GesturePointerButton, SemanticAnchor, SemanticAnchorTarget, StagedGestureAction,
+    DEFAULT_GESTURE_LEASE_TIMEOUT_MS,
+};
 pub use log::{ActionLog, RecordedStep};
 pub use pixel::{CapturedFrame, OffscreenPixelSource, PixelSource};
 pub use query::{

@@ -9,6 +9,13 @@ pub use offscreen::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 use unbound_input::PointerButton;
 use unbound_math::Vec2;
 
+use crate::clock::{ClockAdvanceReport, TestClock};
+use crate::gesture::{
+    DragDiagnosticsSnapshot, GesturePointerButton, SemanticAnchorTarget, StagedGestureAction,
+};
+use crate::gesture_session::{
+    GestureSessionError, GestureSessionManager, GestureStepOutcome, GestureTermination,
+};
 use crate::{AppKey, AppRuntime, Application, DirtyFlags, FrameReport, Modifiers};
 
 /// 拖拽默认步进后的防抖与动画推进时长（秒）。
@@ -117,10 +124,12 @@ pub struct HeadlessTestHarness<A: Application> {
     runtime: AppRuntime<A>,
     on_before_render: Option<BeforeRenderHookFn<A>>,
     last_report: Option<FrameReport>,
+    clock: TestClock,
+    gestures: GestureSessionManager,
 }
 
 impl<A: Application> HeadlessTestHarness<A> {
-    /// 构建指定逻辑视口尺寸的 L2 无头测试宿主。
+    /// 构建指定逻辑视口尺寸的 L2 无头测试宿主（默认使用确定性虚拟时钟）。
     #[must_use]
     pub fn new(app: A, width: u32, height: u32) -> Self {
         let viewport = Vec2::new(width.max(1) as f32, height.max(1) as f32);
@@ -128,7 +137,16 @@ impl<A: Application> HeadlessTestHarness<A> {
             runtime: AppRuntime::new(app, viewport),
             on_before_render: None,
             last_report: None,
+            clock: TestClock::virtual_default(),
+            gestures: GestureSessionManager::new(),
         }
+    }
+
+    /// 配置手势会话租约超时时长（毫秒，链式构造）。
+    #[must_use]
+    pub fn with_gesture_lease_timeout_ms(mut self, timeout_ms: u64) -> Self {
+        self.gestures.set_lease_timeout_ms(timeout_ms);
+        self
     }
 
     /// 注册每帧构建前执行的钩子（链式构造）。
@@ -158,6 +176,28 @@ impl<A: Application> HeadlessTestHarness<A> {
         &mut self.runtime
     }
 
+    /// 只读借用确定性测试时钟 [`TestClock`]。
+    #[must_use]
+    pub const fn clock(&self) -> &TestClock {
+        &self.clock
+    }
+
+    /// 可变借用确定性测试时钟 [`TestClock`]。
+    pub fn clock_mut(&mut self) -> &mut TestClock {
+        &mut self.clock
+    }
+
+    /// 只读借用有状态手势会话管理器 [`GestureSessionManager`]。
+    #[must_use]
+    pub const fn gesture_manager(&self) -> &GestureSessionManager {
+        &self.gestures
+    }
+
+    /// 可变借用有状态手势会话管理器 [`GestureSessionManager`]。
+    pub fn gesture_manager_mut(&mut self) -> &mut GestureSessionManager {
+        &mut self.gestures
+    }
+
     /// 获取最近一次 [`Self::step_frame`] 产出的 [`FrameReport`]。
     #[must_use]
     pub const fn last_report(&self) -> Option<&FrameReport> {
@@ -173,6 +213,127 @@ impl<A: Application> HeadlessTestHarness<A> {
         let report = self.runtime.frame(0.0);
         self.last_report = Some(report);
         self.last_report.as_ref().expect("last_report just set")
+    }
+
+    /// 以固定帧步长（`1.0 / 60.0` 秒）确定性推进 `ms` 毫秒并逐帧驱动运行时，绝不调用 `sleep`。
+    pub fn advance_ms(&mut self, ms: u64) -> ClockAdvanceReport {
+        let runtime = &mut self.runtime;
+        let on_before_render = &mut self.on_before_render;
+        let last_report = &mut self.last_report;
+        self.clock.advance_ms_with(ms, |dt| {
+            if let Some(hook) = on_before_render.as_mut() {
+                hook(runtime);
+            }
+            let _ = runtime.tick(dt);
+            *last_report = Some(runtime.frame(0.0));
+        })
+    }
+
+    /// 执行一条分阶段有状态手势动作，全链路穿透 [`AppRuntime`] 真实命中路由。
+    pub fn gesture(
+        &mut self,
+        action: StagedGestureAction,
+    ) -> Result<GestureStepOutcome, GestureSessionError> {
+        self.gestures
+            .execute(action, &mut self.runtime, &mut self.clock)
+    }
+
+    /// 开启有状态手势会话（左键默认）。
+    pub fn gesture_begin(
+        &mut self,
+        target: SemanticAnchorTarget,
+    ) -> Result<GestureStepOutcome, GestureSessionError> {
+        self.gestures.begin(
+            &target,
+            GesturePointerButton::Left,
+            &mut self.runtime,
+            &mut self.clock,
+        )
+    }
+
+    /// 在活跃手势会话中按分段步数平滑移动指针至目标。
+    pub fn gesture_move(
+        &mut self,
+        target: SemanticAnchorTarget,
+        steps: usize,
+    ) -> Result<GestureStepOutcome, GestureSessionError> {
+        self.gestures
+            .move_to(&target, steps, &mut self.runtime, &mut self.clock)
+    }
+
+    /// 在活跃手势会话中保持当前落点悬停并推进确定性时钟 `ms` 毫秒。
+    pub fn gesture_hover(&mut self, ms: u64) -> Result<GestureStepOutcome, GestureSessionError> {
+        self.gestures
+            .hover(ms, &mut self.runtime, &mut self.clock)
+    }
+
+    /// 在活跃手势会话中切换键盘修饰键状态。
+    pub fn gesture_modifier(
+        &mut self,
+        modifiers: Modifiers,
+    ) -> Result<GestureStepOutcome, GestureSessionError> {
+        self.gestures
+            .set_modifiers(modifiers, &mut self.runtime, &mut self.clock)
+    }
+
+    /// 在活跃手势会话中派发按键事件。
+    pub fn gesture_key(
+        &mut self,
+        key: &str,
+        pressed: bool,
+    ) -> Result<GestureStepOutcome, GestureSessionError> {
+        self.gestures
+            .key(key, pressed, &mut self.runtime, &mut self.clock)
+    }
+
+    /// 在活跃手势会话中派发滚轮增量。
+    pub fn gesture_wheel(
+        &mut self,
+        dx: f32,
+        dy: f32,
+    ) -> Result<GestureStepOutcome, GestureSessionError> {
+        self.gestures
+            .wheel(dx, dy, &mut self.runtime, &mut self.clock)
+    }
+
+    /// 采样当前手势状态，不结束手势也不触发 `settle`。
+    #[must_use]
+    pub fn gesture_status(&self) -> GestureStepOutcome {
+        self.gestures.status(&self.runtime)
+    }
+
+    /// 提交当前活跃手势并释放指针。
+    pub fn gesture_commit(&mut self) -> Result<GestureStepOutcome, GestureSessionError> {
+        self.gestures.commit(&mut self.runtime, &mut self.clock)
+    }
+
+    /// 显式取消当前活跃手势并安全回滚。
+    pub fn gesture_cancel(&mut self) -> Result<GestureStepOutcome, GestureSessionError> {
+        self.gestures.cancel(&mut self.runtime, &mut self.clock)
+    }
+
+    /// 轮询活跃手势租约超时并在过期时自动回滚。
+    pub fn poll_gesture_lease(&mut self) -> Option<GestureTermination> {
+        self.gestures
+            .poll_lease(&mut self.runtime, &mut self.clock)
+    }
+
+    /// 模拟真机物理鼠标按下事件以抢占取消活跃控制面手势。
+    pub fn preempt_gesture_by_physical_pointer_down(&mut self) -> Option<GestureTermination> {
+        self.gestures
+            .on_physical_pointer_down(&mut self.runtime, &mut self.clock)
+    }
+
+    /// 模拟真机物理按键事件（`Esc` 时抢占取消活跃控制面手势）。
+    pub fn preempt_gesture_by_physical_key_down(&mut self, key: AppKey) -> Option<GestureTermination> {
+        self.gestures
+            .on_physical_key_down(key, &mut self.runtime, &mut self.clock)
+    }
+
+    /// 获取当前只读 [`DragDiagnosticsSnapshot`]，绝不结束活跃手势或抹掉瞬态预览。
+    #[must_use]
+    pub fn drag_snapshot(&self) -> DragDiagnosticsSnapshot {
+        self.gestures.drag_snapshot(&self.runtime)
     }
 }
 

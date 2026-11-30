@@ -62,10 +62,13 @@ pub mod appearance;
 pub mod assets;
 pub mod backdrop;
 pub mod bc7_assets;
+pub mod clock;
 pub mod control_plane;
 pub mod ctl;
 pub mod floating_host;
 pub mod form;
+pub mod gesture;
+pub mod gesture_session;
 pub mod guest_bridge;
 pub mod i18n;
 pub mod inspector;
@@ -102,11 +105,22 @@ pub use backdrop::{
     WindowBackdropController, MICA_READY_EVENT_ID,
 };
 pub use bc7_assets::{Bc7GpuOp, DEFAULT_BC7_VRAM_BUDGET_BYTES};
+pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
 pub use floating_host::{
     compute_drag_proxy_rect, effective_policy, DragProxyGhostState, FloatingHost,
     FloatingHostState, FloatingWindowSpec, DEFAULT_DRAG_PROXY_CURSOR_OFFSET,
 };
 pub use form::{FormBindingStore, FormMutator, WidgetValue};
+pub use gesture::{
+    parse_gesture_key, resolve_anchor_point, resolve_outside_window_point, DockCandidateSnapshot,
+    DragDiagnosticsSnapshot, DragModifiersSnapshot, DragWindowSummary, DropNegotiationSnapshot,
+    GestureCancelReason, GestureLeaseState, GestureLeaseVerdict, GesturePointerButton,
+    SemanticAnchor, SemanticAnchorTarget, StagedGestureAction, DEFAULT_GESTURE_LEASE_TIMEOUT_MS,
+};
+pub use gesture_session::{
+    GesturePhase, GestureSession, GestureSessionError, GestureSessionManager, GestureStepOutcome,
+    GestureTermination,
+};
 pub use guest_bridge::GuestAppAdapter;
 pub use i18n::{global_locale, set_global_locale, I18nBundle, LayoutDirection, Locale};
 pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};

@@ -14,6 +14,7 @@ mod declarative_ergonomics;
 mod event_bubbling;
 mod form_binding;
 mod form_validation;
+mod gesture_session;
 mod gpu_primitives;
 mod guest_adapter;
 mod key_scope_action;
