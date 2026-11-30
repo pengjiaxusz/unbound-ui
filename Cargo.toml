@@ -27,6 +27,7 @@ members = [
     "crates/unbound-workspace",
     "apps/gallery",
     "apps/showcase",
+    "tools/uipi-probe",
 ]
 
 [workspace.package]
