@@ -81,7 +81,7 @@ jobs:
       - name: 预构建 app-guest 动态库
         run: cargo build -p app-guest
       - name: 核验 Lavapipe 无头 Vulkan 设备路由
-        run: cargo test -p unbound-gpu --test vulkan_probe -- --nocapture
+        run: cargo nextest run -p unbound-gpu --test vulkan_probe --no-capture
       - name: 全量单元测试与集成测试（nextest）
         run: cargo nextest run --workspace --all-features --no-fail-fast
       - name: 全量文档测试

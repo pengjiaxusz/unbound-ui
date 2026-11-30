@@ -20,7 +20,7 @@ description: >-
 | 场景分类 | 是否使用 bque？ | 推荐调用方式 | 选型理由 |
 | :--- | :---: | :--- | :--- |
 | **重型编译构建**（`cargo build`、`cmake --build`、`ninja`、`pnpm build`、`tsc`） | **必须（自适应）** | `just build` 或 `bque run -- <命令>` | 默认按 CPU/RAM 自适应推导权重（单路仍享 100% 软上限，显式独占用 `--weight heavy`）；自动按仓库/target 互斥，跨仓自动并行 |
-| **工作区全量检查与测试**（`cargo clippy --workspace`、`cargo test --workspace`） | **必须（`heavy`/`medium`）** | `just check` / `just test` 或 `bque run --weight medium -- <命令>` | 降为 `Idle` 优先级防卡前台；中等负载可用 `medium`（`50`）允许双任务并发 |
+| **工作区全量检查与测试**（`cargo clippy --workspace`、`cargo nextest run --workspace`） | **必须（`heavy`/`medium`）** | `just check` / `just test` 或 `bque run --weight medium -- <命令>` | 降为 `Idle` 优先级防卡前台；中等负载可用 `medium`（`50`）允许双任务并发 |
 | **单包轻量检查 / 单测 / Linter** | **推荐（`light`）** | `bque run --weight light -- cargo check -p <crate>` | 仅占 `25/100` 预算，可与其他轻任务并发或通过 Backfill 利用空闲配额 |
 | **同仓多工作树 / 共享构建目录**（如共用 `CARGO_TARGET_DIR` 或 CMake 目录） | **必须（自动 / `--scope`）** | `bque run -- <命令>` 或 `--scope <目录键>` | 默认按 `CARGO_TARGET_DIR` / git 公共目录 / `cwd` 自动推导 Scope（可用 `--no-scope` 关闭），**即使 `Yielding` 也绝不并发** |
 | **Agent / 自动化长任务**（防 0% CPU 挂死或死循环） | **推荐（看门狗）** | `bque run --stall-timeout 300 --max-duration 1800 -- <命令>` | 保留原生 TTY，连续 `<0.5%` CPU 或超总时长时强杀进程树并返回退出码 **`124`** |
@@ -42,7 +42,7 @@ AI 助手在开发机终端中**严禁**直接裸跑重型编译、测试或基�
 | :--- | :--- | :--- |
 | `ninja -C <dir> <target>` | 打满全部核心、卡死桌面、多工作树冲突 | `just test-build <target>` 或 `bque run --scope <dir> -- ninja -C <dir> <target>` |
 | `cmake --build <dir> ...` | 构建目录锁争用、前台交互卡顿 | `just build` 或 `bque run --scope <dir> -- cmake --build <dir> ...` |
-| `cargo build` / `cargo test` / `cargo clippy` | CPU 抢占、多工作树互踩 | `just build` / `just test` / `just check`，或 `bque run [--weight light] -- cargo ...` |
+| `cargo build` / `cargo nextest run` / `cargo clippy` | CPU 抢占、多工作树互踩 | `just build` / `just test` / `just check`，或 `bque run [--weight light] -- cargo ...` |
 | 原生基准测试 / `cargo bench` | 后台构建污染 L3 缓存导致跑分失真 | `just bench` 或 `bque bench -- <命令>` |
 | `ctest ...` / `<TestBinary>.exe` | 未降级多线程测试瞬间挤爆 CPU | `just test` 或 `bque run -- ctest ...` |
 | `pnpm build` / `tsc`（大型前端） | V8 内存与 CPU 尖峰卡顿 | `just build` 或 `bque run -- pnpm build` |
@@ -78,21 +78,27 @@ bque run --weight heavy -- cargo build --release
 bque run --weight light -- cargo clippy -p my-crate
 
 # 强目录隔离 + 自动化看门狗（停滞或超时强杀进程树并返回退出码 124）
-bque run --scope target-debug --stall-timeout 300 --max-duration 1800 -- cargo test
+bque run --scope target-debug --stall-timeout 300 --max-duration 1800 -- cargo nextest run
 
 # 手动冻结后台构建（可用 --keep-observers 保留 dev server 不被冻住）
 bque pause --keep-observers --reason "交互式性能分析"
 bque resume
 ```
 
+**`cargo-nextest` 常用参数防踩坑**（非 doctest 一律用 `cargo nextest run`）：
+- `--no-capture`（替代 `-- --nocapture`）实时输出测试日志；
+- `--run-ignored only`（替代 `-- --ignored`）仅跑被忽略的用例；
+- `-E '<表达式>'`（如 `-E 'test(foo)'`）按过滤表达式精准筛选；
+- `just test-doc`（`cargo test --doc`）专用于文档测试（doctest）。
+
 ---
 
 ## 4. 构建安全两铁律
 
 1. **Windows 4KB 匿名管道卫生（严禁截断原生管道）**：
-   - **反例（严禁）**：`cargo test 2>&1 | Select-Object -First 100`（# pipeline-hygiene: ok 反例演示）。
+   - **反例（严禁）**：`cargo nextest run 2>&1 | Select-Object -First 100`（# pipeline-hygiene: ok 反例演示）。
    - **原理**：Windows 原生进程不响应 PowerShell 协同断开，4KB 管道写满后 `WriteFile` 永久阻塞。
-   - **正确姿势**：先重定向落盘再读取：`cargo test *> out.log; Get-Content out.log -TotalCount 100`。
+   - **正确姿势**：先重定向落盘再读取：`cargo nextest run *> out.log; Get-Content out.log -TotalCount 100`。
 2. **精准进程终止**：
    - 严禁按进程名无差别盲杀（`Stop-Process -Name ...`）；必须按工作树路径精确匹配，或直接交给 `bque` 的 `--stall-timeout` / `--max-duration` 清理整棵进程树。
 

@@ -49,7 +49,7 @@ just test
 ```bash
 just q-run cargo run -p showcase
 just q-run cargo run -p gallery -- --kpi
-just q-run cargo test --workspace
+just q-run cargo nextest run --workspace
 ```
 
 性能基线用 `just q-bench <cmd>`，它会挂起后台编译以保证跑分环境纯净。
