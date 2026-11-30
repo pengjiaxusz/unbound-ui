@@ -2532,11 +2532,12 @@ impl WorkspaceWindowShell {
                     directive.rect.height as f32,
                 );
                 self.active_hud_spec = Some(custom);
-                self.active_hud_rect = if directive.purpose == GhostPurpose::DragProxy {
-                    Some(hud_rect)
-                } else {
-                    None
-                };
+                self.active_hud_rect =
+                    if directive.purpose == unbound_platform::GhostPurpose::DragProxy {
+                        Some(hud_rect)
+                    } else {
+                        None
+                    };
             } else {
                 self.active_hud_spec = None;
                 self.active_hud_rect = None;
