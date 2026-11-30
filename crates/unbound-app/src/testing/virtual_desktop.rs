@@ -390,7 +390,7 @@ const fn purpose_name(
 ) -> &'static str {
     match role {
         WindowRole::Standard => {
-            if id == primary_id {
+            if id.0 == primary_id.0 {
                 "main"
             } else {
                 "secondary"
