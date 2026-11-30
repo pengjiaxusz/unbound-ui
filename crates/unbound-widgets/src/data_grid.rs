@@ -2,12 +2,13 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, outlined};
+use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::table::ColumnSpec;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -85,6 +86,12 @@ pub struct DataGridDesc {
     pub cells: Vec<Vec<String>>,
     /// 可见窗口的起始逻辑行索引。
     pub row_offset: usize,
+    /// 可选左侧选中指示槽宽度（WinUI `TableView` 网格模式约 17px；默认 `0.0` 沿用等分单元格布局）。
+    pub gutter_width: f32,
+    /// 可选固定表头行高（与 `row_height` 同时生效时启用 WinUI `TableView` 全网格线排版）。
+    pub header_height: Option<f32>,
+    /// 可选固定数据行高（WinUI `TableView` 默认约 41px）。
+    pub row_height: Option<f32>,
     /// 无障碍标签。
     pub label: String,
     /// 基础 z-index。
@@ -102,6 +109,9 @@ impl DataGridDesc {
             columns: Vec::new(),
             cells: Vec::new(),
             row_offset: 0,
+            gutter_width: 0.0,
+            header_height: None,
+            row_height: None,
             label: "Data Grid".to_owned(),
             z: 600,
         }
@@ -148,9 +158,39 @@ impl DataGridDesc {
         }
     }
 
+    /// 是否启用了固定表头与行高的 WinUI 表格网格排版。
+    #[must_use]
+    fn uses_tabular_metrics(&self) -> bool {
+        self.header_height.is_some() || self.row_height.is_some() || self.gutter_width > 0.0
+    }
+
     /// 计算 `(row, col)` 对应的单元格矩形。
     #[must_use]
     pub fn cell_rect(&self, row: usize, col: usize) -> Rect {
+        if self.uses_tabular_metrics() {
+            let header_h = self.header_height.unwrap_or(32.0);
+            let row_h = self.row_height.unwrap_or(41.0);
+            let col_x = self.rect.origin.x
+                + self.gutter_width
+                + self.columns.iter().take(col).map(|c| c.width).sum::<f32>();
+            let default_w = ((self.rect.width() - self.gutter_width)
+                / self.visible_cols().max(1) as f32)
+                .max(16.0);
+            let raw_w = self.columns.get(col).map_or(default_w, |c| c.width);
+            let max_w = (self.rect.max().x - col_x).max(0.0);
+            let w = raw_w.min(max_w);
+            let (y, raw_h) = if row == 0 {
+                (self.rect.origin.y, header_h)
+            } else {
+                (
+                    self.rect.origin.y + header_h + (row - 1) as f32 * row_h,
+                    row_h,
+                )
+            };
+            let max_h = (self.rect.max().y - y).max(0.0);
+            return Rect::new(col_x, y, w, raw_h.min(max_h));
+        }
+
         let cols = self.visible_cols().max(1);
         let rows = self.visible_rows().max(1);
         let pad = 4.0;
@@ -165,6 +205,21 @@ impl DataGridDesc {
     }
 }
 
+/// 实心线段图元。
+fn grid_line(rect: Rect, color: Token, z: u16) -> GpuPrimitiveInstance {
+    instance(
+        rect,
+        [0.0; 4],
+        color,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::Line,
+        SubElement::Background,
+        z,
+    )
+}
+
 /// 发射固定形状的数据表格，包含逐单元格子命中区域与无障碍节点。
 #[must_use]
 pub fn emit_data_grid(
@@ -175,53 +230,173 @@ pub fn emit_data_grid(
 ) -> WidgetOutput {
     let rows = desc.visible_rows();
     let cols = desc.visible_cols();
-    let mut primitives = Vec::with_capacity(2 + rows * cols + label_glyphs.len());
+    let mut primitives = Vec::with_capacity(4 + rows * cols + label_glyphs.len());
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
     let hovered = state.phase == PointerPhase::Hovered;
-    primitives.push(outlined(
-        desc.rect,
-        4.0,            // ControlCornerRadius = 4
-        Token::CARD_BG, // CardBackgroundFillColorDefault
-        if hovered || state.focused {
-            Token::FOCUS_RING
-        } else {
-            Token::CARD_BORDER // CardStrokeColorDefault
-        },
-        1.0,
-        0.0,
-        desc.z,
-    ));
 
-    for r in 0..rows {
-        for c in 0..cols {
-            let cell_r = desc.cell_rect(r, c);
-            let is_active = desc.active_cell == (r + desc.row_offset, c);
-            // 选中行与悬停行（含表头行）使用同一个 SubtleFillColorSecondary。
-            let fill = if is_active || hovered || r == 0 {
-                Token::HOVER
+    if desc.uses_tabular_metrics() {
+        let header_h = desc.header_height.unwrap_or(32.0);
+        let row_h = desc.row_height.unwrap_or(41.0);
+        // 外框 1px 细描边，底色透明以透出窗口画布。
+        primitives.push(outlined(
+            desc.rect,
+            0.0,
+            Token::NONE,
+            if hovered || state.focused {
+                Token::FOCUS_RING
             } else {
-                Token::NONE // TabularSurfaceRowBackground = SubtleFillColorTransparent
-            };
-            primitives.push(outlined(
-                cell_r,
-                0.0, // TableView 单元格无圆角
-                fill,
-                if is_active {
-                    Token::PRIMARY // TabularSurfaceSelectionIndicator = AccentFillColorDefault
+                Token::CONTROL_STROKE
+            },
+            1.0,
+            0.0,
+            desc.z,
+        ));
+        // 表头背景条（SubtleFillColorSecondary）。
+        primitives.push(surface(
+            Rect::new(
+                desc.rect.origin.x + 1.0,
+                desc.rect.origin.y + 1.0,
+                (desc.rect.width() - 2.0).max(0.0),
+                (header_h - 1.0).max(0.0),
+            ),
+            0.0,
+            Token::HOVER,
+            desc.z,
+        ));
+        // 水平网格线（表头底线 + 各数据行底线）。
+        primitives.push(grid_line(
+            Rect::new(
+                desc.rect.origin.x + 1.0,
+                desc.rect.origin.y + header_h,
+                (desc.rect.width() - 2.0).max(0.0),
+                1.0,
+            ),
+            Token::DIVIDER,
+            desc.z + 1,
+        ));
+        for r in 1..rows {
+            let line_y = desc.rect.origin.y + header_h + r as f32 * row_h;
+            if line_y < desc.rect.max().y - 1.0 {
+                primitives.push(grid_line(
+                    Rect::new(
+                        desc.rect.origin.x + 1.0,
+                        line_y,
+                        (desc.rect.width() - 2.0).max(0.0),
+                        1.0,
+                    ),
+                    Token::DIVIDER,
+                    desc.z + 1,
+                ));
+            }
+        }
+        // 垂直网格线（左指示槽分隔线 + 列分隔线，贯穿表头与全部数据行）。
+        if desc.gutter_width > 0.0 {
+            let gx = desc.rect.origin.x + desc.gutter_width;
+            if gx < desc.rect.max().x - 1.0 {
+                primitives.push(grid_line(
+                    Rect::new(
+                        gx,
+                        desc.rect.origin.y + 1.0,
+                        1.0,
+                        (desc.rect.height() - 2.0).max(0.0),
+                    ),
+                    Token::DIVIDER,
+                    desc.z + 1,
+                ));
+            }
+        }
+        let mut x = desc.rect.origin.x + desc.gutter_width;
+        for c in 0..cols {
+            let default_w =
+                ((desc.rect.width() - desc.gutter_width) / cols.max(1) as f32).max(16.0);
+            let w = desc.columns.get(c).map_or(default_w, |col| col.width);
+            x += w;
+            if x < desc.rect.max().x - 1.0 {
+                primitives.push(grid_line(
+                    Rect::new(
+                        x,
+                        desc.rect.origin.y + 1.0,
+                        1.0,
+                        (desc.rect.height() - 2.0).max(0.0),
+                    ),
+                    Token::DIVIDER,
+                    desc.z + 1,
+                ));
+            }
+        }
+        // 仅在聚焦或行内编辑态高亮激活单元格边框，非聚焦静息态不绘蓝色粗边框。
+        if (state.focused || desc.editing) && !state.disabled {
+            let (ar, ac) = desc.active_cell;
+            if ar >= desc.row_offset {
+                let vis_r = ar - desc.row_offset;
+                if vis_r < rows && ac < cols {
+                    let cell_r = desc.cell_rect(vis_r, ac);
+                    primitives.push(outlined(
+                        cell_r,
+                        0.0,
+                        Token::NONE,
+                        Token::PRIMARY,
+                        if desc.editing { 1.5 } else { 1.0 },
+                        0.0,
+                        desc.z + 2,
+                    ));
+                }
+            }
+        }
+    } else {
+        primitives.push(outlined(
+            desc.rect,
+            4.0,            // ControlCornerRadius = 4
+            Token::CARD_BG, // CardBackgroundFillColorDefault
+            if hovered || state.focused {
+                Token::FOCUS_RING
+            } else {
+                Token::CARD_BORDER // CardStrokeColorDefault
+            },
+            1.0,
+            0.0,
+            desc.z,
+        ));
+
+        for r in 0..rows {
+            for c in 0..cols {
+                let cell_r = desc.cell_rect(r, c);
+                let is_active = desc.active_cell == (r + desc.row_offset, c);
+                let show_active = is_active && (state.focused || desc.editing) && !state.disabled;
+                let fill = if show_active || hovered || r == 0 {
+                    Token::HOVER
                 } else {
-                    Token::DIVIDER // TabularSurfaceGridLine = DividerStrokeColorDefault
-                },
-                if is_active && desc.editing { 1.5 } else { 1.0 },
-                0.0,
-                desc.z + 1,
-            ));
+                    Token::NONE
+                };
+                primitives.push(outlined(
+                    cell_r,
+                    0.0,
+                    fill,
+                    if show_active {
+                        Token::PRIMARY
+                    } else {
+                        Token::DIVIDER
+                    },
+                    if show_active && desc.editing {
+                        1.5
+                    } else {
+                        1.0
+                    },
+                    0.0,
+                    desc.z + 1,
+                ));
+            }
         }
     }
 
     primitives.push(focus_ring(
         desc.rect,
-        4.0, // ControlCornerRadius = 4
+        if desc.uses_tabular_metrics() {
+            0.0
+        } else {
+            4.0
+        },
         Token::FOCUS_RING,
         2.0,
         desc.z + 2,

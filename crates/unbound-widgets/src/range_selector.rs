@@ -1,7 +1,7 @@
 //! RangeSelector：双拇指区间滑块。
 //!
-//! 轨道、已选区间与两个拇指构成固定四件套，外加焦点环。拇指位置由低频 / 高频
-//! 两个端点归一化得到，端点顺序在构造时即被夹紧。
+//! 轨道、已选区间与两个 Fluent 双层拇指（22px 白色外盘带细描边 + 12px 强调色/禁用灰内圆）
+//! 构成固定图元结构，外加焦点环。拇指位置由低频 / 高频两个端点归一化得到，端点顺序在构造时即被夹紧。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -10,14 +10,16 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, surface};
+use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 轨道厚度。
 pub const RANGE_TRACK_HEIGHT: f32 = 4.0;
-/// 拇指边长。
-pub const RANGE_THUMB_SIZE: f32 = 16.0;
+/// 拇指外盘边长（对齐 WinUI 3 Fluent 滑块 22px 外径）。
+pub const RANGE_THUMB_SIZE: f32 = 22.0;
+/// 拇指内圆点直径（对齐 WinUI 3 Fluent 滑块 12px 内圆）。
+pub const RANGE_THUMB_DOT: f32 = 12.0;
 
 /// 区间选择器描述符。
 #[derive(Clone, Debug, PartialEq)]
@@ -151,10 +153,19 @@ pub fn emit_range_selector(
     let disabled = control.disabled || desc.disabled;
     let hovered = !disabled && control.phase == PointerPhase::Hovered;
 
-    let mut primitives = Vec::with_capacity(6 + label_glyphs.len());
+    let mut primitives = Vec::with_capacity(8 + label_glyphs.len());
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
-    primitives.push(surface(desc.track_rect(), 2.0, Token::CONTROL_TRACK, z));
+    primitives.push(surface(
+        desc.track_rect(),
+        2.0,
+        if disabled {
+            Token::SLIDER_TRACK_DISABLED
+        } else {
+            Token::CONTROL_TRACK
+        },
+        z,
+    ));
     primitives.push(surface(
         desc.active_rect(),
         2.0,
@@ -165,20 +176,40 @@ pub fn emit_range_selector(
         },
         z + 1,
     ));
+
+    let thumb_border = if disabled {
+        Token::CONTROL_DISABLED_BORDER
+    } else {
+        Token::OUTLINE
+    };
+    let dot_fill = if disabled {
+        Token::SLIDER_THUMB_DISABLED
+    } else if hovered {
+        Token::PRIMARY_HOVER
+    } else {
+        Token::PRIMARY
+    };
+
     for index in 0..2 {
-        primitives.push(surface(
-            desc.thumb_rect(index),
+        let thumb = desc.thumb_rect(index);
+        primitives.push(outlined(
+            thumb,
             RANGE_THUMB_SIZE * 0.5,
-            if disabled {
-                Token::SLIDER_THUMB_DISABLED
-            } else if hovered {
-                Token::PRIMARY_HOVER
-            } else {
-                Token::CONTROL_THUMB
-            },
+            Token::SLIDER_THUMB_DISK,
+            thumb_border,
+            1.0,
+            0.0,
             z + 2,
         ));
+        let dot = Rect::new(
+            thumb.origin.x + (thumb.size.x - RANGE_THUMB_DOT) * 0.5,
+            thumb.origin.y + (thumb.size.y - RANGE_THUMB_DOT) * 0.5,
+            RANGE_THUMB_DOT,
+            RANGE_THUMB_DOT,
+        );
+        primitives.push(surface(dot, RANGE_THUMB_DOT * 0.5, dot_fill, z + 3));
     }
+
     emit_glyphs(
         label_glyphs,
         if disabled {
@@ -186,7 +217,7 @@ pub fn emit_range_selector(
         } else {
             Token::TEXT_SECONDARY
         },
-        z + 3,
+        z + 4,
         &mut primitives,
         &mut payloads,
     );
@@ -195,7 +226,7 @@ pub fn emit_range_selector(
         4.0,
         Token::FOCUS_RING,
         2.0,
-        z + 4,
+        z + 5,
         control.focused && !disabled,
     ));
 
