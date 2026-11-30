@@ -8154,7 +8154,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        if !dispatched_to_app && !occludes_workspace {
+        if !dispatched_to_app {
             flags = self
                 .dispatch(AppEvent::Key {
                     key,
