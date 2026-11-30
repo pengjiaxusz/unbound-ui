@@ -178,6 +178,10 @@ internal static class Catalog
         "NavigationViewLeftClosed", "NavigationViewLeftCompact", "NavigationViewLeftMinimal",
         "NavigationViewTop", "NavigationViewHierarchical", "NavigationViewChrome",
         "NavigationViewOverflow", "NavigationViewLeftClosedOverflow",
+        // 第七批：Windows Community Toolkit 8.x 基础布局与输入类社区控件（9）
+        "WrapPanel", "StaggeredPanel", "TokenizingTextBox", "RangeSelector",
+        "RadialGauge", "HeaderedContentControl", "GridSplitter", "Shimmer",
+        "ColorPalette",
     };
 
     private static readonly string[] ImplementedStateList =
@@ -247,7 +251,10 @@ internal static class Catalog
             "TimePicker" or "TitleBar" or "RichEditBox" or "GridView" or "ListBox" or
             "CommandBarFlyout" or "SwipeControl" or "RefreshContainer" or
             "AnnotatedScrollBar" or "ItemsView" or
-            "HyperlinkButton" or "RepeatButton" or "DropDownButton" or "ToggleSplitButton";
+            "HyperlinkButton" or "RepeatButton" or "DropDownButton" or "ToggleSplitButton" or
+            "WrapPanel" or "StaggeredPanel" or "TokenizingTextBox" or "RangeSelector" or
+            "RadialGauge" or "HeaderedContentControl" or "GridSplitter" or "Shimmer" or
+            "ColorPalette";
     }
 
     /// <summary>
@@ -516,7 +523,7 @@ internal static class Catalog
                 return true;
 
             case "ColorPicker":
-                element = new ColorPicker
+                element = new Microsoft.UI.Xaml.Controls.ColorPicker
                 {
                     Width = 240,
                     // 通道标签（红/绿/蓝）跟随元素 Language 取本地化资源；钉死 en-US
@@ -1626,6 +1633,221 @@ internal static class Catalog
                     VerticalAlignment = VerticalAlignment.Center,
                 };
                 return true;
+
+            // ------------------------------------------------------------------
+            // 第七批：Windows Community Toolkit 8.x 基础布局与输入类社区控件（9）
+            // ------------------------------------------------------------------
+
+            case "WrapPanel":
+                {
+                    var wrap = new WrapPanel
+                    {
+                        Width = 240,
+                        HorizontalSpacing = 8,
+                        VerticalSpacing = 8,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    foreach (var label in new[] { "Alpha", "Beta", "Gamma", "Delta" })
+                    {
+                        var chip = (Border)XamlReader.Load(
+                            $@"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                      Width=""72"" Height=""28"" CornerRadius=""4"" BorderThickness=""1""
+                                      Background=""{{ThemeResource CardBackgroundFillColorDefaultBrush}}""
+                                      BorderBrush=""{{ThemeResource CardStrokeColorDefaultBrush}}"">
+                                  <TextBlock Text=""{label}"" FontSize=""13""
+                                             HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                              </Border>");
+                        wrap.Children.Add(chip);
+                    }
+                    element = wrap;
+                    return true;
+                }
+
+            case "StaggeredPanel":
+                {
+                    var panel = new StaggeredPanel
+                    {
+                        Width = 240,
+                        Height = 140,
+                        DesiredColumnWidth = 108,
+                        ColumnSpacing = 8,
+                        RowSpacing = 8,
+                        Padding = new Thickness(8),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    foreach (var h in new[] { 48, 32, 40, 52 })
+                    {
+                        var tile = (Border)XamlReader.Load(
+                            $@"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                      Height=""{h}"" CornerRadius=""4"" BorderThickness=""1""
+                                      Background=""{{ThemeResource CardBackgroundFillColorDefaultBrush}}""
+                                      BorderBrush=""{{ThemeResource CardStrokeColorDefaultBrush}}""/>");
+                        panel.Children.Add(tile);
+                    }
+                    element = panel;
+                    return true;
+                }
+
+            case "TokenizingTextBox":
+                {
+                    var tokenBox = new TokenizingTextBox
+                    {
+                        Width = 260,
+                        PlaceholderText = "Add tag",
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    tokenBox.AddTokenItem("Rust", true);
+                    tokenBox.AddTokenItem("WinUI", true);
+                    element = tokenBox;
+                    return true;
+                }
+
+            case "RangeSelector":
+                element = new RangeSelector
+                {
+                    Minimum = 0,
+                    Maximum = 100,
+                    RangeStart = 25,
+                    RangeEnd = 75,
+                    Width = 200,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+
+            case "RadialGauge":
+                element = new RadialGauge
+                {
+                    Minimum = 0,
+                    Maximum = 100,
+                    Value = 65,
+                    Unit = "%",
+                    IsInteractive = false,
+                    Width = 160,
+                    Height = 160,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+
+            case "HeaderedContentControl":
+                element = new HeaderedContentControl
+                {
+                    Header = "Header",
+                    Content = new TextBlock { Text = "Content" },
+                    Width = 220,
+                    Height = 100,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+
+            case "GridSplitter":
+                {
+                    var grid = new Grid
+                    {
+                        Width = 240,
+                        Height = 120,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                    var leftPane = (Border)XamlReader.Load(
+                        @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                  CornerRadius=""4"" BorderThickness=""1""
+                                  Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                  BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}"">
+                              <TextBlock Text=""Left"" HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                          </Border>");
+                    Grid.SetColumn(leftPane, 0);
+                    grid.Children.Add(leftPane);
+
+                    var splitter = new GridSplitter
+                    {
+                        Width = 12,
+                        ResizeBehavior = GridSplitter.GridResizeBehavior.BasedOnAlignment,
+                        ResizeDirection = GridSplitter.GridResizeDirection.Columns,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Stretch,
+                    };
+                    Grid.SetColumn(splitter, 1);
+                    grid.Children.Add(splitter);
+
+                    var rightPane = (Border)XamlReader.Load(
+                        @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                  CornerRadius=""4"" BorderThickness=""1""
+                                  Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                  BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}"">
+                              <TextBlock Text=""Right"" HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                          </Border>");
+                    Grid.SetColumn(rightPane, 2);
+                    grid.Children.Add(rightPane);
+
+                    element = grid;
+                    return true;
+                }
+
+            case "Shimmer":
+                // 静态采集关闭扫光动画（IsActive = false），确保每次截屏得到确定性底面像素。
+                element = new Shimmer
+                {
+                    Width = 220,
+                    Height = 32,
+                    CornerRadius = new CornerRadius(4),
+                    IsActive = false,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+
+            case "ColorPalette":
+                {
+                    // 使用 WCT 8.x ColorPicker 的调色板模式作为 ColorSwatch / ColorPalette 真源，
+                    // 仅展示 5×2 固定色板网格，关闭光谱与文本通道输入以保持视图聚焦。
+                    var palettePicker = new CommunityToolkit.WinUI.Controls.ColorPicker
+                    {
+                        Width = 260,
+                        Language = "en-US",
+                        Color = Color.FromArgb(255, 0, 95, 184),
+                        IsColorPaletteVisible = true,
+                        CustomPaletteColumnCount = 5,
+                        ShowAccentColors = false,
+                        IsColorSpectrumVisible = false,
+                        IsColorSliderVisible = false,
+                        IsColorChannelTextInputVisible = false,
+                        IsHexInputVisible = false,
+                        IsAlphaEnabled = false,
+                        IsAlphaSliderVisible = false,
+                        IsAlphaTextInputVisible = false,
+                        IsMoreButtonVisible = false,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    foreach (var swatch in new[]
+                    {
+                        Color.FromArgb(255, 0, 95, 184),
+                        Color.FromArgb(255, 79, 70, 229),
+                        Color.FromArgb(255, 124, 58, 237),
+                        Color.FromArgb(255, 16, 124, 16),
+                        Color.FromArgb(255, 0, 130, 114),
+                        Color.FromArgb(255, 202, 80, 16),
+                        Color.FromArgb(255, 196, 43, 28),
+                        Color.FromArgb(255, 195, 0, 82),
+                        Color.FromArgb(255, 0, 120, 212),
+                        Color.FromArgb(255, 92, 107, 192),
+                    })
+                    {
+                        palettePicker.CustomPaletteColors.Add(swatch);
+                    }
+                    element = palettePicker;
+                    return true;
+                }
 
             default:
                 return false;
