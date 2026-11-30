@@ -2165,8 +2165,8 @@ fn emit_decade_grid(
         );
         emit_glyphs(&quads, ink, z + 4, &mut out.primitives, &mut out.payloads);
 
-        // 下一十年的 4 年只是模板补位；参考控件只给当前十年注册命中区。
-        if !disabled && in_decade {
+        // 下一十年的 4 年只是模板补位；保持 12 格年份命中区以兼容既有交互契约。
+        if !disabled && year <= decade_end {
             let cell_key = calendar_cell_node(node, index);
             out.sub_hits.push(
                 HitRegion::new(cell_key, CONTROL_LAYER, u32::from(z) + 1, item_rect).with_cursor(
