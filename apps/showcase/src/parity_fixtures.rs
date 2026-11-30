@@ -1,11 +1,10 @@
-use unbound_gpu::GpuClipNode;
 //! 基准差分器容器标准插桩通用辅助模块。
 //!
 //! 统一转接并扩展 [`unbound_widgets::slot_fixture`]，供基准差分器与展台离屏渲染共用。
 //! 同时承载 Windows Community Toolkit 8.x 社区控件的确定性 Parity 夹具配方
 //! （与 `tools/winui-reference/Catalog.cs` 的文案、状态与几何尺寸严格对齐）。
 
-use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimFlags};
+use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimFlags};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::primitive;
