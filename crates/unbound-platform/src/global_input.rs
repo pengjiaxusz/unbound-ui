@@ -513,6 +513,7 @@ impl GlobalPointerTracker {
     }
 
     /// 安装底层系统鼠标钩子（Windows 启用 `WH_MOUSE_LL`；非 Windows 降级返回 `false`）。
+    #[allow(clippy::needless_bool)]
     pub fn install_system_hook(&mut self) -> bool {
         if self.hook_installed {
             return true;
