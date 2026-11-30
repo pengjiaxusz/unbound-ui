@@ -912,8 +912,9 @@ pub use toggle_split_button::{
 
 pub use canonical::{
     ControlCategory, ControlClass, ControlOrigin, ControlRoadmap, ControlRoadmapEntry,
-    ControlStatus, OverflowStrategy, RoadmapTier, WidgetCapabilities, BASELINE_COUNT,
-    COMMUNITY_COUNT, EXCLUSIVE_COUNT,
+    ControlStatus, OverflowStrategy, ParityCoverage, RoadmapTier, WidgetCapabilities,
+    BASELINE_COUNT, COMMUNITY_COUNT, EXCLUSIVE_COUNT, EXCLUSIVE_NATIVE_COUNT,
+    INTERNAL_PRIMITIVE_COUNT, NO_UPSTREAM_WINUI3_PACKAGE_COUNT, REFERENCE_BACKED_COUNT,
 };
 
 // 扩展控件（P1 / P2）：WinUI 3 官方核心控件与 Community Toolkit 选补控件。

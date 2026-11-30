@@ -528,7 +528,7 @@ impl Default for GalleryState {
             active_origin: None,
             control_origin_filter: None,
             control_specific_origin_filter: None,
-            include_planned_controls: false,
+            include_planned_controls: true,
             active_roadmap: None,
             recent_controls: VecDeque::new(),
             favorite_controls: Vec::new(),

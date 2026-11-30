@@ -43,7 +43,7 @@ use crate::theme;
 /// 前 6 个是首批试点，其后 12 个为「基础输入与文本类」批次，再后 28 个为
 /// 「导航、浮层、集合与日期类」批次，后续包含补齐与扩展控件。
 /// 控件名统一使用 WinUI 3 官方规范名。
-pub const SUPPORTED_CONTROLS: [&str; 76] = [
+pub const SUPPORTED_CONTROLS: [&str; 86] = [
     // 首批试点（6）
     "Button",
     "CheckBox",
@@ -128,6 +128,18 @@ pub const SUPPORTED_CONTROLS: [&str; 76] = [
     "NavigationViewChrome",
     "NavigationViewOverflow",
     "NavigationViewLeftClosedOverflow",
+    // 第八批：Windows Community Toolkit 8.x 基础布局与输入类社区控件（7 项新增，含前述 RangeSelector / HeaderedContentControl 共 9 项）
+    "WrapPanel",
+    "StaggeredPanel",
+    "TokenizingTextBox",
+    "RadialGauge",
+    "GridSplitter",
+    "Shimmer",
+    "ColorPalette",
+    // 第九批：社区复合控件（3：ImageCropper、TableView、DataGrid）
+    "ImageCropper",
+    "TableView",
+    "DataGrid",
 ];
 
 /// 把一个 WinUI 3 规范名解析为目录标识。
@@ -3467,212 +3479,17 @@ fn emit_case(
             Vec2::new(refresh_w, refresh_h)
         }
         "RangeSelector" => {
-            // Community Toolkit / WinUI 3 RangeSelector 区间滑块规范：
-            // 固有尺寸宽 200px、高 32px。
-            // 包含 4px 轨道、双圆形滑块（Thumb）与激活区间强调色填充。
-            let range_w = if rect.width() > 0.0 {
-                rect.width()
-            } else {
-                200.0
-            };
-            let range_h = if rect.height() > 0.0 {
-                rect.height()
-            } else {
-                32.0
-            };
-            let range_rect = Rect::new(rect.origin.x, rect.origin.y, range_w, range_h);
-            let disabled = control.disabled;
-
-            let track_h = 4.0;
-            let track_y = range_rect.origin.y + (range_h - track_h) * 0.5;
-            let track_rect = Rect::new(range_rect.origin.x, track_y, range_w, track_h);
-
-            let thumb_size = 16.0;
-            let travel = (range_w - thumb_size).max(0.0);
-            let low_frac = 0.25;
-            let high_frac = 0.75;
-            let low_x = range_rect.origin.x + travel * low_frac;
-            let high_x = range_rect.origin.x + travel * high_frac;
-            let thumb_y = range_rect.origin.y + (range_h - thumb_size) * 0.5;
-
-            let active_rect = Rect::new(
-                low_x + thumb_size * 0.5,
-                track_y,
-                (high_x - low_x).max(0.0),
-                track_h,
-            );
-
-            let thumb1_rect = Rect::new(low_x, thumb_y, thumb_size, thumb_size);
-            let thumb2_rect = Rect::new(high_x, thumb_y, thumb_size, thumb_size);
-
-            let mut out = WidgetOutput::default();
-
-            // 1. 轨道底板
-            out.primitives.push(primitive::surface(
-                track_rect,
-                2.0,
-                if disabled {
-                    Token::CONTROL_DISABLED_BG
-                } else {
-                    Token::CONTROL_TRACK
-                },
-                700,
-            ));
-
-            // 2. 激活区间强调色条
-            out.primitives.push(primitive::surface(
-                active_rect,
-                2.0,
-                if disabled {
-                    Token::SLIDER_FILL_DISABLED
-                } else {
-                    Token::PRIMARY
-                },
-                701,
-            ));
-
-            // 3. 双圆形滑块（外圈边框 + 内部实心强调色）
-            for (idx, thumb) in [thumb1_rect, thumb2_rect].iter().enumerate() {
-                out.primitives.push(primitive::outlined(
-                    *thumb,
-                    thumb_size * 0.5,
-                    if disabled {
-                        Token::SLIDER_THUMB_DISABLED
-                    } else {
-                        Token::CARD_BG
-                    },
-                    if disabled {
-                        Token::CONTROL_DISABLED_BORDER
-                    } else {
-                        Token::PRIMARY
-                    },
-                    1.0,
-                    0.0,
-                    703 + idx as u16,
-                ));
-                out.primitives.push(primitive::surface(
-                    thumb.inflate(-4.0),
-                    (thumb_size - 8.0) * 0.5,
-                    if disabled {
-                        Token::CONTROL_DISABLED_THUMB
-                    } else {
-                        Token::PRIMARY
-                    },
-                    705 + idx as u16,
-                ));
-            }
-
-            if control.focused && !disabled {
-                out.primitives.push(primitive::focus_ring(
-                    thumb1_rect.inflate(2.0),
-                    10.0,
-                    Token::FOCUS_RING,
-                    2.0,
-                    710,
-                    true,
-                ));
-            }
-
-            push(scene, out);
-
-            Vec2::new(range_w, range_h)
+            let fixture =
+                crate::parity_fixtures::emit_wct_range_selector_fixture(NODE, rect, control, 700);
+            push(scene, fixture.output);
+            fixture.total_size
         }
         "HeaderedContentControl" => {
-            // WinUI 3 / Community Toolkit HeaderedContentControl 容器规范：
-            // 固有尺寸宽 220px、高 100px。
-            // 顶部为 14px 粗体 Header 标签，下方为 8px 圆角边框内容区。
-            let hcc_w = if rect.width() > 0.0 {
-                rect.width()
-            } else {
-                220.0
-            };
-            let hcc_h = if rect.height() > 0.0 {
-                rect.height()
-            } else {
-                100.0
-            };
-            let hcc_rect = Rect::new(rect.origin.x, rect.origin.y, hcc_w, hcc_h);
-            let disabled = control.disabled;
-
-            let header_h = 24.0;
-            let header_rect = Rect::new(hcc_rect.origin.x, hcc_rect.origin.y, hcc_w, header_h);
-            let content_y = hcc_rect.origin.y + header_h + 4.0;
-            let content_h = (hcc_h - header_h - 4.0).max(1.0);
-            let content_rect = Rect::new(hcc_rect.origin.x, content_y, hcc_w, content_h);
-
-            let mut out = WidgetOutput::default();
-
-            // 下方 8px 圆角边框内容区
-            out.primitives.push(primitive::outlined(
-                content_rect,
-                8.0,
-                if disabled {
-                    Token::CONTROL_DISABLED_BG
-                } else {
-                    Token::CARD_BG
-                },
-                if disabled {
-                    Token::CONTROL_DISABLED_BORDER
-                } else {
-                    Token::CARD_BORDER
-                },
-                1.0,
-                0.0,
-                700,
-            ));
-
-            if control.focused && !disabled {
-                out.primitives.push(primitive::focus_ring(
-                    content_rect.inflate(1.0),
-                    9.0,
-                    Token::FOCUS_RING,
-                    2.0,
-                    710,
-                    true,
-                ));
-            }
-
-            push(scene, out);
-
-            // 顶部 Header 标签（14px 粗体）
-            let header_ink = if disabled {
-                Token::TEXT_DISABLED
-            } else {
-                Token::TEXT_PRIMARY
-            };
-            emit_text_left_middle(
-                text_ctx,
-                scene,
-                "Header",
-                header_rect,
-                header_rect.origin.x + 2.0,
-                14.0,
-                700,
-                None,
-                header_ink,
-                702,
+            let fixture = crate::parity_fixtures::emit_wct_headered_content_fixture(
+                NODE, rect, control, text_ctx, 700,
             );
-
-            // 内容区文本
-            let content_ink = if disabled {
-                Token::TEXT_DISABLED
-            } else {
-                Token::TEXT_SECONDARY
-            };
-            emit_text_left_middle(
-                text_ctx,
-                scene,
-                "Content",
-                content_rect,
-                content_rect.origin.x + 14.0,
-                14.0,
-                400,
-                None,
-                content_ink,
-                704,
-            );
-
-            Vec2::new(hcc_w, hcc_h)
+            push(scene, fixture.output);
+            fixture.total_size
         }
         "InfoBar" => {
             let fixture_state = FixtureState::from_control_state(control, checked);
@@ -3895,6 +3712,70 @@ fn emit_case(
                 fixture_state,
                 text_ctx,
                 700,
+            );
+            push(scene, fixture.output);
+            fixture.total_size
+        }
+        "WrapPanel" => {
+            let fixture =
+                crate::parity_fixtures::emit_wct_wrap_panel_fixture(rect, control, text_ctx, 700);
+            push(scene, fixture.output);
+            fixture.total_size
+        }
+        "StaggeredPanel" => {
+            let fixture =
+                crate::parity_fixtures::emit_wct_staggered_panel_fixture(NODE, rect, control, 700);
+            push(scene, fixture.output);
+            fixture.total_size
+        }
+        "TokenizingTextBox" => {
+            let fixture = crate::parity_fixtures::emit_wct_tokenizing_text_box_fixture(
+                NODE, rect, control, text_ctx, 700,
+            );
+            push(scene, fixture.output);
+            fixture.total_size
+        }
+        "RadialGauge" => {
+            let fixture = crate::parity_fixtures::emit_wct_radial_gauge_fixture(
+                NODE, rect, control, text_ctx, 700,
+            );
+            push(scene, fixture.output);
+            fixture.total_size
+        }
+        "GridSplitter" => {
+            let fixture = crate::parity_fixtures::emit_wct_grid_splitter_fixture(
+                NODE, rect, control, text_ctx, 700,
+            );
+            push(scene, fixture.output);
+            fixture.total_size
+        }
+        "Shimmer" => {
+            let fixture = crate::parity_fixtures::emit_wct_shimmer_fixture(rect, control, 700);
+            push(scene, fixture.output);
+            fixture.total_size
+        }
+        "ColorPalette" => {
+            let fixture =
+                crate::parity_fixtures::emit_wct_color_palette_fixture(NODE, rect, control, 700);
+            push(scene, fixture.output);
+            fixture.total_size
+        }
+        "ImageCropper" => {
+            let fixture =
+                crate::parity_fixtures::emit_wct_image_cropper_fixture(NODE, rect, control, 700);
+            push(scene, fixture.output);
+            fixture.total_size
+        }
+        "TableView" => {
+            let fixture = crate::parity_fixtures::emit_community_table_view_fixture(
+                NODE, rect, control, text_ctx, 700,
+            );
+            push(scene, fixture.output);
+            fixture.total_size
+        }
+        "DataGrid" => {
+            let fixture = crate::parity_fixtures::emit_community_data_grid_fixture(
+                NODE, rect, control, text_ctx, 700,
             );
             push(scene, fixture.output);
             fixture.total_size
@@ -4709,5 +4590,154 @@ mod tests {
                 "CalendarView state '{state}' must emit ADR-0042 local clip node"
             );
         }
+    }
+
+    #[test]
+    fn test_wct_basic_layout_and_input_controls_emit_and_map_catalog() {
+        let wct_controls = [
+            ("WrapPanel", unbound_widgets::WidgetCatalogId::Wrap),
+            ("StaggeredPanel", unbound_widgets::WidgetCatalogId::Masonry),
+            (
+                "TokenizingTextBox",
+                unbound_widgets::WidgetCatalogId::TagInput,
+            ),
+            (
+                "RangeSelector",
+                unbound_widgets::WidgetCatalogId::RangeSelector,
+            ),
+            ("RadialGauge", unbound_widgets::WidgetCatalogId::RadialGauge),
+            (
+                "HeaderedContentControl",
+                unbound_widgets::WidgetCatalogId::HeaderedContentControl,
+            ),
+            ("GridSplitter", unbound_widgets::WidgetCatalogId::SplitPane),
+            ("Shimmer", unbound_widgets::WidgetCatalogId::Skeleton),
+            (
+                "ColorPalette",
+                unbound_widgets::WidgetCatalogId::ColorSwatch,
+            ),
+        ];
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+        };
+        let bounds = Rect::new(0.0, 0.0, 260.0, 160.0);
+
+        for (name, expected_id) in wct_controls {
+            assert!(
+                SUPPORTED_CONTROLS.contains(&name),
+                "missing WCT control in SUPPORTED_CONTROLS: {name}"
+            );
+            assert_eq!(
+                catalog_id_for(name),
+                Some(expected_id),
+                "unexpected catalog_id_for({name})"
+            );
+            for state in ["normal", "disabled", "focused"] {
+                let case = ParityCase::new(name, state, "light");
+                let mut scene = Gallery::new();
+                let mut texture_quads = Vec::new();
+                let size = emit_case(&case, bounds, &mut scene, &mut text_ctx, &mut texture_quads)
+                    .expect("WCT parity fixture should emit cleanly");
+                assert!(size.x > 0.0 && size.y > 0.0, "{name} returned empty size");
+                assert!(
+                    !scene.primitives.is_empty(),
+                    "{name} in state {state} emitted no primitives"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_complex_community_controls_emit_and_match_catalog_cs() {
+        let complex_controls = [
+            (
+                "ImageCropper",
+                unbound_widgets::WidgetCatalogId::ImageCropper,
+            ),
+            ("TableView", unbound_widgets::WidgetCatalogId::Table),
+            ("DataGrid", unbound_widgets::WidgetCatalogId::DataGrid),
+        ];
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+        };
+        let bounds = Rect::new(0.0, 0.0, 360.0, 180.0);
+
+        for (name, expected_id) in complex_controls {
+            assert!(
+                SUPPORTED_CONTROLS.contains(&name),
+                "missing complex community control in SUPPORTED_CONTROLS: {name}"
+            );
+            assert_eq!(
+                catalog_id_for(name),
+                Some(expected_id),
+                "unexpected catalog_id_for({name})"
+            );
+            for state in ["normal", "disabled", "focused"] {
+                let case = ParityCase::new(name, state, "light");
+                let mut scene = Gallery::new();
+                let mut texture_quads = Vec::new();
+                let size = emit_case(&case, bounds, &mut scene, &mut text_ctx, &mut texture_quads)
+                    .expect("complex community parity fixture should emit cleanly");
+                assert!(size.x > 0.0 && size.y > 0.0, "{name} returned empty size");
+                assert!(
+                    !scene.primitives.is_empty(),
+                    "{name} in state {state} emitted no primitives"
+                );
+            }
+        }
+
+        // 核验 SUPPORTED_CONTROLS 与 tools/winui-reference/Catalog.cs 中的 ControlNameList 1:1 匹配。
+        let catalog_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/winui-reference/Catalog.cs");
+        let catalog_src = std::fs::read_to_string(&catalog_path)
+            .expect("failed to read tools/winui-reference/Catalog.cs");
+        let start = catalog_src
+            .find("ControlNameList =")
+            .expect("ControlNameList declaration not found in Catalog.cs");
+        let body_start = catalog_src[start..]
+            .find('{')
+            .map(|offset| start + offset + 1)
+            .expect("ControlNameList opening brace not found");
+        let body_end = catalog_src[body_start..]
+            .find("};")
+            .map(|offset| body_start + offset)
+            .expect("ControlNameList closing brace not found");
+        let mut cs_names = Vec::new();
+        for line in catalog_src[body_start..body_end].lines() {
+            let code = line.split("//").next().unwrap_or("");
+            let mut rest = code;
+            while let Some(open) = rest.find('"') {
+                let after = &rest[open + 1..];
+                if let Some(close) = after.find('"') {
+                    cs_names.push(after[..close].to_owned());
+                    rest = &after[close + 1..];
+                } else {
+                    break;
+                }
+            }
+        }
+        let mut cs_sorted = cs_names;
+        cs_sorted.sort();
+        let mut rs_sorted: Vec<String> = SUPPORTED_CONTROLS
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        rs_sorted.sort();
+        assert_eq!(
+            rs_sorted, cs_sorted,
+            "SUPPORTED_CONTROLS must match Catalog.cs ControlNameList 1:1"
+        );
     }
 }

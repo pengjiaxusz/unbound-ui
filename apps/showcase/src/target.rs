@@ -53,6 +53,8 @@ pub enum Target {
     WindowClose,
     /// 拖拽页面的垂直滚动条。
     ContentScrollbar,
+    /// 拖拽 Parity 检视台左侧用例列表的垂直滚动条。
+    ParityListScrollbar,
     /// 选择 FPS 上限预设（`0` = 60，`1` = 120，`2` = 144，`3` = 240，
     /// `4` = 无限制）。
     FpsPreset(u8),
@@ -86,6 +88,8 @@ pub enum Target {
     NavRoadmap(u8),
     /// 内容区卡片导航到指定未实现规划控件详情页（`0..ControlRoadmap::COUNT`）。
     ContentNavRoadmap(u8),
+    /// 侧边栏独立视图切换器中的轻量 Planned 显隐开关（`0` = 仅看已实现，`1` = 含规划中）。
+    ControlPlannedToggle(u8),
 }
 
 const TAG_NAV_TOGGLE: u64 = 1;
@@ -126,6 +130,8 @@ const TAG_CONTROL_ORIGIN_FILTER: u64 = 36;
 const TAG_ROADMAP_FILTER: u64 = 37;
 const TAG_NAV_ROADMAP: u64 = 38;
 const TAG_CONTENT_NAV_ROADMAP: u64 = 39;
+const TAG_PARITY_LIST_SCROLLBAR: u64 = 40;
+const TAG_CONTROL_PLANNED_TOGGLE: u64 = 41;
 
 /// 展厅的语义根节点。
 pub const ROOT: u64 = 1;
@@ -180,6 +186,7 @@ pub const fn id(target: Target) -> u64 {
         Target::WindowMaximize => tag(TAG_WINDOW_MAXIMIZE),
         Target::WindowClose => tag(TAG_WINDOW_CLOSE),
         Target::ContentScrollbar => tag(TAG_CONTENT_SCROLLBAR),
+        Target::ParityListScrollbar => tag(TAG_PARITY_LIST_SCROLLBAR),
         Target::FpsPreset(index) => tag(TAG_FPS_PRESET) | index as u64,
         Target::FpsInput => tag(TAG_FPS_INPUT),
         Target::EditorMenuItem(index) => tag(TAG_EDITOR_MENU_ITEM) | index as u64,
@@ -196,6 +203,7 @@ pub const fn id(target: Target) -> u64 {
         Target::RoadmapFilterToggle(mode) => tag(TAG_ROADMAP_FILTER) | mode as u64,
         Target::NavRoadmap(idx) => tag(TAG_NAV_ROADMAP) | idx as u64,
         Target::ContentNavRoadmap(idx) => tag(TAG_CONTENT_NAV_ROADMAP) | idx as u64,
+        Target::ControlPlannedToggle(mode) => tag(TAG_CONTROL_PLANNED_TOGGLE) | mode as u64,
     }
 }
 
@@ -240,6 +248,7 @@ pub const fn decode(value: u64) -> Option<Target> {
         TAG_WINDOW_MAXIMIZE => Target::WindowMaximize,
         TAG_WINDOW_CLOSE => Target::WindowClose,
         TAG_CONTENT_SCROLLBAR => Target::ContentScrollbar,
+        TAG_PARITY_LIST_SCROLLBAR => Target::ParityListScrollbar,
         TAG_FPS_PRESET => Target::FpsPreset((low & 0xff) as u8),
         TAG_FPS_INPUT => Target::FpsInput,
         TAG_EDITOR_MENU_ITEM => Target::EditorMenuItem((low & 0xff) as u8),
@@ -256,6 +265,7 @@ pub const fn decode(value: u64) -> Option<Target> {
         TAG_ROADMAP_FILTER => Target::RoadmapFilterToggle((low & 0xff) as u8),
         TAG_NAV_ROADMAP => Target::NavRoadmap((low & 0xff) as u8),
         TAG_CONTENT_NAV_ROADMAP => Target::ContentNavRoadmap((low & 0xff) as u8),
+        TAG_CONTROL_PLANNED_TOGGLE => Target::ControlPlannedToggle((low & 0xff) as u8),
         _ => return None,
     })
 }
@@ -289,6 +299,7 @@ mod tests {
             Target::WindowMaximize,
             Target::WindowClose,
             Target::ContentScrollbar,
+            Target::ParityListScrollbar,
             Target::FpsPreset(4),
             Target::FpsInput,
             Target::EditorMenuItem(2),
@@ -299,6 +310,9 @@ mod tests {
             Target::ContentNavPage(12),
             Target::ContentNavCategory(3),
             Target::ContentNavComponent(42),
+            Target::NavTreeModeToggle(1),
+            Target::RoadmapFilterToggle(1),
+            Target::ControlPlannedToggle(1),
         ];
         for target in targets {
             assert_eq!(decode(id(target)), Some(target), "{target:?}");
@@ -323,6 +337,10 @@ mod tests {
         assert_ne!(
             id(Target::Knob(1, 2, 3)),
             id(Target::KnobOption(1, 2, 3, 0))
+        );
+        assert_ne!(
+            id(Target::RoadmapFilterToggle(1)),
+            id(Target::ControlPlannedToggle(1))
         );
     }
 }

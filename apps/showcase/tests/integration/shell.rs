@@ -3840,25 +3840,651 @@ fn planned_roadmap_toggle_and_placeholder_pages_keep_full_coverage() {
     let mut app = app();
     app.navigate_to_category(None);
     app.rebuild(VIEWPORT);
-    assert!(!app.state.include_planned_controls);
-    assert_eq!(
-        showcase::pages::components::filtered_hub_entries(&app.state).len(),
-        WidgetCatalogId::COUNT
-    );
-
-    // 切换为“含规划中”，完整呈现 138 + 38 = 176 项条目
-    click_node(&mut app, target::id(Target::RoadmapFilterToggle(1)));
+    // 默认启动即包含全部 `ControlRoadmap` 规划组件（ADR-0053 Q3）。
     assert!(app.state.include_planned_controls);
     assert_eq!(
         showcase::pages::components::filtered_hub_entries(&app.state).len(),
         WidgetCatalogId::COUNT + ControlRoadmap::COUNT
     );
 
-    // 遍历全部 38 项规划占位详情页
+    // 切换为“仅看已实现”后应隐藏全部规划项，并记录壳层与总览页的基线 `emitted_widgets`。
+    click_node(&mut app, target::id(Target::RoadmapFilterToggle(0)));
+    assert!(!app.state.include_planned_controls);
+    assert_eq!(
+        showcase::pages::components::filtered_hub_entries(&app.state).len(),
+        WidgetCatalogId::COUNT
+    );
+    let baseline_emitted = app.emitted_widgets().clone();
+
+    // 再次切回“含规划中”后恢复全量条目，且总览页真实发射器集合不被规划卡片污染。
+    click_node(&mut app, target::id(Target::RoadmapFilterToggle(1)));
+    assert!(app.state.include_planned_controls);
+    assert_eq!(
+        showcase::pages::components::filtered_hub_entries(&app.state).len(),
+        WidgetCatalogId::COUNT + ControlRoadmap::COUNT
+    );
+    assert!(
+        app.emitted_widgets().is_subset(&baseline_emitted),
+        "All Components with planned cards must not pollute emitted_widgets: {:?} vs baseline {:?}",
+        app.emitted_widgets(),
+        baseline_emitted
+    );
+
+    // 遍历全部规划占位详情页，并验证不会向 `emitted_widgets` 注入任何额外发射器。
     for idx in 0..ControlRoadmap::COUNT {
         app.state.navigate_to_roadmap(idx);
         app.rebuild(VIEWPORT);
         assert_eq!(app.state.active_roadmap, Some(idx));
         assert!(app.state.active_component.is_none());
+        assert!(
+            app.emitted_widgets().is_subset(&baseline_emitted),
+            "planned placeholder page {idx} must not pollute emitted_widgets: {:?} vs baseline {:?}",
+            app.emitted_widgets(),
+            baseline_emitted
+        );
     }
+}
+
+#[test]
+fn zero_impl_community_origins_visible_in_sidebar_and_all_components_by_default() {
+    use showcase::pages::components::HubEntry;
+    use showcase::state::NavTreeMode;
+    use showcase::target::{self, Target};
+    use unbound_widgets::navigation_view::NavigationViewRowKind;
+    use unbound_widgets::{ControlOrigin, ControlRoadmap, WidgetCatalogId};
+
+    const ZERO_IMPL_ORIGINS: [ControlOrigin; 5] = [
+        ControlOrigin::DevWinUI,
+        ControlOrigin::WinUITableView,
+        ControlOrigin::WinUIEx,
+        ControlOrigin::LiveCharts2,
+        ControlOrigin::PowerToys,
+    ];
+
+    let mut app = app();
+    assert!(
+        app.state.include_planned_controls,
+        "include_planned_controls must default to true"
+    );
+
+    // 先记录仅看已实现模式下的基线发射器集合，用于后续验证零污染。
+    app.navigate_to_category(None);
+    app.rebuild(VIEWPORT);
+    click_node(&mut app, target::id(Target::RoadmapFilterToggle(0)));
+    let baseline_emitted = app.emitted_widgets().clone();
+    click_node(&mut app, target::id(Target::RoadmapFilterToggle(1)));
+
+    // 1. 按来历视图下保留全部零实现社区库，并展示 `已实现/总计` 计数。
+    click_node(&mut app, target::id(Target::NavTreeModeToggle(1)));
+    assert_eq!(app.state.nav_tree_mode, NavTreeMode::ByOrigin);
+
+    let winui_impl = WidgetCatalogId::ids_in_origin(ControlOrigin::WinUi3Official).count();
+    let winui_total = winui_impl + ControlRoadmap::by_origin(ControlOrigin::WinUi3Official).count();
+    let winui_row_label = app
+        .nav_layout
+        .rows
+        .iter()
+        .find_map(|row| match &row.kind {
+            NavigationViewRowKind::Item { item, .. }
+                if item.id
+                    == target::id(Target::NavOrigin(ControlOrigin::WinUi3Official as u8)) =>
+            {
+                Some(item.content.clone())
+            }
+            _ => None,
+        })
+        .expect("WinUI 3 origin group must exist in ByOrigin sidebar");
+    assert_eq!(
+        winui_row_label,
+        format!(
+            "{} ({winui_impl}/{winui_total})",
+            ControlOrigin::WinUi3Official.badge_label()
+        )
+    );
+
+    for origin in ZERO_IMPL_ORIGINS {
+        // 每次点击前重置为折叠态的 ByOrigin 树，避免前序分组展开后将尾部来历挤出视口裁剪区。
+        click_node(&mut app, target::id(Target::NavTreeModeToggle(1)));
+        let planned_count = ControlRoadmap::by_origin(origin).count();
+        assert!(
+            planned_count > 0,
+            "zero-impl community origin {origin:?} must have roadmap entries"
+        );
+        let nav_id = target::id(Target::NavOrigin(origin as u8));
+        let row_label = app
+            .nav_layout
+            .rows
+            .iter()
+            .find_map(|row| match &row.kind {
+                NavigationViewRowKind::Item { item, .. } if item.id == nav_id => {
+                    Some(item.content.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!("zero-impl origin {origin:?} must remain visible in ByOrigin sidebar")
+            });
+        assert_eq!(
+            row_label,
+            format!("{} (0/{planned_count})", origin.badge_label())
+        );
+
+        // 点击零实现社区库分组进入来历页：标题展示 `0/总计`，卡片列表非空且全部为 `Planned`。
+        click_node(&mut app, nav_id);
+        assert_eq!(app.state.active_origin, Some(origin));
+        let expected_heading = format!("{} (0/{planned_count})", origin.label());
+        assert!(
+            app.semantics
+                .iter()
+                .any(|(_, node)| node.role == accesskit::Role::Heading
+                    && node.label == expected_heading),
+            "origin page heading for {origin:?} must equal {expected_heading:?}"
+        );
+        let entries = showcase::pages::components::filtered_hub_entries(&app.state);
+        assert_eq!(entries.len(), planned_count);
+        assert!(entries
+            .iter()
+            .all(|entry| matches!(entry, HubEntry::Planned(_))));
+
+        // 点击首张规划卡片可正常打开规划详情页且不污染 `emitted_widgets`。
+        let HubEntry::Planned(first_idx) = entries[0] else {
+            unreachable!("verified all entries are Planned above");
+        };
+        click_node(
+            &mut app,
+            target::id(Target::ContentNavRoadmap(first_idx as u8)),
+        );
+        assert_eq!(app.state.active_roadmap, Some(first_idx));
+        assert!(app.state.active_component.is_none());
+        assert!(
+            app.emitted_widgets().is_subset(&baseline_emitted),
+            "planned detail page for {origin:?} must not pollute emitted_widgets: {:?} vs baseline {:?}",
+            app.emitted_widgets(),
+            baseline_emitted
+        );
+    }
+
+    // 2. 在 `All Components` 中核查所有零实现社区库筛选胶囊均可见、可点击并能进入详情页。
+    app.navigate_to_category(None);
+    app.rebuild(VIEWPORT);
+    for origin in ZERO_IMPL_ORIGINS {
+        let pill_id = target::id(Target::ControlOriginFilter(origin as u8 + 1));
+        assert!(
+            app.regions.iter().any(|r| r.node == pill_id),
+            "ControlOriginFilter pill for {origin:?} must be rendered in All Components"
+        );
+        click_node(&mut app, pill_id);
+        let entries = showcase::pages::components::filtered_hub_entries(&app.state);
+        let planned_count = ControlRoadmap::by_origin(origin).count();
+        assert_eq!(entries.len(), planned_count);
+        assert!(entries
+            .iter()
+            .all(|entry| matches!(entry, HubEntry::Planned(_))));
+        let HubEntry::Planned(first_idx) = entries[0] else {
+            unreachable!("verified all entries are Planned above");
+        };
+        click_node(
+            &mut app,
+            target::id(Target::ContentNavRoadmap(first_idx as u8)),
+        );
+        assert_eq!(app.state.active_roadmap, Some(first_idx));
+        // 返回 All Components 继续检验下一项。
+        app.navigate_to_category(None);
+        app.rebuild(VIEWPORT);
+    }
+
+    // 3. 切换为“仅看已实现”后隐藏规划组件，且 ByOrigin 侧边栏隐藏零实现社区库并改用单数字计数。
+    click_node(&mut app, target::id(Target::RoadmapFilterToggle(0)));
+    assert!(!app.state.include_planned_controls);
+    let impl_entries = showcase::pages::components::filtered_hub_entries(&app.state);
+    assert_eq!(impl_entries.len(), WidgetCatalogId::COUNT);
+    assert!(impl_entries
+        .iter()
+        .all(|entry| matches!(entry, HubEntry::Implemented(_))));
+
+    for origin in ZERO_IMPL_ORIGINS {
+        let nav_id = target::id(Target::NavOrigin(origin as u8));
+        assert!(
+            !app.nav_layout
+                .rows
+                .iter()
+                .any(|row| row.item_id() == Some(nav_id)),
+            "zero-impl origin {origin:?} should be hidden when include_planned_controls is false"
+        );
+    }
+    let winui_impl_only_label = app
+        .nav_layout
+        .rows
+        .iter()
+        .find_map(|row| match &row.kind {
+            NavigationViewRowKind::Item { item, .. }
+                if item.id
+                    == target::id(Target::NavOrigin(ControlOrigin::WinUi3Official as u8)) =>
+            {
+                Some(item.content.clone())
+            }
+            _ => None,
+        })
+        .expect("WinUI 3 origin group must stay visible in Implemented Only mode");
+    assert_eq!(
+        winui_impl_only_label,
+        format!(
+            "{} ({winui_impl})",
+            ControlOrigin::WinUi3Official.badge_label()
+        )
+    );
+}
+
+fn synthetic_parity_report(
+    fail_count: usize,
+    pass_count: usize,
+) -> showcase::pages::parity_report::ParityReport {
+    use showcase::pages::parity_report::{ParityCase, ParityReport, ParityStatus};
+
+    let mut cases = Vec::with_capacity(fail_count + pass_count);
+    for idx in 0..fail_count {
+        cases.push(ParityCase {
+            name: format!("ControlFail_{idx:02}_dark"),
+            control: format!("ControlFail{idx:02}"),
+            state: "hover".into(),
+            theme: "dark".into(),
+            backdrop: "mica".into(),
+            mean_de: 5.0 + idx as f32 * 0.1,
+            p95_de: 8.5,
+            p99_de: 10.0,
+            over_limit_ratio: 0.12,
+            intrinsic_matches: true,
+            cache_hit: false,
+            bbox_delta: [0; 4],
+            status: ParityStatus::Fail,
+            images: [None; 3],
+            image_keys: [0; 3],
+        });
+    }
+    for idx in 0..pass_count {
+        cases.push(ParityCase {
+            name: format!("ControlPass_{idx:02}_light"),
+            control: format!("ControlPass{idx:02}"),
+            state: "normal".into(),
+            theme: "light".into(),
+            backdrop: "solid".into(),
+            mean_de: 0.25,
+            p95_de: 0.6,
+            p99_de: 0.9,
+            over_limit_ratio: 0.0,
+            intrinsic_matches: true,
+            cache_hit: true,
+            bbox_delta: [0; 4],
+            status: ParityStatus::Pass,
+            images: [None; 3],
+            image_keys: [0; 3],
+        });
+    }
+    ParityReport {
+        passed: pass_count,
+        failed: fail_count,
+        invalid: 0,
+        exempt: 0,
+        cache_hits: pass_count,
+        cases,
+        error: None,
+        hint: String::new(),
+    }
+}
+
+#[test]
+fn parity_inspector_locks_viewport_without_outer_scrollbar() {
+    use showcase::pages::PageTemplate;
+
+    let mut app = app();
+    app.state.demo.parity_report = Some(synthetic_parity_report(24, 6));
+    app.navigate(PageId::Parity);
+
+    for viewport in [VIEWPORT, (1280.0, 560.0)] {
+        app.rebuild(viewport);
+        let page = app.page_layout().expect("parity page layout");
+        assert_eq!(page.template, PageTemplate::Inspector);
+        assert!(
+            page.content_height <= app.layout.content.size.y + 0.5,
+            "parity page height {} must not exceed content viewport {} at {:?}",
+            page.content_height,
+            app.layout.content.size.y,
+            viewport
+        );
+        assert!(
+            !app.regions
+                .iter()
+                .any(|r| r.node == target::id(Target::ContentScrollbar)),
+            "parity inspector must not emit an outer content scrollbar at {:?}",
+            viewport
+        );
+
+        // 在右侧对比舞台上方滚动滚轮不应触发外层页面滚动，顶部工具栏始终吸顶。
+        let stage_center = app
+            .state
+            .parity_inspector
+            .curtain_stage_rect
+            .get()
+            .expect("curtain stage rect")
+            .center();
+        app.pointer_move(stage_center);
+        app.wheel(-5.0);
+        assert_eq!(
+            app.state.content_scroll, 0.0,
+            "outer content scroll must stay locked at 0 on parity inspector"
+        );
+    }
+}
+
+#[test]
+fn parity_inspector_left_list_scrollbar_supports_drag_track_click_wheel_and_keyboard() {
+    use showcase::pages::parity_report::{CASE_ROW_BASE, STATUS_FILTER_BASE};
+
+    let mut app = app();
+    app.state.demo.parity_report = Some(synthetic_parity_report(28, 2));
+    app.navigate(PageId::Parity);
+    app.rebuild(VIEWPORT);
+
+    let bar_node = target::id(Target::ParityListScrollbar);
+    let bar_hit = rect_of(&app, bar_node);
+    let bar = app
+        .state
+        .parity_inspector
+        .list_scrollbar
+        .get()
+        .expect("overflowing parity case list must expose scrollbar geometry");
+    assert!(bar.max_scroll > 0.0);
+    assert_eq!(app.state.parity_inspector.list_scroll, 0.0);
+
+    // 列表行宽度必须避让右侧滚动条热区，不产生命中重叠。
+    let first_row = rect_of(
+        &app,
+        target::id(Target::Demo(PageId::Parity.index() as u8, 0, CASE_ROW_BASE)),
+    );
+    assert!(
+        first_row.max().x <= bar_hit.origin.x + 0.5,
+        "list row right edge {} must clear scrollbar hit left {}",
+        first_row.max().x,
+        bar_hit.origin.x
+    );
+
+    // 1. 抓取滑块向下拖拽至轨道底部，验证滚动单调推进并正确钳位。
+    let grab = Vec2::new(bar_hit.center().x, bar.track.origin.y + 8.0);
+    app.pointer_move(grab);
+    app.pointer_down(grab, 0.0);
+    let mut previous = 0.0;
+    let bottom = bar.track.max().y - 2.0;
+    for step in 1..=10 {
+        let y = grab.y + (bottom - grab.y) * step as f32 / 10.0;
+        app.pointer_move(Vec2::new(grab.x, y));
+        let current = app.state.parity_inspector.list_scroll;
+        assert!(
+            current >= previous,
+            "step {step}: scroll {current} must not move backward from {previous}"
+        );
+        assert!(current <= bar.max_scroll + 0.5);
+        previous = current;
+    }
+    assert!(previous > bar.max_scroll * 0.8);
+    app.pointer_up(Vec2::new(grab.x, bottom), 0.1);
+    app.rebuild(VIEWPORT);
+    let after_drag = app.state.parity_inspector.list_scroll;
+
+    // 松手后继续移动指针不应再驱动滚动偏移。
+    app.pointer_move(Vec2::new(grab.x, bar.track.origin.y + 4.0));
+    assert!((app.state.parity_inspector.list_scroll - after_drag).abs() < 0.01);
+
+    // 2. 点击滑块上方轨道，验证快速向上跳转。
+    let above = Vec2::new(bar_hit.center().x, bar.track.origin.y + 2.0);
+    app.pointer_move(above);
+    app.pointer_down(above, 0.0);
+    app.pointer_up(above, 0.1);
+    app.rebuild(VIEWPORT);
+    let after_jump = app.state.parity_inspector.list_scroll;
+    assert!(
+        after_jump < after_drag,
+        "clicking track above thumb must jump upward: {after_drag} -> {after_jump}"
+    );
+
+    // 3. 在左侧列表区域内滚轮滚动并验证钳位。
+    let pane = app
+        .state
+        .parity_inspector
+        .list_pane_rect
+        .get()
+        .expect("list pane rect");
+    app.pointer_move(pane.center());
+    app.wheel(-4.0);
+    let after_wheel_down = app.state.parity_inspector.list_scroll;
+    assert!(after_wheel_down > after_jump);
+    assert!(after_wheel_down <= bar.max_scroll + 0.5);
+    app.wheel(100.0);
+    assert_eq!(app.state.parity_inspector.list_scroll, 0.0);
+
+    // 4. 键盘 ↓ 连续切换用例时，列表滚动条同步推进且不越界。
+    for _ in 0..20 {
+        app.key(
+            &PlatformKey::Named("ArrowDown".to_string()),
+            Modifiers::default(),
+        );
+    }
+    assert!(app.state.parity_inspector.list_scroll > 0.0);
+    assert!(app.state.parity_inspector.list_scroll <= bar.max_scroll + 0.5);
+
+    // 5. 切换到仅含 2 条结果的 Pass 筛选，验证滚动归零且非溢出时隐藏滚动条。
+    let pass_pill = target::id(Target::Demo(
+        PageId::Parity.index() as u8,
+        0,
+        STATUS_FILTER_BASE + 5,
+    ));
+    click_node(&mut app, pass_pill);
+    assert_eq!(app.state.parity_inspector.list_scroll, 0.0);
+    assert!(app.state.parity_inspector.list_scrollbar.get().is_none());
+    assert!(!app.regions.iter().any(|r| r.node == bar_node));
+}
+
+#[test]
+fn sidebar_grouping_switcher_decouples_mode_from_navigation_and_syncs_planned() {
+    use showcase::state::NavTreeMode;
+    use unbound_app::Locale;
+    use unbound_widgets::navigation_view::NavigationViewRowKind;
+    use unbound_widgets::{ControlCategory, ControlRoadmap, WidgetCatalogId};
+
+    let mut app = app();
+    app.nav_view.animations_enabled = false;
+    app.navigate_to_category(None);
+    app.rebuild(VIEWPORT);
+
+    // 1. 导航树中不再存在 `● By Category` / `○ By Origin` 伪菜单项。
+    let cat_toggle_id = target::id(Target::NavTreeModeToggle(0));
+    let origin_toggle_id = target::id(Target::NavTreeModeToggle(1));
+    for row in &app.nav_layout.rows {
+        assert_ne!(
+            row.item_id(),
+            Some(cat_toggle_id),
+            "NavTreeModeToggle(0) must not be a NavigationView menu item"
+        );
+        assert_ne!(
+            row.item_id(),
+            Some(origin_toggle_id),
+            "NavTreeModeToggle(1) must not be a NavigationView menu item"
+        );
+        if let NavigationViewRowKind::Item { item, .. } = &row.kind {
+            assert!(
+                !item.content.contains("By Category") && !item.content.contains("By Origin"),
+                "pseudo grouping menu item must be removed, found {:?}",
+                item.content
+            );
+        }
+    }
+
+    // 2. 独立分段切换条与轻量 Planned 开关存在于命中区，彼此不重叠且与所有导航项矩形零重叠。
+    let planned_off_id = target::id(Target::ControlPlannedToggle(0));
+    let cat_rect = app
+        .regions
+        .iter()
+        .find(|r| r.node == cat_toggle_id)
+        .expect("Category segment must be rendered in sidebar switcher")
+        .bounds;
+    let origin_rect = app
+        .regions
+        .iter()
+        .find(|r| r.node == origin_toggle_id)
+        .expect("Origin segment must be rendered in sidebar switcher")
+        .bounds;
+    let planned_rect = app
+        .regions
+        .iter()
+        .find(|r| r.node == planned_off_id)
+        .expect("Sidebar Planned toggle must be rendered when include_planned_controls is true")
+        .bounds;
+
+    assert!(
+        !cat_rect.intersects(&origin_rect),
+        "Category and Origin segments must not overlap"
+    );
+    assert!(
+        !origin_rect.intersects(&planned_rect),
+        "Origin segment and Planned toggle must not overlap"
+    );
+    for btn_rect in [cat_rect, origin_rect, planned_rect] {
+        assert!(
+            btn_rect.max().y <= app.nav_layout.menu_viewport_rect.origin.y + 0.5,
+            "sidebar switcher {btn_rect:?} must stay above NavigationView menu viewport {:?}",
+            app.nav_layout.menu_viewport_rect
+        );
+        for row in &app.nav_layout.rows {
+            assert!(
+                !btn_rect.intersects(&row.rect),
+                "sidebar switcher {btn_rect:?} must not overlap nav row {:?}",
+                row.rect
+            );
+        }
+    }
+
+    // 3. 点击分段切换条仅切换分组视图，不改变当前选中页面与导航高亮态。
+    app.navigate(PageId::Settings);
+    app.rebuild(VIEWPORT);
+    let expected_selected = Some(target::id(Target::NavPage(PageId::Settings.index() as u8)));
+    assert_eq!(app.nav_view.selected_item_id, expected_selected);
+
+    click_node(&mut app, origin_toggle_id);
+    assert_eq!(app.state.nav_tree_mode, NavTreeMode::ByOrigin);
+    assert_eq!(app.state.active_page, PageId::Settings);
+    assert_eq!(app.nav_view.selected_item_id, expected_selected);
+
+    click_node(&mut app, cat_toggle_id);
+    assert_eq!(app.state.nav_tree_mode, NavTreeMode::ByCategory);
+    assert_eq!(app.state.active_page, PageId::Settings);
+    assert_eq!(app.nav_view.selected_item_id, expected_selected);
+
+    // 4. 侧边栏轻量 Planned 开关与内容页 `include_planned_controls` 双向同步，并刷新分组计数。
+    app.navigate_to_category(None);
+    app.rebuild(VIEWPORT);
+    assert!(app.state.include_planned_controls);
+
+    let basic_cat_id = target::id(Target::NavCategory(
+        ControlCategory::BasicInput.index() as u8
+    ));
+    let basic_impl = ControlCategory::BasicInput.controls().count();
+    let basic_planned = ControlRoadmap::ALL
+        .iter()
+        .filter(|e| e.category == ControlCategory::BasicInput)
+        .count();
+    let basic_label_with_planned = app
+        .nav_layout
+        .rows
+        .iter()
+        .find_map(|row| match &row.kind {
+            NavigationViewRowKind::Item { item, .. } if item.id == basic_cat_id => {
+                Some(item.content.clone())
+            }
+            _ => None,
+        })
+        .expect("BasicInput category must exist in ByCategory sidebar");
+    if basic_planned > 0 {
+        assert!(
+            basic_label_with_planned
+                .ends_with(&format!("({basic_impl}/{})", basic_impl + basic_planned)),
+            "category label should show impl/total count, got {basic_label_with_planned:?}"
+        );
+    }
+
+    // 点击侧边栏 Planned 开关关闭规划项：内容页条目与侧边栏计数同步刷新。
+    click_node(&mut app, planned_off_id);
+    assert!(!app.state.include_planned_controls);
+    assert_eq!(
+        showcase::pages::components::filtered_hub_entries(&app.state).len(),
+        WidgetCatalogId::COUNT
+    );
+    let basic_label_impl_only = app
+        .nav_layout
+        .rows
+        .iter()
+        .find_map(|row| match &row.kind {
+            NavigationViewRowKind::Item { item, .. } if item.id == basic_cat_id => {
+                Some(item.content.clone())
+            }
+            _ => None,
+        })
+        .expect("BasicInput category must exist in implemented-only mode");
+    assert!(
+        basic_label_impl_only.ends_with(&format!("({basic_impl})")),
+        "category label should show implemented-only count, got {basic_label_impl_only:?}"
+    );
+    assert!(
+        app.regions
+            .iter()
+            .any(|r| r.node == target::id(Target::ControlPlannedToggle(1))),
+        "sidebar Planned toggle must expose enable target when off"
+    );
+
+    // 在内容页重新打开规划项，验证侧边栏同步回到开启态。
+    click_node(&mut app, target::id(Target::RoadmapFilterToggle(1)));
+    assert!(app.state.include_planned_controls);
+    assert_eq!(
+        showcase::pages::components::filtered_hub_entries(&app.state).len(),
+        WidgetCatalogId::COUNT + ControlRoadmap::COUNT
+    );
+    assert!(
+        app.regions.iter().any(|r| r.node == planned_off_id),
+        "sidebar Planned toggle must sync back to active state after content page toggle"
+    );
+
+    // 5. 切换中文语种时切换器与分组计数均正常渲染且无重叠。
+    app.state.set_locale(Locale::ZhCn);
+    app.rebuild(VIEWPORT);
+    let zh_cat_rect = app
+        .regions
+        .iter()
+        .find(|r| r.node == cat_toggle_id)
+        .expect("zh Category segment")
+        .bounds;
+    let zh_origin_rect = app
+        .regions
+        .iter()
+        .find(|r| r.node == origin_toggle_id)
+        .expect("zh Origin segment")
+        .bounds;
+    let zh_planned_rect = app
+        .regions
+        .iter()
+        .find(|r| r.node == planned_off_id)
+        .expect("zh Planned toggle")
+        .bounds;
+    assert!(!zh_cat_rect.intersects(&zh_origin_rect));
+    assert!(!zh_origin_rect.intersects(&zh_planned_rect));
+
+    // 6. 侧边栏折叠为 48px 图标轨时自动隐藏视图切换器，再次展开后恢复。
+    click_node(&mut app, target::id(Target::NavToggle));
+    assert!(!app.nav_view.is_pane_open);
+    assert!(!app.regions.iter().any(|r| r.node == cat_toggle_id));
+    assert!(!app.regions.iter().any(|r| r.node == origin_toggle_id));
+    assert!(!app.regions.iter().any(|r| r.node == planned_off_id));
+
+    click_node(&mut app, target::id(Target::NavToggle));
+    assert!(app.nav_view.is_pane_open);
+    assert!(app.regions.iter().any(|r| r.node == cat_toggle_id));
+    assert!(app.regions.iter().any(|r| r.node == origin_toggle_id));
+    assert!(app.regions.iter().any(|r| r.node == planned_off_id));
 }
