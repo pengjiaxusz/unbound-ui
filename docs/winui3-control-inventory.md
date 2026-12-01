@@ -22,6 +22,7 @@
 | `ReferenceBacked` | Reference-Backed | 70 | 20 | 0 | **90** | 纳入 1:1 真机差分 | 具备真实 WinUI 3 / 社区 8.x NuGet 真机参考宿主配方 |
 | `NoUpstreamWinUi3Package` | No Upstream WinUI 3 Package | 0 | 2 | 0 | **2** | 不纳入 1:1 差分 | 停留在 UWP 7.x 或无原生 WinUI 3 对应包，严禁手写假人凑对照 |
 | `InternalPrimitive` | Internal Primitive | 1 | 0 | 0 | **1** | 不纳入 1:1 差分 | 行级或内部合成原语，由上层完整控件承担真机对照 |
+| `HostOrHardwareDependent` | Host or Hardware Dependent | 0 | 0 | 0 | **0** | 不纳入 1:1 差分 | 依赖外部进程、硬件流或顶层 OS 窗口宿主，无法静态离屏截图，走契约与结构单测 |
 | `ExclusiveNative` | Exclusive Native | 0 | 0 | 45 | **45** | 不纳入 1:1 差分 | Unbound 自有独有控件，WinUI 3 无对应物，走 Fluent 规律巡检 |
 
 ## 三、按具体出处项目（`ControlOrigin`）汇总

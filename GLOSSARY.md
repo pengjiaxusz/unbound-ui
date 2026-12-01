@@ -575,8 +575,16 @@ L4 真机交互式桌面下由非管理员（Medium IL）与管理员（High IL�
 ## 展台导航解耦与社区 Parity 边界
 
 **Parity 覆盖边界（ParityCoverage）**：
-控件编译期元数据中用于声明其真机像素对照资格的枚举维度，区分具备真实 WinUI 3 / 社区 8.x NuGet 参考宿主的 `ReferenceBacked`、停留在旧代生态无原生包的 `NoUpstreamWinUi3Package`，以及由上层控件代为覆盖的 `InternalPrimitive`。
+控件编译期元数据中用于声明其真机像素对照资格的枚举维度，区分具备真实 WinUI 3 / 社区 8.x NuGet 参考宿主的 `ReferenceBacked`、停留在旧代生态无原生包的 `NoUpstreamWinUi3Package`、由上层控件代为覆盖的 `InternalPrimitive`、依赖外部进程/硬件流/顶层 OS 窗口宿主而无法静态截图的 `HostOrHardwareDependent`，以及无 WinUI 3 对应物的 `ExclusiveNative`。
 *避免使用*：手写假人凑对照、未标注边界的遗漏清单
+
+**代表性对比用例（Representative Parity Case）**：
+能够触发目标控件核心视觉与布局特征（而非空白或默认无内容空壳）的最小状态与数据组合，按控件类别覆盖典型交互态与典型子项结构，用于保证像素差分真实检验控件能力而非形式通过。
+*避免使用*：空框对照、无意义全态机械枚举
+
+**双端镜像契约（Mirror Recipe Contract）**：
+要求 WinUI 3 参考宿主与 Unbound 差分端对同一控件使用 1:1 等价的尺寸约束、文案、子项数量、初始选中/展开态、固定区域/时间与递归禁用传播，并在配方头部显式记录对应镜像参数、严禁回退展台演示数据的编写规范。
+*避免使用*：各写各的测试数据、展台 mock 兜底
 
 **检视台锁屏滚动布局（Locked Viewport Inspector Layout）**：
 像素对照检视台占满窗口内容视口高度、顶部概览与筛选栏常驻吸顶、仅左侧用例列表区通过独立可视滚动条滚动而右侧舞台自适应剩余空间的布局契约，用于杜绝外层双滚动条与标题被滚出视口。
