@@ -4207,7 +4207,13 @@ fn emit_case(
             let mtc_state = unbound_widgets::MediaTransportControlsState::new(120.0);
             push(
                 scene,
-                unbound_widgets::emit_media_transport_controls(NODE, &desc, &mtc_state, control, &[]),
+                unbound_widgets::emit_media_transport_controls(
+                    NODE,
+                    &desc,
+                    &mtc_state,
+                    control,
+                    &[],
+                ),
             );
             target.size
         }

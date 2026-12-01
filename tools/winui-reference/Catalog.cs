@@ -2487,8 +2487,7 @@ internal static class Catalog
                     {
                         IsCompact = true,
                         IsVolumeButtonVisible = true,
-                        IsFullWindowButtonVisible = true,
-                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                            HorizontalAlignment = HorizontalAlignment.Stretch,
                         VerticalAlignment = VerticalAlignment.Stretch,
                     };
                     var surface = (Border)XamlReader.Load(

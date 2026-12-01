@@ -172,7 +172,7 @@ pub fn emit_swap_chain_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
         &mut payloads,
     );
 
-    let badge_w = (surf_rect.width() * 0.6).min(156.0).max(0.0);
+    let badge_w = (surf_rect.width() * 0.6).clamp(0.0, 156.0);
     let badge_h = 22.0_f32.min(surf_rect.height());
     let badge_rect = Rect::new(
         surf_rect.origin.x + (surf_rect.width() - badge_w) * 0.5,

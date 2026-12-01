@@ -4591,9 +4591,14 @@ where
         }
         WidgetCatalogId::MediaTransportControls => {
             let desc = crate::media_transport_controls::MediaTransportControlsDesc::new(rect);
-            let mtc_state = crate::media_transport_controls::MediaTransportControlsState::new(120.0);
+            let mtc_state =
+                crate::media_transport_controls::MediaTransportControlsState::new(120.0);
             crate::media_transport_controls::emit_media_transport_controls(
-                node, &desc, &mtc_state, state, &[],
+                node,
+                &desc,
+                &mtc_state,
+                state,
+                &[],
             )
         }
         WidgetCatalogId::MediaPlayerElement => {
