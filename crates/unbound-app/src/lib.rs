@@ -16182,7 +16182,7 @@ mod tests {
                     0x4381_0001,
                     RawNodeDesc::container()
                         .size(120.0, 80.0)
-                        .radius([12.0; 4])
+                        .radius(12.0)
                         .flags(NodeFlags::CLIP),
                     |ui| {
                         ui.container(
