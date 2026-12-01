@@ -1557,6 +1557,21 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::Frame
         | WidgetCatalogId::Popup
         | WidgetCatalogId::TitleBar
+        | WidgetCatalogId::MediaTransportControls
+        | WidgetCatalogId::MediaPlayerElement
+        | WidgetCatalogId::AnimatedIcon
+        | WidgetCatalogId::AnimatedVisualPlayer
+        | WidgetCatalogId::ParallaxView
+        | WidgetCatalogId::WebView2
+        | WidgetCatalogId::CaptureElement
+        | WidgetCatalogId::SwapChainPanel
+        | WidgetCatalogId::AppWindow
+        | WidgetCatalogId::MapControl
+        | WidgetCatalogId::LottieVisualSource
+        | WidgetCatalogId::InkCanvas
+        | WidgetCatalogId::InkPresenter
+        | WidgetCatalogId::TableViewWasdk
+        | WidgetCatalogId::ChartWasdk
         | WidgetCatalogId::ColorSwatch => {
             let count = sandbox.click_counts.entry(key).or_insert(0);
             *count = count.wrapping_add(1);
