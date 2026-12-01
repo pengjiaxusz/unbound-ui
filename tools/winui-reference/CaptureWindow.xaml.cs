@@ -60,6 +60,14 @@ public sealed partial class CaptureWindow : Window
         {
             InitializeReviewUi();
         }
+        else
+        {
+            // 批采模式严禁 Viewbox 缩放画布：当宿主机逻辑屏幕小于 1920x1080（如 CI 1024x768 或高 DPI 屏幕）时，
+            // Stretch.Uniform 会把 Host 缩小光栅化，导致 RenderTargetBitmap 导出双线性放大糊图。
+            HostScaler.Stretch = Stretch.None;
+            HostScroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
+            HostScroller.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+        }
     }
 
     private DynamicParityPage ActiveSheet => _sheets[_sheetIndex];
