@@ -17,7 +17,13 @@ use unbound_input::FocusCause;
 use unbound_platform::{Modifiers, PlatformKey};
 use unbound_theme::ThemeKind;
 
-use crate::shell::{ClipboardRequest, GalleryApp, Interaction};
+use unbound_input::PointerButton;
+use unbound_math::Vec2;
+
+use crate::shell::{
+    ClipboardRequest, GalleryApp, Interaction, CONTENT_SCROLL_AREA_ID, LIST_SCROLL_AREA_IDS,
+    NAV_VIEW_NODE, PARITY_LIST_SCROLL_AREA_ID,
+};
 use crate::state::ThemeMode;
 use crate::target;
 
@@ -56,6 +62,10 @@ impl Application for GalleryApp {
         event: AppEvent,
         ctx: &mut AppContext,
     ) -> EventOutcome {
+        let prev_content = self.state.content_scroll;
+        let prev_nav = self.nav_view.scroll_offset;
+        let prev_lists = self.state.demo.list_scroll;
+        let prev_parity = self.state.parity_inspector.list_scroll;
         match event {
             AppEvent::PointerMove { pos, .. } => {
                 self.pointer_move(pos);
@@ -66,7 +76,13 @@ impl Application for GalleryApp {
                 target,
                 button,
                 ..
-            } => self.pointer_down(pos, target, button),
+            } => {
+                // 对齐 Chrome / ADR-0056：普通左键热区不吞中键按下，让运行时 `AutoscrollController`
+                // 统一接管侧边栏、组件页与列表卡片的中键自动滚动。
+                if button != PointerButton::Middle {
+                    self.pointer_down(pos, target, button);
+                }
+            }
             AppEvent::PointerUp { pos, .. } => self.pointer_up(pos),
             // 释放仅结束拖拽；运行时会单独上报点击，且仅当按压从未转为拖拽时才上报。
             // 第三次及之后的连击由 `count` 标出，此时按“全选”处理而不是重新定位插入符。
@@ -200,6 +216,30 @@ impl Application for GalleryApp {
             ctx.request_blur = true;
         }
         self.sync_tooltip_timer(ctx);
+        // 将外壳程序化修改（切页归零、组件定位、键盘翻页、拖拽等）回推至运行时 `ScrollableArea` 单一事实源。
+        if (self.state.content_scroll - prev_content).abs() > 0.01 {
+            ctx.scroll_to(
+                CONTENT_SCROLL_AREA_ID,
+                Vec2::new(0.0, self.state.content_scroll),
+            );
+        }
+        if (self.nav_view.scroll_offset - prev_nav).abs() > 0.01 {
+            ctx.scroll_to(NAV_VIEW_NODE, Vec2::new(0.0, self.nav_view.scroll_offset));
+        }
+        for card in 0..LIST_SCROLL_AREA_IDS.len() {
+            if (self.state.demo.list_scroll[card] - prev_lists[card]).abs() > 0.01 {
+                ctx.scroll_to(
+                    LIST_SCROLL_AREA_IDS[card],
+                    Vec2::new(0.0, self.state.demo.list_scroll[card]),
+                );
+            }
+        }
+        if (self.state.parity_inspector.list_scroll - prev_parity).abs() > 0.01 {
+            ctx.scroll_to(
+                PARITY_LIST_SCROLL_AREA_ID,
+                Vec2::new(0.0, self.state.parity_inspector.list_scroll),
+            );
+        }
         // 外壳会绘制被请求的每一帧；`view` 根据交互快照决定是否需要重建场景。
         //
         EventOutcome::new(DirtyFlags::LAYOUT)
@@ -236,6 +276,33 @@ impl Application for GalleryApp {
             // 用上一帧的结论把刚可见的后景重新盖住。
             self.sync_backdrop_plan();
         }
+        // 从运行时 `ScrollableArea` 单一事实源同步最新偏移（涵盖滚轮链、中键自动滚动与轨道跳转）。
+        let mut scroll_synced = false;
+        let rt_content = view.scroll_offset(CONTENT_SCROLL_AREA_ID).y;
+        if (rt_content - self.state.content_scroll).abs() > 0.01 {
+            self.state.content_scroll = rt_content;
+            scroll_synced = true;
+        }
+        let rt_nav = view.scroll_offset(NAV_VIEW_NODE).y;
+        if (rt_nav - self.nav_view.scroll_offset).abs() > 0.01 {
+            self.nav_view.scroll_offset = rt_nav;
+            scroll_synced = true;
+        }
+        for (card, &area_id) in LIST_SCROLL_AREA_IDS.iter().enumerate() {
+            let rt_list = view.scroll_offset(area_id).y;
+            if (rt_list - self.state.demo.list_scroll[card]).abs() > 0.01 {
+                self.state.demo.list_scroll[card] = rt_list;
+                scroll_synced = true;
+            }
+        }
+        let rt_parity = view.scroll_offset(PARITY_LIST_SCROLL_AREA_ID).y;
+        if (rt_parity - self.state.parity_inspector.list_scroll).abs() > 0.01 {
+            self.state.parity_inspector.list_scroll = rt_parity;
+            scroll_synced = true;
+        }
+        if scroll_synced {
+            self.state.bump();
+        }
         if mica_visible != was_mica_visible
             || uv_changed
             || self.needs_rebuild(viewport, &inter, view.ctx.force)
@@ -262,6 +329,10 @@ impl Application for GalleryApp {
         // 外壳每帧都会从头重建语义树，因此交出一份拷贝可使上一帧保持可检查状态。
         //
         collector.semantics = self.semantics.clone();
+        // 将本帧全部可滚动区域（主页面、侧边栏、演示列表卡片、检视台列表）注册至运行时底层基础设施。
+        for area in self.scroll_areas() {
+            view.register_scroll_area(area);
+        }
     }
 }
 

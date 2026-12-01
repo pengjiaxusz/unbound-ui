@@ -45,13 +45,20 @@ const NAV_SWITCHER_SLOT_HEIGHT: f32 = 38.0;
 /// 侧边栏视图切换器可见所需的最小展开宽度阈值（折叠为 48px 图标轨时自动隐藏）。
 const NAV_SWITCHER_MIN_PANE_WIDTH: f32 = 180.0;
 /// `NavigationView` 控件的稳定节点标识（高位标签避开 `target.rs` 的 1..=26）。
-const NAV_VIEW_NODE: u64 = 94u64 << 56;
+pub const NAV_VIEW_NODE: u64 = 94u64 << 56;
 /// `NavigationView` 垂直滚动条滑块子命中节点标识。
 pub const NAV_SCROLLBAR_THUMB_NODE: u64 =
     scrollbar_thumb_node(NAV_VIEW_NODE, ScrollbarAxis::Vertical);
 /// `NavigationView` 垂直滚动条轨道子命中节点标识。
 pub const NAV_SCROLLBAR_TRACK_NODE: u64 =
     scrollbar_track_node(NAV_VIEW_NODE, ScrollbarAxis::Vertical);
+
+/// showcase 主内容视口的统一 `ScrollableArea` 键（与 `Target::ContentScrollbar` 同源）。
+pub const CONTENT_SCROLL_AREA_ID: u64 = 0x5348_4F57_434F_4E54;
+/// showcase 演示虚拟列表卡片 0/1 的统一 `ScrollableArea` 键。
+pub const LIST_SCROLL_AREA_IDS: [u64; 2] = [0x5348_4F57_4C53_5430, 0x5348_4F57_4C53_5431];
+/// showcase 像素对照检视台列表的统一 `ScrollableArea` 键。
+pub const PARITY_LIST_SCROLL_AREA_ID: u64 = 0x5348_4F57_5041_5249;
 /// 顶栏与页脚悬停工具提示的稳定节点标识（高位标签避开 `target.rs` 与 `NAV_VIEW_NODE`）。
 const TOP_BAR_TOOLTIP_NODE: u64 = 95u64 << 56;
 /// 编辑器上下文菜单容器的临时节点标识（子热区会重映射回 `Target::EditorMenuItem`）。
@@ -875,7 +882,74 @@ impl GalleryApp {
     }
 
     /// 当前帧与自定义标题栏双向同步的 `NavigationView` 快照（ADR-0026）。
+    /// 返回当前帧 showcase 全部可滚动区域（按外层→内层顺序排列，供运行时统一接管滚动条、滚轮链与中键自动滚动）。
     #[must_use]
+    pub fn scroll_areas(&self) -> Vec<unbound_widgets::ScrollableArea> {
+        let mut areas = Vec::new();
+        // 1. 主内容页面视口（覆盖 Home、全部组件页及各演示页；Inspector 页面由其内部分栏滚动）。
+        if self.state.page_template() != PageTemplate::Inspector {
+            if let Some(page) = self.page_layout.as_ref() {
+                let max_scroll = content_max_scroll(&self.layout, page);
+                let content_h = self.layout.content.size.y + max_scroll;
+                areas.push(
+                    unbound_widgets::ScrollableArea::vertical(
+                        CONTENT_SCROLL_AREA_ID,
+                        self.layout.content,
+                        content_h,
+                    )
+                    .with_synthesize_scrollbar(false),
+                );
+            }
+        }
+        // 2. 左侧边栏 NavigationView 菜单区。
+        let nav_vp = self.nav_layout.menu_viewport_rect;
+        if nav_vp.width() > 0.0 && nav_vp.height() > 0.0 {
+            let nav_content_h = self
+                .nav_layout
+                .menu_content_height
+                .max(nav_vp.height() + self.nav_view.scroll_max);
+            areas.push(
+                unbound_widgets::ScrollableArea::vertical(NAV_VIEW_NODE, nav_vp, nav_content_h)
+                    .with_synthesize_scrollbar(false),
+            );
+        }
+        // 3. 页面内嵌演示虚拟列表卡片（后注册于外层页面，优先命中且触边后自动向主页面冒泡滚轮链）。
+        for &(zone_rect, tag) in &self.scroll_zones {
+            if tag == 1 || tag == 5 {
+                let card = usize::from(tag == 5);
+                let total_h = self.list_total(card) as f32 * self.list_row_height(card);
+                areas.push(
+                    unbound_widgets::ScrollableArea::vertical(
+                        LIST_SCROLL_AREA_IDS[card],
+                        zone_rect,
+                        total_h,
+                    )
+                    .with_synthesize_scrollbar(false),
+                );
+            }
+        }
+        // 4. Parity 检视台左侧用例列表。
+        if self.state.active_page == PageId::Parity {
+            if let Some(pane) = self.state.parity_inspector.list_pane_rect.get() {
+                let max_scroll = self
+                    .state
+                    .parity_inspector
+                    .list_scrollbar
+                    .get()
+                    .map_or(0.0, |bar| bar.max_scroll);
+                areas.push(
+                    unbound_widgets::ScrollableArea::vertical(
+                        PARITY_LIST_SCROLL_AREA_ID,
+                        pane,
+                        pane.size.y + max_scroll,
+                    )
+                    .with_synthesize_scrollbar(false),
+                );
+            }
+        }
+        areas
+    }
+
     pub fn nav_title_bar_sync(&self) -> NavigationViewTitleBarSync {
         let desc = build_navigation_view_desc(
             &self.state,
@@ -5711,6 +5785,7 @@ fn draw_navigation_view_pane(
         sub_hits: remapped_hits.into(),
         sub_a11y: remapped_a11y.into(),
         sub_focus_order: remapped_focus.into(),
+        scroll_areas: Default::default(),
     };
 
     let clip_rect = nav_layout.overlay_rect.unwrap_or(nav_layout.pane_rect);

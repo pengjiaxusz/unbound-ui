@@ -96,3 +96,60 @@ fn an_accessibility_click_reaches_the_shell() {
         PageId::Telemetry
     );
 }
+
+#[test]
+fn showcase_sidebar_and_component_page_support_middle_mouse_auto_scroll() {
+    use showcase::pages::PageId;
+    use showcase::runtime_app::GalleryRuntime;
+    use unbound_app::AppRuntime;
+    use unbound_input::PointerButton;
+    use unbound_math::Vec2;
+
+    let mut rt = AppRuntime::new(GalleryRuntime::new(), Vec2::new(1280.0, 560.0));
+    rt.application_mut().navigate(PageId::Buttons);
+    let _ = rt.frame(0.0);
+
+    // 1. 组件页中键自动滚动：按下中键并向下拖拽，页面 content_scroll 推进。
+    let page_pt = rt.app().layout.content.center();
+    rt.pointer_down(page_pt, PointerButton::Middle);
+    assert!(
+        rt.is_auto_scrolling(),
+        "middle-click on showcase component page must start auto-scroll"
+    );
+    rt.pointer_move(Vec2::new(page_pt.x, page_pt.y + 80.0));
+    rt.tick(0.12);
+    let _ = rt.frame(0.12);
+    assert!(
+        rt.app().state.content_scroll > 5.0,
+        "component page must scroll during middle-mouse auto-scroll, got {}",
+        rt.app().state.content_scroll
+    );
+    rt.pointer_up(
+        Vec2::new(page_pt.x, page_pt.y + 80.0),
+        PointerButton::Middle,
+    );
+    assert!(!rt.is_auto_scrolling());
+
+    // 2. 侧边栏（NavigationView）在较矮窗口下溢出时同样支持中键自动滚动。
+    let nav_vp = rt.app().nav_layout.menu_viewport_rect;
+    assert!(
+        rt.app().nav_view.scroll_max > 0.0,
+        "sidebar should overflow at 560px viewport height"
+    );
+    let nav_pt = nav_vp.center();
+    rt.pointer_down(nav_pt, PointerButton::Middle);
+    assert!(
+        rt.is_auto_scrolling(),
+        "middle-click on showcase sidebar must start auto-scroll"
+    );
+    rt.pointer_move(Vec2::new(nav_pt.x, nav_pt.y + 80.0));
+    rt.tick(0.12);
+    let _ = rt.frame(0.24);
+    assert!(
+        rt.app().nav_view.scroll_offset > 5.0,
+        "sidebar nav_view must scroll during middle-mouse auto-scroll, got {}",
+        rt.app().nav_view.scroll_offset
+    );
+    rt.pointer_up(Vec2::new(nav_pt.x, nav_pt.y + 80.0), PointerButton::Middle);
+    assert!(!rt.is_auto_scrolling());
+}
