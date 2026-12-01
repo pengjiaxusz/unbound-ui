@@ -546,8 +546,14 @@ impl DirectWriteRasterizer {
         // 而 DirectWrite 的系统集合按光学尺寸拆成 `... Text` / `... Display`。
         // 直接按 fontdb 名字查找会全部失败并静默回退到 swash，导致文字
         // 抗锯齿与 WinUI 不一致。这里按正文优先尝试别名。
+        // `fontdb` 将可变字体 `SegUIVar.ttf` 的 Name ID 1 登记在 `families[0]`
+        // （即 `Segoe UI Variable Small`），而 Name ID 16 为 `Segoe UI Variable`。
+        // 若直接把 `families[0]` 交给 DirectWrite，会把所有正文与大号标题都按
+        // 8pt 光学尺寸（Small）光栅化，导致字形轮廓与 WinUI 3 `Text` 变体偏离。
         let mut candidates = Vec::with_capacity(4);
-        if key.family.eq_ignore_ascii_case("Segoe UI Variable") {
+        if key.family.eq_ignore_ascii_case("Segoe UI Variable")
+            || key.family.eq_ignore_ascii_case("Segoe UI Variable Small")
+        {
             candidates.push("Segoe UI Variable Text");
             candidates.push("Segoe UI Variable Display");
         }
@@ -712,7 +718,9 @@ fn with_text_layout<R>(
         // 与光栅化器一致：`fontdb` 暴露的 `Segoe UI Variable` 在 DirectWrite
         // 的系统集合里按光学尺寸拆成 `... Text` / `... Display`。
         let mut candidates: Vec<&str> = Vec::with_capacity(4);
-        if family.eq_ignore_ascii_case("Segoe UI Variable") {
+        if family.eq_ignore_ascii_case("Segoe UI Variable")
+            || family.eq_ignore_ascii_case("Segoe UI Variable Small")
+        {
             candidates.push("Segoe UI Variable Text");
             candidates.push("Segoe UI Variable Display");
         }

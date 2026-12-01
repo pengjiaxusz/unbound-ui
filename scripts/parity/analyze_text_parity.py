@@ -178,6 +178,66 @@ def analyze_case(
     }
 
 
+
+def print_horizontal_profile(parity_dir: Path, cases: list[dict]) -> None:
+    """对代表性多字符样本按水平切片分段诊断局部 (sx, sy) 偏移与局部 MAE，定位逐字漂移。"""
+    targets = {
+        "TextParity_body_14_light",
+        "TextParity_body_14_stems_light",
+        "TextParity_title_28_light",
+        "TextParity_accent_14_light",
+    }
+    print("=== HORIZONTAL SLICE PROFILE (36px windows) ===")
+    for c in sorted(cases, key=lambda item: item["name"]):
+        name = c["name"]
+        if name not in targets:
+            continue
+        ref_png = parity_dir / "reference" / f"{name}.png"
+        ours_png = parity_dir / "ours" / f"{name}.png"
+        if not (ref_png.is_file() and ours_png.is_file()):
+            continue
+        rb = c.get("referenceBbox") or [0, 0, 0, 0]
+        roi = c.get("roiBbox") or rb
+        x0, y0, x1, y1 = roi[0], roi[1], roi[2], roi[3]
+        parts = []
+        step = 36
+        for sx0 in range(x0, x1, step):
+            sx1 = min(sx0 + step - 1, x1)
+            if sx1 - sx0 < 8:
+                continue
+            d = analyze_case(ref_png, ours_png, [sx0, y0, sx1, y1])
+            parts.append(
+                f"[{sx0}..{sx1}] s=({d['best_sx']:+d},{d['best_sy']:+d}) "
+                f"mae={d['raw_mae']:.1f}->{d['aligned_mae']:.1f} ink={d['ink_ratio']:.2f}"
+            )
+        print(f"  {name}:")
+        for part in parts:
+            print(f"    {part}")
+
+
+def print_ascii_side_by_side(parity_dir: Path, case_name: str, x0: int, y0: int, x1: int, y1: int) -> None:
+    """并排打印参考图与本框架渲染图的局部 ASCII 灰度图，肉眼直观对比字形轮廓差异。"""
+    ref_png = parity_dir / "reference" / f"{case_name}.png"
+    ours_png = parity_dir / "ours" / f"{case_name}.png"
+    if not (ref_png.is_file() and ours_png.is_file()):
+        return
+    rw, rh, rbuf = read_png_rgb(ref_png)
+    ow, oh, obuf = read_png_rgb(ours_png)
+    bg_r, bg_g, bg_b = rbuf[0], rbuf[1], rbuf[2]
+    ramp = " .:-=+*#%@"
+    print(f"=== ASCII DIFF {case_name} x=[{x0}..{x1}] y=[{y0}..{y1}] (LEFT=WINUI, RIGHT=OURS) ===")
+    for y in range(max(0, y0), min(min(rh, oh), y1 + 1)):
+        left_chars = []
+        right_chars = []
+        for x in range(max(0, x0), min(min(rw, ow), x1 + 1)):
+            ri = (y * rw + x) * 3
+            oi = (y * ow + x) * 3
+            rd = (abs(rbuf[ri] - bg_r) + abs(rbuf[ri + 1] - bg_g) + abs(rbuf[ri + 2] - bg_b)) / (3.0 * 255.0)
+            od = (abs(obuf[oi] - bg_r) + abs(obuf[oi + 1] - bg_g) + abs(obuf[oi + 2] - bg_b)) / (3.0 * 255.0)
+            left_chars.append(ramp[min(9, int(rd * 9.99))])
+            right_chars.append(ramp[min(9, int(od * 9.99))])
+        print(f"y={y:02d} |{''.join(left_chars)}| |{''.join(right_chars)}|")
+
 def main() -> int:
     parity_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("target/parity")
     report_path = parity_dir / "report.json"
@@ -249,6 +309,11 @@ def main() -> int:
                 **diag,
             }
         )
+
+    print_horizontal_profile(parity_dir, cases)
+    if "--ascii" in sys.argv[2:]:
+        print_ascii_side_by_side(parity_dir, "TextParity_title_28_light", 86, 26, 121, 55)
+        print_ascii_side_by_side(parity_dir, "TextParity_body_14_light", 15, 32, 62, 48)
 
     out_json = parity_dir / "text_parity_diagnostics.json"
     out_json.write_text(json.dumps(summary_rows, indent=2), encoding="utf-8")
