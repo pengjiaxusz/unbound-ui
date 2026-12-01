@@ -2,7 +2,7 @@ name: 清理过期 CI 缓存
 
 on:
   schedule:
-    # 每周一 03:00 UTC 清理过期 PR 分支缓存，防止 10 GiB 配额被已关闭 PR 占满
+    # 每周一 03:00 UTC 清理过期 PR 分支缓存，防止 10 GiB 仓库缓存配额被已关闭 PR 占满
     - cron: '0 3 * * 1'
   workflow_dispatch:
 
@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: 删除超过 3 天的 PR 缓存条目
+      - name: 删除超过 3 天未访问的 PR 缓存条目
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -33,7 +33,7 @@ jobs:
                   headers={
                       "Authorization": f"Bearer {token}",
                       "Accept": "application/vnd.github+json",
-                      "User-Agent": "unbound-ui-cache-cleanup",
+                      "User-Agent": "pengj-templates-cache-cleanup",
                   },
                   method=method,
               )

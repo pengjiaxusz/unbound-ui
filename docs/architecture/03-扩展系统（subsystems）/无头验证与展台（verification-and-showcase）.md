@@ -58,7 +58,7 @@ flowchart TB
 
 ## 7. 声明式测试分区与按需并发调度（本机与 CI 统一）
 
-随着工作区规模增长，全量单机串行编译与测试容易触发编译耗时飙升与 CI 内存峰值过载。本仓通过单一声明式清单 `.config/test-partitions.json` 与跨平台调度脚本 `scripts/test-partitions.py`，为本机开发（`just test-part` / `just test-affected`）与 GitHub Actions CI 提供同一套测试分区与按需调度能力：
+随着工作区规模增长，全量单机串行编译与测试容易触发编译耗时飙升与 CI 内存峰值过载。本仓通过模板托管的 `rust-ci` 层（声明式清单 `.pengj-templates/test-partitions.toml` 与内置于 `pengj-templates-cli test-part` 的分区调度引擎），为本机开发（`just test-part` / `just test-affected`）与 GitHub Actions CI 提供同一套测试分区与按需调度能力：
 
 | 分区 | 覆盖范围 | 图形依赖 | 典型用途 |
 | :--- | :--- | :--- | :--- |
@@ -68,6 +68,6 @@ flowchart TB
 | **`widgets`** | `unbound-widgets`（最大体量单包独立一路） | 纯 CPU（免装 Lavapipe） | 全量控件目录与交互逻辑单测 |
 | **`app`** | 预构建 `app-guest` + `unbound-app`（启用 `offscreen-test`）+ `showcase` + `unbound-agent` | 需 Lavapipe / Vulkan | L3 离屏渲染宿主与展台 63 项单测 |
 
-- **自动按需（Affected）与全量兜底**：`scripts/test-partitions.py plan` 读取 `git diff` 与 Cargo 内部依赖图，自动展开改动 crate 的传递反向依赖并仅调度受影响分区；当事件为 `push: main`、`merge_group`、`workflow_dispatch`，或改动命中 `full_run_paths`（根 `Cargo.toml`、`Cargo.lock`、`.cargo/`、`.config/nextest.toml`、`.config/test-partitions.json`、`scripts/test-partitions.py`、`.github/workflows/ci.yml`）时强制全量执行。
-- **新增 crate 自动兜底**：未在 `.config/test-partitions.json` 中显式登记或排除的新工作区成员会自动归入 `foundation` 分区并输出告警，防止新增包被静默漏测。
+- **自动按需（Affected）与全量兜底**：`pengj-templates-cli test-part plan` 读取 `git diff` 与 Cargo 内部依赖图，自动展开改动 crate 的传递反向依赖并仅调度受影响分区；当事件为 `push: main`、`merge_group`、`workflow_dispatch`，或改动命中 `full_run_paths`（根 `Cargo.toml`、`Cargo.lock`、`.cargo/`、`.config/nextest.toml`、`.pengj-templates/test-partitions.toml`、`.github/workflows/ci.yml`）时强制全量执行。
+- **新增 crate 自动兜底**：未在 `.pengj-templates/test-partitions.toml` 中显式登记或排除的新工作区成员会自动归入 `foundation` 分区并输出告警，防止新增包被静默漏测。
 - **CI 聚合门禁与双层缓存**：CI 使用 `plan` 动态生成并发 `matrix`（仅 `gpu`/`app` 安装 Mesa Lavapipe），并保留固定名称的 `linux-test` 聚合门禁稳定对接分支保护；缓存采用 `Swatinem/rust-cache@v2`（仅 `main` 写回三方依赖）+ `sccache`（缓存工作区编译单元）双层策略。

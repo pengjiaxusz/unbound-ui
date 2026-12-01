@@ -33,7 +33,7 @@ status-level = "fail"
 final-status-level = "slow"
 
 [profile.ci]
-# CI 专用档位（由 scripts/test-partitions.py 在 CI 中调用）：不提前中断、60s 慢测告警周期
+# CI 专用档位（由 pengj-templates-cli test-part 在 CI 中调用）：不提前中断、60s 慢测告警周期
 inherits = "default"
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 3 }
