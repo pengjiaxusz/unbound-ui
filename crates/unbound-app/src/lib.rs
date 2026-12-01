@@ -9784,47 +9784,47 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        let viewport = self.ctx.viewport;
-        let root = self.world.root();
-        let texts: Vec<(NodeId, String, TextStyle)> = self
-            .pending
-            .iter()
-            .filter_map(|entry| match &entry.spec {
-                WidgetSpec::Text { text, style } => Some((entry.node, text.clone(), style.clone())),
-                _ => None,
-            })
-            .collect();
-        if !self.layout_initialized || self.world.topology_dirty() || self.force_rebuild {
-            let world = &mut self.world;
-            let text_engine = &mut self.text_engine;
-            self.last_layout_stats = self.layout.solve_with_measurer(
-                world,
-                root,
-                viewport,
-                |id, known_width, available| {
-                    let Some((_, text, style)) = texts.iter().find(|(node, _, _)| *node == id)
-                    else {
-                        return Vec2::ZERO;
-                    };
-                    let space = match available.width {
-                        unbound_layout::AvailableSpace::Definite(width) => Some(width),
-                        _ => None,
-                    };
-                    let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
-                    let wrapped = text_engine.wrap(text, style, width);
-                    Vec2::new(wrapped.width, wrapped.height)
-                },
-            );
-            self.layout_initialized = true;
-            self.world.clear_dirty();
-        } else if !dirty_boundaries.is_empty() {
-            self.last_layout_stats =
-                self.layout
-                    .solve_boundaries(&mut self.world, &dirty_boundaries, viewport);
-            self.world.clear_dirty();
-        } else {
-            self.last_layout_stats = LayoutStats::default();
-        }
+            let viewport = self.ctx.viewport;
+            let root = self.world.root();
+            let texts: Vec<(NodeId, String, TextStyle)> = self
+                .pending
+                .iter()
+                .filter_map(|entry| match &entry.spec {
+                    WidgetSpec::Text { text, style } => Some((entry.node, text.clone(), style.clone())),
+                    _ => None,
+                })
+                .collect();
+            if !self.layout_initialized || self.world.topology_dirty() || self.force_rebuild {
+                let world = &mut self.world;
+                let text_engine = &mut self.text_engine;
+                self.last_layout_stats = self.layout.solve_with_measurer(
+                    world,
+                    root,
+                    viewport,
+                    |id, known_width, available| {
+                        let Some((_, text, style)) = texts.iter().find(|(node, _, _)| *node == id)
+                        else {
+                            return Vec2::ZERO;
+                        };
+                        let space = match available.width {
+                            unbound_layout::AvailableSpace::Definite(width) => Some(width),
+                            _ => None,
+                        };
+                        let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
+                        let wrapped = text_engine.wrap(text, style, width);
+                        Vec2::new(wrapped.width, wrapped.height)
+                    },
+                );
+                self.layout_initialized = true;
+                self.world.clear_dirty();
+            } else if !dirty_boundaries.is_empty() {
+                self.last_layout_stats =
+                    self.layout
+                        .solve_boundaries(&mut self.world, &dirty_boundaries, viewport);
+                self.world.clear_dirty();
+            } else {
+                self.last_layout_stats = LayoutStats::default();
+            }
         } else {
             self.last_layout_stats = LayoutStats::default();
         }

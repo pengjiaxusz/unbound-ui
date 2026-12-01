@@ -1241,12 +1241,8 @@ mod tests {
                     if fx { -1.0 } else { 1.0 },
                     if fy { -1.0 } else { 1.0 },
                 );
-                let affine = unbound_math::Affine2::around(
-                    pivot,
-                    scale,
-                    angle,
-                    unbound_math::Vec2::ZERO,
-                );
+                let affine =
+                    unbound_math::Affine2::around(pivot, scale, angle, unbound_math::Vec2::ZERO);
                 let gpu = GpuTransform::from_affine(affine);
                 let m = gpu.linear; // [m00, m01, m10, m11] 列主序
                 let trans = unbound_math::Vec2::new(gpu.translation[0], gpu.translation[1]);
