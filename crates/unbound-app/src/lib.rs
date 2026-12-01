@@ -60,6 +60,7 @@ use unbound_world::{NodeId, UiWorld};
 
 pub mod appearance;
 pub mod assets;
+mod auto_scroll_cursor;
 pub mod backdrop;
 pub mod bc7_assets;
 pub mod clock;
@@ -6729,6 +6730,23 @@ struct ActiveContextMenu {
 /// 负责事件归约与场景 diff 的应用运行时。
 type KeymapOverridesCallback = Box<dyn FnMut(&KeymapOverrides)>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutoScrollMode {
+    PendingMiddleDown,
+    HoldDrag,
+    ClickLocked,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AutoScrollSession {
+    scroll_key: u64,
+    anchor: Vec2,
+    pointer: Vec2,
+    axes: unbound_widgets::AutoScrollAxes,
+    mode: AutoScrollMode,
+    direction: unbound_widgets::AutoScrollDirection,
+}
+
 pub struct AppRuntime<A: Application> {
     app: A,
     state: A::State,
@@ -6792,6 +6810,10 @@ pub struct AppRuntime<A: Application> {
     overlays: OverlayManager,
     window_content_overlay: WindowContentOverlayState,
     scroll_regions: Vec<(u64, Rect, Vec2, bool)>,
+    auto_scroll: Option<AutoScrollSession>,
+    auto_scroll_disabled: FxHashSet<u64>,
+    suppress_pointer_up_button: Option<PointerButton>,
+    last_pointer_down_stopped: bool,
     last_pointer_down_target: Option<u64>,
     /// 当前正在拖拽的分割面板控件键（在 `PointerDown` 命中分隔条或子热区时建立，避免 `Drag` 不冒泡导致丢失）。
     active_split_drag: Option<u64>,
@@ -6915,6 +6937,10 @@ impl<A: Application> AppRuntime<A> {
             overlays: OverlayManager::new(),
             window_content_overlay: WindowContentOverlayState::new(),
             scroll_regions: Vec::new(),
+            auto_scroll: None,
+            auto_scroll_disabled: FxHashSet::default(),
+            suppress_pointer_up_button: None,
+            last_pointer_down_stopped: false,
             last_pointer_down_target: None,
             active_split_drag: None,
             suppress_context_menu_on_up: false,
@@ -7245,10 +7271,19 @@ impl<A: Application> AppRuntime<A> {
     /// 距离下一个定时器触发的剩余时间，供 host 的 `ControlFlow` 使用。
     #[must_use]
     pub fn next_wake_in(&self) -> Option<Duration> {
-        let deadline = self.timers.next_deadline_ms()?;
-        Some(Duration::from_millis(
-            deadline.saturating_sub(self.now_ms()),
-        ))
+        let timer_wake = self
+            .timers
+            .next_deadline_ms()
+            .map(|deadline| Duration::from_millis(deadline.saturating_sub(self.now_ms())));
+        let auto_scroll_wake = self
+            .is_auto_scrolling_moving()
+            .then_some(Duration::from_millis(8));
+        match (timer_wake, auto_scroll_wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
     /// 归约后台任务投递的所有结果。
@@ -7766,6 +7801,21 @@ impl<A: Application> AppRuntime<A> {
     /// 移动指针，产生悬停 / 移动事件。
     pub fn pointer_move(&mut self, pos: Vec2) -> DirtyFlags {
         self.ctx.pointer = pos;
+        if let Some(session) = self.auto_scroll.as_mut() {
+            session.pointer = pos;
+            if session.mode == AutoScrollMode::PendingMiddleDown
+                && (pos - session.anchor).length() >= unbound_widgets::AUTO_SCROLL_DRAG_THRESHOLD
+            {
+                session.mode = AutoScrollMode::HoldDrag;
+            }
+            let (_, dir) =
+                unbound_widgets::compute_auto_scroll_velocity(pos - session.anchor, session.axes);
+            session.direction = dir;
+            self.ctx.hovered = None;
+            self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(session.axes, dir);
+            self.mark(DirtyFlags::PAINT);
+            return DirtyFlags::PAINT;
+        }
         let mut flags = DirtyFlags::PAINT;
         if self.viewport_3d_tracker.active_viewport().is_some() {
             if let Some(gesture_event) = self.viewport_3d_tracker.on_pointer_move(pos, 1.0) {
@@ -7844,6 +7894,12 @@ impl<A: Application> AppRuntime<A> {
 
     /// 按下 `button`。
     pub fn pointer_down(&mut self, pos: Vec2, button: PointerButton) -> DirtyFlags {
+        if self.auto_scroll.is_some() {
+            self.ctx.pointer = pos;
+            self.suppress_pointer_up_button = Some(button);
+            self.exit_auto_scroll();
+            return DirtyFlags::PAINT;
+        }
         let mut flags = DirtyFlags::NONE;
         if self.dismiss_managed_tooltip(false) {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -7886,7 +7942,41 @@ impl<A: Application> AppRuntime<A> {
         }
         let event = self.router.pointer_down_button(pos, button, self.time);
         self.ctx.pointer = pos;
+        self.last_pointer_down_stopped = false;
         flags = flags.merge(event.map_or(DirtyFlags::NONE, |event| self.reduce_pointer(event)));
+        if button == PointerButton::Middle && !self.last_pointer_down_stopped {
+            let tab_close_claimed = self
+                .router
+                .pick(pos)
+                .is_some_and(|hit| self.resolve_tab_middle_close_target(hit.node).is_some());
+            let viewport_3d_claimed = self.viewport_3d_tracker.active_viewport().is_some();
+            if !tab_close_claimed && !viewport_3d_claimed {
+                if let Some((scroll_key, _, _, _, axes)) = self.find_auto_scroll_target(pos) {
+                    let _ = self.router.cancel();
+                    if let Some(leave_event) = self.local_hover.clear() {
+                        flags = flags.merge(self.dispatch(leave_event));
+                    }
+                    self.last_pointer_down_target = None;
+                    self.last_pointer_down_path.clear();
+                    self.auto_scroll = Some(AutoScrollSession {
+                        scroll_key,
+                        anchor: pos,
+                        pointer: pos,
+                        axes,
+                        mode: AutoScrollMode::PendingMiddleDown,
+                        direction: unbound_widgets::AutoScrollDirection::Center,
+                    });
+                    self.ctx.hovered = None;
+                    self.ctx.pressed = None;
+                    self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(
+                        axes,
+                        unbound_widgets::AutoScrollDirection::Center,
+                    );
+                    self.mark(flags.merge(DirtyFlags::PAINT));
+                    return flags.merge(DirtyFlags::PAINT);
+                }
+            }
+        }
         if !self.shortcut_engine.bindings().is_empty()
             && !self.ctx.ime_preedit_active
             && self.router.pick(pos).is_none()
@@ -7916,6 +8006,35 @@ impl<A: Application> AppRuntime<A> {
 
     /// 释放 `button`。
     pub fn pointer_up(&mut self, pos: Vec2, button: PointerButton) -> DirtyFlags {
+        if self.suppress_pointer_up_button == Some(button) {
+            self.suppress_pointer_up_button = None;
+            self.ctx.pointer = pos;
+            return DirtyFlags::NONE;
+        }
+        if let Some(session) = self.auto_scroll.as_mut() {
+            self.ctx.pointer = pos;
+            session.pointer = pos;
+            if session.mode == AutoScrollMode::PendingMiddleDown && button == PointerButton::Middle
+            {
+                session.mode = AutoScrollMode::ClickLocked;
+                let (_, dir) = unbound_widgets::compute_auto_scroll_velocity(
+                    pos - session.anchor,
+                    session.axes,
+                );
+                session.direction = dir;
+                self.ctx.hovered = None;
+                self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(session.axes, dir);
+                self.mark(DirtyFlags::PAINT);
+                return DirtyFlags::PAINT;
+            }
+            if (session.mode == AutoScrollMode::HoldDrag && button == PointerButton::Middle)
+                || session.mode == AutoScrollMode::ClickLocked
+            {
+                self.exit_auto_scroll();
+                return DirtyFlags::PAINT;
+            }
+            return DirtyFlags::NONE;
+        }
         let _ = self.viewport_3d_tracker.on_pointer_up(button);
         let events = self.router.pointer_up_button(pos, button, self.time);
         self.ctx.pointer = pos;
@@ -7963,6 +8082,8 @@ impl<A: Application> AppRuntime<A> {
     /// 下一次 `pointer_up` 绝不能把被放弃的按下变成一次激活。
     ///
     pub fn cancel_pointer(&mut self) -> DirtyFlags {
+        self.suppress_pointer_up_button = None;
+        self.exit_auto_scroll();
         self.viewport_3d_tracker.on_capture_lost();
         let _ = self.router.cancel();
         self.sync_router_context();
@@ -7983,6 +8104,9 @@ impl<A: Application> AppRuntime<A> {
     ///
     ///
     pub fn wheel(&mut self, pos: Vec2, delta: Vec2) -> DirtyFlags {
+        if self.auto_scroll.is_some() {
+            return DirtyFlags::NONE;
+        }
         let mut scroll_dirty = DirtyFlags::NONE;
         if self.dismiss_managed_tooltip(false) {
             scroll_dirty = scroll_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -8201,6 +8325,10 @@ impl<A: Application> AppRuntime<A> {
         if pressed && matches!(key, AppKey::F(12)) {
             // F12 为 DevTools 开关；绝不传递至应用。
             self.toggle_inspector();
+            return DirtyFlags::PAINT;
+        }
+        if pressed && key == AppKey::Escape && self.auto_scroll.is_some() {
+            self.exit_auto_scroll();
             return DirtyFlags::PAINT;
         }
 
@@ -8544,6 +8672,53 @@ impl<A: Application> AppRuntime<A> {
             if self.ctx.scale_osd_remaining == 0.0 {
                 self.force_rebuild = true;
                 self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
+        }
+        if let Some(session) = self.auto_scroll {
+            let found = self
+                .scroll_regions
+                .iter()
+                .rev()
+                .find(|(k, _, _, _)| *k == session.scroll_key)
+                .copied();
+            let mut keep_active = false;
+            if let Some((scroll_key, viewport_rect, content_size, vertical)) = found {
+                let mut desc = unbound_widgets::ScrollViewDesc::new(viewport_rect, content_size);
+                desc.axis = if vertical {
+                    unbound_widgets::ScrollAxis::Vertical
+                } else {
+                    unbound_widgets::ScrollAxis::Horizontal
+                };
+                let axes = unbound_widgets::AutoScrollAxes::from_desc(&desc);
+                if axes.any() && !self.auto_scroll_disabled.contains(&scroll_key) {
+                    keep_active = true;
+                    if let Some(active) = self.auto_scroll.as_mut() {
+                        active.axes = axes;
+                    }
+                    let (vel, dir) = unbound_widgets::compute_auto_scroll_velocity(
+                        session.pointer - session.anchor,
+                        axes,
+                    );
+                    if let Some(active) = self.auto_scroll.as_mut() {
+                        active.direction = dir;
+                    }
+                    self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(axes, dir);
+                    if vel.length_squared() > 0.0 && step > 0.0 {
+                        let moved = {
+                            let mut store = self.widget_state.borrow_mut();
+                            store
+                                .get_mut::<unbound_widgets::ScrollState>(scroll_key)
+                                .is_some_and(|st| st.scroll_by_immediate(&desc, vel * step))
+                        };
+                        if moved {
+                            self.force_rebuild = true;
+                            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                        }
+                    }
+                }
+            }
+            if !keep_active {
+                self.exit_auto_scroll();
             }
         }
         if step > 0.0 && !self.scroll_regions.is_empty() {
@@ -9042,6 +9217,78 @@ impl<A: Application> AppRuntime<A> {
         &self.scroll_regions
     }
 
+    /// 查询当前是否处于浏览器风格鼠标中键自动滚动会话中。
+    #[must_use]
+    pub const fn is_auto_scrolling(&self) -> bool {
+        self.auto_scroll.is_some()
+    }
+
+    /// 查询当前自动滚动锚点坐标（未激活时返回 `None`）。
+    #[must_use]
+    pub fn auto_scroll_anchor(&self) -> Option<Vec2> {
+        self.auto_scroll.map(|s| s.anchor)
+    }
+
+    /// 配置指定滚动容器是否允许鼠标中键自动滚动（默认允许）。
+    pub fn set_scroll_view_auto_scroll(&mut self, scroll_key: u64, enabled: bool) {
+        if enabled {
+            self.auto_scroll_disabled.remove(&scroll_key);
+        } else {
+            self.auto_scroll_disabled.insert(scroll_key);
+            if self
+                .auto_scroll
+                .is_some_and(|session| session.scroll_key == scroll_key)
+            {
+                self.exit_auto_scroll();
+            }
+        }
+    }
+
+    fn is_auto_scrolling_moving(&self) -> bool {
+        let Some(session) = self.auto_scroll else {
+            return false;
+        };
+        let (vel, _) = unbound_widgets::compute_auto_scroll_velocity(
+            session.pointer - session.anchor,
+            session.axes,
+        );
+        vel.length_squared() > 0.0
+    }
+
+    fn find_auto_scroll_target(
+        &self,
+        pos: Vec2,
+    ) -> Option<(u64, Rect, Vec2, bool, unbound_widgets::AutoScrollAxes)> {
+        for &(scroll_key, viewport_rect, content_size, vertical) in self.scroll_regions.iter().rev()
+        {
+            if self.auto_scroll_disabled.contains(&scroll_key) {
+                continue;
+            }
+            if !viewport_rect.contains_point(pos) {
+                continue;
+            }
+            let mut desc = unbound_widgets::ScrollViewDesc::new(viewport_rect, content_size);
+            desc.axis = if vertical {
+                unbound_widgets::ScrollAxis::Vertical
+            } else {
+                unbound_widgets::ScrollAxis::Horizontal
+            };
+            let axes = unbound_widgets::AutoScrollAxes::from_desc(&desc);
+            if axes.any() {
+                return Some((scroll_key, viewport_rect, content_size, vertical, axes));
+            }
+        }
+        None
+    }
+
+    fn exit_auto_scroll(&mut self) {
+        if self.auto_scroll.take().is_some() {
+            let _ = self.router.pointer_move(self.ctx.pointer);
+            self.sync_router_context();
+            self.mark(DirtyFlags::PAINT);
+        }
+    }
+
     /// 借用路由状态，供测试与调试检查命中区域。
     #[must_use]
     pub fn router(&self) -> &Router {
@@ -9374,6 +9621,8 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.window_focused = focused;
             let mut extra_flags = DirtyFlags::NONE;
             if !focused {
+                self.suppress_pointer_up_button = None;
+                self.exit_auto_scroll();
                 if let Some(leave_event) = self.local_hover.clear() {
                     extra_flags = extra_flags.merge(self.dispatch(leave_event));
                 }
@@ -11941,6 +12190,15 @@ impl<A: Application> AppRuntime<A> {
                 self.collector.focus_order.truncate(focus_before);
             }
         }
+        if let Some(session) = self.auto_scroll {
+            let anchor_out = unbound_widgets::build_auto_scroll_anchor_output(
+                session.anchor,
+                session.axes,
+                u16::MAX - 10,
+            );
+            self.collector
+                .push(session.scroll_key ^ 0x4155_544F_5343_524C, anchor_out);
+        }
         self.pending = pending;
     }
 
@@ -12419,6 +12677,7 @@ impl<A: Application> AppRuntime<A> {
             if outcome.propagation == Propagation::Stop {
                 trace.stop(node);
                 stopped = true;
+                self.last_pointer_down_stopped = true;
                 break;
             }
         }
@@ -12924,6 +13183,13 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn sync_router_context(&mut self) {
+        if let Some(session) = self.auto_scroll {
+            self.ctx.hovered = None;
+            self.ctx.pressed = None;
+            self.ctx.cursor =
+                auto_scroll_cursor::auto_scroll_cursor_kind(session.axes, session.direction);
+            return;
+        }
         self.ctx.hovered = self.router.hover();
         self.ctx.pressed = self.router.pointer().pressed();
         self.ctx.cursor = self.router.cursor();
