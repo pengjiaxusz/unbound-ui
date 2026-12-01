@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       control:
-        description: 要验证的控件名（逗号分隔；TextParity 为纯文本基准，留空表示全量控件）
+        description: 要验证的控件名（逗号分隔；TextParity 为纯文本基准，填 all 表示全量控件）
         required: false
         default: TextParity
         type: string
@@ -87,7 +87,7 @@ jobs:
           $exe = Join-Path $PWD "tools/winui-reference/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64/WinUiReference.exe"
           $outDir = Join-Path $PWD "tools/winui-reference/captures"
           $argList = @("--out", $outDir, "--theme", $env:PARITY_THEME)
-          if ($env:PARITY_CONTROL) {
+          if ($env:PARITY_CONTROL -and $env:PARITY_CONTROL -ne "all") {
             $argList += @("--control", $env:PARITY_CONTROL)
           }
           if ($env:PARITY_REFRESH -eq "true") {
@@ -135,7 +135,7 @@ jobs:
         shell: pwsh
         run: |
           $diffArgs = @("parity-diff", "--reference", "tools/winui-reference/captures", "--out", "target/parity")
-          if ($env:PARITY_CONTROL) {
+          if ($env:PARITY_CONTROL -and $env:PARITY_CONTROL -ne "all") {
             $diffArgs += @("--control", $env:PARITY_CONTROL)
           }
           if ($env:PARITY_THEME -and $env:PARITY_THEME -ne "all") {

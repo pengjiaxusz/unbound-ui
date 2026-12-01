@@ -311,8 +311,9 @@ def main() -> int:
         )
 
     print_horizontal_profile(parity_dir, cases)
-    print_ascii_side_by_side(parity_dir, "TextParity_title_28_light", 86, 26, 121, 55)
-    print_ascii_side_by_side(parity_dir, "TextParity_body_14_light", 15, 32, 62, 48)
+    if "--ascii" in sys.argv[2:]:
+        print_ascii_side_by_side(parity_dir, "TextParity_title_28_light", 86, 26, 121, 55)
+        print_ascii_side_by_side(parity_dir, "TextParity_body_14_light", 15, 32, 62, 48)
 
     out_json = parity_dir / "text_parity_diagnostics.json"
     out_json.write_text(json.dumps(summary_rows, indent=2), encoding="utf-8")
