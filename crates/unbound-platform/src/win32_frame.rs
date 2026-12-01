@@ -799,17 +799,48 @@ pub fn set_window_dark_mode(hwnd: isize, dark: bool) {
     }
 }
 
-/// 设置 Windows 11 DWM 系统背景材质（`DWMWA_SYSTEMBACKDROP_TYPE = 38`）。
+/// 计算不同 DWM 系统背景材质所需的 `DwmExtendFrameIntoClientArea` 边距 `(left, right, top, bottom)`。
+///
+/// Windows 11 的 `DWMWA_SYSTEMBACKDROP_TYPE`（Mica / Tabbed / Acrylic）要求通过 `-1` 将 DWM 帧
+/// 扩展至整块客户区，否则 DWM 不会向无边框窗口的客户区绘制背景材质，预乘透明清屏区域会透出纯白底面；
+/// 关闭材质（[`WindowBackdropMaterial::None`]）时则恢复顶部 1px 阴影边距 `(0, 0, 1, 0)`。
+#[must_use]
+pub const fn backdrop_dwm_frame_margins(material: WindowBackdropMaterial) -> (i32, i32, i32, i32) {
+    match material {
+        WindowBackdropMaterial::None => (0, 0, 1, 0),
+        WindowBackdropMaterial::System
+        | WindowBackdropMaterial::Mica
+        | WindowBackdropMaterial::Acrylic
+        | WindowBackdropMaterial::Tabbed => (-1, -1, -1, -1),
+    }
+}
+
+/// 设置 Windows 11 DWM 系统背景材质（`DWMWA_SYSTEMBACKDROP_TYPE = 38`），
+/// 并同步调整 `DwmExtendFrameIntoClientArea` 边距以确保材质真正覆盖客户区。
 pub fn set_window_backdrop(hwnd: isize, material: WindowBackdropMaterial) -> bool {
     #[cfg(windows)]
     {
         use ::windows::Win32::Foundation::HWND;
-        use ::windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+        use ::windows::Win32::Graphics::Dwm::{
+            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
+        };
+        use ::windows::Win32::UI::Controls::MARGINS;
         use core::ffi::c_void;
+        if hwnd == 0 {
+            return false;
+        }
         const DWMWA_SYSTEMBACKDROP_TYPE_ID: i32 = 38;
         let hwnd_ptr = HWND(hwnd as *mut c_void);
+        let (left, right, top, bottom) = backdrop_dwm_frame_margins(material);
+        let margins = MARGINS {
+            cxLeftWidth: left,
+            cxRightWidth: right,
+            cyTopHeight: top,
+            cyBottomHeight: bottom,
+        };
         let val: i32 = material.dwm_backdrop_type_raw();
         unsafe {
+            let _ = DwmExtendFrameIntoClientArea(hwnd_ptr, &margins);
             DwmSetWindowAttribute(
                 hwnd_ptr,
                 DWMWINDOWATTRIBUTE(DWMWA_SYSTEMBACKDROP_TYPE_ID),
@@ -914,6 +945,27 @@ pub fn clear_window_accent_tint(hwnd: isize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backdrop_dwm_frame_margins_extend_sheet_of_glass_when_enabled() {
+        for mat in [
+            WindowBackdropMaterial::System,
+            WindowBackdropMaterial::Mica,
+            WindowBackdropMaterial::Acrylic,
+            WindowBackdropMaterial::Tabbed,
+        ] {
+            assert_eq!(
+                backdrop_dwm_frame_margins(mat),
+                (-1, -1, -1, -1),
+                "{mat:?} must extend DWM frame across full client area"
+            );
+        }
+        assert_eq!(
+            backdrop_dwm_frame_margins(WindowBackdropMaterial::None),
+            (0, 0, 1, 0),
+            "disabling backdrop must restore borderless 1px top shadow margin"
+        );
+    }
 
     #[test]
     fn immersive_probe_reports_nothing_without_a_window() {
