@@ -149,6 +149,12 @@ pub struct VideoSurfaceDesc {
     pub enable_alpha: bool,
     /// 是否接受指针命中交互（默认 `false`，不抢占焦点）。
     pub interactive: bool,
+    /// 绕图元中心顺时针旋转弧度（默认 `0.0`）。
+    pub rotation: f32,
+    /// 是否沿水平方向镜像翻转（默认 `false`）。
+    pub flip_x: bool,
+    /// 是否沿垂直方向镜像翻转（默认 `false`）。
+    pub flip_y: bool,
     /// 零拷贝 GPU 高斯模糊与暗化层参数（默认 [`TextureBlurParams::NONE`] 直通）。
     pub blur: TextureBlurParams,
 }
@@ -173,6 +179,9 @@ impl VideoSurfaceDesc {
             channel_mask: ImageChannelMask::Rgba,
             enable_alpha: true,
             interactive: false,
+            rotation: 0.0,
+            flip_x: false,
+            flip_y: false,
             blur: TextureBlurParams::NONE,
         }
     }
@@ -292,6 +301,21 @@ impl VideoSurfaceDesc {
     #[must_use]
     pub const fn with_blur_radius(mut self, radius: f32) -> Self {
         self.blur.radius = radius;
+        self
+    }
+
+    /// 设置绕图元中心顺时针旋转弧度。
+    #[must_use]
+    pub const fn with_rotation(mut self, radians: f32) -> Self {
+        self.rotation = radians;
+        self
+    }
+
+    /// 设置水平与垂直镜像翻转。
+    #[must_use]
+    pub const fn with_flip(mut self, flip_x: bool, flip_y: bool) -> Self {
+        self.flip_x = flip_x;
+        self.flip_y = flip_y;
         self
     }
 

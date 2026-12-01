@@ -84,7 +84,7 @@ void main() {
     bool bitmap_glyph = prim_type == PRIM_GLYPH
         || (prim_type == PRIM_GLYPH_COLOR && (prim_flags & FLAG_MSDF) == 0u);
 
-    vec2 eff_origin = origin_rel + trans;
+    vec2 eff_origin = m * origin_rel + trans;
     vec2 eff_size = p.size;
     if (!animated && axis_aligned) {
         vec2 box_min_s = floor(rel_to_screen(eff_origin, scale, half_vp) + 0.5);

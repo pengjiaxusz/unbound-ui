@@ -1227,6 +1227,74 @@ mod tests {
     }
 
     #[test]
+    fn affine_around_non_zero_origin_90_180_270_and_flips() {
+        use core::f32::consts::{FRAC_PI_2, PI};
+        let origin_rel = unbound_math::Vec2::new(250.0, 180.0);
+        let size = unbound_math::Vec2::new(100.0, 60.0);
+        let pivot = origin_rel + size * 0.5;
+        let angles = [0.0_f32, FRAC_PI_2, PI, 3.0 * FRAC_PI_2];
+        let flips = [(false, false), (true, false), (false, true), (true, true)];
+
+        for &angle in &angles {
+            for &(fx, fy) in &flips {
+                let scale = unbound_math::Vec2::new(
+                    if fx { -1.0 } else { 1.0 },
+                    if fy { -1.0 } else { 1.0 },
+                );
+                let affine = unbound_math::Affine2::around(
+                    pivot,
+                    scale,
+                    angle,
+                    unbound_math::Vec2::ZERO,
+                );
+                let gpu = GpuTransform::from_affine(affine);
+                let m = gpu.linear; // [m00, m01, m10, m11] 列主序
+                let trans = unbound_math::Vec2::new(gpu.translation[0], gpu.translation[1]);
+
+                let mul_m = |v: unbound_math::Vec2| {
+                    unbound_math::Vec2::new(m[0] * v.x + m[2] * v.y, m[1] * v.x + m[3] * v.y)
+                };
+                // 与 uber.vert / cull.comp / opaque_core.vert 一致：eff_origin = m * origin_rel + trans
+                let eff_origin = mul_m(origin_rel) + trans;
+
+                // 局部中心点在变换后必须保持在 pivot 处（误差 < 1e-4）。
+                let local_center = size * 0.5;
+                let world_center = eff_origin + mul_m(local_center);
+                assert!(
+                    (world_center.x - pivot.x).abs() < 1e-4
+                        && (world_center.y - pivot.y).abs() < 1e-4,
+                    "center mismatch for angle={angle}, flip=({fx},{fy}): {world_center:?} vs {pivot:?}"
+                );
+
+                // 四个角点经过 eff_origin + m * local_k 与逆矩阵重建后必须严格还原局部坐标。
+                let det = m[0] * m[3] - m[1] * m[2];
+                assert!(det.abs() > 0.5);
+                let inv_det = 1.0 / det;
+                let mul_inv_m = |v: unbound_math::Vec2| {
+                    unbound_math::Vec2::new(
+                        (m[3] * v.x - m[2] * v.y) * inv_det,
+                        (-m[1] * v.x + m[0] * v.y) * inv_det,
+                    )
+                };
+                for local in [
+                    unbound_math::Vec2::ZERO,
+                    unbound_math::Vec2::new(size.x, 0.0),
+                    unbound_math::Vec2::new(0.0, size.y),
+                    size,
+                ] {
+                    let p_rel = eff_origin + mul_m(local);
+                    let expected = affine.transform_point(origin_rel + local);
+                    assert!((p_rel.x - expected.x).abs() < 1e-4);
+                    assert!((p_rel.y - expected.y).abs() < 1e-4);
+                    let recovered = mul_inv_m(p_rel - eff_origin);
+                    assert!((recovered.x - local.x).abs() < 1e-4);
+                    assert!((recovered.y - local.y).abs() < 1e-4);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn payload_is_48_bytes() {
         assert_eq!(size_of::<GpuPayload>(), 48);
         assert_eq!(align_of::<GpuPayload>(), 16);

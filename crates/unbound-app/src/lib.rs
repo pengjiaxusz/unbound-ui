@@ -2720,6 +2720,10 @@ pub enum WidgetSpec {
         bounds_hint: Option<Vec2>,
         clip: bool,
     },
+    /// 开启容器裁剪作用域（由 `NodeFlags::CLIP` 触发）。
+    ClipScopeBegin { radii: [f32; 4] },
+    /// 关闭容器裁剪作用域。
+    ClipScopeEnd,
     /// 开启滚动裁剪与平移作用域。
     ScrollScopeBegin {
         scroll_key: u64,
@@ -3616,6 +3620,7 @@ impl<'a> ViewBuilder<'a> {
         } else {
             self.z_base
         };
+        let has_clip = desc.has(NodeFlags::CLIP);
         let has_transform = raw_transform_to_affine(desc.transform).is_some();
         let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
         if has_transform {
@@ -3665,12 +3670,28 @@ impl<'a> ViewBuilder<'a> {
                 z_base: next_z_base,
             });
         }
+        if has_clip {
+            self.pending.push(PendingWidget {
+                key: 0,
+                node,
+                spec: WidgetSpec::ClipScopeBegin { radii: desc.radius },
+                z_base: next_z_base,
+            });
+        }
         let parent = core::mem::replace(&mut self.parent, node);
         let prev_depth = self.depth;
         let prev_z_base = self.z_base;
         self.depth = self.depth.saturating_add(1);
         self.z_base = next_z_base;
         build(self);
+        if has_clip {
+            self.pending.push(PendingWidget {
+                key: 0,
+                node,
+                spec: WidgetSpec::ClipScopeEnd,
+                z_base: next_z_base,
+            });
+        }
         if has_transform {
             self.pending.push(PendingWidget {
                 key: 0,
@@ -3861,6 +3882,8 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::RichTextLine(_)
             | WidgetSpec::BoxSurface { .. }
             | WidgetSpec::InteractiveHit { .. }
+            | WidgetSpec::ClipScopeBegin { .. }
+            | WidgetSpec::ClipScopeEnd
             | WidgetSpec::ScrollScopeBegin { .. }
             | WidgetSpec::ScrollScopeEnd
             | WidgetSpec::TransformScopeBegin { .. }
@@ -5473,9 +5496,14 @@ impl<'a> ViewBuilder<'a> {
         desc: unbound_widgets::CardDesc,
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
+        let width_dim = if desc.rect.width() > 0.0 && desc.rect.width().is_finite() {
+            Dim::px(desc.rect.width())
+        } else {
+            Dim::percent(100.0)
+        };
         let mut node_desc = RawNodeDesc::container()
             .column()
-            .width(Dim::percent(100.0))
+            .width(width_dim)
             .padding(unbound_abi::Edges::all(16.0))
             .gap(10.0)
             .radius(
@@ -8802,7 +8830,7 @@ impl<A: Application> AppRuntime<A> {
                 self.world.remove(node);
             }
         }
-        self.layout_pending();
+        self.layout_pending(dirty.contains(DirtyFlags::LAYOUT));
         let workspace_primitives = self
             .collector
             .primitives
@@ -9588,7 +9616,7 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    fn layout_pending(&mut self) {
+    fn layout_pending(&mut self, layout_dirty: bool) {
         if self.pending.is_empty() && !self.world.topology_dirty() {
             self.viewport_3d_nodes.clear();
             self.viewport_3d_last_entries.clear();
@@ -9610,6 +9638,14 @@ impl<A: Application> AppRuntime<A> {
         let raster_scale = self.ctx.effective_scale();
         self.glyph_cache.begin_frame(self.frame_count);
 
+        let dirty_boundaries = self.world.dirty_boundaries();
+        let needs_layout = layout_dirty
+            || !self.layout_initialized
+            || self.world.topology_dirty()
+            || self.force_rebuild
+            || !dirty_boundaries.is_empty();
+
+        if needs_layout {
         // 第 1 遍：使用 TextCtx 预测量控件
         {
             let mut text_ctx = unbound_widgets::TextCtx {
@@ -9731,6 +9767,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::Text { .. }
                     | WidgetSpec::BoxSurface { .. }
                     | WidgetSpec::InteractiveHit { .. }
+                    | WidgetSpec::ClipScopeBegin { .. }
+                    | WidgetSpec::ClipScopeEnd
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
                     | WidgetSpec::TransformScopeBegin { .. }
@@ -9779,16 +9817,16 @@ impl<A: Application> AppRuntime<A> {
             );
             self.layout_initialized = true;
             self.world.clear_dirty();
+        } else if !dirty_boundaries.is_empty() {
+            self.last_layout_stats =
+                self.layout
+                    .solve_boundaries(&mut self.world, &dirty_boundaries, viewport);
+            self.world.clear_dirty();
         } else {
-            let boundaries = self.world.dirty_boundaries();
-            if !boundaries.is_empty() {
-                self.last_layout_stats =
-                    self.layout
-                        .solve_boundaries(&mut self.world, &boundaries, viewport);
-                self.world.clear_dirty();
-            } else {
-                self.last_layout_stats = LayoutStats::default();
-            }
+            self.last_layout_stats = LayoutStats::default();
+        }
+        } else {
+            self.last_layout_stats = LayoutStats::default();
         }
 
         self.mounted_widgets.clear();
@@ -9854,6 +9892,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::TransformScopeEnd
                     | WidgetSpec::OpacityScopeBegin { .. }
                     | WidgetSpec::OpacityScopeEnd
+                    | WidgetSpec::ClipScopeBegin { .. }
+                    | WidgetSpec::ClipScopeEnd
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
             );
@@ -10459,7 +10499,27 @@ impl<A: Application> AppRuntime<A> {
                     ) {
                         out.primitives.push(darken);
                     }
+                    let has_local_tf = (desc.rotation.abs() > 1e-6 && desc.rotation.is_finite())
+                        || desc.flip_x
+                        || desc.flip_y;
+                    if has_local_tf {
+                        let scale = Vec2::new(
+                            if desc.flip_x { -1.0 } else { 1.0 },
+                            if desc.flip_y { -1.0 } else { 1.0 },
+                        );
+                        let affine = unbound_math::Affine2::around(
+                            rect.center(),
+                            scale,
+                            desc.rotation,
+                            Vec2::ZERO,
+                        );
+                        self.collector
+                            .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+                    }
                     self.collector.push(entry.key, out);
+                    if has_local_tf {
+                        self.collector.pop_transform();
+                    }
                 }
                 WidgetSpec::Viewport3D {
                     viewport_id,
@@ -11608,34 +11668,42 @@ impl<A: Application> AppRuntime<A> {
                                 )
                             }
                         };
-                        let mut surface = unbound_widgets::primitive::instance(
-                            rect,
-                            *radii,
-                            fill_tok,
-                            border_tok,
-                            eff_border_width,
-                            0.0,
-                            PrimType::RoundedRect,
-                            SubElement::Background,
-                            *z,
-                        );
-                        surface.fill_token_or_uv = fill_word;
-                        surface.border_token_or_tex = border_word;
-                        surface.set_border_width(eff_border_width);
-                        if extra_flags != unbound_gpu::PrimFlags::EMPTY {
-                            surface.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
-                                PrimType::RoundedRect,
-                                unbound_gpu::BlendMode::Normal,
-                                unbound_gpu::PrimFlags::with_sub(
-                                    SubElement::Background,
-                                    extra_flags,
-                                )
-                                .bits(),
+                        if fill.is_visible() || eff_border_width > 0.0 {
+                            let border_only = !fill.is_visible() && eff_border_width > 0.0;
+                            let (prim_type, sub_elem) = if border_only {
+                                (PrimType::Stroke, SubElement::Border)
+                            } else {
+                                (PrimType::RoundedRect, SubElement::Background)
+                            };
+                            let mut surface = unbound_widgets::primitive::instance(
+                                rect,
+                                *radii,
+                                if border_only {
+                                    unbound_theme::Token::NONE
+                                } else {
+                                    fill_tok
+                                },
+                                border_tok,
+                                eff_border_width,
+                                0.0,
+                                prim_type,
+                                sub_elem,
+                                *z,
                             );
+                            surface.fill_token_or_uv = if border_only { 0 } else { fill_word };
+                            surface.border_token_or_tex = border_word;
+                            surface.set_border_width(eff_border_width);
+                            if extra_flags != unbound_gpu::PrimFlags::EMPTY {
+                                surface.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+                                    prim_type,
+                                    unbound_gpu::BlendMode::Normal,
+                                    unbound_gpu::PrimFlags::with_sub(sub_elem, extra_flags).bits(),
+                                );
+                            }
+                            surface.z_and_opacity =
+                                GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
+                            primitives.push(surface);
                         }
-                        surface.z_and_opacity =
-                            GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
-                        primitives.push(surface);
                         let hit = if *hit_scrim {
                             Some(unbound_input::HitRegion::new(
                                 entry.key,
@@ -11739,6 +11807,17 @@ impl<A: Application> AppRuntime<A> {
                     sv_out.push_into(&mut self.collector, *scroll_key);
                     self.collector.push_clip(clip, rect);
                     self.collector.push_transform(transform);
+                }
+                WidgetSpec::ClipScopeBegin { radii } => {
+                    let mut clip = GpuClipNode::from_aabb(rect.to_min_max_array());
+                    if radii.iter().any(|&r| r > 0.0) {
+                        clip.rounded_clip_0 = rect.to_center_half();
+                        clip.radii_0 = radii.map(unbound_gpu::f32_to_f16);
+                    }
+                    self.collector.push_clip(clip, rect);
+                }
+                WidgetSpec::ClipScopeEnd => {
+                    self.collector.pop_clip();
                 }
                 WidgetSpec::ScrollScopeEnd => {
                     self.collector.pop_transform();
@@ -15976,5 +16055,243 @@ mod tests {
             .collect();
         assert!(passthrough_slots.contains(&54));
         assert!(passthrough_slots.contains(&55));
+    }
+
+    #[test]
+    fn video_surface_rotation_and_flip_pushes_affine_transform() {
+        struct VideoTfApp {
+            handle: Option<VideoSurfaceHandle>,
+        }
+        impl App for VideoTfApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                if let Some(handle) = self.handle {
+                    ui.container(
+                        1,
+                        RawNodeDesc::container().size(400.0, 300.0).padding(unbound_abi::Edges::all(40.0)),
+                        |ui| {
+                            ui.video_surface(
+                                2,
+                                VideoSurfaceDesc::new(handle, Vec2::new(160.0, 90.0))
+                                    .with_rotation(core::f32::consts::FRAC_PI_2)
+                                    .with_flip(true, false),
+                            );
+                        },
+                    );
+                }
+            }
+        }
+
+        let mut rt = AppRuntime::new(VideoTfApp { handle: None }, Vec2::new(640.0, 480.0));
+        let handle = rt.asset_hub_mut().create_video_surface();
+        let _ = rt.asset_hub_mut().commit_video_surface_slot(
+            handle,
+            77,
+            160,
+            90,
+            unbound_asset::VideoPixelFormat::Nv12,
+            160 * 90 * 4,
+        );
+        rt.app.handle = Some(handle);
+        rt.invalidate();
+        let _ = rt.frame(0.0);
+
+        let img_prim = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 77)
+            .expect("video surface image primitive");
+        let tf_idx = img_prim.transform_index() as usize;
+        assert!(tf_idx > 0, "expected non-identity transform index");
+        let tf = rt.scene().transforms[tf_idx];
+        assert!(!tf.is_identity());
+    }
+
+    #[test]
+    fn card_uses_explicit_width_when_positive() {
+        struct CardWidthApp;
+        impl App for CardWidthApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.card(
+                    0x4380_0001,
+                    unbound_widgets::CardDesc::new(Rect::new(0.0, 0.0, 220.0, 0.0)),
+                    |ui| {
+                        ui.text(0x4380_0002, "Explicit Card", TextStyle::default());
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(CardWidthApp, Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.0);
+        let card_prim = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::RoundedRect && p.size[0] > 0.0)
+            .expect("card BoxSurface primitive");
+        assert!(
+            (card_prim.size[0] - 220.0).abs() < 1e-2,
+            "expected explicit card width 220.0, got {}",
+            card_prim.size[0]
+        );
+    }
+
+    #[test]
+    fn container_with_clip_flag_emits_clip_node_and_clips_children() {
+        struct ClipContainerApp;
+        impl App for ClipContainerApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x4381_0001,
+                    RawNodeDesc::container()
+                        .size(120.0, 80.0)
+                        .radius([12.0; 4])
+                        .flags(NodeFlags::CLIP),
+                    |ui| {
+                        ui.container(
+                            0x4381_0002,
+                            RawNodeDesc::container()
+                                .size(240.0, 160.0)
+                                .fill(u32::from(unbound_theme::Token::ACCENT.raw())),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(ClipContainerApp, Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.0);
+        assert!(
+            !rt.scene().clips.is_empty(),
+            "NodeFlags::CLIP container must emit a GpuClipNode"
+        );
+        let child_prim = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::RoundedRect && (p.size[0] - 240.0).abs() < 1e-2)
+            .expect("clipped child primitive");
+        assert_ne!(child_prim.clip_idx, CLIP_NONE);
+        let clip = rt.scene().clips[child_prim.clip_idx as usize];
+        assert!((clip.aabb_clip[2] - clip.aabb_clip[0] - 120.0).abs() < 1e-2);
+        assert!((clip.aabb_clip[3] - clip.aabb_clip[1] - 80.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn border_only_box_surface_uses_stroke_without_fill_occlusion() {
+        struct BorderOnlyApp;
+        impl App for BorderOnlyApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x4382_0001,
+                    RawNodeDesc::container()
+                        .size(200.0, 120.0)
+                        .border(u32::from(unbound_theme::Token::OUTLINE.raw()), 2.0),
+                    |ui| {
+                        ui.image_external_with(
+                            0x4382_0002,
+                            ExternalTextureDesc::new(
+                                ExternalTextureHandle(1),
+                                Vec2::new(100.0, 60.0),
+                                unbound_widgets::ObjectFit::Contain,
+                            )
+                            .with_z(10),
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(BorderOnlyApp, Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.0);
+        let stroke_prim = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke && (p.size[0] - 200.0).abs() < 1e-2)
+            .expect("border-only BoxSurface should emit PrimType::Stroke");
+        assert_eq!(stroke_prim.fill_token_or_uv, 0);
+    }
+
+    #[test]
+    fn paint_only_dirty_frame_skips_redundant_layout() {
+        struct PaintOnlyApp {
+            alpha: f32,
+        }
+        impl App for PaintOnlyApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x4383_0001,
+                    RawNodeDesc::container()
+                        .size(200.0, 100.0)
+                        .opacity(self.alpha)
+                        .fill(u32::from(unbound_theme::Token::SURFACE.raw())),
+                    |ui| {
+                        ui.text(0x4383_0002, "Static Layout", TextStyle::default());
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(PaintOnlyApp { alpha: 1.0 }, Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.0);
+        rt.app.alpha = 0.5;
+        rt.dirty |= DirtyFlags::PAINT;
+        let report = rt.frame(0.0);
+        assert!(report.dirty.contains(DirtyFlags::PAINT));
+        assert!(!report.dirty.contains(DirtyFlags::LAYOUT));
+        assert_eq!(rt.last_layout_stats, LayoutStats::default());
     }
 }
