@@ -961,8 +961,7 @@ pub use variable_sized_wrap_grid::{
     solve_wrap_grid_tiles, VariableSizedWrapGridDesc, WrapGridTile,
 };
 pub use viewbox::{
-    emit_viewbox, emit_viewbox_with_shaper, solve_viewbox_content_rect, ViewboxDesc,
-    ViewboxStretch,
+    emit_viewbox, emit_viewbox_with_shaper, solve_viewbox_content_rect, ViewboxDesc, ViewboxStretch,
 };
 
 // 扩展控件（P1 / P2）：WinUI 3 官方核心控件与 Community Toolkit 选补控件。
