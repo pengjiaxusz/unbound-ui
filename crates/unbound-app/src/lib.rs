@@ -8356,7 +8356,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        if !dispatched_to_app {
+        if !dispatched_to_app && (!occludes_workspace || focused_in_portal) {
             flags = self
                 .dispatch(AppEvent::Key {
                     key,
@@ -16264,7 +16264,7 @@ mod tests {
     #[test]
     fn paint_only_dirty_frame_skips_redundant_layout() {
         struct PaintOnlyApp {
-            alpha: f32,
+            tint: unbound_math::Color,
         }
         impl Application for PaintOnlyApp {
             type State = ();
@@ -16282,18 +16282,24 @@ mod tests {
                     0x4383_0001,
                     RawNodeDesc::container()
                         .size(200.0, 100.0)
-                        .opacity(self.alpha)
                         .fill(u32::from(unbound_theme::Token::SURFACE.raw())),
                     |ui| {
-                        ui.text(0x4383_0002, "Static Layout", TextStyle::default());
+                        let mut style = TextStyle::default();
+                        style.color = self.tint;
+                        ui.text(0x4383_0002, "Static Layout", style);
                     },
                 );
             }
         }
 
-        let mut rt = AppRuntime::new(PaintOnlyApp { alpha: 1.0 }, Vec2::new(640.0, 480.0));
+        let mut rt = AppRuntime::new(
+            PaintOnlyApp {
+                tint: unbound_math::Color::WHITE,
+            },
+            Vec2::new(640.0, 480.0),
+        );
         let _ = rt.frame(0.0);
-        rt.app.alpha = 0.5;
+        rt.app.tint = unbound_math::Color::rgba(0.8, 0.2, 0.2, 1.0);
         rt.dirty |= DirtyFlags::PAINT;
         let report = rt.frame(0.0);
         assert!(report.dirty.contains(DirtyFlags::PAINT));
