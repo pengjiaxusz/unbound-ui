@@ -54,11 +54,11 @@ void main() {
     vec2 trans = t.translation;
 
     vec2 chunk_base = vec2(p.chunk_id - pc.camera_chunk) * CHUNK_SIZE - pc.camera_local;
-    vec2 origin_rel = chunk_base + p.local_pos;
 
     vec2 lo = vec2(-pad);
     vec2 hi = p.size + vec2(pad);
-    vec2 eff_origin = m * origin_rel + trans;
+    // 在 chunk 局部空间应用仿射变换，再叠加 chunk_base 转入相机相对空间。
+    vec2 eff_origin = chunk_base + (m * p.local_pos + trans);
     vec2 c0 = eff_origin + m * vec2(lo.x, lo.y);
     vec2 c1 = eff_origin + m * vec2(hi.x, lo.y);
     vec2 c2 = eff_origin + m * vec2(lo.x, hi.y);

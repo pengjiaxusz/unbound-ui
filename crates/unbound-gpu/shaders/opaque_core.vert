@@ -75,12 +75,12 @@ void main() {
     mat2 m = mat2(t.linear.x, t.linear.y, t.linear.z, t.linear.w);
 
     vec2 chunk_base = vec2(p.chunk_id - pc.camera_chunk) * CHUNK_SIZE - pc.camera_local;
-    vec2 origin_rel = chunk_base + p.local_pos;
 
     float scale = pc.camera_zoom * pc.dpi_scale;
     vec2 half_vp = pc.viewport_size * 0.5;
 
-    vec2 eff_origin = m * origin_rel + t.translation;
+    // 在 chunk 局部空间应用仿射变换，再叠加 chunk_base 转入相机相对空间。
+    vec2 eff_origin = chunk_base + (m * p.local_pos + t.translation);
     vec2 c0 = eff_origin + m * vec2(lo.x, lo.y);
     vec2 c1 = eff_origin + m * vec2(hi.x, lo.y);
     vec2 c2 = eff_origin + m * vec2(lo.x, hi.y);

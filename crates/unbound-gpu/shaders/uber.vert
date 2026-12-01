@@ -40,9 +40,8 @@ void main() {
     uint prim_index = u_sorted.indices[gl_InstanceIndex];
     Prim p = prims.p[prim_index];
 
-    // ---- 1. 基于 chunk 锚点的相机相对原点 ----------------------------------
+    // ---- 1. 基于 chunk 锚点的相机相对偏移 ----------------------------------
     vec2 chunk_base = vec2(p.chunk_id - pc.camera_chunk) * CHUNK_SIZE - pc.camera_local;
-    vec2 origin_rel = chunk_base + p.local_pos;
 
     // ---- 2. 动画变换 -----------------------------------------------------
     Transform t = transforms.t[p.transform_idx & TRANSFORM_INDEX_MASK];
@@ -84,7 +83,9 @@ void main() {
     bool bitmap_glyph = prim_type == PRIM_GLYPH
         || (prim_type == PRIM_GLYPH_COLOR && (prim_flags & FLAG_MSDF) == 0u);
 
-    vec2 eff_origin = m * origin_rel + trans;
+    // 在 chunk 局部空间应用仿射变换，再叠加 chunk_base 转入相机相对空间，
+    // 避免非零 camera_local 或跨 chunk 时线性矩阵误旋转/缩放相机偏移。
+    vec2 eff_origin = chunk_base + (m * p.local_pos + trans);
     vec2 eff_size = p.size;
     if (!animated && axis_aligned) {
         vec2 box_min_s = floor(rel_to_screen(eff_origin, scale, half_vp) + 0.5);
