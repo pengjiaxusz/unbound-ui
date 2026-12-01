@@ -889,6 +889,31 @@ enum TabSubHit {
 }
 
 /// 运行时在 `reduce` 期间提供的读写世界视图。
+/// 由应用或控件提交、由运行时统一在 `ScrollableArea` 上执行的程序化滚动指令（ADR-0056）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum ScrollCommand {
+    /// 滚动至指定绝对偏移（`immediate = true` 为无动画立即跳转）。
+    ScrollTo {
+        id: u64,
+        offset: Vec2,
+        immediate: bool,
+    },
+    /// 按相对增量滚动。
+    ScrollBy {
+        id: u64,
+        delta: Vec2,
+        immediate: bool,
+    },
+    /// 以最小位移将内容空间内的目标矩形滚入视口。
+    ScrollIntoView {
+        id: u64,
+        target: Rect,
+        immediate: bool,
+    },
+    /// 将指定区域的滚动偏移立即重置为零。
+    Reset { id: u64 },
+}
+
 #[derive(Clone)]
 pub struct AppContext {
     /// 当前视口尺寸。
@@ -1002,6 +1027,8 @@ pub struct AppContext {
     cross_window_drag_target: Option<CrossWindowDragTargetState>,
     /// Candidate dock panes registered by this window for live cross-window drag routing.
     dock_candidate_panes: Vec<unbound_widgets::DockCandidatePane>,
+    /// 待由运行时统一执行的程序化滚动指令队列（ADR-0056）。
+    scroll_commands: Vec<ScrollCommand>,
 }
 
 impl core::fmt::Debug for AppContext {
@@ -1086,6 +1113,7 @@ impl AppContext {
             all_window_geometries: Arc::new(Vec::new()),
             cross_window_drag_target: None,
             dock_candidate_panes: Vec::new(),
+            scroll_commands: Vec::new(),
         }
     }
 
@@ -1128,6 +1156,57 @@ impl AppContext {
     /// 可变借用控件状态存储。
     pub fn state_store_mut(&self) -> RefMut<'_, WidgetStateStore> {
         self.widget_state.borrow_mut()
+    }
+
+    /// 只读查询运行时托管的 `ScrollableArea` 当前视觉滚动偏移（未注册过时返回 `Vec2::ZERO`）。
+    #[must_use]
+    pub fn scroll_offset(&self, area_id: u64) -> Vec2 {
+        self.widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(area_id)
+            .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
+    }
+
+    /// 立即将指定 `ScrollableArea` 跳转至目标绝对偏移（运行时自动按当前边界夹紧）。
+    pub fn scroll_to(&mut self, area_id: u64, offset: Vec2) {
+        self.scroll_commands.push(ScrollCommand::ScrollTo {
+            id: area_id,
+            offset,
+            immediate: true,
+        });
+    }
+
+    /// 平滑滚动指定 `ScrollableArea` 至目标绝对偏移。
+    pub fn scroll_to_smooth(&mut self, area_id: u64, offset: Vec2) {
+        self.scroll_commands.push(ScrollCommand::ScrollTo {
+            id: area_id,
+            offset,
+            immediate: false,
+        });
+    }
+
+    /// 按相对增量立即推进指定 `ScrollableArea` 的滚动偏移。
+    pub fn scroll_by(&mut self, area_id: u64, delta: Vec2) {
+        self.scroll_commands.push(ScrollCommand::ScrollBy {
+            id: area_id,
+            delta,
+            immediate: true,
+        });
+    }
+
+    /// 以最小位移将内容空间内的 `target` 矩形滚入指定 `ScrollableArea` 的可见视口。
+    pub fn scroll_into_view(&mut self, area_id: u64, target: Rect) {
+        self.scroll_commands.push(ScrollCommand::ScrollIntoView {
+            id: area_id,
+            target,
+            immediate: true,
+        });
+    }
+
+    /// 立即将指定 `ScrollableArea` 的滚动偏移重置为零（例如切换页面时调用）。
+    pub fn reset_scroll(&mut self, area_id: u64) {
+        self.scroll_commands
+            .push(ScrollCommand::Reset { id: area_id });
     }
 
     /// 获取不可变借用的国际化资源包。
@@ -3177,6 +3256,30 @@ impl<'a> ViewBuilder<'a> {
             output.focusable = false;
         }
         self.collector.push(key, output);
+    }
+
+    /// 向运行时统一基础设施注册一个 [`unbound_widgets::ScrollableArea`]。
+    ///
+    /// 注册后运行时即自动提供 Win11 叠加滚动条合成、滑块拖拽、轨道翻页/跳转、平滑滚轮链与中键自动滚动。
+    /// 只读查询运行时托管的 `ScrollableArea` 当前视觉滚动偏移（未注册过时返回 `Vec2::ZERO`）。
+    #[must_use]
+    pub fn scroll_offset(&self, area_id: u64) -> Vec2 {
+        let effective_key = if !self.key_scope.is_root() && area_id != 0 {
+            self.key_scope.key(area_id)
+        } else {
+            area_id
+        };
+        self.widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(effective_key)
+            .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
+    }
+
+    pub fn register_scroll_area(&mut self, mut area: unbound_widgets::ScrollableArea) {
+        if !self.key_scope.is_root() && area.id != 0 {
+            area.id = self.key_scope.key(area.id);
+        }
+        self.collector.register_scroll_area(area);
     }
 
     /// 挂载非交互停靠预览叠加层（ADR 0037）：
@@ -6873,7 +6976,8 @@ pub struct AppRuntime<A: Application> {
     layout_initialized: bool,
     overlays: OverlayManager,
     window_content_overlay: WindowContentOverlayState,
-    scroll_regions: Vec<(u64, Rect, Vec2, bool)>,
+    scroll_areas: Vec<unbound_widgets::ScrollableArea>,
+    managed_scroll_area_ids: FxHashSet<u64>,
     auto_scroll: Option<AutoScrollSession>,
     auto_scroll_disabled: FxHashSet<u64>,
     suppress_pointer_up_button: Option<PointerButton>,
@@ -7001,7 +7105,8 @@ impl<A: Application> AppRuntime<A> {
             layout_initialized: false,
             overlays: OverlayManager::new(),
             window_content_overlay: WindowContentOverlayState::new(),
-            scroll_regions: Vec::new(),
+            scroll_areas: Vec::new(),
+            managed_scroll_area_ids: FxHashSet::default(),
             auto_scroll: None,
             auto_scroll_disabled: FxHashSet::default(),
             suppress_pointer_up_button: None,
@@ -8027,13 +8132,23 @@ impl<A: Application> AppRuntime<A> {
         self.last_pointer_down_stopped = false;
         flags = flags.merge(event.map_or(DirtyFlags::NONE, |event| self.reduce_pointer(event)));
         if button == PointerButton::Middle && !self.last_pointer_down_stopped {
+            // 对齐 Chrome：中键点击滚动条轨道时直接跳转到对应位置，不启动中键自动滚动。
+            if self.try_jump_scrollbar_track(pos) {
+                let _ = self.router.cancel();
+                self.last_pointer_down_target = None;
+                self.last_pointer_down_path.clear();
+                self.force_rebuild = true;
+                let dirty = flags.merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT);
+                self.mark(dirty);
+                return dirty;
+            }
             let tab_close_claimed = self
                 .router
                 .pick(pos)
                 .is_some_and(|hit| self.resolve_tab_middle_close_target(hit.node).is_some());
             let viewport_3d_claimed = self.viewport_3d_tracker.active_viewport().is_some();
             if !tab_close_claimed && !viewport_3d_claimed {
-                if let Some((scroll_key, _, _, _, axes)) = self.find_auto_scroll_target(pos) {
+                if let Some((area, axes)) = self.find_auto_scroll_target(pos) {
                     let _ = self.router.cancel();
                     if let Some(leave_event) = self.local_hover.clear() {
                         flags = flags.merge(self.dispatch(leave_event));
@@ -8041,7 +8156,7 @@ impl<A: Application> AppRuntime<A> {
                     self.last_pointer_down_target = None;
                     self.last_pointer_down_path.clear();
                     self.auto_scroll = Some(AutoScrollSession {
-                        scroll_key,
+                        scroll_key: area.id,
                         anchor: pos,
                         pointer: pos,
                         axes,
@@ -8211,55 +8326,62 @@ impl<A: Application> AppRuntime<A> {
                 || self.router.regions().iter().any(|r| {
                     r.layer == unbound_input::PORTAL_LAYER && r.bounds.contains_point(pos)
                 });
-        for &(scroll_key, viewport_rect, content_size, vertical) in self.scroll_regions.iter().rev()
-        {
-            let in_portal = self.node_keys.get(&scroll_key).copied().is_some_and(|id| {
-                let mut cur = id;
-                for _ in 0..MAX_BUBBLE_DEPTH {
-                    let Some(d) = self.world.get(cur) else {
-                        break;
-                    };
-                    if d.desc.has(NodeFlags::PORTAL_ROOT)
-                        || d.desc.z_index >= PORTAL_Z_BASE
-                        || self.overlays.stack().contains(d.desc.key)
-                    {
-                        return true;
+        let shift_horizontal =
+            self.current_modifiers.shift && delta.x.abs() <= 1e-4 && delta.y.abs() > 1e-4;
+        for area in self.scroll_areas.iter().rev().copied() {
+            let in_portal = area.layer == unbound_input::PORTAL_LAYER
+                || self.node_keys.get(&area.id).copied().is_some_and(|id| {
+                    let mut cur = id;
+                    for _ in 0..MAX_BUBBLE_DEPTH {
+                        let Some(d) = self.world.get(cur) else {
+                            break;
+                        };
+                        if d.desc.has(NodeFlags::PORTAL_ROOT)
+                            || d.desc.z_index >= PORTAL_Z_BASE
+                            || self.overlays.stack().contains(d.desc.key)
+                        {
+                            return true;
+                        }
+                        if d.parent == cur {
+                            break;
+                        }
+                        cur = d.parent;
                     }
-                    if d.parent == cur {
-                        break;
-                    }
-                    cur = d.parent;
-                }
-                false
-            });
+                    false
+                });
             if has_portal_layer && !in_portal {
                 continue;
             }
-            if viewport_rect.contains_point(pos) {
-                let mut desc = unbound_widgets::ScrollViewDesc::new(viewport_rect, content_size);
-                desc.axis = if vertical {
-                    unbound_widgets::ScrollAxis::Vertical
-                } else {
-                    unbound_widgets::ScrollAxis::Horizontal
-                };
-                let step_px = Vec2::new(-delta.x * 44.0, -delta.y * 44.0);
+            if !area.viewport.contains_point(pos) {
+                continue;
+            }
+            let desc = area.to_scroll_view_desc();
+            let effective_delta = if shift_horizontal && desc.axis.horizontal() {
+                Vec2::new(delta.y, 0.0)
+            } else {
+                delta
+            };
+            let step_px = Vec2::new(-effective_delta.x * 44.0, -effective_delta.y * 44.0);
+            let moved = {
                 let mut store = self.widget_state.borrow_mut();
                 let state = store.use_state_or_init::<unbound_widgets::ScrollState>(
-                    scroll_key,
+                    area.id,
                     unbound_widgets::ScrollState::new,
                 );
                 let before = state.offset();
                 state.jump_to(&desc, before + step_px);
-                if (state.offset() - before).length() > 0.01 {
-                    scroll_dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
-                    drop(store);
-                    self.force_rebuild = true;
-                    self.mark(scroll_dirty);
-                    return scroll_dirty;
-                }
-                if in_portal {
-                    return scroll_dirty;
-                }
+                (state.offset() - before).length() > 0.01
+            };
+            if moved {
+                scroll_dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                self.force_rebuild = true;
+                self.mark(scroll_dirty);
+                return scroll_dirty;
+            }
+            // 对齐 CSS `overscroll-behavior: contain` 与 Portal 模态隔离：到达边界时阻断滚动链冒泡。
+            if in_portal || area.overscroll_behavior == unbound_widgets::OverscrollBehavior::Contain
+            {
+                return scroll_dirty;
             }
         }
         // 路由器的命中路径借用 `self.router`，先物化为节点键以结束可变借用，
@@ -8758,21 +8880,16 @@ impl<A: Application> AppRuntime<A> {
         }
         if let Some(session) = self.auto_scroll {
             let found = self
-                .scroll_regions
+                .scroll_areas
                 .iter()
                 .rev()
-                .find(|(k, _, _, _)| *k == session.scroll_key)
+                .find(|area| area.id == session.scroll_key)
                 .copied();
             let mut keep_active = false;
-            if let Some((scroll_key, viewport_rect, content_size, vertical)) = found {
-                let mut desc = unbound_widgets::ScrollViewDesc::new(viewport_rect, content_size);
-                desc.axis = if vertical {
-                    unbound_widgets::ScrollAxis::Vertical
-                } else {
-                    unbound_widgets::ScrollAxis::Horizontal
-                };
+            if let Some(area) = found {
+                let desc = area.to_scroll_view_desc();
                 let axes = unbound_widgets::AutoScrollAxes::from_desc(&desc);
-                if axes.any() && !self.auto_scroll_disabled.contains(&scroll_key) {
+                if area.auto_scroll && axes.any() && !self.auto_scroll_disabled.contains(&area.id) {
                     keep_active = true;
                     if let Some(active) = self.auto_scroll.as_mut() {
                         active.axes = axes;
@@ -8788,9 +8905,11 @@ impl<A: Application> AppRuntime<A> {
                     if vel.length_squared() > 0.0 && step > 0.0 {
                         let moved = {
                             let mut store = self.widget_state.borrow_mut();
-                            store
-                                .get_mut::<unbound_widgets::ScrollState>(scroll_key)
-                                .is_some_and(|st| st.scroll_by_immediate(&desc, vel * step))
+                            let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
+                                area.id,
+                                unbound_widgets::ScrollState::new,
+                            );
+                            st.scroll_by_immediate(&desc, vel * step)
                         };
                         if moved {
                             self.force_rebuild = true;
@@ -8803,26 +8922,50 @@ impl<A: Application> AppRuntime<A> {
                 self.exit_auto_scroll();
             }
         }
-        if step > 0.0 && !self.scroll_regions.is_empty() {
-            let scrollbar_changed = {
+        if step > 0.0 && !self.scroll_areas.is_empty() {
+            let (anim_moved, scrollbar_changed) = {
                 let mut store = self.widget_state.borrow_mut();
+                let mut anim_moved = false;
                 let mut changed = false;
-                for &(scroll_key, viewport_rect, _, _) in &self.scroll_regions {
-                    if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(scroll_key) {
-                        let hovering = (self.ctx.hovered == Some(scroll_key)
-                            || self.ctx.hovered == Some(scroll_key ^ (1 << 63))
-                            || self.ctx.hovered == Some(scroll_key ^ (1 << 62))
-                            || (self.ctx.hovered.is_some()
-                                && viewport_rect.contains_point(self.ctx.pointer)))
-                            && viewport_rect.contains_point(self.ctx.pointer);
+                for area in &self.scroll_areas {
+                    if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
+                        let desc = area.to_scroll_view_desc();
+                        if st.is_animating() && st.step(&desc, step) {
+                            anim_moved = true;
+                        }
+                        let v_thumb = unbound_widgets::scrollbar_thumb_node(
+                            area.id,
+                            unbound_widgets::ScrollbarAxis::Vertical,
+                        );
+                        let v_track = unbound_widgets::scrollbar_track_node(
+                            area.id,
+                            unbound_widgets::ScrollbarAxis::Vertical,
+                        );
+                        let h_thumb = unbound_widgets::scrollbar_thumb_node(
+                            area.id,
+                            unbound_widgets::ScrollbarAxis::Horizontal,
+                        );
+                        let h_track = unbound_widgets::scrollbar_track_node(
+                            area.id,
+                            unbound_widgets::ScrollbarAxis::Horizontal,
+                        );
+                        let hovering = area.viewport.contains_point(self.ctx.pointer)
+                            && (self.ctx.hovered == Some(area.id)
+                                || self.ctx.hovered == Some(v_thumb)
+                                || self.ctx.hovered == Some(v_track)
+                                || self.ctx.hovered == Some(h_thumb)
+                                || self.ctx.hovered == Some(h_track));
                         if st.tick_scrollbar(step, hovering) {
                             changed = true;
                         }
                     }
                 }
-                changed
+                (anim_moved, changed)
             };
-            if scrollbar_changed {
+            if anim_moved {
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            } else if scrollbar_changed {
                 self.force_rebuild = true;
                 self.mark(DirtyFlags::PAINT);
             }
@@ -9022,6 +9165,7 @@ impl<A: Application> AppRuntime<A> {
         self.managed_tooltip.registered_anchors.clear();
         let active_managed_tooltip_anchor = self.managed_tooltip.visible_anchor();
         self.glyph_cache.begin_frame(self.frame_count);
+        let _ = self.flush_scroll_commands();
         let mut view = ViewBuilder {
             collector: &mut self.collector,
             ctx: view_ctx,
@@ -9294,9 +9438,19 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 获取当前帧所有活跃滚动区域的 `(scroll_key, viewport_rect, content_size, vertical)` 清单。
+    /// 返回本帧注册的全部可滚动区域（按绘制顺序排列）。
     #[must_use]
-    pub fn scroll_regions(&self) -> &[(u64, Rect, Vec2, bool)] {
-        &self.scroll_regions
+    pub fn scroll_areas(&self) -> &[unbound_widgets::ScrollableArea] {
+        &self.scroll_areas
+    }
+
+    /// 兼容视图：以旧版四元组形式返回当前可滚动区域列表。
+    #[must_use]
+    pub fn scroll_regions(&self) -> Vec<(u64, Rect, Vec2, bool)> {
+        self.scroll_areas
+            .iter()
+            .map(|a| (a.id, a.viewport, a.content_size, a.axis.vertical()))
+            .collect()
     }
 
     /// 查询当前是否处于浏览器风格鼠标中键自动滚动会话中。
@@ -9337,27 +9491,151 @@ impl<A: Application> AppRuntime<A> {
         vel.length_squared() > 0.0
     }
 
+    fn try_jump_scrollbar_track(&mut self, pos: Vec2) -> bool {
+        for area in self.scroll_areas.iter().rev().copied() {
+            if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden {
+                continue;
+            }
+            let desc = area.to_scroll_view_desc();
+            let jumped = {
+                let mut store = self.widget_state.borrow_mut();
+                let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
+                    area.id,
+                    unbound_widgets::ScrollState::new,
+                );
+                st.jump_to_track_position(&desc, pos)
+            };
+            if jumped {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn flush_scroll_commands(&mut self) -> bool {
+        if self.ctx.scroll_commands.is_empty() {
+            return false;
+        }
+        let commands = core::mem::take(&mut self.ctx.scroll_commands);
+        let mut changed = false;
+        let mut store = self.widget_state.borrow_mut();
+        for cmd in commands {
+            match cmd {
+                ScrollCommand::Reset { id } => {
+                    if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(id) {
+                        if st.offset().length_squared() > 1e-6 || st.is_animating() {
+                            let desc = self
+                                .scroll_areas
+                                .iter()
+                                .rev()
+                                .find(|a| a.id == id)
+                                .map(unbound_widgets::ScrollableArea::to_scroll_view_desc)
+                                .unwrap_or_else(|| {
+                                    unbound_widgets::ScrollViewDesc::new(Rect::ZERO, Vec2::ZERO)
+                                });
+                            st.jump_to(&desc, Vec2::ZERO);
+                            changed = true;
+                        }
+                    }
+                }
+                ScrollCommand::ScrollTo {
+                    id,
+                    offset,
+                    immediate,
+                } => {
+                    let desc = self
+                        .scroll_areas
+                        .iter()
+                        .rev()
+                        .find(|a| a.id == id)
+                        .map(unbound_widgets::ScrollableArea::to_scroll_view_desc)
+                        .unwrap_or_else(|| {
+                            let mut d = unbound_widgets::ScrollViewDesc::new(
+                                Rect::new(0.0, 0.0, 1.0, 1.0),
+                                Vec2::new(offset.x.max(0.0) + 1.0, offset.y.max(0.0) + 1.0),
+                            );
+                            d.axis = unbound_widgets::ScrollAxis::Both;
+                            d
+                        });
+                    let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
+                        id,
+                        unbound_widgets::ScrollState::new,
+                    );
+                    let before = st.offset();
+                    if immediate {
+                        st.jump_to(&desc, offset);
+                    } else {
+                        st.scroll_to(&desc, offset);
+                    }
+                    if (st.offset() - before).length_squared() > 1e-6 || st.is_animating() {
+                        changed = true;
+                    }
+                }
+                ScrollCommand::ScrollBy {
+                    id,
+                    delta,
+                    immediate,
+                } => {
+                    if let Some(area) = self.scroll_areas.iter().rev().find(|a| a.id == id) {
+                        let desc = area.to_scroll_view_desc();
+                        let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
+                            id,
+                            unbound_widgets::ScrollState::new,
+                        );
+                        let before = st.offset();
+                        if immediate {
+                            st.scroll_by_immediate(&desc, delta);
+                        } else {
+                            st.scroll_by(&desc, delta);
+                        }
+                        if (st.offset() - before).length_squared() > 1e-6 || st.is_animating() {
+                            changed = true;
+                        }
+                    }
+                }
+                ScrollCommand::ScrollIntoView {
+                    id,
+                    target,
+                    immediate,
+                } => {
+                    if let Some(area) = self.scroll_areas.iter().rev().find(|a| a.id == id) {
+                        let desc = area.to_scroll_view_desc();
+                        let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
+                            id,
+                            unbound_widgets::ScrollState::new,
+                        );
+                        if st.scroll_into_view(&desc, target) {
+                            if immediate {
+                                let t = st.target();
+                                st.jump_to(&desc, t);
+                            }
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     fn find_auto_scroll_target(
         &self,
         pos: Vec2,
-    ) -> Option<(u64, Rect, Vec2, bool, unbound_widgets::AutoScrollAxes)> {
-        for &(scroll_key, viewport_rect, content_size, vertical) in self.scroll_regions.iter().rev()
-        {
-            if self.auto_scroll_disabled.contains(&scroll_key) {
+    ) -> Option<(
+        unbound_widgets::ScrollableArea,
+        unbound_widgets::AutoScrollAxes,
+    )> {
+        for area in self.scroll_areas.iter().rev().copied() {
+            if !area.auto_scroll || self.auto_scroll_disabled.contains(&area.id) {
                 continue;
             }
-            if !viewport_rect.contains_point(pos) {
+            if !area.viewport.contains_point(pos) {
                 continue;
             }
-            let mut desc = unbound_widgets::ScrollViewDesc::new(viewport_rect, content_size);
-            desc.axis = if vertical {
-                unbound_widgets::ScrollAxis::Vertical
-            } else {
-                unbound_widgets::ScrollAxis::Horizontal
-            };
+            let desc = area.to_scroll_view_desc();
             let axes = unbound_widgets::AutoScrollAxes::from_desc(&desc);
             if axes.any() {
-                return Some((scroll_key, viewport_rect, content_size, vertical, axes));
+                return Some((area, axes));
             }
         }
         None
@@ -10167,7 +10445,7 @@ impl<A: Application> AppRuntime<A> {
         }
 
         self.mounted_widgets.clear();
-        self.scroll_regions.clear();
+        self.scroll_areas.clear();
         self.active_context_menus.clear();
         self.viewport_3d_nodes.clear();
         self.viewport_3d_last_entries.clear();
@@ -11201,12 +11479,15 @@ impl<A: Application> AppRuntime<A> {
 
                     // 内容高度超过视口时注册滚轮区域并复用持久化 `ScrollState` 按需显隐右侧细滚动条。
                     if *content_height > desc.rect.height() && desc.rect.height() > 0.0 {
-                        self.scroll_regions.push((
-                            entry.key,
-                            desc.rect,
-                            Vec2::new(desc.rect.width(), *content_height),
-                            true,
-                        ));
+                        self.scroll_areas.push(
+                            unbound_widgets::ScrollableArea::vertical(
+                                entry.key,
+                                desc.rect,
+                                *content_height,
+                            )
+                            .with_z(desc.z.saturating_add(5))
+                            .with_synthesize_scrollbar(false),
+                        );
                         let mut sb_desc = scroll_desc;
                         sb_desc.axis = unbound_widgets::ScrollAxis::Vertical;
                         sb_desc.z = desc.z.saturating_add(5);
@@ -12221,8 +12502,24 @@ impl<A: Application> AppRuntime<A> {
                         st.reveal_scrollbar();
                         st.clone()
                     };
-                    self.scroll_regions
-                        .push((*scroll_key, rect, content_size, *vertical));
+                    let sv_layer = if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+                        unbound_input::PORTAL_LAYER
+                    } else {
+                        unbound_widgets::scroll::SCROLL_LAYER
+                    };
+                    let sv_area = if *vertical {
+                        unbound_widgets::ScrollableArea::vertical(*scroll_key, rect, content_size.y)
+                    } else {
+                        unbound_widgets::ScrollableArea::horizontal(
+                            *scroll_key,
+                            rect,
+                            content_size.x,
+                        )
+                    }
+                    .with_z(scroll_desc.z.saturating_add(1))
+                    .with_layer(sv_layer)
+                    .with_synthesize_scrollbar(false);
+                    self.scroll_areas.push(sv_area);
                     let mut sv_out = unbound_widgets::emit_scroll_view(
                         *scroll_key,
                         &scroll_desc,
@@ -12373,6 +12670,69 @@ impl<A: Application> AppRuntime<A> {
                 self.collector.focus_order.truncate(focus_before);
             }
         }
+        // 统一收口本帧全部 `ScrollableArea`（涵盖 `WidgetOutput`、壳层显式注册与声明式容器）。
+        let collected_areas = self.collector.take_scroll_areas();
+        for area in collected_areas {
+            if let Some(existing) = self.scroll_areas.iter_mut().find(|a| a.id == area.id) {
+                *existing = area;
+            } else {
+                self.scroll_areas.push(area);
+            }
+        }
+        if self.flush_scroll_commands() {
+            self.force_rebuild = true;
+        }
+        // 自动边界 Clamp + 惰性回收消失的区域 + 统一合成 Win11 叠加滚动条。
+        let mut active_ids = FxHashSet::default();
+        let mut clamped_any = false;
+        let areas_snapshot = self.scroll_areas.clone();
+        for area in &areas_snapshot {
+            active_ids.insert(area.id);
+            self.managed_scroll_area_ids.insert(area.id);
+            let desc = area.to_scroll_view_desc();
+            let state_snapshot = {
+                let mut store = self.widget_state.borrow_mut();
+                let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
+                    area.id,
+                    unbound_widgets::ScrollState::new,
+                );
+                if st.clamp_to(&desc) {
+                    clamped_any = true;
+                }
+                st.clone()
+            };
+            if area.synthesize_scrollbar {
+                let bars = unbound_widgets::synthesize_scrollable_area_scrollbars(
+                    area,
+                    &state_snapshot,
+                    self.ctx.hovered,
+                    self.ctx.pressed,
+                    self.ctx.pointer,
+                );
+                for bar in bars {
+                    bar.push_into(&mut self.collector, area.id);
+                }
+            }
+        }
+        if clamped_any {
+            self.force_rebuild = true;
+        }
+        let stale_ids: Vec<u64> = self
+            .managed_scroll_area_ids
+            .iter()
+            .copied()
+            .filter(|id| !active_ids.contains(id))
+            .collect();
+        if !stale_ids.is_empty() {
+            let mut store = self.widget_state.borrow_mut();
+            for stale_id in stale_ids {
+                self.managed_scroll_area_ids.remove(&stale_id);
+                if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(stale_id) {
+                    let zero = unbound_widgets::ScrollViewDesc::new(Rect::ZERO, Vec2::ZERO);
+                    st.jump_to(&zero, Vec2::ZERO);
+                }
+            }
+        }
         if let Some(session) = self.auto_scroll {
             let anchor_out = unbound_widgets::build_auto_scroll_anchor_output(
                 session.anchor,
@@ -12404,29 +12764,53 @@ impl<A: Application> AppRuntime<A> {
                 click_count,
             } => {
                 if button == PointerButton::Left {
-                    for &(scroll_key, viewport_rect, content_size, vertical) in
-                        self.scroll_regions.iter().rev()
-                    {
-                        let mut desc =
-                            unbound_widgets::ScrollViewDesc::new(viewport_rect, content_size);
-                        desc.axis = if vertical {
-                            unbound_widgets::ScrollAxis::Vertical
-                        } else {
-                            unbound_widgets::ScrollAxis::Horizontal
-                        };
-                        let on_scrollbar = (vertical
-                            && content_size.y > viewport_rect.height()
+                    if self.current_modifiers.shift && self.try_jump_scrollbar_track(position) {
+                        self.last_pointer_down_target = None;
+                        self.active_split_drag = None;
+                        self.last_pointer_down_path.clear();
+                        self.force_rebuild = true;
+                        let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                        self.mark(dirty);
+                        return dirty;
+                    }
+                    for area in self.scroll_areas.iter().rev().copied() {
+                        if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden
+                        {
+                            continue;
+                        }
+                        let desc = area.to_scroll_view_desc();
+                        let max = desc.max_offset();
+                        let v_thumb = unbound_widgets::scrollbar_thumb_node(
+                            area.id,
+                            unbound_widgets::ScrollbarAxis::Vertical,
+                        );
+                        let v_track = unbound_widgets::scrollbar_track_node(
+                            area.id,
+                            unbound_widgets::ScrollbarAxis::Vertical,
+                        );
+                        let h_thumb = unbound_widgets::scrollbar_thumb_node(
+                            area.id,
+                            unbound_widgets::ScrollbarAxis::Horizontal,
+                        );
+                        let h_track = unbound_widgets::scrollbar_track_node(
+                            area.id,
+                            unbound_widgets::ScrollbarAxis::Horizontal,
+                        );
+                        let on_scrollbar = (desc.axis.vertical()
+                            && max.y > 0.0
                             && desc.track_rect(false).contains_point(position))
-                            || (!vertical
-                                && content_size.x > viewport_rect.width()
+                            || (desc.axis.horizontal()
+                                && max.x > 0.0
                                 && desc.track_rect(true).contains_point(position))
-                            || target == Some(scroll_key ^ (1 << 63))
-                            || target == Some(scroll_key ^ (1 << 62));
+                            || target == Some(v_thumb)
+                            || target == Some(v_track)
+                            || target == Some(h_thumb)
+                            || target == Some(h_track);
                         if on_scrollbar {
                             let handled = {
                                 let mut store = self.widget_state.borrow_mut();
                                 let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
-                                    scroll_key,
+                                    area.id,
                                     unbound_widgets::ScrollState::new,
                                 );
                                 let changed = st.reduce_pointer(
@@ -12503,20 +12887,11 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 delta,
             } => {
-                for &(scroll_key, viewport_rect, content_size, vertical) in
-                    self.scroll_regions.iter().rev()
-                {
-                    let mut desc =
-                        unbound_widgets::ScrollViewDesc::new(viewport_rect, content_size);
-                    desc.axis = if vertical {
-                        unbound_widgets::ScrollAxis::Vertical
-                    } else {
-                        unbound_widgets::ScrollAxis::Horizontal
-                    };
+                for area in self.scroll_areas.iter().rev().copied() {
+                    let desc = area.to_scroll_view_desc();
                     let dragged = {
                         let mut store = self.widget_state.borrow_mut();
-                        if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(scroll_key)
-                        {
+                        if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
                             st.reduce_pointer(
                                 &desc,
                                 unbound_widgets::ScrollPointerEvent::Drag(position),
@@ -12557,18 +12932,10 @@ impl<A: Application> AppRuntime<A> {
                 button,
             } => {
                 let mut scroll_released = false;
-                for &(scroll_key, viewport_rect, content_size, vertical) in
-                    self.scroll_regions.iter().rev()
-                {
-                    let mut desc =
-                        unbound_widgets::ScrollViewDesc::new(viewport_rect, content_size);
-                    desc.axis = if vertical {
-                        unbound_widgets::ScrollAxis::Vertical
-                    } else {
-                        unbound_widgets::ScrollAxis::Horizontal
-                    };
+                for area in self.scroll_areas.iter().rev().copied() {
+                    let desc = area.to_scroll_view_desc();
                     let mut store = self.widget_state.borrow_mut();
-                    if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(scroll_key) {
+                    if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
                         if st.reduce_pointer(&desc, unbound_widgets::ScrollPointerEvent::Release) {
                             scroll_released = true;
                         }
@@ -17328,5 +17695,178 @@ mod tests {
             .primitives
             .iter()
             .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48));
+    }
+
+    #[test]
+    fn scrollable_area_register_synthesizes_scrollbar_and_supports_chrome_interactions() {
+        struct AreaApp {
+            content_h: f32,
+            content_w: f32,
+            last_offset: Vec2,
+            cmd_scroll_to: Option<Vec2>,
+            cmd_reset: bool,
+        }
+        impl Application for AreaApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let Some(target) = self.cmd_scroll_to.take() {
+                    ctx.scroll_to(7001, target);
+                }
+                if self.cmd_reset {
+                    self.cmd_reset = false;
+                    ctx.reset_scroll(7001);
+                }
+                EventOutcome::new(DirtyFlags::LAYOUT)
+            }
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+                self.last_offset = view.scroll_offset(7001);
+                view.register_scroll_area(
+                    unbound_widgets::ScrollableArea::both(
+                        7001,
+                        Rect::new(0.0, 0.0, 300.0, 200.0),
+                        Vec2::new(self.content_w, self.content_h),
+                    )
+                    .with_z(20),
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            AreaApp {
+                content_h: 1200.0,
+                content_w: 900.0,
+                last_offset: Vec2::ZERO,
+                cmd_scroll_to: None,
+                cmd_reset: false,
+            },
+            Vec2::new(400.0, 300.0),
+        );
+        let frame = rt.frame(0.0);
+        // 统一基础设施自动合成了垂直+水平叠加滚动条图元与命中区。
+        assert!(
+            frame.primitives >= 4,
+            "expected synthesized vertical + horizontal overlay scrollbars"
+        );
+        assert_eq!(rt.scroll_areas().len(), 1);
+
+        // 1. Shift + 滚轮自动转为水平滚动（对齐 Chrome）。
+        rt.set_modifiers(Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        });
+        rt.wheel(Vec2::new(100.0, 100.0), Vec2::new(0.0, -2.0));
+        let _ = rt.frame(0.016);
+        assert!(
+            rt.app().last_offset.x > 10.0,
+            "Shift+Wheel must scroll horizontally on horizontal-capable ScrollableArea"
+        );
+        rt.set_modifiers(Modifiers::default());
+
+        // 2. 中键点击滚动条轨道直接跳转，不启动自动滚动（对齐 Chrome）。
+        let track_pt = Vec2::new(294.0, 150.0);
+        rt.pointer_down(track_pt, PointerButton::Middle);
+        assert!(
+            !rt.is_auto_scrolling(),
+            "middle-click on scrollbar track must jump instead of starting auto-scroll"
+        );
+        let _ = rt.frame(0.032);
+        assert!(rt.app().last_offset.y > 200.0);
+
+        // 3. 中键点击内容区启动自动滚动并驱动 ScrollableArea 推进。
+        let y_before = rt.app().last_offset.y;
+        rt.pointer_down(Vec2::new(100.0, 100.0), PointerButton::Middle);
+        assert!(rt.is_auto_scrolling());
+        rt.pointer_move(Vec2::new(100.0, 160.0));
+        rt.tick(0.1);
+        let _ = rt.frame(0.15);
+        assert!(rt.app().last_offset.y > y_before);
+        rt.pointer_up(Vec2::new(100.0, 160.0), PointerButton::Middle);
+        assert!(!rt.is_auto_scrolling());
+
+        // 4. 内容收缩时自动 Clamp 越界偏移。
+        rt.application_mut().content_h = 250.0;
+        let _ = rt.frame(0.2);
+        let _ = rt.frame(0.216);
+        assert!(
+            rt.app().last_offset.y <= 50.5,
+            "offset must be clamped to new max_scroll=50, got {}",
+            rt.app().last_offset.y
+        );
+    }
+
+    #[test]
+    fn scrollable_area_scroll_chaining_and_overscroll_contain() {
+        struct NestedApp {
+            inner_behavior: unbound_widgets::OverscrollBehavior,
+            inner_content_h: f32,
+            outer_y: f32,
+            inner_y: f32,
+        }
+        impl Application for NestedApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+                self.outer_y = view.scroll_offset(8001).y;
+                self.inner_y = view.scroll_offset(8002).y;
+                view.register_scroll_area(unbound_widgets::ScrollableArea::vertical(
+                    8001,
+                    Rect::new(0.0, 0.0, 400.0, 300.0),
+                    1500.0,
+                ));
+                view.register_scroll_area(
+                    unbound_widgets::ScrollableArea::vertical(
+                        8002,
+                        Rect::new(20.0, 20.0, 200.0, 120.0),
+                        self.inner_content_h,
+                    )
+                    .with_overscroll_behavior(self.inner_behavior),
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            NestedApp {
+                inner_behavior: unbound_widgets::OverscrollBehavior::Auto,
+                inner_content_h: 120.0, // 未溢出
+                outer_y: 0.0,
+                inner_y: 0.0,
+            },
+            Vec2::new(400.0, 300.0),
+        );
+        let _ = rt.frame(0.0);
+
+        // 内层未溢出时：中键自动滚动自动穿透至外层可滚动区域。
+        rt.pointer_down(Vec2::new(60.0, 60.0), PointerButton::Middle);
+        assert!(rt.is_auto_scrolling());
+        rt.pointer_move(Vec2::new(60.0, 130.0));
+        rt.tick(0.1);
+        let _ = rt.frame(0.1);
+        assert!(rt.app().outer_y > 0.0);
+        rt.pointer_up(Vec2::new(60.0, 130.0), PointerButton::Middle);
+
+        // 内层设为 OverscrollBehavior::Contain 时，滚轮触顶不冒泡给外层。
+        rt.application_mut().inner_behavior = unbound_widgets::OverscrollBehavior::Contain;
+        let _ = rt.frame(0.12);
+        let outer_before = rt.app().outer_y;
+        rt.wheel(Vec2::new(60.0, 60.0), Vec2::new(0.0, 2.0));
+        let _ = rt.frame(0.14);
+        assert!(
+            (rt.app().outer_y - outer_before).abs() < 0.01,
+            "OverscrollBehavior::Contain must block wheel chaining to outer area"
+        );
     }
 }

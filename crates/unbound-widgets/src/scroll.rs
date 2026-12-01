@@ -75,11 +75,11 @@ pub enum ScrollAxis {
 }
 
 impl ScrollAxis {
-    fn vertical(self) -> bool {
+    pub const fn vertical(self) -> bool {
         matches!(self, Self::Vertical | Self::Both)
     }
 
-    fn horizontal(self) -> bool {
+    pub const fn horizontal(self) -> bool {
         matches!(self, Self::Horizontal | Self::Both)
     }
 }
@@ -160,6 +160,190 @@ fn visible_thumb_rect(thumb: Rect, width: f32, horizontal: bool, expanded: bool)
             (thumb.max().x - SCROLLBAR_EDGE_INSET - visible).max(thumb.origin.x)
         };
         Rect::new(x, thumb.origin.y, visible, thumb.size.y)
+    }
+}
+
+/// 嵌套可滚动区域触及边界时的滚轮链策略（对齐 CSS `overscroll-behavior` 与 Chromium Blink）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum OverscrollBehavior {
+    /// 默认行为：当前区域已触及边界或该轴不可滚时，将未消费的滚轮增量冒泡给外层 `ScrollableArea`。
+    #[default]
+    Auto,
+    /// 阻断滚轮链：即使已触及边界也不向外层 `ScrollableArea` 冒泡。
+    Contain,
+}
+
+/// 框架级统一可滚动区域描述（参照 Chromium Blink `ScrollableArea` / ADR-0056）。
+///
+/// 任意复合控件（经 `WidgetOutput.scroll_areas`）或应用壳层（经 `SceneCollector::register_scroll_area`）
+/// 声明此结构后，运行时即自动接管其滚动偏移单一事实源、Win11 叠加滚动条合成、滑块拖拽、
+/// 轨道翻页/跳转、平滑滚轮链与全仓中键自动滚动。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ScrollableArea {
+    /// 稳定区域键（同时作为运行时 `ScrollState` 存储键与滚动条命中所有者键）。
+    pub id: u64,
+    /// 可滚动视口矩形（不含固定表头或页脚）。
+    pub viewport: Rect,
+    /// 完整可滚动内容尺寸。
+    pub content_size: Vec2,
+    /// 允许滚动的坐标轴。
+    pub axis: ScrollAxis,
+    /// 叠加滚动条显示策略。
+    pub scrollbar_visibility: ScrollBarVisibility,
+    /// 是否允许中键自动滚动（默认 `true`）。
+    pub auto_scroll: bool,
+    /// 嵌套滚轮链策略（默认 `OverscrollBehavior::Auto`）。
+    pub overscroll_behavior: OverscrollBehavior,
+    /// 叠加滚动条合成层级（绘制于视口内容之上）。
+    pub z: u16,
+    /// 叠加滚动条命中层（默认 `SCROLL_LAYER`）。
+    pub layer: u8,
+    /// 可选外层裁剪节点索引（`CLIP_NONE` 表示不额外裁剪）。
+    pub clip_idx: u32,
+    /// 是否由运行时自动合成叠加滚动条图元与热区（离线路径已自行发射滚动条的控件设为 `false`）。
+    pub synthesize_scrollbar: bool,
+}
+
+impl ScrollableArea {
+    /// 创建垂直可滚动区域描述（默认开启按需叠加滚动条与中键自动滚动，由运行时合成滚动条）。
+    #[must_use]
+    pub const fn vertical(id: u64, viewport: Rect, content_height: f32) -> Self {
+        Self {
+            id,
+            viewport,
+            content_size: Vec2::new(viewport.size.x, content_height),
+            axis: ScrollAxis::Vertical,
+            scrollbar_visibility: ScrollBarVisibility::Auto,
+            auto_scroll: true,
+            overscroll_behavior: OverscrollBehavior::Auto,
+            z: 0,
+            layer: SCROLL_LAYER,
+            clip_idx: unbound_gpu::CLIP_NONE,
+            synthesize_scrollbar: true,
+        }
+    }
+
+    /// 创建水平可滚动区域描述。
+    #[must_use]
+    pub const fn horizontal(id: u64, viewport: Rect, content_width: f32) -> Self {
+        Self {
+            id,
+            viewport,
+            content_size: Vec2::new(content_width, viewport.size.y),
+            axis: ScrollAxis::Horizontal,
+            scrollbar_visibility: ScrollBarVisibility::Auto,
+            auto_scroll: true,
+            overscroll_behavior: OverscrollBehavior::Auto,
+            z: 0,
+            layer: SCROLL_LAYER,
+            clip_idx: unbound_gpu::CLIP_NONE,
+            synthesize_scrollbar: true,
+        }
+    }
+
+    /// 创建双轴可滚动区域描述。
+    #[must_use]
+    pub const fn both(id: u64, viewport: Rect, content_size: Vec2) -> Self {
+        Self {
+            id,
+            viewport,
+            content_size,
+            axis: ScrollAxis::Both,
+            scrollbar_visibility: ScrollBarVisibility::Auto,
+            auto_scroll: true,
+            overscroll_behavior: OverscrollBehavior::Auto,
+            z: 0,
+            layer: SCROLL_LAYER,
+            clip_idx: unbound_gpu::CLIP_NONE,
+            synthesize_scrollbar: true,
+        }
+    }
+
+    /// 设置滚动条可见策略。
+    #[must_use]
+    pub const fn with_visibility(mut self, visibility: ScrollBarVisibility) -> Self {
+        self.scrollbar_visibility = visibility;
+        self
+    }
+
+    /// 设置是否允许中键自动滚动。
+    #[must_use]
+    pub const fn with_auto_scroll(mut self, enabled: bool) -> Self {
+        self.auto_scroll = enabled;
+        self
+    }
+
+    /// 设置嵌套滚轮链策略。
+    #[must_use]
+    pub const fn with_overscroll_behavior(mut self, behavior: OverscrollBehavior) -> Self {
+        self.overscroll_behavior = behavior;
+        self
+    }
+
+    /// 设置滚动条绘制深度。
+    #[must_use]
+    pub const fn with_z(mut self, z: u16) -> Self {
+        self.z = z;
+        self
+    }
+
+    /// 设置命中层。
+    #[must_use]
+    pub const fn with_layer(mut self, layer: u8) -> Self {
+        self.layer = layer;
+        self
+    }
+
+    /// 设置外层裁剪索引。
+    #[must_use]
+    pub const fn with_clip_idx(mut self, clip_idx: u32) -> Self {
+        self.clip_idx = clip_idx;
+        self
+    }
+
+    /// 设置是否由运行时自动合成叠加滚动条。
+    #[must_use]
+    pub const fn with_synthesize_scrollbar(mut self, synthesize: bool) -> Self {
+        self.synthesize_scrollbar = synthesize;
+        self
+    }
+
+    /// 从既有 [`ScrollBarDesc`] 推导可滚动区域描述（默认 `synthesize_scrollbar = false`，供离线自绘滚动条的复合控件注册运行时交互）。
+    #[must_use]
+    pub const fn from_scrollbar_desc(id: u64, bar: &ScrollBarDesc) -> Self {
+        let (axis, content_size) = match bar.axis {
+            ScrollbarAxis::Vertical => (
+                ScrollAxis::Vertical,
+                Vec2::new(bar.viewport_rect.size.x, bar.content_extent),
+            ),
+            ScrollbarAxis::Horizontal => (
+                ScrollAxis::Horizontal,
+                Vec2::new(bar.content_extent, bar.viewport_rect.size.y),
+            ),
+        };
+        Self {
+            id,
+            viewport: bar.viewport_rect,
+            content_size,
+            axis,
+            scrollbar_visibility: bar.visibility,
+            auto_scroll: !bar.disabled,
+            overscroll_behavior: OverscrollBehavior::Auto,
+            z: bar.z,
+            layer: bar.layer,
+            clip_idx: unbound_gpu::CLIP_NONE,
+            synthesize_scrollbar: false,
+        }
+    }
+
+    /// 转换为等效的 [`ScrollViewDesc`]，用于复用边界计算、滚动条几何与拖拽数学。
+    #[must_use]
+    pub fn to_scroll_view_desc(&self) -> ScrollViewDesc {
+        let mut desc = ScrollViewDesc::new(self.viewport, self.content_size);
+        desc.axis = self.axis;
+        desc.z = self.z;
+        desc.scrollbar_visibility = self.scrollbar_visibility;
+        desc
     }
 }
 
@@ -751,6 +935,77 @@ impl ScrollState {
         self.reveal_scrollbar();
     }
 
+    /// 将当前偏移量与弹簧目标夹紧至最新视口与内容边界（窗口缩放或内容收缩后调用）。
+    ///
+    /// 返回视觉偏移是否发生实质变化。
+    pub fn clamp_to(&mut self, desc: &ScrollViewDesc) -> bool {
+        let clamped_offset = desc.clamp_offset(self.offset);
+        let clamped_target = desc.clamp_offset(self.target());
+        let changed = (clamped_offset - self.offset).length_squared() > 1e-6;
+        if changed || (clamped_target - self.target()).length_squared() > 1e-6 {
+            self.offset = clamped_offset;
+            self.spring.x.value = clamped_offset.x;
+            self.spring.y.value = clamped_offset.y;
+            self.spring.x.target = clamped_target.x;
+            self.spring.y.target = clamped_target.y;
+            if changed {
+                self.spring.x.velocity = 0.0;
+                self.spring.y.velocity = 0.0;
+            }
+        }
+        changed
+    }
+
+    /// 中键或 `Shift + 左键` 点击滚动条轨道时，直接将滑块中心跳转至点击位置（对齐 Chrome 滚动条）。
+    ///
+    /// 返回是否命中滚动条轨道并处理了跳转。
+    pub fn jump_to_track_position(&mut self, desc: &ScrollViewDesc, point: Vec2) -> bool {
+        if desc.scrollbar_visibility == ScrollBarVisibility::Hidden {
+            return false;
+        }
+        let max = desc.max_offset();
+        let axes = [
+            (ScrollbarAxis::Vertical, desc.axis.vertical() && max.y > 0.0),
+            (
+                ScrollbarAxis::Horizontal,
+                desc.axis.horizontal() && max.x > 0.0,
+            ),
+        ];
+        for (axis, enabled) in axes {
+            if !enabled {
+                continue;
+            }
+            let bar = desc.scrollbar_desc(self.offset, axis);
+            let track = bar.track_rect();
+            if !track.contains_point(point) {
+                continue;
+            }
+            let thumb = bar.thumb_rect();
+            let (track_origin, track_len, thumb_len, cursor, max_axis) = if axis.horizontal() {
+                (track.origin.x, track.width(), thumb.width(), point.x, max.x)
+            } else {
+                (
+                    track.origin.y,
+                    track.height(),
+                    thumb.height(),
+                    point.y,
+                    max.y,
+                )
+            };
+            let travel = (track_len - thumb_len).max(1.0);
+            let ratio = ((cursor - track_origin - thumb_len * 0.5) / travel).clamp(0.0, 1.0);
+            let mut next = self.offset;
+            if axis.horizontal() {
+                next.x = ratio * max_axis;
+            } else {
+                next.y = ratio * max_axis;
+            }
+            self.jump_to(desc, next);
+            return true;
+        }
+        false
+    }
+
     /// 滚动条不透明度（`0..=1`）。
     #[must_use]
     pub fn scrollbar_opacity(&self) -> f32 {
@@ -1120,11 +1375,26 @@ pub fn emit_scroll_view(
         transform.flags = unbound_gpu::data::TransformFlags::ANIMATED.bits();
     }
 
+    let mut scroll_areas = smallvec::SmallVec::new();
+    scroll_areas.push(ScrollableArea {
+        id: node,
+        viewport: desc.rect,
+        content_size: desc.content_size,
+        axis: desc.axis,
+        scrollbar_visibility: desc.scrollbar_visibility,
+        auto_scroll: true,
+        overscroll_behavior: OverscrollBehavior::Auto,
+        z: desc.z.saturating_add(1),
+        layer: SCROLL_LAYER,
+        clip_idx: unbound_gpu::CLIP_NONE,
+        synthesize_scrollbar: false,
+    });
     ScrollViewOutput {
         output: WidgetOutput {
             primitives,
             payloads: Vec::new(),
             hit,
+            scroll_areas,
             a11y: Some(a11y),
             focusable: false,
             ..Default::default()
@@ -1133,6 +1403,66 @@ pub fn emit_scroll_view(
         transform,
         hits,
     }
+}
+
+/// 为任意 [`ScrollableArea`] 统一合成 Win11 叠加滚动条（垂直、水平或双轴）。
+///
+/// 供 `AppRuntime` 场景收尾阶段与离线单测 / WinUI 3 Parity 共同复用，确保全仓滚动条视觉与命中区唯一同源。
+#[must_use]
+pub fn synthesize_scrollable_area_scrollbars(
+    desc: &ScrollableArea,
+    state: &ScrollState,
+    hovered: Option<u64>,
+    pressed: Option<u64>,
+    pointer: Vec2,
+) -> Vec<ScrollBarOutput> {
+    if desc.scrollbar_visibility == ScrollBarVisibility::Hidden {
+        return Vec::new();
+    }
+    let view_desc = desc.to_scroll_view_desc();
+    let max = view_desc.max_offset();
+    let mut outputs = Vec::new();
+    let axes = [
+        (ScrollbarAxis::Vertical, desc.axis.vertical() && max.y > 0.0),
+        (
+            ScrollbarAxis::Horizontal,
+            desc.axis.horizontal() && max.x > 0.0,
+        ),
+    ];
+    for (axis, enabled) in axes {
+        if !enabled {
+            continue;
+        }
+        let thumb_node = scrollbar_thumb_node(desc.id, axis);
+        let track_node = scrollbar_track_node(desc.id, axis);
+        let mut bar = view_desc.scrollbar_desc(state.offset(), axis);
+        bar.layer = desc.layer;
+        let pointer_on_bar = bar.track_rect().contains_point(pointer);
+        let axis_dragging = state.dragging() == Some(axis);
+        let is_hovered =
+            hovered == Some(thumb_node) || hovered == Some(track_node) || pointer_on_bar;
+        let is_pressed = pressed == Some(thumb_node) || axis_dragging;
+        bar.hovered = is_hovered;
+        bar.dragging = is_pressed;
+        if desc.scrollbar_visibility == ScrollBarVisibility::Auto {
+            let idle_or_revealed = if is_hovered || is_pressed {
+                SCROLLBAR_EXPANDED_OPACITY
+            } else {
+                SCROLLBAR_IDLE_OPACITY.max(state.scrollbar_opacity())
+            };
+            bar.opacity_override = Some(idle_or_revealed);
+        }
+        let mut bar_out = emit_scrollbar(desc.id, &bar);
+        if desc.clip_idx != unbound_gpu::CLIP_NONE {
+            for primitive in &mut bar_out.output.primitives {
+                primitive.clip_idx = desc.clip_idx;
+            }
+        }
+        if !bar_out.is_empty() {
+            outputs.push(bar_out);
+        }
+    }
+    outputs
 }
 
 /// 单帧之后虚拟列表窗口的状态。
@@ -1575,7 +1905,6 @@ impl SmoothWheel2D {
         moving_x || moving_y
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // 浏览器风格鼠标中键自动滚动（Middle-Mouse Auto-Scroll）

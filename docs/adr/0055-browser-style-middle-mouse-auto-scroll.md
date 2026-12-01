@@ -1,6 +1,6 @@
 # 55. 浏览器风格鼠标中键自动滚动（Middle-Mouse Auto-Scroll）
 
-- **Status**: accepted
+- **Status**: accepted（目标范围已由 ADR-0056 演进扩展至全仓统一 `ScrollableArea` 基础设施）
 
 ## 背景
 

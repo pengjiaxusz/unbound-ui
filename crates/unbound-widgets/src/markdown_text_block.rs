@@ -1301,6 +1301,7 @@ pub fn emit_markdown_text_block(
                 .with_cursor(CursorKind::Text)
         }),
         sub_hits: smallvec::SmallVec::new(),
+        scroll_areas: smallvec::SmallVec::new(),
         a11y: Some(a11y),
         sub_a11y: smallvec::SmallVec::new(),
         focusable: !control.disabled,

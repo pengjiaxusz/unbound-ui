@@ -1434,7 +1434,13 @@ pub fn emit_tree_scrollbar(
         || (!control.disabled
             && matches!(control.phase, PointerPhase::Hovered | PointerPhase::Pressed));
     bar.disabled = control.disabled;
-    emit_scrollbar(node, &bar)
+    let mut out = emit_scrollbar(node, &bar);
+    out.output
+        .scroll_areas
+        .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
+            node, &bar,
+        ));
+    out
 }
 
 #[cfg(test)]

@@ -801,6 +801,10 @@ pub fn emit_generic_data_table(
         focusable: !control.disabled,
         ..Default::default()
     };
+    out.scroll_areas
+        .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
+            node, &bar,
+        ));
     if !control.disabled {
         for hit in bar_out.hits {
             out.sub_hits.push(hit);

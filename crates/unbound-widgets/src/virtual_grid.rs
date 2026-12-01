@@ -619,6 +619,10 @@ pub fn emit_virtual_grid(
         focusable: !control.disabled,
         ..Default::default()
     };
+    out.scroll_areas
+        .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
+            node, &bar,
+        ));
 
     // 仅为可见单元格注册子控件命中区域与无障碍 Cell 节点，严格维持 O(visible) 零节点泄漏。
     if !control.disabled {

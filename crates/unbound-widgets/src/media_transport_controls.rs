@@ -899,6 +899,7 @@ pub fn emit_media_progress_bar(
                 .with_cursor(cursor)
         }),
         sub_hits: smallvec::SmallVec::new(),
+        scroll_areas: smallvec::SmallVec::new(),
         a11y: Some(a11y),
         sub_a11y: smallvec::SmallVec::new(),
         focusable: !control.disabled,
@@ -1474,6 +1475,7 @@ pub fn emit_media_transport_controls(
                 .with_cursor(CursorKind::Default)
         }),
         sub_hits: smallvec::SmallVec::new(),
+        scroll_areas: smallvec::SmallVec::new(),
         a11y: Some(
             A11yNode::new(Role::Toolbar, desc.label.clone(), desc.rect)
                 .with_description(format!(
