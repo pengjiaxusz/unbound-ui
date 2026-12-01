@@ -13,6 +13,7 @@ pub mod error;
 pub mod events;
 pub mod history;
 pub mod id;
+pub mod live_tab_drag;
 pub mod persistence;
 pub mod policy;
 pub mod transaction;
@@ -51,6 +52,10 @@ pub use history::{
     DEFAULT_CLOSED_HISTORY_LIMIT,
 };
 pub use id::{ContentId, IdGenerator, NodeId, SlotId, WindowId};
+pub use live_tab_drag::{
+    LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase, LiveTabDragSession,
+    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, DEFAULT_TAB_REATTACH_MARGIN_DP,
+};
 pub use persistence::{
     clamp_window_to_work_areas, restore_session_tolerant, PrimaryClosePolicy,
     RestoredWindowSession, RestoredWorkspaceSession, SessionRestoreError, SkippedCorruptedPage,
