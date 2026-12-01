@@ -563,6 +563,12 @@ impl DirectWriteRasterizer {
         }
         for family in candidates {
             if let Some(face) = self.find_face_in_family(key, family) {
+                if std::env::var_os("UNBOUND_TEXT_DIAG").is_some() {
+                    eprintln!(
+                        "[dw-face] req={:?} w={} italic={} -> matched={:?}",
+                        key.family, key.weight, key.italic, family
+                    );
+                }
                 return Some(face);
             }
         }
