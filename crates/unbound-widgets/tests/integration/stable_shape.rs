@@ -115,6 +115,13 @@ const INERT_BY_DESIGN: &[WidgetCatalogId] = &[
     WidgetCatalogId::Watermark,
     WidgetCatalogId::Wrap,
     WidgetCatalogId::AppBarSeparator,
+    WidgetCatalogId::Grid,
+    WidgetCatalogId::Canvas,
+    WidgetCatalogId::RelativePanel,
+    WidgetCatalogId::VariableSizedWrapGrid,
+    WidgetCatalogId::Viewbox,
+    WidgetCatalogId::ContentPresenter,
+    WidgetCatalogId::TwoPaneView,
 ];
 
 /// 在测试 crate 中镜像的编译期门禁：无通配符的详尽 `match`。
@@ -260,6 +267,13 @@ fn component_name(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::Viewport3D => "viewport_3d",
         WidgetCatalogId::SettingsCard => "settings_card",
         WidgetCatalogId::SettingsExpander => "settings_expander",
+        WidgetCatalogId::Grid => "grid_panel",
+        WidgetCatalogId::Canvas => "canvas_panel",
+        WidgetCatalogId::RelativePanel => "relative_panel",
+        WidgetCatalogId::VariableSizedWrapGrid => "variable_sized_wrap_grid",
+        WidgetCatalogId::Viewbox => "viewbox",
+        WidgetCatalogId::ContentPresenter => "content_presenter",
+        WidgetCatalogId::TwoPaneView => "two_pane_view",
     }
 }
 
@@ -338,7 +352,7 @@ fn the_probe_covers_every_component() {
     );
     // 控件目录的条目数：这个数字是门禁——新增控件必须同步更新，
     // 否则「每个控件都被探针覆盖」这句话就不再成立。
-    assert_eq!(WidgetCatalogId::COUNT, 138);
+    assert_eq!(WidgetCatalogId::COUNT, 145);
 }
 
 #[test]

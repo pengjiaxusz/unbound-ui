@@ -316,6 +316,13 @@ define_widget_catalog! {
         settings_expander,
         media_transport_controls,
         markdown_text_block,
+        grid_panel,
+        canvas_panel,
+        relative_panel,
+        variable_sized_wrap_grid,
+        viewbox,
+        content_presenter,
+        two_pane_view,
     ],
     catalog: [
         ExpanderGroup => accordion,
@@ -456,6 +463,13 @@ define_widget_catalog! {
         Viewport3D => viewport_3d,
         SettingsCard => settings_card,
         SettingsExpander => settings_expander,
+        Grid => grid_panel,
+        Canvas => canvas_panel,
+        RelativePanel => relative_panel,
+        VariableSizedWrapGrid => variable_sized_wrap_grid,
+        Viewbox => viewbox,
+        ContentPresenter => content_presenter,
+        TwoPaneView => two_pane_view,
     ],
 }
 
@@ -923,6 +937,32 @@ pub use canonical::{
     BASELINE_COUNT, COMMUNITY_COUNT, EXCLUSIVE_COUNT, EXCLUSIVE_NATIVE_COUNT,
     HOST_OR_HARDWARE_DEPENDENT_COUNT, INTERNAL_PRIMITIVE_COUNT, NO_UPSTREAM_WINUI3_PACKAGE_COUNT,
     REFERENCE_BACKED_COUNT,
+};
+pub use canvas_panel::{
+    emit_canvas_panel, emit_canvas_panel_with_shaper, CanvasChild, CanvasPanelDesc,
+};
+pub use content_presenter::{
+    emit_content_presenter, emit_content_presenter_with_shaper, ContentPresenterDesc,
+};
+pub use grid_panel::{
+    emit_grid_panel, emit_grid_panel_with_shaper, solve_grid_cells, GridCell, GridPanelDesc,
+    GridTrack,
+};
+pub use relative_panel::{
+    emit_relative_panel, emit_relative_panel_with_shaper, solve_relative_children, RelativeAnchor,
+    RelativeChild, RelativePanelDesc,
+};
+pub use two_pane_view::{
+    emit_two_pane_view, emit_two_pane_view_with_shaper, solve_two_pane_rects, TwoPaneViewDesc,
+    TwoPaneViewMode,
+};
+pub use variable_sized_wrap_grid::{
+    emit_variable_sized_wrap_grid, emit_variable_sized_wrap_grid_with_shaper,
+    solve_wrap_grid_tiles, VariableSizedWrapGridDesc, WrapGridTile,
+};
+pub use viewbox::{
+    emit_viewbox, emit_viewbox_with_shaper, solve_viewbox_content_rect, ViewboxDesc,
+    ViewboxStretch,
 };
 
 // 扩展控件（P1 / P2）：WinUI 3 官方核心控件与 Community Toolkit 选补控件。
