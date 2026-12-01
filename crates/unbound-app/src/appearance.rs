@@ -417,6 +417,10 @@ pub fn apply_appearance_diff_to_platform(
     hwnd: isize,
     metrics: Option<&FrameHitMetrics>,
 ) {
+    // 优先同步 DWM 沉浸式深色模式，避免开启系统后景材质的首帧出现浅色闪白。
+    if let Some(dark) = diff.dark_mode {
+        set_window_dark_mode(hwnd, dark);
+    }
     if let Some(channel) = diff.channel {
         match channel {
             BackdropChannel::Dwm(material) => {
@@ -432,9 +436,6 @@ pub fn apply_appearance_diff_to_platform(
                 let _ = set_window_backdrop(hwnd, WindowBackdropMaterial::None);
             }
         }
-    }
-    if let Some(dark) = diff.dark_mode {
-        set_window_dark_mode(hwnd, dark);
     }
     if let Some(lock_mica) = diff.lock_mica {
         if let Some(metrics) = metrics {
@@ -452,6 +453,10 @@ pub fn apply_appearance_diff_to_window(
     window: &NativeWindow,
     metrics: Option<&FrameHitMetrics>,
 ) {
+    // 优先同步 DWM 沉浸式深色模式，避免开启系统后景材质的首帧出现浅色闪白。
+    if let Some(dark) = diff.dark_mode {
+        window.set_dark_mode(dark);
+    }
     if let Some(channel) = diff.channel {
         match channel {
             BackdropChannel::Dwm(material) => {
@@ -467,9 +472,6 @@ pub fn apply_appearance_diff_to_window(
                 let _ = window.set_backdrop(WindowBackdropMaterial::None);
             }
         }
-    }
-    if let Some(dark) = diff.dark_mode {
-        window.set_dark_mode(dark);
     }
     if let Some(lock_mica) = diff.lock_mica {
         if let Some(metrics) = metrics {
