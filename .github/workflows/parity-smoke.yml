@@ -124,6 +124,7 @@ jobs:
           install_runtime_only: true
           install_lavapipe: true
           cache: true
+          github_token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: 安装并锁定 Rust nightly 工具链
         shell: pwsh
