@@ -732,6 +732,18 @@ impl ScrollState {
         self.reveal_scrollbar();
     }
 
+    /// 无弹簧过冲地即时推进连续滚动偏移量（用于中键自动滚动）。
+    ///
+    /// 返回偏移量是否实际发生改变。
+    pub fn scroll_by_immediate(&mut self, desc: &ScrollViewDesc, delta: Vec2) -> bool {
+        let next = desc.clamp_offset(self.offset + delta);
+        if (next - self.offset).length_squared() <= 1e-6 {
+            return false;
+        }
+        self.jump_to(desc, next);
+        true
+    }
+
     /// 滚动到绝对偏移量并夹紧。
     pub fn scroll_to(&mut self, desc: &ScrollViewDesc, offset: Vec2) {
         let target = desc.clamp_offset(offset);
@@ -1542,6 +1554,248 @@ impl SmoothWheel2D {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// 浏览器风格鼠标中键自动滚动（Middle-Mouse Auto-Scroll）
+// ---------------------------------------------------------------------------
+
+/// 中键按下后判定为“按住拖拽”模式的最小移动距离阈值（逻辑像素）。
+pub const AUTO_SCROLL_DRAG_THRESHOLD: f32 = 6.0;
+
+/// 自动滚动锚点周围的静止死区半径（逻辑像素）。
+pub const AUTO_SCROLL_DEADZONE_RADIUS: f32 = 12.0;
+
+/// 自动滚动最大速度上限（逻辑像素/秒）。
+pub const AUTO_SCROLL_MAX_SPEED: f32 = 2400.0;
+
+/// 自动滚动锚点圆形指示器半径（逻辑像素，直径 30px）。
+pub const AUTO_SCROLL_ANCHOR_RADIUS: f32 = 15.0;
+
+/// 当前视口允许自动滚动的有效坐标轴。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutoScrollAxes {
+    /// 是否允许水平自动滚动。
+    pub horizontal: bool,
+    /// 是否允许垂直自动滚动。
+    pub vertical: bool,
+}
+
+impl AutoScrollAxes {
+    /// 根据视口描述符的实际内容溢出情况推导可滚动轴向。
+    #[must_use]
+    pub fn from_desc(desc: &ScrollViewDesc) -> Self {
+        let max = desc.max_offset();
+        Self {
+            horizontal: desc.axis.horizontal() && max.x > 0.5,
+            vertical: desc.axis.vertical() && max.y > 0.5,
+        }
+    }
+
+    /// 是否至少存在一个可滚动轴向。
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.horizontal || self.vertical
+    }
+}
+
+/// 自动滚动指针相对锚点的离散方向（用于动态切换方向光标）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AutoScrollDirection {
+    /// 位于死区内或尚无有效方向。
+    Center,
+    North,
+    NorthEast,
+    East,
+    SouthEast,
+    South,
+    SouthWest,
+    West,
+    NorthWest,
+}
+
+/// 根据指针相对锚点的偏移量与可滚动轴向计算自动滚动速度（逻辑像素/秒）与方向。
+///
+/// 在 [`AUTO_SCROLL_DEADZONE_RADIUS`] 半径内返回零速度与 [`AutoScrollDirection::Center`]；
+/// 超出死区后采用分段线性 + 平方加速曲线并钳制至 [`AUTO_SCROLL_MAX_SPEED`]。
+#[must_use]
+pub fn compute_auto_scroll_velocity(
+    delta: Vec2,
+    axes: AutoScrollAxes,
+) -> (Vec2, AutoScrollDirection) {
+    if !axes.any() {
+        return (Vec2::ZERO, AutoScrollDirection::Center);
+    }
+    let masked = Vec2::new(
+        if axes.horizontal { delta.x } else { 0.0 },
+        if axes.vertical { delta.y } else { 0.0 },
+    );
+    let len = masked.length();
+    if len <= AUTO_SCROLL_DEADZONE_RADIUS || !len.is_finite() {
+        return (Vec2::ZERO, AutoScrollDirection::Center);
+    }
+
+    let effective = len - AUTO_SCROLL_DEADZONE_RADIUS;
+    let speed = (effective * 4.5 + 0.045 * effective * effective).min(AUTO_SCROLL_MAX_SPEED);
+    let vel = masked * (speed / len);
+
+    let dir = if axes.horizontal && !axes.vertical {
+        if masked.x >= 0.0 {
+            AutoScrollDirection::East
+        } else {
+            AutoScrollDirection::West
+        }
+    } else if axes.vertical && !axes.horizontal {
+        if masked.y >= 0.0 {
+            AutoScrollDirection::South
+        } else {
+            AutoScrollDirection::North
+        }
+    } else {
+        // 屏幕坐标系 Y 向下为正：`atan2(y, x)` 角度按 45° 扇区量化为八向方位。
+        let angle = masked.y.atan2(masked.x);
+        let sector = ((angle + std::f32::consts::PI) / (std::f32::consts::FRAC_PI_4) + 0.5).floor()
+            as i32
+            % 8;
+        match sector {
+            0 | 8 => AutoScrollDirection::West,
+            1 => AutoScrollDirection::NorthWest,
+            2 => AutoScrollDirection::North,
+            3 => AutoScrollDirection::NorthEast,
+            4 => AutoScrollDirection::East,
+            5 => AutoScrollDirection::SouthEast,
+            6 => AutoScrollDirection::South,
+            7 => AutoScrollDirection::SouthWest,
+            _ => AutoScrollDirection::Center,
+        }
+    };
+
+    (vel, dir)
+}
+
+/// 发射 Fluent 风格的自动滚动锚点指示器浮层（纯视觉，不参与命中测试）。
+#[must_use]
+pub fn build_auto_scroll_anchor_output(anchor: Vec2, axes: AutoScrollAxes, z: u16) -> WidgetOutput {
+    let r = AUTO_SCROLL_ANCHOR_RADIUS;
+    let rect = Rect::new(anchor.x - r, anchor.y - r, r * 2.0, r * 2.0);
+    let dot_r = 2.5;
+    let dot_rect = Rect::new(anchor.x - dot_r, anchor.y - dot_r, dot_r * 2.0, dot_r * 2.0);
+
+    let mut primitives = Vec::with_capacity(12);
+    let mut payloads = Vec::with_capacity(8);
+
+    // 外层半透明圆环背景与边框阴影
+    primitives.push(crate::primitive::outlined(
+        rect,
+        r,
+        Token::OVERLAY_BG,
+        Token::CARD_BORDER,
+        1.0,
+        8.0,
+        z,
+    ));
+    // 中心原点圆点
+    primitives.push(crate::primitive::surface(
+        dot_rect,
+        dot_r,
+        Token::TEXT_PRIMARY,
+        z.saturating_add(1),
+    ));
+
+    let arrow_z = z.saturating_add(2);
+    let stroke = 1.8;
+    let tip_dist = 10.5;
+    let wing_back = 7.0;
+    let wing_span = 3.5;
+
+    if axes.vertical {
+        // 北向箭头
+        crate::primitive::curve_stroke(
+            [anchor.x - wing_span, anchor.y - wing_back],
+            [anchor.x, anchor.y - tip_dist],
+            stroke,
+            Token::TEXT_PRIMARY,
+            arrow_z,
+            &mut primitives,
+            &mut payloads,
+        );
+        crate::primitive::curve_stroke(
+            [anchor.x, anchor.y - tip_dist],
+            [anchor.x + wing_span, anchor.y - wing_back],
+            stroke,
+            Token::TEXT_PRIMARY,
+            arrow_z,
+            &mut primitives,
+            &mut payloads,
+        );
+        // 南向箭头
+        crate::primitive::curve_stroke(
+            [anchor.x - wing_span, anchor.y + wing_back],
+            [anchor.x, anchor.y + tip_dist],
+            stroke,
+            Token::TEXT_PRIMARY,
+            arrow_z,
+            &mut primitives,
+            &mut payloads,
+        );
+        crate::primitive::curve_stroke(
+            [anchor.x, anchor.y + tip_dist],
+            [anchor.x + wing_span, anchor.y + wing_back],
+            stroke,
+            Token::TEXT_PRIMARY,
+            arrow_z,
+            &mut primitives,
+            &mut payloads,
+        );
+    }
+
+    if axes.horizontal {
+        // 西向箭头
+        crate::primitive::curve_stroke(
+            [anchor.x - wing_back, anchor.y - wing_span],
+            [anchor.x - tip_dist, anchor.y],
+            stroke,
+            Token::TEXT_PRIMARY,
+            arrow_z,
+            &mut primitives,
+            &mut payloads,
+        );
+        crate::primitive::curve_stroke(
+            [anchor.x - tip_dist, anchor.y],
+            [anchor.x - wing_back, anchor.y + wing_span],
+            stroke,
+            Token::TEXT_PRIMARY,
+            arrow_z,
+            &mut primitives,
+            &mut payloads,
+        );
+        // 东向箭头
+        crate::primitive::curve_stroke(
+            [anchor.x + wing_back, anchor.y - wing_span],
+            [anchor.x + tip_dist, anchor.y],
+            stroke,
+            Token::TEXT_PRIMARY,
+            arrow_z,
+            &mut primitives,
+            &mut payloads,
+        );
+        crate::primitive::curve_stroke(
+            [anchor.x + tip_dist, anchor.y],
+            [anchor.x + wing_back, anchor.y + wing_span],
+            stroke,
+            Token::TEXT_PRIMARY,
+            arrow_z,
+            &mut primitives,
+            &mut payloads,
+        );
+    }
+
+    WidgetOutput {
+        primitives,
+        payloads,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2140,5 +2394,56 @@ mod tests {
         assert_eq!(integrated.scale, 2.0);
         assert_eq!(wheel.target(), integrated.offset);
         assert!(wheel.is_moving());
+    }
+
+    #[test]
+    fn auto_scroll_velocity_respects_deadzone_axes_and_cap() {
+        let vertical_only = AutoScrollAxes {
+            horizontal: false,
+            vertical: true,
+        };
+        let (v0, d0) = compute_auto_scroll_velocity(Vec2::new(8.0, 8.0), vertical_only);
+        assert_eq!(v0, Vec2::ZERO);
+        assert_eq!(d0, AutoScrollDirection::Center);
+
+        let (v1, d1) = compute_auto_scroll_velocity(Vec2::new(50.0, 40.0), vertical_only);
+        assert_eq!(v1.x, 0.0);
+        assert!(v1.y > 0.0);
+        assert_eq!(d1, AutoScrollDirection::South);
+
+        let both = AutoScrollAxes {
+            horizontal: true,
+            vertical: true,
+        };
+        let (v_cap, d_ne) = compute_auto_scroll_velocity(Vec2::new(1000.0, -1000.0), both);
+        assert!((v_cap.length() - AUTO_SCROLL_MAX_SPEED).abs() < 1e-2);
+        assert_eq!(d_ne, AutoScrollDirection::NorthEast);
+    }
+
+    #[test]
+    fn scroll_by_immediate_clamps_without_spring_lag() {
+        let desc = ScrollViewDesc::new(Rect::new(0.0, 0.0, 200.0, 200.0), Vec2::new(200.0, 600.0));
+        let mut st = ScrollState::new();
+        assert!(st.scroll_by_immediate(&desc, Vec2::new(0.0, 120.0)));
+        assert!((st.offset().y - 120.0).abs() < 1e-4);
+        assert!(!st.is_animating());
+        assert!(st.scroll_by_immediate(&desc, Vec2::new(0.0, 500.0)));
+        assert!((st.offset().y - 400.0).abs() < 1e-4);
+        assert!(!st.scroll_by_immediate(&desc, Vec2::new(0.0, 50.0)));
+    }
+
+    #[test]
+    fn build_auto_scroll_anchor_output_produces_visual_only_primitives() {
+        let out = build_auto_scroll_anchor_output(
+            Vec2::new(100.0, 150.0),
+            AutoScrollAxes {
+                horizontal: true,
+                vertical: true,
+            },
+            60000,
+        );
+        assert!(out.hit.is_none());
+        assert!(out.primitives.len() >= 10);
+        assert_eq!(out.payloads.len(), 8);
     }
 }
