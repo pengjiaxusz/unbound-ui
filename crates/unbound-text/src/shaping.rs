@@ -179,8 +179,6 @@ pub struct ShapedText {
     pub line_count: u32,
     /// 首行顶部偏移量，使单行标签能够精确居中。
     pub first_baseline: f32,
-    /// 行高与基线是否已由 DirectWrite `GetLineMetrics` 精确对齐。
-    pub directwrite_metrics: bool,
 }
 
 impl ShapedText {
@@ -1133,7 +1131,7 @@ impl TextEngine {
                 };
                 utf16_indices.push(u32::try_from(index).ok()?);
             }
-            let dw = crate::directwrite::layout_cluster_positions(
+            let (positions, width) = crate::directwrite::layout_cluster_positions(
                 &family,
                 weight,
                 style.italic,
@@ -1141,31 +1139,14 @@ impl TextEngine {
                 text,
                 &utf16_indices,
             )?;
-            if dw.positions.len() != shaped.glyphs.len() {
+            if positions.len() != shaped.glyphs.len() {
                 return None;
             }
             let mut corrected = (*shaped).clone();
-            for (glyph, x) in corrected.glyphs.iter_mut().zip(dw.positions) {
+            for (glyph, x) in corrected.glyphs.iter_mut().zip(positions) {
                 glyph.x = x;
             }
-            corrected.width = dw.width;
-            if self.settings.line_height == 0.0
-                && style.line_height == 0.0
-                && dw.height > 0.0
-                && dw.baseline > 0.0
-            {
-                // 采用 DirectWrite 真实单行高度与基线，消除 `font_size * 1.4` 估算带来的垂直居中漂移。
-                let delta_y = dw.baseline - corrected.first_baseline;
-                for glyph in &mut corrected.glyphs {
-                    glyph.y += delta_y;
-                }
-                corrected.height = dw.height;
-                corrected.line_height = dw.height;
-                corrected.first_baseline = dw.baseline;
-                corrected.ascent = dw.baseline;
-                corrected.descent = (dw.height - dw.baseline).max(0.0);
-                corrected.directwrite_metrics = true;
-            }
+            corrected.width = width;
             Arc::new(corrected)
         };
         #[cfg(not(all(windows, feature = "backend-directwrite")))]
@@ -1299,7 +1280,6 @@ impl TextEngine {
             descent,
             line_count,
             first_baseline,
-            directwrite_metrics: false,
         }
     }
 
