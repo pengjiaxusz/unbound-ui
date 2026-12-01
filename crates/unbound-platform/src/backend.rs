@@ -421,9 +421,13 @@ pub(crate) fn compute_window_style(config: &WindowConfig) -> u32 {
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
         }
     } else if config.resizable {
-        WS_OVERLAPPEDWINDOW
+        // 无边框自绘标题栏窗口保留 WS_CAPTION / WS_THICKFRAME / WS_MINIMIZEBOX / WS_MAXIMIZEBOX
+        // 以维持 Win11 圆角、阴影、系统动画与 Snap Layouts，但显式移除 WS_SYSMENU，
+        // 避免 DwmExtendFrameIntoClientArea(-1) 开启 Mica/Tabbed 后景时 DWM 在扩展帧中绘制原生
+        // 最小化/最大化/关闭按钮而与自绘 WindowCaptionButtons 重叠。
+        WS_OVERLAPPED | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
     } else {
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+        WS_OVERLAPPED | WS_CAPTION | WS_MINIMIZEBOX
     }
 }
 
@@ -2824,13 +2828,19 @@ mod style_tests {
         assert_eq!(resizable_style & WS_POPUP, 0);
         assert_ne!(resizable_style & WS_MINIMIZEBOX, 0);
         assert_ne!(resizable_style & WS_MAXIMIZEBOX, 0);
+        assert_eq!(
+            resizable_style & WS_SYSMENU,
+            0,
+            "borderless window must omit WS_SYSMENU so DWM does not draw duplicate caption buttons over extended Mica/Tabbed frames"
+        );
 
-        // 不可缩放的无边框窗口保留 WS_CAPTION 以维持系统动画，去掉 WS_THICKFRAME 与 WS_MAXIMIZEBOX。
+        // 不可缩放的无边框窗口保留 WS_CAPTION 以维持系统动画，去掉 WS_THICKFRAME、WS_MAXIMIZEBOX 与 WS_SYSMENU。
         let fixed_style = compute_window_style(&config(false, false));
         assert_ne!(fixed_style & WS_CAPTION, 0);
         assert_eq!(fixed_style & WS_THICKFRAME, 0);
         assert_eq!(fixed_style & WS_MAXIMIZEBOX, 0);
         assert_eq!(fixed_style & WS_POPUP, 0);
+        assert_eq!(fixed_style & WS_SYSMENU, 0);
     }
 
     #[test]
