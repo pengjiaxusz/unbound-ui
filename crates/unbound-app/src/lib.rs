@@ -16077,7 +16077,9 @@ mod tests {
                 if let Some(handle) = self.handle {
                     ui.container(
                         1,
-                        RawNodeDesc::container().size(400.0, 300.0).padding(unbound_abi::Edges::all(40.0)),
+                        RawNodeDesc::container()
+                            .size(400.0, 300.0)
+                            .padding(unbound_abi::Edges::all(40.0)),
                         |ui| {
                             ui.video_surface(
                                 2,
