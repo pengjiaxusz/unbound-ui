@@ -178,6 +178,42 @@ def analyze_case(
     }
 
 
+
+def print_horizontal_profile(parity_dir: Path, cases: list[dict]) -> None:
+    """对代表性多字符样本按水平切片分段诊断局部 (sx, sy) 偏移与局部 MAE，定位逐字漂移。"""
+    targets = {
+        "TextParity_body_14_light",
+        "TextParity_body_14_stems_light",
+        "TextParity_title_28_light",
+        "TextParity_accent_14_light",
+    }
+    print("=== HORIZONTAL SLICE PROFILE (36px windows) ===")
+    for c in sorted(cases, key=lambda item: item["name"]):
+        name = c["name"]
+        if name not in targets:
+            continue
+        ref_png = parity_dir / "reference" / f"{name}.png"
+        ours_png = parity_dir / "ours" / f"{name}.png"
+        if not (ref_png.is_file() and ours_png.is_file()):
+            continue
+        rb = c.get("referenceBbox") or [0, 0, 0, 0]
+        roi = c.get("roiBbox") or rb
+        x0, y0, x1, y1 = roi[0], roi[1], roi[2], roi[3]
+        parts = []
+        step = 36
+        for sx0 in range(x0, x1, step):
+            sx1 = min(sx0 + step - 1, x1)
+            if sx1 - sx0 < 8:
+                continue
+            d = analyze_case(ref_png, ours_png, [sx0, y0, sx1, y1])
+            parts.append(
+                f"[{sx0}..{sx1}] s=({d['best_sx']:+d},{d['best_sy']:+d}) "
+                f"mae={d['raw_mae']:.1f}->{d['aligned_mae']:.1f} ink={d['ink_ratio']:.2f}"
+            )
+        print(f"  {name}:")
+        for part in parts:
+            print(f"    {part}")
+
 def main() -> int:
     parity_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("target/parity")
     report_path = parity_dir / "report.json"
@@ -249,6 +285,8 @@ def main() -> int:
                 **diag,
             }
         )
+
+    print_horizontal_profile(parity_dir, cases)
 
     out_json = parity_dir / "text_parity_diagnostics.json"
     out_json.write_text(json.dumps(summary_rows, indent=2), encoding="utf-8")
