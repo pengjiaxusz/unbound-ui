@@ -16066,7 +16066,7 @@ mod tests {
         struct VideoTfApp {
             handle: Option<VideoSurfaceHandle>,
         }
-        impl crate::App for VideoTfApp {
+        impl Application for VideoTfApp {
             type State = ();
             fn init(&mut self, _: &mut AppContext) {}
             fn reduce(
@@ -16126,7 +16126,7 @@ mod tests {
     #[test]
     fn card_uses_explicit_width_when_positive() {
         struct CardWidthApp;
-        impl crate::App for CardWidthApp {
+        impl Application for CardWidthApp {
             type State = ();
             fn init(&mut self, _: &mut AppContext) {}
             fn reduce(
@@ -16166,7 +16166,7 @@ mod tests {
     #[test]
     fn container_with_clip_flag_emits_clip_node_and_clips_children() {
         struct ClipContainerApp;
-        impl crate::App for ClipContainerApp {
+        impl Application for ClipContainerApp {
             type State = ();
             fn init(&mut self, _: &mut AppContext) {}
             fn reduce(
@@ -16218,7 +16218,7 @@ mod tests {
     #[test]
     fn border_only_box_surface_uses_stroke_without_fill_occlusion() {
         struct BorderOnlyApp;
-        impl crate::App for BorderOnlyApp {
+        impl Application for BorderOnlyApp {
             type State = ();
             fn init(&mut self, _: &mut AppContext) {}
             fn reduce(
@@ -16266,7 +16266,7 @@ mod tests {
         struct PaintOnlyApp {
             alpha: f32,
         }
-        impl crate::App for PaintOnlyApp {
+        impl Application for PaintOnlyApp {
             type State = ();
             fn init(&mut self, _: &mut AppContext) {}
             fn reduce(
