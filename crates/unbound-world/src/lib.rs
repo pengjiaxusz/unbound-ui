@@ -589,6 +589,22 @@ impl UiWorld {
         if node.desc == desc {
             return;
         }
+        let parent = node.parent;
+        let outer_geometry_changed = node.desc.width != desc.width
+            || node.desc.height != desc.height
+            || node.desc.min_width != desc.min_width
+            || node.desc.min_height != desc.min_height
+            || node.desc.max_width != desc.max_width
+            || node.desc.max_height != desc.max_height
+            || node.desc.margin != desc.margin
+            || node.desc.inset != desc.inset
+            || node.desc.flex_grow.to_bits() != desc.flex_grow.to_bits()
+            || node.desc.flex_shrink.to_bits() != desc.flex_shrink.to_bits()
+            || node.desc.flex_basis != desc.flex_basis
+            || node.desc.aspect_ratio.to_bits() != desc.aspect_ratio.to_bits()
+            || node.desc.align_self != desc.align_self
+            || node.desc.position != desc.position
+            || node.desc.display != desc.display;
         let was_boundary = node.is_relayout_boundary();
         let preserved = node.state & (NodeState::LAID_OUT | NodeState::VIRTUALIZED);
         node.desc = desc;
@@ -598,6 +614,11 @@ impl UiWorld {
             self.mark_topology_dirty();
         } else {
             self.mark_layout_dirty(id);
+            // 即使节点自身是 RELAYOUT_BOUNDARY，其外框尺寸/绝对定位 inset 变更仍由父节点排版决定，
+            // 必须同步标脏父节点，防止局部 solve_boundaries 锁死旧 origin 导致兄弟节点重叠错位。
+            if outer_geometry_changed && is_boundary && parent != id {
+                self.mark_layout_dirty(parent);
+            }
         }
     }
 

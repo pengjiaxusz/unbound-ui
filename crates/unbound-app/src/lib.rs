@@ -17869,4 +17869,106 @@ mod tests {
             "OverscrollBehavior::Contain must block wheel chaining to outer area"
         );
     }
+
+    #[test]
+    fn relayout_boundary_absolute_bounds_zoom_updates_origin_and_size_in_sync() {
+        struct FilmstripBoundaryApp {
+            scale: f32,
+            handle: ExternalTextureHandle,
+        }
+        impl Application for FilmstripBoundaryApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let stage = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(0.0, 0.0, 1000.0, 600.0)
+                    .flags(NodeFlags::CLIP);
+                ui.container(0x5700_0001, stage, |ui| {
+                    let s = self.scale;
+                    let w = 200.0 * s;
+                    let h = 150.0 * s;
+                    let gap = 20.0 * s;
+                    let start_x = 500.0 - (3.0 * w + 2.0 * gap) * 0.5;
+                    let y = 300.0 - h * 0.5;
+                    for i in 0..3_usize {
+                        let x = start_x + i as f32 * (w + gap);
+                        let mut desc = RawNodeDesc::container()
+                            .absolute()
+                            .bounds(x, y, w, h)
+                            .align(Align::Center)
+                            .justify(Justify::Center)
+                            .flags(NodeFlags::CLIP);
+                        if i == 1 {
+                            desc = desc.border(unbound_theme::Token::PRIMARY.raw(), 2.0);
+                        }
+                        ui.container(0x5700_0100 + i as u64, desc, |box_ui| {
+                            box_ui.image_external(
+                                0x5700_0200 + i as u64,
+                                self.handle,
+                                Vec2::new(w, h),
+                                unbound_widgets::ObjectFit::Contain,
+                            );
+                        });
+                    }
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            FilmstripBoundaryApp {
+                scale: 1.0,
+                handle: ExternalTextureHandle(0),
+            },
+            Vec2::new(1000.0, 600.0),
+        );
+        let handle =
+            rt.asset_hub_mut()
+                .upload_external_rgba8(64, 48, false, vec![255; 64 * 48 * 4]);
+        rt.asset_hub_mut()
+            .commit_external_texture_slot(handle, Ok(48));
+        rt.application_mut().handle = handle;
+        let _ = rt.frame(0.0);
+
+        // 连续缩放（无拓扑变化：节点键集合恒定），断言每个 RELAYOUT_BOUNDARY 条目 origin 与 size 同步更新、零重叠
+        for scale in [1.45_f32, 0.65_f32, 1.25_f32] {
+            rt.application_mut().scale = scale;
+            rt.invalidate();
+            let _ = rt.frame(0.0);
+
+            let r0 = rt.widget_rect(0x5700_0100).expect("item 0");
+            let r1 = rt.widget_rect(0x5700_0101).expect("item 1");
+            let r2 = rt.widget_rect(0x5700_0102).expect("item 2");
+            let expected_w = 200.0 * scale;
+            let expected_gap = 20.0 * scale;
+
+            assert!(
+                (r0.width() - expected_w).abs() <= 1.5,
+                "scale={scale} r0={r0:?}"
+            );
+            assert!(
+                (r1.width() - expected_w).abs() <= 1.5,
+                "scale={scale} r1={r1:?}"
+            );
+            assert!(
+                (r2.width() - expected_w).abs() <= 1.5,
+                "scale={scale} r2={r2:?}"
+            );
+
+            let gap01 = r1.origin.x - (r0.origin.x + r0.width());
+            let gap12 = r2.origin.x - (r1.origin.x + r1.width());
+            assert!(
+                (gap01 - expected_gap).abs() <= 2.0 && (gap12 - expected_gap).abs() <= 2.0,
+                "scale={scale}: 相邻条目间距必须随缩放严格同步且零重叠，期望={expected_gap} 实际=({gap01}, {gap12}) rects=({r0:?}, {r1:?}, {r2:?})"
+            );
+        }
+    }
 }

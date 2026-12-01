@@ -670,10 +670,19 @@ impl LayoutEngine {
             boundaries
                 .par_iter()
                 .map(|b| {
-                    let size = world.node(*b).rect.size;
+                    let prev_size = world.node(*b).rect.size;
+                    let (fixed_w, fixed_h) = definite_size(world, *b);
                     let space = Vec2::new(
-                        if size.x > 0.0 { size.x } else { viewport.x },
-                        if size.y > 0.0 { size.y } else { viewport.y },
+                        fixed_w.unwrap_or(if prev_size.x > 0.0 {
+                            prev_size.x
+                        } else {
+                            viewport.x
+                        }),
+                        fixed_h.unwrap_or(if prev_size.y > 0.0 {
+                            prev_size.y
+                        } else {
+                            viewport.y
+                        }),
                     );
                     solve_isolated(world, *b, space)
                 })
@@ -737,7 +746,12 @@ impl LayoutEngine {
         // 这样 `width: 100%` 的子节点才能相对于包含块解析，
         // 否则将无参照可依并塌缩为零。
         //
-        let space = self.rects.get(&boundary).map_or(viewport, |r| r.size);
+        let prev_space = self.rects.get(&boundary).map_or(viewport, |r| r.size);
+        let (fixed_w, fixed_h) = definite_size(world, boundary);
+        let space = Vec2::new(
+            fixed_w.unwrap_or(prev_space.x),
+            fixed_h.unwrap_or(prev_space.y),
+        );
         let start = std::time::Instant::now();
         {
             let world_ref: &UiWorld = world;
