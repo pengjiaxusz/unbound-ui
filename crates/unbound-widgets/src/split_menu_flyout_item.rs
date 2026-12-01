@@ -1,0 +1,317 @@
+//! 拆分菜单浮出项（`SplitMenuFlyoutItem`）。
+//!
+//! 对齐 WinUI 3 `SplitMenuFlyoutItem`：由左侧主操作区、1px 垂直分隔线与右侧
+//! 子菜单箭头触发区组成，悬停与按下态提供主题薄纱反馈，保持 24 态恒定图元数。
+
+use accesskit::Role;
+use unbound_a11y::A11yNode;
+use unbound_gpu::data::{PrimType, SubElement};
+use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_math::{Rect, Vec2};
+use unbound_text::GlyphQuad;
+use unbound_theme::Token;
+
+use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, instance, surface};
+use crate::switch::CONTROL_LAYER;
+use crate::{ControlState, PointerPhase, WidgetOutput};
+
+/// 菜单项圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
+const ITEM_RADIUS: f32 = 4.0;
+/// 垂直分隔线圆角半径。
+const DIVIDER_RADIUS: f32 = 0.0;
+/// 右侧子菜单触发区默认宽度（逻辑像素）。
+const TRIGGER_WIDTH: f32 = 32.0;
+/// 垂直分隔线宽度（逻辑像素）。
+const DIVIDER_WIDTH: f32 = 1.0;
+/// 主操作区左侧文字内边距（逻辑像素）。
+const LABEL_PADDING_X: f32 = 12.0;
+/// 标签字号（逻辑像素）。
+const LABEL_FONT_SIZE: f32 = 14.0;
+/// 子菜单箭头描边线宽（逻辑像素）。
+const ARROW_STROKE_WIDTH: f32 = 1.5;
+
+/// 拆分菜单浮出项描述符。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplitMenuFlyoutItemDesc {
+    /// 菜单项外框矩形。
+    pub rect: Rect,
+    /// 主操作区文本标签。
+    pub label: String,
+    /// 基础绘制顺序键。
+    pub z: f32,
+}
+
+impl SplitMenuFlyoutItemDesc {
+    /// 创建拆分菜单浮出项描述符。
+    #[must_use]
+    pub fn new(rect: Rect, label: impl Into<String>) -> Self {
+        Self {
+            rect,
+            label: label.into(),
+            z: 100.0,
+        }
+    }
+
+    /// 设置基础绘制顺序键。
+    #[must_use]
+    pub fn with_z(mut self, z: f32) -> Self {
+        self.z = z;
+        self
+    }
+
+    /// 计算右侧子菜单箭头触发区的实际宽度。
+    fn trigger_width(&self) -> f32 {
+        TRIGGER_WIDTH.min((self.rect.width() * 0.35).max(0.0))
+    }
+
+    /// 计算左侧主操作区矩形。
+    #[must_use]
+    pub fn main_rect(&self) -> Rect {
+        let trigger_w = self.trigger_width();
+        let main_w = (self.rect.width() - trigger_w - DIVIDER_WIDTH).max(0.0);
+        Rect::new(self.rect.origin.x, self.rect.origin.y, main_w, self.rect.height())
+    }
+
+    /// 计算中间垂直分隔线矩形。
+    #[must_use]
+    pub fn divider_rect(&self) -> Rect {
+        let main = self.main_rect();
+        let inset_y = (self.rect.height() * 0.2).min(6.0);
+        Rect::new(
+            main.origin.x + main.width(),
+            self.rect.origin.y + inset_y,
+            DIVIDER_WIDTH,
+            (self.rect.height() - inset_y * 2.0).max(0.0),
+        )
+    }
+
+    /// 计算右侧子菜单箭头触发区矩形。
+    #[must_use]
+    pub fn trigger_rect(&self) -> Rect {
+        let trigger_w = self.trigger_width();
+        Rect::new(
+            self.rect.origin.x + (self.rect.width() - trigger_w).max(0.0),
+            self.rect.origin.y,
+            trigger_w,
+            self.rect.height(),
+        )
+    }
+
+    /// 构造标准对等展示示例（标签 `"Export"`）。
+    #[must_use]
+    pub fn default_parity(rect: Rect) -> Self {
+        Self::new(rect, "Export")
+    }
+}
+
+/// 将浮点深度安全钳制为 `u16`。
+fn z_to_u16(z: f32) -> u16 {
+    z.clamp(0.0, f32::from(u16::MAX)) as u16
+}
+
+/// 发射拆分菜单浮出项图元（不含文本字形塑形）。
+#[must_use]
+pub fn emit_split_menu_flyout_item(
+    node: u64,
+    desc: &SplitMenuFlyoutItemDesc,
+    state: ControlState,
+) -> WidgetOutput {
+    emit_split_menu_flyout_item_with_shaper(node, desc, state, |_, _, _| Vec::new())
+}
+
+/// 发射拆分菜单浮出项图元，并通过外部字形塑形回调绘制主操作标签。
+#[must_use]
+pub fn emit_split_menu_flyout_item_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
+    node: u64,
+    desc: &SplitMenuFlyoutItemDesc,
+    state: ControlState,
+    mut shape: F,
+) -> WidgetOutput {
+    let base_z = z_to_u16(desc.z);
+    let disabled = state.disabled;
+    let hovered = !disabled && state.phase == PointerPhase::Hovered;
+    let pressed = !disabled && state.phase == PointerPhase::Pressed;
+
+    let main_bg = if disabled {
+        Token::CONTROL_DISABLED_BG
+    } else if state.selected {
+        Token::PRIMARY_SOFT
+    } else if pressed {
+        Token::PRESSED
+    } else if hovered {
+        Token::HOVER
+    } else {
+        Token::NONE
+    };
+    let trigger_bg = if disabled {
+        Token::CONTROL_DISABLED_BG
+    } else if state.selected {
+        Token::PRIMARY_SOFT
+    } else if pressed {
+        Token::PRESSED
+    } else if hovered {
+        Token::CONTROL_HOVER
+    } else {
+        Token::NONE
+    };
+    let divider_color = if disabled {
+        Token::CONTROL_DISABLED_BORDER
+    } else {
+        Token::DIVIDER
+    };
+    let text_color = if disabled {
+        Token::TEXT_DISABLED
+    } else {
+        Token::TEXT_PRIMARY
+    };
+    let arrow_color = if disabled {
+        Token::TEXT_DISABLED
+    } else {
+        Token::SUBMENU_ARROW
+    };
+
+    let main_rect = desc.main_rect();
+    let divider_rect = desc.divider_rect();
+    let trigger_rect = desc.trigger_rect();
+
+    let mut primitives = Vec::with_capacity(6);
+    let mut payloads = Vec::with_capacity(2);
+
+    primitives.push(instance(
+        main_rect,
+        [ITEM_RADIUS, 0.0, 0.0, ITEM_RADIUS],
+        main_bg,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::RoundedRect,
+        SubElement::Background,
+        base_z,
+    ));
+
+    primitives.push(instance(
+        trigger_rect,
+        [0.0, ITEM_RADIUS, ITEM_RADIUS, 0.0],
+        trigger_bg,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::RoundedRect,
+        SubElement::Background,
+        base_z,
+    ));
+
+    primitives.push(surface(
+        divider_rect,
+        DIVIDER_RADIUS,
+        divider_color,
+        base_z.saturating_add(1),
+    ));
+
+    let content_z = base_z.saturating_add(2);
+    let label_origin = Vec2::new(
+        main_rect.origin.x + LABEL_PADDING_X,
+        main_rect.origin.y + (main_rect.height() - LABEL_FONT_SIZE).max(0.0) * 0.5,
+    );
+    let quads = shape(&desc.label, label_origin, LABEL_FONT_SIZE);
+    emit_glyphs(&quads, text_color, content_z, &mut primitives, &mut payloads);
+
+    // 右侧子菜单向右折线箭头（`>`）。
+    let acx = trigger_rect.origin.x + trigger_rect.width() * 0.5;
+    let acy = trigger_rect.origin.y + trigger_rect.height() * 0.5;
+    let arrow_dx = 3.0;
+    let arrow_dy = 4.0;
+    curve_stroke(
+        [acx - arrow_dx * 0.5, acy - arrow_dy],
+        [acx + arrow_dx, acy],
+        ARROW_STROKE_WIDTH,
+        arrow_color,
+        content_z,
+        &mut primitives,
+        &mut payloads,
+    );
+    curve_stroke(
+        [acx + arrow_dx, acy],
+        [acx - arrow_dx * 0.5, acy + arrow_dy],
+        ARROW_STROKE_WIDTH,
+        arrow_color,
+        content_z,
+        &mut primitives,
+        &mut payloads,
+    );
+
+    primitives.push(focus_ring(
+        desc.rect,
+        ITEM_RADIUS,
+        Token::FOCUS_RING,
+        2.0,
+        base_z.saturating_add(3),
+        state.focused && !disabled,
+    ));
+
+    WidgetOutput {
+        primitives,
+        payloads,
+        hit: (!disabled).then(|| {
+            HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
+                .with_shape(Shape::Rounded {
+                    radii: [ITEM_RADIUS; 4],
+                })
+                .with_cursor(CursorKind::Pointer)
+        }),
+        a11y: Some(
+            A11yNode::new(Role::MenuItem, desc.label.clone(), desc.rect)
+                .clickable()
+                .disabled(disabled),
+        ),
+        focusable: !disabled,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use unbound_math::Rect;
+
+    use crate::split_menu_flyout_item::{emit_split_menu_flyout_item, SplitMenuFlyoutItemDesc};
+    use crate::{ControlState, PointerPhase};
+
+    #[test]
+    fn partitions_main_divider_and_trigger_regions() {
+        let desc = SplitMenuFlyoutItemDesc::default_parity(Rect::new(0.0, 0.0, 200.0, 36.0));
+        assert_eq!(desc.label, "Export");
+        let main = desc.main_rect();
+        let divider = desc.divider_rect();
+        let trigger = desc.trigger_rect();
+        assert_eq!(divider.origin.x, main.origin.x + main.width());
+        assert_eq!(trigger.origin.x, divider.origin.x + divider.width());
+        assert_eq!(main.width() + divider.width() + trigger.width(), 200.0);
+    }
+
+    #[test]
+    fn primitive_count_is_constant_across_24_states() {
+        let desc = SplitMenuFlyoutItemDesc::default_parity(Rect::new(0.0, 0.0, 200.0, 36.0));
+        let mut counts = Vec::with_capacity(24);
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let state = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        counts.push(emit_split_menu_flyout_item(1, &desc, state).primitives.len());
+                    }
+                }
+            }
+        }
+        assert_eq!(counts.len(), 24);
+        assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+    }
+}
