@@ -792,10 +792,11 @@ pub use ruler::{
 pub use scroll::{
     build_auto_scroll_anchor_output, compute_anchored_zoom_pan,
     compute_anchored_zoom_scroll_offset, compute_auto_scroll_velocity, emit_scroll_view,
-    emit_scrollbar, scrollbar_thumb_node, scrollbar_track_node, update_virtual_list,
-    AnchoredZoomStep, AutoScrollAxes, AutoScrollDirection, ScrollAxis, ScrollBarDesc,
-    ScrollBarOutput, ScrollBarVisibility, ScrollPointerEvent, ScrollState, ScrollViewDesc,
-    ScrollViewOutput, ScrollViewWidget, ScrollbarAxis, SmoothWheel2D, SmoothWheelConfig,
+    emit_scrollbar, scrollbar_thumb_node, scrollbar_track_node,
+    synthesize_scrollable_area_scrollbars, update_virtual_list, AnchoredZoomStep, AutoScrollAxes,
+    AutoScrollDirection, OverscrollBehavior, ScrollAxis, ScrollBarDesc, ScrollBarOutput,
+    ScrollBarVisibility, ScrollPointerEvent, ScrollState, ScrollViewDesc, ScrollViewOutput,
+    ScrollViewWidget, ScrollableArea, ScrollbarAxis, SmoothWheel2D, SmoothWheelConfig,
     SmoothWheelHandler, VirtualWindow, AUTO_SCROLL_ANCHOR_RADIUS, AUTO_SCROLL_DEADZONE_RADIUS,
     AUTO_SCROLL_DRAG_THRESHOLD, AUTO_SCROLL_MAX_SPEED, DEFAULT_SMOOTH_WHEEL_EPSILON,
     DEFAULT_SMOOTH_WHEEL_OMEGA, SCROLLBAR_EDGE_INSET, SCROLLBAR_EXPANDED_OPACITY,
@@ -1133,6 +1134,8 @@ pub struct WidgetOutput {
     pub hit: Option<HitRegion>,
     /// 多部件子命中区域（例如确认/取消按钮、关闭按钮、分页项）。
     pub sub_hits: smallvec::SmallVec<[HitRegion; 4]>,
+    /// 控件内部声明的可滚动区域（合入 [`SceneCollector`] 后交由运行时统一接管滚轮、滚动条与中键自动滚动）。
+    pub scroll_areas: smallvec::SmallVec<[ScrollableArea; 1]>,
     /// 语义节点（若控件可达）。
     pub a11y: Option<A11yNode>,
     /// 多部件子语义节点 `(child_key, A11yNode)`。
@@ -1245,6 +1248,7 @@ impl WidgetOutput {
         self.sub_a11y.extend(other.sub_a11y);
         self.focusable |= other.focusable;
         self.sub_focus_order.extend(other.sub_focus_order);
+        self.scroll_areas.extend(other.scroll_areas);
     }
 
     /// 合并子控件输出的图元、载荷与局部裁剪节点，并在拼接前自动重定位 `extra_payload_idx` 与 `clip_idx`。
@@ -1337,6 +1341,8 @@ pub struct SceneCollector {
     semantic_nodes: FxHashSet<u64>,
     /// 键盘 Tab 顺序。
     pub focus_order: Vec<u64>,
+    /// 本帧收集到的全部可滚动区域（按绘制顺序排列，涵盖控件输出与壳层显式注册）。
+    pub scroll_areas: Vec<ScrollableArea>,
     /// 按控件标识索引的各自图元区间。
     pub node_spans: FxHashMap<u64, (u32, u32)>,
     /// 本帧浮层产生的背景模糊请求。
@@ -1378,6 +1384,7 @@ impl SceneCollector {
         self.regions.clear();
         self.hit_owners.clear();
         self.focus_order.clear();
+        self.scroll_areas.clear();
         self.node_spans.clear();
         self.backdrops.clear();
         self.clip_stack.clear();
@@ -1615,6 +1622,24 @@ impl SceneCollector {
         self.push(key, output);
     }
 
+    /// 注册一个由框架底层基础设施托管的可滚动区域（自动应用当前变换与裁剪上下文）。
+    pub fn register_scroll_area(&mut self, mut desc: ScrollableArea) {
+        if let Some((_, affine)) = self.transform_stack.last().copied() {
+            desc.viewport = affine.transform_rect_bounds(&desc.viewport);
+        }
+        if desc.clip_idx == CLIP_NONE {
+            if let Some((clip_idx, _)) = self.clip_stack.last().copied() {
+                desc.clip_idx = clip_idx;
+            }
+        }
+        self.scroll_areas.push(desc);
+    }
+
+    /// 取出本帧收集到的全部可滚动区域。
+    pub fn take_scroll_areas(&mut self) -> Vec<ScrollableArea> {
+        std::mem::take(&mut self.scroll_areas)
+    }
+
     /// 追加一份自包含的预构建场景（例如外壳自绘的场景表）。
     ///
     /// 预构建场景的载荷、变换、裁剪索引都从 0 起算，而收集器把这些表拼成单一的
@@ -1752,6 +1777,19 @@ impl SceneCollector {
         }
         if output.focusable {
             self.focus_order.push(key);
+        }
+        for mut area in output.scroll_areas {
+            if let Some((_, affine)) = active_transform {
+                area.viewport = affine.transform_rect_bounds(&area.viewport);
+            }
+            if area.clip_idx == CLIP_NONE {
+                if let Some((clip_idx, _)) = active_clip {
+                    area.clip_idx = clip_idx;
+                }
+            } else if let Some(clip_base) = local_clip_base {
+                area.clip_idx = area.clip_idx.saturating_add(clip_base);
+            }
+            self.scroll_areas.push(area);
         }
         for sub_focus in output.sub_focus_order {
             self.focus_order.push(sub_focus);

@@ -803,6 +803,10 @@ pub fn emit_table(
         focusable: !control.disabled,
         ..Default::default()
     };
+    out.scroll_areas
+        .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
+            node, &bar,
+        ));
 
     if !control.disabled {
         let mut col_x = desc.rect.origin.x + desc.gutter_width;

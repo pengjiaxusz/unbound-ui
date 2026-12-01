@@ -555,6 +555,10 @@ pub fn emit_text_area(
         focusable: !control.disabled,
         ..Default::default()
     };
+    out.scroll_areas
+        .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
+            node, &bar,
+        ));
     if !control.disabled {
         for sub_hit in bar_out.hits {
             out.sub_hits.push(sub_hit);

@@ -991,6 +991,10 @@ pub fn emit_menu_with_rows(
                 out.sub_hits.push(hit);
             }
         }
+        out.scroll_areas
+            .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
+                node, &bar,
+            ));
     }
 
     out.primitives = primitives;

@@ -14,8 +14,8 @@ ADR-0031 引入了独立的 `emit_scrollbar` 绘制内核，ADR-0055 在 `AppRun
 
 参照 Chromium Blink 的 `ScrollableArea` + 宿主托管 `Scrollbar` + 全局 `AutoscrollController` 架构，将滚动能力与叠加滚动条提升为框架级底层基础设施：
 
-1. **统一 `ScrollableAreaDesc` 声明通道**：
-   - 在 `unbound-widgets` 定义统一的可滚动区域描述 `ScrollableAreaDesc`（`id`、`viewport_rect`、`content_size`、`axes`、`visibility`、`auto_scroll`、`overscroll_behavior`、`z`、`clip_index`），同时提供 `WidgetOutput.scroll_areas`（复合控件声明固定表头/页脚之外的纯可滚动子视口）与 `SceneCollector::register_scroll_area(...)`（声明式 `ViewBuilder` 与低层应用壳层入口），合入场景后全部进入运行时的统一 `ScrollableArea` 注册表。
+1. **统一 `ScrollableArea` 声明通道**：
+   - 在 `unbound-widgets` 定义统一的可滚动区域描述 `ScrollableArea`（`id`、`viewport_rect`、`content_size`、`axes`、`visibility`、`auto_scroll`、`overscroll_behavior`、`z`、`clip_index`），同时提供 `WidgetOutput.scroll_areas`（复合控件声明固定表头/页脚之外的纯可滚动子视口）与 `SceneCollector::register_scroll_area(...)`（声明式 `ViewBuilder` 与低层应用壳层入口），合入场景后全部进入运行时的统一 `ScrollableArea` 注册表。
 2. **运行时作为滚动状态的单一事实源**：
    - 运行时统一托管每个 `ScrollableArea` 的 `ScrollState`（偏移、平滑滚轮速度、滚动条展开/拖拽态）；通过 `AppContext::scroll_offset(id)` 提供只读查询，通过 `AppContext::scroll_to(id, offset)` 与 `AppContext::scroll_into_view(id, rect)` 提供程序化驱动；每帧合入新几何后自动 clamp 越界偏移，不再出现的区域按生命周期惰性回收。
    - 脱离 `AppRuntime` 的单测与 WinUI 3 Parity 场景复用同一个公开的叠加滚动条合成器 helper，确保像素基线与能力边界契约测试同源无分叉。
@@ -28,5 +28,5 @@ ADR-0031 引入了独立的 `emit_scrollbar` 绘制内核，ADR-0055 在 `AppRun
 
 ## 后果
 
-- 任意控件或页面只要声明 `ScrollableAreaDesc`，即自动具备一致的 Win11 叠加滚动条、滑块拖拽、轨道翻页/跳转、平滑滚轮链与浏览器风格中键自动滚动。
+- 任意控件或页面只要声明 `ScrollableArea`，即自动具备一致的 Win11 叠加滚动条、滑块拖拽、轨道翻页/跳转、平滑滚轮链与浏览器风格中键自动滚动。
 - ADR-0031 的能力边界编译期穷举与运行期契约门禁继续有效，ADR-0055 的双模式状态机、速度曲线与 8 向高 DPI 光标保持复用并推广至全仓所有 `ScrollableArea`。

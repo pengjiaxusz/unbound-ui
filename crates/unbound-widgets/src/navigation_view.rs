@@ -2639,6 +2639,10 @@ pub fn emit_navigation_view(
 
     // 7.5 Left 窗格菜单区按需叠加滚动条（Top 模式与未溢出态均不发射图元与命中区）。
     if let Some(bar_desc) = desc.menu_scrollbar_desc(&layout, state, disabled) {
+        out.scroll_areas
+            .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
+                node, &bar_desc,
+            ));
         let bar_out = emit_scrollbar(node, &bar_desc);
         if !bar_out.is_empty() {
             out.primitives.extend(bar_out.output.primitives);
