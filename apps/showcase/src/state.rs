@@ -1541,6 +1541,14 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::CommandBarFlyout
         | WidgetCatalogId::AppBarButton
         | WidgetCatalogId::AppBarSeparator
+        | WidgetCatalogId::AppBarElementContainer
+        | WidgetCatalogId::TextBlock
+        | WidgetCatalogId::RichTextBlockOverflow
+        | WidgetCatalogId::SymbolIcon
+        | WidgetCatalogId::BitmapIcon
+        | WidgetCatalogId::PathIcon
+        | WidgetCatalogId::ImageIcon
+        | WidgetCatalogId::SplitMenuFlyoutItem
         | WidgetCatalogId::ColorSwatch => {
             let count = sandbox.click_counts.entry(key).or_insert(0);
             *count = count.wrapping_add(1);
@@ -2084,7 +2092,8 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::SwipeControl
         | WidgetCatalogId::ItemsView
         | WidgetCatalogId::OrbitView
-        | WidgetCatalogId::BladeView => {
+        | WidgetCatalogId::BladeView
+        | WidgetCatalogId::RadioButtons => {
             if let Some(idx) = sub_idx {
                 sandbox.selected_indices.insert(key, idx);
             } else {
