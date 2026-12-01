@@ -116,7 +116,7 @@ fn register_bitmap(rgba: &[u8]) -> Option<CursorKind> {
         CURSOR_HOTSPOT,
         CURSOR_HOTSPOT,
     )
-    .map(CursorKind::Custom)
+    .map(|id| CursorKind::Custom(id.0))
 }
 
 /// 栅格化中心原点光标（带中心圆点及可滚轴向的迷你箭头）。

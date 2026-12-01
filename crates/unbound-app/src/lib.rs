@@ -16275,7 +16275,7 @@ mod tests {
             }
             fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
                 view.scroll_view(SCROLL_KEY, true, |sv| {
-                    sv.button(BTN_KEY, "Item 1");
+                    sv.button(BTN_KEY, ButtonDesc::label("Item 1"));
                     sv.container(
                         0x5500_0003,
                         RawNodeDesc::container()
@@ -16292,9 +16292,8 @@ mod tests {
                 clicks: 0,
                 moves: 0,
             },
-            (),
+            Vec2::new(400.0, 300.0),
         );
-        rt.set_viewport(Vec2::new(400.0, 300.0));
         let _ = rt.frame(0.0);
         let prim_before = rt.scene().primitives.len();
 
@@ -16411,8 +16410,7 @@ mod tests {
             }
         }
 
-        let mut rt = AppRuntime::new(NestedScrollApp, ());
-        rt.set_viewport(Vec2::new(400.0, 300.0));
+        let mut rt = AppRuntime::new(NestedScrollApp, Vec2::new(400.0, 300.0));
         let _ = rt.frame(0.0);
 
         // 内层区域中键应命中内层 ScrollView。
