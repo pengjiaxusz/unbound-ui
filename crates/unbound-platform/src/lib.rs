@@ -159,13 +159,13 @@ pub use system_accent::{
     DEFAULT_SYSTEM_ACCENT_SRGB,
 };
 pub use tray::{
-    active_tray_menu_items, clear_tray_rescue_callbacks, dispatch_tray_menu_command_for_test,
-    is_tray_heartbeat_stalled, notification_urgency, poll_tray_events, push_tray_event_for_test,
-    reattach_tray_icon, register_tray_rescue_callback, set_taskbar_progress,
-    set_tray_heartbeat_stalled_for_test, set_tray_icon, set_tray_menu, set_tray_rescue_menu,
-    show_tray_balloon, unregister_tray_rescue_callback, update_tray_heartbeat, SystemTray,
-    TaskbarProgressState, TrayEvent, TrayIconState, TrayMenuItem, TrayNotificationSeverity,
-    WM_APP_TRAY,
+    default_tray_backend, notification_urgency, resolve_activation_event, rgba_to_argb32_be,
+    select_active_menu, select_best_frame, set_taskbar_progress, MockTrayBackend,
+    MockTrayNotification, MockTraySnapshot, NoopTrayBackend, RescueCallback, TaskbarProgressState,
+    TrayActivationPolicy, TrayBackend, TrayConfig, TrayEvent, TrayHandle, TrayHeartbeatState,
+    TrayIconSource, TrayId, TrayMenuDiff, TrayMenuIcon, TrayMenuId, TrayMenuModel, TrayMenuNode,
+    TrayMenuTracker, TrayNotificationSeverity, TrayRgbaFrame, TrayStatus, TrayThemeMode, TrayWaker,
+    DEFAULT_HEARTBEAT_TIMEOUT_MS,
 };
 pub use unbound_input::CustomCursorId;
 pub use wayland_logic::{

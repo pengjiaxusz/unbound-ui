@@ -32,6 +32,7 @@ mod split_pane_clip;
 mod split_pane_drag;
 mod tooltip_rich;
 mod transform_obb_rdrag;
+mod tray;
 mod video_surface;
 mod viewport_3d;
 mod virtual_desktop_harness;

@@ -190,8 +190,9 @@ impl X11WakePipe {
         X11WakeSignal(Arc::clone(&self.write_fd))
     }
 
-    fn drain(&self) {
+    fn drain(&self) -> bool {
         let mut buf = [0u8; 64];
+        let mut woke = false;
         loop {
             // SAFETY: 读取自身持有的非阻塞管道读端以清空唤醒字节。
             let n =
@@ -199,7 +200,9 @@ impl X11WakePipe {
             if n <= 0 {
                 break;
             }
+            woke = true;
         }
+        woke
     }
 }
 
@@ -1283,7 +1286,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     let x11_fd = conn.as_raw_fd();
 
     while !exit_requested && !windows.is_empty() {
-        wake_pipe.drain();
+        let woke = wake_pipe.drain();
 
         // 1. 排空所有待处理 X11 事件（交互缩放期间将高频 MotionNotify 合并为单次 configure_window）
         let mut pending_resize_cfg: Option<(X11WindowId, ScreenRect)> = None;
@@ -2172,6 +2175,19 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         let frame_now = Instant::now();
         let mut min_wait: Option<Duration> = None;
         for entry in &mut windows {
+            if entry.state.pacer.is_suspended() {
+                // 0 FPS 休眠态收到跨线程唤醒（如托盘事件）时执行一次无提交驱动，供应用排空事件或恢复窗口。
+                if woke {
+                    if app.frame(&mut entry.state, &entry.native_window) == Flow::Exit {
+                        exit_requested = true;
+                        break;
+                    }
+                    if !entry.state.pacer.is_suspended() {
+                        entry.native_window.request_redraw();
+                    }
+                }
+                continue;
+            }
             let redraw = entry.shared.redraw_requested.swap(false, Ordering::AcqRel);
             let pacer_due = entry.state.pacer.should_render(frame_now);
             if redraw || pacer_due {

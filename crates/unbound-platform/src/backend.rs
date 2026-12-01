@@ -507,7 +507,6 @@ mod win32 {
 
     use crate::pacing::PresentWaitPolicy;
     use crate::resize::Extent;
-    use crate::tray::WM_APP_TRAY;
     use crate::win32_window::{CursorIcon, WM_APP_WAKE};
     use crate::window::{
         apply, resolve_window_placement, ButtonState, ImeEvent, Modifiers, MouseButton,
@@ -1047,12 +1046,6 @@ mod win32 {
 
         if (0x0281..=0x0291).contains(&msg) || (0x0100..=0x0110).contains(&msg) {
             ime_trace(format!("ime msg=0x{msg:04X} wparam=0x{:X}", wparam.0));
-        }
-
-        let taskbar_created = crate::tray::taskbar_created_message();
-        if taskbar_created != 0 && msg == taskbar_created {
-            let _ = crate::tray::reattach_tray_icon(hwnd.0 as isize);
-            return LRESULT(0);
         }
 
         match msg {
@@ -1715,10 +1708,6 @@ mod win32 {
             }
             WM_APP_WAKE => {
                 data.redraw_requested.store(true, Ordering::Release);
-                LRESULT(0)
-            }
-            WM_APP_TRAY => {
-                crate::tray::handle_tray_callback(hwnd.0 as isize, lparam.0);
                 LRESULT(0)
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },

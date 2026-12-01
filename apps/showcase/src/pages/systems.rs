@@ -11,6 +11,25 @@ use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
 use crate::widgets;
 
+/// 系统托盘控台部件编号：循环切换 Tooltip 预设。
+pub const TRAY_PART_CYCLE_TOOLTIP: u16 = 1;
+/// 系统托盘控台部件编号：循环切换图标来源（RGBA / ThemeName / AppDefault）。
+pub const TRAY_PART_CYCLE_ICON: u16 = 2;
+/// 系统托盘控台部件编号：循环切换托盘运行态（Active / Passive / NeedsAttention）。
+pub const TRAY_PART_CYCLE_STATUS: u16 = 3;
+/// 系统托盘控台部件编号：切换关闭主窗隐藏至托盘策略。
+pub const TRAY_PART_TOGGLE_CLOSE_POLICY: u16 = 4;
+/// 系统托盘控台部件编号：动态增删托盘右键菜单条目。
+pub const TRAY_PART_TOGGLE_DYNAMIC_ITEM: u16 = 5;
+/// 系统托盘控台部件编号：切换托盘右键菜单可勾选项状态。
+pub const TRAY_PART_TOGGLE_CHECK_ITEM: u16 = 6;
+/// 系统托盘控台部件编号：经由托管托盘发送测试通知。
+pub const TRAY_PART_SEND_NOTIFICATION: u16 = 7;
+/// 系统托盘控台部件编号：切换主线程心跳停滞覆盖（演示急救菜单）。
+pub const TRAY_PART_TOGGLE_HEARTBEAT_STALL: u16 = 8;
+/// 系统托盘控台部件编号：将主窗口隐藏至系统托盘。
+pub const TRAY_PART_HIDE_WINDOW: u16 = 9;
+
 pub const SYSTEMS_INFO: PageInfo = PageInfo {
     title: "Engine Subsystems & Architecture",
     short: "Subsystems",
@@ -329,14 +348,31 @@ assert!(report.is_clean(), "{}", report.summary());"#,
         DemoKind::Systems { mode: 2 },
     )
     .with_height(250.0),
+    ExampleDef::new(
+        "Managed System Tray Console",
+        "Interactive console for the default managed system tray: mutate tooltip, icon source, status, dynamic menu items, HideToTray policy, test notifications, and heartbeat rescue menu in real time.",
+        &["unbound-platform", "unbound-app"],
+        r#"let id = ctx.mount_tray(
+    TrayConfig::new("Unbound UI Showcase — Managed Tray")
+        .with_icon(build_showcase_icon_source(icon_mode, status))
+        .with_menu(build_showcase_tray_menu(state))
+        .with_rescue_menu(build_showcase_rescue_menu()),
+)?;
+ctx.set_window_close_policy(WindowClosePolicy::HideToTray);"#,
+        "Nine console buttons (tooltip, icon, status, close policy, dynamic item, check item, notification, heartbeat stall, hide window) with live status readout and TrayEvent log.",
+        &[],
+        DemoKind::Systems { mode: 3 },
+    )
+    .with_height(380.0),
 ];
 
-/// 渲染系统架构专页的三个交互舞台。
+/// 渲染系统架构专页的四个交互舞台。
 pub fn systems(ctx: &mut DemoCtx<'_, '_>, mode: u8) {
     match mode {
         0 => draw_subsystems_matrix(ctx),
         1 => draw_pipeline_stage(ctx),
-        _ => draw_abi_and_headless(ctx),
+        2 => draw_abi_and_headless(ctx),
+        _ => draw_tray_console(ctx),
     }
 }
 
@@ -738,5 +774,394 @@ fn draw_abi_and_headless(ctx: &mut DemoCtx<'_, '_>) {
             palette.success,
             palette.success_soft,
         );
+    }
+}
+
+/// 渲染托管系统托盘交互控台舞台（状态读出面板、两行交互按钮组与实时事件日志）。
+fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
+    let rect = ctx.rect;
+    let palette = *ctx.canvas.palette;
+    let tray = &ctx.state.tray;
+
+    // 1. 顶部状态读出面板（高度 112px）
+    let readout = Rect::new(rect.origin.x, rect.origin.y + 4.0, rect.size.x, 112.0);
+    ctx.canvas.rect(
+        readout,
+        10.0,
+        palette.card_bg,
+        palette.card_border,
+        1.0,
+        0.0,
+    );
+
+    let hb_label = if tray.heartbeat_stalled {
+        "HB: Stalled"
+    } else {
+        "HB: Healthy"
+    };
+    let hb_w = (ctx.canvas.labels.measure(hb_label, 9.5).x + 16.0).clamp(76.0, 110.0);
+    let hb_rect = Rect::new(
+        readout.max().x - hb_w - 10.0,
+        readout.origin.y + 10.0,
+        hb_w,
+        18.0,
+    );
+    widgets::badge(
+        ctx.canvas,
+        hb_rect,
+        hb_label,
+        if tray.heartbeat_stalled {
+            palette.danger
+        } else {
+            palette.success
+        },
+        if tray.heartbeat_stalled {
+            palette.danger_soft
+        } else {
+            palette.success_soft
+        },
+    );
+
+    let mount_label = if tray.mounted && tray.visible {
+        "Mounted · Visible"
+    } else if tray.mounted {
+        "Mounted · Hidden"
+    } else {
+        "Unmounted"
+    };
+    let mount_w = (ctx.canvas.labels.measure(mount_label, 9.5).x + 16.0).clamp(84.0, 136.0);
+    let mount_rect = Rect::new(
+        hb_rect.origin.x - mount_w - 8.0,
+        readout.origin.y + 10.0,
+        mount_w,
+        18.0,
+    );
+    widgets::badge(
+        ctx.canvas,
+        mount_rect,
+        mount_label,
+        palette.primary,
+        palette.primary_soft,
+    );
+
+    let title_w = (mount_rect.origin.x - readout.origin.x - 20.0).max(80.0);
+    ctx.canvas.text(
+        "Managed System Tray Status",
+        Rect::new(
+            readout.origin.x + 12.0,
+            readout.origin.y + 9.0,
+            title_w,
+            20.0,
+        ),
+        11.5,
+        palette.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    let close_policy_label = if tray.close_to_tray {
+        "HideToTray"
+    } else {
+        "ExitOnLastWindow"
+    };
+    let half_w = ((readout.size.x - 32.0) * 0.5).max(120.0);
+    let col_left = readout.origin.x + 12.0;
+    let col_right = col_left + half_w + 8.0;
+
+    ctx.canvas.text(
+        &format!(
+            "Backend: {}  ·  Status: {}",
+            tray.backend_name,
+            tray.status_label()
+        ),
+        Rect::new(col_left, readout.origin.y + 36.0, half_w, 18.0),
+        10.0,
+        palette.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    ctx.canvas.text(
+        &format!(
+            "Icon: {}  ·  Close: {}",
+            tray.icon_mode.label(),
+            close_policy_label
+        ),
+        Rect::new(col_right, readout.origin.y + 36.0, half_w, 18.0),
+        10.0,
+        palette.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    ctx.canvas.text(
+        &format!(
+            "Menu Rev: {}  ·  Check: {}  ·  Extra: {}",
+            tray.menu_revision,
+            if tray.menu_checked_option {
+                "On"
+            } else {
+                "Off"
+            },
+            if tray.extra_menu_item {
+                "Added"
+            } else {
+                "None"
+            }
+        ),
+        Rect::new(col_left, readout.origin.y + 58.0, half_w, 18.0),
+        10.0,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    ctx.canvas.text(
+        &format!(
+            "Notifications: {}  ·  Rescue Hits: {}  ·  Window: {}",
+            tray.notification_count,
+            tray.rescue_trigger_count,
+            if tray.window_hidden_to_tray {
+                "Hidden"
+            } else {
+                "Visible"
+            }
+        ),
+        Rect::new(col_right, readout.origin.y + 58.0, half_w, 18.0),
+        10.0,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    ctx.canvas.text(
+        &format!("Tooltip: {}", tray.tooltip),
+        Rect::new(
+            col_left,
+            readout.origin.y + 82.0,
+            (readout.size.x - 24.0).max(80.0),
+            20.0,
+        ),
+        9.5,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    // 2. 第一行交互按钮组（4 项，高度 34px）
+    let gap = 8.0;
+    let btn_h = 34.0;
+    let row1_y = readout.max().y + 10.0;
+    let row1_buttons: [(u16, &str, &str, bool); 4] = [
+        (
+            TRAY_PART_CYCLE_TOOLTIP,
+            "Cycle Tooltip",
+            "Cycle tray tooltip preset",
+            false,
+        ),
+        (
+            TRAY_PART_CYCLE_ICON,
+            "Cycle Icon",
+            "Cycle tray icon source between RGBA, ThemeName, and AppDefault",
+            false,
+        ),
+        (
+            TRAY_PART_CYCLE_STATUS,
+            "Cycle Status",
+            "Cycle tray status between Active, Passive, and NeedsAttention",
+            false,
+        ),
+        (
+            TRAY_PART_TOGGLE_CLOSE_POLICY,
+            "Close to Tray",
+            "Toggle HideToTray window close policy",
+            tray.close_to_tray,
+        ),
+    ];
+    draw_tray_button_row(
+        ctx,
+        rect.origin.x,
+        row1_y,
+        rect.size.x,
+        btn_h,
+        gap,
+        &row1_buttons,
+    );
+
+    // 3. 第二行交互按钮组（5 项，高度 34px）
+    let row2_y = row1_y + btn_h + gap;
+    let row2_buttons: [(u16, &str, &str, bool); 5] = [
+        (
+            TRAY_PART_TOGGLE_DYNAMIC_ITEM,
+            "Dynamic Item",
+            "Toggle dynamic menu item to verify declarative diff and revision",
+            tray.extra_menu_item,
+        ),
+        (
+            TRAY_PART_TOGGLE_CHECK_ITEM,
+            "Check Item",
+            "Toggle checkable tray menu item",
+            tray.menu_checked_option,
+        ),
+        (
+            TRAY_PART_SEND_NOTIFICATION,
+            "Send Notify",
+            "Send test tray notification",
+            false,
+        ),
+        (
+            TRAY_PART_TOGGLE_HEARTBEAT_STALL,
+            "Stall Heartbeat",
+            "Toggle simulated heartbeat stall to activate rescue menu",
+            tray.heartbeat_stalled,
+        ),
+        (
+            TRAY_PART_HIDE_WINDOW,
+            "Hide to Tray",
+            "Hide main window to system tray",
+            tray.window_hidden_to_tray,
+        ),
+    ];
+    draw_tray_button_row(
+        ctx,
+        rect.origin.x,
+        row2_y,
+        rect.size.x,
+        btn_h,
+        gap,
+        &row2_buttons,
+    );
+
+    // 4. 底部实时 TrayEvent 事件日志区
+    let log_y = row2_y + btn_h + 10.0;
+    let log_h = (rect.max().y - log_y - 4.0).max(76.0);
+    let log_rect = Rect::new(rect.origin.x, log_y, rect.size.x, log_h);
+    ctx.canvas.rect(
+        log_rect,
+        10.0,
+        palette.card_bg,
+        palette.card_border,
+        1.0,
+        0.0,
+    );
+
+    let count_badge = format!("{} events", tray.event_log.len());
+    let count_w = (ctx.canvas.labels.measure(&count_badge, 9.0).x + 14.0).clamp(58.0, 92.0);
+    widgets::badge(
+        ctx.canvas,
+        Rect::new(
+            log_rect.max().x - count_w - 10.0,
+            log_rect.origin.y + 8.0,
+            count_w,
+            18.0,
+        ),
+        &count_badge,
+        palette.primary,
+        palette.primary_soft,
+    );
+    ctx.canvas.text(
+        "TrayEvent Live Log",
+        Rect::new(
+            log_rect.origin.x + 12.0,
+            log_rect.origin.y + 8.0,
+            (log_rect.size.x - count_w - 30.0).max(80.0),
+            18.0,
+        ),
+        10.5,
+        palette.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    if tray.event_log.is_empty() {
+        ctx.canvas.text(
+            "No tray events yet — interact with the console or tray menu.",
+            Rect::new(
+                log_rect.origin.x + 12.0,
+                log_rect.origin.y + 32.0,
+                (log_rect.size.x - 24.0).max(80.0),
+                18.0,
+            ),
+            9.5,
+            palette.text_muted,
+            AlignX::Start,
+            AlignY::Center,
+        );
+    } else {
+        for (idx, line) in tray.event_log.iter().enumerate() {
+            let line_y = log_rect.origin.y + 30.0 + idx as f32 * 20.0;
+            if line_y + 18.0 > log_rect.max().y - 4.0 {
+                break;
+            }
+            ctx.canvas.text(
+                line,
+                Rect::new(
+                    log_rect.origin.x + 12.0,
+                    line_y,
+                    (log_rect.size.x - 24.0).max(80.0),
+                    18.0,
+                ),
+                9.5,
+                if idx == 0 {
+                    palette.text
+                } else {
+                    palette.text_muted
+                },
+                AlignX::Start,
+                AlignY::Center,
+            );
+        }
+    }
+}
+
+/// 绘制托盘控台中的等宽交互按钮行并注册无障碍控件与命中区域。
+fn draw_tray_button_row(
+    ctx: &mut DemoCtx<'_, '_>,
+    x: f32,
+    y: f32,
+    total_w: f32,
+    height: f32,
+    gap: f32,
+    buttons: &[(u16, &str, &str, bool)],
+) {
+    let palette = *ctx.canvas.palette;
+    let count = buttons.len().max(1);
+    let btn_w = ((total_w - gap * (count.saturating_sub(1) as f32)) / count as f32).max(28.0);
+    let font_size = if btn_w < 110.0 { 9.5 } else { 10.0 };
+
+    for (idx, &(part, label, a11y_label, selected)) in buttons.iter().enumerate() {
+        let cell = Rect::new(x + idx as f32 * (btn_w + gap), y, btn_w, height);
+        let visual = ctx.canvas.visual(ctx.part(part), selected);
+        let bg = if selected {
+            palette.primary_soft
+        } else if visual.is_hovered() {
+            palette.control_hover
+        } else {
+            palette.card_bg
+        };
+        let border = if selected {
+            palette.primary
+        } else {
+            palette.card_border
+        };
+        let text_color = if selected {
+            palette.primary
+        } else {
+            palette.text
+        };
+
+        ctx.canvas.rect(cell, 7.0, bg, border, 1.0, 0.0);
+        ctx.canvas.text(
+            label,
+            Rect::new(
+                cell.origin.x + 6.0,
+                cell.origin.y + 4.0,
+                (cell.size.x - 12.0).max(16.0),
+                (cell.size.y - 8.0).max(16.0),
+            ),
+            font_size,
+            text_color,
+            AlignX::Center,
+            AlignY::Center,
+        );
+        ctx.control(part, cell, Role::Button, a11y_label, selected);
     }
 }

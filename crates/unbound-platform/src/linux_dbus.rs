@@ -3,7 +3,7 @@
 //! 统一承载：
 //! - `xdg-desktop-portal` `FileChooser`（打开/多选/保存/选目录对话框）；
 //! - `xdg-desktop-portal` `Settings`（系统深色模式与强调色读取及 `SettingChanged` 实时订阅）；
-//! - 后续 T6 系统托盘（`StatusNotifierItem`）与桌面通知（`org.freedesktop.Notifications`）。
+//! - 桌面通知（`org.freedesktop.Notifications`）。
 //!
 //! 当运行环境缺少会话总线或桌面门户服务时，所有请求均安全快速降级为空值/`false`，不阻塞主线程。
 
@@ -41,11 +41,6 @@ enum DbusCommand {
         config: FileDialogConfig,
         reply: mpsc::Sender<Option<PathBuf>>,
     },
-    SetTrayIcon {
-        tooltip: String,
-        visible: bool,
-        reply: mpsc::Sender<bool>,
-    },
     ShowNotification {
         title: String,
         message: String,
@@ -68,7 +63,8 @@ fn next_handle_token() -> String {
     format!("unbound_ui_{}_{}", std::process::id(), seq)
 }
 
-fn has_session_bus_env() -> bool {
+/// 检测当前进程环境是否具备可用的 D-Bus Session Bus 地址或运行时套接字。
+pub(crate) fn has_session_bus_env() -> bool {
     std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty())
         || std::env::var_os("XDG_RUNTIME_DIR")
             .map(|dir| PathBuf::from(dir).join("bus").exists())
@@ -164,26 +160,6 @@ pub(crate) fn portal_pick_folder(config: &FileDialogConfig) -> Option<PathBuf> {
     reply_rx.recv().ok()?.into_iter().next()
 }
 
-/// 通过 `org.kde.StatusNotifierWatcher` 注册/更新/隐藏 Linux 系统托盘图标（无服务时返回 `false`）。
-pub(crate) fn linux_set_tray_icon(tooltip: &str, visible: bool) -> bool {
-    let Some(rt) = runtime() else {
-        return false;
-    };
-    let (reply_tx, reply_rx) = mpsc::channel();
-    let sent = rt.cmd_tx.lock().ok().is_some_and(|tx| {
-        tx.send(DbusCommand::SetTrayIcon {
-            tooltip: tooltip.to_owned(),
-            visible,
-            reply: reply_tx,
-        })
-        .is_ok()
-    });
-    if !sent {
-        return false;
-    }
-    reply_rx.recv().unwrap_or(false)
-}
-
 /// 通过 `org.freedesktop.Notifications` 发送桌面气泡通知（无通知守护进程时返回 `false`）。
 pub(crate) fn linux_show_notification(title: &str, message: &str, urgency: u8) -> bool {
     let Some(rt) = runtime() else {
@@ -264,14 +240,6 @@ async fn run_dbus_worker(
                 let path = handle_save_file(&conn, &config).await;
                 let _ = reply.send(path);
             }
-            DbusCommand::SetTrayIcon {
-                tooltip,
-                visible,
-                reply,
-            } => {
-                let ok = handle_set_tray_icon(&conn, &tooltip, visible).await;
-                let _ = reply.send(ok);
-            }
             DbusCommand::ShowNotification {
                 title,
                 message,
@@ -294,8 +262,7 @@ fn drain_commands_offline(cmd_rx: mpsc::Receiver<DbusCommand>) {
             DbusCommand::SaveFile { reply, .. } => {
                 let _ = reply.send(None);
             }
-            DbusCommand::SetTrayIcon { reply, .. }
-            | DbusCommand::ShowNotification { reply, .. } => {
+            DbusCommand::ShowNotification { reply, .. } => {
                 let _ = reply.send(false);
             }
         }
@@ -600,71 +567,6 @@ async fn handle_save_file(conn: &Connection, config: &FileDialogConfig) -> Optio
         None => subscribe_portal_response(conn, req_path.as_str()).await?,
     };
     read_portal_response_uris(stream).await.into_iter().next()
-}
-
-/// `org.kde.StatusNotifierItem` 最小 D-Bus 接口实现。
-struct StatusNotifierItem {
-    title: String,
-    status: String,
-}
-
-#[zbus::interface(name = "org.kde.StatusNotifierItem")]
-impl StatusNotifierItem {
-    #[zbus(property)]
-    fn category(&self) -> &str {
-        "ApplicationStatus"
-    }
-
-    #[zbus(property)]
-    fn id(&self) -> &str {
-        "unbound-ui"
-    }
-
-    #[zbus(property)]
-    fn title(&self) -> &str {
-        &self.title
-    }
-
-    #[zbus(property)]
-    fn status(&self) -> &str {
-        &self.status
-    }
-
-    #[zbus(property)]
-    fn icon_name(&self) -> &str {
-        "application-x-executable"
-    }
-}
-
-async fn handle_set_tray_icon(conn: &Connection, tooltip: &str, visible: bool) -> bool {
-    const SNI_PATH: &str = "/StatusNotifierItem";
-    if !visible {
-        let _ = conn
-            .object_server()
-            .remove::<StatusNotifierItem, _>(SNI_PATH)
-            .await;
-        return true;
-    }
-    let item = StatusNotifierItem {
-        title: tooltip.to_owned(),
-        status: "Active".to_owned(),
-    };
-    let _ = conn
-        .object_server()
-        .remove::<StatusNotifierItem, _>(SNI_PATH)
-        .await;
-    if conn.object_server().at(SNI_PATH, item).await.is_err() {
-        return false;
-    }
-    conn.call_method(
-        Some("org.kde.StatusNotifierWatcher"),
-        "/StatusNotifierWatcher",
-        Some("org.kde.StatusNotifierWatcher"),
-        "RegisterStatusNotifierItem",
-        &(SNI_PATH,),
-    )
-    .await
-    .is_ok()
 }
 
 async fn handle_show_notification(

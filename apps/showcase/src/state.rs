@@ -18,6 +18,7 @@ use unbound_backdrop::{
 };
 use unbound_canvas::{TransactionKind, UndoStack};
 use unbound_math::{Rect, Vec2};
+use unbound_platform::{TrayId, TrayStatus};
 use unbound_widgets::curve_editor::CurveEditorState;
 use unbound_widgets::progress::ProgressState;
 use unbound_widgets::text_input::TextEditState;
@@ -56,6 +57,152 @@ impl ThemeMode {
         match self {
             Self::Light => Self::Dark,
             Self::Dark => Self::Light,
+        }
+    }
+}
+
+/// 托盘图标来源展示模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TrayIconMode {
+    /// 纯代码生成的多 DPI RGBA8 圆角徽章帧。
+    #[default]
+    CustomRgba,
+    /// 桌面环境图标主题名称。
+    ThemeName,
+    /// 应用默认可执行文件图标。
+    AppDefault,
+}
+
+impl TrayIconMode {
+    /// 依次循环切换下一种图标来源模式。
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::CustomRgba => Self::ThemeName,
+            Self::ThemeName => Self::AppDefault,
+            Self::AppDefault => Self::CustomRgba,
+        }
+    }
+
+    /// 返回适合控台展示的简短英文模式标签。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CustomRgba => "Custom RGBA",
+            Self::ThemeName => "Theme Name",
+            Self::AppDefault => "App Default",
+        }
+    }
+}
+
+/// 托盘事件日志最大保留条数。
+pub const TRAY_EVENT_LOG_CAP: usize = 6;
+
+/// Showcase 托管系统托盘演示与交互控台状态。
+#[derive(Clone, Debug)]
+pub struct TrayDemoState {
+    /// 已挂载的托管托盘实例标识。
+    pub tray_id: Option<TrayId>,
+    /// 托盘是否处于已挂载状态（启动默认 `true`）。
+    pub mounted: bool,
+    /// 托盘图标可见性（默认 `true`）。
+    pub visible: bool,
+    /// 当前托盘运行状态（默认 `Active`）。
+    pub status: TrayStatus,
+    /// 当前图标来源模式。
+    pub icon_mode: TrayIconMode,
+    /// 当前悬停提示预设索引。
+    pub tooltip_preset: usize,
+    /// 当前悬停提示文案。
+    pub tooltip: String,
+    /// 是否启用关闭主窗隐藏至托盘策略（同步 `WindowClosePolicy::HideToTray` vs `ExitOnLastWindow`）。
+    pub close_to_tray: bool,
+    /// 主窗口当前是否已隐藏至系统托盘。
+    pub window_hidden_to_tray: bool,
+    /// 托盘右键菜单可勾选条目状态。
+    pub menu_checked_option: bool,
+    /// 是否在托盘右键菜单中插入动态增删条目。
+    pub extra_menu_item: bool,
+    /// 当前常规菜单的声明式修订号。
+    pub menu_revision: u32,
+    /// 是否处于模拟主线程心跳停滞状态（触发急救菜单）。
+    pub heartbeat_stalled: bool,
+    /// 累计发送的托盘测试通知次数。
+    pub notification_count: u32,
+    /// 累计触发的同步急救回调次数。
+    pub rescue_trigger_count: u32,
+    /// 当前底层托管托盘后端名称。
+    pub backend_name: String,
+    /// 最近托盘事件日志队列（头部最新，最多保留 6 条）。
+    pub event_log: VecDeque<String>,
+    /// 控台点击请求：待发送一次测试通知。
+    pub pending_notification: bool,
+    /// 控台点击请求：待将主窗口隐藏至托盘。
+    pub pending_hide_window: bool,
+}
+
+impl Default for TrayDemoState {
+    fn default() -> Self {
+        Self {
+            tray_id: None,
+            mounted: true,
+            visible: true,
+            status: TrayStatus::Active,
+            icon_mode: TrayIconMode::CustomRgba,
+            tooltip_preset: 0,
+            tooltip: crate::tray::TOOLTIP_PRESETS[0].to_owned(),
+            close_to_tray: false,
+            window_hidden_to_tray: false,
+            menu_checked_option: true,
+            extra_menu_item: false,
+            menu_revision: 0,
+            heartbeat_stalled: false,
+            notification_count: 0,
+            rescue_trigger_count: 0,
+            backend_name: "pending".to_owned(),
+            event_log: VecDeque::new(),
+            pending_notification: false,
+            pending_hide_window: false,
+        }
+    }
+}
+
+impl TrayDemoState {
+    /// 向事件日志头部写入一条新记录，并裁剪至最多 [`TRAY_EVENT_LOG_CAP`] 条。
+    pub fn push_log(&mut self, entry: impl Into<String>) {
+        self.event_log.push_front(entry.into());
+        while self.event_log.len() > TRAY_EVENT_LOG_CAP {
+            let _ = self.event_log.pop_back();
+        }
+    }
+
+    /// 依次循环切换预设 Tooltip 文案。
+    pub fn cycle_tooltip(&mut self) {
+        self.tooltip_preset = (self.tooltip_preset + 1) % crate::tray::TOOLTIP_PRESETS.len();
+        self.tooltip = crate::tray::TOOLTIP_PRESETS[self.tooltip_preset].to_owned();
+    }
+
+    /// 依次循环切换托盘运行状态（`Active` -> `Passive` -> `NeedsAttention`）。
+    pub fn cycle_status(&mut self) {
+        self.status = match self.status {
+            TrayStatus::Active => TrayStatus::Passive,
+            TrayStatus::Passive => TrayStatus::NeedsAttention,
+            TrayStatus::NeedsAttention => TrayStatus::Active,
+        };
+    }
+
+    /// 依次循环切换图标来源模式。
+    pub fn cycle_icon_mode(&mut self) {
+        self.icon_mode = self.icon_mode.next();
+    }
+
+    /// 返回当前托盘状态的简短英文标签。
+    #[must_use]
+    pub const fn status_label(&self) -> &'static str {
+        match self.status {
+            TrayStatus::Active => "Active",
+            TrayStatus::Passive => "Passive",
+            TrayStatus::NeedsAttention => "NeedsAttention",
         }
     }
 }
@@ -496,6 +643,8 @@ pub struct GalleryState {
     pub sandbox: ComponentSandboxState,
     /// 文本渲染控制台持久页面状态。
     pub text_render: crate::pages::text_render::TextRenderPageState,
+    /// 托管系统托盘演示与系统集成页控台状态。
+    pub tray: TrayDemoState,
     /// 每次状态变更时递增，使窗口可跳过完全相同的帧。
     pub revision: u64,
     /// 将演示动画重建节流到约 30 Hz 的累加器。
@@ -556,6 +705,7 @@ impl Default for GalleryState {
             demo: DemoState::default(),
             sandbox: ComponentSandboxState::default(),
             text_render: crate::pages::text_render::TextRenderPageState::default(),
+            tray: TrayDemoState::default(),
             revision: 1,
             animation_clock: 0.0,
         }

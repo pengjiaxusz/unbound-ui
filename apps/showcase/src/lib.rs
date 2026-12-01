@@ -44,5 +44,7 @@ pub mod target;
 pub mod testing;
 /// showcase 的品牌调色板，打包进引擎的颜色查找表（LUT）。
 pub mod theme;
+/// 托管系统托盘图标生成、声明式菜单树与命令常量。
+pub mod tray;
 /// 可复用的展厅控件（按钮、开关、滑块、胶囊标签）。
 pub mod widgets;

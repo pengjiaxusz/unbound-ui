@@ -8,18 +8,25 @@
 //!
 //!
 
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
 use unbound_app::{
     AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, Locale,
-    Modifiers as AppModifiers, ViewBuilder,
+    Modifiers as AppModifiers, ViewBuilder, WindowClosePolicy,
+    WindowCommand as RuntimeWindowCommand,
 };
 use unbound_backdrop::{BackdropSource, MaterialKind};
 use unbound_input::FocusCause;
-use unbound_platform::{Modifiers, PlatformKey};
+use unbound_platform::{
+    Modifiers, PlatformKey, TrayConfig, TrayEvent, TrayNotificationSeverity, TrayThemeMode,
+};
 use unbound_theme::ThemeKind;
 
 use unbound_input::PointerButton;
 use unbound_math::Vec2;
 
+use crate::pages::PageId;
 use crate::shell::{
     ClipboardRequest, GalleryApp, Interaction, CONTENT_SCROLL_AREA_ID, LIST_SCROLL_AREA_IDS,
     NAV_VIEW_NODE, PARITY_LIST_SCROLL_AREA_ID,
@@ -54,6 +61,7 @@ impl Application for GalleryApp {
         self.sync_backdrop_plan();
         ctx.theme = crate::theme::kind(self.state.theme == ThemeMode::Dark);
         ctx.set_locale_enum(self.state.locale);
+        self.mount_default_tray(ctx);
     }
 
     fn reduce(
@@ -62,6 +70,7 @@ impl Application for GalleryApp {
         event: AppEvent,
         ctx: &mut AppContext,
     ) -> EventOutcome {
+        let prev_revision = self.state.revision;
         let prev_content = self.state.content_scroll;
         let prev_nav = self.nav_view.scroll_offset;
         let prev_lists = self.state.demo.list_scroll;
@@ -203,6 +212,19 @@ impl Application for GalleryApp {
             | AppEvent::WindowFocused(_)
             | AppEvent::Custom { .. }
             | AppEvent::Command { .. } => {}
+            AppEvent::Tray(tray_event) => {
+                self.handle_tray_event(tray_event, ctx);
+            }
+        }
+
+        // 轮询零锁急救回调信号；若状态、待发通知或隐藏请求发生变更，立即同步托管托盘后端。
+        let rescue_updated = self.poll_tray_rescue_signals(ctx);
+        if self.state.revision != prev_revision
+            || self.state.tray.pending_notification
+            || self.state.tray.pending_hide_window
+            || rescue_updated
+        {
+            self.sync_tray(ctx);
         }
 
         // 若外壳内部点击（如标题栏语言下拉菜单或 i18n 沙盒按钮）切换了语言，将其同步至 AppContext。
@@ -247,6 +269,11 @@ impl Application for GalleryApp {
     }
 
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+        let live_rescue = self.tray_rescue_atomic_count();
+        if live_rescue != self.state.tray.rescue_trigger_count {
+            self.state.tray.rescue_trigger_count = live_rescue;
+            self.state.bump();
+        }
         let viewport = (view.ctx.viewport.x, view.ctx.viewport.y);
         let inter = Interaction {
             hovered: view.ctx.hovered,
@@ -338,6 +365,301 @@ impl Application for GalleryApp {
 }
 
 impl GalleryApp {
+    /// 启动时默认挂载真实托管系统托盘，提交常规与急救菜单并注册零锁急救回调。
+    fn mount_default_tray(&mut self, ctx: &mut AppContext) {
+        let tray_theme = if self.state.theme.is_dark() {
+            TrayThemeMode::Dark
+        } else {
+            TrayThemeMode::Light
+        };
+        let config = TrayConfig::new(self.state.tray.tooltip.clone())
+            .with_icon(crate::tray::build_showcase_icon_source(
+                self.state.tray.icon_mode,
+                self.state.tray.status,
+            ))
+            .with_status(self.state.tray.status)
+            .with_visible(self.state.tray.visible)
+            .with_menu(crate::tray::build_showcase_tray_menu(&self.state))
+            .with_rescue_menu(crate::tray::build_showcase_rescue_menu())
+            .with_theme(tray_theme);
+
+        match ctx.mount_tray(config) {
+            Ok(id) => {
+                self.state.tray.tray_id = Some(id);
+                self.state.tray.mounted = true;
+                self.state.tray.menu_revision = 1;
+                self.state.tray.backend_name = default_tray_backend_label().to_owned();
+                self.state
+                    .tray
+                    .push_log(format!("Mounted managed tray (id={})", id.raw()));
+
+                let resume_counter = Arc::clone(&self.tray_rescue_counter);
+                let resume_flag = Arc::clone(&self.tray_rescue_resume);
+                let _ = ctx.tray_register_rescue_callback(
+                    id,
+                    crate::tray::RESCUE_RESUME_HEARTBEAT,
+                    move || {
+                        resume_counter.fetch_add(1, Ordering::SeqCst);
+                        resume_flag.store(true, Ordering::SeqCst);
+                    },
+                );
+
+                let exit_counter = Arc::clone(&self.tray_rescue_counter);
+                let exit_armed = Arc::clone(&self.tray_rescue_force_exit);
+                let _ = ctx.tray_register_rescue_callback(
+                    id,
+                    crate::tray::RESCUE_FORCE_EXIT,
+                    move || {
+                        exit_counter.fetch_add(1, Ordering::SeqCst);
+                        if exit_armed.load(Ordering::Acquire) {
+                            std::process::exit(0);
+                        }
+                    },
+                );
+            }
+            Err(error) => {
+                self.state.tray.mounted = false;
+                self.state.tray.backend_name = "unavailable".to_owned();
+                self.state
+                    .tray
+                    .push_log(format!("Tray mount failed: {error}"));
+            }
+        }
+
+        let policy = if self.state.tray.close_to_tray {
+            WindowClosePolicy::HideToTray
+        } else {
+            WindowClosePolicy::ExitOnLastWindow
+        };
+        ctx.set_window_close_policy(policy);
+    }
+
+    /// 轮询零锁急救回调写入的原子信号，并在主线程安全回写状态与解除停滞覆写。
+    fn poll_tray_rescue_signals(&mut self, ctx: &mut AppContext) -> bool {
+        let mut changed = false;
+        let count = self.tray_rescue_atomic_count();
+        if count != self.state.tray.rescue_trigger_count {
+            self.state.tray.rescue_trigger_count = count;
+            changed = true;
+        }
+        if self.tray_rescue_resume.swap(false, Ordering::AcqRel) {
+            self.state.tray.heartbeat_stalled = false;
+            if let Some(id) = self.state.tray.tray_id {
+                let _ = ctx.tray_set_heartbeat_stalled_override(id, None);
+            }
+            self.state
+                .tray
+                .push_log("Rescue: Resume Heartbeat executed");
+            changed = true;
+        }
+        if changed {
+            self.state.bump();
+        }
+        changed
+    }
+
+    /// 将 [`GalleryState`] 中的托盘属性、声明式菜单、关闭策略与待发通知同步到托管托盘后端。
+    pub fn sync_tray(&mut self, ctx: &mut AppContext) {
+        let policy = if self.state.tray.close_to_tray {
+            WindowClosePolicy::HideToTray
+        } else {
+            WindowClosePolicy::ExitOnLastWindow
+        };
+        if ctx.window_close_policy() != policy {
+            ctx.set_window_close_policy(policy);
+        }
+
+        let theme_kind = crate::theme::kind(self.state.theme.is_dark());
+        if ctx.theme != theme_kind {
+            ctx.theme = theme_kind;
+        }
+
+        let Some(tray_id) = self.state.tray.tray_id else {
+            self.state.tray.pending_notification = false;
+            self.state.tray.pending_hide_window = false;
+            return;
+        };
+
+        let tray_theme = if self.state.theme.is_dark() {
+            TrayThemeMode::Dark
+        } else {
+            TrayThemeMode::Light
+        };
+        let _ = ctx.tray_set_tooltip(tray_id, self.state.tray.tooltip.clone());
+        let _ = ctx.tray_set_icon(
+            tray_id,
+            crate::tray::build_showcase_icon_source(
+                self.state.tray.icon_mode,
+                self.state.tray.status,
+            ),
+        );
+        let _ = ctx.tray_set_status(tray_id, self.state.tray.status);
+        let _ = ctx.tray_set_visible(tray_id, self.state.tray.visible);
+        let _ = ctx.tray_set_theme(tray_id, tray_theme);
+
+        let stall_override = if self.state.tray.heartbeat_stalled {
+            Some(true)
+        } else {
+            None
+        };
+        let _ = ctx.tray_set_heartbeat_stalled_override(tray_id, stall_override);
+
+        if self.state.tray.pending_notification {
+            self.state.tray.pending_notification = false;
+            let sent = ctx.tray_show_notification(
+                tray_id,
+                "Unbound UI Showcase",
+                "Managed system tray notification test.",
+                TrayNotificationSeverity::Info,
+            );
+            if sent {
+                self.state.tray.notification_count =
+                    self.state.tray.notification_count.saturating_add(1);
+                let count = self.state.tray.notification_count;
+                self.state
+                    .tray
+                    .push_log(format!("Notification #{count} sent"));
+            }
+        }
+
+        if self.state.tray.pending_hide_window {
+            self.state.tray.pending_hide_window = false;
+            self.state.tray.window_hidden_to_tray = true;
+            ctx.set_window_visible(false);
+            self.state.tray.push_log("Console: window hidden to tray");
+        }
+
+        if let Some(diff) =
+            ctx.tray_set_menu(tray_id, crate::tray::build_showcase_tray_menu(&self.state))
+        {
+            self.state.tray.menu_revision = diff.revision;
+        }
+    }
+
+    /// 完整分发托管系统托盘交互与生命周期事件。
+    fn handle_tray_event(&mut self, event: TrayEvent, ctx: &mut AppContext) {
+        match event {
+            TrayEvent::Activated { id } => {
+                if self.state.tray.window_hidden_to_tray {
+                    self.state.tray.window_hidden_to_tray = false;
+                    ctx.set_window_visible(true);
+                    ctx.activate_window_foreground();
+                    self.state
+                        .tray
+                        .push_log(format!("Activated (id={}) -> Show Window", id.raw()));
+                } else {
+                    self.state.tray.window_hidden_to_tray = true;
+                    ctx.set_window_visible(false);
+                    self.state
+                        .tray
+                        .push_log(format!("Activated (id={}) -> Hide Window", id.raw()));
+                }
+                self.state.bump();
+            }
+            TrayEvent::MenuCommand { id, menu_id } => {
+                match menu_id {
+                    crate::tray::MENU_TOGGLE_WINDOW => {
+                        if self.state.tray.window_hidden_to_tray {
+                            self.state.tray.window_hidden_to_tray = false;
+                            ctx.set_window_visible(true);
+                            ctx.activate_window_foreground();
+                            self.state.tray.push_log("Menu: Show Showcase Window");
+                        } else {
+                            self.state.tray.window_hidden_to_tray = true;
+                            ctx.set_window_visible(false);
+                            self.state.tray.push_log("Menu: Hide Showcase Window");
+                        }
+                    }
+                    crate::tray::MENU_THEME_LIGHT => {
+                        self.state.theme = ThemeMode::Light;
+                        ctx.theme = ThemeKind::Light;
+                        self.state.tray.push_log("Menu: Theme -> Light");
+                    }
+                    crate::tray::MENU_THEME_DARK => {
+                        self.state.theme = ThemeMode::Dark;
+                        ctx.theme = ThemeKind::Dark;
+                        self.state.tray.push_log("Menu: Theme -> Dark");
+                    }
+                    crate::tray::MENU_NAV_HOME => {
+                        self.navigate(PageId::Home);
+                        self.state.tray.push_log("Menu: Navigate -> Home");
+                    }
+                    crate::tray::MENU_NAV_COMPONENTS => {
+                        self.navigate(PageId::Components);
+                        self.state.tray.push_log("Menu: Navigate -> Components");
+                    }
+                    crate::tray::MENU_NAV_SYSTEMS => {
+                        self.navigate(PageId::Systems);
+                        self.state.tray.push_log("Menu: Navigate -> Systems");
+                    }
+                    crate::tray::MENU_NAV_BACKDROP => {
+                        self.navigate(PageId::Backdrop);
+                        self.state.tray.push_log("Menu: Navigate -> Backdrop");
+                    }
+                    crate::tray::MENU_CHECK_NOTIFICATIONS => {
+                        self.state.tray.menu_checked_option = !self.state.tray.menu_checked_option;
+                        let checked = self.state.tray.menu_checked_option;
+                        self.state
+                            .tray
+                            .push_log(format!("Menu: Notifications Check -> {checked}"));
+                    }
+                    crate::tray::MENU_DYNAMIC_EXTRA => {
+                        self.state
+                            .tray
+                            .push_log("Menu: Dynamic Diagnostics Item clicked");
+                    }
+                    crate::tray::MENU_SEND_NOTIFICATION => {
+                        self.state.tray.pending_notification = true;
+                        self.state.tray.push_log("Menu: Send Test Notification");
+                    }
+                    crate::tray::MENU_TOGGLE_HEARTBEAT_STALL => {
+                        self.state.tray.heartbeat_stalled = !self.state.tray.heartbeat_stalled;
+                        let stalled = self.state.tray.heartbeat_stalled;
+                        self.state
+                            .tray
+                            .push_log(format!("Menu: Heartbeat Stall -> {stalled}"));
+                    }
+                    crate::tray::MENU_QUIT => {
+                        ctx.push_window_command(RuntimeWindowCommand::Close);
+                        self.state.tray.push_log("Menu: Quit Showcase");
+                    }
+                    _ => {
+                        self.state.tray.push_log(format!(
+                            "MenuCommand (id={}, menu={})",
+                            id.raw(),
+                            menu_id.raw()
+                        ));
+                    }
+                }
+                self.state.bump();
+            }
+            TrayEvent::SecondaryActivated { id } => {
+                self.state
+                    .tray
+                    .push_log(format!("SecondaryActivated (id={})", id.raw()));
+                self.state.bump();
+            }
+            TrayEvent::DoubleClicked { id } => {
+                self.state
+                    .tray
+                    .push_log(format!("DoubleClicked (id={})", id.raw()));
+                self.state.bump();
+            }
+            TrayEvent::ContextMenuRequested { id } => {
+                self.state
+                    .tray
+                    .push_log(format!("ContextMenuRequested (id={})", id.raw()));
+                self.state.bump();
+            }
+            TrayEvent::Reattached { id } => {
+                self.state
+                    .tray
+                    .push_log(format!("Reattached (id={})", id.raw()));
+                self.state.bump();
+            }
+        }
+    }
+
     /// 执行外壳排队的剪贴板动作。
     fn drain_clipboard(&mut self, ctx: &mut AppContext) {
         while let Some(request) = self.take_clipboard_request() {
@@ -390,5 +712,24 @@ fn platform_modifiers(modifiers: AppModifiers) -> Modifiers {
         control: modifiers.ctrl,
         alt: modifiers.alt,
         meta: modifiers.meta,
+    }
+}
+
+/// 返回当前目标平台的默认托盘后端名称标签（真实宿主与测试启动后可覆盖为精确后端名）。
+const fn default_tray_backend_label() -> &'static str {
+    #[cfg(windows)]
+    {
+        "win32"
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    {
+        "linux-sni"
+    }
+    #[cfg(not(any(
+        windows,
+        all(unix, not(target_os = "macos"), not(target_os = "android"))
+    )))]
+    {
+        "noop"
     }
 }

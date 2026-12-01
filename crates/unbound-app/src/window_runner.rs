@@ -283,6 +283,8 @@ pub struct WindowedRunner<A: Application> {
     pending_popup_closes: Vec<u64>,
     /// 上一帧是否处于最小化/遮挡暂停态，用于在恢复可见后强制刷新首帧。
     was_suspended: bool,
+    /// 零窗后台常驻与托盘休眠状态机（跟踪可见性与 `HideToTray` 恢复意图）。
+    residency: crate::WindowResidencyState,
     /// 已注册的 3D 视口自定义渲染通道工厂集合（建窗初始化与设备恢复后自动重注册）。
     viewport_pass_factories: Vec<ViewportPassFactory>,
     /// 缓存最近一次同步到原生窗口的 IME 允许状态，仅在变化时下发平台调用。
@@ -302,6 +304,15 @@ pub struct WindowedRunner<A: Application> {
 impl<A: Application> WindowedRunner<A> {
     /// 为 `app` 创建新的窗口运行器。
     pub fn new(app: A, config: &WindowConfig) -> Self {
+        Self::with_tray_backend(app, config, unbound_platform::default_tray_backend())
+    }
+
+    /// 使用指定托管托盘后端为 `app` 创建窗口运行器（便于无头测试在 `init` 前注入 `MockTrayBackend`）。
+    pub fn with_tray_backend(
+        app: A,
+        config: &WindowConfig,
+        tray_backend: Arc<dyn unbound_platform::TrayBackend>,
+    ) -> Self {
         let (w, h) = (config.width.max(1), config.height.max(1));
         let viewport = Vec2::new(w as f32, h as f32);
         let initial_outer_bounds = match config.position {
@@ -310,7 +321,7 @@ impl<A: Application> WindowedRunner<A> {
             }
             _ => ScreenRect::new(0, 0, w, h),
         };
-        let mut runtime = AppRuntime::new(app, viewport);
+        let mut runtime = AppRuntime::with_tray_backend(app, viewport, tray_backend);
         runtime.set_window_outer_bounds(initial_outer_bounds);
         runtime.set_backdrop(config.backdrop);
         runtime.set_clipboard(Box::new(unbound_platform::SystemClipboard::new()));
@@ -368,6 +379,11 @@ impl<A: Application> WindowedRunner<A> {
             pending_popup_syncs: Vec::new(),
             pending_popup_closes: Vec::new(),
             was_suspended: false,
+            residency: {
+                let mut residency = crate::WindowResidencyState::new();
+                residency.set_visible(config.visible);
+                residency
+            },
             viewport_pass_factories: Vec::new(),
             ime_allowed: None,
             control_config: ControlPlaneConfig::default(),
@@ -451,6 +467,12 @@ impl<A: Application> WindowedRunner<A> {
         &mut self.runtime
     }
 
+    /// 返回当前窗口的零窗后台常驻状态快照。
+    #[must_use]
+    pub const fn residency(&self) -> crate::WindowResidencyState {
+        self.residency
+    }
+
     /// Returns the primary window outer top-left position in physical screen coordinates.
     #[must_use]
     pub const fn outer_position(&self) -> (i32, i32) {
@@ -491,7 +513,7 @@ impl<A: Application> WindowedRunner<A> {
             outer_bounds: self.outer_bounds,
             client_origin: self.main_screen_origin,
             effective_scale: self.runtime.context().effective_scale(),
-            visible: true,
+            visible: self.residency.is_visible(),
             click_through: false,
         }]
     }
@@ -709,7 +731,17 @@ impl<A: Application> WindowedRunner<A> {
 
     /// 排空应用运行时产生的窗口控制命令并执行平台动作。
     fn drain_runtime_commands(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
+        self.drain_runtime_commands_with_outcome(state, window).0
+    }
+
+    /// 排空窗口控制命令并返回 `(flow, explicit_visible)`，便于托盘唤醒路径区分应用是否显式保持隐藏。
+    fn drain_runtime_commands_with_outcome(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) -> (Flow, Option<bool>) {
         let mut outbound_drag = None;
+        let mut explicit_visible = None;
         for cmd in self.runtime.drain_window_commands() {
             match cmd {
                 crate::WindowCommand::StartDrag => {
@@ -723,7 +755,7 @@ impl<A: Application> WindowedRunner<A> {
                 }
                 crate::WindowCommand::Close => {
                     self.destroy_vulkan();
-                    return Flow::Exit;
+                    return (Flow::Exit, explicit_visible);
                 }
                 crate::WindowCommand::SetThrottlePolicy(policy) => {
                     state.pacer.set_throttle_policy(policy);
@@ -750,7 +782,7 @@ impl<A: Application> WindowedRunner<A> {
                 | crate::WindowCommand::CloseFloatingWindow(target) => {
                     if target == WindowId(window.id().0 as u64) {
                         self.destroy_vulkan();
-                        return Flow::Exit;
+                        return (Flow::Exit, explicit_visible);
                     }
                 }
                 crate::WindowCommand::SetImeCursorArea {
@@ -766,6 +798,18 @@ impl<A: Application> WindowedRunner<A> {
                 }
                 crate::WindowCommand::SetVisible(visible) => {
                     window.set_visible(visible);
+                    state.pacer.set_visible(visible);
+                    self.residency.set_visible(visible);
+                    explicit_visible = Some(visible);
+                    if visible {
+                        self.was_suspended = false;
+                        self.frame_dropped = true;
+                        self.runtime.invalidate();
+                        state.pacer.request_immediate(Instant::now());
+                        window.request_redraw();
+                    } else {
+                        self.was_suspended = true;
+                    }
                 }
                 crate::WindowCommand::ActivateForeground => {
                     window.activate_foreground();
@@ -883,7 +927,150 @@ impl<A: Application> WindowedRunner<A> {
         if window.current_cursor() != desired_cursor {
             window.set_cursor(desired_cursor);
         }
+        (Flow::Continue, explicit_visible)
+    }
+
+    /// 排空托盘事件、上报心跳，并在零窗休眠态下处理 `HideToTray` 自动唤醒恢复与无托盘防僵尸退出。
+    fn drain_tray_and_sync_residency(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) -> Flow {
+        let (tray_dirty, tray_events) = self.runtime.drain_tray_events_with_list();
+        self.runtime.report_tray_heartbeats();
+        let saw_activated = tray_events
+            .iter()
+            .any(|ev| matches!(ev, unbound_platform::TrayEvent::Activated { .. }));
+
+        let (flow, explicit_visible) =
+            if tray_dirty != crate::DirtyFlags::NONE || !tray_events.is_empty() {
+                self.drain_runtime_commands_with_outcome(state, window)
+            } else {
+                (Flow::Continue, None)
+            };
+        if flow == Flow::Exit {
+            return Flow::Exit;
+        }
+
+        if saw_activated
+            && explicit_visible != Some(false)
+            && self
+                .residency
+                .should_restore_on_tray_activate(self.runtime.window_close_policy())
+        {
+            window.set_visible(true);
+            window.activate_foreground();
+            state.pacer.set_visible(true);
+            self.was_suspended = false;
+            self.frame_dropped = true;
+            self.runtime.invalidate();
+            state.pacer.request_immediate(Instant::now());
+            window.request_redraw();
+        }
+
+        if self
+            .residency
+            .should_exit_zombie(self.runtime.has_live_tray())
+        {
+            self.destroy_vulkan();
+            return Flow::Exit;
+        }
+
         Flow::Continue
+    }
+
+    /// 无头排空运行时窗口命令（仅处理显隐与关闭），返回 `(should_exit, explicit_visible)`。
+    fn drain_runtime_commands_headless(
+        &mut self,
+        state: &mut PlatformState,
+    ) -> (bool, Option<bool>) {
+        let mut explicit_visible = None;
+        for cmd in self.runtime.drain_window_commands() {
+            match cmd {
+                crate::WindowCommand::Close
+                | crate::WindowCommand::CloseWindow(_)
+                | crate::WindowCommand::CloseFloatingWindow(_) => {
+                    return (true, explicit_visible);
+                }
+                crate::WindowCommand::SetVisible(visible) => {
+                    state.pacer.set_visible(visible);
+                    self.residency.set_visible(visible);
+                    explicit_visible = Some(visible);
+                    if visible {
+                        self.was_suspended = false;
+                        self.frame_dropped = true;
+                        self.runtime.invalidate();
+                    } else {
+                        self.was_suspended = true;
+                    }
+                }
+                crate::WindowCommand::SetThrottlePolicy(policy) => {
+                    state.pacer.set_throttle_policy(policy);
+                }
+                _ => {}
+            }
+        }
+        (false, explicit_visible)
+    }
+
+    /// 无头模拟处理一次原生关闭请求（供 L2 集成测试验证 `WindowClosePolicy` 与 0 FPS 休眠闭环）。
+    ///
+    /// 返回 `true` 表示运行器应退出进程，返回 `false` 表示保持存活（已隐藏到托盘或被应用拦截）。
+    pub fn handle_close_requested_headless(&mut self, state: &mut PlatformState) -> bool {
+        let policy = self.runtime.window_close_policy();
+        let visible_count = usize::from(self.residency.is_visible());
+        let has_live_tray = self.runtime.has_live_tray();
+        match self
+            .residency
+            .handle_close_request(policy, visible_count, has_live_tray)
+        {
+            crate::CloseAction::HideToTray => {
+                state.pacer.set_visible(false);
+                self.was_suspended = true;
+                false
+            }
+            crate::CloseAction::Exit => true,
+            crate::CloseAction::DispatchToApp => {
+                let _ = self.runtime.request_close();
+                let (should_exit, _) = self.drain_runtime_commands_headless(state);
+                if should_exit {
+                    return true;
+                }
+                self.residency
+                    .should_exit_zombie(self.runtime.has_live_tray())
+            }
+        }
+    }
+
+    /// 无头推进一次托盘事件排空与常驻状态同步（供 L2 集成测试验证托盘唤醒恢复与无托盘防僵尸退出）。
+    ///
+    /// 返回 `true` 表示运行器应退出进程，返回 `false` 表示继续运行。
+    pub fn step_tray_residency_headless(&mut self, state: &mut PlatformState) -> bool {
+        let (_, tray_events) = self.runtime.drain_tray_events_with_list();
+        self.runtime.report_tray_heartbeats();
+        let saw_activated = tray_events
+            .iter()
+            .any(|ev| matches!(ev, unbound_platform::TrayEvent::Activated { .. }));
+
+        let (should_exit, explicit_visible) = self.drain_runtime_commands_headless(state);
+        if should_exit {
+            return true;
+        }
+
+        if saw_activated
+            && explicit_visible != Some(false)
+            && self
+                .residency
+                .should_restore_on_tray_activate(self.runtime.window_close_policy())
+        {
+            state.pacer.set_visible(true);
+            self.was_suspended = false;
+            self.frame_dropped = true;
+            self.runtime.invalidate();
+        }
+
+        self.residency
+            .should_exit_zombie(self.runtime.has_live_tray())
     }
 
     fn process_external_texture_ops(&mut self, ops: Vec<ExternalTextureOp>, window: &NativeWindow) {
@@ -2015,6 +2202,19 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     window.request_redraw();
                 }
             }
+            PlatformEvent::VisibilityChanged(visible) => {
+                state.pacer.set_visible(visible);
+                self.residency.set_visible(visible);
+                if visible {
+                    self.was_suspended = false;
+                    self.frame_dropped = true;
+                    self.runtime.invalidate();
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                } else {
+                    self.was_suspended = true;
+                }
+            }
             PlatformEvent::Occluded(occluded) => {
                 state.pacer.set_occluded(occluded);
                 let _ = self.runtime.set_window_occluded(occluded);
@@ -2050,9 +2250,28 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 state.pacer.note_activity(Instant::now());
             }
             PlatformEvent::CloseRequested => {
-                // 先转发给应用层决定拦截或放行，紧随其后的 `drain_runtime_commands` 会执行显式关闭命令。
-                let _ = self.runtime.request_close();
-                state.pacer.note_activity(Instant::now());
+                let policy = self.runtime.window_close_policy();
+                let visible_count = usize::from(self.residency.is_visible());
+                let has_live_tray = self.runtime.has_live_tray();
+                match self
+                    .residency
+                    .handle_close_request(policy, visible_count, has_live_tray)
+                {
+                    crate::CloseAction::HideToTray => {
+                        window.set_visible(false);
+                        state.pacer.set_visible(false);
+                        self.was_suspended = true;
+                    }
+                    crate::CloseAction::Exit => {
+                        self.destroy_vulkan();
+                        return Flow::Exit;
+                    }
+                    crate::CloseAction::DispatchToApp => {
+                        // 先转发给应用层决定拦截或放行，紧随其后的 `drain_runtime_commands` 会执行显式关闭命令。
+                        let _ = self.runtime.request_close();
+                        state.pacer.note_activity(Instant::now());
+                    }
+                }
             }
             PlatformEvent::RedrawRequested => {
                 window.request_redraw();
@@ -2060,7 +2279,19 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             _ => {}
         }
 
+        if self.drain_tray_and_sync_residency(state, window) == Flow::Exit {
+            return Flow::Exit;
+        }
+
         if self.drain_runtime_commands(state, window) == Flow::Exit {
+            return Flow::Exit;
+        }
+
+        if self
+            .residency
+            .should_exit_zombie(self.runtime.has_live_tray())
+        {
+            self.destroy_vulkan();
             return Flow::Exit;
         }
 
@@ -2075,6 +2306,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
     fn frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
         if self.resolve_popup_id(window).is_some() {
             return Flow::Continue;
+        }
+        // 在节流/休眠跳过之前先排空托盘事件、上报心跳并同步零窗常驻状态，
+        // 保证隐藏休眠态可被托盘立即唤醒，且无存活托盘时能干净退出。
+        if self.drain_tray_and_sync_residency(state, window) == Flow::Exit {
+            return Flow::Exit;
         }
         if self.should_skip_frame_for_throttle(state) {
             return Flow::Continue;
@@ -2158,6 +2394,13 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         let _ = self.runtime.tick_with_clock(dt, raw_dt);
         let report = self.runtime.frame(0.0);
         if self.drain_runtime_commands(state, window) == Flow::Exit {
+            return Flow::Exit;
+        }
+        if self
+            .residency
+            .should_exit_zombie(self.runtime.has_live_tray())
+        {
+            self.destroy_vulkan();
             return Flow::Exit;
         }
 

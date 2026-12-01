@@ -327,6 +327,12 @@ pub struct GalleryApp {
     tooltip_timer: Option<unbound_app::TimerToken>,
     /// 当前已调度定时器对应的悬停目标节点键。
     tooltip_timer_anchor: Option<u64>,
+    /// 零锁托盘急救回调累计触发计数器（供后台托盘线程直接原子递增）。
+    pub(crate) tray_rescue_counter: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// 零锁托盘急救回调「恢复心跳」信号标志。
+    pub(crate) tray_rescue_resume: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 零锁托盘急救回调「强制退出」武装开关（仅真实桌面窗口模式启用，无头测试保持关闭）。
+    pub(crate) tray_rescue_force_exit: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// 等待宿主执行的剪贴板动作。
@@ -475,7 +481,23 @@ impl GalleryApp {
                 .with_warmup_ms(unbound_widgets::tooltip::TOOLTIP_WARMUP_MS),
             tooltip_timer: None,
             tooltip_timer_anchor: None,
+            tray_rescue_counter: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            tray_rescue_resume: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            tray_rescue_force_exit: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    /// 武装或解除托盘急救菜单「强制退出」回调的真实进程退出行为。
+    pub fn arm_tray_rescue_force_exit(&self, armed: bool) {
+        self.tray_rescue_force_exit
+            .store(armed, std::sync::atomic::Ordering::Release);
+    }
+
+    /// 读取零锁托盘急救回调的实时原子触发次数。
+    #[must_use]
+    pub fn tray_rescue_atomic_count(&self) -> u32 {
+        self.tray_rescue_counter
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// 取得指定编辑器的只读状态。
@@ -3564,6 +3586,85 @@ impl GalleryApp {
                 if card == 0 && (100..100 + pages::SubsystemId::COUNT as u16).contains(&part) {
                     self.state.demo.selected_subsystem = (part - 100) as usize;
                     self.state.bump();
+                } else if card == 3 {
+                    use crate::pages::systems::{
+                        TRAY_PART_CYCLE_ICON, TRAY_PART_CYCLE_STATUS, TRAY_PART_CYCLE_TOOLTIP,
+                        TRAY_PART_HIDE_WINDOW, TRAY_PART_SEND_NOTIFICATION,
+                        TRAY_PART_TOGGLE_CHECK_ITEM, TRAY_PART_TOGGLE_CLOSE_POLICY,
+                        TRAY_PART_TOGGLE_DYNAMIC_ITEM, TRAY_PART_TOGGLE_HEARTBEAT_STALL,
+                    };
+                    match part {
+                        TRAY_PART_CYCLE_TOOLTIP => {
+                            self.state.tray.cycle_tooltip();
+                            let tip = self.state.tray.tooltip.clone();
+                            self.state
+                                .tray
+                                .push_log(format!("Console: tooltip -> {tip}"));
+                            self.state.bump();
+                        }
+                        TRAY_PART_CYCLE_ICON => {
+                            self.state.tray.cycle_icon_mode();
+                            let mode_label = self.state.tray.icon_mode.label();
+                            self.state
+                                .tray
+                                .push_log(format!("Console: icon -> {mode_label}"));
+                            self.state.bump();
+                        }
+                        TRAY_PART_CYCLE_STATUS => {
+                            self.state.tray.cycle_status();
+                            let status_label = self.state.tray.status_label();
+                            self.state
+                                .tray
+                                .push_log(format!("Console: status -> {status_label}"));
+                            self.state.bump();
+                        }
+                        TRAY_PART_TOGGLE_CLOSE_POLICY => {
+                            self.state.tray.close_to_tray = !self.state.tray.close_to_tray;
+                            let policy = if self.state.tray.close_to_tray {
+                                "HideToTray"
+                            } else {
+                                "ExitOnLastWindow"
+                            };
+                            self.state
+                                .tray
+                                .push_log(format!("Console: close_policy -> {policy}"));
+                            self.state.bump();
+                        }
+                        TRAY_PART_TOGGLE_DYNAMIC_ITEM => {
+                            self.state.tray.extra_menu_item = !self.state.tray.extra_menu_item;
+                            let added = self.state.tray.extra_menu_item;
+                            self.state
+                                .tray
+                                .push_log(format!("Console: dynamic_item -> {added}"));
+                            self.state.bump();
+                        }
+                        TRAY_PART_TOGGLE_CHECK_ITEM => {
+                            self.state.tray.menu_checked_option =
+                                !self.state.tray.menu_checked_option;
+                            let checked = self.state.tray.menu_checked_option;
+                            self.state
+                                .tray
+                                .push_log(format!("Console: check_item -> {checked}"));
+                            self.state.bump();
+                        }
+                        TRAY_PART_SEND_NOTIFICATION => {
+                            self.state.tray.pending_notification = true;
+                            self.state.bump();
+                        }
+                        TRAY_PART_TOGGLE_HEARTBEAT_STALL => {
+                            self.state.tray.heartbeat_stalled = !self.state.tray.heartbeat_stalled;
+                            let stalled = self.state.tray.heartbeat_stalled;
+                            self.state
+                                .tray
+                                .push_log(format!("Console: heartbeat_stalled -> {stalled}"));
+                            self.state.bump();
+                        }
+                        TRAY_PART_HIDE_WINDOW => {
+                            self.state.tray.pending_hide_window = true;
+                            self.state.bump();
+                        }
+                        _ => {}
+                    }
                 }
             }
             PageId::Backdrop => {
