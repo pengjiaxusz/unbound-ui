@@ -776,10 +776,18 @@ fn with_text_layout<R>(
     f(&layout)
 }
 
-/// 每个字形簇的水平原点与布局总宽度。
+/// 单行 DirectWrite 文本布局的簇水平坐标与行度量。
+pub(crate) struct DirectWriteLineLayout {
+    pub positions: Vec<f32>,
+    pub width: f32,
+    pub height: f32,
+    pub baseline: f32,
+}
+
+/// 每个字形簇的水平原点、布局总宽度与单行行高/基线度量。
 ///
 /// `utf16_indices` 给出各字形簇在 UTF-16 文本中的起始下标（与 `text` 同一
-/// 字符串）。返回的 x 相对布局原点，单位与 `font_size` 相同。
+/// 字符串）。返回的坐标与行度量单位与 `font_size` 相同。
 pub(crate) fn layout_cluster_positions(
     family: &str,
     weight: u16,
@@ -787,9 +795,11 @@ pub(crate) fn layout_cluster_positions(
     font_size: f32,
     text: &str,
     utf16_indices: &[u32],
-) -> Option<(Vec<f32>, f32)> {
+) -> Option<DirectWriteLineLayout> {
     with_text_layout(family, weight, italic, font_size, text, |layout| {
-        use windows::Win32::Graphics::DirectWrite::{DWRITE_HIT_TEST_METRICS, DWRITE_TEXT_METRICS};
+        use windows::Win32::Graphics::DirectWrite::{
+            DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS,
+        };
         let mut positions = Vec::with_capacity(utf16_indices.len());
         for &index in utf16_indices {
             let mut x = 0.0f32;
@@ -800,7 +810,25 @@ pub(crate) fn layout_cluster_positions(
         }
         let mut metrics = DWRITE_TEXT_METRICS::default();
         unsafe { layout.GetMetrics(&mut metrics) }.ok()?;
-        Some((positions, metrics.widthIncludingTrailingWhitespace))
+        let mut line_metrics = [DWRITE_LINE_METRICS::default(); 2];
+        let mut line_count = 0u32;
+        let (height, baseline) = if unsafe {
+            layout.GetLineMetrics(Some(&mut line_metrics), &mut line_count)
+        }
+        .is_ok()
+            && line_count == 1
+            && line_metrics[0].height > 0.0
+        {
+            (line_metrics[0].height, line_metrics[0].baseline)
+        } else {
+            (0.0, 0.0)
+        };
+        Some(DirectWriteLineLayout {
+            positions,
+            width: metrics.widthIncludingTrailingWhitespace,
+            height,
+            baseline,
+        })
     })
 }
 

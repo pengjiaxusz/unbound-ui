@@ -26,6 +26,9 @@ on:
     paths:
       - '.github/workflows/parity-smoke.yml'
       - 'scripts/parity/analyze_text_parity.py'
+      - 'crates/unbound-text/**'
+      - 'crates/unbound-widgets/src/ergonomics.rs'
+      - 'crates/unbound-gpu/shaders/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

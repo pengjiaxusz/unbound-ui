@@ -238,11 +238,18 @@ impl TextCtx<'_> {
         };
         let y = match align_y {
             AlignY::Top => rect.origin.y,
-            // WinUI 的 ContentPresenter 以字体自然行高居中，而本引擎按
-            // `font_size * 1.4` 的行盒居中；实测 14px 正文在 32px 控件里
-            // 因此整体低 1px。所有 Middle 对齐统一上移 1px，使基线对齐
-            // 参考截图的像素网格（否则字形亚像素相位与参考错位一整行）。
-            AlignY::Middle => rect.origin.y + ((rect.height() - logical_h) * 0.5).max(0.0) - 1.0,
+            // 已命中 DirectWrite 真实单行高度与基线时直接按中心对齐；
+            // 仅在未命中（如非 Windows 或显式回退）时保留旧的 -1px 估算补偿。
+            AlignY::Middle => {
+                let offset = if shaped.directwrite_metrics { 0.0 } else { 1.0 };
+                let center_y =
+                    rect.origin.y + ((rect.height() - logical_h) * 0.5).max(0.0) - offset;
+                if shaped.directwrite_metrics {
+                    (center_y * scale).round() / scale
+                } else {
+                    center_y
+                }
+            }
             AlignY::Bottom => (rect.max().y - logical_h).max(rect.origin.y),
         };
         let mut quads = self.cache.quads_for(
