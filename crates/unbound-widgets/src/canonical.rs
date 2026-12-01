@@ -529,7 +529,7 @@ impl ControlCategory {
 }
 
 /// 基准对齐控件总数（WinUI 3 官方标准控件与变体）。
-pub const BASELINE_COUNT: usize = 95;
+pub const BASELINE_COUNT: usize = 110;
 
 /// 社区生态对齐控件总数（含 Windows Community Toolkit 与开源社区组件）。
 pub const COMMUNITY_COUNT: usize = 22;
@@ -538,16 +538,16 @@ pub const COMMUNITY_COUNT: usize = 22;
 pub const EXCLUSIVE_COUNT: usize = 45;
 
 /// 具备 WinUI 3 / 社区 8.x 原生真机参考配方覆盖的控件总数（Baseline 70 + Community 20）。
-pub const REFERENCE_BACKED_COUNT: usize = 113;
+pub const REFERENCE_BACKED_COUNT: usize = 118;
 
 /// 停留在 UWP 7.x 或无原生 WinUI 3 对应包的社区控件总数（`BladeView`、`OrbitView`）。
-pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 3;
+pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 7;
 
 /// 行级或内部合成原语控件总数（`RichTextLine`）。
-pub const INTERNAL_PRIMITIVE_COUNT: usize = 1;
+pub const INTERNAL_PRIMITIVE_COUNT: usize = 2;
 
 /// 依赖外部进程、硬件流或顶层 OS 窗口宿主的控件总数（ADR-0058）。
-pub const HOST_OR_HARDWARE_DEPENDENT_COUNT: usize = 0;
+pub const HOST_OR_HARDWARE_DEPENDENT_COUNT: usize = 5;
 
 /// Unbound 自有独有控件的 Parity 边界总数（与 `EXCLUSIVE_COUNT` 一致）。
 pub const EXCLUSIVE_NATIVE_COUNT: usize = 45;
@@ -623,7 +623,9 @@ impl WidgetCatalogId {
             | Self::PipelineView
             | Self::ItemsControl
             | Self::ItemsRepeater
-            | Self::SemanticZoom => ControlCategory::CollectionsAndData,
+            | Self::SemanticZoom
+            | Self::TableViewWasdk
+            | Self::ChartWasdk => ControlCategory::CollectionsAndData,
             Self::Containers
             | Self::StackPanel
             | Self::Wrap
@@ -648,7 +650,8 @@ impl WidgetCatalogId {
             | Self::Divider
             | Self::NinePatch
             | Self::EmptyState
-            | Self::Watermark => ControlCategory::LayoutAndContainers,
+            | Self::Watermark
+            | Self::AppWindow => ControlCategory::LayoutAndContainers,
             Self::NavigationView
             | Self::TabView
             | Self::Pivot
@@ -707,7 +710,16 @@ impl WidgetCatalogId {
             | Self::PathIcon
             | Self::ImageIcon
             | Self::ScrollViewer
-            | Self::ScrollPresenter => ControlCategory::StatusMediaAndScrolling,
+            | Self::ScrollPresenter
+            | Self::MediaTransportControls
+            | Self::MediaPlayerElement
+            | Self::AnimatedIcon
+            | Self::AnimatedVisualPlayer
+            | Self::ParallaxView
+            | Self::WebView2
+            | Self::CaptureElement
+            | Self::MapControl
+            | Self::LottieVisualSource => ControlCategory::StatusMediaAndScrolling,
             Self::NodeGraph
             | Self::CanvasToolbar
             | Self::Minimap
@@ -719,7 +731,10 @@ impl WidgetCatalogId {
             | Self::CodeBlock
             | Self::CodeEditor
             | Self::TerminalView
-            | Self::Viewport3D => ControlCategory::CanvasGraphAndDevTools,
+            | Self::Viewport3D
+            | Self::SwapChainPanel
+            | Self::InkCanvas
+            | Self::InkPresenter => ControlCategory::CanvasGraphAndDevTools,
         }
     }
 
@@ -931,7 +946,22 @@ impl WidgetCatalogId {
             | Self::ScrollPresenter
             | Self::Frame
             | Self::Popup
-            | Self::TitleBar => WidgetCapabilities::NONE,
+            | Self::TitleBar
+            | Self::MediaTransportControls
+            | Self::MediaPlayerElement
+            | Self::AnimatedIcon
+            | Self::AnimatedVisualPlayer
+            | Self::ParallaxView
+            | Self::WebView2
+            | Self::CaptureElement
+            | Self::SwapChainPanel
+            | Self::AppWindow
+            | Self::MapControl
+            | Self::LottieVisualSource
+            | Self::InkCanvas
+            | Self::InkPresenter
+            | Self::TableViewWasdk
+            | Self::ChartWasdk => WidgetCapabilities::NONE,
         }
     }
 
@@ -1113,7 +1143,22 @@ impl WidgetCatalogId {
             | Self::ScrollPresenter
             | Self::Frame
             | Self::Popup
-            | Self::TitleBar => ControlClass::Baseline,
+            | Self::TitleBar
+            | Self::MediaTransportControls
+            | Self::MediaPlayerElement
+            | Self::AnimatedIcon
+            | Self::AnimatedVisualPlayer
+            | Self::ParallaxView
+            | Self::WebView2
+            | Self::CaptureElement
+            | Self::SwapChainPanel
+            | Self::AppWindow
+            | Self::MapControl
+            | Self::LottieVisualSource
+            | Self::InkCanvas
+            | Self::InkPresenter
+            | Self::TableViewWasdk
+            | Self::ChartWasdk => ControlClass::Baseline,
         }
     }
 
@@ -1140,12 +1185,21 @@ impl WidgetCatalogId {
     pub const fn parity_coverage(self) -> ParityCoverage {
         match self {
             // 1. 行级或内部合成原语（由上层完整控件承担真机对照）。
-            Self::RichTextLine => ParityCoverage::InternalPrimitive,
+            Self::RichTextLine | Self::LottieVisualSource => ParityCoverage::InternalPrimitive,
 
             // 2. 停留在 UWP 7.x、无原生 WinUI 3 对应包的社区控件。
-            Self::BladeView | Self::OrbitView | Self::SplitMenuFlyoutItem => {
-                ParityCoverage::NoUpstreamWinUi3Package
-            }
+            Self::BladeView
+            | Self::OrbitView
+            | Self::SplitMenuFlyoutItem
+            | Self::InkCanvas
+            | Self::InkPresenter
+            | Self::TableViewWasdk
+            | Self::ChartWasdk => ParityCoverage::NoUpstreamWinUi3Package,
+            Self::WebView2
+            | Self::CaptureElement
+            | Self::SwapChainPanel
+            | Self::AppWindow
+            | Self::MapControl => ParityCoverage::HostOrHardwareDependent,
 
             // 3. Unbound 自有独有控件（45 项）。
             Self::NodeGraph
@@ -1307,7 +1361,12 @@ impl WidgetCatalogId {
             | Self::ScrollPresenter
             | Self::Frame
             | Self::Popup
-            | Self::TitleBar => ParityCoverage::ReferenceBacked,
+            | Self::TitleBar
+            | Self::MediaTransportControls
+            | Self::MediaPlayerElement
+            | Self::AnimatedIcon
+            | Self::AnimatedVisualPlayer
+            | Self::ParallaxView => ParityCoverage::ReferenceBacked,
         }
     }
 
@@ -1474,6 +1533,21 @@ impl WidgetCatalogId {
             Self::Frame => "Frame",
             Self::Popup => "Popup",
             Self::TitleBar => "TitleBar",
+            Self::MediaTransportControls => "MediaTransportControls",
+            Self::MediaPlayerElement => "MediaPlayerElement",
+            Self::AnimatedIcon => "AnimatedIcon",
+            Self::AnimatedVisualPlayer => "AnimatedVisualPlayer",
+            Self::ParallaxView => "ParallaxView",
+            Self::WebView2 => "WebView2",
+            Self::CaptureElement => "CaptureElement",
+            Self::SwapChainPanel => "SwapChainPanel",
+            Self::AppWindow => "AppWindow",
+            Self::MapControl => "MapControl",
+            Self::LottieVisualSource => "LottieVisualSource",
+            Self::InkCanvas => "InkCanvas",
+            Self::InkPresenter => "InkPresenter",
+            Self::TableViewWasdk => "TableView (WASDK Experimental)",
+            Self::ChartWasdk => "Chart (WASDK Experimental)",
         }
     }
 
@@ -1647,7 +1721,7 @@ pub struct ControlRoadmap;
 
 impl ControlRoadmap {
     /// T1 梯队规划数量（WinUI 3 官方 40 项）。
-    pub const T1_COUNT: usize = 15;
+    pub const T1_COUNT: usize = 0;
     /// T2 梯队规划数量（Windows Community Toolkit 38 项）。
     pub const T2_COUNT: usize = 38;
     /// T3 梯队规划数量（开源社区标杆 12 项）。
@@ -1656,126 +1730,6 @@ impl ControlRoadmap {
     /// 全量 90 项生态规划条目（T1 40 + T2 38 + T3 12）。
     pub const ALL: &'static [ControlRoadmapEntry] = &[
         // T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件（40 项）
-        ControlRoadmapEntry {
-            id: "animated-icon",
-            canonical_name: "AnimatedIcon",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T1,
-            summary: "Vector animated icon interpolating keyframes on hover, press, and expand states.",
-        },
-        ControlRoadmapEntry {
-            id: "media-player-element",
-            canonical_name: "MediaPlayerElement",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T1,
-            summary: "Audio and video playback surface with built-in transport controls and fullscreen toggle.",
-        },
-        ControlRoadmapEntry {
-            id: "parallax-view",
-            canonical_name: "ParallaxView",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T1,
-            summary: "Scroll-linked container driving depth parallax motion between foreground and background.",
-        },
-        ControlRoadmapEntry {
-            id: "ink-canvas",
-            canonical_name: "InkCanvas / InkToolbar",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::CanvasGraphAndDevTools,
-            tier: RoadmapTier::T1,
-            summary: "Pressure-sensitive digital ink canvas paired with brush, eraser, and ruler toolbar.",
-        },
-        ControlRoadmapEntry {
-            id: "map-control",
-            canonical_name: "MapControl",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T1,
-            summary: "Interactive map tile viewport with geographic pin markers and camera controls.",
-        },
-        ControlRoadmapEntry {
-            id: "table-view-wasdk",
-            canonical_name: "TableView (WASDK Experimental)",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::CollectionsAndData,
-            tier: RoadmapTier::T1,
-            summary: "Windows App SDK experimental editable and sortable tabular data view alignment.",
-        },
-        ControlRoadmapEntry {
-            id: "chart-wasdk",
-            canonical_name: "Chart (WASDK Experimental)",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::CollectionsAndData,
-            tier: RoadmapTier::T1,
-            summary: "Windows App SDK experimental Cartesian line, area, and bar chart alignment.",
-        },
-        ControlRoadmapEntry {
-            id: "app-window",
-            canonical_name: "AppWindow",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T1,
-            summary: "Top-level WinAppSDK window host managing presenters, title bar, and display bounds.",
-        },
-        ControlRoadmapEntry {
-            id: "web-view-2",
-            canonical_name: "WebView2",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T1,
-            summary: "Chromium-based embedded web content host supporting bidirectional host-script messaging.",
-        },
-        ControlRoadmapEntry {
-            id: "media-transport-controls",
-            canonical_name: "MediaTransportControls",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T1,
-            summary: "Media playback transport bar with play/pause, timeline scrub, volume, and caption controls.",
-        },
-        ControlRoadmapEntry {
-            id: "swap-chain-panel",
-            canonical_name: "SwapChainPanel",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::CanvasGraphAndDevTools,
-            tier: RoadmapTier::T1,
-            summary: "High-performance DirectX swap-chain composition surface embedded in XAML visual trees.",
-        },
-        ControlRoadmapEntry {
-            id: "ink-presenter",
-            canonical_name: "InkPresenter",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::CanvasGraphAndDevTools,
-            tier: RoadmapTier::T1,
-            summary: "Low-latency digital ink input processing and wet-to-dry stroke rendering surface.",
-        },
-        ControlRoadmapEntry {
-            id: "capture-element",
-            canonical_name: "CaptureElement",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T1,
-            summary: "Live camera preview rendering surface bound to a Windows MediaCapture stream.",
-        },
-        ControlRoadmapEntry {
-            id: "animated-visual-player",
-            canonical_name: "AnimatedVisualPlayer",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T1,
-            summary: "Hardware-accelerated Lottie and vector composition playback control with progress scrubbing.",
-        },
-        ControlRoadmapEntry {
-            id: "lottie-visual-source",
-            canonical_name: "LottieVisualSource",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T1,
-            summary: "JSON-backed Lottie animation source driving AnimatedVisualPlayer and AnimatedIcon visuals.",
-        },
         // T2 · Windows Community Toolkit 8.x & Labs（38 项）
         ControlRoadmapEntry {
             id: "markdown-text-block",
@@ -2309,7 +2263,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 162);
+        assert_eq!(WidgetCatalogId::COUNT, 177);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,
@@ -2383,7 +2337,7 @@ mod tests {
     fn roadmap_contains_all_entries_across_t1_t2_t3() {
         use std::collections::BTreeSet;
 
-        assert_eq!(ControlRoadmap::COUNT, 65);
+        assert_eq!(ControlRoadmap::COUNT, 50);
         assert_eq!(
             ControlRoadmap::by_tier(RoadmapTier::T1).count(),
             ControlRoadmap::T1_COUNT

@@ -197,6 +197,9 @@ internal static class Catalog
         // T1 第三批：WinUI 3 官方集合、滚动、导航与浮层控件（7）
         "ItemsControl", "ItemsRepeater", "SemanticZoom", "ScrollViewer",
         "ScrollPresenter", "Frame", "Popup",
+        // T1 第四批：WinUI 3 官方媒体、动效与视差收官控件（5）
+        "MediaTransportControls", "MediaPlayerElement", "AnimatedIcon",
+        "AnimatedVisualPlayer", "ParallaxView",
         // 第九批：纯文本渲染对齐基准套件（隔离字号、字重、对比度、字形与符号字体）
         "TextParity",
     };
@@ -290,6 +293,8 @@ internal static class Catalog
             "SymbolIcon" or "BitmapIcon" or "PathIcon" or "ImageIcon" or
             "ItemsControl" or "ItemsRepeater" or "SemanticZoom" or "ScrollViewer" or
             "ScrollPresenter" or "Frame" or "Popup" or
+            "MediaTransportControls" or "MediaPlayerElement" or "AnimatedIcon" or
+            "AnimatedVisualPlayer" or "ParallaxView" or
             "TextParity";
     }
 
@@ -2469,6 +2474,109 @@ internal static class Catalog
                          </StackPanel>
                      </Border>");
                 return true;
+
+            // ------------------------------------------------------------------
+            // T1 第四批：WinUI 3 官方媒体、动效与视差收官控件（5）
+            // ------------------------------------------------------------------
+
+            case "MediaTransportControls":
+                {
+                    // Mirror: Border 240x80 (CardBackground/CardBorder, CornerRadius=4, BorderThickness=1)
+                    // wrapping MediaTransportControls (IsCompact=true, IsVolumeButtonVisible=true, IsFullWindowButtonVisible=true)
+                    var transport = new MediaTransportControls
+                    {
+                        IsCompact = true,
+                        IsVolumeButtonVisible = true,
+                            HorizontalAlignment = HorizontalAlignment.Stretch,
+                        VerticalAlignment = VerticalAlignment.Stretch,
+                    };
+                    var surface = (Border)XamlReader.Load(
+                        @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                  Width=""240"" Height=""80"" CornerRadius=""4"" BorderThickness=""1""
+                                  Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                  BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}""
+                                  HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>");
+                    surface.Child = transport;
+                    element = surface;
+                    return true;
+                }
+
+            case "MediaPlayerElement":
+                // Mirror: MediaPlayerElement 240x112, AreTransportControlsEnabled=true,
+                // PosterSource=CreateDeterministicImageSource(240, 112)
+                element = new MediaPlayerElement
+                {
+                    Width = 240,
+                    Height = 112,
+                    AreTransportControlsEnabled = true,
+                    PosterSource = CreateDeterministicImageSource(240, 112),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+
+            case "AnimatedIcon":
+                // Mirror: AnimatedIcon 32x32, Source=AnimatedGlobalNavigationButtonVisualSource,
+                // FallbackIconSource=SymbolIconSource(Symbol.GlobalNavigationButton)
+                element = new AnimatedIcon
+                {
+                    Width = 32,
+                    Height = 32,
+                    Source = new Microsoft.UI.Xaml.Controls.AnimatedVisuals.AnimatedGlobalNavigationButtonVisualSource(),
+                    FallbackIconSource = new SymbolIconSource { Symbol = Symbol.GlobalNavigationButton },
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+
+            case "AnimatedVisualPlayer":
+                {
+                    // Mirror: Border 160x72 (CardBackground/CardBorder, CornerRadius=4, BorderThickness=1)
+                    // wrapping AnimatedVisualPlayer (AutoPlay=false, Source=AnimatedSettingsVisualSource)
+                    var player = new AnimatedVisualPlayer
+                    {
+                        Width = 40,
+                        Height = 40,
+                        AutoPlay = false,
+                        Source = new Microsoft.UI.Xaml.Controls.AnimatedVisuals.AnimatedSettingsVisualSource(),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    var surface = (Border)XamlReader.Load(
+                        @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                  Width=""160"" Height=""72"" CornerRadius=""4"" BorderThickness=""1""
+                                  Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                  BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}""
+                                  HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>");
+                    surface.Child = player;
+                    element = surface;
+                    return true;
+                }
+
+            case "ParallaxView":
+                {
+                    // Mirror: ParallaxView 200x84, VerticalShift=16,
+                    // Child=Card Border (CornerRadius=4, BorderThickness=1, Padding=10,8) + TextBlock "Parallax Layer" (14px)
+                    var layer = (Border)XamlReader.Load(
+                        @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                  CornerRadius=""4"" BorderThickness=""1"" Padding=""10,8""
+                                  Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                  BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}"">
+                              <TextBlock Text=""Parallax Layer"" FontSize=""14""
+                                         Foreground=""{ThemeResource TextFillColorPrimaryBrush}""
+                                         HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                          </Border>");
+                    element = new ParallaxView
+                    {
+                        Width = 200,
+                        Height = 84,
+                        VerticalShift = 16,
+                        Child = layer,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    return true;
+                }
 
             case "TextParity":
                 // 纯文本对齐基准载体：固定 260x48 DIP 容器，由 TryApplyState 注入具体文本样本。

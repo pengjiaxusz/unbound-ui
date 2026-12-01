@@ -340,6 +340,20 @@ define_widget_catalog! {
         frame,
         popup,
         title_bar_widget,
+        media_player_element,
+        animated_icon,
+        animated_visual_player,
+        parallax_view,
+        web_view_2,
+        capture_element,
+        swap_chain_panel,
+        app_window,
+        map_control,
+        lottie_visual_source,
+        ink_canvas,
+        ink_presenter,
+        table_view_wasdk,
+        chart_wasdk,
     ],
     catalog: [
         ExpanderGroup => accordion,
@@ -504,6 +518,21 @@ define_widget_catalog! {
         Frame => frame,
         Popup => popup,
         TitleBar => title_bar_widget,
+        MediaTransportControls => media_transport_controls,
+        MediaPlayerElement => media_player_element,
+        AnimatedIcon => animated_icon,
+        AnimatedVisualPlayer => animated_visual_player,
+        ParallaxView => parallax_view,
+        WebView2 => web_view_2,
+        CaptureElement => capture_element,
+        SwapChainPanel => swap_chain_panel,
+        AppWindow => app_window,
+        MapControl => map_control,
+        LottieVisualSource => lottie_visual_source,
+        InkCanvas => ink_canvas,
+        InkPresenter => ink_presenter,
+        TableViewWasdk => table_view_wasdk,
+        ChartWasdk => chart_wasdk,
     ],
 }
 
@@ -965,10 +994,15 @@ pub use toggle_split_button::{
     ToggleSplitPart, TOGGLE_SPLIT_DROPDOWN_WIDTH, TOGGLE_SPLIT_HEIGHT, TOGGLE_SPLIT_RADIUS,
 };
 
+pub use animated_icon::{emit_animated_icon, AnimatedIconDesc};
+pub use animated_visual_player::{
+    emit_animated_visual_player, emit_animated_visual_player_with_shaper, AnimatedVisualPlayerDesc,
+};
 pub use app_bar_element_container::{
     emit_app_bar_element_container, emit_app_bar_element_container_with_shaper,
     AppBarElementContainerDesc,
 };
+pub use app_window::{emit_app_window, emit_app_window_with_shaper, AppWindowDesc};
 pub use bitmap_icon::{emit_bitmap_icon, BitmapIconDesc};
 pub use canonical::{
     ControlCategory, ControlClass, ControlOrigin, ControlRoadmap, ControlRoadmapEntry,
@@ -980,6 +1014,10 @@ pub use canonical::{
 pub use canvas_panel::{
     emit_canvas_panel, emit_canvas_panel_with_shaper, CanvasChild, CanvasPanelDesc,
 };
+pub use capture_element::{
+    emit_capture_element, emit_capture_element_with_shaper, CaptureElementDesc,
+};
+pub use chart_wasdk::{emit_chart_wasdk, emit_chart_wasdk_with_shaper, ChartWasdkDesc};
 pub use content_presenter::{
     emit_content_presenter, emit_content_presenter_with_shaper, ContentPresenterDesc,
 };
@@ -989,8 +1027,18 @@ pub use grid_panel::{
     GridTrack,
 };
 pub use image_icon::{emit_image_icon, ImageIconDesc};
+pub use ink_canvas::{emit_ink_canvas, emit_ink_canvas_with_shaper, InkCanvasDesc};
+pub use ink_presenter::{emit_ink_presenter, InkPresenterDesc};
 pub use items_control::{emit_items_control, emit_items_control_with_shaper, ItemsControlDesc};
 pub use items_repeater::{emit_items_repeater, emit_items_repeater_with_shaper, ItemsRepeaterDesc};
+pub use lottie_visual_source::{
+    emit_lottie_visual_source, emit_lottie_visual_source_with_shaper, LottieVisualSourceDesc,
+};
+pub use map_control::{emit_map_control, emit_map_control_with_shaper, MapControlDesc};
+pub use media_player_element::{
+    emit_media_player_element, emit_media_player_element_with_shaper, MediaPlayerElementDesc,
+};
+pub use parallax_view::{emit_parallax_view, emit_parallax_view_with_shaper, ParallaxViewDesc};
 pub use path_icon::{emit_path_icon, PathIconDesc};
 pub use popup::{emit_popup, emit_popup_with_shaper, PopupDesc};
 pub use radio_buttons::{emit_radio_buttons, emit_radio_buttons_with_shaper, RadioButtonsDesc};
@@ -1012,7 +1060,13 @@ pub use semantic_zoom::{
 pub use split_menu_flyout_item::{
     emit_split_menu_flyout_item, emit_split_menu_flyout_item_with_shaper, SplitMenuFlyoutItemDesc,
 };
+pub use swap_chain_panel::{
+    emit_swap_chain_panel, emit_swap_chain_panel_with_shaper, SwapChainPanelDesc,
+};
 pub use symbol_icon::{emit_symbol_icon, emit_symbol_icon_with_shaper, SymbolIconDesc};
+pub use table_view_wasdk::{
+    emit_table_view_wasdk, emit_table_view_wasdk_with_shaper, TableViewWasdkDesc,
+};
 pub use text_block::{emit_text_block, emit_text_block_with_shaper, TextBlockDesc};
 pub use title_bar_widget::{
     emit_title_bar_widget, emit_title_bar_widget_with_shaper, TitleBarWidgetDesc,
@@ -1028,6 +1082,7 @@ pub use variable_sized_wrap_grid::{
 pub use viewbox::{
     emit_viewbox, emit_viewbox_with_shaper, solve_viewbox_content_rect, ViewboxDesc, ViewboxStretch,
 };
+pub use web_view_2::{emit_web_view_2, emit_web_view_2_with_shaper, WebView2Desc};
 
 // 扩展控件（P1 / P2）：WinUI 3 官方核心控件与 Community Toolkit 选补控件。
 pub use annotated_scroll_bar::{emit_annotated_scroll_bar, AnnotatedScrollBarDesc};

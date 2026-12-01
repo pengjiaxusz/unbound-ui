@@ -43,7 +43,7 @@ use crate::theme;
 /// 前 6 个是首批试点，其后 12 个为「基础输入与文本类」批次，再后 28 个为
 /// 「导航、浮层、集合与日期类」批次，后续包含补齐与扩展控件。
 /// 控件名统一使用 WinUI 3 官方规范名。
-pub const SUPPORTED_CONTROLS: [&str; 109] = [
+pub const SUPPORTED_CONTROLS: [&str; 114] = [
     // 首批试点（6）
     "Button",
     "CheckBox",
@@ -165,7 +165,13 @@ pub const SUPPORTED_CONTROLS: [&str; 109] = [
     "ScrollPresenter",
     "Frame",
     "Popup",
-    // 第十三批：纯文本渲染对齐基准套件
+    // 第十三批：T1 第四批收官 WinUI 3 官方媒体、动效与视差控件（5）
+    "MediaTransportControls",
+    "MediaPlayerElement",
+    "AnimatedIcon",
+    "AnimatedVisualPlayer",
+    "ParallaxView",
+    // 第十四批：纯文本渲染对齐基准套件
     "TextParity",
 ];
 
@@ -4191,6 +4197,70 @@ fn emit_case(
             let out = unbound_widgets::emit_popup_with_shaper(NODE, &desc, control, |t, o, s| {
                 shape_at(text_ctx, t, o, s)
             });
+            push(scene, out);
+            target.size
+        }
+        "MediaTransportControls" => {
+            // Mirror: 240x80 compact media transport controls bar.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 240.0, 80.0);
+            let desc = unbound_widgets::MediaTransportControlsDesc::new(target);
+            let mtc_state = unbound_widgets::MediaTransportControlsState::new(120.0);
+            push(
+                scene,
+                unbound_widgets::emit_media_transport_controls(
+                    NODE,
+                    &desc,
+                    &mtc_state,
+                    control,
+                    &[],
+                ),
+            );
+            target.size
+        }
+        "MediaPlayerElement" => {
+            // Mirror: 240x112 media player element with deterministic poster and transport bar.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 240.0, 112.0);
+            let desc = unbound_widgets::MediaPlayerElementDesc::default_parity(target);
+            let out = unbound_widgets::emit_media_player_element_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "AnimatedIcon" => {
+            // Mirror: 32x32 static keyframe animated icon.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 32.0, 32.0);
+            let desc = unbound_widgets::AnimatedIconDesc::default_parity(target);
+            push(
+                scene,
+                unbound_widgets::emit_animated_icon(NODE, &desc, control),
+            );
+            target.size
+        }
+        "AnimatedVisualPlayer" => {
+            // Mirror: 160x72 card container hosting static vector first frame.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 160.0, 72.0);
+            let desc = unbound_widgets::AnimatedVisualPlayerDesc::default_parity(target);
+            let out = unbound_widgets::emit_animated_visual_player_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "ParallaxView" => {
+            // Mirror: 200x84 parallax view snapshot with "Parallax Layer".
+            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 84.0);
+            let desc = unbound_widgets::ParallaxViewDesc::default_parity(target);
+            let out =
+                unbound_widgets::emit_parallax_view_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
             push(scene, out);
             target.size
         }

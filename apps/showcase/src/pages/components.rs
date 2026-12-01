@@ -244,7 +244,22 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::SemanticZoom
         | WidgetCatalogId::ScrollViewer
         | WidgetCatalogId::ScrollPresenter
-        | WidgetCatalogId::Popup => KNOBS_VISUAL,
+        | WidgetCatalogId::Popup
+        | WidgetCatalogId::MediaTransportControls
+        | WidgetCatalogId::MediaPlayerElement
+        | WidgetCatalogId::AnimatedIcon
+        | WidgetCatalogId::AnimatedVisualPlayer
+        | WidgetCatalogId::ParallaxView
+        | WidgetCatalogId::WebView2
+        | WidgetCatalogId::CaptureElement
+        | WidgetCatalogId::SwapChainPanel
+        | WidgetCatalogId::AppWindow
+        | WidgetCatalogId::MapControl
+        | WidgetCatalogId::LottieVisualSource
+        | WidgetCatalogId::InkCanvas
+        | WidgetCatalogId::InkPresenter
+        | WidgetCatalogId::TableViewWasdk
+        | WidgetCatalogId::ChartWasdk => KNOBS_VISUAL,
 
         WidgetCatalogId::CalendarView => KNOBS_CALENDAR,
     }
@@ -449,6 +464,51 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::Popup => "view.add(ui_key!(\"pop\"), PopupDesc::default_parity(rect));",
         WidgetCatalogId::TitleBar => {
             "view.add(ui_key!(\"tb\"), TitleBarWidgetDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::MediaTransportControls => {
+            "view.add(ui_key!(\"mtc\"), MediaTransportControlsDesc::new(rect));"
+        }
+        WidgetCatalogId::MediaPlayerElement => {
+            "view.add(ui_key!(\"mpe\"), MediaPlayerElementDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::AnimatedIcon => {
+            "view.add(ui_key!(\"ai\"), AnimatedIconDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::AnimatedVisualPlayer => {
+            "view.add(ui_key!(\"avp\"), AnimatedVisualPlayerDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::ParallaxView => {
+            "view.add(ui_key!(\"pv\"), ParallaxViewDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::WebView2 => {
+            "view.add(ui_key!(\"wv2\"), WebView2Desc::default_parity(rect));"
+        }
+        WidgetCatalogId::CaptureElement => {
+            "view.add(ui_key!(\"ce\"), CaptureElementDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::SwapChainPanel => {
+            "view.add(ui_key!(\"scp\"), SwapChainPanelDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::AppWindow => {
+            "view.add(ui_key!(\"aw\"), AppWindowDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::MapControl => {
+            "view.add(ui_key!(\"mc\"), MapControlDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::LottieVisualSource => {
+            "view.add(ui_key!(\"lvs\"), LottieVisualSourceDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::InkCanvas => {
+            "view.add(ui_key!(\"inkc\"), InkCanvasDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::InkPresenter => {
+            "view.add(ui_key!(\"inkp\"), InkPresenterDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::TableViewWasdk => {
+            "view.add(ui_key!(\"tvw\"), TableViewWasdkDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::ChartWasdk => {
+            "view.add(ui_key!(\"chw\"), ChartWasdkDesc::default_parity(rect));"
         }
     }
 }
@@ -685,6 +745,21 @@ define_showcase_components! {
     Frame => "Frame", "Page navigation container with back stack.", 240.0,
     Popup => "Popup", "Unanchored overlay surface primitive.", 220.0,
     TitleBar => "TitleBar", "Shell-fused title bar with caption buttons.", 220.0,
+    MediaTransportControls => "MediaTransportControls", "Media playback transport bar.", 220.0,
+    MediaPlayerElement => "MediaPlayerElement", "Audio/video playback surface with controls.", 240.0,
+    AnimatedIcon => "AnimatedIcon", "Vector animated icon across visual states.", 200.0,
+    AnimatedVisualPlayer => "AnimatedVisualPlayer", "Lottie and vector playback host.", 220.0,
+    ParallaxView => "ParallaxView", "Scroll-linked foreground/background parallax.", 220.0,
+    WebView2 => "WebView2", "Embedded Chromium web content host surface.", 240.0,
+    CaptureElement => "CaptureElement", "Live camera preview rendering surface.", 240.0,
+    SwapChainPanel => "SwapChainPanel", "DirectX/Vulkan swap-chain composition panel.", 240.0,
+    AppWindow => "AppWindow", "Top-level window host managing presenters.", 240.0,
+    MapControl => "MapControl", "Interactive map viewport with pin markers.", 240.0,
+    LottieVisualSource => "LottieVisualSource", "JSON-backed Lottie animation source.", 200.0,
+    InkCanvas => "InkCanvas", "Digital ink canvas with brush toolbar.", 240.0,
+    InkPresenter => "InkPresenter", "Low-latency ink stroke rendering surface.", 220.0,
+    TableViewWasdk => "TableView (WASDK)", "WASDK experimental editable table view.", 240.0,
+    ChartWasdk => "Chart (WASDK)", "WASDK experimental Cartesian chart view.", 240.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -860,6 +935,21 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::Frame => "页面导航帧 (Frame)",
         WidgetCatalogId::Popup => "独立浮层 (Popup)",
         WidgetCatalogId::TitleBar => "标题栏 (TitleBar)",
+        WidgetCatalogId::MediaTransportControls => "媒体传输栏 (MediaTransportControls)",
+        WidgetCatalogId::MediaPlayerElement => "媒体播放器 (MediaPlayerElement)",
+        WidgetCatalogId::AnimatedIcon => "动态图标 (AnimatedIcon)",
+        WidgetCatalogId::AnimatedVisualPlayer => "矢量动效播放器 (AnimatedVisualPlayer)",
+        WidgetCatalogId::ParallaxView => "视差容器 (ParallaxView)",
+        WidgetCatalogId::WebView2 => "内嵌浏览器 (WebView2)",
+        WidgetCatalogId::CaptureElement => "相机预览 (CaptureElement)",
+        WidgetCatalogId::SwapChainPanel => "交换链面板 (SwapChainPanel)",
+        WidgetCatalogId::AppWindow => "应用窗口 (AppWindow)",
+        WidgetCatalogId::MapControl => "地图控件 (MapControl)",
+        WidgetCatalogId::LottieVisualSource => "Lottie 动效源 (LottieVisualSource)",
+        WidgetCatalogId::InkCanvas => "墨迹画布 (InkCanvas)",
+        WidgetCatalogId::InkPresenter => "墨迹呈现器 (InkPresenter)",
+        WidgetCatalogId::TableViewWasdk => "实验表格视图 (TableView WASDK)",
+        WidgetCatalogId::ChartWasdk => "实验图表 (Chart WASDK)",
     }
 }
 
@@ -1044,6 +1134,21 @@ pub const fn component_description_localized(
         WidgetCatalogId::Frame => "维护前进后退栈与页面切换的导航容器。",
         WidgetCatalogId::Popup => "独立于 Flyout 与 TeachingTip 的通用非锚定浮层原语。",
         WidgetCatalogId::TitleBar => "含拖拽区域与窗口控制按钮的融合标题栏。",
+        WidgetCatalogId::MediaTransportControls => "含播放、时间轴、音量与全屏的媒体传输条。",
+        WidgetCatalogId::MediaPlayerElement => "集成传输控制条的音视频播放表面。",
+        WidgetCatalogId::AnimatedIcon => "在悬停、按下与展开间插值的矢量动态图标。",
+        WidgetCatalogId::AnimatedVisualPlayer => "硬件加速的 Lottie 与矢量动画播放宿主。",
+        WidgetCatalogId::ParallaxView => "随滚动驱动前景与背景深度视差的容器。",
+        WidgetCatalogId::WebView2 => "基于 Chromium 的嵌入式网页宿主表面。",
+        WidgetCatalogId::CaptureElement => "绑定系统媒体捕获流的实时相机预览表面。",
+        WidgetCatalogId::SwapChainPanel => "嵌入可视树的高性能图形交换链合成面板。",
+        WidgetCatalogId::AppWindow => "管理呈现器、标题栏与边界的顶层窗口宿主。",
+        WidgetCatalogId::MapControl => "带地理标记点与相机控制的交互式地图视口。",
+        WidgetCatalogId::LottieVisualSource => "驱动矢量播放器的 JSON Lottie 动画源。",
+        WidgetCatalogId::InkCanvas => "支持笔刷工具栏的压感数字墨迹画布。",
+        WidgetCatalogId::InkPresenter => "低延迟数字墨迹输入与笔迹渲染层。",
+        WidgetCatalogId::TableViewWasdk => "Windows App SDK 实验性可编辑排序表格。",
+        WidgetCatalogId::ChartWasdk => "Windows App SDK 实验性笛卡尔图表。",
     }
 }
 
@@ -1224,6 +1329,21 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::Frame => "页面导航 导航帧 frame navigation",
         WidgetCatalogId::Popup => "独立浮层 弹窗 popup overlay",
         WidgetCatalogId::TitleBar => "标题栏 窗口控制按钮 title bar caption",
+        WidgetCatalogId::MediaTransportControls => "媒体 播放条 media transport controls",
+        WidgetCatalogId::MediaPlayerElement => "视频 播放器 media player element",
+        WidgetCatalogId::AnimatedIcon => "动态图标 矢量 animated icon",
+        WidgetCatalogId::AnimatedVisualPlayer => "动效播放 lottie animated visual player",
+        WidgetCatalogId::ParallaxView => "视差 滚动 parallax view",
+        WidgetCatalogId::WebView2 => "浏览器 网页 webview2 chromium",
+        WidgetCatalogId::CaptureElement => "相机 预览 capture element webcam",
+        WidgetCatalogId::SwapChainPanel => "交换链 渲染 swap chain panel directx",
+        WidgetCatalogId::AppWindow => "应用窗口 顶层宿主 app window",
+        WidgetCatalogId::MapControl => "地图 瓦片 map control",
+        WidgetCatalogId::LottieVisualSource => "lottie 动画源 visual source",
+        WidgetCatalogId::InkCanvas => "墨迹 画布 ink canvas toolbar",
+        WidgetCatalogId::InkPresenter => "墨迹 笔迹 ink presenter",
+        WidgetCatalogId::TableViewWasdk => "实验表格 table view wasdk",
+        WidgetCatalogId::ChartWasdk => "实验图表 chart wasdk",
     }
 }
 
