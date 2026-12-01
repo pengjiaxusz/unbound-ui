@@ -129,6 +129,7 @@ impl Application for GalleryApp {
                     ctx.consume_scroll(delta);
                 }
             }
+            AppEvent::ScrollChanged { .. } => {}
             AppEvent::Key {
                 key,
                 pressed,

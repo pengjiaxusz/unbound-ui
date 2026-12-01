@@ -1276,6 +1276,35 @@ impl WidgetOutput {
 ///
 /// AABB 取精确矩形交集；非退化圆角 SDF 槽位（`radii != [0; 4]`）按外层优先顺序填入
 /// `rounded_clip_0` / `rounded_clip_1`，若外层已占满 2 槽则保留外层圆角槽并叠加精确 AABB 交集。
+/// 将布局/世界坐标系下的 [`GpuClipNode`] 通过当前活跃的二维仿射变换（如滚动平移）
+/// 映射至视口/屏幕裁剪空间，使之与外层裁剪栈及着色器变换后图元坐标严格同源。
+#[must_use]
+pub fn transform_clip_node(mut node: GpuClipNode, affine: &unbound_math::Affine2) -> GpuClipNode {
+    let [min_x, min_y, max_x, max_y] = node.aabb_clip;
+    let aabb_rect = Rect::new(
+        min_x,
+        min_y,
+        (max_x - min_x).max(0.0),
+        (max_y - min_y).max(0.0),
+    );
+    let transformed_aabb = affine.transform_rect_bounds(&aabb_rect);
+    node.aabb_clip = [
+        transformed_aabb.min().x,
+        transformed_aabb.min().y,
+        transformed_aabb.max().x,
+        transformed_aabb.max().y,
+    ];
+    if node.radii_0 != [0; 4] {
+        let r0 = center_half_rect(node.rounded_clip_0);
+        node.rounded_clip_0 = affine.transform_rect_bounds(&r0).to_center_half();
+    }
+    if node.radii_1 != [0; 4] {
+        let r1 = center_half_rect(node.rounded_clip_1);
+        node.rounded_clip_1 = affine.transform_rect_bounds(&r1).to_center_half();
+    }
+    node
+}
+
 #[must_use]
 pub fn intersect_clip_nodes(outer: &GpuClipNode, inner: &GpuClipNode) -> GpuClipNode {
     let aabb = [
@@ -1495,6 +1524,10 @@ impl SceneCollector {
     /// 有效边界取两者的交集。返回的索引供子图元引用。
     pub fn push_clip(&mut self, mut node: GpuClipNode, world_bounds: Rect) -> u32 {
         let mut bounds = world_bounds;
+        if let Some(&(_, affine)) = self.transform_stack.last() {
+            node = transform_clip_node(node, &affine);
+            bounds = affine.transform_rect_bounds(&bounds);
+        }
         if let Some(&(parent_idx, parent_bounds)) = self.clip_stack.last() {
             bounds = bounds.intersect(&parent_bounds);
             let [min_x, min_y, max_x, max_y] = node.aabb_clip;
@@ -1708,9 +1741,13 @@ impl SceneCollector {
                 .filter(|&(idx, _)| idx != CLIP_NONE)
                 .and_then(|(idx, _)| self.clips.get(idx as usize).copied());
             for local_clip in &output.clips {
-                let merged = match outer {
-                    Some(ref outer_node) => intersect_clip_nodes(outer_node, local_clip),
+                let transformed = match active_transform {
+                    Some((_, affine)) => transform_clip_node(*local_clip, &affine),
                     None => *local_clip,
+                };
+                let merged = match outer {
+                    Some(ref outer_node) => intersect_clip_nodes(outer_node, &transformed),
+                    None => transformed,
                 };
                 self.clips.push(merged);
             }
@@ -2279,6 +2316,47 @@ mod tests {
         assert_eq!(merged_full.radii_0, outer_full.radii_0);
         assert_eq!(merged_full.rounded_clip_1, outer_full.rounded_clip_1);
         assert_eq!(merged_full.radii_1, outer_full.radii_1);
+    }
+
+    #[test]
+    fn scene_collector_transforms_push_clip_and_local_clips_under_scroll_transform() {
+        let mut collector = SceneCollector::new(1);
+        let viewport = Rect::new(0.0, 100.0, 800.0, 600.0);
+        let vp_clip = GpuClipNode::from_aabb([0.0, 100.0, 800.0, 700.0]);
+        collector.push_clip(vp_clip, viewport);
+
+        // 模拟向下滚动 2000px（transform.translation.y = -2000）
+        let mut scroll_tf = GpuTransform::IDENTITY;
+        scroll_tf.translation = [0.0, -2000.0];
+        collector.push_transform(scroll_tf);
+
+        // 1. 子容器调用 push_clip（布局坐标 y = 2150..2350，滚动后位于视口内 y = 150..350）
+        let child_world = Rect::new(20.0, 2150.0, 200.0, 200.0);
+        let child_clip = rounded_clip(child_world, 8.0);
+        let pushed_idx = collector.push_clip(child_clip, child_world);
+        let pushed = collector.clips[pushed_idx as usize];
+        assert_eq!(pushed.aabb_clip, [20.0, 150.0, 220.0, 350.0]);
+        assert!((pushed.rounded_clip_0[1] - 250.0).abs() < 1e-3);
+        collector.pop_clip();
+
+        // 2. 子控件通过 WidgetOutput::clips 声明局部裁剪（布局坐标 y = 2600..2800，滚动后应与视口底边 700 求交得 600..700）
+        let mut out = WidgetOutput::default();
+        let local_idx = out.push_clip(GpuClipNode::from_aabb([10.0, 2600.0, 300.0, 2800.0]));
+        let prim = GpuPrimitiveInstance {
+            clip_idx: local_idx,
+            ..Default::default()
+        };
+        out.primitives.push(prim);
+        collector.push(99, out);
+
+        let prim_clip_idx = collector.primitives[0].clip_idx as usize;
+        assert_eq!(
+            collector.clips[prim_clip_idx].aabb_clip,
+            [10.0, 600.0, 300.0, 700.0]
+        );
+
+        collector.pop_transform();
+        collector.pop_clip();
     }
 
     #[test]

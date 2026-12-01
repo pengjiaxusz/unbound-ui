@@ -909,6 +909,18 @@ impl ScrollState {
         self.reveal_scrollbar();
     }
 
+    /// 程序化写入非负目标偏移量（不依赖当前帧布局描述符，下一帧渲染时由容器按内容边界钳制）。
+    pub fn set_offset_unclamped(&mut self, offset: Vec2) {
+        let clamped = Vec2::new(
+            if offset.x.is_finite() { offset.x.max(0.0) } else { 0.0 },
+            if offset.y.is_finite() { offset.y.max(0.0) } else { 0.0 },
+        );
+        self.drag = None;
+        self.spring.snap_to(clamped);
+        self.offset = clamped;
+        self.reveal_scrollbar();
+    }
+
     /// 累加增量（滚轮格数或拖拽）并夹紧。
     pub fn scroll_by(&mut self, desc: &ScrollViewDesc, delta: Vec2) {
         let target = desc.clamp_offset(self.target() + delta);

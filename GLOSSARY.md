@@ -263,6 +263,14 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 中键自动滚动激活时在按下位置绘制的 Fluent 圆形方向指示浮层，用于标示速度死区中心与容器当前可滚动轴向（垂直、水平或全向）。
 *避免使用*：滚动原点图标
 
+**受控滚动单一真源（Controlled Scroll Source of Truth）**：
+由运行时 `WidgetStateStore` 内的 `ScrollState` 统一持有滚动容器物理偏移，通过 `AppContext::scroll_offset` / `set_scroll_offset`、`ViewBuilder::scroll_offset` 与 `AppEvent::ScrollChanged` 向应用层双向同步，杜绝应用层影子 `scroll_offset` 与框架内部状态双向漂移。
+*避免使用*：双份滚动状态、影子滚动偏移
+
+**遮蔽态状态冻结（Occlusion State Freeze）**：
+当不透明 `WindowContentOverlay` 跳过或剔除底层工作区构建时，`WidgetStateStore` 自动冻结被遮蔽的底层既有控件键，期间不触发 `LifecycleEvent::Unmounted` 也不回收 `ScrollState` 等内部状态，仅对覆盖层自身新增与关闭的键正常执行生命周期，退出遮蔽后工作区无损恢复。
+*避免使用*：手工保存恢复滚动位、全局暂停回收
+
 **滚动链（Scroll Chaining）**：
 嵌套 `ScrollableArea` 之间自内向外传递未消费滚轮增量的默认机制（对齐 Chromium Blink）；内层触及边界或当前轴不可滚时自动冒泡给外层，可通过 `OverscrollBehavior::Contain` 阻断；中键自动滚动锁定后不触发链式切换。
 *避免使用*：滚轮透传、手工转发滚轮
@@ -372,6 +380,10 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 **局部裁剪表（Local Clip Table）**：
 挂载在 `WidgetOutput` 上的控件私有 `GpuClipNode` 列表；复合控件内部的可滚动子视口通过局部裁剪索引自洽声明边界，并在合入场景时自动与外层裁剪栈求交并重定位，从而在不破坏窗口云母透底、也不依赖调用方手工包裹的前提下阻止子项溢出。
 *避免使用*：外部硬套 clip、页脚实色遮挡板
+
+**变换感知裁剪（Transform-Aware Clipping）**：
+`SceneCollector` 在 `push_clip` 与合入 `WidgetOutput::clips` 局部裁剪表前，先将内层 `GpuClipNode`（`aabb_clip` 与非退化圆角槽）及边界矩形通过当前 `transform_stack` 栈顶仿射变换映射至视口/屏幕空间再与外层裁剪栈求交，确保滚动或平移作用域内的裁剪几何与着色器变换后图元坐标严格同源。
+*避免使用*：未平移局部裁剪、原始世界坐标求交
 
 **日历视图（CalendarView）**：
 内联展示月 / 年 / 十年（`Month` / `Year` / `Decade`）三级可钻取网格的单一真源日历控件，支持无 / 单选 / 离散多选 / 区间范围选择与黑名单日期约束，供应用、展厅与 WinUI 3 Parity 直接共享。
