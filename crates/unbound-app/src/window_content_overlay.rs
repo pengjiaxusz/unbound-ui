@@ -259,6 +259,15 @@ impl WindowContentOverlayState {
         self.is_occluding_background()
     }
 
+    /// 当前激活的覆盖层是否显式要求拦截未落入 Portal 焦点的原始按键。
+    #[must_use]
+    pub const fn blocks_unfocused_keys(&self) -> bool {
+        match self.active {
+            Some(active) => active.desc.blocks_unfocused_keys,
+            None => false,
+        }
+    }
+
     /// 记录本帧在视图构建阶段已跳过底层工作区子树。
     pub(crate) fn record_workspace_skipped(&mut self) {
         self.stats.last_frame_workspace_skipped = true;
