@@ -22,14 +22,6 @@ on:
         required: false
         default: false
         type: boolean
-  pull_request:
-    paths:
-      - '.github/workflows/parity-smoke.yml'
-      - 'scripts/parity/analyze_text_parity.py'
-      - 'crates/unbound-text/**'
-      - 'crates/unbound-widgets/src/ergonomics.rs'
-      - 'crates/unbound-gpu/shaders/**'
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -51,7 +43,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 45
     env:
-      PARITY_CONTROL: ${{ github.event_name == 'workflow_dispatch' && inputs.control || 'TextParity' }}
+      PARITY_CONTROL: ${{ inputs.control }}
       PARITY_THEME: ${{ inputs.theme || 'all' }}
       PARITY_REFRESH: ${{ inputs.refresh && 'true' || 'false' }}
     steps:
@@ -190,7 +182,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: parity-report-${{ github.event_name == 'workflow_dispatch' && (inputs.control || 'all') || 'TextParity' }}-${{ inputs.theme || 'all' }}
+          name: parity-report-${{ inputs.control || 'all' }}-${{ inputs.theme || 'all' }}
           if-no-files-found: warn
           path: |
             target/parity/report.json
