@@ -90,6 +90,9 @@ pub fn render_winui3_inventory_markdown() -> String {
                 "停留在 UWP 7.x 或无原生 WinUI 3 对应包，严禁手写假人凑对照"
             }
             ParityCoverage::InternalPrimitive => "行级或内部合成原语，由上层完整控件承担真机对照",
+            ParityCoverage::HostOrHardwareDependent => {
+                "依赖外部进程、硬件流或顶层 OS 窗口宿主，无法静态离屏截图，走契约与结构单测"
+            }
             ParityCoverage::ExclusiveNative => {
                 "Unbound 自有独有控件，WinUI 3 无对应物，走 Fluent 规律巡检"
             }

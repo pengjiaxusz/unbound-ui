@@ -291,7 +291,7 @@ impl ControlStatus {
     }
 }
 
-/// 控件在真机像素对照（Parity）中的覆盖边界（ADR-0053）。
+/// 控件在真机像素对照（Parity）中的覆盖边界（ADR-0053、ADR-0058）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ParityCoverage {
     /// 具备真实 WinUI 3 / 社区 8.x NuGet 真机参考宿主配方，纳入 1:1 像素对照报告。
@@ -300,16 +300,19 @@ pub enum ParityCoverage {
     NoUpstreamWinUi3Package,
     /// 行级或内部合成原语（如 `RichTextLine`），由上层完整控件承担真机对照。
     InternalPrimitive,
+    /// 依赖外部进程、硬件流或顶层 OS 窗口宿主（如 `WebView2`、`CaptureElement`、`SwapChainPanel`、`AppWindow`、`MapControl`），无法静态离屏截图，走契约与结构单测。
+    HostOrHardwareDependent,
     /// Unbound 自有独有控件，WinUI 3 无对应物，不参与 1:1 像素差分而走 Fluent 规律巡检。
     ExclusiveNative,
 }
 
 impl ParityCoverage {
-    /// 按清单统计顺序排列的全部 4 种真机对照覆盖边界。
-    pub const ALL: [Self; 4] = [
+    /// 按清单统计顺序排列的全部 5 种真机对照覆盖边界。
+    pub const ALL: [Self; 5] = [
         Self::ReferenceBacked,
         Self::NoUpstreamWinUi3Package,
         Self::InternalPrimitive,
+        Self::HostOrHardwareDependent,
         Self::ExclusiveNative,
     ];
 
@@ -323,6 +326,7 @@ impl ParityCoverage {
             Self::ReferenceBacked => "reference-backed",
             Self::NoUpstreamWinUi3Package => "no-upstream-winui3-package",
             Self::InternalPrimitive => "internal-primitive",
+            Self::HostOrHardwareDependent => "host-or-hardware-dependent",
             Self::ExclusiveNative => "exclusive-native",
         }
     }
@@ -334,6 +338,7 @@ impl ParityCoverage {
             Self::ReferenceBacked => "Reference-Backed",
             Self::NoUpstreamWinUi3Package => "No Upstream WinUI 3 Package",
             Self::InternalPrimitive => "Internal Primitive",
+            Self::HostOrHardwareDependent => "Host or Hardware Dependent",
             Self::ExclusiveNative => "Exclusive Native",
         }
     }
@@ -350,6 +355,9 @@ impl ParityCoverage {
             }
             Self::InternalPrimitive => {
                 "Line-level or internal composition primitive covered indirectly by higher-level controls."
+            }
+            Self::HostOrHardwareDependent => {
+                "Depends on an external host engine, hardware stream, or top-level OS window; verified by contract tests without mock references."
             }
             Self::ExclusiveNative => {
                 "Unbound-native control with no WinUI 3 counterpart; governed by Fluent design checks."
@@ -537,6 +545,9 @@ pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 2;
 
 /// 行级或内部合成原语控件总数（`RichTextLine`）。
 pub const INTERNAL_PRIMITIVE_COUNT: usize = 1;
+
+/// 依赖外部进程、硬件流或顶层 OS 窗口宿主的控件总数（ADR-0058）。
+pub const HOST_OR_HARDWARE_DEPENDENT_COUNT: usize = 0;
 
 /// Unbound 自有独有控件的 Parity 边界总数（与 `EXCLUSIVE_COUNT` 一致）。
 pub const EXCLUSIVE_NATIVE_COUNT: usize = 45;
@@ -2522,15 +2533,23 @@ mod tests {
                 .count();
         let internal_primitive =
             WidgetCatalogId::ids_with_parity_coverage(ParityCoverage::InternalPrimitive).count();
+        let host_or_hardware =
+            WidgetCatalogId::ids_with_parity_coverage(ParityCoverage::HostOrHardwareDependent)
+                .count();
         let exclusive_native =
             WidgetCatalogId::ids_with_parity_coverage(ParityCoverage::ExclusiveNative).count();
 
         assert_eq!(reference_backed, REFERENCE_BACKED_COUNT);
         assert_eq!(no_upstream, NO_UPSTREAM_WINUI3_PACKAGE_COUNT);
         assert_eq!(internal_primitive, INTERNAL_PRIMITIVE_COUNT);
+        assert_eq!(host_or_hardware, HOST_OR_HARDWARE_DEPENDENT_COUNT);
         assert_eq!(exclusive_native, EXCLUSIVE_NATIVE_COUNT);
         assert_eq!(
-            reference_backed + no_upstream + internal_primitive + exclusive_native,
+            reference_backed
+                + no_upstream
+                + internal_primitive
+                + host_or_hardware
+                + exclusive_native,
             WidgetCatalogId::COUNT
         );
 
@@ -2559,6 +2578,10 @@ mod tests {
                 }
                 ParityCoverage::InternalPrimitive => {
                     assert_eq!(id.class(), ControlClass::Baseline);
+                    assert!(!id.parity_coverage().expects_reference_parity());
+                }
+                ParityCoverage::HostOrHardwareDependent => {
+                    assert!(id.class().participates_in_parity());
                     assert!(!id.parity_coverage().expects_reference_parity());
                 }
                 ParityCoverage::ExclusiveNative => {
