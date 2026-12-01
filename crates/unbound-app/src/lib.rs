@@ -722,6 +722,8 @@ pub enum AppEvent {
         delta: Vec2,
         target: Option<u64>,
     },
+    /// 滚动容器（`ScrollView` / `VirtualList` / `VirtualMasonry`）的物理偏移因用户交互发生变化。
+    ScrollChanged { target: u64, offset: Vec2 },
     /// 在 `node` 上完成一次右键/辅助点击。
     ContextMenu { node: u64, pos: Vec2 },
     /// 键盘快捷键匹配了 [`Keymap`] 绑定。
@@ -812,7 +814,7 @@ impl AppEvent {
             AppEvent::PointerDown { target, .. }
             | AppEvent::PointerUp { target, .. }
             | AppEvent::Wheel { target, .. } => *target,
-            AppEvent::A11y { target, .. } => Some(*target),
+            AppEvent::A11y { target, .. } | AppEvent::ScrollChanged { target, .. } => Some(*target),
             AppEvent::OverlayDismissed { node }
             | AppEvent::NodePointerEnter { node, .. }
             | AppEvent::NodePointerMove { node, .. }
@@ -1390,6 +1392,13 @@ impl AppContext {
     /// 设置指定 `SwitchDesc` 控件键的布尔开关状态。
     pub fn set_switch_value(&self, key: u64, on: bool) {
         self.widget_state.borrow_mut().insert_state(key, on);
+    }
+
+    /// 程序化设置指定滚动容器键的物理滚动偏移（下一帧布局时自动按内容边界钳制）。
+    pub fn set_scroll_offset(&self, key: u64, offset: Vec2) {
+        let mut store = self.widget_state.borrow_mut();
+        let st = store.entry::<unbound_widgets::ScrollState>(key);
+        st.set_offset_unclamped(offset);
     }
 
     /// 读取指定 `SliderDesc` 控件键当前的浮点值。
@@ -8362,7 +8371,7 @@ impl<A: Application> AppRuntime<A> {
                 delta
             };
             let step_px = Vec2::new(-effective_delta.x * 44.0, -effective_delta.y * 44.0);
-            let moved = {
+            let moved_offset = {
                 let mut store = self.widget_state.borrow_mut();
                 let state = store.use_state_or_init::<unbound_widgets::ScrollState>(
                     area.id,
@@ -8370,11 +8379,17 @@ impl<A: Application> AppRuntime<A> {
                 );
                 let before = state.offset();
                 state.jump_to(&desc, before + step_px);
-                (state.offset() - before).length() > 0.01
+                let after = state.offset();
+                ((after - before).length() > 0.01).then_some(after)
             };
-            if moved {
+            if let Some(after) = moved_offset {
                 scroll_dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
                 self.force_rebuild = true;
+                let app_dirty = self.dispatch(AppEvent::ScrollChanged {
+                    target: area.id,
+                    offset: after,
+                });
+                scroll_dirty = scroll_dirty.merge(app_dirty);
                 self.mark(scroll_dirty);
                 return scroll_dirty;
             }
@@ -8903,17 +8918,22 @@ impl<A: Application> AppRuntime<A> {
                     }
                     self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(axes, dir);
                     if vel.length_squared() > 0.0 && step > 0.0 {
-                        let moved = {
+                        let moved_offset = {
                             let mut store = self.widget_state.borrow_mut();
                             let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
                                 area.id,
                                 unbound_widgets::ScrollState::new,
                             );
                             st.scroll_by_immediate(&desc, vel * step)
+                                .then(|| st.offset())
                         };
-                        if moved {
+                        if let Some(after) = moved_offset {
                             self.force_rebuild = true;
-                            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                            let app_dirty = self.dispatch(AppEvent::ScrollChanged {
+                                target: area.id,
+                                offset: after,
+                            });
+                            self.mark((DirtyFlags::LAYOUT | DirtyFlags::PAINT).merge(app_dirty));
                         }
                     }
                 }
@@ -12908,12 +12928,13 @@ impl<A: Application> AppRuntime<A> {
                             || target == Some(h_thumb)
                             || target == Some(h_track);
                         if on_scrollbar {
-                            let handled = {
+                            let (handled, changed_offset) = {
                                 let mut store = self.widget_state.borrow_mut();
                                 let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
                                     area.id,
                                     unbound_widgets::ScrollState::new,
                                 );
+                                let before = st.offset();
                                 let changed = st.reduce_pointer(
                                     &desc,
                                     unbound_widgets::ScrollPointerEvent::Press(position),
@@ -12922,14 +12943,21 @@ impl<A: Application> AppRuntime<A> {
                                     let tgt = st.target();
                                     st.jump_to(&desc, tgt);
                                 }
-                                changed
+                                let after = st.offset();
+                                (changed, ((after - before).length() > 0.01).then_some(after))
                             };
                             if handled {
                                 self.last_pointer_down_target = None;
                                 self.active_split_drag = None;
                                 self.last_pointer_down_path.clear();
                                 self.force_rebuild = true;
-                                let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                                let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                                if let Some(after) = changed_offset {
+                                    dirty = dirty.merge(self.dispatch(AppEvent::ScrollChanged {
+                                        target: area.id,
+                                        offset: after,
+                                    }));
+                                }
                                 self.mark(dirty);
                                 return dirty;
                             }
@@ -12990,20 +13018,29 @@ impl<A: Application> AppRuntime<A> {
             } => {
                 for area in self.scroll_areas.iter().rev().copied() {
                     let desc = area.to_scroll_view_desc();
-                    let dragged = {
+                    let (dragged, changed_offset) = {
                         let mut store = self.widget_state.borrow_mut();
                         if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
-                            st.reduce_pointer(
+                            let before = st.offset();
+                            let ok = st.reduce_pointer(
                                 &desc,
                                 unbound_widgets::ScrollPointerEvent::Drag(position),
-                            )
+                            );
+                            let after = st.offset();
+                            (ok, ((after - before).length() > 0.01).then_some(after))
                         } else {
-                            false
+                            (false, None)
                         }
                     };
                     if dragged {
                         self.force_rebuild = true;
-                        let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                        let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                        if let Some(after) = changed_offset {
+                            dirty = dirty.merge(self.dispatch(AppEvent::ScrollChanged {
+                                target: area.id,
+                                offset: after,
+                            }));
+                        }
                         self.mark(dirty);
                         return dirty;
                     }
@@ -13176,10 +13213,13 @@ impl<A: Application> AppRuntime<A> {
 
     /// 向应用报告挂载 / 卸载差集与焦点变更。
     fn dispatch_lifecycle(&mut self) {
+        let occluding = self.window_content_overlay.is_occluding_background();
         let changes = {
             // 钩子运行期间不得持有借用：钩子可能会再次请求同一键的状态。
-            //
-            self.widget_state.borrow_mut().end_frame()
+            // 不透明窗口内容覆盖层激活期间冻结底层工作区既有键，防止滚动位等状态被误回收。
+            self.widget_state
+                .borrow_mut()
+                .end_frame_with_occlusion(occluding)
         };
         let mut flags = DirtyFlags::NONE;
         for key in &changes.unmounted {
@@ -18071,5 +18111,120 @@ mod tests {
                 "scale={scale}: 相邻条目间距必须随缩放严格同步且零重叠，期望={expected_gap} 实际=({gap01}, {gap12}) rects=({r0:?}, {r1:?}, {r2:?})"
             );
         }
+    }
+
+    #[test]
+    fn wheel_emits_scroll_changed_and_overlay_occlusion_preserves_scroll_state() {
+        const SCROLL_KEY: u64 = 0x5343_524F_4C4C_0001;
+        const OVERLAY_KEY: u64 = 0x4F56_4552_4C41_0001;
+
+        #[derive(Default)]
+        struct TestApp {
+            overlay_open: bool,
+            scroll_events: Vec<(u64, Vec2)>,
+            last_view_offset: Vec2,
+        }
+
+        impl Application for TestApp {
+            type State = ();
+
+            fn init(&mut self, _: &mut AppContext) {}
+
+            fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
+                if self.overlay_open {
+                    view.window_content_overlay(
+                        WindowContentOverlayDesc::new(OVERLAY_KEY).opaque_occludes_background(true),
+                        |ov, _| {
+                            ov.text_primary(OVERLAY_KEY + 1, "Overlay", 16.0, 600);
+                        },
+                    );
+                }
+                view.workspace_content(|ws| {
+                    let _ = ws.scroll_offset(SCROLL_KEY);
+                    ws.scroll_view(SCROLL_KEY, true, |sc| {
+                        let tall = RawNodeDesc::container()
+                            .width(Dim::percent(100.0))
+                            .height(Dim::px(2400.0));
+                        sc.container(SCROLL_KEY + 2, tall, |_| {});
+                    });
+                });
+            }
+
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                match event {
+                    AppEvent::ScrollChanged { target, offset } => {
+                        self.scroll_events.push((target, offset));
+                        self.last_view_offset = ctx.scroll_offset(target);
+                        EventOutcome::new(DirtyFlags::NONE)
+                    }
+                    AppEvent::Custom { id: 1, .. } => {
+                        self.overlay_open = true;
+                        EventOutcome::new(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+                    }
+                    AppEvent::Custom { id: 2, .. } => {
+                        self.overlay_open = false;
+                        EventOutcome::new(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+                    }
+                    AppEvent::Custom { id: 3, .. } => {
+                        ctx.set_scroll_offset(SCROLL_KEY, Vec2::new(0.0, 900.0));
+                        EventOutcome::new(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+                    }
+                    _ => EventOutcome::new(DirtyFlags::NONE),
+                }
+            }
+        }
+
+        let mut rt = AppRuntime::new(TestApp::default(), Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        let _ = rt.wheel(Vec2::new(150.0, 150.0), Vec2::new(0.0, -5.0));
+        let _ = rt.frame(0.0);
+        assert_eq!(rt.app().scroll_events.len(), 1);
+        let (target, scrolled) = rt.app().scroll_events[0];
+        assert_eq!(target, SCROLL_KEY);
+        assert!(scrolled.y > 100.0);
+        assert!((rt.app().last_view_offset.y - scrolled.y).abs() < 1e-3);
+
+        let _ = rt.dispatch(AppEvent::Custom {
+            id: 1,
+            payload: String::new(),
+        });
+        let _ = rt.frame(0.0);
+        let _ = rt.frame(0.0);
+        let _ = rt.dispatch(AppEvent::Custom {
+            id: 2,
+            payload: String::new(),
+        });
+        let _ = rt.frame(0.0);
+        let restored = rt
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(SCROLL_KEY)
+            .map(|s| s.offset().y)
+            .unwrap_or(0.0);
+        assert!(
+            (restored - scrolled.y).abs() < 1e-3,
+            "退出不透明窗口内容覆盖层后必须保留滚动偏移：期望={}，实际={}",
+            scrolled.y,
+            restored
+        );
+
+        let _ = rt.dispatch(AppEvent::Custom {
+            id: 3,
+            payload: String::new(),
+        });
+        let _ = rt.frame(0.0);
+        let jumped = rt
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(SCROLL_KEY)
+            .map(|s| s.offset().y)
+            .unwrap_or(0.0);
+        assert!((jumped - 900.0).abs() < 1e-3);
     }
 }

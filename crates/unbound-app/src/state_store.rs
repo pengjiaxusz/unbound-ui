@@ -70,6 +70,9 @@ pub struct WidgetStateStore {
     entries: FxHashMap<(u64, TypeId), Box<dyn Any + Send + Sync>>,
     visited: FxHashSet<u64>,
     mounted_last_frame: FxHashSet<u64>,
+    /// 不透明窗口内容覆盖层遮蔽底层工作区期间被冻结的既有控件键集合（免误扫保护）。
+    frozen_keys: FxHashSet<u64>,
+    occluding_last_frame: bool,
 }
 
 impl core::fmt::Debug for WidgetStateStore {
@@ -79,6 +82,8 @@ impl core::fmt::Debug for WidgetStateStore {
             .field("entries", &self.entries.len())
             .field("visited", &self.visited.len())
             .field("mounted_last_frame", &self.mounted_last_frame.len())
+            .field("frozen_keys", &self.frozen_keys.len())
+            .field("occluding_last_frame", &self.occluding_last_frame)
             .finish()
     }
 }
@@ -161,24 +166,64 @@ impl WidgetStateStore {
     /// 结束本帧：报告挂载 / 卸载差集并回收已消失键的状态。
     ///
     pub fn end_frame(&mut self) -> LifecycleChanges {
-        let mut mounted: Vec<u64> = self
-            .visited
-            .difference(&self.mounted_last_frame)
-            .copied()
-            .collect();
-        let mut unmounted: Vec<u64> = self
-            .mounted_last_frame
-            .difference(&self.visited)
-            .copied()
-            .collect();
-        mounted.sort_unstable();
-        unmounted.sort_unstable();
+        self.end_frame_with_occlusion(false)
+    }
 
-        if !unmounted.is_empty() {
-            self.entries.retain(|(key, _), _| !unmounted.contains(key));
+    /// 结束本帧，支持在不透明窗口内容覆盖层遮蔽底层工作区期间执行遮蔽态状态冻结（Occlusion State Freeze）。
+    pub fn end_frame_with_occlusion(&mut self, occluding_background: bool) -> LifecycleChanges {
+        if occluding_background {
+            if !self.occluding_last_frame {
+                for &key in self.mounted_last_frame.difference(&self.visited) {
+                    self.frozen_keys.insert(key);
+                }
+            }
+            for &key in &self.visited {
+                self.frozen_keys.remove(&key);
+            }
+            let mut mounted: Vec<u64> = self
+                .visited
+                .difference(&self.mounted_last_frame)
+                .copied()
+                .collect();
+            let mut unmounted: Vec<u64> = self
+                .mounted_last_frame
+                .difference(&self.visited)
+                .filter(|key| !self.frozen_keys.contains(key))
+                .copied()
+                .collect();
+            mounted.sort_unstable();
+            unmounted.sort_unstable();
+
+            if !unmounted.is_empty() {
+                self.entries.retain(|(key, _), _| !unmounted.contains(key));
+            }
+            self.mounted_last_frame.clone_from(&self.visited);
+            self.mounted_last_frame
+                .extend(self.frozen_keys.iter().copied());
+            self.occluding_last_frame = true;
+            LifecycleChanges { mounted, unmounted }
+        } else {
+            self.frozen_keys.clear();
+            self.occluding_last_frame = false;
+            let mut mounted: Vec<u64> = self
+                .visited
+                .difference(&self.mounted_last_frame)
+                .copied()
+                .collect();
+            let mut unmounted: Vec<u64> = self
+                .mounted_last_frame
+                .difference(&self.visited)
+                .copied()
+                .collect();
+            mounted.sort_unstable();
+            unmounted.sort_unstable();
+
+            if !unmounted.is_empty() {
+                self.entries.retain(|(key, _), _| !unmounted.contains(key));
+            }
+            self.mounted_last_frame.clone_from(&self.visited);
+            LifecycleChanges { mounted, unmounted }
         }
-        self.mounted_last_frame.clone_from(&self.visited);
-        LifecycleChanges { mounted, unmounted }
     }
 
     /// 丢弃为 `key` 存储的所有值。
@@ -186,6 +231,7 @@ impl WidgetStateStore {
         self.entries.retain(|(entry_key, _), _| *entry_key != key);
         self.visited.remove(&key);
         self.mounted_last_frame.remove(&key);
+        self.frozen_keys.remove(&key);
     }
 
     /// 当前持有的 `(key, type)` 值数量。
@@ -266,6 +312,42 @@ mod tests {
             changes.mounted.is_empty(),
             "an unvisited key is not mounted"
         );
+    }
+
+    #[test]
+    fn occlusion_freezes_workspace_state_while_overlay_keys_lifecycle_normally() {
+        let mut store = WidgetStateStore::new();
+
+        store.begin_frame();
+        store.use_state::<ScrollState>(10).offset = 640;
+        store.use_state::<ScrollState>(20).offset = 12;
+        let c1 = store.end_frame_with_occlusion(false);
+        assert_eq!(c1.mounted, vec![10, 20]);
+        assert!(c1.unmounted.is_empty());
+
+        store.begin_frame();
+        let _ = store.use_state::<ScrollState>(20);
+        store.use_state::<ScrollState>(30).offset = 99;
+        let c2 = store.end_frame_with_occlusion(true);
+        assert_eq!(c2.mounted, vec![30]);
+        assert!(c2.unmounted.is_empty());
+        assert_eq!(store.get::<ScrollState>(10).map(|s| s.offset), Some(640));
+
+        store.begin_frame();
+        let _ = store.use_state::<ScrollState>(20);
+        let c3 = store.end_frame_with_occlusion(true);
+        assert!(c3.mounted.is_empty());
+        assert_eq!(c3.unmounted, vec![30]);
+        assert_eq!(store.get::<ScrollState>(10).map(|s| s.offset), Some(640));
+        assert!(store.get::<ScrollState>(30).is_none());
+
+        store.begin_frame();
+        let restored = store.use_state::<ScrollState>(10).offset;
+        let _ = store.use_state::<ScrollState>(20);
+        let c4 = store.end_frame_with_occlusion(false);
+        assert_eq!(restored, 640);
+        assert!(c4.mounted.is_empty());
+        assert!(c4.unmounted.is_empty());
     }
 
     #[test]
