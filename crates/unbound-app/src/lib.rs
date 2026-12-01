@@ -11816,7 +11816,7 @@ impl<A: Application> AppRuntime<A> {
                     let mut clip = GpuClipNode::from_aabb(rect.to_min_max_array());
                     if radii.iter().any(|&r| r > 0.0) {
                         clip.rounded_clip_0 = rect.to_center_half();
-                        clip.radii_0 = radii.map(unbound_gpu::f32_to_f16);
+                        clip.radii_0 = radii.map(unbound_math::f32_to_f16);
                     }
                     self.collector.push_clip(clip, rect);
                 }
@@ -16066,7 +16066,7 @@ mod tests {
         struct VideoTfApp {
             handle: Option<VideoSurfaceHandle>,
         }
-        impl App for VideoTfApp {
+        impl crate::App for VideoTfApp {
             type State = ();
             fn init(&mut self, _: &mut AppContext) {}
             fn reduce(
@@ -16126,7 +16126,7 @@ mod tests {
     #[test]
     fn card_uses_explicit_width_when_positive() {
         struct CardWidthApp;
-        impl App for CardWidthApp {
+        impl crate::App for CardWidthApp {
             type State = ();
             fn init(&mut self, _: &mut AppContext) {}
             fn reduce(
@@ -16166,7 +16166,7 @@ mod tests {
     #[test]
     fn container_with_clip_flag_emits_clip_node_and_clips_children() {
         struct ClipContainerApp;
-        impl App for ClipContainerApp {
+        impl crate::App for ClipContainerApp {
             type State = ();
             fn init(&mut self, _: &mut AppContext) {}
             fn reduce(
@@ -16218,7 +16218,7 @@ mod tests {
     #[test]
     fn border_only_box_surface_uses_stroke_without_fill_occlusion() {
         struct BorderOnlyApp;
-        impl App for BorderOnlyApp {
+        impl crate::App for BorderOnlyApp {
             type State = ();
             fn init(&mut self, _: &mut AppContext) {}
             fn reduce(
@@ -16266,7 +16266,7 @@ mod tests {
         struct PaintOnlyApp {
             alpha: f32,
         }
-        impl App for PaintOnlyApp {
+        impl crate::App for PaintOnlyApp {
             type State = ();
             fn init(&mut self, _: &mut AppContext) {}
             fn reduce(
