@@ -3118,30 +3118,30 @@ impl<'a> ViewBuilder<'a> {
             let mut scroll_offset = Vec2::ZERO;
             let store = self.widget_state.borrow();
             let mut cur = node.parent;
-            while !cur.is_null() {
-                let Some(anc) = self.world.get(cur) else {
-                    break;
-                };
-                if anc.desc.has(NodeFlags::SCROLL_X) || anc.desc.has(NodeFlags::SCROLL_Y) {
-                    if let Some(scroll_key) =
-                        self.pending.iter().find_map(|entry| match entry.spec {
-                            WidgetSpec::ScrollScopeBegin { scroll_key, .. }
-                                if entry.node == cur =>
+            if cur != node_id {
+                while let Some(anc) = self.world.get(cur) {
+                    if anc.desc.has(NodeFlags::SCROLL_X) || anc.desc.has(NodeFlags::SCROLL_Y) {
+                        if let Some(scroll_key) =
+                            self.pending.iter().find_map(|entry| match entry.spec {
+                                WidgetSpec::ScrollScopeBegin { scroll_key, .. }
+                                    if entry.node == cur =>
+                                {
+                                    Some(scroll_key)
+                                }
+                                _ => None,
+                            })
+                        {
+                            if let Some(st) = store.get::<unbound_widgets::ScrollState>(scroll_key)
                             {
-                                Some(scroll_key)
+                                scroll_offset += st.offset();
                             }
-                            _ => None,
-                        })
-                    {
-                        if let Some(st) = store.get::<unbound_widgets::ScrollState>(scroll_key) {
-                            scroll_offset += st.offset();
                         }
                     }
+                    if anc.state.contains(unbound_world::NodeState::PORTAL) || anc.parent == cur {
+                        break;
+                    }
+                    cur = anc.parent;
                 }
-                if anc.state.contains(unbound_world::NodeState::PORTAL) || anc.parent == cur {
-                    break;
-                }
-                cur = anc.parent;
             }
             rect.origin -= scroll_offset;
         }
@@ -6271,9 +6271,11 @@ impl<'a> ViewBuilder<'a> {
                 0
             } else {
                 let max_idx = self.overlays.stack().entries().len().saturating_sub(1);
-                PORTAL_Z_BASE
-                    .saturating_add(100)
-                    .saturating_add(i32::try_from(max_idx).unwrap_or(i32::MAX).saturating_mul(1000))
+                PORTAL_Z_BASE.saturating_add(100).saturating_add(
+                    i32::try_from(max_idx)
+                        .unwrap_or(i32::MAX)
+                        .saturating_mul(1000),
+                )
             };
             let window_overlay_z = self
                 .window_content_overlay
@@ -7734,7 +7736,7 @@ impl<A: Application> AppRuntime<A> {
         for &(idx, source_slot) in &self.last_blur_primitive_targets {
             if let Some(blurred_slot) = self.asset_hub.blurred_texture_slot(source_slot) {
                 if let Some(prim) = self.collector.primitives.get_mut(idx) {
-                    if prim.prim_type == PrimType::Image as u32 {
+                    if prim.prim_type() == PrimType::Image {
                         prim.border_token_or_tex = blurred_slot;
                     }
                 }
@@ -10738,6 +10740,73 @@ impl<A: Application> AppRuntime<A> {
                         .mark_video_surface_visible(desc.handle, self.frame_count);
                     let alpha = desc.opacity.clamp(0.0, 1.0);
                     let z = entry.z_base.saturating_add(desc.z);
+                    if desc.tiling_mode != unbound_widgets::TilingMode::None {
+                        if let Some((slot, w, h)) = self.asset_hub.video_surface_slot(desc.handle) {
+                            let display_slot = if !desc.blur.is_passthrough() {
+                                let generation = self.asset_hub.source_slot_generation(slot);
+                                record_texture_blur_request(
+                                    &mut self.last_texture_blurs,
+                                    slot,
+                                    w,
+                                    h,
+                                    generation,
+                                    desc.blur,
+                                );
+                                self.asset_hub.blurred_texture_slot(slot).unwrap_or(slot)
+                            } else {
+                                slot
+                            };
+                            let draw_rect = if rect.width() > 0.0 && rect.height() > 0.0 {
+                                rect
+                            } else {
+                                Rect::new(rect.origin.x, rect.origin.y, desc.size.x, desc.size.y)
+                            };
+                            let viewport = resolve_tiling_viewport(
+                                &self.world,
+                                entry.node,
+                                draw_rect,
+                                desc.tiling_viewport,
+                            );
+                            let tile_rect = resolve_tiling_viewport(
+                                &self.world,
+                                entry.node,
+                                draw_rect,
+                                desc.tile_rect,
+                            );
+                            let tiled_desc = unbound_widgets::TiledImageDesc {
+                                tile_rect,
+                                viewport,
+                                texture_layer: display_slot,
+                                tiling_mode: desc.tiling_mode,
+                                address_mode: unbound_gpu::TextureAddressMode::ClampToEdge,
+                                rotation: desc.rotation,
+                                flip_x: desc.flip_x,
+                                flip_y: desc.flip_y,
+                                sample_uv: desc.sample_uv,
+                                tint: desc.tint,
+                                channel_mask: desc.channel_mask,
+                                enable_alpha: desc.enable_alpha,
+                                opacity: alpha,
+                                z,
+                            };
+                            let (out, local_tf) = unbound_widgets::emit_tiled_image(&tiled_desc);
+                            if let Some(affine) = local_tf {
+                                self.collector
+                                    .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+                            }
+                            let prim_start = self.collector.primitives.len();
+                            self.collector.push(entry.key, out);
+                            if !desc.blur.is_passthrough() {
+                                for idx in prim_start..self.collector.primitives.len() {
+                                    self.last_blur_primitive_targets.push((idx, slot));
+                                }
+                            }
+                            if local_tf.is_some() {
+                                self.collector.pop_transform();
+                            }
+                            continue;
+                        }
+                    }
                     let mut out = if let Some((slot, w, h)) =
                         self.asset_hub.video_surface_slot(desc.handle)
                     {
@@ -16890,7 +16959,6 @@ mod tests {
 
         struct ModalScrollSelectApp {
             dismissed: usize,
-            selected: Option<usize>,
         }
 
         impl Application for ModalScrollSelectApp {
@@ -16907,10 +16975,7 @@ mod tests {
                         self.dismissed += 1;
                         EventOutcome::new(DirtyFlags::PAINT)
                     }
-                    AppEvent::SelectChanged { node, index, .. } if node == SELECT_KEY => {
-                        self.selected = Some(index);
-                        EventOutcome::new(DirtyFlags::PAINT)
-                    }
+
                     _ => EventOutcome::new(DirtyFlags::NONE),
                 }
             }
@@ -16970,16 +17035,13 @@ mod tests {
         }
 
         let mut rt = AppRuntime::new(
-            ModalScrollSelectApp {
-                dismissed: 0,
-                selected: None,
-            },
+            ModalScrollSelectApp { dismissed: 0 },
             Vec2::new(640.0, 480.0),
         );
         let _ = rt.frame(0.0);
 
         // 先滚动内层 ScrollView，使 Select 视觉位置上移。
-        let _ = rt.pointer_wheel(Vec2::new(150.0, 120.0), Vec2::new(0.0, -80.0));
+        let _ = rt.wheel(Vec2::new(150.0, 120.0), Vec2::new(0.0, -80.0));
         let _ = rt.frame(0.0);
         let scroll_y = rt
             .widget_state
@@ -17020,10 +17082,7 @@ mod tests {
         );
 
         // 点击下拉浮层底部区域（超出内层模态框 y=240 边界的选项）不得误关外层模态框。
-        let overflow_click = Vec2::new(
-            popup_bounds.origin.x + 40.0,
-            popup_bounds.max().y - 8.0,
-        );
+        let overflow_click = Vec2::new(popup_bounds.origin.x + 40.0, popup_bounds.max().y - 8.0);
         assert!(
             !Rect::new(40.0, 40.0, 320.0, 200.0).contains_point(overflow_click),
             "test point {overflow_click:?} must lie outside inner modal bounds"
@@ -17031,7 +17090,10 @@ mod tests {
         let _ = rt.pointer_down(overflow_click, PointerButton::Left);
         let _ = rt.pointer_up(overflow_click, PointerButton::Left);
         assert_eq!(rt.app().dismissed, 0, "modal overlay must not be dismissed");
-        assert!(rt.app().selected.is_some(), "option click should commit");
+        assert!(
+            rt.select_index(SELECT_KEY).is_some(),
+            "option click should commit"
+        );
     }
 
     #[test]
@@ -17100,22 +17162,18 @@ mod tests {
             },
             Vec2::new(800.0, 480.0),
         );
-        let handle = rt
-            .asset_hub_mut()
-            .upload_external_rgba8(64, 64, false, vec![255; 64 * 64 * 4]);
-        rt.asset_hub_mut().commit_external_texture_slot(handle, Ok(48));
-        rt.app_mut().handle = handle;
+        let handle =
+            rt.asset_hub_mut()
+                .upload_external_rgba8(64, 64, false, vec![255; 64 * 64 * 4]);
+        rt.asset_hub_mut()
+            .commit_external_texture_slot(handle, Ok(48));
+        rt.application_mut().handle = handle;
 
         // 连续多步缩放使瓦片宽度跨越 .5px Taffy 整数取整边界。
         for step in 0..4 {
             let scale = 1.0 + step as f32 * 0.0021;
-            let tr = Rect::new(
-                10.25 * scale,
-                15.75 * scale,
-                120.37 * scale,
-                90.63 * scale,
-            );
-            rt.app_mut().tile_rect = tr;
+            let tr = Rect::new(10.25 * scale, 15.75 * scale, 120.37 * scale, 90.63 * scale);
+            rt.application_mut().tile_rect = tr;
             rt.invalidate();
             let _ = rt.frame(0.0);
 
@@ -17144,8 +17202,8 @@ mod tests {
             // 相邻列中心间距必须严格等于未取整浮点宽度（消除 ix * ±0.5px 跳变）。
             let mut row_xs: Vec<f32> = image_prims
                 .iter()
-                .filter(|p| (p.center[1] - image_prims[0].center[1]).abs() < 1e-3)
-                .map(|p| p.center[0])
+                .filter(|p| (p.local_pos[1] - image_prims[0].local_pos[1]).abs() < 1e-3)
+                .map(|p| p.local_pos[0])
                 .collect();
             row_xs.sort_by(|a, b| a.total_cmp(b));
             for pair in row_xs.windows(2) {
@@ -17168,7 +17226,7 @@ mod tests {
             48,
             1920,
             1080,
-            unbound_asset::VideoPixelFormat::Rgba8,
+            unbound_asset::VideoPixelFormat::Nv12,
             1920 * 1080 * 4,
         );
         assert_eq!(old_slot, None);
@@ -17178,7 +17236,7 @@ mod tests {
             handle,
             1920,
             1080,
-            unbound_asset::VideoPixelFormat::Rgba8,
+            unbound_asset::VideoPixelFormat::Nv12,
         );
         assert_eq!(stale, Some(48));
         assert_eq!(
@@ -17186,7 +17244,7 @@ mod tests {
             Some(&VideoSurfaceState::UploadFailed {
                 width: 1920,
                 height: 1080,
-                format: unbound_asset::VideoPixelFormat::Rgba8,
+                format: unbound_asset::VideoPixelFormat::Nv12,
             })
         );
         assert_eq!(hub.video_surface_metrics().upload_failure_count, 1);
@@ -17198,7 +17256,7 @@ mod tests {
             49,
             1920,
             1080,
-            unbound_asset::VideoPixelFormat::Rgba8,
+            unbound_asset::VideoPixelFormat::Nv12,
             1920 * 1080 * 4,
         );
         assert_eq!(recovered, None);
@@ -17243,34 +17301,32 @@ mod tests {
             },
             Vec2::new(400.0, 300.0),
         );
-        let handle = rt
-            .asset_hub_mut()
-            .upload_external_rgba8(64, 64, false, vec![255; 64 * 64 * 4]);
-        rt.asset_hub_mut().commit_external_texture_slot(handle, Ok(48));
-        rt.app_mut().handle = handle;
+        let handle =
+            rt.asset_hub_mut()
+                .upload_external_rgba8(64, 64, false, vec![255; 64 * 64 * 4]);
+        rt.asset_hub_mut()
+            .commit_external_texture_slot(handle, Ok(48));
+        rt.application_mut().handle = handle;
 
         let _ = rt.frame(0.0);
-        assert!(
-            rt.scene()
-                .primitives
-                .iter()
-                .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48)
-        );
+        assert!(rt
+            .scene()
+            .primitives
+            .iter()
+            .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48));
 
         rt.asset_hub_mut().commit_blurred_texture_slot(48, Some(49));
         rt.backfill_blurred_texture_slots();
 
-        assert!(
-            rt.scene()
-                .primitives
-                .iter()
-                .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 49)
-        );
-        assert!(
-            !rt.scene()
-                .primitives
-                .iter()
-                .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48)
-        );
+        assert!(rt
+            .scene()
+            .primitives
+            .iter()
+            .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 49));
+        assert!(!rt
+            .scene()
+            .primitives
+            .iter()
+            .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48));
     }
 }

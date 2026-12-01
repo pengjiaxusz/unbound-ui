@@ -168,6 +168,12 @@ pub struct VideoSurfaceDesc {
     pub flip_y: bool,
     /// 零拷贝 GPU 高斯模糊与暗化层参数（默认 [`TextureBlurParams::NONE`] 直通）。
     pub blur: TextureBlurParams,
+    /// 无缝循环平铺模式（默认 [`unbound_widgets::TilingMode::None`]）。
+    pub tiling_mode: unbound_widgets::TilingMode,
+    /// 可选局部平铺视口（相对父容器原点）；`None` 时退化为图元自身矩形。
+    pub tiling_viewport: Option<Rect>,
+    /// 可选亚像素浮点基准瓦片矩形（相对父容器原点），绕过布局整数取整以消除平铺缩放抖动。
+    pub tile_rect: Option<Rect>,
 }
 
 impl VideoSurfaceDesc {
@@ -194,6 +200,9 @@ impl VideoSurfaceDesc {
             flip_x: false,
             flip_y: false,
             blur: TextureBlurParams::NONE,
+            tiling_mode: unbound_widgets::TilingMode::None,
+            tiling_viewport: None,
+            tile_rect: None,
         }
     }
 
@@ -201,6 +210,27 @@ impl VideoSurfaceDesc {
     #[must_use]
     pub const fn with_fit(mut self, fit: ObjectFit) -> Self {
         self.fit = fit;
+        self
+    }
+
+    /// 设置无缝循环平铺模式（[`unbound_widgets::TilingMode`]）。
+    #[must_use]
+    pub const fn with_tiling_mode(mut self, mode: unbound_widgets::TilingMode) -> Self {
+        self.tiling_mode = mode;
+        self
+    }
+
+    /// 设置局部平铺视口（相对父容器原点）。
+    #[must_use]
+    pub const fn with_tiling_viewport(mut self, viewport: Rect) -> Self {
+        self.tiling_viewport = Some(viewport);
+        self
+    }
+
+    /// 设置亚像素浮点基准瓦片矩形（相对父容器原点），绕过布局整数取整。
+    #[must_use]
+    pub const fn with_tile_rect(mut self, tile_rect: Rect) -> Self {
+        self.tile_rect = Some(tile_rect);
         self
     }
 
@@ -638,9 +668,7 @@ impl VideoSurfaceManager {
             }
             VideoSurfaceState::PendingFirstFrame
             | VideoSurfaceState::Evicted { .. }
-            | VideoSurfaceState::UploadFailed { .. } => {
-                (None, true)
-            }
+            | VideoSurfaceState::UploadFailed { .. } => (None, true),
             VideoSurfaceState::Released => return Some(slot),
         };
 

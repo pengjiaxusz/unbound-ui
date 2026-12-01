@@ -3212,8 +3212,7 @@ impl Renderer {
                     (slot, newly_created)
                 }
             } else {
-                let (slot, _, _, newly_created) =
-                    self.allocate_blur_output_slot(width, height)?;
+                let (slot, _, _, newly_created) = self.allocate_blur_output_slot(width, height)?;
                 (slot, newly_created)
             }
         } else {
@@ -3275,23 +3274,20 @@ impl Renderer {
                 unbound_graph::TextureFormat::Rgba8,
             );
             let half = self.blur.pool.acquire(half_desc);
-            let (half_view, half_image, half_new) =
-                self.blur.ensure(&gpu, half.slot, half_desc)?;
+            let (half_view, half_image, half_new) = self.blur.ensure(&gpu, half.slot, half_desc)?;
 
             let mut quarter_handle = None;
-            let (quarter_view, quarter_image, quarter_new) =
-                if let Some((qw, qh)) = item.plan.quarter_size {
-                    let quarter_desc = unbound_graph::TextureDesc::new(
-                        qw,
-                        qh,
-                        unbound_graph::TextureFormat::Rgba8,
-                    );
-                    let quarter = self.blur.pool.acquire(quarter_desc);
-                    quarter_handle = Some(quarter);
-                    self.blur.ensure(&gpu, quarter.slot, quarter_desc)?
-                } else {
-                    (vk::ImageView::null(), vk::Image::null(), false)
-                };
+            let (quarter_view, quarter_image, quarter_new) = if let Some((qw, qh)) =
+                item.plan.quarter_size
+            {
+                let quarter_desc =
+                    unbound_graph::TextureDesc::new(qw, qh, unbound_graph::TextureFormat::Rgba8);
+                let quarter = self.blur.pool.acquire(quarter_desc);
+                quarter_handle = Some(quarter);
+                self.blur.ensure(&gpu, quarter.slot, quarter_desc)?
+            } else {
+                (vk::ImageView::null(), vk::Image::null(), false)
+            };
 
             if half_new {
                 self.transition_blur_image(cmd, half_image);
