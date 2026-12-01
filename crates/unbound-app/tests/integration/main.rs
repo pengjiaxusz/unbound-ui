@@ -6,6 +6,7 @@
 mod appearance_ledger;
 mod asset_pipeline;
 mod bc7_atlas_pipeline;
+mod browser_live_tab_drag;
 mod control_plane;
 #[cfg(feature = "offscreen-test")]
 mod control_plane_l3;
