@@ -4553,6 +4553,42 @@ where
                 node, &desc, state, &mut shape,
             )
         }
+        WidgetCatalogId::ItemsControl => {
+            let desc = crate::items_control::ItemsControlDesc::default_parity(rect);
+            crate::items_control::emit_items_control_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::ItemsRepeater => {
+            let desc = crate::items_repeater::ItemsRepeaterDesc::default_parity(rect);
+            crate::items_repeater::emit_items_repeater_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::SemanticZoom => {
+            let desc = crate::semantic_zoom::SemanticZoomDesc::default_parity(rect);
+            crate::semantic_zoom::emit_semantic_zoom_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::ScrollViewer => {
+            let desc = crate::scroll_viewer::ScrollViewerDesc::default_parity(rect);
+            crate::scroll_viewer::emit_scroll_viewer_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::ScrollPresenter => {
+            let desc = crate::scroll_presenter::ScrollPresenterDesc::default_parity(rect);
+            crate::scroll_presenter::emit_scroll_presenter_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::Frame => {
+            let desc = crate::frame::FrameDesc::default_parity(rect);
+            crate::frame::emit_frame_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::Popup => {
+            let desc = crate::popup::PopupDesc::default_parity(rect);
+            crate::popup::emit_popup_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::TitleBar => {
+            let desc = crate::title_bar_widget::TitleBarWidgetDesc::default_parity(rect);
+            crate::title_bar_widget::emit_title_bar_widget_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));
