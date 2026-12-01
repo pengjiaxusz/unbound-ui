@@ -12838,19 +12838,21 @@ impl<A: Application> AppRuntime<A> {
         if clamped_any {
             self.force_rebuild = true;
         }
-        let stale_ids: Vec<u64> = self
-            .managed_scroll_area_ids
-            .iter()
-            .copied()
-            .filter(|id| !active_ids.contains(id))
-            .collect();
-        if !stale_ids.is_empty() {
-            let mut store = self.widget_state.borrow_mut();
-            for stale_id in stale_ids {
-                self.managed_scroll_area_ids.remove(&stale_id);
-                if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(stale_id) {
-                    let zero = unbound_widgets::ScrollViewDesc::new(Rect::ZERO, Vec2::ZERO);
-                    st.jump_to(&zero, Vec2::ZERO);
+        if !self.window_content_overlay.is_occluding_background() {
+            let stale_ids: Vec<u64> = self
+                .managed_scroll_area_ids
+                .iter()
+                .copied()
+                .filter(|id| !active_ids.contains(id))
+                .collect();
+            if !stale_ids.is_empty() {
+                let mut store = self.widget_state.borrow_mut();
+                for stale_id in stale_ids {
+                    self.managed_scroll_area_ids.remove(&stale_id);
+                    if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(stale_id) {
+                        let zero = unbound_widgets::ScrollViewDesc::new(Rect::ZERO, Vec2::ZERO);
+                        st.jump_to(&zero, Vec2::ZERO);
+                    }
                 }
             }
         }
