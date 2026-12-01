@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "fallback_partition": "foundation",
+  "exclude_from_tests": [
+    "gallery",
+    "app-guest"
+  ],
+  "full_run_paths": [
+    "Cargo.toml",
+    "Cargo.lock",
+    ".cargo/",
+    ".config/nextest.toml",
+    ".config/test-partitions.json",
+    "scripts/test-partitions.py",
+    ".github/workflows/ci.yml"
+  ],
+  "partitions": [
+    {
+      "name": "foundation",
+      "description": "Core pure-CPU foundational crates (math, abi, asset, graph, workspace, backdrop, vector, canvas, theme, world, a11y, anim, host, kpi, uipi-probe)",
+      "needs_vulkan": false,
+      "features": [],
+      "prebuild_packages": [],
+      "probe": null,
+      "packages": [
+        "unbound-math",
+        "unbound-abi",
+        "unbound-asset",
+        "unbound-graph",
+        "unbound-workspace",
+        "unbound-backdrop",
+        "unbound-vector",
+        "unbound-canvas",
+        "unbound-theme",
+        "unbound-world",
+        "unbound-a11y",
+        "unbound-anim",
+        "unbound-host",
+        "unbound-kpi",
+        "uipi-probe"
+      ]
+    },
+    {
+      "name": "engine",
+      "description": "Pure-CPU engine subsystem crates (input, layout, text, headless, platform)",
+      "needs_vulkan": false,
+      "features": [
+        "unbound-text/backend-swash"
+      ],
+      "prebuild_packages": [],
+      "probe": null,
+      "packages": [
+        "unbound-input",
+        "unbound-layout",
+        "unbound-text",
+        "unbound-headless",
+        "unbound-platform"
+      ]
+    },
+    {
+      "name": "gpu",
+      "description": "Vulkan GPU renderer and Lavapipe headless device routing",
+      "needs_vulkan": true,
+      "features": [],
+      "prebuild_packages": [],
+      "probe": {
+        "package": "unbound-gpu",
+        "test": "vulkan_probe"
+      },
+      "packages": [
+        "unbound-gpu"
+      ]
+    },
+    {
+      "name": "widgets",
+      "description": "Widget library and catalog verification suite",
+      "needs_vulkan": false,
+      "features": [],
+      "prebuild_packages": [],
+      "probe": null,
+      "packages": [
+        "unbound-widgets"
+      ]
+    },
+    {
+      "name": "app",
+      "description": "Application runtime, L3 offscreen harness, showcase unit tests and agent crate",
+      "needs_vulkan": true,
+      "features": [
+        "unbound-app/offscreen-test"
+      ],
+      "prebuild_packages": [
+        "app-guest"
+      ],
+      "probe": null,
+      "packages": [
+        "unbound-app",
+        "showcase",
+        "unbound-agent"
+      ]
+    }
+  ]
+}

@@ -26,44 +26,98 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  SCCACHE_GHA_ENABLED: "true"
 
 jobs:
-  linux-clippy:
-    name: linux-clippy
+  plan:
+    name: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_partitions: ${{ steps.plan.outputs.has_partitions }}
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: true
-      - name: 安装 lld 链接器
-        run: sudo apt-get update && sudo apt-get install -y lld
+          fetch-depth: 0
+      - name: 计算受影响的测试分区矩阵
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            MATRIX=$(python3 scripts/test-partitions.py plan --base "$PR_BASE_SHA" --head HEAD --format gha-matrix)
+            SUMMARY=$(python3 scripts/test-partitions.py plan --base "$PR_BASE_SHA" --head HEAD --format names | tr '\n' ' ')
+          else
+            # push: main / merge_group / workflow_dispatch 强制全量回归并刷新主干缓存
+            MATRIX=$(python3 scripts/test-partitions.py plan --force-all --format gha-matrix)
+            SUMMARY=$(python3 scripts/test-partitions.py plan --force-all --format names | tr '\n' ' ')
+          fi
+          echo "Selected partitions: ${SUMMARY:-<none>}"
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          if [ "$MATRIX" = '{"include":[]}' ]; then
+            echo "has_partitions=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_partitions=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  linux-clippy:
+    name: linux-clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: 安装 lld 链接器（供 build.rs 与 proc-macro 链接）
+        run: |
+          sudo apt-get update -o Acquire::Retries=3 -o Acquire::Languages=none
+          sudo apt-get install -y -o Acquire::Retries=3 lld
       - name: 安装并锁定 Rust nightly 工具链
         run: |
           rustup toolchain install "$CI_RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
           rustup override set "$CI_RUST_TOOLCHAIN"
           rustc -vV
-      - name: 复用 Cargo 与 target 缓存
+      - name: 启用 sccache 编译缓存
+        uses: mozilla-actions/sccache-action@v0.0.11
+      - name: 复用第三方依赖 Cargo 缓存
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: unbound-ui-linux-clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - name: 全量 Clippy 门禁
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: 输出 sccache 命中统计
+        if: always()
+        run: sccache --show-stats
 
-  linux-test:
-    name: linux-test
+  linux-test-partition:
+    name: linux-test (${{ matrix.name }})
+    needs: plan
+    if: needs.plan.outputs.has_partitions == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     env:
       UNBOUND_TEST_GPU: cpu
       UNBOUND_L3_REQUIRED: "1"
+      # CI 测试构建关闭调试符号，显著压低链接 I/O 与缓存体积（本机仍保留 line-tables-only）
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
-      - name: 安装 lld 与 Mesa Lavapipe 软光栅驱动
-        run: sudo apt-get update && sudo apt-get install -y lld mesa-vulkan-drivers libvulkan1
+      - name: 安装 lld（按需安装 Mesa Lavapipe 软光栅驱动）
+        run: |
+          sudo apt-get update -o Acquire::Retries=3 -o Acquire::Languages=none
+          if [ "${{ matrix.needs_vulkan }}" = "true" ]; then
+            sudo apt-get install -y -o Acquire::Retries=3 lld mesa-vulkan-drivers libvulkan1
+          else
+            sudo apt-get install -y -o Acquire::Retries=3 lld
+          fi
       - name: 安装并锁定 Rust nightly 工具链
         run: |
           rustup toolchain install "$CI_RUST_TOOLCHAIN" --profile minimal --component rustfmt
@@ -73,38 +127,71 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: nextest
-      - name: 复用 Cargo 与 target 缓存
+      - name: 启用 sccache 编译缓存
+        uses: mozilla-actions/sccache-action@v0.0.11
+      - name: 复用第三方依赖 Cargo 缓存
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: unbound-ui-linux-test
+          # 仅主干上的 app 分区写回完整三方依赖缓存，防止 PR 污染 10 GiB 配额与并发竞写
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.name == 'app' }}
           cache-on-failure: true
-      - name: 预构建 app-guest 动态库
-        run: cargo build -p app-guest
-      - name: 核验 Lavapipe 无头 Vulkan 设备路由
-        run: cargo nextest run -p unbound-gpu --test vulkan_probe --no-capture
-      - name: 全量单元测试与集成测试（nextest）
-        run: cargo nextest run --workspace --all-features --no-fail-fast
-      - name: 全量文档测试
-        run: cargo test --workspace --all-features --doc
+      - name: 执行分区测试与文档测试（${{ matrix.name }}）
+        env:
+          RUSTC_WRAPPER: sccache
+        run: python3 scripts/test-partitions.py run --partition "${{ matrix.name }}" --profile ci --with-doc
+      - name: 输出 sccache 命中统计
+        if: always()
+        run: sccache --show-stats
+
+  linux-test:
+    # 固定名称的聚合门禁：屏蔽动态分区矩阵带来的 job 名波动，确保分支保护稳定引用
+    name: linux-test
+    needs: [plan, linux-test-partition]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 校验所有已调度测试分区结果
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PARTITIONS_RESULT: ${{ needs.linux-test-partition.result }}
+          HAS_PARTITIONS: ${{ needs.plan.outputs.has_partitions }}
+        run: |
+          echo "plan=$PLAN_RESULT partitions=$PARTITIONS_RESULT has_partitions=$HAS_PARTITIONS"
+          if [ "$PLAN_RESULT" != "success" ]; then
+            echo "::error::Test partition planning job failed ($PLAN_RESULT)."
+            exit 1
+          fi
+          if [ "$HAS_PARTITIONS" = "true" ] && [ "$PARTITIONS_RESULT" != "success" ]; then
+            echo "::error::One or more linux-test partitions failed ($PARTITIONS_RESULT)."
+            exit 1
+          fi
 
   windows-check:
     name: windows-check
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
       - name: 安装并锁定 Rust nightly 工具链
         shell: pwsh
         run: |
           rustup toolchain install "$env:CI_RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
           rustup override set "$env:CI_RUST_TOOLCHAIN"
           rustc -vV
-      - name: 复用 Cargo 与 target 缓存
+      - name: 启用 sccache 编译缓存
+        uses: mozilla-actions/sccache-action@v0.0.11
+      - name: 复用第三方依赖 Cargo 缓存
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: unbound-ui-windows
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - name: Windows 平台全量编译检查
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo check --workspace --all-targets --all-features
+      - name: 输出 sccache 命中统计
+        if: always()
+        run: sccache --show-stats

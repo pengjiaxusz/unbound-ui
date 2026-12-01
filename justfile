@@ -215,6 +215,28 @@ test *ARGS:
     @cargo nextest run --workspace --all-features {{ARGS}}
     @cargo test --workspace --all-features --doc {{ARGS}}
 
+# 按声明式分区（.config/test-partitions.json）执行单个测试分区，本机与 CI 共用同一套脚本。
+# 示例：just test-part widgets / just test-part app / just test-part gpu --dry-run
+[windows]
+test-part NAME *ARGS:
+    @python scripts/test-partitions.py run --partition {{NAME}} --profile default --bque -- {{ARGS}}
+[unix]
+test-part NAME *ARGS:
+    @python3 scripts/test-partitions.py run --partition {{NAME}} --profile default -- {{ARGS}}
+
+# 按需测试：基于真实 Cargo 反向依赖图自动计算受影响的测试分区并仅运行这些分区。
+# 默认对比 origin/main（或 main）与本地未提交改动；支持透传 --dry-run / --base <ref> / --with-doc。
+[windows]
+test-affected *ARGS:
+    @python scripts/test-partitions.py run-affected --profile fast --bque {{ARGS}}
+[unix]
+test-affected *ARGS:
+    @python3 scripts/test-partitions.py run-affected --profile fast {{ARGS}}
+
+# 列出所有声明式测试分区及其包含的 crate
+list-partitions:
+    @python3 scripts/test-partitions.py list
+
 # ---------- 共享编译目录（worktree 层） ----------
 
 # 编译产物落在仓库外、按机器推导的共享目录，多个工作树/多份克隆复用同一份依赖产物。

@@ -135,11 +135,12 @@ codegen-units = 1
 debug = "line-tables-only"
 panic = "unwind"
 
-# 测试构建瘦身：仅保留行号表以维持完整 panic 堆栈回溯，大幅降低测试二进制体积与链接 I/O；
+# 测试构建瘦身：工作区 crate 采用 opt-level = 0 压低编译耗时与链接内存峰值（本机保留行号表
+# 维持完整 panic 堆栈，CI 通过 CARGO_PROFILE_TEST_DEBUG=0 进一步瘦身）；
 # 第三方依赖在测试期无需调试信息并保持最高优化等级；严禁触碰 [profile.dev] 与 [profile.release]。
 [profile.test]
 debug = "line-tables-only"
-opt-level = 1
+opt-level = 0
 
 [profile.test.package."*"]
 opt-level = 3
