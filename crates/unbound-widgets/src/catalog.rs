@@ -4589,6 +4589,80 @@ where
                 node, &desc, state, &mut shape,
             )
         }
+        WidgetCatalogId::MediaTransportControls => {
+            let desc = crate::media_transport_controls::MediaTransportControlsDesc::new(rect);
+            let mtc_state = crate::media_transport_controls::MediaTransportControlsState::new(120.0);
+            crate::media_transport_controls::emit_media_transport_controls(
+                node, &desc, &mtc_state, state, &[],
+            )
+        }
+        WidgetCatalogId::MediaPlayerElement => {
+            let desc = crate::media_player_element::MediaPlayerElementDesc::default_parity(rect);
+            crate::media_player_element::emit_media_player_element_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::AnimatedIcon => {
+            let desc = crate::animated_icon::AnimatedIconDesc::default_parity(rect);
+            crate::animated_icon::emit_animated_icon(node, &desc, state)
+        }
+        WidgetCatalogId::AnimatedVisualPlayer => {
+            let desc =
+                crate::animated_visual_player::AnimatedVisualPlayerDesc::default_parity(rect);
+            crate::animated_visual_player::emit_animated_visual_player_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::ParallaxView => {
+            let desc = crate::parallax_view::ParallaxViewDesc::default_parity(rect);
+            crate::parallax_view::emit_parallax_view_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::WebView2 => {
+            let desc = crate::web_view_2::WebView2Desc::default_parity(rect);
+            crate::web_view_2::emit_web_view_2_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::CaptureElement => {
+            let desc = crate::capture_element::CaptureElementDesc::default_parity(rect);
+            crate::capture_element::emit_capture_element_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::SwapChainPanel => {
+            let desc = crate::swap_chain_panel::SwapChainPanelDesc::default_parity(rect);
+            crate::swap_chain_panel::emit_swap_chain_panel_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::AppWindow => {
+            let desc = crate::app_window::AppWindowDesc::default_parity(rect);
+            crate::app_window::emit_app_window_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::MapControl => {
+            let desc = crate::map_control::MapControlDesc::default_parity(rect);
+            crate::map_control::emit_map_control_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::LottieVisualSource => {
+            let desc = crate::lottie_visual_source::LottieVisualSourceDesc::default_parity(rect);
+            crate::lottie_visual_source::emit_lottie_visual_source_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::InkCanvas => {
+            let desc = crate::ink_canvas::InkCanvasDesc::default_parity(rect);
+            crate::ink_canvas::emit_ink_canvas_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::InkPresenter => {
+            let desc = crate::ink_presenter::InkPresenterDesc::default_parity(rect);
+            crate::ink_presenter::emit_ink_presenter(node, &desc, state)
+        }
+        WidgetCatalogId::TableViewWasdk => {
+            let desc = crate::table_view_wasdk::TableViewWasdkDesc::default_parity(rect);
+            crate::table_view_wasdk::emit_table_view_wasdk_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::ChartWasdk => {
+            let desc = crate::chart_wasdk::ChartWasdkDesc::default_parity(rect);
+            crate::chart_wasdk::emit_chart_wasdk_with_shaper(node, &desc, state, &mut shape)
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));

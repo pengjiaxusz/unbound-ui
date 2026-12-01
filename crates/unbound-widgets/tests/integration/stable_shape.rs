@@ -138,6 +138,21 @@ const INERT_BY_DESIGN: &[WidgetCatalogId] = &[
     WidgetCatalogId::Frame,
     WidgetCatalogId::Popup,
     WidgetCatalogId::TitleBar,
+    WidgetCatalogId::MediaTransportControls,
+    WidgetCatalogId::MediaPlayerElement,
+    WidgetCatalogId::AnimatedIcon,
+    WidgetCatalogId::AnimatedVisualPlayer,
+    WidgetCatalogId::ParallaxView,
+    WidgetCatalogId::WebView2,
+    WidgetCatalogId::CaptureElement,
+    WidgetCatalogId::SwapChainPanel,
+    WidgetCatalogId::AppWindow,
+    WidgetCatalogId::MapControl,
+    WidgetCatalogId::LottieVisualSource,
+    WidgetCatalogId::InkCanvas,
+    WidgetCatalogId::InkPresenter,
+    WidgetCatalogId::TableViewWasdk,
+    WidgetCatalogId::ChartWasdk,
 ];
 
 /// 在测试 crate 中镜像的编译期门禁：无通配符的详尽 `match`。
@@ -307,6 +322,21 @@ fn component_name(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::Frame => "frame",
         WidgetCatalogId::Popup => "popup",
         WidgetCatalogId::TitleBar => "title_bar_widget",
+        WidgetCatalogId::MediaTransportControls => "media_transport_controls",
+        WidgetCatalogId::MediaPlayerElement => "media_player_element",
+        WidgetCatalogId::AnimatedIcon => "animated_icon",
+        WidgetCatalogId::AnimatedVisualPlayer => "animated_visual_player",
+        WidgetCatalogId::ParallaxView => "parallax_view",
+        WidgetCatalogId::WebView2 => "web_view_2",
+        WidgetCatalogId::CaptureElement => "capture_element",
+        WidgetCatalogId::SwapChainPanel => "swap_chain_panel",
+        WidgetCatalogId::AppWindow => "app_window",
+        WidgetCatalogId::MapControl => "map_control",
+        WidgetCatalogId::LottieVisualSource => "lottie_visual_source",
+        WidgetCatalogId::InkCanvas => "ink_canvas",
+        WidgetCatalogId::InkPresenter => "ink_presenter",
+        WidgetCatalogId::TableViewWasdk => "table_view_wasdk",
+        WidgetCatalogId::ChartWasdk => "chart_wasdk",
     }
 }
 
@@ -385,7 +415,7 @@ fn the_probe_covers_every_component() {
     );
     // 控件目录的条目数：这个数字是门禁——新增控件必须同步更新，
     // 否则「每个控件都被探针覆盖」这句话就不再成立。
-    assert_eq!(WidgetCatalogId::COUNT, 162);
+    assert_eq!(WidgetCatalogId::COUNT, 177);
 }
 
 #[test]

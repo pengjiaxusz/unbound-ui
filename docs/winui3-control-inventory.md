@@ -8,28 +8,28 @@
 
 | 维度 | `ControlClass` | 数量 | 说明 |
 | --- | --- | --- | --- |
-| **已实现 · WinUI 3 官方基准对齐控件** | `Baseline` | **95** | 已实现真实发射器并纳入 `WidgetCatalogId`，直接参与 1:1 像素差分（含 1 项内部原语） |
+| **已实现 · WinUI 3 官方基准对齐控件** | `Baseline` | **110** | 已实现真实发射器并纳入 `WidgetCatalogId`，直接参与 1:1 像素差分（含 1 项内部原语） |
 | **已实现 · 社区生态扩展控件** | `Community` | **22** | 对应 Windows Community Toolkit 与主流开源社区库扩展组件（含 `SettingsCard` / `SettingsExpander`） |
 | **已实现 · Unbound 自有独有控件** | `Exclusive` | **45** | WinUI 3 无对应物，面向节点图、时间轴、代码/终端与数据工作台的自有组件 |
-| **已实现小计（`WidgetCatalogId`）** | — | **162** | 全部受 `Stable Shape` 探针与 100% 展台发射器覆盖率门禁约束 |
-| **未实现 · 生态规划路线图（`ControlRoadmap`）** | `Baseline` / `Community` | **65** | T1: 15 / T2: 38 / T3: 12，在 `apps/showcase` 以虚线占位呈现 |
-| **生态总计** | — | **227** | 已实现 (162) + 规划中 (65) |
+| **已实现小计（`WidgetCatalogId`）** | — | **177** | 全部受 `Stable Shape` 探针与 100% 展台发射器覆盖率门禁约束 |
+| **未实现 · 生态规划路线图（`ControlRoadmap`）** | `Baseline` / `Community` | **50** | T1: 0 / T2: 38 / T3: 12，在 `apps/showcase` 以虚线占位呈现 |
+| **生态总计** | — | **227** | 已实现 (177) + 规划中 (50) |
 
 ## 二、按真机对照覆盖边界（`ParityCoverage`）汇总
 
 | `ParityCoverage` | 显示标签 | Baseline | Community | Exclusive | 合计 | 真机对照资格 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ReferenceBacked` | Reference-Backed | 93 | 20 | 0 | **113** | 纳入 1:1 真机差分 | 具备真实 WinUI 3 / 社区 8.x NuGet 真机参考宿主配方 |
-| `NoUpstreamWinUi3Package` | No Upstream WinUI 3 Package | 1 | 2 | 0 | **3** | 不纳入 1:1 差分 | 停留在 UWP 7.x 或无原生 WinUI 3 对应包，严禁手写假人凑对照 |
-| `InternalPrimitive` | Internal Primitive | 1 | 0 | 0 | **1** | 不纳入 1:1 差分 | 行级或内部合成原语，由上层完整控件承担真机对照 |
-| `HostOrHardwareDependent` | Host or Hardware Dependent | 0 | 0 | 0 | **0** | 不纳入 1:1 差分 | 依赖外部进程、硬件流或顶层 OS 窗口宿主，无法静态离屏截图，走契约与结构单测 |
+| `ReferenceBacked` | Reference-Backed | 98 | 20 | 0 | **118** | 纳入 1:1 真机差分 | 具备真实 WinUI 3 / 社区 8.x NuGet 真机参考宿主配方 |
+| `NoUpstreamWinUi3Package` | No Upstream WinUI 3 Package | 5 | 2 | 0 | **7** | 不纳入 1:1 差分 | 停留在 UWP 7.x 或无原生 WinUI 3 对应包，严禁手写假人凑对照 |
+| `InternalPrimitive` | Internal Primitive | 2 | 0 | 0 | **2** | 不纳入 1:1 差分 | 行级或内部合成原语，由上层完整控件承担真机对照 |
+| `HostOrHardwareDependent` | Host or Hardware Dependent | 5 | 0 | 0 | **5** | 不纳入 1:1 差分 | 依赖外部进程、硬件流或顶层 OS 窗口宿主，无法静态离屏截图，走契约与结构单测 |
 | `ExclusiveNative` | Exclusive Native | 0 | 0 | 45 | **45** | 不纳入 1:1 差分 | Unbound 自有独有控件，WinUI 3 无对应物，走 Fluent 规律巡检 |
 
 ## 三、按具体出处项目（`ControlOrigin`）汇总
 
 | `ControlOrigin` | 显示名称 | `ControlClass` | 已实现 | 规划中 | 合计 | 参考来源 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `WinUi3Official` | Microsoft WinUI 3 | `Baseline` | 95 | 15 | 110 | [Link](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/) |
+| `WinUi3Official` | Microsoft WinUI 3 | `Baseline` | 110 | 0 | 110 | [Link](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/) |
 | `WindowsCommunityToolkit` | Windows Community Toolkit | `Community` | 22 | 38 | 60 | [Link](https://github.com/CommunityToolkit/Windows) |
 | `DevWinUI` | DevWinUI | `Community` | 0 | 7 | 7 | [Link](https://github.com/ghost1372/DevWinUI) |
 | `WinUITableView` | WinUI.TableView | `Community` | 0 | 1 | 1 | [Link](https://github.com/w-ahmad/WinUI.TableView) |
@@ -45,17 +45,17 @@
 | `BasicInput` | Basic Input | 21 | 6 | 27 |
 | `TextAndForm` | Text & Form | 21 | 4 | 25 |
 | `DateAndTime` | Date & Time | 5 | 1 | 6 |
-| `CollectionsAndData` | Collections & Data | 19 | 9 | 28 |
-| `LayoutAndContainers` | Layout & Containers | 25 | 17 | 42 |
+| `CollectionsAndData` | Collections & Data | 21 | 7 | 28 |
+| `LayoutAndContainers` | Layout & Containers | 26 | 16 | 42 |
 | `Navigation` | Navigation | 9 | 1 | 10 |
 | `MenusAndToolbars` | Menus & Toolbars | 14 | 1 | 15 |
 | `DialogsAndOverlays` | Dialogs & Overlays | 13 | 4 | 17 |
-| `StatusMediaAndScrolling` | Status, Media & Scrolling | 23 | 16 | 39 |
-| `CanvasGraphAndDevTools` | Canvas, Graph & DevTools | 12 | 6 | 18 |
+| `StatusMediaAndScrolling` | Status, Media & Scrolling | 32 | 7 | 39 |
+| `CanvasGraphAndDevTools` | Canvas, Graph & DevTools | 15 | 3 | 18 |
 
-## 五、已实现控件清单（`WidgetCatalogId` · 共 162 项）
+## 五、已实现控件清单（`WidgetCatalogId` · 共 177 项）
 
-### 5.1 WinUI 3 官方基准对齐控件（Baseline）（95 项）
+### 5.1 WinUI 3 官方基准对齐控件（Baseline）（110 项）
 
 | `WidgetCatalogId` | 规范名 | `ControlCategory` | `ControlOrigin` | `ParityCoverage` | 源码模块 |
 | --- | --- | --- | --- | --- | --- |
@@ -154,6 +154,21 @@
 | `Frame` | Frame | `Navigation` | `Microsoft WinUI 3` | `ReferenceBacked` | `frame.rs` |
 | `Popup` | Popup | `Dialogs & Overlays` | `Microsoft WinUI 3` | `ReferenceBacked` | `popup.rs` |
 | `TitleBar` | TitleBar | `Navigation` | `Microsoft WinUI 3` | `ReferenceBacked` | `title_bar_widget.rs` |
+| `MediaTransportControls` | MediaTransportControls | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `ReferenceBacked` | `media_transport_controls.rs` |
+| `MediaPlayerElement` | MediaPlayerElement | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `ReferenceBacked` | `media_player_element.rs` |
+| `AnimatedIcon` | AnimatedIcon | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `ReferenceBacked` | `animated_icon.rs` |
+| `AnimatedVisualPlayer` | AnimatedVisualPlayer | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `ReferenceBacked` | `animated_visual_player.rs` |
+| `ParallaxView` | ParallaxView | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `ReferenceBacked` | `parallax_view.rs` |
+| `WebView2` | WebView2 | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `HostOrHardwareDependent` | `web_view_2.rs` |
+| `CaptureElement` | CaptureElement | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `HostOrHardwareDependent` | `capture_element.rs` |
+| `SwapChainPanel` | SwapChainPanel | `Canvas, Graph & DevTools` | `Microsoft WinUI 3` | `HostOrHardwareDependent` | `swap_chain_panel.rs` |
+| `AppWindow` | AppWindow | `Layout & Containers` | `Microsoft WinUI 3` | `HostOrHardwareDependent` | `app_window.rs` |
+| `MapControl` | MapControl | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `HostOrHardwareDependent` | `map_control.rs` |
+| `LottieVisualSource` | LottieVisualSource | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `InternalPrimitive` | `lottie_visual_source.rs` |
+| `InkCanvas` | InkCanvas | `Canvas, Graph & DevTools` | `Microsoft WinUI 3` | `NoUpstreamWinUi3Package` | `ink_canvas.rs` |
+| `InkPresenter` | InkPresenter | `Canvas, Graph & DevTools` | `Microsoft WinUI 3` | `NoUpstreamWinUi3Package` | `ink_presenter.rs` |
+| `TableViewWasdk` | TableView (WASDK Experimental) | `Collections & Data` | `Microsoft WinUI 3` | `NoUpstreamWinUi3Package` | `table_view_wasdk.rs` |
+| `ChartWasdk` | Chart (WASDK Experimental) | `Collections & Data` | `Microsoft WinUI 3` | `NoUpstreamWinUi3Package` | `chart_wasdk.rs` |
 
 ### 5.2 社区生态扩展控件（Community）（22 项）
 
@@ -232,27 +247,12 @@
 | `Watermark` | Watermark | `Layout & Containers` | `Unbound Native` | `ExclusiveNative` | `watermark.rs` |
 | `Viewport3D` | Viewport3D | `Canvas, Graph & DevTools` | `Unbound Native` | `ExclusiveNative` | `viewport_3d.rs` |
 
-## 六、未实现生态扩充路线图（`ControlRoadmap` · 共 65 项）
+## 六、未实现生态扩充路线图（`ControlRoadmap` · 共 50 项）
 
-### 6.1 T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件（15 项）
+### 6.1 T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件（0 项）
 
 | ID | 规范名 | `ControlOrigin` | `ControlCategory` | 梯队 | 目标定位 |
 | --- | --- | --- | --- | --- | --- |
-| `animated-icon` | **AnimatedIcon** | `Microsoft WinUI 3` | `Status, Media & Scrolling` | `T1` | Vector animated icon interpolating keyframes on hover, press, and expand states. |
-| `media-player-element` | **MediaPlayerElement** | `Microsoft WinUI 3` | `Status, Media & Scrolling` | `T1` | Audio and video playback surface with built-in transport controls and fullscreen toggle. |
-| `parallax-view` | **ParallaxView** | `Microsoft WinUI 3` | `Status, Media & Scrolling` | `T1` | Scroll-linked container driving depth parallax motion between foreground and background. |
-| `ink-canvas` | **InkCanvas / InkToolbar** | `Microsoft WinUI 3` | `Canvas, Graph & DevTools` | `T1` | Pressure-sensitive digital ink canvas paired with brush, eraser, and ruler toolbar. |
-| `map-control` | **MapControl** | `Microsoft WinUI 3` | `Status, Media & Scrolling` | `T1` | Interactive map tile viewport with geographic pin markers and camera controls. |
-| `table-view-wasdk` | **TableView (WASDK Experimental)** | `Microsoft WinUI 3` | `Collections & Data` | `T1` | Windows App SDK experimental editable and sortable tabular data view alignment. |
-| `chart-wasdk` | **Chart (WASDK Experimental)** | `Microsoft WinUI 3` | `Collections & Data` | `T1` | Windows App SDK experimental Cartesian line, area, and bar chart alignment. |
-| `app-window` | **AppWindow** | `Microsoft WinUI 3` | `Layout & Containers` | `T1` | Top-level WinAppSDK window host managing presenters, title bar, and display bounds. |
-| `web-view-2` | **WebView2** | `Microsoft WinUI 3` | `Status, Media & Scrolling` | `T1` | Chromium-based embedded web content host supporting bidirectional host-script messaging. |
-| `media-transport-controls` | **MediaTransportControls** | `Microsoft WinUI 3` | `Status, Media & Scrolling` | `T1` | Media playback transport bar with play/pause, timeline scrub, volume, and caption controls. |
-| `swap-chain-panel` | **SwapChainPanel** | `Microsoft WinUI 3` | `Canvas, Graph & DevTools` | `T1` | High-performance DirectX swap-chain composition surface embedded in XAML visual trees. |
-| `ink-presenter` | **InkPresenter** | `Microsoft WinUI 3` | `Canvas, Graph & DevTools` | `T1` | Low-latency digital ink input processing and wet-to-dry stroke rendering surface. |
-| `capture-element` | **CaptureElement** | `Microsoft WinUI 3` | `Status, Media & Scrolling` | `T1` | Live camera preview rendering surface bound to a Windows MediaCapture stream. |
-| `animated-visual-player` | **AnimatedVisualPlayer** | `Microsoft WinUI 3` | `Status, Media & Scrolling` | `T1` | Hardware-accelerated Lottie and vector composition playback control with progress scrubbing. |
-| `lottie-visual-source` | **LottieVisualSource** | `Microsoft WinUI 3` | `Status, Media & Scrolling` | `T1` | JSON-backed Lottie animation source driving AnimatedVisualPlayer and AnimatedIcon visuals. |
 
 ### 6.2 T2 · Windows Community Toolkit 8.x & Labs（38 项）
 
