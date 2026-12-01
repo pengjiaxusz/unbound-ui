@@ -207,8 +207,9 @@ impl WakePipe {
         WakeSignal(Arc::clone(&self.write_fd))
     }
 
-    fn drain(&self) {
+    fn drain(&self) -> bool {
         let mut buf = [0u8; 64];
+        let mut woke = false;
         loop {
             // SAFETY: 读取自身持有的非阻塞管道读端以清空唤醒字节。
             let n =
@@ -216,7 +217,9 @@ impl WakePipe {
             if n <= 0 {
                 break;
             }
+            woke = true;
         }
+        woke
     }
 }
 
@@ -2504,7 +2507,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
 
     while !wl.exit_requested && !wl.windows.is_empty() {
         let _ = event_queue.dispatch_pending(&mut wl);
-        wake_pipe.drain();
+        let woke = wake_pipe.drain();
 
         // 1. 消费应用侧通过 `NativeWindow` 发来的异步控制命令。
         while let Ok(cmd) = cmd_rx.try_recv() {
@@ -2661,14 +2664,33 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         let frame_now = Instant::now();
         let mut min_wait: Option<Duration> = None;
         for idx in 0..wl.windows.len() {
-            if wl.windows[idx].throttle.is_suspended(frame_now) {
+            let throttle_suspended = wl.windows[idx].throttle.is_suspended(frame_now);
+            let pacer_suspended = wl.windows[idx].state.pacer.is_suspended();
+            if throttle_suspended {
                 if !wl.windows[idx].was_suspended {
                     wl.windows[idx].was_suspended = true;
                     app.suspended(&mut wl.windows[idx].state);
                 }
+            } else {
+                wl.windows[idx].was_suspended = false;
+            }
+            if throttle_suspended || pacer_suspended {
+                // 0 FPS 休眠态收到跨线程唤醒（如托盘事件）时执行一次无提交驱动，供应用排空事件或恢复窗口。
+                if woke {
+                    let entry = &mut wl.windows[idx];
+                    if app.frame(&mut entry.state, &entry.native_window) == Flow::Exit {
+                        wl.exit_requested = true;
+                        break;
+                    }
+                    let still_suspended = entry.state.pacer.is_suspended()
+                        || entry.throttle.is_suspended(Instant::now());
+                    if !still_suspended {
+                        entry.was_suspended = false;
+                        entry.native_window.request_redraw();
+                    }
+                }
                 continue;
             }
-            wl.windows[idx].was_suspended = false;
             let redraw = wl.windows[idx]
                 .shared
                 .redraw_requested

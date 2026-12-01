@@ -198,7 +198,7 @@ impl ManagedTrayHost {
     /// 将应用明暗主题同步下发至全部存活托管托盘实例。
     pub fn sync_theme(&self, kind: ThemeKind) {
         let mode = match kind {
-            ThemeKind::Dark => TrayThemeMode::Dark,
+            ThemeKind::Dark | ThemeKind::HighContrast => TrayThemeMode::Dark,
             ThemeKind::Light => TrayThemeMode::Light,
         };
         for handle in self.handles.values() {

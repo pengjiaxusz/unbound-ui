@@ -7,9 +7,12 @@
 //! - `org.freedesktop.DBus::NameOwnerChanged` 监听 `org.kde.StatusNotifierWatcher` 面板重启自愈；
 //! - 独立 D-Bus 线程心跳停滞切换急救菜单，急救回调采用物理分锁零阻塞同步执行。
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use futures_lite::StreamExt;
@@ -30,10 +33,10 @@ const SNI_WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const SNI_WATCHER_IFACE: &str = "org.kde.StatusNotifierWatcher";
 const DBUS_IFACE: &str = "org.freedesktop.DBus";
 const DEFAULT_ICON_NAME: &str = "application-x-executable";
-/// 为没有命令标识的分隔线分配的高位正整数 ID 起始值，避免与业务菜单 ID 冲突。
-const SEPARATOR_ID_BASE: i32 = 0x4000_0000;
 /// 后台 D-Bus 线程周期性检查心跳停滞的时间间隔（毫秒）。
 const HEARTBEAT_POLL_INTERVAL_MS: u64 = 250;
+/// 面板重启后首次重注册失败时的短延时重试等待（毫秒）。
+const WATCHER_REATTACH_RETRY_DELAY_MS: u64 = 100;
 
 /// SNI `IconPixmap` 单帧传输元组：`(width, height, argb32_be_bytes)`。
 pub(crate) type SniPixmap = (i32, i32, Vec<u8>);
@@ -406,22 +409,61 @@ fn root_dbus_properties(property_names: &[String]) -> HashMap<String, OwnedValue
     filter_properties(props, property_names)
 }
 
-fn assign_node_dbus_id(node: &TrayMenuNode, next_sep_id: &mut i32) -> i32 {
-    match node.id() {
-        Some(menu_id) => i32::try_from(menu_id.0)
-            .ok()
-            .filter(|&v| v > 0 && v < SEPARATOR_ID_BASE)
-            .unwrap_or_else(|| {
-                let assigned = *next_sep_id;
-                *next_sep_id = next_sep_id.saturating_add(1);
-                assigned
-            }),
-        None => {
-            let assigned = *next_sep_id;
-            *next_sep_id = next_sep_id.saturating_add(1);
-            assigned
+/// 单个菜单模型的 DBusMenu 正整数节点 ID 双向映射表。
+///
+/// 根节点固定占用 DBusMenu ID `0`；菜单树中所有可见节点（含 `TrayMenuId(0)`、大整数 ID 与分隔线）
+/// 统一按先序遍历分配 `1..` 的连续正整数 ID，避免与根节点 `0` 或分隔线产生冲突。
+pub(crate) struct DbusMenuIdMap {
+    dbus_to_menu: HashMap<i32, TrayMenuId>,
+    menu_to_dbus: HashMap<TrayMenuId, i32>,
+}
+
+impl DbusMenuIdMap {
+    #[must_use]
+    pub(crate) fn from_model(model: &TrayMenuModel) -> Self {
+        let mut map = Self {
+            dbus_to_menu: HashMap::new(),
+            menu_to_dbus: HashMap::new(),
+        };
+        let mut next_id: i32 = 1;
+        map.collect_nodes(&model.items, &mut next_id);
+        map
+    }
+
+    fn collect_nodes(&mut self, nodes: &[TrayMenuNode], next_id: &mut i32) {
+        for node in nodes {
+            let dbus_id = *next_id;
+            *next_id = next_id.saturating_add(1);
+            if let Some(menu_id) = node.id() {
+                self.dbus_to_menu.insert(dbus_id, menu_id);
+                self.menu_to_dbus.entry(menu_id).or_insert(dbus_id);
+            }
+            if let TrayMenuNode::Submenu { children, .. } = node {
+                self.collect_nodes(children, next_id);
+            }
         }
     }
+
+    #[must_use]
+    pub(crate) fn dbus_id_for(&self, menu_id: TrayMenuId) -> Option<i32> {
+        self.menu_to_dbus.get(&menu_id).copied()
+    }
+
+    #[must_use]
+    pub(crate) fn menu_id_for(&self, dbus_id: i32) -> Option<TrayMenuId> {
+        self.dbus_to_menu.get(&dbus_id).copied()
+    }
+}
+
+fn count_subtree_nodes(nodes: &[TrayMenuNode]) -> i32 {
+    let mut count: i32 = 0;
+    for node in nodes {
+        count = count.saturating_add(1);
+        if let TrayMenuNode::Submenu { children, .. } = node {
+            count = count.saturating_add(count_subtree_nodes(children));
+        }
+    }
+    count
 }
 
 /// 递归构建 DBusMenu 节点列表（受 `recursion_depth` 限制：`-1` 表示无限递归，`0` 表示不展开子节点）。
@@ -429,9 +471,10 @@ fn build_layout_children(
     nodes: &[TrayMenuNode],
     recursion_depth: i32,
     property_names: &[String],
-    next_sep_id: &mut i32,
+    next_id: &mut i32,
 ) -> Vec<OwnedValue> {
     if recursion_depth == 0 {
+        *next_id = next_id.saturating_add(count_subtree_nodes(nodes));
         return Vec::new();
     }
     let next_depth = if recursion_depth < 0 {
@@ -441,11 +484,12 @@ fn build_layout_children(
     };
     let mut out = Vec::with_capacity(nodes.len());
     for node in nodes {
-        let node_id = assign_node_dbus_id(node, next_sep_id);
+        let node_id = *next_id;
+        *next_id = next_id.saturating_add(1);
         let props = node_to_dbus_properties(node, property_names);
         let children = match node {
             TrayMenuNode::Submenu { children, .. } => {
-                build_layout_children(children, next_depth, property_names, next_sep_id)
+                build_layout_children(children, next_depth, property_names, next_id)
             }
             _ => Vec::new(),
         };
@@ -456,19 +500,20 @@ fn build_layout_children(
     out
 }
 
-/// 在菜单树中按 DBusMenu 节点 ID 定位对应节点（保持分隔线 ID 分配顺序一致）。
+/// 在菜单树中按先序分配的 DBusMenu 正整数 ID 定位对应节点。
 fn find_node_by_dbus_id<'a>(
     nodes: &'a [TrayMenuNode],
     target_id: i32,
-    next_sep_id: &mut i32,
+    next_id: &mut i32,
 ) -> Option<&'a TrayMenuNode> {
     for node in nodes {
-        let node_id = assign_node_dbus_id(node, next_sep_id);
+        let node_id = *next_id;
+        *next_id = next_id.saturating_add(1);
         if node_id == target_id {
             return Some(node);
         }
         if let TrayMenuNode::Submenu { children, .. } = node {
-            if let Some(found) = find_node_by_dbus_id(children, target_id, next_sep_id) {
+            if let Some(found) = find_node_by_dbus_id(children, target_id, next_id) {
                 return Some(found);
             }
         }
@@ -484,24 +529,19 @@ pub(crate) fn build_dbusmenu_layout(
     recursion_depth: i32,
     property_names: &[String],
 ) -> Option<DbusMenuLayoutNode> {
-    let mut next_sep_id = SEPARATOR_ID_BASE;
+    let mut next_id: i32 = 1;
     if parent_id == 0 {
         let props = root_dbus_properties(property_names);
-        let children = build_layout_children(
-            &model.items,
-            recursion_depth,
-            property_names,
-            &mut next_sep_id,
-        );
+        let children =
+            build_layout_children(&model.items, recursion_depth, property_names, &mut next_id);
         return Some((0, props, children));
     }
 
-    let node = find_node_by_dbus_id(&model.items, parent_id, &mut next_sep_id)?;
+    let node = find_node_by_dbus_id(&model.items, parent_id, &mut next_id)?;
     let props = node_to_dbus_properties(node, property_names);
     let children = match node {
         TrayMenuNode::Submenu { children, .. } => {
-            let mut child_sep = next_sep_id;
-            build_layout_children(children, recursion_depth, property_names, &mut child_sep)
+            build_layout_children(children, recursion_depth, property_names, &mut next_id)
         }
         _ => Vec::new(),
     };
@@ -515,8 +555,8 @@ fn collect_group_properties(
     property_names: &[String],
 ) -> Vec<DbusMenuPropertyEntry> {
     let mut all_nodes = Vec::new();
-    let mut next_sep_id = SEPARATOR_ID_BASE;
-    collect_flat_nodes(&model.items, &mut next_sep_id, &mut all_nodes);
+    let mut next_id: i32 = 1;
+    collect_flat_nodes(&model.items, &mut next_id, &mut all_nodes);
 
     let mut result = Vec::new();
     if ids.is_empty() {
@@ -541,14 +581,15 @@ fn collect_group_properties(
 
 fn collect_flat_nodes<'a>(
     nodes: &'a [TrayMenuNode],
-    next_sep_id: &mut i32,
+    next_id: &mut i32,
     out: &mut Vec<(i32, &'a TrayMenuNode)>,
 ) {
     for node in nodes {
-        let node_id = assign_node_dbus_id(node, next_sep_id);
+        let node_id = *next_id;
+        *next_id = next_id.saturating_add(1);
         out.push((node_id, node));
         if let TrayMenuNode::Submenu { children, .. } = node {
-            collect_flat_nodes(children, next_sep_id, out);
+            collect_flat_nodes(children, next_id, out);
         }
     }
 }
@@ -561,14 +602,11 @@ struct LinuxTrayInstance {
     menu_tracker: TrayMenuTracker,
     rescue_menu_tracker: TrayMenuTracker,
     activation_policy: TrayActivationPolicy,
-    #[expect(
-        dead_code,
-        reason = "retained per-instance theme mode for future icon theme adaptation"
-    )]
     theme: TrayThemeMode,
     heartbeat: TrayHeartbeatState,
     showing_rescue_menu: bool,
     dbus_menu_revision: u32,
+    active_id_map: DbusMenuIdMap,
 }
 
 impl LinuxTrayInstance {
@@ -576,6 +614,7 @@ impl LinuxTrayInstance {
         let menu_tracker = TrayMenuTracker::with_initial(config.menu);
         let rescue_menu_tracker = TrayMenuTracker::with_initial(config.rescue_menu);
         let dbus_menu_revision = menu_tracker.revision().max(1);
+        let active_id_map = DbusMenuIdMap::from_model(menu_tracker.current());
         Self {
             tooltip: config.tooltip,
             icon: config.icon,
@@ -588,17 +627,23 @@ impl LinuxTrayInstance {
             heartbeat: TrayHeartbeatState::new(config.heartbeat_timeout_ms),
             showing_rescue_menu: false,
             dbus_menu_revision,
+            active_id_map,
         }
+    }
+
+    fn refresh_active_id_map(&mut self) {
+        self.active_id_map = DbusMenuIdMap::from_model(self.active_menu());
     }
 
     /// 按当前时间戳同步常规菜单与心跳急救菜单的切换状态。
     ///
-    /// 若发生切换，递增 `dbus_menu_revision` 并返回新修订号以触发 `LayoutUpdated`。
+    /// 若发生切换，递增 `dbus_menu_revision`、重建节点 ID 映射表并返回新修订号以触发 `LayoutUpdated`。
     fn sync_active_menu_state(&mut self, now_ms: u64) -> Option<u32> {
         let stalled = self.heartbeat.is_stalled(now_ms);
         let want_rescue = stalled && !self.rescue_menu_tracker.current().is_empty();
         if want_rescue != self.showing_rescue_menu {
             self.showing_rescue_menu = want_rescue;
+            self.refresh_active_id_map();
             self.dbus_menu_revision = self.dbus_menu_revision.saturating_add(1).max(1);
             Some(self.dbus_menu_revision)
         } else {
@@ -722,8 +767,78 @@ impl LinuxTrayInner {
         false
     }
 
+    fn resolve_dbus_menu_id(&self, tray_id: TrayId, dbus_id: i32) -> Option<TrayMenuId> {
+        let state = self.lock_state();
+        state
+            .instances
+            .get(&tray_id)
+            .and_then(|inst| inst.active_id_map.menu_id_for(dbus_id))
+    }
+
     fn live_ids(&self) -> Vec<TrayId> {
         self.lock_state().instances.keys().copied().collect()
+    }
+}
+
+/// 可立即唤醒异步等待者的轻量级关闭通知原语，用于退出后台 D-Bus 信号监听。
+struct ShutdownSignal {
+    signaled: AtomicBool,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl ShutdownSignal {
+    fn new() -> Self {
+        Self {
+            signaled: AtomicBool::new(false),
+            waker: Mutex::new(None),
+        }
+    }
+
+    fn is_signaled(&self) -> bool {
+        self.signaled.load(Ordering::Acquire)
+    }
+
+    fn notify(&self) {
+        self.signaled.store(true, Ordering::Release);
+        let waker = self
+            .waker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    fn wait(self: &Arc<Self>) -> ShutdownFuture {
+        ShutdownFuture {
+            signal: Arc::clone(self),
+        }
+    }
+}
+
+struct ShutdownFuture {
+    signal: Arc<ShutdownSignal>,
+}
+
+impl Future for ShutdownFuture {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.signal.is_signaled() {
+            return Poll::Ready(());
+        }
+        let mut slot = self
+            .signal
+            .waker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // 持锁后二次检查，避免与 `notify()` 交错导致唤醒丢失。
+        if self.signal.is_signaled() {
+            return Poll::Ready(());
+        }
+        *slot = Some(cx.waker().clone());
+        Poll::Pending
     }
 }
 
@@ -745,7 +860,7 @@ enum TrayDbusCommand {
 
 struct LinuxTrayWorker {
     cmd_tx: mpsc::Sender<TrayDbusCommand>,
-    shutdown: Arc<AtomicBool>,
+    shutdown: Arc<ShutdownSignal>,
 }
 
 /// `org.kde.StatusNotifierItem` 每实例隔离 D-Bus 对象实现。
@@ -941,8 +1056,8 @@ impl DbusMenuObject {
         let props = if id == 0 {
             root_dbus_properties(std::slice::from_ref(&name))
         } else {
-            let mut next_sep_id = SEPARATOR_ID_BASE;
-            let Some(node) = find_node_by_dbus_id(&inst.active_menu().items, id, &mut next_sep_id)
+            let mut next_id: i32 = 1;
+            let Some(node) = find_node_by_dbus_id(&inst.active_menu().items, id, &mut next_id)
             else {
                 return Err(zbus::fdo::Error::Failed("menu node not found".to_owned()));
             };
@@ -956,16 +1071,11 @@ impl DbusMenuObject {
     }
 
     fn event(&self, id: i32, event_id: String, _data: OwnedValue, _timestamp: u32) {
-        if event_id != "clicked" {
+        if event_id != "clicked" || id <= 0 {
             return;
         }
-        if id <= 0 || id >= SEPARATOR_ID_BASE {
-            return;
-        }
-        if let Ok(raw_id) = u32::try_from(id) {
-            let _ = self
-                .inner
-                .dispatch_menu_command(self.tray_id, TrayMenuId(raw_id));
+        if let Some(menu_id) = self.inner.resolve_dbus_menu_id(self.tray_id, id) {
+            let _ = self.inner.dispatch_menu_command(self.tray_id, menu_id);
         }
     }
 
@@ -1004,11 +1114,11 @@ impl DbusMenuObject {
     ) -> zbus::Result<()>;
 }
 
-async fn register_tray_objects(conn: &Connection, inner: &Arc<LinuxTrayInner>, id: TrayId) {
+async fn register_tray_objects(conn: &Connection, inner: &Arc<LinuxTrayInner>, id: TrayId) -> bool {
     let item_path = item_object_path(id);
     let menu_path_str = menu_object_path(id);
     let Ok(menu_path) = OwnedObjectPath::try_from(menu_path_str.as_str()) else {
-        return;
+        return false;
     };
 
     let item_obj = StatusNotifierItemObject {
@@ -1036,7 +1146,7 @@ async fn register_tray_objects(conn: &Connection, inner: &Arc<LinuxTrayInner>, i
         .await
         .is_err()
     {
-        return;
+        return false;
     }
     if conn
         .object_server()
@@ -1048,10 +1158,11 @@ async fn register_tray_objects(conn: &Connection, inner: &Arc<LinuxTrayInner>, i
             .object_server()
             .remove::<DbusMenuObject, _>(menu_path_str.as_str())
             .await;
-        return;
+        return false;
     }
 
     let _ = register_with_watcher(conn, &item_path).await;
+    true
 }
 
 async fn unregister_tray_objects(conn: &Connection, id: TrayId) {
@@ -1077,6 +1188,25 @@ async fn register_with_watcher(conn: &Connection, item_path: &str) -> bool {
     )
     .await
     .is_ok()
+}
+
+async fn register_with_watcher_with_retry(
+    conn: &Connection,
+    item_path: &str,
+    shutdown: &ShutdownSignal,
+) -> bool {
+    if register_with_watcher(conn, item_path).await {
+        return true;
+    }
+    if shutdown.is_signaled() {
+        return false;
+    }
+    // 面板刚获取 `StatusNotifierWatcher` 总线名时对象可能尚未导出，短延时重试一次。
+    std::thread::sleep(Duration::from_millis(WATCHER_REATTACH_RETRY_DELAY_MS));
+    if shutdown.is_signaled() {
+        return false;
+    }
+    register_with_watcher(conn, item_path).await
 }
 
 async fn emit_sni_title_signals(conn: &Connection, id: TrayId) {
@@ -1157,8 +1287,11 @@ async fn poll_heartbeat_transitions(conn: &Connection, inner: &Arc<LinuxTrayInne
 async fn watch_watcher_name_owner(
     conn: Connection,
     cmd_tx: mpsc::Sender<TrayDbusCommand>,
-    shutdown: Arc<AtomicBool>,
+    shutdown: Arc<ShutdownSignal>,
 ) {
+    if shutdown.is_signaled() {
+        return;
+    }
     let Ok(rule) = MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .interface(DBUS_IFACE)
@@ -1167,11 +1300,31 @@ async fn watch_watcher_name_owner(
     else {
         return;
     };
-    let Ok(mut stream) = MessageStream::for_match_rule(rule, &conn, Some(32)).await else {
+    let stream_opt = futures_lite::future::or(
+        async {
+            MessageStream::for_match_rule(rule, &conn, Some(32))
+                .await
+                .ok()
+        },
+        async {
+            shutdown.wait().await;
+            None
+        },
+    )
+    .await;
+    let Some(mut stream) = stream_opt else {
         return;
     };
-    while let Some(Ok(msg)) = stream.next().await {
-        if shutdown.load(Ordering::Relaxed) {
+    loop {
+        let next_msg = futures_lite::future::or(async { stream.next().await }, async {
+            shutdown.wait().await;
+            None
+        })
+        .await;
+        let Some(Ok(msg)) = next_msg else {
+            break;
+        };
+        if shutdown.is_signaled() {
             break;
         }
         let Ok((name, _old_owner, new_owner)) =
@@ -1192,7 +1345,7 @@ async fn run_tray_dbus_worker(
     inner: Arc<LinuxTrayInner>,
     cmd_tx_for_watcher: mpsc::Sender<TrayDbusCommand>,
     cmd_rx: mpsc::Receiver<TrayDbusCommand>,
-    shutdown: Arc<AtomicBool>,
+    shutdown: Arc<ShutdownSignal>,
 ) {
     let Ok(conn) = Connection::session().await else {
         return;
@@ -1201,7 +1354,7 @@ async fn run_tray_dbus_worker(
     // 派生独立信号线程监听 `StatusNotifierWatcher` 名称归属变化，实现桌面面板重启自愈
     let watcher_conn = conn.clone();
     let watcher_shutdown = Arc::clone(&shutdown);
-    let _ = std::thread::Builder::new()
+    let watcher_handle = std::thread::Builder::new()
         .name("unbound-tray-watcher".to_owned())
         .spawn(move || {
             futures_lite::future::block_on(watch_watcher_name_owner(
@@ -1209,19 +1362,24 @@ async fn run_tray_dbus_worker(
                 cmd_tx_for_watcher,
                 watcher_shutdown,
             ));
-        });
+        })
+        .ok();
 
+    let mut registered_ids: HashSet<TrayId> = HashSet::new();
     let poll_interval = Duration::from_millis(HEARTBEAT_POLL_INTERVAL_MS);
     loop {
-        if shutdown.load(Ordering::Relaxed) {
+        if shutdown.is_signaled() {
             break;
         }
         match cmd_rx.recv_timeout(poll_interval) {
             Ok(TrayDbusCommand::Register(id)) => {
-                register_tray_objects(&conn, &inner, id).await;
+                if register_tray_objects(&conn, &inner, id).await {
+                    registered_ids.insert(id);
+                }
             }
             Ok(TrayDbusCommand::Unregister(id)) => {
                 unregister_tray_objects(&conn, id).await;
+                registered_ids.remove(&id);
             }
             Ok(TrayDbusCommand::NotifyTitle(id)) => {
                 emit_sni_title_signals(&conn, id).await;
@@ -1242,9 +1400,13 @@ async fn run_tray_dbus_worker(
             }
             Ok(TrayDbusCommand::WatcherRestarted) => {
                 for id in inner.live_ids() {
+                    if shutdown.is_signaled() {
+                        break;
+                    }
                     let path = item_object_path(id);
-                    let _ = register_with_watcher(&conn, &path).await;
-                    inner.push_event(TrayEvent::Reattached { id });
+                    if register_with_watcher_with_retry(&conn, &path, &shutdown).await {
+                        inner.push_event(TrayEvent::Reattached { id });
+                    }
                 }
             }
             Ok(TrayDbusCommand::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -1256,9 +1418,23 @@ async fn run_tray_dbus_worker(
         }
     }
 
-    // 后端销毁前主动注销全部残留对象路径
-    for id in inner.live_ids() {
+    // 唤醒并终止 watcher 线程，确保其持有的 D-Bus `Connection` 克隆完整释放。
+    shutdown.notify();
+
+    // 退出前先排空挂起的注销命令，再对全部已注册或仍存活的托盘实例注销对象路径，消除竞态残留。
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let TrayDbusCommand::Unregister(id) = cmd {
+            unregister_tray_objects(&conn, id).await;
+            registered_ids.remove(&id);
+        }
+    }
+    registered_ids.extend(inner.live_ids());
+    for id in registered_ids {
         unregister_tray_objects(&conn, id).await;
+    }
+
+    if let Some(handle) = watcher_handle {
+        let _ = handle.join();
     }
 }
 
@@ -1282,7 +1458,7 @@ impl Drop for LinuxTrayBackend {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(worker) = worker {
-            worker.shutdown.store(true, Ordering::Relaxed);
+            worker.shutdown.notify();
             let _ = worker.cmd_tx.send(TrayDbusCommand::Shutdown);
         }
     }
@@ -1311,7 +1487,7 @@ impl LinuxTrayBackend {
         }
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<TrayDbusCommand>();
-        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown = Arc::new(ShutdownSignal::new());
         let worker_inner = Arc::clone(&self.inner);
         let worker_shutdown = Arc::clone(&shutdown);
         let watcher_tx = cmd_tx.clone();
@@ -1357,6 +1533,7 @@ impl LinuxTrayBackend {
 
 fn collect_updated_props_for_diff(
     model: &TrayMenuModel,
+    id_map: &DbusMenuIdMap,
     diff: &TrayMenuDiff,
 ) -> Vec<DbusMenuPropertyEntry> {
     if diff.updated_ids.is_empty() {
@@ -1365,8 +1542,11 @@ fn collect_updated_props_for_diff(
     let ids: Vec<i32> = diff
         .updated_ids
         .iter()
-        .filter_map(|id| i32::try_from(id.0).ok())
+        .filter_map(|id| id_map.dbus_id_for(*id))
         .collect();
+    if ids.is_empty() {
+        return Vec::new();
+    }
     collect_group_properties(model, &ids, &[])
 }
 
@@ -1468,12 +1648,19 @@ impl TrayBackend for LinuxTrayBackend {
             let mut state = self.inner.lock_state();
             let inst = state.instances.get_mut(&id)?;
             let diff = inst.menu_tracker.submit(menu);
+            if diff.changed && !inst.showing_rescue_menu {
+                inst.refresh_active_id_map();
+            }
             let notify = if diff.changed && !inst.showing_rescue_menu {
                 let rev = inst.bump_dbus_revision(diff.revision);
                 let updated_props = if diff.structural_change {
                     Vec::new()
                 } else {
-                    collect_updated_props_for_diff(inst.menu_tracker.current(), &diff)
+                    collect_updated_props_for_diff(
+                        inst.menu_tracker.current(),
+                        &inst.active_id_map,
+                        &diff,
+                    )
                 };
                 Some((rev, updated_props))
             } else {
@@ -1502,6 +1689,7 @@ impl TrayBackend for LinuxTrayBackend {
             let notify_rev = if let Some(rev) = switched {
                 Some(rev)
             } else if diff.changed && inst.showing_rescue_menu {
+                inst.refresh_active_id_map();
                 Some(inst.bump_dbus_revision(diff.revision))
             } else {
                 None
@@ -1654,10 +1842,10 @@ mod tests {
     use zbus::zvariant::Value;
 
     use super::{
-        build_dbusmenu_layout, encode_rgba_to_png, icon_source_to_sni_name,
-        icon_source_to_sni_pixmap, item_dbus_id, item_is_menu_for_policy, item_object_path,
-        menu_object_path, node_to_dbus_properties, tray_status_to_sni, LinuxTrayBackend,
-        LinuxTrayInstance,
+        build_dbusmenu_layout, collect_updated_props_for_diff, encode_rgba_to_png,
+        icon_source_to_sni_name, icon_source_to_sni_pixmap, item_dbus_id, item_is_menu_for_policy,
+        item_object_path, menu_object_path, node_to_dbus_properties, tray_status_to_sni,
+        DbusMenuIdMap, LinuxTrayBackend, LinuxTrayInstance,
     };
     use crate::tray::menu::{TrayMenuIcon, TrayMenuModel, TrayMenuNode};
     use crate::tray::model::{
@@ -1865,11 +2053,86 @@ mod tests {
         };
         assert_eq!(sub_children_all.len(), 2);
 
-        // 以子菜单 ID 为 parent_id 查询时返回对应子树。
+        // 以子菜单映射后的 DBusMenu ID 为 parent_id 查询时返回对应子树。
+        let id_map = DbusMenuIdMap::from_model(&model);
+        let mapped_sub_id = id_map.dbus_id_for(TrayMenuId(10)).expect("submenu dbus id");
         let (sub_id, _, direct_sub_children) =
-            build_dbusmenu_layout(&model, 10, 1, &[]).expect("submenu layout");
-        assert_eq!(sub_id, 10);
+            build_dbusmenu_layout(&model, mapped_sub_id, 1, &[]).expect("submenu layout");
+        assert_eq!(sub_id, mapped_sub_id);
         assert_eq!(direct_sub_children.len(), 2);
+    }
+
+    #[test]
+    fn dbusmenu_supports_tray_menu_id_zero_without_root_collision() {
+        let model = TrayMenuModel::new(vec![
+            TrayMenuNode::action(0, "Zero Action"),
+            TrayMenuNode::separator(),
+            TrayMenuNode::action(1, "First Action"),
+        ]);
+        let id_map = DbusMenuIdMap::from_model(&model);
+        let zero_dbus_id = id_map
+            .dbus_id_for(TrayMenuId(0))
+            .expect("TrayMenuId(0) should receive a positive DBusMenu ID");
+        let first_dbus_id = id_map
+            .dbus_id_for(TrayMenuId(1))
+            .expect("TrayMenuId(1) should receive a positive DBusMenu ID");
+        assert!(zero_dbus_id > 0);
+        assert!(first_dbus_id > 0);
+        assert_ne!(zero_dbus_id, first_dbus_id);
+        assert_eq!(id_map.menu_id_for(zero_dbus_id), Some(TrayMenuId(0)));
+        assert_eq!(id_map.menu_id_for(first_dbus_id), Some(TrayMenuId(1)));
+        // 分隔线不映射到业务 `TrayMenuId`。
+        assert_eq!(id_map.menu_id_for(2), None);
+
+        // 布局树根节点保持 `0`，子节点均分配正整数 DBusMenu ID。
+        let (root_id, _, children) =
+            build_dbusmenu_layout(&model, 0, -1, &[]).expect("root layout with zero menu id");
+        assert_eq!(root_id, 0);
+        assert_eq!(children.len(), 3);
+        let Value::Structure(zero_struct) = &children[0] as &Value<'_> else {
+            panic!("expected action structure");
+        };
+        assert_eq!(
+            i32::try_from(zero_struct.fields()[0].clone()).expect("dbus id"),
+            zero_dbus_id
+        );
+
+        // 通过后端映射解析 DBusMenu ID 并派发 `TrayMenuId(0)`，与 Win32 行为对称。
+        let backend = LinuxTrayBackend::new();
+        let tray_id = backend
+            .create(TrayConfig::new("ZeroMenu").with_menu(model.clone()))
+            .expect("create tray with TrayMenuId(0)");
+        assert_eq!(
+            backend.inner.resolve_dbus_menu_id(tray_id, zero_dbus_id),
+            Some(TrayMenuId(0))
+        );
+        assert!(!backend.inner.dispatch_menu_command(tray_id, TrayMenuId(0)));
+        assert_eq!(
+            backend.drain_events(),
+            vec![TrayEvent::MenuCommand {
+                id: tray_id,
+                menu_id: TrayMenuId(0),
+            }]
+        );
+
+        // 增量属性更新对 `TrayMenuId(0)` 同样生成对应正整数 DBusMenu ID 的更新项。
+        let updated_model = TrayMenuModel::new(vec![
+            TrayMenuNode::action(0, "Zero Action Updated"),
+            TrayMenuNode::separator(),
+            TrayMenuNode::action(1, "First Action"),
+        ]);
+        let diff = backend
+            .set_menu(tray_id, updated_model.clone())
+            .expect("menu diff");
+        assert!(!diff.structural_change);
+        let updated_props = collect_updated_props_for_diff(
+            &updated_model,
+            &DbusMenuIdMap::from_model(&updated_model),
+            &diff,
+        );
+        assert_eq!(updated_props.len(), 1);
+        assert_eq!(updated_props[0].0, zero_dbus_id);
+        assert!(backend.destroy(tray_id));
     }
 
     #[test]

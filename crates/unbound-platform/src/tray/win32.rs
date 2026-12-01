@@ -937,6 +937,7 @@ struct WorkerContext {
     live_icons: RefCell<HashMap<TrayId, (u32, OwnedIcon)>>,
     uxtheme: Cell<Option<UxThemeApi>>,
     uxtheme_probed: Cell<bool>,
+    window_destroyed: Cell<bool>,
 }
 
 impl WorkerContext {
@@ -946,6 +947,7 @@ impl WorkerContext {
             live_icons: RefCell::new(HashMap::new()),
             uxtheme: Cell::new(None),
             uxtheme_probed: Cell::new(false),
+            window_destroyed: Cell::new(false),
         }
     }
 
@@ -1047,8 +1049,15 @@ fn run_tray_worker_thread(
         }
     }
 
-    // 兜底释放任何残留的原生图标句柄并注销窗口类。
+    // 兜底释放任何残留的原生图标句柄；若窗口尚未经历 `WM_DESTROY` 则先清零 `GWLP_USERDATA` 并销毁窗口，再注销窗口类。
     cleanup_all_icons(hwnd, &ctx);
+    if !ctx.window_destroyed.get() {
+        // SAFETY: 消息循环退出后若窗口仍存活，先摘除栈上下文指针再销毁窗口，避免悬挂指针与 `UnregisterClassW` 失败。
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            let _ = DestroyWindow(hwnd);
+        }
+    }
     unsafe {
         let _ = UnregisterClassW(PCWSTR(class_name_wide.as_ptr()), Some(hinstance));
     }
@@ -1098,6 +1107,7 @@ unsafe extern "system" fn tray_wnd_proc(
     }
 
     if msg == WM_DESTROY {
+        ctx.window_destroyed.set(true);
         // SAFETY: 窗口销毁前立即清零 `GWLP_USERDATA` 并退出消息循环。
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);

@@ -4751,7 +4751,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
 
         let mut dirty = ctx.runtime.dirty() != crate::DirtyFlags::NONE;
-        let suspended = ctx.pacer.is_suspended();
         if let Some(focused) = focused_event {
             if !self.is_window_no_activate(id) {
                 if focused {
@@ -4808,6 +4807,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if crate::should_exit_windowless(self.visible_window_count(), self.has_live_tray()) {
             return Flow::Exit;
         }
+        // 在托盘事件与窗口命令同步完成后重新求值挂起态，确保托盘唤醒恢复可见后立即触发出帧。
+        let suspended = self
+            .registry
+            .get(id)
+            .is_some_and(|ctx| ctx.pacer.is_suspended());
         if dirty && !suspended {
             state.pacer.request_immediate(Instant::now());
             window.request_redraw();
