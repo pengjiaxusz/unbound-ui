@@ -4784,6 +4784,7 @@ impl<'a> ViewBuilder<'a> {
                 bounds,
                 escape_dismissible: desc.escape_dismissible,
                 allow_file_drop: desc.allow_file_drop,
+                blocks_unfocused_keys: desc.blocks_unfocused_keys,
                 z_index: overlay_z,
             });
 
