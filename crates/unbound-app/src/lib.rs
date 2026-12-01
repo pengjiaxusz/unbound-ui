@@ -2231,6 +2231,8 @@ pub struct ExternalTextureDesc {
     pub tiling_mode: unbound_widgets::TilingMode,
     /// 可选显式平铺裁剪视口（为 `None` 时默认使用当前控件布局矩形）。
     pub tiling_viewport: Option<Rect>,
+    /// 可选亚像素浮点基准瓦片矩形（相对父容器原点，仅平铺路径生效，避免布局整数像素取整导致的缩放晶格跳变）。
+    pub tile_rect: Option<Rect>,
     /// 图元不透明度（范围 `0.0..=1.0`，默认 `1.0`）。
     pub opacity: f32,
     /// 零拷贝 GPU 高斯模糊与暗化层参数（默认 `TextureBlurParams::NONE` 直通）。
@@ -2266,6 +2268,7 @@ impl ExternalTextureDesc {
             address_mode: unbound_gpu::TextureAddressMode::ClampToEdge,
             tiling_mode: unbound_widgets::TilingMode::None,
             tiling_viewport: None,
+            tile_rect: None,
             opacity: 1.0,
             blur: unbound_gpu::TextureBlurParams::NONE,
         }
@@ -2424,6 +2427,16 @@ impl ExternalTextureDesc {
     #[must_use]
     pub const fn with_tiling_viewport(mut self, viewport: Rect) -> Self {
         self.tiling_viewport = Some(viewport);
+        self
+    }
+
+    /// 设置外部纹理平铺的亚像素浮点基准瓦片矩形（相对父容器原点）。
+    ///
+    /// 指定后 `emit_tiled_image` 直接使用未取整的浮点坐标与尺寸发射瓦片，
+    /// 布局节点仅提供父容器裁剪边界，消除连续缩放时的晶格取整跳变。
+    #[must_use]
+    pub const fn with_tile_rect(mut self, tile_rect: Rect) -> Self {
+        self.tile_rect = Some(tile_rect);
         self
     }
 
@@ -3098,10 +3111,41 @@ impl<'a> ViewBuilder<'a> {
         } else {
             key
         };
-        self.node_keys
-            .get(&effective_key)
-            .and_then(|node| self.world.get(*node))
-            .map(|node| node.world_rect)
+        let node_id = self.node_keys.get(&effective_key).copied()?;
+        let node = self.world.get(node_id)?;
+        let mut rect = node.world_rect;
+        if !node.state.contains(unbound_world::NodeState::PORTAL) {
+            let mut scroll_offset = Vec2::ZERO;
+            let store = self.widget_state.borrow();
+            let mut cur = node.parent;
+            while !cur.is_null() {
+                let Some(anc) = self.world.get(cur) else {
+                    break;
+                };
+                if anc.desc.has(NodeFlags::SCROLL_X) || anc.desc.has(NodeFlags::SCROLL_Y) {
+                    if let Some(scroll_key) =
+                        self.pending.iter().find_map(|entry| match entry.spec {
+                            WidgetSpec::ScrollScopeBegin { scroll_key, .. }
+                                if entry.node == cur =>
+                            {
+                                Some(scroll_key)
+                            }
+                            _ => None,
+                        })
+                    {
+                        if let Some(st) = store.get::<unbound_widgets::ScrollState>(scroll_key) {
+                            scroll_offset += st.offset();
+                        }
+                    }
+                }
+                if anc.state.contains(unbound_world::NodeState::PORTAL) || anc.parent == cur {
+                    break;
+                }
+                cur = anc.parent;
+            }
+            rect.origin -= scroll_offset;
+        }
+        Some(rect)
     }
 
     /// 为当前帧注册一个漫游 tabindex 焦点组。
@@ -6223,6 +6267,23 @@ impl<'a> ViewBuilder<'a> {
                 Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y),
                 unbound_widgets::select::SELECT_POPUP_MARGIN,
             );
+            let stack_overlay_z = if self.overlays.stack().entries().is_empty() {
+                0
+            } else {
+                let max_idx = self.overlays.stack().entries().len().saturating_sub(1);
+                PORTAL_Z_BASE
+                    .saturating_add(100)
+                    .saturating_add(i32::try_from(max_idx).unwrap_or(i32::MAX).saturating_mul(1000))
+            };
+            let window_overlay_z = self
+                .window_content_overlay
+                .active()
+                .map_or(0, |active| i32::from(active.z_index));
+            let highest_overlay_z = stack_overlay_z.max(window_overlay_z);
+            let popup_z = highest_overlay_z
+                .saturating_add(100)
+                .max(1250)
+                .min(i32::from(u16::MAX - 200));
             let popup_key = select_popup_key(select_key);
             let mut popup_desc = RawNodeDesc::container()
                 .column()
@@ -6233,7 +6294,7 @@ impl<'a> ViewBuilder<'a> {
                     placed.width(),
                     placed.height(),
                 )
-                .z_index(1250)
+                .z_index(popup_z)
                 .portal_root()
                 .padding(unbound_abi::Edges::all(0.0))
                 .gap(0.0)
@@ -6864,6 +6925,7 @@ pub struct AppRuntime<A: Application> {
     /// 最近一帧活跃的 3D 视口同步条目快照。
     viewport_3d_last_entries: Vec<Viewport3DFrameEntry>,
     last_texture_blurs: Vec<TextureBlurRequest>,
+    last_blur_primitive_targets: Vec<(usize, u32)>,
     /// 窗口运行器上报的待结算 3D 视口通道派发次数。
     viewport_3d_pending_dispatches: u32,
     /// 运行时动态覆写的 3D 视口渲染倍率表（不触发布局脏标志）。
@@ -6968,6 +7030,7 @@ impl<A: Application> AppRuntime<A> {
             viewport_3d_pending_gestures: Vec::new(),
             viewport_3d_last_entries: Vec::new(),
             last_texture_blurs: Vec::new(),
+            last_blur_primitive_targets: Vec::new(),
             viewport_3d_pending_dispatches: 0,
             viewport_3d_render_scale_overrides: FxHashMap::default(),
             viewport_3d_scale_dirty: false,
@@ -7666,6 +7729,19 @@ impl<A: Application> AppRuntime<A> {
         &mut self.collector
     }
 
+    /// 在本帧生成新模糊输出槽位后，将对应场景图元的采样槽位原地回填，消除首帧未模糊闪现。
+    pub(crate) fn backfill_blurred_texture_slots(&mut self) {
+        for &(idx, source_slot) in &self.last_blur_primitive_targets {
+            if let Some(blurred_slot) = self.asset_hub.blurred_texture_slot(source_slot) {
+                if let Some(prim) = self.collector.primitives.get_mut(idx) {
+                    if prim.prim_type == PrimType::Image as u32 {
+                        prim.border_token_or_tex = blurred_slot;
+                    }
+                }
+            }
+        }
+    }
+
     /// 只读访问最近一帧的语义树。
     ///
     /// 这是 Agent 与屏幕阅读器**共享**的那棵树 —— 不存在第二套供 Agent 自学的
@@ -7905,6 +7981,7 @@ impl<A: Application> AppRuntime<A> {
         if self.dismiss_managed_tooltip(false) {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
+        let mut select_popup_hit = false;
         if button == PointerButton::Left && !self.active_select_popups.is_empty() {
             let in_any = self.active_select_popups.iter().any(|p| {
                 p.bounds.contains_point(pos)
@@ -7912,7 +7989,9 @@ impl<A: Application> AppRuntime<A> {
                         .widget_rect(p.select_key)
                         .is_some_and(|r| r.contains_point(pos))
             });
-            if !in_any {
+            if in_any {
+                select_popup_hit = true;
+            } else {
                 let mut store = self.widget_state.borrow_mut();
                 for popup in &self.active_select_popups {
                     let st = store.entry::<unbound_widgets::SelectState>(popup.select_key);
@@ -7923,7 +8002,7 @@ impl<A: Application> AppRuntime<A> {
                 flags = flags.merge(DirtyFlags::ALL);
             }
         }
-        if button == PointerButton::Left {
+        if button == PointerButton::Left && !select_popup_hit {
             if let Some(node) = self.overlays.handle_pointer_down(pos, &mut self.focus) {
                 self.sync_focus_context();
                 flags = flags
@@ -9872,6 +9951,7 @@ impl<A: Application> AppRuntime<A> {
             self.viewport_3d_nodes.clear();
             self.viewport_3d_last_entries.clear();
             self.last_texture_blurs.clear();
+            self.last_blur_primitive_targets.clear();
             self.viewport_3d_frame_resize_count = 0;
             self.viewport_3d_scale_dirty = false;
             let boundaries = self.world.dirty_boundaries();
@@ -10090,6 +10170,7 @@ impl<A: Application> AppRuntime<A> {
         self.viewport_3d_nodes.clear();
         self.viewport_3d_last_entries.clear();
         self.last_texture_blurs.clear();
+        self.last_blur_primitive_targets.clear();
         self.viewport_3d_frame_resize_count = 0;
         self.viewport_3d_scale_dirty = false;
         let pending = core::mem::take(&mut self.pending);
@@ -10469,8 +10550,14 @@ impl<A: Application> AppRuntime<A> {
                                 draw_rect,
                                 ext.tiling_viewport,
                             );
+                            let tile_rect = resolve_tiling_viewport(
+                                &self.world,
+                                entry.node,
+                                draw_rect,
+                                ext.tile_rect,
+                            );
                             let tiled_desc = unbound_widgets::TiledImageDesc {
-                                tile_rect: draw_rect,
+                                tile_rect,
                                 viewport,
                                 texture_layer: slot,
                                 tiling_mode: ext.tiling_mode,
@@ -10490,7 +10577,15 @@ impl<A: Application> AppRuntime<A> {
                                 self.collector
                                     .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
                             }
+                            let prim_start = self.collector.primitives.len();
                             self.collector.push(entry.key, out);
+                            if !ext.blur.is_passthrough() {
+                                if let Some((src_slot, _, _)) = resolved_slot {
+                                    for idx in prim_start..self.collector.primitives.len() {
+                                        self.last_blur_primitive_targets.push((idx, src_slot));
+                                    }
+                                }
+                            }
                             if local_tf.is_some() {
                                 self.collector.pop_transform();
                             }
@@ -10561,7 +10656,15 @@ impl<A: Application> AppRuntime<A> {
                         self.collector
                             .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
                     }
+                    let prim_start = self.collector.primitives.len();
                     self.collector.push(entry.key, out);
+                    if !ext.blur.is_passthrough() {
+                        if let Some((src_slot, _, _)) = resolved_slot {
+                            for idx in prim_start..self.collector.primitives.len() {
+                                self.last_blur_primitive_targets.push((idx, src_slot));
+                            }
+                        }
+                    }
                     if has_local_tf {
                         self.collector.pop_transform();
                     }
@@ -10771,7 +10874,17 @@ impl<A: Application> AppRuntime<A> {
                         self.collector
                             .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
                     }
+                    let prim_start = self.collector.primitives.len();
                     self.collector.push(entry.key, out);
+                    if !desc.blur.is_passthrough() {
+                        if let Some((src_slot, _, _)) =
+                            self.asset_hub.video_surface_slot(desc.handle)
+                        {
+                            for idx in prim_start..self.collector.primitives.len() {
+                                self.last_blur_primitive_targets.push((idx, src_slot));
+                            }
+                        }
+                    }
                     if has_local_tf {
                         self.collector.pop_transform();
                     }
@@ -16766,5 +16879,398 @@ mod tests {
             .map(|s| s.offset().y)
             .unwrap_or(0.0);
         assert!(outer_y_after > 1.0);
+    }
+
+    #[test]
+    fn scroll_view_select_popup_tracks_scroll_offset_and_overflow_click_keeps_modal_open() {
+        const OUTER_MODAL: u64 = 0x5601_0001;
+        const INNER_MODAL: u64 = 0x5601_0002;
+        const SCROLL_KEY: u64 = 0x5601_0003;
+        const SELECT_KEY: u64 = 0x5601_0004;
+
+        struct ModalScrollSelectApp {
+            dismissed: usize,
+            selected: Option<usize>,
+        }
+
+        impl Application for ModalScrollSelectApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                event: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                match event {
+                    AppEvent::OverlayDismissed { .. } => {
+                        self.dismissed += 1;
+                        EventOutcome::new(DirtyFlags::PAINT)
+                    }
+                    AppEvent::SelectChanged { node, index, .. } if node == SELECT_KEY => {
+                        self.selected = Some(index);
+                        EventOutcome::new(DirtyFlags::PAINT)
+                    }
+                    _ => EventOutcome::new(DirtyFlags::NONE),
+                }
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let outer_bounds = Rect::new(20.0, 20.0, 400.0, 300.0);
+                let inner_bounds = Rect::new(40.0, 40.0, 320.0, 200.0);
+                ui.overlay_layer(
+                    OUTER_MODAL,
+                    unbound_widgets::overlay::OverlayEntry::modal(
+                        OUTER_MODAL,
+                        outer_bounds,
+                        Vec::new(),
+                    ),
+                    |_| {},
+                );
+                ui.overlay_layer(
+                    INNER_MODAL,
+                    unbound_widgets::overlay::OverlayEntry::modal(
+                        INNER_MODAL,
+                        inner_bounds,
+                        Vec::new(),
+                    ),
+                    |ui| {
+                        ui.scroll_view_with(
+                            SCROLL_KEY,
+                            RawNodeDesc::container().size(320.0, 200.0).gap(0.0),
+                            true,
+                            |ui| {
+                                ui.container(
+                                    0x5601_0010,
+                                    RawNodeDesc::container().size(280.0, 120.0),
+                                    |_| {},
+                                );
+                                ui.select(
+                                    SELECT_KEY,
+                                    unbound_widgets::SelectDesc::new(
+                                        Rect::new(0.0, 0.0, 200.0, 36.0),
+                                        vec![
+                                            "Alpha".to_string(),
+                                            "Beta".to_string(),
+                                            "Gamma".to_string(),
+                                            "Delta".to_string(),
+                                            "Epsilon".to_string(),
+                                        ],
+                                    ),
+                                );
+                                ui.container(
+                                    0x5601_0011,
+                                    RawNodeDesc::container().size(280.0, 400.0),
+                                    |_| {},
+                                );
+                            },
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            ModalScrollSelectApp {
+                dismissed: 0,
+                selected: None,
+            },
+            Vec2::new(640.0, 480.0),
+        );
+        let _ = rt.frame(0.0);
+
+        // 先滚动内层 ScrollView，使 Select 视觉位置上移。
+        let _ = rt.pointer_wheel(Vec2::new(150.0, 120.0), Vec2::new(0.0, -80.0));
+        let _ = rt.frame(0.0);
+        let scroll_y = rt
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(SCROLL_KEY)
+            .map_or(0.0, |st| st.offset().y);
+        assert!(scroll_y > 10.0, "expected scroll_y > 10.0, got {scroll_y}");
+
+        let select_visual_rect = rt.widget_rect(SELECT_KEY).expect("select visual rect");
+        // 未滚动前 Select 位于 40 + 120 = 160；滚动后视觉 Y 应下移扣除 scroll_y。
+        assert!(
+            (select_visual_rect.origin.y - (160.0 - scroll_y)).abs() < 1.5,
+            "unexpected select visual rect: {:?}",
+            select_visual_rect
+        );
+
+        // 展开 Select 后，浮层应紧贴滚动后的视觉矩形，且 z_index 高于两层模态框（2100）。
+        rt.set_select_open(SELECT_KEY, true);
+        let _ = rt.frame(0.0);
+        assert_eq!(rt.active_select_popups.len(), 1);
+        let popup_bounds = rt.active_select_popups[0].bounds;
+        assert!(
+            (popup_bounds.origin.y - (select_visual_rect.max().y + 4.0)).abs() < 6.0,
+            "popup_bounds {:?} should align near scrolled select {:?}",
+            popup_bounds,
+            select_visual_rect
+        );
+        let popup_prim_max_z = rt
+            .scene()
+            .primitives
+            .iter()
+            .map(|p| p.depth_u16())
+            .max()
+            .unwrap_or(0);
+        assert!(
+            popup_prim_max_z >= 2200,
+            "expected popup z >= 2200 above multi-layer modal, got {popup_prim_max_z}"
+        );
+
+        // 点击下拉浮层底部区域（超出内层模态框 y=240 边界的选项）不得误关外层模态框。
+        let overflow_click = Vec2::new(
+            popup_bounds.origin.x + 40.0,
+            popup_bounds.max().y - 8.0,
+        );
+        assert!(
+            !Rect::new(40.0, 40.0, 320.0, 200.0).contains_point(overflow_click),
+            "test point {overflow_click:?} must lie outside inner modal bounds"
+        );
+        let _ = rt.pointer_down(overflow_click, PointerButton::Left);
+        let _ = rt.pointer_up(overflow_click, PointerButton::Left);
+        assert_eq!(rt.app().dismissed, 0, "modal overlay must not be dismissed");
+        assert!(rt.app().selected.is_some(), "option click should commit");
+    }
+
+    #[test]
+    fn external_texture_tiling_subpixel_tile_rect_avoids_layout_rounding_jello() {
+        const SIDEBAR_KEY: u64 = 0x5602_0001;
+        const CANVAS_KEY: u64 = 0x5602_0002;
+        const TILED_KEY: u64 = 0x5602_0003;
+
+        struct TiledZoomApp {
+            handle: ExternalTextureHandle,
+            tile_rect: Rect,
+        }
+
+        impl Application for TiledZoomApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x5602_0000,
+                    RawNodeDesc::container()
+                        .row()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::percent(100.0)),
+                    |ui| {
+                        ui.container(
+                            SIDEBAR_KEY,
+                            RawNodeDesc::container().size(200.0, 480.0),
+                            |_| {},
+                        );
+                        ui.container(
+                            CANVAS_KEY,
+                            RawNodeDesc::container()
+                                .width(Dim::px(600.0))
+                                .height(Dim::px(480.0)),
+                            |ui| {
+                                ui.image_external_with(
+                                    TILED_KEY,
+                                    ExternalTextureDesc::sharp(
+                                        self.handle,
+                                        Vec2::new(600.0, 480.0),
+                                        unbound_widgets::ObjectFit::Fill,
+                                    )
+                                    .with_tiling_mode(unbound_widgets::TilingMode::Mirror)
+                                    .with_tiling_viewport(Rect::new(0.0, 0.0, 600.0, 480.0))
+                                    .with_tile_rect(self.tile_rect),
+                                );
+                            },
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            TiledZoomApp {
+                handle: ExternalTextureHandle(0),
+                tile_rect: Rect::new(10.25, 15.75, 120.37, 90.63),
+            },
+            Vec2::new(800.0, 480.0),
+        );
+        let handle = rt
+            .asset_hub_mut()
+            .upload_external_rgba8(64, 64, false, vec![255; 64 * 64 * 4]);
+        rt.asset_hub_mut().commit_external_texture_slot(handle, Ok(48));
+        rt.app_mut().handle = handle;
+
+        // 连续多步缩放使瓦片宽度跨越 .5px Taffy 整数取整边界。
+        for step in 0..4 {
+            let scale = 1.0 + step as f32 * 0.0021;
+            let tr = Rect::new(
+                10.25 * scale,
+                15.75 * scale,
+                120.37 * scale,
+                90.63 * scale,
+            );
+            rt.app_mut().tile_rect = tr;
+            rt.invalidate();
+            let _ = rt.frame(0.0);
+
+            let image_prims: Vec<&GpuPrimitiveInstance> = rt
+                .scene()
+                .primitives
+                .iter()
+                .filter(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48)
+                .collect();
+            assert!(!image_prims.is_empty());
+            // 每个发射的瓦片宽度必须精确保持亚像素浮点宽度，而非 Taffy 取整后的整数宽度。
+            for prim in &image_prims {
+                assert!(
+                    (prim.size[0] - tr.width()).abs() < 1e-3,
+                    "step {step}: expected subpixel tile width {}, got {}",
+                    tr.width(),
+                    prim.size[0]
+                );
+                assert!(
+                    (prim.size[1] - tr.height()).abs() < 1e-3,
+                    "step {step}: expected subpixel tile height {}, got {}",
+                    tr.height(),
+                    prim.size[1]
+                );
+            }
+            // 相邻列中心间距必须严格等于未取整浮点宽度（消除 ix * ±0.5px 跳变）。
+            let mut row_xs: Vec<f32> = image_prims
+                .iter()
+                .filter(|p| (p.center[1] - image_prims[0].center[1]).abs() < 1e-3)
+                .map(|p| p.center[0])
+                .collect();
+            row_xs.sort_by(|a, b| a.total_cmp(b));
+            for pair in row_xs.windows(2) {
+                assert!(
+                    ((pair[1] - pair[0]) - tr.width()).abs() < 1e-3,
+                    "step {step}: expected spacing {}, got {}",
+                    tr.width(),
+                    pair[1] - pair[0]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn video_surface_upload_failure_marks_state_and_evicts_stale_slot() {
+        let mut hub = AssetHub::new();
+        let handle = hub.create_video_surface();
+        let old_slot = hub.commit_video_surface_slot(
+            handle,
+            48,
+            1920,
+            1080,
+            unbound_asset::VideoPixelFormat::Rgba8,
+            1920 * 1080 * 4,
+        );
+        assert_eq!(old_slot, None);
+        assert_eq!(hub.video_surface_metrics().active_surfaces, 1);
+
+        let stale = hub.mark_video_surface_upload_failed(
+            handle,
+            1920,
+            1080,
+            unbound_asset::VideoPixelFormat::Rgba8,
+        );
+        assert_eq!(stale, Some(48));
+        assert_eq!(
+            hub.video_surface_state(handle),
+            Some(&VideoSurfaceState::UploadFailed {
+                width: 1920,
+                height: 1080,
+                format: unbound_asset::VideoPixelFormat::Rgba8,
+            })
+        );
+        assert_eq!(hub.video_surface_metrics().upload_failure_count, 1);
+        assert_eq!(hub.video_surface_metrics().active_surfaces, 0);
+
+        // 新帧上传成功后可无缝恢复为 Ready。
+        let recovered = hub.commit_video_surface_slot(
+            handle,
+            49,
+            1920,
+            1080,
+            unbound_asset::VideoPixelFormat::Rgba8,
+            1920 * 1080 * 4,
+        );
+        assert_eq!(recovered, None);
+        assert!(matches!(
+            hub.video_surface_state(handle),
+            Some(VideoSurfaceState::Ready { slot: 49, .. })
+        ));
+    }
+
+    #[test]
+    fn backfill_blurred_texture_slots_updates_image_primitives_in_place() {
+        struct BlurBackfillApp {
+            handle: ExternalTextureHandle,
+        }
+        impl Application for BlurBackfillApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.image_external_with(
+                    0x5603_0001,
+                    ExternalTextureDesc::sharp(
+                        self.handle,
+                        Vec2::new(200.0, 120.0),
+                        unbound_widgets::ObjectFit::Contain,
+                    )
+                    .with_blur_radius(16.0),
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            BlurBackfillApp {
+                handle: ExternalTextureHandle(0),
+            },
+            Vec2::new(400.0, 300.0),
+        );
+        let handle = rt
+            .asset_hub_mut()
+            .upload_external_rgba8(64, 64, false, vec![255; 64 * 64 * 4]);
+        rt.asset_hub_mut().commit_external_texture_slot(handle, Ok(48));
+        rt.app_mut().handle = handle;
+
+        let _ = rt.frame(0.0);
+        assert!(
+            rt.scene()
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48)
+        );
+
+        rt.asset_hub_mut().commit_blurred_texture_slot(48, Some(49));
+        rt.backfill_blurred_texture_slots();
+
+        assert!(
+            rt.scene()
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 49)
+        );
+        assert!(
+            !rt.scene()
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48)
+        );
     }
 }

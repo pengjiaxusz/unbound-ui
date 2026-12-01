@@ -697,25 +697,50 @@ impl<A: Application> OffscreenTestHarness<A> {
                     frame,
                     target_slot,
                 } => {
-                    if let Ok(result) = renderer.upload_video_frame(target_slot, &frame) {
-                        let old_slot = self.runtime.asset_hub_mut().commit_video_surface_slot(
-                            handle,
-                            result.slot,
-                            frame.width,
-                            frame.height,
-                            frame.format,
-                            result.vram_bytes,
-                        );
-                        if let Some(stale_slot) = old_slot {
-                            if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot) {
-                                let _ = renderer.destroy_external_texture(blur_slot);
-                                self.runtime
-                                    .asset_hub_mut()
-                                    .commit_blurred_texture_slot(stale_slot, None);
+                    match renderer.upload_video_frame(target_slot, &frame) {
+                        Ok(result) => {
+                            let old_slot = self.runtime.asset_hub_mut().commit_video_surface_slot(
+                                handle,
+                                result.slot,
+                                frame.width,
+                                frame.height,
+                                frame.format,
+                                result.vram_bytes,
+                            );
+                            if let Some(stale_slot) = old_slot {
+                                if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot)
+                                {
+                                    let _ = renderer.destroy_external_texture(blur_slot);
+                                    self.runtime
+                                        .asset_hub_mut()
+                                        .commit_blurred_texture_slot(stale_slot, None);
+                                }
+                                let _ = renderer.destroy_video_surface(stale_slot);
                             }
-                            let _ = renderer.destroy_video_surface(stale_slot);
+                            if target_slot != Some(result.slot) {
+                                needs_rebuild = true;
+                            }
                         }
-                        if target_slot != Some(result.slot) {
+                        Err(_) => {
+                            if let Some(stale_slot) = self
+                                .runtime
+                                .asset_hub_mut()
+                                .mark_video_surface_upload_failed(
+                                    handle,
+                                    frame.width,
+                                    frame.height,
+                                    frame.format,
+                                )
+                            {
+                                if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot)
+                                {
+                                    let _ = renderer.destroy_external_texture(blur_slot);
+                                    self.runtime
+                                        .asset_hub_mut()
+                                        .commit_blurred_texture_slot(stale_slot, None);
+                                }
+                                let _ = renderer.destroy_video_surface(stale_slot);
+                            }
                             needs_rebuild = true;
                         }
                     }

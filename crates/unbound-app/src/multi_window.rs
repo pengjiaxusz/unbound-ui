@@ -797,6 +797,29 @@ impl<A: Application> WindowContext<A> {
                             "[unbound-app] Could not upload video frame for {handle:?} ({}x{}): {error:?}",
                             frame.width, frame.height
                         );
+                        if let Some(stale_slot) = self
+                            .runtime
+                            .asset_hub_mut()
+                            .mark_video_surface_upload_failed(
+                                handle,
+                                frame.width,
+                                frame.height,
+                                frame.format,
+                            )
+                        {
+                            if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot) {
+                                let _ = renderer.destroy_external_texture(blur_slot);
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_blurred_texture_slot(stale_slot, None);
+                            }
+                            if let Err(destroy_err) = renderer.destroy_video_surface(stale_slot) {
+                                eprintln!(
+                                    "[unbound-app] Could not destroy failed video surface {handle:?} (slot {stale_slot}): {destroy_err:?}"
+                                );
+                            }
+                        }
+                        needs_redraw = true;
                     }
                 },
                 VideoSurfaceOp::Evict { handle, slot } => {
@@ -841,12 +864,12 @@ impl<A: Application> WindowContext<A> {
         &mut self,
         requests: &[crate::TextureBlurRequest],
         window: &NativeWindow,
-    ) {
+    ) -> bool {
         if requests.is_empty() {
-            return;
+            return false;
         }
         let Some(renderer) = self.renderer.as_mut() else {
-            return;
+            return false;
         };
         let slot_changed = crate::process_texture_blurs(
             renderer,
@@ -855,9 +878,11 @@ impl<A: Application> WindowContext<A> {
             requests,
         );
         if slot_changed {
+            self.runtime.backfill_blurred_texture_slots();
             self.runtime.invalidate();
             window.request_redraw();
         }
+        slot_changed
     }
 
     /// 同步本窗口活跃的 3D 视口离屏渲染目标、暂停未挂载/零尺寸视口，并回写 Bindless 槽位及派发计数。
@@ -4636,7 +4661,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         ctx.sync_appearance(window);
         ctx.process_external_texture_ops(report.external_texture_ops, window);
         ctx.process_video_surface_ops(report.video_surface_ops, window);
-        ctx.process_texture_blurs(&report.texture_blurs, window);
+        let blur_backfilled = ctx.process_texture_blurs(&report.texture_blurs, window);
         ctx.sync_viewports_3d(&report.viewports_3d, window);
         ctx.process_bc7_ops(report.bc7_ops, window);
 
@@ -4663,10 +4688,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         if ctx.scene_generation == 0
                             || report.diff.bumps_generation()
                             || ctx.frame_dropped
+                            || blur_backfilled
                         {
                             ctx.scene_generation = ctx.scene_generation.wrapping_add(1).max(1);
                         }
-                        let dirty_ranges = if ctx.frame_dropped {
+                        let dirty_ranges = if ctx.frame_dropped || blur_backfilled {
                             &[][..]
                         } else {
                             report.diff.ranges()
