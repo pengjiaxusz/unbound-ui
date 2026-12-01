@@ -1279,7 +1279,7 @@ mod tests {
                     size,
                 ] {
                     let p_rel = eff_origin + mul_m(local);
-                    let expected = affine.transform_point(origin_rel + local);
+                    let expected = affine.apply(origin_rel + local);
                     assert!((p_rel.x - expected.x).abs() < 1e-4);
                     assert!((p_rel.y - expected.y).abs() < 1e-4);
                     let recovered = mul_inv_m(p_rel - eff_origin);
