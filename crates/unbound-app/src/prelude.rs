@@ -50,17 +50,18 @@ pub use crate::workspace_shell::{
     WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
 };
 pub use crate::{
-    const_fnv1a_hash, cursor_icon_from_kind, global_locale, mix_key, set_global_locale, ui_key,
-    ActiveWindowContentOverlay, AppContext, AppEvent, AppEventSender, AppKey, AppRuntime,
-    Application, ClipboardProvider, DirtyFlags, ErasedUiWidget, EventOutcome, ExternalTextureDesc,
-    ExternalTextureHandle, ExternalTextureOp, ExternalTextureState, FrameReport, I18nBundle,
-    KeyDiscriminator, KeyScope, LayoutDirection, Locale, Modifiers, OcclusionCullingStats,
-    OverlayManager, PendingWidget, Propagation, TabHitTarget, TextureBlurRequest, ThemeSnapshotKey,
-    ThemeSyncOutcome, ThemeTransitionDriver, TitleBarSlots, VideoSurfaceDesc, VideoSurfaceHandle,
+    const_fnv1a_hash, cursor_icon_from_kind, decide_window_close, global_locale, mix_key,
+    set_global_locale, should_exit_windowless, ui_key, ActiveWindowContentOverlay, AppContext,
+    AppEvent, AppEventSender, AppKey, AppRuntime, Application, ClipboardProvider, CloseAction,
+    DirtyFlags, ErasedUiWidget, EventOutcome, ExternalTextureDesc, ExternalTextureHandle,
+    ExternalTextureOp, ExternalTextureState, FrameReport, I18nBundle, KeyDiscriminator, KeyScope,
+    LayoutDirection, Locale, Modifiers, OcclusionCullingStats, OverlayManager, PendingWidget,
+    Propagation, TabHitTarget, TextureBlurRequest, ThemeSnapshotKey, ThemeSyncOutcome,
+    ThemeTransitionDriver, TitleBarSlots, VideoSurfaceDesc, VideoSurfaceHandle,
     VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState, VideoUploadTier, ViewBuilder,
-    ViewContext, Viewport3DFrameEntry, WidgetSpec, WindowCommand, WindowContentOverlayDesc,
-    WindowContentOverlayMode, WindowContentOverlayState, DEFAULT_VIDEO_VRAM_BUDGET_BYTES, ROOT,
-    WINDOW_CONTENT_OVERLAY_Z_BASE,
+    ViewContext, Viewport3DFrameEntry, WidgetSpec, WindowClosePolicy, WindowCommand,
+    WindowContentOverlayDesc, WindowContentOverlayMode, WindowContentOverlayState,
+    WindowResidencyState, DEFAULT_VIDEO_VRAM_BUDGET_BYTES, ROOT, WINDOW_CONTENT_OVERLAY_Z_BASE,
 };
 
 pub use accesskit::Role;

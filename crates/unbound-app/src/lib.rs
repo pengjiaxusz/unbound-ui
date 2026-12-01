@@ -1037,6 +1037,8 @@ pub struct AppContext {
     scroll_commands: Vec<ScrollCommand>,
     /// 与运行时共享的托管系统托盘宿主（供 `init` / `reduce` 直接挂载与更新托盘）。
     tray_host: Rc<RefCell<ManagedTrayHost>>,
+    /// 声明式窗口关闭策略（默认 `ExitOnLastWindow`，与既有应用保持兼容）。
+    window_close_policy: WindowClosePolicy,
 }
 
 impl core::fmt::Debug for AppContext {
@@ -1123,6 +1125,7 @@ impl AppContext {
             dock_candidate_panes: Vec::new(),
             scroll_commands: Vec::new(),
             tray_host: Rc::new(RefCell::new(ManagedTrayHost::new())),
+            window_close_policy: WindowClosePolicy::default(),
         }
     }
 
@@ -2091,6 +2094,17 @@ impl AppContext {
     #[must_use]
     pub fn tray_active_count(&self) -> usize {
         self.tray_host.borrow().active_count()
+    }
+
+    /// 设置声明式窗口关闭策略（默认 [`WindowClosePolicy::ExitOnLastWindow`]）。
+    pub fn set_window_close_policy(&mut self, policy: WindowClosePolicy) {
+        self.window_close_policy = policy;
+    }
+
+    /// 返回当前生效的声明式窗口关闭策略。
+    #[must_use]
+    pub const fn window_close_policy(&self) -> WindowClosePolicy {
+        self.window_close_policy
     }
 
     /// 清除当前活跃的拖拽与指针捕获状态，避免释放事件丢失后粘滞。
@@ -6721,6 +6735,157 @@ pub trait Application {
     fn restore_state(&mut self, _state: &mut Self::State, _snapshot: &dyn Any) {}
 }
 
+/// 声明式窗口关闭策略：控制原生关闭请求（点击关闭按钮或系统 `CloseRequested`）时的生命周期决策。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WindowClosePolicy {
+    /// 默认策略：先向应用派发 [`AppEvent::CloseRequested`] 保持既有应用兼容，
+    /// 并在最后一个窗口关闭时退出进程。
+    #[default]
+    ExitOnLastWindow,
+    /// 隐藏到系统托盘：当存在存活托管托盘且即将关闭最后一个可见窗口时，
+    /// 自动隐藏窗口并进入 0 FPS 渲染休眠；若无存活托盘则安全退出，防止僵尸常驻。
+    HideToTray,
+    /// 自定义策略：始终向应用派发 [`AppEvent::CloseRequested`]，
+    /// 由宿主自由决定拦截取消、隐藏到托盘（`SetVisible(false)`）或显式退出（`Close`）。
+    Custom,
+}
+
+/// 窗口关闭请求在运行器层的纯逻辑决策结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CloseAction {
+    /// 直接关闭窗口（若已无存活窗口则退出进程）。
+    Exit,
+    /// 隐藏窗口到系统托盘并立即进入 0 FPS 渲染休眠。
+    HideToTray,
+    /// 派发 [`AppEvent::CloseRequested`] 交由应用层自行裁决。
+    DispatchToApp,
+}
+
+/// 按关闭策略、当前可见窗口数量与托管托盘存活状态计算关闭动作（纯逻辑函数，可供运行器与自定义宿主复用）。
+///
+/// - [`WindowClosePolicy::HideToTray`]：即将关闭最后一个可见窗口（`visible_window_count <= 1`）时，
+///   若存在存活托管托盘则返回 [`CloseAction::HideToTray`]，否则返回 [`CloseAction::Exit`] 防止僵尸常驻；
+///   若仍有多个可见窗口则返回 [`CloseAction::DispatchToApp`] 交由宿主关闭当前窗口。
+/// - [`WindowClosePolicy::ExitOnLastWindow`] 与 [`WindowClosePolicy::Custom`]：
+///   返回 [`CloseAction::DispatchToApp`]，先派发 [`AppEvent::CloseRequested`] 保持向后兼容与宿主完全控制权。
+#[must_use]
+pub const fn decide_window_close(
+    policy: WindowClosePolicy,
+    visible_window_count: usize,
+    has_live_tray: bool,
+) -> CloseAction {
+    match policy {
+        WindowClosePolicy::HideToTray => {
+            if visible_window_count <= 1 {
+                if has_live_tray {
+                    CloseAction::HideToTray
+                } else {
+                    CloseAction::Exit
+                }
+            } else {
+                CloseAction::DispatchToApp
+            }
+        }
+        WindowClosePolicy::ExitOnLastWindow | WindowClosePolicy::Custom => {
+            CloseAction::DispatchToApp
+        }
+    }
+}
+
+/// 僵尸进程防线判定：当已无任何可见窗口且不存在任何存活托管托盘时返回 `true`，
+/// 指示运行器或外部宿主应干净退出进程。
+#[must_use]
+pub const fn should_exit_windowless(visible_window_count: usize, has_live_tray: bool) -> bool {
+    visible_window_count == 0 && !has_live_tray
+}
+
+/// 零窗后台常驻纯逻辑状态机：跟踪单窗口可见性与 `HideToTray` 休眠标记，
+/// 统一裁决关闭请求、托盘激活唤醒恢复与无托盘防僵尸退出。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WindowResidencyState {
+    visible: bool,
+    hidden_to_tray: bool,
+}
+
+impl Default for WindowResidencyState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WindowResidencyState {
+    /// 创建默认处于可见状态的常驻状态机。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            visible: true,
+            hidden_to_tray: false,
+        }
+    }
+
+    /// 返回当前窗口是否处于可见状态。
+    #[must_use]
+    pub const fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    /// 返回当前是否因 `HideToTray` 策略处于托盘隐藏休眠态。
+    #[must_use]
+    pub const fn is_hidden_to_tray(&self) -> bool {
+        self.hidden_to_tray
+    }
+
+    /// 同步窗口可见性（由 `WindowCommand::SetVisible` 或平台 `VisibilityChanged` 驱动）。
+    pub fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+        if visible {
+            self.hidden_to_tray = false;
+        }
+    }
+
+    /// 显式标记窗口已因 `HideToTray` 隐藏进入 0 FPS 托盘休眠态。
+    pub fn mark_hidden_to_tray(&mut self) {
+        self.visible = false;
+        self.hidden_to_tray = true;
+    }
+
+    /// 裁决关闭请求；若命中 [`CloseAction::HideToTray`] 则自动迁移至托盘隐藏休眠态。
+    #[must_use]
+    pub fn handle_close_request(
+        &mut self,
+        policy: WindowClosePolicy,
+        visible_window_count: usize,
+        has_live_tray: bool,
+    ) -> CloseAction {
+        let action = decide_window_close(policy, visible_window_count, has_live_tray);
+        if action == CloseAction::HideToTray {
+            self.mark_hidden_to_tray();
+        }
+        action
+    }
+
+    /// 当收到 `TrayEvent::Activated` 时判断是否应自动恢复并聚焦窗口。
+    ///
+    /// 仅在 [`WindowClosePolicy::HideToTray`] 且当前窗口不可见时返回 `true` 并复位为可见态，
+    /// 避免干涉 [`WindowClosePolicy::Custom`] 下宿主自行管理的显隐状态。
+    #[must_use]
+    pub fn should_restore_on_tray_activate(&mut self, policy: WindowClosePolicy) -> bool {
+        if policy == WindowClosePolicy::HideToTray && !self.visible {
+            self.visible = true;
+            self.hidden_to_tray = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 单窗口场景下的僵尸进程防线检查：窗口已隐藏且无任何存活托盘时返回 `true`。
+    #[must_use]
+    pub const fn should_exit_zombie(&self, has_live_tray: bool) -> bool {
+        should_exit_windowless(if self.visible { 1 } else { 0 }, has_live_tray)
+    }
+}
+
 /// 标题栏通过冒泡兜底产出的窗口控制意图，由窗口运行器在输入处理后消费执行。
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowCommand {
@@ -7359,13 +7524,20 @@ impl<A: Application> AppRuntime<A> {
 
     /// 排空托管托盘事件队列并逐条派发为 [`AppEvent::Tray`]。
     pub fn drain_tray_events(&mut self) -> DirtyFlags {
+        self.drain_tray_events_with_list().0
+    }
+
+    /// 排空托管托盘事件队列、逐条派发为 [`AppEvent::Tray`] 并返回本次排空的原始事件列表。
+    pub fn drain_tray_events_with_list(
+        &mut self,
+    ) -> (DirtyFlags, Vec<unbound_platform::TrayEvent>) {
         let events = self.tray_host.borrow().drain_events();
         let mut dirty = DirtyFlags::NONE;
-        for ev in events {
+        for &ev in &events {
             dirty = dirty.merge(self.dispatch(AppEvent::Tray(ev)));
         }
         self.mark(dirty);
-        dirty
+        (dirty, events)
     }
 
     /// 对全部存活托管托盘实例上报主线程活跃心跳。
@@ -7377,6 +7549,17 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub fn has_live_tray(&self) -> bool {
         self.tray_host.borrow().has_live_tray()
+    }
+
+    /// 设置当前运行时的声明式窗口关闭策略（默认 [`WindowClosePolicy::ExitOnLastWindow`]）。
+    pub fn set_window_close_policy(&mut self, policy: WindowClosePolicy) {
+        self.ctx.set_window_close_policy(policy);
+    }
+
+    /// 返回当前运行时的声明式窗口关闭策略。
+    #[must_use]
+    pub const fn window_close_policy(&self) -> WindowClosePolicy {
+        self.ctx.window_close_policy()
     }
 
     /// 只读借用托管系统托盘宿主。

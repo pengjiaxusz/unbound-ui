@@ -266,6 +266,8 @@ pub struct WindowContext<A: Application> {
     outer_bounds: ScreenRect,
     normal_bounds: Option<ScreenRect>,
     was_suspended: bool,
+    /// 零窗后台常驻与托盘休眠状态机（跟踪当前窗口可见性与 `HideToTray` 恢复意图）。
+    residency: crate::WindowResidencyState,
     /// 已注册的 3D 视口自定义渲染通道工厂集合。
     viewport_pass_factories: Vec<crate::window_runner::ViewportPassFactory>,
     /// 缓存最近一次同步到原生窗口的 IME 允许状态，仅在变化时下发平台调用。
@@ -331,6 +333,11 @@ impl<A: Application> WindowContext<A> {
             outer_bounds: initial_outer_bounds,
             normal_bounds: Some(initial_outer_bounds),
             was_suspended: false,
+            residency: {
+                let mut residency = crate::WindowResidencyState::new();
+                residency.set_visible(config.visible);
+                residency
+            },
             viewport_pass_factories: Vec::new(),
             ime_allowed: None,
         }
@@ -340,6 +347,12 @@ impl<A: Application> WindowContext<A> {
     #[must_use]
     pub const fn screen_origin(&self) -> (i32, i32) {
         self.screen_origin
+    }
+
+    /// 返回当前窗口的零窗后台常驻状态快照。
+    #[must_use]
+    pub const fn residency(&self) -> crate::WindowResidencyState {
+        self.residency
     }
 
     /// 设置窗口客户区左上角在屏幕物理坐标系中的原点（供无头多窗与原生窗口移动事件同步）。
@@ -3095,15 +3108,104 @@ impl<A: Application> MultiWindowCoordinator<A> {
         active.last_route
     }
 
-    /// 无头派发原生关窗请求至指定窗口，并立即排空该窗口命令；返回该窗口是否已被实际关闭。
+    /// 统计当前注册表中处于可见状态的 `Standard` 主窗口数量。
+    #[must_use]
+    pub fn visible_window_count(&self) -> usize {
+        self.registry
+            .iter()
+            .filter(|slot| slot.visible && slot.context.config.role == WindowRole::Standard)
+            .count()
+    }
+
+    /// 返回多窗口协调器中是否存在任意窗口持有存活的托管系统托盘实例。
+    #[must_use]
+    pub fn has_live_tray(&self) -> bool {
+        self.registry
+            .iter()
+            .any(|slot| slot.context.runtime.has_live_tray())
+    }
+
+    /// 无头派发原生关窗请求至指定窗口，并按 [`crate::WindowClosePolicy`] 执行保活/隐藏或路由命令；
+    /// 返回该窗口是否已被实际关闭。
     pub fn dispatch_close_requested(&mut self, id: WindowId) -> bool {
-        if let Some(ctx) = self.registry.get_mut(id) {
-            let _ = ctx.runtime.request_close();
-        } else {
-            return false;
+        let visible_count = self.visible_window_count();
+        let has_live_tray = self.has_live_tray();
+        let action = {
+            let Some(ctx) = self.registry.get_mut(id) else {
+                return false;
+            };
+            let policy = ctx.runtime.window_close_policy();
+            let action = ctx
+                .residency
+                .handle_close_request(policy, visible_count, has_live_tray);
+            if action == crate::CloseAction::HideToTray {
+                ctx.pacer.set_visible(false);
+                ctx.was_suspended = true;
+            }
+            action
+        };
+        match action {
+            crate::CloseAction::HideToTray => {
+                self.registry.set_visible(id, false);
+                false
+            }
+            crate::CloseAction::Exit => {
+                if self.close_window(id) {
+                    self.pending_window_close_requests.push(id);
+                }
+                true
+            }
+            crate::CloseAction::DispatchToApp => {
+                if let Some(ctx) = self.registry.get_mut(id) {
+                    let _ = ctx.runtime.request_close();
+                }
+                let _ = self.route_window_commands(id);
+                self.registry.get(id).is_none()
+            }
         }
+    }
+
+    /// 无头推进指定窗口的托盘事件排空、隐藏恢复与无托盘防僵尸退出判定。
+    ///
+    /// 返回 `true` 表示协调器已无可见主窗口且无存活托盘（或目标窗口已退出且注册表为空），应退出进程。
+    pub fn step_tray_residency_headless(&mut self, id: WindowId) -> bool {
+        let tray_events = {
+            let Some(ctx) = self.registry.get_mut(id) else {
+                return self.registry.is_empty()
+                    || crate::should_exit_windowless(
+                        self.visible_window_count(),
+                        self.has_live_tray(),
+                    );
+            };
+            let (_, events) = ctx.runtime.drain_tray_events_with_list();
+            ctx.runtime.report_tray_heartbeats();
+            events
+        };
+        let saw_activated = tray_events
+            .iter()
+            .any(|ev| matches!(ev, unbound_platform::TrayEvent::Activated { .. }));
         let _ = self.route_window_commands(id);
-        self.registry.get(id).is_none()
+        if self.registry.is_empty() {
+            return true;
+        }
+        if saw_activated {
+            let restored = self.registry.get_mut(id).is_some_and(|ctx| {
+                let policy = ctx.runtime.window_close_policy();
+                if ctx.residency.should_restore_on_tray_activate(policy) {
+                    ctx.pacer.set_visible(true);
+                    ctx.was_suspended = false;
+                    ctx.frame_dropped = true;
+                    ctx.runtime.invalidate();
+                    true
+                } else {
+                    false
+                }
+            });
+            if restored {
+                self.registry.set_visible(id, true);
+            }
+        }
+        crate::should_exit_windowless(self.visible_window_count(), self.has_live_tray())
     }
 
     /// 无头派发窗口移动事件至指定窗口，同步几何与非最大化普通矩形。
@@ -3409,12 +3511,25 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 | WindowCommand::SetWindowFullscreen { .. }) => {
                     self.apply_floating_command_state(&cmd);
                 }
+                WindowCommand::SetVisible(visible) => {
+                    if let Some(ctx) = self.registry.get_mut(source_id) {
+                        ctx.pacer.set_visible(visible);
+                        ctx.residency.set_visible(visible);
+                        if visible {
+                            ctx.was_suspended = false;
+                            ctx.frame_dropped = true;
+                            ctx.runtime.invalidate();
+                        } else {
+                            ctx.was_suspended = true;
+                        }
+                    }
+                    self.registry.set_visible(source_id, visible);
+                }
                 WindowCommand::StartDrag
                 | WindowCommand::Minimize
                 | WindowCommand::ToggleMaximize
                 | WindowCommand::BeginExternalFileDrag(_)
                 | WindowCommand::SetImeCursorArea { .. }
-                | WindowCommand::SetVisible(_)
                 | WindowCommand::ActivateForeground
                 | WindowCommand::SetOuterPosition { .. }
                 | WindowCommand::SetInnerSize { .. }
@@ -3738,9 +3853,18 @@ impl<A: Application> MultiWindowCoordinator<A> {
     }
 
     fn drain_window_commands_live(&mut self, id: WindowId, window: &NativeWindow) -> Flow {
+        self.drain_window_commands_live_with_outcome(id, window).0
+    }
+
+    fn drain_window_commands_live_with_outcome(
+        &mut self,
+        id: WindowId,
+        window: &NativeWindow,
+    ) -> (Flow, Option<bool>) {
         let mut outbound_drag = None;
         let mut close_targets = Vec::new();
         let mut close_self = false;
+        let mut explicit_visible = None;
         let mut deferred_floating = Vec::new();
         let mut deferred_cross_drag = Vec::new();
 
@@ -3820,6 +3944,18 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     }
                     WindowCommand::SetVisible(visible) => {
                         window.set_visible(visible);
+                        ctx.pacer.set_visible(visible);
+                        ctx.residency.set_visible(visible);
+                        explicit_visible = Some(visible);
+                        if visible {
+                            ctx.was_suspended = false;
+                            ctx.frame_dropped = true;
+                            ctx.runtime.invalidate();
+                            ctx.pacer.request_immediate(Instant::now());
+                            window.request_redraw();
+                        } else {
+                            ctx.was_suspended = true;
+                        }
                     }
                     WindowCommand::ActivateForeground => {
                         window.activate_foreground();
@@ -4018,6 +4154,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         }
 
+        if let Some(visible) = explicit_visible {
+            self.registry.set_visible(id, visible);
+        }
+
         self.flush_floating_live_sync(id, window);
 
         for target in close_targets {
@@ -4032,10 +4172,66 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 self.pending_window_close_requests.push(id);
             }
             if self.registry.is_empty() {
-                return Flow::Exit;
+                return (Flow::Exit, explicit_visible);
             }
         }
-        Flow::Continue
+        (Flow::Continue, explicit_visible)
+    }
+
+    /// 排空指定窗口托管托盘事件、上报心跳，并同步 `HideToTray` 唤醒恢复与无托盘防僵尸退出。
+    fn drain_tray_and_sync_residency(
+        &mut self,
+        id: WindowId,
+        window: &NativeWindow,
+    ) -> (bool, Flow) {
+        let (tray_dirty, tray_events) = {
+            let Some(ctx) = self.registry.get_mut(id) else {
+                return (false, Flow::Continue);
+            };
+            let (dirty, events) = ctx.runtime.drain_tray_events_with_list();
+            ctx.runtime.report_tray_heartbeats();
+            (dirty != crate::DirtyFlags::NONE, events)
+        };
+        let saw_activated = tray_events
+            .iter()
+            .any(|ev| matches!(ev, unbound_platform::TrayEvent::Activated { .. }));
+
+        let (flow, explicit_visible) = if tray_dirty || !tray_events.is_empty() {
+            self.drain_window_commands_live_with_outcome(id, window)
+        } else {
+            (Flow::Continue, None)
+        };
+        if flow == Flow::Exit {
+            return (tray_dirty, Flow::Exit);
+        }
+
+        if saw_activated && explicit_visible != Some(false) {
+            let restored = self.registry.get_mut(id).is_some_and(|ctx| {
+                let policy = ctx.runtime.window_close_policy();
+                if ctx.residency.should_restore_on_tray_activate(policy) {
+                    window.set_visible(true);
+                    window.activate_foreground();
+                    ctx.pacer.set_visible(true);
+                    ctx.was_suspended = false;
+                    ctx.frame_dropped = true;
+                    ctx.runtime.invalidate();
+                    ctx.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                    true
+                } else {
+                    false
+                }
+            });
+            if restored {
+                self.registry.set_visible(id, true);
+            }
+        }
+
+        if crate::should_exit_windowless(self.visible_window_count(), self.has_live_tray()) {
+            return (tray_dirty, Flow::Exit);
+        }
+
+        (tray_dirty, Flow::Continue)
     }
 
     /// 识别平台窗口是否为原生弹出窗，返回 `(popup_id, owner_window_id)`。
@@ -4260,6 +4456,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             return Flow::Continue;
         }
+        let close_snapshot = matches!(event, PlatformEvent::CloseRequested)
+            .then(|| (self.visible_window_count(), self.has_live_tray()));
         let Some(ctx) = self.registry.get_mut(id) else {
             return Flow::Continue;
         };
@@ -4272,6 +4470,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let mut drag_move_local: Option<Vec2> = None;
         let mut drag_finish_cancelled: Option<bool> = None;
         let mut geometry_changed = false;
+        let mut visibility_changed: Option<bool> = None;
+        let mut force_close_self = false;
         match event {
             PlatformEvent::Resized(_) => {
                 let size = window.inner_size();
@@ -4475,6 +4675,20 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     window.request_redraw();
                 }
             }
+            PlatformEvent::VisibilityChanged(visible) => {
+                ctx.pacer.set_visible(visible);
+                ctx.residency.set_visible(visible);
+                visibility_changed = Some(visible);
+                if visible {
+                    ctx.was_suspended = false;
+                    ctx.frame_dropped = true;
+                    ctx.runtime.invalidate();
+                    ctx.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                } else {
+                    ctx.was_suspended = true;
+                }
+            }
             PlatformEvent::Occluded(occluded) => {
                 ctx.pacer.set_occluded(occluded);
                 let _ = ctx.runtime.set_window_occluded(occluded);
@@ -4502,9 +4716,27 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 geometry_changed = true;
             }
             PlatformEvent::CloseRequested => {
-                // 先交由目标窗口应用层拦截或放行；紧随其后的命令排空阶段执行显式关窗命令。
-                let _ = ctx.runtime.request_close();
-                ctx.pacer.note_activity(Instant::now());
+                let (visible_count, has_live_tray) = close_snapshot.unwrap_or((1, false));
+                let policy = ctx.runtime.window_close_policy();
+                match ctx
+                    .residency
+                    .handle_close_request(policy, visible_count, has_live_tray)
+                {
+                    crate::CloseAction::HideToTray => {
+                        window.set_visible(false);
+                        ctx.pacer.set_visible(false);
+                        ctx.was_suspended = true;
+                        visibility_changed = Some(false);
+                    }
+                    crate::CloseAction::Exit => {
+                        force_close_self = true;
+                    }
+                    crate::CloseAction::DispatchToApp => {
+                        // 先交由目标窗口应用层拦截或放行；紧随其后的命令排空阶段执行显式关窗命令。
+                        let _ = ctx.runtime.request_close();
+                        ctx.pacer.note_activity(Instant::now());
+                    }
+                }
             }
             PlatformEvent::PopupDismissed { id: popup_id } => {
                 let _ = ctx.popup_host.close_popup(popup_id);
@@ -4518,7 +4750,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             _ => {}
         }
 
-        let dirty = ctx.runtime.dirty() != crate::DirtyFlags::NONE;
+        let mut dirty = ctx.runtime.dirty() != crate::DirtyFlags::NONE;
         let suspended = ctx.pacer.is_suspended();
         if let Some(focused) = focused_event {
             if !self.is_window_no_activate(id) {
@@ -4549,14 +4781,31 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 let _ = self.finish_cross_window_drag(cancelled);
             }
         }
-        if let Some(ctx) = self.registry.get_mut(id) {
-            if ctx.runtime.drain_tray_events() != crate::DirtyFlags::NONE {
-                dirty = true;
+        if let Some(visible) = visibility_changed {
+            self.registry.set_visible(id, visible);
+        }
+        if force_close_self {
+            window.request_close();
+            if self.close_window(id) {
+                self.pending_window_close_requests.push(id);
             }
-            ctx.runtime.report_tray_heartbeats();
+            if self.registry.is_empty() {
+                return Flow::Exit;
+            }
+            return Flow::Continue;
+        }
+        let (tray_dirty, tray_flow) = self.drain_tray_and_sync_residency(id, window);
+        if tray_dirty {
+            dirty = true;
+        }
+        if tray_flow == Flow::Exit {
+            return Flow::Exit;
         }
         self.flush_floating_live_sync(id, window);
         if self.drain_window_commands_live(id, window) == Flow::Exit {
+            return Flow::Exit;
+        }
+        if crate::should_exit_windowless(self.visible_window_count(), self.has_live_tray()) {
             return Flow::Exit;
         }
         if dirty && !suspended {
@@ -4571,17 +4820,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Continue;
         }
         let id = platform_window_id(window);
-        let tray_dirty = {
-            let Some(ctx) = self.registry.get_mut(id) else {
-                return Flow::Continue;
-            };
-            let dirty = ctx.runtime.drain_tray_events();
-            ctx.runtime.report_tray_heartbeats();
-            dirty
-        };
-        if tray_dirty != crate::DirtyFlags::NONE
-            && self.drain_window_commands_live(id, window) == Flow::Exit
-        {
+        let (_, tray_flow) = self.drain_tray_and_sync_residency(id, window);
+        if tray_flow == Flow::Exit {
             return Flow::Exit;
         }
         let Some(ctx) = self.registry.get_mut(id) else {
@@ -4822,6 +5062,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         self.flush_floating_live_sync(id, window);
 
         if self.drain_window_commands_live(id, window) == Flow::Exit {
+            return Flow::Exit;
+        }
+        if crate::should_exit_windowless(self.visible_window_count(), self.has_live_tray()) {
             return Flow::Exit;
         }
         // 每帧渲染后同步 IME 门控：仅在文本输入焦点态变化时调用平台层，避免非输入态吞吃单键热键。
