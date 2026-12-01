@@ -116,7 +116,7 @@ pub use unbound_widgets::overlay::{
 };
 pub use unbound_widgets::virtual_masonry::MasonryItem;
 pub use unbound_widgets::{
-    column_header_sub_node, compute_anchored_zoom_pan, compute_anchored_zoom_scroll_offset,
+    address_bar_owns_node, column_header_sub_node, compute_anchored_zoom_pan, compute_anchored_zoom_scroll_offset,
     compute_column_header_layout, compute_fused_title_bar_layout, emit_brand_badge,
     emit_checkerboard, emit_column_header_bar, emit_column_header_bar_chrome,
     emit_column_header_bar_text_layer, emit_draw_list, emit_feature_card, emit_gizmo,
@@ -129,7 +129,8 @@ pub use unbound_widgets::{
     workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node, AddressBarDesc,
     AddressBarDropdownLayout, AddressBarDropdownMode, AddressBarEvent, AddressBarHitKind,
     AddressBarState, AlertDesc, AnchoredZoomStep, AppBrandBadgeDesc, AutoCompleteDesc,
-    AutoCompleteState, BadgeDesc, BadgeVariant, BannerDesc, ButtonDesc, ButtonSize, ButtonTokens,
+    AutoCompleteState, BadgeDesc, BadgeVariant, BannerDesc, BreadcrumbDropdownAnchor,
+    BreadcrumbDropdownItem, BreadcrumbDropdownLayout, ButtonDesc, ButtonSize, ButtonTokens,
     ButtonVariant, CalloutDesc, CalloutState, CardDesc, ChartDesc, ChartSeries, ChartState,
     CheckState, CheckboxDesc, CheckerboardDesc, ChromeCollapseConfig, ChromeCollapseInput,
     ChromeCollapsePhase, ChromeCollapseState, CodeBlockDesc, CodeBlockState, CodeEditorDesc,
