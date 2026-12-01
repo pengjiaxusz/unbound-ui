@@ -529,7 +529,7 @@ impl ControlCategory {
 }
 
 /// 基准对齐控件总数（WinUI 3 官方标准控件与变体）。
-pub const BASELINE_COUNT: usize = 71;
+pub const BASELINE_COUNT: usize = 78;
 
 /// 社区生态对齐控件总数（含 Windows Community Toolkit 与开源社区组件）。
 pub const COMMUNITY_COUNT: usize = 22;
@@ -538,7 +538,7 @@ pub const COMMUNITY_COUNT: usize = 22;
 pub const EXCLUSIVE_COUNT: usize = 45;
 
 /// 具备 WinUI 3 / 社区 8.x 原生真机参考配方覆盖的控件总数（Baseline 70 + Community 20）。
-pub const REFERENCE_BACKED_COUNT: usize = 90;
+pub const REFERENCE_BACKED_COUNT: usize = 97;
 
 /// 停留在 UWP 7.x 或无原生 WinUI 3 对应包的社区控件总数（`BladeView`、`OrbitView`）。
 pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 2;
@@ -630,6 +630,13 @@ impl WidgetCatalogId {
             | Self::Dock
             | Self::BladeView
             | Self::HeaderedContentControl
+            | Self::Grid
+            | Self::Canvas
+            | Self::RelativePanel
+            | Self::VariableSizedWrapGrid
+            | Self::Viewbox
+            | Self::ContentPresenter
+            | Self::TwoPaneView
             | Self::SettingsCard
             | Self::AspectRatioBox
             | Self::Divider
@@ -883,7 +890,14 @@ impl WidgetCatalogId {
             | Self::SplitPane
             | Self::TimelineTrack
             | Self::Viewport3D
-            | Self::Watermark => WidgetCapabilities::NONE,
+            | Self::Watermark
+            | Self::Grid
+            | Self::Canvas
+            | Self::RelativePanel
+            | Self::VariableSizedWrapGrid
+            | Self::Viewbox
+            | Self::ContentPresenter
+            | Self::TwoPaneView => WidgetCapabilities::NONE,
         }
     }
 
@@ -1041,7 +1055,14 @@ impl WidgetCatalogId {
             | Self::RefreshContainer
             | Self::TeachingTip
             | Self::AnnotatedScrollBar
-            | Self::ItemsView => ControlClass::Baseline,
+            | Self::ItemsView
+            | Self::Grid
+            | Self::Canvas
+            | Self::RelativePanel
+            | Self::VariableSizedWrapGrid
+            | Self::Viewbox
+            | Self::ContentPresenter
+            | Self::TwoPaneView => ControlClass::Baseline,
         }
     }
 
@@ -1210,7 +1231,14 @@ impl WidgetCatalogId {
             | Self::HeaderedContentControl
             | Self::ImageCropper
             | Self::SettingsCard
-            | Self::SettingsExpander => ParityCoverage::ReferenceBacked,
+            | Self::SettingsExpander
+            | Self::Grid
+            | Self::Canvas
+            | Self::RelativePanel
+            | Self::VariableSizedWrapGrid
+            | Self::Viewbox
+            | Self::ContentPresenter
+            | Self::TwoPaneView => ParityCoverage::ReferenceBacked,
         }
     }
 
@@ -1353,6 +1381,13 @@ impl WidgetCatalogId {
             Self::SettingsCard => "SettingsCard",
             Self::SettingsExpander => "SettingsExpander",
             Self::ImageCropper => "ImageCropper",
+            Self::Grid => "Grid",
+            Self::Canvas => "Canvas",
+            Self::RelativePanel => "RelativePanel",
+            Self::VariableSizedWrapGrid => "VariableSizedWrapGrid",
+            Self::Viewbox => "Viewbox",
+            Self::ContentPresenter => "ContentPresenter",
+            Self::TwoPaneView => "TwoPaneView",
         }
     }
 
@@ -1526,7 +1561,7 @@ pub struct ControlRoadmap;
 
 impl ControlRoadmap {
     /// T1 梯队规划数量（WinUI 3 官方 40 项）。
-    pub const T1_COUNT: usize = 40;
+    pub const T1_COUNT: usize = 32;
     /// T2 梯队规划数量（Windows Community Toolkit 38 项）。
     pub const T2_COUNT: usize = 38;
     /// T3 梯队规划数量（开源社区标杆 12 项）。
@@ -1542,14 +1577,6 @@ impl ControlRoadmap {
             category: ControlCategory::Navigation,
             tier: RoadmapTier::T1,
             summary: "WinAppSDK shell-fused title bar control with drag region and caption buttons.",
-        },
-        ControlRoadmapEntry {
-            id: "two-pane-view",
-            canonical_name: "TwoPaneView",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T1,
-            summary: "Adaptive dual-pane container switching between side-by-side and stacked layouts.",
         },
         ControlRoadmapEntry {
             id: "semantic-zoom",
@@ -1640,14 +1667,6 @@ impl ControlRoadmap {
             summary: "Windows App SDK experimental Cartesian line, area, and bar chart alignment.",
         },
         ControlRoadmapEntry {
-            id: "dropdown-button-parity",
-            canonical_name: "DropDownButton (Standalone Parity)",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::BasicInput,
-            tier: RoadmapTier::T1,
-            summary: "Standalone visual and reference-screenshot parity completion for pure dropdown button.",
-        },
-        ControlRoadmapEntry {
             id: "app-window",
             canonical_name: "AppWindow",
             origin: ControlOrigin::WinUi3Official,
@@ -1710,54 +1729,6 @@ impl ControlRoadmap {
             category: ControlCategory::CanvasGraphAndDevTools,
             tier: RoadmapTier::T1,
             summary: "Low-latency digital ink input processing and wet-to-dry stroke rendering surface.",
-        },
-        ControlRoadmapEntry {
-            id: "grid-panel",
-            canonical_name: "Grid",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T1,
-            summary: "Row-and-column star, auto, and fixed tabular layout panel with row and column spans.",
-        },
-        ControlRoadmapEntry {
-            id: "canvas-panel",
-            canonical_name: "Canvas",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T1,
-            summary: "Absolute coordinate positioning layout panel placing children by explicit left and top offsets.",
-        },
-        ControlRoadmapEntry {
-            id: "relative-panel",
-            canonical_name: "RelativePanel",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T1,
-            summary: "Constraint-based layout panel positioning siblings relative to panel edges or peer elements.",
-        },
-        ControlRoadmapEntry {
-            id: "variable-sized-wrap-grid",
-            canonical_name: "VariableSizedWrapGrid",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T1,
-            summary: "Grid layout panel wrapping variable-span tiles across sequential rows or columns.",
-        },
-        ControlRoadmapEntry {
-            id: "viewbox",
-            canonical_name: "Viewbox",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T1,
-            summary: "Scaling decorator stretching or uniformly fitting a single child element to available bounds.",
-        },
-        ControlRoadmapEntry {
-            id: "content-presenter",
-            canonical_name: "ContentPresenter",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T1,
-            summary: "Templated content host displaying arbitrary data via DataTemplate or direct UIElement children.",
         },
         ControlRoadmapEntry {
             id: "items-control",
@@ -2388,7 +2359,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 138);
+        assert_eq!(WidgetCatalogId::COUNT, 145);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,
@@ -2462,7 +2433,7 @@ mod tests {
     fn roadmap_contains_all_entries_across_t1_t2_t3() {
         use std::collections::BTreeSet;
 
-        assert_eq!(ControlRoadmap::COUNT, 90);
+        assert_eq!(ControlRoadmap::COUNT, 82);
         assert_eq!(
             ControlRoadmap::by_tier(RoadmapTier::T1).count(),
             ControlRoadmap::T1_COUNT

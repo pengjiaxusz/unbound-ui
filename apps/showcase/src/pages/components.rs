@@ -182,6 +182,13 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::Wrap
         | WidgetCatalogId::PropertyGrid
         | WidgetCatalogId::HeaderedContentControl
+        | WidgetCatalogId::Grid
+        | WidgetCatalogId::Canvas
+        | WidgetCatalogId::RelativePanel
+        | WidgetCatalogId::VariableSizedWrapGrid
+        | WidgetCatalogId::Viewbox
+        | WidgetCatalogId::ContentPresenter
+        | WidgetCatalogId::TwoPaneView
         | WidgetCatalogId::Divider => KNOBS_LAYOUT,
 
         WidgetCatalogId::TextBox
@@ -368,6 +375,19 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::HeaderedContentControl => "view.add(ui_key!(\"hcc\"), HeaderedContentDesc::new(rect, \"Appearance\"));",
         WidgetCatalogId::ImageCropper => "view.add(ui_key!(\"crop\"), ImageCropperDesc::new(rect));",
         WidgetCatalogId::Viewport3D => "view.add(ui_key!(\"vp3d\"), Viewport3DDesc::new(ViewportId::new(1)));",
+        WidgetCatalogId::Grid => "view.add(ui_key!(\"grid\"), GridDesc::new(rect, 3, 2));",
+        WidgetCatalogId::Canvas => "view.add(ui_key!(\"cnv\"), CanvasDesc::new(rect));",
+        WidgetCatalogId::RelativePanel => {
+            "view.add(ui_key!(\"rp\"), RelativePanelDesc::new(rect));"
+        }
+        WidgetCatalogId::VariableSizedWrapGrid => {
+            "view.add(ui_key!(\"vswg\"), VariableSizedWrapGridDesc::new(rect));"
+        }
+        WidgetCatalogId::Viewbox => "view.add(ui_key!(\"vb\"), ViewboxDesc::new(rect));",
+        WidgetCatalogId::ContentPresenter => {
+            "view.add(ui_key!(\"cp\"), ContentPresenterDesc::new(rect, \"Content\"));"
+        }
+        WidgetCatalogId::TwoPaneView => "view.add(ui_key!(\"tpv\"), TwoPaneViewDesc::new(rect));",
     }
 }
 
@@ -579,6 +599,13 @@ define_showcase_components! {
     HeaderedContentControl => "Headered content", "Shared header strip above a content region.", 280.0,
     ImageCropper => "Image cropper", "Crop frame with eight resize handles and corner scrim.", 340.0,
     Viewport3D => "Viewport 3D", "Interactive 3D render viewport with orbit, pan, and zoom gestures.", 320.0,
+    Grid => "Grid", "Row-and-column layout panel with star and fixed tracks.", 280.0,
+    Canvas => "Canvas", "Absolute-coordinate panel positioning children by x/y.", 280.0,
+    RelativePanel => "RelativePanel", "Constraint panel aligning children to siblings.", 280.0,
+    VariableSizedWrapGrid => "VariableSizedWrapGrid", "Tile grid with multi-cell spans.", 300.0,
+    Viewbox => "Viewbox", "Scaling container fitting a single child to bounds.", 260.0,
+    ContentPresenter => "ContentPresenter", "Content host with padding and alignment.", 260.0,
+    TwoPaneView => "TwoPaneView", "Adaptive dual-pane layout for wide and tall views.", 320.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -730,6 +757,13 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::HeaderedContentControl => "带标题内容容器 (Headered Content)",
         WidgetCatalogId::ImageCropper => "图像裁剪器 (Image Cropper)",
         WidgetCatalogId::Viewport3D => "3D 视口 (Viewport 3D)",
+        WidgetCatalogId::Grid => "网格面板 (Grid)",
+        WidgetCatalogId::Canvas => "绝对画布 (Canvas)",
+        WidgetCatalogId::RelativePanel => "相对定位面板 (RelativePanel)",
+        WidgetCatalogId::VariableSizedWrapGrid => "可变尺寸换行网格 (VariableSizedWrapGrid)",
+        WidgetCatalogId::Viewbox => "缩放视图盒 (Viewbox)",
+        WidgetCatalogId::ContentPresenter => "内容呈现器 (ContentPresenter)",
+        WidgetCatalogId::TwoPaneView => "双窗格视图 (TwoPaneView)",
     }
 }
 
@@ -890,6 +924,13 @@ pub const fn component_description_localized(
         WidgetCatalogId::HeaderedContentControl => "内容区域上方带共享标题条的组合容器。",
         WidgetCatalogId::ImageCropper => "带八个缩放手柄与四角遮罩的图像裁剪框。",
         WidgetCatalogId::Viewport3D => "支持轨道旋转、平移与滚轮缩放手势的交互式 3D 渲染视口。",
+        WidgetCatalogId::Grid => "支持比例星号与固定轨道的行列网格布局面板。",
+        WidgetCatalogId::Canvas => "按绝对 X/Y 坐标定位子元素的自由画布布局面板。",
+        WidgetCatalogId::RelativePanel => "依据兄弟节点与容器边缘约束排布子元素的相对布局面板。",
+        WidgetCatalogId::VariableSizedWrapGrid => "支持条目跨多行多列排布的自适应换行瓦片网格。",
+        WidgetCatalogId::Viewbox => "将单个子元素按比例缩放或拉伸以适配容器边界的视图盒。",
+        WidgetCatalogId::ContentPresenter => "带内边距与对齐控制的内容模板承载呈现器。",
+        WidgetCatalogId::TwoPaneView => "可根据可用空间在宽屏与竖屏模式间自适应切换的双窗格布局。",
     }
 }
 
@@ -1040,6 +1081,15 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::Viewport3D => {
             "3D视口 三维视图 渲染视口 轨道相机 viewport 3d orbit pan zoom"
         }
+        WidgetCatalogId::Grid => "网格面板 行列布局 表格布局 grid panel layout",
+        WidgetCatalogId::Canvas => "绝对画布 坐标定位 自由布局 canvas absolute layout",
+        WidgetCatalogId::RelativePanel => "相对定位面板 约束布局 锚点排布 relative panel layout",
+        WidgetCatalogId::VariableSizedWrapGrid => {
+            "可变尺寸换行网格 跨行跨列 瓦片网格 variable sized wrap grid"
+        }
+        WidgetCatalogId::Viewbox => "缩放视图盒 等比缩放 自适应容器 viewbox scale stretch",
+        WidgetCatalogId::ContentPresenter => "内容呈现器 内容宿主 模板承载 content presenter host",
+        WidgetCatalogId::TwoPaneView => "双窗格视图 自适应分栏 宽屏竖屏 two pane view dual pane",
     }
 }
 

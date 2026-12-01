@@ -4476,6 +4476,39 @@ where
             out.focusable = !state.disabled;
             out
         }
+        WidgetCatalogId::Grid => {
+            let desc = crate::grid_panel::GridPanelDesc::default_parity(rect);
+            crate::grid_panel::emit_grid_panel_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::Canvas => {
+            let desc = crate::canvas_panel::CanvasPanelDesc::default_parity(rect);
+            crate::canvas_panel::emit_canvas_panel_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::RelativePanel => {
+            let desc = crate::relative_panel::RelativePanelDesc::default_parity(rect);
+            crate::relative_panel::emit_relative_panel_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::VariableSizedWrapGrid => {
+            let desc =
+                crate::variable_sized_wrap_grid::VariableSizedWrapGridDesc::default_parity(rect);
+            crate::variable_sized_wrap_grid::emit_variable_sized_wrap_grid_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::Viewbox => {
+            let desc = crate::viewbox::ViewboxDesc::default_parity(rect);
+            crate::viewbox::emit_viewbox_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::ContentPresenter => {
+            let desc = crate::content_presenter::ContentPresenterDesc::default_parity(rect);
+            crate::content_presenter::emit_content_presenter_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::TwoPaneView => {
+            let desc = crate::two_pane_view::TwoPaneViewDesc::default_parity(rect);
+            crate::two_pane_view::emit_two_pane_view_with_shaper(node, &desc, state, &mut shape)
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));
