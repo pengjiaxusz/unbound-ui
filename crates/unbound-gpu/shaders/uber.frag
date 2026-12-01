@@ -68,9 +68,9 @@ float glyph_alpha(float a, bool light_text) {
     // WinUI 3（Direct2D / DirectWrite 灰度抗锯齿）采用伽马校正线性混合，
     // 实测 TextParity 24 用例中旧系数（浅底 k=0.8、深底 pow 1.15）导致
     // 浅底墨量偏粗 13%–57%、深底偏细 2%–13%。
-    // 收敛至浅底 k=0.30、深底 pow 0.92，使浅/深双主题墨量比同时贴近 1.00。
+    // 收敛至浅底 k=0.55、深底 pow 1.05，使浅/深双主题墨量比同时贴近 1.00。
     // 曲线只在这一处施加，避免与图集构建叠加放大圆角切点边缘。
-    return light_text ? pow(c, 0.92) : c + 0.30 * c * (1.0 - c);
+    return light_text ? pow(c, 1.05) : c + 0.55 * c * (1.0 - c);
 }
 
 void main() {

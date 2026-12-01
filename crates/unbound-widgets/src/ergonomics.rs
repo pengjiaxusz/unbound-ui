@@ -248,9 +248,9 @@ impl TextCtx<'_> {
                         || f.eq_ignore_ascii_case("Segoe MDL2 Assets")
                 });
                 let bias = if is_symbol {
-                    1.0
+                    0.0
                 } else {
-                    (size * 0.14).max(1.0)
+                    (size * 0.14 - 1.0).max(0.0)
                 };
                 rect.origin.y + ((rect.height() - logical_h) * 0.5).max(0.0) - bias
             }
