@@ -1684,17 +1684,17 @@ pub fn build_auto_scroll_anchor_output(anchor: Vec2, axes: AutoScrollAxes, z: u1
     let mut payloads = Vec::with_capacity(8);
 
     // 外层半透明圆环背景与边框阴影
-    primitives.push(primitive::outlined(
+    primitives.push(crate::primitive::outlined(
         rect,
         r,
-        Token::SURFACE_OVERLAY,
-        Token::BORDER_DEFAULT,
+        Token::OVERLAY_BG,
+        Token::CARD_BORDER,
         1.0,
         8.0,
         z,
     ));
     // 中心原点圆点
-    primitives.push(primitive::surface(
+    primitives.push(crate::primitive::surface(
         dot_rect,
         dot_r,
         Token::TEXT_PRIMARY,
@@ -1709,7 +1709,7 @@ pub fn build_auto_scroll_anchor_output(anchor: Vec2, axes: AutoScrollAxes, z: u1
 
     if axes.vertical {
         // 北向箭头
-        primitive::curve_stroke(
+        crate::primitive::curve_stroke(
             [anchor.x - wing_span, anchor.y - wing_back],
             [anchor.x, anchor.y - tip_dist],
             stroke,
@@ -1718,7 +1718,7 @@ pub fn build_auto_scroll_anchor_output(anchor: Vec2, axes: AutoScrollAxes, z: u1
             &mut primitives,
             &mut payloads,
         );
-        primitive::curve_stroke(
+        crate::primitive::curve_stroke(
             [anchor.x, anchor.y - tip_dist],
             [anchor.x + wing_span, anchor.y - wing_back],
             stroke,
@@ -1728,7 +1728,7 @@ pub fn build_auto_scroll_anchor_output(anchor: Vec2, axes: AutoScrollAxes, z: u1
             &mut payloads,
         );
         // 南向箭头
-        primitive::curve_stroke(
+        crate::primitive::curve_stroke(
             [anchor.x - wing_span, anchor.y + wing_back],
             [anchor.x, anchor.y + tip_dist],
             stroke,
@@ -1737,7 +1737,7 @@ pub fn build_auto_scroll_anchor_output(anchor: Vec2, axes: AutoScrollAxes, z: u1
             &mut primitives,
             &mut payloads,
         );
-        primitive::curve_stroke(
+        crate::primitive::curve_stroke(
             [anchor.x, anchor.y + tip_dist],
             [anchor.x + wing_span, anchor.y + wing_back],
             stroke,
@@ -1750,7 +1750,7 @@ pub fn build_auto_scroll_anchor_output(anchor: Vec2, axes: AutoScrollAxes, z: u1
 
     if axes.horizontal {
         // 西向箭头
-        primitive::curve_stroke(
+        crate::primitive::curve_stroke(
             [anchor.x - wing_back, anchor.y - wing_span],
             [anchor.x - tip_dist, anchor.y],
             stroke,
@@ -1759,7 +1759,7 @@ pub fn build_auto_scroll_anchor_output(anchor: Vec2, axes: AutoScrollAxes, z: u1
             &mut primitives,
             &mut payloads,
         );
-        primitive::curve_stroke(
+        crate::primitive::curve_stroke(
             [anchor.x - tip_dist, anchor.y],
             [anchor.x - wing_back, anchor.y + wing_span],
             stroke,
@@ -1769,7 +1769,7 @@ pub fn build_auto_scroll_anchor_output(anchor: Vec2, axes: AutoScrollAxes, z: u1
             &mut payloads,
         );
         // 东向箭头
-        primitive::curve_stroke(
+        crate::primitive::curve_stroke(
             [anchor.x + wing_back, anchor.y - wing_span],
             [anchor.x + tip_dist, anchor.y],
             stroke,
@@ -1778,7 +1778,7 @@ pub fn build_auto_scroll_anchor_output(anchor: Vec2, axes: AutoScrollAxes, z: u1
             &mut primitives,
             &mut payloads,
         );
-        primitive::curve_stroke(
+        crate::primitive::curve_stroke(
             [anchor.x + tip_dist, anchor.y],
             [anchor.x + wing_back, anchor.y + wing_span],
             stroke,
