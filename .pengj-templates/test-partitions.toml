@@ -1,0 +1,101 @@
+# PENGJ_TEMPLATE_START
+# .pengj-templates/test-partitions.toml —— 声明式测试分区（本机与 CI 唯一事实源）
+#
+# 【本块由模板托管】update 只替换 START/END 之间的说明，块以下的配置归项目所有，永不被覆盖。
+#
+# 工作方式：
+#   - 本机：`just test-part <分区名>` / `just test-affected` / `just list-partitions`
+#   - CI：`pengj-templates-cli test-part plan --format gha-matrix` 读取 `Cargo.toml` 反向依赖图，
+#     自动计算受影响分区并以并行矩阵调度。
+#   - 零配置默认：下方若未声明任何 `[[partition]]`，所有非排除工作区包自动归入单个 `default` 分区。
+#   - 新增兜底：未在下方显式登记的新 crate 会自动归入 `fallback_partition` 并输出告警，防止漏测。
+#
+# 每个 `[[partition]]` 可用字段：
+#   name              —— 分区唯一标识（同步显示在 CI job 名中）
+#   description       —— 可选说明
+#   packages          —— 本分区包含的 Cargo 包名列表
+#   features          —— 可选，通过 `--features` 透传的特性列表
+#   prebuild_packages —— 可选，测试前需 `cargo build -p` 预构建的包（如 cdylib）
+#   probe             —— 可选，前置探针 `{ package = "...", test = "..." }`
+#   apt_packages      —— 可选，Linux CI 仅在本分区按需安装的 apt 系统包（如 Mesa / Vulkan）
+#   env               —— 可选，本分区运行期注入的环境变量表
+# PENGJ_TEMPLATE_END
+
+# 从 nextest 中排除的包：gallery 为零测试演示二进制；app-guest 为 cdylib，由 app 分区 prebuild_packages 预构建
+exclude_from_tests = ["gallery", "app-guest"]
+
+# 改动命中以下路径时强制全量跑完所有分区
+full_run_paths = [
+    "Cargo.toml",
+    "Cargo.lock",
+    ".cargo/",
+    ".config/nextest.toml",
+    ".pengj-templates/test-partitions.toml",
+    ".github/workflows/ci.yml",
+]
+
+# 新增未登记工作区 crate 自动兜底归入 foundation 并输出告警，防止静默漏测
+fallback_partition = "foundation"
+
+[[partition]]
+name = "foundation"
+description = "Core pure-CPU foundational crates (math, abi, asset, graph, workspace, backdrop, vector, canvas, theme, world, a11y, anim, host, kpi, uipi-probe)"
+packages = [
+    "unbound-math",
+    "unbound-abi",
+    "unbound-asset",
+    "unbound-graph",
+    "unbound-workspace",
+    "unbound-backdrop",
+    "unbound-vector",
+    "unbound-canvas",
+    "unbound-theme",
+    "unbound-world",
+    "unbound-a11y",
+    "unbound-anim",
+    "unbound-host",
+    "unbound-kpi",
+    "uipi-probe",
+]
+
+[[partition]]
+name = "engine"
+description = "Pure-CPU engine subsystem crates (input, layout, text, headless, platform)"
+packages = [
+    "unbound-input",
+    "unbound-layout",
+    "unbound-text",
+    "unbound-headless",
+    "unbound-platform",
+]
+features = ["unbound-text/backend-swash"]
+
+[[partition]]
+name = "gpu"
+description = "Vulkan GPU renderer and Lavapipe headless device routing"
+packages = ["unbound-gpu"]
+probe = { package = "unbound-gpu", test = "vulkan_probe" }
+apt_packages = ["mesa-vulkan-drivers", "libvulkan1"]
+
+[partition.env]
+UNBOUND_L3_REQUIRED = "1"
+
+[[partition]]
+name = "widgets"
+description = "Widget library and catalog verification suite"
+packages = ["unbound-widgets"]
+
+[[partition]]
+name = "app"
+description = "Application runtime, L3 offscreen harness, showcase unit tests and agent crate"
+packages = [
+    "unbound-app",
+    "showcase",
+    "unbound-agent",
+]
+features = ["unbound-app/offscreen-test"]
+prebuild_packages = ["app-guest"]
+apt_packages = ["mesa-vulkan-drivers", "libvulkan1"]
+
+[partition.env]
+UNBOUND_L3_REQUIRED = "1"
