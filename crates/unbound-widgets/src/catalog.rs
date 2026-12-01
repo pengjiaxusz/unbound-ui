@@ -4668,6 +4668,13 @@ where
             let desc = crate::chart_wasdk::ChartWasdkDesc::default_parity(rect);
             crate::chart_wasdk::emit_chart_wasdk_with_shaper(node, &desc, state, &mut shape)
         }
+        WidgetCatalogId::MarkdownTextBlock => {
+            let desc = crate::markdown_text_block::MarkdownTextBlockDesc::new(rect);
+            let md_state = crate::markdown_text_block::MarkdownTextBlockState::from_markdown(
+                "# Heading\n\nBody text with **bold**.",
+            );
+            crate::markdown_text_block::emit_markdown_text_block(node, &desc, &md_state, state, &[])
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));

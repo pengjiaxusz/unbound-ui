@@ -532,13 +532,13 @@ impl ControlCategory {
 pub const BASELINE_COUNT: usize = 110;
 
 /// 社区生态对齐控件总数（含 Windows Community Toolkit 与开源社区组件）。
-pub const COMMUNITY_COUNT: usize = 22;
+pub const COMMUNITY_COUNT: usize = 23;
 
 /// Unbound 自有独有控件总数。
 pub const EXCLUSIVE_COUNT: usize = 45;
 
 /// 具备 WinUI 3 / 社区 8.x 原生真机参考配方覆盖的控件总数（Baseline 70 + Community 20）。
-pub const REFERENCE_BACKED_COUNT: usize = 118;
+pub const REFERENCE_BACKED_COUNT: usize = 119;
 
 /// 停留在 UWP 7.x 或无原生 WinUI 3 对应包的社区控件总数（`BladeView`、`OrbitView`）。
 pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 7;
@@ -599,7 +599,8 @@ impl WidgetCatalogId {
             | Self::Transfer
             | Self::FileDrop
             | Self::TextBlock
-            | Self::RichTextBlockOverflow => ControlCategory::TextAndForm,
+            | Self::RichTextBlockOverflow
+            | Self::MarkdownTextBlock => ControlCategory::TextAndForm,
             Self::DatePicker
             | Self::CalendarDatePicker
             | Self::CalendarView
@@ -961,7 +962,8 @@ impl WidgetCatalogId {
             | Self::InkCanvas
             | Self::InkPresenter
             | Self::TableViewWasdk
-            | Self::ChartWasdk => WidgetCapabilities::NONE,
+            | Self::ChartWasdk
+            | Self::MarkdownTextBlock => WidgetCapabilities::NONE,
         }
     }
 
@@ -999,7 +1001,8 @@ impl WidgetCatalogId {
             | Self::HeaderedContentControl
             | Self::ImageCropper
             | Self::SettingsCard
-            | Self::SettingsExpander => ControlClass::Community,
+            | Self::SettingsExpander
+            | Self::MarkdownTextBlock => ControlClass::Community,
 
             // Unbound 自有独有控件。
             Self::NodeGraph
@@ -1366,7 +1369,8 @@ impl WidgetCatalogId {
             | Self::MediaPlayerElement
             | Self::AnimatedIcon
             | Self::AnimatedVisualPlayer
-            | Self::ParallaxView => ParityCoverage::ReferenceBacked,
+            | Self::ParallaxView
+            | Self::MarkdownTextBlock => ParityCoverage::ReferenceBacked,
         }
     }
 
@@ -1548,6 +1552,7 @@ impl WidgetCatalogId {
             Self::InkPresenter => "InkPresenter",
             Self::TableViewWasdk => "TableView (WASDK Experimental)",
             Self::ChartWasdk => "Chart (WASDK Experimental)",
+            Self::MarkdownTextBlock => "MarkdownTextBlock",
         }
     }
 
@@ -1723,7 +1728,7 @@ impl ControlRoadmap {
     /// T1 梯队规划数量（WinUI 3 官方 40 项）。
     pub const T1_COUNT: usize = 0;
     /// T2 梯队规划数量（Windows Community Toolkit 38 项）。
-    pub const T2_COUNT: usize = 38;
+    pub const T2_COUNT: usize = 37;
     /// T3 梯队规划数量（开源社区标杆 12 项）。
     pub const T3_COUNT: usize = 12;
 
@@ -1731,14 +1736,6 @@ impl ControlRoadmap {
     pub const ALL: &'static [ControlRoadmapEntry] = &[
         // T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件（40 项）
         // T2 · Windows Community Toolkit 8.x & Labs（38 项）
-        ControlRoadmapEntry {
-            id: "markdown-text-block",
-            canonical_name: "MarkdownTextBlock",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::TextAndForm,
-            tier: RoadmapTier::T2,
-            summary: "Native rich text block rendering Markdown headings, code blocks, quotes, and links.",
-        },
         ControlRoadmapEntry {
             id: "rich-suggest-box",
             canonical_name: "RichSuggestBox",
@@ -2263,7 +2260,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 177);
+        assert_eq!(WidgetCatalogId::COUNT, 178);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,
@@ -2337,7 +2334,7 @@ mod tests {
     fn roadmap_contains_all_entries_across_t1_t2_t3() {
         use std::collections::BTreeSet;
 
-        assert_eq!(ControlRoadmap::COUNT, 50);
+        assert_eq!(ControlRoadmap::COUNT, 49);
         assert_eq!(
             ControlRoadmap::by_tier(RoadmapTier::T1).count(),
             ControlRoadmap::T1_COUNT

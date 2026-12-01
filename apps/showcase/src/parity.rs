@@ -43,7 +43,7 @@ use crate::theme;
 /// 前 6 个是首批试点，其后 12 个为「基础输入与文本类」批次，再后 28 个为
 /// 「导航、浮层、集合与日期类」批次，后续包含补齐与扩展控件。
 /// 控件名统一使用 WinUI 3 官方规范名。
-pub const SUPPORTED_CONTROLS: [&str; 114] = [
+pub const SUPPORTED_CONTROLS: [&str; 115] = [
     // 首批试点（6）
     "Button",
     "CheckBox",
@@ -171,6 +171,8 @@ pub const SUPPORTED_CONTROLS: [&str; 114] = [
     "AnimatedIcon",
     "AnimatedVisualPlayer",
     "ParallaxView",
+    // T2 社区补齐：MarkdownTextBlock
+    "MarkdownTextBlock",
     // 第十四批：纯文本渲染对齐基准套件
     "TextParity",
 ];
@@ -4262,6 +4264,19 @@ fn emit_case(
                     shape_at(text_ctx, t, o, s)
                 });
             push(scene, out);
+            target.size
+        }
+        "MarkdownTextBlock" => {
+            // Mirror: 240x88, Markdown "# Heading\n\nBody text with **bold**."
+            let target = Rect::new(rect.origin.x, rect.origin.y, 240.0, 88.0);
+            let desc = unbound_widgets::MarkdownTextBlockDesc::new(target);
+            let md_state = unbound_widgets::MarkdownTextBlockState::from_markdown(
+                "# Heading\n\nBody text with **bold**.",
+            );
+            push(
+                scene,
+                unbound_widgets::emit_markdown_text_block(NODE, &desc, &md_state, control, &[]),
+            );
             target.size
         }
         other => return Err(format!("unimplemented parity control: {other}")),
