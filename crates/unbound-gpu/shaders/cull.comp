@@ -58,10 +58,11 @@ void main() {
 
     vec2 lo = vec2(-pad);
     vec2 hi = p.size + vec2(pad);
-    vec2 c0 = origin_rel + (m * vec2(lo.x, lo.y) + trans);
-    vec2 c1 = origin_rel + (m * vec2(hi.x, lo.y) + trans);
-    vec2 c2 = origin_rel + (m * vec2(lo.x, hi.y) + trans);
-    vec2 c3 = origin_rel + (m * vec2(hi.x, hi.y) + trans);
+    vec2 eff_origin = m * origin_rel + trans;
+    vec2 c0 = eff_origin + m * vec2(lo.x, lo.y);
+    vec2 c1 = eff_origin + m * vec2(hi.x, lo.y);
+    vec2 c2 = eff_origin + m * vec2(lo.x, hi.y);
+    vec2 c3 = eff_origin + m * vec2(hi.x, hi.y);
 
     float scale = pc.camera_zoom * pc.dpi_scale;
     vec2 half_vp = pc.viewport_size * 0.5;

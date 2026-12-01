@@ -60,7 +60,6 @@ use unbound_world::{NodeId, UiWorld};
 
 pub mod appearance;
 pub mod assets;
-mod auto_scroll_cursor;
 pub mod backdrop;
 pub mod bc7_assets;
 pub mod clock;
@@ -2721,6 +2720,10 @@ pub enum WidgetSpec {
         bounds_hint: Option<Vec2>,
         clip: bool,
     },
+    /// 开启容器裁剪作用域（由 `NodeFlags::CLIP` 触发）。
+    ClipScopeBegin { radii: [f32; 4] },
+    /// 关闭容器裁剪作用域。
+    ClipScopeEnd,
     /// 开启滚动裁剪与平移作用域。
     ScrollScopeBegin {
         scroll_key: u64,
@@ -3617,6 +3620,7 @@ impl<'a> ViewBuilder<'a> {
         } else {
             self.z_base
         };
+        let has_clip = desc.has(NodeFlags::CLIP);
         let has_transform = raw_transform_to_affine(desc.transform).is_some();
         let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
         if has_transform {
@@ -3666,12 +3670,28 @@ impl<'a> ViewBuilder<'a> {
                 z_base: next_z_base,
             });
         }
+        if has_clip {
+            self.pending.push(PendingWidget {
+                key: 0,
+                node,
+                spec: WidgetSpec::ClipScopeBegin { radii: desc.radius },
+                z_base: next_z_base,
+            });
+        }
         let parent = core::mem::replace(&mut self.parent, node);
         let prev_depth = self.depth;
         let prev_z_base = self.z_base;
         self.depth = self.depth.saturating_add(1);
         self.z_base = next_z_base;
         build(self);
+        if has_clip {
+            self.pending.push(PendingWidget {
+                key: 0,
+                node,
+                spec: WidgetSpec::ClipScopeEnd,
+                z_base: next_z_base,
+            });
+        }
         if has_transform {
             self.pending.push(PendingWidget {
                 key: 0,
@@ -3862,6 +3882,8 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::RichTextLine(_)
             | WidgetSpec::BoxSurface { .. }
             | WidgetSpec::InteractiveHit { .. }
+            | WidgetSpec::ClipScopeBegin { .. }
+            | WidgetSpec::ClipScopeEnd
             | WidgetSpec::ScrollScopeBegin { .. }
             | WidgetSpec::ScrollScopeEnd
             | WidgetSpec::TransformScopeBegin { .. }
@@ -5474,9 +5496,14 @@ impl<'a> ViewBuilder<'a> {
         desc: unbound_widgets::CardDesc,
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
+        let width_dim = if desc.rect.width() > 0.0 && desc.rect.width().is_finite() {
+            Dim::px(desc.rect.width())
+        } else {
+            Dim::percent(100.0)
+        };
         let mut node_desc = RawNodeDesc::container()
             .column()
-            .width(Dim::percent(100.0))
+            .width(width_dim)
             .padding(unbound_abi::Edges::all(16.0))
             .gap(10.0)
             .radius(
@@ -6702,23 +6729,6 @@ struct ActiveContextMenu {
 /// 负责事件归约与场景 diff 的应用运行时。
 type KeymapOverridesCallback = Box<dyn FnMut(&KeymapOverrides)>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AutoScrollMode {
-    PendingMiddleDown,
-    HoldDrag,
-    ClickLocked,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct AutoScrollSession {
-    scroll_key: u64,
-    anchor: Vec2,
-    pointer: Vec2,
-    axes: unbound_widgets::AutoScrollAxes,
-    mode: AutoScrollMode,
-    direction: unbound_widgets::AutoScrollDirection,
-}
-
 pub struct AppRuntime<A: Application> {
     app: A,
     state: A::State,
@@ -6782,10 +6792,6 @@ pub struct AppRuntime<A: Application> {
     overlays: OverlayManager,
     window_content_overlay: WindowContentOverlayState,
     scroll_regions: Vec<(u64, Rect, Vec2, bool)>,
-    auto_scroll: Option<AutoScrollSession>,
-    auto_scroll_disabled: FxHashSet<u64>,
-    suppress_pointer_up_button: Option<PointerButton>,
-    last_pointer_down_stopped: bool,
     last_pointer_down_target: Option<u64>,
     /// 当前正在拖拽的分割面板控件键（在 `PointerDown` 命中分隔条或子热区时建立，避免 `Drag` 不冒泡导致丢失）。
     active_split_drag: Option<u64>,
@@ -6909,10 +6915,6 @@ impl<A: Application> AppRuntime<A> {
             overlays: OverlayManager::new(),
             window_content_overlay: WindowContentOverlayState::new(),
             scroll_regions: Vec::new(),
-            auto_scroll: None,
-            auto_scroll_disabled: FxHashSet::default(),
-            suppress_pointer_up_button: None,
-            last_pointer_down_stopped: false,
             last_pointer_down_target: None,
             active_split_drag: None,
             suppress_context_menu_on_up: false,
@@ -7243,19 +7245,10 @@ impl<A: Application> AppRuntime<A> {
     /// 距离下一个定时器触发的剩余时间，供 host 的 `ControlFlow` 使用。
     #[must_use]
     pub fn next_wake_in(&self) -> Option<Duration> {
-        let timer_wake = self
-            .timers
-            .next_deadline_ms()
-            .map(|deadline| Duration::from_millis(deadline.saturating_sub(self.now_ms())));
-        let auto_scroll_wake = self
-            .is_auto_scrolling_moving()
-            .then_some(Duration::from_millis(8));
-        match (timer_wake, auto_scroll_wake) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        let deadline = self.timers.next_deadline_ms()?;
+        Some(Duration::from_millis(
+            deadline.saturating_sub(self.now_ms()),
+        ))
     }
 
     /// 归约后台任务投递的所有结果。
@@ -7773,21 +7766,6 @@ impl<A: Application> AppRuntime<A> {
     /// 移动指针，产生悬停 / 移动事件。
     pub fn pointer_move(&mut self, pos: Vec2) -> DirtyFlags {
         self.ctx.pointer = pos;
-        if let Some(session) = self.auto_scroll.as_mut() {
-            session.pointer = pos;
-            if session.mode == AutoScrollMode::PendingMiddleDown
-                && (pos - session.anchor).length() >= unbound_widgets::AUTO_SCROLL_DRAG_THRESHOLD
-            {
-                session.mode = AutoScrollMode::HoldDrag;
-            }
-            let (_, dir) =
-                unbound_widgets::compute_auto_scroll_velocity(pos - session.anchor, session.axes);
-            session.direction = dir;
-            self.ctx.hovered = None;
-            self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(session.axes, dir);
-            self.mark(DirtyFlags::PAINT);
-            return DirtyFlags::PAINT;
-        }
         let mut flags = DirtyFlags::PAINT;
         if self.viewport_3d_tracker.active_viewport().is_some() {
             if let Some(gesture_event) = self.viewport_3d_tracker.on_pointer_move(pos, 1.0) {
@@ -7866,12 +7844,6 @@ impl<A: Application> AppRuntime<A> {
 
     /// 按下 `button`。
     pub fn pointer_down(&mut self, pos: Vec2, button: PointerButton) -> DirtyFlags {
-        if self.auto_scroll.is_some() {
-            self.ctx.pointer = pos;
-            self.suppress_pointer_up_button = Some(button);
-            self.exit_auto_scroll();
-            return DirtyFlags::PAINT;
-        }
         let mut flags = DirtyFlags::NONE;
         if self.dismiss_managed_tooltip(false) {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -7914,41 +7886,7 @@ impl<A: Application> AppRuntime<A> {
         }
         let event = self.router.pointer_down_button(pos, button, self.time);
         self.ctx.pointer = pos;
-        self.last_pointer_down_stopped = false;
         flags = flags.merge(event.map_or(DirtyFlags::NONE, |event| self.reduce_pointer(event)));
-        if button == PointerButton::Middle && !self.last_pointer_down_stopped {
-            let tab_close_claimed = self
-                .router
-                .pick(pos)
-                .is_some_and(|hit| self.resolve_tab_middle_close_target(hit.node).is_some());
-            let viewport_3d_claimed = self.viewport_3d_tracker.active_viewport().is_some();
-            if !tab_close_claimed && !viewport_3d_claimed {
-                if let Some((scroll_key, _, _, _, axes)) = self.find_auto_scroll_target(pos) {
-                    let _ = self.router.cancel();
-                    if let Some(leave_event) = self.local_hover.clear() {
-                        flags = flags.merge(self.dispatch(leave_event));
-                    }
-                    self.last_pointer_down_target = None;
-                    self.last_pointer_down_path.clear();
-                    self.auto_scroll = Some(AutoScrollSession {
-                        scroll_key,
-                        anchor: pos,
-                        pointer: pos,
-                        axes,
-                        mode: AutoScrollMode::PendingMiddleDown,
-                        direction: unbound_widgets::AutoScrollDirection::Center,
-                    });
-                    self.ctx.hovered = None;
-                    self.ctx.pressed = None;
-                    self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(
-                        axes,
-                        unbound_widgets::AutoScrollDirection::Center,
-                    );
-                    self.mark(flags.merge(DirtyFlags::PAINT));
-                    return flags.merge(DirtyFlags::PAINT);
-                }
-            }
-        }
         if !self.shortcut_engine.bindings().is_empty()
             && !self.ctx.ime_preedit_active
             && self.router.pick(pos).is_none()
@@ -7978,35 +7916,6 @@ impl<A: Application> AppRuntime<A> {
 
     /// 释放 `button`。
     pub fn pointer_up(&mut self, pos: Vec2, button: PointerButton) -> DirtyFlags {
-        if self.suppress_pointer_up_button == Some(button) {
-            self.suppress_pointer_up_button = None;
-            self.ctx.pointer = pos;
-            return DirtyFlags::NONE;
-        }
-        if let Some(session) = self.auto_scroll.as_mut() {
-            self.ctx.pointer = pos;
-            session.pointer = pos;
-            if session.mode == AutoScrollMode::PendingMiddleDown && button == PointerButton::Middle
-            {
-                session.mode = AutoScrollMode::ClickLocked;
-                let (_, dir) = unbound_widgets::compute_auto_scroll_velocity(
-                    pos - session.anchor,
-                    session.axes,
-                );
-                session.direction = dir;
-                self.ctx.hovered = None;
-                self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(session.axes, dir);
-                self.mark(DirtyFlags::PAINT);
-                return DirtyFlags::PAINT;
-            }
-            if (session.mode == AutoScrollMode::HoldDrag && button == PointerButton::Middle)
-                || session.mode == AutoScrollMode::ClickLocked
-            {
-                self.exit_auto_scroll();
-                return DirtyFlags::PAINT;
-            }
-            return DirtyFlags::NONE;
-        }
         let _ = self.viewport_3d_tracker.on_pointer_up(button);
         let events = self.router.pointer_up_button(pos, button, self.time);
         self.ctx.pointer = pos;
@@ -8054,8 +7963,6 @@ impl<A: Application> AppRuntime<A> {
     /// 下一次 `pointer_up` 绝不能把被放弃的按下变成一次激活。
     ///
     pub fn cancel_pointer(&mut self) -> DirtyFlags {
-        self.suppress_pointer_up_button = None;
-        self.exit_auto_scroll();
         self.viewport_3d_tracker.on_capture_lost();
         let _ = self.router.cancel();
         self.sync_router_context();
@@ -8076,9 +7983,6 @@ impl<A: Application> AppRuntime<A> {
     ///
     ///
     pub fn wheel(&mut self, pos: Vec2, delta: Vec2) -> DirtyFlags {
-        if self.auto_scroll.is_some() {
-            return DirtyFlags::NONE;
-        }
         let mut scroll_dirty = DirtyFlags::NONE;
         if self.dismiss_managed_tooltip(false) {
             scroll_dirty = scroll_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -8299,10 +8203,6 @@ impl<A: Application> AppRuntime<A> {
             self.toggle_inspector();
             return DirtyFlags::PAINT;
         }
-        if pressed && key == AppKey::Escape && self.auto_scroll.is_some() {
-            self.exit_auto_scroll();
-            return DirtyFlags::PAINT;
-        }
 
         // 先沿当前聚焦节点的逻辑父链冒泡；若某一级消费并返回 `Propagation::Stop`，
         // 则不再交由外层覆盖层 Escape、焦点导航或全局快捷键兜底截胡。
@@ -8456,7 +8356,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        if !dispatched_to_app {
+        if !dispatched_to_app && (!occludes_workspace || focused_in_portal) {
             flags = self
                 .dispatch(AppEvent::Key {
                     key,
@@ -8643,53 +8543,6 @@ impl<A: Application> AppRuntime<A> {
             if self.ctx.scale_osd_remaining == 0.0 {
                 self.force_rebuild = true;
                 self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
-            }
-        }
-        if let Some(session) = self.auto_scroll {
-            let found = self
-                .scroll_regions
-                .iter()
-                .rev()
-                .find(|(k, _, _, _)| *k == session.scroll_key)
-                .copied();
-            let mut keep_active = false;
-            if let Some((scroll_key, viewport_rect, content_size, vertical)) = found {
-                let mut desc = unbound_widgets::ScrollViewDesc::new(viewport_rect, content_size);
-                desc.axis = if vertical {
-                    unbound_widgets::ScrollAxis::Vertical
-                } else {
-                    unbound_widgets::ScrollAxis::Horizontal
-                };
-                let axes = unbound_widgets::AutoScrollAxes::from_desc(&desc);
-                if axes.any() && !self.auto_scroll_disabled.contains(&scroll_key) {
-                    keep_active = true;
-                    if let Some(active) = self.auto_scroll.as_mut() {
-                        active.axes = axes;
-                    }
-                    let (vel, dir) = unbound_widgets::compute_auto_scroll_velocity(
-                        session.pointer - session.anchor,
-                        axes,
-                    );
-                    if let Some(active) = self.auto_scroll.as_mut() {
-                        active.direction = dir;
-                    }
-                    self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(axes, dir);
-                    if vel.length_squared() > 0.0 && step > 0.0 {
-                        let moved = {
-                            let mut store = self.widget_state.borrow_mut();
-                            store
-                                .get_mut::<unbound_widgets::ScrollState>(scroll_key)
-                                .is_some_and(|st| st.scroll_by_immediate(&desc, vel * step))
-                        };
-                        if moved {
-                            self.force_rebuild = true;
-                            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
-                        }
-                    }
-                }
-            }
-            if !keep_active {
-                self.exit_auto_scroll();
             }
         }
         if step > 0.0 && !self.scroll_regions.is_empty() {
@@ -8977,7 +8830,7 @@ impl<A: Application> AppRuntime<A> {
                 self.world.remove(node);
             }
         }
-        self.layout_pending();
+        self.layout_pending(dirty.contains(DirtyFlags::LAYOUT));
         let workspace_primitives = self
             .collector
             .primitives
@@ -9186,78 +9039,6 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub fn scroll_regions(&self) -> &[(u64, Rect, Vec2, bool)] {
         &self.scroll_regions
-    }
-
-    /// 查询当前是否处于浏览器风格鼠标中键自动滚动会话中。
-    #[must_use]
-    pub const fn is_auto_scrolling(&self) -> bool {
-        self.auto_scroll.is_some()
-    }
-
-    /// 查询当前自动滚动锚点坐标（未激活时返回 `None`）。
-    #[must_use]
-    pub fn auto_scroll_anchor(&self) -> Option<Vec2> {
-        self.auto_scroll.map(|s| s.anchor)
-    }
-
-    /// 配置指定滚动容器是否允许鼠标中键自动滚动（默认允许）。
-    pub fn set_scroll_view_auto_scroll(&mut self, scroll_key: u64, enabled: bool) {
-        if enabled {
-            self.auto_scroll_disabled.remove(&scroll_key);
-        } else {
-            self.auto_scroll_disabled.insert(scroll_key);
-            if self
-                .auto_scroll
-                .is_some_and(|session| session.scroll_key == scroll_key)
-            {
-                self.exit_auto_scroll();
-            }
-        }
-    }
-
-    fn is_auto_scrolling_moving(&self) -> bool {
-        let Some(session) = self.auto_scroll else {
-            return false;
-        };
-        let (vel, _) = unbound_widgets::compute_auto_scroll_velocity(
-            session.pointer - session.anchor,
-            session.axes,
-        );
-        vel.length_squared() > 0.0
-    }
-
-    fn find_auto_scroll_target(
-        &self,
-        pos: Vec2,
-    ) -> Option<(u64, Rect, Vec2, bool, unbound_widgets::AutoScrollAxes)> {
-        for &(scroll_key, viewport_rect, content_size, vertical) in self.scroll_regions.iter().rev()
-        {
-            if self.auto_scroll_disabled.contains(&scroll_key) {
-                continue;
-            }
-            if !viewport_rect.contains_point(pos) {
-                continue;
-            }
-            let mut desc = unbound_widgets::ScrollViewDesc::new(viewport_rect, content_size);
-            desc.axis = if vertical {
-                unbound_widgets::ScrollAxis::Vertical
-            } else {
-                unbound_widgets::ScrollAxis::Horizontal
-            };
-            let axes = unbound_widgets::AutoScrollAxes::from_desc(&desc);
-            if axes.any() {
-                return Some((scroll_key, viewport_rect, content_size, vertical, axes));
-            }
-        }
-        None
-    }
-
-    fn exit_auto_scroll(&mut self) {
-        if self.auto_scroll.take().is_some() {
-            let _ = self.router.pointer_move(self.ctx.pointer);
-            self.sync_router_context();
-            self.mark(DirtyFlags::PAINT);
-        }
     }
 
     /// 借用路由状态，供测试与调试检查命中区域。
@@ -9592,8 +9373,6 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.window_focused = focused;
             let mut extra_flags = DirtyFlags::NONE;
             if !focused {
-                self.suppress_pointer_up_button = None;
-                self.exit_auto_scroll();
                 if let Some(leave_event) = self.local_hover.clear() {
                     extra_flags = extra_flags.merge(self.dispatch(leave_event));
                 }
@@ -9837,7 +9616,7 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    fn layout_pending(&mut self) {
+    fn layout_pending(&mut self, layout_dirty: bool) {
         if self.pending.is_empty() && !self.world.topology_dirty() {
             self.viewport_3d_nodes.clear();
             self.viewport_3d_last_entries.clear();
@@ -9859,185 +9638,199 @@ impl<A: Application> AppRuntime<A> {
         let raster_scale = self.ctx.effective_scale();
         self.glyph_cache.begin_frame(self.frame_count);
 
-        // 第 1 遍：使用 TextCtx 预测量控件
-        {
-            let mut text_ctx = unbound_widgets::TextCtx {
-                engine: &mut self.text_engine,
-                cache: &mut self.glyph_cache,
-                atlas_clock: self.frame_count,
-                raster_scale,
-            };
-            for entry in &self.pending {
-                let intrinsic = match &entry.spec {
-                    WidgetSpec::UiWidget(w) => Some(w.intrinsic_size_erased(&mut text_ctx)),
-                    WidgetSpec::Button(b) => {
-                        Some(unbound_widgets::UiWidget::intrinsic_size(b, &mut text_ctx))
-                    }
-                    WidgetSpec::Checkbox(cb) => {
-                        Some(unbound_widgets::UiWidget::intrinsic_size(cb, &mut text_ctx))
-                    }
-                    WidgetSpec::Switch(sw) => {
-                        Some(unbound_widgets::UiWidget::intrinsic_size(sw, &mut text_ctx))
-                    }
-                    WidgetSpec::Slider(sl) => {
-                        Some(unbound_widgets::UiWidget::intrinsic_size(sl, &mut text_ctx))
-                    }
-                    WidgetSpec::Progress { desc, .. } => Some(
-                        unbound_widgets::UiWidget::intrinsic_size(desc, &mut text_ctx),
-                    ),
-                    WidgetSpec::Badge(bg) => {
-                        Some(unbound_widgets::UiWidget::intrinsic_size(bg, &mut text_ctx))
-                    }
-                    WidgetSpec::Divider(div) => Some(unbound_widgets::UiWidget::intrinsic_size(
-                        div,
-                        &mut text_ctx,
-                    )),
-                    WidgetSpec::Alert(al) => {
-                        Some(unbound_widgets::UiWidget::intrinsic_size(al, &mut text_ctx))
-                    }
-                    WidgetSpec::TextInline { text, style, .. } => {
-                        if text.is_empty() {
-                            Some(Vec2::new(0.0, (style.font_size * 1.35).ceil()))
-                        } else {
-                            let measured =
-                                text_ctx.measure_line(text, style.font_size, style.weight);
-                            Some(Vec2::new(
-                                measured.x.ceil() + 2.0,
-                                measured.y.max(style.font_size * 1.35).ceil(),
-                            ))
-                        }
-                    }
-                    WidgetSpec::RichTextLine(desc) => {
-                        let base = desc.effective_base_style();
-                        let spans = desc.effective_spans();
-                        if desc.text.is_empty() {
-                            Some(Vec2::new(0.0, (base.font_size * 1.35).ceil()))
-                        } else {
-                            let measured = text_ctx.measure_rich_line(&desc.text, &base, &spans);
-                            Some(Vec2::new(
-                                measured.x.ceil() + 2.0,
-                                measured.y.max(base.font_size * 1.35).ceil(),
-                            ))
-                        }
-                    }
-                    WidgetSpec::Image(img) => (img.rect.width() > 0.0 || img.rect.height() > 0.0)
-                        .then_some(Vec2::new(img.rect.width(), img.rect.height())),
-                    WidgetSpec::ProceduralGrid(grid) => (grid.rect.width() > 0.0
-                        || grid.rect.height() > 0.0)
-                        .then_some(Vec2::new(grid.rect.width(), grid.rect.height())),
-                    WidgetSpec::GradientSurface(grad) => (grad.rect.width() > 0.0
-                        || grad.rect.height() > 0.0)
-                        .then_some(Vec2::new(grad.rect.width(), grad.rect.height())),
-                    WidgetSpec::Checkerboard(cb) => (cb.rect.width() > 0.0
-                        || cb.rect.height() > 0.0)
-                        .then_some(Vec2::new(cb.rect.width(), cb.rect.height())),
-                    WidgetSpec::ExternalImage(desc) => {
-                        Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
-                    }
-                    WidgetSpec::Gizmo { desc, .. } => Some(desc.bounds.size),
-                    WidgetSpec::VideoSurface(desc) => {
-                        Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
-                    }
-                    WidgetSpec::Viewport3D { size, .. } => {
-                        (size.x > 0.0 && size.y > 0.0).then_some(*size)
-                    }
-                    WidgetSpec::CanvasDrawList { bounds_hint, .. } => bounds_hint
-                        .filter(|s| s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0),
-                    WidgetSpec::TreeView { desc, .. } => (desc.rect.width() > 0.0
-                        && desc.rect.height() > 0.0)
-                        .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
-                    WidgetSpec::AddressBar { desc, .. } => {
-                        (desc.rect.width() > 0.0).then_some(Vec2::new(
-                            desc.rect.width(),
-                            if desc.rect.height() > 0.0 {
-                                desc.rect.height()
-                            } else {
-                                unbound_widgets::ADDRESS_BAR_HEIGHT
-                            },
-                        ))
-                    }
-                    WidgetSpec::ColumnHeaderBar { desc, .. } => (desc.rect.width() > 0.0)
-                        .then_some(Vec2::new(
-                            desc.rect.width(),
-                            if desc.rect.height() > 0.0 {
-                                desc.rect.height()
-                            } else {
-                                unbound_widgets::COLUMN_HEADER_BAR_HEIGHT
-                            },
-                        )),
-                    WidgetSpec::Minimap { desc, .. } => (desc.rect.width() > 0.0
-                        || desc.rect.height() > 0.0)
-                        .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
-                    WidgetSpec::Popover { desc, .. } => Some(desc.size),
-                    WidgetSpec::TooltipShell { desc, .. } => Some(desc.size),
-                    WidgetSpec::ContextMenu { desc, .. } => {
-                        Some(Vec2::new(desc.rect.width(), desc.rect.height()))
-                    }
-                    WidgetSpec::CommandPalette { desc, .. } => {
-                        Some(Vec2::new(desc.rect.width(), desc.rect.height()))
-                    }
-                    WidgetSpec::Dock { .. }
-                    | WidgetSpec::Text { .. }
-                    | WidgetSpec::BoxSurface { .. }
-                    | WidgetSpec::InteractiveHit { .. }
-                    | WidgetSpec::ScrollScopeBegin { .. }
-                    | WidgetSpec::ScrollScopeEnd
-                    | WidgetSpec::TransformScopeBegin { .. }
-                    | WidgetSpec::TransformScopeEnd
-                    | WidgetSpec::OpacityScopeBegin { .. }
-                    | WidgetSpec::OpacityScopeEnd => None,
+        let dirty_boundaries = self.world.dirty_boundaries();
+        let needs_layout = layout_dirty
+            || !self.layout_initialized
+            || self.world.topology_dirty()
+            || self.force_rebuild
+            || !dirty_boundaries.is_empty();
+
+        if needs_layout {
+            // 第 1 遍：使用 TextCtx 预测量控件
+            {
+                let mut text_ctx = unbound_widgets::TextCtx {
+                    engine: &mut self.text_engine,
+                    cache: &mut self.glyph_cache,
+                    atlas_clock: self.frame_count,
+                    raster_scale,
                 };
-                if let Some(size) = intrinsic {
-                    if let Some(data) = self.world.get_mut(entry.node) {
-                        data.measure = Some(size);
+                for entry in &self.pending {
+                    let intrinsic = match &entry.spec {
+                        WidgetSpec::UiWidget(w) => Some(w.intrinsic_size_erased(&mut text_ctx)),
+                        WidgetSpec::Button(b) => {
+                            Some(unbound_widgets::UiWidget::intrinsic_size(b, &mut text_ctx))
+                        }
+                        WidgetSpec::Checkbox(cb) => {
+                            Some(unbound_widgets::UiWidget::intrinsic_size(cb, &mut text_ctx))
+                        }
+                        WidgetSpec::Switch(sw) => {
+                            Some(unbound_widgets::UiWidget::intrinsic_size(sw, &mut text_ctx))
+                        }
+                        WidgetSpec::Slider(sl) => {
+                            Some(unbound_widgets::UiWidget::intrinsic_size(sl, &mut text_ctx))
+                        }
+                        WidgetSpec::Progress { desc, .. } => Some(
+                            unbound_widgets::UiWidget::intrinsic_size(desc, &mut text_ctx),
+                        ),
+                        WidgetSpec::Badge(bg) => {
+                            Some(unbound_widgets::UiWidget::intrinsic_size(bg, &mut text_ctx))
+                        }
+                        WidgetSpec::Divider(div) => Some(
+                            unbound_widgets::UiWidget::intrinsic_size(div, &mut text_ctx),
+                        ),
+                        WidgetSpec::Alert(al) => {
+                            Some(unbound_widgets::UiWidget::intrinsic_size(al, &mut text_ctx))
+                        }
+                        WidgetSpec::TextInline { text, style, .. } => {
+                            if text.is_empty() {
+                                Some(Vec2::new(0.0, (style.font_size * 1.35).ceil()))
+                            } else {
+                                let measured =
+                                    text_ctx.measure_line(text, style.font_size, style.weight);
+                                Some(Vec2::new(
+                                    measured.x.ceil() + 2.0,
+                                    measured.y.max(style.font_size * 1.35).ceil(),
+                                ))
+                            }
+                        }
+                        WidgetSpec::RichTextLine(desc) => {
+                            let base = desc.effective_base_style();
+                            let spans = desc.effective_spans();
+                            if desc.text.is_empty() {
+                                Some(Vec2::new(0.0, (base.font_size * 1.35).ceil()))
+                            } else {
+                                let measured =
+                                    text_ctx.measure_rich_line(&desc.text, &base, &spans);
+                                Some(Vec2::new(
+                                    measured.x.ceil() + 2.0,
+                                    measured.y.max(base.font_size * 1.35).ceil(),
+                                ))
+                            }
+                        }
+                        WidgetSpec::Image(img) => (img.rect.width() > 0.0
+                            || img.rect.height() > 0.0)
+                            .then_some(Vec2::new(img.rect.width(), img.rect.height())),
+                        WidgetSpec::ProceduralGrid(grid) => (grid.rect.width() > 0.0
+                            || grid.rect.height() > 0.0)
+                            .then_some(Vec2::new(grid.rect.width(), grid.rect.height())),
+                        WidgetSpec::GradientSurface(grad) => (grad.rect.width() > 0.0
+                            || grad.rect.height() > 0.0)
+                            .then_some(Vec2::new(grad.rect.width(), grad.rect.height())),
+                        WidgetSpec::Checkerboard(cb) => (cb.rect.width() > 0.0
+                            || cb.rect.height() > 0.0)
+                            .then_some(Vec2::new(cb.rect.width(), cb.rect.height())),
+                        WidgetSpec::ExternalImage(desc) => {
+                            Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
+                        }
+                        WidgetSpec::Gizmo { desc, .. } => Some(desc.bounds.size),
+                        WidgetSpec::VideoSurface(desc) => {
+                            Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
+                        }
+                        WidgetSpec::Viewport3D { size, .. } => {
+                            (size.x > 0.0 && size.y > 0.0).then_some(*size)
+                        }
+                        WidgetSpec::CanvasDrawList { bounds_hint, .. } => bounds_hint.filter(|s| {
+                            s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0
+                        }),
+                        WidgetSpec::TreeView { desc, .. } => (desc.rect.width() > 0.0
+                            && desc.rect.height() > 0.0)
+                            .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
+                        WidgetSpec::AddressBar { desc, .. } => {
+                            (desc.rect.width() > 0.0).then_some(Vec2::new(
+                                desc.rect.width(),
+                                if desc.rect.height() > 0.0 {
+                                    desc.rect.height()
+                                } else {
+                                    unbound_widgets::ADDRESS_BAR_HEIGHT
+                                },
+                            ))
+                        }
+                        WidgetSpec::ColumnHeaderBar { desc, .. } => (desc.rect.width() > 0.0)
+                            .then_some(Vec2::new(
+                                desc.rect.width(),
+                                if desc.rect.height() > 0.0 {
+                                    desc.rect.height()
+                                } else {
+                                    unbound_widgets::COLUMN_HEADER_BAR_HEIGHT
+                                },
+                            )),
+                        WidgetSpec::Minimap { desc, .. } => (desc.rect.width() > 0.0
+                            || desc.rect.height() > 0.0)
+                            .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
+                        WidgetSpec::Popover { desc, .. } => Some(desc.size),
+                        WidgetSpec::TooltipShell { desc, .. } => Some(desc.size),
+                        WidgetSpec::ContextMenu { desc, .. } => {
+                            Some(Vec2::new(desc.rect.width(), desc.rect.height()))
+                        }
+                        WidgetSpec::CommandPalette { desc, .. } => {
+                            Some(Vec2::new(desc.rect.width(), desc.rect.height()))
+                        }
+                        WidgetSpec::Dock { .. }
+                        | WidgetSpec::Text { .. }
+                        | WidgetSpec::BoxSurface { .. }
+                        | WidgetSpec::InteractiveHit { .. }
+                        | WidgetSpec::ClipScopeBegin { .. }
+                        | WidgetSpec::ClipScopeEnd
+                        | WidgetSpec::ScrollScopeBegin { .. }
+                        | WidgetSpec::ScrollScopeEnd
+                        | WidgetSpec::TransformScopeBegin { .. }
+                        | WidgetSpec::TransformScopeEnd
+                        | WidgetSpec::OpacityScopeBegin { .. }
+                        | WidgetSpec::OpacityScopeEnd => None,
+                    };
+                    if let Some(size) = intrinsic {
+                        if let Some(data) = self.world.get_mut(entry.node) {
+                            data.measure = Some(size);
+                        }
                     }
                 }
             }
-        }
 
-        let viewport = self.ctx.viewport;
-        let root = self.world.root();
-        let texts: Vec<(NodeId, String, TextStyle)> = self
-            .pending
-            .iter()
-            .filter_map(|entry| match &entry.spec {
-                WidgetSpec::Text { text, style } => Some((entry.node, text.clone(), style.clone())),
-                _ => None,
-            })
-            .collect();
-        if !self.layout_initialized || self.world.topology_dirty() || self.force_rebuild {
-            let world = &mut self.world;
-            let text_engine = &mut self.text_engine;
-            self.last_layout_stats = self.layout.solve_with_measurer(
-                world,
-                root,
-                viewport,
-                |id, known_width, available| {
-                    let Some((_, text, style)) = texts.iter().find(|(node, _, _)| *node == id)
-                    else {
-                        return Vec2::ZERO;
-                    };
-                    let space = match available.width {
-                        unbound_layout::AvailableSpace::Definite(width) => Some(width),
-                        _ => None,
-                    };
-                    let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
-                    let wrapped = text_engine.wrap(text, style, width);
-                    Vec2::new(wrapped.width, wrapped.height)
-                },
-            );
-            self.layout_initialized = true;
-            self.world.clear_dirty();
-        } else {
-            let boundaries = self.world.dirty_boundaries();
-            if !boundaries.is_empty() {
+            let viewport = self.ctx.viewport;
+            let root = self.world.root();
+            let texts: Vec<(NodeId, String, TextStyle)> = self
+                .pending
+                .iter()
+                .filter_map(|entry| match &entry.spec {
+                    WidgetSpec::Text { text, style } => {
+                        Some((entry.node, text.clone(), style.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !self.layout_initialized || self.world.topology_dirty() || self.force_rebuild {
+                let world = &mut self.world;
+                let text_engine = &mut self.text_engine;
+                self.last_layout_stats = self.layout.solve_with_measurer(
+                    world,
+                    root,
+                    viewport,
+                    |id, known_width, available| {
+                        let Some((_, text, style)) = texts.iter().find(|(node, _, _)| *node == id)
+                        else {
+                            return Vec2::ZERO;
+                        };
+                        let space = match available.width {
+                            unbound_layout::AvailableSpace::Definite(width) => Some(width),
+                            _ => None,
+                        };
+                        let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
+                        let wrapped = text_engine.wrap(text, style, width);
+                        Vec2::new(wrapped.width, wrapped.height)
+                    },
+                );
+                self.layout_initialized = true;
+                self.world.clear_dirty();
+            } else if !dirty_boundaries.is_empty() {
                 self.last_layout_stats =
                     self.layout
-                        .solve_boundaries(&mut self.world, &boundaries, viewport);
+                        .solve_boundaries(&mut self.world, &dirty_boundaries, viewport);
                 self.world.clear_dirty();
             } else {
                 self.last_layout_stats = LayoutStats::default();
             }
+        } else {
+            self.last_layout_stats = LayoutStats::default();
         }
 
         self.mounted_widgets.clear();
@@ -10103,6 +9896,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::TransformScopeEnd
                     | WidgetSpec::OpacityScopeBegin { .. }
                     | WidgetSpec::OpacityScopeEnd
+                    | WidgetSpec::ClipScopeBegin { .. }
+                    | WidgetSpec::ClipScopeEnd
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
             );
@@ -10708,7 +10503,27 @@ impl<A: Application> AppRuntime<A> {
                     ) {
                         out.primitives.push(darken);
                     }
+                    let has_local_tf = (desc.rotation.abs() > 1e-6 && desc.rotation.is_finite())
+                        || desc.flip_x
+                        || desc.flip_y;
+                    if has_local_tf {
+                        let scale = Vec2::new(
+                            if desc.flip_x { -1.0 } else { 1.0 },
+                            if desc.flip_y { -1.0 } else { 1.0 },
+                        );
+                        let affine = unbound_math::Affine2::around(
+                            rect.center(),
+                            scale,
+                            desc.rotation,
+                            Vec2::ZERO,
+                        );
+                        self.collector
+                            .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+                    }
                     self.collector.push(entry.key, out);
+                    if has_local_tf {
+                        self.collector.pop_transform();
+                    }
                 }
                 WidgetSpec::Viewport3D {
                     viewport_id,
@@ -11857,34 +11672,42 @@ impl<A: Application> AppRuntime<A> {
                                 )
                             }
                         };
-                        let mut surface = unbound_widgets::primitive::instance(
-                            rect,
-                            *radii,
-                            fill_tok,
-                            border_tok,
-                            eff_border_width,
-                            0.0,
-                            PrimType::RoundedRect,
-                            SubElement::Background,
-                            *z,
-                        );
-                        surface.fill_token_or_uv = fill_word;
-                        surface.border_token_or_tex = border_word;
-                        surface.set_border_width(eff_border_width);
-                        if extra_flags != unbound_gpu::PrimFlags::EMPTY {
-                            surface.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
-                                PrimType::RoundedRect,
-                                unbound_gpu::BlendMode::Normal,
-                                unbound_gpu::PrimFlags::with_sub(
-                                    SubElement::Background,
-                                    extra_flags,
-                                )
-                                .bits(),
+                        if fill.is_visible() || eff_border_width > 0.0 {
+                            let border_only = !fill.is_visible() && eff_border_width > 0.0;
+                            let (prim_type, sub_elem) = if border_only {
+                                (PrimType::Stroke, SubElement::Border)
+                            } else {
+                                (PrimType::RoundedRect, SubElement::Background)
+                            };
+                            let mut surface = unbound_widgets::primitive::instance(
+                                rect,
+                                *radii,
+                                if border_only {
+                                    unbound_theme::Token::NONE
+                                } else {
+                                    fill_tok
+                                },
+                                border_tok,
+                                eff_border_width,
+                                0.0,
+                                prim_type,
+                                sub_elem,
+                                *z,
                             );
+                            surface.fill_token_or_uv = if border_only { 0 } else { fill_word };
+                            surface.border_token_or_tex = border_word;
+                            surface.set_border_width(eff_border_width);
+                            if extra_flags != unbound_gpu::PrimFlags::EMPTY {
+                                surface.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+                                    prim_type,
+                                    unbound_gpu::BlendMode::Normal,
+                                    unbound_gpu::PrimFlags::with_sub(sub_elem, extra_flags).bits(),
+                                );
+                            }
+                            surface.z_and_opacity =
+                                GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
+                            primitives.push(surface);
                         }
-                        surface.z_and_opacity =
-                            GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
-                        primitives.push(surface);
                         let hit = if *hit_scrim {
                             Some(unbound_input::HitRegion::new(
                                 entry.key,
@@ -11988,6 +11811,17 @@ impl<A: Application> AppRuntime<A> {
                     sv_out.push_into(&mut self.collector, *scroll_key);
                     self.collector.push_clip(clip, rect);
                     self.collector.push_transform(transform);
+                }
+                WidgetSpec::ClipScopeBegin { radii } => {
+                    let mut clip = GpuClipNode::from_aabb(rect.to_min_max_array());
+                    if radii.iter().any(|&r| r > 0.0) {
+                        clip.rounded_clip_0 = rect.to_center_half();
+                        clip.radii_0 = radii.map(unbound_math::f32_to_f16);
+                    }
+                    self.collector.push_clip(clip, rect);
+                }
+                WidgetSpec::ClipScopeEnd => {
+                    self.collector.pop_clip();
                 }
                 WidgetSpec::ScrollScopeEnd => {
                     self.collector.pop_transform();
@@ -12105,15 +11939,6 @@ impl<A: Application> AppRuntime<A> {
                 self.collector.hit_owners.truncate(hit_owners_before);
                 self.collector.focus_order.truncate(focus_before);
             }
-        }
-        if let Some(session) = self.auto_scroll {
-            let anchor_out = unbound_widgets::build_auto_scroll_anchor_output(
-                session.anchor,
-                session.axes,
-                u16::MAX - 10,
-            );
-            self.collector
-                .push(session.scroll_key ^ 0x4155_544F_5343_524C, anchor_out);
         }
         self.pending = pending;
     }
@@ -12593,7 +12418,6 @@ impl<A: Application> AppRuntime<A> {
             if outcome.propagation == Propagation::Stop {
                 trace.stop(node);
                 stopped = true;
-                self.last_pointer_down_stopped = true;
                 break;
             }
         }
@@ -13099,13 +12923,6 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn sync_router_context(&mut self) {
-        if let Some(session) = self.auto_scroll {
-            self.ctx.hovered = None;
-            self.ctx.pressed = None;
-            self.ctx.cursor =
-                auto_scroll_cursor::auto_scroll_cursor_kind(session.axes, session.direction);
-            return;
-        }
         self.ctx.hovered = self.router.hover();
         self.ctx.pressed = self.router.pointer().pressed();
         self.ctx.cursor = self.router.cursor();
@@ -16242,6 +16059,242 @@ mod tests {
             .collect();
         assert!(passthrough_slots.contains(&54));
         assert!(passthrough_slots.contains(&55));
+    }
+
+    #[test]
+    fn video_surface_rotation_and_flip_pushes_affine_transform() {
+        struct VideoTfApp {
+            handle: Option<VideoSurfaceHandle>,
+        }
+        impl Application for VideoTfApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                if let Some(handle) = self.handle {
+                    ui.container(
+                        1,
+                        RawNodeDesc::container()
+                            .size(400.0, 300.0)
+                            .padding(unbound_abi::Edges::all(40.0)),
+                        |ui| {
+                            ui.video_surface(
+                                2,
+                                VideoSurfaceDesc::new(handle, Vec2::new(160.0, 90.0))
+                                    .with_rotation(core::f32::consts::FRAC_PI_2)
+                                    .with_flip(true, false),
+                            );
+                        },
+                    );
+                }
+            }
+        }
+
+        let mut rt = AppRuntime::new(VideoTfApp { handle: None }, Vec2::new(640.0, 480.0));
+        let handle = rt.asset_hub_mut().create_video_surface();
+        let _ = rt.asset_hub_mut().commit_video_surface_slot(
+            handle,
+            77,
+            160,
+            90,
+            unbound_asset::VideoPixelFormat::Nv12,
+            160 * 90 * 4,
+        );
+        rt.app.handle = Some(handle);
+        rt.invalidate();
+        let _ = rt.frame(0.0);
+
+        let img_prim = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 77)
+            .expect("video surface image primitive");
+        let tf_idx = img_prim.transform_index() as usize;
+        assert!(tf_idx > 0, "expected non-identity transform index");
+        let tf = rt.scene().transforms[tf_idx];
+        assert!(!tf.is_identity());
+    }
+
+    #[test]
+    fn card_uses_explicit_width_when_positive() {
+        struct CardWidthApp;
+        impl Application for CardWidthApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.card(
+                    0x4380_0001,
+                    unbound_widgets::CardDesc::new(Rect::new(0.0, 0.0, 220.0, 0.0)),
+                    |ui| {
+                        ui.text(0x4380_0002, "Explicit Card", TextStyle::default());
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(CardWidthApp, Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.0);
+        let card_prim = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::RoundedRect && p.size[0] > 0.0)
+            .expect("card BoxSurface primitive");
+        assert!(
+            (card_prim.size[0] - 220.0).abs() < 1e-2,
+            "expected explicit card width 220.0, got {}",
+            card_prim.size[0]
+        );
+    }
+
+    #[test]
+    fn container_with_clip_flag_emits_clip_node_and_clips_children() {
+        struct ClipContainerApp;
+        impl Application for ClipContainerApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x4381_0001,
+                    RawNodeDesc::container()
+                        .size(120.0, 80.0)
+                        .radius(12.0)
+                        .flags(NodeFlags::CLIP),
+                    |ui| {
+                        ui.container(
+                            0x4381_0002,
+                            RawNodeDesc::container()
+                                .size(240.0, 160.0)
+                                .fill(u32::from(unbound_theme::Token::ACCENT.raw())),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(ClipContainerApp, Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.0);
+        assert!(
+            !rt.scene().clips.is_empty(),
+            "NodeFlags::CLIP container must emit a GpuClipNode"
+        );
+        let child_prim = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::RoundedRect && (p.size[0] - 240.0).abs() < 1e-2)
+            .expect("clipped child primitive");
+        assert_ne!(child_prim.clip_idx, CLIP_NONE);
+        let clip = rt.scene().clips[child_prim.clip_idx as usize];
+        assert!((clip.aabb_clip[2] - clip.aabb_clip[0] - 120.0).abs() < 1e-2);
+        assert!((clip.aabb_clip[3] - clip.aabb_clip[1] - 80.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn border_only_box_surface_uses_stroke_without_fill_occlusion() {
+        struct BorderOnlyApp;
+        impl Application for BorderOnlyApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x4382_0001,
+                    RawNodeDesc::container()
+                        .size(200.0, 120.0)
+                        .border(u32::from(unbound_theme::Token::OUTLINE.raw()), 2.0),
+                    |ui| {
+                        ui.image_external_with(
+                            0x4382_0002,
+                            ExternalTextureDesc::new(
+                                ExternalTextureHandle(1),
+                                Vec2::new(100.0, 60.0),
+                                unbound_widgets::ObjectFit::Contain,
+                            )
+                            .with_z(10),
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(BorderOnlyApp, Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.0);
+        let stroke_prim = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke && (p.size[0] - 200.0).abs() < 1e-2)
+            .expect("border-only BoxSurface should emit PrimType::Stroke");
+        assert_eq!(stroke_prim.fill_token_or_uv, 0);
+    }
+
+    #[test]
+    fn paint_only_dirty_frame_skips_redundant_layout() {
+        struct PaintOnlyApp;
+        impl Application for PaintOnlyApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x4383_0001,
+                    RawNodeDesc::container()
+                        .size(200.0, 100.0)
+                        .fill(u32::from(unbound_theme::Token::SURFACE.raw())),
+                    |ui| {
+                        ui.text(0x4383_0002, "Static Layout", TextStyle::default());
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(PaintOnlyApp, Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.0);
+        rt.dirty |= DirtyFlags::PAINT;
+        let report = rt.frame(0.0);
+        assert!(report.dirty.contains(DirtyFlags::PAINT));
+        assert!(!report.dirty.contains(DirtyFlags::LAYOUT));
+        assert_eq!(rt.last_layout_stats, LayoutStats::default());
     }
 
     #[test]

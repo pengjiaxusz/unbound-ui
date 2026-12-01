@@ -80,10 +80,11 @@ void main() {
     float scale = pc.camera_zoom * pc.dpi_scale;
     vec2 half_vp = pc.viewport_size * 0.5;
 
-    vec2 c0 = origin_rel + (m * vec2(lo.x, lo.y) + t.translation);
-    vec2 c1 = origin_rel + (m * vec2(hi.x, lo.y) + t.translation);
-    vec2 c2 = origin_rel + (m * vec2(lo.x, hi.y) + t.translation);
-    vec2 c3 = origin_rel + (m * vec2(hi.x, hi.y) + t.translation);
+    vec2 eff_origin = m * origin_rel + t.translation;
+    vec2 c0 = eff_origin + m * vec2(lo.x, lo.y);
+    vec2 c1 = eff_origin + m * vec2(hi.x, lo.y);
+    vec2 c2 = eff_origin + m * vec2(lo.x, hi.y);
+    vec2 c3 = eff_origin + m * vec2(hi.x, hi.y);
 
     vec2 s0 = rel_to_screen(c0, scale, half_vp);
     vec2 s1 = rel_to_screen(c1, scale, half_vp);
