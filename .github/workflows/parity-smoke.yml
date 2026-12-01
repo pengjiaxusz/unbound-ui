@@ -4,19 +4,24 @@ on:
   workflow_dispatch:
     inputs:
       control:
-        description: 要验证的控件名（逗号分隔，默认 Button）
+        description: 要验证的控件名（逗号分隔；留空表示全量控件）
         required: false
-        default: Button
+        default: ""
         type: string
       theme:
-        description: 主题（light / dark / all，默认 light）
+        description: 主题（all / light / dark，默认 all）
         required: false
-        default: light
+        default: all
         type: choice
         options:
+          - all
           - light
           - dark
-          - all
+      refresh:
+        description: 是否忽略指纹缓存强制重采重算
+        required: false
+        default: false
+        type: boolean
   pull_request:
     paths:
       - '.github/workflows/parity-smoke.yml'
@@ -40,22 +45,25 @@ jobs:
   windows-parity-smoke:
     name: windows-parity-smoke
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
-      PARITY_CONTROL: ${{ inputs.control || 'Button' }}
-      PARITY_THEME: ${{ inputs.theme || 'light' }}
+      PARITY_CONTROL: ${{ inputs.control || '' }}
+      PARITY_THEME: ${{ inputs.theme || 'all' }}
+      PARITY_REFRESH: ${{ inputs.refresh && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: true
 
-      - name: 诊断 Windows Runner 桌面分辨率与字体环境
+      - name: 诊断 Windows Runner 桌面、字体与 ClearType 配置
         shell: pwsh
         run: |
           Write-Host "OS: $([System.Environment]::OSVersion.VersionString)"
           Add-Type -AssemblyName System.Windows.Forms
           $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           Write-Host "PrimaryScreen: $($bounds.Width)x$($bounds.Height)"
+          $desktop = Get-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -ErrorAction SilentlyContinue
+          Write-Host "FontSmoothing=$($desktop.FontSmoothing) FontSmoothingType=$($desktop.FontSmoothingType) FontSmoothingGamma=$($desktop.FontSmoothingGamma) FontSmoothingOrientation=$($desktop.FontSmoothingOrientation)"
           Get-ChildItem "$env:WINDIR\Fonts" | Where-Object { $_.Name -match 'Segoe|SegUIVar' } | Select-Object Name, Length | Format-Table -AutoSize
 
       - name: 安装 .NET 8 SDK
@@ -63,29 +71,43 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: 复用 WinUI 3 参考图缓存
+        uses: actions/cache@v6
+        with:
+          path: tools/winui-reference/captures
+          key: winui-ref-captures-${{ runner.os }}-${{ hashFiles('tools/winui-reference/**') }}
+          restore-keys: |
+            winui-ref-captures-${{ runner.os }}-
+
       - name: 构建 WinUI 3 参考截图宿主
         shell: pwsh
         run: |
           dotnet --list-sdks
           dotnet build tools/winui-reference/WinUiReference.csproj -c Release -p:Platform=x64 -p:WindowsAppSDKSelfContained=true -r win-x64
 
-      - name: 采集 WinUI 3 参考截图
+      - name: 采集 WinUI 3 参考截图（同步等待退出）
         shell: pwsh
         run: |
           $exe = Join-Path $PWD "tools/winui-reference/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64/WinUiReference.exe"
           $outDir = Join-Path $PWD "tools/winui-reference/captures"
-          Write-Host "Running: $exe --out $outDir --control $env:PARITY_CONTROL --theme $env:PARITY_THEME --refresh --keep-sheets"
-          & $exe --out $outDir --control $env:PARITY_CONTROL --theme $env:PARITY_THEME --refresh --keep-sheets
-          $code = $LASTEXITCODE
-          Write-Host "WinUiReference exit code: $code"
-          if (Test-Path $outDir) {
-            Get-ChildItem $outDir | Select-Object Name, Length | Format-Table -AutoSize
-            Get-ChildItem $outDir -Filter "*.json" | Select-Object -First 3 | ForEach-Object {
-              Write-Host "=== $($_.Name) ==="
-              Get-Content $_.FullName
-            }
+          $argList = @("--out", $outDir, "--theme", $env:PARITY_THEME)
+          if ($env:PARITY_CONTROL) {
+            $argList += @("--control", $env:PARITY_CONTROL)
           }
-          exit $code
+          if ($env:PARITY_REFRESH -eq "true") {
+            $argList += "--refresh"
+          }
+          Write-Host "Running: $exe $($argList -join ' ')"
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $proc = Start-Process -FilePath $exe -ArgumentList $argList -Wait -PassThru -NoNewWindow
+          $sw.Stop()
+          Write-Host "WinUiReference exit code: $($proc.ExitCode), elapsed: $([math]::Round($sw.Elapsed.TotalSeconds, 1))s"
+          if (Test-Path $outDir) {
+            $pngCount = (Get-ChildItem $outDir -Filter "*.png" | Measure-Object).Count
+            $jsonCount = (Get-ChildItem $outDir -Filter "*.json" | Measure-Object).Count
+            Write-Host "Captured files: $pngCount PNG, $jsonCount JSON"
+          }
+          exit $proc.ExitCode
 
       - name: 安装 Vulkan Runtime 与 Mesa Lavapipe 软光栅驱动
         uses: jakoch/install-vulkan-sdk-action@v1.8.1
@@ -93,15 +115,6 @@ jobs:
           install_runtime_only: true
           install_lavapipe: true
           cache: true
-
-      - name: 检查 Vulkan 软光栅环境变量
-        shell: pwsh
-        run: |
-          Write-Host "VK_ICD_FILENAMES=$env:VK_ICD_FILENAMES"
-          Write-Host "VK_DRIVER_FILES=$env:VK_DRIVER_FILES"
-          if (Test-Path "C:\lavapipe") {
-            Get-ChildItem "C:\lavapipe" | Select-Object Name, Length | Format-Table -AutoSize
-          }
 
       - name: 安装并锁定 Rust nightly 工具链
         shell: pwsh
@@ -119,25 +132,59 @@ jobs:
       - name: 运行本框架离屏渲染与像素差分
         shell: pwsh
         run: |
-          cargo run -p showcase -- parity-diff --reference tools/winui-reference/captures --out target/parity --control $env:PARITY_CONTROL --theme $env:PARITY_THEME --refresh
+          $diffArgs = @("parity-diff", "--reference", "tools/winui-reference/captures", "--out", "target/parity")
+          if ($env:PARITY_CONTROL) {
+            $diffArgs += @("--control", $env:PARITY_CONTROL)
+          }
+          if ($env:PARITY_THEME -and $env:PARITY_THEME -ne "all") {
+            $diffArgs += @("--theme", $env:PARITY_THEME)
+          }
+          if ($env:PARITY_REFRESH -eq "true") {
+            $diffArgs += "--refresh"
+          }
+          Write-Host "Running: cargo run -p showcase -- $($diffArgs -join ' ')"
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          cargo run -p showcase -- @diffArgs
+          $code = $LASTEXITCODE
+          $sw.Stop()
+          Write-Host "parity-diff exit code: $code, elapsed: $([math]::Round($sw.Elapsed.TotalSeconds, 1))s"
+          exit $code
 
-      - name: 输出像素差分报告摘要
+      - name: 汇总像素差分报告统计
         if: always()
         shell: pwsh
         run: |
           $reportPath = "target/parity/report.json"
-          if (Test-Path $reportPath) {
-            Get-Content $reportPath
-          } else {
+          if (-not (Test-Path $reportPath)) {
             Write-Host "未生成 target/parity/report.json"
+            exit 0
           }
+          $report = Get-Content $reportPath -Raw | ConvertFrom-Json
+          $cases = $report.cases
+          $total = $cases.Count
+          $passed = ($cases | Where-Object { $_.status -eq "pass" }).Count
+          $exempt = ($cases | Where-Object { $_.status -eq "exempt" }).Count
+          $failed = ($cases | Where-Object { $_.status -eq "fail" }).Count
+          $invalid = ($cases | Where-Object { $_.status -eq "invalid" }).Count
+          Write-Host "=== PARITY SUMMARY: total=$total pass=$passed exempt=$exempt fail=$failed invalid=$invalid ==="
+          Write-Host "--- Top 25 failed cases (by meanDe desc) ---"
+          $cases | Where-Object { $_.status -eq "fail" -or $_.status -eq "invalid" } |
+            Sort-Object -Property meanDe -Descending |
+            Select-Object -First 25 name, status, meanDe, p95De, overLimitRatio, intrinsicMatches, invalidReason |
+            Format-Table -AutoSize
+          Write-Host "--- Passed cases (sample up to 25) ---"
+          $cases | Where-Object { $_.status -eq "pass" } |
+            Select-Object -First 25 name, meanDe, p95De, overLimitRatio |
+            Format-Table -AutoSize
 
       - name: 上传采图与差分产物留证
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: parity-smoke-${{ inputs.control || 'Button' }}-${{ inputs.theme || 'light' }}
+          name: parity-report-${{ inputs.control || 'all' }}-${{ inputs.theme || 'all' }}
           if-no-files-found: warn
           path: |
-            tools/winui-reference/captures
-            target/parity
+            target/parity/report.json
+            target/parity/heat
+            target/parity/ours
+            target/parity/reference
