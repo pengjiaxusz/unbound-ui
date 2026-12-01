@@ -200,6 +200,8 @@ internal static class Catalog
         // T1 第四批：WinUI 3 官方媒体、动效与视差收官控件（5）
         "MediaTransportControls", "MediaPlayerElement", "AnimatedIcon",
         "AnimatedVisualPlayer", "ParallaxView",
+        // T2 社区补齐：MarkdownTextBlock
+        "MarkdownTextBlock",
         // 第九批：纯文本渲染对齐基准套件（隔离字号、字重、对比度、字形与符号字体）
         "TextParity",
     };
@@ -2589,6 +2591,20 @@ internal static class Catalog
                 };
                 return true;
 
+            case "MarkdownTextBlock":
+            {
+                // Mirror: 240x88, Markdown "# Heading\n\nBody text with **bold**."
+                var md = new CommunityToolkit.Labs.WinUI.MarkdownTextBlock.MarkdownTextBlock
+                {
+                    Width = 240,
+                    Height = 88,
+                    Text = "# Heading\n\nBody text with **bold**.",
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                element = md;
+                return true;
+            }
             default:
                 return false;
         }

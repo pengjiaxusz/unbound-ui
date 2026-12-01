@@ -34,6 +34,7 @@
     <!-- Shimmer 在 WCT 8.2 主包中未独立发布，官方 WinUI 3 NuGet 包为 Labs 频道的 Shimmer 包，
          其 C# 命名空间与类型名仍为 CommunityToolkit.WinUI.Controls.Shimmer。 -->
     <PackageReference Include="CommunityToolkit.Labs.WinUI.Controls.Shimmer" Version="0.1.251217-build.2433" />
+    <PackageReference Include="CommunityToolkit.Labs.WinUI.Controls.MarkdownTextBlock" Version="0.1.251217-build.2433" />
     <!-- WCT 8.x 与开源社区复合控件真机参考包（ADR-0053 / Issue #417）：
          - ImageCropper 使用官方 WCT 8.2.251219 包（net8.0-windows10.0.19041）；
          - CommunityToolkit.WinUI.UI.Controls.DataGrid 仅停留在 WCT 7.1.2（net5.0 / WindowsAppSDK 1.0），

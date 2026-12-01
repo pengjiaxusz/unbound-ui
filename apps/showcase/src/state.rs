@@ -1572,6 +1572,7 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::InkPresenter
         | WidgetCatalogId::TableViewWasdk
         | WidgetCatalogId::ChartWasdk
+        | WidgetCatalogId::MarkdownTextBlock
         | WidgetCatalogId::ColorSwatch => {
             let count = sandbox.click_counts.entry(key).or_insert(0);
             *count = count.wrapping_add(1);

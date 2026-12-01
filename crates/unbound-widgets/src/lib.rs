@@ -533,6 +533,7 @@ define_widget_catalog! {
         InkPresenter => ink_presenter,
         TableViewWasdk => table_view_wasdk,
         ChartWasdk => chart_wasdk,
+        MarkdownTextBlock => markdown_text_block,
     ],
 }
 

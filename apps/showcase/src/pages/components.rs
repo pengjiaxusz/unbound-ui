@@ -259,7 +259,8 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::InkCanvas
         | WidgetCatalogId::InkPresenter
         | WidgetCatalogId::TableViewWasdk
-        | WidgetCatalogId::ChartWasdk => KNOBS_VISUAL,
+        | WidgetCatalogId::ChartWasdk
+        | WidgetCatalogId::MarkdownTextBlock => KNOBS_VISUAL,
 
         WidgetCatalogId::CalendarView => KNOBS_CALENDAR,
     }
@@ -509,6 +510,9 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         }
         WidgetCatalogId::ChartWasdk => {
             "view.add(ui_key!(\"chw\"), ChartWasdkDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::MarkdownTextBlock => {
+            "view.add(ui_key!(\"md\"), MarkdownTextBlockDesc::new(rect));"
         }
     }
 }
@@ -760,6 +764,7 @@ define_showcase_components! {
     InkPresenter => "InkPresenter", "Low-latency ink stroke rendering surface.", 220.0,
     TableViewWasdk => "TableView (WASDK)", "WASDK experimental editable table view.", 240.0,
     ChartWasdk => "Chart (WASDK)", "WASDK experimental Cartesian chart view.", 240.0,
+    MarkdownTextBlock => "MarkdownTextBlock", "Native rich text block rendering Markdown.", 240.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -950,6 +955,7 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::InkPresenter => "墨迹呈现器 (InkPresenter)",
         WidgetCatalogId::TableViewWasdk => "实验表格视图 (TableView WASDK)",
         WidgetCatalogId::ChartWasdk => "实验图表 (Chart WASDK)",
+        WidgetCatalogId::MarkdownTextBlock => "Markdown 文本块 (MarkdownTextBlock)",
     }
 }
 
@@ -1149,6 +1155,7 @@ pub const fn component_description_localized(
         WidgetCatalogId::InkPresenter => "低延迟数字墨迹输入与笔迹渲染层。",
         WidgetCatalogId::TableViewWasdk => "Windows App SDK 实验性可编辑排序表格。",
         WidgetCatalogId::ChartWasdk => "Windows App SDK 实验性笛卡尔图表。",
+        WidgetCatalogId::MarkdownTextBlock => "原生渲染标题、代码块、引用与链接的 Markdown 文本块。",
     }
 }
 
@@ -1344,6 +1351,7 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::InkPresenter => "墨迹 笔迹 ink presenter",
         WidgetCatalogId::TableViewWasdk => "实验表格 table view wasdk",
         WidgetCatalogId::ChartWasdk => "实验图表 chart wasdk",
+        WidgetCatalogId::MarkdownTextBlock => "markdown 富文本 文档 markdown text block",
     }
 }
 

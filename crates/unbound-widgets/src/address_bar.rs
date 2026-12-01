@@ -3901,6 +3901,8 @@ mod tests {
             "RootChevron must register a deterministic sub HitRegion"
         );
 
+        // 关闭前面点击打开的下拉菜单，再校验纯悬停态表面令牌（下拉展开时应呈现按下态）。
+        state.close_breadcrumb_dropdown();
         state.hovered_hit = Some(AddressBarHitKind::RootChevron);
         let out_hover = emit_address_bar(1, &desc, &state, ControlState::default(), &[]);
         let rc_hover = out_hover

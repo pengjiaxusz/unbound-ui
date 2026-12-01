@@ -40,7 +40,7 @@
 | `apps/showcase/src/parity_fixtures.rs` | 复用或补充标准化插桩结构（如 `FixtureState`、固定子项/树节点/位图数据） |
 | `apps/showcase/src/png_diff.rs` | 仅当满足 ADR-0028 全部前提时，在 `EXEMPT_CASES` 登记带详细 `reason` 的豁免项 |
 
-## 4. T1 剩余 Microsoft WinUI 3 控件 `ParityCoverage` 归类参考
+## 4. T1 Microsoft WinUI 3 控件 `ParityCoverage` 归类终态（110/110 已清零）
 
 （清理已完整落地的 `dropdown-button-parity` 后，剩余 39 项 T1 控件按 ADR-0058 归类如下）
 
@@ -68,7 +68,7 @@
 
 ## 6. 双轨验证命令速查
 
-### 轨道 A：本地静态契约自检 + `ci-worker-01` 编译与门禁
+### 轨道 A：本地静态契约自检 + 本仓库原生 `gate.yml` / 分区 `ci.yml`
 
 ```bash
 # 1. 秒级静态契约自检（无需 Rust/.NET）
