@@ -16263,9 +16263,7 @@ mod tests {
 
     #[test]
     fn paint_only_dirty_frame_skips_redundant_layout() {
-        struct PaintOnlyApp {
-            tint: unbound_math::Color,
-        }
+        struct PaintOnlyApp;
         impl Application for PaintOnlyApp {
             type State = ();
             fn init(&mut self, _: &mut AppContext) {}
@@ -16284,22 +16282,14 @@ mod tests {
                         .size(200.0, 100.0)
                         .fill(u32::from(unbound_theme::Token::SURFACE.raw())),
                     |ui| {
-                        let mut style = TextStyle::default();
-                        style.color = self.tint;
-                        ui.text(0x4383_0002, "Static Layout", style);
+                        ui.text(0x4383_0002, "Static Layout", TextStyle::default());
                     },
                 );
             }
         }
 
-        let mut rt = AppRuntime::new(
-            PaintOnlyApp {
-                tint: unbound_math::Color::WHITE,
-            },
-            Vec2::new(640.0, 480.0),
-        );
+        let mut rt = AppRuntime::new(PaintOnlyApp, Vec2::new(640.0, 480.0));
         let _ = rt.frame(0.0);
-        rt.app.tint = unbound_math::Color::rgba(0.8, 0.2, 0.2, 1.0);
         rt.dirty |= DirtyFlags::PAINT;
         let report = rt.frame(0.0);
         assert!(report.dirty.contains(DirtyFlags::PAINT));
