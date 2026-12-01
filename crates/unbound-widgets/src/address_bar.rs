@@ -67,6 +67,12 @@ const DROPDOWN_PADDING: f32 = 4.0;
 const DROPDOWN_GAP: f32 = 4.0;
 /// 历史/补全下拉浮层最大同时可见条目数。
 const DROPDOWN_MAX_VISIBLE_ITEMS: usize = 8;
+/// 面包屑子目录/命名空间下拉浮层最大同时可见条目数。
+const BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS: usize = 10;
+/// 面包屑子目录/命名空间下拉浮层最小宽度（`220px`）。
+const BREADCRUMB_DROPDOWN_MIN_WIDTH: f32 = 220.0;
+/// 面包屑子目录/命名空间下拉浮层最大宽度（`300px`）。
+const BREADCRUMB_DROPDOWN_MAX_WIDTH: f32 = 300.0;
 
 /// 面包屑路径分段描述。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +159,47 @@ pub enum AddressBarDropdownMode {
     Completion,
 }
 
+/// 面包屑内置子目录/命名空间下拉浮层的触发锚点。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BreadcrumbDropdownAnchor {
+    /// 根图标右侧分隔箭头（`›`）。
+    Root,
+    /// 第 `index` 个面包屑分段右侧的子目录展开箭头（`›`）。
+    Segment(usize),
+    /// 面包屑前段溢出折叠按钮（`«`）。
+    Overflow,
+}
+
+/// 面包屑内置下拉浮层的单行条目描述。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BreadcrumbDropdownItem {
+    /// 展示标签文本。
+    pub label: String,
+    /// 点击或回车选中后提交的规范目标路径。
+    pub path: String,
+    /// 是否为当前路径中的直属下一级（展开时以加粗与高亮态突出显示）。
+    pub is_current: bool,
+}
+
+impl BreadcrumbDropdownItem {
+    /// 构造默认未选中的面包屑下拉条目。
+    #[must_use]
+    pub fn new(label: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            path: path.into(),
+            is_current: false,
+        }
+    }
+
+    /// 标记该条目是否为当前路径的直属下一级。
+    #[must_use]
+    pub fn with_current(mut self, is_current: bool) -> Self {
+        self.is_current = is_current;
+        self
+    }
+}
+
 /// 双模地址栏离散交互事件。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddressBarEvent {
@@ -190,6 +237,12 @@ pub enum AddressBarEvent {
     SearchChanged(String),
     /// 在右侧内联搜索框中按 `Enter` 提交搜索。
     SearchSubmitted(String),
+    /// 在内置面包屑子目录/命名空间下拉浮层中点击或按 `Enter` 选中了目标项。
+    BreadcrumbDropdownItemSelected {
+        anchor: BreadcrumbDropdownAnchor,
+        index: usize,
+        path: String,
+    },
 }
 
 /// 地址栏精确命中区域类型。
@@ -219,6 +272,8 @@ pub enum AddressBarHitKind {
     HistoryDropdownButton,
     /// 历史/补全下拉浮层中的第 `index` 行条目。
     DropdownItem(usize),
+    /// 面包屑子目录/命名空间下拉浮层中的第 `index` 行条目（原始索引）。
+    BreadcrumbDropdownItem(usize),
     /// 右侧内联搜索框主体。
     SearchBox,
     /// 右侧内联搜索框清除按钮（`×`）。
@@ -284,6 +339,21 @@ pub struct AddressBarDropdownLayout {
     pub popup_rect: Rect,
     /// 每个可见条目的行矩形列表（索引与源列表前缀一一对应）。
     pub item_rects: Vec<Rect>,
+}
+
+/// 面包屑内置子目录/命名空间下拉浮层的确定性几何布局。
+#[derive(Clone, Debug, PartialEq)]
+pub struct BreadcrumbDropdownLayout {
+    /// 触发该浮层的锚点（根箭头、分段箭头或溢出按钮）。
+    pub anchor: BreadcrumbDropdownAnchor,
+    /// 浮层整体容器矩形（锚定于对应箭头正下方）。
+    pub popup_rect: Rect,
+    /// 当前可见窗口在 `breadcrumb_dropdown_items` 中的起始偏移。
+    pub scroll_offset: usize,
+    /// 可见行列表：`(原始条目索引, 行矩形)`。
+    pub visible_items: Vec<(usize, Rect)>,
+    /// 条目为空时用于绘制空态提示文本的矩形。
+    pub empty_rect: Option<Rect>,
 }
 
 /// 地址栏与内联搜索框容器视觉风格。
@@ -366,6 +436,88 @@ impl AddressBarLayout {
         })
     }
 
+    /// 根据当前展开的面包屑锚点与滚动偏移，计算内置子目录/命名空间下拉浮层的确定性几何布局。
+    #[must_use]
+    pub fn compute_breadcrumb_dropdown_layout(
+        &self,
+        desc: &AddressBarDesc,
+        anchor: Option<BreadcrumbDropdownAnchor>,
+        scroll_offset: usize,
+        editing: bool,
+    ) -> Option<BreadcrumbDropdownLayout> {
+        let anchor = anchor?;
+        if editing || self.address_rect.width() <= 0.0 {
+            return None;
+        }
+        let anchor_rect = match anchor {
+            BreadcrumbDropdownAnchor::Root => self.root_chevron_rect.unwrap_or(self.root_icon_rect),
+            BreadcrumbDropdownAnchor::Overflow => self.overflow_rect.unwrap_or(self.address_rect),
+            BreadcrumbDropdownAnchor::Segment(idx) => self
+                .segments
+                .iter()
+                .find(|s| s.index == idx)
+                .map(|s| s.chevron_rect.unwrap_or(s.label_rect))
+                .unwrap_or(self.address_rect),
+        };
+        let total = desc.breadcrumb_dropdown_items.len();
+        let max_label_w = desc
+            .breadcrumb_dropdown_items
+            .iter()
+            .map(|item| estimate_segment_label_width(&item.label) + 28.0)
+            .fold(BREADCRUMB_DROPDOWN_MIN_WIDTH, f32::max);
+        let popup_w = max_label_w
+            .clamp(BREADCRUMB_DROPDOWN_MIN_WIDTH, BREADCRUMB_DROPDOWN_MAX_WIDTH)
+            .min(self.address_rect.width().max(BREADCRUMB_DROPDOWN_MIN_WIDTH));
+        let max_x = (desc.rect.max().x - popup_w).max(desc.rect.origin.x);
+        let popup_x = anchor_rect.origin.x.clamp(desc.rect.origin.x, max_x);
+        let popup_y = self.address_rect.max().y + DROPDOWN_GAP;
+
+        if total == 0 {
+            let popup_h = DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0;
+            let popup_rect = Rect::new(popup_x, popup_y, popup_w, popup_h);
+            let empty_rect = Rect::new(
+                popup_rect.origin.x + DROPDOWN_PADDING,
+                popup_rect.origin.y + DROPDOWN_PADDING,
+                (popup_w - DROPDOWN_PADDING * 2.0).max(16.0),
+                DROPDOWN_ROW_HEIGHT - 2.0,
+            );
+            return Some(BreadcrumbDropdownLayout {
+                anchor,
+                popup_rect,
+                scroll_offset: 0,
+                visible_items: Vec::new(),
+                empty_rect: Some(empty_rect),
+            });
+        }
+
+        let visible_count = total.min(BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS);
+        let max_scroll = total.saturating_sub(visible_count);
+        let clamped_scroll = scroll_offset.min(max_scroll);
+        let popup_h = visible_count as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0;
+        let popup_rect = Rect::new(popup_x, popup_y, popup_w, popup_h);
+        let row_w = (popup_w - DROPDOWN_PADDING * 2.0).max(16.0);
+        let mut visible_items = Vec::with_capacity(visible_count);
+        for row_idx in 0..visible_count {
+            let item_idx = clamped_scroll + row_idx;
+            visible_items.push((
+                item_idx,
+                Rect::new(
+                    popup_rect.origin.x + DROPDOWN_PADDING,
+                    popup_rect.origin.y + DROPDOWN_PADDING + row_idx as f32 * DROPDOWN_ROW_HEIGHT,
+                    row_w,
+                    DROPDOWN_ROW_HEIGHT - 2.0,
+                ),
+            ));
+        }
+        Some(BreadcrumbDropdownLayout {
+            anchor,
+            popup_rect,
+            scroll_offset: clamped_scroll,
+            visible_items,
+            empty_rect: None,
+        })
+    }
+
     /// 计算非折叠内联搜索框内部可用的文本显示与输入区域。
     ///
     /// 自动适配放大镜图标位于左侧或右侧、以及清除 `×` 按钮显隐时的边界留白。
@@ -428,6 +580,10 @@ pub struct AddressBarDesc {
     pub completion_suggestions: Vec<String>,
     /// 可选单条行内自动补全建议槽位（支持次级色幽灵后缀展示与 `Tab` 接受）。
     pub completion_hint: Option<String>,
+    /// 面包屑内置子目录/命名空间下拉浮层当前展示条目列表。
+    pub breadcrumb_dropdown_items: Vec<BreadcrumbDropdownItem>,
+    /// 面包屑内置下拉浮层无子项时的空态提示文案（默认 `"No subfolders"`）。
+    pub breadcrumb_dropdown_empty_label: String,
     pub z: u16,
 }
 
@@ -466,6 +622,8 @@ impl AddressBarDesc {
             history_paths: Vec::new(),
             completion_suggestions: Vec::new(),
             completion_hint: None,
+            breadcrumb_dropdown_items: Vec::new(),
+            breadcrumb_dropdown_empty_label: "No subfolders".to_owned(),
             z: DEFAULT_ADDRESS_BAR_Z,
         }
     }
@@ -494,6 +652,8 @@ impl AddressBarDesc {
             history_paths: Vec::new(),
             completion_suggestions: Vec::new(),
             completion_hint: None,
+            breadcrumb_dropdown_items: Vec::new(),
+            breadcrumb_dropdown_empty_label: "No subfolders".to_owned(),
             z: DEFAULT_ADDRESS_BAR_Z,
         }
     }
@@ -574,6 +734,20 @@ impl AddressBarDesc {
     pub fn with_completion_hint(mut self, hint: impl Into<String>) -> Self {
         let hint = hint.into();
         self.completion_hint = (!hint.is_empty()).then_some(hint);
+        self
+    }
+
+    /// 设置面包屑内置子目录/命名空间下拉浮层的条目列表。
+    #[must_use]
+    pub fn with_breadcrumb_dropdown_items(mut self, items: Vec<BreadcrumbDropdownItem>) -> Self {
+        self.breadcrumb_dropdown_items = items;
+        self
+    }
+
+    /// 设置面包屑内置下拉浮层为空时的本地化提示文案。
+    #[must_use]
+    pub fn with_breadcrumb_dropdown_empty_label(mut self, label: impl Into<String>) -> Self {
+        self.breadcrumb_dropdown_empty_label = label.into();
         self
     }
 
@@ -928,6 +1102,12 @@ pub struct AddressBarState {
     pub dropdown_open: bool,
     /// 历史/补全下拉浮层当前键盘高亮条目索引。
     pub dropdown_highlighted: Option<usize>,
+    /// 面包屑内置子目录/命名空间下拉浮层当前展开的锚点。
+    pub breadcrumb_dropdown_anchor: Option<BreadcrumbDropdownAnchor>,
+    /// 面包屑内置下拉浮层当前键盘高亮的原始条目索引。
+    pub breadcrumb_dropdown_highlighted: Option<usize>,
+    /// 面包屑内置下拉浮层的垂直滚动条目偏移。
+    pub breadcrumb_dropdown_scroll: usize,
     /// 当前指针悬停的子热区（用于高亮对应按钮或分段）。
     pub hovered_hit: Option<AddressBarHitKind>,
     /// 当前指针按下的子热区（用于高亮对应按钮或分段的按压态）。
@@ -960,6 +1140,7 @@ impl AddressBarState {
     pub fn begin_edit(&mut self, current_path: &str) {
         self.editing = true;
         self.search_focused = false;
+        self.close_breadcrumb_dropdown();
         self.dropdown_open = true;
         self.dropdown_highlighted = None;
         self.edit_buffer = current_path.to_owned();
@@ -984,6 +1165,7 @@ impl AddressBarState {
         if desc.history_paths.is_empty() {
             return false;
         }
+        self.close_breadcrumb_dropdown();
         self.dropdown_open = true;
         self.dropdown_highlighted = None;
         self.search_focused = false;
@@ -999,6 +1181,86 @@ impl AddressBarState {
         }
         self.dropdown_open = false;
         self.dropdown_highlighted = None;
+        true
+    }
+
+    /// 返回面包屑内置子目录/命名空间下拉浮层是否处于展开状态。
+    #[must_use]
+    pub fn is_breadcrumb_dropdown_open(&self) -> bool {
+        self.breadcrumb_dropdown_anchor.is_some()
+    }
+
+    /// 显式打开指定锚点的面包屑内置下拉浮层（自动收起历史/补全浮层并重置高亮与滚动）。
+    pub fn open_breadcrumb_dropdown(&mut self, anchor: BreadcrumbDropdownAnchor) {
+        self.close_dropdown();
+        self.search_focused = false;
+        self.breadcrumb_dropdown_anchor = Some(anchor);
+        self.breadcrumb_dropdown_highlighted = None;
+        self.breadcrumb_dropdown_scroll = 0;
+    }
+
+    /// 收起当前展开的面包屑内置下拉浮层。
+    pub fn close_breadcrumb_dropdown(&mut self) -> bool {
+        if self.breadcrumb_dropdown_anchor.is_none() {
+            return false;
+        }
+        self.breadcrumb_dropdown_anchor = None;
+        self.breadcrumb_dropdown_highlighted = None;
+        self.breadcrumb_dropdown_scroll = 0;
+        true
+    }
+
+    /// 处理面包屑内置下拉浮层的滚轮滚动事件（指针位于浮层内且列表超长时消费）。
+    pub fn handle_wheel(&mut self, desc: &AddressBarDesc, point: Vec2, delta_y: f32) -> bool {
+        let layout = compute_layout(desc);
+        let Some(dd) = layout.compute_breadcrumb_dropdown_layout(
+            desc,
+            self.breadcrumb_dropdown_anchor,
+            self.breadcrumb_dropdown_scroll,
+            self.editing,
+        ) else {
+            return false;
+        };
+        if !dd.popup_rect.contains_point(point) {
+            return false;
+        }
+        let total = desc.breadcrumb_dropdown_items.len();
+        let max_scroll = total.saturating_sub(BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS);
+        if max_scroll == 0 || delta_y.abs() < f32::EPSILON {
+            return true;
+        }
+        let step = if delta_y < 0.0 { 1isize } else { -1isize };
+        let next = (self.breadcrumb_dropdown_scroll as isize + step)
+            .clamp(0, max_scroll as isize) as usize;
+        self.breadcrumb_dropdown_scroll = next;
+        true
+    }
+
+    fn move_breadcrumb_dropdown_highlight(&mut self, desc: &AddressBarDesc, delta: isize) -> bool {
+        let total = desc.breadcrumb_dropdown_items.len();
+        if self.breadcrumb_dropdown_anchor.is_none() || total == 0 {
+            return false;
+        }
+        let next = match self.breadcrumb_dropdown_highlighted {
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    total - 1
+                }
+            }
+            Some(curr) => {
+                let clamped = curr.min(total - 1) as isize;
+                (clamped + delta).rem_euclid(total as isize) as usize
+            }
+        };
+        self.breadcrumb_dropdown_highlighted = Some(next);
+        if next < self.breadcrumb_dropdown_scroll {
+            self.breadcrumb_dropdown_scroll = next;
+        } else if next >= self.breadcrumb_dropdown_scroll + BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS {
+            self.breadcrumb_dropdown_scroll =
+                next + 1 - BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS;
+        }
         true
     }
 
@@ -1097,12 +1359,13 @@ impl AddressBarState {
         }
     }
 
-    /// 失焦处理：若正在编辑路径则取消编辑；同时取消搜索框聚焦并收起下拉浮层。
+    /// 失焦处理：若正在编辑路径则取消编辑；同时取消搜索框聚焦并收起全部下拉浮层。
     pub fn handle_blur(&mut self) {
         self.cancel_edit();
         self.search_focused = false;
         self.dropdown_open = false;
         self.dropdown_highlighted = None;
+        self.close_breadcrumb_dropdown();
     }
 
     /// 清空右侧内联搜索框内容并发射 `SearchChanged("")`。
@@ -1120,6 +1383,21 @@ impl AddressBarState {
     #[must_use]
     pub fn hit_test(&self, desc: &AddressBarDesc, point: Vec2) -> Option<AddressBarHitKind> {
         let layout = compute_layout(desc);
+        if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout(
+            desc,
+            self.breadcrumb_dropdown_anchor,
+            self.breadcrumb_dropdown_scroll,
+            self.editing,
+        ) {
+            if bdd.popup_rect.contains_point(point) {
+                for &(item_idx, row_r) in &bdd.visible_items {
+                    if row_r.contains_point(point) {
+                        return Some(AddressBarHitKind::BreadcrumbDropdownItem(item_idx));
+                    }
+                }
+                return None;
+            }
+        }
         if let Some(dd) = layout.compute_dropdown_layout(desc, self.editing, self.dropdown_open) {
             if dd.popup_rect.contains_point(point) {
                 for (idx, row_r) in dd.item_rects.iter().enumerate() {
@@ -1204,12 +1482,25 @@ impl AddressBarState {
 
         let layout = compute_layout(desc);
         let hit = self.hit_test(desc, point);
+        if hit.is_none()
+            && layout
+                .compute_breadcrumb_dropdown_layout(
+                    desc,
+                    self.breadcrumb_dropdown_anchor,
+                    self.breadcrumb_dropdown_scroll,
+                    self.editing,
+                )
+                .is_some_and(|bdd| bdd.popup_rect.contains_point(point))
+        {
+            return true;
+        }
         match hit {
             Some(AddressBarHitKind::NavBack) => {
                 if !desc.can_go_back {
                     return false;
                 }
                 self.close_dropdown();
+                self.close_breadcrumb_dropdown();
                 self.pending_events.push(AddressBarEvent::NavigateBack);
                 true
             }
@@ -1218,6 +1509,7 @@ impl AddressBarState {
                     return false;
                 }
                 self.close_dropdown();
+                self.close_breadcrumb_dropdown();
                 self.pending_events.push(AddressBarEvent::NavigateForward);
                 true
             }
@@ -1226,17 +1518,23 @@ impl AddressBarState {
                     return false;
                 }
                 self.close_dropdown();
+                self.close_breadcrumb_dropdown();
                 self.pending_events.push(AddressBarEvent::NavigateUp);
                 true
             }
             Some(AddressBarHitKind::Refresh) => {
                 self.close_dropdown();
+                self.close_breadcrumb_dropdown();
                 self.pending_events.push(AddressBarEvent::Refresh);
                 true
             }
             Some(AddressBarHitKind::RootChevron) => {
                 if let Some(rc_r) = layout.root_chevron_rect {
-                    self.close_dropdown();
+                    if self.breadcrumb_dropdown_anchor == Some(BreadcrumbDropdownAnchor::Root) {
+                        self.close_breadcrumb_dropdown();
+                        return true;
+                    }
+                    self.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Root);
                     self.pending_events
                         .push(AddressBarEvent::RootChevronDropdown {
                             anchor_rect: rect_to_i32(rc_r),
@@ -1247,7 +1545,11 @@ impl AddressBarState {
             }
             Some(AddressBarHitKind::OverflowButton) => {
                 if let (Some(ov_r), Some(first)) = (layout.overflow_rect, desc.segments.first()) {
-                    self.close_dropdown();
+                    if self.breadcrumb_dropdown_anchor == Some(BreadcrumbDropdownAnchor::Overflow) {
+                        self.close_breadcrumb_dropdown();
+                        return true;
+                    }
+                    self.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Overflow);
                     self.pending_events
                         .push(AddressBarEvent::SubfolderMenuRequested {
                             index: 0,
@@ -1261,6 +1563,7 @@ impl AddressBarState {
             Some(AddressBarHitKind::Segment(index)) => {
                 if let Some(seg) = desc.segments.get(index) {
                     self.close_dropdown();
+                    self.close_breadcrumb_dropdown();
                     self.pending_events.push(AddressBarEvent::SegmentClicked {
                         index,
                         path: seg.path.clone(),
@@ -1275,7 +1578,12 @@ impl AddressBarState {
                     layout.segments.iter().find(|s| s.index == index),
                 ) {
                     if let Some(chev_r) = seg_layout.chevron_rect {
-                        self.close_dropdown();
+                        let target_anchor = BreadcrumbDropdownAnchor::Segment(index);
+                        if self.breadcrumb_dropdown_anchor == Some(target_anchor) {
+                            self.close_breadcrumb_dropdown();
+                            return true;
+                        }
+                        self.open_breadcrumb_dropdown(target_anchor);
                         self.pending_events
                             .push(AddressBarEvent::SubfolderMenuRequested {
                                 index,
@@ -1287,6 +1595,23 @@ impl AddressBarState {
                 }
                 false
             }
+            Some(AddressBarHitKind::BreadcrumbDropdownItem(index)) => {
+                if let (Some(anchor), Some(item)) = (
+                    self.breadcrumb_dropdown_anchor,
+                    desc.breadcrumb_dropdown_items.get(index),
+                ) {
+                    let path = item.path.clone();
+                    self.close_breadcrumb_dropdown();
+                    self.pending_events
+                        .push(AddressBarEvent::BreadcrumbDropdownItemSelected {
+                            anchor,
+                            index,
+                            path,
+                        });
+                    return true;
+                }
+                false
+            }
             Some(AddressBarHitKind::EditTrigger) => {
                 if !self.editing {
                     self.begin_edit(&desc.full_path());
@@ -1295,6 +1620,7 @@ impl AddressBarState {
             }
             Some(AddressBarHitKind::EditClear) => self.clear_edit(),
             Some(AddressBarHitKind::HistoryDropdownButton) => {
+                self.close_breadcrumb_dropdown();
                 self.search_focused = false;
                 self.dropdown_open = !self.dropdown_open;
                 self.dropdown_highlighted = None;
@@ -1333,11 +1659,15 @@ impl AddressBarState {
             Some(AddressBarHitKind::SearchBox) => {
                 self.cancel_edit();
                 self.close_dropdown();
+                self.close_breadcrumb_dropdown();
                 self.search_focused = true;
                 true
             }
             None => {
-                let was_active = self.editing || self.search_focused || self.dropdown_open;
+                let was_active = self.editing
+                    || self.search_focused
+                    || self.dropdown_open
+                    || self.breadcrumb_dropdown_anchor.is_some();
                 self.handle_blur();
                 was_active
             }
@@ -1416,6 +1746,37 @@ impl AddressBarState {
                 }
             }
             return false;
+        }
+
+        if let Some(anchor) = self.breadcrumb_dropdown_anchor {
+            match chord.key {
+                KeyName::Named("ArrowDown") if !chord.ctrl && !chord.alt && !chord.meta => {
+                    return self.move_breadcrumb_dropdown_highlight(desc, 1);
+                }
+                KeyName::Named("ArrowUp") if !chord.ctrl && !chord.alt && !chord.meta => {
+                    return self.move_breadcrumb_dropdown_highlight(desc, -1);
+                }
+                KeyName::Named("Enter") => {
+                    if let Some(idx) = self.breadcrumb_dropdown_highlighted {
+                        if let Some(item) = desc.breadcrumb_dropdown_items.get(idx) {
+                            let path = item.path.clone();
+                            self.close_breadcrumb_dropdown();
+                            self.pending_events.push(
+                                AddressBarEvent::BreadcrumbDropdownItemSelected {
+                                    anchor,
+                                    index: idx,
+                                    path,
+                                },
+                            );
+                            return true;
+                        }
+                    }
+                }
+                KeyName::Named("Escape") => {
+                    return self.close_breadcrumb_dropdown();
+                }
+                _ => {}
+            }
         }
 
         if self.dropdown_open {
@@ -1528,8 +1889,69 @@ pub const fn address_bar_sub_node(node: u64, kind: AddressBarHitKind) -> u64 {
         AddressBarHitKind::Segment(idx) => 0x4142_1000 + idx as u64,
         AddressBarHitKind::SegmentChevron(idx) => 0x4142_2000 + idx as u64,
         AddressBarHitKind::DropdownItem(idx) => 0x4142_3000 + idx as u64,
+        AddressBarHitKind::BreadcrumbDropdownItem(idx) => 0x4142_4000 + idx as u64,
     };
     node ^ salt
+}
+
+/// 判断给定命中节点键是否归属于当前地址栏主体或其任意子热区（含历史/补全与面包屑下拉浮层条目）。
+#[must_use]
+pub fn address_bar_owns_node(
+    root_node: u64,
+    candidate_node: u64,
+    desc: &AddressBarDesc,
+    state: &AddressBarState,
+) -> bool {
+    if candidate_node == root_node {
+        return true;
+    }
+    for kind in [
+        AddressBarHitKind::NavBack,
+        AddressBarHitKind::NavForward,
+        AddressBarHitKind::NavUp,
+        AddressBarHitKind::Refresh,
+        AddressBarHitKind::RootChevron,
+        AddressBarHitKind::OverflowButton,
+        AddressBarHitKind::EditTrigger,
+        AddressBarHitKind::EditClear,
+        AddressBarHitKind::HistoryDropdownButton,
+        AddressBarHitKind::SearchBox,
+        AddressBarHitKind::SearchClear,
+    ] {
+        if candidate_node == address_bar_sub_node(root_node, kind) {
+            return true;
+        }
+    }
+    for idx in 0..desc.segments.len() {
+        if candidate_node == address_bar_sub_node(root_node, AddressBarHitKind::Segment(idx))
+            || candidate_node
+                == address_bar_sub_node(root_node, AddressBarHitKind::SegmentChevron(idx))
+        {
+            return true;
+        }
+    }
+    if state.dropdown_open {
+        let count = desc
+            .active_dropdown_items(state.editing)
+            .map_or(0, |(_, items)| items.len().min(DROPDOWN_MAX_VISIBLE_ITEMS));
+        for idx in 0..count {
+            if candidate_node
+                == address_bar_sub_node(root_node, AddressBarHitKind::DropdownItem(idx))
+            {
+                return true;
+            }
+        }
+    }
+    if state.breadcrumb_dropdown_anchor.is_some() {
+        for idx in 0..desc.breadcrumb_dropdown_items.len() {
+            if candidate_node
+                == address_bar_sub_node(root_node, AddressBarHitKind::BreadcrumbDropdownItem(idx))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn rect_to_i32(r: Rect) -> [i32; 4] {
@@ -1637,6 +2059,34 @@ fn emit_segment_chevron(
     curve_stroke(
         [c.x + 2.0, c.y],
         [c.x - 1.8, c.y + 3.2],
+        1.4,
+        color,
+        z,
+        primitives,
+        payloads,
+    );
+}
+
+fn emit_segment_chevron_down(
+    rect: Rect,
+    color: Token,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    let c = rect.center();
+    curve_stroke(
+        [c.x - 3.2, c.y - 1.8],
+        [c.x, c.y + 2.0],
+        1.4,
+        color,
+        z,
+        primitives,
+        payloads,
+    );
+    curve_stroke(
+        [c.x, c.y + 2.0],
+        [c.x + 3.2, c.y - 1.8],
         1.4,
         color,
         z,
@@ -2170,11 +2620,14 @@ fn emit_address_bar_inner(
         );
     }
 
-    // 根图标后置 `›` 分隔箭头（支持独立悬停/按压反馈；编辑态置透明以保持图元数恒定）
+    // 根图标后置 `›` 分隔箭头（支持独立悬停/按压与展开态反馈；编辑态置透明以保持图元数恒定）
     if let Some(rc_r) = layout.root_chevron_rect {
+        let rc_open =
+            !state.editing && state.breadcrumb_dropdown_anchor == Some(BreadcrumbDropdownAnchor::Root);
         let rc_fill = if state.editing || control.disabled {
             Token::NONE
-        } else if state.pressed_hit == Some(AddressBarHitKind::RootChevron)
+        } else if rc_open
+            || state.pressed_hit == Some(AddressBarHitKind::RootChevron)
             || (state.hovered_hit == Some(AddressBarHitKind::RootChevron)
                 && control.phase == PointerPhase::Pressed)
         {
@@ -2188,11 +2641,17 @@ fn emit_address_bar_inner(
             Token::NONE
         } else if control.disabled {
             Token::TEXT_DISABLED
+        } else if rc_open {
+            Token::TEXT_PRIMARY
         } else {
             Token::TEXT_SECONDARY
         };
         primitives.push(surface(rc_r, INNER_RADIUS, rc_fill, z + 1));
-        emit_segment_chevron(rc_r, rc_color, z + 2, &mut primitives, &mut payloads);
+        if rc_open {
+            emit_segment_chevron_down(rc_r, rc_color, z + 2, &mut primitives, &mut payloads);
+        } else {
+            emit_segment_chevron(rc_r, rc_color, z + 2, &mut primitives, &mut payloads);
+        }
     }
 
     // 溢出折叠 `«` 按钮（编辑态置透明以保持图元数恒定）
@@ -2238,9 +2697,13 @@ fn emit_address_bar_inner(
 
         if let Some(chev_r) = seg.chevron_rect {
             let chev_kind = AddressBarHitKind::SegmentChevron(seg.index);
+            let chev_open = !state.editing
+                && state.breadcrumb_dropdown_anchor
+                    == Some(BreadcrumbDropdownAnchor::Segment(seg.index));
             let chev_fill = if state.editing || control.disabled {
                 Token::NONE
-            } else if state.pressed_hit == Some(chev_kind)
+            } else if chev_open
+                || state.pressed_hit == Some(chev_kind)
                 || (state.hovered_hit == Some(chev_kind) && control.phase == PointerPhase::Pressed)
             {
                 Token::PRESSED
@@ -2253,11 +2716,23 @@ fn emit_address_bar_inner(
                 Token::NONE
             } else if control.disabled {
                 Token::TEXT_DISABLED
+            } else if chev_open {
+                Token::TEXT_PRIMARY
             } else {
                 Token::TEXT_SECONDARY
             };
             primitives.push(surface(chev_r, INNER_RADIUS, chev_fill, z + 1));
-            emit_segment_chevron(chev_r, chev_color, z + 2, &mut primitives, &mut payloads);
+            if chev_open {
+                emit_segment_chevron_down(
+                    chev_r,
+                    chev_color,
+                    z + 2,
+                    &mut primitives,
+                    &mut payloads,
+                );
+            } else {
+                emit_segment_chevron(chev_r, chev_color, z + 2, &mut primitives, &mut payloads);
+            }
         }
     }
 
@@ -2644,6 +3119,58 @@ fn emit_address_bar_inner(
                 A11yNode::new(Role::Button, "Address history", hd_r).clickable(),
                 true,
             );
+        }
+
+        if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout(
+            desc,
+            state.breadcrumb_dropdown_anchor,
+            state.breadcrumb_dropdown_scroll,
+            state.editing,
+        ) {
+            let popup_z = z.saturating_add(4);
+            let row_z = z.saturating_add(5);
+            out.primitives.push(outlined(
+                bdd.popup_rect,
+                8.0,
+                Token::OVERLAY_BG,
+                Token::CARD_BORDER,
+                1.0,
+                6.0,
+                popup_z,
+            ));
+            for &(item_idx, row_r) in &bdd.visible_items {
+                let item_kind = AddressBarHitKind::BreadcrumbDropdownItem(item_idx);
+                let is_current = desc
+                    .breadcrumb_dropdown_items
+                    .get(item_idx)
+                    .is_some_and(|item| item.is_current);
+                let row_fill = if state.pressed_hit == Some(item_kind)
+                    || (state.hovered_hit == Some(item_kind)
+                        && control.phase == PointerPhase::Pressed)
+                {
+                    Token::PRESSED
+                } else if state.breadcrumb_dropdown_highlighted == Some(item_idx) || is_current {
+                    Token::SELECTION
+                } else if state.hovered_hit == Some(item_kind) {
+                    Token::HOVER
+                } else {
+                    Token::NONE
+                };
+                out.primitives
+                    .push(surface(row_r, INNER_RADIUS, row_fill, row_z));
+                let item_sub = address_bar_sub_node(node, item_kind);
+                let item_label = desc
+                    .breadcrumb_dropdown_items
+                    .get(item_idx)
+                    .map_or("", |item| item.label.as_str());
+                out.with_sub_control(
+                    item_sub,
+                    HitRegion::new(item_sub, LAYER, u32::from(row_z), row_r)
+                        .with_cursor(CursorKind::Pointer),
+                    A11yNode::new(Role::ListItem, item_label, row_r).clickable(),
+                    true,
+                );
+            }
         }
 
         if let Some(dd) = layout.compute_dropdown_layout(desc, state.editing, state.dropdown_open) {
@@ -3835,5 +4362,111 @@ mod tests {
             assert!(search_text.origin.x >= sr.origin.x);
             assert!(search_text.max().x <= sr.max().x);
         }
+    }
+
+    #[test]
+    fn breadcrumb_dropdown_opens_navigates_scrolls_and_owns_sub_nodes() {
+        let mut items = Vec::new();
+        for idx in 0..14 {
+            items.push(
+                BreadcrumbDropdownItem::new(format!("Folder {idx}"), format!("C:/Work/Folder{idx}"))
+                    .with_current(idx == 1),
+            );
+        }
+        let desc = AddressBarDesc::with_path_segments(
+            Rect::new(0.0, 0.0, 640.0, ADDRESS_BAR_HEIGHT),
+            "C:/Work/Folder1",
+            vec![
+                PathSegment::new("This PC", "virtual://this-pc").with_subfolders(true),
+                PathSegment::new("Local Disk (C:)", "C:/").with_subfolders(true),
+                PathSegment::new("Work", "C:/Work").with_subfolders(true),
+                PathSegment::new("Folder 1", "C:/Work/Folder1").with_subfolders(true),
+            ],
+        )
+        .with_breadcrumb_dropdown_items(items);
+        let layout = compute_layout(&desc);
+        let mut state = AddressBarState::new();
+
+        // 点击末段右侧箭头可展开内置面包屑下拉浮层
+        let last_chev = layout
+            .segments
+            .last()
+            .and_then(|s| s.chevron_rect)
+            .expect("last segment chevron");
+        assert!(state.handle_click(&desc, last_chev.center()));
+        assert_eq!(
+            state.breadcrumb_dropdown_anchor,
+            Some(BreadcrumbDropdownAnchor::Segment(3))
+        );
+        let _ = state.drain_events();
+
+        // 布局与滚轮滚动
+        let bdd = layout
+            .compute_breadcrumb_dropdown_layout(
+                &desc,
+                state.breadcrumb_dropdown_anchor,
+                state.breadcrumb_dropdown_scroll,
+                state.editing,
+            )
+            .expect("breadcrumb dropdown layout");
+        assert_eq!(bdd.visible_items.len(), BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS);
+        assert!(state.handle_wheel(&desc, bdd.popup_rect.center(), -1.0));
+        assert_eq!(state.breadcrumb_dropdown_scroll, 1);
+
+        // 子热区归属辅助 API 能识别条目节点
+        let item_sub = address_bar_sub_node(99, AddressBarHitKind::BreadcrumbDropdownItem(2));
+        assert!(address_bar_owns_node(99, item_sub, &desc, &state));
+
+        // 键盘上下移动 + Enter 选中并发射事件后关闭浮层
+        assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
+        assert_eq!(state.breadcrumb_dropdown_highlighted, Some(0));
+        assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
+        assert_eq!(state.breadcrumb_dropdown_highlighted, Some(1));
+        assert!(state.handle_key(&desc, KeyChord::named("Enter")));
+        assert_eq!(state.breadcrumb_dropdown_anchor, None);
+        assert_eq!(
+            state.drain_events(),
+            vec![AddressBarEvent::BreadcrumbDropdownItemSelected {
+                anchor: BreadcrumbDropdownAnchor::Segment(3),
+                index: 1,
+                path: "C:/Work/Folder1".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn breadcrumb_dropdown_toggles_closed_on_repeat_chevron_click_and_handles_empty_state() {
+        let desc = AddressBarDesc::with_path_segments(
+            Rect::new(0.0, 0.0, 560.0, ADDRESS_BAR_HEIGHT),
+            "C:/Empty",
+            vec![PathSegment::new("Empty", "C:/Empty").with_subfolders(true)],
+        )
+        .with_breadcrumb_dropdown_empty_label("No subfolders");
+        let layout = compute_layout(&desc);
+        let mut state = AddressBarState::new();
+        let rc = layout.root_chevron_rect.expect("root chevron");
+
+        // 首次点击展开并触发 RootChevronDropdown
+        assert!(state.handle_click(&desc, rc.center()));
+        assert_eq!(
+            state.breadcrumb_dropdown_anchor,
+            Some(BreadcrumbDropdownAnchor::Root)
+        );
+        assert_eq!(state.drain_events().len(), 1);
+        let bdd = layout
+            .compute_breadcrumb_dropdown_layout(
+                &desc,
+                state.breadcrumb_dropdown_anchor,
+                state.breadcrumb_dropdown_scroll,
+                state.editing,
+            )
+            .expect("empty breadcrumb dropdown layout");
+        assert!(bdd.visible_items.is_empty());
+        assert!(bdd.empty_rect.is_some());
+
+        // 再次点击同一箭头收起，不重复发射请求事件
+        assert!(state.handle_click(&desc, rc.center()));
+        assert_eq!(state.breadcrumb_dropdown_anchor, None);
+        assert!(state.drain_events().is_empty());
     }
 }

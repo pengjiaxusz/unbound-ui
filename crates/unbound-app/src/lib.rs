@@ -11573,6 +11573,20 @@ impl<A: Application> AppRuntime<A> {
                                     }
                                 }
                             }
+                            if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout(
+                                &desc,
+                                bar_state.breadcrumb_dropdown_anchor,
+                                bar_state.breadcrumb_dropdown_scroll,
+                                bar_state.editing,
+                            ) {
+                                for &(item_idx, _) in &bdd.visible_items {
+                                    let item_kind =
+                                        AddressBarHitKind::BreadcrumbDropdownItem(item_idx);
+                                    if address_bar_sub_node(entry.key, item_kind) == key {
+                                        return Some(item_kind);
+                                    }
+                                }
+                            }
                             if let Some(dd) = layout.compute_dropdown_layout(
                                 &desc,
                                 bar_state.editing,
@@ -11723,6 +11737,93 @@ impl<A: Application> AppRuntime<A> {
                     self.collector
                         .push(entry.key ^ 0x4142_5458_0001, addr_text_out);
                     self.collector.pop_clip();
+
+                    // 面包屑内置子目录/命名空间下拉浮层文本：按独立裁剪作用域绘制，支持当前段加粗与空态提示
+                    if !state.disabled {
+                        if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout(
+                            &desc,
+                            effective_state.breadcrumb_dropdown_anchor,
+                            effective_state.breadcrumb_dropdown_scroll,
+                            effective_state.editing,
+                        ) {
+                            let mut bdd_glyphs = Vec::new();
+                            if let Some(empty_r) = bdd.empty_rect {
+                                let text_r = Rect::new(
+                                    empty_r.origin.x + 8.0,
+                                    empty_r.origin.y,
+                                    (empty_r.width() - 16.0).max(0.0),
+                                    empty_r.height().max(0.0),
+                                );
+                                if text_r.width() > 0.0
+                                    && !desc.breadcrumb_dropdown_empty_label.is_empty()
+                                {
+                                    bdd_glyphs.extend(text_ctx.shape_line(
+                                        &desc.breadcrumb_dropdown_empty_label,
+                                        text_r,
+                                        unbound_widgets::ADDRESS_BAR_FONT_SIZE,
+                                        400,
+                                        unbound_widgets::AlignX::Left,
+                                        unbound_widgets::AlignY::Middle,
+                                    ));
+                                }
+                            } else {
+                                for &(item_idx, row_r) in &bdd.visible_items {
+                                    if let Some(item) = desc.breadcrumb_dropdown_items.get(item_idx)
+                                    {
+                                        let text_r = Rect::new(
+                                            row_r.origin.x + 8.0,
+                                            row_r.origin.y,
+                                            (row_r.width() - 16.0).max(0.0),
+                                            row_r.height().max(0.0),
+                                        );
+                                        if text_r.width() > 0.0 && !item.label.is_empty() {
+                                            let weight = if item.is_current { 600 } else { 400 };
+                                            let elided = unbound_widgets::elide_text_with_measure(
+                                                &item.label,
+                                                text_r.width(),
+                                                unbound_widgets::ElideMode::End,
+                                                |candidate| {
+                                                    text_ctx
+                                                        .measure_line(
+                                                            candidate,
+                                                            unbound_widgets::ADDRESS_BAR_FONT_SIZE,
+                                                            weight,
+                                                        )
+                                                        .x
+                                                },
+                                            );
+                                            if !elided.display.is_empty() {
+                                                bdd_glyphs.extend(text_ctx.shape_line(
+                                                    &elided.display,
+                                                    text_r,
+                                                    unbound_widgets::ADDRESS_BAR_FONT_SIZE,
+                                                    weight,
+                                                    unbound_widgets::AlignX::Left,
+                                                    unbound_widgets::AlignY::Middle,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            let bdd_clip = GpuClipNode::from_aabb([
+                                bdd.popup_rect.min().x,
+                                bdd.popup_rect.min().y,
+                                bdd.popup_rect.max().x,
+                                bdd.popup_rect.max().y,
+                            ]);
+                            self.collector.push_clip(bdd_clip, bdd.popup_rect);
+                            let bdd_text_out =
+                                unbound_widgets::emit_address_bar_dropdown_text_layer(
+                                    &bdd_glyphs,
+                                    state.disabled || bdd.empty_rect.is_some(),
+                                    desc.z,
+                                );
+                            self.collector
+                                .push(entry.key ^ 0x4142_5458_0004, bdd_text_out);
+                            self.collector.pop_clip();
+                        }
+                    }
 
                     // 下拉浮层条目文本：仅在历史或补全浮层展开时按独立裁剪作用域绘制
                     if !state.disabled {

@@ -493,11 +493,12 @@ use unbound_text::GlyphQuad;
 use unbound_world::{NodeId, UiWorld};
 
 pub use address_bar::{
-    address_bar_sub_node, compute_layout, compute_text_edit_visual, emit_address_bar,
-    emit_address_bar_chrome, emit_address_bar_dropdown_text_layer, emit_address_bar_text_layer,
-    emit_address_bar_with_dropdown, emit_address_bar_with_visual, AddressBarChromeStyle,
-    AddressBarDesc, AddressBarDropdownLayout, AddressBarDropdownMode, AddressBarEvent,
-    AddressBarHitKind, AddressBarLayout, AddressBarState, AddressBarTextVisual, PathSegment,
+    address_bar_owns_node, address_bar_sub_node, compute_layout, compute_text_edit_visual,
+    emit_address_bar, emit_address_bar_chrome, emit_address_bar_dropdown_text_layer,
+    emit_address_bar_text_layer, emit_address_bar_with_dropdown, emit_address_bar_with_visual,
+    AddressBarChromeStyle, AddressBarDesc, AddressBarDropdownLayout, AddressBarDropdownMode,
+    AddressBarEvent, AddressBarHitKind, AddressBarLayout, AddressBarState, AddressBarTextVisual,
+    BreadcrumbDropdownAnchor, BreadcrumbDropdownItem, BreadcrumbDropdownLayout, PathSegment,
     SearchIconPlacement, SegmentLayout, ADDRESS_BAR_FONT_SIZE, ADDRESS_BAR_HEIGHT,
 };
 pub use copy_button::{
