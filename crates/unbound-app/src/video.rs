@@ -67,6 +67,15 @@ pub enum VideoSurfaceState {
         /// 被驱逐前的最后像素格式。
         last_format: VideoPixelFormat,
     },
+    /// 最近一次视频帧上传至 GPU 失败（可在收到新帧后自动重试恢复）。
+    UploadFailed {
+        /// 失败帧的宽度（像素）。
+        width: u32,
+        /// 失败帧的高度（像素）。
+        height: u32,
+        /// 失败帧的像素格式。
+        format: VideoPixelFormat,
+    },
     /// 句柄已主动释放，后续提交将被忽略。
     Released,
 }
@@ -112,6 +121,8 @@ pub struct VideoSurfaceMetrics {
     pub vram_bytes: u64,
     /// 累计因超出 VRAM 预算触发的离屏 LRU 驱逐次数。
     pub eviction_count: u64,
+    /// 累计视频帧上传至 GPU 失败的次数。
+    pub upload_failure_count: u64,
     /// 当前渲染后端激活的视频上传档位。
     pub upload_tier: VideoUploadTier,
 }
@@ -157,6 +168,12 @@ pub struct VideoSurfaceDesc {
     pub flip_y: bool,
     /// 零拷贝 GPU 高斯模糊与暗化层参数（默认 [`TextureBlurParams::NONE`] 直通）。
     pub blur: TextureBlurParams,
+    /// 无缝循环平铺模式（默认 [`unbound_widgets::TilingMode::None`]）。
+    pub tiling_mode: unbound_widgets::TilingMode,
+    /// 可选局部平铺视口（相对父容器原点）；`None` 时退化为图元自身矩形。
+    pub tiling_viewport: Option<Rect>,
+    /// 可选亚像素浮点基准瓦片矩形（相对父容器原点），绕过布局整数取整以消除平铺缩放抖动。
+    pub tile_rect: Option<Rect>,
 }
 
 impl VideoSurfaceDesc {
@@ -183,6 +200,9 @@ impl VideoSurfaceDesc {
             flip_x: false,
             flip_y: false,
             blur: TextureBlurParams::NONE,
+            tiling_mode: unbound_widgets::TilingMode::None,
+            tiling_viewport: None,
+            tile_rect: None,
         }
     }
 
@@ -190,6 +210,27 @@ impl VideoSurfaceDesc {
     #[must_use]
     pub const fn with_fit(mut self, fit: ObjectFit) -> Self {
         self.fit = fit;
+        self
+    }
+
+    /// 设置无缝循环平铺模式（[`unbound_widgets::TilingMode`]）。
+    #[must_use]
+    pub const fn with_tiling_mode(mut self, mode: unbound_widgets::TilingMode) -> Self {
+        self.tiling_mode = mode;
+        self
+    }
+
+    /// 设置局部平铺视口（相对父容器原点）。
+    #[must_use]
+    pub const fn with_tiling_viewport(mut self, viewport: Rect) -> Self {
+        self.tiling_viewport = Some(viewport);
+        self
+    }
+
+    /// 设置亚像素浮点基准瓦片矩形（相对父容器原点），绕过布局整数取整。
+    #[must_use]
+    pub const fn with_tile_rect(mut self, tile_rect: Rect) -> Self {
+        self.tile_rect = Some(tile_rect);
         self
     }
 
@@ -349,6 +390,7 @@ pub(crate) struct VideoSurfaceManager {
     frame_upload_count: u64,
     frame_dropped_count: u64,
     eviction_count: u64,
+    upload_failure_count: u64,
     last_frame_index: u64,
     pending_dirty: bool,
 }
@@ -373,6 +415,7 @@ impl VideoSurfaceManager {
             frame_upload_count: 0,
             frame_dropped_count: 0,
             eviction_count: 0,
+            upload_failure_count: 0,
             last_frame_index: 0,
             pending_dirty: false,
         }
@@ -437,6 +480,7 @@ impl VideoSurfaceManager {
             VideoSurfaceState::Resizing { prev_slot, .. } => Some(prev_slot),
             VideoSurfaceState::PendingFirstFrame
             | VideoSurfaceState::Evicted { .. }
+            | VideoSurfaceState::UploadFailed { .. }
             | VideoSurfaceState::Released => None,
         };
         record.state = VideoSurfaceState::Released;
@@ -473,6 +517,7 @@ impl VideoSurfaceManager {
             } => Some((prev_slot, prev_width, prev_height)),
             VideoSurfaceState::PendingFirstFrame
             | VideoSurfaceState::Evicted { .. }
+            | VideoSurfaceState::UploadFailed { .. }
             | VideoSurfaceState::Released => None,
         }
     }
@@ -530,7 +575,9 @@ impl VideoSurfaceManager {
             };
 
             let target_slot = match record.state {
-                VideoSurfaceState::PendingFirstFrame | VideoSurfaceState::Evicted { .. } => None,
+                VideoSurfaceState::PendingFirstFrame
+                | VideoSurfaceState::Evicted { .. }
+                | VideoSurfaceState::UploadFailed { .. } => None,
                 VideoSurfaceState::Ready {
                     slot,
                     width,
@@ -619,9 +666,9 @@ impl VideoSurfaceManager {
                 let stale = (prev_slot != slot).then_some(prev_slot);
                 (stale, true)
             }
-            VideoSurfaceState::PendingFirstFrame | VideoSurfaceState::Evicted { .. } => {
-                (None, true)
-            }
+            VideoSurfaceState::PendingFirstFrame
+            | VideoSurfaceState::Evicted { .. }
+            | VideoSurfaceState::UploadFailed { .. } => (None, true),
             VideoSurfaceState::Released => return Some(slot),
         };
 
@@ -651,6 +698,36 @@ impl VideoSurfaceManager {
         old_slot
     }
 
+    /// 记录视频帧 GPU 上传失败并将表面转换至 [`VideoSurfaceState::UploadFailed`]，必要时返回待销毁旧槽位。
+    pub(crate) fn mark_upload_failed(
+        &mut self,
+        handle: VideoSurfaceHandle,
+        width: u32,
+        height: u32,
+        format: VideoPixelFormat,
+    ) -> Option<u32> {
+        self.upload_failure_count = self.upload_failure_count.saturating_add(1);
+        let record = self.surfaces.get_mut(&handle)?;
+        if matches!(record.state, VideoSurfaceState::Released) {
+            return None;
+        }
+        let stale_slot = match record.state {
+            VideoSurfaceState::Ready { slot, .. } => Some(slot),
+            VideoSurfaceState::Resizing { prev_slot, .. } => Some(prev_slot),
+            VideoSurfaceState::PendingFirstFrame
+            | VideoSurfaceState::Evicted { .. }
+            | VideoSurfaceState::UploadFailed { .. }
+            | VideoSurfaceState::Released => None,
+        };
+        record.state = VideoSurfaceState::UploadFailed {
+            width,
+            height,
+            format,
+        };
+        self.pending_dirty = true;
+        stale_slot
+    }
+
     /// 返回当前视频表面子系统的观测指标快照。
     #[must_use]
     pub(crate) fn metrics(&self) -> VideoSurfaceMetrics {
@@ -669,6 +746,7 @@ impl VideoSurfaceManager {
                 }
                 VideoSurfaceState::PendingFirstFrame
                 | VideoSurfaceState::Evicted { .. }
+                | VideoSurfaceState::UploadFailed { .. }
                 | VideoSurfaceState::Released => {}
             }
         }
@@ -678,6 +756,7 @@ impl VideoSurfaceManager {
             active_surfaces,
             vram_bytes,
             eviction_count: self.eviction_count,
+            upload_failure_count: self.upload_failure_count,
             upload_tier: self.upload_tier,
         }
     }
@@ -714,6 +793,7 @@ impl VideoSurfaceManager {
                 }
                 VideoSurfaceState::PendingFirstFrame
                 | VideoSurfaceState::Evicted { .. }
+                | VideoSurfaceState::UploadFailed { .. }
                 | VideoSurfaceState::Released => {}
             }
         }
@@ -731,6 +811,7 @@ impl VideoSurfaceManager {
                 }
                 VideoSurfaceState::PendingFirstFrame
                 | VideoSurfaceState::Evicted { .. }
+                | VideoSurfaceState::UploadFailed { .. }
                 | VideoSurfaceState::Released => {}
             }
         }
@@ -786,6 +867,7 @@ impl VideoSurfaceManager {
                 } => Some((prev_slot, prev_width, prev_height, prev_format, vram_bytes)),
                 VideoSurfaceState::PendingFirstFrame
                 | VideoSurfaceState::Evicted { .. }
+                | VideoSurfaceState::UploadFailed { .. }
                 | VideoSurfaceState::Released => None,
             };
             if let Some((slot, last_width, last_height, last_format, vram_bytes)) = evicted {
