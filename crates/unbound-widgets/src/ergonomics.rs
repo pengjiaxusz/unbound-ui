@@ -239,10 +239,21 @@ impl TextCtx<'_> {
         let y = match align_y {
             AlignY::Top => rect.origin.y,
             // WinUI 的 ContentPresenter 以字体自然行高居中，而本引擎按
-            // `font_size * 1.4` 的行盒居中；实测 14px 正文在 32px 控件里
-            // 因此整体低 1px。所有 Middle 对齐统一上移 1px，使基线对齐
-            // 参考截图的像素网格（否则字形亚像素相位与参考错位一整行）。
-            AlignY::Middle => rect.origin.y + ((rect.height() - logical_h) * 0.5).max(0.0) - 1.0,
+            // `font_size * 1.4` 的行盒居中，偏差随字号线性放大（14px 约 1.5–2px，
+            // 20px 约 3px，28px 约 4px）；符号字体无顶部 internalLeading 虚高，
+            // 保持固定 1px 偏移。
+            AlignY::Middle => {
+                let is_symbol = family.is_some_and(|f| {
+                    f.eq_ignore_ascii_case("Segoe Fluent Icons")
+                        || f.eq_ignore_ascii_case("Segoe MDL2 Assets")
+                });
+                let bias = if is_symbol {
+                    1.0
+                } else {
+                    (size * 0.14).max(1.0)
+                };
+                rect.origin.y + ((rect.height() - logical_h) * 0.5).max(0.0) - bias
+            }
             AlignY::Bottom => (rect.max().y - logical_h).max(rect.origin.y),
         };
         let mut quads = self.cache.quads_for(
