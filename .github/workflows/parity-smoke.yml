@@ -1,0 +1,143 @@
+name: WinUI 3 像素差分验证
+
+on:
+  workflow_dispatch:
+    inputs:
+      control:
+        description: 要验证的控件名（逗号分隔，默认 Button）
+        required: false
+        default: Button
+        type: string
+      theme:
+        description: 主题（light / dark / all，默认 light）
+        required: false
+        default: light
+        type: choice
+        options:
+          - light
+          - dark
+          - all
+  pull_request:
+    paths:
+      - '.github/workflows/parity-smoke.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CI_RUST_TOOLCHAIN: nightly-2026-11-23
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  UNBOUND_TEST_GPU: cpu
+  UNBOUND_L3_REQUIRED: "1"
+
+jobs:
+  windows-parity-smoke:
+    name: windows-parity-smoke
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      PARITY_CONTROL: ${{ inputs.control || 'Button' }}
+      PARITY_THEME: ${{ inputs.theme || 'light' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: 诊断 Windows Runner 桌面分辨率与字体环境
+        shell: pwsh
+        run: |
+          Write-Host "OS: $([System.Environment]::OSVersion.VersionString)"
+          Add-Type -AssemblyName System.Windows.Forms
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host "PrimaryScreen: $($bounds.Width)x$($bounds.Height)"
+          Get-ChildItem "$env:WINDIR\Fonts" | Where-Object { $_.Name -match 'Segoe|SegUIVar' } | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: 安装 .NET 8 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: 构建 WinUI 3 参考截图宿主
+        shell: pwsh
+        run: |
+          dotnet --list-sdks
+          dotnet build tools/winui-reference/WinUiReference.csproj -c Release -p:Platform=x64 -p:WindowsAppSDKSelfContained=true -r win-x64
+
+      - name: 采集 WinUI 3 参考截图
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD "tools/winui-reference/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64/WinUiReference.exe"
+          $outDir = Join-Path $PWD "tools/winui-reference/captures"
+          Write-Host "Running: $exe --out $outDir --control $env:PARITY_CONTROL --theme $env:PARITY_THEME --refresh --keep-sheets"
+          & $exe --out $outDir --control $env:PARITY_CONTROL --theme $env:PARITY_THEME --refresh --keep-sheets
+          $code = $LASTEXITCODE
+          Write-Host "WinUiReference exit code: $code"
+          if (Test-Path $outDir) {
+            Get-ChildItem $outDir | Select-Object Name, Length | Format-Table -AutoSize
+            Get-ChildItem $outDir -Filter "*.json" | Select-Object -First 3 | ForEach-Object {
+              Write-Host "=== $($_.Name) ==="
+              Get-Content $_.FullName
+            }
+          }
+          exit $code
+
+      - name: 安装 Vulkan Runtime 与 Mesa Lavapipe 软光栅驱动
+        uses: jakoch/install-vulkan-sdk-action@v1.8.1
+        with:
+          install_runtime_only: true
+          install_lavapipe: true
+          cache: true
+
+      - name: 检查 Vulkan 软光栅环境变量
+        shell: pwsh
+        run: |
+          Write-Host "VK_ICD_FILENAMES=$env:VK_ICD_FILENAMES"
+          Write-Host "VK_DRIVER_FILES=$env:VK_DRIVER_FILES"
+          if (Test-Path "C:\lavapipe") {
+            Get-ChildItem "C:\lavapipe" | Select-Object Name, Length | Format-Table -AutoSize
+          }
+
+      - name: 安装并锁定 Rust nightly 工具链
+        shell: pwsh
+        run: |
+          rustup toolchain install "$env:CI_RUST_TOOLCHAIN" --profile minimal --component rustfmt
+          rustup override set "$env:CI_RUST_TOOLCHAIN"
+          rustc -vV
+
+      - name: 复用 Cargo 与 target 缓存
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: unbound-ui-windows-parity
+          cache-on-failure: true
+
+      - name: 运行本框架离屏渲染与像素差分
+        shell: pwsh
+        run: |
+          cargo run -p showcase -- parity-diff --reference tools/winui-reference/captures --out target/parity --control $env:PARITY_CONTROL --theme $env:PARITY_THEME --refresh
+
+      - name: 输出像素差分报告摘要
+        if: always()
+        shell: pwsh
+        run: |
+          $reportPath = "target/parity/report.json"
+          if (Test-Path $reportPath) {
+            Get-Content $reportPath
+          } else {
+            Write-Host "未生成 target/parity/report.json"
+          }
+
+      - name: 上传采图与差分产物留证
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: parity-smoke-${{ inputs.control || 'Button' }}-${{ inputs.theme || 'light' }}
+          if-no-files-found: warn
+          path: |
+            tools/winui-reference/captures
+            target/parity
