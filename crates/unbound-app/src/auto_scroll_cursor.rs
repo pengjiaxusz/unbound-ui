@@ -131,12 +131,12 @@ fn render_center_cursor(horizontal: bool, vertical: bool) -> Vec<u8> {
             // 中心圆点 SDF
             let mut d = (px * px + py * py).sqrt() - 2.3;
             if vertical {
-                d = d.min(sd_triangle(px, py, 0.0, -11.5, -3.5, -7.0, 3.5, -7.0));
-                d = d.min(sd_triangle(px, py, 0.0, 11.5, -3.5, 7.0, 3.5, 7.0));
+                d = d.min(sd_triangle(px, py, (0.0, -11.5), (-3.5, -7.0), (3.5, -7.0)));
+                d = d.min(sd_triangle(px, py, (0.0, 11.5), (-3.5, 7.0), (3.5, 7.0)));
             }
             if horizontal {
-                d = d.min(sd_triangle(px, py, -11.5, 0.0, -7.0, -3.5, -7.0, 3.5));
-                d = d.min(sd_triangle(px, py, 11.5, 0.0, 7.0, -3.5, 7.0, 3.5));
+                d = d.min(sd_triangle(px, py, (-11.5, 0.0), (-7.0, -3.5), (-7.0, 3.5)));
+                d = d.min(sd_triangle(px, py, (11.5, 0.0), (7.0, -3.5), (7.0, 3.5)));
             }
             write_outlined_sdf_pixel(&mut buf, x, y, d);
         }
@@ -161,7 +161,7 @@ fn render_direction_cursor(dir_x: f32, dir_y: f32) -> Vec<u8> {
             let px = x as f32 + 0.5 - c;
             let py = y as f32 + 0.5 - c;
             let d_dot = (px * px + py * py).sqrt() - 2.2;
-            let d_arrow = sd_triangle(px, py, tip.0, tip.1, left.0, left.1, right.0, right.1);
+            let d_arrow = sd_triangle(px, py, tip, left, right);
             let d = d_dot.min(d_arrow);
             write_outlined_sdf_pixel(&mut buf, x, y, d);
         }
@@ -187,7 +187,10 @@ fn write_outlined_sdf_pixel(buf: &mut [u8], x: u32, y: u32, sdf: f32) {
 }
 
 /// 计算点到三角形的有符号距离（内部为负，外部为正）。
-fn sd_triangle(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
+fn sd_triangle(px: f32, py: f32, a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
+    let (ax, ay) = a;
+    let (bx, by) = b;
+    let (cx, cy) = c;
     let e0x = bx - ax;
     let e0y = by - ay;
     let e1x = cx - bx;
