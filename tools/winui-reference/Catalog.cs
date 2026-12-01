@@ -187,12 +187,17 @@ internal static class Catalog
         "ColorPalette",
         // 第八批：社区复合控件（3：ImageCropper、TableView、DataGrid）
         "ImageCropper", "TableView", "DataGrid",
+        // 第九批：纯文本渲染对齐基准套件（隔离字号、字重、对比度、字形与符号字体）
+        "TextParity",
     };
 
     private static readonly string[] ImplementedStateList =
     {
         "normal", "disabled", "checked", "focused",
         "multiple_selected", "blackout", "year_mode", "decade_mode",
+        "caption_12", "body_14", "body_14_semibold", "body_14_bold",
+        "body_14_disabled", "body_14_stems", "body_14_curves",
+        "subtitle_20", "title_28", "cjk_14", "accent_14", "icon_16",
     };
 
     // hover / pressed 只保留枚举，尚未实现（需要模拟指针状态，暂不纳入试点）。
@@ -216,7 +221,16 @@ internal static class Catalog
     public static bool SupportsState(string controlName, string state)
     {
         var canonical = CanonicalName(controlName);
-        return state.ToLowerInvariant() switch
+        var normalized = state.ToLowerInvariant();
+        if (canonical is "TextParity")
+        {
+            return normalized is
+                "caption_12" or "body_14" or "body_14_semibold" or "body_14_bold" or
+                "body_14_disabled" or "body_14_stems" or "body_14_curves" or
+                "subtitle_20" or "title_28" or "cjk_14" or "accent_14" or "icon_16";
+        }
+
+        return normalized switch
         {
             "normal" or "disabled" or "focused" => true,
             "checked" => canonical is "CheckBox" or "ToggleSwitch" or "ToggleButton" or "RadioButton" or "AppBarToggleButton" or "ToggleSplitButton",
@@ -259,7 +273,7 @@ internal static class Catalog
             "HyperlinkButton" or "RepeatButton" or "DropDownButton" or "ToggleSplitButton" or
             "WrapPanel" or "StaggeredPanel" or "TokenizingTextBox" or "RangeSelector" or
             "RadialGauge" or "HeaderedContentControl" or "GridSplitter" or "Shimmer" or
-            "ColorPalette" or "ImageCropper" or "TableView" or "DataGrid";
+            "ColorPalette" or "ImageCropper" or "TableView" or "DataGrid" or "TextParity";
     }
 
     /// <summary>
@@ -1888,6 +1902,17 @@ internal static class Catalog
                     TableViewSelectionUnit.Cell);
                 return true;
 
+            case "TextParity":
+                // 纯文本对齐基准载体：固定 260x48 DIP 容器，由 TryApplyState 注入具体文本样本。
+                element = new Border
+                {
+                    Width = 260,
+                    Height = 48,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+
             default:
                 return false;
         }
@@ -2019,6 +2044,27 @@ internal static class Catalog
                 error = $"Control {element.GetType().Name} does not support decade_mode state";
                 return false;
 
+            case "caption_12":
+            case "body_14":
+            case "body_14_semibold":
+            case "body_14_bold":
+            case "body_14_disabled":
+            case "body_14_stems":
+            case "body_14_curves":
+            case "subtitle_20":
+            case "title_28":
+            case "cjk_14":
+            case "accent_14":
+            case "icon_16":
+                if (element is Border textHost)
+                {
+                    ConfigureTextParityHost(textHost, state.ToLowerInvariant());
+                    return true;
+                }
+
+                error = $"Control {element.GetType().Name} does not support text parity state {state}";
+                return false;
+
             default:
                 error = $"Unknown state: {state}";
                 return false;
@@ -2032,6 +2078,46 @@ internal static class Catalog
             // 窗口未激活时可能失败，实际结果记录在用例 JSON 的 controlFocusState 中。
             element.Focus(FocusState.Programmatic);
         }
+    }
+
+    /// <summary>按状态名配置纯文本对齐基准样本（使用 ThemeResource 保证浅/深色主题精确解析）。</summary>
+    private static void ConfigureTextParityHost(Border host, string state)
+    {
+        var (text, fontSize, fontWeight, fontFamily, foregroundResource, isAccent) = state switch
+        {
+            "caption_12" => ("Caption 12px 0123456789", 12, "Normal", "Segoe UI Variable Text", "TextFillColorPrimaryBrush", false),
+            "body_14" => ("Button Settings OK Cancel", 14, "Normal", "Segoe UI Variable Text", "TextFillColorPrimaryBrush", false),
+            "body_14_semibold" => ("Button Settings OK Cancel", 14, "SemiBold", "Segoe UI Variable Text", "TextFillColorPrimaryBrush", false),
+            "body_14_bold" => ("Button Settings OK Cancel", 14, "Bold", "Segoe UI Variable Text", "TextFillColorPrimaryBrush", false),
+            "body_14_disabled" => ("Button Settings OK Cancel", 14, "Normal", "Segoe UI Variable Text", "TextFillColorDisabledBrush", false),
+            "body_14_stems" => ("Illl111 ||| HHH", 14, "Normal", "Segoe UI Variable Text", "TextFillColorPrimaryBrush", false),
+            "body_14_curves" => ("OQeSWAoqe80", 14, "Normal", "Segoe UI Variable Text", "TextFillColorPrimaryBrush", false),
+            "subtitle_20" => ("Subtitle 20px", 20, "SemiBold", "Segoe UI Variable Text", "TextFillColorPrimaryBrush", false),
+            "title_28" => ("Title 28px", 28, "SemiBold", "Segoe UI Variable Text", "TextFillColorPrimaryBrush", false),
+            "cjk_14" => ("确定 取消 设置 0123", 14, "Normal", "Segoe UI Variable Text", "TextFillColorPrimaryBrush", false), // lang-ok: CJK text parity sample
+            "accent_14" => ("Accent Label", 14, "Normal", "Segoe UI Variable Text", "TextOnAccentFillColorPrimaryBrush", true),
+            "icon_16" => ("&#xE713;", 16, "Normal", "Segoe Fluent Icons", "TextFillColorPrimaryBrush", false),
+            _ => ("Button Settings OK Cancel", 14, "Normal", "Segoe UI Variable Text", "TextFillColorPrimaryBrush", false),
+        };
+
+        var xaml = isAccent
+            ? $@"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                         Width=""260"" Height=""48"" CornerRadius=""4"" Padding=""12,0,0,0""
+                         Background=""{{ThemeResource AccentFillColorDefaultBrush}}"">
+                     <TextBlock Text=""{text}"" FontSize=""{fontSize}"" FontWeight=""{fontWeight}""
+                                FontFamily=""{fontFamily}""
+                                Foreground=""{{ThemeResource {foregroundResource}}}""
+                                HorizontalAlignment=""Left"" VerticalAlignment=""Center""
+                                TextWrapping=""NoWrap"" TextTrimming=""None""/>
+                 </Border>"
+            : $@"<TextBlock xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                            Text=""{text}"" FontSize=""{fontSize}"" FontWeight=""{fontWeight}""
+                            FontFamily=""{fontFamily}""
+                            Foreground=""{{ThemeResource {foregroundResource}}}""
+                            HorizontalAlignment=""Left"" VerticalAlignment=""Center""
+                            TextWrapping=""NoWrap"" TextTrimming=""None""/>";
+
+        host.Child = (UIElement)Microsoft.UI.Xaml.Markup.XamlReader.Load(xaml);
     }
 
     /// <summary>生成确定性纯色带 1px 边框的 64×64 BGRA8 位图供 Image 控件像素对齐使用。</summary>

@@ -43,7 +43,7 @@ use crate::theme;
 /// 前 6 个是首批试点，其后 12 个为「基础输入与文本类」批次，再后 28 个为
 /// 「导航、浮层、集合与日期类」批次，后续包含补齐与扩展控件。
 /// 控件名统一使用 WinUI 3 官方规范名。
-pub const SUPPORTED_CONTROLS: [&str; 86] = [
+pub const SUPPORTED_CONTROLS: [&str; 87] = [
     // 首批试点（6）
     "Button",
     "CheckBox",
@@ -140,6 +140,8 @@ pub const SUPPORTED_CONTROLS: [&str; 86] = [
     "ImageCropper",
     "TableView",
     "DataGrid",
+    // 第十批：纯文本渲染对齐基准套件
+    "TextParity",
 ];
 
 /// 把一个 WinUI 3 规范名解析为目录标识。
@@ -160,7 +162,7 @@ pub fn catalog_id_for(control: &str) -> Option<unbound_widgets::WidgetCatalogId>
         | "NavigationViewLeftClosedOverflow" => {
             Some(unbound_widgets::WidgetCatalogId::NavigationView)
         }
-        "TitleBar" => None,
+        "TitleBar" | "TextParity" => None,
         other => unbound_widgets::WidgetCatalogId::from_winui3_name(other),
     }
 }
@@ -3806,6 +3808,119 @@ fn emit_case(
             );
             push(scene, fixture.output);
             fixture.total_size
+        }
+        "TextParity" => {
+            let (text, size, weight, family, color, is_accent) = match case.state {
+                "caption_12" => (
+                    "Caption 12px 0123456789",
+                    12.0,
+                    400,
+                    Some("Segoe UI Variable Text"),
+                    Token::TEXT_PRIMARY,
+                    false,
+                ),
+                "body_14_semibold" => (
+                    "Button Settings OK Cancel",
+                    14.0,
+                    600,
+                    Some("Segoe UI Variable Text"),
+                    Token::TEXT_PRIMARY,
+                    false,
+                ),
+                "body_14_bold" => (
+                    "Button Settings OK Cancel",
+                    14.0,
+                    700,
+                    Some("Segoe UI Variable Text"),
+                    Token::TEXT_PRIMARY,
+                    false,
+                ),
+                "body_14_disabled" => (
+                    "Button Settings OK Cancel",
+                    14.0,
+                    400,
+                    Some("Segoe UI Variable Text"),
+                    PARITY_TEXT_DISABLED,
+                    false,
+                ),
+                "body_14_stems" => (
+                    "Illl111 ||| HHH",
+                    14.0,
+                    400,
+                    Some("Segoe UI Variable Text"),
+                    Token::TEXT_PRIMARY,
+                    false,
+                ),
+                "body_14_curves" => (
+                    "OQeSWAoqe80",
+                    14.0,
+                    400,
+                    Some("Segoe UI Variable Text"),
+                    Token::TEXT_PRIMARY,
+                    false,
+                ),
+                "subtitle_20" => (
+                    "Subtitle 20px",
+                    20.0,
+                    600,
+                    Some("Segoe UI Variable Text"),
+                    Token::TEXT_PRIMARY,
+                    false,
+                ),
+                "title_28" => (
+                    "Title 28px",
+                    28.0,
+                    600,
+                    Some("Segoe UI Variable Text"),
+                    Token::TEXT_PRIMARY,
+                    false,
+                ),
+                "cjk_14" => (
+                    "确定 取消 设置 0123", // lang-ok: CJK text parity sample
+                    14.0,
+                    400,
+                    Some("Segoe UI Variable Text"),
+                    Token::TEXT_PRIMARY,
+                    false,
+                ),
+                "accent_14" => (
+                    "Accent Label",
+                    14.0,
+                    400,
+                    Some("Segoe UI Variable Text"),
+                    Token::ON_PRIMARY,
+                    true,
+                ),
+                "icon_16" => (
+                    "\u{E713}",
+                    16.0,
+                    400,
+                    Some("Segoe Fluent Icons"),
+                    Token::TEXT_PRIMARY,
+                    false,
+                ),
+                _ => (
+                    "Button Settings OK Cancel",
+                    14.0,
+                    400,
+                    Some("Segoe UI Variable Text"),
+                    Token::TEXT_PRIMARY,
+                    false,
+                ),
+            };
+            let left = if is_accent {
+                let mut bg = WidgetOutput::default();
+                bg.primitives
+                    .push(primitive::surface(rect, 4.0, Token::PRIMARY, 690));
+                push(scene, bg);
+                rect.origin.x + 12.0
+            } else {
+                rect.origin.x
+            };
+            emit_text_left_middle(
+                text_ctx, scene, text, rect, left, size, weight, family, color, 700,
+            );
+            rect.size
         }
         other => return Err(format!("unimplemented parity control: {other}")),
     };

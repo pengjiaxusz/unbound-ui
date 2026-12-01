@@ -35,9 +35,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_GLYPH_IMAGE_DATA, DWRITE_GLYPH_IMAGE_FORMATS, DWRITE_GLYPH_IMAGE_FORMATS_COLR,
     DWRITE_GLYPH_IMAGE_FORMATS_JPEG, DWRITE_GLYPH_IMAGE_FORMATS_PNG,
     DWRITE_GLYPH_IMAGE_FORMATS_SVG, DWRITE_GLYPH_IMAGE_FORMATS_TRUETYPE, DWRITE_GLYPH_OFFSET,
-    DWRITE_GLYPH_RUN, DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_RENDERING_MODE_NATURAL, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
-    DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    DWRITE_GLYPH_RUN, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows_numerics::Vector2;
 
@@ -129,14 +128,6 @@ pub struct DirectWriteRasterizer {
 
 /// DirectWrite 字形光栅化引擎（别名）。
 pub type DirectWriteEngine = DirectWriteRasterizer;
-
-/// 判断给定字体族是否属于 Windows 符号图标字体（匹配 `Segoe Fluent Icons` 与
-/// `Segoe MDL2 Assets`，忽略 ASCII 大小写）。
-fn is_symbol_font_family(family: &str) -> bool {
-    crate::shaping::WINDOWS_SYMBOL_FALLBACKS
-        .iter()
-        .any(|candidate| family.eq_ignore_ascii_case(candidate))
-}
 
 impl DirectWriteRasterizer {
     /// 创建共享 DirectWrite 工厂与系统字体集合。
@@ -236,18 +227,16 @@ impl DirectWriteRasterizer {
             isSideways: BOOL(0),
             bidiLevel: 0,
         };
-        let rendering_mode = if font_size >= 24.0 && is_symbol_font_family(&key.family) {
-            DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC
-        } else {
-            DWRITE_RENDERING_MODE_NATURAL
-        };
+        // WinUI 3 / Direct2D 默认采用横竖双向抗锯齿（NATURAL_SYMMETRIC），
+        // 避免 NATURAL 模式下垂直硬截断导致字形高度少 1–2px 与圆弧锯齿。
+        let rendering_mode = DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC;
         let analysis = unsafe {
             self.factory.CreateGlyphRunAnalysis(
                 &run,
                 None,
                 rendering_mode,
                 DWRITE_MEASURING_MODE_NATURAL,
-                DWRITE_GRID_FIT_MODE_ENABLED,
+                DWRITE_GRID_FIT_MODE_DISABLED,
                 DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
                 phase_offset,
                 0.0,
@@ -472,9 +461,9 @@ impl DirectWriteRasterizer {
                 self.factory.CreateGlyphRunAnalysis(
                     &layer.Base.glyphRun,
                     None,
-                    DWRITE_RENDERING_MODE_NATURAL,
+                    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
                     DWRITE_MEASURING_MODE_NATURAL,
-                    DWRITE_GRID_FIT_MODE_ENABLED,
+                    DWRITE_GRID_FIT_MODE_DISABLED,
                     DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
                     0.0,
                     0.0,

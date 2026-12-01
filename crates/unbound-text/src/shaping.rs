@@ -968,6 +968,16 @@ impl TextEngine {
         if let Some(family) = &style.family {
             let resolved = if family.eq_ignore_ascii_case("monospace") {
                 Family::Monospace
+            } else if (family.eq_ignore_ascii_case("Segoe UI Variable Text")
+                || family.eq_ignore_ascii_case("Segoe UI Variable Display")
+                || family.eq_ignore_ascii_case("Segoe UI Variable Small"))
+                && !self.font_family_available(family)
+                && self.font_family_available("Segoe UI Variable")
+            {
+                // `fontdb` 将可变字体 `SegUIVar.ttf` 登记为 `Segoe UI Variable`，
+                // 而调用方按 DirectWrite 光学子族名请求（如 `Segoe UI Variable Text`）；
+                // 此处映射到 `Segoe UI Variable`，避免 `cosmic-text` 静默回退到旧版 `Segoe UI`。
+                Family::Name("Segoe UI Variable")
             } else {
                 Family::Name(family.as_str())
             };
@@ -1086,16 +1096,14 @@ impl TextEngine {
         }
         let shaped = self.shape(text, style);
         #[cfg(all(windows, feature = "backend-directwrite"))]
-        let corrected = if self.settings.letter_spacing != 0.0 || style.letter_spacing != 0.0 {
-            // DirectWrite 簇位置校正尚不接收字距参数，存在非零字距时保留 cosmic-text 的字距塑形结果。
+        let corrected = if self.settings.letter_spacing != 0.0
+            || style.letter_spacing != 0.0
+            || shaped.line_count > 1
+        {
+            // DirectWrite 单行簇位置校正不接收字距参数且仅针对单行，其余情况保留 cosmic-text 结果。
             shaped
         } else {
             let face_id = shaped.faces.first().copied()?;
-            // 多字体回退（CJK、Emoji）时字形分属不同字体面，单一
-            // DirectWrite 布局无法给出正确位置，直接放弃校正。
-            if shaped.glyphs.iter().any(|glyph| glyph.face_index != 0) {
-                return None;
-            }
             let (family, weight) = {
                 let face = self.font_system_mut().db().face(face_id)?;
                 let resolved_weight = if style.weight != 0 {
@@ -1103,10 +1111,13 @@ impl TextEngine {
                 } else {
                     face.weight.0
                 };
-                (
-                    face.families.first().map(|(name, _)| name.clone())?,
-                    resolved_weight,
-                )
+                // 优先传递样式请求的精确光学子族名（如 `Segoe UI Variable Text`），
+                // 使 DirectWrite 走与 WinUI 3 一致的光学实例与系统回退链（含 CJK 混排）。
+                let resolved_family = match style.family.as_deref() {
+                    Some(req) if !req.eq_ignore_ascii_case("monospace") => req.to_owned(),
+                    _ => face.families.first().map(|(name, _)| name.clone())?,
+                };
+                (resolved_family, resolved_weight)
             };
             // `cluster` 是源字符串中的字节偏移；DirectWrite 的命中测试使用
             // UTF-16 下标，并且在非 BMP 字符前后两者并不等价，必须换算。
