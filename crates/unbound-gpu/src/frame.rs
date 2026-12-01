@@ -2758,7 +2758,9 @@ impl Renderer {
             device.cmd_push_constants(
                 cmd,
                 self.pipelines.blur_layout,
-                vk::ShaderStageFlags::COMPUTE,
+                vk::ShaderStageFlags::COMPUTE
+                    | vk::ShaderStageFlags::VERTEX
+                    | vk::ShaderStageFlags::FRAGMENT,
                 0,
                 bytemuck::bytes_of(&push),
             );
@@ -2851,7 +2853,9 @@ impl Renderer {
             device.cmd_push_constants(
                 cmd,
                 self.pipelines.blur_layout,
-                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                vk::ShaderStageFlags::COMPUTE
+                    | vk::ShaderStageFlags::VERTEX
+                    | vk::ShaderStageFlags::FRAGMENT,
                 0,
                 bytemuck::bytes_of(&push),
             );

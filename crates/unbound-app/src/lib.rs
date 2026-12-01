@@ -4740,7 +4740,7 @@ impl<'a> ViewBuilder<'a> {
             .iter()
             .position(|e| e.node == effective_key)
             .unwrap_or(0);
-        let overlay_z = (PORTAL_Z_BASE as u16).saturating_add(100).saturating_add(
+        let overlay_z = (PORTAL_Z_BASE as u16).saturating_add(1000).saturating_add(
             u16::try_from(stack_idx)
                 .unwrap_or(u16::MAX)
                 .saturating_mul(1000),
@@ -6271,7 +6271,7 @@ impl<'a> ViewBuilder<'a> {
                 0
             } else {
                 let max_idx = self.overlays.stack().entries().len().saturating_sub(1);
-                PORTAL_Z_BASE.saturating_add(100).saturating_add(
+                PORTAL_Z_BASE.saturating_add(1000).saturating_add(
                     i32::try_from(max_idx)
                         .unwrap_or(i32::MAX)
                         .saturating_mul(1000),
@@ -6283,8 +6283,8 @@ impl<'a> ViewBuilder<'a> {
                 .map_or(0, |active| i32::from(active.z_index));
             let highest_overlay_z = stack_overlay_z.max(window_overlay_z);
             let popup_z = highest_overlay_z
-                .saturating_add(100)
-                .max(1250)
+                .saturating_add(900)
+                .max(2900)
                 .min(i32::from(u16::MAX - 200));
             let popup_key = select_popup_key(select_key);
             let mut popup_desc = RawNodeDesc::container()
