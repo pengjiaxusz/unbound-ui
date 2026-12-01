@@ -9675,10 +9675,9 @@ impl<A: Application> AppRuntime<A> {
                         WidgetSpec::Badge(bg) => {
                             Some(unbound_widgets::UiWidget::intrinsic_size(bg, &mut text_ctx))
                         }
-                        WidgetSpec::Divider(div) => Some(unbound_widgets::UiWidget::intrinsic_size(
-                            div,
-                            &mut text_ctx,
-                        )),
+                        WidgetSpec::Divider(div) => Some(
+                            unbound_widgets::UiWidget::intrinsic_size(div, &mut text_ctx),
+                        ),
                         WidgetSpec::Alert(al) => {
                             Some(unbound_widgets::UiWidget::intrinsic_size(al, &mut text_ctx))
                         }
@@ -9700,14 +9699,16 @@ impl<A: Application> AppRuntime<A> {
                             if desc.text.is_empty() {
                                 Some(Vec2::new(0.0, (base.font_size * 1.35).ceil()))
                             } else {
-                                let measured = text_ctx.measure_rich_line(&desc.text, &base, &spans);
+                                let measured =
+                                    text_ctx.measure_rich_line(&desc.text, &base, &spans);
                                 Some(Vec2::new(
                                     measured.x.ceil() + 2.0,
                                     measured.y.max(base.font_size * 1.35).ceil(),
                                 ))
                             }
                         }
-                        WidgetSpec::Image(img) => (img.rect.width() > 0.0 || img.rect.height() > 0.0)
+                        WidgetSpec::Image(img) => (img.rect.width() > 0.0
+                            || img.rect.height() > 0.0)
                             .then_some(Vec2::new(img.rect.width(), img.rect.height())),
                         WidgetSpec::ProceduralGrid(grid) => (grid.rect.width() > 0.0
                             || grid.rect.height() > 0.0)
@@ -9728,8 +9729,9 @@ impl<A: Application> AppRuntime<A> {
                         WidgetSpec::Viewport3D { size, .. } => {
                             (size.x > 0.0 && size.y > 0.0).then_some(*size)
                         }
-                        WidgetSpec::CanvasDrawList { bounds_hint, .. } => bounds_hint
-                            .filter(|s| s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0),
+                        WidgetSpec::CanvasDrawList { bounds_hint, .. } => bounds_hint.filter(|s| {
+                            s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0
+                        }),
                         WidgetSpec::TreeView { desc, .. } => (desc.rect.width() > 0.0
                             && desc.rect.height() > 0.0)
                             .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
@@ -9790,7 +9792,9 @@ impl<A: Application> AppRuntime<A> {
                 .pending
                 .iter()
                 .filter_map(|entry| match &entry.spec {
-                    WidgetSpec::Text { text, style } => Some((entry.node, text.clone(), style.clone())),
+                    WidgetSpec::Text { text, style } => {
+                        Some((entry.node, text.clone(), style.clone()))
+                    }
                     _ => None,
                 })
                 .collect();
