@@ -10,8 +10,8 @@ use unbound_app::{AppRuntime, WindowClosePolicy, WindowCommand};
 use unbound_headless::Harness;
 use unbound_math::Vec2;
 use unbound_platform::{
-    MockTrayBackend, TrayEvent, TrayIconSource, TrayMenuId, TrayNotificationSeverity, TrayStatus,
-    TrayThemeMode,
+    MockTrayBackend, TrayBackend, TrayEvent, TrayIconSource, TrayMenuId, TrayNotificationSeverity,
+    TrayStatus, TrayThemeMode,
 };
 
 use showcase::pages::systems::{
@@ -37,7 +37,8 @@ fn runtime_with_mock_tray() -> (AppRuntime<GalleryRuntime>, MockTrayBackend) {
         Vec2::new(1280.0, 800.0),
         Arc::new(backend.clone()),
     );
-    rt.application_mut().state.tray.backend_name = rt.tray_host().backend_name().to_owned();
+    let backend_name = rt.tray_host().backend_name().to_owned();
+    rt.application_mut().state.tray.backend_name = backend_name;
     rt.application_mut().navigate(PageId::Systems);
     rt.invalidate();
     let _ = rt.frame(0.0);
