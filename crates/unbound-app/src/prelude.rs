@@ -116,8 +116,9 @@ pub use unbound_widgets::overlay::{
 };
 pub use unbound_widgets::virtual_masonry::MasonryItem;
 pub use unbound_widgets::{
-    address_bar_owns_node, column_header_sub_node, compute_anchored_zoom_pan, compute_anchored_zoom_scroll_offset,
-    compute_column_header_layout, compute_fused_title_bar_layout, emit_brand_badge,
+    address_bar_owns_node, column_header_sub_node, compute_anchored_zoom_pan,
+    compute_anchored_zoom_scroll_offset, compute_column_header_layout,
+    compute_fused_title_bar_layout, emit_brand_badge,
     emit_checkerboard, emit_column_header_bar, emit_column_header_bar_chrome,
     emit_column_header_bar_text_layer, emit_draw_list, emit_feature_card, emit_gizmo,
     emit_gradient_surface, emit_hero_backdrop, emit_icon_button, emit_procedural_grid,

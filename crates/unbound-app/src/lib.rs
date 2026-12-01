@@ -18045,8 +18045,8 @@ mod tests {
                         let mut desc = RawNodeDesc::container()
                             .absolute()
                             .bounds(x, y, w, h)
-                            .align(Align::Center)
-                            .justify(Justify::Center)
+                            .align(unbound_abi::Align::Center)
+                            .justify(unbound_abi::Justify::Center)
                             .flags(NodeFlags::CLIP);
                         if i == 1 {
                             desc = desc.border(unbound_theme::Token::PRIMARY.raw(), 2.0);
