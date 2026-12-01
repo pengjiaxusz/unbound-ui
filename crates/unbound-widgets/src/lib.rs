@@ -792,7 +792,10 @@ pub use ruler::{
 pub use scroll::{
     compute_anchored_zoom_pan, compute_anchored_zoom_scroll_offset, emit_scroll_view,
     emit_scrollbar, scrollbar_thumb_node, scrollbar_track_node, update_virtual_list,
-    AnchoredZoomStep, ScrollAxis, ScrollBarDesc, ScrollBarOutput, ScrollBarVisibility,
+    AnchoredZoomStep, AutoScrollAxes, AutoScrollDirection, ScrollAxis, ScrollBarDesc,
+    ScrollBarOutput, ScrollBarVisibility, compute_auto_scroll_velocity,
+    emit_auto_scroll_anchor, AUTO_SCROLL_ANCHOR_RADIUS, AUTO_SCROLL_DEADZONE_RADIUS,
+    AUTO_SCROLL_DRAG_THRESHOLD, AUTO_SCROLL_MAX_SPEED,
     ScrollPointerEvent, ScrollState, ScrollViewDesc, ScrollViewOutput, ScrollViewWidget,
     ScrollbarAxis, SmoothWheel2D, SmoothWheelConfig, SmoothWheelHandler, VirtualWindow,
     DEFAULT_SMOOTH_WHEEL_EPSILON, DEFAULT_SMOOTH_WHEEL_OMEGA, SCROLLBAR_EDGE_INSET,
