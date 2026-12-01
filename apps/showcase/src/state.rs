@@ -1518,6 +1518,13 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::NinePatch
         | WidgetCatalogId::StackPanel
         | WidgetCatalogId::Wrap
+        | WidgetCatalogId::Grid
+        | WidgetCatalogId::Canvas
+        | WidgetCatalogId::RelativePanel
+        | WidgetCatalogId::VariableSizedWrapGrid
+        | WidgetCatalogId::Viewbox
+        | WidgetCatalogId::ContentPresenter
+        | WidgetCatalogId::TwoPaneView
         | WidgetCatalogId::Divider
         | WidgetCatalogId::Form
         | WidgetCatalogId::StatusBar

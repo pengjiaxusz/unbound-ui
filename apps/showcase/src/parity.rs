@@ -43,7 +43,7 @@ use crate::theme;
 /// 前 6 个是首批试点，其后 12 个为「基础输入与文本类」批次，再后 28 个为
 /// 「导航、浮层、集合与日期类」批次，后续包含补齐与扩展控件。
 /// 控件名统一使用 WinUI 3 官方规范名。
-pub const SUPPORTED_CONTROLS: [&str; 87] = [
+pub const SUPPORTED_CONTROLS: [&str; 94] = [
     // 首批试点（6）
     "Button",
     "CheckBox",
@@ -140,7 +140,15 @@ pub const SUPPORTED_CONTROLS: [&str; 87] = [
     "ImageCropper",
     "TableView",
     "DataGrid",
-    // 第十批：纯文本渲染对齐基准套件
+    // 第十批：T1 第一批 WinUI 3 官方基础布局容器（7）
+    "Grid",
+    "Canvas",
+    "RelativePanel",
+    "VariableSizedWrapGrid",
+    "Viewbox",
+    "ContentPresenter",
+    "TwoPaneView",
+    // 第十一批：纯文本渲染对齐基准套件
     "TextParity",
 ];
 
@@ -3921,6 +3929,85 @@ fn emit_case(
                 text_ctx, scene, text, rect, left, size, weight, family, color, 700,
             );
             rect.size
+        }
+        "Grid" => {
+            // Mirror: 220x88, RowSpacing=4, ColumnSpacing=4, 2x3 (48/*/Auto x Auto/*), 4 card cells.
+            let target = Rect::new(rect.origin, Vec2::new(220.0, 88.0));
+            let desc = unbound_widgets::GridPanelDesc::default_parity(target);
+            let out = unbound_widgets::emit_grid_panel_with_shaper(NODE, &desc, control, |t, o, s| {
+                shape_at(text_ctx, t, o, s)
+            });
+            push(scene, out);
+            target.size
+        }
+        "Canvas" => {
+            // Mirror: 220x88 card container with 3 positioned 68x28 tiles at (8,8), (80,30), (144,52).
+            let target = Rect::new(rect.origin, Vec2::new(220.0, 88.0));
+            let desc = unbound_widgets::CanvasPanelDesc::default_parity(target);
+            let out =
+                unbound_widgets::emit_canvas_panel_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
+            push(scene, out);
+            target.size
+        }
+        "RelativePanel" => {
+            // Mirror: 220x88, padding=6, Anchor(64x28), RightOf(72x28, gap=6), Below(142x28, gap=6).
+            let target = Rect::new(rect.origin, Vec2::new(220.0, 88.0));
+            let desc = unbound_widgets::RelativePanelDesc::default_parity(target);
+            let out =
+                unbound_widgets::emit_relative_panel_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
+            push(scene, out);
+            target.size
+        }
+        "VariableSizedWrapGrid" => {
+            // Mirror: 220x88, ItemWidth=52, ItemHeight=40, MaxColumns=4, 4 spanned tiles.
+            let target = Rect::new(rect.origin, Vec2::new(220.0, 88.0));
+            let desc = unbound_widgets::VariableSizedWrapGridDesc::default_parity(target);
+            let out = unbound_widgets::emit_variable_sized_wrap_grid_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "Viewbox" => {
+            // Mirror: 180x72 card container, Stretch=Uniform, 90x36 inner tile scaled 2x ("Scaled").
+            let target = Rect::new(rect.origin, Vec2::new(180.0, 72.0));
+            let desc = unbound_widgets::ViewboxDesc::default_parity(target);
+            let out = unbound_widgets::emit_viewbox_with_shaper(NODE, &desc, control, |t, o, s| {
+                shape_at(text_ctx, t, o, s)
+            });
+            push(scene, out);
+            target.size
+        }
+        "ContentPresenter" => {
+            // Mirror: 200x44 card container, padding 12/8, left-middle 14px "Presented Content".
+            let target = Rect::new(rect.origin, Vec2::new(200.0, 44.0));
+            let desc = unbound_widgets::ContentPresenterDesc::default_parity(target);
+            let out = unbound_widgets::emit_content_presenter_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "TwoPaneView" => {
+            // Mirror: 240x88, Wide LeftRight, MinWideModeWidth=160, Pane1=116, Pane2=*.
+            let target = Rect::new(rect.origin, Vec2::new(240.0, 88.0));
+            let desc = unbound_widgets::TwoPaneViewDesc::default_parity(target);
+            let out =
+                unbound_widgets::emit_two_pane_view_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
+            push(scene, out);
+            target.size
         }
         other => return Err(format!("unimplemented parity control: {other}")),
     };

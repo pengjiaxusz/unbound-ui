@@ -187,6 +187,9 @@ internal static class Catalog
         "ColorPalette",
         // 第八批：社区复合控件（3：ImageCropper、TableView、DataGrid）
         "ImageCropper", "TableView", "DataGrid",
+        // T1 第一批：WinUI 3 官方基础布局容器（7）
+        "Grid", "Canvas", "RelativePanel", "VariableSizedWrapGrid",
+        "Viewbox", "ContentPresenter", "TwoPaneView",
         // 第九批：纯文本渲染对齐基准套件（隔离字号、字重、对比度、字形与符号字体）
         "TextParity",
     };
@@ -273,7 +276,9 @@ internal static class Catalog
             "HyperlinkButton" or "RepeatButton" or "DropDownButton" or "ToggleSplitButton" or
             "WrapPanel" or "StaggeredPanel" or "TokenizingTextBox" or "RangeSelector" or
             "RadialGauge" or "HeaderedContentControl" or "GridSplitter" or "Shimmer" or
-            "ColorPalette" or "ImageCropper" or "TableView" or "DataGrid" or "TextParity";
+            "ColorPalette" or "ImageCropper" or "TableView" or "DataGrid" or
+            "Grid" or "Canvas" or "RelativePanel" or "VariableSizedWrapGrid" or
+            "Viewbox" or "ContentPresenter" or "TwoPaneView" or "TextParity";
     }
 
     /// <summary>
@@ -400,6 +405,41 @@ internal static class Catalog
             (_, true) => Color.FromArgb(255, 32, 32, 32),
         };
         return new SolidColorBrush(color);
+    }
+
+    /// <summary>
+    /// 使用 XamlReader.Load 构造绑定官方 Card 主题资源的圆角卡片 Border，
+    /// 确保采集宿主切换浅/深色主题时背景与描边随 ThemeResource 动态解析。
+    /// </summary>
+    private static Border CreateThemedCardTile(
+        string label,
+        double? width = null,
+        double? height = null,
+        string? padding = null,
+        int fontSize = 12)
+    {
+        var attrs = new StringBuilder();
+        if (width.HasValue)
+        {
+            attrs.Append($@" Width=""{width.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}""");
+        }
+        if (height.HasValue)
+        {
+            attrs.Append($@" Height=""{height.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}""");
+        }
+        if (!string.IsNullOrEmpty(padding))
+        {
+            attrs.Append($@" Padding=""{padding}""");
+        }
+
+        return (Border)XamlReader.Load(
+            $@"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""{attrs}
+                      CornerRadius=""4"" BorderThickness=""1""
+                      Background=""{{ThemeResource CardBackgroundFillColorDefaultBrush}}""
+                      BorderBrush=""{{ThemeResource CardStrokeColorDefaultBrush}}"">
+                  <TextBlock Text=""{label}"" FontSize=""{fontSize}""
+                             HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+              </Border>");
     }
 
     /// <summary>
@@ -1900,6 +1940,212 @@ internal static class Catalog
                 element = CreateTableViewReference(
                     TableViewGridLinesVisibility.All,
                     TableViewSelectionUnit.Cell);
+                return true;
+
+            // ------------------------------------------------------------------
+            // T1 第一批：WinUI 3 官方基础布局容器（7）
+            // ------------------------------------------------------------------
+
+            case "Grid":
+                {
+                    // Mirror: Grid 220x88, RowSpacing=4, ColumnSpacing=4, Rows=[Auto,*], Cols=[48,*,Auto],
+                    // 4 Card tiles (CornerRadius=4, BorderThickness=1, 12px centered): (0,0) "A", (0,1,ColSpan=2) "Span 2", (1,0,ColSpan=2) "Main", (1,2) "End"
+                    var grid = new Grid
+                    {
+                        Width = 220,
+                        Height = 88,
+                        RowSpacing = 4,
+                        ColumnSpacing = 4,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                    grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var cellA = CreateThemedCardTile("A");
+                    Grid.SetRow(cellA, 0);
+                    Grid.SetColumn(cellA, 0);
+                    grid.Children.Add(cellA);
+
+                    var cellSpan2 = CreateThemedCardTile("Span 2");
+                    Grid.SetRow(cellSpan2, 0);
+                    Grid.SetColumn(cellSpan2, 1);
+                    Grid.SetColumnSpan(cellSpan2, 2);
+                    grid.Children.Add(cellSpan2);
+
+                    var cellMain = CreateThemedCardTile("Main");
+                    Grid.SetRow(cellMain, 1);
+                    Grid.SetColumn(cellMain, 0);
+                    Grid.SetColumnSpan(cellMain, 2);
+                    grid.Children.Add(cellMain);
+
+                    var cellEnd = CreateThemedCardTile("End");
+                    Grid.SetRow(cellEnd, 1);
+                    Grid.SetColumn(cellEnd, 2);
+                    grid.Children.Add(cellEnd);
+
+                    element = grid;
+                    return true;
+                }
+
+            case "Canvas":
+                {
+                    // Mirror: Canvas inside 220x88 Card Border (CornerRadius=4, BorderThickness=1),
+                    // 3 positioned Card tiles (68x28, 12px centered): TopLeft(8,8), Center(80,30), Bottom(144,52)
+                    var canvas = new Canvas();
+
+                    var topLeft = CreateThemedCardTile("TopLeft", width: 68, height: 28);
+                    Canvas.SetLeft(topLeft, 8);
+                    Canvas.SetTop(topLeft, 8);
+                    canvas.Children.Add(topLeft);
+
+                    var center = CreateThemedCardTile("Center", width: 68, height: 28);
+                    Canvas.SetLeft(center, 80);
+                    Canvas.SetTop(center, 30);
+                    canvas.Children.Add(center);
+
+                    var bottom = CreateThemedCardTile("Bottom", width: 68, height: 28);
+                    Canvas.SetLeft(bottom, 144);
+                    Canvas.SetTop(bottom, 52);
+                    canvas.Children.Add(bottom);
+
+                    var frame = (Border)XamlReader.Load(
+                        @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                 Width=""220"" Height=""88"" CornerRadius=""4"" BorderThickness=""1""
+                                 Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                 BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}""
+                                 HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>");
+                    frame.Child = canvas;
+                    element = frame;
+                    return true;
+                }
+
+            case "RelativePanel":
+                {
+                    // Mirror: RelativePanel 220x88, Padding=6, Card Surface (CornerRadius=4, BorderThickness=1),
+                    // 3 Card tiles: Anchor(64x28), RightOf(72x28, Margin=6,0,0,0), Below(142x28, Margin=0,6,0,0)
+                    var panel = (RelativePanel)XamlReader.Load(
+                        @"<RelativePanel xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                         Width=""220"" Height=""88"" Padding=""6""
+                                         CornerRadius=""4"" BorderThickness=""1""
+                                         Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                         BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}""
+                                         HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>");
+
+                    var anchor = CreateThemedCardTile("Anchor", width: 64, height: 28);
+                    panel.Children.Add(anchor);
+
+                    var rightOf = CreateThemedCardTile("RightOf", width: 72, height: 28);
+                    rightOf.Margin = new Thickness(6, 0, 0, 0);
+                    RelativePanel.SetRightOf(rightOf, anchor);
+                    panel.Children.Add(rightOf);
+
+                    var below = CreateThemedCardTile("Below", width: 142, height: 28);
+                    below.Margin = new Thickness(0, 6, 0, 0);
+                    RelativePanel.SetBelow(below, anchor);
+                    panel.Children.Add(below);
+
+                    element = panel;
+                    return true;
+                }
+
+            case "VariableSizedWrapGrid":
+                {
+                    // Mirror: VariableSizedWrapGrid 220x88, ItemWidth=52, ItemHeight=40, Orientation=Horizontal, MaximumRowsOrColumns=4,
+                    // 4 Margin(1) Card tiles (12px centered): Wide(2x1), Tall(1x2), 1x1(1x1), Span(2x1)
+                    var wrapGrid = new VariableSizedWrapGrid
+                    {
+                        Width = 220,
+                        Height = 88,
+                        ItemWidth = 52,
+                        ItemHeight = 40,
+                        Orientation = Orientation.Horizontal,
+                        MaximumRowsOrColumns = 4,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+
+                    var wide = CreateThemedCardTile("Wide");
+                    wide.Margin = new Thickness(1);
+                    VariableSizedWrapGrid.SetColumnSpan(wide, 2);
+                    VariableSizedWrapGrid.SetRowSpan(wide, 1);
+                    wrapGrid.Children.Add(wide);
+
+                    var tall = CreateThemedCardTile("Tall");
+                    tall.Margin = new Thickness(1);
+                    VariableSizedWrapGrid.SetColumnSpan(tall, 1);
+                    VariableSizedWrapGrid.SetRowSpan(tall, 2);
+                    wrapGrid.Children.Add(tall);
+
+                    var single = CreateThemedCardTile("1x1");
+                    single.Margin = new Thickness(1);
+                    VariableSizedWrapGrid.SetColumnSpan(single, 1);
+                    VariableSizedWrapGrid.SetRowSpan(single, 1);
+                    wrapGrid.Children.Add(single);
+
+                    var span = CreateThemedCardTile("Span");
+                    span.Margin = new Thickness(1);
+                    VariableSizedWrapGrid.SetColumnSpan(span, 2);
+                    VariableSizedWrapGrid.SetRowSpan(span, 1);
+                    wrapGrid.Children.Add(span);
+
+                    element = wrapGrid;
+                    return true;
+                }
+
+            case "Viewbox":
+                {
+                    // Mirror: 180x72 Card Border (CornerRadius=4, BorderThickness=1) containing Viewbox (Stretch=Uniform)
+                    // with 90x36 Card Border child displaying centered "Scaled" (12px)
+                    var frame = (Border)XamlReader.Load(
+                        @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                 Width=""180"" Height=""72"" CornerRadius=""4"" BorderThickness=""1""
+                                 Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                 BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}""
+                                 HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>");
+                    frame.Child = new Viewbox
+                    {
+                        Stretch = Stretch.Uniform,
+                        Child = CreateThemedCardTile("Scaled", width: 90, height: 36),
+                    };
+                    element = frame;
+                    return true;
+                }
+
+            case "ContentPresenter":
+                // Mirror: ContentPresenter 200x44, Padding=12,8,12,8, CornerRadius=4, BorderThickness=1,
+                // CardBackground/CardStroke, Left/Center alignment, Content=TextBlock "Presented Content" (14px)
+                element = (FrameworkElement)XamlReader.Load(
+                    @"<ContentPresenter xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                        Width=""200"" Height=""44"" Padding=""12,8,12,8""
+                                        CornerRadius=""4"" BorderThickness=""1""
+                                        Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                        BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}""
+                                        HorizontalAlignment=""Center"" VerticalAlignment=""Center""
+                                        HorizontalContentAlignment=""Left"" VerticalContentAlignment=""Center"">
+                          <TextBlock Text=""Presented Content"" FontSize=""14""/>
+                      </ContentPresenter>");
+                return true;
+
+            case "TwoPaneView":
+                // Mirror: TwoPaneView 240x88, WideModeConfiguration=LeftRight, MinWideModeWidth=160,
+                // Pane1Length=116, Pane2Length=*, Pane1="Pane 1" & Pane2="Pane 2" (Card Border, CornerRadius=4, Padding=8)
+                element = new TwoPaneView
+                {
+                    Width = 240,
+                    Height = 88,
+                    WideModeConfiguration = TwoPaneViewWideModeConfiguration.LeftRight,
+                    MinWideModeWidth = 160,
+                    Pane1Length = new GridLength(116),
+                    Pane2Length = new GridLength(1, GridUnitType.Star),
+                    Pane1 = CreateThemedCardTile("Pane 1", padding: "8"),
+                    Pane2 = CreateThemedCardTile("Pane 2", padding: "8"),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
                 return true;
 
             case "TextParity":
