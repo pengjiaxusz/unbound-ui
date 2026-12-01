@@ -167,7 +167,9 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::AddressBar
         | WidgetCatalogId::ShortcutBar
         | WidgetCatalogId::ShortcutManager
-        | WidgetCatalogId::SplitMenuFlyoutItem => KNOBS_NAV,
+        | WidgetCatalogId::SplitMenuFlyoutItem
+        | WidgetCatalogId::Frame
+        | WidgetCatalogId::TitleBar => KNOBS_NAV,
 
         WidgetCatalogId::Containers
         | WidgetCatalogId::SplitPane
@@ -236,7 +238,13 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::SymbolIcon
         | WidgetCatalogId::BitmapIcon
         | WidgetCatalogId::PathIcon
-        | WidgetCatalogId::ImageIcon => KNOBS_VISUAL,
+        | WidgetCatalogId::ImageIcon
+        | WidgetCatalogId::ItemsControl
+        | WidgetCatalogId::ItemsRepeater
+        | WidgetCatalogId::SemanticZoom
+        | WidgetCatalogId::ScrollViewer
+        | WidgetCatalogId::ScrollPresenter
+        | WidgetCatalogId::Popup => KNOBS_VISUAL,
 
         WidgetCatalogId::CalendarView => KNOBS_CALENDAR,
     }
@@ -421,6 +429,26 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         }
         WidgetCatalogId::SplitMenuFlyoutItem => {
             "view.add(ui_key!(\"smfi\"), SplitMenuFlyoutItemDesc::new(rect, \"Save As\"));"
+        }
+        WidgetCatalogId::ItemsControl => {
+            "view.add(ui_key!(\"ic\"), ItemsControlDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::ItemsRepeater => {
+            "view.add(ui_key!(\"ir\"), ItemsRepeaterDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::SemanticZoom => {
+            "view.add(ui_key!(\"sz\"), SemanticZoomDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::ScrollViewer => {
+            "view.add(ui_key!(\"sv\"), ScrollViewerDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::ScrollPresenter => {
+            "view.add(ui_key!(\"sp\"), ScrollPresenterDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::Frame => "view.add(ui_key!(\"fr\"), FrameDesc::default_parity(rect));",
+        WidgetCatalogId::Popup => "view.add(ui_key!(\"pop\"), PopupDesc::default_parity(rect));",
+        WidgetCatalogId::TitleBar => {
+            "view.add(ui_key!(\"tb\"), TitleBarWidgetDesc::default_parity(rect));"
         }
     }
 }
@@ -649,6 +677,14 @@ define_showcase_components! {
     PathIcon => "PathIcon", "Vector icon rendered from SVG path geometry.", 220.0,
     ImageIcon => "ImageIcon", "Icon displaying a raster or vector image source.", 220.0,
     SplitMenuFlyoutItem => "SplitMenuFlyoutItem", "Menu item combining a primary action with a submenu.", 260.0,
+    ItemsControl => "ItemsControl", "Non-selectable bound items presenter.", 240.0,
+    ItemsRepeater => "ItemsRepeater", "Virtualized repeater driven by stack layout.", 240.0,
+    SemanticZoom => "SemanticZoom", "Dual-view zoomed-in and index container.", 240.0,
+    ScrollViewer => "ScrollViewer", "Classic scrollable container with scrollbar.", 240.0,
+    ScrollPresenter => "ScrollPresenter", "Low-level scrollable viewport primitive.", 240.0,
+    Frame => "Frame", "Page navigation container with back stack.", 240.0,
+    Popup => "Popup", "Unanchored overlay surface primitive.", 220.0,
+    TitleBar => "TitleBar", "Shell-fused title bar with caption buttons.", 220.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -816,6 +852,14 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::PathIcon => "路径图标 (PathIcon)",
         WidgetCatalogId::ImageIcon => "图像图标 (ImageIcon)",
         WidgetCatalogId::SplitMenuFlyoutItem => "分割菜单项 (SplitMenuFlyoutItem)",
+        WidgetCatalogId::ItemsControl => "项集合容器 (ItemsControl)",
+        WidgetCatalogId::ItemsRepeater => "虚拟化重复器 (ItemsRepeater)",
+        WidgetCatalogId::SemanticZoom => "语义缩放 (SemanticZoom)",
+        WidgetCatalogId::ScrollViewer => "滚动视图 (ScrollViewer)",
+        WidgetCatalogId::ScrollPresenter => "滚动呈现器 (ScrollPresenter)",
+        WidgetCatalogId::Frame => "页面导航帧 (Frame)",
+        WidgetCatalogId::Popup => "独立浮层 (Popup)",
+        WidgetCatalogId::TitleBar => "标题栏 (TitleBar)",
     }
 }
 
@@ -992,6 +1036,14 @@ pub const fn component_description_localized(
         WidgetCatalogId::PathIcon => "基于 SVG 路径几何数据绘制的矢量图标。",
         WidgetCatalogId::ImageIcon => "直接展示栅格或矢量图像源的图标控件。",
         WidgetCatalogId::SplitMenuFlyoutItem => "将主操作与次级子菜单合二为一的分割菜单项。",
+        WidgetCatalogId::ItemsControl => "不可选的基础数据项集合呈现容器。",
+        WidgetCatalogId::ItemsRepeater => "由自定义布局驱动的高性能虚拟化重复器。",
+        WidgetCatalogId::SemanticZoom => "在详情视图与分组索引间切换的双视图容器。",
+        WidgetCatalogId::ScrollViewer => "内置滚动条的经典 XAML 滚动与缩放容器。",
+        WidgetCatalogId::ScrollPresenter => "支撑平移、缩放与吸附点的底层滚动视口原语。",
+        WidgetCatalogId::Frame => "维护前进后退栈与页面切换的导航容器。",
+        WidgetCatalogId::Popup => "独立于 Flyout 与 TeachingTip 的通用非锚定浮层原语。",
+        WidgetCatalogId::TitleBar => "含拖拽区域与窗口控制按钮的融合标题栏。",
     }
 }
 
@@ -1164,6 +1216,14 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::PathIcon => "路径图标 矢量路径 svg path icon vector",
         WidgetCatalogId::ImageIcon => "图像图标 图片图标 图标 image icon",
         WidgetCatalogId::SplitMenuFlyoutItem => "分割菜单项 子菜单 弹出菜单 split menu flyout item",
+        WidgetCatalogId::ItemsControl => "项集合 列表容器 items control collection",
+        WidgetCatalogId::ItemsRepeater => "重复器 虚拟化 items repeater layout",
+        WidgetCatalogId::SemanticZoom => "语义缩放 分组索引 semantic zoom",
+        WidgetCatalogId::ScrollViewer => "滚动视图 滚动条 scroll viewer",
+        WidgetCatalogId::ScrollPresenter => "滚动呈现器 视口 scroll presenter",
+        WidgetCatalogId::Frame => "页面导航 导航帧 frame navigation",
+        WidgetCatalogId::Popup => "独立浮层 弹窗 popup overlay",
+        WidgetCatalogId::TitleBar => "标题栏 窗口控制按钮 title bar caption",
     }
 }
 

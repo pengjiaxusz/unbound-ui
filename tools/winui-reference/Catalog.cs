@@ -194,6 +194,9 @@ internal static class Catalog
         // T1 第二批：WinUI 3 官方文本、输入与图标控件（8）
         "TextBlock", "RichTextBlockOverflow", "RadioButtons", "AppBarElementContainer",
         "SymbolIcon", "BitmapIcon", "PathIcon", "ImageIcon",
+        // T1 第三批：WinUI 3 官方集合、滚动、导航与浮层控件（7）
+        "ItemsControl", "ItemsRepeater", "SemanticZoom", "ScrollViewer",
+        "ScrollPresenter", "Frame", "Popup",
         // 第九批：纯文本渲染对齐基准套件（隔离字号、字重、对比度、字形与符号字体）
         "TextParity",
     };
@@ -285,6 +288,8 @@ internal static class Catalog
             "Viewbox" or "ContentPresenter" or "TwoPaneView" or
             "TextBlock" or "RichTextBlockOverflow" or "RadioButtons" or "AppBarElementContainer" or
             "SymbolIcon" or "BitmapIcon" or "PathIcon" or "ImageIcon" or
+            "ItemsControl" or "ItemsRepeater" or "SemanticZoom" or "ScrollViewer" or
+            "ScrollPresenter" or "Frame" or "Popup" or
             "TextParity";
     }
 
@@ -2287,6 +2292,182 @@ internal static class Catalog
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
                 };
+                return true;
+
+            // ------------------------------------------------------------------
+            // T1 第三批：WinUI 3 官方集合、滚动、导航与浮层控件（7）
+            // ------------------------------------------------------------------
+
+            case "ItemsControl":
+                {
+                    // Mirror: Border 200x88 (CardBackground/CardBorder, CornerRadius=4, BorderThickness=1, Padding=8,4)
+                    // wrapping ItemsControl with ItemsSource=["Item 1", "Item 2", "Item 3"]
+                    var itemsControl = new ItemsControl
+                    {
+                        ItemsSource = new[] { "Item 1", "Item 2", "Item 3" },
+                    };
+                    var surface = (Border)XamlReader.Load(
+                        @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                  Width=""200"" Height=""88"" CornerRadius=""4"" BorderThickness=""1""
+                                  Padding=""8,4""
+                                  Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                  BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}""
+                                  HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>");
+                    surface.Child = itemsControl;
+                    element = surface;
+                    return true;
+                }
+
+            case "ItemsRepeater":
+                {
+                    // Mirror: Container 200x92 hosting ItemsRepeater (StackLayout Spacing=4,
+                    // ItemsSource=["Repeater 1", "Repeater 2", "Repeater 3"],
+                    // ItemTemplate=Card Border CornerRadius=4 BorderThickness=1 Padding=8,4 + TextBlock)
+                    var itemTemplate = (DataTemplate)XamlReader.Load(
+                        @"<DataTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"">
+                              <Border CornerRadius=""4"" BorderThickness=""1"" Padding=""8,4""
+                                      Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                      BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}"">
+                                  <TextBlock Text=""{Binding}"" FontSize=""12""/>
+                              </Border>
+                          </DataTemplate>");
+                    var repeater = new ItemsRepeater
+                    {
+                        Layout = new StackLayout { Spacing = 4 },
+                        ItemsSource = new[] { "Repeater 1", "Repeater 2", "Repeater 3" },
+                        ItemTemplate = itemTemplate,
+                    };
+                    element = new Border
+                    {
+                        Width = 200,
+                        Height = 92,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Child = repeater,
+                    };
+                    return true;
+                }
+
+            case "SemanticZoom":
+                {
+                    // Mirror: SemanticZoom 200x92, IsZoomedInViewActive=true,
+                    // ZoomedInView=ListView (Header="Group A", ItemsSource=["Alpha", "Beta"]),
+                    // ZoomedOutView=ListView (ItemsSource=["Group A"])
+                    element = new SemanticZoom
+                    {
+                        Width = 200,
+                        Height = 92,
+                        IsZoomedInViewActive = true,
+                        ZoomedInView = new ListView
+                        {
+                            Header = "Group A",
+                            ItemsSource = new[] { "Alpha", "Beta" },
+                        },
+                        ZoomedOutView = new ListView
+                        {
+                            ItemsSource = new[] { "Group A" },
+                        },
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    return true;
+                }
+
+            case "ScrollViewer":
+                {
+                    // Mirror: ScrollViewer 200x88, VerticalScrollBarVisibility=Visible,
+                    // CardBackground/CardBorder, CornerRadius=4, BorderThickness=1, Padding=8,4,
+                    // Content=StackPanel with 4 TextBlocks ("Row 1".."Row 4", FontSize=14)
+                    var scrollViewer = (ScrollViewer)XamlReader.Load(
+                        @"<ScrollViewer xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                        Width=""200"" Height=""88""
+                                        VerticalScrollBarVisibility=""Visible""
+                                        CornerRadius=""4"" BorderThickness=""1"" Padding=""8,4""
+                                        Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                        BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}""
+                                        HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>");
+                    var inner = new StackPanel { Spacing = 4 };
+                    inner.Children.Add(new TextBlock { Text = "Row 1", FontSize = 14 });
+                    inner.Children.Add(new TextBlock { Text = "Row 2", FontSize = 14 });
+                    inner.Children.Add(new TextBlock { Text = "Row 3", FontSize = 14 });
+                    inner.Children.Add(new TextBlock { Text = "Row 4", FontSize = 14 });
+                    scrollViewer.Content = inner;
+                    element = scrollViewer;
+                    return true;
+                }
+
+            case "ScrollPresenter":
+                {
+                    // Mirror: Border 200x84 (CardBackground/CardBorder, CornerRadius=4, BorderThickness=1, Padding=8,4)
+                    // wrapping ScrollPresenter with StackPanel ("Viewport Row 1", "Viewport Row 2", "Viewport Row 3")
+                    var inner = new StackPanel { Spacing = 4 };
+                    inner.Children.Add(new TextBlock { Text = "Viewport Row 1", FontSize = 14 });
+                    inner.Children.Add(new TextBlock { Text = "Viewport Row 2", FontSize = 14 });
+                    inner.Children.Add(new TextBlock { Text = "Viewport Row 3", FontSize = 14 });
+                    var presenter = new Microsoft.UI.Xaml.Controls.Primitives.ScrollPresenter
+                    {
+                        Content = inner,
+                    };
+                    var surface = (Border)XamlReader.Load(
+                        @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                  Width=""200"" Height=""84"" CornerRadius=""4"" BorderThickness=""1""
+                                  Padding=""8,4""
+                                  Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                  BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}""
+                                  HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>");
+                    surface.Child = presenter;
+                    element = surface;
+                    return true;
+                }
+
+            case "Frame":
+                {
+                    // Mirror: Frame 220x88, Content=Card Border (CornerRadius=4, BorderThickness=1, Padding=10,8)
+                    // with StackPanel ("Home Page" 14px SemiBold + "Navigation Frame Content" 12px)
+                    var pageContent = (Border)XamlReader.Load(
+                        @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                  CornerRadius=""4"" BorderThickness=""1"" Padding=""10,8""
+                                  Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                  BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}"">
+                              <StackPanel Spacing=""4"">
+                                  <TextBlock Text=""Home Page"" FontSize=""14"" FontWeight=""SemiBold""
+                                             Foreground=""{ThemeResource TextFillColorPrimaryBrush}""/>
+                                  <TextBlock Text=""Navigation Frame Content"" FontSize=""12""
+                                             Foreground=""{ThemeResource TextFillColorSecondaryBrush}""/>
+                              </StackPanel>
+                          </Border>");
+                    element = new Frame
+                    {
+                        Width = 220,
+                        Height = 88,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                        VerticalContentAlignment = VerticalAlignment.Stretch,
+                        Content = pageContent,
+                    };
+                    return true;
+                }
+
+            case "Popup":
+                // Mirror: Popup 200x68 static surface (CornerRadius=8, BorderThickness=1, Padding=12,10,
+                // FlyoutPresenterBackground/FlyoutBorderThemeBrush),
+                // StackPanel ("Popup Surface" 14px SemiBold + "Unanchored overlay" 12px)
+                // Microsoft.UI.Xaml.Controls.Primitives.Popup 弹出层挂在顶层 Popup 根，RenderTargetBitmap 无法直接截取；
+                // 遵循 TeachingTip / ContentDialog / Flyout 惯例，使用官方 Flyout 主题资源构造等值静态呈现表面。
+                element = (FrameworkElement)XamlReader.Load(
+                    @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                             Width=""200"" Height=""68"" CornerRadius=""8"" BorderThickness=""1""
+                             Background=""{ThemeResource FlyoutPresenterBackground}""
+                             BorderBrush=""{ThemeResource FlyoutBorderThemeBrush}""
+                             Padding=""12,10"" HorizontalAlignment=""Center"" VerticalAlignment=""Center"">
+                         <StackPanel Spacing=""4"">
+                             <TextBlock Text=""Popup Surface"" FontSize=""14"" FontWeight=""SemiBold""
+                                        Foreground=""{ThemeResource TextFillColorPrimaryBrush}""/>
+                             <TextBlock Text=""Unanchored overlay"" FontSize=""12""
+                                        Foreground=""{ThemeResource TextFillColorSecondaryBrush}""/>
+                         </StackPanel>
+                     </Border>");
                 return true;
 
             case "TextParity":
