@@ -949,6 +949,11 @@ pub use toggle_split_button::{
     ToggleSplitPart, TOGGLE_SPLIT_DROPDOWN_WIDTH, TOGGLE_SPLIT_HEIGHT, TOGGLE_SPLIT_RADIUS,
 };
 
+pub use app_bar_element_container::{
+    emit_app_bar_element_container, emit_app_bar_element_container_with_shaper,
+    AppBarElementContainerDesc,
+};
+pub use bitmap_icon::{emit_bitmap_icon, BitmapIconDesc};
 pub use canonical::{
     ControlCategory, ControlClass, ControlOrigin, ControlRoadmap, ControlRoadmapEntry,
     ControlStatus, OverflowStrategy, ParityCoverage, RoadmapTier, WidgetCapabilities,
@@ -966,26 +971,13 @@ pub use grid_panel::{
     emit_grid_panel, emit_grid_panel_with_shaper, solve_grid_cells, GridCell, GridPanelDesc,
     GridTrack,
 };
+pub use image_icon::{emit_image_icon, ImageIconDesc};
+pub use path_icon::{emit_path_icon, PathIconDesc};
+pub use radio_buttons::{emit_radio_buttons, emit_radio_buttons_with_shaper, RadioButtonsDesc};
 pub use relative_panel::{
     emit_relative_panel, emit_relative_panel_with_shaper, solve_relative_children, RelativeAnchor,
     RelativeChild, RelativePanelDesc,
 };
-pub use two_pane_view::{
-    emit_two_pane_view, emit_two_pane_view_with_shaper, solve_two_pane_rects, TwoPaneViewDesc,
-    TwoPaneViewMode,
-};
-pub use variable_sized_wrap_grid::{
-    emit_variable_sized_wrap_grid, emit_variable_sized_wrap_grid_with_shaper,
-    solve_wrap_grid_tiles, VariableSizedWrapGridDesc, WrapGridTile,
-};
-pub use app_bar_element_container::{
-    emit_app_bar_element_container, emit_app_bar_element_container_with_shaper,
-    AppBarElementContainerDesc,
-};
-pub use bitmap_icon::{emit_bitmap_icon, BitmapIconDesc};
-pub use image_icon::{emit_image_icon, ImageIconDesc};
-pub use path_icon::{emit_path_icon, PathIconDesc};
-pub use radio_buttons::{emit_radio_buttons, emit_radio_buttons_with_shaper, RadioButtonsDesc};
 pub use rich_text_block_overflow::{
     emit_rich_text_block_overflow, emit_rich_text_block_overflow_with_shaper,
     RichTextBlockOverflowDesc,
@@ -995,6 +987,14 @@ pub use split_menu_flyout_item::{
 };
 pub use symbol_icon::{emit_symbol_icon, emit_symbol_icon_with_shaper, SymbolIconDesc};
 pub use text_block::{emit_text_block, emit_text_block_with_shaper, TextBlockDesc};
+pub use two_pane_view::{
+    emit_two_pane_view, emit_two_pane_view_with_shaper, solve_two_pane_rects, TwoPaneViewDesc,
+    TwoPaneViewMode,
+};
+pub use variable_sized_wrap_grid::{
+    emit_variable_sized_wrap_grid, emit_variable_sized_wrap_grid_with_shaper,
+    solve_wrap_grid_tiles, VariableSizedWrapGridDesc, WrapGridTile,
+};
 pub use viewbox::{
     emit_viewbox, emit_viewbox_with_shaper, solve_viewbox_content_rect, ViewboxDesc, ViewboxStretch,
 };

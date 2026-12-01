@@ -4084,7 +4084,10 @@ fn emit_case(
             // Mirror: 32x32 monochrome bitmap icon.
             let target = Rect::new(rect.origin.x, rect.origin.y, 32.0, 32.0);
             let desc = unbound_widgets::BitmapIconDesc::default_parity(target);
-            push(scene, unbound_widgets::emit_bitmap_icon(NODE, &desc, control));
+            push(
+                scene,
+                unbound_widgets::emit_bitmap_icon(NODE, &desc, control),
+            );
             target.size
         }
         "PathIcon" => {
@@ -4098,7 +4101,10 @@ fn emit_case(
             // Mirror: 32x32 full-color image icon.
             let target = Rect::new(rect.origin.x, rect.origin.y, 32.0, 32.0);
             let desc = unbound_widgets::ImageIconDesc::default_parity(target);
-            push(scene, unbound_widgets::emit_image_icon(NODE, &desc, control));
+            push(
+                scene,
+                unbound_widgets::emit_image_icon(NODE, &desc, control),
+            );
             target.size
         }
         other => return Err(format!("unimplemented parity control: {other}")),
