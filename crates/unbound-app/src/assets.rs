@@ -794,6 +794,24 @@ impl AssetHub {
         old
     }
 
+    /// 由 GPU 渲染运行器在视频帧上传失败后标记表面状态并返回待销毁旧槽位。
+    pub fn mark_video_surface_upload_failed(
+        &mut self,
+        handle: VideoSurfaceHandle,
+        width: u32,
+        height: u32,
+        format: VideoPixelFormat,
+    ) -> Option<u32> {
+        let stale = self
+            .video_surfaces
+            .mark_upload_failed(handle, width, height, format);
+        if let Some(slot) = stale {
+            self.blurred_slots.remove(&slot);
+            self.slot_generations.remove(&slot);
+        }
+        stale
+    }
+
     /// 查询源纹理槽位（外部纹理或视频表面）当前绑定的零拷贝模糊输出槽位。
     #[must_use]
     pub fn blurred_texture_slot(&self, source_slot: u32) -> Option<u32> {

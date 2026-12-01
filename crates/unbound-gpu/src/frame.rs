@@ -386,6 +386,32 @@ struct BlurTexture {
 ///
 /// [pool](unbound_graph::OffscreenPool) 负责槽位簿记；本结构体拥有 Vulkan 图像。
 /// 槽位跨帧保留图像，因此稳态下零资源创建、零描述符写入。
+/// 零拷贝纹理模糊输出的最大长边分辨率（像素），避免高分辨率源图分配全尺寸模糊纹理。
+const MAX_BLUR_OUTPUT_EXTENT: u32 = 512;
+
+/// 按长边 `<= MAX_BLUR_OUTPUT_EXTENT` 保持宽高比计算模糊输出尺寸。
+fn capped_blur_output_extent(width: u32, height: u32) -> (u32, u32) {
+    let w = width.max(1);
+    let h = height.max(1);
+    let long_edge = w.max(h);
+    if long_edge <= MAX_BLUR_OUTPUT_EXTENT {
+        return (w, h);
+    }
+    let scale = MAX_BLUR_OUTPUT_EXTENT as f32 / long_edge as f32;
+    let out_w = ((w as f32 * scale).round() as u32).clamp(1, MAX_BLUR_OUTPUT_EXTENT);
+    let out_h = ((h as f32 * scale).round() as u32).clamp(1, MAX_BLUR_OUTPUT_EXTENT);
+    (out_w, out_h)
+}
+
+/// 待在当前帧命令缓冲区中录制的零拷贝纹理模糊任务。
+#[derive(Clone, Debug)]
+struct PendingTextureBlur {
+    source_slot: u32,
+    dst_slot: u32,
+    plan: crate::texture_blur::TextureBlurPlan,
+    dst_newly_created: bool,
+}
+
 struct BlurTargets {
     pool: unbound_graph::OffscreenPool,
     textures: Vec<Option<BlurTexture>>,
@@ -1229,6 +1255,7 @@ pub struct Renderer {
     pub stats: FrameStats,
     /// 背景模糊暂存目标。
     blur: BlurTargets,
+    pending_texture_blurs: Vec<PendingTextureBlur>,
     /// 用于暂存场景字节的复用缓冲区（跨帧保留容量，仅清空内容以实现每帧零分配）。
     staging_bytes: Vec<u8>,
     /// 跨帧复用的暂存字节区间列表。
@@ -1649,6 +1676,7 @@ impl Renderer {
             frame_index: 0,
             stats: FrameStats::default(),
             blur: BlurTargets::new(),
+            pending_texture_blurs: Vec::new(),
             staging_bytes: Vec::new(),
             staging_spans: Vec::new(),
             staging_patches: Vec::new(),
@@ -2271,7 +2299,7 @@ impl Renderer {
         upload: &UploadPlan,
         frame_slot: usize,
     ) -> Result<(), GpuError> {
-        // ---- 0. BC7 异步 Staging 批量上传 -----------------------------------
+        // ---- 0. BC7 异步 Staging 批量上传与帧内零拷贝纹理模糊 ----------------
         self.bc7_atlas.record_pending_uploads(
             &self.gpu,
             cmd,
@@ -2279,6 +2307,7 @@ impl Renderer {
             self.frame_index,
             self.frames.len() as u32,
         )?;
+        self.record_pending_texture_blurs(cmd)?;
 
         let patches_offset = self.frame_slices.patches_offset(frame_slot);
 
@@ -2729,7 +2758,9 @@ impl Renderer {
             device.cmd_push_constants(
                 cmd,
                 self.pipelines.blur_layout,
-                vk::ShaderStageFlags::COMPUTE,
+                vk::ShaderStageFlags::COMPUTE
+                    | vk::ShaderStageFlags::VERTEX
+                    | vk::ShaderStageFlags::FRAGMENT,
                 0,
                 bytemuck::bytes_of(&push),
             );
@@ -2822,7 +2853,9 @@ impl Renderer {
             device.cmd_push_constants(
                 cmd,
                 self.pipelines.blur_layout,
-                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                vk::ShaderStageFlags::COMPUTE
+                    | vk::ShaderStageFlags::VERTEX
+                    | vk::ShaderStageFlags::FRAGMENT,
                 0,
                 bytemuck::bytes_of(&push),
             );
@@ -3142,195 +3175,244 @@ impl Renderer {
     ///   不分配中间显存且不调度计算着色器）。
     /// * 当 `output_slot` 为 `Some(slot)` 且该槽位为同尺寸可存储外部纹理时，直接复用同一份 GPU 显存，
     ///   供视频表面逐帧更新时零拷贝同步模糊输出。
-    /// * 全程在设备本地显存内完成降采样与升采样，零 CPU 回读。
+    /// * 全程在设备本地显存内完成降采样与升采样，零 CPU 回读；
+    /// * 计算 Pass 入队并在当前帧命令缓冲区内通过管线屏障同步，严禁触发 `vkQueueWaitIdle` 硬阻塞。
     ///
     /// # Errors
-    /// 当 `source_slot` 无效、槽位耗尽或底层 Vulkan 计算调度失败时返回 [`GpuError`]。
+    /// 当 `source_slot` 无效或外部纹理槽位耗尽时返回 [`GpuError`]。
     pub fn blur_external_texture_zero_copy(
         &mut self,
         source_slot: u32,
         output_slot: Option<u32>,
         params: crate::texture_blur::TextureBlurParams,
     ) -> Result<u32, GpuError> {
-        let (source_view, width, height) = if let Some(tex) =
-            self.managed_external.get(&source_slot)
-        {
-            (tex.view, tex.desc.width, tex.desc.height)
-        } else if let Some(video_src) = self.video.slot_view_and_size(source_slot) {
-            video_src
+        let (width, height) = if let Some(tex) = self.managed_external.get(&source_slot) {
+            (tex.desc.width, tex.desc.height)
+        } else if let Some((_, w, h)) = self.video.slot_view_and_size(source_slot) {
+            (w, h)
         } else {
             return Err(GpuError::InvalidArgument(format!(
                 "source bindless slot {source_slot} is neither a managed external texture nor a video surface"
             )));
         };
 
-        let plan = crate::texture_blur::TextureBlurPlan::compute(width, height, params);
+        let (dst_w, dst_h) = capped_blur_output_extent(width, height);
+        let plan = crate::texture_blur::TextureBlurPlan::compute(dst_w, dst_h, params);
         if plan.passthrough {
             return Ok(source_slot);
         }
 
-        // 决定复用既有同尺寸可存储输出槽位，或分配新的托管外部存储纹理槽位。
-        let (dst_slot, dst_image, dst_view, dst_newly_created) =
-            if let Some(existing_slot) = output_slot {
-                if let Some(existing) = self.managed_external.get(&existing_slot) {
-                    if existing.storage_capable
-                        && existing.desc.width == width
-                        && existing.desc.height == height
-                    {
-                        (existing_slot, existing.image, existing.view, false)
-                    } else {
-                        self.allocate_blur_output_slot(width, height)?
-                    }
+        // 决定复用既有同封顶尺寸可存储输出槽位，或分配新的托管外部存储纹理槽位。
+        let (dst_slot, dst_newly_created) = if let Some(existing_slot) = output_slot {
+            if let Some(existing) = self.managed_external.get(&existing_slot) {
+                if existing.storage_capable
+                    && existing.desc.width == dst_w
+                    && existing.desc.height == dst_h
+                {
+                    (existing_slot, false)
                 } else {
-                    self.allocate_blur_output_slot(width, height)?
+                    let (slot, _, _, newly_created) =
+                        self.allocate_blur_output_slot(width, height)?;
+                    (slot, newly_created)
                 }
             } else {
-                self.allocate_blur_output_slot(width, height)?
-            };
-
-        let half_desc = unbound_graph::TextureDesc::new(
-            plan.half_size.0,
-            plan.half_size.1,
-            unbound_graph::TextureFormat::Rgba8,
-        );
-        let half = self.blur.pool.acquire(half_desc);
-        let (half_view, half_image, half_new) =
-            self.blur.ensure(&self.gpu, half.slot, half_desc)?;
-
-        let mut quarter_handle = None;
-        let (quarter_view, quarter_image, quarter_new) = if let Some((qw, qh)) = plan.quarter_size {
-            let quarter_desc =
-                unbound_graph::TextureDesc::new(qw, qh, unbound_graph::TextureFormat::Rgba8);
-            let quarter = self.blur.pool.acquire(quarter_desc);
-            quarter_handle = Some(quarter);
-            self.blur.ensure(&self.gpu, quarter.slot, quarter_desc)?
+                let (slot, _, _, newly_created) = self.allocate_blur_output_slot(width, height)?;
+                (slot, newly_created)
+            }
         } else {
-            (vk::ImageView::null(), vk::Image::null(), false)
+            let (slot, _, _, newly_created) = self.allocate_blur_output_slot(width, height)?;
+            (slot, newly_created)
         };
 
-        let gpu = Arc::clone(&self.gpu);
-        let cmd = gpu.begin_single_time()?;
-        if half_new {
-            self.transition_blur_image(*cmd, half_image);
-        }
-        if quarter_new {
-            self.transition_blur_image(*cmd, quarter_image);
-        }
-        let (dst_old_layout, src_stage, src_access) = if dst_newly_created {
-            (
-                vk::ImageLayout::UNDEFINED,
-                vk::PipelineStageFlags2::TOP_OF_PIPE,
-                vk::AccessFlags2::NONE,
-            )
+        if let Some(existing) = self
+            .pending_texture_blurs
+            .iter_mut()
+            .find(|item| item.dst_slot == dst_slot)
+        {
+            existing.source_slot = source_slot;
+            existing.plan = plan;
+            existing.dst_newly_created |= dst_newly_created;
         } else {
-            (
+            self.pending_texture_blurs.push(PendingTextureBlur {
+                source_slot,
+                dst_slot,
+                plan,
+                dst_newly_created,
+            });
+        }
+
+        Ok(dst_slot)
+    }
+
+    /// 在当前帧命令缓冲区中录制所有待处理的零拷贝外部纹理模糊计算 Pass。
+    fn record_pending_texture_blurs(&mut self, cmd: vk::CommandBuffer) -> Result<(), GpuError> {
+        let pending = core::mem::take(&mut self.pending_texture_blurs);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let gpu = Arc::clone(&self.gpu);
+        for item in pending {
+            let Some(source_view) = self
+                .managed_external
+                .get(&item.source_slot)
+                .map(|tex| tex.view)
+                .or_else(|| {
+                    self.video
+                        .slot_view_and_size(item.source_slot)
+                        .map(|(view, _, _)| view)
+                })
+            else {
+                continue;
+            };
+            let Some((dst_image, dst_view)) = self
+                .managed_external
+                .get(&item.dst_slot)
+                .map(|tex| (tex.image, tex.view))
+            else {
+                continue;
+            };
+
+            let half_desc = unbound_graph::TextureDesc::new(
+                item.plan.half_size.0,
+                item.plan.half_size.1,
+                unbound_graph::TextureFormat::Rgba8,
+            );
+            let half = self.blur.pool.acquire(half_desc);
+            let (half_view, half_image, half_new) = self.blur.ensure(&gpu, half.slot, half_desc)?;
+
+            let mut quarter_handle = None;
+            let (quarter_view, quarter_image, quarter_new) = if let Some((qw, qh)) =
+                item.plan.quarter_size
+            {
+                let quarter_desc =
+                    unbound_graph::TextureDesc::new(qw, qh, unbound_graph::TextureFormat::Rgba8);
+                let quarter = self.blur.pool.acquire(quarter_desc);
+                quarter_handle = Some(quarter);
+                self.blur.ensure(&gpu, quarter.slot, quarter_desc)?
+            } else {
+                (vk::ImageView::null(), vk::Image::null(), false)
+            };
+
+            if half_new {
+                self.transition_blur_image(cmd, half_image);
+            }
+            if quarter_new {
+                self.transition_blur_image(cmd, quarter_image);
+            }
+            let (dst_old_layout, src_stage, src_access) = if item.dst_newly_created {
+                (
+                    vk::ImageLayout::UNDEFINED,
+                    vk::PipelineStageFlags2::TOP_OF_PIPE,
+                    vk::AccessFlags2::NONE,
+                )
+            } else {
+                (
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                    vk::AccessFlags2::SHADER_SAMPLED_READ,
+                )
+            };
+            let to_general = [image_barrier(
+                dst_image,
+                dst_old_layout,
+                vk::ImageLayout::GENERAL,
+                src_stage,
+                src_access,
+                vk::PipelineStageFlags2::COMPUTE_SHADER,
+                vk::AccessFlags2::SHADER_STORAGE_WRITE | vk::AccessFlags2::SHADER_SAMPLED_READ,
+                false,
+            )];
+            // SAFETY: 向当前帧命令缓冲区录制目标图像布局转换屏障。
+            unsafe {
+                gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&to_general),
+                );
+            }
+
+            let mut round_source_view = source_view;
+            let mut round_source_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+            for step in &item.plan.steps {
+                let (pipeline, step_src_view, step_src_layout, step_dst_view) = match step.kind {
+                    crate::texture_blur::KawasePassKind::Downsample => {
+                        if step.iteration == 0 {
+                            (
+                                self.pipelines.blur_down,
+                                round_source_view,
+                                round_source_layout,
+                                half_view,
+                            )
+                        } else {
+                            (
+                                self.pipelines.blur_down,
+                                half_view,
+                                vk::ImageLayout::GENERAL,
+                                quarter_view,
+                            )
+                        }
+                    }
+                    crate::texture_blur::KawasePassKind::Upsample => {
+                        if step.iteration == 1 {
+                            (
+                                self.pipelines.blur_up,
+                                quarter_view,
+                                vk::ImageLayout::GENERAL,
+                                half_view,
+                            )
+                        } else {
+                            (
+                                self.pipelines.blur_up,
+                                half_view,
+                                vk::ImageLayout::GENERAL,
+                                dst_view,
+                            )
+                        }
+                    }
+                };
+                self.blur_pass(
+                    cmd,
+                    step.descriptor_set_index,
+                    pipeline,
+                    step_src_view,
+                    step_src_layout,
+                    step_dst_view,
+                    step.dst_size,
+                    step.src_size,
+                    step.offset_radius,
+                    step.iteration,
+                );
+                if matches!(step.kind, crate::texture_blur::KawasePassKind::Upsample)
+                    && step.iteration == 0
+                {
+                    round_source_view = dst_view;
+                    round_source_layout = vk::ImageLayout::GENERAL;
+                }
+            }
+
+            let to_read = [image_barrier(
+                dst_image,
+                vk::ImageLayout::GENERAL,
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::PipelineStageFlags2::COMPUTE_SHADER,
+                vk::AccessFlags2::SHADER_STORAGE_WRITE,
                 vk::PipelineStageFlags2::FRAGMENT_SHADER,
                 vk::AccessFlags2::SHADER_SAMPLED_READ,
-            )
-        };
-        let to_general = [image_barrier(
-            dst_image,
-            dst_old_layout,
-            vk::ImageLayout::GENERAL,
-            src_stage,
-            src_access,
-            vk::PipelineStageFlags2::COMPUTE_SHADER,
-            vk::AccessFlags2::SHADER_STORAGE_WRITE | vk::AccessFlags2::SHADER_SAMPLED_READ,
-            false,
-        )];
-        // SAFETY: 向一次性命令缓冲区录制目标图像布局转换屏障。
-        unsafe {
-            gpu.device.cmd_pipeline_barrier2(
-                *cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&to_general),
-            );
-        }
+                false,
+            )];
+            // SAFETY: 录制完成后将输出纹理转换回片元着色器只读采样布局。
+            unsafe {
+                gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+                );
+            }
 
-        let mut round_source_view = source_view;
-        let mut round_source_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-        for step in &plan.steps {
-            let (pipeline, step_src_view, step_src_layout, step_dst_view) = match step.kind {
-                crate::texture_blur::KawasePassKind::Downsample => {
-                    if step.iteration == 0 {
-                        (
-                            self.pipelines.blur_down,
-                            round_source_view,
-                            round_source_layout,
-                            half_view,
-                        )
-                    } else {
-                        (
-                            self.pipelines.blur_down,
-                            half_view,
-                            vk::ImageLayout::GENERAL,
-                            quarter_view,
-                        )
-                    }
-                }
-                crate::texture_blur::KawasePassKind::Upsample => {
-                    if step.iteration == 1 {
-                        (
-                            self.pipelines.blur_up,
-                            quarter_view,
-                            vk::ImageLayout::GENERAL,
-                            half_view,
-                        )
-                    } else {
-                        (
-                            self.pipelines.blur_up,
-                            half_view,
-                            vk::ImageLayout::GENERAL,
-                            dst_view,
-                        )
-                    }
-                }
-            };
-            self.blur_pass(
-                *cmd,
-                step.descriptor_set_index,
-                pipeline,
-                step_src_view,
-                step_src_layout,
-                step_dst_view,
-                step.dst_size,
-                step.src_size,
-                step.offset_radius,
-                step.iteration,
-            );
-            if matches!(step.kind, crate::texture_blur::KawasePassKind::Upsample)
-                && step.iteration == 0
-            {
-                round_source_view = dst_view;
-                round_source_layout = vk::ImageLayout::GENERAL;
+            self.blur.pool.release(half);
+            if let Some(quarter) = quarter_handle {
+                self.blur.pool.release(quarter);
             }
         }
-
-        let to_read = [image_barrier(
-            dst_image,
-            vk::ImageLayout::GENERAL,
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            vk::PipelineStageFlags2::COMPUTE_SHADER,
-            vk::AccessFlags2::SHADER_STORAGE_WRITE,
-            vk::PipelineStageFlags2::FRAGMENT_SHADER,
-            vk::AccessFlags2::SHADER_SAMPLED_READ,
-            false,
-        )];
-        // SAFETY: 录制完成后将输出纹理转换回片元着色器只读采样布局。
-        unsafe {
-            gpu.device.cmd_pipeline_barrier2(
-                *cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&to_read),
-            );
-        }
-
-        let submit_result = gpu.end_single_time(cmd);
-        self.blur.pool.release(half);
-        if let Some(quarter) = quarter_handle {
-            self.blur.pool.release(quarter);
-        }
-        submit_result?;
-        Ok(dst_slot)
+        Ok(())
     }
 
     /// 分配支持计算存储写入的托管外部模糊输出纹理并绑定至新 Bindless 槽位。
@@ -3345,7 +3427,8 @@ impl Renderer {
                 crate::pipeline::EXTERNAL_TEXTURE_SLOTS
             ))
         })?;
-        let desc = ManagedExternalTextureDesc::new(width, height, false);
+        let (dst_w, dst_h) = capped_blur_output_extent(width, height);
+        let desc = ManagedExternalTextureDesc::new(dst_w, dst_h, false);
         let texture = match create_managed_external_storage_image(&self.gpu, desc) {
             Ok(tex) => tex,
             Err(error) => {
@@ -6877,5 +6960,15 @@ mod tests {
         }
 
         renderer.destroy();
+    }
+
+    #[test]
+    fn capped_blur_output_extent_preserves_aspect_ratio_and_caps_long_edge() {
+        assert_eq!(capped_blur_output_extent(3840, 2160), (512, 288));
+        assert_eq!(capped_blur_output_extent(2160, 3840), (288, 512));
+        assert_eq!(capped_blur_output_extent(7680, 4320), (512, 288));
+        assert_eq!(capped_blur_output_extent(400, 300), (400, 300));
+        assert_eq!(capped_blur_output_extent(512, 512), (512, 512));
+        assert_eq!(capped_blur_output_extent(0, 0), (1, 1));
     }
 }

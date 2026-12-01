@@ -696,8 +696,8 @@ impl<A: Application> OffscreenTestHarness<A> {
                     handle,
                     frame,
                     target_slot,
-                } => {
-                    if let Ok(result) = renderer.upload_video_frame(target_slot, &frame) {
+                } => match renderer.upload_video_frame(target_slot, &frame) {
+                    Ok(result) => {
                         let old_slot = self.runtime.asset_hub_mut().commit_video_surface_slot(
                             handle,
                             result.slot,
@@ -719,7 +719,28 @@ impl<A: Application> OffscreenTestHarness<A> {
                             needs_rebuild = true;
                         }
                     }
-                }
+                    Err(_) => {
+                        if let Some(stale_slot) = self
+                            .runtime
+                            .asset_hub_mut()
+                            .mark_video_surface_upload_failed(
+                                handle,
+                                frame.width,
+                                frame.height,
+                                frame.format,
+                            )
+                        {
+                            if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot) {
+                                let _ = renderer.destroy_external_texture(blur_slot);
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_blurred_texture_slot(stale_slot, None);
+                            }
+                            let _ = renderer.destroy_video_surface(stale_slot);
+                        }
+                        needs_rebuild = true;
+                    }
+                },
                 VideoSurfaceOp::Evict { slot, .. } => {
                     if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
                         let _ = renderer.destroy_external_texture(blur_slot);

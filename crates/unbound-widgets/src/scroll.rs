@@ -1675,6 +1675,14 @@ impl SmoothWheelHandler {
 
     /// 按给定 [`SmoothWheelConfig`] 推进单帧临界阻尼步进。
     pub fn tick_with_config(&mut self, dt: f32, config: SmoothWheelConfig) -> bool {
+        if !self.target.is_finite() {
+            self.target = 0.0;
+        }
+        if !self.current.is_finite() || !self.velocity.is_finite() {
+            self.current = self.target;
+            self.velocity = 0.0;
+            return false;
+        }
         if config.reduced_motion {
             self.current = self.target;
             self.velocity = 0.0;
@@ -1687,11 +1695,25 @@ impl SmoothWheelHandler {
             self.velocity = 0.0;
             return false;
         }
+        // 使用临界阻尼弹簧解析闭式解：对任意 dt > 0 无条件稳定，杜绝低帧率（如 dt=0.05s）下显式欧拉发散至 NaN。
         let omega = config.omega.max(1.0);
-        let step = dt.clamp(0.001, 0.05);
-        let accel = omega * omega * diff - 2.0 * omega * self.velocity;
-        self.velocity += accel * step;
-        self.current += self.velocity * step;
+        let step = if dt.is_finite() && dt > 0.0 {
+            dt.clamp(0.001, 0.1)
+        } else {
+            return true;
+        };
+        let d = self.current - self.target;
+        let e = (-omega * step).exp();
+        let coeff = self.velocity + omega * d;
+        let new_d = (d + coeff * step) * e;
+        let new_v = (self.velocity - omega * coeff * step) * e;
+        self.current = self.target + new_d;
+        self.velocity = new_v;
+        if (self.target - self.current).abs() < eps && self.velocity.abs() < eps {
+            self.current = self.target;
+            self.velocity = 0.0;
+            return false;
+        }
         true
     }
 }
@@ -2774,5 +2796,21 @@ mod tests {
         assert!(out.hit.is_none());
         assert!(out.primitives.len() >= 10);
         assert_eq!(out.payloads.len(), 8);
+    }
+
+    #[test]
+    fn smooth_wheel_analytical_spring_stays_stable_at_large_dt() {
+        let mut h = SmoothWheelHandler::new(0.0);
+        h.target = 500.0;
+        for _ in 0..40 {
+            let _ = h.tick(0.05);
+            assert!(h.current.is_finite() && h.velocity.is_finite());
+            assert!(
+                h.current >= -1e-3 && h.current <= 500.5,
+                "analytical critically damped spring must not diverge or overshoot: {}",
+                h.current
+            );
+        }
+        assert!((h.current - 500.0).abs() < 0.5, "got {}", h.current);
     }
 }
