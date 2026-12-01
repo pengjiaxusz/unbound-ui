@@ -198,7 +198,7 @@ def main() -> int:
     )
     header = (
         f"{'case':<34} {'st':<4} {'meanDe':>6} {'p95':>6} {'over%':>6} "
-        f"{'dBox(x,y,w,h)':<17} {'shift':<7} {'mae->aln':<13} {'ink':>5} {'chr(r/o)':>9}"
+        f"{'dBox(x,y,w,h)':<17} {'shift':<7} {'mae->aln':<13} {'ink':>5} {'refY..Y2/oursY..Y2':<19}"
     )
     print(header)
     print("-" * len(header))
@@ -232,11 +232,11 @@ def main() -> int:
         dbox = f"({dx:+d},{dy:+d},{dw:+d},{dh:+d})"
         shift = f"({diag['best_sx']:+d},{diag['best_sy']:+d})"
         mae_pair = f"{diag['raw_mae']:.2f}->{diag['aligned_mae']:.2f}"
-        chr_pair = f"{diag['ref_chroma']}/{diag['ours_chroma']}"
+        y_pair = f"{rb[1]}..{rb[3]}/{ob[1]}..{ob[3]}"
         print(
             f"{name:<34} {c['status']:<4} {c['meanDe']:6.2f} {c['p95De']:6.2f} "
             f"{c['overLimitRatio'] * 100.0:5.1f}% {dbox:<17} {shift:<7} "
-            f"{mae_pair:<13} {diag['ink_ratio']:5.2f} {chr_pair:>9}"
+            f"{mae_pair:<13} {diag['ink_ratio']:5.2f} {y_pair:<19}"
         )
         summary_rows.append(
             {
