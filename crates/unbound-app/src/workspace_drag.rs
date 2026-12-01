@@ -23,7 +23,9 @@
 use rustc_hash::FxHashMap;
 use unbound_anim::{MotionPolicy, MotionToken, Tween};
 use unbound_math::{Rect, Vec2};
-use unbound_platform::{GhostPurpose, ScreenRect, WindowId as PlatformWindowId, WindowLaunchToken};
+use unbound_platform::{
+    GhostPurpose, ScreenRect, WindowConfig, WindowId as PlatformWindowId, WindowLaunchToken,
+};
 use unbound_theme::Token;
 use unbound_widgets::{
     build_drag_hud_layout, position_drag_hud_rect, DragFeedbackHudLayout, DragFeedbackHudSpec,
@@ -32,10 +34,11 @@ use unbound_widgets::{
 use unbound_workspace::{
     simulate_drop, wrap_tree_as_nested, ActiveDragKind, BaselineHitSnapshot, ContentId,
     DockCandidate, DockDragModifiers, DockEdge, DockForbidReason, DockSession, DragConflict,
-    DragSessionArbitrator, DragSource, EvaluatedDockCandidate, LayoutNode, LayoutRect,
-    LevelBreadcrumb, LevelStep, NodeId as WorkspaceNodeId, Point2D, SlotId, SnapshotLayoutMetrics,
-    SplitOrientation, TabSlot, TabSlotKind, WindowId as WorkspaceWindowId, Workspace,
-    WorkspaceError,
+    DragPolicy, DragSessionArbitrator, DragSource, EvaluatedDockCandidate, LayoutNode, LayoutRect,
+    LevelBreadcrumb, LevelStep, LiveDockIndicator, LiveTabDragAction, LiveTabDragError,
+    LiveTabDragPhase, LiveTabDragSession, LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry,
+    NodeId as WorkspaceNodeId, Point2D, SlotId, SnapshotLayoutMetrics, SplitOrientation, TabSlot,
+    TabSlotKind, WindowId as WorkspaceWindowId, Workspace, WorkspaceError,
 };
 
 use crate::{Application, MultiWindowCoordinator};
@@ -965,6 +968,8 @@ pub struct WorkspaceDragCoordinator {
     monitor_bounds: Vec<Rect>,
     watchdog: DragWatchdog,
     tab_drag: Option<ActiveTabDragSession>,
+    live_tab_drag: Option<LiveTabDragSession>,
+    last_live_rollback: Option<LiveTabDragStep>,
     window_drag: Option<ActiveSecondaryWindowDragSession>,
     split_resize: Option<ActiveSplitResizeSession>,
     animator: LayoutPreviewAnimator,
@@ -991,6 +996,8 @@ impl WorkspaceDragCoordinator {
             monitor_bounds: Vec::new(),
             watchdog: DragWatchdog::default(),
             tab_drag: None,
+            live_tab_drag: None,
+            last_live_rollback: None,
             window_drag: None,
             split_resize: None,
             animator: LayoutPreviewAnimator::default(),
@@ -1941,6 +1948,7 @@ impl WorkspaceDragCoordinator {
     ) {
         let Some(directive) = &self.last_ghost_directive else {
             coordinator.clear_drag_feedback_hud();
+            coordinator.close_drag_proxy_ghost_window();
             return;
         };
         if !directive.visible {
@@ -1964,10 +1972,218 @@ impl WorkspaceDragCoordinator {
         );
     }
 
+    // ========================================================================
+    // 浏览器式实时拆窗拖出与标签栏即时吸回（ADR-0054）
+    // ========================================================================
+
+    /// 启动浏览器式实时 Tab 拆窗/吸回会话（彻底废除 `TearOutPreview` 与「拖拽停靠」浮动卡片）。
+    pub fn begin_live_tab_drag(
+        &mut self,
+        windows_top_to_bottom: Vec<LiveWindowEntry>,
+        params: LiveTabDragStartParams,
+        policy: DragPolicy,
+        now_ms: u64,
+        dpi_scale: f32,
+    ) -> Result<LiveTabDragPhase, WorkspaceDragStartError> {
+        let kind = ActiveDragKind::TabDrag {
+            source_window: params.source_window,
+            slot_id: params.slot_id,
+            duplicate: params.duplicate_requested && !params.is_singleton,
+        };
+        self.arbitrator
+            .try_begin(kind)
+            .map_err(WorkspaceDragStartError::Conflict)?;
+
+        let session = match LiveTabDragSession::begin(windows_top_to_bottom, params, policy) {
+            Ok(session) => session,
+            Err(LiveTabDragError::WindowNotFound(w)) => {
+                let _ = self.arbitrator.force_cancel();
+                return Err(WorkspaceDragStartError::WindowNotFound(w));
+            }
+            Err(LiveTabDragError::SlotNotFound(slot)) => {
+                let _ = self.arbitrator.force_cancel();
+                return Err(WorkspaceDragStartError::Workspace(
+                    WorkspaceError::SlotNotFound(slot),
+                ));
+            }
+            Err(LiveTabDragError::Workspace(_)) => {
+                let _ = self.arbitrator.force_cancel();
+                return Err(WorkspaceDragStartError::Workspace(
+                    WorkspaceError::SlotNotFound(SlotId::new(0)),
+                ));
+            }
+        };
+
+        let initial_phase = session
+            .phase()
+            .cloned()
+            .expect("live tab drag session must start with a phase");
+        self.tab_drag = None;
+        self.window_drag = None;
+        self.split_resize = None;
+        self.last_ghost_directive = None;
+        self.last_live_preview = None;
+        self.last_cancel_reason = None;
+        self.last_live_rollback = None;
+        self.watchdog.arm(now_ms, dpi_scale);
+        self.live_tab_drag = Some(session);
+        Ok(initial_phase)
+    }
+
+    /// 推进浏览器式实时 Tab 拖拽：标签栏内重排、超阈值立即拆真窗、进入他窗/原窗标签栏立即吸回。
+    pub fn update_live_tab_drag(
+        &mut self,
+        cursor: Point2D,
+        modifiers: WorkspaceDragModifiers,
+    ) -> Option<LiveTabDragStep> {
+        let session = self.live_tab_drag.as_mut()?;
+        // 浏览器式实时拆窗绝不产出空壳幽灵窗或「拖拽停靠」浮动卡片。
+        self.last_ghost_directive = None;
+        session.update(cursor, modifiers.ctrl, modifiers.alt).ok()
+    }
+
+    /// 正常松手提交浏览器式实时 Tab 拖拽。
+    pub fn commit_live_tab_drag(&mut self) -> Option<LiveTabDragStep> {
+        let mut session = self.live_tab_drag.take()?;
+        let _ = self.arbitrator.force_cancel();
+        self.watchdog.disarm();
+        self.last_ghost_directive = None;
+        session.commit().ok()
+    }
+
+    /// 主动取消浏览器式实时 Tab 拖拽并原子回滚到起拖前完整多窗拓扑快照。
+    pub fn cancel_live_tab_drag(&mut self, reason: DragCancelReason) -> Option<LiveTabDragStep> {
+        let _ = self.cancel_with_reason(reason);
+        self.last_live_rollback.take()
+    }
+
+    /// 取出最近一次由看门狗触发的浏览器式实时拖拽原子回滚结果。
+    pub fn take_last_live_rollback(&mut self) -> Option<LiveTabDragStep> {
+        self.last_live_rollback.take()
+    }
+
+    /// 只读访问当前活跃的浏览器式实时 Tab 拖拽会话。
+    #[must_use]
+    pub fn live_tab_drag_session(&self) -> Option<&LiveTabDragSession> {
+        self.live_tab_drag.as_ref()
+    }
+
+    /// 返回当前浏览器式实时 Tab 拖拽阶段。
+    #[must_use]
+    pub fn live_tab_drag_phase(&self) -> Option<&LiveTabDragPhase> {
+        self.live_tab_drag
+            .as_ref()
+            .and_then(LiveTabDragSession::phase)
+    }
+
+    /// 返回当前目标窗口内部的极简边缘分屏 / `Alt` 嵌套落点指示（无任何悬浮卡片）。
+    #[must_use]
+    pub fn live_dock_indicator(&self) -> Option<&LiveDockIndicator> {
+        match self.live_tab_drag_phase()? {
+            LiveTabDragPhase::DetachedLiveWindow {
+                hover_indicator, ..
+            } => hover_indicator.as_ref(),
+            LiveTabDragPhase::AttachedInTabStrip { .. } => None,
+        }
+    }
+
+    /// 当前是否正处于浏览器式实时 Tab 拖拽中。
+    #[must_use]
+    pub fn is_browser_live_tab_drag_active(&self) -> bool {
+        self.live_tab_drag.is_some()
+    }
+
+    /// 浏览器模式标题栏空白区拖动分流：主窗与副窗统一交由 OS 原生移动，保留系统贴边分屏（ADR-0054）。
+    #[must_use]
+    pub const fn begin_titlebar_blank_drag(
+        &self,
+        _source_window: WorkspaceWindowId,
+    ) -> TitleBarDragAction {
+        TitleBarDragAction::OsNativeMove
+    }
+
+    /// 将浏览器式实时 Tab 拖拽动作同步到 [`MultiWindowCoordinator`]：
+    /// - `DetachedToNewLiveWindow`：立即排队创建 100% 不透明真实副窗（严禁幽灵窗）；
+    /// - `MovedLiveWindow` / `StartedSingleTabWindowMove`：实时更新真窗物理坐标；
+    /// - `ReattachedToTabStrip` / `CommittedEdgeOrNestDock` / `RolledBack`：立即回收临时真窗。
+    pub fn sync_live_tab_drag_to_multi_window<A: Application>(
+        &self,
+        action: &LiveTabDragAction,
+        coordinator: &mut MultiWindowCoordinator<A>,
+        window_map: &mut FxHashMap<WorkspaceWindowId, PlatformWindowId>,
+        mut make_window_config: impl FnMut(WorkspaceWindowId, LayoutRect) -> WindowConfig,
+    ) -> Option<WindowLaunchToken> {
+        coordinator.clear_drag_feedback_hud();
+        match action {
+            LiveTabDragAction::DetachedToNewLiveWindow {
+                new_window_id,
+                new_window_bounds,
+                ..
+            } => {
+                let token = coordinator.allocate_launch_token();
+                let mut cfg = make_window_config(*new_window_id, *new_window_bounds);
+                cfg.launch_token = Some(token);
+                cfg.ghost_purpose = None;
+                coordinator.queue_window(cfg);
+                Some(token)
+            }
+            LiveTabDragAction::StartedSingleTabWindowMove {
+                window_id,
+                window_bounds,
+                ..
+            }
+            | LiveTabDragAction::MovedLiveWindow {
+                window_id,
+                new_bounds: window_bounds,
+                ..
+            } => {
+                if let Some(&plat_id) = window_map.get(window_id) {
+                    if let Some(wctx) = coordinator.registry_mut().get_mut(plat_id) {
+                        wctx.set_screen_origin((
+                            window_bounds.x.round() as i32,
+                            window_bounds.y.round() as i32,
+                        ));
+                    }
+                }
+                None
+            }
+            LiveTabDragAction::ReattachedToTabStrip {
+                destroyed_window_id,
+                ..
+            }
+            | LiveTabDragAction::CommittedEdgeOrNestDock {
+                destroyed_window_id,
+                ..
+            } => {
+                if let Some(plat_id) = window_map.remove(destroyed_window_id) {
+                    let _ = coordinator.schedule_deferred_window_close(plat_id);
+                }
+                None
+            }
+            LiveTabDragAction::RolledBack {
+                destroyed_temp_windows,
+                ..
+            } => {
+                for ws_win_id in destroyed_temp_windows {
+                    if let Some(plat_id) = window_map.remove(ws_win_id) {
+                        let _ = coordinator.schedule_deferred_window_close(plat_id);
+                    }
+                }
+                None
+            }
+            LiveTabDragAction::None
+            | LiveTabDragAction::ReorderedInTabStrip { .. }
+            | LiveTabDragAction::CommittedInPlace { .. } => None,
+        }
+    }
+
     fn cancel_with_reason(&mut self, reason: DragCancelReason) -> ActiveDragKind {
         let prev = self.arbitrator.force_cancel();
         self.watchdog.disarm();
         self.tab_drag = None;
+        if let Some(mut live) = self.live_tab_drag.take() {
+            self.last_live_rollback = Some(live.cancel());
+        }
         self.window_drag = None;
         self.split_resize = None;
         self.animator.clear();

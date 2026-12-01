@@ -797,7 +797,107 @@ impl<A: Application> VirtualDesktopHarness<A> {
     }
 
     /// 返回当前全部已注册窗口的屏幕几何快照。
+    /// 按 Z 序探测屏幕坐标下最顶层的可见窗口，自动跳过指定被拖窗口（ADR-0054）。
     #[must_use]
+    pub fn top_window_excluding(&self, skip: WindowId, screen_pos: (i32, i32)) -> Option<WindowId> {
+        let mut geoms = self.window_geometries();
+        // 按活跃/后注册窗口优先（顶层在前）探测
+        geoms.reverse();
+        let pt = Vec2::new(screen_pos.0 as f32, screen_pos.1 as f32);
+        for g in geoms {
+            if g.id == skip {
+                continue;
+            }
+            if g.contains_screen_vec2(pt) {
+                return Some(g.id);
+            }
+        }
+        None
+    }
+
+    /// 将浏览器式实时 Tab 拖拽动作直接落盘到虚拟桌面多窗宿主（实时建真窗 / 坐标跟踪 / 立即回收）。
+    pub fn apply_live_tab_drag_action(
+        &mut self,
+        action: &unbound_workspace::LiveTabDragAction,
+        window_map: &mut std::collections::HashMap<unbound_workspace::WindowId, WindowId>,
+        mut make_config: impl FnMut(
+            unbound_workspace::WindowId,
+            unbound_workspace::LayoutRect,
+        ) -> WindowConfig,
+    ) -> Option<WindowId> {
+        self.coordinator.clear_drag_feedback_hud();
+        self.coordinator.close_drag_proxy_ghost_window();
+        match action {
+            unbound_workspace::LiveTabDragAction::DetachedToNewLiveWindow {
+                new_window_id,
+                new_window_bounds,
+                ..
+            } => {
+                let mut cfg = make_config(*new_window_id, *new_window_bounds);
+                cfg.ghost_purpose = None;
+                let plat_id = self.open_window(cfg);
+                self.set_window_screen_origin(
+                    plat_id,
+                    (
+                        new_window_bounds.x.round() as i32,
+                        new_window_bounds.y.round() as i32,
+                    ),
+                );
+                window_map.insert(*new_window_id, plat_id);
+                self.step_frame(1.0 / 60.0);
+                Some(plat_id)
+            }
+            unbound_workspace::LiveTabDragAction::StartedSingleTabWindowMove {
+                window_id,
+                window_bounds,
+                ..
+            }
+            | unbound_workspace::LiveTabDragAction::MovedLiveWindow {
+                window_id,
+                new_bounds: window_bounds,
+                ..
+            } => {
+                if let Some(&plat_id) = window_map.get(window_id) {
+                    self.set_window_screen_origin(
+                        plat_id,
+                        (
+                            window_bounds.x.round() as i32,
+                            window_bounds.y.round() as i32,
+                        ),
+                    );
+                }
+                None
+            }
+            unbound_workspace::LiveTabDragAction::ReattachedToTabStrip {
+                destroyed_window_id,
+                ..
+            }
+            | unbound_workspace::LiveTabDragAction::CommittedEdgeOrNestDock {
+                destroyed_window_id,
+                ..
+            } => {
+                if let Some(plat_id) = window_map.remove(destroyed_window_id) {
+                    let _ = self.close_window(plat_id);
+                }
+                None
+            }
+            unbound_workspace::LiveTabDragAction::RolledBack {
+                destroyed_temp_windows,
+                ..
+            } => {
+                for ws_win_id in destroyed_temp_windows {
+                    if let Some(plat_id) = window_map.remove(ws_win_id) {
+                        let _ = self.close_window(plat_id);
+                    }
+                }
+                None
+            }
+            unbound_workspace::LiveTabDragAction::None
+            | unbound_workspace::LiveTabDragAction::ReorderedInTabStrip { .. }
+            | unbound_workspace::LiveTabDragAction::CommittedInPlace { .. } => None,
+        }
+    }
+
     pub fn window_geometries(&self) -> Vec<WindowGeometry> {
         self.coordinator.all_window_geometries()
     }

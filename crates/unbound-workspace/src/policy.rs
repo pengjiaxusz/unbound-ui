@@ -30,6 +30,12 @@ pub struct DragPolicy {
     pub drag_start_threshold: f64,
     /// 将标签页撕离标签栏成为独立窗口的位移阈值（单位：dp，默认 `36.0`）。
     pub tab_tear_out_threshold: f64,
+    /// 独立真窗拖回任意可见标签栏触发即时吸回的上下磁吸容差（单位：dp，默认 `8.0`）。
+    #[serde(default = "default_tab_reattach_margin")]
+    pub tab_reattach_margin: f64,
+    /// 是否启用浏览器式实时拆窗与标签栏即时吸回（默认 `true`，ADR-0054）。
+    #[serde(default = "default_true")]
+    pub browser_live_tab_drag: bool,
     /// 边缘停靠热区占窗格对应维度的比例（默认 `0.25`）。
     pub edge_zone_ratio: f64,
     /// 边缘停靠热区最小宽度/高度（单位：dp，默认 `48.0`）。
@@ -53,6 +59,8 @@ impl Default for DragPolicy {
         Self {
             drag_start_threshold: 5.0,
             tab_tear_out_threshold: 36.0,
+            tab_reattach_margin: 8.0,
+            browser_live_tab_drag: true,
             edge_zone_ratio: 0.25,
             edge_zone_min_dp: 48.0,
             edge_zone_max_dp: 120.0,
@@ -125,4 +133,12 @@ impl WorkspacePolicy {
             self.secondary_window_last_tab_policy
         }
     }
+}
+
+const fn default_tab_reattach_margin() -> f64 {
+    8.0
+}
+
+const fn default_true() -> bool {
+    true
 }
