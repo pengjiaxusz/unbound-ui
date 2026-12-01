@@ -166,17 +166,15 @@ pub fn solve_wrap_grid_tiles(desc: &VariableSizedWrapGridDesc) -> Vec<Rect> {
         let c_span = tile.col_span.max(1).min(cols);
         let r_span = tile.row_span.max(1);
 
-        let mut placed = (0_usize, 0_usize);
         let mut row = 0_usize;
-        'search: loop {
+        let placed = 'search: loop {
             for col in 0..=cols - c_span {
                 if can_place(&occupied, row, col, r_span, c_span) {
-                    placed = (row, col);
-                    break 'search;
+                    break 'search (row, col);
                 }
             }
             row += 1;
-        }
+        };
 
         let (pr, pc) = placed;
         let needed_rows = pr + r_span;
