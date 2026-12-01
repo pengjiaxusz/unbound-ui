@@ -16296,4 +16296,207 @@ mod tests {
         assert!(!report.dirty.contains(DirtyFlags::LAYOUT));
         assert_eq!(rt.last_layout_stats, LayoutStats::default());
     }
+
+    #[test]
+    fn middle_mouse_auto_scroll_hold_drag_and_click_locked_lifecycle() {
+        const SCROLL_KEY: u64 = 0x5500_0001;
+        const BTN_KEY: u64 = 0x5500_0002;
+
+        struct AutoScrollTestApp {
+            clicks: usize,
+            moves: usize,
+        }
+        impl Application for AutoScrollTestApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                event: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                match event {
+                    AppEvent::Click { node, .. } if node == BTN_KEY => {
+                        self.clicks += 1;
+                    }
+                    AppEvent::PointerMove { .. } => {
+                        self.moves += 1;
+                    }
+                    _ => {}
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
+                view.scroll_view(SCROLL_KEY, true, |sv| {
+                    sv.button(BTN_KEY, ButtonDesc::label("Item 1"));
+                    sv.container(
+                        0x5500_0003,
+                        RawNodeDesc::container()
+                            .width(Dim::px(200.0))
+                            .height(Dim::px(1200.0)),
+                        |_| {},
+                    );
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            AutoScrollTestApp {
+                clicks: 0,
+                moves: 0,
+            },
+            Vec2::new(400.0, 300.0),
+        );
+        let _ = rt.frame(0.0);
+        let prim_before = rt.scene().primitives.len();
+
+        // 1. 按住拖拽模式：中键按下并移动超过阈值，推进帧产生滚动，松开中键立即退出。
+        let _ = rt.pointer_down(Vec2::new(200.0, 100.0), PointerButton::Middle);
+        assert!(rt.is_auto_scrolling());
+        assert_eq!(rt.auto_scroll_anchor(), Some(Vec2::new(200.0, 100.0)));
+        let _ = rt.frame(0.0);
+        assert!(rt.scene().primitives.len() > prim_before);
+
+        // 死区内移动不产生滚动，也不请求短唤醒。
+        let _ = rt.pointer_move(Vec2::new(200.0, 108.0));
+        assert!(rt.next_wake_in().is_none());
+
+        // 移出死区后推进帧应持续滚动并请求短唤醒。
+        let _ = rt.pointer_move(Vec2::new(200.0, 180.0));
+        assert!(rt.next_wake_in().is_some());
+        let moves_before = rt.application().moves;
+        let _ = rt.tick(0.1);
+        assert_eq!(rt.application().moves, moves_before);
+        let offset_after_hold = rt
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(SCROLL_KEY)
+            .map(|s| s.offset().y)
+            .unwrap_or(0.0);
+        assert!(offset_after_hold > 5.0);
+
+        let _ = rt.pointer_up(Vec2::new(200.0, 180.0), PointerButton::Middle);
+        assert!(!rt.is_auto_scrolling());
+
+        // 2. 单击锁定模式：原地按下并松开中键，保持锁定；左键点击退出且不误触底层按钮。
+        let _ = rt.pointer_down(Vec2::new(200.0, 100.0), PointerButton::Middle);
+        let _ = rt.pointer_up(Vec2::new(200.0, 100.0), PointerButton::Middle);
+        assert!(rt.is_auto_scrolling());
+
+        let _ = rt.pointer_move(Vec2::new(200.0, 190.0));
+        let _ = rt.tick(0.1);
+        let offset_after_locked = rt
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(SCROLL_KEY)
+            .map(|s| s.offset().y)
+            .unwrap_or(0.0);
+        assert!(offset_after_locked > offset_after_hold);
+
+        // 滚轮在自动滚动期间被屏蔽。
+        let _ = rt.wheel(Vec2::new(200.0, 190.0), Vec2::new(0.0, -10.0));
+        assert!(rt.is_auto_scrolling());
+
+        // 左键点击按钮位置退出自动滚动，按钮不得收到 Click。
+        let _ = rt.pointer_down(Vec2::new(40.0, 20.0), PointerButton::Left);
+        let _ = rt.pointer_up(Vec2::new(40.0, 20.0), PointerButton::Left);
+        assert!(!rt.is_auto_scrolling());
+        assert_eq!(rt.application().clicks, 0);
+
+        // 3. Escape 与窗口失焦均能安全退出自动滚动。
+        let _ = rt.pointer_down(Vec2::new(200.0, 100.0), PointerButton::Middle);
+        let _ = rt.pointer_up(Vec2::new(200.0, 100.0), PointerButton::Middle);
+        assert!(rt.is_auto_scrolling());
+        let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+        assert!(!rt.is_auto_scrolling());
+
+        let _ = rt.pointer_down(Vec2::new(200.0, 100.0), PointerButton::Middle);
+        let _ = rt.pointer_up(Vec2::new(200.0, 100.0), PointerButton::Middle);
+        assert!(rt.is_auto_scrolling());
+        let _ = rt.set_window_focused(false);
+        assert!(!rt.is_auto_scrolling());
+    }
+
+    #[test]
+    fn middle_mouse_auto_scroll_respects_nested_scroll_and_opt_out() {
+        const OUTER_SCROLL: u64 = 0x5501_0001;
+        const INNER_SCROLL: u64 = 0x5501_0002;
+
+        struct NestedScrollApp;
+        impl Application for NestedScrollApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
+                view.scroll_view(OUTER_SCROLL, true, |outer| {
+                    outer.scroll_view_with(
+                        INNER_SCROLL,
+                        RawNodeDesc::container()
+                            .width(Dim::px(200.0))
+                            .height(Dim::px(150.0)),
+                        true,
+                        |inner| {
+                            inner.container(
+                                0x5501_0003,
+                                RawNodeDesc::container()
+                                    .width(Dim::px(200.0))
+                                    .height(Dim::px(600.0)),
+                                |_| {},
+                            );
+                        },
+                    );
+                    outer.container(
+                        0x5501_0004,
+                        RawNodeDesc::container()
+                            .width(Dim::px(200.0))
+                            .height(Dim::px(800.0)),
+                        |_| {},
+                    );
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(NestedScrollApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        // 内层区域中键应命中内层 ScrollView。
+        let _ = rt.pointer_down(Vec2::new(100.0, 50.0), PointerButton::Middle);
+        let _ = rt.pointer_move(Vec2::new(100.0, 120.0));
+        let _ = rt.tick(0.1);
+        let inner_y = rt
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(INNER_SCROLL)
+            .map(|s| s.offset().y)
+            .unwrap_or(0.0);
+        let outer_y = rt
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(OUTER_SCROLL)
+            .map(|s| s.offset().y)
+            .unwrap_or(0.0);
+        assert!(inner_y > 1.0);
+        assert_eq!(outer_y, 0.0);
+        let _ = rt.pointer_up(Vec2::new(100.0, 120.0), PointerButton::Middle);
+
+        // 禁用内层自动滚动后，同一位置应向上冒泡至外层 ScrollView。
+        rt.set_scroll_view_auto_scroll(INNER_SCROLL, false);
+        let _ = rt.pointer_down(Vec2::new(100.0, 50.0), PointerButton::Middle);
+        let _ = rt.pointer_move(Vec2::new(100.0, 120.0));
+        let _ = rt.tick(0.1);
+        let outer_y_after = rt
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(OUTER_SCROLL)
+            .map(|s| s.offset().y)
+            .unwrap_or(0.0);
+        assert!(outer_y_after > 1.0);
+    }
 }

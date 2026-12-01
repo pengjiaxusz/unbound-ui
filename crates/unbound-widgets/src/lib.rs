@@ -790,15 +790,18 @@ pub use ruler::{
     RULER_MINOR_PER_MAJOR, RULER_MIN_STEP,
 };
 pub use scroll::{
-    compute_anchored_zoom_pan, compute_anchored_zoom_scroll_offset, emit_scroll_view,
+    build_auto_scroll_anchor_output, compute_anchored_zoom_pan,
+    compute_anchored_zoom_scroll_offset, compute_auto_scroll_velocity, emit_scroll_view,
     emit_scrollbar, scrollbar_thumb_node, scrollbar_track_node, update_virtual_list,
-    AnchoredZoomStep, ScrollAxis, ScrollBarDesc, ScrollBarOutput, ScrollBarVisibility,
-    ScrollPointerEvent, ScrollState, ScrollViewDesc, ScrollViewOutput, ScrollViewWidget,
-    ScrollbarAxis, SmoothWheel2D, SmoothWheelConfig, SmoothWheelHandler, VirtualWindow,
-    DEFAULT_SMOOTH_WHEEL_EPSILON, DEFAULT_SMOOTH_WHEEL_OMEGA, SCROLLBAR_EDGE_INSET,
-    SCROLLBAR_EXPANDED_OPACITY, SCROLLBAR_HORIZONTAL_THUMB_HIT_MASK,
-    SCROLLBAR_HORIZONTAL_TRACK_HIT_MASK, SCROLLBAR_IDLE_OPACITY, SCROLLBAR_THUMB_IDLE_WIDTH,
-    SCROLLBAR_THUMB_WIDTH, SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_VERTICAL_THUMB_HIT_MASK,
+    AnchoredZoomStep, AutoScrollAxes, AutoScrollDirection, ScrollAxis, ScrollBarDesc,
+    ScrollBarOutput, ScrollBarVisibility, ScrollPointerEvent, ScrollState, ScrollViewDesc,
+    ScrollViewOutput, ScrollViewWidget, ScrollbarAxis, SmoothWheel2D, SmoothWheelConfig,
+    SmoothWheelHandler, VirtualWindow, AUTO_SCROLL_ANCHOR_RADIUS, AUTO_SCROLL_DEADZONE_RADIUS,
+    AUTO_SCROLL_DRAG_THRESHOLD, AUTO_SCROLL_MAX_SPEED, DEFAULT_SMOOTH_WHEEL_EPSILON,
+    DEFAULT_SMOOTH_WHEEL_OMEGA, SCROLLBAR_EDGE_INSET, SCROLLBAR_EXPANDED_OPACITY,
+    SCROLLBAR_HORIZONTAL_THUMB_HIT_MASK, SCROLLBAR_HORIZONTAL_TRACK_HIT_MASK,
+    SCROLLBAR_IDLE_OPACITY, SCROLLBAR_THUMB_IDLE_WIDTH, SCROLLBAR_THUMB_WIDTH,
+    SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_VERTICAL_THUMB_HIT_MASK,
     SCROLLBAR_VERTICAL_TRACK_HIT_MASK, SCROLLBAR_WIDTH,
 };
 pub use segmented::{SegmentedDesc, SegmentedTokens};
