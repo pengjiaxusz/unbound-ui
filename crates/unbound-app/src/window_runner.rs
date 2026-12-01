@@ -2060,6 +2060,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             _ => {}
         }
 
+        let _ = self.runtime.drain_tray_events();
+        self.runtime.report_tray_heartbeats();
+
         if self.drain_runtime_commands(state, window) == Flow::Exit {
             return Flow::Exit;
         }
@@ -2075,6 +2078,14 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
     fn frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
         if self.resolve_popup_id(window).is_some() {
             return Flow::Continue;
+        }
+        // 在节流/休眠跳过之前先排空托盘事件并上报心跳，保证零窗或隐藏休眠态可被托盘立即唤醒。
+        let tray_dirty = self.runtime.drain_tray_events();
+        self.runtime.report_tray_heartbeats();
+        if tray_dirty != crate::DirtyFlags::NONE
+            && self.drain_runtime_commands(state, window) == Flow::Exit
+        {
+            return Flow::Exit;
         }
         if self.should_skip_frame_for_throttle(state) {
             return Flow::Continue;

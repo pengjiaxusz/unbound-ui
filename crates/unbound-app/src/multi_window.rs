@@ -4549,6 +4549,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 let _ = self.finish_cross_window_drag(cancelled);
             }
         }
+        if let Some(ctx) = self.registry.get_mut(id) {
+            if ctx.runtime.drain_tray_events() != crate::DirtyFlags::NONE {
+                dirty = true;
+            }
+            ctx.runtime.report_tray_heartbeats();
+        }
         self.flush_floating_live_sync(id, window);
         if self.drain_window_commands_live(id, window) == Flow::Exit {
             return Flow::Exit;
@@ -4565,6 +4571,19 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Continue;
         }
         let id = platform_window_id(window);
+        let tray_dirty = {
+            let Some(ctx) = self.registry.get_mut(id) else {
+                return Flow::Continue;
+            };
+            let dirty = ctx.runtime.drain_tray_events();
+            ctx.runtime.report_tray_heartbeats();
+            dirty
+        };
+        if tray_dirty != crate::DirtyFlags::NONE
+            && self.drain_window_commands_live(id, window) == Flow::Exit
+        {
+            return Flow::Exit;
+        }
         let Some(ctx) = self.registry.get_mut(id) else {
             return Flow::Continue;
         };

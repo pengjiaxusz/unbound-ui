@@ -86,6 +86,7 @@ pub mod settings;
 pub mod state_store;
 pub mod testing;
 pub mod theme_driver;
+pub mod tray;
 pub mod video;
 pub mod window_content_overlay;
 pub mod window_runner;
@@ -153,6 +154,7 @@ pub use testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use theme_driver::{
     make_theme_snapshot_key, ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver,
 };
+pub use tray::ManagedTrayHost;
 pub use unbound_abi::{FillColor, NodeCursorIcon};
 pub use unbound_input::CustomCursorId;
 pub use unbound_widgets::{
@@ -798,6 +800,8 @@ pub enum AppEvent {
         /// 被关闭的浮层节点键。
         node: u64,
     },
+    /// 托管系统托盘交互与生命周期事件。
+    Tray(unbound_platform::TrayEvent),
 }
 
 impl AppEvent {
@@ -1031,6 +1035,8 @@ pub struct AppContext {
     dock_candidate_panes: Vec<unbound_widgets::DockCandidatePane>,
     /// 待由运行时统一执行的程序化滚动指令队列（ADR-0056）。
     scroll_commands: Vec<ScrollCommand>,
+    /// 与运行时共享的托管系统托盘宿主（供 `init` / `reduce` 直接挂载与更新托盘）。
+    tray_host: Rc<RefCell<ManagedTrayHost>>,
 }
 
 impl core::fmt::Debug for AppContext {
@@ -1116,6 +1122,7 @@ impl AppContext {
             cross_window_drag_target: None,
             dock_candidate_panes: Vec::new(),
             scroll_commands: Vec::new(),
+            tray_host: Rc::new(RefCell::new(ManagedTrayHost::new())),
         }
     }
 
@@ -1923,6 +1930,167 @@ impl AppContext {
                 total,
                 state,
             });
+    }
+
+    fn share_tray_host(&mut self, host: Rc<RefCell<ManagedTrayHost>>) {
+        self.tray_host = host;
+    }
+
+    /// 按配置挂载一个新的托管系统托盘实例并返回其唯一 [`unbound_platform::TrayId`]。
+    pub fn mount_tray(
+        &mut self,
+        config: unbound_platform::TrayConfig,
+    ) -> Result<unbound_platform::TrayId, String> {
+        self.tray_host.borrow_mut().mount(config)
+    }
+
+    /// 卸载并销毁指定托管系统托盘实例。
+    pub fn unmount_tray(&mut self, id: unbound_platform::TrayId) -> bool {
+        self.tray_host.borrow_mut().unmount(id)
+    }
+
+    /// 更新指定托盘实例的悬停提示文案。
+    pub fn tray_set_tooltip(
+        &self,
+        id: unbound_platform::TrayId,
+        tooltip: impl Into<String>,
+    ) -> bool {
+        self.tray_host.borrow().set_tooltip(id, tooltip)
+    }
+
+    /// 更新指定托盘实例的图标来源。
+    pub fn tray_set_icon(
+        &self,
+        id: unbound_platform::TrayId,
+        icon: unbound_platform::TrayIconSource,
+    ) -> bool {
+        self.tray_host.borrow().set_icon(id, icon)
+    }
+
+    /// 更新指定托盘实例的运行状态。
+    pub fn tray_set_status(
+        &self,
+        id: unbound_platform::TrayId,
+        status: unbound_platform::TrayStatus,
+    ) -> bool {
+        self.tray_host.borrow().set_status(id, status)
+    }
+
+    /// 更新指定托盘实例的可见性。
+    pub fn tray_set_visible(&self, id: unbound_platform::TrayId, visible: bool) -> bool {
+        self.tray_host.borrow().set_visible(id, visible)
+    }
+
+    /// 整树提交声明式托盘常规菜单模型。
+    pub fn tray_set_menu(
+        &self,
+        id: unbound_platform::TrayId,
+        menu: unbound_platform::TrayMenuModel,
+    ) -> Option<unbound_platform::TrayMenuDiff> {
+        self.tray_host.borrow().set_menu(id, menu)
+    }
+
+    /// 整树提交声明式托盘心跳急救菜单模型。
+    pub fn tray_set_rescue_menu(
+        &self,
+        id: unbound_platform::TrayId,
+        menu: unbound_platform::TrayMenuModel,
+    ) -> Option<unbound_platform::TrayMenuDiff> {
+        self.tray_host.borrow().set_rescue_menu(id, menu)
+    }
+
+    /// 更新指定托盘实例的左键点击触发策略。
+    pub fn tray_set_activation_policy(
+        &self,
+        id: unbound_platform::TrayId,
+        policy: unbound_platform::TrayActivationPolicy,
+    ) -> bool {
+        self.tray_host.borrow().set_activation_policy(id, policy)
+    }
+
+    /// 更新指定托盘实例的外观主题模式。
+    pub fn tray_set_theme(
+        &self,
+        id: unbound_platform::TrayId,
+        theme: unbound_platform::TrayThemeMode,
+    ) -> bool {
+        self.tray_host.borrow().set_theme(id, theme)
+    }
+
+    /// 为指定托盘实例的菜单命令注册无需经过 GUI 主线程的同步急救回调。
+    pub fn tray_register_rescue_callback(
+        &self,
+        id: unbound_platform::TrayId,
+        menu_id: unbound_platform::TrayMenuId,
+        callback: impl Fn() + Send + Sync + 'static,
+    ) -> bool {
+        self.tray_host
+            .borrow()
+            .register_rescue_callback(id, menu_id, callback)
+    }
+
+    /// 注销指定托盘实例的同步急救回调。
+    pub fn tray_unregister_rescue_callback(
+        &self,
+        id: unbound_platform::TrayId,
+        menu_id: unbound_platform::TrayMenuId,
+    ) -> bool {
+        self.tray_host
+            .borrow()
+            .unregister_rescue_callback(id, menu_id)
+    }
+
+    /// 经由指定托盘实例发出轻量桌面/气泡通知。
+    pub fn tray_show_notification(
+        &self,
+        id: unbound_platform::TrayId,
+        title: &str,
+        body: &str,
+        severity: unbound_platform::TrayNotificationSeverity,
+    ) -> bool {
+        self.tray_host
+            .borrow()
+            .show_notification(id, title, body, severity)
+    }
+
+    /// 更新指定托盘实例的心跳停滞判定阈值（毫秒）。
+    pub fn tray_set_heartbeat_timeout_ms(
+        &self,
+        id: unbound_platform::TrayId,
+        timeout_ms: u64,
+    ) -> bool {
+        self.tray_host
+            .borrow()
+            .set_heartbeat_timeout_ms(id, timeout_ms)
+    }
+
+    /// 设置或清除指定托盘实例的心跳停滞判定覆写。
+    pub fn tray_set_heartbeat_stalled_override(
+        &self,
+        id: unbound_platform::TrayId,
+        stalled: Option<bool>,
+    ) -> bool {
+        self.tray_host
+            .borrow()
+            .set_heartbeat_stalled_override(id, stalled)
+    }
+
+    /// 查询指定托盘实例当前是否处于心跳停滞状态。
+    #[must_use]
+    pub fn tray_is_heartbeat_stalled(&self, id: unbound_platform::TrayId) -> bool {
+        self.tray_host.borrow().is_heartbeat_stalled(id)
+    }
+
+    /// 返回当前是否存在至少一个存活的托管系统托盘实例。
+    #[must_use]
+    pub fn has_live_tray(&self) -> bool {
+        self.tray_host.borrow().has_live_tray()
+    }
+
+    /// 返回当前存活托管系统托盘实例数量。
+    #[must_use]
+    pub fn tray_active_count(&self) -> usize {
+        self.tray_host.borrow().active_count()
     }
 
     /// 清除当前活跃的拖拽与指针捕获状态，避免释放事件丢失后粘滞。
@@ -7051,16 +7219,29 @@ pub struct AppRuntime<A: Application> {
     viewport_3d_frame_resize_count: u32,
     /// 最近一次观测到的键盘修饰键状态。
     current_modifiers: Modifiers,
+    /// 与 `AppContext` 共享的托管系统托盘宿主。
+    tray_host: Rc<RefCell<ManagedTrayHost>>,
 }
 
 impl<A: Application> AppRuntime<A> {
     /// 构建运行时并初始化应用状态。
-    pub fn new(mut app: A, viewport: Vec2) -> Self {
+    pub fn new(app: A, viewport: Vec2) -> Self {
+        Self::with_tray_backend(app, viewport, unbound_platform::default_tray_backend())
+    }
+
+    /// 使用指定托管托盘后端构建运行时并初始化应用状态（便于无头测试在 `init` 前注入双替）。
+    pub fn with_tray_backend(
+        mut app: A,
+        viewport: Vec2,
+        tray_backend: Arc<dyn unbound_platform::TrayBackend>,
+    ) -> Self {
         let mut ctx = AppContext::new(viewport);
         let widget_state = Rc::new(RefCell::new(WidgetStateStore::new()));
+        let tray_host = Rc::new(RefCell::new(ManagedTrayHost::with_backend(tray_backend)));
         let timers = TimerQueue::new();
         let (async_tx, async_rx) = crossbeam_channel::unbounded();
         ctx.share_state(Rc::clone(&widget_state));
+        ctx.share_tray_host(Rc::clone(&tray_host));
         ctx.share_timer_tokens(timers.tokens());
         ctx.install_async(async_tx.clone(), None);
         let state = app.init(&mut ctx);
@@ -7152,6 +7333,7 @@ impl<A: Application> AppRuntime<A> {
             viewport_3d_scale_dirty: false,
             viewport_3d_frame_resize_count: 0,
             current_modifiers: Modifiers::default(),
+            tray_host,
         };
         // `init` 中调度的定时器相对于零时钟可能已到期；
         // 在首帧推进越过它之前先将其入队。
@@ -7159,9 +7341,54 @@ impl<A: Application> AppRuntime<A> {
         runtime
     }
 
-    /// 安装后台任务用于唤醒休眠事件循环的唤醒器。
+    /// 安装后台任务与托管系统托盘用于唤醒休眠事件循环的唤醒器。
     pub fn set_waker(&mut self, waker: Arc<dyn AppWaker>) {
+        let tray_waker_target = Arc::clone(&waker);
+        self.tray_host
+            .borrow_mut()
+            .set_waker(Some(Arc::new(move || {
+                tray_waker_target.wake();
+            })));
         self.ctx.waker = Some(waker);
+    }
+
+    /// 替换托管系统托盘后端实现（并自动继承当前已安装的事件循环唤醒器）。
+    pub fn set_tray_backend(&mut self, backend: Arc<dyn unbound_platform::TrayBackend>) {
+        self.tray_host.borrow_mut().set_backend(backend);
+    }
+
+    /// 排空托管托盘事件队列并逐条派发为 [`AppEvent::Tray`]。
+    pub fn drain_tray_events(&mut self) -> DirtyFlags {
+        let events = self.tray_host.borrow().drain_events();
+        let mut dirty = DirtyFlags::NONE;
+        for ev in events {
+            dirty = dirty.merge(self.dispatch(AppEvent::Tray(ev)));
+        }
+        self.mark(dirty);
+        dirty
+    }
+
+    /// 对全部存活托管托盘实例上报主线程活跃心跳。
+    pub fn report_tray_heartbeats(&self) {
+        self.tray_host.borrow().report_heartbeats();
+    }
+
+    /// 返回当前是否存在至少一个存活的托管系统托盘实例。
+    #[must_use]
+    pub fn has_live_tray(&self) -> bool {
+        self.tray_host.borrow().has_live_tray()
+    }
+
+    /// 只读借用托管系统托盘宿主。
+    #[must_use]
+    pub fn tray_host(&self) -> core::cell::Ref<'_, ManagedTrayHost> {
+        self.tray_host.borrow()
+    }
+
+    /// 可变借用托管系统托盘宿主。
+    #[must_use]
+    pub fn tray_host_mut(&self) -> RefMut<'_, ManagedTrayHost> {
+        self.tray_host.borrow_mut()
     }
 
     /// 可变快捷键映射表。
@@ -8830,9 +9057,10 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.follow_system_theme
     }
 
-    /// 处理主题变更。
+    /// 处理主题变更并同步下发至全部存活托管系统托盘实例。
     pub fn set_theme(&mut self, kind: ThemeKind) -> DirtyFlags {
         self.ctx.theme = kind;
+        self.tray_host.borrow().sync_theme(kind);
         let flags = self
             .dispatch(AppEvent::Theme { kind })
             .merge(DirtyFlags::PAINT);
@@ -9037,6 +9265,8 @@ impl<A: Application> AppRuntime<A> {
         // 使仅因它们而唤醒的帧仍会执行重建。
         self.poll_async();
         self.poll_timers();
+        let _ = self.drain_tray_events();
+        self.report_tray_heartbeats();
         // 若事件归约、快捷键、设置页按钮或异步命令修改了 `ui_scale` / `os_scale`，
         // 在本帧视图构建与布局求解前立即同步逻辑视口并强制全量重排。
         let current_scale = self.ctx.effective_scale();

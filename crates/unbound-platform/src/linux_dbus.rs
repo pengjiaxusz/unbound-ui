@@ -165,6 +165,10 @@ pub(crate) fn portal_pick_folder(config: &FileDialogConfig) -> Option<PathBuf> {
 }
 
 /// 通过 `org.kde.StatusNotifierWatcher` 注册/更新/隐藏 Linux 系统托盘图标（无服务时返回 `false`）。
+#[expect(
+    dead_code,
+    reason = "retained until #476 replaces with multi-instance SNI"
+)]
 pub(crate) fn linux_set_tray_icon(tooltip: &str, visible: bool) -> bool {
     let Some(rt) = runtime() else {
         return false;

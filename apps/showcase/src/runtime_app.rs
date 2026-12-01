@@ -202,7 +202,8 @@ impl Application for GalleryApp {
             | AppEvent::Occluded(_)
             | AppEvent::WindowFocused(_)
             | AppEvent::Custom { .. }
-            | AppEvent::Command { .. } => {}
+            | AppEvent::Command { .. }
+            | AppEvent::Tray(_) => {}
         }
 
         // 若外壳内部点击（如标题栏语言下拉菜单或 i18n 沙盒按钮）切换了语言，将其同步至 AppContext。
