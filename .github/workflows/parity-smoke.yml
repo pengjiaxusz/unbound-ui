@@ -86,6 +86,7 @@ jobs:
           dotnet build tools/winui-reference/WinUiReference.csproj -c Release -p:Platform=x64 -p:WindowsAppSDKSelfContained=true -r win-x64
 
       - name: 采集 WinUI 3 参考截图（同步等待退出）
+        id: capture
         shell: pwsh
         run: |
           $exe = Join-Path $PWD "tools/winui-reference/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64/WinUiReference.exe"
@@ -101,13 +102,18 @@ jobs:
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
           $proc = Start-Process -FilePath $exe -ArgumentList $argList -Wait -PassThru -NoNewWindow
           $sw.Stop()
-          Write-Host "WinUiReference exit code: $($proc.ExitCode), elapsed: $([math]::Round($sw.Elapsed.TotalSeconds, 1))s"
-          if (Test-Path $outDir) {
-            $pngCount = (Get-ChildItem $outDir -Filter "*.png" | Measure-Object).Count
-            $jsonCount = (Get-ChildItem $outDir -Filter "*.json" | Measure-Object).Count
-            Write-Host "Captured files: $pngCount PNG, $jsonCount JSON"
+          $pngCount = if (Test-Path $outDir) { (Get-ChildItem $outDir -Filter "*.png" | Measure-Object).Count } else { 0 }
+          $jsonCount = if (Test-Path $outDir) { (Get-ChildItem $outDir -Filter "*.json" | Measure-Object).Count } else { 0 }
+          Write-Host "WinUiReference exit code: $($proc.ExitCode), elapsed: $([math]::Round($sw.Elapsed.TotalSeconds, 1))s, captured: $pngCount PNG / $jsonCount JSON"
+          "exit_code=$($proc.ExitCode)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "png_count=$pngCount" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          if ($pngCount -eq 0) {
+            Write-Error "未采集到任何参考截图，终止后续差分"
+            exit 1
           }
-          exit $proc.ExitCode
+          if ($proc.ExitCode -ne 0) {
+            Write-Warning "部分参考截图采集失败（exit code=$($proc.ExitCode)），继续对已采集的 $pngCount 个用例执行差分以获取完整诊断"
+          }
 
       - name: 安装 Vulkan Runtime 与 Mesa Lavapipe 软光栅驱动
         uses: jakoch/install-vulkan-sdk-action@v1.8.1
@@ -166,15 +172,17 @@ jobs:
           $exempt = ($cases | Where-Object { $_.status -eq "exempt" }).Count
           $failed = ($cases | Where-Object { $_.status -eq "fail" }).Count
           $invalid = ($cases | Where-Object { $_.status -eq "invalid" }).Count
-          Write-Host "=== PARITY SUMMARY: total=$total pass=$passed exempt=$exempt fail=$failed invalid=$invalid ==="
-          Write-Host "--- Top 25 failed cases (by meanDe desc) ---"
+          $bboxMismatch = ($cases | Where-Object { ($_.referenceBbox -join ",") -ne ($_.oursBbox -join ",") }).Count
+          $intrinsicMismatch = ($cases | Where-Object { $_.intrinsicMatches -eq $false }).Count
+          Write-Host "=== PARITY SUMMARY: total=$total pass=$passed exempt=$exempt fail=$failed invalid=$invalid bboxMismatch=$bboxMismatch intrinsicMismatch=$intrinsicMismatch captureExitCode=${{ steps.capture.outputs.exit_code }} ==="
+          Write-Host "--- Top 30 failed cases (by meanDe desc) ---"
           $cases | Where-Object { $_.status -eq "fail" -or $_.status -eq "invalid" } |
             Sort-Object -Property meanDe -Descending |
-            Select-Object -First 25 name, status, meanDe, p95De, overLimitRatio, intrinsicMatches, invalidReason |
+            Select-Object -First 30 name, status, meanDe, p95De, overLimitRatio, intrinsicMatches, invalidReason |
             Format-Table -AutoSize
-          Write-Host "--- Passed cases (sample up to 25) ---"
+          Write-Host "--- Passed cases (sample up to 30) ---"
           $cases | Where-Object { $_.status -eq "pass" } |
-            Select-Object -First 25 name, meanDe, p95De, overLimitRatio |
+            Select-Object -First 30 name, meanDe, p95De, overLimitRatio |
             Format-Table -AutoSize
 
       - name: 上传采图与差分产物留证
