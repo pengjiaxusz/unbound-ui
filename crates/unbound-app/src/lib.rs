@@ -7243,9 +7243,10 @@ impl<A: Application> AppRuntime<A> {
     /// 距离下一个定时器触发的剩余时间，供 host 的 `ControlFlow` 使用。
     #[must_use]
     pub fn next_wake_in(&self) -> Option<Duration> {
-        let timer_wake = self.timers.next_deadline_ms().map(|deadline| {
-            Duration::from_millis(deadline.saturating_sub(self.now_ms()))
-        });
+        let timer_wake = self
+            .timers
+            .next_deadline_ms()
+            .map(|deadline| Duration::from_millis(deadline.saturating_sub(self.now_ms())));
         let auto_scroll_wake = self
             .is_auto_scrolling_moving()
             .then_some(Duration::from_millis(8));
@@ -7779,10 +7780,8 @@ impl<A: Application> AppRuntime<A> {
             {
                 session.mode = AutoScrollMode::HoldDrag;
             }
-            let (_, dir) = unbound_widgets::compute_auto_scroll_velocity(
-                pos - session.anchor,
-                session.axes,
-            );
+            let (_, dir) =
+                unbound_widgets::compute_auto_scroll_velocity(pos - session.anchor, session.axes);
             session.direction = dir;
             self.ctx.hovered = None;
             self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(session.axes, dir);
@@ -9231,8 +9230,7 @@ impl<A: Application> AppRuntime<A> {
         &self,
         pos: Vec2,
     ) -> Option<(u64, Rect, Vec2, bool, unbound_widgets::AutoScrollAxes)> {
-        for &(scroll_key, viewport_rect, content_size, vertical) in
-            self.scroll_regions.iter().rev()
+        for &(scroll_key, viewport_rect, content_size, vertical) in self.scroll_regions.iter().rev()
         {
             if self.auto_scroll_disabled.contains(&scroll_key) {
                 continue;
@@ -12109,7 +12107,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         if let Some(session) = self.auto_scroll {
-            let anchor_out = unbound_widgets::emit_auto_scroll_anchor(
+            let anchor_out = unbound_widgets::build_auto_scroll_anchor_output(
                 session.anchor,
                 session.axes,
                 u16::MAX - 10,
@@ -16280,7 +16278,9 @@ mod tests {
                     sv.button(BTN_KEY, "Item 1");
                     sv.container(
                         0x5500_0003,
-                        RawNodeDesc::container().width(Dim::px(200.0)).height(Dim::px(1200.0)),
+                        RawNodeDesc::container()
+                            .width(Dim::px(200.0))
+                            .height(Dim::px(1200.0)),
                         |_| {},
                     );
                 });
@@ -16386,7 +16386,9 @@ mod tests {
                 view.scroll_view(OUTER_SCROLL, true, |outer| {
                     outer.scroll_view_with(
                         INNER_SCROLL,
-                        RawNodeDesc::container().width(Dim::px(200.0)).height(Dim::px(150.0)),
+                        RawNodeDesc::container()
+                            .width(Dim::px(200.0))
+                            .height(Dim::px(150.0)),
                         true,
                         |inner| {
                             inner.container(
@@ -16400,7 +16402,9 @@ mod tests {
                     );
                     outer.container(
                         0x5501_0004,
-                        RawNodeDesc::container().width(Dim::px(200.0)).height(Dim::px(800.0)),
+                        RawNodeDesc::container()
+                            .width(Dim::px(200.0))
+                            .height(Dim::px(800.0)),
                         |_| {},
                     );
                 });

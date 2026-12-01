@@ -1674,11 +1674,7 @@ pub fn compute_auto_scroll_velocity(
 
 /// 发射 Fluent 风格的自动滚动锚点指示器浮层（纯视觉，不参与命中测试）。
 #[must_use]
-pub fn emit_auto_scroll_anchor(
-    anchor: Vec2,
-    axes: AutoScrollAxes,
-    z: u16,
-) -> WidgetOutput {
+pub fn build_auto_scroll_anchor_output(anchor: Vec2, axes: AutoScrollAxes, z: u16) -> WidgetOutput {
     let r = AUTO_SCROLL_ANCHOR_RADIUS;
     let rect = Rect::new(anchor.x - r, anchor.y - r, r * 2.0, r * 2.0);
     let dot_r = 2.5;
@@ -2437,8 +2433,8 @@ mod tests {
     }
 
     #[test]
-    fn emit_auto_scroll_anchor_produces_visual_only_primitives() {
-        let out = emit_auto_scroll_anchor(
+    fn build_auto_scroll_anchor_output_produces_visual_only_primitives() {
+        let out = build_auto_scroll_anchor_output(
             Vec2::new(100.0, 150.0),
             AutoScrollAxes {
                 horizontal: true,

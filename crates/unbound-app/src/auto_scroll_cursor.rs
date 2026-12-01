@@ -58,10 +58,7 @@ pub(crate) fn auto_scroll_cursor_kind(
 }
 
 #[must_use]
-const fn fallback_cursor_kind(
-    axes: AutoScrollAxes,
-    direction: AutoScrollDirection,
-) -> CursorKind {
+const fn fallback_cursor_kind(axes: AutoScrollAxes, direction: AutoScrollDirection) -> CursorKind {
     match direction {
         AutoScrollDirection::Center => {
             if axes.horizontal && axes.vertical {
@@ -190,16 +187,7 @@ fn write_outlined_sdf_pixel(buf: &mut [u8], x: u32, y: u32, sdf: f32) {
 }
 
 /// 计算点到三角形的有符号距离（内部为负，外部为正）。
-fn sd_triangle(
-    px: f32,
-    py: f32,
-    ax: f32,
-    ay: f32,
-    bx: f32,
-    by: f32,
-    cx: f32,
-    cy: f32,
-) -> f32 {
+fn sd_triangle(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
     let e0x = bx - ax;
     let e0y = by - ay;
     let e1x = cx - bx;
