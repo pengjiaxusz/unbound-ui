@@ -43,7 +43,7 @@ use crate::theme;
 /// 前 6 个是首批试点，其后 12 个为「基础输入与文本类」批次，再后 28 个为
 /// 「导航、浮层、集合与日期类」批次，后续包含补齐与扩展控件。
 /// 控件名统一使用 WinUI 3 官方规范名。
-pub const SUPPORTED_CONTROLS: [&str; 102] = [
+pub const SUPPORTED_CONTROLS: [&str; 109] = [
     // 首批试点（6）
     "Button",
     "CheckBox",
@@ -157,7 +157,15 @@ pub const SUPPORTED_CONTROLS: [&str; 102] = [
     "BitmapIcon",
     "PathIcon",
     "ImageIcon",
-    // 第十二批：纯文本渲染对齐基准套件
+    // 第十二批：T1 第三批 WinUI 3 官方集合、滚动与导航浮层控件（7，TitleBar 已在第二批接入）
+    "ItemsControl",
+    "ItemsRepeater",
+    "SemanticZoom",
+    "ScrollViewer",
+    "ScrollPresenter",
+    "Frame",
+    "Popup",
+    // 第十三批：纯文本渲染对齐基准套件
     "TextParity",
 ];
 
@@ -179,7 +187,7 @@ pub fn catalog_id_for(control: &str) -> Option<unbound_widgets::WidgetCatalogId>
         | "NavigationViewLeftClosedOverflow" => {
             Some(unbound_widgets::WidgetCatalogId::NavigationView)
         }
-        "TitleBar" | "TextParity" => None,
+        "TextParity" => None,
         other => unbound_widgets::WidgetCatalogId::from_winui3_name(other),
     }
 }
@@ -4105,6 +4113,85 @@ fn emit_case(
                 scene,
                 unbound_widgets::emit_image_icon(NODE, &desc, control),
             );
+            target.size
+        }
+        "ItemsControl" => {
+            // Mirror: 200x88 card border with 3 non-selectable rows ("Item 1".."Item 3").
+            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 88.0);
+            let desc = unbound_widgets::ItemsControlDesc::default_parity(target);
+            let out =
+                unbound_widgets::emit_items_control_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
+            push(scene, out);
+            target.size
+        }
+        "ItemsRepeater" => {
+            // Mirror: 200x92 stack repeater, spacing=4, 3 card items ("Repeater 1".."Repeater 3").
+            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 92.0);
+            let desc = unbound_widgets::ItemsRepeaterDesc::default_parity(target);
+            let out = unbound_widgets::emit_items_repeater_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "SemanticZoom" => {
+            // Mirror: 200x92 zoomed-in view, Header="Group A", items=["Alpha", "Beta"].
+            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 92.0);
+            let desc = unbound_widgets::SemanticZoomDesc::default_parity(target);
+            let out =
+                unbound_widgets::emit_semantic_zoom_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
+            push(scene, out);
+            target.size
+        }
+        "ScrollViewer" => {
+            // Mirror: 200x88 scrollable container with visible vertical scrollbar and 4 rows.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 88.0);
+            let desc = unbound_widgets::ScrollViewerDesc::default_parity(target);
+            let out =
+                unbound_widgets::emit_scroll_viewer_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
+            push(scene, out);
+            target.size
+        }
+        "ScrollPresenter" => {
+            // Mirror: 200x84 pure viewport container with 3 rows ("Viewport Row 1".."3").
+            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 84.0);
+            let desc = unbound_widgets::ScrollPresenterDesc::default_parity(target);
+            let out = unbound_widgets::emit_scroll_presenter_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "Frame" => {
+            // Mirror: 220x88 navigation frame with "Home Page" and "Navigation Frame Content".
+            let target = Rect::new(rect.origin.x, rect.origin.y, 220.0, 88.0);
+            let desc = unbound_widgets::FrameDesc::default_parity(target);
+            let out = unbound_widgets::emit_frame_with_shaper(NODE, &desc, control, |t, o, s| {
+                shape_at(text_ctx, t, o, s)
+            });
+            push(scene, out);
+            target.size
+        }
+        "Popup" => {
+            // Mirror: 200x68 unanchored overlay surface ("Popup Surface" / "Unanchored overlay").
+            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 68.0);
+            let desc = unbound_widgets::PopupDesc::default_parity(target);
+            let out = unbound_widgets::emit_popup_with_shaper(NODE, &desc, control, |t, o, s| {
+                shape_at(text_ctx, t, o, s)
+            });
+            push(scene, out);
             target.size
         }
         other => return Err(format!("unimplemented parity control: {other}")),

@@ -1549,6 +1549,14 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::PathIcon
         | WidgetCatalogId::ImageIcon
         | WidgetCatalogId::SplitMenuFlyoutItem
+        | WidgetCatalogId::ItemsControl
+        | WidgetCatalogId::ItemsRepeater
+        | WidgetCatalogId::SemanticZoom
+        | WidgetCatalogId::ScrollViewer
+        | WidgetCatalogId::ScrollPresenter
+        | WidgetCatalogId::Frame
+        | WidgetCatalogId::Popup
+        | WidgetCatalogId::TitleBar
         | WidgetCatalogId::ColorSwatch => {
             let count = sandbox.click_counts.entry(key).or_insert(0);
             *count = count.wrapping_add(1);

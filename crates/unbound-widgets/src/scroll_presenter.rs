@@ -1,0 +1,251 @@
+//! 纯视口滚动呈现器（`ScrollPresenter`）。
+//!
+//! 对齐 WinUI 3 `ScrollPresenter`：作为无内置滚动条的纯视口内容承载容器，
+//! 支持基于缩放因子的内容排版，并在 24 态下维持恒定图元数。
+
+use accesskit::Role;
+use unbound_a11y::A11yNode;
+use unbound_input::{HitRegion, Shape};
+use unbound_math::{Rect, Vec2};
+use unbound_text::GlyphQuad;
+use unbound_theme::Token;
+
+use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::switch::CONTROL_LAYER;
+use crate::{ControlState, PointerPhase, WidgetOutput};
+
+/// 视口容器与内容行圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
+const VIEWPORT_RADIUS: f32 = 4.0;
+/// 视口内边距（逻辑像素）。
+const VIEWPORT_PADDING: f32 = 6.0;
+/// 内容行间距（逻辑像素）。
+const ROW_GAP: f32 = 4.0;
+/// 基准条目文本字号（逻辑像素）。
+const BASE_FONT_SIZE: f32 = 13.0;
+/// 基准单行高度（逻辑像素）。
+const BASE_ROW_HEIGHT: f32 = 28.0;
+
+/// 纯视口滚动呈现器描述符。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrollPresenterDesc {
+    /// 视口外框矩形。
+    pub rect: Rect,
+    /// 视口内承载的条目文本列表。
+    pub items: Vec<String>,
+    /// 视口内容缩放因子（`0.25..=4.0`）。
+    pub zoom_factor: f32,
+    /// 基础绘制顺序键。
+    pub z: f32,
+}
+
+impl ScrollPresenterDesc {
+    /// 创建纯视口滚动呈现器描述符。
+    #[must_use]
+    pub fn new(rect: Rect, items: Vec<String>) -> Self {
+        Self {
+            rect,
+            items,
+            zoom_factor: 1.0,
+            z: 100.0,
+        }
+    }
+
+    /// 设置视口缩放因子（自动钳制到 `0.25..=4.0`）。
+    #[must_use]
+    pub fn with_zoom_factor(mut self, zoom_factor: f32) -> Self {
+        self.zoom_factor = zoom_factor.clamp(0.25, 4.0);
+        self
+    }
+
+    /// 设置基础绘制顺序键。
+    #[must_use]
+    pub fn with_z(mut self, z: f32) -> Self {
+        self.z = z;
+        self
+    }
+
+    /// 构造标准对等展示示例（3 行视口内容，缩放因子 `1.0`）。
+    #[must_use]
+    pub fn default_parity(rect: Rect) -> Self {
+        Self::new(
+            rect,
+            vec![
+                "Viewport Row 1".to_owned(),
+                "Viewport Row 2".to_owned(),
+                "Viewport Row 3".to_owned(),
+            ],
+        )
+        .with_zoom_factor(1.0)
+    }
+}
+
+/// 将浮点深度安全钳制为 `u16`。
+fn z_to_u16(z: f32) -> u16 {
+    z.clamp(0.0, f32::from(u16::MAX)) as u16
+}
+
+/// 发射纯视口滚动呈现器图元（不含文本字形塑形）。
+#[must_use]
+pub fn emit_scroll_presenter(
+    node: u64,
+    desc: &ScrollPresenterDesc,
+    state: ControlState,
+) -> WidgetOutput {
+    emit_scroll_presenter_with_shaper(node, desc, state, |_, _, _| Vec::new())
+}
+
+/// 发射纯视口滚动呈现器图元，并通过外部字形塑形回调绘制视口内容文本。
+#[must_use]
+pub fn emit_scroll_presenter_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
+    node: u64,
+    desc: &ScrollPresenterDesc,
+    state: ControlState,
+    mut shape: F,
+) -> WidgetOutput {
+    let base_z = z_to_u16(desc.z);
+    let disabled = state.disabled;
+    let hovered = !disabled && state.phase == PointerPhase::Hovered;
+    let pressed = !disabled && state.phase == PointerPhase::Pressed;
+
+    let viewport_bg = if disabled {
+        Token::CONTROL_DISABLED_BG
+    } else {
+        Token::CARD_BG
+    };
+    let viewport_border = if disabled {
+        Token::CONTROL_DISABLED_BORDER
+    } else if state.selected {
+        Token::PRIMARY
+    } else if hovered || pressed {
+        Token::INPUT_BORDER_HOVER
+    } else {
+        Token::CARD_BORDER
+    };
+    let row_bg = if disabled {
+        Token::CONTROL_DISABLED_BG
+    } else if state.selected {
+        Token::PRIMARY_SOFT
+    } else if pressed {
+        Token::PRESSED
+    } else if hovered {
+        Token::CONTROL_HOVER
+    } else {
+        Token::CONTROL_FILL
+    };
+    let text_color = if disabled {
+        Token::TEXT_DISABLED
+    } else {
+        Token::TEXT_PRIMARY
+    };
+
+    let item_count = desc.items.len();
+    let mut primitives = Vec::with_capacity(2 + item_count);
+    let mut payloads = Vec::new();
+
+    primitives.push(outlined(
+        desc.rect,
+        VIEWPORT_RADIUS,
+        viewport_bg,
+        viewport_border,
+        1.0,
+        0.0,
+        base_z,
+    ));
+
+    let inner_x = desc.rect.origin.x + VIEWPORT_PADDING;
+    let inner_y = desc.rect.origin.y + VIEWPORT_PADDING;
+    let inner_w = (desc.rect.width() - VIEWPORT_PADDING * 2.0).max(0.0);
+    let inner_h = (desc.rect.height() - VIEWPORT_PADDING * 2.0).max(0.0);
+
+    let zoom = desc.zoom_factor.clamp(0.25, 4.0);
+    let target_row_h = BASE_ROW_HEIGHT * zoom;
+    let font_size = (BASE_FONT_SIZE * zoom).clamp(10.0, 28.0);
+    let total_gap = ROW_GAP * item_count.saturating_sub(1) as f32;
+    let usable_h = (inner_h - total_gap).max(0.0);
+    let row_h = if item_count > 0 && usable_h > 0.0 {
+        (usable_h / item_count as f32).min(target_row_h)
+    } else {
+        target_row_h
+    };
+
+    let row_z = base_z.saturating_add(1);
+    let text_z = base_z.saturating_add(2);
+    for (index, label) in desc.items.iter().enumerate() {
+        let row_y = inner_y + index as f32 * (row_h + ROW_GAP);
+        let row_rect = Rect::new(inner_x, row_y, inner_w, row_h);
+        primitives.push(surface(row_rect, VIEWPORT_RADIUS, row_bg, row_z));
+
+        let origin = Vec2::new(
+            row_rect.origin.x + 8.0,
+            row_rect.origin.y + (row_h - font_size).max(0.0) * 0.5,
+        );
+        let quads = shape(label, origin, font_size);
+        emit_glyphs(&quads, text_color, text_z, &mut primitives, &mut payloads);
+    }
+
+    primitives.push(focus_ring(
+        desc.rect,
+        VIEWPORT_RADIUS,
+        Token::FOCUS_RING,
+        2.0,
+        base_z.saturating_add(3),
+        state.focused && !disabled,
+    ));
+
+    WidgetOutput {
+        primitives,
+        payloads,
+        hit: (!disabled).then(|| {
+            HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect).with_shape(
+                Shape::Rounded {
+                    radii: [VIEWPORT_RADIUS; 4],
+                },
+            )
+        }),
+        a11y: Some(A11yNode::new(Role::Group, "ScrollPresenter", desc.rect).disabled(disabled)),
+        focusable: !disabled,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use unbound_math::Rect;
+
+    use crate::scroll_presenter::{emit_scroll_presenter, ScrollPresenterDesc};
+    use crate::{ControlState, PointerPhase};
+
+    #[test]
+    fn default_parity_has_three_rows_and_unit_zoom() {
+        let desc = ScrollPresenterDesc::default_parity(Rect::new(0.0, 0.0, 220.0, 108.0));
+        assert_eq!(desc.items, vec!["Viewport Row 1", "Viewport Row 2", "Viewport Row 3"]);
+        assert_eq!(desc.zoom_factor, 1.0);
+    }
+
+    #[test]
+    fn primitive_count_is_constant_across_24_states() {
+        let desc = ScrollPresenterDesc::default_parity(Rect::new(0.0, 0.0, 220.0, 108.0));
+        let mut counts = Vec::with_capacity(24);
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let state = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        counts.push(emit_scroll_presenter(1, &desc, state).primitives.len());
+                    }
+                }
+            }
+        }
+        assert_eq!(counts.len(), 24);
+        assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+    }
+}

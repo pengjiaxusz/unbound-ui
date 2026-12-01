@@ -332,6 +332,14 @@ define_widget_catalog! {
         path_icon,
         image_icon,
         split_menu_flyout_item,
+        items_control,
+        items_repeater,
+        semantic_zoom,
+        scroll_viewer,
+        scroll_presenter,
+        frame,
+        popup,
+        title_bar_widget,
     ],
     catalog: [
         ExpanderGroup => accordion,
@@ -488,6 +496,14 @@ define_widget_catalog! {
         PathIcon => path_icon,
         ImageIcon => image_icon,
         SplitMenuFlyoutItem => split_menu_flyout_item,
+        ItemsControl => items_control,
+        ItemsRepeater => items_repeater,
+        SemanticZoom => semantic_zoom,
+        ScrollViewer => scroll_viewer,
+        ScrollPresenter => scroll_presenter,
+        Frame => frame,
+        Popup => popup,
+        TitleBar => title_bar_widget,
     ],
 }
 
@@ -967,12 +983,16 @@ pub use canvas_panel::{
 pub use content_presenter::{
     emit_content_presenter, emit_content_presenter_with_shaper, ContentPresenterDesc,
 };
+pub use frame::{emit_frame, emit_frame_with_shaper, FrameDesc};
 pub use grid_panel::{
     emit_grid_panel, emit_grid_panel_with_shaper, solve_grid_cells, GridCell, GridPanelDesc,
     GridTrack,
 };
 pub use image_icon::{emit_image_icon, ImageIconDesc};
+pub use items_control::{emit_items_control, emit_items_control_with_shaper, ItemsControlDesc};
+pub use items_repeater::{emit_items_repeater, emit_items_repeater_with_shaper, ItemsRepeaterDesc};
 pub use path_icon::{emit_path_icon, PathIconDesc};
+pub use popup::{emit_popup, emit_popup_with_shaper, PopupDesc};
 pub use radio_buttons::{emit_radio_buttons, emit_radio_buttons_with_shaper, RadioButtonsDesc};
 pub use relative_panel::{
     emit_relative_panel, emit_relative_panel_with_shaper, solve_relative_children, RelativeAnchor,
@@ -982,11 +1002,21 @@ pub use rich_text_block_overflow::{
     emit_rich_text_block_overflow, emit_rich_text_block_overflow_with_shaper,
     RichTextBlockOverflowDesc,
 };
+pub use scroll_presenter::{
+    emit_scroll_presenter, emit_scroll_presenter_with_shaper, ScrollPresenterDesc,
+};
+pub use scroll_viewer::{emit_scroll_viewer, emit_scroll_viewer_with_shaper, ScrollViewerDesc};
+pub use semantic_zoom::{
+    emit_semantic_zoom, emit_semantic_zoom_with_shaper, SemanticZoomDesc, SemanticZoomView,
+};
 pub use split_menu_flyout_item::{
     emit_split_menu_flyout_item, emit_split_menu_flyout_item_with_shaper, SplitMenuFlyoutItemDesc,
 };
 pub use symbol_icon::{emit_symbol_icon, emit_symbol_icon_with_shaper, SymbolIconDesc};
 pub use text_block::{emit_text_block, emit_text_block_with_shaper, TextBlockDesc};
+pub use title_bar_widget::{
+    emit_title_bar_widget, emit_title_bar_widget_with_shaper, TitleBarWidgetDesc,
+};
 pub use two_pane_view::{
     emit_two_pane_view, emit_two_pane_view_with_shaper, solve_two_pane_rects, TwoPaneViewDesc,
     TwoPaneViewMode,
