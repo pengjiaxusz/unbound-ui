@@ -15,3 +15,4 @@ mod runtime_migration;
 mod shell;
 mod text_render;
 mod theme;
+mod tray;

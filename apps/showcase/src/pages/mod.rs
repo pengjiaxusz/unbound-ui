@@ -1388,9 +1388,13 @@ impl ExampleDef {
                 "6 阶段帧执行管线与场景差分 (Frame Pipeline & Scene Diff)",
                 "从 Win32 原生输入、命中路由、Taffy 增量排版到恒定形状图元差分与 Vulkan 1.3 呈现。",
             ),
-            DemoKind::Systems { .. } => (
+            DemoKind::Systems { mode: 2 } => (
                 "Host-Guest ABI 与无头几何体检 (ABI & Headless Sanitizers)",
                 "零依赖客体插件通过 #[repr(C)] ABI 发射节点，配合 5 项无头几何与对比度规则毫秒级自检。",
+            ),
+            DemoKind::Systems { .. } => (
+                "托管系统托盘交互控台 (Managed System Tray Console)",
+                "动态修改 Tooltip、切换图标源与状态、增删与勾选菜单项、开关关闭到托盘策略，并实时查看 TrayEvent 日志与心跳急救状态。",
             ),
             DemoKind::I18n { mode: 0 } => (
                 "交互式 i18n 资源包与插值沙盒 (i18n Bundle & Interpolation)",

@@ -28,7 +28,10 @@ use unbound_app::appearance::{
 
 use raw_window_handle::HasDisplayHandle;
 use unbound_app::ThemeTransitionDriver;
-use unbound_app::{AppKey, AppRuntime, DirtyFlags, Modifiers as AppModifiers};
+use unbound_app::{
+    decide_window_close, should_exit_windowless, AppKey, AppRuntime, CloseAction, DirtyFlags,
+    Modifiers as AppModifiers, WindowCommand as RuntimeWindowCommand, WindowResidencyState,
+};
 use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
 use unbound_gpu::data::PassLayer;
 use unbound_gpu::device::{create_headless_gpu, Gpu, GpuConfig};
@@ -142,6 +145,10 @@ struct Showcase {
     compare: Option<BackdropCompareRun>,
     /// 窗口外观意图账本：跟踪意图并按「已下发值」逐帧去重输出增量写入。
     appearance: WindowAppearance,
+    /// 零窗后台常驻与 HideToTray 休眠状态机。
+    residency: WindowResidencyState,
+    /// 上一次同步至原生托盘菜单的外观主题（用于去重同步）。
+    last_tray_theme: Option<ThemeKind>,
 }
 
 impl Showcase {
@@ -159,6 +166,9 @@ impl Showcase {
                 app.set_external_diff(true);
                 let mut rt = AppRuntime::new(app, Vec2::new(1440.0, 900.0));
                 rt.set_clipboard(Box::new(unbound_platform::SystemClipboard::new()));
+                rt.application_mut().arm_tray_rescue_force_exit(true);
+                let backend_name = rt.tray_host().backend_name().to_owned();
+                rt.application_mut().state.tray.backend_name = backend_name;
                 rt
             },
             renderer: None,
@@ -187,6 +197,8 @@ impl Showcase {
             new_window_requested: false,
             compare: None,
             appearance: WindowAppearance::new(),
+            residency: WindowResidencyState::new(),
+            last_tray_theme: None,
         }
     }
 
@@ -282,13 +294,88 @@ impl Showcase {
         )
     }
 
-    fn handle_window_command(&mut self, window: &NativeWindow, command: WindowCommand) -> Flow {
+    /// 根据当前声明式关闭策略裁决关闭请求：命中 `HideToTray` 且存在存活托盘时隐藏进入 0 FPS 休眠。
+    fn handle_close_request(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
+        let visible_count = usize::from(self.residency.is_visible()) + self.extras.len();
+        match decide_window_close(
+            self.app.window_close_policy(),
+            visible_count,
+            self.app.has_live_tray(),
+        ) {
+            CloseAction::HideToTray => {
+                window.set_visible(false);
+                state.pacer.set_visible(false);
+                self.residency.mark_hidden_to_tray();
+                self.shell_mut().state.tray.window_hidden_to_tray = true;
+                self.shell_mut()
+                    .state
+                    .tray
+                    .push_log("Close intercepted -> hidden to tray (0 FPS)");
+                self.shell_mut().state.bump();
+                self.app.invalidate();
+                Flow::Continue
+            }
+            CloseAction::Exit | CloseAction::DispatchToApp => Flow::Exit,
+        }
+    }
+
+    /// 排空托管托盘事件、上报主线程心跳并消费运行时排队的窗口控制命令（显隐、前置激活、退出）。
+    fn drain_tray_and_runtime_commands(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) -> Flow {
+        let tray_dirty = self.app.drain_tray_events();
+        self.app.report_tray_heartbeats();
+        let commands = self.app.drain_window_commands();
+        for cmd in commands {
+            match cmd {
+                RuntimeWindowCommand::SetVisible(visible) => {
+                    window.set_visible(visible);
+                    state.pacer.set_visible(visible);
+                    self.residency.set_visible(visible);
+                    self.shell_mut().state.tray.window_hidden_to_tray = !visible;
+                    if visible {
+                        self.frame_dropped = true;
+                        self.app.invalidate();
+                        state.pacer.request_immediate(Instant::now());
+                        window.request_redraw();
+                    }
+                }
+                RuntimeWindowCommand::ActivateForeground => {
+                    window.activate_foreground();
+                    state.pacer.request_immediate(Instant::now());
+                }
+                RuntimeWindowCommand::Close => {
+                    return Flow::Exit;
+                }
+                _ => {}
+            }
+        }
+        if tray_dirty != DirtyFlags::NONE && self.residency.is_visible() {
+            state.pacer.request_immediate(Instant::now());
+        }
+        if should_exit_windowless(
+            usize::from(self.residency.is_visible()) + self.extras.len(),
+            self.app.has_live_tray(),
+        ) {
+            return Flow::Exit;
+        }
+        Flow::Continue
+    }
+
+    fn handle_window_command(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        command: WindowCommand,
+    ) -> Flow {
         match command {
             WindowCommand::Minimize => window.set_minimized(true),
             WindowCommand::ToggleMaximize => {
                 window.set_maximized(!window.is_maximized());
             }
-            WindowCommand::Close => return Flow::Exit,
+            WindowCommand::Close => return self.handle_close_request(state, window),
         }
         Flow::Continue
     }
@@ -356,6 +443,10 @@ impl Showcase {
         let mode = self.shell().state.theme;
         let dark = mode.is_dark();
         let kind = theme::kind(dark);
+        if self.last_tray_theme != Some(kind) {
+            self.app.tray_host().sync_theme(kind);
+            self.last_tray_theme = Some(kind);
+        }
         let id = u64::from(dark);
         let cfg = self.app.context().theme_transition;
         let force_instant = self.compare.is_some();
@@ -1004,25 +1095,28 @@ impl PlatformApp for Showcase {
                     }
                 }
                 if let Some(command) = self.shell_mut().take_window_command() {
-                    flow = self.handle_window_command(window, command);
+                    flow = self.handle_window_command(state, window, command);
                 }
             }
             PlatformEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers;
             }
-            PlatformEvent::MouseInput { state, button } => {
+            PlatformEvent::MouseInput {
+                state: button_state,
+                button,
+            } => {
                 if let Some(button) = pointer_button(button) {
                     let position = self.logical(self.pointer);
                     if button != PointerButton::Left {
                         // 右键按压绝不移动窗口外框；它是 UI 的上下文菜单手势。
                         // 中键用于画布平移，同样由运行时管理。
                         //
-                        if state == ButtonState::Pressed {
+                        if button_state == ButtonState::Pressed {
                             self.app.pointer_down(position, button);
                         } else {
                             self.app.pointer_up(position, button);
                         }
-                    } else if state == ButtonState::Pressed {
+                    } else if button_state == ButtonState::Pressed {
                         // 窗口外框拥有其边缘和标题栏：下方的 UI 不得再收到该按压事件。
                         //
                         self.resize_edge = self.resize_edge_at(window);
@@ -1051,7 +1145,7 @@ impl PlatformApp for Showcase {
                                 self.press_consumed = false;
                                 self.app.pointer_down(position, PointerButton::Left);
                                 if let Some(command) = self.shell_mut().take_window_command() {
-                                    flow = self.handle_window_command(window, command);
+                                    flow = self.handle_window_command(state, window, command);
                                 }
                             }
                         }
@@ -1060,7 +1154,7 @@ impl PlatformApp for Showcase {
                     } else {
                         self.app.pointer_up(position, PointerButton::Left);
                         if let Some(command) = self.shell_mut().take_window_command() {
-                            flow = self.handle_window_command(window, command);
+                            flow = self.handle_window_command(state, window, command);
                         }
                     }
                 }
@@ -1114,14 +1208,11 @@ impl PlatformApp for Showcase {
                 }
             }
             PlatformEvent::ThemeChanged { dark } => {
-                // 跟随 OS 偏好；在下一次 OS 变更前，应用内切换仍优先。
+                // 跟随 OS 偏好并同步更新原生托盘暗色菜单外观；在下一次 OS 变更前，应用内切换仍优先。
                 //
-                self.shell_mut().state.theme = if dark {
-                    ThemeMode::Dark
-                } else {
-                    ThemeMode::Light
-                };
-                self.shell_mut().state.bump();
+                let kind = theme::kind(dark);
+                let _ = self.app.set_theme(kind);
+                self.last_tray_theme = Some(kind);
                 self.app.invalidate();
             }
             PlatformEvent::FileHover(path) => {
@@ -1171,10 +1262,14 @@ impl PlatformApp for Showcase {
                 self.app.ime(update);
             }
             PlatformEvent::CloseRequested => {
-                self.destroy_vulkan();
-                return Flow::Exit;
+                flow = self.handle_close_request(state, window);
             }
             _ => {}
+        }
+        if flow == Flow::Continue
+            && self.drain_tray_and_runtime_commands(state, window) == Flow::Exit
+        {
+            flow = Flow::Exit;
         }
         if flow == Flow::Exit {
             self.destroy_vulkan();
@@ -1370,6 +1465,11 @@ impl Showcase {
     fn frame_impl(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
         if Some(window.id()) != self.primary {
             return self.frame_secondary(state, window);
+        }
+        // 在 0 FPS 渲染休眠短路之前始终排空托管托盘事件、上报主线程心跳并执行防僵尸检查。
+        if self.drain_tray_and_runtime_commands(state, window) == Flow::Exit {
+            self.destroy_vulkan();
+            return Flow::Exit;
         }
         // 遵循 ADR-0030：窗口最小化、隐藏或被完全遮挡时短路本帧，跳过所有布局与 GPU 提交。
         if state.pacer.is_suspended() {
