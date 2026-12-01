@@ -2594,7 +2594,7 @@ internal static class Catalog
             case "MarkdownTextBlock":
             {
                 // Mirror: 240x88, Markdown "# Heading\n\nBody text with **bold**."
-                var md = new CommunityToolkit.Labs.WinUI.MarkdownTextBlock.MarkdownTextBlock
+                var md = new CommunityToolkit.WinUI.Controls.MarkdownTextBlock
                 {
                     Width = 240,
                     Height = 88,
