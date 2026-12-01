@@ -990,9 +990,7 @@ pub use grid_panel::{
 };
 pub use image_icon::{emit_image_icon, ImageIconDesc};
 pub use items_control::{emit_items_control, emit_items_control_with_shaper, ItemsControlDesc};
-pub use items_repeater::{
-    emit_items_repeater, emit_items_repeater_with_shaper, ItemsRepeaterDesc,
-};
+pub use items_repeater::{emit_items_repeater, emit_items_repeater_with_shaper, ItemsRepeaterDesc};
 pub use path_icon::{emit_path_icon, PathIconDesc};
 pub use popup::{emit_popup, emit_popup_with_shaper, PopupDesc};
 pub use radio_buttons::{emit_radio_buttons, emit_radio_buttons_with_shaper, RadioButtonsDesc};
