@@ -44,6 +44,8 @@ pub struct WindowContentOverlayDesc {
     pub escape_dismissible: bool,
     /// 在不透明覆盖层激活时是否允许系统文件拖放事件透传（默认 `false`）。
     pub allow_file_drop: bool,
+    /// 在不透明覆盖层激活时是否拦截未落入 Portal 焦点的原始按键（默认 `false`）。
+    pub blocks_unfocused_keys: bool,
     /// 覆盖层绘制基准 Z 值（默认 [`WINDOW_CONTENT_OVERLAY_Z_BASE`]）。
     pub z_index: u16,
 }
@@ -59,6 +61,7 @@ impl WindowContentOverlayDesc {
             title_bar_height: TITLE_BAR_HEIGHT,
             escape_dismissible: true,
             allow_file_drop: false,
+            blocks_unfocused_keys: false,
             z_index: WINDOW_CONTENT_OVERLAY_Z_BASE,
         }
     }
@@ -112,6 +115,13 @@ impl WindowContentOverlayDesc {
         self
     }
 
+    /// 设置不透明覆盖层激活时是否拦截未落入 Portal 焦点的原始按键。
+    #[must_use]
+    pub const fn blocks_unfocused_keys(mut self, blocks: bool) -> Self {
+        self.blocks_unfocused_keys = blocks;
+        self
+    }
+
     /// 覆盖基准 Z 值。
     #[must_use]
     pub const fn z_index(mut self, z: u16) -> Self {
@@ -149,6 +159,8 @@ pub struct ActiveWindowContentOverlay {
     pub escape_dismissible: bool,
     /// 是否放行文件拖放事件。
     pub allow_file_drop: bool,
+    /// 是否拦截未落入 Portal 焦点的原始按键。
+    pub blocks_unfocused_keys: bool,
     /// 覆盖层基准 Z 值。
     pub z_index: u16,
 }
@@ -257,6 +269,15 @@ impl WindowContentOverlayState {
     #[must_use]
     pub const fn blocks_workspace_key(&self) -> bool {
         self.is_occluding_background()
+    }
+
+    /// 当前激活的覆盖层是否显式要求拦截未落入 Portal 焦点的原始按键。
+    #[must_use]
+    pub const fn blocks_unfocused_keys(&self) -> bool {
+        match self.active {
+            Some(ref active) => active.blocks_unfocused_keys,
+            None => false,
+        }
     }
 
     /// 记录本帧在视图构建阶段已跳过底层工作区子树。
@@ -520,7 +541,8 @@ mod tests {
         let build_counter = Rc::new(Cell::new(0));
         let desc = WindowContentOverlayDesc::new(OVERLAY_KEY)
             .full_window()
-            .opaque_occludes_background(true);
+            .opaque_occludes_background(true)
+            .blocks_unfocused_keys(true);
         let app = OverlayHarnessApp {
             initial: HarnessState {
                 overlay: Some(desc),
