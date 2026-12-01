@@ -17091,7 +17091,7 @@ mod tests {
         let _ = rt.pointer_up(overflow_click, PointerButton::Left);
         assert_eq!(rt.app().dismissed, 0, "modal overlay must not be dismissed");
         assert!(
-            rt.select_index(SELECT_KEY).is_some(),
+            rt.context().select_index(SELECT_KEY).is_some(),
             "option click should commit"
         );
     }
