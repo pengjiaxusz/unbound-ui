@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       control:
-        description: 要验证的控件名（逗号分隔；留空表示全量控件）
+        description: 要验证的控件名（逗号分隔；TextParity 为纯文本基准，留空表示全量控件）
         required: false
-        default: ""
+        default: TextParity
         type: string
       theme:
         description: 主题（all / light / dark，默认 all）
@@ -25,6 +25,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/parity-smoke.yml'
+      - 'scripts/parity/analyze_text_parity.py'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -47,7 +48,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 45
     env:
-      PARITY_CONTROL: ${{ inputs.control || '' }}
+      PARITY_CONTROL: ${{ github.event_name == 'workflow_dispatch' && inputs.control || 'TextParity' }}
       PARITY_THEME: ${{ inputs.theme || 'all' }}
       PARITY_REFRESH: ${{ inputs.refresh && 'true' || 'false' }}
     steps:
@@ -64,7 +65,6 @@ jobs:
           Write-Host "PrimaryScreen: $($bounds.Width)x$($bounds.Height)"
           $desktop = Get-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -ErrorAction SilentlyContinue
           Write-Host "FontSmoothing=$($desktop.FontSmoothing) FontSmoothingType=$($desktop.FontSmoothingType) FontSmoothingGamma=$($desktop.FontSmoothingGamma) FontSmoothingOrientation=$($desktop.FontSmoothingOrientation)"
-          Get-ChildItem "$env:WINDIR\Fonts" | Where-Object { $_.Name -match 'Segoe|SegUIVar' } | Select-Object Name, Length | Format-Table -AutoSize
 
       - name: 安装 .NET 8 SDK
         uses: actions/setup-dotnet@v6
@@ -156,6 +156,12 @@ jobs:
           Write-Host "parity-diff exit code: $code, elapsed: $([math]::Round($sw.Elapsed.TotalSeconds, 1))s"
           exit $code
 
+      - name: 输出纯文本 Parity 四维诊断报告
+        if: always()
+        shell: pwsh
+        run: |
+          python scripts/parity/analyze_text_parity.py target/parity
+
       - name: 汇总像素差分报告统计
         if: always()
         shell: pwsh
@@ -175,24 +181,16 @@ jobs:
           $bboxMismatch = ($cases | Where-Object { ($_.referenceBbox -join ",") -ne ($_.oursBbox -join ",") }).Count
           $intrinsicMismatch = ($cases | Where-Object { $_.intrinsicMatches -eq $false }).Count
           Write-Host "=== PARITY SUMMARY: total=$total pass=$passed exempt=$exempt fail=$failed invalid=$invalid bboxMismatch=$bboxMismatch intrinsicMismatch=$intrinsicMismatch captureExitCode=${{ steps.capture.outputs.exit_code }} ==="
-          Write-Host "--- Top 30 failed cases (by meanDe desc) ---"
-          $cases | Where-Object { $_.status -eq "fail" -or $_.status -eq "invalid" } |
-            Sort-Object -Property meanDe -Descending |
-            Select-Object -First 30 name, status, meanDe, p95De, overLimitRatio, intrinsicMatches, invalidReason |
-            Format-Table -AutoSize
-          Write-Host "--- Passed cases (sample up to 30) ---"
-          $cases | Where-Object { $_.status -eq "pass" } |
-            Select-Object -First 30 name, meanDe, p95De, overLimitRatio |
-            Format-Table -AutoSize
 
       - name: 上传采图与差分产物留证
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: parity-report-${{ inputs.control || 'all' }}-${{ inputs.theme || 'all' }}
+          name: parity-report-${{ github.event_name == 'workflow_dispatch' && (inputs.control || 'all') || 'TextParity' }}-${{ inputs.theme || 'all' }}
           if-no-files-found: warn
           path: |
             target/parity/report.json
+            target/parity/text_parity_diagnostics.json
             target/parity/heat
             target/parity/ours
             target/parity/reference
