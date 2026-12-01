@@ -43,7 +43,7 @@ use crate::theme;
 /// 前 6 个是首批试点，其后 12 个为「基础输入与文本类」批次，再后 28 个为
 /// 「导航、浮层、集合与日期类」批次，后续包含补齐与扩展控件。
 /// 控件名统一使用 WinUI 3 官方规范名。
-pub const SUPPORTED_CONTROLS: [&str; 94] = [
+pub const SUPPORTED_CONTROLS: [&str; 102] = [
     // 首批试点（6）
     "Button",
     "CheckBox",
@@ -148,7 +148,16 @@ pub const SUPPORTED_CONTROLS: [&str; 94] = [
     "Viewbox",
     "ContentPresenter",
     "TwoPaneView",
-    // 第十一批：纯文本渲染对齐基准套件
+    // 第十一批：T1 第二批 WinUI 3 官方文本、输入与图标控件（8）
+    "TextBlock",
+    "RichTextBlockOverflow",
+    "RadioButtons",
+    "AppBarElementContainer",
+    "SymbolIcon",
+    "BitmapIcon",
+    "PathIcon",
+    "ImageIcon",
+    // 第十二批：纯文本渲染对齐基准套件
     "TextParity",
 ];
 
@@ -4010,6 +4019,92 @@ fn emit_case(
                     shape_at(text_ctx, t, o, s)
                 });
             push(scene, out);
+            target.size
+        }
+        "TextBlock" => {
+            // Mirror: 180x28, "Fluent TextBlock sample", FontSize=14.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 180.0, 28.0);
+            let desc = unbound_widgets::TextBlockDesc::default_parity(target);
+            let out =
+                unbound_widgets::emit_text_block_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
+            push(scene, out);
+            target.size
+        }
+        "RichTextBlockOverflow" => {
+            // Mirror: 220x56 two-column overflow flow, gap=8.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 220.0, 56.0);
+            let desc = unbound_widgets::RichTextBlockOverflowDesc::default_parity(target);
+            let out = unbound_widgets::emit_rich_text_block_overflow_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "RadioButtons" => {
+            // Mirror: 180x116, Header="Options", 3 items ("Option A".."Option C"), SelectedIndex=0.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 180.0, 116.0);
+            let desc = unbound_widgets::RadioButtonsDesc::default_parity(target);
+            let out =
+                unbound_widgets::emit_radio_buttons_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
+            push(scene, out);
+            target.size
+        }
+        "AppBarElementContainer" => {
+            // Mirror: 160x40 themed card tile "Status: Ready", FontSize=12.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 160.0, 40.0);
+            let desc = unbound_widgets::AppBarElementContainerDesc::default_parity(target);
+            let out = unbound_widgets::emit_app_bar_element_container_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "SymbolIcon" => {
+            // Mirror: 32x32, Symbol.Setting (U+E713) via Segoe Fluent Icons.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 32.0, 32.0);
+            let desc = unbound_widgets::SymbolIconDesc::default_parity(target);
+            let out =
+                unbound_widgets::emit_symbol_icon_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at_styled(text_ctx, t, o, s, 400, Some("Segoe Fluent Icons"))
+                });
+            push(scene, out);
+            target.size
+        }
+        "BitmapIcon" => {
+            // Mirror: 32x32 monochrome bitmap icon.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 32.0, 32.0);
+            let desc = unbound_widgets::BitmapIconDesc::default_parity(target);
+            push(
+                scene,
+                unbound_widgets::emit_bitmap_icon(NODE, &desc, control),
+            );
+            target.size
+        }
+        "PathIcon" => {
+            // Mirror: 32x32 vector diamond path icon.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 32.0, 32.0);
+            let desc = unbound_widgets::PathIconDesc::default_parity(target);
+            push(scene, unbound_widgets::emit_path_icon(NODE, &desc, control));
+            target.size
+        }
+        "ImageIcon" => {
+            // Mirror: 32x32 full-color image icon.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 32.0, 32.0);
+            let desc = unbound_widgets::ImageIconDesc::default_parity(target);
+            push(
+                scene,
+                unbound_widgets::emit_image_icon(NODE, &desc, control),
+            );
             target.size
         }
         other => return Err(format!("unimplemented parity control: {other}")),

@@ -323,6 +323,15 @@ define_widget_catalog! {
         viewbox,
         content_presenter,
         two_pane_view,
+        text_block,
+        rich_text_block_overflow,
+        radio_buttons,
+        app_bar_element_container,
+        symbol_icon,
+        bitmap_icon,
+        path_icon,
+        image_icon,
+        split_menu_flyout_item,
     ],
     catalog: [
         ExpanderGroup => accordion,
@@ -470,6 +479,15 @@ define_widget_catalog! {
         Viewbox => viewbox,
         ContentPresenter => content_presenter,
         TwoPaneView => two_pane_view,
+        TextBlock => text_block,
+        RichTextBlockOverflow => rich_text_block_overflow,
+        RadioButtons => radio_buttons,
+        AppBarElementContainer => app_bar_element_container,
+        SymbolIcon => symbol_icon,
+        BitmapIcon => bitmap_icon,
+        PathIcon => path_icon,
+        ImageIcon => image_icon,
+        SplitMenuFlyoutItem => split_menu_flyout_item,
     ],
 }
 
@@ -931,6 +949,11 @@ pub use toggle_split_button::{
     ToggleSplitPart, TOGGLE_SPLIT_DROPDOWN_WIDTH, TOGGLE_SPLIT_HEIGHT, TOGGLE_SPLIT_RADIUS,
 };
 
+pub use app_bar_element_container::{
+    emit_app_bar_element_container, emit_app_bar_element_container_with_shaper,
+    AppBarElementContainerDesc,
+};
+pub use bitmap_icon::{emit_bitmap_icon, BitmapIconDesc};
 pub use canonical::{
     ControlCategory, ControlClass, ControlOrigin, ControlRoadmap, ControlRoadmapEntry,
     ControlStatus, OverflowStrategy, ParityCoverage, RoadmapTier, WidgetCapabilities,
@@ -948,10 +971,22 @@ pub use grid_panel::{
     emit_grid_panel, emit_grid_panel_with_shaper, solve_grid_cells, GridCell, GridPanelDesc,
     GridTrack,
 };
+pub use image_icon::{emit_image_icon, ImageIconDesc};
+pub use path_icon::{emit_path_icon, PathIconDesc};
+pub use radio_buttons::{emit_radio_buttons, emit_radio_buttons_with_shaper, RadioButtonsDesc};
 pub use relative_panel::{
     emit_relative_panel, emit_relative_panel_with_shaper, solve_relative_children, RelativeAnchor,
     RelativeChild, RelativePanelDesc,
 };
+pub use rich_text_block_overflow::{
+    emit_rich_text_block_overflow, emit_rich_text_block_overflow_with_shaper,
+    RichTextBlockOverflowDesc,
+};
+pub use split_menu_flyout_item::{
+    emit_split_menu_flyout_item, emit_split_menu_flyout_item_with_shaper, SplitMenuFlyoutItemDesc,
+};
+pub use symbol_icon::{emit_symbol_icon, emit_symbol_icon_with_shaper, SymbolIconDesc};
+pub use text_block::{emit_text_block, emit_text_block_with_shaper, TextBlockDesc};
 pub use two_pane_view::{
     emit_two_pane_view, emit_two_pane_view_with_shaper, solve_two_pane_rects, TwoPaneViewDesc,
     TwoPaneViewMode,

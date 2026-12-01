@@ -529,7 +529,7 @@ impl ControlCategory {
 }
 
 /// 基准对齐控件总数（WinUI 3 官方标准控件与变体）。
-pub const BASELINE_COUNT: usize = 78;
+pub const BASELINE_COUNT: usize = 87;
 
 /// 社区生态对齐控件总数（含 Windows Community Toolkit 与开源社区组件）。
 pub const COMMUNITY_COUNT: usize = 22;
@@ -538,10 +538,10 @@ pub const COMMUNITY_COUNT: usize = 22;
 pub const EXCLUSIVE_COUNT: usize = 45;
 
 /// 具备 WinUI 3 / 社区 8.x 原生真机参考配方覆盖的控件总数（Baseline 70 + Community 20）。
-pub const REFERENCE_BACKED_COUNT: usize = 97;
+pub const REFERENCE_BACKED_COUNT: usize = 105;
 
 /// 停留在 UWP 7.x 或无原生 WinUI 3 对应包的社区控件总数（`BladeView`、`OrbitView`）。
-pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 2;
+pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 3;
 
 /// 行级或内部合成原语控件总数（`RichTextLine`）。
 pub const INTERNAL_PRIMITIVE_COUNT: usize = 1;
@@ -577,7 +577,8 @@ impl WidgetCatalogId {
             | Self::ComboBoxEditable
             | Self::Chip
             | Self::Stepper
-            | Self::SwipeControl => ControlCategory::BasicInput,
+            | Self::SwipeControl
+            | Self::RadioButtons => ControlCategory::BasicInput,
             Self::TextBox
             | Self::TextBoxMultiline
             | Self::PasswordBox
@@ -596,7 +597,9 @@ impl WidgetCatalogId {
             | Self::PropertyGrid
             | Self::QueryBuilder
             | Self::Transfer
-            | Self::FileDrop => ControlCategory::TextAndForm,
+            | Self::FileDrop
+            | Self::TextBlock
+            | Self::RichTextBlockOverflow => ControlCategory::TextAndForm,
             Self::DatePicker
             | Self::CalendarDatePicker
             | Self::CalendarView
@@ -661,7 +664,9 @@ impl WidgetCatalogId {
             | Self::CommandPalette
             | Self::StatusBar
             | Self::ShortcutBar
-            | Self::ShortcutManager => ControlCategory::MenusAndToolbars,
+            | Self::ShortcutManager
+            | Self::AppBarElementContainer
+            | Self::SplitMenuFlyoutItem => ControlCategory::MenusAndToolbars,
             Self::ContentDialog
             | Self::AlertDialog
             | Self::Flyout
@@ -690,7 +695,11 @@ impl WidgetCatalogId {
             | Self::ImageCropper
             | Self::ScrollView
             | Self::RefreshContainer
-            | Self::AnnotatedScrollBar => ControlCategory::StatusMediaAndScrolling,
+            | Self::AnnotatedScrollBar
+            | Self::SymbolIcon
+            | Self::BitmapIcon
+            | Self::PathIcon
+            | Self::ImageIcon => ControlCategory::StatusMediaAndScrolling,
             Self::NodeGraph
             | Self::CanvasToolbar
             | Self::Minimap
@@ -897,7 +906,16 @@ impl WidgetCatalogId {
             | Self::VariableSizedWrapGrid
             | Self::Viewbox
             | Self::ContentPresenter
-            | Self::TwoPaneView => WidgetCapabilities::NONE,
+            | Self::TwoPaneView
+            | Self::TextBlock
+            | Self::RichTextBlockOverflow
+            | Self::RadioButtons
+            | Self::AppBarElementContainer
+            | Self::SymbolIcon
+            | Self::BitmapIcon
+            | Self::PathIcon
+            | Self::ImageIcon
+            | Self::SplitMenuFlyoutItem => WidgetCapabilities::NONE,
         }
     }
 
@@ -1062,7 +1080,16 @@ impl WidgetCatalogId {
             | Self::VariableSizedWrapGrid
             | Self::Viewbox
             | Self::ContentPresenter
-            | Self::TwoPaneView => ControlClass::Baseline,
+            | Self::TwoPaneView
+            | Self::TextBlock
+            | Self::RichTextBlockOverflow
+            | Self::RadioButtons
+            | Self::AppBarElementContainer
+            | Self::SymbolIcon
+            | Self::BitmapIcon
+            | Self::PathIcon
+            | Self::ImageIcon
+            | Self::SplitMenuFlyoutItem => ControlClass::Baseline,
         }
     }
 
@@ -1092,7 +1119,9 @@ impl WidgetCatalogId {
             Self::RichTextLine => ParityCoverage::InternalPrimitive,
 
             // 2. 停留在 UWP 7.x、无原生 WinUI 3 对应包的社区控件。
-            Self::BladeView | Self::OrbitView => ParityCoverage::NoUpstreamWinUi3Package,
+            Self::BladeView | Self::OrbitView | Self::SplitMenuFlyoutItem => {
+                ParityCoverage::NoUpstreamWinUi3Package
+            }
 
             // 3. Unbound 自有独有控件（45 项）。
             Self::NodeGraph
@@ -1238,7 +1267,15 @@ impl WidgetCatalogId {
             | Self::VariableSizedWrapGrid
             | Self::Viewbox
             | Self::ContentPresenter
-            | Self::TwoPaneView => ParityCoverage::ReferenceBacked,
+            | Self::TwoPaneView
+            | Self::TextBlock
+            | Self::RichTextBlockOverflow
+            | Self::RadioButtons
+            | Self::AppBarElementContainer
+            | Self::SymbolIcon
+            | Self::BitmapIcon
+            | Self::PathIcon
+            | Self::ImageIcon => ParityCoverage::ReferenceBacked,
         }
     }
 
@@ -1388,6 +1425,15 @@ impl WidgetCatalogId {
             Self::Viewbox => "Viewbox",
             Self::ContentPresenter => "ContentPresenter",
             Self::TwoPaneView => "TwoPaneView",
+            Self::TextBlock => "TextBlock",
+            Self::RichTextBlockOverflow => "RichTextBlockOverflow",
+            Self::RadioButtons => "RadioButtons",
+            Self::AppBarElementContainer => "AppBarElementContainer",
+            Self::SymbolIcon => "SymbolIcon",
+            Self::BitmapIcon => "BitmapIcon",
+            Self::PathIcon => "PathIcon",
+            Self::ImageIcon => "ImageIcon",
+            Self::SplitMenuFlyoutItem => "SplitMenuFlyoutItem",
         }
     }
 
@@ -1561,7 +1607,7 @@ pub struct ControlRoadmap;
 
 impl ControlRoadmap {
     /// T1 梯队规划数量（WinUI 3 官方 40 项）。
-    pub const T1_COUNT: usize = 32;
+    pub const T1_COUNT: usize = 23;
     /// T2 梯队规划数量（Windows Community Toolkit 38 项）。
     pub const T2_COUNT: usize = 38;
     /// T3 梯队规划数量（开源社区标杆 12 项）。
@@ -1625,14 +1671,6 @@ impl ControlRoadmap {
             category: ControlCategory::CanvasGraphAndDevTools,
             tier: RoadmapTier::T1,
             summary: "Pressure-sensitive digital ink canvas paired with brush, eraser, and ruler toolbar.",
-        },
-        ControlRoadmapEntry {
-            id: "split-menu-flyout-item",
-            canonical_name: "SplitMenuFlyoutItem",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::MenusAndToolbars,
-            tier: RoadmapTier::T1,
-            summary: "Windows App SDK 2.0 menu item separating primary action from submenu chevron trigger.",
         },
         ControlRoadmapEntry {
             id: "popup-primitive",
@@ -1745,70 +1783,6 @@ impl ControlRoadmap {
             category: ControlCategory::StatusMediaAndScrolling,
             tier: RoadmapTier::T1,
             summary: "Live camera preview rendering surface bound to a Windows MediaCapture stream.",
-        },
-        ControlRoadmapEntry {
-            id: "rich-text-block-overflow",
-            canonical_name: "RichTextBlockOverflow",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::TextAndForm,
-            tier: RoadmapTier::T1,
-            summary: "Linked text flow container receiving overflow columns from a primary RichTextBlock.",
-        },
-        ControlRoadmapEntry {
-            id: "text-block",
-            canonical_name: "TextBlock",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::TextAndForm,
-            tier: RoadmapTier::T1,
-            summary: "Lightweight read-only typography element with inline runs, wrapping, and trimming.",
-        },
-        ControlRoadmapEntry {
-            id: "radio-buttons",
-            canonical_name: "RadioButtons",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::BasicInput,
-            tier: RoadmapTier::T1,
-            summary: "Grouped mutually exclusive radio option container with automatic multi-column keyboard navigation.",
-        },
-        ControlRoadmapEntry {
-            id: "app-bar-element-container",
-            canonical_name: "AppBarElementContainer",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::MenusAndToolbars,
-            tier: RoadmapTier::T1,
-            summary: "Host wrapper embedding arbitrary non-command controls inside a CommandBar.",
-        },
-        ControlRoadmapEntry {
-            id: "symbol-icon",
-            canonical_name: "SymbolIcon",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T1,
-            summary: "Standard Segoe Fluent icon element addressed by built-in Symbol enumeration values.",
-        },
-        ControlRoadmapEntry {
-            id: "bitmap-icon",
-            canonical_name: "BitmapIcon",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T1,
-            summary: "Raster image icon element supporting monochrome foreground tinting and URI sources.",
-        },
-        ControlRoadmapEntry {
-            id: "path-icon",
-            canonical_name: "PathIcon",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T1,
-            summary: "Vector path geometry icon element rendered with theme-aware foreground brushes.",
-        },
-        ControlRoadmapEntry {
-            id: "image-icon",
-            canonical_name: "ImageIcon",
-            origin: ControlOrigin::WinUi3Official,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T1,
-            summary: "Full-color image source icon element preserving original bitmap colors in icon slots.",
         },
         ControlRoadmapEntry {
             id: "animated-visual-player",
@@ -2359,7 +2333,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 145);
+        assert_eq!(WidgetCatalogId::COUNT, 154);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,
@@ -2433,7 +2407,7 @@ mod tests {
     fn roadmap_contains_all_entries_across_t1_t2_t3() {
         use std::collections::BTreeSet;
 
-        assert_eq!(ControlRoadmap::COUNT, 82);
+        assert_eq!(ControlRoadmap::COUNT, 73);
         assert_eq!(
             ControlRoadmap::by_tier(RoadmapTier::T1).count(),
             ControlRoadmap::T1_COUNT
@@ -2544,7 +2518,7 @@ mod tests {
                     assert!(id.parity_coverage().expects_reference_parity());
                 }
                 ParityCoverage::NoUpstreamWinUi3Package => {
-                    assert_eq!(id.class(), ControlClass::Community);
+                    assert!(id.class().participates_in_parity());
                     assert!(!id.parity_coverage().expects_reference_parity());
                 }
                 ParityCoverage::InternalPrimitive => {

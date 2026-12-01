@@ -97,7 +97,9 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::CommandBarFlyout
         | WidgetCatalogId::AppBarButton
         | WidgetCatalogId::AppBarToggleButton
-        | WidgetCatalogId::AppBarSeparator => KNOBS_ACTION,
+        | WidgetCatalogId::AppBarSeparator
+        | WidgetCatalogId::RadioButtons
+        | WidgetCatalogId::AppBarElementContainer => KNOBS_ACTION,
 
         WidgetCatalogId::ProgressBar
         | WidgetCatalogId::Slider
@@ -164,7 +166,8 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::StatusBar
         | WidgetCatalogId::AddressBar
         | WidgetCatalogId::ShortcutBar
-        | WidgetCatalogId::ShortcutManager => KNOBS_NAV,
+        | WidgetCatalogId::ShortcutManager
+        | WidgetCatalogId::SplitMenuFlyoutItem => KNOBS_NAV,
 
         WidgetCatalogId::Containers
         | WidgetCatalogId::SplitPane
@@ -227,7 +230,13 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::RichTextLine
         | WidgetCatalogId::ScrollView
         | WidgetCatalogId::Overlay
-        | WidgetCatalogId::Viewport3D => KNOBS_VISUAL,
+        | WidgetCatalogId::Viewport3D
+        | WidgetCatalogId::TextBlock
+        | WidgetCatalogId::RichTextBlockOverflow
+        | WidgetCatalogId::SymbolIcon
+        | WidgetCatalogId::BitmapIcon
+        | WidgetCatalogId::PathIcon
+        | WidgetCatalogId::ImageIcon => KNOBS_VISUAL,
 
         WidgetCatalogId::CalendarView => KNOBS_CALENDAR,
     }
@@ -388,6 +397,31 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
             "view.add(ui_key!(\"cp\"), ContentPresenterDesc::new(rect, \"Content\"));"
         }
         WidgetCatalogId::TwoPaneView => "view.add(ui_key!(\"tpv\"), TwoPaneViewDesc::new(rect));",
+        WidgetCatalogId::TextBlock => {
+            "view.add(ui_key!(\"txb\"), TextBlockDesc::new(rect, \"Hello, Unbound UI\"));"
+        }
+        WidgetCatalogId::RichTextBlockOverflow => {
+            "view.add(ui_key!(\"rtbo\"), RichTextBlockOverflowDesc::new(rect));"
+        }
+        WidgetCatalogId::RadioButtons => {
+            "view.add(ui_key!(\"rbs\"), RadioButtonsDesc::new(rect, \"Options\", items));"
+        }
+        WidgetCatalogId::AppBarElementContainer => {
+            "view.add(ui_key!(\"abec\"), AppBarElementContainerDesc::new(rect));"
+        }
+        WidgetCatalogId::SymbolIcon => {
+            "view.add(ui_key!(\"sym\"), SymbolIconDesc::new(rect, Symbol::Favorite));"
+        }
+        WidgetCatalogId::BitmapIcon => {
+            "view.add(ui_key!(\"bmp\"), BitmapIconDesc::new(rect, bitmap_uri));"
+        }
+        WidgetCatalogId::PathIcon => "view.add(ui_key!(\"path\"), PathIconDesc::new(rect, path));",
+        WidgetCatalogId::ImageIcon => {
+            "view.add(ui_key!(\"imic\"), ImageIconDesc::new(rect, image_source));"
+        }
+        WidgetCatalogId::SplitMenuFlyoutItem => {
+            "view.add(ui_key!(\"smfi\"), SplitMenuFlyoutItemDesc::new(rect, \"Save As\"));"
+        }
     }
 }
 
@@ -606,6 +640,15 @@ define_showcase_components! {
     Viewbox => "Viewbox", "Scaling container fitting a single child to bounds.", 260.0,
     ContentPresenter => "ContentPresenter", "Content host with padding and alignment.", 260.0,
     TwoPaneView => "TwoPaneView", "Adaptive dual-pane layout for wide and tall views.", 320.0,
+    TextBlock => "TextBlock", "Lightweight read-only text block with wrapping and trimming.", 220.0,
+    RichTextBlockOverflow => "RichTextBlockOverflow", "Overflow column continuing rich text content.", 260.0,
+    RadioButtons => "RadioButtons", "Headered group managing mutually exclusive radio choices.", 280.0,
+    AppBarElementContainer => "AppBarElementContainer", "Command-bar host for arbitrary custom content.", 240.0,
+    SymbolIcon => "SymbolIcon", "Built-in Segoe Fluent symbol glyph icon.", 220.0,
+    BitmapIcon => "BitmapIcon", "Monochrome or full-color bitmap icon from a URI.", 220.0,
+    PathIcon => "PathIcon", "Vector icon rendered from SVG path geometry.", 220.0,
+    ImageIcon => "ImageIcon", "Icon displaying a raster or vector image source.", 220.0,
+    SplitMenuFlyoutItem => "SplitMenuFlyoutItem", "Menu item combining a primary action with a submenu.", 260.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -764,6 +807,15 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::Viewbox => "缩放视图盒 (Viewbox)",
         WidgetCatalogId::ContentPresenter => "内容呈现器 (ContentPresenter)",
         WidgetCatalogId::TwoPaneView => "双窗格视图 (TwoPaneView)",
+        WidgetCatalogId::TextBlock => "文本块 (TextBlock)",
+        WidgetCatalogId::RichTextBlockOverflow => "富文本溢出块 (RichTextBlockOverflow)",
+        WidgetCatalogId::RadioButtons => "单选按钮组 (RadioButtons)",
+        WidgetCatalogId::AppBarElementContainer => "命令栏元素容器 (AppBarElementContainer)",
+        WidgetCatalogId::SymbolIcon => "符号图标 (SymbolIcon)",
+        WidgetCatalogId::BitmapIcon => "位图图标 (BitmapIcon)",
+        WidgetCatalogId::PathIcon => "路径图标 (PathIcon)",
+        WidgetCatalogId::ImageIcon => "图像图标 (ImageIcon)",
+        WidgetCatalogId::SplitMenuFlyoutItem => "分割菜单项 (SplitMenuFlyoutItem)",
     }
 }
 
@@ -931,6 +983,15 @@ pub const fn component_description_localized(
         WidgetCatalogId::Viewbox => "将单个子元素按比例缩放或拉伸以适配容器边界的视图盒。",
         WidgetCatalogId::ContentPresenter => "带内边距与对齐控制的内容模板承载呈现器。",
         WidgetCatalogId::TwoPaneView => "可根据可用空间在宽屏与竖屏模式间自适应切换的双窗格布局。",
+        WidgetCatalogId::TextBlock => "支持自动换行与省略裁剪的轻量只读文本块。",
+        WidgetCatalogId::RichTextBlockOverflow => "承接富文本块溢出内容的连续多栏排版容器。",
+        WidgetCatalogId::RadioButtons => "带标题的多列互斥单选按钮分组容器。",
+        WidgetCatalogId::AppBarElementContainer => "用于在命令栏中承载任意自定义内容的包装容器。",
+        WidgetCatalogId::SymbolIcon => "使用内置 Segoe Fluent 符号字形的矢量图标。",
+        WidgetCatalogId::BitmapIcon => "支持单色着色或原色显示的位图资源图标。",
+        WidgetCatalogId::PathIcon => "基于 SVG 路径几何数据绘制的矢量图标。",
+        WidgetCatalogId::ImageIcon => "直接展示栅格或矢量图像源的图标控件。",
+        WidgetCatalogId::SplitMenuFlyoutItem => "将主操作与次级子菜单合二为一的分割菜单项。",
     }
 }
 
@@ -1090,6 +1151,19 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::Viewbox => "缩放视图盒 等比缩放 自适应容器 viewbox scale stretch",
         WidgetCatalogId::ContentPresenter => "内容呈现器 内容宿主 模板承载 content presenter host",
         WidgetCatalogId::TwoPaneView => "双窗格视图 自适应分栏 宽屏竖屏 two pane view dual pane",
+        WidgetCatalogId::TextBlock => "文本块 只读文本 标签排版 text block label",
+        WidgetCatalogId::RichTextBlockOverflow => {
+            "富文本溢出块 多栏续排 富文本 rich text block overflow"
+        }
+        WidgetCatalogId::RadioButtons => "单选按钮组 互斥选项 分组单选 radio buttons group",
+        WidgetCatalogId::AppBarElementContainer => {
+            "命令栏元素容器 自定义命令项 app bar element container"
+        }
+        WidgetCatalogId::SymbolIcon => "符号图标 字形图标 矢量图标 symbol icon glyph",
+        WidgetCatalogId::BitmapIcon => "位图图标 单色位图 图标 bitmap icon monochrome",
+        WidgetCatalogId::PathIcon => "路径图标 矢量路径 svg path icon vector",
+        WidgetCatalogId::ImageIcon => "图像图标 图片图标 图标 image icon",
+        WidgetCatalogId::SplitMenuFlyoutItem => "分割菜单项 子菜单 弹出菜单 split menu flyout item",
     }
 }
 

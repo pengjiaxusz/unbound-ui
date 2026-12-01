@@ -4509,6 +4509,50 @@ where
             let desc = crate::two_pane_view::TwoPaneViewDesc::default_parity(rect);
             crate::two_pane_view::emit_two_pane_view_with_shaper(node, &desc, state, &mut shape)
         }
+        WidgetCatalogId::TextBlock => {
+            let desc = crate::text_block::TextBlockDesc::default_parity(rect);
+            crate::text_block::emit_text_block_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::RichTextBlockOverflow => {
+            let desc =
+                crate::rich_text_block_overflow::RichTextBlockOverflowDesc::default_parity(rect);
+            crate::rich_text_block_overflow::emit_rich_text_block_overflow_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::RadioButtons => {
+            let desc = crate::radio_buttons::RadioButtonsDesc::default_parity(rect);
+            crate::radio_buttons::emit_radio_buttons_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::AppBarElementContainer => {
+            let desc =
+                crate::app_bar_element_container::AppBarElementContainerDesc::default_parity(rect);
+            crate::app_bar_element_container::emit_app_bar_element_container_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::SymbolIcon => {
+            let desc = crate::symbol_icon::SymbolIconDesc::default_parity(rect);
+            crate::symbol_icon::emit_symbol_icon_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::BitmapIcon => {
+            let desc = crate::bitmap_icon::BitmapIconDesc::default_parity(rect);
+            crate::bitmap_icon::emit_bitmap_icon(node, &desc, state)
+        }
+        WidgetCatalogId::PathIcon => {
+            let desc = crate::path_icon::PathIconDesc::default_parity(rect);
+            crate::path_icon::emit_path_icon(node, &desc, state)
+        }
+        WidgetCatalogId::ImageIcon => {
+            let desc = crate::image_icon::ImageIconDesc::default_parity(rect);
+            crate::image_icon::emit_image_icon(node, &desc, state)
+        }
+        WidgetCatalogId::SplitMenuFlyoutItem => {
+            let desc = crate::split_menu_flyout_item::SplitMenuFlyoutItemDesc::default_parity(rect);
+            crate::split_menu_flyout_item::emit_split_menu_flyout_item_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));

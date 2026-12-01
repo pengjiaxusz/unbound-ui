@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
@@ -190,6 +191,9 @@ internal static class Catalog
         // T1 第一批：WinUI 3 官方基础布局容器（7）
         "Grid", "Canvas", "RelativePanel", "VariableSizedWrapGrid",
         "Viewbox", "ContentPresenter", "TwoPaneView",
+        // T1 第二批：WinUI 3 官方文本、输入与图标控件（8）
+        "TextBlock", "RichTextBlockOverflow", "RadioButtons", "AppBarElementContainer",
+        "SymbolIcon", "BitmapIcon", "PathIcon", "ImageIcon",
         // 第九批：纯文本渲染对齐基准套件（隔离字号、字重、对比度、字形与符号字体）
         "TextParity",
     };
@@ -278,7 +282,10 @@ internal static class Catalog
             "RadialGauge" or "HeaderedContentControl" or "GridSplitter" or "Shimmer" or
             "ColorPalette" or "ImageCropper" or "TableView" or "DataGrid" or
             "Grid" or "Canvas" or "RelativePanel" or "VariableSizedWrapGrid" or
-            "Viewbox" or "ContentPresenter" or "TwoPaneView" or "TextParity";
+            "Viewbox" or "ContentPresenter" or "TwoPaneView" or
+            "TextBlock" or "RichTextBlockOverflow" or "RadioButtons" or "AppBarElementContainer" or
+            "SymbolIcon" or "BitmapIcon" or "PathIcon" or "ImageIcon" or
+            "TextParity";
     }
 
     /// <summary>
@@ -2148,6 +2155,140 @@ internal static class Catalog
                 };
                 return true;
 
+            // ------------------------------------------------------------------
+            // T1 第二批：WinUI 3 官方文本、输入与图标控件（8）
+            // ------------------------------------------------------------------
+
+            case "TextBlock":
+                // Mirror: TextBlock 180x28, Text="Fluent TextBlock sample", FontSize=14, VerticalAlignment=Center
+                element = new TextBlock
+                {
+                    Width = 180,
+                    Height = 28,
+                    Text = "Fluent TextBlock sample",
+                    FontSize = 14,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+
+            case "RichTextBlockOverflow":
+                {
+                    // Mirror: Grid 220x56, ColumnSpacing=8, 2 equal Star columns;
+                    // Col 0 RichTextBlock (FontSize=14, Wrap) -> OverflowContentTarget = Col 1 RichTextBlockOverflow,
+                    // Text="Column 1 flow continues cleanly into the linked overflow column for parity."
+                    var grid = new Grid
+                    {
+                        Width = 220,
+                        Height = 56,
+                        ColumnSpacing = 8,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                    var overflow = new RichTextBlockOverflow();
+                    var primary = new RichTextBlock
+                    {
+                        FontSize = 14,
+                        TextWrapping = TextWrapping.Wrap,
+                        OverflowContentTarget = overflow,
+                    };
+                    var paragraph = new Paragraph();
+                    paragraph.Inlines.Add(new Run
+                    {
+                        Text = "Column 1 flow continues cleanly into the linked overflow column for parity.",
+                    });
+                    primary.Blocks.Add(paragraph);
+
+                    Grid.SetColumn(primary, 0);
+                    Grid.SetColumn(overflow, 1);
+                    grid.Children.Add(primary);
+                    grid.Children.Add(overflow);
+
+                    element = grid;
+                    return true;
+                }
+
+            case "RadioButtons":
+                {
+                    // Mirror: RadioButtons Width=180, Header="Options", Items=["Option A", "Option B", "Option C"], SelectedIndex=0
+                    var radioButtons = new RadioButtons
+                    {
+                        Width = 180,
+                        Header = "Options",
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    radioButtons.Items.Add("Option A");
+                    radioButtons.Items.Add("Option B");
+                    radioButtons.Items.Add("Option C");
+                    radioButtons.SelectedIndex = 0;
+                    element = radioButtons;
+                    return true;
+                }
+
+            case "AppBarElementContainer":
+                // Mirror: AppBarElementContainer 160x40, Content=Card Border (CornerRadius=4, BorderThickness=1, Padding=10,6) + TextBlock "Status: Ready" (12px)
+                element = new AppBarElementContainer
+                {
+                    Width = 160,
+                    Height = 40,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    VerticalContentAlignment = VerticalAlignment.Stretch,
+                    Content = CreateThemedCardTile("Status: Ready", padding: "10,6", fontSize: 12),
+                };
+                return true;
+
+            case "SymbolIcon":
+                // Mirror: SymbolIcon 32x32, Symbol=Symbol.Setting
+                element = new SymbolIcon
+                {
+                    Symbol = Symbol.Setting,
+                    Width = 32,
+                    Height = 32,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+
+            case "BitmapIcon":
+                // Mirror: BitmapIcon 32x32, ShowAsMonochrome=true, UriSource=deterministic 32x32 PNG in temp path
+                element = new BitmapIcon
+                {
+                    Width = 32,
+                    Height = 32,
+                    ShowAsMonochrome = true,
+                    UriSource = EnsureDeterministicBitmapIconPng(32, 32),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+
+            case "PathIcon":
+                // Mirror: PathIcon 32x32, Data="M 16,3 L 29,16 L 16,29 L 3,16 Z" (diamond PathGeometry)
+                element = (PathIcon)XamlReader.Load(
+                    @"<PathIcon xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                Width=""32"" Height=""32""
+                                Data=""M 16,3 L 29,16 L 16,29 L 3,16 Z""
+                                HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>");
+                return true;
+
+            case "ImageIcon":
+                // Mirror: ImageIcon 32x32, Source=CreateDeterministicImageSource(32, 32)
+                element = new ImageIcon
+                {
+                    Width = 32,
+                    Height = 32,
+                    Source = CreateDeterministicImageSource(32, 32),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+
             case "TextParity":
                 // 纯文本对齐基准载体：固定 260x48 DIP 容器，由 TryApplyState 注入具体文本样本。
                 element = new Border
@@ -2387,6 +2528,142 @@ internal static class Catalog
         using var stream = bmp.PixelBuffer.AsStream();
         stream.Write(pixels, 0, pixels.Length);
         return bmp;
+    }
+
+    /// <summary>
+    /// 将与 <see cref="CreateDeterministicImageSource"/> 同配方的确定性位图编码为标准 PNG 并写入临时目录，
+    /// 供 <see cref="BitmapIcon.UriSource"/> 稳定加载，避免无文件时出现空白帧。
+    /// </summary>
+    private static Uri EnsureDeterministicBitmapIconPng(int width, int height)
+    {
+        var filePath = Path.Combine(
+            Path.GetTempPath(),
+            $"winui-reference-bitmap-icon-{width}x{height}.png");
+
+        if (!File.Exists(filePath))
+        {
+            var pngBytes = EncodeDeterministicPng(width, height);
+            var tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllBytes(tempPath, pngBytes);
+                File.Move(tempPath, filePath, overwrite: true);
+            }
+            catch (IOException) when (File.Exists(filePath))
+            {
+                // 并发采集进程已写入同一确定性文件，直接复用。
+            }
+            finally
+            {
+                if (File.Exists(tempPath))
+                {
+                    try
+                    {
+                        File.Delete(tempPath);
+                    }
+                    catch
+                    {
+                        // 忽略临时文件清理异常。
+                    }
+                }
+            }
+        }
+
+        return new Uri(filePath);
+    }
+
+    private static byte[] EncodeDeterministicPng(int width, int height)
+    {
+        // 每行 1 字节 FilterType (0=None) + width * 4 字节 RGBA
+        var raw = new byte[height * (1 + width * 4)];
+        for (var y = 0; y < height; y++)
+        {
+            var rowOffset = y * (1 + width * 4);
+            raw[rowOffset] = 0;
+            for (var x = 0; x < width; x++)
+            {
+                var idx = rowOffset + 1 + x * 4;
+                var border = x == 0 || y == 0 || x == width - 1 || y == height - 1;
+                raw[idx + 0] = border ? (byte)0x78 : (byte)0xC8; // R
+                raw[idx + 1] = border ? (byte)0x90 : (byte)0xD8; // G
+                raw[idx + 2] = border ? (byte)0xB0 : (byte)0xE8; // B
+                raw[idx + 3] = 0xFF;                             // A
+            }
+        }
+
+        byte[] compressed;
+        using (var zlibBuffer = new MemoryStream())
+        {
+            using (var zlib = new ZLibStream(zlibBuffer, CompressionLevel.Optimal, leaveOpen: true))
+            {
+                zlib.Write(raw, 0, raw.Length);
+            }
+            compressed = zlibBuffer.ToArray();
+        }
+
+        using var png = new MemoryStream();
+        png.Write(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
+
+        var ihdr = new byte[13];
+        WriteBigEndianUInt32(ihdr, 0, (uint)width);
+        WriteBigEndianUInt32(ihdr, 4, (uint)height);
+        ihdr[8] = 8; // Bit depth
+        ihdr[9] = 6; // Color type: RGBA
+        ihdr[10] = 0; // Compression
+        ihdr[11] = 0; // Filter
+        ihdr[12] = 0; // Interlace
+        WritePngChunk(png, "IHDR", ihdr);
+        WritePngChunk(png, "IDAT", compressed);
+        WritePngChunk(png, "IEND", Array.Empty<byte>());
+        return png.ToArray();
+    }
+
+    private static void WritePngChunk(Stream stream, string type, byte[] data)
+    {
+        var lenBytes = new byte[4];
+        WriteBigEndianUInt32(lenBytes, 0, (uint)data.Length);
+        stream.Write(lenBytes);
+
+        var typeBytes = Encoding.ASCII.GetBytes(type);
+        stream.Write(typeBytes);
+        stream.Write(data);
+
+        var crc = ComputeCrc32(typeBytes, data);
+        var crcBytes = new byte[4];
+        WriteBigEndianUInt32(crcBytes, 0, crc);
+        stream.Write(crcBytes);
+    }
+
+    private static void WriteBigEndianUInt32(byte[] buffer, int offset, uint value)
+    {
+        buffer[offset + 0] = (byte)(value >> 24);
+        buffer[offset + 1] = (byte)(value >> 16);
+        buffer[offset + 2] = (byte)(value >> 8);
+        buffer[offset + 3] = (byte)value;
+    }
+
+    private static uint ComputeCrc32(byte[] typeBytes, byte[] data)
+    {
+        uint crc = 0xFFFFFFFFu;
+        foreach (var b in typeBytes)
+        {
+            crc = UpdateCrc32(crc, b);
+        }
+        foreach (var b in data)
+        {
+            crc = UpdateCrc32(crc, b);
+        }
+        return crc ^ 0xFFFFFFFFu;
+    }
+
+    private static uint UpdateCrc32(uint crc, byte b)
+    {
+        crc ^= b;
+        for (var i = 0; i < 8; i++)
+        {
+            crc = (crc & 1u) != 0 ? (crc >> 1) ^ 0xEDB88320u : (crc >> 1);
+        }
+        return crc;
     }
 
     /// <summary>
