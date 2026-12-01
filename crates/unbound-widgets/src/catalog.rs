@@ -4673,13 +4673,7 @@ where
             let md_state = crate::markdown_text_block::MarkdownTextBlockState::from_markdown(
                 "# Heading\n\nBody text with **bold**.",
             );
-            crate::markdown_text_block::emit_markdown_text_block(
-                node,
-                &desc,
-                &md_state,
-                state,
-                &[],
-            )
+            crate::markdown_text_block::emit_markdown_text_block(node, &desc, &md_state, state, &[])
         }
     };
     if out.hit.is_none() {

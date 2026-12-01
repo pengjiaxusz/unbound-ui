@@ -1155,7 +1155,9 @@ pub const fn component_description_localized(
         WidgetCatalogId::InkPresenter => "低延迟数字墨迹输入与笔迹渲染层。",
         WidgetCatalogId::TableViewWasdk => "Windows App SDK 实验性可编辑排序表格。",
         WidgetCatalogId::ChartWasdk => "Windows App SDK 实验性笛卡尔图表。",
-        WidgetCatalogId::MarkdownTextBlock => "原生渲染标题、代码块、引用与链接的 Markdown 文本块。",
+        WidgetCatalogId::MarkdownTextBlock => {
+            "原生渲染标题、代码块、引用与链接的 Markdown 文本块。"
+        }
     }
 }
 
