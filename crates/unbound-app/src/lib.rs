@@ -8356,7 +8356,8 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        if !dispatched_to_app && (!occludes_workspace || focused_in_portal) {
+        let block_unfocused_key = self.window_content_overlay.blocks_unfocused_keys();
+        if !dispatched_to_app && (!block_unfocused_key || focused_in_portal) {
             flags = self
                 .dispatch(AppEvent::Key {
                     key,

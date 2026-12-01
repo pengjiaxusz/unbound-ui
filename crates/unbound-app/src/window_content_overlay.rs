@@ -493,7 +493,8 @@ mod tests {
         let build_counter = Rc::new(Cell::new(0));
         let desc = WindowContentOverlayDesc::new(OVERLAY_KEY)
             .full_window()
-            .opaque_occludes_background(true);
+            .opaque_occludes_background(true)
+            .blocks_unfocused_keys(true);
         let app = OverlayHarnessApp {
             initial: HarnessState {
                 overlay: Some(desc),
