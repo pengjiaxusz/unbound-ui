@@ -221,3 +221,70 @@ fn timeout_and_content_ready_safely_clamp_and_consume_ticket() {
     assert!(!rt.has_pending_scroll_restore(&key));
     assert!((rt.state().last_observed_offset.get().y - 300.0).abs() < 1.0);
 }
+
+#[test]
+fn combined_workspace_and_ui_state_snapshot_roundtrip() {
+    use std::collections::BTreeMap;
+    use unbound_workspace::{
+        restore_session_tolerant, ClosedTabHistory, ContentId, LayoutNode, NodeId,
+        PrimaryClosePolicy, TabSlot, TabSlotKind, WindowGeometrySnapshot, WindowId,
+        WindowSessionSnapshot, WorkAreaRect, Workspace, WorkspaceSessionSnapshot,
+    };
+
+    let mut ui_snapshot = PersistedUiStateSnapshot::default();
+    ui_snapshot.scroll_offsets.insert(
+        PersistKey::new("tab:1/main"),
+        PersistedScrollEntry::from_vec2(Vec2::new(0.0, 640.0)),
+    );
+    let ui_json = serde_json::to_string(&ui_snapshot).expect("serialize ui snapshot");
+
+    let slot = TabSlot::new(
+        ContentId::new(1),
+        TabSlotKind::Page {
+            page_type: "list".to_owned(),
+        },
+        "Main".to_owned(),
+    );
+    let root = LayoutNode::tab_group(NodeId::new(1), vec![slot], 0);
+    let ws =
+        Workspace::from_layout(WindowId::new(1), root, NodeId::new(1)).expect("valid workspace");
+    let geom = WindowGeometrySnapshot {
+        normal_bounds: WorkAreaRect::new(0, 0, 1280, 800),
+        is_maximized: false,
+        is_pinned: false,
+        monitor_id: None,
+    };
+    let win_snap = WindowSessionSnapshot::from_workspace(&ws, geom);
+    let mut payloads = BTreeMap::new();
+    payloads.insert(ContentId::new(1), ui_json);
+
+    let session = WorkspaceSessionSnapshot::new(
+        PrimaryClosePolicy::ExitOrTrayAllWindows,
+        win_snap,
+        Vec::new(),
+        &ClosedTabHistory::new(),
+        payloads,
+    );
+    let serialized = serde_json::to_string(&session).expect("serialize session");
+    let parsed: WorkspaceSessionSnapshot =
+        serde_json::from_str(&serialized).expect("deserialize session");
+    let restored = restore_session_tolerant(
+        &parsed,
+        &[WorkAreaRect::new(0, 0, 1920, 1080)],
+        |_cid, raw| {
+            serde_json::from_str::<PersistedUiStateSnapshot>(raw)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+    )
+    .expect("tolerant restore");
+
+    let raw_payload = restored
+        .primary_window
+        .payloads
+        .get(&ContentId::new(1))
+        .expect("payload preserved");
+    let restored_ui: PersistedUiStateSnapshot =
+        serde_json::from_str(raw_payload).expect("decode ui payload");
+    assert_eq!(restored_ui, ui_snapshot);
+}
