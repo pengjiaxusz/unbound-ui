@@ -674,7 +674,7 @@ impl SearchBoxState {
     /// 写入一条 MRU 历史记录（去重并置顶，超过上限淘汰最旧条目）。
     pub fn push_history(&mut self, query: impl Into<String>, title: impl Into<String>) {
         let query = query.into();
-        let trimmed = query.trim();
+        let trimmed = query.trim().to_owned();
         if trimmed.is_empty() {
             return;
         }
@@ -734,7 +734,7 @@ impl SearchBoxState {
     /// 解析当前应展示的候选行列表（整合历史记录、本地 [`SearchMatcher`]、外部结果与自定义提交项）。
     pub fn resolve_items(&mut self, desc: &SearchBoxDesc) -> Vec<ResolvedSearchItem> {
         let query = self.edit.text().to_owned();
-        let trimmed = query.trim();
+        let trimmed = query.trim().to_owned();
 
         if trimmed.is_empty() {
             let mut out = Vec::new();
@@ -771,7 +771,7 @@ impl SearchBoxState {
         }
 
         let mut resolved = match desc.source {
-            SearchSource::Local => self.resolve_local(desc, trimmed),
+            SearchSource::Local => self.resolve_local(desc, &trimmed),
             SearchSource::External { .. } => self
                 .external_items
                 .iter()
@@ -880,7 +880,7 @@ impl SearchBoxState {
 
         let query_char_count = query.chars().count();
         let title_prefix: String = candidate.item.title.chars().take(query_char_count).collect();
-        if title_prefix.eq_ignore_ascii_case(query) {
+        if title_prefix.eq_ignore_ascii_case(&query) {
             let suffix: String = candidate.item.title.chars().skip(query_char_count).collect();
             if suffix.is_empty() {
                 None
