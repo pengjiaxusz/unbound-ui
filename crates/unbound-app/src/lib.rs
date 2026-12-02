@@ -11981,8 +11981,8 @@ impl<A: Application> AppRuntime<A> {
                             .scrollbar_desc(Vec2::ZERO, unbound_widgets::ScrollbarAxis::Vertical)
                             .track_rect()
                             .contains_point(self.ctx.pointer);
-                        let tree_bar_pressed = self.ctx.pressed == Some(v_thumb)
-                            || self.ctx.pressed == Some(v_track);
+                        let tree_bar_pressed =
+                            self.ctx.pressed == Some(v_thumb) || self.ctx.pressed == Some(v_track);
                         let tree_hovered = any_row_hovered
                             || self.ctx.hovered == Some(entry.key)
                             || self.ctx.hovered == Some(v_thumb)
@@ -18861,7 +18861,12 @@ mod tests {
                 });
             }
 
-            fn reduce(&mut self, _state: &mut Self::State, _event: AppEvent, _ctx: &mut AppContext) -> EventOutcome {
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
                 EventOutcome::new(DirtyFlags::NONE)
             }
         }
@@ -18869,13 +18874,14 @@ mod tests {
         let mut rt = AppRuntime::new(HoverBarApp, Vec2::new(400.0, 300.0));
         let _ = rt.frame(0.0);
 
-        let bar_primitives = |rt: &AppRuntime<HoverBarApp>| -> Vec<unbound_gpu::GpuPrimitiveInstance> {
-            rt.previous_primitives
-                .iter()
-                .copied()
-                .filter(|p| p.size[1] > 10.0 && p.local_pos[0] >= 380.0)
-                .collect()
-        };
+        let bar_primitives =
+            |rt: &AppRuntime<HoverBarApp>| -> Vec<unbound_gpu::GpuPrimitiveInstance> {
+                rt.previous_primitives
+                    .iter()
+                    .copied()
+                    .filter(|p| p.size[1] > 10.0 && p.local_pos[0] >= 380.0)
+                    .collect()
+            };
 
         // 1. 初始未悬停：滑块应保持 2px 静止态，轨道胶囊透明
         let idle = bar_primitives(&rt);
