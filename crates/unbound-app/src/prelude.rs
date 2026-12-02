@@ -11,6 +11,11 @@ pub use crate::floating_host::{
     compute_drag_proxy_rect, DragProxyGhostState, DEFAULT_DRAG_PROXY_CURSOR_OFFSET,
 };
 pub use crate::form::{FormBindingStore, FormMutator, WidgetValue};
+pub use crate::idle_auto_hide::{
+    IdleAutoHideConfig, IdleAutoHideController, IdleAutoHidePhase, IdleAutoHideSuppressors,
+    DEFAULT_IDLE_AUTO_HIDE_DELAY_MS, DEFAULT_IDLE_FADE_IN_MS, DEFAULT_IDLE_FADE_OUT_MS,
+    DEFAULT_IDLE_MOVE_DEADZONE_DP,
+};
 pub use crate::multi_window::{
     run_multi_window, run_multi_window_with_config, BeforeRenderHook, CrossWindowDragRoute,
     CrossWindowDragTargetState, MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory,

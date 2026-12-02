@@ -82,6 +82,8 @@ pub enum CursorIcon {
     NwseResize,
     NeswResize,
     NotAllowed,
+    /// 隐藏光标（沉浸式视口静止自动隐藏时使用）。
+    Hidden,
     /// 已注册的自定义 RGBA 位图光标 ID。
     Custom(u16),
 }
@@ -106,6 +108,7 @@ impl CursorIcon {
             Self::NwseResize => 9,
             Self::NeswResize => 10,
             Self::NotAllowed => 11,
+            Self::Hidden => 12,
             Self::Custom(id) => Self::CUSTOM_TAG | (id as u32),
         }
     }
@@ -128,6 +131,7 @@ impl CursorIcon {
             9 => Self::NwseResize,
             10 => Self::NeswResize,
             11 => Self::NotAllowed,
+            12 => Self::Hidden,
             _ => Self::Default,
         }
     }
@@ -1153,6 +1157,13 @@ pub(crate) mod win32 {
     }
 
     pub(crate) fn apply_cursor(cursor: CursorIcon) {
+        if matches!(cursor, CursorIcon::Hidden) {
+            // SAFETY: 向 Win32 `SetCursor` 传入 `None`（NULL）以隐藏客户区光标。
+            unsafe {
+                let _ = SetCursor(None);
+            }
+            return;
+        }
         if let CursorIcon::Custom(id) = cursor {
             if let Some(raw) = crate::custom_cursor::lookup_or_create_win32_hcursor(id) {
                 // SAFETY: `raw` 由进程级自定义光标注册表持有并经 `CreateIconIndirect` 创建。
@@ -1163,7 +1174,7 @@ pub(crate) mod win32 {
             }
         }
         let id: PCWSTR = match cursor {
-            CursorIcon::Default | CursorIcon::Custom(_) => IDC_ARROW,
+            CursorIcon::Default | CursorIcon::Hidden | CursorIcon::Custom(_) => IDC_ARROW,
             CursorIcon::Pointer | CursorIcon::Grab | CursorIcon::Grabbing => IDC_HAND,
             CursorIcon::Text => IDC_IBEAM,
             CursorIcon::Crosshair => IDC_CROSS,

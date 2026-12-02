@@ -72,6 +72,7 @@ pub mod gesture;
 pub mod gesture_session;
 pub mod guest_bridge;
 pub mod i18n;
+pub mod idle_auto_hide;
 pub mod inspector;
 pub mod key_scope;
 pub mod layer_transition;
@@ -207,6 +208,7 @@ pub const fn cursor_kind_from_node_icon(icon: NodeCursorIcon) -> Option<CursorKi
         NodeCursorIcon::NwseResize => Some(CursorKind::ResizeNorthWestSouthEast),
         NodeCursorIcon::NeswResize => Some(CursorKind::ResizeNorthEastSouthWest),
         NodeCursorIcon::NotAllowed => Some(CursorKind::NotAllowed),
+        NodeCursorIcon::Hidden => Some(CursorKind::Hidden),
     }
 }
 
@@ -227,6 +229,7 @@ pub const fn cursor_icon_from_kind(kind: CursorKind) -> unbound_platform::Cursor
         CursorKind::ResizeNorthWestSouthEast => Icon::NwseResize,
         CursorKind::ResizeNorthEastSouthWest => Icon::NeswResize,
         CursorKind::NotAllowed => Icon::NotAllowed,
+        CursorKind::Hidden => Icon::Hidden,
         CursorKind::Custom(id) => Icon::Custom(id),
     }
 }

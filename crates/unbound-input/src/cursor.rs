@@ -64,6 +64,8 @@ pub enum CursorKind {
     ResizeNorthWestSouthEast,
     ResizeNorthEastSouthWest,
     NotAllowed,
+    /// 隐藏光标（不绘制任何系统光标图形）。
+    Hidden,
     /// 平台定义的光标 ID。
     Custom(u16),
 }

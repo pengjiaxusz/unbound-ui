@@ -1,0 +1,494 @@
+//! 视口指针空闲自动隐藏控制器（ADR-0063）。
+//!
+//! 职责边界：
+//! - 跟踪视口内的指针移动（带防抖阈值）、点击、外部抑制标志（悬停在浮动 UI 上、弹窗展开、
+//!   拖拽中、文本输入聚焦、媒体暂停等）与显式重置倒计时请求；
+//! - 在指针静止超过设定时长后平滑淡出（尊重 `reduced_motion` 瞬切），进入完全隐藏态后通知调用方
+//!   关闭悬浮 UI 命中热区并可同步切换为 [`unbound_input::CursorKind::Hidden`]；
+//! - 提供 [`IdleAutoHideController::next_wake_in`]，使宿主事件循环在倒计时期间零空转休眠、
+//!   仅在到达隐藏时间点或淡入淡出过渡期唤醒重绘。
+
+use std::time::Duration;
+
+use unbound_math::Vec2;
+
+/// 默认鼠标静止自动隐藏延迟（毫秒）。
+pub const DEFAULT_IDLE_AUTO_HIDE_DELAY_MS: u32 = 2500;
+
+/// 默认淡出过渡时长（毫秒）。
+pub const DEFAULT_IDLE_FADE_OUT_MS: u32 = 250;
+
+/// 默认唤醒淡入过渡时长（毫秒）。
+pub const DEFAULT_IDLE_FADE_IN_MS: u32 = 120;
+
+/// 默认鼠标防抖位移阈值（逻辑像素）。
+pub const DEFAULT_IDLE_MOVE_DEADZONE_DP: f32 = 4.0;
+
+/// 空闲自动隐藏配置参数。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IdleAutoHideConfig {
+    /// 是否启用空闲自动隐藏。
+    pub enabled: bool,
+    /// 指针静止多久后开始淡出（毫秒）。
+    pub idle_delay_ms: u32,
+    /// 淡出过渡时长（毫秒）。
+    pub fade_out_ms: u32,
+    /// 唤醒淡入过渡时长（毫秒）。
+    pub fade_in_ms: u32,
+    /// 触发唤醒的最小指针位移阈值（逻辑像素，防止桌面微震误唤醒）。
+    pub move_deadzone_dp: f32,
+    /// 进入完全隐藏态时是否同步请求隐藏视口鼠标光标。
+    pub hide_cursor: bool,
+}
+
+impl Default for IdleAutoHideConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            idle_delay_ms: DEFAULT_IDLE_AUTO_HIDE_DELAY_MS,
+            fade_out_ms: DEFAULT_IDLE_FADE_OUT_MS,
+            fade_in_ms: DEFAULT_IDLE_FADE_IN_MS,
+            move_deadzone_dp: DEFAULT_IDLE_MOVE_DEADZONE_DP,
+            hide_cursor: true,
+        }
+    }
+}
+
+/// 空闲自动隐藏状态机阶段。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum IdleAutoHidePhase {
+    /// 完全可见并处于静止倒计时（或被外部条件抑制）。
+    #[default]
+    Visible,
+    /// 正在从可见平滑淡出至隐藏。
+    FadingOut,
+    /// 完全隐藏（不透明度为 `0.0`，命中穿透，可同步隐藏光标）。
+    Hidden,
+    /// 收到唤醒信号，正在平滑淡入至可见。
+    FadingIn,
+}
+
+/// 阻止自动隐藏倒计时的外部交互抑制条件集合。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IdleAutoHideSuppressors {
+    /// 指针当前正悬停在任意浮动 UI 控件上。
+    pub hovering_chrome: bool,
+    /// 存在展开的弹窗、浮层或上下文菜单。
+    pub popup_open: bool,
+    /// 正在执行面板拖拽、滑块拖动或手势操作。
+    pub dragging: bool,
+    /// 存在活跃文本输入焦点。
+    pub text_focused: bool,
+    /// 调用方自定义的抑制条件（例如媒体处于暂停态时保持播控条常显）。
+    pub custom_suppressed: bool,
+}
+
+impl IdleAutoHideSuppressors {
+    /// 是否命中任一抑制条件。
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.hovering_chrome
+            || self.popup_open
+            || self.dragging
+            || self.text_focused
+            || self.custom_suppressed
+    }
+}
+
+/// 视口指针空闲自动隐藏纯状态机控制器。
+#[derive(Clone, Debug, PartialEq)]
+pub struct IdleAutoHideController {
+    config: IdleAutoHideConfig,
+    phase: IdleAutoHidePhase,
+    opacity: f32,
+    idle_elapsed_sec: f32,
+    last_wake_pos: Option<Vec2>,
+    suppressors: IdleAutoHideSuppressors,
+}
+
+impl Default for IdleAutoHideController {
+    fn default() -> Self {
+        Self::new(IdleAutoHideConfig::default())
+    }
+}
+
+impl IdleAutoHideController {
+    /// 按指定配置构造空闲自动隐藏控制器（初始处于完全可见态）。
+    #[must_use]
+    pub fn new(config: IdleAutoHideConfig) -> Self {
+        Self {
+            config: sanitize_config(config),
+            phase: IdleAutoHidePhase::Visible,
+            opacity: 1.0,
+            idle_elapsed_sec: 0.0,
+            last_wake_pos: None,
+            suppressors: IdleAutoHideSuppressors::default(),
+        }
+    }
+
+    /// 读取当前生效配置。
+    #[must_use]
+    pub const fn config(&self) -> IdleAutoHideConfig {
+        self.config
+    }
+
+    /// 更新配置；若禁用自动隐藏则立即恢复完全可见并清零倒计时。
+    pub fn set_config(&mut self, config: IdleAutoHideConfig, reduced_motion: bool) {
+        self.config = sanitize_config(config);
+        if !self.config.enabled {
+            self.force_visible();
+        } else if reduced_motion {
+            match self.phase {
+                IdleAutoHidePhase::FadingOut => {
+                    self.phase = IdleAutoHidePhase::Hidden;
+                    self.opacity = 0.0;
+                }
+                IdleAutoHidePhase::FadingIn => {
+                    self.force_visible();
+                }
+                IdleAutoHidePhase::Visible | IdleAutoHidePhase::Hidden => {}
+            }
+        }
+    }
+
+    /// 更新外部抑制条件；只要命中任一抑制条件，立即暂停倒计时并唤醒界面。
+    pub fn set_suppressors(&mut self, suppressors: IdleAutoHideSuppressors, reduced_motion: bool) {
+        self.suppressors = suppressors;
+        if self.suppressors.any() {
+            self.idle_elapsed_sec = 0.0;
+            self.wake(reduced_motion);
+        }
+    }
+
+    /// 读取当前外部抑制条件。
+    #[must_use]
+    pub const fn suppressors(&self) -> IdleAutoHideSuppressors {
+        self.suppressors
+    }
+
+    /// 汇报视口内指针移动事件；仅当位移超过防抖阈值时唤醒并重置倒计时。
+    ///
+    /// 返回 `true` 表示本次移动被视为有效活跃并重置了状态。
+    pub fn on_pointer_move(&mut self, pos: Vec2, reduced_motion: bool) -> bool {
+        if !pos.x.is_finite() || !pos.y.is_finite() {
+            return false;
+        }
+        let deadzone = self.config.move_deadzone_dp;
+        if let Some(anchor) = self.last_wake_pos {
+            let delta = pos - anchor;
+            if delta.x * delta.x + delta.y * delta.y < deadzone * deadzone {
+                return false;
+            }
+        }
+        self.last_wake_pos = Some(pos);
+        self.idle_elapsed_sec = 0.0;
+        self.wake(reduced_motion);
+        true
+    }
+
+    /// 汇报视口内指针点击事件（无视防抖阈值，立即唤醒并重置倒计时）。
+    pub fn on_pointer_click(&mut self, pos: Vec2, reduced_motion: bool) {
+        if pos.x.is_finite() && pos.y.is_finite() {
+            self.last_wake_pos = Some(pos);
+        }
+        self.idle_elapsed_sec = 0.0;
+        self.wake(reduced_motion);
+    }
+
+    /// 显式重置空闲倒计时并唤醒界面（如用户按快捷键主动呼出悬浮信息面板或鸟瞰卡）。
+    pub fn reset_idle_timer(&mut self, reduced_motion: bool) {
+        self.idle_elapsed_sec = 0.0;
+        self.wake(reduced_motion);
+    }
+
+    /// 推进状态机时间步进（`dt_sec` 为距上一帧的秒数）。
+    ///
+    /// 返回 `true` 表示本帧不透明度或阶段发生了变化，需要请求重绘。
+    pub fn tick(&mut self, dt_sec: f32, reduced_motion: bool) -> bool {
+        if !self.config.enabled {
+            let changed = self.phase != IdleAutoHidePhase::Visible || self.opacity < 1.0;
+            self.force_visible();
+            return changed;
+        }
+
+        let dt = if dt_sec.is_finite() && dt_sec > 0.0 {
+            dt_sec
+        } else {
+            0.0
+        };
+
+        if self.suppressors.any() {
+            self.idle_elapsed_sec = 0.0;
+            if self.phase == IdleAutoHidePhase::Hidden || self.phase == IdleAutoHidePhase::FadingOut
+            {
+                self.wake(reduced_motion);
+                return true;
+            }
+        }
+
+        let prev_phase = self.phase;
+        let prev_opacity = self.opacity;
+
+        match self.phase {
+            IdleAutoHidePhase::Visible => {
+                if !self.suppressors.any() {
+                    self.idle_elapsed_sec += dt;
+                    let delay_sec = (self.config.idle_delay_ms as f32) * 0.001;
+                    if self.idle_elapsed_sec >= delay_sec {
+                        if reduced_motion || self.config.fade_out_ms == 0 {
+                            self.phase = IdleAutoHidePhase::Hidden;
+                            self.opacity = 0.0;
+                        } else {
+                            let overflow = self.idle_elapsed_sec - delay_sec;
+                            self.phase = IdleAutoHidePhase::FadingOut;
+                            self.advance_fade_out(overflow);
+                        }
+                    }
+                }
+            }
+            IdleAutoHidePhase::FadingOut => {
+                if reduced_motion || self.config.fade_out_ms == 0 {
+                    self.phase = IdleAutoHidePhase::Hidden;
+                    self.opacity = 0.0;
+                } else {
+                    self.advance_fade_out(dt);
+                }
+            }
+            IdleAutoHidePhase::Hidden => {
+                self.opacity = 0.0;
+            }
+            IdleAutoHidePhase::FadingIn => {
+                if reduced_motion || self.config.fade_in_ms == 0 {
+                    self.phase = IdleAutoHidePhase::Visible;
+                    self.opacity = 1.0;
+                    self.idle_elapsed_sec = 0.0;
+                } else {
+                    let dur_sec = (self.config.fade_in_ms as f32) * 0.001;
+                    self.opacity = (self.opacity + dt / dur_sec).min(1.0);
+                    if self.opacity >= 0.999 {
+                        self.opacity = 1.0;
+                        self.phase = IdleAutoHidePhase::Visible;
+                        self.idle_elapsed_sec = 0.0;
+                    }
+                }
+            }
+        }
+
+        self.phase != prev_phase || (self.opacity - prev_opacity).abs() > 1e-4
+    }
+
+    /// 当前浮动 UI 应使用的不透明度（`0.0..=1.0`）。
+    #[must_use]
+    pub const fn opacity(&self) -> f32 {
+        self.opacity
+    }
+
+    /// 当前状态机阶段。
+    #[must_use]
+    pub const fn phase(&self) -> IdleAutoHidePhase {
+        self.phase
+    }
+
+    /// 浮动 UI 当前是否应接受指针命中测试（完全隐藏态返回 `false` 以实现命中穿透）。
+    #[must_use]
+    pub fn is_hit_testable(&self) -> bool {
+        self.phase != IdleAutoHidePhase::Hidden && self.opacity > 0.05
+    }
+
+    /// 当前是否处于淡入或淡出动画中。
+    #[must_use]
+    pub const fn is_animating(&self) -> bool {
+        matches!(
+            self.phase,
+            IdleAutoHidePhase::FadingOut | IdleAutoHidePhase::FadingIn
+        )
+    }
+
+    /// 视口画面区当前是否应隐藏鼠标光标（搭配 `CursorKind::Hidden` 使用）。
+    #[must_use]
+    pub const fn should_hide_cursor(&self) -> bool {
+        self.config.enabled
+            && self.config.hide_cursor
+            && matches!(self.phase, IdleAutoHidePhase::Hidden)
+    }
+
+    /// 返回距离下一次状态变化所需等待的时长，供事件循环 `next_wake` 精准定时唤醒。
+    ///
+    /// - 淡入/淡出中返回 `Some(Duration::ZERO)`（持续帧驱动）；
+    /// - 可见倒计时中返回剩余倒计时时长（事件循环零空转休眠至该时刻）；
+    /// - 已禁用、被抑制或已完全隐藏时返回 `None`。
+    #[must_use]
+    pub fn next_wake_in(&self) -> Option<Duration> {
+        if !self.config.enabled {
+            return None;
+        }
+        match self.phase {
+            IdleAutoHidePhase::FadingOut | IdleAutoHidePhase::FadingIn => Some(Duration::ZERO),
+            IdleAutoHidePhase::Hidden => None,
+            IdleAutoHidePhase::Visible => {
+                if self.suppressors.any() {
+                    None
+                } else {
+                    let delay_sec = (self.config.idle_delay_ms as f32) * 0.001;
+                    let remaining = (delay_sec - self.idle_elapsed_sec).max(0.0);
+                    Some(Duration::from_secs_f32(remaining))
+                }
+            }
+        }
+    }
+
+    fn force_visible(&mut self) {
+        self.phase = IdleAutoHidePhase::Visible;
+        self.opacity = 1.0;
+        self.idle_elapsed_sec = 0.0;
+    }
+
+    fn wake(&mut self, reduced_motion: bool) {
+        match self.phase {
+            IdleAutoHidePhase::Visible => {
+                self.opacity = 1.0;
+            }
+            IdleAutoHidePhase::FadingOut | IdleAutoHidePhase::Hidden => {
+                if reduced_motion || self.config.fade_in_ms == 0 {
+                    self.phase = IdleAutoHidePhase::Visible;
+                    self.opacity = 1.0;
+                } else {
+                    self.phase = IdleAutoHidePhase::FadingIn;
+                }
+            }
+            IdleAutoHidePhase::FadingIn => {}
+        }
+    }
+
+    fn advance_fade_out(&mut self, dt_sec: f32) {
+        let dur_sec = (self.config.fade_out_ms as f32) * 0.001;
+        self.opacity = (self.opacity - dt_sec / dur_sec).max(0.0);
+        if self.opacity <= 0.001 {
+            self.opacity = 0.0;
+            self.phase = IdleAutoHidePhase::Hidden;
+        }
+    }
+}
+
+fn sanitize_config(mut config: IdleAutoHideConfig) -> IdleAutoHideConfig {
+    if !config.move_deadzone_dp.is_finite() || config.move_deadzone_dp < 0.0 {
+        config.move_deadzone_dp = DEFAULT_IDLE_MOVE_DEADZONE_DP;
+    }
+    config
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        IdleAutoHideConfig, IdleAutoHideController, IdleAutoHidePhase, IdleAutoHideSuppressors,
+    };
+    use std::time::Duration;
+    use unbound_math::Vec2;
+
+    #[test]
+    fn transitions_visible_to_fading_out_to_hidden_and_wakes_on_move() {
+        let mut ctrl = IdleAutoHideController::default();
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
+        assert!((ctrl.opacity() - 1.0).abs() < 1e-4);
+        assert!(ctrl.is_hit_testable());
+        assert!(!ctrl.should_hide_cursor());
+
+        // Advance 2.0s: still visible, next wake ~0.5s.
+        assert!(!ctrl.tick(2.0, false));
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
+        let wake = ctrl.next_wake_in().expect("scheduled wake");
+        assert!(wake >= Duration::from_millis(450) && wake <= Duration::from_millis(550));
+
+        // Advance 0.6s -> crosses 2.5s delay and enters FadingOut (0.1s into 0.25s fade).
+        assert!(ctrl.tick(0.6, false));
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::FadingOut);
+        assert!(ctrl.opacity() > 0.4 && ctrl.opacity() < 0.8);
+        assert_eq!(ctrl.next_wake_in(), Some(Duration::ZERO));
+
+        // Finish fade-out -> Hidden, cursor hidden, hit-test disabled, no wake needed.
+        assert!(ctrl.tick(0.3, false));
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
+        assert_eq!(ctrl.opacity(), 0.0);
+        assert!(!ctrl.is_hit_testable());
+        assert!(ctrl.should_hide_cursor());
+        assert_eq!(ctrl.next_wake_in(), None);
+
+        // Initial pointer position records anchor & wakes.
+        assert!(ctrl.on_pointer_move(Vec2::new(100.0, 100.0), false));
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::FadingIn);
+        assert!(!ctrl.should_hide_cursor());
+
+        // Complete fade-in (120ms).
+        assert!(ctrl.tick(0.15, false));
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
+        assert_eq!(ctrl.opacity(), 1.0);
+    }
+
+    #[test]
+    fn move_deadzone_filters_micro_jitter_while_hidden() {
+        let mut ctrl = IdleAutoHideController::default();
+        ctrl.on_pointer_move(Vec2::new(200.0, 200.0), false);
+        ctrl.tick(3.0, false);
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
+
+        // 2dp jitter is below 4dp deadzone -> remains hidden.
+        assert!(!ctrl.on_pointer_move(Vec2::new(202.0, 201.0), false));
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
+
+        // 5dp movement exceeds 4dp deadzone -> wakes immediately.
+        assert!(ctrl.on_pointer_move(Vec2::new(205.0, 200.0), false));
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::FadingIn);
+    }
+
+    #[test]
+    fn suppressors_pause_countdown_and_wake_hidden_chrome() {
+        let mut ctrl = IdleAutoHideController::default();
+        ctrl.tick(3.0, true);
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
+
+        ctrl.set_suppressors(
+            IdleAutoHideSuppressors {
+                popup_open: true,
+                ..IdleAutoHideSuppressors::default()
+            },
+            true,
+        );
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
+        assert_eq!(ctrl.next_wake_in(), None);
+
+        // Even after long elapsed time, stays visible while popup is open.
+        ctrl.tick(10.0, true);
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
+
+        // Clearing suppressors resumes countdown.
+        ctrl.set_suppressors(IdleAutoHideSuppressors::default(), true);
+        assert!(ctrl.next_wake_in().is_some());
+        ctrl.tick(2.6, true);
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
+    }
+
+    #[test]
+    fn reduced_motion_snaps_instantly_without_intermediate_fade() {
+        let mut ctrl = IdleAutoHideController::default();
+        assert!(ctrl.tick(2.5, true));
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::Hidden);
+        assert_eq!(ctrl.opacity(), 0.0);
+
+        ctrl.on_pointer_click(Vec2::new(50.0, 50.0), true);
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
+        assert_eq!(ctrl.opacity(), 1.0);
+    }
+
+    #[test]
+    fn disabled_config_keeps_chrome_permanently_visible() {
+        let mut ctrl = IdleAutoHideController::new(IdleAutoHideConfig {
+            enabled: false,
+            ..IdleAutoHideConfig::default()
+        });
+        assert!(!ctrl.tick(10.0, false));
+        assert_eq!(ctrl.phase(), IdleAutoHidePhase::Visible);
+        assert_eq!(ctrl.opacity(), 1.0);
+        assert_eq!(ctrl.next_wake_in(), None);
+        assert!(!ctrl.should_hide_cursor());
+    }
+}
