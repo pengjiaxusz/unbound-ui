@@ -1248,7 +1248,7 @@ impl NavigationViewState {
         if self.search_focused {
             match name {
                 "Backspace" => {
-                    let ev = if chord.mods.ctrl {
+                    let ev = if chord.ctrl {
                         TextInputEvent::DeleteWordBack
                     } else {
                         TextInputEvent::Backspace
@@ -1256,7 +1256,7 @@ impl NavigationViewState {
                     return self.reduce_search_text(ev).changed;
                 }
                 "Delete" => {
-                    let ev = if chord.mods.ctrl {
+                    let ev = if chord.ctrl {
                         TextInputEvent::DeleteWordForward
                     } else {
                         TextInputEvent::Delete
