@@ -629,7 +629,7 @@ fn custom_input_submission_and_validation_banner_rendering() {
 
     // 校验错误横幅发射：带 validation_error 时应发射校验区域与传入的 validation_glyphs。
     let err_desc = base_desc.with_validation_error(Some("Query must be valid".to_owned()));
-    assert!(err_desc.validation_banner_rect().height > 0.0);
+    assert!(err_desc.validation_banner_rect().height() > 0.0);
     let dummy_glyph = GlyphQuad {
         rect: Rect::new(30.0, 64.0, 8.0, 12.0),
         uv: [0.0, 0.0, 1.0, 1.0],
