@@ -227,8 +227,8 @@ fn combined_workspace_and_ui_state_snapshot_roundtrip() {
     use std::collections::BTreeMap;
     use unbound_workspace::{
         restore_session_tolerant, ClosedTabHistory, ContentId, LayoutNode, NodeId,
-        PrimaryClosePolicy, TabSlot, TabSlotKind, WindowGeometrySnapshot, WindowId,
-        WindowSessionSnapshot, WorkAreaRect, Workspace, WorkspaceSessionSnapshot,
+        PrimaryClosePolicy, SlotId, TabGroupNode, TabSlot, WindowGeometrySnapshot, WindowId,
+        WindowSessionSnapshot, WorkAreaRect, WorkspacePolicy, WorkspaceSessionSnapshot,
     };
 
     let mut ui_snapshot = PersistedUiStateSnapshot::default();
@@ -238,23 +238,22 @@ fn combined_workspace_and_ui_state_snapshot_roundtrip() {
     );
     let ui_json = serde_json::to_string(&ui_snapshot).expect("serialize ui snapshot");
 
-    let slot = TabSlot::new(
-        ContentId::new(1),
-        TabSlotKind::Page {
-            page_type: "list".to_owned(),
+    let root = LayoutNode::TabGroup(TabGroupNode::new(
+        NodeId::new(1),
+        vec![TabSlot::page(SlotId::new(1), ContentId::new(1))],
+    ));
+    let win_snap = WindowSessionSnapshot {
+        window_id: WindowId::new(1),
+        geometry: WindowGeometrySnapshot {
+            normal_bounds: WorkAreaRect::new(0, 0, 1280, 800),
+            is_maximized: false,
+            is_pinned: false,
+            monitor_id: None,
         },
-        "Main".to_owned(),
-    );
-    let root = LayoutNode::tab_group(NodeId::new(1), vec![slot], 0);
-    let ws =
-        Workspace::from_layout(WindowId::new(1), root, NodeId::new(1)).expect("valid workspace");
-    let geom = WindowGeometrySnapshot {
-        normal_bounds: WorkAreaRect::new(0, 0, 1280, 800),
-        is_maximized: false,
-        is_pinned: false,
-        monitor_id: None,
+        root,
+        focused_group_id: NodeId::new(1),
+        zoomed_group_id: None,
     };
-    let win_snap = WindowSessionSnapshot::from_workspace(&ws, geom);
     let mut payloads = BTreeMap::new();
     payloads.insert(ContentId::new(1), ui_json);
 
@@ -271,6 +270,7 @@ fn combined_workspace_and_ui_state_snapshot_roundtrip() {
     let restored = restore_session_tolerant(
         &parsed,
         &[WorkAreaRect::new(0, 0, 1920, 1080)],
+        &WorkspacePolicy::default(),
         |_cid, raw| {
             serde_json::from_str::<PersistedUiStateSnapshot>(raw)
                 .map(|_| ())
