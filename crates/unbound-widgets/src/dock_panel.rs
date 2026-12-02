@@ -21,7 +21,7 @@ const ITEM_FONT_SIZE: f32 = 12.0;
 
 /// 子项停靠方向。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DockEdge {
+pub enum DockPanelEdge {
     /// 停靠在当前剩余区域左侧。
     Left,
     /// 停靠在当前剩余区域顶部。
@@ -36,7 +36,7 @@ pub enum DockEdge {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DockPanelItem {
     /// 停靠方向。
-    pub dock: DockEdge,
+    pub dock: DockPanelEdge,
     /// 沿停靠主轴占用的尺寸（Left/Right 为宽度，Top/Bottom 为高度）。
     pub extent: f32,
     /// 子项展示标签。
@@ -46,7 +46,7 @@ pub struct DockPanelItem {
 impl DockPanelItem {
     /// 创建一个停靠子项。
     #[must_use]
-    pub fn new(dock: DockEdge, extent: f32, label: impl Into<String>) -> Self {
+    pub fn new(dock: DockPanelEdge, extent: f32, label: impl Into<String>) -> Self {
         Self {
             dock,
             extent,
@@ -110,9 +110,9 @@ impl DockPanelDesc {
         Self::new(
             rect,
             vec![
-                DockPanelItem::new(DockEdge::Top, 24.0, "Top"),
-                DockPanelItem::new(DockEdge::Left, 64.0, "Left"),
-                DockPanelItem::new(DockEdge::Right, 0.0, "Fill"),
+                DockPanelItem::new(DockPanelEdge::Top, 24.0, "Top"),
+                DockPanelItem::new(DockPanelEdge::Left, 64.0, "Left"),
+                DockPanelItem::new(DockPanelEdge::Right, 0.0, "Fill"),
             ],
         )
         .with_spacing(4.0, 4.0)
@@ -143,23 +143,23 @@ pub fn solve_dock_panel_items(desc: &DockPanelDesc) -> Vec<Rect> {
         }
         let ext = item.extent.max(0.0);
         match item.dock {
-            DockEdge::Left => {
+            DockPanelEdge::Left => {
                 let w = ext.min(avail_w);
                 out.push(Rect::new(left, top, w, avail_h));
                 left = (left + w + h_gap).min(right);
             }
-            DockEdge::Right => {
+            DockPanelEdge::Right => {
                 let w = ext.min(avail_w);
                 let x = (right - w).max(left);
                 out.push(Rect::new(x, top, w, avail_h));
                 right = (x - h_gap).max(left);
             }
-            DockEdge::Top => {
+            DockPanelEdge::Top => {
                 let h = ext.min(avail_h);
                 out.push(Rect::new(left, top, avail_w, h));
                 top = (top + h + v_gap).min(bottom);
             }
-            DockEdge::Bottom => {
+            DockPanelEdge::Bottom => {
                 let h = ext.min(avail_h);
                 let y = (bottom - h).max(top);
                 out.push(Rect::new(left, y, avail_w, h));

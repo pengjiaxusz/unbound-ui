@@ -631,8 +631,8 @@ pub use constrained_box::{
 };
 pub use content_sizer::{emit_content_sizer, ContentSizerDesc};
 pub use dock_panel::{
-    emit_dock_panel, emit_dock_panel_with_shaper, solve_dock_panel_items, DockEdge,
-    DockPanelDesc, DockPanelItem,
+    emit_dock_panel, emit_dock_panel_with_shaper, solve_dock_panel_items, DockPanelDesc,
+    DockPanelEdge, DockPanelItem,
 };
 pub use headered_items_control::{
     emit_headered_items_control, emit_headered_items_control_with_shaper,
@@ -650,6 +650,7 @@ pub use uniform_grid::{
     emit_uniform_grid, emit_uniform_grid_with_shaper, resolve_uniform_grid_dimensions,
     solve_uniform_grid_cells, UniformGridDesc,
 };
+
 pub use markdown_text_block::{
     emit_markdown_text_block, markdown_link_node, parse_inline_markdown, parse_markdown_document,
     MarkdownAlignment, MarkdownBlock, MarkdownInline, MarkdownLayout, MarkdownLink,
