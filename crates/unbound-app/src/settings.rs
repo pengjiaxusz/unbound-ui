@@ -12,10 +12,16 @@ use unbound_a11y::SemanticIntent;
 use unbound_abi::{Dim, Edges, Justify, NodeFlags, RawNodeDesc};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::divider::DividerDesc;
-use unbound_widgets::menu::{MenuItem, MENU_ITEM_HEIGHT, MENU_RADIUS, MENU_SHADOW};
+use unbound_widgets::kbd::{KbdSize, KbdVariant};
+use unbound_widgets::menu::{
+    MenuItem, MENU_ITEM_HEIGHT, MENU_LABEL_SHORTCUT_GAP, MENU_MIN_LABEL_WIDTH, MENU_RADIUS,
+    MENU_SHADOW,
+};
 use unbound_widgets::overlay::{place_anchored_popup, PlacedPopup, Placement};
+use unbound_widgets::shortcut_hint::{emit_shortcut_hint, OverflowPolicy, ShortcutHintDesc};
 use unbound_widgets::{
-    ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ShellIcon, ShellIconDesc,
+    ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ControlState, ShellIcon, ShellIconDesc,
+    TextCtx, UiWidget, WidgetOutput,
 };
 
 use crate::{mix_key, KeyDiscriminator, NodeId, ViewBuilder};
@@ -500,14 +506,19 @@ impl<'a> ViewBuilder<'a> {
                 .chars()
                 .map(|c| if c.is_ascii() { 8.0 } else { 14.5 })
                 .sum();
-            let shortcut_w: f32 = if item.shortcut.is_empty() {
-                0.0
-            } else {
+            let shortcut_w: f32 = if let Some(spec) = item.effective_shortcut_spec() {
+                let layout = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
+                    .with_size(KbdSize::Xs)
+                    .compute_layout(None);
+                16.0 + layout.bounds.width()
+            } else if !item.shortcut.is_empty() {
                 16.0 + item
                     .shortcut
                     .chars()
                     .map(|c| if c.is_ascii() { 7.5 } else { 13.0 })
                     .sum::<f32>()
+            } else {
+                0.0
             };
             let row_w = label_w + shortcut_w + 36.0;
             if row_w > est_width {
@@ -617,11 +628,6 @@ impl<'a> ViewBuilder<'a> {
                 }
 
                 let is_selected = item.selected || item.checked == Some(true);
-                let display_label = if item.shortcut.is_empty() {
-                    item.label.clone()
-                } else {
-                    format!("{}  {}", item.label, item.shortcut)
-                };
                 let tokens = if is_selected {
                     ButtonTokens {
                         fill: unbound_theme::Token::HOVER,
@@ -646,7 +652,7 @@ impl<'a> ViewBuilder<'a> {
                     }
                 };
 
-                let mut btn = ButtonDesc::label(display_label)
+                let mut btn = ButtonDesc::label(item.label.clone())
                     .variant(ButtonVariant::Subtle)
                     .left_align()
                     .selected(is_selected)
@@ -673,16 +679,75 @@ impl<'a> ViewBuilder<'a> {
                 );
                 row_desc.flex_shrink = 0.0;
                 let item_box_key = mix_key(popup_key, (idx as u64) + 1);
+                let shortcut_spec = item.effective_shortcut_spec();
                 popup.container(item_box_key, row_desc, |row| {
                     let mut item_layout = RawNodeDesc::container();
                     item_layout.width = Dim::percent(100.0);
                     item_layout.height = Dim::px(MENU_ITEM_HEIGHT - 2.0 * OVERFLOW_ITEM_INSET_Y);
                     row.add_with_layout(item_key, item_layout, btn);
+                    if let Some(spec) = shortcut_spec {
+                        let content_span =
+                            (popup_width - 2.0 * OVERFLOW_ITEM_INSET_X - 24.0).max(0.0);
+                        let hint_avail =
+                            (content_span - MENU_MIN_LABEL_WIDTH - MENU_LABEL_SHORTCUT_GAP)
+                                .max(0.0);
+                        let hint_desc = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
+                            .with_size(KbdSize::Xs)
+                            .with_variant(KbdVariant::Subtle)
+                            .with_overflow_policy(OverflowPolicy::Hide)
+                            .with_available_width(Some(hint_avail))
+                            .with_z(
+                                u16::try_from(OVERFLOW_POPUP_Z.saturating_add(2).max(0))
+                                    .unwrap_or(u16::MAX),
+                            );
+                        let hint_layout = hint_desc.compute_layout(None);
+                        if !hint_layout.is_hidden() {
+                            let hint_w = hint_layout.bounds.width();
+                            let hint_h = KbdSize::Xs.height();
+                            let hint_x =
+                                (popup_width - OVERFLOW_ITEM_INSET_X - 12.0 - hint_w).max(0.0);
+                            let hint_y = (MENU_ITEM_HEIGHT - hint_h) * 0.5;
+                            let hint_node_layout = RawNodeDesc::container()
+                                .absolute()
+                                .bounds(hint_x, hint_y, hint_w, hint_h);
+                            row.add_with_layout(
+                                mix_key(item_key, 0x5c07),
+                                hint_node_layout,
+                                OverflowShortcutHintWidget(hint_desc),
+                            );
+                        }
+                    }
                 });
             }
         });
         self.parent = parent_saved;
 
         Some(popup_node)
+    }
+}
+
+/// 溢出菜单行尾快捷键提示声明式适配器（委托至 [`emit_shortcut_hint`]，无热区穿透点击）。
+#[derive(Clone, Debug)]
+struct OverflowShortcutHintWidget(ShortcutHintDesc);
+
+impl UiWidget for OverflowShortcutHintWidget {
+    type State = ();
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        self.0.compute_layout(Some(text_ctx)).bounds.size
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.0.clone();
+        desc.rect = rect;
+        desc.available_width = Some(rect.width().max(0.0));
+        emit_shortcut_hint(node, &desc, control, Some(text_ctx))
     }
 }

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::shortcut::{
     InputChord, InputKey, InputSequence, MouseButton, ShortcutBinding, ShortcutEngine, TriggerPhase,
 };
+use crate::shortcut_display::ShortcutDisplaySpec;
 
 /// 稳定语义命令标识（例如 `"unbound.text_input.copy"`）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -456,6 +457,18 @@ impl CommandRegistry {
         engine
     }
 
+    /// 查找指定命令的当前生效绑定详情（已合并默认绑定与增量覆盖）。
+    #[must_use]
+    pub fn effective_binding_for(
+        &self,
+        id: &CommandId,
+        overrides: &KeymapOverrides,
+    ) -> Option<EffectiveBinding> {
+        self.resolve_effective_bindings(overrides)
+            .into_iter()
+            .find(|b| &b.command_id == id)
+    }
+
     /// 查找指定命令当前的格式化快捷键字符串（供 `CommandPalette` / `ShortcutBar` 消费）。
     #[must_use]
     pub fn shortcut_label_for(
@@ -463,10 +476,20 @@ impl CommandRegistry {
         id: &CommandId,
         overrides: &KeymapOverrides,
     ) -> Option<String> {
-        self.resolve_effective_bindings(overrides)
-            .into_iter()
-            .find(|b| &b.command_id == id)
+        self.effective_binding_for(id, overrides)
             .and_then(|b| b.sequence.map(|s| s.display_label()))
+    }
+
+    /// 查找指定命令当前的统一快捷键展示规格 IR（若未注册或已解绑则返回 `None`）。
+    #[must_use]
+    pub fn display_spec_for(
+        &self,
+        id: &CommandId,
+        overrides: &KeymapOverrides,
+    ) -> Option<ShortcutDisplaySpec> {
+        self.effective_binding_for(id, overrides)
+            .as_ref()
+            .and_then(ShortcutDisplaySpec::from_effective_binding)
     }
 }
 

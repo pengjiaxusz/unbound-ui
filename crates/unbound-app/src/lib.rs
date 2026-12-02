@@ -3498,12 +3498,14 @@ pub enum WidgetSpec {
         /// 气泡框描述符。
         desc: unbound_widgets::PopoverDesc,
     },
-    /// 纯展示富内容工具提示浮层外壳（严格保持鼠标穿透与不抢焦点）。
+    /// 纯展示富内容或托管快捷键工具提示浮层外壳（严格保持鼠标穿透与不抢焦点）。
     TooltipShell {
         /// 锚点节点键。
         anchor_key: u64,
         /// 工具提示描述符。
         desc: unbound_widgets::TooltipDesc,
+        /// 是否由外壳直接绘制 `desc.label` 与一等快捷键提示（`tooltip_with` 传 `false`）。
+        render_content: bool,
     },
     /// 右键上下文菜单。
     ContextMenu {
@@ -3692,6 +3694,10 @@ pub struct ViewBuilder<'a> {
     managed_tooltip_anchors: &'a mut FxHashMap<u64, u64>,
     /// 本帧处于激活显示态的托管工具提示锚点键（未激活时 `tooltip_for_with` 闭包不求值）。
     active_managed_tooltip_anchor: Option<u64>,
+    /// 全局命令注册表（供 `tooltip_for_command` 运行时动态求值快捷键）。
+    command_registry: &'a CommandRegistry,
+    /// 用户改键覆盖表（与 `command_registry` 联合解析当前生效快捷键）。
+    keymap_overrides: &'a KeymapOverrides,
     /// 框架共享文本排版引擎（供 `drag_proxy` / `docking_overlay` 兜底塑形字形）。
     text_engine: &'a mut unbound_text::TextEngine,
     /// 框架共享字形光栅化缓存（遵循 ADR-0044 零私有图集不变式）。
@@ -5703,6 +5709,7 @@ impl<'a> ViewBuilder<'a> {
                 WidgetSpec::TooltipShell {
                     anchor_key: effective_anchor,
                     desc,
+                    render_content: false,
                 },
             );
             // 应用 WinUI 3 非对称内边距，使闭包内展示型子组件自动排布于 `content_rect` 中。
@@ -5745,6 +5752,16 @@ impl<'a> ViewBuilder<'a> {
         if desc.viewport.width() <= 0.0 && desc.viewport.height() <= 0.0 {
             desc.viewport = self.viewport_rect();
         }
+        let has_shortcut = desc.shortcut.as_ref().is_some_and(|s| !s.is_empty());
+        if has_shortcut {
+            let mut text_ctx = unbound_widgets::TextCtx {
+                engine: self.text_engine,
+                cache: self.glyph_cache,
+                atlas_clock: self.atlas_clock,
+                raster_scale: self.ctx.effective_scale,
+            };
+            desc = desc.measured_with_text_ctx(&mut text_ctx);
+        }
         let tip_key = mix_key(anchor_key, 0x5454_4950);
         let effective_tip_key = self.scoped_key(tip_key);
         let bounds = desc.rect();
@@ -5753,9 +5770,87 @@ impl<'a> ViewBuilder<'a> {
             effective_anchor,
             bounds,
         );
-        Some(self.overlay_layer(tip_key, entry, |ov| {
-            ov.add(tip_key, desc);
-        }))
+        if has_shortcut {
+            Some(self.overlay_layer(tip_key, entry, |ov| {
+                let shell_key = mix_key(effective_tip_key, 0x544F_4F4C);
+                let shell_desc = RawNodeDesc::container().absolute().bounds(
+                    0.0,
+                    0.0,
+                    bounds.width().max(1.0),
+                    bounds.height().max(1.0),
+                );
+                ov.widget(
+                    shell_key,
+                    shell_desc,
+                    WidgetSpec::TooltipShell {
+                        anchor_key: effective_anchor,
+                        desc,
+                        render_content: true,
+                    },
+                );
+            }))
+        } else {
+            Some(self.overlay_layer(tip_key, entry, |ov| {
+                ov.add(tip_key, desc);
+            }))
+        }
+    }
+
+    /// 声明式托管工具提示（绑定命令 ID，ADR-0064）：
+    ///
+    /// 运行时通过 `command_registry` + `keymap_overrides` 动态求值快捷键；
+    /// 当命令未注册或已解绑（`None`）时自动退化为纯文本工具提示（不留空白占位）。
+    pub fn tooltip_for_command(
+        &mut self,
+        anchor_key: u64,
+        text: impl Into<String>,
+        command_id: impl Into<CommandId>,
+    ) -> Option<NodeId> {
+        let cmd_id = command_id.into();
+        let spec = self
+            .command_registry
+            .display_spec_for(&cmd_id, self.keymap_overrides);
+        let desc = unbound_widgets::TooltipDesc::labeled(Rect::ZERO, Rect::ZERO, text)
+            .with_shortcut_opt(spec);
+        self.tooltip_for(anchor_key, desc)
+    }
+
+    /// 声明式托管工具提示（基于既有 [`unbound_widgets::TooltipDesc`] 叠加命令 ID 动态快捷键）。
+    pub fn tooltip_for_desc_with_command(
+        &mut self,
+        anchor_key: u64,
+        desc: unbound_widgets::TooltipDesc,
+        command_id: impl Into<CommandId>,
+    ) -> Option<NodeId> {
+        let cmd_id = command_id.into();
+        let spec = self
+            .command_registry
+            .display_spec_for(&cmd_id, self.keymap_overrides);
+        self.tooltip_for(anchor_key, desc.with_shortcut_opt(spec))
+    }
+
+    /// 声明式托管工具提示（显式附加 [`unbound_input::ShortcutDisplaySpec`] 快捷键）。
+    pub fn tooltip_for_with_shortcut(
+        &mut self,
+        anchor_key: u64,
+        text: impl Into<String>,
+        shortcut: unbound_input::ShortcutDisplaySpec,
+    ) -> Option<NodeId> {
+        let desc = unbound_widgets::TooltipDesc::labeled(Rect::ZERO, Rect::ZERO, text)
+            .with_shortcut(shortcut);
+        self.tooltip_for(anchor_key, desc)
+    }
+
+    /// 声明式托管工具提示（通过安全快捷键字符串附加提示，空串或无效语法自动退化为纯文本）。
+    pub fn tooltip_for_with_shortcut_str(
+        &mut self,
+        anchor_key: u64,
+        text: impl Into<String>,
+        raw_shortcut: &str,
+    ) -> Option<NodeId> {
+        let desc = unbound_widgets::TooltipDesc::labeled(Rect::ZERO, Rect::ZERO, text)
+            .with_shortcut_str(raw_shortcut);
+        self.tooltip_for(anchor_key, desc)
     }
 
     /// 声明式托管富内容工具提示（ADR-0035）：
@@ -10345,6 +10440,8 @@ impl<A: Application> AppRuntime<A> {
             in_tooltip_overlay: false,
             managed_tooltip_anchors: &mut self.managed_tooltip.registered_anchors,
             active_managed_tooltip_anchor,
+            command_registry: &self.command_registry,
+            keymap_overrides: &self.keymap_overrides,
             text_engine: &mut self.text_engine,
             glyph_cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
@@ -12831,7 +12928,7 @@ impl<A: Application> AppRuntime<A> {
                             &desc,
                             &row,
                             resolved_icon,
-                            snap.options,
+                            snap.options.clone(),
                             snap.selected,
                             row_state,
                             &label,
@@ -13584,11 +13681,18 @@ impl<A: Application> AppRuntime<A> {
                     }
                     self.collector.push(entry.key, pop.output);
                 }
-                WidgetSpec::TooltipShell { anchor_key, desc } => {
+                WidgetSpec::TooltipShell {
+                    anchor_key,
+                    desc,
+                    render_content,
+                } => {
                     let mut desc = desc.clone();
                     desc.z = entry.z_base.saturating_add(desc.z.min(100));
-                    let (mut out, _) =
-                        unbound_widgets::emit_tooltip(entry.key, *anchor_key, &desc, state);
+                    let (mut out, _) = if *render_content {
+                        desc.render_with_text_ctx(entry.key, *anchor_key, state, &mut text_ctx)
+                    } else {
+                        unbound_widgets::emit_tooltip(entry.key, *anchor_key, &desc, state)
+                    };
                     // 工具提示浮层外壳严格保持鼠标穿透与不可聚焦。
                     out.hit = None;
                     out.sub_hits.clear();
@@ -13603,6 +13707,7 @@ impl<A: Application> AppRuntime<A> {
                 } => {
                     let mut desc = desc.clone();
                     desc.z = entry.z_base.saturating_add(desc.z.min(100));
+                    desc.sync_shortcuts(&self.command_registry, &self.keymap_overrides);
                     resolve_menu_item_icons(&self.asset_hub, &mut desc.items);
                     let raw_open_path = self
                         .context_menu_submenu_paths
@@ -13636,32 +13741,22 @@ impl<A: Application> AppRuntime<A> {
                     let mut root_state = menu_state.clone();
                     root_state.open_path = open_submenu_path.clone();
                     let scroll_offset = root_state.scroll_offset();
-                    let shaped_rows = shape_context_menu_rows(
+                    let row_phases = context_menu_row_phases(
                         &desc,
                         entry.key,
-                        scroll_offset,
                         state.disabled,
                         self.ctx.hovered,
                         self.ctx.pressed,
-                        &mut text_ctx,
                     );
-                    let render_rows: Vec<unbound_widgets::MenuItemRenderRow<'_>> = shaped_rows
-                        .iter()
-                        .map(
-                            |(label, shortcut, phase)| unbound_widgets::MenuItemRenderRow {
-                                label_glyphs: label.as_slice(),
-                                shortcut_glyphs: shortcut.as_slice(),
-                                phase: *phase,
-                            },
-                        )
-                        .collect();
-                    let (mut out, _) = unbound_widgets::emit_menu_with_rows(
+                    let (mut out, _) = unbound_widgets::menu::emit_menu_with_text_ctx(
                         entry.key,
                         *anchor_key,
                         &desc,
                         &root_state,
                         state,
-                        &render_rows,
+                        &row_phases,
+                        unbound_theme::typography::font_size::BODY,
+                        &mut text_ctx,
                     );
                     if let Some(backdrop) = desc.backdrop_request(entry.key) {
                         self.collector.backdrops.push(backdrop);
@@ -13731,33 +13826,22 @@ impl<A: Application> AppRuntime<A> {
                         if let Some(&next_idx) = open_submenu_path.get(depth + 1) {
                             sub_state.open_path.push(next_idx);
                         }
-                        let sub_shaped = shape_context_menu_rows(
+                        let sub_phases = context_menu_row_phases(
                             &sub_desc,
                             panel_key,
-                            Vec2::ZERO,
                             state.disabled,
                             self.ctx.hovered,
                             self.ctx.pressed,
-                            &mut text_ctx,
                         );
-                        let sub_render_rows: Vec<unbound_widgets::MenuItemRenderRow<'_>> =
-                            sub_shaped
-                                .iter()
-                                .map(|(label, shortcut, phase)| {
-                                    unbound_widgets::MenuItemRenderRow {
-                                        label_glyphs: label.as_slice(),
-                                        shortcut_glyphs: shortcut.as_slice(),
-                                        phase: *phase,
-                                    }
-                                })
-                                .collect();
-                        let (mut sub_out, _) = unbound_widgets::emit_menu_with_rows(
+                        let (mut sub_out, _) = unbound_widgets::menu::emit_menu_with_text_ctx(
                             panel_key,
                             entry.key,
                             &sub_desc,
                             &sub_state,
                             state,
-                            &sub_render_rows,
+                            &sub_phases,
+                            unbound_theme::typography::font_size::BODY,
+                            &mut text_ctx,
                         );
                         if let Some(backdrop) = sub_desc.backdrop_request(panel_key) {
                             self.collector.backdrops.push(backdrop);
@@ -13819,35 +13903,16 @@ impl<A: Application> AppRuntime<A> {
                     let visible = cp_state.visible_results(&desc);
                     for (vis_idx, cmd_idx) in visible.into_iter().enumerate() {
                         if let Some(cmd) = cp_state.commands.get(cmd_idx) {
-                            let row_rect = desc.row_rect(vis_idx);
-                            let label_quads = text_ctx.shape_line(
-                                &cmd.title,
-                                row_rect,
-                                unbound_theme::typography::font_size::BODY,
-                                400,
-                                unbound_widgets::AlignX::Left,
-                                unbound_widgets::AlignY::Middle,
-                            );
-                            let shortcut_quads = match cmd.shortcut.as_deref() {
-                                Some(shortcut) if !shortcut.is_empty() => text_ctx.shape_line(
-                                    shortcut,
-                                    row_rect,
-                                    unbound_theme::typography::font_size::CAPTION,
-                                    400,
-                                    unbound_widgets::AlignX::Right,
-                                    unbound_widgets::AlignY::Middle,
-                                ),
-                                _ => Vec::new(),
-                            };
-                            let row_out = unbound_widgets::emit_command_row(
-                                &desc,
-                                cp_state,
-                                vis_idx,
-                                state,
-                                &label_quads,
-                                &shortcut_quads,
-                                tokens,
-                            );
+                            let row_out =
+                                unbound_widgets::command_palette::emit_command_row_with_text_ctx(
+                                    &desc,
+                                    cp_state,
+                                    vis_idx,
+                                    state,
+                                    unbound_theme::typography::font_size::BODY,
+                                    tokens,
+                                    &mut text_ctx,
+                                );
                             self.collector.push(mix_key(entry.key, cmd.id), row_out);
                         }
                     }
@@ -15605,102 +15670,23 @@ fn resolve_menu_item_icons(
     }
 }
 
-/// 为单层上下文菜单或级联子菜单面板塑形标签/快捷键字形并推导各行指针阶段。
-fn shape_context_menu_rows(
+/// 为单层上下文菜单或级联子菜单面板推导各行指针交互阶段。
+fn context_menu_row_phases(
     desc: &unbound_widgets::MenuDesc,
     panel_key: u64,
-    scroll_offset: Vec2,
     disabled: bool,
     hovered: Option<u64>,
     pressed: Option<u64>,
-    text_ctx: &mut unbound_widgets::TextCtx<'_>,
-) -> Vec<(
-    Vec<unbound_text::GlyphQuad>,
-    Vec<unbound_text::GlyphQuad>,
-    unbound_widgets::PointerPhase,
-)> {
-    let has_icon_col = desc.has_icon_column();
+) -> Vec<unbound_widgets::PointerPhase> {
     desc.items
         .iter()
         .enumerate()
         .map(|(idx, item)| {
             if item.separator {
-                return (Vec::new(), Vec::new(), unbound_widgets::PointerPhase::Idle);
+                return unbound_widgets::PointerPhase::Idle;
             }
-            let row_rect = desc
-                .item_rect(idx)
-                .translate(Vec2::new(0.0, -scroll_offset.y));
-            let pill_left = row_rect.origin.x + unbound_widgets::MENU_PANEL_PADDING;
-            let pill_right = row_rect.max().x - unbound_widgets::MENU_PANEL_PADDING;
-            let label_left = if has_icon_col {
-                pill_left + 10.0 + unbound_widgets::MENU_ICON_SIZE + 8.0
-            } else {
-                pill_left + 10.0
-            };
-            let (shortcut_glyphs, right_reserved) = if item.has_submenu() {
-                (Vec::new(), 30.0)
-            } else if !item.shortcut.is_empty() {
-                let sc_size = unbound_theme::typography::font_size::CAPTION;
-                let sc_w = text_ctx.measure_line(&item.shortcut, sc_size, 400).x;
-                let max_sc_w = (pill_right - 10.0 - label_left).max(0.0);
-                let sc_box_w = (sc_w + 4.0).min(max_sc_w);
-                let sc_rect = Rect::new(
-                    pill_right - 10.0 - sc_box_w,
-                    row_rect.origin.y,
-                    sc_box_w,
-                    row_rect.size.y,
-                );
-                let quads = if sc_box_w > 0.0 {
-                    text_ctx.shape_line(
-                        &item.shortcut,
-                        sc_rect,
-                        sc_size,
-                        400,
-                        unbound_widgets::AlignX::Right,
-                        unbound_widgets::AlignY::Middle,
-                    )
-                } else {
-                    Vec::new()
-                };
-                (quads, 10.0 + sc_box_w + 10.0)
-            } else {
-                (Vec::new(), 10.0)
-            };
-            let label_avail_w = (pill_right - right_reserved - label_left).max(0.0);
-            let label_glyphs = if label_avail_w > 0.0 && !item.label.is_empty() {
-                let elided = unbound_widgets::elide_text_with_measure(
-                    &item.label,
-                    label_avail_w,
-                    unbound_widgets::ElideMode::End,
-                    |cand| {
-                        text_ctx
-                            .measure_line(cand, unbound_theme::typography::font_size::BODY, 400)
-                            .x
-                    },
-                );
-                if !elided.display.is_empty() {
-                    let label_rect = Rect::new(
-                        label_left,
-                        row_rect.origin.y,
-                        label_avail_w,
-                        row_rect.size.y,
-                    );
-                    text_ctx.shape_line(
-                        &elided.display,
-                        label_rect,
-                        unbound_theme::typography::font_size::BODY,
-                        400,
-                        unbound_widgets::AlignX::Left,
-                        unbound_widgets::AlignY::Middle,
-                    )
-                } else {
-                    Vec::new()
-                }
-            } else {
-                Vec::new()
-            };
             let item_key = unbound_widgets::menu_item_node(panel_key, idx);
-            let item_phase = if disabled || item.disabled {
+            if disabled || item.disabled {
                 unbound_widgets::PointerPhase::Idle
             } else if pressed == Some(item_key) {
                 unbound_widgets::PointerPhase::Pressed
@@ -15708,8 +15694,7 @@ fn shape_context_menu_rows(
                 unbound_widgets::PointerPhase::Hovered
             } else {
                 unbound_widgets::PointerPhase::Idle
-            };
-            (label_glyphs, shortcut_glyphs, item_phase)
+            }
         })
         .collect()
 }

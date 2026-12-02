@@ -2070,6 +2070,7 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "rustc-hash",
+ "serde",
  "slotmap",
  "smallvec",
  "unbound-a11y",
@@ -2081,6 +2082,7 @@ dependencies = [
  "unbound-headless",
  "unbound-input",
  "unbound-math",
+ "unbound-platform",
  "unbound-text",
  "unbound-theme",
  "unbound-vector",

@@ -8,12 +8,19 @@ use accesskit::Role;
 use rustc_hash::FxHashMap;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{CommandId, CommandMeta, CommandRegistry, CursorKind, HitRegion, KeymapOverrides, Shape};
+use unbound_input::{
+    parse_shortcut_str, CommandId, CommandMeta, CommandRegistry, CursorKind, EffectiveBinding,
+    HitRegion, InputSequence, KeyDisplayDialect, KeymapOverrides, Shape, ShortcutDisplaySpec,
+};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::ergonomics::{AlignX, AlignY, TextCtx};
+use crate::kbd::{KbdSize, KbdVariant};
+use crate::menu::arbitrate_row_shortcut;
 use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
+use crate::shortcut_hint::emit_shortcut_hint;
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::focus_underline;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -44,8 +51,10 @@ pub struct Command {
     pub group: String,
     /// 参与匹配但不显示的额外关键词。
     pub keywords: Vec<String>,
-    /// 显示在右侧的快捷键提示。
+    /// 显示在右侧的快捷键提示（兼容保留，推荐使用 `shortcut_spec`）。
     pub shortcut: Option<String>,
+    /// 结构化快捷键展示规格 IR（保留完整序列与触发时机）。
+    pub shortcut_spec: Option<ShortcutDisplaySpec>,
     /// 关联的语义命令标识（用于与命令目录同步）。
     pub command_id: Option<CommandId>,
 }
@@ -60,6 +69,7 @@ impl Command {
             group: group.into(),
             keywords: Vec::new(),
             shortcut: None,
+            shortcut_spec: None,
             command_id: None,
         }
     }
@@ -71,11 +81,38 @@ impl Command {
         self
     }
 
-    /// 添加快捷键提示。
+    /// 添加快捷键提示字符串（自动解析为结构化 [`ShortcutDisplaySpec`]）。
     #[must_use]
     pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
-        self.shortcut = Some(shortcut.into());
+        let raw = shortcut.into();
+        self.shortcut_spec = parse_shortcut_str(&raw).ok().filter(|spec| !spec.is_empty());
+        self.shortcut = Some(raw);
         self
+    }
+
+    /// 添加结构化快捷键展示规格 IR。
+    #[must_use]
+    pub fn with_shortcut_spec(mut self, spec: ShortcutDisplaySpec) -> Self {
+        if spec.is_empty() {
+            self.shortcut = None;
+            self.shortcut_spec = None;
+        } else {
+            self.shortcut = Some(spec.plain_text(KeyDisplayDialect::host_default()));
+            self.shortcut_spec = Some(spec);
+        }
+        self
+    }
+
+    /// 获取当前生效的结构化快捷键展示规格（优先 `shortcut_spec`，回退解析 `shortcut`）。
+    #[must_use]
+    pub fn effective_shortcut_spec(&self) -> Option<ShortcutDisplaySpec> {
+        if let Some(spec) = self.shortcut_spec.as_ref().filter(|s| !s.is_empty()) {
+            return Some(spec.clone());
+        }
+        if let Some(raw) = self.shortcut.as_deref().filter(|s| !s.trim().is_empty()) {
+            return parse_shortcut_str(raw).ok().filter(|spec| !spec.is_empty());
+        }
+        None
     }
 
     /// 从中心化命令目录元数据构造命令条目。
@@ -86,12 +123,41 @@ impl Command {
             hash ^= u64::from(*b);
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
+        let shortcut_spec = shortcut
+            .as_deref()
+            .and_then(|raw| parse_shortcut_str(raw).ok())
+            .filter(|spec| !spec.is_empty());
         Self {
             id: hash,
             title: meta.title.clone(),
             group: meta.group.clone(),
             keywords: meta.keywords.clone(),
             shortcut,
+            shortcut_spec,
+            command_id: Some(meta.id.clone()),
+        }
+    }
+
+    /// 从中心化命令目录元数据与结构化 [`EffectiveBinding`] 构造命令条目（保留完整序列与触发时机）。
+    #[must_use]
+    pub fn from_meta_with_binding(
+        meta: &CommandMeta,
+        binding: Option<&EffectiveBinding>,
+    ) -> Self {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in meta.id.as_str().as_bytes() {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        let shortcut_spec = binding.and_then(ShortcutDisplaySpec::from_effective_binding);
+        let shortcut = binding.and_then(|e| e.sequence.as_ref().map(InputSequence::display_label));
+        Self {
+            id: hash,
+            title: meta.title.clone(),
+            group: meta.group.clone(),
+            keywords: meta.keywords.clone(),
+            shortcut,
+            shortcut_spec,
             command_id: Some(meta.id.clone()),
         }
     }
@@ -274,7 +340,7 @@ impl CommandPaletteState {
         self.open = false;
     }
 
-    /// 从中心化命令目录与当前增量覆盖表构建命令面板状态。
+    /// 从中心化命令目录与当前增量覆盖表构建命令面板状态（保留结构化 `EffectiveBinding`）。
     #[must_use]
     pub fn from_registry(registry: &CommandRegistry, overrides: &KeymapOverrides) -> Self {
         let effective = registry.resolve_effective_bindings(overrides);
@@ -282,25 +348,22 @@ impl CommandPaletteState {
             .all()
             .iter()
             .map(|meta| {
-                let shortcut = effective
-                    .iter()
-                    .find(|e| e.command_id == meta.id)
-                    .and_then(|e| e.sequence.as_ref().map(|seq| seq.display_label()));
-                Command::from_meta(meta, shortcut)
+                let binding = effective.iter().find(|e| e.command_id == meta.id);
+                Command::from_meta_with_binding(meta, binding)
             })
             .collect();
         Self::new(commands)
     }
 
-    /// 根据最新命令目录与覆盖表实时同步所有命令的快捷键展示文案。
+    /// 根据最新命令目录与覆盖表实时同步所有命令的快捷键展示规格。
     pub fn sync_shortcuts(&mut self, registry: &CommandRegistry, overrides: &KeymapOverrides) {
         let effective = registry.resolve_effective_bindings(overrides);
         for cmd in &mut self.commands {
             if let Some(ref cid) = cmd.command_id {
-                cmd.shortcut = effective
-                    .iter()
-                    .find(|e| &e.command_id == cid)
-                    .and_then(|e| e.sequence.as_ref().map(|seq| seq.display_label()));
+                let binding = effective.iter().find(|e| &e.command_id == cid);
+                cmd.shortcut_spec = binding.and_then(ShortcutDisplaySpec::from_effective_binding);
+                cmd.shortcut =
+                    binding.and_then(|e| e.sequence.as_ref().map(InputSequence::display_label));
             }
         }
     }
@@ -585,6 +648,83 @@ pub fn emit_command_row(
     }
 }
 
+/// 发射单条命令面板结果行，并自动执行窄空间仲裁、主文案省略 `…` 与 `ShortcutHint`（`Subtle`）渲染。
+#[must_use]
+pub fn emit_command_row_with_text_ctx(
+    desc: &CommandPaletteDesc,
+    state: &CommandPaletteState,
+    visible_index: usize,
+    control: ControlState,
+    label_font_size: f32,
+    tokens: CommandPaletteTokens,
+    text_ctx: &mut TextCtx<'_>,
+) -> WidgetOutput {
+    let results = state.visible_results(desc);
+    let Some(command_index) = results.get(visible_index).copied() else {
+        return WidgetOutput::default();
+    };
+    let Some(command) = state.commands.get(command_index) else {
+        return WidgetOutput::default();
+    };
+    let rect = desc.row_rect(visible_index);
+    if rect.size.y <= 0.0 {
+        return WidgetOutput::default();
+    }
+
+    let content_left = rect.origin.x + 12.0;
+    let content_right = (rect.max().x - 12.0).max(content_left);
+    let full_label_w = text_ctx.measure_line(&command.title, label_font_size, 400).x;
+    let spec = command.effective_shortcut_spec();
+    let arb = arbitrate_row_shortcut(
+        content_left,
+        content_right,
+        rect.origin.y,
+        rect.size.y,
+        full_label_w,
+        spec.as_ref(),
+        KeyDisplayDialect::host_default(),
+        KbdSize::Sm,
+        KbdVariant::Subtle,
+        desc.z.saturating_add(1),
+        Some(text_ctx),
+    );
+
+    let label_quads = if arb.label_max_width > 0.0 && !command.title.is_empty() {
+        let fitted = text_ctx.ellipsize_line(&command.title, label_font_size, 400, arb.label_max_width);
+        if fitted.is_empty() {
+            Vec::new()
+        } else {
+            let label_rect = Rect::new(content_left, rect.origin.y, arb.label_max_width, rect.size.y);
+            text_ctx.shape_line(
+                &fitted,
+                label_rect,
+                label_font_size,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+            )
+        }
+    } else {
+        Vec::new()
+    };
+
+    let mut out = emit_command_row(
+        desc,
+        state,
+        visible_index,
+        control,
+        &label_quads,
+        &[],
+        tokens,
+    );
+    if let Some(hint_desc) = arb.shortcut_hint {
+        let hint_out = emit_shortcut_hint(command.id, &hint_desc, control, Some(text_ctx));
+        out.primitives.extend(hint_out.primitives);
+        out.payloads.extend(hint_out.payloads);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -744,5 +884,27 @@ mod tests {
             2,
             "the most recently used command must still outrank older commands after >9 ticks"
         );
+    }
+
+    #[test]
+    fn from_registry_preserves_structured_effective_binding() {
+        use unbound_input::{DefaultBinding, InputChord, InputSequence, TriggerPhase};
+
+        let mut registry = CommandRegistry::new();
+        registry.register(
+            CommandMeta::new("file.save", "Save File", "File").with_default_binding(
+                DefaultBinding {
+                    sequence: InputSequence::single(InputChord::character('s').with_ctrl()),
+                    phase: TriggerPhase::Release,
+                },
+            ),
+        );
+        let overrides = KeymapOverrides::new();
+        let state = CommandPaletteState::from_registry(&registry, &overrides);
+        let cmd = &state.commands[0];
+        let spec = cmd
+            .effective_shortcut_spec()
+            .expect("structured shortcut_spec preserved");
+        assert_eq!(spec.phase, Some(TriggerPhase::Release));
     }
 }

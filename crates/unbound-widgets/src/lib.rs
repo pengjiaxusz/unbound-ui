@@ -265,6 +265,7 @@ define_widget_catalog! {
         segmented,
         select,
         shortcut_bar,
+        shortcut_hint,
         shortcut_manager,
         skeleton,
         slider,
@@ -639,6 +640,7 @@ define_widget_catalog! {
         ExpressionNumberBox => expression_number_box,
         LiveChartsSuite => livecharts_suite,
         ShortcutKeyVisual => shortcut_key_visual,
+        ShortcutHint => shortcut_hint,
     ],
 }
 
@@ -711,8 +713,12 @@ pub use inline_editable_text::{
     InlineEditableTextState,
 };
 pub use kbd::{
-    emit_kbd, emit_kbd_chord, key_labels_from_chord, normalize_key_label, KbdChordDesc, KbdDesc,
-    KbdSize,
+    emit_kbd, emit_kbd_chord, emit_kbd_with_shaper, emit_kbd_with_text_ctx, normalize_key_label,
+    KbdChordDesc, KbdContent, KbdDesc, KbdSize, KbdVariant, CONTROL_RADIUS,
+};
+pub use shortcut_hint::{
+    emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDegradeLevel,
+    ShortcutHintDesc, ShortcutHintLayout,
 };
 
 pub use constrained_box::{

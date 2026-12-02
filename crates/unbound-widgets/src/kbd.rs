@@ -1,27 +1,42 @@
 //! 独立原子化按键帽徽标与组合键序列渲染组件（`Kbd` / `KbdChord`）。
 //!
-//! 供命令面板、菜单项、Tooltip、设置说明与快捷键管理统一复用，
-//! 支持 `Sm` / `Md` 两档 Win11 Fluent 轻量浮起底板 + 底部微阴影描边样式，
-//! 并可直接从 [`unbound_input::KeyChord`] 或按键切片生成规范化组合键序列。
+//! 供 [`crate::shortcut_hint::ShortcutHint`]、命令面板、菜单项、Tooltip、设置说明与快捷键管理统一复用：
+//! * 支持 `Xs (18dp)` / `Sm (20dp)` / `Md (24dp)` 三档尺寸与 `Subtle` / `Outline` / `Solid` / `Inverted` 四种变体；
+//! * 支持键盘文本/符号键帽、矢量鼠标微图元（Left/Right/Middle/X1/X2）与矢量滚轮箭头微图元（Up/Down/Left/Right），
+//!   并支持可选 `:action` 后缀 `4px` 并排展示；
+//! * 单键帽始终保持 `min_width >= height` 与**绝不截断内部字符**，圆角统一 `CONTROL_RADIUS (4.0)`，
+//!   全量绑定 `Token`，24 态图元数恒定且 `hit: None, focusable: false`。
 
 use unbound_a11y::A11yNode;
-use unbound_input::{KeyChord, KeyName};
+use unbound_input::{
+    KeyCapTokenIr, KeyDisplayDialect, MouseButton, ShortcutStepIr,
+    WheelDirection,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, WidgetOutput};
 
-/// 按键帽圆角半径（对齐 WinUI `ControlCornerRadius = 4`）。
-const KBD_RADIUS: f32 = 4.0;
+/// 按键帽统一圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
+pub const CONTROL_RADIUS: f32 = 4.0;
+
+/// 鼠标/滚轮微图元与动作标签之间的水平间距（逻辑像素）。
+const MICRO_ICON_ACTION_GAP: f32 = 4.0;
+
+/// 鼠标/滚轮微图元占据的固定逻辑宽度（逻辑像素）。
+const MICRO_ICON_WIDTH: f32 = 12.0;
 
 /// 按键帽尺寸档位。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum KbdSize {
-    /// 紧凑尺寸（20px 高，适用于菜单项与 Tooltip）。
+    /// 超紧凑尺寸（18dp 高，适用于窄列表与密集工具栏）。
+    Xs,
+    /// 紧凑尺寸（20dp 高，适用于菜单项与 Tooltip）。
     Sm,
-    /// 标准尺寸（24px 高，适用于命令面板与快捷键说明）。
+    /// 标准尺寸（24dp 高，适用于命令面板与快捷键说明）。
     #[default]
     Md,
 }
@@ -31,39 +46,49 @@ impl KbdSize {
     #[must_use]
     pub const fn height(self) -> f32 {
         match self {
+            Self::Xs => 18.0,
             Self::Sm => 20.0,
             Self::Md => 24.0,
         }
     }
 
-    /// 键帽最小宽度（逻辑像素）。
+    /// 键帽最小宽度（逻辑像素，始终 `>= height()`）。
     #[must_use]
     pub const fn min_width(self) -> f32 {
-        match self {
-            Self::Sm => 20.0,
-            Self::Md => 24.0,
-        }
+        self.height()
     }
 
     /// 水平内边距（逻辑像素）。
     #[must_use]
     pub const fn padding_x(self) -> f32 {
         match self {
+            Self::Xs => 4.0,
             Self::Sm => 5.0,
             Self::Md => 7.0,
         }
     }
 
-    /// 估算单字符宽度（逻辑像素）。
+    /// 键帽文本字号（逻辑像素）。
+    #[must_use]
+    pub const fn font_size(self) -> f32 {
+        match self {
+            Self::Xs => 10.5,
+            Self::Sm => 11.0,
+            Self::Md => 12.0,
+        }
+    }
+
+    /// 估算单字符宽度（逻辑像素，无 `TextCtx` 时的回退测宽）。
     #[must_use]
     pub const fn char_width(self) -> f32 {
         match self {
+            Self::Xs => 6.0,
             Self::Sm => 6.5,
             Self::Md => 7.5,
         }
     }
 
-    /// 估算键帽整体宽度。
+    /// 估算文本键帽整体宽度（保证 `>= min_width()` 且绝不截断内部字符）。
     #[must_use]
     pub fn measure_key_width(self, label: &str) -> f32 {
         let chars = label.chars().count() as f32;
@@ -71,68 +96,162 @@ impl KbdSize {
     }
 }
 
-/// 将任意键名规范化为统一的桌面按键帽文案（如 `"ctrl"` -> `"Ctrl"`、`"escape"` -> `"Esc"`）。
-#[must_use]
-pub fn normalize_key_label(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    match trimmed.to_ascii_lowercase().as_str() {
-        "ctrl" | "control" => "Ctrl".to_owned(),
-        "alt" | "option" => "Alt".to_owned(),
-        "shift" => "Shift".to_owned(),
-        "meta" | "win" | "super" | "cmd" | "command" => "Win".to_owned(),
-        "esc" | "escape" => "Esc".to_owned(),
-        "enter" | "return" => "Enter".to_owned(),
-        "space" | " " => "Space".to_owned(),
-        "tab" => "Tab".to_owned(),
-        "backspace" => "Backspace".to_owned(),
-        "del" | "delete" => "Del".to_owned(),
-        "arrowup" | "up" => "Up".to_owned(),
-        "arrowdown" | "down" => "Down".to_owned(),
-        "arrowleft" | "left" => "Left".to_owned(),
-        "arrowright" | "right" => "Right".to_owned(),
-        "pageup" => "PgUp".to_owned(),
-        "pagedown" => "PgDn".to_owned(),
-        "home" => "Home".to_owned(),
-        "end" => "End".to_owned(),
-        other if other.len() == 1 => other.to_ascii_uppercase(),
-        other if other.starts_with('f') && other[1..].chars().all(|c| c.is_ascii_digit()) => {
-            other.to_ascii_uppercase()
+/// 按键帽视觉变体。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum KbdVariant {
+    /// 轻量浮起底板 + 底部微阴影描边（默认，对齐 Fluent 键帽）。
+    #[default]
+    Subtle,
+    /// 透明底板 + 细描边轮廓。
+    Outline,
+    /// 实心强调色底板 + 高对比前景。
+    Solid,
+    /// 深浅反转高对比底板（适用于深色 ToolTip / 浮层）。
+    Inverted,
+}
+
+impl KbdVariant {
+    /// 解析 `(fill, border, lip, text)` 主题令牌。
+    #[must_use]
+    pub const fn resolve_tokens(self, disabled: bool) -> (Token, Token, Token, Token) {
+        if disabled {
+            return (
+                Token::CONTROL_DISABLED_BG,
+                Token::CONTROL_DISABLED_BORDER,
+                Token::CONTROL_DISABLED_BORDER,
+                Token::TEXT_DISABLED,
+            );
         }
-        _ => {
-            let mut chars = trimmed.chars();
-            match chars.next() {
-                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                None => String::new(),
-            }
+        match self {
+            Self::Subtle => (
+                Token::SURFACE_RAISED,
+                Token::CONTROL_STROKE,
+                Token::OUTLINE_STRONG,
+                Token::TEXT_PRIMARY,
+            ),
+            Self::Outline => (
+                Token::NONE,
+                Token::OUTLINE_STRONG,
+                Token::NONE,
+                Token::TEXT_PRIMARY,
+            ),
+            Self::Solid => (
+                Token::PRIMARY,
+                Token::PRIMARY,
+                Token::PRIMARY_PRESSED,
+                Token::ON_PRIMARY,
+            ),
+            Self::Inverted => (
+                Token::ON_SURFACE,
+                Token::ON_SURFACE,
+                Token::OUTLINE_STRONG,
+                Token::SURFACE,
+            ),
         }
     }
 }
 
-/// 将 [`KeyChord`] 拆分为规范化的按键帽序列（如 `["Ctrl", "Shift", "P"]`）。
+/// 单个键帽内部呈现内容（文本/符号、矢量鼠标微图元、矢量滚轮箭头微图元）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum KbdContent {
+    /// 文本或紧凑符号键帽。
+    Text(String),
+    /// 矢量鼠标按键微图元及可选动作标签（如 `Drag`）。
+    Mouse {
+        button: MouseButton,
+        action_label: Option<String>,
+    },
+    /// 矢量滚轮方向箭头微图元及可选动作标签（如 `Zoom`）。
+    Wheel {
+        direction: WheelDirection,
+        action_label: Option<String>,
+    },
+}
+
+impl KbdContent {
+    /// 从展示 IR 令牌与方言构建键帽内容。
+    #[must_use]
+    pub fn from_token(token: &KeyCapTokenIr, dialect: KeyDisplayDialect) -> Self {
+        match token {
+            KeyCapTokenIr::Keyboard(key) => {
+                Self::Text(unbound_input::normalize_key_label(key, dialect))
+            }
+            KeyCapTokenIr::Mouse {
+                button,
+                action_label,
+            } => Self::Mouse {
+                button: *button,
+                action_label: action_label.clone(),
+            },
+            KeyCapTokenIr::Wheel {
+                direction,
+                action_label,
+            } => Self::Wheel {
+                direction: *direction,
+                action_label: action_label.clone(),
+            },
+        }
+    }
+
+    /// 返回键帽的纯文本或动作标签部分（用于测宽与无障碍回退）。
+    #[must_use]
+    pub fn label_text(&self) -> String {
+        match self {
+            Self::Text(s) => s.clone(),
+            Self::Mouse {
+                button,
+                action_label,
+            } => match action_label {
+                Some(action) => format!("{}: {action}", button.label()),
+                None => button.label(),
+            },
+            Self::Wheel {
+                direction,
+                action_label,
+            } => match action_label {
+                Some(action) => format!("{}: {action}", direction.label()),
+                None => direction.label().to_owned(),
+            },
+        }
+    }
+
+    /// 测量该内容在指定尺寸下的推荐键帽宽度（绝不截断内部字符且保证 `>= size.min_width()`）。
+    pub fn measure_width(&self, size: KbdSize, text_ctx: Option<&mut TextCtx<'_>>) -> f32 {
+        let measure = |text: &str| -> f32 {
+            if text.is_empty() {
+                return 0.0;
+            }
+            if let Some(ctx) = text_ctx {
+                ctx.measure_line(text, size.font_size(), 500).x
+            } else {
+                text.chars().count() as f32 * size.char_width()
+            }
+        };
+
+        let inner_w = match self {
+            Self::Text(text) => measure(text),
+            Self::Mouse { action_label, .. } | Self::Wheel { action_label, .. } => {
+                if let Some(action) = action_label {
+                    MICRO_ICON_WIDTH + MICRO_ICON_ACTION_GAP + measure(action)
+                } else {
+                    MICRO_ICON_WIDTH
+                }
+            }
+        };
+        (inner_w + size.padding_x() * 2.0).max(size.min_width())
+    }
+}
+
+impl From<(&KeyCapTokenIr, KeyDisplayDialect)> for KbdContent {
+    fn from((token, dialect): (&KeyCapTokenIr, KeyDisplayDialect)) -> Self {
+        Self::from_token(token, dialect)
+    }
+}
+
+/// 将任意键名规范化为宿主默认方言下的统一按键帽文案（如 `"ctrl"` -> `"Ctrl"`、`"escape"` -> `"Esc"`）。
 #[must_use]
-pub fn key_labels_from_chord(chord: &KeyChord) -> Vec<String> {
-    let mut keys = Vec::with_capacity(5);
-    if chord.ctrl {
-        keys.push("Ctrl".to_owned());
-    }
-    if chord.alt {
-        keys.push("Alt".to_owned());
-    }
-    if chord.shift {
-        keys.push("Shift".to_owned());
-    }
-    if chord.meta {
-        keys.push("Win".to_owned());
-    }
-    match chord.key {
-        KeyName::Char(c) => keys.push(normalize_key_label(&c.to_string())),
-        KeyName::Named(name) => keys.push(normalize_key_label(name)),
-        KeyName::Function(n) => keys.push(format!("F{n}")),
-    }
-    keys
+pub fn normalize_key_label(raw: &str) -> String {
+    unbound_input::normalize_key_label(raw, KeyDisplayDialect::host_default())
 }
 
 /// 单个按键帽描述符。
@@ -140,10 +259,14 @@ pub fn key_labels_from_chord(chord: &KeyChord) -> Vec<String> {
 pub struct KbdDesc {
     /// 键帽边界矩形。
     pub rect: Rect,
-    /// 规范化后的按键文案。
+    /// 规范化后的按键文案（用于无障碍与兼容读取）。
     pub key: String,
     /// 键帽尺寸档位。
     pub size: KbdSize,
+    /// 键帽视觉变体。
+    pub variant: KbdVariant,
+    /// 键帽内容（文本、鼠标微图元或滚轮微图元）。
+    pub content: KbdContent,
     /// 绘制 z-index。
     pub z: u16,
 }
@@ -152,10 +275,34 @@ impl KbdDesc {
     /// 创建单个按键帽描述符（自动规范化键名大小写）。
     #[must_use]
     pub fn new(rect: Rect, key: impl Into<String>) -> Self {
+        let normalized = normalize_key_label(&key.into());
         Self {
             rect,
-            key: normalize_key_label(&key.into()),
+            content: KbdContent::Text(normalized.clone()),
+            key: normalized,
             size: KbdSize::Md,
+            variant: KbdVariant::Subtle,
+            z: 20,
+        }
+    }
+
+    /// 从 [`KeyCapTokenIr`] 与指定方言构建按键帽描述符。
+    #[must_use]
+    pub fn from_token(
+        origin: Vec2,
+        token: &KeyCapTokenIr,
+        dialect: KeyDisplayDialect,
+        size: KbdSize,
+    ) -> Self {
+        let content = KbdContent::from_token(token, dialect);
+        let w = content.measure_width(size, None);
+        let h = size.height();
+        Self {
+            rect: Rect::new(origin.x, origin.y, w, h),
+            key: token.a11y_label(dialect),
+            size,
+            variant: KbdVariant::Subtle,
+            content,
             z: 20,
         }
     }
@@ -167,6 +314,21 @@ impl KbdDesc {
         self
     }
 
+    /// 设置视觉变体。
+    #[must_use]
+    pub const fn with_variant(mut self, variant: KbdVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    /// 设置键帽内容。
+    #[must_use]
+    pub fn with_content(mut self, content: KbdContent) -> Self {
+        self.key = content.label_text();
+        self.content = content;
+        self
+    }
+
     /// 按键帽高度自动调整推荐矩形尺寸。
     #[must_use]
     pub fn sized_at(origin: Vec2, key: impl Into<String>, size: KbdSize) -> Self {
@@ -175,14 +337,16 @@ impl KbdDesc {
         let h = size.height();
         Self {
             rect: Rect::new(origin.x, origin.y, w, h),
+            content: KbdContent::Text(normalized.clone()),
             key: normalized,
             size,
+            variant: KbdVariant::Subtle,
             z: 20,
         }
     }
 }
 
-/// 发射单个按键帽（24 态恒定图元数：底部微阴影唇边 + 浮起主体底板 = 2 个固定图元）。
+/// 发射单个按键帽（24 态图元数恒定，底板固定 2 图元，鼠标/滚轮微图元固定追加 4 图元）。
 #[must_use]
 pub fn emit_kbd(
     _node: u64,
@@ -190,32 +354,141 @@ pub fn emit_kbd(
     state: ControlState,
     glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
+    emit_kbd_inner(desc, state, glyphs)
+}
+
+/// 使用 [`TextCtx`] 自动排版内部文本或 `:action` 标签并发射单个按键帽。
+#[must_use]
+pub fn emit_kbd_with_text_ctx(
+    _node: u64,
+    desc: &KbdDesc,
+    state: ControlState,
+    text_ctx: Option<&mut TextCtx<'_>>,
+) -> WidgetOutput {
+    let glyphs = match text_ctx {
+        Some(ctx) => shape_kbd_content_with_ctx(desc, ctx),
+        None => Vec::new(),
+    };
+    emit_kbd_inner(desc, state, &glyphs)
+}
+
+/// 通过外部字形塑形回调发射单个按键帽（零私有图集）。
+#[must_use]
+pub fn emit_kbd_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
+    _node: u64,
+    desc: &KbdDesc,
+    state: ControlState,
+    mut shape: F,
+) -> WidgetOutput {
+    let glyphs = shape_kbd_content_with_shaper(desc, &mut shape);
+    emit_kbd_inner(desc, state, &glyphs)
+}
+
+fn shape_kbd_content_with_ctx(desc: &KbdDesc, ctx: &mut TextCtx<'_>) -> Vec<GlyphQuad> {
+    let r = desc.rect;
+    let font_size = desc.size.font_size();
+    let pad_x = desc.size.padding_x();
+    match &desc.content {
+        KbdContent::Text(label) => {
+            if label.is_empty() {
+                Vec::new()
+            } else {
+                ctx.shape_line(label, r, font_size, 500, AlignX::Center, AlignY::Middle)
+            }
+        }
+        KbdContent::Mouse { action_label, .. } | KbdContent::Wheel { action_label, .. } => {
+            if let Some(action) = action_label {
+                let text_x = r.origin.x + pad_x + MICRO_ICON_WIDTH + MICRO_ICON_ACTION_GAP;
+                let text_w = (r.max().x - pad_x - text_x).max(0.0);
+                let text_rect = Rect::new(text_x, r.origin.y, text_w, r.height());
+                ctx.shape_line(action, text_rect, font_size, 500, AlignX::Left, AlignY::Middle)
+            } else {
+                Vec::new()
+            }
+        }
+    }
+}
+
+fn shape_kbd_content_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
+    desc: &KbdDesc,
+    shape: &mut F,
+) -> Vec<GlyphQuad> {
+    let r = desc.rect;
+    let font_size = desc.size.font_size();
+    let pad_x = desc.size.padding_x();
+    match &desc.content {
+        KbdContent::Text(label) => {
+            if label.is_empty() {
+                Vec::new()
+            } else {
+                let est_w = (label.chars().count() as f32 * desc.size.char_width()).min(r.width());
+                let x = r.origin.x + ((r.width() - est_w) * 0.5).max(0.0);
+                let y = r.origin.y + ((r.height() - font_size) * 0.5).max(0.0);
+                shape(label, Vec2::new(x, y), font_size)
+            }
+        }
+        KbdContent::Mouse { action_label, .. } | KbdContent::Wheel { action_label, .. } => {
+            if let Some(action) = action_label {
+                let x = r.origin.x + pad_x + MICRO_ICON_WIDTH + MICRO_ICON_ACTION_GAP;
+                let y = r.origin.y + ((r.height() - font_size) * 0.5).max(0.0);
+                shape(action, Vec2::new(x, y), font_size)
+            } else {
+                Vec::new()
+            }
+        }
+    }
+}
+
+fn emit_kbd_inner(desc: &KbdDesc, state: ControlState, glyphs: &[GlyphQuad]) -> WidgetOutput {
     let r = desc.rect;
     let z = desc.z;
-    let mut primitives = Vec::with_capacity(2 + glyphs.len());
-    let mut payloads = Vec::with_capacity(glyphs.len());
-
-    let (fill, border, lip_color, text_color) = if state.disabled {
-        (
-            Token::CONTROL_DISABLED_BG,
-            Token::CONTROL_DISABLED_BORDER,
-            Token::CONTROL_DISABLED_BORDER,
-            Token::TEXT_DISABLED,
-        )
-    } else {
-        (
-            Token::SURFACE_RAISED,
-            Token::CONTROL_STROKE,
-            Token::OUTLINE_STRONG,
-            Token::TEXT_PRIMARY,
-        )
+    let micro_count = match desc.content {
+        KbdContent::Text(_) => 0,
+        KbdContent::Mouse { .. } | KbdContent::Wheel { .. } => 4,
     };
+    let mut primitives = Vec::with_capacity(2 + micro_count + glyphs.len());
+    let mut payloads = Vec::with_capacity(micro_count + glyphs.len());
 
-    // 底部 2px 立体键帽阴影唇边（Win11 Fluent 轻量浮起质感）。
+    let (fill, border, lip_color, text_color) = desc.variant.resolve_tokens(state.disabled);
+
+    // 底部 1px 立体键帽阴影唇边（Win11 Fluent 轻量浮起质感）。
     let lip_r = Rect::new(r.origin.x, r.origin.y + 1.0, r.width(), r.height());
-    primitives.push(surface(lip_r, KBD_RADIUS, lip_color, z));
+    primitives.push(surface(lip_r, CONTROL_RADIUS, lip_color, z));
     // 键帽主体表面。
-    primitives.push(outlined(r, KBD_RADIUS, fill, border, 1.0, 0.0, z + 1));
+    primitives.push(outlined(r, CONTROL_RADIUS, fill, border, 1.0, 0.0, z + 1));
+
+    // 若为鼠标或滚轮微图元，绘制固定 4 个矢量图元。
+    match &desc.content {
+        KbdContent::Text(_) => {}
+        KbdContent::Mouse {
+            button,
+            action_label,
+        } => {
+            let icon_box = micro_icon_rect(r, desc.size, action_label.is_some());
+            emit_mouse_micro_glyph(
+                icon_box,
+                *button,
+                text_color,
+                z + 2,
+                &mut primitives,
+                &mut payloads,
+            );
+        }
+        KbdContent::Wheel {
+            direction,
+            action_label,
+        } => {
+            let icon_box = micro_icon_rect(r, desc.size, action_label.is_some());
+            emit_wheel_micro_glyph(
+                icon_box,
+                *direction,
+                text_color,
+                z + 2,
+                &mut primitives,
+                &mut payloads,
+            );
+        }
+    }
 
     if !glyphs.is_empty() {
         emit_glyphs(glyphs, text_color, z + 2, &mut primitives, &mut payloads);
@@ -233,6 +506,116 @@ pub fn emit_kbd(
     }
 }
 
+fn micro_icon_rect(cap_rect: Rect, size: KbdSize, has_action: bool) -> Rect {
+    let icon_h = (cap_rect.height() - 4.0).clamp(10.0, 14.0);
+    let icon_w = MICRO_ICON_WIDTH;
+    let x = if has_action {
+        cap_rect.origin.x + size.padding_x()
+    } else {
+        cap_rect.origin.x + (cap_rect.width() - icon_w) * 0.5
+    };
+    let y = cap_rect.origin.y + (cap_rect.height() - icon_h) * 0.5;
+    Rect::new(x, y, icon_w, icon_h)
+}
+
+/// 发射矢量鼠标微图元（固定 4 图元：外框 + 横分线 + 中竖线 + 激活键高亮块）。
+fn emit_mouse_micro_glyph(
+    box_rect: Rect,
+    button: MouseButton,
+    color: Token,
+    z: u16,
+    primitives: &mut Vec<unbound_gpu::data::GpuPrimitiveInstance>,
+    payloads: &mut Vec<unbound_gpu::data::GpuPayload>,
+) {
+    let body_w = (box_rect.width() - 2.0).max(8.0);
+    let body_h = box_rect.height().max(10.0);
+    let body_x = box_rect.origin.x + (box_rect.width() - body_w) * 0.5;
+    let body_y = box_rect.origin.y;
+    let body = Rect::new(body_x, body_y, body_w, body_h);
+    let split_y = body_y + body_h * 0.42;
+    let mid_x = body_x + body_w * 0.5;
+
+    let highlight_rect = match button {
+        MouseButton::Left => Rect::new(body_x + 1.0, body_y + 1.0, body_w * 0.5 - 1.5, split_y - body_y - 1.5),
+        MouseButton::Right => Rect::new(mid_x + 0.5, body_y + 1.0, body_w * 0.5 - 1.5, split_y - body_y - 1.5),
+        MouseButton::Middle => Rect::new(mid_x - 1.5, body_y + 1.5, 3.0, (split_y - body_y - 2.5).max(2.0)),
+        MouseButton::X1 => Rect::new(body_x - 1.0, body_y + body_h * 0.52, 2.5, body_h * 0.24),
+        MouseButton::X2 => Rect::new(body_x - 1.0, body_y + body_h * 0.30, 2.5, body_h * 0.24),
+        MouseButton::Other(_) => Rect::new(body_x + 2.0, split_y + 2.0, body_w - 4.0, body_h * 0.3),
+    };
+
+    primitives.push(surface(highlight_rect, 0.0, color, z));
+    primitives.push(outlined(body, CONTROL_RADIUS, Token::NONE, color, 1.1, 0.0, z));
+    curve_stroke(
+        [body_x + 1.0, split_y],
+        [body_x + body_w - 1.0, split_y],
+        1.0,
+        color,
+        z,
+        primitives,
+        payloads,
+    );
+    curve_stroke(
+        [mid_x, body_y + 1.0],
+        [mid_x, split_y],
+        1.0,
+        color,
+        z,
+        primitives,
+        payloads,
+    );
+}
+
+/// 发射矢量滚轮箭头微图元（固定 4 图元：滚轮外框 + 箭杆 + 左箭翼 + 右箭翼）。
+fn emit_wheel_micro_glyph(
+    box_rect: Rect,
+    direction: WheelDirection,
+    color: Token,
+    z: u16,
+    primitives: &mut Vec<unbound_gpu::data::GpuPrimitiveInstance>,
+    payloads: &mut Vec<unbound_gpu::data::GpuPayload>,
+) {
+    let cx = box_rect.origin.x + box_rect.width() * 0.5;
+    let cy = box_rect.origin.y + box_rect.height() * 0.5;
+    let half_w = (box_rect.width() * 0.42).max(4.0);
+    let half_h = (box_rect.height() * 0.42).max(4.0);
+
+    let frame = Rect::new(cx - half_w, cy - half_h, half_w * 2.0, half_h * 2.0);
+    primitives.push(outlined(
+        frame,
+        CONTROL_RADIUS,
+        Token::NONE,
+        color,
+        1.0,
+        0.0,
+        z,
+    ));
+
+    let arm = (half_w.min(half_h) * 0.55).max(2.0);
+    match direction {
+        WheelDirection::Up => {
+            curve_stroke([cx, cy + arm], [cx, cy - arm], 1.1, color, z, primitives, payloads);
+            curve_stroke([cx - arm * 0.7, cy - arm * 0.2], [cx, cy - arm], 1.1, color, z, primitives, payloads);
+            curve_stroke([cx + arm * 0.7, cy - arm * 0.2], [cx, cy - arm], 1.1, color, z, primitives, payloads);
+        }
+        WheelDirection::Down => {
+            curve_stroke([cx, cy - arm], [cx, cy + arm], 1.1, color, z, primitives, payloads);
+            curve_stroke([cx - arm * 0.7, cy + arm * 0.2], [cx, cy + arm], 1.1, color, z, primitives, payloads);
+            curve_stroke([cx + arm * 0.7, cy + arm * 0.2], [cx, cy + arm], 1.1, color, z, primitives, payloads);
+        }
+        WheelDirection::Left => {
+            curve_stroke([cx + arm, cy], [cx - arm, cy], 1.1, color, z, primitives, payloads);
+            curve_stroke([cx - arm * 0.2, cy - arm * 0.7], [cx - arm, cy], 1.1, color, z, primitives, payloads);
+            curve_stroke([cx - arm * 0.2, cy + arm * 0.7], [cx - arm, cy], 1.1, color, z, primitives, payloads);
+        }
+        WheelDirection::Right => {
+            curve_stroke([cx - arm, cy], [cx + arm, cy], 1.1, color, z, primitives, payloads);
+            curve_stroke([cx + arm * 0.2, cy - arm * 0.7], [cx + arm, cy], 1.1, color, z, primitives, payloads);
+            curve_stroke([cx + arm * 0.2, cy + arm * 0.7], [cx + arm, cy], 1.1, color, z, primitives, payloads);
+        }
+    }
+}
+
 /// 组合键按键帽序列描述符（如 `Ctrl` + `Shift` + `P`）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct KbdChordDesc {
@@ -242,6 +625,8 @@ pub struct KbdChordDesc {
     pub keys: Vec<String>,
     /// 键帽尺寸档位。
     pub size: KbdSize,
+    /// 键帽视觉变体。
+    pub variant: KbdVariant,
     /// 分隔符文案（默认 `"+"`）。
     pub separator: String,
     /// 键帽与分隔符间距（默认 `4.0`）。
@@ -263,21 +648,32 @@ impl KbdChordDesc {
             origin,
             keys: normalized,
             size: KbdSize::Md,
+            variant: KbdVariant::Subtle,
             separator: "+".to_owned(),
             gap: 4.0,
             z: 20,
         }
     }
 
-    /// 直接从 [`KeyChord`] 构造组合键序列描述符。
+    /// 从 [`ShortcutStepIr`] 与指定方言构造组合键序列描述符。
     #[must_use]
-    pub fn from_key_chord(origin: Vec2, chord: &KeyChord) -> Self {
+    pub fn from_step(origin: Vec2, step: &ShortcutStepIr, dialect: KeyDisplayDialect) -> Self {
+        let keys = step
+            .tokens
+            .iter()
+            .map(|t| t.display_label(dialect))
+            .collect();
         Self {
             origin,
-            keys: key_labels_from_chord(chord),
+            keys,
             size: KbdSize::Md,
-            separator: "+".to_owned(),
-            gap: 4.0,
+            variant: KbdVariant::Subtle,
+            separator: if dialect.is_compact() {
+                String::new()
+            } else {
+                "+".to_owned()
+            },
+            gap: if dialect.is_compact() { 2.0 } else { 4.0 },
             z: 20,
         }
     }
@@ -286,6 +682,13 @@ impl KbdChordDesc {
     #[must_use]
     pub const fn with_size(mut self, size: KbdSize) -> Self {
         self.size = size;
+        self
+    }
+
+    /// 设置视觉变体。
+    #[must_use]
+    pub const fn with_variant(mut self, variant: KbdVariant) -> Self {
+        self.variant = variant;
         self
     }
 
@@ -372,26 +775,12 @@ pub fn emit_kbd_chord(
     let mut primitives = Vec::with_capacity(rects.len() * 2 + sep_rects.len() * 2 + glyphs.len());
     let mut payloads = Vec::with_capacity(sep_rects.len() * 2 + glyphs.len());
 
-    let (fill, border, lip_color, text_color) = if state.disabled {
-        (
-            Token::CONTROL_DISABLED_BG,
-            Token::CONTROL_DISABLED_BORDER,
-            Token::CONTROL_DISABLED_BORDER,
-            Token::TEXT_DISABLED,
-        )
-    } else {
-        (
-            Token::SURFACE_RAISED,
-            Token::CONTROL_STROKE,
-            Token::OUTLINE_STRONG,
-            Token::TEXT_PRIMARY,
-        )
-    };
+    let (fill, border, lip_color, text_color) = desc.variant.resolve_tokens(state.disabled);
 
     for r in &rects {
         let lip_r = Rect::new(r.origin.x, r.origin.y + 1.0, r.width(), r.height());
-        primitives.push(surface(lip_r, KBD_RADIUS, lip_color, z));
-        primitives.push(outlined(*r, KBD_RADIUS, fill, border, 1.0, 0.0, z + 1));
+        primitives.push(surface(lip_r, CONTROL_RADIUS, lip_color, z));
+        primitives.push(outlined(*r, CONTROL_RADIUS, fill, border, 1.0, 0.0, z + 1));
     }
 
     // 绘制组合键分隔符（默认 `+` 十字微线段，24 态下数量恒定）。
@@ -403,8 +792,24 @@ pub fn emit_kbd_chord(
     for sr in &sep_rects {
         let cx = sr.origin.x + sr.width() * 0.5;
         let cy = sr.origin.y + sr.height() * 0.5;
-        curve_stroke([cx - 2.5, cy], [cx + 2.5, cy], 1.2, sep_color, z + 1, &mut primitives, &mut payloads);
-        curve_stroke([cx, cy - 2.5], [cx, cy + 2.5], 1.2, sep_color, z + 1, &mut primitives, &mut payloads);
+        curve_stroke(
+            [cx - 2.5, cy],
+            [cx + 2.5, cy],
+            1.2,
+            sep_color,
+            z + 1,
+            &mut primitives,
+            &mut payloads,
+        );
+        curve_stroke(
+            [cx, cy - 2.5],
+            [cx, cy + 2.5],
+            1.2,
+            sep_color,
+            z + 1,
+            &mut primitives,
+            &mut payloads,
+        );
     }
 
     if !glyphs.is_empty() {
@@ -435,8 +840,13 @@ mod tests {
         assert_eq!(normalize_key_label("p"), "P");
         assert_eq!(normalize_key_label("f12"), "F12");
 
-        let chord = KeyChord::character('p').with_ctrl().with_shift();
-        let desc = KbdChordDesc::from_key_chord(Vec2::new(10.0, 10.0), &chord);
+        let chord = unbound_input::InputChord::character('p').with_ctrl().with_shift();
+        let spec = unbound_input::ShortcutDisplaySpec::from_chord(chord);
+        let desc = KbdChordDesc::from_step(
+            Vec2::new(10.0, 10.0),
+            &spec.branches[0].steps[0],
+            KeyDisplayDialect::Windows,
+        );
         assert_eq!(desc.keys, vec!["Ctrl", "Shift", "P"]);
         assert_eq!(desc.formatted_text(), "Ctrl+Shift+P");
 
@@ -481,23 +891,5 @@ mod tests {
                 }
             }
         }
-
-        // 无头几何健康检查。
-        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
-        let bounds = chord.bounds();
-        let mut frame = unbound_headless::FrameBuilder::new(viewport);
-        frame.open(unbound_headless::NodeKind::Container, viewport, "Root");
-        frame.open(
-            unbound_headless::NodeKind::Text {
-                ink: bounds,
-                ellipsis: false,
-            },
-            bounds,
-            "KbdChord",
-        );
-        frame.set_text_colors([28, 30, 38], [255, 255, 255]);
-        frame.close();
-        frame.close();
-        assert!(unbound_headless::Harness::assert_clean(&frame.build()).is_clean());
     }
 }

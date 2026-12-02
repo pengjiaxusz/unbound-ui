@@ -8,12 +8,17 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
+use unbound_input::{
+    parse_shortcut_str, CommandId, CommandRegistry, CursorKind, HitRegion, KeyDisplayDialect,
+    KeymapOverrides, ShortcutDisplaySpec, PORTAL_LAYER,
+};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::image::IconDesc;
+use crate::kbd::{KbdSize, KbdVariant};
 use crate::overlay::OverlayEntry;
 use crate::primitive::{glyphs, instance, surface};
 use crate::scroll::{
@@ -22,6 +27,7 @@ use crate::scroll::{
 use crate::shell::{
     emit_shell_icon_primitives, emit_widget_icon_primitives, ShellIcon, WidgetIcon,
 };
+use crate::shortcut_hint::{emit_shortcut_hint, OverflowPolicy, ShortcutHintDesc};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
 /// 菜单的命中测试层级。
@@ -55,6 +61,82 @@ pub const MENU_ACRYLIC_SURFACE_OPACITY: f32 = 0.82;
 const MENU_ACCENT_BAR_WIDTH: f32 = 3.0;
 /// 子菜单指示箭头尺寸（`12×12px`）。
 const MENU_SUBMENU_ARROW_SIZE: f32 = 12.0;
+/// 默认预留给左侧主文案的最小可读宽度（逻辑像素）。
+pub const MENU_MIN_LABEL_WIDTH: f32 = 56.0;
+/// 左侧主文案与右侧快捷键提示之间的最小水平间距（逻辑像素）。
+pub const MENU_LABEL_SHORTCUT_GAP: f32 = 12.0;
+
+/// 窄空间行布局仲裁结果（左侧主文案可用宽度 + 右侧 `ShortcutHint` 描述符）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowShortcutArbitration {
+    /// 仲裁后左侧主文案可用的最大逻辑宽度（保证至少保留最小可读宽度，且与右侧提示永不重叠）。
+    pub label_max_width: f32,
+    /// 右侧快捷键提示描述符（若被隐藏或无有效快捷键则为 `None`）。
+    pub shortcut_hint: Option<ShortcutHintDesc>,
+}
+
+/// 统一窄空间仲裁：先为左侧主文案预留最小可读宽度，再将剩余 `available_width`
+/// 注入右侧 `ShortcutHint` 触发四级渐进降级至隐藏，确保主文案与快捷键永不重叠。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn arbitrate_row_shortcut(
+    content_left: f32,
+    content_right: f32,
+    row_y: f32,
+    row_height: f32,
+    full_label_width: f32,
+    spec: Option<&ShortcutDisplaySpec>,
+    dialect: KeyDisplayDialect,
+    size: KbdSize,
+    variant: KbdVariant,
+    z: u16,
+    text_ctx: Option<&mut TextCtx<'_>>,
+) -> RowShortcutArbitration {
+    let total_span = (content_right - content_left).max(0.0);
+    let Some(spec) = spec.filter(|s| !s.is_empty()) else {
+        return RowShortcutArbitration {
+            label_max_width: total_span,
+            shortcut_hint: None,
+        };
+    };
+
+    let min_label = MENU_MIN_LABEL_WIDTH
+        .min(full_label_width.max(0.0))
+        .min(total_span);
+    let shortcut_avail = (total_span - min_label - MENU_LABEL_SHORTCUT_GAP).max(0.0);
+
+    let probe = ShortcutHintDesc::from_spec(
+        Rect::new(0.0, row_y, shortcut_avail, size.height()),
+        spec.clone(),
+    )
+    .with_dialect(dialect)
+    .with_size(size)
+    .with_variant(variant)
+    .with_overflow_policy(OverflowPolicy::Hide)
+    .with_available_width(Some(shortcut_avail))
+    .with_z(z);
+
+    let layout = probe.compute_layout(text_ctx);
+    if layout.is_hidden() {
+        return RowShortcutArbitration {
+            label_max_width: total_span,
+            shortcut_hint: None,
+        };
+    }
+
+    let hint_w = layout.bounds.width();
+    let hint_h = size.height();
+    let hint_x = (content_right - hint_w).max(content_left + min_label + MENU_LABEL_SHORTCUT_GAP);
+    let hint_y = row_y + (row_height - hint_h).max(0.0) * 0.5;
+    let mut hint = probe;
+    hint.rect = Rect::new(hint_x, hint_y, hint_w, hint_h);
+    let label_max_width = (hint_x - MENU_LABEL_SHORTCUT_GAP - content_left).max(0.0);
+
+    RowShortcutArbitration {
+        label_max_width,
+        shortcut_hint: Some(hint),
+    }
+}
 
 /// 为菜单项生成确定性子热区节点键。
 #[must_use]
@@ -139,6 +221,11 @@ pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) ->
             .sum();
         let trailing_w = if item.has_submenu() {
             28.0
+        } else if let Some(spec) = item.effective_shortcut_spec() {
+            let layout = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
+                .with_size(KbdSize::Xs)
+                .compute_layout(None);
+            24.0 + layout.bounds.width()
         } else if !item.shortcut.is_empty() {
             let sc_w: f32 = item
                 .shortcut
@@ -173,8 +260,12 @@ pub struct MenuItemRenderRow<'a> {
 pub struct MenuItem {
     /// 可见标签。
     pub label: String,
-    /// 绘制在右侧的快捷键提示（若有）。
+    /// 绘制在右侧的快捷键提示（兼容保留，推荐使用 `shortcut_spec` 或 `command_id`）。
     pub shortcut: String,
+    /// 结构化快捷键展示规格 IR（优先于 `shortcut` 字符串）。
+    pub shortcut_spec: Option<ShortcutDisplaySpec>,
+    /// 关联的语义命令标识（用于随全局改键实时刷新）。
+    pub command_id: Option<CommandId>,
     /// 该行是否不可选择。
     pub disabled: bool,
     /// 该行是分隔符而非操作项。
@@ -203,6 +294,8 @@ impl MenuItem {
         Self {
             label: label.into(),
             shortcut: String::new(),
+            shortcut_spec: None,
+            command_id: None,
             disabled: false,
             separator: false,
             selected: false,
@@ -220,6 +313,8 @@ impl MenuItem {
         Self {
             label: String::new(),
             shortcut: String::new(),
+            shortcut_spec: None,
+            command_id: None,
             disabled: true,
             separator: true,
             selected: false,
@@ -245,11 +340,64 @@ impl MenuItem {
         self
     }
 
-    /// 附加快捷键提示。
+    /// 附加快捷键提示字符串（自动解析为结构化 [`ShortcutDisplaySpec`]）。
     #[must_use]
     pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
-        self.shortcut = shortcut.into();
+        let raw = shortcut.into();
+        self.shortcut_spec = parse_shortcut_str(&raw).ok().filter(|spec| !spec.is_empty());
+        self.shortcut = raw;
         self
+    }
+
+    /// 附加结构化快捷键展示规格 IR。
+    #[must_use]
+    pub fn with_shortcut_spec(mut self, spec: ShortcutDisplaySpec) -> Self {
+        if spec.is_empty() {
+            self.shortcut.clear();
+            self.shortcut_spec = None;
+        } else {
+            self.shortcut = spec.plain_text(KeyDisplayDialect::host_default());
+            self.shortcut_spec = Some(spec);
+        }
+        self
+    }
+
+    /// 关联语义命令标识（支持随全局改键实时刷新或解绑折叠）。
+    #[must_use]
+    pub fn with_command_id(mut self, command_id: CommandId) -> Self {
+        self.command_id = Some(command_id);
+        self
+    }
+
+    /// 获取当前生效的结构化快捷键展示规格（优先 `shortcut_spec`，回退解析 `shortcut`）。
+    #[must_use]
+    pub fn effective_shortcut_spec(&self) -> Option<ShortcutDisplaySpec> {
+        if let Some(spec) = self.shortcut_spec.as_ref().filter(|s| !s.is_empty()) {
+            return Some(spec.clone());
+        }
+        if !self.shortcut.trim().is_empty() {
+            return parse_shortcut_str(&self.shortcut)
+                .ok()
+                .filter(|spec| !spec.is_empty());
+        }
+        None
+    }
+
+    /// 根据命令目录与键绑定覆盖表同步该菜单项及子菜单的快捷键展示规格。
+    pub fn sync_shortcut(&mut self, registry: &CommandRegistry, overrides: &KeymapOverrides) {
+        if let Some(ref cid) = self.command_id {
+            self.shortcut_spec = registry.display_spec_for(cid, overrides);
+            self.shortcut = self
+                .shortcut_spec
+                .as_ref()
+                .map(|spec| spec.plain_text(KeyDisplayDialect::host_default()))
+                .unwrap_or_default();
+        }
+        if let Some(sub) = self.submenu.as_mut() {
+            for item in sub {
+                item.sync_shortcut(registry, overrides);
+            }
+        }
     }
 
     /// 附加前置图标。
@@ -391,6 +539,13 @@ impl MenuDesc {
             MENU_SEPARATOR_HEIGHT
         } else {
             self.item_height
+        }
+    }
+
+    /// 根据命令目录与键绑定覆盖表实时同步所有菜单项及其子菜单的快捷键展示规格。
+    pub fn sync_shortcuts(&mut self, registry: &CommandRegistry, overrides: &KeymapOverrides) {
+        for item in &mut self.items {
+            item.sync_shortcut(registry, overrides);
         }
     }
 
@@ -1103,6 +1258,130 @@ pub fn emit_menu_with_rows(
     (out, OverlayEntry::menu(node, anchor_node, rect))
 }
 
+/// 发射完整菜单并执行统一窄空间仲裁（左侧主文案省略 `…` + 右侧 `ShortcutHint` 四级降级）。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn emit_menu_with_text_ctx(
+    node: u64,
+    anchor_node: u64,
+    desc: &MenuDesc,
+    state: &MenuState,
+    control: ControlState,
+    row_phases: &[PointerPhase],
+    label_font_size: f32,
+    text_ctx: &mut TextCtx<'_>,
+) -> (WidgetOutput, OverlayEntry) {
+    let has_icon_col = desc.has_icon_column();
+    let offset = state.scroll_offset();
+    let row_z = desc.z.saturating_add(1);
+    let dialect = KeyDisplayDialect::host_default();
+
+    let mut shaped_labels: Vec<Vec<GlyphQuad>> = Vec::with_capacity(desc.items.len());
+    let mut row_hints: Vec<Option<ShortcutHintDesc>> = Vec::with_capacity(desc.items.len());
+
+    for (idx, item) in desc.items.iter().enumerate() {
+        if item.separator {
+            shaped_labels.push(Vec::new());
+            row_hints.push(None);
+            continue;
+        }
+
+        let row_rect = desc
+            .item_rect(idx)
+            .translate(unbound_math::Vec2::new(0.0, -offset.y));
+        let pill_left = row_rect.origin.x + MENU_PANEL_PADDING;
+        let pill_right = row_rect.max().x - MENU_PANEL_PADDING;
+        let label_left = if has_icon_col {
+            pill_left + 10.0 + MENU_ICON_SIZE + 8.0
+        } else {
+            pill_left + 10.0
+        };
+        let content_right = if item.has_submenu() {
+            (pill_right - 30.0).max(label_left)
+        } else {
+            (pill_right - 10.0).max(label_left)
+        };
+
+        let spec = if item.has_submenu() {
+            None
+        } else {
+            item.effective_shortcut_spec()
+        };
+        let full_label_w = text_ctx.measure_line(&item.label, label_font_size, 400).x;
+        let arb = arbitrate_row_shortcut(
+            label_left,
+            content_right,
+            row_rect.origin.y,
+            row_rect.size.y,
+            full_label_w,
+            spec.as_ref(),
+            dialect,
+            KbdSize::Xs,
+            KbdVariant::Subtle,
+            row_z,
+            Some(text_ctx),
+        );
+
+        let label_glyphs = if arb.label_max_width > 0.0 && !item.label.is_empty() {
+            let fitted = text_ctx.ellipsize_line(&item.label, label_font_size, 400, arb.label_max_width);
+            if fitted.is_empty() {
+                Vec::new()
+            } else {
+                let label_rect = Rect::new(
+                    label_left,
+                    row_rect.origin.y,
+                    arb.label_max_width,
+                    row_rect.size.y,
+                );
+                text_ctx.shape_line(
+                    &fitted,
+                    label_rect,
+                    label_font_size,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                )
+            }
+        } else {
+            Vec::new()
+        };
+
+        shaped_labels.push(label_glyphs);
+        row_hints.push(arb.shortcut_hint);
+    }
+
+    let render_rows: Vec<MenuItemRenderRow<'_>> = shaped_labels
+        .iter()
+        .enumerate()
+        .map(|(idx, label)| MenuItemRenderRow {
+            label_glyphs: label.as_slice(),
+            shortcut_glyphs: &[],
+            phase: row_phases.get(idx).copied().unwrap_or(PointerPhase::Idle),
+        })
+        .collect();
+
+    let (mut out, entry) = emit_menu_with_rows(node, anchor_node, desc, state, control, &render_rows);
+    for (idx, hint_opt) in row_hints.into_iter().enumerate() {
+        let Some(hint_desc) = hint_opt else {
+            continue;
+        };
+        let item_disabled = control.disabled || desc.items[idx].disabled;
+        let hint_out = emit_shortcut_hint(
+            menu_item_node(node, idx),
+            &hint_desc,
+            ControlState {
+                disabled: item_disabled,
+                ..ControlState::default()
+            },
+            Some(text_ctx),
+        );
+        out.primitives.extend(hint_out.primitives);
+        out.payloads.extend(hint_out.payloads);
+    }
+
+    (out, entry)
+}
+
 /// 菜单中的分隔符行。
 #[must_use]
 pub fn separator_indices(desc: &MenuDesc) -> Vec<usize> {
@@ -1557,5 +1836,45 @@ mod tests {
         ));
         assert!(tall_state.reduce_scrollbar_pointer(&tall_desc, ScrollPointerEvent::Release));
         assert!(!tall_state.is_dragging_scrollbar());
+    }
+
+    #[test]
+    fn menu_item_parses_shortcut_and_arbitrates_narrow_space() {
+        let item = MenuItem::action("Very Long Menu Action Title").with_shortcut("Ctrl+Shift+P / F2");
+        assert!(item.effective_shortcut_spec().is_some());
+
+        // 宽空间：完整保留主文案与快捷键。
+        let wide = arbitrate_row_shortcut(
+            14.0,
+            260.0,
+            0.0,
+            32.0,
+            180.0,
+            item.effective_shortcut_spec().as_ref(),
+            KeyDisplayDialect::Windows,
+            KbdSize::Xs,
+            KbdVariant::Subtle,
+            10,
+            None,
+        );
+        let wide_hint = wide.shortcut_hint.expect("wide menu keeps shortcut hint");
+        assert!(wide.label_max_width + MENU_LABEL_SHORTCUT_GAP <= wide_hint.rect.origin.x);
+
+        // 极窄空间：优先保留左侧最小可读宽度，右侧快捷键触发四级降级至隐藏。
+        let narrow = arbitrate_row_shortcut(
+            14.0,
+            90.0,
+            0.0,
+            32.0,
+            180.0,
+            item.effective_shortcut_spec().as_ref(),
+            KeyDisplayDialect::Windows,
+            KbdSize::Xs,
+            KbdVariant::Subtle,
+            10,
+            None,
+        );
+        assert!(narrow.shortcut_hint.is_none());
+        assert_eq!(narrow.label_max_width, 76.0);
     }
 }

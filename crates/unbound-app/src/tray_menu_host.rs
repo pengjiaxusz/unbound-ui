@@ -11,14 +11,14 @@ use unbound_platform::{
 use unbound_text::{AtlasTarget, GlyphCache, TextEngine};
 use unbound_theme::typography::font_size;
 use unbound_widgets::context_menu::{ContextClose, ContextKey, ContextMenuState};
+use unbound_widgets::kbd::KbdSize;
 use unbound_widgets::menu::{
-    emit_menu_with_rows, MenuDesc, MenuItem, MenuItemRenderRow, CONTEXT_MENU_ITEM_HEIGHT,
-    MENU_ICON_SIZE, MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT,
+    emit_menu_with_text_ctx, MenuDesc, MenuItem, CONTEXT_MENU_ITEM_HEIGHT, MENU_ICON_SIZE,
+    MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT,
 };
 use unbound_widgets::shell::{ShellIcon, WidgetIcon};
-use unbound_widgets::{
-    elide_text_with_measure, AlignX, AlignY, ControlState, ElideMode, PointerPhase, TextCtx,
-};
+use unbound_widgets::shortcut_hint::ShortcutHintDesc;
+use unbound_widgets::{ControlState, PointerPhase, TextCtx};
 
 use crate::tray::ManagedTrayHost;
 
@@ -253,6 +253,11 @@ fn measure_items_logical_size(items: &[MenuItem]) -> Vec2 {
         let label_w = estimate_text_width(&item.label, 7.6, 14.0);
         let trailing_w = if item.has_submenu() {
             28.0
+        } else if let Some(spec) = item.effective_shortcut_spec() {
+            let layout = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
+                .with_size(KbdSize::Xs)
+                .compute_layout(None);
+            24.0 + layout.bounds.width()
         } else if !item.shortcut.is_empty() {
             24.0 + estimate_text_width(&item.shortcut, 6.8, 12.0)
         } else {
@@ -892,7 +897,6 @@ impl TrayCustomMenuHost {
         atlas_clock: u64,
     ) -> TrayMenuRenderFrame {
         let scale_factor = normalize_scale(scale_factor);
-        let has_icon_col = level_desc.has_icon_column();
         let mut level_state = context_state.menu.clone();
         // `level_desc` 已经切片到当前活动层级，发射时将 `open_path` 置空并将高亮索引偏移过合成返回头。
         level_state.open_path.clear();
@@ -906,87 +910,15 @@ impl TrayCustomMenuHost {
             raster_scale: scale_factor,
         };
 
-        let shaped_rows: Vec<(
-            Vec<unbound_text::GlyphQuad>,
-            Vec<unbound_text::GlyphQuad>,
-            PointerPhase,
-        )> = level_desc
+        let row_phases: Vec<PointerPhase> = level_desc
             .items
             .iter()
             .enumerate()
             .map(|(idx, item)| {
                 if item.separator {
-                    return (Vec::new(), Vec::new(), PointerPhase::Idle);
+                    return PointerPhase::Idle;
                 }
-                let row_rect = level_desc.item_rect(idx);
-                let pill_left = row_rect.origin.x + MENU_PANEL_PADDING;
-                let pill_right = row_rect.max().x - MENU_PANEL_PADDING;
-                let label_left = if has_icon_col {
-                    pill_left + 10.0 + MENU_ICON_SIZE + 8.0
-                } else {
-                    pill_left + 10.0
-                };
-                let (shortcut_glyphs, right_reserved) = if item.has_submenu() {
-                    (Vec::new(), 30.0)
-                } else if !item.shortcut.is_empty() {
-                    let sc_size = font_size::CAPTION;
-                    let sc_w = text_ctx.measure_line(&item.shortcut, sc_size, 400).x;
-                    let max_sc_w = (pill_right - 10.0 - label_left).max(0.0);
-                    let sc_box_w = (sc_w + 4.0).min(max_sc_w);
-                    let sc_rect = Rect::new(
-                        pill_right - 10.0 - sc_box_w,
-                        row_rect.origin.y,
-                        sc_box_w,
-                        row_rect.size.y,
-                    );
-                    let quads = if sc_box_w > 0.0 {
-                        text_ctx.shape_line(
-                            &item.shortcut,
-                            sc_rect,
-                            sc_size,
-                            400,
-                            AlignX::Right,
-                            AlignY::Middle,
-                        )
-                    } else {
-                        Vec::new()
-                    };
-                    (quads, 10.0 + sc_box_w + 10.0)
-                } else {
-                    (Vec::new(), 10.0)
-                };
-
-                let label_avail_w = (pill_right - right_reserved - label_left).max(0.0);
-                let label_glyphs = if label_avail_w > 0.0 && !item.label.is_empty() {
-                    let elided = elide_text_with_measure(
-                        &item.label,
-                        label_avail_w,
-                        ElideMode::End,
-                        |cand| text_ctx.measure_line(cand, font_size::BODY, 400).x,
-                    );
-                    if !elided.display.is_empty() {
-                        let label_rect = Rect::new(
-                            label_left,
-                            row_rect.origin.y,
-                            label_avail_w,
-                            row_rect.size.y,
-                        );
-                        text_ctx.shape_line(
-                            &elided.display,
-                            label_rect,
-                            font_size::BODY,
-                            400,
-                            AlignX::Left,
-                            AlignY::Middle,
-                        )
-                    } else {
-                        Vec::new()
-                    }
-                } else {
-                    Vec::new()
-                };
-
-                let phase = if header_rows > 0 && idx == 0 {
+                if header_rows > 0 && idx == 0 {
                     if back_row_hovered {
                         PointerPhase::Hovered
                     } else {
@@ -996,27 +928,19 @@ impl TrayCustomMenuHost {
                     PointerPhase::Hovered
                 } else {
                     PointerPhase::Idle
-                };
-                (label_glyphs, shortcut_glyphs, phase)
+                }
             })
             .collect();
 
-        let render_rows: Vec<MenuItemRenderRow<'_>> = shaped_rows
-            .iter()
-            .map(|(label, shortcut, phase)| MenuItemRenderRow {
-                label_glyphs: label.as_slice(),
-                shortcut_glyphs: shortcut.as_slice(),
-                phase: *phase,
-            })
-            .collect();
-
-        let (output, _) = emit_menu_with_rows(
+        let (output, _) = emit_menu_with_text_ctx(
             TRAY_MENU_NODE_KEY,
             TRAY_MENU_ANCHOR_KEY,
             level_desc,
             &level_state,
             ControlState::default(),
-            &render_rows,
+            &row_phases,
+            font_size::BODY,
+            &mut text_ctx,
         );
 
         let atlas_uploads = glyph_cache
@@ -1046,7 +970,7 @@ impl TrayCustomMenuHost {
         }
     }
 
-    /// 使用 [`emit_menu_with_rows`] 与 `unbound_text` 塑形为当前活动菜单生成一帧 GPU 图元与字形上传计划。
+    /// 使用 [`emit_menu_with_text_ctx`] 与 `unbound_text` 塑形为当前活动菜单生成一帧 GPU 图元与字形上传计划。
     pub fn build_render_frame(
         &self,
         text_engine: &mut TextEngine,
@@ -1360,10 +1284,7 @@ mod tests {
         ));
         // 顶层菜单必须禁用半透明亚克力叠色（backdrop_blur == 0.0）防止桌面透底
         assert_eq!(
-            custom_host
-                .active_desc()
-                .expect("top desc")
-                .backdrop_blur(),
+            custom_host.active_desc().expect("top desc").backdrop_blur(),
             0.0
         );
         let top_rect = custom_host.active_popup_rect().expect("top rect");
@@ -1401,11 +1322,7 @@ mod tests {
             None
         );
         assert_eq!(
-            custom_host
-                .active_state()
-                .expect("state")
-                .menu
-                .open_path,
+            custom_host.active_state().expect("state").menu.open_path,
             vec![2]
         );
         let sub_rect = custom_host.active_popup_rect().expect("sub rect");

@@ -4891,9 +4891,7 @@ where
         }
         WidgetCatalogId::StepBarWizard => {
             let desc = crate::step_bar_wizard::StepBarWizardDesc::default_parity(rect);
-            crate::step_bar_wizard::emit_step_bar_wizard_with_shaper(
-                node, &desc, state, &mut shape,
-            )
+            crate::step_bar_wizard::emit_step_bar_wizard_with_shaper(node, &desc, state, &mut shape)
         }
         WidgetCatalogId::CheckBoxWithDescription => {
             use crate::checkbox_with_description::{
@@ -4943,6 +4941,10 @@ where
             crate::shortcut_key_visual::emit_shortcut_key_visual_with_shaper(
                 node, &desc, state, &mut shape,
             )
+        }
+        WidgetCatalogId::ShortcutHint => {
+            let desc = crate::shortcut_hint::ShortcutHintDesc::default_parity(rect);
+            crate::shortcut_hint::emit_shortcut_hint_with_shaper(node, &desc, state, &mut shape)
         }
     };
     if out.hit.is_none() {
@@ -5016,6 +5018,19 @@ pub fn probe_workbench_widgets(state: ControlState) -> Vec<WidgetOutput> {
     ));
     let kbd_desc = crate::kbd::KbdDesc::new(rect, "Ctrl");
     outputs.push(crate::kbd::emit_kbd(9008, &kbd_desc, state, &glyphs));
+    outputs.push(crate::kbd::emit_kbd_with_shaper(
+        9012,
+        &kbd_desc,
+        state,
+        |_, _, _| Vec::new(),
+    ));
+    outputs.push(crate::kbd::emit_kbd_with_text_ctx(
+        9013, &kbd_desc, state, None,
+    ));
+    let hint_desc = crate::shortcut_hint::ShortcutHintDesc::default_parity(rect);
+    outputs.push(crate::shortcut_hint::emit_shortcut_hint(
+        9014, &hint_desc, state, None,
+    ));
     let chord_desc = crate::kbd::KbdChordDesc::from_keys(rect.origin, &["Ctrl", "Shift", "P"]);
     outputs.push(crate::kbd::emit_kbd_chord(
         9009,
@@ -5075,6 +5090,23 @@ Paragraph with [Link](https://example.com).",
         9014, &md_desc, &md_state, state, &glyphs,
     ));
     outputs
+}
+
+pub fn _register_text_ctx_emitters() {
+    let _ = crate::menu::emit_menu_with_text_ctx;
+    let _ = crate::command_palette::emit_command_row_with_text_ctx;
+    let _ = crate::list_box::emit_list_box_with_text_ctx;
+    let _ = crate::tree_view::emit_tree_row_with_options_and_text_ctx;
+    let _ = crate::hotkey_input::emit_hotkey_input_with_text_ctx;
+    let _ = crate::kbd::emit_kbd_with_text_ctx;
+    let _ = crate::shortcut_bar::emit_shortcut_bar_with_state;
+    let _ = crate::split_menu_flyout_item::emit_split_menu_flyout_item_with_shaper::<
+        fn(&str, Vec2, f32) -> Vec<GlyphQuad>,
+    >;
+    let _ = crate::list_box::emit_list_box_with_shaper::<fn(&str, Vec2, f32) -> Vec<GlyphQuad>>;
+    let _ = crate::tree_view::emit_tree_row_with_options_and_shaper::<
+        fn(&str, Vec2, f32) -> Vec<GlyphQuad>,
+    >;
 }
 
 #[cfg(test)]
