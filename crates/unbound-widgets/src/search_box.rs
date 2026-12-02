@@ -733,7 +733,7 @@ impl SearchBoxState {
 
     /// 解析当前应展示的候选行列表（整合历史记录、本地 [`SearchMatcher`]、外部结果与自定义提交项）。
     pub fn resolve_items(&mut self, desc: &SearchBoxDesc) -> Vec<ResolvedSearchItem> {
-        let query = self.edit.text();
+        let query = self.edit.text().to_owned();
         let trimmed = query.trim();
 
         if trimmed.is_empty() {
@@ -867,7 +867,7 @@ impl SearchBoxState {
         if desc.completion != CompletionMode::InlineGhost {
             return None;
         }
-        let query = self.edit.text();
+        let query = self.edit.text().to_owned();
         if query.is_empty() {
             return None;
         }

@@ -343,7 +343,7 @@ impl SearchMatcher {
 /// 轻量通用的查询结果缓存（绑定 `query`、[`SearchConfig`] 与全局拼音配置快照版本号）。
 ///
 /// 避免 UI 层（如顶栏搜索框、下拉候选列表）在输入与配置未变化时每帧重复全量扫描。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchCache<K, V = SearchOutcome> {
     query: String,
     config: SearchConfig,
