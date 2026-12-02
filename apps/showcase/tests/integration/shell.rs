@@ -3871,7 +3871,7 @@ fn planned_roadmap_toggle_and_placeholder_pages_keep_full_coverage() {
     );
 
     // 遍历全部规划占位详情页，并验证不会向 `emitted_widgets` 注入任何额外发射器。
-    for idx in 0..ControlRoadmap::COUNT {
+    for (idx, _) in ControlRoadmap::ALL.iter().enumerate() {
         app.state.navigate_to_roadmap(idx);
         app.rebuild(VIEWPORT);
         assert_eq!(app.state.active_roadmap, Some(idx));

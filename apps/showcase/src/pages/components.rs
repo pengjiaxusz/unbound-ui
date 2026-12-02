@@ -297,7 +297,19 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::CanvasView
         | WidgetCatalogId::TokenView
         | WidgetCatalogId::ImageEx
-        | WidgetCatalogId::TileControl => KNOBS_VISUAL,
+        | WidgetCatalogId::TileControl
+        | WidgetCatalogId::Growl
+        | WidgetCatalogId::Shield
+        | WidgetCatalogId::StepBarWizard
+        | WidgetCatalogId::CheckBoxWithDescription
+        | WidgetCatalogId::FlipSide
+        | WidgetCatalogId::AnalogClock
+        | WidgetCatalogId::Magnifier
+        | WidgetCatalogId::ExcelColumnFilterTable
+        | WidgetCatalogId::SplashScreen
+        | WidgetCatalogId::ExpressionNumberBox
+        | WidgetCatalogId::LiveChartsSuite
+        | WidgetCatalogId::ShortcutKeyVisual => KNOBS_VISUAL,
 
         WidgetCatalogId::CalendarView => KNOBS_CALENDAR,
     }
@@ -662,6 +674,42 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::TileControl => {
             "view.add(ui_key!(\"tile\"), TileControlDesc::default_parity(rect));"
         }
+        WidgetCatalogId::Growl => {
+            "view.add(ui_key!(\"growl\"), GrowlDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::Shield => {
+            "view.add(ui_key!(\"shld\"), ShieldDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::StepBarWizard => {
+            "view.add(ui_key!(\"stepw\"), StepBarWizardDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::CheckBoxWithDescription => {
+            "view.add(ui_key!(\"cbdesc\"), CheckBoxWithDescriptionDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::FlipSide => {
+            "view.add(ui_key!(\"flip\"), FlipSideDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::AnalogClock => {
+            "view.add(ui_key!(\"clk\"), AnalogClockDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::Magnifier => {
+            "view.add(ui_key!(\"mag\"), MagnifierDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::ExcelColumnFilterTable => {
+            "view.add(ui_key!(\"ecft\"), ExcelColumnFilterTableDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::SplashScreen => {
+            "view.add(ui_key!(\"splsh\"), SplashScreenDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::ExpressionNumberBox => {
+            "view.add(ui_key!(\"enb\"), ExpressionNumberBoxDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::LiveChartsSuite => {
+            "view.add(ui_key!(\"lch\"), LiveChartsSuiteDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::ShortcutKeyVisual => {
+            "view.add(ui_key!(\"skv\"), ShortcutKeyVisualDesc::default_parity(rect));"
+        }
     }
 }
 
@@ -950,6 +998,18 @@ define_showcase_components! {
     TokenView => "TokenView", "Selectable token and filter chip collection control.", 200.0,
     ImageEx => "ImageEx", "Enhanced image control with caching, placeholder, and fade-in.", 220.0,
     TileControl => "TileControl", "Repeating tiled background image surface with parallax.", 220.0,
+    Growl => "Growl", "Stackable corner notification card with auto-dismiss and actions.", 200.0,
+    Shield => "Shield", "Two-segment Shields.io-style status badge with label and value.", 200.0,
+    StepBarWizard => "StepBar / MorphingWizard", "Step indicator paired with multi-step wizard surface.", 220.0,
+    CheckBoxWithDescription => "CheckBoxWithDescription", "CheckBox pairing primary label with descriptive text.", 200.0,
+    FlipSide => "FlipSide", "Two-sided card container with front-to-back flip state.", 220.0,
+    AnalogClock => "AnalogClock", "Fluent-styled analog clock face with hour, minute, and second hands.", 240.0,
+    Magnifier => "Magnifier", "Local pixel zoom loupe inspector for design and debugging.", 240.0,
+    ExcelColumnFilterTable => "ExcelColumnFilterTable", "Data table with Excel-like column filters and tri-state sort.", 260.0,
+    SplashScreen => "SplashScreen", "Startup splash host transitioning into the application shell.", 240.0,
+    ExpressionNumberBox => "ExpressionNumberBox", "Numeric input evaluating inline arithmetic expressions.", 200.0,
+    LiveChartsSuite => "Cartesian / Polar / Pie Chart Suite", "Multi-series chart suite with interactive crosshair tooltips.", 260.0,
+    ShortcutKeyVisual => "ShortcutControl / KeyVisual", "PowerToys-style keycap visual display for shortcuts.", 200.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -1178,6 +1238,18 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::TokenView => "令牌胶囊集合 (TokenView)",
         WidgetCatalogId::ImageEx => "增强图像控件 (ImageEx)",
         WidgetCatalogId::TileControl => "平铺背景控件 (TileControl)",
+        WidgetCatalogId::Growl => "角落通知卡片 (Growl)",
+        WidgetCatalogId::Shield => "双段状态徽章 (Shield)",
+        WidgetCatalogId::StepBarWizard => "步骤向导容器 (StepBarWizard)",
+        WidgetCatalogId::CheckBoxWithDescription => "带说明复选框 (CheckBoxWithDescription)",
+        WidgetCatalogId::FlipSide => "双面翻转卡片 (FlipSide)",
+        WidgetCatalogId::AnalogClock => "指针时钟 (AnalogClock)",
+        WidgetCatalogId::Magnifier => "像素放大镜 (Magnifier)",
+        WidgetCatalogId::ExcelColumnFilterTable => "列筛选数据表 (ExcelColumnFilterTable)",
+        WidgetCatalogId::SplashScreen => "启动画面宿主 (SplashScreen)",
+        WidgetCatalogId::ExpressionNumberBox => "表达式数字框 (ExpressionNumberBox)",
+        WidgetCatalogId::LiveChartsSuite => "多形态图表套件 (LiveChartsSuite)",
+        WidgetCatalogId::ShortcutKeyVisual => "按键帽视觉展示 (ShortcutKeyVisual)",
     }
 }
 
@@ -1419,6 +1491,18 @@ pub const fn component_description_localized(
         WidgetCatalogId::TokenView => "支持键盘导航与移除操作的过滤令牌胶囊集合控件。",
         WidgetCatalogId::ImageEx => "支持异步缓存、占位图与淡入过渡的增强图像控件。",
         WidgetCatalogId::TileControl => "支持滚动视差同步的无缝平铺背景图像控件。",
+        WidgetCatalogId::Growl => "支持自动消失计时与行内操作按钮的可堆叠角落通知卡。",
+        WidgetCatalogId::Shield => "由标签段与语义值段组成的 Shields.io 风格双段徽章。",
+        WidgetCatalogId::StepBarWizard => "结合步骤进度指示器与多步过渡向导的社区容器。",
+        WidgetCatalogId::CheckBoxWithDescription => "为主标签附加次级说明文字的设置页复选框。",
+        WidgetCatalogId::FlipSide => "支持正反面平滑 3D 翻转切换的双面内容卡片容器。",
+        WidgetCatalogId::AnalogClock => "带时分秒三针与刻度的 Fluent 风格指针时钟表盘。",
+        WidgetCatalogId::Magnifier => "面向设计与调试场景的局部像素放大镜检视器。",
+        WidgetCatalogId::ExcelColumnFilterTable => "带列头多选筛选与三态排序的 Excel 风格数据表。",
+        WidgetCatalogId::SplashScreen => "平滑过渡进入主应用外壳的启动闪屏窗口宿主。",
+        WidgetCatalogId::ExpressionNumberBox => "支持内联算术表达式求值与边界约束的增强数字框。",
+        WidgetCatalogId::LiveChartsSuite => "覆盖直角、极坐标与饼环形态的交互式图表套件。",
+        WidgetCatalogId::ShortcutKeyVisual => "Win11 PowerToys 风格的快捷键按键帽视觉展示控件。",
     }
 }
 
@@ -1654,6 +1738,24 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::TokenView => "令牌 标签 胶囊 token view chip",
         WidgetCatalogId::ImageEx => "增强 图像 缓存 淡入 image ex",
         WidgetCatalogId::TileControl => "平铺 背景 视差 tile control",
+        WidgetCatalogId::Growl => "通知 卡片 堆叠 growl toast devwinui",
+        WidgetCatalogId::Shield => "徽章 状态 标签 shield badge devwinui",
+        WidgetCatalogId::StepBarWizard => "步骤 向导 step bar morphing wizard devwinui",
+        WidgetCatalogId::CheckBoxWithDescription => {
+            "复选框 说明 描述 checkbox with description devwinui"
+        }
+        WidgetCatalogId::FlipSide => "翻转 双面 卡片 flip side 3d devwinui",
+        WidgetCatalogId::AnalogClock => "时钟 表盘 指针 analog clock devwinui",
+        WidgetCatalogId::Magnifier => "放大镜 像素 检视 magnifier loupe devwinui",
+        WidgetCatalogId::ExcelColumnFilterTable => {
+            "数据表 列筛选 排序 excel column filter table winui tableview"
+        }
+        WidgetCatalogId::SplashScreen => "启动 闪屏 画面 splash screen winuiex",
+        WidgetCatalogId::ExpressionNumberBox => {
+            "表达式 数字 算术 计算 expression number box winuiex"
+        }
+        WidgetCatalogId::LiveChartsSuite => "图表 饼图 极坐标 livecharts suite chart",
+        WidgetCatalogId::ShortcutKeyVisual => "快捷键 按键帽 keycap shortcut key visual powertoys",
     }
 }
 

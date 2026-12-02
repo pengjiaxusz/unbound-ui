@@ -352,6 +352,18 @@ define_widget_catalog! {
         token_view,
         image_ex,
         tile_control,
+        growl,
+        shield,
+        step_bar_wizard,
+        checkbox_with_description,
+        flip_side,
+        analog_clock,
+        magnifier,
+        excel_column_filter_table,
+        splash_screen,
+        expression_number_box,
+        livecharts_suite,
+        shortcut_key_visual,
         grid_panel,
         canvas_panel,
         relative_panel,
@@ -607,6 +619,18 @@ define_widget_catalog! {
         TokenView => token_view,
         ImageEx => image_ex,
         TileControl => tile_control,
+        Growl => growl,
+        Shield => shield,
+        StepBarWizard => step_bar_wizard,
+        CheckBoxWithDescription => checkbox_with_description,
+        FlipSide => flip_side,
+        AnalogClock => analog_clock,
+        Magnifier => magnifier,
+        ExcelColumnFilterTable => excel_column_filter_table,
+        SplashScreen => splash_screen,
+        ExpressionNumberBox => expression_number_box,
+        LiveChartsSuite => livecharts_suite,
+        ShortcutKeyVisual => shortcut_key_visual,
     ],
 }
 
@@ -778,6 +802,34 @@ pub use tile_control::{emit_tile_control, emit_tile_control_with_shaper, TileCon
 pub use token_view::{emit_token_view, emit_token_view_with_shaper, TokenViewDesc};
 pub use uniform_grid_layout::{
     emit_uniform_grid_layout, emit_uniform_grid_layout_with_shaper, UniformGridLayoutDesc,
+};
+
+pub use analog_clock::{emit_analog_clock, emit_analog_clock_with_shaper, AnalogClockDesc};
+pub use checkbox_with_description::{
+    emit_checkbox_with_description, emit_checkbox_with_description_with_shaper,
+    CheckBoxWithDescriptionDesc,
+};
+pub use excel_column_filter_table::{
+    emit_excel_column_filter_table, emit_excel_column_filter_table_with_shaper,
+    ExcelColumnFilterTableDesc, ExcelFilterColumn,
+};
+pub use expression_number_box::{
+    emit_expression_number_box, emit_expression_number_box_with_shaper, eval_simple_expression,
+    ExpressionNumberBoxDesc,
+};
+pub use flip_side::{emit_flip_side, emit_flip_side_with_shaper, FlipSideDesc};
+pub use growl::{emit_growl, emit_growl_with_shaper, GrowlDesc, GrowlSeverity};
+pub use livecharts_suite::{
+    emit_livecharts_suite, emit_livecharts_suite_with_shaper, LiveChartKind, LiveChartsSuiteDesc,
+};
+pub use magnifier::{emit_magnifier, emit_magnifier_with_shaper, MagnifierDesc};
+pub use shield::{emit_shield, emit_shield_with_shaper, ShieldDesc};
+pub use shortcut_key_visual::{
+    emit_shortcut_key_visual, emit_shortcut_key_visual_with_shaper, ShortcutKeyVisualDesc,
+};
+pub use splash_screen::{emit_splash_screen, emit_splash_screen_with_shaper, SplashScreenDesc};
+pub use step_bar_wizard::{
+    emit_step_bar_wizard, emit_step_bar_wizard_with_shaper, StepBarWizardDesc,
 };
 
 pub use markdown_text_block::{

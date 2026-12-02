@@ -9,20 +9,20 @@
 | 维度 | `ControlClass` | 数量 | 说明 |
 | --- | --- | --- | --- |
 | **已实现 · WinUI 3 官方基准对齐控件** | `Baseline` | **110** | 已实现真实发射器并纳入 `WidgetCatalogId`，直接参与 1:1 像素差分（含 1 项内部原语） |
-| **已实现 · 社区生态扩展控件** | `Community` | **60** | 对应 Windows Community Toolkit 与主流开源社区库扩展组件（含 `SettingsCard` / `SettingsExpander`） |
+| **已实现 · 社区生态扩展控件** | `Community` | **72** | 对应 Windows Community Toolkit 与主流开源社区库扩展组件（含 `SettingsCard` / `SettingsExpander`） |
 | **已实现 · Unbound 自有独有控件** | `Exclusive` | **45** | WinUI 3 无对应物，面向节点图、时间轴、代码/终端与数据工作台的自有组件 |
-| **已实现小计（`WidgetCatalogId`）** | — | **215** | 全部受 `Stable Shape` 探针与 100% 展台发射器覆盖率门禁约束 |
-| **未实现 · 生态规划路线图（`ControlRoadmap`）** | `Baseline` / `Community` | **12** | T1: 0 / T2: 0 / T3: 12，在 `apps/showcase` 以虚线占位呈现 |
-| **生态总计** | — | **227** | 已实现 (215) + 规划中 (12) |
+| **已实现小计（`WidgetCatalogId`）** | — | **227** | 全部受 `Stable Shape` 探针与 100% 展台发射器覆盖率门禁约束 |
+| **未实现 · 生态规划路线图（`ControlRoadmap`）** | `Baseline` / `Community` | **0** | T1: 0 / T2: 0 / T3: 0，在 `apps/showcase` 以虚线占位呈现 |
+| **生态总计** | — | **227** | 已实现 (227) + 规划中 (0) |
 
 ## 二、按真机对照覆盖边界（`ParityCoverage`）汇总
 
 | `ParityCoverage` | 显示标签 | Baseline | Community | Exclusive | 合计 | 真机对照资格 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ReferenceBacked` | Reference-Backed | 98 | 41 | 0 | **139** | 纳入 1:1 真机差分 | 具备真实 WinUI 3 / 社区 8.x NuGet 真机参考宿主配方 |
-| `NoUpstreamWinUi3Package` | No Upstream WinUI 3 Package | 5 | 14 | 0 | **19** | 不纳入 1:1 差分 | 停留在 UWP 7.x 或无原生 WinUI 3 对应包，严禁手写假人凑对照 |
+| `NoUpstreamWinUi3Package` | No Upstream WinUI 3 Package | 5 | 25 | 0 | **30** | 不纳入 1:1 差分 | 停留在 UWP 7.x 或无原生 WinUI 3 对应包，严禁手写假人凑对照 |
 | `InternalPrimitive` | Internal Primitive | 2 | 3 | 0 | **5** | 不纳入 1:1 差分 | 行级或内部合成原语，由上层完整控件承担真机对照 |
-| `HostOrHardwareDependent` | Host or Hardware Dependent | 5 | 2 | 0 | **7** | 不纳入 1:1 差分 | 依赖外部进程、硬件流或顶层 OS 窗口宿主，无法静态离屏截图，走契约与结构单测 |
+| `HostOrHardwareDependent` | Host or Hardware Dependent | 5 | 3 | 0 | **8** | 不纳入 1:1 差分 | 依赖外部进程、硬件流或顶层 OS 窗口宿主，无法静态离屏截图，走契约与结构单测 |
 | `ExclusiveNative` | Exclusive Native | 0 | 0 | 45 | **45** | 不纳入 1:1 差分 | Unbound 自有独有控件，WinUI 3 无对应物，走 Fluent 规律巡检 |
 
 ## 三、按具体出处项目（`ControlOrigin`）汇总
@@ -31,29 +31,29 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | `WinUi3Official` | Microsoft WinUI 3 | `Baseline` | 110 | 0 | 110 | [Link](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/) |
 | `WindowsCommunityToolkit` | Windows Community Toolkit | `Community` | 60 | 0 | 60 | [Link](https://github.com/CommunityToolkit/Windows) |
-| `DevWinUI` | DevWinUI | `Community` | 0 | 7 | 7 | [Link](https://github.com/ghost1372/DevWinUI) |
-| `WinUITableView` | WinUI.TableView | `Community` | 0 | 1 | 1 | [Link](https://github.com/w-ahmad/WinUI.TableView) |
-| `WinUIEx` | WinUIEx | `Community` | 0 | 2 | 2 | [Link](https://github.com/dotMorten/Winuiex) |
-| `LiveCharts2` | LiveCharts2 | `Community` | 0 | 1 | 1 | [Link](https://livecharts.dev/docs/winui/2.0.0-rc1/Overview.Installation) |
-| `PowerToys` | PowerToys | `Community` | 0 | 1 | 1 | [Link](https://github.com/microsoft/PowerToys) |
+| `DevWinUI` | DevWinUI | `Community` | 7 | 0 | 7 | [Link](https://github.com/ghost1372/DevWinUI) |
+| `WinUITableView` | WinUI.TableView | `Community` | 1 | 0 | 1 | [Link](https://github.com/w-ahmad/WinUI.TableView) |
+| `WinUIEx` | WinUIEx | `Community` | 2 | 0 | 2 | [Link](https://github.com/dotMorten/Winuiex) |
+| `LiveCharts2` | LiveCharts2 | `Community` | 1 | 0 | 1 | [Link](https://livecharts.dev/docs/winui/2.0.0-rc1/Overview.Installation) |
+| `PowerToys` | PowerToys | `Community` | 1 | 0 | 1 | [Link](https://github.com/microsoft/PowerToys) |
 | `UnboundNative` | Unbound Native | `Exclusive` | 45 | 0 | 45 | [Link](https://github.com/pengjiaxusz/unbound-ui) |
 
 ## 四、按功能分类（`ControlCategory`）汇总
 
 | `ControlCategory` | 英文标签 | 已实现 | 规划中 | 合计 |
 | --- | --- | --- | --- | --- |
-| `BasicInput` | Basic Input | 25 | 2 | 27 |
-| `TextAndForm` | Text & Form | 24 | 1 | 25 |
-| `DateAndTime` | Date & Time | 5 | 1 | 6 |
-| `CollectionsAndData` | Collections & Data | 26 | 2 | 28 |
-| `LayoutAndContainers` | Layout & Containers | 41 | 1 | 42 |
-| `Navigation` | Navigation | 9 | 1 | 10 |
+| `BasicInput` | Basic Input | 27 | 0 | 27 |
+| `TextAndForm` | Text & Form | 25 | 0 | 25 |
+| `DateAndTime` | Date & Time | 6 | 0 | 6 |
+| `CollectionsAndData` | Collections & Data | 28 | 0 | 28 |
+| `LayoutAndContainers` | Layout & Containers | 42 | 0 | 42 |
+| `Navigation` | Navigation | 10 | 0 | 10 |
 | `MenusAndToolbars` | Menus & Toolbars | 15 | 0 | 15 |
-| `DialogsAndOverlays` | Dialogs & Overlays | 15 | 2 | 17 |
-| `StatusMediaAndScrolling` | Status, Media & Scrolling | 38 | 1 | 39 |
-| `CanvasGraphAndDevTools` | Canvas, Graph & DevTools | 17 | 1 | 18 |
+| `DialogsAndOverlays` | Dialogs & Overlays | 17 | 0 | 17 |
+| `StatusMediaAndScrolling` | Status, Media & Scrolling | 39 | 0 | 39 |
+| `CanvasGraphAndDevTools` | Canvas, Graph & DevTools | 18 | 0 | 18 |
 
-## 五、已实现控件清单（`WidgetCatalogId` · 共 215 项）
+## 五、已实现控件清单（`WidgetCatalogId` · 共 227 项）
 
 ### 5.1 WinUI 3 官方基准对齐控件（Baseline）（110 项）
 
@@ -170,7 +170,7 @@
 | `TableViewWasdk` | TableView (WASDK Experimental) | `Collections & Data` | `Microsoft WinUI 3` | `NoUpstreamWinUi3Package` | `table_view_wasdk.rs` |
 | `ChartWasdk` | Chart (WASDK Experimental) | `Collections & Data` | `Microsoft WinUI 3` | `NoUpstreamWinUi3Package` | `chart_wasdk.rs` |
 
-### 5.2 社区生态扩展控件（Community）（60 项）
+### 5.2 社区生态扩展控件（Community）（72 项）
 
 | `WidgetCatalogId` | 规范名 | `ControlCategory` | `ControlOrigin` | `ParityCoverage` | 源码模块 |
 | --- | --- | --- | --- | --- | --- |
@@ -234,6 +234,18 @@
 | `TokenView` | TokenView | `Basic Input` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `token_view.rs` |
 | `ImageEx` | ImageEx | `Status, Media & Scrolling` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `image_ex.rs` |
 | `TileControl` | TileControl | `Status, Media & Scrolling` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `tile_control.rs` |
+| `Growl` | Growl | `Dialogs & Overlays` | `DevWinUI` | `NoUpstreamWinUi3Package` | `growl.rs` |
+| `Shield` | Shield | `Status, Media & Scrolling` | `DevWinUI` | `NoUpstreamWinUi3Package` | `shield.rs` |
+| `StepBarWizard` | StepBar / MorphingWizard | `Navigation` | `DevWinUI` | `NoUpstreamWinUi3Package` | `step_bar_wizard.rs` |
+| `CheckBoxWithDescription` | CheckBoxWithDescription | `Basic Input` | `DevWinUI` | `NoUpstreamWinUi3Package` | `checkbox_with_description.rs` |
+| `FlipSide` | FlipSide | `Layout & Containers` | `DevWinUI` | `NoUpstreamWinUi3Package` | `flip_side.rs` |
+| `AnalogClock` | AnalogClock | `Date & Time` | `DevWinUI` | `NoUpstreamWinUi3Package` | `analog_clock.rs` |
+| `Magnifier` | Magnifier | `Canvas, Graph & DevTools` | `DevWinUI` | `NoUpstreamWinUi3Package` | `magnifier.rs` |
+| `ExcelColumnFilterTable` | ExcelColumnFilterTable | `Collections & Data` | `WinUI.TableView` | `NoUpstreamWinUi3Package` | `excel_column_filter_table.rs` |
+| `SplashScreen` | SplashScreen | `Dialogs & Overlays` | `WinUIEx` | `HostOrHardwareDependent` | `splash_screen.rs` |
+| `ExpressionNumberBox` | ExpressionNumberBox | `Text & Form` | `WinUIEx` | `NoUpstreamWinUi3Package` | `expression_number_box.rs` |
+| `LiveChartsSuite` | Cartesian / Polar / Pie Chart Suite | `Collections & Data` | `LiveCharts2` | `NoUpstreamWinUi3Package` | `livecharts_suite.rs` |
+| `ShortcutKeyVisual` | ShortcutControl / KeyVisual | `Basic Input` | `PowerToys` | `NoUpstreamWinUi3Package` | `shortcut_key_visual.rs` |
 
 ### 5.3 Unbound 自有独有控件（Exclusive）（45 项）
 
@@ -285,7 +297,7 @@
 | `Watermark` | Watermark | `Layout & Containers` | `Unbound Native` | `ExclusiveNative` | `watermark.rs` |
 | `Viewport3D` | Viewport3D | `Canvas, Graph & DevTools` | `Unbound Native` | `ExclusiveNative` | `viewport_3d.rs` |
 
-## 六、未实现生态扩充路线图（`ControlRoadmap` · 共 12 项）
+## 六、未实现生态扩充路线图（`ControlRoadmap` · 共 0 项）
 
 ### 6.1 T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件（0 项）
 
@@ -297,20 +309,8 @@
 | ID | 规范名 | `ControlOrigin` | `ControlCategory` | 梯队 | 目标定位 |
 | --- | --- | --- | --- | --- | --- |
 
-### 6.3 T3 · 主流开源社区项目标杆控件（12 项）
+### 6.3 T3 · 主流开源社区项目标杆控件（0 项）
 
 | ID | 规范名 | `ControlOrigin` | `ControlCategory` | 梯队 | 目标定位 |
 | --- | --- | --- | --- | --- | --- |
-| `growl` | **Growl** | `DevWinUI` | `Dialogs & Overlays` | `T3` | Stackable corner notification cards with auto-dismiss timers and inline actions. |
-| `shield` | **Shield** | `DevWinUI` | `Status, Media & Scrolling` | `T3` | Two-segment Shields.io-style status badge with label and semantic value. |
-| `step-bar-wizard` | **StepBar / MorphingWizard** | `DevWinUI` | `Navigation` | `T3` | Horizontal or vertical step indicator paired with animated multi-step wizard container. |
-| `checkbox-with-description` | **CheckBoxWithDescription** | `DevWinUI` | `Basic Input` | `T3` | CheckBox pairing primary label with secondary descriptive text for settings pages. |
-| `flip-side` | **FlipSide** | `DevWinUI` | `Layout & Containers` | `T3` | Two-sided card container with smooth front-to-back 3D flip transition. |
-| `analog-clock` | **AnalogClock** | `DevWinUI` | `Date & Time` | `T3` | Fluent-styled analog clock face with hour, minute, and second hands. |
-| `magnifier` | **Magnifier** | `DevWinUI` | `Canvas, Graph & DevTools` | `T3` | Local pixel zoom loupe inspector for design and debugging workflows. |
-| `excel-column-filter-table` | **ExcelColumnFilterTable** | `WinUI.TableView` | `Collections & Data` | `T3` | Data table with Excel-like column header multi-select filters, tri-state sort, and export. |
-| `splash-screen` | **SplashScreen** | `WinUIEx` | `Dialogs & Overlays` | `T3` | Smooth startup splash window host transitioning into the main application shell. |
-| `expression-number-box` | **ExpressionNumberBox** | `WinUIEx` | `Text & Form` | `T3` | Enhanced numeric input evaluating inline arithmetic expressions with typed bounds. |
-| `livecharts-suite` | **Cartesian / Polar / Pie Chart Suite** | `LiveCharts2` | `Collections & Data` | `T3` | Area, scatter, pie, donut, and radar chart suite with interactive crosshair tooltips. |
-| `shortcut-control-key-visual` | **ShortcutControl / KeyVisual** | `PowerToys` | `Basic Input` | `T3` | Win11 PowerToys-style keycap visual display distinct from recording HotkeyInput. |
 

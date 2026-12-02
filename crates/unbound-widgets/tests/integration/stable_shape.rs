@@ -191,6 +191,18 @@ const INERT_BY_DESIGN: &[WidgetCatalogId] = &[
     WidgetCatalogId::TokenView,
     WidgetCatalogId::ImageEx,
     WidgetCatalogId::TileControl,
+    WidgetCatalogId::Growl,
+    WidgetCatalogId::Shield,
+    WidgetCatalogId::StepBarWizard,
+    WidgetCatalogId::CheckBoxWithDescription,
+    WidgetCatalogId::FlipSide,
+    WidgetCatalogId::AnalogClock,
+    WidgetCatalogId::Magnifier,
+    WidgetCatalogId::ExcelColumnFilterTable,
+    WidgetCatalogId::SplashScreen,
+    WidgetCatalogId::ExpressionNumberBox,
+    WidgetCatalogId::LiveChartsSuite,
+    WidgetCatalogId::ShortcutKeyVisual,
 ];
 
 /// 在测试 crate 中镜像的编译期门禁：无通配符的详尽 `match`。
@@ -413,6 +425,18 @@ fn component_name(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::TokenView => "token_view",
         WidgetCatalogId::ImageEx => "image_ex",
         WidgetCatalogId::TileControl => "tile_control",
+        WidgetCatalogId::Growl => "growl",
+        WidgetCatalogId::Shield => "shield",
+        WidgetCatalogId::StepBarWizard => "step_bar_wizard",
+        WidgetCatalogId::CheckBoxWithDescription => "checkbox_with_description",
+        WidgetCatalogId::FlipSide => "flip_side",
+        WidgetCatalogId::AnalogClock => "analog_clock",
+        WidgetCatalogId::Magnifier => "magnifier",
+        WidgetCatalogId::ExcelColumnFilterTable => "excel_column_filter_table",
+        WidgetCatalogId::SplashScreen => "splash_screen",
+        WidgetCatalogId::ExpressionNumberBox => "expression_number_box",
+        WidgetCatalogId::LiveChartsSuite => "livecharts_suite",
+        WidgetCatalogId::ShortcutKeyVisual => "shortcut_key_visual",
     }
 }
 
@@ -491,7 +515,7 @@ fn the_probe_covers_every_component() {
     );
     // 控件目录的条目数：这个数字是门禁——新增控件必须同步更新，
     // 否则「每个控件都被探针覆盖」这句话就不再成立。
-    assert_eq!(WidgetCatalogId::COUNT, 215);
+    assert_eq!(WidgetCatalogId::COUNT, 227);
 }
 
 #[test]
