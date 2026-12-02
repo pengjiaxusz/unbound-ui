@@ -788,10 +788,10 @@ pub use image::{
 };
 pub use masonry::{emit_masonry, AspectRatioBoxDesc, MasonryDesc, MasonryItem};
 pub use menu::{
-    emit_menu, emit_menu_with_rows, menu_item_node, MenuDesc, MenuItem, MenuItemRenderRow,
-    MenuState, MenuWidget, CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY,
-    MENU_BACKDROP_BLUR, MENU_ICON_SIZE, MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING,
-    MENU_RADIUS, MENU_SEPARATOR_HEIGHT,
+    emit_menu, emit_menu_with_rows, measure_menu_width, menu_item_node, place_submenu_rect,
+    submenu_panel_node, MenuDesc, MenuItem, MenuItemRenderRow, MenuState, MenuWidget,
+    CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY, MENU_BACKDROP_BLUR, MENU_ICON_SIZE,
+    MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_RADIUS, MENU_SEPARATOR_HEIGHT,
 };
 pub use menubar::{
     emit_menubar, emit_menubar_item, reduce_menubar_key, MenuBarDesc, MenuBarItem, MenuBarKey,
@@ -876,14 +876,14 @@ pub use scroll::{
     emit_scrollbar, scrollbar_thumb_node, scrollbar_track_node,
     synthesize_scrollable_area_scrollbars, update_virtual_list, AnchoredZoomStep, AutoScrollAxes,
     AutoScrollDirection, OverscrollBehavior, ScrollAxis, ScrollBarDesc, ScrollBarOutput,
-    ScrollBarVisibility, ScrollPointerEvent, ScrollState, ScrollViewDesc, ScrollViewOutput,
-    ScrollViewWidget, ScrollableArea, ScrollbarAxis, SmoothWheel2D, SmoothWheelConfig,
-    SmoothWheelHandler, VirtualWindow, AUTO_SCROLL_ANCHOR_RADIUS, AUTO_SCROLL_DEADZONE_RADIUS,
-    AUTO_SCROLL_DRAG_THRESHOLD, AUTO_SCROLL_MAX_SPEED, DEFAULT_SMOOTH_WHEEL_EPSILON,
-    DEFAULT_SMOOTH_WHEEL_OMEGA, SCROLLBAR_EDGE_INSET, SCROLLBAR_EXPANDED_OPACITY,
-    SCROLLBAR_HORIZONTAL_THUMB_HIT_MASK, SCROLLBAR_HORIZONTAL_TRACK_HIT_MASK,
-    SCROLLBAR_IDLE_OPACITY, SCROLLBAR_THUMB_IDLE_WIDTH, SCROLLBAR_THUMB_WIDTH,
-    SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_VERTICAL_THUMB_HIT_MASK,
+    ScrollBarStyle, ScrollBarVisibility, ScrollPointerEvent, ScrollState, ScrollViewDesc,
+    ScrollViewOutput, ScrollViewWidget, ScrollableArea, ScrollbarAxis, SmoothWheel2D,
+    SmoothWheelConfig, SmoothWheelHandler, VirtualWindow, AUTO_SCROLL_ANCHOR_RADIUS,
+    AUTO_SCROLL_DEADZONE_RADIUS, AUTO_SCROLL_DRAG_THRESHOLD, AUTO_SCROLL_MAX_SPEED,
+    DEFAULT_SMOOTH_WHEEL_EPSILON, DEFAULT_SMOOTH_WHEEL_OMEGA, SCROLLBAR_EDGE_INSET,
+    SCROLLBAR_EXPANDED_OPACITY, SCROLLBAR_HORIZONTAL_THUMB_HIT_MASK,
+    SCROLLBAR_HORIZONTAL_TRACK_HIT_MASK, SCROLLBAR_IDLE_OPACITY, SCROLLBAR_THUMB_IDLE_WIDTH,
+    SCROLLBAR_THUMB_WIDTH, SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_VERTICAL_THUMB_HIT_MASK,
     SCROLLBAR_VERTICAL_TRACK_HIT_MASK, SCROLLBAR_WIDTH,
 };
 pub use segmented::{SegmentedDesc, SegmentedTokens};

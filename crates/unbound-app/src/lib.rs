@@ -807,6 +807,13 @@ pub enum AppEvent {
         /// 被关闭的浮层节点键。
         node: u64,
     },
+    /// 上下文菜单（含级联子菜单）叶子项被点击激活。
+    ContextMenuAction {
+        /// 调用 `ViewBuilder::context_menu` 时传入的有效菜单键。
+        menu: u64,
+        /// 从根菜单到被激活叶子项的索引路径（顶层项长度为 1，子菜单项长度 >= 2）。
+        path: Vec<usize>,
+    },
     /// 托管系统托盘交互与生命周期事件。
     Tray(unbound_platform::TrayEvent),
 }
@@ -830,6 +837,7 @@ impl AppEvent {
             | AppEvent::NodePointerEnter { node, .. }
             | AppEvent::NodePointerMove { node, .. }
             | AppEvent::NodePointerLeave { node } => Some(*node),
+            AppEvent::ContextMenuAction { menu, .. } => Some(*menu),
             _ => None,
         }
     }
@@ -1025,8 +1033,10 @@ pub struct AppContext {
     tab_add_requests: Rc<RefCell<FxHashSet<u64>>>,
     /// 各标签栏最近一次右键命中的具体标签目标（索引与 ID）。
     tab_context_targets: Rc<RefCell<FxHashMap<u64, TabHitTarget>>>,
-    /// 各上下文菜单待消费的最近一次左键点击激活项索引（按 `ViewBuilder::context_menu` 的 `key` 索引）。
-    context_menu_activated: Rc<RefCell<FxHashMap<u64, usize>>>,
+    /// 各上下文菜单待消费的最近一次左键点击激活项路径（按 `ViewBuilder::context_menu` 的 `key` 索引）。
+    context_menu_activated: Rc<RefCell<FxHashMap<u64, Vec<usize>>>>,
+    /// 最近一帧已注册的可滚动区域快照（供 `is_scrollbar_hovered` / `scrollbar_*_rect` 查询）。
+    scroll_areas: Rc<RefCell<Vec<unbound_widgets::ScrollableArea>>>,
     /// Platform identifier of the host window owning this runtime.
     window_id: unbound_platform::WindowId,
     /// 宿主窗口在屏幕物理坐标系中的外框矩形。
@@ -1118,6 +1128,7 @@ impl AppContext {
             tab_add_requests: Rc::new(RefCell::new(FxHashSet::default())),
             tab_context_targets: Rc::new(RefCell::new(FxHashMap::default())),
             context_menu_activated: Rc::new(RefCell::new(FxHashMap::default())),
+            scroll_areas: Rc::new(RefCell::new(Vec::new())),
             window_id: unbound_platform::WindowId(0),
             window_outer_bounds: unbound_platform::ScreenRect::new(
                 0,
@@ -1184,6 +1195,38 @@ impl AppContext {
             .borrow()
             .get::<unbound_widgets::ScrollState>(area_id)
             .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
+    }
+
+    /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
+    #[must_use]
+    pub fn is_scrollbar_hovered(&self, key: u64) -> bool {
+        let areas = self.scroll_areas.borrow();
+        let store = self.widget_state.borrow();
+        scrollbar_is_hovered(&areas, &store, self.hovered, self.pointer, key)
+    }
+
+    /// 查询指定滚动区域在给定坐标轴上的可见滚动条轨道矩形（隐藏或未溢出时返回 `None`）。
+    #[must_use]
+    pub fn scrollbar_track_rect(
+        &self,
+        key: u64,
+        axis: unbound_widgets::ScrollbarAxis,
+    ) -> Option<Rect> {
+        let areas = self.scroll_areas.borrow();
+        let store = self.widget_state.borrow();
+        scrollbar_track_rect_for(&areas, &store, key, axis)
+    }
+
+    /// 查询指定滚动区域在给定坐标轴上的可见滚动条滑块命中矩形（隐藏或未溢出时返回 `None`）。
+    #[must_use]
+    pub fn scrollbar_thumb_rect(
+        &self,
+        key: u64,
+        axis: unbound_widgets::ScrollbarAxis,
+    ) -> Option<Rect> {
+        let areas = self.scroll_areas.borrow();
+        let store = self.widget_state.borrow();
+        scrollbar_thumb_rect_for(&areas, &store, key, axis)
     }
 
     /// 立即将指定 `ScrollableArea` 跳转至目标绝对偏移（运行时自动按当前边界夹紧）。
@@ -1521,11 +1564,20 @@ impl AppContext {
     /// 取出并消费指定上下文菜单（按传给 `ViewBuilder::context_menu` 的 `key` 索引）
     /// 最近一次被用户左键点击激活的菜单项索引。
     pub fn take_context_menu_activated(&self, key: u64) -> Option<usize> {
+        self.context_menu_activated
+            .borrow_mut()
+            .remove(&key)
+            .and_then(|path| path.last().copied())
+    }
+
+    /// 取出并消费指定上下文菜单最近一次左键点击激活的完整索引路径（支持级联子菜单）。
+    #[must_use]
+    pub fn take_context_menu_activated_path(&self, key: u64) -> Option<Vec<usize>> {
         self.context_menu_activated.borrow_mut().remove(&key)
     }
 
-    pub(crate) fn record_context_menu_activated(&self, key: u64, index: usize) {
-        self.context_menu_activated.borrow_mut().insert(key, index);
+    pub(crate) fn record_context_menu_activated_path(&self, key: u64, path: Vec<usize>) {
+        self.context_menu_activated.borrow_mut().insert(key, path);
     }
 
     /// 读取指定 `HotkeyInputDesc` 控件键已录制的快捷键字符串。
@@ -3103,6 +3155,8 @@ pub enum WidgetSpec {
         scroll_key: u64,
         content_node: NodeId,
         vertical: bool,
+        scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
+        scrollbar_style: unbound_widgets::ScrollBarStyle,
     },
     /// 关闭滚动裁剪与平移作用域。
     ScrollScopeEnd,
@@ -3386,6 +3440,8 @@ pub struct ViewBuilder<'a> {
     parent: NodeId,
     pending: &'a mut Vec<PendingWidget>,
     widget_state: Rc<RefCell<WidgetStateStore>>,
+    scroll_areas: Rc<RefCell<Vec<unbound_widgets::ScrollableArea>>>,
+    pointer: Vec2,
     i18n: Rc<RefCell<I18nBundle>>,
     node_keys: &'a mut FxHashMap<u64, NodeId>,
     seen_keys: &'a mut FxHashSet<u64>,
@@ -3554,6 +3610,59 @@ impl<'a> ViewBuilder<'a> {
             .borrow()
             .get::<unbound_widgets::ScrollState>(effective_key)
             .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
+    }
+
+    /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
+    #[must_use]
+    pub fn is_scrollbar_hovered(&self, key: u64) -> bool {
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
+        };
+        let areas = self.scroll_areas.borrow();
+        let store = self.widget_state.borrow();
+        scrollbar_is_hovered(
+            &areas,
+            &store,
+            self.ctx.hovered,
+            self.pointer,
+            effective_key,
+        )
+    }
+
+    /// 查询指定滚动区域在给定坐标轴上的可见滚动条轨道矩形（隐藏或未溢出时返回 `None`）。
+    #[must_use]
+    pub fn scrollbar_track_rect(
+        &self,
+        key: u64,
+        axis: unbound_widgets::ScrollbarAxis,
+    ) -> Option<Rect> {
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
+        };
+        let areas = self.scroll_areas.borrow();
+        let store = self.widget_state.borrow();
+        scrollbar_track_rect_for(&areas, &store, effective_key, axis)
+    }
+
+    /// 查询指定滚动区域在给定坐标轴上的可见滚动条滑块命中矩形（隐藏或未溢出时返回 `None`）。
+    #[must_use]
+    pub fn scrollbar_thumb_rect(
+        &self,
+        key: u64,
+        axis: unbound_widgets::ScrollbarAxis,
+    ) -> Option<Rect> {
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
+        };
+        let areas = self.scroll_areas.borrow();
+        let store = self.widget_state.borrow();
+        scrollbar_thumb_rect_for(&areas, &store, effective_key, axis)
     }
 
     pub fn register_scroll_area(&mut self, mut area: unbound_widgets::ScrollableArea) {
@@ -5587,6 +5696,8 @@ impl<'a> ViewBuilder<'a> {
                 scroll_key: effective_key,
                 content_node,
                 vertical: true,
+                scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
+                scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
             },
             z_base: self.z_base,
         });
@@ -5714,6 +5825,8 @@ impl<'a> ViewBuilder<'a> {
                 scroll_key: effective_key,
                 content_node,
                 vertical: true,
+                scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
+                scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
             },
             z_base: self.z_base,
         });
@@ -6174,8 +6287,28 @@ impl<'a> ViewBuilder<'a> {
     pub fn scroll_view_with(
         &mut self,
         key: u64,
+        desc: RawNodeDesc,
+        vertical: bool,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.scroll_view_with_visibility(
+            key,
+            desc,
+            vertical,
+            unbound_widgets::ScrollBarVisibility::Auto,
+            unbound_widgets::ScrollBarStyle::DEFAULT,
+            build,
+        )
+    }
+
+    /// 使用自定义布局描述符、滚动条可见性策略与人机厚度样式声明滚动视图容器。
+    pub fn scroll_view_with_visibility(
+        &mut self,
+        key: u64,
         mut desc: RawNodeDesc,
         vertical: bool,
+        scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
+        scrollbar_style: unbound_widgets::ScrollBarStyle,
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
         if vertical {
@@ -6210,6 +6343,8 @@ impl<'a> ViewBuilder<'a> {
                 scroll_key: effective_key,
                 content_node,
                 vertical,
+                scrollbar_visibility,
+                scrollbar_style,
             },
             z_base: self.z_base,
         });
@@ -7319,14 +7454,26 @@ pub struct FrameReport {
     pub bc7_ops: Vec<Bc7GpuOp>,
 }
 
-/// 单帧已挂载上下文菜单的点击反解条目。
+/// 单层已展开上下文菜单面板的布局与交互反解快照。
+struct ActiveContextMenuLevel {
+    /// 当前层级面板的节点键（根层为 `widget_key`，子菜单层为 `submenu_panel_node`）。
+    panel_key: u64,
+    /// 从根菜单到达当前层级的父项索引路径（根层为空）。
+    path: Vec<usize>,
+    /// 当前层级面板在视口中的实际矩形。
+    rect: Rect,
+    /// 当前层级每项的状态：`(selectable, has_submenu)`。
+    items: Vec<(bool, bool)>,
+}
+
+/// 单帧已挂载上下文菜单（含级联子菜单链）的交互与点击反解条目。
 struct ActiveContextMenu {
     /// 调用 `ViewBuilder::context_menu` 时传入的有效键（经 `scoped_key` 作用域混合）。
     owner_key: u64,
-    /// 实际发射菜单控件的节点键（`entry.key`）。
-    widget_key: u64,
-    /// 每项是否可选（非分隔线且非禁用）。
-    selectable: Vec<bool>,
+    /// 当前展开的级联子菜单路径（支持多级嵌套）。
+    open_submenu_path: Vec<usize>,
+    /// 所有已展开层级的面板快照（索引 0 为根菜单，索引 `d` 为第 `d` 级子菜单）。
+    levels: Vec<ActiveContextMenuLevel>,
 }
 
 /// 负责事件归约与场景 diff 的应用运行时。
@@ -7439,8 +7586,10 @@ pub struct AppRuntime<A: Application> {
     form_bindings: FormBindingStore,
     registered_selects: Vec<(u64, unbound_widgets::SelectDesc)>,
     active_select_popups: Vec<ActiveSelectPopup>,
-    /// 本帧已挂载的上下文菜单项可选表，用于将 `menu_item_node` 点击回传至宿主菜单键。
+    /// 本帧已挂载的上下文菜单项与级联子菜单面板表，用于悬停展开与点击反解。
     active_context_menus: Vec<ActiveContextMenu>,
+    /// 跨帧持久化的上下文菜单级联子菜单展开路径（按 `owner_key` 索引）。
+    context_menu_submenu_paths: FxHashMap<u64, Vec<usize>>,
     /// 主窗口客户区左上角在屏幕物理坐标系中的位置，用于换算越界原生弹出窗矩形。
     window_screen_origin: (i32, i32),
     /// 最近一次已派发的窗口外框位置，用于对高频移动事件去重。
@@ -7572,6 +7721,7 @@ impl<A: Application> AppRuntime<A> {
             registered_selects: Vec::new(),
             active_select_popups: Vec::new(),
             active_context_menus: Vec::new(),
+            context_menu_submenu_paths: FxHashMap::default(),
             window_screen_origin: (0, 0),
             last_moved_pos: None,
             window_owner_id: unbound_platform::WindowId(0),
@@ -8295,6 +8445,62 @@ impl<A: Application> AppRuntime<A> {
             })
     }
 
+    /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
+    #[must_use]
+    pub fn is_scrollbar_hovered(&self, key: u64) -> bool {
+        let store = self.widget_state.borrow();
+        scrollbar_is_hovered(
+            &self.scroll_areas,
+            &store,
+            self.ctx.hovered,
+            self.ctx.pointer,
+            key,
+        )
+    }
+
+    /// 查询指定滚动区域在给定坐标轴上的可见滚动条轨道矩形（隐藏或未溢出时返回 `None`）。
+    #[must_use]
+    pub fn scrollbar_track_rect(
+        &self,
+        key: u64,
+        axis: unbound_widgets::ScrollbarAxis,
+    ) -> Option<Rect> {
+        let store = self.widget_state.borrow();
+        scrollbar_track_rect_for(&self.scroll_areas, &store, key, axis)
+    }
+
+    /// 查询指定滚动区域在给定坐标轴上的可见滚动条滑块命中矩形（隐藏或未溢出时返回 `None`）。
+    #[must_use]
+    pub fn scrollbar_thumb_rect(
+        &self,
+        key: u64,
+        axis: unbound_widgets::ScrollbarAxis,
+    ) -> Option<Rect> {
+        let store = self.widget_state.borrow();
+        scrollbar_thumb_rect_for(&self.scroll_areas, &store, key, axis)
+    }
+
+    /// 只读查询指定上下文菜单当前展开的级联子菜单索引路径。
+    #[must_use]
+    pub fn context_menu_open_submenu_path(&self, owner_key: u64) -> Option<&[usize]> {
+        self.active_context_menus
+            .iter()
+            .rev()
+            .find(|menu| menu.owner_key == owner_key)
+            .map(|menu| menu.open_submenu_path.as_slice())
+    }
+
+    /// 只读查询指定上下文菜单及其所有已展开级联子菜单面板的视口矩形列表（索引 0 为根菜单）。
+    #[must_use]
+    pub fn context_menu_level_rects(&self, owner_key: u64) -> Vec<Rect> {
+        self.active_context_menus
+            .iter()
+            .rev()
+            .find(|menu| menu.owner_key == owner_key)
+            .map(|menu| menu.levels.iter().map(|lvl| lvl.rect).collect())
+            .unwrap_or_default()
+    }
+
     fn now_ms(&self) -> u64 {
         millis(Duration::from_secs_f64(self.time.max(0.0)))
     }
@@ -8718,6 +8924,7 @@ impl<A: Application> AppRuntime<A> {
             && !self.pointer_hits_top_light_dismiss_overlay_subtree(pos)
         {
             if let Some(node) = self.overlays.handle_pointer_down(pos, &mut self.focus) {
+                self.context_menu_submenu_paths.remove(&node);
                 self.sync_focus_context();
                 flags = flags
                     .merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
@@ -9213,6 +9420,7 @@ impl<A: Application> AppRuntime<A> {
                 None
             };
             if let Some(node) = closed_overlay {
+                self.context_menu_submenu_paths.remove(&node);
                 self.sync_focus_context();
                 flags = flags
                     .merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
@@ -9795,6 +10003,8 @@ impl<A: Application> AppRuntime<A> {
             parent: root,
             pending: &mut self.pending,
             widget_state: Rc::clone(&self.widget_state),
+            scroll_areas: Rc::clone(&self.ctx.scroll_areas),
+            pointer: self.ctx.pointer,
             i18n: Rc::clone(&self.ctx.i18n),
             node_keys: &mut self.node_keys,
             seen_keys: &mut self.seen_keys,
@@ -10114,7 +10324,9 @@ impl<A: Application> AppRuntime<A> {
 
     fn try_jump_scrollbar_track(&mut self, pos: Vec2) -> bool {
         for area in self.scroll_areas.iter().rev().copied() {
-            if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden {
+            if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden
+                || area.scrollbar_style.intercept_track_click
+            {
                 continue;
             }
             let desc = area.to_scroll_view_desc();
@@ -12883,122 +13095,47 @@ impl<A: Application> AppRuntime<A> {
                     let mut desc = desc.clone();
                     desc.z = entry.z_base.saturating_add(desc.z.min(100));
                     resolve_menu_item_icons(&self.asset_hub, &mut desc.items);
-                    self.active_context_menus.push(ActiveContextMenu {
-                        owner_key: *owner_key,
-                        widget_key: entry.key,
-                        selectable: desc
-                            .items
-                            .iter()
-                            .map(|item| !state.disabled && item.selectable())
-                            .collect(),
-                    });
-                    let has_icon_col = desc.has_icon_column();
-                    let scroll_offset = menu_state.scroll_offset();
-                    let shaped_rows: Vec<(
-                        Vec<unbound_text::GlyphQuad>,
-                        Vec<unbound_text::GlyphQuad>,
-                        unbound_widgets::PointerPhase,
-                    )> = desc
-                        .items
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, item)| {
-                            if item.separator {
-                                return (
-                                    Vec::new(),
-                                    Vec::new(),
-                                    unbound_widgets::PointerPhase::Idle,
-                                );
+                    let raw_open_path = self
+                        .context_menu_submenu_paths
+                        .get(owner_key)
+                        .cloned()
+                        .unwrap_or_else(|| menu_state.open_path.clone());
+                    let mut open_submenu_path = Vec::with_capacity(raw_open_path.len());
+                    {
+                        let mut cur_items: &[unbound_widgets::MenuItem] = &desc.items;
+                        for &idx in &raw_open_path {
+                            let Some(item) = cur_items.get(idx) else {
+                                break;
+                            };
+                            if state.disabled || !item.selectable() || !item.has_submenu() {
+                                break;
                             }
-                            let row_rect = desc
-                                .item_rect(idx)
-                                .translate(Vec2::new(0.0, -scroll_offset.y));
-                            let pill_left = row_rect.origin.x + unbound_widgets::MENU_PANEL_PADDING;
-                            let pill_right = row_rect.max().x - unbound_widgets::MENU_PANEL_PADDING;
-                            let label_left = if has_icon_col {
-                                pill_left + 10.0 + unbound_widgets::MENU_ICON_SIZE + 8.0
-                            } else {
-                                pill_left + 10.0
+                            let Some(sub_items) = item.submenu.as_deref() else {
+                                break;
                             };
-                            let (shortcut_glyphs, right_reserved) = if item.has_submenu() {
-                                (Vec::new(), 30.0)
-                            } else if !item.shortcut.is_empty() {
-                                let sc_size = unbound_theme::typography::font_size::CAPTION;
-                                let sc_w = text_ctx.measure_line(&item.shortcut, sc_size, 400).x;
-                                let max_sc_w = (pill_right - 10.0 - label_left).max(0.0);
-                                let sc_box_w = (sc_w + 4.0).min(max_sc_w);
-                                let sc_rect = Rect::new(
-                                    pill_right - 10.0 - sc_box_w,
-                                    row_rect.origin.y,
-                                    sc_box_w,
-                                    row_rect.size.y,
-                                );
-                                let quads = if sc_box_w > 0.0 {
-                                    text_ctx.shape_line(
-                                        &item.shortcut,
-                                        sc_rect,
-                                        sc_size,
-                                        400,
-                                        unbound_widgets::AlignX::Right,
-                                        unbound_widgets::AlignY::Middle,
-                                    )
-                                } else {
-                                    Vec::new()
-                                };
-                                (quads, 10.0 + sc_box_w + 10.0)
-                            } else {
-                                (Vec::new(), 10.0)
-                            };
-                            let label_avail_w = (pill_right - right_reserved - label_left).max(0.0);
-                            let label_glyphs = if label_avail_w > 0.0 && !item.label.is_empty() {
-                                let elided = unbound_widgets::elide_text_with_measure(
-                                    &item.label,
-                                    label_avail_w,
-                                    unbound_widgets::ElideMode::End,
-                                    |cand| {
-                                        text_ctx
-                                            .measure_line(
-                                                cand,
-                                                unbound_theme::typography::font_size::BODY,
-                                                400,
-                                            )
-                                            .x
-                                    },
-                                );
-                                if !elided.display.is_empty() {
-                                    let label_rect = Rect::new(
-                                        label_left,
-                                        row_rect.origin.y,
-                                        label_avail_w,
-                                        row_rect.size.y,
-                                    );
-                                    text_ctx.shape_line(
-                                        &elided.display,
-                                        label_rect,
-                                        unbound_theme::typography::font_size::BODY,
-                                        400,
-                                        unbound_widgets::AlignX::Left,
-                                        unbound_widgets::AlignY::Middle,
-                                    )
-                                } else {
-                                    Vec::new()
-                                }
-                            } else {
-                                Vec::new()
-                            };
-                            let item_key = unbound_widgets::menu_item_node(entry.key, idx);
-                            let item_phase = if state.disabled || item.disabled {
-                                unbound_widgets::PointerPhase::Idle
-                            } else if self.ctx.pressed == Some(item_key) {
-                                unbound_widgets::PointerPhase::Pressed
-                            } else if self.ctx.hovered == Some(item_key) {
-                                unbound_widgets::PointerPhase::Hovered
-                            } else {
-                                unbound_widgets::PointerPhase::Idle
-                            };
-                            (label_glyphs, shortcut_glyphs, item_phase)
-                        })
-                        .collect();
+                            open_submenu_path.push(idx);
+                            cur_items = sub_items;
+                        }
+                    }
+                    if open_submenu_path.is_empty() {
+                        self.context_menu_submenu_paths.remove(owner_key);
+                    } else {
+                        self.context_menu_submenu_paths
+                            .insert(*owner_key, open_submenu_path.clone());
+                    }
+
+                    let mut root_state = menu_state.clone();
+                    root_state.open_path = open_submenu_path.clone();
+                    let scroll_offset = root_state.scroll_offset();
+                    let shaped_rows = shape_context_menu_rows(
+                        &desc,
+                        entry.key,
+                        scroll_offset,
+                        state.disabled,
+                        self.ctx.hovered,
+                        self.ctx.pressed,
+                        &mut text_ctx,
+                    );
                     let render_rows: Vec<unbound_widgets::MenuItemRenderRow<'_>> = shaped_rows
                         .iter()
                         .map(
@@ -13013,7 +13150,7 @@ impl<A: Application> AppRuntime<A> {
                         entry.key,
                         *anchor_key,
                         &desc,
-                        menu_state,
+                        &root_state,
                         state,
                         &render_rows,
                     );
@@ -13032,6 +13169,127 @@ impl<A: Application> AppRuntime<A> {
                         sub_hit.z = sub_hit.z.saturating_add(u32::from(entry.z_base));
                     }
                     self.collector.push(entry.key, out);
+
+                    let mut levels = Vec::with_capacity(1 + open_submenu_path.len());
+                    levels.push(ActiveContextMenuLevel {
+                        panel_key: entry.key,
+                        path: Vec::new(),
+                        rect: desc.rect,
+                        items: desc
+                            .items
+                            .iter()
+                            .map(|item| (!state.disabled && item.selectable(), item.has_submenu()))
+                            .collect(),
+                    });
+
+                    // 逐级展开级联子菜单浮层（支持 2~3+ 级嵌套），复用同一 OverlaySurface / Popup 通道。
+                    let viewport_rect = desc.viewport.unwrap_or_else(|| {
+                        Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y)
+                    });
+                    let mut parent_desc = desc;
+                    let mut parent_scroll_y = scroll_offset.y;
+                    let mut path_prefix = Vec::with_capacity(open_submenu_path.len());
+                    for (depth, &item_idx) in open_submenu_path.iter().enumerate() {
+                        let Some(sub_items) = parent_desc
+                            .items
+                            .get(item_idx)
+                            .and_then(|item| item.submenu.as_ref())
+                            .filter(|items| !items.is_empty())
+                        else {
+                            break;
+                        };
+                        let parent_item_rect = parent_desc
+                            .item_rect(item_idx)
+                            .translate(Vec2::new(0.0, -parent_scroll_y));
+                        path_prefix.push(item_idx);
+                        let sub_width =
+                            unbound_widgets::measure_menu_width(sub_items, 180.0, 360.0);
+                        let mut sub_desc = unbound_widgets::MenuDesc::context_menu(
+                            Rect::new(0.0, 0.0, sub_width, 0.0),
+                            sub_items.clone(),
+                        );
+                        let sub_size = Vec2::new(sub_width, sub_desc.content_height());
+                        sub_desc.rect = unbound_widgets::place_submenu_rect(
+                            parent_item_rect,
+                            sub_size,
+                            viewport_rect,
+                        );
+                        sub_desc.viewport = Some(viewport_rect);
+                        sub_desc.z = parent_desc.z.saturating_add(4);
+                        let panel_key =
+                            unbound_widgets::submenu_panel_node(entry.key, &path_prefix);
+                        let mut sub_state = unbound_widgets::MenuState::new();
+                        if let Some(&next_idx) = open_submenu_path.get(depth + 1) {
+                            sub_state.open_path.push(next_idx);
+                        }
+                        let sub_shaped = shape_context_menu_rows(
+                            &sub_desc,
+                            panel_key,
+                            Vec2::ZERO,
+                            state.disabled,
+                            self.ctx.hovered,
+                            self.ctx.pressed,
+                            &mut text_ctx,
+                        );
+                        let sub_render_rows: Vec<unbound_widgets::MenuItemRenderRow<'_>> =
+                            sub_shaped
+                                .iter()
+                                .map(|(label, shortcut, phase)| {
+                                    unbound_widgets::MenuItemRenderRow {
+                                        label_glyphs: label.as_slice(),
+                                        shortcut_glyphs: shortcut.as_slice(),
+                                        phase: *phase,
+                                    }
+                                })
+                                .collect();
+                        let (mut sub_out, _) = unbound_widgets::emit_menu_with_rows(
+                            panel_key,
+                            entry.key,
+                            &sub_desc,
+                            &sub_state,
+                            state,
+                            &sub_render_rows,
+                        );
+                        if let Some(backdrop) = sub_desc.backdrop_request(panel_key) {
+                            self.collector.backdrops.push(backdrop);
+                        }
+                        let mut owned_hit_nodes = Vec::with_capacity(1 + sub_out.sub_hits.len());
+                        if let Some(hit) = sub_out.hit.as_mut() {
+                            hit.layer = unbound_input::PORTAL_LAYER;
+                            hit.z = hit.z.saturating_add(u32::from(entry.z_base));
+                            owned_hit_nodes.push(hit.node);
+                        }
+                        for sub_hit in &mut sub_out.sub_hits {
+                            sub_hit.layer = unbound_input::PORTAL_LAYER;
+                            sub_hit.z = sub_hit.z.saturating_add(u32::from(entry.z_base));
+                            owned_hit_nodes.push(sub_hit.node);
+                        }
+                        self.collector.push(panel_key, sub_out);
+                        // 将级联子菜单面板与子项热区归属至根菜单节点，确保轻关闭不会误判子菜单为外部点击。
+                        for hit_node in owned_hit_nodes {
+                            self.collector.hit_owners.push((hit_node, entry.key));
+                        }
+                        levels.push(ActiveContextMenuLevel {
+                            panel_key,
+                            path: path_prefix.clone(),
+                            rect: sub_desc.rect,
+                            items: sub_desc
+                                .items
+                                .iter()
+                                .map(|item| {
+                                    (!state.disabled && item.selectable(), item.has_submenu())
+                                })
+                                .collect(),
+                        });
+                        parent_desc = sub_desc;
+                        parent_scroll_y = 0.0;
+                    }
+
+                    self.active_context_menus.push(ActiveContextMenu {
+                        owner_key: *owner_key,
+                        open_submenu_path,
+                        levels,
+                    });
                 }
                 WidgetSpec::CommandPalette {
                     desc,
@@ -13226,12 +13484,50 @@ impl<A: Application> AppRuntime<A> {
                     bounds_hint: _,
                     clip,
                 } => {
-                    let output = unbound_widgets::emit_draw_list(
-                        rect,
-                        commands,
-                        entry.z_base.saturating_add(100),
-                        *clip,
-                    );
+                    let has_external_image = commands
+                        .iter()
+                        .any(|cmd| matches!(cmd, Draw2dCommand::ExternalImage { .. }));
+                    let output = if has_external_image {
+                        let mut resolved = Vec::with_capacity(commands.len());
+                        for cmd in commands {
+                            match cmd {
+                                Draw2dCommand::ExternalImage {
+                                    rect: img_rect,
+                                    handle,
+                                    uv_rect,
+                                    radius,
+                                    opacity,
+                                } => {
+                                    if let Some((slot, _, _)) = self
+                                        .asset_hub
+                                        .external_texture_slot(ExternalTextureHandle(*handle))
+                                    {
+                                        resolved.push(Draw2dCommand::ExternalImage {
+                                            rect: *img_rect,
+                                            handle: u64::from(slot),
+                                            uv_rect: *uv_rect,
+                                            radius: *radius,
+                                            opacity: *opacity,
+                                        });
+                                    }
+                                }
+                                other => resolved.push(other.clone()),
+                            }
+                        }
+                        unbound_widgets::emit_draw_list(
+                            rect,
+                            &resolved,
+                            entry.z_base.saturating_add(100),
+                            *clip,
+                        )
+                    } else {
+                        unbound_widgets::emit_draw_list(
+                            rect,
+                            commands,
+                            entry.z_base.saturating_add(100),
+                            *clip,
+                        )
+                    };
                     if !output.primitives.is_empty() {
                         self.collector.push(entry.key, output);
                     }
@@ -13240,6 +13536,8 @@ impl<A: Application> AppRuntime<A> {
                     scroll_key,
                     content_node,
                     vertical,
+                    scrollbar_visibility,
+                    scrollbar_style,
                 } => {
                     let content_size = self
                         .world
@@ -13253,6 +13551,9 @@ impl<A: Application> AppRuntime<A> {
                         unbound_widgets::ScrollAxis::Horizontal
                     };
                     scroll_desc.z = entry.z_base.saturating_add(740);
+                    scroll_desc.scrollbar_visibility = *scrollbar_visibility;
+                    scroll_desc.scrollbar_style = *scrollbar_style;
+                    scroll_desc.scrollbar_width = scrollbar_style.hit_width.max(1.0);
                     let scroll_state = {
                         let mut store = self.widget_state.borrow_mut();
                         let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
@@ -13280,6 +13581,8 @@ impl<A: Application> AppRuntime<A> {
                             content_size.x,
                         )
                     }
+                    .with_visibility(*scrollbar_visibility)
+                    .with_scrollbar_style(*scrollbar_style)
                     .with_z(scroll_desc.z.saturating_add(1))
                     .with_layer(sv_layer)
                     .with_synthesize_scrollbar(false);
@@ -13537,6 +13840,16 @@ impl<A: Application> AppRuntime<A> {
             self.collector
                 .push(session.scroll_key ^ 0x4155_544F_5343_524C, anchor_out);
         }
+        *self.ctx.scroll_areas.borrow_mut() = self.scroll_areas.clone();
+        if !self.context_menu_submenu_paths.is_empty() {
+            let active_owners: FxHashSet<u64> = self
+                .active_context_menus
+                .iter()
+                .map(|m| m.owner_key)
+                .collect();
+            self.context_menu_submenu_paths
+                .retain(|owner, _| active_owners.contains(owner));
+        }
         self.pending = pending;
     }
 
@@ -13716,10 +14029,12 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(dirty) = self.try_drag_active_scrollbar(position) {
                     return dirty;
                 }
-                self.dispatch(AppEvent::PointerMove {
+                let hovered_node = target.or_else(|| self.router.hover());
+                let submenu_dirty = self.update_context_menu_hover(hovered_node);
+                submenu_dirty.merge(self.dispatch(AppEvent::PointerMove {
                     pos: position,
-                    hovered: target.or_else(|| self.router.hover()),
-                })
+                    hovered: hovered_node,
+                }))
             }
             PointerEvent::DragStart { target, position } => {
                 if let Some(dirty) = self.try_drag_active_scrollbar(position) {
@@ -13873,9 +14188,43 @@ impl<A: Application> AppRuntime<A> {
                         TabSubHit::Item { .. } => {}
                     }
                 }
-                if let Some((menu_owner_key, item_index)) = self.resolve_context_menu_item(target) {
+                if let Some((menu_owner_key, item_path, has_submenu)) =
+                    self.resolve_context_menu_item_path(target)
+                {
+                    if has_submenu {
+                        self.context_menu_submenu_paths
+                            .insert(menu_owner_key, item_path);
+                        self.force_rebuild = true;
+                        let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                        self.mark(dirty);
+                        return dirty;
+                    }
                     self.ctx
-                        .record_context_menu_activated(menu_owner_key, item_index);
+                        .record_context_menu_activated_path(menu_owner_key, item_path.clone());
+                    self.context_menu_submenu_paths.remove(&menu_owner_key);
+                    let closed = self.overlays.close(menu_owner_key, &mut self.focus);
+                    if closed {
+                        self.sync_focus_context();
+                    }
+                    let mut flags = self.dispatch(AppEvent::ContextMenuAction {
+                        menu: menu_owner_key,
+                        path: item_path,
+                    });
+                    if closed {
+                        self.force_rebuild = true;
+                        flags = flags.merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT).merge(
+                            self.dispatch(AppEvent::OverlayDismissed {
+                                node: menu_owner_key,
+                            }),
+                        );
+                    }
+                    return flags.merge(self.dispatch_bubbling("Click", target, |ancestor| {
+                        AppEvent::Click {
+                            node: ancestor,
+                            pos: position,
+                            count,
+                        }
+                    }));
                 }
                 self.dispatch_bubbling("Click", target, |ancestor| AppEvent::Click {
                     node: ancestor,
@@ -14195,16 +14544,56 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 将命中的子热区键反解为所属上下文菜单的用户键与可选菜单项索引。
-    fn resolve_context_menu_item(&self, target: u64) -> Option<(u64, usize)> {
+    /// 将命中的子热区键反解为所属上下文菜单的用户键、完整项路径以及是否携带子菜单。
+    fn resolve_context_menu_item_path(&self, target: u64) -> Option<(u64, Vec<usize>, bool)> {
         for menu in self.active_context_menus.iter().rev() {
-            for (idx, &selectable) in menu.selectable.iter().enumerate() {
-                if selectable && target == unbound_widgets::menu_item_node(menu.widget_key, idx) {
-                    return Some((menu.owner_key, idx));
+            for level in menu.levels.iter().rev() {
+                for (idx, &(selectable, has_submenu)) in level.items.iter().enumerate() {
+                    if selectable && target == unbound_widgets::menu_item_node(level.panel_key, idx)
+                    {
+                        let mut full_path = level.path.clone();
+                        full_path.push(idx);
+                        return Some((menu.owner_key, full_path, has_submenu));
+                    }
                 }
             }
         }
         None
+    }
+
+    /// 悬停上下文菜单项时同步级联子菜单展开路径：
+    /// 悬停带子菜单的项自动展开对应子菜单；悬停同级无子菜单项自动收起旧子菜单。
+    fn update_context_menu_hover(&mut self, hovered: Option<u64>) -> DirtyFlags {
+        let Some(target) = hovered else {
+            return DirtyFlags::NONE;
+        };
+        let Some((owner_key, full_path, has_submenu)) = self.resolve_context_menu_item_path(target)
+        else {
+            return DirtyFlags::NONE;
+        };
+        let next_path = if has_submenu {
+            full_path
+        } else {
+            let mut parent_path = full_path;
+            parent_path.pop();
+            parent_path
+        };
+        let changed = match self.context_menu_submenu_paths.get(&owner_key) {
+            Some(prev) => prev != &next_path,
+            None => !next_path.is_empty(),
+        };
+        if !changed {
+            return DirtyFlags::NONE;
+        }
+        if next_path.is_empty() {
+            self.context_menu_submenu_paths.remove(&owner_key);
+        } else {
+            self.context_menu_submenu_paths.insert(owner_key, next_path);
+        }
+        self.force_rebuild = true;
+        let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+        self.mark(dirty);
+        dirty
     }
 
     fn handle_select_option_click(&mut self, target_key: u64) -> bool {
@@ -14618,6 +15007,199 @@ fn resolve_menu_item_icons(
             resolve_menu_item_icons(asset_hub, sub);
         }
     }
+}
+
+/// 为单层上下文菜单或级联子菜单面板塑形标签/快捷键字形并推导各行指针阶段。
+fn shape_context_menu_rows(
+    desc: &unbound_widgets::MenuDesc,
+    panel_key: u64,
+    scroll_offset: Vec2,
+    disabled: bool,
+    hovered: Option<u64>,
+    pressed: Option<u64>,
+    text_ctx: &mut unbound_widgets::TextCtx<'_>,
+) -> Vec<(
+    Vec<unbound_text::GlyphQuad>,
+    Vec<unbound_text::GlyphQuad>,
+    unbound_widgets::PointerPhase,
+)> {
+    let has_icon_col = desc.has_icon_column();
+    desc.items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            if item.separator {
+                return (Vec::new(), Vec::new(), unbound_widgets::PointerPhase::Idle);
+            }
+            let row_rect = desc
+                .item_rect(idx)
+                .translate(Vec2::new(0.0, -scroll_offset.y));
+            let pill_left = row_rect.origin.x + unbound_widgets::MENU_PANEL_PADDING;
+            let pill_right = row_rect.max().x - unbound_widgets::MENU_PANEL_PADDING;
+            let label_left = if has_icon_col {
+                pill_left + 10.0 + unbound_widgets::MENU_ICON_SIZE + 8.0
+            } else {
+                pill_left + 10.0
+            };
+            let (shortcut_glyphs, right_reserved) = if item.has_submenu() {
+                (Vec::new(), 30.0)
+            } else if !item.shortcut.is_empty() {
+                let sc_size = unbound_theme::typography::font_size::CAPTION;
+                let sc_w = text_ctx.measure_line(&item.shortcut, sc_size, 400).x;
+                let max_sc_w = (pill_right - 10.0 - label_left).max(0.0);
+                let sc_box_w = (sc_w + 4.0).min(max_sc_w);
+                let sc_rect = Rect::new(
+                    pill_right - 10.0 - sc_box_w,
+                    row_rect.origin.y,
+                    sc_box_w,
+                    row_rect.size.y,
+                );
+                let quads = if sc_box_w > 0.0 {
+                    text_ctx.shape_line(
+                        &item.shortcut,
+                        sc_rect,
+                        sc_size,
+                        400,
+                        unbound_widgets::AlignX::Right,
+                        unbound_widgets::AlignY::Middle,
+                    )
+                } else {
+                    Vec::new()
+                };
+                (quads, 10.0 + sc_box_w + 10.0)
+            } else {
+                (Vec::new(), 10.0)
+            };
+            let label_avail_w = (pill_right - right_reserved - label_left).max(0.0);
+            let label_glyphs = if label_avail_w > 0.0 && !item.label.is_empty() {
+                let elided = unbound_widgets::elide_text_with_measure(
+                    &item.label,
+                    label_avail_w,
+                    unbound_widgets::ElideMode::End,
+                    |cand| {
+                        text_ctx
+                            .measure_line(cand, unbound_theme::typography::font_size::BODY, 400)
+                            .x
+                    },
+                );
+                if !elided.display.is_empty() {
+                    let label_rect = Rect::new(
+                        label_left,
+                        row_rect.origin.y,
+                        label_avail_w,
+                        row_rect.size.y,
+                    );
+                    text_ctx.shape_line(
+                        &elided.display,
+                        label_rect,
+                        unbound_theme::typography::font_size::BODY,
+                        400,
+                        unbound_widgets::AlignX::Left,
+                        unbound_widgets::AlignY::Middle,
+                    )
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+            let item_key = unbound_widgets::menu_item_node(panel_key, idx);
+            let item_phase = if disabled || item.disabled {
+                unbound_widgets::PointerPhase::Idle
+            } else if pressed == Some(item_key) {
+                unbound_widgets::PointerPhase::Pressed
+            } else if hovered == Some(item_key) {
+                unbound_widgets::PointerPhase::Hovered
+            } else {
+                unbound_widgets::PointerPhase::Idle
+            };
+            (label_glyphs, shortcut_glyphs, item_phase)
+        })
+        .collect()
+}
+
+/// 查询指定滚动区域在给定坐标轴上的可见滚动条描述符（隐藏或未溢出时返回 `None`）。
+fn visible_scrollbar_desc_for(
+    scroll_areas: &[unbound_widgets::ScrollableArea],
+    widget_state: &WidgetStateStore,
+    key: u64,
+    axis: unbound_widgets::ScrollbarAxis,
+) -> Option<unbound_widgets::ScrollBarDesc> {
+    let area = scroll_areas.iter().rev().find(|area| area.id == key)?;
+    let axis_enabled = match axis {
+        unbound_widgets::ScrollbarAxis::Vertical => area.axis.vertical(),
+        unbound_widgets::ScrollbarAxis::Horizontal => area.axis.horizontal(),
+    };
+    if !axis_enabled {
+        return None;
+    }
+    let desc = area.to_scroll_view_desc();
+    let offset = widget_state
+        .get::<unbound_widgets::ScrollState>(key)
+        .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset);
+    let bar = desc.scrollbar_desc(offset, axis);
+    bar.is_visible().then_some(bar)
+}
+
+/// 判断给定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
+fn scrollbar_is_hovered(
+    scroll_areas: &[unbound_widgets::ScrollableArea],
+    widget_state: &WidgetStateStore,
+    hovered: Option<u64>,
+    pointer: Vec2,
+    key: u64,
+) -> bool {
+    if let Some(area) = scroll_areas.iter().rev().find(|area| area.id == key) {
+        if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden {
+            return false;
+        }
+    }
+    let v_thumb =
+        unbound_widgets::scrollbar_thumb_node(key, unbound_widgets::ScrollbarAxis::Vertical);
+    let v_track =
+        unbound_widgets::scrollbar_track_node(key, unbound_widgets::ScrollbarAxis::Vertical);
+    let h_thumb =
+        unbound_widgets::scrollbar_thumb_node(key, unbound_widgets::ScrollbarAxis::Horizontal);
+    let h_track =
+        unbound_widgets::scrollbar_track_node(key, unbound_widgets::ScrollbarAxis::Horizontal);
+    if hovered == Some(v_thumb)
+        || hovered == Some(v_track)
+        || hovered == Some(h_thumb)
+        || hovered == Some(h_track)
+    {
+        return true;
+    }
+    for axis in [
+        unbound_widgets::ScrollbarAxis::Vertical,
+        unbound_widgets::ScrollbarAxis::Horizontal,
+    ] {
+        if let Some(bar) = visible_scrollbar_desc_for(scroll_areas, widget_state, key, axis) {
+            if bar.track_rect().contains_point(pointer) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 查询指定滚动区域在给定坐标轴上的可见滚动条轨道矩形。
+fn scrollbar_track_rect_for(
+    scroll_areas: &[unbound_widgets::ScrollableArea],
+    widget_state: &WidgetStateStore,
+    key: u64,
+    axis: unbound_widgets::ScrollbarAxis,
+) -> Option<Rect> {
+    visible_scrollbar_desc_for(scroll_areas, widget_state, key, axis).map(|bar| bar.track_rect())
+}
+
+/// 查询指定滚动区域在给定坐标轴上的可见滚动条滑块命中矩形。
+fn scrollbar_thumb_rect_for(
+    scroll_areas: &[unbound_widgets::ScrollableArea],
+    widget_state: &WidgetStateStore,
+    key: u64,
+    axis: unbound_widgets::ScrollbarAxis,
+) -> Option<Rect> {
+    visible_scrollbar_desc_for(scroll_areas, widget_state, key, axis).map(|bar| bar.thumb_rect())
 }
 
 #[cfg(test)]
