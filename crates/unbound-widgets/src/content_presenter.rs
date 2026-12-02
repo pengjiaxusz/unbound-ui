@@ -165,19 +165,21 @@ pub fn emit_content_presenter_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyph
         base_z,
     ));
 
+    let _ = (slot_bg, slot_border);
     primitives.push(outlined(
         slot_rect,
         SLOT_RADIUS,
-        slot_bg,
-        slot_border,
-        1.0,
+        Token::NONE,
+        Token::NONE,
+        0.0,
         0.0,
         base_z.saturating_add(1),
     ));
 
     let origin = Vec2::new(
-        slot_rect.origin.x + 8.0,
-        slot_rect.origin.y + (slot_rect.height() - CONTENT_FONT_SIZE).max(0.0) * 0.5,
+        slot_rect.origin.x,
+        slot_rect.origin.y
+            + ((slot_rect.height() - CONTENT_FONT_SIZE).max(0.0) * 0.5 - 2.0).max(0.0),
     );
     let quads = shape(&desc.content_text, origin, CONTENT_FONT_SIZE);
     emit_glyphs(

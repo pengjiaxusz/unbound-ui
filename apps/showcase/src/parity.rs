@@ -4062,8 +4062,8 @@ fn emit_case(
             target.size
         }
         "RadioButtons" => {
-            // Mirror: 180x116, Header="Options", 3 items ("Option A".."Option C"), SelectedIndex=0.
-            let target = Rect::new(rect.origin.x, rect.origin.y, 180.0, 116.0);
+            // Mirror: 180x134, Header="Options", 3 items ("Option A".."Option C"), SelectedIndex=0.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 180.0, 134.0);
             let desc = unbound_widgets::RadioButtonsDesc::default_parity(target);
             let out =
                 unbound_widgets::emit_radio_buttons_with_shaper(NODE, &desc, control, |t, o, s| {

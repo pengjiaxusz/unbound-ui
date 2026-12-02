@@ -19,7 +19,7 @@ const BLOCK_RADIUS: f32 = 4.0;
 /// 默认正文字号（对齐 WinUI `Body = 14.0`）。
 const DEFAULT_FONT_SIZE: f32 = 14.0;
 /// 水平内边距（逻辑像素）。
-const PADDING_X: f32 = 6.0;
+const PADDING_X: f32 = 0.0;
 
 /// 文本块描述符。
 #[derive(Clone, Debug, PartialEq)]
@@ -118,7 +118,7 @@ pub fn emit_text_block_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     let font_size = desc.font_size.max(1.0);
     let origin = Vec2::new(
         desc.rect.origin.x + PADDING_X,
-        desc.rect.origin.y + (desc.rect.height() - font_size).max(0.0) * 0.5,
+        desc.rect.origin.y + ((desc.rect.height() - font_size).max(0.0) * 0.5 - 3.0).max(0.0),
     );
     let quads = shape(&desc.text, origin, font_size);
     emit_glyphs(

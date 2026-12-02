@@ -82,7 +82,7 @@ pub fn emit_path_icon(node: u64, desc: &PathIconDesc, state: ControlState) -> Wi
 
     let cx = desc.rect.origin.x + desc.rect.width() * 0.5;
     let cy = desc.rect.origin.y + desc.rect.height() * 0.5;
-    let half = desc.rect.width().min(desc.rect.height()).max(0.0) * 0.34;
+    let half = desc.rect.width().min(desc.rect.height()).max(0.0) * 0.40625;
 
     let top = [cx, cy - half];
     let right = [cx + half, cy];

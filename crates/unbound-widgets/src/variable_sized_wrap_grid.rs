@@ -19,7 +19,7 @@ const PANEL_RADIUS: f32 = 8.0;
 /// 瓦片圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const TILE_RADIUS: f32 = 4.0;
 /// 面板内边距。
-const PANEL_PADDING: f32 = 4.0;
+const PANEL_PADDING: f32 = 1.0;
 /// 瓦片之间的网格间距。
 const TILE_GAP: f32 = 4.0;
 /// 瓦片标签字号。
@@ -268,12 +268,13 @@ pub fn emit_variable_sized_wrap_grid_with_shaper<F: FnMut(&str, Vec2, f32) -> Ve
     let mut primitives = Vec::with_capacity(2 + tile_rects.len());
     let mut payloads = Vec::new();
 
+    let _ = (panel_bg, panel_border);
     primitives.push(outlined(
         desc.rect,
         PANEL_RADIUS,
-        panel_bg,
-        panel_border,
-        1.0,
+        Token::NONE,
+        Token::NONE,
+        0.0,
         0.0,
         base_z,
     ));

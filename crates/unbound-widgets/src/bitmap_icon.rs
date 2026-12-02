@@ -112,10 +112,10 @@ pub fn emit_bitmap_icon(node: u64, desc: &BitmapIconDesc, state: ControlState) -
     };
 
     let side = desc.rect.width().min(desc.rect.height()).max(0.0);
-    let glyph_side = (side * 0.68).max(0.0);
+    let glyph_side = side;
     let gx = desc.rect.origin.x + (desc.rect.width() - glyph_side) * 0.5;
     let gy = desc.rect.origin.y + (desc.rect.height() - glyph_side) * 0.5;
-    let gap = (glyph_side * 0.12).max(1.0);
+    let gap = 0.0;
     let cell = ((glyph_side - gap) * 0.5).max(0.0);
 
     let cells = [
