@@ -185,6 +185,16 @@ pub const fn should_suppress_mouse_leave(has_capture: bool, inside_client: bool)
     has_capture || inside_client
 }
 
+/// 纯逻辑判定收到 `WM_CAPTURECHANGED` 时是否应向事件队列派发 [`PlatformEvent::CaptureLost`]。
+///
+/// 当本窗口在 `WM_*BUTTONUP` 路径主动调用 `ReleaseCapture()` 时，Win32 会同步重入
+/// `WM_CAPTURECHANGED`；此时属于正常松手而非捕获被抢占，不应误发 `CaptureLost`。
+/// 若新捕获句柄仍是当前窗口自身同样不视为丢失捕获。
+#[must_use]
+pub const fn should_emit_capture_lost(releasing_self: bool, new_capture_is_self: bool) -> bool {
+    !releasing_self && !new_capture_is_self
+}
+
 /// 纯逻辑判定是否应吞掉 `WM_SYSKEYUP` 防止 `Alt` 激活系统菜单并劫持焦点。
 ///
 /// 匹配 `VK_MENU (0x12)`、`VK_LMENU (0xA4)` 与 `VK_RMENU (0xA5)`。
@@ -963,6 +973,7 @@ mod win32 {
         last_modifiers: std::cell::Cell<Modifiers>,
         is_ghost: bool,
         mouse_down_inside: std::cell::Cell<bool>,
+        releasing_capture: std::cell::Cell<bool>,
         inbound_drop_reg: std::cell::Cell<Option<crate::drag_bridge::InboundDropRegistration>>,
         inbound_payloads: RefCell<Vec<(crate::drag_bridge::PlatformDragPayload, bool)>>,
         events: RefCell<Vec<PlatformEvent>>,
@@ -1385,6 +1396,10 @@ mod win32 {
             WM_CAPTURECHANGED => {
                 data.mouse_down_inside.set(false);
                 data.tracking_leave.set(false);
+                let new_capture_is_self = lparam.0 == hwnd.0 as isize;
+                if should_emit_capture_lost(data.releasing_capture.get(), new_capture_is_self) {
+                    data.events.borrow_mut().push(PlatformEvent::CaptureLost);
+                }
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
@@ -1398,15 +1413,17 @@ mod win32 {
             }
             WM_LBUTTONUP => {
                 data.mouse_down_inside.set(false);
-                // 仅在无其他鼠标键按住时释放捕获，避免多键拖拽提前丢失捕获。
-                const MK_OTHER_BUTTONS: usize = 0x0002 | 0x0010; // MK_RBUTTON | MK_MBUTTON
-                if (wparam.0 & MK_OTHER_BUTTONS) == 0 && unsafe { GetCapture() } == hwnd {
-                    let _ = unsafe { ReleaseCapture() };
-                }
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Released,
                     button: MouseButton::Left,
                 });
+                // 仅在无其他鼠标键按住时释放捕获，避免多键拖拽提前丢失捕获。
+                const MK_OTHER_BUTTONS: usize = 0x0002 | 0x0010; // MK_RBUTTON | MK_MBUTTON
+                if (wparam.0 & MK_OTHER_BUTTONS) == 0 && unsafe { GetCapture() } == hwnd {
+                    data.releasing_capture.set(true);
+                    let _ = unsafe { ReleaseCapture() };
+                    data.releasing_capture.set(false);
+                }
                 LRESULT(0)
             }
             WM_RBUTTONDOWN => {
@@ -1418,11 +1435,15 @@ mod win32 {
                 LRESULT(0)
             }
             WM_RBUTTONUP => {
-                let _ = unsafe { ReleaseCapture() };
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Released,
                     button: MouseButton::Right,
                 });
+                if unsafe { GetCapture() } == hwnd {
+                    data.releasing_capture.set(true);
+                    let _ = unsafe { ReleaseCapture() };
+                    data.releasing_capture.set(false);
+                }
                 LRESULT(0)
             }
             WM_MBUTTONDOWN => {
@@ -1434,11 +1455,15 @@ mod win32 {
                 LRESULT(0)
             }
             WM_MBUTTONUP => {
-                let _ = unsafe { ReleaseCapture() };
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Released,
                     button: MouseButton::Middle,
                 });
+                if unsafe { GetCapture() } == hwnd {
+                    data.releasing_capture.set(true);
+                    let _ = unsafe { ReleaseCapture() };
+                    data.releasing_capture.set(false);
+                }
                 LRESULT(0)
             }
             WM_XBUTTONDOWN | WM_XBUTTONUP => {
@@ -1804,6 +1829,7 @@ mod win32 {
             last_modifiers: std::cell::Cell::new(Modifiers::default()),
             is_ghost: config.role == crate::floating::WindowRole::Ghost,
             mouse_down_inside: std::cell::Cell::new(false),
+            releasing_capture: std::cell::Cell::new(false),
             inbound_drop_reg: std::cell::Cell::new(None),
             inbound_payloads: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
@@ -2091,6 +2117,7 @@ mod win32 {
             last_modifiers: std::cell::Cell::new(Modifiers::default()),
             is_ghost: true,
             mouse_down_inside: std::cell::Cell::new(false),
+            releasing_capture: std::cell::Cell::new(false),
             inbound_drop_reg: std::cell::Cell::new(None),
             inbound_payloads: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
@@ -2982,5 +3009,13 @@ mod style_tests {
 
         assert_eq!(win32_nchittest_passthrough(true), Some(-1));
         assert_eq!(win32_nchittest_passthrough(false), None);
+    }
+
+    #[test]
+    fn capture_lost_predicate_ignores_self_release_and_self_recapture() {
+        assert!(should_emit_capture_lost(false, false));
+        assert!(!should_emit_capture_lost(true, false));
+        assert!(!should_emit_capture_lost(false, true));
+        assert!(!should_emit_capture_lost(true, true));
     }
 }

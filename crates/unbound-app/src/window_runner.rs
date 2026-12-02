@@ -2452,6 +2452,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     self.runtime
                         .wheel(self.pointer, Vec2::new(delta_x as f32, delta_y as f32));
                 }
+                PlatformEvent::CaptureLost => {
+                    let _ = self.runtime.cancel_pointer();
+                    state.pacer.note_activity(Instant::now());
+                }
                 PlatformEvent::CloseRequested => {
                     let _ = self.popup_host.close_popup(popup_id);
                     let _ = self.runtime.notify_native_popup_dismissed(popup_id);
@@ -2693,8 +2697,14 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 state.pacer.set_focused(focused);
                 if focused {
                     state.pacer.note_activity(Instant::now());
+                } else {
+                    self.modifiers = Modifiers::default();
                 }
                 let _ = self.runtime.set_window_focused(focused);
+            }
+            PlatformEvent::CaptureLost => {
+                let _ = self.runtime.cancel_pointer();
+                state.pacer.note_activity(Instant::now());
             }
             PlatformEvent::Minimized(minimized) => {
                 state.pacer.set_minimized(minimized);

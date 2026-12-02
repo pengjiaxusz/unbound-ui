@@ -725,6 +725,11 @@ pub enum AppEvent {
         pos: Vec2,
         button: PointerButton,
     },
+    /// 当前指针捕获或拖拽交互被中止（如系统发送 `WM_CAPTURECHANGED`、窗口失焦或主动取消捕获）。
+    PointerCancel {
+        /// 失去捕获或被中止拖拽的原目标节点（若当时无显式节点捕获则为 `None`）。
+        target: Option<u64>,
+    },
     /// 滚轮在 `target` 上滚动。
     Wheel {
         pos: Vec2,
@@ -927,6 +932,12 @@ enum ScrollCommand {
     Reset { id: u64 },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptureRequest {
+    Grab(u64),
+    Release,
+}
+
 #[derive(Clone)]
 pub struct AppContext {
     /// 当前视口尺寸。
@@ -987,6 +998,8 @@ pub struct AppContext {
     pub cursor: CursorKind,
     /// 上一次指针位置。
     pub pointer: Vec2,
+    /// 当前实时键盘修饰键状态（由运行时在每次派发事件前与 `set_modifiers` 时同步）。
+    pub modifiers: Modifiers,
     /// 自运行时启动以来的秒数。
     pub time: f64,
     /// 请求运行时在本次归约后聚焦某个节点。
@@ -995,6 +1008,8 @@ pub struct AppContext {
     pub request_blur: bool,
     /// 请求运行时在本次归约后清除当前指针捕获/拖拽状态。
     request_cancel_drag: bool,
+    /// 请求运行时在本次归约后受控接管或释放指针捕获。
+    request_capture: Option<CaptureRequest>,
     /// 局部状态池，与渲染它的视图共享。
     widget_state: Rc<RefCell<WidgetStateStore>>,
     /// 本次归约期间请求的定时器，由运行时排空。
@@ -1060,6 +1075,7 @@ impl core::fmt::Debug for AppContext {
             .field("pressed", &self.pressed)
             .field("cursor", &self.cursor)
             .field("pointer", &self.pointer)
+            .field("modifiers", &self.modifiers)
             .field("time", &self.time)
             .field("widget_state", &self.widget_state)
             .finish_non_exhaustive()
@@ -1098,10 +1114,12 @@ impl AppContext {
             pressed: None,
             cursor: CursorKind::Pointer,
             pointer: Vec2::ZERO,
+            modifiers: Modifiers::default(),
             time: 0.0,
             request_focus: None,
             request_blur: false,
             request_cancel_drag: false,
+            request_capture: None,
             widget_state: Rc::new(RefCell::new(WidgetStateStore::new())),
             timer_requests: Vec::new(),
             timer_cancels: Vec::new(),
@@ -2195,6 +2213,27 @@ impl AppContext {
     #[must_use]
     pub const fn window_close_policy(&self) -> WindowClosePolicy {
         self.window_close_policy
+    }
+
+    /// 返回当前实时键盘修饰键状态（`Shift` / `Ctrl` / `Alt` / `Meta`）。
+    #[must_use]
+    pub const fn modifiers(&self) -> Modifiers {
+        self.modifiers
+    }
+
+    /// 请求运行时在本次回调结束后将指针捕获受控接管至指定节点。
+    ///
+    /// 委托至 [`InputRouter::grab_capture`]；若此前已有其他节点持有捕获，
+    /// 运行时会向原持有者派发 [`AppEvent::PointerCancel`] 避免状态粘滞。
+    pub fn request_capture(&mut self, node: u64) {
+        self.request_capture = Some(CaptureRequest::Grab(node));
+    }
+
+    /// 请求运行时在本次回调结束后受控释放当前指针捕获。
+    ///
+    /// 委托至 [`InputRouter::release_capture`] 并同步刷新悬停与光标状态。
+    pub fn release_capture(&mut self) {
+        self.request_capture = Some(CaptureRequest::Release);
     }
 
     /// 清除当前活跃的拖拽与指针捕获状态，避免释放事件丢失后粘滞。
@@ -8531,9 +8570,10 @@ impl<A: Application> AppRuntime<A> {
         self.force_rebuild = true;
     }
 
-    /// 更新当前键盘修饰键状态（用于 Shift + 左键拖拽切换 3D 视口平移模式）。
+    /// 更新当前键盘修饰键状态，并同步至 [`AppContext::modifiers`]。
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
         self.current_modifiers = modifiers;
+        self.ctx.modifiers = modifiers;
     }
 
     /// 查询指定 3D 视口当前已提交的 GPU Bindless 纹理槽位。
@@ -8884,15 +8924,22 @@ impl<A: Application> AppRuntime<A> {
         self.suppress_pointer_up_button = None;
         self.exit_auto_scroll();
         self.viewport_3d_tracker.on_capture_lost();
-        let _ = self.router.cancel();
+        let cancelled = self.router.cancel();
         self.sync_router_context();
+        let mut flags = DirtyFlags::LAYOUT;
+        if let Some(event) = cancelled {
+            flags = flags.merge(self.reduce_pointer(event));
+        } else {
+            flags = flags.merge(self.cleanup_internal_pointer_drags());
+            flags = flags.merge(self.dispatch(AppEvent::PointerCancel { target: None }));
+        }
         if let Some(leave_event) = self.local_hover.clear() {
-            let _ = self.dispatch(leave_event);
+            flags = flags.merge(self.dispatch(leave_event));
         }
         self.managed_tooltip.last_pointer_hover = None;
         let _ = self.dismiss_managed_tooltip(false);
-        self.mark(DirtyFlags::LAYOUT);
-        DirtyFlags::LAYOUT
+        self.mark(flags);
+        flags
     }
 
     /// 在 `pos` 处触发一次滚轮滚动。
@@ -9132,6 +9179,7 @@ impl<A: Application> AppRuntime<A> {
 
     fn key_inner(&mut self, key: AppKey, pressed: bool, modifiers: Modifiers) -> DirtyFlags {
         self.current_modifiers = modifiers;
+        self.ctx.modifiers = modifiers;
         let mut flags = DirtyFlags::NONE;
         let prev_focus = self.ctx.focused.filter(|_| self.ctx.focus_visible);
         if pressed && matches!(key, AppKey::F(12)) {
@@ -10597,13 +10645,8 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.window_focused = focused;
             let mut extra_flags = DirtyFlags::NONE;
             if !focused {
-                self.suppress_pointer_up_button = None;
-                self.exit_auto_scroll();
-                if let Some(leave_event) = self.local_hover.clear() {
-                    extra_flags = extra_flags.merge(self.dispatch(leave_event));
-                }
-                self.managed_tooltip.last_pointer_hover = None;
-                let _ = self.dismiss_managed_tooltip(false);
+                self.set_modifiers(Modifiers::default());
+                extra_flags = extra_flags.merge(self.cancel_pointer());
             }
             let flags = self
                 .dispatch(AppEvent::WindowFocused(focused))
@@ -13884,28 +13927,35 @@ impl<A: Application> AppRuntime<A> {
                     pos: position,
                 })
             }
-            PointerEvent::CaptureLost { .. } => {
-                self.last_pointer_down_target = None;
-                self.last_pointer_down_path.clear();
-                {
-                    let mut store = self.widget_state.borrow_mut();
-                    for area in &self.scroll_areas {
-                        if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
-                            st.end_drag();
-                        }
-                    }
-                }
-                if let Some(split_key) = self.active_split_drag.take() {
-                    let mut store = self.widget_state.borrow_mut();
-                    if let Some(st) = store.get_mut::<unbound_widgets::SplitPaneState>(split_key) {
-                        st.end_drag();
-                        self.force_rebuild = true;
-                        return DirtyFlags::ALL;
-                    }
-                }
-                DirtyFlags::NONE
+            PointerEvent::CaptureLost { target } => {
+                let flags = self.cleanup_internal_pointer_drags();
+                flags.merge(self.dispatch(AppEvent::PointerCancel {
+                    target: Some(target),
+                }))
             }
         }
+    }
+
+    fn cleanup_internal_pointer_drags(&mut self) -> DirtyFlags {
+        self.last_pointer_down_target = None;
+        self.last_pointer_down_path.clear();
+        {
+            let mut store = self.widget_state.borrow_mut();
+            for area in &self.scroll_areas {
+                if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
+                    st.end_drag();
+                }
+            }
+        }
+        if let Some(split_key) = self.active_split_drag.take() {
+            let mut store = self.widget_state.borrow_mut();
+            if let Some(st) = store.get_mut::<unbound_widgets::SplitPaneState>(split_key) {
+                st.end_drag();
+                self.force_rebuild = true;
+                return DirtyFlags::ALL;
+            }
+        }
+        DirtyFlags::NONE
     }
 
     /// 向应用报告挂载 / 卸载差集与焦点变更。
@@ -14240,6 +14290,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn dispatch_outcome(&mut self, event: AppEvent) -> EventOutcome {
+        self.ctx.modifiers = self.current_modifiers;
         let mut widget_dirty = DirtyFlags::NONE;
         let mut widget_consumed = false;
         let mut ime_absorbed = false;
@@ -14550,8 +14601,24 @@ impl<A: Application> AppRuntime<A> {
             self.focus.blur();
         }
         if core::mem::take(&mut self.ctx.request_cancel_drag) {
-            let _ = self.router.cancel();
+            self.ctx.request_capture = None;
+            let cancelled = self.router.cancel();
             self.sync_router_context();
+            if let Some(ev) = cancelled {
+                let extra = self.reduce_pointer(ev);
+                outcome.dirty = outcome.dirty.merge(extra);
+            }
+        }
+        if let Some(capture_req) = self.ctx.request_capture.take() {
+            let evicted = match capture_req {
+                CaptureRequest::Grab(node) => self.router.grab_capture(node),
+                CaptureRequest::Release => self.router.release_capture(),
+            };
+            self.sync_router_context();
+            if let Some(ev) = evicted {
+                let extra = self.reduce_pointer(ev);
+                outcome.dirty = outcome.dirty.merge(extra);
+            }
         }
         self.sync_focus_context();
         self.collect_timer_requests();
@@ -19504,5 +19571,111 @@ mod tests {
             }
             assert_ne!(prim.transform_idx, 0);
         }
+    }
+
+    #[test]
+    fn pointer_cancel_focus_loss_live_modifiers_and_controlled_capture_work_end_to_end() {
+        const BG_KEY: u64 = 0x5230_0001;
+        const ALT_KEY: u64 = 0x5230_0002;
+
+        #[derive(Default)]
+        struct CaptureProbeApp {
+            cancelled_targets: Vec<Option<u64>>,
+            observed_modifiers: Vec<Modifiers>,
+            request_grab: Option<u64>,
+            request_release: bool,
+        }
+
+        impl Application for CaptureProbeApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                match event {
+                    AppEvent::PointerCancel { target } => {
+                        self.cancelled_targets.push(target);
+                        self.observed_modifiers.push(ctx.modifiers());
+                    }
+                    AppEvent::DragStart { .. } | AppEvent::Drag { .. } => {
+                        self.observed_modifiers.push(ctx.modifiers());
+                        if let Some(node) = self.request_grab.take() {
+                            ctx.request_capture(node);
+                        } else if core::mem::take(&mut self.request_release) {
+                            ctx.release_capture();
+                        }
+                    }
+                    AppEvent::PointerDown { .. } => {
+                        self.observed_modifiers.push(ctx.modifiers());
+                    }
+                    _ => {}
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    BG_KEY,
+                    RawNodeDesc::container()
+                        .absolute()
+                        .bounds(0.0, 0.0, 400.0, 300.0)
+                        .flags(NodeFlags::INTERACTIVE),
+                    |_| {},
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(CaptureProbeApp::default(), Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        // 1. 实时修饰键在派发前同步至 AppContext。
+        let shift_ctrl = Modifiers {
+            shift: true,
+            ctrl: true,
+            alt: false,
+            meta: false,
+        };
+        rt.set_modifiers(shift_ctrl);
+        assert_eq!(rt.context().modifiers(), shift_ctrl);
+
+        let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
+        let _ = rt.pointer_move(Vec2::new(80.0, 80.0));
+        assert_eq!(rt.app().observed_modifiers, vec![shift_ctrl, shift_ctrl]);
+
+        // 2. cancel_pointer() 必须产出 PointerCancel { target: Some(BG_KEY) }。
+        let _ = rt.cancel_pointer();
+        assert_eq!(rt.app().cancelled_targets, vec![Some(BG_KEY)]);
+        assert_eq!(rt.router.pointer().capture(), None);
+
+        // 3. 再次按下拖拽后，窗口失焦应重置修饰键并触发 cancel_pointer()。
+        rt.set_modifiers(shift_ctrl);
+        let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
+        let _ = rt.pointer_move(Vec2::new(90.0, 90.0));
+        let _ = rt.set_window_focused(false);
+        assert_eq!(rt.context().modifiers(), Modifiers::default());
+        assert_eq!(rt.app().cancelled_targets, vec![Some(BG_KEY), Some(BG_KEY)]);
+        assert_eq!(rt.router.pointer().capture(), None);
+
+        // 4. 受控捕获请求：request_capture(ALT_KEY) 接管 BG_KEY 并触发原持有者取消，
+        // 随后 release_capture() 释放 ALT_KEY。
+        let _ = rt.set_window_focused(true);
+        rt.application_mut().request_grab = Some(ALT_KEY);
+        let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
+        let _ = rt.pointer_move(Vec2::new(90.0, 90.0));
+        assert_eq!(rt.router.pointer().capture(), Some(ALT_KEY));
+        assert_eq!(
+            rt.app().cancelled_targets,
+            vec![Some(BG_KEY), Some(BG_KEY), Some(BG_KEY)]
+        );
+
+        rt.application_mut().request_release = true;
+        let _ = rt.pointer_move(Vec2::new(110.0, 110.0));
+        assert_eq!(rt.router.pointer().capture(), None);
+        assert_eq!(
+            rt.app().cancelled_targets,
+            vec![Some(BG_KEY), Some(BG_KEY), Some(BG_KEY), Some(ALT_KEY)]
+        );
     }
 }

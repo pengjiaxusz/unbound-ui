@@ -1261,6 +1261,9 @@ impl PlatformApp for Showcase {
                 ));
                 self.app.ime(update);
             }
+            PlatformEvent::CaptureLost => {
+                let _ = self.app.cancel_pointer();
+            }
             PlatformEvent::CloseRequested => {
                 flow = self.handle_close_request(state, window);
             }

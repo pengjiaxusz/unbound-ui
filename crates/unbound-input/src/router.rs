@@ -231,6 +231,29 @@ impl Router {
         events
     }
 
+    /// 受控接管指针捕获至指定节点（委托至 [`PointerState::grab`]）。
+    ///
+    /// 若此前已有其他节点持有捕获，会返回原持有者的 [`PointerEvent::CaptureLost`]
+    /// 并立即刷新光标栈，避免原持有者卡死在拖拽状态中。
+    pub fn grab_capture(&mut self, target: u64) -> Option<PointerEvent> {
+        let event = self.pointer.grab(target);
+        self.refresh_cursor();
+        event
+    }
+
+    /// 受控释放当前指针捕获（委托至 [`PointerState::release_capture`]）。
+    ///
+    /// 若此前存在捕获持有者，会返回对应的 [`PointerEvent::CaptureLost`]，并在上次指针位置
+    /// 重新拾取悬停目标与光标。
+    pub fn release_capture(&mut self) -> Option<PointerEvent> {
+        let event = self.pointer.release_capture();
+        match self.last_position {
+            Some(position) => self.refresh_at(position),
+            None => self.refresh_cursor(),
+        }
+        event
+    }
+
     /// 中止当前交互。
     pub fn cancel(&mut self) -> Option<PointerEvent> {
         let event = self.pointer.cancel();
@@ -690,5 +713,78 @@ mod tests {
         let ev3 = r.pointer_move(Vec2::new(200.0, 200.0)).unwrap();
         assert!(matches!(ev3, PointerEvent::Move { target: None, .. }));
         assert_eq!(r.hover(), None);
+    }
+
+    #[test]
+    fn controlled_grab_and_release_capture_notify_previous_owner() {
+        let mut r = Router::new(PointerConfig::default());
+        r.set_regions(vec![
+            region(10, Rect::new(0.0, 0.0, 80.0, 80.0)),
+            region(20, Rect::new(100.0, 0.0, 80.0, 80.0)),
+        ]);
+
+        assert_eq!(r.grab_capture(10), None);
+        assert_eq!(r.pointer().capture(), Some(10));
+
+        // 切换到新捕获节点时必须向原持有者派发 CaptureLost。
+        assert_eq!(
+            r.grab_capture(20),
+            Some(PointerEvent::CaptureLost { target: 10 })
+        );
+        assert_eq!(r.pointer().capture(), Some(20));
+
+        // 释放捕获返回 CaptureLost，并在上次指针位置重新拾取悬停目标。
+        let _ = r.pointer_move(Vec2::new(20.0, 20.0));
+        assert_eq!(
+            r.release_capture(),
+            Some(PointerEvent::CaptureLost { target: 20 })
+        );
+        assert_eq!(r.pointer().capture(), None);
+        assert_eq!(r.hover(), Some(10));
+    }
+
+    #[test]
+    fn interactive_background_hit_region_emits_full_drag_lifecycle() {
+        let mut r = Router::new(PointerConfig::default());
+        r.set_regions(vec![region(99, Rect::new(0.0, 0.0, 600.0, 400.0))]);
+
+        let down = r.pointer_down(Vec2::new(100.0, 100.0), 0.0).unwrap();
+        assert!(matches!(
+            down,
+            PointerEvent::Down {
+                target: Some(99),
+                button: PointerButton::Left,
+                ..
+            }
+        ));
+
+        let drag_start = r.pointer_move(Vec2::new(120.0, 120.0)).unwrap();
+        assert!(matches!(
+            drag_start,
+            PointerEvent::DragStart { target: 99, .. }
+        ));
+
+        let drag = r.pointer_move(Vec2::new(150.0, 140.0)).unwrap();
+        assert!(matches!(drag, PointerEvent::Drag { target: 99, .. }));
+
+        let up_events = r.pointer_up(Vec2::new(150.0, 140.0), 0.2);
+        assert!(up_events.iter().any(|ev| matches!(
+            ev,
+            PointerEvent::Up {
+                target: Some(99),
+                ..
+            }
+        )));
+        assert!(up_events.iter().any(|ev| matches!(
+            ev,
+            PointerEvent::DragEnd {
+                target: 99,
+                button: PointerButton::Left,
+                ..
+            }
+        )));
+        assert!(!up_events
+            .iter()
+            .any(|ev| matches!(ev, PointerEvent::Click { .. })));
     }
 }

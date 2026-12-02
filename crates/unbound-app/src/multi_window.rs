@@ -4761,6 +4761,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             .runtime
                             .wheel(owner_ctx.pointer, Vec2::new(delta_x as f32, delta_y as f32));
                     }
+                    PlatformEvent::CaptureLost => {
+                        let _ = owner_ctx.runtime.cancel_pointer();
+                        owner_ctx.pacer.note_activity(Instant::now());
+                    }
                     PlatformEvent::CloseRequested => {
                         let _ = owner_ctx.popup_host.close_popup(popup_id);
                         let _ = owner_ctx.runtime.notify_native_popup_dismissed(popup_id);
@@ -4981,14 +4985,21 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 let no_activate = ctx.config.role != WindowRole::Standard
                     && ctx.config.floating_policy.no_activate;
                 if no_activate {
+                    ctx.modifiers = Modifiers::default();
                     let _ = ctx.runtime.set_window_focused(false);
                 } else {
                     ctx.pacer.set_focused(focused);
                     if focused {
                         ctx.pacer.note_activity(Instant::now());
+                    } else {
+                        ctx.modifiers = Modifiers::default();
                     }
                     let _ = ctx.runtime.set_window_focused(focused);
                 }
+            }
+            PlatformEvent::CaptureLost => {
+                let _ = ctx.runtime.cancel_pointer();
+                ctx.pacer.note_activity(Instant::now());
             }
             PlatformEvent::Minimized(minimized) => {
                 ctx.pacer.set_minimized(minimized);

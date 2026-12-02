@@ -915,7 +915,7 @@ impl WorkspaceWindowShell {
                     }
                 }
             }
-            AppEvent::WindowFocused(false) => {
+            AppEvent::WindowFocused(false) | AppEvent::PointerCancel { .. } => {
                 if self.tab_drag.is_some()
                     || self.docking_overlay_active
                     || self.multi_split_gutter_drag.is_some()
