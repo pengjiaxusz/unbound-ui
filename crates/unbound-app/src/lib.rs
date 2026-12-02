@@ -11600,7 +11600,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn layout_pending(&mut self, layout_dirty: bool) {
-        if self.pending.is_empty() && !self.world.topology_dirty() {
+        if self.pending.is_empty() && !self.world.topology_dirty() && self.collector.scroll_areas.is_empty() {
             self.viewport_3d_nodes.clear();
             self.viewport_3d_last_entries.clear();
             self.last_texture_blurs.clear();
