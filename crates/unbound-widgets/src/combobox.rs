@@ -1,6 +1,7 @@
 //! 组合框（ComboBox）：文本触发器加可过滤弹出列表。
 //!
-//! 输入会过滤列表而非直接替换文本，这使组合框适用于长选项集；
+//! 输入会使用 [`SearchMatcher`] 过滤列表（支持中文/全拼/双拼与排序）而非直接替换文本，
+//! 超限下拉列表接入 [`ScrollableArea`]（[`ScrollPersistence::Ephemeral`]）滚动。
 //! 若当前高亮行在过滤后仍存在则予以保留，否则回退到首条匹配项。
 //! `Enter` 确认提交，`Escape` 关闭，弹出列表使用与其他浮层相同的锚定定位助手，因此绝不会超出视口。
 
@@ -9,13 +10,17 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::{PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
+use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::overlay::{place_anchored_popup, PlacedPopup, Placement};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, outlined, surface};
+use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::switch::CONTROL_LAYER;
-use crate::text_input::TextEditState;
+use crate::text_input::{
+    reduce_text_input, TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome,
+};
 use crate::{ControlState, WidgetOutput};
 
 /// 单个选项。
@@ -145,8 +150,10 @@ pub struct ComboboxState {
     query: TextEditState,
     open: bool,
     filtered: Vec<usize>,
+    highlight_ranges: Vec<(usize, Vec<(usize, usize)>)>,
     highlighted: Option<usize>,
     selected: Option<usize>,
+    scroll_offset_y: f32,
 }
 
 impl Default for ComboboxState {
@@ -155,8 +162,10 @@ impl Default for ComboboxState {
             query: TextEditState::new(),
             open: false,
             filtered: Vec::new(),
+            highlight_ranges: Vec::new(),
             highlighted: None,
             selected: None,
+            scroll_offset_y: 0.0,
         }
     }
 }
@@ -169,8 +178,10 @@ impl ComboboxState {
             query: TextEditState::new(),
             open: false,
             filtered: (0..desc.items.len()).collect(),
+            highlight_ranges: Vec::new(),
             highlighted: None,
             selected: None,
+            scroll_offset_y: 0.0,
         }
     }
 
@@ -198,6 +209,15 @@ impl ComboboxState {
         &self.filtered
     }
 
+    /// 返回指定模型索引的高亮字符区间（无高亮时返回空切片）。
+    #[must_use]
+    pub fn char_ranges_for(&self, item_index: usize) -> &[(usize, usize)] {
+        self.highlight_ranges
+            .iter()
+            .find(|(idx, _)| *idx == item_index)
+            .map_or(&[], |(_, ranges)| ranges.as_slice())
+    }
+
     /// 当前高亮选项（模型索引）。
     #[must_use]
     pub fn highlighted(&self) -> Option<usize> {
@@ -208,6 +228,49 @@ impl ComboboxState {
     #[must_use]
     pub fn selected(&self) -> Option<usize> {
         self.selected
+    }
+
+    /// 当前下拉列表垂直滚动偏移量（逻辑像素）。
+    #[must_use]
+    pub const fn scroll_offset_y(&self) -> f32 {
+        self.scroll_offset_y
+    }
+
+    /// 设置下拉列表垂直滚动偏移量（自动钳制在合法内容范围内）。
+    pub fn set_scroll_offset_y(&mut self, desc: &ComboboxDesc, offset: f32) {
+        let max_scroll = self.max_scroll_offset(desc);
+        self.scroll_offset_y = offset.clamp(0.0, max_scroll);
+    }
+
+    /// 按像素增量滚动下拉列表。
+    pub fn scroll_by(&mut self, desc: &ComboboxDesc, delta_y: f32) {
+        self.set_scroll_offset_y(desc, self.scroll_offset_y + delta_y);
+    }
+
+    fn max_scroll_offset(&self, desc: &ComboboxDesc) -> f32 {
+        let visible_rows = desc.max_visible.max(1) as f32;
+        let viewport_h = visible_rows * COMBO_ROW;
+        let content_h = self.filtered.len() as f32 * COMBO_ROW;
+        (content_h - viewport_h).max(0.0)
+    }
+
+    fn ensure_highlighted_visible(&mut self, desc: &ComboboxDesc) {
+        let Some(hl) = self.highlighted else {
+            return;
+        };
+        let Some(pos) = self.filtered.iter().position(|&idx| idx == hl) else {
+            return;
+        };
+        let row_top = pos as f32 * COMBO_ROW;
+        let row_bottom = row_top + COMBO_ROW;
+        let viewport_h = desc.max_visible.max(1) as f32 * COMBO_ROW;
+        if row_top < self.scroll_offset_y {
+            self.scroll_offset_y = row_top;
+        } else if row_bottom > self.scroll_offset_y + viewport_h {
+            self.scroll_offset_y = row_bottom - viewport_h;
+        }
+        let max_scroll = self.max_scroll_offset(desc);
+        self.scroll_offset_y = self.scroll_offset_y.clamp(0.0, max_scroll);
     }
 
     /// 已提交的值。
@@ -245,6 +308,7 @@ impl ComboboxState {
                 .copied()
                 .find(|&idx| !desc.items.get(idx).is_some_and(|item| item.disabled))
         });
+        self.ensure_highlighted_visible(desc);
     }
 
     /// 关闭弹出列表。
@@ -258,21 +322,55 @@ impl ComboboxState {
         self.refilter_with(desc);
     }
 
-    fn refilter_with(&mut self, desc: &ComboboxDesc) {
-        let needle = self.query.text().to_lowercase();
-        let mut matches: Vec<usize> = desc
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| needle.is_empty() || item.label.to_lowercase().contains(&needle))
-            .map(|(index, _)| index)
-            .collect();
-        // 前缀匹配排在前面，随后保持模型顺序。对组合框而言列表规模有限，稳定分区已足够。
-        matches.sort_by_key(|index| {
-            let label = desc.items[*index].label.to_lowercase();
-            (!label.starts_with(&needle), *index)
-        });
-        self.filtered = matches;
+    /// 归约行内过滤框文本/IME 输入事件并在文本变更时自动重过滤。
+    pub fn reduce_query_text(
+        &mut self,
+        desc: &ComboboxDesc,
+        event: TextInputEvent,
+    ) -> TextInputOutcome {
+        let outcome = reduce_text_input(&mut self.query, &TextInputDesc::new(desc.rect), &event);
+        if outcome.changed {
+            self.refilter_with(desc);
+        }
+        outcome
+    }
+
+    /// 使用默认 [`SearchConfig`] 的 [`SearchMatcher`] 重新过滤并排序选项。
+    pub fn refilter_with(&mut self, desc: &ComboboxDesc) {
+        self.refilter_with_config(desc, SearchConfig::new());
+    }
+
+    /// 使用指定 [`SearchConfig`] 的 [`SearchMatcher`] 重新过滤并排序选项（支持中文/全拼/双拼）。
+    pub fn refilter_with_config(&mut self, desc: &ComboboxDesc, config: SearchConfig) {
+        let trimmed = self.query.text().trim();
+        if trimmed.is_empty() {
+            self.filtered = (0..desc.items.len()).collect();
+            self.highlight_ranges.clear();
+        } else {
+            let matcher = SearchMatcher::with_config(config);
+            let mut scored: Vec<(usize, u32, Vec<(usize, usize)>)> = desc
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| {
+                    let outcome = matcher.match_text(&item.label, trimmed)?;
+                    let ranges = outcome
+                        .field_matches
+                        .first()
+                        .map(|fm| fm.char_ranges.clone())
+                        .unwrap_or_default();
+                    Some((index, outcome.score, ranges))
+                })
+                .collect();
+            scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            self.filtered = scored.iter().map(|(idx, _, _)| *idx).collect();
+            self.highlight_ranges = scored
+                .into_iter()
+                .map(|(idx, _, ranges)| (idx, ranges))
+                .collect();
+        }
+
+        self.scroll_offset_y = 0.0;
         self.highlighted = self
             .highlighted
             .filter(|&index| {
@@ -285,6 +383,7 @@ impl ComboboxState {
                     .copied()
                     .find(|&index| !desc.items.get(index).is_some_and(|item| item.disabled))
             });
+        self.ensure_highlighted_visible(desc);
     }
 
     /// 按整行移动高亮，跳过禁用选项并在首尾循环。
@@ -306,6 +405,7 @@ impl ComboboxState {
             let index = self.filtered[position];
             if !desc.items.get(index).is_some_and(|item| item.disabled) {
                 self.highlighted = Some(index);
+                self.ensure_highlighted_visible(desc);
                 return true;
             }
         }
@@ -494,7 +594,7 @@ pub fn emit_combobox_trigger(
     }
 }
 
-/// 发射弹出列表。浮层条目由调用方持有；此处仅负责绘制。
+/// 发射弹出列表。浮层条目由调用方持有；超限时自动接入 [`ScrollableArea`]（[`ScrollPersistence::Ephemeral`]）。
 #[must_use]
 pub fn emit_combobox_popup(
     desc: &ComboboxDesc,
@@ -520,17 +620,36 @@ pub fn emit_combobox_popup(
         0.0,
         0,
     ));
-    for (row, index) in state.filtered.iter().take(desc.max_visible).enumerate() {
-        let item = &desc.items[*index];
+
+    let list_viewport = Rect::new(
+        popup.origin.x + COMBO_ROW_INSET,
+        popup.origin.y + COMBO_PADDING,
+        (popup.size.x - COMBO_ROW_INSET * 2.0).max(0.0),
+        (popup.size.y - COMBO_PADDING * 2.0).max(0.0),
+    );
+    let total_content_height = state.filtered.len() as f32 * COMBO_ROW;
+    let max_scroll = (total_content_height - list_viewport.height()).max(0.0);
+    let scroll_y = state.scroll_offset_y.clamp(0.0, max_scroll);
+
+    let visible_limit = desc.max_visible.max(1);
+    let first_visible = (scroll_y / COMBO_ROW).floor().max(0.0) as usize;
+    let last_visible = first_visible
+        .saturating_add(visible_limit)
+        .min(state.filtered.len());
+
+    for pos in first_visible..last_visible {
+        let index = state.filtered[pos];
+        let item = &desc.items[index];
+        let y = list_viewport.origin.y + pos as f32 * COMBO_ROW - scroll_y;
         let rect = Rect::new(
-            popup.origin.x + COMBO_ROW_INSET,
-            popup.origin.y + COMBO_PADDING + row as f32 * COMBO_ROW,
-            popup.size.x - COMBO_ROW_INSET * 2.0,
+            list_viewport.origin.x,
+            y,
+            list_viewport.size.x,
             COMBO_ROW,
         );
-        let fill = if state.highlighted == Some(*index) {
+        let fill = if state.highlighted == Some(index) {
             Token::NAV_SELECTED
-        } else if hovered == Some(*index) {
+        } else if hovered == Some(index) {
             Token::NAV_HOVER
         } else {
             Token::NONE
@@ -563,6 +682,14 @@ pub fn emit_combobox_popup(
     a11y.expanded = Some(state.open);
     overlay.a11y.push((overlay_key, a11y));
     let mut out = WidgetOutput::default();
+    if total_content_height > list_viewport.height() {
+        out.scroll_areas.push(ScrollableArea::vertical(
+            overlay_key ^ 0x5343_524C,
+            list_viewport,
+            total_content_height,
+            ScrollPersistence::Ephemeral,
+        ));
+    }
     out.overlays.push(overlay);
     out
 }
@@ -570,6 +697,7 @@ pub fn emit_combobox_popup(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_text::pinyin::ShuangpinScheme;
 
     fn desc() -> ComboboxDesc {
         let items = vec![
@@ -599,6 +727,43 @@ mod tests {
         let mut state = ComboboxState::new(&desc);
         state.set_query(&desc, "APP");
         assert_eq!(state.filtered(), &[0]);
+    }
+
+    #[test]
+    fn filtering_supports_chinese_pinyin_and_shuangpin() {
+        let items = vec![
+            ComboItem::new("shader", "着色器"), // lang-ok: pinyin/shuangpin matching sample
+            ComboItem::new("material", "材质球"), // lang-ok: pinyin/shuangpin matching sample
+            ComboItem::new("pipeline", "渲染管线"), // lang-ok: pinyin/shuangpin matching sample
+        ];
+        let d = ComboboxDesc::new(Rect::new(0.0, 0.0, 200.0, 34.0), items);
+        let mut state = ComboboxState::new(&d);
+        state.set_query(&d, "zsq");
+        assert_eq!(state.filtered(), &[0]);
+        assert_eq!(state.char_ranges_for(0), &[(0, 3)]);
+
+        state.query = TextEditState::with_text("cdviqq");
+        state.refilter_with_config(
+            &d,
+            SearchConfig::new().with_shuangpin_scheme(ShuangpinScheme::Xiaohe),
+        );
+        assert_eq!(state.filtered(), &[1]);
+    }
+
+    #[test]
+    fn overflowing_dropdown_registers_ephemeral_scrollable_area() {
+        let items: Vec<ComboItem> = (0..12)
+            .map(|i| ComboItem::new(format!("k{i}"), format!("Option {i}")))
+            .collect();
+        let mut d = ComboboxDesc::new(Rect::new(10.0, 10.0, 200.0, 34.0), items);
+        d.max_visible = 5;
+        let mut state = ComboboxState::new(&d);
+        state.open(&d);
+        let popup = d.popup_rect(Rect::new(0.0, 0.0, 800.0, 600.0));
+        let out = emit_combobox_popup(&d, &state, popup, None, &mut []);
+        assert_eq!(out.scroll_areas.len(), 1);
+        assert_eq!(out.scroll_areas[0].persistence, ScrollPersistence::Ephemeral);
+        assert!(out.scroll_areas[0].content_size.y > out.scroll_areas[0].viewport.height());
     }
 
     #[test]

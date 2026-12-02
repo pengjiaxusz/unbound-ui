@@ -617,12 +617,10 @@ impl PageId {
 
     /// 页面的搜索匹配分数：所有查询词都命中时返回各词分数之和，否则返回 `None`。
     ///
-    /// 与 [`Self::matches`] 共用同一份匹配逻辑，供搜索结果按强度排序使用。
+    /// 返回页面对应的中文检索关键词，供全局搜索框与离线匹配共用。
     #[must_use]
-    pub fn match_score(self, query: &str) -> Option<u32> {
-        let info = self.info();
-        let zh_info = self.localized_info(Locale::ZhCn);
-        let zh_keywords = match self {
+    pub const fn zh_keywords(self) -> &'static str {
+        match self {
             Self::Home => "首页 概览 欢迎 主页",
             Self::Colors => "色彩 主题 调色盘 品牌色",
             Self::Typography => "排版 字阶 行高 字体",
@@ -655,7 +653,15 @@ impl PageId {
             Self::TextRender => {
                 "文本渲染 光栅化 亚像素 相位 距离场 emoji directwrite swash cosmic text render console"
             }
-        };
+        }
+    }
+
+    /// 与 [`Self::matches`] 共用同一份匹配逻辑，供搜索结果按强度排序使用。
+    #[must_use]
+    pub fn match_score(self, query: &str) -> Option<u32> {
+        let info = self.info();
+        let zh_info = self.localized_info(Locale::ZhCn);
+        let zh_keywords = self.zh_keywords();
         let haystack = format!(
             "{} {} {} {} {} {} {} {} {}",
             info.title,

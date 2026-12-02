@@ -21,11 +21,20 @@ use unbound_widgets::navigation_view::{
     NavigationViewMenuItem, NavigationViewPaneDisplayMode, NavigationViewRowKind,
     NavigationViewState, NavigationViewTitleBarSync, NAVIGATION_VIEW_COMPACT_PANE_LENGTH,
 };
+use unbound_text::{SearchConfig, TextStyle};
+use unbound_theme::Token;
+use unbound_widgets::overlay::{place_anchored_popup, Placement};
+use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
+use unbound_widgets::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use unbound_widgets::scroll::{scrollbar_thumb_node, scrollbar_track_node, ScrollbarAxis};
 use unbound_widgets::{
-    emit_window_caption_buttons, ControlState, ShellIcon, WidgetCatalogId, WidgetOutput,
-    WindowCaptionButtonControlStates, WindowCaptionButtons, WindowCaptionButtonsLayout,
-    WindowCaptionFrameHitContract,
+    build_search_row_rich_text, emit_search_box, emit_window_caption_buttons, reduce_search_box,
+    search_box_clear_node, search_box_history_delete_node, search_box_row_node,
+    search_box_scroll_node, CompletionMode, ControlState, OverlaySurface, ResolvedSearchItem,
+    SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
+    SearchBoxOutcome, SearchBoxVisual, SearchItem, SearchItemKind, ShellIcon, WidgetCatalogId,
+    WidgetOutput, WindowCaptionButtonControlStates, WindowCaptionButtons,
+    WindowCaptionButtonsLayout, WindowCaptionFrameHitContract, SEARCH_BOX_POPUP_PADDING,
 };
 
 use crate::canvas::{AlignX, AlignY, Canvas, RangeZone};
@@ -63,6 +72,40 @@ pub const PARITY_LIST_SCROLL_AREA_ID: u64 = 0x5348_4F57_5041_5249;
 const TOP_BAR_TOOLTIP_NODE: u64 = 95u64 << 56;
 /// 编辑器上下文菜单容器的临时节点标识（子热区会重映射回 `Target::EditorMenuItem`）。
 const EDITOR_MENU_NODE: u64 = 96u64 << 56;
+/// 搜索下拉面板底部「清空历史」按钮的稳定节点标识。
+const SEARCH_CLEAR_HISTORY_NODE: u64 = 97u64 << 56;
+/// 搜索下拉面板底部状态与快捷键提示栏高度（逻辑像素）。
+const SEARCH_OVERLAY_FOOTER_HEIGHT: f32 = 28.0;
+
+fn decode_search_row_node(node: u64) -> Option<usize> {
+    let base = target::id(Target::Search).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let low = node ^ base;
+    if (0x5342_1000..0x5342_2000).contains(&low) {
+        Some((low - 0x5342_1000) as usize)
+    } else {
+        None
+    }
+}
+
+fn decode_search_history_delete_node(node: u64) -> Option<usize> {
+    let base = target::id(Target::Search).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let low = node ^ base;
+    if (0x5342_2000..0x5342_3000).contains(&low) {
+        Some((low - 0x5342_2000) as usize)
+    } else {
+        None
+    }
+}
+
+fn is_search_sub_node(node: u64) -> bool {
+    let search_node = target::id(Target::Search);
+    node == search_node
+        || node == search_box_clear_node(search_node)
+        || node == search_box_scroll_node(search_node)
+        || node == SEARCH_CLEAR_HISTORY_NODE
+        || decode_search_row_node(node).is_some()
+        || decode_search_history_delete_node(node).is_some()
+}
 
 /// 过滤出数字字符，最多三位。
 fn numeric_only(text: &str) -> String {
@@ -327,6 +370,12 @@ pub struct GalleryApp {
     tooltip_timer: Option<unbound_app::TimerToken>,
     /// 当前已调度定时器对应的悬停目标节点键。
     tooltip_timer_anchor: Option<u64>,
+    /// 按语言缓存的全局 `SearchBox` 候选项列表（避免每帧重复拼接全量关键词）。
+    search_items_cache: Option<(unbound_app::Locale, Vec<SearchItem>)>,
+    /// 最近一帧 `emit_search_box` 声明的下拉滚动区（交由 `scroll_areas()` 统一注册）。
+    search_scroll_area: Option<unbound_widgets::ScrollableArea>,
+    /// 最近一帧搜索下拉浮层的实际屏幕边界（供滚轮拦截与无头检查复用）。
+    search_overlay_bounds: Option<Rect>,
     /// 零锁托盘急救回调累计触发计数器（供后台托盘线程直接原子递增）。
     pub(crate) tray_rescue_counter: std::sync::Arc<std::sync::atomic::AtomicU32>,
     /// 零锁托盘急救回调「恢复心跳」信号标志。
@@ -481,6 +530,9 @@ impl GalleryApp {
                 .with_warmup_ms(unbound_widgets::tooltip::TOOLTIP_WARMUP_MS),
             tooltip_timer: None,
             tooltip_timer_anchor: None,
+            search_items_cache: None,
+            search_scroll_area: None,
+            search_overlay_bounds: None,
             tray_rescue_counter: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
             tray_rescue_resume: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             tray_rescue_force_exit: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -500,21 +552,127 @@ impl GalleryApp {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// 取得指定编辑器的只读状态。
-    fn editor(&self, id: EditorId) -> &crate::state::TextEditor {
-        match id {
-            EditorId::Search => &self.state.search,
-            EditorId::Demo => &self.state.demo.text,
-            EditorId::Fps => &self.state.fps_input,
+    /// 当前单调时间戳（毫秒），供 `SearchBox` 400ms 轻闭防重开守卫使用。
+    #[must_use]
+    fn clock_ms(&self) -> u64 {
+        (self.state.demo.elapsed.max(0.0) * 1000.0) as u64
+    }
+
+    /// 构建当前语言与顶栏几何下的规范 [`SearchBoxDesc`]。
+    pub fn search_box_desc(&mut self) -> SearchBoxDesc {
+        let locale = self.state.locale;
+        let prefix = self.state.t("search.component_prefix").to_owned();
+        let needs_rebuild = self
+            .search_items_cache
+            .as_ref()
+            .is_none_or(|(cached_locale, _)| *cached_locale != locale);
+        if needs_rebuild {
+            let items = crate::state::build_showcase_search_items(locale, &prefix);
+            self.search_items_cache = Some((locale, items));
+        }
+        let items = self
+            .search_items_cache
+            .as_ref()
+            .map(|(_, cached)| cached.clone())
+            .unwrap_or_default();
+        let search_rect = self.layout.search;
+        let placeholder = if search_rect.size.x < 280.0 {
+            self.state.t("top.search.short")
+        } else {
+            self.state.t("top.search.placeholder")
+        };
+        let shortcut_badge = if search_rect.size.x > 280.0 {
+            Some("Ctrl+K".to_owned())
+        } else {
+            None
+        };
+        let mut desc = SearchBoxDesc::new(search_rect)
+            .with_label(self.state.t("a11y.search"))
+            .with_placeholder(placeholder)
+            .with_shortcut_badge(shortcut_badge)
+            .with_mode(SearchBoxMode::DropdownSuggest)
+            .with_completion(CompletionMode::None)
+            .with_search_config(SearchConfig::new())
+            .with_collapse_below_width(Some(100.0))
+            .with_max_popup_height(320.0)
+            .with_items(items);
+        desc.font_size = Self::editor_font_size(EditorId::Search);
+        desc.min_popup_width = 380.0;
+        desc.max_bytes = 256;
+        desc
+    }
+
+    /// 激活由 `SearchBox` 提交的条目 ID 并记录 MRU 历史目标。
+    fn activate_search_submission(&mut self, item_id: &str, query_before_submit: &str) {
+        let Some(hit) = self.state.resolve_search_target(item_id) else {
+            return;
+        };
+        if let Some(title) = match hit {
+            crate::state::SearchHit::Page(page) => {
+                Some(page.localized_info(self.state.locale).short.to_owned())
+            }
+            crate::state::SearchHit::Component(comp) => Some(
+                crate::pages::components::component_nav_label_localized(comp, self.state.locale)
+                    .to_owned(),
+            ),
+        } {
+            let query_key = if query_before_submit.trim().is_empty() {
+                title
+            } else {
+                query_before_submit.trim().to_owned()
+            };
+            self.state.record_search_history_target(&query_key, hit);
+        }
+        match hit {
+            crate::state::SearchHit::Page(page) => self.navigate(page),
+            crate::state::SearchHit::Component(component) => {
+                self.navigate_to_component(component);
+            }
         }
     }
 
-    /// 取得指定编辑器的可变状态。
-    fn editor_mut(&mut self, id: EditorId) -> &mut crate::state::TextEditor {
+    /// 取得指定编辑器是否持有焦点。
+    fn editor_focused(&self, id: EditorId) -> bool {
         match id {
-            EditorId::Search => &mut self.state.search,
-            EditorId::Demo => &mut self.state.demo.text,
-            EditorId::Fps => &mut self.state.fps_input,
+            EditorId::Search => self.state.search.focused,
+            EditorId::Demo => self.state.demo.text.focused,
+            EditorId::Fps => self.state.fps_input.focused,
+        }
+    }
+
+    /// 取得指定编辑器底层 `TextEditState` 只读引用。
+    fn editor_edit(&self, id: EditorId) -> &unbound_widgets::text_input::TextEditState {
+        match id {
+            EditorId::Search => &self.state.search.edit,
+            EditorId::Demo => &self.state.demo.text.edit,
+            EditorId::Fps => &self.state.fps_input.edit,
+        }
+    }
+
+    /// 取得指定编辑器底层 `TextEditState` 可变引用。
+    fn editor_edit_mut(&mut self, id: EditorId) -> &mut unbound_widgets::text_input::TextEditState {
+        match id {
+            EditorId::Search => &mut self.state.search.edit,
+            EditorId::Demo => &mut self.state.demo.text.edit,
+            EditorId::Fps => &mut self.state.fps_input.edit,
+        }
+    }
+
+    /// 重置指定编辑器光标闪烁相位。
+    fn editor_touch(&mut self, id: EditorId) {
+        match id {
+            EditorId::Search => self.state.search.touch(),
+            EditorId::Demo => self.state.demo.text.touch(),
+            EditorId::Fps => self.state.fps_input.touch(),
+        }
+    }
+
+    /// 释放指定编辑器焦点。
+    fn editor_blur(&mut self, id: EditorId) {
+        match id {
+            EditorId::Search => self.state.search.blur(),
+            EditorId::Demo => self.state.demo.text.blur(),
+            EditorId::Fps => self.state.fps_input.blur(),
         }
     }
 
@@ -531,12 +689,22 @@ impl GalleryApp {
     fn focus_editor(&mut self, id: EditorId, node: u64) {
         for other in [EditorId::Search, EditorId::Demo, EditorId::Fps] {
             if other != id {
-                self.editor_mut(other).blur();
+                self.editor_blur(other);
             }
         }
-        self.editor_mut(id).focus();
-        if id == EditorId::Search {
-            self.state.search_selection = 0;
+        match id {
+            EditorId::Search => {
+                let now_ms = self.clock_ms();
+                let desc = self.search_box_desc();
+                let _ = reduce_search_box(
+                    &desc,
+                    &mut self.state.search.inner,
+                    &SearchBoxEvent::ClickTrigger { now_ms },
+                );
+                self.state.search.touch();
+            }
+            EditorId::Demo => self.state.demo.text.focus(),
+            EditorId::Fps => self.state.fps_input.focus(),
         }
         self.pending_focus = Some(node);
         self.state.bump();
@@ -547,7 +715,7 @@ impl GalleryApp {
     pub fn focused_editor(&self) -> Option<EditorId> {
         [EditorId::Search, EditorId::Demo, EditorId::Fps]
             .into_iter()
-            .find(|id| self.editor(*id).focused)
+            .find(|id| self.editor_focused(*id))
     }
 
     /// 向指定编辑器归约一次编辑事件。
@@ -577,20 +745,23 @@ impl GalleryApp {
         } else {
             event
         };
-        let mut desc = TextInputDesc::new(Rect::new(0.0, 0.0, 1.0, 1.0));
-        desc.font_size = Self::editor_font_size(id);
-        desc.max_bytes = if id == EditorId::Fps { 3 } else { 256 };
-        let outcome = {
-            let editor = self.editor_mut(id);
-            reduce_text_input(&desc, &mut editor.edit, &event)
+        let outcome = if id == EditorId::Search {
+            let desc = self.search_box_desc();
+            let sb_outcome = reduce_search_box(
+                &desc,
+                &mut self.state.search.inner,
+                &SearchBoxEvent::Text(event),
+            );
+            sb_outcome.text_outcome
+        } else {
+            let mut desc = TextInputDesc::new(Rect::new(0.0, 0.0, 1.0, 1.0));
+            desc.font_size = Self::editor_font_size(id);
+            desc.max_bytes = if id == EditorId::Fps { 3 } else { 256 };
+            reduce_text_input(&desc, self.editor_edit_mut(id), &event)
         };
         if outcome.changed {
-            self.editor_mut(id).touch();
+            self.editor_touch(id);
             self.sync_editor_scroll(id);
-            // 查询变化后旧选中项已失去意义，回到第一项。
-            if id == EditorId::Search {
-                self.state.search_selection = 0;
-            }
             self.state.bump();
         }
         if let Some(text) = outcome.copied.clone() {
@@ -609,12 +780,12 @@ impl GalleryApp {
     fn sync_editor_scroll(&mut self, id: EditorId) {
         let font = Self::editor_font_size(id);
         let (text, cursor) = {
-            let editor = self.editor(id);
-            (editor.edit.text().to_owned(), editor.edit.cursor())
+            let edit = self.editor_edit(id);
+            (edit.text().to_owned(), edit.cursor())
         };
         let caret = crate::editor::caret_x(&mut self.labels, &text, cursor, font);
         let width = self.state.editor_view(id);
-        self.editor_mut(id).edit.ensure_caret_visible(caret, width);
+        self.editor_edit_mut(id).ensure_caret_visible(caret, width);
     }
 
     /// 取出待宿主执行的剪贴板动作。
@@ -674,7 +845,7 @@ impl GalleryApp {
         };
         let local_x = position.x - bounds.origin.x - padding;
         let offset = {
-            let edit = self.editor(id).edit.clone();
+            let edit = self.editor_edit(id).clone();
             crate::editor::pointer_offset(&mut self.labels, &edit, font, local_x)
         };
         let _ = self.editor_event(
@@ -685,7 +856,7 @@ impl GalleryApp {
                 unbound_widgets::text_input::TextInputEvent::PointerDown { offset }
             },
         );
-        self.editor_mut(id).touch();
+        self.editor_touch(id);
     }
 
     /// 编辑器文本区域与控件边缘的内边距。
@@ -710,7 +881,7 @@ impl GalleryApp {
         };
         let local_x = position.x - bounds.origin.x - Self::editor_padding(id);
         let offset = {
-            let edit = self.editor(id).edit.clone();
+            let edit = self.editor_edit(id).clone();
             crate::editor::pointer_offset(
                 &mut self.labels,
                 &edit,
@@ -750,7 +921,7 @@ impl GalleryApp {
         if let Some(bounds) = bounds {
             let local_x = position.x - bounds.origin.x - Self::editor_padding(id);
             let offset = {
-                let edit = self.editor(id).edit.clone();
+                let edit = self.editor_edit(id).clone();
                 crate::editor::pointer_offset(
                     &mut self.labels,
                     &edit,
@@ -760,8 +931,7 @@ impl GalleryApp {
             };
             // 边界也视作选区内：点击恰好落在选区边缘时不应意外丢掉选区。
             let inside_selection = self
-                .editor(id)
-                .edit
+                .editor_edit(id)
                 .selection()
                 .is_some_and(|(start, end)| (start..=end).contains(&offset));
             if !inside_selection {
@@ -788,9 +958,9 @@ impl GalleryApp {
         use unbound_widgets::menu::{MenuDesc, MenuItem};
 
         let id = self.menu_owner?;
-        let editor = self.editor(id);
-        let has_selection = editor.edit.selection().is_some();
-        let has_text = !editor.text().is_empty();
+        let edit = self.editor_edit(id);
+        let has_selection = edit.selection().is_some();
+        let has_text = !edit.text().is_empty();
         let mut cut = MenuItem::action(self.state.t("menu.cut")).with_shortcut("Ctrl+X");
         let mut copy = MenuItem::action(self.state.t("menu.copy")).with_shortcut("Ctrl+C");
         let mut paste = MenuItem::action(self.state.t("menu.paste")).with_shortcut("Ctrl+V");
@@ -821,8 +991,8 @@ impl GalleryApp {
         };
         // 菜单项的可用性在这里再判一次：命中区域可能仍会收到点击，
         // 不能只依赖绘制阶段的置灰状态。
-        let has_selection = self.editor(id).edit.selection().is_some();
-        let has_text = !self.editor(id).edit.text().is_empty();
+        let has_selection = self.editor_edit(id).selection().is_some();
+        let has_text = !self.editor_edit(id).text().is_empty();
         let clipboard_has_text = self.clipboard_has_text;
         // 行索引包含分隔符：Cut=0、Copy=1、Paste=2、分隔符=3、Select all=4。
         match index {
@@ -977,6 +1147,10 @@ impl GalleryApp {
                 );
             }
         }
+        // 5. 顶栏全局 SearchBox 下拉浮层（显式声明 Ephemeral，由运行时接管滚轮与滚动条）。
+        if let Some(search_area) = self.search_scroll_area.as_ref() {
+            areas.push(search_area.clone());
+        }
         areas
     }
 
@@ -1057,7 +1231,7 @@ impl GalleryApp {
         self.state.navigate(page);
         self.nav_view.selected_item_id = Some(nav_item_id);
         self.state.blur_editors();
-        self.state.search.edit.set_text(String::new());
+        self.state.search.clear_query();
         self.state.demo.modal_open = false;
         self.state.demo.dropdown_open = false;
         self.state.lang_dropdown_open = false;
@@ -1082,7 +1256,7 @@ impl GalleryApp {
         };
         self.nav_view.selected_item_id = Some(item_id);
         self.state.blur_editors();
-        self.state.search.edit.set_text(String::new());
+        self.state.search.clear_query();
         self.state.demo.modal_open = false;
         self.state.demo.dropdown_open = false;
         self.state.lang_dropdown_open = false;
@@ -1102,7 +1276,7 @@ impl GalleryApp {
         let item_id = target::id(Target::NavComponent(id as u8));
         self.nav_view.selected_item_id = Some(item_id);
         self.state.blur_editors();
-        self.state.search.edit.set_text(String::new());
+        self.state.search.clear_query();
         self.state.demo.modal_open = false;
         self.state.demo.dropdown_open = false;
         self.state.lang_dropdown_open = false;
@@ -1145,6 +1319,7 @@ impl GalleryApp {
                 if let Some(value) = value {
                     if self.state.search.focused {
                         self.state.search.edit.set_text(value);
+                        self.state.search.cache.invalidate();
                         self.state.bump();
                     } else if self.state.demo.text.focused {
                         self.state.demo.text.edit.set_text(value);
@@ -1510,12 +1685,16 @@ impl GalleryApp {
         } else {
             None
         };
+        let mut search_desc = self.search_box_desc();
+        search_desc.rect = layout.search;
         let GalleryApp {
             scene,
             labels,
             state,
             nav_view,
             tooltip,
+            search_scroll_area,
+            search_overlay_bounds,
             ..
         } = self;
         labels.set_raster_scale(scale);
@@ -1552,14 +1731,16 @@ impl GalleryApp {
         };
         let resolved_nav_layout = nav_output.layout.clone();
         draw_background(&mut canvas, &layout, mica_visible);
-        draw_top_bar(
+        let search_output = draw_top_bar(
             &mut canvas,
             state,
             &layout,
+            &search_desc,
             self.window_maximized,
             nav_sync,
             atlas_clock,
         );
+        *search_scroll_area = search_output.scroll_areas.first().cloned();
         // NavigationView 前 2 个图元为窗格透明底与圆角内容区容器，需位于页面内容下方；
         // 其余窗格行、Overlay 浮层与子菜单 Flyout 在页面内容之上发射，确保紧凑/极简浮层覆盖页面。
         draw_navigation_view_shell_backdrop(&mut canvas, &nav_output.output, &layout);
@@ -1567,7 +1748,13 @@ impl GalleryApp {
         draw_navigation_view_pane(&mut canvas, &nav_output.output, &resolved_nav_layout);
         draw_sidebar_grouping_switcher(&mut canvas, state, &layout, &resolved_nav_layout, nav_view);
         draw_hud(&mut canvas, state, &layout, page_layout.cards.len());
-        draw_search_overlay(&mut canvas, state, &layout);
+        *search_overlay_bounds = emit_showcase_search_overlay(
+            &mut canvas,
+            state,
+            &search_desc,
+            &layout,
+            search_output.overlays.into_iter().next(),
+        );
         draw_top_bar_dropdowns(&mut canvas, state, &layout);
         draw_editor_menu(&mut canvas, editor_menu.as_ref());
         let tooltip_hover = if !state.search.focused
@@ -1817,6 +2004,21 @@ impl GalleryApp {
     ///
     pub fn pointer_move(&mut self, position: Vec2) {
         self.pointer = position;
+        if self.state.search.open {
+            let hovered_index = self.last_hover.and_then(decode_search_row_node);
+            let desc = self.search_box_desc();
+            let outcome = reduce_search_box(
+                &desc,
+                &mut self.state.search.inner,
+                &SearchBoxEvent::PointerMove {
+                    pos: position,
+                    hovered_index,
+                },
+            );
+            if outcome.handled {
+                self.state.bump();
+            }
+        }
         if self.state.active_page == PageId::Parity
             && self.parity_list_scroll_drag.is_none()
             && self.state.parity_inspector.scrub_curtain(position)
@@ -1916,7 +2118,7 @@ impl GalleryApp {
             if let Some(bounds) = self.region_bounds(node) {
                 let local_x = position.x - bounds.origin.x - Self::editor_padding(id);
                 let offset = {
-                    let edit = self.editor(id).edit.clone();
+                    let edit = self.editor_edit(id).clone();
                     crate::editor::pointer_offset(
                         &mut self.labels,
                         &edit,
@@ -2060,15 +2262,27 @@ impl GalleryApp {
         }
         // 点击编辑器之外的区域时释放编辑器焦点：选区随焦点一起折叠，
         // 否则旧选区会在后续悬停时继续显示。上下文菜单项属于编辑器本身。
-        let editor_related = target.and_then(target::decode).is_some_and(|item| {
-            Self::editor_for_target(item).is_some()
-                || matches!(
-                    item,
-                    Target::EditorMenuItem(_)
-                        | Target::SearchResult(_)
-                        | Target::SearchComponent(_)
-                )
-        });
+        let is_search_node = target.is_some_and(is_search_sub_node);
+        let editor_related = is_search_node
+            || target.and_then(target::decode).is_some_and(|item| {
+                Self::editor_for_target(item).is_some()
+                    || matches!(
+                        item,
+                        Target::EditorMenuItem(_)
+                            | Target::SearchResult(_)
+                            | Target::SearchComponent(_)
+                    )
+            });
+        if self.state.search.open && !is_search_node {
+            let now_ms = self.clock_ms();
+            let desc = self.search_box_desc();
+            let _ = reduce_search_box(
+                &desc,
+                &mut self.state.search.inner,
+                &SearchBoxEvent::OutsideDismiss { now_ms },
+            );
+            self.state.bump();
+        }
         if self.focused_editor().is_some() && !editor_related {
             self.state.blur_editors();
             self.state.bump();
@@ -2158,6 +2372,25 @@ impl GalleryApp {
             return;
         }
         let point = self.pointer;
+        if self.state.search.open {
+            if let Some(bounds) = self.search_overlay_bounds {
+                if bounds.contains_point(point) {
+                    let desc = self.search_box_desc();
+                    let total = self.state.search.inner.resolve_items(&desc).len();
+                    let total_h = total as f32 * desc.row_height.max(1.0);
+                    let list_h = (desc.max_popup_height - SEARCH_BOX_POPUP_PADDING * 2.0)
+                        .max(desc.row_height.max(1.0));
+                    let max_scroll = (total_h - list_h).max(0.0);
+                    let next = (self.state.search.scroll_offset_y - delta_y * 36.0)
+                        .clamp(0.0, max_scroll);
+                    if (next - self.state.search.scroll_offset_y).abs() > 0.01 {
+                        self.state.search.scroll_offset_y = next;
+                        self.state.bump();
+                    }
+                    return;
+                }
+            }
+        }
         let active_nav_rect = self
             .nav_layout
             .overlay_rect
@@ -2431,74 +2664,94 @@ impl GalleryApp {
         }
 
         if let Some(id) = self.focused_editor() {
-            // 搜索框的上下键用于遍历命中项：在文本编辑归约之前拦截，
-            // 否则会被 key_to_edit_event 映射为 Home/End，只移动插入符。
+            // Ctrl+V 需要宿主先读剪贴板，因此单独排队。
+            if let PlatformKey::Character(text) = key {
+                if modifiers.control && text.eq_ignore_ascii_case("v") {
+                    self.pending_clipboard = Some(ClipboardRequest::Read);
+                    return;
+                }
+            }
             if id == EditorId::Search {
-                let hit_count = self.state.search_hits().len();
-                self.state.clamp_search_selection(hit_count);
-                if let PlatformKey::Named(name) = key {
-                    let delta = match name.as_str() {
-                        "ArrowDown" => Some(1),
-                        "ArrowUp" => Some(-1),
+                let sb_key = match key {
+                    PlatformKey::Named(name) => match name.as_str() {
+                        "ArrowDown" => Some(SearchBoxKey::ArrowDown),
+                        "ArrowUp" => Some(SearchBoxKey::ArrowUp),
+                        "PageDown" => Some(SearchBoxKey::PageDown),
+                        "PageUp" => Some(SearchBoxKey::PageUp),
+                        "Home" => Some(SearchBoxKey::Home),
+                        "End" => Some(SearchBoxKey::End),
+                        "Enter" => Some(SearchBoxKey::Enter),
+                        "Escape" => Some(SearchBoxKey::Escape),
+                        "Tab" => Some(SearchBoxKey::Tab),
+                        "ArrowRight" => Some(SearchBoxKey::ArrowRight),
+                        "Delete" => Some(SearchBoxKey::Delete),
                         _ => None,
-                    };
-                    if let Some(delta) = delta {
-                        let count = self.state.search_hits().len();
-                        self.state.move_search_selection(delta, count);
+                    },
+                    PlatformKey::Character(text) => text.chars().next().map(SearchBoxKey::Char),
+                };
+                if let Some(sb_key) = sb_key {
+                    let query_before = self.state.search.text().to_owned();
+                    let desc = self.search_box_desc();
+                    let outcome = reduce_search_box(
+                        &desc,
+                        &mut self.state.search.inner,
+                        &SearchBoxEvent::Key {
+                            key: sb_key,
+                            ctrl: modifiers.control,
+                            alt: modifiers.alt,
+                            shift: modifiers.shift,
+                        },
+                    );
+                    if let Some(submitted_id) = outcome.submitted.as_deref() {
+                        self.activate_search_submission(submitted_id, &query_before);
+                        return;
+                    }
+                    if let Some(deleted_id) = outcome.history_deleted.as_deref() {
+                        self.state.search_history_targets.remove(deleted_id);
+                    }
+                    if outcome.escape_stage == Some(SearchBoxEscapeStage::Blurred) {
+                        self.pending_blur = true;
+                    }
+                    if outcome.query_changed {
+                        self.state.search.touch();
+                        self.sync_editor_scroll(EditorId::Search);
+                    }
+                    if outcome.handled {
+                        self.state.bump();
                         return;
                     }
                 }
+                if let Some(event) = Self::key_to_edit_event(key, modifiers) {
+                    let _ = self.editor_event(EditorId::Search, event);
+                }
+                return;
             }
             match key {
                 PlatformKey::Named(name) if name == "Escape" => {
                     // 组合进行中优先只取消组合：保留已提交的文本与焦点，
                     // 符合输入法“Esc 撤销本次组合”的惯例。
-                    if self.editor_mut(id).edit.cancel_composition() {
-                        self.editor_mut(id).touch();
+                    if self.editor_edit_mut(id).cancel_composition() {
+                        self.editor_touch(id);
                         self.state.bump();
                         return;
                     }
-                    match id {
-                        EditorId::Search => {
-                            self.editor_mut(id).edit.set_text(String::new());
-                            self.state.search_selection = 0;
-                        }
-                        EditorId::Fps => {
-                            let limit = self.state.fps_limit;
-                            self.editor_mut(id).edit.set_text(limit.to_string());
-                        }
-                        EditorId::Demo => {}
+                    if id == EditorId::Fps {
+                        let limit = self.state.fps_limit;
+                        self.editor_edit_mut(id).set_text(limit.to_string());
                     }
-                    self.editor_mut(id).blur();
+                    self.editor_blur(id);
                     self.state.bump();
                     return;
                 }
                 PlatformKey::Named(name) if name == "Enter" => {
                     match id {
-                        EditorId::Search => {
-                            let hits = self.state.search_hits();
-                            if let Some(hit) = hits.get(self.state.search_selection).copied() {
-                                match hit {
-                                    crate::state::SearchHit::Page(page) => self.navigate(page),
-                                    crate::state::SearchHit::Component(component) => {
-                                        self.navigate_to_component(component);
-                                    }
-                                }
-                            }
-                        }
                         EditorId::Fps => self.state.commit_fps_input(),
                         EditorId::Demo => {
-                            self.editor_mut(id).blur();
+                            self.editor_blur(id);
                             self.state.bump();
                         }
+                        EditorId::Search => {}
                     }
-                    return;
-                }
-                // Ctrl+V 需要宿主先读剪贴板，因此单独排队。
-                PlatformKey::Character(text)
-                    if modifiers.control && text.eq_ignore_ascii_case("v") =>
-                {
-                    self.pending_clipboard = Some(ClipboardRequest::Read);
                     return;
                 }
                 _ => {}
@@ -2671,9 +2924,7 @@ impl GalleryApp {
                 self.state.zoom_dropdown_open = false;
                 self.state.text_render.family_dropdown_open = false;
                 self.state.text_render.weight_dropdown_open = false;
-                self.editor_mut(EditorId::Search)
-                    .edit
-                    .set_text(String::new());
+                self.state.search.clear_query();
                 self.state.blur_editors();
                 self.state.bump();
             }
@@ -2738,6 +2989,68 @@ impl GalleryApp {
     /// 因此这是唯一的激活入口。
     ///
     pub fn click(&mut self, node: u64, position: Vec2) {
+        let search_node = target::id(Target::Search);
+        if node == search_box_clear_node(search_node) {
+            let desc = self.search_box_desc();
+            let outcome = reduce_search_box(
+                &desc,
+                &mut self.state.search.inner,
+                &SearchBoxEvent::ClickClear,
+            );
+            if outcome.handled {
+                self.state.search.touch();
+                self.sync_editor_scroll(EditorId::Search);
+                self.pending_focus = Some(search_node);
+                self.state.bump();
+            }
+            return;
+        }
+        if node == SEARCH_CLEAR_HISTORY_NODE {
+            self.state.search.inner.clear_history();
+            self.state.search_history_targets.clear();
+            self.pending_focus = Some(search_node);
+            self.state.bump();
+            return;
+        }
+        if let Some(idx) = decode_search_history_delete_node(node) {
+            let desc = self.search_box_desc();
+            let history_id = self
+                .state
+                .search
+                .inner
+                .resolve_items(&desc)
+                .get(idx)
+                .filter(|entry| entry.is_history)
+                .map(|entry| entry.item.id.clone());
+            if let Some(id) = history_id {
+                let outcome = reduce_search_box(
+                    &desc,
+                    &mut self.state.search.inner,
+                    &SearchBoxEvent::ClickDeleteHistory { id },
+                );
+                if let Some(deleted_id) = outcome.history_deleted.as_deref() {
+                    self.state.search_history_targets.remove(deleted_id);
+                }
+                if outcome.handled {
+                    self.pending_focus = Some(search_node);
+                    self.state.bump();
+                }
+            }
+            return;
+        }
+        if let Some(idx) = decode_search_row_node(node) {
+            let query_before = self.state.search.text().to_owned();
+            let desc = self.search_box_desc();
+            let outcome = reduce_search_box(
+                &desc,
+                &mut self.state.search.inner,
+                &SearchBoxEvent::ClickItem { index: idx },
+            );
+            if let Some(submitted_id) = outcome.submitted.as_deref() {
+                self.activate_search_submission(submitted_id, &query_before);
+            }
+            return;
+        }
         if let Some(target) = target::decode(node) {
             self.click_target(target, position);
         }
@@ -4360,23 +4673,20 @@ impl GalleryApp {
         builder.close();
 
         // 传送门（Portals）。
-        if self.state.search.focused {
-            let overlay = search_overlay_rect(&self.layout, self.state.search_hits().len());
-            builder.open(NodeKind::Portal, overlay, "Command palette");
-            builder.set_overlays_siblings(true);
-            let hits = self.state.search_hits();
-            let count = hits.len().max(1);
-            for index in 0..count {
+        if self.state.search.open {
+            if let Some(overlay) = self.search_overlay_bounds {
+                builder.open(NodeKind::Portal, overlay, "Command palette");
+                builder.set_overlays_siblings(true);
                 let row = Rect::new(
-                    overlay.origin.x + 6.0,
-                    overlay.origin.y + 30.0 + index as f32 * 36.0,
-                    overlay.size.x - 12.0,
-                    34.0,
+                    overlay.origin.x + SEARCH_BOX_POPUP_PADDING,
+                    overlay.origin.y + SEARCH_BOX_POPUP_PADDING,
+                    (overlay.size.x - SEARCH_BOX_POPUP_PADDING * 2.0).max(0.0),
+                    32.0,
                 );
                 builder.open(interactive_rect(row), row, "Search result");
                 builder.close();
+                builder.close();
             }
-            builder.close();
         }
         if self.state.demo.dropdown_open || self.state.demo.modal_open {
             let overlay = self
@@ -4538,22 +4848,7 @@ fn node_rect_from_regions(app: &GalleryApp, node: u64) -> Option<Rect> {
 // 布局
 // ---------------------------------------------------------------------------
 
-fn search_overlay_rect(layout: &ShellLayout, count: usize) -> Rect {
-    let width = layout.search.size.x.max(380.0);
-    let x = layout
-        .search
-        .origin
-        .x
-        .min(layout.viewport.max().x - width - 14.0)
-        .max(14.0);
-    let results = (count.max(1) as f32).min(6.0);
-    Rect::new(
-        x,
-        layout.search.max().y + 6.0,
-        width,
-        34.0 + results * 36.0 + 8.0,
-    )
-}
+
 
 // ---------------------------------------------------------------------------
 // 绘制
@@ -4584,12 +4879,13 @@ fn dropdown_panel_rect(anchor: Rect, width: f32, count: usize, viewport: Rect) -
 
 fn draw_top_bar(
     canvas: &mut Canvas<'_>,
-    state: &GalleryState,
+    state: &mut GalleryState,
     layout: &ShellLayout,
+    search_desc: &SearchBoxDesc,
     window_maximized: bool,
     nav_sync: NavigationViewTitleBarSync,
     atlas_clock: u64,
-) {
+) -> WidgetOutput {
     let palette = *canvas.palette;
     canvas.rect(layout.top_bar, 0.0, palette.header_bg, 0, 0.0, 0.0);
     canvas.divider(0.0, layout.top_bar.max().y - 1.0, layout.top_bar.size.x);
@@ -4637,148 +4933,11 @@ fn draw_top_bar(
         }
     }
 
-    let search = layout.search;
-    if search.size.x >= 100.0 {
-        let focused = state.search.focused;
-        let start = canvas.span_start();
-        canvas.rect(
-            search,
-            8.0,
-            palette.card_bg,
-            if focused {
-                palette.primary
-            } else {
-                palette.card_border
-            },
-            if focused { 2.0 } else { 1.0 },
-            0.0,
-        );
-        widgets::icon(
-            canvas,
-            Icon::Search,
-            Rect::new(search.origin.x + 4.0, search.origin.y, 28.0, search.size.y),
-            palette.text_muted,
-            palette.card_bg,
-        );
-        let text_x = search.origin.x + 36.0;
-        let view_width = (search.size.x - 84.0).max(24.0);
-        state.set_editor_view(EditorId::Search, view_width);
-        let edit = &state.search.edit;
-        let text = edit.text();
-        let scroll = edit.scroll_x();
-        let line = Rect::new(
-            text_x,
-            search.origin.y + 6.0,
-            view_width,
-            (search.size.y - 12.0).max(8.0),
-        );
-        if focused {
-            if let Some((from, to)) = crate::editor::selection_span(canvas.labels, edit, 11.0) {
-                canvas.rect(
-                    Rect::new(
-                        line.origin.x + from - scroll,
-                        line.origin.y,
-                        (to - from).max(1.0),
-                        line.size.y,
-                    ),
-                    2.0,
-                    palette.selection_fill,
-                    0,
-                    0.0,
-                    0.0,
-                );
-            }
-        }
-        let placeholder = if text.is_empty() {
-            if search.size.x < 280.0 {
-                state.t("top.search.short")
-            } else {
-                state.t("top.search.placeholder")
-            }
-        } else {
-            text
-        };
-        canvas.begin_clip(Rect::new(
-            text_x,
-            search.origin.y,
-            view_width,
-            search.size.y,
-        ));
-        let text_width = canvas.labels.measure(placeholder, 11.0).x.max(view_width);
-        let text_rect = Rect::new(text_x - scroll, search.origin.y, text_width, search.size.y);
-        canvas.text(
-            placeholder,
-            text_rect,
-            11.0,
-            if text.is_empty() {
-                palette.text_muted
-            } else {
-                palette.text
-            },
-            AlignX::Start,
-            AlignY::Center,
-        );
-        let caret = if focused {
-            Some(text_x - scroll + crate::editor::caret_x(canvas.labels, text, edit.cursor(), 11.0))
-        } else {
-            None
-        };
-        // IME 组合文本带下划线，与原生文本框的展示方式一致。
-        //
-        if let Some(underline) =
-            crate::editor::preedit_underline(canvas.labels, edit, 11.0, text_rect)
-        {
-            canvas.rect(underline, 0.5, palette.primary, 0, 0.0, 0.0);
-        }
-        if let Some(caret) = caret {
-            if state.search.caret_visible() {
-                canvas.rect(
-                    Rect::new(caret, line.origin.y, 1.0, line.size.y),
-                    0.5,
-                    palette.text,
-                    0,
-                    0.0,
-                    0.0,
-                );
-            }
-            state.set_ime_anchor(Vec2::new(caret, search.max().y));
-        }
-        canvas.end_clip();
-        if layout.search.size.x > 280.0 {
-            widgets::badge_right_aligned(
-                canvas,
-                search.max().x - 8.0,
-                search.origin.y + 7.0,
-                18.0,
-                "Ctrl K",
-                palette.text_muted,
-                palette.stage_bg,
-                10.0,
-            );
-        }
-        canvas.control(
-            target::id(Target::Search),
-            search,
-            Role::Search,
-            state.t("a11y.search"),
-            CursorKind::Text,
-            false,
-            focused,
-        );
-        canvas.record_span(target::id(Target::Search), start);
-    } else if search.size.x > 0.0 {
-        // 窄窗口保留放大镜作为打开同一命令面板的按钮。
-        // 若完全丢弃搜索，150–200% 缩放下将完全没有指针入口。
-        //
-        widgets::icon_button(
-            canvas,
-            target::id(Target::Search),
-            search,
-            Icon::Search,
-            state.t("a11y.search"),
-            state.search.focused,
-        );
-    }
+    let search_output = if layout.search.size.x > 0.0 {
+        emit_showcase_search_box(canvas, state, search_desc, layout.viewport, atlas_clock)
+    } else {
+        WidgetOutput::default()
+    };
 
     // 语言下拉选择控件（默认 English，支持切换简体中文）。
     if layout.lang.size.x >= 24.0 {
@@ -4859,6 +5018,7 @@ fn draw_top_bar(
 
     // 客户端窗口按钮（ADR-0029 独立 WindowCaptionButtons 发射器）。
     draw_window_controls(canvas, state, layout, window_maximized, atlas_clock);
+    search_output
 }
 
 fn draw_top_bar_dropdowns(canvas: &mut Canvas<'_>, state: &GalleryState, layout: &ShellLayout) {
@@ -6802,156 +6962,440 @@ fn draw_hud(canvas: &mut Canvas<'_>, state: &GalleryState, layout: &ShellLayout,
     }
 }
 
-fn draw_search_overlay(canvas: &mut Canvas<'_>, state: &GalleryState, layout: &ShellLayout) {
-    if !state.search.focused {
-        return;
+fn emit_showcase_search_box(
+    canvas: &mut Canvas<'_>,
+    state: &mut GalleryState,
+    desc: &SearchBoxDesc,
+    viewport: Rect,
+    atlas_clock: u64,
+) -> WidgetOutput {
+    let search_node = target::id(Target::Search);
+    let search = desc.rect;
+    let focused = state.search.focused;
+    let font_size = desc.font_size;
+    let text_x = search.origin.x + 36.0;
+    let right_reserved = if !state.search.edit.text().is_empty() {
+        34.0
+    } else if desc.shortcut_badge.is_some() {
+        62.0
+    } else {
+        12.0
+    };
+    let view_width = (search.size.x - 36.0 - right_reserved).max(24.0);
+    state.set_editor_view(EditorId::Search, view_width);
+
+    let line = Rect::new(
+        text_x,
+        search.origin.y + 6.0,
+        view_width,
+        (search.size.y - 12.0).max(8.0),
+    );
+    let text = state.search.edit.text().to_owned();
+    let scroll = state.search.edit.scroll_x();
+    let display_text = if text.is_empty() {
+        desc.placeholder.as_str()
+    } else {
+        text.as_str()
+    };
+    let text_width = canvas
+        .labels
+        .measure(display_text, font_size)
+        .x
+        .max(view_width);
+    let text_rect = Rect::new(text_x - scroll, search.origin.y, text_width, search.size.y);
+    let (raw_input_glyphs, _) =
+        canvas.layout_text(display_text, text_rect, font_size, AlignX::Start, AlignY::Center);
+    let input_glyphs: Vec<unbound_text::GlyphQuad> = raw_input_glyphs
+        .into_iter()
+        .filter(|quad| {
+            quad.rect.max().x >= text_x - 1.0 && quad.rect.origin.x <= text_x + view_width + 1.0
+        })
+        .collect();
+
+    let selection = if focused {
+        crate::editor::selection_span(canvas.labels, &state.search.edit, font_size).map(
+            |(from, to)| {
+                let x0 = (line.origin.x + from - scroll).max(text_x);
+                let x1 = (line.origin.x + to - scroll).min(text_x + view_width);
+                Rect::new(x0, line.origin.y, (x1 - x0).max(1.0), line.size.y)
+            },
+        )
+    } else {
+        None
+    };
+    let caret_pos_x =
+        text_x - scroll + crate::editor::caret_x(canvas.labels, &text, state.search.edit.cursor(), font_size);
+    if focused {
+        state.set_ime_anchor(Vec2::new(caret_pos_x, search.max().y));
     }
-    let palette = *canvas.palette;
-    let hits = state.search_hits();
-    let panel = search_overlay_rect(layout, hits.len());
-    canvas.rect(
-        panel,
-        12.0,
-        palette.overlay_bg,
-        palette.card_border,
+    let caret_rect = Rect::new(
+        caret_pos_x.clamp(text_x, text_x + view_width),
+        line.origin.y,
         1.0,
-        26.0,
+        line.size.y,
     );
-    canvas.text(
-        if state.search.text().is_empty() {
-            state.t("search.palette_title")
+    let preedit_rect =
+        crate::editor::preedit_underline(canvas.labels, &state.search.edit, font_size, text_rect);
+
+    let shortcut_glyphs = if text.is_empty() {
+        if let Some(badge) = desc.shortcut_badge.as_deref() {
+            let kbd_size = unbound_widgets::KbdSize::Sm;
+            let kbd_w = kbd_size.measure_key_width(badge);
+            let kbd_h = kbd_size.height();
+            let kbd_rect = Rect::new(
+                (desc.rect.max().x - kbd_w - 6.0).max(desc.rect.origin.x + 28.0),
+                desc.rect.origin.y + (desc.rect.height() - kbd_h) * 0.5,
+                kbd_w,
+                kbd_h,
+            );
+            canvas
+                .layout_text(badge, kbd_rect, kbd_size.font_size(), AlignX::Center, AlignY::Center)
+                .0
         } else {
-            state.t("search.matches")
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    let mut row_colored_glyphs: Vec<Vec<ColoredGlyphQuad>> = Vec::new();
+    let mut row_decorations: Vec<Vec<SpanDecoration>> = Vec::new();
+    if desc.mode == SearchBoxMode::DropdownSuggest && state.search.open {
+        let resolved: Vec<ResolvedSearchItem> = state.search.inner.resolve_items(desc);
+        let row_h = desc.row_height.max(1.0);
+        let total_content_height = resolved.len() as f32 * row_h;
+        let natural_popup_height = (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0)
+            .max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0);
+        let popup_height = natural_popup_height
+            .min(desc.max_popup_height.max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0));
+        let popup_width = desc.rect.width().max(desc.min_popup_width);
+        let placed = place_anchored_popup(
+            desc.rect,
+            Vec2::new(popup_width, popup_height),
+            viewport,
+            Placement::BottomStart,
+        );
+        let list_viewport = Rect::new(
+            placed.rect.origin.x + SEARCH_BOX_POPUP_PADDING,
+            placed.rect.origin.y + SEARCH_BOX_POPUP_PADDING,
+            (placed.rect.width() - SEARCH_BOX_POPUP_PADDING * 2.0).max(0.0),
+            (placed.rect.height() - SEARCH_BOX_POPUP_PADDING * 2.0).max(0.0),
+        );
+        let max_scroll = (total_content_height - list_viewport.height()).max(0.0);
+        let scroll_y = state.search.scroll_offset_y.clamp(0.0, max_scroll);
+        let first_visible = (scroll_y / row_h).floor().max(0.0) as usize;
+        let visible_slots =
+            ((list_viewport.height() / row_h).ceil().max(0.0) as usize).saturating_add(1);
+        let last_visible = first_visible.saturating_add(visible_slots).min(resolved.len());
+
+        let mut text_ctx = canvas.text_ctx(atlas_clock);
+        for (idx, entry) in resolved
+            .iter()
+            .enumerate()
+            .take(last_visible)
+            .skip(first_visible)
+        {
+            if !entry.item.kind.is_interactive() {
+                row_colored_glyphs.push(Vec::new());
+                row_decorations.push(Vec::new());
+                continue;
+            }
+            let y = list_viewport.origin.y + idx as f32 * row_h - scroll_y;
+            let row_rect = Rect::new(list_viewport.origin.x, y, list_viewport.width(), row_h);
+            let mut text_left = row_rect.origin.x + 8.0;
+            if entry.item.leading_icon.is_some() {
+                text_left += 22.0;
+            }
+            let text_rect = Rect::new(
+                text_left,
+                row_rect.origin.y,
+                (row_rect.max().x - text_left - if entry.is_history { 28.0 } else { 8.0 }).max(0.0),
+                row_h,
+            );
+            let rich_desc = build_search_row_rich_text(text_rect, entry, font_size, 2);
+            let (colored_quads, decorations) = text_ctx.shape_rich_line(&rich_desc);
+            row_colored_glyphs.push(colored_quads);
+            row_decorations.push(decorations);
+        }
+    }
+
+    let visual = SearchBoxVisual {
+        text_visual: unbound_widgets::text_input::TextInputVisual {
+            caret: caret_rect,
+            selection,
+            preedit: preedit_rect,
+            caret_visible: state.search.caret_visible(),
         },
-        Rect::new(
-            panel.origin.x + 14.0,
-            panel.origin.y + 8.0,
-            panel.size.x - 28.0,
-            14.0,
-        ),
-        9.5,
-        palette.text_muted,
-        AlignX::Start,
-        AlignY::Top,
+        input_glyphs: &input_glyphs,
+        ghost_glyphs: &[],
+        shortcut_glyphs: &shortcut_glyphs,
+        validation_glyphs: &[],
+        row_colored_glyphs: &row_colored_glyphs,
+        row_decorations: &row_decorations,
+    };
+
+    let control = canvas.control_state(search_node, desc.disabled, false);
+    let mut output = emit_search_box(
+        search_node,
+        desc,
+        &mut state.search.inner,
+        control,
+        viewport,
+        &visual,
     );
-    if state.search.text().is_empty() {
-        canvas.text(
-            state.t("search.hint"),
-            Rect::new(
-                panel.origin.x + 14.0,
-                panel.origin.y + 30.0,
-                panel.size.x - 28.0,
-                32.0,
-            ),
-            11.0,
-            palette.text_muted,
-            AlignX::Start,
-            AlignY::Center,
-        );
-        return;
-    }
-    if hits.is_empty() {
-        canvas.text(
-            state.t("search.empty"),
-            Rect::new(
-                panel.origin.x + 14.0,
-                panel.origin.y + 30.0,
-                panel.size.x - 28.0,
-                32.0,
-            ),
-            11.0,
-            palette.text_muted,
-            AlignX::Start,
-            AlignY::Center,
-        );
-        return;
-    }
-    for (index, hit) in hits.iter().enumerate() {
-        let row = Rect::new(
-            panel.origin.x + 6.0,
-            panel.origin.y + 30.0 + index as f32 * 36.0,
-            panel.size.x - 12.0,
-            34.0,
-        );
-        let (node, title, meta, a11y_label) = match *hit {
-            crate::state::SearchHit::Page(page) => {
-                let info = page.localized_info(state.locale);
-                (
-                    target::id(Target::SearchResult(page.index() as u8)),
-                    info.short.to_string(),
-                    format!(
-                        "{} · {}",
-                        page.category().localized_label(state.locale),
-                        info.crates.first().copied().unwrap_or("unbound")
-                    ),
-                    info.title.to_string(),
-                )
+    let overlays = core::mem::take(&mut output.overlays);
+    let scroll_areas = core::mem::take(&mut output.scroll_areas);
+    canvas.control_output(search_node, &output);
+    output.overlays = overlays;
+    output.scroll_areas = scroll_areas;
+    output
+}
+
+fn emit_showcase_search_overlay(
+    canvas: &mut Canvas<'_>,
+    state: &mut GalleryState,
+    desc: &SearchBoxDesc,
+    layout: &ShellLayout,
+    overlay: Option<OverlaySurface>,
+) -> Option<Rect> {
+    let mut overlay = overlay?;
+    let resolved = state.search.inner.resolve_items(desc);
+    let row_h = desc.row_height.max(1.0);
+    let orig_bounds = overlay.bounds;
+    let list_viewport = Rect::new(
+        orig_bounds.origin.x + SEARCH_BOX_POPUP_PADDING,
+        orig_bounds.origin.y + SEARCH_BOX_POPUP_PADDING,
+        (orig_bounds.width() - SEARCH_BOX_POPUP_PADDING * 2.0).max(0.0),
+        (orig_bounds.height() - SEARCH_BOX_POPUP_PADDING * 2.0).max(0.0),
+    );
+    let scroll_y = state.search.scroll_offset_y;
+    let first_visible = (scroll_y / row_h).floor().max(0.0) as usize;
+    let visible_slots =
+        ((list_viewport.height() / row_h).ceil().max(0.0) as usize).saturating_add(1);
+    let last_visible = first_visible.saturating_add(visible_slots).min(resolved.len());
+
+    // 为分组标题行与条目的副标题补充文本塑形图元（遵循主题 Token）。
+    for (idx, entry) in resolved
+        .iter()
+        .enumerate()
+        .take(last_visible)
+        .skip(first_visible)
+    {
+        let y = list_viewport.origin.y + idx as f32 * row_h - scroll_y;
+        let row_rect = Rect::new(list_viewport.origin.x, y, list_viewport.width(), row_h);
+        if entry.item.kind == SearchItemKind::GroupHeader {
+            let header_rect = Rect::new(
+                row_rect.origin.x + 10.0,
+                row_rect.origin.y,
+                (row_rect.width() - 20.0).max(0.0),
+                row_h,
+            );
+            let (quads, _) = canvas.layout_text_styled(
+                &entry.item.title,
+                header_rect,
+                &TextStyle::sized(10.0),
+                AlignX::Start,
+                AlignY::Center,
+            );
+            emit_glyphs(
+                &quads,
+                Token::TEXT_SECONDARY,
+                2,
+                &mut overlay.primitives,
+                &mut overlay.payloads,
+            );
+        } else if let Some(subtitle) = entry.item.subtitle.as_deref() {
+            let right_pad = if entry.is_history { 32.0 } else { 10.0 };
+            let sub_w = (row_rect.width() * 0.42 - right_pad).max(0.0);
+            if sub_w > 24.0 {
+                let sub_rect = Rect::new(
+                    row_rect.max().x - right_pad - sub_w,
+                    row_rect.origin.y,
+                    sub_w,
+                    row_h,
+                );
+                let (quads, _) = canvas.layout_text_styled(
+                    subtitle,
+                    sub_rect,
+                    &TextStyle::sized(9.5),
+                    AlignX::End,
+                    AlignY::Center,
+                );
+                emit_glyphs(
+                    &quads,
+                    Token::TEXT_SECONDARY,
+                    2,
+                    &mut overlay.primitives,
+                    &mut overlay.payloads,
+                );
             }
-            crate::state::SearchHit::Component(id) => {
-                let prefix = state.t("search.component_prefix");
-                (
-                    target::id(Target::SearchComponent(id as u8)),
-                    crate::pages::components::component_nav_label_localized(id, state.locale)
-                        .to_string(),
-                    format!("{prefix} · {}", id.module_name()),
-                    format!("{prefix} {}", id.module_name()),
-                )
-            }
+        }
+    }
+
+    // 扩展浮层底部栏：展示结果计数、MRU 清空按钮（空查询且有历史时）与快捷键提示。
+    let footer_h = if orig_bounds.max().y + SEARCH_OVERLAY_FOOTER_HEIGHT <= layout.viewport.max().y - 4.0 {
+        SEARCH_OVERLAY_FOOTER_HEIGHT
+    } else {
+        0.0
+    };
+    if footer_h > 0.0 {
+        overlay.bounds.size.y += footer_h;
+        if let Some(bg) = overlay.primitives.get_mut(0) {
+            bg.size[1] += footer_h;
+        }
+        if let Some(border) = overlay.primitives.get_mut(1) {
+            border.size[1] += footer_h;
+        }
+        let footer_rect = Rect::new(
+            orig_bounds.origin.x,
+            orig_bounds.max().y,
+            orig_bounds.width(),
+            footer_h,
+        );
+        overlay.primitives.push(surface(
+            Rect::new(
+                footer_rect.origin.x + 8.0,
+                footer_rect.origin.y,
+                (footer_rect.width() - 16.0).max(0.0),
+                1.0,
+            ),
+            0.0,
+            Token::DIVIDER,
+            2,
+        ));
+        let query_empty = state.search.text().trim().is_empty();
+        let interactive_count = resolved
+            .iter()
+            .filter(|entry| entry.item.kind.is_interactive())
+            .count();
+        let count_label = if query_empty {
+            let hist_count = state.search.history.len();
+            format!("{hist_count} recent · {interactive_count} items")
+        } else {
+            format!("{interactive_count} results")
         };
-        // 键盘选中项优先高亮，鼠标悬停次之；两者都不再依赖当前页面。
-        let selected = index == state.search_selection;
-        let hovered = canvas.visual(node, false).is_hovered();
-        if selected || hovered {
-            canvas.rect(
-                row,
-                7.0,
-                if selected {
-                    palette.primary_soft
+        let count_rect = Rect::new(
+            footer_rect.origin.x + 10.0,
+            footer_rect.origin.y,
+            150.0,
+            footer_h,
+        );
+        let (count_quads, _) = canvas.layout_text_styled(
+            &count_label,
+            count_rect,
+            &TextStyle::sized(9.5),
+            AlignX::Start,
+            AlignY::Center,
+        );
+        emit_glyphs(
+            &count_quads,
+            Token::TEXT_SECONDARY,
+            3,
+            &mut overlay.primitives,
+            &mut overlay.payloads,
+        );
+
+        if query_empty && !state.search.history.is_empty() {
+            let clear_label = "Clear history";
+            let clear_w = canvas.labels.measure(clear_label, 9.5).x + 12.0;
+            let clear_rect = Rect::new(
+                count_rect.origin.x + canvas.labels.measure(&count_label, 9.5).x + 12.0,
+                footer_rect.origin.y + 4.0,
+                clear_w,
+                footer_h - 8.0,
+            );
+            let clear_hovered = canvas.visual(SEARCH_CLEAR_HISTORY_NODE, false).is_hovered();
+            overlay.primitives.push(surface(
+                clear_rect,
+                4.0,
+                if clear_hovered {
+                    Token::CONTROL_HOVER
                 } else {
-                    palette.control_hover
+                    Token::CONTROL_FILL
                 },
-                0,
-                0.0,
-                0.0,
+                2,
+            ));
+            let (clear_quads, _) = canvas.layout_text_styled(
+                clear_label,
+                clear_rect,
+                &TextStyle::sized(9.5),
+                AlignX::Center,
+                AlignY::Center,
+            );
+            emit_glyphs(
+                &clear_quads,
+                Token::PRIMARY,
+                3,
+                &mut overlay.primitives,
+                &mut overlay.payloads,
+            );
+            overlay.with_sub_control(
+                SEARCH_CLEAR_HISTORY_NODE,
+                unbound_input::HitRegion::new(
+                    SEARCH_CLEAR_HISTORY_NODE,
+                    unbound_input::PORTAL_LAYER,
+                    3,
+                    clear_rect,
+                )
+                .with_cursor(CursorKind::Pointer),
+                unbound_a11y::A11yNode::new(Role::Button, "Clear search history", clear_rect)
+                    .clickable(),
+                true,
             );
         }
-        canvas.text(
-            &title,
-            Rect::new(
-                row.origin.x + 12.0,
-                row.origin.y,
-                row.size.x * 0.52,
-                row.size.y,
-            ),
-            11.0,
-            palette.text,
-            AlignX::Start,
-            AlignY::Center,
+
+        let hint_rect = Rect::new(
+            footer_rect.origin.x + 120.0,
+            footer_rect.origin.y,
+            (footer_rect.width() - 130.0).max(0.0),
+            footer_h,
         );
-        canvas.text(
-            &meta,
-            Rect::new(
-                row.origin.x + row.size.x * 0.54,
-                row.origin.y,
-                row.size.x * 0.44 - 12.0,
-                row.size.y,
-            ),
-            9.5,
-            palette.text_muted,
+        let (hint_quads, _) = canvas.layout_text_styled(
+            "Up/Down Move · Enter Open · Esc Close",
+            hint_rect,
+            &TextStyle::sized(9.5),
             AlignX::End,
             AlignY::Center,
         );
-        canvas.control_on_layer(
-            node,
-            row,
-            Role::Link,
-            &a11y_label,
-            CursorKind::Pointer,
-            false,
-            selected,
-            2,
+        emit_glyphs(
+            &hint_quads,
+            Token::TEXT_SECONDARY,
+            3,
+            &mut overlay.primitives,
+            &mut overlay.payloads,
         );
     }
+
+    let final_bounds = overlay.bounds;
+    let portal_hits: smallvec::SmallVec<[unbound_input::HitRegion; 4]> = overlay
+        .hits
+        .into_iter()
+        .map(|mut hit| {
+            hit.layer = unbound_input::PORTAL_LAYER;
+            hit
+        })
+        .collect();
+    let overlay_out = WidgetOutput {
+        primitives: overlay.primitives,
+        payloads: overlay.payloads,
+        clips: overlay.clips,
+        hit: None,
+        sub_hits: portal_hits,
+        scroll_areas: Default::default(),
+        a11y: None,
+        sub_a11y: overlay.a11y.into_iter().collect(),
+        focusable: false,
+        sub_focus_order: overlay.focus_order.into_iter().collect(),
+        overlays: Default::default(),
+    };
+    if overlay.clip_to_bounds {
+        canvas.begin_clip(final_bounds);
+        canvas.control_output(0, &overlay_out);
+        canvas.end_clip();
+    } else {
+        canvas.control_output(0, &overlay_out);
+    }
+    Some(final_bounds)
 }
 
 // ---------------------------------------------------------------------------

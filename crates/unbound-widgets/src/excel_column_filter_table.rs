@@ -7,6 +7,7 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
+use unbound_text::search::SearchMatcher;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
@@ -383,6 +384,94 @@ pub fn emit_excel_column_filter_table_with_shaper<F: FnMut(&str, Vec2, f32) -> V
     }
 }
 
+/// 单列去重值过滤结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExcelColumnValueMatch {
+    /// 列单元格文本值。
+    pub value: String,
+    /// 包含该值的所有数据行索引列表。
+    pub row_indices: Vec<usize>,
+    /// [`SearchMatcher`] 匹配得分（查询为空时为 `0`）。
+    pub score: u32,
+    /// 高亮字符半开区间 `[start_char, end_char)` 列表。
+    pub char_ranges: Vec<(usize, usize)>,
+}
+
+/// 使用 [`SearchMatcher`] 对指定列的去重候选值执行过滤与排序。
+#[must_use]
+pub fn filter_column_values(
+    desc: &ExcelColumnFilterTableDesc,
+    col_idx: usize,
+    query: &str,
+    matcher: &SearchMatcher,
+) -> Vec<ExcelColumnValueMatch> {
+    let mut grouped: Vec<(String, Vec<usize>)> = Vec::new();
+    for (row_idx, row) in desc.rows.iter().enumerate() {
+        let Some(cell) = row.get(col_idx) else {
+            continue;
+        };
+        if let Some((_, indices)) = grouped.iter_mut().find(|(val, _)| val == cell) {
+            indices.push(row_idx);
+        } else {
+            grouped.push((cell.clone(), vec![row_idx]));
+        }
+    }
+
+    if query.trim().is_empty() {
+        return grouped
+            .into_iter()
+            .map(|(value, row_indices)| ExcelColumnValueMatch {
+                value,
+                row_indices,
+                score: 0,
+                char_ranges: Vec::new(),
+            })
+            .collect();
+    }
+
+    let mut matched: Vec<ExcelColumnValueMatch> = grouped
+        .into_iter()
+        .filter_map(|(value, row_indices)| {
+            matcher.match_text(&value, query).map(|outcome| {
+                let char_ranges = outcome
+                    .field_matches
+                    .first()
+                    .map(|fm| fm.char_ranges.clone())
+                    .unwrap_or_default();
+                ExcelColumnValueMatch {
+                    value,
+                    row_indices,
+                    score: outcome.score,
+                    char_ranges,
+                }
+            })
+        })
+        .collect();
+    matched.sort_by(|a, b| b.score.cmp(&a.score));
+    matched
+}
+
+/// 按指定列的 [`SearchMatcher`] 查询词过滤数据行，返回匹配的行索引列表。
+#[must_use]
+pub fn filter_rows_by_column_query(
+    desc: &ExcelColumnFilterTableDesc,
+    col_idx: usize,
+    query: &str,
+    matcher: &SearchMatcher,
+) -> Vec<usize> {
+    if query.trim().is_empty() {
+        return (0..desc.rows.len()).collect();
+    }
+    desc.rows
+        .iter()
+        .enumerate()
+        .filter_map(|(row_idx, row)| {
+            let cell = row.get(col_idx)?;
+            matcher.match_text(cell, query).map(|_| row_idx)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use unbound_math::Rect;
@@ -430,5 +519,33 @@ mod tests {
         }
         assert_eq!(counts.len(), 24);
         assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+    }
+
+    #[test]
+    fn column_value_filter_groups_duplicates_and_matches() {
+        use unbound_text::search::SearchMatcher;
+
+        use crate::excel_column_filter_table::{
+            filter_column_values, filter_rows_by_column_query, ExcelFilterColumn,
+        };
+
+        let desc = ExcelColumnFilterTableDesc::new(Rect::new(0.0, 0.0, 240.0, 120.0))
+            .with_columns(vec![
+                ExcelFilterColumn::new("Name"),
+                ExcelFilterColumn::new("Status"),
+            ])
+            .with_rows(vec![
+                vec!["Alpha".into(), "Active".into()],
+                vec!["Beta".into(), "Paused".into()],
+                vec!["Gamma".into(), "Active".into()],
+            ]);
+        let matcher = SearchMatcher::new();
+        let values = filter_column_values(&desc, 1, "act", &matcher);
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].value, "Active");
+        assert_eq!(values[0].row_indices, vec![0, 2]);
+
+        let rows = filter_rows_by_column_query(&desc, 1, "pau", &matcher);
+        assert_eq!(rows, vec![1]);
     }
 }

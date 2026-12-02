@@ -4,12 +4,14 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
-use unbound_text::{GlyphQuad, PinyinMatcher};
+use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
+use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::marquee::{rects_strictly_intersect, MarqueeMode, MarqueeSession};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::scroll::{emit_scrollbar, ScrollBarDesc, ScrollPointerEvent};
+use crate::search_box::SearchBoxState;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 const LAYER: u8 = 1;
@@ -82,7 +84,18 @@ pub enum DataTableKey {
     SelectAll,
 }
 
-/// 泛型数据表交互状态（管理排序列、列宽调整、选中行集合、框选、虚拟滚动偏移与全拼/双拼搜索过滤）。
+/// 泛型数据表行检索命中明细（含综合得分与各列字符高亮区间）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataTableRowMatch {
+    /// 原始数据行索引。
+    pub row_index: usize,
+    /// [`SearchMatcher`] 计算的综合匹配得分（空查询时为 `0`）。
+    pub score: u32,
+    /// 各命中列的高亮字符半开区间 `(col_index, Vec<(start_char, end_char)>)`。
+    pub cell_ranges: Vec<(usize, Vec<(usize, usize)>)>,
+}
+
+/// 泛型数据表交互状态（管理排序列、列宽调整、选中行集合、框选、虚拟滚动偏移与 [`SearchBoxState`] 统一检索）。
 #[derive(Clone, Debug, Default)]
 pub struct GenericDataTableState {
     pub sort_column: Option<(usize, SortDirection)>,
@@ -90,7 +103,8 @@ pub struct GenericDataTableState {
     pub focused_row: Option<usize>,
     pub selection_anchor: Option<usize>,
     pub scroll_offset_y: f32,
-    pub filter_query: String,
+    /// 内嵌通用搜索框状态（驱动 [`SearchMatcher`] 过滤与 IME 输入）。
+    pub search_box: SearchBoxState,
     scrollbar_hovered: bool,
     scrollbar_drag: Option<(f32, f32)>,
     column_drag: Option<(usize, f32, f32)>,
@@ -124,34 +138,115 @@ impl GenericDataTableState {
         }
     }
 
-    /// 对给定行数据执行全拼/双拼/子串过滤与当前列排序，返回可见的原始行索引序列。
+    /// 返回当前过滤查询文本。
+    #[must_use]
+    pub fn filter_query(&self) -> &str {
+        self.search_box.query()
+    }
+
+    /// 设置过滤查询文本并失效查询缓存。
+    pub fn set_filter_query(&mut self, query: impl Into<String>) {
+        self.search_box.edit.set_text(query);
+        self.search_box.cache.invalidate();
+    }
+
+    /// 从外部 [`SearchBoxState`] 同步过滤查询文本（`SearchBox` InlineFilter 驱动入口）。
+    pub fn sync_from_search_box(&mut self, search: &SearchBoxState) {
+        self.search_box.edit = search.edit.clone();
+        self.search_box.cache.invalidate();
+    }
+
+    /// 使用外部 [`SearchBoxState`] 直接驱动过滤与排序，返回可见的原始行索引序列。
+    #[must_use]
+    pub fn resolve_visible_indices_with_search_box(
+        &self,
+        rows: &[Vec<String>],
+        search: &SearchBoxState,
+    ) -> Vec<usize> {
+        self.resolve_visible_matches_for_query(rows, search.query(), SearchConfig::new())
+            .into_iter()
+            .map(|m| m.row_index)
+            .collect()
+    }
+
+    /// 对给定行数据执行 [`SearchMatcher`]（多词 AND / 全拼 / 双拼 / 连接符容错）过滤与排序，返回可见的原始行索引序列。
     #[must_use]
     pub fn resolve_visible_indices(&self, rows: &[Vec<String>]) -> Vec<usize> {
-        let matcher = PinyinMatcher::new();
-        let q = self.filter_query.trim();
-        let mut indices: Vec<usize> = (0..rows.len())
-            .filter(|&row_idx| {
+        self.resolve_visible_matches(rows)
+            .into_iter()
+            .map(|m| m.row_index)
+            .collect()
+    }
+
+    /// 对给定行数据执行 [`SearchMatcher`] 过滤与排序，返回带得分与各列高亮区间的命中明细。
+    #[must_use]
+    pub fn resolve_visible_matches(&self, rows: &[Vec<String>]) -> Vec<DataTableRowMatch> {
+        self.resolve_visible_matches_with_config(rows, SearchConfig::new())
+    }
+
+    /// 使用指定 [`SearchConfig`] 对给定行数据执行 [`SearchMatcher`] 过滤与排序。
+    #[must_use]
+    pub fn resolve_visible_matches_with_config(
+        &self,
+        rows: &[Vec<String>],
+        config: SearchConfig,
+    ) -> Vec<DataTableRowMatch> {
+        self.resolve_visible_matches_for_query(rows, self.search_box.query(), config)
+    }
+
+    fn resolve_visible_matches_for_query(
+        &self,
+        rows: &[Vec<String>],
+        query: &str,
+        config: SearchConfig,
+    ) -> Vec<DataTableRowMatch> {
+        let q = query.trim();
+        let matcher = SearchMatcher::with_config(config);
+        let mut matches: Vec<DataTableRowMatch> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(row_idx, row)| {
                 if q.is_empty() {
-                    return true;
+                    return Some(DataTableRowMatch {
+                        row_index: row_idx,
+                        score: 0,
+                        cell_ranges: Vec::new(),
+                    });
                 }
-                rows[row_idx]
-                    .iter()
-                    .any(|cell| matcher.match_text(cell, q).is_some())
+                let fields: Vec<SearchField<'_>> =
+                    row.iter().map(|cell| SearchField::new(cell, 100)).collect();
+                let outcome = matcher.match_fields(&fields, q)?;
+                let cell_ranges = outcome
+                    .field_matches
+                    .into_iter()
+                    .map(|fm| (fm.field_index, fm.char_ranges))
+                    .collect();
+                Some(DataTableRowMatch {
+                    row_index: row_idx,
+                    score: outcome.score,
+                    cell_ranges,
+                })
             })
             .collect();
 
         if let Some((col_idx, dir)) = self.sort_column {
-            indices.sort_by(|&a, &b| {
-                let va = rows[a].get(col_idx).map_or("", String::as_str);
-                let vb = rows[b].get(col_idx).map_or("", String::as_str);
+            matches.sort_by(|a, b| {
+                let va = rows[a.row_index].get(col_idx).map_or("", String::as_str);
+                let vb = rows[b.row_index].get(col_idx).map_or("", String::as_str);
                 let ord = va.cmp(vb);
                 match dir {
                     SortDirection::Ascending => ord,
                     SortDirection::Descending => ord.reverse(),
                 }
             });
+        } else if !q.is_empty() {
+            matches.sort_by(|a, b| {
+                b.score
+                    .cmp(&a.score)
+                    .then_with(|| a.row_index.cmp(&b.row_index))
+            });
         }
-        indices
+        matches
     }
 
     /// 将当前过滤与排序后的可见行导出为 RFC 4180 兼容的 CSV 字符串。
@@ -1025,16 +1120,28 @@ mod tests {
         ];
 
         let mut state = GenericDataTableState::new();
-        state.filter_query = "zsq".into(); // 全拼首字母匹配 "着色器"
+        state.set_filter_query("zsq"); // 全拼首字母匹配 "着色器"
         assert_eq!(state.resolve_visible_indices(&rows), vec![0]);
 
-        state.filter_query = "voseqi".into(); // 小鹤双拼匹配 "着色器"
+        state.set_filter_query("voseqi"); // 小鹤双拼匹配 "着色器"
         assert_eq!(state.resolve_visible_indices(&rows), vec![0]);
 
-        state.filter_query = "cdviqq".into(); // 小鹤双拼匹配 "材质球"
+        state.set_filter_query("cdviqq"); // 小鹤双拼匹配 "材质球"
         assert_eq!(state.resolve_visible_indices(&rows), vec![1]);
 
-        state.filter_query.clear();
+        // 多词 AND + 连接符容错 + 高亮区间 + SearchBoxState 驱动入口
+        let mut ext_search = SearchBoxState::new();
+        ext_search.edit.set_text("zsq uberspv");
+        assert_eq!(
+            state.resolve_visible_indices_with_search_box(&rows, &ext_search),
+            vec![0]
+        );
+        state.sync_from_search_box(&ext_search);
+        let matches = state.resolve_visible_matches(&rows);
+        assert_eq!(matches.len(), 1);
+        assert!(!matches[0].cell_ranges.is_empty());
+
+        state.set_filter_query("");
         state.cycle_sort(1); // 按 Type 升序：GLTF (2), MAT (1), SPV (0)
         assert_eq!(state.resolve_visible_indices(&rows), vec![2, 1, 0]);
 

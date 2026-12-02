@@ -46,6 +46,7 @@ fn main() {
         "slot_fixture",
         "surface_fill",
         "tiling",
+        "tree_search_filter",
         "title_bar",
         "workspace_chrome",
     ];

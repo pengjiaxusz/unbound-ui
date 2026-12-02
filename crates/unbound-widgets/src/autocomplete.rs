@@ -1,16 +1,30 @@
-//! 自动补全 / 提及输入框（AutoComplete / MentionInput），支持前缀过滤与建议浮层指示。
+//! 自动补全 / 提及输入框（AutoComplete / MentionInput），支持前缀、拼音/双拼过滤与建议浮层指示。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
+use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{focus_ring, glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
+
+/// 单条自动补全匹配结果（含综合得分与 UTF-8 字符高亮区间）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoCompleteMatch<'a> {
+    /// 命中的候选文本切片。
+    pub text: &'a str,
+    /// 候选在原始输入切片中的下标。
+    pub index: usize,
+    /// [`SearchMatcher`] 计算的综合匹配得分（空查询时为 `0`）。
+    pub score: u32,
+    /// 候选文本中命中的字符半开区间 `[start_char, end_char)` 列表。
+    pub char_ranges: Vec<(usize, usize)>,
+}
 
 /// [`AutoCompleteDesc`] 的交互状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,15 +38,64 @@ pub struct AutoCompleteState {
 }
 
 impl AutoCompleteState {
-    /// 按 `query` 对 `candidates` 进行大小写不敏感过滤。
+    /// 按 `query` 使用 [`SearchMatcher`] 对 `candidates` 进行中文/全拼/双拼/模糊过滤与排序。
     #[must_use]
     pub fn filter<'a>(&self, candidates: &'a [String]) -> Vec<&'a str> {
-        let q = self.query.to_ascii_lowercase();
-        candidates
-            .iter()
-            .filter(|c| c.to_ascii_lowercase().contains(&q))
-            .map(String::as_str)
+        self.filter_with_highlights(candidates)
+            .into_iter()
+            .map(|m| m.text)
             .collect()
+    }
+
+    /// 按 `query` 使用默认 [`SearchConfig`] 过滤 `candidates`，返回带得分与高亮区间的匹配列表。
+    #[must_use]
+    pub fn filter_with_highlights<'a>(&self, candidates: &'a [String]) -> Vec<AutoCompleteMatch<'a>> {
+        self.filter_with_config(candidates, SearchConfig::new())
+    }
+
+    /// 按 `query` 与指定 [`SearchConfig`] 过滤 `candidates`，返回带得分与高亮区间的匹配列表。
+    #[must_use]
+    pub fn filter_with_config<'a>(
+        &self,
+        candidates: &'a [String],
+        config: SearchConfig,
+    ) -> Vec<AutoCompleteMatch<'a>> {
+        let trimmed = self.query.trim();
+        if trimmed.is_empty() {
+            return candidates
+                .iter()
+                .enumerate()
+                .map(|(index, c)| AutoCompleteMatch {
+                    text: c.as_str(),
+                    index,
+                    score: 0,
+                    char_ranges: Vec::new(),
+                })
+                .collect();
+        }
+
+        let matcher = SearchMatcher::with_config(config);
+        let mut matches: Vec<AutoCompleteMatch<'a>> = candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(index, candidate)| {
+                let outcome = matcher.match_text(candidate, trimmed)?;
+                let char_ranges = outcome
+                    .field_matches
+                    .first()
+                    .map(|fm| fm.char_ranges.clone())
+                    .unwrap_or_default();
+                Some(AutoCompleteMatch {
+                    text: candidate.as_str(),
+                    index,
+                    score: outcome.score,
+                    char_ranges,
+                })
+            })
+            .collect();
+
+        matches.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.index.cmp(&b.index)));
+        matches
     }
 }
 
@@ -246,4 +309,45 @@ pub fn emit_autocomplete_with_suggestions(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unbound_text::pinyin::ShuangpinScheme;
+
+    #[test]
+    fn filter_ranks_prefix_over_substring_and_supports_pinyin_and_highlights() {
+        let candidates = vec![
+            "材质球".to_owned(), // lang-ok: pinyin/shuangpin matching sample
+            "着色器".to_owned(), // lang-ok: pinyin/shuangpin matching sample
+            "Unbound Editor".to_owned(),
+            "My Unbound Plugin".to_owned(),
+        ];
+        let mut st = AutoCompleteState {
+            query: "unbound".to_owned(),
+            highlighted: 0,
+            open: true,
+        };
+        assert_eq!(
+            st.filter(&candidates),
+            vec!["Unbound Editor", "My Unbound Plugin"]
+        );
+
+        // 全拼首字母匹配中文候选并返回高亮区间
+        st.query = "zsq".to_owned();
+        let hits = st.filter_with_highlights(&candidates);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].text, "着色器"); // lang-ok: pinyin/shuangpin matching sample
+        assert_eq!(hits[0].char_ranges, vec![(0, 3)]);
+
+        // 小鹤双拼匹配中文候选
+        st.query = "cdviqq".to_owned();
+        let sp_hits = st.filter_with_config(
+            &candidates,
+            SearchConfig::new().with_shuangpin_scheme(ShuangpinScheme::Xiaohe),
+        );
+        assert_eq!(sp_hits.len(), 1);
+        assert_eq!(sp_hits[0].text, "材质球"); // lang-ok: pinyin/shuangpin matching sample
+    }
 }

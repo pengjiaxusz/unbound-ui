@@ -11,10 +11,13 @@
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
+use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::menu::{MenuItem, MenuState};
+use crate::search_box::SearchBoxState;
+use crate::text_input::TextEditState;
 use crate::overlay::place_combo_popup;
 use crate::primitive::{focus_ring, instance, surface};
 use crate::{ControlState, WidgetDesc, WidgetOutput};
@@ -62,6 +65,8 @@ pub struct SelectDesc {
     pub initial_selection: Option<usize>,
     /// 圆角半径。
     pub radius: f32,
+    /// 是否启用长下拉列表搜索过滤（默认 `false`，保持 WinUI 3 Parity 零退化）。
+    pub searchable: bool,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -79,8 +84,16 @@ impl SelectDesc {
             // Win11 的控件圆角是 4px（`ControlCornerRadius`），不是 8px：
             // 8px 那套圆角属于菜单与对话框，输入框/下拉框一律 4px。
             radius: unbound_theme::typography::geometry::CONTROL_RADIUS,
+            searchable: false,
             z: 730,
         }
+    }
+
+    /// 开启或关闭下拉列表搜索过滤模式。
+    #[must_use]
+    pub const fn with_searchable(mut self, searchable: bool) -> Self {
+        self.searchable = searchable;
+        self
     }
 
     /// 设置未选中时显示的占位文本。
@@ -171,6 +184,95 @@ impl SelectDesc {
         menu.clamp_height();
         menu
     }
+
+    /// 使用 [`SearchMatcher`] 按查询词过滤选项，返回 `(原始索引, 标签, 匹配结果)` 列表。
+    ///
+    /// * 当 `self.searchable == false` 或查询为空白时，按原始顺序返回全部选项。
+    /// * 当查询非空且启用 `searchable` 时，按匹配得分降序排列（同分保持原顺序）。
+    #[must_use]
+    pub fn filtered_options<'a>(&'a self, query: &str) -> Vec<(usize, &'a str, Option<SearchOutcome>)> {
+        self.filtered_options_with_config(query, SearchConfig::new())
+    }
+
+    /// 使用指定 [`SearchConfig`] 按查询词过滤选项。
+    #[must_use]
+    pub fn filtered_options_with_config<'a>(
+        &'a self,
+        query: &str,
+        config: SearchConfig,
+    ) -> Vec<(usize, &'a str, Option<SearchOutcome>)> {
+        if !self.searchable || query.trim().is_empty() {
+            return self
+                .options
+                .iter()
+                .enumerate()
+                .map(|(idx, opt)| (idx, opt.as_str(), None))
+                .collect();
+        }
+        let matcher = SearchMatcher::with_config(config);
+        let mut matched: Vec<(usize, &'a str, SearchOutcome)> = self
+            .options
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, opt)| {
+                matcher
+                    .match_text(opt, query)
+                    .map(|outcome| (idx, opt.as_str(), outcome))
+            })
+            .collect();
+        matched.sort_by(|a, b| b.2.score.cmp(&a.2.score).then_with(|| a.0.cmp(&b.0)));
+        matched
+            .into_iter()
+            .map(|(idx, opt, outcome)| (idx, opt, Some(outcome)))
+            .collect()
+    }
+
+    /// 构建带搜索过滤结果的下拉菜单描述符。
+    #[must_use]
+    pub fn filtered_menu(
+        &self,
+        state: &SelectState,
+        search: &SearchBoxState,
+        viewport: Rect,
+    ) -> crate::menu::MenuDesc {
+        if !self.searchable || search.query().trim().is_empty() {
+            return self.menu(state, viewport);
+        }
+        let filtered = self.filtered_options(search.query());
+        let row_count = filtered.len().max(1);
+        let size = Vec2::new(self.rect.width(), row_count as f32 * SELECT_ROW_HEIGHT);
+        let selected_pos = state
+            .selected
+            .and_then(|sel| filtered.iter().position(|(idx, _, _)| *idx == sel));
+        let placed = place_combo_popup(
+            self.rect,
+            size,
+            SELECT_ROW_HEIGHT,
+            0.0,
+            selected_pos,
+            viewport,
+            SELECT_POPUP_MARGIN,
+        );
+        let mut menu = crate::menu::MenuDesc::new(
+            placed,
+            filtered
+                .into_iter()
+                .map(|(orig_idx, label, _)| {
+                    let item = MenuItem::action(label).selected(state.selected == Some(orig_idx));
+                    if self.option_disabled(orig_idx) {
+                        item.disabled()
+                    } else {
+                        item
+                    }
+                })
+                .collect(),
+        );
+        menu.item_height = SELECT_ROW_HEIGHT;
+        menu.z = self.z + 1;
+        menu.viewport = Some(viewport);
+        menu.clamp_height();
+        menu
+    }
 }
 
 /// 选择框的开关与选中状态。
@@ -243,6 +345,35 @@ impl SelectState {
         Some(index)
     }
 
+    /// 在过滤后的候选项之间移动高亮索引（自动跳过禁用选项）。
+    pub fn step_filtered(&mut self, desc: &SelectDesc, query: &str, forward: bool) {
+        let filtered = desc.filtered_options(query);
+        let indices: Vec<usize> = filtered
+            .into_iter()
+            .filter_map(|(idx, _, _)| (!desc.option_disabled(idx)).then_some(idx))
+            .collect();
+        if indices.is_empty() {
+            return;
+        }
+        let next_pos = match self.highlighted.and_then(|h| indices.iter().position(|&i| i == h)) {
+            Some(pos) => {
+                if forward {
+                    (pos + 1) % indices.len()
+                } else {
+                    (pos + indices.len() - 1) % indices.len()
+                }
+            }
+            None => {
+                if forward {
+                    0
+                } else {
+                    indices.len() - 1
+                }
+            }
+        };
+        self.highlighted = Some(indices[next_pos]);
+    }
+
     /// 获取当前选中项的标签。
     #[must_use]
     pub fn label<'a>(&self, desc: &'a SelectDesc) -> Option<&'a str> {
@@ -258,6 +389,56 @@ impl SelectState {
             highlighted: self.highlighted,
             ..MenuState::default()
         }
+    }
+}
+
+/// 组合 [`SelectState`] 与 [`SearchBoxState`] 的可搜索下拉选择状态容器。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SelectSearchState {
+    /// 基础选择框开关与选中状态。
+    pub select: SelectState,
+    /// 内部复用的通用搜索框状态（含 IME 与历史记录）。
+    pub search: SearchBoxState,
+}
+
+impl SelectSearchState {
+    /// 创建可搜索下拉选择状态。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 设置当前搜索过滤文本，并同步重置高亮到首个有效匹配项。
+    pub fn set_query(&mut self, desc: &SelectDesc, query: impl Into<String>) {
+        self.search.edit = TextEditState::with_text(query);
+        let filtered = desc.filtered_options(self.search.query());
+        self.select.highlighted = filtered
+            .into_iter()
+            .find(|(idx, _, _)| !desc.option_disabled(*idx))
+            .map(|(idx, _, _)| idx);
+    }
+
+    /// 清空搜索过滤文本。
+    pub fn clear_query(&mut self) {
+        self.search.edit = TextEditState::new();
+    }
+
+    /// 在当前过滤结果中移动高亮。
+    pub fn step(&mut self, desc: &SelectDesc, forward: bool) {
+        self.select.step_filtered(desc, self.search.query(), forward);
+    }
+
+    /// 提交当前高亮项并清空搜索词。
+    pub fn commit(&mut self) -> Option<usize> {
+        let committed = self.select.commit()?;
+        self.clear_query();
+        Some(committed)
+    }
+
+    /// 构建当前过滤后的下拉菜单描述符。
+    #[must_use]
+    pub fn menu(&self, desc: &SelectDesc, viewport: Rect) -> crate::menu::MenuDesc {
+        desc.filtered_menu(&self.select, &self.search, viewport)
     }
 }
 
@@ -590,5 +771,29 @@ mod tests {
         let output = emit_select(4, &desc, &state, disabled);
         assert!(output.hit.is_none());
         assert!(!output.focusable);
+    }
+
+    #[test]
+    fn searchable_select_filters_and_commits_original_index() {
+        let desc = SelectDesc::new(
+            Rect::new(20.0, 20.0, 200.0, 36.0),
+            vec![
+                "Apple".into(),
+                "Banana".into(),
+                "Blueberry".into(),
+                "Cherry".into(),
+            ],
+        )
+        .with_searchable(true);
+        let mut state = SelectSearchState::new();
+        state.select.open();
+        state.set_query(&desc, "blue");
+        let filtered = desc.filtered_options(state.search.query());
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].0, 2);
+        assert_eq!(filtered[0].1, "Blueberry");
+        assert_eq!(state.commit(), Some(2));
+        assert_eq!(state.select.selected, Some(2));
+        assert!(state.search.query().is_empty());
     }
 }

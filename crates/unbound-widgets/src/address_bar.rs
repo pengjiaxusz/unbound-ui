@@ -8,10 +8,17 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName};
 use unbound_math::{Rect, Vec2};
+use unbound_text::search::SearchConfig;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::rich_text_line::RichTextLineDesc;
+use crate::search_box::{
+    build_search_row_rich_text, reduce_search_box, CompletionMode, ResolvedSearchItem,
+    SearchBoxDesc, SearchBoxEvent, SearchBoxKey, SearchBoxMode, SearchBoxState,
+    SearchHistoryEntry, SearchItem, SearchSelectionMode, SearchSource,
+};
 use crate::shell::{
     emit_shell_icon_primitives, emit_widget_icon_primitives, ShellIcon, WidgetIcon,
 };
@@ -231,6 +238,8 @@ pub enum AddressBarEvent {
     HistoryDropdownToggled(bool),
     /// 在历史下拉浮层中点击或按 `Enter` 选中了历史路径。
     HistorySelected { index: usize, path: String },
+    /// 删除了单条内存 MRU 历史路径（由 `Shift+Delete` 或点击历史行删除按钮触发，由宿主负责持久化同步）。
+    HistoryDeleted { index: usize, path: String },
     /// 在编辑态按 `Tab`（或点击补全建议项）接受了路径前缀自动补全建议。
     CompletionAccepted(String),
     /// 右侧内联搜索框内容发生变化。
@@ -272,6 +281,8 @@ pub enum AddressBarHitKind {
     HistoryDropdownButton,
     /// 历史/补全下拉浮层中的第 `index` 行条目。
     DropdownItem(usize),
+    /// 历史下拉浮层中第 `index` 行右侧的单条删除按钮（`×`）。
+    DropdownHistoryDelete(usize),
     /// 面包屑子目录/命名空间下拉浮层中的第 `index` 行条目（原始索引）。
     BreadcrumbDropdownItem(usize),
     /// 右侧内联搜索框主体。
@@ -405,11 +416,23 @@ impl AddressBarLayout {
         editing: bool,
         dropdown_open: bool,
     ) -> Option<AddressBarDropdownLayout> {
+        let (mode, items) = desc.active_dropdown_items(editing)?;
+        self.compute_dropdown_layout_for_count(desc, mode, items.len(), dropdown_open)
+    }
+
+    /// 根据显式条目模式与数量计算历史或补全下拉浮层的确定性几何布局（适配内存 MRU 历史删改）。
+    #[must_use]
+    pub fn compute_dropdown_layout_for_count(
+        &self,
+        desc: &AddressBarDesc,
+        mode: AddressBarDropdownMode,
+        item_count: usize,
+        dropdown_open: bool,
+    ) -> Option<AddressBarDropdownLayout> {
         if !dropdown_open || self.address_rect.width() <= 0.0 {
             return None;
         }
-        let (mode, items) = desc.active_dropdown_items(editing)?;
-        let count = items.len().min(DROPDOWN_MAX_VISIBLE_ITEMS);
+        let count = item_count.min(DROPDOWN_MAX_VISIBLE_ITEMS);
         if count == 0 {
             return None;
         }
@@ -615,6 +638,12 @@ pub struct AddressBarDesc {
     pub breadcrumb_dropdown_items: Vec<BreadcrumbDropdownItem>,
     /// 面包屑内置下拉浮层无子项时的空态提示文案（默认 `"No subfolders"`）。
     pub breadcrumb_dropdown_empty_label: String,
+    /// 路径联想与搜索匹配器配置（支持拼音、双拼与多字段加权）。
+    pub search_config: SearchConfig,
+    /// 是否将提交的路径记录到内存 MRU 历史（隐私开关，默认 `true`）。
+    pub record_history: bool,
+    /// 主地址栏路径建议数据源（本地匹配或外部异步路径枚举）。
+    pub path_source: SearchSource,
     pub z: u16,
     /// 可选逻辑视口矩形（提供后内置下拉浮层自动执行视口边界钳制与贴底向上翻转）。
     pub viewport: Option<Rect>,
@@ -657,6 +686,9 @@ impl AddressBarDesc {
             completion_hint: None,
             breadcrumb_dropdown_items: Vec::new(),
             breadcrumb_dropdown_empty_label: "No subfolders".to_owned(),
+            search_config: SearchConfig::new(),
+            record_history: true,
+            path_source: SearchSource::Local,
             z: DEFAULT_ADDRESS_BAR_Z,
             viewport: None,
         }
@@ -688,6 +720,9 @@ impl AddressBarDesc {
             completion_hint: None,
             breadcrumb_dropdown_items: Vec::new(),
             breadcrumb_dropdown_empty_label: "No subfolders".to_owned(),
+            search_config: SearchConfig::new(),
+            record_history: true,
+            path_source: SearchSource::Local,
             z: DEFAULT_ADDRESS_BAR_Z,
             viewport: None,
         }
@@ -835,6 +870,71 @@ impl AddressBarDesc {
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
+    }
+
+    /// 设置路径联想与搜索匹配器配置。
+    #[must_use]
+    pub const fn with_search_config(mut self, config: SearchConfig) -> Self {
+        self.search_config = config;
+        self
+    }
+
+    /// 设置是否将提交的路径记录到内存 MRU 历史（隐私开关）。
+    #[must_use]
+    pub const fn with_record_history(mut self, record: bool) -> Self {
+        self.record_history = record;
+        self
+    }
+
+    /// 设置主地址栏路径建议数据源（本地匹配或外部异步路径枚举）。
+    #[must_use]
+    pub const fn with_path_source(mut self, source: SearchSource) -> Self {
+        self.path_source = source;
+        self
+    }
+
+    /// 构建主地址栏路径编辑与联想下拉所复用的 [`SearchBoxDesc`]（启用 `CompletionMode::InlineGhost`）。
+    #[must_use]
+    pub fn path_search_desc(&self, layout: &AddressBarLayout) -> SearchBoxDesc {
+        let mut items: Vec<SearchItem> = self
+            .completion_suggestions
+            .iter()
+            .map(|s| SearchItem::new(s.clone(), s.clone()))
+            .collect();
+        if items.is_empty() {
+            if let Some(hint) = self.completion_hint.as_deref().filter(|s| !s.is_empty()) {
+                items.push(SearchItem::new(hint, hint));
+            }
+        }
+        SearchBoxDesc::new(layout.address_rect)
+            .with_label("Address bar")
+            .with_mode(SearchBoxMode::DropdownSuggest)
+            .with_completion(CompletionMode::InlineGhost)
+            .with_selection_mode(SearchSelectionMode::Single)
+            .with_source(self.path_source)
+            .with_search_config(self.search_config)
+            .with_items(items)
+            .with_record_history(self.record_history)
+            .with_max_history_display(DROPDOWN_MAX_VISIBLE_ITEMS)
+            .with_row_height(DROPDOWN_ROW_HEIGHT)
+            .with_z(self.z)
+    }
+
+    /// 构建右侧内联搜索框所复用的 [`SearchBoxDesc`]（`SearchBoxMode::InlineFilter`）。
+    #[must_use]
+    pub fn inline_search_desc(&self, layout: &AddressBarLayout) -> Option<SearchBoxDesc> {
+        let sr = layout.search_rect?;
+        Some(
+            SearchBoxDesc::new(sr)
+                .with_label("Search")
+                .with_placeholder(self.search_placeholder.clone())
+                .with_mode(SearchBoxMode::InlineFilter)
+                .with_completion(CompletionMode::None)
+                .with_search_config(self.search_config)
+                .with_collapse_below_width(None)
+                .with_record_history(false)
+                .with_z(self.z),
+        )
     }
 
     /// 设置视口逻辑矩形，使内置下拉浮层自动执行边界钳制与底部翻转。
@@ -1115,7 +1215,7 @@ pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
     }
 }
 
-/// 双模地址栏交互状态（内嵌复用 [`TextEditState`] 编辑核心）。
+/// 双模地址栏交互状态（底层复用 [`SearchBoxState`] 驱动路径联想、MRU 历史与内联搜索）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AddressBarState {
     /// 是否处于全路径文本编辑模式。
@@ -1126,9 +1226,9 @@ pub struct AddressBarState {
     pub back_stack: Vec<Vec<String>>,
     /// 历史前进栈。
     pub forward_stack: Vec<Vec<String>>,
-    /// 全路径原位编辑核心（支持光标、选区、撤销重做、剪贴板与 IME）。
+    /// 全路径原位编辑核心（与 `path_search.edit` 保持同步，兼容外部读取）。
     pub edit_core: TextEditState,
-    /// 右侧内联搜索框编辑核心。
+    /// 右侧内联搜索框编辑核心（与 `inline_search.edit` 保持同步，兼容外部读取）。
     pub search_core: TextEditState,
     /// 右侧内联搜索框是否处于聚焦态。
     pub search_focused: bool,
@@ -1154,6 +1254,14 @@ pub struct AddressBarState {
     pub hovered_hit: Option<AddressBarHitKind>,
     /// 当前指针按下的子热区（用于高亮对应按钮或分段的按压态）。
     pub pressed_hit: Option<AddressBarHitKind>,
+    /// 主地址栏路径编辑、联想过滤、幽灵补全、`query_seq` 防乱序与 MRU 历史状态机。
+    pub path_search: SearchBoxState,
+    /// 右侧内联搜索框复用 [`SearchBoxState`] 状态机。
+    pub inline_search: SearchBoxState,
+    /// Q9 智能 `Enter` 标记：用户是否已通过方向键或指针主动选中建议项。
+    pub user_selected_suggestion: bool,
+    /// 最近一次从 `desc.history_paths` 同步的历史快照（避免重复覆写内存删除结果）。
+    last_desc_history: Vec<String>,
 }
 
 impl AddressBarState {
@@ -1166,6 +1274,212 @@ impl AddressBarState {
     /// 取出并清空待处理的地址栏交互事件。
     pub fn drain_events(&mut self) -> Vec<AddressBarEvent> {
         std::mem::take(&mut self.pending_events)
+    }
+
+    /// 返回主地址栏当前查询序列号（用于外部异步路径枚举结果防乱序覆盖）。
+    #[must_use]
+    pub const fn query_seq(&self) -> u64 {
+        self.path_search.query_seq
+    }
+
+    /// 应用外部异步路径枚举补全结果；若 `seq < self.query_seq()` 则视为过期乱序回包并丢弃。
+    pub fn apply_async_completions(&mut self, seq: u64, suggestions: Vec<String>) -> bool {
+        let items: Vec<SearchItem> = suggestions
+            .into_iter()
+            .map(|s| SearchItem::new(s.clone(), s))
+            .collect();
+        self.apply_async_search_items(seq, items)
+    }
+
+    /// 应用外部异步路径枚举 [`SearchItem`] 列表；若 `seq < self.query_seq()` 则视为过期乱序回包并丢弃。
+    pub fn apply_async_search_items(&mut self, seq: u64, items: Vec<SearchItem>) -> bool {
+        if !self.path_search.apply_external_results(seq, items) {
+            return false;
+        }
+        // 异步结果到达不自动抢占 Enter，保持 Q9 智能提交语义：未主动选择仍优先提交原输入文本。
+        self.path_search.highlighted_index = None;
+        self.dropdown_highlighted = None;
+        self.user_selected_suggestion = false;
+        true
+    }
+
+    /// 写入一条内存态 MRU 历史路径（去重并置顶，框架层零磁盘 I/O）。
+    pub fn push_history(&mut self, path: impl Into<String>) {
+        let path = path.into();
+        let trimmed = path.trim().to_owned();
+        if !trimmed.is_empty() {
+            self.path_search.push_history(trimmed.clone(), trimmed);
+        }
+    }
+
+    /// 返回当前内存态 MRU 历史条目只读切片。
+    #[must_use]
+    pub fn history_entries(&self) -> &[SearchHistoryEntry] {
+        &self.path_search.history
+    }
+
+    /// 按下标删除单条内存态 MRU 历史并派发 [`AddressBarEvent::HistoryDeleted`]。
+    pub fn delete_history_at(&mut self, desc: &AddressBarDesc, index: usize) -> bool {
+        self.sync_history_from_desc(desc);
+        let Some(entry) = self.path_search.history.get(index).cloned() else {
+            return false;
+        };
+        if !self.path_search.delete_history_item(&entry.id) {
+            return false;
+        }
+        let remaining = self.path_search.history.len().min(DROPDOWN_MAX_VISIBLE_ITEMS);
+        if remaining == 0 {
+            self.dropdown_highlighted = None;
+            self.path_search.highlighted_index = None;
+            self.user_selected_suggestion = false;
+            if !self.editing {
+                self.dropdown_open = false;
+                self.path_search.open = false;
+            }
+        } else if let Some(curr) = self.dropdown_highlighted {
+            let next = curr.min(remaining - 1);
+            self.dropdown_highlighted = Some(next);
+            self.path_search.highlighted_index = Some(next);
+        }
+        self.pending_events.push(AddressBarEvent::HistoryDeleted {
+            index,
+            path: entry.query,
+        });
+        true
+    }
+
+    /// 清空全部内存态 MRU 历史记录。
+    pub fn clear_history(&mut self) {
+        self.path_search.clear_history();
+        self.dropdown_highlighted = None;
+        self.path_search.highlighted_index = None;
+        self.user_selected_suggestion = false;
+    }
+
+    fn sync_history_from_desc(&mut self, desc: &AddressBarDesc) {
+        if self.last_desc_history != desc.history_paths {
+            self.last_desc_history = desc.history_paths.clone();
+            self.path_search.history.clear();
+            for path in desc.history_paths.iter().take(self.path_search.history_cap) {
+                let trimmed = path.trim();
+                if !trimmed.is_empty() {
+                    self.path_search.history.push(SearchHistoryEntry::new(
+                        format!("history:{trimmed}"),
+                        trimmed.to_owned(),
+                        trimmed.to_owned(),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn sync_path_to_legacy(&mut self) {
+        self.edit_core = self.path_search.edit.clone();
+        self.edit_buffer = self.path_search.edit.text().to_owned();
+        self.dropdown_open = self.path_search.open;
+        self.dropdown_highlighted = self.path_search.highlighted_index;
+    }
+
+    fn sync_legacy_to_path(&mut self) {
+        if self.edit_core.text() != self.path_search.edit.text() {
+            self.path_search.edit = self.edit_core.clone();
+        }
+        self.path_search.open = self.dropdown_open;
+        self.path_search.highlighted_index = self.dropdown_highlighted;
+    }
+
+    fn sync_inline_to_legacy(&mut self) {
+        self.search_core = self.inline_search.edit.clone();
+        self.search_focused = self.inline_search.focused;
+    }
+
+    fn sync_legacy_to_inline(&mut self) {
+        if self.search_core.text() != self.inline_search.edit.text() {
+            self.inline_search.edit = self.search_core.clone();
+        }
+        self.inline_search.focused = self.search_focused;
+    }
+
+    fn active_dropdown_info(&self, desc: &AddressBarDesc) -> Option<(AddressBarDropdownMode, usize)> {
+        if self.editing
+            && (!desc.completion_suggestions.is_empty()
+                || (matches!(desc.path_source, SearchSource::External { .. })
+                    && !self.path_search.external_items.is_empty()))
+        {
+            let count = if matches!(desc.path_source, SearchSource::External { .. })
+                && !self.path_search.external_items.is_empty()
+            {
+                self.path_search.external_items.len()
+            } else {
+                desc.completion_suggestions.len()
+            };
+            return Some((AddressBarDropdownMode::Completion, count));
+        }
+        let hist_count = if self.last_desc_history == desc.history_paths
+            || (desc.history_paths.is_empty() && !self.path_search.history.is_empty())
+        {
+            self.path_search.history.len()
+        } else {
+            desc.history_paths.len()
+        };
+        if hist_count > 0 {
+            Some((AddressBarDropdownMode::History, hist_count))
+        } else {
+            None
+        }
+    }
+
+    /// 解析当前下拉浮层应展示的条目列表（复用 [`SearchBoxState`] 与 [`SearchMatcher`]，含匹配高亮区间）。
+    pub fn resolve_dropdown_items(
+        &mut self,
+        desc: &AddressBarDesc,
+    ) -> (Option<AddressBarDropdownMode>, Vec<ResolvedSearchItem>) {
+        self.sync_history_from_desc(desc);
+        self.sync_legacy_to_path();
+        let layout = compute_layout(desc);
+        let sb_desc = desc.path_search_desc(&layout);
+        if self.editing
+            && (!desc.completion_suggestions.is_empty()
+                || (matches!(desc.path_source, SearchSource::External { .. })
+                    && !self.path_search.external_items.is_empty()))
+        {
+            let mut items = self.path_search.resolve_items(&sb_desc);
+            items.retain(|r| !r.is_history);
+            items.truncate(DROPDOWN_MAX_VISIBLE_ITEMS);
+            return (Some(AddressBarDropdownMode::Completion), items);
+        }
+        if self.path_search.history.is_empty() {
+            return (None, Vec::new());
+        }
+        let items = self
+            .path_search
+            .history
+            .iter()
+            .take(DROPDOWN_MAX_VISIBLE_ITEMS)
+            .map(|entry| ResolvedSearchItem {
+                item: SearchItem::new(entry.id.clone(), entry.title.clone())
+                    .with_leading_icon(ShellIcon::Refresh),
+                title_char_ranges: Vec::new(),
+                score: 0,
+                is_history: true,
+            })
+            .collect();
+        (Some(AddressBarDropdownMode::History), items)
+    }
+
+    /// 计算编辑态 `CompletionMode::InlineGhost` 幽灵补全后缀（复用 `SearchBoxState::inline_ghost_suffix`）。
+    #[must_use]
+    pub fn inline_ghost_suffix(&mut self, desc: &AddressBarDesc) -> Option<String> {
+        if !self.editing {
+            return None;
+        }
+        self.sync_legacy_to_path();
+        let layout = compute_layout(desc);
+        let sb_desc = desc.path_search_desc(&layout);
+        self.path_search.inline_ghost_suffix(&sb_desc).or_else(|| {
+            desc.inline_completion_suffix(self.current_edit_text())
+                .map(str::to_owned)
+        })
     }
 
     /// 返回当前活动编辑缓冲区文本（兼容仅写入 `edit_buffer` 的既有调用点）。
@@ -1181,36 +1495,49 @@ impl AddressBarState {
     /// 切换进入全路径编辑态并全选路径文本（同时打开下拉浮层以便有历史/补全条目时立即展示）。
     pub fn begin_edit(&mut self, current_path: &str) {
         self.editing = true;
+        self.user_selected_suggestion = false;
         self.search_focused = false;
+        self.inline_search.focused = false;
         self.close_breadcrumb_dropdown();
-        self.dropdown_open = true;
-        self.dropdown_highlighted = None;
-        self.edit_buffer = current_path.to_owned();
-        self.edit_core.set_text(current_path);
-        self.edit_core.select_all();
+        self.path_search.focused = true;
+        self.path_search.open = true;
+        self.path_search.highlighted_index = None;
+        self.path_search.query_seq = self.path_search.query_seq.saturating_add(1);
+        self.path_search.cache.invalidate();
+        self.path_search.edit.set_text(current_path);
+        self.path_search.edit.select_all();
+        self.sync_path_to_legacy();
     }
 
     /// 清空编辑态路径缓冲并派发 [`AddressBarEvent::EditCleared`]。
     pub fn clear_edit(&mut self) -> bool {
+        self.sync_legacy_to_path();
         if !self.editing || self.current_edit_text().is_empty() {
             return false;
         }
-        self.edit_core.set_text("");
-        self.edit_buffer.clear();
-        self.dropdown_highlighted = None;
+        self.path_search.edit.set_text("");
+        self.path_search.query_seq = self.path_search.query_seq.saturating_add(1);
+        self.path_search.cache.invalidate();
+        self.path_search.highlighted_index = None;
+        self.user_selected_suggestion = false;
+        self.sync_path_to_legacy();
         self.pending_events.push(AddressBarEvent::EditCleared);
         true
     }
 
     /// 显式展开历史路径下拉浮层并发射 [`AddressBarEvent::HistoryDropdownToggled`]。
     pub fn open_history_dropdown(&mut self, desc: &AddressBarDesc) -> bool {
-        if desc.history_paths.is_empty() {
+        self.sync_history_from_desc(desc);
+        if self.path_search.history.is_empty() {
             return false;
         }
         self.close_breadcrumb_dropdown();
-        self.dropdown_open = true;
-        self.dropdown_highlighted = None;
+        self.path_search.open = true;
+        self.path_search.highlighted_index = None;
+        self.user_selected_suggestion = false;
         self.search_focused = false;
+        self.inline_search.focused = false;
+        self.sync_path_to_legacy();
         self.pending_events
             .push(AddressBarEvent::HistoryDropdownToggled(true));
         true
@@ -1218,12 +1545,37 @@ impl AddressBarState {
 
     /// 收起当前展开的历史或补全下拉浮层。
     pub fn close_dropdown(&mut self) -> bool {
-        if !self.dropdown_open {
+        if !self.dropdown_open && !self.path_search.open {
             return false;
         }
         self.dropdown_open = false;
         self.dropdown_highlighted = None;
+        self.user_selected_suggestion = false;
+        self.path_search.open = false;
+        self.path_search.highlighted_index = None;
         true
+    }
+
+    /// 外部点击一步关闭全部浮层并退出编辑态（含 Light-Dismiss 防重开时间戳记录）。
+    pub fn outside_dismiss(&mut self, now_ms: u64) -> bool {
+        let was_active = self.editing
+            || self.search_focused
+            || self.dropdown_open
+            || self.breadcrumb_dropdown_anchor.is_some();
+        let dummy_rect = Rect::new(0.0, 0.0, 320.0, ADDRESS_BAR_HEIGHT);
+        let dummy_sb = SearchBoxDesc::new(dummy_rect);
+        let _ = reduce_search_box(
+            &dummy_sb,
+            &mut self.path_search,
+            &SearchBoxEvent::OutsideDismiss { now_ms },
+        );
+        let _ = reduce_search_box(
+            &dummy_sb,
+            &mut self.inline_search,
+            &SearchBoxEvent::OutsideDismiss { now_ms },
+        );
+        self.handle_blur();
+        was_active
     }
 
     /// 返回面包屑内置子目录/命名空间下拉浮层是否处于展开状态。
@@ -1236,6 +1588,7 @@ impl AddressBarState {
     pub fn open_breadcrumb_dropdown(&mut self, anchor: BreadcrumbDropdownAnchor) {
         self.close_dropdown();
         self.search_focused = false;
+        self.inline_search.focused = false;
         self.breadcrumb_dropdown_anchor = Some(anchor);
         self.breadcrumb_dropdown_highlighted = None;
         self.breadcrumb_dropdown_scroll = 0;
@@ -1306,7 +1659,7 @@ impl AddressBarState {
         true
     }
 
-    /// 解析当前 `Tab` 按键应接受的路径前缀自动补全目标。
+    /// 解析当前 `Tab` 或末尾 `ArrowRight` 按键应接受的路径前缀自动补全目标。
     #[must_use]
     pub fn resolve_completion(&self, desc: &AddressBarDesc) -> Option<String> {
         if !self.editing {
@@ -1325,6 +1678,9 @@ impl AddressBarState {
         }
         if self.dropdown_open {
             if let Some(idx) = self.dropdown_highlighted {
+                if let Some(entry) = self.path_search.history.get(idx) {
+                    return Some(entry.title.clone());
+                }
                 if let Some(path) = desc.history_paths.get(idx) {
                     return Some(path.clone());
                 }
@@ -1338,9 +1694,12 @@ impl AddressBarState {
         let Some(accepted) = self.resolve_completion(desc) else {
             return false;
         };
-        self.edit_core.set_text(&accepted);
-        self.edit_buffer = accepted.clone();
-        self.dropdown_highlighted = None;
+        self.path_search.edit.set_text(&accepted);
+        self.path_search.query_seq = self.path_search.query_seq.saturating_add(1);
+        self.path_search.cache.invalidate();
+        self.path_search.highlighted_index = None;
+        self.user_selected_suggestion = false;
+        self.sync_path_to_legacy();
         self.pending_events
             .push(AddressBarEvent::CompletionAccepted(accepted));
         true
@@ -1352,15 +1711,24 @@ impl AddressBarState {
         editing: bool,
         delta: isize,
     ) -> bool {
-        let Some((_, items)) = desc.active_dropdown_items(editing) else {
-            return false;
+        self.sync_history_from_desc(desc);
+        let visible_len = if editing
+            && (!desc.completion_suggestions.is_empty()
+                || (matches!(desc.path_source, SearchSource::External { .. })
+                    && !self.path_search.external_items.is_empty()))
+        {
+            let (_, items) = self.resolve_dropdown_items(desc);
+            items.len().min(DROPDOWN_MAX_VISIBLE_ITEMS)
+        } else {
+            self.path_search.history.len().min(DROPDOWN_MAX_VISIBLE_ITEMS)
         };
-        let visible_len = items.len().min(DROPDOWN_MAX_VISIBLE_ITEMS);
         if visible_len == 0 {
             return false;
         }
         self.dropdown_open = true;
-        self.dropdown_highlighted = Some(match self.dropdown_highlighted {
+        self.path_search.open = true;
+        self.path_search.pointer_mode = false;
+        let next = match self.dropdown_highlighted {
             None => {
                 if delta >= 0 {
                     0
@@ -1372,7 +1740,10 @@ impl AddressBarState {
                 let clamped = curr.min(visible_len - 1) as isize;
                 (clamped + delta).rem_euclid(visible_len as isize) as usize
             }
-        });
+        };
+        self.dropdown_highlighted = Some(next);
+        self.path_search.highlighted_index = Some(next);
+        self.user_selected_suggestion = true;
         true
     }
 
@@ -1381,14 +1752,26 @@ impl AddressBarState {
         self.editing = false;
         self.dropdown_open = false;
         self.dropdown_highlighted = None;
+        self.user_selected_suggestion = false;
+        self.path_search.open = false;
+        self.path_search.focused = false;
+        self.path_search.highlighted_index = None;
         let text = self.current_edit_text().to_owned();
         self.edit_buffer = text.clone();
         self.pending_events
             .push(AddressBarEvent::PathSubmitted(text.clone()));
-        text.split(['/', '\\'])
+        text.split(['/', '\'])
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect()
+    }
+
+    fn commit_edit_with_desc(&mut self, desc: &AddressBarDesc) -> Vec<String> {
+        let segs = self.commit_edit();
+        if desc.record_history && !self.edit_buffer.trim().is_empty() {
+            self.push_history(self.edit_buffer.clone());
+        }
+        segs
     }
 
     /// 取消全路径编辑并恢复面包屑态，发射 [`AddressBarEvent::EditCancelled`]。
@@ -1397,6 +1780,10 @@ impl AddressBarState {
             self.editing = false;
             self.dropdown_open = false;
             self.dropdown_highlighted = None;
+            self.user_selected_suggestion = false;
+            self.path_search.open = false;
+            self.path_search.focused = false;
+            self.path_search.highlighted_index = None;
             self.pending_events.push(AddressBarEvent::EditCancelled);
         }
     }
@@ -1405,20 +1792,85 @@ impl AddressBarState {
     pub fn handle_blur(&mut self) {
         self.cancel_edit();
         self.search_focused = false;
+        self.inline_search.focused = false;
+        self.inline_search.open = false;
         self.dropdown_open = false;
         self.dropdown_highlighted = None;
+        self.user_selected_suggestion = false;
+        self.path_search.open = false;
+        self.path_search.focused = false;
+        self.path_search.highlighted_index = None;
         self.close_breadcrumb_dropdown();
     }
 
     /// 清空右侧内联搜索框内容并发射 `SearchChanged("")`。
     pub fn clear_search(&mut self) -> bool {
-        if self.search_core.text().is_empty() {
+        self.sync_legacy_to_inline();
+        if self.inline_search.edit.text().is_empty() {
             return false;
         }
-        self.search_core.set_text("");
-        self.pending_events
-            .push(AddressBarEvent::SearchChanged(String::new()));
-        true
+        let layout = AddressBarLayout {
+            back_rect: None,
+            forward_rect: None,
+            up_rect: None,
+            refresh_rect: None,
+            address_rect: Rect::ZERO,
+            root_icon_rect: Rect::ZERO,
+            root_chevron_rect: None,
+            overflow_count: 0,
+            overflow_rect: None,
+            segments: Vec::new(),
+            edit_trigger_rect: Rect::ZERO,
+            edit_clear_rect: None,
+            history_dropdown_rect: None,
+            search_rect: Some(Rect::new(0.0, 0.0, 240.0, ADDRESS_BAR_HEIGHT)),
+            search_collapsed: false,
+            search_icon_rect: None,
+            search_clear_rect: None,
+        };
+        let sb_desc = SearchBoxDesc::new(layout.search_rect.unwrap_or(Rect::ZERO))
+            .with_mode(SearchBoxMode::InlineFilter)
+            .with_collapse_below_width(None);
+        let outcome = reduce_search_box(&sb_desc, &mut self.inline_search, &SearchBoxEvent::ClickClear);
+        self.sync_inline_to_legacy();
+        if outcome.query_changed {
+            self.pending_events
+                .push(AddressBarEvent::SearchChanged(String::new()));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 处理指针移动事件：更新悬停热区，并在下拉展开时驱动 1.5px 死区隔离的高亮追踪（同步设置主动选中标记）。
+    pub fn handle_pointer_move(&mut self, desc: &AddressBarDesc, pos: Vec2) -> bool {
+        self.sync_history_from_desc(desc);
+        let hit = self.hit_test(desc, pos);
+        self.hovered_hit = hit;
+        if self.dropdown_open {
+            if let Some(AddressBarHitKind::DropdownItem(idx)) = hit {
+                let layout = compute_layout(desc);
+                let sb_desc = desc.path_search_desc(&layout);
+                let prev_pos = self.path_search.last_pointer_pos;
+                if let Some(last) = prev_pos {
+                    let delta = pos - last;
+                    if delta.x * delta.x + delta.y * delta.y
+                        <= crate::search_box::SEARCH_BOX_POINTER_DEADZONE_PX
+                            * crate::search_box::SEARCH_BOX_POINTER_DEADZONE_PX
+                    {
+                        return false;
+                    }
+                }
+                self.path_search.last_pointer_pos = Some(pos);
+                self.path_search.pointer_mode = true;
+                let _ = sb_desc;
+                self.dropdown_highlighted = Some(idx);
+                self.path_search.highlighted_index = Some(idx);
+                self.user_selected_suggestion = true;
+                return true;
+            }
+        }
+        false
     }
 
     /// 对指定坐标执行精确命中测试。
@@ -1440,11 +1892,20 @@ impl AddressBarState {
                 return None;
             }
         }
-        if let Some(dd) = layout.compute_dropdown_layout(desc, self.editing, self.dropdown_open) {
-            if dd.popup_rect.contains_point(point) {
-                for (idx, row_r) in dd.item_rects.iter().enumerate() {
-                    if row_r.contains_point(point) {
-                        return Some(AddressBarHitKind::DropdownItem(idx));
+        if let Some((mode, count)) = self.active_dropdown_info(desc) {
+            if let Some(dd) =
+                layout.compute_dropdown_layout_for_count(desc, mode, count, self.dropdown_open)
+            {
+                if dd.popup_rect.contains_point(point) {
+                    for (idx, row_r) in dd.item_rects.iter().enumerate() {
+                        if dd.mode == AddressBarDropdownMode::History
+                            && dropdown_history_delete_rect(*row_r).contains_point(point)
+                        {
+                            return Some(AddressBarHitKind::DropdownHistoryDelete(idx));
+                        }
+                        if row_r.contains_point(point) {
+                            return Some(AddressBarHitKind::DropdownItem(idx));
+                        }
                     }
                 }
             }
@@ -1521,11 +1982,12 @@ impl AddressBarState {
         self.can_go_back = desc.can_go_back;
         self.can_go_forward = desc.can_go_forward;
         self.can_go_up = desc.can_go_up;
+        self.sync_history_from_desc(desc);
 
         let layout = compute_layout(desc);
         let hit = self.hit_test(desc, point);
         if hit.is_none()
-            && layout
+            && (layout
                 .compute_breadcrumb_dropdown_layout(
                     desc,
                     self.breadcrumb_dropdown_anchor,
@@ -1533,6 +1995,11 @@ impl AddressBarState {
                     self.editing,
                 )
                 .is_some_and(|bdd| bdd.popup_rect.contains_point(point))
+                || self.active_dropdown_info(desc).is_some_and(|(mode, count)| {
+                    layout
+                        .compute_dropdown_layout_for_count(desc, mode, count, self.dropdown_open)
+                        .is_some_and(|dd| dd.popup_rect.contains_point(point))
+                }))
         {
             return true;
         }
@@ -1664,34 +2131,53 @@ impl AddressBarState {
             Some(AddressBarHitKind::HistoryDropdownButton) => {
                 self.close_breadcrumb_dropdown();
                 self.search_focused = false;
+                self.inline_search.focused = false;
                 self.dropdown_open = !self.dropdown_open;
+                self.path_search.open = self.dropdown_open;
                 self.dropdown_highlighted = None;
+                self.path_search.highlighted_index = None;
+                self.user_selected_suggestion = false;
                 self.pending_events
                     .push(AddressBarEvent::HistoryDropdownToggled(self.dropdown_open));
                 true
             }
+            Some(AddressBarHitKind::DropdownHistoryDelete(index)) => {
+                self.delete_history_at(desc, index)
+            }
             Some(AddressBarHitKind::DropdownItem(index)) => {
-                if let Some((mode, items)) = desc.active_dropdown_items(self.editing) {
-                    if let Some(path) = items.get(index).cloned() {
-                        match mode {
-                            AddressBarDropdownMode::History => {
-                                self.editing = false;
-                                self.dropdown_open = false;
-                                self.dropdown_highlighted = None;
-                                self.edit_buffer = path.clone();
-                                self.edit_core.set_text(&path);
-                                self.pending_events
-                                    .push(AddressBarEvent::HistorySelected { index, path });
-                                return true;
+                let (mode, items) = self.resolve_dropdown_items(desc);
+                if let (Some(mode), Some(entry)) = (mode, items.get(index)) {
+                    let path = entry.item.title.clone();
+                    self.user_selected_suggestion = true;
+                    match mode {
+                        AddressBarDropdownMode::History => {
+                            self.editing = false;
+                            self.dropdown_open = false;
+                            self.dropdown_highlighted = None;
+                            self.user_selected_suggestion = false;
+                            self.path_search.open = false;
+                            self.path_search.focused = false;
+                            self.path_search.highlighted_index = None;
+                            self.path_search.edit.set_text(&path);
+                            if desc.record_history {
+                                self.push_history(path.clone());
                             }
-                            AddressBarDropdownMode::Completion => {
-                                self.edit_core.set_text(&path);
-                                self.edit_buffer = path.clone();
-                                self.dropdown_highlighted = None;
-                                self.pending_events
-                                    .push(AddressBarEvent::CompletionAccepted(path));
-                                return true;
-                            }
+                            self.sync_path_to_legacy();
+                            self.pending_events
+                                .push(AddressBarEvent::HistorySelected { index, path });
+                            return true;
+                        }
+                        AddressBarDropdownMode::Completion => {
+                            self.path_search.edit.set_text(&path);
+                            self.path_search.query_seq =
+                                self.path_search.query_seq.saturating_add(1);
+                            self.path_search.cache.invalidate();
+                            self.path_search.highlighted_index = None;
+                            self.user_selected_suggestion = false;
+                            self.sync_path_to_legacy();
+                            self.pending_events
+                                .push(AddressBarEvent::CompletionAccepted(path));
+                            return true;
                         }
                     }
                 }
@@ -1702,10 +2188,20 @@ impl AddressBarState {
                 self.cancel_edit();
                 self.close_dropdown();
                 self.close_breadcrumb_dropdown();
-                self.search_focused = true;
+                if let Some(sb_desc) = desc.inline_search_desc(&layout) {
+                    let _ = reduce_search_box(
+                        &sb_desc,
+                        &mut self.inline_search,
+                        &SearchBoxEvent::ClickTrigger { now_ms: 0 },
+                    );
+                } else {
+                    self.inline_search.focused = true;
+                }
+                self.sync_inline_to_legacy();
                 true
             }
             None => {
+                // 外部点击：点击地址栏本体与下拉之外一步收起下拉并退出编辑态
                 let was_active = self.editing
                     || self.search_focused
                     || self.dropdown_open
@@ -1716,8 +2212,9 @@ impl AddressBarState {
         }
     }
 
-    /// 处理键盘快捷键与文本编辑按键（含 `Ctrl+L`、`Alt+D`、`Enter`、`Esc`）。
+    /// 处理键盘快捷键与文本编辑按键（含 `Ctrl+L`、`Alt+D`、`Tab`、末尾 `ArrowRight`、`Shift+Delete`、智能 `Enter`、`Esc`）。
     pub fn handle_key(&mut self, desc: &AddressBarDesc, chord: KeyChord) -> bool {
+        self.sync_history_from_desc(desc);
         // `Ctrl+L` 或 `Alt+D`：随时切入全路径原位编辑态并全选
         if (chord.ctrl && matches!(chord.key, KeyName::Char('l' | 'L')))
             || (chord.alt && matches!(chord.key, KeyName::Char('d' | 'D')))
@@ -1727,9 +2224,23 @@ impl AddressBarState {
         }
 
         if self.editing {
+            self.sync_legacy_to_path();
             match chord.key {
                 KeyName::Named("Tab") if !chord.ctrl && !chord.alt && !chord.meta => {
                     return self.accept_completion(desc);
+                }
+                KeyName::Named("ArrowRight")
+                    if !chord.ctrl && !chord.alt && !chord.meta && !chord.shift =>
+                {
+                    if self.path_search.edit.cursor() == self.path_search.edit.text().len()
+                        && self.inline_ghost_suffix(desc).is_some()
+                    {
+                        return self.accept_completion(desc);
+                    }
+                    if let Some(ev) = chord_to_text_event(chord) {
+                        let outcome = self.handle_text_event(desc, &ev);
+                        return outcome.changed;
+                    }
                 }
                 KeyName::Named("ArrowDown") if !chord.ctrl && !chord.alt && !chord.meta => {
                     if self.move_dropdown_highlight(desc, true, 1) {
@@ -1741,36 +2252,69 @@ impl AddressBarState {
                         return true;
                     }
                 }
-                KeyName::Named("Enter") => {
+                KeyName::Char('n' | 'N') if chord.ctrl && !chord.alt && !chord.meta => {
+                    if self.move_dropdown_highlight(desc, true, 1) {
+                        return true;
+                    }
+                }
+                KeyName::Char('p' | 'P') if chord.ctrl && !chord.alt && !chord.meta => {
+                    if self.move_dropdown_highlight(desc, true, -1) {
+                        return true;
+                    }
+                }
+                KeyName::Named("Delete")
+                    if chord.shift && !chord.ctrl && !chord.alt && !chord.meta =>
+                {
                     if self.dropdown_open {
                         if let Some(idx) = self.dropdown_highlighted {
-                            if let Some((mode, items)) = desc.active_dropdown_items(true) {
-                                if let Some(path) = items.get(idx).cloned() {
-                                    self.editing = false;
-                                    self.dropdown_open = false;
-                                    self.dropdown_highlighted = None;
-                                    self.edit_buffer = path.clone();
-                                    self.edit_core.set_text(&path);
-                                    match mode {
-                                        AddressBarDropdownMode::History => {
-                                            self.pending_events.push(
-                                                AddressBarEvent::HistorySelected {
-                                                    index: idx,
-                                                    path,
-                                                },
-                                            );
-                                        }
-                                        AddressBarDropdownMode::Completion => {
-                                            self.pending_events
-                                                .push(AddressBarEvent::PathSubmitted(path));
-                                        }
-                                    }
-                                    return true;
-                                }
+                            let (mode, _) = self.resolve_dropdown_items(desc);
+                            if mode == Some(AddressBarDropdownMode::History)
+                                && self.delete_history_at(desc, idx)
+                            {
+                                return true;
                             }
                         }
                     }
-                    self.commit_edit();
+                }
+                KeyName::Named("Enter") => {
+                    // 严格遵守 ADR-0011：IME 组合态绝不提交路径。
+                    if self.edit_core.preedit().is_some() || self.path_search.is_composing() {
+                        return false;
+                    }
+                    // Q9 智能 Enter：仅当用户主动通过方向键/指针选中建议项时才提交高亮条目，否则提交原输入文本。
+                    if self.user_selected_suggestion && self.dropdown_open {
+                        if let Some(idx) = self.dropdown_highlighted {
+                            let (mode, items) = self.resolve_dropdown_items(desc);
+                            if let (Some(mode), Some(entry)) = (mode, items.get(idx)) {
+                                let path = entry.item.title.clone();
+                                self.editing = false;
+                                self.dropdown_open = false;
+                                self.dropdown_highlighted = None;
+                                self.user_selected_suggestion = false;
+                                self.path_search.open = false;
+                                self.path_search.focused = false;
+                                self.path_search.highlighted_index = None;
+                                self.path_search.edit.set_text(&path);
+                                if desc.record_history {
+                                    self.push_history(path.clone());
+                                }
+                                self.sync_path_to_legacy();
+                                match mode {
+                                    AddressBarDropdownMode::History => {
+                                        self.pending_events.push(
+                                            AddressBarEvent::HistorySelected { index: idx, path },
+                                        );
+                                    }
+                                    AddressBarDropdownMode::Completion => {
+                                        self.pending_events
+                                            .push(AddressBarEvent::PathSubmitted(path));
+                                    }
+                                }
+                                return true;
+                            }
+                        }
+                    }
+                    self.commit_edit_with_desc(desc);
                     return true;
                 }
                 KeyName::Named("Escape") => {
@@ -1829,24 +2373,42 @@ impl AddressBarState {
                 KeyName::Named("ArrowUp") if !chord.ctrl && !chord.alt && !chord.meta => {
                     return self.move_dropdown_highlight(desc, false, -1);
                 }
+                KeyName::Named("Delete")
+                    if chord.shift && !chord.ctrl && !chord.alt && !chord.meta =>
+                {
+                    if let Some(idx) = self.dropdown_highlighted {
+                        if self.delete_history_at(desc, idx) {
+                            return true;
+                        }
+                    }
+                }
                 KeyName::Named("Enter") => {
                     if let Some(idx) = self.dropdown_highlighted {
-                        if let Some((_, items)) = desc.active_dropdown_items(false) {
-                            if let Some(path) = items.get(idx).cloned() {
-                                self.dropdown_open = false;
-                                self.dropdown_highlighted = None;
-                                self.edit_buffer = path.clone();
-                                self.edit_core.set_text(&path);
-                                self.pending_events
-                                    .push(AddressBarEvent::HistorySelected { index: idx, path });
-                                return true;
+                        let (_, items) = self.resolve_dropdown_items(desc);
+                        if let Some(entry) = items.get(idx) {
+                            let path = entry.item.title.clone();
+                            self.dropdown_open = false;
+                            self.dropdown_highlighted = None;
+                            self.user_selected_suggestion = false;
+                            self.path_search.open = false;
+                            self.path_search.highlighted_index = None;
+                            self.path_search.edit.set_text(&path);
+                            if desc.record_history {
+                                self.push_history(path.clone());
                             }
+                            self.sync_path_to_legacy();
+                            self.pending_events
+                                .push(AddressBarEvent::HistorySelected { index: idx, path });
+                            return true;
                         }
                     }
                 }
                 KeyName::Named("Escape") => {
                     self.dropdown_open = false;
                     self.dropdown_highlighted = None;
+                    self.user_selected_suggestion = false;
+                    self.path_search.open = false;
+                    self.path_search.highlighted_index = None;
                     self.pending_events
                         .push(AddressBarEvent::HistoryDropdownToggled(false));
                     return true;
@@ -1856,15 +2418,39 @@ impl AddressBarState {
         }
 
         if self.search_focused {
+            self.sync_legacy_to_inline();
             match chord.key {
                 KeyName::Named("Enter") => {
+                    if self.inline_search.is_composing() || self.search_core.preedit().is_some() {
+                        return false;
+                    }
                     self.pending_events.push(AddressBarEvent::SearchSubmitted(
-                        self.search_core.text().to_owned(),
+                        self.inline_search.query().to_owned(),
                     ));
                     return true;
                 }
                 KeyName::Named("Escape") => {
+                    let layout = compute_layout(desc);
+                    if let Some(sb_desc) = desc.inline_search_desc(&layout) {
+                        let outcome = reduce_search_box(
+                            &sb_desc,
+                            &mut self.inline_search,
+                            &SearchBoxEvent::Key {
+                                key: SearchBoxKey::Escape,
+                                ctrl: false,
+                                alt: false,
+                                shift: false,
+                            },
+                        );
+                        self.sync_inline_to_legacy();
+                        if outcome.query_changed {
+                            self.pending_events
+                                .push(AddressBarEvent::SearchChanged(String::new()));
+                        }
+                        return outcome.handled;
+                    }
                     self.search_focused = false;
+                    self.inline_search.focused = false;
                     return true;
                 }
                 _ => {
@@ -1882,32 +2468,45 @@ impl AddressBarState {
         false
     }
 
-    /// 将完整文本输入事件（含 IME 预编辑/提交/取消、剪贴板粘贴/复制）分发至当前激活的 `TextEditState`。
+    /// 将完整文本输入事件（含 IME 预编辑/提交/取消、剪贴板粘贴/复制）分发至当前激活的 [`SearchBoxState`]。
     pub fn handle_text_event(
         &mut self,
         desc: &AddressBarDesc,
         event: &TextInputEvent,
     ) -> TextInputOutcome {
         if self.editing {
-            let editor_desc = TextInputDesc::new(desc.rect);
-            let outcome = reduce_text_input(&editor_desc, &mut self.edit_core, event);
-            if outcome.changed {
-                self.edit_buffer = self.edit_core.text().to_owned();
-                self.dropdown_highlighted = None;
-                self.dropdown_open = true;
+            self.sync_legacy_to_path();
+            let layout = compute_layout(desc);
+            let sb_desc = desc.path_search_desc(&layout);
+            let outcome =
+                reduce_search_box(&sb_desc, &mut self.path_search, &SearchBoxEvent::Text(event.clone()));
+            if outcome.query_changed {
+                // 查询变更时重置主动选择状态（Q9），并清除自动预选高亮。
+                self.user_selected_suggestion = false;
+                self.path_search.highlighted_index = None;
+                self.path_search.open = true;
             }
-            return outcome;
+            self.sync_path_to_legacy();
+            return outcome.text_outcome;
         }
         if self.search_focused {
-            let prev = self.search_core.text().to_owned();
-            let editor_desc = TextInputDesc::new(desc.rect);
-            let outcome = reduce_text_input(&editor_desc, &mut self.search_core, event);
-            if self.search_core.text() != prev {
+            self.sync_legacy_to_inline();
+            let layout = compute_layout(desc);
+            let sb_desc = desc
+                .inline_search_desc(&layout)
+                .unwrap_or_else(|| SearchBoxDesc::new(desc.rect).with_mode(SearchBoxMode::InlineFilter));
+            let outcome = reduce_search_box(
+                &sb_desc,
+                &mut self.inline_search,
+                &SearchBoxEvent::Text(event.clone()),
+            );
+            if outcome.query_changed {
                 self.pending_events.push(AddressBarEvent::SearchChanged(
-                    self.search_core.text().to_owned(),
+                    self.inline_search.query().to_owned(),
                 ));
             }
-            return outcome;
+            self.sync_inline_to_legacy();
+            return outcome.text_outcome;
         }
         TextInputOutcome::default()
     }
@@ -1932,6 +2531,7 @@ pub const fn address_bar_sub_node(node: u64, kind: AddressBarHitKind) -> u64 {
         AddressBarHitKind::SegmentChevron(idx) => 0x4142_2000 + idx as u64,
         AddressBarHitKind::DropdownItem(idx) => 0x4142_3000 + idx as u64,
         AddressBarHitKind::BreadcrumbDropdownItem(idx) => 0x4142_4000 + idx as u64,
+        AddressBarHitKind::DropdownHistoryDelete(idx) => 0x4142_5000 + idx as u64,
     };
     node ^ salt
 }
@@ -1987,12 +2587,14 @@ pub fn address_bar_owns_node(
         if candidate_node == address_bar_dropdown_overlay_key(root_node) {
             return true;
         }
-        let count = desc
-            .active_dropdown_items(state.editing)
-            .map_or(0, |(_, items)| items.len().min(DROPDOWN_MAX_VISIBLE_ITEMS));
+        let count = state
+            .active_dropdown_info(desc)
+            .map_or(0, |(_, len)| len.min(DROPDOWN_MAX_VISIBLE_ITEMS));
         for idx in 0..count {
             if candidate_node
                 == address_bar_sub_node(root_node, AddressBarHitKind::DropdownItem(idx))
+                || candidate_node
+                    == address_bar_sub_node(root_node, AddressBarHitKind::DropdownHistoryDelete(idx))
             {
                 return true;
             }
@@ -2011,6 +2613,27 @@ pub fn address_bar_owns_node(
         }
     }
     false
+}
+
+fn dropdown_history_delete_rect(row_rect: Rect) -> Rect {
+    let size = 20.0f32.min(row_rect.height().max(0.0));
+    Rect::new(
+        (row_rect.max().x - size - 4.0).max(row_rect.origin.x),
+        row_rect.origin.y + (row_rect.height() - size) * 0.5,
+        size,
+        size,
+    )
+}
+
+/// 为地址栏下拉匹配条目构建 [`RichTextLineDesc`]（复用 [`SearchBox`](crate::search_box) 语义主色高亮）。
+#[must_use]
+pub fn build_dropdown_row_rich_text(
+    rect: Rect,
+    resolved: &ResolvedSearchItem,
+    font_size: f32,
+    z: u16,
+) -> RichTextLineDesc {
+    build_search_row_rich_text(rect, resolved, font_size, z)
 }
 
 fn rect_to_i32(r: Rect) -> [i32; 4] {
@@ -3270,61 +3893,111 @@ fn emit_address_bar_inner(
             out.overlays.push(overlay);
         }
 
-        if let Some(dd) = layout.compute_dropdown_layout(desc, state.editing, state.dropdown_open) {
-            let items = desc
-                .active_dropdown_items(state.editing)
-                .map_or(&[][..], |(_, slice)| slice);
-            let overlay_key = address_bar_dropdown_overlay_key(node);
-            let mut overlay = crate::OverlaySurface::menu(overlay_key, dd.popup_rect);
-            overlay.primitives.push(outlined(
-                dd.popup_rect,
-                8.0,
-                Token::OVERLAY_BG,
-                Token::CARD_BORDER,
-                1.0,
-                6.0,
-                0,
-            ));
-            overlay.hits.push(
-                HitRegion::new(overlay_key, LAYER, 0, dd.popup_rect)
-                    .with_cursor(CursorKind::Default),
-            );
-            for (idx, &row_r) in dd.item_rects.iter().enumerate() {
-                let item_kind = AddressBarHitKind::DropdownItem(idx);
-                let row_fill = if state.pressed_hit == Some(item_kind)
-                    || (state.hovered_hit == Some(item_kind)
-                        && control.phase == PointerPhase::Pressed)
-                {
-                    Token::PRESSED
-                } else if state.dropdown_highlighted == Some(idx) {
-                    Token::SELECTION
-                } else if state.hovered_hit == Some(item_kind) {
-                    Token::HOVER
-                } else {
-                    Token::NONE
-                };
-                overlay
-                    .primitives
-                    .push(surface(row_r, INNER_RADIUS, row_fill, 1));
-                let item_sub = address_bar_sub_node(node, item_kind);
-                let item_label = items.get(idx).map_or("", String::as_str);
-                overlay.with_sub_control(
-                    item_sub,
-                    HitRegion::new(item_sub, LAYER, 1, row_r).with_cursor(CursorKind::Pointer),
-                    A11yNode::new(Role::ListItem, item_label, row_r).clickable(),
-                    true,
+        if let Some((dd_mode, dd_count)) = state.active_dropdown_info(desc) {
+            if let Some(dd) =
+                layout.compute_dropdown_layout_for_count(desc, dd_mode, dd_count, state.dropdown_open)
+            {
+                let use_mem_history = dd_mode == AddressBarDropdownMode::History
+                    && (state.last_desc_history == desc.history_paths
+                        || (desc.history_paths.is_empty() && !state.path_search.history.is_empty()));
+                let fallback_items = desc
+                    .active_dropdown_items(state.editing)
+                    .map_or(&[][..], |(_, slice)| slice);
+                let overlay_key = address_bar_dropdown_overlay_key(node);
+                let mut overlay = crate::OverlaySurface::menu(overlay_key, dd.popup_rect);
+                overlay.primitives.push(outlined(
+                    dd.popup_rect,
+                    8.0,
+                    Token::OVERLAY_BG,
+                    Token::CARD_BORDER,
+                    1.0,
+                    6.0,
+                    0,
+                ));
+                overlay.hits.push(
+                    HitRegion::new(overlay_key, LAYER, 0, dd.popup_rect)
+                        .with_cursor(CursorKind::Default),
                 );
+                for (idx, &row_r) in dd.item_rects.iter().enumerate() {
+                    let item_kind = AddressBarHitKind::DropdownItem(idx);
+                    let row_fill = if state.pressed_hit == Some(item_kind)
+                        || (state.hovered_hit == Some(item_kind)
+                            && control.phase == PointerPhase::Pressed)
+                    {
+                        Token::PRESSED
+                    } else if state.dropdown_highlighted == Some(idx) {
+                        Token::SELECTION
+                    } else if state.hovered_hit == Some(item_kind) {
+                        Token::HOVER
+                    } else {
+                        Token::NONE
+                    };
+                    overlay
+                        .primitives
+                        .push(surface(row_r, INNER_RADIUS, row_fill, 1));
+                    let item_sub = address_bar_sub_node(node, item_kind);
+                    let item_label = if use_mem_history {
+                        state
+                            .path_search
+                            .history
+                            .get(idx)
+                            .map_or("", |entry| entry.title.as_str())
+                    } else {
+                        fallback_items.get(idx).map_or("", String::as_str)
+                    };
+                    overlay.with_sub_control(
+                        item_sub,
+                        HitRegion::new(item_sub, LAYER, 1, row_r).with_cursor(CursorKind::Pointer),
+                        A11yNode::new(Role::ListItem, item_label, row_r).clickable(),
+                        true,
+                    );
+                    if dd_mode == AddressBarDropdownMode::History {
+                        let del_rect = dropdown_history_delete_rect(row_r);
+                        let del_kind = AddressBarHitKind::DropdownHistoryDelete(idx);
+                        let del_fill = if state.pressed_hit == Some(del_kind)
+                            || (state.hovered_hit == Some(del_kind)
+                                && control.phase == PointerPhase::Pressed)
+                        {
+                            Token::PRESSED
+                        } else if state.hovered_hit == Some(del_kind) {
+                            Token::HOVER
+                        } else {
+                            Token::NONE
+                        };
+                        overlay
+                            .primitives
+                            .push(surface(del_rect, INNER_RADIUS, del_fill, 2));
+                        emit_shell_icon_primitives(
+                            ShellIcon::Close,
+                            del_rect.inflate(-3.0),
+                            Token::TEXT_SECONDARY,
+                            Token::OVERLAY_BG,
+                            3,
+                            &mut overlay.primitives,
+                            &mut overlay.payloads,
+                        );
+                        let del_sub = address_bar_sub_node(node, del_kind);
+                        overlay.with_sub_control(
+                            del_sub,
+                            HitRegion::new(del_sub, LAYER, 3, del_rect)
+                                .with_cursor(CursorKind::Pointer),
+                            A11yNode::new(Role::Button, "Delete history item", del_rect)
+                                .clickable(),
+                            true,
+                        );
+                    }
+                }
+                if !dropdown_glyphs.is_empty() {
+                    emit_glyphs(
+                        dropdown_glyphs,
+                        Token::TEXT_PRIMARY,
+                        2,
+                        &mut overlay.primitives,
+                        &mut overlay.payloads,
+                    );
+                }
+                out.overlays.push(overlay);
             }
-            if !dropdown_glyphs.is_empty() {
-                emit_glyphs(
-                    dropdown_glyphs,
-                    Token::TEXT_PRIMARY,
-                    2,
-                    &mut overlay.primitives,
-                    &mut overlay.payloads,
-                );
-            }
-            out.overlays.push(overlay);
         }
 
         if let Some(sr) = layout.search_rect {
@@ -4573,5 +5246,172 @@ mod tests {
         assert!(state.handle_click(&desc, rc.center()));
         assert_eq!(state.breadcrumb_dropdown_anchor, None);
         assert!(state.drain_events().is_empty());
+    }
+
+    #[test]
+    fn search_box_migration_ghost_completion_highlight_and_query_seq_guard() {
+        let desc = sample_desc()
+            .with_path_source(SearchSource::External { loading: false })
+            .with_completion_suggestions(vec![
+                "C:/Workspace/Assets/Shaders".to_owned(),
+                "C:/Workspace/Assets/Scripts".to_owned(),
+            ]);
+        let layout = compute_layout(&desc);
+        let path_sb = desc.path_search_desc(&layout);
+        assert_eq!(path_sb.mode, SearchBoxMode::DropdownSuggest);
+        assert_eq!(path_sb.completion, CompletionMode::InlineGhost);
+
+        let inline_sb = desc.inline_search_desc(&layout).expect("inline search desc");
+        assert_eq!(inline_sb.mode, SearchBoxMode::InlineFilter);
+        assert_eq!(inline_sb.completion, CompletionMode::None);
+
+        let mut state = AddressBarState::new();
+        state.begin_edit("C:/Workspace/Assets/S");
+        let seq1 = state.query_seq();
+        assert!(seq1 >= 1);
+
+        // 本地 SearchMatcher 匹配高亮区间与幽灵后缀
+        let (mode, resolved) = state.resolve_dropdown_items(&desc);
+        assert_eq!(mode, Some(AddressBarDropdownMode::Completion));
+        assert_eq!(resolved.len(), 2);
+        assert!(!resolved[0].title_char_ranges.is_empty());
+        let rich = build_dropdown_row_rich_text(
+            Rect::new(0.0, 0.0, 300.0, 32.0),
+            &resolved[0],
+            ADDRESS_BAR_FONT_SIZE,
+            2,
+        );
+        assert_eq!(rich.text, "C:/Workspace/Assets/Shaders");
+        assert_eq!(
+            state.inline_ghost_suffix(&desc).as_deref(),
+            Some("haders")
+        );
+
+        // 末尾 ArrowRight 接受 InlineGhost 幽灵补全
+        assert!(state.handle_key(&desc, KeyChord::named("ArrowRight")));
+        assert_eq!(state.edit_core.text(), "C:/Workspace/Assets/Shaders");
+        assert_eq!(
+            state.drain_events(),
+            vec![AddressBarEvent::CompletionAccepted(
+                "C:/Workspace/Assets/Shaders".to_owned()
+            )]
+        );
+
+        // 异步路径枚举乱序防护：过期 seq 被丢弃，最新 seq 被接受
+        let seq_latest = state.query_seq();
+        assert!(!state.apply_async_completions(seq_latest - 1, vec!["C:/Stale".to_owned()]));
+        assert!(state.apply_async_completions(seq_latest, vec!["C:/Fresh/Path".to_owned()]));
+        assert!(!state.user_selected_suggestion);
+    }
+
+    #[test]
+    fn smart_enter_q9_and_outside_click_one_step_exit() {
+        let desc = sample_desc().with_completion_suggestions(vec![
+            "C:/Workspace/Assets/Shaders".to_owned(),
+            "C:/Workspace/Assets/Scripts".to_owned(),
+        ]);
+        let mut state = AddressBarState::new();
+
+        // 1. 未主动选择建议项时，Enter 优先提交原输入文本
+        state.begin_edit("C:/Workspace/Assets/S");
+        assert!(!state.user_selected_suggestion);
+        assert!(state.handle_key(&desc, KeyChord::named("Enter")));
+        assert!(!state.editing);
+        assert_eq!(
+            state.drain_events(),
+            vec![AddressBarEvent::PathSubmitted(
+                "C:/Workspace/Assets/S".to_owned()
+            )]
+        );
+
+        // 2. 方向键主动选择后再次输入文本会重置选择标记，Enter 仍提交原文本
+        state.begin_edit("C:/Workspace/Assets/S");
+        assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
+        assert!(state.user_selected_suggestion);
+        let _ = state.handle_text_event(&desc, &TextInputEvent::Insert("h".to_owned()));
+        assert!(!state.user_selected_suggestion);
+        assert!(state.handle_key(&desc, KeyChord::named("Enter")));
+        assert_eq!(
+            state.drain_events(),
+            vec![AddressBarEvent::PathSubmitted(
+                "C:/Workspace/Assets/Sh".to_owned()
+            )]
+        );
+
+        // 3. 主动选择第 2 项后按 Enter，提交高亮建议项
+        state.begin_edit("C:/Workspace/Assets/S");
+        assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
+        assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
+        assert!(state.user_selected_suggestion);
+        assert!(state.handle_key(&desc, KeyChord::named("Enter")));
+        assert!(!state.editing);
+        assert_eq!(
+            state.drain_events(),
+            vec![AddressBarEvent::PathSubmitted(
+                "C:/Workspace/Assets/Scripts".to_owned()
+            )]
+        );
+
+        // 4. 外部点击一步退出编辑态并收起下拉
+        state.begin_edit("C:/Workspace");
+        assert!(state.editing && state.dropdown_open);
+        assert!(state.handle_click(&desc, Vec2::new(950.0, 400.0)));
+        assert!(!state.editing);
+        assert!(!state.dropdown_open);
+        assert!(!state.user_selected_suggestion);
+        assert_eq!(state.drain_events(), vec![AddressBarEvent::EditCancelled]);
+    }
+
+    #[test]
+    fn mru_history_single_delete_button_and_shift_delete_emit_event() {
+        let history = vec![
+            "C:/Users/Alice".to_owned(),
+            "D:/Projects".to_owned(),
+            "E:/Archives".to_owned(),
+        ];
+        let desc = sample_desc().with_history_paths(history);
+        let layout = compute_layout(&desc);
+        let mut state = AddressBarState::new();
+
+        // 展开历史浮层并通过 Shift+Delete 删除第 2 条高亮历史
+        assert!(state.open_history_dropdown(&desc));
+        let _ = state.drain_events();
+        assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
+        assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
+        assert_eq!(state.dropdown_highlighted, Some(1));
+        assert!(state.handle_key(&desc, KeyChord::named("Delete").with_shift()));
+        assert_eq!(
+            state.drain_events(),
+            vec![AddressBarEvent::HistoryDeleted {
+                index: 1,
+                path: "D:/Projects".to_owned(),
+            }]
+        );
+        assert_eq!(state.history_entries().len(), 2);
+
+        // 点击剩余首行右侧单条删除按钮（×）
+        let dd = layout
+            .compute_dropdown_layout_for_count(
+                &desc,
+                AddressBarDropdownMode::History,
+                state.history_entries().len(),
+                state.dropdown_open,
+            )
+            .expect("dropdown layout");
+        let del_r = dropdown_history_delete_rect(dd.item_rects[0]);
+        assert_eq!(
+            state.hit_test(&desc, del_r.center()),
+            Some(AddressBarHitKind::DropdownHistoryDelete(0))
+        );
+        assert!(state.handle_click(&desc, del_r.center()));
+        assert_eq!(
+            state.drain_events(),
+            vec![AddressBarEvent::HistoryDeleted {
+                index: 0,
+                path: "C:/Users/Alice".to_owned(),
+            }]
+        );
+        assert_eq!(state.history_entries().len(), 1);
+        assert_eq!(state.history_entries()[0].query, "E:/Archives");
     }
 }

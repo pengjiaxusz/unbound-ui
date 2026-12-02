@@ -30,6 +30,7 @@ pub mod marquee;
 pub mod primitive;
 pub mod procedural_grid;
 pub mod search_box;
+pub mod tree_search_filter;
 pub mod shell;
 pub mod slot_fixture;
 pub mod surface_fill;
@@ -3308,3 +3309,7 @@ mod tests {
         assert_eq!(collector.primitives[1].clip_idx, outer_idx);
     }
 }
+
+pub use tree_search_filter::{
+    TreeFilterMode, TreeFilterSnapshot, TreeNodeMatch, TreeNodeMatchKind, TreeSearchFilter,
+};

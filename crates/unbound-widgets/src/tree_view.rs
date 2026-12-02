@@ -26,6 +26,9 @@ use crate::shell::{
 };
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::TextEditState;
+use crate::tree_search_filter::{
+    TreeFilterMode, TreeFilterSnapshot, TreeNodeMatch, TreeSearchFilter,
+};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 默认行高。对齐 WinUI `TreeViewItemMinHeight = 36`。
@@ -297,6 +300,8 @@ pub struct TreeViewState {
     scrollbar_hovered: bool,
     /// 滚动条滑块拖拽起始快照 `(start_pointer_y, start_offset_y)`。
     scrollbar_drag: Option<(f32, f32)>,
+    /// 通用树形检索适配器（支持祖先保留裁剪与高亮跳转）。
+    search_filter: TreeSearchFilter,
 }
 
 impl TreeViewState {
@@ -323,6 +328,7 @@ impl TreeViewState {
             viewport_height: 0.0,
             scrollbar_hovered: false,
             scrollbar_drag: None,
+            search_filter: TreeSearchFilter::new(),
         }
     }
 
@@ -460,6 +466,133 @@ impl TreeViewState {
     ///
     /// `children_of` 仅对已展开且已完成加载（`is_loaded == true`）的节点调用，
     /// 因此开销与树中可见部分成正比，而非整份文档。
+    /// 返回内部 [`TreeSearchFilter`] 只读引用。
+    #[must_use]
+    pub const fn search_filter(&self) -> &TreeSearchFilter {
+        &self.search_filter
+    }
+
+    /// 返回内部 [`TreeSearchFilter`] 可变引用。
+    #[must_use]
+    pub fn search_filter_mut(&mut self) -> &mut TreeSearchFilter {
+        &mut self.search_filter
+    }
+
+    /// 接入 [`TreeSearchFilter`] 执行过滤裁剪或高亮跳转。
+    ///
+    /// * 在 [`TreeFilterMode::PruneWithAncestors`] 模式下，仅保留命中节点及祖先桥接节点，
+    ///   并自动展开命中路径；当 `query` 清空时 100% 无损恢复搜索前展开状态。
+    /// * 在 [`TreeFilterMode::HighlightJump`] 模式下保留完整树结构并定位到首个命中节点。
+    pub fn apply_search_filter<F>(
+        &mut self,
+        query: &str,
+        roots: &[TreeRow],
+        children_of: F,
+    ) -> TreeFilterSnapshot
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        let mut all_ids = Vec::new();
+        let mut current_expanded = FxHashSet::default();
+        let mut visited = FxHashSet::default();
+        let mut stack: Vec<u64> = roots.iter().rev().map(|r| r.id).collect();
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            all_ids.push(id);
+            if self.tree.is_expanded(id) {
+                current_expanded.insert(id);
+            }
+            for child in children_of(id).into_iter().rev() {
+                stack.push(child.id);
+            }
+        }
+
+        let root_ids: Vec<u64> = roots.iter().map(|r| r.id).collect();
+        let row_labels = &self.row_labels;
+        let snapshot = self.search_filter.apply(
+            query,
+            &root_ids,
+            &current_expanded,
+            |id| row_labels.get(&id).map(String::as_str),
+            |id| children_of(id).into_iter().map(|r| r.id).collect(),
+        );
+
+        if let Some(ref restored) = snapshot.restored_expanded {
+            for id in all_ids {
+                self.tree.set_expanded(id, restored.contains(&id));
+            }
+            self.rebuild(roots, children_of);
+        } else if snapshot.active {
+            for &id in &snapshot.auto_expanded {
+                self.tree.set_expanded(id, true);
+            }
+            match snapshot.mode {
+                TreeFilterMode::PruneWithAncestors => {
+                    let filtered_roots: Vec<TreeRow> = roots
+                        .iter()
+                        .copied()
+                        .filter(|r| self.search_filter.is_visible(r.id))
+                        .collect();
+                    let visible_ids: FxHashSet<u64> = self
+                        .search_filter
+                        .matched_order()
+                        .iter()
+                        .copied()
+                        .chain(all_ids.into_iter().filter(|id| self.search_filter.is_visible(*id)))
+                        .collect();
+                    self.rebuild(&filtered_roots, |id| {
+                        children_of(id)
+                            .into_iter()
+                            .filter(|r| visible_ids.contains(&r.id))
+                            .collect()
+                    });
+                }
+                TreeFilterMode::HighlightJump => {
+                    self.rebuild(roots, children_of);
+                    if let Some(active) = self.search_filter.active_match() {
+                        self.focused = Some(active);
+                    }
+                }
+            }
+        }
+
+        snapshot
+    }
+
+    /// 清空树形搜索过滤并恢复搜索前的展开状态。
+    pub fn clear_search_filter<F>(&mut self, roots: &[TreeRow], children_of: F)
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        let _ = self.apply_search_filter("", roots, children_of);
+    }
+
+    /// 跳转到下一个搜索命中节点（`F3`），并同步更新树焦点。
+    pub fn next_search_match(&mut self) -> Option<u64> {
+        let hit = self.search_filter.next_match();
+        if let Some(id) = hit {
+            self.focused = Some(id);
+        }
+        hit
+    }
+
+    /// 跳转到上一个搜索命中节点（`Shift+F3`），并同步更新树焦点。
+    pub fn prev_search_match(&mut self) -> Option<u64> {
+        let hit = self.search_filter.prev_match();
+        if let Some(id) = hit {
+            self.focused = Some(id);
+        }
+        hit
+    }
+
+    /// 查询指定节点在最近一次过滤中的匹配详情。
+    #[must_use]
+    pub fn search_match_info(&self, id: u64) -> Option<&TreeNodeMatch> {
+        self.search_filter.match_info(id)
+    }
+
     pub fn rebuild<F>(&mut self, roots: &[TreeRow], children_of: F)
     where
         F: Fn(u64) -> Vec<TreeRow>,
@@ -2319,5 +2452,30 @@ mod tests {
         assert!(tall_state.scroll_offset() > 0.0);
         assert!(tall_state.reduce_scrollbar_pointer(&desc, ScrollPointerEvent::Release));
         assert!(!tall_state.is_dragging_scrollbar());
+    }
+
+    #[test]
+    fn tree_view_search_filter_prunes_and_restores_expansion() {
+        let mut st = TreeViewState::new(TREE_ROW);
+        let roots = [root(1), root(2)];
+        st.set_row_label(1, "Workspace");
+        st.set_row_label(11, "search_box.rs");
+        st.set_row_label(12, "button.rs");
+        st.set_row_label(2, "Docs");
+        st.set_row_label(21, "readme.md");
+        // 初始仅展开节点 2，节点 1 折叠
+        st.set_expanded(2, true, &roots, children);
+        assert!(st.tree.is_expanded(2));
+        assert!(!st.tree.is_expanded(1));
+
+        let snap = st.apply_search_filter("search", &roots, children);
+        assert_eq!(snap.matched_order, vec![11]);
+        assert!(st.tree.is_expanded(1));
+        assert_eq!(st.row_count(), 2); // 仅保留祖先 1 与命中项 11
+
+        st.clear_search_filter(&roots, children);
+        assert!(!st.tree.is_expanded(1));
+        assert!(st.tree.is_expanded(2));
+        assert_eq!(st.row_count(), 3); // root(1), root(2), leaf(21)
     }
 }

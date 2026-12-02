@@ -7,6 +7,7 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
+use unbound_text::search::SearchMatcher;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
@@ -228,6 +229,65 @@ pub fn emit_list_box(
     out
 }
 
+/// 列表框单行过滤匹配结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListBoxMatch {
+    /// 原列表中的行索引。
+    pub index: usize,
+    /// 行文本标签。
+    pub label: String,
+    /// [`SearchMatcher`] 匹配得分（查询为空时为 `0`）。
+    pub score: u32,
+    /// 高亮字符半开区间 `[start_char, end_char)` 列表。
+    pub char_ranges: Vec<(usize, usize)>,
+}
+
+/// 基于 [`SearchMatcher`] 对 [`ListBoxDesc::items`] 执行过滤与排序。
+///
+/// 查询为空白时按原始顺序返回全部条目；查询非空时按得分降序返回命中条目。
+#[must_use]
+pub fn filter_list_box_items(
+    desc: &ListBoxDesc,
+    query: &str,
+    matcher: &SearchMatcher,
+) -> Vec<ListBoxMatch> {
+    if query.trim().is_empty() {
+        return desc
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, label)| ListBoxMatch {
+                index,
+                label: label.clone(),
+                score: 0,
+                char_ranges: Vec::new(),
+            })
+            .collect();
+    }
+    let mut matched: Vec<ListBoxMatch> = desc
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, label)| {
+            matcher.match_text(label, query).map(|outcome| {
+                let char_ranges = outcome
+                    .field_matches
+                    .first()
+                    .map(|fm| fm.char_ranges.clone())
+                    .unwrap_or_default();
+                ListBoxMatch {
+                    index,
+                    label: label.clone(),
+                    score: outcome.score,
+                    char_ranges,
+                }
+            })
+        })
+        .collect();
+    matched.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.index.cmp(&b.index)));
+    matched
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +346,16 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "{counts:?}"
         );
+    }
+
+    #[test]
+    fn filter_list_box_items_matches_and_preserves_indices() {
+        let d = desc();
+        let matcher = SearchMatcher::new();
+        let hits = filter_list_box_items(&d, "gam", &matcher);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].index, 2);
+        assert_eq!(hits[0].label, "Gamma");
+        assert!(!hits[0].char_ranges.is_empty());
     }
 }

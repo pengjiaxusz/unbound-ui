@@ -15,6 +15,7 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
+use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
@@ -55,6 +56,8 @@ pub struct TagInputDesc {
     pub max_tags: usize,
     /// 单个芯片文本的最大字节长度。
     pub max_tag_bytes: usize,
+    /// 可选预设候选标签列表（为空时不启用候选过滤）。
+    pub suggestions: Vec<String>,
     /// 是否禁用交互。
     pub disabled: bool,
     /// 绘制顺序键。
@@ -71,10 +74,34 @@ impl TagInputDesc {
             placeholder: String::new(),
             max_tags: usize::MAX,
             max_tag_bytes: 64,
+            suggestions: Vec::new(),
             disabled: false,
             z: 738,
         }
     }
+
+    /// 设置可选候选标签列表。
+    #[must_use]
+    pub fn with_suggestions(
+        mut self,
+        suggestions: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.suggestions = suggestions.into_iter().map(Into::into).collect();
+        self
+    }
+}
+
+/// 标签输入框候选过滤匹配结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagSuggestionMatch {
+    /// 原始候选列表中的索引。
+    pub index: usize,
+    /// 候选标签文本。
+    pub label: String,
+    /// [`SearchMatcher`] 匹配得分。
+    pub score: u32,
+    /// 高亮字符半开区间 `[start_char, end_char)` 列表。
+    pub char_ranges: Vec<(usize, usize)>,
 }
 
 /// 标签输入框消费的按键。
@@ -105,6 +132,7 @@ pub struct TagInputState {
     tags: Vec<String>,
     input: TextEditState,
     selected: Option<usize>,
+    highlighted_suggestion: Option<usize>,
 }
 
 impl TagInputState {
@@ -115,6 +143,7 @@ impl TagInputState {
             tags: Vec::new(),
             input: TextEditState::new(),
             selected: None,
+            highlighted_suggestion: None,
         }
     }
 
@@ -125,7 +154,106 @@ impl TagInputState {
             tags: tags.into_iter().collect(),
             input: TextEditState::new(),
             selected: None,
+            highlighted_suggestion: None,
         }
+    }
+
+    /// 当前高亮的候选建议索引（对应 `filtered_suggestions` 结果下标）。
+    #[must_use]
+    pub const fn highlighted_suggestion(&self) -> Option<usize> {
+        self.highlighted_suggestion
+    }
+
+    /// 使用 [`SearchMatcher`] 过滤候选标签（自动排除已提交标签并按得分降序排列）。
+    #[must_use]
+    pub fn filtered_suggestions(&self, desc: &TagInputDesc) -> Vec<TagSuggestionMatch> {
+        self.filtered_suggestions_with_config(desc, SearchConfig::new())
+    }
+
+    /// 使用指定 [`SearchConfig`] 过滤候选标签。
+    #[must_use]
+    pub fn filtered_suggestions_with_config(
+        &self,
+        desc: &TagInputDesc,
+        config: SearchConfig,
+    ) -> Vec<TagSuggestionMatch> {
+        if desc.suggestions.is_empty() {
+            return Vec::new();
+        }
+        let query = self.input.text();
+        if query.trim().is_empty() {
+            return desc
+                .suggestions
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !self.tags.iter().any(|existing| existing == *s))
+                .map(|(index, label)| TagSuggestionMatch {
+                    index,
+                    label: label.clone(),
+                    score: 0,
+                    char_ranges: Vec::new(),
+                })
+                .collect();
+        }
+        let matcher = SearchMatcher::with_config(config);
+        let mut matched: Vec<TagSuggestionMatch> = desc
+            .suggestions
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !self.tags.iter().any(|existing| existing == *s))
+            .filter_map(|(index, label)| {
+                matcher.match_text(label, query).map(|outcome| {
+                    let char_ranges = outcome
+                        .field_matches
+                        .first()
+                        .map(|fm| fm.char_ranges.clone())
+                        .unwrap_or_default();
+                    TagSuggestionMatch {
+                        index,
+                        label: label.clone(),
+                        score: outcome.score,
+                        char_ranges,
+                    }
+                })
+            })
+            .collect();
+        matched.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.index.cmp(&b.index)));
+        matched
+    }
+
+    /// 在当前过滤后的候选列表中循环移动高亮索引。
+    pub fn step_suggestion(&mut self, desc: &TagInputDesc, delta: isize) -> bool {
+        let suggestions = self.filtered_suggestions(desc);
+        if suggestions.is_empty() {
+            self.highlighted_suggestion = None;
+            return false;
+        }
+        let len = suggestions.len() as isize;
+        let next = match self.highlighted_suggestion {
+            Some(cur) if cur < suggestions.len() => (cur as isize + delta).rem_euclid(len) as usize,
+            _ if delta >= 0 => 0,
+            _ => suggestions.len() - 1,
+        };
+        let changed = self.highlighted_suggestion != Some(next);
+        self.highlighted_suggestion = Some(next);
+        changed
+    }
+
+    /// 将当前高亮候选提交为标签并清空输入编辑器。
+    pub fn commit_highlighted_suggestion(&mut self, desc: &TagInputDesc) -> bool {
+        let Some(pos) = self.highlighted_suggestion else {
+            return false;
+        };
+        let suggestions = self.filtered_suggestions(desc);
+        let Some(chosen) = suggestions.get(pos) else {
+            return false;
+        };
+        if !self.insert_tag(&chosen.label, desc) {
+            return false;
+        }
+        self.input = TextEditState::new();
+        self.highlighted_suggestion = None;
+        true
     }
 
     /// 已提交的芯片列表。
@@ -245,7 +373,11 @@ impl TagInputState {
         match key {
             TagKey::Enter => {
                 let before = self.tags.len();
-                let changed = self.commit_input(desc);
+                let changed = if self.commit_highlighted_suggestion(desc) {
+                    true
+                } else {
+                    self.commit_input(desc)
+                };
                 let committed = if self.tags.len() > before {
                     self.tags.last().cloned().into_iter().collect()
                 } else {
@@ -655,5 +787,23 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "{counts:?}"
         );
+    }
+
+    #[test]
+    fn suggestions_filter_with_highlights_and_commit_on_enter() {
+        let desc = desc().with_suggestions(["Rust", "TypeScript", "Python"]);
+        let mut state = TagInputState::new();
+        state.set_input("typ");
+        let hits = state.filtered_suggestions(&desc);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].label, "TypeScript");
+        assert!(!hits[0].char_ranges.is_empty());
+
+        assert!(state.step_suggestion(&desc, 1));
+        let outcome = state.key(&desc, TagKey::Enter);
+        assert!(outcome.changed);
+        assert_eq!(outcome.committed, ["TypeScript"]);
+        assert_eq!(state.tags(), ["TypeScript"]);
+        assert!(state.input().text().is_empty());
     }
 }

@@ -8,10 +8,13 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
+use unbound_text::search::{SearchConfig, SearchField, SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::search_box::{SearchBoxState, SearchItem};
+use crate::text_input::TextEditState;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -222,6 +225,134 @@ pub fn emit_rich_suggest_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
     }
 }
 
+/// 从输入正文与光标位置提取出的前缀触发上下文（例如 `@alice`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RichSuggestTrigger<'a> {
+    /// 触发前缀在原字符串中的起始字节下标。
+    pub prefix_byte_index: usize,
+    /// 前缀之后、光标之前的查询子串。
+    pub query: &'a str,
+}
+
+/// 富文本自动建议过滤命中结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RichSuggestMatch {
+    /// 候选项在输入切片中的下标。
+    pub index: usize,
+    /// 匹配详情与高亮区间。
+    pub outcome: SearchOutcome,
+}
+
+/// 从 `text` 的 `cursor_byte` 之前提取激活的前缀触发词（默认 `@`）。
+///
+/// 要求前缀位于字符串开头或紧邻空白字符之后，且前缀到光标之间不含空白字符。
+#[must_use]
+pub fn extract_prefix_trigger<'a>(
+    text: &'a str,
+    cursor_byte: usize,
+    prefix: &str,
+) -> Option<RichSuggestTrigger<'a>> {
+    if prefix.is_empty() {
+        return None;
+    }
+    let mut end = cursor_byte.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let before = &text[..end];
+    let prefix_pos = before.rfind(prefix)?;
+    if prefix_pos > 0 {
+        let prev_char = before[..prefix_pos].chars().next_back()?;
+        if !prev_char.is_whitespace() {
+            return None;
+        }
+    }
+    let query_start = prefix_pos + prefix.len();
+    let query = &before[query_start..];
+    if query.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(RichSuggestTrigger {
+        prefix_byte_index: prefix_pos,
+        query,
+    })
+}
+
+/// 连接 [`SearchBoxState`] 与 [`RichSuggestBoxDesc`] 的前缀触发过滤辅助函数。
+///
+/// 当检测到激活前缀（如 `@`）时，将触发查询同步到 `state.edit` 并使用
+/// [`SearchMatcher`] 对候选列表执行多字段加权过滤与排序；未处于前缀触发态则返回 `None`。
+pub fn filter_rich_suggestions(
+    state: &mut SearchBoxState,
+    desc: &RichSuggestBoxDesc,
+    candidates: &[SearchItem],
+    cursor_byte: usize,
+    config: SearchConfig,
+) -> Option<Vec<RichSuggestMatch>> {
+    let trigger = extract_prefix_trigger(&desc.text, cursor_byte, &desc.prefix)?;
+    if state.query() != trigger.query {
+        state.edit = TextEditState::with_text(trigger.query);
+    }
+    if trigger.query.is_empty() {
+        state.open = !candidates.is_empty();
+        return Some(
+            candidates
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.is_selectable())
+                .map(|(index, _)| RichSuggestMatch {
+                    index,
+                    outcome: SearchOutcome {
+                        score: 0,
+                        field_matches: Vec::new(),
+                        truncated: false,
+                    },
+                })
+                .collect(),
+        );
+    }
+    let matcher = SearchMatcher::with_config(config);
+    let mut matched: Vec<RichSuggestMatch> = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.is_selectable())
+        .filter_map(|(index, item)| {
+            let mut fields = vec![SearchField::new(&item.title, 100)];
+            if let Some(sub) = &item.subtitle {
+                fields.push(SearchField::new(sub, 60));
+            }
+            if let Some(kw) = &item.keywords {
+                fields.push(SearchField::new(kw, 40));
+            }
+            matcher
+                .match_fields_with_recency(&fields, trigger.query, item.recency)
+                .map(|outcome| RichSuggestMatch { index, outcome })
+        })
+        .collect();
+    matched.sort_by(|a, b| b.outcome.score.cmp(&a.outcome.score).then_with(|| a.index.cmp(&b.index)));
+    state.open = !matched.is_empty();
+    Some(matched)
+}
+
+/// 将选中的建议文本回填替换掉当前 `@query` 触发片段，返回 `(新文本, 新光标字节位置)`。
+#[must_use]
+pub fn apply_rich_suggestion(
+    text: &str,
+    cursor_byte: usize,
+    prefix: &str,
+    insertion: &str,
+) -> Option<(String, usize)> {
+    let trigger = extract_prefix_trigger(text, cursor_byte, prefix)?;
+    let end = cursor_byte.min(text.len());
+    let mut next = String::with_capacity(text.len() + insertion.len() + 1);
+    next.push_str(&text[..trigger.prefix_byte_index]);
+    next.push_str(prefix);
+    next.push_str(insertion);
+    let new_cursor = next.len();
+    next.push_str(&text[end..]);
+    Some((next, new_cursor))
+}
+
 #[cfg(test)]
 mod tests {
     use unbound_math::Rect;
@@ -261,5 +392,41 @@ mod tests {
         }
         assert_eq!(counts.len(), 24);
         assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+    }
+
+    #[test]
+    fn prefix_trigger_filters_via_search_box_state_and_applies() {
+        use unbound_text::search::SearchConfig;
+
+        use crate::rich_suggest_box::{
+            apply_rich_suggestion, filter_rich_suggestions,
+        };
+        use crate::search_box::{SearchBoxState, SearchItem};
+
+        let desc = RichSuggestBoxDesc::default_parity(Rect::new(0.0, 0.0, 220.0, 36.0))
+            .with_text("Hello @ali");
+        let cursor = desc.text.len();
+        let mut search_state = SearchBoxState::new();
+        let candidates = vec![
+            SearchItem::new("1", "Alice").with_subtitle("Engineering"),
+            SearchItem::new("2", "Bob").with_subtitle("Design"),
+        ];
+        let hits = filter_rich_suggestions(
+            &mut search_state,
+            &desc,
+            &candidates,
+            cursor,
+            SearchConfig::new(),
+        )
+        .expect("active @ trigger");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].index, 0);
+        assert!(search_state.open);
+
+        let (updated, new_cursor) =
+            apply_rich_suggestion(&desc.text, cursor, &desc.prefix, "Alice")
+                .expect("apply suggestion");
+        assert_eq!(updated, "Hello @Alice");
+        assert_eq!(new_cursor, updated.len());
     }
 }

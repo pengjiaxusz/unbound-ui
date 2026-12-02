@@ -16,6 +16,7 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
+use unbound_text::search::{SearchField, SearchMatcher};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
@@ -160,6 +161,32 @@ impl PropertyDesc {
     }
 }
 
+/// 属性网格过滤后的单行匹配详情。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilteredPropertyRow {
+    /// 原分组中的属性行索引。
+    pub row_index: usize,
+    /// 属性名称高亮字符区间。
+    pub label_ranges: Vec<(usize, usize)>,
+    /// 属性描述高亮字符区间。
+    pub description_ranges: Vec<(usize, usize)>,
+    /// 综合检索得分。
+    pub score: u32,
+}
+
+/// 属性网格过滤后的分组匹配结果（保留所属分组）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilteredPropertySection {
+    /// 原网格中的分组索引。
+    pub section_index: usize,
+    /// 分组标题。
+    pub title: String,
+    /// 分组标题高亮字符区间。
+    pub title_ranges: Vec<(usize, usize)>,
+    /// 该分组下命中的属性行列表。
+    pub rows: Vec<FilteredPropertyRow>,
+}
+
 /// 单个可折叠的属性分组。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PropertySection {
@@ -232,6 +259,107 @@ impl PropertyGridDesc {
     #[must_use]
     pub fn row_count(&self) -> usize {
         self.sections.iter().map(|section| section.rows.len()).sum()
+    }
+
+    /// 按属性名、分组标题与描述实时执行 [`SearchMatcher`] 过滤，并保留命中的所属分组。
+    #[must_use]
+    pub fn filter_sections(
+        &self,
+        query: &str,
+        matcher: &SearchMatcher,
+    ) -> Vec<FilteredPropertySection> {
+        if query.trim().is_empty() {
+            return self
+                .sections
+                .iter()
+                .enumerate()
+                .map(|(section_index, sec)| FilteredPropertySection {
+                    section_index,
+                    title: sec.title.clone(),
+                    title_ranges: Vec::new(),
+                    rows: (0..sec.rows.len())
+                        .map(|row_index| FilteredPropertyRow {
+                            row_index,
+                            label_ranges: Vec::new(),
+                            description_ranges: Vec::new(),
+                            score: 0,
+                        })
+                        .collect(),
+                })
+                .collect();
+        }
+
+        let mut out = Vec::new();
+        for (section_index, sec) in self.sections.iter().enumerate() {
+            let title_ranges = matcher
+                .match_text(&sec.title, query)
+                .and_then(|o| o.field_matches.into_iter().next())
+                .map(|fm| fm.char_ranges)
+                .unwrap_or_default();
+
+            let mut matched_rows = Vec::new();
+            for (row_index, row) in sec.rows.iter().enumerate() {
+                let fields = [
+                    SearchField::new(&row.label, 100),
+                    SearchField::new(&sec.title, 70),
+                    SearchField::new(&row.description, 50),
+                ];
+                if let Some(outcome) = matcher.match_fields(&fields, query) {
+                    let mut label_ranges = Vec::new();
+                    let mut description_ranges = Vec::new();
+                    for fm in outcome.field_matches {
+                        match fm.field_index {
+                            0 => label_ranges = fm.char_ranges,
+                            2 => description_ranges = fm.char_ranges,
+                            _ => {}
+                        }
+                    }
+                    matched_rows.push(FilteredPropertyRow {
+                        row_index,
+                        label_ranges,
+                        description_ranges,
+                        score: outcome.score,
+                    });
+                }
+            }
+
+            if !matched_rows.is_empty() {
+                out.push(FilteredPropertySection {
+                    section_index,
+                    title: sec.title.clone(),
+                    title_ranges,
+                    rows: matched_rows,
+                });
+            }
+        }
+        out
+    }
+
+    /// 生成仅保留过滤命中属性及其所属分组的 [`PropertyGridDesc`] 视图。
+    #[must_use]
+    pub fn filtered_desc(&self, query: &str, matcher: &SearchMatcher) -> Self {
+        if query.trim().is_empty() {
+            return self.clone();
+        }
+        let filtered = self.filter_sections(query, matcher);
+        let sections = filtered
+            .into_iter()
+            .filter_map(|sec_match| {
+                let orig_sec = self.sections.get(sec_match.section_index)?;
+                let rows = sec_match
+                    .rows
+                    .into_iter()
+                    .filter_map(|row_match| orig_sec.rows.get(row_match.row_index).cloned())
+                    .collect();
+                Some(PropertySection {
+                    title: orig_sec.title.clone(),
+                    rows,
+                })
+            })
+            .collect();
+        let mut next = self.clone();
+        next.sections = sections;
+        next
     }
 
     /// 值单元格内的重置按钮矩形。
@@ -752,5 +880,36 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "{counts:?}"
         );
+    }
+
+    #[test]
+    fn filter_sections_matches_name_group_and_description_preserving_group() {
+        let grid = PropertyGridDesc::new(
+            Rect::new(0.0, 0.0, 320.0, 240.0),
+            vec![
+                PropertySection::new("Transform")
+                    .with_row(
+                        PropertyDesc::new("Opacity", PropertyValue::Number(1.0))
+                            .with_description("Layer alpha transparency"),
+                    )
+                    .with_row(PropertyDesc::new("Rotation", PropertyValue::Number(0.0))),
+                PropertySection::new("Appearance")
+                    .with_row(PropertyDesc::new("Fill", PropertyValue::Color("#ffffff".into()))),
+            ],
+        );
+        let matcher = SearchMatcher::new();
+
+        // 按描述过滤，保留所属分组 Transform
+        let by_desc = grid.filter_sections("alpha", &matcher);
+        assert_eq!(by_desc.len(), 1);
+        assert_eq!(by_desc[0].title, "Transform");
+        assert_eq!(by_desc[0].rows.len(), 1);
+        assert_eq!(by_desc[0].rows[0].row_index, 0);
+
+        // 按分组名过滤，保留 Appearance 分组及其子行
+        let by_group = grid.filtered_desc("appear", &matcher);
+        assert_eq!(by_group.sections.len(), 1);
+        assert_eq!(by_group.sections[0].title, "Appearance");
+        assert_eq!(by_group.sections[0].rows.len(), 1);
     }
 }
