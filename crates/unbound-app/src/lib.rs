@@ -7747,16 +7747,11 @@ impl<A: Application> AppRuntime<A> {
         self.tray_host.borrow().record_presentation_outcome(outcome);
     }
 
-    /// 供窗口运行器在自绘托盘菜单等轻量浮层中复用共享文本排版引擎与字形缓存。
-    pub(crate) fn text_engine_and_glyph_cache_mut(
-        &mut self,
-    ) -> (&mut TextEngine, &mut GlyphCache, u64) {
-        self.frame_count = self.frame_count.wrapping_add(1);
-        (
-            &mut self.text_engine,
-            &mut self.glyph_cache,
-            self.frame_count,
-        )
+    /// 供窗口运行器在自绘托盘菜单等独立表面中复用共享字体库与文本排版引擎。
+    ///
+    /// 注意：每个持有独立 `AtlasSet` 的窗口必须配对独立 `GlyphCache`，绝不与主窗混用。
+    pub(crate) fn text_engine_mut(&mut self) -> &mut TextEngine {
+        &mut self.text_engine
     }
 
     /// 可变快捷键映射表。

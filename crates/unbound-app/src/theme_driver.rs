@@ -109,6 +109,31 @@ impl ThemeTransitionDriver {
         self.transition.lut()
     }
 
+    /// 依据托盘外观主题模式解析对应的 4 KiB 主题 LUT 与深色窗口标志。
+    ///
+    /// - `TrayThemeMode::Light` / `Dark` 使用当前产品预设与强调色的对应明暗调色板；
+    /// - `TrayThemeMode::System` 复用当前主窗口生效的主题 LUT。
+    #[must_use]
+    pub fn lut_for_tray_theme(
+        &self,
+        mode: unbound_platform::TrayThemeMode,
+    ) -> (ThemeLut, bool) {
+        match mode {
+            unbound_platform::TrayThemeMode::Light => (
+                ThemeLut::from_palette(self.theme.palette(ThemeKind::Light)),
+                false,
+            ),
+            unbound_platform::TrayThemeMode::Dark => (
+                ThemeLut::from_palette(self.theme.palette(ThemeKind::Dark)),
+                true,
+            ),
+            unbound_platform::TrayThemeMode::System => (
+                self.transition.lut().clone(),
+                self.transition.target_kind() != ThemeKind::Light,
+            ),
+        }
+    }
+
     /// 返回自驱动器创建以来的单调时间（秒）。
     #[must_use]
     pub fn elapsed_secs(&self) -> f64 {

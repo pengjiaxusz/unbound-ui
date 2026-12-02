@@ -1370,6 +1370,12 @@ impl ThemeState {
         self.set.palette(self.current)
     }
 
+    /// 返回当前主题集内指定明暗种类的调色板。
+    #[must_use]
+    pub fn palette(&self, kind: ThemeKind) -> &Palette {
+        self.set.palette(kind)
+    }
+
     /// 已打包的颜色表。
     #[must_use]
     pub const fn lut(&self) -> &ThemeLut {
