@@ -1293,9 +1293,17 @@ fn l3_offscreen_marquee_diff_viewport_clip_and_cancel_cleanup() {
         .expect("render baseline frame");
 
     // 1. 正向双帧差分：在右侧空白视口区拉出选框 (320, 110) -> (500, 260)。
+    // 注：不提前调用 rt.frame() 消费脏标记，交由 harness.render_frame() 统一完成场景 diff 与 GPU 上传。
     {
         let rt = harness.runtime_mut();
-        start_active_marquee(rt, Vec2::new(320.0, 110.0), Vec2::new(500.0, 260.0));
+        let start_vp = Vec2::new(320.0, 110.0);
+        let end_vp = Vec2::new(500.0, 260.0);
+        rt.pointer_move(start_vp);
+        rt.pointer_down(start_vp, PointerButton::Left);
+        for step in 1..=4 {
+            let t = step as f32 / 4.0;
+            rt.pointer_move(start_vp + (end_vp - start_vp) * t);
+        }
         assert!(rt.state().marquee.is_active());
     }
     let with_marquee = harness
@@ -1343,7 +1351,6 @@ fn l3_offscreen_marquee_diff_viewport_clip_and_cancel_cleanup() {
     {
         let rt = harness.runtime_mut();
         rt.pointer_move(Vec2::new(-30.0, 10.0));
-        rt.frame(1.0 / 60.0);
         assert!(rt.state().marquee.is_active());
     }
     let clipped_frame = harness
@@ -1403,7 +1410,6 @@ fn l3_offscreen_marquee_diff_viewport_clip_and_cancel_cleanup() {
     {
         let rt = harness.runtime_mut();
         rt.cancel_pointer();
-        rt.frame(1.0 / 60.0);
         assert!(rt.state().marquee.is_idle());
     }
     let after_cancel_pointer = harness
