@@ -114,10 +114,7 @@ impl ThemeTransitionDriver {
     /// - `TrayThemeMode::Light` / `Dark` 使用当前产品预设与强调色的对应明暗调色板；
     /// - `TrayThemeMode::System` 复用当前主窗口生效的主题 LUT。
     #[must_use]
-    pub fn lut_for_tray_theme(
-        &self,
-        mode: unbound_platform::TrayThemeMode,
-    ) -> (ThemeLut, bool) {
+    pub fn lut_for_tray_theme(&self, mode: unbound_platform::TrayThemeMode) -> (ThemeLut, bool) {
         match mode {
             unbound_platform::TrayThemeMode::Light => (
                 ThemeLut::from_palette(self.theme.palette(ThemeKind::Light)),

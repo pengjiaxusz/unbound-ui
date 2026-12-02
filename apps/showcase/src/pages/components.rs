@@ -309,7 +309,8 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::SplashScreen
         | WidgetCatalogId::ExpressionNumberBox
         | WidgetCatalogId::LiveChartsSuite
-        | WidgetCatalogId::ShortcutKeyVisual => KNOBS_VISUAL,
+        | WidgetCatalogId::ShortcutKeyVisual
+        | WidgetCatalogId::ShortcutHint => KNOBS_VISUAL,
 
         WidgetCatalogId::CalendarView => KNOBS_CALENDAR,
     }
@@ -710,6 +711,9 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::ShortcutKeyVisual => {
             "view.add(ui_key!(\"skv\"), ShortcutKeyVisualDesc::default_parity(rect));"
         }
+        WidgetCatalogId::ShortcutHint => {
+            "emit_shortcut_hint(node, &ShortcutHintDesc::parse(\"Ctrl+Shift+P\"), state, None);"
+        }
     }
 }
 
@@ -1010,6 +1014,7 @@ define_showcase_components! {
     ExpressionNumberBox => "ExpressionNumberBox", "Numeric input evaluating inline arithmetic expressions.", 200.0,
     LiveChartsSuite => "Cartesian / Polar / Pie Chart Suite", "Multi-series chart suite with interactive crosshair tooltips.", 260.0,
     ShortcutKeyVisual => "ShortcutControl / KeyVisual", "PowerToys-style keycap visual display for shortcuts.", 200.0,
+    ShortcutHint => "ShortcutHint", "Adaptive inline and trailing shortcut keycap hint with progressive degradation.", 140.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -1250,6 +1255,7 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::ExpressionNumberBox => "表达式数字框 (ExpressionNumberBox)",
         WidgetCatalogId::LiveChartsSuite => "多形态图表套件 (LiveChartsSuite)",
         WidgetCatalogId::ShortcutKeyVisual => "按键帽视觉展示 (ShortcutKeyVisual)",
+        WidgetCatalogId::ShortcutHint => "快捷键提示 (ShortcutHint)",
     }
 }
 
@@ -1503,6 +1509,9 @@ pub const fn component_description_localized(
         WidgetCatalogId::ExpressionNumberBox => "支持内联算术表达式求值与边界约束的增强数字框。",
         WidgetCatalogId::LiveChartsSuite => "覆盖直角、极坐标与饼环形态的交互式图表套件。",
         WidgetCatalogId::ShortcutKeyVisual => "Win11 PowerToys 风格的快捷键按键帽视觉展示控件。",
+        WidgetCatalogId::ShortcutHint => {
+            "支持多平台方言、连击序列、鼠标微图元与防溢出四级降级的通用快捷键提示。"
+        }
     }
 }
 
@@ -1756,6 +1765,7 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         }
         WidgetCatalogId::LiveChartsSuite => "图表 饼图 极坐标 livecharts suite chart",
         WidgetCatalogId::ShortcutKeyVisual => "快捷键 按键帽 keycap shortcut key visual powertoys",
+        WidgetCatalogId::ShortcutHint => "快捷键 提示 键帽 shortcut hint kbd keycap sequence",
     }
 }
 

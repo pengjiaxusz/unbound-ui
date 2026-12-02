@@ -711,10 +711,24 @@ mod tests {
             let pl = h_out.payloads[p.extra_payload_idx as usize];
             assert!((pl.p0[1] - 0.0).abs() < 1e-5 && (pl.p1[1] - 1.0).abs() < 1e-5);
         }
-        let h_even = h_out.primitives.iter().find(|p| (p.local_pos[0] - 100.0).abs() < 1e-3).unwrap();
-        let h_odd = h_out.primitives.iter().find(|p| (p.local_pos[0] - 150.0).abs() < 1e-3).unwrap();
-        assert_eq!(h_out.payloads[h_even.extra_payload_idx as usize].p0, [0.0, 0.0]);
-        assert_eq!(h_out.payloads[h_odd.extra_payload_idx as usize].p0, [1.0, 0.0]);
+        let h_even = h_out
+            .primitives
+            .iter()
+            .find(|p| (p.local_pos[0] - 100.0).abs() < 1e-3)
+            .unwrap();
+        let h_odd = h_out
+            .primitives
+            .iter()
+            .find(|p| (p.local_pos[0] - 150.0).abs() < 1e-3)
+            .unwrap();
+        assert_eq!(
+            h_out.payloads[h_even.extra_payload_idx as usize].p0,
+            [0.0, 0.0]
+        );
+        assert_eq!(
+            h_out.payloads[h_odd.extra_payload_idx as usize].p0,
+            [1.0, 0.0]
+        );
 
         let v_desc = TiledImageDesc {
             tiling_mode: TilingMode::VerticalTwoWayMirror,
@@ -728,12 +742,25 @@ mod tests {
             let pl = v_out.payloads[p.extra_payload_idx as usize];
             assert!((pl.p0[0] - 0.0).abs() < 1e-5 && (pl.p1[0] - 1.0).abs() < 1e-5);
         }
-        let v_even = v_out.primitives.iter().find(|p| (p.local_pos[1] - 100.0).abs() < 1e-3).unwrap();
-        let v_odd = v_out.primitives.iter().find(|p| (p.local_pos[1] - 150.0).abs() < 1e-3).unwrap();
-        assert_eq!(v_out.payloads[v_even.extra_payload_idx as usize].p0, [0.0, 0.0]);
-        assert_eq!(v_out.payloads[v_odd.extra_payload_idx as usize].p0, [0.0, 1.0]);
+        let v_even = v_out
+            .primitives
+            .iter()
+            .find(|p| (p.local_pos[1] - 100.0).abs() < 1e-3)
+            .unwrap();
+        let v_odd = v_out
+            .primitives
+            .iter()
+            .find(|p| (p.local_pos[1] - 150.0).abs() < 1e-3)
+            .unwrap();
+        assert_eq!(
+            v_out.payloads[v_even.extra_payload_idx as usize].p0,
+            [0.0, 0.0]
+        );
+        assert_eq!(
+            v_out.payloads[v_odd.extra_payload_idx as usize].p0,
+            [0.0, 1.0]
+        );
     }
-
 
     #[test]
     fn half_brick_mode_offsets_odd_rows_by_half_tile_width() {
@@ -815,7 +842,9 @@ mod tests {
             for prim in &collector.primitives {
                 assert_ne!(prim.clip_idx, unbound_gpu::CLIP_NONE);
                 let clip = collector.clips[prim.clip_idx as usize];
-                for (i, (&actual, &exp)) in clip.aabb_clip.iter().zip(expected_clip.iter()).enumerate() {
+                for (i, (&actual, &exp)) in
+                    clip.aabb_clip.iter().zip(expected_clip.iter()).enumerate()
+                {
                     assert!(
                         (actual - exp).abs() < 1e-3,
                         "mode={tiling_mode:?} addr={address_mode:?}: clip[{i}]={actual} expected={exp}",

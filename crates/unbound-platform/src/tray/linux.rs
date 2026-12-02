@@ -138,11 +138,17 @@ fn owned_bytes(bytes: Vec<u8>) -> Option<OwnedValue> {
     OwnedValue::try_from(Value::from(bytes)).ok()
 }
 
-/// 将带可选快捷键提示的菜单文案组合为 DBusMenu `label` 展示字符串。
+/// 将带可选快捷键提示的菜单文案组合为 DBusMenu `label` 展示字符串（使用 `KeyDisplayDialect::Linux`）。
 #[must_use]
 fn format_menu_label(label: &str, shortcut_hint: Option<&str>) -> String {
     match shortcut_hint.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(hint) => format!("{label}\t{hint}"),
+        Some(hint) => {
+            let formatted = super::menu::format_shortcut_hint_for_dialect(
+                hint,
+                unbound_input::KeyDisplayDialect::Linux,
+            );
+            format!("{label}\t{formatted}")
+        }
         None => label.to_owned(),
     }
 }

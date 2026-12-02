@@ -572,8 +572,11 @@ enum TooltipDemoKind {
 
 fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
     use unbound_theme::Token;
-    use unbound_widgets::kbd::{emit_kbd_chord, KbdChordDesc, KbdSize};
+    use unbound_widgets::kbd::{KbdSize, KbdVariant};
     use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
+    use unbound_widgets::shortcut_hint::{
+        emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
+    };
     use unbound_widgets::tooltip::{TOOLTIP_FONT_SIZE, TOOLTIP_MAX_WIDTH, TOOLTIP_PADDING};
     use unbound_widgets::{ControlState, WidgetOutput};
 
@@ -735,12 +738,15 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
                 let icon_size = 18.0;
                 let icon_gap = 8.0;
                 let kbd_gap = 8.0;
-                let probe_chord =
-                    KbdChordDesc::from_keys(Vec2::ZERO, shortcut_keys).with_size(KbdSize::Sm);
-                let kbd_bounds = probe_chord.bounds();
+                let raw_shortcut = shortcut_keys.join("+");
+                let probe_hint = ShortcutHintDesc::parse(Rect::ZERO, &raw_shortcut)
+                    .unwrap_or_else(|_| ShortcutHintDesc::default_parity(Rect::ZERO))
+                    .with_size(KbdSize::Xs)
+                    .with_variant(KbdVariant::Outline);
+                let hint_bounds = probe_hint.compute_layout(None).bounds;
                 let title_w = ctx.canvas.labels.measure(title, TOOLTIP_FONT_SIZE).x;
-                let row1_w = icon_size + icon_gap + title_w + kbd_gap + kbd_bounds.width();
-                let row1_h = kbd_bounds.height().max(16.0);
+                let row1_w = icon_size + icon_gap + title_w + kbd_gap + hint_bounds.width();
+                let row1_h = hint_bounds.height().max(16.0);
                 let row2_h = 15.0;
                 let content_h = row1_h + 4.0 + row2_h;
                 let probe =
@@ -755,8 +761,10 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
                 let content_w = row1_w
                     .max(icon_size + icon_gap + body_w)
                     .clamp(160.0, max_content_w);
-                let a11y_label =
-                    format!("{title} — {body_line} ({})", probe_chord.formatted_text());
+                let a11y_label = format!(
+                    "{title} — {body_line} ({})",
+                    probe_hint.spec.plain_text(probe_hint.dialect)
+                );
                 let desc = TooltipDesc::rich(anchor, rect, Vec2::new(content_w, content_h))
                     .with_label(a11y_label)
                     .with_placement(preferred)
@@ -788,10 +796,11 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
                             content_z.saturating_add(1),
                         ));
 
-                        // 第一行：标题与右侧 Kbd 快捷键徽章。
+                        // 第一行：标题与右侧 ShortcutHint 快捷键提示。
                         let text_x = content_rect.origin.x + icon_size + icon_gap;
                         let title_w_avail =
-                            (content_rect.max().x - text_x - kbd_bounds.width() - kbd_gap).max(0.0);
+                            (content_rect.max().x - text_x - hint_bounds.width() - kbd_gap)
+                                .max(0.0);
                         let title_r =
                             Rect::new(text_x, content_rect.origin.y, title_w_avail, row1_h);
                         let (title_quads, _) = canvas.layout_text(
@@ -809,26 +818,24 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
                             &mut child.payloads,
                         );
 
-                        let kbd_x = (content_rect.max().x - kbd_bounds.width()).max(text_x);
-                        let kbd_y = content_rect.origin.y + (row1_h - kbd_bounds.height()) * 0.5;
-                        let mut chord =
-                            KbdChordDesc::from_keys(Vec2::new(kbd_x, kbd_y), shortcut_keys)
-                                .with_size(KbdSize::Sm);
-                        chord.z = content_z;
-                        let mut kbd_quads = Vec::new();
-                        for (key, cap_rect) in chord.keys.iter().zip(chord.keycap_rects()) {
-                            let (q, _) = canvas.layout_text(
-                                key,
-                                cap_rect,
-                                10.0,
-                                AlignX::Center,
-                                AlignY::Center,
-                            );
-                            kbd_quads.extend(q);
-                        }
-                        let kbd_out =
-                            emit_kbd_chord(0, &chord, ControlState::default(), &kbd_quads);
-                        child.append_child_primitives(kbd_out);
+                        let kbd_x = (content_rect.max().x - hint_bounds.width()).max(text_x);
+                        let kbd_y = content_rect.origin.y + (row1_h - hint_bounds.height()) * 0.5;
+                        let hint_desc = ShortcutHintDesc::from_spec(
+                            Rect::new(kbd_x, kbd_y, hint_bounds.width(), hint_bounds.height()),
+                            probe_hint.spec.clone(),
+                        )
+                        .with_size(KbdSize::Xs)
+                        .with_variant(KbdVariant::Outline)
+                        .with_available_width(Some((content_rect.max().x - text_x).max(0.0)))
+                        .with_overflow_policy(OverflowPolicy::Hide)
+                        .with_z(content_z);
+                        let hint_out = emit_shortcut_hint_with_shaper(
+                            0,
+                            &hint_desc,
+                            ControlState::default(),
+                            |t, o, sz| canvas.shape(t, o, sz),
+                        );
+                        child.append_child_primitives(hint_out);
 
                         // 第二行：正文说明与本地化放置方位标签。
                         let body_r = Rect::new(

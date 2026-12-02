@@ -199,11 +199,17 @@ fn rgba_to_premultiplied_bgra(rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// 按 Win32 菜单惯例拼接菜单项标题与可选快捷键提示（`"{label}\t{shortcut}"`）。
+/// 按 Win32 菜单惯例拼接菜单项标题与可选快捷键提示（使用 `KeyDisplayDialect::Windows` 统一格式化）。
 #[must_use]
 fn format_menu_label(label: &str, shortcut_hint: Option<&str>) -> String {
     match shortcut_hint.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(shortcut) => format!("{label}\t{shortcut}"),
+        Some(shortcut) => {
+            let formatted = super::menu::format_shortcut_hint_for_dialect(
+                shortcut,
+                unbound_input::KeyDisplayDialect::Windows,
+            );
+            format!("{label}\t{formatted}")
+        }
         None => label.to_owned(),
     }
 }

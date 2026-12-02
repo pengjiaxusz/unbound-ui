@@ -40,7 +40,7 @@ use crate::schema_form::{
     emit_schema_form, SchemaFormDesc, SchemaFormEvent, SchemaFormState, LABEL_FONT_SIZE,
 };
 use crate::select::{emit_select_with_glyphs, SelectDesc, SelectState};
-use crate::shortcut_bar::{emit_shortcut_bar, ShortcutBarDesc};
+use crate::shortcut_bar::{emit_shortcut_bar_with_state, ShortcutBarDesc, ShortcutBarState};
 use crate::slider::{
     emit_slider, reduce_slider_key, value_from_pointer, Orientation, SliderDesc, SliderKey,
     SliderTokens,
@@ -3060,10 +3060,18 @@ impl UiWidget for QueryBuilderDesc {
 }
 
 impl UiWidget for ShortcutBarDesc {
-    type State = ();
+    type State = ShortcutBarState;
 
-    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        Vec2::new(self.rect.width().max(260.0), self.rect.height().max(32.0))
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let full_w = self.measure_full_width(Some(text_ctx));
+        Vec2::new(
+            self.rect.width().max(full_w.max(260.0)),
+            self.rect.height().max(32.0),
+        )
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        state.reduce(self, rect, event, None)
     }
 
     fn emit_laid_out(
@@ -3071,46 +3079,12 @@ impl UiWidget for ShortcutBarDesc {
         node: u64,
         rect: Rect,
         control: ControlState,
-        _state: &Self::State,
+        state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        let mut glyphs = Vec::new();
-        let mut x = rect.origin.x + 10.0;
-        for entry in &desc.entries {
-            let keycap_w = (entry.chord.len() as f32 * 7.0 + 12.0).max(24.0);
-            let keycap_r = Rect::new(
-                x,
-                rect.origin.y + 4.0,
-                keycap_w,
-                (rect.size.y - 8.0).max(16.0),
-            );
-            glyphs.extend(text_ctx.shape_line(
-                &entry.chord,
-                keycap_r,
-                11.0,
-                500,
-                AlignX::Center,
-                AlignY::Middle,
-            ));
-            let lbl_r = Rect::new(
-                x + keycap_w + 6.0,
-                rect.origin.y + 4.0,
-                96.0,
-                (rect.size.y - 8.0).max(16.0),
-            );
-            glyphs.extend(text_ctx.shape_line(
-                &entry.label,
-                lbl_r,
-                11.5,
-                400,
-                AlignX::Left,
-                AlignY::Middle,
-            ));
-            x += keycap_w + (entry.label.len() as f32 * 7.0) + 20.0;
-        }
-        emit_shortcut_bar(node, &desc, control, &glyphs)
+        emit_shortcut_bar_with_state(node, &desc, control, state, Some(text_ctx))
     }
 }
 
@@ -3586,6 +3560,27 @@ impl crate::hotkey_input::HotkeyInputDesc {
         Self::new(Rect::ZERO, shortcut_text)
     }
 
+    /// 配置强类型多步/多设备输入序列。
+    #[must_use]
+    pub fn sequence(mut self, sequence: Option<unbound_input::InputSequence>) -> Self {
+        self.sequence = sequence;
+        self
+    }
+
+    /// 配置触发时机。
+    #[must_use]
+    pub const fn phase(mut self, phase: unbound_input::TriggerPhase) -> Self {
+        self.phase = phase;
+        self
+    }
+
+    /// 配置键帽显示方言。
+    #[must_use]
+    pub const fn dialect(mut self, dialect: unbound_input::KeyDisplayDialect) -> Self {
+        self.dialect = dialect;
+        self
+    }
+
     /// 设置录制状态。
     #[must_use]
     pub fn recording(mut self, recording: bool) -> Self {
@@ -3613,6 +3608,8 @@ impl UiWidget for crate::hotkey_input::HotkeyInputDesc {
 
     fn initial_state(&self) -> Self::State {
         crate::hotkey_input::HotkeyInputState {
+            sequence: self.sequence.clone(),
+            phase: self.phase,
             recording: self.recording,
             conflict: self.conflict,
             ..Default::default()
@@ -3620,9 +3617,19 @@ impl UiWidget for crate::hotkey_input::HotkeyInputDesc {
     }
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let m = text_ctx.measure_line(&self.shortcut_text, 12.5, 500);
+        let hint_w = if let Some(spec) = self.resolve_display_spec() {
+            crate::shortcut_hint::ShortcutHintDesc::from_spec(Rect::ZERO, spec)
+                .with_variant(crate::kbd::KbdVariant::Outline)
+                .with_size(crate::kbd::KbdSize::Sm)
+                .with_dialect(self.dialect)
+                .compute_layout(Some(text_ctx))
+                .bounds
+                .width()
+        } else {
+            text_ctx.measure_line(&self.shortcut_text, 12.5, 500).x
+        };
         Vec2::new(
-            (m.x + 48.0).max(self.rect.width()).max(148.0),
+            (hint_w + 48.0).max(self.rect.width()).max(148.0),
             self.rect.height().max(32.0),
         )
     }
@@ -3636,7 +3643,9 @@ impl UiWidget for crate::hotkey_input::HotkeyInputDesc {
                     16.0,
                     16.0,
                 );
-                if clear_r.contains_point(*pos) && state.chord.is_some() {
+                if clear_r.contains_point(*pos)
+                    && (state.chord.is_some() || state.sequence.is_some())
+                {
                     state.clear();
                     return true;
                 }
@@ -3644,16 +3653,7 @@ impl UiWidget for crate::hotkey_input::HotkeyInputDesc {
                 true
             }
             WidgetInputEvent::KeyDown(chord) if state.recording => {
-                if matches!(chord.key, KeyName::Named("Escape"))
-                    && !chord.ctrl
-                    && !chord.alt
-                    && !chord.shift
-                {
-                    state.recording = false;
-                    return true;
-                }
-                state.chord = Some(*chord);
-                state.recording = false;
+                let _ = state.handle_key(*chord, &[]);
                 true
             }
             _ => false,
@@ -3670,27 +3670,55 @@ impl UiWidget for crate::hotkey_input::HotkeyInputDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        if let Some(chord_text) = state.formatted_chord() {
-            desc.shortcut_text = chord_text;
+        desc.sequence = state.sequence.clone().or_else(|| self.sequence.clone());
+        desc.phase = state.phase;
+        if let Some(seq_text) = state.formatted_sequence() {
+            desc.shortcut_text = seq_text;
+        } else if state.sequence.is_none() && state.chord.is_none() {
+            desc.shortcut_text.clear();
         }
         desc.recording = state.recording;
         desc.conflict = desc.conflict || state.conflict;
-        let display = if desc.recording {
-            "Press a shortcut...".to_owned()
-        } else if desc.shortcut_text.is_empty() {
-            "Not bound".to_owned()
+        let placeholder_glyphs = if desc.recording {
+            let text_r = Rect::new(
+                rect.origin.x + 12.0,
+                rect.origin.y + 4.0,
+                (rect.width() - 36.0).max(16.0),
+                (rect.height() - 8.0).max(12.0),
+            );
+            text_ctx.shape_line(
+                "Press a shortcut...",
+                text_r,
+                12.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            )
+        } else if desc.resolve_display_spec().is_none() {
+            let text_r = Rect::new(
+                rect.origin.x + 12.0,
+                rect.origin.y + 4.0,
+                (rect.width() - 36.0).max(16.0),
+                (rect.height() - 8.0).max(12.0),
+            );
+            text_ctx.shape_line(
+                "Not bound",
+                text_r,
+                12.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            )
         } else {
-            desc.shortcut_text.clone()
+            Vec::new()
         };
-        let text_r = Rect::new(
-            rect.origin.x + 12.0,
-            rect.origin.y + 4.0,
-            (rect.width() - 36.0).max(16.0),
-            (rect.height() - 8.0).max(12.0),
-        );
-        let glyphs =
-            text_ctx.shape_line(&display, text_r, 12.0, 500, AlignX::Center, AlignY::Middle);
-        crate::hotkey_input::emit_hotkey_input(node, &desc, control, &glyphs)
+        crate::hotkey_input::emit_hotkey_input_with_text_ctx(
+            node,
+            &desc,
+            control,
+            &placeholder_glyphs,
+            Some(text_ctx),
+        )
     }
 }
 

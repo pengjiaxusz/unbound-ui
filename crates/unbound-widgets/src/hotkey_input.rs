@@ -6,14 +6,17 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{
     detect_conflicts, is_forbidden_global_left_click, CommandId, ConflictSeverity, CursorKind,
-    EffectiveBinding, HitRegion, InputChord, InputKey, InputSequence, KeyChord, KeyName,
-    ShortcutConflict, TriggerPhase,
+    EffectiveBinding, HitRegion, InputChord, InputKey, InputSequence, KeyChord, KeyDisplayDialect,
+    KeyName, ShortcutConflict, ShortcutDisplaySpec, TriggerPhase,
 };
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::ergonomics::TextCtx;
+use crate::kbd::{KbdSize, KbdVariant};
 use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::shortcut_hint::{emit_shortcut_hint, OverflowPolicy, ShortcutHintDesc};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -155,8 +158,12 @@ impl HotkeyInputState {
     /// 清除已绑定的快捷键并停止录制。
     pub fn clear(&mut self) {
         self.chord = None;
+        self.sequence = None;
         self.recording = false;
+        self.append_sequence_mode = false;
         self.conflict = false;
+        self.rejected_reason = None;
+        self.conflicts.clear();
     }
 
     /// 若 `recording` 为 true 则处理捕获到的 `chord`：
@@ -295,8 +302,14 @@ impl HotkeyInputState {
 pub struct HotkeyInputDesc {
     /// 边界矩形。
     pub rect: Rect,
-    /// 显示的组合键文本（例如 `"Ctrl+K"`）。
+    /// 显示的组合键文本（例如 `"Ctrl+K"`，向后兼容字符串构造与无障碍回退）。
     pub shortcut_text: String,
+    /// 强类型多步/多设备输入序列（优先于 `shortcut_text` 解析）。
+    pub sequence: Option<InputSequence>,
+    /// 触发时机（默认 [`TriggerPhase::Press`]）。
+    pub phase: TriggerPhase,
+    /// 键帽显示方言（默认 [`KeyDisplayDialect::host_default()`]）。
+    pub dialect: KeyDisplayDialect,
     /// 是否正在积极录制。
     pub recording: bool,
     /// 是否激活冲突警告。
@@ -314,15 +327,73 @@ impl HotkeyInputDesc {
         Self {
             rect,
             shortcut_text: shortcut_text.into(),
+            sequence: None,
+            phase: TriggerPhase::Press,
+            dialect: KeyDisplayDialect::host_default(),
             recording: false,
             conflict: false,
             label: "Shortcut Input".to_owned(),
             z: 600,
         }
     }
+
+    /// 从强类型 [`InputSequence`] 创建快捷键录制器描述符。
+    #[must_use]
+    pub fn from_sequence(rect: Rect, sequence: InputSequence) -> Self {
+        let label = sequence.display_label();
+        Self {
+            sequence: Some(sequence),
+            ..Self::new(rect, label)
+        }
+    }
+
+    /// 设置强类型输入序列。
+    #[must_use]
+    pub fn with_sequence(mut self, sequence: Option<InputSequence>) -> Self {
+        self.sequence = sequence;
+        self
+    }
+
+    /// 设置触发时机。
+    #[must_use]
+    pub const fn with_phase(mut self, phase: TriggerPhase) -> Self {
+        self.phase = phase;
+        self
+    }
+
+    /// 设置键帽显示方言。
+    #[must_use]
+    pub const fn with_dialect(mut self, dialect: KeyDisplayDialect) -> Self {
+        self.dialect = dialect;
+        self
+    }
+
+    /// 解析当前描述符对应的统一快捷键展示规格（优先使用 `sequence` + `phase`）。
+    #[must_use]
+    pub fn resolve_display_spec(&self) -> Option<ShortcutDisplaySpec> {
+        let phase = (self.phase != TriggerPhase::Press).then_some(self.phase);
+        if let Some(ref seq) = self.sequence {
+            if !seq.is_empty() {
+                return Some(ShortcutDisplaySpec::from_sequence(seq).with_phase(phase));
+            }
+        }
+        if self.shortcut_text.is_empty() {
+            return None;
+        }
+        unbound_input::parse_shortcut_str(&self.shortcut_text)
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(|spec| {
+                if phase.is_some() {
+                    spec.with_phase(phase)
+                } else {
+                    spec
+                }
+            })
+    }
 }
 
-/// 发射固定形状的快捷键录制器（1 背景 + 1 键帽 + 1 录制圆点 + 1 焦点环 = 4 个图元）。
+/// 发射快捷键录制器（内部键帽槽位基于 `ShortcutHint` + `KbdVariant::Outline` 渲染）。
 #[must_use]
 pub fn emit_hotkey_input(
     node: u64,
@@ -330,7 +401,19 @@ pub fn emit_hotkey_input(
     state: ControlState,
     label_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(4 + label_glyphs.len());
+    emit_hotkey_input_with_text_ctx(node, desc, state, label_glyphs, None)
+}
+
+/// 发射快捷键录制器（支持传入 [`TextCtx`] 自动排版多步序列、鼠标/滚轮键帽与触发时机徽章）。
+#[must_use]
+pub fn emit_hotkey_input_with_text_ctx(
+    node: u64,
+    desc: &HotkeyInputDesc,
+    state: ControlState,
+    label_glyphs: &[GlyphQuad],
+    text_ctx: Option<&mut TextCtx<'_>>,
+) -> WidgetOutput {
+    let mut primitives = Vec::with_capacity(8 + label_glyphs.len());
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
     let hovered = state.phase == PointerPhase::Hovered;
@@ -360,26 +443,70 @@ pub fn emit_hotkey_input(
         desc.z,
     ));
 
-    let capsule_r = Rect::new(
-        desc.rect.origin.x + 6.0,
-        desc.rect.origin.y + 4.0,
-        (desc.rect.width() - 32.0).max(16.0),
-        (desc.rect.height() - 8.0).max(12.0),
-    );
-    primitives.push(outlined(
-        capsule_r,
-        4.0,
-        // 键帽底色比外框浅一档，读取为可按键位。
-        if desc.shortcut_text.is_empty() {
-            Token::CONTROL_FILL
-        } else {
-            Token::CONTROL_HOVER
-        },
-        Token::CONTROL_STROKE,
-        1.0,
-        0.0,
-        desc.z + 1,
-    ));
+    let slot_w = (desc.rect.width() - 32.0).max(16.0);
+    let slot_x = desc.rect.origin.x + 6.0;
+    let resolved_spec = if desc.recording {
+        None
+    } else {
+        desc.resolve_display_spec()
+    };
+
+    let a11y_value = if let Some(ref spec) = resolved_spec {
+        let hint_h = KbdSize::Sm.height();
+        let hint_y = desc.rect.origin.y + (desc.rect.height() - hint_h) * 0.5;
+        let hint_desc = ShortcutHintDesc::from_spec(
+            Rect::new(slot_x, hint_y, slot_w, hint_h),
+            spec.clone(),
+        )
+        .with_variant(KbdVariant::Outline)
+        .with_size(KbdSize::Sm)
+        .with_dialect(desc.dialect)
+        .with_available_width(Some(slot_w))
+        .with_overflow_policy(OverflowPolicy::Visible)
+        .with_z(desc.z + 1);
+        let hint_state = ControlState {
+            disabled: state.disabled,
+            ..ControlState::default()
+        };
+        let hint_out = emit_shortcut_hint(node ^ 0x484B_5F48, &hint_desc, hint_state, text_ctx);
+        primitives.extend(hint_out.primitives);
+        payloads.extend(hint_out.payloads);
+        spec.a11y_label(desc.dialect)
+    } else {
+        let capsule_r = Rect::new(
+            slot_x,
+            desc.rect.origin.y + 4.0,
+            slot_w,
+            (desc.rect.height() - 8.0).max(12.0),
+        );
+        primitives.push(outlined(
+            capsule_r,
+            4.0,
+            Token::CONTROL_FILL,
+            if desc.recording {
+                Token::PRIMARY
+            } else {
+                Token::CONTROL_STROKE
+            },
+            1.0,
+            0.0,
+            desc.z + 1,
+        ));
+        if !label_glyphs.is_empty() {
+            glyphs(
+                label_glyphs,
+                if desc.recording {
+                    Token::TEXT_PRIMARY
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                desc.z + 3,
+                &mut primitives,
+                &mut payloads,
+            );
+        }
+        desc.shortcut_text.clone()
+    };
 
     let dot_r = Rect::new(
         desc.rect.max().x - 16.0,
@@ -409,23 +536,13 @@ pub fn emit_hotkey_input(
         state.focused,
     ));
 
-    if !label_glyphs.is_empty() {
-        glyphs(
-            label_glyphs,
-            Token::TEXT_PRIMARY,
-            desc.z + 3,
-            &mut primitives,
-            &mut payloads,
-        );
-    }
-
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
             .with_cursor(CursorKind::Pointer)
     });
     let mut a11y =
         A11yNode::new(Role::TextInput, desc.label.clone(), desc.rect).disabled(state.disabled);
-    a11y.value = desc.shortcut_text.clone();
+    a11y.value = a11y_value;
 
     let mut out = WidgetOutput {
         primitives,
@@ -504,7 +621,8 @@ mod tests {
         let rect = Rect::new(20.0, 20.0, 200.0, 32.0);
         let desc = HotkeyInputDesc::new(rect, "Ctrl+K");
         let out = emit_hotkey_input(1, &desc, ControlState::default(), &[]);
-        assert_eq!(out.primitives.len(), 4);
+        // 1 外框 + ShortcutHint(Ctrl+K: 2 键帽*2 + 2 '+' 笔画) + 1 状态点 + 1 焦点环 = 9 个图元。
+        assert_eq!(out.primitives.len(), 9);
 
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let mut frame = FrameBuilder::new(viewport);
@@ -520,5 +638,28 @@ mod tests {
         frame.close();
         frame.close();
         assert!(Harness::assert_clean(&frame.build()).is_clean());
+    }
+
+    #[test]
+    fn hotkey_input_renders_sequence_mouse_wheel_phase_and_compact_degradation() {
+        use unbound_input::WheelDirection;
+
+        let seq = InputSequence::from(vec![
+            InputChord::character('k').with_ctrl(),
+            InputChord::wheel(WheelDirection::Up),
+        ]);
+        let wide = HotkeyInputDesc::from_sequence(Rect::new(0.0, 0.0, 260.0, 32.0), seq.clone())
+            .with_phase(TriggerPhase::Hold)
+            .with_dialect(KeyDisplayDialect::Windows);
+        let wide_out = emit_hotkey_input(1, &wide, ControlState::default(), &[]);
+        // 包含多步序列、滚轮微图元与 Hold 阶段徽章。
+        assert!(wide_out.primitives.len() > 9);
+
+        // 窄宽度下触发紧凑降级（隐藏 '+' 连接符，图元数减少）。
+        let narrow = HotkeyInputDesc::from_sequence(Rect::new(0.0, 0.0, 96.0, 32.0), seq)
+            .with_phase(TriggerPhase::Hold)
+            .with_dialect(KeyDisplayDialect::Windows);
+        let narrow_out = emit_hotkey_input(1, &narrow, ControlState::default(), &[]);
+        assert!(narrow_out.primitives.len() < wide_out.primitives.len());
     }
 }
