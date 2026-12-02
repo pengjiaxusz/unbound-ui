@@ -8,7 +8,7 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName};
 use unbound_math::{Rect, Vec2};
-use unbound_text::search::SearchConfig;
+use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
@@ -1443,9 +1443,45 @@ impl AddressBarState {
                 || (matches!(desc.path_source, SearchSource::External { .. })
                     && !self.path_search.external_items.is_empty()))
         {
-            let mut items = self.path_search.resolve_items(&sb_desc);
-            items.retain(|r| !r.is_history);
-            items.truncate(DROPDOWN_MAX_VISIBLE_ITEMS);
+            if matches!(desc.path_source, SearchSource::External { .. })
+                && !self.path_search.external_items.is_empty()
+            {
+                let mut items = self.path_search.resolve_items(&sb_desc);
+                items.retain(|r| !r.is_history);
+                items.truncate(DROPDOWN_MAX_VISIBLE_ITEMS);
+                return (Some(AddressBarDropdownMode::Completion), items);
+            }
+            let trimmed = self.path_search.edit.text().trim();
+            let matcher = SearchMatcher::with_config(desc.search_config);
+            let items = desc
+                .completion_suggestions
+                .iter()
+                .take(DROPDOWN_MAX_VISIBLE_ITEMS)
+                .map(|suggestion| {
+                    let (title_char_ranges, score) = if trimmed.is_empty() {
+                        (Vec::new(), 0)
+                    } else {
+                        let fields = [SearchField::new(suggestion, 100)];
+                        if let Some(outcome) = matcher.match_fields(&fields, trimmed) {
+                            let ranges = outcome
+                                .field_matches
+                                .iter()
+                                .find(|fm| fm.field_index == 0)
+                                .map(|fm| fm.char_ranges.clone())
+                                .unwrap_or_default();
+                            (ranges, outcome.score)
+                        } else {
+                            (Vec::new(), 0)
+                        }
+                    };
+                    ResolvedSearchItem {
+                        item: SearchItem::new(suggestion.clone(), suggestion.clone()),
+                        title_char_ranges,
+                        score,
+                        is_history: false,
+                    }
+                })
+                .collect();
             return (Some(AddressBarDropdownMode::Completion), items);
         }
         if self.path_search.history.is_empty() {
@@ -1724,6 +1760,11 @@ impl AddressBarState {
         };
         if visible_len == 0 {
             return false;
+        }
+        if editing && self.path_search.edit.has_selection() {
+            let end = self.path_search.edit.text().len();
+            self.path_search.edit.set_cursor(end, false);
+            self.edit_core = self.path_search.edit.clone();
         }
         self.dropdown_open = true;
         self.path_search.open = true;
@@ -2159,7 +2200,7 @@ impl AddressBarState {
                             self.path_search.focused = false;
                             self.path_search.highlighted_index = None;
                             self.path_search.edit.set_text(&path);
-                            if desc.record_history {
+                            if desc.record_history && desc.history_paths.is_empty() {
                                 self.push_history(path.clone());
                             }
                             self.sync_path_to_legacy();
@@ -2295,7 +2336,7 @@ impl AddressBarState {
                                 self.path_search.focused = false;
                                 self.path_search.highlighted_index = None;
                                 self.path_search.edit.set_text(&path);
-                                if desc.record_history {
+                                if desc.record_history && desc.history_paths.is_empty() {
                                     self.push_history(path.clone());
                                 }
                                 self.sync_path_to_legacy();
@@ -2393,7 +2434,7 @@ impl AddressBarState {
                             self.path_search.open = false;
                             self.path_search.highlighted_index = None;
                             self.path_search.edit.set_text(&path);
-                            if desc.record_history {
+                            if desc.record_history && desc.history_paths.is_empty() {
                                 self.push_history(path.clone());
                             }
                             self.sync_path_to_legacy();

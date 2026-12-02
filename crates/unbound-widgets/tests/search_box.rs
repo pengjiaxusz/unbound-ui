@@ -336,6 +336,13 @@ fn home_end_moves_text_caret_while_alt_home_end_jumps_list_bounds() {
     let home_out = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::Home));
     assert_eq!(state.highlighted_index, saved_highlight);
     assert_eq!(home_out.scroll_into_index, None);
+
+    let end_out = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::End));
+    assert_eq!(state.highlighted_index, saved_highlight);
+    assert_eq!(end_out.scroll_into_index, None);
+
+    // 验证 Home + Insert("X") + End + Insert("Y") 确实移动了文本光标。
+    reduce_search_box(&desc, &mut state, &key(SearchBoxKey::Home));
     reduce_search_box(
         &desc,
         &mut state,
@@ -343,9 +350,7 @@ fn home_end_moves_text_caret_while_alt_home_end_jumps_list_bounds() {
     );
     assert_eq!(state.query(), "Xalpha");
 
-    let end_out = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::End));
-    assert_eq!(state.highlighted_index, saved_highlight);
-    assert_eq!(end_out.scroll_into_index, None);
+    reduce_search_box(&desc, &mut state, &key(SearchBoxKey::End));
     reduce_search_box(
         &desc,
         &mut state,
@@ -715,8 +720,7 @@ fn mru_history_recording_respects_flag_and_supports_shift_delete_and_click_delet
     );
     assert_eq!(del_click.history_deleted.as_deref(), Some("open"));
 
-    // Shift+Delete 删除当前高亮的历史记录。
-    reduce_search_box(&desc, &mut state, &key(SearchBoxKey::ArrowDown));
+    // Shift+Delete 删除当前高亮的历史记录（此时索引 0 为剩余历史 "save"）。
     let shift_del = reduce_search_box(
         &desc,
         &mut state,

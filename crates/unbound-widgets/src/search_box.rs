@@ -687,10 +687,10 @@ impl SearchBoxState {
         }
     }
 
-    /// 按历史条目 ID 删除单条历史记录。
+    /// 按历史条目 ID 或查询文本删除单条历史记录。
     pub fn delete_history_item(&mut self, id: &str) -> bool {
         let before = self.history.len();
-        self.history.retain(|entry| entry.id != id);
+        self.history.retain(|entry| entry.id != id && entry.query != id);
         self.history.len() != before
     }
 
@@ -1383,6 +1383,9 @@ fn reduce_key(
 }
 
 fn reduce_escape(desc: &SearchBoxDesc, state: &mut SearchBoxState) -> SearchBoxOutcome {
+    if !state.focused && !state.open && state.query().is_empty() && !state.is_composing() {
+        return SearchBoxOutcome::default();
+    }
     // 四段式 Escape：① IME 组合态 -> 取消组合。
     if state.edit.cancel_composition() {
         return SearchBoxOutcome {
