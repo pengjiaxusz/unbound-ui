@@ -58,7 +58,7 @@ def main() -> int:
         e = sum(1 for i in items if i.get("status") == "exempt")
         f = sum(1 for i in items if i.get("status") == "fail")
         inv = sum(1 for i in items if i.get("status") == "invalid")
-        bbox_bad = sum(1 for i in items if i.get("bboxMatches") is False)
+        bbox_bad = sum(1 for i in items if not (i.get("referenceBbox") and i.get("oursBbox") and all(abs(a - b) <= 1 for a, b in zip(i["referenceBbox"], i["oursBbox"]))))
         intr_bad = sum(1 for i in items if i.get("intrinsicMatches") is False)
         max_mean = max((float(i.get("meanDe", 0.0)) for i in items), default=0.0)
         max_over = max((float(i.get("overLimitRatio", 0.0)) * 100.0 for i in items), default=0.0)

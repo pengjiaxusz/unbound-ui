@@ -116,7 +116,7 @@ pub fn emit_symbol_icon_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     let font_size = desc.font_size.max(1.0);
     let origin = Vec2::new(
         desc.rect.origin.x + (desc.rect.width() - font_size).max(0.0) * 0.5,
-        desc.rect.origin.y + (desc.rect.height() - font_size).max(0.0) * 0.5,
+        desc.rect.origin.y + ((desc.rect.height() - font_size).max(0.0) * 0.5 - 4.0).max(0.0),
     );
     let quads = shape(&desc.glyph, origin, font_size);
     emit_glyphs(

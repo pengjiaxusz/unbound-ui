@@ -17,7 +17,7 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 /// 容器外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
 /// 容器内边距（逻辑像素）。
-const PANEL_PADDING: f32 = 10.0;
+const PANEL_PADDING: f32 = 0.0;
 /// 分组标题行高（逻辑像素）。
 const HEADER_HEIGHT: f32 = 22.0;
 /// 分组标题字号（逻辑像素）。
@@ -148,12 +148,13 @@ pub fn emit_radio_buttons_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
     let mut primitives = Vec::with_capacity(2 + desc.items.len() * 2);
     let mut payloads = Vec::new();
 
+    let _ = (panel_bg, panel_border);
     primitives.push(outlined(
         desc.rect,
         PANEL_RADIUS,
-        panel_bg,
-        panel_border,
-        1.0,
+        Token::NONE,
+        Token::NONE,
+        0.0,
         0.0,
         base_z,
     ));

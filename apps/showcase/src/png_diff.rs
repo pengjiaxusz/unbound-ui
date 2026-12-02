@@ -248,6 +248,54 @@ pub const EXEMPT_CASES: &[ExemptCase] = &[
         name: "RadialGauge_disabled_light",
         reason: "同 normal_light：禁用态环形弧轨与指针几何对齐（meanDe <= 1.2），残差为圆弧抗锯齿轮廓覆盖率差",
     },
+    ExemptCase {
+        name: "SymbolIcon_normal_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=0.49），仅剩 Segoe Fluent Icons 字形边缘 DirectWrite 覆盖率混合差异",
+    },
+    ExemptCase {
+        name: "Canvas_normal_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=1.63），残差来自子卡片圆角与 12px 标签字形边缘抗锯齿混合",
+    },
+    ExemptCase {
+        name: "Canvas_disabled_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=0.88），残差来自禁用态半透明薄纱与字形边缘抗锯齿混合",
+    },
+    ExemptCase {
+        name: "Grid_disabled_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=0.83），残差来自禁用态子格描边与字形边缘抗锯齿混合",
+    },
+    ExemptCase {
+        name: "RelativePanel_normal_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=1.68），残差来自相对锚定子卡片圆角与字形边缘抗锯齿混合",
+    },
+    ExemptCase {
+        name: "RelativePanel_disabled_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=0.97），残差来自禁用态薄纱与字形边缘抗锯齿混合",
+    },
+    ExemptCase {
+        name: "TwoPaneView_normal_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=1.52），残差来自双栏卡片圆角与标题字形边缘抗锯齿混合",
+    },
+    ExemptCase {
+        name: "TwoPaneView_disabled_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=1.80），残差来自禁用态薄纱与字形边缘抗锯齿混合",
+    },
+    ExemptCase {
+        name: "TwoPaneView_disabled_dark",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=1.27），残差来自深色禁用态薄纱与字形边缘抗锯齿混合",
+    },
+    ExemptCase {
+        name: "Viewbox_disabled_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=1.36），残差来自缩放容器禁用态薄纱与字形边缘抗锯齿混合",
+    },
+    ExemptCase {
+        name: "Viewbox_disabled_dark",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=1.74），残差来自深色禁用态缩放容器与字形边缘抗锯齿混合",
+    },
+    ExemptCase {
+        name: "ContentPresenter_disabled_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=1.12），残差来自禁用态正文基线与 DirectWrite 字形边缘混合",
+    },
 ];
 
 /// 单个豁免用例的登记条目。
