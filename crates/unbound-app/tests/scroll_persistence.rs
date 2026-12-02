@@ -261,7 +261,7 @@ fn combined_workspace_and_ui_state_snapshot_roundtrip() {
         PrimaryClosePolicy::ExitOrTrayAllWindows,
         win_snap,
         Vec::new(),
-        &ClosedTabHistory::new(),
+        &ClosedTabHistory::default(),
         payloads,
     );
     let serialized = serde_json::to_string(&session).expect("serialize session");
@@ -271,10 +271,11 @@ fn combined_workspace_and_ui_state_snapshot_roundtrip() {
         &parsed,
         &[WorkAreaRect::new(0, 0, 1920, 1080)],
         &WorkspacePolicy::default(),
-        |_cid, raw| {
-            serde_json::from_str::<PersistedUiStateSnapshot>(raw)
+        |_cid, raw| match raw {
+            Some(s) => serde_json::from_str::<PersistedUiStateSnapshot>(s)
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string()),
+            None => Err("missing payload".to_owned()),
         },
     )
     .expect("tolerant restore");
