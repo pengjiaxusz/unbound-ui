@@ -270,12 +270,13 @@ impl SearchMatcher {
             exhausted: false,
         };
 
-        let mut field_acc: Vec<Option<(u64, Vec<(usize, usize)>)>> = vec![None; fields.len()];
+        type FieldAccum = (u64, Vec<(usize, usize)>);
+        let mut field_acc: Vec<Option<FieldAccum>> = vec![None; fields.len()];
         let mut total_score: u64 = 0;
 
         // 3. 多词空白分隔按 AND 求值：每个词必须在至少一个字段命中，取最佳加权字段
         for token in tokens {
-            let mut best_for_token: Option<(usize, u64, Vec<(usize, usize)>)> = None;
+            let mut best_for_token: Option<(usize, FieldAccum)> = None;
 
             for (idx, field_opt) in prepared_fields.iter().enumerate() {
                 let Some(prepared) = field_opt else {
@@ -288,10 +289,10 @@ impl SearchMatcher {
                         u64::from(m.base_score).saturating_mul(u64::from(fields[idx].weight));
                     let is_better = match &best_for_token {
                         None => true,
-                        Some((_, best_w, _)) => weighted > *best_w,
+                        Some((_, (best_w, _))) => weighted > *best_w,
                     };
                     if is_better {
-                        best_for_token = Some((idx, weighted, m.char_ranges));
+                        best_for_token = Some((idx, (weighted, m.char_ranges)));
                     }
                 }
             }

@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use unbound_text::{
     build_highlight_spans, char_ranges_to_byte_ranges, global_pinyin_epoch,
-    set_global_pinyin_config, set_global_pinyin_scheme, PinyinConfig, SearchCache, SearchConfig,
+    set_global_pinyin_config, set_global_shuangpin_scheme, PinyinConfig, SearchCache, SearchConfig,
     SearchField, SearchMatcher, SearchOutcome, ShuangpinScheme, TextStyle,
 };
 use unbound_theme::Token;
@@ -488,8 +488,8 @@ fn search_cache_lifecycle_and_invalidation() {
     let mut cache: SearchCache<u32> = SearchCache::new();
     assert!(cache.is_empty());
     assert_eq!(cache.len(), 0);
-    assert!(!cache.is_valid("render", cfg));
-    assert!(cache.get("render", cfg).is_none());
+    assert!(!cache.is_valid("render", &cfg));
+    assert!(cache.get("render", &cfg).is_none());
 
     // 写入后同查询 + 同配置应命中缓存。
     cache.update("render", cfg, vec![(42, outcome)]);
@@ -497,30 +497,30 @@ fn search_cache_lifecycle_and_invalidation() {
     assert_eq!(cache.len(), 1);
     assert_eq!(cache.query(), "render");
     assert_eq!(cache.results().len(), 1);
-    assert!(cache.is_valid("render", cfg));
-    let Some(cached) = cache.get("render", cfg) else {
+    assert!(cache.is_valid("render", &cfg));
+    let Some(cached) = cache.get("render", &cfg) else {
         panic!("expected cache hit for identical query and config");
     };
     assert_eq!(cached.len(), 1);
     assert_eq!(cached[0].0, 42);
 
     // 查询字符串变化必须失效。
-    assert!(!cache.is_valid("shader", cfg));
-    assert!(cache.get("shader", cfg).is_none());
+    assert!(!cache.is_valid("shader", &cfg));
+    assert!(cache.get("shader", &cfg).is_none());
 
     // SearchConfig 参数变化必须失效。
     let cfg_no_pinyin = cfg.with_enable_pinyin(false);
-    assert!(!cache.is_valid("render", cfg_no_pinyin));
-    assert!(cache.get("render", cfg_no_pinyin).is_none());
+    assert!(!cache.is_valid("render", &cfg_no_pinyin));
+    assert!(cache.get("render", &cfg_no_pinyin).is_none());
 
     let cfg_microsoft = cfg.with_shuangpin_scheme(ShuangpinScheme::Microsoft);
-    assert!(!cache.is_valid("render", cfg_microsoft));
-    assert!(cache.get("render", cfg_microsoft).is_none());
+    assert!(!cache.is_valid("render", &cfg_microsoft));
+    assert!(cache.get("render", &cfg_microsoft).is_none());
 
     // 显式 invalidate() 必须失效。
     cache.invalidate();
-    assert!(!cache.is_valid("render", cfg));
-    assert!(cache.get("render", cfg).is_none());
+    assert!(!cache.is_valid("render", &cfg));
+    assert!(cache.get("render", &cfg).is_none());
 }
 
 #[test]
@@ -531,7 +531,7 @@ fn global_pinyin_epoch_and_config_sync() {
     };
 
     let epoch_before = global_pinyin_epoch();
-    set_global_pinyin_scheme(ShuangpinScheme::Ziguang);
+    set_global_shuangpin_scheme(ShuangpinScheme::Ziguang);
     let epoch_after = global_pinyin_epoch();
 
     assert!(epoch_after > epoch_before);
