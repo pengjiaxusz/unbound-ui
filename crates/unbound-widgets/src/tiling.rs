@@ -897,12 +897,10 @@ mod tests {
         let clip = collector.clips[prim.clip_idx as usize];
         // 裁剪框仅随父平移偏移 (+100, +50)，不被瓦片 45° local_tf 旋转变形。
         let expected = [120.0, 60.0, 520.0, 310.0];
-        for i in 0..4 {
+        for (i, (&actual, &exp)) in clip.aabb_clip.iter().zip(expected.iter()).enumerate() {
             assert!(
-                (clip.aabb_clip[i] - expected[i]).abs() < 1e-3,
-                "clip[{i}]={} expected={}",
-                clip.aabb_clip[i],
-                expected[i]
+                (actual - exp).abs() < 1e-3,
+                "clip[{i}]={actual} expected={exp}",
             );
         }
     }
