@@ -34,6 +34,10 @@ pub enum TilingMode {
     VerticalTwoWay,
     /// 四向镜像平铺（相邻瓦片沿局部 X/Y 轴交替翻转 UV，消除边缘接缝）。
     Mirror,
+    /// 水平双向镜像平铺（仅沿局部 X 轴双向延展，相邻瓦片交替水平翻转 UV）。
+    HorizontalTwoWayMirror,
+    /// 垂直双向镜像平铺（仅沿局部 Y 轴双向延展，相邻瓦片交替垂直翻转 UV）。
+    VerticalTwoWayMirror,
     /// 四向半砖错位平铺（奇数行沿局部 X 轴错位半个瓦片宽度）。
     HalfBrick,
 }
@@ -45,7 +49,11 @@ impl TilingMode {
     pub const fn repeats_x(self) -> bool {
         matches!(
             self,
-            Self::FourWay | Self::HorizontalTwoWay | Self::Mirror | Self::HalfBrick
+            Self::FourWay
+                | Self::HorizontalTwoWay
+                | Self::Mirror
+                | Self::HorizontalTwoWayMirror
+                | Self::HalfBrick
         )
     }
 
@@ -55,8 +63,26 @@ impl TilingMode {
     pub const fn repeats_y(self) -> bool {
         matches!(
             self,
-            Self::FourWay | Self::VerticalTwoWay | Self::Mirror | Self::HalfBrick
+            Self::FourWay
+                | Self::VerticalTwoWay
+                | Self::Mirror
+                | Self::VerticalTwoWayMirror
+                | Self::HalfBrick
         )
+    }
+
+    /// 是否在局部 X 轴方向对奇数瓦片交替水平镜像翻转 UV。
+    #[inline]
+    #[must_use]
+    pub const fn mirrors_x(self) -> bool {
+        matches!(self, Self::Mirror | Self::HorizontalTwoWayMirror)
+    }
+
+    /// 是否在局部 Y 轴方向对奇数瓦片交替垂直镜像翻转 UV。
+    #[inline]
+    #[must_use]
+    pub const fn mirrors_y(self) -> bool {
+        matches!(self, Self::Mirror | Self::VerticalTwoWayMirror)
     }
 
     /// 是否允许走硬件 `REPEAT` 单图元零缝隙路径。
@@ -379,7 +405,9 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
     let v_min = uv.origin.y;
     let v_max = uv.origin.y + uv.height();
 
-    let is_mirror = desc.tiling_mode == TilingMode::Mirror;
+    let mirrors_x = desc.tiling_mode.mirrors_x();
+    let mirrors_y = desc.tiling_mode.mirrors_y();
+    let is_mirror = mirrors_x || mirrors_y;
     let is_half_brick = desc.tiling_mode == TilingMode::HalfBrick;
 
     if is_mirror {
@@ -436,8 +464,8 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
                 desc.tile_rect.height(),
             );
             let payload_idx = if is_mirror {
-                let tile_flip_x = desc.flip_x ^ (ix.rem_euclid(2) == 1);
-                let tile_flip_y = desc.flip_y ^ odd_y;
+                let tile_flip_x = desc.flip_x ^ (mirrors_x && ix.rem_euclid(2) == 1);
+                let tile_flip_y = desc.flip_y ^ (mirrors_y && odd_y);
                 u32::from(tile_flip_x) | (u32::from(tile_flip_y) << 1)
             } else {
                 0
@@ -656,6 +684,56 @@ mod tests {
         // (ix=1, iy=1)：水平与垂直同时翻转。
         assert_eq!(find_uv(150.0, 150.0), ([1.0, 1.0], [0.0, 0.0]));
     }
+
+    #[test]
+    fn single_axis_two_way_mirror_modes_only_tile_and_flip_one_axis() {
+        let h_desc = TiledImageDesc {
+            tile_rect: Rect::new(100.0, 100.0, 50.0, 50.0),
+            viewport: Rect::new(0.0, 0.0, 200.0, 200.0),
+            texture_layer: 64,
+            tiling_mode: TilingMode::HorizontalTwoWayMirror,
+            address_mode: TextureAddressMode::Repeat,
+            rotation: 0.0,
+            flip_x: false,
+            flip_y: false,
+            sample_uv: None,
+            tint: Token::NONE,
+            channel_mask: ImageChannelMask::Rgba,
+            enable_alpha: true,
+            opacity: 1.0,
+            z: 500,
+        };
+        let (h_out, h_tf) = emit_tiled_image(&h_desc);
+        assert!(h_tf.is_none());
+        assert_eq!(h_out.primitives.len(), 4);
+        for p in &h_out.primitives {
+            assert!((p.local_pos[1] - 100.0).abs() < 1e-3);
+            let pl = h_out.payloads[p.extra_payload_idx as usize];
+            assert!((pl.p0[1] - 0.0).abs() < 1e-5 && (pl.p1[1] - 1.0).abs() < 1e-5);
+        }
+        let h_even = h_out.primitives.iter().find(|p| (p.local_pos[0] - 100.0).abs() < 1e-3).unwrap();
+        let h_odd = h_out.primitives.iter().find(|p| (p.local_pos[0] - 150.0).abs() < 1e-3).unwrap();
+        assert_eq!(h_out.payloads[h_even.extra_payload_idx as usize].p0, [0.0, 0.0]);
+        assert_eq!(h_out.payloads[h_odd.extra_payload_idx as usize].p0, [1.0, 0.0]);
+
+        let v_desc = TiledImageDesc {
+            tiling_mode: TilingMode::VerticalTwoWayMirror,
+            ..h_desc
+        };
+        let (v_out, v_tf) = emit_tiled_image(&v_desc);
+        assert!(v_tf.is_none());
+        assert_eq!(v_out.primitives.len(), 4);
+        for p in &v_out.primitives {
+            assert!((p.local_pos[0] - 100.0).abs() < 1e-3);
+            let pl = v_out.payloads[p.extra_payload_idx as usize];
+            assert!((pl.p0[0] - 0.0).abs() < 1e-5 && (pl.p1[0] - 1.0).abs() < 1e-5);
+        }
+        let v_even = v_out.primitives.iter().find(|p| (p.local_pos[1] - 100.0).abs() < 1e-3).unwrap();
+        let v_odd = v_out.primitives.iter().find(|p| (p.local_pos[1] - 150.0).abs() < 1e-3).unwrap();
+        assert_eq!(v_out.payloads[v_even.extra_payload_idx as usize].p0, [0.0, 0.0]);
+        assert_eq!(v_out.payloads[v_odd.extra_payload_idx as usize].p0, [0.0, 1.0]);
+    }
+
 
     #[test]
     fn half_brick_mode_offsets_odd_rows_by_half_tile_width() {
