@@ -635,7 +635,7 @@ fn match_token_on_field(
             || field.stripped_lower.len() != field.lower.len());
 
     if use_stripped {
-        if let Some(m) = match_direct(&field.stripped_lower, &q_stripped, 200) {
+        if let Some(m) = match_direct(&field.stripped_lower, &q_stripped, 3200) {
             return Some(TokenMatch {
                 base_score: m.base_score,
                 char_ranges: map_ranges_to_orig(&m.char_ranges, &field.stripped_to_orig),

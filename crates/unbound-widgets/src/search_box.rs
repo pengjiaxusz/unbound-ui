@@ -787,7 +787,7 @@ impl SearchBoxState {
         if desc.allow_custom_input {
             let has_exact = resolved
                 .iter()
-                .any(|r| r.item.is_selectable() && r.item.title.eq_ignore_ascii_case(trimmed));
+                .any(|r| r.item.is_selectable() && r.item.title.eq_ignore_ascii_case(&trimmed));
             if !has_exact {
                 resolved.push(ResolvedSearchItem {
                     item: SearchItem::custom_add(trimmed),
