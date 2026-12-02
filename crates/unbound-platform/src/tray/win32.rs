@@ -22,11 +22,12 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use ::windows::core::{w, BOOL, PCSTR, PCWSTR, PWSTR};
+use ::windows::core::{w, BOOL, GUID, PCSTR, PCWSTR, PWSTR};
 use ::windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use ::windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
+    CreateBitmap, CreateDIBSection, DeleteObject, GetMonitorInfoW, MonitorFromPoint, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use ::windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -34,35 +35,39 @@ use ::windows::Win32::System::Com::{
 use ::windows::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LoadLibraryW,
 };
+use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use ::windows::Win32::UI::Shell::{
-    ExtractIconExW, ITaskbarList3, Shell_NotifyIconW, TaskbarList, NIF_ICON, NIF_INFO, NIF_MESSAGE,
-    NIF_STATE, NIF_TIP, NIIF_ERROR, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NIS_HIDDEN, NOTIFYICONDATAW, NOTIFY_ICON_STATE, TBPF_ERROR, TBPF_INDETERMINATE,
-    TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
+    ExtractIconExW, ITaskbarList3, Shell_NotifyIconGetRect, Shell_NotifyIconW, TaskbarList,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIIF_ERROR, NIIF_INFO, NIIF_WARNING,
+    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIS_HIDDEN, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
+    NOTIFY_ICON_STATE, TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
-    GetWindowLongPtrW, InsertMenuItemW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenuEx,
-    TranslateMessage, UnregisterClassW, GWLP_USERDATA, HICON, HMENU, ICONINFO, IDI_APPLICATION,
-    MENUITEMINFOW, MFS_CHECKED, MFS_ENABLED, MFS_GRAYED, MFS_UNCHECKED, MFT_RADIOCHECK,
-    MFT_SEPARATOR, MFT_STRING, MIIM_BITMAP, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING,
-    MIIM_SUBMENU, MSG, SM_CXSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GetWindowLongPtrW, InsertMenuItemW, KillTimer, LoadIconW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    TrackPopupMenuEx, TranslateMessage, UnregisterClassW, GWLP_USERDATA, HICON, HMENU, ICONINFO,
+    IDI_APPLICATION, MENUITEMINFOW, MFS_CHECKED, MFS_ENABLED, MFS_GRAYED, MFS_UNCHECKED,
+    MFT_RADIOCHECK, MFT_SEPARATOR, MFT_STRING, MIIM_BITMAP, MIIM_FTYPE, MIIM_ID, MIIM_STATE,
+    MIIM_STRING, MIIM_SUBMENU, MSG, SM_CXSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU,
+    WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use super::menu::{
     select_active_menu, TrayMenuDiff, TrayMenuIcon, TrayMenuModel, TrayMenuNode, TrayMenuTracker,
 };
 use super::model::{
-    resolve_activation_event, select_best_frame, RescueCallback, TrayActivationPolicy, TrayConfig,
-    TrayEvent, TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuId, TrayRgbaFrame, TrayStatus,
-    TrayThemeMode, TrayWaker,
+    decide_menu_dispatch, resolve_activation_event, select_best_frame, RescueCallback,
+    TrayActivationPolicy, TrayConfig, TrayCustomMenuRequest, TrayEvent, TrayHeartbeatState,
+    TrayIconSource, TrayId, TrayMenuAnchor, TrayMenuClaimState, TrayMenuClaimTracker,
+    TrayMenuDispatchKind, TrayMenuId, TrayMenuPresentationPolicy, TrayMenuRequestId, TrayRgbaFrame,
+    TrayStatus, TrayThemeMode, TrayWaker,
 };
 use super::{TaskbarProgressState, TrayBackend, TrayNotificationSeverity};
+use crate::ScreenRect;
 
 /// 同进程内托盘实例递增 `uID` 的起始编号。
 const INITIAL_TRAY_UID: u32 = 1001;
@@ -84,6 +89,9 @@ const UXTHEME_ORDINAL_FLUSH_MENU_THEMES: usize = 136;
 
 /// 当系统指标无法读取时的默认小托盘图标边长（像素）。
 const FALLBACK_SMALL_ICON_PX: u32 = 16;
+
+/// 容忍 Win32 系统时钟粒度导致 `WM_TIMER` 提前到达的宽限窗口（毫秒）。
+const TIMER_EARLY_TOLERANCE_MS: u64 = 16;
 
 type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
 type FlushMenuThemesFn = unsafe extern "system" fn();
@@ -220,6 +228,117 @@ fn write_wide_truncated(src: &str, dst: &mut [u16]) {
     }
 }
 
+/// 将 Win32 托盘 `uID` 映射为 `SetTimer` / `KillTimer` 使用的定时器标识。
+#[must_use]
+const fn timer_id_for_uid(uid: u32) -> usize {
+    uid as usize
+}
+
+/// 将 `WM_TIMER` 的 `wParam` 还原为托盘 `uID`（超出 `u32` 范围或为 `0` 时返回 `None`）。
+#[must_use]
+fn uid_from_timer_id(timer_id: usize) -> Option<u32> {
+    u32::try_from(timer_id).ok().filter(|&uid| uid != 0)
+}
+
+/// 将自定义菜单认领超时毫秒数钳制到 Win32 `SetTimer` 合法区间 `1..=u32::MAX`。
+#[must_use]
+fn clamp_timer_timeout_ms(timeout_ms: u64) -> u32 {
+    timeout_ms.clamp(1, u64::from(u32::MAX)) as u32
+}
+
+/// 将 Win32 左右上下像素边界转换为非空 [`ScreenRect`]（无效或零面积矩形返回 `None`）。
+#[must_use]
+fn screen_rect_from_ltrb(left: i32, top: i32, right: i32, bottom: i32) -> Option<ScreenRect> {
+    let width = right
+        .checked_sub(left)
+        .and_then(|w| u32::try_from(w).ok())?;
+    let height = bottom
+        .checked_sub(top)
+        .and_then(|h| u32::try_from(h).ok())?;
+    let rect = ScreenRect::new(left, top, width, height);
+    (!rect.is_empty()).then_some(rect)
+}
+
+/// 计算用于查询目标显示器的参考点：优先取托盘图标几何中心，缺失时回退光标坐标。
+#[must_use]
+fn anchor_probe_point(icon_rect: Option<ScreenRect>, cursor_pos: (i32, i32)) -> (i32, i32) {
+    match icon_rect {
+        Some(rect) if !rect.is_empty() => {
+            let half_w = i32::try_from(rect.width / 2).unwrap_or(0);
+            let half_h = i32::try_from(rect.height / 2).unwrap_or(0);
+            (rect.x.saturating_add(half_w), rect.y.saturating_add(half_h))
+        }
+        _ => cursor_pos,
+    }
+}
+
+/// 将 Win32 DPI 值换算为缩放因子（96 DPI 对应 `1.0`，非法零值安全回退 `1.0`）。
+#[must_use]
+fn dpi_to_scale_factor(dpi: u32) -> f32 {
+    if dpi == 0 {
+        1.0
+    } else {
+        dpi as f32 / 96.0
+    }
+}
+
+/// 组装托盘菜单弹出锚点，对无效矩形或非正/非有限缩放因子执行安全回退。
+#[must_use]
+fn build_tray_anchor(
+    cursor_pos: (i32, i32),
+    icon_rect: Option<ScreenRect>,
+    work_area: Option<ScreenRect>,
+    scale_factor: f32,
+) -> TrayMenuAnchor {
+    let mut anchor = TrayMenuAnchor::new(cursor_pos);
+    if let Some(rect) = icon_rect.filter(|r| !r.is_empty()) {
+        anchor = anchor.with_icon_rect(rect);
+    }
+    if let Some(area) = work_area.filter(|r| !r.is_empty()) {
+        anchor = anchor.with_work_area(area);
+    }
+    let safe_scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    anchor.with_scale_factor(safe_scale)
+}
+
+/// `WM_TIMER` 触发时对自定义菜单票据认领状态机的纯逻辑判定结果。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum TimerExpireOutcome {
+    /// 票据已原子切为 `FallbackToNative`，应立即弹出原生常规菜单。
+    FallbackNative(TrayMenuRequestId),
+    /// 存在更新且尚未到期的待决票据，需按剩余毫秒重新武装定时器。
+    Rearm(u32),
+    /// 无待决票据（已被认领、主动退票或取消），忽略此次定时触发。
+    Ignore,
+}
+
+/// 在 `WM_TIMER` 到达时对票据认领状态机执行原子超时判定。
+fn evaluate_timer_expiration(
+    tracker: &mut TrayMenuClaimTracker,
+    now_ms: u64,
+) -> TimerExpireOutcome {
+    let TrayMenuClaimState::Pending {
+        request_id,
+        deadline_ms,
+    } = tracker.state()
+    else {
+        return TimerExpireOutcome::Ignore;
+    };
+    if now_ms.saturating_add(TIMER_EARLY_TOLERANCE_MS) >= deadline_ms {
+        let effective_now = now_ms.max(deadline_ms);
+        if tracker.expire_if_due(request_id, effective_now) {
+            return TimerExpireOutcome::FallbackNative(request_id);
+        }
+        return TimerExpireOutcome::Ignore;
+    }
+    let remaining_ms = deadline_ms.saturating_sub(now_ms);
+    TimerExpireOutcome::Rearm(clamp_timer_timeout_ms(remaining_ms))
+}
+
 /// 托盘实例 `TrayId` 与 Win32 `NOTIFYICONDATAW.uID` 的双向映射注册表。
 #[derive(Debug)]
 struct TrayUidRegistry {
@@ -351,6 +470,10 @@ struct Win32TrayInstance {
     activation_policy: TrayActivationPolicy,
     theme: TrayThemeMode,
     heartbeat: TrayHeartbeatState,
+    menu_presentation_policy: TrayMenuPresentationPolicy,
+    custom_menu_timeout_ms: u64,
+    claim_tracker: TrayMenuClaimTracker,
+    pending_custom_anchor: Option<(TrayMenuRequestId, TrayMenuAnchor)>,
 }
 
 /// 渲染或更新系统托盘图标所需的只读快照。
@@ -384,6 +507,14 @@ enum TrayCommand {
         body: String,
         severity: TrayNotificationSeverity,
     },
+    /// 取消指定托盘实例正在等待的自定义菜单认领超时定时器。
+    CancelCustomTimer(TrayId),
+    /// 宿主主动退回自定义菜单票据后，在后台线程 0ms 零等待回退弹出原生常规菜单。
+    FallbackNativeMenu {
+        id: TrayId,
+        request_id: TrayMenuRequestId,
+        cursor_pos: Option<(i32, i32)>,
+    },
 }
 
 struct Win32TrayState {
@@ -391,6 +522,7 @@ struct Win32TrayState {
     uids: TrayUidRegistry,
     instances: BTreeMap<TrayId, Win32TrayInstance>,
     events: VecDeque<TrayEvent>,
+    custom_menu_requests: VecDeque<TrayCustomMenuRequest>,
 }
 
 impl Default for Win32TrayState {
@@ -400,6 +532,7 @@ impl Default for Win32TrayState {
             uids: TrayUidRegistry::new(),
             instances: BTreeMap::new(),
             events: VecDeque::new(),
+            custom_menu_requests: VecDeque::new(),
         }
     }
 }
@@ -668,6 +801,10 @@ impl TrayBackend for Win32TrayBackend {
                     activation_policy: config.activation_policy,
                     theme: config.theme,
                     heartbeat: TrayHeartbeatState::new(config.heartbeat_timeout_ms),
+                    menu_presentation_policy: config.menu_presentation_policy,
+                    custom_menu_timeout_ms: config.custom_menu_timeout_ms,
+                    claim_tracker: TrayMenuClaimTracker::new(),
+                    pending_custom_anchor: None,
                 },
             );
         }
@@ -680,6 +817,9 @@ impl TrayBackend for Win32TrayBackend {
         let removed_uid = {
             let mut state = self.inner.lock_state();
             let removed = state.instances.remove(&id);
+            if removed.is_some() {
+                state.custom_menu_requests.retain(|req| req.tray_id != id);
+            }
             let uid = state.uids.unregister(id);
             removed.map(|inst| uid.unwrap_or(inst.uid))
         };
@@ -867,6 +1007,92 @@ impl TrayBackend for Win32TrayBackend {
     fn drain_events(&self) -> Vec<TrayEvent> {
         let mut state = self.inner.lock_state();
         state.events.drain(..).collect()
+    }
+
+    fn supports_custom_menu(&self) -> bool {
+        true
+    }
+
+    fn set_menu_presentation_policy(&self, id: TrayId, policy: TrayMenuPresentationPolicy) -> bool {
+        let mut state = self.inner.lock_state();
+        let Some(inst) = state.instances.get_mut(&id) else {
+            return false;
+        };
+        inst.menu_presentation_policy = policy;
+        true
+    }
+
+    fn set_custom_menu_timeout_ms(&self, id: TrayId, timeout_ms: u64) -> bool {
+        let mut state = self.inner.lock_state();
+        let Some(inst) = state.instances.get_mut(&id) else {
+            return false;
+        };
+        inst.custom_menu_timeout_ms = timeout_ms;
+        true
+    }
+
+    fn drain_custom_menu_requests(&self) -> Vec<TrayCustomMenuRequest> {
+        let mut state = self.inner.lock_state();
+        state.custom_menu_requests.drain(..).collect()
+    }
+
+    fn claim_custom_menu(&self, id: TrayId, request_id: TrayMenuRequestId) -> bool {
+        let claimed = {
+            let mut state = self.inner.lock_state();
+            let Some(inst) = state.instances.get_mut(&id) else {
+                return false;
+            };
+            if !inst.claim_tracker.claim(request_id) {
+                return false;
+            }
+            inst.pending_custom_anchor = None;
+            true
+        };
+        if claimed {
+            self.enqueue_command(TrayCommand::CancelCustomTimer(id));
+        }
+        claimed
+    }
+
+    fn reject_custom_menu(&self, id: TrayId, request_id: TrayMenuRequestId) -> bool {
+        let fallback_cursor = {
+            let mut state = self.inner.lock_state();
+            let Some(inst) = state.instances.get_mut(&id) else {
+                return false;
+            };
+            if !inst.claim_tracker.reject(request_id) {
+                return false;
+            }
+            let cursor_pos = inst
+                .pending_custom_anchor
+                .take()
+                .filter(|(pending_id, _)| *pending_id == request_id)
+                .map(|(_, anchor)| anchor.cursor_pos);
+            Some(cursor_pos)
+        };
+        if let Some(cursor_pos) = fallback_cursor {
+            self.enqueue_command(TrayCommand::FallbackNativeMenu {
+                id,
+                request_id,
+                cursor_pos,
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    fn dispatch_custom_menu_command(&self, id: TrayId, menu_id: TrayMenuId) -> bool {
+        if !self.inner.lock_state().instances.contains_key(&id) {
+            return false;
+        }
+        if let Some(callback) = self.inner.lookup_rescue_callback(id, menu_id) {
+            callback();
+            return true;
+        }
+        self.inner
+            .push_event_and_wake(TrayEvent::MenuCommand { id, menu_id });
+        true
     }
 }
 
@@ -1091,6 +1317,11 @@ unsafe extern "system" fn tray_wnd_proc(
         return LRESULT(0);
     }
 
+    if msg == WM_TIMER {
+        handle_custom_menu_timer(hwnd, ctx, wparam.0);
+        return LRESULT(0);
+    }
+
     if msg == WM_TRAY_SHUTDOWN {
         cleanup_all_icons(hwnd, ctx);
         // SAFETY: 销毁隐藏消息窗口，触发 `WM_DESTROY` 结束消息循环。
@@ -1170,6 +1401,30 @@ fn process_pending_commands(hwnd: HWND, ctx: &WorkerContext) {
                     show_balloon_notification(hwnd, uid, &title, &body, severity);
                 }
             }
+            TrayCommand::CancelCustomTimer(id) => {
+                let uid = ctx.inner.lock_state().uids.uid_for(id);
+                if let Some(uid) = uid {
+                    kill_custom_menu_timer(hwnd, uid);
+                }
+            }
+            TrayCommand::FallbackNativeMenu {
+                id,
+                request_id,
+                cursor_pos,
+            } => {
+                let fallback_uid = {
+                    let state = ctx.inner.lock_state();
+                    state.instances.get(&id).and_then(|inst| {
+                        (inst.claim_tracker.state()
+                            == TrayMenuClaimState::FallbackToNative(request_id))
+                        .then_some(inst.uid)
+                    })
+                };
+                if let Some(uid) = fallback_uid {
+                    kill_custom_menu_timer(hwnd, uid);
+                    show_native_context_menu(hwnd, ctx, id, false, cursor_pos);
+                }
+            }
         }
     }
 }
@@ -1199,7 +1454,145 @@ fn handle_taskbar_created(hwnd: HWND, ctx: &WorkerContext) {
     }
 }
 
-/// 处理托盘图标鼠标交互消息并按需弹出原生菜单或派发事件唤醒主循环。
+/// 取消指定 `uID` 关联的自定义菜单超时定时器（若未启动则静默忽略）。
+fn kill_custom_menu_timer(hwnd: HWND, uid: u32) {
+    // SAFETY: `hwnd` 为当前后台消息线程持有的有效消息窗口句柄。
+    unsafe {
+        let _ = KillTimer(Some(hwnd), timer_id_for_uid(uid));
+    }
+}
+
+/// 采集托盘自定义菜单弹出所需的锚点、图标矩形、目标显示器工作区与 DPI 缩放因子。
+fn capture_tray_anchor(hwnd: HWND, uid: u32) -> TrayMenuAnchor {
+    let mut cursor_pt = POINT::default();
+    // SAFETY: 读取当前光标在虚拟桌面坐标系中的物理像素坐标。
+    let cursor_pos = if unsafe { GetCursorPos(&mut cursor_pt) }.is_ok() {
+        (cursor_pt.x, cursor_pt.y)
+    } else {
+        (0, 0)
+    };
+
+    let identifier = NOTIFYICONIDENTIFIER {
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: hwnd,
+        uID: uid,
+        guidItem: GUID::zeroed(),
+    };
+    // SAFETY: `identifier` 已按 `cbSize` 完整初始化，查询失败时安全回退 `None`。
+    let icon_rect = unsafe { Shell_NotifyIconGetRect(&identifier) }
+        .ok()
+        .and_then(|rc| screen_rect_from_ltrb(rc.left, rc.top, rc.right, rc.bottom));
+
+    let (probe_x, probe_y) = anchor_probe_point(icon_rect, cursor_pos);
+    // SAFETY: 按图标中心或光标坐标查找最近显示器以获取工作区与有效 DPI。
+    let hmonitor = unsafe {
+        MonitorFromPoint(
+            POINT {
+                x: probe_x,
+                y: probe_y,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        )
+    };
+
+    let mut work_area = None;
+    let scale_factor = if !hmonitor.is_invalid() {
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `mi.cbSize` 已初始化，`hmonitor` 为有效显示器句柄。
+        if unsafe { GetMonitorInfoW(hmonitor, &mut mi) }.as_bool() {
+            work_area = screen_rect_from_ltrb(
+                mi.rcWork.left,
+                mi.rcWork.top,
+                mi.rcWork.right,
+                mi.rcWork.bottom,
+            );
+        }
+        let mut dpi_x = 0u32;
+        let mut dpi_y = 0u32;
+        // SAFETY: 查询目标显示器有效 DPI，失败时回退窗口 DPI 或默认 `1.0`。
+        if unsafe { GetDpiForMonitor(hmonitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_ok()
+            && dpi_x > 0
+        {
+            dpi_to_scale_factor(dpi_x)
+        } else {
+            let win_dpi = unsafe { GetDpiForWindow(hwnd) };
+            dpi_to_scale_factor(win_dpi)
+        }
+    } else {
+        // SAFETY: 无有效显示器句柄时回退窗口 DPI。
+        let win_dpi = unsafe { GetDpiForWindow(hwnd) };
+        dpi_to_scale_factor(win_dpi)
+    };
+
+    build_tray_anchor(cursor_pos, icon_rect, work_area, scale_factor)
+}
+
+/// 处理 `WM_TIMER` 超时消息：仅当票据原子切为 `FallbackToNative` 时弹出原生常规菜单。
+fn handle_custom_menu_timer(hwnd: HWND, ctx: &WorkerContext, timer_id: usize) {
+    // SAFETY: 定时器触发后立即销毁，确保单次触发语义。
+    unsafe {
+        let _ = KillTimer(Some(hwnd), timer_id);
+    }
+    let Some(uid) = uid_from_timer_id(timer_id) else {
+        return;
+    };
+
+    enum TimerAction {
+        FallbackNative {
+            id: TrayId,
+            cursor_override: Option<(i32, i32)>,
+        },
+        Rearm(u32),
+        Ignore,
+    }
+
+    let action = {
+        let mut state = ctx.inner.lock_state();
+        let now_ms = state.now_ms();
+        match state.uids.id_for(uid) {
+            Some(id) => match state.instances.get_mut(&id) {
+                Some(inst) => match evaluate_timer_expiration(&mut inst.claim_tracker, now_ms) {
+                    TimerExpireOutcome::FallbackNative(request_id) => {
+                        let cursor_override = inst
+                            .pending_custom_anchor
+                            .take()
+                            .filter(|(pending_id, _)| *pending_id == request_id)
+                            .map(|(_, anchor)| anchor.cursor_pos);
+                        TimerAction::FallbackNative {
+                            id,
+                            cursor_override,
+                        }
+                    }
+                    TimerExpireOutcome::Rearm(remaining_ms) => TimerAction::Rearm(remaining_ms),
+                    TimerExpireOutcome::Ignore => TimerAction::Ignore,
+                },
+                None => TimerAction::Ignore,
+            },
+            None => TimerAction::Ignore,
+        }
+    };
+
+    match action {
+        TimerAction::FallbackNative {
+            id,
+            cursor_override,
+        } => {
+            show_native_context_menu(hwnd, ctx, id, false, cursor_override);
+        }
+        TimerAction::Rearm(remaining_ms) => {
+            // SAFETY: 按剩余截止时间重新武装单次超时定时器。
+            unsafe {
+                let _ = SetTimer(Some(hwnd), timer_id, remaining_ms, None);
+            }
+        }
+        TimerAction::Ignore => {}
+    }
+}
+
+/// 处理托盘图标鼠标交互消息并按需弹出自定义/原生菜单或派发事件唤醒主循环。
 fn handle_tray_callback(hwnd: HWND, ctx: &WorkerContext, uid: u32, mouse_msg: u32) {
     let resolved = {
         let state = ctx.inner.lock_state();
@@ -1216,10 +1609,18 @@ fn handle_tray_callback(hwnd: HWND, ctx: &WorkerContext, uid: u32, mouse_msg: u3
 
     match mouse_msg {
         WM_LBUTTONUP => {
+            if policy != TrayActivationPolicy::MenuOnly {
+                kill_custom_menu_timer(hwnd, uid);
+                let mut state = ctx.inner.lock_state();
+                if let Some(inst) = state.instances.get_mut(&id) {
+                    inst.claim_tracker.cancel_pending();
+                    inst.pending_custom_anchor = None;
+                }
+            }
             let event = resolve_activation_event(id, policy, true);
             ctx.inner.push_event_and_wake(event);
             if policy == TrayActivationPolicy::MenuOnly {
-                show_context_menu(hwnd, ctx, id, false);
+                show_context_menu(hwnd, ctx, id, uid, false);
             }
         }
         WM_LBUTTONDBLCLK => {
@@ -1231,26 +1632,117 @@ fn handle_tray_callback(hwnd: HWND, ctx: &WorkerContext, uid: u32, mouse_msg: u3
                 .push_event_and_wake(TrayEvent::SecondaryActivated { id });
         }
         WM_RBUTTONUP | WM_CONTEXTMENU => {
-            show_context_menu(hwnd, ctx, id, true);
+            show_context_menu(hwnd, ctx, id, uid, true);
         }
         _ => {}
     }
 }
 
-/// 依据心跳停滞状态即时选择常规/急救菜单、应用 `uxtheme` 深浅色并弹出原生 `HMENU`。
-fn show_context_menu(hwnd: HWND, ctx: &WorkerContext, id: TrayId, emit_request_when_empty: bool) {
-    // 仅短暂持有主状态锁以读取心跳状态、菜单快照与主题模式，随后立即释放锁。
+/// 依据心跳停滞态与菜单呈现策略执行双模分流：0ms 急救/原生直弹，或签发票据请求自定义菜单。
+fn show_context_menu(
+    hwnd: HWND,
+    ctx: &WorkerContext,
+    id: TrayId,
+    uid: u32,
+    emit_request_when_empty: bool,
+) {
+    let decision = {
+        let mut state = ctx.inner.lock_state();
+        let now_ms = state.now_ms();
+        state.instances.get_mut(&id).map(|inst| {
+            let stalled = inst.heartbeat.is_stalled(now_ms);
+            let normal_empty = inst.menu_tracker.current().is_empty();
+            let rescue_empty = inst.rescue_menu_tracker.current().is_empty();
+            let kind = decide_menu_dispatch(
+                stalled,
+                inst.menu_presentation_policy,
+                true,
+                normal_empty,
+                rescue_empty,
+            );
+            if matches!(
+                kind,
+                TrayMenuDispatchKind::ImmediateNativeRescue
+                    | TrayMenuDispatchKind::ImmediateNativeNormal
+            ) {
+                inst.claim_tracker.cancel_pending();
+                inst.pending_custom_anchor = None;
+            }
+            kind
+        })
+    };
+    let Some(kind) = decision else {
+        return;
+    };
+
+    match kind {
+        TrayMenuDispatchKind::Empty => {
+            if emit_request_when_empty {
+                ctx.inner
+                    .push_event_and_wake(TrayEvent::ContextMenuRequested { id });
+            }
+        }
+        TrayMenuDispatchKind::ImmediateNativeRescue => {
+            kill_custom_menu_timer(hwnd, uid);
+            show_native_context_menu(hwnd, ctx, id, true, None);
+        }
+        TrayMenuDispatchKind::ImmediateNativeNormal => {
+            kill_custom_menu_timer(hwnd, uid);
+            show_native_context_menu(hwnd, ctx, id, false, None);
+        }
+        TrayMenuDispatchKind::RequestCustom => {
+            let anchor = capture_tray_anchor(hwnd, uid);
+            let scheduled_timeout_ms = {
+                let mut state = ctx.inner.lock_state();
+                let now_ms = state.now_ms();
+                let Some(inst) = state.instances.get_mut(&id) else {
+                    return;
+                };
+                let timeout_ms = inst.custom_menu_timeout_ms;
+                let request_id = inst.claim_tracker.begin_request(now_ms, timeout_ms);
+                inst.pending_custom_anchor = Some((request_id, anchor));
+                let request = TrayCustomMenuRequest {
+                    tray_id: id,
+                    request_id,
+                    anchor,
+                    menu: inst.menu_tracker.current().clone(),
+                    theme: inst.theme,
+                };
+                state.custom_menu_requests.push_back(request);
+                timeout_ms
+            };
+            ctx.inner.notify_waker();
+            let elapse_ms = clamp_timer_timeout_ms(scheduled_timeout_ms);
+            // SAFETY: 以 `uid` 启动非阻塞超时回退定时器，重复调用会覆盖重置旧定时器。
+            unsafe {
+                let _ = SetTimer(Some(hwnd), timer_id_for_uid(uid), elapse_ms, None);
+            }
+        }
+    }
+}
+
+/// 构建原生 `HMENU`、应用 `uxtheme` 深浅色并弹出模态上下文菜单。
+fn show_native_context_menu(
+    hwnd: HWND,
+    ctx: &WorkerContext,
+    id: TrayId,
+    force_rescue: bool,
+    cursor_override: Option<(i32, i32)>,
+) {
+    // 仅短暂持有主状态锁以读取菜单快照与主题模式，随后立即释放锁。
     let snapshot = {
         let state = ctx.inner.lock_state();
-        let now_ms = state.now_ms();
         state.instances.get(&id).map(|inst| {
-            let stalled = inst.heartbeat.is_stalled(now_ms);
-            let menu = select_active_menu(
-                stalled,
-                inst.menu_tracker.current(),
-                inst.rescue_menu_tracker.current(),
-            )
-            .clone();
+            let menu = if force_rescue {
+                select_active_menu(
+                    true,
+                    inst.menu_tracker.current(),
+                    inst.rescue_menu_tracker.current(),
+                )
+                .clone()
+            } else {
+                inst.menu_tracker.current().clone()
+            };
             (menu, inst.theme)
         })
     };
@@ -1259,10 +1751,6 @@ fn show_context_menu(hwnd: HWND, ctx: &WorkerContext, id: TrayId, emit_request_w
     };
 
     if menu_model.is_empty() {
-        if emit_request_when_empty {
-            ctx.inner
-                .push_event_and_wake(TrayEvent::ContextMenuRequested { id });
-        }
         return;
     }
 
@@ -1282,10 +1770,19 @@ fn show_context_menu(hwnd: HWND, ctx: &WorkerContext, id: TrayId, emit_request_w
         &mut temp_bitmaps,
     );
 
-    let mut pt = POINT::default();
-    // SAFETY: 读取当前鼠标屏幕坐标并按 KB Q135788 惯例前置窗口后弹出模态菜单。
+    let pt = match cursor_override {
+        Some((x, y)) => POINT { x, y },
+        None => {
+            let mut cursor = POINT::default();
+            // SAFETY: 读取当前鼠标屏幕坐标作为原生菜单弹出位置。
+            unsafe {
+                let _ = GetCursorPos(&mut cursor);
+            }
+            cursor
+        }
+    };
+    // SAFETY: 按 KB Q135788 惯例前置窗口后弹出模态菜单，结束后投递 `WM_NULL` 复位菜单状态。
     let selected = unsafe {
-        let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd);
         let flags =
             (TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_BOTTOMALIGN).0;
@@ -1769,8 +2266,9 @@ fn show_balloon_notification(
     }
 }
 
-/// 注销单个托盘实例并释放其关联的原生 `HICON`。
+/// 注销单个托盘实例并释放其关联的原生 `HICON` 与自定义菜单定时器。
 fn remove_tray_icon(hwnd: HWND, ctx: &WorkerContext, id: TrayId, uid: u32) {
+    kill_custom_menu_timer(hwnd, uid);
     let nid = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -1795,6 +2293,7 @@ fn cleanup_all_icons(hwnd: HWND, ctx: &WorkerContext) {
         .map(|(_, entry)| entry)
         .collect();
     for (uid, icon) in entries {
+        kill_custom_menu_timer(hwnd, uid);
         let nid = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
@@ -1812,11 +2311,18 @@ fn cleanup_all_icons(hwnd: HWND, ctx: &WorkerContext) {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_menu_label, is_tray_hidden, rgba_to_bgra, rgba_to_premultiplied_bgra,
-        theme_mode_to_preferred_app_mode, write_wide_truncated, MenuCommandTable, PreferredAppMode,
-        TrayUidRegistry, INITIAL_TRAY_UID,
+        anchor_probe_point, build_tray_anchor, clamp_timer_timeout_ms, dpi_to_scale_factor,
+        evaluate_timer_expiration, format_menu_label, is_tray_hidden, rgba_to_bgra,
+        rgba_to_premultiplied_bgra, screen_rect_from_ltrb, theme_mode_to_preferred_app_mode,
+        timer_id_for_uid, uid_from_timer_id, write_wide_truncated, MenuCommandTable,
+        PreferredAppMode, TimerExpireOutcome, TrayUidRegistry, INITIAL_TRAY_UID,
+        TIMER_EARLY_TOLERANCE_MS,
     };
-    use crate::tray::{TrayId, TrayMenuId, TrayMenuModel, TrayMenuNode, TrayStatus, TrayThemeMode};
+    use crate::tray::{
+        TrayId, TrayMenuClaimState, TrayMenuClaimTracker, TrayMenuId, TrayMenuModel, TrayMenuNode,
+        TrayStatus, TrayThemeMode,
+    };
+    use crate::ScreenRect;
 
     #[test]
     fn rgba_to_bgra_swaps_red_and_blue_and_ignores_trailing_bytes() {
@@ -1960,5 +2466,105 @@ mod tests {
         write_wide_truncated("UnboundUI", &mut buf);
         assert_eq!(buf[4], 0);
         assert_eq!(String::from_utf16_lossy(&buf[..4]), "Unbo");
+    }
+
+    #[test]
+    fn timer_id_mapping_and_timeout_clamping_handle_boundaries() {
+        assert_eq!(
+            timer_id_for_uid(INITIAL_TRAY_UID),
+            INITIAL_TRAY_UID as usize
+        );
+        assert_eq!(uid_from_timer_id(0), None);
+        assert_eq!(
+            uid_from_timer_id(timer_id_for_uid(INITIAL_TRAY_UID)),
+            Some(INITIAL_TRAY_UID)
+        );
+        assert_eq!(uid_from_timer_id(u32::MAX as usize), Some(u32::MAX));
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(uid_from_timer_id((u32::MAX as usize) + 1), None);
+
+        assert_eq!(clamp_timer_timeout_ms(0), 1);
+        assert_eq!(clamp_timer_timeout_ms(200), 200);
+        assert_eq!(clamp_timer_timeout_ms(u64::MAX), u32::MAX);
+    }
+
+    #[test]
+    fn anchor_helpers_build_geometry_and_fallback_safely() {
+        assert_eq!(
+            screen_rect_from_ltrb(100, 200, 132, 224),
+            Some(ScreenRect::new(100, 200, 32, 24))
+        );
+        assert_eq!(screen_rect_from_ltrb(100, 200, 100, 224), None);
+        assert_eq!(screen_rect_from_ltrb(120, 200, 100, 224), None);
+
+        let icon = ScreenRect::new(1800, 1040, 24, 40);
+        let work = ScreenRect::new(0, 0, 1920, 1040);
+        assert_eq!(anchor_probe_point(Some(icon), (10, 20)), (1812, 1060));
+        assert_eq!(anchor_probe_point(None, (10, 20)), (10, 20));
+        assert_eq!(
+            anchor_probe_point(Some(ScreenRect::new(50, 50, 0, 24)), (10, 20)),
+            (10, 20)
+        );
+
+        assert!((dpi_to_scale_factor(0) - 1.0).abs() < f32::EPSILON);
+        assert!((dpi_to_scale_factor(96) - 1.0).abs() < f32::EPSILON);
+        assert!((dpi_to_scale_factor(144) - 1.5).abs() < f32::EPSILON);
+
+        let anchor = build_tray_anchor((1815, 1055), Some(icon), Some(work), 1.5);
+        assert_eq!(anchor.cursor_pos, (1815, 1055));
+        assert_eq!(anchor.icon_rect, Some(icon));
+        assert_eq!(anchor.work_area, Some(work));
+        assert!((anchor.scale_factor - 1.5).abs() < f32::EPSILON);
+
+        // 非法空矩形与非正/NaN 缩放因子应安全回退。
+        let fallback = build_tray_anchor(
+            (300, 400),
+            Some(ScreenRect::new(0, 0, 0, 0)),
+            Some(ScreenRect::new(0, 0, 100, 0)),
+            f32::NAN,
+        );
+        assert_eq!(fallback.cursor_pos, (300, 400));
+        assert_eq!(fallback.icon_rect, None);
+        assert_eq!(fallback.work_area, None);
+        assert!((fallback.scale_factor - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn timer_expiration_transitions_atomically_and_guards_against_stale_fires() {
+        let mut tracker = TrayMenuClaimTracker::new();
+        assert_eq!(
+            evaluate_timer_expiration(&mut tracker, 1_000),
+            TimerExpireOutcome::Ignore
+        );
+
+        // 尚未到截止时间且超出提前宽限窗口时，要求按剩余时间重新武装定时器。
+        let req1 = tracker.begin_request(1_000, 200);
+        assert_eq!(
+            evaluate_timer_expiration(&mut tracker, 1_050),
+            TimerExpireOutcome::Rearm(150)
+        );
+        assert_eq!(tracker.pending_request_id(), Some(req1));
+
+        // 落在 OS 定时器提前宽限窗口内时，原子转为 FallbackToNative。
+        assert_eq!(
+            evaluate_timer_expiration(&mut tracker, 1_200 - TIMER_EARLY_TOLERANCE_MS),
+            TimerExpireOutcome::FallbackNative(req1)
+        );
+        assert_eq!(tracker.state(), TrayMenuClaimState::FallbackToNative(req1));
+
+        // 重复触发定时回调时幂等忽略，绝不二次回退。
+        assert_eq!(
+            evaluate_timer_expiration(&mut tracker, 1_300),
+            TimerExpireOutcome::Ignore
+        );
+
+        // 已被宿主认领的票据即使定时器延迟到达也必须忽略。
+        let req2 = tracker.begin_request(2_000, 200);
+        assert!(tracker.claim(req2));
+        assert_eq!(
+            evaluate_timer_expiration(&mut tracker, 2_500),
+            TimerExpireOutcome::Ignore
+        );
+        assert_eq!(tracker.state(), TrayMenuClaimState::ClaimedByCustom(req2));
     }
 }
