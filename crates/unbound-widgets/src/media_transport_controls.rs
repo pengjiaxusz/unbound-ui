@@ -1454,14 +1454,14 @@ pub fn emit_media_transport_controls(
     let mut primitives = Vec::with_capacity(32 + text_glyphs.len());
     let payloads = Vec::with_capacity(16 + text_glyphs.len());
 
-    // 1. 控制条悬浮表面背景。
+    // 1. 控制条悬浮表面背景（无外扩投影，与 WinUI 3 内嵌控制条包围盒一致）。
     primitives.push(outlined(
         desc.rect,
         TRANSPORT_RADIUS,
         Token::OVERLAY_BG,
         Token::CONTROL_STROKE,
         1.0,
-        8.0,
+        0.0,
         desc.z,
     ));
 

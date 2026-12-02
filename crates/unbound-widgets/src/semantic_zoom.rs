@@ -186,12 +186,13 @@ pub fn emit_semantic_zoom_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
     let mut primitives = Vec::with_capacity(3 + item_count);
     let mut payloads = Vec::new();
 
+    let _ = (panel_bg, panel_border);
     primitives.push(outlined(
         desc.rect,
         PANEL_RADIUS,
-        panel_bg,
-        panel_border,
-        1.0,
+        Token::NONE,
+        Token::NONE,
+        0.0,
         0.0,
         base_z,
     ));

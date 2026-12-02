@@ -111,12 +111,13 @@ pub fn emit_animated_icon(
     let mut primitives = Vec::with_capacity(5);
     let mut payloads = Vec::new();
 
+    let _ = (bg, border);
     primitives.push(outlined(
         desc.rect,
         ICON_RADIUS,
-        bg,
-        border,
-        1.0,
+        Token::NONE,
+        Token::NONE,
+        0.0,
         0.0,
         base_z,
     ));
