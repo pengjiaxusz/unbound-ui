@@ -763,3 +763,21 @@ L4 真机交互式桌面下由非管理员（Medium IL）与管理员（High IL�
 **查询防竞态序号（query_seq）**：
 外部或异步搜索数据源使用的单调递增请求序号：仅当回调结果携带的 `query_seq` 等于当前最新查询序号时才提交到界面，防止先发后至的慢响应覆写更新的搜索结果。
 *避免使用*：无序回写异步搜索结果
+
+## 无限画布通用原语
+
+**双相机分层通道（Dual-Camera PassLayer）**：
+在同一渲染帧内将世界坐标画布内容提交至 `PassLayer::Canvas`（由 `CanvasCamera2D` 驱动，支持 chunked 大坐标零重传），并将屏幕空间标尺、变换 Gizmo 与 HUD 保持在 `PassLayer::Ui` 的分层渲染机制。
+*避免使用*：在 CPU 侧每帧重算所有画布节点的 UI 像素坐标
+
+**画布瓦片直通层（Canvas Tile Layer）**：
+`ViewBuilder` 暴露的零布局节点批量瓦片绘制入口，直接消费瓦片金字塔调度器输出的 `ResolvedTileDraw` 列表与 Halo UV 裁切参数，避免为每块瓦片创建独立布局节点。
+*避免使用*：把每块 512px 瓦片建模为普通 UI 图片节点
+
+**统一重建采样滤波（Unified Reconstruction Filter）**：
+GPU 纹理绘制支持的 7 档采样模式集合（`Nearest`、`Bilinear`、`Trilinear`、`Bicubic`、`Mitchell`、`Lanczos2`、`Lanczos3`），供 `ExternalTextureDesc` 与 `Draw2dCommand::ExternalImage` 共享。
+*避免使用*：各控件私自硬编码布尔平滑开关
+
+**量化旋转光标缓存（Quantized Rotated Cursor Cache）**：
+按 5° 角度桶与当前 DPR 动态光栅化并缓存方向性缩放/旋转自定义位图光标的辅助机制，配合 `pin` 保护避免高频旋转光标按 FIFO 驱逐常驻工具光标。
+*避免使用*：旋转图元时固定显示水平/垂直系统光标
