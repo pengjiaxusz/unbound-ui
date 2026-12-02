@@ -34,7 +34,6 @@ use crate::shell::{
 use crate::target::{self, Target};
 use unbound_widgets::search_box_scroll_node;
 use crate::state::ThemeMode;
-use crate::target;
 
 /// 由 [`unbound_app::AppRuntime`] 驱动的 showcase 外壳。
 ///

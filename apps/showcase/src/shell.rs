@@ -29,10 +29,9 @@ use unbound_widgets::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use unbound_widgets::scroll::{scrollbar_thumb_node, scrollbar_track_node, ScrollbarAxis};
 use unbound_widgets::{
     build_search_row_rich_text, emit_search_box, emit_window_caption_buttons, reduce_search_box,
-    search_box_clear_node, search_box_history_delete_node, search_box_row_node,
-    search_box_scroll_node, CompletionMode, ControlState, OverlaySurface, ResolvedSearchItem,
+    search_box_clear_node,     search_box_scroll_node, CompletionMode, ControlState, OverlaySurface, ResolvedSearchItem,
     SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
-    SearchBoxOutcome, SearchBoxVisual, SearchItem, SearchItemKind, ShellIcon, WidgetCatalogId,
+    SearchBoxVisual, SearchItem, SearchItemKind, ShellIcon, WidgetCatalogId,
     WidgetOutput, WindowCaptionButtonControlStates, WindowCaptionButtons,
     WindowCaptionButtonsLayout, WindowCaptionFrameHitContract, SEARCH_BOX_POPUP_PADDING,
 };

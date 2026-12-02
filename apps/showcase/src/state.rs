@@ -2671,7 +2671,7 @@ mod search_tests {
     #[test]
     fn search_box_ranks_exact_match_first() {
         let desc = test_desc();
-        let mut state = GalleryState {
+        let state = GalleryState {
             search: ShowcaseSearchBox::with_text("toggle_button"),
             ..Default::default()
         };
