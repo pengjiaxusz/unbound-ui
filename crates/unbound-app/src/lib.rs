@@ -11924,11 +11924,26 @@ impl<A: Application> AppRuntime<A> {
                         let mut sb_desc = scroll_desc;
                         sb_desc.axis = unbound_widgets::ScrollAxis::Vertical;
                         sb_desc.z = desc.z.saturating_add(5);
-                        let thumb_key = entry.key ^ (1 << 63);
+                        let v_thumb = unbound_widgets::scrollbar_thumb_node(
+                            entry.key,
+                            unbound_widgets::ScrollbarAxis::Vertical,
+                        );
+                        let v_track = unbound_widgets::scrollbar_track_node(
+                            entry.key,
+                            unbound_widgets::ScrollbarAxis::Vertical,
+                        );
+                        let pointer_on_tree_bar = sb_desc
+                            .scrollbar_desc(Vec2::ZERO, unbound_widgets::ScrollbarAxis::Vertical)
+                            .track_rect()
+                            .contains_point(self.ctx.pointer);
+                        let tree_bar_pressed = self.ctx.pressed == Some(v_thumb)
+                            || self.ctx.pressed == Some(v_track);
                         let tree_hovered = any_row_hovered
                             || self.ctx.hovered == Some(entry.key)
-                            || self.ctx.hovered == Some(thumb_key)
-                            || self.ctx.pressed == Some(thumb_key);
+                            || self.ctx.hovered == Some(v_thumb)
+                            || self.ctx.hovered == Some(v_track)
+                            || pointer_on_tree_bar
+                            || tree_bar_pressed;
                         let sb_state = {
                             let mut store = self.widget_state.borrow_mut();
                             let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
@@ -11941,7 +11956,7 @@ impl<A: Application> AppRuntime<A> {
                             st.clone()
                         };
                         let sb_control = ControlState {
-                            phase: if self.ctx.pressed == Some(thumb_key) {
+                            phase: if tree_bar_pressed || sb_state.dragging().is_some() {
                                 unbound_widgets::PointerPhase::Pressed
                             } else if tree_hovered {
                                 unbound_widgets::PointerPhase::Hovered
@@ -13054,11 +13069,40 @@ impl<A: Application> AppRuntime<A> {
                     .with_layer(sv_layer)
                     .with_synthesize_scrollbar(false);
                     self.scroll_areas.push(sv_area);
+                    let sb_axis = if *vertical {
+                        unbound_widgets::ScrollbarAxis::Vertical
+                    } else {
+                        unbound_widgets::ScrollbarAxis::Horizontal
+                    };
+                    let sb_thumb = unbound_widgets::scrollbar_thumb_node(*scroll_key, sb_axis);
+                    let sb_track = unbound_widgets::scrollbar_track_node(*scroll_key, sb_axis);
+                    let pointer_on_bar = scroll_desc
+                        .scrollbar_desc(scroll_state.offset(), sb_axis)
+                        .track_rect()
+                        .contains_point(self.ctx.pointer);
+                    let sb_pressed = self.ctx.pressed == Some(sb_thumb)
+                        || self.ctx.pressed == Some(sb_track)
+                        || scroll_state.dragging() == Some(sb_axis);
+                    let sb_hovered = self.ctx.hovered == Some(sb_thumb)
+                        || self.ctx.hovered == Some(sb_track)
+                        || pointer_on_bar;
+                    let sb_control = ControlState {
+                        phase: if sb_pressed {
+                            unbound_widgets::PointerPhase::Pressed
+                        } else if sb_hovered {
+                            unbound_widgets::PointerPhase::Hovered
+                        } else {
+                            unbound_widgets::PointerPhase::Idle
+                        },
+                        focused: state.focused,
+                        disabled: state.disabled,
+                        selected: state.selected,
+                    };
                     let mut sv_out = unbound_widgets::emit_scroll_view(
                         *scroll_key,
                         &scroll_desc,
                         &scroll_state,
-                        state,
+                        sb_control,
                     );
                     if i32::from(entry.z_base) >= PORTAL_Z_BASE {
                         // `scroll_desc.z` 已加上 `entry.z_base`，此处仅提升命中层至 PORTAL_LAYER，
@@ -18641,5 +18685,102 @@ mod tests {
             .map(|s| s.offset().y)
             .unwrap_or(0.0);
         assert!((jumped - 900.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn scroll_view_scrollbar_expands_on_hover_and_collapses_on_leave() {
+        const SCROLL_KEY: u64 = 0x5C01_1B4A;
+
+        #[derive(Default)]
+        struct HoverBarApp;
+
+        impl Application for HoverBarApp {
+            type State = ();
+
+            fn view(&self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+                view.scroll_view(SCROLL_KEY, true, |sc| {
+                    sc.container(
+                        0x5C01_1B4B,
+                        RawNodeDesc::container()
+                            .width(Dim::px(400.0))
+                            .height(Dim::px(1500.0)),
+                        |_| {},
+                    );
+                });
+            }
+
+            fn reduce(&mut self, _state: &mut Self::State, _event: AppEvent, _ctx: &mut UiContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+
+        let mut rt = AppRuntime::new(HoverBarApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        let bar_primitives = |rt: &AppRuntime<HoverBarApp>| -> Vec<unbound_gpu::GpuPrimitiveInstance> {
+            rt.previous_primitives
+                .iter()
+                .copied()
+                .filter(|p| p.size[1] > 10.0 && p.pos[0] >= 380.0)
+                .collect()
+        };
+
+        // 1. 初始未悬停：滑块应保持 2px 静止态，轨道胶囊透明
+        let idle = bar_primitives(&rt);
+        assert!(
+            idle.len() >= 2,
+            "滚动条应发射轨道胶囊与滑块两个图元，实际={}",
+            idle.len()
+        );
+        let idle_track = idle[0];
+        let idle_thumb = idle[1];
+        assert!(
+            (idle_thumb.size[0] - unbound_widgets::SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.25,
+            "未悬停时滑块应为 2px 静止宽，实际={}",
+            idle_thumb.size[0]
+        );
+        assert!(
+            idle_track.opacity() < 0.01,
+            "未悬停时轨道胶囊应透明，实际 opacity={}",
+            idle_track.opacity()
+        );
+
+        // 2. 鼠标悬停到滚动条轨道/滑块上（不按下拖拽）：必须立即展开为 6px 滑块与半透明轨道胶囊
+        let hover_pos = Vec2::new(
+            idle_track.pos[0] + idle_track.size[0] * 0.5,
+            idle_thumb.pos[1] + idle_thumb.size[1] * 0.5,
+        );
+        let _ = rt.pointer_move(hover_pos);
+        let _ = rt.frame(0.016);
+        let hovered = bar_primitives(&rt);
+        assert!(hovered.len() >= 2);
+        let hovered_track = hovered[0];
+        let hovered_thumb = hovered[1];
+        assert!(
+            (hovered_thumb.size[0] - unbound_widgets::SCROLLBAR_THUMB_WIDTH).abs() < 0.25,
+            "悬停滚动条时滑块必须展开为 6px，实际={}",
+            hovered_thumb.size[0]
+        );
+        assert!(
+            hovered_track.opacity() > 0.05,
+            "悬停滚动条时轨道胶囊必须显现，实际 opacity={}",
+            hovered_track.opacity()
+        );
+
+        // 3. 鼠标移离滚动条：必须收起回 2px 静止态
+        let _ = rt.pointer_move(Vec2::new(100.0, 100.0));
+        let _ = rt.frame(0.032);
+        let left = bar_primitives(&rt);
+        assert!(left.len() >= 2);
+        assert!(
+            (left[1].size[0] - unbound_widgets::SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.25,
+            "离开滚动条后滑块应收起回 2px，实际={}",
+            left[1].size[0]
+        );
+        assert!(
+            left[0].opacity() < 0.01,
+            "离开滚动条后轨道胶囊应恢复透明，实际 opacity={}",
+            left[0].opacity()
+        );
     }
 }
