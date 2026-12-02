@@ -87,6 +87,7 @@ pub mod state_store;
 pub mod testing;
 pub mod theme_driver;
 pub mod tray;
+pub mod tray_menu_host;
 pub mod video;
 pub mod window_content_overlay;
 pub mod window_runner;
@@ -154,7 +155,13 @@ pub use testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use theme_driver::{
     make_theme_snapshot_key, ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver,
 };
-pub use tray::ManagedTrayHost;
+pub use tray::{
+    build_tray_menu_tree, compute_tray_menu_popup_rect, ManagedTrayHost, TrayCustomMenuHost,
+    TrayCustomMenuPresentResult, TrayCustomMenuRequest, TrayMappedMenu, TrayMenuAnchor,
+    TrayMenuClaimState, TrayMenuDispatchKind, TrayMenuPresentationOutcome,
+    TrayMenuPresentationPolicy, TrayMenuRenderFrame, TrayMenuRequestId,
+    DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
+};
 pub use unbound_abi::{FillColor, NodeCursorIcon};
 pub use unbound_input::CustomCursorId;
 pub use unbound_widgets::{
@@ -2103,6 +2110,80 @@ impl AppContext {
     #[must_use]
     pub fn tray_active_count(&self) -> usize {
         self.tray_host.borrow().active_count()
+    }
+
+    /// 更新指定托盘实例的上下文菜单呈现策略。
+    pub fn set_menu_presentation_policy(
+        &self,
+        id: unbound_platform::TrayId,
+        policy: TrayMenuPresentationPolicy,
+    ) -> bool {
+        self.tray_host
+            .borrow()
+            .set_menu_presentation_policy(id, policy)
+    }
+
+    /// 更新指定托盘实例的自定义菜单认领超时时间（毫秒）。
+    pub fn set_custom_menu_timeout_ms(
+        &self,
+        id: unbound_platform::TrayId,
+        timeout_ms: u64,
+    ) -> bool {
+        self.tray_host
+            .borrow()
+            .set_custom_menu_timeout_ms(id, timeout_ms)
+    }
+
+    /// 返回当前底层托盘后端是否支持自定义上下文菜单渲染。
+    #[must_use]
+    pub fn supports_custom_menu(&self) -> bool {
+        self.tray_host.borrow().supports_custom_menu()
+    }
+
+    /// 排空底层托盘后端积累的全部自定义上下文菜单弹出请求。
+    #[must_use]
+    pub fn drain_custom_menu_requests(&self) -> Vec<TrayCustomMenuRequest> {
+        self.tray_host.borrow().drain_custom_menu_requests()
+    }
+
+    /// 宿主认领指定票据的自定义菜单弹出请求，阻止原生菜单超时回退。
+    pub fn claim_custom_menu(
+        &self,
+        id: unbound_platform::TrayId,
+        request_id: TrayMenuRequestId,
+    ) -> bool {
+        self.tray_host.borrow().claim_custom_menu(id, request_id)
+    }
+
+    /// 宿主主动退回指定票据的自定义菜单请求，立即触发原生菜单回退。
+    pub fn reject_custom_menu(
+        &self,
+        id: unbound_platform::TrayId,
+        request_id: TrayMenuRequestId,
+    ) -> bool {
+        self.tray_host.borrow().reject_custom_menu(id, request_id)
+    }
+
+    /// 将自定义菜单内选中的菜单项命令回传至托盘后端派发。
+    pub fn dispatch_custom_menu_command(
+        &self,
+        id: unbound_platform::TrayId,
+        menu_id: unbound_platform::TrayMenuId,
+    ) -> bool {
+        self.tray_host
+            .borrow()
+            .dispatch_custom_menu_command(id, menu_id)
+    }
+
+    /// 返回最近一次托盘上下文菜单呈现的结果记录。
+    #[must_use]
+    pub fn last_presentation_outcome(&self) -> Option<TrayMenuPresentationOutcome> {
+        self.tray_host.borrow().last_presentation_outcome()
+    }
+
+    /// 记录最近一次托盘上下文菜单呈现的结果。
+    pub fn record_presentation_outcome(&self, outcome: TrayMenuPresentationOutcome) {
+        self.tray_host.borrow().record_presentation_outcome(outcome);
     }
 
     /// 设置声明式窗口关闭策略（默认 [`WindowClosePolicy::ExitOnLastWindow`]）。
@@ -7577,10 +7658,102 @@ impl<A: Application> AppRuntime<A> {
         self.tray_host.borrow()
     }
 
+    /// 克隆托管托盘宿主的共享引用句柄，便于与文本引擎可变借用分离。
+    #[must_use]
+    pub(crate) fn tray_host_handle(&self) -> Rc<RefCell<ManagedTrayHost>> {
+        Rc::clone(&self.tray_host)
+    }
+
     /// 可变借用托管系统托盘宿主。
     #[must_use]
     pub fn tray_host_mut(&self) -> RefMut<'_, ManagedTrayHost> {
         self.tray_host.borrow_mut()
+    }
+
+    /// 更新指定托盘实例的上下文菜单呈现策略。
+    pub fn set_menu_presentation_policy(
+        &self,
+        id: unbound_platform::TrayId,
+        policy: TrayMenuPresentationPolicy,
+    ) -> bool {
+        self.tray_host
+            .borrow()
+            .set_menu_presentation_policy(id, policy)
+    }
+
+    /// 更新指定托盘实例的自定义菜单认领超时时间（毫秒）。
+    pub fn set_custom_menu_timeout_ms(
+        &self,
+        id: unbound_platform::TrayId,
+        timeout_ms: u64,
+    ) -> bool {
+        self.tray_host
+            .borrow()
+            .set_custom_menu_timeout_ms(id, timeout_ms)
+    }
+
+    /// 返回当前底层托盘后端是否支持自定义上下文菜单渲染。
+    #[must_use]
+    pub fn supports_custom_menu(&self) -> bool {
+        self.tray_host.borrow().supports_custom_menu()
+    }
+
+    /// 排空底层托盘后端积累的全部自定义上下文菜单弹出请求。
+    #[must_use]
+    pub fn drain_custom_menu_requests(&self) -> Vec<TrayCustomMenuRequest> {
+        self.tray_host.borrow().drain_custom_menu_requests()
+    }
+
+    /// 宿主认领指定票据的自定义菜单弹出请求，阻止原生菜单超时回退。
+    pub fn claim_custom_menu(
+        &self,
+        id: unbound_platform::TrayId,
+        request_id: TrayMenuRequestId,
+    ) -> bool {
+        self.tray_host.borrow().claim_custom_menu(id, request_id)
+    }
+
+    /// 宿主主动退回指定票据的自定义菜单请求，立即触发原生菜单回退。
+    pub fn reject_custom_menu(
+        &self,
+        id: unbound_platform::TrayId,
+        request_id: TrayMenuRequestId,
+    ) -> bool {
+        self.tray_host.borrow().reject_custom_menu(id, request_id)
+    }
+
+    /// 将自定义菜单内选中的菜单项命令回传至托盘后端派发。
+    pub fn dispatch_custom_menu_command(
+        &self,
+        id: unbound_platform::TrayId,
+        menu_id: unbound_platform::TrayMenuId,
+    ) -> bool {
+        self.tray_host
+            .borrow()
+            .dispatch_custom_menu_command(id, menu_id)
+    }
+
+    /// 返回最近一次托盘上下文菜单呈现的结果记录。
+    #[must_use]
+    pub fn last_presentation_outcome(&self) -> Option<TrayMenuPresentationOutcome> {
+        self.tray_host.borrow().last_presentation_outcome()
+    }
+
+    /// 记录最近一次托盘上下文菜单呈现的结果。
+    pub fn record_presentation_outcome(&self, outcome: TrayMenuPresentationOutcome) {
+        self.tray_host.borrow().record_presentation_outcome(outcome);
+    }
+
+    /// 供窗口运行器在自绘托盘菜单等轻量浮层中复用共享文本排版引擎与字形缓存。
+    pub(crate) fn text_engine_and_glyph_cache_mut(
+        &mut self,
+    ) -> (&mut TextEngine, &mut GlyphCache, u64) {
+        self.frame_count = self.frame_count.wrapping_add(1);
+        (
+            &mut self.text_engine,
+            &mut self.glyph_cache,
+            self.frame_count,
+        )
     }
 
     /// 可变快捷键映射表。

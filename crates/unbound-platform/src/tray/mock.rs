@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use super::menu::{select_active_menu, TrayMenuDiff, TrayMenuModel, TrayMenuTracker};
 use super::model::{
-    resolve_activation_event, RescueCallback, TrayActivationPolicy, TrayConfig, TrayEvent,
-    TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuId, TrayStatus, TrayThemeMode, TrayWaker,
+    decide_menu_dispatch, resolve_activation_event, RescueCallback, TrayActivationPolicy,
+    TrayConfig, TrayCustomMenuRequest, TrayEvent, TrayHeartbeatState, TrayIconSource, TrayId,
+    TrayMenuAnchor, TrayMenuClaimState, TrayMenuClaimTracker, TrayMenuDispatchKind, TrayMenuId,
+    TrayMenuPresentationPolicy, TrayMenuRequestId, TrayStatus, TrayThemeMode, TrayWaker,
 };
 use super::{TrayBackend, TrayNotificationSeverity};
 
@@ -55,6 +57,18 @@ pub struct MockTraySnapshot {
     pub heartbeat_stalled: bool,
     /// 累计收到主线程心跳上报次数。
     pub heartbeat_count: u64,
+    /// 当前上下文菜单呈现策略。
+    pub menu_presentation_policy: TrayMenuPresentationPolicy,
+    /// 当前自定义菜单认领超时时间（毫秒）。
+    pub custom_menu_timeout_ms: u64,
+    /// 当前自定义菜单票据认领状态。
+    pub claim_state: TrayMenuClaimState,
+    /// 累计回退或直弹原生常规菜单的次数。
+    pub native_normal_fallback_count: u64,
+    /// 累计 0ms 短路直弹原生急救菜单的次数。
+    pub native_rescue_count: u64,
+    /// 累计宿主成功认领自定义菜单的次数。
+    pub custom_claimed_count: u64,
 }
 
 struct MockTrayInstance {
@@ -68,12 +82,19 @@ struct MockTrayInstance {
     theme: TrayThemeMode,
     heartbeat: TrayHeartbeatState,
     heartbeat_count: u64,
+    menu_presentation_policy: TrayMenuPresentationPolicy,
+    custom_menu_timeout_ms: u64,
+    claim_tracker: TrayMenuClaimTracker,
+    native_normal_fallback_count: u64,
+    native_rescue_count: u64,
+    custom_claimed_count: u64,
 }
 
 #[derive(Default)]
 struct MockTrayState {
     instances: BTreeMap<TrayId, MockTrayInstance>,
     events: VecDeque<TrayEvent>,
+    custom_menu_requests: VecDeque<TrayCustomMenuRequest>,
     notifications: Vec<MockTrayNotification>,
     now_ms: u64,
 }
@@ -81,6 +102,7 @@ struct MockTrayState {
 struct MockTrayInner {
     next_id: AtomicU64,
     supports_separate_activate: AtomicBool,
+    supports_custom_menu: AtomicBool,
     wake_count: AtomicUsize,
     state: Mutex<MockTrayState>,
     waker: Mutex<Option<TrayWaker>>,
@@ -117,6 +139,7 @@ impl MockTrayBackend {
             inner: Arc::new(MockTrayInner {
                 next_id: AtomicU64::new(1),
                 supports_separate_activate: AtomicBool::new(true),
+                supports_custom_menu: AtomicBool::new(true),
                 wake_count: AtomicUsize::new(0),
                 state: Mutex::new(MockTrayState::default()),
                 waker: Mutex::new(None),
@@ -130,6 +153,15 @@ impl MockTrayBackend {
     pub fn with_separate_activate(self, supported: bool) -> Self {
         self.inner
             .supports_separate_activate
+            .store(supported, Ordering::Release);
+        self
+    }
+
+    /// 配置该模拟后端是否支持自定义上下文菜单渲染（默认 `true`）。
+    #[must_use]
+    pub fn with_custom_menu_support(self, supported: bool) -> Self {
+        self.inner
+            .supports_custom_menu
             .store(supported, Ordering::Release);
         self
     }
@@ -220,11 +252,87 @@ impl MockTrayBackend {
         reattached
     }
 
+    /// 模拟用户触发指定托盘实例的上下文菜单，并按三态分流规则更新状态。
+    ///
+    /// - 心跳停滞且急救菜单非空：0ms 计入 `native_rescue_count`；
+    /// - 有效策略为 `NativeOnly`：计入 `native_normal_fallback_count`；
+    /// - 有效策略为 `CustomWithNativeFallback`：签发票据、推入自定义菜单请求队列并唤醒 waker。
+    pub fn simulate_context_menu(
+        &self,
+        id: TrayId,
+        anchor: TrayMenuAnchor,
+    ) -> Option<TrayMenuDispatchKind> {
+        let supports_custom = self.inner.supports_custom_menu.load(Ordering::Acquire);
+        let (kind, should_wake) = {
+            let mut state = self.lock_state();
+            let now_ms = state.now_ms;
+            let inst = state.instances.get_mut(&id)?;
+            let stalled = inst.heartbeat.is_stalled(now_ms);
+            let normal_empty = inst.menu_tracker.current().is_empty();
+            let rescue_empty = inst.rescue_menu_tracker.current().is_empty();
+            let kind = decide_menu_dispatch(
+                stalled,
+                inst.menu_presentation_policy,
+                supports_custom,
+                normal_empty,
+                rescue_empty,
+            );
+            match kind {
+                TrayMenuDispatchKind::ImmediateNativeRescue => {
+                    inst.claim_tracker.cancel_pending();
+                    inst.native_rescue_count = inst.native_rescue_count.saturating_add(1);
+                    (kind, false)
+                }
+                TrayMenuDispatchKind::ImmediateNativeNormal => {
+                    inst.claim_tracker.cancel_pending();
+                    inst.native_normal_fallback_count =
+                        inst.native_normal_fallback_count.saturating_add(1);
+                    (kind, false)
+                }
+                TrayMenuDispatchKind::RequestCustom => {
+                    let request_id = inst
+                        .claim_tracker
+                        .begin_request(now_ms, inst.custom_menu_timeout_ms);
+                    let request = TrayCustomMenuRequest {
+                        tray_id: id,
+                        request_id,
+                        anchor,
+                        menu: inst.menu_tracker.current().clone(),
+                        theme: inst.theme,
+                    };
+                    state.custom_menu_requests.push_back(request);
+                    (kind, true)
+                }
+                TrayMenuDispatchKind::Empty => (kind, false),
+            }
+        };
+        if should_wake {
+            self.notify_waker();
+        }
+        Some(kind)
+    }
+
     /// 推进模拟后端的虚拟心跳时钟（毫秒），返回推进后的当前时间戳。
     pub fn advance_heartbeat_ms(&self, delta_ms: u64) -> u64 {
         let mut state = self.lock_state();
         state.now_ms = state.now_ms.saturating_add(delta_ms);
         state.now_ms
+    }
+
+    /// 推进模拟后端虚拟时钟（毫秒），自动将所有到期 `Pending` 票据切为 `FallbackToNative` 并递增回退计数。
+    pub fn advance_claim_clock_ms(&self, delta_ms: u64) -> Vec<(TrayId, TrayMenuRequestId)> {
+        let mut state = self.lock_state();
+        state.now_ms = state.now_ms.saturating_add(delta_ms);
+        let now_ms = state.now_ms;
+        let mut expired = Vec::new();
+        for (&id, inst) in &mut state.instances {
+            if let Some(request_id) = inst.claim_tracker.expire_any_due(now_ms) {
+                inst.native_normal_fallback_count =
+                    inst.native_normal_fallback_count.saturating_add(1);
+                expired.push((id, request_id));
+            }
+        }
+        expired
     }
 
     /// 返回指定托盘实例当前应当展示的菜单树（停滞时自动切换急救菜单）。
@@ -270,6 +378,12 @@ impl MockTrayBackend {
             heartbeat_timeout_ms: inst.heartbeat.timeout_ms(),
             heartbeat_stalled: inst.heartbeat.is_stalled(state.now_ms),
             heartbeat_count: inst.heartbeat_count,
+            menu_presentation_policy: inst.menu_presentation_policy,
+            custom_menu_timeout_ms: inst.custom_menu_timeout_ms,
+            claim_state: inst.claim_tracker.state(),
+            native_normal_fallback_count: inst.native_normal_fallback_count,
+            native_rescue_count: inst.native_rescue_count,
+            custom_claimed_count: inst.custom_claimed_count,
         })
     }
 
@@ -320,6 +434,12 @@ impl TrayBackend for MockTrayBackend {
                 theme: config.theme,
                 heartbeat: TrayHeartbeatState::new(config.heartbeat_timeout_ms),
                 heartbeat_count: 0,
+                menu_presentation_policy: config.menu_presentation_policy,
+                custom_menu_timeout_ms: config.custom_menu_timeout_ms,
+                claim_tracker: TrayMenuClaimTracker::new(),
+                native_normal_fallback_count: 0,
+                native_rescue_count: 0,
+                custom_claimed_count: 0,
             },
         );
         Ok(id)
@@ -328,7 +448,11 @@ impl TrayBackend for MockTrayBackend {
     fn destroy(&self, id: TrayId) -> bool {
         let removed = {
             let mut state = self.lock_state();
-            state.instances.remove(&id).is_some()
+            let removed = state.instances.remove(&id).is_some();
+            if removed {
+                state.custom_menu_requests.retain(|req| req.tray_id != id);
+            }
+            removed
         };
         if removed {
             let mut callbacks = self
@@ -504,5 +628,66 @@ impl TrayBackend for MockTrayBackend {
         self.inner
             .supports_separate_activate
             .load(Ordering::Acquire)
+    }
+
+    fn supports_custom_menu(&self) -> bool {
+        self.inner.supports_custom_menu.load(Ordering::Acquire)
+    }
+
+    fn set_menu_presentation_policy(&self, id: TrayId, policy: TrayMenuPresentationPolicy) -> bool {
+        let mut state = self.lock_state();
+        let Some(inst) = state.instances.get_mut(&id) else {
+            return false;
+        };
+        inst.menu_presentation_policy = policy;
+        true
+    }
+
+    fn set_custom_menu_timeout_ms(&self, id: TrayId, timeout_ms: u64) -> bool {
+        let mut state = self.lock_state();
+        let Some(inst) = state.instances.get_mut(&id) else {
+            return false;
+        };
+        inst.custom_menu_timeout_ms = timeout_ms;
+        true
+    }
+
+    fn drain_custom_menu_requests(&self) -> Vec<TrayCustomMenuRequest> {
+        let mut state = self.lock_state();
+        state.custom_menu_requests.drain(..).collect()
+    }
+
+    fn claim_custom_menu(&self, id: TrayId, request_id: TrayMenuRequestId) -> bool {
+        let mut state = self.lock_state();
+        let Some(inst) = state.instances.get_mut(&id) else {
+            return false;
+        };
+        if inst.claim_tracker.claim(request_id) {
+            inst.custom_claimed_count = inst.custom_claimed_count.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn reject_custom_menu(&self, id: TrayId, request_id: TrayMenuRequestId) -> bool {
+        let mut state = self.lock_state();
+        let Some(inst) = state.instances.get_mut(&id) else {
+            return false;
+        };
+        if inst.claim_tracker.reject(request_id) {
+            inst.native_normal_fallback_count = inst.native_normal_fallback_count.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn dispatch_custom_menu_command(&self, id: TrayId, menu_id: TrayMenuId) -> bool {
+        if !self.lock_state().instances.contains_key(&id) {
+            return false;
+        }
+        let _ = self.simulate_menu_command(id, menu_id);
+        true
     }
 }

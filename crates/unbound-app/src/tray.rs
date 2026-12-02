@@ -1,6 +1,7 @@
 //! lang-allow: 中文注释与文档
-//! `unbound-app` 托管系统托盘宿主层：管理多实例 RAII 托盘句柄、主题同步、心跳上报与事件排空。
+//! `unbound-app` 托管系统托盘宿主层：管理多实例 RAII 托盘句柄、主题同步、心跳上报、事件排空与双模菜单认领。
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -9,7 +10,16 @@ use unbound_platform::{
     TrayIconSource, TrayId, TrayMenuDiff, TrayMenuId, TrayMenuModel, TrayNotificationSeverity,
     TrayStatus, TrayThemeMode, TrayWaker,
 };
+pub use unbound_platform::{
+    TrayCustomMenuRequest, TrayMenuAnchor, TrayMenuClaimState, TrayMenuDispatchKind,
+    TrayMenuPresentationPolicy, TrayMenuRequestId, DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
+};
 use unbound_theme::ThemeKind;
+
+pub use crate::tray_menu_host::{
+    build_tray_menu_tree, compute_tray_menu_popup_rect, TrayCustomMenuHost,
+    TrayCustomMenuPresentResult, TrayMappedMenu, TrayMenuPresentationOutcome, TrayMenuRenderFrame,
+};
 
 /// 应用层托管系统托盘宿主：按 [`TrayId`] 索引管理多个存活的 [`TrayHandle`]，
 /// 并在宿主销毁或显式卸载时通过 RAII `Drop` 自动注销全部系统托盘实例。
@@ -17,6 +27,7 @@ pub struct ManagedTrayHost {
     backend: Arc<dyn TrayBackend>,
     waker: Option<TrayWaker>,
     handles: BTreeMap<TrayId, TrayHandle>,
+    last_presentation_outcome: Cell<Option<TrayMenuPresentationOutcome>>,
 }
 
 impl core::fmt::Debug for ManagedTrayHost {
@@ -24,6 +35,10 @@ impl core::fmt::Debug for ManagedTrayHost {
         f.debug_struct("ManagedTrayHost")
             .field("backend", &self.backend.name())
             .field("active_count", &self.handles.len())
+            .field(
+                "last_presentation_outcome",
+                &self.last_presentation_outcome.get(),
+            )
             .finish()
     }
 }
@@ -48,12 +63,14 @@ impl ManagedTrayHost {
             backend,
             waker: None,
             handles: BTreeMap::new(),
+            last_presentation_outcome: Cell::new(None),
         }
     }
 
     /// 切换底层托盘后端（会先安全注销旧后端上的全部存活实例，并把当前 waker 安装到新后端）。
     pub fn set_backend(&mut self, backend: Arc<dyn TrayBackend>) {
         self.handles.clear();
+        self.last_presentation_outcome.set(None);
         backend.set_waker(self.waker.clone());
         self.backend = backend;
     }
@@ -132,6 +149,62 @@ impl ManagedTrayHost {
         self.handles
             .get(&id)
             .is_some_and(|handle| handle.set_theme(theme))
+    }
+
+    /// 更新指定托盘实例的上下文菜单呈现策略。
+    pub fn set_menu_presentation_policy(
+        &self,
+        id: TrayId,
+        policy: TrayMenuPresentationPolicy,
+    ) -> bool {
+        self.handles
+            .get(&id)
+            .is_some_and(|handle| handle.set_menu_presentation_policy(policy))
+    }
+
+    /// 更新指定托盘实例的自定义菜单认领超时时间（毫秒）。
+    pub fn set_custom_menu_timeout_ms(&self, id: TrayId, timeout_ms: u64) -> bool {
+        self.handles
+            .get(&id)
+            .is_some_and(|handle| handle.set_custom_menu_timeout_ms(timeout_ms))
+    }
+
+    /// 返回当前底层托盘后端是否支持自定义上下文菜单渲染。
+    #[must_use]
+    pub fn supports_custom_menu(&self) -> bool {
+        self.backend.supports_custom_menu()
+    }
+
+    /// 排空底层托盘后端积累的全部自定义上下文菜单弹出请求。
+    #[must_use]
+    pub fn drain_custom_menu_requests(&self) -> Vec<TrayCustomMenuRequest> {
+        self.backend.drain_custom_menu_requests()
+    }
+
+    /// 宿主认领指定票据的自定义菜单弹出请求，阻止原生菜单超时回退。
+    pub fn claim_custom_menu(&self, id: TrayId, request_id: TrayMenuRequestId) -> bool {
+        self.backend.claim_custom_menu(id, request_id)
+    }
+
+    /// 宿主主动退回指定票据的自定义菜单请求，立即触发原生菜单回退。
+    pub fn reject_custom_menu(&self, id: TrayId, request_id: TrayMenuRequestId) -> bool {
+        self.backend.reject_custom_menu(id, request_id)
+    }
+
+    /// 将自定义菜单内选中的菜单项命令回传至托盘后端派发。
+    pub fn dispatch_custom_menu_command(&self, id: TrayId, menu_id: TrayMenuId) -> bool {
+        self.backend.dispatch_custom_menu_command(id, menu_id)
+    }
+
+    /// 返回最近一次托盘上下文菜单呈现的结果记录。
+    #[must_use]
+    pub fn last_presentation_outcome(&self) -> Option<TrayMenuPresentationOutcome> {
+        self.last_presentation_outcome.get()
+    }
+
+    /// 记录最近一次托盘上下文菜单呈现的结果。
+    pub fn record_presentation_outcome(&self, outcome: TrayMenuPresentationOutcome) {
+        self.last_presentation_outcome.set(Some(outcome));
     }
 
     /// 为指定托盘实例注册无需经过 GUI 主线程的同步急救回调。

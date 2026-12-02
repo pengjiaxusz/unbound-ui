@@ -3592,6 +3592,7 @@ impl GalleryApp {
                         TRAY_PART_HIDE_WINDOW, TRAY_PART_SEND_NOTIFICATION,
                         TRAY_PART_TOGGLE_CHECK_ITEM, TRAY_PART_TOGGLE_CLOSE_POLICY,
                         TRAY_PART_TOGGLE_DYNAMIC_ITEM, TRAY_PART_TOGGLE_HEARTBEAT_STALL,
+                        TRAY_PART_TOGGLE_MENU_MODE,
                     };
                     match part {
                         TRAY_PART_CYCLE_TOOLTIP => {
@@ -3661,6 +3662,14 @@ impl GalleryApp {
                         }
                         TRAY_PART_HIDE_WINDOW => {
                             self.state.tray.pending_hide_window = true;
+                            self.state.bump();
+                        }
+                        TRAY_PART_TOGGLE_MENU_MODE => {
+                            self.state.tray.toggle_menu_presentation_policy();
+                            let policy_label = self.state.tray.menu_presentation_policy_label();
+                            self.state
+                                .tray
+                                .push_log(format!("Console: menu_mode -> {policy_label}"));
                             self.state.bump();
                         }
                         _ => {}

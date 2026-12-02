@@ -9,11 +9,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use unbound_app::prelude::{
-    decide_window_close, should_exit_windowless, AppContext, AppEvent, AppRuntime, AppWaker,
-    Application, CloseAction, DirtyFlags, EventOutcome, MockTrayBackend, MultiWindowCoordinator,
-    RenderThrottleState, ThemeKind, TrayActivationPolicy, TrayConfig, TrayEvent, TrayIconSource,
-    TrayId, TrayMenuId, TrayMenuModel, TrayMenuNode, TrayNotificationSeverity, TrayStatus,
-    TrayThemeMode, Vec2, ViewBuilder, WindowClosePolicy, WindowConfig, WindowId, WindowedRunner,
+    compute_tray_menu_popup_rect, decide_window_close, should_exit_windowless, AppContext,
+    AppEvent, AppRuntime, AppWaker, Application, CloseAction, ContextKey, DirtyFlags, EventOutcome,
+    MockTrayBackend, MultiWindowCoordinator, RenderThrottleState, ScreenRect, ThemeKind,
+    TrayActivationPolicy, TrayConfig, TrayCustomMenuPresentResult, TrayEvent, TrayIconSource,
+    TrayId, TrayMenuAnchor, TrayMenuClaimState, TrayMenuDispatchKind, TrayMenuId, TrayMenuModel,
+    TrayMenuNode, TrayMenuPresentationOutcome, TrayNotificationSeverity, TrayStatus, TrayThemeMode,
+    Vec2, ViewBuilder, WindowClosePolicy, WindowConfig, WindowId, WindowedRunner,
+    DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
 };
 use unbound_platform::{Extent, PlatformState, PresentWaitPolicy};
 
@@ -599,4 +602,390 @@ fn stalled_main_thread_triggers_lock_free_rescue_callback_without_main_loop() {
     assert_eq!(rescue_hits.load(Ordering::SeqCst), 1);
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
     assert!(runtime.state().received_events.is_empty());
+}
+
+#[test]
+fn custom_tray_menu_claim_keyboard_and_pointer_submenu_dispatch() {
+    let backend = MockTrayBackend::new();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let config = WindowConfig::default().with_title("Custom Tray Menu Runner");
+
+    let mut runner = WindowedRunner::with_tray_backend(
+        ResidencyTestApp::new(WindowClosePolicy::HideToTray, true, CustomCloseMode::Cancel),
+        &config,
+        Arc::new(backend.clone()),
+    );
+    runner
+        .runtime_mut()
+        .set_waker(Arc::new(CountingWaker(Arc::clone(&wakes))));
+
+    let tray_id = runner
+        .runtime()
+        .state()
+        .tray_id
+        .expect("tray mounted in init");
+
+    // 提交包含子菜单、勾选、单选与分隔线的声明式菜单树。
+    let rich_menu = TrayMenuModel::new(vec![
+        TrayMenuNode::action(1, "Show Window").with_shortcut_hint("Ctrl+Shift+S"),
+        TrayMenuNode::check_item(2, "Auto Sync", true),
+        TrayMenuNode::separator(),
+        TrayMenuNode::submenu(
+            10,
+            "Theme",
+            vec![
+                TrayMenuNode::radio_item(11, "Light", "theme", false),
+                TrayMenuNode::radio_item(12, "Dark", "theme", true),
+            ],
+        ),
+        TrayMenuNode::action(99, "Quit"),
+    ]);
+    assert!(runner
+        .runtime()
+        .context()
+        .tray_set_menu(tray_id, rich_menu)
+        .is_some());
+
+    // 1. 正常右键触发自定义菜单请求 -> 认领成功 -> 打开自绘菜单 -> 键盘导航进入子菜单并回车派发命令 12。
+    let anchor = TrayMenuAnchor::new((1820, 1020))
+        .with_icon_rect(ScreenRect::new(1800, 1044, 32, 32))
+        .with_work_area(ScreenRect::new(0, 0, 1920, 1040))
+        .with_scale_factor(1.0);
+    assert_eq!(
+        backend.simulate_context_menu(tray_id, anchor),
+        Some(TrayMenuDispatchKind::RequestCustom)
+    );
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+
+    let results = runner.step_custom_tray_menu_headless(true);
+    assert_eq!(results.len(), 1);
+    assert!(matches!(
+        results[0],
+        TrayCustomMenuPresentResult::PresentedCustom { .. }
+    ));
+    assert!(runner.tray_menu_host().is_open());
+    assert_eq!(
+        runner.runtime().last_presentation_outcome(),
+        Some(TrayMenuPresentationOutcome::Custom)
+    );
+    let snap = backend.snapshot(tray_id).expect("claimed snap");
+    assert_eq!(snap.custom_claimed_count, 1);
+    assert!(matches!(
+        snap.claim_state,
+        TrayMenuClaimState::ClaimedByCustom(_)
+    ));
+
+    // Down(0: Show) -> Down(1: Auto Sync) -> Down(3: Theme, 自动跳过分隔线 2) -> Right(进入子菜单 0: Light) -> Down(1: Dark) -> Enter。
+    assert_eq!(runner.handle_tray_menu_key_headless(ContextKey::Down), None);
+    assert_eq!(runner.handle_tray_menu_key_headless(ContextKey::Down), None);
+    assert_eq!(runner.handle_tray_menu_key_headless(ContextKey::Down), None);
+    assert_eq!(
+        runner.handle_tray_menu_key_headless(ContextKey::Right),
+        None
+    );
+    assert_eq!(runner.handle_tray_menu_key_headless(ContextKey::Down), None);
+    assert_eq!(
+        runner.handle_tray_menu_key_headless(ContextKey::Enter),
+        Some(TrayMenuId(12))
+    );
+    assert!(!runner.tray_menu_host().is_open());
+
+    let _ = runner.runtime_mut().drain_tray_events();
+    assert_eq!(
+        runner.runtime().state().received_tray_events.last(),
+        Some(&TrayEvent::MenuCommand {
+            id: tray_id,
+            menu_id: TrayMenuId(12),
+        })
+    );
+
+    // 2. 再次右键 -> 鼠标悬停并左键点击顶层命令项 "Show Window"（索引 0）。
+    assert_eq!(
+        backend.simulate_context_menu(tray_id, anchor),
+        Some(TrayMenuDispatchKind::RequestCustom)
+    );
+    let results2 = runner.step_custom_tray_menu_headless(true);
+    assert!(matches!(
+        results2.as_slice(),
+        [TrayCustomMenuPresentResult::PresentedCustom { .. }]
+    ));
+    let first_item_center = runner
+        .tray_menu_host()
+        .active_desc()
+        .expect("active desc")
+        .item_rect(0)
+        .center();
+    assert!(runner
+        .tray_menu_host_mut()
+        .handle_pointer_move(first_item_center));
+    let clicked = runner.handle_tray_menu_click_headless(first_item_center);
+    assert_eq!(clicked, Some(TrayMenuId(1)));
+    assert!(!runner.tray_menu_host().is_open());
+
+    let _ = runner.runtime_mut().drain_tray_events();
+    assert_eq!(
+        runner.runtime().state().received_tray_events.last(),
+        Some(&TrayEvent::MenuCommand {
+            id: tray_id,
+            menu_id: TrayMenuId(1),
+        })
+    );
+}
+
+#[test]
+fn custom_tray_menu_timeout_fallback_silently_aborts_late_claim() {
+    let backend = MockTrayBackend::new();
+    let config = WindowConfig::default().with_title("Timeout Fallback Runner");
+    let mut runner = WindowedRunner::with_tray_backend(
+        ResidencyTestApp::new(WindowClosePolicy::HideToTray, true, CustomCloseMode::Cancel),
+        &config,
+        Arc::new(backend.clone()),
+    );
+    let tray_id = runner
+        .runtime()
+        .state()
+        .tray_id
+        .expect("tray mounted in init");
+
+    assert_eq!(
+        backend.simulate_context_menu(tray_id, TrayMenuAnchor::new((300, 300))),
+        Some(TrayMenuDispatchKind::RequestCustom)
+    );
+
+    // 虚拟时钟推进超过 200ms 认领超时阈值 -> 后端自动切回原生常规菜单。
+    let expired = backend.advance_claim_clock_ms(DEFAULT_CUSTOM_MENU_TIMEOUT_MS + 10);
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].0, tray_id);
+
+    // 主线程事后尝试认领：必须静默放弃，绝不打开自绘窗，杜绝双菜单并发弹出。
+    let results = runner.step_custom_tray_menu_headless(true);
+    assert_eq!(
+        results,
+        vec![TrayCustomMenuPresentResult::SupersededOrTimedOut]
+    );
+    assert!(!runner.tray_menu_host().is_open());
+    assert_eq!(
+        runner.runtime().last_presentation_outcome(),
+        Some(TrayMenuPresentationOutcome::NativeFallback)
+    );
+
+    let snap = backend.snapshot(tray_id).expect("timeout snap");
+    assert_eq!(snap.custom_claimed_count, 0);
+    assert_eq!(snap.native_normal_fallback_count, 1);
+    assert!(matches!(
+        snap.claim_state,
+        TrayMenuClaimState::FallbackToNative(_)
+    ));
+}
+
+#[test]
+fn custom_tray_menu_prepare_failure_rejects_immediately_to_native() {
+    let backend = MockTrayBackend::new();
+    let config = WindowConfig::default().with_title("Reject Fallback Runner");
+    let mut runner = WindowedRunner::with_tray_backend(
+        ResidencyTestApp::new(WindowClosePolicy::HideToTray, true, CustomCloseMode::Cancel),
+        &config,
+        Arc::new(backend.clone()),
+    );
+    let tray_id = runner
+        .runtime()
+        .state()
+        .tray_id
+        .expect("tray mounted in init");
+
+    assert_eq!(
+        backend.simulate_context_menu(tray_id, TrayMenuAnchor::new((500, 500))),
+        Some(TrayMenuDispatchKind::RequestCustom)
+    );
+
+    // 模拟弹窗/渲染表面准备失败：宿主立即调用 reject_custom_menu，0ms 回退原生且自绘窗保持关闭。
+    let results = runner.step_custom_tray_menu_headless(false);
+    assert_eq!(results, vec![TrayCustomMenuPresentResult::RejectedToNative]);
+    assert!(!runner.tray_menu_host().is_open());
+    assert_eq!(
+        runner.runtime().last_presentation_outcome(),
+        Some(TrayMenuPresentationOutcome::NativeFallback)
+    );
+
+    let snap = backend.snapshot(tray_id).expect("rejected snap");
+    assert_eq!(snap.custom_claimed_count, 0);
+    assert_eq!(snap.native_normal_fallback_count, 1);
+    assert!(matches!(
+        snap.claim_state,
+        TrayMenuClaimState::FallbackToNative(_)
+    ));
+}
+
+#[test]
+fn stalled_heartbeat_short_circuits_to_native_rescue_without_custom_request() {
+    let backend = MockTrayBackend::new();
+    let config = WindowConfig::default().with_title("Rescue Short-Circuit Runner");
+    let runner = WindowedRunner::with_tray_backend(
+        ResidencyTestApp::new(WindowClosePolicy::HideToTray, true, CustomCloseMode::Cancel),
+        &config,
+        Arc::new(backend.clone()),
+    );
+    let tray_id = runner
+        .runtime()
+        .state()
+        .tray_id
+        .expect("tray mounted in init");
+
+    assert!(runner
+        .runtime()
+        .context()
+        .tray_set_heartbeat_stalled_override(tray_id, Some(true)));
+    assert_eq!(
+        backend.simulate_context_menu(tray_id, TrayMenuAnchor::new((600, 600))),
+        Some(TrayMenuDispatchKind::ImmediateNativeRescue)
+    );
+
+    // 心跳停滞时 0ms 直弹原生急救菜单，不产生任何自定义菜单请求。
+    assert!(runner.runtime().drain_custom_menu_requests().is_empty());
+    assert!(!runner.tray_menu_host().is_open());
+    let snap = backend.snapshot(tray_id).expect("rescue snap");
+    assert_eq!(snap.native_rescue_count, 1);
+    assert_eq!(snap.custom_claimed_count, 0);
+    assert_eq!(snap.native_normal_fallback_count, 0);
+}
+
+#[test]
+fn tray_menu_popup_rect_respects_dpi_and_work_area_across_monitors() {
+    let logical_size = Vec2::new(240.0, 160.0);
+
+    // 1. 右下角任务栏（150% DPI）：物理尺寸 360x240，绝不越界也不遮挡底部 40px 任务栏。
+    let bottom_right = TrayMenuAnchor::new((1860, 1060))
+        .with_icon_rect(ScreenRect::new(1840, 1044, 32, 32))
+        .with_work_area(ScreenRect::new(0, 0, 1920, 1040))
+        .with_scale_factor(1.5);
+    let r1 = compute_tray_menu_popup_rect(&bottom_right, logical_size);
+    assert_eq!((r1.width, r1.height), (360, 240));
+    assert!(r1.x >= 0 && r1.x + r1.width as i32 <= 1920);
+    assert!(r1.y >= 0 && r1.y + r1.height as i32 <= 1040);
+
+    // 2. 顶部任务栏（100% DPI）：绝不侵入顶部 48px 任务栏区域。
+    let top_bar = TrayMenuAnchor::new((1700, 20))
+        .with_icon_rect(ScreenRect::new(1684, 8, 32, 32))
+        .with_work_area(ScreenRect::new(0, 48, 1920, 1032))
+        .with_scale_factor(1.0);
+    let r2 = compute_tray_menu_popup_rect(&top_bar, logical_size);
+    assert!(r2.y >= 48);
+    assert!(r2.y + r2.height as i32 <= 1080);
+
+    // 3. 多屏负坐标副屏（125% DPI）：严格保持在 [-1920, 0) x [0, 1040) 内部。
+    let left_monitor = TrayMenuAnchor::new((-80, 1056))
+        .with_icon_rect(ScreenRect::new(-96, 1044, 32, 32))
+        .with_work_area(ScreenRect::new(-1920, 0, 1920, 1040))
+        .with_scale_factor(1.25);
+    let r3 = compute_tray_menu_popup_rect(&left_monitor, logical_size);
+    assert_eq!((r3.width, r3.height), (300, 200));
+    assert!(r3.x >= -1920 && r3.x + r3.width as i32 <= 0);
+    assert!(r3.y >= 0 && r3.y + r3.height as i32 <= 1040);
+}
+
+#[test]
+fn zero_fps_hidden_tray_presents_custom_menu_dismisses_on_blur_and_restores_on_command() {
+    let backend = MockTrayBackend::new();
+    let config = WindowConfig::default().with_title("Zero-FPS Custom Tray Menu");
+    let mut runner = WindowedRunner::with_tray_backend(
+        ResidencyTestApp::new(WindowClosePolicy::HideToTray, true, CustomCloseMode::Cancel),
+        &config,
+        Arc::new(backend.clone()),
+    );
+    let mut state = PlatformState::new(
+        &config,
+        Extent::new(800, 600),
+        PresentWaitPolicy::from_extensions(&[]),
+    );
+    let tray_id = runner
+        .runtime()
+        .state()
+        .tray_id
+        .expect("tray mounted in init");
+
+    // 关闭主窗进入零窗 0 FPS 休眠态。
+    assert!(!runner.handle_close_requested_headless(&mut state));
+    assert!(!runner.residency().is_visible());
+    assert!(state.pacer.is_suspended());
+
+    // 休眠态下收到自定义菜单请求：无需唤醒主窗即可弹出自绘菜单，主窗仍保持隐藏 0 FPS。
+    let anchor = TrayMenuAnchor::new((1820, 1020))
+        .with_work_area(ScreenRect::new(0, 0, 1920, 1040))
+        .with_scale_factor(1.0);
+    assert_eq!(
+        backend.simulate_context_menu(tray_id, anchor),
+        Some(TrayMenuDispatchKind::RequestCustom)
+    );
+    let results = runner.step_custom_tray_menu_headless(true);
+    assert!(matches!(
+        results.as_slice(),
+        [TrayCustomMenuPresentResult::PresentedCustom { .. }]
+    ));
+    assert!(runner.tray_menu_host().is_open());
+    assert!(!runner.residency().is_visible());
+    assert!(state.pacer.is_suspended());
+
+    // 失焦后自绘菜单自动收起，主窗仍维持 0 FPS 休眠。
+    assert!(runner.tray_menu_host_mut().handle_focus_lost());
+    assert!(!runner.tray_menu_host().is_open());
+    assert!(!runner.residency().is_visible());
+    assert!(state.pacer.is_suspended());
+
+    // 再次弹出并选中 "Show Window"（menu_id = 1），随后推进常驻循环才恢复主窗可见。
+    assert_eq!(
+        backend.simulate_context_menu(tray_id, anchor),
+        Some(TrayMenuDispatchKind::RequestCustom)
+    );
+    let _ = runner.step_custom_tray_menu_headless(true);
+    assert!(runner.tray_menu_host().is_open());
+    assert_eq!(runner.handle_tray_menu_key_headless(ContextKey::Down), None);
+    assert_eq!(
+        runner.handle_tray_menu_key_headless(ContextKey::Enter),
+        Some(TrayMenuId(1))
+    );
+    assert!(!runner.tray_menu_host().is_open());
+
+    assert!(!runner.step_tray_residency_headless(&mut state));
+    assert!(runner.residency().is_visible());
+    assert!(!state.pacer.is_suspended());
+
+    // 同步验证 MultiWindowCoordinator 无头自定义菜单入口与零窗休眠一致性。
+    let multi_backend = MockTrayBackend::new();
+    let main_cfg = WindowConfig::default().with_title("Multi Custom Tray");
+    let mut coord =
+        MultiWindowCoordinator::new(main_cfg.clone(), |_: WindowId, _: &WindowConfig| {
+            ResidencyTestApp::new(
+                WindowClosePolicy::HideToTray,
+                false,
+                CustomCloseMode::Cancel,
+            )
+        });
+    let main_id = WindowId(1);
+    coord.register_headless_window(main_id, main_cfg);
+    let multi_tray_id = {
+        let ctx = coord.registry_mut().get_mut(main_id).expect("main window");
+        ctx.runtime
+            .set_tray_backend(Arc::new(multi_backend.clone()));
+        ctx.runtime
+            .context_mut()
+            .mount_tray(
+                TrayConfig::new("Multi Custom Tray").with_menu(TrayMenuModel::new(vec![
+                    TrayMenuNode::action(1, "Show Window"),
+                ])),
+            )
+            .expect("mount multi tray")
+    };
+    assert!(!coord.dispatch_close_requested(main_id));
+    assert_eq!(coord.visible_window_count(), 0);
+    assert_eq!(
+        multi_backend.simulate_context_menu(multi_tray_id, anchor),
+        Some(TrayMenuDispatchKind::RequestCustom)
+    );
+    let multi_results = coord.step_custom_tray_menu_headless(main_id, true);
+    assert!(matches!(
+        multi_results.as_slice(),
+        [TrayCustomMenuPresentResult::PresentedCustom { .. }]
+    ));
+    assert!(coord.tray_menu_host().is_open());
+    assert_eq!(coord.visible_window_count(), 0);
 }

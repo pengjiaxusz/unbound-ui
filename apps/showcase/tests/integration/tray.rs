@@ -6,18 +6,19 @@
 use std::sync::Arc;
 
 use unbound_a11y::A11yAction;
-use unbound_app::{AppRuntime, WindowClosePolicy, WindowCommand};
+use unbound_app::{AppRuntime, TrayMenuPresentationOutcome, WindowClosePolicy, WindowCommand};
 use unbound_headless::Harness;
 use unbound_math::Vec2;
 use unbound_platform::{
-    MockTrayBackend, TrayBackend, TrayEvent, TrayIconSource, TrayMenuId, TrayNotificationSeverity,
-    TrayStatus, TrayThemeMode,
+    MockTrayBackend, TrayBackend, TrayEvent, TrayIconSource, TrayMenuId,
+    TrayMenuPresentationPolicy, TrayNotificationSeverity, TrayStatus, TrayThemeMode,
+    DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
 };
 
 use showcase::pages::systems::{
     TRAY_PART_CYCLE_ICON, TRAY_PART_CYCLE_STATUS, TRAY_PART_CYCLE_TOOLTIP, TRAY_PART_HIDE_WINDOW,
     TRAY_PART_SEND_NOTIFICATION, TRAY_PART_TOGGLE_CHECK_ITEM, TRAY_PART_TOGGLE_CLOSE_POLICY,
-    TRAY_PART_TOGGLE_DYNAMIC_ITEM, TRAY_PART_TOGGLE_HEARTBEAT_STALL,
+    TRAY_PART_TOGGLE_DYNAMIC_ITEM, TRAY_PART_TOGGLE_HEARTBEAT_STALL, TRAY_PART_TOGGLE_MENU_MODE,
 };
 use showcase::pages::PageId;
 use showcase::runtime_app::GalleryRuntime;
@@ -26,7 +27,8 @@ use showcase::target::{self, Target};
 use showcase::tray::{
     build_showcase_rescue_menu, MENU_CHECK_NOTIFICATIONS, MENU_NAV_BACKDROP, MENU_NAV_COMPONENTS,
     MENU_NAV_HOME, MENU_NAV_SYSTEMS, MENU_QUIT, MENU_THEME_DARK, MENU_THEME_LIGHT,
-    MENU_TOGGLE_WINDOW, RESCUE_FORCE_EXIT, RESCUE_RESUME_HEARTBEAT, TOOLTIP_PRESETS,
+    MENU_TOGGLE_WINDOW, MENU_USE_NATIVE_TRAY_MENU, RESCUE_FORCE_EXIT, RESCUE_RESUME_HEARTBEAT,
+    TOOLTIP_PRESETS,
 };
 
 /// 构造注入 `MockTrayBackend` 的无头 `AppRuntime<GalleryRuntime>` 并导航至系统集成页。
@@ -87,6 +89,27 @@ fn showcase_mounts_default_managed_tray_and_passes_headless_sanitizers() {
         snapshot.rescue_menu,
         build_showcase_rescue_menu(),
         "rescue menu must be installed on startup"
+    );
+    assert_eq!(
+        rt.app().state.tray.menu_presentation_policy,
+        TrayMenuPresentationPolicy::CustomWithNativeFallback
+    );
+    assert_eq!(
+        rt.app().state.tray.custom_menu_timeout_ms,
+        DEFAULT_CUSTOM_MENU_TIMEOUT_MS
+    );
+    assert_eq!(
+        rt.app().state.tray.supports_custom_menu,
+        backend.supports_custom_menu()
+    );
+    assert_eq!(rt.app().state.tray.last_presentation_outcome, None);
+    assert_eq!(
+        snapshot.menu_presentation_policy,
+        TrayMenuPresentationPolicy::CustomWithNativeFallback
+    );
+    assert_eq!(
+        snapshot.custom_menu_timeout_ms,
+        DEFAULT_CUSTOM_MENU_TIMEOUT_MS
     );
 
     let report = Harness::run(&rt.app().frame());
@@ -329,5 +352,116 @@ fn zero_lock_rescue_callbacks_execute_synchronously_and_recover_stalled_heartbea
             id: tray_id,
             menu_id: custom_id,
         }]
+    );
+}
+
+#[test]
+fn dual_mode_tray_menu_policy_syncs_from_console_and_menu_command() {
+    let (mut rt, backend) = runtime_with_mock_tray();
+    let tray_id = rt.app().state.tray.tray_id.expect("mounted tray id");
+
+    // 1. 初始状态应同步自绘能力位与默认呈现策略及超时
+    assert!(rt.app().state.tray.supports_custom_menu);
+    assert_eq!(
+        rt.app().state.tray.menu_presentation_policy,
+        TrayMenuPresentationPolicy::CustomWithNativeFallback
+    );
+    assert_eq!(
+        backend
+            .snapshot(tray_id)
+            .expect("snapshot")
+            .menu_presentation_policy,
+        TrayMenuPresentationPolicy::CustomWithNativeFallback
+    );
+    assert_eq!(
+        backend
+            .snapshot(tray_id)
+            .expect("snapshot")
+            .custom_menu_timeout_ms,
+        DEFAULT_CUSTOM_MENU_TIMEOUT_MS
+    );
+
+    // 2. 通过控台按钮切换呈现策略并同步至 MockTrayBackend，同时递增菜单修订号
+    let rev_before = backend.snapshot(tray_id).expect("snapshot").menu_revision;
+    click_tray_console_part(&mut rt, TRAY_PART_TOGGLE_MENU_MODE);
+    assert_eq!(
+        rt.app().state.tray.menu_presentation_policy,
+        TrayMenuPresentationPolicy::NativeOnly
+    );
+    let snap_native = backend.snapshot(tray_id).expect("snapshot");
+    assert_eq!(
+        snap_native.menu_presentation_policy,
+        TrayMenuPresentationPolicy::NativeOnly
+    );
+    assert!(
+        snap_native.menu_revision > rev_before,
+        "toggling menu presentation policy must update tray menu check state"
+    );
+    assert!(
+        rt.app()
+            .state
+            .tray
+            .event_log
+            .iter()
+            .any(|line| line.contains("Console: menu_mode -> Native Only")),
+        "console toggle must log policy change"
+    );
+
+    // 3. 通过托盘菜单勾选项 MENU_USE_NATIVE_TRAY_MENU 切回自绘优先策略并同步后端
+    assert!(!backend.simulate_menu_command(tray_id, MENU_USE_NATIVE_TRAY_MENU));
+    let _ = rt.drain_tray_events();
+    assert_eq!(
+        rt.app().state.tray.menu_presentation_policy,
+        TrayMenuPresentationPolicy::CustomWithNativeFallback
+    );
+    assert_eq!(
+        backend
+            .snapshot(tray_id)
+            .expect("snapshot")
+            .menu_presentation_policy,
+        TrayMenuPresentationPolicy::CustomWithNativeFallback
+    );
+    assert!(
+        rt.app()
+            .state
+            .tray
+            .event_log
+            .iter()
+            .any(|line| line.contains("Menu: Menu Mode -> Custom + Fallback")),
+        "menu command toggle must log policy change"
+    );
+
+    // 4. 修改超时配置与记录最近一次呈现结果后，sync_tray 与帧视图应完整同步状态并通过无头检视
+    rt.application_mut().state.tray.custom_menu_timeout_ms = 350;
+    rt.application_mut().state.bump();
+    rt.record_presentation_outcome(TrayMenuPresentationOutcome::NativeFallback);
+    rt.tick(0.016);
+    let _ = rt.frame(0.0);
+
+    assert_eq!(
+        backend
+            .snapshot(tray_id)
+            .expect("snapshot")
+            .custom_menu_timeout_ms,
+        350
+    );
+    assert_eq!(
+        rt.app().state.tray.last_presentation_outcome,
+        Some(TrayMenuPresentationOutcome::NativeFallback)
+    );
+
+    rt.record_presentation_outcome(TrayMenuPresentationOutcome::Custom);
+    rt.tick(0.016);
+    let _ = rt.frame(0.0);
+    assert_eq!(
+        rt.app().state.tray.last_presentation_outcome,
+        Some(TrayMenuPresentationOutcome::Custom)
+    );
+
+    let report = Harness::run(&rt.app().frame());
+    assert!(
+        report.is_clean(),
+        "dual-mode tray console readout failed headless sanitizers: {}",
+        report.summary()
     );
 }

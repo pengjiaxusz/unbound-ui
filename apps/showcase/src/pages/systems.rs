@@ -6,6 +6,7 @@
 
 use accesskit::Role;
 use unbound_math::Rect;
+use unbound_platform::TrayMenuPresentationPolicy;
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
@@ -29,6 +30,8 @@ pub const TRAY_PART_SEND_NOTIFICATION: u16 = 7;
 pub const TRAY_PART_TOGGLE_HEARTBEAT_STALL: u16 = 8;
 /// 系统托盘控台部件编号：将主窗口隐藏至系统托盘。
 pub const TRAY_PART_HIDE_WINDOW: u16 = 9;
+/// 系统托盘控台部件编号：切换双模托盘菜单呈现策略（Custom + Fallback / Native Only）。
+pub const TRAY_PART_TOGGLE_MENU_MODE: u16 = 10;
 
 pub const SYSTEMS_INFO: PageInfo = PageInfo {
     title: "Engine Subsystems & Architecture",
@@ -359,11 +362,11 @@ assert!(report.is_clean(), "{}", report.summary());"#,
         .with_rescue_menu(build_showcase_rescue_menu()),
 )?;
 ctx.set_window_close_policy(WindowClosePolicy::HideToTray);"#,
-        "Nine console buttons (tooltip, icon, status, close policy, dynamic item, check item, notification, heartbeat stall, hide window) with live status readout and TrayEvent log.",
+        "Ten console buttons (tooltip, icon, status, close policy, menu mode, dynamic item, check item, notification, heartbeat stall, hide window) with live status readout and TrayEvent log.",
         &[],
         DemoKind::Systems { mode: 3 },
     )
-    .with_height(380.0),
+    .with_height(400.0),
 ];
 
 /// 渲染系统架构专页的四个交互舞台。
@@ -783,8 +786,8 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
     let palette = *ctx.canvas.palette;
     let tray = &ctx.state.tray;
 
-    // 1. 顶部状态读出面板（高度 112px）
-    let readout = Rect::new(rect.origin.x, rect.origin.y + 4.0, rect.size.x, 112.0);
+    // 1. 顶部状态读出面板（高度 128px）
+    let readout = Rect::new(rect.origin.x, rect.origin.y + 4.0, rect.size.x, 128.0);
     ctx.canvas.rect(
         readout,
         10.0,
@@ -933,12 +936,41 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
     );
 
     ctx.canvas.text(
+        &format!(
+            "Menu Mode: {}  ·  Custom Cap: {}",
+            tray.menu_presentation_policy_label(),
+            if tray.supports_custom_menu {
+                "Yes"
+            } else {
+                "No"
+            }
+        ),
+        Rect::new(col_left, readout.origin.y + 80.0, half_w, 18.0),
+        9.5,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    ctx.canvas.text(
+        &format!(
+            "Timeout: {} ms  ·  Last Outcome: {}",
+            tray.custom_menu_timeout_ms,
+            tray.last_presentation_outcome_label()
+        ),
+        Rect::new(col_right, readout.origin.y + 80.0, half_w, 18.0),
+        9.5,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    ctx.canvas.text(
         &format!("Tooltip: {}", tray.tooltip),
         Rect::new(
             col_left,
-            readout.origin.y + 82.0,
+            readout.origin.y + 102.0,
             (readout.size.x - 24.0).max(80.0),
-            20.0,
+            18.0,
         ),
         9.5,
         palette.text_muted,
@@ -946,11 +978,11 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // 2. 第一行交互按钮组（4 项，高度 34px）
+    // 2. 第一行交互按钮组（5 项，高度 34px）
     let gap = 8.0;
     let btn_h = 34.0;
     let row1_y = readout.max().y + 10.0;
-    let row1_buttons: [(u16, &str, &str, bool); 4] = [
+    let row1_buttons: [(u16, &str, &str, bool); 5] = [
         (
             TRAY_PART_CYCLE_TOOLTIP,
             "Cycle Tooltip",
@@ -974,6 +1006,12 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
             "Close to Tray",
             "Toggle HideToTray window close policy",
             tray.close_to_tray,
+        ),
+        (
+            TRAY_PART_TOGGLE_MENU_MODE,
+            "Toggle Menu Mode",
+            "Toggle tray menu presentation policy between Custom + Fallback and Native Only",
+            tray.menu_presentation_policy == TrayMenuPresentationPolicy::NativeOnly,
         ),
     ];
     draw_tray_button_row(
