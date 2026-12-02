@@ -1,0 +1,280 @@
+//! 自适应列宽网格视图（`AdaptiveGridView`）。
+//!
+//! 对齐 WCT `AdaptiveGridView`：按 `desired_width` 自动推导列数并均分容器剩余宽度，
+//! 排列网格卡片，并在 24 态下维持恒定图元数。
+
+use accesskit::Role;
+use unbound_a11y::A11yNode;
+use unbound_input::{HitRegion, Shape};
+use unbound_math::{Rect, Vec2};
+use unbound_text::GlyphQuad;
+use unbound_theme::Token;
+
+use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined};
+use crate::switch::CONTROL_LAYER;
+use crate::{ControlState, PointerPhase, WidgetOutput};
+
+/// 网格单元圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
+const CELL_RADIUS: f32 = 4.0;
+/// 单元格文本字号（逻辑像素）。
+const CELL_FONT_SIZE: f32 = 12.0;
+
+/// 自适应列宽网格视图的纯数据描述符。
+#[derive(Clone, Debug, PartialEq)]
+pub struct AdaptiveGridViewDesc {
+    /// 容器外框矩形。
+    pub rect: Rect,
+    /// 期望单列最小宽度（逻辑像素）。
+    pub desired_width: f32,
+    /// 单行高度（逻辑像素）。
+    pub item_height: f32,
+    /// 单元格行列间距（逻辑像素）。
+    pub spacing: f32,
+    /// 网格子项标签列表。
+    pub items: Vec<String>,
+    /// 无障碍名称。
+    pub label: String,
+    /// 基础绘制顺序键。
+    pub z: f32,
+}
+
+impl AdaptiveGridViewDesc {
+    /// 创建自适应列宽网格视图描述符。
+    #[must_use]
+    pub fn new(rect: Rect, items: Vec<String>) -> Self {
+        Self {
+            rect,
+            desired_width: 64.0,
+            item_height: 40.0,
+            spacing: 6.0,
+            items,
+            label: "AdaptiveGridView".to_owned(),
+            z: 710.0,
+        }
+    }
+
+    /// 设置期望单列宽度。
+    #[must_use]
+    pub const fn with_desired_width(mut self, desired_width: f32) -> Self {
+        self.desired_width = desired_width;
+        self
+    }
+
+    /// 设置单行高度。
+    #[must_use]
+    pub const fn with_item_height(mut self, item_height: f32) -> Self {
+        self.item_height = item_height;
+        self
+    }
+
+    /// 设置行列间距。
+    #[must_use]
+    pub const fn with_spacing(mut self, spacing: f32) -> Self {
+        self.spacing = spacing;
+        self
+    }
+
+    /// 设置基础绘制顺序键。
+    #[must_use]
+    pub const fn with_z(mut self, z: f32) -> Self {
+        self.z = z;
+        self
+    }
+
+    /// 与 WCT `AdaptiveGridView` 对齐的默认样例描述符（6 项 `A..F`，`desired_width = 64.0`）。
+    #[must_use]
+    pub fn default_parity(rect: Rect) -> Self {
+        Self::new(
+            rect,
+            vec![
+                "A".to_owned(),
+                "B".to_owned(),
+                "C".to_owned(),
+                "D".to_owned(),
+                "E".to_owned(),
+                "F".to_owned(),
+            ],
+        )
+        .with_desired_width(64.0)
+        .with_item_height(40.0)
+        .with_spacing(6.0)
+    }
+}
+
+/// 纯数学求解自适应列宽网格中每个子项的矩形。
+#[must_use]
+pub fn solve_adaptive_grid_cells(desc: &AdaptiveGridViewDesc) -> Vec<Rect> {
+    if desc.items.is_empty() {
+        return Vec::new();
+    }
+    let gap = desc.spacing.max(0.0);
+    let total_w = desc.rect.width().max(0.0);
+    let desired = desc.desired_width.max(1.0);
+    let cols = (((total_w + gap) / (desired + gap)).floor() as usize).max(1);
+    let total_gap = gap * cols.saturating_sub(1) as f32;
+    let cell_w = ((total_w - total_gap) / cols as f32).max(0.0);
+    let cell_h = desc.item_height.max(0.0);
+
+    (0..desc.items.len())
+        .map(|idx| {
+            let col = idx % cols;
+            let row = idx / cols;
+            Rect::new(
+                desc.rect.origin.x + col as f32 * (cell_w + gap),
+                desc.rect.origin.y + row as f32 * (cell_h + gap),
+                cell_w,
+                cell_h,
+            )
+        })
+        .collect()
+}
+
+/// 将浮点深度安全钳制为 `u16`。
+fn z_to_u16(z: f32) -> u16 {
+    z.clamp(0.0, f32::from(u16::MAX)) as u16
+}
+
+/// 发射自适应列宽网格视图图元（不含文本字形塑形）。
+#[must_use]
+pub fn emit_adaptive_grid_view(
+    node: u64,
+    desc: &AdaptiveGridViewDesc,
+    state: ControlState,
+) -> WidgetOutput {
+    emit_adaptive_grid_view_with_shaper(node, desc, state, |_, _, _| Vec::new())
+}
+
+/// 发射自适应列宽网格视图图元，并通过外部字形塑形回调绘制各单元格标签。
+#[must_use]
+pub fn emit_adaptive_grid_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
+    node: u64,
+    desc: &AdaptiveGridViewDesc,
+    state: ControlState,
+    mut shape: F,
+) -> WidgetOutput {
+    let base_z = z_to_u16(desc.z);
+    let disabled = state.disabled;
+    let hovered = !disabled && state.phase == PointerPhase::Hovered;
+    let pressed = !disabled && state.phase == PointerPhase::Pressed;
+
+    let cell_bg = if disabled {
+        Token::CONTROL_DISABLED_BG
+    } else if state.selected {
+        Token::PRIMARY_SOFT
+    } else if pressed {
+        Token::PRESSED
+    } else if hovered {
+        Token::CONTROL_HOVER
+    } else {
+        Token::CARD_BG
+    };
+    let cell_border = if disabled {
+        Token::CONTROL_DISABLED_BORDER
+    } else if state.selected {
+        Token::PRIMARY
+    } else if hovered || pressed {
+        Token::INPUT_BORDER_HOVER
+    } else {
+        Token::CARD_BORDER
+    };
+    let text_color = if disabled {
+        Token::TEXT_DISABLED
+    } else {
+        Token::TEXT_PRIMARY
+    };
+
+    let cell_rects = solve_adaptive_grid_cells(desc);
+    let mut primitives = Vec::with_capacity(cell_rects.len() + 1);
+    let mut payloads = Vec::new();
+    let text_z = base_z.saturating_add(1);
+
+    for (label, rect) in desc.items.iter().zip(cell_rects.iter()) {
+        primitives.push(outlined(
+            *rect,
+            CELL_RADIUS,
+            cell_bg,
+            cell_border,
+            1.0,
+            0.0,
+            base_z,
+        ));
+        let origin = Vec2::new(
+            rect.origin.x + 8.0,
+            rect.origin.y + (rect.height() - CELL_FONT_SIZE).max(0.0) * 0.5,
+        );
+        let quads = shape(label, origin, CELL_FONT_SIZE);
+        emit_glyphs(&quads, text_color, text_z, &mut primitives, &mut payloads);
+    }
+
+    primitives.push(focus_ring(
+        desc.rect,
+        CELL_RADIUS,
+        Token::FOCUS_RING,
+        2.0,
+        base_z.saturating_add(4),
+        state.focused && !disabled,
+    ));
+
+    WidgetOutput {
+        primitives,
+        payloads,
+        hit: (!disabled).then(|| {
+            HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect).with_shape(
+                Shape::Rounded {
+                    radii: [CELL_RADIUS; 4],
+                },
+            )
+        }),
+        a11y: Some(A11yNode::new(Role::Grid, desc.label.clone(), desc.rect).disabled(disabled)),
+        focusable: !disabled,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use unbound_math::Rect;
+
+    use crate::adaptive_grid_view::{
+        emit_adaptive_grid_view, solve_adaptive_grid_cells, AdaptiveGridViewDesc,
+    };
+    use crate::{ControlState, PointerPhase};
+
+    #[test]
+    fn default_parity_resolves_three_columns_by_two_rows() {
+        let desc = AdaptiveGridViewDesc::default_parity(Rect::new(0.0, 0.0, 220.0, 92.0));
+        let rects = solve_adaptive_grid_cells(&desc);
+        assert_eq!(rects.len(), 6);
+        assert_eq!(rects[0].origin.y, rects[2].origin.y);
+        assert!(rects[3].origin.y > rects[0].origin.y);
+        assert_eq!(rects[3].origin.x, rects[0].origin.x);
+        assert!(rects[0].width() > 64.0);
+    }
+
+    #[test]
+    fn primitive_count_is_constant_across_24_states() {
+        let desc = AdaptiveGridViewDesc::default_parity(Rect::new(0.0, 0.0, 220.0, 92.0));
+        let mut counts = Vec::with_capacity(24);
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let state = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        counts.push(emit_adaptive_grid_view(1, &desc, state).primitives.len());
+                    }
+                }
+            }
+        }
+        assert_eq!(counts.len(), 24);
+        assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+    }
+}

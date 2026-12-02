@@ -208,6 +208,8 @@ internal static class Catalog
         // T2 第二批：WCT 8.2.251219 其余社区控件（8）
         "ColorPickerButton", "WrapLayout", "StaggeredLayout", "Segmented",
         "LayoutTransformControl", "MetadataControl", "TabbedCommandBar", "RichSuggestBox",
+        // T2 第三批：WCT 8.2 / Labs 收官社区控件（4）
+        "DataTable", "CanvasLayout", "StackedNotificationsBehavior", "Shadow",
         // 第九批：纯文本渲染对齐基准套件（隔离字号、字重、对比度、字形与符号字体）
         "TextParity",
     };
@@ -308,6 +310,7 @@ internal static class Catalog
             "HeaderedTreeView" or "PropertySizer" or "ContentSizer" or
             "ColorPickerButton" or "WrapLayout" or "StaggeredLayout" or "Segmented" or
             "LayoutTransformControl" or "MetadataControl" or "TabbedCommandBar" or "RichSuggestBox" or
+            "DataTable" or "CanvasLayout" or "StackedNotificationsBehavior" or "Shadow" or
             "TextParity";
     }
 
@@ -2990,6 +2993,107 @@ internal static class Catalog
                     VerticalAlignment = VerticalAlignment.Center,
                 };
                 element = rsb;
+                return true;
+            }
+            case "DataTable":
+            {
+                // Mirror: 240x88 ListView with WCT Labs DataTable header (Name/Role) and 2 DataRows.
+                var headerTable = new CommunityToolkit.WinUI.Controls.DataTable
+                {
+                    ColumnSpacing = 8,
+                };
+                headerTable.Children.Add(new CommunityToolkit.WinUI.Controls.DataColumn
+                {
+                    Content = "Name",
+                    DesiredWidth = new GridLength(1, GridUnitType.Star),
+                });
+                headerTable.Children.Add(new CommunityToolkit.WinUI.Controls.DataColumn
+                {
+                    Content = "Role",
+                    DesiredWidth = new GridLength(1, GridUnitType.Star),
+                });
+                var row1 = new CommunityToolkit.WinUI.Controls.DataRow();
+                row1.Children.Add(new TextBlock { Text = "Alice", FontSize = 12 });
+                row1.Children.Add(new TextBlock { Text = "Admin", FontSize = 12 });
+                var row2 = new CommunityToolkit.WinUI.Controls.DataRow();
+                row2.Children.Add(new TextBlock { Text = "Bob", FontSize = 12 });
+                row2.Children.Add(new TextBlock { Text = "Editor", FontSize = 12 });
+                var lv = new ListView
+                {
+                    Width = 240,
+                    Height = 88,
+                    SelectionMode = ListViewSelectionMode.None,
+                    Header = headerTable,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                lv.Items.Add(row1);
+                lv.Items.Add(row2);
+                element = lv;
+                return true;
+            }
+            case "CanvasLayout":
+            {
+                // Mirror: 200x88 ItemsRepeater with CanvasLayout, ItemsSource=["Node A", "Node B"], rounded card items.
+                var itemTemplate = (DataTemplate)XamlReader.Load(
+                    @"<DataTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"">
+                          <Border CornerRadius=""4"" BorderThickness=""1"" Padding=""8,4""
+                                  Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                  BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}"">
+                              <TextBlock Text=""{Binding}"" FontSize=""12""
+                                         HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                          </Border>
+                      </DataTemplate>");
+                element = new ItemsRepeater
+                {
+                    Width = 200,
+                    Height = 88,
+                    Layout = new CommunityToolkit.WinUI.Controls.CanvasLayout(),
+                    ItemsSource = new[] { "Node A", "Node B" },
+                    ItemTemplate = itemTemplate,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+            }
+            case "StackedNotificationsBehavior":
+            {
+                // Mirror: 240x56 InfoBar (IsOpen=true, Title="Saved", Message="2 queued") with StackedNotificationsBehavior.
+                var infoBar = new InfoBar
+                {
+                    Width = 240,
+                    Height = 56,
+                    IsOpen = true,
+                    Title = "Saved",
+                    Message = "2 queued",
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                Microsoft.Xaml.Interactivity.Interaction.GetBehaviors(infoBar).Add(
+                    new CommunityToolkit.WinUI.Behaviors.StackedNotificationsBehavior());
+                element = infoBar;
+                return true;
+            }
+            case "Shadow":
+            {
+                // Mirror: 180x72 Border (CornerRadius=8, "Elevated Card") with AttachedCardShadow (BlurRadius=12, CornerRadius=8).
+                var card = (Border)XamlReader.Load(
+                    @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                              Width=""180"" Height=""72"" CornerRadius=""8"" BorderThickness=""1""
+                              Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                              BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}""
+                              HorizontalAlignment=""Center"" VerticalAlignment=""Center"">
+                          <TextBlock Text=""Elevated Card"" FontSize=""13""
+                                     HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                      </Border>");
+                CommunityToolkit.WinUI.Effects.SetShadow(
+                    card,
+                    new CommunityToolkit.WinUI.Media.AttachedCardShadow
+                    {
+                        BlurRadius = 12,
+                        CornerRadius = 8,
+                    });
+                element = card;
                 return true;
             }
             default:

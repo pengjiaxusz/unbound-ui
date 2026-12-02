@@ -3,6 +3,7 @@
 //! 将多个集成测试模块聚合到单一测试二进制中，减少重复链接开销；
 //! 可通过 `cargo test -p unbound-widgets --test integration <模块名>` 按模块过滤。
 
+mod adr0061_widget_contract;
 mod button_variants;
 mod button_vector_icon;
 mod capability_scrollbar_contract;

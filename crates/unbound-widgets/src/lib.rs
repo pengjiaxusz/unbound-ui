@@ -332,6 +332,39 @@ define_widget_catalog! {
         metadata_control,
         tabbed_command_bar,
         rich_suggest_box,
+        data_table_panel,
+        canvas_layout,
+        stacked_notifications_behavior,
+        attached_shadow,
+        pipeline_visual,
+        radial_gradient_brush,
+        transition_helper,
+        camera_preview,
+        rive_player,
+        eyedropper,
+        marquee_text,
+        adaptive_grid_view,
+        drop_shadow_panel,
+        headered_text_block,
+        opacity_mask_view,
+        dock_layout,
+        uniform_grid_layout,
+        canvas_view,
+        token_view,
+        image_ex,
+        tile_control,
+        growl,
+        shield,
+        step_bar_wizard,
+        checkbox_with_description,
+        flip_side,
+        analog_clock,
+        magnifier,
+        excel_column_filter_table,
+        splash_screen,
+        expression_number_box,
+        livecharts_suite,
+        shortcut_key_visual,
         grid_panel,
         canvas_panel,
         relative_panel,
@@ -566,6 +599,39 @@ define_widget_catalog! {
         MetadataControl => metadata_control,
         TabbedCommandBar => tabbed_command_bar,
         RichSuggestBox => rich_suggest_box,
+        DataTablePanel => data_table_panel,
+        CanvasLayout => canvas_layout,
+        StackedNotificationsBehavior => stacked_notifications_behavior,
+        AttachedShadow => attached_shadow,
+        PipelineVisual => pipeline_visual,
+        RadialGradientBrush => radial_gradient_brush,
+        TransitionHelper => transition_helper,
+        CameraPreview => camera_preview,
+        RivePlayer => rive_player,
+        Eyedropper => eyedropper,
+        MarqueeText => marquee_text,
+        AdaptiveGridView => adaptive_grid_view,
+        DropShadowPanel => drop_shadow_panel,
+        HeaderedTextBlock => headered_text_block,
+        OpacityMaskView => opacity_mask_view,
+        DockLayout => dock_layout,
+        UniformGridLayout => uniform_grid_layout,
+        CanvasView => canvas_view,
+        TokenView => token_view,
+        ImageEx => image_ex,
+        TileControl => tile_control,
+        Growl => growl,
+        Shield => shield,
+        StepBarWizard => step_bar_wizard,
+        CheckBoxWithDescription => checkbox_with_description,
+        FlipSide => flip_side,
+        AnalogClock => analog_clock,
+        Magnifier => magnifier,
+        ExcelColumnFilterTable => excel_column_filter_table,
+        SplashScreen => splash_screen,
+        ExpressionNumberBox => expression_number_box,
+        LiveChartsSuite => livecharts_suite,
+        ShortcutKeyVisual => shortcut_key_visual,
     ],
 }
 
@@ -691,6 +757,80 @@ pub use tabbed_command_bar::{
 };
 pub use wrap_layout::{
     emit_wrap_layout, emit_wrap_layout_with_shaper, solve_wrap_layout_items, WrapLayoutDesc,
+};
+
+pub use attached_shadow::{
+    emit_attached_shadow, emit_attached_shadow_with_shaper, AttachedShadowDesc,
+};
+pub use camera_preview::{emit_camera_preview, emit_camera_preview_with_shaper, CameraPreviewDesc};
+pub use canvas_layout::{emit_canvas_layout, emit_canvas_layout_with_shaper, CanvasLayoutDesc};
+pub use data_table_panel::{
+    emit_data_table_panel, emit_data_table_panel_with_shaper, DataTablePanelDesc,
+};
+pub use pipeline_visual::{
+    emit_pipeline_visual, emit_pipeline_visual_with_shaper, PipelineVisualDesc,
+};
+pub use radial_gradient_brush::{
+    emit_radial_gradient_brush, emit_radial_gradient_brush_with_shaper, RadialGradientBrushDesc,
+};
+pub use rive_player::{emit_rive_player, emit_rive_player_with_shaper, RivePlayerDesc};
+pub use stacked_notifications_behavior::{
+    emit_stacked_notifications_behavior, emit_stacked_notifications_behavior_with_shaper,
+    StackedNotificationsBehaviorDesc,
+};
+pub use transition_helper::{
+    emit_transition_helper, emit_transition_helper_with_shaper, TransitionHelperDesc,
+};
+
+pub use adaptive_grid_view::{
+    emit_adaptive_grid_view, emit_adaptive_grid_view_with_shaper, AdaptiveGridViewDesc,
+};
+pub use canvas_view::{emit_canvas_view, emit_canvas_view_with_shaper, CanvasViewDesc};
+pub use dock_layout::{emit_dock_layout, emit_dock_layout_with_shaper, DockLayoutDesc};
+pub use drop_shadow_panel::{
+    emit_drop_shadow_panel, emit_drop_shadow_panel_with_shaper, DropShadowPanelDesc,
+};
+pub use eyedropper::{emit_eyedropper, emit_eyedropper_with_shaper, EyedropperDesc};
+pub use headered_text_block::{
+    emit_headered_text_block, emit_headered_text_block_with_shaper, HeaderedTextBlockDesc,
+};
+pub use image_ex::{emit_image_ex, emit_image_ex_with_shaper, ImageExDesc};
+pub use marquee_text::{emit_marquee_text, emit_marquee_text_with_shaper, MarqueeTextDesc};
+pub use opacity_mask_view::{
+    emit_opacity_mask_view, emit_opacity_mask_view_with_shaper, OpacityMaskViewDesc,
+};
+pub use tile_control::{emit_tile_control, emit_tile_control_with_shaper, TileControlDesc};
+pub use token_view::{emit_token_view, emit_token_view_with_shaper, TokenViewDesc};
+pub use uniform_grid_layout::{
+    emit_uniform_grid_layout, emit_uniform_grid_layout_with_shaper, UniformGridLayoutDesc,
+};
+
+pub use analog_clock::{emit_analog_clock, emit_analog_clock_with_shaper, AnalogClockDesc};
+pub use checkbox_with_description::{
+    emit_checkbox_with_description, emit_checkbox_with_description_with_shaper,
+    CheckBoxWithDescriptionDesc,
+};
+pub use excel_column_filter_table::{
+    emit_excel_column_filter_table, emit_excel_column_filter_table_with_shaper,
+    ExcelColumnFilterTableDesc, ExcelFilterColumn,
+};
+pub use expression_number_box::{
+    emit_expression_number_box, emit_expression_number_box_with_shaper, eval_simple_expression,
+    ExpressionNumberBoxDesc,
+};
+pub use flip_side::{emit_flip_side, emit_flip_side_with_shaper, FlipSideDesc};
+pub use growl::{emit_growl, emit_growl_with_shaper, GrowlDesc, GrowlSeverity};
+pub use livecharts_suite::{
+    emit_livecharts_suite, emit_livecharts_suite_with_shaper, LiveChartKind, LiveChartsSuiteDesc,
+};
+pub use magnifier::{emit_magnifier, emit_magnifier_with_shaper, MagnifierDesc};
+pub use shield::{emit_shield, emit_shield_with_shaper, ShieldDesc};
+pub use shortcut_key_visual::{
+    emit_shortcut_key_visual, emit_shortcut_key_visual_with_shaper, ShortcutKeyVisualDesc,
+};
+pub use splash_screen::{emit_splash_screen, emit_splash_screen_with_shaper, SplashScreenDesc};
+pub use step_bar_wizard::{
+    emit_step_bar_wizard, emit_step_bar_wizard_with_shaper, StepBarWizardDesc,
 };
 
 pub use markdown_text_block::{
@@ -877,10 +1017,10 @@ pub use marquee::{
 };
 pub use masonry::{emit_masonry, AspectRatioBoxDesc, MasonryDesc, MasonryItem};
 pub use menu::{
-    emit_menu, emit_menu_with_rows, menu_item_node, MenuDesc, MenuItem, MenuItemRenderRow,
-    MenuState, MenuWidget, CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY,
-    MENU_BACKDROP_BLUR, MENU_ICON_SIZE, MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING,
-    MENU_RADIUS, MENU_SEPARATOR_HEIGHT,
+    emit_menu, emit_menu_with_rows, measure_menu_width, menu_item_node, place_submenu_rect,
+    submenu_panel_node, MenuDesc, MenuItem, MenuItemRenderRow, MenuState, MenuWidget,
+    CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY, MENU_BACKDROP_BLUR, MENU_ICON_SIZE,
+    MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_RADIUS, MENU_SEPARATOR_HEIGHT,
 };
 pub use menubar::{
     emit_menubar, emit_menubar_item, reduce_menubar_key, MenuBarDesc, MenuBarItem, MenuBarKey,
@@ -965,10 +1105,10 @@ pub use scroll::{
     compute_edge_autoscroll_velocity_2d, emit_scroll_view, emit_scrollbar, scrollbar_thumb_node,
     scrollbar_track_node, synthesize_scrollable_area_scrollbars, update_virtual_list,
     AnchoredZoomStep, AutoScrollAxes, AutoScrollDirection, EdgeAutoScrollConfig, EdgeScrollAxes,
-    OverscrollBehavior, ScrollAxis, ScrollBarDesc, ScrollBarOutput, ScrollBarVisibility,
-    ScrollPointerEvent, ScrollState, ScrollViewDesc, ScrollViewOutput, ScrollViewWidget,
-    ScrollableArea, ScrollbarAxis, SmoothWheel2D, SmoothWheelConfig, SmoothWheelHandler,
-    VirtualWindow, AUTO_SCROLL_ANCHOR_RADIUS, AUTO_SCROLL_DEADZONE_RADIUS,
+    OverscrollBehavior, ScrollAxis, ScrollBarDesc, ScrollBarOutput, ScrollBarStyle,
+    ScrollBarVisibility, ScrollPointerEvent, ScrollState, ScrollViewDesc, ScrollViewOutput,
+    ScrollViewWidget, ScrollableArea, ScrollbarAxis, SmoothWheel2D, SmoothWheelConfig,
+    SmoothWheelHandler, VirtualWindow, AUTO_SCROLL_ANCHOR_RADIUS, AUTO_SCROLL_DEADZONE_RADIUS,
     AUTO_SCROLL_DRAG_THRESHOLD, AUTO_SCROLL_MAX_SPEED,
     DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP,
     DEFAULT_EDGE_AUTOSCROLL_MIN_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_OUTER_MAX_SPEED_DP_S,

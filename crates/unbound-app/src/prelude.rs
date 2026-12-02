@@ -166,10 +166,10 @@ pub use unbound_widgets::{
     PipelineViewDesc, Placement, PopconfirmDesc, ProceduralGridDesc, ProgressDesc, ProgressState,
     QueryBuilderDesc, QueryCombinator, QueryRule, ReorderableListState, SchemaFieldKind,
     SchemaFieldSpec, SchemaFormDesc, SchemaFormEvent, SchemaFormRowLayout, SchemaFormState,
-    SchemaLabelColumnConfig, SchemaValue, ScrollBarDesc, ScrollBarOutput, ScrollBarVisibility,
-    ScrollbarAxis, SelectDesc, SelectState, SeriesKind, Severity, ShellIcon, ShellIconDesc,
-    ShortcutBarDesc, ShortcutEntry, ShortcutManagerDesc, ShortcutManagerState, SliderDesc,
-    SliderOrientation, SmoothWheel2D, SmoothWheelConfig, SmoothWheelHandler, SortDir,
+    SchemaLabelColumnConfig, SchemaValue, ScrollBarDesc, ScrollBarOutput, ScrollBarStyle,
+    ScrollBarVisibility, ScrollbarAxis, SelectDesc, SelectState, SeriesKind, Severity, ShellIcon,
+    ShellIconDesc, ShortcutBarDesc, ShortcutEntry, ShortcutManagerDesc, ShortcutManagerState,
+    SliderDesc, SliderOrientation, SmoothWheel2D, SmoothWheelConfig, SmoothWheelHandler, SortDir,
     SortDirection, SplitButtonDesc, SplitButtonState, SplitPane, SplitPaneDesc, SplitPaneState,
     SwitchDesc, TabItem, TabViewEvent, TabViewStyle, TabWidthMode, TableDesc, TableRow, TableState,
     TabsDesc, TabsState, TaskActivityItem, TaskHudDesc, TerminalViewDesc, TerminalViewState,
@@ -195,13 +195,13 @@ pub use unbound_widgets::{
     WORKSPACE_Z_PANE, WORKSPACE_Z_TITLE_BAR_CONTROLS, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,
 };
 pub use unbound_widgets::{
-    emit_menu, emit_menu_with_rows, menu_item_node, Command, CommandPaletteDesc,
-    CommandPaletteState, CommandPaletteTokens, ContextClose, ContextKey, ContextMenuState,
-    DockNode, DockPane, DockState, DockTab, DockTokens, DockTree, DockZone, ImageDesc, ImageSource,
-    MenuDesc, MenuItem, MenuItemRenderRow, MenuState, MinimapDesc, MinimapItem, MinimapState,
-    ObjectFit, PopoverDesc, PopoverOutput, TreeViewRow, TreeViewTokens, VariableVirtualList,
-    VariableWindow, CONTEXT_MENU_ITEM_HEIGHT, MENU_ICON_SIZE, MENU_ITEM_RADIUS, MENU_PANEL_PADDING,
-    MENU_SEPARATOR_HEIGHT,
+    emit_menu, emit_menu_with_rows, measure_menu_width, menu_item_node, place_submenu_rect,
+    submenu_panel_node, Command, CommandPaletteDesc, CommandPaletteState, CommandPaletteTokens,
+    ContextClose, ContextKey, ContextMenuState, DockNode, DockPane, DockState, DockTab, DockTokens,
+    DockTree, DockZone, ImageDesc, ImageSource, MenuDesc, MenuItem, MenuItemRenderRow, MenuState,
+    MinimapDesc, MinimapItem, MinimapState, ObjectFit, PopoverDesc, PopoverOutput, TreeViewRow,
+    TreeViewTokens, VariableVirtualList, VariableWindow, CONTEXT_MENU_ITEM_HEIGHT, MENU_ICON_SIZE,
+    MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT,
 };
 pub use unbound_world::{NodeId, TreeRow};
 

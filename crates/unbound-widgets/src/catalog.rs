@@ -4778,6 +4778,172 @@ where
                 node, &desc, state, &mut shape,
             )
         }
+        WidgetCatalogId::DataTablePanel => {
+            let desc = crate::data_table_panel::DataTablePanelDesc::default_parity(rect);
+            crate::data_table_panel::emit_data_table_panel_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::CanvasLayout => {
+            let desc = crate::canvas_layout::CanvasLayoutDesc::default_parity(rect);
+            crate::canvas_layout::emit_canvas_layout_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::StackedNotificationsBehavior => {
+            use crate::stacked_notifications_behavior::{
+                emit_stacked_notifications_behavior_with_shaper, StackedNotificationsBehaviorDesc,
+            };
+            let desc = StackedNotificationsBehaviorDesc::default_parity(rect);
+            emit_stacked_notifications_behavior_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::AttachedShadow => {
+            let desc = crate::attached_shadow::AttachedShadowDesc::default_parity(rect);
+            crate::attached_shadow::emit_attached_shadow_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::PipelineVisual => {
+            let desc = crate::pipeline_visual::PipelineVisualDesc::default_parity(rect);
+            crate::pipeline_visual::emit_pipeline_visual_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::RadialGradientBrush => {
+            let desc = crate::radial_gradient_brush::RadialGradientBrushDesc::default_parity(rect);
+            crate::radial_gradient_brush::emit_radial_gradient_brush_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::TransitionHelper => {
+            let desc = crate::transition_helper::TransitionHelperDesc::default_parity(rect);
+            crate::transition_helper::emit_transition_helper_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::CameraPreview => {
+            let desc = crate::camera_preview::CameraPreviewDesc::default_parity(rect);
+            crate::camera_preview::emit_camera_preview_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::RivePlayer => {
+            let desc = crate::rive_player::RivePlayerDesc::default_parity(rect);
+            crate::rive_player::emit_rive_player_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::Eyedropper => {
+            let desc = crate::eyedropper::EyedropperDesc::default_parity(rect);
+            crate::eyedropper::emit_eyedropper_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::MarqueeText => {
+            let desc = crate::marquee_text::MarqueeTextDesc::default_parity(rect);
+            crate::marquee_text::emit_marquee_text_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::AdaptiveGridView => {
+            let desc = crate::adaptive_grid_view::AdaptiveGridViewDesc::default_parity(rect);
+            crate::adaptive_grid_view::emit_adaptive_grid_view_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::DropShadowPanel => {
+            let desc = crate::drop_shadow_panel::DropShadowPanelDesc::default_parity(rect);
+            crate::drop_shadow_panel::emit_drop_shadow_panel_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::HeaderedTextBlock => {
+            let desc = crate::headered_text_block::HeaderedTextBlockDesc::default_parity(rect);
+            crate::headered_text_block::emit_headered_text_block_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::OpacityMaskView => {
+            let desc = crate::opacity_mask_view::OpacityMaskViewDesc::default_parity(rect);
+            crate::opacity_mask_view::emit_opacity_mask_view_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::DockLayout => {
+            let desc = crate::dock_layout::DockLayoutDesc::default_parity(rect);
+            crate::dock_layout::emit_dock_layout_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::UniformGridLayout => {
+            let desc = crate::uniform_grid_layout::UniformGridLayoutDesc::default_parity(rect);
+            crate::uniform_grid_layout::emit_uniform_grid_layout_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::CanvasView => {
+            let desc = crate::canvas_view::CanvasViewDesc::default_parity(rect);
+            crate::canvas_view::emit_canvas_view_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::TokenView => {
+            let desc = crate::token_view::TokenViewDesc::default_parity(rect);
+            crate::token_view::emit_token_view_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::ImageEx => {
+            let desc = crate::image_ex::ImageExDesc::default_parity(rect);
+            crate::image_ex::emit_image_ex_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::TileControl => {
+            let desc = crate::tile_control::TileControlDesc::default_parity(rect);
+            crate::tile_control::emit_tile_control_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::Growl => {
+            let desc = crate::growl::GrowlDesc::default_parity(rect);
+            crate::growl::emit_growl_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::Shield => {
+            let desc = crate::shield::ShieldDesc::default_parity(rect);
+            crate::shield::emit_shield_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::StepBarWizard => {
+            let desc = crate::step_bar_wizard::StepBarWizardDesc::default_parity(rect);
+            crate::step_bar_wizard::emit_step_bar_wizard_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::CheckBoxWithDescription => {
+            use crate::checkbox_with_description::{
+                emit_checkbox_with_description_with_shaper, CheckBoxWithDescriptionDesc,
+            };
+            let desc = CheckBoxWithDescriptionDesc::default_parity(rect);
+            emit_checkbox_with_description_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::FlipSide => {
+            let desc = crate::flip_side::FlipSideDesc::default_parity(rect);
+            crate::flip_side::emit_flip_side_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::AnalogClock => {
+            let desc = crate::analog_clock::AnalogClockDesc::default_parity(rect);
+            crate::analog_clock::emit_analog_clock_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::Magnifier => {
+            let desc = crate::magnifier::MagnifierDesc::default_parity(rect);
+            crate::magnifier::emit_magnifier_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::ExcelColumnFilterTable => {
+            use crate::excel_column_filter_table::{
+                emit_excel_column_filter_table_with_shaper, ExcelColumnFilterTableDesc,
+            };
+            let desc = ExcelColumnFilterTableDesc::default_parity(rect);
+            emit_excel_column_filter_table_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::SplashScreen => {
+            let desc = crate::splash_screen::SplashScreenDesc::default_parity(rect);
+            crate::splash_screen::emit_splash_screen_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::ExpressionNumberBox => {
+            use crate::expression_number_box::{
+                emit_expression_number_box_with_shaper, ExpressionNumberBoxDesc,
+            };
+            let desc = ExpressionNumberBoxDesc::default_parity(rect);
+            emit_expression_number_box_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::LiveChartsSuite => {
+            let desc = crate::livecharts_suite::LiveChartsSuiteDesc::default_parity(rect);
+            crate::livecharts_suite::emit_livecharts_suite_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::ShortcutKeyVisual => {
+            let desc = crate::shortcut_key_visual::ShortcutKeyVisualDesc::default_parity(rect);
+            crate::shortcut_key_visual::emit_shortcut_key_visual_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));

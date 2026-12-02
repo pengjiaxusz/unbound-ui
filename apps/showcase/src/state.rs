@@ -1785,6 +1785,39 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::MetadataControl
         | WidgetCatalogId::TabbedCommandBar
         | WidgetCatalogId::RichSuggestBox
+        | WidgetCatalogId::DataTablePanel
+        | WidgetCatalogId::CanvasLayout
+        | WidgetCatalogId::StackedNotificationsBehavior
+        | WidgetCatalogId::AttachedShadow
+        | WidgetCatalogId::PipelineVisual
+        | WidgetCatalogId::RadialGradientBrush
+        | WidgetCatalogId::TransitionHelper
+        | WidgetCatalogId::CameraPreview
+        | WidgetCatalogId::RivePlayer
+        | WidgetCatalogId::Eyedropper
+        | WidgetCatalogId::MarqueeText
+        | WidgetCatalogId::AdaptiveGridView
+        | WidgetCatalogId::DropShadowPanel
+        | WidgetCatalogId::HeaderedTextBlock
+        | WidgetCatalogId::OpacityMaskView
+        | WidgetCatalogId::DockLayout
+        | WidgetCatalogId::UniformGridLayout
+        | WidgetCatalogId::CanvasView
+        | WidgetCatalogId::TokenView
+        | WidgetCatalogId::ImageEx
+        | WidgetCatalogId::TileControl
+        | WidgetCatalogId::Growl
+        | WidgetCatalogId::Shield
+        | WidgetCatalogId::StepBarWizard
+        | WidgetCatalogId::CheckBoxWithDescription
+        | WidgetCatalogId::FlipSide
+        | WidgetCatalogId::AnalogClock
+        | WidgetCatalogId::Magnifier
+        | WidgetCatalogId::ExcelColumnFilterTable
+        | WidgetCatalogId::SplashScreen
+        | WidgetCatalogId::ExpressionNumberBox
+        | WidgetCatalogId::LiveChartsSuite
+        | WidgetCatalogId::ShortcutKeyVisual
         | WidgetCatalogId::ColorSwatch => {
             let count = sandbox.click_counts.entry(key).or_insert(0);
             *count = count.wrapping_add(1);
