@@ -674,7 +674,7 @@ fn custom_input_submission_and_validation_banner_rendering() {
 
 #[test]
 fn multiple_selection_toggles_and_tracks_selected_ids() {
-    let desc = SearchBoxDesc::new(base_rect())
+    let _desc = SearchBoxDesc::new(base_rect())
         .with_selection_mode(SearchSelectionMode::Multiple)
         .with_items(sample_items());
     let mut state = SearchBoxState::new();
