@@ -159,13 +159,15 @@ pub use system_accent::{
     DEFAULT_SYSTEM_ACCENT_SRGB,
 };
 pub use tray::{
-    default_tray_backend, notification_urgency, resolve_activation_event, rgba_to_argb32_be,
-    select_active_menu, select_best_frame, set_taskbar_progress, MockTrayBackend,
-    MockTrayNotification, MockTraySnapshot, NoopTrayBackend, RescueCallback, TaskbarProgressState,
-    TrayActivationPolicy, TrayBackend, TrayConfig, TrayEvent, TrayHandle, TrayHeartbeatState,
-    TrayIconSource, TrayId, TrayMenuDiff, TrayMenuIcon, TrayMenuId, TrayMenuModel, TrayMenuNode,
-    TrayMenuTracker, TrayNotificationSeverity, TrayRgbaFrame, TrayStatus, TrayThemeMode, TrayWaker,
-    DEFAULT_HEARTBEAT_TIMEOUT_MS,
+    decide_menu_dispatch, default_tray_backend, notification_urgency, resolve_activation_event,
+    resolve_menu_presentation_policy, rgba_to_argb32_be, select_active_menu, select_best_frame,
+    set_taskbar_progress, MockTrayBackend, MockTrayNotification, MockTraySnapshot, NoopTrayBackend,
+    RescueCallback, TaskbarProgressState, TrayActivationPolicy, TrayBackend, TrayConfig,
+    TrayCustomMenuRequest, TrayEvent, TrayHandle, TrayHeartbeatState, TrayIconSource, TrayId,
+    TrayMenuAnchor, TrayMenuClaimState, TrayMenuClaimTracker, TrayMenuDiff, TrayMenuDispatchKind,
+    TrayMenuIcon, TrayMenuId, TrayMenuModel, TrayMenuNode, TrayMenuPresentationPolicy,
+    TrayMenuRequestId, TrayMenuTracker, TrayNotificationSeverity, TrayRgbaFrame, TrayStatus,
+    TrayThemeMode, TrayWaker, DEFAULT_CUSTOM_MENU_TIMEOUT_MS, DEFAULT_HEARTBEAT_TIMEOUT_MS,
 };
 pub use unbound_input::CustomCursorId;
 pub use wayland_logic::{

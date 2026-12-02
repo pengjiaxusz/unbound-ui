@@ -3,9 +3,13 @@
 use std::sync::Arc;
 
 use super::menu::TrayMenuModel;
+use crate::ScreenRect;
 
 /// 默认主线程心跳停滞判定阈值（毫秒）。
 pub const DEFAULT_HEARTBEAT_TIMEOUT_MS: u64 = 3_000;
+
+/// 默认自定义托盘菜单认领超时时间（毫秒）。
+pub const DEFAULT_CUSTOM_MENU_TIMEOUT_MS: u64 = 200;
 
 /// 无需经过 GUI 主线程即可同步执行的托盘急救回调。
 pub type RescueCallback = Arc<dyn Fn() + Send + Sync + 'static>;
@@ -57,6 +61,30 @@ impl TrayMenuId {
 
 impl From<u32> for TrayMenuId {
     fn from(value: u32) -> Self {
+        Self(value)
+    }
+}
+
+/// 托盘自定义菜单弹出的单调递增认领票据标识。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TrayMenuRequestId(pub u64);
+
+impl TrayMenuRequestId {
+    /// 构造自定义菜单认领票据标识。
+    #[must_use]
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// 返回底层无符号整数标识。
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<u64> for TrayMenuRequestId {
+    fn from(value: u64) -> Self {
         Self(value)
     }
 }
@@ -275,6 +303,294 @@ pub const fn resolve_activation_event(
     }
 }
 
+/// 托盘上下文菜单呈现策略。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TrayMenuPresentationPolicy {
+    /// 优先请求宿主渲染自定义菜单，超时、退票或宿主不支持时回退原生菜单。
+    #[default]
+    CustomWithNativeFallback,
+    /// 始终直接使用平台原生菜单，跳过自定义菜单认领流程。
+    NativeOnly,
+}
+
+/// 根据配置策略与后端能力诚实解析实际生效的托盘菜单呈现策略。
+///
+/// 当后端不支持自定义菜单时自动降级为 [`TrayMenuPresentationPolicy::NativeOnly`]。
+#[must_use]
+pub const fn resolve_menu_presentation_policy(
+    policy: TrayMenuPresentationPolicy,
+    supports_custom_menu: bool,
+) -> TrayMenuPresentationPolicy {
+    match (policy, supports_custom_menu) {
+        (TrayMenuPresentationPolicy::CustomWithNativeFallback, true) => {
+            TrayMenuPresentationPolicy::CustomWithNativeFallback
+        }
+        (TrayMenuPresentationPolicy::NativeOnly, _)
+        | (TrayMenuPresentationPolicy::CustomWithNativeFallback, false) => {
+            TrayMenuPresentationPolicy::NativeOnly
+        }
+    }
+}
+
+/// 托盘自定义菜单弹出定位所需的锚点与显示器几何信息。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TrayMenuAnchor {
+    /// 托盘图标在虚拟桌面坐标系中的物理像素矩形（若平台可查询）。
+    pub icon_rect: Option<ScreenRect>,
+    /// 触发上下文菜单时光标的屏幕物理像素坐标 `(x, y)`。
+    pub cursor_pos: (i32, i32),
+    /// 图标或光标所在显示器的可用工作区物理像素矩形。
+    pub work_area: Option<ScreenRect>,
+    /// 目标显示器的 DPI 缩放因子（默认 `1.0`）。
+    pub scale_factor: f32,
+}
+
+impl Default for TrayMenuAnchor {
+    fn default() -> Self {
+        Self {
+            icon_rect: None,
+            cursor_pos: (0, 0),
+            work_area: None,
+            scale_factor: 1.0,
+        }
+    }
+}
+
+impl TrayMenuAnchor {
+    /// 以给定光标屏幕坐标构造默认锚点信息。
+    #[must_use]
+    pub const fn new(cursor_pos: (i32, i32)) -> Self {
+        Self {
+            icon_rect: None,
+            cursor_pos,
+            work_area: None,
+            scale_factor: 1.0,
+        }
+    }
+
+    /// 设置托盘图标物理像素矩形。
+    #[must_use]
+    pub const fn with_icon_rect(mut self, icon_rect: ScreenRect) -> Self {
+        self.icon_rect = Some(icon_rect);
+        self
+    }
+
+    /// 设置光标物理像素坐标。
+    #[must_use]
+    pub const fn with_cursor_pos(mut self, cursor_pos: (i32, i32)) -> Self {
+        self.cursor_pos = cursor_pos;
+        self
+    }
+
+    /// 设置目标显示器工作区物理像素矩形。
+    #[must_use]
+    pub const fn with_work_area(mut self, work_area: ScreenRect) -> Self {
+        self.work_area = Some(work_area);
+        self
+    }
+
+    /// 设置目标显示器 DPI 缩放因子。
+    #[must_use]
+    pub const fn with_scale_factor(mut self, scale_factor: f32) -> Self {
+        self.scale_factor = scale_factor;
+        self
+    }
+}
+
+/// 托盘后端发往宿主主循环的自定义上下文菜单弹出请求。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrayCustomMenuRequest {
+    /// 触发请求的托盘实例标识。
+    pub tray_id: TrayId,
+    /// 本次弹出对应的单调递增认领票据标识。
+    pub request_id: TrayMenuRequestId,
+    /// 菜单弹出定位锚点与显示器几何信息。
+    pub anchor: TrayMenuAnchor,
+    /// 触发瞬间快照的声明式常规菜单模型。
+    pub menu: TrayMenuModel,
+    /// 触发瞬间快照的托盘外观主题模式。
+    pub theme: TrayThemeMode,
+}
+
+/// 托盘自定义菜单认领票据状态。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TrayMenuClaimState {
+    /// 当前无活跃或终态票据。
+    #[default]
+    Idle,
+    /// 已签发票据并等待宿主认领、退票或超时回退。
+    Pending {
+        /// 待认领票据标识。
+        request_id: TrayMenuRequestId,
+        /// 超时回退截止单调时钟时间戳（毫秒）。
+        deadline_ms: u64,
+    },
+    /// 指定票据已被宿主成功认领并由自定义菜单接管。
+    ClaimedByCustom(TrayMenuRequestId),
+    /// 指定票据已退票或超时并回退至原生菜单。
+    FallbackToNative(TrayMenuRequestId),
+}
+
+/// 单调递增票据认领状态机（防止并发双弹窗与旧票据重放）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TrayMenuClaimTracker {
+    next_id: u64,
+    state: TrayMenuClaimState,
+}
+
+impl Default for TrayMenuClaimTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TrayMenuClaimTracker {
+    /// 创建初始处于 [`TrayMenuClaimState::Idle`] 的票据认领状态机。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            next_id: 1,
+            state: TrayMenuClaimState::Idle,
+        }
+    }
+
+    /// 签发新的单调递增认领票据，并立即覆盖作废任何旧票据。
+    pub fn begin_request(&mut self, now_ms: u64, timeout_ms: u64) -> TrayMenuRequestId {
+        let request_id = TrayMenuRequestId(self.next_id);
+        self.next_id = self.next_id.saturating_add(1);
+        let deadline_ms = now_ms.saturating_add(timeout_ms);
+        self.state = TrayMenuClaimState::Pending {
+            request_id,
+            deadline_ms,
+        };
+        request_id
+    }
+
+    /// 尝试认领指定票据；仅当当前处于匹配的 `Pending` 状态时转为 `ClaimedByCustom`。
+    pub fn claim(&mut self, request_id: TrayMenuRequestId) -> bool {
+        if matches!(
+            self.state,
+            TrayMenuClaimState::Pending {
+                request_id: current,
+                ..
+            } if current == request_id
+        ) {
+            self.state = TrayMenuClaimState::ClaimedByCustom(request_id);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 主动退回指定票据；仅当当前处于匹配的 `Pending` 状态时转为 `FallbackToNative`。
+    pub fn reject(&mut self, request_id: TrayMenuRequestId) -> bool {
+        if matches!(
+            self.state,
+            TrayMenuClaimState::Pending {
+                request_id: current,
+                ..
+            } if current == request_id
+        ) {
+            self.state = TrayMenuClaimState::FallbackToNative(request_id);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 若指定票据当前仍为 `Pending` 且已到达截止时间，则转为 `FallbackToNative` 并返回 `true`。
+    pub fn expire_if_due(&mut self, request_id: TrayMenuRequestId, now_ms: u64) -> bool {
+        if let TrayMenuClaimState::Pending {
+            request_id: current,
+            deadline_ms,
+        } = self.state
+        {
+            if current == request_id && now_ms >= deadline_ms {
+                self.state = TrayMenuClaimState::FallbackToNative(request_id);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 若当前任意 `Pending` 票据已到达截止时间，则转为 `FallbackToNative` 并返回该票据标识。
+    pub fn expire_any_due(&mut self, now_ms: u64) -> Option<TrayMenuRequestId> {
+        if let TrayMenuClaimState::Pending {
+            request_id,
+            deadline_ms,
+        } = self.state
+        {
+            if now_ms >= deadline_ms {
+                self.state = TrayMenuClaimState::FallbackToNative(request_id);
+                return Some(request_id);
+            }
+        }
+        None
+    }
+
+    /// 取消当前待认领票据并重置为 [`TrayMenuClaimState::Idle`]。
+    pub fn cancel_pending(&mut self) {
+        if matches!(self.state, TrayMenuClaimState::Pending { .. }) {
+            self.state = TrayMenuClaimState::Idle;
+        }
+    }
+
+    /// 返回当前票据认领状态。
+    #[must_use]
+    pub const fn state(&self) -> TrayMenuClaimState {
+        self.state
+    }
+
+    /// 返回当前处于 `Pending` 状态的票据标识（若存在）。
+    #[must_use]
+    pub const fn pending_request_id(&self) -> Option<TrayMenuRequestId> {
+        match self.state {
+            TrayMenuClaimState::Pending { request_id, .. } => Some(request_id),
+            TrayMenuClaimState::Idle
+            | TrayMenuClaimState::ClaimedByCustom(_)
+            | TrayMenuClaimState::FallbackToNative(_) => None,
+        }
+    }
+}
+
+/// 托盘上下文菜单触发时的分流决策类型。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TrayMenuDispatchKind {
+    /// 主线程心跳停滞且急救菜单非空：0ms 短路直弹原生急救菜单。
+    ImmediateNativeRescue,
+    /// 常规菜单非空且有效策略为 `NativeOnly`：直接弹出原生常规菜单。
+    ImmediateNativeNormal,
+    /// 常规菜单非空且有效策略为 `CustomWithNativeFallback`：签发票据请求自定义菜单。
+    RequestCustom,
+    /// 无可展示菜单项，跳过弹出。
+    Empty,
+}
+
+/// 根据心跳停滞态、菜单呈现策略、后端能力与菜单判空结果决策上下文菜单分流路径。
+///
+/// 心跳停滞且急救菜单非空时直接 0ms 返回 [`TrayMenuDispatchKind::ImmediateNativeRescue`]；
+/// 否则若常规菜单为空返回 [`TrayMenuDispatchKind::Empty`]，
+/// 非空时按有效策略返回 [`TrayMenuDispatchKind::RequestCustom`] 或 [`TrayMenuDispatchKind::ImmediateNativeNormal`]。
+#[must_use]
+pub const fn decide_menu_dispatch(
+    stalled: bool,
+    policy: TrayMenuPresentationPolicy,
+    supports_custom_menu: bool,
+    normal_menu_empty: bool,
+    rescue_menu_empty: bool,
+) -> TrayMenuDispatchKind {
+    if stalled && !rescue_menu_empty {
+        return TrayMenuDispatchKind::ImmediateNativeRescue;
+    }
+    if normal_menu_empty {
+        return TrayMenuDispatchKind::Empty;
+    }
+    match resolve_menu_presentation_policy(policy, supports_custom_menu) {
+        TrayMenuPresentationPolicy::CustomWithNativeFallback => TrayMenuDispatchKind::RequestCustom,
+        TrayMenuPresentationPolicy::NativeOnly => TrayMenuDispatchKind::ImmediateNativeNormal,
+    }
+}
+
 /// 托盘原生菜单与图标外观主题模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TrayThemeMode {
@@ -360,6 +676,10 @@ pub struct TrayConfig {
     pub theme: TrayThemeMode,
     /// 心跳停滞判定超时时间（毫秒）。
     pub heartbeat_timeout_ms: u64,
+    /// 上下文菜单呈现策略。
+    pub menu_presentation_policy: TrayMenuPresentationPolicy,
+    /// 自定义菜单认领超时回退时间（毫秒）。
+    pub custom_menu_timeout_ms: u64,
 }
 
 impl Default for TrayConfig {
@@ -374,6 +694,8 @@ impl Default for TrayConfig {
             activation_policy: TrayActivationPolicy::LeftActivateRightMenu,
             theme: TrayThemeMode::System,
             heartbeat_timeout_ms: DEFAULT_HEARTBEAT_TIMEOUT_MS,
+            menu_presentation_policy: TrayMenuPresentationPolicy::CustomWithNativeFallback,
+            custom_menu_timeout_ms: DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
         }
     }
 }
@@ -441,6 +763,23 @@ impl TrayConfig {
     #[must_use]
     pub const fn with_heartbeat_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.heartbeat_timeout_ms = timeout_ms;
+        self
+    }
+
+    /// 设置上下文菜单呈现策略。
+    #[must_use]
+    pub const fn with_menu_presentation_policy(
+        mut self,
+        policy: TrayMenuPresentationPolicy,
+    ) -> Self {
+        self.menu_presentation_policy = policy;
+        self
+    }
+
+    /// 设置自定义菜单认领超时时间（毫秒）。
+    #[must_use]
+    pub const fn with_custom_menu_timeout_ms(mut self, timeout_ms: u64) -> Self {
+        self.custom_menu_timeout_ms = timeout_ms;
         self
     }
 }

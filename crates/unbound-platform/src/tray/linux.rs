@@ -23,8 +23,8 @@ use zbus::{Connection, MatchRule, MessageStream};
 use super::menu::{TrayMenuDiff, TrayMenuIcon, TrayMenuModel, TrayMenuNode, TrayMenuTracker};
 use super::model::{
     resolve_activation_event, rgba_to_argb32_be, RescueCallback, TrayActivationPolicy, TrayConfig,
-    TrayEvent, TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuId, TrayRgbaFrame, TrayStatus,
-    TrayThemeMode, TrayWaker,
+    TrayEvent, TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuId, TrayMenuPresentationPolicy,
+    TrayRgbaFrame, TrayStatus, TrayThemeMode, TrayWaker,
 };
 use super::{notification_urgency, TrayBackend, TrayNotificationSeverity};
 
@@ -603,6 +603,8 @@ struct LinuxTrayInstance {
     rescue_menu_tracker: TrayMenuTracker,
     activation_policy: TrayActivationPolicy,
     theme: TrayThemeMode,
+    menu_presentation_policy: TrayMenuPresentationPolicy,
+    custom_menu_timeout_ms: u64,
     heartbeat: TrayHeartbeatState,
     showing_rescue_menu: bool,
     dbus_menu_revision: u32,
@@ -624,6 +626,8 @@ impl LinuxTrayInstance {
             rescue_menu_tracker,
             activation_policy: config.activation_policy,
             theme: config.theme,
+            menu_presentation_policy: config.menu_presentation_policy,
+            custom_menu_timeout_ms: config.custom_menu_timeout_ms,
             heartbeat: TrayHeartbeatState::new(config.heartbeat_timeout_ms),
             showing_rescue_menu: false,
             dbus_menu_revision,
@@ -1832,6 +1836,28 @@ impl TrayBackend for LinuxTrayBackend {
         let mut state = self.inner.lock_state();
         state.events.drain(..).collect()
     }
+
+    fn supports_custom_menu(&self) -> bool {
+        false
+    }
+
+    fn set_menu_presentation_policy(&self, id: TrayId, policy: TrayMenuPresentationPolicy) -> bool {
+        let mut state = self.inner.lock_state();
+        let Some(inst) = state.instances.get_mut(&id) else {
+            return false;
+        };
+        inst.menu_presentation_policy = policy;
+        true
+    }
+
+    fn set_custom_menu_timeout_ms(&self, id: TrayId, timeout_ms: u64) -> bool {
+        let mut state = self.inner.lock_state();
+        let Some(inst) = state.instances.get_mut(&id) else {
+            return false;
+        };
+        inst.custom_menu_timeout_ms = timeout_ms;
+        true
+    }
 }
 
 #[cfg(test)]
@@ -1849,8 +1875,9 @@ mod tests {
     };
     use crate::tray::menu::{TrayMenuIcon, TrayMenuModel, TrayMenuNode};
     use crate::tray::model::{
-        resolve_activation_event, TrayActivationPolicy, TrayConfig, TrayEvent, TrayIconSource,
-        TrayId, TrayMenuId, TrayRgbaFrame, TrayStatus,
+        resolve_activation_event, resolve_menu_presentation_policy, TrayActivationPolicy,
+        TrayConfig, TrayEvent, TrayIconSource, TrayId, TrayMenuId, TrayMenuPresentationPolicy,
+        TrayRgbaFrame, TrayStatus,
     };
     use crate::tray::TrayBackend;
 
@@ -2227,6 +2254,36 @@ mod tests {
             }]
         );
 
+        assert!(backend.destroy(id));
+    }
+
+    #[test]
+    fn linux_backend_honestly_downgrades_custom_menu_policy_and_stores_settings() {
+        let backend = LinuxTrayBackend::new();
+        assert!(!backend.supports_custom_menu());
+        assert_eq!(
+            resolve_menu_presentation_policy(
+                TrayMenuPresentationPolicy::CustomWithNativeFallback,
+                backend.supports_custom_menu(),
+            ),
+            TrayMenuPresentationPolicy::NativeOnly
+        );
+
+        let id = backend
+            .create(
+                TrayConfig::new("Linux Custom Menu Policy")
+                    .with_menu_presentation_policy(
+                        TrayMenuPresentationPolicy::CustomWithNativeFallback,
+                    )
+                    .with_custom_menu_timeout_ms(250),
+            )
+            .expect("create linux tray");
+
+        assert!(backend.set_menu_presentation_policy(id, TrayMenuPresentationPolicy::NativeOnly));
+        assert!(backend.set_custom_menu_timeout_ms(id, 300));
+        assert!(!backend
+            .set_menu_presentation_policy(TrayId(999_999), TrayMenuPresentationPolicy::NativeOnly));
+        assert!(!backend.set_custom_menu_timeout_ms(TrayId(999_999), 300));
         assert!(backend.destroy(id));
     }
 }

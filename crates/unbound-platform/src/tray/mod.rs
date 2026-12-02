@@ -24,9 +24,12 @@ pub use menu::{
 };
 pub use mock::{MockTrayBackend, MockTrayNotification, MockTraySnapshot};
 pub use model::{
-    resolve_activation_event, rgba_to_argb32_be, select_best_frame, RescueCallback,
-    TrayActivationPolicy, TrayConfig, TrayEvent, TrayHeartbeatState, TrayIconSource, TrayId,
-    TrayMenuId, TrayRgbaFrame, TrayStatus, TrayThemeMode, TrayWaker, DEFAULT_HEARTBEAT_TIMEOUT_MS,
+    decide_menu_dispatch, resolve_activation_event, resolve_menu_presentation_policy,
+    rgba_to_argb32_be, select_best_frame, RescueCallback, TrayActivationPolicy, TrayConfig,
+    TrayCustomMenuRequest, TrayEvent, TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuAnchor,
+    TrayMenuClaimState, TrayMenuClaimTracker, TrayMenuDispatchKind, TrayMenuId,
+    TrayMenuPresentationPolicy, TrayMenuRequestId, TrayRgbaFrame, TrayStatus, TrayThemeMode,
+    TrayWaker, DEFAULT_CUSTOM_MENU_TIMEOUT_MS, DEFAULT_HEARTBEAT_TIMEOUT_MS,
 };
 #[cfg(windows)]
 pub use win32::Win32TrayBackend;
@@ -158,6 +161,45 @@ pub trait TrayBackend: Send + Sync {
     fn supports_separate_activate(&self) -> bool {
         true
     }
+
+    /// 返回当前托盘后端是否支持将上下文菜单交由宿主自定义渲染。
+    fn supports_custom_menu(&self) -> bool {
+        false
+    }
+
+    /// 更新指定托盘实例的上下文菜单呈现策略。
+    fn set_menu_presentation_policy(
+        &self,
+        _id: TrayId,
+        _policy: TrayMenuPresentationPolicy,
+    ) -> bool {
+        false
+    }
+
+    /// 更新指定托盘实例的自定义菜单认领超时时间（毫秒）。
+    fn set_custom_menu_timeout_ms(&self, _id: TrayId, _timeout_ms: u64) -> bool {
+        false
+    }
+
+    /// 排空自上次消费以来积累的全部自定义上下文菜单弹出请求。
+    fn drain_custom_menu_requests(&self) -> Vec<TrayCustomMenuRequest> {
+        Vec::new()
+    }
+
+    /// 宿主认领指定票据的自定义菜单弹出请求，阻止原生菜单超时回退。
+    fn claim_custom_menu(&self, _id: TrayId, _request_id: TrayMenuRequestId) -> bool {
+        false
+    }
+
+    /// 宿主主动退回指定票据的自定义菜单请求，立即触发原生菜单回退。
+    fn reject_custom_menu(&self, _id: TrayId, _request_id: TrayMenuRequestId) -> bool {
+        false
+    }
+
+    /// 将自定义菜单内选中的菜单项命令回传至托盘后端派发。
+    fn dispatch_custom_menu_command(&self, _id: TrayId, _menu_id: TrayMenuId) -> bool {
+        false
+    }
 }
 
 /// 具备 RAII 自动注销语义的托管系统托盘句柄。
@@ -282,6 +324,22 @@ impl TrayHandle {
     ) -> bool {
         self.backend
             .show_notification(self.id, title, body, severity)
+    }
+
+    /// 更新上下文菜单呈现策略。
+    pub fn set_menu_presentation_policy(&self, policy: TrayMenuPresentationPolicy) -> bool {
+        self.backend.set_menu_presentation_policy(self.id, policy)
+    }
+
+    /// 更新自定义菜单认领超时时间（毫秒）。
+    pub fn set_custom_menu_timeout_ms(&self, timeout_ms: u64) -> bool {
+        self.backend.set_custom_menu_timeout_ms(self.id, timeout_ms)
+    }
+
+    /// 返回底层托盘后端是否支持自定义上下文菜单渲染。
+    #[must_use]
+    pub fn supports_custom_menu(&self) -> bool {
+        self.backend.supports_custom_menu()
     }
 }
 
@@ -433,12 +491,16 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        notification_urgency, resolve_activation_event, rgba_to_argb32_be, select_active_menu,
-        select_best_frame, MockTrayBackend, TrayActivationPolicy, TrayBackend, TrayConfig,
-        TrayEvent, TrayHandle, TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuId,
-        TrayMenuModel, TrayMenuNode, TrayMenuTracker, TrayNotificationSeverity, TrayRgbaFrame,
-        TrayStatus, TrayThemeMode, DEFAULT_HEARTBEAT_TIMEOUT_MS,
+        decide_menu_dispatch, notification_urgency, resolve_activation_event,
+        resolve_menu_presentation_policy, rgba_to_argb32_be, select_active_menu, select_best_frame,
+        MockTrayBackend, TrayActivationPolicy, TrayBackend, TrayConfig, TrayEvent, TrayHandle,
+        TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuAnchor, TrayMenuClaimState,
+        TrayMenuClaimTracker, TrayMenuDispatchKind, TrayMenuId, TrayMenuModel, TrayMenuNode,
+        TrayMenuPresentationPolicy, TrayMenuRequestId, TrayMenuTracker, TrayNotificationSeverity,
+        TrayRgbaFrame, TrayStatus, TrayThemeMode, DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
+        DEFAULT_HEARTBEAT_TIMEOUT_MS,
     };
+    use crate::ScreenRect;
 
     #[test]
     fn notification_urgency_maps_all_severities() {
@@ -714,5 +776,337 @@ mod tests {
                 "Force Quit"
             )]))
         );
+    }
+
+    #[test]
+    fn menu_presentation_policy_and_dispatch_decisions() {
+        // 策略解析：仅当配置允许自定义且后端支持时返回 CustomWithNativeFallback。
+        assert_eq!(
+            resolve_menu_presentation_policy(
+                TrayMenuPresentationPolicy::CustomWithNativeFallback,
+                true,
+            ),
+            TrayMenuPresentationPolicy::CustomWithNativeFallback
+        );
+        assert_eq!(
+            resolve_menu_presentation_policy(
+                TrayMenuPresentationPolicy::CustomWithNativeFallback,
+                false,
+            ),
+            TrayMenuPresentationPolicy::NativeOnly
+        );
+        assert_eq!(
+            resolve_menu_presentation_policy(TrayMenuPresentationPolicy::NativeOnly, true),
+            TrayMenuPresentationPolicy::NativeOnly
+        );
+        assert_eq!(
+            resolve_menu_presentation_policy(TrayMenuPresentationPolicy::NativeOnly, false),
+            TrayMenuPresentationPolicy::NativeOnly
+        );
+
+        // 心跳停滞且急救菜单非空：无论策略与后端能力，均 0ms 短路直弹原生急救菜单。
+        assert_eq!(
+            decide_menu_dispatch(
+                true,
+                TrayMenuPresentationPolicy::CustomWithNativeFallback,
+                true,
+                false,
+                false,
+            ),
+            TrayMenuDispatchKind::ImmediateNativeRescue
+        );
+        assert_eq!(
+            decide_menu_dispatch(
+                true,
+                TrayMenuPresentationPolicy::NativeOnly,
+                false,
+                true,
+                false,
+            ),
+            TrayMenuDispatchKind::ImmediateNativeRescue
+        );
+
+        // 心跳停滞但急救菜单为空时，回退常规菜单判空与策略分流。
+        assert_eq!(
+            decide_menu_dispatch(
+                true,
+                TrayMenuPresentationPolicy::CustomWithNativeFallback,
+                true,
+                true,
+                true,
+            ),
+            TrayMenuDispatchKind::Empty
+        );
+        assert_eq!(
+            decide_menu_dispatch(
+                true,
+                TrayMenuPresentationPolicy::CustomWithNativeFallback,
+                true,
+                false,
+                true,
+            ),
+            TrayMenuDispatchKind::RequestCustom
+        );
+
+        // 非停滞场景：常规菜单为空返回 Empty，非空时按有效策略分流。
+        assert_eq!(
+            decide_menu_dispatch(
+                false,
+                TrayMenuPresentationPolicy::CustomWithNativeFallback,
+                true,
+                true,
+                false,
+            ),
+            TrayMenuDispatchKind::Empty
+        );
+        assert_eq!(
+            decide_menu_dispatch(
+                false,
+                TrayMenuPresentationPolicy::CustomWithNativeFallback,
+                true,
+                false,
+                false,
+            ),
+            TrayMenuDispatchKind::RequestCustom
+        );
+        assert_eq!(
+            decide_menu_dispatch(
+                false,
+                TrayMenuPresentationPolicy::CustomWithNativeFallback,
+                false,
+                false,
+                false,
+            ),
+            TrayMenuDispatchKind::ImmediateNativeNormal
+        );
+        assert_eq!(
+            decide_menu_dispatch(
+                false,
+                TrayMenuPresentationPolicy::NativeOnly,
+                true,
+                false,
+                false,
+            ),
+            TrayMenuDispatchKind::ImmediateNativeNormal
+        );
+    }
+
+    #[test]
+    fn claim_tracker_enforces_monotonic_single_winner_transitions() {
+        let mut tracker = TrayMenuClaimTracker::new();
+        assert_eq!(tracker.state(), TrayMenuClaimState::Idle);
+        assert_eq!(tracker.pending_request_id(), None);
+
+        // 路径 A：认领成功后，超时与退票均无效。
+        let req1 = tracker.begin_request(1_000, DEFAULT_CUSTOM_MENU_TIMEOUT_MS);
+        assert_eq!(req1, TrayMenuRequestId::new(1));
+        assert_eq!(req1.raw(), 1);
+        assert_eq!(TrayMenuRequestId::from(1), req1);
+        assert_eq!(tracker.pending_request_id(), Some(req1));
+        assert_eq!(
+            tracker.state(),
+            TrayMenuClaimState::Pending {
+                request_id: req1,
+                deadline_ms: 1_200,
+            }
+        );
+        assert!(tracker.claim(req1));
+        assert_eq!(tracker.state(), TrayMenuClaimState::ClaimedByCustom(req1));
+        assert_eq!(tracker.pending_request_id(), None);
+        assert!(!tracker.claim(req1));
+        assert!(!tracker.reject(req1));
+        assert!(!tracker.expire_if_due(req1, 5_000));
+        assert_eq!(tracker.expire_any_due(5_000), None);
+        assert_eq!(tracker.state(), TrayMenuClaimState::ClaimedByCustom(req1));
+
+        // 路径 B：主动退票后，后续认领与超时均失败。
+        let req2 = tracker.begin_request(2_000, 150);
+        assert_eq!(req2, TrayMenuRequestId::new(2));
+        assert!(tracker.reject(req2));
+        assert_eq!(tracker.state(), TrayMenuClaimState::FallbackToNative(req2));
+        assert!(!tracker.claim(req2));
+        assert!(!tracker.reject(req2));
+        assert!(!tracker.expire_if_due(req2, 9_999));
+
+        // 路径 C：超时到期后转 FallbackToNative，后续认领失败。
+        let req3 = tracker.begin_request(3_000, 200);
+        assert_eq!(req3, TrayMenuRequestId::new(3));
+        assert!(!tracker.expire_if_due(req3, 3_199));
+        assert_eq!(tracker.expire_any_due(3_199), None);
+        assert!(tracker.expire_if_due(req3, 3_200));
+        assert_eq!(tracker.state(), TrayMenuClaimState::FallbackToNative(req3));
+        assert!(!tracker.claim(req3));
+
+        // 路径 D：新请求立即作废旧 Pending 票据，且 cancel_pending 仅取消 Pending。
+        let req4 = tracker.begin_request(4_000, 200);
+        let req5 = tracker.begin_request(4_050, 200);
+        assert!(req5 > req4);
+        assert_eq!(tracker.pending_request_id(), Some(req5));
+        assert!(!tracker.claim(req4));
+        assert!(!tracker.reject(req4));
+        assert!(!tracker.expire_if_due(req4, 9_999));
+        assert_eq!(tracker.expire_any_due(4_250), Some(req5));
+        assert_eq!(tracker.state(), TrayMenuClaimState::FallbackToNative(req5));
+
+        // 对非 Pending 状态调用 cancel_pending 不篡改终态；对 Pending 调用恢复 Idle。
+        tracker.cancel_pending();
+        assert_eq!(tracker.state(), TrayMenuClaimState::FallbackToNative(req5));
+        let req6 = tracker.begin_request(5_000, 100);
+        assert_eq!(tracker.pending_request_id(), Some(req6));
+        tracker.cancel_pending();
+        assert_eq!(tracker.state(), TrayMenuClaimState::Idle);
+        assert!(!tracker.claim(req6));
+    }
+
+    #[test]
+    fn mock_backend_dual_mode_menu_four_paths_end_to_end() {
+        let backend = MockTrayBackend::new();
+        assert!(backend.supports_custom_menu());
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_clone = Arc::clone(&wakes);
+        backend.set_waker(Some(Arc::new(move || {
+            wakes_clone.fetch_add(1, Ordering::SeqCst);
+        })));
+
+        let normal_menu = TrayMenuModel::new(vec![
+            TrayMenuNode::action(1, "Open Window"),
+            TrayMenuNode::action(2, "Preferences"),
+        ]);
+        let rescue_menu = TrayMenuModel::new(vec![TrayMenuNode::action(99, "Force Exit")]);
+        let handle = TrayHandle::create(
+            Arc::new(backend.clone()),
+            TrayConfig::new("Dual Mode Tray")
+                .with_menu(normal_menu.clone())
+                .with_rescue_menu(rescue_menu)
+                .with_theme(TrayThemeMode::Dark)
+                .with_custom_menu_timeout_ms(120),
+        )
+        .expect("tray created");
+        assert!(handle.supports_custom_menu());
+
+        let rescue_hits = Arc::new(AtomicUsize::new(0));
+        let rescue_hits_clone = Arc::clone(&rescue_hits);
+        assert!(handle.register_rescue_callback(TrayMenuId(99), move || {
+            rescue_hits_clone.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        let anchor = TrayMenuAnchor::new((1800, 1040))
+            .with_icon_rect(ScreenRect::new(1788, 1036, 24, 24))
+            .with_work_area(ScreenRect::new(0, 0, 1920, 1040))
+            .with_scale_factor(1.5);
+
+        // 路径 1：自定义菜单签发票据 -> 宿主认领 -> 回传常规与急救命令。
+        assert_eq!(
+            backend.simulate_context_menu(handle.id(), anchor),
+            Some(TrayMenuDispatchKind::RequestCustom)
+        );
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        let reqs = backend.drain_custom_menu_requests();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].tray_id, handle.id());
+        assert_eq!(reqs[0].anchor, anchor);
+        assert_eq!(reqs[0].menu, normal_menu);
+        assert_eq!(reqs[0].theme, TrayThemeMode::Dark);
+        assert!(backend.claim_custom_menu(handle.id(), reqs[0].request_id));
+        assert!(backend.advance_claim_clock_ms(500).is_empty());
+
+        let snap = backend.snapshot(handle.id()).expect("snapshot");
+        assert_eq!(snap.custom_menu_timeout_ms, 120);
+        assert_eq!(
+            snap.claim_state,
+            TrayMenuClaimState::ClaimedByCustom(reqs[0].request_id)
+        );
+        assert_eq!(snap.custom_claimed_count, 1);
+        assert_eq!(snap.native_normal_fallback_count, 0);
+
+        // 通过 dispatch_custom_menu_command 复用常规事件唤醒与急救回调零阻塞语义。
+        assert!(backend.dispatch_custom_menu_command(handle.id(), TrayMenuId(1)));
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            backend.drain_events(),
+            vec![TrayEvent::MenuCommand {
+                id: handle.id(),
+                menu_id: TrayMenuId(1),
+            }]
+        );
+        assert!(backend.dispatch_custom_menu_command(handle.id(), TrayMenuId(99)));
+        assert_eq!(rescue_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+        assert!(backend.drain_events().is_empty());
+
+        // 路径 2：宿主主动退票 -> 立即回退原生常规菜单并递增计数。
+        assert_eq!(
+            backend.simulate_context_menu(handle.id(), anchor),
+            Some(TrayMenuDispatchKind::RequestCustom)
+        );
+        let req2 = backend.drain_custom_menu_requests()[0].request_id;
+        assert!(backend.reject_custom_menu(handle.id(), req2));
+        assert!(!backend.claim_custom_menu(handle.id(), req2));
+        let snap = backend.snapshot(handle.id()).expect("snapshot");
+        assert_eq!(snap.claim_state, TrayMenuClaimState::FallbackToNative(req2));
+        assert_eq!(snap.native_normal_fallback_count, 1);
+
+        // 路径 3：认领超时 -> 推进虚拟时钟触发自动回退原生常规菜单。
+        assert!(handle.set_custom_menu_timeout_ms(200));
+        assert_eq!(
+            backend.simulate_context_menu(handle.id(), anchor),
+            Some(TrayMenuDispatchKind::RequestCustom)
+        );
+        let req3 = backend.drain_custom_menu_requests()[0].request_id;
+        assert!(backend.advance_claim_clock_ms(199).is_empty());
+        assert_eq!(backend.advance_claim_clock_ms(1), vec![(handle.id(), req3)]);
+        assert!(!backend.claim_custom_menu(handle.id(), req3));
+        let snap = backend.snapshot(handle.id()).expect("snapshot");
+        assert_eq!(snap.claim_state, TrayMenuClaimState::FallbackToNative(req3));
+        assert_eq!(snap.native_normal_fallback_count, 2);
+
+        // 路径 4：心跳停滞 0ms 急救短路，且支持 NativeOnly 策略切换。
+        assert!(handle.set_heartbeat_stalled_override(Some(true)));
+        let wakes_before_rescue = wakes.load(Ordering::SeqCst);
+        assert_eq!(
+            backend.simulate_context_menu(handle.id(), anchor),
+            Some(TrayMenuDispatchKind::ImmediateNativeRescue)
+        );
+        assert_eq!(wakes.load(Ordering::SeqCst), wakes_before_rescue);
+        assert!(backend.drain_custom_menu_requests().is_empty());
+        let snap = backend.snapshot(handle.id()).expect("snapshot");
+        assert_eq!(snap.native_rescue_count, 1);
+
+        // 恢复心跳并切换为 NativeOnly 策略：直接走原生常规菜单。
+        assert!(handle.set_heartbeat_stalled_override(Some(false)));
+        assert!(handle.set_menu_presentation_policy(TrayMenuPresentationPolicy::NativeOnly));
+        assert_eq!(
+            backend.simulate_context_menu(handle.id(), anchor),
+            Some(TrayMenuDispatchKind::ImmediateNativeNormal)
+        );
+        let snap = backend.snapshot(handle.id()).expect("snapshot");
+        assert_eq!(
+            snap.menu_presentation_policy,
+            TrayMenuPresentationPolicy::NativeOnly
+        );
+        assert_eq!(snap.native_normal_fallback_count, 3);
+
+        // 不支持自定义菜单的后端：即使策略为 CustomWithNativeFallback 也诚实降级为原生常规菜单。
+        let native_only_backend = MockTrayBackend::new().with_custom_menu_support(false);
+        assert!(!native_only_backend.supports_custom_menu());
+        let native_handle = TrayHandle::create(
+            Arc::new(native_only_backend.clone()),
+            TrayConfig::new("Linux-like")
+                .with_menu(normal_menu)
+                .with_menu_presentation_policy(
+                    TrayMenuPresentationPolicy::CustomWithNativeFallback,
+                ),
+        )
+        .expect("native-only tray created");
+        assert!(!native_handle.supports_custom_menu());
+        assert_eq!(
+            native_only_backend.simulate_context_menu(native_handle.id(), anchor),
+            Some(TrayMenuDispatchKind::ImmediateNativeNormal)
+        );
+        assert!(native_only_backend.drain_custom_menu_requests().is_empty());
+        let native_snap = native_only_backend
+            .snapshot(native_handle.id())
+            .expect("native snapshot");
+        assert_eq!(native_snap.native_normal_fallback_count, 1);
     }
 }
