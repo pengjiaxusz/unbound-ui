@@ -193,7 +193,7 @@ pub fn emit_tile_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>
         }
     }
 
-    let badge_w = (inner_w * 0.64).min(128.0).max(0.0);
+    let badge_w = (inner_w * 0.64).clamp(0.0, 128.0);
     let badge_h = 24.0_f32.min(inner_h);
     let label_rect = Rect::new(
         inner_x + (inner_w - badge_w) * 0.5,
