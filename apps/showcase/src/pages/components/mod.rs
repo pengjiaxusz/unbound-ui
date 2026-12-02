@@ -17,6 +17,17 @@ use unbound_widgets::WidgetCatalogId;
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
 
+pub mod basic_input;
+pub mod canvas_graph_and_devtools;
+pub mod collections_and_data;
+pub mod date_and_time;
+pub mod dialogs_and_overlays;
+pub mod layout_and_containers;
+pub mod menus_and_toolbars;
+pub mod navigation;
+pub mod status_media_and_scrolling;
+pub mod text_and_form;
+
 pub const COMPONENTS_INFO: PageInfo = PageInfo {
     title: "Component gallery",
     short: "All Components",
@@ -76,6 +87,36 @@ const KNOBS_CALENDAR: &[KnobSpec] = &[
 /// 为任意组件目录变体获取非空的属性旋钮。
 #[must_use]
 pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
+    if let Some(k) = basic_input::knobs_for(id) {
+        return k;
+    }
+    if let Some(k) = text_and_form::knobs_for(id) {
+        return k;
+    }
+    if let Some(k) = date_and_time::knobs_for(id) {
+        return k;
+    }
+    if let Some(k) = collections_and_data::knobs_for(id) {
+        return k;
+    }
+    if let Some(k) = layout_and_containers::knobs_for(id) {
+        return k;
+    }
+    if let Some(k) = navigation::knobs_for(id) {
+        return k;
+    }
+    if let Some(k) = menus_and_toolbars::knobs_for(id) {
+        return k;
+    }
+    if let Some(k) = dialogs_and_overlays::knobs_for(id) {
+        return k;
+    }
+    if let Some(k) = status_media_and_scrolling::knobs_for(id) {
+        return k;
+    }
+    if let Some(k) = canvas_graph_and_devtools::knobs_for(id) {
+        return k;
+    }
     match id {
         WidgetCatalogId::Button
         | WidgetCatalogId::SplitButton
@@ -319,6 +360,36 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
 /// 任意组件的惯用声明式 Unbound UI 代码。
 #[must_use]
 pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
+    if let Some(c) = basic_input::code_for(id) {
+        return c;
+    }
+    if let Some(c) = text_and_form::code_for(id) {
+        return c;
+    }
+    if let Some(c) = date_and_time::code_for(id) {
+        return c;
+    }
+    if let Some(c) = collections_and_data::code_for(id) {
+        return c;
+    }
+    if let Some(c) = layout_and_containers::code_for(id) {
+        return c;
+    }
+    if let Some(c) = navigation::code_for(id) {
+        return c;
+    }
+    if let Some(c) = menus_and_toolbars::code_for(id) {
+        return c;
+    }
+    if let Some(c) = dialogs_and_overlays::code_for(id) {
+        return c;
+    }
+    if let Some(c) = status_media_and_scrolling::code_for(id) {
+        return c;
+    }
+    if let Some(c) = canvas_graph_and_devtools::code_for(id) {
+        return c;
+    }
     match id {
         WidgetCatalogId::ExpanderGroup => "view.accordion(ui_key!(\"acc\"), AccordionDesc::new(rect, sections));",
         WidgetCatalogId::InfoBar => "view.alert(ui_key!(\"alt\"), AlertDesc::message(\"Notice\").severity(Severity::Info));",
@@ -1848,6 +1919,36 @@ const _: () = {
 
 /// 使用真实发射器渲染单个组件卡片。
 pub fn component(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
+    if basic_input::render(ctx, id) {
+        return;
+    }
+    if text_and_form::render(ctx, id) {
+        return;
+    }
+    if date_and_time::render(ctx, id) {
+        return;
+    }
+    if collections_and_data::render(ctx, id) {
+        return;
+    }
+    if layout_and_containers::render(ctx, id) {
+        return;
+    }
+    if navigation::render(ctx, id) {
+        return;
+    }
+    if menus_and_toolbars::render(ctx, id) {
+        return;
+    }
+    if dialogs_and_overlays::render(ctx, id) {
+        return;
+    }
+    if status_media_and_scrolling::render(ctx, id) {
+        return;
+    }
+    if canvas_graph_and_devtools::render(ctx, id) {
+        return;
+    }
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
 
