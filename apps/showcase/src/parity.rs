@@ -4135,8 +4135,8 @@ fn emit_case(
             target.size
         }
         "ItemsRepeater" => {
-            // Mirror: 200x92 stack repeater, spacing=4, 3 card items ("Repeater 1".."Repeater 3").
-            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 92.0);
+            // Mirror: 200x86 stack repeater, spacing=4, 3 card items ("Repeater 1".."Repeater 3").
+            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 86.0);
             let desc = unbound_widgets::ItemsRepeaterDesc::default_parity(target);
             let out = unbound_widgets::emit_items_repeater_with_shaper(
                 NODE,

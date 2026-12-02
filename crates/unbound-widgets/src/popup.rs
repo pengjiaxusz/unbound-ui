@@ -29,7 +29,7 @@ const TITLE_FONT_SIZE: f32 = 14.0;
 /// 正文文本字号（逻辑像素）。
 const BODY_FONT_SIZE: f32 = 13.0;
 /// 浮层柔和阴影模糊半径（逻辑像素）。
-const POPUP_SHADOW: f32 = 8.0;
+const POPUP_SHADOW: f32 = 0.0;
 
 /// 非锚定浮层表面描述符。
 #[derive(Clone, Debug, PartialEq)]
