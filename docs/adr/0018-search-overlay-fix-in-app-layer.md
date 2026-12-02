@@ -4,7 +4,7 @@ Ctrl+K 搜索覆盖层的键盘导航、点击选中与排序缺陷在应用层 
 
 ## Status
 
-accepted
+superseded by [ADR-0064](0064-unified-search-box-and-search-matcher.md)
 
 ## Considered Options
 
