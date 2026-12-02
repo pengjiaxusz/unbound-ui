@@ -2724,19 +2724,21 @@ pub fn emit_navigation_view(
     }
 
     if let Some(popup_r) = layout.overflow_popup_rect {
-        if backdrop.is_none() {
-            backdrop = BackdropRequest::new(node, popup_r, NAVIGATION_VIEW_OVERLAY_BLUR);
-        }
-        let popup_z = active_z + 30;
-        out.primitives.push(outlined(
+        let overlay_key = node ^ 0x4E56_4F56_0001;
+        let mut popup_out = WidgetOutput::default();
+        popup_out.primitives.push(outlined(
             popup_r,
             NAVIGATION_VIEW_CONTENT_CORNER_RADIUS,
             Token::OVERLAY_BG,
             Token::CARD_BORDER,
             1.0,
             12.0,
-            popup_z,
+            0,
         ));
+        popup_out.sub_hits.push(
+            HitRegion::new(overlay_key, CONTROL_LAYER, 0, popup_r)
+                .with_cursor(CursorKind::Default),
+        );
         for row in &layout.overflow_rows {
             emit_navigation_row(
                 node,
@@ -2749,28 +2751,40 @@ pub fn emit_navigation_view(
                 hovered_id,
                 state.focused_item_id,
                 disabled,
-                popup_z + 1,
+                1,
                 text_ctx,
-                &mut out,
+                &mut popup_out,
             );
         }
+        let mut surface = crate::OverlaySurface::from_widget_output(
+            overlay_key,
+            crate::overlay::OverlayKind::Menu,
+            popup_r,
+            popup_out,
+        );
+        if let Some(bd) = BackdropRequest::new(overlay_key, popup_r, NAVIGATION_VIEW_OVERLAY_BLUR) {
+            surface.backdrop = Some(bd);
+        }
+        out.overlays.push(surface);
     }
 
-    // 9. Compact / Top 子菜单 Flyout（原生毛玻璃 + 防越界定位）。
+    // 9. Compact / Top 子菜单 Flyout（统一浮层通道 + 原生毛玻璃 + 防越界定位）。
     if let Some(flyout_r) = layout.flyout_rect {
-        if backdrop.is_none() {
-            backdrop = BackdropRequest::new(node, flyout_r, NAVIGATION_VIEW_OVERLAY_BLUR);
-        }
-        let flyout_z = active_z + 32;
-        out.primitives.push(outlined(
+        let overlay_key = node ^ 0x4E56_4F56_0002;
+        let mut flyout_out = WidgetOutput::default();
+        flyout_out.primitives.push(outlined(
             flyout_r,
             NAVIGATION_VIEW_CONTENT_CORNER_RADIUS,
             Token::OVERLAY_BG,
             Token::CARD_BORDER,
             1.0,
             12.0,
-            flyout_z,
+            0,
         ));
+        flyout_out.sub_hits.push(
+            HitRegion::new(overlay_key, CONTROL_LAYER, 0, flyout_r)
+                .with_cursor(CursorKind::Default),
+        );
         for row in &layout.flyout_rows {
             emit_navigation_row(
                 node,
@@ -2783,11 +2797,21 @@ pub fn emit_navigation_view(
                 hovered_id,
                 state.focused_item_id,
                 disabled,
-                flyout_z + 1,
+                1,
                 text_ctx,
-                &mut out,
+                &mut flyout_out,
             );
         }
+        let mut surface = crate::OverlaySurface::from_widget_output(
+            overlay_key,
+            crate::overlay::OverlayKind::Menu,
+            flyout_r,
+            flyout_out,
+        );
+        if let Some(bd) = BackdropRequest::new(overlay_key, flyout_r, NAVIGATION_VIEW_OVERLAY_BLUR) {
+            surface.backdrop = Some(bd);
+        }
+        out.overlays.push(surface);
     }
 
     // 10. 控件级外框焦点环（始终发射以保证跨 24 态图元数恒定，非聚焦时通过 focus_ring 隐藏）。

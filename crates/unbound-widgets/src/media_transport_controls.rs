@@ -904,6 +904,7 @@ pub fn emit_media_progress_bar(
         sub_a11y: smallvec::SmallVec::new(),
         focusable: !control.disabled,
         sub_focus_order: smallvec::SmallVec::new(),
+        overlays: smallvec::SmallVec::new(),
     }
 }
 
@@ -1489,6 +1490,7 @@ pub fn emit_media_transport_controls(
         sub_a11y: smallvec::SmallVec::new(),
         focusable: !control.disabled,
         sub_focus_order: smallvec::SmallVec::new(),
+        overlays: smallvec::SmallVec::new(),
     };
 
     // 2. 内嵌增强媒体进度条。

@@ -221,7 +221,9 @@ fn top_mode_overflows_on_narrow_viewport_and_opens_popup() {
     let emitted = emit_navigation_view(12, &desc, ControlState::default(), &state, &mut ctx);
     assert!(emitted.layout.overflow_popup_rect.is_some());
     assert!(!emitted.layout.overflow_rows.is_empty());
-    assert!(emitted.backdrop.is_some());
+    assert!(
+        emitted.backdrop.is_some() || emitted.output.overlays.iter().any(|o| o.backdrop.is_some())
+    );
 }
 
 #[test]

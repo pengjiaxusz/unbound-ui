@@ -21,7 +21,8 @@ use unbound_theme::Token;
 use unbound_world::virtualize::TreeRow;
 
 use crate::{
-    emit_address_bar, emit_address_bar_chrome, emit_address_bar_dropdown_text_layer,
+    address_bar_dropdown_overlay_key, emit_address_bar, emit_address_bar_chrome,
+    emit_address_bar_dropdown_text_layer, emit_address_bar_dropdown_text_overlay,
     emit_address_bar_text_layer, emit_address_bar_with_dropdown, emit_address_bar_with_visual,
     emit_generic_data_table, emit_pipeline_view, emit_query_builder, emit_schema_form,
     emit_shortcut_bar, emit_task_hud, emit_tree_row_divider, layout_form, layout_tags,
@@ -139,6 +140,7 @@ fn merge_output(dst: &mut WidgetOutput, mut src: WidgetOutput) {
     dst.primitives.extend(src.primitives);
     dst.payloads.extend(src.payloads);
     dst.clips.extend(src.clips);
+    dst.overlays.extend(src.overlays);
     if dst.hit.is_none() {
         dst.hit = src.hit;
     } else if let Some(hit) = src.hit {
@@ -859,7 +861,17 @@ where
             let mut out =
                 crate::alert_dialog::emit_alert_dialog(node, rect, &desc, &dlg_glyphs, state)
                     .output;
-            push_glyphs(&mut out, &confirm_glyphs, Token::ON_PRIMARY, desc.z + 2);
+            if let Some(ov) = out.overlays.first_mut() {
+                crate::primitive::glyphs(
+                    &confirm_glyphs,
+                    Token::ON_PRIMARY,
+                    3,
+                    &mut ov.primitives,
+                    &mut ov.payloads,
+                );
+            } else {
+                push_glyphs(&mut out, &confirm_glyphs, Token::ON_PRIMARY, desc.z + 2);
+            }
             out
         }
         WidgetCatalogId::PersonPicture => {
@@ -3546,6 +3558,12 @@ where
                 desc.z,
             );
             let _dropdown_text_layer = emit_address_bar_dropdown_text_layer(&[], false, desc.z);
+            let _dropdown_text_overlay = emit_address_bar_dropdown_text_overlay(
+                address_bar_dropdown_overlay_key(node),
+                desc.rect,
+                &[],
+                false,
+            );
             let _with_dropdown = emit_address_bar_with_dropdown(
                 node,
                 &desc,
@@ -4679,6 +4697,7 @@ where
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));
     }
+    out.flatten_overlays_for_preview();
     out
 }
 

@@ -6,7 +6,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::{PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -177,7 +177,8 @@ pub fn emit_hover_card(
     state: ControlState,
 ) -> (WidgetOutput, OverlayEntry) {
     let rect = desc.rect();
-    let mut primitives: Vec<GpuPrimitiveInstance> = vec![
+    let mut overlay = crate::OverlaySurface::popover(node, rect).with_clip_to_bounds(false);
+    overlay.primitives = vec![
         instance(
             rect,
             [desc.radius; 4],
@@ -187,9 +188,9 @@ pub fn emit_hover_card(
             HOVER_CARD_SHADOW,
             PrimType::Shadow,
             SubElement::Shadow,
-            desc.z,
+            0,
         ),
-        surface(rect, desc.radius, Token::OVERLAY_BG, desc.z),
+        surface(rect, desc.radius, Token::OVERLAY_BG, 0),
         instance(
             rect,
             [desc.radius; 4],
@@ -199,34 +200,25 @@ pub fn emit_hover_card(
             0.0,
             PrimType::RoundedRect,
             SubElement::Border,
-            desc.z,
+            0,
         ),
     ];
-    let mut payloads = Vec::with_capacity(card_glyphs.len());
     crate::primitive::glyphs(
         card_glyphs,
         Token::TEXT_PRIMARY,
-        desc.z + 1,
-        &mut primitives,
-        &mut payloads,
+        1,
+        &mut overlay.primitives,
+        &mut overlay.payloads,
     );
-
+    overlay.hits.push(
+        HitRegion::new(node, PORTAL_LAYER, 0, rect).with_cursor(CursorKind::Default),
+    );
     let a11y = A11yNode::new(Role::Group, String::new(), rect).disabled(state.disabled);
+    overlay.a11y.push((node, a11y));
 
-    (
-        WidgetOutput {
-            primitives,
-            payloads,
-            hit: Some(
-                HitRegion::new(node, PORTAL_LAYER, u32::from(desc.z), rect)
-                    .with_cursor(CursorKind::Default),
-            ),
-            a11y: Some(a11y),
-            focusable: false,
-            ..Default::default()
-        },
-        OverlayEntry::popover(node, anchor_node, rect),
-    )
+    let mut out = WidgetOutput::default();
+    out.overlays.push(overlay);
+    (out, OverlayEntry::popover(node, anchor_node, rect))
 }
 
 /// 空状态的图标直径。
@@ -495,11 +487,12 @@ mod tests {
     fn the_card_is_interactive_unlike_a_tooltip() {
         let desc = card();
         let (output, entry) = emit_hover_card(9, 4, &desc, &[], ControlState::default());
-        let hit = output.hit.expect("interactive hit region");
+        assert_eq!(output.overlays.len(), 1);
+        let hit = &output.overlays[0].hits[0];
         assert_eq!(hit.node, 9);
         assert_eq!(hit.cursor, Some(CursorKind::Default));
         assert_eq!(entry.anchor, Some(4));
-        assert_eq!(output.primitives.len(), 3);
+        assert_eq!(output.overlays[0].primitives.len(), 3);
     }
 
     fn empty() -> EmptyStateDesc {

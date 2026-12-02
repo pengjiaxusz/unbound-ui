@@ -857,49 +857,53 @@ pub fn emit_toolbar_overflow_menu(
     let Some(menu) = layout.overflow_menu_layout(desc) else {
         return WidgetOutput::default();
     };
-    let z = desc.z.saturating_add(40);
-    let mut primitives = Vec::with_capacity(1 + menu.item_rects.len());
-    let mut sub_hits = smallvec::SmallVec::with_capacity(menu.item_rects.len());
-    let mut sub_a11y = smallvec::SmallVec::with_capacity(menu.item_rects.len());
-    primitives.push(outlined(
+    let overlay_key = desc
+        .items
+        .first()
+        .map_or(0x5442_4F56_0001, |item| item.id ^ 0x5442_4F56_0001);
+    let mut overlay = crate::OverlaySurface::menu(overlay_key, menu.popup_rect);
+    overlay.primitives.push(outlined(
         menu.popup_rect,
         8.0,
         Token::OVERLAY_BG,
         Token::CARD_BORDER,
         1.0,
         4.0,
-        z,
+        0,
     ));
+    overlay.hits.push(
+        HitRegion::new(overlay_key, CONTROL_LAYER, 0, menu.popup_rect)
+            .with_cursor(CursorKind::Default),
+    );
     for entry in &menu.item_rects {
         let Some(item) = desc.items.get(entry.index) else {
             continue;
         };
         let on = item.kind == ToolbarItemKind::Toggle && state.is_on(item.id);
         let row_fill = if on { tokens.item_on } else { Token::NONE };
-        primitives.push(outlined(
+        overlay.primitives.push(outlined(
             entry.rect,
             4.0,
             row_fill,
             Token::NONE,
             0.0,
             0.0,
-            z + 1,
+            1,
         ));
-        sub_hits.push(
-            HitRegion::new(item.id, CONTROL_LAYER, u32::from(z + 1), entry.rect)
-                .with_shape(Shape::Rounded { radii: [4.0; 4] })
-                .with_cursor(CursorKind::Pointer),
-        );
         let mut a11y = A11yNode::new(Role::MenuItem, item.label.clone(), entry.rect).clickable();
         a11y.selected = on;
-        sub_a11y.push((item.id, a11y));
+        overlay.with_sub_control(
+            item.id,
+            HitRegion::new(item.id, CONTROL_LAYER, 1, entry.rect)
+                .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                .with_cursor(CursorKind::Pointer),
+            a11y,
+            false,
+        );
     }
-    WidgetOutput {
-        primitives,
-        sub_hits,
-        sub_a11y,
-        ..Default::default()
-    }
+    let mut out = WidgetOutput::default();
+    out.overlays.push(overlay);
+    out
 }
 
 /// 状态栏分段贴靠的边缘。
@@ -1316,8 +1320,9 @@ mod tests {
             &state,
             ToolbarTokens::standard(),
         );
-        assert!(!menu_out.primitives.is_empty());
-        assert_eq!(menu_out.sub_hits.len(), menu.item_rects.len());
+        assert_eq!(menu_out.overlays.len(), 1);
+        assert!(!menu_out.overlays[0].primitives.is_empty());
+        assert_eq!(menu_out.overlays[0].hits.len(), menu.item_rects.len() + 1);
         let first_entry = menu.item_rects[0];
         let expected_id = narrow_desc.items[first_entry.index].id;
         assert_eq!(

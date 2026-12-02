@@ -41,8 +41,8 @@ pub const WORKSPACE_Z_WINDOW_CONTENT_OVERLAY: u16 = 660;
 /// L4：标题栏 L1 系统控制按钮（最小化 / 最大化 / 关闭）的基准 Z 值（与 `TITLE_BAR_CAPTION_Z` 对齐）。
 pub const WORKSPACE_Z_TITLE_BAR_CONTROLS: u16 = TITLE_BAR_CAPTION_Z;
 
-/// L5：模态弹窗、右键菜单、溢出下拉清单与工具提示的基准 Z 值（与 `PORTAL_Z_BASE` 对齐）。
-pub const WORKSPACE_Z_MODAL_POPUP: u16 = 8000;
+/// L5：模态弹窗、右键菜单、溢出下拉清单与工具提示的基准 Z 值（对齐 `ZBand::Popup` 区间）。
+pub const WORKSPACE_Z_MODAL_POPUP: u16 = unbound_abi::ZBand::POPUP_BASE + 6000;
 
 /// 窄分屏下标签栏单标签最小宽度钳制值（100dp）。
 pub const WORKSPACE_TAB_MIN_WIDTH: f32 = TAB_MIN_WIDTH;

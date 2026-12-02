@@ -344,6 +344,120 @@ impl Position {
 /// 否则任何为了绘制层级而提高 `z_index` 的普通容器都会被误判成浮层。
 pub const PORTAL_Z_BASE: i32 = 1000;
 
+/// 全框架五段式绘制深度分区（ADR-0060 单一真相源）。
+///
+/// 将整帧 `u16` 绘制深度硬划分为互不重叠的五个区间，从根源上防止普通常规流控件
+/// 遮挡浮层、弹窗或顶层提示：
+/// - [`ZBand::Flow`]（`0..=999`）：常规流控件（按钮、图片、地址栏本体、滚动条、标题栏等）；
+/// - [`ZBand::WindowOverlay`]（`1000..=1999`）：窗口级内容覆盖层；
+/// - [`ZBand::Popup`]（`2000..=49999`）：锚定下拉菜单、溢出菜单、右键菜单、日期弹板、`Popover` 等；
+/// - [`ZBand::Modal`]（`50000..=59999`）：模态遮罩、对话框与抽屉；
+/// - [`ZBand::TopMost`]（`60000..=64999`）：`Tooltip`、`Toast` 与拖拽幽灵代理等顶层非阻塞反馈。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ZBand {
+    /// 常规流层（`0..=999`）。
+    Flow,
+    /// 窗口内容覆盖层（`1000..=1999`）。
+    WindowOverlay,
+    /// 锚定浮层 / 菜单 / 弹板层（`2000..=49999`）。
+    Popup,
+    /// 模态对话框与抽屉层（`50000..=59999`）。
+    Modal,
+    /// 全局顶层提示与拖拽反馈层（`60000..=64999`）。
+    TopMost,
+}
+
+impl ZBand {
+    /// 常规流层允许的最高绘制深度（严格低于 [`PORTAL_Z_BASE`]）。
+    pub const FLOW_MAX: u16 = 999;
+    /// 窗口内容覆盖层起始深度（与 [`PORTAL_Z_BASE`] 对齐）。
+    pub const WINDOW_OVERLAY_BASE: u16 = 1000;
+    /// 窗口内容覆盖层最高深度。
+    pub const WINDOW_OVERLAY_MAX: u16 = 1999;
+    /// 锚定浮层 / 菜单层起始深度。
+    pub const POPUP_BASE: u16 = 2000;
+    /// 同层嵌套锚定浮层的默认步进。
+    pub const POPUP_STRIDE: u16 = 200;
+    /// 锚定浮层 / 菜单层最高深度。
+    pub const POPUP_MAX: u16 = 49_999;
+    /// 模态对话框层起始深度。
+    pub const MODAL_BASE: u16 = 50_000;
+    /// 嵌套模态层的默认步进。
+    pub const MODAL_STRIDE: u16 = 500;
+    /// 模态对话框层最高深度。
+    pub const MODAL_MAX: u16 = 59_999;
+    /// 全局顶层提示与拖拽反馈层起始深度。
+    pub const TOP_MOST_BASE: u16 = 60_000;
+    /// 顶层提示之间的默认步进。
+    pub const TOP_MOST_STRIDE: u16 = 100;
+    /// 全局顶层提示层最高深度。
+    pub const TOP_MOST_MAX: u16 = 64_999;
+
+    /// 返回当前分段的起始深度。
+    #[must_use]
+    pub const fn base(self) -> u16 {
+        match self {
+            Self::Flow => 0,
+            Self::WindowOverlay => Self::WINDOW_OVERLAY_BASE,
+            Self::Popup => Self::POPUP_BASE,
+            Self::Modal => Self::MODAL_BASE,
+            Self::TopMost => Self::TOP_MOST_BASE,
+        }
+    }
+
+    /// 返回当前分段允许的最高深度（含边界）。
+    #[must_use]
+    pub const fn max(self) -> u16 {
+        match self {
+            Self::Flow => Self::FLOW_MAX,
+            Self::WindowOverlay => Self::WINDOW_OVERLAY_MAX,
+            Self::Popup => Self::POPUP_MAX,
+            Self::Modal => Self::MODAL_MAX,
+            Self::TopMost => Self::TOP_MOST_MAX,
+        }
+    }
+
+    /// 返回当前分段内多实例叠放时的推荐步进。
+    #[must_use]
+    pub const fn stride(self) -> u16 {
+        match self {
+            Self::Flow => 1,
+            Self::WindowOverlay => 50,
+            Self::Popup => Self::POPUP_STRIDE,
+            Self::Modal => Self::MODAL_STRIDE,
+            Self::TopMost => Self::TOP_MOST_STRIDE,
+        }
+    }
+
+    /// 将任意绘制深度归类到对应的 [`ZBand`]。
+    #[must_use]
+    pub const fn classify(z: u16) -> Self {
+        if z <= Self::FLOW_MAX {
+            Self::Flow
+        } else if z <= Self::WINDOW_OVERLAY_MAX {
+            Self::WindowOverlay
+        } else if z <= Self::POPUP_MAX {
+            Self::Popup
+        } else if z <= Self::MODAL_MAX {
+            Self::Modal
+        } else {
+            Self::TopMost
+        }
+    }
+
+    /// 深度是否位于普通常规流区间（严格低于 [`PORTAL_Z_BASE`]）。
+    #[must_use]
+    pub const fn is_flow(z: u16) -> bool {
+        z <= Self::FLOW_MAX
+    }
+
+    /// 深度是否已抬升至 Portal / 浮层区间（`>= PORTAL_Z_BASE`）。
+    #[must_use]
+    pub const fn is_portal(z: u16) -> bool {
+        z >= Self::WINDOW_OVERLAY_BASE
+    }
+}
+
 bitflags_like! {
     /// 节点标志位。保留为 `u32` 以维持 POD 特性并降低跨 C-ABI 边界传输开销。
     ///

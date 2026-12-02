@@ -413,12 +413,23 @@ impl AddressBarLayout {
         if count == 0 {
             return None;
         }
-        let popup_rect = Rect::new(
-            self.address_rect.origin.x,
-            self.address_rect.max().y + DROPDOWN_GAP,
-            self.address_rect.width(),
-            count as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0,
-        );
+        let popup_h = count as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0;
+        let popup_rect = if let Some(viewport) = desc.viewport {
+            crate::overlay::place_anchored_popup_detailed(
+                self.address_rect,
+                Vec2::new(self.address_rect.width(), popup_h),
+                viewport,
+                crate::overlay::Placement::BottomStart,
+            )
+            .rect
+        } else {
+            Rect::new(
+                self.address_rect.origin.x,
+                self.address_rect.max().y + DROPDOWN_GAP,
+                self.address_rect.width(),
+                popup_h,
+            )
+        };
         let row_w = (popup_rect.width() - DROPDOWN_PADDING * 2.0).max(16.0);
         let mut item_rects = Vec::with_capacity(count);
         for idx in 0..count {
@@ -472,9 +483,29 @@ impl AddressBarLayout {
         let popup_x = anchor_rect.origin.x.clamp(desc.rect.origin.x, max_x);
         let popup_y = self.address_rect.max().y + DROPDOWN_GAP;
 
+        let place_bdd_rect = |popup_h: f32| -> Rect {
+            if let Some(viewport) = desc.viewport {
+                let anchor_box = Rect::new(
+                    anchor_rect.origin.x,
+                    self.address_rect.origin.y,
+                    anchor_rect.width().max(1.0),
+                    self.address_rect.height().max(1.0),
+                );
+                crate::overlay::place_anchored_popup_detailed(
+                    anchor_box,
+                    Vec2::new(popup_w, popup_h),
+                    viewport,
+                    crate::overlay::Placement::BottomStart,
+                )
+                .rect
+            } else {
+                Rect::new(popup_x, popup_y, popup_w, popup_h)
+            }
+        };
+
         if total == 0 {
             let popup_h = DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0;
-            let popup_rect = Rect::new(popup_x, popup_y, popup_w, popup_h);
+            let popup_rect = place_bdd_rect(popup_h);
             let empty_rect = Rect::new(
                 popup_rect.origin.x + DROPDOWN_PADDING,
                 popup_rect.origin.y + DROPDOWN_PADDING,
@@ -494,7 +525,7 @@ impl AddressBarLayout {
         let max_scroll = total.saturating_sub(visible_count);
         let clamped_scroll = scroll_offset.min(max_scroll);
         let popup_h = visible_count as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0;
-        let popup_rect = Rect::new(popup_x, popup_y, popup_w, popup_h);
+        let popup_rect = place_bdd_rect(popup_h);
         let row_w = (popup_w - DROPDOWN_PADDING * 2.0).max(16.0);
         let mut visible_items = Vec::with_capacity(visible_count);
         for row_idx in 0..visible_count {
@@ -585,6 +616,8 @@ pub struct AddressBarDesc {
     /// 面包屑内置下拉浮层无子项时的空态提示文案（默认 `"No subfolders"`）。
     pub breadcrumb_dropdown_empty_label: String,
     pub z: u16,
+    /// 可选逻辑视口矩形（提供后内置下拉浮层自动执行视口边界钳制与贴底向上翻转）。
+    pub viewport: Option<Rect>,
 }
 
 impl AddressBarDesc {
@@ -625,6 +658,7 @@ impl AddressBarDesc {
             breadcrumb_dropdown_items: Vec::new(),
             breadcrumb_dropdown_empty_label: "No subfolders".to_owned(),
             z: DEFAULT_ADDRESS_BAR_Z,
+            viewport: None,
         }
     }
 
@@ -655,6 +689,7 @@ impl AddressBarDesc {
             breadcrumb_dropdown_items: Vec::new(),
             breadcrumb_dropdown_empty_label: "No subfolders".to_owned(),
             z: DEFAULT_ADDRESS_BAR_Z,
+            viewport: None,
         }
     }
 
@@ -799,6 +834,13 @@ impl AddressBarDesc {
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
+        self
+    }
+
+    /// 设置视口逻辑矩形，使内置下拉浮层自动执行边界钳制与底部翻转。
+    #[must_use]
+    pub const fn with_viewport(mut self, viewport: Rect) -> Self {
+        self.viewport = Some(viewport);
         self
     }
 
@@ -1895,7 +1937,18 @@ pub const fn address_bar_sub_node(node: u64, kind: AddressBarHitKind) -> u64 {
 }
 
 /// 判断给定命中节点键是否归属于当前地址栏主体或其任意子热区（含历史/补全与面包屑下拉浮层条目）。
+/// 为地址栏历史/自动补全下拉浮层派生稳定浮层表面键（ADR-0060）。
 #[must_use]
+pub const fn address_bar_dropdown_overlay_key(root_node: u64) -> u64 {
+    root_node ^ 0x4142_4F56_0001
+}
+
+/// 为地址栏面包屑子目录/命名空间下拉浮层派生稳定浮层表面键（ADR-0060）。
+#[must_use]
+pub const fn address_bar_breadcrumb_dropdown_overlay_key(root_node: u64) -> u64 {
+    root_node ^ 0x4142_4F56_0002
+}
+
 pub fn address_bar_owns_node(
     root_node: u64,
     candidate_node: u64,
@@ -1931,6 +1984,9 @@ pub fn address_bar_owns_node(
         }
     }
     if state.dropdown_open {
+        if candidate_node == address_bar_dropdown_overlay_key(root_node) {
+            return true;
+        }
         let count = desc
             .active_dropdown_items(state.editing)
             .map_or(0, |(_, items)| items.len().min(DROPDOWN_MAX_VISIBLE_ITEMS));
@@ -1943,6 +1999,9 @@ pub fn address_bar_owns_node(
         }
     }
     if state.breadcrumb_dropdown_anchor.is_some() {
+        if candidate_node == address_bar_breadcrumb_dropdown_overlay_key(root_node) {
+            return true;
+        }
         for idx in 0..desc.breadcrumb_dropdown_items.len() {
             if candidate_node
                 == address_bar_sub_node(root_node, AddressBarHitKind::BreadcrumbDropdownItem(idx))
@@ -2299,6 +2358,38 @@ pub fn emit_address_bar_text_layer(
         payloads,
         ..Default::default()
     }
+}
+
+/// 通过统一浮层通道（ADR-0060）发射地址栏下拉浮层的条目文本层。
+///
+/// 传入与下拉面板相同的 `overlay_key` 时，[`crate::SceneCollector`] 会自动复用同一
+/// `ZBand::Popup` 基准深度，使文本稳定绘制在面板（`+0`）与行高亮（`+1`）之上的 `+2` 层，
+/// 同时自动逃逸祖先裁剪作用域。
+#[must_use]
+pub fn emit_address_bar_dropdown_text_overlay(
+    overlay_key: u64,
+    popup_rect: Rect,
+    dropdown_glyphs: &[GlyphQuad],
+    disabled: bool,
+) -> WidgetOutput {
+    if dropdown_glyphs.is_empty() {
+        return WidgetOutput::default();
+    }
+    let mut overlay = crate::OverlaySurface::menu(overlay_key, popup_rect);
+    emit_glyphs(
+        dropdown_glyphs,
+        if disabled {
+            Token::TEXT_DISABLED
+        } else {
+            Token::TEXT_PRIMARY
+        },
+        2,
+        &mut overlay.primitives,
+        &mut overlay.payloads,
+    );
+    let mut out = WidgetOutput::default();
+    out.overlays.push(overlay);
+    out
 }
 
 /// 发射地址栏历史/补全下拉浮层的条目文本裁剪层。
@@ -3127,17 +3218,22 @@ fn emit_address_bar_inner(
             state.breadcrumb_dropdown_scroll,
             state.editing,
         ) {
-            let popup_z = z.saturating_add(4);
-            let row_z = z.saturating_add(5);
-            out.primitives.push(outlined(
+            let overlay_key = address_bar_breadcrumb_dropdown_overlay_key(node);
+            let mut overlay = crate::OverlaySurface::menu(overlay_key, bdd.popup_rect);
+            overlay.primitives.push(outlined(
                 bdd.popup_rect,
                 8.0,
                 Token::OVERLAY_BG,
                 Token::CARD_BORDER,
                 1.0,
                 6.0,
-                popup_z,
+                0,
             ));
+            // 浮层底板命中遮挡：防止点击条目间隙或内边距时事件穿透到底层常规流控件。
+            overlay.hits.push(
+                HitRegion::new(overlay_key, LAYER, 0, bdd.popup_rect)
+                    .with_cursor(CursorKind::Default),
+            );
             for &(item_idx, row_r) in &bdd.visible_items {
                 let item_kind = AddressBarHitKind::BreadcrumbDropdownItem(item_idx);
                 let is_current = desc
@@ -3156,39 +3252,43 @@ fn emit_address_bar_inner(
                 } else {
                     Token::NONE
                 };
-                out.primitives
-                    .push(surface(row_r, INNER_RADIUS, row_fill, row_z));
+                overlay
+                    .primitives
+                    .push(surface(row_r, INNER_RADIUS, row_fill, 1));
                 let item_sub = address_bar_sub_node(node, item_kind);
                 let item_label = desc
                     .breadcrumb_dropdown_items
                     .get(item_idx)
                     .map_or("", |item| item.label.as_str());
-                out.with_sub_control(
+                overlay.with_sub_control(
                     item_sub,
-                    HitRegion::new(item_sub, LAYER, u32::from(row_z), row_r)
-                        .with_cursor(CursorKind::Pointer),
+                    HitRegion::new(item_sub, LAYER, 1, row_r).with_cursor(CursorKind::Pointer),
                     A11yNode::new(Role::ListItem, item_label, row_r).clickable(),
                     true,
                 );
             }
+            out.overlays.push(overlay);
         }
 
         if let Some(dd) = layout.compute_dropdown_layout(desc, state.editing, state.dropdown_open) {
             let items = desc
                 .active_dropdown_items(state.editing)
                 .map_or(&[][..], |(_, slice)| slice);
-            let popup_z = z.saturating_add(4);
-            let row_z = z.saturating_add(5);
-            let glyph_z = z.saturating_add(6);
-            out.primitives.push(outlined(
+            let overlay_key = address_bar_dropdown_overlay_key(node);
+            let mut overlay = crate::OverlaySurface::menu(overlay_key, dd.popup_rect);
+            overlay.primitives.push(outlined(
                 dd.popup_rect,
                 8.0,
                 Token::OVERLAY_BG,
                 Token::CARD_BORDER,
                 1.0,
                 6.0,
-                popup_z,
+                0,
             ));
+            overlay.hits.push(
+                HitRegion::new(overlay_key, LAYER, 0, dd.popup_rect)
+                    .with_cursor(CursorKind::Default),
+            );
             for (idx, &row_r) in dd.item_rects.iter().enumerate() {
                 let item_kind = AddressBarHitKind::DropdownItem(idx);
                 let row_fill = if state.pressed_hit == Some(item_kind)
@@ -3203,14 +3303,14 @@ fn emit_address_bar_inner(
                 } else {
                     Token::NONE
                 };
-                out.primitives
-                    .push(surface(row_r, INNER_RADIUS, row_fill, row_z));
+                overlay
+                    .primitives
+                    .push(surface(row_r, INNER_RADIUS, row_fill, 1));
                 let item_sub = address_bar_sub_node(node, item_kind);
                 let item_label = items.get(idx).map_or("", String::as_str);
-                out.with_sub_control(
+                overlay.with_sub_control(
                     item_sub,
-                    HitRegion::new(item_sub, LAYER, u32::from(row_z), row_r)
-                        .with_cursor(CursorKind::Pointer),
+                    HitRegion::new(item_sub, LAYER, 1, row_r).with_cursor(CursorKind::Pointer),
                     A11yNode::new(Role::ListItem, item_label, row_r).clickable(),
                     true,
                 );
@@ -3219,11 +3319,12 @@ fn emit_address_bar_inner(
                 emit_glyphs(
                     dropdown_glyphs,
                     Token::TEXT_PRIMARY,
-                    glyph_z,
-                    &mut out.primitives,
-                    &mut out.payloads,
+                    2,
+                    &mut overlay.primitives,
+                    &mut overlay.payloads,
                 );
             }
+            out.overlays.push(overlay);
         }
 
         if let Some(sr) = layout.search_rect {
@@ -4139,10 +4240,12 @@ mod tests {
         assert_eq!(dd.item_rects.len(), 3);
         assert!(dd.popup_rect.origin.y > layout.address_rect.max().y);
 
-        // 验证浮层图元与子热区注册
+        // 验证浮层通道（ADR-0060）图元与子热区注册
         let out = emit_address_bar(1, &desc, &state, ControlState::default(), &[]);
+        assert_eq!(out.overlays.len(), 1, "open dropdown must emit via OverlaySurface");
+        let ov = &out.overlays[0];
         assert!(
-            out.primitives
+            ov.primitives
                 .iter()
                 .any(|p| p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())),
             "open dropdown must emit OVERLAY_BG popup surface"
@@ -4150,8 +4253,8 @@ mod tests {
         for idx in 0..3 {
             let item_sub = address_bar_sub_node(1, AddressBarHitKind::DropdownItem(idx));
             assert!(
-                out.sub_hits.iter().any(|h| h.node == item_sub),
-                "dropdown item {idx} must register sub HitRegion"
+                ov.hits.iter().any(|h| h.node == item_sub),
+                "dropdown item {idx} must register overlay HitRegion"
             );
         }
 
