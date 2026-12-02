@@ -107,7 +107,7 @@ pub fn emit_headered_items_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<
     let pressed = !disabled && state.phase == PointerPhase::Pressed;
 
     let bg = if !desc.chrome {
-        Token::TRANSPARENT
+        Token::NONE
     } else if disabled {
         Token::CONTROL_DISABLED_BG
     } else if state.selected {
@@ -120,7 +120,7 @@ pub fn emit_headered_items_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<
         Token::CARD_BG
     };
     let border = if !desc.chrome {
-        Token::TRANSPARENT
+        Token::NONE
     } else if disabled {
         Token::CONTROL_DISABLED_BORDER
     } else if state.selected {
@@ -161,9 +161,7 @@ pub fn emit_headered_items_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<
         let hx = desc.rect.origin.x + pad_x;
         let hy = desc.rect.origin.y + pad_y;
         let quads = shape(&desc.header, Vec2::new(hx, hy), HEADER_FONT_SIZE);
-        let (gp, gpl) = emit_glyphs(&quads, header_color, base_z.saturating_add(1));
-        primitives.extend(gp);
-        payloads.extend(gpl);
+        emit_glyphs(&quads, header_color, base_z.saturating_add(1), &mut primitives, &mut payloads);
     }
 
     let list_top = desc.rect.origin.y + pad_y + HEADER_HEIGHT;
@@ -175,15 +173,15 @@ pub fn emit_headered_items_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<
         }
         if !item.is_empty() {
             let quads = shape(item, Vec2::new(desc.rect.origin.x + pad_x, y), ITEM_FONT_SIZE);
-            let (gp, gpl) = emit_glyphs(&quads, item_color, base_z.saturating_add(1));
-            primitives.extend(gp);
-            payloads.extend(gpl);
+            emit_glyphs(&quads, item_color, base_z.saturating_add(1), &mut primitives, &mut payloads);
         }
     }
 
     primitives.push(focus_ring(
         desc.rect,
         CONTAINER_RADIUS,
+        Token::FOCUS_RING,
+        2.0,
         base_z.saturating_add(3),
         state.focused && !disabled,
     ));
@@ -194,8 +192,7 @@ pub fn emit_headered_items_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<
     let a11y = Some(
         A11yNode::new(Role::List, desc.label.clone(), desc.rect)
             .with_description(desc.header.clone())
-            .disabled(disabled)
-            .focused(state.focused && !disabled),
+            .disabled(disabled),
     );
 
     WidgetOutput {

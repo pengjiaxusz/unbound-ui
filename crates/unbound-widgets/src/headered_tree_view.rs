@@ -140,7 +140,7 @@ pub fn emit_headered_tree_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
     let pressed = !disabled && state.phase == PointerPhase::Pressed;
 
     let bg = if !desc.chrome {
-        Token::TRANSPARENT
+        Token::NONE
     } else if disabled {
         Token::CONTROL_DISABLED_BG
     } else if pressed {
@@ -151,7 +151,7 @@ pub fn emit_headered_tree_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
         Token::CARD_BG
     };
     let border = if !desc.chrome {
-        Token::TRANSPARENT
+        Token::NONE
     } else if disabled {
         Token::CONTROL_DISABLED_BORDER
     } else if state.selected {
@@ -194,9 +194,7 @@ pub fn emit_headered_tree_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
             Vec2::new(desc.rect.origin.x + pad_x, desc.rect.origin.y + pad_y),
             HEADER_FONT_SIZE,
         );
-        let (gp, gpl) = emit_glyphs(&quads, text_color, base_z.saturating_add(1));
-        primitives.extend(gp);
-        payloads.extend(gpl);
+        emit_glyphs(&quads, text_color, base_z.saturating_add(1), &mut primitives, &mut payloads);
     }
 
     let list_top = desc.rect.origin.y + pad_y + HEADER_HEIGHT;
@@ -210,7 +208,7 @@ pub fn emit_headered_tree_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
         let indicator_color = if item.has_children {
             chevron_color
         } else {
-            Token::TRANSPARENT
+            Token::NONE
         };
         primitives.push(surface(
             Rect::new(x + 2.0, y + 6.0, 5.0, 5.0),
@@ -220,15 +218,15 @@ pub fn emit_headered_tree_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
         ));
         if !item.label.is_empty() {
             let quads = shape(&item.label, Vec2::new(x + 14.0, y + 2.0), NODE_FONT_SIZE);
-            let (gp, gpl) = emit_glyphs(&quads, text_color, base_z.saturating_add(2));
-            primitives.extend(gp);
-            payloads.extend(gpl);
+            emit_glyphs(&quads, text_color, base_z.saturating_add(2), &mut primitives, &mut payloads);
         }
     }
 
     primitives.push(focus_ring(
         desc.rect,
         CONTAINER_RADIUS,
+        Token::FOCUS_RING,
+        2.0,
         base_z.saturating_add(3),
         state.focused && !disabled,
     ));
@@ -239,8 +237,7 @@ pub fn emit_headered_tree_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
     let a11y = Some(
         A11yNode::new(Role::Tree, desc.label.clone(), desc.rect)
             .with_description(desc.header.clone())
-            .disabled(disabled)
-            .focused(state.focused && !disabled),
+            .disabled(disabled),
     );
 
     WidgetOutput {

@@ -239,15 +239,15 @@ pub fn emit_dock_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             let tx = rect.origin.x + ((rect.width() - est_w) * 0.5).max(4.0);
             let ty = rect.origin.y + (rect.height() - ITEM_FONT_SIZE) * 0.5;
             let quads = shape(&item.label, Vec2::new(tx, ty), ITEM_FONT_SIZE);
-            let (gp, gpl) = emit_glyphs(&quads, text_color, base_z.saturating_add(2));
-            primitives.extend(gp);
-            payloads.extend(gpl);
+            emit_glyphs(&quads, text_color, base_z.saturating_add(2), &mut primitives, &mut payloads);
         }
     }
 
     primitives.push(focus_ring(
         desc.rect,
         ITEM_RADIUS,
+        Token::FOCUS_RING,
+        2.0,
         base_z.saturating_add(4),
         state.focused && !disabled,
     ));
@@ -257,8 +257,7 @@ pub fn emit_dock_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     });
     let a11y = Some(
         A11yNode::new(Role::Group, desc.label.clone(), desc.rect)
-            .disabled(disabled)
-            .focused(state.focused && !disabled),
+            .disabled(disabled),
     );
 
     WidgetOutput {

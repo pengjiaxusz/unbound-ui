@@ -233,15 +233,15 @@ pub fn emit_uniform_grid_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>
             let tx = cell_rect.origin.x + ((cell_rect.width() - text_w) * 0.5).max(4.0);
             let ty = cell_rect.origin.y + (cell_rect.height() - CELL_FONT_SIZE) * 0.5;
             let quads = shape(item, Vec2::new(tx, ty), CELL_FONT_SIZE);
-            let (gp, gpl) = emit_glyphs(&quads, text_color, base_z.saturating_add(2));
-            primitives.extend(gp);
-            payloads.extend(gpl);
+            emit_glyphs(&quads, text_color, base_z.saturating_add(2), &mut primitives, &mut payloads);
         }
     }
 
     primitives.push(focus_ring(
         desc.rect,
         CELL_RADIUS,
+        Token::FOCUS_RING,
+        2.0,
         base_z.saturating_add(4),
         state.focused && !disabled,
     ));
@@ -251,8 +251,7 @@ pub fn emit_uniform_grid_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>
     });
     let a11y = Some(
         A11yNode::new(Role::Grid, desc.label.clone(), desc.rect)
-            .disabled(disabled)
-            .focused(state.focused && !disabled),
+            .disabled(disabled),
     );
 
     WidgetOutput {

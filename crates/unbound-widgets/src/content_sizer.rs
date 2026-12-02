@@ -113,13 +113,13 @@ pub fn emit_content_sizer(
     let pressed = !disabled && state.phase == PointerPhase::Pressed;
 
     let track_bg = if disabled {
-        Token::TRANSPARENT
+        Token::NONE
     } else if pressed {
         Token::PRESSED
     } else if hovered {
         Token::CONTROL_HOVER
     } else {
-        Token::TRANSPARENT
+        Token::NONE
     };
     let thumb_color = if disabled {
         Token::TEXT_DISABLED
@@ -154,6 +154,8 @@ pub fn emit_content_sizer(
         focus_ring(
             desc.rect,
             THUMB_RADIUS,
+            Token::FOCUS_RING,
+            2.0,
             base_z.saturating_add(3),
             state.focused && !disabled,
         ),
@@ -170,8 +172,7 @@ pub fn emit_content_sizer(
     });
     let a11y = Some(
         A11yNode::new(Role::Splitter, desc.label.clone(), desc.rect)
-            .disabled(disabled)
-            .focused(state.focused && !disabled),
+            .disabled(disabled),
     );
 
     WidgetOutput {

@@ -174,14 +174,14 @@ pub fn emit_switch_presenter_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
         let tx = desc.rect.origin.x + ((desc.rect.width() - est_w) * 0.5).max(8.0);
         let ty = desc.rect.origin.y + (desc.rect.height() - CONTENT_FONT_SIZE) * 0.5;
         let quads = shape(content, Vec2::new(tx, ty), CONTENT_FONT_SIZE);
-        let (gp, gpl) = emit_glyphs(&quads, text_color, base_z.saturating_add(1));
-        primitives.extend(gp);
-        payloads.extend(gpl);
+        emit_glyphs(&quads, text_color, base_z.saturating_add(1), &mut primitives, &mut payloads);
     }
 
     primitives.push(focus_ring(
         desc.rect,
         SURFACE_RADIUS,
+        Token::FOCUS_RING,
+        2.0,
         base_z.saturating_add(3),
         state.focused && !disabled,
     ));
@@ -192,8 +192,7 @@ pub fn emit_switch_presenter_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
     let a11y = Some(
         A11yNode::new(Role::Group, desc.label.clone(), desc.rect)
             .with_description(content.to_owned())
-            .disabled(disabled)
-            .focused(state.focused && !disabled),
+            .disabled(disabled),
     );
 
     WidgetOutput {
