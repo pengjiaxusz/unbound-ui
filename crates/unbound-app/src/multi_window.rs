@@ -5296,13 +5296,33 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         };
         ctx.sync_theme_at(window, now_secs, trigger_secs);
         ctx.sync_appearance(window);
+
+        let mut device_lost = false;
+        let mut wait_failed = false;
+        if let Some(renderer) = &mut ctx.renderer {
+            if let Err(error) = renderer.wait_for_previous_frame() {
+                eprintln!("[unbound-app] Waiting for previous frame failed: {error:?}");
+                ctx.frame_dropped = true;
+                wait_failed = true;
+                if is_device_lost(&error) {
+                    device_lost = true;
+                }
+            }
+        }
+        if device_lost {
+            self.invalidate_all_windows_bc7();
+            return Flow::Continue;
+        }
+        if wait_failed {
+            return Flow::Continue;
+        }
+
         ctx.process_external_texture_ops(report.external_texture_ops, window);
         ctx.process_video_surface_ops(report.video_surface_ops, window);
         let blur_backfilled = ctx.process_texture_blurs(&report.texture_blurs, window);
         ctx.sync_viewports_3d(&report.viewports_3d, window);
         ctx.process_bc7_ops(report.bc7_ops, window);
 
-        let mut device_lost = false;
         if let Some(renderer) = &mut ctx.renderer {
             if !report.atlas_uploads.is_empty() {
                 if let Some(atlases) = renderer.atlases() {
@@ -5312,11 +5332,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
             }
             if let Some(swapchain) = &mut ctx.swapchain {
-                if let Err(error) = renderer.wait_for_previous_frame() {
-                    eprintln!("[unbound-app] Waiting for previous frame failed: {error:?}");
-                    ctx.frame_dropped = true;
-                    return Flow::Continue;
-                }
                 match swapchain.acquire_outcome(1_000_000_000) {
                     Ok(AcquireOutcome::Ready { image, suboptimal }) => {
                         if suboptimal {

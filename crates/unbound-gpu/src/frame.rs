@@ -412,11 +412,64 @@ struct PendingTextureBlur {
     dst_newly_created: bool,
 }
 
+struct BackdropScratch {
+    format: vk::Format,
+    width: u32,
+    height: u32,
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    view: vk::ImageView,
+    layout: vk::ImageLayout,
+}
+
+impl BackdropScratch {
+    fn new(gpu: &Gpu, format: vk::Format, width: u32, height: u32) -> Result<Self, GpuError> {
+        let w = width.max(1);
+        let h = height.max(1);
+        // SAFETY: 仅创建带 SAMPLED 与 TRANSFER_SRC 用途的离屏颜色缓冲，供外接交换链含背板模糊时使用。
+        let (image, memory, view) = unsafe {
+            RenderTarget::create_image(
+                gpu,
+                w,
+                h,
+                format,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT
+                    | vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::TRANSFER_SRC,
+                false,
+            )?
+        };
+        Ok(Self {
+            format,
+            width: w,
+            height: h,
+            image,
+            memory,
+            view,
+            layout: vk::ImageLayout::UNDEFINED,
+        })
+    }
+
+    /// # Safety
+    /// 必须确保图像不再被任何在飞命令缓冲区引用。
+    unsafe fn destroy(self, gpu: &Gpu) {
+        gpu.device.destroy_image_view(self.view, None);
+        gpu.device.destroy_image(self.image, None);
+        gpu.device.free_memory(self.memory, None);
+    }
+}
+
 struct BlurTargets {
     pool: unbound_graph::OffscreenPool,
     textures: Vec<Option<BlurTexture>>,
-    /// 当前写入每个预分配描述符集的 `(source view, source layout, destination view)` 记录。
-    bindings: Vec<Option<(vk::ImageView, vk::ImageLayout, vk::ImageView)>>,
+    /// 因规格变化被替换下来的旧模糊图像，延迟至对应帧围栏退役后再销毁。
+    deferred_destroys: DeferredDestroyQueue<BlurTexture>,
+    /// 本帧内已获取但暂缓归还的模糊池槽位，防止同帧后续模糊 Pass 复用并覆盖仍在录制中的图像。
+    pending_releases: Vec<unbound_graph::PooledTexture>,
+    /// 按在飞帧槽位隔离的模糊描述符集缓存记录。
+    bindings: Vec<Vec<Option<(vk::ImageView, vk::ImageLayout, vk::ImageView)>>>,
+    /// 当前帧录制期间单调递增的模糊描述符集游标。
+    set_cursor: usize,
     /// 描述 拷贝 → 模糊 → 合成 流程的已编译渲染图。
     graph: unbound_graph::CompiledGraph,
 }
@@ -426,9 +479,21 @@ impl BlurTargets {
         Self {
             pool: unbound_graph::OffscreenPool::new(),
             textures: Vec::new(),
+            deferred_destroys: DeferredDestroyQueue::new(),
+            pending_releases: Vec::new(),
             bindings: Vec::new(),
+            set_cursor: 0,
             graph: Self::compile_graph(),
         }
+    }
+
+    fn reap_retired(&mut self, gpu: &Gpu, completed_frame: u64) {
+        self.deferred_destroys
+            .drain_ready_with(completed_frame, |old| unsafe {
+                gpu.device.destroy_image_view(old.view, None);
+                gpu.device.destroy_image(old.image, None);
+                gpu.device.free_memory(old.memory, None);
+            });
     }
 
     /// 声明背景虚化处理链并由渲染图校验合法性。
@@ -473,6 +538,8 @@ impl BlurTargets {
         gpu: &Gpu,
         slot: u32,
         desc: unbound_graph::TextureDesc,
+        current_frame: u64,
+        frames_in_flight: u32,
     ) -> Result<(vk::ImageView, vk::Image, bool), GpuError> {
         let index = slot as usize;
         if self.textures.len() <= index {
@@ -484,12 +551,9 @@ impl BlurTargets {
             }
         }
         if let Some(old) = self.textures[index].take() {
-            // SAFETY: 正在重绑槽位且帧间设备空闲；旧图像归本结构体所有。
-            unsafe {
-                gpu.device.destroy_image_view(old.view, None);
-                gpu.device.destroy_image(old.image, None);
-                gpu.device.free_memory(old.memory, None);
-            }
+            // 严禁在命令缓冲区录制期或上一帧仍在飞期间立即销毁旧图像；统一延后至围栏退役后回收。
+            self.deferred_destroys
+                .defer(current_frame, frames_in_flight, old);
         }
         // SAFETY: 仅创建资源；所有权存入对应槽位。
         let (image, memory, view) = unsafe {
@@ -514,6 +578,11 @@ impl BlurTargets {
     /// # Safety
     /// 设备必须处于空闲状态。
     unsafe fn destroy(&mut self, gpu: &Gpu) {
+        self.deferred_destroys.drain_all_with(|texture| {
+            gpu.device.destroy_image_view(texture.view, None);
+            gpu.device.destroy_image(texture.image, None);
+            gpu.device.free_memory(texture.memory, None);
+        });
         for texture in self.textures.drain(..).flatten() {
             gpu.device.destroy_image_view(texture.view, None);
             gpu.device.destroy_image(texture.image, None);
@@ -1285,6 +1354,12 @@ pub struct Renderer {
     ///
     /// 必须传入图像句柄，因为仅图像本体可执行布局转换（视图不携带布局信息）。
     external_color: Option<(vk::Image, vk::ImageView, u32, u32)>,
+    /// 外接无 `SAMPLED` 用途的交换链图像需要渲染 `BackdropRequest` 时使用的离屏中转附件。
+    backdrop_scratch: Option<BackdropScratch>,
+    /// 尺寸或格式变更退役的旧中转附件延迟销毁队列。
+    deferred_scratch_destroys: DeferredDestroyQueue<BackdropScratch>,
+    /// 本帧是否通过 `backdrop_scratch` 渲染并在末尾拷贝回 `external_color`。
+    using_backdrop_scratch: bool,
     /// 借用颜色附件的像素格式（默认 [`COLOR_FORMAT`]，窗口交换链可回退为 `R8G8B8A8_SRGB`）。
     external_color_format: vk::Format,
     /// 借用图像是否为交换链图像（渲染后须转换至 `PRESENT_SRC_KHR` 交给呈现引擎）。
@@ -1690,6 +1765,9 @@ impl Renderer {
             viewport_pass_dispatches: 0,
             bc7_atlas,
             external_color: None,
+            backdrop_scratch: None,
+            deferred_scratch_destroys: DeferredDestroyQueue::new(),
+            using_backdrop_scratch: false,
             external_color_format: COLOR_FORMAT,
             external_present: false,
             external_ready: vk::Semaphore::null(),
@@ -2292,6 +2370,28 @@ impl Renderer {
     }
 
     /// 重置可见性计数器并打包解析后的 BDA 帧推送常量。
+    fn ensure_backdrop_scratch(
+        &mut self,
+        format: vk::Format,
+        width: u32,
+        height: u32,
+    ) -> Result<(), GpuError> {
+        let w = width.max(1);
+        let h = height.max(1);
+        if let Some(scratch) = &self.backdrop_scratch {
+            if scratch.format == format && scratch.width == w && scratch.height == h {
+                return Ok(());
+            }
+        }
+        if let Some(old) = self.backdrop_scratch.take() {
+            let frames_in_flight = self.frames.len() as u32;
+            self.deferred_scratch_destroys
+                .defer(self.frame_index, frames_in_flight, old);
+        }
+        self.backdrop_scratch = Some(BackdropScratch::new(&self.gpu, format, w, h)?);
+        Ok(())
+    }
+
     fn record_frame(
         &mut self,
         cmd: vk::CommandBuffer,
@@ -2299,6 +2399,14 @@ impl Renderer {
         upload: &UploadPlan,
         frame_slot: usize,
     ) -> Result<(), GpuError> {
+        self.blur.set_cursor = 0;
+        self.using_backdrop_scratch = false;
+        if let Some((_, _, ext_w, ext_h)) = self.external_color {
+            if !scene.backdrops.is_empty() && ext_w > 0 && ext_h > 0 {
+                self.ensure_backdrop_scratch(self.external_color_format, ext_w, ext_h)?;
+                self.using_backdrop_scratch = true;
+            }
+        }
         // ---- 0. BC7 异步 Staging 批量上传与帧内零拷贝纹理模糊 ----------------
         self.bc7_atlas.record_pending_uploads(
             &self.gpu,
@@ -2307,7 +2415,7 @@ impl Renderer {
             self.frame_index,
             self.frames.len() as u32,
         )?;
-        self.record_pending_texture_blurs(cmd)?;
+        self.record_pending_texture_blurs(cmd, frame_slot)?;
 
         let patches_offset = self.frame_slices.patches_offset(frame_slot);
 
@@ -2370,7 +2478,7 @@ impl Renderer {
             self.end_rendering(cmd);
 
             // ---- 6b. 毛玻璃背景虚化（仅采样底层场景，再按圆角合成） -----------
-            self.record_backdrop(cmd, scene, active_graphics.backdrop)?;
+            self.record_backdrop(cmd, scene, active_graphics.backdrop, frame_slot)?;
 
             // 在同一帧槽位复用排序/间接缓冲前，等待前一次绘制消费完毕。
             let reuse_barrier = [vk::MemoryBarrier2::default()
@@ -2419,11 +2527,103 @@ impl Renderer {
             self.begin_rendering(cmd, frame_slot, true);
             self.record_graphics(cmd, scene, frame_slot, active_graphics);
             self.end_rendering(cmd);
-            self.record_backdrop(cmd, scene, active_graphics.backdrop)?;
+            self.record_backdrop(cmd, scene, active_graphics.backdrop, frame_slot)?;
         }
 
-        // 交换链图像必须以 `PRESENT_SRC_KHR` 布局交给呈现引擎，否则 `vkQueuePresentKHR` 会报错。
-        if let (true, Some((image, _, _, _))) = (self.external_present, self.external_color) {
+        if self.using_backdrop_scratch {
+            if let (Some((ext_image, _, ext_w, ext_h)), Some(scratch)) =
+                (self.external_color, self.backdrop_scratch.as_mut())
+            {
+                let pre_copy = [
+                    image_barrier(
+                        scratch.image,
+                        scratch.layout,
+                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                        vk::PipelineStageFlags2::TRANSFER,
+                        vk::AccessFlags2::TRANSFER_READ,
+                        false,
+                    ),
+                    image_barrier(
+                        ext_image,
+                        vk::ImageLayout::UNDEFINED,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        vk::PipelineStageFlags2::TOP_OF_PIPE,
+                        vk::AccessFlags2::NONE,
+                        vk::PipelineStageFlags2::TRANSFER,
+                        vk::AccessFlags2::TRANSFER_WRITE,
+                        false,
+                    ),
+                ];
+                let copy_region = [vk::ImageCopy::default()
+                    .src_subresource(vk::ImageSubresourceLayers {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        mip_level: 0,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    })
+                    .dst_subresource(vk::ImageSubresourceLayers {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        mip_level: 0,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    })
+                    .extent(vk::Extent3D {
+                        width: ext_w.min(scratch.width),
+                        height: ext_h.min(scratch.height),
+                        depth: 1,
+                    })];
+                let final_layout = if self.external_present {
+                    vk::ImageLayout::PRESENT_SRC_KHR
+                } else {
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+                };
+                let (dst_stage, dst_access) = if self.external_present {
+                    (
+                        vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
+                        vk::AccessFlags2::NONE,
+                    )
+                } else {
+                    (
+                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    )
+                };
+                let post_copy = [image_barrier(
+                    ext_image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    final_layout,
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_WRITE,
+                    dst_stage,
+                    dst_access,
+                    false,
+                )];
+                // SAFETY: scratch 与交换链图像同尺寸同格式，拷贝后按需转至 PRESENT_SRC_KHR。
+                unsafe {
+                    self.gpu.device.cmd_pipeline_barrier2(
+                        cmd,
+                        &vk::DependencyInfo::default().image_memory_barriers(&pre_copy),
+                    );
+                    self.gpu.device.cmd_copy_image(
+                        cmd,
+                        scratch.image,
+                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                        ext_image,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        &copy_region,
+                    );
+                    self.gpu.device.cmd_pipeline_barrier2(
+                        cmd,
+                        &vk::DependencyInfo::default().image_memory_barriers(&post_copy),
+                    );
+                }
+                scratch.layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+            }
+        } else if let (true, Some((image, _, _, _))) = (self.external_present, self.external_color)
+        {
+            // 交换链图像必须以 `PRESENT_SRC_KHR` 布局交给呈现引擎，否则 `vkQueuePresentKHR` 会报错。
             let to_present = [image_barrier(
                 image,
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
@@ -2443,6 +2643,10 @@ impl Renderer {
             }
         }
 
+        for handle in self.blur.pending_releases.drain(..) {
+            self.blur.pool.release(handle);
+        }
+
         self.mark(cmd, 5, vk::PipelineStageFlags::BOTTOM_OF_PIPE);
 
         Ok(())
@@ -2460,6 +2664,7 @@ impl Renderer {
         cmd: vk::CommandBuffer,
         scene: &SceneUpload<'_>,
         backdrop_pipeline: vk::Pipeline,
+        frame_slot: usize,
     ) -> Result<(), GpuError> {
         if scene.backdrops.is_empty() {
             return Ok(());
@@ -2468,14 +2673,22 @@ impl Renderer {
             !self.blur.graph.passes.is_empty(),
             "the backdrop render graph must compile"
         );
-        let (width, height, color_image, color_view) = match self.external_color {
-            Some((image, view, w, h)) => (w, h, image, view),
-            None => (
-                self.target.width,
-                self.target.height,
-                self.target.color,
-                self.target.color_view,
-            ),
+        let (width, height, color_image, color_view) = if self.using_backdrop_scratch {
+            if let Some(scratch) = &self.backdrop_scratch {
+                (scratch.width, scratch.height, scratch.image, scratch.view)
+            } else {
+                return Ok(());
+            }
+        } else {
+            match self.external_color {
+                Some((image, view, w, h)) => (w, h, image, view),
+                None => (
+                    self.target.width,
+                    self.target.height,
+                    self.target.color,
+                    self.target.color_view,
+                ),
+            }
         };
         if width == 0 || height == 0 {
             return Ok(());
@@ -2489,6 +2702,7 @@ impl Renderer {
                 color_image,
                 color_view,
                 backdrop_pipeline,
+                frame_slot,
             )?;
         }
         Ok(())
@@ -2504,6 +2718,7 @@ impl Renderer {
         color_image: vk::Image,
         color_view: vk::ImageView,
         backdrop_pipeline: vk::Pipeline,
+        frame_slot: usize,
     ) -> Result<(), GpuError> {
         use unbound_graph::TextureFormat;
 
@@ -2528,10 +2743,16 @@ impl Renderer {
                 &vk::DependencyInfo::default().image_memory_barriers(&to_sample),
             );
         }
-        if self.external_color.is_none() {
+        if self.using_backdrop_scratch {
+            if let Some(scratch) = &mut self.backdrop_scratch {
+                scratch.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+            }
+        } else if self.external_color.is_none() {
             self.target.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         }
 
+        let current_frame = self.frame_index;
+        let frames_in_flight = self.frames.len() as u32;
         let half_desc = unbound_graph::TextureDesc::new(
             (width / 2).max(1),
             (height / 2).max(1),
@@ -2540,8 +2761,13 @@ impl Renderer {
         let full_desc =
             unbound_graph::TextureDesc::new(width.max(1), height.max(1), TextureFormat::Rgba8);
         let half = self.blur.pool.acquire(half_desc);
-        let (half_view, half_image, half_new) =
-            self.blur.ensure(&self.gpu, half.slot, half_desc)?;
+        let (half_view, half_image, half_new) = self.blur.ensure(
+            &self.gpu,
+            half.slot,
+            half_desc,
+            current_frame,
+            frames_in_flight,
+        )?;
 
         let mut quarter_handle = None;
         let (quarter_view, quarter_image, quarter_new) = if two_levels {
@@ -2552,15 +2778,26 @@ impl Renderer {
             );
             let quarter = self.blur.pool.acquire(quarter_desc);
             quarter_handle = Some(quarter);
-            let (view, image, new) = self.blur.ensure(&self.gpu, quarter.slot, quarter_desc)?;
+            let (view, image, new) = self.blur.ensure(
+                &self.gpu,
+                quarter.slot,
+                quarter_desc,
+                current_frame,
+                frames_in_flight,
+            )?;
             (view, image, new)
         } else {
             (vk::ImageView::null(), vk::Image::null(), false)
         };
 
         let full = self.blur.pool.acquire(full_desc);
-        let (full_view, full_image, full_new) =
-            self.blur.ensure(&self.gpu, full.slot, full_desc)?;
+        let (full_view, full_image, full_new) = self.blur.ensure(
+            &self.gpu,
+            full.slot,
+            full_desc,
+            current_frame,
+            frames_in_flight,
+        )?;
 
         if half_new {
             self.transition_blur_image(cmd, half_image);
@@ -2579,12 +2816,13 @@ impl Renderer {
         // 执行三轮 Dual-Kawase 链路：多轮叠加将高频棋盘格响应衰减至接近零。
         let mut source_view = color_view;
         let mut source_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-        for round in 0..3usize {
-            // 每轮独占 4 个描述符集，防止后续轮次更新覆盖前轮已录制的描述符。
-            let base = round * 4;
+        for _round in 0..3usize {
+            let s0 = self.blur.set_cursor;
+            self.blur.set_cursor += 1;
             self.blur_pass(
                 cmd,
-                base,
+                frame_slot,
+                s0,
                 self.pipelines.blur_down,
                 source_view,
                 source_layout,
@@ -2593,11 +2831,14 @@ impl Renderer {
                 scene_size,
                 radius,
                 0,
-            );
+            )?;
             if two_levels {
+                let s1 = self.blur.set_cursor;
+                self.blur.set_cursor += 1;
                 self.blur_pass(
                     cmd,
-                    base + 1,
+                    frame_slot,
+                    s1,
                     self.pipelines.blur_down,
                     half_view,
                     vk::ImageLayout::GENERAL,
@@ -2606,10 +2847,13 @@ impl Renderer {
                     half_size,
                     radius,
                     1,
-                );
+                )?;
+                let s2 = self.blur.set_cursor;
+                self.blur.set_cursor += 1;
                 self.blur_pass(
                     cmd,
-                    base + 2,
+                    frame_slot,
+                    s2,
                     self.pipelines.blur_up,
                     quarter_view,
                     vk::ImageLayout::GENERAL,
@@ -2618,10 +2862,13 @@ impl Renderer {
                     quarter_size,
                     radius,
                     1,
-                );
+                )?;
+                let s3 = self.blur.set_cursor;
+                self.blur.set_cursor += 1;
                 self.blur_pass(
                     cmd,
-                    base + 3,
+                    frame_slot,
+                    s3,
                     self.pipelines.blur_up,
                     half_view,
                     vk::ImageLayout::GENERAL,
@@ -2630,11 +2877,14 @@ impl Renderer {
                     half_size,
                     radius,
                     0,
-                );
+                )?;
             } else {
+                let s1 = self.blur.set_cursor;
+                self.blur.set_cursor += 1;
                 self.blur_pass(
                     cmd,
-                    base + 1,
+                    frame_slot,
+                    s1,
                     self.pipelines.blur_up,
                     half_view,
                     vk::ImageLayout::GENERAL,
@@ -2643,15 +2893,21 @@ impl Renderer {
                     half_size,
                     radius,
                     0,
-                );
+                )?;
             }
             source_view = full_view;
             source_layout = vk::ImageLayout::GENERAL;
         }
 
-        // 合成 Pass 采样最后一轮模糊的输出，前三轮 Kawase 模糊占用了槽位 0..12，
-        // 因此使用独立预留的第 12 号描述符集，避免在提交前覆写第 2 轮正在引用的槽位 8。
-        self.bind_blur_binding(12, full_view, vk::ImageLayout::GENERAL, full_view);
+        let comp_set = self.blur.set_cursor;
+        self.blur.set_cursor += 1;
+        let comp_ds = self.bind_blur_binding(
+            frame_slot,
+            comp_set,
+            full_view,
+            vk::ImageLayout::GENERAL,
+            full_view,
+        )?;
         self.composite_backdrop(
             cmd,
             request,
@@ -2659,15 +2915,15 @@ impl Renderer {
             height,
             color_image,
             color_view,
-            12,
+            comp_ds,
             backdrop_pipeline,
         );
 
-        self.blur.pool.release(half);
+        self.blur.pending_releases.push(half);
         if let Some(quarter) = quarter_handle {
-            self.blur.pool.release(quarter);
+            self.blur.pending_releases.push(quarter);
         }
-        self.blur.pool.release(full);
+        self.blur.pending_releases.push(full);
         Ok(())
     }
 
@@ -2695,29 +2951,37 @@ impl Renderer {
     /// 将预分配描述符集指向源/目标图像对，仅当绑定发生变化时才写入描述符。
     fn bind_blur_binding(
         &mut self,
+        frame_slot: usize,
         set_index: usize,
         source_view: vk::ImageView,
         source_layout: vk::ImageLayout,
         dest_view: vk::ImageView,
-    ) {
-        if self.blur.bindings.len() <= set_index {
-            self.blur.bindings.resize(set_index + 1, None);
+    ) -> Result<vk::DescriptorSet, GpuError> {
+        let slot = frame_slot % self.frames.len().max(1);
+        let ds = self.pipelines.ensure_blur_set(&self.gpu, slot, set_index)?;
+        if self.blur.bindings.len() <= slot {
+            self.blur.bindings.resize_with(slot + 1, Vec::new);
+        }
+        if self.blur.bindings[slot].len() <= set_index {
+            self.blur.bindings[slot].resize(set_index + 1, None);
         }
         let binding = (source_view, source_layout, dest_view);
-        if self.blur.bindings[set_index] == Some(binding) {
-            return;
+        if self.blur.bindings[slot][set_index] == Some(binding) {
+            return Ok(ds);
         }
-        // SAFETY: 录制前渲染器已等待该帧槽位退役，故该描述符集不在使用中。
+        // SAFETY: 录制前渲染器已等待该帧槽位退役，且同帧内按单调游标独占 `set_index`。
         unsafe {
             self.pipelines.update_blur_set(
                 &self.gpu,
+                slot,
                 set_index,
                 source_view,
                 source_layout,
                 dest_view,
             );
         }
-        self.blur.bindings[set_index] = Some(binding);
+        self.blur.bindings[slot][set_index] = Some(binding);
+        Ok(ds)
     }
 
     /// 调度一步 Dual-Kawase 计算并插入屏障使写入对下一读取者可见。
@@ -2725,6 +2989,7 @@ impl Renderer {
     fn blur_pass(
         &mut self,
         cmd: vk::CommandBuffer,
+        frame_slot: usize,
         set_index: usize,
         pipeline: vk::Pipeline,
         source_view: vk::ImageView,
@@ -2734,8 +2999,9 @@ impl Renderer {
         _source_size: (u32, u32),
         radius: f32,
         iteration: u32,
-    ) {
-        self.bind_blur_binding(set_index, source_view, source_layout, dest_view);
+    ) -> Result<(), GpuError> {
+        let ds =
+            self.bind_blur_binding(frame_slot, set_index, source_view, source_layout, dest_view)?;
 
         let push = BlurPush {
             uv_rect: [0.0, 0.0, 1.0, 1.0],
@@ -2752,7 +3018,7 @@ impl Renderer {
                 vk::PipelineBindPoint::COMPUTE,
                 self.pipelines.blur_layout,
                 0,
-                &[self.pipelines.blur_sets[set_index]],
+                &[ds],
                 &[],
             );
             device.cmd_push_constants(
@@ -2787,6 +3053,7 @@ impl Renderer {
                 &vk::DependencyInfo::default().memory_barriers(&visible),
             );
         }
+        Ok(())
     }
 
     /// 将模糊后的全分辨率纹理合成回目标矩形区域。
@@ -2799,7 +3066,7 @@ impl Renderer {
         height: u32,
         color_image: vk::Image,
         color_view: vk::ImageView,
-        descriptor_set: usize,
+        descriptor_set: vk::DescriptorSet,
         backdrop_pipeline: vk::Pipeline,
     ) {
         // `request.radius` 表示 Dual-Kawase 模糊半径，`request.corner_radii` 才是四角圆角半径；
@@ -2847,7 +3114,7 @@ impl Renderer {
                 vk::PipelineBindPoint::GRAPHICS,
                 self.pipelines.blur_layout,
                 0,
-                &[self.pipelines.blur_sets[descriptor_set]],
+                &[descriptor_set],
                 &[],
             );
             device.cmd_push_constants(
@@ -2873,7 +3140,11 @@ impl Renderer {
             device.cmd_end_rendering(cmd);
         }
         self.stats.draw_calls += 1;
-        if self.external_color.is_none() {
+        if self.using_backdrop_scratch {
+            if let Some(scratch) = &mut self.backdrop_scratch {
+                scratch.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+            }
+        } else if self.external_color.is_none() {
             self.target.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
         }
     }
@@ -3245,12 +3516,18 @@ impl Renderer {
     }
 
     /// 在当前帧命令缓冲区中录制所有待处理的零拷贝外部纹理模糊计算 Pass。
-    fn record_pending_texture_blurs(&mut self, cmd: vk::CommandBuffer) -> Result<(), GpuError> {
+    fn record_pending_texture_blurs(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+    ) -> Result<(), GpuError> {
         let pending = core::mem::take(&mut self.pending_texture_blurs);
         if pending.is_empty() {
             return Ok(());
         }
         let gpu = Arc::clone(&self.gpu);
+        let current_frame = self.frame_index;
+        let frames_in_flight = self.frames.len() as u32;
         for item in pending {
             let Some(source_view) = self
                 .managed_external
@@ -3278,7 +3555,9 @@ impl Renderer {
                 unbound_graph::TextureFormat::Rgba8,
             );
             let half = self.blur.pool.acquire(half_desc);
-            let (half_view, half_image, half_new) = self.blur.ensure(&gpu, half.slot, half_desc)?;
+            let (half_view, half_image, half_new) =
+                self.blur
+                    .ensure(&gpu, half.slot, half_desc, current_frame, frames_in_flight)?;
 
             let mut quarter_handle = None;
             let (quarter_view, quarter_image, quarter_new) = if let Some((qw, qh)) =
@@ -3288,7 +3567,13 @@ impl Renderer {
                     unbound_graph::TextureDesc::new(qw, qh, unbound_graph::TextureFormat::Rgba8);
                 let quarter = self.blur.pool.acquire(quarter_desc);
                 quarter_handle = Some(quarter);
-                self.blur.ensure(&gpu, quarter.slot, quarter_desc)?
+                self.blur.ensure(
+                    &gpu,
+                    quarter.slot,
+                    quarter_desc,
+                    current_frame,
+                    frames_in_flight,
+                )?
             } else {
                 (vk::ImageView::null(), vk::Image::null(), false)
             };
@@ -3369,9 +3654,12 @@ impl Renderer {
                         }
                     }
                 };
+                let ds_index = self.blur.set_cursor;
+                self.blur.set_cursor += 1;
                 self.blur_pass(
                     cmd,
-                    step.descriptor_set_index,
+                    frame_slot,
+                    ds_index,
                     pipeline,
                     step_src_view,
                     step_src_layout,
@@ -3380,7 +3668,7 @@ impl Renderer {
                     step.src_size,
                     step.offset_radius,
                     step.iteration,
-                );
+                )?;
                 if matches!(step.kind, crate::texture_blur::KawasePassKind::Upsample)
                     && step.iteration == 0
                 {
@@ -3407,9 +3695,9 @@ impl Renderer {
                 );
             }
 
-            self.blur.pool.release(half);
+            self.blur.pending_releases.push(half);
             if let Some(quarter) = quarter_handle {
-                self.blur.pool.release(quarter);
+                self.blur.pending_releases.push(quarter);
             }
         }
         Ok(())
@@ -4166,6 +4454,13 @@ impl Renderer {
                 .wait_for_fences(&[fence], true, u64::MAX)
                 .map_err(GpuError::from)?;
         }
+        let completed_frame = self.frame_index;
+        self.blur.reap_retired(&self.gpu, completed_frame);
+        let gpu = &self.gpu;
+        self.deferred_scratch_destroys
+            .drain_ready_with(completed_frame, |scratch| unsafe {
+                scratch.destroy(gpu);
+            });
         Ok(())
     }
 
@@ -4482,32 +4777,56 @@ impl Renderer {
             // 首 Pass 清除颜色附件；Overlay 叠加 Pass 紧随 `record_backdrop` 之后执行，
             // 颜色附件已处于 `COLOR_ATTACHMENT_OPTIMAL`，需以 `LOAD` 保留模糊背板并叠加浮层。
             let to_attachment = if clear_color {
-                [match self.external_color {
-                    Some((image, _, _, _)) => image_barrier(
-                        image,
-                        vk::ImageLayout::UNDEFINED,
+                [if self.using_backdrop_scratch {
+                    let scratch = self
+                        .backdrop_scratch
+                        .as_ref()
+                        .expect("using_backdrop_scratch requires backdrop_scratch");
+                    image_barrier(
+                        scratch.image,
+                        scratch.layout,
                         vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                         vk::PipelineStageFlags2::TOP_OF_PIPE,
                         vk::AccessFlags2::NONE,
                         vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
                         vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
                         false,
-                    ),
-                    None => image_barrier(
-                        self.target.color,
-                        self.target.layout,
-                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                        vk::PipelineStageFlags2::TOP_OF_PIPE,
-                        vk::AccessFlags2::NONE,
-                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                        false,
-                    ),
+                    )
+                } else {
+                    match self.external_color {
+                        Some((image, _, _, _)) => image_barrier(
+                            image,
+                            vk::ImageLayout::UNDEFINED,
+                            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                            vk::PipelineStageFlags2::TOP_OF_PIPE,
+                            vk::AccessFlags2::NONE,
+                            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                            false,
+                        ),
+                        None => image_barrier(
+                            self.target.color,
+                            self.target.layout,
+                            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                            vk::PipelineStageFlags2::TOP_OF_PIPE,
+                            vk::AccessFlags2::NONE,
+                            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                            false,
+                        ),
+                    }
                 }]
             } else {
-                let image = match self.external_color {
-                    Some((image, _, _, _)) => image,
-                    None => self.target.color,
+                let image = if self.using_backdrop_scratch {
+                    self.backdrop_scratch
+                        .as_ref()
+                        .expect("using_backdrop_scratch requires backdrop_scratch")
+                        .image
+                } else {
+                    match self.external_color {
+                        Some((image, _, _, _)) => image,
+                        None => self.target.color,
+                    }
                 };
                 [image_barrier(
                     image,
@@ -4541,7 +4860,11 @@ impl Renderer {
                 cmd,
                 &vk::DependencyInfo::default().image_memory_barriers(&depth_ready),
             );
-            if self.external_color.is_none() {
+            if self.using_backdrop_scratch {
+                if let Some(scratch) = &mut self.backdrop_scratch {
+                    scratch.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+                }
+            } else if self.external_color.is_none() {
                 self.target.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
             }
 
@@ -4557,15 +4880,30 @@ impl Renderer {
                     stencil: 0,
                 },
             };
-            // 颜色附件可能借用自交换链图像；深度附件按在飞帧槽位隔离并归本渲染器所有。
-            let color_view = match self.external_color {
-                Some((_, view, _, _)) => view,
-                None => self.target.color_view,
+            // 颜色附件可能借用自交换链图像或中转附件；深度附件按在飞帧槽位隔离并归本渲染器所有。
+            let color_view = if self.using_backdrop_scratch {
+                self.backdrop_scratch
+                    .as_ref()
+                    .expect("using_backdrop_scratch requires backdrop_scratch")
+                    .view
+            } else {
+                match self.external_color {
+                    Some((_, view, _, _)) => view,
+                    None => self.target.color_view,
+                }
             };
             // 渲染区域跟随借用附件尺寸，避免交换链缩放竞态期间裁剪或越界。
-            let (area_width, area_height) = match self.external_color {
-                Some((_, _, w, h)) => (w, h),
-                None => (self.target.width, self.target.height),
+            let (area_width, area_height) = if self.using_backdrop_scratch {
+                let scratch = self
+                    .backdrop_scratch
+                    .as_ref()
+                    .expect("using_backdrop_scratch requires backdrop_scratch");
+                (scratch.width, scratch.height)
+            } else {
+                match self.external_color {
+                    Some((_, _, w, h)) => (w, h),
+                    None => (self.target.width, self.target.height),
+                }
             };
             let color_attachment = [vk::RenderingAttachmentInfo::default()
                 .image_view(color_view)
@@ -5012,6 +5350,12 @@ impl Renderer {
             for slot_depth in &this.frame_depths {
                 slot_depth.destroy(&this.gpu);
             }
+            if let Some(scratch) = this.backdrop_scratch.take() {
+                scratch.destroy(&this.gpu);
+            }
+            this.deferred_scratch_destroys.drain_all_with(|scratch| {
+                scratch.destroy(&this.gpu);
+            });
             this.target.destroy(&this.gpu);
             this.blur.destroy(&this.gpu);
             for b in [

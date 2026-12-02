@@ -289,10 +289,14 @@ pub struct Pipelines {
     pub blur_set_layout: vk::DescriptorSetLayout,
     /// 两个模糊计算管线与背景合成管线共用的管线布局。
     pub blur_layout: vk::PipelineLayout,
-    /// 分配模糊描述符集的描述符池。
+    /// 分配模糊描述符集的主描述符池。
     pub blur_pool: vk::DescriptorPool,
-    /// 预分配的描述符集列表，每个模糊 Pass 对应一个。
-    pub blur_sets: Vec<vk::DescriptorSet>,
+    /// 超出主池容量时按需追加的模糊描述符池，确保同帧多任务不覆写已绑定集。
+    pub extra_blur_pools: Vec<vk::DescriptorPool>,
+    /// 按在飞帧槽位隔离的模糊描述符集列表。
+    pub blur_sets: Vec<Vec<vk::DescriptorSet>>,
+    /// 当前可继续分配模糊描述符集的活跃池索引（`None` 表示使用 `blur_pool`）。
+    active_blur_pool: Option<usize>,
     pub blur_down: vk::Pipeline,
     pub blur_up: vk::Pipeline,
     /// 全屏背景虚化合成图形管线。
@@ -594,32 +598,40 @@ impl Pipelines {
         } = default_graphics;
         let format_cache = FormatPipelineCache::new(COLOR_FORMAT, default_graphics);
 
+        let frame_count_for_blur = gpu.frames_in_flight().max(1);
+        let initial_blur_sets_per_slot = 16usize;
+        let blur_pool_capacity =
+            (initial_blur_sets_per_slot * frame_count_for_blur as usize).max(128) as u32;
         let blur_pool_sizes = [
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .descriptor_count(16),
+                .descriptor_count(blur_pool_capacity),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_IMAGE)
-                .descriptor_count(16),
+                .descriptor_count(blur_pool_capacity),
         ];
         let blur_pool = device
             .create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(16)
+                    .max_sets(blur_pool_capacity)
                     .pool_sizes(&blur_pool_sizes),
                 None,
             )
             .map_err(GpuError::from)?;
-        // 每轮模糊 4 个描述符集外加合成 Pass 1 个。当使用某描述符集的已录制调度仍在执行时
-        // 不可重绑该集，因此每轮分配独立描述符集。
-        let blur_layouts = [blur_set_layout; 13];
-        let blur_sets = device
-            .allocate_descriptor_sets(
-                &vk::DescriptorSetAllocateInfo::default()
-                    .descriptor_pool(blur_pool)
-                    .set_layouts(&blur_layouts),
-            )
-            .map_err(GpuError::from)?;
+        // 按在飞帧槽位隔离模糊描述符集，且同帧内按 Pass 游标递增分配，
+        // 避免在飞帧之间或同帧多模糊任务之间覆写已录制的描述符集。
+        let mut blur_sets = Vec::with_capacity(frame_count_for_blur as usize);
+        for _ in 0..frame_count_for_blur {
+            let blur_layouts = vec![blur_set_layout; initial_blur_sets_per_slot];
+            let slot_sets = device
+                .allocate_descriptor_sets(
+                    &vk::DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(blur_pool)
+                        .set_layouts(&blur_layouts),
+                )
+                .map_err(GpuError::from)?;
+            blur_sets.push(slot_sets);
+        }
 
         // 描述符池与按在飞帧槽位分配的主描述符集
         let frame_count = gpu.frames_in_flight().max(1);
@@ -699,7 +711,9 @@ impl Pipelines {
             blur_set_layout,
             blur_layout,
             blur_pool,
+            extra_blur_pools: Vec::new(),
             blur_sets,
+            active_blur_pool: None,
             blur_down,
             blur_up,
             backdrop,
@@ -942,6 +956,68 @@ impl Pipelines {
         gpu.device.update_descriptor_sets(&[write], &[]);
     }
 
+    /// 确保指定帧槽位的第 `index` 个模糊描述符集已分配并返回其句柄。
+    pub fn ensure_blur_set(
+        &mut self,
+        gpu: &Gpu,
+        frame_slot: usize,
+        index: usize,
+    ) -> Result<vk::DescriptorSet, GpuError> {
+        let slot = frame_slot % self.blur_sets.len().max(1);
+        while self.blur_sets[slot].len() <= index {
+            let pool = match self.active_blur_pool {
+                Some(idx) => self.extra_blur_pools[idx],
+                None => self.blur_pool,
+            };
+            let alloc = unsafe {
+                gpu.device.allocate_descriptor_sets(
+                    &vk::DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(pool)
+                        .set_layouts(core::slice::from_ref(&self.blur_set_layout)),
+                )
+            };
+            match alloc {
+                Ok(sets) => {
+                    self.blur_sets[slot].push(sets[0]);
+                }
+                Err(vk::Result::ERROR_OUT_OF_POOL_MEMORY | vk::Result::ERROR_FRAGMENTED_POOL) => {
+                    let cap = 256u32;
+                    let sizes = [
+                        vk::DescriptorPoolSize::default()
+                            .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                            .descriptor_count(cap),
+                        vk::DescriptorPoolSize::default()
+                            .ty(vk::DescriptorType::STORAGE_IMAGE)
+                            .descriptor_count(cap),
+                    ];
+                    let extra = unsafe {
+                        gpu.device.create_descriptor_pool(
+                            &vk::DescriptorPoolCreateInfo::default()
+                                .max_sets(cap)
+                                .pool_sizes(&sizes),
+                            None,
+                        )
+                    }
+                    .map_err(GpuError::from)?;
+                    let extra_idx = self.extra_blur_pools.len();
+                    self.extra_blur_pools.push(extra);
+                    self.active_blur_pool = Some(extra_idx);
+                    let sets = unsafe {
+                        gpu.device.allocate_descriptor_sets(
+                            &vk::DescriptorSetAllocateInfo::default()
+                                .descriptor_pool(extra)
+                                .set_layouts(core::slice::from_ref(&self.blur_set_layout)),
+                        )
+                    }
+                    .map_err(GpuError::from)?;
+                    self.blur_sets[slot].push(sets[0]);
+                }
+                Err(err) => return Err(GpuError::from(err)),
+            }
+        }
+        Ok(self.blur_sets[slot][index])
+    }
+
     /// 将一个预分配的模糊描述符集绑定到指定源/目标图像对。
     ///
     /// 渲染器仅在任一图像视图变化时调用此方法，因此稳态帧完全不执行描述符写入。
@@ -951,6 +1027,7 @@ impl Pipelines {
     pub unsafe fn update_blur_set(
         &self,
         gpu: &Gpu,
+        frame_slot: usize,
         index: usize,
         source_view: vk::ImageView,
         source_layout: vk::ImageLayout,
@@ -963,7 +1040,8 @@ impl Pipelines {
         let dest = vk::DescriptorImageInfo::default()
             .image_view(dest_view)
             .image_layout(vk::ImageLayout::GENERAL);
-        let set = self.blur_sets[index];
+        let slot = frame_slot % self.blur_sets.len().max(1);
+        let set = self.blur_sets[slot][index];
         let writes = [
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
@@ -1038,6 +1116,9 @@ impl Pipelines {
         device.destroy_shader_module(self.graphics_shaders.opaque_core_frag, None);
         device.destroy_shader_module(self.graphics_shaders.backdrop_vert, None);
         device.destroy_shader_module(self.graphics_shaders.backdrop_frag, None);
+        for &pool in &self.extra_blur_pools {
+            device.destroy_descriptor_pool(pool, None);
+        }
         device.destroy_descriptor_pool(self.blur_pool, None);
         device.destroy_pipeline_layout(self.blur_layout, None);
         device.destroy_descriptor_set_layout(self.blur_set_layout, None);

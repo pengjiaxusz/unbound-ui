@@ -72,6 +72,12 @@ pub struct FrameHitMetrics {
     pub active: AtomicBool,
     /// 是否锁定 `WM_NCACTIVATE` 的 `wParam = TRUE`，防止窗口失焦时 Win11 云母/亚克力材质退化为纯色。
     pub lock_mica_active: AtomicBool,
+    /// Whether full-client-area DWM backdrop frame extension `(-1, -1, -1, -1)` is active.
+    pub backdrop_extended: AtomicBool,
+    /// Cached `DWMWA_SYSTEMBACKDROP_TYPE` value when `backdrop_extended` is `true`.
+    pub backdrop_material_raw: AtomicI32,
+    /// Tracks whether the first `WM_SHOWWINDOW` DWM backdrop refresh has already run.
+    pub first_show_refreshed: AtomicBool,
     /// 透明覆盖层模式下的动态鼠标穿透策略（为 `Some` 时非交互区返回 `HTTRANSPARENT`）。
     pub pass_through_policy:
         std::sync::RwLock<Option<crate::overlay_host::HitTestPassThroughPolicy>>,
@@ -84,6 +90,11 @@ impl FrameHitMetrics {
             scale_permille: AtomicU32::new(1000),
             active: AtomicBool::new(true),
             lock_mica_active: AtomicBool::new(false),
+            backdrop_extended: AtomicBool::new(false),
+            backdrop_material_raw: AtomicI32::new(
+                WindowBackdropMaterial::None.dwm_backdrop_type_raw(),
+            ),
+            first_show_refreshed: AtomicBool::new(false),
             pass_through_policy: std::sync::RwLock::new(None),
             ..Default::default()
         }
@@ -385,12 +396,14 @@ mod win32 {
     };
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use ::windows::Win32::UI::Controls::MARGINS;
-    use ::windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use ::windows::Win32::UI::Shell::{
+        DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
+    };
     use ::windows::Win32::UI::WindowsAndMessaging::{
         GetClientRect, IsZoomed, SetWindowPos, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT,
         HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-        NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCCALCSIZE,
-        WM_NCDESTROY, WM_NCHITTEST,
+        NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SHOWWINDOW,
     };
 
     const SUBCLASS_ID: usize = 0x554E42; // "UNB" in hex
@@ -668,6 +681,34 @@ mod win32 {
                     }
                     DefSubclassProc(hwnd, msg, wparam, LPARAM(-1))
                 }
+                WM_SHOWWINDOW => {
+                    // Re-apply extended DWM backdrop margins on initial show in case
+                    // `set_window_backdrop` ran before the window became visible.
+                    if wparam.0 != 0
+                        && !metrics.first_show_refreshed.swap(true, Ordering::AcqRel)
+                        && metrics.backdrop_extended.load(Ordering::Acquire)
+                    {
+                        refresh_dwm_backdrop(
+                            hwnd,
+                            metrics.backdrop_material_raw.load(Ordering::Acquire),
+                            true,
+                        );
+                    }
+                    DefSubclassProc(hwnd, msg, wparam, lparam)
+                }
+                0x031E /* WM_DWMCOMPOSITIONCHANGED */ => {
+                    let extended = metrics.backdrop_extended.load(Ordering::Acquire);
+                    if extended {
+                        refresh_dwm_backdrop(
+                            hwnd,
+                            metrics.backdrop_material_raw.load(Ordering::Acquire),
+                            true,
+                        );
+                    } else {
+                        apply_borderless_dwm(hwnd.0 as isize);
+                    }
+                    DefSubclassProc(hwnd, msg, wparam, lparam)
+                }
                 WM_NCDESTROY => {
                     let _ =
                         RemoveWindowSubclass(hwnd, Some(custom_frame_subclass_proc), SUBCLASS_ID);
@@ -677,6 +718,80 @@ mod win32 {
                 _ => DefSubclassProc(hwnd, msg, wparam, lparam),
             }
         }
+    }
+
+    unsafe fn subclass_metrics<'a>(hwnd_ptr: HWND) -> Option<&'a FrameHitMetrics> {
+        let mut ref_data: usize = 0;
+        let ok = unsafe {
+            GetWindowSubclass(
+                hwnd_ptr,
+                Some(custom_frame_subclass_proc),
+                SUBCLASS_ID,
+                Some(&mut ref_data),
+            )
+        }
+        .as_bool();
+        if !ok || ref_data == 0 {
+            return None;
+        }
+        Some(unsafe { &*(ref_data as *const FrameHitMetrics) })
+    }
+
+    unsafe fn refresh_dwm_backdrop(hwnd_ptr: HWND, backdrop_raw: i32, extended: bool) -> bool {
+        use ::windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE;
+
+        let ok = unsafe {
+            DwmSetWindowAttribute(
+                hwnd_ptr,
+                DWMWINDOWATTRIBUTE(DWMWA_SYSTEMBACKDROP_TYPE_ID),
+                (&raw const backdrop_raw).cast::<c_void>(),
+                core::mem::size_of_val(&backdrop_raw) as u32,
+            )
+            .is_ok()
+        };
+        let margins = if extended {
+            MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            }
+        } else {
+            MARGINS {
+                cxLeftWidth: 0,
+                cxRightWidth: 0,
+                cyTopHeight: 1,
+                cyBottomHeight: 0,
+            }
+        };
+        unsafe {
+            let _ = DwmExtendFrameIntoClientArea(hwnd_ptr, &margins);
+            let _ = SetWindowPos(
+                hwnd_ptr,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+        ok
+    }
+
+    pub fn set_window_backdrop(hwnd: isize, material: WindowBackdropMaterial) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        let hwnd_ptr = hwnd_from_isize(hwnd);
+        let extended = material != WindowBackdropMaterial::None;
+        let val = material.dwm_backdrop_type_raw();
+        let ok = unsafe { refresh_dwm_backdrop(hwnd_ptr, val, extended) };
+        if let Some(metrics) = unsafe { subclass_metrics(hwnd_ptr) } {
+            metrics.backdrop_extended.store(extended, Ordering::Release);
+            metrics.backdrop_material_raw.store(val, Ordering::Release);
+        }
+        ok
     }
 
     /// 为无边框窗口应用 DWM 圆角与阴影（不涉及消息子类化）。
@@ -696,12 +811,24 @@ mod win32 {
                 core::mem::size_of_val(&corner_pref) as u32,
             );
 
-            // 启用 Win10 / Win11 窗口阴影。
-            let margins = MARGINS {
-                cxLeftWidth: 0,
-                cxRightWidth: 0,
-                cyTopHeight: 1,
-                cyBottomHeight: 0,
+            // Preserve full-client-area backdrop margins if a custom frame subclass
+            // already enabled a DWM system backdrop on this window.
+            let keep_extended = subclass_metrics(hwnd_ptr)
+                .is_some_and(|metrics| metrics.backdrop_extended.load(Ordering::Acquire));
+            let margins = if keep_extended {
+                MARGINS {
+                    cxLeftWidth: -1,
+                    cxRightWidth: -1,
+                    cyTopHeight: -1,
+                    cyBottomHeight: -1,
+                }
+            } else {
+                MARGINS {
+                    cxLeftWidth: 0,
+                    cxRightWidth: 0,
+                    cyTopHeight: 1,
+                    cyBottomHeight: 0,
+                }
             };
             let _ = DwmExtendFrameIntoClientArea(hwnd_ptr, &margins);
 
@@ -713,7 +840,7 @@ mod win32 {
                 0,
                 0,
                 0,
-                SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
         }
     }
@@ -820,35 +947,7 @@ pub const fn backdrop_dwm_frame_margins(material: WindowBackdropMaterial) -> (i3
 pub fn set_window_backdrop(hwnd: isize, material: WindowBackdropMaterial) -> bool {
     #[cfg(windows)]
     {
-        use ::windows::Win32::Foundation::HWND;
-        use ::windows::Win32::Graphics::Dwm::{
-            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
-        };
-        use ::windows::Win32::UI::Controls::MARGINS;
-        use core::ffi::c_void;
-        if hwnd == 0 {
-            return false;
-        }
-        const DWMWA_SYSTEMBACKDROP_TYPE_ID: i32 = 38;
-        let hwnd_ptr = HWND(hwnd as *mut c_void);
-        let (left, right, top, bottom) = backdrop_dwm_frame_margins(material);
-        let margins = MARGINS {
-            cxLeftWidth: left,
-            cxRightWidth: right,
-            cyTopHeight: top,
-            cyBottomHeight: bottom,
-        };
-        let val: i32 = material.dwm_backdrop_type_raw();
-        unsafe {
-            let _ = DwmExtendFrameIntoClientArea(hwnd_ptr, &margins);
-            DwmSetWindowAttribute(
-                hwnd_ptr,
-                DWMWINDOWATTRIBUTE(DWMWA_SYSTEMBACKDROP_TYPE_ID),
-                (&raw const val).cast::<c_void>(),
-                core::mem::size_of_val(&val) as u32,
-            )
-            .is_ok()
-        }
+        win32::set_window_backdrop(hwnd, material)
     }
     #[cfg(not(windows))]
     {
@@ -965,6 +1064,18 @@ mod tests {
             (0, 0, 1, 0),
             "disabling backdrop must restore borderless 1px top shadow margin"
         );
+    }
+
+    #[test]
+    fn frame_hit_metrics_tracks_backdrop_defaults_and_rejects_null_hwnd() {
+        let metrics = FrameHitMetrics::new();
+        assert!(!metrics.backdrop_extended.load(Ordering::Acquire));
+        assert!(!metrics.first_show_refreshed.load(Ordering::Acquire));
+        assert_eq!(
+            metrics.backdrop_material_raw.load(Ordering::Acquire),
+            WindowBackdropMaterial::None.dwm_backdrop_type_raw()
+        );
+        assert!(!set_window_backdrop(0, WindowBackdropMaterial::Mica));
     }
 
     #[test]
