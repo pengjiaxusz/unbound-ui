@@ -41,6 +41,7 @@ fn main() {
         "marquee",
         "primitive",
         "procedural_grid",
+        "search_box",
         "shell",
         "slot_fixture",
         "surface_fill",

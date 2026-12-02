@@ -297,7 +297,7 @@ impl SearchMatcher {
                 }
             }
 
-            let (best_idx, best_weighted, ranges) = best_for_token?;
+            let (best_idx, (best_weighted, ranges)) = best_for_token?;
             total_score = total_score.saturating_add(best_weighted);
 
             match &mut field_acc[best_idx] {
