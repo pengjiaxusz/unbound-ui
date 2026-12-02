@@ -5,8 +5,9 @@
 //! 直接打包为 [`GpuPrimitiveInstance`] 与 [`GpuPayload`] 并可选挂载单一 AABB 裁剪节点。
 
 use unbound_gpu::data::{
-    pack_rgba8, BlendMode, GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType,
-    SubElement, CLIP_NONE, TRIANGLE_EDGE_AA_0, TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2,
+    pack_rgba8, BlendMode, GpuClipNode, GpuPayload, GpuPrimitiveInstance, ImageChannelMask,
+    PrimFlags, PrimType, SubElement, CLIP_NONE, TRIANGLE_EDGE_AA_0, TRIANGLE_EDGE_AA_1,
+    TRIANGLE_EDGE_AA_2,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -83,6 +84,23 @@ pub enum Draw2dCommand {
         color_b: [u8; 4],
         origin_offset: Vec2,
         radii: [f32; 4],
+        opacity: f32,
+    },
+    /// 任意直接 RGBA8 实心圆角矩形（经 `DIRECT_RGBA_FILL` 直传颜色通道，零额外 Taffy 子节点）。
+    SolidRectRgba {
+        rect: Rect,
+        rgba: [u8; 4],
+        radius: f32,
+    },
+    /// 外部纹理批量绘制命令（支持归一化 UV 裁切 `[u_min, v_min, u_max, v_max]`、圆角与不透明度）。
+    ///
+    /// 在 `unbound-app` 视图管线中传入 `ExternalTextureHandle.0` 时，运行时会在发射前自动解析为
+    /// GPU Bindless 纹理槽位；直接调用 [`emit_draw_list`] 时 `handle` 作为已解析槽位索引发射。
+    ExternalImage {
+        rect: Rect,
+        handle: u64,
+        uv_rect: [f32; 4],
+        radius: f32,
         opacity: f32,
     },
 }
@@ -198,6 +216,30 @@ impl Draw2dCommand {
         }
     }
 
+    /// 构造任意直接 RGBA8 实心圆角矩形命令。
+    #[must_use]
+    pub const fn solid_rect_rgba(rect: Rect, rgba: [u8; 4], radius: f32) -> Self {
+        Self::SolidRectRgba { rect, rgba, radius }
+    }
+
+    /// 构造外部纹理批量绘制命令（`uv_rect` 为 `[u_min, v_min, u_max, v_max]`）。
+    #[must_use]
+    pub const fn external_image(
+        rect: Rect,
+        handle: u64,
+        uv_rect: [f32; 4],
+        radius: f32,
+        opacity: f32,
+    ) -> Self {
+        Self::ExternalImage {
+            rect,
+            handle,
+            uv_rect,
+            radius,
+            opacity,
+        }
+    }
+
     /// 为矩形、圆角矩形或圆形附加描边颜色与线宽（其他命令保持不变）。
     #[must_use]
     pub fn with_stroke(mut self, stroke: Token, stroke_width: f32) -> Self {
@@ -224,7 +266,9 @@ impl Draw2dCommand {
             | Self::Polyline { .. }
             | Self::FillPolygon { .. }
             | Self::GradientRect { .. }
-            | Self::CheckerboardRect { .. } => {}
+            | Self::CheckerboardRect { .. }
+            | Self::SolidRectRgba { .. }
+            | Self::ExternalImage { .. } => {}
         }
         self
     }
@@ -240,8 +284,17 @@ impl Draw2dCommand {
             | Self::Circle { opacity: o, .. }
             | Self::FillPolygon { opacity: o, .. }
             | Self::GradientRect { opacity: o, .. }
-            | Self::CheckerboardRect { opacity: o, .. } => {
+            | Self::CheckerboardRect { opacity: o, .. }
+            | Self::ExternalImage { opacity: o, .. } => {
                 *o = opacity;
+            }
+            Self::SolidRectRgba { rgba, .. } => {
+                let scale = if opacity.is_finite() {
+                    opacity.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                rgba[3] = (f32::from(rgba[3]) * scale).round().clamp(0.0, 255.0) as u8;
             }
         }
         self
@@ -537,6 +590,104 @@ pub fn emit_draw_list(
                 prim.clip_idx = clip_idx;
                 prim.z_and_opacity =
                     GpuPrimitiveInstance::pack_z_opacity(z_base, opacity.clamp(0.0, 1.0));
+                output.primitives.push(prim);
+            }
+            Draw2dCommand::SolidRectRgba { rect, rgba, radius } => {
+                if rect.width() <= 0.0 || rect.height() <= 0.0 || rgba[3] == 0 {
+                    continue;
+                }
+                let clamped_radius = if radius.is_finite() {
+                    radius.max(0.0)
+                } else {
+                    0.0
+                };
+                let world_rect = Rect::new(
+                    origin.x + rect.origin.x,
+                    origin.y + rect.origin.y,
+                    rect.width(),
+                    rect.height(),
+                );
+                let mut prim = primitive::instance(
+                    world_rect,
+                    [clamped_radius; 4],
+                    Token::NONE,
+                    Token::NONE,
+                    0.0,
+                    0.0,
+                    PrimType::RoundedRect,
+                    SubElement::Background,
+                    z_base,
+                );
+                prim.fill_token_or_uv = pack_rgba8(*rgba);
+                prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+                    PrimType::RoundedRect,
+                    BlendMode::Normal,
+                    PrimFlags::with_sub(SubElement::Background, PrimFlags::DIRECT_RGBA_FILL).bits(),
+                );
+                prim.clip_idx = clip_idx;
+                prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_base, 1.0);
+                output.primitives.push(prim);
+            }
+            Draw2dCommand::ExternalImage {
+                rect,
+                handle,
+                uv_rect,
+                radius,
+                opacity,
+            } => {
+                let clamped_opacity = if opacity.is_finite() {
+                    opacity.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if rect.width() <= 0.0 || rect.height() <= 0.0 || clamped_opacity <= 0.0 {
+                    continue;
+                }
+                let Ok(tex_slot) = u32::try_from(*handle) else {
+                    continue;
+                };
+                let clamped_radius = if radius.is_finite() {
+                    radius.max(0.0)
+                } else {
+                    0.0
+                };
+                let [u0, v0, u1, v1] = if uv_rect.iter().all(|v| v.is_finite()) {
+                    let min_u = uv_rect[0].clamp(0.0, 1.0);
+                    let min_v = uv_rect[1].clamp(0.0, 1.0);
+                    let max_u = uv_rect[2].clamp(0.0, 1.0).max(min_u);
+                    let max_v = uv_rect[3].clamp(0.0, 1.0).max(min_v);
+                    [min_u, min_v, max_u, max_v]
+                } else {
+                    [0.0, 0.0, 1.0, 1.0]
+                };
+                let world_rect = Rect::new(
+                    origin.x + rect.origin.x,
+                    origin.y + rect.origin.y,
+                    rect.width(),
+                    rect.height(),
+                );
+                let payload_idx = u32::try_from(output.payloads.len()).unwrap_or(u32::MAX);
+                output.payloads.push(GpuPayload::image_with_channel(
+                    [u0, v0],
+                    [u1, v1],
+                    ImageChannelMask::Rgba,
+                    true,
+                ));
+                let mut prim = primitive::instance(
+                    world_rect,
+                    [clamped_radius; 4],
+                    Token::NONE,
+                    Token::NONE,
+                    0.0,
+                    0.0,
+                    PrimType::Image,
+                    SubElement::Content,
+                    z_base,
+                );
+                prim.border_token_or_tex = tex_slot;
+                prim.extra_payload_idx = payload_idx;
+                prim.clip_idx = clip_idx;
+                prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_base, clamped_opacity);
                 output.primitives.push(prim);
             }
         }

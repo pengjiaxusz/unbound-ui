@@ -131,6 +131,74 @@ pub enum ScrollBarVisibility {
     Hidden,
 }
 
+/// 叠加滚动条的人机厚度与轨道交互配置。
+///
+/// 默认值与 Win11 既有规格完全一致（命中带 `12.0`、静止滑块 `2.0`、展开滑块 `6.0`、
+/// 空白滑道点击执行原生翻页 `intercept_track_click = false`），保持 100% 向后兼容。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ScrollBarStyle {
+    /// 滚动条命中带宽（逻辑像素，默认 [`SCROLLBAR_WIDTH`] = 12.0）。
+    pub hit_width: f32,
+    /// 静止（收起）态滑块可见厚度（逻辑像素，默认 [`SCROLLBAR_THUMB_IDLE_WIDTH`] = 2.0）。
+    pub idle_thumb_thickness: f32,
+    /// 展开（悬停 / 拖拽 / `AlwaysExpanded`）态滑块可见厚度（逻辑像素，默认 [`SCROLLBAR_THUMB_WIDTH`] = 6.0）。
+    pub expanded_thumb_thickness: f32,
+    /// 是否由宿主拦截空白滑道左键按压（默认 `false` 保持原有翻页行为；
+    /// 为 `true` 时空白滑道按压不触发 `page_offset_for_track_click`，交由宿主处理精准跳转或擦洗拖拽，
+    /// 而滑块原生拖拽依然照常工作）。
+    pub intercept_track_click: bool,
+}
+
+impl Default for ScrollBarStyle {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl ScrollBarStyle {
+    /// 与既有 Win11 默认参数完全一致的常量配置（`12.0 / 2.0 / 6.0 / false`）。
+    pub const DEFAULT: Self = Self {
+        hit_width: SCROLLBAR_WIDTH,
+        idle_thumb_thickness: SCROLLBAR_THUMB_IDLE_WIDTH,
+        expanded_thumb_thickness: SCROLLBAR_THUMB_WIDTH,
+        intercept_track_click: false,
+    };
+
+    /// 创建默认滚动条样式配置。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self::DEFAULT
+    }
+
+    /// 设置滚动条命中带宽（逻辑像素）。
+    #[must_use]
+    pub const fn with_hit_width(mut self, hit_width: f32) -> Self {
+        self.hit_width = hit_width;
+        self
+    }
+
+    /// 设置静止态滑块可见厚度（逻辑像素）。
+    #[must_use]
+    pub const fn with_idle_thumb_thickness(mut self, thickness: f32) -> Self {
+        self.idle_thumb_thickness = thickness;
+        self
+    }
+
+    /// 设置展开态滑块可见厚度（逻辑像素）。
+    #[must_use]
+    pub const fn with_expanded_thumb_thickness(mut self, thickness: f32) -> Self {
+        self.expanded_thumb_thickness = thickness;
+        self
+    }
+
+    /// 设置是否由宿主拦截空白滑道左键按压。
+    #[must_use]
+    pub const fn with_intercept_track_click(mut self, intercept: bool) -> Self {
+        self.intercept_track_click = intercept;
+        self
+    }
+}
+
 /// 轨道上的滑块长度；由绘制与拖拽共用，确保两条路径下的滑块行程计算完全一致。
 fn thumb_length(track_length: f32, viewport: f32, content: f32) -> f32 {
     let ratio = (viewport / content).clamp(0.0, 1.0);
@@ -190,6 +258,8 @@ pub struct ScrollableArea {
     pub axis: ScrollAxis,
     /// 叠加滚动条显示策略。
     pub scrollbar_visibility: ScrollBarVisibility,
+    /// 叠加滚动条人机厚度与轨道点击拦截配置。
+    pub scrollbar_style: ScrollBarStyle,
     /// 是否允许中键自动滚动（默认 `true`）。
     pub auto_scroll: bool,
     /// 嵌套滚轮链策略（默认 `OverscrollBehavior::Auto`）。
@@ -214,6 +284,7 @@ impl ScrollableArea {
             content_size: Vec2::new(viewport.size.x, content_height),
             axis: ScrollAxis::Vertical,
             scrollbar_visibility: ScrollBarVisibility::Auto,
+            scrollbar_style: ScrollBarStyle::DEFAULT,
             auto_scroll: true,
             overscroll_behavior: OverscrollBehavior::Auto,
             z: 0,
@@ -232,6 +303,7 @@ impl ScrollableArea {
             content_size: Vec2::new(content_width, viewport.size.y),
             axis: ScrollAxis::Horizontal,
             scrollbar_visibility: ScrollBarVisibility::Auto,
+            scrollbar_style: ScrollBarStyle::DEFAULT,
             auto_scroll: true,
             overscroll_behavior: OverscrollBehavior::Auto,
             z: 0,
@@ -250,6 +322,7 @@ impl ScrollableArea {
             content_size,
             axis: ScrollAxis::Both,
             scrollbar_visibility: ScrollBarVisibility::Auto,
+            scrollbar_style: ScrollBarStyle::DEFAULT,
             auto_scroll: true,
             overscroll_behavior: OverscrollBehavior::Auto,
             z: 0,
@@ -263,6 +336,20 @@ impl ScrollableArea {
     #[must_use]
     pub const fn with_visibility(mut self, visibility: ScrollBarVisibility) -> Self {
         self.scrollbar_visibility = visibility;
+        self
+    }
+
+    /// 设置滚动条人机厚度与轨道交互样式。
+    #[must_use]
+    pub const fn with_scrollbar_style(mut self, style: ScrollBarStyle) -> Self {
+        self.scrollbar_style = style;
+        self
+    }
+
+    /// 设置是否由宿主拦截空白滑道左键按压。
+    #[must_use]
+    pub const fn with_intercept_track_click(mut self, intercept: bool) -> Self {
+        self.scrollbar_style.intercept_track_click = intercept;
         self
     }
 
@@ -327,6 +414,12 @@ impl ScrollableArea {
             content_size,
             axis,
             scrollbar_visibility: bar.visibility,
+            scrollbar_style: ScrollBarStyle {
+                hit_width: bar.width,
+                idle_thumb_thickness: bar.idle_thumb_thickness,
+                expanded_thumb_thickness: bar.expanded_thumb_thickness,
+                intercept_track_click: bar.intercept_track_click,
+            },
             auto_scroll: !bar.disabled,
             overscroll_behavior: OverscrollBehavior::Auto,
             z: bar.z,
@@ -343,6 +436,8 @@ impl ScrollableArea {
         desc.axis = self.axis;
         desc.z = self.z;
         desc.scrollbar_visibility = self.scrollbar_visibility;
+        desc.scrollbar_style = self.scrollbar_style;
+        desc.scrollbar_width = self.scrollbar_style.hit_width.max(1.0);
         desc
     }
 }
@@ -368,6 +463,12 @@ pub struct ScrollBarDesc {
     pub layer: u8,
     /// 滚动条占据的命中带宽（逻辑像素，默认 [`SCROLLBAR_WIDTH`] = 12）。
     pub width: f32,
+    /// 静止（收起）态滑块可见厚度（逻辑像素，默认 [`SCROLLBAR_THUMB_IDLE_WIDTH`] = 2）。
+    pub idle_thumb_thickness: f32,
+    /// 展开（悬停 / 拖拽 / `AlwaysExpanded`）态滑块可见厚度（逻辑像素，默认 [`SCROLLBAR_THUMB_WIDTH`] = 6）。
+    pub expanded_thumb_thickness: f32,
+    /// 是否由宿主拦截空白滑道左键按压（默认 `false`）。
+    pub intercept_track_click: bool,
     /// 沿滚动轴末端预留的避让长度（双轴并存时避免角落交叠；默认 `0.0`）。
     pub end_inset: f32,
     /// 指针是否悬停在滚动条热区（轨道或滑块）上。
@@ -398,6 +499,9 @@ impl ScrollBarDesc {
             z: 700,
             layer: SCROLL_LAYER,
             width: SCROLLBAR_WIDTH,
+            idle_thumb_thickness: SCROLLBAR_THUMB_IDLE_WIDTH,
+            expanded_thumb_thickness: SCROLLBAR_THUMB_WIDTH,
+            intercept_track_click: false,
             end_inset: 0.0,
             hovered: false,
             dragging: false,
@@ -426,6 +530,27 @@ impl ScrollBarDesc {
             scroll_offset,
             ScrollbarAxis::Horizontal,
         )
+    }
+
+    /// 应用 [`ScrollBarStyle`] 人机厚度与轨道交互配置。
+    #[must_use]
+    pub fn with_style(mut self, style: ScrollBarStyle) -> Self {
+        self.width = style.hit_width.max(1.0);
+        self.idle_thumb_thickness = style.idle_thumb_thickness.max(1.0);
+        self.expanded_thumb_thickness = style.expanded_thumb_thickness.max(1.0);
+        self.intercept_track_click = style.intercept_track_click;
+        self
+    }
+
+    /// 提取当前描述符等效的 [`ScrollBarStyle`]。
+    #[must_use]
+    pub const fn style(&self) -> ScrollBarStyle {
+        ScrollBarStyle {
+            hit_width: self.width,
+            idle_thumb_thickness: self.idle_thumb_thickness,
+            expanded_thumb_thickness: self.expanded_thumb_thickness,
+            intercept_track_click: self.intercept_track_click,
+        }
     }
 
     /// 沿当前滚动轴的视口长度。
@@ -657,9 +782,9 @@ pub fn emit_scrollbar(owner_node: u64, desc: &ScrollBarDesc) -> ScrollBarOutput 
     let horizontal = desc.axis.horizontal();
     let expanded = desc.is_expanded();
     let visible_width = if expanded {
-        SCROLLBAR_THUMB_WIDTH
+        desc.expanded_thumb_thickness.max(1.0)
     } else {
-        SCROLLBAR_THUMB_IDLE_WIDTH
+        desc.idle_thumb_thickness.max(1.0)
     };
     let visible_thumb = visible_thumb_rect(thumb, visible_width, horizontal, expanded);
 
@@ -744,6 +869,8 @@ pub struct ScrollViewDesc {
     pub scrollbar_width: f32,
     /// 滚动条可见性策略（默认 [`ScrollBarVisibility::Auto`]）。
     pub scrollbar_visibility: ScrollBarVisibility,
+    /// 滚动条人机厚度与轨道交互样式配置。
+    pub scrollbar_style: ScrollBarStyle,
 }
 
 impl ScrollViewDesc {
@@ -757,7 +884,23 @@ impl ScrollViewDesc {
             radius: 0.0,
             scrollbar_width: SCROLLBAR_WIDTH,
             scrollbar_visibility: ScrollBarVisibility::Auto,
+            scrollbar_style: ScrollBarStyle::DEFAULT,
         }
+    }
+
+    /// 设置滚动条可见性策略。
+    #[must_use]
+    pub const fn with_scrollbar_visibility(mut self, visibility: ScrollBarVisibility) -> Self {
+        self.scrollbar_visibility = visibility;
+        self
+    }
+
+    /// 设置滚动条人机厚度与轨道交互样式配置（同步更新 [`Self::scrollbar_width`]）。
+    #[must_use]
+    pub fn with_scrollbar_style(mut self, style: ScrollBarStyle) -> Self {
+        self.scrollbar_style = style;
+        self.scrollbar_width = style.hit_width.max(1.0);
+        self
     }
 
     /// 仍能使内容覆盖视口的最大偏移量。
@@ -794,6 +937,14 @@ impl ScrollViewDesc {
             ScrollbarAxis::Horizontal => (self.content_size.x, offset.x),
             ScrollbarAxis::Vertical => (self.content_size.y, offset.y),
         };
+        let effective_width = if (self.scrollbar_width - SCROLLBAR_WIDTH).abs() > f32::EPSILON
+            && (self.scrollbar_style.hit_width - SCROLLBAR_WIDTH).abs() <= f32::EPSILON
+        {
+            self.scrollbar_width
+        } else {
+            self.scrollbar_style.hit_width
+        }
+        .max(1.0);
         ScrollBarDesc {
             viewport_rect: self.rect,
             content_extent,
@@ -802,8 +953,11 @@ impl ScrollViewDesc {
             visibility: self.scrollbar_visibility,
             z: self.z,
             layer: SCROLL_LAYER,
-            width: self.scrollbar_width,
-            end_inset: self.scrollbar_width + 4.0,
+            width: effective_width,
+            idle_thumb_thickness: self.scrollbar_style.idle_thumb_thickness.max(1.0),
+            expanded_thumb_thickness: self.scrollbar_style.expanded_thumb_thickness.max(1.0),
+            intercept_track_click: self.scrollbar_style.intercept_track_click,
+            end_inset: effective_width + 4.0,
             hovered: false,
             dragging: false,
             disabled: false,
@@ -912,8 +1066,16 @@ impl ScrollState {
     /// 程序化写入非负目标偏移量（不依赖当前帧布局描述符，下一帧渲染时由容器按内容边界钳制）。
     pub fn set_offset_unclamped(&mut self, offset: Vec2) {
         let clamped = Vec2::new(
-            if offset.x.is_finite() { offset.x.max(0.0) } else { 0.0 },
-            if offset.y.is_finite() { offset.y.max(0.0) } else { 0.0 },
+            if offset.x.is_finite() {
+                offset.x.max(0.0)
+            } else {
+                0.0
+            },
+            if offset.y.is_finite() {
+                offset.y.max(0.0)
+            } else {
+                0.0
+            },
         );
         self.drag = None;
         self.spring.snap_to(clamped);
@@ -1233,6 +1395,9 @@ impl ScrollState {
                         return true;
                     }
                 }
+                if desc.scrollbar_style.intercept_track_click {
+                    return false;
+                }
                 self.page_at_track_click(desc, pos)
             }
             ScrollPointerEvent::Drag(pos) => {
@@ -1394,6 +1559,7 @@ pub fn emit_scroll_view(
         content_size: desc.content_size,
         axis: desc.axis,
         scrollbar_visibility: desc.scrollbar_visibility,
+        scrollbar_style: desc.scrollbar_style,
         auto_scroll: true,
         overscroll_behavior: OverscrollBehavior::Auto,
         z: desc.z.saturating_add(1),

@@ -62,6 +62,101 @@ pub const fn menu_item_node(menu_key: u64, index: usize) -> u64 {
     menu_key ^ 0x4D45_4E55_0000_0000u64 ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 3
 }
 
+/// 为级联子菜单面板生成确定性节点键（`path` 为空时返回根面板键 `menu_key`）。
+#[must_use]
+pub fn submenu_panel_node(menu_key: u64, path: &[usize]) -> u64 {
+    if path.is_empty() {
+        return menu_key;
+    }
+    let mut key = menu_key ^ 0x5355_424D_454E_5500u64;
+    for (depth, &index) in path.iter().enumerate() {
+        let mix = ((depth as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15u64))
+            ^ ((index as u64 + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9u64));
+        key = key.rotate_left(13) ^ mix;
+    }
+    key
+}
+
+/// 计算级联子菜单面板在视口内的弹出矩形。
+///
+/// - 默认展开在父菜单项右侧，首项顶边与 `parent_item_rect` 对齐；
+/// - 若右侧超出 `viewport` 宽度，自动翻转至父菜单项左侧；
+/// - 水平与垂直方向均严格钳制在 `viewport` 内部。
+#[must_use]
+pub fn place_submenu_rect(
+    parent_item_rect: Rect,
+    submenu_size: unbound_math::Vec2,
+    viewport: Rect,
+) -> Rect {
+    let vw = viewport.width().max(1.0);
+    let vh = viewport.height().max(1.0);
+    let w = submenu_size.x.max(1.0).min(vw);
+    let h = submenu_size.y.max(1.0).min(vh);
+    let max_x = (viewport.max().x - w).max(viewport.origin.x);
+    let max_y = (viewport.max().y - h).max(viewport.origin.y);
+
+    let right_x = parent_item_rect.max().x;
+    let x = if right_x + w <= viewport.max().x {
+        right_x
+    } else {
+        parent_item_rect.origin.x - w
+    }
+    .clamp(viewport.origin.x, max_x);
+
+    let preferred_y = parent_item_rect.origin.y - MENU_PANEL_PADDING;
+    let y = preferred_y.clamp(viewport.origin.y, max_y);
+    Rect::new(x, y, w, h)
+}
+
+/// 根据菜单项标签、前置图标/勾选列、快捷键与子菜单箭头估算菜单面板的逻辑宽度。
+#[must_use]
+pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) -> f32 {
+    let min_w = min_width.max(1.0);
+    let max_w = max_width.max(min_w);
+    let has_icon_col = items.iter().any(|item| {
+        !item.separator
+            && (item.widget_icon != WidgetIcon::None
+                || item.icon.is_some()
+                || item.checked.is_some())
+    });
+    let base_horizontal = MENU_PANEL_PADDING * 2.0
+        + 24.0
+        + if has_icon_col {
+            MENU_ICON_SIZE + 8.0
+        } else {
+            0.0
+        };
+
+    let mut width = min_w;
+    for item in items {
+        if item.separator {
+            continue;
+        }
+        let label_w: f32 = item
+            .label
+            .chars()
+            .map(|ch| if ch.is_ascii() { 7.6 } else { 14.0 })
+            .sum();
+        let trailing_w = if item.has_submenu() {
+            28.0
+        } else if !item.shortcut.is_empty() {
+            let sc_w: f32 = item
+                .shortcut
+                .chars()
+                .map(|ch| if ch.is_ascii() { 6.8 } else { 12.0 })
+                .sum();
+            24.0 + sc_w
+        } else {
+            8.0
+        };
+        let row_w = base_horizontal + label_w + trailing_w;
+        if row_w > width {
+            width = row_w;
+        }
+    }
+    width.clamp(min_w, max_w)
+}
+
 /// 单个菜单项的预塑形字形与交互状态。
 #[derive(Clone, Debug, Default)]
 pub struct MenuItemRenderRow<'a> {
