@@ -4515,12 +4515,10 @@ fn emit_case(
             // Mirror: 200x88 CanvasLayout with rounded cards ("Node A", "Node B").
             let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 88.0);
             let desc = unbound_widgets::CanvasLayoutDesc::default_parity(target);
-            let out = unbound_widgets::emit_canvas_layout_with_shaper(
-                NODE,
-                &desc,
-                control,
-                |t, o, s| shape_at(text_ctx, t, o, s),
-            );
+            let out =
+                unbound_widgets::emit_canvas_layout_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
             push(scene, out);
             target.size
         }

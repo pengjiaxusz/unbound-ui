@@ -2997,35 +2997,39 @@ internal static class Catalog
             }
             case "DataTable":
             {
-                // Mirror: 240x88 DataTable with columns Name/Role and 2 DataRows (Alice/Admin, Bob/Editor).
-                element = (FrameworkElement)XamlReader.Load(
-                    @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
-                              xmlns:controls=""using:CommunityToolkit.WinUI.Controls""
-                              Width=""240"" Height=""88"" CornerRadius=""4"" BorderThickness=""1""
-                              Padding=""8,4""
-                              Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
-                              BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}""
-                              HorizontalAlignment=""Center"" VerticalAlignment=""Center"">
-                          <Grid RowSpacing=""4"">
-                              <Grid.RowDefinitions>
-                                  <RowDefinition Height=""Auto""/>
-                                  <RowDefinition Height=""Auto""/>
-                                  <RowDefinition Height=""Auto""/>
-                              </Grid.RowDefinitions>
-                              <controls:DataTable Grid.Row=""0"" ColumnSpacing=""8"">
-                                  <controls:DataColumn Content=""Name"" DesiredWidth=""*""/>
-                                  <controls:DataColumn Content=""Role"" DesiredWidth=""*""/>
-                              </controls:DataTable>
-                              <controls:DataRow Grid.Row=""1"">
-                                  <TextBlock Text=""Alice"" FontSize=""12""/>
-                                  <TextBlock Text=""Admin"" FontSize=""12""/>
-                              </controls:DataRow>
-                              <controls:DataRow Grid.Row=""2"">
-                                  <TextBlock Text=""Bob"" FontSize=""12""/>
-                                  <TextBlock Text=""Editor"" FontSize=""12""/>
-                              </controls:DataRow>
-                          </Grid>
-                      </Border>");
+                // Mirror: 240x88 ListView with WCT Labs DataTable header (Name/Role) and 2 DataRows.
+                var headerTable = new CommunityToolkit.WinUI.Controls.DataTable
+                {
+                    ColumnSpacing = 8,
+                };
+                headerTable.Children.Add(new CommunityToolkit.WinUI.Controls.DataColumn
+                {
+                    Content = "Name",
+                    DesiredWidth = new GridLength(1, GridUnitType.Star),
+                });
+                headerTable.Children.Add(new CommunityToolkit.WinUI.Controls.DataColumn
+                {
+                    Content = "Role",
+                    DesiredWidth = new GridLength(1, GridUnitType.Star),
+                });
+                var row1 = new CommunityToolkit.WinUI.Controls.DataRow();
+                row1.Children.Add(new TextBlock { Text = "Alice", FontSize = 12 });
+                row1.Children.Add(new TextBlock { Text = "Admin", FontSize = 12 });
+                var row2 = new CommunityToolkit.WinUI.Controls.DataRow();
+                row2.Children.Add(new TextBlock { Text = "Bob", FontSize = 12 });
+                row2.Children.Add(new TextBlock { Text = "Editor", FontSize = 12 });
+                var lv = new ListView
+                {
+                    Width = 240,
+                    Height = 88,
+                    SelectionMode = ListViewSelectionMode.None,
+                    Header = headerTable,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                lv.Items.Add(row1);
+                lv.Items.Add(row2);
+                element = lv;
                 return true;
             }
             case "CanvasLayout":

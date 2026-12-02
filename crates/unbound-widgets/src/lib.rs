@@ -713,9 +713,7 @@ pub use wrap_layout::{
 pub use attached_shadow::{
     emit_attached_shadow, emit_attached_shadow_with_shaper, AttachedShadowDesc,
 };
-pub use camera_preview::{
-    emit_camera_preview, emit_camera_preview_with_shaper, CameraPreviewDesc,
-};
+pub use camera_preview::{emit_camera_preview, emit_camera_preview_with_shaper, CameraPreviewDesc};
 pub use canvas_layout::{emit_canvas_layout, emit_canvas_layout_with_shaper, CanvasLayoutDesc};
 pub use data_table_panel::{
     emit_data_table_panel, emit_data_table_panel_with_shaper, DataTablePanelDesc,
