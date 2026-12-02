@@ -42,11 +42,13 @@ use crate::control_plane::{
 };
 use crate::floating_host::FloatingHost;
 use crate::tray_menu_host::{TrayCustomMenuHost, TrayCustomMenuPresentResult};
+use crate::window_runner::TrayMenuWindowSurface;
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureHandle,
     ExternalTextureOp, ImeUpdate, Modifiers as AppModifiers, ThemeKind, VideoSurfaceOp,
     WindowCommand,
 };
+use unbound_widgets::context_menu::ContextMenuState;
 use unbound_widgets::ContextKey;
 
 pub use unbound_platform::window::{GhostPurpose, WindowLaunchToken};
@@ -1497,10 +1499,18 @@ pub struct MultiWindowCoordinator<A: Application> {
     control_extension: Option<ExtensionCallback<A>>,
     /// 自绘 Fluent 托盘上下文菜单宿主状态机。
     tray_menu_host: TrayCustomMenuHost,
+    /// 预热隐藏托盘菜单原生窗的独立 Vulkan 呈现态（共享 `shared_gpu`，隐藏态 0 FPS 绝不渲染）。
+    tray_menu_surface: Option<TrayMenuWindowSurface>,
     /// 当前活跃自绘托盘菜单归属的业务窗口标识（用于反查对应 `ManagedTrayHost`）。
     tray_menu_owner: Option<WindowId>,
     /// 自绘托盘菜单窗最近一次指针逻辑坐标。
     tray_menu_pointer: Vec2,
+    /// 托盘菜单窗是否需要重新渲染一帧（仅在首次打开、视觉变化或系统重绘时置位并在渲染后清零）。
+    tray_menu_dirty: bool,
+    /// 预热托盘菜单窗当前是否已完成显示与前置焦点切换。
+    tray_menu_shown: bool,
+    /// 最近一次同步到预热托盘菜单窗的物理弹窗矩形，用于去重定位与尺寸下发。
+    tray_menu_last_rect: Option<ScreenRect>,
 }
 
 impl<A: Application> MultiWindowCoordinator<A> {
@@ -1544,8 +1554,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
             control_handles: FxHashMap::default(),
             control_extension: None,
             tray_menu_host: TrayCustomMenuHost::new(),
+            tray_menu_surface: None,
             tray_menu_owner: None,
             tray_menu_pointer: Vec2::ZERO,
+            tray_menu_dirty: false,
+            tray_menu_shown: false,
+            tray_menu_last_rect: None,
         }
     }
 
@@ -4255,6 +4269,40 @@ impl<A: Application> MultiWindowCoordinator<A> {
         })
     }
 
+    /// 隐藏预热托盘菜单窗并同步平台可见性与帧节拍器，确保事件循环彻底回归 0 FPS 休眠。
+    fn hide_tray_menu_window(&mut self, state: &mut PlatformState, window: &NativeWindow) {
+        window.set_visible(false);
+        state.visible = false;
+        state.pacer.set_visible(false);
+        self.tray_menu_shown = false;
+        self.tray_menu_last_rect = None;
+        self.tray_menu_dirty = false;
+    }
+
+    /// 在预热托盘菜单原生窗的独立交换链上渲染当前活动自绘菜单帧。
+    fn render_active_tray_menu_surface(&mut self) -> Result<(), String> {
+        let Some(popup_rect) = self.tray_menu_host.active_popup_rect() else {
+            return Ok(());
+        };
+        let Some(owner_id) = self.tray_menu_owner else {
+            return Err("tray menu owner window unavailable".to_owned());
+        };
+        let Some(ctx) = self.registry.get_mut(owner_id) else {
+            return Err("tray menu owner context unavailable".to_owned());
+        };
+        let (text_engine, glyph_cache, clock) = ctx.runtime.text_engine_and_glyph_cache_mut();
+        let Some(frame) = self
+            .tray_menu_host
+            .build_render_frame(text_engine, glyph_cache, clock)
+        else {
+            return Ok(());
+        };
+        let Some(surface) = self.tray_menu_surface.as_mut() else {
+            return Err("tray menu surface unavailable".to_owned());
+        };
+        surface.render_frame(&frame, ctx.theme_driver.lut(), popup_rect)
+    }
+
     /// 排空指定窗口托管托盘的自定义上下文菜单请求并按认领协议同步预热窗或 0ms 退票回退原生。
     fn drain_custom_tray_menu_requests_live(&mut self, id: WindowId) {
         let requests = {
@@ -4268,22 +4316,45 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
         let prewarmed_win = self.tray_menu_host.prewarmed_window_id();
         for request in requests {
+            let scale_factor = request.anchor.scale_factor;
             let result = {
-                let Some(ctx) = self.registry.get(id) else {
+                let Some(ctx) = self.registry.get_mut(id) else {
                     break;
                 };
-                let host = ctx.runtime.tray_host();
-                self.tray_menu_host
-                    .present_request(&host, request, |_rect, _desc, _theme| {
-                        if prewarmed_win.is_some() {
-                            Ok(())
-                        } else {
-                            Err("prewarmed tray menu window not ready".to_owned())
-                        }
-                    })
+                let host_rc = ctx.runtime.tray_host_handle();
+                let host = host_rc.borrow();
+                let (text_engine, glyph_cache, clock) =
+                    ctx.runtime.text_engine_and_glyph_cache_mut();
+                let theme_lut = ctx.theme_driver.lut();
+                let tray_menu_surface = &mut self.tray_menu_surface;
+                // 首帧渲染前移至 `prepare_surface`（`claim_custom_menu` 之前）：
+                // 任一交换链/字形/绘制错误立即触发 `reject_custom_menu` 实现 0ms 原生回退。
+                self.tray_menu_host.present_request(
+                    &host,
+                    request,
+                    |popup_rect, menu_desc, theme| {
+                        let Some(surface) = tray_menu_surface.as_mut() else {
+                            return Err("prewarmed tray menu surface not ready".to_owned());
+                        };
+                        let initial_state = ContextMenuState::new();
+                        let frame = TrayCustomMenuHost::build_render_frame_for(
+                            menu_desc,
+                            &initial_state,
+                            theme,
+                            scale_factor,
+                            text_engine,
+                            glyph_cache,
+                            clock,
+                        );
+                        surface.render_frame(&frame, theme_lut, popup_rect)
+                    },
+                )
             };
             if let TrayCustomMenuPresentResult::PresentedCustom { popup_rect } = result {
                 self.tray_menu_owner = Some(id);
+                self.tray_menu_dirty = true;
+                self.tray_menu_shown = false;
+                self.tray_menu_last_rect = None;
                 if let Some(win_id) = prewarmed_win {
                     self.pending_floating_live_syncs.insert(
                         win_id,
@@ -4384,6 +4455,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
 impl<A: Application> Drop for MultiWindowCoordinator<A> {
     fn drop(&mut self) {
+        if let Some(tray_surface) = self.tray_menu_surface.take() {
+            tray_surface.destroy();
+        }
+        self.tray_menu_host.dismiss();
         let ids: Vec<WindowId> = self.registry.iter().map(|slot| slot.id).collect();
         for id in ids {
             let _ = self.close_window(id);
@@ -4443,6 +4518,16 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if self.tray_menu_host.is_prewarm_pending() && self.pending_created_configs.is_empty() {
             let tray_win_id = platform_window_id(window);
             self.tray_menu_host.bind_prewarmed_window(tray_win_id);
+            if let Some(shared_gpu) = self.shared_gpu.as_ref().map(Arc::clone) {
+                match TrayMenuWindowSurface::new(shared_gpu, window) {
+                    Ok(tray_surface) => {
+                        self.tray_menu_surface = Some(tray_surface);
+                    }
+                    Err(err) => {
+                        eprintln!("[unbound-app] {err}");
+                    }
+                }
+            }
             return;
         }
         let req = self
@@ -4489,7 +4574,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return;
         }
         if self.tray_menu_host.unbind_prewarmed_window(id) {
+            if let Some(tray_surface) = self.tray_menu_surface.take() {
+                tray_surface.destroy();
+            }
             self.tray_menu_owner = None;
+            self.tray_menu_shown = false;
+            self.tray_menu_last_rect = None;
+            self.tray_menu_dirty = false;
             return;
         }
         let _ = self.close_window(id);
@@ -4546,7 +4637,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 PlatformEvent::CursorMoved { x, y } => {
                     let logical = Vec2::new(x as f32 / scale, y as f32 / scale);
                     self.tray_menu_pointer = logical;
+                    if let Some(surf) = self.tray_menu_surface.as_mut() {
+                        surf.pointer = logical;
+                    }
                     if self.tray_menu_host.handle_pointer_move(logical) {
+                        self.tray_menu_dirty = true;
                         window.request_redraw();
                     }
                 }
@@ -4565,8 +4660,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         self.tray_menu_host.dismiss();
                     }
                     if !self.tray_menu_host.is_open() {
-                        window.set_visible(false);
+                        self.hide_tray_menu_window(state, window);
                     } else {
+                        self.tray_menu_dirty = true;
                         window.request_redraw();
                     }
                 }
@@ -4585,23 +4681,32 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             self.tray_menu_host.dismiss();
                         }
                         if !self.tray_menu_host.is_open() {
-                            window.set_visible(false);
+                            self.hide_tray_menu_window(state, window);
                         } else {
+                            self.tray_menu_dirty = true;
                             window.request_redraw();
                         }
                     }
                 }
                 PlatformEvent::Focused(false) => {
                     if self.tray_menu_host.handle_focus_lost() {
-                        window.set_visible(false);
+                        self.hide_tray_menu_window(state, window);
                     }
                 }
                 PlatformEvent::CloseRequested => {
                     self.tray_menu_host.dismiss();
-                    window.set_visible(false);
+                    self.hide_tray_menu_window(state, window);
+                }
+                PlatformEvent::Resized(_) | PlatformEvent::RecreateSwapchain(_) => {
+                    if let Some(surf) = self.tray_menu_surface.as_mut() {
+                        surf.swapchain_dirty = true;
+                    }
+                    if self.tray_menu_host.is_open() {
+                        self.tray_menu_dirty = true;
+                    }
                 }
                 PlatformEvent::RedrawRequested if self.tray_menu_host.is_open() => {
-                    window.request_redraw();
+                    self.tray_menu_dirty = true;
                 }
                 _ => {}
             }
@@ -5039,13 +5144,32 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let id = platform_window_id(window);
         if self.tray_menu_host.is_prewarmed_window(id) {
             if !self.tray_menu_host.is_open() {
+                if self.tray_menu_shown {
+                    self.hide_tray_menu_window(state, window);
+                }
                 return Flow::Continue;
             }
             if let Some(popup_rect) = self.tray_menu_host.active_popup_rect() {
-                window.set_outer_position(popup_rect.x, popup_rect.y);
-                window.set_inner_size(popup_rect.width, popup_rect.height);
-                window.set_visible(true);
-                window.activate_foreground();
+                let needs_geometry_or_show =
+                    !self.tray_menu_shown || self.tray_menu_last_rect != Some(popup_rect);
+                if needs_geometry_or_show {
+                    window.set_outer_position(popup_rect.x, popup_rect.y);
+                    window.set_inner_size(popup_rect.width, popup_rect.height);
+                }
+                if self.tray_menu_dirty || needs_geometry_or_show {
+                    self.tray_menu_dirty = false;
+                    if self.render_active_tray_menu_surface().is_err() {
+                        self.tray_menu_host.dismiss();
+                        self.hide_tray_menu_window(state, window);
+                        return Flow::Continue;
+                    }
+                }
+                if needs_geometry_or_show {
+                    window.set_visible(true);
+                    window.activate_foreground();
+                    self.tray_menu_shown = true;
+                    self.tray_menu_last_rect = Some(popup_rect);
+                }
             }
             return Flow::Continue;
         }

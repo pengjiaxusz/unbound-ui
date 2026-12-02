@@ -7649,6 +7649,12 @@ impl<A: Application> AppRuntime<A> {
         self.tray_host.borrow()
     }
 
+    /// 克隆托管托盘宿主的共享引用句柄，便于与文本引擎可变借用分离。
+    #[must_use]
+    pub(crate) fn tray_host_handle(&self) -> Rc<RefCell<ManagedTrayHost>> {
+        Rc::clone(&self.tray_host)
+    }
+
     /// 可变借用托管系统托盘宿主。
     #[must_use]
     pub fn tray_host_mut(&self) -> RefMut<'_, ManagedTrayHost> {

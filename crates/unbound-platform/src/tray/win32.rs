@@ -1692,7 +1692,7 @@ fn show_context_menu(
         }
         TrayMenuDispatchKind::RequestCustom => {
             let anchor = capture_tray_anchor(hwnd, uid);
-            let scheduled_timeout_ms = {
+            let (request_id, scheduled_timeout_ms) = {
                 let mut state = ctx.inner.lock_state();
                 let now_ms = state.now_ms();
                 let Some(inst) = state.instances.get_mut(&id) else {
@@ -1709,13 +1709,39 @@ fn show_context_menu(
                     theme: inst.theme,
                 };
                 state.custom_menu_requests.push_back(request);
-                timeout_ms
+                (request_id, timeout_ms)
             };
-            ctx.inner.notify_waker();
             let elapse_ms = clamp_timer_timeout_ms(scheduled_timeout_ms);
-            // SAFETY: 以 `uid` 启动非阻塞超时回退定时器，重复调用会覆盖重置旧定时器。
-            unsafe {
-                let _ = SetTimer(Some(hwnd), timer_id_for_uid(uid), elapse_ms, None);
+            // SAFETY: 先于 `notify_waker` 以 `uid` 启动非阻塞超时回退定时器，重复调用会覆盖重置旧定时器；
+            // 若 `SetTimer` 返回 0，则立即原子退票转入 `FallbackToNative` 并直弹原生菜单。
+            let timer_ok =
+                unsafe { SetTimer(Some(hwnd), timer_id_for_uid(uid), elapse_ms, None) != 0 };
+            if timer_ok {
+                ctx.inner.notify_waker();
+            } else {
+                let should_fallback = {
+                    let mut state = ctx.inner.lock_state();
+                    if let Some(inst) = state.instances.get_mut(&id) {
+                        let rejected = inst.claim_tracker.reject(request_id);
+                        if rejected {
+                            if inst
+                                .pending_custom_anchor
+                                .is_some_and(|(req, _)| req == request_id)
+                            {
+                                inst.pending_custom_anchor = None;
+                            }
+                            state
+                                .custom_menu_requests
+                                .retain(|req| !(req.tray_id == id && req.request_id == request_id));
+                        }
+                        rejected
+                    } else {
+                        false
+                    }
+                };
+                if should_fallback {
+                    show_native_context_menu(hwnd, ctx, id, false, Some(anchor.cursor_pos));
+                }
             }
         }
     }

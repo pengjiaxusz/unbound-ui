@@ -29,6 +29,7 @@ use unbound_platform::{
     PopupHostRegistry, PopupWindowConfig, WindowId, WindowLaunchToken,
 };
 use unbound_theme::ThemeSet;
+use unbound_widgets::context_menu::ContextMenuState;
 use unbound_widgets::ContextKey;
 
 use crate::appearance::{AppearanceCaps, AppearanceDiff, WindowAppearance};
@@ -229,18 +230,18 @@ fn translate_tray_context_key(key: &PlatformKey) -> Option<ContextKey> {
 }
 
 /// 预热隐藏托盘菜单原生窗的独立 Vulkan 呈现态（共享主窗口 `Gpu`，隐藏态 0 FPS 绝不渲染）。
-struct TrayMenuWindowSurface {
+pub(crate) struct TrayMenuWindowSurface {
     surface: Surface,
     swapchain: Swapchain,
     renderer: Renderer,
     atlases: Arc<AtlasSet>,
     scene_generation: u64,
-    pointer: Vec2,
-    swapchain_dirty: bool,
+    pub(crate) pointer: Vec2,
+    pub(crate) swapchain_dirty: bool,
 }
 
 impl TrayMenuWindowSurface {
-    fn new(gpu: Arc<Gpu>, window: &NativeWindow) -> Result<Self, String> {
+    pub(crate) fn new(gpu: Arc<Gpu>, window: &NativeWindow) -> Result<Self, String> {
         let size = window.inner_size();
         let (width, height) = (size.width.max(1), size.height.max(1));
         let surface = window
@@ -291,7 +292,7 @@ impl TrayMenuWindowSurface {
         })
     }
 
-    fn render_frame(
+    pub(crate) fn render_frame(
         &mut self,
         frame: &TrayMenuRenderFrame,
         theme_lut: &unbound_theme::ThemeLut,
@@ -382,7 +383,7 @@ impl TrayMenuWindowSurface {
         }
     }
 
-    fn destroy(self) {
+    pub(crate) fn destroy(self) {
         self.renderer.gpu.wait_idle();
         self.swapchain.destroy(&self.renderer.gpu);
         self.surface.destroy(&self.renderer.gpu);
@@ -487,6 +488,14 @@ pub struct WindowedRunner<A: Application> {
     tray_menu_surface: Option<TrayMenuWindowSurface>,
     /// 待本轮事件泵末尾同步到预热托盘菜单原生窗的定位与显隐指令。
     pending_tray_menu_sync: Option<(WindowId, FloatingLiveSync)>,
+    /// GPU 恢复销毁旧托盘表面后待关闭的旧预热窗口标识。
+    pending_tray_menu_close: Option<WindowId>,
+    /// 托盘菜单窗是否需要重新渲染一帧（仅在首次打开、视觉变化或系统重绘时置位并在渲染后清零）。
+    tray_menu_dirty: bool,
+    /// 预热托盘菜单窗当前是否已完成显示与前置焦点切换。
+    tray_menu_shown: bool,
+    /// 最近一次同步到预热托盘菜单窗的物理弹窗矩形，用于去重定位与尺寸下发。
+    tray_menu_last_rect: Option<ScreenRect>,
 }
 
 impl<A: Application> WindowedRunner<A> {
@@ -582,6 +591,10 @@ impl<A: Application> WindowedRunner<A> {
             tray_menu_host: TrayCustomMenuHost::new(),
             tray_menu_surface: None,
             pending_tray_menu_sync: None,
+            pending_tray_menu_close: None,
+            tray_menu_dirty: false,
+            tray_menu_shown: false,
+            tray_menu_last_rect: None,
         }
     }
 
@@ -1137,6 +1150,16 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
+    /// 隐藏预热托盘菜单窗并同步平台可见性与帧节拍器，确保事件循环彻底回归 0 FPS 休眠。
+    fn hide_tray_menu_window(&mut self, state: &mut PlatformState, window: &NativeWindow) {
+        window.set_visible(false);
+        state.visible = false;
+        state.pacer.set_visible(false);
+        self.tray_menu_shown = false;
+        self.tray_menu_last_rect = None;
+        self.tray_menu_dirty = false;
+    }
+
     /// 排空来自托盘后端的自定义上下文菜单请求并按认领协议驱动预热弹窗或 0ms 退回原生菜单。
     fn drain_custom_tray_menu_requests_live(&mut self) {
         let requests = self.runtime.drain_custom_menu_requests();
@@ -1144,26 +1167,42 @@ impl<A: Application> WindowedRunner<A> {
             return;
         }
         for request in requests {
-            let has_prewarmed_surface = self.tray_menu_surface.is_some();
+            let scale_factor = request.anchor.scale_factor;
             let result = {
-                let host = self.runtime.tray_host();
-                self.tray_menu_host
-                    .present_request(&host, request, |_rect, _desc, _theme| {
-                        if has_prewarmed_surface {
-                            Ok(())
-                        } else {
-                            Err("prewarmed tray menu surface not ready".to_owned())
-                        }
-                    })
+                let host_rc = self.runtime.tray_host_handle();
+                let host = host_rc.borrow();
+                let (text_engine, glyph_cache, clock) =
+                    self.runtime.text_engine_and_glyph_cache_mut();
+                let theme_lut = self.theme_driver.lut();
+                let tray_menu_surface = &mut self.tray_menu_surface;
+                // 首帧渲染前移至 `prepare_surface`（`claim_custom_menu` 之前）：
+                // 任一交换链/字形/绘制错误立即触发 `reject_custom_menu` 实现 0ms 原生回退。
+                self.tray_menu_host.present_request(
+                    &host,
+                    request,
+                    |popup_rect, menu_desc, theme| {
+                        let Some(surface) = tray_menu_surface.as_mut() else {
+                            return Err("prewarmed tray menu surface not ready".to_owned());
+                        };
+                        let initial_state = ContextMenuState::new();
+                        let frame = TrayCustomMenuHost::build_render_frame_for(
+                            menu_desc,
+                            &initial_state,
+                            theme,
+                            scale_factor,
+                            text_engine,
+                            glyph_cache,
+                            clock,
+                        );
+                        surface.render_frame(&frame, theme_lut, popup_rect)
+                    },
+                )
             };
             if let TrayCustomMenuPresentResult::PresentedCustom { popup_rect } = result {
-                let render_ok = self.render_active_tray_menu_surface().is_ok();
-                if render_ok {
-                    self.queue_tray_menu_sync(true, Some(popup_rect));
-                } else {
-                    self.tray_menu_host.dismiss();
-                    self.queue_tray_menu_sync(false, None);
-                }
+                self.tray_menu_dirty = true;
+                self.tray_menu_shown = false;
+                self.tray_menu_last_rect = None;
+                self.queue_tray_menu_sync(true, Some(popup_rect));
             }
         }
     }
@@ -1956,6 +1995,10 @@ impl<A: Application> WindowedRunner<A> {
             tray_surface.destroy();
         }
         self.tray_menu_host.dismiss();
+        self.pending_tray_menu_sync = None;
+        self.tray_menu_shown = false;
+        self.tray_menu_last_rect = None;
+        self.tray_menu_dirty = false;
         self.external_gpu_slots.clear();
         self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
         self.bc7_fallback_pages.clear();
@@ -1988,7 +2031,16 @@ impl<A: Application> WindowedRunner<A> {
         if let Some(tray_surface) = self.tray_menu_surface.take() {
             tray_surface.destroy();
         }
-        self.tray_menu_host.dismiss();
+        if let Some(prewarmed_win) = self.tray_menu_host.prewarmed_window_id() {
+            self.pending_tray_menu_close = Some(prewarmed_win);
+            let _ = self.tray_menu_host.unbind_prewarmed_window(prewarmed_win);
+        } else {
+            self.tray_menu_host.dismiss();
+        }
+        self.pending_tray_menu_sync = None;
+        self.tray_menu_shown = false;
+        self.tray_menu_last_rect = None;
+        self.tray_menu_dirty = false;
         // 所有 Vulkan 对象都没有 `Drop`：过去直接置 `None` 会泄漏全部句柄。
         // 尤其是旧 `VkSurfaceKHR` 仍绑定在 HWND 上，导致第一次重建就报
         // `ERROR_NATIVE_WINDOW_IN_USE_KHR`。必须先销毁子对象，再让持有设备的
@@ -2149,6 +2201,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             return Some(TrayCustomMenuHost::prewarm_window_config().with_launch_token(token));
         }
         None
+    }
+
+    fn take_window_close_requests(&mut self) -> Vec<WindowId> {
+        self.pending_tray_menu_close.take().into_iter().collect()
     }
 
     fn take_pending_floating_syncs(&mut self) -> Vec<(WindowId, FloatingLiveSync)> {
@@ -2410,6 +2466,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         surf.pointer = logical;
                     }
                     if self.tray_menu_host.handle_pointer_move(logical) {
+                        self.tray_menu_dirty = true;
                         window.request_redraw();
                     }
                 }
@@ -2426,8 +2483,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         let _ = self.tray_menu_host.handle_pointer_click(&host, logical);
                     }
                     if !self.tray_menu_host.is_open() {
-                        window.set_visible(false);
+                        self.hide_tray_menu_window(state, window);
                     } else {
+                        self.tray_menu_dirty = true;
                         window.request_redraw();
                     }
                 }
@@ -2442,28 +2500,32 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             let _ = self.tray_menu_host.handle_key(&host, ck);
                         }
                         if !self.tray_menu_host.is_open() {
-                            window.set_visible(false);
+                            self.hide_tray_menu_window(state, window);
                         } else {
+                            self.tray_menu_dirty = true;
                             window.request_redraw();
                         }
                     }
                 }
                 PlatformEvent::Focused(false) => {
                     if self.tray_menu_host.handle_focus_lost() {
-                        window.set_visible(false);
+                        self.hide_tray_menu_window(state, window);
                     }
                 }
                 PlatformEvent::CloseRequested => {
                     self.tray_menu_host.dismiss();
-                    window.set_visible(false);
+                    self.hide_tray_menu_window(state, window);
                 }
                 PlatformEvent::Resized(_) | PlatformEvent::RecreateSwapchain(_) => {
                     if let Some(surf) = self.tray_menu_surface.as_mut() {
                         surf.swapchain_dirty = true;
                     }
+                    if self.tray_menu_host.is_open() {
+                        self.tray_menu_dirty = true;
+                    }
                 }
                 PlatformEvent::RedrawRequested if self.tray_menu_host.is_open() => {
-                    window.request_redraw();
+                    self.tray_menu_dirty = true;
                 }
                 _ => {}
             }
@@ -2735,17 +2797,31 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         let tray_win_id = WindowId(window.id().0 as u64);
         if self.tray_menu_host.is_prewarmed_window(tray_win_id) {
             if !self.tray_menu_host.is_open() {
+                if self.tray_menu_shown {
+                    self.hide_tray_menu_window(state, window);
+                }
                 return Flow::Continue;
             }
             if let Some(popup_rect) = self.tray_menu_host.active_popup_rect() {
-                window.set_outer_position(popup_rect.x, popup_rect.y);
-                window.set_inner_size(popup_rect.width, popup_rect.height);
-                if self.render_active_tray_menu_surface().is_err() {
-                    self.tray_menu_host.dismiss();
-                    window.set_visible(false);
-                } else {
+                let needs_geometry_or_show =
+                    !self.tray_menu_shown || self.tray_menu_last_rect != Some(popup_rect);
+                if needs_geometry_or_show {
+                    window.set_outer_position(popup_rect.x, popup_rect.y);
+                    window.set_inner_size(popup_rect.width, popup_rect.height);
+                }
+                if self.tray_menu_dirty || needs_geometry_or_show {
+                    self.tray_menu_dirty = false;
+                    if self.render_active_tray_menu_surface().is_err() {
+                        self.tray_menu_host.dismiss();
+                        self.hide_tray_menu_window(state, window);
+                        return Flow::Continue;
+                    }
+                }
+                if needs_geometry_or_show {
                     window.set_visible(true);
                     window.activate_foreground();
+                    self.tray_menu_shown = true;
+                    self.tray_menu_last_rect = Some(popup_rect);
                 }
             }
             return Flow::Continue;
@@ -3008,6 +3084,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             if let Some(tray_surface) = self.tray_menu_surface.take() {
                 tray_surface.destroy();
             }
+            self.pending_tray_menu_sync = None;
+            self.tray_menu_shown = false;
+            self.tray_menu_last_rect = None;
+            self.tray_menu_dirty = false;
             return;
         }
         if let Some(popup_id) = self

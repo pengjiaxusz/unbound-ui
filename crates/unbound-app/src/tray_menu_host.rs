@@ -376,6 +376,7 @@ pub struct TrayMenuRenderFrame {
 struct ActiveTrayMenuSession {
     tray_id: TrayId,
     request_id: TrayMenuRequestId,
+    anchor: TrayMenuAnchor,
     mapped_menu: TrayMappedMenu,
     menu_desc: MenuDesc,
     context_state: ContextMenuState,
@@ -403,6 +404,12 @@ impl ActiveTrayMenuSession {
                 items,
             )
         }
+    }
+
+    /// 依据当前活动层级尺寸重新计算屏幕物理像素弹窗矩形，防止子菜单条目更多时被裁剪。
+    fn recompute_popup_rect(&mut self) {
+        let size = self.current_level_desc().rect.size;
+        self.popup_rect = compute_tray_menu_popup_rect(&self.anchor, size);
     }
 }
 
@@ -555,6 +562,7 @@ impl TrayCustomMenuHost {
         self.session = Some(ActiveTrayMenuSession {
             tray_id: request.tray_id,
             request_id: request.request_id,
+            anchor: request.anchor,
             mapped_menu,
             menu_desc,
             context_state,
@@ -583,19 +591,21 @@ impl TrayCustomMenuHost {
                 .hover(&session.menu_desc, logical_pos);
         } else {
             let level_desc = session.current_level_desc();
-            if let Some(index) = level_desc.item_at(logical_pos) {
-                if level_desc
-                    .items
-                    .get(index)
-                    .is_some_and(MenuItem::selectable)
-                {
-                    session.context_state.menu.highlighted = Some(index);
-                }
-            }
+            session.context_state.menu.highlighted =
+                level_desc.item_at(logical_pos).filter(|&index| {
+                    level_desc
+                        .items
+                        .get(index)
+                        .is_some_and(MenuItem::selectable)
+                });
         }
 
-        session.context_state.menu.highlighted != prev_highlighted
-            || session.context_state.menu.open_path != prev_path
+        let path_changed = session.context_state.menu.open_path != prev_path;
+        if path_changed {
+            session.recompute_popup_rect();
+        }
+
+        session.context_state.menu.highlighted != prev_highlighted || path_changed
     }
 
     /// 归约托盘菜单窗内的鼠标左键点击。
@@ -625,6 +635,7 @@ impl TrayCustomMenuHost {
                 .context_state
                 .menu
                 .move_highlight(&session.menu_desc, true);
+            session.recompute_popup_rect();
             return None;
         }
 
@@ -653,6 +664,7 @@ impl TrayCustomMenuHost {
                         .context_state
                         .menu
                         .move_highlight(&session.menu_desc, true);
+                    session.recompute_popup_rect();
                 }
                 None
             }
@@ -670,6 +682,7 @@ impl TrayCustomMenuHost {
                                 .context_state
                                 .menu
                                 .move_highlight(&session.menu_desc, true);
+                            session.recompute_popup_rect();
                         }
                         return None;
                     }
@@ -691,9 +704,12 @@ impl TrayCustomMenuHost {
                 }
             }
             other => {
+                let prev_path = session.context_state.menu.open_path.clone();
                 let _ = session.context_state.key(&session.menu_desc, other);
                 if !session.context_state.is_open() {
                     self.session = None;
+                } else if session.context_state.menu.open_path != prev_path {
+                    session.recompute_popup_rect();
                 }
                 None
             }
@@ -769,17 +785,22 @@ impl TrayCustomMenuHost {
         self.last_outcome
     }
 
-    /// 使用 [`emit_menu_with_rows`] 与 `unbound_text` 塑形为当前活动菜单生成一帧 GPU 图元与字形上传计划。
-    pub fn build_render_frame(
-        &self,
+    /// 为指定 [`MenuDesc`] 与 [`ContextMenuState`] 生成一帧 GPU 图元与字形上传计划。
+    ///
+    /// 该纯构建辅助无需已打开的活动会话，供运行器在 `present_request` 的 `prepare_surface` 闭包中
+    /// （即 `claim_custom_menu` 之前）完成首帧预渲染与失败退票判定。
+    pub fn build_render_frame_for(
+        level_desc: &MenuDesc,
+        context_state: &ContextMenuState,
+        theme: TrayThemeMode,
+        scale_factor: f32,
         text_engine: &mut TextEngine,
         glyph_cache: &mut GlyphCache,
         atlas_clock: u64,
-    ) -> Option<TrayMenuRenderFrame> {
-        let session = self.session.as_ref()?;
-        let level_desc = session.current_level_desc();
+    ) -> TrayMenuRenderFrame {
+        let scale_factor = normalize_scale(scale_factor);
         let has_icon_col = level_desc.has_icon_column();
-        let mut level_state = session.context_state.menu.clone();
+        let mut level_state = context_state.menu.clone();
         // `level_desc` 已经切片到当前活动层级，发射时将 `open_path` 置空以高亮该层级的 `highlighted` 项。
         level_state.open_path.clear();
 
@@ -788,7 +809,7 @@ impl TrayCustomMenuHost {
             engine: text_engine,
             cache: glyph_cache,
             atlas_clock,
-            raster_scale: session.scale_factor,
+            raster_scale: scale_factor,
         };
 
         let shaped_rows: Vec<(
@@ -892,7 +913,7 @@ impl TrayCustomMenuHost {
         let (output, _) = emit_menu_with_rows(
             TRAY_MENU_NODE_KEY,
             TRAY_MENU_ANCHOR_KEY,
-            &level_desc,
+            level_desc,
             &level_state,
             ControlState::default(),
             &render_rows,
@@ -915,14 +936,34 @@ impl TrayCustomMenuHost {
             })
             .collect();
 
-        Some(TrayMenuRenderFrame {
+        TrayMenuRenderFrame {
             primitives: output.primitives,
             payloads: output.payloads,
             atlas_uploads,
             logical_size: level_desc.rect.size,
-            scale_factor: session.scale_factor,
-            theme: session.theme,
-        })
+            scale_factor,
+            theme,
+        }
+    }
+
+    /// 使用 [`emit_menu_with_rows`] 与 `unbound_text` 塑形为当前活动菜单生成一帧 GPU 图元与字形上传计划。
+    pub fn build_render_frame(
+        &self,
+        text_engine: &mut TextEngine,
+        glyph_cache: &mut GlyphCache,
+        atlas_clock: u64,
+    ) -> Option<TrayMenuRenderFrame> {
+        let session = self.session.as_ref()?;
+        let level_desc = session.current_level_desc();
+        Some(Self::build_render_frame_for(
+            &level_desc,
+            &session.context_state,
+            session.theme,
+            session.scale_factor,
+            text_engine,
+            glyph_cache,
+            atlas_clock,
+        ))
     }
 
     /// 便捷入口：发射当前活动菜单的 GPU 图元与字形上传批次（委托至 [`Self::build_render_frame`]）。
@@ -1077,5 +1118,86 @@ mod tests {
             Some(TrayMenuId(12))
         );
         assert!(!custom_host.is_open());
+    }
+
+    #[test]
+    fn submenu_expand_collapse_recomputes_popup_rect_and_clears_highlight_on_unselectable() {
+        let backend = MockTrayBackend::new();
+        let mut tray_host = ManagedTrayHost::with_backend(Arc::new(backend.clone()));
+        let menu = TrayMenuModel::new(vec![
+            TrayMenuNode::action(1, "Show"),
+            TrayMenuNode::submenu(
+                10,
+                "Profiles",
+                vec![
+                    TrayMenuNode::action(11, "Default"),
+                    TrayMenuNode::separator(),
+                    TrayMenuNode::action(12, "Disabled Item").with_enabled(false),
+                    TrayMenuNode::action(13, "Work"),
+                    TrayMenuNode::action(14, "Gaming"),
+                    TrayMenuNode::action(15, "Studio"),
+                ],
+            ),
+        ]);
+        let tray_id = tray_host
+            .mount(TrayConfig::new("Submenu Rect Test").with_menu(menu))
+            .expect("mount tray");
+
+        let anchor = TrayMenuAnchor::new((1850, 1050))
+            .with_icon_rect(ScreenRect::new(1820, 1044, 32, 32))
+            .with_work_area(ScreenRect::new(0, 0, 1920, 1040))
+            .with_scale_factor(1.0);
+        assert!(backend.simulate_context_menu(tray_id, anchor).is_some());
+        let requests = tray_host.drain_custom_menu_requests();
+        assert_eq!(requests.len(), 1);
+
+        let mut custom_host = TrayCustomMenuHost::new();
+        let outcome =
+            custom_host.present_request(&tray_host, requests[0].clone(), |_, _, _| Ok(()));
+        assert!(matches!(
+            outcome,
+            TrayCustomMenuPresentResult::PresentedCustom { .. }
+        ));
+        let top_rect = custom_host.active_popup_rect().expect("top popup_rect");
+
+        // Down -> "Show", Down -> "Profiles", Right -> 展开 6 项子菜单，高度必须增长且仍在工作区内
+        assert_eq!(custom_host.handle_key(&tray_host, ContextKey::Down), None);
+        assert_eq!(custom_host.handle_key(&tray_host, ContextKey::Down), None);
+        assert_eq!(custom_host.handle_key(&tray_host, ContextKey::Right), None);
+        let sub_rect = custom_host.active_popup_rect().expect("sub popup_rect");
+        assert!(sub_rect.height > top_rect.height);
+        assert!(sub_rect.y >= 0);
+        assert!(sub_rect.y + sub_rect.height as i32 <= 1040);
+
+        // 子菜单首项已被高亮；移至面板外应清空高亮为 None
+        assert_eq!(
+            custom_host.active_state().and_then(|s| s.menu.highlighted),
+            Some(0)
+        );
+        assert!(custom_host.handle_pointer_move(Vec2::new(-10.0, -10.0)));
+        assert_eq!(
+            custom_host.active_state().and_then(|s| s.menu.highlighted),
+            None
+        );
+
+        // 移回首项高亮，再移至分隔线与禁用项应清空高亮
+        assert!(custom_host.handle_pointer_move(Vec2::new(24.0, 18.0)));
+        assert_eq!(
+            custom_host.active_state().and_then(|s| s.menu.highlighted),
+            Some(0)
+        );
+        // 第 2 项为分隔线（紧接首项之后），移入后高亮清空
+        assert!(custom_host.handle_pointer_move(Vec2::new(24.0, 42.0)));
+        assert_eq!(
+            custom_host.active_state().and_then(|s| s.menu.highlighted),
+            None
+        );
+
+        // Left 收起子菜单后，popup_rect 应恢复至顶层尺寸
+        assert_eq!(custom_host.handle_key(&tray_host, ContextKey::Left), None);
+        let collapsed_rect = custom_host
+            .active_popup_rect()
+            .expect("collapsed popup_rect");
+        assert_eq!(collapsed_rect, top_rect);
     }
 }
