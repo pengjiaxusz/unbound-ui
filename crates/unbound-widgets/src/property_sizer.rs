@@ -190,12 +190,9 @@ pub fn emit_property_sizer(
         payloads: Vec::new(),
         clips: Vec::new(),
         hit,
-        sub_hits: smallvec::SmallVec::new(),
-        scroll_areas: smallvec::SmallVec::new(),
         a11y,
-        sub_a11y: smallvec::SmallVec::new(),
         focusable: !disabled,
-        sub_focus_order: smallvec::SmallVec::new(),
+        ..Default::default()
     }
 }
 

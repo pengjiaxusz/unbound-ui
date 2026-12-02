@@ -200,12 +200,9 @@ pub fn emit_switch_presenter_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
         payloads,
         clips: Vec::new(),
         hit,
-        sub_hits: smallvec::SmallVec::new(),
-        scroll_areas: smallvec::SmallVec::new(),
         a11y,
-        sub_a11y: smallvec::SmallVec::new(),
         focusable: !disabled,
-        sub_focus_order: smallvec::SmallVec::new(),
+        ..Default::default()
     }
 }
 
