@@ -20,6 +20,7 @@ mod gpu_primitives;
 mod guest_adapter;
 mod key_scope_action;
 mod layout_runtime;
+mod marquee;
 mod offscreen_harness;
 mod overlay_focus_trap;
 mod overlay_portal_channel_l3;
