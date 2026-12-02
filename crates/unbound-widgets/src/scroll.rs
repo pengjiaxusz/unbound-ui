@@ -2275,15 +2275,14 @@ fn compute_edge_axis_speed(
         };
         -speed
     } else if pointer > high_inner {
-        let speed = if pointer <= max_edge {
+        if pointer <= max_edge {
             let ratio = ((pointer - high_inner) / effective_margin).clamp(0.0, 1.0);
             min_speed + (inner_max - min_speed) * ratio * ratio
         } else {
             let overshoot = pointer - max_edge;
             let outer_ratio = (overshoot / margin).clamp(0.0, 1.0);
             inner_max + (outer_max - inner_max) * outer_ratio
-        };
-        speed
+        }
     } else {
         0.0
     }
