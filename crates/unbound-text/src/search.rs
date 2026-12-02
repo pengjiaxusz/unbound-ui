@@ -695,10 +695,10 @@ fn match_direct(text_lower: &[char], q_lower: &[char], penalty: u32) -> Option<T
                 } else {
                     250
                 };
-                SCORE_EXACT_PREFIX + exact_bonus - penalty.min(200)
+                SCORE_EXACT_PREFIX + exact_bonus.saturating_sub(penalty)
             } else {
                 let pos_penalty = saturate_usize_to_u32(start).min(400);
-                SCORE_CONTIGUOUS_SUBSTR + 900 - pos_penalty - penalty.min(200)
+                SCORE_CONTIGUOUS_SUBSTR + 900 - pos_penalty.saturating_sub(penalty)
             };
             return Some(TokenMatch {
                 base_score,

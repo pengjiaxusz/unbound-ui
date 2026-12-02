@@ -1760,7 +1760,7 @@ impl AddressBarState {
         self.edit_buffer = text.clone();
         self.pending_events
             .push(AddressBarEvent::PathSubmitted(text.clone()));
-        text.split(['/', '\'])
+        text.split(['/', '\\'])
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect()
