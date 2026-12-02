@@ -340,6 +340,18 @@ define_widget_catalog! {
         transition_helper,
         camera_preview,
         rive_player,
+        eyedropper,
+        marquee_text,
+        adaptive_grid_view,
+        drop_shadow_panel,
+        headered_text_block,
+        opacity_mask_view,
+        dock_layout,
+        uniform_grid_layout,
+        canvas_view,
+        token_view,
+        image_ex,
+        tile_control,
         grid_panel,
         canvas_panel,
         relative_panel,
@@ -583,6 +595,18 @@ define_widget_catalog! {
         TransitionHelper => transition_helper,
         CameraPreview => camera_preview,
         RivePlayer => rive_player,
+        Eyedropper => eyedropper,
+        MarqueeText => marquee_text,
+        AdaptiveGridView => adaptive_grid_view,
+        DropShadowPanel => drop_shadow_panel,
+        HeaderedTextBlock => headered_text_block,
+        OpacityMaskView => opacity_mask_view,
+        DockLayout => dock_layout,
+        UniformGridLayout => uniform_grid_layout,
+        CanvasView => canvas_view,
+        TokenView => token_view,
+        ImageEx => image_ex,
+        TileControl => tile_control,
     ],
 }
 
@@ -731,6 +755,29 @@ pub use stacked_notifications_behavior::{
 };
 pub use transition_helper::{
     emit_transition_helper, emit_transition_helper_with_shaper, TransitionHelperDesc,
+};
+
+pub use adaptive_grid_view::{
+    emit_adaptive_grid_view, emit_adaptive_grid_view_with_shaper, AdaptiveGridViewDesc,
+};
+pub use canvas_view::{emit_canvas_view, emit_canvas_view_with_shaper, CanvasViewDesc};
+pub use dock_layout::{emit_dock_layout, emit_dock_layout_with_shaper, DockLayoutDesc};
+pub use drop_shadow_panel::{
+    emit_drop_shadow_panel, emit_drop_shadow_panel_with_shaper, DropShadowPanelDesc,
+};
+pub use eyedropper::{emit_eyedropper, emit_eyedropper_with_shaper, EyedropperDesc};
+pub use headered_text_block::{
+    emit_headered_text_block, emit_headered_text_block_with_shaper, HeaderedTextBlockDesc,
+};
+pub use image_ex::{emit_image_ex, emit_image_ex_with_shaper, ImageExDesc};
+pub use marquee_text::{emit_marquee_text, emit_marquee_text_with_shaper, MarqueeTextDesc};
+pub use opacity_mask_view::{
+    emit_opacity_mask_view, emit_opacity_mask_view_with_shaper, OpacityMaskViewDesc,
+};
+pub use tile_control::{emit_tile_control, emit_tile_control_with_shaper, TileControlDesc};
+pub use token_view::{emit_token_view, emit_token_view_with_shaper, TokenViewDesc};
+pub use uniform_grid_layout::{
+    emit_uniform_grid_layout, emit_uniform_grid_layout_with_shaper, UniformGridLayoutDesc,
 };
 
 pub use markdown_text_block::{

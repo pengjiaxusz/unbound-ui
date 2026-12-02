@@ -9,18 +9,18 @@
 | 维度 | `ControlClass` | 数量 | 说明 |
 | --- | --- | --- | --- |
 | **已实现 · WinUI 3 官方基准对齐控件** | `Baseline` | **110** | 已实现真实发射器并纳入 `WidgetCatalogId`，直接参与 1:1 像素差分（含 1 项内部原语） |
-| **已实现 · 社区生态扩展控件** | `Community` | **48** | 对应 Windows Community Toolkit 与主流开源社区库扩展组件（含 `SettingsCard` / `SettingsExpander`） |
+| **已实现 · 社区生态扩展控件** | `Community` | **60** | 对应 Windows Community Toolkit 与主流开源社区库扩展组件（含 `SettingsCard` / `SettingsExpander`） |
 | **已实现 · Unbound 自有独有控件** | `Exclusive` | **45** | WinUI 3 无对应物，面向节点图、时间轴、代码/终端与数据工作台的自有组件 |
-| **已实现小计（`WidgetCatalogId`）** | — | **203** | 全部受 `Stable Shape` 探针与 100% 展台发射器覆盖率门禁约束 |
-| **未实现 · 生态规划路线图（`ControlRoadmap`）** | `Baseline` / `Community` | **24** | T1: 0 / T2: 12 / T3: 12，在 `apps/showcase` 以虚线占位呈现 |
-| **生态总计** | — | **227** | 已实现 (203) + 规划中 (24) |
+| **已实现小计（`WidgetCatalogId`）** | — | **215** | 全部受 `Stable Shape` 探针与 100% 展台发射器覆盖率门禁约束 |
+| **未实现 · 生态规划路线图（`ControlRoadmap`）** | `Baseline` / `Community` | **12** | T1: 0 / T2: 0 / T3: 12，在 `apps/showcase` 以虚线占位呈现 |
+| **生态总计** | — | **227** | 已实现 (215) + 规划中 (12) |
 
 ## 二、按真机对照覆盖边界（`ParityCoverage`）汇总
 
 | `ParityCoverage` | 显示标签 | Baseline | Community | Exclusive | 合计 | 真机对照资格 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ReferenceBacked` | Reference-Backed | 98 | 41 | 0 | **139** | 纳入 1:1 真机差分 | 具备真实 WinUI 3 / 社区 8.x NuGet 真机参考宿主配方 |
-| `NoUpstreamWinUi3Package` | No Upstream WinUI 3 Package | 5 | 2 | 0 | **7** | 不纳入 1:1 差分 | 停留在 UWP 7.x 或无原生 WinUI 3 对应包，严禁手写假人凑对照 |
+| `NoUpstreamWinUi3Package` | No Upstream WinUI 3 Package | 5 | 14 | 0 | **19** | 不纳入 1:1 差分 | 停留在 UWP 7.x 或无原生 WinUI 3 对应包，严禁手写假人凑对照 |
 | `InternalPrimitive` | Internal Primitive | 2 | 3 | 0 | **5** | 不纳入 1:1 差分 | 行级或内部合成原语，由上层完整控件承担真机对照 |
 | `HostOrHardwareDependent` | Host or Hardware Dependent | 5 | 2 | 0 | **7** | 不纳入 1:1 差分 | 依赖外部进程、硬件流或顶层 OS 窗口宿主，无法静态离屏截图，走契约与结构单测 |
 | `ExclusiveNative` | Exclusive Native | 0 | 0 | 45 | **45** | 不纳入 1:1 差分 | Unbound 自有独有控件，WinUI 3 无对应物，走 Fluent 规律巡检 |
@@ -30,7 +30,7 @@
 | `ControlOrigin` | 显示名称 | `ControlClass` | 已实现 | 规划中 | 合计 | 参考来源 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `WinUi3Official` | Microsoft WinUI 3 | `Baseline` | 110 | 0 | 110 | [Link](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/) |
-| `WindowsCommunityToolkit` | Windows Community Toolkit | `Community` | 48 | 12 | 60 | [Link](https://github.com/CommunityToolkit/Windows) |
+| `WindowsCommunityToolkit` | Windows Community Toolkit | `Community` | 60 | 0 | 60 | [Link](https://github.com/CommunityToolkit/Windows) |
 | `DevWinUI` | DevWinUI | `Community` | 0 | 7 | 7 | [Link](https://github.com/ghost1372/DevWinUI) |
 | `WinUITableView` | WinUI.TableView | `Community` | 0 | 1 | 1 | [Link](https://github.com/w-ahmad/WinUI.TableView) |
 | `WinUIEx` | WinUIEx | `Community` | 0 | 2 | 2 | [Link](https://github.com/dotMorten/Winuiex) |
@@ -42,18 +42,18 @@
 
 | `ControlCategory` | 英文标签 | 已实现 | 规划中 | 合计 |
 | --- | --- | --- | --- | --- |
-| `BasicInput` | Basic Input | 23 | 4 | 27 |
-| `TextAndForm` | Text & Form | 23 | 2 | 25 |
+| `BasicInput` | Basic Input | 25 | 2 | 27 |
+| `TextAndForm` | Text & Form | 24 | 1 | 25 |
 | `DateAndTime` | Date & Time | 5 | 1 | 6 |
-| `CollectionsAndData` | Collections & Data | 25 | 3 | 28 |
-| `LayoutAndContainers` | Layout & Containers | 36 | 6 | 42 |
+| `CollectionsAndData` | Collections & Data | 26 | 2 | 28 |
+| `LayoutAndContainers` | Layout & Containers | 41 | 1 | 42 |
 | `Navigation` | Navigation | 9 | 1 | 10 |
 | `MenusAndToolbars` | Menus & Toolbars | 15 | 0 | 15 |
 | `DialogsAndOverlays` | Dialogs & Overlays | 15 | 2 | 17 |
-| `StatusMediaAndScrolling` | Status, Media & Scrolling | 35 | 4 | 39 |
+| `StatusMediaAndScrolling` | Status, Media & Scrolling | 38 | 1 | 39 |
 | `CanvasGraphAndDevTools` | Canvas, Graph & DevTools | 17 | 1 | 18 |
 
-## 五、已实现控件清单（`WidgetCatalogId` · 共 203 项）
+## 五、已实现控件清单（`WidgetCatalogId` · 共 215 项）
 
 ### 5.1 WinUI 3 官方基准对齐控件（Baseline）（110 项）
 
@@ -170,7 +170,7 @@
 | `TableViewWasdk` | TableView (WASDK Experimental) | `Collections & Data` | `Microsoft WinUI 3` | `NoUpstreamWinUi3Package` | `table_view_wasdk.rs` |
 | `ChartWasdk` | Chart (WASDK Experimental) | `Collections & Data` | `Microsoft WinUI 3` | `NoUpstreamWinUi3Package` | `chart_wasdk.rs` |
 
-### 5.2 社区生态扩展控件（Community）（48 项）
+### 5.2 社区生态扩展控件（Community）（60 项）
 
 | `WidgetCatalogId` | 规范名 | `ControlCategory` | `ControlOrigin` | `ParityCoverage` | 源码模块 |
 | --- | --- | --- | --- | --- | --- |
@@ -222,6 +222,18 @@
 | `TransitionHelper` | TransitionHelper | `Dialogs & Overlays` | `Windows Community Toolkit` | `InternalPrimitive` | `transition_helper.rs` |
 | `CameraPreview` | CameraPreview | `Status, Media & Scrolling` | `Windows Community Toolkit` | `HostOrHardwareDependent` | `camera_preview.rs` |
 | `RivePlayer` | RivePlayer | `Status, Media & Scrolling` | `Windows Community Toolkit` | `HostOrHardwareDependent` | `rive_player.rs` |
+| `Eyedropper` | Eyedropper | `Basic Input` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `eyedropper.rs` |
+| `MarqueeText` | MarqueeText | `Status, Media & Scrolling` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `marquee_text.rs` |
+| `AdaptiveGridView` | AdaptiveGridView | `Collections & Data` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `adaptive_grid_view.rs` |
+| `DropShadowPanel` | DropShadowPanel | `Layout & Containers` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `drop_shadow_panel.rs` |
+| `HeaderedTextBlock` | HeaderedTextBlock | `Text & Form` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `headered_text_block.rs` |
+| `OpacityMaskView` | OpacityMaskView | `Layout & Containers` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `opacity_mask_view.rs` |
+| `DockLayout` | DockLayout | `Layout & Containers` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `dock_layout.rs` |
+| `UniformGridLayout` | UniformGridLayout | `Layout & Containers` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `uniform_grid_layout.rs` |
+| `CanvasView` | CanvasView | `Layout & Containers` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `canvas_view.rs` |
+| `TokenView` | TokenView | `Basic Input` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `token_view.rs` |
+| `ImageEx` | ImageEx | `Status, Media & Scrolling` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `image_ex.rs` |
+| `TileControl` | TileControl | `Status, Media & Scrolling` | `Windows Community Toolkit` | `NoUpstreamWinUi3Package` | `tile_control.rs` |
 
 ### 5.3 Unbound 自有独有控件（Exclusive）（45 项）
 
@@ -273,29 +285,17 @@
 | `Watermark` | Watermark | `Layout & Containers` | `Unbound Native` | `ExclusiveNative` | `watermark.rs` |
 | `Viewport3D` | Viewport3D | `Canvas, Graph & DevTools` | `Unbound Native` | `ExclusiveNative` | `viewport_3d.rs` |
 
-## 六、未实现生态扩充路线图（`ControlRoadmap` · 共 24 项）
+## 六、未实现生态扩充路线图（`ControlRoadmap` · 共 12 项）
 
 ### 6.1 T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件（0 项）
 
 | ID | 规范名 | `ControlOrigin` | `ControlCategory` | 梯队 | 目标定位 |
 | --- | --- | --- | --- | --- | --- |
 
-### 6.2 T2 · Windows Community Toolkit 8.x & Labs（12 项）
+### 6.2 T2 · Windows Community Toolkit 8.x & Labs（0 项）
 
 | ID | 规范名 | `ControlOrigin` | `ControlCategory` | 梯队 | 目标定位 |
 | --- | --- | --- | --- | --- | --- |
-| `marquee-text` | **MarqueeText** | `Windows Community Toolkit` | `Status, Media & Scrolling` | `T2` | Smooth horizontal scrolling marquee banner for overflowing status text. |
-| `eyedropper` | **Eyedropper** | `Windows Community Toolkit` | `Basic Input` | `T2` | Screen and window pixel color sampler with magnified loupe preview. |
-| `adaptive-grid-view` | **AdaptiveGridView** | `Windows Community Toolkit` | `Collections & Data` | `T2` | Responsive grid view computing column counts and item widths from container size. |
-| `drop-shadow-panel` | **DropShadowPanel** | `Windows Community Toolkit` | `Layout & Containers` | `T2` | Configurable elevation shadow wrapper around any child element. |
-| `headered-text-block` | **HeaderedTextBlock** | `Windows Community Toolkit` | `Text & Form` | `T2` | Read-only text display pairing a muted label header with selectable value text. |
-| `opacity-mask-view` | **OpacityMaskView** | `Windows Community Toolkit` | `Layout & Containers` | `T2` | Composition wrapper applying an alpha opacity mask element over arbitrary child visuals. |
-| `dock-layout` | **DockLayout** | `Windows Community Toolkit` | `Layout & Containers` | `T2` | Virtualized edge-docking layout for ItemsRepeater panels. |
-| `uniform-grid-layout` | **UniformGridLayout** | `Windows Community Toolkit` | `Layout & Containers` | `T2` | Equal-cell virtualized grid layout for ItemsRepeater collections. |
-| `canvas-view` | **CanvasView** | `Windows Community Toolkit` | `Layout & Containers` | `T2` | ItemsControl variant hosting bound items on an absolute-positioned Canvas panel. |
-| `token-view` | **TokenView** | `Windows Community Toolkit` | `Basic Input` | `T2` | Selectable token and filter chip collection control with keyboard navigation and removal. |
-| `image-ex` | **ImageEx** | `Windows Community Toolkit` | `Status, Media & Scrolling` | `T2` | Enhanced image control with async download caching, placeholder visual, and fade-in transition. |
-| `tile-control` | **TileControl** | `Windows Community Toolkit` | `Status, Media & Scrolling` | `T2` | Seamless repeating background image tile surface with scroll parallax synchronization. |
 
 ### 6.3 T3 · 主流开源社区项目标杆控件（12 项）
 

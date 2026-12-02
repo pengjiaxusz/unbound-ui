@@ -179,6 +179,18 @@ const INERT_BY_DESIGN: &[WidgetCatalogId] = &[
     WidgetCatalogId::TransitionHelper,
     WidgetCatalogId::CameraPreview,
     WidgetCatalogId::RivePlayer,
+    WidgetCatalogId::Eyedropper,
+    WidgetCatalogId::MarqueeText,
+    WidgetCatalogId::AdaptiveGridView,
+    WidgetCatalogId::DropShadowPanel,
+    WidgetCatalogId::HeaderedTextBlock,
+    WidgetCatalogId::OpacityMaskView,
+    WidgetCatalogId::DockLayout,
+    WidgetCatalogId::UniformGridLayout,
+    WidgetCatalogId::CanvasView,
+    WidgetCatalogId::TokenView,
+    WidgetCatalogId::ImageEx,
+    WidgetCatalogId::TileControl,
 ];
 
 /// 在测试 crate 中镜像的编译期门禁：无通配符的详尽 `match`。
@@ -389,6 +401,18 @@ fn component_name(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::TransitionHelper => "transition_helper",
         WidgetCatalogId::CameraPreview => "camera_preview",
         WidgetCatalogId::RivePlayer => "rive_player",
+        WidgetCatalogId::Eyedropper => "eyedropper",
+        WidgetCatalogId::MarqueeText => "marquee_text",
+        WidgetCatalogId::AdaptiveGridView => "adaptive_grid_view",
+        WidgetCatalogId::DropShadowPanel => "drop_shadow_panel",
+        WidgetCatalogId::HeaderedTextBlock => "headered_text_block",
+        WidgetCatalogId::OpacityMaskView => "opacity_mask_view",
+        WidgetCatalogId::DockLayout => "dock_layout",
+        WidgetCatalogId::UniformGridLayout => "uniform_grid_layout",
+        WidgetCatalogId::CanvasView => "canvas_view",
+        WidgetCatalogId::TokenView => "token_view",
+        WidgetCatalogId::ImageEx => "image_ex",
+        WidgetCatalogId::TileControl => "tile_control",
     }
 }
 
@@ -467,7 +491,7 @@ fn the_probe_covers_every_component() {
     );
     // 控件目录的条目数：这个数字是门禁——新增控件必须同步更新，
     // 否则「每个控件都被探针覆盖」这句话就不再成立。
-    assert_eq!(WidgetCatalogId::COUNT, 203);
+    assert_eq!(WidgetCatalogId::COUNT, 215);
 }
 
 #[test]
