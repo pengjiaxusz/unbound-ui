@@ -1,8 +1,7 @@
-//! 命令面板（CommandPalette）：带排序命令列表的搜索框。
+//! 命令面板（CommandPalette）：基于 [`SearchBoxState`] 与 [`SearchMatcher`] 的带排序命令搜索面板。
 //!
-//! 排序是 `(query, command, recency)` 的纯函数，因此相同查询总能产出相同顺序，便于测试断言。
-//! 评分刻意保持粗粒度——前缀匹配优于子串匹配，子串匹配优于子序列匹配——
-//! 最近使用度仅用于打破平局，绝不会提升不匹配项。
+//! 排序是 `(query, command, recency)` 的纯函数，支持中文、全拼、双拼、多词 `AND` 与连接符容错，
+//! 并返回每条命令标题的高亮字符区间；`recency` 仅作为匹配平局加权，绝不会提升不匹配项。
 
 use accesskit::Role;
 use rustc_hash::FxHashMap;
@@ -13,6 +12,7 @@ use unbound_input::{
     HitRegion, InputSequence, KeyDisplayDialect, KeymapOverrides, Shape, ShortcutDisplaySpec,
 };
 use unbound_math::Rect;
+use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
@@ -20,9 +20,13 @@ use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::menu::arbitrate_row_shortcut;
 use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
+use crate::search_box::SearchBoxState;
 use crate::shortcut_hint::emit_shortcut_hint;
 use crate::switch::CONTROL_LAYER;
-use crate::text_input::focus_underline;
+use crate::text_input::{
+    focus_underline, reduce_text_input, TextEditState, TextInputDesc, TextInputEvent,
+    TextInputOutcome,
+};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 默认行高。对齐 WinUI `MenuFlyoutThemeMinHeight = 32`（建议行与菜单行同档）。
@@ -228,7 +232,7 @@ impl CommandPaletteDesc {
     }
 }
 
-/// 命令与查询的匹配程度。
+/// 命令与查询的匹配程度（保留公开兼容枚举）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MatchKind {
     /// 不匹配。
@@ -241,60 +245,55 @@ pub enum MatchKind {
     Prefix,
 }
 
-/// 对单条命令与查询进行评分。
-///
-/// 无匹配时返回 `None`。最近使用度排名作为平局决胜分最多占 90 分，
-/// 因此绝不会将子序列匹配提升到子串匹配之上。
-#[must_use]
-pub fn score_command(query: &str, command: &Command, recency: u32) -> Option<i32> {
-    let query = query.trim().to_lowercase();
-    let bonus = (recency.min(9) as i32) * 10;
-    if query.is_empty() {
-        return Some(bonus);
-    }
-    let title = command.title.to_lowercase();
-
-    let mut best = MatchKind::None;
-    let mut best_score = 0;
-    for candidate in
-        std::iter::once(title.as_str()).chain(command.keywords.iter().map(String::as_str))
-    {
-        let candidate = candidate.to_lowercase();
-        let (kind, score) = if candidate.starts_with(&query) {
-            (MatchKind::Prefix, 1000 - candidate.len() as i32)
-        } else if let Some(position) = candidate.find(&query) {
-            (MatchKind::Substring, 500 - position as i32)
-        } else if let Some(gaps) = subsequence_gaps(&candidate, &query) {
-            (MatchKind::Subsequence, 200 - gaps as i32)
-        } else {
-            (MatchKind::None, i32::MIN)
-        };
-        if kind > best {
-            best = kind;
-            best_score = score;
-        } else if kind == best && kind != MatchKind::None {
-            best_score = best_score.max(score);
-        }
-    }
-    (best != MatchKind::None).then_some(best_score + bonus)
+/// 带高亮区间的命令匹配结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandMatch {
+    /// 命中的命令在 `CommandPaletteState::commands` 中的下标。
+    pub index: usize,
+    /// [`SearchMatcher`] 综合得分（含 `recency` 加权）。
+    pub score: u32,
+    /// 命令标题命中的字符高亮半开区间 `[start_char, end_char)` 列表。
+    pub title_char_ranges: Vec<(usize, usize)>,
 }
 
-/// 当 `query` 是 `text` 的子序列时跳过的字符数。
-fn subsequence_gaps(text: &str, query: &str) -> Option<usize> {
-    let mut chars = text.chars();
-    let mut gaps = 0;
-    for wanted in query.chars() {
-        let mut skipped = 0;
-        loop {
-            match chars.next() {
-                Some(actual) if actual == wanted => break,
-                Some(_) => skipped += 1,
-                None => return None,
-            }
-        }
-        gaps += skipped;
+fn match_command_with_config(
+    matcher: &SearchMatcher,
+    query: &str,
+    command: &Command,
+    recency: u32,
+) -> Option<(u32, Vec<(usize, usize)>)> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        let bonus = recency
+            .min(9)
+            .saturating_mul(matcher.config().recency_weight);
+        return Some((bonus, Vec::new()));
     }
-    Some(gaps)
+
+    let mut fields: Vec<SearchField<'_>> = Vec::with_capacity(2 + command.keywords.len());
+    fields.push(SearchField::new(&command.title, 100));
+    fields.push(SearchField::new(&command.group, 40));
+    for kw in &command.keywords {
+        fields.push(SearchField::new(kw, 60));
+    }
+    let outcome = matcher.match_fields_with_recency(&fields, trimmed, Some(recency.min(9)))?;
+    let title_ranges = outcome
+        .field_matches
+        .iter()
+        .find(|fm| fm.field_index == 0)
+        .map(|fm| fm.char_ranges.clone())
+        .unwrap_or_default();
+    Some((outcome.score, title_ranges))
+}
+
+/// 基于 [`SearchMatcher`] 对单条命令与查询进行评分（支持中文/全拼/双拼与 `recency` 加权）。
+///
+/// 无匹配时返回 `None`。
+#[must_use]
+pub fn score_command(query: &str, command: &Command, recency: u32) -> Option<i32> {
+    let matcher = SearchMatcher::new();
+    let (score, _) = match_command_with_config(&matcher, query, command, recency)?;
+    Some(score.min(i32::MAX as u32) as i32)
 }
 
 /// 命令面板的实时状态。
@@ -302,8 +301,8 @@ fn subsequence_gaps(text: &str, query: &str) -> Option<usize> {
 pub struct CommandPaletteState {
     /// 面板是否可见。
     pub open: bool,
-    /// 当前查询文本。
-    pub query: String,
+    /// 内嵌通用搜索框状态（持有 `TextEditState`、IME 组合态与查询缓存）。
+    pub search: SearchBoxState,
     /// 当前高亮结果的索引。
     pub selected: usize,
     /// 面板已知的所有命令。
@@ -320,7 +319,7 @@ impl CommandPaletteState {
     pub fn new(commands: Vec<Command>) -> Self {
         Self {
             open: false,
-            query: String::new(),
+            search: SearchBoxState::new(),
             selected: 0,
             commands,
             recency: FxHashMap::default(),
@@ -328,16 +327,59 @@ impl CommandPaletteState {
         }
     }
 
+    /// 返回当前查询文本。
+    #[must_use]
+    pub fn query(&self) -> &str {
+        self.search.query()
+    }
+
+    /// 只读访问底层单行文本编辑器状态（含 IME 组合区间与光标选区）。
+    #[must_use]
+    pub const fn editor(&self) -> &TextEditState {
+        &self.search.edit
+    }
+
+    /// 可变访问底层单行文本编辑器状态。
+    pub fn editor_mut(&mut self) -> &mut TextEditState {
+        self.search.cache.invalidate();
+        &mut self.search.edit
+    }
+
+    /// 当前是否处于输入法组合态。
+    #[must_use]
+    pub const fn is_composing(&self) -> bool {
+        self.search.is_composing()
+    }
+
+    /// 归约输入法/文本编辑事件，并在文本变更时重置高亮索引与失效查询缓存。
+    pub fn reduce_text(&mut self, event: TextInputEvent) -> TextInputOutcome {
+        let outcome = reduce_text_input(
+            &TextInputDesc::new(Rect::ZERO),
+            &mut self.search.edit,
+            &event,
+        );
+        if outcome.changed {
+            self.search.cache.invalidate();
+            self.selected = 0;
+        }
+        outcome
+    }
+
     /// 清空查询并显示面板。
     pub fn open(&mut self) {
         self.open = true;
-        self.query.clear();
+        self.search.open = true;
+        self.search.focused = true;
+        self.search.edit = TextEditState::new();
+        self.search.cache.invalidate();
         self.selected = 0;
     }
 
     /// 隐藏面板。
     pub fn close(&mut self) {
         self.open = false;
+        self.search.open = false;
+        self.search.focused = false;
     }
 
     /// 从中心化命令目录与当前增量覆盖表构建命令面板状态（保留结构化 `EffectiveBinding`）。
@@ -370,16 +412,25 @@ impl CommandPaletteState {
 
     /// 替换查询并重置高亮索引。
     pub fn set_query(&mut self, query: impl Into<String>) {
-        self.query = query.into();
+        self.search.edit = TextEditState::with_text(query);
+        self.search.cache.invalidate();
         self.selected = 0;
     }
 
-    /// 匹配结果的索引列表，最佳匹配在前。
+    /// 使用默认 [`SearchConfig`] 返回带得分与标题高亮区间的匹配命令列表。
     #[must_use]
-    pub fn results(&self) -> Vec<usize> {
-        // 将单调递增的 tick 映射为相对于当前最新调用的 1..=9 档位，避免超过 9 次调用后全部饱和为 9。
+    pub fn results_with_highlights(&self) -> Vec<CommandMatch> {
+        self.results_with_config(SearchConfig::new())
+    }
+
+    /// 使用指定 [`SearchConfig`] 返回带得分与标题高亮区间的匹配命令列表。
+    #[must_use]
+    pub fn results_with_config(&self, config: SearchConfig) -> Vec<CommandMatch> {
+        let matcher = SearchMatcher::with_config(config);
+        let query = self.search.query();
         let max_tick = self.recency.values().copied().max().unwrap_or(0);
-        let mut scored: Vec<(i32, u32, usize)> = self
+        type ScoredCommand = (u32, u32, usize, Vec<(usize, usize)>);
+        let mut scored: Vec<ScoredCommand> = self
             .commands
             .iter()
             .enumerate()
@@ -390,8 +441,8 @@ impl CommandPaletteState {
                 } else {
                     9u32.saturating_sub(max_tick.saturating_sub(tick)).max(1)
                 };
-                score_command(&self.query, command, relative_recency)
-                    .map(|score| (score, tick, index))
+                match_command_with_config(&matcher, query, command, relative_recency)
+                    .map(|(score, ranges)| (score, tick, index, ranges))
             })
             .collect();
         scored.sort_by(|a, b| {
@@ -399,7 +450,23 @@ impl CommandPaletteState {
                 .then_with(|| b.1.cmp(&a.1))
                 .then_with(|| a.2.cmp(&b.2))
         });
-        scored.into_iter().map(|(_, _, index)| index).collect()
+        scored
+            .into_iter()
+            .map(|(score, _, index, title_char_ranges)| CommandMatch {
+                index,
+                score,
+                title_char_ranges,
+            })
+            .collect()
+    }
+
+    /// 匹配结果的索引列表，最佳匹配在前。
+    #[must_use]
+    pub fn results(&self) -> Vec<usize> {
+        self.results_with_highlights()
+            .into_iter()
+            .map(|m| m.index)
+            .collect()
     }
 
     /// 当前高亮的命令（若有）。
@@ -728,6 +795,7 @@ pub fn emit_command_row_with_text_ctx(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_text::pinyin::ShuangpinScheme;
 
     fn commands() -> Vec<Command> {
         vec![
@@ -818,7 +886,7 @@ mod tests {
         state.close();
         state.open();
         assert!(state.open);
-        assert!(state.query.is_empty());
+        assert!(state.query().is_empty());
         assert_eq!(state.selected, 0);
     }
 
@@ -884,6 +952,38 @@ mod tests {
             2,
             "the most recently used command must still outrank older commands after >9 ticks"
         );
+    }
+
+    #[test]
+    fn chinese_pinyin_shuangpin_highlights_and_ime_work() {
+        let mut state = CommandPaletteState::new(vec![
+            Command::new(10, "切换主题", "外观").with_shortcut("Ctrl+T"), // lang-ok: pinyin/shuangpin matching sample
+            Command::new(11, "打开文件", "文件").with_shortcut("Ctrl+O"), // lang-ok: pinyin/shuangpin matching sample
+        ]);
+        state.open();
+        let preedit = state.reduce_text(TextInputEvent::ImePreedit {
+            text: "qh".to_owned(),
+            cursor: Some(2),
+        });
+        assert!(preedit.changed);
+        assert!(state.is_composing());
+
+        let commit = state.reduce_text(TextInputEvent::ImeCommit {
+            text: "qhzt".to_owned(),
+        });
+        assert!(commit.changed);
+        assert!(!state.is_composing());
+        let matches = state.results_with_highlights();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].index, 0);
+        assert_eq!(matches[0].title_char_ranges, vec![(0, 4)]);
+
+        state.set_query("dkwj");
+        let sp = state.results_with_config(
+            SearchConfig::new().with_shuangpin_scheme(ShuangpinScheme::Xiaohe),
+        );
+        assert_eq!(sp.len(), 1);
+        assert_eq!(sp[0].index, 1);
     }
 
     #[test]

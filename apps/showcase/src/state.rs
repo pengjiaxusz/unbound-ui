@@ -26,7 +26,8 @@ use unbound_widgets::progress::ProgressState;
 use unbound_widgets::text_input::TextEditState;
 use unbound_widgets::{
     CalendarSelectionMode, CalendarState, ControlCategory, ControlClass, ControlOrigin,
-    ControlRoadmap, DatePickerDesc, NaiveDate, WidgetCatalogId,
+    ControlRoadmap, DatePickerDesc, NaiveDate, SearchBoxState, SearchItem, ShellIcon,
+    WidgetCatalogId,
 };
 use unbound_world::virtualize::{VirtualList, WindowUpdate};
 
@@ -332,6 +333,88 @@ impl TextEditor {
     #[must_use]
     pub fn caret_visible(&self) -> bool {
         self.focused && self.blink < 0.53
+    }
+}
+
+/// 展厅顶栏全局搜索框状态包装：内嵌 [`SearchBoxState`] 并保留光标闪烁时钟与兼容访问器。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShowcaseSearchBox {
+    /// `unbound-widgets` 通用搜索框状态机。
+    pub inner: SearchBoxState,
+    /// 自上次光标相位归零以来经过的秒数。
+    pub blink: f32,
+}
+
+impl ShowcaseSearchBox {
+    /// 创建带初始查询文本的搜索框状态（供测试与初始化使用）。
+    #[must_use]
+    pub fn with_text(text: impl Into<String>) -> Self {
+        let mut inner = SearchBoxState::new();
+        inner.edit.set_text(text);
+        Self { inner, blink: 0.0 }
+    }
+
+    /// 当前缓冲区文本（包含正在组合的 IME 内容）。
+    #[must_use]
+    pub fn text(&self) -> &str {
+        self.inner.edit.text()
+    }
+
+    /// 获取焦点并重置光标相位。
+    pub fn focus(&mut self) {
+        self.inner.focused = true;
+        self.blink = 0.0;
+    }
+
+    /// 释放焦点、收起浮层、折叠选区并丢弃未提交的 IME 组合。
+    pub fn blur(&mut self) {
+        self.inner.focused = false;
+        self.inner.open = false;
+        self.inner.search_bar_expanded = false;
+        self.blink = 0.0;
+        self.inner.edit.cancel_composition();
+        self.inner.edit.set_cursor(self.inner.edit.cursor(), false);
+    }
+
+    /// 清空查询文本并失效查询缓存。
+    pub fn clear_query(&mut self) {
+        self.inner.edit.set_text(String::new());
+        self.inner.open = false;
+        self.inner.highlighted_index = None;
+        self.inner.scroll_offset_y = 0.0;
+        self.inner.cache.invalidate();
+    }
+
+    /// 用户交互后重置光标闪烁相位。
+    pub fn touch(&mut self) {
+        self.blink = 0.0;
+    }
+
+    /// 推进光标闪烁时钟。
+    pub fn tick(&mut self, dt: f32) {
+        if self.inner.focused {
+            self.blink = (self.blink + dt).rem_euclid(1.06);
+        }
+    }
+
+    /// 插入符当前是否处于可见相位（约 530ms 亮 / 530ms 灭）。
+    #[must_use]
+    pub fn caret_visible(&self) -> bool {
+        self.inner.focused && self.blink < 0.53
+    }
+}
+
+impl core::ops::Deref for ShowcaseSearchBox {
+    type Target = SearchBoxState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl core::ops::DerefMut for ShowcaseSearchBox {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
     }
 }
 
@@ -657,10 +740,10 @@ pub struct GalleryState {
     pub home_quick_tab: u8,
     /// 像素对照检视台交互状态（筛选、排序、视图模式、卷帘与缩放）。
     pub parity_inspector: ParityInspectorState,
-    /// 顶栏全局搜索框的共享编辑状态。
-    pub search: TextEditor,
-    /// 搜索命中列表中的键盘选中项索引；随查询变化归零。
-    pub search_selection: usize,
+    /// 顶栏全局搜索框的共享状态机（由 `unbound_widgets::SearchBoxState` 驱动）。
+    pub search: ShowcaseSearchBox,
+    /// 内存 MRU 搜索历史条目 ID 到展厅导航目标的映射。
+    pub search_history_targets: HashMap<String, SearchHit>,
     /// 各编辑器最近一帧的文本视口宽度，用于保持插入符可见。
     pub editor_views: [core::cell::Cell<f32>; 3],
     /// 最近一帧记录的插入符位置（IME 候选框锚点）。
@@ -729,8 +812,8 @@ impl Default for GalleryState {
             favorite_controls: Vec::new(),
             home_quick_tab: 0,
             parity_inspector: ParityInspectorState::default(),
-            search: TextEditor::default(),
-            search_selection: 0,
+            search: ShowcaseSearchBox::default(),
+            search_history_targets: HashMap::new(),
             editor_views: core::array::from_fn(|_| core::cell::Cell::new(200.0)),
             ime_anchor: core::cell::Cell::new(Vec2::new(24.0, 60.0)),
             locale: Locale::EnUs,
@@ -1480,66 +1563,47 @@ impl GalleryState {
             .collect()
     }
 
-    /// 同时检索页面目录与全部标准组件目录（支持中英文子串、全拼、多方案双拼与首字母缩写）。
-    ///
-    /// 页面与组件统一按匹配分数降序混排：查询词为每个命中贡献分数，全部词都命中才算命中。
-    /// 因此完全匹配与前缀匹配会排在离散子序列之前。同分沿用目录声明顺序（稳定排序）。
-    #[must_use]
-    pub fn search_hits(&self) -> Vec<SearchHit> {
-        let query = self.search.text().trim();
-        if query.is_empty() {
-            return Vec::new();
+    /// 记录一次搜索激活对应的 MRU 历史导航目标。
+    pub fn record_search_history_target(&mut self, query_to_record: &str, hit: SearchHit) {
+        let trimmed = query_to_record.trim();
+        if trimmed.is_empty() {
+            return;
         }
-        let terms: Vec<&str> = query.split_whitespace().collect();
-        let matcher = unbound_text::PinyinMatcher::new();
-        let mut scored: Vec<(u32, SearchHit)> = Vec::new();
+        self.search_history_targets
+            .insert(format!("history:{trimmed}"), hit);
+    }
+
+    /// 将 `SearchBoxOutcome::submitted` 的条目 ID 解析为展厅导航目标（支持普通项与历史项）。
+    #[must_use]
+    pub fn resolve_search_target(&self, item_id: &str) -> Option<SearchHit> {
+        if let Some(hit) = parse_search_item_id(item_id) {
+            return Some(hit);
+        }
+        if let Some(&hit) = self.search_history_targets.get(item_id) {
+            return Some(hit);
+        }
+        let entry = self
+            .search
+            .inner
+            .history
+            .iter()
+            .find(|entry| entry.id == item_id)?;
         for page in PageId::ALL {
-            if let Some(score) = page.match_score(query) {
-                scored.push((score, SearchHit::Page(page)));
+            if page.localized_info(self.locale).short == entry.title
+                || page.info().short == entry.title
+            {
+                return Some(SearchHit::Page(page));
             }
         }
         for &id in WidgetCatalogId::ALL {
-            let label = crate::pages::components::component_nav_label(id);
-            let mod_name = id.module_name();
-            let keywords = crate::pages::components::component_search_keywords(id);
-            let hay = format!("{label} {mod_name} {keywords} component widget");
-            let mut total = 0;
-            let mut all_terms_match = true;
-            for term in &terms {
-                match matcher.match_text(&hay, term) {
-                    Some(matched) => total += matched.score,
-                    None => {
-                        all_terms_match = false;
-                        break;
-                    }
-                }
-            }
-            if all_terms_match {
-                scored.push((total, SearchHit::Component(id)));
+            if crate::pages::components::component_nav_label_localized(id, self.locale)
+                == entry.title
+                || crate::pages::components::component_nav_label(id) == entry.title
+            {
+                return Some(SearchHit::Component(id));
             }
         }
-        scored.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-        scored.into_iter().take(6).map(|(_, hit)| hit).collect()
-    }
-
-    /// 把搜索选中项钳制到当前命中数内；命中数变化后调用，避免索引越界。
-    pub fn clamp_search_selection(&mut self, count: usize) {
-        if count == 0 {
-            self.search_selection = 0;
-        } else if self.search_selection >= count {
-            self.search_selection = count - 1;
-        }
-    }
-
-    /// 按增量移动搜索选中项并在两端环绕。
-    pub fn move_search_selection(&mut self, delta: isize, count: usize) {
-        if count == 0 {
-            self.search_selection = 0;
-            return;
-        }
-        let current = self.search_selection.min(count - 1) as isize;
-        self.search_selection = (current + delta).rem_euclid(count as isize) as usize;
-        self.bump();
+        None
     }
 }
 
@@ -1548,6 +1612,76 @@ impl GalleryState {
 pub enum SearchHit {
     Page(PageId),
     Component(WidgetCatalogId),
+}
+
+/// 为展厅全局 `SearchBox` 构建按 `"Pages"` 与 `"Components"` 分组的候选条目列表。
+#[must_use]
+pub fn build_showcase_search_items(locale: Locale, component_prefix: &str) -> Vec<SearchItem> {
+    let mut items = Vec::with_capacity(2 + PageId::ALL.len() + WidgetCatalogId::ALL.len());
+    items.push(SearchItem::group_header("Pages"));
+    for page in PageId::ALL {
+        let info = page.localized_info(locale);
+        let en_info = page.info();
+        let zh_info = page.localized_info(Locale::ZhCn);
+        let subtitle = format!(
+            "{} · {}",
+            page.category().localized_label(locale),
+            info.crates.first().copied().unwrap_or("unbound")
+        );
+        let keywords = format!(
+            "{} {} {} {} {} {} {}",
+            en_info.short,
+            en_info.title,
+            en_info.keywords,
+            zh_info.short,
+            zh_info.title,
+            page.zh_keywords(),
+            info.crates.join(" ")
+        );
+        items.push(
+            SearchItem::new(format!("page:{}", page.index()), info.short)
+                .with_subtitle(subtitle)
+                .with_keywords(keywords)
+                .with_group("Pages")
+                .with_leading_icon(ShellIcon::Layers),
+        );
+    }
+
+    items.push(SearchItem::group_header("Components"));
+    for &id in WidgetCatalogId::ALL {
+        let title = crate::pages::components::component_nav_label_localized(id, locale);
+        let en_title = crate::pages::components::component_nav_label(id);
+        let mod_name = id.module_name();
+        let kw = crate::pages::components::component_search_keywords(id);
+        let subtitle = format!("{component_prefix} · {mod_name}");
+        let keywords = format!("{en_title} {mod_name} {kw} component widget");
+        items.push(
+            SearchItem::new(format!("component:{}", id as usize), title)
+                .with_subtitle(subtitle)
+                .with_keywords(keywords)
+                .with_group("Components")
+                .with_leading_icon(ShellIcon::Grid),
+        );
+    }
+    items
+}
+
+/// 解析 `SearchBox` 条目 ID（`"page:<idx>"` 或 `"component:<idx>"`）。
+#[must_use]
+pub fn parse_search_item_id(id: &str) -> Option<SearchHit> {
+    if let Some(rest) = id.strip_prefix("page:") {
+        let idx = rest.parse::<usize>().ok()?;
+        if idx < PageId::ALL.len() {
+            return Some(SearchHit::Page(PageId::from_index(idx)));
+        }
+    } else if let Some(rest) = id.strip_prefix("component:") {
+        let idx = rest.parse::<usize>().ok()?;
+        return WidgetCatalogId::ALL
+            .get(idx)
+            .copied()
+            .map(SearchHit::Component);
+    }
+    None
 }
 
 /// 组件展示沙盒的实时交互状态。
@@ -2465,69 +2599,124 @@ pub fn reduce_showcase_component(
 #[cfg(test)]
 mod search_tests {
     use super::*;
+    use unbound_widgets::text_input::TextInputEvent;
+    use unbound_widgets::{reduce_search_box, SearchBoxDesc, SearchBoxEvent, SearchBoxKey};
+
+    fn test_desc() -> SearchBoxDesc {
+        SearchBoxDesc::new(Rect::new(0.0, 0.0, 320.0, 32.0))
+            .with_items(build_showcase_search_items(Locale::EnUs, "Component"))
+    }
 
     #[test]
-    fn search_hits_matches_both_pages_and_catalog_components() {
+    fn search_box_matches_both_pages_and_catalog_components() {
+        let desc = test_desc();
         let mut state = GalleryState {
-            search: TextEditor::new("Accordion"),
+            search: ShowcaseSearchBox::with_text("Accordion"),
             ..Default::default()
         };
-        let hits = state.search_hits();
+        let hits = state.search.inner.resolve_items(&desc);
         assert!(
-            hits.iter()
-                .any(|h| matches!(h, SearchHit::Component(WidgetCatalogId::ExpanderGroup))),
-            "搜索 Accordion 应命中对应组件卡片: {hits:?}"
+            hits.iter().any(|h| {
+                parse_search_item_id(&h.item.id)
+                    == Some(SearchHit::Component(WidgetCatalogId::ExpanderGroup))
+            }),
+            "搜索 Accordion 应命中对应组件卡片"
         );
 
         // 支持中文、全拼、小鹤双拼（如 "dzl" / "ulki"）检索组件
-        state.search.edit.set_text("地址栏");
+        let _ = reduce_search_box(
+            &desc,
+            &mut state.search.inner,
+            &SearchBoxEvent::Text(TextInputEvent::SelectAll),
+        );
+        let _ = reduce_search_box(
+            &desc,
+            &mut state.search.inner,
+            &SearchBoxEvent::Text(TextInputEvent::Insert("地址栏".to_owned())),
+        );
+        let addr_hits = state.search.inner.resolve_items(&desc);
         assert!(
-            state
-                .search_hits()
-                .iter()
-                .any(|h| matches!(h, SearchHit::Component(WidgetCatalogId::AddressBar))),
+            addr_hits.iter().any(|h| {
+                parse_search_item_id(&h.item.id)
+                    == Some(SearchHit::Component(WidgetCatalogId::AddressBar))
+            }),
             "中文搜索 '地址栏' 应命中 AddressBar"
         );
-        state.search.edit.set_text("voseqi"); // 小鹤双拼 "着色器"
+
+        state.search.clear_query();
+        let _ = reduce_search_box(
+            &desc,
+            &mut state.search.inner,
+            &SearchBoxEvent::Text(TextInputEvent::Insert("voseqi".to_owned())),
+        );
         assert!(
-            !state.search_hits().is_empty(),
+            !state.search.inner.resolve_items(&desc).is_empty(),
             "小鹤双拼 'voseqi'（着色器）应命中相关页面或组件"
         );
 
-        state.search.edit.set_text("Button");
-        let hits = state.search_hits();
+        state.search.clear_query();
+        let _ = reduce_search_box(
+            &desc,
+            &mut state.search.inner,
+            &SearchBoxEvent::Text(TextInputEvent::Insert("Button".to_owned())),
+        );
+        let btn_hits = state.search.inner.resolve_items(&desc);
         assert!(
-            hits.iter()
-                .any(|h| matches!(h, SearchHit::Page(PageId::Buttons))),
-            "搜索 Button 应命中页面: {hits:?}"
+            btn_hits.iter().any(|h| {
+                parse_search_item_id(&h.item.id) == Some(SearchHit::Page(PageId::Buttons))
+            }),
+            "搜索 Button 应命中页面"
         );
     }
 
     #[test]
-    fn search_hits_ranks_prefix_match_first() {
-        // 完全匹配的组件名必须排在仅离散子序列命中的项之前。
+    fn search_box_ranks_exact_match_first() {
+        let desc = test_desc();
         let state = GalleryState {
-            search: TextEditor::new("toggle_button"),
+            search: ShowcaseSearchBox::with_text("toggle_button"),
             ..Default::default()
         };
-        let hits = state.search_hits();
+        let hits = state.search.inner.resolve_items(&desc);
         assert_eq!(
-            hits.first(),
-            Some(&SearchHit::Component(WidgetCatalogId::ToggleButton)),
-            "完全匹配应排第一: {hits:?}"
+            hits.first().and_then(|h| parse_search_item_id(&h.item.id)),
+            Some(SearchHit::Component(WidgetCatalogId::ToggleButton)),
+            "完全匹配应排第一"
         );
     }
 
     #[test]
-    fn search_selection_wraps_and_clamps() {
+    fn search_box_mru_history_and_clear() {
+        let desc = test_desc();
         let mut state = GalleryState::default();
-        state.move_search_selection(-1, 3);
-        assert_eq!(state.search_selection, 2, "向上越过首项应环绕到末项");
-        state.move_search_selection(1, 3);
-        assert_eq!(state.search_selection, 0, "向下越过末项应环绕到首项");
-        state.clamp_search_selection(1);
-        assert_eq!(state.search_selection, 0, "命中数减少后索引应被钳制");
-        state.clamp_search_selection(0);
-        assert_eq!(state.search_selection, 0, "无命中时索引归零");
+        let _ = reduce_search_box(
+            &desc,
+            &mut state.search.inner,
+            &SearchBoxEvent::ClickTrigger { now_ms: 10 },
+        );
+        let _ = reduce_search_box(
+            &desc,
+            &mut state.search.inner,
+            &SearchBoxEvent::Text(TextInputEvent::Insert("Colors".to_owned())),
+        );
+        let outcome = reduce_search_box(
+            &desc,
+            &mut state.search.inner,
+            &SearchBoxEvent::Key {
+                key: SearchBoxKey::Enter,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            },
+        );
+        assert!(outcome.submitted.is_some());
+        state.search.clear_query();
+        let empty_resolved = state.search.inner.resolve_items(&desc);
+        assert!(empty_resolved.first().is_some_and(|item| item.is_history));
+
+        let hist_id = empty_resolved[0].item.id.clone();
+        assert!(state.search.inner.delete_history_item(&hist_id));
+        state.search.inner.push_history("Buttons", "Buttons");
+        state.search.inner.clear_history();
+        assert!(state.search.inner.history.is_empty());
     }
 }

@@ -19,6 +19,7 @@ use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, PrimType, SubElement}
 use unbound_input::{
     parse_shortcut_str, CommandId, CommandRegistry, KeymapOverrides, ShortcutDisplaySpec,ClipRect, CursorKind, HitRegion, KeyChord, KeyName};
 use unbound_math::{Rect, Vec2};
+use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
@@ -26,8 +27,12 @@ use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
 use crate::overlay::{place_anchored_popup_detailed, BackdropRequest, Placement};
 use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
 use crate::scroll::{emit_scrollbar, ScrollBarDesc, ScrollBarVisibility, SCROLLBAR_HOLD};
+use crate::search_box::SearchBoxState;
 use crate::shell::{emit_shell_icon_primitives, ShellIcon};
 use crate::switch::CONTROL_LAYER;
+use crate::text_input::{
+    reduce_text_input, TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome,
+};
 use crate::{ControlState, WidgetOutput};
 
 /// 展开模式下左侧窗格默认宽度（对齐 WinUI `NavigationView.OpenPaneLength` = 320）。
@@ -619,8 +624,8 @@ pub struct NavigationViewState {
     pub scrollbar_drag: Option<(f32, f32)>,
     /// 近期滚轮滚动后在紧凑折叠态按需保持滚动条可见的剩余时长（秒）。
     pub scrollbar_recent_scroll_timer: f32,
-    /// 搜索框当前文本。
-    pub search_query: String,
+    /// 内嵌 `AutoSuggestBox` 搜索框状态（持有 `TextEditState`、IME 组合区间与查询缓存）。
+    pub search_box: SearchBoxState,
     /// 搜索框是否请求聚焦（例如紧凑态点击搜索图标后自动展开并聚焦）。
     pub search_focused: bool,
     /// 是否启用弹簧动效（无头测试与 Parity 可关闭或调用 `snap_animations`）。
@@ -654,7 +659,7 @@ impl Default for NavigationViewState {
             scrollbar_hovered: false,
             scrollbar_drag: None,
             scrollbar_recent_scroll_timer: 0.0,
-            search_query: String::new(),
+            search_box: SearchBoxState::new(),
             search_focused: false,
             animations_enabled: true,
             pane_width_spring: Spring::new(SpringPreset::Gentle, NAVIGATION_VIEW_OPEN_PANE_LENGTH),
@@ -811,6 +816,80 @@ impl NavigationViewState {
         false
     }
 
+    /// 返回内置 `AutoSuggestBox` 当前查询文本。
+    #[must_use]
+    pub fn search_query(&self) -> &str {
+        self.search_box.query()
+    }
+
+    /// 设置内置 `AutoSuggestBox` 查询文本并失效查询缓存。
+    pub fn set_search_query(&mut self, query: impl Into<String>) {
+        self.search_box.edit = TextEditState::with_text(query);
+        self.search_box.cache.invalidate();
+    }
+
+    /// 判断内置 `AutoSuggestBox` 是否处于输入法组合态。
+    #[must_use]
+    pub const fn is_search_composing(&self) -> bool {
+        self.search_box.is_composing()
+    }
+
+    /// 归约内置 `AutoSuggestBox` 文本/IME 输入事件，并在文本变更时推送 [`NavigationViewEvent::SearchRequested`]。
+    pub fn reduce_search_text(&mut self, event: TextInputEvent) -> TextInputOutcome {
+        let outcome = reduce_text_input(
+            &TextInputDesc::new(Rect::ZERO),
+            &mut self.search_box.edit,
+            &event,
+        );
+        if outcome.changed {
+            self.search_box.cache.invalidate();
+            self.events.push(NavigationViewEvent::SearchRequested {
+                query: self.search_box.query().to_owned(),
+            });
+        }
+        outcome
+    }
+
+    /// 使用默认 [`SearchConfig`] 的 [`SearchMatcher`] 检索全部主菜单与页脚菜单项（支持中文/全拼/双拼）。
+    #[must_use]
+    pub fn search_menu_items(&self, desc: &NavigationViewDesc) -> Vec<(u64, SearchOutcome)> {
+        self.search_menu_items_with_config(desc, SearchConfig::new())
+    }
+
+    /// 使用指定 [`SearchConfig`] 的 [`SearchMatcher`] 检索全部主菜单与页脚菜单项。
+    #[must_use]
+    pub fn search_menu_items_with_config(
+        &self,
+        desc: &NavigationViewDesc,
+        config: SearchConfig,
+    ) -> Vec<(u64, SearchOutcome)> {
+        fn collect_items(
+            items: &[NavigationViewMenuItem],
+            matcher: &SearchMatcher,
+            query: &str,
+            out: &mut Vec<(u64, SearchOutcome)>,
+        ) {
+            for entry in items {
+                if let NavigationViewMenuItem::Item(item) = entry {
+                    if let Some(outcome) = matcher.match_text(&item.content, query) {
+                        out.push((item.id, outcome));
+                    }
+                    collect_items(&item.children, matcher, query, out);
+                }
+            }
+        }
+        let query = self.search_box.query().trim();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let matcher = SearchMatcher::with_config(config);
+        let mut hits = Vec::new();
+        collect_items(&desc.menu_items, &matcher, query, &mut hits);
+        collect_items(&desc.footer_menu_items, &matcher, query, &mut hits);
+        hits.sort_by(|a, b| b.1.score.cmp(&a.1.score).then_with(|| a.0.cmp(&b.0)));
+        hits
+    }
+
     /// 触发点击某个导航项（含层级展开、Compact/Top Flyout、选中与事件发射）。
     pub fn invoke_item(&mut self, desc: &NavigationViewDesc, item_id: u64) -> bool {
         if item_id == NAVIGATION_VIEW_BACK_BUTTON_ID {
@@ -825,8 +904,9 @@ impl NavigationViewState {
                 self.set_pane_open(true, desc);
             }
             self.search_focused = true;
+            self.search_box.focused = true;
             self.events.push(NavigationViewEvent::SearchRequested {
-                query: self.search_query.clone(),
+                query: self.search_box.query().to_owned(),
             });
             return true;
         }
@@ -1210,6 +1290,44 @@ impl NavigationViewState {
         let KeyName::Named(name) = chord.key else {
             return false;
         };
+
+        // 搜索框聚焦态下优先处理 Backspace / Delete / Escape（IME 取消 -> 清空 -> 失焦）。
+        if self.search_focused {
+            match name {
+                "Backspace" => {
+                    let ev = if chord.ctrl {
+                        TextInputEvent::DeleteWordBack
+                    } else {
+                        TextInputEvent::Backspace
+                    };
+                    return self.reduce_search_text(ev).changed;
+                }
+                "Delete" => {
+                    let ev = if chord.ctrl {
+                        TextInputEvent::DeleteWordForward
+                    } else {
+                        TextInputEvent::Delete
+                    };
+                    return self.reduce_search_text(ev).changed;
+                }
+                "Escape" => {
+                    if self.search_box.is_composing() {
+                        return self.reduce_search_text(TextInputEvent::ImeCancel).changed;
+                    }
+                    if !self.search_box.query().is_empty() {
+                        self.set_search_query("");
+                        self.events.push(NavigationViewEvent::SearchRequested {
+                            query: String::new(),
+                        });
+                        return true;
+                    }
+                    self.search_focused = false;
+                    self.search_box.focused = false;
+                    return true;
+                }
+                _ => {}
+            }
+        }
 
         // Esc 优先关闭 Flyout / 溢出菜单 / Overlay 浮层。
         if name == "Escape" {
@@ -2552,10 +2670,11 @@ pub fn emit_navigation_view(
             apply_opacity_since(&mut out.primitives, icon_start, icon_opacity);
         }
         if !is_compact_icon {
-            let label = if state.search_query.is_empty() {
+            let query_text = state.search_box.query();
+            let label = if query_text.is_empty() {
                 desc.auto_suggest_placeholder.as_str()
             } else {
-                state.search_query.as_str()
+                query_text
             };
             let text_r = Rect::new(
                 search_r.origin.x + 12.0,
@@ -2582,7 +2701,7 @@ pub fn emit_navigation_view(
                 &clipped,
                 if disabled {
                     Token::TEXT_DISABLED
-                } else if state.search_query.is_empty() {
+                } else if query_text.is_empty() {
                     Token::TEXT_SECONDARY
                 } else {
                     Token::TEXT_PRIMARY
@@ -2597,7 +2716,7 @@ pub fn emit_navigation_view(
         }
         let key = navigation_view_row_node(node, NAVIGATION_VIEW_SEARCH_BUTTON_ID);
         let mut a11y = A11yNode::new(Role::Search, &desc.auto_suggest_placeholder, search_r)
-            .with_value(&state.search_query)
+            .with_value(state.search_box.query())
             .with_actions(A11yActions::single(A11yAction::Click));
         a11y.disabled = disabled;
         a11y.focusable = !disabled;
@@ -3453,11 +3572,7 @@ impl UiWidget for NavigationViewDesc {
             WidgetInputEvent::Wheel { delta } => state.scroll_by(-delta.y),
             WidgetInputEvent::KeyDown(chord) => state.handle_key_down(&laid, &layout, *chord),
             WidgetInputEvent::TextInput(text) if state.search_focused => {
-                state.search_query.push_str(text);
-                state.events.push(NavigationViewEvent::SearchRequested {
-                    query: state.search_query.clone(),
-                });
-                true
+                state.reduce_search_text(TextInputEvent::Insert(text.clone())).changed
             }
             _ => false,
         }
@@ -4065,5 +4180,45 @@ mod tests {
                 .expect("emitted scrollbar primitive must exist in trailing unclipped span");
             assert_eq!(matched.clip_idx, CLIP_NONE);
         }
+    }
+
+    #[test]
+    fn auto_suggest_box_supports_ime_and_search_matcher_pinyin_lookup() {
+        let desc = NavigationViewDesc::new(
+            Rect::new(0.0, 0.0, 960.0, 640.0),
+            vec![
+                NavigationViewMenuItem::item(NavigationViewItem::new(
+                    1,
+                    "性能分析", // lang-ok: pinyin matching sample
+                )),
+                NavigationViewMenuItem::item(NavigationViewItem::new(
+                    2,
+                    "资源管理", // lang-ok: pinyin matching sample
+                )),
+            ],
+        )
+        .with_auto_suggest_box("Search...");
+
+        let mut state = NavigationViewState::from_desc(&desc);
+        assert!(state.invoke_item(&desc, NAVIGATION_VIEW_SEARCH_BUTTON_ID));
+        assert!(state.search_focused);
+
+        let pre = state.reduce_search_text(TextInputEvent::ImePreedit {
+            text: "xn".to_owned(),
+            cursor: Some(2),
+        });
+        assert!(pre.changed);
+        assert!(state.is_search_composing());
+
+        let com = state.reduce_search_text(TextInputEvent::ImeCommit {
+            text: "xnfx".to_owned(),
+        });
+        assert!(com.changed);
+        assert!(!state.is_search_composing());
+        assert_eq!(state.search_query(), "xnfx");
+
+        let hits = state.search_menu_items(&desc);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, 1);
     }
 }

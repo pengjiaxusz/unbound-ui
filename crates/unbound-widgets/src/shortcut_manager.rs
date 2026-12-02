@@ -12,6 +12,7 @@ use unbound_input::{
     KeyDisplayDialect, KeymapOverrides, ShortcutConflict, ShortcutDisplaySpec, TriggerPhase,
 };
 use unbound_math::{Rect, Vec2};
+use unbound_text::search::{SearchConfig, SearchField, SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
@@ -20,6 +21,9 @@ use crate::kbd::{KbdSize, KbdVariant};
 use crate::primitive::{focus_ring, glyphs, outlined, surface};
 use crate::shortcut_hint::{emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc};
 use crate::switch::CONTROL_LAYER;
+use crate::text_input::{
+    reduce_text_input, TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome,
+};
 use crate::{AlignX, AlignY, ControlState, PointerPhase, TextCtx, WidgetOutput};
 
 const PANEL_RADIUS: f32 = 8.0;
@@ -104,8 +108,8 @@ pub enum ShortcutCommitOutcome {
 /// 快捷键管理面板交互状态。
 #[derive(Clone, Debug, Default)]
 pub struct ShortcutManagerState {
-    /// 命令关键词搜索。
-    pub search_query: String,
+    /// 命令关键词搜索编辑器（支持 IME 组合输入与选区）。
+    pub search_edit: TextEditState,
     /// 按键反查过滤和弦。
     pub reverse_lookup_chord: Option<InputChord>,
     /// 上下文过滤条件（`None` 表示全部上下文）。
@@ -131,22 +135,53 @@ impl ShortcutManagerState {
         Self::default()
     }
 
-    /// 按搜索词、按键反查、上下文与设备筛选过滤生效绑定列表。
+    /// 返回当前命令搜索词文本。
+    #[must_use]
+    pub fn search_query(&self) -> &str {
+        self.search_edit.text()
+    }
+
+    /// 替换当前命令搜索词文本。
+    pub fn set_search_query(&mut self, query: impl Into<String>) {
+        self.search_edit = TextEditState::with_text(query);
+    }
+
+    /// 归约命令搜索框文本/IME 输入事件。
+    pub fn reduce_search_text(&mut self, event: TextInputEvent) -> TextInputOutcome {
+        reduce_text_input(&TextInputDesc::new(Rect::ZERO), &mut self.search_edit, &event)
+    }
+
+    /// 按搜索词、按键反查、上下文与设备筛选过滤生效绑定列表（支持中文/拼音检索）。
     #[must_use]
     pub fn filtered_bindings(
         &self,
         registry: &CommandRegistry,
         overrides: &KeymapOverrides,
     ) -> Vec<EffectiveBinding> {
-        let query = self.search_query.trim().to_ascii_lowercase();
-        registry
+        self.filtered_bindings_with_outcomes(registry, overrides)
+            .into_iter()
+            .map(|(eff, _)| eff)
+            .collect()
+    }
+
+    /// 按搜索词、按键反查、上下文与设备筛选过滤生效绑定列表，并返回 [`SearchOutcome`] 高亮明细。
+    #[must_use]
+    pub fn filtered_bindings_with_outcomes(
+        &self,
+        registry: &CommandRegistry,
+        overrides: &KeymapOverrides,
+    ) -> Vec<(EffectiveBinding, Option<SearchOutcome>)> {
+        let query = self.search_edit.text().trim();
+        let matcher = SearchMatcher::with_config(SearchConfig::new());
+        let mut matched: Vec<(u32, usize, EffectiveBinding, Option<SearchOutcome>)> = registry
             .resolve_effective_bindings(overrides)
             .into_iter()
-            .filter(|eff| {
+            .enumerate()
+            .filter_map(|(idx, eff)| {
                 if let Some(ref ctx_f) = self.context_filter {
                     let eff_ctx = eff.context.as_deref().unwrap_or("Global");
                     if !eff_ctx.eq_ignore_ascii_case(ctx_f) {
-                        return false;
+                        return None;
                     }
                 }
                 if self.device_filter != DeviceFilter::All {
@@ -156,7 +191,7 @@ impl ShortcutManagerState {
                         .and_then(|s| s.first())
                         .is_some_and(|c| self.device_filter.matches_key(c.key));
                     if !matches_dev {
-                        return false;
+                        return None;
                     }
                 }
                 if let Some(lookup) = self.reverse_lookup_chord {
@@ -165,23 +200,37 @@ impl ShortcutManagerState {
                         .as_ref()
                         .is_some_and(|s| s.steps().contains(&lookup));
                     if !has_chord {
-                        return false;
+                        return None;
                     }
                 }
-                if !query.is_empty() {
-                    let title_hit = eff.title.to_ascii_lowercase().contains(&query);
-                    let group_hit = eff.group.to_ascii_lowercase().contains(&query);
-                    let id_hit = eff.command_id.as_str().to_ascii_lowercase().contains(&query);
-                    let chord_hit = eff
-                        .sequence
-                        .as_ref()
-                        .is_some_and(|s| s.display_label().to_ascii_lowercase().contains(&query));
-                    if !(title_hit || group_hit || id_hit || chord_hit) {
-                        return false;
-                    }
+                if query.is_empty() {
+                    return Some((0, idx, eff, None));
                 }
-                true
+                let chord_label = eff
+                    .sequence
+                    .as_ref()
+                    .map(|s| s.display_label())
+                    .unwrap_or_default();
+                let mut fields = [
+                    SearchField::new(&eff.title, 100),
+                    SearchField::new(&eff.group, 60),
+                    SearchField::new(eff.command_id.as_str(), 40),
+                    SearchField::new(&chord_label, 50),
+                ];
+                let field_len = if chord_label.is_empty() { 3 } else { 4 };
+                let outcome = matcher.match_fields(&fields[..field_len], query)?;
+                let score = outcome.score;
+                let _ = &mut fields;
+                Some((score, idx, eff, Some(outcome)))
             })
+            .collect();
+
+        if !query.is_empty() {
+            matched.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        }
+        matched
+            .into_iter()
+            .map(|(_, _, eff, outcome)| (eff, outcome))
             .collect()
     }
 
@@ -536,16 +585,16 @@ where
         0.0,
         desc.z + 1,
     ));
-    let search_text = if state.search_query.is_empty() {
+    let search_text = if state.search_edit.text().is_empty() {
         if let Some(lookup) = state.reverse_lookup_chord {
             format!("Lookup: {}", lookup.display_label())
         } else {
             "Search commands or keys...".to_owned()
         }
     } else {
-        state.search_query.clone()
+        state.search_edit.text().to_owned()
     };
-    let search_color = if state.search_query.is_empty() && state.reverse_lookup_chord.is_none() {
+    let search_color = if state.search_edit.text().is_empty() && state.reverse_lookup_chord.is_none() {
         Token::TEXT_SECONDARY
     } else {
         Token::TEXT_PRIMARY
@@ -1008,13 +1057,13 @@ mod tests {
         let mut mgr = ShortcutManagerState::new();
 
         // 1. 关键词搜索
-        mgr.search_query = "palette".to_owned();
+        mgr.set_search_query("palette");
         let found = mgr.filtered_bindings(&registry, &overrides);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].command_id.as_str(), builtin_commands::PALETTE_TOGGLE);
 
         // 2. 按键反查
-        mgr.search_query.clear();
+        mgr.set_search_query("");
         mgr.reverse_lookup_chord = Some(InputChord::character('c').with_ctrl());
         let rev = mgr.filtered_bindings(&registry, &overrides);
         assert_eq!(rev.len(), 1);
@@ -1062,6 +1111,25 @@ mod tests {
         mgr.resolve_conflict(ConflictResolution::Replace, &mut overrides);
         assert!(overrides.is_overridden(&sm_id));
         assert!(overrides.is_overridden(&palette_id));
+    }
+
+    #[test]
+    fn shortcut_manager_supports_pinyin_search_and_ime_input() {
+        let mut registry = CommandRegistry::with_builtin_defaults();
+        registry.register(unbound_input::CommandMeta::new(
+            "view.toggle_theme",
+            "切换主题", // lang-ok: pinyin matching sample
+            "外观",     // lang-ok: pinyin matching sample
+        ));
+        let overrides = KeymapOverrides::new();
+        let mut mgr = ShortcutManagerState::new();
+        let out = mgr.reduce_search_text(TextInputEvent::ImeCommit {
+            text: "qhzt".to_owned(),
+        });
+        assert!(out.changed);
+        let found = mgr.filtered_bindings(&registry, &overrides);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].command_id.as_str(), "view.toggle_theme");
     }
 
     #[test]

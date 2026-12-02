@@ -1,0 +1,2062 @@
+//! 通用搜索框（`SearchBox`）：双模过滤/下拉候选、拼音高亮、历史记录与视口虚拟化。
+//!
+//! 严格遵循 `unbound-widgets` 纯数据描述符 + 纯状态归约 + 无状态图元发射架构：
+//! * [`SearchBoxDesc`] 描述几何、模式（[`SearchBoxMode`]）、补全策略（[`CompletionMode`]）、
+//!   数据源（[`SearchSource`]）与校验信息；
+//! * [`SearchBoxState`] 持有 [`TextEditState`]（完整 IME 组合区间与撤销栈）、MRU 内存历史、
+//!   单调递增 `query_seq` 防乱序令牌、[`SearchCache`] 查询缓存与 1.5px/400ms 交互守卫；
+//! * [`reduce_search_box`] 纯函数归约键盘（四段式 `Escape`、IME 保护 `Enter`、翻页、
+//!   `Shift+Delete` 删历史、`Tab`/`ArrowRight` 补全）与指针事件；
+//! * [`emit_search_box`] 发射顶部搜索栏、窄宽折叠按钮、幽灵补全、校验告警条与
+//!   `OverlaySurface::popover` 锚定虚拟化列表（显式声明 `ScrollPersistence::Ephemeral`）。
+
+use accesskit::Role;
+use unbound_a11y::A11yNode;
+use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_math::{Rect, Vec2};
+use unbound_text::search::{
+    build_highlight_spans, SearchCache, SearchConfig, SearchField, SearchMatcher, SearchOutcome,
+};
+use unbound_text::{GlyphQuad, TextSpan, TextStyle};
+use unbound_theme::Token;
+
+use crate::kbd::{emit_kbd, KbdDesc, KbdSize};
+use crate::overlay::{place_anchored_popup, PlacedPopup, Placement};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
+use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
+use crate::scroll::{ScrollPersistence, ScrollableArea};
+use crate::shell::{emit_icon_button, emit_shell_icon_primitives, IconButtonDesc, ShellIcon};
+use crate::switch::CONTROL_LAYER;
+use crate::text_input::{
+    emit_text_input, reduce_text_input, TextEditState, TextInputDesc, TextInputEvent,
+    TextInputOutcome, TextInputVisual, ValidationState,
+};
+use crate::{ControlState, OverlaySurface, WidgetOutput};
+
+/// 搜索框默认圆角（对齐 WinUI `ControlCornerRadius = 4`）。
+pub const SEARCH_BOX_RADIUS: f32 = 4.0;
+/// 下拉浮层圆角（对齐 WinUI `OverlayCornerRadius = 8`）。
+pub const SEARCH_BOX_POPUP_RADIUS: f32 = 8.0;
+/// 列表单行默认高度（逻辑像素）。
+pub const SEARCH_BOX_ROW_HEIGHT: f32 = 32.0;
+/// 下拉浮层内边距（逻辑像素）。
+pub const SEARCH_BOX_POPUP_PADDING: f32 = 4.0;
+/// 默认最大弹出高度（逻辑像素）。
+pub const SEARCH_BOX_DEFAULT_MAX_POPUP_HEIGHT: f32 = 320.0;
+/// 默认窄宽折叠阈值（逻辑像素）。
+pub const SEARCH_BOX_DEFAULT_COLLAPSE_WIDTH: f32 = 100.0;
+/// 内存 MRU 历史默认上限。
+pub const SEARCH_BOX_DEFAULT_HISTORY_CAP: usize = 50;
+/// 指针移动切换高亮的最小位移死区（逻辑像素）。
+pub const SEARCH_BOX_POINTER_DEADZONE_PX: f32 = 1.5;
+/// Light-Dismiss 关闭后防止二次点击立即重开的保护窗口（毫秒）。
+pub const SEARCH_BOX_DISMISS_GUARD_MS: u64 = 400;
+
+const ICON_SLOT_WIDTH: f32 = 28.0;
+const CLEAR_BUTTON_SIZE: f32 = 24.0;
+const VALIDATION_BANNER_HEIGHT: f32 = 24.0;
+const VALIDATION_BANNER_GAP: f32 = 4.0;
+const CHECKBOX_SIZE: f32 = 14.0;
+
+/// 搜索框工作模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SearchBoxMode {
+    /// 仅搜索条驱动外部列表、树或表格，不弹出内置候选面板。
+    InlineFilter,
+    /// 自带锚定弹出候选面板。
+    #[default]
+    DropdownSuggest,
+}
+
+/// 键盘补全模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CompletionMode {
+    /// 禁用自动补全，保护无障碍 Tab 焦点链。
+    #[default]
+    None,
+    /// 按 `Tab` 将当前高亮候选题名回填到输入框。
+    TabFill,
+    /// 在光标后渲染半透明幽灵后缀，按 `Tab` 或末尾 `ArrowRight` 接受补全。
+    InlineGhost,
+}
+
+/// 搜索框可见性策略。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SearchVisibility {
+    /// 始终显示完整搜索框。
+    #[default]
+    Always,
+    /// 默认折叠，支持键入即搜（Type-to-Search）自动展开。
+    AutoHidden,
+}
+
+/// 候选选择模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SearchSelectionMode {
+    /// 单选模式。
+    #[default]
+    Single,
+    /// 多选模式，支持勾选态切换。
+    Multiple,
+}
+
+/// 搜索数据源模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SearchSource {
+    /// 本地匹配模式：使用 [`SearchMatcher`] 与 [`SearchCache`] 过滤排序。
+    #[default]
+    Local,
+    /// 外部异步受控模式：由宿主提交结果，配合 `query_seq` 防乱序覆盖。
+    External {
+        /// 是否处于异步加载中。
+        loading: bool,
+    },
+}
+
+/// 候选项类型。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SearchItemKind {
+    /// 普通可选候选条目。
+    #[default]
+    Normal,
+    /// 分组标题行（不可选中，键盘导航自动跳过）。
+    GroupHeader,
+    /// 分割线（不可选中，键盘导航自动跳过）。
+    Separator,
+    /// 自定义输入提交项（如 `Add "<query>"`）。
+    CustomAdd,
+}
+
+impl SearchItemKind {
+    /// 判断该类型是否允许用户选中或高亮。
+    #[must_use]
+    pub const fn is_interactive(self) -> bool {
+        matches!(self, Self::Normal | Self::CustomAdd)
+    }
+}
+
+/// 通用搜索候选项。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchItem {
+    /// 稳定唯一标识符。
+    pub id: String,
+    /// 主标题文本。
+    pub title: String,
+    /// 可选副标题文本。
+    pub subtitle: Option<String>,
+    /// 可选附加检索关键词。
+    pub keywords: Option<String>,
+    /// 可选所属分组名称。
+    pub group: Option<String>,
+    /// 可选右侧快捷键提示文案。
+    pub shortcut_hint: Option<String>,
+    /// 可选前导矢量图标。
+    pub leading_icon: Option<ShellIcon>,
+    /// 是否禁用交互。
+    pub disabled: bool,
+    /// 候选条目类型。
+    pub kind: SearchItemKind,
+    /// 可选最近使用权重（用于 [`SearchMatcher`] 排序加权）。
+    pub recency: Option<u32>,
+}
+
+impl SearchItem {
+    /// 创建普通候选项。
+    #[must_use]
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            subtitle: None,
+            keywords: None,
+            group: None,
+            shortcut_hint: None,
+            leading_icon: None,
+            disabled: false,
+            kind: SearchItemKind::Normal,
+            recency: None,
+        }
+    }
+
+    /// 创建分组标题行。
+    #[must_use]
+    pub fn group_header(title: impl Into<String>) -> Self {
+        let title = title.into();
+        Self {
+            id: format!("__group__:{title}"),
+            title,
+            subtitle: None,
+            keywords: None,
+            group: None,
+            shortcut_hint: None,
+            leading_icon: None,
+            disabled: true,
+            kind: SearchItemKind::GroupHeader,
+            recency: None,
+        }
+    }
+
+    /// 创建分割线条目。
+    #[must_use]
+    pub fn separator() -> Self {
+        Self {
+            id: "__separator__".to_owned(),
+            title: String::new(),
+            subtitle: None,
+            keywords: None,
+            group: None,
+            shortcut_hint: None,
+            leading_icon: None,
+            disabled: true,
+            kind: SearchItemKind::Separator,
+            recency: None,
+        }
+    }
+
+    /// 创建自定义提交项（`Add "<query>"`）。
+    #[must_use]
+    pub fn custom_add(query: impl Into<String>) -> Self {
+        let q = query.into();
+        Self {
+            id: format!("__custom_add__:{q}"),
+            title: format!("Add \"{q}\""),
+            subtitle: None,
+            keywords: None,
+            group: None,
+            shortcut_hint: None,
+            leading_icon: Some(ShellIcon::Plus),
+            disabled: false,
+            kind: SearchItemKind::CustomAdd,
+            recency: None,
+        }
+    }
+
+    /// 设置副标题。
+    #[must_use]
+    pub fn with_subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// 设置检索关键词。
+    #[must_use]
+    pub fn with_keywords(mut self, keywords: impl Into<String>) -> Self {
+        self.keywords = Some(keywords.into());
+        self
+    }
+
+    /// 设置分组名称。
+    #[must_use]
+    pub fn with_group(mut self, group: impl Into<String>) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+
+    /// 设置右侧快捷键提示。
+    #[must_use]
+    pub fn with_shortcut_hint(mut self, hint: impl Into<String>) -> Self {
+        self.shortcut_hint = Some(hint.into());
+        self
+    }
+
+    /// 设置前导矢量图标。
+    #[must_use]
+    pub const fn with_leading_icon(mut self, icon: ShellIcon) -> Self {
+        self.leading_icon = Some(icon);
+        self
+    }
+
+    /// 设置是否禁用。
+    #[must_use]
+    pub const fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// 设置最近使用权重。
+    #[must_use]
+    pub const fn with_recency(mut self, recency: u32) -> Self {
+        self.recency = Some(recency);
+        self
+    }
+
+    /// 判断条目当前是否可选中与高亮。
+    #[must_use]
+    pub const fn is_selectable(&self) -> bool {
+        !self.disabled && self.kind.is_interactive()
+    }
+}
+
+/// 纯内存 MRU 搜索历史条目。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHistoryEntry {
+    /// 历史条目稳定 ID。
+    pub id: String,
+    /// 记录的查询文本。
+    pub query: String,
+    /// 展示标题。
+    pub title: String,
+}
+
+impl SearchHistoryEntry {
+    /// 创建搜索历史条目。
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        query: impl Into<String>,
+        title: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            query: query.into(),
+            title: title.into(),
+        }
+    }
+}
+
+/// 经过过滤、排序或历史解析后的单行展示条目。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedSearchItem {
+    /// 原始候选项或合成历史/自定义条目。
+    pub item: SearchItem,
+    /// 标题命中的 Unicode 字符半开区间（用于 [`build_highlight_spans`]）。
+    pub title_char_ranges: Vec<(usize, usize)>,
+    /// 综合匹配得分（历史或外部条目为 `0`）。
+    pub score: u32,
+    /// 是否来自内存搜索历史。
+    pub is_history: bool,
+}
+
+/// 通用搜索框纯数据描述符。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchBoxDesc {
+    /// 顶栏搜索框边界矩形。
+    pub rect: Rect,
+    /// 无障碍标签。
+    pub label: String,
+    /// 输入框为空时显示的占位文本。
+    pub placeholder: String,
+    /// 可选右侧快捷键徽章文案（如 `"Ctrl+K"`）。
+    pub shortcut_badge: Option<String>,
+    /// 工作模式（行内过滤或下拉候选）。
+    pub mode: SearchBoxMode,
+    /// 键盘补全模式。
+    pub completion: CompletionMode,
+    /// 搜索条可见性策略。
+    pub visibility: SearchVisibility,
+    /// 单选或多选模式。
+    pub selection_mode: SearchSelectionMode,
+    /// 数据源模式（本地或外部异步）。
+    pub source: SearchSource,
+    /// 本地 [`SearchMatcher`] 配置。
+    pub search_config: SearchConfig,
+    /// 候选条目集合（本地模式用于匹配；外部模式作回退）。
+    pub items: Vec<SearchItem>,
+    /// 无精确匹配时是否在底部展示 `Add "<query>"` 自定义提交项。
+    pub allow_custom_input: bool,
+    /// 实时校验错误提示文本（非空时展示红框与底部告警条）。
+    pub validation_error: Option<String>,
+    /// 窄宽自动折叠阈值（宽度低于该值时折叠为放大镜按钮）。
+    pub collapse_below_width: Option<f32>,
+    /// 下拉浮层最大高度。
+    pub max_popup_height: f32,
+    /// 空查询时最多展示的历史记录条数。
+    pub max_history_display: usize,
+    /// 是否将提交记录写入内存 MRU 历史（隐私开关）。
+    pub record_history: bool,
+    /// 下拉列表单行高度。
+    pub row_height: f32,
+    /// 最小浮层宽度（防止极窄触发器导致弹层过窄）。
+    pub min_popup_width: f32,
+    /// 是否禁用交互。
+    pub disabled: bool,
+    /// 缓冲区最大字节长度。
+    pub max_bytes: usize,
+    /// 正文字号。
+    pub font_size: f32,
+    /// 绘制深度键。
+    pub z: u16,
+}
+
+impl SearchBoxDesc {
+    /// 使用默认配置创建搜索框描述符。
+    #[must_use]
+    pub fn new(rect: Rect) -> Self {
+        Self {
+            rect,
+            label: "Search".to_owned(),
+            placeholder: "Search...".to_owned(),
+            shortcut_badge: None,
+            mode: SearchBoxMode::DropdownSuggest,
+            completion: CompletionMode::None,
+            visibility: SearchVisibility::Always,
+            selection_mode: SearchSelectionMode::Single,
+            source: SearchSource::Local,
+            search_config: SearchConfig::new(),
+            items: Vec::new(),
+            allow_custom_input: false,
+            validation_error: None,
+            collapse_below_width: Some(SEARCH_BOX_DEFAULT_COLLAPSE_WIDTH),
+            max_popup_height: SEARCH_BOX_DEFAULT_MAX_POPUP_HEIGHT,
+            max_history_display: 8,
+            record_history: true,
+            row_height: SEARCH_BOX_ROW_HEIGHT,
+            min_popup_width: 200.0,
+            disabled: false,
+            max_bytes: 1 << 20,
+            font_size: 14.0,
+            z: 720,
+        }
+    }
+
+    /// 设置无障碍标签。
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    /// 设置占位文本。
+    #[must_use]
+    pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
+        self.placeholder = placeholder.into();
+        self
+    }
+
+    /// 设置右侧快捷键徽章。
+    #[must_use]
+    pub fn with_shortcut_badge(mut self, badge: Option<String>) -> Self {
+        self.shortcut_badge = badge;
+        self
+    }
+
+    /// 设置工作模式。
+    #[must_use]
+    pub const fn with_mode(mut self, mode: SearchBoxMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// 设置键盘补全模式。
+    #[must_use]
+    pub const fn with_completion(mut self, completion: CompletionMode) -> Self {
+        self.completion = completion;
+        self
+    }
+
+    /// 设置搜索条可见性策略。
+    #[must_use]
+    pub const fn with_visibility(mut self, visibility: SearchVisibility) -> Self {
+        self.visibility = visibility;
+        self
+    }
+
+    /// 设置候选选择模式。
+    #[must_use]
+    pub const fn with_selection_mode(mut self, selection_mode: SearchSelectionMode) -> Self {
+        self.selection_mode = selection_mode;
+        self
+    }
+
+    /// 设置数据源模式。
+    #[must_use]
+    pub const fn with_source(mut self, source: SearchSource) -> Self {
+        self.source = source;
+        self
+    }
+
+    /// 设置本地匹配配置。
+    #[must_use]
+    pub const fn with_search_config(mut self, config: SearchConfig) -> Self {
+        self.search_config = config;
+        self
+    }
+
+    /// 设置候选条目列表。
+    #[must_use]
+    pub fn with_items(mut self, items: Vec<SearchItem>) -> Self {
+        self.items = items;
+        self
+    }
+
+    /// 设置是否允许自定义输入提交。
+    #[must_use]
+    pub const fn with_allow_custom_input(mut self, allow: bool) -> Self {
+        self.allow_custom_input = allow;
+        self
+    }
+
+    /// 设置实时校验错误消息。
+    #[must_use]
+    pub fn with_validation_error(mut self, error: Option<String>) -> Self {
+        self.validation_error = error;
+        self
+    }
+
+    /// 设置窄宽折叠阈值。
+    #[must_use]
+    pub const fn with_collapse_below_width(mut self, width: Option<f32>) -> Self {
+        self.collapse_below_width = width;
+        self
+    }
+
+    /// 设置最大弹出高度。
+    #[must_use]
+    pub const fn with_max_popup_height(mut self, height: f32) -> Self {
+        self.max_popup_height = height;
+        self
+    }
+
+    /// 设置空查询时最多展示的历史记录条数。
+    #[must_use]
+    pub const fn with_max_history_display(mut self, max_display: usize) -> Self {
+        self.max_history_display = max_display;
+        self
+    }
+
+    /// 设置隐私历史记录开关。
+    #[must_use]
+    pub const fn with_record_history(mut self, record: bool) -> Self {
+        self.record_history = record;
+        self
+    }
+
+    /// 设置下拉行高。
+    #[must_use]
+    pub const fn with_row_height(mut self, row_height: f32) -> Self {
+        self.row_height = row_height;
+        self
+    }
+
+    /// 设置禁用状态。
+    #[must_use]
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// 设置绘制深度键。
+    #[must_use]
+    pub const fn with_z(mut self, z: u16) -> Self {
+        self.z = z;
+        self
+    }
+
+    /// 判断当前宽度是否应折叠为放大镜按钮。
+    #[must_use]
+    pub fn is_collapsed_width(&self) -> bool {
+        self.collapse_below_width
+            .is_some_and(|threshold| self.rect.width() < threshold)
+    }
+
+    /// 转换为内部单行输入框描述符。
+    #[must_use]
+    pub fn text_input_desc(&self) -> TextInputDesc {
+        TextInputDesc::new(self.rect)
+            .with_label(self.label.clone())
+            .with_placeholder(self.placeholder.clone())
+            .disabled(self.disabled)
+            .clearable(false)
+            .with_validation(if self.validation_error.is_some() {
+                ValidationState::Error
+            } else {
+                ValidationState::None
+            })
+            .max_bytes(self.max_bytes)
+    }
+
+    /// 计算清空按钮矩形。
+    #[must_use]
+    pub fn clear_button_rect(&self) -> Rect {
+        let y = self.rect.origin.y + (self.rect.height() - CLEAR_BUTTON_SIZE) * 0.5;
+        Rect::new(
+            (self.rect.max().x - CLEAR_BUTTON_SIZE - 6.0).max(self.rect.origin.x),
+            y,
+            CLEAR_BUTTON_SIZE,
+            CLEAR_BUTTON_SIZE,
+        )
+    }
+
+    /// 计算底部校验告警条矩形。
+    #[must_use]
+    pub fn validation_banner_rect(&self) -> Rect {
+        Rect::new(
+            self.rect.origin.x,
+            self.rect.max().y + VALIDATION_BANNER_GAP,
+            self.rect.width(),
+            VALIDATION_BANNER_HEIGHT,
+        )
+    }
+}
+
+/// 搜索框交互状态。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchBoxState {
+    /// 单行文本编辑器状态（含完整 IME 组合区间与撤销栈）。
+    pub edit: TextEditState,
+    /// 下拉候选浮层是否展开。
+    pub open: bool,
+    /// 搜索框是否拥有焦点。
+    pub focused: bool,
+    /// `AutoHidden` 或窄宽折叠时搜索条是否展开。
+    pub search_bar_expanded: bool,
+    /// 当前高亮行索引（对应 `resolve_items` 返回切片下标）。
+    pub highlighted_index: Option<usize>,
+    /// 已选中的候选条目 ID 列表（单选最多 1 项，多选支持多项）。
+    pub selected_ids: Vec<String>,
+    /// 纯内存 MRU 搜索历史列表（最新在最前）。
+    pub history: Vec<SearchHistoryEntry>,
+    /// 单调递增查询序列号（用于外部异步结果防乱序覆盖）。
+    pub query_seq: u64,
+    /// 外部异步模式下已应用的结果集。
+    pub external_items: Vec<SearchItem>,
+    /// 最近一次指针位置（用于 1.5px 位移死区判断）。
+    pub last_pointer_pos: Option<Vec2>,
+    /// 当前高亮是否由指针模式主导。
+    pub pointer_mode: bool,
+    /// 最近一次 Light-Dismiss 外部点击关闭时间戳（毫秒）。
+    pub last_outside_dismiss_ms: Option<u64>,
+    /// 本地查询结果缓存（绑定查询串、[`SearchConfig`] 与全局拼音配置版本号）。
+    pub cache: SearchCache<usize>,
+    /// 下拉列表当前垂直滚动偏移量（逻辑像素）。
+    pub scroll_offset_y: f32,
+    /// 历史记录最大容量（默认 50）。
+    pub history_cap: usize,
+}
+
+impl Default for SearchBoxState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SearchBoxState {
+    /// 创建初始搜索框状态。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            edit: TextEditState::new(),
+            open: false,
+            focused: false,
+            search_bar_expanded: false,
+            highlighted_index: None,
+            selected_ids: Vec::new(),
+            history: Vec::new(),
+            query_seq: 0,
+            external_items: Vec::new(),
+            last_pointer_pos: None,
+            pointer_mode: false,
+            last_outside_dismiss_ms: None,
+            cache: SearchCache::new(),
+            scroll_offset_y: 0.0,
+            history_cap: SEARCH_BOX_DEFAULT_HISTORY_CAP,
+        }
+    }
+
+    /// 返回当前查询文本。
+    #[must_use]
+    pub fn query(&self) -> &str {
+        self.edit.text()
+    }
+
+    /// 返回是否处于输入法组合态。
+    #[must_use]
+    pub const fn is_composing(&self) -> bool {
+        self.edit.preedit().is_some()
+    }
+
+    /// 判断指定 `id` 是否处于选中状态。
+    #[must_use]
+    pub fn is_selected(&self, id: &str) -> bool {
+        self.selected_ids.iter().any(|existing| existing == id)
+    }
+
+    /// 写入一条 MRU 历史记录（去重并置顶，超过上限淘汰最旧条目）。
+    pub fn push_history(&mut self, query: impl Into<String>, title: impl Into<String>) {
+        let query = query.into();
+        let trimmed = query.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        let title = title.into();
+        let id = format!("history:{trimmed}");
+        self.history.retain(|entry| entry.id != id && entry.query != trimmed);
+        self.history.insert(0, SearchHistoryEntry::new(id, trimmed, title));
+        if self.history.len() > self.history_cap {
+            self.history.truncate(self.history_cap);
+        }
+    }
+
+    /// 按历史条目 ID 或查询文本删除单条历史记录。
+    pub fn delete_history_item(&mut self, id: &str) -> bool {
+        let before = self.history.len();
+        self.history.retain(|entry| entry.id != id && entry.query != id);
+        self.history.len() != before
+    }
+
+    /// 清空全部内存搜索历史。
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
+
+    /// 应用外部异步查询结果；若 `seq < self.query_seq` 则视为过期乱序回包并丢弃。
+    pub fn apply_external_results(&mut self, seq: u64, items: Vec<SearchItem>) -> bool {
+        if seq < self.query_seq {
+            return false;
+        }
+        self.query_seq = seq;
+        self.external_items = items;
+        self.scroll_offset_y = 0.0;
+        self.highlighted_index = self
+            .external_items
+            .iter()
+            .position(SearchItem::is_selectable);
+        true
+    }
+
+    /// 切换选中状态。
+    pub fn toggle_selected(&mut self, id: &str, mode: SearchSelectionMode) {
+        match mode {
+            SearchSelectionMode::Single => {
+                self.selected_ids.clear();
+                self.selected_ids.push(id.to_owned());
+            }
+            SearchSelectionMode::Multiple => {
+                if let Some(pos) = self.selected_ids.iter().position(|s| s == id) {
+                    self.selected_ids.remove(pos);
+                } else {
+                    self.selected_ids.push(id.to_owned());
+                }
+            }
+        }
+    }
+
+    /// 解析当前应展示的候选行列表（整合历史记录、本地 [`SearchMatcher`]、外部结果与自定义提交项）。
+    pub fn resolve_items(&mut self, desc: &SearchBoxDesc) -> Vec<ResolvedSearchItem> {
+        let query = self.edit.text().to_owned();
+        let trimmed = query.trim().to_owned();
+
+        if trimmed.is_empty() {
+            let mut out = Vec::new();
+            if desc.record_history && !self.history.is_empty() && desc.max_history_display > 0 {
+                for entry in self.history.iter().take(desc.max_history_display) {
+                    out.push(ResolvedSearchItem {
+                        item: SearchItem::new(entry.id.clone(), entry.title.clone())
+                            .with_leading_icon(ShellIcon::Refresh),
+                        title_char_ranges: Vec::new(),
+                        score: 0,
+                        is_history: true,
+                    });
+                }
+            }
+            let base_items = match desc.source {
+                SearchSource::Local => &desc.items,
+                SearchSource::External { .. } => {
+                    if self.external_items.is_empty() {
+                        &desc.items
+                    } else {
+                        &self.external_items
+                    }
+                }
+            };
+            for item in base_items {
+                out.push(ResolvedSearchItem {
+                    item: item.clone(),
+                    title_char_ranges: Vec::new(),
+                    score: 0,
+                    is_history: false,
+                });
+            }
+            return out;
+        }
+
+        let mut resolved = match desc.source {
+            SearchSource::Local => self.resolve_local(desc, &trimmed),
+            SearchSource::External { .. } => self
+                .external_items
+                .iter()
+                .map(|item| ResolvedSearchItem {
+                    item: item.clone(),
+                    title_char_ranges: Vec::new(),
+                    score: 0,
+                    is_history: false,
+                })
+                .collect(),
+        };
+
+        if desc.allow_custom_input {
+            let has_exact = resolved
+                .iter()
+                .any(|r| r.item.is_selectable() && r.item.title.eq_ignore_ascii_case(&trimmed));
+            if !has_exact {
+                resolved.push(ResolvedSearchItem {
+                    item: SearchItem::custom_add(trimmed),
+                    title_char_ranges: Vec::new(),
+                    score: 0,
+                    is_history: false,
+                });
+            }
+        }
+
+        resolved
+    }
+
+    fn resolve_local(&mut self, desc: &SearchBoxDesc, trimmed: &str) -> Vec<ResolvedSearchItem> {
+        let cache_usable = self
+            .cache
+            .get(trimmed, &desc.search_config)
+            .is_some_and(|entries| entries.iter().all(|(idx, _)| *idx < desc.items.len()));
+
+        if !cache_usable {
+            let matcher = SearchMatcher::with_config(desc.search_config);
+            let mut hits: Vec<(usize, SearchOutcome)> = Vec::new();
+            for (idx, item) in desc.items.iter().enumerate() {
+                if !item.kind.is_interactive() {
+                    continue;
+                }
+                let mut fields = [
+                    SearchField::new(&item.title, 100),
+                    SearchField::new("", 60),
+                    SearchField::new("", 40),
+                ];
+                let mut field_len = 1usize;
+                if let Some(sub) = item.subtitle.as_deref() {
+                    fields[field_len] = SearchField::new(sub, 60);
+                    field_len += 1;
+                }
+                if let Some(kw) = item.keywords.as_deref() {
+                    fields[field_len] = SearchField::new(kw, 40);
+                    field_len += 1;
+                }
+                if let Some(outcome) =
+                    matcher.match_fields_with_recency(&fields[..field_len], trimmed, item.recency)
+                {
+                    hits.push((idx, outcome));
+                }
+            }
+            hits.sort_by(|(idx_a, out_a), (idx_b, out_b)| {
+                out_b.score.cmp(&out_a.score).then_with(|| idx_a.cmp(idx_b))
+            });
+            self.cache.update(trimmed, desc.search_config, hits);
+        }
+
+        self.cache
+            .results()
+            .iter()
+            .filter_map(|(idx, outcome)| {
+                let item = desc.items.get(*idx)?.clone();
+                let title_char_ranges = outcome
+                    .field_matches
+                    .iter()
+                    .find(|fm| fm.field_index == 0)
+                    .map(|fm| fm.char_ranges.clone())
+                    .unwrap_or_default();
+                Some(ResolvedSearchItem {
+                    item,
+                    title_char_ranges,
+                    score: outcome.score,
+                    is_history: false,
+                })
+            })
+            .collect()
+    }
+
+    /// 计算 `InlineGhost` 补全模式下的幽灵后缀文本。
+    #[must_use]
+    pub fn inline_ghost_suffix(&mut self, desc: &SearchBoxDesc) -> Option<String> {
+        if desc.completion != CompletionMode::InlineGhost {
+            return None;
+        }
+        let query = self.edit.text().to_owned();
+        if query.is_empty() {
+            return None;
+        }
+        let resolved = self.resolve_items(desc);
+        let candidate = self
+            .highlighted_index
+            .and_then(|idx| resolved.get(idx))
+            .filter(|r| r.item.is_selectable())
+            .or_else(|| resolved.iter().find(|r| r.item.is_selectable()))?;
+
+        let query_char_count = query.chars().count();
+        let title_prefix: String = candidate.item.title.chars().take(query_char_count).collect();
+        if title_prefix.eq_ignore_ascii_case(&query) {
+            let suffix: String = candidate.item.title.chars().skip(query_char_count).collect();
+            if suffix.is_empty() {
+                None
+            } else {
+                Some(suffix)
+            }
+        } else {
+            None
+        }
+    }
+}
+
+/// 搜索框可识别的键盘按键。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SearchBoxKey {
+    /// 向下箭头。
+    ArrowDown,
+    /// 向上箭头。
+    ArrowUp,
+    /// 向下翻页。
+    PageDown,
+    /// 向上翻页。
+    PageUp,
+    /// Home 键。
+    Home,
+    /// End 键。
+    End,
+    /// 回车提交。
+    Enter,
+    /// Escape 键。
+    Escape,
+    /// Tab 键。
+    Tab,
+    /// 向右箭头。
+    ArrowRight,
+    /// Delete 键。
+    Delete,
+    /// 字符键（配合 `ctrl` 支持 `Ctrl+N`/`Ctrl+P`）。
+    Char(char),
+}
+
+/// 搜索框状态机输入事件。
+#[derive(Clone, Debug, PartialEq)]
+pub enum SearchBoxEvent {
+    /// 转发给底层单行文本编辑器的文本/IME/剪贴板事件。
+    Text(TextInputEvent),
+    /// 键盘按键事件（含修饰键状态）。
+    Key {
+        /// 按键类型。
+        key: SearchBoxKey,
+        /// Ctrl 修饰键是否按下。
+        ctrl: bool,
+        /// Alt 修饰键是否按下。
+        alt: bool,
+        /// Shift 修饰键是否按下。
+        shift: bool,
+    },
+    /// 指针移动事件（含 1.5px 死区判断）。
+    PointerMove {
+        /// 当前指针坐标。
+        pos: Vec2,
+        /// 命中的下拉行索引（无则为 `None`）。
+        hovered_index: Option<usize>,
+    },
+    /// 获得焦点事件。
+    FocusGained {
+        /// 当前单调时间戳（毫秒）。
+        now_ms: u64,
+    },
+    /// 失去焦点事件。
+    FocusLost,
+    /// 点击弹层外部触发 Light-Dismiss 关闭。
+    OutsideDismiss {
+        /// 当前单调时间戳（毫秒）。
+        now_ms: u64,
+    },
+    /// 点击搜索框或折叠触发按钮。
+    ClickTrigger {
+        /// 当前单调时间戳（毫秒）。
+        now_ms: u64,
+    },
+    /// 点击右侧清空按钮。
+    ClickClear,
+    /// 点击下拉列表中的指定行。
+    ClickItem {
+        /// 解析列表中的行索引。
+        index: usize,
+    },
+    /// 点击历史记录右侧单条删除按钮。
+    ClickDeleteHistory {
+        /// 历史条目 ID。
+        id: String,
+    },
+    /// `AutoHidden` 模式下键入字符触发 Type-to-Search 展开。
+    TypeToSearchChar(char),
+}
+
+/// 四段式 `Escape` 归约所触发的具体阶段。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SearchBoxEscapeStage {
+    /// ① 取消激活的 IME 组合输入。
+    ImeCancel,
+    /// ② 清空非空查询并保持焦点。
+    QueryCleared,
+    /// ③ 收起展开的下拉面板。
+    DropdownClosed,
+    /// ④ 搜索框失焦并收起。
+    Blurred,
+}
+
+/// 搜索框归约输出结果。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchBoxOutcome {
+    /// 事件是否被消费。
+    pub handled: bool,
+    /// 查询字符串是否发生变化（已自增 `query_seq`）。
+    pub query_changed: bool,
+    /// 普通候选项提交的条目 ID。
+    pub submitted: Option<String>,
+    /// 自定义项提交的查询文本。
+    pub custom_submitted: Option<String>,
+    /// 被删除的历史条目 ID。
+    pub history_deleted: Option<String>,
+    /// 键盘导航请求滚动入视口的行索引。
+    pub scroll_into_index: Option<usize>,
+    /// 本次 `Escape` 触发的阶段。
+    pub escape_stage: Option<SearchBoxEscapeStage>,
+    /// 底层文本编辑器归约结果。
+    pub text_outcome: TextInputOutcome,
+}
+
+/// 推进搜索框状态机并产出行为结果。
+pub fn reduce_search_box(
+    desc: &SearchBoxDesc,
+    state: &mut SearchBoxState,
+    event: &SearchBoxEvent,
+) -> SearchBoxOutcome {
+    if desc.disabled {
+        return SearchBoxOutcome::default();
+    }
+
+    match event {
+        SearchBoxEvent::Text(text_event) => {
+            let ti_desc = desc.text_input_desc();
+            let text_outcome = reduce_text_input(&ti_desc, &mut state.edit, text_event);
+            let out = SearchBoxOutcome {
+                handled: text_outcome.changed
+                    || text_outcome.copied.is_some()
+                    || text_outcome.cut.is_some()
+                    || text_outcome.paste_requested,
+                query_changed: text_outcome.changed,
+                text_outcome,
+                ..SearchBoxOutcome::default()
+            };
+            if out.query_changed {
+                on_query_mutated(desc, state);
+            }
+            out
+        }
+        SearchBoxEvent::TypeToSearchChar(ch) => {
+            if desc.visibility == SearchVisibility::AutoHidden {
+                state.search_bar_expanded = true;
+            }
+            state.focused = true;
+            let mut buf = [0u8; 4];
+            let s = ch.encode_utf8(&mut buf);
+            let ti_desc = desc.text_input_desc();
+            let text_outcome =
+                reduce_text_input(&ti_desc, &mut state.edit, &TextInputEvent::Insert(s.to_owned()));
+            if text_outcome.changed {
+                on_query_mutated(desc, state);
+            }
+            SearchBoxOutcome {
+                handled: true,
+                query_changed: text_outcome.changed,
+                text_outcome,
+                ..SearchBoxOutcome::default()
+            }
+        }
+        SearchBoxEvent::Key {
+            key,
+            ctrl,
+            alt,
+            shift,
+        } => reduce_key(desc, state, *key, *ctrl, *alt, *shift),
+        SearchBoxEvent::PointerMove { pos, hovered_index } => {
+            if let Some(last) = state.last_pointer_pos {
+                let delta = *pos - last;
+                let dist_sq = delta.x * delta.x + delta.y * delta.y;
+                if dist_sq <= SEARCH_BOX_POINTER_DEADZONE_PX * SEARCH_BOX_POINTER_DEADZONE_PX {
+                    return SearchBoxOutcome::default();
+                }
+            }
+            state.last_pointer_pos = Some(*pos);
+            state.pointer_mode = true;
+            let resolved = state.resolve_items(desc);
+            if let Some(idx) = *hovered_index {
+                if resolved.get(idx).is_some_and(|r| r.item.is_selectable()) {
+                    state.highlighted_index = Some(idx);
+                    return SearchBoxOutcome {
+                        handled: true,
+                        ..SearchBoxOutcome::default()
+                    };
+                }
+            }
+            SearchBoxOutcome::default()
+        }
+        SearchBoxEvent::FocusGained { now_ms } => {
+            let within_guard = state.last_outside_dismiss_ms.is_some_and(|dismiss_ms| {
+                now_ms.saturating_sub(dismiss_ms) < SEARCH_BOX_DISMISS_GUARD_MS
+            });
+            state.focused = true;
+            if !within_guard && desc.mode == SearchBoxMode::DropdownSuggest {
+                state.open = true;
+                ensure_valid_highlight(desc, state);
+            }
+            SearchBoxOutcome {
+                handled: true,
+                ..SearchBoxOutcome::default()
+            }
+        }
+        SearchBoxEvent::FocusLost => {
+            state.focused = false;
+            state.open = false;
+            SearchBoxOutcome {
+                handled: true,
+                ..SearchBoxOutcome::default()
+            }
+        }
+        SearchBoxEvent::OutsideDismiss { now_ms } => {
+            state.open = false;
+            state.focused = false;
+            state.last_outside_dismiss_ms = Some(*now_ms);
+            SearchBoxOutcome {
+                handled: true,
+                ..SearchBoxOutcome::default()
+            }
+        }
+        SearchBoxEvent::ClickTrigger { now_ms } => {
+            let within_guard = state.last_outside_dismiss_ms.is_some_and(|dismiss_ms| {
+                now_ms.saturating_sub(dismiss_ms) < SEARCH_BOX_DISMISS_GUARD_MS
+            });
+            if within_guard {
+                return SearchBoxOutcome {
+                    handled: true,
+                    ..SearchBoxOutcome::default()
+                };
+            }
+            state.focused = true;
+            state.search_bar_expanded = true;
+            if desc.mode == SearchBoxMode::DropdownSuggest {
+                state.open = true;
+                ensure_valid_highlight(desc, state);
+            }
+            SearchBoxOutcome {
+                handled: true,
+                ..SearchBoxOutcome::default()
+            }
+        }
+        SearchBoxEvent::ClickClear => {
+            if state.edit.text().is_empty() {
+                return SearchBoxOutcome::default();
+            }
+            state.edit.set_text("");
+            state.focused = true;
+            on_query_mutated(desc, state);
+            SearchBoxOutcome {
+                handled: true,
+                query_changed: true,
+                ..SearchBoxOutcome::default()
+            }
+        }
+        SearchBoxEvent::ClickItem { index } => submit_at_index(desc, state, *index),
+        SearchBoxEvent::ClickDeleteHistory { id } => {
+            if state.delete_history_item(id) {
+                SearchBoxOutcome {
+                    handled: true,
+                    history_deleted: Some(id.clone()),
+                    ..SearchBoxOutcome::default()
+                }
+            } else {
+                SearchBoxOutcome::default()
+            }
+        }
+    }
+}
+
+fn on_query_mutated(desc: &SearchBoxDesc, state: &mut SearchBoxState) {
+    state.query_seq = state.query_seq.saturating_add(1);
+    state.cache.invalidate();
+    state.scroll_offset_y = 0.0;
+    if desc.mode == SearchBoxMode::DropdownSuggest {
+        state.open = true;
+    }
+    if desc.visibility == SearchVisibility::AutoHidden {
+        state.search_bar_expanded = true;
+    }
+    let resolved = state.resolve_items(desc);
+    state.highlighted_index = resolved.iter().position(|r| r.item.is_selectable());
+}
+
+fn ensure_valid_highlight(desc: &SearchBoxDesc, state: &mut SearchBoxState) {
+    let resolved = state.resolve_items(desc);
+    let current_ok = state
+        .highlighted_index
+        .and_then(|idx| resolved.get(idx))
+        .is_some_and(|r| r.item.is_selectable());
+    if !current_ok {
+        state.highlighted_index = resolved.iter().position(|r| r.item.is_selectable());
+    }
+}
+
+fn reduce_key(
+    desc: &SearchBoxDesc,
+    state: &mut SearchBoxState,
+    key: SearchBoxKey,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+) -> SearchBoxOutcome {
+    let effective_key = match key {
+        SearchBoxKey::Char('n' | 'N') if ctrl => SearchBoxKey::ArrowDown,
+        SearchBoxKey::Char('p' | 'P') if ctrl => SearchBoxKey::ArrowUp,
+        other => other,
+    };
+
+    match effective_key {
+        SearchBoxKey::ArrowDown => {
+            state.pointer_mode = false;
+            if !state.open && desc.mode == SearchBoxMode::DropdownSuggest {
+                state.open = true;
+                ensure_valid_highlight(desc, state);
+                return SearchBoxOutcome {
+                    handled: true,
+                    scroll_into_index: state.highlighted_index,
+                    ..SearchBoxOutcome::default()
+                };
+            }
+            let moved = move_highlight(desc, state, 1, true);
+            if moved {
+                if let Some(idx) = state.highlighted_index {
+                    scroll_index_into_view(desc, state, idx);
+                }
+            }
+            SearchBoxOutcome {
+                handled: moved,
+                scroll_into_index: if moved { state.highlighted_index } else { None },
+                ..SearchBoxOutcome::default()
+            }
+        }
+        SearchBoxKey::ArrowUp => {
+            state.pointer_mode = false;
+            if !state.open && desc.mode == SearchBoxMode::DropdownSuggest {
+                return SearchBoxOutcome::default();
+            }
+            let moved = move_highlight(desc, state, -1, true);
+            if moved {
+                if let Some(idx) = state.highlighted_index {
+                    scroll_index_into_view(desc, state, idx);
+                }
+            }
+            SearchBoxOutcome {
+                handled: moved,
+                scroll_into_index: if moved { state.highlighted_index } else { None },
+                ..SearchBoxOutcome::default()
+            }
+        }
+        SearchBoxKey::PageDown | SearchBoxKey::PageUp => {
+            state.pointer_mode = false;
+            let page_rows = ((desc.max_popup_height / desc.row_height.max(1.0)).floor() as isize).max(1);
+            let delta = if matches!(effective_key, SearchBoxKey::PageDown) {
+                page_rows
+            } else {
+                -page_rows
+            };
+            let moved = move_highlight(desc, state, delta, false);
+            if moved {
+                if let Some(idx) = state.highlighted_index {
+                    scroll_index_into_view(desc, state, idx);
+                }
+            }
+            SearchBoxOutcome {
+                handled: moved,
+                scroll_into_index: if moved { state.highlighted_index } else { None },
+                ..SearchBoxOutcome::default()
+            }
+        }
+        SearchBoxKey::Home | SearchBoxKey::End => {
+            if state.focused && !state.edit.text().is_empty() && !alt {
+                let ti_event = if matches!(effective_key, SearchBoxKey::Home) {
+                    TextInputEvent::Home { extend: shift }
+                } else {
+                    TextInputEvent::End { extend: shift }
+                };
+                let ti_desc = desc.text_input_desc();
+                let text_outcome = reduce_text_input(&ti_desc, &mut state.edit, &ti_event);
+                return SearchBoxOutcome {
+                    handled: text_outcome.changed,
+                    text_outcome,
+                    ..SearchBoxOutcome::default()
+                };
+            }
+            state.pointer_mode = false;
+            let resolved = state.resolve_items(desc);
+            let target = if matches!(effective_key, SearchBoxKey::Home) {
+                resolved.iter().position(|r| r.item.is_selectable())
+            } else {
+                resolved.iter().rposition(|r| r.item.is_selectable())
+            };
+            if let Some(idx) = target {
+                state.highlighted_index = Some(idx);
+                scroll_index_into_view(desc, state, idx);
+                SearchBoxOutcome {
+                    handled: true,
+                    scroll_into_index: Some(idx),
+                    ..SearchBoxOutcome::default()
+                }
+            } else {
+                SearchBoxOutcome::default()
+            }
+        }
+        SearchBoxKey::Enter => {
+            // 严格遵守 ADR-0011：IME 组合态绝不提交搜索。
+            if state.edit.preedit().is_some() {
+                return SearchBoxOutcome::default();
+            }
+            let resolved = state.resolve_items(desc);
+            if let Some(idx) = state.highlighted_index {
+                return submit_at_index(desc, state, idx);
+            }
+            // 单结果快选：无显式高亮但仅有一个可选项时直接提交。
+            let selectable: Vec<usize> = resolved
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.item.is_selectable())
+                .map(|(i, _)| i)
+                .collect();
+            if selectable.len() == 1 {
+                return submit_at_index(desc, state, selectable[0]);
+            }
+            SearchBoxOutcome::default()
+        }
+        SearchBoxKey::Escape => reduce_escape(desc, state),
+        SearchBoxKey::Tab => match desc.completion {
+            CompletionMode::None => SearchBoxOutcome::default(),
+            CompletionMode::TabFill => apply_tab_fill(desc, state),
+            CompletionMode::InlineGhost => apply_inline_ghost(desc, state),
+        },
+        SearchBoxKey::ArrowRight => {
+            if desc.completion == CompletionMode::InlineGhost
+                && state.edit.cursor() == state.edit.text().len()
+                && state.inline_ghost_suffix(desc).is_some()
+            {
+                return apply_inline_ghost(desc, state);
+            }
+            let ti_desc = desc.text_input_desc();
+            let text_outcome = reduce_text_input(
+                &ti_desc,
+                &mut state.edit,
+                &TextInputEvent::MoveRight { extend: shift },
+            );
+            SearchBoxOutcome {
+                handled: text_outcome.changed,
+                text_outcome,
+                ..SearchBoxOutcome::default()
+            }
+        }
+        SearchBoxKey::Delete if shift => {
+            let resolved = state.resolve_items(desc);
+            if let Some(idx) = state.highlighted_index {
+                if let Some(entry) = resolved.get(idx).filter(|r| r.is_history) {
+                    let id = entry.item.id.clone();
+                    if state.delete_history_item(&id) {
+                        ensure_valid_highlight(desc, state);
+                        return SearchBoxOutcome {
+                            handled: true,
+                            history_deleted: Some(id),
+                            ..SearchBoxOutcome::default()
+                        };
+                    }
+                }
+            }
+            SearchBoxOutcome::default()
+        }
+        SearchBoxKey::Delete => {
+            let ti_desc = desc.text_input_desc();
+            let text_outcome = reduce_text_input(&ti_desc, &mut state.edit, &TextInputEvent::Delete);
+            if text_outcome.changed {
+                on_query_mutated(desc, state);
+            }
+            SearchBoxOutcome {
+                handled: text_outcome.changed,
+                query_changed: text_outcome.changed,
+                text_outcome,
+                ..SearchBoxOutcome::default()
+            }
+        }
+        SearchBoxKey::Char(_) => SearchBoxOutcome::default(),
+    }
+}
+
+fn reduce_escape(desc: &SearchBoxDesc, state: &mut SearchBoxState) -> SearchBoxOutcome {
+    if !state.focused && !state.open && state.query().is_empty() && !state.is_composing() {
+        return SearchBoxOutcome::default();
+    }
+    // 四段式 Escape：① IME 组合态 -> 取消组合。
+    if state.edit.cancel_composition() {
+        return SearchBoxOutcome {
+            handled: true,
+            escape_stage: Some(SearchBoxEscapeStage::ImeCancel),
+            ..SearchBoxOutcome::default()
+        };
+    }
+    // ② 查询非空 -> 清空查询并保持焦点。
+    if !state.edit.text().is_empty() {
+        state.edit.set_text("");
+        state.query_seq = state.query_seq.saturating_add(1);
+        state.cache.invalidate();
+        state.scroll_offset_y = 0.0;
+        let resolved = state.resolve_items(desc);
+        state.highlighted_index = resolved.iter().position(|r| r.item.is_selectable());
+        return SearchBoxOutcome {
+            handled: true,
+            query_changed: true,
+            escape_stage: Some(SearchBoxEscapeStage::QueryCleared),
+            ..SearchBoxOutcome::default()
+        };
+    }
+    // ③ 下拉面板仍展开 -> 收起下拉。
+    if state.open {
+        state.open = false;
+        return SearchBoxOutcome {
+            handled: true,
+            escape_stage: Some(SearchBoxEscapeStage::DropdownClosed),
+            ..SearchBoxOutcome::default()
+        };
+    }
+    // ④ 已收起 -> 失焦并折叠 AutoHidden。
+    let was_active = state.focused || state.search_bar_expanded;
+    state.focused = false;
+    if desc.visibility == SearchVisibility::AutoHidden {
+        state.search_bar_expanded = false;
+    }
+    SearchBoxOutcome {
+        handled: was_active,
+        escape_stage: Some(SearchBoxEscapeStage::Blurred),
+        ..SearchBoxOutcome::default()
+    }
+}
+
+
+fn scroll_index_into_view(desc: &SearchBoxDesc, state: &mut SearchBoxState, idx: usize) {
+    let row_h = desc.row_height.max(1.0);
+    let list_h = (desc.max_popup_height - SEARCH_BOX_POPUP_PADDING * 2.0).max(row_h);
+    let item_top = idx as f32 * row_h;
+    let item_bottom = item_top + row_h;
+    if item_top < state.scroll_offset_y {
+        state.scroll_offset_y = item_top;
+    } else if item_bottom > state.scroll_offset_y + list_h {
+        state.scroll_offset_y = (item_bottom - list_h).max(0.0);
+    }
+}
+
+fn move_highlight(
+    desc: &SearchBoxDesc,
+    state: &mut SearchBoxState,
+    delta: isize,
+    wrap: bool,
+) -> bool {
+    let resolved = state.resolve_items(desc);
+    let selectable: Vec<usize> = resolved
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.item.is_selectable())
+        .map(|(i, _)| i)
+        .collect();
+    if selectable.is_empty() {
+        state.highlighted_index = None;
+        return false;
+    }
+
+    let current_pos = state
+        .highlighted_index
+        .and_then(|idx| selectable.iter().position(|&cand| cand == idx));
+
+    let next_pos = match current_pos {
+        None => {
+            if delta >= 0 {
+                0
+            } else {
+                selectable.len() - 1
+            }
+        }
+        Some(pos) => {
+            let count = selectable.len() as isize;
+            let raw = pos as isize + delta;
+            if wrap {
+                raw.rem_euclid(count) as usize
+            } else {
+                raw.clamp(0, count - 1) as usize
+            }
+        }
+    };
+
+    let target = selectable[next_pos];
+    state.highlighted_index = Some(target);
+    true
+}
+
+fn submit_at_index(
+    desc: &SearchBoxDesc,
+    state: &mut SearchBoxState,
+    index: usize,
+) -> SearchBoxOutcome {
+    let resolved = state.resolve_items(desc);
+    let Some(entry) = resolved.get(index) else {
+        return SearchBoxOutcome::default();
+    };
+    if !entry.item.is_selectable() {
+        return SearchBoxOutcome::default();
+    }
+
+    if entry.item.kind == SearchItemKind::CustomAdd {
+        let custom_text = state.edit.text().trim().to_owned();
+        if desc.record_history && !custom_text.is_empty() {
+            state.push_history(custom_text.clone(), custom_text.clone());
+        }
+        state.open = false;
+        return SearchBoxOutcome {
+            handled: true,
+            custom_submitted: Some(custom_text),
+            ..SearchBoxOutcome::default()
+        };
+    }
+
+    let id = entry.item.id.clone();
+    let title = entry.item.title.clone();
+    state.toggle_selected(&id, desc.selection_mode);
+    if desc.record_history {
+        let query_to_record = if state.edit.text().trim().is_empty() {
+            title.clone()
+        } else {
+            state.edit.text().trim().to_owned()
+        };
+        state.push_history(query_to_record, title);
+    }
+    if desc.selection_mode == SearchSelectionMode::Single {
+        state.open = false;
+    }
+    SearchBoxOutcome {
+        handled: true,
+        submitted: Some(id),
+        ..SearchBoxOutcome::default()
+    }
+}
+
+fn apply_tab_fill(desc: &SearchBoxDesc, state: &mut SearchBoxState) -> SearchBoxOutcome {
+    let resolved = state.resolve_items(desc);
+    let Some(idx) = state.highlighted_index else {
+        return SearchBoxOutcome::default();
+    };
+    let Some(entry) = resolved.get(idx) else {
+        return SearchBoxOutcome::default();
+    };
+    if !entry.item.is_selectable() || entry.item.kind == SearchItemKind::CustomAdd {
+        return SearchBoxOutcome::default();
+    }
+    state.edit.set_text(entry.item.title.clone());
+    on_query_mutated(desc, state);
+    SearchBoxOutcome {
+        handled: true,
+        query_changed: true,
+        ..SearchBoxOutcome::default()
+    }
+}
+
+fn apply_inline_ghost(desc: &SearchBoxDesc, state: &mut SearchBoxState) -> SearchBoxOutcome {
+    let Some(suffix) = state.inline_ghost_suffix(desc) else {
+        return SearchBoxOutcome::default();
+    };
+    let mut completed = state.edit.text().to_owned();
+    completed.push_str(&suffix);
+    state.edit.set_text(completed);
+    on_query_mutated(desc, state);
+    SearchBoxOutcome {
+        handled: true,
+        query_changed: true,
+        ..SearchBoxOutcome::default()
+    }
+}
+
+/// 发射搜索框所需的已塑形文本视觉数据（由调用方文本引擎填充，默认全空）。
+#[derive(Clone, Debug, Default)]
+pub struct SearchBoxVisual<'a> {
+    /// 主输入框文本布局（含光标、选区与 IME 预编辑）。
+    pub text_visual: TextInputVisual,
+    /// 主输入框字形。
+    pub input_glyphs: &'a [GlyphQuad],
+    /// `InlineGhost` 模式下的半透明补全后缀字形。
+    pub ghost_glyphs: &'a [GlyphQuad],
+    /// 右侧快捷键徽章字形。
+    pub shortcut_glyphs: &'a [GlyphQuad],
+    /// 校验告警条字形。
+    pub validation_glyphs: &'a [GlyphQuad],
+    /// 列表行标题彩色字形切片（与可见切片对齐，可选）。
+    pub row_colored_glyphs: &'a [Vec<ColoredGlyphQuad>],
+    /// 列表行标题高亮底色装饰（可选）。
+    pub row_decorations: &'a [Vec<SpanDecoration>],
+}
+
+/// 生成清空按钮子控制节点 ID。
+#[must_use]
+pub const fn search_box_clear_node(node: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5342_0001
+}
+
+/// 生成下拉列表滚动容器节点 ID。
+#[must_use]
+pub const fn search_box_scroll_node(node: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5342_0002
+}
+
+/// 生成下拉浮层唯一键。
+#[must_use]
+pub const fn search_box_overlay_key(node: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5342_0003
+}
+
+/// 生成下拉列表行子控制节点 ID。
+#[must_use]
+pub const fn search_box_row_node(node: u64, row_index: usize) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x5342_1000 + row_index as u64)
+}
+
+/// 生成历史单条删除按钮子控制节点 ID。
+#[must_use]
+pub const fn search_box_history_delete_node(node: u64, row_index: usize) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x5342_2000 + row_index as u64)
+}
+
+/// 为命中行标题构建 [`RichTextLineDesc`]（复用 [`build_highlight_spans`] 语义主色高亮）。
+#[must_use]
+pub fn build_search_row_rich_text(
+    rect: Rect,
+    resolved: &ResolvedSearchItem,
+    font_size: f32,
+    z: u16,
+) -> RichTextLineDesc {
+    let base_style = TextStyle::sized(font_size);
+    let spans: Vec<TextSpan> = build_highlight_spans(
+        &resolved.item.title,
+        &resolved.title_char_ranges,
+        base_style.clone(),
+        Token::TEXT_PRIMARY,
+        Token::PRIMARY,
+        Some(Token::PRIMARY_SOFT),
+    );
+    RichTextLineDesc::new(rect, resolved.item.title.clone(), spans)
+        .with_base_style(base_style)
+        .with_z(z)
+}
+
+/// 发射完整搜索框（顶栏输入区、折叠按钮、幽灵补全、校验告警条与视口虚拟化下拉浮层）。
+#[must_use]
+pub fn emit_search_box(
+    node: u64,
+    desc: &SearchBoxDesc,
+    state: &mut SearchBoxState,
+    control: ControlState,
+    viewport: Rect,
+    visual: &SearchBoxVisual<'_>,
+) -> WidgetOutput {
+    let collapsed = desc.is_collapsed_width() && !state.search_bar_expanded;
+    let auto_hidden_collapsed = desc.visibility == SearchVisibility::AutoHidden
+        && !state.search_bar_expanded
+        && !state.focused
+        && state.edit.text().is_empty();
+
+    if collapsed || auto_hidden_collapsed {
+        let icon_desc = IconButtonDesc::new(ShellIcon::Search, desc.label.clone())
+            .with_rect(desc.rect)
+            .radius(SEARCH_BOX_RADIUS);
+        let mut out = emit_icon_button(node, &icon_desc, control);
+        let mut a11y = A11yNode::new(Role::ComboBox, desc.label.clone(), desc.rect)
+            .clickable()
+            .disabled(control.disabled);
+        a11y.expanded = Some(false);
+        out.a11y = Some(a11y);
+        return out;
+    }
+
+    let ti_desc = desc.text_input_desc();
+    let mut input_glyphs = visual.input_glyphs.to_vec();
+    let mut out = emit_text_input(
+        node,
+        &ti_desc,
+        control,
+        &state.edit,
+        &visual.text_visual,
+        &mut input_glyphs,
+    );
+
+    // 将主无障碍角色升级为 Role::ComboBox 并附带展开状态。
+    let mut combo_a11y = A11yNode::new(Role::ComboBox, desc.label.clone(), desc.rect)
+        .clickable()
+        .disabled(control.disabled);
+    combo_a11y.value = state.edit.text().to_owned();
+    combo_a11y.expanded = Some(state.open);
+    out.a11y = Some(combo_a11y);
+
+    // 左侧放大镜矢量图标。
+    let search_icon_rect = Rect::new(
+        desc.rect.origin.x + 6.0,
+        desc.rect.origin.y + (desc.rect.height() - 16.0) * 0.5,
+        16.0,
+        16.0,
+    );
+    emit_shell_icon_primitives(
+        ShellIcon::Search,
+        search_icon_rect,
+        if control.disabled {
+            Token::TEXT_DISABLED
+        } else {
+            Token::TEXT_SECONDARY
+        },
+        Token::CONTROL_FILL,
+        desc.z.saturating_add(1),
+        &mut out.primitives,
+        &mut out.payloads,
+    );
+
+    // InlineGhost 幽灵后缀字形。
+    if desc.completion == CompletionMode::InlineGhost && !visual.ghost_glyphs.is_empty() {
+        emit_glyphs(
+            visual.ghost_glyphs,
+            Token::TEXT_SECONDARY,
+            desc.z.saturating_add(1),
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+    }
+
+    // 非空查询时渲染右侧清空按钮（ShellIcon::Close）。
+    if !state.edit.text().is_empty() && !control.disabled {
+        let clear_rect = desc.clear_button_rect();
+        let clear_key = search_box_clear_node(node);
+        emit_shell_icon_primitives(
+            ShellIcon::Close,
+            clear_rect.inflate(-4.0),
+            Token::TEXT_SECONDARY,
+            Token::CONTROL_FILL,
+            desc.z.saturating_add(2),
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+        out.with_sub_control(
+            clear_key,
+            HitRegion::new(clear_key, CONTROL_LAYER, u32::from(desc.z) + 2, clear_rect)
+                .with_shape(Shape::Rounded {
+                    radii: [SEARCH_BOX_RADIUS; 4],
+                })
+                .with_cursor(CursorKind::Pointer),
+            A11yNode::new(Role::Button, "Clear search", clear_rect).clickable(),
+            true,
+        );
+    } else if let Some(badge) = desc.shortcut_badge.as_deref() {
+        // 查询为空且配置了快捷键徽章时在右侧渲染 KbdDesc。
+        let kbd_size = KbdSize::Sm;
+        let kbd_w = kbd_size.measure_key_width(badge);
+        let kbd_h = kbd_size.height();
+        let kbd_rect = Rect::new(
+            (desc.rect.max().x - kbd_w - 6.0).max(desc.rect.origin.x + ICON_SLOT_WIDTH),
+            desc.rect.origin.y + (desc.rect.height() - kbd_h) * 0.5,
+            kbd_w,
+            kbd_h,
+        );
+        let kbd_desc = KbdDesc::new(kbd_rect, badge).with_size(kbd_size);
+        let kbd_out = emit_kbd(node, &kbd_desc, control, visual.shortcut_glyphs);
+        out.extend(kbd_out);
+    }
+
+    // 实时校验告警条。
+    if let Some(err_msg) = desc.validation_error.as_deref() {
+        let banner_rect = desc.validation_banner_rect();
+        out.primitives.push(outlined(
+            banner_rect,
+            SEARCH_BOX_RADIUS,
+            Token::ERROR_SOFT,
+            Token::ERROR,
+            1.0,
+            0.0,
+            desc.z.saturating_add(1),
+        ));
+        if !visual.validation_glyphs.is_empty() {
+            emit_glyphs(
+                visual.validation_glyphs,
+                Token::ERROR,
+                desc.z.saturating_add(2),
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+        }
+        let alert_key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5342_0004;
+        out.sub_a11y
+            .push((alert_key, A11yNode::new(Role::Alert, err_msg, banner_rect)));
+    }
+
+    // 仅 DropdownSuggest 且展开时发射锚定浮层。
+    if desc.mode == SearchBoxMode::DropdownSuggest && state.open && !control.disabled {
+        emit_dropdown_overlay(node, desc, state, viewport, visual, &mut out);
+    }
+
+    out
+}
+
+fn emit_dropdown_overlay(
+    node: u64,
+    desc: &SearchBoxDesc,
+    state: &mut SearchBoxState,
+    viewport: Rect,
+    visual: &SearchBoxVisual<'_>,
+    out: &mut WidgetOutput,
+) {
+    let resolved = state.resolve_items(desc);
+    let row_h = desc.row_height.max(1.0);
+    let total_content_height = resolved.len() as f32 * row_h;
+    let natural_popup_height =
+        (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0).max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0);
+    let popup_height = natural_popup_height.min(desc.max_popup_height.max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0));
+    let popup_width = desc.rect.width().max(desc.min_popup_width);
+
+    let placed: PlacedPopup = place_anchored_popup(
+        desc.rect,
+        Vec2::new(popup_width, popup_height),
+        viewport,
+        Placement::BottomStart,
+    );
+    let popup_rect = placed.rect;
+
+    let overlay_key = search_box_overlay_key(node);
+    let mut overlay = OverlaySurface::popover(overlay_key, popup_rect);
+
+    // 浮层底板与描边（圆角 8.0）。
+    overlay.primitives.push(surface(
+        popup_rect,
+        SEARCH_BOX_POPUP_RADIUS,
+        Token::OVERLAY_BG,
+        0,
+    ));
+    overlay.primitives.push(outlined(
+        popup_rect,
+        SEARCH_BOX_POPUP_RADIUS,
+        Token::NONE,
+        Token::CARD_BORDER,
+        1.0,
+        0.0,
+        0,
+    ));
+
+    let list_viewport = Rect::new(
+        popup_rect.origin.x + SEARCH_BOX_POPUP_PADDING,
+        popup_rect.origin.y + SEARCH_BOX_POPUP_PADDING,
+        (popup_rect.width() - SEARCH_BOX_POPUP_PADDING * 2.0).max(0.0),
+        (popup_rect.height() - SEARCH_BOX_POPUP_PADDING * 2.0).max(0.0),
+    );
+
+    // 显式声明 ScrollPersistence::Ephemeral，满足 ADR-0062 与 Non-Necessary-No-Scrollbar。
+    let scroll_area = ScrollableArea::vertical(
+        search_box_scroll_node(node),
+        list_viewport,
+        total_content_height,
+        ScrollPersistence::Ephemeral,
+    );
+    out.scroll_areas.push(scroll_area);
+
+    // 视口切片虚拟化：仅发射可见窗口内的行图元与热区。
+    let max_scroll = (total_content_height - list_viewport.height()).max(0.0);
+    let scroll_y = state.scroll_offset_y.clamp(0.0, max_scroll);
+    state.scroll_offset_y = scroll_y;
+
+    let first_visible = (scroll_y / row_h).floor().max(0.0) as usize;
+    let visible_slots = ((list_viewport.height() / row_h).ceil().max(0.0) as usize).saturating_add(1);
+    let last_visible = first_visible.saturating_add(visible_slots).min(resolved.len());
+
+    for (rel_idx, entry) in resolved[first_visible..last_visible].iter().enumerate() {
+        let idx = first_visible + rel_idx;
+        let y = list_viewport.origin.y + idx as f32 * row_h - scroll_y;
+        let row_rect = Rect::new(list_viewport.origin.x, y, list_viewport.width(), row_h);
+
+        match entry.item.kind {
+            SearchItemKind::Separator => {
+                let div_rect = Rect::new(
+                    row_rect.origin.x + 8.0,
+                    row_rect.center().y - 0.5,
+                    (row_rect.width() - 16.0).max(0.0),
+                    1.0,
+                );
+                overlay
+                    .primitives
+                    .push(surface(div_rect, 0.0, Token::DIVIDER, 1));
+                continue;
+            }
+            SearchItemKind::GroupHeader => {
+                overlay
+                    .primitives
+                    .push(surface(row_rect, 0.0, Token::NONE, 1));
+                let row_key = search_box_row_node(node, idx);
+                overlay
+                    .a11y
+                    .push((row_key, A11yNode::static_text(entry.item.title.clone(), row_rect)));
+                continue;
+            }
+            SearchItemKind::Normal | SearchItemKind::CustomAdd => {}
+        }
+
+        let is_highlighted = state.highlighted_index == Some(idx);
+        let row_fill = if is_highlighted {
+            Token::NAV_SELECTED
+        } else {
+            Token::NONE
+        };
+        overlay
+            .primitives
+            .push(surface(row_rect, SEARCH_BOX_RADIUS, row_fill, 1));
+
+        let mut text_left = row_rect.origin.x + 8.0;
+        if desc.selection_mode == SearchSelectionMode::Multiple
+            && entry.item.kind == SearchItemKind::Normal
+        {
+            let selected = state.is_selected(&entry.item.id);
+            let cb_rect = Rect::new(
+                text_left,
+                row_rect.origin.y + (row_h - CHECKBOX_SIZE) * 0.5,
+                CHECKBOX_SIZE,
+                CHECKBOX_SIZE,
+            );
+            overlay.primitives.push(outlined(
+                cb_rect,
+                SEARCH_BOX_RADIUS,
+                if selected {
+                    Token::PRIMARY
+                } else {
+                    Token::NONE
+                },
+                if selected {
+                    Token::PRIMARY
+                } else {
+                    Token::CONTROL_STROKE
+                },
+                1.0,
+                0.0,
+                2,
+            ));
+            if selected {
+                emit_shell_icon_primitives(
+                    ShellIcon::Check,
+                    cb_rect.inflate(-2.0),
+                    Token::ON_PRIMARY,
+                    Token::PRIMARY,
+                    3,
+                    &mut overlay.primitives,
+                    &mut overlay.payloads,
+                );
+            }
+            text_left += CHECKBOX_SIZE + 8.0;
+        }
+
+        if let Some(icon) = entry.item.leading_icon {
+            let icon_rect = Rect::new(
+                text_left,
+                row_rect.origin.y + (row_h - 16.0) * 0.5,
+                16.0,
+                16.0,
+            );
+            emit_shell_icon_primitives(
+                icon,
+                icon_rect,
+                if entry.item.disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                Token::OVERLAY_BG,
+                2,
+                &mut overlay.primitives,
+                &mut overlay.payloads,
+            );
+            text_left += 22.0;
+        }
+
+        let text_rect = Rect::new(
+            text_left,
+            row_rect.origin.y,
+            (row_rect.max().x - text_left - if entry.is_history { 28.0 } else { 8.0 }).max(0.0),
+            row_h,
+        );
+        let rich_desc = build_search_row_rich_text(text_rect, entry, desc.font_size, 2);
+        let slice_offset = idx.saturating_sub(first_visible);
+        let colored_quads = visual
+            .row_colored_glyphs
+            .get(slice_offset)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let decorations = visual
+            .row_decorations
+            .get(slice_offset)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if !colored_quads.is_empty() || !decorations.is_empty() {
+            let row_key = search_box_row_node(node, idx);
+            let rich_out = crate::rich_text_line::emit_rich_text_line(
+                row_key,
+                &rich_desc,
+                colored_quads,
+                decorations,
+                ControlState {
+                    disabled: entry.item.disabled,
+                    ..ControlState::default()
+                },
+            );
+            overlay.primitives.extend(rich_out.primitives);
+            overlay.payloads.extend(rich_out.payloads);
+        }
+
+        let row_key = search_box_row_node(node, idx);
+        let mut row_a11y = A11yNode::new(Role::ListItem, entry.item.title.clone(), row_rect)
+            .clickable()
+            .disabled(entry.item.disabled);
+        row_a11y.selected = state.is_selected(&entry.item.id);
+        overlay.with_sub_control(
+            row_key,
+            HitRegion::new(row_key, CONTROL_LAYER, 1, row_rect)
+                .with_shape(Shape::Rounded {
+                    radii: [SEARCH_BOX_RADIUS; 4],
+                })
+                .with_cursor(if entry.item.disabled {
+                    CursorKind::Default
+                } else {
+                    CursorKind::Pointer
+                }),
+            row_a11y,
+            !entry.item.disabled,
+        );
+
+        if entry.is_history {
+            let del_rect = Rect::new(
+                (row_rect.max().x - 24.0).max(row_rect.origin.x),
+                row_rect.origin.y + (row_h - 20.0) * 0.5,
+                20.0,
+                20.0,
+            );
+            let del_key = search_box_history_delete_node(node, idx);
+            emit_shell_icon_primitives(
+                ShellIcon::Close,
+                del_rect.inflate(-3.0),
+                Token::TEXT_SECONDARY,
+                Token::OVERLAY_BG,
+                3,
+                &mut overlay.primitives,
+                &mut overlay.payloads,
+            );
+            overlay.with_sub_control(
+                del_key,
+                HitRegion::new(del_key, CONTROL_LAYER, 3, del_rect)
+                    .with_shape(Shape::Rounded {
+                        radii: [SEARCH_BOX_RADIUS; 4],
+                    })
+                    .with_cursor(CursorKind::Pointer),
+                A11yNode::new(Role::Button, "Delete history item", del_rect).clickable(),
+                true,
+            );
+        }
+    }
+
+    let mut list_a11y = A11yNode::new(Role::ListBox, desc.label.clone(), popup_rect);
+    list_a11y.expanded = Some(true);
+    overlay.a11y.push((overlay_key, list_a11y));
+    out.overlays.push(overlay);
+}

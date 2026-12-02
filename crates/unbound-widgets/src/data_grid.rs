@@ -5,12 +5,16 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
+use unbound_text::search::{SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::table::ColumnSpec;
+use crate::text_input::{
+    reduce_text_input, TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome,
+};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 const GRID_COLS: usize = 3;
@@ -68,6 +72,118 @@ impl DataGridState {
             self.active_cell.1,
             core::mem::take(&mut self.edit_buffer),
         ))
+    }
+
+    /// 使用 [`TextEditState`] 启动单元格行内编辑（支持完整 IME 组合区间与撤销栈）。
+    pub fn begin_edit_with_text_state(
+        &mut self,
+        row: usize,
+        col: usize,
+        text_state: &mut TextEditState,
+        initial: impl Into<String>,
+    ) {
+        let initial = initial.into();
+        self.begin_edit(row, col, initial.clone());
+        *text_state = TextEditState::with_text(initial);
+    }
+
+    /// 将 [`TextEditState`] 的编辑结果同步回 `edit_buffer` 并提交单元格编辑。
+    pub fn commit_edit_with_text_state(
+        &mut self,
+        text_state: &mut TextEditState,
+    ) -> Option<(usize, usize, String)> {
+        if !self.editing {
+            return None;
+        }
+        self.edit_buffer = text_state.text().to_owned();
+        *text_state = TextEditState::new();
+        self.commit_edit()
+    }
+
+    /// 使用 [`SearchMatcher`] 跳转到下一个匹配的单元格，返回命中详情。
+    pub fn find_next_cell(
+        &mut self,
+        desc: &DataGridDesc,
+        query: &str,
+        matcher: &SearchMatcher,
+    ) -> Option<DataGridCellMatch> {
+        let hits = desc.find_cells(query, matcher);
+        if hits.is_empty() {
+            return None;
+        }
+        let next = hits
+            .iter()
+            .find(|h| (h.row, h.col) > self.active_cell)
+            .or_else(|| hits.first())?
+            .clone();
+        self.select_cell(next.row, next.col);
+        Some(next)
+    }
+
+    /// 使用 [`SearchMatcher`] 跳转到上一个匹配的单元格，返回命中详情。
+    pub fn find_prev_cell(
+        &mut self,
+        desc: &DataGridDesc,
+        query: &str,
+        matcher: &SearchMatcher,
+    ) -> Option<DataGridCellMatch> {
+        let hits = desc.find_cells(query, matcher);
+        if hits.is_empty() {
+            return None;
+        }
+        let prev = hits
+            .iter()
+            .rfind(|h| (h.row, h.col) < self.active_cell)
+            .or_else(|| hits.last())?
+            .clone();
+        self.select_cell(prev.row, prev.col);
+        Some(prev)
+    }
+}
+
+/// 单元格内容检索命中详情。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataGridCellMatch {
+    /// 逻辑行索引（已加上 `row_offset`）。
+    pub row: usize,
+    /// 列索引。
+    pub col: usize,
+    /// 单元格文本内容。
+    pub text: String,
+    /// [`SearchMatcher`] 匹配结果（含高亮字符区间）。
+    pub outcome: SearchOutcome,
+}
+
+/// 收口 `DataGrid` 行内编辑与单元格查找的 [`TextEditState`] 会话适配器。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DataGridEditor {
+    /// 单元格行内编辑器状态（含 IME 组合态与撤销栈）。
+    pub edit: TextEditState,
+    /// 单元格查找输入框状态。
+    pub find_edit: TextEditState,
+}
+
+impl DataGridEditor {
+    /// 创建编辑器会话。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 将输入事件路由到当前激活单元格的 [`TextEditState`]，并同步更新 `state.edit_buffer`。
+    pub fn reduce_cell_input(
+        &mut self,
+        desc: &DataGridDesc,
+        state: &mut DataGridState,
+        event: &TextInputEvent,
+    ) -> TextInputOutcome {
+        let cell_rect = desc.cell_rect(state.active_cell.0, state.active_cell.1);
+        let input_desc = TextInputDesc::new(cell_rect);
+        let outcome = reduce_text_input(&input_desc, &mut self.edit, event);
+        if outcome.changed {
+            state.edit_buffer = self.edit.text().to_owned();
+        }
+        outcome
     }
 }
 
@@ -146,6 +262,28 @@ impl DataGridDesc {
         } else {
             self.columns.len()
         }
+    }
+
+    /// 使用 [`SearchMatcher`] 在当前单元格矩阵中检索匹配单元格（按行优先顺序）。
+    #[must_use]
+    pub fn find_cells(&self, query: &str, matcher: &SearchMatcher) -> Vec<DataGridCellMatch> {
+        if query.trim().is_empty() {
+            return Vec::new();
+        }
+        let mut hits = Vec::new();
+        for (r, row) in self.cells.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                if let Some(outcome) = matcher.match_text(cell, query) {
+                    hits.push(DataGridCellMatch {
+                        row: r + self.row_offset,
+                        col: c,
+                        text: cell.clone(),
+                        outcome,
+                    });
+                }
+            }
+        }
+        hits
     }
 
     /// 可见行数。
@@ -454,4 +592,38 @@ pub fn emit_data_grid(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use unbound_math::Rect;
+    use unbound_text::search::SearchMatcher;
+
+    use crate::data_grid::{DataGridDesc, DataGridEditor, DataGridState};
+    use crate::text_input::TextInputEvent;
+
+    #[test]
+    fn data_grid_text_edit_state_and_cell_search_work_together() {
+        let desc = DataGridDesc::new(Rect::new(0.0, 0.0, 300.0, 120.0), (0, 0), false)
+            .with_cells(vec![
+                vec!["Alpha".into(), "Beta".into()],
+                vec!["Gamma".into(), "Delta".into()],
+            ]);
+        let mut state = DataGridState::default();
+        let mut editor = DataGridEditor::new();
+        state.begin_edit_with_text_state(0, 1, &mut editor.edit, "Be");
+        let outcome = editor.reduce_cell_input(&desc, &mut state, &TextInputEvent::Insert("ta2".into()));
+        assert!(outcome.changed);
+        assert_eq!(state.edit_buffer, "Beta2");
+
+        let committed = state.commit_edit_with_text_state(&mut editor.edit);
+        assert_eq!(committed, Some((0, 1, "Beta2".into())));
+
+        let matcher = SearchMatcher::new();
+        let hit = state
+            .find_next_cell(&desc, "del", &matcher)
+            .expect("should find Delta");
+        assert_eq!((hit.row, hit.col), (1, 1));
+        assert_eq!(state.active_cell, (1, 1));
+    }
 }

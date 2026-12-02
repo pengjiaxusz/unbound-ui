@@ -31,8 +31,9 @@ use crate::shell::{
     ClipboardRequest, GalleryApp, Interaction, CONTENT_SCROLL_AREA_ID, LIST_SCROLL_AREA_IDS,
     NAV_VIEW_NODE, PARITY_LIST_SCROLL_AREA_ID,
 };
+use crate::target::{self, Target};
+use unbound_widgets::search_box_scroll_node;
 use crate::state::ThemeMode;
-use crate::target;
 
 /// 由 [`unbound_app::AppRuntime`] 驱动的 showcase 外壳。
 ///
@@ -75,6 +76,7 @@ impl Application for GalleryApp {
         let prev_nav = self.nav_view.scroll_offset;
         let prev_lists = self.state.demo.list_scroll;
         let prev_parity = self.state.parity_inspector.list_scroll;
+        let prev_search_scroll = self.state.search.scroll_offset_y;
         match event {
             AppEvent::PointerMove { pos, .. } => {
                 self.pointer_move(pos);
@@ -265,6 +267,12 @@ impl Application for GalleryApp {
                 Vec2::new(0.0, self.state.parity_inspector.list_scroll),
             );
         }
+        if (self.state.search.scroll_offset_y - prev_search_scroll).abs() > 0.01 {
+            ctx.scroll_to(
+                search_box_scroll_node(target::id(Target::Search)),
+                Vec2::new(0.0, self.state.search.scroll_offset_y),
+            );
+        }
         // 外壳会绘制被请求的每一帧；`view` 根据交互快照决定是否需要重建场景。
         //
         EventOutcome::new(DirtyFlags::LAYOUT)
@@ -328,6 +336,13 @@ impl Application for GalleryApp {
         let rt_parity = view.scroll_offset(PARITY_LIST_SCROLL_AREA_ID).y;
         if (rt_parity - self.state.parity_inspector.list_scroll).abs() > 0.01 {
             self.state.parity_inspector.list_scroll = rt_parity;
+            scroll_synced = true;
+        }
+        let rt_search = view
+            .scroll_offset(search_box_scroll_node(target::id(Target::Search)))
+            .y;
+        if (rt_search - self.state.search.scroll_offset_y).abs() > 0.01 {
+            self.state.search.scroll_offset_y = rt_search;
             scroll_synced = true;
         }
         if scroll_synced {

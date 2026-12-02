@@ -5,10 +5,13 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
+use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{curve_stroke, focus_ring, glyphs, outlined, surface};
+use crate::search_box::SearchBoxState;
+use crate::text_input::TextEditState;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -51,13 +54,44 @@ impl CascaderOption {
     }
 }
 
+/// 级联选择器展平后的单条完整路径结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CascaderFlatPath {
+    /// 从根到叶子的值路径（选中后直接回填到 `CascaderState::path`）。
+    pub values: Vec<String>,
+    /// 从根到叶子的展示标签路径。
+    pub labels: Vec<String>,
+    /// 拼接后的展示路径字符串（例如 `"Region / Province / City"`）。
+    pub display_path: String,
+    /// [`SearchMatcher`] 匹配得分（未过滤时为 `0`）。
+    pub score: u32,
+    /// 高亮字符半开区间 `[start_char, end_char)` 列表。
+    pub char_ranges: Vec<(usize, usize)>,
+}
+
 /// [`CascaderDesc`] 的交互状态。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CascaderState {
     /// 跨层级选中的值路径。
     pub path: Vec<String>,
     /// 多列弹出面板是否展开。
     pub open: bool,
+    /// 全局路径搜索模式下复用的搜索框状态。
+    pub search: SearchBoxState,
+}
+
+impl CascaderState {
+    /// 更新全局路径搜索查询词。
+    pub fn set_search_query(&mut self, query: impl Into<String>) {
+        self.search.edit = TextEditState::with_text(query);
+    }
+
+    /// 选中展平路径条目，回填完整值路径并收起面板、清空搜索词。
+    pub fn select_flat_path(&mut self, flat: &CascaderFlatPath) {
+        self.path = flat.values.clone();
+        self.open = false;
+        self.search.edit = TextEditState::new();
+    }
 }
 
 /// [`Cascader`] 描述符。
@@ -69,6 +103,8 @@ pub struct CascaderDesc {
     pub options: Vec<CascaderOption>,
     /// 当前选中路径。
     pub path: Vec<String>,
+    /// 是否启用全局路径搜索模式（默认 `false`）。
+    pub searchable: bool,
     /// 无障碍标签。
     pub label: String,
     /// 基础 z-index。
@@ -83,10 +119,91 @@ impl CascaderDesc {
             rect,
             options,
             path,
+            searchable: false,
             label: "Cascader".to_owned(),
             z: 600,
         }
     }
+
+    /// 开启或关闭全局路径搜索模式。
+    #[must_use]
+    pub const fn with_searchable(mut self, searchable: bool) -> Self {
+        self.searchable = searchable;
+        self
+    }
+
+    /// 将多级 [`CascaderOption`] 展平为完整叶子路径列表。
+    #[must_use]
+    pub fn flatten_paths(&self) -> Vec<CascaderFlatPath> {
+        let mut out = Vec::new();
+        let mut values = Vec::new();
+        let mut labels = Vec::new();
+        for opt in &self.options {
+            flatten_option(opt, &mut values, &mut labels, &mut out);
+        }
+        out
+    }
+
+    /// 在全局路径搜索模式下使用 [`SearchMatcher`] 过滤并排序展平路径。
+    #[must_use]
+    pub fn search_paths(&self, query: &str) -> Vec<CascaderFlatPath> {
+        self.search_paths_with_config(query, SearchConfig::new())
+    }
+
+    /// 使用指定 [`SearchConfig`] 搜索展平路径。
+    #[must_use]
+    pub fn search_paths_with_config(
+        &self,
+        query: &str,
+        config: SearchConfig,
+    ) -> Vec<CascaderFlatPath> {
+        let all = self.flatten_paths();
+        if !self.searchable || query.trim().is_empty() {
+            return all;
+        }
+        let matcher = SearchMatcher::with_config(config);
+        let mut matched: Vec<CascaderFlatPath> = all
+            .into_iter()
+            .filter_map(|mut item| {
+                matcher.match_text(&item.display_path, query).map(|outcome| {
+                    item.score = outcome.score;
+                    item.char_ranges = outcome
+                        .field_matches
+                        .first()
+                        .map(|fm| fm.char_ranges.clone())
+                        .unwrap_or_default();
+                    item
+                })
+            })
+            .collect();
+        matched.sort_by_key(|item| std::cmp::Reverse(item.score));
+        matched
+    }
+}
+
+fn flatten_option(
+    opt: &CascaderOption,
+    values: &mut Vec<String>,
+    labels: &mut Vec<String>,
+    out: &mut Vec<CascaderFlatPath>,
+) {
+    values.push(opt.value.clone());
+    labels.push(opt.label.clone());
+    if opt.children.is_empty() {
+        out.push(CascaderFlatPath {
+            values: values.clone(),
+            labels: labels.clone(),
+            display_path: labels.join(" / "),
+            score: 0,
+            char_ranges: Vec::new(),
+        });
+    } else {
+        for child in &opt.children {
+            flatten_option(child, values, labels, out);
+        }
+    }
+    values.pop();
+    labels.pop();
 }
 
 /// 级联选择器面包屑层级胶囊（`0..3`）的确定性子节点 ID。
@@ -238,4 +355,40 @@ pub fn emit_cascader(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use unbound_math::Rect;
+
+    use super::{CascaderDesc, CascaderOption, CascaderState};
+
+    #[test]
+    fn searchable_cascader_flattens_matches_and_fills_full_path() {
+        let options = vec![CascaderOption::branch(
+            "asia",
+            "Asia",
+            vec![
+                CascaderOption::leaf("jp", "Japan"),
+                CascaderOption::leaf("cn", "China"),
+            ],
+        )];
+        let desc = CascaderDesc::new(Rect::new(0.0, 0.0, 220.0, 36.0), options, Vec::new())
+            .with_searchable(true);
+        let mut state = CascaderState {
+            open: true,
+            ..Default::default()
+        };
+        state.set_search_query("japan");
+
+        let hits = desc.search_paths(state.search.query());
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].values, vec!["asia", "jp"]);
+        assert_eq!(hits[0].display_path, "Asia / Japan");
+
+        state.select_flat_path(&hits[0]);
+        assert_eq!(state.path, vec!["asia", "jp"]);
+        assert!(!state.open);
+        assert!(state.search.query().is_empty());
+    }
 }

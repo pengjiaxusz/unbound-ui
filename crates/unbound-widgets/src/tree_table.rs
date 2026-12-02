@@ -4,7 +4,9 @@
 //! 键盘方向键展开/折叠（`ArrowRight` / `ArrowLeft` / `ArrowUp` / `ArrowDown`）与无头几何测试。
 
 use accesskit::Role;
+use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::A11yNode;
+use unbound_text::search::SearchField;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
@@ -13,6 +15,7 @@ use unbound_theme::Token;
 use crate::button::BUTTON_LAYER;
 use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::table::{ColumnSpec, SortDir};
+use crate::tree_search_filter::{TreeFilterMode, TreeSearchFilter};
 use crate::{ControlState, WidgetOutput};
 
 /// 数据行高度。对齐 WinUI `TableViewRowMinHeightMedium = 32`。
@@ -114,6 +117,8 @@ pub struct TreeTableState {
     pub column_widths: Vec<f32>,
     /// 正在拖拽调整列宽的 `(col_idx, start_x, initial_width)`。
     active_resize: Option<(usize, f32, f32)>,
+    /// 树形表格检索过滤器（支持祖先桥接裁剪与 `F3`/`Shift+F3` 跳转）。
+    pub search_filter: TreeSearchFilter,
 }
 
 impl TreeTableState {
@@ -218,6 +223,112 @@ impl TreeTableState {
     /// 结束列宽拖拽。
     pub fn end_resize(&mut self) {
         self.active_resize = None;
+    }
+
+    /// 对扁平化树形表格行接入 [`TreeSearchFilter`] 执行过滤或高亮跳转。
+    ///
+    /// * 搜索非空时保存原始 `expanded` 快照并自动展开命中路径祖先；
+    /// * 搜索清空时 100% 无损恢复搜索前 `expanded` 列表；
+    /// * [`TreeFilterMode::PruneWithAncestors`] 返回裁剪后的可见行切片，
+    ///   [`TreeFilterMode::HighlightJump`] 保留全部行并选中首个命中行。
+    pub fn apply_search_filter(&mut self, query: &str, rows: &[TreeTableRow]) -> Vec<TreeTableRow> {
+        let mut roots = Vec::new();
+        let mut children_map: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+        let mut row_map: FxHashMap<u64, &TreeTableRow> = FxHashMap::default();
+        let mut depth_stack: Vec<(usize, u64)> = Vec::new();
+
+        for row in rows {
+            row_map.insert(row.id, row);
+            while let Some(&(d, _)) = depth_stack.last() {
+                if d >= row.depth {
+                    depth_stack.pop();
+                } else {
+                    break;
+                }
+            }
+            if let Some(&(_, parent_id)) = depth_stack.last() {
+                children_map.entry(parent_id).or_default().push(row.id);
+            } else {
+                roots.push(row.id);
+            }
+            depth_stack.push((row.depth, row.id));
+        }
+
+        let current_expanded: FxHashSet<u64> = self.expanded.iter().copied().collect();
+        let snapshot = self.search_filter.apply_with_fields(
+            query,
+            &roots,
+            &current_expanded,
+            |id| {
+                row_map
+                    .get(&id)
+                    .map(|row| {
+                        row.cells
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, cell)| {
+                                let weight = if idx == 0 { 100 } else { 60 };
+                                SearchField::new(cell.as_str(), weight)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            },
+            |id| children_map.get(&id).cloned().unwrap_or_default(),
+        );
+
+        if let Some(restored) = snapshot.restored_expanded {
+            self.expanded = restored.into_iter().collect();
+            self.expanded.sort_unstable();
+            return rows.to_vec();
+        }
+
+        if snapshot.active {
+            for id in snapshot.auto_expanded {
+                self.expand(id);
+            }
+            return match snapshot.mode {
+                TreeFilterMode::PruneWithAncestors => rows
+                    .iter()
+                    .filter(|row| self.search_filter.is_visible(row.id))
+                    .cloned()
+                    .collect(),
+                TreeFilterMode::HighlightJump => {
+                    if let Some(hit) = self.search_filter.active_match() {
+                        self.selected = Some(hit);
+                    }
+                    rows.to_vec()
+                }
+            };
+        }
+
+        rows.to_vec()
+    }
+
+    /// 清空树形表格搜索并无损恢复搜索前展开状态。
+    pub fn clear_search_filter(&mut self) {
+        if let Some(restored) = self.search_filter.clear() {
+            self.expanded = restored.into_iter().collect();
+            self.expanded.sort_unstable();
+        }
+    }
+
+    /// 跳转到下一个命中行（`F3`）并更新 `selected`。
+    pub fn next_search_match(&mut self) -> Option<u64> {
+        let hit = self.search_filter.next_match();
+        if let Some(id) = hit {
+            self.selected = Some(id);
+        }
+        hit
+    }
+
+    /// 跳转到上一个命中行（`Shift+F3`）并更新 `selected`。
+    pub fn prev_search_match(&mut self) -> Option<u64> {
+        let hit = self.search_filter.prev_match();
+        if let Some(id) = hit {
+            self.selected = Some(id);
+        }
+        hit
     }
 
     /// 响应树形表格键盘导航与展开/折叠：
@@ -618,5 +729,39 @@ mod tests {
             assert!(fitted.len() < long_text.len());
         }
         assert_eq!(text_ctx.ellipsize_line(long_text, 12.5, 400, 0.0), "");
+    }
+
+    #[test]
+    fn tree_table_search_filter_prunes_and_restores_expanded() {
+        let rows = vec![
+            TreeTableRow {
+                id: 1,
+                depth: 0,
+                has_children: true,
+                cells: vec!["Renderer".into(), "Module".into()],
+            },
+            TreeTableRow {
+                id: 2,
+                depth: 1,
+                has_children: false,
+                cells: vec!["ShadowPass".into(), "Active".into()],
+            },
+            TreeTableRow {
+                id: 3,
+                depth: 0,
+                has_children: false,
+                cells: vec!["Audio".into(), "Idle".into()],
+            },
+        ];
+        let mut st = TreeTableState::new();
+        st.expand(3);
+        let filtered = st.apply_search_filter("shadow", &rows);
+        assert_eq!(filtered.iter().map(|r| r.id).collect::<Vec<_>>(), vec![1, 2]);
+        assert!(st.is_expanded(1));
+
+        let restored = st.apply_search_filter("", &rows);
+        assert_eq!(restored.len(), 3);
+        assert!(!st.is_expanded(1));
+        assert!(st.is_expanded(3));
     }
 }

@@ -1,14 +1,18 @@
-//! 双栏穿梭框（Transfer），支持过滤与源/目标列表间的批量移动。
+//! 双栏穿梭框（Transfer），支持中文/拼音过滤与源/目标列表间的批量移动。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
+use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{focus_ring, glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
+use crate::text_input::{
+    reduce_text_input, TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome,
+};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// [`TransferDesc`] 中的单个条目。
@@ -44,6 +48,31 @@ impl TransferState {
         }
         moved
     }
+
+    /// 使用 [`SearchMatcher`] 按指定查询串过滤左侧或右侧列表条目，返回匹配条目与高亮结果。
+    #[must_use]
+    pub fn filter_pane_items<'a>(
+        &'a self,
+        in_target: bool,
+        query: &str,
+        config: SearchConfig,
+    ) -> Vec<(&'a TransferItem, Option<SearchOutcome>)> {
+        let trimmed = query.trim();
+        let matcher = SearchMatcher::with_config(config);
+        self.items
+            .iter()
+            .filter(|item| item.in_target == in_target)
+            .filter_map(|item| {
+                if trimmed.is_empty() {
+                    Some((item, None))
+                } else {
+                    matcher
+                        .match_text(&item.label, trimmed)
+                        .map(|outcome| (item, Some(outcome)))
+                }
+            })
+            .collect()
+    }
 }
 
 /// “移动到目标（`>`）”按钮的确定性子节点键。
@@ -75,10 +104,10 @@ pub struct TransferDesc {
     pub target_count: usize,
     /// 两侧面板的全部条目。
     pub items: Vec<TransferItem>,
-    /// 左侧搜索过滤词。
-    pub left_query: String,
-    /// 右侧搜索过滤词。
-    pub right_query: String,
+    /// 左侧搜索过滤编辑器（支持 IME 与光标选区）。
+    pub left_query: TextEditState,
+    /// 右侧搜索过滤编辑器（支持 IME 与光标选区）。
+    pub right_query: TextEditState,
     /// 无障碍标签。
     pub label: String,
     /// 基础 z-index。
@@ -94,8 +123,8 @@ impl TransferDesc {
             source_count,
             target_count,
             items: Vec::new(),
-            left_query: String::new(),
-            right_query: String::new(),
+            left_query: TextEditState::new(),
+            right_query: TextEditState::new(),
             label: "Transfer".to_owned(),
             z: 600,
         }
@@ -113,9 +142,55 @@ impl TransferDesc {
     /// 附加左右搜索过滤词。
     #[must_use]
     pub fn with_queries(mut self, left: impl Into<String>, right: impl Into<String>) -> Self {
-        self.left_query = left.into();
-        self.right_query = right.into();
+        self.left_query = TextEditState::with_text(left);
+        self.right_query = TextEditState::with_text(right);
         self
+    }
+
+    /// 返回左侧搜索过滤词文本。
+    #[must_use]
+    pub fn left_query_text(&self) -> &str {
+        self.left_query.text()
+    }
+
+    /// 返回右侧搜索过滤词文本。
+    #[must_use]
+    pub fn right_query_text(&self) -> &str {
+        self.right_query.text()
+    }
+
+    /// 归约左侧过滤框文本/IME 输入事件。
+    pub fn reduce_left_query(&mut self, event: TextInputEvent) -> TextInputOutcome {
+        reduce_text_input(&TextInputDesc::new(Rect::ZERO), &mut self.left_query, &event)
+    }
+
+    /// 归约右侧过滤框文本/IME 输入事件。
+    pub fn reduce_right_query(&mut self, event: TextInputEvent) -> TextInputOutcome {
+        reduce_text_input(&TextInputDesc::new(Rect::ZERO), &mut self.right_query, &event)
+    }
+
+    /// 使用 [`SearchMatcher`] 按当前左右查询词过滤指定栏条目。
+    #[must_use]
+    pub fn filtered_pane_items(&self, in_target: bool) -> Vec<(&TransferItem, Option<SearchOutcome>)> {
+        let query = if in_target {
+            self.right_query.text().trim()
+        } else {
+            self.left_query.text().trim()
+        };
+        let matcher = SearchMatcher::new();
+        self.items
+            .iter()
+            .filter(|item| item.in_target == in_target)
+            .filter_map(|item| {
+                if query.is_empty() {
+                    Some((item, None))
+                } else {
+                    matcher
+                        .match_text(&item.label, query)
+                        .map(|outcome| (item, Some(outcome)))
+                }
+            })
+            .collect()
     }
 
     /// `>`（右移）与 `<`（左移）按钮的矩形。
@@ -262,13 +337,14 @@ pub fn emit_transfer(
         let row_h = 40.0;
         let mut left_idx = 0usize;
         let mut right_idx = 0usize;
+        let matcher = SearchMatcher::new();
         for item in &desc.items {
             let (pane, idx, query) = if item.in_target {
-                (&right_r, &mut right_idx, &desc.right_query)
+                (&right_r, &mut right_idx, desc.right_query.text().trim())
             } else {
-                (&left_r, &mut left_idx, &desc.left_query)
+                (&left_r, &mut left_idx, desc.left_query.text().trim())
             };
-            if !query.is_empty() && !item.label.to_lowercase().contains(&query.to_lowercase()) {
+            if !query.is_empty() && matcher.match_text(&item.label, query).is_none() {
                 continue;
             }
             let y = pane.origin.y + 4.0 + (*idx as f32) * row_h;
@@ -297,4 +373,50 @@ pub fn emit_transfer(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dual_pane_queries_support_pinyin_and_text_edit_ime() {
+        let items = vec![
+            TransferItem {
+                key: 1,
+                label: "Shader Graph".to_owned(),
+                in_target: false,
+                checked: false,
+            },
+            TransferItem {
+                key: 2,
+                label: "材质球".to_owned(), // lang-ok: pinyin/shuangpin matching sample
+                in_target: false,
+                checked: false,
+            },
+            TransferItem {
+                key: 3,
+                label: "渲染管线".to_owned(), // lang-ok: pinyin/shuangpin matching sample
+                in_target: true,
+                checked: false,
+            },
+        ];
+        let mut desc = TransferDesc::new(Rect::new(0.0, 0.0, 480.0, 240.0), 2, 1)
+            .with_items(items)
+            .with_queries("czq", "xrgx");
+
+        let left_hits = desc.filtered_pane_items(false);
+        assert_eq!(left_hits.len(), 1);
+        assert_eq!(left_hits[0].0.key, 2);
+
+        let right_hits = desc.filtered_pane_items(true);
+        assert_eq!(right_hits.len(), 1);
+        assert_eq!(right_hits[0].0.key, 3);
+
+        let out = desc.reduce_left_query(TextInputEvent::ImeCommit {
+            text: "shader".to_owned(),
+        });
+        assert!(out.changed);
+        assert_eq!(desc.left_query_text(), "czqshader");
+    }
 }

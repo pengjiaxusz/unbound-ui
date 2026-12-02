@@ -29,6 +29,8 @@ pub mod inventory;
 pub mod marquee;
 pub mod primitive;
 pub mod procedural_grid;
+pub mod search_box;
+pub mod tree_search_filter;
 pub mod shell;
 pub mod slot_fixture;
 pub mod surface_fill;
@@ -1130,6 +1132,17 @@ pub use scroll::{
     SCROLLBAR_HORIZONTAL_TRACK_HIT_MASK, SCROLLBAR_IDLE_OPACITY, SCROLLBAR_THUMB_IDLE_WIDTH,
     SCROLLBAR_THUMB_WIDTH, SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_VERTICAL_THUMB_HIT_MASK,
     SCROLLBAR_VERTICAL_TRACK_HIT_MASK, SCROLLBAR_WIDTH,
+};
+pub use search_box::{
+    build_search_row_rich_text, emit_search_box, reduce_search_box, search_box_clear_node,
+    search_box_history_delete_node, search_box_overlay_key, search_box_row_node,
+    search_box_scroll_node, CompletionMode, ResolvedSearchItem, SearchBoxDesc,
+    SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode, SearchBoxOutcome,
+    SearchBoxState, SearchBoxVisual, SearchHistoryEntry, SearchItem, SearchItemKind,
+    SearchSelectionMode, SearchSource, SearchVisibility, SEARCH_BOX_DEFAULT_COLLAPSE_WIDTH,
+    SEARCH_BOX_DEFAULT_HISTORY_CAP, SEARCH_BOX_DEFAULT_MAX_POPUP_HEIGHT,
+    SEARCH_BOX_DISMISS_GUARD_MS, SEARCH_BOX_POINTER_DEADZONE_PX, SEARCH_BOX_POPUP_PADDING,
+    SEARCH_BOX_POPUP_RADIUS, SEARCH_BOX_RADIUS, SEARCH_BOX_ROW_HEIGHT,
 };
 pub use segmented::{SegmentedDesc, SegmentedTokens};
 pub use select::{emit_select, SelectDesc, SelectState, SelectWidget};
@@ -2949,6 +2962,10 @@ impl<D: WidgetDesc> WidgetHarness<D> {
     }
 }
 
+pub use tree_search_filter::{
+    TreeFilterMode, TreeFilterSnapshot, TreeNodeMatch, TreeNodeMatchKind, TreeSearchFilter,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3302,3 +3319,4 @@ mod tests {
         assert_eq!(collector.primitives[1].clip_idx, outer_idx);
     }
 }
+
