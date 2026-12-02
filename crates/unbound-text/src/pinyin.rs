@@ -13,7 +13,7 @@
 //! * **运行时动态调整**：支持通过 [`set_global_shuangpin_scheme`] / [`set_global_pinyin_config`]
 //!   全局无锁原子切换，或通过 [`PinyinMatcher::with_config`] / [`PinyinMatcher::set_scheme`] 实例级调整。
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::pinyin_data::{
     CJK_EXT_A_SYLLABLES, CJK_POLYPHONES, CJK_UNIFIED_SYLLABLES, INVALID_SYLLABLE,
@@ -448,15 +448,25 @@ impl PinyinConfig {
 /// 全局原子拼音配置槽位（初始值为 `PinyinConfig::new().pack()`，即默认小鹤双拼 + 全模式开启）。
 static GLOBAL_PINYIN_CONFIG: AtomicU32 = AtomicU32::new(PinyinConfig::new().pack());
 
+/// 全局拼音配置变更版本号，每次调用 [`set_global_pinyin_config`] 时单调递增。
+static GLOBAL_PINYIN_EPOCH: AtomicU64 = AtomicU64::new(1);
+
 /// 获取当前全局运行时拼音与双拼配置。
 #[must_use]
 pub fn global_pinyin_config() -> PinyinConfig {
     PinyinConfig::unpack(GLOBAL_PINYIN_CONFIG.load(Ordering::Relaxed))
 }
 
+/// 获取当前全局拼音与双拼配置的版本号（供检索缓存做 `O(1)` 失效判定）。
+#[must_use]
+pub fn global_pinyin_epoch() -> u64 {
+    GLOBAL_PINYIN_EPOCH.load(Ordering::Relaxed)
+}
+
 /// 在运行时动态更新全局拼音与双拼配置（对所有使用默认 [`PinyinMatcher::new()`] 的检索点立即生效）。
 pub fn set_global_pinyin_config(config: PinyinConfig) {
     GLOBAL_PINYIN_CONFIG.store(config.pack(), Ordering::Relaxed);
+    GLOBAL_PINYIN_EPOCH.fetch_add(1, Ordering::Relaxed);
 }
 
 /// 获取当前全局激活的双拼方案（默认 [`ShuangpinScheme::Xiaohe`]）。
