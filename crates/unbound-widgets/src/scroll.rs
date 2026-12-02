@@ -12,7 +12,6 @@
 //! 当仅亚行偏移发生变化时返回 `WindowUpdate::offset_only`，实现**零**重新绑定。
 
 use std::fmt;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use unbound_anim::{Spring2, SpringPreset};
@@ -79,11 +78,11 @@ pub enum ScrollAxis {
 }
 
 impl ScrollAxis {
-    pub const fn vertical(self) -> bool {
+    pub fn vertical(self) -> bool {
         matches!(self, Self::Vertical | Self::Both)
     }
 
-    pub const fn horizontal(self) -> bool {
+    pub fn horizontal(self) -> bool {
         matches!(self, Self::Horizontal | Self::Both)
     }
 }
@@ -253,12 +252,12 @@ pub enum OverscrollBehavior {
 /// 与单次运行期 `NodeId` 解耦的稳定持久化语义键（ADR-0062）。
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct PersistKey(Arc<str>);
+pub struct PersistKey(String);
 
 impl PersistKey {
     /// 从稳定语义字符串构造持久化键。
     #[must_use]
-    pub fn new(key: impl Into<Arc<str>>) -> Self {
+    pub fn new(key: impl Into<String>) -> Self {
         Self(key.into())
     }
 
@@ -271,13 +270,13 @@ impl PersistKey {
 
 impl From<&str> for PersistKey {
     fn from(value: &str) -> Self {
-        Self(Arc::from(value))
+        Self(value.to_owned())
     }
 }
 
 impl From<String> for PersistKey {
     fn from(value: String) -> Self {
-        Self(Arc::from(value))
+        Self(value)
     }
 }
 
@@ -299,7 +298,7 @@ pub enum ScrollPersistence {
 impl ScrollPersistence {
     /// 快捷构造持久化策略。
     #[must_use]
-    pub fn persist(key: impl Into<Arc<str>>) -> Self {
+    pub fn persist(key: impl Into<String>) -> Self {
         Self::Persist(PersistKey::new(key))
     }
 
@@ -402,7 +401,7 @@ impl ScrollableArea {
 
     /// 创建双轴可滚动区域描述（强制显式声明 `persistence`）。
     #[must_use]
-    pub const fn both(
+    pub fn both(
         id: u64,
         viewport: Rect,
         content_size: Vec2,
@@ -497,7 +496,7 @@ impl ScrollableArea {
 
     /// 从既有 [`ScrollBarDesc`] 推导可滚动区域描述（默认 `synthesize_scrollbar = false`，供离线自绘滚动条的复合控件注册运行时交互）。
     #[must_use]
-    pub const fn from_scrollbar_desc(
+    pub fn from_scrollbar_desc(
         id: u64,
         bar: &ScrollBarDesc,
         persistence: ScrollPersistence,
