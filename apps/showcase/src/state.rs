@@ -1769,6 +1769,14 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::TableViewWasdk
         | WidgetCatalogId::ChartWasdk
         | WidgetCatalogId::MarkdownTextBlock
+        | WidgetCatalogId::UniformGrid
+        | WidgetCatalogId::ConstrainedBox
+        | WidgetCatalogId::DockPanel
+        | WidgetCatalogId::SwitchPresenter
+        | WidgetCatalogId::HeaderedItemsControl
+        | WidgetCatalogId::HeaderedTreeView
+        | WidgetCatalogId::PropertySizer
+        | WidgetCatalogId::ContentSizer
         | WidgetCatalogId::ColorSwatch => {
             let count = sandbox.click_counts.entry(key).or_insert(0);
             *count = count.wrapping_add(1);

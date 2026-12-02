@@ -260,7 +260,15 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::InkPresenter
         | WidgetCatalogId::TableViewWasdk
         | WidgetCatalogId::ChartWasdk
-        | WidgetCatalogId::MarkdownTextBlock => KNOBS_VISUAL,
+        | WidgetCatalogId::MarkdownTextBlock
+        | WidgetCatalogId::UniformGrid
+        | WidgetCatalogId::ConstrainedBox
+        | WidgetCatalogId::DockPanel
+        | WidgetCatalogId::SwitchPresenter
+        | WidgetCatalogId::HeaderedItemsControl
+        | WidgetCatalogId::HeaderedTreeView
+        | WidgetCatalogId::PropertySizer
+        | WidgetCatalogId::ContentSizer => KNOBS_VISUAL,
 
         WidgetCatalogId::CalendarView => KNOBS_CALENDAR,
     }
@@ -514,6 +522,30 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::MarkdownTextBlock => {
             "view.add(ui_key!(\"md\"), MarkdownTextBlockDesc::new(rect));"
         }
+        WidgetCatalogId::UniformGrid => {
+            "view.add(ui_key!(\"ugrid\"), UniformGridDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::ConstrainedBox => {
+            "view.add(ui_key!(\"cbox\"), ConstrainedBoxDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::DockPanel => {
+            "view.add(ui_key!(\"dock\"), DockPanelDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::SwitchPresenter => {
+            "view.add(ui_key!(\"swp\"), SwitchPresenterDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::HeaderedItemsControl => {
+            "view.add(ui_key!(\"hic\"), HeaderedItemsControlDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::HeaderedTreeView => {
+            "view.add(ui_key!(\"htv\"), HeaderedTreeViewDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::PropertySizer => {
+            "view.add(ui_key!(\"psizer\"), PropertySizerDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::ContentSizer => {
+            "view.add(ui_key!(\"csizer\"), ContentSizerDesc::default_parity(rect));"
+        }
     }
 }
 
@@ -765,6 +797,14 @@ define_showcase_components! {
     TableViewWasdk => "TableView (WASDK)", "WASDK experimental editable table view.", 240.0,
     ChartWasdk => "Chart (WASDK)", "WASDK experimental Cartesian chart view.", 240.0,
     MarkdownTextBlock => "MarkdownTextBlock", "Native rich text block rendering Markdown.", 240.0,
+    UniformGrid => "UniformGrid", "Equal-sized rows and columns layout grid.", 200.0,
+    ConstrainedBox => "ConstrainedBox", "Aspect-ratio and scale constraining container.", 180.0,
+    DockPanel => "DockPanel", "Edge-docking panel with last-child fill.", 220.0,
+    SwitchPresenter => "SwitchPresenter", "Conditional value-matched content presenter.", 180.0,
+    HeaderedItemsControl => "HeaderedItemsControl", "Items collection with unified header.", 200.0,
+    HeaderedTreeView => "HeaderedTreeView", "Hierarchical tree view with header.", 200.0,
+    PropertySizer => "PropertySizer", "Drag sizer bound to a numeric property.", 120.0,
+    ContentSizer => "ContentSizer", "Drag sizer resizing a target sibling element.", 120.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -956,6 +996,14 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::TableViewWasdk => "实验表格视图 (TableView WASDK)",
         WidgetCatalogId::ChartWasdk => "实验图表 (Chart WASDK)",
         WidgetCatalogId::MarkdownTextBlock => "Markdown 文本块 (MarkdownTextBlock)",
+        WidgetCatalogId::UniformGrid => "等距网格 (UniformGrid)",
+        WidgetCatalogId::ConstrainedBox => "约束盒 (ConstrainedBox)",
+        WidgetCatalogId::DockPanel => "停靠面板 (DockPanel)",
+        WidgetCatalogId::SwitchPresenter => "条件切换器 (SwitchPresenter)",
+        WidgetCatalogId::HeaderedItemsControl => "带标题集合 (HeaderedItemsControl)",
+        WidgetCatalogId::HeaderedTreeView => "带标题树视图 (HeaderedTreeView)",
+        WidgetCatalogId::PropertySizer => "属性调尺寸条 (PropertySizer)",
+        WidgetCatalogId::ContentSizer => "内容调尺寸条 (ContentSizer)",
     }
 }
 
@@ -1158,6 +1206,14 @@ pub const fn component_description_localized(
         WidgetCatalogId::MarkdownTextBlock => {
             "原生渲染标题、代码块、引用与链接的 Markdown 文本块。"
         }
+        WidgetCatalogId::UniformGrid => "按统一行高与列宽排列子项的社区等距网格容器。",
+        WidgetCatalogId::ConstrainedBox => "按纵横比、缩放或像素倍数约束子内容尺寸的容器。",
+        WidgetCatalogId::DockPanel => "支持四边停靠与末项自动填充的社区停靠布局面板。",
+        WidgetCatalogId::SwitchPresenter => "按绑定值匹配分支并动态切换展示内容的呈现器。",
+        WidgetCatalogId::HeaderedItemsControl => "自带顶部标题栏的社区集合条目容器。",
+        WidgetCatalogId::HeaderedTreeView => "自带顶部标题栏的社区层级树形视图。",
+        WidgetCatalogId::PropertySizer => "通过拖拽直接调节绑定数值属性的社区调尺寸手柄。",
+        WidgetCatalogId::ContentSizer => "附着目标容器边缘并拖拽缩放尺寸的社区手柄。",
     }
 }
 
@@ -1354,6 +1410,14 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::TableViewWasdk => "实验表格 table view wasdk",
         WidgetCatalogId::ChartWasdk => "实验图表 chart wasdk",
         WidgetCatalogId::MarkdownTextBlock => "markdown 富文本 文档 markdown text block",
+        WidgetCatalogId::UniformGrid => "等距 网格 布局 uniform grid",
+        WidgetCatalogId::ConstrainedBox => "约束 纵横比 缩放 constrained box aspect ratio",
+        WidgetCatalogId::DockPanel => "停靠 布局 dock panel",
+        WidgetCatalogId::SwitchPresenter => "条件 切换 分支 switch presenter",
+        WidgetCatalogId::HeaderedItemsControl => "带标题 集合 列表 headered items control",
+        WidgetCatalogId::HeaderedTreeView => "带标题 树 视图 headered tree view",
+        WidgetCatalogId::PropertySizer => "属性 调尺寸 分隔 property sizer",
+        WidgetCatalogId::ContentSizer => "内容 调尺寸 分隔 content sizer",
     }
 }
 

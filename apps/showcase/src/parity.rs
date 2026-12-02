@@ -173,6 +173,15 @@ pub const SUPPORTED_CONTROLS: [&str; 115] = [
     "ParallaxView",
     // T2 社区补齐：MarkdownTextBlock
     "MarkdownTextBlock",
+    // T2 第一批：WCT 8.2 布局、带标题集合与调尺寸社区控件（8）
+    "UniformGrid",
+    "ConstrainedBox",
+    "DockPanel",
+    "SwitchPresenter",
+    "HeaderedItemsControl",
+    "HeaderedTreeView",
+    "PropertySizer",
+    "ContentSizer",
     // 第十四批：纯文本渲染对齐基准套件
     "TextParity",
 ];
@@ -4279,6 +4288,98 @@ fn emit_case(
                 scene,
                 unbound_widgets::emit_markdown_text_block(NODE, &desc, &md_state, control, &[]),
             );
+            target.size
+        }
+        "UniformGrid" => {
+            // Mirror: 200x84, 2x2 UniformGrid, RowSpacing=6, ColumnSpacing=6, cells A..D.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 84.0);
+            let desc = unbound_widgets::UniformGridDesc::default_parity(target);
+            let out = unbound_widgets::emit_uniform_grid_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "ConstrainedBox" => {
+            // Mirror: 180x90 container with 16:9 AspectRatio constrained inner card ("16:9").
+            let target = Rect::new(rect.origin.x, rect.origin.y, 180.0, 90.0);
+            let desc = unbound_widgets::ConstrainedBoxDesc::default_parity(target);
+            let out = unbound_widgets::emit_constrained_box_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "DockPanel" => {
+            // Mirror: 220x92 DockPanel, HorizontalSpacing=4, VerticalSpacing=4, Top(24)+Left(64)+Fill.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 220.0, 92.0);
+            let desc = unbound_widgets::DockPanelDesc::default_parity(target);
+            let out = unbound_widgets::emit_dock_panel_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "SwitchPresenter" => {
+            // Mirror: 180x48 SwitchPresenter with Value="Ready" matching "Case: Ready" card.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 180.0, 48.0);
+            let desc = unbound_widgets::SwitchPresenterDesc::default_parity(target);
+            let out = unbound_widgets::emit_switch_presenter_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "HeaderedItemsControl" => {
+            // Mirror: 200x96 HeaderedItemsControl with Header="Section" and 3 items.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 96.0);
+            let desc = unbound_widgets::HeaderedItemsControlDesc::default_parity(target);
+            let out = unbound_widgets::emit_headered_items_control_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "HeaderedTreeView" => {
+            // Mirror: 200x108 HeaderedTreeView with Header="Explorer" and Root -> Child A/B.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 108.0);
+            let desc = unbound_widgets::HeaderedTreeViewDesc::default_parity(target);
+            let out = unbound_widgets::emit_headered_tree_view_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "PropertySizer" => {
+            // Mirror: 12x96 vertical PropertySizer with visible thumb.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 12.0, 96.0);
+            let desc = unbound_widgets::PropertySizerDesc::default_parity(target);
+            push(scene, unbound_widgets::emit_property_sizer(NODE, &desc, control));
+            target.size
+        }
+        "ContentSizer" => {
+            // Mirror: 12x96 vertical ContentSizer with visible thumb.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 12.0, 96.0);
+            let desc = unbound_widgets::ContentSizerDesc::default_parity(target);
+            push(scene, unbound_widgets::emit_content_sizer(NODE, &desc, control));
             target.size
         }
         other => return Err(format!("unimplemented parity control: {other}")),
