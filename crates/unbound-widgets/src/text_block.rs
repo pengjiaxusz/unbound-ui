@@ -118,7 +118,7 @@ pub fn emit_text_block_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     let font_size = desc.font_size.max(1.0);
     let origin = Vec2::new(
         desc.rect.origin.x + PADDING_X,
-        desc.rect.origin.y + ((desc.rect.height() - font_size).max(0.0) * 0.5 - 3.0).max(0.0),
+        desc.rect.origin.y,
     );
     let quads = shape(&desc.text, origin, font_size);
     emit_glyphs(

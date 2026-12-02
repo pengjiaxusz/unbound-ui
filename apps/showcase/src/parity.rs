@@ -4038,8 +4038,8 @@ fn emit_case(
             target.size
         }
         "TextBlock" => {
-            // Mirror: 180x28, "Fluent TextBlock sample", FontSize=14.
-            let target = Rect::new(rect.origin.x, rect.origin.y, 180.0, 28.0);
+            // Mirror: 180x19, "Fluent TextBlock sample", FontSize=14.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 180.0, 19.0);
             let desc = unbound_widgets::TextBlockDesc::default_parity(target);
             let out =
                 unbound_widgets::emit_text_block_with_shaper(NODE, &desc, control, |t, o, s| {
