@@ -16,6 +16,7 @@
 
 // 基础设施模块：场景差分、图元打包辅助工具与默认标题栏描述符。它们没有独立的
 // `emit_*` 发射器，不属于业务组件，因此不纳入展示目录。
+pub mod avoidance;
 pub mod canonical;
 pub mod catalog;
 pub mod column_header_bar;
@@ -88,6 +89,12 @@ pub use slot_fixture::{
     STANDARD_TREE_ITEM_HEIGHT, WINUI_DISABLED_OPACITY,
 };
 
+pub use avoidance::{
+    AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
+    AvoidanceOffsetAnimator, AvoidanceRole, AvoidanceSolution, AvoidanceSolvedItem,
+    LayeredAvoidanceSolver, DEFAULT_AVOIDANCE_ANIMATION_SPEED, DEFAULT_AVOIDANCE_DIRECTIONS,
+    DEFAULT_AVOIDANCE_GAP,
+};
 pub use column_header_bar::{
     column_header_sub_node, compute_column_header_layout, emit_column_header_bar,
     emit_column_header_bar_chrome, emit_column_header_bar_text_layer, ColumnHeaderAlign,

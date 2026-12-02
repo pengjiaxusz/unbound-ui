@@ -213,3 +213,9 @@ pub use unbound_text::TextSpan;
 
 pub use crate::persistence::{PersistedScrollEntry, PersistedUiStateSnapshot, ScrollRestoreTicket};
 pub use unbound_widgets::{PersistKey, ScrollPersistence};
+pub use unbound_widgets::{
+    AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
+    AvoidanceOffsetAnimator, AvoidanceRole, AvoidanceSolution, AvoidanceSolvedItem,
+    LayeredAvoidanceSolver, DEFAULT_AVOIDANCE_ANIMATION_SPEED, DEFAULT_AVOIDANCE_DIRECTIONS,
+    DEFAULT_AVOIDANCE_GAP,
+};
