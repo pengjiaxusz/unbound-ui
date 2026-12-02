@@ -1088,7 +1088,9 @@ pub fn emit_menu_with_rows(
         }
         out.scroll_areas
             .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
-                node, &bar,
+                node,
+                &bar,
+                crate::scroll::ScrollPersistence::Ephemeral,
             ));
     }
 

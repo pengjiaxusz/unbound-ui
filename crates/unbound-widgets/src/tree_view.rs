@@ -1438,7 +1438,9 @@ pub fn emit_tree_scrollbar(
     out.output
         .scroll_areas
         .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
-            node, &bar,
+            node,
+            &bar,
+            crate::scroll::ScrollPersistence::Ephemeral,
         ));
     out
 }

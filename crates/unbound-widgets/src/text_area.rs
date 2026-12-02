@@ -557,7 +557,9 @@ pub fn emit_text_area(
     };
     out.scroll_areas
         .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
-            node, &bar,
+            node,
+            &bar,
+            crate::scroll::ScrollPersistence::Ephemeral,
         ));
     if !control.disabled {
         for sub_hit in bar_out.hits {

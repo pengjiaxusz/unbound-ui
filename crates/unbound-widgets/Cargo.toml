@@ -24,6 +24,7 @@ unbound-vector.workspace = true
 unbound-workspace = { workspace = true }
 accesskit.workspace = true
 rustc-hash.workspace = true
+serde.workspace = true
 slotmap.workspace = true
 smallvec.workspace = true
 

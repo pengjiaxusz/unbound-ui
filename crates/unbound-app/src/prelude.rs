@@ -210,3 +210,6 @@ pub use unbound_anim::{DurationToken, EasingToken, MotionPolicy, MotionToken, Tw
 pub use unbound_widgets::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 
 pub use unbound_text::TextSpan;
+
+pub use crate::persistence::{PersistedScrollEntry, PersistedUiStateSnapshot, ScrollRestoreTicket};
+pub use unbound_widgets::{PersistKey, ScrollPersistence};

@@ -918,6 +918,7 @@ impl GalleryApp {
                         CONTENT_SCROLL_AREA_ID,
                         self.layout.content,
                         content_h,
+                        unbound_widgets::ScrollPersistence::persist("showcase/content"),
                     )
                     .with_synthesize_scrollbar(false),
                 );
@@ -931,8 +932,13 @@ impl GalleryApp {
                 .menu_content_height
                 .max(nav_vp.height() + self.nav_view.scroll_max);
             areas.push(
-                unbound_widgets::ScrollableArea::vertical(NAV_VIEW_NODE, nav_vp, nav_content_h)
-                    .with_synthesize_scrollbar(false),
+                unbound_widgets::ScrollableArea::vertical(
+                    NAV_VIEW_NODE,
+                    nav_vp,
+                    nav_content_h,
+                    unbound_widgets::ScrollPersistence::persist("showcase/nav"),
+                )
+                .with_synthesize_scrollbar(false),
             );
         }
         // 3. 页面内嵌演示虚拟列表卡片（后注册于外层页面，优先命中且触边后自动向主页面冒泡滚轮链）。
@@ -945,6 +951,7 @@ impl GalleryApp {
                         LIST_SCROLL_AREA_IDS[card],
                         zone_rect,
                         total_h,
+                        unbound_widgets::ScrollPersistence::Ephemeral,
                     )
                     .with_synthesize_scrollbar(false),
                 );
@@ -964,6 +971,7 @@ impl GalleryApp {
                         PARITY_LIST_SCROLL_AREA_ID,
                         pane,
                         pane.size.y + max_scroll,
+                        unbound_widgets::ScrollPersistence::persist("showcase/parity-list"),
                     )
                     .with_synthesize_scrollbar(false),
                 );

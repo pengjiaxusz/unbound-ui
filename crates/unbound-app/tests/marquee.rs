@@ -737,6 +737,7 @@ impl Application for MarqueeScrollTestApp {
             SCROLL_AREA_ID,
             VIEWPORT_RECT,
             CONTENT_HEIGHT,
+            unbound_widgets::ScrollPersistence::Ephemeral,
         ));
 
         // 3. 虚拟条目（严格裁剪至视口内并随 scroll_offset 平移）。
@@ -1272,20 +1273,18 @@ fn l2_generic_data_table_marquee_regression_row_click_scroll_anchor_modifiers_an
 fn l3_offscreen_marquee_diff_viewport_clip_and_cancel_cleanup() {
     use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
 
-    let mut harness = match OffscreenTestHarness::try_new(
-        MarqueeScrollTestApp,
-        WINDOW_W as u32,
-        WINDOW_H as u32,
-    ) {
-        Ok(h) => h.with_on_before_render(|rt| {
-            rt.set_theme(ThemeKind::Dark);
-        }),
-        Err(OffscreenInitError::NoVulkanDevice(reason)) => {
-            eprintln!("skipping L3 marquee offscreen test: {reason}");
-            return;
-        }
-        Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
-    };
+    let mut harness =
+        match OffscreenTestHarness::try_new(MarqueeScrollTestApp, WINDOW_W as u32, WINDOW_H as u32)
+        {
+            Ok(h) => h.with_on_before_render(|rt| {
+                rt.set_theme(ThemeKind::Dark);
+            }),
+            Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                eprintln!("skipping L3 marquee offscreen test: {reason}");
+                return;
+            }
+            Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+        };
 
     // Frame 0：拖拽前基线帧。
     let baseline = harness
