@@ -1794,6 +1794,18 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::TransitionHelper
         | WidgetCatalogId::CameraPreview
         | WidgetCatalogId::RivePlayer
+        | WidgetCatalogId::Eyedropper
+        | WidgetCatalogId::MarqueeText
+        | WidgetCatalogId::AdaptiveGridView
+        | WidgetCatalogId::DropShadowPanel
+        | WidgetCatalogId::HeaderedTextBlock
+        | WidgetCatalogId::OpacityMaskView
+        | WidgetCatalogId::DockLayout
+        | WidgetCatalogId::UniformGridLayout
+        | WidgetCatalogId::CanvasView
+        | WidgetCatalogId::TokenView
+        | WidgetCatalogId::ImageEx
+        | WidgetCatalogId::TileControl
         | WidgetCatalogId::ColorSwatch => {
             let count = sandbox.click_counts.entry(key).or_insert(0);
             *count = count.wrapping_add(1);

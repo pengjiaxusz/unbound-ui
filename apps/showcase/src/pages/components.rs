@@ -285,7 +285,19 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::RadialGradientBrush
         | WidgetCatalogId::TransitionHelper
         | WidgetCatalogId::CameraPreview
-        | WidgetCatalogId::RivePlayer => KNOBS_VISUAL,
+        | WidgetCatalogId::RivePlayer
+        | WidgetCatalogId::Eyedropper
+        | WidgetCatalogId::MarqueeText
+        | WidgetCatalogId::AdaptiveGridView
+        | WidgetCatalogId::DropShadowPanel
+        | WidgetCatalogId::HeaderedTextBlock
+        | WidgetCatalogId::OpacityMaskView
+        | WidgetCatalogId::DockLayout
+        | WidgetCatalogId::UniformGridLayout
+        | WidgetCatalogId::CanvasView
+        | WidgetCatalogId::TokenView
+        | WidgetCatalogId::ImageEx
+        | WidgetCatalogId::TileControl => KNOBS_VISUAL,
 
         WidgetCatalogId::CalendarView => KNOBS_CALENDAR,
     }
@@ -614,6 +626,42 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::RivePlayer => {
             "view.add(ui_key!(\"rive\"), RivePlayerDesc::default_parity(rect));"
         }
+        WidgetCatalogId::Eyedropper => {
+            "view.add(ui_key!(\"eye\"), EyedropperDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::MarqueeText => {
+            "view.add(ui_key!(\"mrq\"), MarqueeTextDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::AdaptiveGridView => {
+            "view.add(ui_key!(\"agv\"), AdaptiveGridViewDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::DropShadowPanel => {
+            "view.add(ui_key!(\"dsp\"), DropShadowPanelDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::HeaderedTextBlock => {
+            "view.add(ui_key!(\"htb\"), HeaderedTextBlockDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::OpacityMaskView => {
+            "view.add(ui_key!(\"omv\"), OpacityMaskViewDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::DockLayout => {
+            "view.add(ui_key!(\"dlay\"), DockLayoutDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::UniformGridLayout => {
+            "view.add(ui_key!(\"ugl\"), UniformGridLayoutDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::CanvasView => {
+            "view.add(ui_key!(\"cview\"), CanvasViewDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::TokenView => {
+            "view.add(ui_key!(\"tview\"), TokenViewDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::ImageEx => {
+            "view.add(ui_key!(\"imgx\"), ImageExDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::TileControl => {
+            "view.add(ui_key!(\"tile\"), TileControlDesc::default_parity(rect));"
+        }
     }
 }
 
@@ -890,6 +938,18 @@ define_showcase_components! {
     TransitionHelper => "TransitionHelper", "Coordinated element morph and shared-axis transition helper.", 200.0,
     CameraPreview => "CameraPreview", "Webcam preview surface with capture and device controls.", 240.0,
     RivePlayer => "RivePlayer", "Interactive vector state-machine animation player.", 240.0,
+    Eyedropper => "Eyedropper", "Screen pixel color sampler with magnified loupe preview.", 220.0,
+    MarqueeText => "MarqueeText", "Horizontal scrolling marquee banner for overflowing text.", 200.0,
+    AdaptiveGridView => "AdaptiveGridView", "Responsive grid computing columns from container width.", 240.0,
+    DropShadowPanel => "DropShadowPanel", "Configurable elevation shadow wrapper around a child.", 200.0,
+    HeaderedTextBlock => "HeaderedTextBlock", "Read-only text pairing a label header with value text.", 200.0,
+    OpacityMaskView => "OpacityMaskView", "Wrapper applying an alpha opacity mask over child visuals.", 220.0,
+    DockLayout => "DockLayout", "Virtualized edge-docking layout for ItemsRepeater panels.", 220.0,
+    UniformGridLayout => "UniformGridLayout", "Equal-cell virtualized grid layout for collections.", 220.0,
+    CanvasView => "CanvasView", "ItemsControl hosting bound items on an absolute Canvas.", 220.0,
+    TokenView => "TokenView", "Selectable token and filter chip collection control.", 200.0,
+    ImageEx => "ImageEx", "Enhanced image control with caching, placeholder, and fade-in.", 220.0,
+    TileControl => "TileControl", "Repeating tiled background image surface with parallax.", 220.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -1106,6 +1166,18 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::TransitionHelper => "转场动画助手 (TransitionHelper)",
         WidgetCatalogId::CameraPreview => "摄像头预览 (CameraPreview)",
         WidgetCatalogId::RivePlayer => "Rive 动画播放器 (RivePlayer)",
+        WidgetCatalogId::Eyedropper => "屏幕取色器 (Eyedropper)",
+        WidgetCatalogId::MarqueeText => "跑马灯文本 (MarqueeText)",
+        WidgetCatalogId::AdaptiveGridView => "自适应网格视图 (AdaptiveGridView)",
+        WidgetCatalogId::DropShadowPanel => "投影包装面板 (DropShadowPanel)",
+        WidgetCatalogId::HeaderedTextBlock => "带标题文本块 (HeaderedTextBlock)",
+        WidgetCatalogId::OpacityMaskView => "透明遮罩视图 (OpacityMaskView)",
+        WidgetCatalogId::DockLayout => "停靠虚拟布局 (DockLayout)",
+        WidgetCatalogId::UniformGridLayout => "等距网格布局 (UniformGridLayout)",
+        WidgetCatalogId::CanvasView => "画布集合视图 (CanvasView)",
+        WidgetCatalogId::TokenView => "令牌胶囊集合 (TokenView)",
+        WidgetCatalogId::ImageEx => "增强图像控件 (ImageEx)",
+        WidgetCatalogId::TileControl => "平铺背景控件 (TileControl)",
     }
 }
 
@@ -1335,6 +1407,18 @@ pub const fn component_description_localized(
         WidgetCatalogId::TransitionHelper => "协调元素形变与共享轴过渡的状态转场助手。",
         WidgetCatalogId::CameraPreview => "封装采集初始化与设备切换的实时摄像头预览控件。",
         WidgetCatalogId::RivePlayer => "驱动交互式矢量状态机动画的 Rive 播放器宿主。",
+        WidgetCatalogId::Eyedropper => "带放大镜预览的屏幕与窗口像素取色器控件。",
+        WidgetCatalogId::MarqueeText => "面向溢出状态文本的平滑水平滚动跑马灯横幅。",
+        WidgetCatalogId::AdaptiveGridView => "按容器宽度自动计算列数与项宽的响应式网格视图。",
+        WidgetCatalogId::DropShadowPanel => "为任意子元素附加可配置高度投影的包装面板。",
+        WidgetCatalogId::HeaderedTextBlock => "将弱化标题与可选正文字段成对展示的只读文本块。",
+        WidgetCatalogId::OpacityMaskView => "对任意子视觉节点施加 Alpha 透明遮罩的合成容器。",
+        WidgetCatalogId::DockLayout => "面向 ItemsRepeater 的虚拟化四边停靠布局器。",
+        WidgetCatalogId::UniformGridLayout => "面向集合控件的等尺寸单元虚拟化网格布局器。",
+        WidgetCatalogId::CanvasView => "在绝对坐标画布上承载数据绑定条目的集合视图。",
+        WidgetCatalogId::TokenView => "支持键盘导航与移除操作的过滤令牌胶囊集合控件。",
+        WidgetCatalogId::ImageEx => "支持异步缓存、占位图与淡入过渡的增强图像控件。",
+        WidgetCatalogId::TileControl => "支持滚动视差同步的无缝平铺背景图像控件。",
     }
 }
 
@@ -1558,6 +1642,18 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::TransitionHelper => "转场 动画 过渡 transition helper",
         WidgetCatalogId::CameraPreview => "摄像头 相机 预览 camera preview",
         WidgetCatalogId::RivePlayer => "矢量 动画 状态机 rive player",
+        WidgetCatalogId::Eyedropper => "取色 吸管 放大镜 eyedropper color",
+        WidgetCatalogId::MarqueeText => "跑马灯 滚动 文本 marquee text",
+        WidgetCatalogId::AdaptiveGridView => "自适应 网格 响应式 adaptive grid view",
+        WidgetCatalogId::DropShadowPanel => "投影 阴影 面板 drop shadow panel",
+        WidgetCatalogId::HeaderedTextBlock => "标题 文本 只读 headered text block",
+        WidgetCatalogId::OpacityMaskView => "透明 遮罩 合成 opacity mask view",
+        WidgetCatalogId::DockLayout => "停靠 虚拟 布局 dock layout",
+        WidgetCatalogId::UniformGridLayout => "等距 网格 虚拟布局 uniform grid layout",
+        WidgetCatalogId::CanvasView => "画布 坐标 集合 canvas view",
+        WidgetCatalogId::TokenView => "令牌 标签 胶囊 token view chip",
+        WidgetCatalogId::ImageEx => "增强 图像 缓存 淡入 image ex",
+        WidgetCatalogId::TileControl => "平铺 背景 视差 tile control",
     }
 }
 

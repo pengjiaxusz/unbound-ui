@@ -532,7 +532,7 @@ impl ControlCategory {
 pub const BASELINE_COUNT: usize = 110;
 
 /// 社区生态对齐控件总数（含 Windows Community Toolkit 与开源社区组件）。
-pub const COMMUNITY_COUNT: usize = 48;
+pub const COMMUNITY_COUNT: usize = 60;
 
 /// Unbound 自有独有控件总数。
 pub const EXCLUSIVE_COUNT: usize = 45;
@@ -541,7 +541,7 @@ pub const EXCLUSIVE_COUNT: usize = 45;
 pub const REFERENCE_BACKED_COUNT: usize = 139;
 
 /// 停留在 UWP 7.x 或无原生 WinUI 3 对应包的社区控件总数（`BladeView`、`OrbitView`）。
-pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 7;
+pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 19;
 
 /// 行级或内部合成原语控件总数（`RichTextLine`）。
 pub const INTERNAL_PRIMITIVE_COUNT: usize = 5;
@@ -580,7 +580,9 @@ impl WidgetCatalogId {
             | Self::SwipeControl
             | Self::RadioButtons
             | Self::ColorPickerButton
-            | Self::Segmented => ControlCategory::BasicInput,
+            | Self::Segmented
+            | Self::Eyedropper
+            | Self::TokenView => ControlCategory::BasicInput,
             Self::TextBox
             | Self::TextBoxMultiline
             | Self::PasswordBox
@@ -603,7 +605,8 @@ impl WidgetCatalogId {
             | Self::TextBlock
             | Self::RichTextBlockOverflow
             | Self::MarkdownTextBlock
-            | Self::RichSuggestBox => ControlCategory::TextAndForm,
+            | Self::RichSuggestBox
+            | Self::HeaderedTextBlock => ControlCategory::TextAndForm,
             Self::DatePicker
             | Self::CalendarDatePicker
             | Self::CalendarView
@@ -633,7 +636,8 @@ impl WidgetCatalogId {
             | Self::HeaderedItemsControl
             | Self::HeaderedTreeView
             | Self::StaggeredLayout
-            | Self::DataTablePanel => ControlCategory::CollectionsAndData,
+            | Self::DataTablePanel
+            | Self::AdaptiveGridView => ControlCategory::CollectionsAndData,
             Self::Containers
             | Self::StackPanel
             | Self::Wrap
@@ -663,6 +667,11 @@ impl WidgetCatalogId {
             | Self::LayoutTransformControl
             | Self::CanvasLayout
             | Self::AttachedShadow
+            | Self::DropShadowPanel
+            | Self::OpacityMaskView
+            | Self::DockLayout
+            | Self::UniformGridLayout
+            | Self::CanvasView
             | Self::SettingsCard
             | Self::AspectRatioBox
             | Self::Divider
@@ -743,7 +752,10 @@ impl WidgetCatalogId {
             | Self::LottieVisualSource
             | Self::RadialGradientBrush
             | Self::CameraPreview
-            | Self::RivePlayer => ControlCategory::StatusMediaAndScrolling,
+            | Self::RivePlayer
+            | Self::MarqueeText
+            | Self::ImageEx
+            | Self::TileControl => ControlCategory::StatusMediaAndScrolling,
             Self::NodeGraph
             | Self::CanvasToolbar
             | Self::Minimap
@@ -1013,7 +1025,19 @@ impl WidgetCatalogId {
             | Self::RadialGradientBrush
             | Self::TransitionHelper
             | Self::CameraPreview
-            | Self::RivePlayer => WidgetCapabilities::NONE,
+            | Self::RivePlayer
+            | Self::Eyedropper
+            | Self::MarqueeText
+            | Self::AdaptiveGridView
+            | Self::DropShadowPanel
+            | Self::HeaderedTextBlock
+            | Self::OpacityMaskView
+            | Self::DockLayout
+            | Self::UniformGridLayout
+            | Self::CanvasView
+            | Self::TokenView
+            | Self::ImageEx
+            | Self::TileControl => WidgetCapabilities::NONE,
         }
     }
 
@@ -1077,7 +1101,19 @@ impl WidgetCatalogId {
             | Self::RadialGradientBrush
             | Self::TransitionHelper
             | Self::CameraPreview
-            | Self::RivePlayer => ControlClass::Community,
+            | Self::RivePlayer
+            | Self::Eyedropper
+            | Self::MarqueeText
+            | Self::AdaptiveGridView
+            | Self::DropShadowPanel
+            | Self::HeaderedTextBlock
+            | Self::OpacityMaskView
+            | Self::DockLayout
+            | Self::UniformGridLayout
+            | Self::CanvasView
+            | Self::TokenView
+            | Self::ImageEx
+            | Self::TileControl => ControlClass::Community,
 
             // Unbound 自有独有控件。
             Self::NodeGraph
@@ -1276,7 +1312,19 @@ impl WidgetCatalogId {
             | Self::InkCanvas
             | Self::InkPresenter
             | Self::TableViewWasdk
-            | Self::ChartWasdk => ParityCoverage::NoUpstreamWinUi3Package,
+            | Self::ChartWasdk
+            | Self::Eyedropper
+            | Self::MarqueeText
+            | Self::AdaptiveGridView
+            | Self::DropShadowPanel
+            | Self::HeaderedTextBlock
+            | Self::OpacityMaskView
+            | Self::DockLayout
+            | Self::UniformGridLayout
+            | Self::CanvasView
+            | Self::TokenView
+            | Self::ImageEx
+            | Self::TileControl => ParityCoverage::NoUpstreamWinUi3Package,
             Self::WebView2
             | Self::CaptureElement
             | Self::SwapChainPanel
@@ -1679,6 +1727,18 @@ impl WidgetCatalogId {
             Self::TransitionHelper => "TransitionHelper",
             Self::CameraPreview => "CameraPreview",
             Self::RivePlayer => "RivePlayer",
+            Self::Eyedropper => "Eyedropper",
+            Self::MarqueeText => "MarqueeText",
+            Self::AdaptiveGridView => "AdaptiveGridView",
+            Self::DropShadowPanel => "DropShadowPanel",
+            Self::HeaderedTextBlock => "HeaderedTextBlock",
+            Self::OpacityMaskView => "OpacityMaskView",
+            Self::DockLayout => "DockLayout",
+            Self::UniformGridLayout => "UniformGridLayout",
+            Self::CanvasView => "CanvasView",
+            Self::TokenView => "TokenView",
+            Self::ImageEx => "ImageEx",
+            Self::TileControl => "TileControl",
         }
     }
 
@@ -1854,7 +1914,7 @@ impl ControlRoadmap {
     /// T1 梯队规划数量（WinUI 3 官方 40 项）。
     pub const T1_COUNT: usize = 0;
     /// T2 梯队规划数量（Windows Community Toolkit 38 项）。
-    pub const T2_COUNT: usize = 12;
+    pub const T2_COUNT: usize = 0;
     /// T3 梯队规划数量（开源社区标杆 12 项）。
     pub const T3_COUNT: usize = 12;
 
@@ -1862,102 +1922,6 @@ impl ControlRoadmap {
     pub const ALL: &'static [ControlRoadmapEntry] = &[
         // T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件（40 项）
         // T2 · Windows Community Toolkit 8.x & Labs（38 项）
-        ControlRoadmapEntry {
-            id: "marquee-text",
-            canonical_name: "MarqueeText",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T2,
-            summary: "Smooth horizontal scrolling marquee banner for overflowing status text.",
-        },
-        ControlRoadmapEntry {
-            id: "eyedropper",
-            canonical_name: "Eyedropper",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::BasicInput,
-            tier: RoadmapTier::T2,
-            summary: "Screen and window pixel color sampler with magnified loupe preview.",
-        },
-        ControlRoadmapEntry {
-            id: "adaptive-grid-view",
-            canonical_name: "AdaptiveGridView",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::CollectionsAndData,
-            tier: RoadmapTier::T2,
-            summary: "Responsive grid view computing column counts and item widths from container size.",
-        },
-        ControlRoadmapEntry {
-            id: "drop-shadow-panel",
-            canonical_name: "DropShadowPanel",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "Configurable elevation shadow wrapper around any child element.",
-        },
-        ControlRoadmapEntry {
-            id: "headered-text-block",
-            canonical_name: "HeaderedTextBlock",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::TextAndForm,
-            tier: RoadmapTier::T2,
-            summary: "Read-only text display pairing a muted label header with selectable value text.",
-        },
-        ControlRoadmapEntry {
-            id: "opacity-mask-view",
-            canonical_name: "OpacityMaskView",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "Composition wrapper applying an alpha opacity mask element over arbitrary child visuals.",
-        },
-        ControlRoadmapEntry {
-            id: "dock-layout",
-            canonical_name: "DockLayout",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "Virtualized edge-docking layout for ItemsRepeater panels.",
-        },
-        ControlRoadmapEntry {
-            id: "uniform-grid-layout",
-            canonical_name: "UniformGridLayout",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "Equal-cell virtualized grid layout for ItemsRepeater collections.",
-        },
-        ControlRoadmapEntry {
-            id: "canvas-view",
-            canonical_name: "CanvasView",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "ItemsControl variant hosting bound items on an absolute-positioned Canvas panel.",
-        },
-        ControlRoadmapEntry {
-            id: "token-view",
-            canonical_name: "TokenView",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::BasicInput,
-            tier: RoadmapTier::T2,
-            summary: "Selectable token and filter chip collection control with keyboard navigation and removal.",
-        },
-        ControlRoadmapEntry {
-            id: "image-ex",
-            canonical_name: "ImageEx",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T2,
-            summary: "Enhanced image control with async download caching, placeholder visual, and fade-in transition.",
-        },
-        ControlRoadmapEntry {
-            id: "tile-control",
-            canonical_name: "TileControl",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T2,
-            summary: "Seamless repeating background image tile surface with scroll parallax synchronization.",
-        },
         // T3 · 主流开源社区项目标杆控件（12 项）
         ControlRoadmapEntry {
             id: "growl",
@@ -2186,7 +2150,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 203);
+        assert_eq!(WidgetCatalogId::COUNT, 215);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,
@@ -2260,7 +2224,7 @@ mod tests {
     fn roadmap_contains_all_entries_across_t1_t2_t3() {
         use std::collections::BTreeSet;
 
-        assert_eq!(ControlRoadmap::COUNT, 24);
+        assert_eq!(ControlRoadmap::COUNT, 12);
         assert_eq!(
             ControlRoadmap::by_tier(RoadmapTier::T1).count(),
             ControlRoadmap::T1_COUNT
