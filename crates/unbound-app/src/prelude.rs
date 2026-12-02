@@ -59,11 +59,11 @@ pub use crate::{
     const_fnv1a_hash, cursor_icon_from_kind, decide_window_close, global_locale, mix_key,
     set_global_locale, should_exit_windowless, ui_key, ActiveWindowContentOverlay, AppContext,
     AppEvent, AppEventSender, AppKey, AppRuntime, Application, ClipboardProvider, CloseAction,
-    DirtyFlags, ErasedUiWidget, EventOutcome, ExternalTextureDesc, ExternalTextureHandle,
-    ExternalTextureOp, ExternalTextureState, FrameReport, I18nBundle, KeyDiscriminator, KeyScope,
-    LayoutDirection, Locale, Modifiers, OcclusionCullingStats, OverlayManager, PendingWidget,
-    Propagation, TabHitTarget, TextureBlurRequest, ThemeSnapshotKey, ThemeSyncOutcome,
-    ThemeTransitionDriver, TitleBarSlots, VideoSurfaceDesc, VideoSurfaceHandle,
+    DirtyFlags, EdgeAutoScrollLease, ErasedUiWidget, EventOutcome, ExternalTextureDesc,
+    ExternalTextureHandle, ExternalTextureOp, ExternalTextureState, FrameReport, I18nBundle,
+    KeyDiscriminator, KeyScope, LayoutDirection, Locale, Modifiers, OcclusionCullingStats,
+    OverlayManager, PendingWidget, Propagation, TabHitTarget, TextureBlurRequest, ThemeSnapshotKey,
+    ThemeSyncOutcome, ThemeTransitionDriver, TitleBarSlots, VideoSurfaceDesc, VideoSurfaceHandle,
     VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState, VideoUploadTier, ViewBuilder,
     ViewContext, Viewport3DFrameEntry, WidgetSpec, WindowClosePolicy, WindowCommand,
     WindowContentOverlayDesc, WindowContentOverlayMode, WindowContentOverlayState,
@@ -119,6 +119,14 @@ pub use unbound_theme::{
     DEFAULT_THEME_TRANSITION_DURATION_SECS,
 };
 pub use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+pub use unbound_widgets::marquee::{
+    compute_edge_autoscroll_2d, compute_edge_autoscroll_velocity_2d, emit_marquee_overlay,
+    hit_items_strict, rects_strictly_intersect, EdgeAutoScrollConfig, EdgeScrollAxes, MarqueeMode,
+    MarqueePhase, MarqueeSession, DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S,
+    DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP, DEFAULT_EDGE_AUTOSCROLL_MIN_SPEED_DP_S,
+    DEFAULT_EDGE_AUTOSCROLL_OUTER_MAX_SPEED_DP_S, DEFAULT_MARQUEE_THRESHOLD_DP,
+    FLUENT_MARQUEE_BORDER_WIDTH_DP, FLUENT_MARQUEE_CORNER_RADIUS_DP, FLUENT_MARQUEE_FILL_ALPHA,
+};
 pub use unbound_widgets::overlay::{
     OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind, OverlayLayerKind,
     OverlayStack,

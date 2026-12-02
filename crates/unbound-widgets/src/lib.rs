@@ -25,6 +25,7 @@ pub mod drag_hud;
 pub mod draw_list;
 pub mod ergonomics;
 pub mod inventory;
+pub mod marquee;
 pub mod primitive;
 pub mod procedural_grid;
 pub mod shell;
@@ -869,6 +870,11 @@ pub use image::{
     ImageAssetResolver, ImageChannelMask, ImageDesc, ImageFit, ImageSource, ImageWidget,
     NinePatchDesc, ObjectFit, ResolvedImage,
 };
+pub use marquee::{
+    emit_marquee_overlay, hit_items_strict, rects_strictly_intersect, MarqueeMode, MarqueePhase,
+    MarqueeSession, DEFAULT_MARQUEE_THRESHOLD_DP, FLUENT_MARQUEE_BORDER_WIDTH_DP,
+    FLUENT_MARQUEE_CORNER_RADIUS_DP, FLUENT_MARQUEE_FILL_ALPHA,
+};
 pub use masonry::{emit_masonry, AspectRatioBoxDesc, MasonryDesc, MasonryItem};
 pub use menu::{
     emit_menu, emit_menu_with_rows, menu_item_node, MenuDesc, MenuItem, MenuItemRenderRow,
@@ -955,18 +961,21 @@ pub use ruler::{
 };
 pub use scroll::{
     build_auto_scroll_anchor_output, compute_anchored_zoom_pan,
-    compute_anchored_zoom_scroll_offset, compute_auto_scroll_velocity, emit_scroll_view,
-    emit_scrollbar, scrollbar_thumb_node, scrollbar_track_node,
-    synthesize_scrollable_area_scrollbars, update_virtual_list, AnchoredZoomStep, AutoScrollAxes,
-    AutoScrollDirection, OverscrollBehavior, ScrollAxis, ScrollBarDesc, ScrollBarOutput,
-    ScrollBarVisibility, ScrollPointerEvent, ScrollState, ScrollViewDesc, ScrollViewOutput,
-    ScrollViewWidget, ScrollableArea, ScrollbarAxis, SmoothWheel2D, SmoothWheelConfig,
-    SmoothWheelHandler, VirtualWindow, AUTO_SCROLL_ANCHOR_RADIUS, AUTO_SCROLL_DEADZONE_RADIUS,
-    AUTO_SCROLL_DRAG_THRESHOLD, AUTO_SCROLL_MAX_SPEED, DEFAULT_SMOOTH_WHEEL_EPSILON,
-    DEFAULT_SMOOTH_WHEEL_OMEGA, SCROLLBAR_EDGE_INSET, SCROLLBAR_EXPANDED_OPACITY,
-    SCROLLBAR_HORIZONTAL_THUMB_HIT_MASK, SCROLLBAR_HORIZONTAL_TRACK_HIT_MASK,
-    SCROLLBAR_IDLE_OPACITY, SCROLLBAR_THUMB_IDLE_WIDTH, SCROLLBAR_THUMB_WIDTH,
-    SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_VERTICAL_THUMB_HIT_MASK,
+    compute_anchored_zoom_scroll_offset, compute_auto_scroll_velocity, compute_edge_autoscroll_2d,
+    compute_edge_autoscroll_velocity_2d, emit_scroll_view, emit_scrollbar, scrollbar_thumb_node,
+    scrollbar_track_node, synthesize_scrollable_area_scrollbars, update_virtual_list,
+    AnchoredZoomStep, AutoScrollAxes, AutoScrollDirection, EdgeAutoScrollConfig, EdgeScrollAxes,
+    OverscrollBehavior, ScrollAxis, ScrollBarDesc, ScrollBarOutput, ScrollBarVisibility,
+    ScrollPointerEvent, ScrollState, ScrollViewDesc, ScrollViewOutput, ScrollViewWidget,
+    ScrollableArea, ScrollbarAxis, SmoothWheel2D, SmoothWheelConfig, SmoothWheelHandler,
+    VirtualWindow, AUTO_SCROLL_ANCHOR_RADIUS, AUTO_SCROLL_DEADZONE_RADIUS,
+    AUTO_SCROLL_DRAG_THRESHOLD, AUTO_SCROLL_MAX_SPEED,
+    DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP,
+    DEFAULT_EDGE_AUTOSCROLL_MIN_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_OUTER_MAX_SPEED_DP_S,
+    DEFAULT_SMOOTH_WHEEL_EPSILON, DEFAULT_SMOOTH_WHEEL_OMEGA, SCROLLBAR_EDGE_INSET,
+    SCROLLBAR_EXPANDED_OPACITY, SCROLLBAR_HORIZONTAL_THUMB_HIT_MASK,
+    SCROLLBAR_HORIZONTAL_TRACK_HIT_MASK, SCROLLBAR_IDLE_OPACITY, SCROLLBAR_THUMB_IDLE_WIDTH,
+    SCROLLBAR_THUMB_WIDTH, SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_VERTICAL_THUMB_HIT_MASK,
     SCROLLBAR_VERTICAL_TRACK_HIT_MASK, SCROLLBAR_WIDTH,
 };
 pub use segmented::{SegmentedDesc, SegmentedTokens};
@@ -2231,6 +2240,21 @@ impl SceneCollector {
     }
 
     /// 追加单个控件的输出并记录其拥有的图元区间。
+    /// 按标准 Fluent 选框原语在指定视口裁剪范围内追加橡皮筋叠加层。
+    pub fn push_marquee_overlay(
+        &mut self,
+        key: u64,
+        marquee_viewport_rect: Rect,
+        viewport_clip: Rect,
+        accent: unbound_math::Color,
+        z: f32,
+    ) {
+        let out = emit_marquee_overlay(marquee_viewport_rect, viewport_clip, accent, z);
+        if !out.primitives.is_empty() {
+            self.push(key, out);
+        }
+    }
+
     pub fn push(&mut self, key: u64, mut output: WidgetOutput) {
         let active_opacity = self.current_opacity();
         if active_opacity < 0.9999 {

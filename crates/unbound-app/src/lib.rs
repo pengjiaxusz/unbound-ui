@@ -938,6 +938,53 @@ enum CaptureRequest {
     Release,
 }
 
+/// 运行时边缘自动滚动租约（ADR-0061）。
+///
+/// 由框选、拖拽等需要在指针靠近或越过滚动视口边缘时持续滚屏的交互会话经
+/// [`AppContext::set_edge_autoscroll`] 注册；当速度非零且未触及内容边界时，
+/// [`AppRuntime::next_wake_in`] 返回 `Some(Duration::from_millis(8))` 防止 `WaitUntil` 休眠，
+/// 并在帧推进前先更新目标 `ScrollableArea` 的 [`unbound_widgets::ScrollState`] 单一真源
+/// 且派发 [`AppEvent::ScrollChanged`]。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeAutoScrollLease {
+    /// 目标 `ScrollableArea` 稳定键（对应运行时 `ScrollState` 单一真源）。
+    pub scroll_area_id: u64,
+    /// 当前可滚动视口矩形（窗口逻辑坐标系）。
+    pub viewport: Rect,
+    /// 当前指针位置（窗口逻辑坐标系）。
+    pub pointer_viewport: Vec2,
+    /// 允许自动滚动的坐标轴掩码（运行时会与目标 `ScrollableArea` 的实际溢出轴求交）。
+    pub axes: unbound_widgets::EdgeScrollAxes,
+    /// 四向缓入加速曲线参数。
+    pub config: unbound_widgets::EdgeAutoScrollConfig,
+}
+
+impl EdgeAutoScrollLease {
+    /// 使用默认四向缓入曲线配置创建边缘自动滚动租约。
+    #[must_use]
+    pub fn new(
+        scroll_area_id: u64,
+        viewport: Rect,
+        pointer_viewport: Vec2,
+        axes: unbound_widgets::EdgeScrollAxes,
+    ) -> Self {
+        Self {
+            scroll_area_id,
+            viewport,
+            pointer_viewport,
+            axes,
+            config: unbound_widgets::EdgeAutoScrollConfig::default(),
+        }
+    }
+
+    /// 覆写四向边缘自动滚动曲线参数。
+    #[must_use]
+    pub const fn with_config(mut self, config: unbound_widgets::EdgeAutoScrollConfig) -> Self {
+        self.config = config;
+        self
+    }
+}
+
 #[derive(Clone)]
 pub struct AppContext {
     /// 当前视口尺寸。
@@ -1010,6 +1057,10 @@ pub struct AppContext {
     request_cancel_drag: bool,
     /// 请求运行时在本次归约后受控接管或释放指针捕获。
     request_capture: Option<CaptureRequest>,
+    /// 当前活跃的边缘自动滚动租约快照。
+    edge_autoscroll: Option<EdgeAutoScrollLease>,
+    /// 本次回调期间请求的边缘自动滚动租约变更（`Some(lease)` 表示更新或清除）。
+    edge_autoscroll_request: Option<Option<EdgeAutoScrollLease>>,
     /// 局部状态池，与渲染它的视图共享。
     widget_state: Rc<RefCell<WidgetStateStore>>,
     /// 本次归约期间请求的定时器，由运行时排空。
@@ -1120,6 +1171,8 @@ impl AppContext {
             request_blur: false,
             request_cancel_drag: false,
             request_capture: None,
+            edge_autoscroll: None,
+            edge_autoscroll_request: None,
             widget_state: Rc::new(RefCell::new(WidgetStateStore::new())),
             timer_requests: Vec::new(),
             timer_cancels: Vec::new(),
@@ -2234,6 +2287,26 @@ impl AppContext {
     /// 委托至 [`InputRouter::release_capture`] 并同步刷新悬停与光标状态。
     pub fn release_capture(&mut self) {
         self.request_capture = Some(CaptureRequest::Release);
+    }
+
+    /// 设置或更新当前活跃的边缘自动滚动租约（传 `None` 等价于 [`Self::clear_edge_autoscroll`]）。
+    ///
+    /// 租约激活且指针位于可滚动轴边缘热区（未触及边界）时，运行时会将 `WaitUntil` 唤醒间隔
+    /// 缩短至 `8ms`，并在每帧渲染与 `Tick` 之前推进目标 `ScrollState` 并派发 [`AppEvent::ScrollChanged`]。
+    pub fn set_edge_autoscroll(&mut self, lease: Option<EdgeAutoScrollLease>) {
+        self.edge_autoscroll = lease;
+        self.edge_autoscroll_request = Some(lease);
+    }
+
+    /// 清除当前活跃的边缘自动滚动租约。
+    pub fn clear_edge_autoscroll(&mut self) {
+        self.set_edge_autoscroll(None);
+    }
+
+    /// 查询当前活跃的边缘自动滚动租约。
+    #[must_use]
+    pub const fn edge_autoscroll(&self) -> Option<EdgeAutoScrollLease> {
+        self.edge_autoscroll
     }
 
     /// 清除当前活跃的拖拽与指针捕获状态，避免释放事件丢失后粘滞。
@@ -7454,6 +7527,7 @@ pub struct AppRuntime<A: Application> {
     managed_scroll_area_ids: FxHashSet<u64>,
     auto_scroll: Option<AutoScrollSession>,
     auto_scroll_disabled: FxHashSet<u64>,
+    edge_autoscroll: Option<EdgeAutoScrollLease>,
     suppress_pointer_up_button: Option<PointerButton>,
     last_pointer_down_stopped: bool,
     last_pointer_down_target: Option<u64>,
@@ -7596,6 +7670,7 @@ impl<A: Application> AppRuntime<A> {
             managed_scroll_area_ids: FxHashSet::default(),
             auto_scroll: None,
             auto_scroll_disabled: FxHashSet::default(),
+            edge_autoscroll: None,
             suppress_pointer_up_button: None,
             last_pointer_down_stopped: false,
             last_pointer_down_target: None,
@@ -8084,9 +8159,9 @@ impl<A: Application> AppRuntime<A> {
             .timers
             .next_deadline_ms()
             .map(|deadline| Duration::from_millis(deadline.saturating_sub(self.now_ms())));
-        let auto_scroll_wake = self
-            .is_auto_scrolling_moving()
-            .then_some(Duration::from_millis(8));
+        let auto_scroll_wake = (self.is_auto_scrolling_moving()
+            || self.is_edge_autoscroll_moving())
+        .then_some(Duration::from_millis(8));
         match (timer_wake, auto_scroll_wake) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) => Some(a),
@@ -8923,6 +8998,7 @@ impl<A: Application> AppRuntime<A> {
     pub fn cancel_pointer(&mut self) -> DirtyFlags {
         self.suppress_pointer_up_button = None;
         self.exit_auto_scroll();
+        self.clear_edge_autoscroll();
         self.viewport_3d_tracker.on_capture_lost();
         let cancelled = self.router.cancel();
         self.sync_router_context();
@@ -9584,6 +9660,53 @@ impl<A: Application> AppRuntime<A> {
                 self.exit_auto_scroll();
             }
         }
+        if let Some(lease) = self.edge_autoscroll {
+            if step > 0.0 && lease.axes.any() {
+                if let Some(area) = self
+                    .scroll_areas
+                    .iter()
+                    .rev()
+                    .find(|a| a.id == lease.scroll_area_id)
+                    .copied()
+                {
+                    let desc = area.to_scroll_view_desc();
+                    let area_axes = unbound_widgets::EdgeScrollAxes::from_desc(&desc);
+                    let effective_axes = unbound_widgets::EdgeScrollAxes {
+                        horizontal: lease.axes.horizontal && area_axes.horizontal,
+                        vertical: lease.axes.vertical && area_axes.vertical,
+                    };
+                    if effective_axes.any() {
+                        let delta = unbound_widgets::compute_edge_autoscroll_2d(
+                            lease.viewport,
+                            lease.pointer_viewport,
+                            effective_axes,
+                            &lease.config,
+                            step,
+                        );
+                        if delta.length_squared() > 0.0 {
+                            let moved_offset = {
+                                let mut store = self.widget_state.borrow_mut();
+                                let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
+                                    area.id,
+                                    unbound_widgets::ScrollState::new,
+                                );
+                                st.scroll_by_immediate(&desc, delta).then(|| st.offset())
+                            };
+                            if let Some(after) = moved_offset {
+                                self.force_rebuild = true;
+                                let app_dirty = self.dispatch(AppEvent::ScrollChanged {
+                                    target: area.id,
+                                    offset: after,
+                                });
+                                self.mark(
+                                    (DirtyFlags::LAYOUT | DirtyFlags::PAINT).merge(app_dirty),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if step > 0.0 && !self.scroll_areas.is_empty() {
             let (anim_moved, scrollbar_changed) = {
                 let mut store = self.widget_state.borrow_mut();
@@ -10155,6 +10278,78 @@ impl<A: Application> AppRuntime<A> {
         vel.length_squared() > 0.0
     }
 
+    /// 直接设置或更新运行时边缘自动滚动租约。
+    pub fn set_edge_autoscroll(&mut self, lease: Option<EdgeAutoScrollLease>) {
+        self.edge_autoscroll = lease;
+        self.ctx.edge_autoscroll = lease;
+        self.ctx.edge_autoscroll_request = None;
+    }
+
+    /// 清除当前活跃的边缘自动滚动租约。
+    pub fn clear_edge_autoscroll(&mut self) {
+        self.set_edge_autoscroll(None);
+    }
+
+    /// 查询当前活跃的边缘自动滚动租约。
+    #[must_use]
+    pub const fn edge_autoscroll(&self) -> Option<EdgeAutoScrollLease> {
+        self.edge_autoscroll
+    }
+
+    fn sync_edge_autoscroll_request(&mut self) {
+        if let Some(req) = self.ctx.edge_autoscroll_request.take() {
+            self.edge_autoscroll = req;
+            self.ctx.edge_autoscroll = req;
+        }
+    }
+
+    fn is_edge_autoscroll_moving(&self) -> bool {
+        let Some(lease) = self.edge_autoscroll else {
+            return false;
+        };
+        if !lease.axes.any() {
+            return false;
+        }
+        let Some(area) = self
+            .scroll_areas
+            .iter()
+            .rev()
+            .find(|a| a.id == lease.scroll_area_id)
+            .copied()
+        else {
+            return false;
+        };
+        let desc = area.to_scroll_view_desc();
+        let area_axes = unbound_widgets::EdgeScrollAxes::from_desc(&desc);
+        let effective_axes = unbound_widgets::EdgeScrollAxes {
+            horizontal: lease.axes.horizontal && area_axes.horizontal,
+            vertical: lease.axes.vertical && area_axes.vertical,
+        };
+        if !effective_axes.any() {
+            return false;
+        }
+        let vel = unbound_widgets::compute_edge_autoscroll_velocity_2d(
+            lease.viewport,
+            lease.pointer_viewport,
+            effective_axes,
+            &lease.config,
+        );
+        if vel.length_squared() <= 0.0 {
+            return false;
+        }
+        let max_offset = desc.max_offset();
+        let offset = self
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(area.id)
+            .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset);
+        let can_move_x =
+            (vel.x < 0.0 && offset.x > 0.0) || (vel.x > 0.0 && offset.x < max_offset.x);
+        let can_move_y =
+            (vel.y < 0.0 && offset.y > 0.0) || (vel.y > 0.0 && offset.y < max_offset.y);
+        can_move_x || can_move_y
+    }
+
     fn try_jump_scrollbar_track(&mut self, pos: Vec2) -> bool {
         for area in self.scroll_areas.iter().rev().copied() {
             if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden {
@@ -10656,6 +10851,9 @@ impl<A: Application> AppRuntime<A> {
             self.mark(flags);
             flags
         } else {
+            if !focused {
+                self.clear_edge_autoscroll();
+            }
             DirtyFlags::NONE
         }
     }
@@ -14600,8 +14798,10 @@ impl<A: Application> AppRuntime<A> {
         if core::mem::take(&mut self.ctx.request_blur) {
             self.focus.blur();
         }
+        self.sync_edge_autoscroll_request();
         if core::mem::take(&mut self.ctx.request_cancel_drag) {
             self.ctx.request_capture = None;
+            self.clear_edge_autoscroll();
             let cancelled = self.router.cancel();
             self.sync_router_context();
             if let Some(ev) = cancelled {
@@ -19677,5 +19877,115 @@ mod tests {
             rt.app().cancelled_targets,
             vec![Some(BG_KEY), Some(BG_KEY), Some(BG_KEY), Some(ALT_KEY)]
         );
+    }
+
+    #[test]
+    fn edge_autoscroll_lease_wakes_8ms_advances_scroll_before_tick_and_clears_on_cancel_or_blur() {
+        const SCROLL_KEY: u64 = 0x5240_0001;
+
+        #[derive(Default)]
+        struct EdgeScrollApp {
+            events: Vec<(&'static str, Vec2)>,
+            pending_lease: Option<Option<EdgeAutoScrollLease>>,
+        }
+
+        impl Application for EdgeScrollApp {
+            type State = ();
+
+            fn build(&self, _state: &(), view: &mut ViewBuilder<'_>) {
+                let area = unbound_widgets::ScrollableArea::both(
+                    SCROLL_KEY,
+                    Rect::new(0.0, 0.0, 400.0, 300.0),
+                    Vec2::new(1200.0, 1200.0),
+                );
+                view.register_scroll_area(area);
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut (),
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let Some(req) = self.pending_lease.take() {
+                    ctx.set_edge_autoscroll(req);
+                }
+                match event {
+                    AppEvent::ScrollChanged { target, offset } if target == SCROLL_KEY => {
+                        self.events.push(("scroll", offset));
+                    }
+                    AppEvent::Tick { .. } => {
+                        self.events.push(("tick", ctx.scroll_offset(SCROLL_KEY)));
+                    }
+                    _ => {}
+                }
+                EventOutcome::IGNORED
+            }
+        }
+
+        let mut rt = AppRuntime::new(EdgeScrollApp::default(), (), (400.0, 300.0));
+        let _ = rt.frame(0.0);
+        assert_eq!(rt.next_wake_in(), None);
+
+        let vp = Rect::new(0.0, 0.0, 400.0, 300.0);
+
+        // 1. 安全区内指针不触发短唤醒。
+        rt.set_edge_autoscroll(Some(EdgeAutoScrollLease::new(
+            SCROLL_KEY,
+            vp,
+            Vec2::new(200.0, 150.0),
+            unbound_widgets::EdgeScrollAxes::BOTH,
+        )));
+        assert_eq!(rt.next_wake_in(), None);
+
+        // 2. 指针进入右下角热区：next_wake_in 必须返回 8ms。
+        rt.set_edge_autoscroll(Some(EdgeAutoScrollLease::new(
+            SCROLL_KEY,
+            vp,
+            Vec2::new(395.0, 295.0),
+            unbound_widgets::EdgeScrollAxes::BOTH,
+        )));
+        assert_eq!(rt.next_wake_in(), Some(Duration::from_millis(8)));
+
+        // 3. tick 推进时应先更新 ScrollState 并派发 ScrollChanged，随后才派发 Tick。
+        let _ = rt.tick(0.05);
+        assert_eq!(rt.app().events.len(), 2);
+        assert_eq!(rt.app().events[0].0, "scroll");
+        assert_eq!(rt.app().events[1].0, "tick");
+        assert!(rt.app().events[0].1.x > 0.0);
+        assert!(rt.app().events[0].1.y > 0.0);
+        assert_eq!(rt.app().events[0].1, rt.app().events[1].1);
+
+        // 4. 抵达最大内容边界后，next_wake_in 应恢复为 None（不空转）。
+        let _ = rt.tick(2.0);
+        assert_eq!(
+            rt.context().scroll_offset(SCROLL_KEY),
+            Vec2::new(800.0, 900.0)
+        );
+        assert_eq!(rt.next_wake_in(), None);
+
+        // 5. 切回左上角热区后恢复 8ms 短唤醒，cancel_pointer 自动清理租约。
+        rt.set_edge_autoscroll(Some(EdgeAutoScrollLease::new(
+            SCROLL_KEY,
+            vp,
+            Vec2::new(5.0, 5.0),
+            unbound_widgets::EdgeScrollAxes::BOTH,
+        )));
+        assert_eq!(rt.next_wake_in(), Some(Duration::from_millis(8)));
+        let _ = rt.cancel_pointer();
+        assert_eq!(rt.edge_autoscroll(), None);
+        assert_eq!(rt.next_wake_in(), None);
+
+        // 6. set_window_focused(false) 自动清理租约。
+        rt.set_edge_autoscroll(Some(EdgeAutoScrollLease::new(
+            SCROLL_KEY,
+            vp,
+            Vec2::new(5.0, 5.0),
+            unbound_widgets::EdgeScrollAxes::BOTH,
+        )));
+        assert_eq!(rt.next_wake_in(), Some(Duration::from_millis(8)));
+        let _ = rt.set_window_focused(false);
+        assert_eq!(rt.edge_autoscroll(), None);
+        assert_eq!(rt.next_wake_in(), None);
     }
 }
