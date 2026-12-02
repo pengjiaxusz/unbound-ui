@@ -161,12 +161,12 @@ impl TransferDesc {
 
     /// 归约左侧过滤框文本/IME 输入事件。
     pub fn reduce_left_query(&mut self, event: TextInputEvent) -> TextInputOutcome {
-        reduce_text_input(&mut self.left_query, &TextInputDesc::new(Rect::ZERO), &event)
+        reduce_text_input(&TextInputDesc::new(Rect::ZERO), &mut self.left_query, &event)
     }
 
     /// 归约右侧过滤框文本/IME 输入事件。
     pub fn reduce_right_query(&mut self, event: TextInputEvent) -> TextInputOutcome {
-        reduce_text_input(&mut self.right_query, &TextInputDesc::new(Rect::ZERO), &event)
+        reduce_text_input(&TextInputDesc::new(Rect::ZERO), &mut self.right_query, &event)
     }
 
     /// 使用 [`SearchMatcher`] 按当前左右查询词过滤指定栏条目。

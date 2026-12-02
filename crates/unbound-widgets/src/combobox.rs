@@ -328,7 +328,7 @@ impl ComboboxState {
         desc: &ComboboxDesc,
         event: TextInputEvent,
     ) -> TextInputOutcome {
-        let outcome = reduce_text_input(&mut self.query, &TextInputDesc::new(desc.rect), &event);
+        let outcome = reduce_text_input(&TextInputDesc::new(desc.rect), &mut self.query, &event);
         if outcome.changed {
             self.refilter_with(desc);
         }

@@ -146,7 +146,7 @@ impl ShortcutManagerState {
 
     /// 归约命令搜索框文本/IME 输入事件。
     pub fn reduce_search_text(&mut self, event: TextInputEvent) -> TextInputOutcome {
-        reduce_text_input(&mut self.search_edit, &TextInputDesc::new(Rect::ZERO), &event)
+        reduce_text_input(&TextInputDesc::new(Rect::ZERO), &mut self.search_edit, &event)
     }
 
     /// 按搜索词、按键反查、上下文与设备筛选过滤生效绑定列表（支持中文/拼音检索）。

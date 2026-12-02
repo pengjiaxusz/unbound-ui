@@ -790,8 +790,8 @@ impl NavigationViewState {
     /// 归约内置 `AutoSuggestBox` 文本/IME 输入事件，并在文本变更时推送 [`NavigationViewEvent::SearchRequested`]。
     pub fn reduce_search_text(&mut self, event: TextInputEvent) -> TextInputOutcome {
         let outcome = reduce_text_input(
-            &mut self.search_box.edit,
             &TextInputDesc::new(Rect::ZERO),
+            &mut self.search_box.edit,
             &event,
         );
         if outcome.changed {
@@ -824,7 +824,7 @@ impl NavigationViewState {
         ) {
             for entry in items {
                 if let NavigationViewMenuItem::Item(item) = entry {
-                    if let Some(outcome) = matcher.match_text(&item.label, query) {
+                    if let Some(outcome) = matcher.match_text(&item.content, query) {
                         out.push((item.id, outcome));
                     }
                     collect_items(&item.children, matcher, query, out);
@@ -1248,18 +1248,20 @@ impl NavigationViewState {
         if self.search_focused {
             match name {
                 "Backspace" => {
-                    return self
-                        .reduce_search_text(TextInputEvent::Backspace {
-                            word: chord.modifiers.ctrl,
-                        })
-                        .changed;
+                    let ev = if chord.mods.ctrl {
+                        TextInputEvent::DeleteWordBack
+                    } else {
+                        TextInputEvent::Backspace
+                    };
+                    return self.reduce_search_text(ev).changed;
                 }
                 "Delete" => {
-                    return self
-                        .reduce_search_text(TextInputEvent::Delete {
-                            word: chord.modifiers.ctrl,
-                        })
-                        .changed;
+                    let ev = if chord.mods.ctrl {
+                        TextInputEvent::DeleteWordForward
+                    } else {
+                        TextInputEvent::Delete
+                    };
+                    return self.reduce_search_text(ev).changed;
                 }
                 "Escape" => {
                     if self.search_box.is_composing() {

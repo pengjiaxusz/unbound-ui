@@ -290,8 +290,8 @@ impl CommandPaletteState {
     /// 归约输入法/文本编辑事件，并在文本变更时重置高亮索引与失效查询缓存。
     pub fn reduce_text(&mut self, event: TextInputEvent) -> TextInputOutcome {
         let outcome = reduce_text_input(
-            &mut self.search.edit,
             &TextInputDesc::new(Rect::ZERO),
+            &mut self.search.edit,
             &event,
         );
         if outcome.changed {
