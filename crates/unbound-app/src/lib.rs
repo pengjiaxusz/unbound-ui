@@ -14999,7 +14999,13 @@ mod tests {
         struct OverflowPopoverApp;
         impl Application for OverflowPopoverApp {
             type State = OverflowPopoverState;
-            fn init(&mut self, _: &mut AppContext) {}
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                OverflowPopoverState {
+                    open: true,
+                    clicked: false,
+                    dismissed: false,
+                }
+            }
             fn reduce(
                 &mut self,
                 state: &mut Self::State,
@@ -15039,15 +15045,7 @@ mod tests {
             }
         }
 
-        let mut rt = AppRuntime::with_state(
-            OverflowPopoverApp,
-            OverflowPopoverState {
-                open: true,
-                clicked: false,
-                dismissed: false,
-            },
-            Vec2::new(800.0, 600.0),
-        );
+        let mut rt = AppRuntime::new(OverflowPopoverApp, Vec2::new(800.0, 600.0));
         let _ = rt.frame(0.0);
         let bottom_btn = rt
             .widget_rect(25)
