@@ -202,6 +202,9 @@ internal static class Catalog
         "AnimatedVisualPlayer", "ParallaxView",
         // T2 社区补齐：MarkdownTextBlock
         "MarkdownTextBlock",
+        // T2 第一批：WCT 8.2 布局、带标题集合与调尺寸社区控件（8）
+        "UniformGrid", "ConstrainedBox", "DockPanel", "SwitchPresenter",
+        "HeaderedItemsControl", "HeaderedTreeView", "PropertySizer", "ContentSizer",
         // 第九批：纯文本渲染对齐基准套件（隔离字号、字重、对比度、字形与符号字体）
         "TextParity",
     };
@@ -297,6 +300,9 @@ internal static class Catalog
             "ScrollPresenter" or "Frame" or "Popup" or
             "MediaTransportControls" or "MediaPlayerElement" or "AnimatedIcon" or
             "AnimatedVisualPlayer" or "ParallaxView" or
+            "MarkdownTextBlock" or "UniformGrid" or "ConstrainedBox" or
+            "DockPanel" or "SwitchPresenter" or "HeaderedItemsControl" or
+            "HeaderedTreeView" or "PropertySizer" or "ContentSizer" or
             "TextParity";
     }
 
@@ -2603,6 +2609,204 @@ internal static class Catalog
                     VerticalAlignment = VerticalAlignment.Center,
                 };
                 element = md;
+                return true;
+            }
+            case "UniformGrid":
+            {
+                // Mirror: 200x84, 2x2 UniformGrid, RowSpacing=6, ColumnSpacing=6, cells A..D.
+                var ug = new CommunityToolkit.WinUI.Controls.UniformGrid
+                {
+                    Width = 200,
+                    Height = 84,
+                    Rows = 2,
+                    Columns = 2,
+                    RowSpacing = 6,
+                    ColumnSpacing = 6,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                foreach (var lbl in new[] { "A", "B", "C", "D" })
+                {
+                    var cell = (Border)XamlReader.Load(
+                        $@"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                  CornerRadius=""4"" BorderThickness=""1""
+                                  Background=""{{ThemeResource CardBackgroundFillColorDefaultBrush}}""
+                                  BorderBrush=""{{ThemeResource CardStrokeColorDefaultBrush}}"">
+                              <TextBlock Text=""{lbl}"" FontSize=""12""
+                                         HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                          </Border>");
+                    ug.Children.Add(cell);
+                }
+                element = ug;
+                return true;
+            }
+            case "ConstrainedBox":
+            {
+                // Mirror: 180x90 container with 16:9 AspectRatio constrained inner card ("16:9").
+                var cb = new CommunityToolkit.WinUI.Controls.ConstrainedBox
+                {
+                    Width = 180,
+                    Height = 90,
+                    AspectRatio = new CommunityToolkit.WinUI.Controls.AspectRatio(16, 9),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Content = (Border)XamlReader.Load(
+                        @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                  CornerRadius=""4"" BorderThickness=""1""
+                                  Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                  BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}"">
+                              <TextBlock Text=""16:9"" FontSize=""12""
+                                         HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                          </Border>"),
+                };
+                element = cb;
+                return true;
+            }
+            case "DockPanel":
+            {
+                // Mirror: 220x92 DockPanel, HorizontalSpacing=4, VerticalSpacing=4, Top(24)+Left(64)+Fill.
+                var dp = new CommunityToolkit.WinUI.Controls.DockPanel
+                {
+                    Width = 220,
+                    Height = 92,
+                    HorizontalSpacing = 4,
+                    VerticalSpacing = 4,
+                    LastChildFill = true,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                var topCard = (Border)XamlReader.Load(
+                    @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                              Height=""24"" CornerRadius=""4"" BorderThickness=""1""
+                              Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                              BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}"">
+                          <TextBlock Text=""Top"" FontSize=""12""
+                                     HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                      </Border>");
+                CommunityToolkit.WinUI.Controls.DockPanel.SetDock(topCard, CommunityToolkit.WinUI.Controls.Dock.Top);
+                var leftCard = (Border)XamlReader.Load(
+                    @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                              Width=""64"" CornerRadius=""4"" BorderThickness=""1""
+                              Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                              BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}"">
+                          <TextBlock Text=""Left"" FontSize=""12""
+                                     HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                      </Border>");
+                CommunityToolkit.WinUI.Controls.DockPanel.SetDock(leftCard, CommunityToolkit.WinUI.Controls.Dock.Left);
+                var fillCard = (Border)XamlReader.Load(
+                    @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                              CornerRadius=""4"" BorderThickness=""1""
+                              Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                              BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}"">
+                          <TextBlock Text=""Fill"" FontSize=""12""
+                                     HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                      </Border>");
+                dp.Children.Add(topCard);
+                dp.Children.Add(leftCard);
+                dp.Children.Add(fillCard);
+                element = dp;
+                return true;
+            }
+            case "SwitchPresenter":
+            {
+                // Mirror: 180x48 SwitchPresenter with Value="Ready" matching "Case: Ready" card.
+                var sp = new CommunityToolkit.WinUI.Controls.SwitchPresenter
+                {
+                    Width = 180,
+                    Height = 48,
+                    Value = "Ready",
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                sp.SwitchCases = new CommunityToolkit.WinUI.Controls.CaseCollection
+                {
+                    new CommunityToolkit.WinUI.Controls.Case
+                    {
+                        Value = "Loading",
+                        Content = new TextBlock { Text = "Loading..." },
+                    },
+                    new CommunityToolkit.WinUI.Controls.Case
+                    {
+                        Value = "Ready",
+                        Content = (Border)XamlReader.Load(
+                            @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                      Width=""180"" Height=""48"" CornerRadius=""6"" BorderThickness=""1""
+                                      Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                      BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}"">
+                                  <TextBlock Text=""Case: Ready"" FontSize=""13""
+                                             HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                              </Border>"),
+                    },
+                };
+                element = sp;
+                return true;
+            }
+            case "HeaderedItemsControl":
+            {
+                // Mirror: 200x96 HeaderedItemsControl with Header="Section" and 3 items.
+                var hic = new CommunityToolkit.WinUI.Controls.HeaderedItemsControl
+                {
+                    Width = 200,
+                    Height = 96,
+                    Header = "Section",
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                hic.Items.Add("Item 1");
+                hic.Items.Add("Item 2");
+                hic.Items.Add("Item 3");
+                element = hic;
+                return true;
+            }
+            case "HeaderedTreeView":
+            {
+                // Mirror: 200x108 HeaderedTreeView with Header="Explorer" and Root -> Child A/B.
+                var htv = new CommunityToolkit.WinUI.Controls.HeaderedTreeView
+                {
+                    Width = 200,
+                    Height = 108,
+                    Header = "Explorer",
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                var rootNode = new TreeViewNode { Content = "Root", IsExpanded = true };
+                rootNode.Children.Add(new TreeViewNode { Content = "Child A" });
+                rootNode.Children.Add(new TreeViewNode { Content = "Child B" });
+                htv.RootNodes.Add(rootNode);
+                element = htv;
+                return true;
+            }
+            case "PropertySizer":
+            {
+                // Mirror: 12x96 vertical PropertySizer with visible thumb.
+                var ps = new CommunityToolkit.WinUI.Controls.PropertySizer
+                {
+                    Width = 12,
+                    Height = 96,
+                    Orientation = Orientation.Vertical,
+                    Minimum = 120,
+                    Maximum = 480,
+                    Binding = 240,
+                    IsThumbVisible = true,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                element = ps;
+                return true;
+            }
+            case "ContentSizer":
+            {
+                // Mirror: 12x96 vertical ContentSizer with visible thumb.
+                var cs = new CommunityToolkit.WinUI.Controls.ContentSizer
+                {
+                    Width = 12,
+                    Height = 96,
+                    Orientation = Orientation.Vertical,
+                    IsThumbVisible = true,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                element = cs;
                 return true;
             }
             default:

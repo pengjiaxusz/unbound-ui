@@ -154,6 +154,14 @@ const INERT_BY_DESIGN: &[WidgetCatalogId] = &[
     WidgetCatalogId::TableViewWasdk,
     WidgetCatalogId::ChartWasdk,
     WidgetCatalogId::MarkdownTextBlock,
+    WidgetCatalogId::UniformGrid,
+    WidgetCatalogId::ConstrainedBox,
+    WidgetCatalogId::DockPanel,
+    WidgetCatalogId::SwitchPresenter,
+    WidgetCatalogId::HeaderedItemsControl,
+    WidgetCatalogId::HeaderedTreeView,
+    WidgetCatalogId::PropertySizer,
+    WidgetCatalogId::ContentSizer,
 ];
 
 /// 在测试 crate 中镜像的编译期门禁：无通配符的详尽 `match`。
@@ -339,6 +347,14 @@ fn component_name(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::TableViewWasdk => "table_view_wasdk",
         WidgetCatalogId::ChartWasdk => "chart_wasdk",
         WidgetCatalogId::MarkdownTextBlock => "markdown_text_block",
+        WidgetCatalogId::UniformGrid => "uniform_grid",
+        WidgetCatalogId::ConstrainedBox => "constrained_box",
+        WidgetCatalogId::DockPanel => "dock_panel",
+        WidgetCatalogId::SwitchPresenter => "switch_presenter",
+        WidgetCatalogId::HeaderedItemsControl => "headered_items_control",
+        WidgetCatalogId::HeaderedTreeView => "headered_tree_view",
+        WidgetCatalogId::PropertySizer => "property_sizer",
+        WidgetCatalogId::ContentSizer => "content_sizer",
     }
 }
 
@@ -417,7 +433,7 @@ fn the_probe_covers_every_component() {
     );
     // 控件目录的条目数：这个数字是门禁——新增控件必须同步更新，
     // 否则「每个控件都被探针覆盖」这句话就不再成立。
-    assert_eq!(WidgetCatalogId::COUNT, 178);
+    assert_eq!(WidgetCatalogId::COUNT, 186);
 }
 
 #[test]

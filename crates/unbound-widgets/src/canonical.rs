@@ -532,13 +532,13 @@ impl ControlCategory {
 pub const BASELINE_COUNT: usize = 110;
 
 /// 社区生态对齐控件总数（含 Windows Community Toolkit 与开源社区组件）。
-pub const COMMUNITY_COUNT: usize = 23;
+pub const COMMUNITY_COUNT: usize = 31;
 
 /// Unbound 自有独有控件总数。
 pub const EXCLUSIVE_COUNT: usize = 45;
 
 /// 具备 WinUI 3 / 社区 8.x 原生真机参考配方覆盖的控件总数（Baseline 70 + Community 20）。
-pub const REFERENCE_BACKED_COUNT: usize = 119;
+pub const REFERENCE_BACKED_COUNT: usize = 127;
 
 /// 停留在 UWP 7.x 或无原生 WinUI 3 对应包的社区控件总数（`BladeView`、`OrbitView`）。
 pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 7;
@@ -626,7 +626,9 @@ impl WidgetCatalogId {
             | Self::ItemsRepeater
             | Self::SemanticZoom
             | Self::TableViewWasdk
-            | Self::ChartWasdk => ControlCategory::CollectionsAndData,
+            | Self::ChartWasdk
+            | Self::HeaderedItemsControl
+            | Self::HeaderedTreeView => ControlCategory::CollectionsAndData,
             Self::Containers
             | Self::StackPanel
             | Self::Wrap
@@ -646,6 +648,12 @@ impl WidgetCatalogId {
             | Self::Viewbox
             | Self::ContentPresenter
             | Self::TwoPaneView
+            | Self::UniformGrid
+            | Self::ConstrainedBox
+            | Self::DockPanel
+            | Self::SwitchPresenter
+            | Self::PropertySizer
+            | Self::ContentSizer
             | Self::SettingsCard
             | Self::AspectRatioBox
             | Self::Divider
@@ -963,7 +971,15 @@ impl WidgetCatalogId {
             | Self::InkPresenter
             | Self::TableViewWasdk
             | Self::ChartWasdk
-            | Self::MarkdownTextBlock => WidgetCapabilities::NONE,
+            | Self::MarkdownTextBlock
+            | Self::UniformGrid
+            | Self::ConstrainedBox
+            | Self::DockPanel
+            | Self::SwitchPresenter
+            | Self::HeaderedItemsControl
+            | Self::HeaderedTreeView
+            | Self::PropertySizer
+            | Self::ContentSizer => WidgetCapabilities::NONE,
         }
     }
 
@@ -1002,7 +1018,15 @@ impl WidgetCatalogId {
             | Self::ImageCropper
             | Self::SettingsCard
             | Self::SettingsExpander
-            | Self::MarkdownTextBlock => ControlClass::Community,
+            | Self::MarkdownTextBlock
+            | Self::UniformGrid
+            | Self::ConstrainedBox
+            | Self::DockPanel
+            | Self::SwitchPresenter
+            | Self::HeaderedItemsControl
+            | Self::HeaderedTreeView
+            | Self::PropertySizer
+            | Self::ContentSizer => ControlClass::Community,
 
             // Unbound 自有独有控件。
             Self::NodeGraph
@@ -1370,7 +1394,15 @@ impl WidgetCatalogId {
             | Self::AnimatedIcon
             | Self::AnimatedVisualPlayer
             | Self::ParallaxView
-            | Self::MarkdownTextBlock => ParityCoverage::ReferenceBacked,
+            | Self::MarkdownTextBlock
+            | Self::UniformGrid
+            | Self::ConstrainedBox
+            | Self::DockPanel
+            | Self::SwitchPresenter
+            | Self::HeaderedItemsControl
+            | Self::HeaderedTreeView
+            | Self::PropertySizer
+            | Self::ContentSizer => ParityCoverage::ReferenceBacked,
         }
     }
 
@@ -1553,6 +1585,14 @@ impl WidgetCatalogId {
             Self::TableViewWasdk => "TableView (WASDK Experimental)",
             Self::ChartWasdk => "Chart (WASDK Experimental)",
             Self::MarkdownTextBlock => "MarkdownTextBlock",
+            Self::UniformGrid => "UniformGrid",
+            Self::ConstrainedBox => "ConstrainedBox",
+            Self::DockPanel => "DockPanel",
+            Self::SwitchPresenter => "SwitchPresenter",
+            Self::HeaderedItemsControl => "HeaderedItemsControl",
+            Self::HeaderedTreeView => "HeaderedTreeView",
+            Self::PropertySizer => "PropertySizer",
+            Self::ContentSizer => "ContentSizer",
         }
     }
 
@@ -1728,7 +1768,7 @@ impl ControlRoadmap {
     /// T1 梯队规划数量（WinUI 3 官方 40 项）。
     pub const T1_COUNT: usize = 0;
     /// T2 梯队规划数量（Windows Community Toolkit 38 项）。
-    pub const T2_COUNT: usize = 37;
+    pub const T2_COUNT: usize = 29;
     /// T3 梯队规划数量（开源社区标杆 12 项）。
     pub const T3_COUNT: usize = 12;
 
@@ -1743,38 +1783,6 @@ impl ControlRoadmap {
             category: ControlCategory::TextAndForm,
             tier: RoadmapTier::T2,
             summary: "Prefix-triggered mention and tag suggestion input with inline token embedding.",
-        },
-        ControlRoadmapEntry {
-            id: "uniform-grid",
-            canonical_name: "UniformGrid",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "Equal-width, equal-height automatic row and column grid layout container.",
-        },
-        ControlRoadmapEntry {
-            id: "constrained-box",
-            canonical_name: "ConstrainedBox",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "Layout container enforcing aspect ratio, maximum bounds, and scale alignment.",
-        },
-        ControlRoadmapEntry {
-            id: "dock-panel",
-            canonical_name: "DockPanel",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "Edge-docking layout panel supporting top, bottom, left, right, and fill regions.",
-        },
-        ControlRoadmapEntry {
-            id: "switch-presenter",
-            canonical_name: "SwitchPresenter",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "Declarative conditional presenter switching child views by enum or state value.",
         },
         ControlRoadmapEntry {
             id: "marquee-text",
@@ -1857,22 +1865,6 @@ impl ControlRoadmap {
             summary: "Lightweight headered column layout panel aligning tabular list items with resizable columns.",
         },
         ControlRoadmapEntry {
-            id: "headered-items-control",
-            canonical_name: "HeaderedItemsControl",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::CollectionsAndData,
-            tier: RoadmapTier::T2,
-            summary: "ItemsControl paired with a themed header region for titled item collections.",
-        },
-        ControlRoadmapEntry {
-            id: "headered-tree-view",
-            canonical_name: "HeaderedTreeView",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::CollectionsAndData,
-            tier: RoadmapTier::T2,
-            summary: "TreeView wrapper adding a styled header band above hierarchical tree nodes.",
-        },
-        ControlRoadmapEntry {
             id: "headered-text-block",
             canonical_name: "HeaderedTextBlock",
             origin: ControlOrigin::WindowsCommunityToolkit,
@@ -1903,22 +1895,6 @@ impl ControlRoadmap {
             category: ControlCategory::CanvasGraphAndDevTools,
             tier: RoadmapTier::T2,
             summary: "Declarative Win2D and Composition shader effect pipeline visual host.",
-        },
-        ControlRoadmapEntry {
-            id: "property-sizer",
-            canonical_name: "PropertySizer",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "Interactive drag handle resizing a bound numeric property such as pane width or height.",
-        },
-        ControlRoadmapEntry {
-            id: "content-sizer",
-            canonical_name: "ContentSizer",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "Drag handle resizing an adjacent target FrameworkElement directly within a layout.",
         },
         ControlRoadmapEntry {
             id: "rive-player",
@@ -2260,7 +2236,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 178);
+        assert_eq!(WidgetCatalogId::COUNT, 186);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,
@@ -2334,7 +2310,7 @@ mod tests {
     fn roadmap_contains_all_entries_across_t1_t2_t3() {
         use std::collections::BTreeSet;
 
-        assert_eq!(ControlRoadmap::COUNT, 49);
+        assert_eq!(ControlRoadmap::COUNT, 41);
         assert_eq!(
             ControlRoadmap::by_tier(RoadmapTier::T1).count(),
             ControlRoadmap::T1_COUNT

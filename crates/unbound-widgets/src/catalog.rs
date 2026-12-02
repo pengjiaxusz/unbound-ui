@@ -4694,6 +4694,45 @@ where
             );
             crate::markdown_text_block::emit_markdown_text_block(node, &desc, &md_state, state, &[])
         }
+        WidgetCatalogId::UniformGrid => {
+            let desc = crate::uniform_grid::UniformGridDesc::default_parity(rect);
+            crate::uniform_grid::emit_uniform_grid_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::ConstrainedBox => {
+            let desc = crate::constrained_box::ConstrainedBoxDesc::default_parity(rect);
+            crate::constrained_box::emit_constrained_box_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::DockPanel => {
+            let desc = crate::dock_panel::DockPanelDesc::default_parity(rect);
+            crate::dock_panel::emit_dock_panel_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::SwitchPresenter => {
+            let desc = crate::switch_presenter::SwitchPresenterDesc::default_parity(rect);
+            crate::switch_presenter::emit_switch_presenter_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::HeaderedItemsControl => {
+            let desc =
+                crate::headered_items_control::HeaderedItemsControlDesc::default_parity(rect);
+            crate::headered_items_control::emit_headered_items_control_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::HeaderedTreeView => {
+            let desc = crate::headered_tree_view::HeaderedTreeViewDesc::default_parity(rect);
+            crate::headered_tree_view::emit_headered_tree_view_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::PropertySizer => {
+            let desc = crate::property_sizer::PropertySizerDesc::default_parity(rect);
+            crate::property_sizer::emit_property_sizer(node, &desc, state)
+        }
+        WidgetCatalogId::ContentSizer => {
+            let desc = crate::content_sizer::ContentSizerDesc::default_parity(rect);
+            crate::content_sizer::emit_content_sizer(node, &desc, state)
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));

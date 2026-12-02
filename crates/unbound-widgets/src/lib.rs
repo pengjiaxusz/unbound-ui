@@ -316,6 +316,14 @@ define_widget_catalog! {
         settings_expander,
         media_transport_controls,
         markdown_text_block,
+        uniform_grid,
+        constrained_box,
+        dock_panel,
+        switch_presenter,
+        headered_items_control,
+        headered_tree_view,
+        property_sizer,
+        content_sizer,
         grid_panel,
         canvas_panel,
         relative_panel,
@@ -534,6 +542,14 @@ define_widget_catalog! {
         TableViewWasdk => table_view_wasdk,
         ChartWasdk => chart_wasdk,
         MarkdownTextBlock => markdown_text_block,
+        UniformGrid => uniform_grid,
+        ConstrainedBox => constrained_box,
+        DockPanel => dock_panel,
+        SwitchPresenter => switch_presenter,
+        HeaderedItemsControl => headered_items_control,
+        HeaderedTreeView => headered_tree_view,
+        PropertySizer => property_sizer,
+        ContentSizer => content_sizer,
     ],
 }
 
@@ -609,6 +625,32 @@ pub use kbd::{
     emit_kbd, emit_kbd_chord, key_labels_from_chord, normalize_key_label, KbdChordDesc, KbdDesc,
     KbdSize,
 };
+
+pub use constrained_box::{
+    emit_constrained_box, emit_constrained_box_with_shaper, solve_constrained_rect,
+    ConstrainedBoxDesc,
+};
+pub use content_sizer::{emit_content_sizer, ContentSizerDesc};
+pub use dock_panel::{
+    emit_dock_panel, emit_dock_panel_with_shaper, solve_dock_panel_items, DockPanelDesc,
+    DockPanelEdge, DockPanelItem,
+};
+pub use headered_items_control::{
+    emit_headered_items_control, emit_headered_items_control_with_shaper, HeaderedItemsControlDesc,
+};
+pub use headered_tree_view::{
+    emit_headered_tree_view, emit_headered_tree_view_with_shaper, HeaderedTreeItem,
+    HeaderedTreeViewDesc,
+};
+pub use property_sizer::{emit_property_sizer, PropertySizerDesc, SizerOrientation};
+pub use switch_presenter::{
+    emit_switch_presenter, emit_switch_presenter_with_shaper, SwitchCase, SwitchPresenterDesc,
+};
+pub use uniform_grid::{
+    emit_uniform_grid, emit_uniform_grid_with_shaper, resolve_uniform_grid_dimensions,
+    solve_uniform_grid_cells, UniformGridDesc,
+};
+
 pub use markdown_text_block::{
     emit_markdown_text_block, markdown_link_node, parse_inline_markdown, parse_markdown_document,
     MarkdownAlignment, MarkdownBlock, MarkdownInline, MarkdownLayout, MarkdownLink,

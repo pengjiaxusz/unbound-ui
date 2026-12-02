@@ -9,17 +9,17 @@
 | 维度 | `ControlClass` | 数量 | 说明 |
 | --- | --- | --- | --- |
 | **已实现 · WinUI 3 官方基准对齐控件** | `Baseline` | **110** | 已实现真实发射器并纳入 `WidgetCatalogId`，直接参与 1:1 像素差分（含 1 项内部原语） |
-| **已实现 · 社区生态扩展控件** | `Community` | **23** | 对应 Windows Community Toolkit 与主流开源社区库扩展组件（含 `SettingsCard` / `SettingsExpander`） |
+| **已实现 · 社区生态扩展控件** | `Community` | **31** | 对应 Windows Community Toolkit 与主流开源社区库扩展组件（含 `SettingsCard` / `SettingsExpander`） |
 | **已实现 · Unbound 自有独有控件** | `Exclusive` | **45** | WinUI 3 无对应物，面向节点图、时间轴、代码/终端与数据工作台的自有组件 |
-| **已实现小计（`WidgetCatalogId`）** | — | **178** | 全部受 `Stable Shape` 探针与 100% 展台发射器覆盖率门禁约束 |
-| **未实现 · 生态规划路线图（`ControlRoadmap`）** | `Baseline` / `Community` | **49** | T1: 0 / T2: 37 / T3: 12，在 `apps/showcase` 以虚线占位呈现 |
-| **生态总计** | — | **227** | 已实现 (178) + 规划中 (49) |
+| **已实现小计（`WidgetCatalogId`）** | — | **186** | 全部受 `Stable Shape` 探针与 100% 展台发射器覆盖率门禁约束 |
+| **未实现 · 生态规划路线图（`ControlRoadmap`）** | `Baseline` / `Community` | **41** | T1: 0 / T2: 29 / T3: 12，在 `apps/showcase` 以虚线占位呈现 |
+| **生态总计** | — | **227** | 已实现 (186) + 规划中 (41) |
 
 ## 二、按真机对照覆盖边界（`ParityCoverage`）汇总
 
 | `ParityCoverage` | 显示标签 | Baseline | Community | Exclusive | 合计 | 真机对照资格 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ReferenceBacked` | Reference-Backed | 98 | 21 | 0 | **119** | 纳入 1:1 真机差分 | 具备真实 WinUI 3 / 社区 8.x NuGet 真机参考宿主配方 |
+| `ReferenceBacked` | Reference-Backed | 98 | 29 | 0 | **127** | 纳入 1:1 真机差分 | 具备真实 WinUI 3 / 社区 8.x NuGet 真机参考宿主配方 |
 | `NoUpstreamWinUi3Package` | No Upstream WinUI 3 Package | 5 | 2 | 0 | **7** | 不纳入 1:1 差分 | 停留在 UWP 7.x 或无原生 WinUI 3 对应包，严禁手写假人凑对照 |
 | `InternalPrimitive` | Internal Primitive | 2 | 0 | 0 | **2** | 不纳入 1:1 差分 | 行级或内部合成原语，由上层完整控件承担真机对照 |
 | `HostOrHardwareDependent` | Host or Hardware Dependent | 5 | 0 | 0 | **5** | 不纳入 1:1 差分 | 依赖外部进程、硬件流或顶层 OS 窗口宿主，无法静态离屏截图，走契约与结构单测 |
@@ -30,7 +30,7 @@
 | `ControlOrigin` | 显示名称 | `ControlClass` | 已实现 | 规划中 | 合计 | 参考来源 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `WinUi3Official` | Microsoft WinUI 3 | `Baseline` | 110 | 0 | 110 | [Link](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/) |
-| `WindowsCommunityToolkit` | Windows Community Toolkit | `Community` | 23 | 37 | 60 | [Link](https://github.com/CommunityToolkit/Windows) |
+| `WindowsCommunityToolkit` | Windows Community Toolkit | `Community` | 31 | 29 | 60 | [Link](https://github.com/CommunityToolkit/Windows) |
 | `DevWinUI` | DevWinUI | `Community` | 0 | 7 | 7 | [Link](https://github.com/ghost1372/DevWinUI) |
 | `WinUITableView` | WinUI.TableView | `Community` | 0 | 1 | 1 | [Link](https://github.com/w-ahmad/WinUI.TableView) |
 | `WinUIEx` | WinUIEx | `Community` | 0 | 2 | 2 | [Link](https://github.com/dotMorten/Winuiex) |
@@ -45,15 +45,15 @@
 | `BasicInput` | Basic Input | 21 | 6 | 27 |
 | `TextAndForm` | Text & Form | 22 | 3 | 25 |
 | `DateAndTime` | Date & Time | 5 | 1 | 6 |
-| `CollectionsAndData` | Collections & Data | 21 | 7 | 28 |
-| `LayoutAndContainers` | Layout & Containers | 26 | 16 | 42 |
+| `CollectionsAndData` | Collections & Data | 23 | 5 | 28 |
+| `LayoutAndContainers` | Layout & Containers | 32 | 10 | 42 |
 | `Navigation` | Navigation | 9 | 1 | 10 |
 | `MenusAndToolbars` | Menus & Toolbars | 14 | 1 | 15 |
 | `DialogsAndOverlays` | Dialogs & Overlays | 13 | 4 | 17 |
 | `StatusMediaAndScrolling` | Status, Media & Scrolling | 32 | 7 | 39 |
 | `CanvasGraphAndDevTools` | Canvas, Graph & DevTools | 15 | 3 | 18 |
 
-## 五、已实现控件清单（`WidgetCatalogId` · 共 178 项）
+## 五、已实现控件清单（`WidgetCatalogId` · 共 186 项）
 
 ### 5.1 WinUI 3 官方基准对齐控件（Baseline）（110 项）
 
@@ -170,7 +170,7 @@
 | `TableViewWasdk` | TableView (WASDK Experimental) | `Collections & Data` | `Microsoft WinUI 3` | `NoUpstreamWinUi3Package` | `table_view_wasdk.rs` |
 | `ChartWasdk` | Chart (WASDK Experimental) | `Collections & Data` | `Microsoft WinUI 3` | `NoUpstreamWinUi3Package` | `chart_wasdk.rs` |
 
-### 5.2 社区生态扩展控件（Community）（23 项）
+### 5.2 社区生态扩展控件（Community）（31 项）
 
 | `WidgetCatalogId` | 规范名 | `ControlCategory` | `ControlOrigin` | `ParityCoverage` | 源码模块 |
 | --- | --- | --- | --- | --- | --- |
@@ -197,6 +197,14 @@
 | `SettingsCard` | SettingsCard | `Layout & Containers` | `Windows Community Toolkit` | `ReferenceBacked` | `settings_card.rs` |
 | `SettingsExpander` | SettingsExpander | `Layout & Containers` | `Windows Community Toolkit` | `ReferenceBacked` | `settings_expander.rs` |
 | `MarkdownTextBlock` | MarkdownTextBlock | `Text & Form` | `Windows Community Toolkit` | `ReferenceBacked` | `markdown_text_block.rs` |
+| `UniformGrid` | UniformGrid | `Layout & Containers` | `Windows Community Toolkit` | `ReferenceBacked` | `uniform_grid.rs` |
+| `ConstrainedBox` | ConstrainedBox | `Layout & Containers` | `Windows Community Toolkit` | `ReferenceBacked` | `constrained_box.rs` |
+| `DockPanel` | DockPanel | `Layout & Containers` | `Windows Community Toolkit` | `ReferenceBacked` | `dock_panel.rs` |
+| `SwitchPresenter` | SwitchPresenter | `Layout & Containers` | `Windows Community Toolkit` | `ReferenceBacked` | `switch_presenter.rs` |
+| `HeaderedItemsControl` | HeaderedItemsControl | `Collections & Data` | `Windows Community Toolkit` | `ReferenceBacked` | `headered_items_control.rs` |
+| `HeaderedTreeView` | HeaderedTreeView | `Collections & Data` | `Windows Community Toolkit` | `ReferenceBacked` | `headered_tree_view.rs` |
+| `PropertySizer` | PropertySizer | `Layout & Containers` | `Windows Community Toolkit` | `ReferenceBacked` | `property_sizer.rs` |
+| `ContentSizer` | ContentSizer | `Layout & Containers` | `Windows Community Toolkit` | `ReferenceBacked` | `content_sizer.rs` |
 
 ### 5.3 Unbound 自有独有控件（Exclusive）（45 项）
 
@@ -248,22 +256,18 @@
 | `Watermark` | Watermark | `Layout & Containers` | `Unbound Native` | `ExclusiveNative` | `watermark.rs` |
 | `Viewport3D` | Viewport3D | `Canvas, Graph & DevTools` | `Unbound Native` | `ExclusiveNative` | `viewport_3d.rs` |
 
-## 六、未实现生态扩充路线图（`ControlRoadmap` · 共 49 项）
+## 六、未实现生态扩充路线图（`ControlRoadmap` · 共 41 项）
 
 ### 6.1 T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件（0 项）
 
 | ID | 规范名 | `ControlOrigin` | `ControlCategory` | 梯队 | 目标定位 |
 | --- | --- | --- | --- | --- | --- |
 
-### 6.2 T2 · Windows Community Toolkit 8.x & Labs（37 项）
+### 6.2 T2 · Windows Community Toolkit 8.x & Labs（29 项）
 
 | ID | 规范名 | `ControlOrigin` | `ControlCategory` | 梯队 | 目标定位 |
 | --- | --- | --- | --- | --- | --- |
 | `rich-suggest-box` | **RichSuggestBox** | `Windows Community Toolkit` | `Text & Form` | `T2` | Prefix-triggered mention and tag suggestion input with inline token embedding. |
-| `uniform-grid` | **UniformGrid** | `Windows Community Toolkit` | `Layout & Containers` | `T2` | Equal-width, equal-height automatic row and column grid layout container. |
-| `constrained-box` | **ConstrainedBox** | `Windows Community Toolkit` | `Layout & Containers` | `T2` | Layout container enforcing aspect ratio, maximum bounds, and scale alignment. |
-| `dock-panel` | **DockPanel** | `Windows Community Toolkit` | `Layout & Containers` | `T2` | Edge-docking layout panel supporting top, bottom, left, right, and fill regions. |
-| `switch-presenter` | **SwitchPresenter** | `Windows Community Toolkit` | `Layout & Containers` | `T2` | Declarative conditional presenter switching child views by enum or state value. |
 | `marquee-text` | **MarqueeText** | `Windows Community Toolkit` | `Status, Media & Scrolling` | `T2` | Smooth horizontal scrolling marquee banner for overflowing status text. |
 | `eyedropper` | **Eyedropper** | `Windows Community Toolkit` | `Basic Input` | `T2` | Screen and window pixel color sampler with magnified loupe preview. |
 | `tabbed-command-bar` | **TabbedCommandBar** | `Windows Community Toolkit` | `Menus & Toolbars` | `T2` | Multi-tabbed command bar providing a lightweight Ribbon-style action surface. |
@@ -274,14 +278,10 @@
 | `camera-preview` | **CameraPreview** | `Windows Community Toolkit` | `Status, Media & Scrolling` | `T2` | Ready-to-use webcam preview control wrapping MediaCapture initialization and device selection. |
 | `color-picker-button` | **ColorPickerButton** | `Windows Community Toolkit` | `Basic Input` | `T2` | Compact color swatch button opening a flyout ColorPicker for inline palette selection. |
 | `data-table-panel` | **DataTable** | `Windows Community Toolkit` | `Collections & Data` | `T2` | Lightweight headered column layout panel aligning tabular list items with resizable columns. |
-| `headered-items-control` | **HeaderedItemsControl** | `Windows Community Toolkit` | `Collections & Data` | `T2` | ItemsControl paired with a themed header region for titled item collections. |
-| `headered-tree-view` | **HeaderedTreeView** | `Windows Community Toolkit` | `Collections & Data` | `T2` | TreeView wrapper adding a styled header band above hierarchical tree nodes. |
 | `headered-text-block` | **HeaderedTextBlock** | `Windows Community Toolkit` | `Text & Form` | `T2` | Read-only text display pairing a muted label header with selectable value text. |
 | `layout-transform-control` | **LayoutTransformControl** | `Windows Community Toolkit` | `Layout & Containers` | `T2` | Container applying rotate, scale, or skew transforms during the layout measure and arrange pass. |
 | `opacity-mask-view` | **OpacityMaskView** | `Windows Community Toolkit` | `Layout & Containers` | `T2` | Composition wrapper applying an alpha opacity mask element over arbitrary child visuals. |
 | `pipeline-visual` | **PipelineVisual** | `Windows Community Toolkit` | `Canvas, Graph & DevTools` | `T2` | Declarative Win2D and Composition shader effect pipeline visual host. |
-| `property-sizer` | **PropertySizer** | `Windows Community Toolkit` | `Layout & Containers` | `T2` | Interactive drag handle resizing a bound numeric property such as pane width or height. |
-| `content-sizer` | **ContentSizer** | `Windows Community Toolkit` | `Layout & Containers` | `T2` | Drag handle resizing an adjacent target FrameworkElement directly within a layout. |
 | `rive-player` | **RivePlayer** | `Windows Community Toolkit` | `Status, Media & Scrolling` | `T2` | Interactive vector state-machine animation player powered by the Rive runtime. |
 | `radial-gradient-brush` | **RadialGradientBrush** | `Windows Community Toolkit` | `Status, Media & Scrolling` | `T2` | Composition radial gradient brush supporting focal origin, radius, and spread modes. |
 | `attached-shadow` | **Shadow** | `Windows Community Toolkit` | `Layout & Containers` | `T2` | Attached drop-shadow and card-shadow system rendering elevation shadows without wrapper panels. |
