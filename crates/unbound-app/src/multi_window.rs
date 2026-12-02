@@ -4279,10 +4279,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.tray_menu_dirty = false;
     }
 
-    /// 在预热托盘菜单原生窗的独立交换链上渲染当前活动自绘菜单帧。
-    fn render_active_tray_menu_surface(&mut self) -> Result<(), String> {
+    /// 在预热托盘菜单原生窗的独立交换链上渲染当前活动自绘菜单帧，返回是否处于深色主题。
+    fn render_active_tray_menu_surface(&mut self) -> Result<bool, String> {
         let Some(popup_rect) = self.tray_menu_host.active_popup_rect() else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(owner_id) = self.tray_menu_owner else {
             return Err("tray menu owner window unavailable".to_owned());
@@ -4290,17 +4290,20 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let Some(ctx) = self.registry.get_mut(owner_id) else {
             return Err("tray menu owner context unavailable".to_owned());
         };
-        let (text_engine, glyph_cache, clock) = ctx.runtime.text_engine_and_glyph_cache_mut();
+        let Some(surface) = self.tray_menu_surface.as_mut() else {
+            return Err("tray menu surface unavailable".to_owned());
+        };
+        let text_engine = ctx.runtime.text_engine_mut();
+        let (glyph_cache, clock) = surface.glyph_cache_and_clock_mut();
         let Some(frame) = self
             .tray_menu_host
             .build_render_frame(text_engine, glyph_cache, clock)
         else {
-            return Ok(());
+            return Ok(false);
         };
-        let Some(surface) = self.tray_menu_surface.as_mut() else {
-            return Err("tray menu surface unavailable".to_owned());
-        };
-        surface.render_frame(&frame, ctx.theme_driver.lut(), popup_rect)
+        let (theme_lut, is_dark) = ctx.theme_driver.lut_for_tray_theme(frame.theme);
+        surface.render_frame(&frame, &theme_lut, popup_rect)?;
+        Ok(is_dark)
     }
 
     /// 排空指定窗口托管托盘的自定义上下文菜单请求并按认领协议同步预热窗或 0ms 退票回退原生。
@@ -4323,9 +4326,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 };
                 let host_rc = ctx.runtime.tray_host_handle();
                 let host = host_rc.borrow();
-                let (text_engine, glyph_cache, clock) =
-                    ctx.runtime.text_engine_and_glyph_cache_mut();
-                let theme_lut = ctx.theme_driver.lut();
+                let text_engine = ctx.runtime.text_engine_mut();
+                let theme_driver = &ctx.theme_driver;
                 let tray_menu_surface = &mut self.tray_menu_surface;
                 // 首帧渲染前移至 `prepare_surface`（`claim_custom_menu` 之前）：
                 // 任一交换链/字形/绘制错误立即触发 `reject_custom_menu` 实现 0ms 原生回退。
@@ -4337,6 +4339,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             return Err("prewarmed tray menu surface not ready".to_owned());
                         };
                         let initial_state = ContextMenuState::new();
+                        let (glyph_cache, clock) = surface.glyph_cache_and_clock_mut();
                         let frame = TrayCustomMenuHost::build_render_frame_for(
                             menu_desc,
                             &initial_state,
@@ -4346,7 +4349,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             glyph_cache,
                             clock,
                         );
-                        surface.render_frame(&frame, theme_lut, popup_rect)
+                        let (theme_lut, _) = theme_driver.lut_for_tray_theme(theme);
+                        surface.render_frame(&frame, &theme_lut, popup_rect)
                     },
                 )
             };
@@ -4356,10 +4360,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 self.tray_menu_shown = false;
                 self.tray_menu_last_rect = None;
                 if let Some(win_id) = prewarmed_win {
+                    // 先在隐藏态调整外框并唤醒重绘，待 `frame()` 以精确尺寸完成渲染后再显式显示与激活，杜绝首帧拉伸闪烁。
                     self.pending_floating_live_syncs.insert(
                         win_id,
                         FloatingLiveSync {
-                            visible: Some(true),
+                            visible: None,
                             topmost: Some(true),
                             click_through: Some(false),
                             outer_rect: Some(popup_rect),
@@ -5158,15 +5163,24 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
                 if self.tray_menu_dirty || needs_geometry_or_show {
                     self.tray_menu_dirty = false;
-                    if self.render_active_tray_menu_surface().is_err() {
-                        self.tray_menu_host.dismiss();
-                        self.hide_tray_menu_window(state, window);
-                        return Flow::Continue;
+                    match self.render_active_tray_menu_surface() {
+                        Ok(is_dark) => window.set_dark_mode(is_dark),
+                        Err(_) => {
+                            self.tray_menu_host.dismiss();
+                            self.hide_tray_menu_window(state, window);
+                            return Flow::Continue;
+                        }
                     }
                 }
                 if needs_geometry_or_show {
                     window.set_visible(true);
                     window.activate_foreground();
+                    state.visible = true;
+                    state.occluded = false;
+                    state.minimized = false;
+                    state.pacer.set_visible(true);
+                    state.pacer.set_occluded(false);
+                    state.pacer.set_minimized(false);
                     self.tray_menu_shown = true;
                     self.tray_menu_last_rect = Some(popup_rect);
                 }

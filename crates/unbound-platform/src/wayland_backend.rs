@@ -2636,7 +2636,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         for (sync_id, sync) in app.take_pending_floating_syncs() {
             if let Some(entry) = wl.windows.iter_mut().find(|w| w.id as u64 == sync_id.0) {
                 crate::backend::apply_floating_live_sync(&entry.native_window, sync);
-                if sync.visible == Some(true) {
+                if sync.visible == Some(true) || sync.outer_rect.is_some() {
                     entry.state.pacer.request_immediate(Instant::now());
                 }
             }

@@ -235,6 +235,9 @@ pub(crate) struct TrayMenuWindowSurface {
     swapchain: Swapchain,
     renderer: Renderer,
     atlases: Arc<AtlasSet>,
+    /// 与 `atlases` 严格 1:1 配对的独立字形缓存，绝不与主窗口 `GlyphCache` 混用。
+    glyph_cache: unbound_text::GlyphCache,
+    atlas_clock: u64,
     scene_generation: u64,
     pub(crate) pointer: Vec2,
     pub(crate) swapchain_dirty: bool,
@@ -286,10 +289,17 @@ impl TrayMenuWindowSurface {
             swapchain,
             renderer,
             atlases,
+            glyph_cache: unbound_text::GlyphCache::new(),
+            atlas_clock: 0,
             scene_generation: 0,
             pointer: Vec2::ZERO,
             swapchain_dirty: false,
         })
+    }
+
+    pub(crate) fn glyph_cache_and_clock_mut(&mut self) -> (&mut unbound_text::GlyphCache, u64) {
+        self.atlas_clock = self.atlas_clock.wrapping_add(1);
+        (&mut self.glyph_cache, self.atlas_clock)
     }
 
     pub(crate) fn render_frame(
@@ -1135,12 +1145,12 @@ impl<A: Application> WindowedRunner<A> {
     }
 
     /// 排队将自绘托盘菜单弹窗的定位与显隐状态同步至预热原生窗。
-    fn queue_tray_menu_sync(&mut self, visible: bool, outer_rect: Option<ScreenRect>) {
+    fn queue_tray_menu_sync(&mut self, visible: Option<bool>, outer_rect: Option<ScreenRect>) {
         if let Some(win_id) = self.tray_menu_host.prewarmed_window_id() {
             self.pending_tray_menu_sync = Some((
                 win_id,
                 FloatingLiveSync {
-                    visible: Some(visible),
+                    visible,
                     topmost: Some(true),
                     click_through: Some(false),
                     outer_rect,
@@ -1171,9 +1181,8 @@ impl<A: Application> WindowedRunner<A> {
             let result = {
                 let host_rc = self.runtime.tray_host_handle();
                 let host = host_rc.borrow();
-                let (text_engine, glyph_cache, clock) =
-                    self.runtime.text_engine_and_glyph_cache_mut();
-                let theme_lut = self.theme_driver.lut();
+                let text_engine = self.runtime.text_engine_mut();
+                let theme_driver = &self.theme_driver;
                 let tray_menu_surface = &mut self.tray_menu_surface;
                 // 首帧渲染前移至 `prepare_surface`（`claim_custom_menu` 之前）：
                 // 任一交换链/字形/绘制错误立即触发 `reject_custom_menu` 实现 0ms 原生回退。
@@ -1185,6 +1194,7 @@ impl<A: Application> WindowedRunner<A> {
                             return Err("prewarmed tray menu surface not ready".to_owned());
                         };
                         let initial_state = ContextMenuState::new();
+                        let (glyph_cache, clock) = surface.glyph_cache_and_clock_mut();
                         let frame = TrayCustomMenuHost::build_render_frame_for(
                             menu_desc,
                             &initial_state,
@@ -1194,7 +1204,8 @@ impl<A: Application> WindowedRunner<A> {
                             glyph_cache,
                             clock,
                         );
-                        surface.render_frame(&frame, theme_lut, popup_rect)
+                        let (theme_lut, _) = theme_driver.lut_for_tray_theme(theme);
+                        surface.render_frame(&frame, &theme_lut, popup_rect)
                     },
                 )
             };
@@ -1202,27 +1213,31 @@ impl<A: Application> WindowedRunner<A> {
                 self.tray_menu_dirty = true;
                 self.tray_menu_shown = false;
                 self.tray_menu_last_rect = None;
-                self.queue_tray_menu_sync(true, Some(popup_rect));
+                // 先在隐藏态调整外框并唤醒重绘，待 `frame()` 以精确尺寸完成渲染后再显式显示与激活，杜绝首帧拉伸闪烁。
+                self.queue_tray_menu_sync(None, Some(popup_rect));
             }
         }
     }
 
-    /// 在预热托盘菜单原生窗的独立交换链上渲染当前活动自绘菜单帧。
-    fn render_active_tray_menu_surface(&mut self) -> Result<(), String> {
+    /// 在预热托盘菜单原生窗的独立交换链上渲染当前活动自绘菜单帧，返回是否处于深色主题。
+    fn render_active_tray_menu_surface(&mut self) -> Result<bool, String> {
         let Some(popup_rect) = self.tray_menu_host.active_popup_rect() else {
-            return Ok(());
-        };
-        let (text_engine, glyph_cache, clock) = self.runtime.text_engine_and_glyph_cache_mut();
-        let Some(frame) = self
-            .tray_menu_host
-            .build_render_frame(text_engine, glyph_cache, clock)
-        else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(surface) = self.tray_menu_surface.as_mut() else {
             return Err("tray menu surface unavailable".to_owned());
         };
-        surface.render_frame(&frame, self.theme_driver.lut(), popup_rect)
+        let text_engine = self.runtime.text_engine_mut();
+        let (glyph_cache, clock) = surface.glyph_cache_and_clock_mut();
+        let Some(frame) = self
+            .tray_menu_host
+            .build_render_frame(text_engine, glyph_cache, clock)
+        else {
+            return Ok(false);
+        };
+        let (theme_lut, is_dark) = self.theme_driver.lut_for_tray_theme(frame.theme);
+        surface.render_frame(&frame, &theme_lut, popup_rect)?;
+        Ok(is_dark)
     }
 
     /// 排空托盘事件、上报心跳，并在零窗休眠态下处理 `HideToTray` 自动唤醒恢复与无托盘防僵尸退出。
@@ -2811,15 +2826,24 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 }
                 if self.tray_menu_dirty || needs_geometry_or_show {
                     self.tray_menu_dirty = false;
-                    if self.render_active_tray_menu_surface().is_err() {
-                        self.tray_menu_host.dismiss();
-                        self.hide_tray_menu_window(state, window);
-                        return Flow::Continue;
+                    match self.render_active_tray_menu_surface() {
+                        Ok(is_dark) => window.set_dark_mode(is_dark),
+                        Err(_) => {
+                            self.tray_menu_host.dismiss();
+                            self.hide_tray_menu_window(state, window);
+                            return Flow::Continue;
+                        }
                     }
                 }
                 if needs_geometry_or_show {
                     window.set_visible(true);
                     window.activate_foreground();
+                    state.visible = true;
+                    state.occluded = false;
+                    state.minimized = false;
+                    state.pacer.set_visible(true);
+                    state.pacer.set_occluded(false);
+                    state.pacer.set_minimized(false);
                     self.tray_menu_shown = true;
                     self.tray_menu_last_rect = Some(popup_rect);
                 }

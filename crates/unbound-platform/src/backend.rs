@@ -2696,6 +2696,9 @@ mod win32 {
                             entry.state.pacer.request_immediate(Instant::now());
                             entry.window.request_redraw();
                         }
+                    } else if sync.outer_rect.is_some() {
+                        entry.state.pacer.request_immediate(Instant::now());
+                        entry.window.request_redraw();
                     }
                 }
             }
