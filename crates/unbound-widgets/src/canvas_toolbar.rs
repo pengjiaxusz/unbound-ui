@@ -6,12 +6,13 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{CursorKind, HitRegion};
+use unbound_input::{CommandId, CursorKind, HitRegion, InputChord, ShortcutDisplaySpec};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::overlay::BackdropRequest;
+use crate::overlay::{BackdropRequest, Placement};
+use crate::tooltip::TooltipDesc;
 use crate::primitive::{instance, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
@@ -90,6 +91,49 @@ impl CanvasTool {
             Self::Text => "T",
         }
     }
+
+    /// 对应的命令目录标识（供托管 ToolTip 动态求值快捷键）。
+    #[must_use]
+    pub fn command_id(self) -> CommandId {
+        let id = match self {
+            Self::Select => "canvas.tool.select",
+            Self::Hand => "canvas.tool.hand",
+            Self::Frame => "canvas.tool.frame",
+            Self::Pen => "canvas.tool.pen",
+            Self::Connect => "canvas.tool.connect",
+            Self::Text => "canvas.tool.text",
+        };
+        CommandId::new(id)
+    }
+
+    /// 对应的强类型快捷键展示规格。
+    #[must_use]
+    pub fn shortcut_spec(self) -> ShortcutDisplaySpec {
+        let ch = match self {
+            Self::Select => 'v',
+            Self::Hand => 'h',
+            Self::Frame => 'f',
+            Self::Pen => 'p',
+            Self::Connect => 'c',
+            Self::Text => 't',
+        };
+        ShortcutDisplaySpec::from_chord(InputChord::character(ch))
+    }
+}
+
+/// 画布工具栏单个工具按钮的托管工具提示元数据。
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasToolTooltipMeta {
+    /// 对应的画布工具。
+    pub tool: CanvasTool,
+    /// 按钮锚点矩形。
+    pub anchor: Rect,
+    /// 关联命令标识。
+    pub command_id: CommandId,
+    /// 展示文案。
+    pub label: &'static str,
+    /// 强类型快捷键展示规格。
+    pub shortcut: ShortcutDisplaySpec,
 }
 
 /// 工具栏描述符。
@@ -149,6 +193,39 @@ impl CanvasToolbarDesc {
             TOOL_BUTTON,
             TOOL_BUTTON,
         )
+    }
+
+    /// 为指定画布工具生成托管 ToolTip 元数据（供 `ManagedTooltip` / `ViewBuilder` 消费）。
+    #[must_use]
+    pub fn tool_tooltip_meta(&self, tool: CanvasTool) -> CanvasToolTooltipMeta {
+        CanvasToolTooltipMeta {
+            tool,
+            anchor: self.tool_rect(tool),
+            command_id: tool.command_id(),
+            label: tool.label(),
+            shortcut: tool.shortcut_spec(),
+        }
+    }
+
+    /// 为指定画布工具生成带一等快捷键槽位的 [`TooltipDesc`]。
+    #[must_use]
+    pub fn tool_tooltip_desc(&self, tool: CanvasTool) -> TooltipDesc {
+        TooltipDesc::labeled(self.tool_rect(tool), self.viewport, tool.label())
+            .with_placement(Placement::Top)
+            .with_shortcut(tool.shortcut_spec())
+    }
+
+    /// 返回全部 6 个画布工具的托管 ToolTip 元数据列表。
+    #[must_use]
+    pub fn all_tool_tooltip_metas(&self) -> [CanvasToolTooltipMeta; 6] {
+        [
+            self.tool_tooltip_meta(CanvasTool::Select),
+            self.tool_tooltip_meta(CanvasTool::Hand),
+            self.tool_tooltip_meta(CanvasTool::Frame),
+            self.tool_tooltip_meta(CanvasTool::Pen),
+            self.tool_tooltip_meta(CanvasTool::Connect),
+            self.tool_tooltip_meta(CanvasTool::Text),
+        ]
     }
 
     /// 位于分隔符右侧的缩放读数区域。

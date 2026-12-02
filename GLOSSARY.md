@@ -463,6 +463,18 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 内置于框架、开箱即用的可视化快捷键管理控件，提供命令搜索、按键反查、键盘/鼠标/滚轮录制、触发时机与多步序列编辑、分级冲突仲裁及单条/全局恢复默认能力。
 *避免使用*：快捷键设置页、静态键位展示窗
 
+**键帽（Kbd / Keycap）**：
+呈现单个键盘按键、紧凑符号或鼠标/滚轮微图元的最小视觉原语，保证单键等高方帽且绝不截断内部字符。
+*避免使用*：硬编码按键方框、整串单胶囊文本
+
+**快捷键提示（ShortcutHint）**：
+面向菜单尾置、列表行尾与工具提示等宿主场景的通用快捷键呈现组件，基于容器可用宽度执行多级渐进降级，并与命令目录联动随改键覆盖实时刷新；不同于 PowerToys 立体展示控件 `ShortcutKeyVisual`。
+*避免使用*：手写快捷键拼接文本、直接复用 `ShortcutKeyVisual`
+
+**按键显示方言（KeyDisplayDialect）**：
+决定修饰键与功能键可视化文案/符号的平台方言策略（Windows、macOS、Linux、CompactSymbols），默认匹配当前运行平台并支持显式注入覆写以消除 `Meta` 与 `Win` 分裂。
+*避免使用*：硬编码 `"Meta"` 混用 `"Win"`、不可测的隐式全局 OS 分支
+
 ## 原生控制面与自托管控制端
 
 **控制面网关（Control Plane Gateway）**：
@@ -763,3 +775,21 @@ L4 真机交互式桌面下由非管理员（Medium IL）与管理员（High IL�
 **查询防竞态序号（query_seq）**：
 外部或异步搜索数据源使用的单调递增请求序号：仅当回调结果携带的 `query_seq` 等于当前最新查询序号时才提交到界面，防止先发后至的慢响应覆写更新的搜索结果。
 *避免使用*：无序回写异步搜索结果
+
+## 无限画布通用原语
+
+**双相机分层通道（Dual-Camera PassLayer）**：
+在同一渲染帧内将世界坐标画布内容提交至 `PassLayer::Canvas`（由 `CanvasCamera2D` 驱动，支持 chunked 大坐标零重传），并将屏幕空间标尺、变换 Gizmo 与 HUD 保持在 `PassLayer::Ui` 的分层渲染机制。
+*避免使用*：在 CPU 侧每帧重算所有画布节点的 UI 像素坐标
+
+**画布瓦片直通层（Canvas Tile Layer）**：
+`ViewBuilder` 暴露的零布局节点批量瓦片绘制入口，直接消费瓦片金字塔调度器输出的 `ResolvedTileDraw` 列表与 Halo UV 裁切参数，避免为每块瓦片创建独立布局节点。
+*避免使用*：把每块 512px 瓦片建模为普通 UI 图片节点
+
+**统一重建采样滤波（Unified Reconstruction Filter）**：
+GPU 纹理绘制支持的 7 档采样模式集合（`Nearest`、`Bilinear`、`Trilinear`、`Bicubic`、`Mitchell`、`Lanczos2`、`Lanczos3`），供 `ExternalTextureDesc` 与 `Draw2dCommand::ExternalImage` 共享。
+*避免使用*：各控件私自硬编码布尔平滑开关
+
+**量化旋转光标缓存（Quantized Rotated Cursor Cache）**：
+按 5° 角度桶与当前 DPR 动态光栅化并缓存方向性缩放/旋转自定义位图光标的辅助机制，配合 `pin` 保护避免高频旋转光标按 FIFO 驱逐常驻工具光标。
+*避免使用*：旋转图元时固定显示水平/垂直系统光标

@@ -20,7 +20,10 @@ use unbound_abi::{NodeFlags, RawNodeDesc};
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, CLIP_NONE,
 };
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{
+    parse_shortcut_str, CommandId, CommandRegistry, CursorKind, HitRegion, KeymapOverrides,
+    Shape, ShortcutDisplaySpec,
+};
 use unbound_math::{f16, Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -255,6 +258,10 @@ pub struct ButtonDesc {
     /// 「浅一档的高亮块 + 左侧强调条」，而不是按钮的填充/描边。
     /// 因此这里允许调用方直接给出槽位集合。
     pub tokens_override: Option<ButtonTokens>,
+    /// 可选托管工具提示快捷键展示规格（由托管 ToolTip 消费，不影响按钮自身 24 态图元）。
+    pub tooltip_shortcut: Option<ShortcutDisplaySpec>,
+    /// 可选关联命令标识（供托管 ToolTip 运行时动态解析快捷键）。
+    pub shortcut_command: Option<CommandId>,
 }
 
 impl ButtonDesc {
@@ -283,7 +290,49 @@ impl ButtonDesc {
             show_selection_indicator: false,
             label_inset: 12.0,
             tokens_override: None,
+            tooltip_shortcut: None,
+            shortcut_command: None,
         }
+    }
+
+    /// 为托管工具提示声明一等快捷键展示规格（空规格自动退化为 `None`）。
+    #[must_use]
+    pub fn with_tooltip_shortcut(mut self, shortcut: ShortcutDisplaySpec) -> Self {
+        self.tooltip_shortcut = (!shortcut.is_empty()).then_some(shortcut);
+        self
+    }
+
+    /// 为托管工具提示声明可选快捷键展示规格。
+    #[must_use]
+    pub fn with_tooltip_shortcut_opt(mut self, shortcut: Option<ShortcutDisplaySpec>) -> Self {
+        self.tooltip_shortcut = shortcut.filter(|spec| !spec.is_empty());
+        self
+    }
+
+    /// 通过安全字符串解析器为托管工具提示声明快捷键（空串或无效语法静默忽略）。
+    #[must_use]
+    pub fn with_tooltip_shortcut_str(self, raw: &str) -> Self {
+        self.with_tooltip_shortcut_opt(parse_shortcut_str(raw).ok())
+    }
+
+    /// 绑定关联命令标识，供托管工具提示运行时动态求值当前快捷键。
+    #[must_use]
+    pub fn with_shortcut_command(mut self, command_id: impl Into<CommandId>) -> Self {
+        self.shortcut_command = Some(command_id.into());
+        self
+    }
+
+    /// 解析当前生效的托管工具提示快捷键（优先从 `CommandRegistry` 动态求值，否则回退静态声明）。
+    #[must_use]
+    pub fn resolved_tooltip_shortcut(
+        &self,
+        registry: &CommandRegistry,
+        overrides: &KeymapOverrides,
+    ) -> Option<ShortcutDisplaySpec> {
+        if let Some(cmd_id) = &self.shortcut_command {
+            return registry.display_spec_for(cmd_id, overrides);
+        }
+        self.tooltip_shortcut.clone().filter(|spec| !spec.is_empty())
     }
 
     /// 将标签设为左对齐。

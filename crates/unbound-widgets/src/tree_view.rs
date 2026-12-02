@@ -11,13 +11,18 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{PrimType, SubElement};
 use unbound_gpu::GpuPrimitiveInstance;
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{CursorKind, HitRegion, KeyDisplayDialect, Shape, ShortcutDisplaySpec};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 use unbound_world::virtualize::{TreeRow, VirtualTree, WindowUpdate};
 
+use crate::ergonomics::TextCtx;
+use crate::kbd::{KbdSize, KbdVariant};
 use crate::primitive::{curve_stroke, focus_ring, glyphs, instance, outlined};
+use crate::shortcut_hint::{
+    emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
+};
 use crate::scroll::{
     emit_scrollbar, ScrollBarDesc, ScrollBarOutput, ScrollPointerEvent, ScrollState, ScrollViewDesc,
 };
@@ -63,37 +68,51 @@ pub const TREE_TRAILING_ICON_SIZE: f32 = 12.0;
 
 /// 行右侧尾缀图标距行右沿的水平留白（`10px`）。
 const TREE_TRAILING_ICON_INSET: f32 = 10.0;
+/// 窄行宽仲裁时左侧行文案保留的最小可读宽度（逻辑像素）。
+pub const TREE_MIN_LABEL_WIDTH: f32 = 64.0;
+/// 左侧行文案与行尾快捷键提示之间的最小水平间距（逻辑像素）。
+const TREE_SHORTCUT_GAP: f32 = 8.0;
 
-/// 树形行节点级扩展展示选项（右侧尾缀图标槽与展开箭头显隐覆盖）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// 树形行节点级扩展展示选项（右侧尾缀图标槽、展开箭头显隐覆盖与行尾快捷键提示）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TreeRowOptions {
     /// 可选右侧尾缀图标（例如固定快捷项的 [`ShellIcon::Pin`]）。
     pub trailing_icon: Option<ShellIcon>,
     /// 是否强制隐藏该节点的展开/折叠箭头（即使 `has_children == true` 也不渲染 `>` 箭头与切换热区）。
     pub hide_expand_chevron: bool,
+    /// 可选行尾快捷键提示规格（默认 `None`，未设置时不渲染且不增加图元）。
+    pub shortcut: Option<ShortcutDisplaySpec>,
 }
 
 impl TreeRowOptions {
-    /// 创建默认行选项（无尾缀图标、不隐藏展开箭头）。
+    /// 创建默认行选项（无尾缀图标、不隐藏展开箭头、无行尾快捷键）。
     #[must_use]
     pub const fn new() -> Self {
         Self {
             trailing_icon: None,
             hide_expand_chevron: false,
+            shortcut: None,
         }
     }
 
     /// 配置右侧尾缀图标。
     #[must_use]
-    pub const fn with_trailing_icon(mut self, icon: Option<ShellIcon>) -> Self {
+    pub fn with_trailing_icon(mut self, icon: Option<ShellIcon>) -> Self {
         self.trailing_icon = icon;
         self
     }
 
     /// 配置是否强制隐藏展开/折叠箭头。
     #[must_use]
-    pub const fn with_hide_expand_chevron(mut self, hide: bool) -> Self {
+    pub fn with_hide_expand_chevron(mut self, hide: bool) -> Self {
         self.hide_expand_chevron = hide;
+        self
+    }
+
+    /// 配置行尾快捷键提示规格。
+    #[must_use]
+    pub fn with_shortcut(mut self, shortcut: Option<ShortcutDisplaySpec>) -> Self {
+        self.shortcut = shortcut;
         self
     }
 }
@@ -177,6 +196,8 @@ pub struct TreeViewDesc {
     pub indent_guides: bool,
     /// 是否绘制左侧 3px 蓝色选中强调指示条（标准模式默认 `true`，导航窗格模式自动关闭）。
     pub selection_indicator: bool,
+    /// 行尾快捷键提示使用的平台方言。
+    pub shortcut_dialect: KeyDisplayDialect,
 }
 
 impl TreeViewDesc {
@@ -192,7 +213,15 @@ impl TreeViewDesc {
             navigation_pane: false,
             indent_guides: true,
             selection_indicator: true,
+            shortcut_dialect: KeyDisplayDialect::host_default(),
         }
+    }
+
+    /// 设置行尾快捷键提示的显示方言。
+    #[must_use]
+    pub const fn with_shortcut_dialect(mut self, dialect: KeyDisplayDialect) -> Self {
+        self.shortcut_dialect = dialect;
+        self
     }
 
     /// 设置行高密度档位并同步更新 `row_height`。
@@ -280,6 +309,8 @@ pub struct TreeViewState {
     pub row_icons: FxHashMap<u64, TreeRowIcon>,
     /// 按 `occurrence_key` 索引的行右侧尾缀图标表（例如固定项的 [`ShellIcon::Pin`]）。
     pub row_trailing_icons: FxHashMap<u64, ShellIcon>,
+    /// 按 `occurrence_key` 索引的行尾快捷键提示规格表。
+    pub row_shortcuts: FxHashMap<u64, ShortcutDisplaySpec>,
     /// 强制隐藏展开/折叠箭头的出现键集合。
     row_hidden_chevrons: FxHashSet<u64>,
     /// 按 `occurrence_key` 索引的节点显示标签表。
@@ -318,6 +349,7 @@ impl TreeViewState {
             pending_events: Vec::new(),
             row_icons: FxHashMap::default(),
             row_trailing_icons: FxHashMap::default(),
+            row_shortcuts: FxHashMap::default(),
             row_hidden_chevrons: FxHashSet::default(),
             row_labels: FxHashMap::default(),
             row_dividers_before: FxHashSet::default(),
@@ -391,12 +423,28 @@ impl TreeViewState {
         self.row_hidden_chevrons.contains(&occurrence_key)
     }
 
-    /// 汇总指定行的节点级扩展展示选项（右侧尾缀图标与展开箭头显隐覆盖）。
+    /// 设置或清除指定行的行尾快捷键提示规格。
+    pub fn set_row_shortcut(&mut self, occurrence_key: u64, shortcut: Option<ShortcutDisplaySpec>) {
+        if let Some(spec) = shortcut {
+            self.row_shortcuts.insert(occurrence_key, spec);
+        } else {
+            self.row_shortcuts.remove(&occurrence_key);
+        }
+    }
+
+    /// 查询指定行的行尾快捷键提示规格。
+    #[must_use]
+    pub fn row_shortcut(&self, occurrence_key: u64) -> Option<&ShortcutDisplaySpec> {
+        self.row_shortcuts.get(&occurrence_key)
+    }
+
+    /// 汇总指定行的节点级扩展展示选项（右侧尾缀图标、展开箭头显隐覆盖与行尾快捷键）。
     #[must_use]
     pub fn row_options(&self, occurrence_key: u64) -> TreeRowOptions {
         TreeRowOptions {
             trailing_icon: self.row_trailing_icon(occurrence_key),
             hide_expand_chevron: self.is_row_expand_chevron_hidden(occurrence_key),
+            shortcut: self.row_shortcut(occurrence_key).cloned(),
         }
     }
 
@@ -1196,6 +1244,50 @@ pub fn tree_row_label_max_width(
     (desc.rect.max().x - label_x - right_reserve).max(0.0)
 }
 
+/// 计算单行行尾 `ShortcutHint` 可用的最大宽度（先保障左侧行文案最小可读宽度）。
+#[must_use]
+pub fn tree_row_shortcut_available_width(
+    desc: &TreeViewDesc,
+    depth: u16,
+    has_icon: bool,
+    has_trailing_icon: bool,
+) -> f32 {
+    let total_avail = tree_row_label_max_width(desc, depth, has_icon, has_trailing_icon);
+    let reserved_label = TREE_MIN_LABEL_WIDTH.min(total_avail);
+    (total_avail - reserved_label - TREE_SHORTCUT_GAP).max(0.0)
+}
+
+/// 计算单行文本标签在考虑行尾 [`TreeRowOptions`]（尾缀图标与行尾快捷键）后的最大可用宽度。
+pub fn tree_row_label_max_width_with_options(
+    desc: &TreeViewDesc,
+    depth: u16,
+    has_icon: bool,
+    options: &TreeRowOptions,
+    text_ctx: Option<&mut TextCtx<'_>>,
+) -> f32 {
+    let has_trailing = options.trailing_icon.is_some();
+    let total_avail = tree_row_label_max_width(desc, depth, has_icon, has_trailing);
+    let Some(spec) = options.shortcut.as_ref().filter(|s| !s.is_empty()) else {
+        return total_avail;
+    };
+    let avail_w = tree_row_shortcut_available_width(desc, depth, has_icon, has_trailing);
+    let hint_desc = ShortcutHintDesc::from_spec(
+        Rect::new(0.0, 0.0, avail_w, KbdSize::Xs.height()),
+        spec.clone(),
+    )
+    .with_variant(KbdVariant::Subtle)
+    .with_size(KbdSize::Xs)
+    .with_overflow_policy(OverflowPolicy::Hide)
+    .with_dialect(desc.shortcut_dialect)
+    .with_available_width(Some(avail_w));
+    let layout = hint_desc.compute_layout(text_ctx);
+    if layout.is_hidden() {
+        total_avail
+    } else {
+        (total_avail - layout.bounds.width() - TREE_SHORTCUT_GAP).max(0.0)
+    }
+}
+
 /// 输出单行树节点：缩进参考线、展开箭头、标签与选中态（无行图标，保持既有签名向后兼容）。
 #[must_use]
 pub fn emit_tree_row(
@@ -1220,7 +1312,6 @@ pub fn emit_tree_row(
 /// 输出带前置图标槽的单行树节点（支持 `Vector(ShellIcon)` 与 `ExternalTexture(u64)` 双通道，
 /// 并在 24 态交互组合下保持图元数严格恒定）。
 #[must_use]
-#[allow(clippy::too_many_arguments)]
 pub fn emit_tree_row_with_icon(
     desc: &TreeViewDesc,
     row: &TreeViewRow,
@@ -1242,9 +1333,9 @@ pub fn emit_tree_row_with_icon(
     )
 }
 
-/// 输出带前置图标槽与节点级扩展选项（右侧尾缀图标、按节点隐藏展开箭头）的单行树节点。
+/// 输出带前置图标槽与节点级扩展选项（右侧尾缀图标、按节点隐藏展开箭头、行尾快捷键）的单行树节点。
 #[must_use]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn emit_tree_row_with_options(
     desc: &TreeViewDesc,
     row: &TreeViewRow,
@@ -1254,6 +1345,89 @@ pub fn emit_tree_row_with_options(
     control: ControlState,
     label: &[GlyphQuad],
     tokens: TreeViewTokens,
+) -> WidgetOutput {
+    emit_tree_row_with_options_inner(
+        desc,
+        row,
+        icon,
+        options,
+        selected,
+        control,
+        label,
+        tokens,
+        None,
+        None::<&mut fn(&str, Vec2, f32) -> Vec<GlyphQuad>>,
+    )
+}
+
+/// 输出带节点级扩展选项与 [`TextCtx`] 的单行树节点（精确测宽与排版行尾 `ShortcutHint` 键帽）。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn emit_tree_row_with_options_and_text_ctx(
+    desc: &TreeViewDesc,
+    row: &TreeViewRow,
+    icon: TreeRowIcon,
+    options: TreeRowOptions,
+    selected: bool,
+    control: ControlState,
+    label: &[GlyphQuad],
+    tokens: TreeViewTokens,
+    text_ctx: Option<&mut TextCtx<'_>>,
+) -> WidgetOutput {
+    emit_tree_row_with_options_inner(
+        desc,
+        row,
+        icon,
+        options,
+        selected,
+        control,
+        label,
+        tokens,
+        text_ctx,
+        None::<&mut fn(&str, Vec2, f32) -> Vec<GlyphQuad>>,
+    )
+}
+
+/// 输出带节点级扩展选项与外部字形塑形回调的单行树节点。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn emit_tree_row_with_options_and_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
+    desc: &TreeViewDesc,
+    row: &TreeViewRow,
+    icon: TreeRowIcon,
+    options: TreeRowOptions,
+    selected: bool,
+    control: ControlState,
+    label: &[GlyphQuad],
+    tokens: TreeViewTokens,
+    mut shape: F,
+) -> WidgetOutput {
+    emit_tree_row_with_options_inner(
+        desc,
+        row,
+        icon,
+        options,
+        selected,
+        control,
+        label,
+        tokens,
+        None,
+        Some(&mut shape),
+    )
+}
+
+#[expect(clippy::too_many_arguments)]
+fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
+    desc: &TreeViewDesc,
+    row: &TreeViewRow,
+    icon: TreeRowIcon,
+    options: TreeRowOptions,
+    selected: bool,
+    control: ControlState,
+    label: &[GlyphQuad],
+    tokens: TreeViewTokens,
+    mut text_ctx: Option<&mut TextCtx<'_>>,
+    shaper: Option<&mut F>,
 ) -> WidgetOutput {
     let disabled = control.disabled;
     let mut primitives = Vec::with_capacity(10 + label.len() + row.row.depth as usize);
@@ -1426,6 +1600,50 @@ pub fn emit_tree_row_with_options(
         );
     }
 
+    let mut shortcut_a11y = String::new();
+    if let Some(spec) = options.shortcut.as_ref().filter(|s| !s.is_empty()) {
+        let has_icon = icon != TreeRowIcon::None;
+        let has_trailing = options.trailing_icon.is_some();
+        let avail_w = tree_row_shortcut_available_width(desc, row.row.depth, has_icon, has_trailing);
+        let hint_h = KbdSize::Xs.height();
+        let hint_y = rect.origin.y + (rect.size.y - hint_h) * 0.5;
+        let mut hint_desc = ShortcutHintDesc::from_spec(
+            Rect::new(rect.origin.x, hint_y, avail_w, hint_h),
+            spec.clone(),
+        )
+        .with_variant(KbdVariant::Subtle)
+        .with_size(KbdSize::Xs)
+        .with_overflow_policy(OverflowPolicy::Hide)
+        .with_dialect(desc.shortcut_dialect)
+        .with_available_width(Some(avail_w))
+        .with_z(row_z);
+        let layout = hint_desc.compute_layout(text_ctx.as_deref_mut());
+        if !layout.is_hidden() {
+            let right_edge = rect.max().x
+                - if has_trailing {
+                    TREE_TRAILING_ICON_INSET + TREE_TRAILING_ICON_SIZE + TREE_ICON_GAP
+                } else {
+                    TREE_TRAILING_ICON_INSET
+                };
+            let label_x = tree_row_label_x(desc, row.row.depth, has_icon);
+            let hint_x = (right_edge - layout.bounds.width()).max(label_x);
+            hint_desc.rect = Rect::new(hint_x, hint_y, layout.bounds.width(), hint_h);
+            let hint_state = ControlState {
+                disabled,
+                ..ControlState::default()
+            };
+            let hint_node = row.row.id ^ 0x5452_4545_0002;
+            let hint_out = if let Some(shape_fn) = shaper {
+                emit_shortcut_hint_with_shaper(hint_node, &hint_desc, hint_state, shape_fn)
+            } else {
+                emit_shortcut_hint(hint_node, &hint_desc, hint_state, text_ctx)
+            };
+            primitives.extend(hint_out.primitives);
+            payloads.extend(hint_out.payloads);
+            shortcut_a11y = spec.a11y_label(layout.dialect);
+        }
+    }
+
     glyphs(
         label,
         if disabled {
@@ -1456,6 +1674,9 @@ pub fn emit_tree_row_with_options(
     let mut a11y = A11yNode::new(Role::TreeItem, "", rect)
         .clickable()
         .disabled(disabled);
+    if !shortcut_a11y.is_empty() {
+        a11y.description = shortcut_a11y;
+    }
     a11y.selected = selected;
     a11y.level = u32::from(row.row.depth) + 1;
     if show_chevron {
@@ -2477,5 +2698,64 @@ mod tests {
         assert!(!st.tree.is_expanded(1));
         assert!(st.tree.is_expanded(2));
         assert_eq!(st.row_count(), 3); // root(1), root(2), leaf(21)
+    }
+
+    #[test]
+    fn tree_row_shortcut_hint_arbitrates_narrow_width_and_keeps_unset_count() {
+        let row = TreeViewRow {
+            row: TreeRow {
+                id: 42,
+                logical_id: 42,
+                depth: 0,
+                has_children: false,
+                expanded: false,
+                is_loaded: true,
+                is_loading: false,
+            },
+            item: 0,
+            rect: Rect::new(0.0, 0.0, 260.0, TREE_ROW),
+        };
+        let wide_desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 120.0));
+        let base_out = emit_tree_row_with_options(
+            &wide_desc,
+            &row,
+            TreeRowIcon::None,
+            TreeRowOptions::new(),
+            false,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::standard(),
+        );
+
+        let spec = unbound_input::parse_shortcut_str("Ctrl+K").expect("valid shortcut");
+        let with_shortcut = emit_tree_row_with_options(
+            &wide_desc,
+            &row,
+            TreeRowIcon::None,
+            TreeRowOptions::new().with_shortcut(Some(spec.clone())),
+            false,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::standard(),
+        );
+        assert!(with_shortcut.primitives.len() > base_out.primitives.len());
+
+        // 窄行宽下先保障左侧最小可读宽度，剩余宽度不足时按 OverflowPolicy::Hide 隐藏。
+        let narrow_desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 110.0, 120.0));
+        let narrow_row = TreeViewRow {
+            rect: Rect::new(0.0, 0.0, 110.0, TREE_ROW),
+            ..row
+        };
+        let narrow_out = emit_tree_row_with_options(
+            &narrow_desc,
+            &narrow_row,
+            TreeRowIcon::None,
+            TreeRowOptions::new().with_shortcut(Some(spec)),
+            false,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::standard(),
+        );
+        assert_eq!(narrow_out.primitives.len(), base_out.primitives.len());
     }
 }

@@ -6,12 +6,17 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{PrimType, SubElement};
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{
+    parse_shortcut_str, CursorKind, HitRegion, KeyDisplayDialect, Shape, ShortcutDisplaySpec,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::kbd::{KbdSize, KbdVariant};
+use crate::menu::arbitrate_row_shortcut;
 use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, instance, surface};
+use crate::shortcut_hint::emit_shortcut_hint_with_shaper;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -37,6 +42,8 @@ pub struct SplitMenuFlyoutItemDesc {
     pub rect: Rect,
     /// 主操作区文本标签。
     pub label: String,
+    /// 主操作区右侧、竖分隔线左侧的可选快捷键提示规格。
+    pub shortcut: Option<ShortcutDisplaySpec>,
     /// 基础绘制顺序键。
     pub z: f32,
 }
@@ -48,8 +55,23 @@ impl SplitMenuFlyoutItemDesc {
         Self {
             rect,
             label: label.into(),
+            shortcut: None,
             z: 100.0,
         }
+    }
+
+    /// 附加右侧可选快捷键提示规格（位于主区右侧、竖分隔线左侧）。
+    #[must_use]
+    pub fn with_shortcut(mut self, shortcut: ShortcutDisplaySpec) -> Self {
+        self.shortcut = (!shortcut.is_empty()).then_some(shortcut);
+        self
+    }
+
+    /// 通过字符串解析附加右侧可选快捷键提示。
+    #[must_use]
+    pub fn with_shortcut_str(mut self, raw: &str) -> Self {
+        self.shortcut = parse_shortcut_str(raw).ok().filter(|spec| !spec.is_empty());
+        self
     }
 
     /// 设置基础绘制顺序键。
@@ -209,12 +231,55 @@ pub fn emit_split_menu_flyout_item_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<
     ));
 
     let content_z = base_z.saturating_add(2);
+    let content_left = main_rect.origin.x + LABEL_PADDING_X;
+    let content_right = (main_rect.max().x - LABEL_PADDING_X).max(content_left);
+    let est_label_w = desc.label.chars().count() as f32 * 7.6;
+    let arb = arbitrate_row_shortcut(
+        content_left,
+        content_right,
+        main_rect.origin.y,
+        main_rect.height(),
+        est_label_w,
+        desc.shortcut.as_ref(),
+        KeyDisplayDialect::host_default(),
+        KbdSize::Xs,
+        KbdVariant::Subtle,
+        content_z,
+        None,
+    );
+
     let label_origin = Vec2::new(
-        main_rect.origin.x + LABEL_PADDING_X,
+        content_left,
         main_rect.origin.y + (main_rect.height() - LABEL_FONT_SIZE).max(0.0) * 0.5,
     );
-    let quads = shape(&desc.label, label_origin, LABEL_FONT_SIZE);
+    let label_limit_x = content_left + arb.label_max_width;
+    let mut quads = shape(&desc.label, label_origin, LABEL_FONT_SIZE);
+    let overflows = quads
+        .last()
+        .is_some_and(|q| q.rect.max().x > label_limit_x + 0.5);
+    if overflows {
+        let mut chars: Vec<char> = desc.label.chars().collect();
+        while !chars.is_empty() {
+            chars.pop();
+            let candidate: String = chars.iter().collect::<String>() + "…";
+            let cand_quads = shape(&candidate, label_origin, LABEL_FONT_SIZE);
+            if cand_quads
+                .last()
+                .is_none_or(|q| q.rect.max().x <= label_limit_x + 0.5)
+            {
+                quads = cand_quads;
+                break;
+            }
+        }
+        quads.retain(|q| q.rect.max().x <= label_limit_x + 0.5);
+    }
     emit_glyphs(&quads, text_color, content_z, &mut primitives, &mut payloads);
+
+    if let Some(hint_desc) = arb.shortcut_hint {
+        let hint_out = emit_shortcut_hint_with_shaper(node, &hint_desc, state, &mut shape);
+        primitives.extend(hint_out.primitives);
+        payloads.extend(hint_out.payloads);
+    }
 
     // 右侧子菜单向右折线箭头（`>`）。
     let acx = trigger_rect.origin.x + trigger_rect.width() * 0.5;
@@ -313,5 +378,50 @@ mod tests {
         }
         assert_eq!(counts.len(), 24);
         assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+    }
+
+    #[test]
+    fn optional_shortcut_slot_preserves_24_state_constant_count() {
+        let desc = SplitMenuFlyoutItemDesc::default_parity(Rect::new(0.0, 0.0, 260.0, 36.0))
+            .with_shortcut_str("Ctrl+E");
+        assert!(desc.shortcut.is_some());
+
+        let base_count = emit_split_menu_flyout_item(
+            1,
+            &SplitMenuFlyoutItemDesc::default_parity(Rect::new(0.0, 0.0, 260.0, 36.0)),
+            ControlState::default(),
+        )
+        .primitives
+        .len();
+        let with_sc_idle = emit_split_menu_flyout_item(1, &desc, ControlState::default())
+            .primitives
+            .len();
+        assert!(with_sc_idle > base_count);
+
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let count = emit_split_menu_flyout_item(
+                            1,
+                            &desc,
+                            ControlState {
+                                phase,
+                                focused,
+                                disabled,
+                                selected,
+                            },
+                        )
+                        .primitives
+                        .len();
+                        assert_eq!(count, with_sc_idle);
+                    }
+                }
+            }
+        }
     }
 }

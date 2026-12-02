@@ -5,7 +5,7 @@
 
 use unbound_math::{Rect, Vec2};
 
-use crate::menu::{MenuDesc, MenuState};
+use crate::menu::{measure_menu_width, MenuDesc, MenuState};
 use crate::overlay::{place_anchored_popup, Placement};
 
 /// 上下文菜单关闭的原因。
@@ -132,6 +132,21 @@ impl ContextMenuState {
     #[must_use]
     pub fn desc_at(&self, mut desc: MenuDesc, viewport: Rect) -> MenuDesc {
         let size = Vec2::new(desc.rect.size.x, desc.content_height());
+        desc.rect = self.place(size, viewport);
+        desc
+    }
+
+    /// 结合菜单项快捷键与标签自动测宽后，在视口内锚定填充上下文菜单描述符。
+    #[must_use]
+    pub fn desc_at_auto_width(
+        &self,
+        mut desc: MenuDesc,
+        min_width: f32,
+        max_width: f32,
+        viewport: Rect,
+    ) -> MenuDesc {
+        let width = measure_menu_width(&desc.items, min_width, max_width);
+        let size = Vec2::new(width, desc.content_height());
         desc.rect = self.place(size, viewport);
         desc
     }

@@ -35,3 +35,6 @@ unbound-text = { workspace = true, features = ["backend-swash"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+unbound-platform.workspace = true

@@ -5,7 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{HitRegion, Shape};
+use unbound_input::{normalize_key_label, HitRegion, KeyDisplayDialect, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -37,12 +37,22 @@ pub struct ShortcutKeyVisualDesc {
 }
 
 impl ShortcutKeyVisualDesc {
-    /// 创建快捷键帽组合视图描述符。
+    /// 创建快捷键帽组合视图描述符（复用 `unbound_input::KeyDisplayDialect` 标准化键名）。
     #[must_use]
     pub fn new(rect: Rect, keys: Vec<String>) -> Self {
+        Self::new_with_dialect(rect, keys, KeyDisplayDialect::host_default())
+    }
+
+    /// 按显式指定的 [`KeyDisplayDialect`] 创建快捷键帽组合视图描述符。
+    #[must_use]
+    pub fn new_with_dialect(rect: Rect, keys: Vec<String>, dialect: KeyDisplayDialect) -> Self {
+        let normalized = keys
+            .into_iter()
+            .map(|k| normalize_key_label(&k, dialect))
+            .collect();
         Self {
             rect,
-            keys,
+            keys: normalized,
             z: 100.0,
         }
     }
@@ -57,9 +67,10 @@ impl ShortcutKeyVisualDesc {
     /// 构造标准对等展示示例（适配 `180x36`，展示 `["Win", "Shift", "T"]`）。
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
-        Self::new(
+        Self::new_with_dialect(
             rect,
-            vec!["Win".to_owned(), "Shift".to_owned(), "T".to_owned()],
+            vec!["Meta".to_owned(), "Shift".to_owned(), "T".to_owned()],
+            KeyDisplayDialect::Windows,
         )
     }
 }

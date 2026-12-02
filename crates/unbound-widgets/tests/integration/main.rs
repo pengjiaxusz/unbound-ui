@@ -24,6 +24,8 @@ mod schema_form_adaptive;
 mod scroll_view;
 mod segmented_nav;
 mod select_control;
+mod shortcut_hint_contract;
+mod shortcut_hosts_contract;
 mod slice_1_parity;
 mod slice_2_parity;
 mod slice_3_parity;

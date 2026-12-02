@@ -21,6 +21,7 @@ pub mod keymap;
 pub mod pointer;
 pub mod router;
 pub mod shortcut;
+pub mod shortcut_display;
 
 pub use commands::{
     builtin_commands, contexts_overlap, detect_conflicts, is_forbidden_global_left_click,
@@ -44,4 +45,8 @@ pub use router::Router;
 pub use shortcut::{
     DragDirection, InputChord, InputKey, InputSequence, ModifierKey, MouseButton, ShortcutBinding,
     ShortcutEngine, ShortcutInputEvent, ShortcutMatch, TriggerConfig, TriggerPhase, WheelDirection,
+};
+pub use shortcut_display::{
+    normalize_key_label, parse_shortcut_str, KeyCapTokenIr, KeyDisplayDialect, ShortcutBranchIr,
+    ShortcutDisplaySpec, ShortcutParseError, ShortcutStepIr,
 };

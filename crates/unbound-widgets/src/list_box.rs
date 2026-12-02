@@ -5,13 +5,18 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion, Shape};
-use unbound_math::Rect;
+use unbound_input::{CursorKind, HitRegion, KeyDisplayDialect, Shape, ShortcutDisplaySpec};
+use unbound_math::{Rect, Vec2};
 use unbound_text::search::SearchMatcher;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::ergonomics::TextCtx;
+use crate::kbd::{KbdSize, KbdVariant};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::shortcut_hint::{
+    emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
+};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -21,6 +26,53 @@ pub const LIST_BOX_ROW_HEIGHT: f32 = 32.0;
 pub const LIST_BOX_INDICATOR: f32 = 3.0;
 /// 控件圆角。
 pub const LIST_BOX_RADIUS: f32 = 4.0;
+/// 窄行宽仲裁时左侧行文案保留的最小可读宽度（逻辑像素）。
+pub const LIST_BOX_MIN_LABEL_WIDTH: f32 = 64.0;
+/// 行左侧文本起始内边距（逻辑像素）。
+const LIST_BOX_LABEL_LEFT_INSET: f32 = 16.0;
+/// 行尾快捷键提示距行右沿的内边距（逻辑像素）。
+const LIST_BOX_SHORTCUT_RIGHT_INSET: f32 = 10.0;
+/// 左侧行文案与行尾快捷键提示之间的最小水平间距（逻辑像素）。
+const LIST_BOX_SHORTCUT_GAP: f32 = 8.0;
+
+/// 列表框行条目（包含显示文本与可选行尾快捷键提示）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ListBoxItem {
+    /// 行显示文本。
+    pub label: String,
+    /// 可选行尾快捷键提示规格（默认 `None`）。
+    pub shortcut: Option<ShortcutDisplaySpec>,
+}
+
+impl ListBoxItem {
+    /// 创建仅含文本的列表条目。
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            shortcut: None,
+        }
+    }
+
+    /// 配置行尾快捷键提示规格。
+    #[must_use]
+    pub fn with_shortcut(mut self, shortcut: Option<ShortcutDisplaySpec>) -> Self {
+        self.shortcut = shortcut;
+        self
+    }
+}
+
+impl From<&str> for ListBoxItem {
+    fn from(label: &str) -> Self {
+        Self::new(label)
+    }
+}
+
+impl From<String> for ListBoxItem {
+    fn from(label: String) -> Self {
+        Self::new(label)
+    }
+}
 
 /// 单选列表框描述符。
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +81,12 @@ pub struct ListBoxDesc {
     pub rect: Rect,
     /// 行文本。
     pub items: Vec<String>,
+    /// 各行可选行尾快捷键提示规格（按行索引对应）。
+    pub item_shortcuts: Vec<Option<ShortcutDisplaySpec>>,
+    /// 行尾快捷键提示使用的平台方言。
+    pub shortcut_dialect: KeyDisplayDialect,
+    /// 窄行宽仲裁时左侧行文案最小可读宽度。
+    pub min_label_width: f32,
     /// 行高。
     pub row_height: f32,
     /// 当前选中行。
@@ -48,12 +106,74 @@ impl ListBoxDesc {
         Self {
             rect,
             items: items.into_iter().map(Into::into).collect(),
+            item_shortcuts: Vec::new(),
+            shortcut_dialect: KeyDisplayDialect::host_default(),
+            min_label_width: LIST_BOX_MIN_LABEL_WIDTH,
             row_height: LIST_BOX_ROW_HEIGHT,
             selected: None,
             hovered: None,
             disabled: false,
             z: 714,
         }
+    }
+
+    /// 从带可选快捷键的 [`ListBoxItem`] 列表创建列表框描述符。
+    #[must_use]
+    pub fn from_items(rect: Rect, items: impl IntoIterator<Item = ListBoxItem>) -> Self {
+        let mut labels = Vec::new();
+        let mut shortcuts = Vec::new();
+        for item in items {
+            labels.push(item.label);
+            shortcuts.push(item.shortcut);
+        }
+        Self {
+            item_shortcuts: shortcuts,
+            ..Self::new(rect, labels)
+        }
+    }
+
+    /// 批量设置各行可选行尾快捷键提示。
+    #[must_use]
+    pub fn with_shortcuts(
+        mut self,
+        shortcuts: impl IntoIterator<Item = Option<ShortcutDisplaySpec>>,
+    ) -> Self {
+        self.item_shortcuts = shortcuts.into_iter().collect();
+        self
+    }
+
+    /// 设置指定行的行尾快捷键提示。
+    #[must_use]
+    pub fn with_row_shortcut(
+        mut self,
+        index: usize,
+        shortcut: Option<ShortcutDisplaySpec>,
+    ) -> Self {
+        if index >= self.item_shortcuts.len() {
+            self.item_shortcuts.resize(index + 1, None);
+        }
+        self.item_shortcuts[index] = shortcut;
+        self
+    }
+
+    /// 设置行尾快捷键提示的显示方言。
+    #[must_use]
+    pub const fn with_shortcut_dialect(mut self, dialect: KeyDisplayDialect) -> Self {
+        self.shortcut_dialect = dialect;
+        self
+    }
+
+    /// 设置窄行宽仲裁时左侧行文案的最小可读宽度。
+    #[must_use]
+    pub fn with_min_label_width(mut self, width: f32) -> Self {
+        self.min_label_width = width.max(0.0);
+        self
+    }
+
+    /// 查询指定行的行尾快捷键提示规格。
+    #[must_use]
+    pub fn shortcut_for_row(&self, index: usize) -> Option<&ShortcutDisplaySpec> {
+        self.item_shortcuts.get(index).and_then(Option::as_ref)
     }
 
     /// 设置选中行。
@@ -99,6 +219,46 @@ impl ListBoxDesc {
             height,
         ))
     }
+
+    /// 计算第 `index` 行行尾 `ShortcutHint` 可用的最大宽度（先保障左侧文案最小可读宽度）。
+    #[must_use]
+    pub fn row_shortcut_available_width(&self, index: usize) -> f32 {
+        let Some(row) = self.row_rect(index) else {
+            return 0.0;
+        };
+        let inner_w =
+            (row.width() - LIST_BOX_LABEL_LEFT_INSET - LIST_BOX_SHORTCUT_RIGHT_INSET).max(0.0);
+        let reserved_label = self.min_label_width.min(inner_w);
+        (inner_w - reserved_label - LIST_BOX_SHORTCUT_GAP).max(0.0)
+    }
+
+    /// 计算第 `index` 行左侧文案的最大可用宽度（若存在未隐藏的行尾快捷键提示则自动扣减其宽度）。
+    pub fn row_label_max_width(&self, index: usize, text_ctx: Option<&mut TextCtx<'_>>) -> f32 {
+        let Some(row) = self.row_rect(index) else {
+            return 0.0;
+        };
+        let inner_w =
+            (row.width() - LIST_BOX_LABEL_LEFT_INSET - LIST_BOX_SHORTCUT_RIGHT_INSET).max(0.0);
+        let Some(spec) = self.shortcut_for_row(index).filter(|s| !s.is_empty()) else {
+            return inner_w;
+        };
+        let avail_w = self.row_shortcut_available_width(index);
+        let hint_desc = ShortcutHintDesc::from_spec(
+            Rect::new(0.0, 0.0, avail_w, KbdSize::Xs.height()),
+            spec.clone(),
+        )
+        .with_variant(KbdVariant::Subtle)
+        .with_size(KbdSize::Xs)
+        .with_overflow_policy(OverflowPolicy::Hide)
+        .with_dialect(self.shortcut_dialect)
+        .with_available_width(Some(avail_w));
+        let layout = hint_desc.compute_layout(text_ctx);
+        if layout.is_hidden() {
+            inner_w
+        } else {
+            (inner_w - layout.bounds.width() - LIST_BOX_SHORTCUT_GAP).max(0.0)
+        }
+    }
 }
 
 /// 输出单选列表框的图元、命中区域与语义节点。
@@ -108,6 +268,55 @@ pub fn emit_list_box(
     desc: &ListBoxDesc,
     control: ControlState,
     item_glyphs: &mut [GlyphQuad],
+) -> WidgetOutput {
+    emit_list_box_inner(
+        node,
+        desc,
+        control,
+        item_glyphs,
+        None,
+        None::<&mut fn(&str, Vec2, f32) -> Vec<GlyphQuad>>,
+    )
+}
+
+/// 输出单选列表框（支持传入 [`TextCtx`] 以精确测宽与排版行尾 [`ShortcutHint`] 键帽字符）。
+#[must_use]
+pub fn emit_list_box_with_text_ctx(
+    node: u64,
+    desc: &ListBoxDesc,
+    control: ControlState,
+    item_glyphs: &mut [GlyphQuad],
+    text_ctx: Option<&mut TextCtx<'_>>,
+) -> WidgetOutput {
+    emit_list_box_inner(
+        node,
+        desc,
+        control,
+        item_glyphs,
+        text_ctx,
+        None::<&mut fn(&str, Vec2, f32) -> Vec<GlyphQuad>>,
+    )
+}
+
+/// 输出单选列表框（通过外部字形塑形回调排版行尾 [`ShortcutHint`] 键帽字符）。
+#[must_use]
+pub fn emit_list_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
+    node: u64,
+    desc: &ListBoxDesc,
+    control: ControlState,
+    item_glyphs: &mut [GlyphQuad],
+    mut shape: F,
+) -> WidgetOutput {
+    emit_list_box_inner(node, desc, control, item_glyphs, None, Some(&mut shape))
+}
+
+fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
+    node: u64,
+    desc: &ListBoxDesc,
+    control: ControlState,
+    item_glyphs: &mut [GlyphQuad],
+    mut text_ctx: Option<&mut TextCtx<'_>>,
+    mut shaper: Option<&mut F>,
 ) -> WidgetOutput {
     let rect = desc.rect;
     let z = desc.z;
@@ -168,6 +377,40 @@ pub fn emit_list_box(
             },
             z + 2,
         ));
+
+        if let Some(spec) = desc.shortcut_for_row(index).filter(|s| !s.is_empty()) {
+            let avail_w = desc.row_shortcut_available_width(index);
+            let hint_h = KbdSize::Xs.height();
+            let hint_y = row.origin.y + (row.height() - hint_h) * 0.5;
+            let mut hint_desc = ShortcutHintDesc::from_spec(
+                Rect::new(row.origin.x, hint_y, avail_w, hint_h),
+                spec.clone(),
+            )
+            .with_variant(KbdVariant::Subtle)
+            .with_size(KbdSize::Xs)
+            .with_overflow_policy(OverflowPolicy::Hide)
+            .with_dialect(desc.shortcut_dialect)
+            .with_available_width(Some(avail_w))
+            .with_z(z + 3);
+            let layout = hint_desc.compute_layout(text_ctx.as_deref_mut());
+            if !layout.is_hidden() {
+                let hint_x = (row.max().x - LIST_BOX_SHORTCUT_RIGHT_INSET - layout.bounds.width())
+                    .max(row.origin.x + LIST_BOX_LABEL_LEFT_INSET);
+                hint_desc.rect = Rect::new(hint_x, hint_y, layout.bounds.width(), hint_h);
+                let hint_state = ControlState {
+                    disabled,
+                    ..ControlState::default()
+                };
+                let hint_node = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x750 + index as u64);
+                let hint_out = if let Some(shape_fn) = shaper.as_deref_mut() {
+                    emit_shortcut_hint_with_shaper(hint_node, &hint_desc, hint_state, shape_fn)
+                } else {
+                    emit_shortcut_hint(hint_node, &hint_desc, hint_state, text_ctx.as_deref_mut())
+                };
+                primitives.extend(hint_out.primitives);
+                payloads.extend(hint_out.payloads);
+            }
+        }
     }
 
     emit_glyphs(
@@ -215,6 +458,9 @@ pub fn emit_list_box(
                 let key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x700 + index as u64);
                 let mut option = A11yNode::new(Role::ListItem, label.clone(), row).clickable();
                 option.selected = desc.selected == Some(index);
+                if let Some(spec) = desc.shortcut_for_row(index).filter(|s| !s.is_empty()) {
+                    option.description = spec.a11y_label(desc.shortcut_dialect);
+                }
                 out.with_sub_control(
                     key,
                     HitRegion::new(key, CONTROL_LAYER, u32::from(z) + 1, row)
@@ -357,5 +603,31 @@ mod tests {
         assert_eq!(hits[0].index, 2);
         assert_eq!(hits[0].label, "Gamma");
         assert!(!hits[0].char_ranges.is_empty());
+    }
+
+    #[test]
+    fn row_shortcut_hint_uses_subtle_xs_and_hides_in_narrow_rows() {
+        let spec = unbound_input::parse_shortcut_str("Ctrl+Shift+P").expect("valid shortcut");
+        let wide = ListBoxDesc::from_items(
+            Rect::new(0.0, 0.0, 260.0, 64.0),
+            [
+                ListBoxItem::new("Command Palette").with_shortcut(Some(spec.clone())),
+                ListBoxItem::new("Plain Item"),
+            ],
+        );
+        let wide_out = emit_list_box(1, &wide, ControlState::default(), &mut []);
+        // 1 外框 + 2*(2 行图元) + 1 焦点环 = 6 个基础图元，附加快捷键提示后必然大于 6。
+        assert!(wide_out.primitives.len() > 6);
+
+        // 窄行宽下先保障左侧最小可读宽度，剩余宽度不足时按 OverflowPolicy::Hide 整组隐藏。
+        let narrow = ListBoxDesc::from_items(
+            Rect::new(0.0, 0.0, 96.0, 64.0),
+            [
+                ListBoxItem::new("Command Palette").with_shortcut(Some(spec)),
+                ListBoxItem::new("Plain Item"),
+            ],
+        );
+        let narrow_out = emit_list_box(1, &narrow, ControlState::default(), &mut []);
+        assert_eq!(narrow_out.primitives.len(), 6);
     }
 }

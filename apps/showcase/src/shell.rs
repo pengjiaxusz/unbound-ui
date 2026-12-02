@@ -5050,56 +5050,95 @@ type EditorMenuPaint = (unbound_widgets::menu::MenuDesc, Option<usize>);
 ///
 /// 每个可操作行都会注册命中区域与 `MenuItem` 语义节点，使指针点击与
 /// `Up`/`Down`/`Enter` 键盘导航复用同一份几何。
+/// 使用 `Canvas::labels` 精确测宽并对超长单行文本做尾端省略（`…`）。
+fn ellipsize_menu_label(
+    labels: &mut crate::gallery::Labels,
+    text: &str,
+    size: f32,
+    max_w: f32,
+) -> String {
+    if !max_w.is_finite() || max_w <= 0.0 || text.is_empty() {
+        return String::new();
+    }
+    if labels.metrics(text, size).width <= max_w {
+        return text.to_owned();
+    }
+    if labels.metrics("…", size).width > max_w {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut low = 0usize;
+    let mut high = chars.len();
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        let mut candidate: String = chars[..mid].iter().collect();
+        candidate.push('…');
+        if labels.metrics(&candidate, size).width <= max_w {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    let mut out: String = chars[..low].iter().collect();
+    out.push('…');
+    out
+}
+
 fn draw_editor_menu(canvas: &mut Canvas<'_>, paint: Option<&EditorMenuPaint>) {
+    use unbound_input::KeyDisplayDialect;
+    use unbound_widgets::kbd::{KbdSize, KbdVariant};
     use unbound_widgets::menu::{
-        emit_menu_with_rows, menu_item_node, MenuItemRenderRow, MenuState, MENU_LAYER,
+        arbitrate_row_shortcut, emit_menu_with_rows, menu_item_node, MenuItemRenderRow, MenuState,
+        MENU_LAYER, MENU_PANEL_PADDING,
     };
+    use unbound_widgets::shortcut_hint::{emit_shortcut_hint_with_shaper, ShortcutHintDesc};
 
     let Some((desc, highlighted)) = paint else {
         return;
     };
     let highlighted = *highlighted;
+    let row_z = desc.z.saturating_add(1);
+    let dialect = KeyDisplayDialect::host_default();
     let mut shaped_labels: Vec<Vec<unbound_text::GlyphQuad>> = Vec::with_capacity(desc.items.len());
-    let mut shaped_shortcuts: Vec<Vec<unbound_text::GlyphQuad>> =
-        Vec::with_capacity(desc.items.len());
+    let mut row_hints: Vec<Option<ShortcutHintDesc>> = Vec::with_capacity(desc.items.len());
     let mut phases: Vec<unbound_widgets::PointerPhase> = Vec::with_capacity(desc.items.len());
     for (index, item) in desc.items.iter().enumerate() {
         let row = desc.item_rect(index);
         if item.separator {
             shaped_labels.push(Vec::new());
-            shaped_shortcuts.push(Vec::new());
+            row_hints.push(None);
             phases.push(unbound_widgets::PointerPhase::Idle);
             continue;
         }
-        let (label_quads, _) = canvas.layout_text(
-            &item.label,
-            Rect::new(
-                row.origin.x + 16.0,
-                row.origin.y,
-                (row.size.x - 96.0).max(0.0),
-                row.size.y,
-            ),
-            11.5,
-            AlignX::Start,
-            AlignY::Center,
+        let content_left = row.origin.x + MENU_PANEL_PADDING + 10.0;
+        let content_right = (row.max().x - MENU_PANEL_PADDING - 10.0).max(content_left);
+        let full_label_w = canvas.labels.metrics(&item.label, 11.5).width;
+        let spec = item.effective_shortcut_spec();
+        let arb = arbitrate_row_shortcut(
+            content_left,
+            content_right,
+            row.origin.y,
+            row.size.y,
+            full_label_w,
+            spec.as_ref(),
+            dialect,
+            KbdSize::Xs,
+            KbdVariant::Subtle,
+            row_z,
+            None,
         );
-        let shortcut_quads = if item.shortcut.is_empty() {
-            Vec::new()
+        let fitted_label =
+            ellipsize_menu_label(canvas.labels, &item.label, 11.5, arb.label_max_width);
+        let (label_quads, _) = if fitted_label.is_empty() {
+            (Vec::new(), Rect::ZERO)
         } else {
-            canvas
-                .layout_text(
-                    &item.shortcut,
-                    Rect::new(
-                        row.origin.x + row.size.x - 84.0,
-                        row.origin.y,
-                        72.0,
-                        row.size.y,
-                    ),
-                    10.5,
-                    AlignX::End,
-                    AlignY::Center,
-                )
-                .0
+            canvas.layout_text(
+                &fitted_label,
+                Rect::new(content_left, row.origin.y, arb.label_max_width, row.size.y),
+                11.5,
+                AlignX::Start,
+                AlignY::Center,
+            )
         };
         let phase = u8::try_from(index)
             .ok()
@@ -5114,14 +5153,14 @@ fn draw_editor_menu(canvas: &mut Canvas<'_>, paint: Option<&EditorMenuPaint>) {
             })
             .unwrap_or(unbound_widgets::PointerPhase::Idle);
         shaped_labels.push(label_quads);
-        shaped_shortcuts.push(shortcut_quads);
+        row_hints.push(arb.shortcut_hint);
         phases.push(phase);
     }
 
     let render_rows: Vec<MenuItemRenderRow<'_>> = (0..desc.items.len())
         .map(|idx| MenuItemRenderRow {
             label_glyphs: shaped_labels[idx].as_slice(),
-            shortcut_glyphs: shaped_shortcuts[idx].as_slice(),
+            shortcut_glyphs: &[],
             phase: phases[idx],
         })
         .collect();
@@ -5138,6 +5177,23 @@ fn draw_editor_menu(canvas: &mut Canvas<'_>, paint: Option<&EditorMenuPaint>) {
         ControlState::default(),
         &render_rows,
     );
+    for (index, hint_opt) in row_hints.into_iter().enumerate() {
+        let Some(hint_desc) = hint_opt else {
+            continue;
+        };
+        let item_disabled = desc.items[index].disabled;
+        let hint_out = emit_shortcut_hint_with_shaper(
+            menu_item_node(EDITOR_MENU_NODE, index),
+            &hint_desc,
+            ControlState {
+                disabled: item_disabled,
+                ..ControlState::default()
+            },
+            |text, origin, size| canvas.labels.layout(text, origin, size),
+        );
+        output.primitives.extend(hint_out.primitives);
+        output.payloads.extend(hint_out.payloads);
+    }
 
     let mut key_map: rustc_hash::FxHashMap<u64, (u64, bool)> = rustc_hash::FxHashMap::default();
     for (index, item) in desc.items.iter().enumerate() {

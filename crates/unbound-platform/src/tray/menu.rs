@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use unbound_input::{parse_shortcut_str, KeyDisplayDialect, ShortcutDisplaySpec};
+
 use super::model::{TrayMenuId, TrayRgbaFrame};
 
 /// 托盘菜单项可选图标来源。
@@ -173,6 +175,16 @@ impl TrayMenuNode {
             Self::Submenu { .. } | Self::Separator => {}
         }
         self
+    }
+
+    /// 从结构化 [`ShortcutDisplaySpec`] 设置当前节点的快捷键提示文案。
+    #[must_use]
+    pub fn with_shortcut_spec(self, spec: &ShortcutDisplaySpec) -> Self {
+        if spec.is_empty() {
+            self
+        } else {
+            self.with_shortcut_hint(spec.plain_text(KeyDisplayDialect::host_default()))
+        }
     }
 
     /// 设置当前节点的图标（分隔线不受影响）。
@@ -502,5 +514,19 @@ pub fn select_active_menu<'a>(
         rescue
     } else {
         normal
+    }
+}
+
+/// 按目标平台方言（如 [`KeyDisplayDialect::Windows`] / [`KeyDisplayDialect::Linux`]）
+/// 统一格式化托盘菜单快捷键提示文案；解析失败时回退为去空白原串。
+#[must_use]
+pub fn format_shortcut_hint_for_dialect(raw: &str, dialect: KeyDisplayDialect) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    match parse_shortcut_str(trimmed) {
+        Ok(spec) if !spec.is_empty() => spec.plain_text(dialect),
+        _ => trimmed.to_owned(),
     }
 }

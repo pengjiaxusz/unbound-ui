@@ -16,7 +16,8 @@ use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_anim::{Spring, SpringPreset};
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{ClipRect, CursorKind, HitRegion, KeyChord, KeyName};
+use unbound_input::{
+    parse_shortcut_str, CommandId, CommandRegistry, KeymapOverrides, ShortcutDisplaySpec,ClipRect, CursorKind, HitRegion, KeyChord, KeyName};
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
@@ -243,6 +244,10 @@ pub struct NavigationViewItem {
     pub is_enabled: bool,
     /// 可选工具提示文本。
     pub tooltip: Option<String>,
+    /// 可选托管工具提示快捷键展示规格（由托管 ToolTip 消费，不影响导航项 24 态图元）。
+    pub tooltip_shortcut: Option<ShortcutDisplaySpec>,
+    /// 可选关联命令标识（供托管 ToolTip 运行时动态解析快捷键）。
+    pub shortcut_command: Option<CommandId>,
 }
 
 impl NavigationViewItem {
@@ -258,6 +263,8 @@ impl NavigationViewItem {
             selects_on_invoked: true,
             is_enabled: true,
             tooltip: None,
+            tooltip_shortcut: None,
+            shortcut_command: None,
         }
     }
 
@@ -308,6 +315,46 @@ impl NavigationViewItem {
     pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {
         self.tooltip = Some(tooltip.into());
         self
+    }
+
+    /// 为托管工具提示声明一等快捷键展示规格（空规格自动退化为 `None`）。
+    #[must_use]
+    pub fn with_tooltip_shortcut(mut self, shortcut: ShortcutDisplaySpec) -> Self {
+        self.tooltip_shortcut = (!shortcut.is_empty()).then_some(shortcut);
+        self
+    }
+
+    /// 为托管工具提示声明可选快捷键展示规格。
+    #[must_use]
+    pub fn with_tooltip_shortcut_opt(mut self, shortcut: Option<ShortcutDisplaySpec>) -> Self {
+        self.tooltip_shortcut = shortcut.filter(|spec| !spec.is_empty());
+        self
+    }
+
+    /// 通过安全字符串解析器为托管工具提示声明快捷键（空串或无效语法静默忽略）。
+    #[must_use]
+    pub fn with_tooltip_shortcut_str(self, raw: &str) -> Self {
+        self.with_tooltip_shortcut_opt(parse_shortcut_str(raw).ok())
+    }
+
+    /// 绑定关联命令标识，供托管工具提示运行时动态求值当前快捷键。
+    #[must_use]
+    pub fn with_shortcut_command(mut self, command_id: impl Into<CommandId>) -> Self {
+        self.shortcut_command = Some(command_id.into());
+        self
+    }
+
+    /// 解析当前生效的托管工具提示快捷键（优先从 `CommandRegistry` 动态求值，否则回退静态声明）。
+    #[must_use]
+    pub fn resolved_tooltip_shortcut(
+        &self,
+        registry: &CommandRegistry,
+        overrides: &KeymapOverrides,
+    ) -> Option<ShortcutDisplaySpec> {
+        if let Some(cmd_id) = &self.shortcut_command {
+            return registry.display_spec_for(cmd_id, overrides);
+        }
+        self.tooltip_shortcut.clone().filter(|spec| !spec.is_empty())
     }
 
     /// 是否拥有可展开的子菜单项。

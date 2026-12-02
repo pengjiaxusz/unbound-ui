@@ -24,12 +24,19 @@
 
 use accesskit::Role;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_input::{KeyDisplayDialect, ShortcutDisplaySpec, ShortcutParseError};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::ergonomics::{AlignX, AlignY, TextCtx};
+use crate::kbd::{KbdSize, KbdVariant};
 use crate::overlay::{place_tooltip_in_window, OverlayEntry, PlacedPopup, Placement, POPUP_GAP};
-use crate::primitive::{instance, surface};
+use crate::primitive::{glyphs as emit_glyphs, instance, surface};
+use crate::shortcut_hint::{
+    emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
+    ShortcutHintLayout,
+};
 use crate::{ControlState, WidgetDesc, WidgetOutput};
 
 /// 工具提示出现前指针必须停留的时长（毫秒）。
@@ -51,6 +58,12 @@ pub const TOOLTIP_FONT_SIZE: f32 = 12.0;
 pub const TOOLTIP_LINE_HEIGHT: f32 = 16.0;
 /// WinUI 3 默认非对称内边距（左 9、上 6、右 9、下 8）。
 pub const TOOLTIP_PADDING: TooltipPadding = TooltipPadding::WINUI_DEFAULT;
+/// 工具提示正文与右侧快捷键提示之间的水平间距（逻辑像素）。
+pub const TOOLTIP_SHORTCUT_GAP: f32 = 8.0;
+/// 工具提示换行正文与下方快捷键提示之间的垂直间距（逻辑像素）。
+pub const TOOLTIP_SHORTCUT_ROW_GAP: f32 = 4.0;
+/// 同行共享布局时左侧文案保留的最小可读宽度（逻辑像素）。
+pub const TOOLTIP_SHORTCUT_MIN_TEXT_WIDTH: f32 = 48.0;
 
 /// 工具提示四边内边距（逻辑像素，顺序为左/上/右/下）。
 ///
@@ -139,6 +152,19 @@ impl From<[f32; 4]> for TooltipPadding {
     fn from(edges: [f32; 4]) -> Self {
         Self::new(edges[0], edges[1], edges[2], edges[3]).sanitized()
     }
+}
+
+/// 工具提示内正文与一等快捷键提示的互斥排版结果（零重叠）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TooltipShortcutLayout {
+    /// 正文文本绘制区域（与快捷键区严格互斥）。
+    pub text_rect: Rect,
+    /// 已定位的快捷键提示描述符（默认 `Outline` / `Xs`）。
+    pub hint: ShortcutHintDesc,
+    /// 快捷键提示的测宽与降级布局结果。
+    pub hint_layout: ShortcutHintLayout,
+    /// 是否折行放置于正文下方（`false` 表示右侧同行，`true` 表示下方）。
+    pub stacked_below: bool,
 }
 
 /// 富内容工具提示气泡的完整布局结果（供 `Canvas` 或自定义绘制使用）。
@@ -272,6 +298,14 @@ pub struct TooltipDesc {
     pub viewport_margin: f32,
     /// 气泡内部四边非对称内边距（逻辑像素，默认 WinUI 3 `9, 6, 9, 8`）。
     pub padding: TooltipPadding,
+    /// 可选一等快捷键展示规格（`None` 或空规格时退化为纯文本工具提示）。
+    pub shortcut: Option<ShortcutDisplaySpec>,
+    /// 快捷键展示方言（默认 [`KeyDisplayDialect::host_default()`]）。
+    pub shortcut_dialect: KeyDisplayDialect,
+    /// 快捷键键帽尺寸（默认 [`KbdSize::Xs`]）。
+    pub shortcut_size: KbdSize,
+    /// 快捷键键帽视觉变体（默认 [`KbdVariant::Outline`]）。
+    pub shortcut_variant: KbdVariant,
 }
 
 impl TooltipDesc {
@@ -290,6 +324,10 @@ impl TooltipDesc {
             gap: POPUP_GAP,
             viewport_margin: 0.0,
             padding: TOOLTIP_PADDING,
+            shortcut: None,
+            shortcut_dialect: KeyDisplayDialect::host_default(),
+            shortcut_size: KbdSize::Xs,
+            shortcut_variant: KbdVariant::Outline,
         }
     }
 
@@ -322,6 +360,10 @@ impl TooltipDesc {
             gap: 6.0,
             viewport_margin: crate::overlay::TOOLTIP_VIEWPORT_MARGIN,
             padding,
+            shortcut: None,
+            shortcut_dialect: KeyDisplayDialect::host_default(),
+            shortcut_size: KbdSize::Xs,
+            shortcut_variant: KbdVariant::Outline,
         }
     }
 
@@ -345,6 +387,10 @@ impl TooltipDesc {
             gap: 6.0,
             viewport_margin: crate::overlay::TOOLTIP_VIEWPORT_MARGIN,
             padding: TOOLTIP_PADDING,
+            shortcut: None,
+            shortcut_dialect: KeyDisplayDialect::host_default(),
+            shortcut_size: KbdSize::Xs,
+            shortcut_variant: KbdVariant::Outline,
         };
         desc.size = desc.outer_size_for_content(content_size);
         desc
@@ -354,6 +400,60 @@ impl TooltipDesc {
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
+        self
+    }
+
+    /// 绑定一等快捷键展示规格（空规格自动退化为 `None`），并按需扩展气泡测宽。
+    #[must_use]
+    pub fn with_shortcut(mut self, shortcut: ShortcutDisplaySpec) -> Self {
+        self.shortcut = (!shortcut.is_empty()).then_some(shortcut);
+        self.expand_size_for_shortcut(None);
+        self
+    }
+
+    /// 绑定可选一等快捷键展示规格（用于命令解绑时传入 `None` 自动退化为纯文本）。
+    #[must_use]
+    pub fn with_shortcut_opt(mut self, shortcut: Option<ShortcutDisplaySpec>) -> Self {
+        self.shortcut = shortcut.filter(|spec| !spec.is_empty());
+        self.expand_size_for_shortcut(None);
+        self
+    }
+
+    /// 通过安全字符串解析器绑定一等快捷键（空串或解析失败时静默退化为纯文本）。
+    #[must_use]
+    pub fn with_shortcut_str(self, raw: &str) -> Self {
+        let parsed = unbound_input::parse_shortcut_str(raw).ok();
+        self.with_shortcut_opt(parsed)
+    }
+
+    /// 通过安全字符串解析器绑定一等快捷键（解析失败时返回 [`ShortcutParseError`]）。
+    ///
+    /// # Errors
+    ///
+    /// 当快捷键字符串语法无效时返回 [`ShortcutParseError`]。
+    pub fn try_with_shortcut_str(self, raw: &str) -> Result<Self, ShortcutParseError> {
+        let parsed = unbound_input::parse_shortcut_str(raw)?;
+        Ok(self.with_shortcut(parsed))
+    }
+
+    /// 设置快捷键显示方言。
+    #[must_use]
+    pub const fn with_shortcut_dialect(mut self, dialect: KeyDisplayDialect) -> Self {
+        self.shortcut_dialect = dialect;
+        self
+    }
+
+    /// 设置快捷键键帽尺寸（默认 [`KbdSize::Xs`]）。
+    #[must_use]
+    pub const fn with_shortcut_size(mut self, size: KbdSize) -> Self {
+        self.shortcut_size = size;
+        self
+    }
+
+    /// 设置快捷键键帽视觉变体（默认 [`KbdVariant::Outline`]）。
+    #[must_use]
+    pub const fn with_shortcut_variant(mut self, variant: KbdVariant) -> Self {
+        self.shortcut_variant = variant;
         self
     }
 
@@ -550,6 +650,483 @@ impl TooltipDesc {
         let child = build_content(layout.content_rect, content_z);
         output.append_child_primitives(child);
         // 守住纯展示契约：即使子内容携带交互图元也绝不产出命中区或焦点能力。
+        output.hit = None;
+        output.sub_hits.clear();
+        output.focusable = false;
+        (output, entry)
+    }
+
+    /// 返回包含可选快捷键的无障碍语义标签。
+    #[must_use]
+    pub fn a11y_label(&self) -> String {
+        let Some(spec) = self.shortcut.as_ref().filter(|s| !s.is_empty()) else {
+            return self.label.clone();
+        };
+        if self.label.is_empty() {
+            spec.a11y_label(self.shortcut_dialect)
+        } else {
+            format!("{} ({})", self.label, spec.plain_text(self.shortcut_dialect))
+        }
+    }
+
+    fn expand_size_for_shortcut(&mut self, text_ctx: Option<&mut TextCtx<'_>>) {
+        let Some(spec) = self.shortcut.as_ref().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        if self.label.is_empty() {
+            return;
+        }
+        let max_content_w = self.max_content_width();
+        let mut text_ctx = text_ctx;
+        let hint_probe = ShortcutHintDesc::from_spec(Rect::ZERO, spec.clone())
+            .with_dialect(self.shortcut_dialect)
+            .with_size(self.shortcut_size)
+            .with_variant(self.shortcut_variant)
+            .with_available_width(Some(max_content_w))
+            .with_overflow_policy(OverflowPolicy::Hide);
+        let hint_layout = hint_probe.compute_layout(text_ctx.as_deref_mut());
+        let hint_w = hint_layout.bounds.width();
+        let hint_h = if hint_layout.is_hidden() {
+            0.0
+        } else {
+            hint_layout.bounds.height()
+        };
+
+        let char_w = 7.2;
+        let single_w = if let Some(ctx) = text_ctx {
+            ctx.measure_line(&self.label, TOOLTIP_FONT_SIZE, 400).x
+        } else {
+            self.label.chars().count() as f32 * char_w
+        };
+
+        let (content_w, content_h) = if hint_layout.is_hidden() {
+            let lines = wrap_text(&self.label, max_content_w, char_w);
+            let widest = lines
+                .iter()
+                .map(|l| l.chars().count() as f32 * char_w)
+                .fold(40.0_f32, f32::max);
+            (
+                widest.min(max_content_w),
+                lines.len().max(1) as f32 * TOOLTIP_LINE_HEIGHT,
+            )
+        } else if !self.label.contains('\n')
+            && single_w + TOOLTIP_SHORTCUT_GAP + hint_w <= max_content_w
+        {
+            (
+                (single_w + TOOLTIP_SHORTCUT_GAP + hint_w).min(max_content_w),
+                TOOLTIP_LINE_HEIGHT.max(hint_h),
+            )
+        } else {
+            let lines = wrap_text(&self.label, max_content_w, char_w);
+            let widest = lines
+                .iter()
+                .map(|l| l.chars().count() as f32 * char_w)
+                .fold(40.0_f32, f32::max);
+            (
+                widest.max(hint_w).min(max_content_w),
+                lines.len().max(1) as f32 * TOOLTIP_LINE_HEIGHT + TOOLTIP_SHORTCUT_ROW_GAP + hint_h,
+            )
+        };
+
+        let min_outer_w = self.padding.horizontal();
+        let max_outer_w = self.max_width.max(min_outer_w);
+        self.size = Vec2::new(
+            self.size
+                .x
+                .max(content_w + self.padding.horizontal())
+                .min(max_outer_w),
+            self.size.y.max(content_h + self.padding.vertical()),
+        );
+    }
+
+    /// 使用 [`TextCtx`] 精确测宽并更新气泡尺寸（保证 `TOOLTIP_MAX_WIDTH` 内文案与快捷键零重叠）。
+    #[must_use]
+    pub fn measured_with_text_ctx(&self, text_ctx: &mut TextCtx<'_>) -> Self {
+        let mut out = self.clone();
+        if out.label.is_empty() && out.shortcut.as_ref().is_none_or(ShortcutDisplaySpec::is_empty) {
+            return out;
+        }
+        let max_content_w = out.max_content_width();
+        let scale = text_ctx.effective_raster_scale();
+        let mut style = unbound_text::TextStyle::sized(TOOLTIP_FONT_SIZE * scale);
+        style.weight = 400;
+
+        let single_w = if out.label.is_empty() {
+            0.0
+        } else {
+            text_ctx.measure_line(&out.label, TOOLTIP_FONT_SIZE, 400).x
+        };
+
+        let Some(spec) = out.shortcut.as_ref().filter(|s| !s.is_empty()) else {
+            let wrapped = text_ctx
+                .engine
+                .wrap(&out.label, &style, max_content_w * scale);
+            let line_h = (wrapped.line_height / scale).max(TOOLTIP_LINE_HEIGHT);
+            let line_count = wrapped.lines.len().max(1) as f32;
+            let content_w = (wrapped.width / scale).ceil().clamp(16.0, max_content_w);
+            let content_h = (wrapped.height / scale).max(line_count * line_h);
+            out.size = out.outer_size_for_content(Vec2::new(content_w, content_h));
+            return out;
+        };
+
+        let hint_probe = ShortcutHintDesc::from_spec(Rect::ZERO, spec.clone())
+            .with_dialect(out.shortcut_dialect)
+            .with_size(out.shortcut_size)
+            .with_variant(out.shortcut_variant)
+            .with_available_width(Some(max_content_w))
+            .with_overflow_policy(OverflowPolicy::Hide);
+        let hint_layout = hint_probe.compute_layout(Some(text_ctx));
+        let hint_w = hint_layout.bounds.width();
+        let hint_h = if hint_layout.is_hidden() {
+            0.0
+        } else {
+            hint_layout.bounds.height()
+        };
+
+        let content_size = if out.label.is_empty() {
+            Vec2::new(hint_w.max(16.0), hint_h.max(TOOLTIP_LINE_HEIGHT))
+        } else if hint_layout.is_hidden() {
+            let wrapped = text_ctx
+                .engine
+                .wrap(&out.label, &style, max_content_w * scale);
+            let line_h = (wrapped.line_height / scale).max(TOOLTIP_LINE_HEIGHT);
+            let line_count = wrapped.lines.len().max(1) as f32;
+            Vec2::new(
+                (wrapped.width / scale).ceil().clamp(16.0, max_content_w),
+                (wrapped.height / scale).max(line_count * line_h),
+            )
+        } else if !out.label.contains('\n')
+            && single_w + TOOLTIP_SHORTCUT_GAP + hint_w <= max_content_w
+        {
+            Vec2::new(
+                (single_w + TOOLTIP_SHORTCUT_GAP + hint_w).clamp(16.0, max_content_w),
+                TOOLTIP_LINE_HEIGHT.max(hint_h),
+            )
+        } else {
+            let wrapped = text_ctx
+                .engine
+                .wrap(&out.label, &style, max_content_w * scale);
+            let line_h = (wrapped.line_height / scale).max(TOOLTIP_LINE_HEIGHT);
+            let line_count = wrapped.lines.len().max(1) as f32;
+            let text_w = (wrapped.width / scale).ceil().min(max_content_w);
+            let text_h = (wrapped.height / scale).max(line_count * line_h);
+            Vec2::new(
+                text_w.max(hint_w).clamp(16.0, max_content_w),
+                text_h + TOOLTIP_SHORTCUT_ROW_GAP + hint_h,
+            )
+        };
+        out.size = out.outer_size_for_content(content_size);
+        out
+    }
+
+    /// 使用外部单行测宽回调精确测宽并更新气泡尺寸（供 `Canvas` 等无 `TextCtx` 调用方使用）。
+    #[must_use]
+    pub fn measured_with_shaper<M: FnMut(&str, f32) -> Vec2>(&self, mut measure_line: M) -> Self {
+        let mut out = self.clone();
+        let max_content_w = out.max_content_width();
+        let single_w = if out.label.is_empty() {
+            0.0
+        } else {
+            measure_line(&out.label, TOOLTIP_FONT_SIZE).x
+        };
+        let Some(spec) = out.shortcut.as_ref().filter(|s| !s.is_empty()) else {
+            let lines = wrap_text(&out.label, max_content_w, 7.2);
+            let widest = lines
+                .iter()
+                .map(|l| measure_line(l, TOOLTIP_FONT_SIZE).x)
+                .fold(16.0_f32, f32::max)
+                .min(max_content_w);
+            let text_h = lines.len().max(1) as f32 * TOOLTIP_LINE_HEIGHT;
+            out.size = out.outer_size_for_content(Vec2::new(widest, text_h));
+            return out;
+        };
+
+        let hint_probe = ShortcutHintDesc::from_spec(Rect::ZERO, spec.clone())
+            .with_dialect(out.shortcut_dialect)
+            .with_size(out.shortcut_size)
+            .with_variant(out.shortcut_variant)
+            .with_available_width(Some(max_content_w))
+            .with_overflow_policy(OverflowPolicy::Hide);
+        let hint_layout = hint_probe.compute_layout(None);
+        let hint_w = hint_layout.bounds.width();
+        let hint_h = if hint_layout.is_hidden() {
+            0.0
+        } else {
+            hint_layout.bounds.height()
+        };
+
+        let content_size = if out.label.is_empty() {
+            Vec2::new(hint_w.max(16.0), hint_h.max(TOOLTIP_LINE_HEIGHT))
+        } else if hint_layout.is_hidden() {
+            let lines = wrap_text(&out.label, max_content_w, 7.2);
+            let widest = lines
+                .iter()
+                .map(|l| measure_line(l, TOOLTIP_FONT_SIZE).x)
+                .fold(16.0_f32, f32::max)
+                .min(max_content_w);
+            Vec2::new(widest, lines.len().max(1) as f32 * TOOLTIP_LINE_HEIGHT)
+        } else if !out.label.contains('\n')
+            && single_w + TOOLTIP_SHORTCUT_GAP + hint_w <= max_content_w
+        {
+            Vec2::new(
+                (single_w + TOOLTIP_SHORTCUT_GAP + hint_w).clamp(16.0, max_content_w),
+                TOOLTIP_LINE_HEIGHT.max(hint_h),
+            )
+        } else {
+            let lines = wrap_text(&out.label, max_content_w, 7.2);
+            let widest = lines
+                .iter()
+                .map(|l| measure_line(l, TOOLTIP_FONT_SIZE).x)
+                .fold(16.0_f32, f32::max)
+                .min(max_content_w);
+            let text_h = lines.len().max(1) as f32 * TOOLTIP_LINE_HEIGHT;
+            Vec2::new(
+                widest.max(hint_w).clamp(16.0, max_content_w),
+                text_h + TOOLTIP_SHORTCUT_ROW_GAP + hint_h,
+            )
+        };
+        out.size = out.outer_size_for_content(content_size);
+        out
+    }
+
+    /// 计算当前气泡内部正文与一等快捷键的零重叠排版布局（无快捷键或空规格时返回 `None`）。
+    #[must_use]
+    pub fn shortcut_layout(
+        &self,
+        mut text_ctx: Option<&mut TextCtx<'_>>,
+    ) -> Option<TooltipShortcutLayout> {
+        let spec = self.shortcut.as_ref().filter(|s| !s.is_empty())?;
+        let content_rect = self.content_rect();
+        let content_z = self.z.saturating_add(1);
+        let probe = ShortcutHintDesc::from_spec(Rect::ZERO, spec.clone())
+            .with_dialect(self.shortcut_dialect)
+            .with_size(self.shortcut_size)
+            .with_variant(self.shortcut_variant)
+            .with_available_width(Some(content_rect.width().max(0.0)))
+            .with_overflow_policy(OverflowPolicy::Hide)
+            .with_z(content_z);
+        let probe_layout = probe.compute_layout(text_ctx.as_deref_mut());
+        let hint_w = probe_layout.bounds.width();
+        let hint_h = probe_layout.bounds.height();
+
+        let text_w = if self.label.is_empty() {
+            0.0
+        } else if let Some(ctx) = text_ctx.as_deref_mut() {
+            ctx.measure_line(&self.label, TOOLTIP_FONT_SIZE, 400).x
+        } else {
+            self.label.chars().count() as f32 * 7.2
+        };
+
+        let same_row = !self.label.contains('\n')
+            && (self.label.is_empty()
+                || (!probe_layout.is_hidden()
+                    && text_w + TOOLTIP_SHORTCUT_GAP + hint_w <= content_rect.width() + 0.5));
+
+        if same_row {
+            let hint_x = (content_rect.max().x - hint_w).max(content_rect.origin.x);
+            let hint_y = content_rect.origin.y + (content_rect.height() - hint_h) * 0.5;
+            let text_w_avail = if self.label.is_empty() {
+                0.0
+            } else {
+                (hint_x - content_rect.origin.x - TOOLTIP_SHORTCUT_GAP).max(0.0)
+            };
+            let text_rect = Rect::new(
+                content_rect.origin.x,
+                content_rect.origin.y,
+                text_w_avail,
+                content_rect.height(),
+            );
+            let hint = ShortcutHintDesc::from_spec(
+                Rect::new(hint_x, hint_y, hint_w, hint_h),
+                spec.clone(),
+            )
+            .with_dialect(self.shortcut_dialect)
+            .with_size(self.shortcut_size)
+            .with_variant(self.shortcut_variant)
+            .with_available_width(Some((content_rect.max().x - hint_x).max(0.0)))
+            .with_overflow_policy(OverflowPolicy::Hide)
+            .with_z(content_z);
+            let hint_layout = hint.compute_layout(text_ctx);
+            Some(TooltipShortcutLayout {
+                text_rect,
+                hint,
+                hint_layout,
+                stacked_below: false,
+            })
+        } else {
+            let reserve_h = if probe_layout.is_hidden() {
+                0.0
+            } else {
+                hint_h + TOOLTIP_SHORTCUT_ROW_GAP
+            };
+            let text_h = (content_rect.height() - reserve_h).max(TOOLTIP_LINE_HEIGHT);
+            let text_rect = Rect::new(
+                content_rect.origin.x,
+                content_rect.origin.y,
+                content_rect.width(),
+                text_h.min(content_rect.height()),
+            );
+            let hint_y = content_rect.origin.y + text_rect.height() + TOOLTIP_SHORTCUT_ROW_GAP;
+            let hint = ShortcutHintDesc::from_spec(
+                Rect::new(content_rect.origin.x, hint_y, content_rect.width(), hint_h),
+                spec.clone(),
+            )
+            .with_dialect(self.shortcut_dialect)
+            .with_size(self.shortcut_size)
+            .with_variant(self.shortcut_variant)
+            .with_available_width(Some(content_rect.width().max(0.0)))
+            .with_overflow_policy(OverflowPolicy::Hide)
+            .with_z(content_z);
+            let hint_layout = hint.compute_layout(text_ctx);
+            Some(TooltipShortcutLayout {
+                text_rect,
+                hint,
+                hint_layout,
+                stacked_below: true,
+            })
+        }
+    }
+
+    /// 使用 [`TextCtx`] 完整发射包含正文与一等快捷键的工具提示（严格保持鼠标穿透与不可聚焦）。
+    #[must_use]
+    pub fn render_with_text_ctx(
+        &self,
+        node: u64,
+        anchor_node: u64,
+        state: ControlState,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> (WidgetOutput, OverlayEntry) {
+        let measured = self.measured_with_text_ctx(text_ctx);
+        let (mut output, entry) = emit_tooltip_shell_only(node, anchor_node, &measured, state);
+        let content_z = measured.z.saturating_add(1);
+        let shortcut_layout = measured.shortcut_layout(Some(text_ctx));
+        let text_rect = shortcut_layout
+            .as_ref()
+            .map_or_else(|| measured.content_rect(), |sc| sc.text_rect);
+
+        if !measured.label.is_empty() && text_rect.width() > 0.0 {
+            let scale = text_ctx.effective_raster_scale();
+            let mut style = unbound_text::TextStyle::sized(TOOLTIP_FONT_SIZE * scale);
+            style.weight = 400;
+            let wrapped = text_ctx
+                .engine
+                .wrap(&measured.label, &style, text_rect.width().max(1.0) * scale);
+            let line_h = (wrapped.line_height / scale).max(TOOLTIP_LINE_HEIGHT);
+            let mut text_quads = Vec::new();
+            if wrapped.lines.len() <= 1 {
+                text_quads.extend(text_ctx.shape_line(
+                    &measured.label,
+                    text_rect,
+                    TOOLTIP_FONT_SIZE,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            } else {
+                for (idx, line) in wrapped.lines.iter().enumerate() {
+                    let start = (line.start as usize).min(measured.label.len());
+                    let end = (line.end as usize).min(measured.label.len()).max(start);
+                    let Some(slice) = measured.label.get(start..end) else {
+                        continue;
+                    };
+                    let trimmed = slice.trim_end_matches(['\n', '\r']);
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let line_r = Rect::new(
+                        text_rect.origin.x,
+                        text_rect.origin.y + idx as f32 * line_h,
+                        text_rect.width(),
+                        line_h,
+                    );
+                    text_quads.extend(text_ctx.shape_line(
+                        trimmed,
+                        line_r,
+                        TOOLTIP_FONT_SIZE,
+                        400,
+                        AlignX::Left,
+                        AlignY::Middle,
+                    ));
+                }
+            }
+            emit_glyphs(
+                &text_quads,
+                Token::TEXT_PRIMARY,
+                content_z,
+                &mut output.primitives,
+                &mut output.payloads,
+            );
+        }
+
+        if let Some(sc) = shortcut_layout {
+            let hint_out = emit_shortcut_hint(node, &sc.hint, state, Some(text_ctx));
+            output.append_child_primitives(hint_out);
+        }
+
+        output.hit = None;
+        output.sub_hits.clear();
+        output.focusable = false;
+        (output, entry)
+    }
+
+    /// 使用外部测宽与字形塑形回调完整发射包含正文与一等快捷键的工具提示（供 `Canvas` 使用）。
+    #[must_use]
+    pub fn render_with_shaper<M, S>(
+        &self,
+        node: u64,
+        anchor_node: u64,
+        state: ControlState,
+        mut measure_line: M,
+        mut shape: S,
+    ) -> (WidgetOutput, OverlayEntry)
+    where
+        M: FnMut(&str, f32) -> Vec2,
+        S: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
+    {
+        let measured = self.measured_with_shaper(&mut measure_line);
+        let (mut output, entry) = emit_tooltip_shell_only(node, anchor_node, &measured, state);
+        let content_z = measured.z.saturating_add(1);
+        let shortcut_layout = measured.shortcut_layout(None);
+        let text_rect = shortcut_layout
+            .as_ref()
+            .map_or_else(|| measured.content_rect(), |sc| sc.text_rect);
+
+        if !measured.label.is_empty() && text_rect.width() > 0.0 {
+            let lines = wrap_text(&measured.label, text_rect.width().max(1.0), 7.2);
+            let mut text_quads = Vec::new();
+            if lines.len() <= 1 {
+                let y = text_rect.origin.y + (text_rect.height() - TOOLTIP_FONT_SIZE) * 0.5;
+                text_quads.extend(shape(
+                    &measured.label,
+                    Vec2::new(text_rect.origin.x, y),
+                    TOOLTIP_FONT_SIZE,
+                ));
+            } else {
+                for (idx, line) in lines.iter().enumerate() {
+                    let y = text_rect.origin.y
+                        + idx as f32 * TOOLTIP_LINE_HEIGHT
+                        + (TOOLTIP_LINE_HEIGHT - TOOLTIP_FONT_SIZE) * 0.5;
+                    text_quads.extend(shape(
+                        line,
+                        Vec2::new(text_rect.origin.x, y),
+                        TOOLTIP_FONT_SIZE,
+                    ));
+                }
+            }
+            emit_glyphs(
+                &text_quads,
+                Token::TEXT_PRIMARY,
+                content_z,
+                &mut output.primitives,
+                &mut output.payloads,
+            );
+        }
+
+        if let Some(sc) = shortcut_layout {
+            let hint_out = emit_shortcut_hint_with_shaper(node, &sc.hint, state, &mut shape);
+            output.append_child_primitives(hint_out);
+        }
+
         output.hit = None;
         output.sub_hits.clear();
         output.focusable = false;
@@ -756,9 +1333,7 @@ impl WidgetDesc for TooltipWidget {
     }
 }
 
-/// 输出工具提示气泡外壳。输出结果永不包含命中区域且不可聚焦。
-#[must_use]
-pub fn emit_tooltip(
+fn emit_tooltip_shell_only(
     node: u64,
     anchor_node: u64,
     desc: &TooltipDesc,
@@ -792,7 +1367,7 @@ pub fn emit_tooltip(
         ),
     ];
 
-    let a11y = unbound_a11y::A11yNode::new(Role::Tooltip, desc.label.clone(), rect)
+    let a11y = unbound_a11y::A11yNode::new(Role::Tooltip, desc.a11y_label(), rect)
         .disabled(state.disabled);
 
     (
@@ -807,6 +1382,25 @@ pub fn emit_tooltip(
         },
         OverlayEntry::tooltip(node, anchor_node, rect),
     )
+}
+
+/// 输出工具提示气泡外壳及可选一等快捷键提示。输出结果永不包含命中区域且不可聚焦。
+#[must_use]
+pub fn emit_tooltip(
+    node: u64,
+    anchor_node: u64,
+    desc: &TooltipDesc,
+    state: ControlState,
+) -> (WidgetOutput, OverlayEntry) {
+    let (mut output, entry) = emit_tooltip_shell_only(node, anchor_node, desc, state);
+    if let Some(sc) = desc.shortcut_layout(None) {
+        let hint_out = emit_shortcut_hint(node, &sc.hint, state, None);
+        output.append_child_primitives(hint_out);
+        output.hit = None;
+        output.sub_hits.clear();
+        output.focusable = false;
+    }
+    (output, entry)
 }
 
 #[cfg(test)]
@@ -1002,5 +1596,59 @@ mod tests {
         assert!(!state.visible());
         assert!(state.update(&desc, Some(9), 390.0));
         assert!(state.visible());
+    }
+
+    #[test]
+    fn shortcut_slot_reserves_non_overlapping_space_and_keeps_passthrough() {
+        let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let anchor = Rect::new(100.0, 100.0, 40.0, 32.0);
+        let d = TooltipDesc::labeled(anchor, viewport, "Command Palette")
+            .with_shortcut_dialect(KeyDisplayDialect::Windows)
+            .with_shortcut_str("Ctrl+Shift+P");
+
+        assert_eq!(d.shortcut_variant, KbdVariant::Outline);
+        assert_eq!(d.shortcut_size, KbdSize::Xs);
+        assert!(d.size.x <= TOOLTIP_MAX_WIDTH);
+
+        let sc = d.shortcut_layout(None).expect("shortcut layout present");
+        assert!(!sc.stacked_below);
+        assert!(sc.text_rect.max().x <= sc.hint_layout.bounds.origin.x + 0.5);
+
+        let (output, entry) = emit_tooltip(50, 1, &d, ControlState::default());
+        assert_eq!(entry.kind, OverlayKind::Tooltip);
+        assert!(output.hit.is_none());
+        assert!(output.sub_hits.is_empty());
+        assert!(!output.focusable);
+        assert!(output.primitives.len() > 3);
+        let a11y_name = output.a11y.expect("a11y").label;
+        assert!(a11y_name.contains("Command Palette"));
+        assert!(a11y_name.contains("Ctrl+Shift+P"));
+    }
+
+    #[test]
+    fn long_label_with_shortcut_stacks_below_within_max_width() {
+        let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let anchor = Rect::new(100.0, 100.0, 40.0, 32.0);
+        let long_text = "Toggle high-precision pixel grid snapping across all canvas layers";
+        let d = TooltipDesc::labeled(anchor, viewport, long_text)
+            .with_shortcut_dialect(KeyDisplayDialect::Windows)
+            .with_shortcut_str("Ctrl+Alt+Shift+G");
+
+        assert!(d.size.x <= TOOLTIP_MAX_WIDTH);
+        let sc = d.shortcut_layout(None).expect("shortcut layout present");
+        assert!(sc.stacked_below);
+        assert!(sc.text_rect.max().y <= sc.hint_layout.bounds.origin.y + 0.5);
+    }
+
+    #[test]
+    fn unbound_or_empty_shortcut_degrades_to_plain_tooltip() {
+        let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let anchor = Rect::new(100.0, 100.0, 40.0, 32.0);
+        let plain = TooltipDesc::labeled(anchor, viewport, "Save");
+        let degraded = TooltipDesc::labeled(anchor, viewport, "Save").with_shortcut_opt(None);
+        assert_eq!(plain.size, degraded.size);
+        assert!(degraded.shortcut_layout(None).is_none());
+        let (out, _) = emit_tooltip(51, 1, &degraded, ControlState::default());
+        assert_eq!(out.primitives.len(), 3);
     }
 }

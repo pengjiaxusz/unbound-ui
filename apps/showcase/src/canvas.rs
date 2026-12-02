@@ -1268,7 +1268,7 @@ impl<'a> Canvas<'a> {
         layout
     }
 
-    /// 发射带 `Kbd` 快捷键徽章的富内容工具提示（文案 + 右侧按键帽组合）。
+    /// 发射带一等 `ShortcutHint` 快捷键槽位的工具提示（文案 + 右侧/下方自适应快捷键提示）。
     #[allow(clippy::too_many_arguments)]
     pub fn emit_tooltip_with_shortcut(
         &mut self,
@@ -1281,72 +1281,58 @@ impl<'a> Canvas<'a> {
         placement: unbound_widgets::overlay::Placement,
     ) -> unbound_widgets::tooltip::TooltipLayout {
         use unbound_theme::Token;
-        use unbound_widgets::kbd::{emit_kbd_chord, KbdChordDesc, KbdSize};
         use unbound_widgets::primitive::glyphs as emit_glyphs;
-        use unbound_widgets::tooltip::{
-            TooltipDesc, TOOLTIP_FONT_SIZE, TOOLTIP_LINE_HEIGHT, TOOLTIP_MAX_WIDTH, TOOLTIP_PADDING,
-        };
+        use unbound_widgets::shortcut_hint::emit_shortcut_hint_with_shaper;
+        use unbound_widgets::tooltip::{TooltipDesc, TOOLTIP_FONT_SIZE};
 
         if shortcut_keys.is_empty() {
             return self.emit_tooltip_plain(node, anchor_node, anchor, viewport, text, placement);
         }
 
-        let probe_chord = KbdChordDesc::from_keys(Vec2::ZERO, shortcut_keys).with_size(KbdSize::Sm);
-        let kbd_bounds = probe_chord.bounds();
-        let gap = 8.0;
-        let max_content_w = (TOOLTIP_MAX_WIDTH - TOOLTIP_PADDING.horizontal()).max(1.0);
-        let text_w = self.labels.measure(text, TOOLTIP_FONT_SIZE).x;
-        let content_w = (text_w + gap + kbd_bounds.width()).clamp(40.0, max_content_w);
-        let content_h = kbd_bounds.height().max(TOOLTIP_LINE_HEIGHT);
-        let a11y_label = format!("{text} ({})", probe_chord.formatted_text());
-        let desc = TooltipDesc::rich(anchor, viewport, Vec2::new(content_w, content_h))
-            .with_label(a11y_label)
-            .with_placement(placement);
+        let raw_shortcut = shortcut_keys.join("+");
+        let desc = TooltipDesc::labeled(anchor, viewport, text)
+            .with_placement(placement)
+            .with_shortcut_str(&raw_shortcut)
+            .measured_with_shaper(|t, sz| self.labels.measure(t, sz));
+        if desc.shortcut.is_none() {
+            return self.emit_tooltip_plain(node, anchor_node, anchor, viewport, text, placement);
+        }
 
-        self.emit_tooltip_rich(
-            node,
-            anchor_node,
-            &desc,
-            |canvas, content_rect, content_z| {
-                let mut child = WidgetOutput::default();
-                let text_rect = Rect::new(
-                    content_rect.origin.x,
-                    content_rect.origin.y,
-                    (content_rect.width() - kbd_bounds.width() - gap).max(0.0),
-                    content_rect.height(),
-                );
-                let (text_quads, _) = canvas.layout_text(
-                    text,
-                    text_rect,
-                    TOOLTIP_FONT_SIZE,
-                    AlignX::Start,
-                    AlignY::Center,
-                );
-                emit_glyphs(
-                    &text_quads,
-                    Token::TEXT_PRIMARY,
-                    content_z,
-                    &mut child.primitives,
-                    &mut child.payloads,
-                );
+        let layout = desc.layout();
+        let sc = desc.shortcut_layout(None);
+        let text_rect = sc.as_ref().map_or(layout.content_rect, |s| s.text_rect);
+        let (text_quads, _) = self.layout_text(
+            text,
+            text_rect,
+            TOOLTIP_FONT_SIZE,
+            AlignX::Start,
+            AlignY::Center,
+        );
 
-                let kbd_x = (content_rect.max().x - kbd_bounds.width()).max(content_rect.origin.x);
-                let kbd_y =
-                    content_rect.origin.y + (content_rect.height() - kbd_bounds.height()) * 0.5;
-                let mut chord = KbdChordDesc::from_keys(Vec2::new(kbd_x, kbd_y), shortcut_keys)
-                    .with_size(KbdSize::Sm);
-                chord.z = content_z;
-                let mut kbd_quads = Vec::new();
-                for (key, cap_rect) in chord.keys.iter().zip(chord.keycap_rects()) {
-                    let (q, _) =
-                        canvas.layout_text(key, cap_rect, 10.0, AlignX::Center, AlignY::Center);
-                    kbd_quads.extend(q);
-                }
-                let kbd_out = emit_kbd_chord(0, &chord, ControlState::default(), &kbd_quads);
-                child.append_child_primitives(kbd_out);
-                child
-            },
-        )
+        let (mut output, _) =
+            desc.render_with_glyphs(node, anchor_node, ControlState::default(), &[]);
+        let content_z = desc.z.saturating_add(1);
+        emit_glyphs(
+            &text_quads,
+            Token::TEXT_PRIMARY,
+            content_z,
+            &mut output.primitives,
+            &mut output.payloads,
+        );
+        if let Some(sc_layout) = sc {
+            let hint_out = emit_shortcut_hint_with_shaper(
+                node,
+                &sc_layout.hint,
+                ControlState::default(),
+                |t, o, sz| self.shape(t, o, sz),
+            );
+            output.append_child_primitives(hint_out);
+        }
+        output.hit = None;
+        output.sub_hits.clear();
+        output.focusable = false;
+        self.widget_output(WidgetCatalogId::ToolTip, node, &output);
+        layout
     }
 
     /// 截至目前发射的字形。
