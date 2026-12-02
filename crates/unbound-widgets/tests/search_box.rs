@@ -628,12 +628,13 @@ fn custom_input_submission_and_validation_banner_rendering() {
     assert_eq!(strict_enter.custom_submitted, None);
 
     // 校验错误横幅发射：带 validation_error 时应发射校验区域与传入的 validation_glyphs。
-    let err_desc = base_desc.with_validation_error("Query must be valid");
-    assert!(err_desc.validation_banner_rect().is_some());
+    let err_desc = base_desc.with_validation_error(Some("Query must be valid".to_owned()));
+    assert!(err_desc.validation_banner_rect().height > 0.0);
     let dummy_glyph = GlyphQuad {
         rect: Rect::new(30.0, 64.0, 8.0, 12.0),
         uv: [0.0, 0.0, 1.0, 1.0],
         layer: 0,
+        phase: 0,
         color: false,
         msdf: true,
     };
@@ -673,13 +674,13 @@ fn multiple_selection_toggles_and_tracks_selected_ids() {
         .with_items(sample_items());
     let mut state = SearchBoxState::new();
 
-    state.toggle_selected("open");
-    state.toggle_selected("close");
+    state.toggle_selected("open", SearchSelectionMode::Multiple);
+    state.toggle_selected("close", SearchSelectionMode::Multiple);
     assert!(state.is_selected("open"));
     assert!(!state.is_selected("save"));
     assert!(state.is_selected("close"));
 
-    state.toggle_selected("open");
+    state.toggle_selected("open", SearchSelectionMode::Multiple);
     assert!(!state.is_selected("open"));
     assert!(state.is_selected("close"));
 }
@@ -694,8 +695,8 @@ fn mru_history_recording_respects_flag_and_supports_shift_delete_and_click_delet
         .with_items(sample_items());
     let mut state = SearchBoxState::new();
 
-    state.push_history("open", "Open File", 100);
-    state.push_history("save", "Save File", 200);
+    state.push_history("open", "Open File");
+    state.push_history("save", "Save File");
 
     reduce_search_box(&desc, &mut state, &SearchBoxEvent::FocusGained { now_ms: 250 });
     reduce_search_box(&desc, &mut state, &SearchBoxEvent::ClickTrigger { now_ms: 260 });
@@ -876,18 +877,18 @@ fn emit_dropdown_emits_popover_overlay_combobox_aria_and_virtualized_scroll() {
 #[test]
 fn responsive_collapse_width_pinyin_matching_and_rich_text_row_builder() {
     let narrow_desc = SearchBoxDesc::new(Rect::new(0.0, 0.0, 120.0, 36.0))
-        .with_collapse_below_width(180.0);
+        .with_collapse_below_width(Some(180.0));
     assert!(narrow_desc.is_collapsed_width());
 
     let wide_desc = SearchBoxDesc::new(Rect::new(0.0, 0.0, 260.0, 36.0))
-        .with_collapse_below_width(180.0);
+        .with_collapse_below_width(Some(180.0));
     assert!(!wide_desc.is_collapsed_width());
 
     // 拼音检索测试样本。
     let pinyin_desc = SearchBoxDesc::new(base_rect())
         .with_search_config(SearchConfig::default())
         .with_items(vec![
-            SearchItem::new("settings", "系统设置").with_keywords(vec!["preferences".to_owned()]),
+            SearchItem::new("settings", "系统设置").with_keywords("preferences"),
             SearchItem::new("other", "其他选项"),
         ]);
     let mut pinyin_state = SearchBoxState::new();
