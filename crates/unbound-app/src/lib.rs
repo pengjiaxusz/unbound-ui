@@ -8118,7 +8118,10 @@ impl<A: Application> AppRuntime<A> {
                 flags = flags.merge(DirtyFlags::ALL);
             }
         }
-        if button == PointerButton::Left && !select_popup_hit {
+        if button == PointerButton::Left
+            && !select_popup_hit
+            && !self.pointer_hits_top_light_dismiss_overlay_subtree(pos)
+        {
             if let Some(node) = self.overlays.handle_pointer_down(pos, &mut self.focus) {
                 self.sync_focus_context();
                 flags = flags
@@ -10092,6 +10095,48 @@ impl<A: Application> AppRuntime<A> {
     /// 或通过 [`LayoutEngine::solve_boundaries`] 仅求解脏重布局边界，
     /// 随后在各自解析出的矩形位置发射每个控件。
     ///
+    /// 判断 `pos` 处命中测试节点是否属于最顶层可轻关闭浮层的渲染子树。
+    ///
+    /// 当浮层内部控件的实际布局区域超出声明的 `OverlayEntry::bounds` 时，
+    /// 指针按下若仍落在该浮层的渲染子树内，不应被误判为外部点击而提前关闭浮层。
+    fn pointer_hits_top_light_dismiss_overlay_subtree(&self, pos: Vec2) -> bool {
+        let Some(top) = self.overlays.stack().top() else {
+            return false;
+        };
+        if !top.kind.light_dismiss() {
+            return false;
+        }
+        let Some(hit) = self.router.pick(pos) else {
+            return false;
+        };
+        let target_overlay = top.node;
+        let lookup_key = self.hit_owners.get(&hit.node).copied().unwrap_or(hit.node);
+        if hit.node == target_overlay || lookup_key == target_overlay {
+            return true;
+        }
+        let Some(mut cur) = self
+            .node_keys
+            .get(&lookup_key)
+            .copied()
+            .or_else(|| self.world.find_key(lookup_key))
+        else {
+            return false;
+        };
+        for _ in 0..MAX_BUBBLE_DEPTH {
+            let Some(d) = self.world.get(cur) else {
+                break;
+            };
+            if d.desc.key == target_overlay {
+                return true;
+            }
+            if d.parent == cur {
+                break;
+            }
+            cur = d.parent;
+        }
+        false
+    }
+
     /// 在视图构建完成后同步 [`OverlayManager`] 锚点裁剪并按浮层 Z 序重排延迟控件。
     fn finalize_declared_overlays(
         &mut self,
@@ -14482,6 +14527,105 @@ mod tests {
             }
             other => panic!("expected SyncNativePopup, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn pointer_down_inside_overflowing_overlay_subtree_does_not_dismiss_before_click() {
+        use unbound_widgets::overlay::OverlayEntry;
+
+        struct OverflowPopoverState {
+            open: bool,
+            clicked: bool,
+            dismissed: bool,
+        }
+        struct OverflowPopoverApp;
+        impl Application for OverflowPopoverApp {
+            type State = OverflowPopoverState;
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                state: &mut Self::State,
+                event: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                match event {
+                    AppEvent::OverlayDismissed { node } if node == 20 => {
+                        state.open = false;
+                        state.dismissed = true;
+                        EventOutcome::new(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
+                    }
+                    AppEvent::Click { node, .. } if node == 25 => {
+                        state.clicked = true;
+                        state.open = false;
+                        EventOutcome::new(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
+                    }
+                    _ => EventOutcome::new(DirtyFlags::NONE),
+                }
+            }
+            fn view(&mut self, state: &Self::State, v: &mut ViewBuilder<'_>) {
+                v.button(
+                    10,
+                    ButtonDesc::new(Rect::new(10.0, 10.0, 80.0, 30.0), "Anchor"),
+                );
+                if state.open {
+                    // 故意声明较矮的 bounds（高度 60），内部 5 个按钮自然排布会向下溢出该矩形。
+                    let entry = OverlayEntry::popover(20, 10, Rect::new(100.0, 50.0, 180.0, 60.0));
+                    v.overlay_layer(20, entry, |o| {
+                        o.col_stretch(21, 4.0, |col| {
+                            for idx in 0..4_u64 {
+                                col.button(22 + idx, ButtonDesc::list_item("Item", false));
+                            }
+                        });
+                    });
+                }
+            }
+        }
+
+        let mut rt = AppRuntime::with_state(
+            OverflowPopoverApp,
+            OverflowPopoverState {
+                open: true,
+                clicked: false,
+                dismissed: false,
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt.frame(0.0);
+        let bottom_btn = rt
+            .widget_rect(25)
+            .expect("overflowing child button should be laid out");
+        assert!(
+            bottom_btn.center().y > 110.0,
+            "child button center should lie below declared overlay bounds (50 + 60 = 110), got {:?}",
+            bottom_btn
+        );
+
+        // 模拟真实多帧点击：pointer_down → 帧重建 → pointer_up → 帧重建
+        let pos = bottom_btn.center();
+        let _ = rt.pointer_move(pos);
+        let _ = rt.pointer_down(pos, PointerButton::Left);
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state().open && !rt.state().dismissed,
+            "pointer_down inside overlay subtree must not dismiss overlay"
+        );
+        let _ = rt.pointer_up(pos, PointerButton::Left);
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state().clicked,
+            "two-frame click on overflowing child button inside overlay must deliver Click"
+        );
+
+        // 重新打开后点击真正外部空白处，仍应正常轻关闭
+        rt.state_mut().open = true;
+        rt.state_mut().dismissed = false;
+        let _ = rt.frame(1.0 / 60.0);
+        let _ = rt.pointer_down(Vec2::new(500.0, 500.0), PointerButton::Left);
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.state().open && rt.state().dismissed,
+            "pointer_down outside overlay subtree must still light-dismiss"
+        );
     }
 
     #[test]
