@@ -1777,6 +1777,14 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::HeaderedTreeView
         | WidgetCatalogId::PropertySizer
         | WidgetCatalogId::ContentSizer
+        | WidgetCatalogId::ColorPickerButton
+        | WidgetCatalogId::WrapLayout
+        | WidgetCatalogId::StaggeredLayout
+        | WidgetCatalogId::Segmented
+        | WidgetCatalogId::LayoutTransformControl
+        | WidgetCatalogId::MetadataControl
+        | WidgetCatalogId::TabbedCommandBar
+        | WidgetCatalogId::RichSuggestBox
         | WidgetCatalogId::ColorSwatch => {
             let count = sandbox.click_counts.entry(key).or_insert(0);
             *count = count.wrapping_add(1);

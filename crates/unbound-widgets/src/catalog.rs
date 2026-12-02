@@ -4733,6 +4733,51 @@ where
             let desc = crate::content_sizer::ContentSizerDesc::default_parity(rect);
             crate::content_sizer::emit_content_sizer(node, &desc, state)
         }
+        WidgetCatalogId::ColorPickerButton => {
+            let desc = crate::color_picker_button::ColorPickerButtonDesc::default_parity(rect);
+            crate::color_picker_button::emit_color_picker_button_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::WrapLayout => {
+            let desc = crate::wrap_layout::WrapLayoutDesc::default_parity(rect);
+            crate::wrap_layout::emit_wrap_layout_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::StaggeredLayout => {
+            let desc = crate::staggered_layout::StaggeredLayoutDesc::default_parity(rect);
+            crate::staggered_layout::emit_staggered_layout_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::Segmented => {
+            let desc = crate::segmented::SegmentedDesc::default_parity(rect);
+            crate::segmented::emit_segmented_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::LayoutTransformControl => {
+            let desc =
+                crate::layout_transform_control::LayoutTransformControlDesc::default_parity(rect);
+            crate::layout_transform_control::emit_layout_transform_control_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::MetadataControl => {
+            let desc = crate::metadata_control::MetadataControlDesc::default_parity(rect);
+            crate::metadata_control::emit_metadata_control_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::TabbedCommandBar => {
+            let desc = crate::tabbed_command_bar::TabbedCommandBarDesc::default_parity(rect);
+            crate::tabbed_command_bar::emit_tabbed_command_bar_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::RichSuggestBox => {
+            let desc = crate::rich_suggest_box::RichSuggestBoxDesc::default_parity(rect);
+            crate::rich_suggest_box::emit_rich_suggest_box_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));

@@ -205,6 +205,9 @@ internal static class Catalog
         // T2 第一批：WCT 8.2 布局、带标题集合与调尺寸社区控件（8）
         "UniformGrid", "ConstrainedBox", "DockPanel", "SwitchPresenter",
         "HeaderedItemsControl", "HeaderedTreeView", "PropertySizer", "ContentSizer",
+        // T2 第二批：WCT 8.2.251219 其余社区控件（8）
+        "ColorPickerButton", "WrapLayout", "StaggeredLayout", "Segmented",
+        "LayoutTransformControl", "MetadataControl", "TabbedCommandBar", "RichSuggestBox",
         // 第九批：纯文本渲染对齐基准套件（隔离字号、字重、对比度、字形与符号字体）
         "TextParity",
     };
@@ -303,6 +306,8 @@ internal static class Catalog
             "MarkdownTextBlock" or "UniformGrid" or "ConstrainedBox" or
             "DockPanel" or "SwitchPresenter" or "HeaderedItemsControl" or
             "HeaderedTreeView" or "PropertySizer" or "ContentSizer" or
+            "ColorPickerButton" or "WrapLayout" or "StaggeredLayout" or "Segmented" or
+            "LayoutTransformControl" or "MetadataControl" or "TabbedCommandBar" or "RichSuggestBox" or
             "TextParity";
     }
 
@@ -2807,6 +2812,184 @@ internal static class Catalog
                     VerticalAlignment = VerticalAlignment.Center,
                 };
                 element = cs;
+                return true;
+            }
+            case "ColorPickerButton":
+            {
+                // Mirror: 72x32 ColorPickerButton with SelectedColor=#FF0078D4.
+                var cpb = new CommunityToolkit.WinUI.Controls.ColorPickerButton
+                {
+                    Width = 72,
+                    Height = 32,
+                    SelectedColor = Windows.UI.Color.FromArgb(255, 0, 120, 212),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                element = cpb;
+                return true;
+            }
+            case "WrapLayout":
+            {
+                // Mirror: 200x76 ItemsRepeater with WrapLayout (HorizontalSpacing=6, VerticalSpacing=6),
+                // ItemsSource=["One", "Two", "Three", "Four"], 60x28 rounded card items.
+                var itemTemplate = (DataTemplate)XamlReader.Load(
+                    @"<DataTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"">
+                          <Border Width=""60"" Height=""28"" CornerRadius=""4"" BorderThickness=""1""
+                                  Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                  BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}"">
+                              <TextBlock Text=""{Binding}"" FontSize=""12""
+                                         HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                          </Border>
+                      </DataTemplate>");
+                element = new ItemsRepeater
+                {
+                    Width = 200,
+                    Height = 76,
+                    Layout = new CommunityToolkit.WinUI.Controls.WrapLayout
+                    {
+                        HorizontalSpacing = 6,
+                        VerticalSpacing = 6,
+                    },
+                    ItemsSource = new[] { "One", "Two", "Three", "Four" },
+                    ItemTemplate = itemTemplate,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+            }
+            case "StaggeredLayout":
+            {
+                // Mirror: 200x96 ItemsRepeater with StaggeredLayout (DesiredColumnWidth=90,
+                // ColumnSpacing=6, RowSpacing=6), ItemsSource=["Card 1".."Card 4"], rounded card items.
+                var itemTemplate = (DataTemplate)XamlReader.Load(
+                    @"<DataTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"">
+                          <Border CornerRadius=""4"" BorderThickness=""1"" Padding=""8,6""
+                                  Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                  BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}"">
+                              <TextBlock Text=""{Binding}"" FontSize=""12""
+                                         HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                          </Border>
+                      </DataTemplate>");
+                element = new ItemsRepeater
+                {
+                    Width = 200,
+                    Height = 96,
+                    Layout = new CommunityToolkit.WinUI.Controls.StaggeredLayout
+                    {
+                        DesiredColumnWidth = 90,
+                        ColumnSpacing = 6,
+                        RowSpacing = 6,
+                    },
+                    ItemsSource = new[] { "Card 1", "Card 2", "Card 3", "Card 4" },
+                    ItemTemplate = itemTemplate,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                return true;
+            }
+            case "Segmented":
+            {
+                // Mirror: 216x34 Segmented (SelectedIndex=0) with 3 SegmentedItem ("Day", "Week", "Month").
+                var seg = new CommunityToolkit.WinUI.Controls.Segmented
+                {
+                    Width = 216,
+                    Height = 34,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                seg.Items.Add(new CommunityToolkit.WinUI.Controls.SegmentedItem { Content = "Day" });
+                seg.Items.Add(new CommunityToolkit.WinUI.Controls.SegmentedItem { Content = "Week" });
+                seg.Items.Add(new CommunityToolkit.WinUI.Controls.SegmentedItem { Content = "Month" });
+                seg.SelectedIndex = 0;
+                element = seg;
+                return true;
+            }
+            case "LayoutTransformControl":
+            {
+                // Mirror: 160x64 LayoutTransformControl with RotateTransform(Angle=0) wrapping card "Transform".
+                var ltc = new CommunityToolkit.WinUI.Controls.LayoutTransformControl
+                {
+                    Width = 160,
+                    Height = 64,
+                    Transform = new Microsoft.UI.Xaml.Media.RotateTransform { Angle = 0 },
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = (Border)XamlReader.Load(
+                        @"<Border xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                                  Width=""160"" Height=""64"" CornerRadius=""4"" BorderThickness=""1""
+                                  Background=""{ThemeResource CardBackgroundFillColorDefaultBrush}""
+                                  BorderBrush=""{ThemeResource CardStrokeColorDefaultBrush}"">
+                              <TextBlock Text=""Transform"" FontSize=""13""
+                                         HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                          </Border>"),
+                };
+                element = ltc;
+                return true;
+            }
+            case "MetadataControl":
+            {
+                // Mirror: 220x28 MetadataControl with Items=["WinUI 3", "WCT 8.2", "MIT"].
+                var mc = new CommunityToolkit.WinUI.Controls.MetadataControl
+                {
+                    Width = 220,
+                    Height = 28,
+                    Items = new[]
+                    {
+                        new CommunityToolkit.WinUI.Controls.MetadataItem { Label = "WinUI 3" },
+                        new CommunityToolkit.WinUI.Controls.MetadataItem { Label = "WCT 8.2" },
+                        new CommunityToolkit.WinUI.Controls.MetadataItem { Label = "MIT" },
+                    },
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                element = mc;
+                return true;
+            }
+            case "TabbedCommandBar":
+            {
+                // Mirror: 240x76 TabbedCommandBar (Home selected) with Home (Copy/Paste) and Insert (Image).
+                var tcb = new CommunityToolkit.WinUI.Controls.TabbedCommandBar
+                {
+                    Width = 240,
+                    Height = 76,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                var homeTab = new CommunityToolkit.WinUI.Controls.TabbedCommandBarItem { Header = "Home" };
+                homeTab.PrimaryCommands.Add(new AppBarButton
+                {
+                    Label = "Copy",
+                    Icon = new SymbolIcon(Symbol.Copy),
+                });
+                homeTab.PrimaryCommands.Add(new AppBarButton
+                {
+                    Label = "Paste",
+                    Icon = new SymbolIcon(Symbol.Paste),
+                });
+                var insertTab = new CommunityToolkit.WinUI.Controls.TabbedCommandBarItem { Header = "Insert" };
+                insertTab.PrimaryCommands.Add(new AppBarButton
+                {
+                    Label = "Image",
+                    Icon = new SymbolIcon(Symbol.Pictures),
+                });
+                tcb.MenuItems.Add(homeTab);
+                tcb.MenuItems.Add(insertTab);
+                tcb.SelectedItem = homeTab;
+                element = tcb;
+                return true;
+            }
+            case "RichSuggestBox":
+            {
+                // Mirror: 220x36 RichSuggestBox with PlaceholderText="Type @ to mention...".
+                var rsb = new CommunityToolkit.WinUI.Controls.RichSuggestBox
+                {
+                    Width = 220,
+                    Height = 36,
+                    PlaceholderText = "Type @ to mention...",
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                element = rsb;
                 return true;
             }
             default:

@@ -43,7 +43,7 @@ use crate::theme;
 /// 前 6 个是首批试点，其后 12 个为「基础输入与文本类」批次，再后 28 个为
 /// 「导航、浮层、集合与日期类」批次，后续包含补齐与扩展控件。
 /// 控件名统一使用 WinUI 3 官方规范名。
-pub const SUPPORTED_CONTROLS: [&str; 123] = [
+pub const SUPPORTED_CONTROLS: [&str; 131] = [
     // 首批试点（6）
     "Button",
     "CheckBox",
@@ -182,6 +182,15 @@ pub const SUPPORTED_CONTROLS: [&str; 123] = [
     "HeaderedTreeView",
     "PropertySizer",
     "ContentSizer",
+    // T2 第二批：WCT 8.2.251219 其余社区控件（8）
+    "ColorPickerButton",
+    "WrapLayout",
+    "StaggeredLayout",
+    "Segmented",
+    "LayoutTransformControl",
+    "MetadataControl",
+    "TabbedCommandBar",
+    "RichSuggestBox",
     // 第十四批：纯文本渲染对齐基准套件
     "TextParity",
 ];
@@ -4382,6 +4391,106 @@ fn emit_case(
                 scene,
                 unbound_widgets::emit_content_sizer(NODE, &desc, control),
             );
+            target.size
+        }
+        "ColorPickerButton" => {
+            // Mirror: 72x32 ColorPickerButton with SelectedColor=#FF0078D4.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 72.0, 32.0);
+            let desc = unbound_widgets::ColorPickerButtonDesc::default_parity(target);
+            let out = unbound_widgets::emit_color_picker_button_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "WrapLayout" => {
+            // Mirror: 200x76 WrapLayout with 4 rounded 60x28 cards ("One".."Four").
+            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 76.0);
+            let desc = unbound_widgets::WrapLayoutDesc::default_parity(target);
+            let out =
+                unbound_widgets::emit_wrap_layout_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
+            push(scene, out);
+            target.size
+        }
+        "StaggeredLayout" => {
+            // Mirror: 200x96 StaggeredLayout (col=90, gap=6) with 4 cards ("Card 1".."Card 4").
+            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 96.0);
+            let desc = unbound_widgets::StaggeredLayoutDesc::default_parity(target);
+            let out = unbound_widgets::emit_staggered_layout_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "Segmented" => {
+            // Mirror: 216x34 Segmented (SelectedIndex=0) with "Day", "Week", "Month".
+            let target = Rect::new(rect.origin.x, rect.origin.y, 216.0, 34.0);
+            let desc = unbound_widgets::SegmentedDesc::default_parity(target);
+            let out =
+                unbound_widgets::emit_segmented_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
+            push(scene, out);
+            target.size
+        }
+        "LayoutTransformControl" => {
+            // Mirror: 160x64 LayoutTransformControl (Angle=0) wrapping card "Transform".
+            let target = Rect::new(rect.origin.x, rect.origin.y, 160.0, 64.0);
+            let desc = unbound_widgets::LayoutTransformControlDesc::default_parity(target);
+            let out = unbound_widgets::emit_layout_transform_control_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "MetadataControl" => {
+            // Mirror: 220x28 MetadataControl with "WinUI 3", "WCT 8.2", "MIT".
+            let target = Rect::new(rect.origin.x, rect.origin.y, 220.0, 28.0);
+            let desc = unbound_widgets::MetadataControlDesc::default_parity(target);
+            let out = unbound_widgets::emit_metadata_control_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "TabbedCommandBar" => {
+            // Mirror: 240x76 TabbedCommandBar (Home selected) with Home (Copy/Paste) & Insert.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 240.0, 76.0);
+            let desc = unbound_widgets::TabbedCommandBarDesc::default_parity(target);
+            let out = unbound_widgets::emit_tabbed_command_bar_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "RichSuggestBox" => {
+            // Mirror: 220x36 RichSuggestBox with PlaceholderText="Type @ to mention...".
+            let target = Rect::new(rect.origin.x, rect.origin.y, 220.0, 36.0);
+            let desc = unbound_widgets::RichSuggestBoxDesc::default_parity(target);
+            let out = unbound_widgets::emit_rich_suggest_box_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
             target.size
         }
         other => return Err(format!("unimplemented parity control: {other}")),

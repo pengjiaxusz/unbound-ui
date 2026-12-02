@@ -532,13 +532,13 @@ impl ControlCategory {
 pub const BASELINE_COUNT: usize = 110;
 
 /// 社区生态对齐控件总数（含 Windows Community Toolkit 与开源社区组件）。
-pub const COMMUNITY_COUNT: usize = 31;
+pub const COMMUNITY_COUNT: usize = 39;
 
 /// Unbound 自有独有控件总数。
 pub const EXCLUSIVE_COUNT: usize = 45;
 
 /// 具备 WinUI 3 / 社区 8.x 原生真机参考配方覆盖的控件总数（Baseline 70 + Community 20）。
-pub const REFERENCE_BACKED_COUNT: usize = 127;
+pub const REFERENCE_BACKED_COUNT: usize = 135;
 
 /// 停留在 UWP 7.x 或无原生 WinUI 3 对应包的社区控件总数（`BladeView`、`OrbitView`）。
 pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 7;
@@ -578,7 +578,9 @@ impl WidgetCatalogId {
             | Self::Chip
             | Self::Stepper
             | Self::SwipeControl
-            | Self::RadioButtons => ControlCategory::BasicInput,
+            | Self::RadioButtons
+            | Self::ColorPickerButton
+            | Self::Segmented => ControlCategory::BasicInput,
             Self::TextBox
             | Self::TextBoxMultiline
             | Self::PasswordBox
@@ -600,7 +602,8 @@ impl WidgetCatalogId {
             | Self::FileDrop
             | Self::TextBlock
             | Self::RichTextBlockOverflow
-            | Self::MarkdownTextBlock => ControlCategory::TextAndForm,
+            | Self::MarkdownTextBlock
+            | Self::RichSuggestBox => ControlCategory::TextAndForm,
             Self::DatePicker
             | Self::CalendarDatePicker
             | Self::CalendarView
@@ -628,7 +631,8 @@ impl WidgetCatalogId {
             | Self::TableViewWasdk
             | Self::ChartWasdk
             | Self::HeaderedItemsControl
-            | Self::HeaderedTreeView => ControlCategory::CollectionsAndData,
+            | Self::HeaderedTreeView
+            | Self::StaggeredLayout => ControlCategory::CollectionsAndData,
             Self::Containers
             | Self::StackPanel
             | Self::Wrap
@@ -654,6 +658,8 @@ impl WidgetCatalogId {
             | Self::SwitchPresenter
             | Self::PropertySizer
             | Self::ContentSizer
+            | Self::WrapLayout
+            | Self::LayoutTransformControl
             | Self::SettingsCard
             | Self::AspectRatioBox
             | Self::Divider
@@ -683,7 +689,8 @@ impl WidgetCatalogId {
             | Self::ShortcutBar
             | Self::ShortcutManager
             | Self::AppBarElementContainer
-            | Self::SplitMenuFlyoutItem => ControlCategory::MenusAndToolbars,
+            | Self::SplitMenuFlyoutItem
+            | Self::TabbedCommandBar => ControlCategory::MenusAndToolbars,
             Self::ContentDialog
             | Self::AlertDialog
             | Self::Flyout
@@ -743,7 +750,8 @@ impl WidgetCatalogId {
             | Self::Viewport3D
             | Self::SwapChainPanel
             | Self::InkCanvas
-            | Self::InkPresenter => ControlCategory::CanvasGraphAndDevTools,
+            | Self::InkPresenter
+            | Self::MetadataControl => ControlCategory::CanvasGraphAndDevTools,
         }
     }
 
@@ -979,7 +987,15 @@ impl WidgetCatalogId {
             | Self::HeaderedItemsControl
             | Self::HeaderedTreeView
             | Self::PropertySizer
-            | Self::ContentSizer => WidgetCapabilities::NONE,
+            | Self::ContentSizer
+            | Self::ColorPickerButton
+            | Self::WrapLayout
+            | Self::StaggeredLayout
+            | Self::Segmented
+            | Self::LayoutTransformControl
+            | Self::MetadataControl
+            | Self::TabbedCommandBar
+            | Self::RichSuggestBox => WidgetCapabilities::NONE,
         }
     }
 
@@ -1026,7 +1042,15 @@ impl WidgetCatalogId {
             | Self::HeaderedItemsControl
             | Self::HeaderedTreeView
             | Self::PropertySizer
-            | Self::ContentSizer => ControlClass::Community,
+            | Self::ContentSizer
+            | Self::ColorPickerButton
+            | Self::WrapLayout
+            | Self::StaggeredLayout
+            | Self::Segmented
+            | Self::LayoutTransformControl
+            | Self::MetadataControl
+            | Self::TabbedCommandBar
+            | Self::RichSuggestBox => ControlClass::Community,
 
             // Unbound 自有独有控件。
             Self::NodeGraph
@@ -1402,7 +1426,15 @@ impl WidgetCatalogId {
             | Self::HeaderedItemsControl
             | Self::HeaderedTreeView
             | Self::PropertySizer
-            | Self::ContentSizer => ParityCoverage::ReferenceBacked,
+            | Self::ContentSizer
+            | Self::ColorPickerButton
+            | Self::WrapLayout
+            | Self::StaggeredLayout
+            | Self::Segmented
+            | Self::LayoutTransformControl
+            | Self::MetadataControl
+            | Self::TabbedCommandBar
+            | Self::RichSuggestBox => ParityCoverage::ReferenceBacked,
         }
     }
 
@@ -1593,6 +1625,14 @@ impl WidgetCatalogId {
             Self::HeaderedTreeView => "HeaderedTreeView",
             Self::PropertySizer => "PropertySizer",
             Self::ContentSizer => "ContentSizer",
+            Self::ColorPickerButton => "ColorPickerButton",
+            Self::WrapLayout => "WrapLayout",
+            Self::StaggeredLayout => "StaggeredLayout",
+            Self::Segmented => "Segmented",
+            Self::LayoutTransformControl => "LayoutTransformControl",
+            Self::MetadataControl => "MetadataControl",
+            Self::TabbedCommandBar => "TabbedCommandBar",
+            Self::RichSuggestBox => "RichSuggestBox",
         }
     }
 
@@ -1768,7 +1808,7 @@ impl ControlRoadmap {
     /// T1 梯队规划数量（WinUI 3 官方 40 项）。
     pub const T1_COUNT: usize = 0;
     /// T2 梯队规划数量（Windows Community Toolkit 38 项）。
-    pub const T2_COUNT: usize = 29;
+    pub const T2_COUNT: usize = 21;
     /// T3 梯队规划数量（开源社区标杆 12 项）。
     pub const T3_COUNT: usize = 12;
 
@@ -1776,14 +1816,6 @@ impl ControlRoadmap {
     pub const ALL: &'static [ControlRoadmapEntry] = &[
         // T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件（40 项）
         // T2 · Windows Community Toolkit 8.x & Labs（38 项）
-        ControlRoadmapEntry {
-            id: "rich-suggest-box",
-            canonical_name: "RichSuggestBox",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::TextAndForm,
-            tier: RoadmapTier::T2,
-            summary: "Prefix-triggered mention and tag suggestion input with inline token embedding.",
-        },
         ControlRoadmapEntry {
             id: "marquee-text",
             canonical_name: "MarqueeText",
@@ -1799,14 +1831,6 @@ impl ControlRoadmap {
             category: ControlCategory::BasicInput,
             tier: RoadmapTier::T2,
             summary: "Screen and window pixel color sampler with magnified loupe preview.",
-        },
-        ControlRoadmapEntry {
-            id: "tabbed-command-bar",
-            canonical_name: "TabbedCommandBar",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::MenusAndToolbars,
-            tier: RoadmapTier::T2,
-            summary: "Multi-tabbed command bar providing a lightweight Ribbon-style action surface.",
         },
         ControlRoadmapEntry {
             id: "adaptive-grid-view",
@@ -1825,36 +1849,12 @@ impl ControlRoadmap {
             summary: "Configurable elevation shadow wrapper around any child element.",
         },
         ControlRoadmapEntry {
-            id: "metadata-alignment-grid",
-            canonical_name: "MetadataControl / AlignmentGrid",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::CanvasGraphAndDevTools,
-            tier: RoadmapTier::T2,
-            summary: "Dot-separated key-value metadata strip and developer pixel alignment grid overlay.",
-        },
-        ControlRoadmapEntry {
-            id: "wct-segmented",
-            canonical_name: "Segmented",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::BasicInput,
-            tier: RoadmapTier::T2,
-            summary: "Multi-option segmented pill selector supporting single and multiple selection modes.",
-        },
-        ControlRoadmapEntry {
             id: "camera-preview",
             canonical_name: "CameraPreview",
             origin: ControlOrigin::WindowsCommunityToolkit,
             category: ControlCategory::StatusMediaAndScrolling,
             tier: RoadmapTier::T2,
             summary: "Ready-to-use webcam preview control wrapping MediaCapture initialization and device selection.",
-        },
-        ControlRoadmapEntry {
-            id: "color-picker-button",
-            canonical_name: "ColorPickerButton",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::BasicInput,
-            tier: RoadmapTier::T2,
-            summary: "Compact color swatch button opening a flyout ColorPicker for inline palette selection.",
         },
         ControlRoadmapEntry {
             id: "data-table-panel",
@@ -1871,14 +1871,6 @@ impl ControlRoadmap {
             category: ControlCategory::TextAndForm,
             tier: RoadmapTier::T2,
             summary: "Read-only text display pairing a muted label header with selectable value text.",
-        },
-        ControlRoadmapEntry {
-            id: "layout-transform-control",
-            canonical_name: "LayoutTransformControl",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "Container applying rotate, scale, or skew transforms during the layout measure and arrange pass.",
         },
         ControlRoadmapEntry {
             id: "opacity-mask-view",
@@ -1921,28 +1913,12 @@ impl ControlRoadmap {
             summary: "Attached drop-shadow and card-shadow system rendering elevation shadows without wrapper panels.",
         },
         ControlRoadmapEntry {
-            id: "staggered-layout",
-            canonical_name: "StaggeredLayout",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::CollectionsAndData,
-            tier: RoadmapTier::T2,
-            summary: "Virtualized masonry ItemsRepeater layout arranging variable-height cards into balanced columns.",
-        },
-        ControlRoadmapEntry {
             id: "transition-helper",
             canonical_name: "TransitionHelper",
             origin: ControlOrigin::WindowsCommunityToolkit,
             category: ControlCategory::DialogsAndOverlays,
             tier: RoadmapTier::T2,
             summary: "Coordinated element morph and shared-axis transition helper across visual states.",
-        },
-        ControlRoadmapEntry {
-            id: "wrap-layout",
-            canonical_name: "WrapLayout",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "Virtualized wrapping ItemsRepeater layout flowing items across sequential rows or columns.",
         },
         ControlRoadmapEntry {
             id: "canvas-layout",
@@ -2236,7 +2212,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 186);
+        assert_eq!(WidgetCatalogId::COUNT, 194);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,
@@ -2310,7 +2286,7 @@ mod tests {
     fn roadmap_contains_all_entries_across_t1_t2_t3() {
         use std::collections::BTreeSet;
 
-        assert_eq!(ControlRoadmap::COUNT, 41);
+        assert_eq!(ControlRoadmap::COUNT, 33);
         assert_eq!(
             ControlRoadmap::by_tier(RoadmapTier::T1).count(),
             ControlRoadmap::T1_COUNT
