@@ -11981,6 +11981,17 @@ impl<A: Application> AppRuntime<A> {
                     if rect.width() > 0.0 && rect.height() > 0.0 {
                         desc.rect = rect;
                     }
+                    if desc.viewport.is_none()
+                        && self.ctx.viewport.x > 0.0
+                        && self.ctx.viewport.y > 0.0
+                    {
+                        desc.viewport = Some(Rect::new(
+                            0.0,
+                            0.0,
+                            self.ctx.viewport.x,
+                            self.ctx.viewport.y,
+                        ));
+                    }
                     desc.z = entry.z_base.saturating_add(desc.z);
                     for seg in &mut desc.segments {
                         seg.widget_icon = resolve_widget_icon(&self.asset_hub, seg.widget_icon);
@@ -12254,22 +12265,17 @@ impl<A: Application> AppRuntime<A> {
                                     }
                                 }
                             }
-                            let bdd_clip = GpuClipNode::from_aabb([
-                                bdd.popup_rect.min().x,
-                                bdd.popup_rect.min().y,
-                                bdd.popup_rect.max().x,
-                                bdd.popup_rect.max().y,
-                            ]);
-                            self.collector.push_clip(bdd_clip, bdd.popup_rect);
                             let bdd_text_out =
-                                unbound_widgets::emit_address_bar_dropdown_text_layer(
+                                unbound_widgets::emit_address_bar_dropdown_text_overlay(
+                                    unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(
+                                        entry.key,
+                                    ),
+                                    bdd.popup_rect,
                                     &bdd_glyphs,
                                     state.disabled || bdd.empty_rect.is_some(),
-                                    desc.z,
                                 );
                             self.collector
                                 .push(entry.key ^ 0x4142_5458_0004, bdd_text_out);
-                            self.collector.pop_clip();
                         }
                     }
 
@@ -12320,22 +12326,17 @@ impl<A: Application> AppRuntime<A> {
                                         }
                                     }
                                 }
-                                let dd_clip = GpuClipNode::from_aabb([
-                                    dd.popup_rect.min().x,
-                                    dd.popup_rect.min().y,
-                                    dd.popup_rect.max().x,
-                                    dd.popup_rect.max().y,
-                                ]);
-                                self.collector.push_clip(dd_clip, dd.popup_rect);
                                 let dd_text_out =
-                                    unbound_widgets::emit_address_bar_dropdown_text_layer(
+                                    unbound_widgets::emit_address_bar_dropdown_text_overlay(
+                                        unbound_widgets::address_bar_dropdown_overlay_key(
+                                            entry.key,
+                                        ),
+                                        dd.popup_rect,
                                         &dd_glyphs,
                                         state.disabled,
-                                        desc.z,
                                     );
                                 self.collector
                                     .push(entry.key ^ 0x4142_5458_0003, dd_text_out);
-                                self.collector.pop_clip();
                             }
                         }
                     }

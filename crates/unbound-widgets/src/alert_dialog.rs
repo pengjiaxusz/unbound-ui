@@ -442,7 +442,7 @@ pub fn emit_alert_dialog(
         .with_cursor(CursorKind::Pointer),
     ];
 
-    let mut output = WidgetOutput {
+    let mut raw_output = WidgetOutput {
         primitives,
         payloads,
         hit: Some(card_hit),
@@ -451,19 +451,31 @@ pub fn emit_alert_dialog(
         ..Default::default()
     };
     if !control.disabled {
-        output.with_sub_control(
+        raw_output.with_sub_control(
             cancel_key,
             actions[0].clone(),
             A11yNode::new(Role::Button, desc.cancel_label.clone(), layout.cancel).clickable(),
             true,
         );
-        output.with_sub_control(
+        raw_output.with_sub_control(
             confirm_key,
             actions[1].clone(),
             A11yNode::new(Role::Button, desc.confirm_label.clone(), layout.confirm).clickable(),
             true,
         );
     }
+    let mut overlay = crate::OverlaySurface::from_widget_output(
+        node,
+        crate::overlay::OverlayKind::Modal,
+        viewport,
+        raw_output,
+    )
+    .with_clip_to_bounds(false);
+    if let Some(bd) = BackdropRequest::new(node, desc.rect, desc.backdrop_blur) {
+        overlay.backdrop = Some(bd);
+    }
+    let mut output = WidgetOutput::default();
+    output.overlays.push(overlay);
 
     AlertDialogOutput {
         output,
@@ -550,12 +562,14 @@ mod tests {
             ControlState::default(),
         );
         assert_eq!(output.scrim.layer, PORTAL_LAYER);
-        assert_eq!(output.output.hit.as_ref().unwrap().layer, MODAL_LAYER);
+        assert_eq!(output.output.overlays.len(), 1);
+        let ov = &output.output.overlays[0];
+        assert_eq!(ov.hits[0].layer, MODAL_LAYER);
         assert_eq!(output.actions.len(), 2);
-        let a11y = output.output.a11y.expect("dialog");
+        let a11y = &ov.a11y[0].1;
         assert_eq!(a11y.role, Role::AlertDialog);
         assert_eq!(a11y.label, "Delete workspace?");
-        assert!(!output.output.primitives.is_empty());
+        assert!(!ov.primitives.is_empty());
     }
 
     #[test]
@@ -570,6 +584,7 @@ mod tests {
         let confirm = output.layout.confirm;
         let primitive = output
             .output
+            .overlays[0]
             .primitives
             .iter()
             .find(|primitive| {

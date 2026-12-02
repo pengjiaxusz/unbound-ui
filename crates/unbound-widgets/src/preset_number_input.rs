@@ -489,31 +489,25 @@ pub fn emit_preset_number_popup(
     label_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
     let popup_r = desc.popup_rect(viewport);
-    let z = desc.z.saturating_add(800);
-    let mut primitives = Vec::with_capacity(1 + desc.presets.len() + label_glyphs.len());
-    let payloads = Vec::with_capacity(label_glyphs.len());
-
-    primitives.push(outlined(
+    let mut overlay = crate::OverlaySurface::menu(node, popup_r);
+    overlay.primitives.push(outlined(
         popup_r,
         8.0,
         Token::OVERLAY_BG,
         Token::CARD_BORDER,
         1.0,
         12.0,
-        z,
+        0,
     ));
-
-    let mut out = WidgetOutput {
-        primitives,
-        payloads,
-        hit: (!state.disabled).then(|| {
-            HitRegion::new(node, CONTROL_LAYER, u32::from(z), popup_r)
-                .with_cursor(CursorKind::Default)
-        }),
-        a11y: Some(A11yNode::new(Role::ListBox, "Preset Options", popup_r).disabled(state.disabled)),
-        focusable: false,
-        ..Default::default()
-    };
+    if !state.disabled {
+        overlay.hits.push(
+            HitRegion::new(node, CONTROL_LAYER, 0, popup_r).with_cursor(CursorKind::Default),
+        );
+    }
+    overlay.a11y.push((
+        node,
+        A11yNode::new(Role::ListBox, "Preset Options", popup_r).disabled(state.disabled),
+    ));
 
     for (idx, preset) in desc.presets.iter().enumerate() {
         let row_r = Rect::new(
@@ -528,7 +522,7 @@ pub fn emit_preset_number_popup(
         } else {
             Token::NONE
         };
-        out.primitives.push(surface(row_r, 4.0, fill, z + 1));
+        overlay.primitives.push(surface(row_r, 4.0, fill, 1));
         if !state.disabled {
             let item_id = preset_item_node(node, idx);
             let mut item_a11y = A11yNode::new(Role::ListBoxOption, preset.label.clone(), row_r)
@@ -537,10 +531,9 @@ pub fn emit_preset_number_popup(
             if let Some(note) = &preset.description {
                 item_a11y = item_a11y.with_description(note.clone());
             }
-            out.with_sub_control(
+            overlay.with_sub_control(
                 item_id,
-                HitRegion::new(item_id, CONTROL_LAYER, u32::from(z) + 1, row_r)
-                    .with_cursor(CursorKind::Pointer),
+                HitRegion::new(item_id, CONTROL_LAYER, 1, row_r).with_cursor(CursorKind::Pointer),
                 item_a11y,
                 true,
             );
@@ -551,12 +544,14 @@ pub fn emit_preset_number_popup(
         emit_glyphs(
             label_glyphs,
             Token::TEXT_PRIMARY,
-            z + 2,
-            &mut out.primitives,
-            &mut out.payloads,
+            2,
+            &mut overlay.primitives,
+            &mut overlay.payloads,
         );
     }
 
+    let mut out = WidgetOutput::default();
+    out.overlays.push(overlay);
     out
 }
 

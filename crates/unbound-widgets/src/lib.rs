@@ -571,11 +571,13 @@ use unbound_text::GlyphQuad;
 use unbound_world::{NodeId, UiWorld};
 
 pub use address_bar::{
+    address_bar_breadcrumb_dropdown_overlay_key, address_bar_dropdown_overlay_key,
     address_bar_owns_node, address_bar_sub_node, compute_layout, compute_text_edit_visual,
     emit_address_bar, emit_address_bar_chrome, emit_address_bar_dropdown_text_layer,
-    emit_address_bar_text_layer, emit_address_bar_with_dropdown, emit_address_bar_with_visual,
-    AddressBarChromeStyle, AddressBarDesc, AddressBarDropdownLayout, AddressBarDropdownMode,
-    AddressBarEvent, AddressBarHitKind, AddressBarLayout, AddressBarState, AddressBarTextVisual,
+    emit_address_bar_dropdown_text_overlay, emit_address_bar_text_layer,
+    emit_address_bar_with_dropdown, emit_address_bar_with_visual, AddressBarChromeStyle,
+    AddressBarDesc, AddressBarDropdownLayout, AddressBarDropdownMode, AddressBarEvent,
+    AddressBarHitKind, AddressBarLayout, AddressBarState, AddressBarTextVisual,
     BreadcrumbDropdownAnchor, BreadcrumbDropdownItem, BreadcrumbDropdownLayout, PathSegment,
     SearchIconPlacement, SegmentLayout, ADDRESS_BAR_FONT_SIZE, ADDRESS_BAR_HEIGHT,
 };
@@ -1284,6 +1286,187 @@ impl ControlState {
 ///
 /// 三部分刻意保持独立：纯装饰控件不发射命中区域，不在屏幕内的控件不发射图元，
 /// 辅助技术不可达的控件不发射语义节点。
+/// 控件通过独立浮层通道（Overlay Channel）产出的弹出层表面（ADR-0060）。
+///
+/// 控件内部所有图元与热区仅使用从 `0` 起算的局部相对深度（例如 `0 = 背景`、
+/// `1 = 行高亮`、`2 = 文本/图标`），绝不手写绝对 `popup_z`。合入
+/// [`SceneCollector`] 时由收集器集中执行：
+/// 1. 按 `key` 分配并复用对应 [`ZBand`] 的绝对深度基准（跨多步发射共享同一基准）；
+/// 2. **裁剪逃逸**：忽略全部祖先 `clip_stack`，仅受自身 `clips` 与 `bounds` 约束；
+/// 3. **屏幕空间锚定与不透明度继承**：按祖先 `transform_stack` 平移至屏幕空间并令
+///    `transform_idx = 0`，同时继承当前 `opacity_stack`；
+/// 4. **门户命中层抬升**：所有热区强制抬升至 [`unbound_input::PORTAL_LAYER`] 并登记逻辑父链；
+/// 5. **背板切分同步**：若携带 [`BackdropRequest`]，自动将其 `z` 覆写为最终分配的 `overlay_z`。
+#[derive(Clone, Debug)]
+pub struct OverlaySurface {
+    /// 浮层稳定唯一键（同键跨步发射如外框与文本层会自动共享同一基准 Z）。
+    pub key: u64,
+    /// 语义浮层类别，决定落入的 [`ZBand`]（`Menu`/`Popover` → `Popup`，`Modal` → `Modal`，`Tooltip` → `TopMost`）。
+    pub kind: crate::overlay::OverlayKind,
+    /// 浮层在当前坐标系下的边界矩形。
+    pub bounds: Rect,
+    /// 使用从 `0` 起算局部相对深度的图元列表。
+    pub primitives: Vec<GpuPrimitiveInstance>,
+    /// 图元引用的载荷数据。
+    pub payloads: Vec<GpuPayload>,
+    /// 浮层自身局部裁剪表（脱离祖先裁剪作用域）。
+    pub clips: Vec<GpuClipNode>,
+    /// 使用从 `0` 起算局部相对深度的命中热区（收集时强制抬升至 `PORTAL_LAYER`）。
+    pub hits: smallvec::SmallVec<[HitRegion; 8]>,
+    /// 浮层内子语义节点 `(child_key, A11yNode)`。
+    pub a11y: smallvec::SmallVec<[(u64, A11yNode); 4]>,
+    /// 浮层内子焦点顺序。
+    pub focus_order: smallvec::SmallVec<[u64; 4]>,
+    /// 可选毛玻璃背板请求（收集时自动将其 `z` 同步为最终分配的 `overlay_z`）。
+    pub backdrop: Option<crate::overlay::BackdropRequest>,
+    /// 是否自动以 `bounds` 作为浮层内 `CLIP_NONE` 图元与热区的自裁剪边界（默认 `true`）。
+    pub clip_to_bounds: bool,
+}
+
+impl Default for OverlaySurface {
+    fn default() -> Self {
+        Self {
+            key: 0,
+            kind: crate::overlay::OverlayKind::Popover,
+            bounds: Rect::ZERO,
+            primitives: Vec::new(),
+            payloads: Vec::new(),
+            clips: Vec::new(),
+            hits: smallvec::SmallVec::new(),
+            a11y: smallvec::SmallVec::new(),
+            focus_order: smallvec::SmallVec::new(),
+            backdrop: None,
+            clip_to_bounds: true,
+        }
+    }
+}
+
+impl OverlaySurface {
+    /// 创建指定键、语义类别与边界矩形的浮层表面。
+    #[must_use]
+    pub fn new(key: u64, kind: crate::overlay::OverlayKind, bounds: Rect) -> Self {
+        Self {
+            key,
+            kind,
+            bounds,
+            clip_to_bounds: true,
+            ..Self::default()
+        }
+    }
+
+    /// 创建菜单类浮层表面（落入 [`ZBand::Popup`]）。
+    #[must_use]
+    pub fn menu(key: u64, bounds: Rect) -> Self {
+        Self::new(key, crate::overlay::OverlayKind::Menu, bounds)
+    }
+
+    /// 创建锚定弹板类浮层表面（落入 [`ZBand::Popup`]）。
+    #[must_use]
+    pub fn popover(key: u64, bounds: Rect) -> Self {
+        Self::new(key, crate::overlay::OverlayKind::Popover, bounds)
+    }
+
+    /// 创建模态对话框类浮层表面（落入 [`ZBand::Modal`]）。
+    #[must_use]
+    pub fn modal(key: u64, bounds: Rect) -> Self {
+        Self::new(key, crate::overlay::OverlayKind::Modal, bounds)
+    }
+
+    /// 创建提示类浮层表面（落入 [`ZBand::TopMost`]）。
+    #[must_use]
+    pub fn tooltip(key: u64, bounds: Rect) -> Self {
+        Self::new(key, crate::overlay::OverlayKind::Tooltip, bounds)
+    }
+
+    /// 配置是否自动以 `bounds` 自裁剪。
+    #[must_use]
+    pub const fn with_clip_to_bounds(mut self, clip_to_bounds: bool) -> Self {
+        self.clip_to_bounds = clip_to_bounds;
+        self
+    }
+
+    /// 附带可选毛玻璃背板请求。
+    #[must_use]
+    pub fn with_backdrop(mut self, backdrop: crate::overlay::BackdropRequest) -> Self {
+        self.backdrop = Some(backdrop);
+        self
+    }
+
+    /// 将任意子控件产出的 [`WidgetOutput`] 归一化为从 `0` 起算局部相对深度的 [`OverlaySurface`]。
+    ///
+    /// 保留子控件内部各图元与热区的相对前后关系，交由 [`SceneCollector`] 统一抬升至对应 [`ZBand`]。
+    #[must_use]
+    pub fn from_widget_output(
+        key: u64,
+        kind: crate::overlay::OverlayKind,
+        bounds: Rect,
+        mut output: WidgetOutput,
+    ) -> Self {
+        let min_prim_z = output
+            .primitives
+            .iter()
+            .map(GpuPrimitiveInstance::depth_u16)
+            .min()
+            .unwrap_or(0);
+        for prim in &mut output.primitives {
+            let rel_z = prim.depth_u16().saturating_sub(min_prim_z);
+            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(rel_z, prim.opacity());
+        }
+        let mut hits = smallvec::SmallVec::with_capacity(
+            output.sub_hits.len() + usize::from(output.hit.is_some()),
+        );
+        if let Some(mut hit) = output.hit {
+            hit.z = hit.z.saturating_sub(u32::from(min_prim_z));
+            hits.push(hit);
+        }
+        for mut sub_hit in output.sub_hits {
+            sub_hit.z = sub_hit.z.saturating_sub(u32::from(min_prim_z));
+            hits.push(sub_hit);
+        }
+        let mut a11y = smallvec::SmallVec::with_capacity(
+            output.sub_a11y.len() + usize::from(output.a11y.is_some()),
+        );
+        if let Some(node) = output.a11y {
+            a11y.push((key, node));
+        }
+        a11y.extend(output.sub_a11y);
+        let mut focus_order = smallvec::SmallVec::new();
+        if output.focusable {
+            focus_order.push(key);
+        }
+        focus_order.extend(output.sub_focus_order);
+        Self {
+            key,
+            kind,
+            bounds,
+            primitives: output.primitives,
+            payloads: output.payloads,
+            clips: output.clips,
+            hits,
+            a11y,
+            focus_order,
+            backdrop: None,
+            clip_to_bounds: true,
+        }
+    }
+
+    /// 注册浮层内带独立键、相对深度命中热区与无障碍节点的子控件。
+    pub fn with_sub_control(
+        &mut self,
+        sub_key: u64,
+        hit: HitRegion,
+        a11y: A11yNode,
+        focusable: bool,
+    ) -> &mut Self {
+        self.hits.push(hit);
+        self.a11y.push((sub_key, a11y));
+        if focusable {
+            self.focus_order.push(sub_key);
+        }
+        self
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct WidgetOutput {
     /// 按绘制顺序排列的图元。
@@ -1306,6 +1489,8 @@ pub struct WidgetOutput {
     pub focusable: bool,
     /// 多部件控件的内部焦点顺序。
     pub sub_focus_order: smallvec::SmallVec<[u64; 4]>,
+    /// 控件通过独立浮层通道产出的弹出层表面（ADR-0060，收集时统一执行裁剪逃逸与 Z 域抬升）。
+    pub overlays: smallvec::SmallVec<[OverlaySurface; 1]>,
 }
 
 impl WidgetOutput {
@@ -1411,6 +1596,50 @@ impl WidgetOutput {
         self.focusable |= other.focusable;
         self.sub_focus_order.extend(other.sub_focus_order);
         self.scroll_areas.extend(other.scroll_areas);
+        self.overlays.extend(other.overlays);
+    }
+
+    /// 仅供目录静态缩略图预览（`catalog::emit_widget`）使用：将 `overlays` 拍平回常规图元列表，
+    /// 避免画廊卡片预览内的弹出层逃逸出滚动容器或抢占画廊滚动条的 `PORTAL_LAYER` 命中。
+    pub fn flatten_overlays_for_preview(&mut self) {
+        if self.overlays.is_empty() {
+            return;
+        }
+        let overlays = core::mem::take(&mut self.overlays);
+        let base_z = self
+            .primitives
+            .iter()
+            .map(GpuPrimitiveInstance::depth_u16)
+            .max()
+            .unwrap_or(500)
+            .min(unbound_abi::ZBand::FLOW_MAX.saturating_sub(32));
+        for mut ov in overlays {
+            let payload_base = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
+            let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
+            for prim in &mut ov.primitives {
+                let z = base_z
+                    .saturating_add(1)
+                    .saturating_add(prim.depth_u16())
+                    .min(unbound_abi::ZBand::FLOW_MAX);
+                prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, prim.opacity());
+                if payload_base != 0 && Self::primitive_uses_payload(prim) {
+                    prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
+                }
+                if clip_base != 0 && prim.clip_idx != CLIP_NONE {
+                    prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
+                }
+            }
+            self.primitives.extend(ov.primitives);
+            self.payloads.extend(ov.payloads);
+            self.clips.extend(ov.clips);
+            for (sub_key, sub_node) in ov.a11y {
+                if self.a11y.is_none() {
+                    self.a11y = Some(sub_node);
+                } else {
+                    self.sub_a11y.push((sub_key, sub_node));
+                }
+            }
+        }
     }
 
     /// 合并子控件输出的图元、载荷与局部裁剪节点，并在拼接前自动重定位 `extra_payload_idx` 与 `clip_idx`。
@@ -1544,6 +1773,18 @@ pub struct SceneCollector {
     transform_stack: Vec<(u32, unbound_math::Affine2)>,
     /// 当前激活的不透明度作用域栈（按嵌套层累乘后的归一化值 `0.0..=1.0`）。
     opacity_stack: Vec<f32>,
+    /// 可选视口逻辑矩形（供浮层边界参考）。
+    viewport: Option<Rect>,
+    /// 本帧浮层基准 Z 下限（例如处于模态层内部时，使嵌套弹层抬升至模态层之上）。
+    overlay_z_floor: u16,
+    /// 本帧已分配的 `overlay.key -> overlay_z` 映射表（确保同浮层跨步发射共享基准 Z）。
+    overlay_z_alloc: FxHashMap<u64, u16>,
+    /// 本帧 `ZBand::Popup` 下一个分配槽位序号。
+    next_popup_slot: u16,
+    /// 本帧 `ZBand::Modal` 下一个分配槽位序号。
+    next_modal_slot: u16,
+    /// 本帧 `ZBand::TopMost` 下一个分配槽位序号。
+    next_topmost_slot: u16,
 }
 
 /// 将裁剪槽位的 `(centre, half-extent)` 形式还原为矩形。
@@ -1581,6 +1822,12 @@ impl SceneCollector {
         self.clip_stack.clear();
         self.transform_stack.clear();
         self.opacity_stack.clear();
+        self.viewport = None;
+        self.overlay_z_floor = 0;
+        self.overlay_z_alloc.clear();
+        self.next_popup_slot = 0;
+        self.next_modal_slot = 0;
+        self.next_topmost_slot = 0;
         self.semantic_nodes.clear();
         self.semantics.reset(root);
         // 语义根节点必须存在：AccessKit 的树以它为根，语义路径也从它起步。
@@ -1991,6 +2238,222 @@ impl SceneCollector {
             self.scroll_areas.push(area);
         }
         for sub_focus in output.sub_focus_order {
+            self.focus_order.push(sub_focus);
+        }
+        for overlay in output.overlays {
+            self.push_overlay_surface(key, overlay, active_transform, active_opacity);
+        }
+    }
+
+    /// 设置当前帧的逻辑视口矩形，供浮层定位与边界校验使用。
+    pub fn set_viewport(&mut self, viewport: Rect) {
+        self.viewport = Some(viewport);
+    }
+
+    /// 返回当前帧的逻辑视口矩形（若已设置）。
+    #[must_use]
+    pub const fn viewport(&self) -> Option<Rect> {
+        self.viewport
+    }
+
+    /// 设置当前浮层基准 Z 下限（例如在模态容器内部发射下拉菜单时确保其压在模态层之上）。
+    pub fn set_overlay_z_floor(&mut self, z_floor: u16) {
+        self.overlay_z_floor = z_floor;
+    }
+
+    /// 查询本帧指定浮层键已分配的绝对深度基准。
+    #[must_use]
+    pub fn allocated_overlay_z(&self, overlay_key: u64) -> Option<u16> {
+        self.overlay_z_alloc.get(&overlay_key).copied()
+    }
+
+    /// 按语义类别与稳定键为浮层表面分配（或复用）符合 [`ZBand`] 契约的绝对深度基准。
+    fn allocate_overlay_z(&mut self, overlay_key: u64, kind: crate::overlay::OverlayKind) -> u16 {
+        if overlay_key != 0 {
+            if let Some(&existing) = self.overlay_z_alloc.get(&overlay_key) {
+                return existing;
+            }
+        }
+        let z = match kind {
+            crate::overlay::OverlayKind::Menu | crate::overlay::OverlayKind::Popover => {
+                let slot = self.next_popup_slot;
+                self.next_popup_slot = self.next_popup_slot.saturating_add(1);
+                let band_z = unbound_abi::ZBand::POPUP_BASE
+                    .saturating_add(slot.saturating_mul(unbound_abi::ZBand::POPUP_STRIDE))
+                    .min(unbound_abi::ZBand::POPUP_MAX.saturating_sub(100));
+                if self.overlay_z_floor >= unbound_abi::ZBand::POPUP_BASE {
+                    self.overlay_z_floor
+                        .saturating_add(unbound_abi::ZBand::POPUP_STRIDE)
+                        .saturating_add(slot.saturating_mul(unbound_abi::ZBand::POPUP_STRIDE))
+                        .min(unbound_abi::ZBand::TOP_MOST_BASE.saturating_sub(100))
+                        .max(band_z)
+                } else {
+                    band_z
+                }
+            }
+            crate::overlay::OverlayKind::Modal => {
+                let slot = self.next_modal_slot;
+                self.next_modal_slot = self.next_modal_slot.saturating_add(1);
+                unbound_abi::ZBand::MODAL_BASE
+                    .saturating_add(slot.saturating_mul(unbound_abi::ZBand::MODAL_STRIDE))
+                    .min(unbound_abi::ZBand::MODAL_MAX.saturating_sub(100))
+                    .max(self.overlay_z_floor.saturating_add(100))
+            }
+            crate::overlay::OverlayKind::Tooltip => {
+                let slot = self.next_topmost_slot;
+                self.next_topmost_slot = self.next_topmost_slot.saturating_add(1);
+                unbound_abi::ZBand::TOP_MOST_BASE
+                    .saturating_add(slot.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE))
+                    .min(unbound_abi::ZBand::TOP_MOST_MAX.saturating_sub(100))
+            }
+        };
+        if overlay_key != 0 {
+            self.overlay_z_alloc.insert(overlay_key, z);
+        }
+        z
+    }
+
+    /// 收集单个浮层表面：执行 Z 域抬升、裁剪逃逸、屏幕空间锚定、不透明度继承、门户命中层抬升与背板同步。
+    fn push_overlay_surface(
+        &mut self,
+        owner_key: u64,
+        mut overlay: OverlaySurface,
+        active_transform: Option<(u32, unbound_math::Affine2)>,
+        active_opacity: f32,
+    ) {
+        let overlay_z = self.allocate_overlay_z(overlay.key, overlay.kind);
+
+        // 1. 屏幕空间锚定：若存在祖先变换，仅按锚点平移到屏幕空间并保持 `transform_idx = 0`（避免缩放扭曲弹层）。
+        let delta = if let Some((_, affine)) = active_transform {
+            let origin_box = Rect::new(overlay.bounds.origin.x, overlay.bounds.origin.y, 0.0, 0.0);
+            let projected = affine.transform_rect_bounds(&origin_box).origin;
+            Vec2::new(
+                projected.x - overlay.bounds.origin.x,
+                projected.y - overlay.bounds.origin.y,
+            )
+        } else {
+            Vec2::ZERO
+        };
+        let has_delta = delta.x.abs() > 1e-4 || delta.y.abs() > 1e-4;
+        if has_delta {
+            overlay.bounds = overlay.bounds.translate(delta);
+        }
+
+        // 2. 裁剪逃逸：完全忽略祖先 `self.clip_stack`，仅重定位浮层自身局部裁剪与可选 `bounds` 自裁剪。
+        let local_clip_base = if overlay.clips.is_empty() {
+            None
+        } else {
+            let base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
+            for mut clip in overlay.clips {
+                if has_delta {
+                    clip.aabb_clip[0] += delta.x;
+                    clip.aabb_clip[1] += delta.y;
+                    clip.aabb_clip[2] += delta.x;
+                    clip.aabb_clip[3] += delta.y;
+                    if clip.radii_0 != [0; 4] {
+                        clip.rounded_clip_0[0] += delta.x;
+                        clip.rounded_clip_0[1] += delta.y;
+                    }
+                    if clip.radii_1 != [0; 4] {
+                        clip.rounded_clip_1[0] += delta.x;
+                        clip.rounded_clip_1[1] += delta.y;
+                    }
+                }
+                self.clips.push(clip);
+            }
+            Some(base)
+        };
+        let self_clip_idx = if overlay.clip_to_bounds
+            && overlay.bounds.width() > 0.0
+            && overlay.bounds.height() > 0.0
+        {
+            let idx = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
+            self.clips.push(GpuClipNode::from_aabb([
+                overlay.bounds.min().x,
+                overlay.bounds.min().y,
+                overlay.bounds.max().x,
+                overlay.bounds.max().y,
+            ]));
+            Some(idx)
+        } else {
+            None
+        };
+
+        // 3. 重定位图元：局部相对深度叠加至 `overlay_z`，继承 `active_opacity`，清除祖先变换索引并重定位 payload。
+        let payload_base = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
+        for primitive in &mut overlay.primitives {
+            if has_delta {
+                primitive.local_pos[0] += delta.x;
+                primitive.local_pos[1] += delta.y;
+            }
+            primitive.transform_idx = 0;
+            if primitive.clip_idx == CLIP_NONE {
+                if let Some(cidx) = self_clip_idx {
+                    primitive.clip_idx = cidx;
+                }
+            } else if let Some(cbase) = local_clip_base {
+                primitive.clip_idx = primitive.clip_idx.saturating_add(cbase);
+            }
+            let abs_z = overlay_z.saturating_add(primitive.depth_u16());
+            let scaled_opacity = if active_opacity < 0.9999 {
+                (primitive.opacity() * active_opacity).clamp(0.0, 1.0)
+            } else {
+                primitive.opacity()
+            };
+            primitive.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(abs_z, scaled_opacity);
+            if payload_base != 0 {
+                primitive.extra_payload_idx =
+                    primitive.extra_payload_idx.saturating_add(payload_base);
+            }
+        }
+        self.primitives.extend(overlay.primitives);
+        self.payloads.extend(overlay.payloads);
+
+        // 4. 门户命中层抬升：忽略祖先裁剪，强制进入 `PORTAL_LAYER` 并登记逻辑父链归属。
+        for mut hit in overlay.hits {
+            if has_delta {
+                hit.bounds = hit.bounds.translate(delta);
+                if let Some(clip) = hit.clip.as_mut() {
+                    clip.rect = clip.rect.translate(delta);
+                }
+            }
+            if overlay.clip_to_bounds
+                && overlay.bounds.width() > 0.0
+                && overlay.bounds.height() > 0.0
+            {
+                hit.bounds = hit.bounds.intersect(&overlay.bounds);
+                hit.clip = Some(match hit.clip.take() {
+                    Some(existing) => ClipRect {
+                        rect: existing.rect.intersect(&overlay.bounds),
+                        radii: existing.radii,
+                    },
+                    None => ClipRect::new(overlay.bounds),
+                });
+            }
+            hit.layer = unbound_input::PORTAL_LAYER;
+            hit.z = u32::from(overlay_z).saturating_add(hit.z);
+            self.hit_owners.push((hit.node, owner_key));
+            self.regions.push(hit);
+        }
+
+        // 5. 毛玻璃背板同步：自动将 `backdrop.z` 覆写为 `overlay_z`，保证 `backdrop_overlay_split_z` 精准对齐。
+        if let Some(mut backdrop) = overlay.backdrop {
+            if has_delta {
+                backdrop.rect = backdrop.rect.translate(delta);
+            }
+            backdrop.z = overlay_z;
+            self.backdrops.push(backdrop);
+        }
+
+        // 6. 浮层语义节点与焦点顺序（脱离祖先裁剪）。
+        for (sub_key, mut sub_node) in overlay.a11y {
+            if has_delta {
+                sub_node.bounds = sub_node.bounds.translate(delta);
+            }
+            self.upsert_semantic(sub_key, sub_node);
+            self.semantics.reparent(sub_key, owner_key);
+        }
+        for sub_focus in overlay.focus_order {
             self.focus_order.push(sub_focus);
         }
     }

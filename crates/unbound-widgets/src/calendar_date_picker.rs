@@ -636,7 +636,7 @@ fn emit_calendar_date_picker_with_icon(
     if let (Some(panel), Some(ctx)) = (panel_rect, text_ctx) {
         let cal_desc = DatePickerDesc::new(panel)
             .with_label("CalendarDatePicker flyout")
-            .with_z(z.saturating_add(10))
+            .with_z(0)
             .disabled(disabled);
         let cal_out = emit_calendar_view(
             calendar_popup_node(node),
@@ -648,7 +648,12 @@ fn emit_calendar_date_picker_with_icon(
             },
             ctx,
         );
-        out.extend(cal_out);
+        out.overlays.push(crate::OverlaySurface::from_widget_output(
+            calendar_popup_node(node),
+            crate::overlay::OverlayKind::Popover,
+            panel,
+            cal_out,
+        ));
     }
 
     out

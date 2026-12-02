@@ -503,22 +503,22 @@ pub fn emit_combobox_popup(
     hovered: Option<usize>,
     glyphs: &mut [GlyphQuad],
 ) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(4 + state.filtered.len() * 2 + glyphs.len());
-    let mut payloads = Vec::with_capacity(glyphs.len());
-    primitives.push(surface(
+    let overlay_key = 0x4342_4F56_0001u64;
+    let mut overlay = crate::OverlaySurface::menu(overlay_key, popup);
+    overlay.primitives.push(surface(
         popup,
         COMBO_POPUP_RADIUS,
         Token::OVERLAY_BG,
-        desc.z,
+        0,
     ));
-    primitives.push(outlined(
+    overlay.primitives.push(outlined(
         popup,
         COMBO_POPUP_RADIUS,
         Token::NONE,
         Token::CARD_BORDER,
         1.0,
         0.0,
-        desc.z,
+        0,
     ));
     for (row, index) in state.filtered.iter().take(desc.max_visible).enumerate() {
         let item = &desc.items[*index];
@@ -535,9 +535,9 @@ pub fn emit_combobox_popup(
         } else {
             Token::NONE
         };
-        primitives.push(surface(rect, COMBO_ITEM_RADIUS, fill, desc.z));
+        overlay.primitives.push(surface(rect, COMBO_ITEM_RADIUS, fill, 1));
         if item.disabled {
-            primitives.push(surface(
+            overlay.primitives.push(surface(
                 Rect::new(
                     rect.origin.x,
                     rect.origin.y + rect.size.y - 1.0,
@@ -546,29 +546,25 @@ pub fn emit_combobox_popup(
                 ),
                 0.0,
                 Token::DIVIDER,
-                desc.z,
+                1,
             ));
         }
     }
     emit_glyphs(
         glyphs,
         Token::TEXT_PRIMARY,
-        desc.z,
-        &mut primitives,
-        &mut payloads,
+        2,
+        &mut overlay.primitives,
+        &mut overlay.payloads,
     );
 
     let mut a11y = A11yNode::new(Role::ListBox, desc.label.clone(), popup);
     a11y.value = state.display_text(desc);
     a11y.expanded = Some(state.open);
-    WidgetOutput {
-        primitives,
-        payloads,
-        hit: None,
-        a11y: Some(a11y),
-        focusable: false,
-        ..Default::default()
-    }
+    overlay.a11y.push((overlay_key, a11y));
+    let mut out = WidgetOutput::default();
+    out.overlays.push(overlay);
+    out
 }
 
 #[cfg(test)]
@@ -681,12 +677,13 @@ mod tests {
         state.open(&desc);
         let popup = Rect::new(10.0, 50.0, 200.0, 4.0 * COMBO_ROW + COMBO_PADDING * 2.0);
         let output = emit_combobox_popup(&desc, &state, popup, Some(1), &mut []);
+        assert_eq!(output.overlays.len(), 1);
         assert_eq!(
-            output.primitives.len(),
+            output.overlays[0].primitives.len(),
             2 + state.filtered().len(),
             "chrome plus one row surface each"
         );
-        assert_eq!(output.a11y.expect("reachable").role, Role::ListBox);
+        assert_eq!(output.overlays[0].a11y[0].1.role, Role::ListBox);
     }
 
     #[test]

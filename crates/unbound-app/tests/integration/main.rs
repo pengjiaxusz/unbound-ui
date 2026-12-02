@@ -22,6 +22,7 @@ mod key_scope_action;
 mod layout_runtime;
 mod offscreen_harness;
 mod overlay_focus_trap;
+mod overlay_portal_channel_l3;
 mod router_navigation;
 mod runtime_headless;
 mod runtime_subsystems;

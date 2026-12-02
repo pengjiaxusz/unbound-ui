@@ -26,7 +26,7 @@ pub mod schema;
 pub use action::{ActionKind, RawAction};
 pub use desc::{
     pack_rgba8, unpack_rgba8, Align, Dim, DimUnit, Display, Edges, FillColor, FlexDirection,
-    Justify, NodeCursorIcon, NodeFlags, NodeTag, Position, RawNodeDesc, RawNodeId, NO_NODE,
+    Justify, NodeCursorIcon, NodeFlags, NodeTag, Position, RawNodeDesc, RawNodeId, ZBand, NO_NODE,
     PORTAL_Z_BASE,
 };
 pub use migration::{

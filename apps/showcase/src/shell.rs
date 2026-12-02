@@ -5887,6 +5887,7 @@ fn draw_navigation_view_pane(
         sub_a11y: remapped_a11y.into(),
         sub_focus_order: remapped_focus.into(),
         scroll_areas: Default::default(),
+        overlays: nav_output.overlays.clone(),
     };
 
     let clip_rect = nav_layout.overlay_rect.unwrap_or(nav_layout.pane_rect);
