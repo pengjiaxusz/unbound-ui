@@ -4408,10 +4408,8 @@ impl<'a> ViewBuilder<'a> {
 
     /// 声明式下拉选择框快捷方式。
     pub fn select(&mut self, key: u64, desc: unbound_widgets::SelectDesc) -> NodeId {
-        let node = self.add(key, desc.clone());
-        let effective_key = self.world.get(node).map_or(key, |n| n.desc.key);
-        self.registered_selects.push((effective_key, desc));
-        node
+        // `self.add` 内部已自动将 `SelectDesc` 注册到 `registered_selects`，无需重复 push。
+        self.add(key, desc)
     }
 
     /// 声明式双向绑定下拉选择框快捷方式。
@@ -4441,9 +4439,9 @@ impl<'a> ViewBuilder<'a> {
         setter: impl FnMut(&mut S, usize) + 'static,
     ) -> NodeId {
         let raw_key = key.into_u64();
-        let node = self.add_with_layout(raw_key, layout, desc.clone());
+        // `self.add_with_layout` 内部已自动注册 `SelectDesc`，无需重复 push。
+        let node = self.add_with_layout(raw_key, layout, desc);
         let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
-        self.registered_selects.push((effective_key, desc));
         self.form_bindings.insert_select::<S>(effective_key, setter);
         node
     }
