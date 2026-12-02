@@ -42,17 +42,17 @@ impl Application for AsyncListApp {
     ) -> EventOutcome {
         if let Some(target) = state.pending_scroll_to.take() {
             ctx.scroll_to(LIST_AREA_ID, target);
-            return DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT).into();
+            return EventOutcome::new(DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT));
         }
         match event {
             AppEvent::ScrollChanged { .. } | AppEvent::Tick { .. } => {
-                DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT).into()
+                EventOutcome::new(DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT))
             }
-            _ => DirtyFlags::NONE.into(),
+            _ => EventOutcome::new(DirtyFlags::NONE),
         }
     }
 
-    fn view(&self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
         state
             .last_observed_offset
             .set(view.scroll_offset(LIST_AREA_ID));
