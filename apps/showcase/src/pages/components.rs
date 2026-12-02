@@ -798,13 +798,13 @@ define_showcase_components! {
     ChartWasdk => "Chart (WASDK)", "WASDK experimental Cartesian chart view.", 240.0,
     MarkdownTextBlock => "MarkdownTextBlock", "Native rich text block rendering Markdown.", 240.0,
     UniformGrid => "UniformGrid", "Equal-sized rows and columns layout grid.", 200.0,
-    ConstrainedBox => "ConstrainedBox", "Aspect-ratio and scale constraining container.", 180.0,
+    ConstrainedBox => "ConstrainedBox", "Aspect-ratio and scale constraining container.", 200.0,
     DockPanel => "DockPanel", "Edge-docking panel with last-child fill.", 220.0,
-    SwitchPresenter => "SwitchPresenter", "Conditional value-matched content presenter.", 180.0,
+    SwitchPresenter => "SwitchPresenter", "Conditional value-matched content presenter.", 200.0,
     HeaderedItemsControl => "HeaderedItemsControl", "Items collection with unified header.", 200.0,
     HeaderedTreeView => "HeaderedTreeView", "Hierarchical tree view with header.", 200.0,
-    PropertySizer => "PropertySizer", "Drag sizer bound to a numeric property.", 120.0,
-    ContentSizer => "ContentSizer", "Drag sizer resizing a target sibling element.", 120.0,
+    PropertySizer => "PropertySizer", "Drag sizer bound to a numeric property.", 200.0,
+    ContentSizer => "ContentSizer", "Drag sizer resizing a target sibling element.", 200.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
