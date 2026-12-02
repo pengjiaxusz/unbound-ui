@@ -1273,7 +1273,7 @@ fn l3_offscreen_marquee_diff_viewport_clip_and_cancel_cleanup() {
     use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
 
     let mut harness = match OffscreenTestHarness::try_new(
-        MarqueeScrollTestApp::default(),
+        MarqueeScrollTestApp,
         WINDOW_W as u32,
         WINDOW_H as u32,
     ) {
