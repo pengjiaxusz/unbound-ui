@@ -276,7 +276,16 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::LayoutTransformControl
         | WidgetCatalogId::MetadataControl
         | WidgetCatalogId::TabbedCommandBar
-        | WidgetCatalogId::RichSuggestBox => KNOBS_VISUAL,
+        | WidgetCatalogId::RichSuggestBox
+        | WidgetCatalogId::DataTablePanel
+        | WidgetCatalogId::CanvasLayout
+        | WidgetCatalogId::StackedNotificationsBehavior
+        | WidgetCatalogId::AttachedShadow
+        | WidgetCatalogId::PipelineVisual
+        | WidgetCatalogId::RadialGradientBrush
+        | WidgetCatalogId::TransitionHelper
+        | WidgetCatalogId::CameraPreview
+        | WidgetCatalogId::RivePlayer => KNOBS_VISUAL,
 
         WidgetCatalogId::CalendarView => KNOBS_CALENDAR,
     }
@@ -578,6 +587,33 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::RichSuggestBox => {
             "view.add(ui_key!(\"rsb\"), RichSuggestBoxDesc::default_parity(rect));"
         }
+        WidgetCatalogId::DataTablePanel => {
+            "view.add(ui_key!(\"dtp\"), DataTablePanelDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::CanvasLayout => {
+            "view.add(ui_key!(\"clay\"), CanvasLayoutDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::StackedNotificationsBehavior => {
+            "view.add(ui_key!(\"snb\"), StackedNotificationsBehaviorDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::AttachedShadow => {
+            "view.add(ui_key!(\"ashd\"), AttachedShadowDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::PipelineVisual => {
+            "view.add(ui_key!(\"pvis\"), PipelineVisualDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::RadialGradientBrush => {
+            "view.add(ui_key!(\"rgb\"), RadialGradientBrushDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::TransitionHelper => {
+            "view.add(ui_key!(\"thlp\"), TransitionHelperDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::CameraPreview => {
+            "view.add(ui_key!(\"cam\"), CameraPreviewDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::RivePlayer => {
+            "view.add(ui_key!(\"rive\"), RivePlayerDesc::default_parity(rect));"
+        }
     }
 }
 
@@ -845,6 +881,15 @@ define_showcase_components! {
     MetadataControl => "MetadataControl", "Dot-separated key-value metadata strip.", 200.0,
     TabbedCommandBar => "TabbedCommandBar", "Multi-tabbed Ribbon-style command bar surface.", 220.0,
     RichSuggestBox => "RichSuggestBox", "Prefix-triggered mention and tag suggestion input box.", 220.0,
+    DataTablePanel => "DataTable", "Headered column layout aligning tabular rows with resizable columns.", 240.0,
+    CanvasLayout => "CanvasLayout", "Virtualized ItemsRepeater layout placing items at explicit coordinates.", 220.0,
+    StackedNotificationsBehavior => "StackedNotificationsBehavior", "Queued notification banner stack for sequential alerts.", 220.0,
+    AttachedShadow => "Shadow", "Attached drop-shadow and card-shadow elevation system.", 200.0,
+    PipelineVisual => "PipelineVisual", "Declarative shader effect pipeline visual host.", 220.0,
+    RadialGradientBrush => "RadialGradientBrush", "Composition radial gradient brush with focal origin and spread.", 200.0,
+    TransitionHelper => "TransitionHelper", "Coordinated element morph and shared-axis transition helper.", 200.0,
+    CameraPreview => "CameraPreview", "Webcam preview surface with capture and device controls.", 240.0,
+    RivePlayer => "RivePlayer", "Interactive vector state-machine animation player.", 240.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -1052,6 +1097,15 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::MetadataControl => "元数据信息条 (MetadataControl)",
         WidgetCatalogId::TabbedCommandBar => "多页签命令栏 (TabbedCommandBar)",
         WidgetCatalogId::RichSuggestBox => "富文本提及框 (RichSuggestBox)",
+        WidgetCatalogId::DataTablePanel => "数据表列面板 (DataTable)",
+        WidgetCatalogId::CanvasLayout => "画布虚拟布局 (CanvasLayout)",
+        WidgetCatalogId::StackedNotificationsBehavior => "堆叠通知栏 (StackedNotifications)",
+        WidgetCatalogId::AttachedShadow => "附加投影系统 (Shadow)",
+        WidgetCatalogId::PipelineVisual => "特效管线视图 (PipelineVisual)",
+        WidgetCatalogId::RadialGradientBrush => "径向渐变画刷 (RadialGradientBrush)",
+        WidgetCatalogId::TransitionHelper => "转场动画助手 (TransitionHelper)",
+        WidgetCatalogId::CameraPreview => "摄像头预览 (CameraPreview)",
+        WidgetCatalogId::RivePlayer => "Rive 动画播放器 (RivePlayer)",
     }
 }
 
@@ -1270,6 +1324,17 @@ pub const fn component_description_localized(
         WidgetCatalogId::MetadataControl => "以圆点分隔展示紧凑元数据条目的社区信息条。",
         WidgetCatalogId::TabbedCommandBar => "提供轻量 Ribbon 风格多页签动作区的社区命令栏。",
         WidgetCatalogId::RichSuggestBox => "支持前缀触发提及与内联标签建议的社区输入框。",
+        WidgetCatalogId::DataTablePanel => "带表头与可调列宽的轻量表格列对齐面板。",
+        WidgetCatalogId::CanvasLayout => "按显式坐标定位虚拟化条目的画布布局器。",
+        WidgetCatalogId::StackedNotificationsBehavior => {
+            "按队列依次堆叠展示信息栏或吐司通知的行为容器。"
+        }
+        WidgetCatalogId::AttachedShadow => "无需外层包装面板即可附加卡片投影的层次阴影系统。",
+        WidgetCatalogId::PipelineVisual => "声明式组合着色器与视觉特效管线的渲染宿主。",
+        WidgetCatalogId::RadialGradientBrush => "支持焦点原点、半径与扩散模式的径向渐变画刷。",
+        WidgetCatalogId::TransitionHelper => "协调元素形变与共享轴过渡的状态转场助手。",
+        WidgetCatalogId::CameraPreview => "封装采集初始化与设备切换的实时摄像头预览控件。",
+        WidgetCatalogId::RivePlayer => "驱动交互式矢量状态机动画的 Rive 播放器宿主。",
     }
 }
 
@@ -1482,6 +1547,17 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::MetadataControl => "元数据 信息条 分隔符 metadata control",
         WidgetCatalogId::TabbedCommandBar => "多页签 命令栏 ribbon tabbed command bar",
         WidgetCatalogId::RichSuggestBox => "提及 建议 标签 输入框 rich suggest box",
+        WidgetCatalogId::DataTablePanel => "数据表 列宽 表格 data table panel",
+        WidgetCatalogId::CanvasLayout => "画布 坐标 虚拟布局 canvas layout",
+        WidgetCatalogId::StackedNotificationsBehavior => {
+            "堆叠 通知 队列 信息栏 stacked notifications behavior"
+        }
+        WidgetCatalogId::AttachedShadow => "附加 阴影 投影 层次 attached shadow",
+        WidgetCatalogId::PipelineVisual => "特效 管线 着色器 pipeline visual",
+        WidgetCatalogId::RadialGradientBrush => "径向 渐变 画刷 radial gradient brush",
+        WidgetCatalogId::TransitionHelper => "转场 动画 过渡 transition helper",
+        WidgetCatalogId::CameraPreview => "摄像头 相机 预览 camera preview",
+        WidgetCatalogId::RivePlayer => "矢量 动画 状态机 rive player",
     }
 }
 

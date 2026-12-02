@@ -4778,6 +4778,51 @@ where
                 node, &desc, state, &mut shape,
             )
         }
+        WidgetCatalogId::DataTablePanel => {
+            let desc = crate::data_table_panel::DataTablePanelDesc::default_parity(rect);
+            crate::data_table_panel::emit_data_table_panel_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::CanvasLayout => {
+            let desc = crate::canvas_layout::CanvasLayoutDesc::default_parity(rect);
+            crate::canvas_layout::emit_canvas_layout_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::StackedNotificationsBehavior => {
+            use crate::stacked_notifications_behavior::{
+                emit_stacked_notifications_behavior_with_shaper, StackedNotificationsBehaviorDesc,
+            };
+            let desc = StackedNotificationsBehaviorDesc::default_parity(rect);
+            emit_stacked_notifications_behavior_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::AttachedShadow => {
+            let desc = crate::attached_shadow::AttachedShadowDesc::default_parity(rect);
+            crate::attached_shadow::emit_attached_shadow_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::PipelineVisual => {
+            let desc = crate::pipeline_visual::PipelineVisualDesc::default_parity(rect);
+            crate::pipeline_visual::emit_pipeline_visual_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::RadialGradientBrush => {
+            let desc = crate::radial_gradient_brush::RadialGradientBrushDesc::default_parity(rect);
+            crate::radial_gradient_brush::emit_radial_gradient_brush_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::TransitionHelper => {
+            let desc = crate::transition_helper::TransitionHelperDesc::default_parity(rect);
+            crate::transition_helper::emit_transition_helper_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::CameraPreview => {
+            let desc = crate::camera_preview::CameraPreviewDesc::default_parity(rect);
+            crate::camera_preview::emit_camera_preview_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::RivePlayer => {
+            let desc = crate::rive_player::RivePlayerDesc::default_parity(rect);
+            crate::rive_player::emit_rive_player_with_shaper(node, &desc, state, &mut shape)
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));

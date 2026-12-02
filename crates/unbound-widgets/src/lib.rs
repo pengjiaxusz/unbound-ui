@@ -331,6 +331,15 @@ define_widget_catalog! {
         metadata_control,
         tabbed_command_bar,
         rich_suggest_box,
+        data_table_panel,
+        canvas_layout,
+        stacked_notifications_behavior,
+        attached_shadow,
+        pipeline_visual,
+        radial_gradient_brush,
+        transition_helper,
+        camera_preview,
+        rive_player,
         grid_panel,
         canvas_panel,
         relative_panel,
@@ -565,6 +574,15 @@ define_widget_catalog! {
         MetadataControl => metadata_control,
         TabbedCommandBar => tabbed_command_bar,
         RichSuggestBox => rich_suggest_box,
+        DataTablePanel => data_table_panel,
+        CanvasLayout => canvas_layout,
+        StackedNotificationsBehavior => stacked_notifications_behavior,
+        AttachedShadow => attached_shadow,
+        PipelineVisual => pipeline_visual,
+        RadialGradientBrush => radial_gradient_brush,
+        TransitionHelper => transition_helper,
+        CameraPreview => camera_preview,
+        RivePlayer => rive_player,
     ],
 }
 
@@ -690,6 +708,29 @@ pub use tabbed_command_bar::{
 };
 pub use wrap_layout::{
     emit_wrap_layout, emit_wrap_layout_with_shaper, solve_wrap_layout_items, WrapLayoutDesc,
+};
+
+pub use attached_shadow::{
+    emit_attached_shadow, emit_attached_shadow_with_shaper, AttachedShadowDesc,
+};
+pub use camera_preview::{emit_camera_preview, emit_camera_preview_with_shaper, CameraPreviewDesc};
+pub use canvas_layout::{emit_canvas_layout, emit_canvas_layout_with_shaper, CanvasLayoutDesc};
+pub use data_table_panel::{
+    emit_data_table_panel, emit_data_table_panel_with_shaper, DataTablePanelDesc,
+};
+pub use pipeline_visual::{
+    emit_pipeline_visual, emit_pipeline_visual_with_shaper, PipelineVisualDesc,
+};
+pub use radial_gradient_brush::{
+    emit_radial_gradient_brush, emit_radial_gradient_brush_with_shaper, RadialGradientBrushDesc,
+};
+pub use rive_player::{emit_rive_player, emit_rive_player_with_shaper, RivePlayerDesc};
+pub use stacked_notifications_behavior::{
+    emit_stacked_notifications_behavior, emit_stacked_notifications_behavior_with_shaper,
+    StackedNotificationsBehaviorDesc,
+};
+pub use transition_helper::{
+    emit_transition_helper, emit_transition_helper_with_shaper, TransitionHelperDesc,
 };
 
 pub use markdown_text_block::{

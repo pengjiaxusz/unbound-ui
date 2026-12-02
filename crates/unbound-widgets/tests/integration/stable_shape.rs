@@ -170,6 +170,15 @@ const INERT_BY_DESIGN: &[WidgetCatalogId] = &[
     WidgetCatalogId::MetadataControl,
     WidgetCatalogId::TabbedCommandBar,
     WidgetCatalogId::RichSuggestBox,
+    WidgetCatalogId::DataTablePanel,
+    WidgetCatalogId::CanvasLayout,
+    WidgetCatalogId::StackedNotificationsBehavior,
+    WidgetCatalogId::AttachedShadow,
+    WidgetCatalogId::PipelineVisual,
+    WidgetCatalogId::RadialGradientBrush,
+    WidgetCatalogId::TransitionHelper,
+    WidgetCatalogId::CameraPreview,
+    WidgetCatalogId::RivePlayer,
 ];
 
 /// 在测试 crate 中镜像的编译期门禁：无通配符的详尽 `match`。
@@ -371,6 +380,15 @@ fn component_name(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::MetadataControl => "metadata_control",
         WidgetCatalogId::TabbedCommandBar => "tabbed_command_bar",
         WidgetCatalogId::RichSuggestBox => "rich_suggest_box",
+        WidgetCatalogId::DataTablePanel => "data_table_panel",
+        WidgetCatalogId::CanvasLayout => "canvas_layout",
+        WidgetCatalogId::StackedNotificationsBehavior => "stacked_notifications_behavior",
+        WidgetCatalogId::AttachedShadow => "attached_shadow",
+        WidgetCatalogId::PipelineVisual => "pipeline_visual",
+        WidgetCatalogId::RadialGradientBrush => "radial_gradient_brush",
+        WidgetCatalogId::TransitionHelper => "transition_helper",
+        WidgetCatalogId::CameraPreview => "camera_preview",
+        WidgetCatalogId::RivePlayer => "rive_player",
     }
 }
 
@@ -449,7 +467,7 @@ fn the_probe_covers_every_component() {
     );
     // 控件目录的条目数：这个数字是门禁——新增控件必须同步更新，
     // 否则「每个控件都被探针覆盖」这句话就不再成立。
-    assert_eq!(WidgetCatalogId::COUNT, 194);
+    assert_eq!(WidgetCatalogId::COUNT, 203);
 }
 
 #[test]

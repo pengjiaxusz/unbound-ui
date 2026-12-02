@@ -532,22 +532,22 @@ impl ControlCategory {
 pub const BASELINE_COUNT: usize = 110;
 
 /// 社区生态对齐控件总数（含 Windows Community Toolkit 与开源社区组件）。
-pub const COMMUNITY_COUNT: usize = 39;
+pub const COMMUNITY_COUNT: usize = 48;
 
 /// Unbound 自有独有控件总数。
 pub const EXCLUSIVE_COUNT: usize = 45;
 
 /// 具备 WinUI 3 / 社区 8.x 原生真机参考配方覆盖的控件总数（Baseline 70 + Community 20）。
-pub const REFERENCE_BACKED_COUNT: usize = 135;
+pub const REFERENCE_BACKED_COUNT: usize = 139;
 
 /// 停留在 UWP 7.x 或无原生 WinUI 3 对应包的社区控件总数（`BladeView`、`OrbitView`）。
 pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 7;
 
 /// 行级或内部合成原语控件总数（`RichTextLine`）。
-pub const INTERNAL_PRIMITIVE_COUNT: usize = 2;
+pub const INTERNAL_PRIMITIVE_COUNT: usize = 5;
 
 /// 依赖外部进程、硬件流或顶层 OS 窗口宿主的控件总数（ADR-0058）。
-pub const HOST_OR_HARDWARE_DEPENDENT_COUNT: usize = 5;
+pub const HOST_OR_HARDWARE_DEPENDENT_COUNT: usize = 7;
 
 /// Unbound 自有独有控件的 Parity 边界总数（与 `EXCLUSIVE_COUNT` 一致）。
 pub const EXCLUSIVE_NATIVE_COUNT: usize = 45;
@@ -632,7 +632,8 @@ impl WidgetCatalogId {
             | Self::ChartWasdk
             | Self::HeaderedItemsControl
             | Self::HeaderedTreeView
-            | Self::StaggeredLayout => ControlCategory::CollectionsAndData,
+            | Self::StaggeredLayout
+            | Self::DataTablePanel => ControlCategory::CollectionsAndData,
             Self::Containers
             | Self::StackPanel
             | Self::Wrap
@@ -660,6 +661,8 @@ impl WidgetCatalogId {
             | Self::ContentSizer
             | Self::WrapLayout
             | Self::LayoutTransformControl
+            | Self::CanvasLayout
+            | Self::AttachedShadow
             | Self::SettingsCard
             | Self::AspectRatioBox
             | Self::Divider
@@ -703,7 +706,9 @@ impl WidgetCatalogId {
             | Self::Tour
             | Self::NotificationCenter
             | Self::Overlay
-            | Self::Popup => ControlCategory::DialogsAndOverlays,
+            | Self::Popup
+            | Self::StackedNotificationsBehavior
+            | Self::TransitionHelper => ControlCategory::DialogsAndOverlays,
             Self::ProgressBar
             | Self::ProgressRing
             | Self::LoadingOverlay
@@ -735,7 +740,10 @@ impl WidgetCatalogId {
             | Self::WebView2
             | Self::CaptureElement
             | Self::MapControl
-            | Self::LottieVisualSource => ControlCategory::StatusMediaAndScrolling,
+            | Self::LottieVisualSource
+            | Self::RadialGradientBrush
+            | Self::CameraPreview
+            | Self::RivePlayer => ControlCategory::StatusMediaAndScrolling,
             Self::NodeGraph
             | Self::CanvasToolbar
             | Self::Minimap
@@ -751,7 +759,8 @@ impl WidgetCatalogId {
             | Self::SwapChainPanel
             | Self::InkCanvas
             | Self::InkPresenter
-            | Self::MetadataControl => ControlCategory::CanvasGraphAndDevTools,
+            | Self::MetadataControl
+            | Self::PipelineVisual => ControlCategory::CanvasGraphAndDevTools,
         }
     }
 
@@ -995,7 +1004,16 @@ impl WidgetCatalogId {
             | Self::LayoutTransformControl
             | Self::MetadataControl
             | Self::TabbedCommandBar
-            | Self::RichSuggestBox => WidgetCapabilities::NONE,
+            | Self::RichSuggestBox
+            | Self::DataTablePanel
+            | Self::CanvasLayout
+            | Self::StackedNotificationsBehavior
+            | Self::AttachedShadow
+            | Self::PipelineVisual
+            | Self::RadialGradientBrush
+            | Self::TransitionHelper
+            | Self::CameraPreview
+            | Self::RivePlayer => WidgetCapabilities::NONE,
         }
     }
 
@@ -1050,7 +1068,16 @@ impl WidgetCatalogId {
             | Self::LayoutTransformControl
             | Self::MetadataControl
             | Self::TabbedCommandBar
-            | Self::RichSuggestBox => ControlClass::Community,
+            | Self::RichSuggestBox
+            | Self::DataTablePanel
+            | Self::CanvasLayout
+            | Self::StackedNotificationsBehavior
+            | Self::AttachedShadow
+            | Self::PipelineVisual
+            | Self::RadialGradientBrush
+            | Self::TransitionHelper
+            | Self::CameraPreview
+            | Self::RivePlayer => ControlClass::Community,
 
             // Unbound 自有独有控件。
             Self::NodeGraph
@@ -1236,7 +1263,11 @@ impl WidgetCatalogId {
     pub const fn parity_coverage(self) -> ParityCoverage {
         match self {
             // 1. 行级或内部合成原语（由上层完整控件承担真机对照）。
-            Self::RichTextLine | Self::LottieVisualSource => ParityCoverage::InternalPrimitive,
+            Self::RichTextLine
+            | Self::LottieVisualSource
+            | Self::PipelineVisual
+            | Self::RadialGradientBrush
+            | Self::TransitionHelper => ParityCoverage::InternalPrimitive,
 
             // 2. 停留在 UWP 7.x、无原生 WinUI 3 对应包的社区控件。
             Self::BladeView
@@ -1250,7 +1281,9 @@ impl WidgetCatalogId {
             | Self::CaptureElement
             | Self::SwapChainPanel
             | Self::AppWindow
-            | Self::MapControl => ParityCoverage::HostOrHardwareDependent,
+            | Self::MapControl
+            | Self::CameraPreview
+            | Self::RivePlayer => ParityCoverage::HostOrHardwareDependent,
 
             // 3. Unbound 自有独有控件（45 项）。
             Self::NodeGraph
@@ -1434,7 +1467,11 @@ impl WidgetCatalogId {
             | Self::LayoutTransformControl
             | Self::MetadataControl
             | Self::TabbedCommandBar
-            | Self::RichSuggestBox => ParityCoverage::ReferenceBacked,
+            | Self::RichSuggestBox
+            | Self::DataTablePanel
+            | Self::CanvasLayout
+            | Self::StackedNotificationsBehavior
+            | Self::AttachedShadow => ParityCoverage::ReferenceBacked,
         }
     }
 
@@ -1633,6 +1670,15 @@ impl WidgetCatalogId {
             Self::MetadataControl => "MetadataControl",
             Self::TabbedCommandBar => "TabbedCommandBar",
             Self::RichSuggestBox => "RichSuggestBox",
+            Self::DataTablePanel => "DataTable",
+            Self::CanvasLayout => "CanvasLayout",
+            Self::StackedNotificationsBehavior => "StackedNotificationsBehavior",
+            Self::AttachedShadow => "Shadow",
+            Self::PipelineVisual => "PipelineVisual",
+            Self::RadialGradientBrush => "RadialGradientBrush",
+            Self::TransitionHelper => "TransitionHelper",
+            Self::CameraPreview => "CameraPreview",
+            Self::RivePlayer => "RivePlayer",
         }
     }
 
@@ -1808,7 +1854,7 @@ impl ControlRoadmap {
     /// T1 梯队规划数量（WinUI 3 官方 40 项）。
     pub const T1_COUNT: usize = 0;
     /// T2 梯队规划数量（Windows Community Toolkit 38 项）。
-    pub const T2_COUNT: usize = 21;
+    pub const T2_COUNT: usize = 12;
     /// T3 梯队规划数量（开源社区标杆 12 项）。
     pub const T3_COUNT: usize = 12;
 
@@ -1849,22 +1895,6 @@ impl ControlRoadmap {
             summary: "Configurable elevation shadow wrapper around any child element.",
         },
         ControlRoadmapEntry {
-            id: "camera-preview",
-            canonical_name: "CameraPreview",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T2,
-            summary: "Ready-to-use webcam preview control wrapping MediaCapture initialization and device selection.",
-        },
-        ControlRoadmapEntry {
-            id: "data-table-panel",
-            canonical_name: "DataTable",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::CollectionsAndData,
-            tier: RoadmapTier::T2,
-            summary: "Lightweight headered column layout panel aligning tabular list items with resizable columns.",
-        },
-        ControlRoadmapEntry {
             id: "headered-text-block",
             canonical_name: "HeaderedTextBlock",
             origin: ControlOrigin::WindowsCommunityToolkit,
@@ -1879,54 +1909,6 @@ impl ControlRoadmap {
             category: ControlCategory::LayoutAndContainers,
             tier: RoadmapTier::T2,
             summary: "Composition wrapper applying an alpha opacity mask element over arbitrary child visuals.",
-        },
-        ControlRoadmapEntry {
-            id: "pipeline-visual",
-            canonical_name: "PipelineVisual",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::CanvasGraphAndDevTools,
-            tier: RoadmapTier::T2,
-            summary: "Declarative Win2D and Composition shader effect pipeline visual host.",
-        },
-        ControlRoadmapEntry {
-            id: "rive-player",
-            canonical_name: "RivePlayer",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T2,
-            summary: "Interactive vector state-machine animation player powered by the Rive runtime.",
-        },
-        ControlRoadmapEntry {
-            id: "radial-gradient-brush",
-            canonical_name: "RadialGradientBrush",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T2,
-            summary: "Composition radial gradient brush supporting focal origin, radius, and spread modes.",
-        },
-        ControlRoadmapEntry {
-            id: "attached-shadow",
-            canonical_name: "Shadow",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "Attached drop-shadow and card-shadow system rendering elevation shadows without wrapper panels.",
-        },
-        ControlRoadmapEntry {
-            id: "transition-helper",
-            canonical_name: "TransitionHelper",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::DialogsAndOverlays,
-            tier: RoadmapTier::T2,
-            summary: "Coordinated element morph and shared-axis transition helper across visual states.",
-        },
-        ControlRoadmapEntry {
-            id: "canvas-layout",
-            canonical_name: "CanvasLayout",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T2,
-            summary: "Virtualized ItemsRepeater layout positioning realized elements at explicit coordinates.",
         },
         ControlRoadmapEntry {
             id: "dock-layout",
@@ -1959,14 +1941,6 @@ impl ControlRoadmap {
             category: ControlCategory::BasicInput,
             tier: RoadmapTier::T2,
             summary: "Selectable token and filter chip collection control with keyboard navigation and removal.",
-        },
-        ControlRoadmapEntry {
-            id: "stacked-notifications-behavior",
-            canonical_name: "StackedNotificationsBehavior",
-            origin: ControlOrigin::WindowsCommunityToolkit,
-            category: ControlCategory::DialogsAndOverlays,
-            tier: RoadmapTier::T2,
-            summary: "Queued notification banner manager stacking sequential InfoBar or toast alerts.",
         },
         ControlRoadmapEntry {
             id: "image-ex",
@@ -2212,7 +2186,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 194);
+        assert_eq!(WidgetCatalogId::COUNT, 203);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,
@@ -2286,7 +2260,7 @@ mod tests {
     fn roadmap_contains_all_entries_across_t1_t2_t3() {
         use std::collections::BTreeSet;
 
-        assert_eq!(ControlRoadmap::COUNT, 33);
+        assert_eq!(ControlRoadmap::COUNT, 24);
         assert_eq!(
             ControlRoadmap::by_tier(RoadmapTier::T1).count(),
             ControlRoadmap::T1_COUNT
@@ -2401,7 +2375,7 @@ mod tests {
                     assert!(!id.parity_coverage().expects_reference_parity());
                 }
                 ParityCoverage::InternalPrimitive => {
-                    assert_eq!(id.class(), ControlClass::Baseline);
+                    assert!(id.class().participates_in_parity());
                     assert!(!id.parity_coverage().expects_reference_parity());
                 }
                 ParityCoverage::HostOrHardwareDependent => {
