@@ -348,7 +348,8 @@ impl ComboboxState {
             self.highlight_ranges.clear();
         } else {
             let matcher = SearchMatcher::with_config(config);
-            let mut scored: Vec<(usize, u32, Vec<(usize, usize)>)> = desc
+            type ScoredComboItem = (usize, u32, Vec<(usize, usize)>);
+            let mut scored: Vec<ScoredComboItem> = desc
                 .items
                 .iter()
                 .enumerate()

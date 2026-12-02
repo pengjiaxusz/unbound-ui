@@ -1026,7 +1026,7 @@ pub fn reduce_search_box(
         SearchBoxEvent::Text(text_event) => {
             let ti_desc = desc.text_input_desc();
             let text_outcome = reduce_text_input(&ti_desc, &mut state.edit, text_event);
-            let mut out = SearchBoxOutcome {
+            let out = SearchBoxOutcome {
                 handled: text_outcome.changed
                     || text_outcome.copied.is_some()
                     || text_outcome.cut.is_some()
@@ -1865,8 +1865,8 @@ fn emit_dropdown_overlay(
     let visible_slots = ((list_viewport.height() / row_h).ceil().max(0.0) as usize).saturating_add(1);
     let last_visible = first_visible.saturating_add(visible_slots).min(resolved.len());
 
-    for idx in first_visible..last_visible {
-        let entry = &resolved[idx];
+    for (rel_idx, entry) in resolved[first_visible..last_visible].iter().enumerate() {
+        let idx = first_visible + rel_idx;
         let y = list_viewport.origin.y + idx as f32 * row_h - scroll_y;
         let row_rect = Rect::new(list_viewport.origin.x, y, list_viewport.width(), row_h);
 

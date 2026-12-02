@@ -2956,6 +2956,10 @@ impl<D: WidgetDesc> WidgetHarness<D> {
     }
 }
 
+pub use tree_search_filter::{
+    TreeFilterMode, TreeFilterSnapshot, TreeNodeMatch, TreeNodeMatchKind, TreeSearchFilter,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3310,6 +3314,3 @@ mod tests {
     }
 }
 
-pub use tree_search_filter::{
-    TreeFilterMode, TreeFilterSnapshot, TreeNodeMatch, TreeNodeMatchKind, TreeSearchFilter,
-};

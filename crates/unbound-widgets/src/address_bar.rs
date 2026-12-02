@@ -23,7 +23,7 @@ use crate::shell::{
     emit_shell_icon_primitives, emit_widget_icon_primitives, ShellIcon, WidgetIcon,
 };
 use crate::text_input::{
-    floor_boundary, focus_underline, reduce_text_input, TextEditState, TextInputDesc,
+    floor_boundary, focus_underline, TextEditState,
     TextInputEvent, TextInputOutcome, TextInputVisual,
 };
 use crate::{ControlState, PointerPhase, WidgetOutput};

@@ -368,7 +368,8 @@ impl CommandPaletteState {
         let matcher = SearchMatcher::with_config(config);
         let query = self.search.query();
         let max_tick = self.recency.values().copied().max().unwrap_or(0);
-        let mut scored: Vec<(u32, u32, usize, Vec<(usize, usize)>)> = self
+        type ScoredCommand = (u32, u32, usize, Vec<(usize, usize)>);
+        let mut scored: Vec<ScoredCommand> = self
             .commands
             .iter()
             .enumerate()

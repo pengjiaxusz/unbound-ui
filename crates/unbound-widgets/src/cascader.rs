@@ -176,7 +176,7 @@ impl CascaderDesc {
                 })
             })
             .collect();
-        matched.sort_by(|a, b| b.score.cmp(&a.score));
+        matched.sort_by_key(|item| std::cmp::Reverse(item.score));
         matched
     }
 }
@@ -375,8 +375,10 @@ mod tests {
         )];
         let desc = CascaderDesc::new(Rect::new(0.0, 0.0, 220.0, 36.0), options, Vec::new())
             .with_searchable(true);
-        let mut state = CascaderState::default();
-        state.open = true;
+        let mut state = CascaderState {
+            open: true,
+            ..Default::default()
+        };
         state.set_search_query("japan");
 
         let hits = desc.search_paths(state.search.query());

@@ -416,7 +416,9 @@ mod tests {
 
     use super::{TreeFilterMode, TreeNodeMatchKind, TreeSearchFilter};
 
-    fn sample_tree() -> (Vec<u64>, FxHashMap<u64, &'static str>, FxHashMap<u64, Vec<u64>>) {
+    type SampleTree = (Vec<u64>, FxHashMap<u64, &'static str>, FxHashMap<u64, Vec<u64>>);
+
+    fn sample_tree() -> SampleTree {
         let mut labels = FxHashMap::default();
         labels.insert(1, "src");
         labels.insert(2, "widgets");
@@ -511,6 +513,7 @@ mod tests {
         assert!(filter.is_visible(1));
         assert!(filter.is_visible(5));
         assert!(filter.is_visible(6));
+        assert_eq!(filter.next_match(), Some(3));
         assert_eq!(filter.active_match(), Some(3));
         assert_eq!(filter.active_match_position(), Some((1, 2)));
 

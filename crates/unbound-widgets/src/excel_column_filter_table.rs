@@ -447,7 +447,7 @@ pub fn filter_column_values(
             })
         })
         .collect();
-    matched.sort_by(|a, b| b.score.cmp(&a.score));
+    matched.sort_by_key(|item| std::cmp::Reverse(item.score));
     matched
 }
 
