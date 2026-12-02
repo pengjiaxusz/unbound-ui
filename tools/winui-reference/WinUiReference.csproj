@@ -46,6 +46,11 @@
     <PackageReference Include="CommunityToolkit.WinUI.Controls.MetadataControl" Version="8.2.251219" />
     <PackageReference Include="CommunityToolkit.WinUI.Controls.TabbedCommandBar" Version="8.2.251219" />
     <PackageReference Include="CommunityToolkit.WinUI.Controls.RichSuggestBox" Version="8.2.251219" />
+    <!-- T2 Batch 3：WCT 8.2 / Labs 收官真机参考包（Issue #512）。 -->
+    <PackageReference Include="CommunityToolkit.Labs.WinUI.Controls.DataTable" Version="0.1.251030-build.2370" />
+    <PackageReference Include="CommunityToolkit.Labs.WinUI.Controls.CanvasLayout" Version="0.1.251217-build.2433" />
+    <PackageReference Include="CommunityToolkit.WinUI.Behaviors" Version="8.2.251219" />
+    <PackageReference Include="CommunityToolkit.WinUI.Media" Version="8.2.251219" />
     <PackageReference Include="WinUI.TableView" Version="1.5.2" />
   </ItemGroup>
 </Project>

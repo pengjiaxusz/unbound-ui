@@ -43,7 +43,7 @@ use crate::theme;
 /// 前 6 个是首批试点，其后 12 个为「基础输入与文本类」批次，再后 28 个为
 /// 「导航、浮层、集合与日期类」批次，后续包含补齐与扩展控件。
 /// 控件名统一使用 WinUI 3 官方规范名。
-pub const SUPPORTED_CONTROLS: [&str; 131] = [
+pub const SUPPORTED_CONTROLS: [&str; 135] = [
     // 首批试点（6）
     "Button",
     "CheckBox",
@@ -191,6 +191,11 @@ pub const SUPPORTED_CONTROLS: [&str; 131] = [
     "MetadataControl",
     "TabbedCommandBar",
     "RichSuggestBox",
+    // T2 第三批：WCT 8.2 / Labs 收官社区控件（4）
+    "DataTable",
+    "CanvasLayout",
+    "StackedNotificationsBehavior",
+    "Shadow",
     // 第十四批：纯文本渲染对齐基准套件
     "TextParity",
 ];
@@ -4485,6 +4490,58 @@ fn emit_case(
             let target = Rect::new(rect.origin.x, rect.origin.y, 220.0, 36.0);
             let desc = unbound_widgets::RichSuggestBoxDesc::default_parity(target);
             let out = unbound_widgets::emit_rich_suggest_box_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "DataTable" => {
+            // Mirror: 240x88 DataTable with Name/Role columns and Alice/Bob rows.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 240.0, 88.0);
+            let desc = unbound_widgets::DataTablePanelDesc::default_parity(target);
+            let out = unbound_widgets::emit_data_table_panel_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "CanvasLayout" => {
+            // Mirror: 200x88 CanvasLayout with rounded cards ("Node A", "Node B").
+            let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 88.0);
+            let desc = unbound_widgets::CanvasLayoutDesc::default_parity(target);
+            let out = unbound_widgets::emit_canvas_layout_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "StackedNotificationsBehavior" => {
+            // Mirror: 240x56 InfoBar ("Saved" / "2 queued") with StackedNotificationsBehavior.
+            let target = Rect::new(rect.origin.x, rect.origin.y, 240.0, 56.0);
+            let desc = unbound_widgets::StackedNotificationsBehaviorDesc::default_parity(target);
+            let out = unbound_widgets::emit_stacked_notifications_behavior_with_shaper(
+                NODE,
+                &desc,
+                control,
+                |t, o, s| shape_at(text_ctx, t, o, s),
+            );
+            push(scene, out);
+            target.size
+        }
+        "Shadow" => {
+            // Mirror: 180x72 Elevated Card (CornerRadius=8) with AttachedCardShadow (Blur=12).
+            let target = Rect::new(rect.origin.x, rect.origin.y, 180.0, 72.0);
+            let desc = unbound_widgets::AttachedShadowDesc::default_parity(target);
+            let out = unbound_widgets::emit_attached_shadow_with_shaper(
                 NODE,
                 &desc,
                 control,
