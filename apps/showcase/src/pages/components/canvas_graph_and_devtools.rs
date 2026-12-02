@@ -1,23 +1,1122 @@
 //! `canvas_graph_and_devtools` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use unbound_input::HitRegion;
+use unbound_math::{Color, Rect, Vec2};
+use unbound_text::GlyphQuad;
+use unbound_theme::Token;
+use unbound_widgets::canvas_toolbar::{
+    emit_canvas_toolbar, CanvasTool, CanvasToolbarDesc, CanvasToolbarState,
+};
+use unbound_widgets::code_block::{emit_code_block, highlight_line, CodeBlockDesc, CodeBlockState};
+use unbound_widgets::code_editor::{emit_code_editor, CodeEditorState};
+use unbound_widgets::curve_editor::{
+    emit_curve_editor, emit_gradient_editor, CurveEditorDesc, CurveEditorState,
+    GradientEditorState, GradientStop,
+};
+use unbound_widgets::gizmo::{emit_gizmo, GizmoDesc};
+use unbound_widgets::ink_canvas::{emit_ink_canvas_with_shaper, InkCanvasDesc};
+use unbound_widgets::ink_presenter::{emit_ink_presenter, InkPresenterDesc};
+use unbound_widgets::magnifier::{emit_magnifier_with_shaper, MagnifierDesc};
+use unbound_widgets::metadata_control::{emit_metadata_control_with_shaper, MetadataControlDesc};
+use unbound_widgets::minimap::{emit_minimap, MinimapDesc, MinimapItem, MinimapState};
+use unbound_widgets::node_graph::{
+    emit_node_graph, GraphNodeDesc, GraphWire, NodeGraphState, PinSpec,
+};
+use unbound_widgets::pipeline_visual::{
+    emit_pipeline_visual_with_shaper, PipelineStage, PipelineVisualDesc,
+};
+use unbound_widgets::primitive::glyphs as push_glyphs;
+use unbound_widgets::ruler::{emit_rulers, GuideAxis, RulerDesc, RulerState};
+use unbound_widgets::swap_chain_panel::{emit_swap_chain_panel_with_shaper, SwapChainPanelDesc};
+use unbound_widgets::terminal_view::{
+    emit_terminal_view_with_glyphs, TerminalViewDesc, TerminalViewState,
+};
+use unbound_widgets::timeline_track::{emit_timeline_track, Keyframe, TimelineTrackDesc};
+use unbound_widgets::viewport_3d::{emit_viewport_3d, Viewport3DDesc, ViewportId};
 use unbound_widgets::WidgetCatalogId;
 
+use crate::canvas::{AlignX, AlignY};
 use crate::pages::{DemoCtx, KnobSpec};
+
+const KNOBS_NODE_GRAPH: &[KnobSpec] = &[
+    KnobSpec::segmented("Selection", &["None", "Input", "Output", "Both"], 1),
+    KnobSpec::toggle("Active Wire", false),
+    KnobSpec::toggle("Flow Pin", false),
+];
+
+const KNOBS_CANVAS_TOOLBAR: &[KnobSpec] = &[
+    KnobSpec::segmented(
+        "Tool",
+        &["Select", "Hand", "Frame", "Pen", "Connect", "Text"],
+        0,
+    ),
+    KnobSpec::slider("Zoom", 25.0, 400.0, 25.0, 100.0, "%"),
+    KnobSpec::toggle("Disabled", false),
+];
+
+const KNOBS_MINIMAP: &[KnobSpec] = &[
+    KnobSpec::slider("Camera X", 0.0, 620.0, 20.0, 240.0, "px"),
+    KnobSpec::slider("Camera Y", 0.0, 720.0, 20.0, 180.0, "px"),
+    KnobSpec::toggle("Dragging", false),
+];
+
+const KNOBS_GIZMO: &[KnobSpec] = &[
+    KnobSpec::slider("Rotation", -180.0, 180.0, 15.0, 0.0, "deg"),
+    KnobSpec::toggle("Show Size", true),
+    KnobSpec::slider("Zoom", 0.5, 2.0, 0.25, 1.0, "x"),
+];
+
+const KNOBS_RULER: &[KnobSpec] = &[
+    KnobSpec::slider("Zoom", 0.5, 4.0, 0.25, 1.0, "x"),
+    KnobSpec::slider("Guide X", 20.0, 320.0, 10.0, 120.0, "px"),
+    KnobSpec::toggle("Horizontal Guide", true),
+];
+
+const KNOBS_CURVE_EDITOR: &[KnobSpec] = &[
+    KnobSpec::segmented(
+        "Preset",
+        &["Custom", "Ease", "Linear", "EaseIn", "Spring"],
+        0,
+    ),
+    KnobSpec::slider("P1 X", 0.0, 1.0, 0.05, 0.25, ""),
+    KnobSpec::slider("P2 Y", 0.0, 1.5, 0.05, 1.0, ""),
+    KnobSpec::toggle("Disabled", false),
+];
+
+const KNOBS_GRADIENT_EDITOR: &[KnobSpec] = &[
+    KnobSpec::slider("Stops", 2.0, 4.0, 1.0, 3.0, ""),
+    KnobSpec::slider("Mid Offset", 0.15, 0.85, 0.05, 0.5, ""),
+    KnobSpec::toggle("Disabled", false),
+];
+
+const KNOBS_TIMELINE_TRACK: &[KnobSpec] = &[
+    KnobSpec::slider("Playhead", 0.0, 4.0, 0.1, 1.6, "s"),
+    KnobSpec::slider("Keyframes", 1.0, 6.0, 1.0, 3.0, ""),
+    KnobSpec::toggle("Disabled", false),
+];
+
+const KNOBS_CODE_BLOCK: &[KnobSpec] = &[
+    KnobSpec::segmented("Language", &["Rust", "HLSL", "GLSL"], 0),
+    KnobSpec::toggle("Line Numbers", true),
+    KnobSpec::toggle("Copyable", true),
+    KnobSpec::slider("Highlight Line", 0.0, 4.0, 1.0, 2.0, ""),
+];
+
+const KNOBS_CODE_EDITOR: &[KnobSpec] = &[
+    KnobSpec::slider("Cursor Line", 0.0, 3.0, 1.0, 1.0, ""),
+    KnobSpec::toggle("Selection", true),
+    KnobSpec::toggle("ReadOnly", false),
+    KnobSpec::toggle("Disabled", false),
+];
+
+const KNOBS_TERMINAL_VIEW: &[KnobSpec] = &[
+    KnobSpec::slider("Cursor Line", 0.0, 3.0, 1.0, 1.0, ""),
+    KnobSpec::toggle("Follow Tail", true),
+    KnobSpec::slider("Radius", 0.0, 12.0, 2.0, 4.0, "px"),
+    KnobSpec::toggle("Disabled", false),
+];
+
+const KNOBS_VIEWPORT_3D: &[KnobSpec] = &[
+    KnobSpec::slider("Opacity", 0.2, 1.0, 0.1, 1.0, ""),
+    KnobSpec::slider("Border Width", 0.0, 4.0, 0.5, 1.0, "px"),
+    KnobSpec::toggle("Interactive", true),
+    KnobSpec::toggle("Disabled", false),
+];
+
+const KNOBS_SWAP_CHAIN_PANEL: &[KnobSpec] = &[
+    KnobSpec::segmented("Backend", &["Vulkan 1.3", "DirectX 12", "Metal"], 0),
+    KnobSpec::toggle("Disabled", false),
+];
+
+const KNOBS_INK_CANVAS: &[KnobSpec] = &[
+    KnobSpec::segmented("Tool", &["Ink Pen", "Highlighter", "Eraser"], 0),
+    KnobSpec::toggle("Disabled", false),
+];
+
+const KNOBS_INK_PRESENTER: &[KnobSpec] = &[
+    KnobSpec::slider("Stroke Width", 1.0, 8.0, 0.5, 2.5, "px"),
+    KnobSpec::toggle("Disabled", false),
+];
+
+const KNOBS_METADATA_CONTROL: &[KnobSpec] = &[
+    KnobSpec::segmented("Separator", &[" • ", " | ", " / "], 0),
+    KnobSpec::toggle("Disabled", false),
+];
+
+const KNOBS_PIPELINE_VISUAL: &[KnobSpec] = &[
+    KnobSpec::slider("Stages", 2.0, 5.0, 1.0, 3.0, ""),
+    KnobSpec::toggle("Disabled", false),
+];
+
+const KNOBS_MAGNIFIER: &[KnobSpec] = &[
+    KnobSpec::slider("Zoom Factor", 1.0, 16.0, 1.0, 4.0, "x"),
+    KnobSpec::slider("Grid Cells", 3.0, 9.0, 2.0, 5.0, ""),
+    KnobSpec::toggle("Disabled", false),
+];
 
 /// 返回该分类下各组件的专属属性旋钮；未覆盖时返回 `None` 走默认回退。
 #[must_use]
-pub const fn knobs_for(_id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
-    None
+pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
+    match id {
+        WidgetCatalogId::NodeGraph => Some(KNOBS_NODE_GRAPH),
+        WidgetCatalogId::CanvasToolbar => Some(KNOBS_CANVAS_TOOLBAR),
+        WidgetCatalogId::Minimap => Some(KNOBS_MINIMAP),
+        WidgetCatalogId::Gizmo => Some(KNOBS_GIZMO),
+        WidgetCatalogId::Ruler => Some(KNOBS_RULER),
+        WidgetCatalogId::CurveEditor => Some(KNOBS_CURVE_EDITOR),
+        WidgetCatalogId::GradientEditor => Some(KNOBS_GRADIENT_EDITOR),
+        WidgetCatalogId::TimelineTrack => Some(KNOBS_TIMELINE_TRACK),
+        WidgetCatalogId::CodeBlock => Some(KNOBS_CODE_BLOCK),
+        WidgetCatalogId::CodeEditor => Some(KNOBS_CODE_EDITOR),
+        WidgetCatalogId::TerminalView => Some(KNOBS_TERMINAL_VIEW),
+        WidgetCatalogId::Viewport3D => Some(KNOBS_VIEWPORT_3D),
+        WidgetCatalogId::SwapChainPanel => Some(KNOBS_SWAP_CHAIN_PANEL),
+        WidgetCatalogId::InkCanvas => Some(KNOBS_INK_CANVAS),
+        WidgetCatalogId::InkPresenter => Some(KNOBS_INK_PRESENTER),
+        WidgetCatalogId::MetadataControl => Some(KNOBS_METADATA_CONTROL),
+        WidgetCatalogId::PipelineVisual => Some(KNOBS_PIPELINE_VISUAL),
+        WidgetCatalogId::Magnifier => Some(KNOBS_MAGNIFIER),
+        _ => None,
+    }
 }
 
 /// 返回该分类下各组件的真实 API 示例代码；未覆盖时返回 `None` 走默认回退。
 #[must_use]
-pub const fn code_for(_id: WidgetCatalogId) -> Option<&'static str> {
-    None
+pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
+    match id {
+        WidgetCatalogId::NodeGraph => Some(
+            r#"let nodes = vec![
+    GraphNodeDesc::new(1, pos_a, Vec2::new(150.0, 100.0), "Input")
+        .with_ports(vec![PinSpec::new("in")], vec![PinSpec::new("out")]),
+    GraphNodeDesc::new(2, pos_b, Vec2::new(150.0, 100.0), "Output")
+        .with_ports(vec![PinSpec::new("in").flow()], vec![PinSpec::new("out")]),
+];
+let wires = [GraphWire { from_node: 1, from_pin: 0, to_node: 2, to_pin: 0 }];
+let mut ng_state = NodeGraphState::new();
+ng_state.select(1);
+let out = emit_node_graph(node, &nodes, &wires, &ng_state, &node_glyphs);"#,
+        ),
+        WidgetCatalogId::CanvasToolbar => Some(
+            r#"let desc = CanvasToolbarDesc::new(viewport);
+let mut toolbar = CanvasToolbarState::new(1.0);
+toolbar.set_tool(CanvasTool::Pen);
+let out = emit_canvas_toolbar(node, &desc, &toolbar, &glyphs, state);"#,
+        ),
+        WidgetCatalogId::Minimap => Some(
+            r#"let desc = MinimapDesc::new(rect, world_bounds, camera_viewport);
+let mut mm_state = MinimapState::new();
+mm_state.begin();
+let (out, hit) = emit_minimap(node, &desc, &items, &mm_state, state);"#,
+        ),
+        WidgetCatalogId::Gizmo => Some(
+            r#"let desc = GizmoDesc::new(bounds, 1.0).with_rotation(0.25);
+let out = emit_gizmo(node, &desc, None, &[], &size_glyphs, state);"#,
+        ),
+        WidgetCatalogId::Ruler => Some(
+            r#"let desc = RulerDesc::new(viewport, 1.0, Vec2::ZERO);
+let mut ruler_state = RulerState::new();
+ruler_state.begin(GuideAxis::X, 120.0);
+ruler_state.end();
+let out = emit_rulers(node, &desc, &ruler_state, state).output;"#,
+        ),
+        WidgetCatalogId::CurveEditor => Some(
+            r#"let desc = CurveEditorDesc::new(rect);
+let curve = CurveEditorState::with_points(Vec2::new(0.25, 0.1), Vec2::new(0.25, 1.0));
+let out = emit_curve_editor(node, &desc, &curve, state);"#,
+        ),
+        WidgetCatalogId::GradientEditor => Some(
+            r#"let mut grad = GradientEditorState::new();
+grad.add_stop(GradientStop {
+    offset: 0.5,
+    color: Color::from_srgb8(56, 189, 248, 255),
+});
+let out = emit_gradient_editor(node, rect, &grad, state, 100);"#,
+        ),
+        WidgetCatalogId::TimelineTrack => Some(
+            r#"let desc = TimelineTrackDesc::new(
+    rect,
+    1.6,
+    4.0,
+    vec![Keyframe { track: 0, time: 0.8 }, Keyframe { track: 1, time: 2.0 }],
+);
+let out = emit_timeline_track(node, &desc, state, &glyphs);"#,
+        ),
+        WidgetCatalogId::CodeBlock => Some(
+            r#"let mut desc = CodeBlockDesc::new(rect, code, "rust");
+desc.show_numbers = true;
+desc.copyable = true;
+desc.highlight_lines = vec![2];
+let out = emit_code_block(node, &desc, &CodeBlockState::new(), &glyphs, state);"#,
+        ),
+        WidgetCatalogId::CodeEditor => Some(
+            r#"let mut editor = CodeEditorState::new("fn render_frame() {\n    submit_commands();\n}");
+editor.cursor_line = 1;
+editor.set_read_only(false);
+let desc = editor.to_desc(rect);
+let out = emit_code_editor(node, &desc, state, &glyphs);"#,
+        ),
+        WidgetCatalogId::TerminalView => Some(
+            r#"let mut desc = TerminalViewDesc::new(rect).with_lines(lines);
+desc.follow_tail = true;
+let mut term_state = TerminalViewState::new();
+term_state.cursor_line = 1;
+let out = emit_terminal_view_with_glyphs(node, &desc, &term_state, state, &glyphs);"#,
+        ),
+        WidgetCatalogId::Viewport3D => Some(
+            r#"let desc = Viewport3DDesc::new(ViewportId::new(1))
+    .with_size(rect.size)
+    .with_opacity(1.0)
+    .with_interactive(true)
+    .with_alt("3D viewport");
+let out = emit_viewport_3d(node, rect, &desc, state);"#,
+        ),
+        WidgetCatalogId::SwapChainPanel => Some(
+            r#"let desc = SwapChainPanelDesc::new(rect, "Vulkan 1.3 SwapChain");
+let out = emit_swap_chain_panel_with_shaper(node, &desc, state, shaper);"#,
+        ),
+        WidgetCatalogId::InkCanvas => Some(
+            r#"let desc = InkCanvasDesc::new(rect, "Ink Pen").with_active_tool(0);
+let out = emit_ink_canvas_with_shaper(node, &desc, state, shaper);"#,
+        ),
+        WidgetCatalogId::InkPresenter => Some(
+            r#"let desc = InkPresenterDesc::new(rect).with_stroke_width(2.5);
+let out = emit_ink_presenter(node, &desc, state);"#,
+        ),
+        WidgetCatalogId::MetadataControl => Some(
+            r#"let desc = MetadataControlDesc::new(
+    rect,
+    vec![
+        MetadataItem::new("WinUI 3"),
+        MetadataItem::new("WCT 8.2"),
+        MetadataItem::new("MIT"),
+    ],
+)
+.with_separator(" • ");
+let out = emit_metadata_control_with_shaper(node, &desc, state, shaper);"#,
+        ),
+        WidgetCatalogId::PipelineVisual => Some(
+            r#"let desc = PipelineVisualDesc::new(
+    rect,
+    vec![
+        PipelineStage::new("Source"),
+        PipelineStage::new("Blur"),
+        PipelineStage::new("Blend"),
+    ],
+);
+let out = emit_pipeline_visual_with_shaper(node, &desc, state, shaper);"#,
+        ),
+        WidgetCatalogId::Magnifier => Some(
+            r#"let desc = MagnifierDesc::new(rect)
+    .with_zoom_factor(4.0)
+    .with_grid_cells(5)
+    .with_label("4.0x");
+let out = emit_magnifier_with_shaper(node, &desc, state, shaper);"#,
+        ),
+        _ => None,
+    }
 }
 
 /// 渲染该分类下组件的真实交互舞台；已处理返回 `true`，否则返回 `false` 走默认回退。
-pub fn render(_ctx: &mut DemoCtx<'_, '_>, _id: WidgetCatalogId) -> bool {
-    false
+pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
+    if !matches!(
+        id,
+        WidgetCatalogId::NodeGraph
+            | WidgetCatalogId::CanvasToolbar
+            | WidgetCatalogId::Minimap
+            | WidgetCatalogId::Gizmo
+            | WidgetCatalogId::Ruler
+            | WidgetCatalogId::CurveEditor
+            | WidgetCatalogId::GradientEditor
+            | WidgetCatalogId::TimelineTrack
+            | WidgetCatalogId::CodeBlock
+            | WidgetCatalogId::CodeEditor
+            | WidgetCatalogId::TerminalView
+            | WidgetCatalogId::Viewport3D
+            | WidgetCatalogId::SwapChainPanel
+            | WidgetCatalogId::InkCanvas
+            | WidgetCatalogId::InkPresenter
+            | WidgetCatalogId::MetadataControl
+            | WidgetCatalogId::PipelineVisual
+            | WidgetCatalogId::Magnifier
+    ) {
+        return false;
+    }
+
+    let rect = ctx.rect;
+    let palette = *ctx.canvas.palette;
+    let clicks = ctx.state.sandbox.get_clicks(id);
+    let title_text = if clicks > 0 {
+        format!(
+            "{} • {} {}",
+            id.module_name(),
+            clicks,
+            ctx.state.locale.pick("clicks", "次点击")
+        )
+    } else {
+        id.module_name().to_string()
+    };
+    ctx.canvas.text(
+        &title_text,
+        Rect::new(
+            rect.origin.x + 16.0,
+            rect.origin.y + 12.0,
+            rect.size.x - 32.0,
+            18.0,
+        ),
+        11.0,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Top,
+    );
+
+    let pad_x = 24.0_f32;
+    let stage = Rect::new(
+        rect.origin.x + pad_x,
+        rect.origin.y + 42.0,
+        (rect.size.x - pad_x * 2.0).max(40.0),
+        (rect.size.y - 66.0).max(40.0),
+    );
+    ctx.state.sandbox.set_stage_rect(id, stage);
+
+    let node = ctx.part(1);
+    let selected_idx = ctx.state.sandbox.get_selected(id);
+    let checked = ctx.state.sandbox.get_toggle(id);
+    let selected = checked || selected_idx > 0;
+
+    match id {
+        WidgetCatalogId::NodeGraph => {
+            let state = ctx.canvas.control_state(node, false, selected);
+            let _ = state;
+            let sel_mode = ctx.knob(0).round().max(0.0) as usize;
+            let active_wire = ctx.knob_on(1);
+            let flow_pin = ctx.knob_on(2);
+
+            let node_w = ((stage.size.x - 90.0) * 0.5).clamp(110.0, 160.0);
+            let node_h = stage.size.y.clamp(86.0, 120.0);
+            let gap = (stage.size.x - node_w * 2.0).clamp(40.0, 140.0);
+            let in_pin_b = if flow_pin {
+                PinSpec::new("exec").flow()
+            } else {
+                PinSpec::new("in")
+            };
+            let out_pin_a = if flow_pin {
+                PinSpec::new("next").flow()
+            } else {
+                PinSpec::new("out")
+            };
+            let nodes = vec![
+                GraphNodeDesc::new(
+                    1,
+                    Vec2::new(stage.origin.x + 8.0, stage.origin.y + 8.0),
+                    Vec2::new(node_w, node_h),
+                    "Input",
+                )
+                .with_ports(vec![PinSpec::new("in")], vec![out_pin_a]),
+                GraphNodeDesc::new(
+                    2,
+                    Vec2::new(stage.origin.x + 8.0 + node_w + gap, stage.origin.y + 8.0),
+                    Vec2::new(node_w, node_h),
+                    "Output",
+                )
+                .with_ports(vec![in_pin_b], vec![PinSpec::new("out")]),
+            ];
+            let wires = [GraphWire {
+                from_node: 1,
+                from_pin: 0,
+                to_node: 2,
+                to_pin: 0,
+            }];
+            let mut ng_state = NodeGraphState::new();
+            match sel_mode {
+                1 => ng_state.select(1),
+                2 => ng_state.select(2),
+                3 => {
+                    ng_state.select(1);
+                    ng_state.toggle(2);
+                }
+                _ => {}
+            }
+            if active_wire {
+                let norm = (ctx.state.sandbox.get_slider(id, 50.0) / 100.0).clamp(0.0, 1.0);
+                let cursor = Vec2::new(
+                    stage.origin.x + 24.0 + norm * (stage.size.x - 48.0).max(20.0),
+                    stage.origin.y + node_h * 0.55,
+                );
+                ng_state.begin_wire(1, 0, cursor);
+                ng_state.drag_wire(cursor, &nodes);
+            }
+            let node_glyphs: Vec<Vec<GlyphQuad>> = nodes
+                .iter()
+                .map(|n| {
+                    let mut g =
+                        ctx.canvas
+                            .shape(&n.title, Vec2::new(n.pos.x + 10.0, n.pos.y + 7.0), 12.0);
+                    for (idx, pin) in n.inputs.iter().enumerate() {
+                        let c = n.input_center(idx);
+                        g.extend(ctx.canvas.shape(
+                            &pin.label,
+                            Vec2::new(n.pos.x + 12.0, c.y - 6.0),
+                            11.0,
+                        ));
+                    }
+                    for (idx, pin) in n.outputs.iter().enumerate() {
+                        let c = n.output_center(idx);
+                        g.extend(ctx.canvas.shape(
+                            &pin.label,
+                            Vec2::new(n.pos.x + n.size.x - 34.0, c.y - 6.0),
+                            11.0,
+                        ));
+                    }
+                    g
+                })
+                .collect();
+            let mut out = emit_node_graph(node, &nodes, &wires, &ng_state, &node_glyphs).output;
+            if out.hit.is_none() {
+                out.hit = Some(HitRegion::new(node, 0, 0, stage));
+            }
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::CanvasToolbar => {
+            let disabled = ctx.knob_on(2);
+            let state = ctx.canvas.control_state(node, disabled, selected);
+            let tools = CanvasTool::ALL;
+            let knob_tool = ctx.knob(0).round().max(0.0) as usize;
+            let tool_idx = (knob_tool + selected_idx) % tools.len();
+            let zoom = (ctx.knob(1) / 100.0).clamp(0.25, 4.0);
+
+            let tb_vp = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x.min(380.0),
+                (stage.size.y * 0.7).clamp(64.0, 96.0),
+            );
+            let desc = CanvasToolbarDesc::new(tb_vp);
+            let mut toolbar = CanvasToolbarState::new(zoom);
+            toolbar.set_tool(tools[tool_idx]);
+
+            let zoom_pct = toolbar.zoom_label();
+            let (mut glyphs, _) = ctx.canvas.layout_text(
+                &zoom_pct,
+                desc.zoom_rect(),
+                11.5,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            for &tool in &tools {
+                let (q, _) = ctx.canvas.layout_text(
+                    tool.shortcut(),
+                    desc.tool_rect(tool),
+                    12.0,
+                    AlignX::Center,
+                    AlignY::Center,
+                );
+                glyphs.extend(q);
+            }
+            let tb_out = emit_canvas_toolbar(node, &desc, &toolbar, &glyphs, state);
+            let mut out = tb_out.output;
+            for (idx, (_, mut hit)) in tb_out.tools.into_iter().enumerate() {
+                hit.node = ctx.part(10 + idx as u16);
+                out.sub_hits.push(hit);
+            }
+            if out.hit.is_none() {
+                out.hit = Some(HitRegion::new(node, 0, 0, tb_out.rect));
+            }
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::Minimap => {
+            let state = ctx.canvas.control_state(node, false, selected);
+            let slider_shift = (ctx.state.sandbox.get_slider(id, 50.0) - 50.0) * 3.0;
+            let cam_x = (ctx.knob(0) + slider_shift).clamp(0.0, 620.0);
+            let cam_y = ctx.knob(1).clamp(0.0, 720.0);
+            let mm_rect = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x.min(280.0),
+                stage.size.y.min(180.0),
+            );
+            let desc = MinimapDesc::new(
+                mm_rect,
+                Rect::new(0.0, 0.0, 1000.0, 1000.0),
+                Rect::new(cam_x, cam_y, 380.0, 280.0),
+            );
+            let items = [
+                MinimapItem {
+                    bounds: Rect::new(80.0, 100.0, 220.0, 140.0),
+                    token: Token::PRIMARY,
+                },
+                MinimapItem {
+                    bounds: Rect::new(380.0, 160.0, 260.0, 160.0),
+                    token: Token::SUCCESS,
+                },
+                MinimapItem {
+                    bounds: Rect::new(220.0, 440.0, 280.0, 180.0),
+                    token: Token::WARNING,
+                },
+                MinimapItem {
+                    bounds: Rect::new(620.0, 520.0, 240.0, 160.0),
+                    token: Token::SECONDARY,
+                },
+            ];
+            let mut mm_state = MinimapState::new();
+            if ctx.knob_on(2) {
+                mm_state.begin();
+            }
+            let (mut out, hit) = emit_minimap(node, &desc, &items, &mm_state, state);
+            if out.hit.is_none() {
+                out.hit = Some(hit);
+            }
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::Gizmo => {
+            let state = ctx.canvas.control_state(node, false, selected);
+            let rot_deg = ctx.knob(0);
+            let show_size = ctx.knob_on(1);
+            let zoom = ctx.knob(2).max(0.5);
+            let gizmo_bounds = if stage.size.x > 120.0 && stage.size.y > 90.0 {
+                Rect::new(
+                    stage.origin.x + 36.0,
+                    stage.origin.y + 30.0,
+                    (stage.size.x - 72.0).min(220.0),
+                    (stage.size.y - 68.0).clamp(36.0, 96.0),
+                )
+            } else {
+                stage
+            };
+            let mut desc = GizmoDesc::new(gizmo_bounds, zoom).with_rotation(rot_deg.to_radians());
+            if !show_size {
+                desc = desc.without_size();
+            }
+            let bubble_text = format!("{:.0} x {:.0}", gizmo_bounds.width(), gizmo_bounds.height());
+            let bubble_r = desc.size_bubble_rect(96.0);
+            let (glyphs, _) = ctx.canvas.layout_text(
+                &bubble_text,
+                bubble_r,
+                11.5,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            let gizmo_out = emit_gizmo(node, &desc, None, &[], &glyphs, state);
+            let mut out = gizmo_out.output;
+            for (idx, (_, mut hit)) in gizmo_out.hits.into_iter().enumerate() {
+                hit.node = ctx.part(10 + idx as u16);
+                out.sub_hits.push(hit);
+            }
+            if out.hit.is_none() {
+                out.hit = Some(HitRegion::new(node, 0, 0, stage));
+            }
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::Ruler => {
+            let state = ctx.canvas.control_state(node, false, selected);
+            let zoom = ctx.knob(0).max(0.25);
+            let guide_x = ctx.knob(1);
+            let show_h_guide = ctx.knob_on(2);
+            let band = unbound_widgets::ruler::RULER_BAND;
+            let inner_vp = if stage.size.x > band * 2.0 && stage.size.y > band * 2.0 {
+                Rect::new(
+                    stage.origin.x + band,
+                    stage.origin.y + band,
+                    stage.size.x - band,
+                    stage.size.y - band,
+                )
+            } else {
+                stage
+            };
+            let desc = RulerDesc::new(inner_vp, zoom, Vec2::ZERO);
+            let mut ruler_state = RulerState::new();
+            ruler_state.begin(GuideAxis::X, guide_x);
+            ruler_state.end();
+            if show_h_guide {
+                ruler_state.begin(GuideAxis::Y, 40.0);
+                ruler_state.end();
+            }
+            let mut out = emit_rulers(node, &desc, &ruler_state, state).output;
+            for (world, major) in desc.ticks(GuideAxis::X) {
+                if !major {
+                    continue;
+                }
+                let sx = desc.screen(GuideAxis::X, world);
+                if sx >= inner_vp.origin.x && sx <= inner_vp.max().x - 24.0 {
+                    let lbl = desc.label(world);
+                    let g = ctx.canvas.shape(
+                        &lbl,
+                        Vec2::new(sx + 3.0, inner_vp.origin.y - band + 3.0),
+                        10.0,
+                    );
+                    push_glyphs(
+                        &g,
+                        Token::TEXT_SECONDARY,
+                        desc.z + 2,
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                }
+            }
+            if out.hit.is_none() {
+                out.hit = Some(HitRegion::new(node, 0, 0, stage));
+            }
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::CurveEditor => {
+            let disabled = ctx.knob_on(3);
+            let state = ctx.canvas.control_state(node, disabled, selected);
+            let preset = ctx.knob(0).round().max(0.0) as usize;
+            let (p1, p2) = match preset {
+                1 => (Vec2::new(0.25, 0.1), Vec2::new(0.25, 1.0)),
+                2 => (Vec2::new(0.0, 0.0), Vec2::new(1.0, 1.0)),
+                3 => (Vec2::new(0.42, 0.0), Vec2::new(1.0, 1.0)),
+                4 => (Vec2::new(0.34, 1.56), Vec2::new(0.64, 1.0)),
+                _ => (Vec2::new(ctx.knob(1), 0.15), Vec2::new(0.25, ctx.knob(2))),
+            };
+            let ce_rect = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x.min(340.0),
+                stage.size.y.min(200.0),
+            );
+            let desc = CurveEditorDesc::new(ce_rect);
+            let curve = CurveEditorState::with_points(p1, p2);
+            let mut out = emit_curve_editor(node, &desc, &curve, state);
+            let css = curve.css();
+            let g = ctx.canvas.shape(
+                &css,
+                Vec2::new(ce_rect.origin.x + 12.0, ce_rect.origin.y + 8.0),
+                11.0,
+            );
+            push_glyphs(
+                &g,
+                Token::TEXT_SECONDARY,
+                desc.z + 3,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::GradientEditor => {
+            let disabled = ctx.knob_on(2);
+            let state = ctx.canvas.control_state(node, disabled, selected);
+            let stop_count = (ctx.knob(0).round() as usize).clamp(2, 4);
+            let mid_offset = ctx.knob(1).clamp(0.15, 0.85);
+
+            let mut grad = GradientEditorState::new();
+            if stop_count >= 3 {
+                grad.add_stop(GradientStop {
+                    offset: mid_offset,
+                    color: Color::from_srgb8(56, 189, 248, 255),
+                });
+            }
+            if stop_count >= 4 {
+                grad.add_stop(GradientStop {
+                    offset: (mid_offset + 0.25).min(0.95),
+                    color: Color::from_srgb8(168, 85, 247, 255),
+                });
+            }
+            let grad_rect = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x.min(360.0),
+                stage.size.y.min(64.0),
+            );
+            let mut out = emit_gradient_editor(node, grad_rect, &grad, state, 100);
+            let summary = format!("OKLCH Gradient · {} stops", grad.stops().len());
+            let g = ctx.canvas.shape(
+                &summary,
+                Vec2::new(grad_rect.origin.x + 8.0, grad_rect.max().y - 16.0),
+                11.0,
+            );
+            push_glyphs(
+                &g,
+                Token::TEXT_SECONDARY,
+                104,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::TimelineTrack => {
+            let disabled = ctx.knob_on(2);
+            let state = ctx.canvas.control_state(node, disabled, selected);
+            let playhead = ctx.knob(0).clamp(0.0, 4.0);
+            let kf_count = (ctx.knob(1).round() as usize).clamp(1, 6);
+            let sample_kfs = [
+                Keyframe {
+                    track: 0,
+                    time: 0.6,
+                },
+                Keyframe {
+                    track: 1,
+                    time: 1.4,
+                },
+                Keyframe {
+                    track: 2,
+                    time: 2.2,
+                },
+                Keyframe {
+                    track: 0,
+                    time: 2.8,
+                },
+                Keyframe {
+                    track: 1,
+                    time: 3.3,
+                },
+                Keyframe {
+                    track: 2,
+                    time: 3.7,
+                },
+            ];
+            let keyframes = sample_kfs[..kf_count].to_vec();
+            let tt_rect = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x,
+                stage.size.y.clamp(88.0, 120.0),
+            );
+            let desc = TimelineTrackDesc::new(tt_rect, playhead, 4.0, keyframes);
+            let pad = 6.0;
+            let lane_h = ((tt_rect.height() - pad * 4.0) / 3.0).max(14.0);
+            let mut glyphs = Vec::new();
+            for (i, name) in ["Transform", "Opacity", "Camera"].iter().enumerate() {
+                let ly = tt_rect.origin.y + pad + i as f32 * (lane_h + pad) + 4.0;
+                glyphs.extend(
+                    ctx.canvas
+                        .shape(name, Vec2::new(tt_rect.origin.x + 12.0, ly), 11.0),
+                );
+            }
+            let out = emit_timeline_track(node, &desc, state, &glyphs);
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::CodeBlock => {
+            let state = ctx.canvas.control_state(node, false, selected);
+            let lang_idx = ctx.knob(0).round().max(0.0) as usize;
+            let show_numbers = ctx.knob_on(1);
+            let copyable = ctx.knob_on(2);
+            let hl_line = ctx.knob(3).round().max(0.0) as usize;
+
+            let (lang, code) = match lang_idx {
+                1 => (
+                    "hlsl",
+                    "float4 main(float2 uv : TEXCOORD0) : SV_Target {\n    return float4(uv, 0.5, 1.0);\n}",
+                ),
+                2 => (
+                    "glsl",
+                    "void main() {\n    fragColor = vec4(vUv, 0.5, 1.0);\n}",
+                ),
+                _ => (
+                    "rust",
+                    "fn main() {\n    let x = 42;\n    println!(\"{x}\");\n}",
+                ),
+            };
+
+            let cb_rect = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x,
+                stage.size.y.clamp(92.0, 140.0),
+            );
+            let mut desc = CodeBlockDesc::new(cb_rect, code, lang);
+            desc.show_numbers = show_numbers;
+            desc.copyable = copyable;
+            if hl_line > 0 {
+                desc.highlight_lines = vec![hl_line];
+            }
+            let mut cb_state = CodeBlockState::new();
+            if clicks > 0 {
+                cb_state.mark_copied(0.1);
+            }
+            let mut out = emit_code_block(node, &desc, &cb_state, &[], state);
+            for (i, line) in code.lines().enumerate() {
+                let text_pos = desc.text_origin(i);
+                if desc.show_numbers {
+                    let num_str = format!("{}", i + 1);
+                    let num_g = ctx.canvas.shape(
+                        &num_str,
+                        Vec2::new(desc.gutter_rect().origin.x + 16.0, text_pos.y),
+                        12.0,
+                    );
+                    push_glyphs(
+                        &num_g,
+                        Token::TEXT_SECONDARY,
+                        desc.z + 2,
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                }
+                let mut x_cursor = text_pos.x;
+                for span in highlight_line(line) {
+                    let seg = &line[span.range.clone()];
+                    if !seg.is_empty() {
+                        let seg_g = ctx.canvas.shape(seg, Vec2::new(x_cursor, text_pos.y), 12.5);
+                        let adv = seg_g
+                            .last()
+                            .map_or(seg.len() as f32 * 7.5, |q| q.rect.max().x - x_cursor);
+                        let leading_ws = seg.len() - seg.trim_start().len();
+                        let trailing_ws = seg.len() - seg.trim_end().len();
+                        x_cursor += adv + (leading_ws + trailing_ws) as f32 * 7.2;
+                        push_glyphs(
+                            &seg_g,
+                            span.token.token(),
+                            desc.z + 2,
+                            &mut out.primitives,
+                            &mut out.payloads,
+                        );
+                    }
+                }
+            }
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::CodeEditor => {
+            let disabled = ctx.knob_on(3);
+            let state = ctx.canvas.control_state(node, disabled, selected);
+            let cursor_line = (ctx.knob(0).round().max(0.0) as usize).min(3);
+            let show_sel = ctx.knob_on(1);
+            let read_only = ctx.knob_on(2);
+
+            let extra = ctx.state.sandbox.get_text(id, "");
+            let source = if extra.is_empty() {
+                "fn render_frame() {\n    submit_commands();\n    present_swapchain();\n}"
+                    .to_owned()
+            } else {
+                format!("fn render_frame() {{\n    // {extra}\n    submit_commands();\n}}")
+            };
+            let mut ed_state = CodeEditorState::new(source);
+            ed_state.cursor_line = cursor_line;
+            ed_state.cursor_col = 4;
+            ed_state.set_read_only(read_only);
+            if show_sel {
+                ed_state.selection = Some(((cursor_line, 4), (cursor_line, 18)));
+            }
+            let ce_rect = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x,
+                stage.size.y.clamp(96.0, 128.0),
+            );
+            let desc = ed_state.to_desc(ce_rect);
+            let mut glyphs = Vec::new();
+            for (idx, line) in desc.lines.iter().take(4).enumerate() {
+                let y = ce_rect.origin.y + 8.0 + idx as f32 * 20.0;
+                glyphs.extend(ctx.canvas.shape(
+                    &format!("{}", idx + 1),
+                    Vec2::new(ce_rect.origin.x + 12.0, y),
+                    12.0,
+                ));
+                glyphs.extend(
+                    ctx.canvas
+                        .shape(line, Vec2::new(ce_rect.origin.x + 44.0, y), 12.5),
+                );
+            }
+            let out = emit_code_editor(node, &desc, state, &glyphs);
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::TerminalView => {
+            let disabled = ctx.knob_on(3);
+            let state = ctx.canvas.control_state(node, disabled, selected);
+            let cursor_line = (ctx.knob(0).round().max(0.0) as usize).min(3);
+            let follow_tail = ctx.knob_on(1);
+            let radius = ctx.knob(2);
+
+            let lines = vec![
+                "$ cargo nextest run --workspace".to_owned(),
+                "PASS [ 0.14s] unbound-widgets::catalog".to_owned(),
+                "PASS [ 0.22s] unbound-gpu::pipeline".to_owned(),
+                "Summary: 142 passed, 0 failed".to_owned(),
+            ];
+            let tv_rect = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x,
+                stage.size.y.clamp(96.0, 128.0),
+            );
+            let mut desc = TerminalViewDesc::new(tv_rect).with_lines(lines.clone());
+            desc.follow_tail = follow_tail;
+            desc.radius = radius;
+            let mut tv_state = TerminalViewState::new();
+            tv_state.cursor_line = cursor_line;
+
+            let mut glyphs = Vec::new();
+            for (idx, line) in lines.iter().enumerate() {
+                let y = tv_rect.origin.y + 8.0 + idx as f32 * 20.0;
+                glyphs.extend(ctx.canvas.shape(
+                    &format!("{}", idx + 1),
+                    Vec2::new(tv_rect.origin.x + 14.0, y),
+                    12.0,
+                ));
+                glyphs.extend(
+                    ctx.canvas
+                        .shape(line, Vec2::new(tv_rect.origin.x + 48.0, y), 12.5),
+                );
+            }
+            let out = emit_terminal_view_with_glyphs(node, &desc, &tv_state, state, &glyphs);
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::Viewport3D => {
+            let disabled = ctx.knob_on(3);
+            let state = ctx.canvas.control_state(node, disabled, selected);
+            let opacity = ctx.knob(0).clamp(0.2, 1.0);
+            let border_w = ctx.knob(1).clamp(0.0, 4.0);
+            let interactive = ctx.knob_on(2);
+
+            let vp_rect = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x.min(340.0),
+                stage.size.y.clamp(110.0, 180.0),
+            );
+            let desc = Viewport3DDesc::new(ViewportId::new(1))
+                .with_size(vp_rect.size)
+                .with_opacity(opacity)
+                .with_border(border_w, Token::OUTLINE)
+                .with_interactive(interactive)
+                .with_alt("3D viewport");
+            let mut out = emit_viewport_3d(node, vp_rect, &desc, state);
+            let label = format!("Viewport3D · {:.0}%", opacity * 100.0);
+            let (g, _) =
+                ctx.canvas
+                    .layout_text(&label, vp_rect, 12.0, AlignX::Center, AlignY::Center);
+            push_glyphs(
+                &g,
+                Token::TEXT_SECONDARY,
+                desc.z + 2,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::SwapChainPanel => {
+            let disabled = ctx.knob_on(1);
+            let state = ctx.canvas.control_state(node, disabled, selected);
+            let backend_idx = ctx.knob(0).round().max(0.0) as usize;
+            let backend_label = match backend_idx {
+                1 => "DX12 SwapChain",
+                2 => "Metal SwapChain",
+                _ => "Vulkan 1.3 SwapChain",
+            };
+            let panel_rect = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x.min(360.0),
+                stage.size.y.clamp(100.0, 160.0),
+            );
+            let desc = SwapChainPanelDesc::new(panel_rect, backend_label);
+            let out = emit_swap_chain_panel_with_shaper(node, &desc, state, |txt, org, sz| {
+                ctx.canvas.shape(txt, org, sz)
+            });
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::InkCanvas => {
+            let disabled = ctx.knob_on(1);
+            let state = ctx.canvas.control_state(node, disabled, selected);
+            let tool_idx = (ctx.knob(0).round().max(0.0) as usize + clicks as usize) % 3;
+            let label = match tool_idx {
+                1 => "Highlighter",
+                2 => "Eraser",
+                _ => "Ink Pen",
+            };
+            let ink_rect = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x.min(360.0),
+                stage.size.y.clamp(100.0, 160.0),
+            );
+            let desc = InkCanvasDesc::new(ink_rect, label).with_active_tool(tool_idx);
+            let out = emit_ink_canvas_with_shaper(node, &desc, state, |txt, org, sz| {
+                ctx.canvas.shape(txt, org, sz)
+            });
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::InkPresenter => {
+            let disabled = ctx.knob_on(1);
+            let state = ctx.canvas.control_state(node, disabled, selected);
+            let stroke_w = ctx.knob(0).clamp(1.0, 8.0);
+            let ink_rect = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x.min(360.0),
+                stage.size.y.clamp(90.0, 150.0),
+            );
+            let desc = InkPresenterDesc::new(ink_rect).with_stroke_width(stroke_w);
+            let out = emit_ink_presenter(node, &desc, state);
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::MetadataControl => {
+            let disabled = ctx.knob_on(1);
+            let state = ctx.canvas.control_state(node, disabled, selected);
+            let sep_idx = ctx.knob(0).round().max(0.0) as usize;
+            let sep = match sep_idx {
+                1 => " | ",
+                2 => " / ",
+                _ => " • ",
+            };
+            let meta_rect = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x.min(320.0),
+                30.0,
+            );
+            let desc = MetadataControlDesc::default_parity(meta_rect).with_separator(sep);
+            let out = emit_metadata_control_with_shaper(node, &desc, state, |txt, org, sz| {
+                ctx.canvas.shape(txt, org, sz)
+            });
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::PipelineVisual => {
+            let disabled = ctx.knob_on(1);
+            let state = ctx.canvas.control_state(node, disabled, selected);
+            let count = (ctx.knob(0).round() as usize).clamp(2, 5);
+            let names = ["Source", "Blur", "Blend", "ToneMap", "Present"];
+            let stages: Vec<PipelineStage> = names[..count]
+                .iter()
+                .map(|&n| PipelineStage::new(n))
+                .collect();
+            let pipe_rect = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x.min(440.0),
+                56.0,
+            );
+            let desc = PipelineVisualDesc::new(pipe_rect, stages);
+            let out = emit_pipeline_visual_with_shaper(node, &desc, state, |txt, org, sz| {
+                ctx.canvas.shape(txt, org, sz)
+            });
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::Magnifier => {
+            let disabled = ctx.knob_on(2);
+            let state = ctx.canvas.control_state(node, disabled, selected);
+            let zoom = ctx.knob(0).clamp(1.0, 16.0);
+            let cells = (ctx.knob(1).round() as usize).clamp(3, 9);
+            let side = stage.size.x.min(stage.size.y).clamp(96.0, 150.0);
+            let mag_rect = Rect::new(stage.origin.x, stage.origin.y, side, side);
+            let desc = MagnifierDesc::new(mag_rect)
+                .with_zoom_factor(zoom)
+                .with_grid_cells(cells)
+                .with_label(format!("{zoom:.1}x"));
+            let out = emit_magnifier_with_shaper(node, &desc, state, |txt, org, sz| {
+                ctx.canvas.shape(txt, org, sz)
+            });
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        _ => return false,
+    }
+
+    true
 }
