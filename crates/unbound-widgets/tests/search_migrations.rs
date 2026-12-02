@@ -339,9 +339,9 @@ fn command_palette_pinyin_shuangpin_ime_guard_recency_and_highlights() {
         text: "guan".to_owned(),
         cursor: Some(4),
     });
-    assert!(state.search.edit.is_composing());
+    assert!(state.search.is_composing());
     let _ = state.reduce_text(TextInputEvent::ImeCancel);
-    assert!(!state.search.edit.is_composing());
+    assert!(!state.search.is_composing());
     assert_eq!(state.query(), "");
 
     // recency 加权排序：多次使用"关闭文件"后，同搜"文件"应排在"打开文件"之前
@@ -421,9 +421,9 @@ fn navigation_view_pinyin_search_and_ime_guard() {
         text: "wangluo".to_owned(),
         cursor: Some(7),
     });
-    assert!(state.search_box.edit.is_composing());
+    assert!(state.search_box.is_composing());
     let _ = state.reduce_search_text(TextInputEvent::ImeCancel);
-    assert!(!state.search_box.edit.is_composing());
+    assert!(!state.search_box.is_composing());
     assert_eq!(state.search_query(), "");
 }
 
