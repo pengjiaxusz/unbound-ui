@@ -7,7 +7,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
-use unbound_math::Rect;
+use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
@@ -17,6 +17,8 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 槽位在其单元格内的内边距。
 pub const SEGMENT_INSET: f32 = 2.0;
+/// 整体发射时的默认标签字号（逻辑像素）。
+const SEGMENT_FONT_SIZE: f32 = 13.0;
 
 /// 分段控件绘制所用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +100,12 @@ impl SegmentedDesc {
             disabled_mask: 0,
             z: 700,
         }
+    }
+
+    /// 与 WinUI 3 WCT `Segmented` 对齐的默认样例描述符（3 项 `["Day", "Week", "Month"]`，默认选中 `0`）。
+    #[must_use]
+    pub fn default_parity(rect: Rect) -> Self {
+        Self::new(rect, &["Day", "Week", "Month"]).with_selected(0)
     }
 
     /// 切换选中的槽位索引。
@@ -350,6 +358,129 @@ pub fn emit_segmented_segment(
     }
 }
 
+/// 整体发射分段单选条图元（不含文本字形塑形），在 24 态下维持恒定图元数。
+#[must_use]
+pub fn emit_segmented(node: u64, desc: &SegmentedDesc, state: ControlState) -> WidgetOutput {
+    emit_segmented_with_shaper(node, desc, state, |_, _, _| Vec::new())
+}
+
+/// 整体发射分段单选条图元，并通过外部字形塑形回调绘制所有槽位标签。
+#[must_use]
+pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
+    node: u64,
+    desc: &SegmentedDesc,
+    state: ControlState,
+    mut shape: F,
+) -> WidgetOutput {
+    let base_z = desc.z;
+    let disabled = state.disabled;
+    let hovered = !disabled && state.phase == PointerPhase::Hovered;
+    let pressed = !disabled && state.phase == PointerPhase::Pressed;
+    let tokens = SegmentedTokens::standard();
+
+    let frame_bg = if disabled {
+        Token::CONTROL_DISABLED_BG
+    } else {
+        tokens.frame
+    };
+    let frame_border = if disabled {
+        Token::CONTROL_DISABLED_BORDER
+    } else if state.selected {
+        Token::PRIMARY
+    } else if hovered || pressed {
+        Token::INPUT_BORDER_HOVER
+    } else {
+        Token::CONTROL_STROKE
+    };
+
+    let count = desc.count();
+    let active_index = desc.selected.min(count.saturating_sub(1));
+    let mut primitives = Vec::with_capacity(2 + count);
+    let mut payloads = Vec::new();
+
+    primitives.push(outlined(
+        desc.rect,
+        4.0,
+        frame_bg,
+        frame_border,
+        1.0,
+        0.0,
+        base_z,
+    ));
+
+    let slot_z = base_z.saturating_add(1);
+    let text_z = base_z.saturating_add(2);
+    for index in 0..count {
+        let seg_rect = desc.segment_rect(index);
+        let is_active = index == active_index;
+        let slot_disabled = disabled || desc.is_disabled(index);
+
+        let (slot_fill, slot_border, border_w) = if is_active {
+            if slot_disabled {
+                (Token::CONTROL_DISABLED_BORDER, Token::NONE, 0.0)
+            } else if pressed {
+                (Token::PRIMARY_PRESSED, Token::PRIMARY_PRESSED, 1.0)
+            } else if hovered {
+                (Token::PRIMARY_HOVER, Token::PRIMARY_HOVER, 1.0)
+            } else {
+                (tokens.selected, tokens.selected_border, 1.0)
+            }
+        } else if !slot_disabled && hovered {
+            (tokens.hover, Token::NONE, 0.0)
+        } else {
+            (Token::NONE, Token::NONE, 0.0)
+        };
+
+        primitives.push(outlined(
+            seg_rect,
+            4.0,
+            slot_fill,
+            slot_border,
+            border_w,
+            0.0,
+            slot_z,
+        ));
+
+        let label_color = if slot_disabled {
+            Token::TEXT_DISABLED
+        } else if is_active {
+            tokens.label_selected
+        } else {
+            tokens.label
+        };
+        if let Some(text) = desc.labels.get(index) {
+            let origin = Vec2::new(
+                seg_rect.origin.x + 8.0,
+                seg_rect.origin.y + (seg_rect.height() - SEGMENT_FONT_SIZE).max(0.0) * 0.5,
+            );
+            let quads = shape(text, origin, SEGMENT_FONT_SIZE);
+            glyphs(&quads, label_color, text_z, &mut primitives, &mut payloads);
+        }
+    }
+
+    primitives.push(focus_ring(
+        desc.rect,
+        4.0,
+        Token::FOCUS_RING,
+        2.0,
+        base_z.saturating_add(4),
+        state.focused && !disabled,
+    ));
+
+    WidgetOutput {
+        primitives,
+        payloads,
+        hit: (!disabled).then(|| {
+            HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
+                .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                .with_cursor(CursorKind::Pointer)
+        }),
+        a11y: Some(A11yNode::new(Role::TabList, "Segmented", desc.rect).disabled(disabled)),
+        focusable: !disabled,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,5 +638,39 @@ mod tests {
         let desc = desc();
         assert!((desc.clone().with_thumb(-1.0).thumb_rect().origin.x - 2.0).abs() < 0.01);
         assert!((desc.clone().with_thumb(9.0).thumb_rect().origin.x - 202.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn default_parity_has_three_time_segments() {
+        let desc = SegmentedDesc::default_parity(Rect::new(0.0, 0.0, 216.0, 34.0));
+        assert_eq!(desc.labels, vec!["Day", "Week", "Month"]);
+        assert_eq!(desc.selected, 0);
+    }
+
+    #[test]
+    fn emit_segmented_primitive_count_is_constant_across_24_states() {
+        let desc = SegmentedDesc::default_parity(Rect::new(0.0, 0.0, 216.0, 34.0));
+        let mut counts = Vec::with_capacity(24);
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let state = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        counts.push(emit_segmented(1, &desc, state).primitives.len());
+                    }
+                }
+            }
+        }
+        assert_eq!(counts.len(), 24);
+        assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
     }
 }

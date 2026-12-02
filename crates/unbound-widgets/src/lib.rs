@@ -324,6 +324,13 @@ define_widget_catalog! {
         headered_tree_view,
         property_sizer,
         content_sizer,
+        color_picker_button,
+        wrap_layout,
+        staggered_layout,
+        layout_transform_control,
+        metadata_control,
+        tabbed_command_bar,
+        rich_suggest_box,
         grid_panel,
         canvas_panel,
         relative_panel,
@@ -550,6 +557,14 @@ define_widget_catalog! {
         HeaderedTreeView => headered_tree_view,
         PropertySizer => property_sizer,
         ContentSizer => content_sizer,
+        ColorPickerButton => color_picker_button,
+        WrapLayout => wrap_layout,
+        StaggeredLayout => staggered_layout,
+        Segmented => segmented,
+        LayoutTransformControl => layout_transform_control,
+        MetadataControl => metadata_control,
+        TabbedCommandBar => tabbed_command_bar,
+        RichSuggestBox => rich_suggest_box,
     ],
 }
 
@@ -649,6 +664,32 @@ pub use switch_presenter::{
 pub use uniform_grid::{
     emit_uniform_grid, emit_uniform_grid_with_shaper, resolve_uniform_grid_dimensions,
     solve_uniform_grid_cells, UniformGridDesc,
+};
+
+pub use color_picker_button::{
+    emit_color_picker_button, emit_color_picker_button_with_shaper, ColorPickerButtonDesc,
+};
+pub use layout_transform_control::{
+    emit_layout_transform_control, emit_layout_transform_control_with_shaper,
+    LayoutTransformControlDesc,
+};
+pub use metadata_control::{
+    emit_metadata_control, emit_metadata_control_with_shaper, MetadataControlDesc, MetadataItem,
+};
+pub use rich_suggest_box::{
+    emit_rich_suggest_box, emit_rich_suggest_box_with_shaper, RichSuggestBoxDesc,
+};
+pub use segmented::{emit_segmented, emit_segmented_with_shaper};
+pub use staggered_layout::{
+    emit_staggered_layout, emit_staggered_layout_with_shaper, solve_staggered_layout,
+    StaggeredLayoutDesc, StaggeredLayoutItem,
+};
+pub use tabbed_command_bar::{
+    emit_tabbed_command_bar, emit_tabbed_command_bar_with_shaper, TabbedCommandBarDesc,
+    TabbedCommandBarTab,
+};
+pub use wrap_layout::{
+    emit_wrap_layout, emit_wrap_layout_with_shaper, solve_wrap_layout_items, WrapLayoutDesc,
 };
 
 pub use markdown_text_block::{

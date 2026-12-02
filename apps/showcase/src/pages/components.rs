@@ -268,7 +268,15 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::HeaderedItemsControl
         | WidgetCatalogId::HeaderedTreeView
         | WidgetCatalogId::PropertySizer
-        | WidgetCatalogId::ContentSizer => KNOBS_VISUAL,
+        | WidgetCatalogId::ContentSizer
+        | WidgetCatalogId::ColorPickerButton
+        | WidgetCatalogId::WrapLayout
+        | WidgetCatalogId::StaggeredLayout
+        | WidgetCatalogId::Segmented
+        | WidgetCatalogId::LayoutTransformControl
+        | WidgetCatalogId::MetadataControl
+        | WidgetCatalogId::TabbedCommandBar
+        | WidgetCatalogId::RichSuggestBox => KNOBS_VISUAL,
 
         WidgetCatalogId::CalendarView => KNOBS_CALENDAR,
     }
@@ -546,6 +554,30 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::ContentSizer => {
             "view.add(ui_key!(\"csizer\"), ContentSizerDesc::default_parity(rect));"
         }
+        WidgetCatalogId::ColorPickerButton => {
+            "view.add(ui_key!(\"cpbtn\"), ColorPickerButtonDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::WrapLayout => {
+            "view.add(ui_key!(\"wlay\"), WrapLayoutDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::StaggeredLayout => {
+            "view.add(ui_key!(\"slay\"), StaggeredLayoutDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::Segmented => {
+            "view.add(ui_key!(\"segm\"), SegmentedDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::LayoutTransformControl => {
+            "view.add(ui_key!(\"ltc\"), LayoutTransformControlDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::MetadataControl => {
+            "view.add(ui_key!(\"meta\"), MetadataControlDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::TabbedCommandBar => {
+            "view.add(ui_key!(\"tcb\"), TabbedCommandBarDesc::default_parity(rect));"
+        }
+        WidgetCatalogId::RichSuggestBox => {
+            "view.add(ui_key!(\"rsb\"), RichSuggestBoxDesc::default_parity(rect));"
+        }
     }
 }
 
@@ -805,6 +837,14 @@ define_showcase_components! {
     HeaderedTreeView => "HeaderedTreeView", "Hierarchical tree view with header.", 200.0,
     PropertySizer => "PropertySizer", "Drag sizer bound to a numeric property.", 200.0,
     ContentSizer => "ContentSizer", "Drag sizer resizing a target sibling element.", 200.0,
+    ColorPickerButton => "ColorPickerButton", "Compact color swatch button opening a palette flyout.", 200.0,
+    WrapLayout => "WrapLayout", "Wrapping ItemsRepeater layout flowing items across lines.", 200.0,
+    StaggeredLayout => "StaggeredLayout", "Masonry layout arranging variable-height cards into columns.", 240.0,
+    Segmented => "Segmented", "Multi-option segmented pill selector for single or multi choice.", 200.0,
+    LayoutTransformControl => "LayoutTransformControl", "Container applying rotate or scale transforms in layout.", 220.0,
+    MetadataControl => "MetadataControl", "Dot-separated key-value metadata strip.", 200.0,
+    TabbedCommandBar => "TabbedCommandBar", "Multi-tabbed Ribbon-style command bar surface.", 220.0,
+    RichSuggestBox => "RichSuggestBox", "Prefix-triggered mention and tag suggestion input box.", 220.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -1004,6 +1044,14 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::HeaderedTreeView => "带标题树视图 (HeaderedTreeView)",
         WidgetCatalogId::PropertySizer => "属性调尺寸条 (PropertySizer)",
         WidgetCatalogId::ContentSizer => "内容调尺寸条 (ContentSizer)",
+        WidgetCatalogId::ColorPickerButton => "取色按钮 (ColorPickerButton)",
+        WidgetCatalogId::WrapLayout => "换行流布局 (WrapLayout)",
+        WidgetCatalogId::StaggeredLayout => "瀑布流布局 (StaggeredLayout)",
+        WidgetCatalogId::Segmented => "分段选择器 (Segmented)",
+        WidgetCatalogId::LayoutTransformControl => "布局变换容器 (LayoutTransformControl)",
+        WidgetCatalogId::MetadataControl => "元数据信息条 (MetadataControl)",
+        WidgetCatalogId::TabbedCommandBar => "多页签命令栏 (TabbedCommandBar)",
+        WidgetCatalogId::RichSuggestBox => "富文本提及框 (RichSuggestBox)",
     }
 }
 
@@ -1214,6 +1262,14 @@ pub const fn component_description_localized(
         WidgetCatalogId::HeaderedTreeView => "自带顶部标题栏的社区层级树形视图。",
         WidgetCatalogId::PropertySizer => "通过拖拽直接调节绑定数值属性的社区调尺寸手柄。",
         WidgetCatalogId::ContentSizer => "附着目标容器边缘并拖拽缩放尺寸的社区手柄。",
+        WidgetCatalogId::ColorPickerButton => "带色块预览与弹出调色板的紧凑社区取色按钮。",
+        WidgetCatalogId::WrapLayout => "按行或列自动换行的社区流式条目布局容器。",
+        WidgetCatalogId::StaggeredLayout => "将不等高卡片均衡排布到多列的社区瀑布流布局。",
+        WidgetCatalogId::Segmented => "支持单选或多选模式的社区分段胶囊选择器。",
+        WidgetCatalogId::LayoutTransformControl => "在布局测量阶段应用旋转或缩放变换的社区容器。",
+        WidgetCatalogId::MetadataControl => "以圆点分隔展示紧凑元数据条目的社区信息条。",
+        WidgetCatalogId::TabbedCommandBar => "提供轻量 Ribbon 风格多页签动作区的社区命令栏。",
+        WidgetCatalogId::RichSuggestBox => "支持前缀触发提及与内联标签建议的社区输入框。",
     }
 }
 
@@ -1418,6 +1474,14 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::HeaderedTreeView => "带标题 树 视图 headered tree view",
         WidgetCatalogId::PropertySizer => "属性 调尺寸 分隔 property sizer",
         WidgetCatalogId::ContentSizer => "内容 调尺寸 分隔 content sizer",
+        WidgetCatalogId::ColorPickerButton => "取色 按钮 调色板 color picker button",
+        WidgetCatalogId::WrapLayout => "换行 流式 布局 wrap layout",
+        WidgetCatalogId::StaggeredLayout => "瀑布流 多列 布局 staggered layout masonry",
+        WidgetCatalogId::Segmented => "分段 选择器 胶囊 segmented pill",
+        WidgetCatalogId::LayoutTransformControl => "布局 变换 旋转 缩放 layout transform control",
+        WidgetCatalogId::MetadataControl => "元数据 信息条 分隔符 metadata control",
+        WidgetCatalogId::TabbedCommandBar => "多页签 命令栏 ribbon tabbed command bar",
+        WidgetCatalogId::RichSuggestBox => "提及 建议 标签 输入框 rich suggest box",
     }
 }
 
