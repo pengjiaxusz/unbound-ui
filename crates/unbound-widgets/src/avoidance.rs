@@ -502,10 +502,7 @@ fn fits_inside_safe_area(rect: Rect, safe: Rect) -> bool {
     let max = rect.max();
     let smin = safe.min();
     let smax = safe.max();
-    min.x >= smin.x - EPS
-        && min.y >= smin.y - EPS
-        && max.x <= smax.x + EPS
-        && max.y <= smax.y + EPS
+    min.x >= smin.x - EPS && min.y >= smin.y - EPS && max.x <= smax.x + EPS && max.y <= smax.y + EPS
 }
 
 fn overlap_area(a: Rect, b: Rect) -> f32 {
@@ -534,10 +531,7 @@ fn has_any_conflict(rect: Rect, gap: f32, placed: &[(Rect, f32)]) -> bool {
 }
 
 fn total_overlap_area(rect: Rect, placed: &[(Rect, f32)]) -> f32 {
-    placed
-        .iter()
-        .map(|&(obs, _)| overlap_area(rect, obs))
-        .sum()
+    placed.iter().map(|&(obs, _)| overlap_area(rect, obs)).sum()
 }
 
 fn distance_sq(a: Rect, b: Rect) -> f32 {
@@ -797,7 +791,12 @@ mod tests {
         let desired = Rect::new(460.0, 730.0, 360.0, 52.0);
         let base_sol = LayeredAvoidanceSolver::solve(
             &cfg,
-            &[AvoidanceItem::movable(2, AvoidanceLayerId::CHROME, 50, desired)],
+            &[AvoidanceItem::movable(
+                2,
+                AvoidanceLayerId::CHROME,
+                50,
+                desired,
+            )],
         );
         let shifted_sol = LayeredAvoidanceSolver::solve(
             &cfg,
