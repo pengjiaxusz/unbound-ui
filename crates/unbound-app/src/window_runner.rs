@@ -2961,6 +2961,26 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         self.sync_theme(window);
         self.sync_appearance(window);
 
+        let mut wait_device_lost = false;
+        let mut wait_failed = false;
+        if let Some(renderer) = &mut self.renderer {
+            if let Err(error) = renderer.wait_for_previous_frame() {
+                eprintln!("[unbound-app] Waiting for the previous frame failed: {error:?}");
+                self.frame_dropped = true;
+                wait_failed = true;
+                if is_device_lost(&error) {
+                    wait_device_lost = true;
+                }
+            }
+        }
+        if wait_device_lost {
+            self.recover_gpu(window);
+            return Flow::Continue;
+        }
+        if wait_failed {
+            return Flow::Continue;
+        }
+
         self.process_external_texture_ops(report.external_texture_ops, window);
         self.process_video_surface_ops(report.video_surface_ops, window);
         let blur_backfilled = self.process_texture_blurs(&report.texture_blurs, window);
@@ -2975,12 +2995,6 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             }
 
             if let Some(swapchain) = &mut self.swapchain {
-                if let Err(error) = renderer.wait_for_previous_frame() {
-                    eprintln!("[unbound-app] Waiting for the previous frame failed: {error:?}");
-                    self.frame_dropped = true;
-                    return Flow::Continue;
-                }
-
                 match swapchain.acquire_outcome(1_000_000_000) {
                     Ok(AcquireOutcome::Ready { image, suboptimal }) => {
                         if suboptimal {
