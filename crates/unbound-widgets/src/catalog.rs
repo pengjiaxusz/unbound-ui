@@ -4881,6 +4881,69 @@ where
             let desc = crate::tile_control::TileControlDesc::default_parity(rect);
             crate::tile_control::emit_tile_control_with_shaper(node, &desc, state, &mut shape)
         }
+        WidgetCatalogId::Growl => {
+            let desc = crate::growl::GrowlDesc::default_parity(rect);
+            crate::growl::emit_growl_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::Shield => {
+            let desc = crate::shield::ShieldDesc::default_parity(rect);
+            crate::shield::emit_shield_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::StepBarWizard => {
+            let desc = crate::step_bar_wizard::StepBarWizardDesc::default_parity(rect);
+            crate::step_bar_wizard::emit_step_bar_wizard_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::CheckBoxWithDescription => {
+            use crate::checkbox_with_description::{
+                emit_checkbox_with_description_with_shaper, CheckBoxWithDescriptionDesc,
+            };
+            let desc = CheckBoxWithDescriptionDesc::default_parity(rect);
+            emit_checkbox_with_description_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::FlipSide => {
+            let desc = crate::flip_side::FlipSideDesc::default_parity(rect);
+            crate::flip_side::emit_flip_side_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::AnalogClock => {
+            let desc = crate::analog_clock::AnalogClockDesc::default_parity(rect);
+            crate::analog_clock::emit_analog_clock_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::Magnifier => {
+            let desc = crate::magnifier::MagnifierDesc::default_parity(rect);
+            crate::magnifier::emit_magnifier_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::ExcelColumnFilterTable => {
+            use crate::excel_column_filter_table::{
+                emit_excel_column_filter_table_with_shaper, ExcelColumnFilterTableDesc,
+            };
+            let desc = ExcelColumnFilterTableDesc::default_parity(rect);
+            emit_excel_column_filter_table_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::SplashScreen => {
+            let desc = crate::splash_screen::SplashScreenDesc::default_parity(rect);
+            crate::splash_screen::emit_splash_screen_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::ExpressionNumberBox => {
+            use crate::expression_number_box::{
+                emit_expression_number_box_with_shaper, ExpressionNumberBoxDesc,
+            };
+            let desc = ExpressionNumberBoxDesc::default_parity(rect);
+            emit_expression_number_box_with_shaper(node, &desc, state, &mut shape)
+        }
+        WidgetCatalogId::LiveChartsSuite => {
+            let desc = crate::livecharts_suite::LiveChartsSuiteDesc::default_parity(rect);
+            crate::livecharts_suite::emit_livecharts_suite_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
+        WidgetCatalogId::ShortcutKeyVisual => {
+            let desc = crate::shortcut_key_visual::ShortcutKeyVisualDesc::default_parity(rect);
+            crate::shortcut_key_visual::emit_shortcut_key_visual_with_shaper(
+                node, &desc, state, &mut shape,
+            )
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));

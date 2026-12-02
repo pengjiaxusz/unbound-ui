@@ -532,7 +532,7 @@ impl ControlCategory {
 pub const BASELINE_COUNT: usize = 110;
 
 /// 社区生态对齐控件总数（含 Windows Community Toolkit 与开源社区组件）。
-pub const COMMUNITY_COUNT: usize = 60;
+pub const COMMUNITY_COUNT: usize = 72;
 
 /// Unbound 自有独有控件总数。
 pub const EXCLUSIVE_COUNT: usize = 45;
@@ -541,13 +541,13 @@ pub const EXCLUSIVE_COUNT: usize = 45;
 pub const REFERENCE_BACKED_COUNT: usize = 139;
 
 /// 停留在 UWP 7.x 或无原生 WinUI 3 对应包的社区控件总数（`BladeView`、`OrbitView`）。
-pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 19;
+pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 30;
 
 /// 行级或内部合成原语控件总数（`RichTextLine`）。
 pub const INTERNAL_PRIMITIVE_COUNT: usize = 5;
 
 /// 依赖外部进程、硬件流或顶层 OS 窗口宿主的控件总数（ADR-0058）。
-pub const HOST_OR_HARDWARE_DEPENDENT_COUNT: usize = 7;
+pub const HOST_OR_HARDWARE_DEPENDENT_COUNT: usize = 8;
 
 /// Unbound 自有独有控件的 Parity 边界总数（与 `EXCLUSIVE_COUNT` 一致）。
 pub const EXCLUSIVE_NATIVE_COUNT: usize = 45;
@@ -582,7 +582,9 @@ impl WidgetCatalogId {
             | Self::ColorPickerButton
             | Self::Segmented
             | Self::Eyedropper
-            | Self::TokenView => ControlCategory::BasicInput,
+            | Self::TokenView
+            | Self::CheckBoxWithDescription
+            | Self::ShortcutKeyVisual => ControlCategory::BasicInput,
             Self::TextBox
             | Self::TextBoxMultiline
             | Self::PasswordBox
@@ -606,12 +608,14 @@ impl WidgetCatalogId {
             | Self::RichTextBlockOverflow
             | Self::MarkdownTextBlock
             | Self::RichSuggestBox
-            | Self::HeaderedTextBlock => ControlCategory::TextAndForm,
+            | Self::HeaderedTextBlock
+            | Self::ExpressionNumberBox => ControlCategory::TextAndForm,
             Self::DatePicker
             | Self::CalendarDatePicker
             | Self::CalendarView
             | Self::DateRangePicker
-            | Self::TimePicker => ControlCategory::DateAndTime,
+            | Self::TimePicker
+            | Self::AnalogClock => ControlCategory::DateAndTime,
             Self::ListView
             | Self::GridView
             | Self::ListBox
@@ -637,7 +641,9 @@ impl WidgetCatalogId {
             | Self::HeaderedTreeView
             | Self::StaggeredLayout
             | Self::DataTablePanel
-            | Self::AdaptiveGridView => ControlCategory::CollectionsAndData,
+            | Self::AdaptiveGridView
+            | Self::ExcelColumnFilterTable
+            | Self::LiveChartsSuite => ControlCategory::CollectionsAndData,
             Self::Containers
             | Self::StackPanel
             | Self::Wrap
@@ -672,6 +678,7 @@ impl WidgetCatalogId {
             | Self::DockLayout
             | Self::UniformGridLayout
             | Self::CanvasView
+            | Self::FlipSide
             | Self::SettingsCard
             | Self::AspectRatioBox
             | Self::Divider
@@ -687,7 +694,8 @@ impl WidgetCatalogId {
             | Self::PipsPager
             | Self::AddressBar
             | Self::Frame
-            | Self::TitleBar => ControlCategory::Navigation,
+            | Self::TitleBar
+            | Self::StepBarWizard => ControlCategory::Navigation,
             Self::MenuBar
             | Self::MenuFlyout
             | Self::ContextMenu
@@ -717,7 +725,9 @@ impl WidgetCatalogId {
             | Self::Overlay
             | Self::Popup
             | Self::StackedNotificationsBehavior
-            | Self::TransitionHelper => ControlCategory::DialogsAndOverlays,
+            | Self::TransitionHelper
+            | Self::Growl
+            | Self::SplashScreen => ControlCategory::DialogsAndOverlays,
             Self::ProgressBar
             | Self::ProgressRing
             | Self::LoadingOverlay
@@ -755,7 +765,8 @@ impl WidgetCatalogId {
             | Self::RivePlayer
             | Self::MarqueeText
             | Self::ImageEx
-            | Self::TileControl => ControlCategory::StatusMediaAndScrolling,
+            | Self::TileControl
+            | Self::Shield => ControlCategory::StatusMediaAndScrolling,
             Self::NodeGraph
             | Self::CanvasToolbar
             | Self::Minimap
@@ -772,7 +783,8 @@ impl WidgetCatalogId {
             | Self::InkCanvas
             | Self::InkPresenter
             | Self::MetadataControl
-            | Self::PipelineVisual => ControlCategory::CanvasGraphAndDevTools,
+            | Self::PipelineVisual
+            | Self::Magnifier => ControlCategory::CanvasGraphAndDevTools,
         }
     }
 
@@ -1037,7 +1049,19 @@ impl WidgetCatalogId {
             | Self::CanvasView
             | Self::TokenView
             | Self::ImageEx
-            | Self::TileControl => WidgetCapabilities::NONE,
+            | Self::TileControl
+            | Self::Growl
+            | Self::Shield
+            | Self::StepBarWizard
+            | Self::CheckBoxWithDescription
+            | Self::FlipSide
+            | Self::AnalogClock
+            | Self::Magnifier
+            | Self::ExcelColumnFilterTable
+            | Self::SplashScreen
+            | Self::ExpressionNumberBox
+            | Self::LiveChartsSuite
+            | Self::ShortcutKeyVisual => WidgetCapabilities::NONE,
         }
     }
 
@@ -1113,7 +1137,19 @@ impl WidgetCatalogId {
             | Self::CanvasView
             | Self::TokenView
             | Self::ImageEx
-            | Self::TileControl => ControlClass::Community,
+            | Self::TileControl
+            | Self::Growl
+            | Self::Shield
+            | Self::StepBarWizard
+            | Self::CheckBoxWithDescription
+            | Self::FlipSide
+            | Self::AnalogClock
+            | Self::Magnifier
+            | Self::ExcelColumnFilterTable
+            | Self::SplashScreen
+            | Self::ExpressionNumberBox
+            | Self::LiveChartsSuite
+            | Self::ShortcutKeyVisual => ControlClass::Community,
 
             // Unbound 自有独有控件。
             Self::NodeGraph
@@ -1280,10 +1316,23 @@ impl WidgetCatalogId {
     #[must_use]
     #[deny(unreachable_patterns)]
     pub const fn origin(self) -> ControlOrigin {
-        match self.class() {
-            ControlClass::Baseline => ControlOrigin::WinUi3Official,
-            ControlClass::Community => ControlOrigin::WindowsCommunityToolkit,
-            ControlClass::Exclusive => ControlOrigin::UnboundNative,
+        match self {
+            Self::Growl
+            | Self::Shield
+            | Self::StepBarWizard
+            | Self::CheckBoxWithDescription
+            | Self::FlipSide
+            | Self::AnalogClock
+            | Self::Magnifier => ControlOrigin::DevWinUI,
+            Self::ExcelColumnFilterTable => ControlOrigin::WinUITableView,
+            Self::SplashScreen | Self::ExpressionNumberBox => ControlOrigin::WinUIEx,
+            Self::LiveChartsSuite => ControlOrigin::LiveCharts2,
+            Self::ShortcutKeyVisual => ControlOrigin::PowerToys,
+            _ => match self.class() {
+                ControlClass::Baseline => ControlOrigin::WinUi3Official,
+                ControlClass::Community => ControlOrigin::WindowsCommunityToolkit,
+                ControlClass::Exclusive => ControlOrigin::UnboundNative,
+            },
         }
     }
 
@@ -1324,14 +1373,26 @@ impl WidgetCatalogId {
             | Self::CanvasView
             | Self::TokenView
             | Self::ImageEx
-            | Self::TileControl => ParityCoverage::NoUpstreamWinUi3Package,
+            | Self::TileControl
+            | Self::Growl
+            | Self::Shield
+            | Self::StepBarWizard
+            | Self::CheckBoxWithDescription
+            | Self::FlipSide
+            | Self::AnalogClock
+            | Self::Magnifier
+            | Self::ExcelColumnFilterTable
+            | Self::ExpressionNumberBox
+            | Self::LiveChartsSuite
+            | Self::ShortcutKeyVisual => ParityCoverage::NoUpstreamWinUi3Package,
             Self::WebView2
             | Self::CaptureElement
             | Self::SwapChainPanel
             | Self::AppWindow
             | Self::MapControl
             | Self::CameraPreview
-            | Self::RivePlayer => ParityCoverage::HostOrHardwareDependent,
+            | Self::RivePlayer
+            | Self::SplashScreen => ParityCoverage::HostOrHardwareDependent,
 
             // 3. Unbound 自有独有控件（45 项）。
             Self::NodeGraph
@@ -1739,6 +1800,18 @@ impl WidgetCatalogId {
             Self::TokenView => "TokenView",
             Self::ImageEx => "ImageEx",
             Self::TileControl => "TileControl",
+            Self::Growl => "Growl",
+            Self::Shield => "Shield",
+            Self::StepBarWizard => "StepBar / MorphingWizard",
+            Self::CheckBoxWithDescription => "CheckBoxWithDescription",
+            Self::FlipSide => "FlipSide",
+            Self::AnalogClock => "AnalogClock",
+            Self::Magnifier => "Magnifier",
+            Self::ExcelColumnFilterTable => "ExcelColumnFilterTable",
+            Self::SplashScreen => "SplashScreen",
+            Self::ExpressionNumberBox => "ExpressionNumberBox",
+            Self::LiveChartsSuite => "Cartesian / Polar / Pie Chart Suite",
+            Self::ShortcutKeyVisual => "ShortcutControl / KeyVisual",
         }
     }
 
@@ -1916,110 +1989,10 @@ impl ControlRoadmap {
     /// T2 梯队规划数量（Windows Community Toolkit 38 项）。
     pub const T2_COUNT: usize = 0;
     /// T3 梯队规划数量（开源社区标杆 12 项）。
-    pub const T3_COUNT: usize = 12;
+    pub const T3_COUNT: usize = 0;
 
     /// 全量 90 项生态规划条目（T1 40 + T2 38 + T3 12）。
-    pub const ALL: &'static [ControlRoadmapEntry] = &[
-        // T1 · Microsoft WinUI 3 官方未覆盖 / 扩展控件（40 项）
-        // T2 · Windows Community Toolkit 8.x & Labs（38 项）
-        // T3 · 主流开源社区项目标杆控件（12 项）
-        ControlRoadmapEntry {
-            id: "growl",
-            canonical_name: "Growl",
-            origin: ControlOrigin::DevWinUI,
-            category: ControlCategory::DialogsAndOverlays,
-            tier: RoadmapTier::T3,
-            summary: "Stackable corner notification cards with auto-dismiss timers and inline actions.",
-        },
-        ControlRoadmapEntry {
-            id: "shield",
-            canonical_name: "Shield",
-            origin: ControlOrigin::DevWinUI,
-            category: ControlCategory::StatusMediaAndScrolling,
-            tier: RoadmapTier::T3,
-            summary: "Two-segment Shields.io-style status badge with label and semantic value.",
-        },
-        ControlRoadmapEntry {
-            id: "step-bar-wizard",
-            canonical_name: "StepBar / MorphingWizard",
-            origin: ControlOrigin::DevWinUI,
-            category: ControlCategory::Navigation,
-            tier: RoadmapTier::T3,
-            summary: "Horizontal or vertical step indicator paired with animated multi-step wizard container.",
-        },
-        ControlRoadmapEntry {
-            id: "checkbox-with-description",
-            canonical_name: "CheckBoxWithDescription",
-            origin: ControlOrigin::DevWinUI,
-            category: ControlCategory::BasicInput,
-            tier: RoadmapTier::T3,
-            summary: "CheckBox pairing primary label with secondary descriptive text for settings pages.",
-        },
-        ControlRoadmapEntry {
-            id: "flip-side",
-            canonical_name: "FlipSide",
-            origin: ControlOrigin::DevWinUI,
-            category: ControlCategory::LayoutAndContainers,
-            tier: RoadmapTier::T3,
-            summary: "Two-sided card container with smooth front-to-back 3D flip transition.",
-        },
-        ControlRoadmapEntry {
-            id: "analog-clock",
-            canonical_name: "AnalogClock",
-            origin: ControlOrigin::DevWinUI,
-            category: ControlCategory::DateAndTime,
-            tier: RoadmapTier::T3,
-            summary: "Fluent-styled analog clock face with hour, minute, and second hands.",
-        },
-        ControlRoadmapEntry {
-            id: "magnifier",
-            canonical_name: "Magnifier",
-            origin: ControlOrigin::DevWinUI,
-            category: ControlCategory::CanvasGraphAndDevTools,
-            tier: RoadmapTier::T3,
-            summary: "Local pixel zoom loupe inspector for design and debugging workflows.",
-        },
-        ControlRoadmapEntry {
-            id: "excel-column-filter-table",
-            canonical_name: "ExcelColumnFilterTable",
-            origin: ControlOrigin::WinUITableView,
-            category: ControlCategory::CollectionsAndData,
-            tier: RoadmapTier::T3,
-            summary: "Data table with Excel-like column header multi-select filters, tri-state sort, and export.",
-        },
-        ControlRoadmapEntry {
-            id: "splash-screen",
-            canonical_name: "SplashScreen",
-            origin: ControlOrigin::WinUIEx,
-            category: ControlCategory::DialogsAndOverlays,
-            tier: RoadmapTier::T3,
-            summary: "Smooth startup splash window host transitioning into the main application shell.",
-        },
-        ControlRoadmapEntry {
-            id: "expression-number-box",
-            canonical_name: "ExpressionNumberBox",
-            origin: ControlOrigin::WinUIEx,
-            category: ControlCategory::TextAndForm,
-            tier: RoadmapTier::T3,
-            summary: "Enhanced numeric input evaluating inline arithmetic expressions with typed bounds.",
-        },
-        ControlRoadmapEntry {
-            id: "livecharts-suite",
-            canonical_name: "Cartesian / Polar / Pie Chart Suite",
-            origin: ControlOrigin::LiveCharts2,
-            category: ControlCategory::CollectionsAndData,
-            tier: RoadmapTier::T3,
-            summary: "Area, scatter, pie, donut, and radar chart suite with interactive crosshair tooltips.",
-        },
-        ControlRoadmapEntry {
-            id: "shortcut-control-key-visual",
-            canonical_name: "ShortcutControl / KeyVisual",
-            origin: ControlOrigin::PowerToys,
-            category: ControlCategory::BasicInput,
-            tier: RoadmapTier::T3,
-            summary: "Win11 PowerToys-style keycap visual display distinct from recording HotkeyInput.",
-        },
-    ];
+    pub const ALL: &'static [ControlRoadmapEntry] = &[];
 
     /// 规划条目总数（当前为 90 项）。
     pub const COUNT: usize = Self::ALL.len();
@@ -2097,12 +2070,17 @@ mod tests {
     #[test]
     fn orthogonal_provenance_metadata_partitions_all_catalog_variants() {
         let winui = WidgetCatalogId::ids_in_origin(ControlOrigin::WinUi3Official).count();
-        let wct = WidgetCatalogId::ids_in_origin(ControlOrigin::WindowsCommunityToolkit).count();
+        let community: usize = ControlOrigin::ALL
+            .iter()
+            .copied()
+            .filter(|origin| origin.default_class() == ControlClass::Community)
+            .map(|origin| WidgetCatalogId::ids_in_origin(origin).count())
+            .sum();
         let unbound = WidgetCatalogId::ids_in_origin(ControlOrigin::UnboundNative).count();
         assert_eq!(winui, BASELINE_COUNT);
-        assert_eq!(wct, COMMUNITY_COUNT);
+        assert_eq!(community, COMMUNITY_COUNT);
         assert_eq!(unbound, EXCLUSIVE_COUNT);
-        assert_eq!(winui + wct + unbound, WidgetCatalogId::COUNT);
+        assert_eq!(winui + community + unbound, WidgetCatalogId::COUNT);
 
         for &id in WidgetCatalogId::ALL {
             assert_eq!(id.status(), ControlStatus::Implemented);
@@ -2150,7 +2128,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 215);
+        assert_eq!(WidgetCatalogId::COUNT, 227);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,
@@ -2224,7 +2202,7 @@ mod tests {
     fn roadmap_contains_all_entries_across_t1_t2_t3() {
         use std::collections::BTreeSet;
 
-        assert_eq!(ControlRoadmap::COUNT, 12);
+        assert_eq!(ControlRoadmap::COUNT, 0);
         assert_eq!(
             ControlRoadmap::by_tier(RoadmapTier::T1).count(),
             ControlRoadmap::T1_COUNT
