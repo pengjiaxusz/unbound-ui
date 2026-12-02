@@ -74,8 +74,11 @@ pub use clipboard::{
     MemoryClipboard, SystemClipboard, GNOME_COPIED_FILES_MIME, MAX_CLIPBOARD_BYTES,
 };
 pub use custom_cursor::{
-    lookup_custom_cursor_bitmap, register_custom_cursor, unregister_custom_cursor,
-    CustomCursorBitmap, CustomCursorRegistry, MAX_CUSTOM_CURSORS, MAX_CUSTOM_CURSOR_SIZE,
+    is_custom_cursor_pinned, lookup_custom_cursor_bitmap, pin_custom_cursor,
+    rasterize_rotated_cursor_bitmap, register_custom_cursor, register_pinned_custom_cursor,
+    unpin_custom_cursor, unregister_custom_cursor, CustomCursorBitmap, CustomCursorRegistry,
+    QuantizedRotatedCursorCache, DEFAULT_ROTATED_CURSOR_LOGICAL_SIZE, MAX_CUSTOM_CURSORS,
+    MAX_CUSTOM_CURSOR_SIZE, ROTATED_CURSOR_ANGLE_BUCKETS,
 };
 pub use dialogs::{
     open_file, open_file_async, open_files, pick_folder, pick_folder_async, save_file,
@@ -169,7 +172,9 @@ pub use tray::{
     TrayMenuRequestId, TrayMenuTracker, TrayNotificationSeverity, TrayRgbaFrame, TrayStatus,
     TrayThemeMode, TrayWaker, DEFAULT_CUSTOM_MENU_TIMEOUT_MS, DEFAULT_HEARTBEAT_TIMEOUT_MS,
 };
-pub use unbound_input::CustomCursorId;
+pub use unbound_input::{
+    quantize_cursor_angle_5deg, quantize_cursor_dpr, CustomCursorId, RotatedCursorKind,
+};
 pub use wayland_logic::{
     compute_wayland_ime_cursor_rect, compute_wayland_popup_placement, csd_resize_direction_at,
     cursor_for_resize_direction, primary_output_metrics, set_primary_output_metrics,

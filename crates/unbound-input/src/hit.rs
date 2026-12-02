@@ -16,7 +16,7 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
-use unbound_math::{Rect, Vec2};
+use unbound_math::{Affine2, Rect, Vec2};
 use unbound_vector::{hit_quad, QuadSegment};
 
 use crate::cursor::CursorKind;
@@ -78,6 +78,18 @@ pub enum Shape {
     Rect,
     /// 带四角独立圆角半径（`TL, TR, BR, BL`）的矩形。
     Rounded { radii: [f32; 4] },
+    /// 有向包围盒（OBB / 带仿射变换的矩形）。
+    ///
+    /// 精测阶段通过 `transform` 的逆矩阵将待测点映射回 `local_rect` 局部空间进行精确判定，
+    /// 确保旋转后的外接膨胀 AABB 角落不会被误命中，同时原生兼容缩放与单轴/双轴镜像。
+    ///
+    /// 配合 [`HitRegion`] 使用时，`HitRegion::bounds` 应设置为变换后的外接 AABB
+    /// （`transform.transform_rect_bounds(&local_rect)`），推荐直接通过
+    /// [`HitRegion::with_obb`] 或 [`HitRegion::with_rotated_rect`] 构造以保持二者同步。
+    Obb {
+        local_rect: Rect,
+        transform: Affine2,
+    },
     /// 闭合多边形，采用奇偶填充规则。
     ///
     /// 顶点坐标与区域的 `bounds` 处于同一坐标系。
@@ -89,11 +101,46 @@ pub enum Shape {
 }
 
 impl Shape {
+    /// 构造由局部矩形与 2D 仿射变换定义的原生 OBB 命中形状。
+    #[must_use]
+    pub const fn obb(local_rect: Rect, transform: Affine2) -> Self {
+        Self::Obb {
+            local_rect,
+            transform,
+        }
+    }
+
+    /// 构造绕 `local_rect.center()` 顺时针旋转 `rotation` 弧度的 OBB 命中形状。
+    #[must_use]
+    pub fn rotated_rect(local_rect: Rect, rotation: f32) -> Self {
+        let angle = if rotation.is_finite() { rotation } else { 0.0 };
+        Self::Obb {
+            local_rect,
+            transform: Affine2::around(local_rect.center(), Vec2::ONE, angle, Vec2::ZERO),
+        }
+    }
+
+    /// 构造以 `center` 为中心、`half_extents` 为半长并顺时针旋转 `rotation` 弧度的 OBB 命中形状。
+    #[must_use]
+    pub fn obb_from_center(center: Vec2, half_extents: Vec2, rotation: f32) -> Self {
+        let local_rect = Rect::new(
+            center.x - half_extents.x,
+            center.y - half_extents.y,
+            half_extents.x * 2.0,
+            half_extents.y * 2.0,
+        );
+        Self::rotated_rect(local_rect, rotation)
+    }
+
     #[must_use]
     pub fn contains(&self, bounds: Rect, point: Vec2) -> bool {
         match self {
             Self::Rect => bounds.contains_point(point),
             Self::Rounded { radii } => rounded_rect_sdf(bounds, *radii, point) <= 0.0,
+            Self::Obb {
+                local_rect,
+                transform,
+            } => point_in_obb(*local_rect, *transform, point),
             Self::Polygon(points) => point_in_polygon(points, point),
             Self::Bezier { quad, half_width } => {
                 bounds.inflate(*half_width).contains_point(point)
@@ -159,6 +206,26 @@ impl HitRegion {
     pub fn with_shape(mut self, shape: Shape) -> Self {
         self.shape = shape;
         self
+    }
+
+    /// 将命中形状设为原生 OBB，并同步更新粗筛 `bounds` 为变换后的紧致外接 AABB。
+    #[must_use]
+    pub fn with_obb(mut self, local_rect: Rect, transform: Affine2) -> Self {
+        self.bounds = transform.transform_rect_bounds(&local_rect);
+        self.shape = Shape::Obb {
+            local_rect,
+            transform,
+        };
+        self
+    }
+
+    /// 将命中形状设为绕 `local_rect.center()` 顺时针旋转 `rotation` 弧度的 OBB，
+    /// 并同步更新粗筛 `bounds` 为旋转后的紧致外接 AABB。
+    #[must_use]
+    pub fn with_rotated_rect(self, local_rect: Rect, rotation: f32) -> Self {
+        let angle = if rotation.is_finite() { rotation } else { 0.0 };
+        let transform = Affine2::around(local_rect.center(), Vec2::ONE, angle, Vec2::ZERO);
+        self.with_obb(local_rect, transform)
     }
 
     #[must_use]
@@ -229,6 +296,48 @@ pub fn rounded_rect_sdf(bounds: Rect, radii: [f32; 4], point: Vec2) -> f32 {
     let outside = Vec2::new(q.x.max(0.0), q.y.max(0.0)).length();
     let inside = q.x.max(q.y).min(0.0);
     outside + inside - radius
+}
+
+/// 精确判定 `point` 是否落在由 `(local_rect, transform)` 定义的有向包围盒（OBB）内。
+///
+/// 通过求取 `transform` 的逆矩阵将待测点映射回 `local_rect` 局部坐标系：
+/// 旋转后的外接膨胀 AABB 角落会被精确剔除，且原生支持缩放与单轴/双轴镜像。
+/// 若矩形为空、矩阵奇异（不可逆）或存在非有限浮点值，直接返回 `false`。
+#[must_use]
+pub fn point_in_obb(local_rect: Rect, transform: Affine2, point: Vec2) -> bool {
+    if !point.is_finite()
+        || !local_rect.is_finite()
+        || !transform.is_finite()
+        || local_rect.is_empty()
+    {
+        return false;
+    }
+    let Some(inv) = transform.inverse() else {
+        return false;
+    };
+    local_rect.contains_point(inv.apply(point))
+}
+
+/// 精确判定 `point` 是否落在绕 `local_rect.center()` 顺时针旋转 `rotation` 弧度的矩形内。
+#[must_use]
+pub fn point_in_rotated_rect(local_rect: Rect, rotation: f32, point: Vec2) -> bool {
+    if !point.is_finite()
+        || !local_rect.is_finite()
+        || !rotation.is_finite()
+        || local_rect.is_empty()
+    {
+        return false;
+    }
+    let center = local_rect.center();
+    let half = local_rect.size * 0.5;
+    let delta = point - center;
+    let local = if rotation.abs() < 1e-6 {
+        delta
+    } else {
+        let (sin, cos) = (-rotation).sin_cos();
+        delta.rotate(cos, sin)
+    };
+    local.x.abs() <= half.x && local.y.abs() <= half.y
 }
 
 /// 奇偶规则点在多边形内判定。
@@ -546,5 +655,48 @@ mod tests {
             rounded_rect_sdf(rect(0.0, 0.0, f32::NAN, 1.0), [0.0; 4], Vec2::ZERO),
             f32::INFINITY
         );
+    }
+
+    #[test]
+    fn rotated_obb_rejects_inflated_aabb_corners() {
+        let local = rect(0.0, 0.0, 100.0, 100.0);
+        let angle = core::f32::consts::FRAC_PI_4;
+        let region = HitRegion::new(1, 0, 0, local).with_rotated_rect(local, angle);
+
+        // 旋转 45° 后外接 AABB 约为 [-20.71, 120.71]^2，其四角 (-15, -15) 位于 AABB 内但 OBB 外。
+        let aabb_corner = Vec2::new(-15.0, -15.0);
+        assert!(region.bounds.contains_point(aabb_corner));
+        assert!(!region.hit(aabb_corner));
+        assert!(!point_in_rotated_rect(local, angle, aabb_corner));
+
+        // 中心与旋转后伸出的顶角内侧必须准确命中。
+        assert!(region.hit(Vec2::new(50.0, 50.0)));
+        assert!(region.hit(Vec2::new(50.0, -18.0)));
+        assert!(point_in_rotated_rect(local, angle, Vec2::new(50.0, -18.0)));
+        assert!(!region.hit(Vec2::new(50.0, -25.0)));
+    }
+
+    #[test]
+    fn obb_supports_mirrored_affine_and_rejects_singular_transform() {
+        let local = rect(0.0, 0.0, 100.0, 40.0);
+        let mirrored = Affine2::around(
+            local.center(),
+            Vec2::new(-1.0, 1.0),
+            core::f32::consts::FRAC_PI_2,
+            Vec2::ZERO,
+        );
+        let region = HitRegion::new(1, 0, 0, local).with_obb(local, mirrored);
+        // 旋转 90° + 镜像后变为以 (50, 20) 为中心的 40x100 竖条：覆盖 x in [30, 70], y in [-30, 70]。
+        assert!(region.hit(Vec2::new(50.0, -25.0)));
+        assert!(!region.hit(Vec2::new(5.0, 20.0)));
+
+        // 奇异变换（零缩放）与空矩形永不命中。
+        let singular = Affine2::scale(Vec2::new(0.0, 1.0));
+        assert!(!point_in_obb(local, singular, Vec2::new(0.0, 10.0)));
+        assert!(!point_in_obb(
+            rect(0.0, 0.0, 0.0, 10.0),
+            Affine2::IDENTITY,
+            Vec2::ZERO
+        ));
     }
 }

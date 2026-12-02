@@ -13,6 +13,8 @@ use unbound_input::{CursorKind, PointerButton};
 use unbound_layout::LayoutStats;
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{Modifiers, PlatformKey};
+use unbound_text::{SearchConfig, TextStyle};
+use unbound_theme::Token;
 use unbound_widgets::curve_editor::{CurveEditorDesc, CurveEditorState, CurveHandle};
 use unbound_widgets::diff::{diff_primitives, SceneDiff};
 use unbound_widgets::navigation_view::{
@@ -21,17 +23,15 @@ use unbound_widgets::navigation_view::{
     NavigationViewMenuItem, NavigationViewPaneDisplayMode, NavigationViewRowKind,
     NavigationViewState, NavigationViewTitleBarSync, NAVIGATION_VIEW_COMPACT_PANE_LENGTH,
 };
-use unbound_text::{SearchConfig, TextStyle};
-use unbound_theme::Token;
 use unbound_widgets::overlay::{place_anchored_popup, Placement};
 use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
 use unbound_widgets::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use unbound_widgets::scroll::{scrollbar_thumb_node, scrollbar_track_node, ScrollbarAxis};
 use unbound_widgets::{
     build_search_row_rich_text, emit_search_box, emit_window_caption_buttons, reduce_search_box,
-    search_box_clear_node,     search_box_scroll_node, CompletionMode, ControlState, OverlaySurface, ResolvedSearchItem,
-    SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
-    SearchBoxVisual, SearchItem, SearchItemKind, ShellIcon, WidgetCatalogId,
+    search_box_clear_node, search_box_scroll_node, CompletionMode, ControlState, OverlaySurface,
+    ResolvedSearchItem, SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey,
+    SearchBoxMode, SearchBoxVisual, SearchItem, SearchItemKind, ShellIcon, WidgetCatalogId,
     WidgetOutput, WindowCaptionButtonControlStates, WindowCaptionButtons,
     WindowCaptionButtonsLayout, WindowCaptionFrameHitContract, SEARCH_BOX_POPUP_PADDING,
 };
@@ -2380,8 +2380,8 @@ impl GalleryApp {
                     let list_h = (desc.max_popup_height - SEARCH_BOX_POPUP_PADDING * 2.0)
                         .max(desc.row_height.max(1.0));
                     let max_scroll = (total_h - list_h).max(0.0);
-                    let next = (self.state.search.scroll_offset_y - delta_y * 36.0)
-                        .clamp(0.0, max_scroll);
+                    let next =
+                        (self.state.search.scroll_offset_y - delta_y * 36.0).clamp(0.0, max_scroll);
                     if (next - self.state.search.scroll_offset_y).abs() > 0.01 {
                         self.state.search.scroll_offset_y = next;
                         self.state.bump();
@@ -4847,8 +4847,6 @@ fn node_rect_from_regions(app: &GalleryApp, node: u64) -> Option<Rect> {
 // 布局
 // ---------------------------------------------------------------------------
 
-
-
 // ---------------------------------------------------------------------------
 // 绘制
 // ---------------------------------------------------------------------------
@@ -7058,8 +7056,13 @@ fn emit_showcase_search_box(
         .x
         .max(view_width);
     let text_rect = Rect::new(text_x - scroll, search.origin.y, text_width, search.size.y);
-    let (raw_input_glyphs, _) =
-        canvas.layout_text(display_text, text_rect, font_size, AlignX::Start, AlignY::Center);
+    let (raw_input_glyphs, _) = canvas.layout_text(
+        display_text,
+        text_rect,
+        font_size,
+        AlignX::Start,
+        AlignY::Center,
+    );
     let input_glyphs: Vec<unbound_text::GlyphQuad> = raw_input_glyphs
         .into_iter()
         .filter(|quad| {
@@ -7078,8 +7081,8 @@ fn emit_showcase_search_box(
     } else {
         None
     };
-    let caret_pos_x =
-        text_x - scroll + crate::editor::caret_x(canvas.labels, &text, state.search.edit.cursor(), font_size);
+    let caret_pos_x = text_x - scroll
+        + crate::editor::caret_x(canvas.labels, &text, state.search.edit.cursor(), font_size);
     if focused {
         state.set_ime_anchor(Vec2::new(caret_pos_x, search.max().y));
     }
@@ -7104,7 +7107,13 @@ fn emit_showcase_search_box(
                 kbd_h,
             );
             canvas
-                .layout_text(badge, kbd_rect, kbd_size.font_size(), AlignX::Center, AlignY::Center)
+                .layout_text(
+                    badge,
+                    kbd_rect,
+                    kbd_size.font_size(),
+                    AlignX::Center,
+                    AlignY::Center,
+                )
                 .0
         } else {
             Vec::new()
@@ -7121,8 +7130,10 @@ fn emit_showcase_search_box(
         let total_content_height = resolved.len() as f32 * row_h;
         let natural_popup_height = (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0)
             .max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0);
-        let popup_height = natural_popup_height
-            .min(desc.max_popup_height.max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0));
+        let popup_height = natural_popup_height.min(
+            desc.max_popup_height
+                .max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0),
+        );
         let popup_width = desc.rect.width().max(desc.min_popup_width);
         let placed = place_anchored_popup(
             desc.rect,
@@ -7141,7 +7152,9 @@ fn emit_showcase_search_box(
         let first_visible = (scroll_y / row_h).floor().max(0.0) as usize;
         let visible_slots =
             ((list_viewport.height() / row_h).ceil().max(0.0) as usize).saturating_add(1);
-        let last_visible = first_visible.saturating_add(visible_slots).min(resolved.len());
+        let last_visible = first_visible
+            .saturating_add(visible_slots)
+            .min(resolved.len());
 
         let mut text_ctx = canvas.text_ctx(atlas_clock);
         for (idx, entry) in resolved
@@ -7227,7 +7240,9 @@ fn emit_showcase_search_overlay(
     let first_visible = (scroll_y / row_h).floor().max(0.0) as usize;
     let visible_slots =
         ((list_viewport.height() / row_h).ceil().max(0.0) as usize).saturating_add(1);
-    let last_visible = first_visible.saturating_add(visible_slots).min(resolved.len());
+    let last_visible = first_visible
+        .saturating_add(visible_slots)
+        .min(resolved.len());
 
     // 为分组标题行与条目的副标题补充文本塑形图元（遵循主题 Token）。
     for (idx, entry) in resolved
@@ -7288,11 +7303,12 @@ fn emit_showcase_search_overlay(
     }
 
     // 扩展浮层底部栏：展示结果计数、MRU 清空按钮（空查询且有历史时）与快捷键提示。
-    let footer_h = if orig_bounds.max().y + SEARCH_OVERLAY_FOOTER_HEIGHT <= layout.viewport.max().y - 4.0 {
-        SEARCH_OVERLAY_FOOTER_HEIGHT
-    } else {
-        0.0
-    };
+    let footer_h =
+        if orig_bounds.max().y + SEARCH_OVERLAY_FOOTER_HEIGHT <= layout.viewport.max().y - 4.0 {
+            SEARCH_OVERLAY_FOOTER_HEIGHT
+        } else {
+            0.0
+        };
     if footer_h > 0.0 {
         overlay.bounds.size.y += footer_h;
         if let Some(bg) = overlay.primitives.get_mut(0) {
@@ -7442,6 +7458,8 @@ fn emit_showcase_search_overlay(
         focusable: false,
         sub_focus_order: overlay.focus_order.into_iter().collect(),
         overlays: Default::default(),
+        transforms: Vec::new(),
+        pass_layer: Default::default(),
     };
     if overlay.clip_to_bounds {
         canvas.begin_clip(final_bounds);

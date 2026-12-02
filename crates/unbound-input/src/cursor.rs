@@ -1,4 +1,4 @@
-//! 确定性光标状态栈。
+//! 确定性光标状态栈与方向性旋转光标量化原语。
 //!
 //! 光标解析是一个**优先级**问题，而非“后来者覆盖”问题：
 //! 被滚动条滑块捕获的指针即使划过文本输入框，也必须保持 `grabbing` 状态；
@@ -21,6 +21,46 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use unbound_canvas::Handle;
+
+/// 自定义旋转光标的 5° 角度量化步进（度）。
+pub const CURSOR_ANGLE_STEP_DEG: f32 = 5.0;
+
+/// 360° 按 5° 步进量化后的角度分桶总数（`0..72` 覆盖 `0°..355°`）。
+pub const CURSOR_ANGLE_BUCKETS: usize = 72;
+
+/// 方向性旋转自定义光标形态。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum RotatedCursorKind {
+    /// 双向实心三角缩放光标（沿方向轴 180° 对称）。
+    Resize,
+    /// 弧形双箭头旋转光标（完整 360° 方位排布）。
+    Rotate,
+}
+
+/// 将任意角度（度）量化到最近的 5° 步进角，返回 `(规范化度数, 0..72 桶索引)`。
+///
+/// 非有限输入（`NaN` / `±∞`）安全回退至 `(0.0, 0)`。
+#[must_use]
+pub fn quantize_cursor_angle_5deg(angle_deg: f32) -> (f32, usize) {
+    if !angle_deg.is_finite() {
+        return (0.0, 0);
+    }
+    let wrapped = angle_deg.rem_euclid(360.0);
+    let bucket = ((wrapped / CURSOR_ANGLE_STEP_DEG).round() as usize) % CURSOR_ANGLE_BUCKETS;
+    (bucket as f32 * CURSOR_ANGLE_STEP_DEG, bucket)
+}
+
+/// 将显示缩放比（DPR）量化为 0.25 步进的百分比整数（`50..=400`，对应 `0.5x..=4.0x`）。
+///
+/// 非有限或非正输入安全回退至 `100`（`1.0x`）。
+#[must_use]
+pub fn quantize_cursor_dpr(dpr: f32) -> u16 {
+    if !dpr.is_finite() || dpr <= 0.0 {
+        return 100;
+    }
+    let quarters = (dpr.clamp(0.5, 4.0) * 4.0).round() as u16;
+    quarters.clamp(2, 16) * 25
+}
 
 /// 已注册的自定义位图光标唯一标识。
 ///
@@ -80,6 +120,34 @@ impl CursorKind {
             Handle::NorthWest | Handle::SouthEast => Self::ResizeNorthWestSouthEast,
             Handle::NorthEast | Handle::SouthWest => Self::ResizeNorthEastSouthWest,
             Handle::Rotate => Self::Crosshair,
+        }
+    }
+
+    /// 计算变换手柄在指定对象旋转角（度）下对应的方向性旋转光标类型与屏幕角度（`0°..360°`）。
+    ///
+    /// 非有限旋转角安全回退为 `0.0°`。
+    #[must_use]
+    pub fn rotated_handle_spec(
+        handle: Handle,
+        object_rotation_deg: f32,
+    ) -> (RotatedCursorKind, f32) {
+        let rot = if object_rotation_deg.is_finite() {
+            object_rotation_deg
+        } else {
+            0.0
+        };
+        match handle {
+            Handle::East | Handle::West => (RotatedCursorKind::Resize, rot.rem_euclid(360.0)),
+            Handle::NorthWest | Handle::SouthEast => {
+                (RotatedCursorKind::Resize, (45.0 + rot).rem_euclid(360.0))
+            }
+            Handle::North | Handle::South => {
+                (RotatedCursorKind::Resize, (90.0 + rot).rem_euclid(360.0))
+            }
+            Handle::NorthEast | Handle::SouthWest => {
+                (RotatedCursorKind::Resize, (135.0 + rot).rem_euclid(360.0))
+            }
+            Handle::Rotate => (RotatedCursorKind::Rotate, rot.rem_euclid(360.0)),
         }
     }
 
@@ -259,5 +327,50 @@ mod tests {
         let id = CustomCursorId(42);
         assert_eq!(id.raw(), 42);
         assert_eq!(CursorKind::from(id), CursorKind::Custom(42));
+    }
+
+    #[test]
+    fn quantize_angle_and_dpr_handle_bounds_and_non_finite() {
+        assert_eq!(quantize_cursor_angle_5deg(0.0), (0.0, 0));
+        assert_eq!(quantize_cursor_angle_5deg(2.4), (0.0, 0));
+        assert_eq!(quantize_cursor_angle_5deg(2.6), (5.0, 1));
+        assert_eq!(quantize_cursor_angle_5deg(358.0), (0.0, 0));
+        assert_eq!(quantize_cursor_angle_5deg(-5.0), (355.0, 71));
+        assert_eq!(quantize_cursor_angle_5deg(f32::NAN), (0.0, 0));
+        assert_eq!(quantize_cursor_angle_5deg(f32::INFINITY), (0.0, 0));
+
+        assert_eq!(quantize_cursor_dpr(1.0), 100);
+        assert_eq!(quantize_cursor_dpr(1.24), 125);
+        assert_eq!(quantize_cursor_dpr(1.5), 150);
+        assert_eq!(quantize_cursor_dpr(2.0), 200);
+        assert_eq!(quantize_cursor_dpr(0.1), 50);
+        assert_eq!(quantize_cursor_dpr(8.0), 400);
+        assert_eq!(quantize_cursor_dpr(0.0), 100);
+        assert_eq!(quantize_cursor_dpr(-1.5), 100);
+        assert_eq!(quantize_cursor_dpr(f32::NAN), 100);
+    }
+
+    #[test]
+    fn rotated_handle_spec_combines_handle_base_and_object_rotation() {
+        assert_eq!(
+            CursorKind::rotated_handle_spec(Handle::East, 30.0),
+            (RotatedCursorKind::Resize, 30.0)
+        );
+        assert_eq!(
+            CursorKind::rotated_handle_spec(Handle::North, 30.0),
+            (RotatedCursorKind::Resize, 120.0)
+        );
+        assert_eq!(
+            CursorKind::rotated_handle_spec(Handle::NorthWest, 350.0),
+            (RotatedCursorKind::Resize, 35.0)
+        );
+        assert_eq!(
+            CursorKind::rotated_handle_spec(Handle::Rotate, -15.0),
+            (RotatedCursorKind::Rotate, 345.0)
+        );
+        assert_eq!(
+            CursorKind::rotated_handle_spec(Handle::Rotate, f32::NAN),
+            (RotatedCursorKind::Rotate, 0.0)
+        );
     }
 }

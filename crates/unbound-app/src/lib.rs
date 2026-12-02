@@ -63,6 +63,7 @@ pub mod assets;
 mod auto_scroll_cursor;
 pub mod backdrop;
 pub mod bc7_assets;
+pub mod canvas_camera;
 pub mod clock;
 pub mod control_plane;
 pub mod ctl;
@@ -111,6 +112,7 @@ pub use backdrop::{
     WindowBackdropController, MICA_READY_EVENT_ID,
 };
 pub use bc7_assets::{Bc7GpuOp, DEFAULT_BC7_VRAM_BUDGET_BYTES};
+pub use canvas_camera::CanvasCamera2D;
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
 pub use floating_host::{
     compute_drag_proxy_rect, effective_policy, DragProxyGhostState, FloatingHost,
@@ -148,7 +150,7 @@ pub use persistence::{
     DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, PERSISTED_UI_STATE_SCHEMA_VERSION,
 };
 pub use router::{RouteEntry, RouterStack, TransitionDirection};
-pub use scene_upload::{collect_backdrops, scene_upload};
+pub use scene_upload::{collect_backdrops, scene_upload, scene_upload_with_canvas_camera};
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
     overflow_menu_item_key, overflow_menu_popup_key, select_option_key, select_popup_key,
@@ -171,11 +173,13 @@ pub use tray::{
 pub use unbound_abi::{FillColor, NodeCursorIcon};
 pub use unbound_input::CustomCursorId;
 pub use unbound_widgets::{
-    build_drag_hud_layout, emit_checkerboard, emit_drag_feedback_hud,
-    emit_drag_feedback_hud_with_text, emit_draw_list, emit_gradient_surface, emit_tiled_image,
-    position_drag_hud_rect, triangulate_polygon, CheckerboardDesc, DragFeedbackHudLayout,
-    DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dCommand, ExternalDropHint,
-    GradientDirection, GradientSurfaceDesc, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+    build_drag_hud_layout, emit_canvas_tile_layer_in_layer, emit_checkerboard,
+    emit_drag_feedback_hud, emit_drag_feedback_hud_with_text, emit_draw_list,
+    emit_draw_list_in_layer, emit_gradient_surface, emit_tiled_image, position_drag_hud_rect,
+    triangulate_polygon, CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, CheckerboardDesc,
+    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dCommand,
+    Draw2dListDesc, ExternalDropHint, GradientDirection, GradientSurfaceDesc, TiledImageDesc,
+    TilingBasis, TilingMode, TilingRange,
 };
 pub use unbound_workspace::{
     negotiate_drop_target, resolve_file_drop_effect, ActiveDragKind, DragConflict, DragGatePhase,
@@ -1117,6 +1121,8 @@ pub struct AppContext {
     clipboard: Rc<RefCell<Box<dyn ClipboardProvider>>>,
     /// 运行期请求应用的文本渲染设置变更（若为 Some 则在每帧开始前生效）。
     pub text_settings: Option<unbound_text::TextRenderSettings>,
+    /// 当前活跃的 2D 画布世界相机（`None` 时仅使用标准 `Camera::ui`）。
+    pub canvas_camera: Option<CanvasCamera2D>,
     /// 应用在 `reduce` 中排入的待执行窗口控制命令队列。
     pending_window_commands: Vec<WindowCommand>,
     /// 各标签栏待消费的关闭请求（左键点击 `×` 或中键点击可关闭标签页）。
@@ -1170,6 +1176,17 @@ impl core::fmt::Debug for AppContext {
 }
 
 impl AppContext {
+    /// 设置当前活跃的 2D 画布世界相机（供 `PassLayer::Canvas` 使用）。
+    pub fn set_canvas_camera(&mut self, camera: Option<CanvasCamera2D>) {
+        self.canvas_camera = camera;
+    }
+
+    /// 读取当前活跃的 2D 画布世界相机配置。
+    #[must_use]
+    pub const fn canvas_camera(&self) -> Option<CanvasCamera2D> {
+        self.canvas_camera
+    }
+
     fn new(viewport: Vec2) -> Self {
         Self {
             viewport,
@@ -1222,6 +1239,7 @@ impl AppContext {
             key_repeat: false,
             clipboard: Rc::new(RefCell::new(Box::new(MemoryClipboard::new()))),
             text_settings: None,
+            canvas_camera: None,
             pending_window_commands: Vec::new(),
             tab_close_requests: Rc::new(RefCell::new(FxHashMap::default())),
             tab_add_requests: Rc::new(RefCell::new(FxHashSet::default())),
@@ -3359,6 +3377,16 @@ pub enum WidgetSpec {
         bounds_hint: Option<Vec2>,
         clip: bool,
         depth_z: u16,
+        pass_layer: unbound_gpu::data::PassLayer,
+        chunk_id: [i32; 2],
+    },
+    /// 零 Taffy 节点画布瓦片直通层（ADR-0020 / ADR-0063，直接挂载到父容器并在 `SceneCollector` 批发射）。
+    CanvasTileLayer {
+        tiles: Vec<CanvasTileDraw>,
+        clip: bool,
+        depth_z: u16,
+        pass_layer: unbound_gpu::data::PassLayer,
+        chunk_id: [i32; 2],
     },
     /// 开启容器裁剪作用域（由 `NodeFlags::CLIP` 触发）。
     ClipScopeBegin { radii: [f32; 4] },
@@ -3704,6 +3732,7 @@ pub struct ViewBuilder<'a> {
     glyph_cache: &'a mut unbound_text::GlyphCache,
     /// 当前帧图集淘汰时钟。
     atlas_clock: u64,
+    canvas_camera_override: Option<Option<CanvasCamera2D>>,
 }
 
 impl<'a> ViewBuilder<'a> {
@@ -4653,7 +4682,8 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::TransformScopeBegin { .. }
             | WidgetSpec::TransformScopeEnd
             | WidgetSpec::OpacityScopeBegin { .. }
-            | WidgetSpec::OpacityScopeEnd => None,
+            | WidgetSpec::OpacityScopeEnd
+            | WidgetSpec::CanvasTileLayer { .. } => None,
         };
         if let Some(size) = intrinsic {
             desc = desc.size(size.x, size.y);
@@ -5176,6 +5206,11 @@ impl<'a> ViewBuilder<'a> {
         self.canvas_draw_list_with_layout(id, desc, bounds_hint, commands)
     }
 
+    /// 在视图构建期间设置活跃的 2D 画布世界相机（`None` 清除画布相机）。
+    pub fn set_canvas_camera(&mut self, camera: Option<CanvasCamera2D>) {
+        self.canvas_camera_override = Some(camera);
+    }
+
     /// 声明式轻量级 2D 批量绘制列表（允许传入自定义布局容器约束）。
     pub fn canvas_draw_list_with_layout(
         &mut self,
@@ -5184,17 +5219,104 @@ impl<'a> ViewBuilder<'a> {
         bounds_hint: Option<Vec2>,
         commands: Vec<Draw2dCommand>,
     ) -> NodeId {
+        self.canvas_draw_list_desc(
+            id,
+            desc,
+            Draw2dListDesc::new(commands).with_bounds_hint(bounds_hint),
+        )
+    }
+
+    /// 声明式轻量级 2D 批量绘制列表（支持指定 [`unbound_gpu::data::PassLayer`] 通道）。
+    ///
+    /// 当 `pass_layer == PassLayer::Canvas` 时默认关闭 UI 容器裁剪，使世界空间图元直接由
+    /// [`CanvasCamera2D`] 驱动渲染；`PassLayer::Ui` 保持默认布局与裁剪语义不变。
+    pub fn canvas_draw_list_with_layer(
+        &mut self,
+        id: u64,
+        bounds_hint: Option<Vec2>,
+        commands: Vec<Draw2dCommand>,
+        pass_layer: unbound_gpu::data::PassLayer,
+    ) -> NodeId {
+        let mut node_desc = RawNodeDesc::container();
+        if let Some(size) = bounds_hint {
+            if size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0 {
+                node_desc = node_desc.size(size.x, size.y);
+            }
+        }
+        let desc = Draw2dListDesc::new(commands)
+            .with_bounds_hint(bounds_hint)
+            .with_pass_layer(pass_layer);
+        self.canvas_draw_list_desc(id, node_desc, desc)
+    }
+
+    /// 使用 [`Draw2dListDesc`] 提交声明式轻量级 2D 批量绘制列表（支持 `PassLayer` 与 chunked 原点）。
+    pub fn canvas_draw_list_desc(
+        &mut self,
+        id: u64,
+        layout_desc: RawNodeDesc,
+        desc: Draw2dListDesc,
+    ) -> NodeId {
         let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
         self.widget(
             id,
-            desc,
+            layout_desc,
             WidgetSpec::CanvasDrawList {
-                commands,
-                bounds_hint,
-                clip: true,
+                commands: desc.commands,
+                bounds_hint: desc.bounds_hint,
+                clip: desc.clip,
                 depth_z,
+                pass_layer: desc.pass_layer,
+                chunk_id: desc.chunk_id,
             },
         )
+    }
+
+    /// 零 Taffy 节点的画布瓦片直通层（ADR-0020 / ADR-0063）。
+    ///
+    /// 直接挂载到当前父容器（不创建任何 Taffy 布局节点），在第二遍发射时自动解析
+    /// 外部纹理句柄与异步资源图集，并通过 [`SceneCollector`] 批量发射瓦片图元、仿射变换、
+    /// 7 档采样滤波与可选过期加载半透明暗罩（默认按父容器 AABB 裁剪）。
+    pub fn canvas_tile_layer(&mut self, tiles: Vec<CanvasTileDraw>) {
+        self.canvas_tile_layer_with_clip(tiles, true);
+    }
+
+    /// 零 Taffy 节点的画布瓦片直通层（允许控制是否按父容器 AABB 裁剪）。
+    pub fn canvas_tile_layer_with_clip(&mut self, tiles: Vec<CanvasTileDraw>, clip: bool) {
+        self.canvas_tile_layer_desc(CanvasTileLayerDesc::new(tiles).with_clip(clip));
+    }
+
+    /// 零 Taffy 节点的画布瓦片直通层（支持显式指定 [`unbound_gpu::data::PassLayer`] 通道与裁剪）。
+    pub fn canvas_tile_layer_with_layer(
+        &mut self,
+        tiles: Vec<CanvasTileDraw>,
+        clip: bool,
+        pass_layer: unbound_gpu::data::PassLayer,
+    ) {
+        self.canvas_tile_layer_desc(
+            CanvasTileLayerDesc::new(tiles)
+                .with_pass_layer(pass_layer)
+                .with_clip(clip),
+        );
+    }
+
+    /// 使用 [`CanvasTileLayerDesc`] 提交零 Taffy 节点的画布瓦片直通层。
+    pub fn canvas_tile_layer_desc(&mut self, desc: CanvasTileLayerDesc) {
+        if desc.tiles.is_empty() {
+            return;
+        }
+        let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+        self.pending.push(PendingWidget {
+            key: 0,
+            node: self.parent,
+            spec: WidgetSpec::CanvasTileLayer {
+                tiles: desc.tiles,
+                clip: desc.clip,
+                depth_z,
+                pass_layer: desc.pass_layer,
+                chunk_id: desc.chunk_id,
+            },
+            z_base: self.z_base,
+        });
     }
 
     /// 声明式 3D 视口控件。
@@ -8970,6 +9092,39 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.set_select_open(key, open);
     }
 
+    /// 设置当前活跃的 2D 画布世界相机（`None` 清除画布相机）。
+    ///
+    /// 仅更新相机参数时不会触发场景重建或几何重传，下一帧 GPU 渲染可直接复用持久化图元池。
+    pub fn set_canvas_camera(&mut self, camera: Option<CanvasCamera2D>) {
+        self.ctx.canvas_camera = camera;
+    }
+
+    /// 读取当前活跃的 2D 画布世界相机配置。
+    #[must_use]
+    pub const fn canvas_camera(&self) -> Option<CanvasCamera2D> {
+        self.ctx.canvas_camera
+    }
+
+    /// 返回按当前运行时有效缩放比补全 `dpi_scale` 后的活跃画布相机配置。
+    #[must_use]
+    pub fn active_canvas_camera(&self) -> Option<CanvasCamera2D> {
+        self.ctx.canvas_camera.map(|mut cam| {
+            if !cam.dpi_scale.is_finite()
+                || cam.dpi_scale <= 0.0
+                || (cam.dpi_scale - 1.0).abs() < f32::EPSILON
+            {
+                cam.dpi_scale = self.ctx.effective_scale();
+            }
+            cam
+        })
+    }
+
+    /// 返回可直接用于 `PassLayer::Canvas` 渲染通道的 GPU [`unbound_gpu::Camera`]。
+    #[must_use]
+    pub fn resolved_canvas_gpu_camera(&self) -> Option<unbound_gpu::Camera> {
+        self.active_canvas_camera().map(|cam| cam.to_gpu_camera())
+    }
+
     /// 获取最近一帧的场景。
     #[must_use]
     pub fn scene(&self) -> &SceneCollector {
@@ -10445,10 +10600,15 @@ impl<A: Application> AppRuntime<A> {
             text_engine: &mut self.text_engine,
             glyph_cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
+            canvas_camera_override: None,
         };
         self.app.view(&self.state, &mut view);
         view.render_open_select_popups();
+        let canvas_camera_override = view.canvas_camera_override;
         drop(view);
+        if let Some(cam_opt) = canvas_camera_override {
+            self.ctx.canvas_camera = cam_opt;
+        }
         if let Some(prev_key) = prev_window_overlay_key {
             let still_active = self
                 .window_content_overlay
@@ -10593,6 +10753,12 @@ impl<A: Application> AppRuntime<A> {
         // 负载变更（字形、渐变）通过 `aux_changed` 单独上传，因此在文本字段中
         // 打字可以持续修补图元池，而无需重发整个图元池。
         //
+        let canvas_count = self.collector.finalize_canvas_layer() as usize;
+        if canvas_count > 0 {
+            for (idx, _) in &mut self.last_blur_primitive_targets {
+                *idx += canvas_count;
+            }
+        }
         let structure_changed = self.collector.transforms != self.previous_transforms
             || self.collector.clips != self.previous_clips;
         let aux_changed = self.collector.payloads != self.previous_payloads;
@@ -11867,7 +12033,8 @@ impl<A: Application> AppRuntime<A> {
                         | WidgetSpec::TransformScopeBegin { .. }
                         | WidgetSpec::TransformScopeEnd
                         | WidgetSpec::OpacityScopeBegin { .. }
-                        | WidgetSpec::OpacityScopeEnd => None,
+                        | WidgetSpec::OpacityScopeEnd
+                        | WidgetSpec::CanvasTileLayer { .. } => None,
                     };
                     if let Some(size) = intrinsic {
                         if let Some(data) = self.world.get_mut(entry.node) {
@@ -12361,6 +12528,7 @@ impl<A: Application> AppRuntime<A> {
                     desc.tint = ext.tint;
                     desc.channel_mask = ext.channel_mask;
                     desc.enable_alpha = ext.enable_alpha;
+                    desc.filter = ext.filter;
                     desc.interactive = ext.interactive;
                     desc.sample_uv = sample_uv;
                     desc.z = entry.z_base.saturating_add(ext.z);
@@ -14058,6 +14226,8 @@ impl<A: Application> AppRuntime<A> {
                     bounds_hint: _,
                     clip,
                     depth_z,
+                    pass_layer,
+                    chunk_id,
                 } => {
                     let draw_z = entry.z_base.saturating_add(*depth_z);
                     let needs_asset_resolve = commands.iter().any(|cmd| {
@@ -14076,6 +14246,11 @@ impl<A: Application> AppRuntime<A> {
                                     uv_rect,
                                     radius,
                                     opacity,
+                                    transform,
+                                    channel_mask,
+                                    enable_alpha,
+                                    filter,
+                                    halo_uv,
                                 } => {
                                     if let Some((slot, _, _)) = self
                                         .asset_hub
@@ -14087,6 +14262,11 @@ impl<A: Application> AppRuntime<A> {
                                             uv_rect: *uv_rect,
                                             radius: *radius,
                                             opacity: *opacity,
+                                            transform: *transform,
+                                            channel_mask: *channel_mask,
+                                            enable_alpha: *enable_alpha,
+                                            filter: *filter,
+                                            halo_uv: *halo_uv,
                                         });
                                     }
                                 }
@@ -14118,6 +14298,11 @@ impl<A: Application> AppRuntime<A> {
                                                 uv_rect: [u0, v0, u1, v1],
                                                 radius: *radius,
                                                 opacity: *opacity,
+                                                transform: None,
+                                                channel_mask: ImageChannelMask::Rgba,
+                                                enable_alpha: true,
+                                                filter: ExternalTextureFilter::Bilinear,
+                                                halo_uv: false,
                                             });
                                         }
                                     }
@@ -14125,12 +14310,104 @@ impl<A: Application> AppRuntime<A> {
                                 other => resolved.push(other.clone()),
                             }
                         }
-                        unbound_widgets::emit_draw_list(rect, &resolved, draw_z, *clip)
+                        let emit_bounds = if *pass_layer == unbound_gpu::data::PassLayer::Canvas {
+                            Rect::new(0.0, 0.0, rect.width().max(1.0), rect.height().max(1.0))
+                        } else {
+                            rect
+                        };
+                        unbound_widgets::emit_draw_list_in_layer(
+                            emit_bounds,
+                            &resolved,
+                            draw_z,
+                            *clip,
+                            *pass_layer,
+                            *chunk_id,
+                        )
                     } else {
-                        unbound_widgets::emit_draw_list(rect, commands, draw_z, *clip)
+                        let emit_bounds = if *pass_layer == unbound_gpu::data::PassLayer::Canvas {
+                            Rect::new(0.0, 0.0, rect.width().max(1.0), rect.height().max(1.0))
+                        } else {
+                            rect
+                        };
+                        unbound_widgets::emit_draw_list_in_layer(
+                            emit_bounds,
+                            commands,
+                            draw_z,
+                            *clip,
+                            *pass_layer,
+                            *chunk_id,
+                        )
                     };
                     if !output.primitives.is_empty() {
                         self.collector.push(entry.key, output);
+                    }
+                }
+                WidgetSpec::CanvasTileLayer {
+                    tiles,
+                    clip,
+                    depth_z,
+                    pass_layer,
+                    chunk_id,
+                } => {
+                    let draw_z = entry.z_base.saturating_add(*depth_z);
+                    let mut resolved = Vec::with_capacity(tiles.len());
+                    for tile in tiles {
+                        match tile.texture {
+                            CanvasTileTexture::External(raw_handle) => {
+                                if let Some((slot, _, _)) = self
+                                    .asset_hub
+                                    .external_texture_slot(ExternalTextureHandle(raw_handle))
+                                {
+                                    let mut mapped = *tile;
+                                    mapped.texture = CanvasTileTexture::External(u64::from(slot));
+                                    resolved.push(mapped);
+                                }
+                            }
+                            CanvasTileTexture::Asset(raw_asset) => {
+                                if let Ok(raw_id) = u32::try_from(raw_asset) {
+                                    if let Some(resolved_img) =
+                                        unbound_widgets::image::ImageAssetResolver::resolve(
+                                            &self.asset_hub,
+                                            unbound_asset::AssetId(raw_id),
+                                        )
+                                    {
+                                        let u0 = resolved_img.uv.origin.x
+                                            + resolved_img.uv.width() * tile.uv_rect[0];
+                                        let v0 = resolved_img.uv.origin.y
+                                            + resolved_img.uv.height() * tile.uv_rect[1];
+                                        let u1 = resolved_img.uv.origin.x
+                                            + resolved_img.uv.width() * tile.uv_rect[2];
+                                        let v1 = resolved_img.uv.origin.y
+                                            + resolved_img.uv.height() * tile.uv_rect[3];
+                                        let mut mapped = *tile;
+                                        mapped.texture = CanvasTileTexture::External(u64::from(
+                                            resolved_img.layer,
+                                        ));
+                                        mapped.uv_rect = [u0, v0, u1, v1];
+                                        mapped.halo_uv = false;
+                                        resolved.push(mapped);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !resolved.is_empty() {
+                        let emit_bounds = if *pass_layer == unbound_gpu::data::PassLayer::Canvas {
+                            Rect::new(0.0, 0.0, rect.width().max(1.0), rect.height().max(1.0))
+                        } else {
+                            rect
+                        };
+                        let output = unbound_widgets::emit_canvas_tile_layer_in_layer(
+                            emit_bounds,
+                            &resolved,
+                            draw_z,
+                            *clip,
+                            *pass_layer,
+                            *chunk_id,
+                        );
+                        if !output.primitives.is_empty() {
+                            self.collector.push(entry.key, output);
+                        }
                     }
                 }
                 WidgetSpec::ScrollScopeBegin {
@@ -18183,6 +18460,65 @@ mod tests {
         assert_eq!(rt.world().len(), 2);
         assert!(rt.collector.primitives.len() >= 1200);
         assert_eq!(rt.collector.primitives.len(), 1200);
+    }
+
+    #[test]
+    fn canvas_tile_layer_emits_zero_taffy_nodes_with_filter_affine_and_stale_dim() {
+        struct TileLayerApp;
+
+        impl Application for TileLayerApp {
+            type State = Option<ExternalTextureHandle>;
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                None
+            }
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                if let Some(handle) = *state {
+                    let tiles = vec![CanvasTileDraw::external(
+                        handle.0,
+                        Rect::new(0.0, 0.0, 512.0, 512.0),
+                        [4.0 / 520.0, 4.0 / 520.0, 516.0 / 520.0, 516.0 / 520.0],
+                    )
+                    .with_filter(ExternalTextureFilter::Lanczos3)
+                    .with_channel_mask(ImageChannelMask::Red)
+                    .with_enable_alpha(false)
+                    .with_rotation_flip(0.5, true, false)
+                    .with_fallback(true)
+                    .with_fallback_dim([0, 0, 0, 64])];
+                    ui.canvas_tile_layer(tiles);
+                }
+            }
+        }
+
+        let mut rt = AppRuntime::new(TileLayerApp, Vec2::new(1024.0, 768.0));
+        let handle =
+            rt.asset_hub_mut()
+                .upload_external_rgba8(520, 520, true, vec![255u8; 520 * 520 * 4]);
+        rt.asset_hub_mut()
+            .commit_external_texture_slot(handle, Ok(48));
+        *rt.state_mut() = Some(handle);
+        let _ = rt.frame(0.0);
+
+        // 仅存在根容器 1 个 Taffy 节点，canvas_tile_layer 零节点直通发射。
+        assert_eq!(rt.world().len(), 1);
+        assert_eq!(rt.collector.primitives.len(), 2);
+        assert_eq!(rt.collector.payloads.len(), 1);
+        assert_eq!(rt.collector.transforms.len(), 2);
+        assert_eq!(
+            rt.collector.payloads[0].image_filter(),
+            ExternalTextureFilter::Lanczos3
+        );
+        assert!(rt.collector.payloads[0].image_has_halo_uv());
+        assert_eq!(rt.collector.primitives[0].border_token_or_tex, 48);
+        assert_eq!(rt.collector.primitives[0].transform_idx, 1);
+        assert_eq!(rt.collector.primitives[1].transform_idx, 1);
     }
 
     #[test]

@@ -1295,6 +1295,8 @@ pub fn emit_markdown_text_block(
         primitives,
         payloads,
         clips: Vec::new(),
+        transforms: Vec::new(),
+        pass_layer: Default::default(),
         hit: (!control.disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
                 .with_shape(Shape::Rect)

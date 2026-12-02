@@ -54,6 +54,26 @@
 #define FLAG_GRADIENT_ANY       (FLAG_GRADIENT_LINEAR | FLAG_GRADIENT_RADIAL)
 #define GRADIENT_FLAG_DIRECT_RGBA 1u
 
+// 图像载荷标志位（镜像 Rust `unbound_gpu::data`）：
+//   bits 0..=2 : ImageChannelMask (0=Rgba, 1=Red, 2=Green, 3=Blue, 4=Alpha, 5=Luma)
+//   bit  3     : IMAGE_FLAG_DISABLE_ALPHA
+//   bits 4..=6 : ExternalTextureFilter (0=Bilinear, 1=Nearest, 2=Trilinear,
+//                                       3=Bicubic, 4=Mitchell, 5=Lanczos2, 6=Lanczos3)
+//   bit  7     : IMAGE_FLAG_HALO_UV
+#define IMAGE_CHANNEL_MASK       0x7u
+#define IMAGE_FLAG_DISABLE_ALPHA (1u << 3)
+#define IMAGE_FILTER_SHIFT       4u
+#define IMAGE_FILTER_MASK        0x7u
+#define IMAGE_FLAG_HALO_UV       (1u << 7)
+
+#define IMAGE_FILTER_BILINEAR    0u
+#define IMAGE_FILTER_NEAREST     1u
+#define IMAGE_FILTER_TRILINEAR   2u
+#define IMAGE_FILTER_BICUBIC     3u
+#define IMAGE_FILTER_MITCHELL    4u
+#define IMAGE_FILTER_LANCZOS2    5u
+#define IMAGE_FILTER_LANCZOS3    6u
+
 // `SubElement::InnerShadow`，位于标志字的低 3 位。
 #define SUB_INNER_SHADOW 3u
 

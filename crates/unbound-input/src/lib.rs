@@ -29,15 +29,18 @@ pub use commands::{
     ConflictSeverity, DefaultBinding, EffectiveBinding, KeymapOverrideEntry, KeymapOverrideKind,
     KeymapOverrides, ShortcutConflict, ShortcutContextFrame, ShortcutContextStack,
 };
-pub use cursor::{CursorKind, CursorSource, CursorStack, CustomCursorId};
+pub use cursor::{
+    quantize_cursor_angle_5deg, quantize_cursor_dpr, CursorKind, CursorSource, CursorStack,
+    CustomCursorId, RotatedCursorKind, CURSOR_ANGLE_BUCKETS, CURSOR_ANGLE_STEP_DEG,
+};
 pub use dnd::{DragOver, DragPayload, PayloadArena};
 pub use focus::{
     FocusCause, FocusConfig, FocusGroup, FocusGroupMode, FocusKey, FocusManager, RovingKey,
     RovingOrientation, RovingRegistry,
 };
 pub use hit::{
-    pick, pick_index, pick_stack, point_in_polygon, resize_edge, rounded_rect_sdf, ClipRect,
-    HitRegion, ResizeEdge, Shape, PORTAL_LAYER,
+    pick, pick_index, pick_stack, point_in_obb, point_in_polygon, point_in_rotated_rect,
+    resize_edge, rounded_rect_sdf, ClipRect, HitRegion, ResizeEdge, Shape, PORTAL_LAYER,
 };
 pub use keymap::{KeyBinding, KeyChord, KeyName, Keymap};
 pub use pointer::{Buttons, PointerButton, PointerConfig, PointerEvent, PointerState};

@@ -1514,6 +1514,28 @@ pub struct MultiWindowCoordinator<A: Application> {
 }
 
 impl<A: Application> MultiWindowCoordinator<A> {
+    /// 为指定窗口设置活跃的 2D 画布世界相机（供 `PassLayer::Canvas` 渲染通道使用）。
+    pub fn set_window_canvas_camera(
+        &mut self,
+        id: WindowId,
+        camera: Option<crate::CanvasCamera2D>,
+    ) -> bool {
+        if let Some(ctx) = self.registry.get_mut(id) {
+            ctx.runtime.set_canvas_camera(camera);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 读取指定窗口当前活跃的 2D 画布世界相机配置。
+    #[must_use]
+    pub fn window_canvas_camera(&self, id: WindowId) -> Option<crate::CanvasCamera2D> {
+        self.registry
+            .get(id)
+            .and_then(|ctx| ctx.runtime.canvas_camera())
+    }
+
     /// 创建多窗口协调器并保存主窗口配置与窗口实例工厂。
     #[must_use]
     pub fn new<F>(primary_config: WindowConfig, factory: F) -> Self
@@ -5355,11 +5377,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             Camera::ui((actual_w as f32, actual_h as f32), effective_scale);
                         let backdrops =
                             crate::collect_backdrops(&report.backdrops, effective_scale);
+                        let canvas_camera = ctx.runtime.resolved_canvas_gpu_camera();
                         let scene_data = ctx.runtime.scene();
-                        let scene = crate::scene_upload(
+                        let scene = crate::scene_upload_with_canvas_camera(
                             scene_data,
                             &backdrops,
                             camera,
+                            canvas_camera,
                             ctx.scene_generation,
                             dirty_ranges,
                             report.aux_changed,

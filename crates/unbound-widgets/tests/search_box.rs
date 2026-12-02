@@ -87,8 +87,16 @@ fn ime_preedit_blocks_enter_submission_and_keeps_dropdown_open() {
         .with_items(sample_items());
     let mut state = SearchBoxState::new();
 
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::FocusGained { now_ms: 100 });
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::ClickTrigger { now_ms: 120 });
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::FocusGained { now_ms: 100 },
+    );
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 120 },
+    );
     reduce_search_box(
         &desc,
         &mut state,
@@ -106,7 +114,8 @@ fn ime_preedit_blocks_enter_submission_and_keeps_dropdown_open() {
     assert!(state.is_composing());
 
     // IME 组合态期间按 Enter 绝不触发提交，也不关闭弹窗。
-    let enter_out: SearchBoxOutcome = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::Enter));
+    let enter_out: SearchBoxOutcome =
+        reduce_search_box(&desc, &mut state, &key(SearchBoxKey::Enter));
     assert_eq!(enter_out.submitted, None);
     assert_eq!(enter_out.custom_submitted, None);
     assert!(state.is_composing());
@@ -123,8 +132,16 @@ fn four_stage_escape_progresses_strictly_with_and_without_ime() {
     let mut state = SearchBoxState::new();
 
     // 场景 A：存在 IME 组合态时，严格按 ImeCancel -> QueryCleared -> DropdownClosed -> Blurred 推进。
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::FocusGained { now_ms: 100 });
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::ClickTrigger { now_ms: 120 });
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::FocusGained { now_ms: 100 },
+    );
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 120 },
+    );
     reduce_search_box(
         &desc,
         &mut state,
@@ -152,7 +169,10 @@ fn four_stage_escape_progresses_strictly_with_and_without_ime() {
     assert!(!out_after_clear.overlays.is_empty());
 
     let esc3 = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::Escape));
-    assert_eq!(esc3.escape_stage, Some(SearchBoxEscapeStage::DropdownClosed));
+    assert_eq!(
+        esc3.escape_stage,
+        Some(SearchBoxEscapeStage::DropdownClosed)
+    );
     let out_after_close = emit_default(&desc, &mut state);
     assert!(out_after_close.overlays.is_empty());
 
@@ -165,8 +185,16 @@ fn four_stage_escape_progresses_strictly_with_and_without_ime() {
     assert!(!esc5.handled);
 
     // 场景 B：无 IME 组合态时，第一次 Escape 直接从 QueryCleared 起步。
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::FocusGained { now_ms: 600 });
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::ClickTrigger { now_ms: 620 });
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::FocusGained { now_ms: 600 },
+    );
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 620 },
+    );
     reduce_search_box(
         &desc,
         &mut state,
@@ -184,7 +212,10 @@ fn four_stage_escape_progresses_strictly_with_and_without_ime() {
         Some(SearchBoxEscapeStage::DropdownClosed)
     );
     let no_ime_esc3 = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::Escape));
-    assert_eq!(no_ime_esc3.escape_stage, Some(SearchBoxEscapeStage::Blurred));
+    assert_eq!(
+        no_ime_esc3.escape_stage,
+        Some(SearchBoxEscapeStage::Blurred)
+    );
 }
 
 // ============================================================================
@@ -206,8 +237,16 @@ fn arrow_and_ctrl_np_navigation_skips_headers_separators_and_disabled_with_wrap(
         .with_items(items);
     let mut state = SearchBoxState::new();
 
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::FocusGained { now_ms: 100 });
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::ClickTrigger { now_ms: 120 });
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::FocusGained { now_ms: 100 },
+    );
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 120 },
+    );
 
     // 从第一条可选索引 1 向下导航，应跳过索引 2（Separator）和索引 3（disabled），落到索引 4。
     let down1 = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::ArrowDown));
@@ -285,8 +324,16 @@ fn page_down_and_page_up_clamp_without_wrapping() {
         .with_items(items);
     let mut state = SearchBoxState::new();
 
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::FocusGained { now_ms: 100 });
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::ClickTrigger { now_ms: 120 });
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::FocusGained { now_ms: 100 },
+    );
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 120 },
+    );
 
     let page1 = reduce_search_box(&desc, &mut state, &key(SearchBoxKey::PageDown));
     let Some(first_jump) = page1.scroll_into_index else {
@@ -319,8 +366,16 @@ fn home_end_moves_text_caret_while_alt_home_end_jumps_list_bounds() {
         ]);
     let mut state = SearchBoxState::new();
 
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::FocusGained { now_ms: 100 });
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::ClickTrigger { now_ms: 120 });
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::FocusGained { now_ms: 100 },
+    );
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 120 },
+    );
     reduce_search_box(
         &desc,
         &mut state,
@@ -400,8 +455,16 @@ fn completion_modes_none_tab_fill_and_inline_ghost_behave_accurately() {
         .with_completion(CompletionMode::None)
         .with_items(items.clone());
     let mut none_state = SearchBoxState::new();
-    reduce_search_box(&none_desc, &mut none_state, &SearchBoxEvent::FocusGained { now_ms: 10 });
-    reduce_search_box(&none_desc, &mut none_state, &SearchBoxEvent::ClickTrigger { now_ms: 20 });
+    reduce_search_box(
+        &none_desc,
+        &mut none_state,
+        &SearchBoxEvent::FocusGained { now_ms: 10 },
+    );
+    reduce_search_box(
+        &none_desc,
+        &mut none_state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 20 },
+    );
     reduce_search_box(
         &none_desc,
         &mut none_state,
@@ -419,8 +482,16 @@ fn completion_modes_none_tab_fill_and_inline_ghost_behave_accurately() {
         .with_completion(CompletionMode::TabFill)
         .with_items(items.clone());
     let mut tab_state = SearchBoxState::new();
-    reduce_search_box(&tab_desc, &mut tab_state, &SearchBoxEvent::FocusGained { now_ms: 10 });
-    reduce_search_box(&tab_desc, &mut tab_state, &SearchBoxEvent::ClickTrigger { now_ms: 20 });
+    reduce_search_box(
+        &tab_desc,
+        &mut tab_state,
+        &SearchBoxEvent::FocusGained { now_ms: 10 },
+    );
+    reduce_search_box(
+        &tab_desc,
+        &mut tab_state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 20 },
+    );
     reduce_search_box(
         &tab_desc,
         &mut tab_state,
@@ -464,12 +535,20 @@ fn completion_modes_none_tab_fill_and_inline_ghost_behave_accurately() {
         &mut ghost_state,
         &SearchBoxEvent::Text(TextInputEvent::MoveLeft { extend: false }),
     );
-    let mid_right = reduce_search_box(&ghost_desc, &mut ghost_state, &key(SearchBoxKey::ArrowRight));
+    let mid_right = reduce_search_box(
+        &ghost_desc,
+        &mut ghost_state,
+        &key(SearchBoxKey::ArrowRight),
+    );
     assert_eq!(ghost_state.query(), "ap");
     assert!(!mid_right.query_changed);
 
     // 此时光标已回到末尾，再次按 ArrowRight 接受 inline ghost 补全。
-    let end_right = reduce_search_box(&ghost_desc, &mut ghost_state, &key(SearchBoxKey::ArrowRight));
+    let end_right = reduce_search_box(
+        &ghost_desc,
+        &mut ghost_state,
+        &key(SearchBoxKey::ArrowRight),
+    );
     assert!(end_right.query_changed);
     assert_eq!(ghost_state.query(), "apple");
     assert_eq!(end_right.submitted, None);
@@ -508,8 +587,16 @@ fn pointer_move_deadzone_prevents_micro_jitter_from_stealing_keyboard_highlight(
         ]);
     let mut state = SearchBoxState::new();
 
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::FocusGained { now_ms: 100 });
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::ClickTrigger { now_ms: 120 });
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::FocusGained { now_ms: 100 },
+    );
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 120 },
+    );
 
     // 先建立指针基线位置。
     reduce_search_box(
@@ -558,7 +645,11 @@ fn outside_dismiss_400ms_guard_blocks_early_reopen_and_allows_after_threshold() 
     let mut state = SearchBoxState::new();
 
     // 首次点击触发器展开弹窗。
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::ClickTrigger { now_ms: 500 });
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 500 },
+    );
     assert!(!emit_default(&desc, &mut state).overlays.is_empty());
 
     // 外部点击关闭弹窗。
@@ -570,11 +661,19 @@ fn outside_dismiss_400ms_guard_blocks_early_reopen_and_allows_after_threshold() 
     assert!(emit_default(&desc, &mut state).overlays.is_empty());
 
     // 400ms 守卫期内（1200ms）再次点击触发器不得重开弹窗。
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::ClickTrigger { now_ms: 1200 });
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 1200 },
+    );
     assert!(emit_default(&desc, &mut state).overlays.is_empty());
 
     // 超过 400ms（1500ms）后允许重开弹窗。
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::ClickTrigger { now_ms: 1500 });
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 1500 },
+    );
     assert!(!emit_default(&desc, &mut state).overlays.is_empty());
 }
 
@@ -590,8 +689,16 @@ fn custom_input_submission_and_validation_banner_rendering() {
         .with_items(vec![SearchItem::new("apple", "apple")]);
 
     let mut state = SearchBoxState::new();
-    reduce_search_box(&base_desc, &mut state, &SearchBoxEvent::FocusGained { now_ms: 10 });
-    reduce_search_box(&base_desc, &mut state, &SearchBoxEvent::ClickTrigger { now_ms: 20 });
+    reduce_search_box(
+        &base_desc,
+        &mut state,
+        &SearchBoxEvent::FocusGained { now_ms: 10 },
+    );
+    reduce_search_box(
+        &base_desc,
+        &mut state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 20 },
+    );
     reduce_search_box(
         &base_desc,
         &mut state,
@@ -629,7 +736,8 @@ fn custom_input_submission_and_validation_banner_rendering() {
         .resolve_items(&strict_desc)
         .iter()
         .all(|entry| entry.item.kind != SearchItemKind::CustomAdd));
-    let strict_enter = reduce_search_box(&strict_desc, &mut strict_state, &key(SearchBoxKey::Enter));
+    let strict_enter =
+        reduce_search_box(&strict_desc, &mut strict_state, &key(SearchBoxKey::Enter));
     assert_eq!(strict_enter.custom_submitted, None);
 
     // 校验错误横幅发射：带 validation_error 时应发射校验区域与传入的 validation_glyphs。
@@ -703,8 +811,16 @@ fn mru_history_recording_respects_flag_and_supports_shift_delete_and_click_delet
     state.push_history("open", "Open File");
     state.push_history("save", "Save File");
 
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::FocusGained { now_ms: 250 });
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::ClickTrigger { now_ms: 260 });
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::FocusGained { now_ms: 250 },
+    );
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 260 },
+    );
 
     let resolved = state.resolve_items(&desc);
     assert!(resolved.iter().any(|r| r.item.id == "save"));
@@ -765,7 +881,11 @@ fn external_results_reject_stale_query_seq_and_accept_latest() {
         .with_source(SearchSource::External { loading: true });
     let mut state = SearchBoxState::new();
 
-    reduce_search_box(&desc, &mut state, &SearchBoxEvent::FocusGained { now_ms: 10 });
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::FocusGained { now_ms: 10 },
+    );
     reduce_search_box(
         &desc,
         &mut state,
@@ -782,10 +902,8 @@ fn external_results_reject_stale_query_seq_and_accept_latest() {
     assert!(latest_seq > stale_seq);
 
     // 旧序列号必须被丢弃并返回 false。
-    let rejected = state.apply_external_results(
-        stale_seq,
-        vec![SearchItem::new("stale_id", "Stale Result")],
-    );
+    let rejected =
+        state.apply_external_results(stale_seq, vec![SearchItem::new("stale_id", "Stale Result")]);
     assert!(!rejected);
     assert!(state
         .resolve_items(&desc)
@@ -880,12 +998,12 @@ fn emit_dropdown_emits_popover_overlay_combobox_aria_and_virtualized_scroll() {
 
 #[test]
 fn responsive_collapse_width_pinyin_matching_and_rich_text_row_builder() {
-    let narrow_desc = SearchBoxDesc::new(Rect::new(0.0, 0.0, 120.0, 36.0))
-        .with_collapse_below_width(Some(180.0));
+    let narrow_desc =
+        SearchBoxDesc::new(Rect::new(0.0, 0.0, 120.0, 36.0)).with_collapse_below_width(Some(180.0));
     assert!(narrow_desc.is_collapsed_width());
 
-    let wide_desc = SearchBoxDesc::new(Rect::new(0.0, 0.0, 260.0, 36.0))
-        .with_collapse_below_width(Some(180.0));
+    let wide_desc =
+        SearchBoxDesc::new(Rect::new(0.0, 0.0, 260.0, 36.0)).with_collapse_below_width(Some(180.0));
     assert!(!wide_desc.is_collapsed_width());
 
     // 拼音检索测试样本。

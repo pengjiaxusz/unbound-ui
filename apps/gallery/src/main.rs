@@ -112,6 +112,8 @@ fn measure_gpu(width: u32, height: u32) -> Option<(f32, u32, u32)> {
         dirty_ranges: &[],
         aux_changed: false,
         backdrops: &[],
+        canvas_camera: None,
+        canvas_primitive_count: 0,
     };
     renderer.enable_timing().ok()?;
     // 首帧上传场景；第二帧为稳态。

@@ -4,12 +4,13 @@
 //! 批量发射通道：所有命令坐标均以宿主容器 `bounds.origin` 为原点，经 [`emit_draw_list`]
 //! 直接打包为 [`GpuPrimitiveInstance`] 与 [`GpuPayload`] 并可选挂载单一 AABB 裁剪节点。
 
+use unbound_canvas::ResolvedTileDraw;
 use unbound_gpu::data::{
-    pack_rgba8, BlendMode, GpuClipNode, GpuPayload, GpuPrimitiveInstance, ImageChannelMask,
-    PrimFlags, PrimType, SubElement, CLIP_NONE, TRIANGLE_EDGE_AA_0, TRIANGLE_EDGE_AA_1,
-    TRIANGLE_EDGE_AA_2,
+    pack_rgba8, BlendMode, ExternalTextureFilter, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
+    GpuTransform, ImageChannelMask, PassLayer, PrimFlags, PrimType, SubElement, CLIP_NONE,
+    TRIANGLE_EDGE_AA_0, TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2,
 };
-use unbound_math::{Rect, Vec2};
+use unbound_math::{Affine2, Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::surface_fill::GradientDirection;
@@ -92,7 +93,8 @@ pub enum Draw2dCommand {
         rgba: [u8; 4],
         radius: f32,
     },
-    /// 外部纹理批量绘制命令（支持归一化 UV 裁切 `[u_min, v_min, u_max, v_max]`、圆角与不透明度）。
+    /// 外部纹理批量绘制命令（支持归一化 UV 裁切 `[u_min, v_min, u_max, v_max]`、圆角、不透明度、
+    /// 可选局部 2D 仿射变换、通道隔离掩码、Alpha 开关、7 档重建采样滤波与 Halo UV 内缩标志）。
     ///
     /// 在 `unbound-app` 视图管线中传入 `ExternalTextureHandle.0` 时，运行时会在发射前自动解析为
     /// GPU Bindless 纹理槽位；直接调用 [`emit_draw_list`] 时 `handle` 作为已解析槽位索引发射。
@@ -102,6 +104,11 @@ pub enum Draw2dCommand {
         uv_rect: [f32; 4],
         radius: f32,
         opacity: f32,
+        transform: Option<Affine2>,
+        channel_mask: ImageChannelMask,
+        enable_alpha: bool,
+        filter: ExternalTextureFilter,
+        halo_uv: bool,
     },
     /// 异步资源图集图像批量绘制命令（传入 `AssetId.0`，支持归一化 UV 裁切、圆角与不透明度）。
     ///
@@ -248,6 +255,11 @@ impl Draw2dCommand {
             uv_rect,
             radius,
             opacity,
+            transform: None,
+            channel_mask: ImageChannelMask::Rgba,
+            enable_alpha: true,
+            filter: ExternalTextureFilter::Bilinear,
+            halo_uv: false,
         }
     }
 
@@ -330,13 +342,444 @@ impl Draw2dCommand {
         }
         self
     }
+
+    /// 为 [`Self::ExternalImage`] 设置可选局部 2D 仿射变换（作用于容器局部坐标系；其他命令保持不变）。
+    #[must_use]
+    pub fn with_transform(mut self, transform: Affine2) -> Self {
+        if let Self::ExternalImage {
+            transform: slot, ..
+        } = &mut self
+        {
+            *slot = Some(transform);
+        }
+        self
+    }
+
+    /// 为 [`Self::ExternalImage`] 设置绕矩形中心的顺时针旋转（弧度）与水平/垂直镜像。
+    #[must_use]
+    pub fn with_rotation_flip(mut self, rotation: f32, flip_x: bool, flip_y: bool) -> Self {
+        if let Self::ExternalImage {
+            rect,
+            transform: slot,
+            ..
+        } = &mut self
+        {
+            let angle = if rotation.is_finite() { rotation } else { 0.0 };
+            if angle.abs() > 1e-6 || flip_x || flip_y {
+                let scale = Vec2::new(
+                    if flip_x { -1.0 } else { 1.0 },
+                    if flip_y { -1.0 } else { 1.0 },
+                );
+                *slot = Some(Affine2::around(rect.center(), scale, angle, Vec2::ZERO));
+            } else {
+                *slot = None;
+            }
+        }
+        self
+    }
+
+    /// 为 [`Self::ExternalImage`] 设置 RGBA 通道隔离掩码。
+    #[must_use]
+    pub fn with_channel_mask(mut self, channel_mask: ImageChannelMask) -> Self {
+        if let Self::ExternalImage {
+            channel_mask: slot, ..
+        } = &mut self
+        {
+            *slot = channel_mask;
+        }
+        self
+    }
+
+    /// 为 [`Self::ExternalImage`] 设置是否启用源纹理 Alpha 混合。
+    #[must_use]
+    pub fn with_enable_alpha(mut self, enable_alpha: bool) -> Self {
+        if let Self::ExternalImage {
+            enable_alpha: slot, ..
+        } = &mut self
+        {
+            *slot = enable_alpha;
+        }
+        self
+    }
+
+    /// 为 [`Self::ExternalImage`] 设置 7 档采样重建滤波模式。
+    #[must_use]
+    pub fn with_filter(mut self, filter: ExternalTextureFilter) -> Self {
+        if let Self::ExternalImage { filter: slot, .. } = &mut self {
+            *slot = filter;
+        }
+        self
+    }
+
+    /// 为 [`Self::ExternalImage`] 设置 Halo UV 内缩标志（启用时允许高阶重建核采样至物理 Halo 区）。
+    #[must_use]
+    pub fn with_halo_uv(mut self, halo_uv: bool) -> Self {
+        if let Self::ExternalImage { halo_uv: slot, .. } = &mut self {
+            *slot = halo_uv;
+        }
+        self
+    }
 }
 
-/// 将 2D 绘制命令批次发射为 [`WidgetOutput`]。
-///
-/// - 当 `bounds` 退化（宽或高 `<= 0.0`）或 `commands` 为空时直接返回空输出；
-/// - 当 `clip == true` 时仅推入一条 AABB [`GpuClipNode`] 并将其局部索引 `0` 写入所有图元；
-/// - 直线与折线每段生成一条 [`PrimType::Curve`] 图元及对应 [`GpuPayload::curve`] 载荷。
+/// 画布瓦片直通层的纹理来源。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CanvasTileTexture {
+    /// 外部托管纹理句柄（`ExternalTextureHandle.0`；在纯控件层直接作为 GPU 槽位索引）。
+    External(u64),
+    /// 异步资源图集句柄（`AssetId.0`；在 `unbound-app` 运行时解析为图集页与子区域 UV）。
+    Asset(u64),
+}
+
+/// 单张画布瓦片的直通绘制描述符（ADR-0020 / ADR-0063）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CanvasTileDraw {
+    /// 瓦片纹理来源（外部托管纹理或异步资源图集）。
+    pub texture: CanvasTileTexture,
+    /// 瓦片在宿主容器局部坐标系（或世界坐标系）中的目标矩形。
+    pub rect: Rect,
+    /// 归一化采样 UV 矩形 `[u_min, v_min, u_max, v_max]`（通常已包含 Halo 内缩或祖先回退子区）。
+    pub uv_rect: [f32; 4],
+    /// 是否启用 Halo UV 内缩标志（默认 `true`）。
+    pub halo_uv: bool,
+    /// 可选局部 2D 仿射变换（旋转或镜像）；`None` 表示单位变换。
+    pub transform: Option<Affine2>,
+    /// 7 档采样重建滤波模式（默认 [`ExternalTextureFilter::Bilinear`]）。
+    pub filter: ExternalTextureFilter,
+    /// RGBA 通道隔离掩码（默认 [`ImageChannelMask::Rgba`]）。
+    pub channel_mask: ImageChannelMask,
+    /// 是否启用源纹理 Alpha 混合（默认 `true`）。
+    pub enable_alpha: bool,
+    /// 瓦片不透明度（`0.0..=1.0`，默认 `1.0`）。
+    pub opacity: f32,
+    /// 是否由粗级祖先瓦片回退或处于过期加载状态。
+    pub is_fallback: bool,
+    /// 可选过期/加载中半透明暗罩 RGBA8（`Some(rgba)` 且 `rgba[3] > 0` 时在瓦片上方叠加一层同变换暗罩）。
+    pub stale_dim_rgba: Option<[u8; 4]>,
+}
+
+impl CanvasTileDraw {
+    /// 构造指向外部纹理句柄的瓦片绘制描述符（默认启用 `halo_uv = true`）。
+    #[must_use]
+    pub const fn external(handle: u64, rect: Rect, uv_rect: [f32; 4]) -> Self {
+        Self {
+            texture: CanvasTileTexture::External(handle),
+            rect,
+            uv_rect,
+            halo_uv: true,
+            transform: None,
+            filter: ExternalTextureFilter::Bilinear,
+            channel_mask: ImageChannelMask::Rgba,
+            enable_alpha: true,
+            opacity: 1.0,
+            is_fallback: false,
+            stale_dim_rgba: None,
+        }
+    }
+
+    /// 构造指向异步资源图集 `AssetId` 的瓦片绘制描述符（默认 `halo_uv = false`）。
+    #[must_use]
+    pub const fn asset(asset_id: u64, rect: Rect, uv_rect: [f32; 4]) -> Self {
+        Self {
+            texture: CanvasTileTexture::Asset(asset_id),
+            rect,
+            uv_rect,
+            halo_uv: false,
+            transform: None,
+            filter: ExternalTextureFilter::Bilinear,
+            channel_mask: ImageChannelMask::Rgba,
+            enable_alpha: true,
+            opacity: 1.0,
+            is_fallback: false,
+            stale_dim_rgba: None,
+        }
+    }
+
+    /// 直接从 [`unbound_canvas::ResolvedTileDraw`] 与纹理来源构造瓦片绘制描述符。
+    #[must_use]
+    pub fn from_resolved(resolved: &ResolvedTileDraw, texture: CanvasTileTexture) -> Self {
+        let uv_max = resolved.sample_uv.max();
+        Self {
+            texture,
+            rect: resolved.target_world_rect,
+            uv_rect: [
+                resolved.sample_uv.origin.x,
+                resolved.sample_uv.origin.y,
+                uv_max.x,
+                uv_max.y,
+            ],
+            halo_uv: matches!(texture, CanvasTileTexture::External(_)),
+            transform: None,
+            filter: ExternalTextureFilter::Bilinear,
+            channel_mask: ImageChannelMask::Rgba,
+            enable_alpha: true,
+            opacity: 1.0,
+            is_fallback: resolved.is_fallback,
+            stale_dim_rgba: None,
+        }
+    }
+
+    /// 设置可选局部 2D 仿射变换。
+    #[must_use]
+    pub const fn with_transform(mut self, transform: Affine2) -> Self {
+        self.transform = Some(transform);
+        self
+    }
+
+    /// 设置绕瓦片矩形中心的旋转（弧度）与水平/垂直镜像。
+    #[must_use]
+    pub fn with_rotation_flip(mut self, rotation: f32, flip_x: bool, flip_y: bool) -> Self {
+        let angle = if rotation.is_finite() { rotation } else { 0.0 };
+        if angle.abs() > 1e-6 || flip_x || flip_y {
+            let scale = Vec2::new(
+                if flip_x { -1.0 } else { 1.0 },
+                if flip_y { -1.0 } else { 1.0 },
+            );
+            self.transform = Some(Affine2::around(
+                self.rect.center(),
+                scale,
+                angle,
+                Vec2::ZERO,
+            ));
+        } else {
+            self.transform = None;
+        }
+        self
+    }
+
+    /// 设置 7 档采样重建滤波模式。
+    #[must_use]
+    pub const fn with_filter(mut self, filter: ExternalTextureFilter) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// 设置 RGBA 通道隔离掩码。
+    #[must_use]
+    pub const fn with_channel_mask(mut self, channel_mask: ImageChannelMask) -> Self {
+        self.channel_mask = channel_mask;
+        self
+    }
+
+    /// 设置是否启用源纹理 Alpha 混合。
+    #[must_use]
+    pub const fn with_enable_alpha(mut self, enable_alpha: bool) -> Self {
+        self.enable_alpha = enable_alpha;
+        self
+    }
+
+    /// 设置瓦片不透明度（发射时钳制到 `0.0..=1.0`）。
+    #[must_use]
+    pub const fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
+    /// 设置是否启用 Halo UV 内缩标志。
+    #[must_use]
+    pub const fn with_halo_uv(mut self, halo_uv: bool) -> Self {
+        self.halo_uv = halo_uv;
+        self
+    }
+
+    /// 标记当前瓦片是否为粗级回退/过期占位瓦片。
+    #[must_use]
+    pub const fn with_fallback(mut self, is_fallback: bool) -> Self {
+        self.is_fallback = is_fallback;
+        self
+    }
+
+    /// 为当前瓦片显式附加过期/加载中半透明暗罩 RGBA8。
+    #[must_use]
+    pub const fn with_stale_dim(mut self, rgba: [u8; 4]) -> Self {
+        self.stale_dim_rgba = Some(rgba);
+        self
+    }
+
+    /// 仅当 `is_fallback == true` 时附加过期/加载中半透明暗罩 RGBA8。
+    #[must_use]
+    pub const fn with_fallback_dim(mut self, rgba: [u8; 4]) -> Self {
+        if self.is_fallback {
+            self.stale_dim_rgba = Some(rgba);
+        }
+        self
+    }
+}
+
+/// 轻量级 2D 批量绘制列表描述（支持显式路由至 [`PassLayer::Canvas`] 与世界 chunk 原点）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Draw2dListDesc {
+    pub commands: Vec<Draw2dCommand>,
+    pub bounds_hint: Option<Vec2>,
+    pub clip: bool,
+    pub pass_layer: PassLayer,
+    pub chunk_id: [i32; 2],
+}
+
+impl Default for Draw2dListDesc {
+    fn default() -> Self {
+        Self {
+            commands: Vec::new(),
+            bounds_hint: None,
+            clip: true,
+            pass_layer: PassLayer::Ui,
+            chunk_id: [0, 0],
+        }
+    }
+}
+
+impl Draw2dListDesc {
+    /// 构造默认归属 [`PassLayer::Ui`] 的 2D 绘制列表描述。
+    #[must_use]
+    pub fn new(commands: Vec<Draw2dCommand>) -> Self {
+        Self {
+            commands,
+            ..Self::default()
+        }
+    }
+
+    /// 构造直接归属 [`PassLayer::Canvas`] 世界空间通道的 2D 绘制列表描述（默认关闭 UI 容器裁剪）。
+    #[must_use]
+    pub fn canvas(commands: Vec<Draw2dCommand>) -> Self {
+        Self {
+            commands,
+            bounds_hint: None,
+            clip: false,
+            pass_layer: PassLayer::Canvas,
+            chunk_id: [0, 0],
+        }
+    }
+
+    #[must_use]
+    pub const fn with_bounds_hint(mut self, bounds_hint: Option<Vec2>) -> Self {
+        self.bounds_hint = bounds_hint;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_clip(mut self, clip: bool) -> Self {
+        self.clip = clip;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_pass_layer(mut self, pass_layer: PassLayer) -> Self {
+        self.pass_layer = pass_layer;
+        if matches!(pass_layer, PassLayer::Canvas) {
+            self.clip = false;
+        }
+        self
+    }
+
+    #[must_use]
+    pub const fn with_chunk_id(mut self, chunk_id: [i32; 2]) -> Self {
+        self.chunk_id = chunk_id;
+        self
+    }
+}
+
+/// 零 Taffy 节点的画布瓦片直通层描述（支持显式路由至 [`PassLayer::Canvas`] 与世界 chunk 原点）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasTileLayerDesc {
+    pub tiles: Vec<CanvasTileDraw>,
+    pub clip: bool,
+    pub pass_layer: PassLayer,
+    pub chunk_id: [i32; 2],
+}
+
+impl Default for CanvasTileLayerDesc {
+    fn default() -> Self {
+        Self {
+            tiles: Vec::new(),
+            clip: true,
+            pass_layer: PassLayer::Ui,
+            chunk_id: [0, 0],
+        }
+    }
+}
+
+impl CanvasTileLayerDesc {
+    /// 构造默认归属 [`PassLayer::Ui`] 的瓦片直通层描述。
+    #[must_use]
+    pub fn new(tiles: Vec<CanvasTileDraw>) -> Self {
+        Self {
+            tiles,
+            ..Self::default()
+        }
+    }
+
+    /// 构造直接归属 [`PassLayer::Canvas`] 世界空间通道的瓦片直通层描述（默认关闭 UI 容器裁剪）。
+    #[must_use]
+    pub fn canvas(tiles: Vec<CanvasTileDraw>) -> Self {
+        Self {
+            tiles,
+            clip: false,
+            pass_layer: PassLayer::Canvas,
+            chunk_id: [0, 0],
+        }
+    }
+
+    #[must_use]
+    pub const fn with_clip(mut self, clip: bool) -> Self {
+        self.clip = clip;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_pass_layer(mut self, pass_layer: PassLayer) -> Self {
+        self.pass_layer = pass_layer;
+        if matches!(pass_layer, PassLayer::Canvas) {
+            self.clip = false;
+        }
+        self
+    }
+
+    #[must_use]
+    pub const fn with_chunk_id(mut self, chunk_id: [i32; 2]) -> Self {
+        self.chunk_id = chunk_id;
+        self
+    }
+}
+
+/// 将 2D 绘制命令批次发射到指定渲染通道与 chunk 原点的 [`WidgetOutput`]。
+#[must_use]
+pub fn emit_draw_list_in_layer(
+    bounds: Rect,
+    commands: &[Draw2dCommand],
+    z_base: u16,
+    clip: bool,
+    pass_layer: PassLayer,
+    chunk_id: [i32; 2],
+) -> WidgetOutput {
+    let mut output = emit_draw_list(bounds, commands, z_base, clip);
+    output.pass_layer = pass_layer;
+    if chunk_id != [0, 0] {
+        for prim in &mut output.primitives {
+            prim.chunk_id = chunk_id;
+        }
+    }
+    output
+}
+
+/// 将画布瓦片直通层批次发射到指定渲染通道与 chunk 原点的 [`WidgetOutput`]。
+#[must_use]
+pub fn emit_canvas_tile_layer_in_layer(
+    bounds: Rect,
+    tiles: &[CanvasTileDraw],
+    z_base: u16,
+    clip: bool,
+    pass_layer: PassLayer,
+    chunk_id: [i32; 2],
+) -> WidgetOutput {
+    let mut output = emit_canvas_tile_layer(bounds, tiles, z_base, clip);
+    output.pass_layer = pass_layer;
+    if chunk_id != [0, 0] {
+        for prim in &mut output.primitives {
+            prim.chunk_id = chunk_id;
+        }
+    }
+    output
+}
+
 #[must_use]
 pub fn emit_draw_list(
     bounds: Rect,
@@ -665,6 +1108,11 @@ pub fn emit_draw_list(
                 uv_rect,
                 radius,
                 opacity,
+                transform,
+                channel_mask,
+                enable_alpha,
+                filter,
+                halo_uv,
             } => {
                 let clamped_opacity = if opacity.is_finite() {
                     opacity.clamp(0.0, 1.0)
@@ -682,15 +1130,7 @@ pub fn emit_draw_list(
                 } else {
                     0.0
                 };
-                let [u0, v0, u1, v1] = if uv_rect.iter().all(|v| v.is_finite()) {
-                    let min_u = uv_rect[0].clamp(0.0, 1.0);
-                    let min_v = uv_rect[1].clamp(0.0, 1.0);
-                    let max_u = uv_rect[2].clamp(0.0, 1.0).max(min_u);
-                    let max_v = uv_rect[3].clamp(0.0, 1.0).max(min_v);
-                    [min_u, min_v, max_u, max_v]
-                } else {
-                    [0.0, 0.0, 1.0, 1.0]
-                };
+                let [u0, v0, u1, v1] = sanitize_uv_rect(*uv_rect);
                 let world_rect = Rect::new(
                     origin.x + rect.origin.x,
                     origin.y + rect.origin.y,
@@ -698,12 +1138,16 @@ pub fn emit_draw_list(
                     rect.height(),
                 );
                 let payload_idx = u32::try_from(output.payloads.len()).unwrap_or(u32::MAX);
-                output.payloads.push(GpuPayload::image_with_channel(
+                output.payloads.push(GpuPayload::image_sampled(
                     [u0, v0],
                     [u1, v1],
-                    ImageChannelMask::Rgba,
-                    true,
+                    *channel_mask,
+                    *enable_alpha,
+                    *filter,
+                    *halo_uv,
                 ));
+                let transform_idx = resolve_local_affine_to_world(origin, *transform)
+                    .map_or(0, |gpu_tf| output.push_transform(gpu_tf));
                 let mut prim = primitive::instance(
                     world_rect,
                     [clamped_radius; 4],
@@ -718,6 +1162,7 @@ pub fn emit_draw_list(
                 prim.border_token_or_tex = tex_slot;
                 prim.extra_payload_idx = payload_idx;
                 prim.clip_idx = clip_idx;
+                prim.transform_idx = transform_idx;
                 prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_base, clamped_opacity);
                 output.primitives.push(prim);
             }
@@ -729,6 +1174,164 @@ pub fn emit_draw_list(
     }
 
     output
+}
+
+/// 将 [`CanvasTileDraw`] 瓦片直通列表直接批量发射为 [`WidgetOutput`]（零 Taffy 子节点开销）。
+///
+/// - 仅发射已解析的 [`CanvasTileTexture::External`] 槽位（未解析的 [`CanvasTileTexture::Asset`] 在纯控件层安全跳过）；
+/// - 携带 `stale_dim_rgba: Some(rgba)`（且 `rgba[3] > 0`）的瓦片会在同一变换与裁剪作用域下叠加一层 `z_base + 1` 的半透明暗罩。
+#[must_use]
+pub fn emit_canvas_tile_layer(
+    bounds: Rect,
+    tiles: &[CanvasTileDraw],
+    z_base: u16,
+    clip: bool,
+) -> WidgetOutput {
+    if bounds.width() <= 0.0 || bounds.height() <= 0.0 || tiles.is_empty() {
+        return WidgetOutput::default();
+    }
+
+    let mut output = WidgetOutput::default();
+    let clip_idx = if clip {
+        let min = bounds.min();
+        let max = bounds.max();
+        output.push_clip(GpuClipNode::from_aabb([min.x, min.y, max.x, max.y]))
+    } else {
+        CLIP_NONE
+    };
+    output.primitives.reserve(tiles.len());
+    output.payloads.reserve(tiles.len());
+
+    let origin = bounds.origin;
+    let dim_z = z_base.saturating_add(1);
+    for tile in tiles {
+        let CanvasTileTexture::External(handle) = tile.texture else {
+            continue;
+        };
+        let clamped_opacity = if tile.opacity.is_finite() {
+            tile.opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if tile.rect.width() <= 0.0 || tile.rect.height() <= 0.0 || clamped_opacity <= 0.0 {
+            continue;
+        }
+        let Ok(tex_slot) = u32::try_from(handle) else {
+            continue;
+        };
+        let [u0, v0, u1, v1] = sanitize_uv_rect(tile.uv_rect);
+        let world_rect = Rect::new(
+            origin.x + tile.rect.origin.x,
+            origin.y + tile.rect.origin.y,
+            tile.rect.width(),
+            tile.rect.height(),
+        );
+        let payload_idx = u32::try_from(output.payloads.len()).unwrap_or(u32::MAX);
+        output.payloads.push(GpuPayload::image_sampled(
+            [u0, v0],
+            [u1, v1],
+            tile.channel_mask,
+            tile.enable_alpha,
+            tile.filter,
+            tile.halo_uv,
+        ));
+        let transform_idx = resolve_local_affine_to_world(origin, tile.transform)
+            .map_or(0, |gpu_tf| output.push_transform(gpu_tf));
+
+        let mut prim = primitive::instance(
+            world_rect,
+            [0.0; 4],
+            Token::NONE,
+            Token::NONE,
+            0.0,
+            0.0,
+            PrimType::Image,
+            SubElement::Content,
+            z_base,
+        );
+        prim.border_token_or_tex = tex_slot;
+        prim.extra_payload_idx = payload_idx;
+        prim.clip_idx = clip_idx;
+        prim.transform_idx = transform_idx;
+        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_base, clamped_opacity);
+        output.primitives.push(prim);
+
+        if let Some(dim_rgba) = tile.stale_dim_rgba {
+            if dim_rgba[3] > 0 {
+                let mut dim = primitive::instance(
+                    world_rect,
+                    [0.0; 4],
+                    Token::NONE,
+                    Token::NONE,
+                    0.0,
+                    0.0,
+                    PrimType::RoundedRect,
+                    SubElement::Content,
+                    dim_z,
+                );
+                dim.fill_token_or_uv = pack_rgba8(dim_rgba);
+                dim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+                    PrimType::RoundedRect,
+                    BlendMode::Normal,
+                    PrimFlags::with_sub(SubElement::Content, PrimFlags::DIRECT_RGBA_FILL).bits(),
+                );
+                dim.clip_idx = clip_idx;
+                dim.transform_idx = transform_idx;
+                dim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(dim_z, clamped_opacity);
+                output.primitives.push(dim);
+            }
+        }
+    }
+
+    output
+}
+
+#[inline]
+fn sanitize_uv_rect(uv_rect: [f32; 4]) -> [f32; 4] {
+    if uv_rect.iter().all(|v| v.is_finite()) {
+        let min_u = uv_rect[0].clamp(0.0, 1.0);
+        let min_v = uv_rect[1].clamp(0.0, 1.0);
+        let max_u = uv_rect[2].clamp(0.0, 1.0).max(min_u);
+        let max_v = uv_rect[3].clamp(0.0, 1.0).max(min_v);
+        [min_u, min_v, max_u, max_v]
+    } else {
+        [0.0, 0.0, 1.0, 1.0]
+    }
+}
+
+#[inline]
+fn affine_is_finite(m: Affine2) -> bool {
+    m.m00.is_finite()
+        && m.m10.is_finite()
+        && m.m01.is_finite()
+        && m.m11.is_finite()
+        && m.tx.is_finite()
+        && m.ty.is_finite()
+}
+
+#[inline]
+fn affine_is_identity(m: Affine2) -> bool {
+    (m.m00 - 1.0).abs() <= 1e-6
+        && m.m10.abs() <= 1e-6
+        && m.m01.abs() <= 1e-6
+        && (m.m11 - 1.0).abs() <= 1e-6
+        && m.tx.abs() <= 1e-6
+        && m.ty.abs() <= 1e-6
+}
+
+fn resolve_local_affine_to_world(origin: Vec2, transform: Option<Affine2>) -> Option<GpuTransform> {
+    let local = transform?;
+    if !affine_is_finite(local) || affine_is_identity(local) {
+        return None;
+    }
+    let world = if origin.x.abs() <= 1e-6 && origin.y.abs() <= 1e-6 {
+        local
+    } else {
+        Affine2::translation(origin)
+            .then(&local)
+            .then(&Affine2::translation(Vec2::new(-origin.x, -origin.y)))
+    };
+    Some(GpuTransform::from_affine(world))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1265,5 +1868,94 @@ mod tests {
         assert_eq!(out.payloads[1].p1[0], 12.0);
         assert!(WidgetOutput::primitive_uses_payload(&out.primitives[0]));
         assert!(WidgetOutput::primitive_uses_payload(&out.primitives[1]));
+    }
+
+    #[test]
+    fn external_image_emits_affine_transform_channel_mask_alpha_filter_and_halo() {
+        let bounds = Rect::new(100.0, 50.0, 500.0, 400.0);
+        let cmd = Draw2dCommand::external_image(
+            Rect::new(20.0, 30.0, 100.0, 80.0),
+            48,
+            [4.0 / 520.0, 4.0 / 520.0, 516.0 / 520.0, 516.0 / 520.0],
+            6.0,
+            0.9,
+        )
+        .with_rotation_flip(std::f32::consts::FRAC_PI_2, true, false)
+        .with_channel_mask(ImageChannelMask::Alpha)
+        .with_enable_alpha(false)
+        .with_filter(ExternalTextureFilter::Lanczos3)
+        .with_halo_uv(true);
+
+        let out = emit_draw_list(bounds, &[cmd], 90, true);
+        assert_eq!(out.primitives.len(), 1);
+        assert_eq!(out.payloads.len(), 1);
+        assert_eq!(out.transforms.len(), 1);
+
+        let prim = &out.primitives[0];
+        assert_eq!(prim.prim_type(), PrimType::Image);
+        assert_eq!(prim.border_token_or_tex, 48);
+        assert_eq!(prim.transform_idx, 1);
+
+        let pl = &out.payloads[0];
+        assert_eq!(pl.flags & 0x7, ImageChannelMask::Alpha as u32);
+        assert_ne!(pl.flags & unbound_gpu::data::IMAGE_FLAG_DISABLE_ALPHA, 0);
+        assert_eq!(pl.image_filter(), ExternalTextureFilter::Lanczos3);
+        assert!(pl.image_has_halo_uv());
+
+        // 推入 SceneCollector 后，局部变换索引必须映射到全局变换表并保留旋转/镜像矩阵。
+        let mut collector = crate::SceneCollector::new(1);
+        collector.push(10, out);
+        assert_eq!(collector.primitives.len(), 1);
+        assert_eq!(collector.transforms.len(), 2);
+        assert_eq!(collector.primitives[0].transform_idx, 1);
+    }
+
+    #[test]
+    fn canvas_tile_layer_emits_tiles_with_halo_filter_affine_and_stale_dim() {
+        let bounds = Rect::new(0.0, 0.0, 1024.0, 1024.0);
+        let resolved = ResolvedTileDraw {
+            target_world_rect: Rect::new(0.0, 0.0, 512.0, 512.0),
+            resident_key: unbound_canvas::TileKey::new(1, 0, 0),
+            sample_uv: Rect::new(4.0 / 520.0, 4.0 / 520.0, 512.0 / 520.0, 512.0 / 520.0),
+            is_fallback: true,
+        };
+        let tile0 = CanvasTileDraw::from_resolved(&resolved, CanvasTileTexture::External(50))
+            .with_filter(ExternalTextureFilter::Mitchell)
+            .with_channel_mask(ImageChannelMask::Luma)
+            .with_enable_alpha(false)
+            .with_rotation_flip(0.25, false, true)
+            .with_fallback_dim([0, 0, 0, 72]);
+        let tile1 = CanvasTileDraw::external(
+            51,
+            Rect::new(512.0, 0.0, 512.0, 512.0),
+            [0.0, 0.0, 1.0, 1.0],
+        )
+        .with_filter(ExternalTextureFilter::Bicubic);
+
+        let mut collector = crate::SceneCollector::new(1);
+        collector.push_canvas_tile_layer(0, bounds, &[tile0, tile1], 120, true);
+        // tile0 (Image + stale dim RoundedRect) + tile1 (Image) = 3 primitives
+        assert_eq!(collector.primitives.len(), 3);
+        assert_eq!(collector.payloads.len(), 2);
+        assert_eq!(collector.transforms.len(), 2);
+        assert_eq!(collector.primitives[0].prim_type(), PrimType::Image);
+        assert_eq!(collector.primitives[0].transform_idx, 1);
+        assert_eq!(collector.primitives[1].prim_type(), PrimType::RoundedRect);
+        assert_eq!(collector.primitives[1].transform_idx, 1);
+        assert_eq!(
+            collector.primitives[1].fill_token_or_uv,
+            pack_rgba8([0, 0, 0, 72])
+        );
+        assert_eq!(collector.primitives[2].prim_type(), PrimType::Image);
+        assert_eq!(collector.primitives[2].transform_idx, 0);
+        assert_eq!(
+            collector.payloads[0].image_filter(),
+            ExternalTextureFilter::Mitchell
+        );
+        assert!(collector.payloads[0].image_has_halo_uv());
+        assert_eq!(
+            collector.payloads[1].image_filter(),
+            ExternalTextureFilter::Bicubic
+        );
     }
 }

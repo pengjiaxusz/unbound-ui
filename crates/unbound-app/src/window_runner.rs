@@ -364,6 +364,8 @@ impl TrayMenuWindowSurface {
                     dirty_ranges: &[],
                     aux_changed: true,
                     backdrops: &[],
+                    canvas_camera: None,
+                    canvas_primitive_count: 0,
                 };
                 self.renderer.set_clear_alpha(0.0);
                 self.renderer
@@ -679,6 +681,17 @@ impl<A: Application> WindowedRunner<A> {
     /// 可变访问底层应用运行时。
     pub fn runtime_mut(&mut self) -> &mut AppRuntime<A> {
         &mut self.runtime
+    }
+
+    /// 设置当前窗口活跃的 2D 画布世界相机（供 `PassLayer::Canvas` 渲染通道使用）。
+    pub fn set_canvas_camera(&mut self, camera: Option<crate::CanvasCamera2D>) {
+        self.runtime.set_canvas_camera(camera);
+    }
+
+    /// 读取当前窗口活跃的 2D 画布世界相机配置。
+    #[must_use]
+    pub const fn canvas_camera(&self) -> Option<crate::CanvasCamera2D> {
+        self.runtime.canvas_camera()
     }
 
     /// 返回当前窗口的零窗后台常驻状态快照。
@@ -3020,11 +3033,13 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             Camera::ui((actual_w as f32, actual_h as f32), effective_scale);
                         let backdrops =
                             crate::collect_backdrops(&report.backdrops, effective_scale);
+                        let canvas_camera = self.runtime.resolved_canvas_gpu_camera();
                         let scene_data = self.runtime.scene();
-                        let scene = crate::scene_upload(
+                        let scene = crate::scene_upload_with_canvas_camera(
                             scene_data,
                             &backdrops,
                             camera,
+                            canvas_camera,
                             self.scene_generation,
                             dirty_ranges,
                             report.aux_changed,

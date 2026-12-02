@@ -7,7 +7,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_asset::AssetId;
-pub use unbound_gpu::data::ImageChannelMask;
+pub use unbound_gpu::data::{ExternalTextureFilter, ImageChannelMask};
 use unbound_gpu::data::{GpuPayload, PrimType, SubElement};
 use unbound_input::{HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
@@ -210,6 +210,8 @@ pub struct ImageDesc {
     pub channel_mask: ImageChannelMask,
     /// 是否启用源纹理 Alpha 混合；为 `false` 时以不透明方式预览（默认 `true`）。
     pub enable_alpha: bool,
+    /// 7 档采样重建滤波模式（默认 [`ExternalTextureFilter::Bilinear`]）。
+    pub filter: ExternalTextureFilter,
     /// 图像是否接受点击。
     pub interactive: bool,
 }
@@ -236,6 +238,7 @@ impl ImageDesc {
             z: 690,
             channel_mask: ImageChannelMask::Rgba,
             enable_alpha: true,
+            filter: ExternalTextureFilter::Bilinear,
             interactive: false,
         }
     }
@@ -317,6 +320,19 @@ impl ImageDesc {
     #[must_use]
     pub fn enable_alpha(self, enable: bool) -> Self {
         self.with_enable_alpha(enable)
+    }
+
+    /// 设置 7 档采样重建滤波模式。
+    #[must_use]
+    pub fn with_filter(mut self, filter: ExternalTextureFilter) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// 设置 7 档采样重建滤波模式（无前缀别名）。
+    #[must_use]
+    pub fn filter(self, filter: ExternalTextureFilter) -> Self {
+        self.with_filter(filter)
     }
 }
 
@@ -435,11 +451,13 @@ fn emit_image_inner(
             );
             primitive.border_token_or_tex = image.layer;
             primitives.push(primitive);
-            payloads.push(GpuPayload::image_with_channel(
+            payloads.push(GpuPayload::image_sampled(
                 [uv.origin.x, uv.origin.y],
                 [uv.max().x, uv.max().y],
                 desc.channel_mask,
                 desc.enable_alpha,
+                desc.filter,
+                false,
             ));
             fit.rect
         }
@@ -692,6 +710,7 @@ pub fn emit_icon(node: u64, desc: &IconDesc, state: ControlState) -> WidgetOutpu
         z: desc.z,
         channel_mask: ImageChannelMask::Rgba,
         enable_alpha: true,
+        filter: ExternalTextureFilter::Bilinear,
         interactive: false,
     };
     emit_image(node, &image, state)

@@ -30,12 +30,12 @@ pub mod marquee;
 pub mod primitive;
 pub mod procedural_grid;
 pub mod search_box;
-pub mod tree_search_filter;
 pub mod shell;
 pub mod slot_fixture;
 pub mod surface_fill;
 pub mod tiling;
 pub mod title_bar;
+pub mod tree_search_filter;
 pub mod workspace_chrome;
 
 pub use slot_fixture::{
@@ -112,7 +112,11 @@ pub use drag_hud::{
     DRAG_HUD_MAX_WIDTH, DRAG_HUD_MIN_WIDTH, DRAG_HUD_SINGLE_LINE_HEIGHT,
     DRAG_HUD_THREE_LINE_HEIGHT, DRAG_HUD_TWO_LINE_HEIGHT,
 };
-pub use draw_list::{emit_draw_list, triangulate_polygon, Draw2dCommand};
+pub use draw_list::{
+    emit_canvas_tile_layer, emit_canvas_tile_layer_in_layer, emit_draw_list,
+    emit_draw_list_in_layer, triangulate_polygon, CanvasTileDraw, CanvasTileLayerDesc,
+    CanvasTileTexture, Draw2dCommand, Draw2dListDesc,
+};
 pub use shell::{
     emit_brand_badge, emit_feature_card, emit_hero_backdrop, emit_icon_button,
     emit_shell_icon_primitives, emit_widget_icon_primitives, AppBrandBadgeDesc, FeatureCardDesc,
@@ -670,8 +674,8 @@ impl WidgetShowcaseWitness {
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yNode, Semantics};
 use unbound_gpu::data::{
-    GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, CLIP_NONE, TRANSFORM_ANIMATED_BIT,
-    TRANSFORM_INDEX_MASK,
+    GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PassLayer, CLIP_NONE,
+    TRANSFORM_ANIMATED_BIT, TRANSFORM_INDEX_MASK,
 };
 use unbound_headless::driver::{ClickReport, TestApp};
 use unbound_input::{ClipRect, HitRegion, PointerEvent, Router};
@@ -1021,9 +1025,9 @@ pub use hover_card::{
     HOVER_CARD_RADIUS,
 };
 pub use image::{
-    emit_icon, emit_image, emit_image_with_assets, emit_nine_patch, fit_image, IconDesc,
-    ImageAssetResolver, ImageChannelMask, ImageDesc, ImageFit, ImageSource, ImageWidget,
-    NinePatchDesc, ObjectFit, ResolvedImage,
+    emit_icon, emit_image, emit_image_with_assets, emit_nine_patch, fit_image,
+    ExternalTextureFilter, IconDesc, ImageAssetResolver, ImageChannelMask, ImageDesc, ImageFit,
+    ImageSource, ImageWidget, NinePatchDesc, ObjectFit, ResolvedImage,
 };
 pub use marquee::{
     emit_marquee_overlay, hit_items_strict, rects_strictly_intersect, MarqueeMode, MarqueePhase,
@@ -1725,7 +1729,7 @@ impl OverlaySurface {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct WidgetOutput {
     /// 按绘制顺序排列的图元。
     pub primitives: Vec<GpuPrimitiveInstance>,
@@ -1733,6 +1737,10 @@ pub struct WidgetOutput {
     pub payloads: Vec<GpuPayload>,
     /// 控件内部声明的局部裁剪节点表（图元通过局部索引引用，合入全局场景时自动求交并重定位）。
     pub clips: Vec<GpuClipNode>,
+    /// 控件内部声明的局部变换表（图元以 1-based 索引引用，`0` 表示继承外层变换作用域；合入场景时自动组合并重定位）。
+    pub transforms: Vec<GpuTransform>,
+    /// 目标渲染通道（默认 [`PassLayer::Ui`]；设为 [`PassLayer::Canvas`] 时路由至画布世界相机通道）。
+    pub pass_layer: PassLayer,
     /// 可拾取表面（若控件接受输入）。
     pub hit: Option<HitRegion>,
     /// 多部件子命中区域（例如确认/取消按钮、关闭按钮、分页项）。
@@ -1751,7 +1759,33 @@ pub struct WidgetOutput {
     pub overlays: smallvec::SmallVec<[OverlaySurface; 1]>,
 }
 
+impl Default for WidgetOutput {
+    fn default() -> Self {
+        Self {
+            primitives: Vec::new(),
+            payloads: Vec::new(),
+            clips: Vec::new(),
+            transforms: Vec::new(),
+            pass_layer: PassLayer::Ui,
+            hit: None,
+            sub_hits: smallvec::SmallVec::new(),
+            scroll_areas: smallvec::SmallVec::new(),
+            a11y: None,
+            sub_a11y: smallvec::SmallVec::new(),
+            focusable: false,
+            sub_focus_order: smallvec::SmallVec::new(),
+            overlays: smallvec::SmallVec::new(),
+        }
+    }
+}
+
 impl WidgetOutput {
+    /// 指定当前输出归属的渲染通道（默认 [`PassLayer::Ui`]）。
+    #[must_use]
+    pub const fn with_pass_layer(mut self, pass_layer: PassLayer) -> Self {
+        self.pass_layer = pass_layer;
+        self
+    }
     /// 注册带独立键、命中区域、无障碍节点与键盘可聚焦性的子控件（例如行内确认按钮或关闭按钮）。
     pub fn with_sub_control(
         &mut self,
@@ -1813,11 +1847,18 @@ impl WidgetOutput {
         index
     }
 
-    /// 合并另一份 [`WidgetOutput`]，自动重定位载荷与局部裁剪索引，并保留命中区域、无障碍与焦点顺序。
+    /// 追加一条局部变换记录并返回其 1-based 局部变换索引（`0` 保留给“无局部变换”）。
+    pub fn push_transform(&mut self, transform: GpuTransform) -> u32 {
+        self.transforms.push(transform);
+        u32::try_from(self.transforms.len()).unwrap_or(unbound_gpu::data::TRANSFORM_INDEX_MASK)
+    }
+
+    /// 合并另一份 [`WidgetOutput`]，自动重定位载荷、局部裁剪与局部变换索引，并保留命中区域、无障碍与焦点顺序。
     pub fn extend(&mut self, mut other: WidgetOutput) {
         let payload_base = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
         let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
-        if payload_base != 0 || clip_base != 0 {
+        let transform_base = u32::try_from(self.transforms.len()).unwrap_or(u32::MAX);
+        if payload_base != 0 || clip_base != 0 || transform_base != 0 {
             for prim in &mut other.primitives {
                 if payload_base != 0 && Self::primitive_uses_payload(prim) {
                     prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
@@ -1825,11 +1866,21 @@ impl WidgetOutput {
                 if clip_base != 0 && prim.clip_idx != CLIP_NONE {
                     prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
                 }
+                if transform_base != 0 {
+                    let raw_idx = prim.transform_index();
+                    if raw_idx != 0 {
+                        let anim_bit = prim.transform_idx & unbound_gpu::TRANSFORM_ANIMATED_BIT;
+                        prim.transform_idx = anim_bit
+                            | (raw_idx.saturating_add(transform_base)
+                                & unbound_gpu::data::TRANSFORM_INDEX_MASK);
+                    }
+                }
             }
         }
         self.primitives.extend(other.primitives);
         self.payloads.extend(other.payloads);
         self.clips.extend(other.clips);
+        self.transforms.extend(other.transforms);
         let other_root_node = other.hit.as_ref().map(|hit| hit.node);
         if self.hit.is_none() {
             self.hit = other.hit;
@@ -1992,8 +2043,14 @@ pub fn intersect_clip_nodes(outer: &GpuClipNode, inner: &GpuClipNode) -> GpuClip
 /// 悬停若仅改变五个图元，只需重写 `primitives[start..end]` 并上传这些字节，而非重传整个场景。
 #[derive(Default)]
 pub struct SceneCollector {
-    /// 按绘制顺序排列的图元。
+    /// 按绘制顺序排列的图元（在 `finalize_canvas_layer` 之后头部包含 `canvas_primitive_count` 个画布图元）。
     pub primitives: Vec<GpuPrimitiveInstance>,
+    /// 收集阶段暂存的 [`PassLayer::Canvas`] 图元，帧末合入 `primitives` 头部。
+    pub canvas_primitives: Vec<GpuPrimitiveInstance>,
+    /// 归属 [`PassLayer::Canvas`] 的前导图元数量。
+    pub canvas_primitive_count: u32,
+    /// 画布图元按控件标识索引的局部区间。
+    canvas_node_spans: FxHashMap<u64, (u32, u32)>,
     /// 变换表。
     pub transforms: Vec<GpuTransform>,
     /// 裁剪节点表。
@@ -2421,6 +2478,55 @@ impl SceneCollector {
         }
     }
 
+    /// 零 Taffy 节点直接向 [`SceneCollector`] 批量发射画布瓦片直通层（ADR-0020 / ADR-0063）。
+    pub fn push_canvas_tile_layer(
+        &mut self,
+        key: u64,
+        bounds: Rect,
+        tiles: &[CanvasTileDraw],
+        z_base: u16,
+        clip: bool,
+    ) {
+        self.push_canvas_tile_layer_in_layer(key, bounds, tiles, z_base, clip, PassLayer::Ui);
+    }
+
+    /// 零 Taffy 节点向 [`SceneCollector`] 的指定渲染通道与 chunk 原点发射画布瓦片直通层。
+    pub fn push_canvas_tile_layer_in_layer(
+        &mut self,
+        key: u64,
+        bounds: Rect,
+        tiles: &[CanvasTileDraw],
+        z_base: u16,
+        clip: bool,
+        pass_layer: PassLayer,
+    ) {
+        let out = emit_canvas_tile_layer_in_layer(bounds, tiles, z_base, clip, pass_layer, [0, 0]);
+        if !out.primitives.is_empty() {
+            self.push(key, out);
+        }
+    }
+
+    /// 将暂存的 [`PassLayer::Canvas`] 图元合入 `primitives` 头部，并返回其数量。
+    pub fn finalize_canvas_layer(&mut self) -> u32 {
+        let canvas_count = u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX);
+        self.canvas_primitive_count = canvas_count;
+        if canvas_count == 0 {
+            self.canvas_node_spans.clear();
+            return 0;
+        }
+        for (start, end) in self.node_spans.values_mut() {
+            *start = start.saturating_add(canvas_count);
+            *end = end.saturating_add(canvas_count);
+        }
+        for (key, span) in self.canvas_node_spans.drain() {
+            self.node_spans.insert(key, span);
+        }
+        let mut combined = core::mem::take(&mut self.canvas_primitives);
+        combined.append(&mut self.primitives);
+        self.primitives = combined;
+        canvas_count
+    }
+
     pub fn push(&mut self, key: u64, mut output: WidgetOutput) {
         let active_opacity = self.current_opacity();
         if active_opacity < 0.9999 {
@@ -2432,12 +2538,41 @@ impl SceneCollector {
         }
 
         let active_transform = self.transform_stack.last().copied();
-        if let Some((transform_idx, affine)) = active_transform {
+        if !output.transforms.is_empty() {
+            if self.transforms.is_empty() {
+                self.transforms.push(GpuTransform::IDENTITY);
+            }
+            let base = u32::try_from(self.transforms.len()).unwrap_or(u32::MAX);
+            for local_tf in &output.transforms {
+                let composed = if let Some((_, parent_affine)) = active_transform {
+                    let mut gpu =
+                        GpuTransform::from_affine(parent_affine.then(&local_tf.to_affine()));
+                    gpu.flags = local_tf.flags;
+                    gpu
+                } else {
+                    *local_tf
+                };
+                self.transforms.push(composed);
+            }
+            for primitive in &mut output.primitives {
+                let raw_idx = primitive.transform_index();
+                if raw_idx != 0 {
+                    let anim_bit = primitive.transform_idx & unbound_gpu::TRANSFORM_ANIMATED_BIT;
+                    let mapped =
+                        base.saturating_add(raw_idx - 1) & unbound_gpu::data::TRANSFORM_INDEX_MASK;
+                    primitive.transform_idx = anim_bit | mapped;
+                } else if let Some((transform_idx, _)) = active_transform {
+                    primitive.transform_idx = transform_idx;
+                }
+            }
+        } else if let Some((transform_idx, _)) = active_transform {
             for primitive in &mut output.primitives {
                 if primitive.transform_idx == 0 {
                     primitive.transform_idx = transform_idx;
                 }
             }
+        }
+        if let Some((_, affine)) = active_transform {
             if let Some(node) = output.a11y.as_mut() {
                 node.bounds = affine.transform_rect_bounds(&node.bounds);
             }
@@ -2502,10 +2637,17 @@ impl SceneCollector {
             }
         }
 
-        let start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
-        self.primitives.extend(output.primitives);
-        let end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
-        self.node_spans.insert(key, (start, end));
+        if output.pass_layer == PassLayer::Canvas {
+            let start = u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX);
+            self.canvas_primitives.extend(output.primitives);
+            let end = u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX);
+            self.canvas_node_spans.insert(key, (start, end));
+        } else {
+            let start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+            self.primitives.extend(output.primitives);
+            let end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+            self.node_spans.insert(key, (start, end));
+        }
         self.payloads.extend(output.payloads);
         if let Some(hit) = output.hit {
             self.regions.push(hit);
@@ -3319,4 +3461,3 @@ mod tests {
         assert_eq!(collector.primitives[1].clip_idx, outer_idx);
     }
 }
-
