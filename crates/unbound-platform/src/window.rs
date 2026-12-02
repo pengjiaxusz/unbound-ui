@@ -1437,10 +1437,9 @@ mod tests {
     #[test]
     fn capture_lost_event_forwards_and_requests_immediate_frame() {
         let mut state = PlatformState::new(
+            &WindowConfig::default(),
             Extent::new(800, 600),
-            1.0,
-            PresentSync::VSync,
-            crate::pacing::RefreshRate::from_hz(60.0),
+            PresentWaitPolicy::from_extensions(&[]),
         );
         let t = Instant::now();
         let out = apply(&mut state, &PlatformEvent::CaptureLost, t);
