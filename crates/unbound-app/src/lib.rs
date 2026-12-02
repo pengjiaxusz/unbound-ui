@@ -3355,6 +3355,7 @@ pub enum WidgetSpec {
         commands: Vec<Draw2dCommand>,
         bounds_hint: Option<Vec2>,
         clip: bool,
+        depth_z: u16,
     },
     /// 开启容器裁剪作用域（由 `NodeFlags::CLIP` 触发）。
     ClipScopeBegin { radii: [f32; 4] },
@@ -5174,6 +5175,7 @@ impl<'a> ViewBuilder<'a> {
         bounds_hint: Option<Vec2>,
         commands: Vec<Draw2dCommand>,
     ) -> NodeId {
+        let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
         self.widget(
             id,
             desc,
@@ -5181,6 +5183,7 @@ impl<'a> ViewBuilder<'a> {
                 commands,
                 bounds_hint,
                 clip: true,
+                depth_z,
             },
         )
     }
@@ -11600,7 +11603,10 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn layout_pending(&mut self, layout_dirty: bool) {
-        if self.pending.is_empty() && !self.world.topology_dirty() && self.collector.scroll_areas.is_empty() {
+        if self.pending.is_empty()
+            && !self.world.topology_dirty()
+            && self.collector.scroll_areas.is_empty()
+        {
             self.viewport_3d_nodes.clear();
             self.viewport_3d_last_entries.clear();
             self.last_texture_blurs.clear();
@@ -13983,11 +13989,16 @@ impl<A: Application> AppRuntime<A> {
                     commands,
                     bounds_hint: _,
                     clip,
+                    depth_z,
                 } => {
-                    let has_external_image = commands
-                        .iter()
-                        .any(|cmd| matches!(cmd, Draw2dCommand::ExternalImage { .. }));
-                    let output = if has_external_image {
+                    let draw_z = entry.z_base.saturating_add(*depth_z);
+                    let needs_asset_resolve = commands.iter().any(|cmd| {
+                        matches!(
+                            cmd,
+                            Draw2dCommand::ExternalImage { .. } | Draw2dCommand::AssetImage { .. }
+                        )
+                    });
+                    let output = if needs_asset_resolve {
                         let mut resolved = Vec::with_capacity(commands.len());
                         for cmd in commands {
                             match cmd {
@@ -14011,22 +14022,44 @@ impl<A: Application> AppRuntime<A> {
                                         });
                                     }
                                 }
+                                Draw2dCommand::AssetImage {
+                                    rect: img_rect,
+                                    asset_id,
+                                    uv_rect,
+                                    radius,
+                                    opacity,
+                                } => {
+                                    if let Ok(raw_id) = u32::try_from(*asset_id) {
+                                        if let Some(resolved_img) =
+                                            unbound_widgets::image::ImageAssetResolver::resolve(
+                                                &self.asset_hub,
+                                                unbound_asset::AssetId(raw_id),
+                                            )
+                                        {
+                                            let u0 = resolved_img.uv.origin.x
+                                                + resolved_img.uv.width() * uv_rect[0];
+                                            let v0 = resolved_img.uv.origin.y
+                                                + resolved_img.uv.height() * uv_rect[1];
+                                            let u1 = resolved_img.uv.origin.x
+                                                + resolved_img.uv.width() * uv_rect[2];
+                                            let v1 = resolved_img.uv.origin.y
+                                                + resolved_img.uv.height() * uv_rect[3];
+                                            resolved.push(Draw2dCommand::ExternalImage {
+                                                rect: *img_rect,
+                                                handle: u64::from(resolved_img.layer),
+                                                uv_rect: [u0, v0, u1, v1],
+                                                radius: *radius,
+                                                opacity: *opacity,
+                                            });
+                                        }
+                                    }
+                                }
                                 other => resolved.push(other.clone()),
                             }
                         }
-                        unbound_widgets::emit_draw_list(
-                            rect,
-                            &resolved,
-                            entry.z_base.saturating_add(100),
-                            *clip,
-                        )
+                        unbound_widgets::emit_draw_list(rect, &resolved, draw_z, *clip)
                     } else {
-                        unbound_widgets::emit_draw_list(
-                            rect,
-                            commands,
-                            entry.z_base.saturating_add(100),
-                            *clip,
-                        )
+                        unbound_widgets::emit_draw_list(rect, commands, draw_z, *clip)
                     };
                     if !output.primitives.is_empty() {
                         self.collector.push(entry.key, output);
