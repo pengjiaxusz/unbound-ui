@@ -706,3 +706,328 @@ fn context_menu_escape_and_click_outside_dismiss_all_levels() {
     assert!(rt.context_menu_level_rects(MENU_OWNER_KEY).is_empty());
     assert!(rt.context_menu_open_submenu_path(MENU_OWNER_KEY).is_none());
 }
+
+// ============================================================================
+// #541：CanvasDrawList 深层嵌套与浮层 Z 序防遮挡 + AssetImage 解析
+// ============================================================================
+
+const DEEP_ANCHOR_KEY: u64 = 0x5410_0001;
+const DEEP_MAIN_CANVAS_KEY: u64 = 0x5410_0002;
+const DEEP_OVERLAY_KEY: u64 = 0x5410_0003;
+const DEEP_OVERLAY_CANVAS_KEY: u64 = 0x5410_0004;
+const ASSET_CANVAS_KEY: u64 = 0x5410_0010;
+
+fn build_nested_filled_containers(
+    ui: &mut ViewBuilder<'_>,
+    base_key: u64,
+    remaining_depth: usize,
+    fill_token: u32,
+    inner_size: Vec2,
+    leaf: impl FnOnce(&mut ViewBuilder<'_>),
+) {
+    if remaining_depth == 0 {
+        leaf(ui);
+        return;
+    }
+    let desc = if remaining_depth == 1 {
+        RawNodeDesc::container()
+            .size(inner_size.x, inner_size.y)
+            .fill(fill_token)
+    } else {
+        RawNodeDesc::container().fill(fill_token)
+    };
+    ui.container(base_key + remaining_depth as u64, desc, |child| {
+        build_nested_filled_containers(
+            child,
+            base_key,
+            remaining_depth - 1,
+            fill_token,
+            inner_size,
+            leaf,
+        );
+    });
+}
+
+struct DeepNestedCanvasApp;
+
+impl Application for DeepNestedCanvasApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let main_fill = u32::from(unbound_theme::Token::SURFACE.raw());
+        let overlay_fill = u32::from(unbound_theme::Token::SURFACE_RAISED.raw());
+
+        ui.container(
+            DEEP_ANCHOR_KEY,
+            RawNodeDesc::container().size(40.0, 24.0).fill(main_fill),
+            |_| {},
+        );
+
+        // 主树 7 层带 .fill(...) 容器嵌套挂载 canvas_draw_list_with_layout
+        build_nested_filled_containers(
+            ui,
+            0x5410_1000,
+            7,
+            main_fill,
+            Vec2::new(220.0, 130.0),
+            |inner| {
+                inner.canvas_draw_list_with_layout(
+                    DEEP_MAIN_CANVAS_KEY,
+                    RawNodeDesc::container().size(180.0, 90.0),
+                    Some(Vec2::new(180.0, 90.0)),
+                    vec![Draw2dCommand::solid_rect_rgba(
+                        Rect::new(4.0, 4.0, 40.0, 24.0),
+                        [210, 40, 60, 255],
+                        2.0,
+                    )],
+                );
+            },
+        );
+
+        // 浮层（OverlayEntry::popover）内 6 层带 .fill(...) 容器嵌套挂载 canvas_draw_list_with_layout
+        ui.overlay_layer(
+            DEEP_OVERLAY_KEY,
+            unbound_widgets::overlay::OverlayEntry::popover(
+                DEEP_OVERLAY_KEY,
+                DEEP_ANCHOR_KEY,
+                Rect::new(320.0, 120.0, 260.0, 180.0),
+            ),
+            |ov| {
+                build_nested_filled_containers(
+                    ov,
+                    0x5410_2000,
+                    6,
+                    overlay_fill,
+                    Vec2::new(190.0, 110.0),
+                    |inner| {
+                        inner.canvas_draw_list_with_layout(
+                            DEEP_OVERLAY_CANVAS_KEY,
+                            RawNodeDesc::container().size(160.0, 80.0),
+                            Some(Vec2::new(160.0, 80.0)),
+                            vec![Draw2dCommand::solid_rect_rgba(
+                                Rect::new(6.0, 6.0, 44.0, 28.0),
+                                [30, 180, 95, 255],
+                                3.0,
+                            )],
+                        );
+                    },
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn canvas_draw_list_deep_nesting_and_overlay_z_exceeds_parent_box_surface() {
+    let mut rt = AppRuntime::new(DeepNestedCanvasApp, Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
+
+    let primitives = &rt.scene().primitives;
+
+    let main_parent_box = primitives
+        .iter()
+        .find(|prim| {
+            let (ty, _, flags) = GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
+            ty == PrimType::RoundedRect
+                && (flags & PrimFlags::DIRECT_RGBA_FILL.bits()) == 0
+                && prim.size == [220.0, 130.0]
+        })
+        .expect("main tree parent BoxSurface primitive must be emitted");
+
+    let main_rgba_packed = unbound_gpu::pack_rgba8([210, 40, 60, 255]);
+    let main_draw_prim = primitives
+        .iter()
+        .find(|prim| {
+            let (ty, _, flags) = GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
+            ty == PrimType::RoundedRect
+                && (flags & PrimFlags::DIRECT_RGBA_FILL.bits()) != 0
+                && prim.fill_token_or_uv == main_rgba_packed
+        })
+        .expect("main tree CanvasDrawList DIRECT_RGBA_FILL primitive must be emitted");
+
+    assert!(
+        main_draw_prim.depth_u16() > main_parent_box.depth_u16(),
+        "main tree CanvasDrawList z ({}) must strictly exceed parent BoxSurface z ({})",
+        main_draw_prim.depth_u16(),
+        main_parent_box.depth_u16()
+    );
+
+    let overlay_parent_box = primitives
+        .iter()
+        .find(|prim| {
+            let (ty, _, flags) = GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
+            ty == PrimType::RoundedRect
+                && (flags & PrimFlags::DIRECT_RGBA_FILL.bits()) == 0
+                && prim.size == [190.0, 110.0]
+        })
+        .expect("overlay tree parent BoxSurface primitive must be emitted");
+
+    let overlay_rgba_packed = unbound_gpu::pack_rgba8([30, 180, 95, 255]);
+    let overlay_draw_prim = primitives
+        .iter()
+        .find(|prim| {
+            let (ty, _, flags) = GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
+            ty == PrimType::RoundedRect
+                && (flags & PrimFlags::DIRECT_RGBA_FILL.bits()) != 0
+                && prim.fill_token_or_uv == overlay_rgba_packed
+        })
+        .expect("overlay tree CanvasDrawList DIRECT_RGBA_FILL primitive must be emitted");
+
+    assert!(
+        overlay_draw_prim.depth_u16() > overlay_parent_box.depth_u16(),
+        "overlay CanvasDrawList z ({}) must strictly exceed overlay parent BoxSurface z ({})",
+        overlay_draw_prim.depth_u16(),
+        overlay_parent_box.depth_u16()
+    );
+    assert!(
+        overlay_parent_box.depth_u16() > main_draw_prim.depth_u16(),
+        "overlay parent BoxSurface z ({}) must exceed main tree CanvasDrawList z ({})",
+        overlay_parent_box.depth_u16(),
+        main_draw_prim.depth_u16()
+    );
+}
+
+fn test_png_bytes(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&vec![180u8; (width * height * 4) as usize])
+            .unwrap();
+    }
+    bytes
+}
+
+struct AssetImageCanvasState {
+    asset_id: Option<unbound_asset::AssetId>,
+}
+
+struct AssetImageCanvasApp;
+
+impl Application for AssetImageCanvasApp {
+    type State = AssetImageCanvasState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        AssetImageCanvasState { asset_id: None }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let fill_token = u32::from(unbound_theme::Token::SURFACE.raw());
+        build_nested_filled_containers(
+            ui,
+            0x5410_3000,
+            6,
+            fill_token,
+            Vec2::new(200.0, 120.0),
+            |inner| {
+                inner.canvas_draw_list_with_layout(
+                    ASSET_CANVAS_KEY,
+                    RawNodeDesc::container().size(160.0, 90.0),
+                    Some(Vec2::new(160.0, 90.0)),
+                    {
+                        let mut commands = Vec::new();
+                        if let Some(asset_id) = state.asset_id {
+                            commands.push(Draw2dCommand::asset_image(
+                                Rect::new(8.0, 8.0, 64.0, 48.0),
+                                u64::from(asset_id.0),
+                                [0.0, 0.0, 1.0, 1.0],
+                                4.0,
+                                1.0,
+                            ));
+                        }
+                        // 未注册资产编号必须安全跳过，不得发射伪造图像图元。
+                        commands.push(Draw2dCommand::asset_image(
+                            Rect::new(80.0, 8.0, 32.0, 32.0),
+                            u64::from(u32::MAX - 1),
+                            [0.0, 0.0, 1.0, 1.0],
+                            0.0,
+                            1.0,
+                        ));
+                        commands
+                    },
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn canvas_draw_list_asset_image_resolves_after_ready_above_parent_background() {
+    let mut rt = AppRuntime::new(AssetImageCanvasApp, Vec2::new(640.0, 480.0));
+    let asset_id = rt.asset_hub_mut().request_png(test_png_bytes(8, 8));
+    rt.state_mut().asset_id = Some(asset_id);
+    rt.invalidate();
+
+    let mut ready = false;
+    for _ in 0..400 {
+        rt.frame(1.0 / 60.0);
+        if matches!(
+            rt.asset_hub().residency(asset_id),
+            Some(unbound_app::AssetResidency::Ready { .. })
+        ) {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        ready,
+        "PNG asset {:?} must become Ready: {:?}",
+        asset_id,
+        rt.asset_hub().failures()
+    );
+
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    let primitives = &rt.scene().primitives;
+    let parent_box = primitives
+        .iter()
+        .find(|prim| {
+            let (ty, _, flags) = GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
+            ty == PrimType::RoundedRect
+                && (flags & PrimFlags::DIRECT_RGBA_FILL.bits()) == 0
+                && prim.size == [200.0, 120.0]
+        })
+        .expect("parent BoxSurface primitive must be emitted");
+
+    let image_prims: Vec<&GpuPrimitiveInstance> = primitives
+        .iter()
+        .filter(|prim| prim.prim_type() == PrimType::Image)
+        .collect();
+    assert_eq!(
+        image_prims.len(),
+        1,
+        "only the ready AssetImage must emit a PrimType::Image primitive"
+    );
+    assert_eq!(image_prims[0].size, [64.0, 48.0]);
+    assert!(
+        image_prims[0].depth_u16() > parent_box.depth_u16(),
+        "AssetImage z ({}) must strictly exceed parent BoxSurface z ({})",
+        image_prims[0].depth_u16(),
+        parent_box.depth_u16()
+    );
+}

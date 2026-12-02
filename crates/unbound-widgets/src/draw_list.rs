@@ -103,6 +103,17 @@ pub enum Draw2dCommand {
         radius: f32,
         opacity: f32,
     },
+    /// 异步资源图集图像批量绘制命令（传入 `AssetId.0`，支持归一化 UV 裁切、圆角与不透明度）。
+    ///
+    /// 在 `unbound-app` 视图管线中会在发射前通过 `ImageAssetResolver` 解析为图集槽位与子区域 UV；
+    /// 资源尚未就绪时自动跳过，直接调用 [`emit_draw_list`] 时亦安全忽略。
+    AssetImage {
+        rect: Rect,
+        asset_id: u64,
+        uv_rect: [f32; 4],
+        radius: f32,
+        opacity: f32,
+    },
 }
 
 impl Draw2dCommand {
@@ -240,6 +251,24 @@ impl Draw2dCommand {
         }
     }
 
+    /// 构造异步资源图集图像批量绘制命令（`uv_rect` 为 `[u_min, v_min, u_max, v_max]`）。
+    #[must_use]
+    pub const fn asset_image(
+        rect: Rect,
+        asset_id: u64,
+        uv_rect: [f32; 4],
+        radius: f32,
+        opacity: f32,
+    ) -> Self {
+        Self::AssetImage {
+            rect,
+            asset_id,
+            uv_rect,
+            radius,
+            opacity,
+        }
+    }
+
     /// 为矩形、圆角矩形或圆形附加描边颜色与线宽（其他命令保持不变）。
     #[must_use]
     pub fn with_stroke(mut self, stroke: Token, stroke_width: f32) -> Self {
@@ -268,7 +297,8 @@ impl Draw2dCommand {
             | Self::GradientRect { .. }
             | Self::CheckerboardRect { .. }
             | Self::SolidRectRgba { .. }
-            | Self::ExternalImage { .. } => {}
+            | Self::ExternalImage { .. }
+            | Self::AssetImage { .. } => {}
         }
         self
     }
@@ -285,7 +315,8 @@ impl Draw2dCommand {
             | Self::FillPolygon { opacity: o, .. }
             | Self::GradientRect { opacity: o, .. }
             | Self::CheckerboardRect { opacity: o, .. }
-            | Self::ExternalImage { opacity: o, .. } => {
+            | Self::ExternalImage { opacity: o, .. }
+            | Self::AssetImage { opacity: o, .. } => {
                 *o = opacity;
             }
             Self::SolidRectRgba { rgba, .. } => {
@@ -689,6 +720,10 @@ pub fn emit_draw_list(
                 prim.clip_idx = clip_idx;
                 prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_base, clamped_opacity);
                 output.primitives.push(prim);
+            }
+            Draw2dCommand::AssetImage { .. } => {
+                // 未经运行时解析的异步资产引用在纯控件层安全忽略。
+                continue;
             }
         }
     }
