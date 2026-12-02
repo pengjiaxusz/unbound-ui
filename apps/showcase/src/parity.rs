@@ -4410,12 +4410,10 @@ fn emit_case(
             // Mirror: 200x76 WrapLayout with 4 rounded 60x28 cards ("One".."Four").
             let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 76.0);
             let desc = unbound_widgets::WrapLayoutDesc::default_parity(target);
-            let out = unbound_widgets::emit_wrap_layout_with_shaper(
-                NODE,
-                &desc,
-                control,
-                |t, o, s| shape_at(text_ctx, t, o, s),
-            );
+            let out =
+                unbound_widgets::emit_wrap_layout_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
             push(scene, out);
             target.size
         }
@@ -4436,12 +4434,10 @@ fn emit_case(
             // Mirror: 216x34 Segmented (SelectedIndex=0) with "Day", "Week", "Month".
             let target = Rect::new(rect.origin.x, rect.origin.y, 216.0, 34.0);
             let desc = unbound_widgets::SegmentedDesc::default_parity(target);
-            let out = unbound_widgets::emit_segmented_with_shaper(
-                NODE,
-                &desc,
-                control,
-                |t, o, s| shape_at(text_ctx, t, o, s),
-            );
+            let out =
+                unbound_widgets::emit_segmented_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
             push(scene, out);
             target.size
         }
