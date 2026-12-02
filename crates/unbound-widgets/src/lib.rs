@@ -2117,6 +2117,36 @@ impl SceneCollector {
         self.payloads.extend_from_slice(payloads);
     }
 
+    /// 将平铺图像输出推入场景收集器，确保屏幕空间 `viewport` 裁剪框不被瓦片局部旋转 `local_tf` 二次变换。
+    ///
+    /// `desc.viewport` 定义在未施加瓦片局部旋转的父/视口坐标系下，因此先于 `local_tf`
+    /// 推入裁剪作用域，再推入 `local_tf` 提交瓦片图元，使 45°/90°/自由角度与偏心平移下的裁剪框保持精确。
+    pub fn push_tiled_image(&mut self, key: u64, desc: &TiledImageDesc) {
+        let (mut out, local_tf) = emit_tiled_image(desc);
+        if out.primitives.is_empty() {
+            return;
+        }
+        let has_viewport_clip = !out.clips.is_empty();
+        if has_viewport_clip {
+            let clip_node = out.clips[0];
+            out.clips.clear();
+            for prim in &mut out.primitives {
+                prim.clip_idx = CLIP_NONE;
+            }
+            self.push_clip(clip_node, desc.viewport);
+        }
+        if let Some(affine) = local_tf {
+            self.push_transform(GpuTransform::from_affine(affine));
+        }
+        self.push(key, out);
+        if local_tf.is_some() {
+            self.pop_transform();
+        }
+        if has_viewport_clip {
+            self.pop_clip();
+        }
+    }
+
     /// 追加单个控件的输出并记录其拥有的图元区间。
     pub fn push(&mut self, key: u64, mut output: WidgetOutput) {
         let active_opacity = self.current_opacity();

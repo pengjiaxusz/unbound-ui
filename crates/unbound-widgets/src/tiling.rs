@@ -285,6 +285,10 @@ pub struct TiledImageDesc {
 ///   使用单个扩展四边形配合硬件 `REPEAT` 采样实现真正零缝隙无限平铺；
 /// - 否则（含 `Mirror` 镜像交替翻转 UV 与 `HalfBrick` 奇数行半格错位）按可见晶格范围发射 GPU 实例化瓦片
 ///   （受 [`MAX_TILING_INSTANCES`] 保护）。
+///
+/// 注意：返回的 `output.clips[0]` 为未旋转的父/视口坐标系 `desc.viewport` 裁剪框；
+/// 向 [`crate::SceneCollector`] 提交时应使用 [`crate::SceneCollector::push_tiled_image`]
+/// （或先于 `local_tf` 推入裁剪作用域），避免 `viewport` 被 `local_tf` 二次旋转或偏心移位。
 #[must_use]
 pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>) {
     if desc.tile_rect.width() <= 0.0
@@ -698,5 +702,130 @@ mod tests {
         assert!(odd_row_xs.contains(&30.0));
         assert!(odd_row_xs.contains(&90.0));
         assert!(odd_row_xs.contains(&150.0));
+    }
+
+    #[test]
+    fn push_tiled_image_preserves_viewport_clip_at_45_deg_and_eccentric_offset() {
+        let viewport = Rect::new(40.0, 20.0, 480.0, 320.0);
+        let tile_rect = Rect::new(340.0, 220.0, 80.0, 60.0);
+        for (address_mode, tiling_mode) in [
+            (TextureAddressMode::Repeat, TilingMode::FourWay),
+            (TextureAddressMode::ClampToEdge, TilingMode::FourWay),
+            (TextureAddressMode::Repeat, TilingMode::Mirror),
+            (TextureAddressMode::Repeat, TilingMode::HalfBrick),
+        ] {
+            let desc = TiledImageDesc {
+                tile_rect,
+                viewport,
+                texture_layer: 70,
+                tiling_mode,
+                address_mode,
+                rotation: FRAC_PI_4,
+                flip_x: false,
+                flip_y: false,
+                sample_uv: None,
+                tint: Token::NONE,
+                channel_mask: ImageChannelMask::Rgba,
+                enable_alpha: true,
+                opacity: 1.0,
+                z: 690,
+            };
+            let mut collector = crate::SceneCollector::new(1);
+            collector.push_tiled_image(0x7100, &desc);
+            assert!(!collector.primitives.is_empty());
+            let expected_clip = [40.0, 20.0, 520.0, 340.0];
+            for prim in &collector.primitives {
+                assert_ne!(prim.clip_idx, unbound_gpu::CLIP_NONE);
+                let clip = collector.clips[prim.clip_idx as usize];
+                for i in 0..4 {
+                    assert!(
+                        (clip.aabb_clip[i] - expected_clip[i]).abs() < 1e-3,
+                        "mode={tiling_mode:?} addr={address_mode:?}: clip[{i}]={} expected={}",
+                        clip.aabb_clip[i],
+                        expected_clip[i]
+                    );
+                }
+                assert_ne!(prim.transform_idx, 0, "rotated tiling must keep local_tf");
+            }
+        }
+    }
+
+    #[test]
+    fn push_tiled_image_preserves_viewport_clip_at_90_deg_and_free_angle() {
+        use core::f32::consts::FRAC_PI_2;
+        let viewport = Rect::new(0.0, 0.0, 640.0, 360.0);
+        let tile_rect = Rect::new(460.0, 240.0, 100.0, 64.0);
+        for rotation in [FRAC_PI_2, -FRAC_PI_2, 1.13_f32] {
+            let desc = TiledImageDesc {
+                tile_rect,
+                viewport,
+                texture_layer: 71,
+                tiling_mode: TilingMode::FourWay,
+                address_mode: TextureAddressMode::Repeat,
+                rotation,
+                flip_x: false,
+                flip_y: false,
+                sample_uv: None,
+                tint: Token::NONE,
+                channel_mask: ImageChannelMask::Rgba,
+                enable_alpha: true,
+                opacity: 1.0,
+                z: 690,
+            };
+            let mut collector = crate::SceneCollector::new(1);
+            collector.push_tiled_image(0x7101, &desc);
+            assert_eq!(collector.primitives.len(), 1);
+            let prim = collector.primitives[0];
+            let clip = collector.clips[prim.clip_idx as usize];
+            assert!((clip.aabb_clip[0] - 0.0).abs() < 1e-3);
+            assert!((clip.aabb_clip[1] - 0.0).abs() < 1e-3);
+            assert!((clip.aabb_clip[2] - 640.0).abs() < 1e-3);
+            assert!((clip.aabb_clip[3] - 360.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn push_tiled_image_applies_outer_parent_transform_without_rotating_viewport_clip() {
+        let mut collector = crate::SceneCollector::new(1);
+        let parent_offset = Vec2::new(100.0, 50.0);
+        collector.push_transform(unbound_gpu::GpuTransform::from_affine(
+            Affine2::translation(parent_offset),
+        ));
+        let outer_rect = Rect::new(0.0, 0.0, 500.0, 300.0);
+        collector.push_clip(GpuClipNode::from_aabb([0.0, 0.0, 500.0, 300.0]), outer_rect);
+
+        let desc = TiledImageDesc {
+            tile_rect: Rect::new(320.0, 180.0, 64.0, 64.0),
+            viewport: Rect::new(20.0, 10.0, 400.0, 250.0),
+            texture_layer: 72,
+            tiling_mode: TilingMode::FourWay,
+            address_mode: TextureAddressMode::Repeat,
+            rotation: FRAC_PI_4,
+            flip_x: false,
+            flip_y: false,
+            sample_uv: None,
+            tint: Token::NONE,
+            channel_mask: ImageChannelMask::Rgba,
+            enable_alpha: true,
+            opacity: 1.0,
+            z: 690,
+        };
+        collector.push_tiled_image(0x7102, &desc);
+        collector.pop_clip();
+        collector.pop_transform();
+
+        assert_eq!(collector.primitives.len(), 1);
+        let prim = collector.primitives[0];
+        let clip = collector.clips[prim.clip_idx as usize];
+        // 裁剪框仅随父平移偏移 (+100, +50)，不被瓦片 45° local_tf 旋转变形。
+        let expected = [120.0, 60.0, 520.0, 310.0];
+        for i in 0..4 {
+            assert!(
+                (clip.aabb_clip[i] - expected[i]).abs() < 1e-3,
+                "clip[{i}]={} expected={}",
+                clip.aabb_clip[i],
+                expected[i]
+            );
+        }
     }
 }
