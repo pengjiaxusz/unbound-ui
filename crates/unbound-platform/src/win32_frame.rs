@@ -384,6 +384,8 @@ pub fn evaluate_frame_nchittest(
 mod win32 {
     use super::*;
     use core::ffi::c_void;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
 
     use ::windows::core::BOOL;
     use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -396,9 +398,7 @@ mod win32 {
     };
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use ::windows::Win32::UI::Controls::MARGINS;
-    use ::windows::Win32::UI::Shell::{
-        DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
-    };
+    use ::windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use ::windows::Win32::UI::WindowsAndMessaging::{
         GetClientRect, IsZoomed, SetWindowPos, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT,
         HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
@@ -710,6 +710,7 @@ mod win32 {
                     DefSubclassProc(hwnd, msg, wparam, lparam)
                 }
                 WM_NCDESTROY => {
+                    unregister_subclass_metrics(hwnd.0 as isize);
                     let _ =
                         RemoveWindowSubclass(hwnd, Some(custom_frame_subclass_proc), SUBCLASS_ID);
                     let _ = Arc::from_raw(metrics_ptr);
@@ -720,21 +721,34 @@ mod win32 {
         }
     }
 
-    unsafe fn subclass_metrics<'a>(hwnd_ptr: HWND) -> Option<&'a FrameHitMetrics> {
-        let mut ref_data: usize = 0;
-        let ok = unsafe {
-            GetWindowSubclass(
-                hwnd_ptr,
-                Some(custom_frame_subclass_proc),
-                SUBCLASS_ID,
-                Some(&mut ref_data),
-            )
-        }
-        .as_bool();
-        if !ok || ref_data == 0 {
-            return None;
-        }
-        Some(unsafe { &*(ref_data as *const FrameHitMetrics) })
+    /// 进程内窗口子类化度量注册表。
+    ///
+    /// 避免静态导入仅 Common Controls v6.0 导出的 `comctl32!GetWindowSubclass`，
+    /// 防止未嵌入 v6 应用清单的宿主在 Windows 加载器阶段触发 `0xc0000139`。
+    fn subclass_metrics_registry() -> &'static Mutex<HashMap<isize, Arc<FrameHitMetrics>>> {
+        static REGISTRY: OnceLock<Mutex<HashMap<isize, Arc<FrameHitMetrics>>>> = OnceLock::new();
+        REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn register_subclass_metrics(hwnd: isize, metrics: Arc<FrameHitMetrics>) {
+        let mut map = subclass_metrics_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.insert(hwnd, metrics);
+    }
+
+    fn unregister_subclass_metrics(hwnd: isize) {
+        let mut map = subclass_metrics_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.remove(&hwnd);
+    }
+
+    fn subclass_metrics(hwnd: isize) -> Option<Arc<FrameHitMetrics>> {
+        let map = subclass_metrics_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(&hwnd).cloned()
     }
 
     unsafe fn refresh_dwm_backdrop(hwnd_ptr: HWND, backdrop_raw: i32, extended: bool) -> bool {
@@ -787,7 +801,7 @@ mod win32 {
         let extended = material != WindowBackdropMaterial::None;
         let val = material.dwm_backdrop_type_raw();
         let ok = unsafe { refresh_dwm_backdrop(hwnd_ptr, val, extended) };
-        if let Some(metrics) = unsafe { subclass_metrics(hwnd_ptr) } {
+        if let Some(metrics) = subclass_metrics(hwnd) {
             metrics.backdrop_extended.store(extended, Ordering::Release);
             metrics.backdrop_material_raw.store(val, Ordering::Release);
         }
@@ -811,9 +825,8 @@ mod win32 {
                 core::mem::size_of_val(&corner_pref) as u32,
             );
 
-            // Preserve full-client-area backdrop margins if a custom frame subclass
-            // already enabled a DWM system backdrop on this window.
-            let keep_extended = subclass_metrics(hwnd_ptr)
+            // 若自定义边框子类已在该窗口启用了 DWM 系统背景材质，则保留全客户区扩展边距。
+            let keep_extended = subclass_metrics(hwnd)
                 .is_some_and(|metrics| metrics.backdrop_extended.load(Ordering::Acquire));
             let margins = if keep_extended {
                 MARGINS {
@@ -848,6 +861,7 @@ mod win32 {
     /// 安装 Win32 自定义边框子类化并启用 DWM 属性。
     pub fn install_frame_subclass(hwnd: isize, metrics: Arc<FrameHitMetrics>) -> bool {
         let hwnd_ptr = hwnd_from_isize(hwnd);
+        let metrics_for_registry = Arc::clone(&metrics);
         let metrics_raw = Arc::into_raw(metrics);
 
         let ok = unsafe {
@@ -865,6 +879,7 @@ mod win32 {
             return false;
         }
 
+        register_subclass_metrics(hwnd, metrics_for_registry);
         apply_borderless_dwm(hwnd);
         true
     }
