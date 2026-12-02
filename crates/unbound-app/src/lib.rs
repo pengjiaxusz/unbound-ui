@@ -5026,7 +5026,7 @@ impl<'a> ViewBuilder<'a> {
         if self.overlays.is_dismissed(effective_key) {
             return self.world.root();
         }
-        let _ = self.overlays.open(entry.clone(), self.focus);
+        let _ = self.overlays.open_declared(entry.clone(), self.focus);
         let stack_idx = self
             .overlays
             .stack()
@@ -15074,10 +15074,17 @@ mod tests {
             "two-frame click on overflowing child button inside overlay must deliver Click"
         );
 
-        // 重新打开后点击真正外部空白处，仍应正常轻关闭
+        // 关闭后下一帧不应残留幽灵浮层，再次点击触发按钮打开应立即可见而非被误判为已关闭
+        let anchor_center = rt.widget_rect(10).expect("anchor rect").center();
+        let _ = rt.pointer_down(anchor_center, PointerButton::Left);
+        let _ = rt.pointer_up(anchor_center, PointerButton::Left);
         rt.state_mut().open = true;
         rt.state_mut().dismissed = false;
         let _ = rt.frame(1.0 / 60.0);
+        assert!(
+            rt.widget_rect(25).is_some(),
+            "reopening declarative overlay after state-driven close must render immediately"
+        );
         let _ = rt.pointer_down(Vec2::new(500.0, 500.0), PointerButton::Left);
         let _ = rt.frame(1.0 / 60.0);
         assert!(

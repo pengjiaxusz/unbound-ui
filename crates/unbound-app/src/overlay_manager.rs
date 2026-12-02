@@ -18,6 +18,7 @@ pub struct OverlayManager {
     hub: OverlayHub,
     return_focus: Vec<(u64, Option<u64>)>,
     dismissed: FxHashSet<u64>,
+    declarative: FxHashSet<u64>,
 }
 
 impl OverlayManager {
@@ -77,6 +78,15 @@ impl OverlayManager {
     #[must_use]
     pub fn is_modal_active(&self) -> bool {
         self.stack.focus_scope().is_some()
+    }
+
+    /// 声明式打开覆盖层（由 `ViewBuilder::overlay_layer` 调用），并标记为声明式托管。
+    ///
+    /// 当后续帧不再声明该浮层时，`sync_declared_overlays` 会自动将其从浮层栈与 `OverlayHub` 中移除，
+    /// 避免残留幽灵浮层导致再次点击触发按钮时被误判为外部点击。
+    pub fn open_declared(&mut self, entry: OverlayEntry, focus: &mut FocusManager) -> u64 {
+        self.declarative.insert(entry.node);
+        self.open(entry, focus)
     }
 
     /// 打开覆盖层，记录当前焦点以便后续恢复，并在存在活跃模态作用域时安装焦点陷阱。
@@ -207,15 +217,35 @@ impl OverlayManager {
         focus: &mut FocusManager,
     ) -> usize {
         self.dismissed.retain(|node| declared.contains(node));
-        self.prune_anchors(
-            |anchor| {
-                seen_keys.contains(&anchor)
-                    || hit_owners
-                        .get(&anchor)
-                        .is_some_and(|owner| seen_keys.contains(owner))
-            },
-            focus,
-        )
+        let stale_declared: Vec<u64> = self
+            .declarative
+            .iter()
+            .copied()
+            .filter(|node| !declared.contains(node))
+            .collect();
+        let mut removed = 0usize;
+        for node in stale_declared {
+            self.declarative.remove(&node);
+            let closed_stack = self.stack.close(node);
+            let closed_hub = self.hub.unregister(node);
+            if closed_stack || closed_hub {
+                removed += 1;
+                self.return_focus.retain(|(n, _)| *n != node);
+            }
+        }
+        if removed > 0 {
+            self.sync_focus_trap(focus);
+        }
+        removed
+            + self.prune_anchors(
+                |anchor| {
+                    seen_keys.contains(&anchor)
+                        || hit_owners
+                            .get(&anchor)
+                            .is_some_and(|owner| seen_keys.contains(owner))
+                },
+                focus,
+            )
     }
 
     fn restore_and_sync(&mut self, closed: u64, focus: &mut FocusManager) {
