@@ -43,7 +43,7 @@ use crate::theme;
 /// 前 6 个是首批试点，其后 12 个为「基础输入与文本类」批次，再后 28 个为
 /// 「导航、浮层、集合与日期类」批次，后续包含补齐与扩展控件。
 /// 控件名统一使用 WinUI 3 官方规范名。
-pub const SUPPORTED_CONTROLS: [&str; 115] = [
+pub const SUPPORTED_CONTROLS: [&str; 123] = [
     // 首批试点（6）
     "Button",
     "CheckBox",
@@ -4294,12 +4294,10 @@ fn emit_case(
             // Mirror: 200x84, 2x2 UniformGrid, RowSpacing=6, ColumnSpacing=6, cells A..D.
             let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 84.0);
             let desc = unbound_widgets::UniformGridDesc::default_parity(target);
-            let out = unbound_widgets::emit_uniform_grid_with_shaper(
-                NODE,
-                &desc,
-                control,
-                |t, o, s| shape_at(text_ctx, t, o, s),
-            );
+            let out =
+                unbound_widgets::emit_uniform_grid_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
             push(scene, out);
             target.size
         }
@@ -4320,12 +4318,10 @@ fn emit_case(
             // Mirror: 220x92 DockPanel, HorizontalSpacing=4, VerticalSpacing=4, Top(24)+Left(64)+Fill.
             let target = Rect::new(rect.origin.x, rect.origin.y, 220.0, 92.0);
             let desc = unbound_widgets::DockPanelDesc::default_parity(target);
-            let out = unbound_widgets::emit_dock_panel_with_shaper(
-                NODE,
-                &desc,
-                control,
-                |t, o, s| shape_at(text_ctx, t, o, s),
-            );
+            let out =
+                unbound_widgets::emit_dock_panel_with_shaper(NODE, &desc, control, |t, o, s| {
+                    shape_at(text_ctx, t, o, s)
+                });
             push(scene, out);
             target.size
         }
@@ -4372,14 +4368,20 @@ fn emit_case(
             // Mirror: 12x96 vertical PropertySizer with visible thumb.
             let target = Rect::new(rect.origin.x, rect.origin.y, 12.0, 96.0);
             let desc = unbound_widgets::PropertySizerDesc::default_parity(target);
-            push(scene, unbound_widgets::emit_property_sizer(NODE, &desc, control));
+            push(
+                scene,
+                unbound_widgets::emit_property_sizer(NODE, &desc, control),
+            );
             target.size
         }
         "ContentSizer" => {
             // Mirror: 12x96 vertical ContentSizer with visible thumb.
             let target = Rect::new(rect.origin.x, rect.origin.y, 12.0, 96.0);
             let desc = unbound_widgets::ContentSizerDesc::default_parity(target);
-            push(scene, unbound_widgets::emit_content_sizer(NODE, &desc, control));
+            push(
+                scene,
+                unbound_widgets::emit_content_sizer(NODE, &desc, control),
+            );
             target.size
         }
         other => return Err(format!("unimplemented parity control: {other}")),

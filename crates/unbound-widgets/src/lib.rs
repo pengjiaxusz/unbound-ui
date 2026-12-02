@@ -625,6 +625,7 @@ pub use kbd::{
     emit_kbd, emit_kbd_chord, key_labels_from_chord, normalize_key_label, KbdChordDesc, KbdDesc,
     KbdSize,
 };
+
 pub use constrained_box::{
     emit_constrained_box, emit_constrained_box_with_shaper, solve_constrained_rect,
     ConstrainedBoxDesc,
@@ -635,8 +636,7 @@ pub use dock_panel::{
     DockPanelEdge, DockPanelItem,
 };
 pub use headered_items_control::{
-    emit_headered_items_control, emit_headered_items_control_with_shaper,
-    HeaderedItemsControlDesc,
+    emit_headered_items_control, emit_headered_items_control_with_shaper, HeaderedItemsControlDesc,
 };
 pub use headered_tree_view::{
     emit_headered_tree_view, emit_headered_tree_view_with_shaper, HeaderedTreeItem,

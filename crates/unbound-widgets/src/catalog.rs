@@ -4700,9 +4700,7 @@ where
         }
         WidgetCatalogId::ConstrainedBox => {
             let desc = crate::constrained_box::ConstrainedBoxDesc::default_parity(rect);
-            crate::constrained_box::emit_constrained_box_with_shaper(
-                node, &desc, state, &mut shape,
-            )
+            crate::constrained_box::emit_constrained_box_with_shaper(node, &desc, state, &mut shape)
         }
         WidgetCatalogId::DockPanel => {
             let desc = crate::dock_panel::DockPanelDesc::default_parity(rect);
