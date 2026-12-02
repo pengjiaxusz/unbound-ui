@@ -805,7 +805,9 @@ pub fn emit_table(
     };
     out.scroll_areas
         .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
-            node, &bar,
+            node,
+            &bar,
+            crate::scroll::ScrollPersistence::Ephemeral,
         ));
 
     if !control.disabled {

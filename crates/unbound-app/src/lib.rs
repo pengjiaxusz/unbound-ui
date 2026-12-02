@@ -78,6 +78,7 @@ pub mod layer_transition;
 pub mod local_hover;
 pub mod multi_window;
 pub mod overlay_manager;
+pub mod persistence;
 pub mod prelude;
 pub mod router;
 pub mod scene_upload;
@@ -141,6 +142,10 @@ pub use multi_window::{
     WindowLaunchToken,
 };
 pub use overlay_manager::OverlayManager;
+pub use persistence::{
+    PersistedScrollEntry, PersistedUiStateSnapshot, ScrollPersistenceManager, ScrollRestoreTicket,
+    DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, PERSISTED_UI_STATE_SCHEMA_VERSION,
+};
 pub use router::{RouteEntry, RouterStack, TransitionDirection};
 pub use scene_upload::{collect_backdrops, scene_upload};
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
@@ -916,7 +921,7 @@ enum TabSubHit {
 
 /// 运行时在 `reduce` 期间提供的读写世界视图。
 /// 由应用或控件提交、由运行时统一在 `ScrollableArea` 上执行的程序化滚动指令（ADR-0056）。
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum ScrollCommand {
     /// 滚动至指定绝对偏移（`immediate = true` 为无动画立即跳转）。
     ScrollTo {
@@ -938,6 +943,13 @@ enum ScrollCommand {
     },
     /// 将指定区域的滚动偏移立即重置为零。
     Reset { id: u64 },
+    /// 通知指定持久化滚动区的内容已加载完成，允许延迟票据立即落位。
+    MarkContentReady { key: unbound_widgets::PersistKey },
+    /// 覆写指定持久化滚动区待恢复票据的目标偏移（用于业务锚点校准）。
+    OverridePendingTarget {
+        key: unbound_widgets::PersistKey,
+        offset: Vec2,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1353,6 +1365,25 @@ impl AppContext {
     pub fn reset_scroll(&mut self, area_id: u64) {
         self.scroll_commands
             .push(ScrollCommand::Reset { id: area_id });
+    }
+
+    /// 通知指定持久化滚动区异步内容已加载完成，允许挂起的 `ScrollRestoreTicket` 立即落位。
+    pub fn mark_scroll_content_ready(&mut self, key: impl Into<unbound_widgets::PersistKey>) {
+        self.scroll_commands
+            .push(ScrollCommand::MarkContentReady { key: key.into() });
+    }
+
+    /// 按业务锚点覆写挂起 `ScrollRestoreTicket` 的目标偏移并立即允许落位。
+    pub fn override_pending_scroll_target(
+        &mut self,
+        key: impl Into<unbound_widgets::PersistKey>,
+        offset: Vec2,
+    ) {
+        self.scroll_commands
+            .push(ScrollCommand::OverridePendingTarget {
+                key: key.into(),
+                offset,
+            });
     }
 
     /// 获取不可变借用的国际化资源包。
@@ -7765,6 +7796,7 @@ pub struct AppRuntime<A: Application> {
     window_content_overlay: WindowContentOverlayState,
     scroll_areas: Vec<unbound_widgets::ScrollableArea>,
     managed_scroll_area_ids: FxHashSet<u64>,
+    scroll_persistence: ScrollPersistenceManager,
     auto_scroll: Option<AutoScrollSession>,
     auto_scroll_disabled: FxHashSet<u64>,
     edge_autoscroll: Option<EdgeAutoScrollLease>,
@@ -7911,6 +7943,7 @@ impl<A: Application> AppRuntime<A> {
             window_content_overlay: WindowContentOverlayState::new(),
             scroll_areas: Vec::new(),
             managed_scroll_area_ids: FxHashSet::default(),
+            scroll_persistence: ScrollPersistenceManager::new(),
             auto_scroll: None,
             auto_scroll_disabled: FxHashSet::default(),
             edge_autoscroll: None,
@@ -9365,7 +9398,7 @@ impl<A: Application> AppRuntime<A> {
                 });
         let shift_horizontal =
             self.current_modifiers.shift && delta.x.abs() <= 1e-4 && delta.y.abs() > 1e-4;
-        for area in self.scroll_areas.iter().rev().copied() {
+        for area in self.scroll_areas.iter().rev().cloned() {
             let in_portal = area.layer == unbound_input::PORTAL_LAYER
                 || self.node_keys.get(&area.id).copied().is_some_and(|id| {
                     let mut cur = id;
@@ -9392,6 +9425,8 @@ impl<A: Application> AppRuntime<A> {
             if !area.viewport.contains_point(pos) {
                 continue;
             }
+            // User-Interrupt-Wins：用户对视口触发滚轮时立即作废该区域的待恢复票据。
+            self.scroll_persistence.cancel_on_user_interrupt(area.id);
             let desc = area.to_scroll_view_desc();
             let effective_delta = if shift_horizontal && desc.axis.horizontal() {
                 Vec2::new(delta.y, 0.0)
@@ -10550,6 +10585,47 @@ impl<A: Application> AppRuntime<A> {
         &self.scroll_areas
     }
 
+    /// 导出当前运行时所有 `ScrollPersistence::Persist` 区域的纯数据持久化快照（零磁盘 I/O）。
+    #[must_use]
+    pub fn export_persisted_ui_state(&self) -> PersistedUiStateSnapshot {
+        self.scroll_persistence.export()
+    }
+
+    /// 将持久化快照水合至运行时，并为每个语义键挂起 `ScrollRestoreTicket` 延迟恢复票据。
+    pub fn hydrate_persisted_ui_state(&mut self, snapshot: PersistedUiStateSnapshot) {
+        let now_ms = self.now_ms();
+        self.scroll_persistence.hydrate(snapshot, now_ms);
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+    }
+
+    /// 显式标记指定持久化滚动区异步内容已就绪，允许票据在下一帧立即落位。
+    pub fn mark_scroll_content_ready(&mut self, key: &unbound_widgets::PersistKey) {
+        self.scroll_persistence.mark_content_ready(key);
+        self.force_rebuild = true;
+    }
+
+    /// 按业务锚点覆写待恢复票据的目标偏移。
+    pub fn override_pending_scroll_target(
+        &mut self,
+        key: &unbound_widgets::PersistKey,
+        offset: Vec2,
+    ) {
+        self.scroll_persistence.override_target(key, offset);
+        self.force_rebuild = true;
+    }
+
+    /// 查询指定持久化键是否仍有尚未落位的延迟恢复票据。
+    #[must_use]
+    pub fn has_pending_scroll_restore(&self, key: &unbound_widgets::PersistKey) -> bool {
+        self.scroll_persistence.has_pending_ticket(key)
+    }
+
+    /// 配置延迟滚动恢复票据的默认超时时长（毫秒）。
+    pub fn set_scroll_restore_timeout_ms(&mut self, timeout_ms: u64) {
+        self.scroll_persistence.set_timeout_ms(timeout_ms);
+    }
+
     /// 兼容视图：以旧版四元组形式返回当前可滚动区域列表。
     #[must_use]
     pub fn scroll_regions(&self) -> Vec<(u64, Rect, Vec2, bool)> {
@@ -10730,7 +10806,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn try_jump_scrollbar_track(&mut self, pos: Vec2) -> bool {
-        for area in self.scroll_areas.iter().rev().copied() {
+        for area in self.scroll_areas.iter().rev().cloned() {
             if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden
                 || area.scrollbar_style.intercept_track_click
             {
@@ -10746,6 +10822,7 @@ impl<A: Application> AppRuntime<A> {
                 st.jump_to_track_position(&desc, pos)
             };
             if jumped {
+                self.scroll_persistence.cancel_on_user_interrupt(area.id);
                 return true;
             }
         }
@@ -10761,7 +10838,16 @@ impl<A: Application> AppRuntime<A> {
         let mut store = self.widget_state.borrow_mut();
         for cmd in commands {
             match cmd {
+                ScrollCommand::MarkContentReady { key } => {
+                    self.scroll_persistence.mark_content_ready(&key);
+                    changed = true;
+                }
+                ScrollCommand::OverridePendingTarget { key, offset } => {
+                    self.scroll_persistence.override_target(&key, offset);
+                    changed = true;
+                }
                 ScrollCommand::Reset { id } => {
+                    self.scroll_persistence.cancel_on_user_interrupt(id);
                     if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(id) {
                         if st.offset().length_squared() > 1e-6 || st.is_animating() {
                             let desc = self
@@ -10783,6 +10869,7 @@ impl<A: Application> AppRuntime<A> {
                     offset,
                     immediate,
                 } => {
+                    self.scroll_persistence.cancel_on_user_interrupt(id);
                     let desc = self
                         .scroll_areas
                         .iter()
@@ -10816,6 +10903,7 @@ impl<A: Application> AppRuntime<A> {
                     delta,
                     immediate,
                 } => {
+                    self.scroll_persistence.cancel_on_user_interrupt(id);
                     if let Some(area) = self.scroll_areas.iter().rev().find(|a| a.id == id) {
                         let desc = area.to_scroll_view_desc();
                         let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
@@ -10838,6 +10926,7 @@ impl<A: Application> AppRuntime<A> {
                     target,
                     immediate,
                 } => {
+                    self.scroll_persistence.cancel_on_user_interrupt(id);
                     if let Some(area) = self.scroll_areas.iter().rev().find(|a| a.id == id) {
                         let desc = area.to_scroll_view_desc();
                         let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
@@ -10865,7 +10954,7 @@ impl<A: Application> AppRuntime<A> {
         unbound_widgets::ScrollableArea,
         unbound_widgets::AutoScrollAxes,
     )> {
-        for area in self.scroll_areas.iter().rev().copied() {
+        for area in self.scroll_areas.iter().rev().cloned() {
             if !area.auto_scroll || self.auto_scroll_disabled.contains(&area.id) {
                 continue;
             }
@@ -12750,6 +12839,7 @@ impl<A: Application> AppRuntime<A> {
                                 entry.key,
                                 desc.rect,
                                 *content_height,
+                                unbound_widgets::ScrollPersistence::Ephemeral,
                             )
                             .with_z(desc.z.saturating_add(5))
                             .with_synthesize_scrollbar(false),
@@ -13980,12 +14070,18 @@ impl<A: Application> AppRuntime<A> {
                         unbound_widgets::scroll::SCROLL_LAYER
                     };
                     let sv_area = if *vertical {
-                        unbound_widgets::ScrollableArea::vertical(*scroll_key, rect, content_size.y)
+                        unbound_widgets::ScrollableArea::vertical(
+                            *scroll_key,
+                            rect,
+                            content_size.y,
+                            unbound_widgets::ScrollPersistence::Ephemeral,
+                        )
                     } else {
                         unbound_widgets::ScrollableArea::horizontal(
                             *scroll_key,
                             rect,
                             content_size.x,
+                            unbound_widgets::ScrollPersistence::Ephemeral,
                         )
                     }
                     .with_visibility(*scrollbar_visibility)
@@ -14202,6 +14298,7 @@ impl<A: Application> AppRuntime<A> {
             self.force_rebuild = true;
         }
         // 自动边界 Clamp + 惰性回收消失的区域 + 统一合成 Win11 叠加滚动条。
+        let now_ms = self.now_ms();
         let mut active_ids = FxHashSet::default();
         let mut clamped_any = false;
         let areas_snapshot = self.scroll_areas.clone();
@@ -14216,6 +14313,12 @@ impl<A: Application> AppRuntime<A> {
                     unbound_widgets::ScrollState::new,
                 );
                 if st.clamp_to(&desc) {
+                    clamped_any = true;
+                }
+                if self
+                    .scroll_persistence
+                    .resolve_frame_area(area, &desc, st, now_ms)
+                {
                     clamped_any = true;
                 }
                 st.clone()
@@ -14288,7 +14391,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 若任意滚动容器正处于滑块拖拽态，立即按当前指针坐标推进拖拽偏移并派发 `ScrollChanged`。
     fn try_drag_active_scrollbar(&mut self, position: Vec2) -> Option<DirtyFlags> {
-        for area in self.scroll_areas.iter().rev().copied() {
+        for area in self.scroll_areas.iter().rev().cloned() {
             let desc = area.to_scroll_view_desc();
             let (dragged, changed_offset) = {
                 let mut store = self.widget_state.borrow_mut();
@@ -14309,6 +14412,7 @@ impl<A: Application> AppRuntime<A> {
                 }
             };
             if dragged {
+                self.scroll_persistence.cancel_on_user_interrupt(area.id);
                 self.force_rebuild = true;
                 let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
                 if let Some(after) = changed_offset {
@@ -14342,7 +14446,7 @@ impl<A: Application> AppRuntime<A> {
                         self.mark(dirty);
                         return dirty;
                     }
-                    for area in self.scroll_areas.iter().rev().copied() {
+                    for area in self.scroll_areas.iter().rev().cloned() {
                         if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden
                         {
                             continue;
@@ -14502,7 +14606,7 @@ impl<A: Application> AppRuntime<A> {
                 button,
             } => {
                 let mut scroll_released = false;
-                for area in self.scroll_areas.iter().rev().copied() {
+                for area in self.scroll_areas.iter().rev().cloned() {
                     let desc = area.to_scroll_view_desc();
                     let mut store = self.widget_state.borrow_mut();
                     if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
@@ -19708,6 +19812,7 @@ mod tests {
                         7001,
                         Rect::new(0.0, 0.0, 300.0, 200.0),
                         Vec2::new(self.content_w, self.content_h),
+                        unbound_widgets::ScrollPersistence::Ephemeral,
                     )
                     .with_z(20),
                 );
@@ -19803,12 +19908,14 @@ mod tests {
                     8001,
                     Rect::new(0.0, 0.0, 400.0, 300.0),
                     1500.0,
+                    unbound_widgets::ScrollPersistence::Ephemeral,
                 ));
                 view.register_scroll_area(
                     unbound_widgets::ScrollableArea::vertical(
                         8002,
                         Rect::new(20.0, 20.0, 200.0, 120.0),
                         self.inner_content_h,
+                        unbound_widgets::ScrollPersistence::Ephemeral,
                     )
                     .with_overscroll_behavior(self.inner_behavior),
                 );
@@ -20669,6 +20776,7 @@ mod tests {
                     SCROLL_KEY,
                     Rect::new(0.0, 0.0, 400.0, 300.0),
                     Vec2::new(1200.0, 1200.0),
+                    unbound_widgets::ScrollPersistence::Ephemeral,
                 );
                 view.register_scroll_area(area);
             }

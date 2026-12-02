@@ -347,10 +347,20 @@ fn scrollbar_intercept_track_click_blocks_paging_while_preserving_thumb_drag() {
         .with_intercept_track_click(true);
     let style_default = style_intercept.with_intercept_track_click(false);
 
-    let area_intercept = ScrollableArea::vertical(0x5160_0002, viewport, 1000.0)
-        .with_scrollbar_style(style_intercept);
-    let area_default =
-        ScrollableArea::vertical(0x5160_0003, viewport, 1000.0).with_scrollbar_style(style_default);
+    let area_intercept = ScrollableArea::vertical(
+        0x5160_0002,
+        viewport,
+        1000.0,
+        unbound_widgets::ScrollPersistence::Ephemeral,
+    )
+    .with_scrollbar_style(style_intercept);
+    let area_default = ScrollableArea::vertical(
+        0x5160_0003,
+        viewport,
+        1000.0,
+        unbound_widgets::ScrollPersistence::Ephemeral,
+    )
+    .with_scrollbar_style(style_default);
 
     let desc_intercept = area_intercept.to_scroll_view_desc();
     let desc_default = area_default.to_scroll_view_desc();

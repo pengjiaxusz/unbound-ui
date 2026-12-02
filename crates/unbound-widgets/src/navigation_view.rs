@@ -2641,7 +2641,9 @@ pub fn emit_navigation_view(
     if let Some(bar_desc) = desc.menu_scrollbar_desc(&layout, state, disabled) {
         out.scroll_areas
             .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
-                node, &bar_desc,
+                node,
+                &bar_desc,
+                crate::scroll::ScrollPersistence::Ephemeral,
             ));
         let bar_out = emit_scrollbar(node, &bar_desc);
         if !bar_out.is_empty() {

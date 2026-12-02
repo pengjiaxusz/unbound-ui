@@ -996,7 +996,9 @@ pub fn emit_generic_data_table(
     };
     out.scroll_areas
         .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
-            node, &bar,
+            node,
+            &bar,
+            crate::scroll::ScrollPersistence::Ephemeral,
         ));
     if !control.disabled {
         for hit in bar_out.hits {

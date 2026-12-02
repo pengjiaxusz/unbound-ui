@@ -29,3 +29,7 @@ issue 与 spec 存放在本仓库的 GitHub Issues 中，使用 `gh` CLI 操作�
 ### Domain docs
 
 单上下文（single-context）布局：根目录 `GLOSSARY.md` + `docs/adr/`，缺失时静默继续。详见 `docs/agents/domain.md`。
+
+## 状态持久化红线（ADR-0062）
+
+- 新增 `ScrollableArea` 或可恢复 UI 控件状态时，必须显式声明 `ScrollPersistence::Persist(PersistKey)` 或 `ScrollPersistence::Ephemeral`（禁止绕过或隐式忽略），且框架层严禁引入磁盘 I/O；接入细节按需查阅 `docs/persistence-guide.md`。

@@ -11,6 +11,10 @@
 //! 虚拟列表通过 [`update_virtual_list`] 接入：每帧重算一次可见窗口，
 //! 当仅亚行偏移发生变化时返回 `WindowUpdate::offset_only`，实现**零**重新绑定。
 
+use std::fmt;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
 use unbound_anim::{Spring2, SpringPreset};
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, GpuTransform, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion};
@@ -246,10 +250,81 @@ pub enum OverscrollBehavior {
 /// 任意复合控件（经 `WidgetOutput.scroll_areas`）或应用壳层（经 `SceneCollector::register_scroll_area`）
 /// 声明此结构后，运行时即自动接管其滚动偏移单一事实源、Win11 叠加滚动条合成、滑块拖拽、
 /// 轨道翻页/跳转、平滑滚轮链与全仓中键自动滚动。
-#[derive(Copy, Clone, Debug, PartialEq)]
+/// 与单次运行期 `NodeId` 解耦的稳定持久化语义键（ADR-0062）。
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PersistKey(Arc<str>);
+
+impl PersistKey {
+    /// 从稳定语义字符串构造持久化键。
+    #[must_use]
+    pub fn new(key: impl Into<Arc<str>>) -> Self {
+        Self(key.into())
+    }
+
+    /// 返回底层只读字符串切片。
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for PersistKey {
+    fn from(value: &str) -> Self {
+        Self(Arc::from(value))
+    }
+}
+
+impl From<String> for PersistKey {
+    fn from(value: String) -> Self {
+        Self(Arc::from(value))
+    }
+}
+
+impl fmt::Display for PersistKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// `ScrollableArea` 必须显式声明的持久化归类策略（ADR-0062）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScrollPersistence {
+    /// 显式瞬态：绝不导出到跨重启持久化快照。
+    Ephemeral,
+    /// 跨重启持久化：按稳定语义键导出与延迟水合。
+    Persist(PersistKey),
+}
+
+impl ScrollPersistence {
+    /// 快捷构造持久化策略。
+    #[must_use]
+    pub fn persist(key: impl Into<Arc<str>>) -> Self {
+        Self::Persist(PersistKey::new(key))
+    }
+
+    /// 快捷构造显式瞬态策略。
+    #[must_use]
+    pub const fn ephemeral() -> Self {
+        Self::Ephemeral
+    }
+
+    /// 若属于持久化策略则返回对应的稳定语义键。
+    #[must_use]
+    pub fn persist_key(&self) -> Option<&PersistKey> {
+        match self {
+            Self::Ephemeral => None,
+            Self::Persist(key) => Some(key),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScrollableArea {
     /// 稳定区域键（同时作为运行时 `ScrollState` 存储键与滚动条命中所有者键）。
     pub id: u64,
+    /// 显式持久化归类策略（强制声明为 `Persist(PersistKey)` 或 `Ephemeral`）。
+    pub persistence: ScrollPersistence,
     /// 可滚动视口矩形（不含固定表头或页脚）。
     pub viewport: Rect,
     /// 完整可滚动内容尺寸。
@@ -275,11 +350,17 @@ pub struct ScrollableArea {
 }
 
 impl ScrollableArea {
-    /// 创建垂直可滚动区域描述（默认开启按需叠加滚动条与中键自动滚动，由运行时合成滚动条）。
+    /// 创建垂直可滚动区域描述（强制显式声明 `persistence`，默认开启按需叠加滚动条与中键自动滚动）。
     #[must_use]
-    pub const fn vertical(id: u64, viewport: Rect, content_height: f32) -> Self {
+    pub const fn vertical(
+        id: u64,
+        viewport: Rect,
+        content_height: f32,
+        persistence: ScrollPersistence,
+    ) -> Self {
         Self {
             id,
+            persistence,
             viewport,
             content_size: Vec2::new(viewport.size.x, content_height),
             axis: ScrollAxis::Vertical,
@@ -294,11 +375,17 @@ impl ScrollableArea {
         }
     }
 
-    /// 创建水平可滚动区域描述。
+    /// 创建水平可滚动区域描述（强制显式声明 `persistence`）。
     #[must_use]
-    pub const fn horizontal(id: u64, viewport: Rect, content_width: f32) -> Self {
+    pub const fn horizontal(
+        id: u64,
+        viewport: Rect,
+        content_width: f32,
+        persistence: ScrollPersistence,
+    ) -> Self {
         Self {
             id,
+            persistence,
             viewport,
             content_size: Vec2::new(content_width, viewport.size.y),
             axis: ScrollAxis::Horizontal,
@@ -313,11 +400,17 @@ impl ScrollableArea {
         }
     }
 
-    /// 创建双轴可滚动区域描述。
+    /// 创建双轴可滚动区域描述（强制显式声明 `persistence`）。
     #[must_use]
-    pub const fn both(id: u64, viewport: Rect, content_size: Vec2) -> Self {
+    pub const fn both(
+        id: u64,
+        viewport: Rect,
+        content_size: Vec2,
+        persistence: ScrollPersistence,
+    ) -> Self {
         Self {
             id,
+            persistence,
             viewport,
             content_size,
             axis: ScrollAxis::Both,
@@ -330,6 +423,13 @@ impl ScrollableArea {
             clip_idx: unbound_gpu::CLIP_NONE,
             synthesize_scrollbar: true,
         }
+    }
+
+    /// 覆盖持久化策略（常用于复合控件输出在宿主侧绑定业务语义键）。
+    #[must_use]
+    pub fn with_persistence(mut self, persistence: ScrollPersistence) -> Self {
+        self.persistence = persistence;
+        self
     }
 
     /// 设置滚动条可见策略。
@@ -397,7 +497,11 @@ impl ScrollableArea {
 
     /// 从既有 [`ScrollBarDesc`] 推导可滚动区域描述（默认 `synthesize_scrollbar = false`，供离线自绘滚动条的复合控件注册运行时交互）。
     #[must_use]
-    pub const fn from_scrollbar_desc(id: u64, bar: &ScrollBarDesc) -> Self {
+    pub const fn from_scrollbar_desc(
+        id: u64,
+        bar: &ScrollBarDesc,
+        persistence: ScrollPersistence,
+    ) -> Self {
         let (axis, content_size) = match bar.axis {
             ScrollbarAxis::Vertical => (
                 ScrollAxis::Vertical,
@@ -410,6 +514,7 @@ impl ScrollableArea {
         };
         Self {
             id,
+            persistence,
             viewport: bar.viewport_rect,
             content_size,
             axis,
@@ -1555,6 +1660,7 @@ pub fn emit_scroll_view(
     let mut scroll_areas = smallvec::SmallVec::new();
     scroll_areas.push(ScrollableArea {
         id: node,
+        persistence: ScrollPersistence::Ephemeral,
         viewport: desc.rect,
         content_size: desc.content_size,
         axis: desc.axis,
