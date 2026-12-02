@@ -815,12 +815,10 @@ mod tests {
             for prim in &collector.primitives {
                 assert_ne!(prim.clip_idx, unbound_gpu::CLIP_NONE);
                 let clip = collector.clips[prim.clip_idx as usize];
-                for i in 0..4 {
+                for (i, (&actual, &exp)) in clip.aabb_clip.iter().zip(expected_clip.iter()).enumerate() {
                     assert!(
-                        (clip.aabb_clip[i] - expected_clip[i]).abs() < 1e-3,
-                        "mode={tiling_mode:?} addr={address_mode:?}: clip[{i}]={} expected={}",
-                        clip.aabb_clip[i],
-                        expected_clip[i]
+                        (actual - exp).abs() < 1e-3,
+                        "mode={tiling_mode:?} addr={address_mode:?}: clip[{i}]={actual} expected={exp}",
                     );
                 }
                 assert_ne!(prim.transform_idx, 0, "rotated tiling must keep local_tf");
