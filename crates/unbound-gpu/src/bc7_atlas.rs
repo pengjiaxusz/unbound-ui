@@ -1065,6 +1065,8 @@ mod tests {
             dirty_ranges: &[],
             aux_changed: false,
             backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
         };
 
         renderer.render(&scene).expect("render BC7 atlas frame");
@@ -1127,6 +1129,8 @@ mod tests {
                 dirty_ranges: &[],
                 aux_changed: false,
                 backdrops: &[],
+                canvas_camera: None,
+                canvas_primitive_count: 0,
             };
             renderer
                 .render(&empty_scene)

@@ -73,6 +73,129 @@ float glyph_alpha(float a, bool light_text) {
     return light_text ? pow(c, 1.05) : c + 0.55 * c * (1.0 - c);
 }
 
+// ---------------------------------------------------------------------------
+// 7 档图像重建采样核（Catmull-Rom / Mitchell-Netravali / Lanczos2 / Lanczos3）
+// ---------------------------------------------------------------------------
+
+float weight_catmull_rom(float d) {
+    float x = abs(d);
+    if (x < 1.0) {
+        return (1.5 * x - 2.5) * x * x + 1.0;
+    }
+    if (x < 2.0) {
+        return ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0;
+    }
+    return 0.0;
+}
+
+float weight_mitchell(float d) {
+    float x = abs(d);
+    if (x < 1.0) {
+        return ((7.0 * x - 12.0) * x * x + (16.0 / 3.0)) * (1.0 / 6.0);
+    }
+    if (x < 2.0) {
+        return ((((-7.0 / 3.0) * x + 12.0) * x - 20.0) * x + (32.0 / 3.0)) * (1.0 / 6.0);
+    }
+    return 0.0;
+}
+
+float weight_lanczos(float d, float a) {
+    float x = abs(d);
+    if (x < 1e-5) {
+        return 1.0;
+    }
+    if (x >= a) {
+        return 0.0;
+    }
+    float pix = 3.14159265358979323846 * x;
+    return (sin(pix) / pix) * (sin(pix / a) / (pix / a));
+}
+
+// 按 7 档滤波模式采样 `u_atlas_rgba[layer]`；支持非 Halo 子区防渗色钳制与 Halo 瓦片物理边界钳制。
+vec4 sample_image_filtered(
+    uint layer,
+    vec2 uv,
+    vec2 uv_lo,
+    vec2 uv_hi,
+    uint filter_mode,
+    bool halo_uv
+) {
+    if (filter_mode == IMAGE_FILTER_BILINEAR || filter_mode == IMAGE_FILTER_TRILINEAR) {
+        return texture(u_atlas_rgba[nonuniformEXT(layer)], uv);
+    }
+    vec2 tex_size = max(vec2(textureSize(u_atlas_rgba[nonuniformEXT(layer)], 0)), vec2(1.0));
+    vec2 inv_tex = 1.0 / tex_size;
+    vec2 half_texel = 0.5 * inv_tex;
+    vec2 clamp_lo = halo_uv ? half_texel : (uv_lo + half_texel);
+    vec2 clamp_hi = halo_uv ? (vec2(1.0) - half_texel) : (uv_hi - half_texel);
+    vec2 mid_uv = 0.5 * (clamp_lo + clamp_hi);
+    clamp_lo = min(clamp_lo, mid_uv);
+    clamp_hi = max(clamp_hi, mid_uv);
+
+    if (filter_mode == IMAGE_FILTER_NEAREST) {
+        vec2 snapped = (floor(uv * tex_size) + 0.5) * inv_tex;
+        return textureLod(u_atlas_rgba[nonuniformEXT(layer)], clamp(snapped, clamp_lo, clamp_hi), 0.0);
+    }
+
+    vec2 pos = uv * tex_size - 0.5;
+    vec2 base = floor(pos);
+    vec2 f = pos - base;
+
+    if (filter_mode == IMAGE_FILTER_LANCZOS3) {
+        float wx[6];
+        float wy[6];
+        for (int i = 0; i < 6; ++i) {
+            float offset = float(i - 2);
+            wx[i] = weight_lanczos(f.x - offset, 3.0);
+            wy[i] = weight_lanczos(f.y - offset, 3.0);
+        }
+        vec4 acc = vec4(0.0);
+        float w_sum = 0.0;
+        for (int j = 0; j < 6; ++j) {
+            float sy = clamp((base.y + float(j - 2) + 0.5) * inv_tex.y, clamp_lo.y, clamp_hi.y);
+            float wj = wy[j];
+            for (int i = 0; i < 6; ++i) {
+                float sx = clamp((base.x + float(i - 2) + 0.5) * inv_tex.x, clamp_lo.x, clamp_hi.x);
+                float w = wx[i] * wj;
+                acc += textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), 0.0) * w;
+                w_sum += w;
+            }
+        }
+        return clamp(acc / max(w_sum, 1e-6), vec4(0.0), vec4(1.0));
+    }
+
+    float wx[4];
+    float wy[4];
+    for (int i = 0; i < 4; ++i) {
+        float offset = float(i - 1);
+        float dx = f.x - offset;
+        float dy = f.y - offset;
+        if (filter_mode == IMAGE_FILTER_MITCHELL) {
+            wx[i] = weight_mitchell(dx);
+            wy[i] = weight_mitchell(dy);
+        } else if (filter_mode == IMAGE_FILTER_LANCZOS2) {
+            wx[i] = weight_lanczos(dx, 2.0);
+            wy[i] = weight_lanczos(dy, 2.0);
+        } else {
+            wx[i] = weight_catmull_rom(dx);
+            wy[i] = weight_catmull_rom(dy);
+        }
+    }
+    vec4 acc = vec4(0.0);
+    float w_sum = 0.0;
+    for (int j = 0; j < 4; ++j) {
+        float sy = clamp((base.y + float(j - 1) + 0.5) * inv_tex.y, clamp_lo.y, clamp_hi.y);
+        float wj = wy[j];
+        for (int i = 0; i < 4; ++i) {
+            float sx = clamp((base.x + float(i - 1) + 0.5) * inv_tex.x, clamp_lo.x, clamp_hi.x);
+            float w = wx[i] * wj;
+            acc += textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), 0.0) * w;
+            w_sum += w;
+        }
+    }
+    return clamp(acc / max(w_sum, 1e-6), vec4(0.0), vec4(1.0));
+}
+
 void main() {
     uint type_flags = v_tokens.z;
     uint prim_type = type_flags & 0xFFu;
@@ -170,7 +293,16 @@ void main() {
             tex_a = glyph_alpha(tex_a, on_dark);
             texel = fill.rgb;
         } else {
-            vec4 t = texture(u_atlas_rgba[nonuniformEXT(layer)], uv);
+            vec4 t;
+            if (prim_type == PRIM_IMAGE && (flags & FLAG_MSDF) == 0u) {
+                uint filter_mode = (pl.flags >> IMAGE_FILTER_SHIFT) & IMAGE_FILTER_MASK;
+                bool halo_uv = (pl.flags & IMAGE_FLAG_HALO_UV) != 0u;
+                vec2 uv_lo = min(pl.p0, pl.p1);
+                vec2 uv_hi = max(pl.p0, pl.p1);
+                t = sample_image_filtered(layer, uv, uv_lo, uv_hi, filter_mode, halo_uv);
+            } else {
+                t = texture(u_atlas_rgba[nonuniformEXT(layer)], uv);
+            }
             if ((flags & FLAG_MSDF) != 0u) {
                 // 三通道距离取中值：在任意缩放下均保持锐利。
                 float m = max(min(t.r, t.g), min(max(t.r, t.g), t.b));
@@ -190,8 +322,8 @@ void main() {
                     tint = vec3(1.0);
                     fill.a = 1.0;
                 }
-                uint ch_mask = pl.flags & 0x7u;
-                bool disable_alpha = (pl.flags & 8u) != 0u;
+                uint ch_mask = pl.flags & IMAGE_CHANNEL_MASK;
+                bool disable_alpha = (pl.flags & IMAGE_FLAG_DISABLE_ALPHA) != 0u;
                 vec3 lin = srgb_to_linear(t.rgb);
                 if (ch_mask == 1u) {
                     // 仅隔离 R 通道并灰度广播。

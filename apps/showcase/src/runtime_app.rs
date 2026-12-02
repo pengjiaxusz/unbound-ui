@@ -31,9 +31,9 @@ use crate::shell::{
     ClipboardRequest, GalleryApp, Interaction, CONTENT_SCROLL_AREA_ID, LIST_SCROLL_AREA_IDS,
     NAV_VIEW_NODE, PARITY_LIST_SCROLL_AREA_ID,
 };
+use crate::state::ThemeMode;
 use crate::target::{self, Target};
 use unbound_widgets::search_box_scroll_node;
-use crate::state::ThemeMode;
 
 /// 由 [`unbound_app::AppRuntime`] 驱动的 showcase 外壳。
 ///

@@ -1,22 +1,40 @@
-//! 自定义 RGBA 位图光标注册表与跨平台句柄缓存。
+//! 自定义 RGBA 位图光标注册表、常驻 pin 保护与量化角度旋转光标缓存。
 //!
 //! 维护进程级线程安全的光标注册表，为应用层提供 `register_custom_cursor` /
-//! `unregister_custom_cursor` / `lookup_custom_cursor_bitmap` 能力，并按上限淘汰旧条目：
+//! `register_pinned_custom_cursor` / `pin_custom_cursor` / `unpin_custom_cursor` /
+//! `unregister_custom_cursor` / `lookup_custom_cursor_bitmap` 能力，并按上限淘汰旧条目
+//! （FIFO 淘汰严格跳过已 `pin` 的常驻槽位）：
 //! - **Windows**：延迟创建 32-bit BGRA `HCURSOR`（经 `CreateDIBSection` + `CreateIconIndirect`），
 //!   在条目注销、容量淘汰或释放时自动调用 `DestroyIcon` 回收 OS 资源；
 //! - **Wayland**：通过 `lookup_custom_cursor_bitmap` 读取原始 RGBA 位图并写入 `wl_shm` 光标表面；
-//! - **X11 / 无头环境**：无对应原生位图通道时由后端安全降级至 `CursorIcon::Default`。
+//! - **X11 / 无头环境**：无对应原生位图通道时由后端安全降级至 `CursorIcon::Default`，
+//!   且纯内存位图光栅化与 [`QuantizedRotatedCursorCache`] 在无头测试环境下零 panic 运行。
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
-use unbound_input::CustomCursorId;
+use unbound_input::{
+    quantize_cursor_angle_5deg, quantize_cursor_dpr, CustomCursorId, RotatedCursorKind,
+    CURSOR_ANGLE_BUCKETS, CURSOR_ANGLE_STEP_DEG,
+};
 
 /// 自定义位图光标单边最大像素尺寸。
 pub const MAX_CUSTOM_CURSOR_SIZE: u32 = 256;
 
-/// 注册表允许同时缓存的最大自定义光标条目数（超出后按 FIFO 顺序淘汰最旧条目）。
+/// 注册表允许同时缓存的最大自定义光标条目数（超出后按 FIFO 顺序淘汰最旧的未 pin 条目）。
 pub const MAX_CUSTOM_CURSORS: usize = 256;
+
+/// 量化旋转光标缓存的默认逻辑画布边长（40×40 逻辑像素，按 DPR 缩放）。
+pub const DEFAULT_ROTATED_CURSOR_LOGICAL_SIZE: u32 = 40;
+
+/// 量化旋转光标按 5° 步进划分的角度桶总数（`0..72` 覆盖 `0°..360°`）。
+pub const ROTATED_CURSOR_ANGLE_BUCKETS: usize = CURSOR_ANGLE_BUCKETS;
+
+/// 自定义矢量光标按 5° 步进量化后的步进角（度）。
+pub const VECTOR_CURSOR_STEP_DEG: f32 = CURSOR_ANGLE_STEP_DEG;
+const ROTATION_CURSOR_BUCKETS: usize = CURSOR_ANGLE_BUCKETS;
+const SCALE_CURSOR_BUCKETS: usize = CURSOR_ANGLE_BUCKETS / 2;
+const VECTOR_CURSOR_SIZE: u32 = 32;
 
 /// 已校验的自定义 RGBA 位图光标数据。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +53,7 @@ pub struct CustomCursorBitmap {
 
 struct CustomCursorEntry {
     bitmap: CustomCursorBitmap,
+    pinned: bool,
     #[cfg(target_os = "windows")]
     win32_hcursor: Option<isize>,
 }
@@ -51,7 +70,8 @@ impl Drop for CustomCursorEntry {
 /// 有界自定义位图光标注册表。
 ///
 /// 分配 `1..=u16::MAX` 范围内的非零 [`CustomCursorId`]，在达到容量上限时按 FIFO
-/// 淘汰最早注册的条目并自动释放其关联的原生光标句柄。
+/// 淘汰最早注册的**未 pin** 条目并自动释放其关联的原生光标句柄；已通过
+/// [`Self::register_pinned`] 或 [`Self::pin`] 标记常驻的槽位永不被 FIFO 淘汰。
 pub struct CustomCursorRegistry {
     entries: HashMap<u16, CustomCursorEntry>,
     order: VecDeque<u16>,
@@ -83,10 +103,11 @@ impl CustomCursorRegistry {
         }
     }
 
-    /// 注册一张 RGBA8 位图光标并返回分配的 [`CustomCursorId`]。
+    /// 注册一张普通（可被 FIFO 淘汰）RGBA8 位图光标并返回分配的 [`CustomCursorId`]。
     ///
-    /// 若宽高为 0、超过 [`MAX_CUSTOM_CURSOR_SIZE`] 或缓冲长度与 `width * height * 4` 不符，
-    /// 返回 `None`。热点坐标会自动钳制到 `[0, width - 1]` 与 `[0, height - 1]`。
+    /// 若宽高为 0、超过 [`MAX_CUSTOM_CURSOR_SIZE`]、缓冲长度与 `width * height * 4` 不符，
+    /// 或注册表已满且所有槽位均已 `pin`，返回 `None`。
+    /// 热点坐标会自动钳制到 `[0, width - 1]` 与 `[0, height - 1]`。
     pub fn register(
         &mut self,
         rgba: &[u8],
@@ -95,49 +116,70 @@ impl CustomCursorRegistry {
         hotspot_x: u32,
         hotspot_y: u32,
     ) -> Option<CustomCursorId> {
-        if width == 0
-            || height == 0
-            || width > MAX_CUSTOM_CURSOR_SIZE
-            || height > MAX_CUSTOM_CURSOR_SIZE
-        {
-            return None;
-        }
-        let expected_len = (width as usize)
-            .checked_mul(height as usize)?
-            .checked_mul(4)?;
-        if rgba.len() != expected_len {
-            return None;
-        }
-
-        while self.entries.len() >= self.max_capacity {
-            if let Some(evicted) = self.order.pop_front() {
-                self.entries.remove(&evicted);
-            } else {
-                break;
-            }
-        }
-
-        let id = self.allocate_id()?;
-        let bitmap = CustomCursorBitmap {
-            rgba: rgba.to_vec(),
-            width,
-            height,
-            hotspot_x: hotspot_x.min(width - 1),
-            hotspot_y: hotspot_y.min(height - 1),
-        };
-        self.entries.insert(
-            id,
-            CustomCursorEntry {
-                bitmap,
-                #[cfg(target_os = "windows")]
-                win32_hcursor: None,
-            },
-        );
-        self.order.push_back(id);
-        Some(CustomCursorId(id))
+        self.register_with_pin(rgba, width, height, hotspot_x, hotspot_y, false)
     }
 
-    /// 注销指定 [`CustomCursorId`] 并释放其缓存位图与平台句柄。
+    /// 注册一张带 `pin` 常驻保护的 RGBA8 位图光标并返回分配的 [`CustomCursorId`]。
+    ///
+    /// 已 `pin` 槽位在容量满执行 FIFO 淘汰时会被严格跳过，仅在显式调用 [`Self::unregister`]
+    /// 或经 [`Self::unpin`] 解除保护后才可能被移除。
+    pub fn register_pinned(
+        &mut self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        hotspot_x: u32,
+        hotspot_y: u32,
+    ) -> Option<CustomCursorId> {
+        self.register_with_pin(rgba, width, height, hotspot_x, hotspot_y, true)
+    }
+
+    /// 为已注册的 [`CustomCursorId`] 开启 `pin` 常驻保护。
+    ///
+    /// 若条目存在返回 `true`，无效或不存在则返回 `false`。
+    pub fn pin(&mut self, id: CustomCursorId) -> bool {
+        if id.0 == 0 {
+            return false;
+        }
+        if let Some(entry) = self.entries.get_mut(&id.0) {
+            entry.pinned = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 解除指定 [`CustomCursorId`] 的 `pin` 常驻保护，使其重新参与 FIFO 淘汰。
+    ///
+    /// 若条目存在返回 `true`，无效或不存在则返回 `false`。
+    pub fn unpin(&mut self, id: CustomCursorId) -> bool {
+        if id.0 == 0 {
+            return false;
+        }
+        if let Some(entry) = self.entries.get_mut(&id.0) {
+            entry.pinned = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 查询指定 [`CustomCursorId`] 当前是否处于 `pin` 常驻保护状态。
+    #[must_use]
+    pub fn is_pinned(&self, id: CustomCursorId) -> bool {
+        if id.0 == 0 {
+            return false;
+        }
+        self.entries.get(&id.0).is_some_and(|entry| entry.pinned)
+    }
+
+    /// 当前处于 `pin` 常驻保护状态的条目数量。
+    #[must_use]
+    pub fn pinned_len(&self) -> usize {
+        self.entries.values().filter(|entry| entry.pinned).count()
+    }
+
+    /// 注销指定 [`CustomCursorId`] 并释放其缓存位图与平台句柄（即使已 `pin` 也会移除）。
     ///
     /// 若条目存在并成功移除返回 `true`，否则返回 `false`。
     pub fn unregister(&mut self, id: CustomCursorId) -> bool {
@@ -188,6 +230,70 @@ impl CustomCursorRegistry {
         Some(raw)
     }
 
+    fn register_with_pin(
+        &mut self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        hotspot_x: u32,
+        hotspot_y: u32,
+        pinned: bool,
+    ) -> Option<CustomCursorId> {
+        if width == 0
+            || height == 0
+            || width > MAX_CUSTOM_CURSOR_SIZE
+            || height > MAX_CUSTOM_CURSOR_SIZE
+        {
+            return None;
+        }
+        let expected_len = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if rgba.len() != expected_len {
+            return None;
+        }
+
+        while self.entries.len() >= self.max_capacity {
+            if !self.evict_oldest_unpinned() {
+                return None;
+            }
+        }
+
+        let id = self.allocate_id()?;
+        let bitmap = CustomCursorBitmap {
+            rgba: rgba.to_vec(),
+            width,
+            height,
+            hotspot_x: hotspot_x.min(width - 1),
+            hotspot_y: hotspot_y.min(height - 1),
+        };
+        self.entries.insert(
+            id,
+            CustomCursorEntry {
+                bitmap,
+                pinned,
+                #[cfg(target_os = "windows")]
+                win32_hcursor: None,
+            },
+        );
+        self.order.push_back(id);
+        Some(CustomCursorId(id))
+    }
+
+    fn evict_oldest_unpinned(&mut self) -> bool {
+        let Some(pos) = self.order.iter().position(|id| match self.entries.get(id) {
+            Some(entry) => !entry.pinned,
+            None => true,
+        }) else {
+            return false;
+        };
+        if let Some(evicted) = self.order.remove(pos) {
+            self.entries.remove(&evicted);
+            return true;
+        }
+        false
+    }
+
     fn allocate_id(&mut self) -> Option<u16> {
         for _ in 0..u16::MAX {
             let candidate = if self.next_id == 0 { 1 } else { self.next_id };
@@ -207,12 +313,6 @@ impl CustomCursorRegistry {
 static GLOBAL_REGISTRY: LazyLock<Mutex<CustomCursorRegistry>> =
     LazyLock::new(|| Mutex::new(CustomCursorRegistry::new()));
 
-/// 自定义矢量光标按 5° 步进量化后的分桶数量（`0..72` 覆盖 `0°..355°`）。
-pub const VECTOR_CURSOR_STEP_DEG: f32 = 5.0;
-const ROTATION_CURSOR_BUCKETS: usize = 72;
-const SCALE_CURSOR_BUCKETS: usize = 36;
-const VECTOR_CURSOR_SIZE: u32 = 32;
-
 static ROTATION_CURSOR_CACHE: LazyLock<Mutex<[Option<CustomCursorId>; ROTATION_CURSOR_BUCKETS]>> =
     LazyLock::new(|| Mutex::new([None; ROTATION_CURSOR_BUCKETS]));
 static SCALE_CURSOR_CACHE: LazyLock<Mutex<[Option<CustomCursorId>; SCALE_CURSOR_BUCKETS]>> =
@@ -221,9 +321,14 @@ static SCALE_CURSOR_CACHE: LazyLock<Mutex<[Option<CustomCursorId>; SCALE_CURSOR_
 /// 将任意角度（度）量化到最近的 5° 步进角，返回 `(规范化度数, 0..72 桶索引)`。
 #[must_use]
 pub fn quantize_angle_5deg(angle_deg: f32) -> (f32, usize) {
-    let wrapped = angle_deg.rem_euclid(360.0);
-    let bucket = ((wrapped / VECTOR_CURSOR_STEP_DEG).round() as usize) % ROTATION_CURSOR_BUCKETS;
-    (bucket as f32 * VECTOR_CURSOR_STEP_DEG, bucket)
+    quantize_cursor_angle_5deg(angle_deg)
+}
+
+#[inline]
+fn scaled_cursor_pixel_size(logical_size: u32, dpr_percent: u16) -> u32 {
+    let clamped_logical = logical_size.clamp(1, MAX_CUSTOM_CURSOR_SIZE);
+    let scaled = ((clamped_logical as f32) * (dpr_percent as f32 / 100.0)).round() as u32;
+    scaled.clamp(1, MAX_CUSTOM_CURSOR_SIZE)
 }
 
 #[inline]
@@ -243,149 +348,477 @@ fn dist_point_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -
     (dx * dx + dy * dy).sqrt()
 }
 
+/// 2D 实心三角形精确有符号距离场（内部为负，边界为 0，外部为正；兼容顺/逆时针顶点序）。
 #[inline]
-fn blend_vector_cursor_pixel(dst: &mut [u8], sd: f32, fill_half: f32, outline_half: f32) {
-    // 使用 1px 抗锯齿过渡带：外层白描边，内层深色填充，确保浅/深画布均清晰可见。
-    let aa = 1.0;
-    let outer_a = (outline_half + 0.5 - sd).clamp(0.0, aa);
-    if outer_a <= 0.0 {
-        return;
+#[allow(clippy::too_many_arguments)]
+fn sd_triangle(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
+    let e0x = bx - ax;
+    let e0y = by - ay;
+    let e1x = cx - bx;
+    let e1y = cy - by;
+    let e2x = ax - cx;
+    let e2y = ay - cy;
+
+    let v0x = px - ax;
+    let v0y = py - ay;
+    let v1x = px - bx;
+    let v1y = py - by;
+    let v2x = px - cx;
+    let v2y = py - cy;
+
+    let pq0_t = ((v0x * e0x + v0y * e0y) / (e0x * e0x + e0y * e0y).max(1e-6)).clamp(0.0, 1.0);
+    let pq0x = v0x - e0x * pq0_t;
+    let pq0y = v0y - e0y * pq0_t;
+
+    let pq1_t = ((v1x * e1x + v1y * e1y) / (e1x * e1x + e1y * e1y).max(1e-6)).clamp(0.0, 1.0);
+    let pq1x = v1x - e1x * pq1_t;
+    let pq1y = v1y - e1y * pq1_t;
+
+    let pq2_t = ((v2x * e2x + v2y * e2y) / (e2x * e2x + e2y * e2y).max(1e-6)).clamp(0.0, 1.0);
+    let pq2x = v2x - e2x * pq2_t;
+    let pq2y = v2y - e2y * pq2_t;
+
+    let s = (e0x * e2y - e0y * e2x).signum();
+    let d0_sq = pq0x * pq0x + pq0y * pq0y;
+    let d1_sq = pq1x * pq1x + pq1y * pq1y;
+    let d2_sq = pq2x * pq2x + pq2y * pq2y;
+    let min_d_sq = d0_sq.min(d1_sq).min(d2_sq);
+
+    let c0 = s * (v0x * e0y - v0y * e0x);
+    let c1 = s * (v1x * e1y - v1y * e1x);
+    let c2 = s * (v2x * e2y - v2y * e2x);
+    let inside = c0.min(c1).min(c2);
+
+    if inside >= 0.0 {
+        -min_d_sq.sqrt()
+    } else {
+        min_d_sq.sqrt()
     }
-    let fill_a = (fill_half + 0.5 - sd).clamp(0.0, aa);
-    let r = (255.0 * (1.0 - fill_a) + 24.0 * fill_a).round() as u8;
-    let g = (255.0 * (1.0 - fill_a) + 24.0 * fill_a).round() as u8;
-    let b = (255.0 * (1.0 - fill_a) + 27.0 * fill_a).round() as u8;
-    let a = (outer_a * 255.0).round() as u8;
-    if a > dst[3] {
-        dst[0] = r;
-        dst[1] = g;
-        dst[2] = b;
-        dst[3] = a;
+}
+
+/// 根据物理像素有符号距离着色：纯白内部填充 + 深炭灰描边 + 外缘柔和羽化阴影，
+/// 确保在浅色与深色画布背景上均清晰可读。
+#[inline]
+fn shade_cursor_sdf(sd_px: f32, unit: f32) -> [u8; 4] {
+    let outline_w = (1.25 * unit).max(1.1);
+    let soft_w = (1.15 * unit).max(1.0);
+    let total_outer = outline_w + soft_w;
+    if sd_px >= total_outer + 0.5 {
+        return [0, 0, 0, 0];
+    }
+
+    let fill_cov = (0.5 - sd_px).clamp(0.0, 1.0);
+    let outline_cov = (outline_w + 0.5 - sd_px).clamp(0.0, 1.0);
+    let halo_t = ((total_outer - sd_px) / soft_w).clamp(0.0, 1.0);
+    let halo_alpha = halo_t * halo_t * 0.42;
+
+    let alpha = outline_cov.max(halo_alpha);
+    if alpha <= 0.0 {
+        return [0, 0, 0, 0];
+    }
+
+    let r = (24.0 + (255.0 - 24.0) * fill_cov).round() as u8;
+    let g = (24.0 + (255.0 - 24.0) * fill_cov).round() as u8;
+    let b = (28.0 + (255.0 - 28.0) * fill_cov).round() as u8;
+    let a = (alpha * 255.0).round() as u8;
+    [r, g, b, a]
+}
+
+/// 纯内存光栅化指定类型、角度（5° 量化）、DPR 与逻辑画布尺寸的方向性旋转光标 RGBA8 位图。
+///
+/// - [`RotatedCursorKind::Resize`]：双向实心三角缩放光标；
+/// - [`RotatedCursorKind::Rotate`]：弧形双箭头旋转光标；
+/// - 物理尺寸按量化 DPR 缩放并钳制至 `1..=256`，热点严格锚定在物理画布中心 `(w/2, h/2)`；
+/// - 图形采用纯白填充配合柔和深色描边，在明暗背景均清晰可读，且在无头/测试环境下不依赖任何 OS API。
+#[must_use]
+pub fn rasterize_rotated_cursor_bitmap(
+    kind: RotatedCursorKind,
+    angle_deg: f32,
+    dpr: f32,
+    logical_size: u32,
+) -> CustomCursorBitmap {
+    let (quantized_deg, _) = quantize_cursor_angle_5deg(angle_deg);
+    let dpr_percent = quantize_cursor_dpr(dpr);
+    let size = scaled_cursor_pixel_size(logical_size, dpr_percent);
+    let half = size as f32 * 0.5;
+    // 以 40×40 逻辑画布为设计基准空间，使不同 DPR 与逻辑尺寸等比缩放。
+    let unit = size as f32 / DEFAULT_ROTATED_CURSOR_LOGICAL_SIZE as f32;
+    let inv_unit = 1.0 / unit.max(1e-4);
+
+    let rad = quantized_deg.to_radians();
+    let (sin_a, cos_a) = rad.sin_cos();
+    let mut rgba = vec![0u8; (size as usize) * (size as usize) * 4];
+
+    match kind {
+        RotatedCursorKind::Resize => {
+            // 双向实心三角缩放光标（基准 40×40 空间，沿 X 轴对称）。
+            let shaft_half_len = 6.2_f32;
+            let shaft_half_thick = 1.35_f32;
+            let tip_x = 12.2_f32;
+            let base_x = 5.6_f32;
+            let base_half_h = 4.6_f32;
+
+            for y in 0..size {
+                for x in 0..size {
+                    let rx = (x as f32 + 0.5 - half) * inv_unit;
+                    let ry = (y as f32 + 0.5 - half) * inv_unit;
+                    let lx = rx * cos_a + ry * sin_a;
+                    let ly = -rx * sin_a + ry * cos_a;
+
+                    let sd_shaft =
+                        dist_point_to_segment(lx, ly, -shaft_half_len, 0.0, shaft_half_len, 0.0)
+                            - shaft_half_thick;
+                    let sd_right = sd_triangle(
+                        lx,
+                        ly,
+                        tip_x,
+                        0.0,
+                        base_x,
+                        base_half_h,
+                        base_x,
+                        -base_half_h,
+                    );
+                    let sd_left = sd_triangle(
+                        lx,
+                        ly,
+                        -tip_x,
+                        0.0,
+                        -base_x,
+                        -base_half_h,
+                        -base_x,
+                        base_half_h,
+                    );
+                    let sd = sd_shaft.min(sd_right).min(sd_left);
+
+                    let idx = ((y as usize) * (size as usize) + (x as usize)) * 4;
+                    rgba[idx..idx + 4].copy_from_slice(&shade_cursor_sdf(sd * unit, unit));
+                }
+            }
+        }
+        RotatedCursorKind::Rotate => {
+            // 弧形双箭头旋转光标（基准 40×40 空间，中心圆弧 + 两端切向实心三角箭头）。
+            let arc_r = 9.0_f32;
+            let arc_half_span = 1.05_f32; // ~60° 半张角 -> 120° 弧段
+            let arc_half_thick = 1.35_f32;
+            let head_tip_fwd = 2.6_f32;
+            let head_base_back = 2.8_f32;
+            let head_half_spread = 3.6_f32;
+
+            let (sin_span, cos_span) = arc_half_span.sin_cos();
+
+            // 预计算两端实心三角箭头的局部坐标顶点。
+            let mut arrow_tris = [(0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32); 2];
+            for (slot, sign) in [-1.0_f32, 1.0_f32].into_iter().enumerate() {
+                let end_x = arc_r * cos_span;
+                let end_y = sign * arc_r * sin_span;
+                // 外指切向与径向法线
+                let tx = -sin_span;
+                let ty = sign * cos_span;
+                let nx = cos_span;
+                let ny = sign * sin_span;
+
+                let tip_x = end_x + tx * head_tip_fwd;
+                let tip_y = end_y + ty * head_tip_fwd;
+                let bx = end_x - tx * head_base_back;
+                let by = end_y - ty * head_base_back;
+                arrow_tris[slot] = (
+                    tip_x,
+                    tip_y,
+                    bx + nx * head_half_spread,
+                    by + ny * head_half_spread,
+                    bx - nx * head_half_spread,
+                    by - ny * head_half_spread,
+                );
+            }
+
+            for y in 0..size {
+                for x in 0..size {
+                    let rx = (x as f32 + 0.5 - half) * inv_unit;
+                    let ry = (y as f32 + 0.5 - half) * inv_unit;
+                    let lx = rx * cos_a + ry * sin_a;
+                    let ly = -rx * sin_a + ry * cos_a;
+
+                    let r = (lx * lx + ly * ly).sqrt();
+                    let theta = ly.atan2(lx);
+                    let sd_arc = if theta.abs() <= arc_half_span {
+                        (r - arc_r).abs() - arc_half_thick
+                    } else {
+                        let sign = if theta >= 0.0 { 1.0 } else { -1.0 };
+                        let ex = arc_r * cos_span;
+                        let ey = sign * arc_r * sin_span;
+                        ((lx - ex).powi(2) + (ly - ey).powi(2)).sqrt() - arc_half_thick
+                    };
+
+                    let (t0ax, t0ay, t0bx, t0by, t0cx, t0cy) = arrow_tris[0];
+                    let (t1ax, t1ay, t1bx, t1by, t1cx, t1cy) = arrow_tris[1];
+                    let sd_head0 = sd_triangle(lx, ly, t0ax, t0ay, t0bx, t0by, t0cx, t0cy);
+                    let sd_head1 = sd_triangle(lx, ly, t1ax, t1ay, t1bx, t1by, t1cx, t1cy);
+                    let sd = sd_arc.min(sd_head0).min(sd_head1);
+
+                    let idx = ((y as usize) * (size as usize) + (x as usize)) * 4;
+                    rgba[idx..idx + 4].copy_from_slice(&shade_cursor_sdf(sd * unit, unit));
+                }
+            }
+        }
+    }
+
+    CustomCursorBitmap {
+        rgba,
+        width: size,
+        height: size,
+        hotspot_x: size / 2,
+        hotspot_y: size / 2,
+    }
+}
+
+/// 量化角度旋转光标缓存。
+///
+/// 按 5° 角度桶（`0..72` 覆盖 `0°..360°`）与量化 DPR（0.25 步进百分比整数）惰性缓存两类
+/// 方向性位图光标（[`RotatedCursorKind::Resize`] 双向实心三角缩放光标与
+/// [`RotatedCursorKind::Rotate`] 弧形双箭头旋转光标）。
+///
+/// - 默认逻辑画布为 `40×40`，物理尺寸随量化 DPR 缩放，热点严格锚定在 `(w/2, h/2)`；
+/// - 缩放光标按 180° 轴对称复用 `0..36` 槽位，旋转光标使用完整 `0..72` 槽位；
+/// - 当检测到量化 DPR 变化时自动注销旧桶对应的自定义光标槽位并安全重建，避免旧分辨率残留。
+#[derive(Debug)]
+pub struct QuantizedRotatedCursorCache {
+    logical_size: u32,
+    dpr_percent: u16,
+    resize_buckets: [Option<CustomCursorId>; SCALE_CURSOR_BUCKETS],
+    rotate_buckets: [Option<CustomCursorId>; ROTATED_CURSOR_ANGLE_BUCKETS],
+}
+
+impl Default for QuantizedRotatedCursorCache {
+    fn default() -> Self {
+        Self::new(1.0)
+    }
+}
+
+impl QuantizedRotatedCursorCache {
+    /// 创建默认逻辑画布（`40×40`）的量化旋转光标缓存。
+    #[must_use]
+    pub fn new(dpr: f32) -> Self {
+        Self::with_logical_size(DEFAULT_ROTATED_CURSOR_LOGICAL_SIZE, dpr)
+    }
+
+    /// 创建指定逻辑画布尺寸（钳制至 `1..=256`）与初始 DPR 的量化旋转光标缓存。
+    #[must_use]
+    pub fn with_logical_size(logical_size: u32, dpr: f32) -> Self {
+        Self {
+            logical_size: logical_size.clamp(1, MAX_CUSTOM_CURSOR_SIZE),
+            dpr_percent: quantize_cursor_dpr(dpr),
+            resize_buckets: [None; SCALE_CURSOR_BUCKETS],
+            rotate_buckets: [None; ROTATED_CURSOR_ANGLE_BUCKETS],
+        }
+    }
+
+    /// 缓存使用的逻辑画布边长（逻辑像素）。
+    #[must_use]
+    pub const fn logical_size(&self) -> u32 {
+        self.logical_size
+    }
+
+    /// 当前生效的量化 DPR 百分比整数（如 `100`、`125`、`150`、`200`）。
+    #[must_use]
+    pub const fn dpr_percent(&self) -> u16 {
+        self.dpr_percent
+    }
+
+    /// 当前生效的量化 DPR 浮点值。
+    #[must_use]
+    pub fn dpr(&self) -> f32 {
+        self.dpr_percent as f32 / 100.0
+    }
+
+    /// 当前 DPR 下生成的物理位图边长（像素）。
+    #[must_use]
+    pub fn pixel_size(&self) -> u32 {
+        scaled_cursor_pixel_size(self.logical_size, self.dpr_percent)
+    }
+
+    /// 当前已缓存的自定义光标槽位总数（缩放桶 + 旋转桶）。
+    #[must_use]
+    pub fn cached_len(&self) -> usize {
+        self.resize_buckets
+            .iter()
+            .filter(|slot| slot.is_some())
+            .count()
+            + self
+                .rotate_buckets
+                .iter()
+                .filter(|slot| slot.is_some())
+                .count()
+    }
+
+    /// 同步最新 DPR；若量化后的 DPR 发生变化，则自动注销 `registry` 中的旧桶条目并清空缓存。
+    ///
+    /// 返回是否触发了 DPR 变更与缓存失效。
+    pub fn sync_dpr_in(&mut self, registry: &mut CustomCursorRegistry, dpr: f32) -> bool {
+        let next_dpr = quantize_cursor_dpr(dpr);
+        if next_dpr == self.dpr_percent {
+            return false;
+        }
+        self.invalidate_in(registry);
+        self.dpr_percent = next_dpr;
+        true
+    }
+
+    /// 同步最新 DPR 并在进程全局注册表中失效旧桶条目。
+    pub fn sync_dpr(&mut self, dpr: f32) -> bool {
+        let next_dpr = quantize_cursor_dpr(dpr);
+        if next_dpr == self.dpr_percent {
+            return false;
+        }
+        self.invalidate();
+        self.dpr_percent = next_dpr;
+        true
+    }
+
+    /// 主动清空所有角度桶并从 `registry` 注销已注册的自定义光标槽位。
+    pub fn invalidate_in(&mut self, registry: &mut CustomCursorRegistry) {
+        for slot in &mut self.resize_buckets {
+            if let Some(id) = slot.take() {
+                registry.unregister(id);
+            }
+        }
+        for slot in &mut self.rotate_buckets {
+            if let Some(id) = slot.take() {
+                registry.unregister(id);
+            }
+        }
+    }
+
+    /// 主动清空所有角度桶并从进程全局注册表注销已注册的自定义光标槽位。
+    pub fn invalidate(&mut self) {
+        if let Ok(mut guard) = GLOBAL_REGISTRY.lock() {
+            self.invalidate_in(&mut guard);
+        } else {
+            self.resize_buckets = [None; SCALE_CURSOR_BUCKETS];
+            self.rotate_buckets = [None; ROTATED_CURSOR_ANGLE_BUCKETS];
+        }
+    }
+
+    /// 在指定 `registry` 中获取或惰性光栅化并注册对应类型、角度与 DPR 的自定义光标。
+    ///
+    /// 若 `dpr` 相对当前缓存的量化 DPR 发生变化，会先自动失效并清理旧桶后再按新 DPR 重建。
+    /// 若缓存槽位此前被外部从注册表淘汰，也会自动重新光栅化与注册。
+    #[must_use]
+    pub fn get_or_insert_in(
+        &mut self,
+        registry: &mut CustomCursorRegistry,
+        kind: RotatedCursorKind,
+        angle_deg: f32,
+        dpr: f32,
+    ) -> Option<CustomCursorId> {
+        self.sync_dpr_in(registry, dpr);
+        let (quantized_deg, raw_bucket) = quantize_cursor_angle_5deg(angle_deg);
+
+        let existing = match kind {
+            RotatedCursorKind::Resize => self.resize_buckets[raw_bucket % SCALE_CURSOR_BUCKETS],
+            RotatedCursorKind::Rotate => self.rotate_buckets[raw_bucket],
+        };
+
+        if let Some(id) = existing {
+            if registry.lookup_bitmap(id).is_some() {
+                return Some(id);
+            }
+            match kind {
+                RotatedCursorKind::Resize => {
+                    self.resize_buckets[raw_bucket % SCALE_CURSOR_BUCKETS] = None;
+                }
+                RotatedCursorKind::Rotate => {
+                    self.rotate_buckets[raw_bucket] = None;
+                }
+            }
+        }
+
+        let bitmap =
+            rasterize_rotated_cursor_bitmap(kind, quantized_deg, self.dpr(), self.logical_size);
+        let id = registry.register(
+            &bitmap.rgba,
+            bitmap.width,
+            bitmap.height,
+            bitmap.hotspot_x,
+            bitmap.hotspot_y,
+        )?;
+        match kind {
+            RotatedCursorKind::Resize => {
+                self.resize_buckets[raw_bucket % SCALE_CURSOR_BUCKETS] = Some(id);
+            }
+            RotatedCursorKind::Rotate => {
+                self.rotate_buckets[raw_bucket] = Some(id);
+            }
+        }
+        Some(id)
+    }
+
+    /// 在进程全局注册表中获取或惰性光栅化并注册对应类型、角度与 DPR 的自定义光标。
+    #[must_use]
+    pub fn get_or_insert(
+        &mut self,
+        kind: RotatedCursorKind,
+        angle_deg: f32,
+        dpr: f32,
+    ) -> Option<CustomCursorId> {
+        let mut guard = GLOBAL_REGISTRY.lock().ok()?;
+        self.get_or_insert_in(&mut guard, kind, angle_deg, dpr)
+    }
+
+    /// 在指定 `registry` 中获取或生成双向实心三角缩放光标。
+    #[must_use]
+    pub fn resize_cursor_in(
+        &mut self,
+        registry: &mut CustomCursorRegistry,
+        angle_deg: f32,
+        dpr: f32,
+    ) -> Option<CustomCursorId> {
+        self.get_or_insert_in(registry, RotatedCursorKind::Resize, angle_deg, dpr)
+    }
+
+    /// 在指定 `registry` 中获取或生成弧形双箭头旋转光标。
+    #[must_use]
+    pub fn rotate_cursor_in(
+        &mut self,
+        registry: &mut CustomCursorRegistry,
+        angle_deg: f32,
+        dpr: f32,
+    ) -> Option<CustomCursorId> {
+        self.get_or_insert_in(registry, RotatedCursorKind::Rotate, angle_deg, dpr)
+    }
+
+    /// 在进程全局注册表中获取或生成双向实心三角缩放光标。
+    #[must_use]
+    pub fn resize_cursor(&mut self, angle_deg: f32, dpr: f32) -> Option<CustomCursorId> {
+        self.get_or_insert(RotatedCursorKind::Resize, angle_deg, dpr)
+    }
+
+    /// 在进程全局注册表中获取或生成弧形双箭头旋转光标。
+    #[must_use]
+    pub fn rotate_cursor(&mut self, angle_deg: f32, dpr: f32) -> Option<CustomCursorId> {
+        self.get_or_insert(RotatedCursorKind::Rotate, angle_deg, dpr)
     }
 }
 
 /// 栅格化 5° 步进旋转手柄矢量光标位图（32x32 RGBA8，热点居中）。
 #[must_use]
 pub fn rasterize_rotation_cursor_rgba(angle_deg: f32) -> CustomCursorBitmap {
-    let (quantized_deg, _) = quantize_angle_5deg(angle_deg);
-    let rad = quantized_deg.to_radians();
-    let (sin_a, cos_a) = rad.sin_cos();
-    let size = VECTOR_CURSOR_SIZE;
-    let half = size as f32 * 0.5;
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
-
-    let arc_r = 8.2_f32;
-    let arc_half_span = 1.15_f32; // ~66 deg half-span -> 132 deg curved arc
-    let head_len = 3.6_f32;
-    let head_spread = 2.6_f32;
-
-    for y in 0..size {
-        for x in 0..size {
-            let rx = x as f32 + 0.5 - half;
-            let ry = y as f32 + 0.5 - half;
-            // 反向旋转像素坐标，在局部坐标系求值曲线双向箭头 SDF。
-            let lx = rx * cos_a + ry * sin_a;
-            let ly = -rx * sin_a + ry * cos_a;
-
-            let r = (lx * lx + ly * ly).sqrt();
-            let theta = ly.atan2(lx);
-            let mut sd = if theta.abs() <= arc_half_span {
-                (r - arc_r).abs()
-            } else {
-                let sign = if theta >= 0.0 { 1.0 } else { -1.0 };
-                let ex = arc_r * arc_half_span.cos();
-                let ey = sign * arc_r * arc_half_span.sin();
-                ((lx - ex).powi(2) + (ly - ey).powi(2)).sqrt()
-            };
-
-            // 两端切线箭头（+arc_half_span 与 -arc_half_span）。
-            for sign in [-1.0_f32, 1.0_f32] {
-                let a = sign * arc_half_span;
-                let tip_x = arc_r * a.cos();
-                let tip_y = arc_r * a.sin();
-                // 外指切向
-                let tx = -sign * a.sin();
-                let ty = sign * a.cos();
-                // 径向法线
-                let nx = a.cos();
-                let ny = a.sin();
-                let bx = tip_x - tx * head_len;
-                let by = tip_y - ty * head_len;
-                let d1 = dist_point_to_segment(
-                    lx,
-                    ly,
-                    tip_x,
-                    tip_y,
-                    bx + nx * head_spread,
-                    by + ny * head_spread,
-                );
-                let d2 = dist_point_to_segment(
-                    lx,
-                    ly,
-                    tip_x,
-                    tip_y,
-                    bx - nx * head_spread,
-                    by - ny * head_spread,
-                );
-                sd = sd.min(d1).min(d2);
-            }
-
-            let idx = ((y * size + x) * 4) as usize;
-            blend_vector_cursor_pixel(&mut rgba[idx..idx + 4], sd, 1.05, 2.2);
-        }
-    }
-
-    CustomCursorBitmap {
-        rgba,
-        width: size,
-        height: size,
-        hotspot_x: size / 2,
-        hotspot_y: size / 2,
-    }
+    rasterize_rotated_cursor_bitmap(
+        RotatedCursorKind::Rotate,
+        angle_deg,
+        1.0,
+        VECTOR_CURSOR_SIZE,
+    )
 }
 
 /// 栅格化任意角度对称缩放矢量光标位图（32x32 RGBA8，5° 步进，热点居中）。
 #[must_use]
 pub fn rasterize_scale_cursor_rgba(angle_deg: f32) -> CustomCursorBitmap {
-    let (quantized_deg, _) = quantize_angle_5deg(angle_deg);
-    let rad = quantized_deg.to_radians();
-    let (sin_a, cos_a) = rad.sin_cos();
-    let size = VECTOR_CURSOR_SIZE;
-    let half = size as f32 * 0.5;
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
-
-    let shaft_half = 8.5_f32;
-    let head_len = 4.0_f32;
-    let head_spread = 3.2_f32;
-
-    for y in 0..size {
-        for x in 0..size {
-            let rx = x as f32 + 0.5 - half;
-            let ry = y as f32 + 0.5 - half;
-            let lx = rx * cos_a + ry * sin_a;
-            let ly = -rx * sin_a + ry * cos_a;
-
-            let mut sd = dist_point_to_segment(lx, ly, -shaft_half, 0.0, shaft_half, 0.0);
-            for sign in [-1.0_f32, 1.0_f32] {
-                let tip_x = sign * (shaft_half + 1.5);
-                let base_x = tip_x - sign * head_len;
-                let d1 = dist_point_to_segment(lx, ly, tip_x, 0.0, base_x, head_spread);
-                let d2 = dist_point_to_segment(lx, ly, tip_x, 0.0, base_x, -head_spread);
-                sd = sd.min(d1).min(d2);
-            }
-
-            let idx = ((y * size + x) * 4) as usize;
-            blend_vector_cursor_pixel(&mut rgba[idx..idx + 4], sd, 1.05, 2.2);
-        }
-    }
-
-    CustomCursorBitmap {
-        rgba,
-        width: size,
-        height: size,
-        hotspot_x: size / 2,
-        hotspot_y: size / 2,
-    }
+    rasterize_rotated_cursor_bitmap(
+        RotatedCursorKind::Resize,
+        angle_deg,
+        1.0,
+        VECTOR_CURSOR_SIZE,
+    )
 }
 
 /// 获取或惰性生成缓存的 5° 步进旋转手柄自定义光标 ID。
@@ -446,6 +879,46 @@ pub fn register_custom_cursor(
         .lock()
         .ok()?
         .register(rgba, width, height, hotspot_x, hotspot_y)
+}
+
+/// 向进程全局注册表注册带 `pin` 常驻保护的自定义 RGBA8 位图光标。
+#[must_use]
+pub fn register_pinned_custom_cursor(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    hotspot_x: u32,
+    hotspot_y: u32,
+) -> Option<CustomCursorId> {
+    GLOBAL_REGISTRY
+        .lock()
+        .ok()?
+        .register_pinned(rgba, width, height, hotspot_x, hotspot_y)
+}
+
+/// 为进程全局注册表中的指定自定义光标开启 `pin` 常驻保护。
+pub fn pin_custom_cursor(id: CustomCursorId) -> bool {
+    GLOBAL_REGISTRY
+        .lock()
+        .map(|mut guard| guard.pin(id))
+        .unwrap_or(false)
+}
+
+/// 解除进程全局注册表中指定自定义光标的 `pin` 常驻保护。
+pub fn unpin_custom_cursor(id: CustomCursorId) -> bool {
+    GLOBAL_REGISTRY
+        .lock()
+        .map(|mut guard| guard.unpin(id))
+        .unwrap_or(false)
+}
+
+/// 查询进程全局注册表中指定自定义光标是否处于 `pin` 常驻保护状态。
+#[must_use]
+pub fn is_custom_cursor_pinned(id: CustomCursorId) -> bool {
+    GLOBAL_REGISTRY
+        .lock()
+        .map(|guard| guard.is_pinned(id))
+        .unwrap_or(false)
 }
 
 /// 从进程全局注册表注销指定自定义光标并释放其关联的 OS 句柄。
@@ -662,6 +1135,71 @@ mod tests {
     }
 
     #[test]
+    fn pinned_entries_are_skipped_during_fifo_eviction() {
+        let mut registry = CustomCursorRegistry::with_capacity(3);
+        let pixels = solid_rgba(4, 4, [255, 255, 255, 255]);
+
+        let pinned1 = registry.register_pinned(&pixels, 4, 4, 0, 0).unwrap();
+        let unpinned2 = registry.register(&pixels, 4, 4, 1, 1).unwrap();
+        let pinned3 = registry.register(&pixels, 4, 4, 2, 2).unwrap();
+        assert!(registry.pin(pinned3));
+        assert!(registry.is_pinned(pinned1));
+        assert!(!registry.is_pinned(unpinned2));
+        assert!(registry.is_pinned(pinned3));
+        assert_eq!(registry.pinned_len(), 2);
+
+        // 满容量再注册时，必须跳过 pinned1，淘汰最旧的未 pin 条目 unpinned2。
+        let unpinned4 = registry.register(&pixels, 4, 4, 3, 3).unwrap();
+        assert_eq!(registry.len(), 3);
+        assert!(registry.lookup_bitmap(pinned1).is_some());
+        assert!(registry.lookup_bitmap(unpinned2).is_none());
+        assert!(registry.lookup_bitmap(pinned3).is_some());
+        assert!(registry.lookup_bitmap(unpinned4).is_some());
+
+        // 解除 pinned1 保护后，其保持原始入队顺序并成为最旧未 pin 条目。
+        assert!(registry.unpin(pinned1));
+        assert!(!registry.is_pinned(pinned1));
+        assert_eq!(registry.pinned_len(), 1);
+
+        let unpinned5 = registry.register(&pixels, 4, 4, 1, 2).unwrap();
+        assert!(registry.lookup_bitmap(pinned1).is_none());
+        assert!(registry.lookup_bitmap(pinned3).is_some());
+        assert!(registry.lookup_bitmap(unpinned4).is_some());
+        assert!(registry.lookup_bitmap(unpinned5).is_some());
+    }
+
+    #[test]
+    fn register_returns_none_when_all_slots_are_pinned() {
+        let mut registry = CustomCursorRegistry::with_capacity(2);
+        let pixels = solid_rgba(4, 4, [120, 200, 255, 255]);
+
+        let p1 = registry.register_pinned(&pixels, 4, 4, 0, 0).unwrap();
+        let p2 = registry.register_pinned(&pixels, 4, 4, 1, 1).unwrap();
+        assert!(registry.register(&pixels, 4, 4, 2, 2).is_none());
+        assert!(registry.register_pinned(&pixels, 4, 4, 2, 2).is_none());
+        assert_eq!(registry.len(), 2);
+        assert!(registry.lookup_bitmap(p1).is_some());
+        assert!(registry.lookup_bitmap(p2).is_some());
+
+        // 显式注销后可再次注册。
+        assert!(registry.unregister(p1));
+        let p3 = registry.register(&pixels, 4, 4, 2, 2).unwrap();
+        assert!(registry.lookup_bitmap(p2).is_some());
+        assert!(registry.lookup_bitmap(p3).is_some());
+    }
+
+    #[test]
+    fn pin_and_unpin_reject_zero_and_missing_ids() {
+        let mut registry = CustomCursorRegistry::new();
+        assert!(!registry.pin(CustomCursorId(0)));
+        assert!(!registry.unpin(CustomCursorId(0)));
+        assert!(!registry.is_pinned(CustomCursorId(0)));
+        assert!(!registry.pin(CustomCursorId(99)));
+        assert!(!registry.unpin(CustomCursorId(99)));
+        assert!(!registry.is_pinned(CustomCursorId(99)));
+    }
+
+    #[test]
     fn cursor_icon_u32_roundtrip_covers_standard_and_custom() {
         let standard = [
             CursorIcon::Default,
@@ -731,5 +1269,125 @@ mod tests {
         let sc1 = scale_cursor_for_angle_deg(45.0).expect("scale cursor");
         let sc2 = scale_cursor_for_angle_deg(225.0).expect("180deg symmetric bucket");
         assert_eq!(sc1, sc2);
+    }
+
+    #[test]
+    fn quantized_rotated_cursor_cache_uses_40x40_center_hotspot_and_5deg_buckets() {
+        let mut registry = CustomCursorRegistry::new();
+        let mut cache = QuantizedRotatedCursorCache::new(1.0);
+        assert_eq!(cache.logical_size(), DEFAULT_ROTATED_CURSOR_LOGICAL_SIZE);
+        assert_eq!(cache.dpr_percent(), 100);
+        assert_eq!(cache.pixel_size(), 40);
+
+        let r1 = cache
+            .rotate_cursor_in(&mut registry, 14.2, 1.0)
+            .expect("rotate cursor");
+        let r2 = cache
+            .rotate_cursor_in(&mut registry, 15.8, 1.0)
+            .expect("same 15deg bucket");
+        assert_eq!(r1, r2);
+        let r_opp = cache
+            .rotate_cursor_in(&mut registry, 195.0, 1.0)
+            .expect("opposite rotate angle is distinct");
+        assert_ne!(r1, r_opp);
+
+        let bmp = registry.lookup_bitmap(r1).expect("cached rotate bitmap");
+        assert_eq!(bmp.width, 40);
+        assert_eq!(bmp.height, 40);
+        assert_eq!(bmp.hotspot_x, 20);
+        assert_eq!(bmp.hotspot_y, 20);
+
+        let s1 = cache
+            .resize_cursor_in(&mut registry, 30.0, 1.0)
+            .expect("resize cursor");
+        let s2 = cache
+            .resize_cursor_in(&mut registry, 210.0, 1.0)
+            .expect("180deg symmetric resize bucket");
+        assert_eq!(s1, s2);
+        assert_eq!(cache.cached_len(), 3);
+    }
+
+    #[test]
+    fn quantized_rotated_cursor_cache_invalidates_and_rerasterizes_on_dpr_change() {
+        let mut registry = CustomCursorRegistry::new();
+        let mut cache = QuantizedRotatedCursorCache::new(1.0);
+
+        let id_1x = cache
+            .resize_cursor_in(&mut registry, 0.0, 1.0)
+            .expect("1x resize cursor");
+        let bmp_1x = registry.lookup_bitmap(id_1x).expect("1x bitmap");
+        assert_eq!((bmp_1x.width, bmp_1x.height), (40, 40));
+        assert_eq!((bmp_1x.hotspot_x, bmp_1x.hotspot_y), (20, 20));
+
+        // 切换至 2.0x DPR 应自动注销旧桶并按 80×80 重光栅化。
+        let id_2x = cache
+            .resize_cursor_in(&mut registry, 0.0, 2.0)
+            .expect("2x resize cursor");
+        assert_eq!(cache.dpr_percent(), 200);
+        assert_eq!(cache.pixel_size(), 80);
+        assert!(registry.lookup_bitmap(id_1x).is_none());
+
+        let bmp_2x = registry.lookup_bitmap(id_2x).expect("2x bitmap");
+        assert_eq!((bmp_2x.width, bmp_2x.height), (80, 80));
+        assert_eq!((bmp_2x.hotspot_x, bmp_2x.hotspot_y), (40, 40));
+        assert_eq!(cache.cached_len(), 1);
+    }
+
+    #[test]
+    fn quantized_rotated_cursor_cache_respects_pinned_registry_slots() {
+        let mut registry = CustomCursorRegistry::with_capacity(4);
+        let pinned_tool = registry
+            .register_pinned(&solid_rgba(8, 8, [255, 0, 255, 255]), 8, 8, 4, 4)
+            .expect("pinned tool cursor");
+
+        let mut cache = QuantizedRotatedCursorCache::new(1.5);
+        for step in 0..12 {
+            let angle = (step as f32) * 15.0;
+            let id = cache
+                .rotate_cursor_in(&mut registry, angle, 1.5)
+                .expect("should still register into remaining unpinned slots");
+            assert!(registry.lookup_bitmap(id).is_some());
+            assert!(registry.lookup_bitmap(pinned_tool).is_some());
+        }
+        assert_eq!(registry.len(), 4);
+        assert!(registry.is_pinned(pinned_tool));
+    }
+
+    #[test]
+    fn rasterize_rotated_cursor_bitmap_is_headless_safe_and_contrasty() {
+        for kind in [RotatedCursorKind::Resize, RotatedCursorKind::Rotate] {
+            let bmp = rasterize_rotated_cursor_bitmap(kind, 37.5, 1.5, 40);
+            assert_eq!(bmp.width, 60);
+            assert_eq!(bmp.height, 60);
+            assert_eq!(bmp.hotspot_x, 30);
+            assert_eq!(bmp.hotspot_y, 30);
+            assert_eq!(bmp.rgba.len(), 60 * 60 * 4);
+
+            // 验证包含纯白填充像素、深色描边像素与透明背景像素。
+            let has_white_fill = bmp
+                .rgba
+                .chunks_exact(4)
+                .any(|px| px[0] >= 245 && px[1] >= 245 && px[2] >= 245 && px[3] >= 245);
+            let has_dark_outline = bmp
+                .rgba
+                .chunks_exact(4)
+                .any(|px| px[0] <= 40 && px[1] <= 40 && px[2] <= 45 && px[3] >= 180);
+            let has_transparent_bg = bmp.rgba.chunks_exact(4).any(|px| px[3] == 0);
+            assert!(has_white_fill);
+            assert!(has_dark_outline);
+            assert!(has_transparent_bg);
+        }
+
+        // 非有限角度、非正 DPR 与越界逻辑尺寸均不 panic。
+        let fallback = rasterize_rotated_cursor_bitmap(
+            RotatedCursorKind::Resize,
+            f32::NAN,
+            f32::NEG_INFINITY,
+            0,
+        );
+        assert_eq!(fallback.width, 1);
+        assert_eq!(fallback.height, 1);
+        assert_eq!(fallback.hotspot_x, 0);
+        assert_eq!(fallback.hotspot_y, 0);
     }
 }

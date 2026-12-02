@@ -33,24 +33,21 @@ pub const MAX_ATLAS_LAYERS: u32 = 64;
 ///
 /// `0..EXTERNAL_TEXTURE_BASE` 为内部图集页；`48..304` 共 256 个扩展外部槽位在运行时通过
 /// [`crate::frame::Renderer::register_external_texture`] 或 [`crate::inspector::ExtendedExternalSlots`] 注册。
-/// 外部纹理采样过滤模式。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ExternalTextureFilter {
-    /// 双线性平滑过滤（默认，适合常规缩放与摄影图像）。
-    #[default]
-    Linear,
-    /// 最近邻点采样（适合高倍放大检视像素网格与像素画）。
-    Nearest,
-}
+pub use crate::data::ExternalTextureFilter;
 
 impl ExternalTextureFilter {
-    /// 映射为对应的 Vulkan 过滤枚举。
+    /// 映射为对应的 Vulkan 过滤枚举（高阶片元重建模式底层复用线性采样器句柄）。
     #[inline]
     #[must_use]
     pub const fn vk_filter(self) -> vk::Filter {
         match self {
-            Self::Linear => vk::Filter::LINEAR,
             Self::Nearest => vk::Filter::NEAREST,
+            Self::Bilinear
+            | Self::Trilinear
+            | Self::Bicubic
+            | Self::Mitchell
+            | Self::Lanczos2
+            | Self::Lanczos3 => vk::Filter::LINEAR,
         }
     }
 
@@ -59,8 +56,13 @@ impl ExternalTextureFilter {
     #[must_use]
     pub const fn vk_mipmap_mode(self) -> vk::SamplerMipmapMode {
         match self {
-            Self::Linear => vk::SamplerMipmapMode::LINEAR,
             Self::Nearest => vk::SamplerMipmapMode::NEAREST,
+            Self::Bilinear
+            | Self::Trilinear
+            | Self::Bicubic
+            | Self::Mitchell
+            | Self::Lanczos2
+            | Self::Lanczos3 => vk::SamplerMipmapMode::LINEAR,
         }
     }
 }
@@ -859,16 +861,14 @@ impl Pipelines {
         address_mode: TextureAddressMode,
     ) -> vk::Sampler {
         match (filter, address_mode) {
-            (ExternalTextureFilter::Linear, TextureAddressMode::ClampToEdge) => self.sampler,
             (ExternalTextureFilter::Nearest, TextureAddressMode::ClampToEdge) => {
                 self.sampler_nearest
-            }
-            (ExternalTextureFilter::Linear, TextureAddressMode::Repeat) => {
-                self.sampler_linear_repeat
             }
             (ExternalTextureFilter::Nearest, TextureAddressMode::Repeat) => {
                 self.sampler_nearest_repeat
             }
+            (_, TextureAddressMode::ClampToEdge) => self.sampler,
+            (_, TextureAddressMode::Repeat) => self.sampler_linear_repeat,
         }
     }
 
@@ -1579,6 +1579,17 @@ mod tests {
             ExternalTextureFilter::Nearest.vk_mipmap_mode(),
             vk::SamplerMipmapMode::NEAREST
         );
+        for filter in [
+            ExternalTextureFilter::Bilinear,
+            ExternalTextureFilter::Trilinear,
+            ExternalTextureFilter::Bicubic,
+            ExternalTextureFilter::Mitchell,
+            ExternalTextureFilter::Lanczos2,
+            ExternalTextureFilter::Lanczos3,
+        ] {
+            assert_eq!(filter.vk_filter(), vk::Filter::LINEAR);
+            assert_eq!(filter.vk_mipmap_mode(), vk::SamplerMipmapMode::LINEAR);
+        }
 
         assert_eq!(
             TextureAddressMode::default(),

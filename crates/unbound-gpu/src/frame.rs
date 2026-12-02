@@ -335,6 +335,13 @@ pub struct SceneUpload<'a> {
     pub aux_changed: bool,
     /// 在主 Pass 之后、呈现之前合成的毛玻璃背景区域。
     pub backdrops: &'a [BackdropRequest],
+    /// 可选画布通道相机（当 `canvas_primitive_count > 0` 时，先使用该相机绘制
+    /// `primitives[0..canvas_primitive_count]` 至 `PassLayer::Canvas`，再以 `LOAD` 模式
+    /// 使用 `camera` 绘制剩余 `primitives[canvas_primitive_count..]`）。
+    /// 为 `None` 时回退使用 `camera`。
+    pub canvas_camera: Option<Camera>,
+    /// 归属 `PassLayer::Canvas` 的前导图元数量（须位于 `primitives` 切片头部）。
+    pub canvas_primitive_count: u32,
 }
 
 impl Default for SceneUpload<'_> {
@@ -350,6 +357,8 @@ impl Default for SceneUpload<'_> {
             dirty_ranges: &[],
             aux_changed: false,
             backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
         }
     }
 }
@@ -2176,6 +2185,9 @@ impl Renderer {
         &mut self,
         cmd: vk::CommandBuffer,
         scene: &SceneUpload<'_>,
+        camera: Camera,
+        key_prefix: u64,
+        prim_start: u32,
         n: u32,
         frame_slot: usize,
         min_z: u32,
@@ -2214,14 +2226,14 @@ impl Renderer {
             );
         }
         let mut pc = PushConstants {
-            frame: self.frame_constants(scene, frame_slot),
+            frame: self.frame_constants_for_pass(scene, frame_slot, camera, prim_start),
             prim_count: n,
             digit: min_z,
             aux: max_z,
             scratch_bda: self.keys_a.address + keys_offset,
             scratch_bda2: self.counters.address + counters_offset,
             scratch_bda3: self.idx_a.address + idx_offset,
-            scratch_bda4: scene.key_prefix,
+            scratch_bda4: key_prefix,
             ..Default::default()
         };
         self.dispatch(
@@ -2469,64 +2481,119 @@ impl Renderer {
         // 在 UI 主 Pass 开启前录制全部活跃的离屏 3D 视口 Pass，确保同帧 UI 可直接采样无黑帧。
         self.record_custom_viewport_passes(cmd);
 
-        let n = scene.primitives.len() as u32;
-        if let Some(split_z) = backdrop_overlay_split_z(scene.backdrops) {
-            // ---- 6a. 底层场景 Pass（z < split_z）-----------------------------
-            self.record_cull_sort_indirect(cmd, scene, n, frame_slot, 0, u32::from(split_z), true)?;
-            self.begin_rendering(cmd, frame_slot, true);
-            self.record_graphics(cmd, scene, frame_slot, active_graphics);
-            self.end_rendering(cmd);
+        let total_prims = scene.primitives.len() as u32;
+        let canvas_count = scene.canvas_primitive_count.min(total_prims);
+        let ui_start = canvas_count;
+        let ui_count = total_prims.saturating_sub(canvas_count);
+        let mut color_cleared = false;
 
-            // ---- 6b. 毛玻璃背景虚化（仅采样底层场景，再按圆角合成） -----------
-            self.record_backdrop(cmd, scene, active_graphics.backdrop, frame_slot)?;
-
-            // 在同一帧槽位复用排序/间接缓冲前，等待前一次绘制消费完毕。
-            let reuse_barrier = [vk::MemoryBarrier2::default()
-                .src_stage_mask(
-                    vk::PipelineStageFlags2::DRAW_INDIRECT
-                        | vk::PipelineStageFlags2::VERTEX_SHADER
-                        | vk::PipelineStageFlags2::COMPUTE_SHADER,
-                )
-                .src_access_mask(
-                    vk::AccessFlags2::INDIRECT_COMMAND_READ
-                        | vk::AccessFlags2::SHADER_READ
-                        | vk::AccessFlags2::SHADER_WRITE,
-                )
-                .dst_stage_mask(
-                    vk::PipelineStageFlags2::TRANSFER | vk::PipelineStageFlags2::COMPUTE_SHADER,
-                )
-                .dst_access_mask(
-                    vk::AccessFlags2::TRANSFER_WRITE
-                        | vk::AccessFlags2::SHADER_READ
-                        | vk::AccessFlags2::SHADER_WRITE,
-                )];
-            // SAFETY: 向自有命令缓冲区录制命令。
-            unsafe {
-                self.gpu.device.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default().memory_barriers(&reuse_barrier),
-                );
-            }
-
-            // ---- 6c. 浮层 Overlay Pass（z >= split_z，叠在模糊背板之上） ------
+        if canvas_count > 0 {
+            let canvas_camera = scene.canvas_camera.unwrap_or(scene.camera);
+            let canvas_prefix = (PassLayer::Canvas as u64) << 56;
             self.record_cull_sort_indirect(
                 cmd,
                 scene,
-                n,
-                frame_slot,
-                u32::from(split_z),
+                canvas_camera,
+                canvas_prefix,
                 0,
-                false,
+                canvas_count,
+                frame_slot,
+                0,
+                0,
+                true,
             )?;
-            self.begin_rendering(cmd, frame_slot, false);
-            self.record_graphics(cmd, scene, frame_slot, active_graphics);
-            self.end_rendering(cmd);
-        } else {
-            // 无浮层切分请求：单 Pass 绘制全部图元，再按需执行全场景毛玻璃虚化。
-            self.record_cull_sort_indirect(cmd, scene, n, frame_slot, 0, 0, true)?;
             self.begin_rendering(cmd, frame_slot, true);
-            self.record_graphics(cmd, scene, frame_slot, active_graphics);
+            self.record_graphics(cmd, scene, frame_slot, active_graphics, canvas_camera, 0);
             self.end_rendering(cmd);
+            color_cleared = true;
+
+            if ui_count > 0 || !scene.backdrops.is_empty() {
+                self.record_pass_reuse_barrier(cmd);
+            }
+        }
+
+        if ui_count > 0 || !color_cleared {
+            let clear_first = !color_cleared;
+            let emit_marks = !color_cleared;
+            if let Some(split_z) = backdrop_overlay_split_z(scene.backdrops) {
+                // ---- 6a. 底层场景 Pass（z < split_z）-----------------------------
+                self.record_cull_sort_indirect(
+                    cmd,
+                    scene,
+                    scene.camera,
+                    scene.key_prefix,
+                    ui_start,
+                    ui_count,
+                    frame_slot,
+                    0,
+                    u32::from(split_z),
+                    emit_marks,
+                )?;
+                self.begin_rendering(cmd, frame_slot, clear_first);
+                self.record_graphics(
+                    cmd,
+                    scene,
+                    frame_slot,
+                    active_graphics,
+                    scene.camera,
+                    ui_start,
+                );
+                self.end_rendering(cmd);
+
+                // ---- 6b. 毛玻璃背景虚化（仅采样底层场景，再按圆角合成） -----------
+                self.record_backdrop(cmd, scene, active_graphics.backdrop, frame_slot)?;
+                self.record_pass_reuse_barrier(cmd);
+
+                // ---- 6c. 浮层 Overlay Pass（z >= split_z，叠在模糊背板之上） ------
+                self.record_cull_sort_indirect(
+                    cmd,
+                    scene,
+                    scene.camera,
+                    scene.key_prefix,
+                    ui_start,
+                    ui_count,
+                    frame_slot,
+                    u32::from(split_z),
+                    0,
+                    false,
+                )?;
+                self.begin_rendering(cmd, frame_slot, false);
+                self.record_graphics(
+                    cmd,
+                    scene,
+                    frame_slot,
+                    active_graphics,
+                    scene.camera,
+                    ui_start,
+                );
+                self.end_rendering(cmd);
+            } else {
+                // 无浮层切分请求：单 Pass 绘制全部 UI 图元，再按需执行全场景毛玻璃虚化。
+                self.record_cull_sort_indirect(
+                    cmd,
+                    scene,
+                    scene.camera,
+                    scene.key_prefix,
+                    ui_start,
+                    ui_count,
+                    frame_slot,
+                    0,
+                    0,
+                    emit_marks,
+                )?;
+                self.begin_rendering(cmd, frame_slot, clear_first);
+                self.record_graphics(
+                    cmd,
+                    scene,
+                    frame_slot,
+                    active_graphics,
+                    scene.camera,
+                    ui_start,
+                );
+                self.end_rendering(cmd);
+                self.record_backdrop(cmd, scene, active_graphics.backdrop, frame_slot)?;
+            }
+        } else if !scene.backdrops.is_empty() {
             self.record_backdrop(cmd, scene, active_graphics.backdrop, frame_slot)?;
         }
 
@@ -4715,25 +4782,69 @@ impl Renderer {
         }
     }
 
+    #[allow(dead_code)]
     fn frame_constants(&self, scene: &SceneUpload<'_>, frame_slot: usize) -> FramePushConstants {
+        self.frame_constants_for_pass(scene, frame_slot, scene.camera, 0)
+    }
+
+    fn frame_constants_for_pass(
+        &self,
+        _scene: &SceneUpload<'_>,
+        frame_slot: usize,
+        camera: Camera,
+        prim_start: u32,
+    ) -> FramePushConstants {
+        let prim_byte_offset =
+            u64::from(prim_start) * (core::mem::size_of::<GpuPrimitiveInstance>() as u64);
         FramePushConstants {
             primitives_bda: self.pool_buffer.address
-                + u64::from(self.pool_offset(self.prim_handle)),
+                + u64::from(self.pool_offset(self.prim_handle))
+                + prim_byte_offset,
             transforms_bda: self.pool_buffer.address
                 + u64::from(self.pool_offset(self.transform_handle)),
             clips_bda: self.pool_buffer.address + u64::from(self.pool_offset(self.clip_handle)),
             theme_lut_bda: self.theme_lut_address_for_slot(frame_slot),
             payloads_bda: self.pool_buffer.address
                 + u64::from(self.pool_offset(self.payload_handle)),
-            camera_chunk: scene.camera.chunk,
-            camera_local: scene.camera.local,
+            camera_chunk: camera.chunk,
+            camera_local: camera.local,
             // 视口尺寸跟随实际绘制的目标附件。
             viewport_size: match self.external_color {
                 Some((_, _, w, h)) => [w as f32, h as f32],
                 None => [self.target.width as f32, self.target.height as f32],
             },
-            camera_zoom: scene.camera.zoom,
-            dpi_scale: scene.camera.dpi_scale,
+            camera_zoom: camera.zoom,
+            dpi_scale: camera.dpi_scale,
+        }
+    }
+
+    /// 在同一帧槽位复用排序/间接缓冲前，等待前一次绘制消费完毕。
+    fn record_pass_reuse_barrier(&self, cmd: vk::CommandBuffer) {
+        let reuse_barrier = [vk::MemoryBarrier2::default()
+            .src_stage_mask(
+                vk::PipelineStageFlags2::DRAW_INDIRECT
+                    | vk::PipelineStageFlags2::VERTEX_SHADER
+                    | vk::PipelineStageFlags2::COMPUTE_SHADER,
+            )
+            .src_access_mask(
+                vk::AccessFlags2::INDIRECT_COMMAND_READ
+                    | vk::AccessFlags2::SHADER_READ
+                    | vk::AccessFlags2::SHADER_WRITE,
+            )
+            .dst_stage_mask(
+                vk::PipelineStageFlags2::TRANSFER | vk::PipelineStageFlags2::COMPUTE_SHADER,
+            )
+            .dst_access_mask(
+                vk::AccessFlags2::TRANSFER_WRITE
+                    | vk::AccessFlags2::SHADER_READ
+                    | vk::AccessFlags2::SHADER_WRITE,
+            )];
+        // SAFETY: 向自有命令缓冲区录制命令。
+        unsafe {
+            self.gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().memory_barriers(&reuse_barrier),
+            );
         }
     }
 
@@ -4952,6 +5063,8 @@ impl Renderer {
         scene: &SceneUpload<'_>,
         frame_slot: usize,
         graphics: GraphicsPipelineSet,
+        camera: Camera,
+        prim_start: u32,
     ) {
         let device = &self.gpu.device;
         let commands_offset = self.frame_slices.commands_offset(frame_slot);
@@ -4974,7 +5087,9 @@ impl Renderer {
             offset: vk::Offset2D { x: 0, y: 0 },
             extent,
         };
-        let pc = PushConstants::from_frame(self.frame_constants(scene, frame_slot));
+        let pc = PushConstants::from_frame(
+            self.frame_constants_for_pass(scene, frame_slot, camera, prim_start),
+        );
 
         // SAFETY: 处于录制状态；所有句柄均存活且归 `self` 所有。
         unsafe {
@@ -5015,7 +5130,7 @@ impl Renderer {
             // Pass B：单次带混合的 uber 绘制。
             draw(graphics.uber_normal);
 
-            self.stats.draw_calls = 2;
+            self.stats.draw_calls += 2;
         }
     }
 
@@ -5553,6 +5668,8 @@ mod tests {
             dirty_ranges: &[],
             aux_changed: false,
             backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
         }
     }
 

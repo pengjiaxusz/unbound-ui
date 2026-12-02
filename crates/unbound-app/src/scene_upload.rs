@@ -53,6 +53,32 @@ pub fn scene_upload<'a>(
     dirty_ranges: &'a [(u32, u32)],
     aux_changed: bool,
 ) -> SceneUpload<'a> {
+    scene_upload_with_canvas_camera(
+        scene,
+        backdrops,
+        camera,
+        None,
+        generation,
+        dirty_ranges,
+        aux_changed,
+    )
+}
+
+/// 由场景收集器与可选画布相机构造双相机分层 GPU 上传描述。
+///
+/// 当 `scene.canvas_primitive_count > 0` 时，`primitives[0..canvas_primitive_count]`
+/// 将通过 `PassLayer::Canvas` 通道使用 `canvas_camera`（若为 `None` 则回退至 `camera`）渲染，
+/// 其余图元与 `OverlaySurface` 继续通过 `PassLayer::Ui` 使用 `camera` 渲染。
+#[must_use]
+pub fn scene_upload_with_canvas_camera<'a>(
+    scene: &'a unbound_widgets::SceneCollector,
+    backdrops: &'a [BackdropRequest],
+    camera: Camera,
+    canvas_camera: Option<Camera>,
+    generation: u64,
+    dirty_ranges: &'a [(u32, u32)],
+    aux_changed: bool,
+) -> SceneUpload<'a> {
     SceneUpload {
         primitives: &scene.primitives,
         transforms: &scene.transforms,
@@ -64,6 +90,8 @@ pub fn scene_upload<'a>(
         dirty_ranges,
         aux_changed,
         backdrops,
+        canvas_camera,
+        canvas_primitive_count: scene.canvas_primitive_count,
     }
 }
 

@@ -416,6 +416,17 @@ impl<A: Application> OffscreenTestHarness<A> {
         &mut self.runtime
     }
 
+    /// 设置当前离屏测试宿主活跃的 2D 画布世界相机。
+    pub fn set_canvas_camera(&mut self, camera: Option<crate::CanvasCamera2D>) {
+        self.runtime.set_canvas_camera(camera);
+    }
+
+    /// 读取当前离屏测试宿主活跃的 2D 画布世界相机配置。
+    #[must_use]
+    pub const fn canvas_camera(&self) -> Option<crate::CanvasCamera2D> {
+        self.runtime.canvas_camera()
+    }
+
     /// 获取最近一次渲染回读的 RGBA8 图像。
     #[must_use]
     pub const fn last_frame(&self) -> Option<&RgbaImage> {
@@ -516,11 +527,13 @@ impl<A: Application> OffscreenTestHarness<A> {
             let effective_scale = self.runtime.context().effective_scale();
             let camera = Camera::ui((actual_w as f32, actual_h as f32), effective_scale);
             let backdrops = crate::collect_backdrops(&report.backdrops, effective_scale);
+            let canvas_camera = self.runtime.resolved_canvas_gpu_camera();
             let scene_data = self.runtime.scene();
-            let scene = crate::scene_upload(
+            let scene = crate::scene_upload_with_canvas_camera(
                 scene_data,
                 &backdrops,
                 camera,
+                canvas_camera,
                 self.scene_generation,
                 report.diff.ranges(),
                 report.aux_changed,
@@ -1207,11 +1220,13 @@ impl OffscreenSurface {
             let effective_scale = runtime.context().effective_scale();
             let camera = Camera::ui((actual_w as f32, actual_h as f32), effective_scale);
             let backdrops = crate::collect_backdrops(&report.backdrops, effective_scale);
+            let canvas_camera = runtime.resolved_canvas_gpu_camera();
             let scene_data = runtime.scene();
-            let scene = crate::scene_upload(
+            let scene = crate::scene_upload_with_canvas_camera(
                 scene_data,
                 &backdrops,
                 camera,
+                canvas_camera,
                 self.scene_generation,
                 report.diff.ranges(),
                 report.aux_changed,

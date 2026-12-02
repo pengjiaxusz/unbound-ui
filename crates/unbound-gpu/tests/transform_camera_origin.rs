@@ -209,6 +209,8 @@ fn render_and_readback(
         dirty_ranges: &[],
         aux_changed: false,
         backdrops: &[],
+        canvas_camera: None,
+        canvas_primitive_count: 0,
     };
     renderer.render(&scene).expect("offscreen render failed");
     let pixels = renderer.read_pixels().expect("pixel readback failed");

@@ -301,11 +301,7 @@ pub struct SearchHistoryEntry {
 impl SearchHistoryEntry {
     /// 创建搜索历史条目。
     #[must_use]
-    pub fn new(
-        id: impl Into<String>,
-        query: impl Into<String>,
-        title: impl Into<String>,
-    ) -> Self {
+    pub fn new(id: impl Into<String>, query: impl Into<String>, title: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             query: query.into(),
@@ -680,8 +676,10 @@ impl SearchBoxState {
         }
         let title = title.into();
         let id = format!("history:{trimmed}");
-        self.history.retain(|entry| entry.id != id && entry.query != trimmed);
-        self.history.insert(0, SearchHistoryEntry::new(id, trimmed, title));
+        self.history
+            .retain(|entry| entry.id != id && entry.query != trimmed);
+        self.history
+            .insert(0, SearchHistoryEntry::new(id, trimmed, title));
         if self.history.len() > self.history_cap {
             self.history.truncate(self.history_cap);
         }
@@ -690,7 +688,8 @@ impl SearchBoxState {
     /// 按历史条目 ID 或查询文本删除单条历史记录。
     pub fn delete_history_item(&mut self, id: &str) -> bool {
         let before = self.history.len();
-        self.history.retain(|entry| entry.id != id && entry.query != id);
+        self.history
+            .retain(|entry| entry.id != id && entry.query != id);
         self.history.len() != before
     }
 
@@ -879,9 +878,19 @@ impl SearchBoxState {
             .or_else(|| resolved.iter().find(|r| r.item.is_selectable()))?;
 
         let query_char_count = query.chars().count();
-        let title_prefix: String = candidate.item.title.chars().take(query_char_count).collect();
+        let title_prefix: String = candidate
+            .item
+            .title
+            .chars()
+            .take(query_char_count)
+            .collect();
         if title_prefix.eq_ignore_ascii_case(&query) {
-            let suffix: String = candidate.item.title.chars().skip(query_char_count).collect();
+            let suffix: String = candidate
+                .item
+                .title
+                .chars()
+                .skip(query_char_count)
+                .collect();
             if suffix.is_empty() {
                 None
             } else {
@@ -1048,8 +1057,11 @@ pub fn reduce_search_box(
             let mut buf = [0u8; 4];
             let s = ch.encode_utf8(&mut buf);
             let ti_desc = desc.text_input_desc();
-            let text_outcome =
-                reduce_text_input(&ti_desc, &mut state.edit, &TextInputEvent::Insert(s.to_owned()));
+            let text_outcome = reduce_text_input(
+                &ti_desc,
+                &mut state.edit,
+                &TextInputEvent::Insert(s.to_owned()),
+            );
             if text_outcome.changed {
                 on_query_mutated(desc, state);
             }
@@ -1250,7 +1262,8 @@ fn reduce_key(
         }
         SearchBoxKey::PageDown | SearchBoxKey::PageUp => {
             state.pointer_mode = false;
-            let page_rows = ((desc.max_popup_height / desc.row_height.max(1.0)).floor() as isize).max(1);
+            let page_rows =
+                ((desc.max_popup_height / desc.row_height.max(1.0)).floor() as isize).max(1);
             let delta = if matches!(effective_key, SearchBoxKey::PageDown) {
                 page_rows
             } else {
@@ -1367,7 +1380,8 @@ fn reduce_key(
         }
         SearchBoxKey::Delete => {
             let ti_desc = desc.text_input_desc();
-            let text_outcome = reduce_text_input(&ti_desc, &mut state.edit, &TextInputEvent::Delete);
+            let text_outcome =
+                reduce_text_input(&ti_desc, &mut state.edit, &TextInputEvent::Delete);
             if text_outcome.changed {
                 on_query_mutated(desc, state);
             }
@@ -1430,7 +1444,6 @@ fn reduce_escape(desc: &SearchBoxDesc, state: &mut SearchBoxState) -> SearchBoxO
         ..SearchBoxOutcome::default()
     }
 }
-
 
 fn scroll_index_into_view(desc: &SearchBoxDesc, state: &mut SearchBoxState, idx: usize) {
     let row_h = desc.row_height.max(1.0);
@@ -1807,9 +1820,12 @@ fn emit_dropdown_overlay(
     let resolved = state.resolve_items(desc);
     let row_h = desc.row_height.max(1.0);
     let total_content_height = resolved.len() as f32 * row_h;
-    let natural_popup_height =
-        (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0).max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0);
-    let popup_height = natural_popup_height.min(desc.max_popup_height.max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0));
+    let natural_popup_height = (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0)
+        .max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0);
+    let popup_height = natural_popup_height.min(
+        desc.max_popup_height
+            .max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0),
+    );
     let popup_width = desc.rect.width().max(desc.min_popup_width);
 
     let placed: PlacedPopup = place_anchored_popup(
@@ -1862,8 +1878,11 @@ fn emit_dropdown_overlay(
     state.scroll_offset_y = scroll_y;
 
     let first_visible = (scroll_y / row_h).floor().max(0.0) as usize;
-    let visible_slots = ((list_viewport.height() / row_h).ceil().max(0.0) as usize).saturating_add(1);
-    let last_visible = first_visible.saturating_add(visible_slots).min(resolved.len());
+    let visible_slots =
+        ((list_viewport.height() / row_h).ceil().max(0.0) as usize).saturating_add(1);
+    let last_visible = first_visible
+        .saturating_add(visible_slots)
+        .min(resolved.len());
 
     for (rel_idx, entry) in resolved[first_visible..last_visible].iter().enumerate() {
         let idx = first_visible + rel_idx;
@@ -1888,9 +1907,10 @@ fn emit_dropdown_overlay(
                     .primitives
                     .push(surface(row_rect, 0.0, Token::NONE, 1));
                 let row_key = search_box_row_node(node, idx);
-                overlay
-                    .a11y
-                    .push((row_key, A11yNode::static_text(entry.item.title.clone(), row_rect)));
+                overlay.a11y.push((
+                    row_key,
+                    A11yNode::static_text(entry.item.title.clone(), row_rect),
+                ));
                 continue;
             }
             SearchItemKind::Normal | SearchItemKind::CustomAdd => {}

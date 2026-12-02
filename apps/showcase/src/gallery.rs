@@ -437,6 +437,8 @@ impl Gallery {
             dirty_ranges,
             aux_changed: false,
             backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
         }
     }
 }

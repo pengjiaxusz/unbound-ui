@@ -377,9 +377,15 @@ fn ignore_separators_maps_exact_original_char_ranges() {
     );
 
     let underscore_outcome = must_match(&matcher, "search_box", "searchbox");
-    assert_char_ranges_valid("search_box", &underscore_outcome.field_matches[0].char_ranges);
+    assert_char_ranges_valid(
+        "search_box",
+        &underscore_outcome.field_matches[0].char_ranges,
+    );
     assert_eq!(
-        collect_chars_by_ranges("search_box", &underscore_outcome.field_matches[0].char_ranges),
+        collect_chars_by_ranges(
+            "search_box",
+            &underscore_outcome.field_matches[0].char_ranges
+        ),
         "searchbox"
     );
 

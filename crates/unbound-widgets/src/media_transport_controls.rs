@@ -893,6 +893,8 @@ pub fn emit_media_progress_bar(
         primitives,
         payloads,
         clips: Vec::new(),
+        transforms: Vec::new(),
+        pass_layer: Default::default(),
         hit: (!control.disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
                 .with_shape(Shape::Rect)
@@ -1470,6 +1472,8 @@ pub fn emit_media_transport_controls(
         primitives,
         payloads,
         clips: Vec::new(),
+        transforms: Vec::new(),
+        pass_layer: Default::default(),
         hit: (!control.disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
                 .with_shape(Shape::Rect)

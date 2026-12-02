@@ -21,9 +21,7 @@ use unbound_widgets::shortcut_manager::ShortcutManagerState;
 use unbound_widgets::tag_input::{TagInputDesc, TagInputState};
 use unbound_widgets::text_input::TextInputEvent;
 use unbound_widgets::transfer::{TransferItem, TransferState};
-use unbound_widgets::tree_search_filter::{
-    TreeFilterMode, TreeNodeMatchKind, TreeSearchFilter,
-};
+use unbound_widgets::tree_search_filter::{TreeFilterMode, TreeNodeMatchKind, TreeSearchFilter};
 use unbound_widgets::tree_view::TreeViewState;
 use unbound_world::TreeRow;
 
@@ -185,14 +183,11 @@ fn tree_search_filter_highlight_jump_preserves_visibility_and_cycles() {
 
 #[test]
 fn address_bar_inline_ghost_and_smart_enter_priority() {
-    let desc = AddressBarDesc::new(
-        test_rect(),
-        vec!["Users".to_owned(), "alice".to_owned()],
-    )
-    .with_completion_suggestions(vec![
-        "/Users/alice/Documents".to_owned(),
-        "/Users/alice/Downloads".to_owned(),
-    ]);
+    let desc = AddressBarDesc::new(test_rect(), vec!["Users".to_owned(), "alice".to_owned()])
+        .with_completion_suggestions(vec![
+            "/Users/alice/Documents".to_owned(),
+            "/Users/alice/Downloads".to_owned(),
+        ]);
 
     let mut state = AddressBarState::new();
     state.begin_edit("/Users/alice/Doc");
@@ -229,11 +224,8 @@ fn address_bar_inline_ghost_and_smart_enter_priority() {
 
 #[test]
 fn address_bar_outside_dismiss_cancels_edit_and_closes_dropdown() {
-    let desc = AddressBarDesc::new(
-        test_rect(),
-        vec!["Users".to_owned(), "alice".to_owned()],
-    )
-    .with_history_paths(vec!["/Users/alice/Projects".to_owned()]);
+    let desc = AddressBarDesc::new(test_rect(), vec!["Users".to_owned(), "alice".to_owned()])
+        .with_history_paths(vec!["/Users/alice/Projects".to_owned()]);
 
     let mut state = AddressBarState::new();
     state.begin_edit("/Users/alice");
@@ -549,11 +541,7 @@ fn select_searchable_option_filtering() {
 
 #[test]
 fn tag_input_suggestion_filtering_and_highlight_commit() {
-    let desc = TagInputDesc::new(test_rect()).with_suggestions([
-        "前端架构",
-        "后端服务",
-        "数据库",
-    ]);
+    let desc = TagInputDesc::new(test_rect()).with_suggestions(["前端架构", "后端服务", "数据库"]);
     let mut state = TagInputState::new();
     state.set_input("qianduan");
 
@@ -652,7 +640,9 @@ fn property_grid_filter_sections_preserves_matching_groups() {
     assert!(!sections[0].rows[0].label_ranges.is_empty());
 
     // 负向：无匹配属性时返回空分组列表
-    assert!(desc.filter_sections("no_such_property", &matcher).is_empty());
+    assert!(desc
+        .filter_sections("no_such_property", &matcher)
+        .is_empty());
 }
 
 #[test]

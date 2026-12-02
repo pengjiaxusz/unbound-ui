@@ -516,6 +516,85 @@ pub enum ImageChannelMask {
 /// [`GpuPayload::flags`] 第 3 位：置位时忽略源纹理 Alpha 通道，以不透明方式预览图像。
 pub const IMAGE_FLAG_DISABLE_ALPHA: u32 = 1 << 3;
 
+/// [`GpuPayload::flags`] 第 4..=6 位：7 档图像采样重建滤波模式位移。
+pub const IMAGE_FILTER_SHIFT: u32 = 4;
+
+/// [`GpuPayload::flags`] 第 4..=6 位：7 档图像采样重建滤波模式掩码。
+pub const IMAGE_FILTER_MASK: u32 = 0x7 << IMAGE_FILTER_SHIFT;
+
+/// [`GpuPayload::flags`] 第 7 位：置位时表示 UV 已做 Halo 内缩，允许高阶重建核采样物理纹理 Halo 区。
+pub const IMAGE_FLAG_HALO_UV: u32 = 1 << 7;
+
+/// 统一 7 档图像采样重建滤波模式。
+///
+/// 供 `unbound-gpu`、`ExternalTextureDesc` 与 `Draw2dCommand::ExternalImage` 共享，
+/// 编码在 [`GpuPayload::flags`] 的第 4..=6 位（[`IMAGE_FILTER_SHIFT`]）：
+///
+/// * `0` — [`Self::Bilinear`]（兼容常量别名 [`Self::Linear`]，硬件双线性采样，默认）
+/// * `1` — [`Self::Nearest`]（片元级精确最近邻点采样）
+/// * `2` — [`Self::Trilinear`]（硬件三线性 Mipmap 采样）
+/// * `3` — [`Self::Bicubic`]（4-tap Catmull-Rom 三次卷积重建核）
+/// * `4` — [`Self::Mitchell`]（4-tap Mitchell-Netravali B=1/3, C=1/3 抗振铃重建核）
+/// * `5` — [`Self::Lanczos2`]（4-tap Lanczos a=2 锐利重建核）
+/// * `6` — [`Self::Lanczos3`]（6-tap Lanczos a=3 高锐度重建核）
+#[repr(u8)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ExternalTextureFilter {
+    /// 双线性平滑过滤（默认，兼容旧命名 `Linear`）。
+    #[default]
+    Bilinear = 0,
+    /// 最近邻点采样（适合高倍放大检视像素网格与像素画）。
+    Nearest = 1,
+    /// 三线性 Mipmap 平滑过滤。
+    Trilinear = 2,
+    /// 4-tap Catmull-Rom 双三次卷积重建。
+    Bicubic = 3,
+    /// 4-tap Mitchell-Netravali (B=1/3, C=1/3) 抗振铃重建。
+    Mitchell = 4,
+    /// 4-tap Lanczos2 (a=2) 锐利重建。
+    Lanczos2 = 5,
+    /// 6-tap Lanczos3 (a=3) 高锐度重建。
+    Lanczos3 = 6,
+}
+
+impl ExternalTextureFilter {
+    /// 向后兼容旧命名 `Linear`（等价于 [`Self::Bilinear`]）。
+    #[allow(non_upper_case_globals)]
+    pub const Linear: Self = Self::Bilinear;
+
+    /// 从低 3 位编码还原 7 档采样滤波模式（未知值回退至 [`Self::Bilinear`]）。
+    #[inline]
+    #[must_use]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Nearest,
+            2 => Self::Trilinear,
+            3 => Self::Bicubic,
+            4 => Self::Mitchell,
+            5 => Self::Lanczos2,
+            6 => Self::Lanczos3,
+            _ => Self::Bilinear,
+        }
+    }
+
+    /// 返回对应的 3 位编码值（`0..=6`）。
+    #[inline]
+    #[must_use]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    /// 当该滤波模式在片元着色器中执行多 tap 重建卷积核时返回 `true`。
+    #[inline]
+    #[must_use]
+    pub const fn is_shader_reconstructed(self) -> bool {
+        matches!(
+            self,
+            Self::Bicubic | Self::Mitchell | Self::Lanczos2 | Self::Lanczos3
+        )
+    }
+}
+
 /// 渐变载荷标志：置位时从 `GpuPayload::extra` 与 `GpuPayload::_reserved[0]` 读取直接 sRGB RGBA8 色标。
 pub const GRADIENT_FLAG_DIRECT_RGBA: u32 = 1 << 0;
 
@@ -754,7 +833,7 @@ impl GpuPayload {
         }
     }
 
-    /// 构造携带通道掩码与 Alpha 预览开关的图像采样载荷。
+    /// 构造携带通道掩码与 Alpha 预览开关的图像采样载荷（默认双线性采样、无 Halo 标志）。
     #[must_use]
     pub fn image_with_channel(
         uv_min: [f32; 2],
@@ -762,12 +841,34 @@ impl GpuPayload {
         channel_mask: ImageChannelMask,
         enable_alpha: bool,
     ) -> Self {
+        Self::image_sampled(
+            uv_min,
+            uv_max,
+            channel_mask,
+            enable_alpha,
+            ExternalTextureFilter::Bilinear,
+            false,
+        )
+    }
+
+    /// 构造携带通道掩码、Alpha 预览开关、7 档采样重建滤波与可选 Halo UV 标志的图像采样载荷。
+    #[must_use]
+    pub fn image_sampled(
+        uv_min: [f32; 2],
+        uv_max: [f32; 2],
+        channel_mask: ImageChannelMask,
+        enable_alpha: bool,
+        filter: ExternalTextureFilter,
+        halo_uv: bool,
+    ) -> Self {
         let flags = (channel_mask as u32 & 0x7)
             | if enable_alpha {
                 0
             } else {
                 IMAGE_FLAG_DISABLE_ALPHA
-            };
+            }
+            | ((filter.as_u8() as u32 & 0x7) << IMAGE_FILTER_SHIFT)
+            | if halo_uv { IMAGE_FLAG_HALO_UV } else { 0 };
         Self {
             p0: uv_min,
             p1: uv_max,
@@ -777,6 +878,22 @@ impl GpuPayload {
             flags,
             _reserved: [0; 3],
         }
+    }
+
+    /// 解码图像载荷中的 7 档采样滤波模式。
+    #[inline]
+    #[must_use]
+    pub const fn image_filter(&self) -> ExternalTextureFilter {
+        ExternalTextureFilter::from_u8(
+            ((self.flags & IMAGE_FILTER_MASK) >> IMAGE_FILTER_SHIFT) as u8,
+        )
+    }
+
+    /// 判断图像载荷是否启用了 Halo UV 内缩标志。
+    #[inline]
+    #[must_use]
+    pub const fn image_has_halo_uv(&self) -> bool {
+        (self.flags & IMAGE_FLAG_HALO_UV) != 0
     }
 
     /// 构造程序化 SDF 网格载荷（次网格与主网格两级间距、线宽及颜色打包在同一 48B 载荷中）。
@@ -1432,6 +1549,52 @@ mod tests {
             GpuPayload::image_with_channel([0.0, 0.0], [1.0, 1.0], ImageChannelMask::Luma, true);
         assert_eq!(p_luma.flags, 5);
         assert_eq!(p_luma.flags & IMAGE_FLAG_DISABLE_ALPHA, 0);
+        assert_eq!(p_luma.image_filter(), ExternalTextureFilter::Bilinear);
+        assert!(!p_luma.image_has_halo_uv());
+    }
+
+    #[test]
+    fn image_filter_seven_tiers_and_halo_flag_pack_into_payload() {
+        assert_eq!(
+            ExternalTextureFilter::default(),
+            ExternalTextureFilter::Bilinear
+        );
+        assert_eq!(
+            ExternalTextureFilter::Linear,
+            ExternalTextureFilter::Bilinear
+        );
+        let all = [
+            ExternalTextureFilter::Bilinear,
+            ExternalTextureFilter::Nearest,
+            ExternalTextureFilter::Trilinear,
+            ExternalTextureFilter::Bicubic,
+            ExternalTextureFilter::Mitchell,
+            ExternalTextureFilter::Lanczos2,
+            ExternalTextureFilter::Lanczos3,
+        ];
+        for (idx, filter) in all.iter().copied().enumerate() {
+            assert_eq!(filter.as_u8() as usize, idx);
+            assert_eq!(ExternalTextureFilter::from_u8(idx as u8), filter);
+            let pl = GpuPayload::image_sampled(
+                [4.0 / 520.0, 4.0 / 520.0],
+                [516.0 / 520.0, 516.0 / 520.0],
+                ImageChannelMask::Green,
+                false,
+                filter,
+                true,
+            );
+            assert_eq!(pl.flags & 0x7, ImageChannelMask::Green as u32);
+            assert_ne!(pl.flags & IMAGE_FLAG_DISABLE_ALPHA, 0);
+            assert_eq!(pl.image_filter(), filter);
+            assert!(pl.image_has_halo_uv());
+        }
+        assert!(ExternalTextureFilter::Bicubic.is_shader_reconstructed());
+        assert!(ExternalTextureFilter::Mitchell.is_shader_reconstructed());
+        assert!(ExternalTextureFilter::Lanczos2.is_shader_reconstructed());
+        assert!(ExternalTextureFilter::Lanczos3.is_shader_reconstructed());
+        assert!(!ExternalTextureFilter::Bilinear.is_shader_reconstructed());
+        assert!(!ExternalTextureFilter::Nearest.is_shader_reconstructed());
+        assert!(!ExternalTextureFilter::Trilinear.is_shader_reconstructed());
     }
 
     #[test]

@@ -235,8 +235,7 @@ impl SearchMatcher {
         }
 
         // 1. 按 Unicode 标量截断超长查询，绝不在非字符边界切片
-        let (active_query, query_truncated) =
-            truncate_chars(trimmed, self.config.max_query_chars);
+        let (active_query, query_truncated) = truncate_chars(trimmed, self.config.max_query_chars);
         let active_query = active_query.trim();
         if active_query.is_empty() {
             return None;
@@ -550,7 +549,9 @@ impl PreparedField {
     fn new(text: &str, build_stripped: bool) -> Self {
         let chars: Vec<char> = text.chars().collect();
         let lower: Vec<char> = chars.iter().map(|&c| fold_char(c)).collect();
-        let has_pinyin = chars.iter().any(|&c| !PinyinMatcher::readings(c).is_empty());
+        let has_pinyin = chars
+            .iter()
+            .any(|&c| !PinyinMatcher::readings(c).is_empty());
 
         let (stripped_chars, stripped_lower, stripped_to_orig) = if build_stripped {
             let mut sc = Vec::with_capacity(chars.len());
@@ -631,8 +632,7 @@ fn match_token_on_field(
     let use_stripped = config.ignore_separators
         && !q_stripped.is_empty()
         && !field.stripped_lower.is_empty()
-        && (q_stripped.len() != q_chars.len()
-            || field.stripped_lower.len() != field.lower.len());
+        && (q_stripped.len() != q_chars.len() || field.stripped_lower.len() != field.lower.len());
 
     if use_stripped {
         if let Some(m) = match_direct(&field.stripped_lower, &q_stripped, 3200) {
@@ -666,11 +666,9 @@ fn match_token_on_field(
             return Some(m);
         }
         if use_stripped {
-            if let Some(m) = match_fuzzy_subsequence(
-                &field.stripped_chars,
-                &field.stripped_lower,
-                &q_stripped,
-            ) {
+            if let Some(m) =
+                match_fuzzy_subsequence(&field.stripped_chars, &field.stripped_lower, &q_stripped)
+            {
                 return Some(TokenMatch {
                     base_score: m.base_score.saturating_sub(50),
                     char_ranges: map_ranges_to_orig(&m.char_ranges, &field.stripped_to_orig),
@@ -866,9 +864,7 @@ fn match_from_bounded(
                 // 微软/搜狗/紫光双拼中 `ing` 韵母支持分号键 `;`
                 if matches!(
                     cfg.shuangpin_scheme,
-                    ShuangpinScheme::Microsoft
-                        | ShuangpinScheme::Sogou
-                        | ShuangpinScheme::Ziguang
+                    ShuangpinScheme::Microsoft | ShuangpinScheme::Sogou | ShuangpinScheme::Ziguang
                 ) && py.ends_with("ing")
                 {
                     let alt_pair = [pair[0], b';'];
@@ -991,7 +987,10 @@ fn truncate_chars(s: &str, max_chars: usize) -> (&str, bool) {
     }
 }
 
-fn map_ranges_to_orig(ranges: &[(usize, usize)], stripped_to_orig: &[usize]) -> Vec<(usize, usize)> {
+fn map_ranges_to_orig(
+    ranges: &[(usize, usize)],
+    stripped_to_orig: &[usize],
+) -> Vec<(usize, usize)> {
     let mut indices = Vec::new();
     for &(start, end) in ranges {
         let clamped_end = end.min(stripped_to_orig.len());

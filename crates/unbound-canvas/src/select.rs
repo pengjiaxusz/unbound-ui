@@ -14,6 +14,7 @@
 
 use unbound_math::{Rect, Vec2};
 
+use crate::obb::{quad_intersects_rect, Obb};
 use crate::quadtree::LooseQuadtree;
 
 /// 改变手势语义的键盘修饰键状态。
@@ -240,27 +241,54 @@ impl Selection {
         }
         acc
     }
+
+    /// 在指定组旋转角 `group_rotation` 下，通过 `lookup` 计算所有已选旋转实体的紧致组 OBB 边界。
+    #[must_use]
+    pub fn obb_bounds(
+        &self,
+        group_rotation: f32,
+        mut lookup: impl FnMut(u32) -> Option<Obb>,
+    ) -> Option<Obb> {
+        Obb::group_bounds(self.ids.iter().filter_map(|id| lookup(*id)), group_rotation)
+    }
 }
 
 /// 框选拖拽对现有选择集的作用模式。
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+///
+/// 修饰键解析严格遵循 **`Alt(减选) > Ctrl(反选) > Shift(加选) > Replace`** 优先级，
+/// 与 `unbound-widgets::MarqueeMode` 保持一致。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SelectionMode {
+    /// 无修饰键：替换当前选择集。
+    #[default]
     Replace,
+    /// `Shift`：向当前选择集追加命中项。
     Add,
+    /// `Alt`：从当前选择集中减去命中项。
     Subtract,
+    /// `Ctrl`：对命中项执行反选切换。
     Toggle,
 }
 
 impl SelectionMode {
-    /// 根据用户按住的修饰键推导框选模式。
+    /// 按严格优先级 **`Alt(减选) > Ctrl(反选) > Shift(加选) > Replace`**
+    /// 从修饰键状态推导框选模式。
+    #[inline]
     #[must_use]
-    pub fn from(modifiers: Modifiers) -> Self {
-        if modifiers.shift && modifiers.ctrl {
-            Self::Toggle
-        } else if modifiers.shift {
-            Self::Add
-        } else if modifiers.ctrl {
+    pub const fn from(modifiers: Modifiers) -> Self {
+        Self::from_modifiers(modifiers.alt, modifiers.ctrl, modifiers.shift)
+    }
+
+    /// 按严格优先级 **`Alt > Ctrl > Shift > Replace`** 从实时布尔修饰键状态推导框选模式。
+    #[inline]
+    #[must_use]
+    pub const fn from_modifiers(alt: bool, ctrl: bool, shift: bool) -> Self {
+        if alt {
             Self::Subtract
+        } else if ctrl {
+            Self::Toggle
+        } else if shift {
+            Self::Add
         } else {
             Self::Replace
         }
@@ -309,20 +337,56 @@ impl Marquee {
         let band = self.rect();
         let mut hits = Vec::new();
         tree.query_exact(band, &mut hits);
+        Self::apply_hits(&hits, mode, selection);
+    }
+
+    /// 精确旋转 OBB 框选：先经四叉树 AABB 粗筛，再对每个候选实体执行 SAT 精确相交判定，
+    /// 避免旋转元素外接膨胀 AABB 的角落空隙被误框选。
+    pub fn apply_obb(
+        &self,
+        tree: &mut LooseQuadtree,
+        mode: SelectionMode,
+        selection: &mut Selection,
+        mut lookup_obb: impl FnMut(u32) -> Option<Obb>,
+    ) {
+        let band = self.rect();
+        let mut candidates = Vec::new();
+        tree.query_exact(band, &mut candidates);
+        candidates.retain(|&id| lookup_obb(id).is_some_and(|obb| obb.intersects_rect(band)));
+        Self::apply_hits(&candidates, mode, selection);
+    }
+
+    /// 精确旋转凸四边形框选：先经四叉树 AABB 粗筛，再对每个候选实体的世界空间四边形执行 SAT 判定。
+    pub fn apply_quad(
+        &self,
+        tree: &mut LooseQuadtree,
+        mode: SelectionMode,
+        selection: &mut Selection,
+        mut lookup_quad: impl FnMut(u32) -> Option<[Vec2; 4]>,
+    ) {
+        let band = self.rect();
+        let mut candidates = Vec::new();
+        tree.query_exact(band, &mut candidates);
+        candidates
+            .retain(|&id| lookup_quad(id).is_some_and(|quad| quad_intersects_rect(&quad, band)));
+        Self::apply_hits(&candidates, mode, selection);
+    }
+
+    fn apply_hits(hits: &[u32], mode: SelectionMode, selection: &mut Selection) {
         match mode {
-            SelectionMode::Replace => selection.set(&hits),
+            SelectionMode::Replace => selection.set(hits),
             SelectionMode::Add => {
-                for id in hits {
+                for &id in hits {
                     selection.insert(id);
                 }
             }
             SelectionMode::Subtract => {
-                for id in hits {
+                for &id in hits {
                     selection.remove(id);
                 }
             }
             SelectionMode::Toggle => {
-                for id in hits {
+                for &id in hits {
                     selection.toggle(id);
                 }
             }
@@ -367,6 +431,20 @@ impl Transform2 {
             && (self.scale.y - 1.0).abs() < 1e-6
             && self.translate == Vec2::ZERO
             && self.rotation.abs() < 1e-6
+    }
+
+    /// 当 X 轴缩放因子为负（处于水平镜像翻转态）时返回 `true`。
+    #[inline]
+    #[must_use]
+    pub fn is_flipped_x(&self) -> bool {
+        self.scale.x < 0.0
+    }
+
+    /// 当 Y 轴缩放因子为负（处于垂直镜像翻转态）时返回 `true`。
+    #[inline]
+    #[must_use]
+    pub fn is_flipped_y(&self) -> bool {
+        self.scale.y < 0.0
     }
 
     /// 通过变换矩阵映射一个点。
@@ -419,6 +497,8 @@ pub struct HandleDrag {
     min_size: f32,
     /// 旋转控制柄位于顶边上方的距离（世界单位）。
     rotate_offset: f32,
+    /// 是否允许拖过锚点后跨轴镜像翻转（产生负缩放因子）；默认为 `false` 以保持旧行为兼容。
+    allow_flip: bool,
 }
 
 impl HandleDrag {
@@ -448,7 +528,26 @@ impl HandleDrag {
             start_pointer: pointer,
             min_size: 1.0,
             rotate_offset,
+            allow_flip: false,
         }
+    }
+
+    /// 配置是否允许拖过锚点时跨轴镜像翻转（默认 `false`）。
+    #[must_use]
+    pub fn with_allow_flip(mut self, allow_flip: bool) -> Self {
+        self.allow_flip = allow_flip;
+        self
+    }
+
+    /// 返回当前是否启用跨轴镜像翻转模式。
+    #[must_use]
+    pub fn allow_flip(&self) -> bool {
+        self.allow_flip
+    }
+
+    /// 动态切换跨轴镜像翻转模式。
+    pub fn set_allow_flip(&mut self, allow_flip: bool) {
+        self.allow_flip = allow_flip;
     }
 
     /// Initial OBB rotation angle in radians recorded when the drag started.
@@ -523,16 +622,26 @@ impl HandleDrag {
             _ => {}
         }
 
-        // 拖过锚点时必须停在几何下限处，而不能翻转。
         let floor_x = self.min_size / bounds.size.x.max(self.min_size);
         let floor_y = self.min_size / bounds.size.y.max(self.min_size);
-        scale.x = scale.x.max(floor_x);
-        scale.y = scale.y.max(floor_y);
-
-        if modifiers.shift && self.handle.is_corner() {
-            // 等比缩放：取指针移动幅度更大的轴为主导。
-            let uniform = scale.x.max(scale.y);
-            scale = Vec2::splat(uniform);
+        if self.allow_flip {
+            // 允许跨轴镜像翻转：保留缩放符号，同时防止幅值塌缩至奇异零值。
+            scale.x = clamp_scale_with_flip(scale.x, floor_x);
+            scale.y = clamp_scale_with_flip(scale.y, floor_y);
+            if modifiers.shift && self.handle.is_corner() {
+                // 等比缩放：取幅度更大的轴为主导，并各自保留 X/Y 的翻转符号。
+                let uniform = scale.x.abs().max(scale.y.abs());
+                scale = Vec2::new(scale.x.signum() * uniform, scale.y.signum() * uniform);
+            }
+        } else {
+            // 默认模式：拖过锚点时停在几何下限处，绝不翻转。
+            scale.x = scale.x.max(floor_x);
+            scale.y = scale.y.max(floor_y);
+            if modifiers.shift && self.handle.is_corner() {
+                // 等比缩放：取指针移动幅度更大的轴为主导。
+                let uniform = scale.x.max(scale.y);
+                scale = Vec2::splat(uniform);
+            }
         }
 
         Transform2 {
@@ -587,6 +696,15 @@ impl HandleDrag {
     #[must_use]
     pub fn rotate_offset(&self) -> f32 {
         self.rotate_offset
+    }
+}
+
+#[inline]
+fn clamp_scale_with_flip(value: f32, floor: f32) -> f32 {
+    if value < 0.0 {
+        value.min(-floor)
+    } else {
+        value.max(floor)
     }
 }
 
@@ -831,6 +949,7 @@ mod tests {
 
     #[test]
     fn selection_mode_follows_modifiers() {
+        // 严格对齐 Alt(减选) > Ctrl(反选) > Shift(加选) > Replace 的 8 种组合真值表。
         assert_eq!(SelectionMode::from(Modifiers::NONE), SelectionMode::Replace);
         assert_eq!(
             SelectionMode::from(Modifiers {
@@ -844,7 +963,7 @@ mod tests {
                 ctrl: true,
                 ..Modifiers::NONE
             }),
-            SelectionMode::Subtract
+            SelectionMode::Toggle
         );
         assert_eq!(
             SelectionMode::from(Modifiers {
@@ -853,6 +972,37 @@ mod tests {
                 ..Modifiers::NONE
             }),
             SelectionMode::Toggle
+        );
+        assert_eq!(
+            SelectionMode::from(Modifiers {
+                alt: true,
+                ..Modifiers::NONE
+            }),
+            SelectionMode::Subtract
+        );
+        assert_eq!(
+            SelectionMode::from(Modifiers {
+                alt: true,
+                shift: true,
+                ..Modifiers::NONE
+            }),
+            SelectionMode::Subtract
+        );
+        assert_eq!(
+            SelectionMode::from(Modifiers {
+                alt: true,
+                ctrl: true,
+                ..Modifiers::NONE
+            }),
+            SelectionMode::Subtract
+        );
+        assert_eq!(
+            SelectionMode::from(Modifiers {
+                alt: true,
+                ctrl: true,
+                shift: true,
+            }),
+            SelectionMode::Subtract
         );
     }
 
@@ -908,5 +1058,85 @@ mod tests {
         let tf = drag.update(start + Vec2::new(0.0, 100.0), Modifiers::NONE);
         assert!((tf.scale.x - 1.5).abs() < 1e-4);
         assert!((tf.scale.y - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn handle_drag_allow_flip_mirrors_across_anchor_and_preserves_shift_signs() {
+        let bounds = rect(0.0, 0.0, 100.0, 50.0);
+
+        // 单轴跨锚点水平镜像。
+        let mut east = HandleDrag::new(Handle::East, bounds, Vec2::new(100.0, 25.0), 20.0)
+            .with_allow_flip(true);
+        assert!(east.allow_flip());
+        let tf_flip = east.update(Vec2::new(-150.0, 25.0), Modifiers::NONE);
+        assert!(tf_flip.is_flipped_x());
+        assert!(!tf_flip.is_flipped_y());
+        assert!((tf_flip.scale.x + 1.5).abs() < 1e-4);
+        assert!((tf_flip.scale.y - 1.0).abs() < 1e-4);
+        let mirrored_rect = tf_flip.apply_rect(bounds);
+        assert!((mirrored_rect.min().x + 150.0).abs() < 1e-3);
+        assert!((mirrored_rect.max().x - 0.0).abs() < 1e-3);
+
+        // 落在锚点正上方时不应塌缩为 0。
+        let tf_zero = east.update(Vec2::new(-0.01, 25.0), Modifiers::NONE);
+        assert!(tf_zero.scale.x <= -0.01 + 1e-6);
+
+        // 角点跨单轴 + Shift 等比缩放：幅度统一且保留 X 负号与 Y 正号。
+        let mut se = HandleDrag::new(Handle::SouthEast, bounds, Vec2::new(100.0, 50.0), 20.0)
+            .with_allow_flip(true);
+        let tf_shift = se.update(
+            Vec2::new(-200.0, 50.0),
+            Modifiers {
+                shift: true,
+                ..Modifiers::NONE
+            },
+        );
+        assert!((tf_shift.scale.x + 2.0).abs() < 1e-4);
+        assert!((tf_shift.scale.y - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn marquee_apply_obb_excludes_inflated_aabb_corner_false_positives() {
+        let obb = Obb::new(rect(0.0, 0.0, 100.0, 100.0), core::f32::consts::FRAC_PI_4);
+        let mut tree = LooseQuadtree::new(4096.0);
+        tree.insert(1, obb.aabb(), 0);
+
+        let mut selection = Selection::new();
+        // 落在旋转外接 AABB 左上角空隙中的框选带：粗筛命中但精确 SAT 剔除。
+        let mut miss = Marquee::new(Vec2::new(-20.0, -20.0));
+        miss.drag_to(Vec2::new(5.0, 5.0));
+        miss.apply_obb(&mut tree, SelectionMode::Replace, &mut selection, |id| {
+            (id == 1).then_some(obb)
+        });
+        assert!(selection.is_empty());
+
+        // 与旋转 OBB 实际相交的框选带应选中实体 1。
+        let mut hit = Marquee::new(Vec2::new(-20.0, 35.0));
+        hit.drag_to(Vec2::new(0.0, 65.0));
+        hit.apply_obb(&mut tree, SelectionMode::Replace, &mut selection, |id| {
+            (id == 1).then_some(obb)
+        });
+        assert_eq!(selection.ids(), &[1]);
+    }
+
+    #[test]
+    fn selection_obb_bounds_computes_group_obb() {
+        let angle = core::f32::consts::FRAC_PI_4;
+        let o1 = Obb::new(rect(0.0, 0.0, 40.0, 20.0), angle);
+        let o2 = Obb::new(rect(60.0, 20.0, 40.0, 20.0), angle);
+        let mut selection = Selection::new();
+        selection.set(&[1, 2, 99]);
+
+        let group = selection
+            .obb_bounds(angle, |id| match id {
+                1 => Some(o1),
+                2 => Some(o2),
+                _ => None,
+            })
+            .expect("group OBB");
+        let padded = Obb::new(group.bounds.inflate(1e-3), group.rotation);
+        for corner in o1.corners().into_iter().chain(o2.corners()) {
+            assert!(padded.contains_point(corner));
+        }
     }
 }

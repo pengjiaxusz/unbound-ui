@@ -416,7 +416,11 @@ mod tests {
 
     use super::{TreeFilterMode, TreeNodeMatchKind, TreeSearchFilter};
 
-    type SampleTree = (Vec<u64>, FxHashMap<u64, &'static str>, FxHashMap<u64, Vec<u64>>);
+    type SampleTree = (
+        Vec<u64>,
+        FxHashMap<u64, &'static str>,
+        FxHashMap<u64, Vec<u64>>,
+    );
 
     fn sample_tree() -> SampleTree {
         let mut labels = FxHashMap::default();
