@@ -18697,7 +18697,9 @@ mod tests {
         impl Application for HoverBarApp {
             type State = ();
 
-            fn view(&self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
                 view.scroll_view(SCROLL_KEY, true, |sc| {
                     sc.container(
                         0x5C01_1B4B,
@@ -18709,7 +18711,7 @@ mod tests {
                 });
             }
 
-            fn reduce(&mut self, _state: &mut Self::State, _event: AppEvent, _ctx: &mut UiContext) -> EventOutcome {
+            fn reduce(&mut self, _state: &mut Self::State, _event: AppEvent, _ctx: &mut AppContext) -> EventOutcome {
                 EventOutcome::new(DirtyFlags::NONE)
             }
         }
@@ -18721,7 +18723,7 @@ mod tests {
             rt.previous_primitives
                 .iter()
                 .copied()
-                .filter(|p| p.size[1] > 10.0 && p.pos[0] >= 380.0)
+                .filter(|p| p.size[1] > 10.0 && p.local_pos[0] >= 380.0)
                 .collect()
         };
 
@@ -18747,8 +18749,8 @@ mod tests {
 
         // 2. 鼠标悬停到滚动条轨道/滑块上（不按下拖拽）：必须立即展开为 6px 滑块与半透明轨道胶囊
         let hover_pos = Vec2::new(
-            idle_track.pos[0] + idle_track.size[0] * 0.5,
-            idle_thumb.pos[1] + idle_thumb.size[1] * 0.5,
+            idle_track.local_pos[0] + idle_track.size[0] * 0.5,
+            idle_thumb.local_pos[1] + idle_thumb.size[1] * 0.5,
         );
         let _ = rt.pointer_move(hover_pos);
         let _ = rt.frame(0.016);
