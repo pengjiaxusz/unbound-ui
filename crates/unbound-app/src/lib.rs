@@ -10604,6 +10604,7 @@ impl<A: Application> AppRuntime<A> {
     pub fn mark_scroll_content_ready(&mut self, key: &unbound_widgets::PersistKey) {
         self.scroll_persistence.mark_content_ready(key);
         self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
     }
 
     /// 按业务锚点覆写待恢复票据的目标偏移。
@@ -10614,6 +10615,7 @@ impl<A: Application> AppRuntime<A> {
     ) {
         self.scroll_persistence.override_target(key, offset);
         self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
     }
 
     /// 查询指定持久化键是否仍有尚未落位的延迟恢复票据。
@@ -14339,6 +14341,7 @@ impl<A: Application> AppRuntime<A> {
         }
         if clamped_any {
             self.force_rebuild = true;
+            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
         if !self.window_content_overlay.is_occluding_background() {
             let stale_ids: Vec<u64> = self

@@ -45,7 +45,7 @@ impl Application for AsyncListApp {
             return EventOutcome::new(DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT));
         }
         match event {
-            AppEvent::ScrollChanged { .. } | AppEvent::Tick { .. } => {
+            AppEvent::ScrollChanged { .. } | AppEvent::Tick { .. } | AppEvent::Resize { .. } => {
                 EventOutcome::new(DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT))
             }
             _ => EventOutcome::new(DirtyFlags::NONE),
@@ -80,7 +80,7 @@ fn sync_export_and_hydrate_roundtrip_excludes_ephemeral() {
     let mut rt1 = make_runtime(2000.0);
     let _ = rt1.frame(1.0 / 60.0);
     rt1.state_mut().pending_scroll_to = Some(Vec2::new(0.0, 540.0));
-    let _ = rt1.tick(1.0 / 60.0);
+    let _ = rt1.resize(Vec2::new(800.0, 600.0));
     let _ = rt1.frame(1.0 / 60.0);
     let _ = rt1.frame(1.0 / 60.0);
 
@@ -115,7 +115,7 @@ fn deferred_ticket_survives_zero_content_frames_and_applies_when_loaded() {
     let mut rt = make_runtime(0.0);
     rt.hydrate_persisted_ui_state(snap);
     for _ in 0..3 {
-        let _ = rt.tick(1.0 / 60.0);
+        let _ = rt.resize(Vec2::new(800.0, 600.0));
         let _ = rt.frame(1.0 / 60.0);
     }
     assert!(
@@ -128,7 +128,7 @@ fn deferred_ticket_survives_zero_content_frames_and_applies_when_loaded() {
 
     // 第 4 帧异步内容加载完成
     rt.state_mut().content_height = 2400.0;
-    let _ = rt.tick(1.0 / 60.0);
+    let _ = rt.resize(Vec2::new(800.0, 600.0));
     let _ = rt.frame(1.0 / 60.0);
     let _ = rt.frame(1.0 / 60.0);
 
@@ -153,7 +153,7 @@ fn host_anchor_override_replaces_pending_scroll_target() {
     // 内容加载后，宿主根据首可见条目锚点算出新偏移 912.0 并覆写票据
     rt.state_mut().content_height = 3000.0;
     rt.override_pending_scroll_target(&key, Vec2::new(0.0, 912.0));
-    let _ = rt.tick(1.0 / 60.0);
+    let _ = rt.resize(Vec2::new(800.0, 600.0));
     let _ = rt.frame(1.0 / 60.0);
     let _ = rt.frame(1.0 / 60.0);
 
@@ -185,7 +185,7 @@ fn user_wheel_interrupts_and_cancels_pending_ticket() {
 
     // 后续内容完全加载，绝不得跳回旧目标 820.0
     rt.state_mut().content_height = 2400.0;
-    let _ = rt.tick(1.0 / 60.0);
+    let _ = rt.resize(Vec2::new(800.0, 600.0));
     let _ = rt.frame(1.0 / 60.0);
     let _ = rt.frame(1.0 / 60.0);
 
