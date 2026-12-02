@@ -328,11 +328,7 @@ impl TreeSearchFilter {
             self.visit_dfs(root_id, &fields_of, &children_of, &mut visited);
         }
 
-        self.active_match_index = if self.matched_order.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        self.active_match_index = None;
 
         TreeFilterSnapshot {
             mode: self.mode,

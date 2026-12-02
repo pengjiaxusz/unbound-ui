@@ -589,7 +589,8 @@ fn cascader_flatten_search_and_full_path_backfill() {
             ],
         )],
         Vec::new(),
-    );
+    )
+    .with_searchable(true);
 
     let hits = desc.search_paths("hangzhou");
     assert_eq!(hits.len(), 1);
@@ -705,6 +706,7 @@ fn tree_view_search_filter_and_restore_expanded_state() {
     state.set_row_label(2, "子模块目录");
     state.set_row_label(3, "无关节点");
     state.set_row_label(4, "目标文件");
+    state.set_expanded(1, true, &roots, children_of);
     state.rebuild(&roots, children_of);
 
     // 初始状态：节点 1 展开，节点 2 折叠（4 不可见），节点 3 可见
