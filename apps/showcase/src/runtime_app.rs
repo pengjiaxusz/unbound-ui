@@ -381,7 +381,9 @@ impl GalleryApp {
             .with_visible(self.state.tray.visible)
             .with_menu(crate::tray::build_showcase_tray_menu(&self.state))
             .with_rescue_menu(crate::tray::build_showcase_rescue_menu())
-            .with_theme(tray_theme);
+            .with_theme(tray_theme)
+            .with_menu_presentation_policy(self.state.tray.menu_presentation_policy)
+            .with_custom_menu_timeout_ms(self.state.tray.custom_menu_timeout_ms);
 
         match ctx.mount_tray(config) {
             Ok(id) => {
@@ -426,6 +428,9 @@ impl GalleryApp {
             }
         }
 
+        self.state.tray.supports_custom_menu = ctx.supports_custom_menu();
+        self.state.tray.last_presentation_outcome = ctx.last_presentation_outcome();
+
         let policy = if self.state.tray.close_to_tray {
             WindowClosePolicy::HideToTray
         } else {
@@ -452,6 +457,16 @@ impl GalleryApp {
                 .push_log("Rescue: Resume Heartbeat executed");
             changed = true;
         }
+        let supports_custom = ctx.supports_custom_menu();
+        if supports_custom != self.state.tray.supports_custom_menu {
+            self.state.tray.supports_custom_menu = supports_custom;
+            changed = true;
+        }
+        let outcome = ctx.last_presentation_outcome();
+        if outcome != self.state.tray.last_presentation_outcome {
+            self.state.tray.last_presentation_outcome = outcome;
+            changed = true;
+        }
         if changed {
             self.state.bump();
         }
@@ -473,6 +488,9 @@ impl GalleryApp {
         if ctx.theme != theme_kind {
             ctx.theme = theme_kind;
         }
+
+        self.state.tray.supports_custom_menu = ctx.supports_custom_menu();
+        self.state.tray.last_presentation_outcome = ctx.last_presentation_outcome();
 
         let Some(tray_id) = self.state.tray.tray_id else {
             self.state.tray.pending_notification = false;
@@ -496,6 +514,8 @@ impl GalleryApp {
         let _ = ctx.tray_set_status(tray_id, self.state.tray.status);
         let _ = ctx.tray_set_visible(tray_id, self.state.tray.visible);
         let _ = ctx.tray_set_theme(tray_id, tray_theme);
+        let _ = ctx.set_menu_presentation_policy(tray_id, self.state.tray.menu_presentation_policy);
+        let _ = ctx.set_custom_menu_timeout_ms(tray_id, self.state.tray.custom_menu_timeout_ms);
 
         let stall_override = if self.state.tray.heartbeat_stalled {
             Some(true)
@@ -607,6 +627,13 @@ impl GalleryApp {
                         self.state
                             .tray
                             .push_log("Menu: Dynamic Diagnostics Item clicked");
+                    }
+                    crate::tray::MENU_USE_NATIVE_TRAY_MENU => {
+                        self.state.tray.toggle_menu_presentation_policy();
+                        let policy_label = self.state.tray.menu_presentation_policy_label();
+                        self.state
+                            .tray
+                            .push_log(format!("Menu: Menu Mode -> {policy_label}"));
                     }
                     crate::tray::MENU_SEND_NOTIFICATION => {
                         self.state.tray.pending_notification = true;

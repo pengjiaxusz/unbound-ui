@@ -4,7 +4,8 @@
 //! 并基于 [`GalleryState`] 构建常规右键菜单树与心跳急救菜单树。
 
 use unbound_platform::{
-    TrayIconSource, TrayMenuId, TrayMenuModel, TrayMenuNode, TrayRgbaFrame, TrayStatus,
+    TrayIconSource, TrayMenuId, TrayMenuModel, TrayMenuNode, TrayMenuPresentationPolicy,
+    TrayRgbaFrame, TrayStatus,
 };
 
 use crate::state::{GalleryState, TrayIconMode};
@@ -31,6 +32,8 @@ pub const MENU_NAV_BACKDROP: TrayMenuId = TrayMenuId::new(304);
 pub const MENU_CHECK_NOTIFICATIONS: TrayMenuId = TrayMenuId::new(400);
 /// 托盘菜单动态增删项：验证声明式 diff 与 revision 递增。
 pub const MENU_DYNAMIC_EXTRA: TrayMenuId = TrayMenuId::new(401);
+/// 托盘菜单可勾选项：切换仅原生托盘菜单策略（`NativeOnly` / `CustomWithNativeFallback`）。
+pub const MENU_USE_NATIVE_TRAY_MENU: TrayMenuId = TrayMenuId::new(402);
 /// 托盘菜单动作：发送系统测试通知。
 pub const MENU_SEND_NOTIFICATION: TrayMenuId = TrayMenuId::new(500);
 /// 托盘菜单可勾选项：模拟主线程心跳停滞以演示急救菜单。
@@ -184,6 +187,11 @@ pub fn build_showcase_tray_menu(state: &GalleryState) -> TrayMenuModel {
             MENU_CHECK_NOTIFICATIONS,
             "Enable Notifications Check",
             state.tray.menu_checked_option,
+        ),
+        TrayMenuNode::check_item(
+            MENU_USE_NATIVE_TRAY_MENU,
+            "Prefer Native Tray Menu",
+            state.tray.menu_presentation_policy == TrayMenuPresentationPolicy::NativeOnly,
         ),
     ];
 

@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use unbound_anim::{Spring, SpringPreset};
-use unbound_app::{set_global_locale, AssetHub, I18nBundle, Locale};
+use unbound_app::{set_global_locale, AssetHub, I18nBundle, Locale, TrayMenuPresentationOutcome};
 use unbound_asset::{AssetId, StagingRing};
 use unbound_backdrop::{
     is_illegal_combination, native_available, resolve_combination, selectable,
@@ -18,7 +18,9 @@ use unbound_backdrop::{
 };
 use unbound_canvas::{TransactionKind, UndoStack};
 use unbound_math::{Rect, Vec2};
-use unbound_platform::{TrayId, TrayStatus};
+use unbound_platform::{
+    TrayId, TrayMenuPresentationPolicy, TrayStatus, DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
+};
 use unbound_widgets::curve_editor::CurveEditorState;
 use unbound_widgets::progress::ProgressState;
 use unbound_widgets::text_input::TextEditState;
@@ -139,6 +141,14 @@ pub struct TrayDemoState {
     pub pending_notification: bool,
     /// 控台点击请求：待将主窗口隐藏至托盘。
     pub pending_hide_window: bool,
+    /// 托盘上下文菜单呈现策略（默认自绘优先、失败回退原生）。
+    pub menu_presentation_policy: TrayMenuPresentationPolicy,
+    /// 自定义托盘菜单认领超时时间（毫秒）。
+    pub custom_menu_timeout_ms: u64,
+    /// 最近一次托盘上下文菜单呈现结果（同步自 `AppContext::last_presentation_outcome()`）。
+    pub last_presentation_outcome: Option<TrayMenuPresentationOutcome>,
+    /// 当前底层托盘后端是否支持自定义上下文菜单（同步自 `AppContext::supports_custom_menu()`）。
+    pub supports_custom_menu: bool,
 }
 
 impl Default for TrayDemoState {
@@ -163,6 +173,10 @@ impl Default for TrayDemoState {
             event_log: VecDeque::new(),
             pending_notification: false,
             pending_hide_window: false,
+            menu_presentation_policy: TrayMenuPresentationPolicy::CustomWithNativeFallback,
+            custom_menu_timeout_ms: DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
+            last_presentation_outcome: None,
+            supports_custom_menu: false,
         }
     }
 }
@@ -203,6 +217,38 @@ impl TrayDemoState {
             TrayStatus::Active => "Active",
             TrayStatus::Passive => "Passive",
             TrayStatus::NeedsAttention => "NeedsAttention",
+        }
+    }
+
+    /// 在自绘优先与仅原生菜单呈现策略之间切换。
+    pub fn toggle_menu_presentation_policy(&mut self) {
+        self.menu_presentation_policy = match self.menu_presentation_policy {
+            TrayMenuPresentationPolicy::CustomWithNativeFallback => {
+                TrayMenuPresentationPolicy::NativeOnly
+            }
+            TrayMenuPresentationPolicy::NativeOnly => {
+                TrayMenuPresentationPolicy::CustomWithNativeFallback
+            }
+        };
+    }
+
+    /// 返回当前托盘菜单呈现策略的简短英文标签。
+    #[must_use]
+    pub const fn menu_presentation_policy_label(&self) -> &'static str {
+        match self.menu_presentation_policy {
+            TrayMenuPresentationPolicy::CustomWithNativeFallback => "Custom + Fallback",
+            TrayMenuPresentationPolicy::NativeOnly => "Native Only",
+        }
+    }
+
+    /// 返回最近一次托盘菜单呈现结果的简短英文标签。
+    #[must_use]
+    pub const fn last_presentation_outcome_label(&self) -> &'static str {
+        match self.last_presentation_outcome {
+            Some(TrayMenuPresentationOutcome::Custom) => "Custom",
+            Some(TrayMenuPresentationOutcome::NativeFallback) => "NativeFallback",
+            Some(TrayMenuPresentationOutcome::NativeRescue) => "NativeRescue",
+            None => "None",
         }
     }
 }
