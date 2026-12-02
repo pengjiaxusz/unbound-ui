@@ -37,6 +37,7 @@ fn main() {
         "draw_list",
         "ergonomics",
         "inventory",
+        "marquee",
         "primitive",
         "procedural_grid",
         "shell",

@@ -2325,6 +2325,185 @@ pub fn build_auto_scroll_anchor_output(anchor: Vec2, axes: AutoScrollAxes, z: u1
     }
 }
 
+/// 四向边缘自动滚动默认内热区边距（单位：dp）。
+pub const DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP: f32 = 36.0;
+
+/// 四向边缘自动滚动内热区起步速度（单位：dp/s）。
+pub const DEFAULT_EDGE_AUTOSCROLL_MIN_SPEED_DP_S: f32 = 120.0;
+
+/// 四向边缘自动滚动内热区贴边峰值速度（单位：dp/s）。
+pub const DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S: f32 = 1600.0;
+
+/// 四向边缘自动滚动指针越界渐进峰值速度（单位：dp/s）。
+pub const DEFAULT_EDGE_AUTOSCROLL_OUTER_MAX_SPEED_DP_S: f32 = 3200.0;
+
+/// 四向 2D 边缘自动滚动曲线配置（ADR-0061）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct EdgeAutoScrollConfig {
+    /// 视口四条内边缘触发热区宽度（默认 `36.0dp`）。
+    pub edge_margin_dp: f32,
+    /// 内热区起始速度（默认 `120.0dp/s`）。
+    pub min_speed_dp_s: f32,
+    /// 指针抵达视口边界时的内热区最大速度（默认 `1600.0dp/s`）。
+    pub inner_max_speed_dp_s: f32,
+    /// 指针越出视口边界后渐进加速的上限速度（默认 `3200.0dp/s`）。
+    pub outer_max_speed_dp_s: f32,
+}
+
+impl Default for EdgeAutoScrollConfig {
+    fn default() -> Self {
+        Self {
+            edge_margin_dp: DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP,
+            min_speed_dp_s: DEFAULT_EDGE_AUTOSCROLL_MIN_SPEED_DP_S,
+            inner_max_speed_dp_s: DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S,
+            outer_max_speed_dp_s: DEFAULT_EDGE_AUTOSCROLL_OUTER_MAX_SPEED_DP_S,
+        }
+    }
+}
+
+/// 允许触发四向边缘自动滚动的可滚动坐标轴掩码。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct EdgeScrollAxes {
+    /// 是否允许水平方向边缘自动滚动。
+    pub horizontal: bool,
+    /// 是否允许垂直方向边缘自动滚动。
+    pub vertical: bool,
+}
+
+impl EdgeScrollAxes {
+    /// 双轴均禁用。
+    pub const NONE: Self = Self {
+        horizontal: false,
+        vertical: false,
+    };
+    /// 仅水平轴启用。
+    pub const HORIZONTAL: Self = Self {
+        horizontal: true,
+        vertical: false,
+    };
+    /// 仅垂直轴启用。
+    pub const VERTICAL: Self = Self {
+        horizontal: false,
+        vertical: true,
+    };
+    /// 水平与垂直双轴均启用。
+    pub const BOTH: Self = Self {
+        horizontal: true,
+        vertical: true,
+    };
+
+    /// 根据视口描述符的实际内容溢出情况推导可滚动轴向。
+    #[must_use]
+    pub fn from_desc(desc: &ScrollViewDesc) -> Self {
+        let max = desc.max_offset();
+        Self {
+            horizontal: desc.axis.horizontal() && max.x > 0.5,
+            vertical: desc.axis.vertical() && max.y > 0.5,
+        }
+    }
+
+    /// 是否至少启用了一个可滚动轴。
+    #[inline]
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.horizontal || self.vertical
+    }
+}
+
+#[inline]
+fn compute_edge_axis_speed(
+    min_edge: f32,
+    max_edge: f32,
+    pointer: f32,
+    config: &EdgeAutoScrollConfig,
+) -> f32 {
+    let extent = max_edge - min_edge;
+    let margin = config.edge_margin_dp.max(0.0);
+    if extent <= 0.0 || margin <= 0.0 {
+        return 0.0;
+    }
+    let effective_margin = margin.min(extent * 0.5);
+    let min_speed = config.min_speed_dp_s.max(0.0);
+    let inner_max = config.inner_max_speed_dp_s.max(min_speed);
+    let outer_max = config.outer_max_speed_dp_s.max(inner_max);
+
+    let low_inner = min_edge + effective_margin;
+    let high_inner = max_edge - effective_margin;
+
+    if pointer < low_inner {
+        let speed = if pointer >= min_edge {
+            let ratio = ((low_inner - pointer) / effective_margin).clamp(0.0, 1.0);
+            min_speed + (inner_max - min_speed) * ratio * ratio
+        } else {
+            let overshoot = min_edge - pointer;
+            let outer_ratio = (overshoot / margin).clamp(0.0, 1.0);
+            inner_max + (outer_max - inner_max) * outer_ratio
+        };
+        -speed
+    } else if pointer > high_inner {
+        if pointer <= max_edge {
+            let ratio = ((pointer - high_inner) / effective_margin).clamp(0.0, 1.0);
+            min_speed + (inner_max - min_speed) * ratio * ratio
+        } else {
+            let overshoot = pointer - max_edge;
+            let outer_ratio = (overshoot / margin).clamp(0.0, 1.0);
+            inner_max + (outer_max - inner_max) * outer_ratio
+        }
+    } else {
+        0.0
+    }
+}
+
+/// 计算四向 2D 边缘自动滚动瞬时速度（单位：dp/s）。
+///
+/// 仅对 `axes` 启用的可滚动轴计算速度，非可滚动轴恒为 `0.0`；边界钳制由滚动容器负责。
+#[must_use]
+pub fn compute_edge_autoscroll_velocity_2d(
+    viewport: Rect,
+    pointer_viewport: Vec2,
+    axes: EdgeScrollAxes,
+    config: &EdgeAutoScrollConfig,
+) -> Vec2 {
+    let vx = if axes.horizontal {
+        compute_edge_axis_speed(
+            viewport.origin.x,
+            viewport.max().x,
+            pointer_viewport.x,
+            config,
+        )
+    } else {
+        0.0
+    };
+    let vy = if axes.vertical {
+        compute_edge_axis_speed(
+            viewport.origin.y,
+            viewport.max().y,
+            pointer_viewport.y,
+            config,
+        )
+    } else {
+        0.0
+    };
+    Vec2::new(vx, vy)
+}
+
+/// 计算四向 2D 边缘自动滚动在 `dt_secs` 时间步内的偏移增量（单位：dp）。
+///
+/// 仅对 `axes` 启用的可滚动轴计算增量，非可滚动轴恒为 `0.0`；`dt_secs <= 0.0` 时返回 `Vec2::ZERO`。
+#[must_use]
+pub fn compute_edge_autoscroll_2d(
+    viewport: Rect,
+    pointer_viewport: Vec2,
+    axes: EdgeScrollAxes,
+    config: &EdgeAutoScrollConfig,
+    dt_secs: f32,
+) -> Vec2 {
+    if dt_secs <= 0.0 || !axes.any() {
+        return Vec2::ZERO;
+    }
+    compute_edge_autoscroll_velocity_2d(viewport, pointer_viewport, axes, config) * dt_secs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

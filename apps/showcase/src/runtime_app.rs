@@ -207,6 +207,7 @@ impl Application for GalleryApp {
             | AppEvent::NodePointerMove { .. }
             | AppEvent::NodePointerLeave { .. }
             | AppEvent::DragEnd { .. }
+            | AppEvent::PointerCancel { .. }
             | AppEvent::Moved { .. }
             | AppEvent::CloseRequested
             | AppEvent::Occluded(_)

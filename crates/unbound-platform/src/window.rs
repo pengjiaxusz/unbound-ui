@@ -619,6 +619,8 @@ pub enum PlatformEvent {
     Ime(ImeEvent),
     /// 操作系统请求绘制新的一帧。
     RedrawRequested,
+    /// 窗口失去操作系统级指针捕获（如 Win32 `WM_CAPTURECHANGED`、系统弹窗抢占或切窗中断）。
+    CaptureLost,
     /// 归属于当前窗口的原生弹出窗已关闭（如宿主最小化、隐藏或关闭引发级联回收）。
     PopupDismissed { id: u64 },
     /// 用户请求关闭窗口。
@@ -924,6 +926,11 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
             state.latency.on_input(now);
             state.pacer.request_immediate(now);
             out.push(PlatformEvent::Ime(ime.clone()));
+        }
+        PlatformEvent::CaptureLost => {
+            state.latency.on_input(now);
+            state.pacer.request_immediate(now);
+            out.push(PlatformEvent::CaptureLost);
         }
         PlatformEvent::RedrawRequested => out.push(PlatformEvent::RedrawRequested),
         PlatformEvent::PopupDismissed { id } => {
@@ -1425,5 +1432,17 @@ mod tests {
         assert_eq!(placement.y, 250);
         assert_eq!(placement.width, 450);
         assert_eq!(placement.height, 300);
+    }
+
+    #[test]
+    fn capture_lost_event_forwards_and_requests_immediate_frame() {
+        let mut state = PlatformState::new(
+            &WindowConfig::default(),
+            Extent::new(800, 600),
+            PresentWaitPolicy::from_extensions(&[]),
+        );
+        let t = Instant::now();
+        let out = apply(&mut state, &PlatformEvent::CaptureLost, t);
+        assert_eq!(out, vec![PlatformEvent::CaptureLost]);
     }
 }

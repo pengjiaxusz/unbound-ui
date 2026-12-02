@@ -725,6 +725,11 @@ pub enum AppEvent {
         pos: Vec2,
         button: PointerButton,
     },
+    /// 当前指针捕获或拖拽交互被中止（如系统发送 `WM_CAPTURECHANGED`、窗口失焦或主动取消捕获）。
+    PointerCancel {
+        /// 失去捕获或被中止拖拽的原目标节点（若当时无显式节点捕获则为 `None`）。
+        target: Option<u64>,
+    },
     /// 滚轮在 `target` 上滚动。
     Wheel {
         pos: Vec2,
@@ -935,6 +940,66 @@ enum ScrollCommand {
     Reset { id: u64 },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptureRequest {
+    Grab(u64),
+    Release,
+}
+
+/// 运行时边缘自动滚动租约（ADR-0061）。
+///
+/// 由框选、拖拽等需要在指针靠近或越过滚动视口边缘时持续滚屏的交互会话经
+/// [`AppContext::set_edge_autoscroll`] 注册；当速度非零且未触及内容边界时，
+/// [`AppRuntime::next_wake_in`] 返回 `Some(Duration::from_millis(8))` 防止 `WaitUntil` 休眠，
+/// 并在帧推进前先更新目标 `ScrollableArea` 的 [`unbound_widgets::ScrollState`] 单一真源
+/// 且派发 [`AppEvent::ScrollChanged`]。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeAutoScrollLease {
+    /// 目标 `ScrollableArea` 稳定键（对应运行时 `ScrollState` 单一真源）。
+    pub scroll_area_id: u64,
+    /// 当前可滚动视口矩形（窗口逻辑坐标系）。
+    pub viewport: Rect,
+    /// 当前指针位置（窗口逻辑坐标系）。
+    pub pointer_viewport: Vec2,
+    /// 允许自动滚动的坐标轴掩码（运行时会与目标 `ScrollableArea` 的实际溢出轴求交）。
+    pub axes: unbound_widgets::EdgeScrollAxes,
+    /// 四向缓入加速曲线参数。
+    pub config: unbound_widgets::EdgeAutoScrollConfig,
+}
+
+impl EdgeAutoScrollLease {
+    /// 使用默认四向缓入曲线配置创建边缘自动滚动租约。
+    #[must_use]
+    pub fn new(
+        scroll_area_id: u64,
+        viewport: Rect,
+        pointer_viewport: Vec2,
+        axes: unbound_widgets::EdgeScrollAxes,
+    ) -> Self {
+        Self {
+            scroll_area_id,
+            viewport,
+            pointer_viewport,
+            axes,
+            config: unbound_widgets::EdgeAutoScrollConfig::default(),
+        }
+    }
+
+    /// 覆写四向边缘自动滚动曲线参数。
+    #[must_use]
+    pub const fn with_config(mut self, config: unbound_widgets::EdgeAutoScrollConfig) -> Self {
+        self.config = config;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarqueeDragRequest {
+    Begin(u64),
+    Finish(u64),
+    Cancel,
+}
+
 #[derive(Clone)]
 pub struct AppContext {
     /// 当前视口尺寸。
@@ -995,6 +1060,8 @@ pub struct AppContext {
     pub cursor: CursorKind,
     /// 上一次指针位置。
     pub pointer: Vec2,
+    /// 当前实时键盘修饰键状态（由运行时在每次派发事件前与 `set_modifiers` 时同步）。
+    pub modifiers: Modifiers,
     /// 自运行时启动以来的秒数。
     pub time: f64,
     /// 请求运行时在本次归约后聚焦某个节点。
@@ -1003,6 +1070,16 @@ pub struct AppContext {
     pub request_blur: bool,
     /// 请求运行时在本次归约后清除当前指针捕获/拖拽状态。
     request_cancel_drag: bool,
+    /// 请求运行时在本次归约后受控接管或释放指针捕获。
+    request_capture: Option<CaptureRequest>,
+    /// 当前活跃的边缘自动滚动租约快照。
+    edge_autoscroll: Option<EdgeAutoScrollLease>,
+    /// 本次回调期间请求的边缘自动滚动租约变更（`Some(lease)` 表示更新或清除）。
+    edge_autoscroll_request: Option<Option<EdgeAutoScrollLease>>,
+    /// 当前进程级拖拽会话仲裁器状态快照。
+    active_drag_kind: ActiveDragKind,
+    /// 本次回调期间请求的框选拖拽锁变更。
+    marquee_drag_request: Option<MarqueeDragRequest>,
     /// 局部状态池，与渲染它的视图共享。
     widget_state: Rc<RefCell<WidgetStateStore>>,
     /// 本次归约期间请求的定时器，由运行时排空。
@@ -1070,6 +1147,7 @@ impl core::fmt::Debug for AppContext {
             .field("pressed", &self.pressed)
             .field("cursor", &self.cursor)
             .field("pointer", &self.pointer)
+            .field("modifiers", &self.modifiers)
             .field("time", &self.time)
             .field("widget_state", &self.widget_state)
             .finish_non_exhaustive()
@@ -1108,10 +1186,16 @@ impl AppContext {
             pressed: None,
             cursor: CursorKind::Pointer,
             pointer: Vec2::ZERO,
+            modifiers: Modifiers::default(),
             time: 0.0,
             request_focus: None,
             request_blur: false,
             request_cancel_drag: false,
+            request_capture: None,
+            edge_autoscroll: None,
+            edge_autoscroll_request: None,
+            active_drag_kind: ActiveDragKind::None,
+            marquee_drag_request: None,
             widget_state: Rc::new(RefCell::new(WidgetStateStore::new())),
             timer_requests: Vec::new(),
             timer_cancels: Vec::new(),
@@ -2249,6 +2333,101 @@ impl AppContext {
         self.window_close_policy
     }
 
+    /// 返回当前实时键盘修饰键状态（`Shift` / `Ctrl` / `Alt` / `Meta`）。
+    #[must_use]
+    pub const fn modifiers(&self) -> Modifiers {
+        self.modifiers
+    }
+
+    /// 请求运行时在本次回调结束后将指针捕获受控接管至指定节点。
+    ///
+    /// 委托至 [`InputRouter::grab_capture`]；若此前已有其他节点持有捕获，
+    /// 运行时会向原持有者派发 [`AppEvent::PointerCancel`] 避免状态粘滞。
+    pub fn request_capture(&mut self, node: u64) {
+        self.request_capture = Some(CaptureRequest::Grab(node));
+    }
+
+    /// 请求运行时在本次回调结束后受控释放当前指针捕获。
+    ///
+    /// 委托至 [`InputRouter::release_capture`] 并同步刷新悬停与光标状态。
+    pub fn release_capture(&mut self) {
+        self.request_capture = Some(CaptureRequest::Release);
+    }
+
+    /// 设置或更新当前活跃的边缘自动滚动租约（传 `None` 等价于 [`Self::clear_edge_autoscroll`]）。
+    ///
+    /// 租约激活且指针位于可滚动轴边缘热区（未触及边界）时，运行时会将 `WaitUntil` 唤醒间隔
+    /// 缩短至 `8ms`，并在每帧渲染与 `Tick` 之前推进目标 `ScrollState` 并派发 [`AppEvent::ScrollChanged`]。
+    pub fn set_edge_autoscroll(&mut self, lease: Option<EdgeAutoScrollLease>) {
+        self.edge_autoscroll = lease;
+        self.edge_autoscroll_request = Some(lease);
+    }
+
+    /// 清除当前活跃的边缘自动滚动租约。
+    pub fn clear_edge_autoscroll(&mut self) {
+        self.set_edge_autoscroll(None);
+    }
+
+    /// 查询当前活跃的边缘自动滚动租约。
+    #[must_use]
+    pub const fn edge_autoscroll(&self) -> Option<EdgeAutoScrollLease> {
+        self.edge_autoscroll
+    }
+
+    /// 返回当前窗口持有的拖拽会话仲裁类别快照。
+    #[must_use]
+    pub const fn active_drag_kind(&self) -> ActiveDragKind {
+        self.active_drag_kind
+    }
+
+    /// 请求开启 `ActiveDragKind::MarqueeSelect` 框选拖拽会话锁。
+    ///
+    /// 若已有其他活跃拖拽会话占据仲裁槽位则返回 [`DragConflict`]。
+    pub fn begin_marquee_select(&mut self, region_id: u64) -> Result<(), DragConflict> {
+        let requested = ActiveDragKind::MarqueeSelect {
+            window_id: unbound_workspace::WindowId::new(0),
+            region_id,
+        };
+        if self.active_drag_kind.is_active() {
+            return Err(DragConflict {
+                active: self.active_drag_kind,
+                requested,
+            });
+        }
+        self.active_drag_kind = requested;
+        self.marquee_drag_request = Some(MarqueeDragRequest::Begin(region_id));
+        Ok(())
+    }
+
+    /// 请求正常提交结束与 `region_id` 匹配的框选拖拽会话锁。
+    pub fn finish_marquee_select(&mut self, region_id: u64) -> bool {
+        if matches!(
+            self.active_drag_kind,
+            ActiveDragKind::MarqueeSelect {
+                region_id: active_id,
+                ..
+            } if active_id == region_id
+        ) {
+            self.active_drag_kind = ActiveDragKind::None;
+            self.marquee_drag_request = Some(MarqueeDragRequest::Finish(region_id));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 请求立即取消当前活跃的框选拖拽会话锁并清除边缘自动滚动租约。
+    pub fn cancel_marquee_select(&mut self) -> bool {
+        if self.active_drag_kind.is_marquee_select() {
+            self.active_drag_kind = ActiveDragKind::None;
+            self.marquee_drag_request = Some(MarqueeDragRequest::Cancel);
+            self.clear_edge_autoscroll();
+            true
+        } else {
+            false
+        }
+    }
+
     /// 清除当前活跃的拖拽与指针捕获状态，避免释放事件丢失后粘滞。
     pub fn cancel_drag(&mut self) {
         self.pressed = None;
@@ -3160,6 +3339,11 @@ pub enum WidgetSpec {
     },
     /// 关闭滚动裁剪与平移作用域。
     ScrollScopeEnd,
+    /// 标准 Fluent 橡皮筋框选叠加层（严格裁剪在关联节点视口内）。
+    MarqueeOverlay {
+        /// 视口坐标系中的选框矩形。
+        marquee_rect: Rect,
+    },
     /// 复选框控件。
     Checkbox(CheckboxDesc),
     /// 切换开关。
@@ -4424,6 +4608,7 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::ClipScopeEnd
             | WidgetSpec::ScrollScopeBegin { .. }
             | WidgetSpec::ScrollScopeEnd
+            | WidgetSpec::MarqueeOverlay { .. }
             | WidgetSpec::TransformScopeBegin { .. }
             | WidgetSpec::TransformScopeEnd
             | WidgetSpec::OpacityScopeBegin { .. }
@@ -5797,7 +5982,7 @@ impl<'a> ViewBuilder<'a> {
 
         let mut container_desc = RawNodeDesc::container()
             .column()
-            .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
+            .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y | NodeFlags::INTERACTIVE);
         if desc.rect.width() > 0.0 && desc.rect.height() > 0.0 {
             container_desc = container_desc.size(desc.rect.width(), desc.rect.height());
         } else {
@@ -5808,6 +5993,18 @@ impl<'a> ViewBuilder<'a> {
         let (_, scroll_node) =
             self.reconcile_node(key, container_desc, core::panic::Location::caller());
         self.declare_semantic(key, Role::Grid, "VirtualMasonry");
+        if effective_key != 0 {
+            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+            self.pending.push(PendingWidget {
+                key: effective_key,
+                node: scroll_node,
+                spec: WidgetSpec::InteractiveHit {
+                    z: self.z_base.saturating_add(depth_z),
+                    cursor: CursorKind::Default,
+                },
+                z_base: self.z_base,
+            });
+        }
 
         let parent_saved = core::mem::replace(&mut self.parent, scroll_node);
         let mut inner_desc = RawNodeDesc::container()
@@ -5854,6 +6051,14 @@ impl<'a> ViewBuilder<'a> {
             spec: WidgetSpec::ScrollScopeEnd,
             z_base: self.z_base,
         });
+        if let Some(marquee_rect) = desc.marquee_rect {
+            self.pending.push(PendingWidget {
+                key: mix_key(effective_key, 0x564D_4D51),
+                node: scroll_node,
+                spec: WidgetSpec::MarqueeOverlay { marquee_rect },
+                z_base: self.z_base,
+            });
+        }
         self.parent = parent_saved;
         scroll_node
     }
@@ -7562,6 +7767,8 @@ pub struct AppRuntime<A: Application> {
     managed_scroll_area_ids: FxHashSet<u64>,
     auto_scroll: Option<AutoScrollSession>,
     auto_scroll_disabled: FxHashSet<u64>,
+    edge_autoscroll: Option<EdgeAutoScrollLease>,
+    drag_arbitrator: DragSessionArbitrator,
     suppress_pointer_up_button: Option<PointerButton>,
     last_pointer_down_stopped: bool,
     last_pointer_down_target: Option<u64>,
@@ -7706,6 +7913,8 @@ impl<A: Application> AppRuntime<A> {
             managed_scroll_area_ids: FxHashSet::default(),
             auto_scroll: None,
             auto_scroll_disabled: FxHashSet::default(),
+            edge_autoscroll: None,
+            drag_arbitrator: DragSessionArbitrator::new(),
             suppress_pointer_up_button: None,
             last_pointer_down_stopped: false,
             last_pointer_down_target: None,
@@ -8195,9 +8404,9 @@ impl<A: Application> AppRuntime<A> {
             .timers
             .next_deadline_ms()
             .map(|deadline| Duration::from_millis(deadline.saturating_sub(self.now_ms())));
-        let auto_scroll_wake = self
-            .is_auto_scrolling_moving()
-            .then_some(Duration::from_millis(8));
+        let auto_scroll_wake = (self.is_auto_scrolling_moving()
+            || self.is_edge_autoscroll_moving())
+        .then_some(Duration::from_millis(8));
         match (timer_wake, auto_scroll_wake) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) => Some(a),
@@ -8737,9 +8946,10 @@ impl<A: Application> AppRuntime<A> {
         self.force_rebuild = true;
     }
 
-    /// 更新当前键盘修饰键状态（用于 Shift + 左键拖拽切换 3D 视口平移模式）。
+    /// 更新当前键盘修饰键状态，并同步至 [`AppContext::modifiers`]。
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
         self.current_modifiers = modifiers;
+        self.ctx.modifiers = modifiers;
     }
 
     /// 查询指定 3D 视口当前已提交的 GPU Bindless 纹理槽位。
@@ -8889,6 +9099,12 @@ impl<A: Application> AppRuntime<A> {
             self.exit_auto_scroll();
             return DirtyFlags::PAINT;
         }
+        if button == PointerButton::Right && self.drag_arbitrator.active().is_marquee_select() {
+            self.ctx.pointer = pos;
+            let flags = self.cancel_pointer();
+            self.suppress_pointer_up_button = Some(PointerButton::Right);
+            return flags.merge(DirtyFlags::PAINT);
+        }
         let mut flags = DirtyFlags::NONE;
         if self.dismiss_managed_tooltip(false) {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -8940,7 +9156,10 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.pointer = pos;
         self.last_pointer_down_stopped = false;
         flags = flags.merge(event.map_or(DirtyFlags::NONE, |event| self.reduce_pointer(event)));
-        if button == PointerButton::Middle && !self.last_pointer_down_stopped {
+        if button == PointerButton::Middle
+            && !self.last_pointer_down_stopped
+            && self.drag_arbitrator.allows_middle_auto_scroll()
+        {
             // 对齐 Chrome：中键点击滚动条轨道时直接跳转到对应位置，不启动中键自动滚动。
             if self.try_jump_scrollbar_track(pos) {
                 let _ = self.router.cancel();
@@ -9090,16 +9309,25 @@ impl<A: Application> AppRuntime<A> {
     pub fn cancel_pointer(&mut self) -> DirtyFlags {
         self.suppress_pointer_up_button = None;
         self.exit_auto_scroll();
+        self.clear_edge_autoscroll();
+        let _ = self.cancel_marquee_select();
         self.viewport_3d_tracker.on_capture_lost();
-        let _ = self.router.cancel();
+        let cancelled = self.router.cancel();
         self.sync_router_context();
+        let mut flags = DirtyFlags::LAYOUT;
+        if let Some(event) = cancelled {
+            flags = flags.merge(self.reduce_pointer(event));
+        } else {
+            flags = flags.merge(self.cleanup_internal_pointer_drags());
+            flags = flags.merge(self.dispatch(AppEvent::PointerCancel { target: None }));
+        }
         if let Some(leave_event) = self.local_hover.clear() {
-            let _ = self.dispatch(leave_event);
+            flags = flags.merge(self.dispatch(leave_event));
         }
         self.managed_tooltip.last_pointer_hover = None;
         let _ = self.dismiss_managed_tooltip(false);
-        self.mark(DirtyFlags::LAYOUT);
-        DirtyFlags::LAYOUT
+        self.mark(flags);
+        flags
     }
 
     /// 在 `pos` 处触发一次滚轮滚动。
@@ -9339,6 +9567,7 @@ impl<A: Application> AppRuntime<A> {
 
     fn key_inner(&mut self, key: AppKey, pressed: bool, modifiers: Modifiers) -> DirtyFlags {
         self.current_modifiers = modifiers;
+        self.ctx.modifiers = modifiers;
         let mut flags = DirtyFlags::NONE;
         let prev_focus = self.ctx.focused.filter(|_| self.ctx.focus_visible);
         if pressed && matches!(key, AppKey::F(12)) {
@@ -9349,6 +9578,10 @@ impl<A: Application> AppRuntime<A> {
         if pressed && key == AppKey::Escape && self.auto_scroll.is_some() {
             self.exit_auto_scroll();
             return DirtyFlags::PAINT;
+        }
+        if pressed && key == AppKey::Escape && self.drag_arbitrator.active().is_marquee_select() {
+            let _ = self.cancel_marquee_select();
+            flags = flags.merge(DirtyFlags::PAINT);
         }
 
         // 先沿当前聚焦节点的逻辑父链冒泡；若某一级消费并返回 `Propagation::Stop`，
@@ -9742,6 +9975,53 @@ impl<A: Application> AppRuntime<A> {
             }
             if !keep_active {
                 self.exit_auto_scroll();
+            }
+        }
+        if let Some(lease) = self.edge_autoscroll {
+            if step > 0.0 && lease.axes.any() {
+                if let Some(area) = self
+                    .scroll_areas
+                    .iter()
+                    .rev()
+                    .find(|a| a.id == lease.scroll_area_id)
+                    .copied()
+                {
+                    let desc = area.to_scroll_view_desc();
+                    let area_axes = unbound_widgets::EdgeScrollAxes::from_desc(&desc);
+                    let effective_axes = unbound_widgets::EdgeScrollAxes {
+                        horizontal: lease.axes.horizontal && area_axes.horizontal,
+                        vertical: lease.axes.vertical && area_axes.vertical,
+                    };
+                    if effective_axes.any() {
+                        let delta = unbound_widgets::compute_edge_autoscroll_2d(
+                            lease.viewport,
+                            lease.pointer_viewport,
+                            effective_axes,
+                            &lease.config,
+                            step,
+                        );
+                        if delta.length_squared() > 0.0 {
+                            let moved_offset = {
+                                let mut store = self.widget_state.borrow_mut();
+                                let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
+                                    area.id,
+                                    unbound_widgets::ScrollState::new,
+                                );
+                                st.scroll_by_immediate(&desc, delta).then(|| st.offset())
+                            };
+                            if let Some(after) = moved_offset {
+                                self.force_rebuild = true;
+                                let app_dirty = self.dispatch(AppEvent::ScrollChanged {
+                                    target: area.id,
+                                    offset: after,
+                                });
+                                self.mark(
+                                    (DirtyFlags::LAYOUT | DirtyFlags::PAINT).merge(app_dirty),
+                                );
+                            }
+                        }
+                    }
+                }
             }
         }
         if step > 0.0 && !self.scroll_areas.is_empty() {
@@ -10317,6 +10597,138 @@ impl<A: Application> AppRuntime<A> {
         vel.length_squared() > 0.0
     }
 
+    /// 直接设置或更新运行时边缘自动滚动租约。
+    pub fn set_edge_autoscroll(&mut self, lease: Option<EdgeAutoScrollLease>) {
+        self.edge_autoscroll = lease;
+        self.ctx.edge_autoscroll = lease;
+        self.ctx.edge_autoscroll_request = None;
+    }
+
+    /// 清除当前活跃的边缘自动滚动租约。
+    pub fn clear_edge_autoscroll(&mut self) {
+        self.set_edge_autoscroll(None);
+    }
+
+    /// 查询当前活跃的边缘自动滚动租约。
+    #[must_use]
+    pub const fn edge_autoscroll(&self) -> Option<EdgeAutoScrollLease> {
+        self.edge_autoscroll
+    }
+
+    fn sync_edge_autoscroll_request(&mut self) {
+        if let Some(req) = self.ctx.edge_autoscroll_request.take() {
+            self.edge_autoscroll = req;
+            self.ctx.edge_autoscroll = req;
+        }
+    }
+
+    /// 返回当前窗口持有的拖拽会话仲裁类别。
+    #[must_use]
+    pub const fn active_drag_kind(&self) -> ActiveDragKind {
+        self.drag_arbitrator.active()
+    }
+
+    /// 只读访问窗口级拖拽互斥仲裁器。
+    #[must_use]
+    pub const fn drag_arbitrator(&self) -> &DragSessionArbitrator {
+        &self.drag_arbitrator
+    }
+
+    /// 开启 `ActiveDragKind::MarqueeSelect` 框选拖拽会话锁（同时退出活跃的中键自动滚动）。
+    pub fn begin_marquee_select(&mut self, region_id: u64) -> Result<(), DragConflict> {
+        self.drag_arbitrator
+            .begin_marquee_select(unbound_workspace::WindowId::new(0), region_id)?;
+        self.exit_auto_scroll();
+        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.ctx.marquee_drag_request = None;
+        Ok(())
+    }
+
+    /// 正常提交结束与 `region_id` 匹配的框选拖拽会话锁。
+    pub fn finish_marquee_select(&mut self, region_id: u64) -> bool {
+        let ended = self
+            .drag_arbitrator
+            .finish_marquee_select(unbound_workspace::WindowId::new(0), region_id);
+        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.ctx.marquee_drag_request = None;
+        ended
+    }
+
+    /// 取消当前活跃的框选拖拽会话锁并清除边缘自动滚动租约。
+    pub fn cancel_marquee_select(&mut self) -> bool {
+        let cancelled = self.drag_arbitrator.cancel_marquee_select();
+        if cancelled {
+            self.clear_edge_autoscroll();
+        }
+        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.ctx.marquee_drag_request = None;
+        cancelled
+    }
+
+    fn sync_marquee_drag_request(&mut self) {
+        if let Some(req) = self.ctx.marquee_drag_request.take() {
+            match req {
+                MarqueeDragRequest::Begin(region_id) => {
+                    let _ = self.begin_marquee_select(region_id);
+                }
+                MarqueeDragRequest::Finish(region_id) => {
+                    let _ = self.finish_marquee_select(region_id);
+                }
+                MarqueeDragRequest::Cancel => {
+                    let _ = self.cancel_marquee_select();
+                }
+            }
+        }
+        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+    }
+
+    fn is_edge_autoscroll_moving(&self) -> bool {
+        let Some(lease) = self.edge_autoscroll else {
+            return false;
+        };
+        if !lease.axes.any() {
+            return false;
+        }
+        let Some(area) = self
+            .scroll_areas
+            .iter()
+            .rev()
+            .find(|a| a.id == lease.scroll_area_id)
+            .copied()
+        else {
+            return false;
+        };
+        let desc = area.to_scroll_view_desc();
+        let area_axes = unbound_widgets::EdgeScrollAxes::from_desc(&desc);
+        let effective_axes = unbound_widgets::EdgeScrollAxes {
+            horizontal: lease.axes.horizontal && area_axes.horizontal,
+            vertical: lease.axes.vertical && area_axes.vertical,
+        };
+        if !effective_axes.any() {
+            return false;
+        }
+        let vel = unbound_widgets::compute_edge_autoscroll_velocity_2d(
+            lease.viewport,
+            lease.pointer_viewport,
+            effective_axes,
+            &lease.config,
+        );
+        if vel.length_squared() <= 0.0 {
+            return false;
+        }
+        let max_offset = desc.max_offset();
+        let offset = self
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(area.id)
+            .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset);
+        let can_move_x =
+            (vel.x < 0.0 && offset.x > 0.0) || (vel.x > 0.0 && offset.x < max_offset.x);
+        let can_move_y =
+            (vel.y < 0.0 && offset.y > 0.0) || (vel.y > 0.0 && offset.y < max_offset.y);
+        can_move_x || can_move_y
+    }
+
     fn try_jump_scrollbar_track(&mut self, pos: Vec2) -> bool {
         for area in self.scroll_areas.iter().rev().copied() {
             if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden
@@ -10809,13 +11221,8 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.window_focused = focused;
             let mut extra_flags = DirtyFlags::NONE;
             if !focused {
-                self.suppress_pointer_up_button = None;
-                self.exit_auto_scroll();
-                if let Some(leave_event) = self.local_hover.clear() {
-                    extra_flags = extra_flags.merge(self.dispatch(leave_event));
-                }
-                self.managed_tooltip.last_pointer_hover = None;
-                let _ = self.dismiss_managed_tooltip(false);
+                self.set_modifiers(Modifiers::default());
+                extra_flags = extra_flags.merge(self.cancel_pointer());
             }
             let flags = self
                 .dispatch(AppEvent::WindowFocused(focused))
@@ -10825,6 +11232,10 @@ impl<A: Application> AppRuntime<A> {
             self.mark(flags);
             flags
         } else {
+            if !focused {
+                self.clear_edge_autoscroll();
+                let _ = self.cancel_marquee_select();
+            }
             DirtyFlags::NONE
         }
     }
@@ -11254,6 +11665,7 @@ impl<A: Application> AppRuntime<A> {
                         | WidgetSpec::ClipScopeEnd
                         | WidgetSpec::ScrollScopeBegin { .. }
                         | WidgetSpec::ScrollScopeEnd
+                        | WidgetSpec::MarqueeOverlay { .. }
                         | WidgetSpec::TransformScopeBegin { .. }
                         | WidgetSpec::TransformScopeEnd
                         | WidgetSpec::OpacityScopeBegin { .. }
@@ -13648,6 +14060,22 @@ impl<A: Application> AppRuntime<A> {
                     self.collector.pop_transform();
                     self.collector.pop_clip();
                 }
+                WidgetSpec::MarqueeOverlay { marquee_rect } => {
+                    let accent = unbound_theme::ThemeSet::for_product_with_system_accent(
+                        self.ctx.preset,
+                        self.ctx.accent,
+                        self.ctx.resolved_system_accent(),
+                    )
+                    .palette(self.ctx.theme)
+                    .color(unbound_theme::Token::ACCENT);
+                    self.collector.push_marquee_overlay(
+                        entry.key,
+                        *marquee_rect,
+                        rect,
+                        accent,
+                        f32::from(entry.z_base.saturating_add(745)),
+                    );
+                }
                 WidgetSpec::TextInline { text, style, color } => {
                     if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
                         let quads = text_ctx.shape_line(
@@ -14233,28 +14661,36 @@ impl<A: Application> AppRuntime<A> {
                     pos: position,
                 })
             }
-            PointerEvent::CaptureLost { .. } => {
-                self.last_pointer_down_target = None;
-                self.last_pointer_down_path.clear();
-                {
-                    let mut store = self.widget_state.borrow_mut();
-                    for area in &self.scroll_areas {
-                        if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
-                            st.end_drag();
-                        }
-                    }
-                }
-                if let Some(split_key) = self.active_split_drag.take() {
-                    let mut store = self.widget_state.borrow_mut();
-                    if let Some(st) = store.get_mut::<unbound_widgets::SplitPaneState>(split_key) {
-                        st.end_drag();
-                        self.force_rebuild = true;
-                        return DirtyFlags::ALL;
-                    }
-                }
-                DirtyFlags::NONE
+            PointerEvent::CaptureLost { target } => {
+                let flags = self.cleanup_internal_pointer_drags();
+                flags.merge(self.dispatch(AppEvent::PointerCancel {
+                    target: Some(target),
+                }))
             }
         }
+    }
+
+    fn cleanup_internal_pointer_drags(&mut self) -> DirtyFlags {
+        self.last_pointer_down_target = None;
+        self.last_pointer_down_path.clear();
+        let _ = self.cancel_marquee_select();
+        {
+            let mut store = self.widget_state.borrow_mut();
+            for area in &self.scroll_areas {
+                if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
+                    st.end_drag();
+                }
+            }
+        }
+        if let Some(split_key) = self.active_split_drag.take() {
+            let mut store = self.widget_state.borrow_mut();
+            if let Some(st) = store.get_mut::<unbound_widgets::SplitPaneState>(split_key) {
+                st.end_drag();
+                self.force_rebuild = true;
+                return DirtyFlags::ALL;
+            }
+        }
+        DirtyFlags::NONE
     }
 
     /// 向应用报告挂载 / 卸载差集与焦点变更。
@@ -14629,6 +15065,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn dispatch_outcome(&mut self, event: AppEvent) -> EventOutcome {
+        self.ctx.modifiers = self.current_modifiers;
         let mut widget_dirty = DirtyFlags::NONE;
         let mut widget_consumed = false;
         let mut ime_absorbed = false;
@@ -14938,9 +15375,29 @@ impl<A: Application> AppRuntime<A> {
         if core::mem::take(&mut self.ctx.request_blur) {
             self.focus.blur();
         }
+        self.sync_edge_autoscroll_request();
+        self.sync_marquee_drag_request();
         if core::mem::take(&mut self.ctx.request_cancel_drag) {
-            let _ = self.router.cancel();
+            self.ctx.request_capture = None;
+            self.clear_edge_autoscroll();
+            let _ = self.cancel_marquee_select();
+            let cancelled = self.router.cancel();
             self.sync_router_context();
+            if let Some(ev) = cancelled {
+                let extra = self.reduce_pointer(ev);
+                outcome.dirty = outcome.dirty.merge(extra);
+            }
+        }
+        if let Some(capture_req) = self.ctx.request_capture.take() {
+            let evicted = match capture_req {
+                CaptureRequest::Grab(node) => self.router.grab_capture(node),
+                CaptureRequest::Release => self.router.release_capture(),
+            };
+            self.sync_router_context();
+            if let Some(ev) = evicted {
+                let extra = self.reduce_pointer(ev);
+                outcome.dirty = outcome.dirty.merge(extra);
+            }
         }
         self.sync_focus_context();
         self.collect_timer_requests();
@@ -20086,5 +20543,344 @@ mod tests {
             }
             assert_ne!(prim.transform_idx, 0);
         }
+    }
+
+    #[test]
+    fn pointer_cancel_focus_loss_live_modifiers_and_controlled_capture_work_end_to_end() {
+        const BG_KEY: u64 = 0x5230_0001;
+        const ALT_KEY: u64 = 0x5230_0002;
+
+        #[derive(Default)]
+        struct CaptureProbeApp {
+            cancelled_targets: Vec<Option<u64>>,
+            observed_modifiers: Vec<Modifiers>,
+            request_grab: Option<u64>,
+            request_release: bool,
+        }
+
+        impl Application for CaptureProbeApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                match event {
+                    AppEvent::PointerCancel { target } => {
+                        self.cancelled_targets.push(target);
+                        self.observed_modifiers.push(ctx.modifiers());
+                    }
+                    AppEvent::DragStart { .. } | AppEvent::Drag { .. } => {
+                        self.observed_modifiers.push(ctx.modifiers());
+                        if let Some(node) = self.request_grab.take() {
+                            ctx.request_capture(node);
+                        } else if core::mem::take(&mut self.request_release) {
+                            ctx.release_capture();
+                        }
+                    }
+                    AppEvent::PointerDown { .. } => {
+                        self.observed_modifiers.push(ctx.modifiers());
+                    }
+                    _ => {}
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    BG_KEY,
+                    RawNodeDesc::container()
+                        .absolute()
+                        .bounds(0.0, 0.0, 400.0, 300.0)
+                        .flags(NodeFlags::INTERACTIVE),
+                    |_| {},
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(CaptureProbeApp::default(), Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        // 1. 实时修饰键在派发前同步至 AppContext。
+        let shift_ctrl = Modifiers {
+            shift: true,
+            ctrl: true,
+            alt: false,
+            meta: false,
+        };
+        rt.set_modifiers(shift_ctrl);
+        assert_eq!(rt.context().modifiers(), shift_ctrl);
+
+        let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
+        let _ = rt.pointer_move(Vec2::new(80.0, 80.0));
+        assert_eq!(rt.app().observed_modifiers, vec![shift_ctrl, shift_ctrl]);
+
+        // 2. cancel_pointer() 必须产出 PointerCancel { target: Some(BG_KEY) }。
+        let _ = rt.cancel_pointer();
+        assert_eq!(rt.app().cancelled_targets, vec![Some(BG_KEY)]);
+        assert_eq!(rt.router.pointer().capture(), None);
+
+        // 3. 再次按下拖拽后，窗口失焦应重置修饰键并触发 cancel_pointer()。
+        rt.set_modifiers(shift_ctrl);
+        let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
+        let _ = rt.pointer_move(Vec2::new(90.0, 90.0));
+        let _ = rt.set_window_focused(false);
+        assert_eq!(rt.context().modifiers(), Modifiers::default());
+        assert_eq!(rt.app().cancelled_targets, vec![Some(BG_KEY), Some(BG_KEY)]);
+        assert_eq!(rt.router.pointer().capture(), None);
+
+        // 4. 受控捕获请求：request_capture(ALT_KEY) 接管 BG_KEY 并触发原持有者取消，
+        // 随后 release_capture() 释放 ALT_KEY。
+        let _ = rt.set_window_focused(true);
+        rt.application_mut().request_grab = Some(ALT_KEY);
+        let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
+        let _ = rt.pointer_move(Vec2::new(90.0, 90.0));
+        assert_eq!(rt.router.pointer().capture(), Some(ALT_KEY));
+        assert_eq!(
+            rt.app().cancelled_targets,
+            vec![Some(BG_KEY), Some(BG_KEY), Some(BG_KEY)]
+        );
+
+        rt.application_mut().request_release = true;
+        let _ = rt.pointer_move(Vec2::new(110.0, 110.0));
+        assert_eq!(rt.router.pointer().capture(), None);
+        assert_eq!(
+            rt.app().cancelled_targets,
+            vec![Some(BG_KEY), Some(BG_KEY), Some(BG_KEY), Some(ALT_KEY)]
+        );
+    }
+
+    #[test]
+    fn edge_autoscroll_lease_wakes_8ms_advances_scroll_before_tick_and_clears_on_cancel_or_blur() {
+        const SCROLL_KEY: u64 = 0x5240_0001;
+
+        #[derive(Default)]
+        struct EdgeScrollApp {
+            events: Vec<(&'static str, Vec2)>,
+            pending_lease: Option<Option<EdgeAutoScrollLease>>,
+        }
+
+        impl Application for EdgeScrollApp {
+            type State = ();
+
+            fn build(&self, _state: &(), view: &mut ViewBuilder<'_>) {
+                let area = unbound_widgets::ScrollableArea::both(
+                    SCROLL_KEY,
+                    Rect::new(0.0, 0.0, 400.0, 300.0),
+                    Vec2::new(1200.0, 1200.0),
+                );
+                view.register_scroll_area(area);
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut (),
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let Some(req) = self.pending_lease.take() {
+                    ctx.set_edge_autoscroll(req);
+                }
+                match event {
+                    AppEvent::ScrollChanged { target, offset } if target == SCROLL_KEY => {
+                        self.events.push(("scroll", offset));
+                    }
+                    AppEvent::Tick { .. } => {
+                        self.events.push(("tick", ctx.scroll_offset(SCROLL_KEY)));
+                    }
+                    _ => {}
+                }
+                EventOutcome::IGNORED
+            }
+        }
+
+        let mut rt = AppRuntime::new(EdgeScrollApp::default(), (), (400.0, 300.0));
+        let _ = rt.frame(0.0);
+        assert_eq!(rt.next_wake_in(), None);
+
+        let vp = Rect::new(0.0, 0.0, 400.0, 300.0);
+
+        // 1. 安全区内指针不触发短唤醒。
+        rt.set_edge_autoscroll(Some(EdgeAutoScrollLease::new(
+            SCROLL_KEY,
+            vp,
+            Vec2::new(200.0, 150.0),
+            unbound_widgets::EdgeScrollAxes::BOTH,
+        )));
+        assert_eq!(rt.next_wake_in(), None);
+
+        // 2. 指针进入右下角热区：next_wake_in 必须返回 8ms。
+        rt.set_edge_autoscroll(Some(EdgeAutoScrollLease::new(
+            SCROLL_KEY,
+            vp,
+            Vec2::new(395.0, 295.0),
+            unbound_widgets::EdgeScrollAxes::BOTH,
+        )));
+        assert_eq!(rt.next_wake_in(), Some(Duration::from_millis(8)));
+
+        // 3. tick 推进时应先更新 ScrollState 并派发 ScrollChanged，随后才派发 Tick。
+        let _ = rt.tick(0.05);
+        assert_eq!(rt.app().events.len(), 2);
+        assert_eq!(rt.app().events[0].0, "scroll");
+        assert_eq!(rt.app().events[1].0, "tick");
+        assert!(rt.app().events[0].1.x > 0.0);
+        assert!(rt.app().events[0].1.y > 0.0);
+        assert_eq!(rt.app().events[0].1, rt.app().events[1].1);
+
+        // 4. 抵达最大内容边界后，next_wake_in 应恢复为 None（不空转）。
+        let _ = rt.tick(2.0);
+        assert_eq!(
+            rt.context().scroll_offset(SCROLL_KEY),
+            Vec2::new(800.0, 900.0)
+        );
+        assert_eq!(rt.next_wake_in(), None);
+
+        // 5. 切回左上角热区后恢复 8ms 短唤醒，cancel_pointer 自动清理租约。
+        rt.set_edge_autoscroll(Some(EdgeAutoScrollLease::new(
+            SCROLL_KEY,
+            vp,
+            Vec2::new(5.0, 5.0),
+            unbound_widgets::EdgeScrollAxes::BOTH,
+        )));
+        assert_eq!(rt.next_wake_in(), Some(Duration::from_millis(8)));
+        let _ = rt.cancel_pointer();
+        assert_eq!(rt.edge_autoscroll(), None);
+        assert_eq!(rt.next_wake_in(), None);
+
+        // 6. set_window_focused(false) 自动清理租约。
+        rt.set_edge_autoscroll(Some(EdgeAutoScrollLease::new(
+            SCROLL_KEY,
+            vp,
+            Vec2::new(5.0, 5.0),
+            unbound_widgets::EdgeScrollAxes::BOTH,
+        )));
+        assert_eq!(rt.next_wake_in(), Some(Duration::from_millis(8)));
+        let _ = rt.set_window_focused(false);
+        assert_eq!(rt.edge_autoscroll(), None);
+        assert_eq!(rt.next_wake_in(), None);
+    }
+
+    #[test]
+    fn runtime_marquee_select_blocks_middle_autoscroll_and_auto_releases_on_cancel_paths() {
+        const SCROLL_KEY: u64 = 0x5251_0001;
+
+        struct MarqueeArbitrationApp;
+
+        impl Application for MarqueeArbitrationApp {
+            fn build(&self, v: &mut ViewBuilder<'_>) {
+                v.scroll_area(
+                    SCROLL_KEY,
+                    RawNodeDesc::container()
+                        .width(Dim::px(300.0))
+                        .height(Dim::px(200.0)),
+                    |sv| {
+                        let mut tall = RawNodeDesc::container()
+                            .width(Dim::px(280.0))
+                            .height(Dim::px(1200.0));
+                        tall.flex_shrink = 0.0;
+                        sv.container(0x5251_0002, tall, |_| {});
+                    },
+                );
+            }
+
+            fn reduce(&mut self, _event: AppEvent, _ctx: &mut AppContext) -> ReduceOutcome {
+                ReduceOutcome::default()
+            }
+        }
+
+        let mut rt = AppRuntime::new(MarqueeArbitrationApp, Vec2::new(320.0, 240.0));
+        let mut text = unbound_text::TextContext::new();
+        rt.build_frame(&mut text);
+
+        // 激活 MarqueeSelect 期间：静音文件投放、工作区停靠，并阻止中键自动滚动。
+        assert!(rt.begin_marquee_select(SCROLL_KEY).is_ok());
+        assert!(rt.active_drag_kind().is_marquee_select());
+        assert!(!rt.drag_arbitrator().allows_file_drop_zone());
+        assert!(!rt.drag_arbitrator().allows_workspace_docking());
+        assert!(!rt.drag_arbitrator().allows_middle_auto_scroll());
+
+        let _ = rt.pointer_down(Vec2::new(100.0, 100.0), PointerButton::Middle);
+        assert!(!rt.is_auto_scrolling());
+
+        // 1. Esc 自动释放 MarqueeSelect 锁。
+        let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+        assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
+
+        // 2. 右键自动释放 MarqueeSelect 锁。
+        assert!(rt.begin_marquee_select(SCROLL_KEY).is_ok());
+        let _ = rt.pointer_down(Vec2::new(100.0, 100.0), PointerButton::Right);
+        assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
+
+        // 3. PointerCancel (cancel_pointer) 自动释放 MarqueeSelect 锁。
+        assert!(rt.begin_marquee_select(SCROLL_KEY).is_ok());
+        let _ = rt.cancel_pointer();
+        assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
+
+        // 4. WindowFocused(false) 自动释放 MarqueeSelect 锁。
+        assert!(rt.begin_marquee_select(SCROLL_KEY).is_ok());
+        let _ = rt.set_window_focused(false);
+        assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
+    }
+
+    #[test]
+    fn virtual_masonry_registers_interactive_hit_and_renders_clipped_marquee_overlay() {
+        const MASONRY_KEY: u64 = 0x5252_0001;
+
+        struct MasonryMarqueeApp {
+            marquee: Option<Rect>,
+        }
+
+        impl Application for MasonryMarqueeApp {
+            fn build(&self, v: &mut ViewBuilder<'_>) {
+                let items = vec![
+                    unbound_widgets::virtual_masonry::MasonryItem {
+                        id: 1,
+                        aspect_ratio: 1.0,
+                    },
+                    unbound_widgets::virtual_masonry::MasonryItem {
+                        id: 2,
+                        aspect_ratio: 1.0,
+                    },
+                ];
+                let desc =
+                    unbound_widgets::VirtualMasonryDesc::new(Rect::new(0.0, 0.0, 300.0, 240.0), 2)
+                        .with_marquee_rect(self.marquee);
+                v.virtual_masonry(MASONRY_KEY, desc, &items, 40.0, |cell, idx, _r| {
+                    cell.text_label(0x5252_1000 + idx as u64, format!("Item {idx}"));
+                });
+            }
+
+            fn reduce(&mut self, _event: AppEvent, _ctx: &mut AppContext) -> ReduceOutcome {
+                ReduceOutcome::default()
+            }
+        }
+
+        let mut text = unbound_text::TextContext::new();
+        let mut rt_idle =
+            AppRuntime::new(MasonryMarqueeApp { marquee: None }, Vec2::new(320.0, 260.0));
+        let idle_frame = rt_idle.build_frame(&mut text);
+
+        // 空白区可命中虚拟瀑布流背景容器（NodeFlags::INTERACTIVE）。
+        let blank_hit = rt_idle
+            .router()
+            .pick(Vec2::new(150.0, 220.0))
+            .expect("virtual_masonry blank area must be interactive");
+        assert_eq!(blank_hit.node, MASONRY_KEY);
+
+        // 开启 desc.marquee_rect 后，经标准 Fluent 选框原语追加裁剪后的选框图元。
+        let mut rt_marquee = AppRuntime::new(
+            MasonryMarqueeApp {
+                marquee: Some(Rect::new(20.0, 30.0, 120.0, 90.0)),
+            },
+            Vec2::new(320.0, 260.0),
+        );
+        let marquee_frame = rt_marquee.build_frame(&mut text);
+        assert_eq!(
+            marquee_frame.primitives.len(),
+            idle_frame.primitives.len() + 1
+        );
+        let overlay_prim = marquee_frame.primitives.last().expect("marquee primitive");
+        assert_ne!(overlay_prim.clip_idx, unbound_gpu::data::CLIP_NONE);
     }
 }

@@ -652,9 +652,11 @@ impl DragWatchdog {
             }
         }
 
-        // 7. SplitResizeDrag 任何失焦均立即回滚，绝不保留半拖分隔条。
-        if matches!(active, ActiveDragKind::SplitResizeDrag { .. })
-            && input.focus_switch != FocusSwitchTarget::SameWindow
+        // 7. SplitResizeDrag 与 MarqueeSelect 任何失焦均立即回滚，绝不保留半拖分隔条或卡框。
+        if matches!(
+            active,
+            ActiveDragKind::SplitResizeDrag { .. } | ActiveDragKind::MarqueeSelect { .. }
+        ) && input.focus_switch != FocusSwitchTarget::SameWindow
         {
             return WatchdogVerdict::CancelAndRollback(DragCancelReason::SplitResizeFocusLost);
         }
@@ -1167,6 +1169,39 @@ impl WorkspaceDragCoordinator {
                 self.watchdog.disarm();
             }
             ended
+        } else {
+            false
+        }
+    }
+
+    /// 启动容器内二维橡皮筋框选会话（与数据拖拽及工作区停靠严格互斥，受看门狗保护）。
+    pub fn begin_marquee_select(
+        &mut self,
+        window_id: WorkspaceWindowId,
+        region_id: u64,
+        now_ms: u64,
+        dpi_scale: f32,
+    ) -> Result<(), DragConflict> {
+        self.arbitrator.begin_marquee_select(window_id, region_id)?;
+        self.last_cancel_reason = None;
+        self.watchdog.arm(now_ms, dpi_scale);
+        Ok(())
+    }
+
+    /// 正常提交结束当前橡皮筋框选会话并解除看门狗武装。
+    pub fn finish_marquee_select(&mut self, window_id: WorkspaceWindowId, region_id: u64) -> bool {
+        let ended = self.arbitrator.finish_marquee_select(window_id, region_id);
+        if ended {
+            self.watchdog.disarm();
+        }
+        ended
+    }
+
+    /// 取消当前活跃的橡皮筋框选会话并记录取消原因。
+    pub fn cancel_marquee_select(&mut self, reason: DragCancelReason) -> bool {
+        if self.arbitrator.active().is_marquee_select() {
+            let _ = self.cancel_with_reason(reason);
+            true
         } else {
             false
         }
@@ -2218,6 +2253,7 @@ impl WorkspaceDragCoordinator {
         }
         match self.arbitrator.active() {
             ActiveDragKind::DataDrag { source_window, .. } => (source_window, None),
+            ActiveDragKind::MarqueeSelect { window_id, .. } => (Some(window_id), Some(window_id)),
             _ => (None, None),
         }
     }
