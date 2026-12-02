@@ -15033,12 +15033,12 @@ mod tests {
                 _: &mut AppContext,
             ) -> EventOutcome {
                 match event {
-                    AppEvent::OverlayDismissed { node } if node == 20 => {
+                    AppEvent::OverlayDismissed { node: 20 } => {
                         state.open = false;
                         state.dismissed = true;
                         EventOutcome::new(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
                     }
-                    AppEvent::Click { node, .. } if node == 25 => {
+                    AppEvent::Click { node: 25, .. } => {
                         state.clicked = true;
                         state.open = false;
                         EventOutcome::new(DirtyFlags::PAINT | DirtyFlags::LAYOUT)

@@ -657,6 +657,7 @@ pub fn emit_widget_with_params(
 
 /// 带完整文本塑形回调与交互旋钮参数的穷举组件发射器（供 Showcase 展厅与集成测试使用）。
 #[deny(unreachable_patterns)]
+#[allow(clippy::large_unopt_stack_frames)]
 pub fn emit_widget_with_shaper<F>(
     id: WidgetCatalogId,
     node: u64,
