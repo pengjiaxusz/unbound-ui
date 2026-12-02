@@ -663,6 +663,7 @@ const fn x11_core_cursor_glyph(icon: CursorIcon) -> Option<u16> {
         CursorIcon::NwseResize => Some(14), // XC_bottom_right_corner
         CursorIcon::NeswResize => Some(12), // XC_bottom_left_corner
         CursorIcon::NotAllowed => Some(0),  // XC_X_cursor
+        CursorIcon::Hidden => None,
     }
 }
 

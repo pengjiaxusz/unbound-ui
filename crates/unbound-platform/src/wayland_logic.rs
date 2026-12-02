@@ -419,6 +419,7 @@ pub const fn wayland_cursor_name(icon: CursorIcon) -> &'static str {
         CursorIcon::NwseResize => "nwse-resize",
         CursorIcon::NeswResize => "nesw-resize",
         CursorIcon::NotAllowed => "not-allowed",
+        CursorIcon::Hidden => "none",
     }
 }
 

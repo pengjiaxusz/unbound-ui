@@ -640,6 +640,8 @@ pub enum NodeCursorIcon {
     NeswResize = 11,
     /// 禁止操作光标。
     NotAllowed = 12,
+    /// 隐藏光标（沉浸式视口空闲自动隐藏使用）。
+    Hidden = 13,
 }
 
 impl NodeCursorIcon {
@@ -660,6 +662,7 @@ impl NodeCursorIcon {
             10 => Self::NwseResize,
             11 => Self::NeswResize,
             12 => Self::NotAllowed,
+            13 => Self::Hidden,
             _ => Self::Inherit,
         }
     }

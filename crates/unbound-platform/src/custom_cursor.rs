@@ -676,6 +676,7 @@ mod tests {
             CursorIcon::NwseResize,
             CursorIcon::NeswResize,
             CursorIcon::NotAllowed,
+            CursorIcon::Hidden,
         ];
         for icon in standard {
             let encoded = icon.to_u32();

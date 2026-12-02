@@ -652,7 +652,7 @@ impl WaylandClipboardBackend for WaylandClipboardBridge {
 const fn to_sctk_cursor(icon: CursorIcon) -> smithay_client_toolkit::seat::pointer::CursorIcon {
     use smithay_client_toolkit::seat::pointer::CursorIcon as SctkIcon;
     match icon {
-        CursorIcon::Default | CursorIcon::Custom(_) => SctkIcon::Default,
+        CursorIcon::Default | CursorIcon::Hidden | CursorIcon::Custom(_) => SctkIcon::Default,
         CursorIcon::Pointer => SctkIcon::Pointer,
         CursorIcon::Text => SctkIcon::Text,
         CursorIcon::Grab => SctkIcon::Grab,
@@ -803,6 +803,15 @@ impl WaylandState {
 
     /// 向当前 `wl_pointer` 下发光标样式；自定义位图光标走 `wl_shm` 表面，失败时安全回退至默认光标。
     fn apply_cursor(&mut self, conn: &Connection, qh: &QueueHandle<Self>, cursor: CursorIcon) {
+        if matches!(cursor, CursorIcon::Hidden) {
+            if let (Some(pointer), Some(serial)) =
+                (&self.themed_pointer, self.last_pointer_enter_serial)
+            {
+                pointer.pointer().set_cursor(serial, None, 0, 0);
+                let _ = conn.flush();
+            }
+            return;
+        }
         if let CursorIcon::Custom(id) = cursor {
             if let (Some(bitmap), Some(serial)) = (
                 crate::custom_cursor::lookup_custom_cursor_bitmap(unbound_input::CustomCursorId(
