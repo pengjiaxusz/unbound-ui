@@ -1411,6 +1411,15 @@ impl AppContext {
         st.set_offset_unclamped(offset);
     }
 
+    /// 查询指定滚动容器当前是否正处于滚动条滑块拖拽态。
+    #[must_use]
+    pub fn is_scrollbar_dragging(&self, key: u64) -> bool {
+        self.widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(key)
+            .is_some_and(|st| st.dragging().is_some())
+    }
+
     /// 读取指定 `SliderDesc` 控件键当前的浮点值。
     #[must_use]
     pub fn slider_value(&self, key: u64) -> Option<f32> {
@@ -13336,6 +13345,44 @@ impl<A: Application> AppRuntime<A> {
         })
     }
 
+    /// 若任意滚动容器正处于滑块拖拽态，立即按当前指针坐标推进拖拽偏移并派发 `ScrollChanged`。
+    fn try_drag_active_scrollbar(&mut self, position: Vec2) -> Option<DirtyFlags> {
+        for area in self.scroll_areas.iter().rev().copied() {
+            let desc = area.to_scroll_view_desc();
+            let (dragged, changed_offset) = {
+                let mut store = self.widget_state.borrow_mut();
+                if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
+                    if st.dragging().is_none() {
+                        (false, None)
+                    } else {
+                        let before = st.offset();
+                        let ok = st.reduce_pointer(
+                            &desc,
+                            unbound_widgets::ScrollPointerEvent::Drag(position),
+                        );
+                        let after = st.offset();
+                        (ok, ((after - before).length() > 0.01).then_some(after))
+                    }
+                } else {
+                    (false, None)
+                }
+            };
+            if dragged {
+                self.force_rebuild = true;
+                let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                if let Some(after) = changed_offset {
+                    dirty = dirty.merge(self.dispatch(AppEvent::ScrollChanged {
+                        target: area.id,
+                        offset: after,
+                    }));
+                }
+                self.mark(dirty);
+                return Some(dirty);
+            }
+        }
+        None
+    }
+
     fn reduce_pointer(&mut self, event: PointerEvent) -> DirtyFlags {
         match event {
             PointerEvent::Down {
@@ -13460,11 +13507,19 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 delta: _,
                 target,
-            } => self.dispatch(AppEvent::PointerMove {
-                pos: position,
-                hovered: target.or_else(|| self.router.hover()),
-            }),
+            } => {
+                if let Some(dirty) = self.try_drag_active_scrollbar(position) {
+                    return dirty;
+                }
+                self.dispatch(AppEvent::PointerMove {
+                    pos: position,
+                    hovered: target.or_else(|| self.router.hover()),
+                })
+            }
             PointerEvent::DragStart { target, position } => {
+                if let Some(dirty) = self.try_drag_active_scrollbar(position) {
+                    return dirty;
+                }
                 let effective_target = self.active_split_drag.unwrap_or(target);
                 self.dispatch(AppEvent::DragStart {
                     node: effective_target,
@@ -13476,34 +13531,8 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 delta,
             } => {
-                for area in self.scroll_areas.iter().rev().copied() {
-                    let desc = area.to_scroll_view_desc();
-                    let (dragged, changed_offset) = {
-                        let mut store = self.widget_state.borrow_mut();
-                        if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
-                            let before = st.offset();
-                            let ok = st.reduce_pointer(
-                                &desc,
-                                unbound_widgets::ScrollPointerEvent::Drag(position),
-                            );
-                            let after = st.offset();
-                            (ok, ((after - before).length() > 0.01).then_some(after))
-                        } else {
-                            (false, None)
-                        }
-                    };
-                    if dragged {
-                        self.force_rebuild = true;
-                        let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
-                        if let Some(after) = changed_offset {
-                            dirty = dirty.merge(self.dispatch(AppEvent::ScrollChanged {
-                                target: area.id,
-                                offset: after,
-                            }));
-                        }
-                        self.mark(dirty);
-                        return dirty;
-                    }
+                if let Some(dirty) = self.try_drag_active_scrollbar(position) {
+                    return dirty;
                 }
                 let effective_target = self.active_split_drag.unwrap_or(target);
                 self.dispatch(AppEvent::Drag {
@@ -13658,6 +13687,14 @@ impl<A: Application> AppRuntime<A> {
             PointerEvent::CaptureLost { .. } => {
                 self.last_pointer_down_target = None;
                 self.last_pointer_down_path.clear();
+                {
+                    let mut store = self.widget_state.borrow_mut();
+                    for area in &self.scroll_areas {
+                        if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
+                            st.end_drag();
+                        }
+                    }
+                }
                 if let Some(split_key) = self.active_split_drag.take() {
                     let mut store = self.widget_state.borrow_mut();
                     if let Some(st) = store.get_mut::<unbound_widgets::SplitPaneState>(split_key) {
@@ -18785,5 +18822,100 @@ mod tests {
             "离开滚动条后轨道胶囊应恢复透明，实际 opacity={}",
             left[0].opacity()
         );
+    }
+
+    #[test]
+    fn scroll_view_scrollbar_drags_immediately_on_first_frame_without_prior_click() {
+        const SCROLL_KEY: u64 = 0x5C01_1B50;
+
+        #[derive(Default)]
+        struct ImmediateDragApp {
+            drag_start_leaked: usize,
+            scroll_changes: Vec<Vec2>,
+        }
+
+        impl Application for ImmediateDragApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+                view.scroll_view(SCROLL_KEY, true, |sc| {
+                    sc.container(
+                        0x5C01_1B51,
+                        RawNodeDesc::container()
+                            .width(Dim::px(400.0))
+                            .height(Dim::px(2000.0)),
+                        |_| {},
+                    );
+                });
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                match event {
+                    AppEvent::DragStart { .. } => self.drag_start_leaked += 1,
+                    AppEvent::ScrollChanged { target, offset } if target == SCROLL_KEY => {
+                        self.scroll_changes.push(offset);
+                    }
+                    _ => {}
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+
+        let mut rt = AppRuntime::new(ImmediateDragApp::default(), Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        // 首帧直接按下并拖动滚动条滑块，不先点击任何视图元素
+        let bar_primitives: Vec<unbound_gpu::GpuPrimitiveInstance> = rt
+            .previous_primitives
+            .iter()
+            .copied()
+            .filter(|p| p.size[1] > 10.0 && p.local_pos[0] >= 380.0)
+            .collect();
+        assert!(bar_primitives.len() >= 2);
+        let track = bar_primitives[0];
+        let thumb = bar_primitives[1];
+        let press_pos = Vec2::new(
+            track.local_pos[0] + track.size[0] * 0.5,
+            thumb.local_pos[1] + thumb.size[1] * 0.5,
+        );
+
+        let _ = rt.pointer_move(press_pos);
+        let _ = rt.pointer_down(press_pos, PointerButton::Left);
+        assert!(
+            rt.context().is_scrollbar_dragging(SCROLL_KEY),
+            "按下滑块后必须立即进入滚动条拖拽态"
+        );
+
+        // 即便只拖动 2px（小于 drag_slop）也应立即响应，不依赖点击预热
+        let _ = rt.pointer_move(Vec2::new(press_pos.x, press_pos.y + 2.0));
+        let offset_2px = rt.context().scroll_offset(SCROLL_KEY).y;
+        assert!(
+            offset_2px > 0.0,
+            "微小拖动(2px)应立即产生滚动偏移，实际={offset_2px}"
+        );
+
+        // 继续拖动 80px（跨越 drag_slop）不得向应用层泄漏 AppEvent::DragStart
+        let _ = rt.pointer_move(Vec2::new(press_pos.x, press_pos.y + 80.0));
+        let offset_80px = rt.context().scroll_offset(SCROLL_KEY).y;
+        assert!(
+            offset_80px > offset_2px + 100.0,
+            "连续拖动 80px 后偏移应明显增大：2px={offset_2px}, 80px={offset_80px}"
+        );
+        assert_eq!(
+            rt.app().drag_start_leaked,
+            0,
+            "滚动条拖拽期间不得向应用层泄漏 AppEvent::DragStart"
+        );
+        assert!(!rt.app().scroll_changes.is_empty());
+
+        let _ = rt.pointer_up(Vec2::new(press_pos.x, press_pos.y + 80.0), PointerButton::Left);
+        assert!(!rt.context().is_scrollbar_dragging(SCROLL_KEY));
     }
 }
