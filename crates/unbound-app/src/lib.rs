@@ -985,6 +985,13 @@ impl EdgeAutoScrollLease {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarqueeDragRequest {
+    Begin(u64),
+    Finish(u64),
+    Cancel,
+}
+
 #[derive(Clone)]
 pub struct AppContext {
     /// 当前视口尺寸。
@@ -1061,6 +1068,10 @@ pub struct AppContext {
     edge_autoscroll: Option<EdgeAutoScrollLease>,
     /// 本次回调期间请求的边缘自动滚动租约变更（`Some(lease)` 表示更新或清除）。
     edge_autoscroll_request: Option<Option<EdgeAutoScrollLease>>,
+    /// 当前进程级拖拽会话仲裁器状态快照。
+    active_drag_kind: ActiveDragKind,
+    /// 本次回调期间请求的框选拖拽锁变更。
+    marquee_drag_request: Option<MarqueeDragRequest>,
     /// 局部状态池，与渲染它的视图共享。
     widget_state: Rc<RefCell<WidgetStateStore>>,
     /// 本次归约期间请求的定时器，由运行时排空。
@@ -1173,6 +1184,8 @@ impl AppContext {
             request_capture: None,
             edge_autoscroll: None,
             edge_autoscroll_request: None,
+            active_drag_kind: ActiveDragKind::None,
+            marquee_drag_request: None,
             widget_state: Rc::new(RefCell::new(WidgetStateStore::new())),
             timer_requests: Vec::new(),
             timer_cancels: Vec::new(),
@@ -2309,6 +2322,60 @@ impl AppContext {
         self.edge_autoscroll
     }
 
+    /// 返回当前窗口持有的拖拽会话仲裁类别快照。
+    #[must_use]
+    pub const fn active_drag_kind(&self) -> ActiveDragKind {
+        self.active_drag_kind
+    }
+
+    /// 请求开启 `ActiveDragKind::MarqueeSelect` 框选拖拽会话锁。
+    ///
+    /// 若已有其他活跃拖拽会话占据仲裁槽位则返回 [`DragConflict`]。
+    pub fn begin_marquee_select(&mut self, region_id: u64) -> Result<(), DragConflict> {
+        let requested = ActiveDragKind::MarqueeSelect {
+            window_id: unbound_workspace::WindowId::new(0),
+            region_id,
+        };
+        if self.active_drag_kind.is_active() {
+            return Err(DragConflict {
+                active: self.active_drag_kind,
+                requested,
+            });
+        }
+        self.active_drag_kind = requested;
+        self.marquee_drag_request = Some(MarqueeDragRequest::Begin(region_id));
+        Ok(())
+    }
+
+    /// 请求正常提交结束与 `region_id` 匹配的框选拖拽会话锁。
+    pub fn finish_marquee_select(&mut self, region_id: u64) -> bool {
+        if matches!(
+            self.active_drag_kind,
+            ActiveDragKind::MarqueeSelect {
+                region_id: active_id,
+                ..
+            } if active_id == region_id
+        ) {
+            self.active_drag_kind = ActiveDragKind::None;
+            self.marquee_drag_request = Some(MarqueeDragRequest::Finish(region_id));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 请求立即取消当前活跃的框选拖拽会话锁并清除边缘自动滚动租约。
+    pub fn cancel_marquee_select(&mut self) -> bool {
+        if self.active_drag_kind.is_marquee_select() {
+            self.active_drag_kind = ActiveDragKind::None;
+            self.marquee_drag_request = Some(MarqueeDragRequest::Cancel);
+            self.clear_edge_autoscroll();
+            true
+        } else {
+            false
+        }
+    }
+
     /// 清除当前活跃的拖拽与指针捕获状态，避免释放事件丢失后粘滞。
     pub fn cancel_drag(&mut self) {
         self.pressed = None;
@@ -3218,6 +3285,11 @@ pub enum WidgetSpec {
     },
     /// 关闭滚动裁剪与平移作用域。
     ScrollScopeEnd,
+    /// 标准 Fluent 橡皮筋框选叠加层（严格裁剪在关联节点视口内）。
+    MarqueeOverlay {
+        /// 视口坐标系中的选框矩形。
+        marquee_rect: Rect,
+    },
     /// 复选框控件。
     Checkbox(CheckboxDesc),
     /// 切换开关。
@@ -4427,6 +4499,7 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::ClipScopeEnd
             | WidgetSpec::ScrollScopeBegin { .. }
             | WidgetSpec::ScrollScopeEnd
+            | WidgetSpec::MarqueeOverlay { .. }
             | WidgetSpec::TransformScopeBegin { .. }
             | WidgetSpec::TransformScopeEnd
             | WidgetSpec::OpacityScopeBegin { .. }
@@ -5798,7 +5871,7 @@ impl<'a> ViewBuilder<'a> {
 
         let mut container_desc = RawNodeDesc::container()
             .column()
-            .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
+            .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y | NodeFlags::INTERACTIVE);
         if desc.rect.width() > 0.0 && desc.rect.height() > 0.0 {
             container_desc = container_desc.size(desc.rect.width(), desc.rect.height());
         } else {
@@ -5809,6 +5882,18 @@ impl<'a> ViewBuilder<'a> {
         let (_, scroll_node) =
             self.reconcile_node(key, container_desc, core::panic::Location::caller());
         self.declare_semantic(key, Role::Grid, "VirtualMasonry");
+        if effective_key != 0 {
+            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+            self.pending.push(PendingWidget {
+                key: effective_key,
+                node: scroll_node,
+                spec: WidgetSpec::InteractiveHit {
+                    z: self.z_base.saturating_add(depth_z),
+                    cursor: CursorKind::Default,
+                },
+                z_base: self.z_base,
+            });
+        }
 
         let parent_saved = core::mem::replace(&mut self.parent, scroll_node);
         let mut inner_desc = RawNodeDesc::container()
@@ -5853,6 +5938,14 @@ impl<'a> ViewBuilder<'a> {
             spec: WidgetSpec::ScrollScopeEnd,
             z_base: self.z_base,
         });
+        if let Some(marquee_rect) = desc.marquee_rect {
+            self.pending.push(PendingWidget {
+                key: mix_key(effective_key, 0x564D_4D51),
+                node: scroll_node,
+                spec: WidgetSpec::MarqueeOverlay { marquee_rect },
+                z_base: self.z_base,
+            });
+        }
         self.parent = parent_saved;
         scroll_node
     }
@@ -7528,6 +7621,7 @@ pub struct AppRuntime<A: Application> {
     auto_scroll: Option<AutoScrollSession>,
     auto_scroll_disabled: FxHashSet<u64>,
     edge_autoscroll: Option<EdgeAutoScrollLease>,
+    drag_arbitrator: DragSessionArbitrator,
     suppress_pointer_up_button: Option<PointerButton>,
     last_pointer_down_stopped: bool,
     last_pointer_down_target: Option<u64>,
@@ -7671,6 +7765,7 @@ impl<A: Application> AppRuntime<A> {
             auto_scroll: None,
             auto_scroll_disabled: FxHashSet::default(),
             edge_autoscroll: None,
+            drag_arbitrator: DragSessionArbitrator::new(),
             suppress_pointer_up_button: None,
             last_pointer_down_stopped: false,
             last_pointer_down_target: None,
@@ -8798,6 +8893,12 @@ impl<A: Application> AppRuntime<A> {
             self.exit_auto_scroll();
             return DirtyFlags::PAINT;
         }
+        if button == PointerButton::Right && self.drag_arbitrator.active().is_marquee_select() {
+            self.ctx.pointer = pos;
+            let flags = self.cancel_pointer();
+            self.suppress_pointer_up_button = Some(PointerButton::Right);
+            return flags.merge(DirtyFlags::PAINT);
+        }
         let mut flags = DirtyFlags::NONE;
         if self.dismiss_managed_tooltip(false) {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -8848,7 +8949,10 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.pointer = pos;
         self.last_pointer_down_stopped = false;
         flags = flags.merge(event.map_or(DirtyFlags::NONE, |event| self.reduce_pointer(event)));
-        if button == PointerButton::Middle && !self.last_pointer_down_stopped {
+        if button == PointerButton::Middle
+            && !self.last_pointer_down_stopped
+            && self.drag_arbitrator.allows_middle_auto_scroll()
+        {
             // 对齐 Chrome：中键点击滚动条轨道时直接跳转到对应位置，不启动中键自动滚动。
             if self.try_jump_scrollbar_track(pos) {
                 let _ = self.router.cancel();
@@ -8999,6 +9103,7 @@ impl<A: Application> AppRuntime<A> {
         self.suppress_pointer_up_button = None;
         self.exit_auto_scroll();
         self.clear_edge_autoscroll();
+        let _ = self.cancel_marquee_select();
         self.viewport_3d_tracker.on_capture_lost();
         let cancelled = self.router.cancel();
         self.sync_router_context();
@@ -9266,6 +9371,10 @@ impl<A: Application> AppRuntime<A> {
         if pressed && key == AppKey::Escape && self.auto_scroll.is_some() {
             self.exit_auto_scroll();
             return DirtyFlags::PAINT;
+        }
+        if pressed && key == AppKey::Escape && self.drag_arbitrator.active().is_marquee_select() {
+            let _ = self.cancel_marquee_select();
+            flags = flags.merge(DirtyFlags::PAINT);
         }
 
         // 先沿当前聚焦节点的逻辑父链冒泡；若某一级消费并返回 `Propagation::Stop`，
@@ -10303,6 +10412,66 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 返回当前窗口持有的拖拽会话仲裁类别。
+    #[must_use]
+    pub const fn active_drag_kind(&self) -> ActiveDragKind {
+        self.drag_arbitrator.active()
+    }
+
+    /// 只读访问窗口级拖拽互斥仲裁器。
+    #[must_use]
+    pub const fn drag_arbitrator(&self) -> &DragSessionArbitrator {
+        &self.drag_arbitrator
+    }
+
+    /// 开启 `ActiveDragKind::MarqueeSelect` 框选拖拽会话锁（同时退出活跃的中键自动滚动）。
+    pub fn begin_marquee_select(&mut self, region_id: u64) -> Result<(), DragConflict> {
+        self.drag_arbitrator
+            .begin_marquee_select(unbound_workspace::WindowId::new(0), region_id)?;
+        self.exit_auto_scroll();
+        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.ctx.marquee_drag_request = None;
+        Ok(())
+    }
+
+    /// 正常提交结束与 `region_id` 匹配的框选拖拽会话锁。
+    pub fn finish_marquee_select(&mut self, region_id: u64) -> bool {
+        let ended = self
+            .drag_arbitrator
+            .finish_marquee_select(unbound_workspace::WindowId::new(0), region_id);
+        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.ctx.marquee_drag_request = None;
+        ended
+    }
+
+    /// 取消当前活跃的框选拖拽会话锁并清除边缘自动滚动租约。
+    pub fn cancel_marquee_select(&mut self) -> bool {
+        let cancelled = self.drag_arbitrator.cancel_marquee_select();
+        if cancelled {
+            self.clear_edge_autoscroll();
+        }
+        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.ctx.marquee_drag_request = None;
+        cancelled
+    }
+
+    fn sync_marquee_drag_request(&mut self) {
+        if let Some(req) = self.ctx.marquee_drag_request.take() {
+            match req {
+                MarqueeDragRequest::Begin(region_id) => {
+                    let _ = self.begin_marquee_select(region_id);
+                }
+                MarqueeDragRequest::Finish(region_id) => {
+                    let _ = self.finish_marquee_select(region_id);
+                }
+                MarqueeDragRequest::Cancel => {
+                    let _ = self.cancel_marquee_select();
+                }
+            }
+        }
+        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+    }
+
     fn is_edge_autoscroll_moving(&self) -> bool {
         let Some(lease) = self.edge_autoscroll else {
             return false;
@@ -10853,6 +11022,7 @@ impl<A: Application> AppRuntime<A> {
         } else {
             if !focused {
                 self.clear_edge_autoscroll();
+                let _ = self.cancel_marquee_select();
             }
             DirtyFlags::NONE
         }
@@ -11283,6 +11453,7 @@ impl<A: Application> AppRuntime<A> {
                         | WidgetSpec::ClipScopeEnd
                         | WidgetSpec::ScrollScopeBegin { .. }
                         | WidgetSpec::ScrollScopeEnd
+                        | WidgetSpec::MarqueeOverlay { .. }
                         | WidgetSpec::TransformScopeBegin { .. }
                         | WidgetSpec::TransformScopeEnd
                         | WidgetSpec::OpacityScopeBegin { .. }
@@ -13586,6 +13757,22 @@ impl<A: Application> AppRuntime<A> {
                     self.collector.pop_transform();
                     self.collector.pop_clip();
                 }
+                WidgetSpec::MarqueeOverlay { marquee_rect } => {
+                    let accent = unbound_theme::ThemeSet::for_product_with_system_accent(
+                        self.ctx.preset,
+                        self.ctx.accent,
+                        self.ctx.resolved_system_accent(),
+                    )
+                    .palette(self.ctx.theme)
+                    .color(unbound_theme::Token::ACCENT);
+                    self.collector.push_marquee_overlay(
+                        entry.key,
+                        *marquee_rect,
+                        rect,
+                        accent,
+                        f32::from(entry.z_base.saturating_add(745)),
+                    );
+                }
                 WidgetSpec::TextInline { text, style, color } => {
                     if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
                         let quads = text_ctx.shape_line(
@@ -14137,6 +14324,7 @@ impl<A: Application> AppRuntime<A> {
     fn cleanup_internal_pointer_drags(&mut self) -> DirtyFlags {
         self.last_pointer_down_target = None;
         self.last_pointer_down_path.clear();
+        let _ = self.cancel_marquee_select();
         {
             let mut store = self.widget_state.borrow_mut();
             for area in &self.scroll_areas {
@@ -14799,9 +14987,11 @@ impl<A: Application> AppRuntime<A> {
             self.focus.blur();
         }
         self.sync_edge_autoscroll_request();
+        self.sync_marquee_drag_request();
         if core::mem::take(&mut self.ctx.request_cancel_drag) {
             self.ctx.request_capture = None;
             self.clear_edge_autoscroll();
+            let _ = self.cancel_marquee_select();
             let cancelled = self.router.cancel();
             self.sync_router_context();
             if let Some(ev) = cancelled {
@@ -19987,5 +20177,128 @@ mod tests {
         let _ = rt.set_window_focused(false);
         assert_eq!(rt.edge_autoscroll(), None);
         assert_eq!(rt.next_wake_in(), None);
+    }
+
+    #[test]
+    fn runtime_marquee_select_blocks_middle_autoscroll_and_auto_releases_on_cancel_paths() {
+        const SCROLL_KEY: u64 = 0x5251_0001;
+
+        struct MarqueeArbitrationApp;
+
+        impl Application for MarqueeArbitrationApp {
+            fn build(&self, v: &mut ViewBuilder<'_>) {
+                v.scroll_area(
+                    SCROLL_KEY,
+                    RawNodeDesc::container()
+                        .width(Dim::px(300.0))
+                        .height(Dim::px(200.0)),
+                    |sv| {
+                        let mut tall = RawNodeDesc::container()
+                            .width(Dim::px(280.0))
+                            .height(Dim::px(1200.0));
+                        tall.flex_shrink = 0.0;
+                        sv.container(0x5251_0002, tall, |_| {});
+                    },
+                );
+            }
+
+            fn reduce(&mut self, _event: AppEvent, _ctx: &mut AppContext) -> ReduceOutcome {
+                ReduceOutcome::default()
+            }
+        }
+
+        let mut rt = AppRuntime::new(MarqueeArbitrationApp, Vec2::new(320.0, 240.0));
+        let mut text = unbound_text::TextContext::new();
+        rt.build_frame(&mut text);
+
+        // 激活 MarqueeSelect 期间：静音文件投放、工作区停靠，并阻止中键自动滚动。
+        assert!(rt.begin_marquee_select(SCROLL_KEY).is_ok());
+        assert!(rt.active_drag_kind().is_marquee_select());
+        assert!(!rt.drag_arbitrator().allows_file_drop_zone());
+        assert!(!rt.drag_arbitrator().allows_workspace_docking());
+        assert!(!rt.drag_arbitrator().allows_middle_auto_scroll());
+
+        let _ = rt.pointer_down(Vec2::new(100.0, 100.0), PointerButton::Middle);
+        assert!(!rt.is_auto_scrolling());
+
+        // 1. Esc 自动释放 MarqueeSelect 锁。
+        let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+        assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
+
+        // 2. 右键自动释放 MarqueeSelect 锁。
+        assert!(rt.begin_marquee_select(SCROLL_KEY).is_ok());
+        let _ = rt.pointer_down(Vec2::new(100.0, 100.0), PointerButton::Right);
+        assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
+
+        // 3. PointerCancel (cancel_pointer) 自动释放 MarqueeSelect 锁。
+        assert!(rt.begin_marquee_select(SCROLL_KEY).is_ok());
+        let _ = rt.cancel_pointer();
+        assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
+
+        // 4. WindowFocused(false) 自动释放 MarqueeSelect 锁。
+        assert!(rt.begin_marquee_select(SCROLL_KEY).is_ok());
+        let _ = rt.set_window_focused(false);
+        assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
+    }
+
+    #[test]
+    fn virtual_masonry_registers_interactive_hit_and_renders_clipped_marquee_overlay() {
+        const MASONRY_KEY: u64 = 0x5252_0001;
+
+        struct MasonryMarqueeApp {
+            marquee: Option<Rect>,
+        }
+
+        impl Application for MasonryMarqueeApp {
+            fn build(&self, v: &mut ViewBuilder<'_>) {
+                let items = vec![
+                    unbound_widgets::virtual_masonry::MasonryItem {
+                        id: 1,
+                        aspect_ratio: 1.0,
+                    },
+                    unbound_widgets::virtual_masonry::MasonryItem {
+                        id: 2,
+                        aspect_ratio: 1.0,
+                    },
+                ];
+                let desc =
+                    unbound_widgets::VirtualMasonryDesc::new(Rect::new(0.0, 0.0, 300.0, 240.0), 2)
+                        .with_marquee_rect(self.marquee);
+                v.virtual_masonry(MASONRY_KEY, desc, &items, 40.0, |cell, idx, _r| {
+                    cell.text_label(0x5252_1000 + idx as u64, format!("Item {idx}"));
+                });
+            }
+
+            fn reduce(&mut self, _event: AppEvent, _ctx: &mut AppContext) -> ReduceOutcome {
+                ReduceOutcome::default()
+            }
+        }
+
+        let mut text = unbound_text::TextContext::new();
+        let mut rt_idle =
+            AppRuntime::new(MasonryMarqueeApp { marquee: None }, Vec2::new(320.0, 260.0));
+        let idle_frame = rt_idle.build_frame(&mut text);
+
+        // 空白区可命中虚拟瀑布流背景容器（NodeFlags::INTERACTIVE）。
+        let blank_hit = rt_idle
+            .router()
+            .pick(Vec2::new(150.0, 220.0))
+            .expect("virtual_masonry blank area must be interactive");
+        assert_eq!(blank_hit.node, MASONRY_KEY);
+
+        // 开启 desc.marquee_rect 后，经标准 Fluent 选框原语追加裁剪后的选框图元。
+        let mut rt_marquee = AppRuntime::new(
+            MasonryMarqueeApp {
+                marquee: Some(Rect::new(20.0, 30.0, 120.0, 90.0)),
+            },
+            Vec2::new(320.0, 260.0),
+        );
+        let marquee_frame = rt_marquee.build_frame(&mut text);
+        assert_eq!(
+            marquee_frame.primitives.len(),
+            idle_frame.primitives.len() + 1
+        );
+        let overlay_prim = marquee_frame.primitives.last().expect("marquee primitive");
+        assert_ne!(overlay_prim.clip_idx, unbound_gpu::data::CLIP_NONE);
     }
 }

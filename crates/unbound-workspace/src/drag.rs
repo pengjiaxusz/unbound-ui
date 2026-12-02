@@ -79,6 +79,13 @@ pub enum ActiveDragKind {
         /// 被拖拽的分隔条索引。
         divider_index: usize,
     },
+    /// 容器内二维橡皮筋框选会话（例如网格、瀑布流或数据表空白区拉框）。
+    MarqueeSelect {
+        /// 所属窗口标识。
+        window_id: WindowId,
+        /// 发起框选的区域或容器稳定标识。
+        region_id: u64,
+    },
 }
 
 impl ActiveDragKind {
@@ -101,6 +108,12 @@ impl ActiveDragKind {
             self,
             Self::TabDrag { .. } | Self::WindowDrag { .. } | Self::SplitResizeDrag { .. }
         )
+    }
+
+    /// 是否处于容器内二维橡皮筋框选会话。
+    #[must_use]
+    pub const fn is_marquee_select(self) -> bool {
+        matches!(self, Self::MarqueeSelect { .. })
     }
 }
 
@@ -189,6 +202,36 @@ impl DragSessionArbitrator {
         }
     }
 
+    /// 开启容器内橡皮筋框选会话；若已有其他拖拽会话占据槽位则返回 [`DragConflict`]。
+    pub fn begin_marquee_select(
+        &mut self,
+        window_id: WindowId,
+        region_id: u64,
+    ) -> Result<(), DragConflict> {
+        self.try_begin(ActiveDragKind::MarqueeSelect {
+            window_id,
+            region_id,
+        })
+    }
+
+    /// 正常结束与 `(window_id, region_id)` 匹配的框选会话；若不匹配或未激活则返回 `false`。
+    pub fn finish_marquee_select(&mut self, window_id: WindowId, region_id: u64) -> bool {
+        self.end(ActiveDragKind::MarqueeSelect {
+            window_id,
+            region_id,
+        })
+    }
+
+    /// 取消当前活跃的框选会话（不影响其他拖拽类别），若实际释放了框选锁则返回 `true`。
+    pub fn cancel_marquee_select(&mut self) -> bool {
+        if self.active.is_marquee_select() {
+            self.active = ActiveDragKind::None;
+            true
+        } else {
+            false
+        }
+    }
+
     /// 无条件强制取消当前拖拽会话（用于 `Esc`、窗口失焦或异常中断），返回先前的会话类别。
     pub fn force_cancel(&mut self) -> ActiveDragKind {
         let prev = self.active;
@@ -196,7 +239,7 @@ impl DragSessionArbitrator {
         prev
     }
 
-    /// 当前是否允许文件/数据投放区响应（仅 `None` 或 `DataDrag` 为真，工作区拖拽期间强制静默）。
+    /// 当前是否允许文件/数据投放区响应（仅 `None` 或 `DataDrag` 为真，工作区拖拽与框选期间强制静默）。
     #[must_use]
     pub const fn allows_file_drop_zone(&self) -> bool {
         matches!(
@@ -205,10 +248,19 @@ impl DragSessionArbitrator {
         )
     }
 
-    /// 当前是否允许工作区停靠与分屏预览（`DataDrag` 期间强制屏蔽）。
+    /// 当前是否允许工作区停靠与分屏预览（`DataDrag` 与 `MarqueeSelect` 期间强制屏蔽）。
     #[must_use]
     pub const fn allows_workspace_docking(&self) -> bool {
-        !matches!(self.active, ActiveDragKind::DataDrag { .. })
+        !matches!(
+            self.active,
+            ActiveDragKind::DataDrag { .. } | ActiveDragKind::MarqueeSelect { .. }
+        )
+    }
+
+    /// 当前是否允许中键自动滚动（`MarqueeSelect` 期间严格互斥禁止）。
+    #[must_use]
+    pub const fn allows_middle_auto_scroll(&self) -> bool {
+        !matches!(self.active, ActiveDragKind::MarqueeSelect { .. })
     }
 }
 
@@ -1404,6 +1456,48 @@ mod tests {
         assert_eq!(arb.try_begin(win_drag), Ok(()));
         assert!(!arb.allows_file_drop_zone());
         assert!(arb.allows_workspace_docking());
+        assert!(arb.allows_middle_auto_scroll());
+    }
+
+    #[test]
+    fn arbitrator_marquee_select_blocks_drop_zone_docking_and_middle_autoscroll() {
+        let mut arb = DragSessionArbitrator::new();
+        assert!(arb.allows_file_drop_zone());
+        assert!(arb.allows_workspace_docking());
+        assert!(arb.allows_middle_auto_scroll());
+
+        assert!(arb.begin_marquee_select(WindowId::new(1), 42).is_ok());
+        assert_eq!(
+            arb.active(),
+            ActiveDragKind::MarqueeSelect {
+                window_id: WindowId::new(1),
+                region_id: 42,
+            }
+        );
+        assert!(arb.active().is_marquee_select());
+        assert!(!arb.allows_file_drop_zone());
+        assert!(!arb.allows_workspace_docking());
+        assert!(!arb.allows_middle_auto_scroll());
+
+        let conflict = arb
+            .try_begin(ActiveDragKind::DataDrag {
+                source_window: None,
+                is_external: true,
+            })
+            .unwrap_err();
+        assert!(conflict.active.is_marquee_select());
+
+        assert!(!arb.finish_marquee_select(WindowId::new(1), 99));
+        assert!(arb.finish_marquee_select(WindowId::new(1), 42));
+        assert_eq!(arb.active(), ActiveDragKind::None);
+        assert!(arb.allows_file_drop_zone());
+        assert!(arb.allows_workspace_docking());
+        assert!(arb.allows_middle_auto_scroll());
+
+        assert!(arb.begin_marquee_select(WindowId::new(2), 7).is_ok());
+        assert!(arb.cancel_marquee_select());
+        assert_eq!(arb.active(), ActiveDragKind::None);
+        assert!(!arb.cancel_marquee_select());
     }
 
     #[test]

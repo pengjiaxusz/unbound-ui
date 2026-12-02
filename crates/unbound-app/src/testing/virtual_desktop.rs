@@ -1588,6 +1588,7 @@ impl<A: Application> VirtualDesktopHarness<A> {
             ActiveDragKind::TabDrag { .. } => Some("tab".to_owned()),
             ActiveDragKind::WindowDrag { .. } => Some("window".to_owned()),
             ActiveDragKind::SplitResizeDrag { .. } => Some("splitter".to_owned()),
+            ActiveDragKind::MarqueeSelect { .. } => Some("marquee".to_owned()),
             ActiveDragKind::None => {
                 let is_dragging = self
                     .coordinator

@@ -7,6 +7,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphQuad, PinyinMatcher};
 use unbound_theme::Token;
 
+use crate::marquee::{rects_strictly_intersect, MarqueeMode, MarqueeSession};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::scroll::{emit_scrollbar, ScrollBarDesc, ScrollPointerEvent};
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -93,7 +94,8 @@ pub struct GenericDataTableState {
     scrollbar_hovered: bool,
     scrollbar_drag: Option<(f32, f32)>,
     column_drag: Option<(usize, f32, f32)>,
-    marquee: Option<(Vec2, Vec2)>,
+    marquee_session: MarqueeSession,
+    marquee_baseline_selection: Option<Vec<usize>>,
 }
 
 impl GenericDataTableState {
@@ -225,15 +227,178 @@ impl GenericDataTableState {
         self.scroll_offset_y = self.scroll_offset_y.clamp(0.0, max_scroll);
     }
 
-    /// 当前框选矩形（若有）。
+    /// 将视口坐标转换为数据区内容坐标（考虑垂直滚动偏移 `scroll_offset_y`）。
+    #[inline]
+    fn to_content_point(&self, desc: &GenericDataTableDesc, viewport_pos: Vec2) -> Vec2 {
+        let body = desc.body_rect();
+        Vec2::new(
+            viewport_pos.x - body.origin.x,
+            viewport_pos.y - body.origin.y + self.scroll_offset_y,
+        )
+    }
+
+    /// 只读访问底层内容坐标框选会话状态机。
+    #[must_use]
+    pub const fn marquee_session(&self) -> &MarqueeSession {
+        &self.marquee_session
+    }
+
+    /// 当前是否处于活跃框选态（已跨越起拖死区）。
+    #[must_use]
+    pub const fn is_marquee_active(&self) -> bool {
+        self.marquee_session.is_active()
+    }
+
+    /// 当前是否处于框选待激活态（已按下但未跨越起拖死区）。
+    #[must_use]
+    pub const fn is_marquee_pending(&self) -> bool {
+        self.marquee_session.is_pending()
+    }
+
+    /// 当前框选在内容坐标系中的规范化矩形（非活跃态返回 `None`）。
+    #[must_use]
+    pub fn marquee_content_rect(&self) -> Option<Rect> {
+        self.marquee_session.content_rect()
+    }
+
+    /// 当前框选在内容坐标系中的规范化矩形（[`Self::marquee_content_rect`] 兼容别名）。
     #[must_use]
     pub fn marquee_rect(&self) -> Option<Rect> {
-        let (a, b) = self.marquee?;
-        let min_x = a.x.min(b.x);
-        let min_y = a.y.min(b.y);
-        let max_x = a.x.max(b.x);
-        let max_y = a.y.max(b.y);
-        Some(Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
+        self.marquee_session.content_rect()
+    }
+
+    /// 将当前活跃框选投影到数据区视口坐标系并严格裁剪在 `desc.body_rect()` 内。
+    #[must_use]
+    pub fn marquee_viewport_rect(&self, desc: &GenericDataTableDesc) -> Option<Rect> {
+        self.marquee_session
+            .viewport_rect(desc.body_rect(), Vec2::new(0.0, self.scroll_offset_y))
+    }
+
+    /// 显式开启一次框选会话（记录起拖基线选集快照与内容坐标锚点，供空白区或显式框选入口调用）。
+    pub fn begin_marquee(
+        &mut self,
+        desc: &GenericDataTableDesc,
+        viewport_pos: Vec2,
+        mode: MarqueeMode,
+    ) {
+        self.marquee_baseline_selection = Some(self.selected_rows.clone());
+        let content_pos = self.to_content_point(desc, viewport_pos);
+        self.marquee_session
+            .begin_pending(viewport_pos, content_pos, mode);
+    }
+
+    /// 取消当前框选会话并无损回滚至起拖前的基线选集；若选中行集合发生恢复变化则返回事件。
+    pub fn cancel_marquee(&mut self) -> Option<DataTableEvent> {
+        let was_in_marquee = !self.marquee_session.is_idle();
+        self.marquee_session.cancel();
+        let baseline = self.marquee_baseline_selection.take();
+        if let Some(prev) = baseline {
+            if prev != self.selected_rows {
+                self.selected_rows = prev;
+                return Some(DataTableEvent::SelectionChanged {
+                    selected_rows: self.selected_rows.clone(),
+                });
+            }
+        }
+        let _ = was_in_marquee;
+        None
+    }
+
+    /// 按当前活跃框选的内容坐标矩形、模式与起拖基线快照重算选中行集合。
+    fn recompute_marquee_selection(
+        &mut self,
+        desc: &GenericDataTableDesc,
+        visible_len: usize,
+    ) -> Option<DataTableEvent> {
+        let mrect = self.marquee_session.content_rect()?;
+        let mode = self.marquee_session.mode().unwrap_or(MarqueeMode::Replace);
+        let body = desc.body_rect();
+        let row_h = desc.row_height.max(1.0);
+        let mut hit_rows = Vec::new();
+        if visible_len > 0 && body.size.x > 0.0 && mrect.size.x > 0.0 && mrect.size.y > 0.0 {
+            let first = (mrect.origin.y.max(0.0) / row_h).floor() as usize;
+            let last = ((mrect.max().y.max(0.0) / row_h).ceil() as usize).min(visible_len);
+            for row_idx in first.min(visible_len)..last {
+                let row_rect = Rect::new(0.0, row_idx as f32 * row_h, body.size.x, row_h);
+                if rects_strictly_intersect(mrect, row_rect) {
+                    hit_rows.push(row_idx);
+                }
+            }
+        }
+
+        let baseline = self.marquee_baseline_selection.as_deref().unwrap_or(&[]);
+        let next_sel: Vec<usize> = match mode {
+            MarqueeMode::Replace => hit_rows,
+            MarqueeMode::Add => {
+                let mut merged = baseline.to_vec();
+                for idx in hit_rows {
+                    if !merged.contains(&idx) {
+                        merged.push(idx);
+                    }
+                }
+                merged.sort_unstable();
+                merged
+            }
+            MarqueeMode::Toggle => {
+                let mut toggled = baseline.to_vec();
+                for idx in hit_rows {
+                    if let Some(pos) = toggled.iter().position(|&r| r == idx) {
+                        toggled.remove(pos);
+                    } else {
+                        toggled.push(idx);
+                    }
+                }
+                toggled.sort_unstable();
+                toggled
+            }
+            MarqueeMode::Subtract => baseline
+                .iter()
+                .copied()
+                .filter(|idx| !hit_rows.contains(idx))
+                .collect(),
+        };
+
+        if next_sel != self.selected_rows {
+            self.selected_rows = next_sel;
+            Some(DataTableEvent::SelectionChanged {
+                selected_rows: self.selected_rows.clone(),
+            })
+        } else {
+            None
+        }
+    }
+
+    /// 指针静止时实时更新框选修饰键模式并刷新预览选集。
+    pub fn update_marquee_modifiers(
+        &mut self,
+        desc: &GenericDataTableDesc,
+        alt: bool,
+        ctrl: bool,
+        shift: bool,
+    ) -> Option<DataTableEvent> {
+        let mode = MarqueeMode::from_modifiers(alt, ctrl, shift);
+        if self.marquee_session.update_modifiers(mode) && self.marquee_session.is_active() {
+            let visible_len = self.resolve_visible_indices(&desc.rows).len();
+            return self.recompute_marquee_selection(desc, visible_len);
+        }
+        None
+    }
+
+    /// 在滚动偏移更新后（如边缘自动滚动）同步框选终点内容坐标并重算选集。
+    pub fn sync_marquee_after_scroll(
+        &mut self,
+        desc: &GenericDataTableDesc,
+        pointer_viewport: Vec2,
+    ) -> Option<DataTableEvent> {
+        if !self.marquee_session.is_active() {
+            return None;
+        }
+        let content_pos = self.to_content_point(desc, pointer_viewport);
+        if self.marquee_session.update_content_point(content_pos) {
+            let visible_len = self.resolve_visible_indices(&desc.rows).len();
+            return self.recompute_marquee_selection(desc, visible_len);
+        }
+        None
     }
 
     /// 处理指针按下：支持表头列分隔线拖拽、表头点击排序、Ctrl/Shift 行多选与空白区框选。
@@ -241,6 +406,20 @@ impl GenericDataTableState {
         &mut self,
         desc: &mut GenericDataTableDesc,
         pos: Vec2,
+        ctrl: bool,
+        shift: bool,
+    ) -> Option<DataTableEvent> {
+        self.handle_pointer_press_with_modifiers(desc, pos, false, ctrl, shift)
+    }
+
+    /// 处理带完整修饰键（`Alt` / `Ctrl` / `Shift`）的指针按下。
+    ///
+    /// 普通左键点中数据行时仅选中该行、绝不误启框选；仅在数据区空白处按下时进入框选待激活态。
+    pub fn handle_pointer_press_with_modifiers(
+        &mut self,
+        desc: &mut GenericDataTableDesc,
+        pos: Vec2,
+        alt: bool,
         ctrl: bool,
         shift: bool,
     ) -> Option<DataTableEvent> {
@@ -265,6 +444,8 @@ impl GenericDataTableState {
             return None;
         }
         if let Some(row_idx) = desc.hit_test_row(self, pos, visible_len) {
+            self.marquee_session.cancel();
+            self.marquee_baseline_selection = None;
             if shift {
                 let anchor = self.selection_anchor.unwrap_or(row_idx);
                 let (lo, hi) = if anchor <= row_idx {
@@ -287,29 +468,46 @@ impl GenericDataTableState {
                 self.selected_rows = vec![row_idx];
                 self.focused_row = Some(row_idx);
                 self.selection_anchor = Some(row_idx);
-                self.marquee = Some((pos, pos));
             }
             return Some(DataTableEvent::SelectionChanged {
                 selected_rows: self.selected_rows.clone(),
             });
         }
         if desc.body_rect().contains_point(pos) {
-            self.marquee = Some((pos, pos));
-            if !ctrl && !shift && !self.selected_rows.is_empty() {
-                self.selected_rows.clear();
-                return Some(DataTableEvent::SelectionChanged {
-                    selected_rows: Vec::new(),
-                });
-            }
+            let mode = MarqueeMode::from_modifiers(alt, ctrl, shift);
+            self.begin_marquee(desc, pos, mode);
         }
         None
     }
 
-    /// 处理指针移动：更新列宽拖拽、滚动条拖拽或框选多行范围。
+    /// 处理指针移动：更新列宽拖拽、滚动条拖拽或框选多行范围（沿用当前框选会话模式）。
     pub fn handle_pointer_move(
         &mut self,
         desc: &mut GenericDataTableDesc,
         pos: Vec2,
+    ) -> Option<DataTableEvent> {
+        let mode = self.marquee_session.mode().unwrap_or(MarqueeMode::Replace);
+        self.handle_pointer_move_with_mode(desc, pos, mode)
+    }
+
+    /// 处理带实时修饰键（`Alt` / `Ctrl` / `Shift`）的指针移动。
+    pub fn handle_pointer_move_with_modifiers(
+        &mut self,
+        desc: &mut GenericDataTableDesc,
+        pos: Vec2,
+        alt: bool,
+        ctrl: bool,
+        shift: bool,
+    ) -> Option<DataTableEvent> {
+        let mode = MarqueeMode::from_modifiers(alt, ctrl, shift);
+        self.handle_pointer_move_with_mode(desc, pos, mode)
+    }
+
+    fn handle_pointer_move_with_mode(
+        &mut self,
+        desc: &mut GenericDataTableDesc,
+        pos: Vec2,
+        mode: MarqueeMode,
     ) -> Option<DataTableEvent> {
         let visible_len = self.resolve_visible_indices(&desc.rows).len();
         if self.reduce_scrollbar_pointer(desc, visible_len, ScrollPointerEvent::Drag(pos)) {
@@ -324,34 +522,20 @@ impl GenericDataTableState {
                 });
             }
         }
-        if let Some((start, _)) = self.marquee {
-            self.marquee = Some((start, pos));
-            if let Some(mrect) = self.marquee_rect() {
-                if mrect.size.y >= 4.0 || mrect.size.x >= 4.0 {
-                    let body = desc.body_rect();
-                    let rel_top = (mrect.origin.y - body.origin.y + self.scroll_offset_y).max(0.0);
-                    let rel_bot =
-                        (mrect.max().y - body.origin.y + self.scroll_offset_y).max(rel_top);
-                    let first = (rel_top / desc.row_height.max(1.0)).floor() as usize;
-                    let last = (rel_bot / desc.row_height.max(1.0)).floor() as usize;
-                    if visible_len > 0 {
-                        let lo = first.min(visible_len - 1);
-                        let hi = last.min(visible_len - 1);
-                        let next_sel: Vec<usize> = (lo..=hi).collect();
-                        if next_sel != self.selected_rows {
-                            self.selected_rows = next_sel;
-                            return Some(DataTableEvent::SelectionChanged {
-                                selected_rows: self.selected_rows.clone(),
-                            });
-                        }
-                    }
-                }
+        if !self.marquee_session.is_idle() {
+            let content_pos = self.to_content_point(desc, pos);
+            if self.marquee_session.update_pointer(pos, content_pos, mode)
+                && self.marquee_session.is_active()
+            {
+                return self.recompute_marquee_selection(desc, visible_len);
             }
         }
         None
     }
 
-    /// 处理指针释放：结束列宽拖拽、滚动条拖拽或框选会话。
+    /// 处理指针释放：结束列宽拖拽、滚动条拖拽或提交框选会话。
+    ///
+    /// 若在空白区按下后未跨越起拖死区且处于 `Replace` 模式，则清空当前选集。
     pub fn handle_pointer_release(
         &mut self,
         desc: &GenericDataTableDesc,
@@ -359,7 +543,16 @@ impl GenericDataTableState {
         let visible_len = self.resolve_visible_indices(&desc.rows).len();
         self.reduce_scrollbar_pointer(desc, visible_len, ScrollPointerEvent::Release);
         self.column_drag = None;
-        self.marquee = None;
+        let was_pending_replace = self.marquee_session.is_pending()
+            && self.marquee_session.mode() == Some(MarqueeMode::Replace);
+        let _ = self.marquee_session.commit();
+        self.marquee_baseline_selection = None;
+        if was_pending_replace && !self.selected_rows.is_empty() {
+            self.selected_rows.clear();
+            return Some(DataTableEvent::SelectionChanged {
+                selected_rows: Vec::new(),
+            });
+        }
         None
     }
 
@@ -768,8 +961,8 @@ pub fn emit_generic_data_table(
         control.focused && !control.disabled,
     ));
 
-    // 框选拖拽时叠加半透明选框高亮矩形。
-    if let Some(mrect) = state.marquee_rect() {
+    // 框选拖拽时将内容坐标选区投影并裁剪至数据区视口后叠加绘制。
+    if let Some(mrect) = state.marquee_viewport_rect(desc) {
         if mrect.size.x > 1.0 && mrect.size.y > 1.0 {
             primitives.push(outlined(
                 mrect,
@@ -985,5 +1178,117 @@ mod tests {
         state.handle_key(&desc, DataTableKey::End, false, false);
         assert_eq!(state.focused_row, Some(9999));
         assert!(state.scroll_offset_y > 0.0);
+    }
+
+    #[test]
+    fn generic_data_table_row_click_does_not_start_marquee_and_blank_marquee_tracks_scroll_modifiers_and_cancel(
+    ) {
+        let cols = vec![
+            DataColumnSpec::new("id", "ID", 100.0),
+            DataColumnSpec::new("name", "Name", 200.0),
+        ];
+        // 3 行数据（96px），表体高 299px，下方留有充足空白区。
+        let rows: Vec<Vec<String>> = (0..3)
+            .map(|i| vec![format!("{i}"), format!("Row {i}")])
+            .collect();
+        let mut desc =
+            GenericDataTableDesc::new(Rect::new(0.0, 0.0, 400.0, 360.0), cols, 10).with_rows(rows);
+        let mut state = GenericDataTableState::new();
+        let body = desc.body_rect();
+
+        // 1. 普通左键点中第 0 行后移动：只选中第 0 行，绝不误启框选。
+        let row0_pos = Vec2::new(body.origin.x + 20.0, body.origin.y + 16.0);
+        assert_eq!(
+            state.handle_pointer_press(&mut desc, row0_pos, false, false),
+            Some(DataTableEvent::SelectionChanged {
+                selected_rows: vec![0],
+            })
+        );
+        assert!(!state.is_marquee_pending());
+        assert!(!state.is_marquee_active());
+        assert_eq!(
+            state.handle_pointer_move(
+                &mut desc,
+                Vec2::new(body.origin.x + 80.0, body.origin.y + 80.0)
+            ),
+            None
+        );
+        assert!(!state.is_marquee_active());
+        assert_eq!(state.selected_rows, vec![0]);
+        state.handle_pointer_release(&desc);
+
+        // 2. 空白区按下 + Shift(Add) 框选第 1、2 行 -> 保留基线 [0]，合并为 [0, 1, 2]。
+        let blank_pos = Vec2::new(body.origin.x + 20.0, body.origin.y + 140.0);
+        state.handle_pointer_press_with_modifiers(&mut desc, blank_pos, false, false, true);
+        assert!(state.is_marquee_pending());
+        let drag_to_row1 = Vec2::new(body.origin.x + 120.0, body.origin.y + 40.0);
+        assert_eq!(
+            state.handle_pointer_move_with_modifiers(&mut desc, drag_to_row1, false, false, true),
+            Some(DataTableEvent::SelectionChanged {
+                selected_rows: vec![0, 1, 2],
+            })
+        );
+        assert!(state.is_marquee_active());
+
+        // 3. 指针静止时切为 Alt(Subtract) 模式 -> 基线 [0] 不受 [1, 2] 影响，结果回落至 [0]。
+        assert_eq!(
+            state.update_marquee_modifiers(&desc, true, false, false),
+            Some(DataTableEvent::SelectionChanged {
+                selected_rows: vec![0],
+            })
+        );
+
+        // 4. 切为 Ctrl(Toggle) 并覆盖第 0..=2 行 -> 基线 [0] 反选后为 [1, 2]。
+        assert_eq!(
+            state.handle_pointer_move_with_modifiers(
+                &mut desc,
+                Vec2::new(body.origin.x + 120.0, body.origin.y + 10.0),
+                false,
+                true,
+                false,
+            ),
+            Some(DataTableEvent::SelectionChanged {
+                selected_rows: vec![1, 2],
+            })
+        );
+
+        // 5. cancel_marquee() 无损回滚至起拖基线 [0]。
+        assert_eq!(
+            state.cancel_marquee(),
+            Some(DataTableEvent::SelectionChanged {
+                selected_rows: vec![0],
+            })
+        );
+        assert_eq!(state.selected_rows, vec![0]);
+        assert!(!state.is_marquee_active());
+        assert!(!state.is_marquee_pending());
+
+        // 6. 显式框选 + 滚动期间锚点采用内容坐标，滚动后视口投影随 scroll_offset_y 同步上移不漂移。
+        let tall_rows: Vec<Vec<String>> = (0..30)
+            .map(|i| vec![format!("{i}"), format!("Row {i}")])
+            .collect();
+        let tall_desc =
+            GenericDataTableDesc::new(Rect::new(0.0, 0.0, 400.0, 360.0), desc.columns.clone(), 10)
+                .with_rows(tall_rows);
+        let anchor_vp = Vec2::new(body.origin.x + 10.0, body.origin.y + 80.0);
+        state.begin_marquee(&tall_desc, anchor_vp, MarqueeMode::Replace);
+        let drag_vp = Vec2::new(body.origin.x + 100.0, body.origin.y + 120.0);
+        let mut tall_desc_mut = tall_desc.clone();
+        let _ = state.handle_pointer_move(&mut tall_desc_mut, drag_vp);
+        let before_content = state.marquee_content_rect().expect("active content rect");
+        let before_vp = state
+            .marquee_viewport_rect(&tall_desc)
+            .expect("active vp rect");
+        state.scroll_by(&tall_desc, 64.0, 30);
+        let _ = state.sync_marquee_after_scroll(&tall_desc, drag_vp);
+        let after_content = state
+            .marquee_content_rect()
+            .expect("content rect after scroll");
+        let after_vp = state
+            .marquee_viewport_rect(&tall_desc)
+            .expect("vp rect after scroll");
+        assert!((after_content.origin.y - before_content.origin.y).abs() < 1e-3);
+        assert!(after_content.max().y > before_content.max().y + 60.0);
+        assert!((after_vp.origin.y - (before_vp.origin.y - 64.0)).abs() < 1e-3);
     }
 }
