@@ -9969,9 +9969,10 @@ impl<A: Application> AppRuntime<A> {
                 .iter()
                 .rev()
                 .find(|area| area.id == session.scroll_key)
-                .copied();
+                .cloned();
             let mut keep_active = false;
             if let Some(area) = found {
+                self.scroll_persistence.cancel_on_user_interrupt(area.id);
                 let desc = area.to_scroll_view_desc();
                 let axes = unbound_widgets::AutoScrollAxes::from_desc(&desc);
                 if area.auto_scroll && axes.any() && !self.auto_scroll_disabled.contains(&area.id) {
@@ -10019,7 +10020,7 @@ impl<A: Application> AppRuntime<A> {
                     .iter()
                     .rev()
                     .find(|a| a.id == lease.scroll_area_id)
-                    .copied()
+                    .cloned()
                 {
                     let desc = area.to_scroll_view_desc();
                     let area_axes = unbound_widgets::EdgeScrollAxes::from_desc(&desc);
@@ -10770,7 +10771,7 @@ impl<A: Application> AppRuntime<A> {
             .iter()
             .rev()
             .find(|a| a.id == lease.scroll_area_id)
-            .copied()
+            .cloned()
         else {
             return false;
         };
