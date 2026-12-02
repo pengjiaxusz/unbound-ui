@@ -4461,10 +4461,15 @@ impl<'a> ViewBuilder<'a> {
         let option_count = desc.options.len();
         let node = self.select(raw_key, desc);
         let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
-        for idx in 0..option_count {
-            let opt_key = select_option_key(effective_key, idx);
-            self.bind_action(opt_key, action_fn(idx));
-        }
+        // `effective_key` 已包含当前 `KeyScope` 加盐，且 `render_open_select_popups`
+        // 在根作用域下以 `select_option_key(effective_key, idx)` 挂载选项按钮；
+        // 因此需在根作用域下绑定 Action，避免 `bind_action` 再次叠加当前 `key_scope`。
+        self.unscoped(|ui| {
+            for idx in 0..option_count {
+                let opt_key = select_option_key(effective_key, idx);
+                ui.bind_action(opt_key, action_fn(idx));
+            }
+        });
         node
     }
 
@@ -11339,22 +11344,14 @@ impl<A: Application> AppRuntime<A> {
                                 opacity: ext.opacity.clamp(0.0, 1.0),
                                 z: entry.z_base.saturating_add(ext.z),
                             };
-                            let (out, local_tf) = unbound_widgets::emit_tiled_image(&tiled_desc);
-                            if let Some(affine) = local_tf {
-                                self.collector
-                                    .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
-                            }
                             let prim_start = self.collector.primitives.len();
-                            self.collector.push(entry.key, out);
+                            self.collector.push_tiled_image(entry.key, &tiled_desc);
                             if !ext.blur.is_passthrough() {
                                 if let Some((src_slot, _, _)) = resolved_slot {
                                     for idx in prim_start..self.collector.primitives.len() {
                                         self.last_blur_primitive_targets.push((idx, src_slot));
                                     }
                                 }
-                            }
-                            if local_tf.is_some() {
-                                self.collector.pop_transform();
                             }
                             continue;
                         }
@@ -11554,20 +11551,12 @@ impl<A: Application> AppRuntime<A> {
                                 opacity: alpha,
                                 z,
                             };
-                            let (out, local_tf) = unbound_widgets::emit_tiled_image(&tiled_desc);
-                            if let Some(affine) = local_tf {
-                                self.collector
-                                    .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
-                            }
                             let prim_start = self.collector.primitives.len();
-                            self.collector.push(entry.key, out);
+                            self.collector.push_tiled_image(entry.key, &tiled_desc);
                             if !desc.blur.is_passthrough() {
                                 for idx in prim_start..self.collector.primitives.len() {
                                     self.last_blur_primitive_targets.push((idx, slot));
                                 }
-                            }
-                            if local_tf.is_some() {
-                                self.collector.pop_transform();
                             }
                             continue;
                         }
@@ -14161,10 +14150,6 @@ impl<A: Application> AppRuntime<A> {
                 button,
                 click_count,
             } if !matches!(*button, PointerButton::Back | PointerButton::Forward) => {
-                if self.handle_select_option_click(*target_key) {
-                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                    widget_consumed = true;
-                }
                 if self.focus.order().contains(target_key)
                     && self.focus.focus(*target_key, FocusCause::Pointer)
                 {
@@ -19070,7 +19055,288 @@ mod tests {
         );
         assert!(!rt.app().scroll_changes.is_empty());
 
-        let _ = rt.pointer_up(Vec2::new(press_pos.x, press_pos.y + 80.0), PointerButton::Left);
+        let _ = rt.pointer_up(
+            Vec2::new(press_pos.x, press_pos.y + 80.0),
+            PointerButton::Left,
+        );
         assert!(!rt.context().is_scrollbar_dragging(SCROLL_KEY));
+    }
+
+    #[test]
+    fn select_action_cross_frame_click_commits_and_syncs_controlled_selection() {
+        const SELECT_KEY: u64 = 0x5701_0001;
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        enum PickAction {
+            Choose(usize),
+        }
+
+        struct SelectActionApp {
+            received: Vec<usize>,
+        }
+
+        impl Application for SelectActionApp {
+            type State = usize;
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                0
+            }
+            fn reduce(
+                &mut self,
+                state: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if matches!(event, AppEvent::Click { .. }) {
+                    if let Some(PickAction::Choose(idx)) = event.action::<PickAction>(ctx) {
+                        self.received.push(idx);
+                        *state = idx;
+                        return EventOutcome::new(DirtyFlags::ALL);
+                    }
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x5701_0000,
+                    RawNodeDesc::container()
+                        .column()
+                        .size(400.0, 300.0)
+                        .padding(unbound_abi::Edges::all(24.0)),
+                    |ui| {
+                        let desc = unbound_widgets::SelectDesc::new(
+                            Rect::new(0.0, 0.0, 180.0, 32.0),
+                            vec!["Alpha".to_string(), "Beta".to_string(), "Gamma".to_string()],
+                        )
+                        .selected(*state);
+                        ui.select_action(SELECT_KEY, desc, PickAction::Choose);
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            SelectActionApp {
+                received: Vec::new(),
+            },
+            Vec2::new(400.0, 300.0),
+        );
+        let _ = rt.frame(0.0);
+
+        // 1. 点击触发器展开下拉浮层。
+        let trigger_rect = rt.widget_rect(SELECT_KEY).expect("select trigger rect");
+        let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+        let _ = rt.frame(0.016);
+        let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+        let _ = rt.frame(0.032);
+        assert_eq!(rt.active_select_popups.len(), 1);
+
+        // 2. 真实跨帧点击第 3 项（索引 2）：pointer_down -> frame -> pointer_up -> frame。
+        let popup_bounds = rt.active_select_popups[0].bounds;
+        let row_h = unbound_widgets::select::SELECT_ROW_HEIGHT;
+        let opt2_pos = Vec2::new(
+            popup_bounds.origin.x + popup_bounds.width() * 0.5,
+            popup_bounds.origin.y + row_h * 2.5,
+        );
+        let _ = rt.pointer_down(opt2_pos, PointerButton::Left);
+        let _ = rt.frame(0.048);
+        assert_eq!(
+            rt.active_select_popups.len(),
+            1,
+            "pointer_down 不应提前销毁下拉浮层"
+        );
+        let _ = rt.pointer_up(opt2_pos, PointerButton::Left);
+        let _ = rt.frame(0.064);
+
+        assert_eq!(rt.app().received, vec![2]);
+        assert_eq!(*rt.state(), 2);
+        assert_eq!(rt.context().select_index(SELECT_KEY), Some(2));
+        assert!(
+            rt.active_select_popups.is_empty(),
+            "Click 提交选项后应关闭下拉浮层"
+        );
+
+        // 3. 再次展开后点击外部空白区域应关闭浮层且不触发选项 Action。
+        let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+        let _ = rt.frame(0.080);
+        let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+        let _ = rt.frame(0.096);
+        assert_eq!(rt.active_select_popups.len(), 1);
+        let _ = rt.pointer_down(Vec2::new(380.0, 280.0), PointerButton::Left);
+        let _ = rt.frame(0.112);
+        assert!(rt.active_select_popups.is_empty());
+        assert_eq!(rt.app().received, vec![2]);
+    }
+
+    #[test]
+    fn select_action_inside_non_root_scope_dispatches_action_without_double_salting() {
+        const SELECT_KEY: u64 = 0x5702_0001;
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        enum ScopedPick {
+            Item(usize),
+        }
+
+        struct ScopedSelectApp {
+            received: Vec<usize>,
+        }
+
+        impl Application for ScopedSelectApp {
+            type State = usize;
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                0
+            }
+            fn reduce(
+                &mut self,
+                state: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if matches!(event, AppEvent::Click { .. }) {
+                    if let Some(ScopedPick::Item(idx)) = event.action::<ScopedPick>(ctx) {
+                        self.received.push(idx);
+                        *state = idx;
+                        return EventOutcome::new(DirtyFlags::ALL);
+                    }
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x5702_0000,
+                    RawNodeDesc::container()
+                        .column()
+                        .size(400.0, 300.0)
+                        .padding(unbound_abi::Edges::all(24.0)),
+                    |ui| {
+                        ui.scope("nested_panel", |ui| {
+                            let desc = unbound_widgets::SelectDesc::new(
+                                Rect::new(0.0, 0.0, 180.0, 32.0),
+                                vec!["One".to_string(), "Two".to_string(), "Three".to_string()],
+                            )
+                            .selected(*state);
+                            ui.select_action(SELECT_KEY, desc, ScopedPick::Item);
+                        });
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            ScopedSelectApp {
+                received: Vec::new(),
+            },
+            Vec2::new(400.0, 300.0),
+        );
+        let _ = rt.frame(0.0);
+
+        let scoped_select_key = KeyScope::root().scope("nested_panel").key(SELECT_KEY);
+        let trigger_rect = rt
+            .widget_rect(scoped_select_key)
+            .expect("scoped select trigger rect");
+        let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+        let _ = rt.frame(0.016);
+        let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+        let _ = rt.frame(0.032);
+        assert_eq!(rt.active_select_popups.len(), 1);
+        assert_eq!(rt.active_select_popups[0].select_key, scoped_select_key);
+
+        let popup_bounds = rt.active_select_popups[0].bounds;
+        let row_h = unbound_widgets::select::SELECT_ROW_HEIGHT;
+        let opt1_pos = Vec2::new(
+            popup_bounds.origin.x + popup_bounds.width() * 0.5,
+            popup_bounds.origin.y + row_h * 1.5,
+        );
+        let _ = rt.pointer_down(opt1_pos, PointerButton::Left);
+        let _ = rt.frame(0.048);
+        let _ = rt.pointer_up(opt1_pos, PointerButton::Left);
+        let _ = rt.frame(0.064);
+
+        assert_eq!(rt.app().received, vec![1]);
+        assert_eq!(*rt.state(), 1);
+        assert_eq!(rt.context().select_index(scoped_select_key), Some(1));
+        assert!(rt.active_select_popups.is_empty());
+    }
+
+    #[test]
+    fn external_texture_tiling_rotated_eccentric_preserves_screen_viewport_clip() {
+        use core::f32::consts::FRAC_PI_4;
+        const CONTAINER_KEY: u64 = 0x5703_0001;
+        const TILED_KEY: u64 = 0x5703_0002;
+
+        struct RotatedTilingApp {
+            handle: ExternalTextureHandle,
+        }
+
+        impl Application for RotatedTilingApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    CONTAINER_KEY,
+                    RawNodeDesc::container()
+                        .absolute()
+                        .bounds(50.0, 30.0, 400.0, 240.0),
+                    |ui| {
+                        ui.image_external_with(
+                            TILED_KEY,
+                            ExternalTextureDesc::sharp(
+                                self.handle,
+                                Vec2::new(400.0, 240.0),
+                                unbound_widgets::ObjectFit::Fill,
+                            )
+                            .with_tiling_mode(unbound_widgets::TilingMode::FourWay)
+                            .with_address_mode(unbound_gpu::TextureAddressMode::Repeat)
+                            .with_rotation(FRAC_PI_4)
+                            .with_tile_rect(Rect::new(280.0, 150.0, 80.0, 60.0))
+                            .with_tiling_viewport(Rect::new(0.0, 0.0, 400.0, 240.0)),
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            RotatedTilingApp {
+                handle: ExternalTextureHandle(0),
+            },
+            Vec2::new(640.0, 480.0),
+        );
+        let handle =
+            rt.asset_hub_mut()
+                .upload_external_rgba8(64, 64, false, vec![255; 64 * 64 * 4]);
+        rt.asset_hub_mut()
+            .commit_external_texture_slot(handle, Ok(49));
+        rt.application_mut().handle = handle;
+        let _ = rt.frame(0.0);
+
+        let image_prims: Vec<&GpuPrimitiveInstance> = rt
+            .scene()
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 49)
+            .collect();
+        assert!(!image_prims.is_empty(), "expected emitted tiled primitives");
+        let expected = [50.0, 30.0, 450.0, 270.0];
+        for prim in image_prims {
+            assert_ne!(prim.clip_idx, unbound_gpu::CLIP_NONE);
+            let clip = rt.scene().clips[prim.clip_idx as usize];
+            for i in 0..4 {
+                assert!(
+                    (clip.aabb_clip[i] - expected[i]).abs() < 1e-3,
+                    "clip[{i}]={} expected={}",
+                    clip.aabb_clip[i],
+                    expected[i]
+                );
+            }
+            assert_ne!(prim.transform_idx, 0);
+        }
     }
 }
