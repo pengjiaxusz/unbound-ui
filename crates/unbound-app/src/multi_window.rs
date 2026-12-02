@@ -41,11 +41,13 @@ use crate::control_plane::{
     ControlBridgeHandle, ControlPlaneConfig, ControlPlaneGateway, ExtensionCallback, WindowSummary,
 };
 use crate::floating_host::FloatingHost;
+use crate::tray_menu_host::{TrayCustomMenuHost, TrayCustomMenuPresentResult};
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureHandle,
     ExternalTextureOp, ImeUpdate, Modifiers as AppModifiers, ThemeKind, VideoSurfaceOp,
     WindowCommand,
 };
+use unbound_widgets::ContextKey;
 
 pub use unbound_platform::window::{GhostPurpose, WindowLaunchToken};
 
@@ -1493,6 +1495,12 @@ pub struct MultiWindowCoordinator<A: Application> {
     control_handles: FxHashMap<WindowId, ControlBridgeHandle>,
     /// 宿主自定义 `app.*` 扩展处理器。
     control_extension: Option<ExtensionCallback<A>>,
+    /// 自绘 Fluent 托盘上下文菜单宿主状态机。
+    tray_menu_host: TrayCustomMenuHost,
+    /// 当前活跃自绘托盘菜单归属的业务窗口标识（用于反查对应 `ManagedTrayHost`）。
+    tray_menu_owner: Option<WindowId>,
+    /// 自绘托盘菜单窗最近一次指针逻辑坐标。
+    tray_menu_pointer: Vec2,
 }
 
 impl<A: Application> MultiWindowCoordinator<A> {
@@ -1535,6 +1543,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             control_gateway: None,
             control_handles: FxHashMap::default(),
             control_extension: None,
+            tray_menu_host: TrayCustomMenuHost::new(),
+            tray_menu_owner: None,
+            tray_menu_pointer: Vec2::ZERO,
         }
     }
 
@@ -3208,6 +3219,49 @@ impl<A: Application> MultiWindowCoordinator<A> {
         crate::should_exit_windowless(self.visible_window_count(), self.has_live_tray())
     }
 
+    /// 无头推进指定窗口的自定义托盘菜单请求排空与认领仲裁（供 L2 集成测试使用）。
+    ///
+    /// `prepare_ok` 为 `false` 时模拟弹窗/渲染准备失败并验证 0ms 退票回退原生路径。
+    pub fn step_custom_tray_menu_headless(
+        &mut self,
+        id: WindowId,
+        prepare_ok: bool,
+    ) -> Vec<TrayCustomMenuPresentResult> {
+        let Some(ctx) = self.registry.get(id) else {
+            return Vec::new();
+        };
+        let requests = ctx.runtime.drain_custom_menu_requests();
+        let mut results = Vec::with_capacity(requests.len());
+        let host = ctx.runtime.tray_host();
+        for request in requests {
+            let res =
+                self.tray_menu_host
+                    .present_request(&host, request, |_rect, _desc, _theme| {
+                        if prepare_ok {
+                            Ok(())
+                        } else {
+                            Err("headless tray menu surface prepare failed".to_owned())
+                        }
+                    });
+            if matches!(res, TrayCustomMenuPresentResult::PresentedCustom { .. }) {
+                self.tray_menu_owner = Some(id);
+            }
+            results.push(res);
+        }
+        results
+    }
+
+    /// 只读访问多窗口协调器托管的自绘 Fluent 托盘菜单宿主状态机。
+    #[must_use]
+    pub const fn tray_menu_host(&self) -> &TrayCustomMenuHost {
+        &self.tray_menu_host
+    }
+
+    /// 可变访问多窗口协调器托管的自绘 Fluent 托盘菜单宿主状态机。
+    pub fn tray_menu_host_mut(&mut self) -> &mut TrayCustomMenuHost {
+        &mut self.tray_menu_host
+    }
+
     /// 无头派发窗口移动事件至指定窗口，同步几何与非最大化普通矩形。
     pub fn dispatch_window_moved(&mut self, id: WindowId, x: i32, y: i32) {
         if let Some(ctx) = self.registry.get_mut(id) {
@@ -4178,12 +4232,81 @@ impl<A: Application> MultiWindowCoordinator<A> {
         (Flow::Continue, explicit_visible)
     }
 
+    /// 将平台按键映射为自绘托盘菜单支持的 [`ContextKey`]。
+    fn translate_tray_context_key(key: &PlatformKey) -> Option<ContextKey> {
+        match key {
+            PlatformKey::Named(name) => match name.as_str() {
+                "ArrowUp" => Some(ContextKey::Up),
+                "ArrowDown" => Some(ContextKey::Down),
+                "ArrowLeft" => Some(ContextKey::Left),
+                "ArrowRight" => Some(ContextKey::Right),
+                "Enter" => Some(ContextKey::Enter),
+                "Escape" => Some(ContextKey::Escape),
+                _ => None,
+            },
+            PlatformKey::Character(_) | PlatformKey::Other(_) => None,
+        }
+    }
+
+    /// 返回多窗口协调器中是否存在支持自定义菜单的存活托盘实例。
+    fn has_custom_menu_capable_tray(&self) -> bool {
+        self.registry.iter().any(|slot| {
+            slot.context.runtime.has_live_tray() && slot.context.runtime.supports_custom_menu()
+        })
+    }
+
+    /// 排空指定窗口托管托盘的自定义上下文菜单请求并按认领协议同步预热窗或 0ms 退票回退原生。
+    fn drain_custom_tray_menu_requests_live(&mut self, id: WindowId) {
+        let requests = {
+            let Some(ctx) = self.registry.get(id) else {
+                return;
+            };
+            ctx.runtime.drain_custom_menu_requests()
+        };
+        if requests.is_empty() {
+            return;
+        }
+        let prewarmed_win = self.tray_menu_host.prewarmed_window_id();
+        for request in requests {
+            let result = {
+                let Some(ctx) = self.registry.get(id) else {
+                    break;
+                };
+                let host = ctx.runtime.tray_host();
+                self.tray_menu_host
+                    .present_request(&host, request, |_rect, _desc, _theme| {
+                        if prewarmed_win.is_some() {
+                            Ok(())
+                        } else {
+                            Err("prewarmed tray menu window not ready".to_owned())
+                        }
+                    })
+            };
+            if let TrayCustomMenuPresentResult::PresentedCustom { popup_rect } = result {
+                self.tray_menu_owner = Some(id);
+                if let Some(win_id) = prewarmed_win {
+                    self.pending_floating_live_syncs.insert(
+                        win_id,
+                        FloatingLiveSync {
+                            visible: Some(true),
+                            topmost: Some(true),
+                            click_through: Some(false),
+                            outer_rect: Some(popup_rect),
+                            fullscreen: None,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
     /// 排空指定窗口托管托盘事件、上报心跳，并同步 `HideToTray` 唤醒恢复与无托盘防僵尸退出。
     fn drain_tray_and_sync_residency(
         &mut self,
         id: WindowId,
         window: &NativeWindow,
     ) -> (bool, Flow) {
+        self.drain_custom_tray_menu_requests_live(id);
         let (tray_dirty, tray_events) = {
             let Some(ctx) = self.registry.get_mut(id) else {
                 return (false, Flow::Continue);
@@ -4317,6 +4440,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             return;
         }
+        if self.tray_menu_host.is_prewarm_pending() && self.pending_created_configs.is_empty() {
+            let tray_win_id = platform_window_id(window);
+            self.tray_menu_host.bind_prewarmed_window(tray_win_id);
+            return;
+        }
         let req = self
             .pending_created_configs
             .pop_front()
@@ -4360,14 +4488,29 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if window.is_popup() {
             return;
         }
+        if self.tray_menu_host.unbind_prewarmed_window(id) {
+            self.tray_menu_owner = None;
+            return;
+        }
         let _ = self.close_window(id);
     }
 
     fn take_window_request(&mut self) -> Option<WindowConfig> {
-        let req = self.pending_windows.pop_front()?;
-        let config = req.config.clone();
-        self.pending_created_configs.push_back(req);
-        Some(config)
+        if let Some(req) = self.pending_windows.pop_front() {
+            let config = req.config.clone();
+            self.pending_created_configs.push_back(req);
+            return Some(config);
+        }
+        if self.shared_gpu.is_some()
+            && self
+                .tray_menu_host
+                .should_prewarm(self.has_live_tray(), self.has_custom_menu_capable_tray())
+        {
+            let token = WindowLaunchToken::next();
+            self.tray_menu_host.mark_prewarm_requested(token);
+            return Some(TrayCustomMenuHost::prewarm_window_config().with_launch_token(token));
+        }
+        None
     }
 
     fn take_window_close_requests(&mut self) -> Vec<WindowId> {
@@ -4394,6 +4537,76 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         event: PlatformEvent,
     ) -> Flow {
         let id = platform_window_id(window);
+        if self.tray_menu_host.is_prewarmed_window(id) {
+            let scale = self
+                .tray_menu_host
+                .active_scale_factor()
+                .unwrap_or_else(|| (window.scale_factor() as f32).clamp(0.5, 4.0));
+            match event {
+                PlatformEvent::CursorMoved { x, y } => {
+                    let logical = Vec2::new(x as f32 / scale, y as f32 / scale);
+                    self.tray_menu_pointer = logical;
+                    if self.tray_menu_host.handle_pointer_move(logical) {
+                        window.request_redraw();
+                    }
+                }
+                PlatformEvent::MouseInput {
+                    state: ButtonState::Pressed,
+                    button: MouseButton::Left,
+                } => {
+                    if let Some(owner_id) = self.tray_menu_owner {
+                        if let Some(owner_ctx) = self.registry.get(owner_id) {
+                            let host = owner_ctx.runtime.tray_host();
+                            let _ = self
+                                .tray_menu_host
+                                .handle_pointer_click(&host, self.tray_menu_pointer);
+                        }
+                    } else {
+                        self.tray_menu_host.dismiss();
+                    }
+                    if !self.tray_menu_host.is_open() {
+                        window.set_visible(false);
+                    } else {
+                        window.request_redraw();
+                    }
+                }
+                PlatformEvent::KeyInput {
+                    state: ButtonState::Pressed,
+                    key,
+                    ..
+                } => {
+                    if let Some(ck) = Self::translate_tray_context_key(&key) {
+                        if let Some(owner_id) = self.tray_menu_owner {
+                            if let Some(owner_ctx) = self.registry.get(owner_id) {
+                                let host = owner_ctx.runtime.tray_host();
+                                let _ = self.tray_menu_host.handle_key(&host, ck);
+                            }
+                        } else {
+                            self.tray_menu_host.dismiss();
+                        }
+                        if !self.tray_menu_host.is_open() {
+                            window.set_visible(false);
+                        } else {
+                            window.request_redraw();
+                        }
+                    }
+                }
+                PlatformEvent::Focused(false) => {
+                    if self.tray_menu_host.handle_focus_lost() {
+                        window.set_visible(false);
+                    }
+                }
+                PlatformEvent::CloseRequested => {
+                    self.tray_menu_host.dismiss();
+                    window.set_visible(false);
+                }
+                PlatformEvent::RedrawRequested if self.tray_menu_host.is_open() => {
+                    window.request_redraw();
+                }
+                _ => {}
+            }
+            return Flow::Continue;
+        }
         if window.is_popup() || self.resolve_popup_window(window).is_some() {
             let Some((popup_id, owner_id)) = self.resolve_popup_window(window) else {
                 return Flow::Continue;
@@ -4824,6 +5037,18 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Continue;
         }
         let id = platform_window_id(window);
+        if self.tray_menu_host.is_prewarmed_window(id) {
+            if !self.tray_menu_host.is_open() {
+                return Flow::Continue;
+            }
+            if let Some(popup_rect) = self.tray_menu_host.active_popup_rect() {
+                window.set_outer_position(popup_rect.x, popup_rect.y);
+                window.set_inner_size(popup_rect.width, popup_rect.height);
+                window.set_visible(true);
+                window.activate_foreground();
+            }
+            return Flow::Continue;
+        }
         let (_, tray_flow) = self.drain_tray_and_sync_residency(id, window);
         if tray_flow == Flow::Exit {
             return Flow::Exit;

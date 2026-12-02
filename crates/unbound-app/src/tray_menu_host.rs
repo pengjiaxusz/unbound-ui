@@ -1,0 +1,1081 @@
+//! 自绘 Fluent 托盘上下文菜单宿主、声明式菜单树映射、DPI 屏内避让定位与交互状态机。
+
+use unbound_gpu::atlas::{AtlasKind, AtlasUpload};
+use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance};
+use unbound_math::{Rect, Vec2};
+use unbound_platform::{
+    FloatingWindowPolicy, ScreenRect, SurfaceAlpha, TrayCustomMenuRequest, TrayId, TrayMenuAnchor,
+    TrayMenuId, TrayMenuModel, TrayMenuNode, TrayMenuRequestId, TrayThemeMode, WindowConfig,
+    WindowId, WindowLaunchToken, WindowRole,
+};
+use unbound_text::{AtlasTarget, GlyphCache, TextEngine};
+use unbound_theme::typography::font_size;
+use unbound_widgets::context_menu::{ContextClose, ContextKey, ContextMenuState};
+use unbound_widgets::menu::{
+    emit_menu_with_rows, MenuDesc, MenuItem, MenuItemRenderRow, CONTEXT_MENU_ITEM_HEIGHT,
+    MENU_ICON_SIZE, MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT,
+};
+use unbound_widgets::{
+    elide_text_with_measure, AlignX, AlignY, ControlState, ElideMode, PointerPhase, TextCtx,
+};
+
+use crate::tray::ManagedTrayHost;
+
+/// 自绘托盘菜单最小逻辑宽度（dp）。
+const TRAY_MENU_MIN_WIDTH: f32 = 180.0;
+/// 自绘托盘菜单最大逻辑宽度（dp）。
+const TRAY_MENU_MAX_WIDTH: f32 = 360.0;
+/// 菜单面板在图元发射器中的确定性节点键。
+const TRAY_MENU_NODE_KEY: u64 = 0x5452_4159_4D45_4E55;
+/// 菜单锚点虚拟节点键。
+const TRAY_MENU_ANCHOR_KEY: u64 = 0x5452_4159_414E_4348;
+
+/// 最近一次托盘上下文菜单呈现的实际结果。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TrayMenuPresentationOutcome {
+    /// 宿主成功认领并通过自绘 Fluent 菜单呈现。
+    Custom,
+    /// 因退票、认领超时或策略降级，回退至平台原生常规菜单。
+    NativeFallback,
+    /// 主线程心跳停滞，0ms 短路直弹平台原生急救菜单。
+    NativeRescue,
+}
+
+/// 宿主尝试呈现单条 [`TrayCustomMenuRequest`] 的执行结果。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TrayCustomMenuPresentResult {
+    /// 成功认领并打开自绘菜单，返回计算得到的屏幕物理像素弹窗矩形。
+    PresentedCustom {
+        /// 自绘弹窗在虚拟桌面中的物理像素矩形。
+        popup_rect: ScreenRect,
+    },
+    /// 认领时票据已超时或被更新的请求作废，静默放弃且绝不打开自绘窗。
+    SupersededOrTimedOut,
+    /// 弹窗表面或渲染准备失败，已立即退票回退至原生菜单（0ms 回退）。
+    RejectedToNative,
+}
+
+/// 与 [`MenuItem`] 树同构的旁路命令索引节点。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TrayMappedNode {
+    command_id: Option<TrayMenuId>,
+    children: Vec<TrayMappedNode>,
+}
+
+/// 由 [`TrayMenuModel`] 转换得到的控件菜单树及任意层级命令反查表。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrayMappedMenu {
+    items: Vec<MenuItem>,
+    nodes: Vec<TrayMappedNode>,
+}
+
+impl TrayMappedMenu {
+    /// 返回转换后的顶层 [`MenuItem`] 列表。
+    #[must_use]
+    pub fn items(&self) -> &[MenuItem] {
+        &self.items
+    }
+
+    /// 根据当前打开的子菜单路径 `path` 与行索引 `index` 反查对应的 [`TrayMenuId`]。
+    ///
+    /// - 顶层菜单传入 `path = &[]`；
+    /// - 任意层级嵌套子菜单传入从根开始的索引路径 `path` 与当前层级行索引 `index`。
+    #[must_use]
+    pub fn resolve_command_id(&self, path: &[usize], index: usize) -> Option<TrayMenuId> {
+        let mut level: &[TrayMappedNode] = &self.nodes;
+        for &step in path {
+            level = &level.get(step)?.children;
+        }
+        level.get(index)?.command_id
+    }
+
+    /// 估算顶层菜单在给定缩放比下的合理逻辑尺寸（dp）。
+    ///
+    /// 高度严格依据 [`CONTEXT_MENU_ITEM_HEIGHT`]、[`MENU_SEPARATOR_HEIGHT`] 与
+    /// [`MENU_PANEL_PADDING`] 求和；宽度结合标签、快捷键与子菜单箭头估算并钳制在
+    /// `180.0..=360.0` 之间。
+    #[must_use]
+    pub fn measure_logical_size(&self, scale_factor: f32) -> Vec2 {
+        let _ = normalize_scale(scale_factor);
+        measure_items_logical_size(&self.items)
+    }
+}
+
+/// 递归将 [`TrayMenuNode`] 列表映射为 [`MenuItem`] 与命令反查节点列表。
+fn map_nodes(nodes: &[TrayMenuNode]) -> (Vec<MenuItem>, Vec<TrayMappedNode>) {
+    let mut items = Vec::with_capacity(nodes.len());
+    let mut mapped = Vec::with_capacity(nodes.len());
+
+    for node in nodes {
+        match node {
+            TrayMenuNode::Action {
+                id,
+                label,
+                enabled,
+                shortcut_hint,
+                ..
+            } => {
+                let mut item = MenuItem::action(label.clone());
+                if let Some(shortcut) = shortcut_hint {
+                    item = item.with_shortcut(shortcut.clone());
+                }
+                if !enabled {
+                    item = item.disabled();
+                }
+                items.push(item);
+                mapped.push(TrayMappedNode {
+                    command_id: Some(*id),
+                    children: Vec::new(),
+                });
+            }
+            TrayMenuNode::CheckItem {
+                id,
+                label,
+                enabled,
+                checked,
+                shortcut_hint,
+                ..
+            } => {
+                let mut item = MenuItem::action(label.clone()).checked(*checked);
+                if let Some(shortcut) = shortcut_hint {
+                    item = item.with_shortcut(shortcut.clone());
+                }
+                if !enabled {
+                    item = item.disabled();
+                }
+                items.push(item);
+                mapped.push(TrayMappedNode {
+                    command_id: Some(*id),
+                    children: Vec::new(),
+                });
+            }
+            TrayMenuNode::RadioItem {
+                id,
+                label,
+                enabled,
+                checked,
+                shortcut_hint,
+                ..
+            } => {
+                let mut item = MenuItem::action(label.clone())
+                    .checked(*checked)
+                    .selected(*checked);
+                if let Some(shortcut) = shortcut_hint {
+                    item = item.with_shortcut(shortcut.clone());
+                }
+                if !enabled {
+                    item = item.disabled();
+                }
+                items.push(item);
+                mapped.push(TrayMappedNode {
+                    command_id: Some(*id),
+                    children: Vec::new(),
+                });
+            }
+            TrayMenuNode::Submenu {
+                id,
+                label,
+                enabled,
+                children,
+                ..
+            } => {
+                let (child_items, child_nodes) = map_nodes(children);
+                let mut item = MenuItem::action(label.clone()).with_submenu(child_items);
+                if !enabled {
+                    item = item.disabled();
+                }
+                items.push(item);
+                mapped.push(TrayMappedNode {
+                    command_id: Some(*id),
+                    children: child_nodes,
+                });
+            }
+            TrayMenuNode::Separator => {
+                items.push(MenuItem::separator());
+                mapped.push(TrayMappedNode {
+                    command_id: None,
+                    children: Vec::new(),
+                });
+            }
+        }
+    }
+
+    (items, mapped)
+}
+
+/// 将声明式 [`TrayMenuModel`] 完整映射为自绘菜单树 [`TrayMappedMenu`]。
+#[must_use]
+pub fn build_tray_menu_tree(model: &TrayMenuModel) -> TrayMappedMenu {
+    let (items, nodes) = map_nodes(&model.items);
+    TrayMappedMenu { items, nodes }
+}
+
+/// 估算单行文本的逻辑像素宽度（ASCII 与宽字符分别加权）。
+fn estimate_text_width(text: &str, ascii_advance: f32, wide_advance: f32) -> f32 {
+    let mut width = 0.0;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            width += ascii_advance;
+        } else {
+            width += wide_advance;
+        }
+    }
+    width
+}
+
+/// 计算给定 [`MenuItem`] 列表对应的逻辑菜单尺寸（dp）。
+fn measure_items_logical_size(items: &[MenuItem]) -> Vec2 {
+    let has_icon_col = items
+        .iter()
+        .any(|item| !item.separator && (item.checked.is_some() || item.icon.is_some()));
+    let base_horizontal = MENU_PANEL_PADDING * 2.0
+        + 24.0
+        + if has_icon_col {
+            MENU_ICON_SIZE + 8.0
+        } else {
+            0.0
+        };
+
+    let mut max_width = TRAY_MENU_MIN_WIDTH;
+    let mut rows_height = 0.0;
+    for item in items {
+        if item.separator {
+            rows_height += MENU_SEPARATOR_HEIGHT;
+            continue;
+        }
+        rows_height += CONTEXT_MENU_ITEM_HEIGHT;
+        let label_w = estimate_text_width(&item.label, 7.6, 14.0);
+        let trailing_w = if item.has_submenu() {
+            28.0
+        } else if !item.shortcut.is_empty() {
+            24.0 + estimate_text_width(&item.shortcut, 6.8, 12.0)
+        } else {
+            8.0
+        };
+        let row_w = base_horizontal + label_w + trailing_w;
+        if row_w > max_width {
+            max_width = row_w;
+        }
+    }
+
+    let total_height = if rows_height > 0.0 {
+        MENU_PANEL_PADDING * 2.0 + rows_height
+    } else {
+        MENU_PANEL_PADDING * 2.0 + CONTEXT_MENU_ITEM_HEIGHT
+    };
+
+    Vec2::new(
+        max_width.clamp(TRAY_MENU_MIN_WIDTH, TRAY_MENU_MAX_WIDTH),
+        total_height,
+    )
+}
+
+/// 归一化显示器 DPI 缩放因子（非有限或小于等于 `0.25` 时回退至 `1.0`）。
+#[inline]
+fn normalize_scale(scale_factor: f32) -> f32 {
+    if scale_factor.is_finite() && scale_factor > 0.25 {
+        scale_factor
+    } else {
+        1.0
+    }
+}
+
+/// 按显示器 DPI 与工作区几何计算自绘托盘菜单在屏幕物理坐标系中的弹出矩形。
+///
+/// - 优先以 `anchor.icon_rect` 作为锚点，根据图标相对工作区的方位自动向工作区内侧展开；
+/// - 若无 `icon_rect` 则退回 `anchor.cursor_pos`；
+/// - 若提供非空 `anchor.work_area`，最终矩形严格裁剪在工作区内部（不越界、不遮挡任务栏，兼容多屏负坐标）。
+#[must_use]
+pub fn compute_tray_menu_popup_rect(anchor: &TrayMenuAnchor, logical_size: Vec2) -> ScreenRect {
+    let scale = normalize_scale(anchor.scale_factor);
+    let raw_w = (logical_size.x.max(1.0) * scale).ceil().max(1.0) as u32;
+    let raw_h = (logical_size.y.max(1.0) * scale).ceil().max(1.0) as u32;
+
+    let work = anchor.work_area.filter(|rect| !rect.is_empty());
+    let (popup_w, popup_h) = if let Some(wa) = work {
+        (raw_w.min(wa.width).max(1), raw_h.min(wa.height).max(1))
+    } else {
+        (raw_w.max(1), raw_h.max(1))
+    };
+
+    let pw = i64::from(popup_w);
+    let ph = i64::from(popup_h);
+
+    let (mut x, mut y) = if let Some(icon) = anchor.icon_rect.filter(|rect| !rect.is_empty()) {
+        let icon_x = i64::from(icon.x);
+        let icon_y = i64::from(icon.y);
+        let icon_w = i64::from(icon.width);
+        let icon_h = i64::from(icon.height);
+        let icon_cx = icon_x + icon_w / 2;
+        let icon_cy = icon_y + icon_h / 2;
+
+        if let Some(wa) = work {
+            let wa_top = i64::from(wa.y);
+            let wa_bottom = wa_top + i64::from(wa.height);
+            let wa_mid_y = wa_top + i64::from(wa.height) / 2;
+
+            let initial_x = icon_cx - pw / 2;
+            let initial_y = if icon_y >= wa_bottom || icon_cy >= wa_mid_y {
+                // 图标位于底部任务栏或工作区下半部：向上贴合图标顶边展开。
+                icon_y - ph
+            } else {
+                // 图标位于顶部任务栏或工作区上半部：向下贴合图标底边展开。
+                icon_y + icon_h
+            };
+            (initial_x, initial_y)
+        } else {
+            (icon_x, icon_y - ph)
+        }
+    } else {
+        let cx = i64::from(anchor.cursor_pos.0);
+        let cy = i64::from(anchor.cursor_pos.1);
+        if let Some(wa) = work {
+            let wa_right = i64::from(wa.x) + i64::from(wa.width);
+            let wa_bottom = i64::from(wa.y) + i64::from(wa.height);
+            let initial_x = if cx + pw > wa_right { cx - pw } else { cx };
+            let initial_y = if cy + ph > wa_bottom { cy - ph } else { cy };
+            (initial_x, initial_y)
+        } else {
+            (cx, cy)
+        }
+    };
+
+    if let Some(wa) = work {
+        let min_x = i64::from(wa.x);
+        let max_x = (i64::from(wa.x) + i64::from(wa.width) - pw).max(min_x);
+        let min_y = i64::from(wa.y);
+        let max_y = (i64::from(wa.y) + i64::from(wa.height) - ph).max(min_y);
+        x = x.clamp(min_x, max_x);
+        y = y.clamp(min_y, max_y);
+    }
+
+    let clamped_x = x.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let clamped_y = y.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    ScreenRect::new(clamped_x, clamped_y, popup_w, popup_h)
+}
+
+/// 自绘托盘菜单单帧渲染载荷，供窗口运行器上传至预热弹窗 Surface。
+#[derive(Clone, Debug)]
+pub struct TrayMenuRenderFrame {
+    /// 待提交的 GPU 图元实例列表。
+    pub primitives: Vec<GpuPrimitiveInstance>,
+    /// 待提交的辅助载荷列表。
+    pub payloads: Vec<GpuPayload>,
+    /// 本帧新光栅化的字形图集上传批次。
+    pub atlas_uploads: Vec<AtlasUpload>,
+    /// 当前面板的逻辑尺寸（dp）。
+    pub logical_size: Vec2,
+    /// 当前面板的 DPI 缩放因子。
+    pub scale_factor: f32,
+    /// 当前菜单外观主题模式。
+    pub theme: TrayThemeMode,
+}
+
+/// 活跃自绘托盘菜单会话状态。
+#[derive(Clone, Debug)]
+struct ActiveTrayMenuSession {
+    tray_id: TrayId,
+    request_id: TrayMenuRequestId,
+    mapped_menu: TrayMappedMenu,
+    menu_desc: MenuDesc,
+    context_state: ContextMenuState,
+    popup_rect: ScreenRect,
+    theme: TrayThemeMode,
+    scale_factor: f32,
+    logical_size: Vec2,
+}
+
+impl ActiveTrayMenuSession {
+    /// 构造当前聚焦层级（顶层或最内层已展开子菜单）对应的 [`MenuDesc`]，便于渲染与命中测试。
+    fn current_level_desc(&self) -> MenuDesc {
+        if self.context_state.menu.open_path.is_empty() {
+            self.menu_desc.clone()
+        } else {
+            let items = self.context_state.menu.open_items(&self.menu_desc).to_vec();
+            let size = measure_items_logical_size(&items);
+            MenuDesc::context_menu(
+                Rect::new(
+                    0.0,
+                    0.0,
+                    size.x.max(self.logical_size.x),
+                    size.y.max(self.logical_size.y),
+                ),
+                items,
+            )
+        }
+    }
+}
+
+/// 自绘 Fluent 托盘上下文菜单宿主状态机。
+///
+/// 统一协调预热隐藏弹窗生命周期、认领票据互斥仲裁、指针与键盘交互归约及首帧图元发射。
+#[derive(Clone, Debug, Default)]
+pub struct TrayCustomMenuHost {
+    session: Option<ActiveTrayMenuSession>,
+    prewarmed_window_id: Option<WindowId>,
+    prewarm_requested: bool,
+    prewarm_launch_token: Option<WindowLaunchToken>,
+    last_outcome: Option<TrayMenuPresentationOutcome>,
+}
+
+impl TrayCustomMenuHost {
+    /// 创建处于关闭态的自绘托盘菜单宿主。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 判断当前是否应当惰性预热隐藏托盘菜单原生窗。
+    #[must_use]
+    pub const fn should_prewarm(&self, has_live_tray: bool, supports_custom_menu: bool) -> bool {
+        has_live_tray
+            && supports_custom_menu
+            && self.prewarmed_window_id.is_none()
+            && !self.prewarm_requested
+    }
+
+    /// 构造预热隐藏托盘菜单窗的极轻量配置（默认不可见、无边框、预乘透明、置顶且跳过任务栏）。
+    #[must_use]
+    pub fn prewarm_window_config() -> WindowConfig {
+        WindowConfig {
+            title: "Unbound Tray Menu".to_owned(),
+            width: 220,
+            height: 160,
+            resizable: false,
+            decorations: false,
+            min_width: 1,
+            min_height: 1,
+            visible: false,
+            surface_alpha: SurfaceAlpha::PreMultiplied,
+            backdrop: None,
+            role: WindowRole::FloatingIsland,
+            floating_policy: FloatingWindowPolicy {
+                no_activate: false,
+                always_on_top: true,
+                skip_taskbar: true,
+                click_through: false,
+                draggable: false,
+                ghost_purpose: None,
+            },
+            ghost_purpose: None,
+            launch_token: None,
+            ..WindowConfig::default()
+        }
+    }
+
+    /// 标记预热建窗请求已发出并记录配对令牌。
+    pub fn mark_prewarm_requested(&mut self, token: WindowLaunchToken) {
+        self.prewarm_requested = true;
+        self.prewarm_launch_token = Some(token);
+    }
+
+    /// 返回当前等待匹配的预热建窗令牌（若有）。
+    #[must_use]
+    pub const fn prewarm_launch_token(&self) -> Option<WindowLaunchToken> {
+        self.prewarm_launch_token
+    }
+
+    /// 返回是否已发出预热建窗请求但尚未绑定原生窗。
+    #[must_use]
+    pub const fn is_prewarm_pending(&self) -> bool {
+        self.prewarm_requested && self.prewarmed_window_id.is_none()
+    }
+
+    /// 绑定已创建完成的预热托盘菜单原生窗口标识。
+    pub fn bind_prewarmed_window(&mut self, window_id: WindowId) {
+        self.prewarmed_window_id = Some(window_id);
+        self.prewarm_requested = false;
+        self.prewarm_launch_token = None;
+    }
+
+    /// 若关闭的窗口正是预热托盘菜单窗，则解绑并自动关闭当前活动会话。
+    pub fn unbind_prewarmed_window(&mut self, window_id: WindowId) -> bool {
+        if self.prewarmed_window_id == Some(window_id) {
+            self.prewarmed_window_id = None;
+            self.prewarm_requested = false;
+            self.prewarm_launch_token = None;
+            self.session = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 返回已绑定的预热托盘菜单窗标识（若有）。
+    #[must_use]
+    pub const fn prewarmed_window_id(&self) -> Option<WindowId> {
+        self.prewarmed_window_id
+    }
+
+    /// 判断给定窗口标识是否为本宿主绑定的托盘菜单窗。
+    #[must_use]
+    pub fn is_prewarmed_window(&self, window_id: WindowId) -> bool {
+        self.prewarmed_window_id == Some(window_id)
+    }
+
+    /// 处理一条来自托盘后端的 [`TrayCustomMenuRequest`]。
+    ///
+    /// 执行严格四步协议：
+    /// 1. 映射菜单树、估算逻辑尺寸并计算 DPI 屏内避让物理矩形；
+    /// 2. 执行 `prepare_surface`；若失败立即调用 `host.reject_custom_menu`（0ms 原生回退）；
+    /// 3. 调用 `host.claim_custom_menu`；若返回 `false`（已超时或被新请求作废）静默放弃，绝不打开自绘窗；
+    /// 4. 认领成功后打开会话并记录 [`TrayMenuPresentationOutcome::Custom`]。
+    pub fn present_request(
+        &mut self,
+        host: &ManagedTrayHost,
+        request: TrayCustomMenuRequest,
+        prepare_surface: impl FnOnce(ScreenRect, &MenuDesc, TrayThemeMode) -> Result<(), String>,
+    ) -> TrayCustomMenuPresentResult {
+        let scale_factor = normalize_scale(request.anchor.scale_factor);
+        let mapped_menu = build_tray_menu_tree(&request.menu);
+        let logical_size = mapped_menu.measure_logical_size(scale_factor);
+        let popup_rect = compute_tray_menu_popup_rect(&request.anchor, logical_size);
+        let menu_desc = MenuDesc::context_menu(
+            Rect::new(0.0, 0.0, logical_size.x, logical_size.y),
+            mapped_menu.items().to_vec(),
+        );
+
+        if prepare_surface(popup_rect, &menu_desc, request.theme).is_err() {
+            let _ = host.reject_custom_menu(request.tray_id, request.request_id);
+            self.session = None;
+            self.last_outcome = Some(TrayMenuPresentationOutcome::NativeFallback);
+            host.record_presentation_outcome(TrayMenuPresentationOutcome::NativeFallback);
+            return TrayCustomMenuPresentResult::RejectedToNative;
+        }
+
+        if !host.claim_custom_menu(request.tray_id, request.request_id) {
+            self.session = None;
+            self.last_outcome = Some(TrayMenuPresentationOutcome::NativeFallback);
+            host.record_presentation_outcome(TrayMenuPresentationOutcome::NativeFallback);
+            return TrayCustomMenuPresentResult::SupersededOrTimedOut;
+        }
+
+        let mut context_state = ContextMenuState::new();
+        context_state.open_at(Vec2::ZERO, request.tray_id.raw(), None);
+        self.session = Some(ActiveTrayMenuSession {
+            tray_id: request.tray_id,
+            request_id: request.request_id,
+            mapped_menu,
+            menu_desc,
+            context_state,
+            popup_rect,
+            theme: request.theme,
+            scale_factor,
+            logical_size,
+        });
+        self.last_outcome = Some(TrayMenuPresentationOutcome::Custom);
+        host.record_presentation_outcome(TrayMenuPresentationOutcome::Custom);
+        TrayCustomMenuPresentResult::PresentedCustom { popup_rect }
+    }
+
+    /// 归约托盘菜单窗内的指针移动（悬停高亮与子菜单展开），返回视觉状态是否变化。
+    pub fn handle_pointer_move(&mut self, logical_pos: Vec2) -> bool {
+        let Some(session) = self.session.as_mut() else {
+            return false;
+        };
+        let prev_highlighted = session.context_state.menu.highlighted;
+        let prev_path = session.context_state.menu.open_path.clone();
+
+        if session.context_state.menu.open_path.is_empty() {
+            let _ = session
+                .context_state
+                .menu
+                .hover(&session.menu_desc, logical_pos);
+        } else {
+            let level_desc = session.current_level_desc();
+            if let Some(index) = level_desc.item_at(logical_pos) {
+                if level_desc
+                    .items
+                    .get(index)
+                    .is_some_and(MenuItem::selectable)
+                {
+                    session.context_state.menu.highlighted = Some(index);
+                }
+            }
+        }
+
+        session.context_state.menu.highlighted != prev_highlighted
+            || session.context_state.menu.open_path != prev_path
+    }
+
+    /// 归约托盘菜单窗内的鼠标左键点击。
+    ///
+    /// - 命中可选叶子命令项时立即关闭会话、通过 `host.dispatch_custom_menu_command` 派发命令并返回 `Some(TrayMenuId)`；
+    /// - 命中带子菜单的条目时展开子菜单并保持打开；
+    /// - 点击面板外区域时立即关闭会话并返回 `None`。
+    pub fn handle_pointer_click(
+        &mut self,
+        host: &ManagedTrayHost,
+        logical_pos: Vec2,
+    ) -> Option<TrayMenuId> {
+        let session = self.session.as_mut()?;
+        let level_desc = session.current_level_desc();
+        let Some(index) = level_desc.item_at(logical_pos) else {
+            self.dismiss();
+            return None;
+        };
+        let item = level_desc.items.get(index)?;
+        if !item.selectable() {
+            return None;
+        }
+        if item.has_submenu() {
+            session.context_state.menu.open_path.push(index);
+            session.context_state.menu.highlighted = None;
+            let _ = session
+                .context_state
+                .menu
+                .move_highlight(&session.menu_desc, true);
+            return None;
+        }
+
+        let path = session.context_state.menu.open_path.clone();
+        let tray_id = session.tray_id;
+        let command_id = session.mapped_menu.resolve_command_id(&path, index);
+        self.session = None;
+        if let Some(menu_id) = command_id {
+            let _ = host.dispatch_custom_menu_command(tray_id, menu_id);
+        }
+        command_id
+    }
+
+    /// 归约托盘菜单窗内的键盘导航与激活按键。
+    ///
+    /// - `Up` / `Down`：跳过分隔线与禁用项循环高亮；
+    /// - `Right`：展开当前高亮项的子菜单并自动高亮首个可选项；
+    /// - `Left` / `Escape`：逐级收起子菜单，若已在顶层则关闭整个菜单；
+    /// - `Enter`：若高亮项含子菜单则展开子菜单，否则关闭会话并派发命令。
+    pub fn handle_key(&mut self, host: &ManagedTrayHost, key: ContextKey) -> Option<TrayMenuId> {
+        let session = self.session.as_mut()?;
+        match key {
+            ContextKey::Right => {
+                if session.context_state.menu.expand(&session.menu_desc) {
+                    let _ = session
+                        .context_state
+                        .menu
+                        .move_highlight(&session.menu_desc, true);
+                }
+                None
+            }
+            ContextKey::Enter => {
+                if let Some(hl) = session.context_state.menu.highlighted {
+                    let is_submenu = session
+                        .context_state
+                        .menu
+                        .open_items(&session.menu_desc)
+                        .get(hl)
+                        .is_some_and(MenuItem::has_submenu);
+                    if is_submenu {
+                        if session.context_state.menu.expand(&session.menu_desc) {
+                            let _ = session
+                                .context_state
+                                .menu
+                                .move_highlight(&session.menu_desc, true);
+                        }
+                        return None;
+                    }
+                }
+                let path = session.context_state.menu.open_path.clone();
+                let activated = session
+                    .context_state
+                    .key(&session.menu_desc, ContextKey::Enter);
+                if let Some(index) = activated {
+                    let tray_id = session.tray_id;
+                    let command_id = session.mapped_menu.resolve_command_id(&path, index);
+                    self.session = None;
+                    if let Some(menu_id) = command_id {
+                        let _ = host.dispatch_custom_menu_command(tray_id, menu_id);
+                    }
+                    command_id
+                } else {
+                    None
+                }
+            }
+            other => {
+                let _ = session.context_state.key(&session.menu_desc, other);
+                if !session.context_state.is_open() {
+                    self.session = None;
+                }
+                None
+            }
+        }
+    }
+
+    /// 弹窗失焦时立即关闭当前活动自绘菜单会话。
+    pub fn handle_focus_lost(&mut self) -> bool {
+        self.dismiss()
+    }
+
+    /// 主动关闭当前活动自绘菜单会话；若原本处于打开态则返回 `true`。
+    pub fn dismiss(&mut self) -> bool {
+        if let Some(mut session) = self.session.take() {
+            session.context_state.close(ContextClose::ClickOutside);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 返回自绘菜单当前是否处于打开状态。
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.session.is_some()
+    }
+
+    /// 返回当前活动菜单所属的托盘实例标识。
+    #[must_use]
+    pub fn active_tray_id(&self) -> Option<TrayId> {
+        self.session.as_ref().map(|s| s.tray_id)
+    }
+
+    /// 返回当前活动菜单对应的认领票据标识。
+    #[must_use]
+    pub fn active_request_id(&self) -> Option<TrayMenuRequestId> {
+        self.session.as_ref().map(|s| s.request_id)
+    }
+
+    /// 返回当前活动菜单的屏幕物理像素弹窗矩形。
+    #[must_use]
+    pub fn active_popup_rect(&self) -> Option<ScreenRect> {
+        self.session.as_ref().map(|s| s.popup_rect)
+    }
+
+    /// 返回当前活动菜单的顶层描述符只读引用。
+    #[must_use]
+    pub fn active_desc(&self) -> Option<&MenuDesc> {
+        self.session.as_ref().map(|s| &s.menu_desc)
+    }
+
+    /// 返回当前活动菜单的上下文状态机只读引用。
+    #[must_use]
+    pub fn active_state(&self) -> Option<&ContextMenuState> {
+        self.session.as_ref().map(|s| &s.context_state)
+    }
+
+    /// 返回当前活动菜单的主题模式。
+    #[must_use]
+    pub fn active_theme(&self) -> Option<TrayThemeMode> {
+        self.session.as_ref().map(|s| s.theme)
+    }
+
+    /// 返回当前活动菜单生效的 DPI 缩放因子。
+    #[must_use]
+    pub fn active_scale_factor(&self) -> Option<f32> {
+        self.session.as_ref().map(|s| s.scale_factor)
+    }
+
+    /// 返回最近一次菜单呈现结果记录。
+    #[must_use]
+    pub const fn last_outcome(&self) -> Option<TrayMenuPresentationOutcome> {
+        self.last_outcome
+    }
+
+    /// 使用 [`emit_menu_with_rows`] 与 `unbound_text` 塑形为当前活动菜单生成一帧 GPU 图元与字形上传计划。
+    pub fn build_render_frame(
+        &self,
+        text_engine: &mut TextEngine,
+        glyph_cache: &mut GlyphCache,
+        atlas_clock: u64,
+    ) -> Option<TrayMenuRenderFrame> {
+        let session = self.session.as_ref()?;
+        let level_desc = session.current_level_desc();
+        let has_icon_col = level_desc.has_icon_column();
+        let mut level_state = session.context_state.menu.clone();
+        // `level_desc` 已经切片到当前活动层级，发射时将 `open_path` 置空以高亮该层级的 `highlighted` 项。
+        level_state.open_path.clear();
+
+        glyph_cache.begin_frame(atlas_clock);
+        let mut text_ctx = TextCtx {
+            engine: text_engine,
+            cache: glyph_cache,
+            atlas_clock,
+            raster_scale: session.scale_factor,
+        };
+
+        let shaped_rows: Vec<(
+            Vec<unbound_text::GlyphQuad>,
+            Vec<unbound_text::GlyphQuad>,
+            PointerPhase,
+        )> = level_desc
+            .items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                if item.separator {
+                    return (Vec::new(), Vec::new(), PointerPhase::Idle);
+                }
+                let row_rect = level_desc.item_rect(idx);
+                let pill_left = row_rect.origin.x + MENU_PANEL_PADDING;
+                let pill_right = row_rect.max().x - MENU_PANEL_PADDING;
+                let label_left = if has_icon_col {
+                    pill_left + 10.0 + MENU_ICON_SIZE + 8.0
+                } else {
+                    pill_left + 10.0
+                };
+                let (shortcut_glyphs, right_reserved) = if item.has_submenu() {
+                    (Vec::new(), 30.0)
+                } else if !item.shortcut.is_empty() {
+                    let sc_size = font_size::CAPTION;
+                    let sc_w = text_ctx.measure_line(&item.shortcut, sc_size, 400).x;
+                    let max_sc_w = (pill_right - 10.0 - label_left).max(0.0);
+                    let sc_box_w = (sc_w + 4.0).min(max_sc_w);
+                    let sc_rect = Rect::new(
+                        pill_right - 10.0 - sc_box_w,
+                        row_rect.origin.y,
+                        sc_box_w,
+                        row_rect.size.y,
+                    );
+                    let quads = if sc_box_w > 0.0 {
+                        text_ctx.shape_line(
+                            &item.shortcut,
+                            sc_rect,
+                            sc_size,
+                            400,
+                            AlignX::Right,
+                            AlignY::Middle,
+                        )
+                    } else {
+                        Vec::new()
+                    };
+                    (quads, 10.0 + sc_box_w + 10.0)
+                } else {
+                    (Vec::new(), 10.0)
+                };
+
+                let label_avail_w = (pill_right - right_reserved - label_left).max(0.0);
+                let label_glyphs = if label_avail_w > 0.0 && !item.label.is_empty() {
+                    let elided = elide_text_with_measure(
+                        &item.label,
+                        label_avail_w,
+                        ElideMode::End,
+                        |cand| text_ctx.measure_line(cand, font_size::BODY, 400).x,
+                    );
+                    if !elided.display.is_empty() {
+                        let label_rect = Rect::new(
+                            label_left,
+                            row_rect.origin.y,
+                            label_avail_w,
+                            row_rect.size.y,
+                        );
+                        text_ctx.shape_line(
+                            &elided.display,
+                            label_rect,
+                            font_size::BODY,
+                            400,
+                            AlignX::Left,
+                            AlignY::Middle,
+                        )
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                };
+
+                let phase = if !item.disabled && level_state.highlighted == Some(idx) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                };
+                (label_glyphs, shortcut_glyphs, phase)
+            })
+            .collect();
+
+        let render_rows: Vec<MenuItemRenderRow<'_>> = shaped_rows
+            .iter()
+            .map(|(label, shortcut, phase)| MenuItemRenderRow {
+                label_glyphs: label.as_slice(),
+                shortcut_glyphs: shortcut.as_slice(),
+                phase: *phase,
+            })
+            .collect();
+
+        let (output, _) = emit_menu_with_rows(
+            TRAY_MENU_NODE_KEY,
+            TRAY_MENU_ANCHOR_KEY,
+            &level_desc,
+            &level_state,
+            ControlState::default(),
+            &render_rows,
+        );
+
+        let atlas_uploads = glyph_cache
+            .take_updates()
+            .into_iter()
+            .map(|update| AtlasUpload {
+                kind: match update.target {
+                    AtlasTarget::Coverage => AtlasKind::R8,
+                    AtlasTarget::Color => AtlasKind::Rgba8,
+                },
+                layer: update.layer,
+                x: update.x,
+                y: update.y,
+                width: update.width,
+                height: update.height,
+                data: update.data,
+            })
+            .collect();
+
+        Some(TrayMenuRenderFrame {
+            primitives: output.primitives,
+            payloads: output.payloads,
+            atlas_uploads,
+            logical_size: level_desc.rect.size,
+            scale_factor: session.scale_factor,
+            theme: session.theme,
+        })
+    }
+
+    /// 便捷入口：发射当前活动菜单的 GPU 图元与字形上传批次（委托至 [`Self::build_render_frame`]）。
+    pub fn emit_active_menu_primitives(
+        &self,
+        text_engine: &mut TextEngine,
+        glyph_cache: &mut GlyphCache,
+        atlas_clock: u64,
+    ) -> Option<TrayMenuRenderFrame> {
+        self.build_render_frame(text_engine, glyph_cache, atlas_clock)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        build_tray_menu_tree, compute_tray_menu_popup_rect, TrayCustomMenuHost,
+        TrayCustomMenuPresentResult, TrayMenuPresentationOutcome,
+    };
+    use std::sync::Arc;
+    use unbound_math::Vec2;
+    use unbound_platform::{
+        MockTrayBackend, ScreenRect, TrayConfig, TrayMenuAnchor, TrayMenuId, TrayMenuModel,
+        TrayMenuNode,
+    };
+    use unbound_widgets::ContextKey;
+
+    use crate::tray::ManagedTrayHost;
+
+    #[test]
+    fn build_tray_menu_tree_maps_all_variants_and_resolves_nested_ids() {
+        let model = TrayMenuModel::new(vec![
+            TrayMenuNode::action(1, "Show Window").with_shortcut_hint("Ctrl+Shift+S"),
+            TrayMenuNode::check_item(2, "Auto Sync", true),
+            TrayMenuNode::separator(),
+            TrayMenuNode::submenu(
+                10,
+                "Theme",
+                vec![
+                    TrayMenuNode::radio_item(11, "Light", "theme", false),
+                    TrayMenuNode::radio_item(12, "Dark", "theme", true).with_enabled(false),
+                ],
+            ),
+            TrayMenuNode::action(99, "Quit"),
+        ]);
+
+        let mapped = build_tray_menu_tree(&model);
+        assert_eq!(mapped.items().len(), 5);
+        assert_eq!(mapped.items()[0].label, "Show Window");
+        assert_eq!(mapped.items()[0].shortcut, "Ctrl+Shift+S");
+        assert!(!mapped.items()[0].disabled);
+        assert_eq!(mapped.items()[1].checked, Some(true));
+        assert!(mapped.items()[2].separator);
+        assert!(mapped.items()[3].has_submenu());
+        let sub = mapped.items()[3].submenu.as_deref().unwrap_or(&[]);
+        assert_eq!(sub.len(), 2);
+        assert_eq!(sub[0].checked, Some(false));
+        assert!(!sub[0].selected);
+        assert_eq!(sub[1].checked, Some(true));
+        assert!(sub[1].selected);
+        assert!(sub[1].disabled);
+
+        assert_eq!(mapped.resolve_command_id(&[], 0), Some(TrayMenuId(1)));
+        assert_eq!(mapped.resolve_command_id(&[], 1), Some(TrayMenuId(2)));
+        assert_eq!(mapped.resolve_command_id(&[], 2), None);
+        assert_eq!(mapped.resolve_command_id(&[3], 0), Some(TrayMenuId(11)));
+        assert_eq!(mapped.resolve_command_id(&[3], 1), Some(TrayMenuId(12)));
+        assert_eq!(mapped.resolve_command_id(&[], 4), Some(TrayMenuId(99)));
+    }
+
+    #[test]
+    fn compute_popup_rect_clamps_within_bottom_top_and_negative_monitors() {
+        let size = Vec2::new(220.0, 140.0);
+
+        // 右下角任务栏 + 1.5x DPI
+        let bottom_anchor = TrayMenuAnchor::new((1850, 1060))
+            .with_icon_rect(ScreenRect::new(1820, 1044, 32, 32))
+            .with_work_area(ScreenRect::new(0, 0, 1920, 1040))
+            .with_scale_factor(1.5);
+        let bottom_rect = compute_tray_menu_popup_rect(&bottom_anchor, size);
+        assert!(bottom_rect.x >= 0);
+        assert!(bottom_rect.y >= 0);
+        assert!(bottom_rect.x + bottom_rect.width as i32 <= 1920);
+        assert!(bottom_rect.y + bottom_rect.height as i32 <= 1040);
+
+        // 顶部任务栏
+        let top_anchor = TrayMenuAnchor::new((1800, 20))
+            .with_icon_rect(ScreenRect::new(1784, 4, 32, 32))
+            .with_work_area(ScreenRect::new(0, 48, 1920, 1032))
+            .with_scale_factor(1.0);
+        let top_rect = compute_tray_menu_popup_rect(&top_anchor, size);
+        assert!(top_rect.y >= 48);
+        assert!(top_rect.y + top_rect.height as i32 <= 1080);
+
+        // 左侧负坐标副屏
+        let neg_anchor = TrayMenuAnchor::new((-100, 1050))
+            .with_icon_rect(ScreenRect::new(-120, 1044, 32, 32))
+            .with_work_area(ScreenRect::new(-1920, 0, 1920, 1040))
+            .with_scale_factor(1.25);
+        let neg_rect = compute_tray_menu_popup_rect(&neg_anchor, size);
+        assert!(neg_rect.x >= -1920);
+        assert!(neg_rect.x + neg_rect.width as i32 <= 0);
+        assert!(neg_rect.y >= 0);
+        assert!(neg_rect.y + neg_rect.height as i32 <= 1040);
+    }
+
+    #[test]
+    fn host_keyboard_submenu_navigation_dispatches_and_closes() {
+        let backend = MockTrayBackend::new();
+        let mut tray_host = ManagedTrayHost::with_backend(Arc::new(backend.clone()));
+        let menu = TrayMenuModel::new(vec![
+            TrayMenuNode::action(1, "Show"),
+            TrayMenuNode::submenu(
+                10,
+                "Mode",
+                vec![
+                    TrayMenuNode::radio_item(11, "Light", "mode", true),
+                    TrayMenuNode::radio_item(12, "Dark", "mode", false),
+                ],
+            ),
+        ]);
+        let tray_id = tray_host
+            .mount(TrayConfig::new("Host Test").with_menu(menu))
+            .expect("mount tray");
+
+        assert!(backend
+            .simulate_context_menu(tray_id, TrayMenuAnchor::new((400, 400)))
+            .is_some());
+        let requests = tray_host.drain_custom_menu_requests();
+        assert_eq!(requests.len(), 1);
+
+        let mut custom_host = TrayCustomMenuHost::new();
+        let outcome =
+            custom_host.present_request(&tray_host, requests[0].clone(), |_, _, _| Ok(()));
+        assert!(matches!(
+            outcome,
+            TrayCustomMenuPresentResult::PresentedCustom { .. }
+        ));
+        assert!(custom_host.is_open());
+        assert_eq!(
+            tray_host.last_presentation_outcome(),
+            Some(TrayMenuPresentationOutcome::Custom)
+        );
+
+        // Down -> "Show" -> Down -> "Mode" -> Right -> 进入子菜单首项 "Light" -> Down -> "Dark" -> Enter 派发 12
+        assert_eq!(custom_host.handle_key(&tray_host, ContextKey::Down), None);
+        assert_eq!(custom_host.handle_key(&tray_host, ContextKey::Down), None);
+        assert_eq!(custom_host.handle_key(&tray_host, ContextKey::Right), None);
+        assert_eq!(custom_host.handle_key(&tray_host, ContextKey::Down), None);
+        assert_eq!(
+            custom_host.handle_key(&tray_host, ContextKey::Enter),
+            Some(TrayMenuId(12))
+        );
+        assert!(!custom_host.is_open());
+    }
+}

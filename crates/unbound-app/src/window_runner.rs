@@ -10,11 +10,12 @@ use unbound_asset::{
     BC7_ATLAS_PAGE_SIZE,
 };
 use unbound_gpu::atlas::AtlasSet;
+use unbound_gpu::data::PassLayer;
 use unbound_gpu::debug::{is_device_lost, recover_with, RecoveryPolicy};
 use unbound_gpu::device::{Gpu, GpuConfig};
 use unbound_gpu::surface::{AcquireOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
-use unbound_gpu::{Camera, ManagedExternalTextureDesc, Renderer};
+use unbound_gpu::{Camera, ManagedExternalTextureDesc, Renderer, SceneUpload};
 use unbound_input::PointerButton;
 use unbound_math::Vec2;
 use unbound_platform::backend::{Flow, PlatformApp, PlatformWindow};
@@ -24,15 +25,17 @@ use unbound_platform::window::{
     PlatformState, ScreenRect, SurfaceAlpha, WindowConfig, WindowPosition,
 };
 use unbound_platform::{
-    begin_outbound_file_drag, NativeWindow, OutboundFileDragOutcome, PopupHostRegistry,
-    PopupWindowConfig, WindowId,
+    begin_outbound_file_drag, FloatingLiveSync, NativeWindow, OutboundFileDragOutcome,
+    PopupHostRegistry, PopupWindowConfig, WindowId, WindowLaunchToken,
 };
 use unbound_theme::ThemeSet;
+use unbound_widgets::ContextKey;
 
 use crate::appearance::{AppearanceCaps, AppearanceDiff, WindowAppearance};
 use crate::control_plane::{
     ControlBridgeHandle, ControlPlaneConfig, ControlPlaneGateway, ExtensionCallback, WindowSummary,
 };
+use crate::tray_menu_host::{TrayCustomMenuHost, TrayCustomMenuPresentResult, TrayMenuRenderFrame};
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, ExternalTextureHandle, ExternalTextureOp, ImeUpdate,
     Modifiers as AppModifiers, ThemeKind, VideoSurfaceOp,
@@ -209,6 +212,185 @@ pub(crate) fn is_text_input_focused<A: Application>(runtime: &AppRuntime<A>) -> 
     false
 }
 
+/// 将平台按键映射为自绘托盘菜单支持的 [`ContextKey`]。
+fn translate_tray_context_key(key: &PlatformKey) -> Option<ContextKey> {
+    match key {
+        PlatformKey::Named(name) => match name.as_str() {
+            "ArrowUp" => Some(ContextKey::Up),
+            "ArrowDown" => Some(ContextKey::Down),
+            "ArrowLeft" => Some(ContextKey::Left),
+            "ArrowRight" => Some(ContextKey::Right),
+            "Enter" => Some(ContextKey::Enter),
+            "Escape" => Some(ContextKey::Escape),
+            _ => None,
+        },
+        PlatformKey::Character(_) | PlatformKey::Other(_) => None,
+    }
+}
+
+/// 预热隐藏托盘菜单原生窗的独立 Vulkan 呈现态（共享主窗口 `Gpu`，隐藏态 0 FPS 绝不渲染）。
+struct TrayMenuWindowSurface {
+    surface: Surface,
+    swapchain: Swapchain,
+    renderer: Renderer,
+    atlases: Arc<AtlasSet>,
+    scene_generation: u64,
+    pointer: Vec2,
+    swapchain_dirty: bool,
+}
+
+impl TrayMenuWindowSurface {
+    fn new(gpu: Arc<Gpu>, window: &NativeWindow) -> Result<Self, String> {
+        let size = window.inner_size();
+        let (width, height) = (size.width.max(1), size.height.max(1));
+        let surface = window
+            .create_vulkan_surface(&gpu)
+            .map_err(|err| format!("tray menu surface creation failed: {err:?}"))?;
+        let composite_alpha = resolve_composite_alpha(SurfaceAlpha::PreMultiplied, &surface, &gpu);
+        let present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
+            .with_composite_alpha(composite_alpha);
+        let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
+            Ok(sc) => sc,
+            Err(err) => {
+                surface.destroy(&gpu);
+                return Err(format!("tray menu swapchain creation failed: {err:?}"));
+            }
+        };
+        let mut renderer = match Renderer::new_shared(Arc::clone(&gpu), width, height) {
+            Ok(r) => r,
+            Err(err) => {
+                swapchain.destroy(&gpu);
+                surface.destroy(&gpu);
+                return Err(format!("tray menu renderer creation failed: {err:?}"));
+            }
+        };
+        let atlases = match AtlasSet::new(&renderer.gpu, 16) {
+            Ok(a) => Arc::new(a),
+            Err(err) => {
+                swapchain.destroy(&renderer.gpu);
+                surface.destroy(&renderer.gpu);
+                renderer.destroy();
+                return Err(format!("tray menu atlas creation failed: {err:?}"));
+            }
+        };
+        if let Err(err) = renderer.install_atlases(Arc::clone(&atlases)) {
+            atlases.free();
+            swapchain.destroy(&renderer.gpu);
+            surface.destroy(&renderer.gpu);
+            renderer.destroy();
+            return Err(format!("tray menu atlas install failed: {err:?}"));
+        }
+        Ok(Self {
+            surface,
+            swapchain,
+            renderer,
+            atlases,
+            scene_generation: 0,
+            pointer: Vec2::ZERO,
+            swapchain_dirty: false,
+        })
+    }
+
+    fn render_frame(
+        &mut self,
+        frame: &TrayMenuRenderFrame,
+        theme_lut: &unbound_theme::ThemeLut,
+        target_rect: ScreenRect,
+    ) -> Result<(), String> {
+        let target_w = target_rect.width.max(1);
+        let target_h = target_rect.height.max(1);
+        if self.swapchain_dirty || self.swapchain.extent() != (target_w, target_h) {
+            let composite_alpha = resolve_composite_alpha(
+                SurfaceAlpha::PreMultiplied,
+                &self.surface,
+                &self.renderer.gpu,
+            );
+            let present = PresentConfig::from_capabilities(
+                &self.renderer.gpu.enabled_device_extensions,
+                false,
+            )
+            .with_composite_alpha(composite_alpha);
+            self.swapchain
+                .recreate(
+                    &self.renderer.gpu,
+                    &self.surface,
+                    target_w,
+                    target_h,
+                    &present,
+                )
+                .map_err(|err| format!("tray menu swapchain recreate failed: {err:?}"))?;
+            let (actual_w, actual_h) = self.swapchain.extent();
+            let _ = self.renderer.ensure_depth_size(actual_w, actual_h);
+            self.swapchain_dirty = false;
+        }
+
+        let _ = self.renderer.write_theme_lut(theme_lut);
+        if !frame.atlas_uploads.is_empty() {
+            self.atlases
+                .upload_batch(&self.renderer.gpu, &frame.atlas_uploads)
+                .map_err(|err| format!("tray menu atlas upload failed: {err:?}"))?;
+        }
+        self.renderer
+            .wait_for_previous_frame()
+            .map_err(|err| format!("tray menu wait_for_previous_frame failed: {err:?}"))?;
+
+        match self.swapchain.acquire_outcome(500_000_000) {
+            Ok(AcquireOutcome::Ready { image, suboptimal }) => {
+                if suboptimal {
+                    self.swapchain_dirty = true;
+                }
+                self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
+                let (actual_w, actual_h) = self.swapchain.extent();
+                let camera = Camera::ui((actual_w as f32, actual_h as f32), frame.scale_factor);
+                let scene = SceneUpload {
+                    primitives: &frame.primitives,
+                    transforms: &[],
+                    clips: &[],
+                    payloads: &frame.payloads,
+                    generation: self.scene_generation,
+                    camera,
+                    key_prefix: (PassLayer::Ui as u64) << 56,
+                    dirty_ranges: &[],
+                    aux_changed: true,
+                    backdrops: &[],
+                };
+                self.renderer.set_clear_alpha(0.0);
+                self.renderer
+                    .render_into_swapchain(&scene, &image, actual_w, actual_h)
+                    .map_err(|err| format!("tray menu render failed: {err:?}"))?;
+                match self.swapchain.present_outcome(
+                    &self.renderer.gpu,
+                    image.index,
+                    image.render_finished,
+                ) {
+                    Ok(unbound_gpu::surface::PresentOutcome::Optimal) => Ok(()),
+                    Ok(unbound_gpu::surface::PresentOutcome::Recreate) => {
+                        self.swapchain_dirty = true;
+                        Ok(())
+                    }
+                    Err(err) => {
+                        self.swapchain_dirty = true;
+                        Err(format!("tray menu present failed: {err:?}"))
+                    }
+                }
+            }
+            Ok(AcquireOutcome::OutOfDate) => {
+                self.swapchain_dirty = true;
+                Err("tray menu swapchain out of date".to_owned())
+            }
+            Err(err) => Err(format!("tray menu acquire failed: {err:?}")),
+        }
+    }
+
+    fn destroy(self) {
+        self.renderer.gpu.wait_idle();
+        self.swapchain.destroy(&self.renderer.gpu);
+        self.surface.destroy(&self.renderer.gpu);
+        self.atlases.free();
+        self.renderer.destroy();
+    }
+}
+
 /// 驱动 [`AppRuntime`] 的通用窗口化宿主适配器。
 pub struct WindowedRunner<A: Application> {
     runtime: AppRuntime<A>,
@@ -299,6 +481,12 @@ pub struct WindowedRunner<A: Application> {
     control_extension: Option<ExtensionCallback<A>>,
     /// 主窗口标题快照。
     control_title: String,
+    /// 自绘 Fluent 托盘上下文菜单宿主状态机。
+    tray_menu_host: TrayCustomMenuHost,
+    /// 预热隐藏托盘菜单原生窗的独立 Vulkan 呈现态（隐藏态 0 FPS 绝不渲染）。
+    tray_menu_surface: Option<TrayMenuWindowSurface>,
+    /// 待本轮事件泵末尾同步到预热托盘菜单原生窗的定位与显隐指令。
+    pending_tray_menu_sync: Option<(WindowId, FloatingLiveSync)>,
 }
 
 impl<A: Application> WindowedRunner<A> {
@@ -391,6 +579,9 @@ impl<A: Application> WindowedRunner<A> {
             control_handle: None,
             control_extension: None,
             control_title: config.title.clone(),
+            tray_menu_host: TrayCustomMenuHost::new(),
+            tray_menu_surface: None,
+            pending_tray_menu_sync: None,
         }
     }
 
@@ -930,12 +1121,78 @@ impl<A: Application> WindowedRunner<A> {
         (Flow::Continue, explicit_visible)
     }
 
+    /// 排队将自绘托盘菜单弹窗的定位与显隐状态同步至预热原生窗。
+    fn queue_tray_menu_sync(&mut self, visible: bool, outer_rect: Option<ScreenRect>) {
+        if let Some(win_id) = self.tray_menu_host.prewarmed_window_id() {
+            self.pending_tray_menu_sync = Some((
+                win_id,
+                FloatingLiveSync {
+                    visible: Some(visible),
+                    topmost: Some(true),
+                    click_through: Some(false),
+                    outer_rect,
+                    fullscreen: None,
+                },
+            ));
+        }
+    }
+
+    /// 排空来自托盘后端的自定义上下文菜单请求并按认领协议驱动预热弹窗或 0ms 退回原生菜单。
+    fn drain_custom_tray_menu_requests_live(&mut self) {
+        let requests = self.runtime.drain_custom_menu_requests();
+        if requests.is_empty() {
+            return;
+        }
+        for request in requests {
+            let has_prewarmed_surface = self.tray_menu_surface.is_some();
+            let result = {
+                let host = self.runtime.tray_host();
+                self.tray_menu_host
+                    .present_request(&host, request, |_rect, _desc, _theme| {
+                        if has_prewarmed_surface {
+                            Ok(())
+                        } else {
+                            Err("prewarmed tray menu surface not ready".to_owned())
+                        }
+                    })
+            };
+            if let TrayCustomMenuPresentResult::PresentedCustom { popup_rect } = result {
+                let render_ok = self.render_active_tray_menu_surface().is_ok();
+                if render_ok {
+                    self.queue_tray_menu_sync(true, Some(popup_rect));
+                } else {
+                    self.tray_menu_host.dismiss();
+                    self.queue_tray_menu_sync(false, None);
+                }
+            }
+        }
+    }
+
+    /// 在预热托盘菜单原生窗的独立交换链上渲染当前活动自绘菜单帧。
+    fn render_active_tray_menu_surface(&mut self) -> Result<(), String> {
+        let Some(popup_rect) = self.tray_menu_host.active_popup_rect() else {
+            return Ok(());
+        };
+        let (text_engine, glyph_cache, clock) = self.runtime.text_engine_and_glyph_cache_mut();
+        let Some(frame) = self
+            .tray_menu_host
+            .build_render_frame(text_engine, glyph_cache, clock)
+        else {
+            return Ok(());
+        };
+        let Some(surface) = self.tray_menu_surface.as_mut() else {
+            return Err("tray menu surface unavailable".to_owned());
+        };
+        surface.render_frame(&frame, self.theme_driver.lut(), popup_rect)
+    }
+
     /// 排空托盘事件、上报心跳，并在零窗休眠态下处理 `HideToTray` 自动唤醒恢复与无托盘防僵尸退出。
     fn drain_tray_and_sync_residency(
         &mut self,
         state: &mut PlatformState,
         window: &NativeWindow,
     ) -> Flow {
+        self.drain_custom_tray_menu_requests_live();
         let (tray_dirty, tray_events) = self.runtime.drain_tray_events_with_list();
         self.runtime.report_tray_heartbeats();
         let saw_activated = tray_events
@@ -1071,6 +1328,60 @@ impl<A: Application> WindowedRunner<A> {
 
         self.residency
             .should_exit_zombie(self.runtime.has_live_tray())
+    }
+
+    /// 无头推进一次自定义托盘菜单请求排空与认领仲裁（供 L2 集成测试使用）。
+    ///
+    /// `prepare_ok` 为 `false` 时模拟弹窗/渲染准备失败并验证 0ms 退票回退原生路径。
+    pub fn step_custom_tray_menu_headless(
+        &mut self,
+        prepare_ok: bool,
+    ) -> Vec<TrayCustomMenuPresentResult> {
+        let requests = self.runtime.drain_custom_menu_requests();
+        let mut results = Vec::with_capacity(requests.len());
+        let host = self.runtime.tray_host();
+        for request in requests {
+            let res =
+                self.tray_menu_host
+                    .present_request(&host, request, |_rect, _desc, _theme| {
+                        if prepare_ok {
+                            Ok(())
+                        } else {
+                            Err("headless tray menu surface prepare failed".to_owned())
+                        }
+                    });
+            results.push(res);
+        }
+        results
+    }
+
+    /// 只读访问自绘 Fluent 托盘菜单宿主状态机。
+    #[must_use]
+    pub const fn tray_menu_host(&self) -> &TrayCustomMenuHost {
+        &self.tray_menu_host
+    }
+
+    /// 可变访问自绘 Fluent 托盘菜单宿主状态机。
+    pub fn tray_menu_host_mut(&mut self) -> &mut TrayCustomMenuHost {
+        &mut self.tray_menu_host
+    }
+
+    /// 无头测试辅助：向当前打开的自绘托盘菜单派发单次键盘按键。
+    pub fn handle_tray_menu_key_headless(
+        &mut self,
+        key: ContextKey,
+    ) -> Option<unbound_platform::TrayMenuId> {
+        let host = self.runtime.tray_host();
+        self.tray_menu_host.handle_key(&host, key)
+    }
+
+    /// 无头测试辅助：向当前打开的自绘托盘菜单派发单次逻辑坐标点击。
+    pub fn handle_tray_menu_click_headless(
+        &mut self,
+        logical_pos: Vec2,
+    ) -> Option<unbound_platform::TrayMenuId> {
+        let host = self.runtime.tray_host();
+        self.tray_menu_host.handle_pointer_click(&host, logical_pos)
     }
 
     fn process_external_texture_ops(&mut self, ops: Vec<ExternalTextureOp>, window: &NativeWindow) {
@@ -1641,6 +1952,10 @@ impl<A: Application> WindowedRunner<A> {
     }
 
     fn destroy_vulkan(&mut self) {
+        if let Some(tray_surface) = self.tray_menu_surface.take() {
+            tray_surface.destroy();
+        }
+        self.tray_menu_host.dismiss();
         self.external_gpu_slots.clear();
         self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
         self.bc7_fallback_pages.clear();
@@ -1670,6 +1985,10 @@ impl<A: Application> WindowedRunner<A> {
     }
 
     fn recover_gpu(&mut self, window: &NativeWindow) {
+        if let Some(tray_surface) = self.tray_menu_surface.take() {
+            tray_surface.destroy();
+        }
+        self.tray_menu_host.dismiss();
         // 所有 Vulkan 对象都没有 `Drop`：过去直接置 `None` 会泄漏全部句柄。
         // 尤其是旧 `VkSurfaceKHR` 仍绑定在 HWND 上，导致第一次重建就报
         // `ERROR_NATIVE_WINDOW_IN_USE_KHR`。必须先销毁子对象，再让持有设备的
@@ -1818,6 +2137,24 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         core::mem::take(&mut self.pending_popup_syncs)
     }
 
+    fn take_window_request(&mut self) -> Option<WindowConfig> {
+        if self.surface.is_some()
+            && self.tray_menu_host.should_prewarm(
+                self.runtime.has_live_tray(),
+                self.runtime.supports_custom_menu(),
+            )
+        {
+            let token = WindowLaunchToken::next();
+            self.tray_menu_host.mark_prewarm_requested(token);
+            return Some(TrayCustomMenuHost::prewarm_window_config().with_launch_token(token));
+        }
+        None
+    }
+
+    fn take_pending_floating_syncs(&mut self) -> Vec<(WindowId, FloatingLiveSync)> {
+        self.pending_tray_menu_sync.take().into_iter().collect()
+    }
+
     fn take_popup_close_requests(&mut self) -> Vec<u64> {
         core::mem::take(&mut self.pending_popup_closes)
     }
@@ -1827,6 +2164,22 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             let win_id = WindowId(window.id().0 as u64);
             self.native_popup_windows.insert(win_id, popup_id);
             let _ = self.popup_host.bind_native_window(popup_id, win_id);
+            return;
+        }
+        if self.surface.is_some() && self.tray_menu_host.is_prewarm_pending() {
+            let win_id = WindowId(window.id().0 as u64);
+            self.tray_menu_host.bind_prewarmed_window(win_id);
+            if let Some(renderer) = &self.renderer {
+                let shared_gpu = renderer.shared_gpu();
+                match TrayMenuWindowSurface::new(shared_gpu, window) {
+                    Ok(tray_surface) => {
+                        self.tray_menu_surface = Some(tray_surface);
+                    }
+                    Err(err) => {
+                        eprintln!("[unbound-app] {err}");
+                    }
+                }
+            }
             return;
         }
         if self.surface.is_some() {
@@ -2041,6 +2394,78 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             if self.runtime.dirty() != crate::DirtyFlags::NONE && !state.pacer.is_suspended() {
                 state.pacer.request_immediate(Instant::now());
                 window.request_redraw();
+            }
+            return Flow::Continue;
+        }
+        let tray_win_id = WindowId(window.id().0 as u64);
+        if self.tray_menu_host.is_prewarmed_window(tray_win_id) {
+            let scale = self
+                .tray_menu_host
+                .active_scale_factor()
+                .unwrap_or_else(|| (window.scale_factor() as f32).clamp(0.5, 4.0));
+            match event {
+                PlatformEvent::CursorMoved { x, y } => {
+                    let logical = Vec2::new(x as f32 / scale, y as f32 / scale);
+                    if let Some(surf) = self.tray_menu_surface.as_mut() {
+                        surf.pointer = logical;
+                    }
+                    if self.tray_menu_host.handle_pointer_move(logical) {
+                        window.request_redraw();
+                    }
+                }
+                PlatformEvent::MouseInput {
+                    state: ButtonState::Pressed,
+                    button: MouseButton::Left,
+                } => {
+                    let logical = self
+                        .tray_menu_surface
+                        .as_ref()
+                        .map_or(Vec2::ZERO, |s| s.pointer);
+                    {
+                        let host = self.runtime.tray_host();
+                        let _ = self.tray_menu_host.handle_pointer_click(&host, logical);
+                    }
+                    if !self.tray_menu_host.is_open() {
+                        window.set_visible(false);
+                    } else {
+                        window.request_redraw();
+                    }
+                }
+                PlatformEvent::KeyInput {
+                    state: ButtonState::Pressed,
+                    key,
+                    ..
+                } => {
+                    if let Some(ck) = translate_tray_context_key(&key) {
+                        {
+                            let host = self.runtime.tray_host();
+                            let _ = self.tray_menu_host.handle_key(&host, ck);
+                        }
+                        if !self.tray_menu_host.is_open() {
+                            window.set_visible(false);
+                        } else {
+                            window.request_redraw();
+                        }
+                    }
+                }
+                PlatformEvent::Focused(false) => {
+                    if self.tray_menu_host.handle_focus_lost() {
+                        window.set_visible(false);
+                    }
+                }
+                PlatformEvent::CloseRequested => {
+                    self.tray_menu_host.dismiss();
+                    window.set_visible(false);
+                }
+                PlatformEvent::Resized(_) | PlatformEvent::RecreateSwapchain(_) => {
+                    if let Some(surf) = self.tray_menu_surface.as_mut() {
+                        surf.swapchain_dirty = true;
+                    }
+                }
+                PlatformEvent::RedrawRequested if self.tray_menu_host.is_open() => {
+                    window.request_redraw();
+                }
+                _ => {}
             }
             return Flow::Continue;
         }
@@ -2307,6 +2732,24 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         if self.resolve_popup_id(window).is_some() {
             return Flow::Continue;
         }
+        let tray_win_id = WindowId(window.id().0 as u64);
+        if self.tray_menu_host.is_prewarmed_window(tray_win_id) {
+            if !self.tray_menu_host.is_open() {
+                return Flow::Continue;
+            }
+            if let Some(popup_rect) = self.tray_menu_host.active_popup_rect() {
+                window.set_outer_position(popup_rect.x, popup_rect.y);
+                window.set_inner_size(popup_rect.width, popup_rect.height);
+                if self.render_active_tray_menu_surface().is_err() {
+                    self.tray_menu_host.dismiss();
+                    window.set_visible(false);
+                } else {
+                    window.set_visible(true);
+                    window.activate_foreground();
+                }
+            }
+            return Flow::Continue;
+        }
         // 在节流/休眠跳过之前先排空托盘事件、上报心跳并同步零窗常驻状态，
         // 保证隐藏休眠态可被托盘立即唤醒，且无存活托盘时能干净退出。
         if self.drain_tray_and_sync_residency(state, window) == Flow::Exit {
@@ -2561,6 +3004,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
 
     fn window_closing(&mut self, window: &NativeWindow) {
         let win_id = WindowId(window.id().0 as u64);
+        if self.tray_menu_host.unbind_prewarmed_window(win_id) {
+            if let Some(tray_surface) = self.tray_menu_surface.take() {
+                tray_surface.destroy();
+            }
+            return;
+        }
         if let Some(popup_id) = self
             .native_popup_windows
             .remove(&win_id)
