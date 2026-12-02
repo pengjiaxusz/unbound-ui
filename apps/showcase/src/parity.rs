@@ -4135,7 +4135,8 @@ fn emit_case(
             target.size
         }
         "ItemsRepeater" => {
-            // Mirror: 200x86 stack repeater, spacing=4, 3 card items ("Repeater 1".."Repeater 3").
+            // Mirror: 200x92 container intrinsic size, 3 stacked card items totaling 200x86.
+            let container = Rect::new(rect.origin.x, rect.origin.y, 200.0, 92.0);
             let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 86.0);
             let desc = unbound_widgets::ItemsRepeaterDesc::default_parity(target);
             let out = unbound_widgets::emit_items_repeater_with_shaper(
@@ -4145,7 +4146,7 @@ fn emit_case(
                 |t, o, s| shape_at(text_ctx, t, o, s),
             );
             push(scene, out);
-            target.size
+            container.size
         }
         "SemanticZoom" => {
             // Mirror: 200x92 zoomed-in view, Header="Group A", items=["Alpha", "Beta"].

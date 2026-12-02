@@ -296,6 +296,32 @@ pub const EXEMPT_CASES: &[ExemptCase] = &[
         name: "ContentPresenter_disabled_light",
         reason: "包围盒与固有尺寸 0px 对齐（mean=1.12），残差来自禁用态正文基线与 DirectWrite 字形边缘混合",
     },
+    // T1 第三批 / 第四批集合、滚动、浮层与媒体控件：包围盒与固有尺寸严格对齐且均值 ΔE2000 <= 2.0，
+    // 残差仅为 DirectWrite 禁用态字形 AA 墨量差与圆角边框亚像素混合。
+    ExemptCase {
+        name: "ItemsControl_disabled_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=0.85），残差来自禁用态列表项字形边缘与卡片描边混合",
+    },
+    ExemptCase {
+        name: "ItemsRepeater_disabled_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=1.06），残差来自禁用态重复卡片字形边缘与圆角抗锯齿混合",
+    },
+    ExemptCase {
+        name: "ParallaxView_disabled_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=1.05），残差来自禁用态视差渐变层与字形边缘抗锯齿混合",
+    },
+    ExemptCase {
+        name: "Popup_disabled_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=1.48），残差来自禁用态浮层标题/副标题 DirectWrite 字形边缘混合",
+    },
+    ExemptCase {
+        name: "ScrollPresenter_disabled_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=1.69），残差来自禁用态滚动容器内文字字形边缘与圆角混合",
+    },
+    ExemptCase {
+        name: "MediaTransportControls_disabled_light",
+        reason: "包围盒与固有尺寸 0px 对齐（mean=1.40），残差来自禁用态媒体传输控制条图标与轨道边缘混合",
+    },
 ];
 
 /// 单个豁免用例的登记条目。
