@@ -159,8 +159,8 @@ pub struct GpuVramTelemetry {
 /// 统计物理设备内存属性中所有 `DEVICE_LOCAL` 显存堆的总容量（字节）。
 #[must_use]
 pub fn sum_device_local_heap_bytes(memory_properties: &vk::PhysicalDeviceMemoryProperties) -> u64 {
-    let heap_count = (memory_properties.memory_heap_count as usize)
-        .min(memory_properties.memory_heaps.len());
+    let heap_count =
+        (memory_properties.memory_heap_count as usize).min(memory_properties.memory_heaps.len());
     let mut total = 0u64;
     for heap in &memory_properties.memory_heaps[..heap_count] {
         if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
@@ -199,7 +199,10 @@ pub fn build_gpu_vram_telemetry(
         .min(usages.len());
     let mut budget_bytes = 0u64;
     let mut usage_bytes = 0u64;
-    for (index, heap) in memory_properties.memory_heaps[..heap_count].iter().enumerate() {
+    for (index, heap) in memory_properties.memory_heaps[..heap_count]
+        .iter()
+        .enumerate()
+    {
         if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
             budget_bytes = budget_bytes.saturating_add(budgets[index]);
             usage_bytes = usage_bytes.saturating_add(usages[index]);

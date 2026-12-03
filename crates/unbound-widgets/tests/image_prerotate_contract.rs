@@ -91,10 +91,26 @@ fn pre_rotated_cw90_four_corners_in_fill_and_contain_preserve_portrait_aspect() 
         expected_contain_rect,
         "contain normal rect",
     );
-    assert_uv_near(eval_shader_uv(&pl_normal, [0.0, 0.0]), [0.0, 0.0], "normal TL");
-    assert_uv_near(eval_shader_uv(&pl_normal, [1.0, 0.0]), [1.0, 0.0], "normal TR");
-    assert_uv_near(eval_shader_uv(&pl_normal, [1.0, 1.0]), [1.0, 1.0], "normal BR");
-    assert_uv_near(eval_shader_uv(&pl_normal, [0.0, 1.0]), [0.0, 1.0], "normal BL");
+    assert_uv_near(
+        eval_shader_uv(&pl_normal, [0.0, 0.0]),
+        [0.0, 0.0],
+        "normal TL",
+    );
+    assert_uv_near(
+        eval_shader_uv(&pl_normal, [1.0, 0.0]),
+        [1.0, 0.0],
+        "normal TR",
+    );
+    assert_uv_near(
+        eval_shader_uv(&pl_normal, [1.0, 1.0]),
+        [1.0, 1.0],
+        "normal BR",
+    );
+    assert_uv_near(
+        eval_shader_uv(&pl_normal, [0.0, 1.0]),
+        [0.0, 1.0],
+        "normal BL",
+    );
 
     // 2. Contain + pre_rotated_cw90 = true：目标矩形严格保持竖图 200×400，四角精确映射至 CW90 物理角。
     let desc_rot = ImageDesc::new(box_rect, portrait_logical, 7)
@@ -138,10 +154,26 @@ fn pre_rotated_cw90_four_corners_in_fill_and_contain_preserve_portrait_aspect() 
     );
     let pl_fill = out_fill.payloads[0];
     assert!(pl_fill.image_rotate_ccw90());
-    assert_uv_near(eval_shader_uv(&pl_fill, [0.0, 0.0]), [1.0, 0.0], "cw90 fill TL");
-    assert_uv_near(eval_shader_uv(&pl_fill, [1.0, 0.0]), [1.0, 1.0], "cw90 fill TR");
-    assert_uv_near(eval_shader_uv(&pl_fill, [1.0, 1.0]), [0.0, 1.0], "cw90 fill BR");
-    assert_uv_near(eval_shader_uv(&pl_fill, [0.0, 1.0]), [0.0, 0.0], "cw90 fill BL");
+    assert_uv_near(
+        eval_shader_uv(&pl_fill, [0.0, 0.0]),
+        [1.0, 0.0],
+        "cw90 fill TL",
+    );
+    assert_uv_near(
+        eval_shader_uv(&pl_fill, [1.0, 0.0]),
+        [1.0, 1.0],
+        "cw90 fill TR",
+    );
+    assert_uv_near(
+        eval_shader_uv(&pl_fill, [1.0, 1.0]),
+        [0.0, 1.0],
+        "cw90 fill BR",
+    );
+    assert_uv_near(
+        eval_shader_uv(&pl_fill, [0.0, 1.0]),
+        [0.0, 0.0],
+        "cw90 fill BL",
+    );
 }
 
 #[test]

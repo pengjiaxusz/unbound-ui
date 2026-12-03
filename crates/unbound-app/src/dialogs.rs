@@ -25,13 +25,13 @@ use unbound_widgets::alert_dialog::{
 };
 use unbound_widgets::button::{ButtonDesc, ButtonTokens, ButtonVariant};
 use unbound_widgets::checkbox::{CheckState, CheckboxDesc};
-use unbound_widgets::modal::{
-    MODAL_ACTION_GAP, MODAL_BORDER_WIDTH, MODAL_RADIUS, MODAL_SHADOW,
-};
+use unbound_widgets::modal::{MODAL_ACTION_GAP, MODAL_BORDER_WIDTH, MODAL_RADIUS, MODAL_SHADOW};
 use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
 use unbound_widgets::shell::{IconButtonDesc, ShellIcon};
-use unbound_widgets::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput};
+use unbound_widgets::{
+    AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+};
 use unbound_world::NodeId;
 
 pub use unbound_widgets::alert_dialog::{AlertDialogDesc, AlertFocus, ConfirmTone};
@@ -873,8 +873,12 @@ impl StandardAlertDialog {
     pub fn resolve_card_rect(&self, viewport: Vec2) -> Rect {
         let vp_w = viewport.x.max(0.0);
         let vp_h = viewport.y.max(0.0);
-        let max_w = (vp_w - DIALOG_VIEWPORT_INSET).max(200.0).min(vp_w.max(200.0));
-        let max_h = (vp_h - DIALOG_VIEWPORT_INSET).max(160.0).min(vp_h.max(160.0));
+        let max_w = (vp_w - DIALOG_VIEWPORT_INSET)
+            .max(200.0)
+            .min(vp_w.max(200.0));
+        let max_h = (vp_h - DIALOG_VIEWPORT_INSET)
+            .max(160.0)
+            .min(vp_h.max(160.0));
         let w = self.max_width.max(240.0).min(max_w);
         let h = self.max_height.max(180.0).min(max_h);
         Rect::new((vp_w - w) * 0.5, (vp_h - h) * 0.5, w, h)
@@ -1178,7 +1182,9 @@ impl<'a> ViewBuilder<'a> {
                 + node.desc.border_width.max(0.0) * 2.0;
 
             let unit = DimUnit::from_u8(node.desc.width.unit);
-            if unit == DimUnit::Px && node.desc.width.value.is_finite() && node.desc.width.value > 0.0
+            if unit == DimUnit::Px
+                && node.desc.width.value.is_finite()
+                && node.desc.width.value > 0.0
             {
                 let inner = (node.desc.width.value * scale_x - pad_x).max(1.0);
                 ancestor_limit = Some(ancestor_limit.map_or(inner, |prev| prev.min(inner)));
@@ -1207,8 +1213,8 @@ impl<'a> ViewBuilder<'a> {
             hops += 1;
         }
 
-        let fallback = ancestor_limit
-            .unwrap_or_else(|| (self.ctx.viewport.x * scale_x - pad_x).max(1.0));
+        let fallback =
+            ancestor_limit.unwrap_or_else(|| (self.ctx.viewport.x * scale_x - pad_x).max(1.0));
         let prev_w = self
             .widget_rect(key)
             .map(|r| r.width())
@@ -1234,9 +1240,7 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let text = text.into();
         let max_width_hint = self.resolve_wrapped_max_width(key);
-        let mut desc = RawNodeDesc::container()
-            .key(key)
-            .width(Dim::percent(100.0));
+        let mut desc = RawNodeDesc::container().key(key).width(Dim::percent(100.0));
         desc.min_width = Dim::px(0.0);
         desc.flex_shrink = 0.0;
         let widget = WrappedTextDesc::new(text.clone(), style, color, max_width_hint);
@@ -1259,12 +1263,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 放置次级柔和色（`Token::TEXT_SECONDARY`）自动折行多行文本。
-    pub fn text_wrapped_muted(
-        &mut self,
-        key: u64,
-        text: impl Into<String>,
-        size: f32,
-    ) -> NodeId {
+    pub fn text_wrapped_muted(&mut self, key: u64, text: impl Into<String>, size: f32) -> NodeId {
         let style = TextStyle::sized(size);
         self.text_wrapped_with(key, text, style, Token::TEXT_SECONDARY)
     }
@@ -1285,9 +1284,9 @@ impl<'a> ViewBuilder<'a> {
         let was_open = self.overlays.stack().contains(effective_key);
 
         let entry = OverlayEntry::modal(effective_key, card_rect, scoped_focus.clone());
-        let _ = self
-            .overlays
-            .open_declared_with_escape(entry, dialog.escape_dismissible, self.focus);
+        let _ =
+            self.overlays
+                .open_declared_with_escape(entry, dialog.escape_dismissible, self.focus);
 
         // 首次打开或当前焦点不在弹窗焦点作用域内时，自动落到安全默认焦点；
         // 高危 `Destructive` 操作严禁将初始焦点落在危险确认按钮上。
@@ -1351,36 +1350,36 @@ impl<'a> ViewBuilder<'a> {
                         },
                     );
                     hdr.col_grow(mix_key(dialog.key, 3), 0.0, |title_col| {
-                        title_col.text_wrapped(mix_key(dialog.key, 4), dialog.title.as_str(), 17.0, 600);
+                        title_col.text_wrapped(
+                            mix_key(dialog.key, 4),
+                            dialog.title.as_str(),
+                            17.0,
+                            600,
+                        );
                     });
                 });
 
                 // 正文：自动折行 + 窄视口/长文案垂直滚动。
-                let mut body_scroll_desc = RawNodeDesc::container()
-                    .column()
-                    .width(Dim::percent(100.0));
+                let mut body_scroll_desc =
+                    RawNodeDesc::container().column().width(Dim::percent(100.0));
                 body_scroll_desc.flex_grow = 1.0;
                 body_scroll_desc.flex_shrink = 1.0;
                 body_scroll_desc.flex_basis = Dim::px(0.0);
                 body_scroll_desc.min_width = Dim::px(0.0);
                 body_scroll_desc.min_height = Dim::px(0.0);
-                card.scroll_view_with(
-                    mix_key(dialog.key, 5),
-                    body_scroll_desc,
-                    true,
-                    |body| {
-                        body.text_wrapped_muted(mix_key(dialog.key, 6), dialog.message.as_str(), 14.0);
-                    },
-                );
+                card.scroll_view_with(mix_key(dialog.key, 5), body_scroll_desc, true, |body| {
+                    body.text_wrapped_muted(mix_key(dialog.key, 6), dialog.message.as_str(), 14.0);
+                });
 
                 // 可选底部勾选槽位。
                 if let Some(cb) = &dialog.checkbox {
-                    let cb_desc = CheckboxDesc::new(Rect::ZERO, cb.label.as_str()).with_state(if cb.checked
-                    {
-                        CheckState::Checked
-                    } else {
-                        CheckState::Unchecked
-                    });
+                    let cb_desc = CheckboxDesc::new(Rect::ZERO, cb.label.as_str()).with_state(
+                        if cb.checked {
+                            CheckState::Checked
+                        } else {
+                            CheckState::Unchecked
+                        },
+                    );
                     if cb.disabled {
                         card.add(
                             cb.key,
@@ -1427,8 +1426,8 @@ impl<'a> ViewBuilder<'a> {
                         }
                     }
 
-                    let cancel_desc =
-                        ButtonDesc::label(dialog.cancel.label.as_str()).variant(ButtonVariant::Secondary);
+                    let cancel_desc = ButtonDesc::label(dialog.cancel.label.as_str())
+                        .variant(ButtonVariant::Secondary);
                     if dialog.cancel.disabled {
                         footer.add(
                             dialog.cancel.key,
@@ -1441,8 +1440,8 @@ impl<'a> ViewBuilder<'a> {
                         footer.button(dialog.cancel.key, cancel_desc);
                     }
 
-                    let mut confirm_desc =
-                        ButtonDesc::label(dialog.confirm.label.as_str()).variant(ButtonVariant::Primary);
+                    let mut confirm_desc = ButtonDesc::label(dialog.confirm.label.as_str())
+                        .variant(ButtonVariant::Primary);
                     if is_destructive {
                         confirm_desc = confirm_desc.with_tokens(destructive_button_tokens());
                     }
@@ -1505,9 +1504,9 @@ impl<'a> ViewBuilder<'a> {
         }
 
         let entry = OverlayEntry::modal(effective_key, card_rect, scoped_focus);
-        let _ = self
-            .overlays
-            .open_declared_with_escape(entry, modal.escape_dismissible, self.focus);
+        let _ =
+            self.overlays
+                .open_declared_with_escape(entry, modal.escape_dismissible, self.focus);
 
         let mut scrim_desc = RawNodeDesc::container()
             .absolute()
@@ -1559,7 +1558,12 @@ impl<'a> ViewBuilder<'a> {
                     card.container(mix_key(modal.key, 1), header_desc, |hdr| {
                         if let Some(title) = &modal.title {
                             hdr.col_grow(mix_key(modal.key, 2), 0.0, |title_col| {
-                                title_col.text_wrapped(mix_key(modal.key, 3), title.as_str(), 16.0, 600);
+                                title_col.text_wrapped(
+                                    mix_key(modal.key, 3),
+                                    title.as_str(),
+                                    16.0,
+                                    600,
+                                );
                             });
                         } else {
                             hdr.spacer(mix_key(modal.key, 4));

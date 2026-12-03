@@ -253,10 +253,16 @@ fn alert_dialog_destructive_initial_focus_strictly_avoids_confirm() {
         .info()
         .cancel_action(ALERT_CANCEL_KEY, "Cancel")
         .confirm_action(ALERT_CONFIRM_KEY, "Save");
-    assert_eq!(info_default.resolved_initial_focus_key(), Some(ALERT_CONFIRM_KEY));
+    assert_eq!(
+        info_default.resolved_initial_focus_key(),
+        Some(ALERT_CONFIRM_KEY)
+    );
 
     let info_cancel = info_default.initial_focus(AlertFocus::Cancel);
-    assert_eq!(info_cancel.resolved_initial_focus_key(), Some(ALERT_CANCEL_KEY));
+    assert_eq!(
+        info_cancel.resolved_initial_focus_key(),
+        Some(ALERT_CANCEL_KEY)
+    );
 }
 
 struct AlertHarnessState {
