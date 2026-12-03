@@ -682,13 +682,23 @@ where
         } else {
             ACRYLIC_OVERLAY_SHADOW
         };
-        let mut bg = acrylic_surface_primitives(rect, radius, z, desc.acrylic, shadow);
-        if matches!(control.phase, PointerPhase::Hovered | PointerPhase::Pressed) {
-            if let Some(stroke) = bg.last_mut() {
-                stroke.border_token = Token::PRIMARY.0;
-            }
-        }
-        out.primitives.extend(bg);
+        out.primitives.extend(acrylic_surface_primitives(
+            rect,
+            radius,
+            z,
+            desc.acrylic,
+            shadow,
+        ));
+        // 恒定图元数外框描边，确保悬停/按下态具备清晰视觉反馈且满足 Stable Shape 契约。
+        out.primitives.push(outlined(
+            rect,
+            radius,
+            Token::NONE,
+            border_token,
+            1.0,
+            0.0,
+            z + 1,
+        ));
     }
 
     let mut push_text = |out: &mut WidgetOutput,
