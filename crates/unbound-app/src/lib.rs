@@ -7756,9 +7756,9 @@ pub struct LayoutQuery<'a> {
     mounted_widgets: &'a FxHashMap<u64, (Rect, usize)>,
     sub_widget_rects: &'a FxHashMap<u64, Rect>,
     node_keys: &'a FxHashMap<u64, NodeId>,
-    world: &'a World,
+    world: &'a UiWorld,
     viewport: Vec2,
-    scroll_areas: &'a Rc<RefCell<Vec<ScrollArea>>>,
+    scroll_areas: &'a Rc<RefCell<Vec<unbound_widgets::ScrollableArea>>>,
 }
 
 impl LayoutQuery<'_> {
