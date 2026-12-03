@@ -1,0 +1,1337 @@
+//! Chrome 风格可视化 UI 调试工具（DevTools）纯数据只读快照与状态机模型。
+//!
+//! 本模块仅依赖 `unbound-widgets` 既有底层基础能力（`unbound-math`、`rustc-hash` 与
+//! [`crate::scroll`]），严禁反向依赖 `unbound-app`、`unbound-world` 或 `unbound-layout`。
+//!
+//! 关键架构契约：
+//! * **高位保留键命名空间**：所有面板交互部件的热区键均落在 [`DEVTOOLS_KEY_BASE`]
+//!   （高 32 位 `0xDEAD_7001`）内，便于运行时在事件入口最前段快速拦截并短路。
+//! * **显式瞬态滚动（ADR-0062）**：树区与详情区的滚动状态均强制标注
+//!   [`ScrollPersistence::Ephemeral`]，绝不进入跨重启持久化快照或引入磁盘 I/O。
+//! * **无损搜索过滤**：输入过滤词时按 `tag` / `label` / `#key` 忽略大小写匹配并自动保留
+//!   全部祖先路径，不破坏用户原有的 `expanded_keys` 展开集合；清空搜索词后无损恢复。
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use unbound_math::{Rect, Vec2};
+
+use crate::scroll::{ScrollPersistence, ScrollState, ScrollableArea};
+
+/// DevTools 面板热区高位保留键命名空间基址（高 32 位固定为 `0xDEAD_7001`）。
+pub const DEVTOOLS_KEY_BASE: u64 = 0xDEAD_7001_0000_0000;
+/// DevTools 面板热区命名空间高 32 位掩码。
+pub const DEVTOOLS_KEY_MASK: u64 = 0xFFFF_FFFF_0000_0000;
+/// DevTools 键低 32 位中的类型标签掩码（bit 28..32）。
+pub const DEVTOOLS_KEY_KIND_MASK: u64 = 0x0000_0000_F000_0000;
+/// DevTools 键低 28 位载荷掩码（用于携带节点键低位或违规行索引）。
+pub const DEVTOOLS_KEY_PAYLOAD_MASK: u64 = 0x0000_0000_0FFF_FFFF;
+
+const KIND_STATIC: u64 = 0x0000_0000_0000_0000;
+const KIND_TREE_ROW: u64 = 0x0000_0000_1000_0000;
+const KIND_TREE_TOGGLE: u64 = 0x0000_0000_2000_0000;
+const KIND_VIOLATION_ROW: u64 = 0x0000_0000_3000_0000;
+
+const STATIC_PANEL: u64 = 0x0001;
+const STATIC_PICK_BUTTON: u64 = 0x0002;
+const STATIC_DOCK_TOGGLE: u64 = 0x0003;
+const STATIC_TOGGLE_BOX_MODEL: u64 = 0x0004;
+const STATIC_TOGGLE_VIOLATIONS: u64 = 0x0005;
+const STATIC_CLOSE_BUTTON: u64 = 0x0006;
+const STATIC_SEARCH_BOX: u64 = 0x0007;
+const STATIC_RESIZE_HANDLE: u64 = 0x0008;
+const STATIC_SPLITTER_HANDLE: u64 = 0x0009;
+const STATIC_TAB_STYLES_AND_LAYOUT: u64 = 0x000A;
+const STATIC_TAB_A11Y: u64 = 0x000B;
+const STATIC_TAB_EVENTS_AND_HEALTH: u64 = 0x000C;
+const STATIC_TAB_PERF: u64 = 0x000D;
+const STATIC_COPY_SOURCE: u64 = 0x000E;
+
+/// 右侧停靠默认抽屉宽度（逻辑像素）。
+pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
+/// 底部停靠默认抽屉高度（逻辑像素）。
+pub const DEVTOOLS_DEFAULT_BOTTOM_HEIGHT: f32 = 280.0;
+/// 右侧停靠最小抽屉宽度（逻辑像素）。
+pub const DEVTOOLS_MIN_RIGHT_WIDTH: f32 = 240.0;
+/// 底部停靠最小抽屉高度（逻辑像素）。
+pub const DEVTOOLS_MIN_BOTTOM_HEIGHT: f32 = 180.0;
+/// 抽屉尺寸占视口对应维度的最大比例。
+pub const DEVTOOLS_MAX_VIEWPORT_RATIO: f32 = 0.7;
+/// Elements 树区与详情区默认分割比例。
+pub const DEVTOOLS_DEFAULT_SPLIT_RATIO: f32 = 0.52;
+/// 分割比例下限。
+pub const DEVTOOLS_MIN_SPLIT_RATIO: f32 = 0.2;
+/// 分割比例上限。
+pub const DEVTOOLS_MAX_SPLIT_RATIO: f32 = 0.8;
+
+/// DevTools 抽屉停靠方向。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DevToolsDockSide {
+    /// 停靠在视口右侧。
+    #[default]
+    Right,
+    /// 停靠在视口底部。
+    Bottom,
+}
+
+impl DevToolsDockSide {
+    /// 返回该停靠方向下的默认面板尺寸（逻辑像素）。
+    #[must_use]
+    pub const fn default_size(self) -> f32 {
+        match self {
+            Self::Right => DEVTOOLS_DEFAULT_RIGHT_WIDTH,
+            Self::Bottom => DEVTOOLS_DEFAULT_BOTTOM_HEIGHT,
+        }
+    }
+
+    /// 返回该停靠方向下的最小面板尺寸（逻辑像素）。
+    #[must_use]
+    pub const fn min_size(self) -> f32 {
+        match self {
+            Self::Right => DEVTOOLS_MIN_RIGHT_WIDTH,
+            Self::Bottom => DEVTOOLS_MIN_BOTTOM_HEIGHT,
+        }
+    }
+
+    /// 返回切换后的对侧停靠方向。
+    #[must_use]
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Right => Self::Bottom,
+            Self::Bottom => Self::Right,
+        }
+    }
+}
+
+/// DevTools 详情区标签页。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DevToolsTab {
+    /// 样式、四层盒模型与源码位置。
+    #[default]
+    StylesAndLayout,
+    /// 无障碍语义树投影。
+    A11y,
+    /// 事件冒泡追踪与几何体检违规列表。
+    EventsAndHealth,
+    /// 帧耗时与节点/图元统计摘要。
+    Perf,
+}
+
+impl DevToolsTab {
+    /// 全部标签页，按工具栏展示顺序排列。
+    pub const ALL: [Self; 4] = [
+        Self::StylesAndLayout,
+        Self::A11y,
+        Self::EventsAndHealth,
+        Self::Perf,
+    ];
+
+    /// 返回用于界面展示的英文标签名。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::StylesAndLayout => "Styles & Layout",
+            Self::A11y => "A11y",
+            Self::EventsAndHealth => "Events & Health",
+            Self::Perf => "Perf",
+        }
+    }
+}
+
+/// DevTools 面板可交互热区的语义解码目标。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum DevToolsHitTarget {
+    /// 面板背景容器（用于拦截穿透点击）。
+    Panel,
+    /// 工具栏 Pick Element 切换按钮。
+    PickButton,
+    /// 工具栏停靠方向切换按钮（Right / Bottom）。
+    DockToggleButton,
+    /// 工具栏盒模型高亮开关按钮。
+    ToggleBoxModelButton,
+    /// 工具栏违规红框开关按钮。
+    ToggleViolationsButton,
+    /// 工具栏关闭按钮。
+    CloseButton,
+    /// 内联节点过滤搜索框。
+    SearchBox,
+    /// 抽屉外边缘尺寸拖拽手柄。
+    ResizeHandle,
+    /// 树区与详情区之间的分割拖拽手柄。
+    SplitterHandle,
+    /// 详情区标签页按钮。
+    Tab(DevToolsTab),
+    /// 源码位置一键复制按钮。
+    CopySourceButton,
+    /// Elements 树单行（携带节点键低 28 位载荷）。
+    TreeRow(u64),
+    /// Elements 树行展开/折叠箭头（携带节点键低 28 位载荷）。
+    TreeToggle(u64),
+    /// 违规列表单行（携带违规列表索引）。
+    ViolationRow(usize),
+}
+
+/// 判断给定 `u64` 节点键是否属于 DevTools 高位保留命名空间。
+#[must_use]
+pub const fn is_devtools_key(key: u64) -> bool {
+    (key & DEVTOOLS_KEY_MASK) == DEVTOOLS_KEY_BASE
+}
+
+/// 构造面板容器背景热区键。
+#[must_use]
+pub const fn devtools_panel_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_PANEL
+}
+
+/// 构造工具栏 Pick 按钮热区键。
+#[must_use]
+pub const fn devtools_pick_button_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_PICK_BUTTON
+}
+
+/// 构造工具栏停靠切换按钮热区键。
+#[must_use]
+pub const fn devtools_dock_toggle_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_DOCK_TOGGLE
+}
+
+/// 构造工具栏盒模型高亮开关按钮热区键。
+#[must_use]
+pub const fn devtools_toggle_box_model_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_TOGGLE_BOX_MODEL
+}
+
+/// 构造工具栏违规红框开关按钮热区键。
+#[must_use]
+pub const fn devtools_toggle_violations_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_TOGGLE_VIOLATIONS
+}
+
+/// 构造工具栏关闭按钮热区键。
+#[must_use]
+pub const fn devtools_close_button_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_CLOSE_BUTTON
+}
+
+/// 构造搜索输入框热区键。
+#[must_use]
+pub const fn devtools_search_box_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_SEARCH_BOX
+}
+
+/// 构造抽屉边缘缩放拖拽手柄热区键。
+#[must_use]
+pub const fn devtools_resize_handle_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_RESIZE_HANDLE
+}
+
+/// 构造树区与详情区分隔拖拽手柄热区键。
+#[must_use]
+pub const fn devtools_splitter_handle_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_SPLITTER_HANDLE
+}
+
+/// 构造详情区指定 Tab 按钮热区键。
+#[must_use]
+pub const fn devtools_tab_key(tab: DevToolsTab) -> u64 {
+    let code = match tab {
+        DevToolsTab::StylesAndLayout => STATIC_TAB_STYLES_AND_LAYOUT,
+        DevToolsTab::A11y => STATIC_TAB_A11Y,
+        DevToolsTab::EventsAndHealth => STATIC_TAB_EVENTS_AND_HEALTH,
+        DevToolsTab::Perf => STATIC_TAB_PERF,
+    };
+    DEVTOOLS_KEY_BASE | KIND_STATIC | code
+}
+
+/// 构造源码位置复制按钮热区键。
+#[must_use]
+pub const fn devtools_copy_source_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_COPY_SOURCE
+}
+
+/// 构造 Elements 树行热区键（嵌入 `node_key` 的低 28 位载荷）。
+#[must_use]
+pub const fn devtools_tree_row_key(node_key: u64) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_TREE_ROW | (node_key & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造 Elements 树行展开/折叠箭头热区键（嵌入 `node_key` 的低 28 位载荷）。
+#[must_use]
+pub const fn devtools_tree_toggle_key(node_key: u64) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_TREE_TOGGLE | (node_key & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造违规列表行热区键（嵌入列表下标低 28 位）。
+#[must_use]
+pub const fn devtools_violation_row_key(index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_VIOLATION_ROW | ((index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 将 [`DevToolsHitTarget`] 编码为确定性 `u64` 热区键。
+#[must_use]
+pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
+    match target {
+        DevToolsHitTarget::Panel => devtools_panel_key(),
+        DevToolsHitTarget::PickButton => devtools_pick_button_key(),
+        DevToolsHitTarget::DockToggleButton => devtools_dock_toggle_key(),
+        DevToolsHitTarget::ToggleBoxModelButton => devtools_toggle_box_model_key(),
+        DevToolsHitTarget::ToggleViolationsButton => devtools_toggle_violations_key(),
+        DevToolsHitTarget::CloseButton => devtools_close_button_key(),
+        DevToolsHitTarget::SearchBox => devtools_search_box_key(),
+        DevToolsHitTarget::ResizeHandle => devtools_resize_handle_key(),
+        DevToolsHitTarget::SplitterHandle => devtools_splitter_handle_key(),
+        DevToolsHitTarget::Tab(tab) => devtools_tab_key(tab),
+        DevToolsHitTarget::CopySourceButton => devtools_copy_source_key(),
+        DevToolsHitTarget::TreeRow(node_key) => devtools_tree_row_key(node_key),
+        DevToolsHitTarget::TreeToggle(node_key) => devtools_tree_toggle_key(node_key),
+        DevToolsHitTarget::ViolationRow(index) => devtools_violation_row_key(index),
+    }
+}
+
+/// 将高位保留键反向解析为 [`DevToolsHitTarget`]；非 DevTools 键或未知静态编码返回 `None`。
+#[must_use]
+pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
+    if !is_devtools_key(key) {
+        return None;
+    }
+    let kind = key & DEVTOOLS_KEY_KIND_MASK;
+    let payload = key & DEVTOOLS_KEY_PAYLOAD_MASK;
+    match kind {
+        KIND_STATIC => match payload {
+            STATIC_PANEL => Some(DevToolsHitTarget::Panel),
+            STATIC_PICK_BUTTON => Some(DevToolsHitTarget::PickButton),
+            STATIC_DOCK_TOGGLE => Some(DevToolsHitTarget::DockToggleButton),
+            STATIC_TOGGLE_BOX_MODEL => Some(DevToolsHitTarget::ToggleBoxModelButton),
+            STATIC_TOGGLE_VIOLATIONS => Some(DevToolsHitTarget::ToggleViolationsButton),
+            STATIC_CLOSE_BUTTON => Some(DevToolsHitTarget::CloseButton),
+            STATIC_SEARCH_BOX => Some(DevToolsHitTarget::SearchBox),
+            STATIC_RESIZE_HANDLE => Some(DevToolsHitTarget::ResizeHandle),
+            STATIC_SPLITTER_HANDLE => Some(DevToolsHitTarget::SplitterHandle),
+            STATIC_TAB_STYLES_AND_LAYOUT => {
+                Some(DevToolsHitTarget::Tab(DevToolsTab::StylesAndLayout))
+            }
+            STATIC_TAB_A11Y => Some(DevToolsHitTarget::Tab(DevToolsTab::A11y)),
+            STATIC_TAB_EVENTS_AND_HEALTH => {
+                Some(DevToolsHitTarget::Tab(DevToolsTab::EventsAndHealth))
+            }
+            STATIC_TAB_PERF => Some(DevToolsHitTarget::Tab(DevToolsTab::Perf)),
+            STATIC_COPY_SOURCE => Some(DevToolsHitTarget::CopySourceButton),
+            _ => None,
+        },
+        KIND_TREE_ROW => Some(DevToolsHitTarget::TreeRow(payload)),
+        KIND_TREE_TOGGLE => Some(DevToolsHitTarget::TreeToggle(payload)),
+        KIND_VIOLATION_ROW => Some(DevToolsHitTarget::ViolationRow(payload as usize)),
+        _ => None,
+    }
+}
+
+/// 判断解码出的 28 位节点载荷是否与完整的 64 位节点键匹配。
+#[must_use]
+pub const fn devtools_node_key_matches(encoded_payload: u64, full_node_key: u64) -> bool {
+    (full_node_key & DEVTOOLS_KEY_PAYLOAD_MASK) == (encoded_payload & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 根据解码出的 28 位节点载荷，在当前节点快照中还原完整的 64 位节点键。
+#[must_use]
+pub fn resolve_devtools_node_key(encoded_payload: u64, nodes: &[DevToolsNodeItem]) -> Option<u64> {
+    nodes
+        .iter()
+        .find(|item| devtools_node_key_matches(encoded_payload, item.key))
+        .map(|item| item.key)
+}
+
+/// Elements 树中的单个节点只读摘要项（扁平先序排列）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevToolsNodeItem {
+    /// 节点唯一稳定键。
+    pub key: u64,
+    /// 父节点键；根节点为 `None`。
+    pub parent_key: Option<u64>,
+    /// 树中嵌套深度（根节点为 `0`）。
+    pub depth: u16,
+    /// 是否存在子节点（决定是否渲染展开/折叠箭头）。
+    pub has_children: bool,
+    /// 节点类型标签或控件角色名（英文，例如 `"Button"` / `"Box"`）。
+    pub tag: String,
+    /// 可读标识文本（优先 A11y label，其次文本内容截断，否则为空串）。
+    pub label: String,
+    /// 节点在世界/视口坐标系中的最终包围盒。
+    pub world_rect: Rect,
+    /// 该节点发射的 GPU 图元数量。
+    pub primitive_count: u32,
+    /// 是否存在几何体检违规。
+    pub has_violation: bool,
+    /// 节点是否处于隐藏或零尺寸不可见状态。
+    pub is_hidden: bool,
+    /// 节点是否位于 Portal 浮层子树内。
+    pub is_portal: bool,
+}
+
+/// 选中节点的四层盒模型度量（顺序统一为 `[top, right, bottom, left]`）。
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct BoxModelMetrics {
+    /// 外边距 `[top, right, bottom, left]`。
+    pub margin: [f32; 4],
+    /// 边框厚度 `[top, right, bottom, left]`。
+    pub border: [f32; 4],
+    /// 内边距 `[top, right, bottom, left]`。
+    pub padding: [f32; 4],
+    /// 内容区逻辑尺寸。
+    pub content_size: Vec2,
+    /// 外边距盒（最外层）世界矩形。
+    pub margin_rect: Rect,
+    /// 边框盒（布局世界矩形）世界矩形。
+    pub border_rect: Rect,
+    /// 内边距盒世界矩形。
+    pub padding_rect: Rect,
+    /// 内容盒（最内层）世界矩形。
+    pub content_rect: Rect,
+}
+
+impl BoxModelMetrics {
+    /// 根据边框盒世界矩形与三组边厚 `[top, right, bottom, left]` 反算四层盒模型几何。
+    ///
+    /// 内缩计算对宽高执行非负钳制，确保零尺寸或边框/内边距超出容器尺寸时不会出现负宽高。
+    #[must_use]
+    pub fn from_border_rect(
+        border_rect: Rect,
+        margin: [f32; 4],
+        border: [f32; 4],
+        padding: [f32; 4],
+    ) -> Self {
+        let margin_rect = Rect::new(
+            border_rect.origin.x - margin[3],
+            border_rect.origin.y - margin[0],
+            (border_rect.size.x + margin[1] + margin[3]).max(0.0),
+            (border_rect.size.y + margin[0] + margin[2]).max(0.0),
+        );
+        let padding_rect = inset_rect_clamped(border_rect, border);
+        let content_rect = inset_rect_clamped(padding_rect, padding);
+        Self {
+            margin,
+            border,
+            padding,
+            content_size: content_rect.size,
+            margin_rect,
+            border_rect,
+            padding_rect,
+            content_rect,
+        }
+    }
+}
+
+/// 将矩形按 `[top, right, bottom, left]` 内缩并保持非负尺寸。
+fn inset_rect_clamped(rect: Rect, inset: [f32; 4]) -> Rect {
+    let top = inset[0].max(0.0);
+    let right = inset[1].max(0.0);
+    let bottom = inset[2].max(0.0);
+    let left = inset[3].max(0.0);
+    let width = (rect.size.x - left - right).max(0.0);
+    let height = (rect.size.y - top - bottom).max(0.0);
+    let x = rect.origin.x + left.min(rect.size.x.max(0.0));
+    let y = rect.origin.y + top.min(rect.size.y.max(0.0));
+    Rect::new(x, y, width, height)
+}
+
+/// 样式面板中的单条属性键值对。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StyleProperty {
+    /// 属性名（英文，例如 `"fill"` / `"padding"`）。
+    pub name: String,
+    /// 属性展示值（英文，例如 `"Token::SURFACE (#1F1F1FFF)"`）。
+    pub value: String,
+    /// 可选色块预览（8 位 sRGB RGBA）。
+    pub swatch_rgba: Option<[u8; 4]>,
+}
+
+/// 样式面板中的属性分组。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StylePropertyGroup {
+    /// 分组标题（英文，例如 `"Layout"` / `"Paint"`）。
+    pub title: String,
+    /// 分组下的属性列表。
+    pub properties: Vec<StyleProperty>,
+}
+
+/// 无障碍语义节点只读投影（直接映射 `unbound-a11y::Semantics`）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct A11yNodeInfo {
+    /// 无障碍角色名（例如 `"Button"`）。
+    pub role: String,
+    /// 无障碍标签。
+    pub label: String,
+    /// 当前值文本。
+    pub value: String,
+    /// 辅助描述文本。
+    pub description: String,
+    /// 语义包围盒。
+    pub bounds: Rect,
+    /// 当前状态列表（例如 `["focused", "checked"]`）。
+    pub states: Vec<String>,
+    /// 支持的交互动作列表（例如 `["click", "focus"]`）。
+    pub actions: Vec<String>,
+    /// 语义路径（例如 `"Window > Main > Button"`）。
+    pub semantic_path: String,
+}
+
+/// 当前选中节点的完整只读检视详情。
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevToolsSelectedDetail {
+    /// 选中节点唯一键。
+    pub key: u64,
+    /// 节点类型标签。
+    pub tag: String,
+    /// 节点可读标识。
+    pub label: String,
+    /// 声明源码位置（例如 `"crates/app/src/main.rs:42:9"`）。
+    pub source_loc: String,
+    /// 四层盒模型度量。
+    pub box_model: BoxModelMetrics,
+    /// 布局与绘制样式属性分组。
+    pub style_groups: Vec<StylePropertyGroup>,
+    /// 无障碍语义投影（若节点存在语义信息）。
+    pub a11y: Option<A11yNodeInfo>,
+    /// 该节点发射的 GPU 图元数量。
+    pub primitive_count: u32,
+}
+
+/// 单条输入事件冒泡轨迹记录。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventTraceEntry {
+    /// 事件类型名称（英文，例如 `"PointerDown"`）。
+    pub event_kind: String,
+    /// 最初命中的目标节点键。
+    pub target_key: u64,
+    /// 从目标向根冒泡经过的节点键序列。
+    pub path: Vec<u64>,
+    /// 若冒泡被消费并停止，记录停止处的节点键。
+    pub stopped_at: Option<u64>,
+}
+
+/// 单条布局/几何体检违规记录。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViolationEntry {
+    /// 违规节点键。
+    pub node_key: u64,
+    /// 违规规则标识符（英文，例如 `"clip_overflow"`）。
+    pub rule: String,
+    /// 违规诊断信息（英文）。
+    pub message: String,
+    /// 违规节点世界矩形。
+    pub rect: Rect,
+}
+
+/// 当前帧只读性能摘要。
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct PerfSummary {
+    /// 当前估算帧率（FPS）。
+    pub fps: f32,
+    /// 最近一帧总耗时（毫秒）。
+    pub frame_ms: f32,
+    /// 最近一帧布局求解耗时（微秒）。
+    pub layout_us: u64,
+    /// 当前 UI 树节点总数。
+    pub node_count: usize,
+    /// 当前场景图元总数。
+    pub primitive_count: usize,
+}
+
+/// DevTools 单帧只读数据快照（由宿主从 `UiWorld` / `Semantics` / `SceneCollector` / `Theme` 融合采集）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DevToolsSnapshot {
+    /// 当前窗口逻辑视口尺寸。
+    pub viewport: Vec2,
+    /// 扁平先序节点树列表。
+    pub nodes: Vec<DevToolsNodeItem>,
+    /// 当前选中节点的完整详情（若已选中）。
+    pub selected: Option<DevToolsSelectedDetail>,
+    /// 当前在画布或树中悬停高亮的节点键。
+    pub hovered_node_key: Option<u64>,
+    /// 近期输入事件冒泡轨迹。
+    pub event_trace: Vec<EventTraceEntry>,
+    /// 当前帧几何体检违规列表。
+    pub violations: Vec<ViolationEntry>,
+    /// 当前帧性能摘要。
+    pub perf: PerfSummary,
+    /// UI 树节点总数。
+    pub total_nodes: usize,
+    /// 当前帧 GPU 图元总数。
+    pub total_primitives: usize,
+}
+
+/// DevTools 交互动作枚举（由面板点击、快捷键或拖拽事件翻译而来）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum DevToolsAction {
+    /// 切换 Pick Element 拾取模式。
+    TogglePick,
+    /// 切换停靠方向（`Right` <-> `Bottom`）。
+    ToggleDock,
+    /// 切换画布四层盒模型高亮覆盖层。
+    ToggleBoxModel,
+    /// 切换画布几何违规红框覆盖层。
+    ToggleViolations,
+    /// 关闭 DevTools 面板并退出瞬态交互。
+    Close,
+    /// 选中指定节点并退出 Pick 模式。
+    SelectNode(u64),
+    /// 更新树行悬停节点键（用于反向高亮画布元素）。
+    HoverNode(Option<u64>),
+    /// 展开或折叠指定树节点。
+    ToggleExpand(u64),
+    /// 切换详情区活动标签页。
+    SelectTab(DevToolsTab),
+    /// 设置搜索输入框聚焦状态。
+    FocusSearch(bool),
+    /// 更新节点树搜索过滤词。
+    SetSearchQuery(String),
+    /// 请求复制当前选中节点的源码位置。
+    CopySourceLoc,
+    /// 从违规条目跳转并选中目标节点。
+    JumpToViolation(u64),
+    /// 按逻辑像素增量调整抽屉宽度（Right）或高度（Bottom）。
+    ResizeDelta(f32),
+}
+
+/// DevTools 面板纯交互状态机。
+#[derive(Clone, Debug)]
+pub struct DevToolsState {
+    /// 面板是否打开。
+    pub open: bool,
+    /// 是否处于画布元素拾取（Pick）模式。
+    pub pick_mode: bool,
+    /// 当前停靠方向。
+    pub dock: DevToolsDockSide,
+    /// 当前抽屉尺寸（`Right` 为宽度，`Bottom` 为高度）。
+    pub panel_size: f32,
+    /// Elements 树区与详情区分割比例（`0.2..=0.8`）。
+    pub split_ratio: f32,
+    /// 当前激活的详情区标签页。
+    pub active_tab: DevToolsTab,
+    /// 是否在画布上显示四层盒模型高亮层。
+    pub show_box_model: bool,
+    /// 是否在画布上显示静态高对比违规红框。
+    pub show_violations: bool,
+    /// 当前选中的节点键。
+    pub selected_key: Option<u64>,
+    /// 当前在 Elements 树中悬停的节点键。
+    pub hovered_tree_key: Option<u64>,
+    /// 内部搜索框是否聚焦（独立于主应用 `FocusManager`）。
+    pub search_focused: bool,
+    /// 当前节点树过滤搜索词。
+    pub search_query: String,
+    /// 用户显式展开的节点键集合。
+    pub expanded_keys: FxHashSet<u64>,
+    /// Elements 树区滚动状态。
+    pub tree_scroll: ScrollState,
+    /// Elements 树区显式滚动持久化策略（强制 [`ScrollPersistence::Ephemeral`]，ADR-0062）。
+    pub tree_scroll_persistence: ScrollPersistence,
+    /// 详情区滚动状态。
+    pub detail_scroll: ScrollState,
+    /// 详情区显式滚动持久化策略（强制 [`ScrollPersistence::Ephemeral`]，ADR-0062）。
+    pub detail_scroll_persistence: ScrollPersistence,
+    /// 是否正在拖拽调整抽屉尺寸。
+    pub resizing: bool,
+    /// 顶部标题栏避让高度（默认 `0.0`，仅作用于 `Right` 停靠模式）。
+    pub top_inset: f32,
+    /// 最近一次已复制到剪贴板的源码位置（用于界面反馈）。
+    pub last_copied_source: Option<String>,
+    /// 已执行过首次默认展开的根节点集合，避免用户手动折叠根节点后被重复自动展开。
+    initialized_roots: FxHashSet<u64>,
+    /// 记录是否执行过任意手动展开/折叠操作。
+    has_toggled_any: bool,
+}
+
+impl Default for DevToolsState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DevToolsState {
+    /// DevTools 全部内部滚动区统一的瞬态持久化策略常量（ADR-0062）。
+    pub const SCROLL_PERSISTENCE: ScrollPersistence = ScrollPersistence::Ephemeral;
+
+    /// 创建默认关闭的 DevTools 状态机。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            open: false,
+            pick_mode: false,
+            dock: DevToolsDockSide::Right,
+            panel_size: DEVTOOLS_DEFAULT_RIGHT_WIDTH,
+            split_ratio: DEVTOOLS_DEFAULT_SPLIT_RATIO,
+            active_tab: DevToolsTab::StylesAndLayout,
+            show_box_model: true,
+            show_violations: true,
+            selected_key: None,
+            hovered_tree_key: None,
+            search_focused: false,
+            search_query: String::new(),
+            expanded_keys: FxHashSet::default(),
+            tree_scroll: ScrollState::new(),
+            tree_scroll_persistence: ScrollPersistence::Ephemeral,
+            detail_scroll: ScrollState::new(),
+            detail_scroll_persistence: ScrollPersistence::Ephemeral,
+            resizing: false,
+            top_inset: 0.0,
+            last_copied_source: None,
+            initialized_roots: FxHashSet::default(),
+            has_toggled_any: false,
+        }
+    }
+
+    /// 按当前视口尺寸钳制抽屉主维度尺寸（`Right` 限制在 `240..=0.7*viewport.x`，
+    /// `Bottom` 限制在 `180..=0.7*viewport.y`；当视口过窄时自动收缩至 `0.7*viewport`）。
+    #[must_use]
+    pub fn clamped_panel_size(&self, viewport: Vec2) -> f32 {
+        let axis = match self.dock {
+            DevToolsDockSide::Right => viewport.x,
+            DevToolsDockSide::Bottom => viewport.y,
+        };
+        let safe_axis = if axis.is_finite() { axis.max(0.0) } else { 0.0 };
+        let max_size = safe_axis * DEVTOOLS_MAX_VIEWPORT_RATIO;
+        let min_size = self.dock.min_size().min(max_size);
+        let raw = if self.panel_size.is_finite() {
+            self.panel_size
+        } else {
+            self.dock.default_size()
+        };
+        raw.clamp(min_size, max_size)
+    }
+
+    /// 计算当前 DevTools 抽屉在视口坐标系中的最终包围盒（`Right` 模式应用 `top_inset` 避让）。
+    #[must_use]
+    pub fn panel_rect(&self, viewport: Vec2) -> Rect {
+        let vw = if viewport.x.is_finite() {
+            viewport.x.max(0.0)
+        } else {
+            0.0
+        };
+        let vh = if viewport.y.is_finite() {
+            viewport.y.max(0.0)
+        } else {
+            0.0
+        };
+        let size = self.clamped_panel_size(Vec2::new(vw, vh));
+        match self.dock {
+            DevToolsDockSide::Right => {
+                let inset = if self.top_inset.is_finite() {
+                    self.top_inset.clamp(0.0, vh)
+                } else {
+                    0.0
+                };
+                let height = (vh - inset).max(0.0);
+                let x = (vw - size).max(0.0);
+                Rect::new(x, inset, size, height)
+            }
+            DevToolsDockSide::Bottom => {
+                let y = (vh - size).max(0.0);
+                Rect::new(0.0, y, vw, size)
+            }
+        }
+    }
+
+    /// 构造树区滚动容器描述符（显式声明 [`ScrollPersistence::Ephemeral`]）。
+    #[must_use]
+    pub fn tree_scrollable_area(
+        &self,
+        id: u64,
+        viewport: Rect,
+        content_height: f32,
+    ) -> ScrollableArea {
+        ScrollableArea::vertical(
+            id,
+            viewport,
+            content_height,
+            self.tree_scroll_persistence.clone(),
+        )
+    }
+
+    /// 构造详情区滚动容器描述符（显式声明 [`ScrollPersistence::Ephemeral`]）。
+    #[must_use]
+    pub fn detail_scrollable_area(
+        &self,
+        id: u64,
+        viewport: Rect,
+        content_height: f32,
+    ) -> ScrollableArea {
+        ScrollableArea::vertical(
+            id,
+            viewport,
+            content_height,
+            self.detail_scroll_persistence.clone(),
+        )
+    }
+
+    /// 首次见到根节点时自动将其加入 `expanded_keys`，确保初始打开即展示顶层子树，
+    /// 同时允许用户后续手动折叠而不被强制重新展开。
+    pub fn sync_default_roots(&mut self, nodes: &[DevToolsNodeItem]) {
+        for node in nodes {
+            if node.parent_key.is_none() && self.initialized_roots.insert(node.key) {
+                self.expanded_keys.insert(node.key);
+            }
+        }
+    }
+
+    /// 展开目标节点的所有祖先节点（用于 Pick 选中或违规跳转后保证目标行可见）。
+    pub fn expand_ancestors_of(&mut self, target_key: u64, nodes: &[DevToolsNodeItem]) {
+        let mut parent_map: FxHashMap<u64, Option<u64>> = FxHashMap::default();
+        for node in nodes {
+            parent_map.insert(node.key, node.parent_key);
+        }
+        let mut current = parent_map.get(&target_key).copied().flatten();
+        let mut guard = 0usize;
+        while let Some(parent) = current {
+            if guard > nodes.len() {
+                break;
+            }
+            guard += 1;
+            self.expanded_keys.insert(parent);
+            current = parent_map.get(&parent).copied().flatten();
+        }
+    }
+
+    /// 判断节点在无搜索词的常规模式下当前是否处于展开状态。
+    #[must_use]
+    pub fn is_node_expanded(&self, node: &DevToolsNodeItem) -> bool {
+        if self.expanded_keys.contains(&node.key) {
+            return true;
+        }
+        node.parent_key.is_none()
+            && !self.has_toggled_any
+            && !self.initialized_roots.contains(&node.key)
+            && self.expanded_keys.is_empty()
+    }
+
+    /// 计算当前应在 Elements 树区渲染的可见节点行列表。
+    ///
+    /// * **无搜索词**：按 `expanded_keys` 决定子树展开/折叠（首次未初始化的根节点默认展开）；
+    /// * **有搜索词**：按 `tag` / `label` / `#key` 执行忽略大小写子串匹配，自动保留全部
+    ///   匹配节点及其祖先路径，且绝不修改 `expanded_keys`，清空搜索词后无损恢复原展开状态。
+    #[must_use]
+    pub fn visible_tree_rows<'a>(
+        &self,
+        nodes: &'a [DevToolsNodeItem],
+    ) -> Vec<&'a DevToolsNodeItem> {
+        let trimmed = self.search_query.trim();
+        if trimmed.is_empty() {
+            return self.visible_rows_unfiltered(nodes);
+        }
+        visible_rows_filtered(nodes, trimmed)
+    }
+
+    /// 执行一条 [`DevToolsAction`] 状态跃迁。
+    pub fn apply_action(&mut self, action: DevToolsAction, viewport: Vec2) {
+        match action {
+            DevToolsAction::TogglePick => {
+                self.pick_mode = !self.pick_mode;
+            }
+            DevToolsAction::ToggleDock => {
+                self.dock = self.dock.toggled();
+                self.panel_size = self.dock.default_size();
+                self.panel_size = self.clamped_panel_size(viewport);
+            }
+            DevToolsAction::ToggleBoxModel => {
+                self.show_box_model = !self.show_box_model;
+            }
+            DevToolsAction::ToggleViolations => {
+                self.show_violations = !self.show_violations;
+            }
+            DevToolsAction::Close => {
+                self.open = false;
+                self.pick_mode = false;
+                self.search_focused = false;
+                self.resizing = false;
+            }
+            DevToolsAction::SelectNode(key) => {
+                self.selected_key = Some(key);
+                self.pick_mode = false;
+            }
+            DevToolsAction::HoverNode(key) => {
+                self.hovered_tree_key = key;
+            }
+            DevToolsAction::ToggleExpand(key) => {
+                self.has_toggled_any = true;
+                self.initialized_roots.insert(key);
+                if !self.expanded_keys.remove(&key) {
+                    self.expanded_keys.insert(key);
+                }
+            }
+            DevToolsAction::SelectTab(tab) => {
+                self.active_tab = tab;
+                self.detail_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::FocusSearch(focused) => {
+                self.search_focused = focused;
+            }
+            DevToolsAction::SetSearchQuery(query) => {
+                self.search_query = query;
+                self.tree_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::CopySourceLoc => {}
+            DevToolsAction::JumpToViolation(node_key) => {
+                self.selected_key = Some(node_key);
+                self.pick_mode = false;
+            }
+            DevToolsAction::ResizeDelta(delta) => {
+                if delta.is_finite() {
+                    self.panel_size += delta;
+                    self.panel_size = self.clamped_panel_size(viewport);
+                }
+            }
+        }
+    }
+
+    /// 按合法范围钳制并更新树区/详情区分隔比例。
+    pub fn set_split_ratio(&mut self, ratio: f32) {
+        if ratio.is_finite() {
+            self.split_ratio = ratio.clamp(DEVTOOLS_MIN_SPLIT_RATIO, DEVTOOLS_MAX_SPLIT_RATIO);
+        }
+    }
+
+    /// 无搜索词时基于祖先展开状态裁剪扁平先序树。
+    fn visible_rows_unfiltered<'a>(
+        &self,
+        nodes: &'a [DevToolsNodeItem],
+    ) -> Vec<&'a DevToolsNodeItem> {
+        let mut visible = Vec::with_capacity(nodes.len());
+        let mut collapsed_at_depth: Option<u16> = None;
+
+        for node in nodes {
+            if let Some(limit_depth) = collapsed_at_depth {
+                if node.depth > limit_depth {
+                    continue;
+                }
+                collapsed_at_depth = None;
+            }
+            visible.push(node);
+            if node.has_children && !self.is_node_expanded(node) {
+                collapsed_at_depth = Some(node.depth);
+            }
+        }
+        visible
+    }
+}
+
+/// 有搜索词时忽略大小写匹配 `tag` / `label` / `#key`，并保留全部祖先路径。
+fn visible_rows_filtered<'a>(
+    nodes: &'a [DevToolsNodeItem],
+    trimmed_query: &str,
+) -> Vec<&'a DevToolsNodeItem> {
+    let needle = trimmed_query.to_ascii_lowercase();
+    let mut parent_map: FxHashMap<u64, Option<u64>> = FxHashMap::default();
+    for node in nodes {
+        parent_map.insert(node.key, node.parent_key);
+    }
+
+    let mut visible_keys: FxHashSet<u64> = FxHashSet::default();
+    for node in nodes {
+        if node_matches_query(node, &needle) {
+            visible_keys.insert(node.key);
+            let mut ancestor = node.parent_key;
+            let mut guard = 0usize;
+            while let Some(parent_key) = ancestor {
+                if guard > nodes.len() || !visible_keys.insert(parent_key) {
+                    break;
+                }
+                guard += 1;
+                ancestor = parent_map.get(&parent_key).copied().flatten();
+            }
+        }
+    }
+
+    nodes
+        .iter()
+        .filter(|node| visible_keys.contains(&node.key))
+        .collect()
+}
+
+/// 判断单个节点是否匹配小写化后的搜索词（支持 `tag`、`label` 与 `#key`）。
+fn node_matches_query(node: &DevToolsNodeItem, needle_lower: &str) -> bool {
+    if node.tag.to_ascii_lowercase().contains(needle_lower) {
+        return true;
+    }
+    if node.label.to_ascii_lowercase().contains(needle_lower) {
+        return true;
+    }
+    let key_tag = format!("#{}", node.key);
+    key_tag.contains(needle_lower)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        decode_devtools_key, devtools_close_button_key, devtools_copy_source_key,
+        devtools_dock_toggle_key, devtools_node_key_matches, devtools_panel_key,
+        devtools_pick_button_key, devtools_resize_handle_key, devtools_search_box_key,
+        devtools_splitter_handle_key, devtools_tab_key, devtools_toggle_box_model_key,
+        devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_toggle_key,
+        devtools_violation_row_key, encode_devtools_key, is_devtools_key,
+        resolve_devtools_node_key, BoxModelMetrics, DevToolsAction, DevToolsDockSide,
+        DevToolsHitTarget, DevToolsNodeItem, DevToolsState, DevToolsTab,
+        DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH, DEVTOOLS_KEY_BASE,
+        DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_RIGHT_WIDTH,
+    };
+    use crate::scroll::ScrollPersistence;
+    use rustc_hash::FxHashSet;
+    use unbound_math::{Rect, Vec2};
+
+    fn sample_node(
+        key: u64,
+        parent_key: Option<u64>,
+        depth: u16,
+        has_children: bool,
+        tag: &str,
+        label: &str,
+    ) -> DevToolsNodeItem {
+        DevToolsNodeItem {
+            key,
+            parent_key,
+            depth,
+            has_children,
+            tag: tag.to_owned(),
+            label: label.to_owned(),
+            world_rect: Rect::new(0.0, 0.0, 100.0, 32.0),
+            primitive_count: 2,
+            has_violation: false,
+            is_hidden: false,
+            is_portal: false,
+        }
+    }
+
+    fn sample_tree() -> Vec<DevToolsNodeItem> {
+        vec![
+            sample_node(1, None, 0, true, "Window", "Main"),
+            sample_node(2, Some(1), 1, true, "Toolbar", "Header"),
+            sample_node(3, Some(2), 2, false, "Button", "SaveFile"),
+            sample_node(4, Some(2), 2, false, "Button", "Cancel"),
+            sample_node(5, Some(1), 1, true, "Sidebar", "Nav"),
+            sample_node(6, Some(5), 2, false, "TextInput", "SearchUsers"),
+        ]
+    }
+
+    #[test]
+    fn devtools_keys_round_trip_and_reject_app_keys() {
+        let static_cases = [
+            (devtools_panel_key(), DevToolsHitTarget::Panel),
+            (devtools_pick_button_key(), DevToolsHitTarget::PickButton),
+            (
+                devtools_dock_toggle_key(),
+                DevToolsHitTarget::DockToggleButton,
+            ),
+            (
+                devtools_toggle_box_model_key(),
+                DevToolsHitTarget::ToggleBoxModelButton,
+            ),
+            (
+                devtools_toggle_violations_key(),
+                DevToolsHitTarget::ToggleViolationsButton,
+            ),
+            (devtools_close_button_key(), DevToolsHitTarget::CloseButton),
+            (devtools_search_box_key(), DevToolsHitTarget::SearchBox),
+            (
+                devtools_resize_handle_key(),
+                DevToolsHitTarget::ResizeHandle,
+            ),
+            (
+                devtools_splitter_handle_key(),
+                DevToolsHitTarget::SplitterHandle,
+            ),
+            (
+                devtools_tab_key(DevToolsTab::StylesAndLayout),
+                DevToolsHitTarget::Tab(DevToolsTab::StylesAndLayout),
+            ),
+            (
+                devtools_tab_key(DevToolsTab::A11y),
+                DevToolsHitTarget::Tab(DevToolsTab::A11y),
+            ),
+            (
+                devtools_tab_key(DevToolsTab::EventsAndHealth),
+                DevToolsHitTarget::Tab(DevToolsTab::EventsAndHealth),
+            ),
+            (
+                devtools_tab_key(DevToolsTab::Perf),
+                DevToolsHitTarget::Tab(DevToolsTab::Perf),
+            ),
+            (
+                devtools_copy_source_key(),
+                DevToolsHitTarget::CopySourceButton,
+            ),
+        ];
+
+        let mut seen = FxHashSet::default();
+        for (key, target) in static_cases {
+            assert!(is_devtools_key(key));
+            assert_eq!(encode_devtools_key(target), key);
+            assert_eq!(decode_devtools_key(key), Some(target));
+            assert!(seen.insert(key), "duplicate static devtools key {key:#x}");
+        }
+
+        let row_key = devtools_tree_row_key(42);
+        let toggle_key = devtools_tree_toggle_key(42);
+        let violation_key = devtools_violation_row_key(7);
+        assert!(is_devtools_key(row_key));
+        assert!(is_devtools_key(toggle_key));
+        assert!(is_devtools_key(violation_key));
+        assert_ne!(row_key, toggle_key);
+        assert_eq!(
+            decode_devtools_key(row_key),
+            Some(DevToolsHitTarget::TreeRow(42))
+        );
+        assert_eq!(
+            decode_devtools_key(toggle_key),
+            Some(DevToolsHitTarget::TreeToggle(42))
+        );
+        assert_eq!(
+            decode_devtools_key(violation_key),
+            Some(DevToolsHitTarget::ViolationRow(7))
+        );
+
+        // 校验高 64 位哈希节点键仍能保留在命名空间内并可通过快照还原完整键。
+        let big_key = 0x1234_5678_9ABC_DEF0_u64;
+        let encoded_big = devtools_tree_row_key(big_key);
+        assert!(is_devtools_key(encoded_big));
+        let Some(DevToolsHitTarget::TreeRow(payload)) = decode_devtools_key(encoded_big) else {
+            panic!("expected TreeRow");
+        };
+        assert!(devtools_node_key_matches(payload, big_key));
+        let nodes = vec![sample_node(big_key, None, 0, false, "Box", "Hashed")];
+        assert_eq!(resolve_devtools_node_key(payload, &nodes), Some(big_key));
+
+        // 非 DevTools 命名空间键与未知静态编码必须返回 None。
+        assert!(!is_devtools_key(0));
+        assert!(!is_devtools_key(12345));
+        assert!(!is_devtools_key(u64::MAX));
+        assert_eq!(decode_devtools_key(0), None);
+        assert_eq!(decode_devtools_key(DEVTOOLS_KEY_BASE | 0x00FF), None);
+    }
+
+    #[test]
+    fn tree_expand_collapse_respects_root_default_and_manual_toggle() {
+        let nodes = sample_tree();
+        let viewport = Vec2::new(1280.0, 720.0);
+        let mut state = DevToolsState::new();
+
+        // 首次未调用 sync_default_roots 时，根节点也应默认展开。
+        let initial: Vec<u64> = state
+            .visible_tree_rows(&nodes)
+            .iter()
+            .map(|n| n.key)
+            .collect();
+        assert_eq!(initial, vec![1, 2, 5]);
+
+        // 同步默认根节点后，点击一次 ToggleExpand(1) 立即折叠根节点。
+        state.sync_default_roots(&nodes);
+        state.apply_action(DevToolsAction::ToggleExpand(1), viewport);
+        let collapsed: Vec<u64> = state
+            .visible_tree_rows(&nodes)
+            .iter()
+            .map(|n| n.key)
+            .collect();
+        assert_eq!(collapsed, vec![1]);
+
+        // 再次同步不应强制重新展开已手动折叠的根节点。
+        state.sync_default_roots(&nodes);
+        assert_eq!(state.visible_tree_rows(&nodes).len(), 1);
+
+        // 展开根节点与 Toolbar（2）后应展示其两个 Button 子节点。
+        state.apply_action(DevToolsAction::ToggleExpand(1), viewport);
+        state.apply_action(DevToolsAction::ToggleExpand(2), viewport);
+        let expanded: Vec<u64> = state
+            .visible_tree_rows(&nodes)
+            .iter()
+            .map(|n| n.key)
+            .collect();
+        assert_eq!(expanded, vec![1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn tree_search_keeps_ancestors_and_restores_expanded_state_losslessly() {
+        let nodes = sample_tree();
+        let viewport = Vec2::new(1280.0, 720.0);
+        let mut state = DevToolsState::new();
+        state.sync_default_roots(&nodes);
+        state.apply_action(DevToolsAction::ToggleExpand(5), viewport);
+        let before_expanded = state.expanded_keys.clone();
+        let before_rows: Vec<u64> = state
+            .visible_tree_rows(&nodes)
+            .iter()
+            .map(|n| n.key)
+            .collect();
+        assert_eq!(before_rows, vec![1, 2, 5, 6]);
+
+        // 搜索忽略大小写匹配 label（SaveFile），自动带出祖先 1 -> 2 -> 3。
+        state.apply_action(
+            DevToolsAction::SetSearchQuery("savefile".to_owned()),
+            viewport,
+        );
+        let matched_by_label: Vec<u64> = state
+            .visible_tree_rows(&nodes)
+            .iter()
+            .map(|n| n.key)
+            .collect();
+        assert_eq!(matched_by_label, vec![1, 2, 3]);
+
+        // 搜索支持按 #key 匹配。
+        state.apply_action(DevToolsAction::SetSearchQuery("#6".to_owned()), viewport);
+        let matched_by_key: Vec<u64> = state
+            .visible_tree_rows(&nodes)
+            .iter()
+            .map(|n| n.key)
+            .collect();
+        assert_eq!(matched_by_key, vec![1, 5, 6]);
+
+        // 搜索支持按 tag 匹配。
+        state.apply_action(
+            DevToolsAction::SetSearchQuery("BUTTON".to_owned()),
+            viewport,
+        );
+        let matched_by_tag: Vec<u64> = state
+            .visible_tree_rows(&nodes)
+            .iter()
+            .map(|n| n.key)
+            .collect();
+        assert_eq!(matched_by_tag, vec![1, 2, 3, 4]);
+
+        // 清空搜索词后，expanded_keys 与可见行 100% 无损恢复。
+        state.apply_action(DevToolsAction::SetSearchQuery(String::new()), viewport);
+        assert_eq!(state.expanded_keys, before_expanded);
+        let restored_rows: Vec<u64> = state
+            .visible_tree_rows(&nodes)
+            .iter()
+            .map(|n| n.key)
+            .collect();
+        assert_eq!(restored_rows, before_rows);
+    }
+
+    #[test]
+    fn clamped_panel_size_and_panel_rect_respect_bounds_and_top_inset() {
+        let viewport = Vec2::new(1000.0, 600.0);
+        let mut state = DevToolsState::new();
+        assert_eq!(state.dock, DevToolsDockSide::Right);
+        assert_eq!(
+            state.clamped_panel_size(viewport),
+            DEVTOOLS_DEFAULT_RIGHT_WIDTH
+        );
+
+        // Right 模式下应用 top_inset 避让自定义标题栏。
+        state.top_inset = 36.0;
+        let rect = state.panel_rect(viewport);
+        assert_eq!(rect, Rect::new(620.0, 36.0, 380.0, 564.0));
+
+        // 拖拽放大超过 0.7 * viewport.x 时必须钳制到 700.0。
+        state.apply_action(DevToolsAction::ResizeDelta(500.0), viewport);
+        assert_eq!(state.clamped_panel_size(viewport), 700.0);
+        assert_eq!(
+            state.panel_rect(viewport),
+            Rect::new(300.0, 36.0, 700.0, 564.0)
+        );
+
+        // 拖拽缩小低于 240.0 时必须钳制到 240.0。
+        state.apply_action(DevToolsAction::ResizeDelta(-900.0), viewport);
+        assert_eq!(state.clamped_panel_size(viewport), DEVTOOLS_MIN_RIGHT_WIDTH);
+
+        // 切换到 Bottom 停靠后重置为默认高度 280.0，且不受 top_inset 影响。
+        state.apply_action(DevToolsAction::ToggleDock, viewport);
+        assert_eq!(state.dock, DevToolsDockSide::Bottom);
+        assert_eq!(
+            state.clamped_panel_size(viewport),
+            DEVTOOLS_DEFAULT_BOTTOM_HEIGHT
+        );
+        assert_eq!(
+            state.panel_rect(viewport),
+            Rect::new(0.0, 320.0, 1000.0, 280.0)
+        );
+
+        // Bottom 最小高度 180.0、最大 0.7 * 600 = 420.0。
+        state.apply_action(DevToolsAction::ResizeDelta(-500.0), viewport);
+        assert_eq!(
+            state.clamped_panel_size(viewport),
+            DEVTOOLS_MIN_BOTTOM_HEIGHT
+        );
+        state.apply_action(DevToolsAction::ResizeDelta(600.0), viewport);
+        assert_eq!(state.clamped_panel_size(viewport), 420.0);
+
+        // 极窄视口下不得超过 0.7 * viewport。
+        let tiny = Vec2::new(200.0, 150.0);
+        assert_eq!(state.clamped_panel_size(tiny), 105.0);
+    }
+
+    #[test]
+    fn scroll_persistence_is_explicitly_ephemeral_and_box_model_clamps_degenerate_sizes() {
+        let state = DevToolsState::new();
+        assert_eq!(state.tree_scroll_persistence, ScrollPersistence::Ephemeral);
+        assert_eq!(
+            state.detail_scroll_persistence,
+            ScrollPersistence::Ephemeral
+        );
+        let tree_area = state.tree_scrollable_area(
+            devtools_panel_key(),
+            Rect::new(0.0, 0.0, 300.0, 200.0),
+            900.0,
+        );
+        let detail_area = state.detail_scrollable_area(
+            devtools_panel_key(),
+            Rect::new(0.0, 200.0, 300.0, 200.0),
+            500.0,
+        );
+        assert_eq!(tree_area.persistence, ScrollPersistence::Ephemeral);
+        assert_eq!(detail_area.persistence, ScrollPersistence::Ephemeral);
+
+        let metrics = BoxModelMetrics::from_border_rect(
+            Rect::new(100.0, 50.0, 200.0, 80.0),
+            [8.0, 12.0, 8.0, 12.0],
+            [2.0, 2.0, 2.0, 2.0],
+            [10.0, 16.0, 10.0, 16.0],
+        );
+        assert_eq!(metrics.margin_rect, Rect::new(88.0, 42.0, 224.0, 96.0));
+        assert_eq!(metrics.padding_rect, Rect::new(102.0, 52.0, 196.0, 76.0));
+        assert_eq!(metrics.content_rect, Rect::new(118.0, 62.0, 164.0, 56.0));
+        assert_eq!(metrics.content_size, Vec2::new(164.0, 56.0));
+
+        // 零尺寸与超额内边距退化边界不得产生负宽高。
+        let degenerate = BoxModelMetrics::from_border_rect(
+            Rect::new(10.0, 20.0, 4.0, 0.0),
+            [0.0; 4],
+            [5.0; 4],
+            [10.0; 4],
+        );
+        assert_eq!(degenerate.content_size, Vec2::ZERO);
+        assert!(degenerate.padding_rect.size.x >= 0.0 && degenerate.padding_rect.size.y >= 0.0);
+    }
+
+    #[test]
+    fn actions_update_state_machine_consistently() {
+        let viewport = Vec2::new(1280.0, 720.0);
+        let mut state = DevToolsState::new();
+        state.open = true;
+
+        state.apply_action(DevToolsAction::TogglePick, viewport);
+        assert!(state.pick_mode);
+
+        state.apply_action(DevToolsAction::SelectNode(99), viewport);
+        assert_eq!(state.selected_key, Some(99));
+        assert!(!state.pick_mode);
+
+        state.apply_action(DevToolsAction::HoverNode(Some(77)), viewport);
+        assert_eq!(state.hovered_tree_key, Some(77));
+
+        state.apply_action(DevToolsAction::ToggleBoxModel, viewport);
+        state.apply_action(DevToolsAction::ToggleViolations, viewport);
+        assert!(!state.show_box_model);
+        assert!(!state.show_violations);
+
+        state.apply_action(DevToolsAction::SelectTab(DevToolsTab::Perf), viewport);
+        assert_eq!(state.active_tab, DevToolsTab::Perf);
+
+        state.apply_action(DevToolsAction::FocusSearch(true), viewport);
+        assert!(state.search_focused);
+
+        state.apply_action(DevToolsAction::JumpToViolation(55), viewport);
+        assert_eq!(state.selected_key, Some(55));
+
+        state.apply_action(DevToolsAction::Close, viewport);
+        assert!(!state.open);
+        assert!(!state.pick_mode);
+        assert!(!state.search_focused);
+        assert!(!state.resizing);
+    }
+}

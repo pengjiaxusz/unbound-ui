@@ -20,6 +20,7 @@ pub mod avoidance;
 pub mod canonical;
 pub mod catalog;
 pub mod column_header_bar;
+pub mod devtools;
 pub mod diff;
 pub mod docking_overlay;
 pub mod drag_hud;
@@ -107,6 +108,21 @@ pub use column_header_bar::{
     ColumnHeaderEvent, ColumnHeaderHitKind, ColumnHeaderSpec, ColumnResizeDrag,
     COLUMN_DEFAULT_MAX_WIDTH, COLUMN_DEFAULT_MIN_WIDTH, COLUMN_DIVIDER_WIDTH,
     COLUMN_FILTER_BUTTON_WIDTH, COLUMN_HEADER_BAR_HEIGHT, COLUMN_RESIZE_HANDLE_WIDTH,
+};
+pub use devtools::{
+    decode_devtools_key, devtools_close_button_key, devtools_copy_source_key,
+    devtools_dock_toggle_key, devtools_node_key_matches, devtools_panel_key,
+    devtools_pick_button_key, devtools_resize_handle_key, devtools_search_box_key,
+    devtools_splitter_handle_key, devtools_tab_key, devtools_toggle_box_model_key,
+    devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_toggle_key,
+    devtools_violation_row_key, encode_devtools_key, is_devtools_key, resolve_devtools_node_key,
+    A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsDockSide, DevToolsHitTarget,
+    DevToolsNodeItem, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsTab,
+    EventTraceEntry, PerfSummary, StyleProperty, StylePropertyGroup, ViolationEntry,
+    DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH, DEVTOOLS_DEFAULT_SPLIT_RATIO,
+    DEVTOOLS_KEY_BASE, DEVTOOLS_KEY_KIND_MASK, DEVTOOLS_KEY_MASK, DEVTOOLS_KEY_PAYLOAD_MASK,
+    DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MAX_VIEWPORT_RATIO, DEVTOOLS_MIN_BOTTOM_HEIGHT,
+    DEVTOOLS_MIN_RIGHT_WIDTH, DEVTOOLS_MIN_SPLIT_RATIO,
 };
 pub use drag_hud::{
     build_drag_hud_layout, emit_drag_feedback_hud, emit_drag_feedback_hud_with_text,
@@ -1097,7 +1113,10 @@ pub use menubar::{
     MenuBarState, MenuBarTokens,
 };
 pub use minimap::{emit_minimap, MinimapDesc, MinimapItem, MinimapState, MINIMAP_INSET};
-pub use modal::{emit_modal, DraggableModalState, ModalDesc, ModalFocus, ModalOutput, ModalSizePreset, ModalWidget};
+pub use modal::{
+    emit_modal, DraggableModalState, ModalDesc, ModalFocus, ModalOutput, ModalSizePreset,
+    ModalWidget,
+};
 pub use multi_split::{emit_multi_split, MultiSplitDesc, MultiSplitState, MULTI_SPLIT_GUTTER_SIZE};
 pub use navigation_view::{
     emit_navigation_view, navigation_view_row_node, NavigationViewBackButtonVisible,

@@ -22,11 +22,14 @@ use unbound_vector::{hit_quad, QuadSegment};
 use crate::cursor::CursorKind;
 
 /// UI 主层层级：`0` 画布、[`UI_LAYER`] UI、
-/// [`PORTAL_LAYER`]..=`254` Portal、`255` 调试层。
+/// [`PORTAL_LAYER`]..=`254` Portal、[`DEBUG_LAYER`] 调试层。
 pub const UI_LAYER: u8 = 1;
 
 /// 首个浮层层级。处于该层级或之上的元素在光标优先级上胜过下方的 UI 层。
 pub const PORTAL_LAYER: u8 = 2;
+
+/// 最高调试层层级。用于 DevTools 面板与覆盖层热区，始终压制所有画布、UI 与 Portal 浮层。
+pub const DEBUG_LAYER: u8 = 255;
 
 /// 圆角矩形裁剪框，`GpuClipNode` 的 CPU 侧镜像。
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -698,5 +701,16 @@ mod tests {
             Affine2::IDENTITY,
             Vec2::ZERO
         ));
+    }
+
+    #[test]
+    fn debug_layer_always_wins_over_ui_and_portal_layers() {
+        assert_eq!(DEBUG_LAYER, 255);
+        let regions = vec![
+            HitRegion::new(1, UI_LAYER, u32::MAX, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(2, PORTAL_LAYER, u32::MAX, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(3, DEBUG_LAYER, 0, rect(0.0, 0.0, 100.0, 100.0)),
+        ];
+        assert_eq!(pick(&regions, Vec2::new(50.0, 50.0)).unwrap().node, 3);
     }
 }
