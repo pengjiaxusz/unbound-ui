@@ -400,8 +400,8 @@ mod win32 {
     use ::windows::Win32::UI::Controls::MARGINS;
     use ::windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, IsZoomed, SetWindowPos, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT,
-        HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+        GetClientRect, IsIconic, IsZoomed, SetWindowPos, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+        HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
         NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
         WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SHOWWINDOW,
     };
@@ -614,6 +614,10 @@ mod win32 {
 
             match msg {
                 WM_NCCALCSIZE => {
+                    if IsIconic(hwnd).as_bool() {
+                        // 最小化图标态放行默认非客户区计算，防止无边框窗口上报图标框尺寸为客户区。
+                        return DefSubclassProc(hwnd, msg, wparam, lparam);
+                    }
                     if wparam.0 != 0 {
                         let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
                         if IsZoomed(hwnd).as_bool() {

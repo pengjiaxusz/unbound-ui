@@ -1,0 +1,516 @@
+//! 单窗口同宿启动画面生命周期（Launch Splash）。
+//!
+//! 解决桌面应用冷启动首帧白屏、闪烁与异步初始化等待体验：
+//! - 主窗口初始隐藏，待首帧启动画面渲染提交后再显示，彻底消除白屏；
+//! - 支持双阶段就绪：线程安全 [`StartupHandle::mark_ready`] 或应用层首帧就绪回调；
+//! - 内置最短防闪烁驻留（`min_duration`）、最大超时兜底（`max_timeout`）与平滑淡出（`fade_duration`）；
+//! - 尊重操作系统减弱动态效果偏好（`unbound_platform::prefers_reduced_motion()`）。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use unbound_gpu::data::{
+    BlendMode, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags, PrimType,
+    SubElement, CLIP_NONE,
+};
+use unbound_gpu::ImageChannelMask;
+use unbound_math::{f16, Vec2};
+use unbound_theme::Token;
+
+type WakerFn = Arc<dyn Fn() + Send + Sync>;
+
+/// 跨线程事件循环唤醒句柄，用于从后台初始化线程唤醒窗口推进启动画面或重绘。
+#[derive(Clone, Default)]
+pub struct WakeHandle {
+    inner: Arc<Mutex<Option<WakerFn>>>,
+}
+
+impl std::fmt::Debug for WakeHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WakeHandle").finish_non_exhaustive()
+    }
+}
+
+impl WakeHandle {
+    /// 创建一个尚未绑定事件循环的唤醒句柄。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 绑定底层平台唤醒回调。
+    pub fn set(&self, waker: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            *guard = Some(waker);
+        }
+    }
+
+    /// 从任意线程唤醒窗口事件循环并调度重绘。
+    pub fn wake(&self) {
+        if let Ok(guard) = self.inner.lock() {
+            if let Some(waker) = guard.as_ref() {
+                waker();
+            }
+        }
+    }
+}
+
+/// 启动画面背景呈现策略。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SplashBackground {
+    /// 继承窗口当前后景（Mica 生效时透出云母材质，不支持时自动退回不透明主题底色）。
+    #[default]
+    InheritBackdrop,
+    /// 强制使用不透明主题表面底色（`Token::SURFACE`）。
+    OpaqueSurface,
+}
+
+/// 单窗口同宿启动画面配置。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplashConfig {
+    /// 是否启用框架默认启动画面（默认开启 `true`）。
+    pub enabled: bool,
+    /// 默认居中应用图标的逻辑像素边长（默认 `128.0`）。
+    pub icon_size: f32,
+    /// 防闪烁最短展示时长（默认 `180ms`）。
+    pub min_duration: Duration,
+    /// 防止遗漏就绪信号导致永久卡死的最大超时兜底（默认 `5s`）。
+    pub max_timeout: Duration,
+    /// 启动画面向主界面切换的淡出过渡时长（默认 `180ms`）。
+    pub fade_duration: Duration,
+    /// 可选的底部状态副标题文本。
+    pub subtitle: Option<String>,
+    /// 是否在默认启动画面下方绘制轻量进度指示环。
+    pub show_progress_ring: bool,
+    /// 启动画面背景策略。
+    pub background: SplashBackground,
+}
+
+impl Default for SplashConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            icon_size: 128.0,
+            min_duration: Duration::from_millis(180),
+            max_timeout: Duration::from_secs(5),
+            fade_duration: Duration::from_millis(180),
+            subtitle: None,
+            show_progress_ring: false,
+            background: SplashBackground::InheritBackdrop,
+        }
+    }
+}
+
+impl SplashConfig {
+    /// 构造禁用启动画面的配置（窗口首帧直接渲染应用主界面）。
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
+        }
+    }
+}
+
+/// 线程安全的启动就绪句柄，可传入后台初始化线程在完成后唤醒主窗口切入主界面。
+#[derive(Clone, Debug)]
+pub struct StartupHandle {
+    ready: Arc<AtomicBool>,
+    wake: WakeHandle,
+}
+
+impl Default for StartupHandle {
+    fn default() -> Self {
+        Self::new(WakeHandle::new())
+    }
+}
+
+impl StartupHandle {
+    /// 创建尚未就绪的启动句柄，并绑定窗口唤醒器。
+    #[must_use]
+    pub fn new(wake: WakeHandle) -> Self {
+        Self {
+            ready: Arc::new(AtomicBool::new(false)),
+            wake,
+        }
+    }
+
+    /// 绑定底层平台唤醒回调，使外部线程调用 `mark_ready()` 时可立即唤醒窗口。
+    pub fn bind_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
+        self.wake.set(waker);
+    }
+
+    /// 标记应用初始化已就绪并立即唤醒事件循环推进启动画面淡出。
+    pub fn mark_ready(&self) {
+        if !self.ready.swap(true, Ordering::AcqRel) {
+            self.wake.wake();
+        }
+    }
+
+    /// 查询是否已收到就绪标记。
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+}
+
+/// 启动画面生命周期阶段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplashPhase {
+    /// 正在展示启动画面（等待就绪与最短驻留期）。
+    Showing,
+    /// 正在从启动画面平滑淡出至主界面。
+    FadingOut,
+    /// 启动画面已结束，完全呈现主界面。
+    Done,
+}
+
+/// 传递给自定义启动画面绘制回调的当前帧快照。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplashFrame {
+    /// 当前生命周期阶段。
+    pub phase: SplashPhase,
+    /// 当前启动画面不透明度（`0.0..=1.0`）。
+    pub opacity: f32,
+    /// 自启动画面开始以来已经过的时长。
+    pub elapsed: Duration,
+    /// 已上传至 GPU 外部 Bindless 纹理槽的应用图标槽位（若有）。
+    pub icon_slot: Option<u32>,
+    /// 推荐的居中图标逻辑尺寸。
+    pub icon_size: f32,
+    /// 是否由最大超时兜底触发退出。
+    pub timed_out: bool,
+}
+
+/// 单次状态推进结果。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SplashTickResult {
+    /// 本次推进是否首次触发了最大超时兜底。
+    pub just_timed_out: bool,
+    /// 启动画面阶段或淡出进度是否要求继续重绘。
+    pub needs_redraw: bool,
+}
+
+/// 纯 CPU 启动画面状态机（无窗口/GPU 依赖，支持确定性单元测试）。
+#[derive(Clone, Debug)]
+pub struct SplashController {
+    config: SplashConfig,
+    start: Instant,
+    fade_start: Option<Instant>,
+    phase: SplashPhase,
+    reduced_motion: bool,
+    timed_out: bool,
+}
+
+impl SplashController {
+    /// 按显式 `reduced_motion` 构造启动画面状态机（便于纯 CPU 确定性测试）。
+    #[must_use]
+    pub fn new(config: SplashConfig, start: Instant, reduced_motion: bool) -> Self {
+        let phase = if config.enabled {
+            SplashPhase::Showing
+        } else {
+            SplashPhase::Done
+        };
+        Self {
+            config,
+            start,
+            fade_start: None,
+            phase,
+            reduced_motion,
+            timed_out: false,
+        }
+    }
+
+    /// 自动读取操作系统减弱动态效果设置并构造状态机。
+    #[must_use]
+    pub fn with_system_motion(config: SplashConfig, start: Instant) -> Self {
+        Self::new(config, start, unbound_platform::prefers_reduced_motion())
+    }
+
+    /// 返回当前配置只读引用。
+    #[must_use]
+    pub const fn config(&self) -> &SplashConfig {
+        &self.config
+    }
+
+    /// 返回当前阶段。
+    #[must_use]
+    pub const fn phase(&self) -> SplashPhase {
+        self.phase
+    }
+
+    /// 启动画面是否仍处于活跃态（`Showing` 或 `FadingOut`）。
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        !matches!(self.phase, SplashPhase::Done)
+    }
+
+    /// 是否处于纯启动等待阶段（尚未进入淡出）。
+    #[must_use]
+    pub const fn is_showing(&self) -> bool {
+        matches!(self.phase, SplashPhase::Showing)
+    }
+
+    /// 是否由最大超时兜底触发退出。
+    #[must_use]
+    pub const fn timed_out(&self) -> bool {
+        self.timed_out
+    }
+
+    /// 计算当前时刻的启动画面不透明度（`0.0..=1.0`）。
+    #[must_use]
+    pub fn opacity(&self, now: Instant) -> f32 {
+        match self.phase {
+            SplashPhase::Showing => 1.0,
+            SplashPhase::Done => 0.0,
+            SplashPhase::FadingOut => {
+                if self.reduced_motion || self.config.fade_duration.is_zero() {
+                    return 0.0;
+                }
+                let Some(fade_start) = self.fade_start else {
+                    return 1.0;
+                };
+                let elapsed = now.saturating_duration_since(fade_start).as_secs_f32();
+                let total = self.config.fade_duration.as_secs_f32().max(f32::EPSILON);
+                let t = (elapsed / total).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
+                (1.0 - eased).clamp(0.0, 1.0)
+            }
+        }
+    }
+
+    /// 推进一次启动画面状态机。
+    pub fn tick(&mut self, now: Instant, handle_ready: bool, app_ready: bool) -> SplashTickResult {
+        match self.phase {
+            SplashPhase::Done => SplashTickResult::default(),
+            SplashPhase::Showing => {
+                let elapsed = now.saturating_duration_since(self.start);
+                let ready = handle_ready || app_ready;
+                let min_elapsed = elapsed >= self.config.min_duration;
+                let timed_out_now =
+                    !self.config.max_timeout.is_zero() && elapsed >= self.config.max_timeout;
+
+                if (ready && min_elapsed) || timed_out_now {
+                    let just_timed_out = timed_out_now && !ready && !self.timed_out;
+                    if just_timed_out {
+                        self.timed_out = true;
+                    }
+                    if self.reduced_motion || self.config.fade_duration.is_zero() {
+                        self.phase = SplashPhase::Done;
+                    } else {
+                        self.phase = SplashPhase::FadingOut;
+                        self.fade_start = Some(now);
+                    }
+                    SplashTickResult {
+                        just_timed_out,
+                        needs_redraw: true,
+                    }
+                } else {
+                    SplashTickResult {
+                        just_timed_out: false,
+                        needs_redraw: self.config.show_progress_ring,
+                    }
+                }
+            }
+            SplashPhase::FadingOut => {
+                let done = self.reduced_motion
+                    || self.config.fade_duration.is_zero()
+                    || self.fade_start.is_none_or(|start| {
+                        now.saturating_duration_since(start) >= self.config.fade_duration
+                    });
+                if done {
+                    self.phase = SplashPhase::Done;
+                }
+                SplashTickResult {
+                    just_timed_out: false,
+                    needs_redraw: true,
+                }
+            }
+        }
+    }
+
+    /// 返回距离下一次状态迁移所需的等待时长（`None` 表示无需定时唤醒）。
+    #[must_use]
+    pub fn next_wake_delay(&self, now: Instant) -> Option<Duration> {
+        match self.phase {
+            SplashPhase::Done => None,
+            SplashPhase::FadingOut => Some(Duration::from_millis(8)),
+            SplashPhase::Showing => {
+                let elapsed = now.saturating_duration_since(self.start);
+                let mut soonest: Option<Duration> = None;
+                if elapsed < self.config.min_duration {
+                    soonest = Some(self.config.min_duration.saturating_sub(elapsed));
+                }
+                if !self.config.max_timeout.is_zero() && elapsed < self.config.max_timeout {
+                    let rem = self.config.max_timeout.saturating_sub(elapsed);
+                    soonest = Some(soonest.map_or(rem, |cur| cur.min(rem)));
+                }
+                soonest
+            }
+        }
+    }
+
+    /// 构造供绘制层消费的当前帧快照。
+    #[must_use]
+    pub fn frame_snapshot(&self, now: Instant, icon_slot: Option<u32>) -> SplashFrame {
+        SplashFrame {
+            phase: self.phase,
+            opacity: self.opacity(now),
+            elapsed: now.saturating_duration_since(self.start),
+            icon_slot,
+            icon_size: self.config.icon_size,
+            timed_out: self.timed_out,
+        }
+    }
+}
+
+/// 将启动画面覆盖层图元（背景遮罩 + 居中双态应用图标）叠加到当前帧场景数据末尾。
+///
+/// 返回追加后的图元/变换/裁剪/载荷切片，不破坏底层应用增量缓存。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn compose_splash_overlay(
+    base_primitives: &[GpuPrimitiveInstance],
+    base_transforms: &[GpuTransform],
+    base_clips: &[GpuClipNode],
+    base_payloads: &[GpuPayload],
+    viewport_logical: Vec2,
+    backdrop_active: bool,
+    config: &SplashConfig,
+    opacity: f32,
+    icon_slot: Option<u32>,
+) -> (
+    Vec<GpuPrimitiveInstance>,
+    Vec<GpuTransform>,
+    Vec<GpuClipNode>,
+    Vec<GpuPayload>,
+) {
+    let mut primitives = base_primitives.to_vec();
+    let mut transforms = base_transforms.to_vec();
+    let clips = base_clips.to_vec();
+    let mut payloads = base_payloads.to_vec();
+
+    let alpha = opacity.clamp(0.0, 1.0);
+    if alpha <= 0.001 || viewport_logical.x <= 1.0 || viewport_logical.y <= 1.0 {
+        return (primitives, transforms, clips, payloads);
+    }
+
+    if transforms.is_empty() {
+        transforms.push(GpuTransform::from_affine(unbound_math::Affine2::IDENTITY));
+    }
+
+    let z_base: u16 = 60_000;
+    let bg_alpha = match config.background {
+        SplashBackground::InheritBackdrop if backdrop_active => (alpha * 0.72).clamp(0.0, 1.0),
+        SplashBackground::InheritBackdrop | SplashBackground::OpaqueSurface => alpha,
+    };
+
+    primitives.push(GpuPrimitiveInstance {
+        chunk_id: [0, 0],
+        local_pos: [0.0, 0.0],
+        size: [viewport_logical.x, viewport_logical.y],
+        corner_radii: f16::pack_radii([0.0; 4]),
+        border_width: 0,
+        shadow_blur: 0,
+        transform_idx: 0,
+        clip_idx: CLIP_NONE,
+        fill_token_or_uv: u32::from(Token::SURFACE.raw()),
+        border_token_or_tex: u32::from(Token::NONE.raw()),
+        prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+            PrimType::RoundedRect,
+            BlendMode::Normal,
+            PrimFlags::with_sub(SubElement::Background, PrimFlags::EMPTY).bits(),
+        ),
+        z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z_base, bg_alpha),
+        extra_payload_idx: 0,
+    });
+
+    if let Some(slot) = icon_slot {
+        let side = config
+            .icon_size
+            .clamp(32.0, viewport_logical.x.min(viewport_logical.y) * 0.6);
+        let x = ((viewport_logical.x - side) * 0.5).round();
+        let y = ((viewport_logical.y - side) * 0.5).round();
+        let payload_idx = payloads.len() as u32;
+        payloads.push(GpuPayload::image_with_channel(
+            [0.0, 0.0],
+            [1.0, 1.0],
+            ImageChannelMask::Rgba,
+            true,
+        ));
+        primitives.push(GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [x, y],
+            size: [side, side],
+            corner_radii: f16::pack_radii([0.0; 4]),
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: CLIP_NONE,
+            fill_token_or_uv: u32::from(Token::NONE.raw()),
+            border_token_or_tex: slot,
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                PrimType::Image,
+                BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Content, PrimFlags::EMPTY).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z_base + 1, alpha),
+            extra_payload_idx: payload_idx,
+        });
+    }
+
+    (primitives, transforms, clips, payloads)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splash_respects_min_duration_and_fades_out() {
+        let t0 = Instant::now();
+        let cfg = SplashConfig {
+            min_duration: Duration::from_millis(180),
+            fade_duration: Duration::from_millis(180),
+            ..SplashConfig::default()
+        };
+        let mut ctrl = SplashController::new(cfg, t0, false);
+        assert_eq!(ctrl.phase(), SplashPhase::Showing);
+        assert!((ctrl.opacity(t0) - 1.0).abs() < 1e-6);
+
+        let _ = ctrl.tick(t0 + Duration::from_millis(50), true, false);
+        assert_eq!(ctrl.phase(), SplashPhase::Showing);
+
+        let t_fade = t0 + Duration::from_millis(180);
+        let r = ctrl.tick(t_fade, true, false);
+        assert!(r.needs_redraw);
+        assert_eq!(ctrl.phase(), SplashPhase::FadingOut);
+
+        let mid = ctrl.opacity(t_fade + Duration::from_millis(90));
+        assert!(mid > 0.0 && mid < 1.0);
+
+        let _ = ctrl.tick(t_fade + Duration::from_millis(180), true, false);
+        assert_eq!(ctrl.phase(), SplashPhase::Done);
+    }
+
+    #[test]
+    fn splash_overlay_appends_background_and_centered_icon() {
+        let (prims, transforms, _, payloads) = compose_splash_overlay(
+            &[],
+            &[],
+            &[],
+            &[],
+            Vec2::new(1280.0, 800.0),
+            false,
+            &SplashConfig::default(),
+            1.0,
+            Some(7),
+        );
+        assert_eq!(prims.len(), 2);
+        assert_eq!(transforms.len(), 1);
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(prims[1].border_token_or_tex, 7);
+        assert_eq!(prims[1].size, [128.0, 128.0]);
+    }
+}

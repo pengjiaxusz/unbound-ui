@@ -734,15 +734,16 @@ pub(crate) mod win32 {
     }
 
     pub(crate) fn client_size(hwnd: isize) -> PhysicalSize {
-        let mut rect = RECT::default();
-        let ok = unsafe { GetClientRect(hwnd_from_isize(hwnd), &mut rect) };
-        if ok.is_err() {
-            return PhysicalSize::new(1, 1);
+        let hwnd = hwnd_from_isize(hwnd);
+        if unsafe { IsIconic(hwnd) }.as_bool() {
+            return PhysicalSize::new(0, 0);
         }
-        PhysicalSize::new(
-            (rect.right - rect.left).max(1) as u32,
-            (rect.bottom - rect.top).max(1) as u32,
-        )
+        let mut rect = RECT::default();
+        let ok = unsafe { GetClientRect(hwnd, &mut rect) };
+        if ok.is_err() {
+            return PhysicalSize::new(0, 0);
+        }
+        super::resolve_client_extent(false, rect.right - rect.left, rect.bottom - rect.top)
     }
 
     pub(crate) fn client_rect_on_screen(hwnd: isize) -> ScreenRect {
@@ -1456,8 +1457,42 @@ pub(crate) fn caret_rect_from_area(
     (x, y, w, h)
 }
 
+/// 将平台客户区矩形与最小化状态归一化为物理像素尺寸：
+/// 窗口处于最小化图标态（`IsIconic`）或客户区为空时严格返回 `(0, 0)`，
+/// 避免把最小化过渡态尺寸钳制为非零值并误触发交换链重建或视口缩框。
+#[cfg(any(windows, test))]
+#[must_use]
+pub(crate) const fn resolve_client_extent(
+    is_iconic: bool,
+    rect_width: i32,
+    rect_height: i32,
+) -> PhysicalSize {
+    if is_iconic || rect_width <= 0 || rect_height <= 0 {
+        PhysicalSize::new(0, 0)
+    } else {
+        PhysicalSize::new(rect_width as u32, rect_height as u32)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resolve_client_extent_returns_zero_when_iconic_or_empty() {
+        assert_eq!(
+            resolve_client_extent(true, 194, 32),
+            PhysicalSize::new(0, 0)
+        );
+        assert_eq!(resolve_client_extent(false, 0, 0), PhysicalSize::new(0, 0));
+        assert_eq!(
+            resolve_client_extent(false, -10, 400),
+            PhysicalSize::new(0, 0)
+        );
+        assert_eq!(
+            resolve_client_extent(false, 1920, 1080),
+            PhysicalSize::new(1920, 1080)
+        );
+    }
+
     use super::*;
 
     #[test]

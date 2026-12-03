@@ -324,8 +324,10 @@ pub struct WindowConfig {
     pub ghost_purpose: Option<GhostPurpose>,
     /// 可选的窗口启动配对令牌，用于在并发建窗场景下精确匹配建窗载荷。
     pub launch_token: Option<WindowLaunchToken>,
-    /// 可选的跨平台多分辨率窗口图标（建窗后自动应用至任务栏与系统标题栏）。
+    /// 可选的跨平台多分辨率窗口图标（浅色主题或通用默认图标，建窗后自动应用至任务栏与系统标题栏）。
     pub window_icon: Option<WindowIcon>,
+    /// 可选的深色主题专用多分辨率窗口图标（深色模式生效时优先于 `window_icon` 应用，未设置时自动回退至 `window_icon`）。
+    pub dark_window_icon: Option<WindowIcon>,
 }
 
 impl Default for WindowConfig {
@@ -351,6 +353,7 @@ impl Default for WindowConfig {
             ghost_purpose: None,
             launch_token: None,
             window_icon: None,
+            dark_window_icon: None,
         }
     }
 }
@@ -482,11 +485,37 @@ impl WindowConfig {
         self
     }
 
-    /// 设置窗口图标（建窗后自动应用至任务栏与系统标题栏）。
+    /// 设置窗口图标（浅色主题或通用默认图标，建窗后自动应用至任务栏与系统标题栏）。
     #[must_use]
     pub fn with_window_icon(mut self, icon: WindowIcon) -> Self {
         self.window_icon = Some(icon);
         self
+    }
+
+    /// 设置深色主题专用窗口图标（深色模式生效时优先应用，未设置时回退至 `window_icon`）。
+    #[must_use]
+    pub fn with_dark_window_icon(mut self, icon: WindowIcon) -> Self {
+        self.dark_window_icon = Some(icon);
+        self
+    }
+
+    /// 一次性设置浅色与深色两套窗口图标（运行期随主题自动热切换）。
+    #[must_use]
+    pub fn with_themed_window_icon(mut self, light: WindowIcon, dark: WindowIcon) -> Self {
+        self.window_icon = Some(light);
+        self.dark_window_icon = Some(dark);
+        self
+    }
+
+    /// 按当前深浅主题解析应应用的窗口图标：深色优先取 `dark_window_icon`（缺失回退 `window_icon`），
+    /// 浅色优先取 `window_icon`（缺失回退 `dark_window_icon`）。
+    #[must_use]
+    pub fn resolved_window_icon(&self, dark: bool) -> Option<&WindowIcon> {
+        if dark {
+            self.dark_window_icon.as_ref().or(self.window_icon.as_ref())
+        } else {
+            self.window_icon.as_ref().or(self.dark_window_icon.as_ref())
+        }
     }
 
     /// 配置为幽灵透明覆盖层（无边框、不可缩放、无激活、置顶、跳过任务栏、鼠标穿透）。
@@ -1563,6 +1592,14 @@ mod tests {
         assert_eq!(icon.best_frame(512).map(|f| f.width), Some(256));
 
         let cfg = WindowConfig::default().with_window_icon(icon.clone());
-        assert_eq!(cfg.window_icon, Some(icon));
+        assert_eq!(cfg.window_icon, Some(icon.clone()));
+        assert_eq!(cfg.resolved_window_icon(false), Some(&icon));
+        assert_eq!(cfg.resolved_window_icon(true), Some(&icon));
+
+        let dark_icon = WindowIcon::from_rgba(32, 32, vec![16; 32 * 32 * 4]).expect("dark 32x32");
+        let themed =
+            WindowConfig::default().with_themed_window_icon(icon.clone(), dark_icon.clone());
+        assert_eq!(themed.resolved_window_icon(false), Some(&icon));
+        assert_eq!(themed.resolved_window_icon(true), Some(&dark_icon));
     }
 }
