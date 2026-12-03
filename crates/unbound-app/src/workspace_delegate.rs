@@ -10,7 +10,7 @@ use unbound_widgets::{DragFeedbackHudSpec, ShellIcon, WidgetIcon};
 use unbound_workspace::{
     ActiveDragKind, BeforeCloseContext, BeforeCloseHook, CloneProvider, CloseDecision,
     ClosedTabCapturePolicy, ClosedTabPayload, ContentId, NodeId as WorkspaceNodeId, SlotId,
-    WindowId, WorkspaceLifecycleEvent,
+    WindowId, Workspace, WorkspaceLifecycleEvent,
 };
 
 use crate::ViewBuilder;
@@ -328,6 +328,16 @@ pub trait WorkspaceDelegate {
         default_spec: DragFeedbackHudSpec,
     ) -> DragFeedbackHudSpec {
         default_spec
+    }
+
+    /// 判断宿主是否提供「整理标签页」能力（默认 `false`，对应菜单项隐藏）。
+    fn can_organize_tabs(&self) -> bool {
+        false
+    }
+
+    /// 由宿主按自身业务规则或外部服务整理指定标签组内的标签（框架不绑定任何特定 AI 服务）。
+    fn organize_tabs(&mut self, _group_id: WorkspaceNodeId, _workspace: &mut Workspace) -> bool {
+        false
     }
 
     /// 根据当前激活页面派生窗口标题（非融合态或系统任务栏标题使用）。
