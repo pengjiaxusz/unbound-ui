@@ -320,6 +320,7 @@ fn component_name(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::ShortcutManager => "shortcut_manager",
         WidgetCatalogId::ShortcutBar => "shortcut_bar",
         WidgetCatalogId::NavigationView => "navigation_view",
+        WidgetCatalogId::PerformanceMonitor => "performance_monitor",
         WidgetCatalogId::TaskHud => "task_hud",
         WidgetCatalogId::CalendarDatePicker => "calendar_date_picker",
         WidgetCatalogId::DatePicker => "date_picker_wheel",

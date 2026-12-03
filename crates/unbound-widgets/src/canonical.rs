@@ -737,6 +737,7 @@ impl WidgetCatalogId {
             | Self::InfoBadge
             | Self::Skeleton
             | Self::RadialGauge
+            | Self::PerformanceMonitor
             | Self::TaskHud
             | Self::PersonPicture
             | Self::AvatarGroup
@@ -931,6 +932,7 @@ impl WidgetCatalogId {
             | Self::StatusBar
             | Self::Stepper
             | Self::TagInput
+            | Self::PerformanceMonitor
             | Self::TaskHud
             | Self::TextBox
             | Self::ToggleButton
@@ -1182,6 +1184,7 @@ impl WidgetCatalogId {
             | Self::PropertyGrid
             | Self::PipelineView
             | Self::QueryBuilder
+            | Self::PerformanceMonitor
             | Self::TaskHud
             | Self::TreeTable
             | Self::Timeline
@@ -1426,6 +1429,7 @@ impl WidgetCatalogId {
             | Self::PropertyGrid
             | Self::PipelineView
             | Self::QueryBuilder
+            | Self::PerformanceMonitor
             | Self::TaskHud
             | Self::TreeTable
             | Self::Timeline
@@ -1695,6 +1699,7 @@ impl WidgetCatalogId {
             Self::ShortcutManager => "ShortcutManager",
             Self::StatusBar => "StatusBar",
             Self::Stepper => "Stepper",
+            Self::PerformanceMonitor => "PerformanceMonitor",
             Self::TaskHud => "TaskHud",
             Self::TerminalView => "TerminalView",
             Self::Timeline => "Timeline",
