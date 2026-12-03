@@ -6442,7 +6442,7 @@ mod tests {
             .find(|(_, a)| matches!(a, ShellContextAction::ToggleVerticalTabs))
             .map(|(p, _)| p.clone())
             .expect("ToggleVerticalTabs action");
-        assert!(!items[toggle_path[0]].checked);
+        assert_eq!(items[toggle_path[0]].checked, Some(false));
 
         let _ = shell.handle_event(
             &AppEvent::ContextMenuAction {
@@ -6475,7 +6475,7 @@ mod tests {
             .find(|(_, a)| matches!(a, ShellContextAction::ToggleVerticalStripPinned))
             .map(|(p, _)| p.clone())
             .expect("ToggleVerticalStripPinned action");
-        assert!(v_items[pin_path[0]].checked);
+        assert_eq!(v_items[pin_path[0]].checked, Some(true));
 
         let _ = shell.handle_event(
             &AppEvent::ContextMenuAction {
@@ -6507,7 +6507,7 @@ mod tests {
             .find(|(_, a)| matches!(a, ShellContextAction::ToggleVerticalTabs))
             .map(|(p, _)| p.clone())
             .expect("ToggleVerticalTabs action");
-        assert!(tb_items[toggle_back_path[0]].checked);
+        assert_eq!(tb_items[toggle_back_path[0]].checked, Some(true));
 
         let _ = shell.handle_event(
             &AppEvent::ContextMenuAction {
