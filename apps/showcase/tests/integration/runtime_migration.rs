@@ -275,8 +275,8 @@ fn runtime_sidebar_nav_scrollbar_drag_keeps_expanded_and_scrolls() {
 #[test]
 fn runtime_component_scroll_widgets_support_mouse_drag_and_wheel() {
     use showcase::pages::DemoKind;
-    use unbound_widgets::WidgetCatalogId;
     use unbound_input::PointerButton;
+    use unbound_widgets::WidgetCatalogId;
 
     let mut rt = AppRuntime::new(GalleryRuntime::new(), Vec2::new(1280.0, 800.0));
 

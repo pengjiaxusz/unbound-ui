@@ -185,7 +185,8 @@ pub use wayland_logic::{
 pub use win32_frame::{
     accent_policy_export_available, clear_window_accent_tint, evaluate_frame_nchittest,
     install_custom_frame, probe_immersive_backdrop, set_window_accent_tint, set_window_backdrop,
-    set_window_dark_mode, FrameHitMetrics, FrameHitResult, WindowBackdropMaterial,
+    set_window_dark_mode, set_window_icon, system_prefers_dark_mode, FrameHitMetrics,
+    FrameHitResult, WindowBackdropMaterial,
 };
 pub use win32_window::{
     CursorIcon, PhysicalPosition, PhysicalSize, ResizeDirection, Window, WindowId as NativeWindowId,
@@ -193,8 +194,8 @@ pub use win32_window::{
 pub use window::{
     apply, enumerate_monitor_work_areas, resolve_window_placement, ButtonState, DisplayWorkArea,
     GhostPurpose, ImeEvent, ImeState, Modifiers, MouseButton, PlatformError, PlatformEvent,
-    PlatformKey, PlatformState, ScreenRect, SurfaceAlpha, WindowConfig, WindowLaunchToken,
-    WindowPlacement, WindowPosition,
+    PlatformKey, PlatformState, ScreenRect, SurfaceAlpha, WindowConfig, WindowIcon,
+    WindowIconFrame, WindowLaunchToken, WindowPlacement, WindowPosition,
 };
 pub use windows::{WindowId, WindowRegistry, WindowSlot};
 pub use windows_build::windows_build;

@@ -1084,10 +1084,9 @@ pub use number_input::{
 };
 pub use overlay::{
     acrylic_surface_primitives, place_anchored_popup, place_combo_popup, place_tooltip_in_window,
-    AcrylicPreset, BackdropRequest, ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW,
-    ACRYLIC_SURFACE_GLAZE_OPACITY,
-    OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind, OverlayLayerKind,
-    OverlayStack, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN,
+    AcrylicPreset, BackdropRequest, OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayHubEntry,
+    OverlayKind, OverlayLayerKind, OverlayStack, PlacedPopup, Placement, ACRYLIC_OVERLAY_RADIUS,
+    ACRYLIC_OVERLAY_SHADOW, ACRYLIC_SURFACE_GLAZE_OPACITY, TOOLTIP_VIEWPORT_MARGIN,
 };
 pub use pagination::{emit_pagination, PaginationDesc, PaginationState, PaginationStyle};
 pub use pin_input::{emit_pin_input, PinInputDesc, PinInputState};

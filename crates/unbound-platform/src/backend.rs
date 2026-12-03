@@ -1926,6 +1926,10 @@ mod win32 {
             }
         }
 
+        if let Some(icon) = config.window_icon.as_ref() {
+            let _ = crate::win32_frame::set_window_icon(hwnd.0 as isize, icon);
+        }
+
         // 在窗口显示前，查询目标显示器的真实工作区（扣除任务栏）与真实 DPI 缩放因子，
         // 计算精确的居中或自定义坐标以及物理宽高并一次性应用。
         let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };

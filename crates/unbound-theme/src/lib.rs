@@ -403,6 +403,12 @@ impl Token {
     pub const ACRYLIC_FALLBACK: Self = Self(114);
     /// 浮层亚克力外框 1px 高光微描边（对齐 WinUI `SurfaceStrokeColorFlyout`）。
     pub const FLYOUT_STROKE: Self = Self(115);
+    /// 窗口关闭按钮悬停填充色（亮暗色统一为 Win11 警示深红 `#C42B1C`）。
+    pub const CAPTION_CLOSE_HOVER: Self = Self(116);
+    /// 窗口关闭按钮按压填充色（亮暗色统一为 Win11 按压深红 `#B22A1A`）。
+    pub const CAPTION_CLOSE_PRESSED: Self = Self(117);
+    /// 窗口关闭按钮悬停/按压态前景叉号色（亮暗色统一为纯白 `#FFFFFF`）。
+    pub const ON_CAPTION_CLOSE: Self = Self(118);
 
     /// 按嵌套深度返回递进的工作台背景表面令牌（深度 `0` 为顶层主工作区）。
     #[must_use]
@@ -434,7 +440,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 115] = [
+pub const TOKENS: [Token; 118] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -550,6 +556,9 @@ pub const TOKENS: [Token; 115] = [
     Token::ACRYLIC_TINT_TRANSIENT,
     Token::ACRYLIC_FALLBACK,
     Token::FLYOUT_STROKE,
+    Token::CAPTION_CLOSE_HOVER,
+    Token::CAPTION_CLOSE_PRESSED,
+    Token::ON_CAPTION_CLOSE,
 ];
 
 /// 当前激活的主题。
@@ -798,9 +807,18 @@ impl ThemeSet {
                     Token::ACRYLIC_FALLBACK,
                     Color::from_srgb8(249, 249, 249, 255),
                 ),
+                (Token::FLYOUT_STROKE, Color::from_srgb8(0, 0, 0, 15)),
                 (
-                    Token::FLYOUT_STROKE,
-                    Color::from_srgb8(0, 0, 0, 15),
+                    Token::CAPTION_CLOSE_HOVER,
+                    Color::from_srgb8(196, 43, 28, 255),
+                ),
+                (
+                    Token::CAPTION_CLOSE_PRESSED,
+                    Color::from_srgb8(178, 42, 26, 255),
+                ),
+                (
+                    Token::ON_CAPTION_CLOSE,
+                    Color::from_srgb8(255, 255, 255, 255),
                 ),
                 (
                     Token::CONTROL_DISABLED_BG,
@@ -1007,13 +1025,19 @@ impl ThemeSet {
                     Token::ACRYLIC_TINT_TRANSIENT,
                     Color::from_srgb8(44, 44, 44, 255),
                 ),
+                (Token::ACRYLIC_FALLBACK, Color::from_srgb8(44, 44, 44, 255)),
+                (Token::FLYOUT_STROKE, Color::from_srgb8(255, 255, 255, 24)),
                 (
-                    Token::ACRYLIC_FALLBACK,
-                    Color::from_srgb8(44, 44, 44, 255),
+                    Token::CAPTION_CLOSE_HOVER,
+                    Color::from_srgb8(196, 43, 28, 255),
                 ),
                 (
-                    Token::FLYOUT_STROKE,
-                    Color::from_srgb8(255, 255, 255, 24),
+                    Token::CAPTION_CLOSE_PRESSED,
+                    Color::from_srgb8(178, 42, 26, 255),
+                ),
+                (
+                    Token::ON_CAPTION_CLOSE,
+                    Color::from_srgb8(255, 255, 255, 255),
                 ),
                 (
                     Token::CONTROL_DISABLED_BG,
@@ -1201,6 +1225,15 @@ impl ThemeSet {
             (Token::ACRYLIC_TINT_TRANSIENT, Color::BLACK),
             (Token::ACRYLIC_FALLBACK, Color::BLACK),
             (Token::FLYOUT_STROKE, Color::WHITE),
+            (
+                Token::CAPTION_CLOSE_HOVER,
+                Color::from_srgb8(196, 43, 28, 255),
+            ),
+            (
+                Token::CAPTION_CLOSE_PRESSED,
+                Color::from_srgb8(160, 28, 18, 255),
+            ),
+            (Token::ON_CAPTION_CLOSE, Color::WHITE),
             (
                 Token::CONTROL_DISABLED_BG,
                 Color::from_srgb8(32, 32, 32, 255),
@@ -1462,7 +1495,6 @@ impl ThemeState {
         }
     }
 }
-
 
 /// 应用内亚克力（In-App Acrylic）语义材质预设（ADR-0067）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -1769,38 +1801,63 @@ mod tests {
     #[test]
     fn acrylic_recipe_resolves_dark_light_and_fallbacks() {
         let dark_tint = win11::dark().color(Token::ACRYLIC_TINT_TRANSIENT);
-        let dark = AcrylicRecipe::resolve(
-            ThemeKind::Dark,
-            AcrylicPreset::Transient,
-            dark_tint,
-            true,
-        )
-        .expect("dark transient acrylic must resolve");
+        let dark =
+            AcrylicRecipe::resolve(ThemeKind::Dark, AcrylicPreset::Transient, dark_tint, true)
+                .expect("dark transient acrylic must resolve");
         assert_eq!(dark.blur, 20.0);
         assert!(dark.luminosity_opacity >= 0.7 && dark.luminosity_opacity <= 0.85);
         assert!(dark.tint_color[3] > 0.1 && dark.tint_color[3] < 0.3);
         assert!(dark.noise_opacity > 0.0);
 
         let light_tint = win11::light().color(Token::ACRYLIC_TINT_TRANSIENT);
-        let light = AcrylicRecipe::resolve(
-            ThemeKind::Light,
-            AcrylicPreset::Transient,
-            light_tint,
-            true,
-        )
-        .expect("light transient acrylic must resolve");
+        let light =
+            AcrylicRecipe::resolve(ThemeKind::Light, AcrylicPreset::Transient, light_tint, true)
+                .expect("light transient acrylic must resolve");
         assert!(light.tint_color[0] > 0.9);
 
+        assert!(AcrylicRecipe::resolve(
+            ThemeKind::HighContrast,
+            AcrylicPreset::Transient,
+            dark_tint,
+            true
+        )
+        .is_none());
         assert!(
-            AcrylicRecipe::resolve(ThemeKind::HighContrast, AcrylicPreset::Transient, dark_tint, true)
+            AcrylicRecipe::resolve(ThemeKind::Dark, AcrylicPreset::Solid, dark_tint, true)
                 .is_none()
         );
-        assert!(
-            AcrylicRecipe::resolve(ThemeKind::Dark, AcrylicPreset::Solid, dark_tint, true).is_none()
-        );
-        assert!(
-            AcrylicRecipe::resolve(ThemeKind::Dark, AcrylicPreset::Transient, dark_tint, false)
-                .is_none()
-        );
+        assert!(AcrylicRecipe::resolve(
+            ThemeKind::Dark,
+            AcrylicPreset::Transient,
+            dark_tint,
+            false
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn caption_close_tokens_stay_crimson_with_white_glyph_in_dark_and_light() {
+        for palette in [
+            win11::dark(),
+            win11::light(),
+            ThemeSet::default_set().palette(ThemeKind::Dark).clone(),
+            ThemeSet::default_set().palette(ThemeKind::Light).clone(),
+        ] {
+            let hover = palette.color(Token::CAPTION_CLOSE_HOVER);
+            let pressed = palette.color(Token::CAPTION_CLOSE_PRESSED);
+            let fg = palette.color(Token::ON_CAPTION_CLOSE);
+            assert!(
+                hover.r > 0.5 && hover.g < 0.1 && hover.b < 0.1,
+                "hover must stay crimson red: {hover:?}"
+            );
+            assert!(
+                pressed.r > 0.4 && pressed.g < 0.1 && pressed.b < 0.1,
+                "pressed must stay deep crimson: {pressed:?}"
+            );
+            assert!(
+                (fg.r - 1.0).abs() < 1e-4 && (fg.g - 1.0).abs() < 1e-4 && (fg.b - 1.0).abs() < 1e-4,
+                "caption close glyph must stay pure white: {fg:?}"
+            );
+        }
     }
 }

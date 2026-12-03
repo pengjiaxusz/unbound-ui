@@ -62,8 +62,7 @@ pub use data::{
     PrimFlags, PrimType, PushConstants, SortedEntry, SubElement, TransformFlags, CLIP_NONE,
     GRADIENT_FLAG_DIRECT_RGBA, IMAGE_FILTER_MASK, IMAGE_FILTER_SHIFT, IMAGE_FLAG_DISABLE_ALPHA,
     IMAGE_FLAG_HALO_UV, IMAGE_FLAG_ROTATE_CCW90, PRIMITIVE_STRIDE, TRANSFORM_ANIMATED_BIT,
-    TRIANGLE_EDGE_AA_0,
-    TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2, TRIANGLE_EDGE_AA_ALL,
+    TRIANGLE_EDGE_AA_0, TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2, TRIANGLE_EDGE_AA_ALL,
 };
 pub use debug::{
     is_device_lost, recover_with, RecoveryError, RecoveryPolicy, RenderDoc, ValidationCounter,

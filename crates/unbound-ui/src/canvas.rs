@@ -1,13 +1,16 @@
 //! 高层场景绘图画布（`UiCanvas`）。
 //!
-//! 为外部应用提供直观的圆角矩形、边框、文本与 `unbound-widgets` 组件绘制入口，
+//! 为外部应用提供直观的圆角矩形、边框、图像、文本与 `unbound-widgets` 组件绘制入口，
 //! 自动维护裁剪栈、深度递增与文本图元转换，无需手写 `GpuPrimitiveInstance`。
 
-use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, CLIP_NONE};
-use unbound_math::{Rect, Vec2};
+use unbound_gpu::data::{
+    BlendMode, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, ImageChannelMask,
+    PrimFlags, PrimType, SubElement, CLIP_NONE,
+};
+use unbound_math::{f16, Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface};
-use unbound_widgets::WidgetOutput;
+use unbound_widgets::{TextCtx, WidgetOutput};
 
 use crate::text::TextSystem;
 
@@ -74,6 +77,19 @@ impl<'a> UiCanvas<'a> {
         self.primitives.push(prim);
     }
 
+    /// 绘制带不透明度的实心圆角矩形（用于淡入/淡出过渡）。
+    pub fn rect_alpha(&mut self, rect: Rect, radius: f32, fill: Token, opacity: f32) {
+        let alpha = opacity.clamp(0.0, 1.0);
+        if alpha <= 0.0 || rect.size.x <= 0.0 || rect.size.y <= 0.0 {
+            return;
+        }
+        let z = self.alloc_depth();
+        let mut prim = surface(rect, radius, fill, z);
+        prim.clip_idx = self.current_clip();
+        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, alpha);
+        self.primitives.push(prim);
+    }
+
     /// 绘制带边框的圆角矩形。
     pub fn outlined(
         &mut self,
@@ -86,6 +102,42 @@ impl<'a> UiCanvas<'a> {
         let z = self.alloc_depth();
         let mut prim = outlined(rect, radius, fill, border, border_width, 0.0, z);
         prim.clip_idx = self.current_clip();
+        self.primitives.push(prim);
+    }
+
+    /// 在指定逻辑矩形内绘制已上传到外部 Bindless 槽位的 RGBA 图像。
+    pub fn image(&mut self, rect: Rect, slot: u32, radius: f32, opacity: f32) {
+        let alpha = opacity.clamp(0.0, 1.0);
+        if alpha <= 0.0 || rect.size.x <= 0.0 || rect.size.y <= 0.0 {
+            return;
+        }
+        let z = self.alloc_depth();
+        let payload_idx = self.payloads.len() as u32;
+        self.payloads.push(GpuPayload::image_with_channel(
+            [0.0, 0.0],
+            [1.0, 1.0],
+            ImageChannelMask::Rgba,
+            true,
+        ));
+        let prim = GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [rect.origin.x, rect.origin.y],
+            size: [rect.size.x, rect.size.y],
+            corner_radii: f16::pack_radii([radius.max(0.0); 4]),
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: self.current_clip(),
+            fill_token_or_uv: u32::from(Token::NONE.raw()),
+            border_token_or_tex: slot,
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                PrimType::Image,
+                BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Content, PrimFlags::EMPTY).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z, alpha),
+            extra_payload_idx: payload_idx,
+        };
         self.primitives.push(prim);
     }
 
@@ -106,6 +158,22 @@ impl<'a> UiCanvas<'a> {
 
     /// 在给定矩形内绘制垂直居中、超宽自动尾省略的单行文本。
     pub fn text_elided(&mut self, rect: Rect, content: &str, font_size: f32, color: Token) {
+        self.text_elided_alpha(rect, content, font_size, color, 1.0);
+    }
+
+    /// 在给定矩形内绘制带不透明度的垂直居中尾省略单行文本。
+    pub fn text_elided_alpha(
+        &mut self,
+        rect: Rect,
+        content: &str,
+        font_size: f32,
+        color: Token,
+        opacity: f32,
+    ) {
+        let alpha = opacity.clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            return;
+        }
         let quads = self.text.shape_elided(content, rect, font_size, self.scale);
         if quads.is_empty() {
             return;
@@ -116,6 +184,7 @@ impl<'a> UiCanvas<'a> {
         emit_glyphs(&quads, color, z, &mut self.primitives, &mut self.payloads);
         for prim in &mut self.primitives[start..] {
             prim.clip_idx = clip;
+            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, alpha);
         }
     }
 
@@ -141,6 +210,11 @@ impl<'a> UiCanvas<'a> {
         self.next_depth = max_z.saturating_add(1);
     }
 
+    /// 构造供 `unbound-widgets` 控件发射函数使用的 [`TextCtx`]。
+    pub fn text_ctx(&mut self) -> TextCtx<'_> {
+        self.text.text_ctx(self.scale)
+    }
+
     /// 访问底层文本塑形器，便于传给 `unbound_widgets::*_with_shaper` 回调。
     pub fn text_system_mut(&mut self) -> &mut TextSystem {
         self.text
@@ -162,13 +236,14 @@ mod tests {
     use unbound_widgets::ControlState;
 
     #[test]
-    fn canvas_renders_text_clips_and_title_bar_widget_without_gpu() {
+    fn canvas_renders_text_images_clips_and_widgets_without_gpu() {
         let mut text = TextSystem::new();
         let mut canvas = UiCanvas::new(&mut text, 1.0);
         canvas.rect(Rect::new(0.0, 0.0, 800.0, 600.0), 0.0, Token::SURFACE);
         canvas.push_clip(Rect::new(10.0, 40.0, 780.0, 540.0));
+        canvas.image(Rect::new(20.0, 50.0, 64.0, 64.0), 48, 8.0, 0.8);
         canvas.text(
-            Vec2::new(20.0, 50.0),
+            Vec2::new(100.0, 50.0),
             "Hello Unbound",
             14.0,
             Token::TEXT_PRIMARY,
@@ -186,6 +261,7 @@ mod tests {
 
         assert!(!canvas.primitives.is_empty());
         assert_eq!(canvas.clips.len(), 1);
+        assert!(!canvas.payloads.is_empty());
         assert!(!text.take_updates().is_empty());
     }
 }

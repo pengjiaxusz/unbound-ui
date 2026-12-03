@@ -100,6 +100,21 @@ impl TextSystem {
         quads
     }
 
+    /// 构造供 `unbound-widgets` 使用的文本排版与光栅化上下文。
+    #[must_use]
+    pub fn text_ctx(&mut self, scale: f32) -> unbound_widgets::TextCtx<'_> {
+        unbound_widgets::TextCtx {
+            engine: &mut self.engine,
+            cache: &mut self.cache,
+            atlas_clock: 0,
+            raster_scale: if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            },
+        }
+    }
+
     /// 提取自上次上传以来新增的光栅化字形图集增量。
     pub fn take_updates(&mut self) -> Vec<AtlasUpdate> {
         self.cache.take_updates()
