@@ -357,8 +357,12 @@ enum ShellContextAction {
         group_id: WorkspaceNodeId,
         anchor_slot_id: SlotId,
     },
+    NewTabAtGroupEnd {
+        group_id: WorkspaceNodeId,
+    },
     ReopenClosedTab,
     ToggleVerticalTabs,
+    ToggleVerticalStripPinned,
     HostExtension {
         action_id: String,
         ctx: TabContextMenuContext,
@@ -402,7 +406,13 @@ enum ContextMenuTarget {
         group_id: WorkspaceNodeId,
         color_group_id: ColorGroupId,
     },
+    TabStrip {
+        group_id: WorkspaceNodeId,
+    },
 }
+
+/// 右键上下文菜单构建产物：展示条目与路径动作映射表。
+type ShellContextMenuSpec = (Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>);
 
 /// 工作区外壳当前打开的右键菜单状态。
 #[derive(Clone, Debug)]
@@ -4357,6 +4367,18 @@ impl WorkspaceWindowShell {
         None
     }
 
+    fn resolve_tab_strip_node(&self, node: u64) -> Option<WorkspaceNodeId> {
+        for group_id in self.workspace.root().collect_group_ids() {
+            if self.tab_strip_node_key(group_id) == node {
+                return Some(group_id);
+            }
+        }
+        if node == TITLE_BAR_DRAG_ID && self.is_shell_fused() {
+            return Some(self.workspace.focused_group_id());
+        }
+        None
+    }
+
     fn resolve_close_node(&self, node: u64) -> Option<(WorkspaceNodeId, SlotId)> {
         for group_id in self.workspace.root().collect_group_ids() {
             let group_key = self.group_node_key(group_id);
@@ -4869,6 +4891,8 @@ impl WorkspaceWindowShell {
                 group_id,
                 color_group_id: cg_id,
             }
+        } else if let Some(group_id) = self.resolve_tab_strip_node(hit_node) {
+            ContextMenuTarget::TabStrip { group_id }
         } else {
             return false;
         };
@@ -4897,7 +4921,7 @@ impl WorkspaceWindowShell {
         anchor_key: u64,
         anchor_pos: Vec2,
         delegate: &D,
-    ) -> Option<(Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>)> {
+    ) -> Option<ShellContextMenuSpec> {
         match target {
             ContextMenuTarget::Tab { group_id, slot_id } => {
                 self.build_tab_context_menu_items(group_id, slot_id, delegate)
@@ -4911,6 +4935,9 @@ impl WorkspaceWindowShell {
                 anchor_key,
                 anchor_pos,
             ),
+            ContextMenuTarget::TabStrip { group_id } => {
+                self.build_tab_strip_context_menu_items(group_id)
+            }
         }
     }
 
@@ -4919,7 +4946,7 @@ impl WorkspaceWindowShell {
         group_id: WorkspaceNodeId,
         slot_id: SlotId,
         delegate: &D,
-    ) -> Option<(Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>)> {
+    ) -> Option<ShellContextMenuSpec> {
         let group = self.workspace.root().find_group(group_id)?;
         let slot_idx = group.slot_index(slot_id)?;
         let slot = &group.slots[slot_idx];
@@ -5164,6 +5191,16 @@ impl WorkspaceWindowShell {
             toggle_vertical_item,
             Some(ShellContextAction::ToggleVerticalTabs),
         );
+        if self.is_vertical_tabs() {
+            let pin_vertical_item = MenuItem::action("Pin vertical tabs")
+                .checked(self.workspace.policy().vertical_strip_pinned);
+            push_item(
+                &mut items,
+                &mut actions,
+                pin_vertical_item,
+                Some(ShellContextAction::ToggleVerticalStripPinned),
+            );
+        }
 
         // 9. 自动拼接 WorkspaceDelegate::tab_context_menu_items 宿主扩展项
         let menu_ctx = TabContextMenuContext {
@@ -5236,13 +5273,77 @@ impl WorkspaceWindowShell {
         }
     }
 
+    fn build_tab_strip_context_menu_items(
+        &self,
+        group_id: WorkspaceNodeId,
+    ) -> Option<ShellContextMenuSpec> {
+        let _group = self.workspace.root().find_group(group_id)?;
+        let mut items = Vec::new();
+        let mut actions = FxHashMap::default();
+
+        let push_item = |items: &mut Vec<MenuItem>,
+                         actions: &mut FxHashMap<Vec<usize>, ShellContextAction>,
+                         item: MenuItem,
+                         action: ShellContextAction| {
+            let idx = items.len();
+            items.push(item);
+            actions.insert(vec![idx], action);
+        };
+
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action("New tab"),
+            ShellContextAction::NewTabAtGroupEnd { group_id },
+        );
+
+        let mut reopen_item = MenuItem::action("Reopen closed tab")
+            .with_command_id(CommandId::new(builtin_commands::TAB_REOPEN_CLOSED))
+            .with_shortcut("Ctrl+Shift+T");
+        if self.closed_history.is_empty() {
+            reopen_item = reopen_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            reopen_item,
+            ShellContextAction::ReopenClosedTab,
+        );
+
+        items.push(MenuItem::separator());
+
+        let toggle_vertical_item = MenuItem::action("Toggle vertical tabs")
+            .with_command_id(CommandId::new(builtin_commands::TAB_TOGGLE_VERTICAL))
+            .with_shortcut("Ctrl+Shift+,")
+            .checked(self.is_vertical_tabs());
+        push_item(
+            &mut items,
+            &mut actions,
+            toggle_vertical_item,
+            ShellContextAction::ToggleVerticalTabs,
+        );
+
+        if self.is_vertical_tabs() {
+            let pin_vertical_item = MenuItem::action("Pin vertical tabs")
+                .checked(self.workspace.policy().vertical_strip_pinned);
+            push_item(
+                &mut items,
+                &mut actions,
+                pin_vertical_item,
+                ShellContextAction::ToggleVerticalStripPinned,
+            );
+        }
+
+        Some((items, actions))
+    }
+
     fn build_color_group_context_menu_items(
         &self,
         group_id: WorkspaceNodeId,
         color_group_id: ColorGroupId,
         anchor_key: u64,
         anchor_pos: Vec2,
-    ) -> Option<(Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>)> {
+    ) -> Option<ShellContextMenuSpec> {
         let group = self.workspace.root().find_group(group_id)?;
         let cg = group.find_color_group(color_group_id)?;
         let mut items = Vec::new();
@@ -5514,11 +5615,19 @@ impl WorkspaceWindowShell {
                     }
                 }
             }
+            ShellContextAction::NewTabAtGroupEnd { group_id } => {
+                if let Some(new_cid) = delegate.create_default_content() {
+                    let _ = self.workspace.add_tab(group_id, new_cid, false);
+                }
+            }
             ShellContextAction::ReopenClosedTab => {
                 let _ = self.reopen_last_closed(delegate);
             }
             ShellContextAction::ToggleVerticalTabs => {
                 self.toggle_vertical_tabs();
+            }
+            ShellContextAction::ToggleVerticalStripPinned => {
+                self.toggle_vertical_strip_pinned();
             }
             ShellContextAction::HostExtension { action_id, ctx } => {
                 delegate.on_context_menu_action(&action_id, &ctx);
@@ -6302,6 +6411,116 @@ mod tests {
             &mut delegate,
         );
         assert!(shell.is_vertical_tabs());
+    }
+
+    #[test]
+    fn tab_strip_blank_area_and_fused_titlebar_context_menu_toggles_vertical_tabs_and_pin() {
+        let (mut shell, gid, _slots) = make_shell_with_tabs(2);
+        let mut delegate = TestDelegate::new();
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let strip_key = shell.tab_strip_node_key(gid);
+
+        assert!(!shell.is_vertical_tabs());
+        assert!(shell.workspace().policy().vertical_strip_pinned);
+
+        // 1. 右键点击水平标签栏空白区：打开菜单并切换至垂直标签栏
+        let open_res = shell.handle_event(
+            &AppEvent::PointerDown {
+                pos: Vec2::new(260.0, 18.0),
+                target: Some(strip_key),
+                button: PointerButton::Right,
+                click_count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(open_res.handled);
+        assert!(shell.has_open_context_menu());
+
+        let (items, actions) = shell
+            .build_tab_strip_context_menu_items(gid)
+            .expect("strip menu items");
+        let toggle_path = actions
+            .iter()
+            .find(|(_, a)| matches!(a, ShellContextAction::ToggleVerticalTabs))
+            .map(|(p, _)| p.clone())
+            .expect("ToggleVerticalTabs action");
+        assert_eq!(items[toggle_path[0]].checked, Some(false));
+
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: toggle_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(shell.is_vertical_tabs());
+        assert!(!shell.has_open_context_menu());
+
+        // 2. 垂直模式下右键标签栏空白区：菜单包含 Pin vertical tabs 并可切换固定/折叠态
+        let _ = shell.handle_event(
+            &AppEvent::PointerDown {
+                pos: Vec2::new(40.0, 320.0),
+                target: Some(strip_key),
+                button: PointerButton::Right,
+                click_count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(shell.has_open_context_menu());
+        let (v_items, v_actions) = shell
+            .build_tab_strip_context_menu_items(gid)
+            .expect("vertical strip menu items");
+        let pin_path = v_actions
+            .iter()
+            .find(|(_, a)| matches!(a, ShellContextAction::ToggleVerticalStripPinned))
+            .map(|(p, _)| p.clone())
+            .expect("ToggleVerticalStripPinned action");
+        assert_eq!(v_items[pin_path[0]].checked, Some(true));
+
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: pin_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(!shell.workspace().policy().vertical_strip_pinned);
+
+        // 3. 右键单窗格融合标题栏空白拖拽区：切回水平标签栏
+        let _ = shell.handle_event(
+            &AppEvent::PointerDown {
+                pos: Vec2::new(500.0, 16.0),
+                target: Some(TITLE_BAR_DRAG_ID),
+                button: PointerButton::Right,
+                click_count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(shell.has_open_context_menu());
+        let (tb_items, tb_actions) = shell
+            .build_tab_strip_context_menu_items(gid)
+            .expect("titlebar strip menu items");
+        let toggle_back_path = tb_actions
+            .iter()
+            .find(|(_, a)| matches!(a, ShellContextAction::ToggleVerticalTabs))
+            .map(|(p, _)| p.clone())
+            .expect("ToggleVerticalTabs action");
+        assert_eq!(tb_items[toggle_back_path[0]].checked, Some(true));
+
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: toggle_back_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(!shell.is_vertical_tabs());
     }
 
     struct FlyoutTestDelegate {

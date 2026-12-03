@@ -153,14 +153,10 @@ impl TileAtlasLayout {
             GpuError::InvalidArgument(format!("halo_px * 2 overflows u32: {halo_px}"))
         })?;
         let cell_px = tile_px.checked_add(halo_total).ok_or_else(|| {
-            GpuError::InvalidArgument(format!(
-                "cell_px overflows u32: {tile_px} + 2 * {halo_px}"
-            ))
+            GpuError::InvalidArgument(format!("cell_px overflows u32: {tile_px} + 2 * {halo_px}"))
         })?;
         let page_px = cell_px.checked_mul(grid_dim).ok_or_else(|| {
-            GpuError::InvalidArgument(format!(
-                "page_px overflows u32: {cell_px} * {grid_dim}"
-            ))
+            GpuError::InvalidArgument(format!("page_px overflows u32: {cell_px} * {grid_dim}"))
         })?;
         if page_px > MAX_TILE_PAGE_DIM {
             return Err(GpuError::InvalidArgument(format!(
@@ -614,7 +610,9 @@ where
             let mut page = TilePageState::new(cells_per_page);
             let cell_index = page
                 .allocate_first_free(cells_per_page, key)
-                .ok_or_else(|| GpuError::Allocation("fresh tile atlas page allocation failed".into()))?;
+                .ok_or_else(|| {
+                    GpuError::Allocation("fresh tile atlas page allocation failed".into())
+                })?;
             self.pages.insert(page_id, page);
             let location = TileCellLocation {
                 page_id,
