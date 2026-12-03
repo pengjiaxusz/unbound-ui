@@ -41,6 +41,7 @@ pub mod surface;
 pub mod surface_extensions;
 pub mod swapchain;
 pub mod texture_blur;
+pub mod tile_atlas;
 pub mod timing;
 pub mod tlsf;
 pub mod video;
@@ -69,12 +70,13 @@ pub use debug::{
     VALIDATION,
 };
 pub use device::{
-    create_headless_gpu, explain_vk_result, filter_instance_extensions,
+    build_gpu_vram_telemetry, create_headless_gpu, explain_vk_result, filter_instance_extensions,
     is_13_backport_device_extension, is_l3_required_from_env, is_optional_device_extension,
     is_optional_instance_extension, last_init_diagnostics, resolve_device_extensions,
-    try_headless_gpu, Buffer, CompressedTextureBackend, CompressedTextureCapabilities,
-    DeviceExtensionResolution, Gpu, GpuConfig, GpuError, GpuFeatures, GpuInitDiagnostics,
-    InstanceExtensionResolution, MemoryKind, TestGpuMode, Timeline,
+    sum_device_local_heap_bytes, try_headless_gpu, Buffer, CompressedTextureBackend,
+    CompressedTextureCapabilities, DeviceExtensionResolution, Gpu, GpuConfig, GpuError,
+    GpuFeatures, GpuInitDiagnostics, GpuVramTelemetry, InstanceExtensionResolution, MemoryKind,
+    TestGpuMode, Timeline,
 };
 pub use frame::{
     Camera, FrameStats, GpuMemoryWatermark, ManagedExternalTextureDesc, Renderer, SceneUpload,
@@ -101,6 +103,12 @@ pub use pipeline::{
 pub use texture_blur::{
     KawasePassKind, KawasePassStep, TextureBlurParams, TextureBlurPlan, TextureBlurSlotTracker,
     TextureBlurSyncDecision, DEFAULT_MAX_BLUR_RADIUS, MAX_KAWASE_ROUNDS, MIN_TWO_LEVEL_EXTENT,
+};
+pub use tile_atlas::{
+    compute_tile_cell_uv, validate_tile_rgba8_bytes, TileAllocOutcome, TileAtlasAllocator,
+    TileAtlasConfig, TileAtlasLayout, TileAtlasManager, TileAtlasPagePreset, TileCellLocation,
+    DEFAULT_CELL_PX, DEFAULT_COLD_PAGE_RETAIN_FRAMES, DEFAULT_TILE_HALO_PX, DEFAULT_TILE_PX,
+    MAX_TILE_GRID_DIM, MAX_TILE_PAGE_DIM, RGBA8_BYTES_PER_PIXEL,
 };
 pub use video::{
     convert_video_frame_cpu, convert_yuv_pixel_cpu, convert_yuv_pixel_cpu_with_peak,

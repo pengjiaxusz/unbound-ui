@@ -216,6 +216,11 @@ pub struct ImageDesc {
     pub filter: ExternalTextureFilter,
     /// 图像是否接受点击。
     pub interactive: bool,
+    /// 纹理底层像素是否以顺时针 90° 预旋转方式存储（默认 `false`）。
+    ///
+    /// 为 `true` 时，[`Self::natural_size`] 仍表示正向逻辑宽高，布局拟合均按逻辑宽高计算目标矩形，
+    /// 并在发射图元时将逻辑采样区映射回存储 UV 空间、置位 `IMAGE_FLAG_ROTATE_CCW90` 由片元着色器零拷贝逆时针 90° 旋正。
+    pub pre_rotated_cw90: bool,
 }
 
 impl ImageDesc {
@@ -242,6 +247,7 @@ impl ImageDesc {
             enable_alpha: true,
             filter: ExternalTextureFilter::Bilinear,
             interactive: false,
+            pre_rotated_cw90: false,
         }
     }
 
@@ -336,6 +342,13 @@ impl ImageDesc {
     pub fn filter(self, filter: ExternalTextureFilter) -> Self {
         self.with_filter(filter)
     }
+
+    /// 声明纹理底层是否以顺时针 90° 预旋转方式存储，渲染时自动零拷贝逆时针 90° 旋正。
+    #[must_use]
+    pub fn with_pre_rotated_cw90(mut self, pre_rotated: bool) -> Self {
+        self.pre_rotated_cw90 = pre_rotated;
+        self
+    }
 }
 
 /// 图标：带主题着色的正方形图像。
@@ -423,7 +436,7 @@ fn emit_image_inner(
             layer,
             uv: Rect::new(0.0, 0.0, 1.0, 1.0),
             size: natural_size,
-            rotate_ccw90: false,
+            rotate_ccw90: desc.pre_rotated_cw90,
         }),
         ImageSource::Asset(id) => resolver.and_then(|resolver| resolver.resolve(id)),
     };
@@ -432,10 +445,11 @@ fn emit_image_inner(
     let mut payloads = Vec::with_capacity(1);
     let bounds = match resolved {
         Some(image) => {
+            let rotate_ccw90 = image.rotate_ccw90 || desc.pre_rotated_cw90;
             let fit = fit_image(desc.rect, image.size, desc.fit);
             let sample = desc.sample_uv.map_or(fit.uv, clamp_unit_uv);
             // 顺时针 90° 预旋转纹理需先把逻辑采样矩形映射回存储 UV 空间，再由着色器逆旋还原。
-            let mapped_sample = if image.rotate_ccw90 {
+            let mapped_sample = if rotate_ccw90 {
                 Rect::new(
                     1.0 - sample.max().y,
                     sample.origin.x,
@@ -474,7 +488,7 @@ fn emit_image_inner(
                     desc.filter,
                     false,
                 )
-                .with_image_rotate_ccw90(image.rotate_ccw90),
+                .with_image_rotate_ccw90(rotate_ccw90),
             );
             fit.rect
         }
@@ -729,6 +743,7 @@ pub fn emit_icon(node: u64, desc: &IconDesc, state: ControlState) -> WidgetOutpu
         enable_alpha: true,
         filter: ExternalTextureFilter::Bilinear,
         interactive: false,
+        pre_rotated_cw90: false,
     };
     emit_image(node, &image, state)
 }

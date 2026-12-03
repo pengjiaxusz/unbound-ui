@@ -44,6 +44,7 @@ pub mod reduced_motion;
 pub mod resize;
 pub mod screen_capture;
 pub mod system_accent;
+pub mod telemetry;
 pub mod tray;
 #[cfg(windows)]
 pub mod uia_win32;
@@ -160,6 +161,9 @@ pub use screen_capture::{
 pub use system_accent::{
     decode_abgr_accent, decode_argb_colorization, read_system_accent_color, system_accent_color,
     DEFAULT_SYSTEM_ACCENT_SRGB,
+};
+pub use telemetry::{
+    parse_proc_meminfo, parse_proc_status_vm_rss, query_host_memory_telemetry, HostMemoryTelemetry,
 };
 pub use tray::{
     decide_menu_dispatch, default_tray_backend, notification_urgency, resolve_activation_event,
