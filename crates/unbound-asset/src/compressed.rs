@@ -1018,7 +1018,9 @@ impl CompressedUploadQueue {
 
     /// 按 `budget` 的条数与字节数双重封顶从队首 FIFO 排空一个上传批次。
     ///
-    /// 超出本帧配额的条目安全留在队列中，顺延至后续帧继续排空。
+    /// 超出本帧配额的条目安全留在队列中，顺延至后续帧继续排空；当队首单条资产字节数
+    /// 本身大于 `budget.max_bytes` 且本批尚为空时，保底放行该队首条目并结束本批，避免
+    /// 单张超大纹理永久阻塞队列。
     pub fn drain_batch(&mut self, budget: UploadPacingBudget) -> CompressedAtlasUploadBatch {
         let mut items = Vec::new();
         let mut total_bytes = 0usize;
@@ -1036,13 +1038,17 @@ impl CompressedUploadQueue {
                 continue;
             };
             let entry_bytes = entry.payload.bytes().len();
-            if total_bytes.saturating_add(entry_bytes) > budget.max_bytes {
+            let exceeds_budget = total_bytes.saturating_add(entry_bytes) > budget.max_bytes;
+            if exceeds_budget && !items.is_empty() {
                 break;
             }
             self.order.pop_front();
             if let Some(removed) = self.entries.remove(&front_id) {
-                total_bytes += entry_bytes;
+                total_bytes = total_bytes.saturating_add(entry_bytes);
                 items.push(removed);
+            }
+            if exceeds_budget {
+                break;
             }
         }
 
@@ -1327,8 +1333,8 @@ mod tests {
         assert_eq!(batch1.items[1].id, AssetId(3));
         assert_eq!(queue.len(), 1);
 
-        // 下一帧：若字节预算不足以容纳 16384B 条目则继续安全顺延。
-        let batch_blocked = queue.drain_batch(UploadPacingBudget::new(4, 8192));
+        // 下一帧：字节预算为 0 时不放行任何条目，安全顺延。
+        let batch_blocked = queue.drain_batch(UploadPacingBudget::new(4, 0));
         assert!(batch_blocked.items.is_empty());
         assert_eq!(batch_blocked.total_bytes, 0);
         assert_eq!(queue.len(), 1);
@@ -1338,6 +1344,55 @@ mod tests {
         assert_eq!(batch2.items.len(), 1);
         assert_eq!(batch2.items[0].id, AssetId(4));
         assert_eq!(batch2.total_bytes, 16384);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn upload_queue_drain_batch_admits_oversized_front_entry_without_deadlock() {
+        let mut queue = CompressedUploadQueue::new(4);
+        let p_small = make_solid_bc7_payload(64, 64, 10, 20, 30, 255); // 4096 bytes
+        let p_oversized = make_solid_bc7_payload(128, 128, 70, 80, 90, 255); // 16384 bytes
+
+        // 场景 1：队首单条资产字节数超过 max_bytes 且本批为空时，必须保底放行该条目并立即结束本批。
+        queue.enqueue(AssetId(1), p_oversized.clone()).unwrap();
+        queue.enqueue(AssetId(2), p_small.clone()).unwrap();
+        queue.enqueue(AssetId(3), p_small.clone()).unwrap();
+
+        let batch1 = queue.drain_batch(UploadPacingBudget::new(4, 8192));
+        assert_eq!(batch1.items.len(), 1);
+        assert_eq!(batch1.items[0].id, AssetId(1));
+        assert_eq!(batch1.total_bytes, 16384);
+        assert_eq!(queue.len(), 2);
+
+        // 后续条目未被卡死，且仍严格受字节与条数预算约束。
+        let batch2 = queue.drain_batch(UploadPacingBudget::new(4, 8192));
+        assert_eq!(batch2.items.len(), 2);
+        assert_eq!(batch2.items[0].id, AssetId(2));
+        assert_eq!(batch2.items[1].id, AssetId(3));
+        assert_eq!(batch2.total_bytes, 8192);
+        assert!(queue.is_empty());
+
+        // 场景 2：非空批次遇到超预算条目时必须停止，留待下一帧作为队首保底放行。
+        queue.enqueue(AssetId(10), p_small.clone()).unwrap();
+        queue.enqueue(AssetId(11), p_oversized).unwrap();
+        queue.enqueue(AssetId(12), p_small).unwrap();
+
+        let batch3 = queue.drain_batch(UploadPacingBudget::new(4, 8192));
+        assert_eq!(batch3.items.len(), 1);
+        assert_eq!(batch3.items[0].id, AssetId(10));
+        assert_eq!(batch3.total_bytes, 4096);
+        assert_eq!(queue.len(), 2);
+
+        let batch4 = queue.drain_batch(UploadPacingBudget::new(4, 8192));
+        assert_eq!(batch4.items.len(), 1);
+        assert_eq!(batch4.items[0].id, AssetId(11));
+        assert_eq!(batch4.total_bytes, 16384);
+        assert_eq!(queue.len(), 1);
+
+        let batch5 = queue.drain_batch(UploadPacingBudget::new(4, 8192));
+        assert_eq!(batch5.items.len(), 1);
+        assert_eq!(batch5.items[0].id, AssetId(12));
+        assert_eq!(batch5.total_bytes, 4096);
         assert!(queue.is_empty());
     }
 }
