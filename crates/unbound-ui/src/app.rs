@@ -211,6 +211,7 @@ pub struct AppContext {
     window_focused: bool,
     dirty: bool,
     theme_dirty: bool,
+    animation_requested: bool,
     wake: WakeHandle,
 }
 
@@ -282,6 +283,12 @@ impl AppContext {
 
     /// 标记界面需要重绘。
     pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    /// 请求持续推进一帧过渡动画；帧提交完成后自动续订重绘，动画收敛后恢复静止零功耗。
+    pub fn request_animation_frame(&mut self) {
+        self.animation_requested = true;
         self.dirty = true;
     }
 
@@ -1365,7 +1372,9 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         if matches!(self.splash.phase(), SplashPhase::FadingOut)
             || (matches!(self.splash.phase(), SplashPhase::Showing)
                 && self.splash.config().show_progress_ring)
+            || self.ctx.animation_requested
         {
+            self.ctx.animation_requested = false;
             self.ctx.dirty = true;
             state.pacer.request_immediate(Instant::now());
             window.request_redraw();
@@ -1428,6 +1437,7 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
             window_focused: true,
             dirty: true,
             theme_dirty: true,
+            animation_requested: false,
             wake,
         },
         custom_title_bar: config.custom_title_bar,
