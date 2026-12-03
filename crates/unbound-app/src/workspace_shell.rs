@@ -35,45 +35,44 @@ use unbound_widgets::{
     tab_actions_flyout_overlay_node, tab_actions_flyout_scroll_node,
     tab_actions_flyout_search_node, vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node,
     vertical_tab_workspace_menu_node, workspace_color_group_header_node,
-    workspace_overflow_item_node, workspace_tab_actions_node, workspace_tab_add_node,
-    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node, AlignX,
-    AlignY, ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
-    ChromeCollapseState, ColorSwatchDesc, ContextMenuState, ControlState, DragFeedbackHudSpec,
-    DragHudTokens, EditTrigger, FusedTitleBarLayout, InlineEditableTextDesc,
-    InlineEditableTextState, MenuDesc, MenuItem, NestedFrameMetrics, PopoverDesc, SplitPane,
-    TextCtx, TitleBarDesc, UiWidget, VerticalTabStripLayout, VerticalTabStripWidget, WidgetOutput,
-    WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
+    workspace_overflow_item_node, workspace_spaces_flyout_cancel_node,
+    workspace_spaces_flyout_color_node, workspace_spaces_flyout_delete_node,
+    workspace_spaces_flyout_edit_node, workspace_spaces_flyout_icon_node,
+    workspace_spaces_flyout_item_node, workspace_spaces_flyout_name_input_node,
+    workspace_spaces_flyout_new_space_node, workspace_spaces_flyout_new_win_node,
+    workspace_spaces_flyout_overlay_node, workspace_spaces_flyout_save_node,
+    workspace_spaces_flyout_scroll_node, workspace_tab_actions_node, workspace_tab_add_node,
+    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node, AlignX, AlignY,
+    ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
+    ChromeCollapseState, ColorSwatchDesc, ContextMenuState, ControlState, CrossSpaceJumpRequest,
+    DragFeedbackHudSpec, DragHudTokens, EditTrigger, ExternalSpaceTabEntry, FusedTitleBarLayout,
+    InlineEditableTextDesc, InlineEditableTextState, MenuDesc, MenuItem, NestedFrameMetrics,
+    OpenTabFlyoutEntry, PopoverDesc, SplitPane, TabActionsFlyoutState, TabActionsFlyoutWidget,
+    TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
+    VerticalTabStripLayout, VerticalTabStripWidget, WidgetOutput, WindowCaptionButtons,
+    WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget, WorkspaceSpaceEditMode,
+    WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget,
     WorkspaceTabColorGroupTag, WorkspaceTabStripLayout, WorkspaceTabStripWidget,
     WorkspaceTabVisualItem, WorkspaceZLayer, DRAG_HUD_CURSOR_OFFSET, MULTI_SPLIT_GUTTER_SIZE,
-    SWATCH_SIZE, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, VERTICAL_STRIP_COLLAPSED_WIDTH,
-    CrossSpaceJumpRequest, ExternalSpaceTabEntry, OpenTabFlyoutEntry, TabActionsFlyoutState,
-    TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind,
-    workspace_spaces_flyout_cancel_node, workspace_spaces_flyout_color_node,
-    workspace_spaces_flyout_delete_node, workspace_spaces_flyout_edit_node,
-    workspace_spaces_flyout_icon_node, workspace_spaces_flyout_item_node,
-    workspace_spaces_flyout_name_input_node, workspace_spaces_flyout_new_space_node,
-    workspace_spaces_flyout_new_win_node, workspace_spaces_flyout_overlay_node,
-    workspace_spaces_flyout_save_node, workspace_spaces_flyout_scroll_node,
-    WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState,
-    WorkspaceSpacesFlyoutWidget, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_HEIGHT,
-    WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH,
+    SWATCH_SIZE, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
+    TITLE_BAR_HEIGHT, VERTICAL_STRIP_COLLAPSED_WIDTH, WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH,
     WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
 };
 use unbound_workspace::{
-    resolve_restore_plan, BatchCloseScope, BatchRestoreItemPlan, CloneOutcome, ClosedEntry, CloseTabOutcome,
-    ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ColorGroupId, ContentId,
-    DockCandidate, DragSource, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode,
-    LayoutRect, LevelStep, NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext,
-    RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection, SplitNode, SplitOrientation,
-    TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, WindowId as WorkspaceWindowId,
-    OpenSpaceInNewWindowOutcome, SwitchSpaceInPlaceOutcome, WorkAreaRect, Workspace,
+    resolve_restore_plan, BatchCloseScope, BatchRestoreItemPlan, CloneOutcome, CloseTabOutcome,
+    ClosedEntry, ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ColorGroupId,
+    ContentId, DockCandidate, DragSource, EscCancelContext, EscCancelStep, LastTabPolicy,
+    LayoutNode, LayoutRect, LevelStep, NodeId as WorkspaceNodeId, OpenSpaceInNewWindowOutcome,
+    Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId, SnapshotLayoutMetrics,
+    SplitDirection, SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome, TabGroupColor,
+    TabGroupNode, TabSlot, TabSlotKind, WindowId as WorkspaceWindowId, WorkAreaRect, Workspace,
     WorkspaceCommand, WorkspaceLifecycleEvent, WorkspaceSpaceError, WorkspaceSpaceIcon,
     WorkspaceSpaceId, WorkspaceSpaceManager,
 };
 
 use crate::workspace_delegate::{
-    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContextMenuContext,
-    WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceMenuAction,
+    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContentInset,
+    TabContextMenuContext, WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceMenuAction,
 };
 use crate::workspace_drag::{
     DragCancelReason, DragCoordinatorUpdate, LivePreviewRenderMode, SecondaryDockPackaging,
@@ -207,6 +206,8 @@ pub struct WorkspaceShellConfig {
     pub base_key: u64,
     /// 触发 Tab 起拖所需的最小指针位移阈值（默认 `5.0dp`）。
     pub tab_drag_threshold_dp: f32,
+    /// 标签页内容区默认边距档位（默认 [`TabContentInset::Standard`]；代理可按页覆写为 `Flush`）。
+    pub default_content_inset: TabContentInset,
 }
 
 impl Default for WorkspaceShellConfig {
@@ -224,6 +225,7 @@ impl Default for WorkspaceShellConfig {
             allow_add_tab: true,
             base_key: WORKSPACE_SHELL_BASE_KEY,
             tab_drag_threshold_dp: 5.0,
+            default_content_inset: TabContentInset::Standard,
         }
     }
 }
@@ -459,14 +461,8 @@ impl UiWidget for ColorGroupInlineEditWidget {
         } else {
             desc.text.as_str()
         };
-        let glyphs = text_ctx.shape_line_ellipsized(
-            display,
-            inner,
-            13.0,
-            400,
-            AlignX::Left,
-            AlignY::Middle,
-        );
+        let glyphs =
+            text_ctx.shape_line_ellipsized(display, inner, 13.0, 400, AlignX::Left, AlignY::Middle);
         emit_inline_editable_text(node, &desc, control, &glyphs)
     }
 }
@@ -987,7 +983,8 @@ impl WorkspaceWindowShell {
     /// 查询当前窗口正在承载的命名工作空间标识。
     #[must_use]
     pub fn active_space_id(&self) -> Option<WorkspaceSpaceId> {
-        self.space_manager.space_for_window(self.workspace.window_id())
+        self.space_manager
+            .space_for_window(self.workspace.window_id())
     }
 
     /// 查询左上角「命名工作空间切换与管理」浮层是否处于打开状态。
@@ -1120,7 +1117,12 @@ impl WorkspaceWindowShell {
         let Some(mode) = self.workspace_spaces_flyout.edit_mode else {
             return false;
         };
-        let raw_name = self.workspace_spaces_flyout.name_input.display_text().trim().to_owned();
+        let raw_name = self
+            .workspace_spaces_flyout
+            .name_input
+            .display_text()
+            .trim()
+            .to_owned();
         if raw_name.is_empty() {
             return false;
         }
@@ -1662,7 +1664,10 @@ impl WorkspaceWindowShell {
                 right_controls_reserve_dp,
                 tab_min_width_dp: self.config.min_tab_width,
                 tab_max_width_dp: self.config.max_tab_width,
-                vertical_strip_width_dp: self.workspace.policy().effective_vertical_strip_width_dp(),
+                vertical_strip_width_dp: self
+                    .workspace
+                    .policy()
+                    .effective_vertical_strip_width_dp(),
             },
         )
     }
@@ -2128,7 +2133,9 @@ impl WorkspaceWindowShell {
                         let _ = editor.title_edit.commit();
                         let new_title = editor.title_edit.value().to_owned();
                         self.color_group_editor = None;
-                        let _ = self.workspace.rename_color_group(group_id, cg_id, new_title);
+                        let _ = self
+                            .workspace
+                            .rename_color_group(group_id, cg_id, new_title);
                         outcome.handled = true;
                         outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                         return outcome;
@@ -2156,14 +2163,24 @@ impl WorkspaceWindowShell {
                 // 优先处理左上角「标签操作与跨空间搜索」浮层点击。
                 if self.tab_actions_flyout.open {
                     let flyout_base = self.config.base_key;
-                    if *node == tab_actions_flyout_action_node(flyout_base, TabActionsTopAction::ToggleVerticalTabs) {
+                    if *node
+                        == tab_actions_flyout_action_node(
+                            flyout_base,
+                            TabActionsTopAction::ToggleVerticalTabs,
+                        )
+                    {
                         self.toggle_vertical_tabs();
                         self.close_tab_actions_flyout();
                         outcome.handled = true;
                         outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                         return outcome;
                     }
-                    if *node == tab_actions_flyout_action_node(flyout_base, TabActionsTopAction::OrganizeTabs) {
+                    if *node
+                        == tab_actions_flyout_action_node(
+                            flyout_base,
+                            TabActionsTopAction::OrganizeTabs,
+                        )
+                    {
                         if delegate.can_organize_tabs() {
                             let gid = self.workspace.focused_group_id();
                             let _ = delegate.organize_tabs(gid, &mut self.workspace);
@@ -2173,7 +2190,12 @@ impl WorkspaceWindowShell {
                         outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                         return outcome;
                     }
-                    if *node == tab_actions_flyout_action_node(flyout_base, TabActionsTopAction::ManageWorkspaces) {
+                    if *node
+                        == tab_actions_flyout_action_node(
+                            flyout_base,
+                            TabActionsTopAction::ManageWorkspaces,
+                        )
+                    {
                         self.close_tab_actions_flyout();
                         self.open_workspace_spaces_flyout();
                         outcome.manage_workspaces_requested = true;
@@ -2199,7 +2221,9 @@ impl WorkspaceWindowShell {
                     }
                     let rows = self.build_tab_flyout_rows(delegate);
                     for (idx, row) in rows.iter().enumerate() {
-                        if *node == tab_actions_flyout_item_node(flyout_base, idx) && row.is_interactive() {
+                        if *node == tab_actions_flyout_item_node(flyout_base, idx)
+                            && row.is_interactive()
+                        {
                             self.activate_tab_flyout_row(row, delegate, &mut outcome);
                             outcome.handled = true;
                             outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -2264,7 +2288,9 @@ impl WorkspaceWindowShell {
                             outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                             return outcome;
                         }
-                        if *node == workspace_spaces_flyout_new_win_node(flyout_base, entry.id.raw()) {
+                        if *node
+                            == workspace_spaces_flyout_new_win_node(flyout_base, entry.id.raw())
+                        {
                             if let Some(existing_win) =
                                 self.space_manager.active_window_for_space(entry.id)
                             {
@@ -2532,7 +2558,10 @@ impl WorkspaceWindowShell {
                                 return outcome;
                             }
                             AppKey::Backspace => {
-                                self.workspace_spaces_flyout.name_input.draft_mut().backspace();
+                                self.workspace_spaces_flyout
+                                    .name_input
+                                    .draft_mut()
+                                    .backspace();
                                 outcome.handled = true;
                                 outcome.dirty |= DirtyFlags::PAINT;
                                 return outcome;
@@ -2576,7 +2605,9 @@ impl WorkspaceWindowShell {
                         }
                         AppKey::Enter if !self.tab_actions_flyout.search.is_composing() => {
                             let rows = self.build_tab_flyout_rows(delegate);
-                            if let Some(idx) = self.tab_actions_flyout.effective_highlighted_row(&rows) {
+                            if let Some(idx) =
+                                self.tab_actions_flyout.effective_highlighted_row(&rows)
+                            {
                                 if let Some(row) = rows.get(idx) {
                                     self.activate_tab_flyout_row(row, delegate, &mut outcome);
                                 }
@@ -2704,11 +2735,9 @@ impl WorkspaceWindowShell {
                                     let _ = editor.title_edit.commit();
                                     let new_title = editor.title_edit.value().to_owned();
                                     self.color_group_editor = None;
-                                    let _ = self.workspace.rename_color_group(
-                                        group_id,
-                                        cg_id,
-                                        new_title,
-                                    );
+                                    let _ = self
+                                        .workspace
+                                        .rename_color_group(group_id, cg_id, new_title);
                                     outcome.handled = true;
                                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                                     return outcome;
@@ -2880,9 +2909,7 @@ impl WorkspaceWindowShell {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
-                if self.tab_actions_flyout.open
-                    && *node == self.tab_actions_flyout_overlay_key()
-                {
+                if self.tab_actions_flyout.open && *node == self.tab_actions_flyout_overlay_key() {
                     self.close_tab_actions_flyout();
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -3053,122 +3080,139 @@ impl WorkspaceWindowShell {
                     split_row_desc.min_width = Dim::px(0.0);
                     split_row_desc.min_height = Dim::px(0.0);
 
-                    root_ui.container(mix_key(shell_root_key, 0x5652_4F57), split_row_desc, |row_ui| {
-                        if let Some(v_group) = root_tree.find_group(v_focused_group_id) {
-                            let group_key = self.group_node_key(v_group.id);
-                            let strip_key = self.tab_strip_node_key(v_group.id);
-                            let items = self.build_tab_items(v_group, delegate);
-                            let scroll_y = self.tab_scroll_offset(v_group.id);
-                            let v_rect = Rect::new(0.0, 0.0, v_strip_w, viewport.height().max(1.0));
-                            self.strip_rects.insert(v_group.id, v_rect);
-                            let v_layout = VerticalTabStripLayout::compute(
-                                v_rect,
-                                &items,
-                                scroll_y,
-                                self.config.allow_add_tab,
-                                !v_pinned,
-                                true,
-                                true,
-                            );
-                            if let Some(btn_r) = v_layout.workspace_menu_button_rect {
-                                self.last_tab_actions_anchor_rect = Some(btn_r);
+                    root_ui.container(
+                        mix_key(shell_root_key, 0x5652_4F57),
+                        split_row_desc,
+                        |row_ui| {
+                            if let Some(v_group) = root_tree.find_group(v_focused_group_id) {
+                                let group_key = self.group_node_key(v_group.id);
+                                let strip_key = self.tab_strip_node_key(v_group.id);
+                                let items = self.build_tab_items(v_group, delegate);
+                                let scroll_y = self.tab_scroll_offset(v_group.id);
+                                let v_rect =
+                                    Rect::new(0.0, 0.0, v_strip_w, viewport.height().max(1.0));
+                                self.strip_rects.insert(v_group.id, v_rect);
+                                let v_layout = VerticalTabStripLayout::compute(
+                                    v_rect,
+                                    &items,
+                                    scroll_y,
+                                    self.config.allow_add_tab,
+                                    !v_pinned,
+                                    true,
+                                    true,
+                                );
+                                if let Some(btn_r) = v_layout.workspace_menu_button_rect {
+                                    self.last_tab_actions_anchor_rect = Some(btn_r);
+                                }
+                                self.last_vertical_strip_layout = Some(v_layout);
+                                let mut v_widget = VerticalTabStripWidget::new(group_key, items);
+                                v_widget.scroll_y = scroll_y;
+                                v_widget.collapsed = !v_pinned;
+                                v_widget.is_pinned = v_pinned;
+                                v_widget.hover_flyout_open =
+                                    !v_pinned && self.vertical_hover_flyout;
+                                v_widget.flyout_width =
+                                    self.workspace.policy().clamped_vertical_strip_width_dp();
+                                v_widget.allow_add = self.config.allow_add_tab;
+                                v_widget.show_top_slot = true;
+                                v_widget.show_pin_toggle = true;
+                                v_widget.insert_indicator_y = self.vertical_insert_indicator_y;
+                                v_widget.interaction_blocked = blocked;
+                                let mut v_desc = RawNodeDesc::container()
+                                    .width(Dim::px(v_strip_w))
+                                    .height(Dim::percent(100.0))
+                                    .flags(NodeFlags::CLIP);
+                                v_desc.flex_shrink = 0.0;
+                                v_desc.min_width = Dim::px(0.0);
+                                v_desc.min_height = Dim::px(0.0);
+                                row_ui.add_with_layout(strip_key, v_desc, v_widget);
                             }
-                            self.last_vertical_strip_layout = Some(v_layout);
-                            let mut v_widget = VerticalTabStripWidget::new(group_key, items);
-                            v_widget.scroll_y = scroll_y;
-                            v_widget.collapsed = !v_pinned;
-                            v_widget.is_pinned = v_pinned;
-                            v_widget.hover_flyout_open = !v_pinned && self.vertical_hover_flyout;
-                            v_widget.flyout_width = self.workspace.policy().clamped_vertical_strip_width_dp();
-                            v_widget.allow_add = self.config.allow_add_tab;
-                            v_widget.show_top_slot = true;
-                            v_widget.show_pin_toggle = true;
-                            v_widget.insert_indicator_y = self.vertical_insert_indicator_y;
-                            v_widget.interaction_blocked = blocked;
-                            let mut v_desc = RawNodeDesc::container()
-                                .width(Dim::px(v_strip_w))
+
+                            let mut right_col_desc = RawNodeDesc::container()
+                                .column()
+                                .flex_grow(1.0)
                                 .height(Dim::percent(100.0))
                                 .flags(NodeFlags::CLIP);
-                            v_desc.flex_shrink = 0.0;
-                            v_desc.min_width = Dim::px(0.0);
-                            v_desc.min_height = Dim::px(0.0);
-                            row_ui.add_with_layout(strip_key, v_desc, v_widget);
-                        }
-
-                        let mut right_col_desc = RawNodeDesc::container()
-                            .column()
-                            .flex_grow(1.0)
-                            .height(Dim::percent(100.0))
-                            .flags(NodeFlags::CLIP);
-                        right_col_desc.min_width = Dim::px(0.0);
-                        right_col_desc.min_height = Dim::px(0.0);
-                        row_ui.container(mix_key(shell_root_key, 0x5652_434F), right_col_desc, |right_ui| {
-                            let right_w = (viewport.width() - v_strip_w).max(1.0);
-                            right_ui.register_title_bar_binding(
-                                TITLE_BAR_DRAG_ID,
-                                caption.minimize_id,
-                                caption.maximize_id,
-                                caption.close_id,
-                                false,
-                            );
-                            let mut bar_desc = RawNodeDesc::container()
-                                .row()
-                                .width(Dim::percent(100.0))
-                                .height(Dim::px(effective_bar_h))
-                                .flags(NodeFlags::CLIP);
-                            bar_desc.flex_shrink = 0.0;
-                            bar_desc.min_width = Dim::px(0.0);
-                            bar_desc.min_height = Dim::px(0.0);
-                            right_ui.container(TITLE_BAR_DRAG_ID, bar_desc, |bar| {
-                                if effective_bar_h > 1.0 {
-                                    let caption_w = caption.total_width();
-                                    let caption_desc = RawNodeDesc::container().row().absolute().bounds(
-                                        (right_w - caption_w).max(0.0),
-                                        0.0,
-                                        caption_w,
-                                        effective_bar_h,
+                            right_col_desc.min_width = Dim::px(0.0);
+                            right_col_desc.min_height = Dim::px(0.0);
+                            row_ui.container(
+                                mix_key(shell_root_key, 0x5652_434F),
+                                right_col_desc,
+                                |right_ui| {
+                                    let right_w = (viewport.width() - v_strip_w).max(1.0);
+                                    right_ui.register_title_bar_binding(
+                                        TITLE_BAR_DRAG_ID,
+                                        caption.minimize_id,
+                                        caption.maximize_id,
+                                        caption.close_id,
+                                        false,
                                     );
-                                    let caption_aligned = caption.height(effective_bar_h.max(24.0));
-                                    bar.container(
-                                        mix_key(TITLE_BAR_DRAG_ID, 0x4341_5054),
-                                        caption_desc,
-                                        |cap| {
-                                            cap.window_caption_buttons(
-                                                mix_key(TITLE_BAR_DRAG_ID, 0x4342_544E),
-                                                caption_aligned,
+                                    let mut bar_desc = RawNodeDesc::container()
+                                        .row()
+                                        .width(Dim::percent(100.0))
+                                        .height(Dim::px(effective_bar_h))
+                                        .flags(NodeFlags::CLIP);
+                                    bar_desc.flex_shrink = 0.0;
+                                    bar_desc.min_width = Dim::px(0.0);
+                                    bar_desc.min_height = Dim::px(0.0);
+                                    right_ui.container(TITLE_BAR_DRAG_ID, bar_desc, |bar| {
+                                        if effective_bar_h > 1.0 {
+                                            let caption_w = caption.total_width();
+                                            let caption_desc =
+                                                RawNodeDesc::container().row().absolute().bounds(
+                                                    (right_w - caption_w).max(0.0),
+                                                    0.0,
+                                                    caption_w,
+                                                    effective_bar_h,
+                                                );
+                                            let caption_aligned =
+                                                caption.height(effective_bar_h.max(24.0));
+                                            bar.container(
+                                                mix_key(TITLE_BAR_DRAG_ID, 0x4341_5054),
+                                                caption_desc,
+                                                |cap| {
+                                                    cap.window_caption_buttons(
+                                                        mix_key(TITLE_BAR_DRAG_ID, 0x4342_544E),
+                                                        caption_aligned,
+                                                    );
+                                                },
+                                            );
+                                        }
+                                    });
+
+                                    let mut body_desc = RawNodeDesc::container()
+                                        .column()
+                                        .width(Dim::percent(100.0))
+                                        .flex_grow(1.0)
+                                        .flags(NodeFlags::CLIP);
+                                    body_desc.min_width = Dim::px(0.0);
+                                    body_desc.min_height = Dim::px(0.0);
+                                    let body_rect = Rect::new(
+                                        v_strip_w,
+                                        effective_bar_h,
+                                        right_w,
+                                        (viewport.height() - effective_bar_h).max(1.0),
+                                    );
+                                    right_ui.container(
+                                        mix_key(shell_root_key, 0x424F_4459),
+                                        body_desc,
+                                        |body_ui| {
+                                            self.render_layout_node(
+                                                body_ui,
+                                                &root_tree,
+                                                body_rect,
+                                                0,
+                                                effective_bar_h,
+                                                true,
+                                                blocked,
+                                                delegate,
                                             );
                                         },
                                     );
-                                }
-                            });
-
-                            let mut body_desc = RawNodeDesc::container()
-                                .column()
-                                .width(Dim::percent(100.0))
-                                .flex_grow(1.0)
-                                .flags(NodeFlags::CLIP);
-                            body_desc.min_width = Dim::px(0.0);
-                            body_desc.min_height = Dim::px(0.0);
-                            let body_rect = Rect::new(
-                                v_strip_w,
-                                effective_bar_h,
-                                right_w,
-                                (viewport.height() - effective_bar_h).max(1.0),
+                                },
                             );
-                            right_ui.container(mix_key(shell_root_key, 0x424F_4459), body_desc, |body_ui| {
-                                self.render_layout_node(
-                                    body_ui,
-                                    &root_tree,
-                                    body_rect,
-                                    0,
-                                    effective_bar_h,
-                                    true,
-                                    blocked,
-                                    delegate,
-                                );
-                            });
-                        });
-                    });
+                        },
+                    );
                 } else {
                     // 多窗格 N 路分屏垂直栏态：顶部标准标题栏，下方左侧垂直栏展示聚焦/主窗格，其余窗格保持紧凑水平条。
                     let active_cid = self.active_focused_content_id();
@@ -3193,241 +3237,255 @@ impl WorkspaceWindowShell {
                     let content_h = (viewport.height() - effective_bar_h).max(1.0);
                     let right_w = (viewport.width() - v_strip_w).max(1.0);
 
-                    root_ui.container(mix_key(shell_root_key, 0x5652_4F57), split_row_desc, |row_ui| {
-                        if let Some(v_group) = root_tree.find_group(v_focused_group_id) {
-                            let group_key = self.group_node_key(v_group.id);
-                            let strip_key = self.tab_strip_node_key(v_group.id);
-                            let items = self.build_tab_items(v_group, delegate);
-                            let scroll_y = self.tab_scroll_offset(v_group.id);
-                            let v_rect = Rect::new(0.0, effective_bar_h, v_strip_w, content_h);
-                            self.strip_rects.insert(v_group.id, v_rect);
-                            self.last_vertical_strip_layout = Some(VerticalTabStripLayout::compute(
-                                v_rect,
-                                &items,
-                                scroll_y,
-                                self.config.allow_add_tab,
-                                !v_pinned,
-                                false,
-                                true,
-                            ));
-                            let mut v_widget = VerticalTabStripWidget::new(group_key, items);
-                            v_widget.scroll_y = scroll_y;
-                            v_widget.collapsed = !v_pinned;
-                            v_widget.is_pinned = v_pinned;
-                            v_widget.hover_flyout_open = !v_pinned && self.vertical_hover_flyout;
-                            v_widget.flyout_width = self.workspace.policy().clamped_vertical_strip_width_dp();
-                            v_widget.allow_add = self.config.allow_add_tab;
-                            v_widget.show_top_slot = false;
-                            v_widget.show_pin_toggle = true;
-                            v_widget.insert_indicator_y = self.vertical_insert_indicator_y;
-                            v_widget.interaction_blocked = blocked;
-                            let mut v_desc = RawNodeDesc::container()
-                                .width(Dim::px(v_strip_w))
+                    root_ui.container(
+                        mix_key(shell_root_key, 0x5652_4F57),
+                        split_row_desc,
+                        |row_ui| {
+                            if let Some(v_group) = root_tree.find_group(v_focused_group_id) {
+                                let group_key = self.group_node_key(v_group.id);
+                                let strip_key = self.tab_strip_node_key(v_group.id);
+                                let items = self.build_tab_items(v_group, delegate);
+                                let scroll_y = self.tab_scroll_offset(v_group.id);
+                                let v_rect = Rect::new(0.0, effective_bar_h, v_strip_w, content_h);
+                                self.strip_rects.insert(v_group.id, v_rect);
+                                self.last_vertical_strip_layout =
+                                    Some(VerticalTabStripLayout::compute(
+                                        v_rect,
+                                        &items,
+                                        scroll_y,
+                                        self.config.allow_add_tab,
+                                        !v_pinned,
+                                        false,
+                                        true,
+                                    ));
+                                let mut v_widget = VerticalTabStripWidget::new(group_key, items);
+                                v_widget.scroll_y = scroll_y;
+                                v_widget.collapsed = !v_pinned;
+                                v_widget.is_pinned = v_pinned;
+                                v_widget.hover_flyout_open =
+                                    !v_pinned && self.vertical_hover_flyout;
+                                v_widget.flyout_width =
+                                    self.workspace.policy().clamped_vertical_strip_width_dp();
+                                v_widget.allow_add = self.config.allow_add_tab;
+                                v_widget.show_top_slot = false;
+                                v_widget.show_pin_toggle = true;
+                                v_widget.insert_indicator_y = self.vertical_insert_indicator_y;
+                                v_widget.interaction_blocked = blocked;
+                                let mut v_desc = RawNodeDesc::container()
+                                    .width(Dim::px(v_strip_w))
+                                    .height(Dim::percent(100.0))
+                                    .flags(NodeFlags::CLIP);
+                                v_desc.flex_shrink = 0.0;
+                                v_desc.min_width = Dim::px(0.0);
+                                v_desc.min_height = Dim::px(0.0);
+                                row_ui.add_with_layout(strip_key, v_desc, v_widget);
+                            }
+
+                            let mut body_desc = RawNodeDesc::container()
+                                .column()
+                                .flex_grow(1.0)
                                 .height(Dim::percent(100.0))
                                 .flags(NodeFlags::CLIP);
-                            v_desc.flex_shrink = 0.0;
-                            v_desc.min_width = Dim::px(0.0);
-                            v_desc.min_height = Dim::px(0.0);
-                            row_ui.add_with_layout(strip_key, v_desc, v_widget);
-                        }
-
-                        let mut body_desc = RawNodeDesc::container()
-                            .column()
-                            .flex_grow(1.0)
-                            .height(Dim::percent(100.0))
-                            .flags(NodeFlags::CLIP);
-                        body_desc.min_width = Dim::px(0.0);
-                        body_desc.min_height = Dim::px(0.0);
-                        let body_rect = Rect::new(v_strip_w, effective_bar_h, right_w, content_h);
-                        row_ui.container(mix_key(shell_root_key, 0x424F_4459), body_desc, |body_ui| {
-                            if let Some(zoom_id) = zoomed_group {
-                                if let Some(group) = root_tree.find_group(zoom_id) {
-                                    let depth = root_tree.group_nesting_depth(zoom_id).unwrap_or(0);
-                                    self.render_tab_group(
+                            body_desc.min_width = Dim::px(0.0);
+                            body_desc.min_height = Dim::px(0.0);
+                            let body_rect =
+                                Rect::new(v_strip_w, effective_bar_h, right_w, content_h);
+                            row_ui.container(
+                                mix_key(shell_root_key, 0x424F_4459),
+                                body_desc,
+                                |body_ui| {
+                                    if let Some(zoom_id) = zoomed_group {
+                                        if let Some(group) = root_tree.find_group(zoom_id) {
+                                            let depth =
+                                                root_tree.group_nesting_depth(zoom_id).unwrap_or(0);
+                                            self.render_tab_group(
+                                                body_ui,
+                                                group,
+                                                body_rect,
+                                                depth,
+                                                effective_bar_h,
+                                                depth == 0 && group.id == v_focused_group_id,
+                                                blocked,
+                                                delegate,
+                                            );
+                                            return;
+                                        }
+                                    }
+                                    self.render_layout_node(
                                         body_ui,
-                                        group,
+                                        &root_tree,
                                         body_rect,
-                                        depth,
+                                        0,
                                         effective_bar_h,
-                                        depth == 0 && group.id == v_focused_group_id,
+                                        false,
                                         blocked,
                                         delegate,
                                     );
-                                    return;
-                                }
+                                },
+                            );
+                        },
+                    );
+                }
+            } else {
+                // ----------------------------------------------------------------
+                // L1 + L4：顶栏（单窗格壳层融合 或 分屏标准标题栏）
+                // ----------------------------------------------------------------
+                if fused {
+                    if let LayoutNode::TabGroup(root_group) = &root_tree {
+                        let group_key = self.group_node_key(root_group.id);
+                        let strip_key = self.tab_strip_node_key(root_group.id);
+                        let items = self.build_tab_items(root_group, delegate);
+                        let scroll_x = self.tab_scroll_offset(root_group.id);
+                        let bar_rect =
+                            Rect::new(0.0, 0.0, viewport.width().max(1.0), effective_bar_h);
+                        let fused_layout = compute_fused_title_bar_layout(
+                            bar_rect,
+                            &items,
+                            scroll_x,
+                            self.config.min_tab_width,
+                            self.config.max_tab_width,
+                            self.config.allow_add_tab,
+                            WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH,
+                            caption.total_width(),
+                        );
+                        self.last_tab_actions_anchor_rect = Some(Rect::new(
+                            bar_rect.origin.x + 4.0,
+                            bar_rect.origin.y + (bar_rect.size.y - 26.0) * 0.5,
+                            26.0,
+                            26.0,
+                        ));
+                        self.last_fused_layout = Some(fused_layout);
+                        self.strip_rects.insert(root_group.id, bar_rect);
+
+                        // 注册标题栏冒泡兜底：双击空白拖动带触发 `ToggleMaximize`，按压拖动触发 `StartDrag`。
+                        root_ui.register_title_bar_binding(
+                            TITLE_BAR_DRAG_ID,
+                            caption.minimize_id,
+                            caption.maximize_id,
+                            caption.close_id,
+                            false,
+                        );
+
+                        let mut fused_bar_desc = RawNodeDesc::container()
+                            .row()
+                            .width(Dim::percent(100.0))
+                            .height(Dim::px(effective_bar_h))
+                            .flags(NodeFlags::CLIP);
+                        fused_bar_desc.min_width = Dim::px(0.0);
+                        fused_bar_desc.min_height = Dim::px(0.0);
+                        fused_bar_desc.flex_shrink = 0.0;
+
+                        root_ui.container(TITLE_BAR_DRAG_ID, fused_bar_desc, |bar| {
+                            // L1 融合标签条 + 严格互补的空白拖动区。
+                            let mut strip_widget = WorkspaceTabStripWidget::fused(
+                                group_key,
+                                items,
+                                caption.total_width(),
+                                TITLE_BAR_DRAG_ID,
+                            );
+                            strip_widget.scroll_x = scroll_x;
+                            strip_widget.min_tab_width = self.config.min_tab_width;
+                            strip_widget.max_tab_width = self.config.max_tab_width;
+                            strip_widget.left_reserved_width = WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH;
+                            strip_widget.show_tab_actions_button = true;
+                            strip_widget.allow_add = self.config.allow_add_tab;
+                            strip_widget.opacity = bar_opacity;
+                            strip_widget.interaction_blocked = blocked;
+
+                            let strip_layout_desc = RawNodeDesc::container()
+                                .absolute()
+                                .inset(Edges::all(0.0))
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(effective_bar_h));
+                            bar.add_with_layout(strip_key, strip_layout_desc, strip_widget);
+
+                            // L4 系统窗口控制按钮组（贴齐右上角，始终位于 L3 内容覆盖层之上）。
+                            if effective_bar_h > 1.0 {
+                                let caption_w = caption.total_width();
+                                let caption_desc =
+                                    RawNodeDesc::container().row().absolute().bounds(
+                                        (viewport.width() - caption_w).max(0.0),
+                                        0.0,
+                                        caption_w,
+                                        effective_bar_h,
+                                    );
+                                let caption_aligned = caption.height(effective_bar_h.max(24.0));
+                                bar.container(
+                                    mix_key(TITLE_BAR_DRAG_ID, 0x4341_5054),
+                                    caption_desc,
+                                    |cap| {
+                                        cap.window_caption_buttons(
+                                            mix_key(TITLE_BAR_DRAG_ID, 0x4342_544E),
+                                            caption_aligned,
+                                        );
+                                    },
+                                );
                             }
-                            self.render_layout_node(
+                        });
+                    }
+                } else {
+                    // 非融合态（多窗格分屏或配置关闭融合）：退回标准标题栏，各窗格自带内嵌标签栏。
+                    let active_cid = self.active_focused_content_id();
+                    let title = delegate.window_title(active_cid);
+                    let mut tb_desc = TitleBarDesc::new(title);
+                    tb_desc.height = self.config.split_title_bar_height;
+                    tb_desc.show_minimize = caption.show_minimize;
+                    tb_desc.show_maximize = caption.show_maximize;
+                    tb_desc.show_close = caption.show_close;
+                    tb_desc.minimize_id = caption.minimize_id;
+                    tb_desc.maximize_id = caption.maximize_id;
+                    tb_desc.close_id = caption.close_id;
+                    root_ui.title_bar_with(tb_desc);
+                }
+
+                // ----------------------------------------------------------------
+                // L0：工作区内容主体（递归渲染 LayoutNode，强制 min_size = 0 + CLIP）
+                // ----------------------------------------------------------------
+                let mut body_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .flex_grow(1.0)
+                    .flags(NodeFlags::CLIP);
+                body_desc.min_width = Dim::px(0.0);
+                body_desc.min_height = Dim::px(0.0);
+                body_desc.flex_shrink = 1.0;
+
+                let body_rect = Rect::new(
+                    0.0,
+                    effective_bar_h,
+                    viewport.width().max(1.0),
+                    (viewport.height() - effective_bar_h).max(1.0),
+                );
+
+                root_ui.container(mix_key(shell_root_key, 0x424F_4459), body_desc, |body_ui| {
+                    // 若存在 Pane Zoom 放大态，仅全幅渲染该目标标签组。
+                    if let Some(zoom_id) = zoomed_group {
+                        if let Some(group) = root_tree.find_group(zoom_id) {
+                            let depth = root_tree.group_nesting_depth(zoom_id).unwrap_or(0);
+                            self.render_tab_group(
                                 body_ui,
-                                &root_tree,
+                                group,
                                 body_rect,
-                                0,
+                                depth,
                                 effective_bar_h,
-                                false,
+                                fused && depth == 0 && root_tree.id() == group.id,
                                 blocked,
                                 delegate,
                             );
-                        });
-                    });
-                }
-            } else {
-            // ----------------------------------------------------------------
-            // L1 + L4：顶栏（单窗格壳层融合 或 分屏标准标题栏）
-            // ----------------------------------------------------------------
-            if fused {
-                if let LayoutNode::TabGroup(root_group) = &root_tree {
-                    let group_key = self.group_node_key(root_group.id);
-                    let strip_key = self.tab_strip_node_key(root_group.id);
-                    let items = self.build_tab_items(root_group, delegate);
-                    let scroll_x = self.tab_scroll_offset(root_group.id);
-                    let bar_rect = Rect::new(0.0, 0.0, viewport.width().max(1.0), effective_bar_h);
-                    let fused_layout = compute_fused_title_bar_layout(
-                        bar_rect,
-                        &items,
-                        scroll_x,
-                        self.config.min_tab_width,
-                        self.config.max_tab_width,
-                        self.config.allow_add_tab,
-                        WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH,
-                        caption.total_width(),
-                    );
-                    self.last_tab_actions_anchor_rect = Some(Rect::new(
-                        bar_rect.origin.x + 4.0,
-                        bar_rect.origin.y + (bar_rect.size.y - 26.0) * 0.5,
-                        26.0,
-                        26.0,
-                    ));
-                    self.last_fused_layout = Some(fused_layout);
-                    self.strip_rects.insert(root_group.id, bar_rect);
-
-                    // 注册标题栏冒泡兜底：双击空白拖动带触发 `ToggleMaximize`，按压拖动触发 `StartDrag`。
-                    root_ui.register_title_bar_binding(
-                        TITLE_BAR_DRAG_ID,
-                        caption.minimize_id,
-                        caption.maximize_id,
-                        caption.close_id,
-                        false,
-                    );
-
-                    let mut fused_bar_desc = RawNodeDesc::container()
-                        .row()
-                        .width(Dim::percent(100.0))
-                        .height(Dim::px(effective_bar_h))
-                        .flags(NodeFlags::CLIP);
-                    fused_bar_desc.min_width = Dim::px(0.0);
-                    fused_bar_desc.min_height = Dim::px(0.0);
-                    fused_bar_desc.flex_shrink = 0.0;
-
-                    root_ui.container(TITLE_BAR_DRAG_ID, fused_bar_desc, |bar| {
-                        // L1 融合标签条 + 严格互补的空白拖动区。
-                        let mut strip_widget = WorkspaceTabStripWidget::fused(
-                            group_key,
-                            items,
-                            caption.total_width(),
-                            TITLE_BAR_DRAG_ID,
-                        );
-                        strip_widget.scroll_x = scroll_x;
-                        strip_widget.min_tab_width = self.config.min_tab_width;
-                        strip_widget.max_tab_width = self.config.max_tab_width;
-                        strip_widget.left_reserved_width = WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH;
-                        strip_widget.show_tab_actions_button = true;
-                        strip_widget.allow_add = self.config.allow_add_tab;
-                        strip_widget.opacity = bar_opacity;
-                        strip_widget.interaction_blocked = blocked;
-
-                        let strip_layout_desc = RawNodeDesc::container()
-                            .absolute()
-                            .inset(Edges::all(0.0))
-                            .width(Dim::percent(100.0))
-                            .height(Dim::px(effective_bar_h));
-                        bar.add_with_layout(strip_key, strip_layout_desc, strip_widget);
-
-                        // L4 系统窗口控制按钮组（贴齐右上角，始终位于 L3 内容覆盖层之上）。
-                        if effective_bar_h > 1.0 {
-                            let caption_w = caption.total_width();
-                            let caption_desc = RawNodeDesc::container().row().absolute().bounds(
-                                (viewport.width() - caption_w).max(0.0),
-                                0.0,
-                                caption_w,
-                                effective_bar_h,
-                            );
-                            let caption_aligned = caption.height(effective_bar_h.max(24.0));
-                            bar.container(
-                                mix_key(TITLE_BAR_DRAG_ID, 0x4341_5054),
-                                caption_desc,
-                                |cap| {
-                                    cap.window_caption_buttons(
-                                        mix_key(TITLE_BAR_DRAG_ID, 0x4342_544E),
-                                        caption_aligned,
-                                    );
-                                },
-                            );
+                            return;
                         }
-                    });
-                }
-            } else {
-                // 非融合态（多窗格分屏或配置关闭融合）：退回标准标题栏，各窗格自带内嵌标签栏。
-                let active_cid = self.active_focused_content_id();
-                let title = delegate.window_title(active_cid);
-                let mut tb_desc = TitleBarDesc::new(title);
-                tb_desc.height = self.config.split_title_bar_height;
-                tb_desc.show_minimize = caption.show_minimize;
-                tb_desc.show_maximize = caption.show_maximize;
-                tb_desc.show_close = caption.show_close;
-                tb_desc.minimize_id = caption.minimize_id;
-                tb_desc.maximize_id = caption.maximize_id;
-                tb_desc.close_id = caption.close_id;
-                root_ui.title_bar_with(tb_desc);
-            }
-
-            // ----------------------------------------------------------------
-            // L0：工作区内容主体（递归渲染 LayoutNode，强制 min_size = 0 + CLIP）
-            // ----------------------------------------------------------------
-            let mut body_desc = RawNodeDesc::container()
-                .column()
-                .width(Dim::percent(100.0))
-                .flex_grow(1.0)
-                .flags(NodeFlags::CLIP);
-            body_desc.min_width = Dim::px(0.0);
-            body_desc.min_height = Dim::px(0.0);
-            body_desc.flex_shrink = 1.0;
-
-            let body_rect = Rect::new(
-                0.0,
-                effective_bar_h,
-                viewport.width().max(1.0),
-                (viewport.height() - effective_bar_h).max(1.0),
-            );
-
-            root_ui.container(mix_key(shell_root_key, 0x424F_4459), body_desc, |body_ui| {
-                // 若存在 Pane Zoom 放大态，仅全幅渲染该目标标签组。
-                if let Some(zoom_id) = zoomed_group {
-                    if let Some(group) = root_tree.find_group(zoom_id) {
-                        let depth = root_tree.group_nesting_depth(zoom_id).unwrap_or(0);
-                        self.render_tab_group(
-                            body_ui,
-                            group,
-                            body_rect,
-                            depth,
-                            effective_bar_h,
-                            fused && depth == 0 && root_tree.id() == group.id,
-                            blocked,
-                            delegate,
-                        );
-                        return;
                     }
-                }
-                self.render_layout_node(
-                    body_ui,
-                    &root_tree,
-                    body_rect,
-                    0,
-                    effective_bar_h,
-                    fused,
-                    blocked,
-                    delegate,
-                );
-            });
-
+                    self.render_layout_node(
+                        body_ui,
+                        &root_tree,
+                        body_rect,
+                        0,
+                        effective_bar_h,
+                        fused,
+                        blocked,
+                        delegate,
+                    );
+                });
             }
 
             // ----------------------------------------------------------------
@@ -3561,9 +3619,12 @@ impl WorkspaceWindowShell {
             if let Some(active_cm) = self.context_menu.clone() {
                 let menu_key = self.context_menu_key();
                 let effective_key = root_ui.scoped_key(menu_key);
-                if let Some((items, actions)) =
-                    self.build_context_menu_items(active_cm.target, active_cm.anchor_key, active_cm.anchor_pos, delegate)
-                {
+                if let Some((items, actions)) = self.build_context_menu_items(
+                    active_cm.target,
+                    active_cm.anchor_key,
+                    active_cm.anchor_pos,
+                    delegate,
+                ) {
                     if let Some(cm) = self.context_menu.as_mut() {
                         cm.actions = actions;
                         cm.effective_key = Some(effective_key);
@@ -3644,7 +3705,10 @@ impl WorkspaceWindowShell {
                             }
                         });
 
-                        col.button(apply_key, ButtonDesc::new(Rect::new(0.0, 0.0, 72.0, 28.0), "Done"));
+                        col.button(
+                            apply_key,
+                            ButtonDesc::new(Rect::new(0.0, 0.0, 72.0, 28.0), "Done"),
+                        );
                     });
                 });
             }
@@ -3669,9 +3733,12 @@ impl WorkspaceWindowShell {
                     recently_closed,
                     external_space_tabs: self.external_space_tabs.clone(),
                 };
-                let flyout_desc = RawNodeDesc::container()
-                    .absolute()
-                    .bounds(0.0, 0.0, viewport.width().max(1.0), viewport.height().max(1.0));
+                let flyout_desc = RawNodeDesc::container().absolute().bounds(
+                    0.0,
+                    0.0,
+                    viewport.width().max(1.0),
+                    viewport.height().max(1.0),
+                );
                 root_ui.add_with_layout(
                     mix_key(shell_root_key, 0x5441_4657),
                     flyout_desc,
@@ -3696,9 +3763,12 @@ impl WorkspaceWindowShell {
                     state: self.workspace_spaces_flyout.clone(),
                     spaces,
                 };
-                let spaces_desc = RawNodeDesc::container()
-                    .absolute()
-                    .bounds(0.0, 0.0, viewport.width().max(1.0), viewport.height().max(1.0));
+                let spaces_desc = RawNodeDesc::container().absolute().bounds(
+                    0.0,
+                    0.0,
+                    viewport.width().max(1.0),
+                    viewport.height().max(1.0),
+                );
                 root_ui.add_with_layout(
                     mix_key(shell_root_key, 0x5753_4657),
                     spaces_desc,
@@ -4113,11 +4183,16 @@ impl WorkspaceWindowShell {
                             top_inset: metrics.child_top_inset,
                             mount_key,
                         };
+                        let effective_inset = delegate
+                            .content_inset(*content_id)
+                            .unwrap_or(self.config.default_content_inset)
+                            .resolve();
+                        let page_content_desc = content_desc.padding(effective_inset);
                         // 关键不变量：脱离父级容器作用域，直接以 `ContentId` 派生稳定根作用域挂载，
                         // 保证同窗内跨组/分屏迁移时 `WidgetStateStore` 局部状态 100% 零重建。
                         pane_ui.container(
                             mix_key(group_key, 0x434F_4E54),
-                            content_desc,
+                            page_content_desc,
                             |content_ui| {
                                 content_ui.unscoped(|unscoped_ui| {
                                     unscoped_ui.scope(mount_key, |scoped_ui| {
@@ -4306,7 +4381,10 @@ impl WorkspaceWindowShell {
         None
     }
 
-    fn resolve_color_group_header_node(&self, node: u64) -> Option<(WorkspaceNodeId, ColorGroupId)> {
+    fn resolve_color_group_header_node(
+        &self,
+        node: u64,
+    ) -> Option<(WorkspaceNodeId, ColorGroupId)> {
         for group_id in self.workspace.root().collect_group_ids() {
             let group_key = self.group_node_key(group_id);
             if let Some(group) = self.workspace.root().find_group(group_id) {
@@ -4898,7 +4976,8 @@ impl WorkspaceWindowShell {
                 cg.title.clone()
             };
             let sub_idx = group_sub_items.len();
-            group_sub_items.push(MenuItem::action(label).checked(slot.color_group_id == Some(cg.id)));
+            group_sub_items
+                .push(MenuItem::action(label).checked(slot.color_group_id == Some(cg.id)));
             actions.insert(
                 vec![add_to_group_idx, sub_idx],
                 ShellContextAction::AddToExistingColorGroup {
@@ -5252,28 +5331,33 @@ impl WorkspaceWindowShell {
                 after_slot_id,
             } => {
                 if let Some(new_cid) = delegate.create_default_content() {
-                    let target_info = self
-                        .workspace
-                        .root()
-                        .find_group(group_id)
-                        .and_then(|g| {
-                            g.slot_index(after_slot_id).map(|idx| {
-                                (idx, g.slots[idx].pinned, g.slots[idx].color_group_id, g.pinned_count())
-                            })
-                        });
+                    let target_info = self.workspace.root().find_group(group_id).and_then(|g| {
+                        g.slot_index(after_slot_id).map(|idx| {
+                            (
+                                idx,
+                                g.slots[idx].pinned,
+                                g.slots[idx].color_group_id,
+                                g.pinned_count(),
+                            )
+                        })
+                    });
                     if let Ok(new_slot_id) = self.workspace.add_tab(group_id, new_cid, false) {
                         if let Some((after_idx, was_pinned, cg_id, pinned_cnt)) = target_info {
                             if let Some(cg) = cg_id {
-                                let _ = self
-                                    .workspace
-                                    .add_slot_to_color_group(group_id, new_slot_id, cg);
+                                let _ = self.workspace.add_slot_to_color_group(
+                                    group_id,
+                                    new_slot_id,
+                                    cg,
+                                );
                             }
                             let insert_idx = if was_pinned {
                                 pinned_cnt
                             } else {
                                 after_idx + 1
                             };
-                            let _ = self.workspace.reorder_tab(group_id, new_slot_id, insert_idx);
+                            let _ = self
+                                .workspace
+                                .reorder_tab(group_id, new_slot_id, insert_idx);
                         }
                     }
                 }
@@ -5288,14 +5372,13 @@ impl WorkspaceWindowShell {
                     .add_slot_to_color_group(group_id, slot_id, color_group_id);
             }
             ShellContextAction::AddToNewColorGroup { group_id, slot_id } => {
-                let (next_idx, title) = self
-                    .workspace
-                    .root()
-                    .find_group(group_id)
-                    .map_or((0, "Group 1".to_owned()), |g| {
+                let (next_idx, title) = self.workspace.root().find_group(group_id).map_or(
+                    (0, "Group 1".to_owned()),
+                    |g| {
                         let count = g.color_groups.len();
                         (count, format!("Group {}", count + 1))
-                    });
+                    },
+                );
                 let presets = TabGroupColor::presets();
                 let color = presets[next_idx % presets.len()];
                 let _ = self
@@ -5384,9 +5467,9 @@ impl WorkspaceWindowShell {
                         TabSlotKind::Page(cid) => Some(delegate.tab_meta(*cid).title),
                         TabSlotKind::Nested(_) => s.custom_title.clone(),
                     });
-                let _ = self
-                    .workspace
-                    .move_tab_to_nested_workbench(group_id, slot_id, custom_title);
+                let _ =
+                    self.workspace
+                        .move_tab_to_nested_workbench(group_id, slot_id, custom_title);
             }
             ShellContextAction::CloseTab { group_id, slot_id } => {
                 self.close_tab_internal(group_id, slot_id, delegate, outcome);
@@ -5493,9 +5576,7 @@ impl WorkspaceWindowShell {
                 group_id,
                 color_group_id,
             } => {
-                let _ = self
-                    .workspace
-                    .ungroup_color_group(group_id, color_group_id);
+                let _ = self.workspace.ungroup_color_group(group_id, color_group_id);
             }
             ShellContextAction::MoveColorGroupToNewWindow {
                 group_id,
@@ -5630,7 +5711,10 @@ impl WorkspaceWindowShell {
             }
             TabFlyoutRowKind::RecentlyClosed(entry) => {
                 let restored = if let Some(batch_idx) = entry.batch_index {
-                    if let Some(item) = self.closed_history.take_batch_item(entry.entry_id, batch_idx) {
+                    if let Some(item) = self
+                        .closed_history
+                        .take_batch_item(entry.entry_id, batch_idx)
+                    {
                         let cid = delegate
                             .restore_from_snapshot(&item.payload)
                             .unwrap_or(item.payload.content_id);
@@ -5711,13 +5795,11 @@ impl WorkspaceWindowShell {
                     outcome.close_window_requested = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
-                CloseTabOutcome::Cancelled { .. }
-                | CloseTabOutcome::PreventedLastTab { .. } => {}
+                CloseTabOutcome::Cancelled { .. } | CloseTabOutcome::PreventedLastTab { .. } => {}
             }
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -5789,12 +5871,7 @@ mod tests {
             WorkspacePolicy::default(),
         );
         let gid = ws.focused_group_id();
-        let s1 = ws
-            .root()
-            .find_group(gid)
-            .expect("root group")
-            .slots[0]
-            .id;
+        let s1 = ws.root().find_group(gid).expect("root group").slots[0].id;
         let mut slots = vec![s1];
         for i in 1..count {
             let sid = ws
@@ -5806,10 +5883,7 @@ mod tests {
         (shell, gid, slots)
     }
 
-    fn find_menu_path<'a>(
-        items: &[MenuItem],
-        label: &str,
-    ) -> Option<Vec<usize>> {
+    fn find_menu_path<'a>(items: &[MenuItem], label: &str) -> Option<Vec<usize>> {
         for (idx, item) in items.iter().enumerate() {
             if item.label == label {
                 return Some(vec![idx]);
@@ -5892,7 +5966,9 @@ mod tests {
             .find(|i| i.label == "Add to group")
             .expect("Add to group");
         let group_sub = add_group_item.submenu.as_ref().expect("group submenu");
-        assert!(group_sub.iter().any(|i| i.label == "Docs" && i.checked == Some(true)));
+        assert!(group_sub
+            .iter()
+            .any(|i| i.label == "Docs" && i.checked == Some(true)));
         assert!(group_sub.iter().any(|i| i.label == "New group"));
         assert!(group_sub.iter().any(|i| i.label == "Remove from group"));
 
@@ -5945,14 +6021,16 @@ mod tests {
         let out = shell.handle_event(&act_ev, &mut ctx, &mut delegate);
         assert!(out.handled);
         assert!(!shell.has_open_context_menu());
-        assert!(shell
-            .workspace()
-            .root()
-            .find_group(gid)
-            .expect("group")
-            .find_slot(slots[0])
-            .expect("slot")
-            .pinned);
+        assert!(
+            shell
+                .workspace()
+                .root()
+                .find_group(gid)
+                .expect("group")
+                .find_slot(slots[0])
+                .expect("slot")
+                .pinned
+        );
 
         // 2. 再次右键标签 1 执行 Unpin tab
         let _ = shell.handle_event(&rdown, &mut ctx, &mut delegate);
@@ -5968,14 +6046,16 @@ mod tests {
             &mut ctx,
             &mut delegate,
         );
-        assert!(!shell
-            .workspace()
-            .root()
-            .find_group(gid)
-            .expect("group")
-            .find_slot(slots[0])
-            .expect("slot")
-            .pinned);
+        assert!(
+            !shell
+                .workspace()
+                .root()
+                .find_group(gid)
+                .expect("group")
+                .find_slot(slots[0])
+                .expect("slot")
+                .pinned
+        );
 
         // 3. 通过 Add to group -> New group 为标签 2 创建色彩组
         let card1 = workspace_tab_card_node(group_key, slots[1].raw());
@@ -6173,14 +6253,16 @@ mod tests {
             &mut ctx,
             &mut delegate,
         );
-        assert!(shell
-            .workspace()
-            .root()
-            .find_group(gid)
-            .expect("group")
-            .find_color_group(cg_id)
-            .expect("cg")
-            .collapsed);
+        assert!(
+            shell
+                .workspace()
+                .root()
+                .find_group(gid)
+                .expect("group")
+                .find_color_group(cg_id)
+                .expect("cg")
+                .collapsed
+        );
 
         let _ = shell.handle_event(&rdown, &mut ctx, &mut delegate);
         let (items, _) = shell
@@ -6232,8 +6314,8 @@ mod tests {
         fn new(can_organize: bool) -> Self {
             let mut titles = FxHashMap::default();
             titles.insert(ContentId::new(101), "Alpha Overview".to_owned());
-            titles.insert(ContentId::new(102), "系统设置".to_owned());
-            titles.insert(ContentId::new(103), "调试控制台".to_owned());
+            titles.insert(ContentId::new(102), "System Settings".to_owned());
+            titles.insert(ContentId::new(103), "Debug Console".to_owned());
             Self {
                 can_organize,
                 organized_groups: Vec::new(),
@@ -6264,11 +6346,7 @@ mod tests {
             self.can_organize
         }
 
-        fn organize_tabs(
-            &mut self,
-            group_id: WorkspaceNodeId,
-            _workspace: &mut Workspace,
-        ) -> bool {
+        fn organize_tabs(&mut self, group_id: WorkspaceNodeId, _workspace: &mut Workspace) -> bool {
             self.organized_groups.push(group_id);
             true
         }
@@ -6376,7 +6454,7 @@ mod tests {
             .iter()
             .position(|r| matches!(r.kind, TabFlyoutRowKind::RecentlyClosed(_)))
             .expect("recently closed row should match pinyin query");
-        assert_eq!(rows[closed_idx].title, "调试控制台");
+        assert_eq!(rows[closed_idx].title, "Debug Console");
         assert!(!rows[closed_idx].title_char_ranges.is_empty());
 
         // 点击该最近关闭条目，直接从 ClosedTabHistory 恢复到工作区。
@@ -6564,7 +6642,8 @@ mod tests {
     }
 
     #[test]
-    fn workspace_spaces_flyout_opens_from_manage_workspaces_and_creates_switches_and_isolates_history() {
+    fn workspace_spaces_flyout_opens_from_manage_workspaces_and_creates_switches_and_isolates_history(
+    ) {
         let (mut shell, gid, slots) = make_shell_with_tabs(2);
         let mut delegate = FlyoutTestDelegate::new(false);
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
@@ -6586,7 +6665,8 @@ mod tests {
 
         // 打开 TabActionsFlyout 并点击 Manage workspaces -> 自动打开 WorkspaceSpacesFlyout。
         shell.open_tab_actions_flyout();
-        let manage_node = tab_actions_flyout_action_node(base_key, TabActionsTopAction::ManageWorkspaces);
+        let manage_node =
+            tab_actions_flyout_action_node(base_key, TabActionsTopAction::ManageWorkspaces);
         let out = shell.handle_event(
             &AppEvent::Click {
                 node: manage_node,
@@ -6652,7 +6732,10 @@ mod tests {
         assert_eq!(shell.space_manager().spaces().len(), 2);
 
         let created_id = shell.space_manager().spaces()[1].id;
-        assert_eq!(shell.space_manager().spaces()[1].icon, WorkspaceSpaceIcon::Code);
+        assert_eq!(
+            shell.space_manager().spaces()[1].icon,
+            WorkspaceSpaceIcon::Code
+        );
         assert_eq!(
             shell.space_manager().spaces()[1].accent_color,
             TabGroupColor::Orange
@@ -6726,5 +6809,20 @@ mod tests {
         assert!(out.handled);
         assert_eq!(out.focus_existing_window, Some(WorkspaceWindowId::new(42)));
         assert_ne!(shell.active_space_id(), Some(second_id));
+    }
+
+    #[test]
+    fn tab_content_inset_resolves_standard_flush_and_custom() {
+        assert_eq!(TabContentInset::default(), TabContentInset::Standard);
+        assert_eq!(TabContentInset::Standard.resolve(), Edges::xy(24.0, 20.0));
+        assert!(!TabContentInset::Standard.is_flush());
+        assert_eq!(TabContentInset::Flush.resolve(), Edges::ZERO);
+        assert!(TabContentInset::Flush.is_flush());
+        let custom = Edges::trbl(12.0, 8.0, 12.0, 8.0);
+        assert_eq!(TabContentInset::Custom(custom).resolve(), custom);
+        assert_eq!(
+            WorkspaceShellConfig::default().default_content_inset,
+            TabContentInset::Standard
+        );
     }
 }
