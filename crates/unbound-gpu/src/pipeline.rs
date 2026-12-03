@@ -31,7 +31,7 @@ pub const MAX_ATLAS_LAYERS: u32 = 64;
 
 /// 供外部纹理使用的首个 Bindless RGBA 槽位索引。
 ///
-/// `0..EXTERNAL_TEXTURE_BASE` 为内部图集页；`48..304` 共 256 个扩展外部槽位在运行时通过
+/// `0..EXTERNAL_TEXTURE_BASE` 为内部图集页；`48..560` 共 512 个扩展外部槽位在运行时通过
 /// [`crate::frame::Renderer::register_external_texture`] 或 [`crate::inspector::ExtendedExternalSlots`] 注册。
 pub use crate::data::ExternalTextureFilter;
 
@@ -90,9 +90,9 @@ impl TextureAddressMode {
 }
 
 pub const EXTERNAL_TEXTURE_BASE: u32 = 48;
-/// 为外部纹理预留的扩展 Bindless 槽位数量（256 槽，对齐 `inspector::EXTENDED_EXTERNAL_SLOTS`）。
+/// 为外部纹理预留的扩展 Bindless 槽位数量（512 槽，对齐 `inspector::EXTENDED_EXTERNAL_SLOTS`）。
 pub const EXTERNAL_TEXTURE_SLOTS: u32 = crate::inspector::EXTENDED_EXTERNAL_SLOTS;
-/// RGBA Bindless 描述符数组总容量（48 内部图集层 + 256 外部共享纹理槽 = 304）。
+/// RGBA Bindless 描述符数组总容量（48 内部图集层 + 512 外部共享纹理槽 = 560）。
 pub const MAX_RGBA_BINDLESS_SLOTS: u32 = EXTERNAL_TEXTURE_BASE + EXTERNAL_TEXTURE_SLOTS;
 
 /// 外部 Bindless 槽位分配器。
@@ -110,7 +110,7 @@ impl Default for ExternalTextureSlots {
 }
 
 impl ExternalTextureSlots {
-    /// 创建管理 `48..304` 共 256 个外部纹理槽位的分配器。
+    /// 创建管理 `48..560` 共 512 个外部纹理槽位的分配器。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -118,7 +118,7 @@ impl ExternalTextureSlots {
         }
     }
 
-    /// 分配索引最小的空闲槽位；若 256 个槽位已满则返回 `None`。
+    /// 分配索引最小的空闲槽位；若 512 个槽位已满则返回 `None`。
     pub fn allocate(&mut self) -> Option<u32> {
         self.inner.allocate()
     }
@@ -128,7 +128,7 @@ impl ExternalTextureSlots {
         self.inner.release(slot)
     }
 
-    /// 判断 `slot` 是否属于外部纹理槽位范围（`48..304`）。
+    /// 判断 `slot` 是否属于外部纹理槽位范围（`48..560`）。
     #[must_use]
     pub const fn owns(slot: u32) -> bool {
         slot >= EXTERNAL_TEXTURE_BASE && slot < MAX_RGBA_BINDLESS_SLOTS

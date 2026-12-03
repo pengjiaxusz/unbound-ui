@@ -1184,12 +1184,7 @@ fn pinned_tab_auto_unpins_with_event_on_cross_group_split_and_transfer() {
 
 #[test]
 fn color_group_create_compact_collapse_active_and_ungroup() {
-    let mut ws = Workspace::new(
-        WindowId(1),
-        true,
-        ContentId(1),
-        WorkspacePolicy::default(),
-    );
+    let mut ws = Workspace::new(WindowId(1), true, ContentId(1), WorkspacePolicy::default());
     let gid = ws.focused_group_id();
     let s1 = ws.root().find_group(gid).unwrap().slots[0].id;
     let s2 = ws.add_tab(gid, ContentId(2), false).unwrap();
@@ -1235,12 +1230,7 @@ fn color_group_create_compact_collapse_active_and_ungroup() {
 
 #[test]
 fn color_group_rejects_pinned_slot_and_prunes_when_last_member_removed() {
-    let mut ws = Workspace::new(
-        WindowId(1),
-        true,
-        ContentId(1),
-        WorkspacePolicy::default(),
-    );
+    let mut ws = Workspace::new(WindowId(1), true, ContentId(1), WorkspacePolicy::default());
     let gid = ws.focused_group_id();
     let s1 = ws.root().find_group(gid).unwrap().slots[0].id;
     let s2 = ws.add_tab(gid, ContentId(2), false).unwrap();
@@ -1319,12 +1309,13 @@ fn move_tab_to_nested_workbench_wraps_slot_and_respects_policy() {
     let wrapped = group.find_slot(nested_slot).unwrap();
     assert_eq!(wrapped.custom_title.as_deref(), Some("Sub Project"));
     assert!(matches!(wrapped.kind, TabSlotKind::Nested(_)));
-    assert_eq!(group.find_slot(s1).unwrap().kind, TabSlotKind::Page(ContentId::new(100)));
+    assert_eq!(
+        group.find_slot(s1).unwrap().kind,
+        TabSlotKind::Page(ContentId::new(100))
+    );
 
     ws.policy_mut().allow_nested_workbench = false;
-    let err = ws
-        .move_tab_to_nested_workbench(gid, s1, None)
-        .unwrap_err();
+    let err = ws.move_tab_to_nested_workbench(gid, s1, None).unwrap_err();
     assert!(matches!(err, WorkspaceError::NestedWorkbenchDisabled));
 }
 

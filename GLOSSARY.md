@@ -906,6 +906,9 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 *避免使用*：手写 EMA 散字段、合成假曲线
 
 
+### 浅深双态应用图标（Theme-Adaptive App Icon）
+同时携带浅色与深色两套多分辨率像素帧的统一应用图标资产（`AppIcon` / `WindowConfig::dark_window_icon`）；框架内置浅色与深色两套默认图标，并在冷启动及运行期主题切换时自动同步任务栏图标、标题栏图标与启动画面大图标。
+
 **有界布局后收敛（Bounded Post-Layout Convergence）**：
 `AppRuntime::frame()` 在首次视图构建与布局求解完成后通过 `Application::on_after_layout` 与只读 `LayoutQuery` 向应用暴露本帧最新 `widget_rect`，并在应用返回非空 `DirtyFlags` 时于同帧内执行最多 1 次二次 `view() + layout()` 收敛的机制；实现窗口最大化、贴靠与面板开关的 0 帧滞后，同时以硬上限 1 次杜绝布局震荡死循环。
 

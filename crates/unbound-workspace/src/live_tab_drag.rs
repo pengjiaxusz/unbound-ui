@@ -20,7 +20,9 @@ use crate::error::WorkspaceError;
 use crate::events::WorkspaceLifecycleEvent;
 use crate::id::{ColorGroupId, ContentId, NodeId, SlotId, WindowId};
 use crate::policy::DragPolicy;
-use crate::tree::{LayoutNode, SplitOrientation, TabColorGroup, TabGroupNode, TabSlot, TabSlotKind};
+use crate::tree::{
+    LayoutNode, SplitOrientation, TabColorGroup, TabGroupNode, TabSlot, TabSlotKind,
+};
 use crate::workspace::Workspace;
 
 /// 默认标签栏即时吸回上下磁吸容差（单位：dp）。
@@ -344,7 +346,11 @@ impl LiveTabDragSession {
             let offset_x = (params.press_cursor.x - tab_rect.x).clamp(0.0, tab_rect.width.max(1.0));
             let offset_y =
                 (params.press_cursor.y - tab_rect.y).clamp(0.0, tab_rect.height.max(1.0));
-            (gh.tab_bar_rect, Point2D::new(offset_x, offset_y), gh.is_vertical_strip)
+            (
+                gh.tab_bar_rect,
+                Point2D::new(offset_x, offset_y),
+                gh.is_vertical_strip,
+            )
         } else {
             let fallback_bar = LayoutRect::new(
                 source_entry.bounds.x,
@@ -439,16 +445,17 @@ impl LiveTabDragSession {
             for gid in source_entry.workspace.root().collect_group_ids() {
                 if let Some(g) = source_entry.workspace.root().find_group(gid) {
                     if g.find_color_group(color_group_id).is_some() {
-                        if let Some(first) = g.color_group_slot_ids(color_group_id).first().copied() {
+                        if let Some(first) = g.color_group_slot_ids(color_group_id).first().copied()
+                        {
                             found = Some((gid, first));
                             break;
                         }
                     }
                 }
             }
-            found.ok_or(LiveTabDragError::Workspace(WorkspaceError::ColorGroupNotFound(
-                color_group_id,
-            )))?
+            found.ok_or(LiveTabDragError::Workspace(
+                WorkspaceError::ColorGroupNotFound(color_group_id),
+            ))?
         };
 
         let _ = group_id;
@@ -611,22 +618,19 @@ impl LiveTabDragSession {
         cursor: Point2D,
         alt_held: bool,
     ) -> Result<LiveTabDragStep, LiveTabDragError> {
-        let is_single_tab_window = self
-            .window(window_id)
-            .map(|w| {
-                if let Some(cg_id) = self.dragged_color_group {
-                    w.workspace.root().collect_top_level_group_ids().len() == 1
-                        && w.workspace
-                            .root()
-                            .find_group(group_id)
-                            .is_some_and(|g| {
+        let is_single_tab_window =
+            self.window(window_id)
+                .map(|w| {
+                    if let Some(cg_id) = self.dragged_color_group {
+                        w.workspace.root().collect_top_level_group_ids().len() == 1
+                            && w.workspace.root().find_group(group_id).is_some_and(|g| {
                                 g.slots.len() == g.color_group_slot_ids(cg_id).len()
                             })
-                } else {
-                    w.is_single_tab_window()
-                }
-            })
-            .unwrap_or(false);
+                    } else {
+                        w.is_single_tab_window()
+                    }
+                })
+                .unwrap_or(false);
 
         // 单标签窗口（非复制模式）：位移超过起拖阈值直接作为整窗进入 DetachedLiveWindow 跟随移动。
         if is_single_tab_window && !(self.duplicate_requested && !self.is_singleton) {
@@ -715,7 +719,8 @@ impl LiveTabDragSession {
                             .groups
                             .into_iter()
                             .find(|g| g.group_id == target_group_id);
-                        let updated_bar = updated_snap.as_ref().map(|g| g.tab_bar_rect).unwrap_or(bar);
+                        let updated_bar =
+                            updated_snap.as_ref().map(|g| g.tab_bar_rect).unwrap_or(bar);
                         let target_is_vertical = updated_snap
                             .as_ref()
                             .map(|g| g.is_vertical_strip)
@@ -785,9 +790,11 @@ impl LiveTabDragSession {
 
         if clamped_index != current_insert_index {
             if let Some(cg_id) = self.dragged_color_group {
-                self.windows[win_idx]
-                    .workspace
-                    .reorder_color_group(group_id, cg_id, clamped_index)?;
+                self.windows[win_idx].workspace.reorder_color_group(
+                    group_id,
+                    cg_id,
+                    clamped_index,
+                )?;
             } else if is_vertical {
                 self.windows[win_idx]
                     .workspace
@@ -1103,9 +1110,10 @@ impl LiveTabDragSession {
             self.dragged_color_group = new_cg_id;
             (first_sid, detach_events)
         } else {
-            let (mut detached_slot, mut events, _became_empty) = self.windows[live_idx]
-                .workspace
-                .detach_tab_for_transfer(slot_id)?;
+            let (mut detached_slot, mut events, _became_empty) =
+                self.windows[live_idx]
+                    .workspace
+                    .detach_tab_for_transfer(slot_id)?;
 
             // 立即销毁该临时/原单标签独立真窗。
             self.windows.remove(live_idx);
@@ -1420,19 +1428,9 @@ impl LiveTabDragSession {
                 for gh in &groups {
                     let bar = gh.tab_bar_rect;
                     let expanded_bar = if gh.is_vertical_strip {
-                        LayoutRect::new(
-                            bar.x - margin,
-                            bar.y,
-                            bar.width + margin * 2.0,
-                            bar.height,
-                        )
+                        LayoutRect::new(bar.x - margin, bar.y, bar.width + margin * 2.0, bar.height)
                     } else {
-                        LayoutRect::new(
-                            bar.x,
-                            bar.y - margin,
-                            bar.width,
-                            bar.height + margin * 2.0,
-                        )
+                        LayoutRect::new(bar.x, bar.y - margin, bar.width, bar.height + margin * 2.0)
                     };
                     if expanded_bar.contains(cursor) {
                         let insert_index = if gh.is_vertical_strip {
@@ -2412,17 +2410,23 @@ mod tests {
         .unwrap();
 
         // 1. 垂直栏内纵向拖动（y = 120.0）完成重排，并显示水平 2px 插入线。
-        let reordered = session.update(Point2D::new(100.0, 120.0), false, false).unwrap();
+        let reordered = session
+            .update(Point2D::new(100.0, 120.0), false, false)
+            .unwrap();
         assert!(matches!(
             reordered.action,
             LiveTabDragAction::ReorderedInTabStrip { .. }
         ));
-        let line = session.insert_indicator_rect().expect("vertical strip insert line");
+        let line = session
+            .insert_indicator_rect()
+            .expect("vertical strip insert line");
         assert!((line.height - 2.0).abs() < 1e-6);
         assert!(line.width > 100.0);
 
         // 2. 横向偏离 20dp（<= 36dp）保持贴附态滞回带。
-        let hyster = session.update(Point2D::new(260.0, 120.0), false, false).unwrap();
+        let hyster = session
+            .update(Point2D::new(260.0, 120.0), false, false)
+            .unwrap();
         assert!(matches!(
             hyster.phase,
             Some(LiveTabDragPhase::AttachedInTabStrip {
@@ -2433,14 +2437,18 @@ mod tests {
         let _ = hyster;
 
         // 3. 横向偏离超过 36dp（240 + 40 = 280）立即拆窗为独立真窗。
-        let detached = session.update(Point2D::new(280.0, 120.0), false, false).unwrap();
+        let detached = session
+            .update(Point2D::new(280.0, 120.0), false, false)
+            .unwrap();
         assert!(matches!(
             detached.action,
             LiveTabDragAction::DetachedToNewLiveWindow { .. }
         ));
 
         // 4. 拖回垂直栏右缘 +6dp（246dp，在 ±8dp 磁吸带内）立即吸回。
-        let reattached = session.update(Point2D::new(246.0, 80.0), false, false).unwrap();
+        let reattached = session
+            .update(Point2D::new(246.0, 80.0), false, false)
+            .unwrap();
         assert!(matches!(
             reattached.action,
             LiveTabDragAction::ReattachedToTabStrip { .. }
@@ -2480,9 +2488,13 @@ mod tests {
         )
         .unwrap();
 
-        let _ = session.update(Point2D::new(320.0, 100.0), false, false).unwrap();
+        let _ = session
+            .update(Point2D::new(320.0, 100.0), false, false)
+            .unwrap();
         // 拖向同窗右侧内容区边缘（x = 1170, y = 400）触发 EdgeSplit(Right)。
-        let hovered = session.update(Point2D::new(1170.0, 400.0), false, false).unwrap();
+        let hovered = session
+            .update(Point2D::new(1170.0, 400.0), false, false)
+            .unwrap();
         assert!(matches!(
             hovered.action,
             LiveTabDragAction::MovedLiveWindow {
@@ -2501,7 +2513,10 @@ mod tests {
             committed.action,
             LiveTabDragAction::CommittedEdgeOrNestDock { .. }
         ));
-        assert!(matches!(session.window(WindowId::new(1)).unwrap().workspace.root(), crate::tree::LayoutNode::Split(_)));
+        assert!(matches!(
+            session.window(WindowId::new(1)).unwrap().workspace.root(),
+            crate::tree::LayoutNode::Split(_)
+        ));
     }
 
     #[test]
@@ -2515,12 +2530,7 @@ mod tests {
         let s2 = ws.add_tab(g, ContentId::new(102), false).unwrap();
         let s3 = ws.add_tab(g, ContentId::new(103), false).unwrap();
         let cg = ws
-            .create_color_group(
-                g,
-                &[s2, s3],
-                "Work",
-                crate::tree::TabGroupColor::Blue,
-            )
+            .create_color_group(g, &[s2, s3], "Work", crate::tree::TabGroupColor::Blue)
             .unwrap();
 
         let entry = LiveWindowEntry::new(
@@ -2541,7 +2551,9 @@ mod tests {
         .unwrap();
 
         // 横向拉出 > 36dp 整组拆窗为独立真窗（含 2 个标签与色彩组）。
-        let detached = session.update(Point2D::new(300.0, 80.0), false, false).unwrap();
+        let detached = session
+            .update(Point2D::new(300.0, 80.0), false, false)
+            .unwrap();
         let new_win_id = match detached.action {
             LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
             other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
@@ -2557,7 +2569,9 @@ mod tests {
         );
 
         // 拖向原窗右侧边缘停靠成独立分屏窗格。
-        let _ = session.update(Point2D::new(1170.0, 400.0), false, false).unwrap();
+        let _ = session
+            .update(Point2D::new(1170.0, 400.0), false, false)
+            .unwrap();
         let committed = session.commit().unwrap();
         assert!(matches!(
             committed.action,

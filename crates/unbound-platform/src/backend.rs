@@ -522,7 +522,7 @@ mod win32 {
     use ::windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
     use ::windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-        GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsZoomed, LoadCursorW,
+        GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed, LoadCursorW,
         MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, RegisterClassExW,
         SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_HREDRAW,
         CS_OWNDC, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
@@ -1088,6 +1088,10 @@ mod win32 {
 
         match msg {
             WM_NCCALCSIZE => {
+                if unsafe { IsIconic(hwnd) }.as_bool() {
+                    // 最小化图标态交回系统默认计算，避免无边框窗口把 160x28/194x32 图标框误当成客户区导致恢复首帧缩到左上角。
+                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                }
                 if data.fullscreen.load(Ordering::Acquire) {
                     // 系统级真全屏铺满完整 `rcMonitor`，不裁切至 `rcWork`。
                     return LRESULT(0);
@@ -1274,6 +1278,9 @@ mod win32 {
                     data.events
                         .borrow_mut()
                         .push(PlatformEvent::Minimized(false));
+                }
+                if unsafe { IsIconic(hwnd) }.as_bool() {
+                    return LRESULT(0);
                 }
                 let width = (lparam.0 & 0xFFFF) as u32;
                 let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
@@ -1926,7 +1933,8 @@ mod win32 {
             }
         }
 
-        if let Some(icon) = config.window_icon.as_ref() {
+        let initial_dark = crate::win32_frame::system_prefers_dark_mode().unwrap_or(false);
+        if let Some(icon) = config.resolved_window_icon(initial_dark) {
             let _ = crate::win32_frame::set_window_icon(hwnd.0 as isize, icon);
         }
 

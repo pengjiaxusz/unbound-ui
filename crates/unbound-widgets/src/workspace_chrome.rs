@@ -818,20 +818,19 @@ impl WorkspaceTabStripLayout {
                 x_cursor += item_w;
 
                 let visible = raw.intersect(&viewport_rect);
-                let close = if item.closable
-                    && !item.pinned
-                    && visible.size.x >= TAB_CLOSE_HIT_SIZE + 16.0
-                {
-                    let hit_size = TAB_CLOSE_HIT_SIZE.min(visible.size.y.max(1.0));
-                    Some(Rect::new(
-                        visible.max().x - hit_size - 4.0,
-                        visible.origin.y + (visible.size.y - hit_size) * 0.5,
-                        hit_size,
-                        hit_size,
-                    ))
-                } else {
-                    None
-                };
+                let close =
+                    if item.closable && !item.pinned && visible.size.x >= TAB_CLOSE_HIT_SIZE + 16.0
+                    {
+                        let hit_size = TAB_CLOSE_HIT_SIZE.min(visible.size.y.max(1.0));
+                        Some(Rect::new(
+                            visible.max().x - hit_size - 4.0,
+                            visible.origin.y + (visible.size.y - hit_size) * 0.5,
+                            hit_size,
+                            hit_size,
+                        ))
+                    } else {
+                        None
+                    };
                 tab_rects.push(visible);
                 close_rects.push(close);
             }
@@ -2308,8 +2307,8 @@ mod tests {
         let expanded_items = vec![
             WorkspaceTabVisualItem::new(1, "Intro").with_color_group(Some(group_expanded.clone())),
             {
-                let mut active_member = WorkspaceTabVisualItem::new(2, "API")
-                    .with_color_group(Some(group_expanded));
+                let mut active_member =
+                    WorkspaceTabVisualItem::new(2, "API").with_color_group(Some(group_expanded));
                 active_member.active = true;
                 active_member
             },
@@ -2358,11 +2357,10 @@ mod tests {
             collapsed: true,
         };
         let collapsed_items = vec![
-            WorkspaceTabVisualItem::new(1, "Intro")
-                .with_color_group(Some(group_collapsed.clone())),
+            WorkspaceTabVisualItem::new(1, "Intro").with_color_group(Some(group_collapsed.clone())),
             {
-                let mut active_member = WorkspaceTabVisualItem::new(2, "API")
-                    .with_color_group(Some(group_collapsed));
+                let mut active_member =
+                    WorkspaceTabVisualItem::new(2, "API").with_color_group(Some(group_collapsed));
                 active_member.active = true;
                 active_member
             },

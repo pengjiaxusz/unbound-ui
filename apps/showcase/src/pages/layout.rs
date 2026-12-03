@@ -1044,7 +1044,6 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-
 /// 垂直标签栏、标签色彩组、右键菜单与命名工作空间单活切换演示。
 pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
@@ -1079,20 +1078,19 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
     let active_space = &spaces[active_space_idx.min(spaces.len().saturating_sub(1))];
 
     let frame = rect.inflate(-8.0);
-    ctx.canvas.rect(
-        frame,
-        10.0,
-        palette.stage_bg,
-        palette.card_border,
-        1.0,
-        6.0,
-    );
+    ctx.canvas
+        .rect(frame, 10.0, palette.stage_bg, palette.card_border, 1.0, 6.0);
 
     // 1. 标签栏（垂直或水平）+ 色彩组徽标。
     let (strip_r, content_r) = if vertical_tabs {
         let strip_w = 176.0_f32.min(frame.size.x * 0.34);
         (
-            Rect::new(frame.origin.x + 6.0, frame.origin.y + 6.0, strip_w, frame.size.y - 12.0),
+            Rect::new(
+                frame.origin.x + 6.0,
+                frame.origin.y + 6.0,
+                strip_w,
+                frame.size.y - 12.0,
+            ),
             Rect::new(
                 frame.origin.x + strip_w + 14.0,
                 frame.origin.y + 6.0,
@@ -1102,7 +1100,12 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         )
     } else {
         (
-            Rect::new(frame.origin.x + 6.0, frame.origin.y + 6.0, frame.size.x - 12.0, 38.0),
+            Rect::new(
+                frame.origin.x + 6.0,
+                frame.origin.y + 6.0,
+                frame.size.x - 12.0,
+                38.0,
+            ),
             Rect::new(
                 frame.origin.x + 6.0,
                 frame.origin.y + 50.0,
@@ -1112,14 +1115,8 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         )
     };
 
-    ctx.canvas.rect(
-        strip_r,
-        8.0,
-        palette.card_bg,
-        palette.card_border,
-        1.0,
-        0.0,
-    );
+    ctx.canvas
+        .rect(strip_r, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
 
     let tab_labels = [
         ("Overview", TabGroupColor::Blue),
@@ -1203,7 +1200,12 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
     );
     ctx.canvas.text(
         &summary,
-        Rect::new(content_r.origin.x + 12.0, content_r.origin.y + 10.0, content_r.size.x - 24.0, 24.0),
+        Rect::new(
+            content_r.origin.x + 12.0,
+            content_r.origin.y + 10.0,
+            content_r.size.x - 24.0,
+            24.0,
+        ),
         12.0,
         palette.text,
         AlignX::Start,
@@ -1218,14 +1220,8 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
             210.0_f32.min(content_r.size.x - 24.0),
             (spaces.len() as f32 * 30.0 + 36.0).min(content_r.size.y - 52.0),
         );
-        ctx.canvas.rect(
-            flyout_r,
-            8.0,
-            palette.stage_bg,
-            palette.primary,
-            1.2,
-            10.0,
-        );
+        ctx.canvas
+            .rect(flyout_r, 8.0, palette.stage_bg, palette.primary, 1.2, 10.0);
         for (idx, sp) in spaces.iter().enumerate() {
             let row_r = Rect::new(
                 flyout_r.origin.x + 8.0,
@@ -1235,7 +1231,8 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
             );
             let is_cur = sp.id == active_space.id;
             if is_cur {
-                ctx.canvas.rect(row_r, 5.0, palette.primary_soft, 0, 0.0, 0.0);
+                ctx.canvas
+                    .rect(row_r, 5.0, palette.primary_soft, 0, 0.0, 0.0);
             }
             ctx.canvas.rect(
                 Rect::new(row_r.origin.x + 6.0, row_r.origin.y + 9.0, 8.0, 8.0),
@@ -1247,7 +1244,12 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
             );
             ctx.canvas.text(
                 &sp.name,
-                Rect::new(row_r.origin.x + 20.0, row_r.origin.y, row_r.size.x - 26.0, 26.0),
+                Rect::new(
+                    row_r.origin.x + 20.0,
+                    row_r.origin.y,
+                    row_r.size.x - 26.0,
+                    26.0,
+                ),
                 11.0,
                 palette.text,
                 AlignX::Start,

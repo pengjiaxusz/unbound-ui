@@ -16,3 +16,8 @@
 - **零白屏冷启动与确定性生命周期**：窗口以 `visible: false` 创建，在完成 DWM 暗色/云母属性下发、图标纹理上传与首帧启动画面呈现后再调用 `window.set_visible(true)`；`SplashController` 状态机完全纯 CPU 可测，统一治理双阶段就绪（`StartupHandle::mark_ready` / `UnboundApp::startup_ready`）、最短防闪烁驻留（`180ms`）、最大超时兜底（`5s`）与减弱动态效果尊重。
 - **统一图标资产管线**：同一份 `AppIcon`（默认兜底内置 256×256 + 32×32 PNG）同时驱动任务栏/Alt+Tab 图标、标题栏左侧 16px 图标与启动画面居中大图标，消除多套图标资源不一致。
 - **高层导航壳层开箱即用**：`NavigationShell` 封装 `NavigationViewDesc` 与 `NavigationViewState`，提供云母透明导航轨、右侧圆角内容区矩形计算、悬停/点击路由与 `UiCanvas` 一键绘制，同时保留底层描述符逃生舱。
+
+## 2026-12-04 演进修订：浅/深双态默认图标与启动画面下沉至 `unbound-app`
+
+- **浅/深双态应用图标（Theme-Adaptive App Icon）**：`WindowConfig` 新增可选 `dark_window_icon` 与 `resolved_window_icon(dark)`；`AppIcon::framework_default()` 内置浅色与深色两套多分辨率（256×256 + 32×32）默认图标资产。无论是 `unbound-ui` 还是 `unbound-app`（`MultiWindowRunner` / `WindowedRunner`），均在建窗与运行期深浅主题切换时自动热更新任务栏/Alt+Tab 窗口图标（`WM_SETICON`）及启动画面居中大图标。
+- **启动画面生命周期下沉至 `unbound-app`**：`SplashConfig`、`SplashController`、`StartupHandle` 与 `compose_splash_overlay` 已在 `unbound-app::splash` 提供，使多窗与单窗桌面运行器通过 `MultiWindowConfig::with_splash(...)` 原生获得零白屏冷启动（`visible: false` → 首帧提交后 `set_visible(true)` → 平滑淡出）与框架默认双态图标，同时保持高层 `unbound-ui` 零破坏兼容。

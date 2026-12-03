@@ -68,12 +68,15 @@ pub mod clock;
 pub mod control_plane;
 pub mod crash;
 pub mod ctl;
+mod dialogs;
+pub use dialogs::*;
 pub mod floating_host;
 pub mod form;
 pub mod gesture;
 pub mod gesture_session;
 pub mod guest_bridge;
 pub mod i18n;
+pub mod icon;
 pub mod idle_auto_hide;
 pub mod inspector;
 pub mod key_scope;
@@ -88,9 +91,12 @@ pub mod router;
 pub mod scene_upload;
 pub mod scheduler;
 pub mod settings;
+pub mod splash;
 pub mod state_store;
+pub mod telemetry;
 pub mod testing;
 pub mod theme_driver;
+pub mod tile_assets;
 pub mod tray;
 pub mod tray_menu_host;
 pub mod video;
@@ -173,11 +179,19 @@ pub use settings::{
     SettingsCard,
 };
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
+pub use telemetry::{
+    ResourceTelemetryInput, ResourceTelemetrySampler, ResourceTelemetrySnapshot,
+    DEFAULT_TELEMETRY_SAMPLE_INTERVAL,
+};
 pub use testing::{HeadlessTestHarness, InteractionDriver};
 #[cfg(feature = "offscreen-test")]
 pub use testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use theme_driver::{
     make_theme_snapshot_key, ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver,
+};
+pub use tile_assets::{
+    ResolvedTile, TileAtlasEntryState, TileAtlasHandle, TileAtlasOp, TileAtlasPool,
+    DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES,
 };
 pub use tray::{
     build_tray_menu_tree, compute_tray_menu_popup_rect, ManagedTrayHost, TrayCustomMenuHost,
@@ -264,12 +278,14 @@ pub use unbound_asset::{
     AtlasPageId, CompressedPixelFormat, CompressedTextureError, CompressedTexturePayload,
     UploadPacingBudget,
 };
-pub use unbound_gpu::device::{CompressedTextureBackend, CompressedTextureCapabilities};
+pub use unbound_gpu::device::{
+    CompressedTextureBackend, CompressedTextureCapabilities, GpuVramTelemetry,
+};
 pub use unbound_gpu::{
     ExternalTextureFilter, ImageChannelMask, TextureAddressMode, VideoUploadTier,
 };
 pub use unbound_input::{FocusGroup, FocusGroupMode, RovingKey, RovingOrientation};
-pub use unbound_platform::WindowBackdropMaterial;
+pub use unbound_platform::{HostMemoryTelemetry, WindowBackdropMaterial};
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::UiWidget;
 pub use unbound_widgets::slider::{Orientation, SliderOrientation};
@@ -297,9 +313,10 @@ pub use window_runner::{
     run_windowed_with_hwnd, ViewportPassFactory, WindowedRunner,
 };
 pub use workspace_delegate::{
-    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContextMenuContext,
-    WorkspaceContentRenderContext, WorkspaceContentSnapshot, WorkspaceDelegate,
-    WorkspaceMenuAction, WorkspaceTabMeta,
+    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContentInset,
+    TabContextMenuContext, WorkspaceContentRenderContext, WorkspaceContentSnapshot,
+    WorkspaceDelegate, WorkspaceMenuAction, WorkspaceTabMeta, STANDARD_TAB_CONTENT_INSET_X,
+    STANDARD_TAB_CONTENT_INSET_Y,
 };
 pub use workspace_drag::{
     AnimatedPanePreview, DragCancelReason, DragCoordinatorUpdate, DragUpgradeMode, DragWatchdog,
@@ -6862,6 +6879,30 @@ impl<'a> ViewBuilder<'a> {
         node_desc.flex_shrink = 0.0;
         node_desc = node_desc.border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0);
         self.container(key, node_desc, build)
+    }
+
+    /// 声明宽屏居中最大宽度阅读列容器（避免超宽显示器下表单与列表横向拉爆或偏左失衡）。
+    pub fn centered_reading_column(
+        &mut self,
+        key: u64,
+        max_width: f32,
+        gap: f32,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let mut outer = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .align(unbound_abi::Align::Center);
+        outer.flex_shrink = 0.0;
+        self.container(key, outer, |wrap| {
+            let mut inner = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .gap(gap);
+            inner.max_width = Dim::px(max_width.max(320.0));
+            inner.flex_shrink = 0.0;
+            wrap.container(mix_key(key, 1), inner, build);
+        })
     }
 
     /// 声明 Win11 应用内亚克力浮层容器（8px 圆角 + 1px `FLYOUT_STROKE` 高光描边 + 柔和海拔阴影 + 真实 GPU 亚克力背板，ADR-0067）。

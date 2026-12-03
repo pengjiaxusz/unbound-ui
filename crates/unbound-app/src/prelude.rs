@@ -11,6 +11,7 @@ pub use crate::floating_host::{
     compute_drag_proxy_rect, DragProxyGhostState, DEFAULT_DRAG_PROXY_CURSOR_OFFSET,
 };
 pub use crate::form::{FormBindingStore, FormMutator, WidgetValue};
+pub use crate::icon::AppIcon;
 pub use crate::idle_auto_hide::{
     IdleAutoHideConfig, IdleAutoHideController, IdleAutoHidePhase, IdleAutoHideSuppressors,
     DEFAULT_IDLE_AUTO_HIDE_DELAY_MS, DEFAULT_IDLE_FADE_IN_MS, DEFAULT_IDLE_FADE_OUT_MS,
@@ -27,6 +28,10 @@ pub use crate::settings::{
     overflow_menu_item_key, overflow_menu_popup_key, select_option_key, select_popup_key,
     SettingsCard,
 };
+pub use crate::splash::{
+    SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, SplashTickResult,
+    StartupHandle, WakeHandle,
+};
 pub use crate::state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use crate::testing::{HeadlessTestHarness, InteractionDriver};
 #[cfg(feature = "offscreen-test")]
@@ -42,9 +47,10 @@ pub use crate::window_runner::{
     run_windowed, run_windowed_with_hwnd, ViewportPassFactory, WindowedRunner,
 };
 pub use crate::workspace_delegate::{
-    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContextMenuContext,
-    WorkspaceContentRenderContext, WorkspaceContentSnapshot, WorkspaceDelegate,
-    WorkspaceMenuAction, WorkspaceTabMeta,
+    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContentInset,
+    TabContextMenuContext, WorkspaceContentRenderContext, WorkspaceContentSnapshot,
+    WorkspaceDelegate, WorkspaceMenuAction, WorkspaceTabMeta, STANDARD_TAB_CONTENT_INSET_X,
+    STANDARD_TAB_CONTENT_INSET_Y,
 };
 pub use crate::workspace_drag::{
     AnimatedPanePreview, DragCancelReason, DragCoordinatorUpdate, DragUpgradeMode, DragWatchdog,

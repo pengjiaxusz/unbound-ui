@@ -1,0 +1,576 @@
+//! 应用侧 Bindless 固定格 RGBA8 瓦片图集池与操作队列管理。
+//!
+//! 封装 [`unbound_gpu::tile_atlas::TileAtlasAllocator`]，为画布/视口瓦片流式缓存提供：
+//!
+//! * 逻辑瓦片句柄 [`TileAtlasHandle`] 与生命周期状态 [`TileAtlasEntryState`]；
+//! * 供窗口运行器在帧初消费的 GPU 操作队列 [`TileAtlasOp`]（创建页、子区域上传/原地覆写、
+//!   冷页销毁）；
+//! * 基于 `vram_budget_bytes` 自动推导的最大页数上限、满页 LRU 原地淘汰与冷页按帧回收；
+//! * `vram_bytes()` / `page_count()` 实时显存与页数统计，以及扣除 `halo_px` 边距的精确
+//!   UV 解析 [`ResolvedTile`]。
+
+use rustc_hash::FxHashMap;
+use unbound_gpu::device::GpuError;
+use unbound_gpu::pipeline::{EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS};
+use unbound_gpu::tile_atlas::{
+    validate_tile_rgba8_bytes, TileAtlasAllocator, TileAtlasLayout, TileAtlasPagePreset,
+    DEFAULT_COLD_PAGE_RETAIN_FRAMES,
+};
+use unbound_math::{Rect, Vec2};
+use unbound_widgets::ResolvedImage;
+
+/// 默认固定格 RGBA8 瓦片图集显存预算上限（256 MiB）。
+pub const DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
+
+/// 瓦片图集池中单个瓦片的逻辑句柄。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TileAtlasHandle(pub u64);
+
+impl TileAtlasHandle {
+    /// 返回底层原始编号。
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// 单个瓦片句柄的驻留生命周期状态。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TileAtlasEntryState {
+    /// 已分配到指定页与格，但该页尚在等待 GPU 回写 Bindless 槽位。
+    PendingPage {
+        /// 所属逻辑图集页编号。
+        page_id: u32,
+        /// 页内固定格索引。
+        cell_index: u32,
+    },
+    /// 所属页已绑定有效外部 Bindless 槽位，可直接用于绘制采样。
+    Ready {
+        /// 所属逻辑图集页编号。
+        page_id: u32,
+        /// 页内固定格索引。
+        cell_index: u32,
+        /// 绑定的外部 Bindless 槽位索引（`EXTERNAL_TEXTURE_BASE..`）。
+        bindless_slot: u32,
+    },
+    /// 因满页 LRU 淘汰或设备丢失恢复而失效（需重新上传）。
+    Evicted,
+    /// 已由调用方主动释放。
+    Released,
+    /// 所属图集页在 GPU 侧创建或绑定失败。
+    Failed,
+}
+
+/// 供窗口运行器在每帧渲染前消费的瓦片图集 GPU 操作队列项。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TileAtlasOp {
+    /// 在 GPU 侧按给定布局创建一张新的固定格 RGBA8 瓦片图集页并绑定 1 个外部 Bindless 槽位。
+    CreatePage {
+        /// 逻辑图集页编号。
+        page_id: u32,
+        /// 图集页几何布局参数。
+        layout: TileAtlasLayout,
+        /// 是否采用 sRGB 格式。
+        srgb: bool,
+    },
+    /// 向指定图集页的固定格写入或原地覆写 RGBA8 像素数据（零 `VkImage` 建删）。
+    UploadCell {
+        /// 目标逻辑图集页编号。
+        page_id: u32,
+        /// 页内固定格索引。
+        cell_index: u32,
+        /// 物理格左上角 X 坐标（像素）。
+        x: u32,
+        /// 物理格左上角 Y 坐标（像素）。
+        y: u32,
+        /// 物理格宽度（像素，等于 `layout.cell_px()`）。
+        width: u32,
+        /// 物理格高度（像素，等于 `layout.cell_px()`）。
+        height: u32,
+        /// 紧凑 RGBA8 像素字节（长度精确等于 `width * height * 4`）。
+        rgba: Vec<u8>,
+    },
+    /// 销毁已超龄空置的冷图集页并延迟释放其外部 Bindless 槽位。
+    DestroyPage {
+        /// 待销毁的逻辑图集页编号。
+        page_id: u32,
+    },
+}
+
+/// 已就绪瓦片的渲染采样解析结果（UV 已扣除 `halo_px` 内缩边距）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ResolvedTile {
+    /// 所属逻辑图集页编号。
+    pub page_id: u32,
+    /// 页内固定格索引。
+    pub cell_index: u32,
+    /// 所属页绑定的外部 Bindless 槽位索引。
+    pub bindless_slot: u32,
+    /// 扣除 `halo_px` 后的归一化 UV 矩形。
+    pub uv: Rect,
+    /// 扣除 `halo_px` 后的归一化 UV 边界 `[u0, v0, u1, v1]`。
+    pub uv_bounds: [f32; 4],
+    /// 瓦片有效内容逻辑尺寸（像素）。
+    pub content_size: Vec2,
+}
+
+impl ResolvedTile {
+    /// 转换为通用 [`ResolvedImage`] 供图元发射接口直接消费。
+    #[inline]
+    #[must_use]
+    pub const fn to_resolved_image(self) -> ResolvedImage {
+        ResolvedImage {
+            layer: self.bindless_slot,
+            uv: self.uv,
+            size: self.content_size,
+            rotate_ccw90: false,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum TilePageSlotState {
+    Pending,
+    Ready(u32),
+    Failed,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum TileRecordStatus {
+    Resident,
+    Evicted,
+    Released,
+    Failed,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct TileRecord {
+    content_width: u32,
+    content_height: u32,
+    status: TileRecordStatus,
+}
+
+/// 根据显存预算与单页字节数推导最大允许活跃页数（至少保留 1 页）。
+#[inline]
+fn max_pages_for_budget(layout: TileAtlasLayout, budget_bytes: u64) -> usize {
+    let page_bytes = layout.page_vram_bytes().max(1);
+    let count = budget_bytes / page_bytes;
+    usize::try_from(count).unwrap_or(usize::MAX).max(1)
+}
+
+/// 应用侧 Bindless 固定格 RGBA8 瓦片图集池。
+///
+/// 统一管理逻辑句柄 [`TileAtlasHandle`]、操作队列 [`TileAtlasOp`]、显存预算与
+/// `vram_bytes()` / `page_count()` 统计。
+#[derive(Debug)]
+pub struct TileAtlasPool {
+    allocator: TileAtlasAllocator<TileAtlasHandle>,
+    vram_budget_bytes: u64,
+    srgb: bool,
+    /// 是否已挂载真实 GPU 渲染器；无头模式下为 `false`，使用确定性模拟槽位。
+    gpu_backed: bool,
+    next_handle_id: u64,
+    entries: FxHashMap<TileAtlasHandle, TileRecord>,
+    page_slots: FxHashMap<u32, TilePageSlotState>,
+    pending_ops: Vec<TileAtlasOp>,
+    eviction_count: u64,
+    dirty: bool,
+}
+
+impl Default for TileAtlasPool {
+    fn default() -> Self {
+        Self::new(TileAtlasPagePreset::Standard2080)
+    }
+}
+
+impl TileAtlasPool {
+    /// 以指定预设页规格与默认显存预算（256 MiB）创建瓦片图集池。
+    #[must_use]
+    pub fn new(preset: TileAtlasPagePreset) -> Self {
+        Self::with_layout(
+            preset.to_layout(),
+            DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES,
+            DEFAULT_COLD_PAGE_RETAIN_FRAMES,
+        )
+    }
+
+    /// 以自定义布局、显存预算（字节）与冷页保留帧数阈值创建瓦片图集池。
+    #[must_use]
+    pub fn with_layout(
+        layout: TileAtlasLayout,
+        vram_budget_bytes: u64,
+        cold_page_retain_frames: u64,
+    ) -> Self {
+        let max_pages = max_pages_for_budget(layout, vram_budget_bytes);
+        Self {
+            allocator: TileAtlasAllocator::new(layout, max_pages, cold_page_retain_frames),
+            vram_budget_bytes,
+            srgb: false,
+            gpu_backed: false,
+            next_handle_id: 1,
+            entries: FxHashMap::default(),
+            page_slots: FxHashMap::default(),
+            pending_ops: Vec::new(),
+            eviction_count: 0,
+            dirty: false,
+        }
+    }
+
+    /// 标记当前瓦片图集池是否已挂载真实 GPU 渲染器。
+    ///
+    /// 挂载真实 GPU 时新页在 [`Self::commit_page_slot`] 回写前保持 `PendingPage` 态；
+    /// 纯无头模式自动分配确定性模拟 Bindless 槽位。
+    pub fn set_gpu_backed(&mut self, gpu_backed: bool) {
+        self.gpu_backed = gpu_backed;
+    }
+
+    /// 设置后续新建图集页是否使用 sRGB 格式。
+    pub fn set_srgb(&mut self, srgb: bool) {
+        self.srgb = srgb;
+    }
+
+    /// 查询当前新建图集页是否使用 sRGB 格式。
+    #[inline]
+    #[must_use]
+    pub const fn is_srgb(&self) -> bool {
+        self.srgb
+    }
+
+    /// 返回当前图集页几何布局。
+    #[inline]
+    #[must_use]
+    pub fn layout(&self) -> TileAtlasLayout {
+        self.allocator.layout()
+    }
+
+    /// 返回当前显存预算上限（字节）。
+    #[inline]
+    #[must_use]
+    pub const fn vram_budget_bytes(&self) -> u64 {
+        self.vram_budget_bytes
+    }
+
+    /// 动态调整显存预算上限（字节）并同步更新最大允许活跃页数。
+    pub fn set_vram_budget_bytes(&mut self, budget_bytes: u64) {
+        self.vram_budget_bytes = budget_bytes;
+        let max_pages = max_pages_for_budget(self.allocator.layout(), budget_bytes);
+        self.allocator.set_max_pages(max_pages);
+    }
+
+    /// 动态调整冷页保留帧数阈值。
+    pub fn set_cold_page_retain_frames(&mut self, frames: u64) {
+        self.allocator.set_cold_page_retain_frames(frames);
+    }
+
+    /// 分配新句柄并上传一个满尺寸（`tile_px × tile_px` 内容 + `halo_px` 边距）RGBA8 瓦片。
+    ///
+    /// # Errors
+    /// 当像素字节长度不匹配或图集分配失败时返回 [`GpuError`]。
+    pub fn upload_tile(&mut self, rgba: Vec<u8>) -> Result<TileAtlasHandle, GpuError> {
+        let tile_px = self.allocator.layout().tile_px;
+        self.upload_tile_with_content_size(tile_px, tile_px, rgba)
+    }
+
+    /// 分配新句柄并上传指定有效内容尺寸（`content_width <= tile_px`, `content_height <= tile_px`）
+    /// 的 RGBA8 瓦片（像素缓冲仍为完整 `cell_px × cell_px × 4` 含 Halo 数据）。
+    ///
+    /// # Errors
+    /// 当内容尺寸越界、像素字节长度不匹配或图集分配失败时返回 [`GpuError`]。
+    pub fn upload_tile_with_content_size(
+        &mut self,
+        content_width: u32,
+        content_height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<TileAtlasHandle, GpuError> {
+        let layout = self.allocator.layout();
+        if content_width == 0
+            || content_height == 0
+            || content_width > layout.tile_px
+            || content_height > layout.tile_px
+        {
+            return Err(GpuError::InvalidArgument(format!(
+                "tile content size {content_width}x{content_height} must be in 1..={}",
+                layout.tile_px
+            )));
+        }
+        validate_tile_rgba8_bytes(layout, &rgba)?;
+
+        let handle = TileAtlasHandle(self.next_handle_id);
+        self.next_handle_id = self.next_handle_id.wrapping_add(1).max(1);
+
+        let outcome = self.allocator.allocate_or_evict(handle)?;
+        self.apply_alloc_outcome(handle, content_width, content_height, outcome, rgba)?;
+        Ok(handle)
+    }
+
+    /// 更新已有瓦片句柄的 RGBA8 像素内容；若该句柄曾被满页 LRU 淘汰，则重新分配并驻留。
+    ///
+    /// # Errors
+    /// 当句柄不存在、已释放、像素长度不匹配或图集分配失败时返回 [`GpuError`]。
+    pub fn update_tile(&mut self, handle: TileAtlasHandle, rgba: Vec<u8>) -> Result<(), GpuError> {
+        let layout = self.allocator.layout();
+        validate_tile_rgba8_bytes(layout, &rgba)?;
+
+        let (content_width, content_height) = match self.entries.get(&handle) {
+            Some(record) if record.status != TileRecordStatus::Released => {
+                (record.content_width, record.content_height)
+            }
+            Some(_) => {
+                return Err(GpuError::InvalidArgument(format!(
+                    "tile atlas handle {} has already been released",
+                    handle.0
+                )));
+            }
+            None => {
+                return Err(GpuError::InvalidArgument(format!(
+                    "tile atlas handle {} does not exist",
+                    handle.0
+                )));
+            }
+        };
+
+        let outcome = self.allocator.allocate_or_evict(handle)?;
+        self.apply_alloc_outcome(handle, content_width, content_height, outcome, rgba)
+    }
+
+    fn apply_alloc_outcome(
+        &mut self,
+        handle: TileAtlasHandle,
+        content_width: u32,
+        content_height: u32,
+        outcome: unbound_gpu::tile_atlas::TileAllocOutcome<TileAtlasHandle>,
+        rgba: Vec<u8>,
+    ) -> Result<(), GpuError> {
+        let layout = self.allocator.layout();
+        let (x, y) = layout
+            .cell_origin(outcome.location.cell_index)
+            .ok_or_else(|| GpuError::Allocation("allocated tile cell index out of range".into()))?;
+        let cell_px = layout.cell_px();
+
+        if outcome.created_page {
+            self.pending_ops.push(TileAtlasOp::CreatePage {
+                page_id: outcome.location.page_id,
+                layout,
+                srgb: self.srgb,
+            });
+            let slot_state = if self.gpu_backed {
+                TilePageSlotState::Pending
+            } else {
+                TilePageSlotState::Ready(Self::fallback_page_slot(outcome.location.page_id))
+            };
+            self.page_slots.insert(outcome.location.page_id, slot_state);
+        }
+
+        if let Some(evicted_handle) = outcome.evicted {
+            if let Some(evicted_record) = self.entries.get_mut(&evicted_handle) {
+                evicted_record.status = TileRecordStatus::Evicted;
+            }
+            self.eviction_count = self.eviction_count.saturating_add(1);
+        }
+
+        self.pending_ops.push(TileAtlasOp::UploadCell {
+            page_id: outcome.location.page_id,
+            cell_index: outcome.location.cell_index,
+            x,
+            y,
+            width: cell_px,
+            height: cell_px,
+            rgba,
+        });
+
+        self.entries.insert(
+            handle,
+            TileRecord {
+                content_width,
+                content_height,
+                status: TileRecordStatus::Resident,
+            },
+        );
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// 刷新指定瓦片的 LRU 活跃度，返回该瓦片当前是否处于驻留状态。
+    pub fn touch(&mut self, handle: TileAtlasHandle) -> bool {
+        self.allocator.touch(&handle).is_some()
+    }
+
+    /// 释放指定瓦片占用的固定格并将句柄标记为已释放。
+    pub fn release_tile(&mut self, handle: TileAtlasHandle) -> bool {
+        let Some(record) = self.entries.get_mut(&handle) else {
+            return false;
+        };
+        if record.status == TileRecordStatus::Released {
+            return false;
+        }
+        let _ = self.allocator.release(&handle);
+        record.status = TileRecordStatus::Released;
+        self.dirty = true;
+        true
+    }
+
+    /// 推进一帧逻辑时钟并自动回收所有超龄空置的冷图集页，返回被回收的 `page_id` 列表。
+    pub fn advance_frame(&mut self) -> Vec<u32> {
+        let _ = self.allocator.advance_frame();
+        let reclaimed = self.allocator.reclaim_cold_pages();
+        for &page_id in &reclaimed {
+            self.page_slots.remove(&page_id);
+            self.pending_ops.push(TileAtlasOp::DestroyPage { page_id });
+            self.dirty = true;
+        }
+        reclaimed
+    }
+
+    /// 取出并清空当前累积的 GPU 操作列表。
+    pub fn take_ops(&mut self) -> Vec<TileAtlasOp> {
+        core::mem::take(&mut self.pending_ops)
+    }
+
+    /// 读取并清除脏标志（有新上传、淘汰、释放或槽位提交时为 `true`）。
+    pub fn take_dirty(&mut self) -> bool {
+        core::mem::take(&mut self.dirty)
+    }
+
+    /// 由窗口运行器回写指定图集页的 GPU Bindless 槽位绑定结果。
+    pub fn commit_page_slot(&mut self, page_id: u32, slot: Result<u32, String>) {
+        let Some(state) = self.page_slots.get_mut(&page_id) else {
+            return;
+        };
+        match slot {
+            Ok(bound_slot) => {
+                *state = TilePageSlotState::Ready(bound_slot);
+            }
+            Err(_) => {
+                *state = TilePageSlotState::Failed;
+                let failed_handles = self.allocator.remove_page(page_id);
+                for handle in failed_handles {
+                    if let Some(record) = self.entries.get_mut(&handle) {
+                        record.status = TileRecordStatus::Failed;
+                    }
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// 只读解析指定瓦片的 Bindless 槽位与扣除 `halo_px` 后的精确 UV 区域。
+    #[must_use]
+    pub fn resolve(&self, handle: TileAtlasHandle) -> Option<ResolvedTile> {
+        let record = self.entries.get(&handle)?;
+        if record.status != TileRecordStatus::Resident {
+            return None;
+        }
+        let loc = self.allocator.locate(&handle)?;
+        let TilePageSlotState::Ready(bindless_slot) = self.page_slots.get(&loc.page_id).copied()?
+        else {
+            return None;
+        };
+        let uv_bounds = self.allocator.layout().cell_uv_bounds_subrect(
+            loc.cell_index,
+            record.content_width,
+            record.content_height,
+        )?;
+        let [u0, v0, u1, v1] = uv_bounds;
+        Some(ResolvedTile {
+            page_id: loc.page_id,
+            cell_index: loc.cell_index,
+            bindless_slot,
+            uv: Rect::new(u0, v0, u1 - u0, v1 - v0),
+            uv_bounds,
+            content_size: Vec2::new(record.content_width as f32, record.content_height as f32),
+        })
+    }
+
+    /// 查询单个瓦片句柄当前的生命周期状态。
+    #[must_use]
+    pub fn state(&self, handle: TileAtlasHandle) -> Option<TileAtlasEntryState> {
+        let record = self.entries.get(&handle)?;
+        match record.status {
+            TileRecordStatus::Resident => {
+                let loc = self.allocator.locate(&handle)?;
+                match self.page_slots.get(&loc.page_id).copied() {
+                    Some(TilePageSlotState::Ready(bindless_slot)) => {
+                        Some(TileAtlasEntryState::Ready {
+                            page_id: loc.page_id,
+                            cell_index: loc.cell_index,
+                            bindless_slot,
+                        })
+                    }
+                    Some(TilePageSlotState::Pending) | None => {
+                        Some(TileAtlasEntryState::PendingPage {
+                            page_id: loc.page_id,
+                            cell_index: loc.cell_index,
+                        })
+                    }
+                    Some(TilePageSlotState::Failed) => Some(TileAtlasEntryState::Failed),
+                }
+            }
+            TileRecordStatus::Evicted => Some(TileAtlasEntryState::Evicted),
+            TileRecordStatus::Released => Some(TileAtlasEntryState::Released),
+            TileRecordStatus::Failed => Some(TileAtlasEntryState::Failed),
+        }
+    }
+
+    /// 在设备丢失或重建上下文时清空所有图集页、槽位映射与待发操作队列；
+    /// 既有驻留句柄回退为 `Evicted` 状态，以便调用方重新上传恢复。
+    pub fn invalidate_all(&mut self) {
+        self.allocator.clear();
+        self.page_slots.clear();
+        self.pending_ops.clear();
+        for record in self.entries.values_mut() {
+            if record.status == TileRecordStatus::Resident {
+                record.status = TileRecordStatus::Evicted;
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// 当前所有活跃图集页占用的总显存字节数。
+    #[inline]
+    #[must_use]
+    pub fn vram_bytes(&self) -> u64 {
+        self.allocator.vram_bytes()
+    }
+
+    /// 当前活跃图集页总数（每页仅占 1 个外部 Bindless 槽位）。
+    #[inline]
+    #[must_use]
+    pub fn page_count(&self) -> usize {
+        self.allocator.page_count()
+    }
+
+    /// 当前活跃驻留的瓦片总数。
+    #[inline]
+    #[must_use]
+    pub fn resident_tile_count(&self) -> usize {
+        self.allocator.resident_count()
+    }
+
+    /// 累计因满页上限触发的 LRU 原地淘汰次数。
+    #[inline]
+    #[must_use]
+    pub const fn eviction_count(&self) -> u64 {
+        self.eviction_count
+    }
+
+    /// 当前显存预算下允许的最大活跃页数。
+    #[inline]
+    #[must_use]
+    pub fn max_pages(&self) -> usize {
+        self.allocator.max_pages()
+    }
+
+    /// 当前逻辑帧号。
+    #[inline]
+    #[must_use]
+    pub fn current_frame(&self) -> u64 {
+        self.allocator.current_frame()
+    }
+
+    /// 无头模式下为图集页分配确定性模拟外部 Bindless 槽位（`EXTERNAL_TEXTURE_BASE..`）。
+    #[inline]
+    fn fallback_page_slot(page_id: u32) -> u32 {
+        EXTERNAL_TEXTURE_BASE + (page_id % EXTERNAL_TEXTURE_SLOTS)
+    }
+}

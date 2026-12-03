@@ -416,6 +416,8 @@ pub struct WindowedRunner<A: Application> {
     last_frame: Instant,
     swapchain_dirty: bool,
     committed_request: (u32, u32),
+    app_icon: crate::icon::AppIcon,
+    applied_icon_dark: Option<bool>,
     /// 请求的表面合成方式；每条交换链创建时按表面能力解析一次。
     ///
     /// 它必须与 `WindowConfig` 一致并贯穿整个窗口生命周期：交换链一旦按不透明
@@ -571,6 +573,8 @@ impl<A: Application> WindowedRunner<A> {
             last_frame: Instant::now(),
             swapchain_dirty: false,
             committed_request: (w, h),
+            app_icon: crate::icon::AppIcon::framework_default(),
+            applied_icon_dark: None,
             surface_alpha,
             scene_generation: 0,
             frame_dropped: false,
@@ -900,6 +904,14 @@ impl<A: Application> WindowedRunner<A> {
             .appearance
             .set_intent(self.runtime.backdrop_intent(), caps, theme);
         self.apply_appearance_diff(window, diff);
+        let is_dark = theme == ThemeKind::Dark;
+        if self.applied_icon_dark != Some(is_dark) {
+            let icon = self.app_icon.to_window_icon_for_theme(is_dark);
+            if !icon.is_empty() {
+                let _ = window.set_window_icon(&icon);
+            }
+            self.applied_icon_dark = Some(is_dark);
+        }
     }
 
     /// 执行外观变更 Diff。
@@ -2663,6 +2675,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         let os_scale = self.sync_os_scale(window);
         match event {
             PlatformEvent::Resized(_) => {
+                if window.is_minimized() {
+                    return Flow::Continue;
+                }
                 // 始终读取窗口当前实时客户区尺寸（而非事件中可能滞后的历史尺寸），
                 // 并且仅标记 `swapchain_dirty = true`，不在交换链真正重建前提前覆写 `committed_request`。
                 let size = window.inner_size();
@@ -2960,7 +2975,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         if self.drain_tray_and_sync_residency(state, window) == Flow::Exit {
             return Flow::Exit;
         }
-        if self.should_skip_frame_for_throttle(state) {
+        if self.should_skip_frame_for_throttle(state) || window.is_minimized() {
             return Flow::Continue;
         }
         let size = window.inner_size();
@@ -2999,9 +3014,21 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     self.swapchain_dirty = true;
                     return Flow::Continue;
                 }
-                self.committed_request = (width, height);
-                self.swapchain_dirty = false;
                 let (actual_w, actual_h) = swapchain.extent();
+                if crate::multi_window::should_retry_swapchain_after_recreate(
+                    (width, height),
+                    (actual_w, actual_h),
+                ) {
+                    self.swapchain_dirty = true;
+                    state.pacer.request_immediate(now);
+                    window.request_redraw();
+                    if actual_w == 0 || actual_h == 0 {
+                        return Flow::Continue;
+                    }
+                } else {
+                    self.committed_request = (width, height);
+                    self.swapchain_dirty = false;
+                }
                 if let Err(error) = renderer.ensure_depth_size(actual_w, actual_h) {
                     eprintln!("[unbound-app] Could not resize depth buffer: {error:?}");
                 }
@@ -3316,6 +3343,7 @@ pub fn run_windowed<A: Application + 'static>(
     // `decorations = true`，样式上仍带 `WS_CAPTION`，只是被子类事后把非客户区
     // 削成 0；配置与外观不一致，且子类安装前可能露出系统原生标题栏。
     config.decorations = false;
+    let config = crate::icon::AppIcon::framework_default().apply_to_window_config(config);
     let runner = WindowedRunner::new(app, &config);
     PlatformWindow::new(&config)?.run(runner)
 }

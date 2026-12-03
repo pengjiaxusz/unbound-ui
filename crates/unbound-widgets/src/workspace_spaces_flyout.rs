@@ -26,8 +26,7 @@ use crate::primitive::{glyphs, outlined, surface};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::shell::{emit_shell_icon_primitives, ShellIcon};
 use crate::{
-    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent,
-    WidgetOutput,
+    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
 };
 
 /// 浮层默认宽度（逻辑像素）。
@@ -270,8 +269,8 @@ impl WorkspaceSpacesFlyoutState {
     /// 进入内联编辑已有工作空间模式（重命名/改色/改图标）。
     pub fn begin_edit(&mut self, entry: &WorkspaceSpaceFlyoutEntry) {
         self.edit_mode = Some(WorkspaceSpaceEditMode::Editing(entry.id));
-        self.name_input = InlineEditableTextState::new(entry.name.clone())
-            .with_trigger(EditTrigger::SingleClick);
+        self.name_input =
+            InlineEditableTextState::new(entry.name.clone()).with_trigger(EditTrigger::SingleClick);
         let _ = self.name_input.begin_edit();
         self.draft_icon = entry.icon;
         self.draft_color = entry.accent_color;
@@ -350,13 +349,9 @@ impl WorkspaceSpacesFlyoutWidget {
         let header_rect = Rect::new(inner_x, cursor_y, inner_w, WORKSPACE_SPACES_HEADER_HEIGHT);
         cursor_y += WORKSPACE_SPACES_HEADER_HEIGHT + 4.0;
 
-        let list_viewport_h = (popup_rect.max().y
-            - pad
-            - WORKSPACE_SPACES_FOOTER_HEIGHT
-            - 4.0
-            - editor_h
-            - cursor_y)
-            .max(38.0);
+        let list_viewport_h =
+            (popup_rect.max().y - pad - WORKSPACE_SPACES_FOOTER_HEIGHT - 4.0 - editor_h - cursor_y)
+                .max(38.0);
         let list_viewport = Rect::new(inner_x, cursor_y, inner_w, list_viewport_h);
         cursor_y += list_viewport_h + 4.0;
 
@@ -409,11 +404,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
         let geom = self.compute_geometry();
         let overlay_key = workspace_spaces_flyout_overlay_node(self.base_key);
         let mut overlay = OverlaySurface::popover(overlay_key, geom.popup_rect);
-        overlay.backdrop = BackdropRequest::new(
-            overlay_key,
-            geom.popup_rect,
-            WORKSPACE_SPACES_FLYOUT_BLUR,
-        );
+        overlay.backdrop =
+            BackdropRequest::new(overlay_key, geom.popup_rect, WORKSPACE_SPACES_FLYOUT_BLUR);
 
         // 1. 浮层应用内亚克力半透明底板与描边。
         let mut bg = outlined(
@@ -516,9 +508,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 } else {
                     Token::HOVER
                 };
-                overlay
-                    .primitives
-                    .push(surface(row_rect, 6.0, row_bg, 1));
+                overlay.primitives.push(surface(row_rect, 6.0, row_bg, 1));
             }
 
             // 左侧强调色圆点 + 图标。
@@ -570,7 +560,11 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 );
                 overlay.a11y.push((
                     del_node,
-                    A11yNode::new(Role::Button, format!("Delete workspace {}", entry.name), del_r),
+                    A11yNode::new(
+                        Role::Button,
+                        format!("Delete workspace {}", entry.name),
+                        del_r,
+                    ),
                 ));
                 right_cursor -= 2.0;
             }
@@ -593,7 +587,11 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             );
             overlay.a11y.push((
                 edit_node,
-                A11yNode::new(Role::Button, format!("Edit workspace {}", entry.name), edit_r),
+                A11yNode::new(
+                    Role::Button,
+                    format!("Edit workspace {}", entry.name),
+                    edit_r,
+                ),
             ));
             right_cursor -= 2.0;
 
@@ -610,8 +608,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 &mut overlay.payloads,
             );
             overlay.hits.push(
-                HitRegion::new(win_node, PORTAL_LAYER, 10, win_r)
-                    .with_cursor(CursorKind::Pointer),
+                HitRegion::new(win_node, PORTAL_LAYER, 10, win_r).with_cursor(CursorKind::Pointer),
             );
             overlay.a11y.push((
                 win_node,
@@ -624,12 +621,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             right_cursor -= 4.0;
 
             if entry.is_active_in_current_window {
-                let check_r = Rect::new(
-                    right_cursor - 14.0,
-                    row_rect.origin.y + 11.0,
-                    14.0,
-                    14.0,
-                );
+                let check_r = Rect::new(right_cursor - 14.0, row_rect.origin.y + 11.0, 14.0, 14.0);
                 emit_shell_icon_primitives(
                     ShellIcon::Check,
                     check_r,
@@ -830,11 +822,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 )
                 .selected(self.state.draft_color == *preset);
                 let swatch_node = workspace_spaces_flyout_color_node(self.base_key, idx);
-                let swatch_out = emit_color_swatch(
-                    swatch_node,
-                    &swatch_desc,
-                    ControlState::default(),
-                );
+                let swatch_out =
+                    emit_color_swatch(swatch_node, &swatch_desc, ControlState::default());
                 overlay.primitives.extend(swatch_out.primitives);
                 overlay.payloads.extend(swatch_out.payloads);
                 if let Some(hit) = swatch_out.hit {
@@ -970,7 +959,11 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
         );
         overlay.a11y.push((
             new_btn_node,
-            A11yNode::new(Role::Button, "New workspace".to_owned(), geom.new_space_rect),
+            A11yNode::new(
+                Role::Button,
+                "New workspace".to_owned(),
+                geom.new_space_rect,
+            ),
         ));
         overlay.focus_order.push(new_btn_node);
 
@@ -1028,7 +1021,13 @@ mod tests {
             atlas_clock: 1,
             raster_scale: 1.0,
         };
-        let out = widget.emit_laid_out(0x1000, widget.viewport, ControlState::default(), &(), &mut tctx);
+        let out = widget.emit_laid_out(
+            0x1000,
+            widget.viewport,
+            ControlState::default(),
+            &(),
+            &mut tctx,
+        );
 
         assert_eq!(out.overlays.len(), 1);
         assert!(out.overlays[0].backdrop.is_some());
@@ -1067,7 +1066,13 @@ mod tests {
             atlas_clock: 1,
             raster_scale: 1.0,
         };
-        let out = widget.emit_laid_out(0x2000, widget.viewport, ControlState::default(), &(), &mut tctx);
+        let out = widget.emit_laid_out(
+            0x2000,
+            widget.viewport,
+            ControlState::default(),
+            &(),
+            &mut tctx,
+        );
         let overlay = &out.overlays[0];
 
         let save_node = workspace_spaces_flyout_save_node(0x2000);

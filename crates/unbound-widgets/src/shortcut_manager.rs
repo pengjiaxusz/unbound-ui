@@ -488,6 +488,19 @@ pub fn emit_shortcut_manager_with_shaper<F>(
 where
     F: FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
 {
+    let mut shape = |text: &str,
+                     rect: Rect,
+                     size: f32,
+                     weight: u16,
+                     align_x: AlignX,
+                     align_y: AlignY|
+     -> Vec<GlyphQuad> {
+        let mut quads = shape(text, rect, size, weight, align_x, align_y);
+        let left_limit = rect.origin.x - 1.0;
+        let right_limit = rect.max().x + 1.0;
+        quads.retain(|q| q.rect.origin.x >= left_limit && q.rect.max().x <= right_limit);
+        quads
+    };
     let mut primitives = Vec::new();
     let mut payloads = Vec::new();
     let mut out = WidgetOutput {

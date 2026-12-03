@@ -89,6 +89,29 @@ impl OverlayManager {
         self.open(entry, focus)
     }
 
+    /// 声明式打开覆盖层并显式控制 `Esc` 关闭开关（用于标准弹窗与模态框）。
+    pub fn open_declared_with_escape(
+        &mut self,
+        entry: OverlayEntry,
+        escape_dismissible: bool,
+        focus: &mut FocusManager,
+    ) -> u64 {
+        let node = entry.node;
+        let layer_kind = OverlayLayerKind::from(entry.kind);
+        self.declarative.insert(node);
+        self.dismissed.remove(&node);
+        let prev = focus.focused();
+        if !self.stack.contains(node) {
+            self.return_focus.push((node, prev));
+        }
+        let key = self.stack.push(entry);
+        let _ = self
+            .hub
+            .register_with_escape(node, layer_kind, 0, escape_dismissible);
+        self.sync_focus_trap(focus);
+        key
+    }
+
     /// 打开覆盖层，记录当前焦点以便后续恢复，并在存在活跃模态作用域时安装焦点陷阱。
     ///
     /// 若同 `entry.node` 已存在于浮层栈中，则原地更新该条目而非重复压栈，
@@ -153,12 +176,22 @@ impl OverlayManager {
             }
             return Some(closed);
         }
-        // 兼容直接经 `stack_mut().push(...)` 写入但未同步注册至 `hub` 的调用路径。
+        // 兼容直接经 `stack_mut().push(...)` 写入但未同步注册至 `hub` 的调用路径；
+        // 已在 `hub` 中显式注册为 `escape_dismissible == false` 的条目绝不越权关闭。
         if filter == OverlayEscapeFilter::TransientOnly {
-            let closed = self.stack.close_on_escape()?;
-            self.dismissed.insert(closed);
-            self.restore_and_sync(closed, focus);
-            return Some(closed);
+            if let Some(closed) = self
+                .stack
+                .entries()
+                .iter()
+                .rev()
+                .find(|entry| entry.kind.escape_closes() && !self.hub.contains(entry.node))
+                .map(|entry| entry.node)
+            {
+                let _ = self.stack.close(closed);
+                self.dismissed.insert(closed);
+                self.restore_and_sync(closed, focus);
+                return Some(closed);
+            }
         }
         None
     }

@@ -796,11 +796,8 @@ impl UiWidget for TabActionsFlyoutWidget {
         let geom = self.compute_geometry(rows.len());
         let overlay_key = tab_actions_flyout_overlay_node(self.base_key);
         let mut overlay = OverlaySurface::popover(overlay_key, geom.popup_rect);
-        overlay.backdrop = BackdropRequest::new(
-            overlay_key,
-            geom.popup_rect,
-            TAB_ACTIONS_FLYOUT_BLUR,
-        );
+        overlay.backdrop =
+            BackdropRequest::new(overlay_key, geom.popup_rect, TAB_ACTIONS_FLYOUT_BLUR);
 
         // 1. 浮层半透明亚克力底板与描边。
         let mut bg = outlined(
@@ -915,9 +912,10 @@ impl UiWidget for TabActionsFlyoutWidget {
                 HitRegion::new(act_key, PORTAL_LAYER, 3, *row_r).with_cursor(CursorKind::Pointer),
             );
             overlay.focus_order.push(act_key);
-            overlay
-                .a11y
-                .push((act_key, A11yNode::new(Role::Button, label.to_owned(), *row_r)));
+            overlay.a11y.push((
+                act_key,
+                A11yNode::new(Role::Button, label.to_owned(), *row_r),
+            ));
         }
 
         // 3. 分割线。
@@ -1040,8 +1038,8 @@ impl UiWidget for TabActionsFlyoutWidget {
             );
         } else {
             let first_visible = (scroll_y / row_h).floor().max(0.0) as usize;
-            let visible_slots = ((geom.list_viewport.height() / row_h).ceil().max(0.0) as usize)
-                .saturating_add(1);
+            let visible_slots =
+                ((geom.list_viewport.height() / row_h).ceil().max(0.0) as usize).saturating_add(1);
             let last_visible = first_visible.saturating_add(visible_slots).min(rows.len());
 
             for (offset, row) in rows[first_visible..last_visible].iter().enumerate() {
@@ -1083,9 +1081,10 @@ impl UiWidget for TabActionsFlyoutWidget {
                             &mut overlay.primitives,
                             &mut overlay.payloads,
                         );
-                        overlay
-                            .a11y
-                            .push((row_key, A11yNode::static_text(header_title.clone(), row_rect)));
+                        overlay.a11y.push((
+                            row_key,
+                            A11yNode::static_text(header_title.clone(), row_rect),
+                        ));
                     }
                     TabFlyoutRowKind::OpenTab(entry) => {
                         emit_result_row(
@@ -1229,14 +1228,8 @@ fn emit_result_row(
             74.0,
             row_rect.height(),
         );
-        let shaped_sub = text_ctx.shape_line_ellipsized(
-            sub,
-            sub_rect,
-            11.0,
-            400,
-            AlignX::Right,
-            AlignY::Middle,
-        );
+        let shaped_sub =
+            text_ctx.shape_line_ellipsized(sub, sub_rect, 11.0, 400, AlignX::Right, AlignY::Middle);
         glyphs(
             &shaped_sub,
             Token::TEXT_SECONDARY,
@@ -1256,13 +1249,7 @@ fn emit_result_row(
     ));
 }
 
-fn rgba_dot(
-    rect: Rect,
-    radius: f32,
-    rgba: [u8; 4],
-    z: u16,
-    opacity: f32,
-) -> GpuPrimitiveInstance {
+fn rgba_dot(rect: Rect, radius: f32, rgba: [u8; 4], z: u16, opacity: f32) -> GpuPrimitiveInstance {
     let mut prim = instance(
         rect,
         [radius; 4],
@@ -1310,7 +1297,7 @@ mod tests {
                 group_id: 1,
                 slot_id: 11,
                 content_id: 101,
-                title: "系统设置".to_owned(),
+                title: "系统设置".to_owned(), // lang-ok: pinyin test
                 active: false,
                 pinned: false,
                 color_group: None,
@@ -1340,7 +1327,7 @@ mod tests {
         hist.push_single_tab(
             ClosedTabPayload {
                 content_id: ContentId::new(202),
-                title: "调试控制台".to_owned(),
+                title: "调试控制台".to_owned(), // lang-ok: pinyin test
                 icon_key: None,
                 pinned: false,
                 opaque_state: None,
@@ -1387,7 +1374,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(headers, vec!["Open tabs", "Recently closed", "Other workspaces"]);
+        assert_eq!(
+            headers,
+            vec!["Open tabs", "Recently closed", "Other workspaces"]
+        );
 
         // 拼音首字母 / 全拼过滤「系统设置」与「调试控制台」并产出 TextSpan 高亮区间。
         state.reduce_search(
@@ -1398,8 +1388,8 @@ mod tests {
         let open_hit = py_rows
             .iter()
             .find(|r| matches!(r.kind, TabFlyoutRowKind::OpenTab(_)))
-            .expect("pinyin xtsz should match 系统设置");
-        assert_eq!(open_hit.title, "系统设置");
+            .expect("pinyin xtsz should match 系统设置"); // lang-ok: pinyin test
+        assert_eq!(open_hit.title, "系统设置"); // lang-ok: pinyin test
         assert!(!open_hit.title_char_ranges.is_empty());
 
         // 跨空间检索「spec」命中 Other workspaces。

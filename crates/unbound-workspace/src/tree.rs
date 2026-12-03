@@ -850,9 +850,7 @@ pub fn normalize_tree(root: LayoutNode, policy: &WorkspacePolicy) -> Option<Layo
 
             // 去重色彩组定义，清理悬空引用，确保同组连续块并裁剪空色彩组。
             let mut seen_cg_defs = HashSet::new();
-            group
-                .color_groups
-                .retain(|cg| seen_cg_defs.insert(cg.id));
+            group.color_groups.retain(|cg| seen_cg_defs.insert(cg.id));
             for slot in &mut normalized_slots {
                 if let Some(cg_id) = slot.color_group_id {
                     if !seen_cg_defs.contains(&cg_id) {
@@ -865,9 +863,7 @@ pub fn normalize_tree(root: LayoutNode, policy: &WorkspacePolicy) -> Option<Layo
                 .iter()
                 .filter_map(|slot| slot.color_group_id)
                 .collect();
-            group
-                .color_groups
-                .retain(|cg| live_cg_ids.contains(&cg.id));
+            group.color_groups.retain(|cg| live_cg_ids.contains(&cg.id));
 
             group.slots = normalized_slots;
             let active_valid = group
