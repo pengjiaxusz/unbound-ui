@@ -220,6 +220,15 @@ const fn drag_kind_for_dock_source(
     }
 }
 
+/// 判断交换链重建返回的真实范围是否滞后于当前窗口客户区尺寸（如最小化还原过渡帧）。
+#[must_use]
+pub(crate) const fn should_retry_swapchain_after_recreate(
+    requested: (u32, u32),
+    actual: (u32, u32),
+) -> bool {
+    actual.0 == 0 || actual.1 == 0 || actual.0 != requested.0 || actual.1 != requested.1
+}
+
 /// 单个窗口的独立运行时与渲染上下文。
 ///
 /// 底层 [`Gpu`] 与 [`AtlasSet`] 由 [`MultiWindowCoordinator`] 统一共享，
@@ -272,6 +281,22 @@ pub struct WindowContext<A: Application> {
     was_suspended: bool,
     /// 零窗后台常驻与托盘休眠状态机（跟踪当前窗口可见性与 `HideToTray` 恢复意图）。
     residency: crate::WindowResidencyState,
+    /// 当前窗口绑定的浅/深双态应用图标（用于任务栏热切换与启动画面居中大图标）。
+    app_icon: crate::icon::AppIcon,
+    /// 最近一次已应用到原生窗口的图标深浅态（避免每帧重复下发 `WM_SETICON`）。
+    applied_icon_dark: Option<bool>,
+    /// 启动画面浅色大图标已上传的外部 Bindless 纹理槽位。
+    splash_icon_light_slot: Option<u32>,
+    /// 启动画面深色大图标已上传的外部 Bindless 纹理槽位。
+    splash_icon_dark_slot: Option<u32>,
+    /// 单窗口同宿启动画面状态机（仅启用启动画面的主窗口持有）。
+    splash: Option<crate::splash::SplashController>,
+    /// 启动画面外部就绪句柄（未提供时首帧自动进入最短驻留与淡出流程）。
+    startup_handle: Option<crate::splash::StartupHandle>,
+    /// 零白屏首帧保护：首帧提交完成后再显示主窗口。
+    deferred_show_on_first_frame: bool,
+    /// 是否已完成至少一次交换链呈现。
+    first_frame_presented: bool,
     /// 已注册的 3D 视口自定义渲染通道工厂集合。
     viewport_pass_factories: Vec<crate::window_runner::ViewportPassFactory>,
     /// 缓存最近一次同步到原生窗口的 IME 允许状态，仅在变化时下发平台调用。
@@ -342,6 +367,14 @@ impl<A: Application> WindowContext<A> {
                 residency.set_visible(config.visible);
                 residency
             },
+            app_icon: crate::icon::AppIcon::framework_default(),
+            applied_icon_dark: None,
+            splash_icon_light_slot: None,
+            splash_icon_dark_slot: None,
+            splash: None,
+            startup_handle: None,
+            deferred_show_on_first_frame: false,
+            first_frame_presented: false,
             viewport_pass_factories: Vec::new(),
             ime_allowed: None,
         }
@@ -664,6 +697,14 @@ impl<A: Application> WindowContext<A> {
             .appearance
             .set_intent(self.runtime.backdrop_intent(), caps, theme);
         self.apply_appearance_diff(window, diff);
+        let is_dark = theme == ThemeKind::Dark;
+        if self.applied_icon_dark != Some(is_dark) {
+            let icon = self.app_icon.to_window_icon_for_theme(is_dark);
+            if !icon.is_empty() {
+                let _ = window.set_window_icon(&icon);
+            }
+            self.applied_icon_dark = Some(is_dark);
+        }
     }
 
     fn apply_appearance_diff(&mut self, window: &NativeWindow, diff: AppearanceDiff) {
@@ -1297,6 +1338,12 @@ pub struct MultiWindowConfig<A: Application> {
     pub on_window_created: Option<WindowCreatedHook>,
     /// 每扇窗口每帧渲染前的可选回调钩子（用于外部纹理上传与帧前资产同步）。
     pub on_before_render: Option<BeforeRenderHook<A>>,
+    /// 可选的浅/深双态应用图标（未提供时自动使用框架默认双态图标）。
+    pub app_icon: Option<crate::icon::AppIcon>,
+    /// 主窗口单窗口同宿启动画面配置（默认关闭以保持既有调用方零变化；开启后自动零白屏冷启动）。
+    pub splash: crate::splash::SplashConfig,
+    /// 可选的外部启动就绪句柄（未提供时主窗首帧自动就绪并在最短防闪烁驻留后淡出）。
+    pub startup_handle: Option<crate::splash::StartupHandle>,
 }
 
 impl<A: Application> Default for MultiWindowConfig<A> {
@@ -1313,6 +1360,9 @@ impl<A: Application> MultiWindowConfig<A> {
             primary_config,
             on_window_created: None,
             on_before_render: None,
+            app_icon: None,
+            splash: crate::splash::SplashConfig::disabled(),
+            startup_handle: None,
         }
     }
 
@@ -1333,6 +1383,27 @@ impl<A: Application> MultiWindowConfig<A> {
         hook: impl FnMut(WindowId, &mut AppRuntime<A>) -> DirtyFlags + 'static,
     ) -> Self {
         self.on_before_render = Some(Box::new(hook));
+        self
+    }
+
+    /// 绑定应用图标（支持浅/深双态；未调用时默认使用框架内置浅/深双态图标）。
+    #[must_use]
+    pub fn with_app_icon(mut self, icon: crate::icon::AppIcon) -> Self {
+        self.app_icon = Some(icon);
+        self
+    }
+
+    /// 启用并配置主窗口单窗口同宿启动画面（自动零白屏冷启动并居中展示当前主题对应图标）。
+    #[must_use]
+    pub fn with_splash(mut self, splash: crate::splash::SplashConfig) -> Self {
+        self.splash = splash;
+        self
+    }
+
+    /// 绑定外部启动就绪句柄，用于在后台初始化完成后主动推进启动画面淡出。
+    #[must_use]
+    pub fn with_startup_handle(mut self, handle: crate::splash::StartupHandle) -> Self {
+        self.startup_handle = Some(handle);
         self
     }
 }
@@ -1528,6 +1599,10 @@ pub struct MultiWindowCoordinator<A: Application> {
     factory: Box<dyn MultiWindowFactory<A>>,
     on_window_created: Option<WindowCreatedHook>,
     on_before_render: Option<BeforeRenderHook<A>>,
+    app_icon: crate::icon::AppIcon,
+    primary_splash: crate::splash::SplashConfig,
+    primary_startup_handle: Option<crate::splash::StartupHandle>,
+    primary_deferred_show: bool,
     waker: Option<Arc<dyn Fn() + Send + Sync>>,
     /// 多窗口共享主题过渡单调时钟基准。
     theme_clock_epoch: Instant,
@@ -1629,6 +1704,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
             factory: Box::new(factory),
             on_window_created: None,
             on_before_render: None,
+            app_icon: crate::icon::AppIcon::framework_default(),
+            primary_splash: crate::splash::SplashConfig::disabled(),
+            primary_startup_handle: None,
+            primary_deferred_show: false,
             waker: None,
             theme_clock_epoch: Instant::now(),
             shared_theme_trigger: None,
@@ -4195,6 +4274,20 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let id = platform_window_id(window);
         let app = self.factory.create(id, &config);
         let mut ctx = WindowContext::new(app, &config);
+        ctx.app_icon = self.app_icon.clone();
+        if id == WindowId(1) && self.primary_splash.enabled {
+            ctx.splash = Some(crate::splash::SplashController::with_system_motion(
+                self.primary_splash.clone(),
+                Instant::now(),
+            ));
+            if let Some(handle) = self.primary_startup_handle.clone() {
+                if let Some(waker) = &self.waker {
+                    handle.bind_waker(Arc::clone(waker));
+                }
+                ctx.startup_handle = Some(handle);
+            }
+            ctx.deferred_show_on_first_frame = self.primary_deferred_show;
+        }
         if let Some(waker) = &self.waker {
             ctx.runtime
                 .set_waker(Arc::new(SignalWaker(Arc::clone(waker))));
@@ -5341,6 +5434,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let mut force_close_self = false;
         match event {
             PlatformEvent::Resized(_) => {
+                if window.is_minimized() {
+                    return Flow::Continue;
+                }
                 let size = window.inner_size();
                 if size.width > 0 && size.height > 0 {
                     ctx.runtime.sync_physical_viewport(
@@ -5754,7 +5850,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let Some(ctx) = self.registry.get_mut(id) else {
             return Flow::Continue;
         };
-        if ctx.should_skip_frame_for_throttle() {
+        if ctx.should_skip_frame_for_throttle() || window.is_minimized() {
             return Flow::Continue;
         }
         let size = window.inner_size();
@@ -5799,9 +5895,18 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     ctx.swapchain_dirty = true;
                     return Flow::Continue;
                 }
-                ctx.committed_request = (width, height);
-                ctx.swapchain_dirty = false;
                 let (actual_w, actual_h) = swapchain.extent();
+                if should_retry_swapchain_after_recreate((width, height), (actual_w, actual_h)) {
+                    ctx.swapchain_dirty = true;
+                    ctx.pacer.request_immediate(now);
+                    window.request_redraw();
+                    if actual_w == 0 || actual_h == 0 {
+                        return Flow::Continue;
+                    }
+                } else {
+                    ctx.committed_request = (width, height);
+                    ctx.swapchain_dirty = false;
+                }
                 let _ = renderer.ensure_depth_size(actual_w, actual_h);
             }
         }
@@ -5939,20 +6044,130 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             true,
                         );
                         let canvas_camera = ctx.runtime.resolved_canvas_gpu_camera();
+                        let mut splash_keep_animating = false;
+                        let splash_overlay = if let Some(splash_ctrl) = ctx.splash.as_mut() {
+                            if splash_ctrl.is_active() {
+                                if ctx.splash_icon_light_slot.is_none() {
+                                    if let Some(frame) =
+                                        ctx.app_icon.best_frame_for_theme(256, false)
+                                    {
+                                        let desc = unbound_gpu::ManagedExternalTextureDesc::new(
+                                            frame.width,
+                                            frame.height,
+                                            true,
+                                        );
+                                        if let Ok(slot) =
+                                            renderer.upload_external_rgba8(desc, &frame.rgba)
+                                        {
+                                            ctx.splash_icon_light_slot = Some(slot);
+                                        }
+                                    }
+                                }
+                                if ctx.splash_icon_dark_slot.is_none()
+                                    && ctx.app_icon.has_dark_variant()
+                                {
+                                    if let Some(frame) =
+                                        ctx.app_icon.best_frame_for_theme(256, true)
+                                    {
+                                        let desc = unbound_gpu::ManagedExternalTextureDesc::new(
+                                            frame.width,
+                                            frame.height,
+                                            true,
+                                        );
+                                        if let Ok(slot) =
+                                            renderer.upload_external_rgba8(desc, &frame.rgba)
+                                        {
+                                            ctx.splash_icon_dark_slot = Some(slot);
+                                        }
+                                    }
+                                }
+                                let handle_ready = ctx
+                                    .startup_handle
+                                    .as_ref()
+                                    .map_or(true, crate::splash::StartupHandle::is_ready);
+                                let _ = splash_ctrl.tick(now, handle_ready, false);
+                                if splash_ctrl.is_active() {
+                                    splash_keep_animating = true;
+                                    let is_dark = active_theme == ThemeKind::Dark;
+                                    let icon_slot = if is_dark {
+                                        ctx.splash_icon_dark_slot.or(ctx.splash_icon_light_slot)
+                                    } else {
+                                        ctx.splash_icon_light_slot
+                                    };
+                                    let opacity = splash_ctrl.opacity(now);
+                                    let backdrop_active =
+                                        ctx.appearance.applied_clear_alpha() < 0.999;
+                                    let vp_logical = Vec2::new(
+                                        actual_w as f32 / effective_scale.max(0.5),
+                                        actual_h as f32 / effective_scale.max(0.5),
+                                    );
+                                    Some((
+                                        crate::splash::compose_splash_overlay(
+                                            ctx.runtime.scene().primitives,
+                                            ctx.runtime.scene().transforms,
+                                            ctx.runtime.scene().clips,
+                                            ctx.runtime.scene().payloads,
+                                            vp_logical,
+                                            backdrop_active,
+                                            splash_ctrl.config(),
+                                            opacity,
+                                            icon_slot,
+                                        ),
+                                        ctx.scene_generation.wrapping_add(1).max(1),
+                                    ))
+                                } else {
+                                    ctx.scene_generation =
+                                        ctx.scene_generation.wrapping_add(1).max(1);
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+
                         let scene_data = ctx.runtime.scene();
-                        let scene = crate::scene_upload_with_canvas_camera(
-                            scene_data,
-                            &backdrops,
-                            camera,
-                            canvas_camera,
-                            ctx.scene_generation,
-                            dirty_ranges,
-                            report.aux_changed,
-                        );
-                        renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
-                        if let Err(ref err) =
-                            renderer.render_into_swapchain(&scene, &image, actual_w, actual_h)
-                        {
+                        let render_result =
+                            if let Some(((s_prims, s_transforms, s_clips, s_payloads), s_gen)) =
+                                splash_overlay
+                            {
+                                ctx.scene_generation = s_gen;
+                                let splash_scene = unbound_gpu::SceneUpload {
+                                    primitives: &s_prims,
+                                    transforms: &s_transforms,
+                                    clips: &s_clips,
+                                    payloads: &s_payloads,
+                                    generation: s_gen,
+                                    camera,
+                                    key_prefix: 0,
+                                    dirty_ranges: &[],
+                                    aux_changed: true,
+                                    backdrops: &backdrops,
+                                    canvas_camera,
+                                    canvas_primitive_count: scene_data.canvas_primitive_count,
+                                };
+                                renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
+                                renderer.render_into_swapchain(
+                                    &splash_scene,
+                                    &image,
+                                    actual_w,
+                                    actual_h,
+                                )
+                            } else {
+                                let scene = crate::scene_upload_with_canvas_camera(
+                                    scene_data,
+                                    &backdrops,
+                                    camera,
+                                    canvas_camera,
+                                    ctx.scene_generation,
+                                    dirty_ranges,
+                                    report.aux_changed,
+                                );
+                                renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
+                                renderer.render_into_swapchain(&scene, &image, actual_w, actual_h)
+                            };
+                        if let Err(ref err) = render_result {
                             ctx.frame_dropped = true;
                             if is_device_lost(err) {
                                 eprintln!(
@@ -5993,7 +6208,19 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 }
                             }
                             if !device_lost {
+                                if ctx.deferred_show_on_first_frame && !ctx.first_frame_presented {
+                                    ctx.first_frame_presented = true;
+                                    ctx.deferred_show_on_first_frame = false;
+                                    window.set_visible(true);
+                                    ctx.residency.set_visible(true);
+                                } else {
+                                    ctx.first_frame_presented = true;
+                                }
                                 ctx.pacer.on_present(Instant::now());
+                                if splash_keep_animating {
+                                    ctx.pacer.request_immediate(Instant::now());
+                                    window.request_redraw();
+                                }
                                 self.gpu_recovery_breaker.record_healthy_frame();
                             }
                         }
@@ -6116,10 +6343,21 @@ where
     F: MultiWindowFactory<A> + 'static,
 {
     config.primary_config.decorations = false;
-    let primary_config = config.primary_config.clone();
+    let resolved_icon = config
+        .app_icon
+        .unwrap_or_else(crate::icon::AppIcon::framework_default);
+    let mut primary_config = resolved_icon.apply_to_window_config(config.primary_config.clone());
+    let deferred_show = config.splash.enabled && primary_config.visible;
+    if deferred_show {
+        primary_config.visible = false;
+    }
     let mut coordinator = MultiWindowCoordinator::new(primary_config.clone(), factory);
     coordinator.on_window_created = config.on_window_created;
     coordinator.on_before_render = config.on_before_render;
+    coordinator.app_icon = resolved_icon;
+    coordinator.primary_splash = config.splash;
+    coordinator.primary_startup_handle = config.startup_handle;
+    coordinator.primary_deferred_show = deferred_show;
     PlatformWindow::new(&primary_config)?.run(coordinator)
 }
 
@@ -8666,5 +8904,18 @@ mod tests {
             baseline,
             "unchanged window geometries must not rebroadcast on every drag pixel"
         );
+    }
+
+    #[test]
+    fn swapchain_recreate_retries_when_driver_extent_lags_or_is_empty() {
+        assert!(should_retry_swapchain_after_recreate(
+            (1920, 1080),
+            (194, 32)
+        ));
+        assert!(should_retry_swapchain_after_recreate((1920, 1080), (0, 0)));
+        assert!(!should_retry_swapchain_after_recreate(
+            (1920, 1080),
+            (1920, 1080)
+        ));
     }
 }

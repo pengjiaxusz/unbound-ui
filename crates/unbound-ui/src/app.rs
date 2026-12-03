@@ -550,7 +550,9 @@ struct RunnerHost<A: UnboundApp> {
     theme_preference: ThemePreference,
     app_icon: AppIcon,
     title_icon_slot: Option<u32>,
+    title_icon_dark_slot: Option<u32>,
     splash_icon_slot: Option<u32>,
+    splash_icon_dark_slot: Option<u32>,
     splash: SplashController,
     startup_handle: StartupHandle,
     first_frame_presented: bool,
@@ -971,16 +973,16 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         }
 
         // 上传标题栏小图标与启动画面大图标到 GPU 外部 Bindless 槽位。
-        if let Some(small_frame) = self.app_icon.best_frame(32) {
+        if let Some(small_frame) = self.app_icon.best_frame_for_theme(32, false) {
             let desc = ManagedExternalTextureDesc::new(small_frame.width, small_frame.height, true);
             if let Ok(slot) = renderer.upload_external_rgba8(desc, &small_frame.rgba) {
                 self.title_icon_slot = Some(slot);
             }
         }
-        if let Some(large_frame) = self.app_icon.best_frame(256) {
+        if let Some(large_frame) = self.app_icon.best_frame_for_theme(256, false) {
             let same_as_small = self
                 .app_icon
-                .best_frame(32)
+                .best_frame_for_theme(32, false)
                 .is_some_and(|sm| sm.width == large_frame.width && sm.height == large_frame.height);
             if same_as_small && self.title_icon_slot.is_some() {
                 self.splash_icon_slot = self.title_icon_slot;
@@ -989,6 +991,32 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     ManagedExternalTextureDesc::new(large_frame.width, large_frame.height, true);
                 if let Ok(slot) = renderer.upload_external_rgba8(desc, &large_frame.rgba) {
                     self.splash_icon_slot = Some(slot);
+                }
+            }
+        }
+        if self.app_icon.has_dark_variant() {
+            if let Some(small_dark) = self.app_icon.best_frame_for_theme(32, true) {
+                let desc =
+                    ManagedExternalTextureDesc::new(small_dark.width, small_dark.height, true);
+                if let Ok(slot) = renderer.upload_external_rgba8(desc, &small_dark.rgba) {
+                    self.title_icon_dark_slot = Some(slot);
+                }
+            }
+            if let Some(large_dark) = self.app_icon.best_frame_for_theme(256, true) {
+                let same_as_small =
+                    self.app_icon
+                        .best_frame_for_theme(32, true)
+                        .is_some_and(|sm| {
+                            sm.width == large_dark.width && sm.height == large_dark.height
+                        });
+                if same_as_small && self.title_icon_dark_slot.is_some() {
+                    self.splash_icon_dark_slot = self.title_icon_dark_slot;
+                } else {
+                    let desc =
+                        ManagedExternalTextureDesc::new(large_dark.width, large_dark.height, true);
+                    if let Ok(slot) = renderer.upload_external_rgba8(desc, &large_dark.rgba) {
+                        self.splash_icon_dark_slot = Some(slot);
+                    }
                 }
             }
         }
@@ -1022,7 +1050,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         match event {
             PlatformEvent::CloseRequested => Flow::Exit,
             PlatformEvent::Resized(extent) | PlatformEvent::RecreateSwapchain(extent) => {
-                if extent.width > 0 && extent.height > 0 {
+                if !window.is_minimized() && extent.width > 0 && extent.height > 0 {
                     self.ctx.viewport = Rect::new(
                         0.0,
                         0.0,
@@ -1084,6 +1112,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     };
                     self.ctx.set_theme(target);
                     window.set_dark_mode(dark);
+                    let _ = window.set_window_icon(&self.app_icon.to_window_icon_for_theme(dark));
                     state.pacer.request_immediate(Instant::now());
                     window.request_redraw();
                 }
@@ -1291,7 +1320,18 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         let scale = self.ctx.scale;
         let splash_phase = self.splash.phase();
         let splash_showing = matches!(splash_phase, SplashPhase::Showing);
-        let splash_frame = self.splash.frame(now, self.splash_icon_slot);
+        let is_dark = self.ctx.theme == ThemeKind::Dark;
+        let active_splash_slot = if is_dark {
+            self.splash_icon_dark_slot.or(self.splash_icon_slot)
+        } else {
+            self.splash_icon_slot
+        };
+        let active_title_slot = if is_dark {
+            self.title_icon_dark_slot.or(self.title_icon_slot)
+        } else {
+            self.title_icon_slot
+        };
+        let splash_frame = self.splash.frame(now, active_splash_slot);
         let mut canvas = UiCanvas::new(&mut self.text, scale);
 
         match splash_phase {
@@ -1328,7 +1368,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 &self.ctx,
                 &self.app,
                 self.show_title_bar_icon,
-                self.title_icon_slot,
+                active_title_slot,
                 self.hovered_caption,
                 self.pressed_caption,
                 window.is_maximized(),
@@ -1465,6 +1505,7 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         },
         backdrop: wants_backdrop,
         window_icon: Some(resolved_icon.to_window_icon()),
+        dark_window_icon: resolved_icon.to_dark_window_icon(),
         ..Default::default()
     };
 
@@ -1500,7 +1541,9 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         theme_preference: config.theme_preference,
         app_icon: resolved_icon,
         title_icon_slot: None,
+        title_icon_dark_slot: None,
         splash_icon_slot: None,
+        splash_icon_dark_slot: None,
         splash: SplashController::with_system_motion(config.splash, Instant::now()),
         startup_handle,
         first_frame_presented: false,
