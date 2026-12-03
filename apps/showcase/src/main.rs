@@ -570,6 +570,8 @@ impl Showcase {
         // 读取外壳会与可变借用产生冲突。
         let limit = self.shell().state.effective_fps_limit();
         let composite_alpha = self.composite_alpha;
+        let perf_active = self.shell().state.show_hud
+            || self.shell().state.active_page == showcase::pages::PageId::Telemetry;
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
@@ -1694,8 +1696,6 @@ impl Showcase {
             canvas_primitive_count: 0,
         };
         // 按需联动 GPU 时间戳开关：仅当浮层 HUD 开启或处于 Telemetry 页时录制查询。
-        let perf_active = self.shell().state.show_hud
-            || self.shell().state.active_page == showcase::pages::PageId::Telemetry;
         let _ = renderer.set_timing_enabled(perf_active);
         let gpu_submit_started = Instant::now();
         if let Err(error) = renderer.render_into_swapchain(&scene, &image, width, height) {
@@ -1715,7 +1715,7 @@ impl Showcase {
         let incremental_upload = !dirty_ranges.is_empty();
         let now_ms = self.app.context().time * 1000.0;
         {
-            let st = &mut self.shell_mut().state;
+            let st = &mut self.app.state_mut().state;
             st.perf.record_frame(unbound_app::FrameTelemetryInput {
                 now_ms,
                 work_ms,
