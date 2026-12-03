@@ -13,40 +13,67 @@
 //!   WindowContentOverlay < TitleBar L1 控制钮 < 模态弹窗/菜单/Tooltip`），
 //!   内容覆盖层或模态框激活时自动屏蔽底层分屏与标签拖拽。
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
 use unbound_abi::{Dim, Edges, NodeFlags, RawNodeDesc};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{CursorKind, HitRegion, PointerButton};
+use unbound_input::{builtin_commands, CommandId, CursorKind, HitRegion, PointerButton};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::primitive::{instance, surface};
+use unbound_widgets::search_box::{
+    search_box_clear_node, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey,
+};
+use unbound_widgets::text_input::TextInputEvent;
 use unbound_widgets::{
-    build_drag_hud_layout, compute_fused_title_bar_layout, emit_drag_feedback_hud_with_text,
-    format_unnamed_nested_title, position_drag_hud_rect, workspace_overflow_item_node,
-    workspace_tab_add_node, workspace_tab_card_node, workspace_tab_close_node,
-    workspace_tab_overflow_node, ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput,
-    ChromeCollapsePhase, ChromeCollapseState, ControlState, DragFeedbackHudSpec, DragHudTokens,
-    FusedTitleBarLayout, NestedFrameMetrics, SplitPane, TextCtx, TitleBarDesc, UiWidget,
-    WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
-    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
-    DRAG_HUD_CURSOR_OFFSET, MULTI_SPLIT_GUTTER_SIZE, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
-    TITLE_BAR_HEIGHT, WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
+    build_drag_hud_layout, collect_recently_closed_entries, compute_fused_title_bar_layout,
+    emit_drag_feedback_hud_with_text, emit_inline_editable_text, format_unnamed_nested_title,
+    position_drag_hud_rect, tab_actions_flyout_action_node, tab_actions_flyout_item_node,
+    tab_actions_flyout_overlay_node, tab_actions_flyout_scroll_node,
+    tab_actions_flyout_search_node, vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node,
+    vertical_tab_workspace_menu_node, workspace_color_group_header_node,
+    workspace_overflow_item_node, workspace_tab_actions_node, workspace_tab_add_node,
+    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node, AlignX,
+    AlignY, ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
+    ChromeCollapseState, ColorSwatchDesc, ContextMenuState, ControlState, DragFeedbackHudSpec,
+    DragHudTokens, EditTrigger, FusedTitleBarLayout, InlineEditableTextDesc,
+    InlineEditableTextState, MenuDesc, MenuItem, NestedFrameMetrics, PopoverDesc, SplitPane,
+    TextCtx, TitleBarDesc, UiWidget, VerticalTabStripLayout, VerticalTabStripWidget, WidgetOutput,
+    WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
+    WorkspaceTabColorGroupTag, WorkspaceTabStripLayout, WorkspaceTabStripWidget,
+    WorkspaceTabVisualItem, WorkspaceZLayer, DRAG_HUD_CURSOR_OFFSET, MULTI_SPLIT_GUTTER_SIZE,
+    SWATCH_SIZE, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, VERTICAL_STRIP_COLLAPSED_WIDTH,
+    CrossSpaceJumpRequest, ExternalSpaceTabEntry, OpenTabFlyoutEntry, TabActionsFlyoutState,
+    TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind,
+    workspace_spaces_flyout_cancel_node, workspace_spaces_flyout_color_node,
+    workspace_spaces_flyout_delete_node, workspace_spaces_flyout_edit_node,
+    workspace_spaces_flyout_icon_node, workspace_spaces_flyout_item_node,
+    workspace_spaces_flyout_name_input_node, workspace_spaces_flyout_new_space_node,
+    workspace_spaces_flyout_new_win_node, workspace_spaces_flyout_overlay_node,
+    workspace_spaces_flyout_save_node, workspace_spaces_flyout_scroll_node,
+    WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState,
+    WorkspaceSpacesFlyoutWidget, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_HEIGHT,
+    WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH,
+    WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
 };
 use unbound_workspace::{
-    resolve_restore_plan, BatchRestoreItemPlan, CloneOutcome, CloseTabOutcome,
-    ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ContentId, DockCandidate,
-    DragSource, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, LayoutRect, LevelStep,
-    NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId,
-    SnapshotLayoutMetrics, SplitNode, SplitOrientation, TabGroupNode, TabSlot, TabSlotKind,
-    WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceLifecycleEvent,
+    resolve_restore_plan, BatchCloseScope, BatchRestoreItemPlan, CloneOutcome, ClosedEntry, CloseTabOutcome,
+    ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ColorGroupId, ContentId,
+    DockCandidate, DragSource, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode,
+    LayoutRect, LevelStep, NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext,
+    RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection, SplitNode, SplitOrientation,
+    TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, WindowId as WorkspaceWindowId,
+    OpenSpaceInNewWindowOutcome, SwitchSpaceInPlaceOutcome, WorkAreaRect, Workspace,
+    WorkspaceCommand, WorkspaceLifecycleEvent, WorkspaceSpaceError, WorkspaceSpaceIcon,
+    WorkspaceSpaceId, WorkspaceSpaceManager,
 };
 
 use crate::workspace_delegate::{
-    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext,
-    WorkspaceContentRenderContext, WorkspaceDelegate,
+    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContextMenuContext,
+    WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceMenuAction,
 };
 use crate::workspace_drag::{
     DragCancelReason, DragCoordinatorUpdate, LivePreviewRenderMode, SecondaryDockPackaging,
@@ -227,12 +254,20 @@ pub struct WorkspaceShellEventOutcome {
     pub close_window_requested: bool,
     /// 若按 `Esc` 触发了四级取消链，返回实际执行的取消步骤。
     pub esc_step: Option<EscCancelStep>,
+    /// 若在浮层点击「Manage workspaces」，标记请求打开工作空间管理面板。
+    pub manage_workspaces_requested: bool,
+    /// 若在浮层点击「Other workspaces」中的外部空间标签，携带跨空间跳转请求。
+    pub cross_space_jump: Option<CrossSpaceJumpRequest>,
+    /// 若目标命名工作空间已在其他窗口打开，返回应聚焦的窗口标识（单活防双写）。
+    pub focus_existing_window: Option<WorkspaceWindowId>,
+    /// 若在工作空间浮层请求在独立新窗口打开某空间，携带目标工作空间标识。
+    pub open_space_in_new_window: Option<WorkspaceSpaceId>,
 }
 
 impl WorkspaceShellEventOutcome {
     /// 转换为 [`EventOutcome`]：若外壳已消费该事件则停止继续向标题栏冒泡。
     #[must_use]
-    pub const fn into_event_outcome(self) -> EventOutcome {
+    pub fn into_event_outcome(self) -> EventOutcome {
         if self.handled {
             EventOutcome::stopping(self.dirty)
         } else {
@@ -258,6 +293,216 @@ struct MultiSplitGutterDrag {
     last_axis_pos: f32,
     total_extent: f32,
     baseline_weights: Vec<f64>,
+}
+
+/// 右键菜单动作路由条目（与 `MenuItem` 索引路径一一对应）。
+#[derive(Clone, Debug, PartialEq)]
+enum ShellContextAction {
+    NewTabInGroup {
+        group_id: WorkspaceNodeId,
+        after_slot_id: SlotId,
+    },
+    AddToExistingColorGroup {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+        color_group_id: ColorGroupId,
+    },
+    AddToNewColorGroup {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    RemoveFromColorGroup {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    DuplicateTab {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    MoveTabToNewWindow {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    MoveTabToGroup {
+        slot_id: SlotId,
+        target_group_id: WorkspaceNodeId,
+    },
+    TogglePinTab {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    SplitTabRight {
+        slot_id: SlotId,
+        group_id: WorkspaceNodeId,
+    },
+    SplitTabDown {
+        slot_id: SlotId,
+        group_id: WorkspaceNodeId,
+    },
+    MoveToNestedWorkbench {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    CloseTab {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    CloseOtherTabs {
+        group_id: WorkspaceNodeId,
+        anchor_slot_id: SlotId,
+    },
+    CloseTabsToRight {
+        group_id: WorkspaceNodeId,
+        anchor_slot_id: SlotId,
+    },
+    ReopenClosedTab,
+    ToggleVerticalTabs,
+    HostExtension {
+        action_id: String,
+        ctx: TabContextMenuContext,
+    },
+    OpenColorGroupEditor {
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+        anchor_key: u64,
+        anchor_pos: Vec2,
+    },
+    NewTabInColorGroup {
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+    },
+    ToggleColorGroupCollapsed {
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+    },
+    UngroupColorGroup {
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+    },
+    MoveColorGroupToNewWindow {
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+    },
+    CloseAllTabsInColorGroup {
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+    },
+}
+
+/// 右键上下文菜单的目标实体类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContextMenuTarget {
+    Tab {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    ColorGroupHeader {
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+    },
+}
+
+/// 工作区外壳当前打开的右键菜单状态。
+#[derive(Clone, Debug)]
+struct ActiveShellContextMenu {
+    state: ContextMenuState,
+    target: ContextMenuTarget,
+    anchor_key: u64,
+    anchor_pos: Vec2,
+    effective_key: Option<u64>,
+    actions: FxHashMap<Vec<usize>, ShellContextAction>,
+}
+
+/// 色彩组标题头「重命名与配色」轻量气泡状态。
+#[derive(Clone, Debug)]
+struct ColorGroupEditorState {
+    group_id: WorkspaceNodeId,
+    color_group_id: ColorGroupId,
+    anchor_key: u64,
+    anchor_pos: Vec2,
+    effective_popover_key: Option<u64>,
+    title_edit: InlineEditableTextState,
+    selected_color: TabGroupColor,
+}
+
+/// 轻量气泡内复用 `InlineEditableText` 的布局包装控件。
+#[derive(Clone, Debug)]
+struct ColorGroupInlineEditWidget {
+    desc: InlineEditableTextDesc,
+}
+
+impl UiWidget for ColorGroupInlineEditWidget {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        self.desc.rect.size
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &(),
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.desc.clone();
+        desc.rect = rect;
+        let inner = Rect::new(
+            rect.origin.x + 8.0,
+            rect.origin.y,
+            (rect.width() - 16.0).max(1.0),
+            rect.height(),
+        );
+        let display = if desc.text.is_empty() {
+            desc.placeholder.as_str()
+        } else {
+            desc.text.as_str()
+        };
+        let glyphs = text_ctx.shape_line_ellipsized(
+            display,
+            inner,
+            13.0,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        emit_inline_editable_text(node, &desc, control, &glyphs)
+    }
+}
+
+/// 将 [`TabGroupColor`] 映射到主题色板令牌，供 [`ColorSwatchDesc`] 渲染预设色盘。
+#[must_use]
+const fn tab_group_color_swatch_token(color: TabGroupColor) -> Token {
+    match color {
+        TabGroupColor::Blue => Token::ACCENT_SWATCH_0,
+        TabGroupColor::Teal => Token::ACCENT_SWATCH_4,
+        TabGroupColor::Green => Token::ACCENT_SWATCH_3,
+        TabGroupColor::Yellow => Token::ACCENT_SWATCH_5,
+        TabGroupColor::Orange => Token::WARNING,
+        TabGroupColor::Red => Token::ACCENT_SWATCH_7,
+        TabGroupColor::Purple => Token::ACCENT_SWATCH_2,
+        TabGroupColor::Pink => Token::ACCENT_SWATCH_6,
+        TabGroupColor::Gray => Token::ACCENT_SWATCH_9,
+        TabGroupColor::Custom(_) => Token::ACCENT,
+    }
+}
+
+/// 返回 [`TabGroupColor`] 预设色盘对应的英文无障碍名称。
+#[must_use]
+const fn tab_group_color_label(color: TabGroupColor) -> &'static str {
+    match color {
+        TabGroupColor::Blue => "Blue",
+        TabGroupColor::Teal => "Teal",
+        TabGroupColor::Green => "Green",
+        TabGroupColor::Yellow => "Yellow",
+        TabGroupColor::Orange => "Orange",
+        TabGroupColor::Red => "Red",
+        TabGroupColor::Purple => "Purple",
+        TabGroupColor::Pink => "Pink",
+        TabGroupColor::Gray => "Gray",
+        TabGroupColor::Custom(_) => "Custom",
+    }
 }
 
 /// 顶层 `DragFeedbackHud` 胶囊渲染包装控件（真实穿透调用 `emit_drag_feedback_hud_with_text`）。
@@ -470,6 +715,30 @@ pub struct WorkspaceWindowShell {
     rendered_depth_tokens: FxHashMap<WorkspaceNodeId, NestedFrameMetrics>,
     /// 受控 `SplitPane` 松手提交队列（线程安全轻量槽，在 `handle_event` / `render` 同步提交事务）。
     pending_split_commits: Arc<Mutex<Vec<PendingSplitCommit>>>,
+    /// 当前打开的标准标签或色彩组右键菜单状态。
+    context_menu: Option<ActiveShellContextMenu>,
+    /// 当前打开的色彩组「重命名与配色」气泡编辑状态。
+    color_group_editor: Option<ColorGroupEditorState>,
+    /// 垂直标签栏折叠态鼠标悬停临时展开浮层激活标志。
+    vertical_hover_flyout: bool,
+    /// 垂直标签栏右边缘调宽拖拽状态 `(start_x, start_width_dp)`。
+    vertical_resize_drag: Option<(f32, f32)>,
+    /// 垂直标签栏内拖拽重排/吸回时显示的水平 `2px` 插入线 Y 坐标。
+    vertical_insert_indicator_y: Option<f32>,
+    /// 本帧已渲染的垂直标签栏布局快照。
+    last_vertical_strip_layout: Option<VerticalTabStripLayout>,
+    /// 左上角「标签操作与跨空间搜索」浮层状态机。
+    tab_actions_flyout: TabActionsFlyoutState,
+    /// 外部命名工作空间的跨空间标签数据源（供「Other workspaces」检索与跳转）。
+    external_space_tabs: Vec<ExternalSpaceTabEntry>,
+    /// 最近一次渲染的左上角触发按钮锚点矩形（供 `Ctrl+Shift+A` 锚定定位）。
+    last_tab_actions_anchor_rect: Option<Rect>,
+    /// 进程级命名工作空间管理器（单活追踪与零磁盘 I/O 快照协议）。
+    space_manager: WorkspaceSpaceManager,
+    /// 左上角「命名工作空间切换与管理」浮层状态机。
+    workspace_spaces_flyout: WorkspaceSpacesFlyoutState,
+    /// 按 `SlotId` 维护的当前空间业务页轻快照。
+    content_snapshots: BTreeMap<SlotId, String>,
 }
 
 impl WorkspaceWindowShell {
@@ -477,6 +746,7 @@ impl WorkspaceWindowShell {
     #[must_use]
     pub fn new(workspace: Workspace, config: WorkspaceShellConfig) -> Self {
         let chrome_collapse = ChromeCollapseState::new(config.chrome_collapse);
+        let space_manager = WorkspaceSpaceManager::new(workspace.window_id(), &workspace);
         Self {
             workspace,
             config,
@@ -510,7 +780,66 @@ impl WorkspaceWindowShell {
             rendered_top_insets: FxHashMap::default(),
             rendered_depth_tokens: FxHashMap::default(),
             pending_split_commits: Arc::new(Mutex::new(Vec::new())),
+            context_menu: None,
+            color_group_editor: None,
+            vertical_hover_flyout: false,
+            vertical_resize_drag: None,
+            vertical_insert_indicator_y: None,
+            last_vertical_strip_layout: None,
+            tab_actions_flyout: TabActionsFlyoutState::new(),
+            external_space_tabs: Vec::new(),
+            last_tab_actions_anchor_rect: None,
+            space_manager,
+            workspace_spaces_flyout: WorkspaceSpacesFlyoutState::new(),
+            content_snapshots: BTreeMap::new(),
         }
+    }
+
+    /// 查询当前是否处于垂直标签栏模式。
+    #[must_use]
+    pub const fn is_vertical_tabs(&self) -> bool {
+        self.workspace.policy().vertical_tabs
+    }
+
+    /// 显式设置垂直标签栏模式。
+    pub fn set_vertical_tabs(&mut self, vertical: bool) {
+        self.workspace.policy_mut().vertical_tabs = vertical;
+    }
+
+    /// 查询当前是否存在打开中的右键菜单。
+    #[must_use]
+    pub const fn has_open_context_menu(&self) -> bool {
+        self.context_menu.is_some()
+    }
+
+    /// 查询当前是否存在打开中的色彩组编辑气泡。
+    #[must_use]
+    pub const fn has_open_color_group_editor(&self) -> bool {
+        self.color_group_editor.is_some()
+    }
+
+    /// 返回标签与色彩组右键菜单使用的稳定组件键。
+    #[must_use]
+    pub const fn context_menu_key(&self) -> u64 {
+        mix_key(self.config.base_key, 0x4354_584D)
+    }
+
+    /// 返回色彩组「重命名与配色」气泡浮层使用的稳定组件键。
+    #[must_use]
+    pub const fn color_group_editor_popover_key(&self) -> u64 {
+        mix_key(self.config.base_key, 0x4347_4544)
+    }
+
+    const fn color_group_editor_input_key(&self) -> u64 {
+        mix_key(self.config.base_key, 0x4347_494E)
+    }
+
+    const fn color_group_editor_swatch_key(&self, index: usize) -> u64 {
+        mix_key(self.config.base_key, 0x4347_5357 + index as u64)
+    }
+
+    const fn color_group_editor_apply_key(&self) -> u64 {
+        mix_key(self.config.base_key, 0x4347_4150)
     }
 
     /// 链式绑定外部共享的 [`WorkspaceDragCoordinator`]（用于多窗口协同拖拽）。
@@ -588,11 +917,259 @@ impl WorkspaceWindowShell {
         )
     }
 
+    /// 查询左上角「标签操作与跨空间搜索」浮层是否处于打开态。
+    #[must_use]
+    pub const fn is_tab_actions_flyout_open(&self) -> bool {
+        self.tab_actions_flyout.open
+    }
+
+    /// 打开左上角「标签操作与跨空间搜索」浮层并聚焦搜索框。
+    pub fn open_tab_actions_flyout(&mut self) {
+        self.overflow_menu_group = None;
+        self.context_menu = None;
+        self.color_group_editor = None;
+        self.tab_actions_flyout.open_and_focus();
+    }
+
+    /// 关闭左上角「标签操作与跨空间搜索」浮层。
+    pub fn close_tab_actions_flyout(&mut self) {
+        self.tab_actions_flyout.close();
+    }
+
+    /// 切换左上角「标签操作与跨空间搜索」浮层显隐。
+    pub fn toggle_tab_actions_flyout(&mut self) {
+        if self.tab_actions_flyout.open {
+            self.close_tab_actions_flyout();
+        } else {
+            self.open_tab_actions_flyout();
+        }
+    }
+
+    /// 只读访问浮层交互状态（供测试与诊断）。
+    #[must_use]
+    pub const fn tab_actions_flyout_state(&self) -> &TabActionsFlyoutState {
+        &self.tab_actions_flyout
+    }
+
+    /// 可变访问浮层交互状态（供测试驱动 IME/输入）。
+    pub fn tab_actions_flyout_state_mut(&mut self) -> &mut TabActionsFlyoutState {
+        &mut self.tab_actions_flyout
+    }
+
+    /// 设置「Other workspaces」跨空间标签数据源。
+    pub fn set_external_space_tabs(&mut self, tabs: Vec<ExternalSpaceTabEntry>) {
+        self.external_space_tabs = tabs;
+    }
+
+    /// 读取当前配置的「Other workspaces」跨空间标签数据源。
+    #[must_use]
+    pub fn external_space_tabs(&self) -> &[ExternalSpaceTabEntry] {
+        &self.external_space_tabs
+    }
+
+    /// 返回浮层 `OverlaySurface` 节点键。
+    #[must_use]
+    pub const fn tab_actions_flyout_overlay_key(&self) -> u64 {
+        tab_actions_flyout_overlay_node(self.config.base_key)
+    }
+
+    /// 获取进程级命名工作空间管理器的只读引用。
+    #[must_use]
+    pub const fn space_manager(&self) -> &WorkspaceSpaceManager {
+        &self.space_manager
+    }
+
+    /// 获取进程级命名工作空间管理器的可变引用。
+    pub fn space_manager_mut(&mut self) -> &mut WorkspaceSpaceManager {
+        &mut self.space_manager
+    }
+
+    /// 查询当前窗口正在承载的命名工作空间标识。
+    #[must_use]
+    pub fn active_space_id(&self) -> Option<WorkspaceSpaceId> {
+        self.space_manager.space_for_window(self.workspace.window_id())
+    }
+
+    /// 查询左上角「命名工作空间切换与管理」浮层是否处于打开状态。
+    #[must_use]
+    pub const fn is_workspace_spaces_flyout_open(&self) -> bool {
+        self.workspace_spaces_flyout.open
+    }
+
+    /// 打开左上角「命名工作空间切换与管理」浮层（同时收起其他互斥浮层）。
+    pub fn open_workspace_spaces_flyout(&mut self) {
+        self.tab_actions_flyout.close();
+        self.overflow_menu_group = None;
+        self.context_menu = None;
+        self.color_group_editor = None;
+        self.workspace_spaces_flyout.open();
+    }
+
+    /// 关闭左上角「命名工作空间切换与管理」浮层。
+    pub fn close_workspace_spaces_flyout(&mut self) {
+        self.workspace_spaces_flyout.close();
+    }
+
+    /// 切换左上角「命名工作空间切换与管理」浮层显隐。
+    pub fn toggle_workspace_spaces_flyout(&mut self) {
+        if self.workspace_spaces_flyout.open {
+            self.close_workspace_spaces_flyout();
+        } else {
+            self.open_workspace_spaces_flyout();
+        }
+    }
+
+    /// 获取工作空间管理浮层状态机只读引用。
+    #[must_use]
+    pub const fn workspace_spaces_flyout_state(&self) -> &WorkspaceSpacesFlyoutState {
+        &self.workspace_spaces_flyout
+    }
+
+    /// 获取工作空间管理浮层状态机可变引用。
+    pub fn workspace_spaces_flyout_state_mut(&mut self) -> &mut WorkspaceSpacesFlyoutState {
+        &mut self.workspace_spaces_flyout
+    }
+
+    /// 获取工作空间管理浮层 `OverlaySurface` 的节点键。
+    #[must_use]
+    pub const fn workspace_spaces_flyout_overlay_key(&self) -> u64 {
+        workspace_spaces_flyout_overlay_node(self.config.base_key)
+    }
+
+    /// 单窗原地热切换至目标命名工作空间（自动保存旧空间快照与隔离的 `ClosedTabHistory`）。
+    ///
+    /// 若目标空间已在另一窗口打开，返回 `Ok(Some(existing_window_id))` 以供聚焦，绝不双写。
+    pub fn switch_space_in_place(
+        &mut self,
+        target_space_id: WorkspaceSpaceId,
+    ) -> Result<Option<WorkspaceWindowId>, WorkspaceSpaceError> {
+        let outcome = self.space_manager.switch_space_in_place(
+            &self.workspace,
+            &self.closed_history,
+            self.content_snapshots.clone(),
+            target_space_id,
+        )?;
+        match outcome {
+            SwitchSpaceInPlaceOutcome::Switched {
+                workspace,
+                closed_history,
+                content_snapshots,
+                ..
+            } => {
+                self.workspace = workspace;
+                self.closed_history = closed_history;
+                self.content_snapshots = content_snapshots;
+                self.tab_drag = None;
+                self.vertical_hover_flyout = false;
+                self.vertical_resize_drag = None;
+                self.vertical_insert_indicator_y = None;
+                self.overflow_menu_group = None;
+                self.context_menu = None;
+                self.color_group_editor = None;
+                Ok(None)
+            }
+            SwitchSpaceInPlaceOutcome::FocusExistingWindow(existing_win) => Ok(Some(existing_win)),
+        }
+    }
+
+    /// 在独立新窗口打开目标命名工作空间（若已打开则返回 `FocusExistingWindow`）。
+    pub fn open_space_in_new_window(
+        &mut self,
+        target_space_id: WorkspaceSpaceId,
+        new_window_id: WorkspaceWindowId,
+    ) -> Result<OpenSpaceInNewWindowOutcome, WorkspaceSpaceError> {
+        self.space_manager.open_space_in_new_window(
+            target_space_id,
+            new_window_id,
+            self.workspace.policy(),
+        )
+    }
+
+    fn build_workspace_space_flyout_entries(&self) -> Vec<WorkspaceSpaceFlyoutEntry> {
+        let current_win = self.workspace.window_id();
+        let active_space = self.space_manager.space_for_window(current_win);
+        self.space_manager
+            .spaces()
+            .iter()
+            .map(|space| {
+                let is_active = active_space == Some(space.id);
+                let tab_count = if is_active {
+                    self.workspace.total_leaf_tab_count()
+                } else {
+                    space.tab_count()
+                };
+                let open_in_other = self
+                    .space_manager
+                    .active_window_for_space(space.id)
+                    .is_some_and(|win| win != current_win);
+                WorkspaceSpaceFlyoutEntry {
+                    id: space.id,
+                    name: space.name.clone(),
+                    icon: space.icon,
+                    accent_color: space.accent_color,
+                    tab_count,
+                    is_default: space.is_default,
+                    is_active_in_current_window: is_active,
+                    open_in_other_window: open_in_other,
+                }
+            })
+            .collect()
+    }
+
+    fn commit_workspace_spaces_flyout_edit(&mut self) -> bool {
+        let Some(mode) = self.workspace_spaces_flyout.edit_mode else {
+            return false;
+        };
+        let raw_name = self.workspace_spaces_flyout.name_input.display_text().trim().to_owned();
+        if raw_name.is_empty() {
+            return false;
+        }
+        let icon = self.workspace_spaces_flyout.draft_icon;
+        let color = self.workspace_spaces_flyout.draft_color;
+        match mode {
+            WorkspaceSpaceEditMode::Creating => {
+                let next_cid = ContentId::new(90_000 + self.space_manager.spaces().len() as u64);
+                if self
+                    .space_manager
+                    .create_space_with_default_tab(
+                        raw_name,
+                        icon,
+                        color,
+                        next_cid,
+                        self.workspace.policy(),
+                    )
+                    .is_ok()
+                {
+                    self.workspace_spaces_flyout.edit_mode = None;
+                    return true;
+                }
+            }
+            WorkspaceSpaceEditMode::Editing(space_id) => {
+                let ok_name = self.space_manager.rename_space(space_id, raw_name).is_ok();
+                let ok_color = self.space_manager.recolor_space(space_id, color).is_ok();
+                let ok_icon = self.space_manager.set_space_icon(space_id, icon).is_ok();
+                if ok_name && ok_color && ok_icon {
+                    self.workspace_spaces_flyout.edit_mode = None;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// 从内置 [`ClosedTabHistory`] 弹出最新关闭条目并还原到当前工作区（对应 `Ctrl+Shift+T`）。
     pub fn reopen_last_closed<D: WorkspaceDelegate>(&mut self, delegate: &mut D) -> bool {
         let Some(entry) = self.closed_history.pop_latest() else {
             return false;
         };
+        self.restore_closed_entry(entry, delegate)
+    }
+
+    fn restore_closed_entry<D: WorkspaceDelegate>(
+        &mut self,
+        entry: ClosedEntry,
+        delegate: &mut D,
+    ) -> bool {
         let monitors = [WorkAreaRect::new(
             0,
             0,
@@ -870,6 +1447,7 @@ impl WorkspaceWindowShell {
                                 kind: TabSlotKind::Nested(Box::new(other)),
                                 pinned: slot.pinned,
                                 custom_title: slot.custom_title,
+                                color_group_id: None,
                             }],
                         },
                         other => vec![TabSlot {
@@ -877,6 +1455,7 @@ impl WorkspaceWindowShell {
                             kind: other,
                             pinned: slot.pinned,
                             custom_title: slot.custom_title,
+                            color_group_id: None,
                         }],
                     }
                 }
@@ -1083,6 +1662,7 @@ impl WorkspaceWindowShell {
                 right_controls_reserve_dp,
                 tab_min_width_dp: self.config.min_tab_width,
                 tab_max_width_dp: self.config.max_tab_width,
+                vertical_strip_width_dp: self.workspace.policy().effective_vertical_strip_width_dp(),
             },
         )
     }
@@ -1133,6 +1713,51 @@ impl WorkspaceWindowShell {
     #[must_use]
     pub fn last_fused_layout(&self) -> Option<&FusedTitleBarLayout> {
         self.last_fused_layout.as_ref()
+    }
+
+    /// 获取最近一帧窗口级垂直标签栏布局快照。
+    #[must_use]
+    pub fn last_vertical_strip_layout(&self) -> Option<&VerticalTabStripLayout> {
+        self.last_vertical_strip_layout.as_ref()
+    }
+
+    /// 当前是否处于折叠垂直栏悬停浮层展开态。
+    #[must_use]
+    pub const fn is_vertical_hover_flyout_open(&self) -> bool {
+        self.vertical_hover_flyout
+    }
+
+    /// 一键切换垂直/水平标签栏布局。
+    pub fn toggle_vertical_tabs(&mut self) -> bool {
+        self.vertical_hover_flyout = false;
+        self.vertical_resize_drag = None;
+        self.workspace.toggle_vertical_tabs()
+    }
+
+    /// 切换垂直标签栏固定展开/折叠窄条状态。
+    pub fn toggle_vertical_strip_pinned(&mut self) -> bool {
+        self.vertical_hover_flyout = false;
+        self.workspace.toggle_vertical_strip_pinned()
+    }
+
+    /// 分发并执行标准 [`WorkspaceCommand`]（当前优先覆盖垂直标签栏与固定态切换）。
+    pub fn execute_command<D: WorkspaceDelegate>(
+        &mut self,
+        command: &WorkspaceCommand,
+        delegate: &mut D,
+    ) -> bool {
+        match command {
+            WorkspaceCommand::ToggleVerticalTabs => {
+                self.toggle_vertical_tabs();
+                true
+            }
+            WorkspaceCommand::ToggleVerticalStripPinned => {
+                self.toggle_vertical_strip_pinned();
+                true
+            }
+            WorkspaceCommand::RestoreLastClosed => self.reopen_last_closed(delegate),
+            _ => false,
+        }
     }
 
     /// 查询上一帧级联传递给指定标签组的 `top_inset`（dp）。
@@ -1274,6 +1899,42 @@ impl WorkspaceWindowShell {
                 self.last_pointer_pos = Some(*pos);
                 self.hovered_close_slot = hovered.and_then(|node| self.resolve_close_node(node));
 
+                if let Some((start_x, start_w)) = self.vertical_resize_drag {
+                    let delta_x = pos.x - start_x;
+                    self.workspace
+                        .set_vertical_strip_width_dp(start_w + delta_x);
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+                if self.workspace.policy().vertical_tabs
+                    && !self.workspace.policy().vertical_strip_pinned
+                {
+                    let collapsed_w = VERTICAL_STRIP_COLLAPSED_WIDTH;
+                    let flyout_w = self.workspace.policy().clamped_vertical_strip_width_dp();
+                    let top_y = if self.is_shell_fused() {
+                        0.0
+                    } else {
+                        self.config.split_title_bar_height
+                    };
+                    let hit_w = if self.vertical_hover_flyout {
+                        flyout_w
+                    } else {
+                        collapsed_w
+                    };
+                    let in_zone = pos.x >= 0.0
+                        && pos.x <= hit_w
+                        && pos.y >= top_y
+                        && pos.y <= self.last_viewport.height();
+                    if in_zone != self.vertical_hover_flyout {
+                        self.vertical_hover_flyout = in_zone;
+                        outcome.dirty |= DirtyFlags::PAINT;
+                    }
+                } else if self.vertical_hover_flyout {
+                    self.vertical_hover_flyout = false;
+                    outcome.dirty |= DirtyFlags::PAINT;
+                }
+
                 if self.handle_multi_split_gutter_move(*pos) {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -1292,6 +1953,8 @@ impl WorkspaceWindowShell {
                 }
             }
             AppEvent::PointerDown {
+                pos,
+                target,
                 button: PointerButton::Right,
                 ..
             } => {
@@ -1300,6 +1963,45 @@ impl WorkspaceWindowShell {
                     || self.multi_split_gutter_drag.is_some()
                 {
                     self.cancel_shell_drag(DragCancelReason::RightButtonCancel);
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+                if !self.is_underlying_interaction_blocked() {
+                    if let Some(hit_node) = *target {
+                        if self.open_context_menu_for_node(hit_node, *pos, delegate) {
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                    }
+                }
+            }
+            AppEvent::ContextMenu { node, pos } => {
+                if !self.is_underlying_interaction_blocked() {
+                    let already_open_for_node = self
+                        .context_menu
+                        .as_ref()
+                        .is_some_and(|cm| cm.anchor_key == *node);
+                    if !already_open_for_node
+                        && self.open_context_menu_for_node(*node, *pos, delegate)
+                    {
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
+            }
+            AppEvent::ContextMenuAction { menu, path } => {
+                let matches_menu = self.context_menu.as_ref().is_some_and(|cm| {
+                    *menu == self.context_menu_key() || cm.effective_key == Some(*menu)
+                });
+                if matches_menu {
+                    if let Some(cm) = self.context_menu.take() {
+                        if let Some(action) = cm.actions.get(path).cloned() {
+                            self.execute_context_action(action, delegate, &mut outcome);
+                        }
+                    }
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     return outcome;
@@ -1365,6 +2067,21 @@ impl WorkspaceWindowShell {
                     }
                 }
 
+                // 命中垂直标签栏右边缘调宽手柄（160..=360dp）。
+                if self.workspace.policy().vertical_tabs
+                    && self.workspace.policy().vertical_strip_pinned
+                {
+                    let v_group_key = self.group_node_key(self.workspace.focused_group_id());
+                    if hit_node == vertical_tab_resize_edge_node(v_group_key) {
+                        self.vertical_resize_drag = Some((
+                            pos.x,
+                            self.workspace.policy().clamped_vertical_strip_width_dp(),
+                        ));
+                        outcome.handled = true;
+                        return outcome;
+                    }
+                }
+
                 // 命中 `×` 关闭钮：明确禁止 Tab 起拖，等待 Click 触发关闭。
                 if let Some((group_id, slot_id)) = self.resolve_close_node(hit_node) {
                     self.hovered_close_slot = Some((group_id, slot_id));
@@ -1391,12 +2108,196 @@ impl WorkspaceWindowShell {
                 button: PointerButton::Left,
                 ..
             } => {
-                if self.finish_multi_split_gutter_drag() || self.commit_shell_tab_drag(delegate) {
+                let resize_done = self.vertical_resize_drag.take().is_some();
+                if resize_done
+                    || self.finish_multi_split_gutter_drag()
+                    || self.commit_shell_tab_drag(delegate)
+                {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
             }
             AppEvent::Click { node, .. } => {
+                // 优先处理 L5 色彩组「重命名与配色」气泡交互。
+                if let Some(editor) = self.color_group_editor.as_mut() {
+                    let apply_key = mix_key(self.config.base_key, 0x4347_4150);
+                    let input_key = mix_key(self.config.base_key, 0x4347_494E);
+                    if *node == apply_key {
+                        let group_id = editor.group_id;
+                        let cg_id = editor.color_group_id;
+                        let _ = editor.title_edit.commit();
+                        let new_title = editor.title_edit.value().to_owned();
+                        self.color_group_editor = None;
+                        let _ = self.workspace.rename_color_group(group_id, cg_id, new_title);
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    if *node == input_key {
+                        let _ = editor.title_edit.begin_edit();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    for (idx, preset) in TabGroupColor::presets().into_iter().enumerate() {
+                        let swatch_key = mix_key(self.config.base_key, 0x4347_5357 + idx as u64);
+                        if *node == swatch_key {
+                            editor.selected_color = preset;
+                            let group_id = editor.group_id;
+                            let cg_id = editor.color_group_id;
+                            let _ = self.workspace.recolor_color_group(group_id, cg_id, preset);
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                    }
+                }
+
+                // 优先处理左上角「标签操作与跨空间搜索」浮层点击。
+                if self.tab_actions_flyout.open {
+                    let flyout_base = self.config.base_key;
+                    if *node == tab_actions_flyout_action_node(flyout_base, TabActionsTopAction::ToggleVerticalTabs) {
+                        self.toggle_vertical_tabs();
+                        self.close_tab_actions_flyout();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    if *node == tab_actions_flyout_action_node(flyout_base, TabActionsTopAction::OrganizeTabs) {
+                        if delegate.can_organize_tabs() {
+                            let gid = self.workspace.focused_group_id();
+                            let _ = delegate.organize_tabs(gid, &mut self.workspace);
+                        }
+                        self.close_tab_actions_flyout();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    if *node == tab_actions_flyout_action_node(flyout_base, TabActionsTopAction::ManageWorkspaces) {
+                        self.close_tab_actions_flyout();
+                        self.open_workspace_spaces_flyout();
+                        outcome.manage_workspaces_requested = true;
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    let search_node = tab_actions_flyout_search_node(flyout_base);
+                    if *node == search_box_clear_node(search_node) {
+                        self.tab_actions_flyout.reduce_search(
+                            Rect::new(0.0, 0.0, 280.0, TAB_ACTIONS_SEARCH_HEIGHT),
+                            &SearchBoxEvent::ClickClear,
+                        );
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    if *node == search_node {
+                        self.tab_actions_flyout.search.focused = true;
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    let rows = self.build_tab_flyout_rows(delegate);
+                    for (idx, row) in rows.iter().enumerate() {
+                        if *node == tab_actions_flyout_item_node(flyout_base, idx) && row.is_interactive() {
+                            self.activate_tab_flyout_row(row, delegate, &mut outcome);
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                    }
+                }
+
+                // 优先处理左上角「命名工作空间切换与管理」浮层点击。
+                if self.workspace_spaces_flyout.open {
+                    let flyout_base = self.config.base_key;
+                    if *node == workspace_spaces_flyout_new_space_node(flyout_base) {
+                        let next_num = self.space_manager.spaces().len() + 1;
+                        self.workspace_spaces_flyout
+                            .begin_create(format!("Workspace {next_num}"));
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    if *node == workspace_spaces_flyout_cancel_node(flyout_base) {
+                        self.workspace_spaces_flyout.cancel_edit();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    if *node == workspace_spaces_flyout_save_node(flyout_base) {
+                        let _ = self.commit_workspace_spaces_flyout_edit();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    if *node == workspace_spaces_flyout_name_input_node(flyout_base) {
+                        let _ = self.workspace_spaces_flyout.name_input.begin_edit();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    for (idx, icon) in WorkspaceSpaceIcon::presets().iter().enumerate() {
+                        if *node == workspace_spaces_flyout_icon_node(flyout_base, idx) {
+                            self.workspace_spaces_flyout.draft_icon = *icon;
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                    }
+                    for (idx, preset) in TabGroupColor::presets().iter().enumerate() {
+                        if *node == workspace_spaces_flyout_color_node(flyout_base, idx) {
+                            self.workspace_spaces_flyout.draft_color = *preset;
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                    }
+                    let entries = self.build_workspace_space_flyout_entries();
+                    for entry in &entries {
+                        if *node == workspace_spaces_flyout_item_node(flyout_base, entry.id.raw()) {
+                            if let Ok(Some(existing_win)) = self.switch_space_in_place(entry.id) {
+                                outcome.focus_existing_window = Some(existing_win);
+                            }
+                            self.close_workspace_spaces_flyout();
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                        if *node == workspace_spaces_flyout_new_win_node(flyout_base, entry.id.raw()) {
+                            if let Some(existing_win) =
+                                self.space_manager.active_window_for_space(entry.id)
+                            {
+                                outcome.focus_existing_window = Some(existing_win);
+                            } else {
+                                outcome.open_space_in_new_window = Some(entry.id);
+                            }
+                            self.close_workspace_spaces_flyout();
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                        if *node == workspace_spaces_flyout_edit_node(flyout_base, entry.id.raw()) {
+                            self.workspace_spaces_flyout.begin_edit(entry);
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                        if *node == workspace_spaces_flyout_delete_node(flyout_base, entry.id.raw())
+                            && !entry.is_default
+                        {
+                            if entry.is_active_in_current_window {
+                                let default_id = self.space_manager.default_space_id();
+                                let _ = self.switch_space_in_place(default_id);
+                            }
+                            let _ = self.space_manager.delete_space(entry.id);
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                    }
+                }
+
                 // 优先处理 L5 溢出下拉清单条目点击。
                 if let Some((group_id, slot_id)) = self.resolve_overflow_item_node(*node) {
                     if self.workspace.activate_tab(group_id, slot_id).is_ok() {
@@ -1413,6 +2314,39 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
+                // 点击垂直标签栏左上角触发按钮：打开/关闭标签操作与跨空间搜索浮层。
+                if self.workspace.policy().vertical_tabs {
+                    let v_group_key = self.group_node_key(self.workspace.focused_group_id());
+                    if *node == vertical_tab_workspace_menu_node(v_group_key) {
+                        self.toggle_tab_actions_flyout();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
+
+                // 点击水平融合标签栏左上角触发按钮：打开/关闭标签操作与跨空间搜索浮层。
+                if !self.workspace.policy().vertical_tabs && self.is_shell_fused() {
+                    let root_group_key = self.group_node_key(self.workspace.root().id());
+                    if *node == workspace_tab_actions_node(root_group_key) {
+                        self.toggle_tab_actions_flyout();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
+
+                // 点击垂直标签栏固定/折叠切换钮。
+                if self.workspace.policy().vertical_tabs {
+                    let v_group_key = self.group_node_key(self.workspace.focused_group_id());
+                    if *node == vertical_tab_pin_toggle_node(v_group_key) {
+                        self.toggle_vertical_strip_pinned();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
+
                 // 点击右侧溢出下拉清单触发钮：展开/收起清单。
                 if let Some(group_id) = self.resolve_overflow_button_node(*node) {
                     self.overflow_menu_group = if self.overflow_menu_group == Some(group_id) {
@@ -1422,6 +2356,19 @@ impl WorkspaceWindowShell {
                     };
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+
+                // 点击标签色彩组胶囊头：切换组折叠态（允许折叠包含激活标签的组）。
+                if let Some((group_id, cg_id)) = self.resolve_color_group_header_node(*node) {
+                    if self
+                        .workspace
+                        .toggle_color_group_collapsed(group_id, cg_id)
+                        .is_ok()
+                    {
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    }
+                    outcome.handled = true;
                     return outcome;
                 }
 
@@ -1438,52 +2385,7 @@ impl WorkspaceWindowShell {
 
                 // 点击 `×` 关闭钮：经 `before_close` -> `close_tab` -> `ClosedTabHistory` -> `on_lifecycle_event` 闭环。
                 if let Some((group_id, slot_id)) = self.resolve_close_node(*node) {
-                    let will_replace = self
-                        .workspace
-                        .policy()
-                        .last_tab_policy(self.workspace.is_main_window())
-                        == LastTabPolicy::ReplaceWithDefault
-                        && self.workspace.total_leaf_tab_count() <= 1;
-                    let mut precreated_default = if will_replace {
-                        delegate.create_default_content()
-                    } else {
-                        None
-                    };
-                    let mut fallback_seed = self.fallback_content_seed;
-                    let close_result = {
-                        let mut hook = DelegateCloseHook::new(delegate);
-                        self.workspace.close_tab(group_id, slot_id, &mut hook, || {
-                            if let Some(cid) = precreated_default.take() {
-                                cid
-                            } else {
-                                fallback_seed = fallback_seed.saturating_add(1);
-                                ContentId::new(fallback_seed)
-                            }
-                        })
-                    };
-                    self.fallback_content_seed = fallback_seed;
-                    if let Ok(close_outcome) = close_result {
-                        match close_outcome {
-                            CloseTabOutcome::Closed { events, .. }
-                            | CloseTabOutcome::ReplacedWithDefault { events, .. } => {
-                                self.record_closed_events_to_history(&events, delegate);
-                                for ev in &events {
-                                    delegate.on_lifecycle_event(ev);
-                                }
-                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                            }
-                            CloseTabOutcome::CloseWindowRequested { events, .. } => {
-                                self.record_closed_events_to_history(&events, delegate);
-                                for ev in &events {
-                                    delegate.on_lifecycle_event(ev);
-                                }
-                                outcome.close_window_requested = true;
-                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                            }
-                            CloseTabOutcome::Cancelled { .. }
-                            | CloseTabOutcome::PreventedLastTab { .. } => {}
-                        }
-                    }
+                    self.close_tab_internal(group_id, slot_id, delegate, &mut outcome);
                     outcome.handled = true;
                     return outcome;
                 }
@@ -1497,7 +2399,49 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
             }
+            AppEvent::ScrollChanged { target, offset } => {
+                if self.workspace_spaces_flyout.open
+                    && *target == workspace_spaces_flyout_scroll_node(self.config.base_key)
+                {
+                    self.workspace_spaces_flyout.scroll_y = offset.y.max(0.0);
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::PAINT;
+                    return outcome;
+                }
+                if self.tab_actions_flyout.open
+                    && *target == tab_actions_flyout_scroll_node(self.config.base_key)
+                {
+                    self.tab_actions_flyout.scroll_y = offset.y.max(0.0);
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::PAINT;
+                    return outcome;
+                }
+            }
+            AppEvent::Command { id, .. } => {
+                if id.as_str() == builtin_commands::TAB_SEARCH
+                    && !self.is_underlying_interaction_blocked()
+                {
+                    self.toggle_tab_actions_flyout();
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+            }
             AppEvent::Wheel { pos, delta, .. } => {
+                if self.workspace_spaces_flyout.open {
+                    self.workspace_spaces_flyout.scroll_y =
+                        (self.workspace_spaces_flyout.scroll_y - delta.y * 32.0).max(0.0);
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::PAINT;
+                    return outcome;
+                }
+                if self.tab_actions_flyout.open {
+                    self.tab_actions_flyout.scroll_y =
+                        (self.tab_actions_flyout.scroll_y - delta.y * 32.0).max(0.0);
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::PAINT;
+                    return outcome;
+                }
                 if self.is_underlying_interaction_blocked() {
                     return outcome;
                 }
@@ -1535,7 +2479,7 @@ impl WorkspaceWindowShell {
                                 self.config.min_tab_width,
                                 self.config.max_tab_width,
                                 self.config.allow_add_tab,
-                                0.0,
+                                WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH,
                                 self.config.caption_buttons.total_width(),
                             )
                             .tab_strip
@@ -1572,12 +2516,153 @@ impl WorkspaceWindowShell {
                 let mods_changed = next_mods != self.current_modifiers;
                 self.current_modifiers = next_mods;
 
+                if *pressed && self.workspace_spaces_flyout.open {
+                    if self.workspace_spaces_flyout.edit_mode.is_some() {
+                        match key {
+                            AppKey::Escape => {
+                                self.workspace_spaces_flyout.cancel_edit();
+                                outcome.handled = true;
+                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                                return outcome;
+                            }
+                            AppKey::Enter => {
+                                let _ = self.commit_workspace_spaces_flyout_edit();
+                                outcome.handled = true;
+                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                                return outcome;
+                            }
+                            AppKey::Backspace => {
+                                self.workspace_spaces_flyout.name_input.draft_mut().backspace();
+                                outcome.handled = true;
+                                outcome.dirty |= DirtyFlags::PAINT;
+                                return outcome;
+                            }
+                            _ => {}
+                        }
+                    } else if matches!(key, AppKey::Escape) {
+                        self.close_workspace_spaces_flyout();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
+                if *pressed && matches!(key, AppKey::Escape) && self.tab_actions_flyout.open {
+                    if let Some(stage) = self.tab_actions_flyout.handle_escape() {
+                        if stage == SearchBoxEscapeStage::Blurred {
+                            outcome.esc_step = Some(EscCancelStep::CloseTopPopup);
+                        }
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
+
+                if *pressed && self.tab_actions_flyout.open {
+                    let search_rect = Rect::new(0.0, 0.0, 280.0, TAB_ACTIONS_SEARCH_HEIGHT);
+                    match key {
+                        AppKey::Down => {
+                            let rows = self.build_tab_flyout_rows(delegate);
+                            self.tab_actions_flyout.move_highlight(&rows, 1);
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                        AppKey::Up => {
+                            let rows = self.build_tab_flyout_rows(delegate);
+                            self.tab_actions_flyout.move_highlight(&rows, -1);
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                        AppKey::Enter if !self.tab_actions_flyout.search.is_composing() => {
+                            let rows = self.build_tab_flyout_rows(delegate);
+                            if let Some(idx) = self.tab_actions_flyout.effective_highlighted_row(&rows) {
+                                if let Some(row) = rows.get(idx) {
+                                    self.activate_tab_flyout_row(row, delegate, &mut outcome);
+                                }
+                            }
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                        AppKey::Backspace => {
+                            self.tab_actions_flyout.reduce_search(
+                                search_rect,
+                                &SearchBoxEvent::Text(TextInputEvent::Backspace),
+                            );
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                        AppKey::Delete => {
+                            self.tab_actions_flyout.reduce_search(
+                                search_rect,
+                                &SearchBoxEvent::Text(TextInputEvent::Delete),
+                            );
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                        AppKey::Left => {
+                            self.tab_actions_flyout.reduce_search(
+                                search_rect,
+                                &SearchBoxEvent::Text(TextInputEvent::MoveLeft {
+                                    extend: modifiers.shift,
+                                }),
+                            );
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                        AppKey::Right => {
+                            self.tab_actions_flyout.reduce_search(
+                                search_rect,
+                                &SearchBoxEvent::Text(TextInputEvent::MoveRight {
+                                    extend: modifiers.shift,
+                                }),
+                            );
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                        AppKey::Character('a' | 'A') if modifiers.ctrl && !modifiers.shift => {
+                            self.tab_actions_flyout.reduce_search(
+                                search_rect,
+                                &SearchBoxEvent::Text(TextInputEvent::SelectAll),
+                            );
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                        _ => {}
+                    }
+                }
+
+                // Ctrl+Shift+A：唤起/切换左上角「标签操作与跨空间搜索」浮层。
+                if *pressed
+                    && modifiers.ctrl
+                    && modifiers.shift
+                    && !modifiers.alt
+                    && matches!(key, AppKey::Character('a' | 'A'))
+                    && !self.is_underlying_interaction_blocked()
+                {
+                    self.toggle_tab_actions_flyout();
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+
                 if *pressed && matches!(key, AppKey::Escape) {
                     let esc_ctx = EscCancelContext {
                         has_active_drag: self.tab_drag.is_some()
                             || self.docking_overlay_active
                             || self.multi_split_gutter_drag.is_some(),
-                        has_open_popup: self.overflow_menu_group.is_some() || self.modal_active,
+                        has_open_popup: self.tab_actions_flyout.open
+                            || self.workspace_spaces_flyout.open
+                            || self.overflow_menu_group.is_some()
+                            || self.context_menu.is_some()
+                            || self.color_group_editor.is_some()
+                            || self.modal_active,
                         has_window_overlay: self.window_content_overlay_active,
                         has_pane_zoom: self.workspace.zoomed_group_id().is_some(),
                     };
@@ -1588,6 +2673,10 @@ impl WorkspaceWindowShell {
                             }
                             EscCancelStep::CloseTopPopup => {
                                 self.overflow_menu_group = None;
+                                self.context_menu = None;
+                                if let Some(mut editor) = self.color_group_editor.take() {
+                                    let _ = editor.title_edit.cancel();
+                                }
                                 self.modal_active = false;
                             }
                             EscCancelStep::DismissWindowOverlay => {
@@ -1604,6 +2693,50 @@ impl WorkspaceWindowShell {
                     }
                 }
 
+                // 色彩组「重命名与配色」气泡键盘编辑处理（Enter 提交、Backspace/Delete 删除、Ctrl+A 全选）。
+                if *pressed {
+                    if let Some(editor) = self.color_group_editor.as_mut() {
+                        if editor.title_edit.is_editing() {
+                            match key {
+                                AppKey::Enter => {
+                                    let group_id = editor.group_id;
+                                    let cg_id = editor.color_group_id;
+                                    let _ = editor.title_edit.commit();
+                                    let new_title = editor.title_edit.value().to_owned();
+                                    self.color_group_editor = None;
+                                    let _ = self.workspace.rename_color_group(
+                                        group_id,
+                                        cg_id,
+                                        new_title,
+                                    );
+                                    outcome.handled = true;
+                                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                                    return outcome;
+                                }
+                                AppKey::Backspace => {
+                                    editor.title_edit.draft_mut().backspace();
+                                    outcome.handled = true;
+                                    outcome.dirty |= DirtyFlags::PAINT;
+                                    return outcome;
+                                }
+                                AppKey::Delete => {
+                                    editor.title_edit.draft_mut().delete_forward();
+                                    outcome.handled = true;
+                                    outcome.dirty |= DirtyFlags::PAINT;
+                                    return outcome;
+                                }
+                                AppKey::Character('a' | 'A') if modifiers.ctrl => {
+                                    editor.title_edit.draft_mut().select_all();
+                                    outcome.handled = true;
+                                    outcome.dirty |= DirtyFlags::PAINT;
+                                    return outcome;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+
                 // Ctrl+Shift+T：从内置 ClosedTabHistory 还原最新关闭的标签或嵌套工作台。
                 if *pressed
                     && modifiers.ctrl
@@ -1612,6 +2745,19 @@ impl WorkspaceWindowShell {
                     && !self.is_underlying_interaction_blocked()
                     && self.reopen_last_closed(delegate)
                 {
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+
+                // Ctrl+Shift+,：切换水平/垂直标签栏布局偏好。
+                if *pressed
+                    && modifiers.ctrl
+                    && modifiers.shift
+                    && matches!(key, AppKey::Character(',' | '<'))
+                    && !self.is_underlying_interaction_blocked()
+                {
+                    self.toggle_vertical_tabs();
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     return outcome;
@@ -1663,13 +2809,113 @@ impl WorkspaceWindowShell {
                     }
                 }
             }
+            AppEvent::Ime { update } => {
+                if self.tab_actions_flyout.open {
+                    let search_rect = Rect::new(0.0, 0.0, 280.0, TAB_ACTIONS_SEARCH_HEIGHT);
+                    let ev = if update.cancelled {
+                        TextInputEvent::ImeCancel
+                    } else if let Some(commit) = &update.commit {
+                        TextInputEvent::ImeCommit {
+                            text: commit.clone(),
+                        }
+                    } else if !update.preedit.is_empty() {
+                        TextInputEvent::ImePreedit {
+                            text: update.preedit.clone(),
+                            cursor: update.cursor_range.map(|(s, _)| s),
+                        }
+                    } else {
+                        TextInputEvent::ImeCancel
+                    };
+                    self.tab_actions_flyout
+                        .reduce_search(search_rect, &SearchBoxEvent::Text(ev));
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+            }
+            AppEvent::Text { text } => {
+                if self.workspace_spaces_flyout.open
+                    && self.workspace_spaces_flyout.edit_mode.is_some()
+                {
+                    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                    if !clean.is_empty() {
+                        self.workspace_spaces_flyout
+                            .name_input
+                            .draft_mut()
+                            .insert(&clean, 48);
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
+                if self.tab_actions_flyout.open {
+                    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                    if !clean.is_empty() {
+                        let search_rect = Rect::new(0.0, 0.0, 280.0, TAB_ACTIONS_SEARCH_HEIGHT);
+                        self.tab_actions_flyout.reduce_search(
+                            search_rect,
+                            &SearchBoxEvent::Text(TextInputEvent::Insert(clean)),
+                        );
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
+                if let Some(editor) = self.color_group_editor.as_mut() {
+                    if editor.title_edit.is_editing() {
+                        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                        if !clean.is_empty() {
+                            editor.title_edit.draft_mut().insert(&clean, 64);
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::PAINT;
+                        }
+                    }
+                }
+            }
             AppEvent::OverlayDismissed { node } => {
+                if self.workspace_spaces_flyout.open
+                    && *node == self.workspace_spaces_flyout_overlay_key()
+                {
+                    self.close_workspace_spaces_flyout();
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }
+                if self.tab_actions_flyout.open
+                    && *node == self.tab_actions_flyout_overlay_key()
+                {
+                    self.close_tab_actions_flyout();
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }
                 if let Some(group_id) = self.overflow_menu_group {
                     if self.overflow_popup_node_key(group_id) == *node {
                         self.overflow_menu_group = None;
                         outcome.handled = true;
                         outcome.dirty |= DirtyFlags::PAINT;
                     }
+                }
+                if self.context_menu.as_ref().is_some_and(|cm| {
+                    *node == self.context_menu_key() || cm.effective_key == Some(*node)
+                }) {
+                    self.context_menu = None;
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::PAINT;
+                }
+                if self.color_group_editor.as_ref().is_some_and(|ed| {
+                    *node == self.color_group_editor_popover_key()
+                        || ed.effective_popover_key == Some(*node)
+                }) {
+                    if let Some(mut editor) = self.color_group_editor.take() {
+                        let _ = editor.title_edit.commit();
+                        let new_title = editor.title_edit.value().to_owned();
+                        let _ = self.workspace.rename_color_group(
+                            editor.group_id,
+                            editor.color_group_id,
+                            new_title,
+                        );
+                    }
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
             }
             _ => {}
@@ -1702,6 +2948,7 @@ impl WorkspaceWindowShell {
         self.rendered_top_insets.clear();
         self.rendered_depth_tokens.clear();
         self.last_fused_layout = None;
+        self.last_vertical_strip_layout = None;
 
         // 同步强制展开不变量（分屏 / 拖拽停靠期）。
         if self.is_split()
@@ -1785,7 +3032,244 @@ impl WorkspaceWindowShell {
             self.workspace.zoomed_group_id()
         };
 
+        let vertical_tabs = self.workspace.policy().vertical_tabs;
+        let v_strip_w = if vertical_tabs {
+            self.workspace.policy().effective_vertical_strip_width_dp()
+        } else {
+            0.0
+        };
+        let v_pinned = self.workspace.policy().vertical_strip_pinned;
+        let v_focused_group_id = self.workspace.focused_group_id();
+
         ui.container(shell_root_key, shell_desc, |root_ui| {
+            if vertical_tabs {
+                if fused {
+                    // 单窗格垂直栏融合态：左侧全高垂直栏（左上角预留菜单/工作空间槽位），右侧顶部为拖动区 + 窗口控制钮。
+                    let mut split_row_desc = RawNodeDesc::container()
+                        .row()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::percent(100.0))
+                        .flags(NodeFlags::CLIP);
+                    split_row_desc.min_width = Dim::px(0.0);
+                    split_row_desc.min_height = Dim::px(0.0);
+
+                    root_ui.container(mix_key(shell_root_key, 0x5652_4F57), split_row_desc, |row_ui| {
+                        if let Some(v_group) = root_tree.find_group(v_focused_group_id) {
+                            let group_key = self.group_node_key(v_group.id);
+                            let strip_key = self.tab_strip_node_key(v_group.id);
+                            let items = self.build_tab_items(v_group, delegate);
+                            let scroll_y = self.tab_scroll_offset(v_group.id);
+                            let v_rect = Rect::new(0.0, 0.0, v_strip_w, viewport.height().max(1.0));
+                            self.strip_rects.insert(v_group.id, v_rect);
+                            let v_layout = VerticalTabStripLayout::compute(
+                                v_rect,
+                                &items,
+                                scroll_y,
+                                self.config.allow_add_tab,
+                                !v_pinned,
+                                true,
+                                true,
+                            );
+                            if let Some(btn_r) = v_layout.workspace_menu_button_rect {
+                                self.last_tab_actions_anchor_rect = Some(btn_r);
+                            }
+                            self.last_vertical_strip_layout = Some(v_layout);
+                            let mut v_widget = VerticalTabStripWidget::new(group_key, items);
+                            v_widget.scroll_y = scroll_y;
+                            v_widget.collapsed = !v_pinned;
+                            v_widget.is_pinned = v_pinned;
+                            v_widget.hover_flyout_open = !v_pinned && self.vertical_hover_flyout;
+                            v_widget.flyout_width = self.workspace.policy().clamped_vertical_strip_width_dp();
+                            v_widget.allow_add = self.config.allow_add_tab;
+                            v_widget.show_top_slot = true;
+                            v_widget.show_pin_toggle = true;
+                            v_widget.insert_indicator_y = self.vertical_insert_indicator_y;
+                            v_widget.interaction_blocked = blocked;
+                            let mut v_desc = RawNodeDesc::container()
+                                .width(Dim::px(v_strip_w))
+                                .height(Dim::percent(100.0))
+                                .flags(NodeFlags::CLIP);
+                            v_desc.flex_shrink = 0.0;
+                            v_desc.min_width = Dim::px(0.0);
+                            v_desc.min_height = Dim::px(0.0);
+                            row_ui.add_with_layout(strip_key, v_desc, v_widget);
+                        }
+
+                        let mut right_col_desc = RawNodeDesc::container()
+                            .column()
+                            .flex_grow(1.0)
+                            .height(Dim::percent(100.0))
+                            .flags(NodeFlags::CLIP);
+                        right_col_desc.min_width = Dim::px(0.0);
+                        right_col_desc.min_height = Dim::px(0.0);
+                        row_ui.container(mix_key(shell_root_key, 0x5652_434F), right_col_desc, |right_ui| {
+                            let right_w = (viewport.width() - v_strip_w).max(1.0);
+                            right_ui.register_title_bar_binding(
+                                TITLE_BAR_DRAG_ID,
+                                caption.minimize_id,
+                                caption.maximize_id,
+                                caption.close_id,
+                                false,
+                            );
+                            let mut bar_desc = RawNodeDesc::container()
+                                .row()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(effective_bar_h))
+                                .flags(NodeFlags::CLIP);
+                            bar_desc.flex_shrink = 0.0;
+                            bar_desc.min_width = Dim::px(0.0);
+                            bar_desc.min_height = Dim::px(0.0);
+                            right_ui.container(TITLE_BAR_DRAG_ID, bar_desc, |bar| {
+                                if effective_bar_h > 1.0 {
+                                    let caption_w = caption.total_width();
+                                    let caption_desc = RawNodeDesc::container().row().absolute().bounds(
+                                        (right_w - caption_w).max(0.0),
+                                        0.0,
+                                        caption_w,
+                                        effective_bar_h,
+                                    );
+                                    let caption_aligned = caption.height(effective_bar_h.max(24.0));
+                                    bar.container(
+                                        mix_key(TITLE_BAR_DRAG_ID, 0x4341_5054),
+                                        caption_desc,
+                                        |cap| {
+                                            cap.window_caption_buttons(
+                                                mix_key(TITLE_BAR_DRAG_ID, 0x4342_544E),
+                                                caption_aligned,
+                                            );
+                                        },
+                                    );
+                                }
+                            });
+
+                            let mut body_desc = RawNodeDesc::container()
+                                .column()
+                                .width(Dim::percent(100.0))
+                                .flex_grow(1.0)
+                                .flags(NodeFlags::CLIP);
+                            body_desc.min_width = Dim::px(0.0);
+                            body_desc.min_height = Dim::px(0.0);
+                            let body_rect = Rect::new(
+                                v_strip_w,
+                                effective_bar_h,
+                                right_w,
+                                (viewport.height() - effective_bar_h).max(1.0),
+                            );
+                            right_ui.container(mix_key(shell_root_key, 0x424F_4459), body_desc, |body_ui| {
+                                self.render_layout_node(
+                                    body_ui,
+                                    &root_tree,
+                                    body_rect,
+                                    0,
+                                    effective_bar_h,
+                                    true,
+                                    blocked,
+                                    delegate,
+                                );
+                            });
+                        });
+                    });
+                } else {
+                    // 多窗格 N 路分屏垂直栏态：顶部标准标题栏，下方左侧垂直栏展示聚焦/主窗格，其余窗格保持紧凑水平条。
+                    let active_cid = self.active_focused_content_id();
+                    let title = delegate.window_title(active_cid);
+                    let mut tb_desc = TitleBarDesc::new(title);
+                    tb_desc.height = self.config.split_title_bar_height;
+                    tb_desc.show_minimize = caption.show_minimize;
+                    tb_desc.show_maximize = caption.show_maximize;
+                    tb_desc.show_close = caption.show_close;
+                    tb_desc.minimize_id = caption.minimize_id;
+                    tb_desc.maximize_id = caption.maximize_id;
+                    tb_desc.close_id = caption.close_id;
+                    root_ui.title_bar_with(tb_desc);
+
+                    let mut split_row_desc = RawNodeDesc::container()
+                        .row()
+                        .width(Dim::percent(100.0))
+                        .flex_grow(1.0)
+                        .flags(NodeFlags::CLIP);
+                    split_row_desc.min_width = Dim::px(0.0);
+                    split_row_desc.min_height = Dim::px(0.0);
+                    let content_h = (viewport.height() - effective_bar_h).max(1.0);
+                    let right_w = (viewport.width() - v_strip_w).max(1.0);
+
+                    root_ui.container(mix_key(shell_root_key, 0x5652_4F57), split_row_desc, |row_ui| {
+                        if let Some(v_group) = root_tree.find_group(v_focused_group_id) {
+                            let group_key = self.group_node_key(v_group.id);
+                            let strip_key = self.tab_strip_node_key(v_group.id);
+                            let items = self.build_tab_items(v_group, delegate);
+                            let scroll_y = self.tab_scroll_offset(v_group.id);
+                            let v_rect = Rect::new(0.0, effective_bar_h, v_strip_w, content_h);
+                            self.strip_rects.insert(v_group.id, v_rect);
+                            self.last_vertical_strip_layout = Some(VerticalTabStripLayout::compute(
+                                v_rect,
+                                &items,
+                                scroll_y,
+                                self.config.allow_add_tab,
+                                !v_pinned,
+                                false,
+                                true,
+                            ));
+                            let mut v_widget = VerticalTabStripWidget::new(group_key, items);
+                            v_widget.scroll_y = scroll_y;
+                            v_widget.collapsed = !v_pinned;
+                            v_widget.is_pinned = v_pinned;
+                            v_widget.hover_flyout_open = !v_pinned && self.vertical_hover_flyout;
+                            v_widget.flyout_width = self.workspace.policy().clamped_vertical_strip_width_dp();
+                            v_widget.allow_add = self.config.allow_add_tab;
+                            v_widget.show_top_slot = false;
+                            v_widget.show_pin_toggle = true;
+                            v_widget.insert_indicator_y = self.vertical_insert_indicator_y;
+                            v_widget.interaction_blocked = blocked;
+                            let mut v_desc = RawNodeDesc::container()
+                                .width(Dim::px(v_strip_w))
+                                .height(Dim::percent(100.0))
+                                .flags(NodeFlags::CLIP);
+                            v_desc.flex_shrink = 0.0;
+                            v_desc.min_width = Dim::px(0.0);
+                            v_desc.min_height = Dim::px(0.0);
+                            row_ui.add_with_layout(strip_key, v_desc, v_widget);
+                        }
+
+                        let mut body_desc = RawNodeDesc::container()
+                            .column()
+                            .flex_grow(1.0)
+                            .height(Dim::percent(100.0))
+                            .flags(NodeFlags::CLIP);
+                        body_desc.min_width = Dim::px(0.0);
+                        body_desc.min_height = Dim::px(0.0);
+                        let body_rect = Rect::new(v_strip_w, effective_bar_h, right_w, content_h);
+                        row_ui.container(mix_key(shell_root_key, 0x424F_4459), body_desc, |body_ui| {
+                            if let Some(zoom_id) = zoomed_group {
+                                if let Some(group) = root_tree.find_group(zoom_id) {
+                                    let depth = root_tree.group_nesting_depth(zoom_id).unwrap_or(0);
+                                    self.render_tab_group(
+                                        body_ui,
+                                        group,
+                                        body_rect,
+                                        depth,
+                                        effective_bar_h,
+                                        depth == 0 && group.id == v_focused_group_id,
+                                        blocked,
+                                        delegate,
+                                    );
+                                    return;
+                                }
+                            }
+                            self.render_layout_node(
+                                body_ui,
+                                &root_tree,
+                                body_rect,
+                                0,
+                                effective_bar_h,
+                                false,
+                                blocked,
+                                delegate,
+                            );
+                        });
+                    });
+                }
+            } else {
             // ----------------------------------------------------------------
             // L1 + L4：顶栏（单窗格壳层融合 或 分屏标准标题栏）
             // ----------------------------------------------------------------
@@ -1803,9 +3287,15 @@ impl WorkspaceWindowShell {
                         self.config.min_tab_width,
                         self.config.max_tab_width,
                         self.config.allow_add_tab,
-                        0.0,
+                        WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH,
                         caption.total_width(),
                     );
+                    self.last_tab_actions_anchor_rect = Some(Rect::new(
+                        bar_rect.origin.x + 4.0,
+                        bar_rect.origin.y + (bar_rect.size.y - 26.0) * 0.5,
+                        26.0,
+                        26.0,
+                    ));
                     self.last_fused_layout = Some(fused_layout);
                     self.strip_rects.insert(root_group.id, bar_rect);
 
@@ -1838,6 +3328,8 @@ impl WorkspaceWindowShell {
                         strip_widget.scroll_x = scroll_x;
                         strip_widget.min_tab_width = self.config.min_tab_width;
                         strip_widget.max_tab_width = self.config.max_tab_width;
+                        strip_widget.left_reserved_width = WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH;
+                        strip_widget.show_tab_actions_button = true;
                         strip_widget.allow_add = self.config.allow_add_tab;
                         strip_widget.opacity = bar_opacity;
                         strip_widget.interaction_blocked = blocked;
@@ -1935,6 +3427,8 @@ impl WorkspaceWindowShell {
                     delegate,
                 );
             });
+
+            }
 
             // ----------------------------------------------------------------
             // L2：DockingOverlay 实时预览落点高亮边框（淡强调色 / Alt 嵌套紫色）
@@ -2059,6 +3553,157 @@ impl WorkspaceWindowShell {
                         });
                     });
                 }
+            }
+
+            // ----------------------------------------------------------------
+            // L5：标准标签与色彩组标题头右键上下文菜单（复用 ViewBuilder::context_menu）
+            // ----------------------------------------------------------------
+            if let Some(active_cm) = self.context_menu.clone() {
+                let menu_key = self.context_menu_key();
+                let effective_key = root_ui.scoped_key(menu_key);
+                if let Some((items, actions)) =
+                    self.build_context_menu_items(active_cm.target, active_cm.anchor_key, active_cm.anchor_pos, delegate)
+                {
+                    if let Some(cm) = self.context_menu.as_mut() {
+                        cm.actions = actions;
+                        cm.effective_key = Some(effective_key);
+                    }
+                    let desc = MenuDesc::context_menu(Rect::new(0.0, 0.0, 248.0, 0.0), items);
+                    root_ui.context_menu(menu_key, desc, &active_cm.state);
+                } else {
+                    self.context_menu = None;
+                }
+            }
+
+            // ----------------------------------------------------------------
+            // L5：色彩组标题头「重命名与配色」轻量气泡（InlineEditableText + ColorSwatch）
+            // ----------------------------------------------------------------
+            if let Some(editor) = self.color_group_editor.clone() {
+                let pop_key = self.color_group_editor_popover_key();
+                let effective_pop_key = root_ui.scoped_key(pop_key);
+                if let Some(ed_mut) = self.color_group_editor.as_mut() {
+                    ed_mut.effective_popover_key = Some(effective_pop_key);
+                }
+                let input_key = self.color_group_editor_input_key();
+                let apply_key = self.color_group_editor_apply_key();
+                let anchor_rect = Rect::new(editor.anchor_pos.x, editor.anchor_pos.y, 1.0, 1.0);
+                let pop_desc = PopoverDesc::new(anchor_rect, viewport, Vec2::new(288.0, 212.0));
+                root_ui.popover(pop_key, editor.anchor_key, pop_desc, |pop| {
+                    let mut col_desc = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::percent(100.0))
+                        .padding(Edges::all(12.0))
+                        .gap(10.0)
+                        .flags(NodeFlags::CLIP);
+                    col_desc.min_width = Dim::px(0.0);
+                    col_desc.min_height = Dim::px(0.0);
+                    pop.container(mix_key(pop_key, 1), col_desc, |col| {
+                        let edit_desc = InlineEditableTextDesc::from_state(
+                            Rect::new(0.0, 0.0, 264.0, 32.0),
+                            &editor.title_edit,
+                        )
+                        .with_label("Group name")
+                        .with_placeholder("Group name");
+                        let edit_node_desc = RawNodeDesc::container()
+                            .width(Dim::px(264.0))
+                            .height(Dim::px(32.0));
+                        col.add_with_layout(
+                            input_key,
+                            edit_node_desc,
+                            ColorGroupInlineEditWidget { desc: edit_desc },
+                        );
+
+                        let presets = TabGroupColor::presets();
+                        let row1_desc = RawNodeDesc::container().row().gap(6.0);
+                        col.container(mix_key(pop_key, 2), row1_desc, |row1| {
+                            for (idx, preset) in presets.iter().take(5).enumerate() {
+                                let swatch_key = self.color_group_editor_swatch_key(idx);
+                                let swatch_desc = ColorSwatchDesc::new(
+                                    Rect::new(0.0, 0.0, SWATCH_SIZE, SWATCH_SIZE),
+                                    tab_group_color_swatch_token(*preset),
+                                    tab_group_color_label(*preset),
+                                )
+                                .selected(editor.selected_color == *preset);
+                                row1.color_swatch(swatch_key, swatch_desc);
+                            }
+                        });
+
+                        let row2_desc = RawNodeDesc::container().row().gap(6.0);
+                        col.container(mix_key(pop_key, 3), row2_desc, |row2| {
+                            for (offset, preset) in presets.iter().skip(5).enumerate() {
+                                let idx = 5 + offset;
+                                let swatch_key = self.color_group_editor_swatch_key(idx);
+                                let swatch_desc = ColorSwatchDesc::new(
+                                    Rect::new(0.0, 0.0, SWATCH_SIZE, SWATCH_SIZE),
+                                    tab_group_color_swatch_token(*preset),
+                                    tab_group_color_label(*preset),
+                                )
+                                .selected(editor.selected_color == *preset);
+                                row2.color_swatch(swatch_key, swatch_desc);
+                            }
+                        });
+
+                        col.button(apply_key, ButtonDesc::new(Rect::new(0.0, 0.0, 72.0, 28.0), "Done"));
+                    });
+                });
+            }
+
+            // ----------------------------------------------------------------
+            // L5：左上角「标签操作与跨空间搜索」浮层（OverlaySurface::popover + 亚克力）
+            // ----------------------------------------------------------------
+            if self.tab_actions_flyout.open {
+                let anchor_rect = self
+                    .last_tab_actions_anchor_rect
+                    .unwrap_or_else(|| Rect::new(4.0, 4.0, 26.0, 26.0));
+                let open_tabs = self.build_open_tab_flyout_entries(delegate);
+                let recently_closed = collect_recently_closed_entries(&self.closed_history, 16);
+                let flyout_widget = TabActionsFlyoutWidget {
+                    base_key: self.config.base_key,
+                    anchor_rect,
+                    viewport,
+                    vertical_tabs,
+                    can_organize_tabs: delegate.can_organize_tabs(),
+                    state: self.tab_actions_flyout.clone(),
+                    open_tabs,
+                    recently_closed,
+                    external_space_tabs: self.external_space_tabs.clone(),
+                };
+                let flyout_desc = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(0.0, 0.0, viewport.width().max(1.0), viewport.height().max(1.0));
+                root_ui.add_with_layout(
+                    mix_key(shell_root_key, 0x5441_4657),
+                    flyout_desc,
+                    flyout_widget,
+                );
+            }
+
+            // ----------------------------------------------------------------
+            // L5：左上角「命名工作空间切换与管理」浮层（OverlaySurface::popover + 亚克力）
+            // ----------------------------------------------------------------
+            if self.workspace_spaces_flyout.open {
+                let anchor_rect = self
+                    .last_tab_actions_anchor_rect
+                    .unwrap_or_else(|| Rect::new(4.0, 4.0, 26.0, 26.0));
+                let spaces = self.build_workspace_space_flyout_entries();
+                let dark_mode = true;
+                let spaces_widget = WorkspaceSpacesFlyoutWidget {
+                    base_key: self.config.base_key,
+                    anchor_rect,
+                    viewport,
+                    dark_mode,
+                    state: self.workspace_spaces_flyout.clone(),
+                    spaces,
+                };
+                let spaces_desc = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(0.0, 0.0, viewport.width().max(1.0), viewport.height().max(1.0));
+                root_ui.add_with_layout(
+                    mix_key(shell_root_key, 0x5753_4657),
+                    spaces_desc,
+                    spaces_widget,
+                );
             }
 
             // ----------------------------------------------------------------
@@ -2364,7 +4009,11 @@ impl WorkspaceWindowShell {
     ) {
         let group_key = self.group_node_key(group.id);
         let is_focused = self.workspace.focused_group_id() == group.id;
-        let own_header_h = if fused_in_title_bar {
+        let hosted_in_vertical_strip = self.workspace.policy().vertical_tabs
+            && depth == 0
+            && self.workspace.focused_group_id() == group.id;
+        let omit_horizontal_strip = fused_in_title_bar || hosted_in_vertical_strip;
+        let own_header_h = if omit_horizontal_strip {
             0.0
         } else {
             self.config.embedded_tab_bar_height
@@ -2396,7 +4045,7 @@ impl WorkspaceWindowShell {
             );
 
             // 非融合态：发射窗格内嵌标签栏（支持 100..=240dp 钳制、横向滚动与右侧溢出清单）。
-            if !fused_in_title_bar {
+            if !omit_horizontal_strip {
                 let items = self.build_tab_items(group, delegate);
                 let scroll_x = self.tab_scroll_offset(group.id);
                 let strip_rect = Rect::new(
@@ -2516,6 +4165,15 @@ impl WorkspaceWindowShell {
             .iter()
             .map(|slot| {
                 let active = group.active_slot == Some(slot.id);
+                let color_group = slot
+                    .color_group_id
+                    .and_then(|cg_id| group.find_color_group(cg_id))
+                    .map(|cg| WorkspaceTabColorGroupTag {
+                        color_group_id: cg.id.raw(),
+                        title: cg.title.clone(),
+                        rgba: cg.color.rgba(false),
+                        collapsed: cg.collapsed,
+                    });
                 match &slot.kind {
                     TabSlotKind::Page(cid) => {
                         let meta = delegate.tab_meta(*cid);
@@ -2528,6 +4186,7 @@ impl WorkspaceWindowShell {
                             is_nested: false,
                             dirty: meta.dirty,
                             badge: meta.badge,
+                            color_group,
                         }
                     }
                     TabSlotKind::Nested(sub_tree) => {
@@ -2551,6 +4210,7 @@ impl WorkspaceWindowShell {
                             is_nested: true,
                             dirty: false,
                             badge: None,
+                            color_group,
                         }
                     }
                 }
@@ -2584,7 +4244,11 @@ impl WorkspaceWindowShell {
             is_split: self.is_split(),
             drag_docking_active: self.docking_overlay_active
                 || self.tab_drag.is_some_and(|s| s.dragging),
-            popup_open: self.overflow_menu_group.is_some(),
+            popup_open: self.tab_actions_flyout.open
+                || self.workspace_spaces_flyout.open
+                || self.overflow_menu_group.is_some()
+                || self.context_menu.is_some()
+                || self.color_group_editor.is_some(),
             pointer_pos: self.last_pointer_pos,
             full_bar_height: full_bar_h,
         };
@@ -2637,6 +4301,20 @@ impl WorkspaceWindowShell {
             let group_key = self.group_node_key(group_id);
             if workspace_tab_overflow_node(group_key) == node {
                 return Some(group_id);
+            }
+        }
+        None
+    }
+
+    fn resolve_color_group_header_node(&self, node: u64) -> Option<(WorkspaceNodeId, ColorGroupId)> {
+        for group_id in self.workspace.root().collect_group_ids() {
+            let group_key = self.group_node_key(group_id);
+            if let Some(group) = self.workspace.root().find_group(group_id) {
+                for cg in &group.color_groups {
+                    if workspace_color_group_header_node(group_key, cg.id.raw()) == node {
+                        return Some((group_id, cg.id));
+                    }
+                }
             }
         }
         None
@@ -3098,5 +4776,1955 @@ impl WorkspaceWindowShell {
                     });
             }
         }
+    }
+
+    fn open_context_menu_for_node<D: WorkspaceDelegate>(
+        &mut self,
+        hit_node: u64,
+        pos: Vec2,
+        delegate: &D,
+    ) -> bool {
+        let target = if let Some((group_id, slot_id)) = self.resolve_tab_card_node(hit_node) {
+            ContextMenuTarget::Tab { group_id, slot_id }
+        } else if let Some((group_id, cg_id)) = self.resolve_color_group_header_node(hit_node) {
+            ContextMenuTarget::ColorGroupHeader {
+                group_id,
+                color_group_id: cg_id,
+            }
+        } else {
+            return false;
+        };
+        let Some((_, actions)) = self.build_context_menu_items(target, hit_node, pos, delegate)
+        else {
+            return false;
+        };
+        self.overflow_menu_group = None;
+        self.color_group_editor = None;
+        let mut state = ContextMenuState::new();
+        state.open_at(pos, hit_node, None);
+        self.context_menu = Some(ActiveShellContextMenu {
+            state,
+            target,
+            anchor_key: hit_node,
+            anchor_pos: pos,
+            effective_key: None,
+            actions,
+        });
+        true
+    }
+
+    fn build_context_menu_items<D: WorkspaceDelegate>(
+        &self,
+        target: ContextMenuTarget,
+        anchor_key: u64,
+        anchor_pos: Vec2,
+        delegate: &D,
+    ) -> Option<(Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>)> {
+        match target {
+            ContextMenuTarget::Tab { group_id, slot_id } => {
+                self.build_tab_context_menu_items(group_id, slot_id, delegate)
+            }
+            ContextMenuTarget::ColorGroupHeader {
+                group_id,
+                color_group_id,
+            } => self.build_color_group_context_menu_items(
+                group_id,
+                color_group_id,
+                anchor_key,
+                anchor_pos,
+            ),
+        }
+    }
+
+    fn build_tab_context_menu_items<D: WorkspaceDelegate>(
+        &self,
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+        delegate: &D,
+    ) -> Option<(Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>)> {
+        let group = self.workspace.root().find_group(group_id)?;
+        let slot_idx = group.slot_index(slot_id)?;
+        let slot = &group.slots[slot_idx];
+        let content_id = match slot.kind {
+            TabSlotKind::Page(cid) => Some(cid),
+            TabSlotKind::Nested(_) => None,
+        };
+        let is_nested = matches!(slot.kind, TabSlotKind::Nested(_));
+        let can_clone = content_id.is_some_and(|cid| delegate.can_clone(cid));
+        let closable = content_id.map_or(true, |cid| delegate.tab_meta(cid).closable);
+        let has_other_closable = group
+            .slots
+            .iter()
+            .enumerate()
+            .any(|(i, s)| i != slot_idx && !s.pinned);
+        let has_right_closable = group
+            .slots
+            .iter()
+            .enumerate()
+            .any(|(i, s)| i > slot_idx && !s.pinned);
+
+        let mut items = Vec::new();
+        let mut actions = FxHashMap::default();
+
+        let push_item = |items: &mut Vec<MenuItem>,
+                         actions: &mut FxHashMap<Vec<usize>, ShellContextAction>,
+                         item: MenuItem,
+                         action: Option<ShellContextAction>| {
+            let idx = items.len();
+            items.push(item);
+            if let Some(act) = action {
+                actions.insert(vec![idx], act);
+            }
+        };
+
+        // 1. 新建标签（同组内右侧/下方）
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action("New tab"),
+            Some(ShellContextAction::NewTabInGroup {
+                group_id,
+                after_slot_id: slot_id,
+            }),
+        );
+
+        // 2. Add to group 二级子菜单（已有色彩组 + New group + 已在组内时附带 Remove from group）
+        let mut group_sub_items = Vec::new();
+        let add_to_group_idx = items.len();
+        for cg in &group.color_groups {
+            let label = if cg.title.trim().is_empty() {
+                format!("Group {}", cg.id.raw())
+            } else {
+                cg.title.clone()
+            };
+            let sub_idx = group_sub_items.len();
+            group_sub_items.push(MenuItem::action(label).checked(slot.color_group_id == Some(cg.id)));
+            actions.insert(
+                vec![add_to_group_idx, sub_idx],
+                ShellContextAction::AddToExistingColorGroup {
+                    group_id,
+                    slot_id,
+                    color_group_id: cg.id,
+                },
+            );
+        }
+        if !group_sub_items.is_empty() {
+            group_sub_items.push(MenuItem::separator());
+        }
+        let new_group_sub_idx = group_sub_items.len();
+        group_sub_items.push(MenuItem::action("New group"));
+        actions.insert(
+            vec![add_to_group_idx, new_group_sub_idx],
+            ShellContextAction::AddToNewColorGroup { group_id, slot_id },
+        );
+        if slot.color_group_id.is_some() {
+            let remove_sub_idx = group_sub_items.len();
+            group_sub_items.push(MenuItem::action("Remove from group"));
+            actions.insert(
+                vec![add_to_group_idx, remove_sub_idx],
+                ShellContextAction::RemoveFromColorGroup { group_id, slot_id },
+            );
+        }
+        let mut add_to_group_item = MenuItem::action("Add to group").with_submenu(group_sub_items);
+        if slot.pinned {
+            add_to_group_item = add_to_group_item.disabled();
+        }
+        items.push(add_to_group_item);
+
+        // 3. Duplicate tab（受 delegate.can_clone 控制，附 Ctrl+Shift+K 提示）
+        let mut dup_item = MenuItem::action("Duplicate tab")
+            .with_command_id(CommandId::new(builtin_commands::TAB_DUPLICATE))
+            .with_shortcut("Ctrl+Shift+K");
+        if !can_clone {
+            dup_item = dup_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            dup_item,
+            Some(ShellContextAction::DuplicateTab { group_id, slot_id }),
+        );
+
+        // 4. Move tab to 二级子菜单（New window + 同窗其他分屏组）
+        let move_menu_idx = items.len();
+        let mut move_sub_items = Vec::new();
+        move_sub_items.push(MenuItem::action("New window"));
+        actions.insert(
+            vec![move_menu_idx, 0],
+            ShellContextAction::MoveTabToNewWindow { group_id, slot_id },
+        );
+        let other_groups: Vec<WorkspaceNodeId> = self
+            .workspace
+            .root()
+            .collect_group_ids()
+            .into_iter()
+            .filter(|id| *id != group_id)
+            .collect();
+        if !other_groups.is_empty() {
+            move_sub_items.push(MenuItem::separator());
+            for (pane_ord, other_gid) in other_groups.into_iter().enumerate() {
+                let sub_idx = move_sub_items.len();
+                move_sub_items.push(MenuItem::action(format!("Pane {}", pane_ord + 1)));
+                actions.insert(
+                    vec![move_menu_idx, sub_idx],
+                    ShellContextAction::MoveTabToGroup {
+                        slot_id,
+                        target_group_id: other_gid,
+                    },
+                );
+            }
+        }
+        items.push(MenuItem::action("Move tab to").with_submenu(move_sub_items));
+
+        // 5. Pin tab / Unpin tab
+        let pin_label = if slot.pinned { "Unpin tab" } else { "Pin tab" };
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action(pin_label),
+            Some(ShellContextAction::TogglePinTab { group_id, slot_id }),
+        );
+
+        items.push(MenuItem::separator());
+
+        // 6. Split right / Split down / Move to nested workbench
+        let can_split_tab = group.slots.len() > 1;
+        let mut split_right_item = MenuItem::action("Split right");
+        let mut split_down_item = MenuItem::action("Split down");
+        if !can_split_tab {
+            split_right_item = split_right_item.disabled();
+            split_down_item = split_down_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            split_right_item,
+            Some(ShellContextAction::SplitTabRight { slot_id, group_id }),
+        );
+        push_item(
+            &mut items,
+            &mut actions,
+            split_down_item,
+            Some(ShellContextAction::SplitTabDown { slot_id, group_id }),
+        );
+        let mut nested_item = MenuItem::action("Move to nested workbench");
+        if !self.workspace.policy().allow_nested_workbench {
+            nested_item = nested_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            nested_item,
+            Some(ShellContextAction::MoveToNestedWorkbench { group_id, slot_id }),
+        );
+
+        items.push(MenuItem::separator());
+
+        // 7. Close tab (Ctrl+W) / Close other tabs / Close tabs to right
+        let mut close_item = MenuItem::action("Close tab")
+            .with_command_id(CommandId::new(builtin_commands::TAB_CLOSE))
+            .with_shortcut("Ctrl+W");
+        if !closable {
+            close_item = close_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            close_item,
+            Some(ShellContextAction::CloseTab { group_id, slot_id }),
+        );
+        let mut close_others_item = MenuItem::action("Close other tabs");
+        if !has_other_closable {
+            close_others_item = close_others_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            close_others_item,
+            Some(ShellContextAction::CloseOtherTabs {
+                group_id,
+                anchor_slot_id: slot_id,
+            }),
+        );
+        let mut close_right_item = MenuItem::action("Close tabs to right");
+        if !has_right_closable {
+            close_right_item = close_right_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            close_right_item,
+            Some(ShellContextAction::CloseTabsToRight {
+                group_id,
+                anchor_slot_id: slot_id,
+            }),
+        );
+
+        items.push(MenuItem::separator());
+
+        // 8. Reopen closed tab (Ctrl+Shift+T) / Toggle vertical tabs (Ctrl+Shift+,)
+        let mut reopen_item = MenuItem::action("Reopen closed tab")
+            .with_command_id(CommandId::new(builtin_commands::TAB_REOPEN_CLOSED))
+            .with_shortcut("Ctrl+Shift+T");
+        if self.closed_history.is_empty() {
+            reopen_item = reopen_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            reopen_item,
+            Some(ShellContextAction::ReopenClosedTab),
+        );
+        let toggle_vertical_item = MenuItem::action("Toggle vertical tabs")
+            .with_command_id(CommandId::new(builtin_commands::TAB_TOGGLE_VERTICAL))
+            .with_shortcut("Ctrl+Shift+,")
+            .checked(self.is_vertical_tabs());
+        push_item(
+            &mut items,
+            &mut actions,
+            toggle_vertical_item,
+            Some(ShellContextAction::ToggleVerticalTabs),
+        );
+
+        // 9. 自动拼接 WorkspaceDelegate::tab_context_menu_items 宿主扩展项
+        let menu_ctx = TabContextMenuContext {
+            window_id: self.workspace.window_id(),
+            group_id,
+            slot_id,
+            content_id,
+            is_nested,
+            pinned: slot.pinned,
+        };
+        let host_actions = delegate.tab_context_menu_items(&menu_ctx);
+        if !host_actions.is_empty() {
+            if !host_actions[0].separator_before {
+                items.push(MenuItem::separator());
+            }
+            Self::append_host_menu_actions(
+                &host_actions,
+                &menu_ctx,
+                &mut Vec::new(),
+                &mut items,
+                &mut actions,
+            );
+        }
+
+        Some((items, actions))
+    }
+
+    fn append_host_menu_actions(
+        host_actions: &[WorkspaceMenuAction],
+        menu_ctx: &TabContextMenuContext,
+        prefix_path: &mut Vec<usize>,
+        out_items: &mut Vec<MenuItem>,
+        out_actions: &mut FxHashMap<Vec<usize>, ShellContextAction>,
+    ) {
+        for action in host_actions {
+            if action.separator_before && !out_items.is_empty() {
+                out_items.push(MenuItem::separator());
+            }
+            let idx = out_items.len();
+            prefix_path.push(idx);
+
+            let mut item = MenuItem::action(action.label.clone());
+            if let Some(ref shortcut) = action.shortcut {
+                item = item.with_shortcut(shortcut.clone());
+            }
+            if !action.enabled {
+                item = item.disabled();
+            }
+            if !action.children.is_empty() {
+                let mut child_items = Vec::new();
+                Self::append_host_menu_actions(
+                    &action.children,
+                    menu_ctx,
+                    prefix_path,
+                    &mut child_items,
+                    out_actions,
+                );
+                item = item.with_submenu(child_items);
+            } else {
+                out_actions.insert(
+                    prefix_path.clone(),
+                    ShellContextAction::HostExtension {
+                        action_id: action.id.clone(),
+                        ctx: *menu_ctx,
+                    },
+                );
+            }
+            out_items.push(item);
+            prefix_path.pop();
+        }
+    }
+
+    fn build_color_group_context_menu_items(
+        &self,
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+        anchor_key: u64,
+        anchor_pos: Vec2,
+    ) -> Option<(Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>)> {
+        let group = self.workspace.root().find_group(group_id)?;
+        let cg = group.find_color_group(color_group_id)?;
+        let mut items = Vec::new();
+        let mut actions = FxHashMap::default();
+
+        let push_item = |items: &mut Vec<MenuItem>,
+                         actions: &mut FxHashMap<Vec<usize>, ShellContextAction>,
+                         item: MenuItem,
+                         action: ShellContextAction| {
+            let idx = items.len();
+            items.push(item);
+            actions.insert(vec![idx], action);
+        };
+
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action("Rename & recolor"),
+            ShellContextAction::OpenColorGroupEditor {
+                group_id,
+                color_group_id,
+                anchor_key,
+                anchor_pos,
+            },
+        );
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action("New tab in group"),
+            ShellContextAction::NewTabInColorGroup {
+                group_id,
+                color_group_id,
+            },
+        );
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action(if cg.collapsed { "Expand" } else { "Collapse" }),
+            ShellContextAction::ToggleColorGroupCollapsed {
+                group_id,
+                color_group_id,
+            },
+        );
+        items.push(MenuItem::separator());
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action("Ungroup"),
+            ShellContextAction::UngroupColorGroup {
+                group_id,
+                color_group_id,
+            },
+        );
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action("Move group to new window"),
+            ShellContextAction::MoveColorGroupToNewWindow {
+                group_id,
+                color_group_id,
+            },
+        );
+        items.push(MenuItem::separator());
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action("Close all tabs in group").danger(true),
+            ShellContextAction::CloseAllTabsInColorGroup {
+                group_id,
+                color_group_id,
+            },
+        );
+
+        Some((items, actions))
+    }
+
+    fn execute_context_action<D: WorkspaceDelegate>(
+        &mut self,
+        action: ShellContextAction,
+        delegate: &mut D,
+        outcome: &mut WorkspaceShellEventOutcome,
+    ) {
+        match action {
+            ShellContextAction::NewTabInGroup {
+                group_id,
+                after_slot_id,
+            } => {
+                if let Some(new_cid) = delegate.create_default_content() {
+                    let target_info = self
+                        .workspace
+                        .root()
+                        .find_group(group_id)
+                        .and_then(|g| {
+                            g.slot_index(after_slot_id).map(|idx| {
+                                (idx, g.slots[idx].pinned, g.slots[idx].color_group_id, g.pinned_count())
+                            })
+                        });
+                    if let Ok(new_slot_id) = self.workspace.add_tab(group_id, new_cid, false) {
+                        if let Some((after_idx, was_pinned, cg_id, pinned_cnt)) = target_info {
+                            if let Some(cg) = cg_id {
+                                let _ = self
+                                    .workspace
+                                    .add_slot_to_color_group(group_id, new_slot_id, cg);
+                            }
+                            let insert_idx = if was_pinned {
+                                pinned_cnt
+                            } else {
+                                after_idx + 1
+                            };
+                            let _ = self.workspace.reorder_tab(group_id, new_slot_id, insert_idx);
+                        }
+                    }
+                }
+            }
+            ShellContextAction::AddToExistingColorGroup {
+                group_id,
+                slot_id,
+                color_group_id,
+            } => {
+                let _ = self
+                    .workspace
+                    .add_slot_to_color_group(group_id, slot_id, color_group_id);
+            }
+            ShellContextAction::AddToNewColorGroup { group_id, slot_id } => {
+                let (next_idx, title) = self
+                    .workspace
+                    .root()
+                    .find_group(group_id)
+                    .map_or((0, "Group 1".to_owned()), |g| {
+                        let count = g.color_groups.len();
+                        (count, format!("Group {}", count + 1))
+                    });
+                let presets = TabGroupColor::presets();
+                let color = presets[next_idx % presets.len()];
+                let _ = self
+                    .workspace
+                    .create_color_group(group_id, &[slot_id], title, color);
+            }
+            ShellContextAction::RemoveFromColorGroup { group_id, slot_id } => {
+                let _ = self
+                    .workspace
+                    .remove_slot_from_color_group(group_id, slot_id);
+            }
+            ShellContextAction::DuplicateTab { group_id, slot_id } => {
+                let mut provider = DelegateCloneProvider::new(delegate, self.fallback_content_seed);
+                if let Ok((_, events)) =
+                    self.workspace
+                        .clone_tab(group_id, slot_id, None, &mut provider)
+                {
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                }
+            }
+            ShellContextAction::MoveTabToNewWindow { group_id, slot_id } => {
+                self.pending_transfers.push(SlotTransferRequest {
+                    source_window: self.workspace.window_id(),
+                    source_group: group_id,
+                    slot_id,
+                    duplicate: false,
+                    target_window: None,
+                    candidate: DockCandidate::TearOut,
+                    desired_window_bounds: None,
+                    launch_token: None,
+                });
+            }
+            ShellContextAction::MoveTabToGroup {
+                slot_id,
+                target_group_id,
+            } => {
+                if let Ok(events) =
+                    self.workspace
+                        .dock_tab_within_window(slot_id, target_group_id, None)
+                {
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                }
+            }
+            ShellContextAction::TogglePinTab { group_id, slot_id } => {
+                let currently_pinned = self
+                    .workspace
+                    .root()
+                    .find_group(group_id)
+                    .and_then(|g| g.find_slot(slot_id))
+                    .is_some_and(|s| s.pinned);
+                let _ = self
+                    .workspace
+                    .set_tab_pinned(group_id, slot_id, !currently_pinned);
+            }
+            ShellContextAction::SplitTabRight { slot_id, group_id } => {
+                if let Ok((_, events)) =
+                    self.workspace
+                        .dock_tab_as_split(slot_id, group_id, SplitDirection::Right)
+                {
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                }
+            }
+            ShellContextAction::SplitTabDown { slot_id, group_id } => {
+                if let Ok((_, events)) =
+                    self.workspace
+                        .dock_tab_as_split(slot_id, group_id, SplitDirection::Down)
+                {
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                }
+            }
+            ShellContextAction::MoveToNestedWorkbench { group_id, slot_id } => {
+                let custom_title = self
+                    .workspace
+                    .root()
+                    .find_group(group_id)
+                    .and_then(|g| g.find_slot(slot_id))
+                    .and_then(|s| match &s.kind {
+                        TabSlotKind::Page(cid) => Some(delegate.tab_meta(*cid).title),
+                        TabSlotKind::Nested(_) => s.custom_title.clone(),
+                    });
+                let _ = self
+                    .workspace
+                    .move_tab_to_nested_workbench(group_id, slot_id, custom_title);
+            }
+            ShellContextAction::CloseTab { group_id, slot_id } => {
+                self.close_tab_internal(group_id, slot_id, delegate, outcome);
+            }
+            ShellContextAction::CloseOtherTabs {
+                group_id,
+                anchor_slot_id,
+            } => {
+                let events = {
+                    let mut hook = DelegateCloseHook::new(delegate);
+                    self.workspace.batch_close_tabs(
+                        group_id,
+                        anchor_slot_id,
+                        BatchCloseScope::Others,
+                        &mut hook,
+                    )
+                };
+                if let Ok(events) = events {
+                    self.record_closed_events_to_history(&events, delegate);
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                }
+            }
+            ShellContextAction::CloseTabsToRight {
+                group_id,
+                anchor_slot_id,
+            } => {
+                let events = {
+                    let mut hook = DelegateCloseHook::new(delegate);
+                    self.workspace.batch_close_tabs(
+                        group_id,
+                        anchor_slot_id,
+                        BatchCloseScope::ToRight,
+                        &mut hook,
+                    )
+                };
+                if let Ok(events) = events {
+                    self.record_closed_events_to_history(&events, delegate);
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                }
+            }
+            ShellContextAction::ReopenClosedTab => {
+                let _ = self.reopen_last_closed(delegate);
+            }
+            ShellContextAction::ToggleVerticalTabs => {
+                self.toggle_vertical_tabs();
+            }
+            ShellContextAction::HostExtension { action_id, ctx } => {
+                delegate.on_context_menu_action(&action_id, &ctx);
+            }
+            ShellContextAction::OpenColorGroupEditor {
+                group_id,
+                color_group_id,
+                anchor_key,
+                anchor_pos,
+            } => {
+                if let Some(cg) = self
+                    .workspace
+                    .root()
+                    .find_group(group_id)
+                    .and_then(|g| g.find_color_group(color_group_id))
+                {
+                    let mut title_edit = InlineEditableTextState::new(cg.title.clone())
+                        .with_allow_empty(true)
+                        .with_trigger(EditTrigger::SingleClick);
+                    let _ = title_edit.begin_edit();
+                    self.color_group_editor = Some(ColorGroupEditorState {
+                        group_id,
+                        color_group_id,
+                        anchor_key,
+                        anchor_pos,
+                        effective_popover_key: None,
+                        title_edit,
+                        selected_color: cg.color,
+                    });
+                }
+            }
+            ShellContextAction::NewTabInColorGroup {
+                group_id,
+                color_group_id,
+            } => {
+                if let Some(new_cid) = delegate.create_default_content() {
+                    if let Ok(new_slot_id) = self.workspace.add_tab(group_id, new_cid, false) {
+                        let _ = self.workspace.add_slot_to_color_group(
+                            group_id,
+                            new_slot_id,
+                            color_group_id,
+                        );
+                    }
+                }
+            }
+            ShellContextAction::ToggleColorGroupCollapsed {
+                group_id,
+                color_group_id,
+            } => {
+                let _ = self
+                    .workspace
+                    .toggle_color_group_collapsed(group_id, color_group_id);
+            }
+            ShellContextAction::UngroupColorGroup {
+                group_id,
+                color_group_id,
+            } => {
+                let _ = self
+                    .workspace
+                    .ungroup_color_group(group_id, color_group_id);
+            }
+            ShellContextAction::MoveColorGroupToNewWindow {
+                group_id,
+                color_group_id,
+            } => {
+                if let Some(group) = self.workspace.root().find_group(group_id) {
+                    let window_id = self.workspace.window_id();
+                    for slot_id in group.color_group_slot_ids(color_group_id) {
+                        self.pending_transfers.push(SlotTransferRequest {
+                            source_window: window_id,
+                            source_group: group_id,
+                            slot_id,
+                            duplicate: false,
+                            target_window: None,
+                            candidate: DockCandidate::TearOut,
+                            desired_window_bounds: None,
+                            launch_token: None,
+                        });
+                    }
+                }
+            }
+            ShellContextAction::CloseAllTabsInColorGroup {
+                group_id,
+                color_group_id,
+            } => {
+                let will_replace = self
+                    .workspace
+                    .policy()
+                    .last_tab_policy(self.workspace.is_main_window())
+                    == LastTabPolicy::ReplaceWithDefault;
+                let mut precreated_default = if will_replace {
+                    delegate.create_default_content()
+                } else {
+                    None
+                };
+                let mut fallback_seed = self.fallback_content_seed;
+                let close_result = {
+                    let mut hook = DelegateCloseHook::new(delegate);
+                    self.workspace
+                        .close_color_group(group_id, color_group_id, &mut hook, || {
+                            if let Some(cid) = precreated_default.take() {
+                                cid
+                            } else {
+                                fallback_seed = fallback_seed.saturating_add(1);
+                                ContentId::new(fallback_seed)
+                            }
+                        })
+                };
+                self.fallback_content_seed = fallback_seed;
+                if let Ok(close_outcomes) = close_result {
+                    for close_outcome in close_outcomes {
+                        match close_outcome {
+                            CloseTabOutcome::Closed { events, .. }
+                            | CloseTabOutcome::ReplacedWithDefault { events, .. } => {
+                                self.record_closed_events_to_history(&events, delegate);
+                                for ev in &events {
+                                    delegate.on_lifecycle_event(ev);
+                                }
+                            }
+                            CloseTabOutcome::CloseWindowRequested { events, .. } => {
+                                self.record_closed_events_to_history(&events, delegate);
+                                for ev in &events {
+                                    delegate.on_lifecycle_event(ev);
+                                }
+                                outcome.close_window_requested = true;
+                            }
+                            CloseTabOutcome::Cancelled { .. }
+                            | CloseTabOutcome::PreventedLastTab { .. } => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn build_open_tab_flyout_entries<D: WorkspaceDelegate>(
+        &self,
+        delegate: &D,
+    ) -> Vec<OpenTabFlyoutEntry> {
+        let mut entries = Vec::new();
+        for gid in self.workspace.root().collect_group_ids() {
+            let Some(group) = self.workspace.root().find_group(gid) else {
+                continue;
+            };
+            let visual_items = self.build_tab_items(group, delegate);
+            for (slot, visual) in group.slots.iter().zip(visual_items.into_iter()) {
+                let cid = match slot.kind {
+                    TabSlotKind::Page(cid) => cid.raw(),
+                    TabSlotKind::Nested { .. } => slot.id.raw(),
+                };
+                entries.push(OpenTabFlyoutEntry {
+                    group_id: gid.raw(),
+                    slot_id: slot.id.raw(),
+                    content_id: cid,
+                    title: visual.title,
+                    active: visual.active,
+                    pinned: visual.pinned,
+                    color_group: visual.color_group,
+                });
+            }
+        }
+        entries
+    }
+
+    fn build_tab_flyout_rows<D: WorkspaceDelegate>(&self, delegate: &D) -> Vec<TabFlyoutRow> {
+        let open_tabs = self.build_open_tab_flyout_entries(delegate);
+        let recently_closed = collect_recently_closed_entries(&self.closed_history, 16);
+        self.tab_actions_flyout.resolve_rows(
+            &open_tabs,
+            &recently_closed,
+            &self.external_space_tabs,
+        )
+    }
+
+    fn activate_tab_flyout_row<D: WorkspaceDelegate>(
+        &mut self,
+        row: &TabFlyoutRow,
+        delegate: &mut D,
+        outcome: &mut WorkspaceShellEventOutcome,
+    ) -> bool {
+        match &row.kind {
+            TabFlyoutRowKind::SectionHeader(_) => false,
+            TabFlyoutRowKind::OpenTab(entry) => {
+                let gid = WorkspaceNodeId::new(entry.group_id);
+                let sid = SlotId::new(entry.slot_id);
+                let ok = self.workspace.activate_tab(gid, sid).is_ok();
+                if ok {
+                    self.scroll_tab_into_view(gid, sid);
+                }
+                self.close_tab_actions_flyout();
+                ok
+            }
+            TabFlyoutRowKind::RecentlyClosed(entry) => {
+                let restored = if let Some(batch_idx) = entry.batch_index {
+                    if let Some(item) = self.closed_history.take_batch_item(entry.entry_id, batch_idx) {
+                        let cid = delegate
+                            .restore_from_snapshot(&item.payload)
+                            .unwrap_or(item.payload.content_id);
+                        let target_gid = self.workspace.focused_group_id();
+                        self.workspace
+                            .add_tab(target_gid, cid, item.payload.pinned)
+                            .is_ok()
+                    } else {
+                        false
+                    }
+                } else if let Some(closed_entry) = self.closed_history.take_by_id(entry.entry_id) {
+                    self.restore_closed_entry(closed_entry, delegate)
+                } else {
+                    false
+                };
+                self.close_tab_actions_flyout();
+                restored
+            }
+            TabFlyoutRowKind::ExternalSpaceTab(entry) => {
+                outcome.cross_space_jump = Some(CrossSpaceJumpRequest {
+                    space_id: entry.space_id.clone(),
+                    space_name: entry.space_name.clone(),
+                    tab_id: entry.tab_id.clone(),
+                    title: entry.title.clone(),
+                });
+                self.close_tab_actions_flyout();
+                true
+            }
+        }
+    }
+
+    fn close_tab_internal<D: WorkspaceDelegate>(
+        &mut self,
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+        delegate: &mut D,
+        outcome: &mut WorkspaceShellEventOutcome,
+    ) {
+        let will_replace = self
+            .workspace
+            .policy()
+            .last_tab_policy(self.workspace.is_main_window())
+            == LastTabPolicy::ReplaceWithDefault
+            && self.workspace.total_leaf_tab_count() <= 1;
+        let mut precreated_default = if will_replace {
+            delegate.create_default_content()
+        } else {
+            None
+        };
+        let mut fallback_seed = self.fallback_content_seed;
+        let close_result = {
+            let mut hook = DelegateCloseHook::new(delegate);
+            self.workspace.close_tab(group_id, slot_id, &mut hook, || {
+                if let Some(cid) = precreated_default.take() {
+                    cid
+                } else {
+                    fallback_seed = fallback_seed.saturating_add(1);
+                    ContentId::new(fallback_seed)
+                }
+            })
+        };
+        self.fallback_content_seed = fallback_seed;
+        if let Ok(close_outcome) = close_result {
+            match close_outcome {
+                CloseTabOutcome::Closed { events, .. }
+                | CloseTabOutcome::ReplacedWithDefault { events, .. } => {
+                    self.record_closed_events_to_history(&events, delegate);
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }
+                CloseTabOutcome::CloseWindowRequested { events, .. } => {
+                    self.record_closed_events_to_history(&events, delegate);
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                    outcome.close_window_requested = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }
+                CloseTabOutcome::Cancelled { .. }
+                | CloseTabOutcome::PreventedLastTab { .. } => {}
+            }
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace_delegate::WorkspaceTabMeta;
+    use crate::Modifiers;
+    use unbound_workspace::WorkspacePolicy;
+
+    struct TestDelegate {
+        next_cid: u64,
+        singleton_cid: Option<ContentId>,
+        host_actions: Vec<WorkspaceMenuAction>,
+        invoked_host_actions: Vec<(String, SlotId)>,
+    }
+
+    impl TestDelegate {
+        fn new() -> Self {
+            Self {
+                next_cid: 1000,
+                singleton_cid: None,
+                host_actions: Vec::new(),
+                invoked_host_actions: Vec::new(),
+            }
+        }
+    }
+
+    impl WorkspaceDelegate for TestDelegate {
+        fn tab_meta(&self, content_id: ContentId) -> WorkspaceTabMeta {
+            WorkspaceTabMeta::new(format!("Tab {}", content_id.raw()))
+        }
+
+        fn render_content(
+            &mut self,
+            _content_id: ContentId,
+            _ctx: &WorkspaceContentRenderContext,
+            _ui: &mut ViewBuilder<'_>,
+        ) {
+        }
+
+        fn is_singleton(&self, content_id: ContentId) -> bool {
+            self.singleton_cid == Some(content_id)
+        }
+
+        fn clone_content(&mut self, _content_id: ContentId) -> Option<ContentId> {
+            self.next_cid += 1;
+            Some(ContentId::new(self.next_cid))
+        }
+
+        fn create_default_content(&mut self) -> Option<ContentId> {
+            self.next_cid += 1;
+            Some(ContentId::new(self.next_cid))
+        }
+
+        fn on_context_menu_action(&mut self, action_id: &str, ctx: &TabContextMenuContext) {
+            self.invoked_host_actions
+                .push((action_id.to_owned(), ctx.slot_id));
+        }
+
+        fn tab_context_menu_items(&self, _ctx: &TabContextMenuContext) -> Vec<WorkspaceMenuAction> {
+            self.host_actions.clone()
+        }
+    }
+
+    fn make_shell_with_tabs(count: usize) -> (WorkspaceWindowShell, WorkspaceNodeId, Vec<SlotId>) {
+        let mut ws = Workspace::new(
+            WorkspaceWindowId::new(1),
+            true,
+            ContentId::new(101),
+            WorkspacePolicy::default(),
+        );
+        let gid = ws.focused_group_id();
+        let s1 = ws
+            .root()
+            .find_group(gid)
+            .expect("root group")
+            .slots[0]
+            .id;
+        let mut slots = vec![s1];
+        for i in 1..count {
+            let sid = ws
+                .add_tab(gid, ContentId::new(101 + i as u64), false)
+                .expect("add tab");
+            slots.push(sid);
+        }
+        let shell = WorkspaceWindowShell::new(ws, WorkspaceShellConfig::default());
+        (shell, gid, slots)
+    }
+
+    fn find_menu_path<'a>(
+        items: &[MenuItem],
+        label: &str,
+    ) -> Option<Vec<usize>> {
+        for (idx, item) in items.iter().enumerate() {
+            if item.label == label {
+                return Some(vec![idx]);
+            }
+            if let Some(sub) = item.submenu.as_deref() {
+                if let Some(mut sub_path) = find_menu_path(sub, label) {
+                    let mut full = vec![idx];
+                    full.append(&mut sub_path);
+                    return Some(full);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn tab_context_menu_builds_standard_items_shortcuts_submenus_and_host_extensions() {
+        let (mut shell, gid, slots) = make_shell_with_tabs(3);
+        let cg_id = shell
+            .workspace_mut()
+            .create_color_group(gid, &[slots[0]], "Docs", TabGroupColor::Teal)
+            .expect("create color group");
+
+        let mut delegate = TestDelegate::new();
+        delegate.singleton_cid = Some(ContentId::new(101));
+        delegate.host_actions = vec![WorkspaceMenuAction::new("host.inspect", "Inspect Page")
+            .with_shortcut("Ctrl+Shift+I")
+            .with_children(vec![WorkspaceMenuAction::new(
+                "host.inspect.dom",
+                "Inspect DOM",
+            )])];
+
+        let (items, actions) = shell
+            .build_tab_context_menu_items(gid, slots[0], &delegate)
+            .expect("tab menu items");
+
+        let dup_item = items
+            .iter()
+            .find(|i| i.label == "Duplicate tab")
+            .expect("Duplicate tab");
+        assert!(dup_item.disabled);
+        assert_eq!(
+            dup_item.command_id,
+            Some(CommandId::new(builtin_commands::TAB_DUPLICATE))
+        );
+        assert!(dup_item.effective_shortcut_spec().is_some());
+
+        let close_item = items
+            .iter()
+            .find(|i| i.label == "Close tab")
+            .expect("Close tab");
+        assert_eq!(
+            close_item.command_id,
+            Some(CommandId::new(builtin_commands::TAB_CLOSE))
+        );
+        assert!(close_item.effective_shortcut_spec().is_some());
+
+        let reopen_item = items
+            .iter()
+            .find(|i| i.label == "Reopen closed tab")
+            .expect("Reopen closed tab");
+        assert!(reopen_item.disabled);
+        assert_eq!(
+            reopen_item.command_id,
+            Some(CommandId::new(builtin_commands::TAB_REOPEN_CLOSED))
+        );
+
+        let vertical_item = items
+            .iter()
+            .find(|i| i.label == "Toggle vertical tabs")
+            .expect("Toggle vertical tabs");
+        assert_eq!(
+            vertical_item.command_id,
+            Some(CommandId::new(builtin_commands::TAB_TOGGLE_VERTICAL))
+        );
+        assert!(vertical_item.effective_shortcut_spec().is_some());
+
+        let add_group_item = items
+            .iter()
+            .find(|i| i.label == "Add to group")
+            .expect("Add to group");
+        let group_sub = add_group_item.submenu.as_ref().expect("group submenu");
+        assert!(group_sub.iter().any(|i| i.label == "Docs" && i.checked == Some(true)));
+        assert!(group_sub.iter().any(|i| i.label == "New group"));
+        assert!(group_sub.iter().any(|i| i.label == "Remove from group"));
+
+        let host_path = find_menu_path(&items, "Inspect DOM").expect("host submenu child");
+        assert_eq!(
+            actions.get(&host_path),
+            Some(&ShellContextAction::HostExtension {
+                action_id: "host.inspect.dom".to_owned(),
+                ctx: TabContextMenuContext {
+                    window_id: WorkspaceWindowId::new(1),
+                    group_id: gid,
+                    slot_id: slots[0],
+                    content_id: Some(ContentId::new(101)),
+                    is_nested: false,
+                    pinned: false,
+                },
+            })
+        );
+        let _ = cg_id;
+    }
+
+    #[test]
+    fn tab_context_menu_executes_pin_unpin_add_to_group_close_others_and_host_action() {
+        let (mut shell, gid, slots) = make_shell_with_tabs(4);
+        let mut delegate = TestDelegate::new();
+        delegate.host_actions = vec![WorkspaceMenuAction::new("host.pin_note", "Pin Note")];
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let group_key = shell.group_node_key(gid);
+
+        // 1. 右键点击标签 1 卡片并执行 Pin tab
+        let card0 = workspace_tab_card_node(group_key, slots[0].raw());
+        let rdown = AppEvent::PointerDown {
+            pos: Vec2::new(40.0, 20.0),
+            target: Some(card0),
+            button: PointerButton::Right,
+            click_count: 1,
+        };
+        let out = shell.handle_event(&rdown, &mut ctx, &mut delegate);
+        assert!(out.handled);
+        assert!(shell.has_open_context_menu());
+
+        let (items, _) = shell
+            .build_tab_context_menu_items(gid, slots[0], &delegate)
+            .expect("tab menu");
+        let pin_path = find_menu_path(&items, "Pin tab").expect("Pin tab path");
+        let act_ev = AppEvent::ContextMenuAction {
+            menu: shell.context_menu_key(),
+            path: pin_path,
+        };
+        let out = shell.handle_event(&act_ev, &mut ctx, &mut delegate);
+        assert!(out.handled);
+        assert!(!shell.has_open_context_menu());
+        assert!(shell
+            .workspace()
+            .root()
+            .find_group(gid)
+            .expect("group")
+            .find_slot(slots[0])
+            .expect("slot")
+            .pinned);
+
+        // 2. 再次右键标签 1 执行 Unpin tab
+        let _ = shell.handle_event(&rdown, &mut ctx, &mut delegate);
+        let (items, _) = shell
+            .build_tab_context_menu_items(gid, slots[0], &delegate)
+            .expect("tab menu");
+        let unpin_path = find_menu_path(&items, "Unpin tab").expect("Unpin tab path");
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: unpin_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(!shell
+            .workspace()
+            .root()
+            .find_group(gid)
+            .expect("group")
+            .find_slot(slots[0])
+            .expect("slot")
+            .pinned);
+
+        // 3. 通过 Add to group -> New group 为标签 2 创建色彩组
+        let card1 = workspace_tab_card_node(group_key, slots[1].raw());
+        let _ = shell.handle_event(
+            &AppEvent::PointerDown {
+                pos: Vec2::new(120.0, 20.0),
+                target: Some(card1),
+                button: PointerButton::Right,
+                click_count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let (items, _) = shell
+            .build_tab_context_menu_items(gid, slots[1], &delegate)
+            .expect("tab menu");
+        let new_group_path = find_menu_path(&items, "New group").expect("New group path");
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: new_group_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let group = shell.workspace().root().find_group(gid).expect("group");
+        assert_eq!(group.color_groups.len(), 1);
+        assert_eq!(
+            group.find_slot(slots[1]).expect("slot").color_group_id,
+            Some(group.color_groups[0].id)
+        );
+
+        // 4. 触发宿主扩展项
+        let _ = shell.handle_event(
+            &AppEvent::PointerDown {
+                pos: Vec2::new(120.0, 20.0),
+                target: Some(card1),
+                button: PointerButton::Right,
+                click_count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let (items, _) = shell
+            .build_tab_context_menu_items(gid, slots[1], &delegate)
+            .expect("tab menu");
+        let host_path = find_menu_path(&items, "Pin Note").expect("host action path");
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: host_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert_eq!(
+            delegate.invoked_host_actions,
+            vec![("host.pin_note".to_owned(), slots[1])]
+        );
+
+        // 5. Close other tabs（仅保留锚点标签）
+        let _ = shell.handle_event(
+            &AppEvent::PointerDown {
+                pos: Vec2::new(120.0, 20.0),
+                target: Some(card1),
+                button: PointerButton::Right,
+                click_count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let (items, _) = shell
+            .build_tab_context_menu_items(gid, slots[1], &delegate)
+            .expect("tab menu");
+        let close_others_path =
+            find_menu_path(&items, "Close other tabs").expect("Close other tabs path");
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: close_others_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let group = shell.workspace().root().find_group(gid).expect("group");
+        assert_eq!(group.slots.len(), 1);
+        assert_eq!(group.slots[0].id, slots[1]);
+        assert!(!shell.closed_history().is_empty());
+    }
+
+    #[test]
+    fn color_group_header_context_menu_executes_rename_recolor_collapse_ungroup_and_close_all() {
+        let (mut shell, gid, slots) = make_shell_with_tabs(3);
+        let cg_id = shell
+            .workspace_mut()
+            .create_color_group(gid, &[slots[0], slots[1]], "Alpha", TabGroupColor::Blue)
+            .expect("create color group");
+        let mut delegate = TestDelegate::new();
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let group_key = shell.group_node_key(gid);
+        let header_node = workspace_color_group_header_node(group_key, cg_id.raw());
+
+        // 1. 右键色彩组标题头 -> Rename & recolor 打开气泡，ColorSwatch 换色 + Text/Enter 改名
+        let rdown = AppEvent::PointerDown {
+            pos: Vec2::new(20.0, 20.0),
+            target: Some(header_node),
+            button: PointerButton::Right,
+            click_count: 1,
+        };
+        let out = shell.handle_event(&rdown, &mut ctx, &mut delegate);
+        assert!(out.handled);
+        assert!(shell.has_open_context_menu());
+
+        let (items, _) = shell
+            .build_color_group_context_menu_items(gid, cg_id, header_node, Vec2::new(20.0, 20.0))
+            .expect("cg menu");
+        let rename_path = find_menu_path(&items, "Rename & recolor").expect("Rename & recolor");
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: rename_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(shell.has_open_color_group_editor());
+
+        // 点击第 5 个预设色块（Red）
+        let red_idx = TabGroupColor::presets()
+            .iter()
+            .position(|c| *c == TabGroupColor::Red)
+            .expect("red preset");
+        let _ = shell.handle_event(
+            &AppEvent::Click {
+                node: shell.color_group_editor_swatch_key(red_idx),
+                pos: Vec2::new(60.0, 80.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert_eq!(
+            shell
+                .workspace()
+                .root()
+                .find_group(gid)
+                .expect("group")
+                .find_color_group(cg_id)
+                .expect("cg")
+                .color,
+            TabGroupColor::Red
+        );
+
+        // 输入新名称并按 Enter 提交
+        let _ = shell.handle_event(
+            &AppEvent::Text {
+                text: "Release".to_owned(),
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let _ = shell.handle_event(
+            &AppEvent::Key {
+                key: AppKey::Enter,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(!shell.has_open_color_group_editor());
+        assert_eq!(
+            shell
+                .workspace()
+                .root()
+                .find_group(gid)
+                .expect("group")
+                .find_color_group(cg_id)
+                .expect("cg")
+                .title,
+            "Release"
+        );
+
+        // 2. Collapse -> Expand -> Ungroup
+        let _ = shell.handle_event(&rdown, &mut ctx, &mut delegate);
+        let (items, _) = shell
+            .build_color_group_context_menu_items(gid, cg_id, header_node, Vec2::new(20.0, 20.0))
+            .expect("cg menu");
+        let collapse_path = find_menu_path(&items, "Collapse").expect("Collapse");
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: collapse_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(shell
+            .workspace()
+            .root()
+            .find_group(gid)
+            .expect("group")
+            .find_color_group(cg_id)
+            .expect("cg")
+            .collapsed);
+
+        let _ = shell.handle_event(&rdown, &mut ctx, &mut delegate);
+        let (items, _) = shell
+            .build_color_group_context_menu_items(gid, cg_id, header_node, Vec2::new(20.0, 20.0))
+            .expect("cg menu");
+        let ungroup_path = find_menu_path(&items, "Ungroup").expect("Ungroup");
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: ungroup_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(shell
+            .workspace()
+            .root()
+            .find_group(gid)
+            .expect("group")
+            .color_groups
+            .is_empty());
+
+        // 3. Toggle vertical tabs via Ctrl+Shift+,
+        assert!(!shell.is_vertical_tabs());
+        let _ = shell.handle_event(
+            &AppEvent::Key {
+                key: AppKey::Character(','),
+                pressed: true,
+                modifiers: Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    alt: false,
+                    meta: false,
+                },
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(shell.is_vertical_tabs());
+    }
+
+    struct FlyoutTestDelegate {
+        can_organize: bool,
+        organized_groups: Vec<WorkspaceNodeId>,
+        titles: FxHashMap<ContentId, String>,
+    }
+
+    impl FlyoutTestDelegate {
+        fn new(can_organize: bool) -> Self {
+            let mut titles = FxHashMap::default();
+            titles.insert(ContentId::new(101), "Alpha Overview".to_owned());
+            titles.insert(ContentId::new(102), "系统设置".to_owned());
+            titles.insert(ContentId::new(103), "调试控制台".to_owned());
+            Self {
+                can_organize,
+                organized_groups: Vec::new(),
+                titles,
+            }
+        }
+    }
+
+    impl WorkspaceDelegate for FlyoutTestDelegate {
+        fn tab_meta(&self, content_id: ContentId) -> WorkspaceTabMeta {
+            let title = self
+                .titles
+                .get(&content_id)
+                .cloned()
+                .unwrap_or_else(|| format!("Tab {}", content_id.raw()));
+            WorkspaceTabMeta::new(title)
+        }
+
+        fn render_content(
+            &mut self,
+            _content_id: ContentId,
+            _ctx: &WorkspaceContentRenderContext,
+            _ui: &mut ViewBuilder<'_>,
+        ) {
+        }
+
+        fn can_organize_tabs(&self) -> bool {
+            self.can_organize
+        }
+
+        fn organize_tabs(
+            &mut self,
+            group_id: WorkspaceNodeId,
+            _workspace: &mut Workspace,
+        ) -> bool {
+            self.organized_groups.push(group_id);
+            true
+        }
+    }
+
+    #[test]
+    fn tab_actions_flyout_opens_via_trigger_button_and_ctrl_shift_a() {
+        let (mut shell, gid, _) = make_shell_with_tabs(2);
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let group_key = shell.group_node_key(gid);
+
+        // 1. 水平融合模式点击左上角触发按钮打开浮层。
+        let actions_btn = workspace_tab_actions_node(group_key);
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: actions_btn,
+                pos: Vec2::new(16.0, 20.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert!(shell.is_tab_actions_flyout_open());
+
+        // 2. Ctrl+Shift+A 关闭，再按一次重新打开。
+        let shortcut = AppEvent::Key {
+            key: AppKey::Character('a'),
+            pressed: true,
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                alt: false,
+                meta: false,
+            },
+        };
+        let out = shell.handle_event(&shortcut, &mut ctx, &mut delegate);
+        assert!(out.handled);
+        assert!(!shell.is_tab_actions_flyout_open());
+
+        let out = shell.handle_event(&shortcut, &mut ctx, &mut delegate);
+        assert!(out.handled);
+        assert!(shell.is_tab_actions_flyout_open());
+
+        // 3. 垂直栏模式下点击左上角触发按钮也可切换显隐。
+        shell.set_vertical_tabs(true);
+        let v_btn = vertical_tab_workspace_menu_node(group_key);
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: v_btn,
+                pos: Vec2::new(16.0, 16.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert!(!shell.is_tab_actions_flyout_open());
+    }
+
+    #[test]
+    fn tab_actions_flyout_filters_open_and_recently_closed_and_restores_on_click() {
+        let (mut shell, gid, slots) = make_shell_with_tabs(3);
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+
+        // 关闭第三个标签（「调试控制台」），使其进入 ClosedTabHistory。
+        let close_btn = workspace_tab_close_node(shell.group_node_key(gid), slots[2].raw());
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: close_btn,
+                pos: Vec2::new(200.0, 20.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert_eq!(shell.closed_history().len(), 1);
+        assert_eq!(
+            shell
+                .workspace()
+                .root()
+                .find_group(gid)
+                .expect("group")
+                .slots
+                .len(),
+            2
+        );
+
+        // 打开浮层并用拼音首字母「tiao」过滤，命中「调试控制台」（Recently closed）。
+        shell.open_tab_actions_flyout();
+        let out = shell.handle_event(
+            &AppEvent::Text {
+                text: "tiao".to_owned(),
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+
+        let rows = shell.build_tab_flyout_rows(&delegate);
+        let closed_idx = rows
+            .iter()
+            .position(|r| matches!(r.kind, TabFlyoutRowKind::RecentlyClosed(_)))
+            .expect("recently closed row should match pinyin query");
+        assert_eq!(rows[closed_idx].title, "调试控制台");
+        assert!(!rows[closed_idx].title_char_ranges.is_empty());
+
+        // 点击该最近关闭条目，直接从 ClosedTabHistory 恢复到工作区。
+        let item_node = tab_actions_flyout_item_node(shell.config.base_key, closed_idx);
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: item_node,
+                pos: Vec2::new(80.0, 200.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert!(!shell.is_tab_actions_flyout_open());
+        assert_eq!(shell.closed_history().len(), 0);
+        assert_eq!(
+            shell
+                .workspace()
+                .root()
+                .find_group(gid)
+                .expect("group")
+                .slots
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn tab_actions_flyout_respects_can_organize_tabs_manage_workspaces_and_cross_space_jump() {
+        let (mut shell, gid, _) = make_shell_with_tabs(2);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let base_key = shell.config.base_key;
+
+        // 1. can_organize_tabs == false 时不执行整理，且不显示该项。
+        let mut delegate_no_org = FlyoutTestDelegate::new(false);
+        shell.open_tab_actions_flyout();
+        let org_node = tab_actions_flyout_action_node(base_key, TabActionsTopAction::OrganizeTabs);
+        let _ = shell.handle_event(
+            &AppEvent::Click {
+                node: org_node,
+                pos: Vec2::new(40.0, 80.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate_no_org,
+        );
+        assert!(delegate_no_org.organized_groups.is_empty());
+
+        // 2. can_organize_tabs == true 时触发 delegate.organize_tabs。
+        let mut delegate_org = FlyoutTestDelegate::new(true);
+        shell.open_tab_actions_flyout();
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: org_node,
+                pos: Vec2::new(40.0, 80.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate_org,
+        );
+        assert!(out.handled);
+        assert_eq!(delegate_org.organized_groups, vec![gid]);
+
+        // 3. 点击 Manage workspaces 发出管理面板请求。
+        shell.open_tab_actions_flyout();
+        let manage_node =
+            tab_actions_flyout_action_node(base_key, TabActionsTopAction::ManageWorkspaces);
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: manage_node,
+                pos: Vec2::new(40.0, 110.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate_org,
+        );
+        assert!(out.handled);
+        assert!(out.manage_workspaces_requested);
+
+        // 4. 配置 external_space_tabs 后点击「Other workspaces」条目触发跨空间跳转请求。
+        shell.set_external_space_tabs(vec![ExternalSpaceTabEntry {
+            space_id: "space-beta".to_owned(),
+            space_name: "Beta Workspace".to_owned(),
+            tab_id: "tab-42".to_owned(),
+            title: "Roadmap 2026".to_owned(),
+            subtitle: None,
+            keywords: None,
+            accent_rgba: None,
+        }]);
+        shell.open_tab_actions_flyout();
+        let _ = shell.handle_event(
+            &AppEvent::Text {
+                text: "Roadmap".to_owned(),
+            },
+            &mut ctx,
+            &mut delegate_org,
+        );
+        let rows = shell.build_tab_flyout_rows(&delegate_org);
+        let ext_idx = rows
+            .iter()
+            .position(|r| matches!(r.kind, TabFlyoutRowKind::ExternalSpaceTab(_)))
+            .expect("external workspace tab row");
+        let ext_node = tab_actions_flyout_item_node(base_key, ext_idx);
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: ext_node,
+                pos: Vec2::new(40.0, 200.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate_org,
+        );
+        assert!(out.handled);
+        assert_eq!(
+            out.cross_space_jump,
+            Some(CrossSpaceJumpRequest {
+                space_id: "space-beta".to_owned(),
+                space_name: "Beta Workspace".to_owned(),
+                tab_id: "tab-42".to_owned(),
+                title: "Roadmap 2026".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn tab_actions_flyout_four_stage_escape_sequence() {
+        let (mut shell, _, _) = make_shell_with_tabs(2);
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+
+        shell.open_tab_actions_flyout();
+        let _ = shell.handle_event(
+            &AppEvent::Text {
+                text: "Alpha".to_owned(),
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let _ = shell.handle_event(
+            &AppEvent::Ime {
+                update: crate::ImeUpdate {
+                    enabled: true,
+                    preedit: "xi".to_owned(),
+                    cursor_range: Some((2, 2)),
+                    commit: None,
+                    cancelled: false,
+                },
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(shell.tab_actions_flyout_state().search.is_composing());
+
+        let esc = AppEvent::Key {
+            key: AppKey::Escape,
+            pressed: true,
+            modifiers: Modifiers::default(),
+        };
+
+        // ① 取消 IME 组合态
+        let out1 = shell.handle_event(&esc, &mut ctx, &mut delegate);
+        assert!(out1.handled);
+        assert!(!shell.tab_actions_flyout_state().search.is_composing());
+        assert_eq!(shell.tab_actions_flyout_state().search.query(), "Alpha");
+        assert!(shell.is_tab_actions_flyout_open());
+
+        // ② 清空查询
+        let out2 = shell.handle_event(&esc, &mut ctx, &mut delegate);
+        assert!(out2.handled);
+        assert!(shell.tab_actions_flyout_state().search.query().is_empty());
+        assert!(shell.is_tab_actions_flyout_open());
+
+        // ③ 收起下拉标记
+        let out3 = shell.handle_event(&esc, &mut ctx, &mut delegate);
+        assert!(out3.handled);
+        assert!(!shell.tab_actions_flyout_state().search.open);
+        assert!(shell.is_tab_actions_flyout_open());
+
+        // ④ 失焦并关闭浮层
+        let out4 = shell.handle_event(&esc, &mut ctx, &mut delegate);
+        assert!(out4.handled);
+        assert_eq!(out4.esc_step, Some(EscCancelStep::CloseTopPopup));
+        assert!(!shell.is_tab_actions_flyout_open());
+    }
+
+    #[test]
+    fn workspace_spaces_flyout_opens_from_manage_workspaces_and_creates_switches_and_isolates_history() {
+        let (mut shell, gid, slots) = make_shell_with_tabs(2);
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let base_key = shell.config.base_key;
+
+        // 关闭默认空间的第二个标签，写入默认空间的 ClosedTabHistory。
+        let close_btn = workspace_tab_close_node(shell.group_node_key(gid), slots[1].raw());
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: close_btn,
+                pos: Vec2::new(180.0, 20.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert_eq!(shell.closed_history().len(), 1);
+
+        // 打开 TabActionsFlyout 并点击 Manage workspaces -> 自动打开 WorkspaceSpacesFlyout。
+        shell.open_tab_actions_flyout();
+        let manage_node = tab_actions_flyout_action_node(base_key, TabActionsTopAction::ManageWorkspaces);
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: manage_node,
+                pos: Vec2::new(60.0, 80.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert!(out.manage_workspaces_requested);
+        assert!(!shell.is_tab_actions_flyout_open());
+        assert!(shell.is_workspace_spaces_flyout_open());
+
+        // 点击 New workspace，选中图标与颜色，然后保存创建新工作空间。
+        let new_btn = workspace_spaces_flyout_new_space_node(base_key);
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: new_btn,
+                pos: Vec2::new(60.0, 260.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert_eq!(
+            shell.workspace_spaces_flyout_state().edit_mode,
+            Some(WorkspaceSpaceEditMode::Creating)
+        );
+
+        let icon_btn = workspace_spaces_flyout_icon_node(base_key, 2);
+        let _ = shell.handle_event(
+            &AppEvent::Click {
+                node: icon_btn,
+                pos: Vec2::new(40.0, 180.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let color_btn = workspace_spaces_flyout_color_node(base_key, 4);
+        let _ = shell.handle_event(
+            &AppEvent::Click {
+                node: color_btn,
+                pos: Vec2::new(80.0, 200.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let save_btn = workspace_spaces_flyout_save_node(base_key);
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: save_btn,
+                pos: Vec2::new(120.0, 220.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert_eq!(shell.space_manager().spaces().len(), 2);
+
+        let created_id = shell.space_manager().spaces()[1].id;
+        assert_eq!(shell.space_manager().spaces()[1].icon, WorkspaceSpaceIcon::Code);
+        assert_eq!(
+            shell.space_manager().spaces()[1].accent_color,
+            TabGroupColor::Orange
+        );
+
+        // 点击新创建的空间行：原地热切换，历史栈被隔离清空。
+        let item_node = workspace_spaces_flyout_item_node(base_key, created_id.raw());
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: item_node,
+                pos: Vec2::new(60.0, 120.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert!(!shell.is_workspace_spaces_flyout_open());
+        assert_eq!(shell.active_space_id(), Some(created_id));
+        assert_eq!(shell.closed_history().len(), 0);
+
+        // 切回默认空间，恢复其 1 条关闭历史。
+        let default_id = shell.space_manager().default_space_id();
+        let switch_back = shell
+            .switch_space_in_place(default_id)
+            .expect("switch back to default");
+        assert_eq!(switch_back, None);
+        assert_eq!(shell.active_space_id(), Some(default_id));
+        assert_eq!(shell.closed_history().len(), 1);
+    }
+
+    #[test]
+    fn workspace_spaces_flyout_prevents_dual_write_when_open_in_other_window() {
+        let (mut shell, _, _) = make_shell_with_tabs(1);
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let base_key = shell.config.base_key;
+
+        let second_id = shell
+            .space_manager_mut()
+            .create_space_with_default_tab(
+                "Backend",
+                WorkspaceSpaceIcon::Folder,
+                TabGroupColor::Green,
+                ContentId::new(777),
+                &WorkspacePolicy::default(),
+            )
+            .expect("create second space");
+
+        // 在副窗口 42 中打开 second_id。
+        let opened = shell
+            .open_space_in_new_window(second_id, WorkspaceWindowId::new(42))
+            .expect("open in window 42");
+        assert!(matches!(
+            opened,
+            OpenSpaceInNewWindowOutcome::Opened { space_id, .. } if space_id == second_id
+        ));
+
+        // 浮层中点击该空间：返回 focus_existing_window = Some(WindowId(42))，不切换当前窗。
+        shell.open_workspace_spaces_flyout();
+        let item_node = workspace_spaces_flyout_item_node(base_key, second_id.raw());
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: item_node,
+                pos: Vec2::new(60.0, 120.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert_eq!(out.focus_existing_window, Some(WorkspaceWindowId::new(42)));
+        assert_ne!(shell.active_space_id(), Some(second_id));
     }
 }

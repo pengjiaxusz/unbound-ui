@@ -6,13 +6,16 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::{
+    pack_rgba8, BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+};
 use unbound_input::{CursorKind, HitRegion};
-use unbound_math::{Rect, Vec2};
+use unbound_math::{f16, Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::primitive::{curve_stroke, glyphs, instance, outlined, surface};
+use crate::shell::{emit_shell_icon_primitives, ShellIcon};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
 use crate::title_bar::{
     TITLE_BAR_CAPTION_Z, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH,
@@ -56,6 +59,18 @@ pub const WORKSPACE_PINNED_TAB_WIDTH: f32 = 56.0;
 /// 固定标签区与普通标签区之间的垂直分隔线槽宽（含两侧留白，逻辑像素）。
 pub const WORKSPACE_PINNED_DIVIDER_GAP: f32 = 9.0;
 
+/// 水平标签条内色彩组胶囊头最小宽度（无标题纯色圆点胶囊，逻辑像素）。
+pub const WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH: f32 = 24.0;
+
+/// 水平标签条内色彩组胶囊头最大宽度（带标题胶囊，逻辑像素）。
+pub const WORKSPACE_COLOR_GROUP_HEADER_MAX_WIDTH: f32 = 112.0;
+
+/// 水平标签条内色彩组胶囊头右侧间距（逻辑像素）。
+pub const WORKSPACE_COLOR_GROUP_HEADER_GAP: f32 = 4.0;
+
+/// 展开态色彩组成员标签顶部组色提示条高度（逻辑像素）。
+pub const WORKSPACE_COLOR_GROUP_BAR_HEIGHT: f32 = 2.0;
+
 /// 溢出下拉清单触发按钮宽度（逻辑像素）。
 pub const WORKSPACE_OVERFLOW_BUTTON_WIDTH: f32 = 28.0;
 
@@ -64,6 +79,9 @@ pub const WORKSPACE_OVERFLOW_BUTTON_HEIGHT: f32 = 28.0;
 
 /// 融合态“+”新建标签按钮宽度（逻辑像素）。
 pub const WORKSPACE_ADD_BUTTON_WIDTH: f32 = 28.0;
+
+/// 水平融合标签栏左上角「标签操作与搜索」触发钮预留宽度（dp）。
+pub const WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH: f32 = 34.0;
 
 /// 标签条内按钮间距（逻辑像素）。
 pub const WORKSPACE_STRIP_BUTTON_GAP: f32 = 4.0;
@@ -401,6 +419,19 @@ impl ChromeCollapseState {
 // 3. 壳层融合热区互补布局与窄分屏标签溢出几何
 // ============================================================================
 
+/// 工作区标签所属色彩组的紧凑展示元数据（供水平与垂直标签栏共用）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceTabColorGroupTag {
+    /// 对应 `unbound_workspace::ColorGroupId` 的原始数值键。
+    pub color_group_id: u64,
+    /// 分组展示标题（可为空，空时以纯色圆点胶囊展示）。
+    pub title: String,
+    /// 分组在当前主题下的 RGBA8 语义色。
+    pub rgba: [u8; 4],
+    /// 是否处于折叠态（折叠时隐藏组内成员卡片，仅保留分组胶囊头）。
+    pub collapsed: bool,
+}
+
 /// 单个工作区标签在标签条内的展示项描述。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceTabVisualItem {
@@ -420,6 +451,8 @@ pub struct WorkspaceTabVisualItem {
     pub dirty: bool,
     /// 可选紧凑角标文案（非空时在标签右侧渲染紧凑角标）。
     pub badge: Option<String>,
+    /// 可选标签色彩组展示元数据（默认 `None`）。
+    pub color_group: Option<WorkspaceTabColorGroupTag>,
 }
 
 impl WorkspaceTabVisualItem {
@@ -435,6 +468,7 @@ impl WorkspaceTabVisualItem {
             is_nested: false,
             dirty: false,
             badge: None,
+            color_group: None,
         }
     }
 
@@ -442,6 +476,13 @@ impl WorkspaceTabVisualItem {
     #[must_use]
     pub fn with_badge(mut self, badge: Option<String>) -> Self {
         self.badge = badge;
+        self
+    }
+
+    /// 链式设置可选标签色彩组展示元数据。
+    #[must_use]
+    pub fn with_color_group(mut self, color_group: Option<WorkspaceTabColorGroupTag>) -> Self {
+        self.color_group = color_group;
         self
     }
 }
@@ -482,6 +523,12 @@ pub const fn workspace_tab_overflow_node(group_key: u64) -> u64 {
     group_key ^ 0x5753_4F56_0000_0033u64
 }
 
+/// 标签栏左上角「标签操作与搜索」触发按钮的确定性节点键。
+#[must_use]
+pub const fn workspace_tab_actions_node(group_key: u64) -> u64 {
+    group_key ^ 0x5753_5441_0000_0066u64
+}
+
 /// 工作区标签栏末尾 `+` 新建标签按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_tab_add_node(group_key: u64) -> u64 {
@@ -492,6 +539,36 @@ pub const fn workspace_tab_add_node(group_key: u64) -> u64 {
 #[must_use]
 pub const fn workspace_overflow_item_node(group_key: u64, slot_id: u64) -> u64 {
     group_key ^ 0x5753_4F49_0000_0000u64 ^ slot_id.wrapping_mul(0x517C_C1B7_2722_0A95u64) ^ 0x55
+}
+
+/// 单个标签色彩组折叠胶囊头的确定性子热区键派生函数。
+#[must_use]
+pub const fn workspace_color_group_header_node(group_key: u64, color_group_id: u64) -> u64 {
+    group_key
+        ^ 0x5753_4347_0000_0000u64
+        ^ color_group_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64)
+        ^ 0x66
+}
+
+/// 水平标签条内单个色彩组胶囊头的布局结果。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColorGroupHeaderLayout {
+    /// 对应 `unbound_workspace::ColorGroupId` 的原始数值键。
+    pub color_group_id: u64,
+    /// 分组展示标题（可为空）。
+    pub title: String,
+    /// 分组在当前主题下的 RGBA8 语义色。
+    pub rgba: [u8; 4],
+    /// 是否处于折叠态。
+    pub collapsed: bool,
+    /// 组内是否包含当前激活标签（折叠态下用于在胶囊头上保留激活强调态）。
+    pub contains_active: bool,
+    /// 组内成员标签总数。
+    pub member_count: usize,
+    /// 组首成员在 `items` 切片中的起始下标。
+    pub first_item_index: usize,
+    /// 分组胶囊头在视口内的可见裁剪矩形（不可见时宽或高为 0）。
+    pub rect: Rect,
 }
 
 /// 标签条几何布局计算结果（融合态与分屏内嵌态共用）。
@@ -511,10 +588,12 @@ pub struct WorkspaceTabStripLayout {
     pub is_overflowing: bool,
     /// 钳制后的实际横向滚动偏移。
     pub scroll_x: f32,
-    /// 每个标签的可见裁剪卡片矩形（不可见时宽为 0）。
+    /// 每个标签的可见裁剪卡片矩形（不可见或折叠隐藏时宽为 0）。
     pub tab_rects: Vec<Rect>,
     /// 每个标签的独立 `×` 关闭钮矩形（无关闭钮或空间不足时为 `None`）。
     pub close_rects: Vec<Option<Rect>>,
+    /// 所有标签色彩组胶囊头的布局列表（按标签栏从左到右出现顺序排列）。
+    pub color_group_headers: Vec<ColorGroupHeaderLayout>,
     /// 最后一个固定标签与第一个普通标签之间的垂直分隔线矩形（无分区边界或不可见时为 `None`）。
     pub pinned_divider_rect: Option<Rect>,
     /// 右侧溢出下拉清单触发钮矩形（仅在 `is_overflowing` 为真时存在）。
@@ -532,10 +611,40 @@ pub enum WorkspaceTabStripHit {
     CloseButton { index: usize, slot_id: u64 },
     /// 命中第 `index` 个标签卡片主体（允许点击切换或起拖）。
     TabCard { index: usize, slot_id: u64 },
+    /// 命中标签色彩组折叠胶囊头（单击切换折叠/展开）。
+    ColorGroupHeader { color_group_id: u64 },
     /// 命中右侧溢出下拉清单触发钮。
     OverflowButton,
     /// 命中 `+` 新建标签按钮。
     AddButton,
+}
+
+/// 估算水平标签条内单个色彩组胶囊头的紧凑宽度。
+fn estimate_color_group_header_width(title: &str, collapsed: bool, member_count: usize) -> f32 {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        if collapsed && member_count > 0 {
+            38.0
+        } else {
+            WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH
+        }
+    } else {
+        let char_w = trimmed.chars().count() as f32 * 6.8;
+        let extra = if collapsed { 36.0 } else { 24.0 };
+        (char_w + extra).clamp(
+            WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH + 12.0,
+            WORKSPACE_COLOR_GROUP_HEADER_MAX_WIDTH,
+        )
+    }
+}
+
+/// 连续色彩组扫描中间结构。
+struct ColorGroupRun<'a> {
+    first_index: usize,
+    tag: &'a WorkspaceTabColorGroupTag,
+    contains_active: bool,
+    member_count: usize,
+    header_width: f32,
 }
 
 impl WorkspaceTabStripLayout {
@@ -560,7 +669,60 @@ impl WorkspaceTabStripLayout {
         let avail_without_overflow = (bounds.size.x - add_reserve).max(0.0);
         let count = items.len();
         let pinned_count = items.iter().filter(|item| item.pinned).count();
-        let regular_count = count.saturating_sub(pinned_count);
+
+        // 扫描连续的色彩组区块，记录组首下标、成员数、是否包含激活标签与胶囊头宽度。
+        let mut color_runs: Vec<ColorGroupRun<'_>> = Vec::new();
+        let mut idx = 0;
+        while idx < count {
+            let item = &items[idx];
+            if !item.pinned {
+                if let Some(tag) = item.color_group.as_ref() {
+                    let group_id = tag.color_group_id;
+                    let mut end = idx + 1;
+                    let mut contains_active = item.active;
+                    while end < count {
+                        let next = &items[end];
+                        if !next.pinned
+                            && next
+                                .color_group
+                                .as_ref()
+                                .is_some_and(|t| t.color_group_id == group_id)
+                        {
+                            contains_active |= next.active;
+                            end += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    let member_count = end - idx;
+                    let header_width =
+                        estimate_color_group_header_width(&tag.title, tag.collapsed, member_count);
+                    color_runs.push(ColorGroupRun {
+                        first_index: idx,
+                        tag,
+                        contains_active,
+                        member_count,
+                        header_width,
+                    });
+                    idx = end;
+                    continue;
+                }
+            }
+            idx += 1;
+        }
+
+        // 折叠态色彩组内的非固定成员卡片宽度归零，不参与普通标签卡片宽度分配。
+        let visible_regular_count = items
+            .iter()
+            .filter(|item| {
+                !item.pinned && !item.color_group.as_ref().is_some_and(|cg| cg.collapsed)
+            })
+            .count();
+        let headers_total_w: f32 = color_runs
+            .iter()
+            .map(|run| run.header_width + WORKSPACE_COLOR_GROUP_HEADER_GAP)
+            .sum();
+
         let pinned_divider_after_index = items
             .windows(2)
             .rposition(|pair| pair[0].pinned && !pair[1].pinned);
@@ -572,7 +734,10 @@ impl WorkspaceTabStripLayout {
         };
 
         // 先判断是否在最小宽度钳制下发生溢出（固定标签采用更紧凑的 `pinned_w`）。
-        let min_total = pinned_count as f32 * pinned_w + divider_w + regular_count as f32 * min_w;
+        let min_total = pinned_count as f32 * pinned_w
+            + divider_w
+            + headers_total_w
+            + visible_regular_count as f32 * min_w;
         let is_overflowing = count > 0 && min_total > avail_without_overflow + 0.5;
         let overflow_reserve = if is_overflowing {
             WORKSPACE_OVERFLOW_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP
@@ -581,18 +746,21 @@ impl WorkspaceTabStripLayout {
         };
 
         let viewport_w = (bounds.size.x - add_reserve - overflow_reserve).max(0.0);
-        let regular_avail_w = (viewport_w - pinned_count as f32 * pinned_w - divider_w).max(0.0);
-        let effective_tab_width = if regular_count == 0 {
+        let regular_avail_w =
+            (viewport_w - pinned_count as f32 * pinned_w - divider_w - headers_total_w).max(0.0);
+        let effective_tab_width = if visible_regular_count == 0 {
             if pinned_count > 0 {
                 pinned_w
             } else {
                 max_w
             }
         } else {
-            (regular_avail_w / regular_count as f32).clamp(min_w, max_w)
+            (regular_avail_w / visible_regular_count as f32).clamp(min_w, max_w)
         };
-        let total_content_width =
-            pinned_count as f32 * pinned_w + divider_w + regular_count as f32 * effective_tab_width;
+        let total_content_width = pinned_count as f32 * pinned_w
+            + divider_w
+            + headers_total_w
+            + visible_regular_count as f32 * effective_tab_width;
         let max_scroll_x = (total_content_width - viewport_w).max(0.0);
         let clamped_scroll = scroll_x.clamp(0.0, max_scroll_x);
 
@@ -607,21 +775,53 @@ impl WorkspaceTabStripLayout {
         let viewport_rect = Rect::new(bounds.origin.x, card_y, viewport_w, card_h);
         let mut tab_rects = Vec::with_capacity(count);
         let mut close_rects = Vec::with_capacity(count);
+        let mut color_group_headers = Vec::with_capacity(color_runs.len());
         let mut pinned_divider_rect = None;
         let mut x_cursor = bounds.origin.x - clamped_scroll;
+        let mut next_run_idx = 0usize;
+
+        let pill_h = (card_h - 8.0).clamp(18.0, 24.0).min(card_h);
+        let pill_y = card_y + (card_h - pill_h) * 0.5;
 
         for (index, item) in items.iter().enumerate() {
-            let item_w = if item.pinned {
-                pinned_w
-            } else {
-                effective_tab_width
-            };
-            let raw = Rect::new(x_cursor, card_y, item_w, card_h);
-            x_cursor += item_w;
+            if let Some(run) = color_runs.get(next_run_idx) {
+                if run.first_index == index {
+                    let raw_header = Rect::new(x_cursor, pill_y, run.header_width, pill_h);
+                    let vis_header = raw_header.intersect(&viewport_rect);
+                    color_group_headers.push(ColorGroupHeaderLayout {
+                        color_group_id: run.tag.color_group_id,
+                        title: run.tag.title.clone(),
+                        rgba: run.tag.rgba,
+                        collapsed: run.tag.collapsed,
+                        contains_active: run.contains_active,
+                        member_count: run.member_count,
+                        first_item_index: run.first_index,
+                        rect: vis_header,
+                    });
+                    x_cursor += run.header_width + WORKSPACE_COLOR_GROUP_HEADER_GAP;
+                    next_run_idx += 1;
+                }
+            }
 
-            let visible = raw.intersect(&viewport_rect);
-            let close =
-                if item.closable && !item.pinned && visible.size.x >= TAB_CLOSE_HIT_SIZE + 16.0 {
+            let collapsed_member =
+                !item.pinned && item.color_group.as_ref().is_some_and(|cg| cg.collapsed);
+            if collapsed_member {
+                tab_rects.push(Rect::new(x_cursor, card_y, 0.0, card_h));
+                close_rects.push(None);
+            } else {
+                let item_w = if item.pinned {
+                    pinned_w
+                } else {
+                    effective_tab_width
+                };
+                let raw = Rect::new(x_cursor, card_y, item_w, card_h);
+                x_cursor += item_w;
+
+                let visible = raw.intersect(&viewport_rect);
+                let close = if item.closable
+                    && !item.pinned
+                    && visible.size.x >= TAB_CLOSE_HIT_SIZE + 16.0
+                {
                     let hit_size = TAB_CLOSE_HIT_SIZE.min(visible.size.y.max(1.0));
                     Some(Rect::new(
                         visible.max().x - hit_size - 4.0,
@@ -632,8 +832,9 @@ impl WorkspaceTabStripLayout {
                 } else {
                     None
                 };
-            tab_rects.push(visible);
-            close_rects.push(close);
+                tab_rects.push(visible);
+                close_rects.push(close);
+            }
 
             if pinned_divider_after_index == Some(index) {
                 let div_h = (card_h - 12.0).max(8.0).min(card_h);
@@ -692,6 +893,7 @@ impl WorkspaceTabStripLayout {
             scroll_x: clamped_scroll,
             tab_rects,
             close_rects,
+            color_group_headers,
             pinned_divider_rect,
             overflow_button_rect,
             add_button_rect,
@@ -714,6 +916,16 @@ impl WorkspaceTabStripLayout {
         if let Some(add) = self.add_button_rect {
             if add.contains_point(pos) {
                 return Some(WorkspaceTabStripHit::AddButton);
+            }
+        }
+        for header in &self.color_group_headers {
+            if header.rect.size.x > 0.0
+                && header.rect.size.y > 0.0
+                && header.rect.contains_point(pos)
+            {
+                return Some(WorkspaceTabStripHit::ColorGroupHeader {
+                    color_group_id: header.color_group_id,
+                });
             }
         }
         for (index, item) in items.iter().enumerate() {
@@ -896,6 +1108,8 @@ pub struct WorkspaceTabStripWidget {
     pub fused_style: bool,
     /// 融合态左侧预留宽度。
     pub left_reserved_width: f32,
+    /// 是否在左侧预留区渲染「标签操作与搜索」触发按钮。
+    pub show_tab_actions_button: bool,
     /// 融合态右侧窗口控制钮预留宽度（仅融合态生效）。
     pub caption_reserved_width: f32,
     /// 融合态空白拖动区归属的节点键（通常为 `TITLE_BAR_DRAG_ID`）。
@@ -921,6 +1135,7 @@ impl WorkspaceTabStripWidget {
             allow_add: true,
             fused_style: false,
             left_reserved_width: 0.0,
+            show_tab_actions_button: false,
             caption_reserved_width: 0.0,
             drag_hit_id: None,
             z_layer: WorkspaceZLayer::WorkspacePane,
@@ -946,6 +1161,7 @@ impl WorkspaceTabStripWidget {
             allow_add: true,
             fused_style: true,
             left_reserved_width: 0.0,
+            show_tab_actions_button: false,
             caption_reserved_width,
             drag_hit_id: Some(drag_hit_id),
             z_layer: WorkspaceZLayer::FusedTabStrip,
@@ -1031,6 +1247,69 @@ fn emit_tab_pin_glyph(
     if let Some(needle) = primitives.last_mut() {
         needle.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
     }
+}
+
+/// 构造直接 RGBA8 填充的圆角矩形图元（经 `DIRECT_RGBA_FILL` 直传语义组色）。
+fn rgba_surface(
+    rect: Rect,
+    radius: f32,
+    rgba: [u8; 4],
+    z: u16,
+    opacity: f32,
+) -> GpuPrimitiveInstance {
+    let mut prim = instance(
+        rect,
+        [radius; 4],
+        Token::NONE,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::RoundedRect,
+        SubElement::Background,
+        z,
+    );
+    prim.fill_token_or_uv = pack_rgba8(rgba);
+    prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+        PrimType::RoundedRect,
+        BlendMode::Normal,
+        PrimFlags::with_sub(SubElement::Background, PrimFlags::DIRECT_RGBA_FILL).bits(),
+    );
+    prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
+    prim
+}
+
+/// 构造直接 RGBA8 填充与描边的圆角矩形图元（用于色彩组胶囊头）。
+fn rgba_outlined(
+    rect: Rect,
+    radius: f32,
+    fill_rgba: [u8; 4],
+    border_rgba: [u8; 4],
+    border_width: f32,
+    z: u16,
+    opacity: f32,
+) -> GpuPrimitiveInstance {
+    let mut prim = instance(
+        rect,
+        [radius; 4],
+        Token::NONE,
+        Token::NONE,
+        border_width,
+        0.0,
+        PrimType::RoundedRect,
+        SubElement::Background,
+        z,
+    );
+    prim.fill_token_or_uv = pack_rgba8(fill_rgba);
+    prim.border_token_or_tex = pack_rgba8(border_rgba);
+    prim.border_width = f16::f32_to_f16(border_width);
+    let flags = PrimFlags::with_sub(
+        SubElement::Background,
+        PrimFlags(PrimFlags::DIRECT_RGBA_FILL.bits() | PrimFlags::DIRECT_RGBA_BORDER.bits()),
+    );
+    prim.prim_type_and_flags =
+        GpuPrimitiveInstance::pack_type(PrimType::RoundedRect, BlendMode::Normal, flags.bits());
+    prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
+    prim
 }
 
 impl UiWidget for WorkspaceTabStripWidget {
@@ -1123,6 +1402,125 @@ impl UiWidget for WorkspaceTabStripWidget {
         let text_z = base_z.saturating_add(30);
         let close_z = base_z.saturating_add(40);
 
+        // 渲染水平标签条内的标签色彩组胶囊头（色点/色条 + 标题 + 激活强调态 + 热区）。
+        for header in &strip_layout.color_group_headers {
+            let h_rect = header.rect;
+            if h_rect.size.x <= 0.5 || h_rect.size.y <= 0.5 {
+                continue;
+            }
+            let header_z = card_z.saturating_add(4);
+            let pill_radius = h_rect.size.y * 0.5;
+            let fill_alpha = if header.collapsed && header.contains_active {
+                104
+            } else if header.contains_active {
+                72
+            } else {
+                48
+            };
+            let border_alpha = if header.contains_active { 235 } else { 150 };
+            let border_width = if header.collapsed && header.contains_active {
+                1.5
+            } else {
+                1.0
+            };
+            let fill_rgba = [header.rgba[0], header.rgba[1], header.rgba[2], fill_alpha];
+            let border_rgba = [header.rgba[0], header.rgba[1], header.rgba[2], border_alpha];
+            out.primitives.push(rgba_outlined(
+                h_rect,
+                pill_radius,
+                fill_rgba,
+                border_rgba,
+                border_width,
+                header_z,
+                opacity,
+            ));
+
+            // 折叠态包含激活标签时在胶囊底缘叠加 2px 全不透明组色强调条。
+            if header.collapsed && header.contains_active && h_rect.size.x > 10.0 {
+                let bar_w = (h_rect.size.x - 10.0).max(4.0);
+                let accent_bar = Rect::new(
+                    h_rect.origin.x + (h_rect.size.x - bar_w) * 0.5,
+                    h_rect.max().y - WORKSPACE_COLOR_GROUP_BAR_HEIGHT,
+                    bar_w,
+                    WORKSPACE_COLOR_GROUP_BAR_HEIGHT,
+                );
+                out.primitives.push(rgba_surface(
+                    accent_bar,
+                    1.0,
+                    header.rgba,
+                    header_z.saturating_add(2),
+                    opacity,
+                ));
+            }
+
+            let trimmed_title = header.title.trim();
+            let show_label = if !trimmed_title.is_empty() {
+                if header.collapsed && header.member_count > 0 {
+                    Some(format!("{trimmed_title} {}", header.member_count))
+                } else {
+                    Some(trimmed_title.to_owned())
+                }
+            } else if header.collapsed && header.member_count > 0 {
+                Some(header.member_count.to_string())
+            } else {
+                None
+            };
+
+            let dot_size = 8.0_f32.min((h_rect.size.y - 6.0).max(4.0));
+            let dot_y = h_rect.origin.y + (h_rect.size.y - dot_size) * 0.5;
+            let dot_x = if show_label.is_some() {
+                h_rect.origin.x + 7.0
+            } else {
+                h_rect.origin.x + (h_rect.size.x - dot_size) * 0.5
+            };
+            if dot_x + dot_size <= h_rect.max().x - 2.0 {
+                out.primitives.push(rgba_surface(
+                    Rect::new(dot_x, dot_y, dot_size, dot_size),
+                    dot_size * 0.5,
+                    header.rgba,
+                    text_z,
+                    opacity,
+                ));
+            }
+
+            if let Some(label) = show_label {
+                let label_left = dot_x + dot_size + 5.0;
+                let label_w = (h_rect.max().x - 6.0 - label_left).max(0.0);
+                if label_w > 4.0 {
+                    let label_rect = Rect::new(label_left, h_rect.origin.y, label_w, h_rect.size.y);
+                    let shaped = text_ctx.shape_line_ellipsized(
+                        &label,
+                        label_rect,
+                        11.0,
+                        600,
+                        AlignX::Left,
+                        AlignY::Middle,
+                    );
+                    glyphs(
+                        &shaped,
+                        Token::TEXT_PRIMARY,
+                        text_z,
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                }
+            }
+
+            if !self.interaction_blocked {
+                let header_key =
+                    workspace_color_group_header_node(self.group_key, header.color_group_id);
+                out.sub_hits.push(
+                    HitRegion::new(
+                        header_key,
+                        hit_layer,
+                        u32::from(header_z.saturating_add(1)),
+                        h_rect,
+                    )
+                    .with_cursor(CursorKind::Pointer),
+                );
+            }
+        }
+
         // 逐项发射 Tab 卡片与独立 `×` 关闭钮热区。
         for (index, item) in self.items.iter().enumerate() {
             let card_rect = strip_layout.tab_rects[index];
@@ -1158,8 +1556,23 @@ impl UiWidget for WorkspaceTabStripWidget {
             card_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(card_z, opacity);
             out.primitives.push(card_prim);
 
-            // 嵌套工作台顶部强调指示条（与普通 Tab 一眼区分）。
-            if item.is_nested && card_rect.size.x > 8.0 {
+            // 展开态色彩组成员标签顶部 2px 组色提示条；非色彩组的嵌套工作台沿用主题强调条。
+            if let Some(cg) = item.color_group.as_ref().filter(|cg| !cg.collapsed) {
+                if card_rect.size.x > 8.0 {
+                    out.primitives.push(rgba_surface(
+                        Rect::new(
+                            card_rect.origin.x + 4.0,
+                            card_rect.origin.y,
+                            (card_rect.size.x - 8.0).max(2.0),
+                            WORKSPACE_COLOR_GROUP_BAR_HEIGHT,
+                        ),
+                        1.0,
+                        cg.rgba,
+                        card_z.saturating_add(5),
+                        opacity,
+                    ));
+                }
+            } else if item.is_nested && card_rect.size.x > 8.0 {
                 let mut nested_bar = surface(
                     Rect::new(
                         card_rect.origin.x + 4.0,
@@ -1382,6 +1795,49 @@ impl UiWidget for WorkspaceTabStripWidget {
             }
         }
 
+        // 左上角「标签操作与搜索」触发按钮（仅在预留左侧空间足够时渲染）。
+        if self.show_tab_actions_button && self.left_reserved_width >= 28.0 {
+            let btn_size = 26.0_f32;
+            let btn_rect = Rect::new(
+                rect.origin.x + 4.0,
+                rect.origin.y + (rect.size.y - btn_size) * 0.5,
+                btn_size,
+                btn_size,
+            );
+            let act_key = workspace_tab_actions_node(self.group_key);
+            let act_z = base_z.saturating_add(35);
+            let mut act_prim = outlined(
+                btn_rect,
+                4.0,
+                Token::CONTROL_FILL,
+                Token::CONTROL_STROKE,
+                1.0,
+                0.0,
+                act_z,
+            );
+            act_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(act_z, opacity);
+            out.primitives.push(act_prim);
+            emit_shell_icon_primitives(
+                ShellIcon::ChevronDown,
+                btn_rect.inflate(-5.0),
+                Token::TEXT_PRIMARY,
+                Token::CONTROL_FILL,
+                act_z.saturating_add(2),
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            if !self.interaction_blocked {
+                out.sub_hits.push(
+                    HitRegion::new(act_key, hit_layer, u32::from(act_z), btn_rect)
+                        .with_cursor(CursorKind::Pointer),
+                );
+            }
+            out.sub_a11y.push((
+                act_key,
+                A11yNode::new(Role::Button, "Tab actions".to_owned(), btn_rect),
+            ));
+        }
+
         // 末尾 `+` 新建标签按钮。
         if let Some(add_rect) = strip_layout.add_button_rect {
             let add_key = workspace_tab_add_node(self.group_key);
@@ -1582,6 +2038,7 @@ mod tests {
                 is_nested: false,
                 dirty: false,
                 badge: None,
+                color_group: None,
             },
             WorkspaceTabVisualItem {
                 slot_id: 2,
@@ -1592,6 +2049,7 @@ mod tests {
                 is_nested: false,
                 dirty: false,
                 badge: None,
+                color_group: None,
             },
         ];
         let layout = compute_fused_title_bar_layout(
@@ -1706,6 +2164,7 @@ mod tests {
                 is_nested: false,
                 dirty: false,
                 badge: None,
+                color_group: None,
             })
             .collect();
         let layout = WorkspaceTabStripLayout::compute(
@@ -1751,6 +2210,7 @@ mod tests {
                 is_nested: false,
                 dirty: true,
                 badge: None,
+                color_group: None,
             },
             WorkspaceTabVisualItem {
                 slot_id: 2,
@@ -1761,6 +2221,7 @@ mod tests {
                 is_nested: false,
                 dirty: false,
                 badge: None,
+                color_group: None,
             },
             WorkspaceTabVisualItem {
                 slot_id: 3,
@@ -1771,6 +2232,7 @@ mod tests {
                 is_nested: true,
                 dirty: false,
                 badge: Some("3".to_owned()),
+                color_group: None,
             },
         ];
         let layout = WorkspaceTabStripLayout::compute(
@@ -1833,5 +2295,119 @@ mod tests {
         );
         assert_eq!(format_unnamed_nested_title(None, 4), "Workbench · 4");
         assert_eq!(format_unnamed_nested_title(Some("   "), 2), "Workbench · 2");
+    }
+
+    #[test]
+    fn color_group_header_layout_collapse_and_hit_testing() {
+        let group_expanded = WorkspaceTabColorGroupTag {
+            color_group_id: 10,
+            title: "Docs".to_owned(),
+            rgba: [0x00, 0x67, 0xC0, 0xFF],
+            collapsed: false,
+        };
+        let expanded_items = vec![
+            WorkspaceTabVisualItem::new(1, "Intro").with_color_group(Some(group_expanded.clone())),
+            {
+                let mut active_member = WorkspaceTabVisualItem::new(2, "API")
+                    .with_color_group(Some(group_expanded));
+                active_member.active = true;
+                active_member
+            },
+            WorkspaceTabVisualItem::new(3, "Loose"),
+        ];
+
+        let expanded_layout = WorkspaceTabStripLayout::compute(
+            Rect::new(0.0, 0.0, 720.0, 36.0),
+            &expanded_items,
+            0.0,
+            WORKSPACE_TAB_MIN_WIDTH,
+            WORKSPACE_TAB_MAX_WIDTH,
+            true,
+            false,
+        );
+        assert_eq!(expanded_layout.color_group_headers.len(), 1);
+        let header = &expanded_layout.color_group_headers[0];
+        assert_eq!(header.color_group_id, 10);
+        assert!(!header.collapsed);
+        assert!(header.contains_active);
+        assert_eq!(header.member_count, 2);
+        assert_eq!(header.first_item_index, 0);
+        assert!(header.rect.size.x >= WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH);
+        // 展开态下组内两张成员卡片紧随分组胶囊头之后并拥有正宽度。
+        assert!(expanded_layout.tab_rects[0].origin.x >= header.rect.max().x);
+        assert!(expanded_layout.tab_rects[0].size.x >= WORKSPACE_TAB_MIN_WIDTH);
+        assert!(expanded_layout.tab_rects[1].size.x >= WORKSPACE_TAB_MIN_WIDTH);
+        assert!(expanded_layout.tab_rects[2].size.x >= WORKSPACE_TAB_MIN_WIDTH);
+        assert_eq!(
+            expanded_layout.hit_test(&expanded_items, header.rect.center()),
+            Some(WorkspaceTabStripHit::ColorGroupHeader { color_group_id: 10 })
+        );
+        assert_eq!(
+            expanded_layout.hit_test(&expanded_items, expanded_layout.tab_rects[0].center()),
+            Some(WorkspaceTabStripHit::TabCard {
+                index: 0,
+                slot_id: 1,
+            })
+        );
+
+        // 折叠态：隐藏组内成员卡片（宽为 0），保留分组头并标记 contains_active。
+        let group_collapsed = WorkspaceTabColorGroupTag {
+            color_group_id: 10,
+            title: "Docs".to_owned(),
+            rgba: [0x00, 0x67, 0xC0, 0xFF],
+            collapsed: true,
+        };
+        let collapsed_items = vec![
+            WorkspaceTabVisualItem::new(1, "Intro")
+                .with_color_group(Some(group_collapsed.clone())),
+            {
+                let mut active_member = WorkspaceTabVisualItem::new(2, "API")
+                    .with_color_group(Some(group_collapsed));
+                active_member.active = true;
+                active_member
+            },
+            WorkspaceTabVisualItem::new(3, "Loose"),
+        ];
+        let collapsed_layout = WorkspaceTabStripLayout::compute(
+            Rect::new(0.0, 0.0, 720.0, 36.0),
+            &collapsed_items,
+            0.0,
+            WORKSPACE_TAB_MIN_WIDTH,
+            WORKSPACE_TAB_MAX_WIDTH,
+            true,
+            false,
+        );
+        assert_eq!(collapsed_layout.color_group_headers.len(), 1);
+        let c_header = &collapsed_layout.color_group_headers[0];
+        assert!(c_header.collapsed);
+        assert!(c_header.contains_active);
+        assert_eq!(c_header.member_count, 2);
+        assert!((collapsed_layout.tab_rects[0].size.x).abs() < 1e-5);
+        assert!((collapsed_layout.tab_rects[1].size.x).abs() < 1e-5);
+        assert!(collapsed_layout.close_rects[0].is_none());
+        assert!(collapsed_layout.close_rects[1].is_none());
+        // 紧随折叠组之后的非分组标签应紧贴折叠胶囊头右侧排布。
+        assert!(collapsed_layout.tab_rects[2].size.x >= WORKSPACE_TAB_MIN_WIDTH);
+        assert!(
+            (collapsed_layout.tab_rects[2].origin.x
+                - (c_header.rect.max().x + WORKSPACE_COLOR_GROUP_HEADER_GAP))
+                .abs()
+                < 1e-3
+        );
+        assert_eq!(
+            collapsed_layout.hit_test(&collapsed_items, c_header.rect.center()),
+            Some(WorkspaceTabStripHit::ColorGroupHeader { color_group_id: 10 })
+        );
+        assert_eq!(
+            collapsed_layout.hit_test(&collapsed_items, collapsed_layout.tab_rects[2].center()),
+            Some(WorkspaceTabStripHit::TabCard {
+                index: 2,
+                slot_id: 3,
+            })
+        );
+        assert_ne!(
+            workspace_color_group_header_node(42, 10),
+            workspace_tab_card_node(42, 10)
+        );
     }
 }

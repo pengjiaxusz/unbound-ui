@@ -10,10 +10,10 @@ use std::collections::HashSet;
 use crate::{
     normalize_tree, validate_tree, AllowAllCloseHook, BatchCloseScope, BeforeCloseContext,
     CloneOutcome, CloneProvider, CloseActivationOrder, CloseDecision, CloseReason, CloseTabOutcome,
-    ContentId, DragPolicy, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, NodeId,
-    SlotId, SplitDirection, SplitNode, SplitOrientation, TabGroupNode, TabSlot, TabSlotKind,
-    WindowId, Workspace, WorkspaceCommand, WorkspaceError, WorkspaceLifecycleEvent,
-    WorkspacePolicy, WEIGHT_SUM_EPSILON,
+    ColorGroupId, ContentId, DragPolicy, EscCancelContext, EscCancelStep, LastTabPolicy,
+    LayoutNode, NodeId, SlotId, SplitDirection, SplitNode, SplitOrientation, TabColorGroup,
+    TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, WindowId, Workspace, WorkspaceCommand,
+    WorkspaceError, WorkspaceLifecycleEvent, WorkspacePolicy, WEIGHT_SUM_EPSILON,
 };
 
 /// 测试用克隆提供者：记录单例集合并单调分配新的 `ContentId`。
@@ -153,6 +153,7 @@ fn normalize_auto_unwraps_single_page_nested_unless_pinned_or_titled() {
         id: NodeId(1),
         slots: vec![TabSlot::nested(SlotId(10), inner_single, None)],
         active_slot: Some(SlotId(10)),
+        color_groups: Vec::new(),
     });
     let norm = normalize_tree(outer_unwrapped, &policy).expect("normalized");
     match norm {
@@ -1179,4 +1180,175 @@ fn pinned_tab_auto_unpins_with_event_on_cross_group_split_and_transfer() {
             .expect("attached slot")
             .pinned
     );
+}
+
+#[test]
+fn color_group_create_compact_collapse_active_and_ungroup() {
+    let mut ws = Workspace::new(
+        WindowId(1),
+        true,
+        ContentId(1),
+        WorkspacePolicy::default(),
+    );
+    let gid = ws.focused_group_id();
+    let s1 = ws.root().find_group(gid).unwrap().slots[0].id;
+    let s2 = ws.add_tab(gid, ContentId(2), false).unwrap();
+    let s3 = ws.add_tab(gid, ContentId(3), false).unwrap();
+
+    // 选择非相邻的 s1 与 s3 建组，归一化后应自动收拢为连续块 [s1, s3, s2]。
+    let cg_id = ws
+        .create_color_group(gid, &[s1, s3], "Research", TabGroupColor::Teal)
+        .unwrap();
+    let group = ws.root().find_group(gid).unwrap();
+    let ids: Vec<SlotId> = group.slots.iter().map(|s| s.id).collect();
+    assert_eq!(ids, vec![s1, s3, s2]);
+    assert_eq!(group.color_groups.len(), 1);
+    assert_eq!(group.color_groups[0].title, "Research");
+    assert_eq!(group.color_groups[0].color, TabGroupColor::Teal);
+    assert!(!group.color_groups[0].collapsed);
+
+    // 激活 s3（组内标签）并折叠色彩组，允许折叠且不强行切走当前激活页。
+    ws.activate_tab(gid, s3).unwrap();
+    let collapsed = ws.toggle_color_group_collapsed(gid, cg_id).unwrap();
+    assert!(collapsed);
+    let group = ws.root().find_group(gid).unwrap();
+    assert_eq!(group.active_slot, Some(s3));
+    assert!(group.find_color_group(cg_id).unwrap().collapsed);
+
+    // 重命名、改色与解散分组（保留全部标签）。
+    ws.rename_color_group(gid, cg_id, "Docs").unwrap();
+    ws.recolor_color_group(gid, cg_id, TabGroupColor::Purple)
+        .unwrap();
+    let group = ws.root().find_group(gid).unwrap();
+    assert_eq!(group.find_color_group(cg_id).unwrap().title, "Docs");
+    assert_eq!(
+        group.find_color_group(cg_id).unwrap().color,
+        TabGroupColor::Purple
+    );
+
+    ws.ungroup_color_group(gid, cg_id).unwrap();
+    let group = ws.root().find_group(gid).unwrap();
+    assert!(group.color_groups.is_empty());
+    assert_eq!(group.slots.len(), 3);
+    assert!(group.slots.iter().all(|s| s.color_group_id.is_none()));
+}
+
+#[test]
+fn color_group_rejects_pinned_slot_and_prunes_when_last_member_removed() {
+    let mut ws = Workspace::new(
+        WindowId(1),
+        true,
+        ContentId(1),
+        WorkspacePolicy::default(),
+    );
+    let gid = ws.focused_group_id();
+    let s1 = ws.root().find_group(gid).unwrap().slots[0].id;
+    let s2 = ws.add_tab(gid, ContentId(2), false).unwrap();
+    ws.set_tab_pinned(gid, s1, true).unwrap();
+
+    // 固定标签不允许加入色彩组。
+    let err = ws
+        .create_color_group(gid, &[s1], "PinnedGroup", TabGroupColor::Blue)
+        .unwrap_err();
+    assert!(matches!(err, WorkspaceError::PinnedSlotInColorGroup { .. }));
+
+    // 为非固定标签建组，固定该标签后应自动脱组并清理空色彩组。
+    let cg_id = ws
+        .create_color_group(gid, &[s2], "Work", TabGroupColor::Orange)
+        .unwrap();
+    assert_eq!(ws.root().find_group(gid).unwrap().color_groups.len(), 1);
+    ws.set_tab_pinned(gid, s2, true).unwrap();
+    let group = ws.root().find_group(gid).unwrap();
+    assert!(group.color_groups.is_empty());
+    assert!(group.find_color_group(cg_id).is_none());
+}
+
+#[test]
+fn color_group_validate_catches_non_contiguous_and_palette_adapts_theme() {
+    let policy = WorkspacePolicy::default();
+    let cg_id = ColorGroupId::new(1);
+    let mut s1 = TabSlot::page(SlotId(1), ContentId(1));
+    s1.color_group_id = Some(cg_id);
+    let s2 = TabSlot::page(SlotId(2), ContentId(2));
+    let mut s3 = TabSlot::page(SlotId(3), ContentId(3));
+    s3.color_group_id = Some(cg_id);
+
+    let broken = LayoutNode::TabGroup(TabGroupNode {
+        id: NodeId(1),
+        slots: vec![s1, s2, s3],
+        active_slot: Some(SlotId(1)),
+        color_groups: vec![TabColorGroup::new(cg_id, "Split", TabGroupColor::Red)],
+    });
+    let err = validate_tree(&broken, &policy).unwrap_err();
+    assert_eq!(
+        err,
+        WorkspaceError::NonContiguousColorGroup {
+            group_id: NodeId(1),
+            color_group_id: cg_id,
+        }
+    );
+
+    // 语义色盘在深浅色主题下均返回不透明颜色，且 Custom 原样透传。
+    for preset in TabGroupColor::presets() {
+        assert_eq!(preset.rgba(false)[3], 0xFF);
+        assert_eq!(preset.rgba(true)[3], 0xFF);
+    }
+    let custom = TabGroupColor::Custom([10, 20, 30, 255]);
+    assert_eq!(custom.rgba(false), [10, 20, 30, 255]);
+    assert_eq!(custom.rgba(true), [10, 20, 30, 255]);
+}
+
+#[test]
+fn move_tab_to_nested_workbench_wraps_slot_and_respects_policy() {
+    let mut ws = Workspace::new(
+        WindowId::new(1),
+        true,
+        ContentId::new(100),
+        WorkspacePolicy::default(),
+    );
+    let gid = ws.focused_group_id();
+    let s1 = ws.root().find_group(gid).unwrap().slots[0].id;
+    let s2 = ws.add_tab(gid, ContentId::new(200), false).unwrap();
+
+    let nested_slot = ws
+        .move_tab_to_nested_workbench(gid, s2, Some("Sub Project".to_owned()))
+        .unwrap();
+    let group = ws.root().find_group(gid).unwrap();
+    assert_eq!(group.slots.len(), 2);
+    assert_eq!(group.active_slot, Some(nested_slot));
+    let wrapped = group.find_slot(nested_slot).unwrap();
+    assert_eq!(wrapped.custom_title.as_deref(), Some("Sub Project"));
+    assert!(matches!(wrapped.kind, TabSlotKind::Nested(_)));
+    assert_eq!(group.find_slot(s1).unwrap().kind, TabSlotKind::Page(ContentId::new(100)));
+
+    ws.policy_mut().allow_nested_workbench = false;
+    let err = ws
+        .move_tab_to_nested_workbench(gid, s1, None)
+        .unwrap_err();
+    assert!(matches!(err, WorkspaceError::NestedWorkbenchDisabled));
+}
+
+#[test]
+fn vertical_tab_policy_defaults_clamping_and_command_roundtrip() {
+    let mut policy = WorkspacePolicy::default();
+    assert!(!policy.vertical_tabs);
+    assert!(policy.vertical_strip_pinned);
+    assert!((policy.vertical_strip_width_dp - 240.0).abs() < 1e-6);
+    assert!((policy.effective_vertical_strip_width_dp() - 0.0).abs() < 1e-6);
+
+    policy.vertical_tabs = true;
+    assert!((policy.effective_vertical_strip_width_dp() - 240.0).abs() < 1e-6);
+
+    policy.set_vertical_strip_width_dp(80.0);
+    assert!((policy.clamped_vertical_strip_width_dp() - 160.0).abs() < 1e-6);
+    policy.set_vertical_strip_width_dp(500.0);
+    assert!((policy.clamped_vertical_strip_width_dp() - 360.0).abs() < 1e-6);
+
+    policy.vertical_strip_pinned = false;
+    assert!((policy.effective_vertical_strip_width_dp() - 48.0).abs() < 1e-6);
+
+    let cmd = WorkspaceCommand::ToggleVerticalTabs;
+    let encoded = serde_json::to_string(&cmd).expect("serialize ToggleVerticalTabs");
+    let decoded: WorkspaceCommand = serde_json::from_str(&encoded).expect("deserialize");
+    assert_eq!(decoded, WorkspaceCommand::ToggleVerticalTabs);
 }

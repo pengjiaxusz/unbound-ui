@@ -33,9 +33,12 @@ pub mod search_box;
 pub mod shell;
 pub mod slot_fixture;
 pub mod surface_fill;
+pub mod tab_actions_flyout;
+pub mod workspace_spaces_flyout;
 pub mod tiling;
 pub mod title_bar;
 pub mod tree_search_filter;
+pub mod vertical_tab_strip;
 pub mod workspace_chrome;
 
 pub use slot_fixture::{
@@ -139,15 +142,55 @@ pub use title_bar::{
     TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MINIMIZE_ID,
     TITLE_BAR_MIN_DRAG_WIDTH,
 };
+pub use vertical_tab_strip::{
+    vertical_tab_flyout_overlay_node, vertical_tab_pin_toggle_node,
+    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node,
+    vertical_tab_workspace_menu_node, VerticalTabStripLayout, VerticalTabStripWidget,
+    VERTICAL_COLOR_GROUP_BAR_WIDTH, VERTICAL_COLOR_GROUP_HEADER_HEIGHT,
+    VERTICAL_PINNED_TILE_COMPACT_SIZE, VERTICAL_PINNED_TILE_GAP, VERTICAL_PINNED_TILE_SIZE,
+    VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_FLYOUT_BLUR,
+    VERTICAL_STRIP_HEADER_HEIGHT, VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH,
+    VERTICAL_STRIP_RESIZE_HANDLE_WIDTH, VERTICAL_TAB_ROW_GAP, VERTICAL_TAB_ROW_HEIGHT,
+};
+pub use workspace_spaces_flyout::{
+    workspace_space_color_label, workspace_space_shell_icon, workspace_space_swatch_token,
+    workspace_spaces_flyout_cancel_node, workspace_spaces_flyout_color_node,
+    workspace_spaces_flyout_delete_node, workspace_spaces_flyout_edit_node,
+    workspace_spaces_flyout_icon_node, workspace_spaces_flyout_item_node,
+    workspace_spaces_flyout_name_input_node, workspace_spaces_flyout_new_space_node,
+    workspace_spaces_flyout_new_win_node, workspace_spaces_flyout_overlay_node,
+    workspace_spaces_flyout_save_node, workspace_spaces_flyout_scroll_node,
+    WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutGeometry,
+    WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget, WORKSPACE_SPACES_EDITOR_HEIGHT,
+    WORKSPACE_SPACES_FLYOUT_BLUR, WORKSPACE_SPACES_FLYOUT_MAX_HEIGHT,
+    WORKSPACE_SPACES_FLYOUT_PADDING, WORKSPACE_SPACES_FLYOUT_RADIUS,
+    WORKSPACE_SPACES_FLYOUT_WIDTH, WORKSPACE_SPACES_FOOTER_HEIGHT,
+    WORKSPACE_SPACES_HEADER_HEIGHT, WORKSPACE_SPACES_ROW_HEIGHT,
+};
+pub use tab_actions_flyout::{
+    collect_recently_closed_entries, flyout_search_box_desc, tab_actions_flyout_action_node,
+    tab_actions_flyout_item_node, tab_actions_flyout_overlay_node, tab_actions_flyout_scroll_node,
+    tab_actions_flyout_search_node, CrossSpaceJumpRequest, ExternalSpaceTabEntry,
+    OpenTabFlyoutEntry, RecentlyClosedFlyoutEntry, TabActionsFlyoutGeometry,
+    TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow,
+    TabFlyoutRowKind, TAB_ACTIONS_FLYOUT_BLUR, TAB_ACTIONS_FLYOUT_MAX_HEIGHT,
+    TAB_ACTIONS_FLYOUT_PADDING, TAB_ACTIONS_FLYOUT_RADIUS, TAB_ACTIONS_FLYOUT_WIDTH,
+    TAB_ACTIONS_RESULT_ROW_HEIGHT, TAB_ACTIONS_ROW_HEIGHT, TAB_ACTIONS_SEARCH_HEIGHT,
+    TAB_ACTIONS_SECTION_HEADER_HEIGHT,
+};
 pub use workspace_chrome::{
-    compute_fused_title_bar_layout, format_unnamed_nested_title, workspace_overflow_item_node,
-    workspace_tab_add_node, workspace_tab_card_node, workspace_tab_close_node,
-    workspace_tab_overflow_node, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
-    ChromeCollapseState, FusedTitleBarLayout, NestedFrameMetrics, WorkspaceContentOverlayScrim,
-    WorkspacePaneFrameWidget, WorkspaceTabStripHit, WorkspaceTabStripLayout,
-    WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
+    compute_fused_title_bar_layout, format_unnamed_nested_title,
+    workspace_color_group_header_node, workspace_overflow_item_node, workspace_tab_add_node,
+    workspace_tab_actions_node, workspace_tab_card_node, workspace_tab_close_node,
+    workspace_tab_overflow_node,
+    ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState,
+    ColorGroupHeaderLayout, FusedTitleBarLayout, NestedFrameMetrics, WorkspaceContentOverlayScrim,
+    WorkspacePaneFrameWidget, WorkspaceTabColorGroupTag, WorkspaceTabStripHit,
+    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
     DEFAULT_CHROME_COLLAPSE_DWELL_MS, DEFAULT_CHROME_COLLAPSE_FADE_MS,
-    DEFAULT_CHROME_EDGE_TRIGGER_DP, DEFAULT_CHROME_SLIDE_IN_MS, WORKSPACE_ADD_BUTTON_WIDTH,
+    DEFAULT_CHROME_EDGE_TRIGGER_DP, DEFAULT_CHROME_SLIDE_IN_MS, WORKSPACE_ADD_BUTTON_WIDTH, WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH,
+    WORKSPACE_COLOR_GROUP_BAR_HEIGHT, WORKSPACE_COLOR_GROUP_HEADER_GAP,
+    WORKSPACE_COLOR_GROUP_HEADER_MAX_WIDTH, WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH,
     WORKSPACE_OVERFLOW_BUTTON_HEIGHT, WORKSPACE_OVERFLOW_BUTTON_WIDTH,
     WORKSPACE_PINNED_DIVIDER_GAP, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_STRIP_BUTTON_GAP,
     WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH, WORKSPACE_Z_DOCKING_OVERLAY,

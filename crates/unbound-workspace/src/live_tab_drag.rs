@@ -18,9 +18,9 @@ use crate::docking::{
 };
 use crate::error::WorkspaceError;
 use crate::events::WorkspaceLifecycleEvent;
-use crate::id::{ContentId, NodeId, SlotId, WindowId};
+use crate::id::{ColorGroupId, ContentId, NodeId, SlotId, WindowId};
 use crate::policy::DragPolicy;
-use crate::tree::{LayoutNode, SplitOrientation, TabGroupNode, TabSlot, TabSlotKind};
+use crate::tree::{LayoutNode, SplitOrientation, TabColorGroup, TabGroupNode, TabSlot, TabSlotKind};
 use crate::workspace::Workspace;
 
 /// 默认标签栏即时吸回上下磁吸容差（单位：dp）。
@@ -105,8 +105,10 @@ pub enum LiveTabDragPhase {
         slot_id: SlotId,
         /// 当前插入槽位索引。
         insert_index: usize,
-        /// 当前标签栏逻辑矩形（用于垂直脱离阈值与滞回计算）。
+        /// 当前标签栏逻辑矩形（用于脱离阈值与滞回计算）。
         tab_bar_rect: LayoutRect,
+        /// 当前所在标签栏是否为垂直标签栏（决定主轴镜像方向与 2px 插入线方向）。
+        is_vertical: bool,
     },
     /// 已拆出为 100% 不透明独立真窗口（或正在拖动单标签整窗），锚定光标实时跟随。
     DetachedLiveWindow {
@@ -250,6 +252,7 @@ enum DetachedHoverHit {
         target_group_id: NodeId,
         insert_index: usize,
         target_tab_bar_rect: LayoutRect,
+        target_is_vertical: bool,
     },
     EdgeOrNest(LiveDockIndicator),
 }
@@ -291,6 +294,8 @@ pub struct LiveTabDragSession {
     next_window_id: u64,
     /// 下一个可分配的克隆内容/槽位 ID（若需纯逻辑克隆）。
     next_cloned_id: u64,
+    /// 若本次拖拽的是整个标签色彩组标题头，记录当前窗口内对应的色彩组 ID。
+    dragged_color_group: Option<ColorGroupId>,
 }
 
 impl LiveTabDragSession {
@@ -329,7 +334,7 @@ impl LiveTabDragSession {
             .find(|g| g.group_id == source_group_id)
             .cloned();
 
-        let (tab_bar_rect, grab_offset_in_tab) = if let Some(gh) = group_hit {
+        let (tab_bar_rect, grab_offset_in_tab, is_vertical) = if let Some(gh) = group_hit {
             let tab_rect = gh
                 .tab_cards
                 .iter()
@@ -339,7 +344,7 @@ impl LiveTabDragSession {
             let offset_x = (params.press_cursor.x - tab_rect.x).clamp(0.0, tab_rect.width.max(1.0));
             let offset_y =
                 (params.press_cursor.y - tab_rect.y).clamp(0.0, tab_rect.height.max(1.0));
-            (gh.tab_bar_rect, Point2D::new(offset_x, offset_y))
+            (gh.tab_bar_rect, Point2D::new(offset_x, offset_y), gh.is_vertical_strip)
         } else {
             let fallback_bar = LayoutRect::new(
                 source_entry.bounds.x,
@@ -354,6 +359,7 @@ impl LiveTabDragSession {
                     (params.press_cursor.y - fallback_bar.y)
                         .clamp(0.0, source_entry.metrics.tab_bar_height_dp.max(1.0)),
                 ),
+                false,
             )
         };
 
@@ -393,6 +399,7 @@ impl LiveTabDragSession {
             slot_id: params.slot_id,
             insert_index,
             tab_bar_rect,
+            is_vertical,
         };
 
         Ok(Self {
@@ -409,7 +416,56 @@ impl LiveTabDragSession {
             duplicate_performed: false,
             next_window_id,
             next_cloned_id: 900_000,
+            dragged_color_group: None,
         })
+    }
+
+    /// 启动整组标签色彩组（`TabColorGroup`）实时重排、拆窗与跨窗/同窗停靠会话。
+    pub fn begin_color_group(
+        windows_top_to_bottom: Vec<LiveWindowEntry>,
+        source_window: WindowId,
+        color_group_id: ColorGroupId,
+        press_cursor: Point2D,
+        next_window_id: u64,
+        policy: DragPolicy,
+    ) -> Result<Self, LiveTabDragError> {
+        let source_entry = windows_top_to_bottom
+            .iter()
+            .find(|w| w.window_id == source_window)
+            .ok_or(LiveTabDragError::WindowNotFound(source_window))?;
+
+        let (group_id, first_slot_id) = {
+            let mut found = None;
+            for gid in source_entry.workspace.root().collect_group_ids() {
+                if let Some(g) = source_entry.workspace.root().find_group(gid) {
+                    if g.find_color_group(color_group_id).is_some() {
+                        if let Some(first) = g.color_group_slot_ids(color_group_id).first().copied() {
+                            found = Some((gid, first));
+                            break;
+                        }
+                    }
+                }
+            }
+            found.ok_or(LiveTabDragError::Workspace(WorkspaceError::ColorGroupNotFound(
+                color_group_id,
+            )))?
+        };
+
+        let _ = group_id;
+        let mut session = Self::begin(
+            windows_top_to_bottom,
+            LiveTabDragStartParams {
+                source_window,
+                slot_id: first_slot_id,
+                press_cursor,
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id,
+            },
+            policy,
+        )?;
+        session.dragged_color_group = Some(color_group_id);
+        Ok(session)
     }
 
     /// 返回当前拖拽阶段。
@@ -442,6 +498,54 @@ impl LiveTabDragSession {
         self.grab_offset_in_window
     }
 
+    /// 返回当前贴附态标签栏内的 `2px` 插入线逻辑矩形（垂直栏返回水平 `2px` 插入线，水平栏返回垂直 `2px` 插入线）。
+    #[must_use]
+    pub fn insert_indicator_rect(&self) -> Option<LayoutRect> {
+        let LiveTabDragPhase::AttachedInTabStrip {
+            window_id,
+            group_id,
+            insert_index,
+            tab_bar_rect,
+            is_vertical,
+            ..
+        } = self.phase.as_ref()?
+        else {
+            return None;
+        };
+        let win = self.window(*window_id)?;
+        let snapshot = capture_window_snapshot(win);
+        let gh = snapshot.groups.iter().find(|g| g.group_id == *group_id)?;
+        if *is_vertical {
+            let y = if let Some(card) = gh.tab_cards.get(*insert_index) {
+                card.rect.y
+            } else if let Some(last) = gh.tab_cards.last() {
+                last.rect.bottom()
+            } else {
+                tab_bar_rect.y + 36.0
+            };
+            Some(LayoutRect::new(
+                tab_bar_rect.x + 6.0,
+                y - 1.0,
+                (tab_bar_rect.width - 12.0).max(1.0),
+                2.0,
+            ))
+        } else {
+            let x = if let Some(card) = gh.tab_cards.get(*insert_index) {
+                card.rect.x
+            } else if let Some(last) = gh.tab_cards.last() {
+                last.rect.right()
+            } else {
+                tab_bar_rect.x
+            };
+            Some(LayoutRect::new(
+                x - 1.0,
+                tab_bar_rect.y + 4.0,
+                2.0,
+                (tab_bar_rect.height - 8.0).max(1.0),
+            ))
+        }
+    }
+
     /// 实时更新指针位置与修饰键，驱动 `AttachedInTabStrip ↔ DetachedLiveWindow` 状态机。
     pub fn update(
         &mut self,
@@ -467,12 +571,14 @@ impl LiveTabDragSession {
                 slot_id,
                 insert_index,
                 tab_bar_rect,
+                is_vertical,
             } => self.update_attached(
                 window_id,
                 group_id,
                 slot_id,
                 insert_index,
                 tab_bar_rect,
+                is_vertical,
                 cursor,
                 alt_held,
             ),
@@ -501,12 +607,25 @@ impl LiveTabDragSession {
         slot_id: SlotId,
         current_insert_index: usize,
         tab_bar_rect: LayoutRect,
+        is_vertical: bool,
         cursor: Point2D,
         alt_held: bool,
     ) -> Result<LiveTabDragStep, LiveTabDragError> {
         let is_single_tab_window = self
             .window(window_id)
-            .map(LiveWindowEntry::is_single_tab_window)
+            .map(|w| {
+                if let Some(cg_id) = self.dragged_color_group {
+                    w.workspace.root().collect_top_level_group_ids().len() == 1
+                        && w.workspace
+                            .root()
+                            .find_group(group_id)
+                            .is_some_and(|g| {
+                                g.slots.len() == g.color_group_slot_ids(cg_id).len()
+                            })
+                } else {
+                    w.is_single_tab_window()
+                }
+            })
             .unwrap_or(false);
 
         // 单标签窗口（非复制模式）：位移超过起拖阈值直接作为整窗进入 DetachedLiveWindow 跟随移动。
@@ -569,11 +688,18 @@ impl LiveTabDragSession {
             other_groups.sort_by_key(|a| std::cmp::Reverse(a.nesting_depth));
             for gh in other_groups {
                 let bar = gh.tab_bar_rect;
-                let expanded_bar =
-                    LayoutRect::new(bar.x, bar.y - margin, bar.width, bar.height + margin * 2.0);
-                if expanded_bar.contains(cursor) {
+                let expanded_bar = if gh.is_vertical_strip {
+                    LayoutRect::new(bar.x - margin, bar.y, bar.width + margin * 2.0, bar.height)
+                } else {
+                    LayoutRect::new(bar.x, bar.y - margin, bar.width, bar.height + margin * 2.0)
+                };
+                if self.dragged_color_group.is_none() && expanded_bar.contains(cursor) {
                     let target_group_id = gh.group_id;
-                    let target_index = compute_horizontal_insert_index(gh, cursor.x);
+                    let target_index = if gh.is_vertical_strip {
+                        compute_vertical_insert_index(gh, cursor.y)
+                    } else {
+                        compute_horizontal_insert_index(gh, cursor.x)
+                    };
                     if let Ok(events) = self.windows[win_idx].workspace.dock_tab_within_window(
                         slot_id,
                         target_group_id,
@@ -585,18 +711,22 @@ impl LiveTabDragSession {
                             .find_group(target_group_id)
                             .and_then(|g| g.slot_index(slot_id))
                             .unwrap_or(target_index);
-                        let updated_bar = capture_window_snapshot(&self.windows[win_idx])
+                        let updated_snap = capture_window_snapshot(&self.windows[win_idx])
                             .groups
                             .into_iter()
-                            .find(|g| g.group_id == target_group_id)
-                            .map(|g| g.tab_bar_rect)
-                            .unwrap_or(bar);
+                            .find(|g| g.group_id == target_group_id);
+                        let updated_bar = updated_snap.as_ref().map(|g| g.tab_bar_rect).unwrap_or(bar);
+                        let target_is_vertical = updated_snap
+                            .as_ref()
+                            .map(|g| g.is_vertical_strip)
+                            .unwrap_or(gh.is_vertical_strip);
                         let next_phase = LiveTabDragPhase::AttachedInTabStrip {
                             window_id,
                             group_id: target_group_id,
                             slot_id,
                             insert_index: actual_index,
                             tab_bar_rect: updated_bar,
+                            is_vertical: target_is_vertical,
                         };
                         self.phase = Some(next_phase.clone());
                         return Ok(LiveTabDragStep {
@@ -614,22 +744,35 @@ impl LiveTabDragSession {
             }
         }
 
-        // 计算光标距当前标签栏的垂直偏离距离（标签栏内部为 0）。
-        let vertical_dist = vertical_distance_from_rect(cursor.y, tab_bar_rect);
-        let horizontal_out = cursor.x < tab_bar_rect.x - self.policy.tab_tear_out_threshold
-            || cursor.x > tab_bar_rect.right() + self.policy.tab_tear_out_threshold;
+        // 主轴镜像计算脱离阈值：水平栏检测垂直偏离，垂直栏检测横向偏离（默认 36dp）。
+        let should_tear_out = if is_vertical {
+            let horizontal_dist = horizontal_distance_from_rect(cursor.x, tab_bar_rect);
+            let vertical_out = cursor.y < tab_bar_rect.y - self.policy.tab_tear_out_threshold
+                || cursor.y > tab_bar_rect.bottom() + self.policy.tab_tear_out_threshold;
+            horizontal_dist > self.policy.tab_tear_out_threshold || vertical_out
+        } else {
+            let vertical_dist = vertical_distance_from_rect(cursor.y, tab_bar_rect);
+            let horizontal_out = cursor.x < tab_bar_rect.x - self.policy.tab_tear_out_threshold
+                || cursor.x > tab_bar_rect.right() + self.policy.tab_tear_out_threshold;
+            vertical_dist > self.policy.tab_tear_out_threshold || horizontal_out
+        };
 
-        // 超过脱离阈值（默认 36dp）：立即拆出为真实独立窗口！
-        if vertical_dist > self.policy.tab_tear_out_threshold || horizontal_out {
+        if should_tear_out {
             return self.detach_to_new_live_window(window_id, slot_id, cursor, alt_held);
         }
 
-        // 仍在标签栏及滞回带内：复用本次快照计算水平重排目标索引。
+        // 仍在标签栏及滞回带内：按主轴方向计算重排目标索引。
         let target_index = snapshot
             .groups
             .iter()
             .find(|g| g.group_id == group_id)
-            .map(|gh| compute_horizontal_insert_index(gh, cursor.x))
+            .map(|gh| {
+                if is_vertical {
+                    compute_vertical_insert_index(gh, cursor.y)
+                } else {
+                    compute_horizontal_insert_index(gh, cursor.x)
+                }
+            })
             .unwrap_or(current_insert_index);
 
         let group_len = self.windows[win_idx]
@@ -641,21 +784,38 @@ impl LiveTabDragSession {
         let clamped_index = target_index.min(group_len.saturating_sub(1));
 
         if clamped_index != current_insert_index {
-            self.windows[win_idx]
-                .workspace
-                .reorder_tab(group_id, slot_id, clamped_index)?;
+            if let Some(cg_id) = self.dragged_color_group {
+                self.windows[win_idx]
+                    .workspace
+                    .reorder_color_group(group_id, cg_id, clamped_index)?;
+            } else if is_vertical {
+                self.windows[win_idx]
+                    .workspace
+                    .reorder_tab_with_color_group_follow(group_id, slot_id, clamped_index)?;
+            } else {
+                self.windows[win_idx]
+                    .workspace
+                    .reorder_tab(group_id, slot_id, clamped_index)?;
+            }
             let updated_bar = capture_window_snapshot(&self.windows[win_idx])
                 .groups
                 .into_iter()
                 .find(|g| g.group_id == group_id)
                 .map(|g| g.tab_bar_rect)
                 .unwrap_or(tab_bar_rect);
+            let actual_index = self.windows[win_idx]
+                .workspace
+                .root()
+                .find_group(group_id)
+                .and_then(|g| g.slot_index(slot_id))
+                .unwrap_or(clamped_index);
             let next_phase = LiveTabDragPhase::AttachedInTabStrip {
                 window_id,
                 group_id,
                 slot_id,
-                insert_index: clamped_index,
+                insert_index: actual_index,
                 tab_bar_rect: updated_bar,
+                is_vertical,
             };
             self.phase = Some(next_phase.clone());
             return Ok(LiveTabDragStep {
@@ -700,31 +860,48 @@ impl LiveTabDragSession {
         let source_metrics = self.windows[src_idx].metrics;
         let source_policy = self.windows[src_idx].workspace.policy().clone();
 
-        let (detached_slot, lifecycle_events, source_became_empty) = if do_duplicate {
-            let src_group_id = self.windows[src_idx]
-                .workspace
-                .root()
-                .find_slot_group(slot_id)
-                .ok_or(LiveTabDragError::SlotNotFound(slot_id))?;
-            let orig_slot = self.windows[src_idx]
-                .workspace
-                .root()
-                .find_group(src_group_id)
-                .and_then(|g| g.find_slot(slot_id))
-                .cloned()
-                .ok_or(LiveTabDragError::SlotNotFound(slot_id))?;
-            let cloned_slot = self.clone_slot_for_detach(&orig_slot);
-            self.duplicate_performed = true;
-            (cloned_slot, Vec::new(), false)
-        } else {
-            self.windows[src_idx]
-                .workspace
-                .detach_tab_for_transfer(slot_id)?
-        };
+        let (detached_slots, detached_cg, lifecycle_events, source_became_empty) =
+            if let Some(cg_id) = self.dragged_color_group {
+                let src_group_id = self.windows[src_idx]
+                    .workspace
+                    .root()
+                    .find_slot_group(slot_id)
+                    .ok_or(LiveTabDragError::SlotNotFound(slot_id))?;
+                let (cg, slots, events, empty) = self.windows[src_idx]
+                    .workspace
+                    .detach_color_group_for_transfer(src_group_id, cg_id)?;
+                (slots, Some(cg), events, empty)
+            } else if do_duplicate {
+                let src_group_id = self.windows[src_idx]
+                    .workspace
+                    .root()
+                    .find_slot_group(slot_id)
+                    .ok_or(LiveTabDragError::SlotNotFound(slot_id))?;
+                let orig_slot = self.windows[src_idx]
+                    .workspace
+                    .root()
+                    .find_group(src_group_id)
+                    .and_then(|g| g.find_slot(slot_id))
+                    .cloned()
+                    .ok_or(LiveTabDragError::SlotNotFound(slot_id))?;
+                let cloned_slot = self.clone_slot_for_detach(&orig_slot);
+                self.duplicate_performed = true;
+                (vec![cloned_slot], None, Vec::new(), false)
+            } else {
+                let (slot, events, empty) = self.windows[src_idx]
+                    .workspace
+                    .detach_tab_for_transfer(slot_id)?;
+                (vec![slot], None, events, empty)
+            };
 
-        let new_slot_id = detached_slot.id;
+        let new_slot_id = detached_slots
+            .first()
+            .map(|s| s.id)
+            .ok_or(LiveTabDragError::SlotNotFound(slot_id))?;
         let mut content_ids = Vec::new();
-        detached_slot.collect_content_ids(&mut content_ids);
+        for s in &detached_slots {
+            s.collect_content_ids(&mut content_ids);
+        }
 
         let new_window_id = WindowId::new(self.next_window_id);
         self.next_window_id = self.next_window_id.saturating_add(1);
@@ -740,7 +917,17 @@ impl LiveTabDragSession {
         self.grab_offset_in_window = self.grab_offset_in_tab;
 
         let new_group_id = NodeId::new(1);
-        let new_root = LayoutNode::TabGroup(TabGroupNode::new(new_group_id, vec![detached_slot]));
+        let mut new_group_node = TabGroupNode::new(new_group_id, detached_slots);
+        if let Some(mut cg) = detached_cg {
+            let new_cg_id = ColorGroupId::new(1);
+            cg.id = new_cg_id;
+            for s in &mut new_group_node.slots {
+                s.color_group_id = Some(new_cg_id);
+            }
+            new_group_node.color_groups.push(cg);
+            self.dragged_color_group = Some(new_cg_id);
+        }
+        let new_root = LayoutNode::TabGroup(new_group_node);
         let new_workspace = Workspace::from_tree(new_window_id, false, new_root, source_policy)?;
         let new_entry = LiveWindowEntry::new(
             new_window_id,
@@ -818,6 +1005,7 @@ impl LiveTabDragSession {
                 target_group_id,
                 insert_index,
                 target_tab_bar_rect,
+                target_is_vertical,
             }) => {
                 return self.reattach_into_tab_strip(
                     live_window_id,
@@ -826,6 +1014,7 @@ impl LiveTabDragSession {
                     target_group_id,
                     insert_index,
                     target_tab_bar_rect,
+                    target_is_vertical,
                 );
             }
             Some(DetachedHoverHit::EdgeOrNest(indicator)) => Some(indicator),
@@ -852,6 +1041,7 @@ impl LiveTabDragSession {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn reattach_into_tab_strip(
         &mut self,
         live_window_id: WindowId,
@@ -860,6 +1050,7 @@ impl LiveTabDragSession {
         target_group_id: NodeId,
         insert_index: usize,
         target_tab_bar_rect: LayoutRect,
+        target_is_vertical: bool,
     ) -> Result<LiveTabDragStep, LiveTabDragError> {
         let Some(live_idx) = self
             .windows
@@ -869,12 +1060,73 @@ impl LiveTabDragSession {
             return Err(LiveTabDragError::WindowNotFound(live_window_id));
         };
 
-        let (mut detached_slot, mut events, _became_empty) = self.windows[live_idx]
-            .workspace
-            .detach_tab_for_transfer(slot_id)?;
+        let (attached_slot_id, events) = if let Some(cg_id) = self.dragged_color_group {
+            let live_group_id = self.windows[live_idx]
+                .workspace
+                .root()
+                .find_slot_group(slot_id)
+                .ok_or(LiveTabDragError::SlotNotFound(slot_id))?;
+            let (cg, mut cg_slots, mut detach_events, _) = self.windows[live_idx]
+                .workspace
+                .detach_color_group_for_transfer(live_group_id, cg_id)?;
+            self.windows.remove(live_idx);
 
-        // 立即销毁该临时/原单标签独立真窗。
-        self.windows.remove(live_idx);
+            let Some(target_idx) = self
+                .windows
+                .iter()
+                .position(|w| w.window_id == target_window_id)
+            else {
+                return Err(LiveTabDragError::WindowNotFound(target_window_id));
+            };
+            for s in &mut cg_slots {
+                ensure_unique_slot_id(&self.windows[target_idx].workspace, s);
+            }
+            let first_sid = cg_slots
+                .first()
+                .map(|s| s.id)
+                .ok_or(LiveTabDragError::SlotNotFound(slot_id))?;
+            let attach_events = self.windows[target_idx]
+                .workspace
+                .attach_color_group_from_transfer(
+                    cg,
+                    cg_slots,
+                    target_group_id,
+                    Some(insert_index),
+                )?;
+            detach_events.extend(attach_events);
+            let new_cg_id = self.windows[target_idx]
+                .workspace
+                .root()
+                .find_group(target_group_id)
+                .and_then(|g| g.find_slot(first_sid))
+                .and_then(|s| s.color_group_id);
+            self.dragged_color_group = new_cg_id;
+            (first_sid, detach_events)
+        } else {
+            let (mut detached_slot, mut events, _became_empty) = self.windows[live_idx]
+                .workspace
+                .detach_tab_for_transfer(slot_id)?;
+
+            // 立即销毁该临时/原单标签独立真窗。
+            self.windows.remove(live_idx);
+
+            let Some(target_idx) = self
+                .windows
+                .iter()
+                .position(|w| w.window_id == target_window_id)
+            else {
+                return Err(LiveTabDragError::WindowNotFound(target_window_id));
+            };
+
+            let attached_slot_id =
+                ensure_unique_slot_id(&self.windows[target_idx].workspace, &mut detached_slot);
+
+            let attach_events = self.windows[target_idx]
+                .workspace
+                .attach_tab_from_transfer(detached_slot, target_group_id, Some(insert_index))?;
+            events.extend(attach_events);
+            (attached_slot_id, events)
+        };
 
         let Some(target_idx) = self
             .windows
@@ -883,14 +1135,6 @@ impl LiveTabDragSession {
         else {
             return Err(LiveTabDragError::WindowNotFound(target_window_id));
         };
-
-        let attached_slot_id =
-            ensure_unique_slot_id(&self.windows[target_idx].workspace, &mut detached_slot);
-
-        let attach_events = self.windows[target_idx]
-            .workspace
-            .attach_tab_from_transfer(detached_slot, target_group_id, Some(insert_index))?;
-        events.extend(attach_events);
 
         let actual_index = self.windows[target_idx]
             .workspace
@@ -906,6 +1150,7 @@ impl LiveTabDragSession {
             slot_id: attached_slot_id,
             insert_index: actual_index,
             tab_bar_rect: target_tab_bar_rect,
+            is_vertical: target_is_vertical,
         };
         self.phase = Some(next_phase.clone());
 
@@ -957,6 +1202,62 @@ impl LiveTabDragSession {
                 else {
                     return Err(LiveTabDragError::WindowNotFound(live_window_id));
                 };
+                if let Some(cg_id) = self.dragged_color_group {
+                    let live_group_id = self.windows[live_idx]
+                        .workspace
+                        .root()
+                        .find_slot_group(slot_id)
+                        .ok_or(LiveTabDragError::SlotNotFound(slot_id))?;
+                    let (cg, mut cg_slots, mut events, _) = self.windows[live_idx]
+                        .workspace
+                        .detach_color_group_for_transfer(live_group_id, cg_id)?;
+                    self.windows.remove(live_idx);
+                    let Some(target_idx) = self
+                        .windows
+                        .iter()
+                        .position(|w| w.window_id == indicator.target_window_id)
+                    else {
+                        return Err(LiveTabDragError::WindowNotFound(indicator.target_window_id));
+                    };
+                    let target_ws = &mut self.windows[target_idx].workspace;
+                    for s in &mut cg_slots {
+                        ensure_unique_slot_id(target_ws, s);
+                    }
+                    let first_sid = cg_slots
+                        .first()
+                        .map(|s| s.id)
+                        .ok_or(LiveTabDragError::SlotNotFound(slot_id))?;
+                    let (orientation, place_before) = match indicator.candidate {
+                        DockCandidate::EdgeSplit { edge, .. } => match edge {
+                            DockEdge::Left => (SplitOrientation::Horizontal, true),
+                            DockEdge::Right => (SplitOrientation::Horizontal, false),
+                            DockEdge::Top => (SplitOrientation::Vertical, true),
+                            DockEdge::Bottom => (SplitOrientation::Vertical, false),
+                        },
+                        _ => (SplitOrientation::Horizontal, false),
+                    };
+                    let split_events = attach_color_group_as_split(
+                        target_ws,
+                        cg,
+                        cg_slots,
+                        indicator.target_group_id,
+                        orientation,
+                        place_before,
+                    )?;
+                    events.extend(split_events);
+                    return Ok(LiveTabDragStep {
+                        action: LiveTabDragAction::CommittedEdgeOrNestDock {
+                            destroyed_window_id: live_window_id,
+                            target_window_id: indicator.target_window_id,
+                            target_group_id: indicator.target_group_id,
+                            candidate: indicator.candidate,
+                            slot_id: first_sid,
+                        },
+                        phase: None,
+                        lifecycle_events: events,
+                    });
+                }
+
                 let (mut detached_slot, mut events, _) = self.windows[live_idx]
                     .workspace
                     .detach_tab_for_transfer(slot_id)?;
@@ -1118,19 +1419,33 @@ impl LiveTabDragSession {
             if !alt_held {
                 for gh in &groups {
                     let bar = gh.tab_bar_rect;
-                    let expanded_bar = LayoutRect::new(
-                        bar.x,
-                        bar.y - margin,
-                        bar.width,
-                        bar.height + margin * 2.0,
-                    );
+                    let expanded_bar = if gh.is_vertical_strip {
+                        LayoutRect::new(
+                            bar.x - margin,
+                            bar.y,
+                            bar.width + margin * 2.0,
+                            bar.height,
+                        )
+                    } else {
+                        LayoutRect::new(
+                            bar.x,
+                            bar.y - margin,
+                            bar.width,
+                            bar.height + margin * 2.0,
+                        )
+                    };
                     if expanded_bar.contains(cursor) {
-                        let insert_index = compute_horizontal_insert_index(gh, cursor.x);
+                        let insert_index = if gh.is_vertical_strip {
+                            compute_vertical_insert_index(gh, cursor.y)
+                        } else {
+                            compute_horizontal_insert_index(gh, cursor.x)
+                        };
                         return Some(DetachedHoverHit::ReattachTabStrip {
                             target_window_id: win.window_id,
                             target_group_id: gh.group_id,
                             insert_index,
                             target_tab_bar_rect: bar,
+                            target_is_vertical: gh.is_vertical_strip,
                         });
                     }
                 }
@@ -1268,6 +1583,7 @@ impl LiveTabDragSession {
             kind: new_kind,
             pinned: orig.pinned,
             custom_title: orig.custom_title.clone(),
+            color_group_id: None,
         }
     }
 }
@@ -1304,6 +1620,16 @@ fn vertical_distance_from_rect(y: f64, rect: LayoutRect) -> f64 {
     }
 }
 
+fn horizontal_distance_from_rect(x: f64, rect: LayoutRect) -> f64 {
+    if x < rect.x {
+        rect.x - x
+    } else if x > rect.right() {
+        x - rect.right()
+    } else {
+        0.0
+    }
+}
+
 fn compute_horizontal_insert_index(group: &GroupHitSnapshot, cursor_x: f64) -> usize {
     for (idx, card) in group.tab_cards.iter().enumerate() {
         if cursor_x < card.rect.x + card.rect.width * 0.5 {
@@ -1311,6 +1637,69 @@ fn compute_horizontal_insert_index(group: &GroupHitSnapshot, cursor_x: f64) -> u
         }
     }
     group.tab_cards.len()
+}
+
+fn compute_vertical_insert_index(group: &GroupHitSnapshot, cursor_y: f64) -> usize {
+    for (idx, card) in group.tab_cards.iter().enumerate() {
+        if cursor_y < card.rect.y + card.rect.height * 0.5 {
+            return idx;
+        }
+    }
+    group.tab_cards.len()
+}
+
+fn attach_color_group_as_split(
+    workspace: &mut Workspace,
+    mut color_group: TabColorGroup,
+    mut slots: Vec<TabSlot>,
+    target_group_id: NodeId,
+    orientation: SplitOrientation,
+    place_before: bool,
+) -> Result<Vec<WorkspaceLifecycleEvent>, WorkspaceError> {
+    let to_window = workspace.window_id();
+    let mut tx = workspace.begin_transaction();
+    let new_group_id = tx.ids_mut().next_node_id();
+    let new_split_id = tx.ids_mut().next_node_id();
+    let new_cg_id = tx.ids_mut().next_color_group_id();
+    color_group.id = new_cg_id;
+    let mut events = Vec::with_capacity(slots.len());
+    for slot in &mut slots {
+        slot.pinned = false;
+        slot.color_group_id = Some(new_cg_id);
+        if let TabSlotKind::Nested(sub) = &slot.kind {
+            tx.ids_mut().sync_from_tree(sub);
+        }
+        let mut content_ids = Vec::new();
+        slot.collect_content_ids(&mut content_ids);
+        events.push(WorkspaceLifecycleEvent::AttachedFromTransfer {
+            slot_id: slot.id,
+            content_ids,
+            to_window,
+            to_group: new_group_id,
+        });
+    }
+    let mut new_group_node = TabGroupNode::new(new_group_id, slots);
+    new_group_node.color_groups.push(color_group);
+    let new_leaf = LayoutNode::TabGroup(new_group_node);
+    let replaced = replace_group_with_split(
+        tx.draft_root_mut(),
+        target_group_id,
+        new_split_id,
+        orientation,
+        new_leaf,
+        place_before,
+    );
+    if !replaced {
+        return Err(WorkspaceError::GroupNotFound(target_group_id));
+    }
+    tx.mutate(|root, ids| ids.sync_from_tree(root));
+    tx.set_focused_group(new_group_id);
+    tx.mark_exit_zoom();
+    for ev in &events {
+        tx.push_event(ev.clone());
+    }
+    let commit = tx.commit()?;
+    Ok(commit.events)
 }
 
 fn hit_content_edge(
@@ -1984,5 +2373,198 @@ mod tests {
                 .top_level_slot_count(),
             3
         );
+    }
+    #[test]
+    fn vertical_strip_main_axis_mirroring_reorders_tears_out_and_reattaches() {
+        let policy = WorkspacePolicy {
+            vertical_tabs: true,
+            vertical_strip_pinned: true,
+            vertical_strip_width_dp: 240.0,
+            ..WorkspacePolicy::default()
+        };
+
+        let mut ws = Workspace::new(WindowId::new(1), true, ContentId::new(101), policy);
+        let g = ws.focused_group_id();
+        let s1 = ws.root().find_group(g).unwrap().slots[0].id;
+        let s2 = ws.add_tab(g, ContentId::new(102), false).unwrap();
+        let s3 = ws.add_tab(g, ContentId::new(103), false).unwrap();
+        let _ = s1;
+
+        let entry = LiveWindowEntry::new(
+            WindowId::new(1),
+            true,
+            LayoutRect::new(0.0, 0.0, 1280.0, 800.0),
+            ws,
+            SnapshotLayoutMetrics::default(),
+        );
+        let mut session = LiveTabDragSession::begin(
+            vec![entry],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: s1,
+                press_cursor: Point2D::new(100.0, 50.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 2,
+            },
+            DragPolicy::default(),
+        )
+        .unwrap();
+
+        // 1. 垂直栏内纵向拖动（y = 120.0）完成重排，并显示水平 2px 插入线。
+        let reordered = session.update(Point2D::new(100.0, 120.0), false, false).unwrap();
+        assert!(matches!(
+            reordered.action,
+            LiveTabDragAction::ReorderedInTabStrip { .. }
+        ));
+        let line = session.insert_indicator_rect().expect("vertical strip insert line");
+        assert!((line.height - 2.0).abs() < 1e-6);
+        assert!(line.width > 100.0);
+
+        // 2. 横向偏离 20dp（<= 36dp）保持贴附态滞回带。
+        let hyster = session.update(Point2D::new(260.0, 120.0), false, false).unwrap();
+        assert!(matches!(
+            hyster.phase,
+            Some(LiveTabDragPhase::AttachedInTabStrip {
+                is_vertical: true,
+                ..
+            })
+        ));
+        let _ = hyster;
+
+        // 3. 横向偏离超过 36dp（240 + 40 = 280）立即拆窗为独立真窗。
+        let detached = session.update(Point2D::new(280.0, 120.0), false, false).unwrap();
+        assert!(matches!(
+            detached.action,
+            LiveTabDragAction::DetachedToNewLiveWindow { .. }
+        ));
+
+        // 4. 拖回垂直栏右缘 +6dp（246dp，在 ±8dp 磁吸带内）立即吸回。
+        let reattached = session.update(Point2D::new(246.0, 80.0), false, false).unwrap();
+        assert!(matches!(
+            reattached.action,
+            LiveTabDragAction::ReattachedToTabStrip { .. }
+        ));
+        let _ = (s2, s3);
+    }
+
+    #[test]
+    fn vertical_strip_same_window_edge_dock_creates_split_pane() {
+        let policy = WorkspacePolicy {
+            vertical_tabs: true,
+            ..WorkspacePolicy::default()
+        };
+        let mut ws = Workspace::new(WindowId::new(1), true, ContentId::new(101), policy);
+        let g = ws.focused_group_id();
+        let s1 = ws.root().find_group(g).unwrap().slots[0].id;
+        let _s2 = ws.add_tab(g, ContentId::new(102), false).unwrap();
+
+        let entry = LiveWindowEntry::new(
+            WindowId::new(1),
+            true,
+            LayoutRect::new(0.0, 0.0, 1200.0, 800.0),
+            ws,
+            SnapshotLayoutMetrics::default(),
+        );
+        let mut session = LiveTabDragSession::begin(
+            vec![entry],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: s1,
+                press_cursor: Point2D::new(100.0, 50.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 2,
+            },
+            DragPolicy::default(),
+        )
+        .unwrap();
+
+        let _ = session.update(Point2D::new(320.0, 100.0), false, false).unwrap();
+        // 拖向同窗右侧内容区边缘（x = 1170, y = 400）触发 EdgeSplit(Right)。
+        let hovered = session.update(Point2D::new(1170.0, 400.0), false, false).unwrap();
+        assert!(matches!(
+            hovered.action,
+            LiveTabDragAction::MovedLiveWindow {
+                indicator: Some(LiveDockIndicator {
+                    candidate: DockCandidate::EdgeSplit {
+                        edge: DockEdge::Right,
+                        ..
+                    },
+                    ..
+                }),
+                ..
+            }
+        ));
+        let committed = session.commit().unwrap();
+        assert!(matches!(
+            committed.action,
+            LiveTabDragAction::CommittedEdgeOrNestDock { .. }
+        ));
+        assert!(matches!(session.window(WindowId::new(1)).unwrap().workspace.root(), crate::tree::LayoutNode::Split(_)));
+    }
+
+    #[test]
+    fn color_group_header_drag_reorders_detaches_and_docks_whole_group() {
+        let policy = WorkspacePolicy {
+            vertical_tabs: true,
+            ..WorkspacePolicy::default()
+        };
+        let mut ws = Workspace::new(WindowId::new(1), true, ContentId::new(101), policy);
+        let g = ws.focused_group_id();
+        let s2 = ws.add_tab(g, ContentId::new(102), false).unwrap();
+        let s3 = ws.add_tab(g, ContentId::new(103), false).unwrap();
+        let cg = ws
+            .create_color_group(
+                g,
+                &[s2, s3],
+                "Work",
+                crate::tree::TabGroupColor::Blue,
+            )
+            .unwrap();
+
+        let entry = LiveWindowEntry::new(
+            WindowId::new(1),
+            true,
+            LayoutRect::new(0.0, 0.0, 1200.0, 800.0),
+            ws,
+            SnapshotLayoutMetrics::default(),
+        );
+        let mut session = LiveTabDragSession::begin_color_group(
+            vec![entry],
+            WindowId::new(1),
+            cg,
+            Point2D::new(100.0, 80.0),
+            2,
+            DragPolicy::default(),
+        )
+        .unwrap();
+
+        // 横向拉出 > 36dp 整组拆窗为独立真窗（含 2 个标签与色彩组）。
+        let detached = session.update(Point2D::new(300.0, 80.0), false, false).unwrap();
+        let new_win_id = match detached.action {
+            LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+            other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+        };
+        assert_eq!(
+            session
+                .window(new_win_id)
+                .unwrap()
+                .workspace
+                .root()
+                .top_level_slot_count(),
+            2
+        );
+
+        // 拖向原窗右侧边缘停靠成独立分屏窗格。
+        let _ = session.update(Point2D::new(1170.0, 400.0), false, false).unwrap();
+        let committed = session.commit().unwrap();
+        assert!(matches!(
+            committed.action,
+            LiveTabDragAction::CommittedEdgeOrNestDock { .. }
+        ));
+        let main_ws = &session.window(WindowId::new(1)).unwrap().workspace;
+        assert!(matches!(main_ws.root(), crate::tree::LayoutNode::Split(_)));
+        assert_eq!(main_ws.root().top_level_slot_count(), 3);
     }
 }

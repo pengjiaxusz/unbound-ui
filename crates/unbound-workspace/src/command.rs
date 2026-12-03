@@ -68,6 +68,10 @@ pub enum WorkspaceCommand {
     UndoTopology,
     /// 重做最近一次被撤销的单窗拓扑变更。
     RedoTopology,
+    /// 一键切换当前窗口的垂直/水平标签栏布局（`Ctrl+Shift+,`）。
+    ToggleVerticalTabs,
+    /// 切换垂直标签栏固定展开与折叠窄图标条态。
+    ToggleVerticalStripPinned,
 }
 
 /// `Esc` 键四级取消优先级链：

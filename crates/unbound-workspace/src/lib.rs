@@ -16,6 +16,7 @@ pub mod id;
 pub mod live_tab_drag;
 pub mod persistence;
 pub mod policy;
+pub mod spaces;
 pub mod transaction;
 pub mod tree;
 pub mod undo;
@@ -51,7 +52,7 @@ pub use history::{
     PersistedClosedHistory, RestoreAnchor, RestoreContext, RestorePlan, RestoreTarget,
     DEFAULT_CLOSED_HISTORY_LIMIT,
 };
-pub use id::{ContentId, IdGenerator, NodeId, SlotId, WindowId};
+pub use id::{ColorGroupId, ContentId, IdGenerator, NodeId, SlotId, WindowId};
 pub use live_tab_drag::{
     LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase, LiveTabDragSession,
     LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, DEFAULT_TAB_REATTACH_MARGIN_DP,
@@ -62,12 +63,22 @@ pub use persistence::{
     WindowGeometrySnapshot, WindowSessionSnapshot, WorkAreaRect, WorkspaceSessionSnapshot,
     MIN_VISIBLE_TITLEBAR_HEIGHT, MIN_VISIBLE_TITLEBAR_WIDTH, WORKSPACE_SESSION_SCHEMA_VERSION,
 };
-pub use policy::{CloseActivationOrder, DragPolicy, LastTabPolicy, WorkspacePolicy};
+pub use spaces::{
+    OpenSpaceInNewWindowOutcome, RestoredWorkspaceSpaces, SkippedCorruptedSpacePage,
+    SwitchSpaceInPlaceOutcome, WorkspaceSpace, WorkspaceSpaceError, WorkspaceSpaceIcon,
+    WorkspaceSpaceId, WorkspaceSpaceManager, WorkspaceSpacesSnapshot,
+    DEFAULT_WORKSPACE_SPACE_NAME, WORKSPACE_SPACES_SCHEMA_VERSION,
+};
+pub use policy::{
+    CloseActivationOrder, DragPolicy, LastTabPolicy, WorkspacePolicy,
+    COLLAPSED_VERTICAL_STRIP_WIDTH_DP, DEFAULT_VERTICAL_STRIP_WIDTH_DP,
+    MAX_VERTICAL_STRIP_WIDTH_DP, MIN_VERTICAL_STRIP_WIDTH_DP,
+};
 pub use transaction::{TransactionCommit, WorkspaceTransaction};
 pub use tree::{
     find_nearest_surviving_group, normalize_tree, validate_tree, LayoutNode, NormalizedRect,
-    SplitDirection, SplitNode, SplitOrientation, TabGroupNode, TabSlot, TabSlotKind,
-    WEIGHT_SUM_EPSILON,
+    SplitDirection, SplitNode, SplitOrientation, TabColorGroup, TabGroupColor, TabGroupNode,
+    TabSlot, TabSlotKind, WEIGHT_SUM_EPSILON,
 };
 pub use undo::{
     TopologyChangeKind, TopologySnapshot, TopologyUndoStack, DEFAULT_TOPOLOGY_UNDO_LIMIT,

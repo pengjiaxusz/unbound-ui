@@ -1,0 +1,1489 @@
+//! 左上角「标签操作与跨空间搜索」浮层控件（`TabActionsFlyout`，ADR-0060 / ADR-0064 / ADR-0069 / ADR-0070）。
+//!
+//! 锚定于标签栏左上角触发按钮（或由 `Ctrl+Shift+A` 唤起），采用 `OverlaySurface::popover`
+//! （`ZBand::Popup`）+ `place_anchored_popup` + 应用内亚克力 `BackdropRequest` 承载：
+//! - 顶区标准动作：`Turn on/off vertical tabs`（接入 `ShortcutHint` 显示 `Ctrl+Shift+,`）、
+//!   可选 `Organize tabs`（仅当 `can_organize_tabs` 为 `true` 时显示）与 `Manage workspaces`；
+//! - 搜索区：直接复用 [`SearchBoxState`] + [`SearchMatcher`]（完整支持 `TextEditState`、
+//!   IME 组合态、拼音/双拼匹配、`TextSpan` 高亮与四段式 `Esc`）；
+//! - 分组结果列表：使用 `ScrollableArea(ScrollPersistence::Ephemeral)` 优先展示
+//!   「Open tabs」（含色彩组色点）与「Recently closed」（直连 `ClosedTabHistory` 四态复合记录），
+//!   并分组展示「Other workspaces」匹配项（预留 `external_space_tabs` 数据源）。
+
+use accesskit::Role;
+use unbound_a11y::A11yNode;
+use unbound_gpu::data::{
+    pack_rgba8, BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+};
+use unbound_input::{
+    builtin_commands, CommandId, CommandRegistry, CursorKind, HitRegion, InputChord,
+    KeymapOverrides, PORTAL_LAYER,
+};
+use unbound_math::{Rect, Vec2};
+use unbound_text::search::{
+    build_highlight_spans, SearchConfig, SearchField, SearchMatcher, SearchOutcome,
+};
+use unbound_text::{TextSpan, TextStyle};
+use unbound_theme::Token;
+use unbound_workspace::{ClosedEntry, ClosedTabHistory};
+
+use crate::overlay::{place_anchored_popup_detailed, BackdropRequest, Placement};
+use crate::primitive::{glyphs, instance, outlined, surface};
+use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc};
+use crate::scroll::{ScrollPersistence, ScrollableArea};
+use crate::search_box::{
+    emit_search_box, reduce_search_box, SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent,
+    SearchBoxKey, SearchBoxMode, SearchBoxOutcome, SearchBoxState, SearchBoxVisual,
+};
+use crate::shell::{emit_shell_icon_primitives, ShellIcon};
+use crate::shortcut_hint::{emit_shortcut_hint, ShortcutHintDesc};
+use crate::text_input::TextInputVisual;
+use crate::workspace_chrome::WorkspaceTabColorGroupTag;
+use crate::{
+    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+};
+
+/// 浮层默认宽度（逻辑像素）。
+pub const TAB_ACTIONS_FLYOUT_WIDTH: f32 = 336.0;
+/// 浮层最大高度（逻辑像素）。
+pub const TAB_ACTIONS_FLYOUT_MAX_HEIGHT: f32 = 460.0;
+/// 浮层圆角半径（对齐 WinUI `OverlayCornerRadius`）。
+pub const TAB_ACTIONS_FLYOUT_RADIUS: f32 = 8.0;
+/// 浮层内边距（逻辑像素）。
+pub const TAB_ACTIONS_FLYOUT_PADDING: f32 = 8.0;
+/// 顶区动作单行高度（逻辑像素）。
+pub const TAB_ACTIONS_ROW_HEIGHT: f32 = 32.0;
+/// 搜索框高度（逻辑像素）。
+pub const TAB_ACTIONS_SEARCH_HEIGHT: f32 = 32.0;
+/// 搜索结果区分组标题行高度（逻辑像素）。
+pub const TAB_ACTIONS_SECTION_HEADER_HEIGHT: f32 = 24.0;
+/// 搜索结果区列表行高度（逻辑像素）。
+pub const TAB_ACTIONS_RESULT_ROW_HEIGHT: f32 = 32.0;
+/// 浮层应用内亚克力模糊半径（ADR-0069）。
+pub const TAB_ACTIONS_FLYOUT_BLUR: f32 = 16.0;
+
+/// 浮层顶区标准动作类型。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TabActionsTopAction {
+    /// 切换水平/垂直标签栏（`Ctrl+Shift+,`）。
+    ToggleVerticalTabs,
+    /// 由宿主代理执行「整理标签页」（仅 `can_organize_tabs() == true` 时可见）。
+    OrganizeTabs,
+    /// 打开「管理工作空间」切换面板。
+    ManageWorkspaces,
+}
+
+impl TabActionsTopAction {
+    const fn stable_offset(self) -> u64 {
+        match self {
+            Self::ToggleVerticalTabs => 1,
+            Self::OrganizeTabs => 2,
+            Self::ManageWorkspaces => 3,
+        }
+    }
+}
+
+/// 生成「标签操作与搜索」浮层 `OverlaySurface` 的确定性节点键。
+#[must_use]
+pub const fn tab_actions_flyout_overlay_node(base_key: u64) -> u64 {
+    base_key ^ 0x5441_464C_0000_0001u64
+}
+
+/// 生成浮层顶区动作按钮的确定性节点键。
+#[must_use]
+pub const fn tab_actions_flyout_action_node(base_key: u64, action: TabActionsTopAction) -> u64 {
+    base_key ^ (0x5441_464C_0000_0100u64 + action.stable_offset())
+}
+
+/// 生成浮层内嵌 `SearchBox` 的确定性节点键。
+#[must_use]
+pub const fn tab_actions_flyout_search_node(base_key: u64) -> u64 {
+    base_key ^ 0x5441_464C_0000_0200u64
+}
+
+/// 生成浮层结果列表 `ScrollableArea` 的确定性节点键。
+#[must_use]
+pub const fn tab_actions_flyout_scroll_node(base_key: u64) -> u64 {
+    base_key ^ 0x5441_464C_0000_0300u64
+}
+
+/// 生成浮层结果列表单行条目的确定性节点键。
+#[must_use]
+pub const fn tab_actions_flyout_item_node(base_key: u64, row_index: usize) -> u64 {
+    base_key ^ (0x5441_464C_1000_0000u64 + row_index as u64)
+}
+
+/// 当前窗口/工作空间已打开标签的浮层展示条目。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenTabFlyoutEntry {
+    /// 所属标签组数值键。
+    pub group_id: u64,
+    /// 标签槽位数值键。
+    pub slot_id: u64,
+    /// 内容页数值键。
+    pub content_id: u64,
+    /// 标签标题。
+    pub title: String,
+    /// 是否为当前激活标签。
+    pub active: bool,
+    /// 是否处于固定区。
+    pub pinned: bool,
+    /// 可选所属标签色彩组（用于在结果行绘制分组色点）。
+    pub color_group: Option<WorkspaceTabColorGroupTag>,
+}
+
+/// 来自 `ClosedTabHistory` 四态复合记录的最近关闭条目。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentlyClosedFlyoutEntry {
+    /// 对应 `ClosedEntry::entry_id()`。
+    pub entry_id: u64,
+    /// 若来自 `BatchTabs` 子项，则为子项下标；否则为 `None`。
+    pub batch_index: Option<usize>,
+    /// 展示标题。
+    pub title: String,
+    /// 可选辅助说明（如 `"Pinned"`、`"Batch"` 或 `"Window"`）。
+    pub subtitle: Option<String>,
+    /// 关闭时的 Unix 毫秒时间戳。
+    pub closed_at_epoch_ms: u64,
+}
+
+/// 跨命名工作空间标签数据源条目（预留给「Other workspaces」分组展示与跳转）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalSpaceTabEntry {
+    /// 目标命名工作空间稳定标识。
+    pub space_id: String,
+    /// 目标命名工作空间显示名称。
+    pub space_name: String,
+    /// 目标标签稳定标识。
+    pub tab_id: String,
+    /// 目标标签标题。
+    pub title: String,
+    /// 可选副标题或路径提示。
+    pub subtitle: Option<String>,
+    /// 可选附加检索关键词。
+    pub keywords: Option<String>,
+    /// 可选工作空间强调色。
+    pub accent_rgba: Option<[u8; 4]>,
+}
+
+/// 点击「Other workspaces」条目后向宿主发出的跨空间跳转请求。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CrossSpaceJumpRequest {
+    /// 目标命名工作空间稳定标识。
+    pub space_id: String,
+    /// 目标命名工作空间显示名称。
+    pub space_name: String,
+    /// 目标标签稳定标识。
+    pub tab_id: String,
+    /// 目标标签标题。
+    pub title: String,
+}
+
+/// 浮层结果列表中的单行语义类型。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabFlyoutRowKind {
+    /// 分组标题行（不可点击，键盘导航自动跳过）。
+    SectionHeader(String),
+    /// 当前工作空间已打开标签。
+    OpenTab(OpenTabFlyoutEntry),
+    /// 最近关闭标签或复合关闭条目。
+    RecentlyClosed(RecentlyClosedFlyoutEntry),
+    /// 其他命名工作空间标签。
+    ExternalSpaceTab(ExternalSpaceTabEntry),
+}
+
+/// 解析过滤后的浮层列表单行数据（含 `SearchMatcher` 匹配高亮字符区间）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabFlyoutRow {
+    /// 行语义类型与关联载荷。
+    pub kind: TabFlyoutRowKind,
+    /// 主标题文本。
+    pub title: String,
+    /// 可选右侧辅助副标题（如工作空间名或分组名）。
+    pub subtitle: Option<String>,
+    /// 命中的主标题字符区间（供 `build_highlight_spans` 渲染 `TextSpan` 高亮）。
+    pub title_char_ranges: Vec<(usize, usize)>,
+    /// `SearchMatcher` 匹配得分。
+    pub score: u32,
+}
+
+impl TabFlyoutRow {
+    /// 判断该行是否可点击/键盘选中。
+    #[must_use]
+    pub const fn is_interactive(&self) -> bool {
+        !matches!(self.kind, TabFlyoutRowKind::SectionHeader(_))
+    }
+}
+
+/// 从 [`ClosedTabHistory`] 提取可供浮层检索与恢复的「Recently closed」扁平列表。
+#[must_use]
+pub fn collect_recently_closed_entries(
+    history: &ClosedTabHistory,
+    max_entries: usize,
+) -> Vec<RecentlyClosedFlyoutEntry> {
+    let mut out = Vec::new();
+    for entry in history.entries() {
+        if out.len() >= max_entries {
+            break;
+        }
+        match entry {
+            ClosedEntry::SingleTab {
+                entry_id,
+                closed_at_epoch_ms,
+                payload,
+                ..
+            } => {
+                let title = if payload.title.trim().is_empty() {
+                    format!("Tab {}", payload.content_id.raw())
+                } else {
+                    payload.title.clone()
+                };
+                out.push(RecentlyClosedFlyoutEntry {
+                    entry_id: *entry_id,
+                    batch_index: None,
+                    title,
+                    subtitle: payload.pinned.then(|| "Pinned".to_owned()),
+                    closed_at_epoch_ms: *closed_at_epoch_ms,
+                });
+            }
+            ClosedEntry::BatchTabs {
+                entry_id,
+                closed_at_epoch_ms,
+                entries,
+                ..
+            } => {
+                for (idx, item) in entries.iter().enumerate() {
+                    if out.len() >= max_entries {
+                        break;
+                    }
+                    let title = if item.payload.title.trim().is_empty() {
+                        format!("Tab {}", item.payload.content_id.raw())
+                    } else {
+                        item.payload.title.clone()
+                    };
+                    out.push(RecentlyClosedFlyoutEntry {
+                        entry_id: *entry_id,
+                        batch_index: Some(idx),
+                        title,
+                        subtitle: Some("Batch closed".to_owned()),
+                        closed_at_epoch_ms: *closed_at_epoch_ms,
+                    });
+                }
+            }
+            ClosedEntry::NestedWorkbench {
+                entry_id,
+                closed_at_epoch_ms,
+                title,
+                payloads,
+                ..
+            } => {
+                let display = title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("Workbench ({})", payloads.len()));
+                out.push(RecentlyClosedFlyoutEntry {
+                    entry_id: *entry_id,
+                    batch_index: None,
+                    title: display,
+                    subtitle: Some("Workbench".to_owned()),
+                    closed_at_epoch_ms: *closed_at_epoch_ms,
+                });
+            }
+            ClosedEntry::ClosedWindow {
+                entry_id,
+                closed_at_epoch_ms,
+                payloads,
+                ..
+            } => {
+                let first_title = payloads
+                    .first()
+                    .map(|p| p.title.trim())
+                    .filter(|s| !s.is_empty());
+                let display = match first_title {
+                    Some(first) if payloads.len() > 1 => {
+                        format!("{first} +{}", payloads.len() - 1)
+                    }
+                    Some(first) => first.to_owned(),
+                    None => format!("Window ({} tabs)", payloads.len()),
+                };
+                out.push(RecentlyClosedFlyoutEntry {
+                    entry_id: *entry_id,
+                    batch_index: None,
+                    title: display,
+                    subtitle: Some("Closed window".to_owned()),
+                    closed_at_epoch_ms: *closed_at_epoch_ms,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// 构造浮层内嵌 `SearchBox` 的标准描述符（`InlineFilter` 模式 + 拼音/双拼支持）。
+#[must_use]
+pub fn flyout_search_box_desc(rect: Rect) -> SearchBoxDesc {
+    SearchBoxDesc::new(rect)
+        .with_mode(SearchBoxMode::InlineFilter)
+        .with_label("Search tabs")
+        .with_placeholder("Search tabs")
+        .with_search_config(SearchConfig::new())
+}
+
+/// 「标签操作与跨空间搜索」浮层的交互状态机。
+#[derive(Clone, Debug)]
+pub struct TabActionsFlyoutState {
+    /// 浮层是否处于打开态。
+    pub open: bool,
+    /// 复用的通用 `SearchBoxState`（承载 `TextEditState`、IME 组合态与查询缓存）。
+    pub search: SearchBoxState,
+    /// 当前键盘/悬停高亮行索引（指向 `resolve_rows` 返回序列中的交互行）。
+    pub highlighted_row: Option<usize>,
+    /// 结果列表垂直滚动偏移量（逻辑像素）。
+    pub scroll_y: f32,
+}
+
+impl Default for TabActionsFlyoutState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TabActionsFlyoutState {
+    /// 创建初始闭合状态的浮层状态机。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            open: false,
+            search: SearchBoxState::new(),
+            highlighted_row: None,
+            scroll_y: 0.0,
+        }
+    }
+
+    /// 打开浮层并聚焦搜索输入框。
+    pub fn open_and_focus(&mut self) {
+        self.open = true;
+        self.search.focused = true;
+        self.search.open = true;
+        self.search.search_bar_expanded = true;
+        self.scroll_y = 0.0;
+        self.highlighted_row = None;
+    }
+
+    /// 关闭浮层并重置临时检索状态。
+    pub fn close(&mut self) {
+        self.open = false;
+        self.search.focused = false;
+        self.search.open = false;
+        self.search.edit.set_text("");
+        self.search.cache.invalidate();
+        self.highlighted_row = None;
+        self.scroll_y = 0.0;
+    }
+
+    /// 转发输入事件给底层 `SearchBox` 状态机（含完整 `TextEditState` / IME / 四段式 `Esc`）。
+    pub fn reduce_search(&mut self, rect: Rect, event: &SearchBoxEvent) -> SearchBoxOutcome {
+        let desc = flyout_search_box_desc(rect);
+        let outcome = reduce_search_box(&desc, &mut self.search, event);
+        if outcome.query_changed {
+            self.scroll_y = 0.0;
+            self.highlighted_row = None;
+        }
+        if outcome.escape_stage == Some(SearchBoxEscapeStage::Blurred) {
+            self.close();
+        }
+        outcome
+    }
+
+    /// 快捷处理四段式 `Escape` 键。
+    pub fn handle_escape(&mut self) -> Option<SearchBoxEscapeStage> {
+        if !self.open {
+            return None;
+        }
+        let outcome = self.reduce_search(
+            Rect::new(0.0, 0.0, 280.0, TAB_ACTIONS_SEARCH_HEIGHT),
+            &SearchBoxEvent::Key {
+                key: SearchBoxKey::Escape,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            },
+        );
+        outcome.escape_stage
+    }
+
+    /// 结合当前查询词，使用 `SearchMatcher` 对三组数据源执行过滤、排序与高亮切片计算。
+    #[must_use]
+    pub fn resolve_rows(
+        &self,
+        open_tabs: &[OpenTabFlyoutEntry],
+        recently_closed: &[RecentlyClosedFlyoutEntry],
+        external_space_tabs: &[ExternalSpaceTabEntry],
+    ) -> Vec<TabFlyoutRow> {
+        let trimmed = self.search.query().trim();
+        let matcher = SearchMatcher::with_config(SearchConfig::new());
+        let mut rows = Vec::new();
+
+        // 1. 当前窗口/当前工作空间已打开标签（最高优先级）。
+        let open_rows = match_open_tabs(open_tabs, trimmed, &matcher);
+        if !open_rows.is_empty() {
+            rows.push(TabFlyoutRow {
+                kind: TabFlyoutRowKind::SectionHeader("Open tabs".to_owned()),
+                title: "Open tabs".to_owned(),
+                subtitle: None,
+                title_char_ranges: Vec::new(),
+                score: 0,
+            });
+            rows.extend(open_rows);
+        }
+
+        // 2. 最近关闭标签（直连 `ClosedTabHistory` 四态复合记录）。
+        let closed_rows = match_recently_closed(recently_closed, trimmed, &matcher);
+        if !closed_rows.is_empty() {
+            rows.push(TabFlyoutRow {
+                kind: TabFlyoutRowKind::SectionHeader("Recently closed".to_owned()),
+                title: "Recently closed".to_owned(),
+                subtitle: None,
+                title_char_ranges: Vec::new(),
+                score: 0,
+            });
+            rows.extend(closed_rows);
+        }
+
+        // 3. 其他命名工作空间匹配项（`external_space_tabs` 数据源）。
+        let external_rows = match_external_space_tabs(external_space_tabs, trimmed, &matcher);
+        if !external_rows.is_empty() {
+            rows.push(TabFlyoutRow {
+                kind: TabFlyoutRowKind::SectionHeader("Other workspaces".to_owned()),
+                title: "Other workspaces".to_owned(),
+                subtitle: None,
+                title_char_ranges: Vec::new(),
+                score: 0,
+            });
+            rows.extend(external_rows);
+        }
+
+        rows
+    }
+
+    /// 将键盘高亮索引向上或向下移动一个交互行（自动跳过分组标题行）。
+    pub fn move_highlight(&mut self, rows: &[TabFlyoutRow], delta: isize) {
+        let interactive_indices: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| r.is_interactive().then_some(i))
+            .collect();
+        if interactive_indices.is_empty() {
+            self.highlighted_row = None;
+            return;
+        }
+        let current_pos = self
+            .highlighted_row
+            .and_then(|idx| interactive_indices.iter().position(|&i| i == idx));
+        let next_pos = match current_pos {
+            Some(pos) => {
+                let len = interactive_indices.len() as isize;
+                ((pos as isize + delta).rem_euclid(len)) as usize
+            }
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    interactive_indices.len() - 1
+                }
+            }
+        };
+        self.highlighted_row = Some(interactive_indices[next_pos]);
+    }
+
+    /// 确保当前高亮行在结果列表中有效；若无效则回退到首个交互行。
+    #[must_use]
+    pub fn effective_highlighted_row(&self, rows: &[TabFlyoutRow]) -> Option<usize> {
+        if let Some(idx) = self.highlighted_row {
+            if rows.get(idx).is_some_and(TabFlyoutRow::is_interactive) {
+                return Some(idx);
+            }
+        }
+        rows.iter().position(TabFlyoutRow::is_interactive)
+    }
+}
+
+fn match_open_tabs(
+    items: &[OpenTabFlyoutEntry],
+    trimmed_query: &str,
+    matcher: &SearchMatcher,
+) -> Vec<TabFlyoutRow> {
+    if trimmed_query.is_empty() {
+        return items
+            .iter()
+            .map(|entry| TabFlyoutRow {
+                kind: TabFlyoutRowKind::OpenTab(entry.clone()),
+                title: entry.title.clone(),
+                subtitle: entry
+                    .color_group
+                    .as_ref()
+                    .map(|cg| cg.title.clone())
+                    .filter(|t| !t.trim().is_empty()),
+                title_char_ranges: Vec::new(),
+                score: 0,
+            })
+            .collect();
+    }
+
+    let mut matched: Vec<(usize, TabFlyoutRow)> = Vec::new();
+    for (idx, entry) in items.iter().enumerate() {
+        let group_title = entry
+            .color_group
+            .as_ref()
+            .map(|cg| cg.title.as_str())
+            .unwrap_or("");
+        let fields = [
+            SearchField::new(&entry.title, 100),
+            SearchField::new(group_title, 50),
+        ];
+        if let Some(outcome) = matcher.match_fields(&fields, trimmed_query) {
+            matched.push((
+                idx,
+                TabFlyoutRow {
+                    kind: TabFlyoutRowKind::OpenTab(entry.clone()),
+                    title: entry.title.clone(),
+                    subtitle: (!group_title.trim().is_empty()).then(|| group_title.to_owned()),
+                    title_char_ranges: title_ranges_from_outcome(&outcome),
+                    score: outcome.score,
+                },
+            ));
+        }
+    }
+    matched.sort_by(|(ia, ra), (ib, rb)| rb.score.cmp(&ra.score).then_with(|| ia.cmp(ib)));
+    matched.into_iter().map(|(_, row)| row).collect()
+}
+
+fn match_recently_closed(
+    items: &[RecentlyClosedFlyoutEntry],
+    trimmed_query: &str,
+    matcher: &SearchMatcher,
+) -> Vec<TabFlyoutRow> {
+    if trimmed_query.is_empty() {
+        return items
+            .iter()
+            .map(|entry| TabFlyoutRow {
+                kind: TabFlyoutRowKind::RecentlyClosed(entry.clone()),
+                title: entry.title.clone(),
+                subtitle: entry.subtitle.clone(),
+                title_char_ranges: Vec::new(),
+                score: 0,
+            })
+            .collect();
+    }
+
+    let mut matched: Vec<(usize, TabFlyoutRow)> = Vec::new();
+    for (idx, entry) in items.iter().enumerate() {
+        let sub = entry.subtitle.as_deref().unwrap_or("");
+        let fields = [
+            SearchField::new(&entry.title, 100),
+            SearchField::new(sub, 40),
+        ];
+        if let Some(outcome) = matcher.match_fields(&fields, trimmed_query) {
+            matched.push((
+                idx,
+                TabFlyoutRow {
+                    kind: TabFlyoutRowKind::RecentlyClosed(entry.clone()),
+                    title: entry.title.clone(),
+                    subtitle: entry.subtitle.clone(),
+                    title_char_ranges: title_ranges_from_outcome(&outcome),
+                    score: outcome.score,
+                },
+            ));
+        }
+    }
+    matched.sort_by(|(ia, ra), (ib, rb)| rb.score.cmp(&ra.score).then_with(|| ia.cmp(ib)));
+    matched.into_iter().map(|(_, row)| row).collect()
+}
+
+fn match_external_space_tabs(
+    items: &[ExternalSpaceTabEntry],
+    trimmed_query: &str,
+    matcher: &SearchMatcher,
+) -> Vec<TabFlyoutRow> {
+    if trimmed_query.is_empty() {
+        return items
+            .iter()
+            .map(|entry| TabFlyoutRow {
+                kind: TabFlyoutRowKind::ExternalSpaceTab(entry.clone()),
+                title: entry.title.clone(),
+                subtitle: Some(entry.space_name.clone()),
+                title_char_ranges: Vec::new(),
+                score: 0,
+            })
+            .collect();
+    }
+
+    let mut matched: Vec<(usize, TabFlyoutRow)> = Vec::new();
+    for (idx, entry) in items.iter().enumerate() {
+        let kw = entry.keywords.as_deref().unwrap_or("");
+        let sub = entry.subtitle.as_deref().unwrap_or("");
+        let fields = [
+            SearchField::new(&entry.title, 100),
+            SearchField::new(&entry.space_name, 65),
+            SearchField::new(sub, 50),
+            SearchField::new(kw, 40),
+        ];
+        if let Some(outcome) = matcher.match_fields(&fields, trimmed_query) {
+            matched.push((
+                idx,
+                TabFlyoutRow {
+                    kind: TabFlyoutRowKind::ExternalSpaceTab(entry.clone()),
+                    title: entry.title.clone(),
+                    subtitle: Some(entry.space_name.clone()),
+                    title_char_ranges: title_ranges_from_outcome(&outcome),
+                    score: outcome.score,
+                },
+            ));
+        }
+    }
+    matched.sort_by(|(ia, ra), (ib, rb)| rb.score.cmp(&ra.score).then_with(|| ia.cmp(ib)));
+    matched.into_iter().map(|(_, row)| row).collect()
+}
+
+fn title_ranges_from_outcome(outcome: &SearchOutcome) -> Vec<(usize, usize)> {
+    outcome
+        .field_matches
+        .iter()
+        .find(|fm| fm.field_index == 0)
+        .map(|fm| fm.char_ranges.clone())
+        .unwrap_or_default()
+}
+
+/// 左上角「标签操作与跨空间搜索」浮层完整渲染控件（实现 [`UiWidget`]）。
+#[derive(Clone, Debug)]
+pub struct TabActionsFlyoutWidget {
+    /// 壳层派生节点基键。
+    pub base_key: u64,
+    /// 锚定目标矩形（标签栏左上角按钮矩形）。
+    pub anchor_rect: Rect,
+    /// 窗口视口矩形（供 `place_anchored_popup` 防越界翻转与钳制）。
+    pub viewport: Rect,
+    /// 当前是否处于垂直标签栏布局。
+    pub vertical_tabs: bool,
+    /// 宿主代理是否支持「整理标签页」（`delegate.can_organize_tabs()`）。
+    pub can_organize_tabs: bool,
+    /// 浮层当前状态快照。
+    pub state: TabActionsFlyoutState,
+    /// 当前工作空间已打开标签列表。
+    pub open_tabs: Vec<OpenTabFlyoutEntry>,
+    /// 最近关闭标签列表（来自 `ClosedTabHistory`）。
+    pub recently_closed: Vec<RecentlyClosedFlyoutEntry>,
+    /// 其他命名工作空间标签列表。
+    pub external_space_tabs: Vec<ExternalSpaceTabEntry>,
+}
+
+impl TabActionsFlyoutWidget {
+    /// 计算浮层定位矩形与内部搜索框/结果区视口几何。
+    #[must_use]
+    pub fn compute_geometry(&self, row_count: usize) -> TabActionsFlyoutGeometry {
+        let top_actions = self.top_actions();
+        let top_h = top_actions.len() as f32 * TAB_ACTIONS_ROW_HEIGHT;
+        let divider_h = 9.0_f32;
+        let search_h = TAB_ACTIONS_SEARCH_HEIGHT;
+        let list_natural_h = if row_count == 0 {
+            TAB_ACTIONS_RESULT_ROW_HEIGHT
+        } else {
+            row_count as f32 * TAB_ACTIONS_RESULT_ROW_HEIGHT
+        };
+        let desired_h = (TAB_ACTIONS_FLYOUT_PADDING * 2.0
+            + top_h
+            + divider_h
+            + search_h
+            + 8.0
+            + list_natural_h)
+            .clamp(210.0, TAB_ACTIONS_FLYOUT_MAX_HEIGHT);
+
+        let popup_w = TAB_ACTIONS_FLYOUT_WIDTH.min((self.viewport.width() - 8.0).max(200.0));
+        let placed = place_anchored_popup_detailed(
+            self.anchor_rect,
+            Vec2::new(popup_w, desired_h),
+            self.viewport,
+            Placement::BottomStart,
+        );
+        let popup_rect = placed.rect;
+        let inner_x = popup_rect.origin.x + TAB_ACTIONS_FLYOUT_PADDING;
+        let inner_w = (popup_rect.width() - TAB_ACTIONS_FLYOUT_PADDING * 2.0).max(40.0);
+        let mut cursor_y = popup_rect.origin.y + TAB_ACTIONS_FLYOUT_PADDING;
+
+        let mut action_rects = Vec::with_capacity(top_actions.len());
+        for action in top_actions {
+            let r = Rect::new(inner_x, cursor_y, inner_w, TAB_ACTIONS_ROW_HEIGHT);
+            action_rects.push((action, r));
+            cursor_y += TAB_ACTIONS_ROW_HEIGHT;
+        }
+
+        let divider_rect = Rect::new(inner_x + 4.0, cursor_y + 4.0, (inner_w - 8.0).max(0.0), 1.0);
+        cursor_y += divider_h;
+
+        let search_rect = Rect::new(inner_x, cursor_y, inner_w, search_h);
+        cursor_y += search_h + 6.0;
+
+        let list_h = (popup_rect.max().y - TAB_ACTIONS_FLYOUT_PADDING - cursor_y).max(32.0);
+        let list_viewport = Rect::new(inner_x, cursor_y, inner_w, list_h);
+
+        TabActionsFlyoutGeometry {
+            popup_rect,
+            action_rects,
+            divider_rect,
+            search_rect,
+            list_viewport,
+        }
+    }
+
+    fn top_actions(&self) -> Vec<TabActionsTopAction> {
+        let mut actions = vec![TabActionsTopAction::ToggleVerticalTabs];
+        if self.can_organize_tabs {
+            actions.push(TabActionsTopAction::OrganizeTabs);
+        }
+        actions.push(TabActionsTopAction::ManageWorkspaces);
+        actions
+    }
+}
+
+/// 浮层几何布局结果。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabActionsFlyoutGeometry {
+    /// 浮层外框矩形。
+    pub popup_rect: Rect,
+    /// 顶区动作行及其命中矩形。
+    pub action_rects: Vec<(TabActionsTopAction, Rect)>,
+    /// 顶区与搜索区之间的分割线矩形。
+    pub divider_rect: Rect,
+    /// 内嵌 `SearchBox` 矩形。
+    pub search_rect: Rect,
+    /// 列表滚动视口矩形。
+    pub list_viewport: Rect,
+}
+
+impl UiWidget for TabActionsFlyoutWidget {
+    type State = ();
+
+    fn initial_state(&self) -> Self::State {}
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::ZERO
+    }
+
+    fn reduce(&self, _state: &mut Self::State, _rect: Rect, _event: &WidgetInputEvent) -> bool {
+        false
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        _rect: Rect,
+        _control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut out = WidgetOutput::default();
+        if !self.state.open {
+            return out;
+        }
+
+        let rows = self.state.resolve_rows(
+            &self.open_tabs,
+            &self.recently_closed,
+            &self.external_space_tabs,
+        );
+        let geom = self.compute_geometry(rows.len());
+        let overlay_key = tab_actions_flyout_overlay_node(self.base_key);
+        let mut overlay = OverlaySurface::popover(overlay_key, geom.popup_rect);
+        overlay.backdrop = BackdropRequest::new(
+            overlay_key,
+            geom.popup_rect,
+            TAB_ACTIONS_FLYOUT_BLUR,
+        );
+
+        // 1. 浮层半透明亚克力底板与描边。
+        let mut bg = outlined(
+            geom.popup_rect,
+            TAB_ACTIONS_FLYOUT_RADIUS,
+            Token::OVERLAY_BG,
+            Token::CARD_BORDER,
+            1.0,
+            0.0,
+            0,
+        );
+        bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(0, 0.94);
+        overlay.primitives.push(bg);
+
+        // 2. 顶区操作条目（ToggleVerticalTabs + ShortcutHint / 可选 OrganizeTabs / ManageWorkspaces）。
+        let registry = CommandRegistry::with_builtin_defaults();
+        let overrides = KeymapOverrides::new();
+        for (action, row_r) in &geom.action_rects {
+            let act_key = tab_actions_flyout_action_node(self.base_key, *action);
+            let label = match action {
+                TabActionsTopAction::ToggleVerticalTabs => {
+                    if self.vertical_tabs {
+                        "Turn off vertical tabs"
+                    } else {
+                        "Turn on vertical tabs"
+                    }
+                }
+                TabActionsTopAction::OrganizeTabs => "Organize tabs",
+                TabActionsTopAction::ManageWorkspaces => "Manage workspaces",
+            };
+            let icon = match action {
+                TabActionsTopAction::ToggleVerticalTabs => ShellIcon::Layers,
+                TabActionsTopAction::OrganizeTabs => ShellIcon::Snap,
+                TabActionsTopAction::ManageWorkspaces => ShellIcon::Grid,
+            };
+
+            let icon_rect = Rect::new(
+                row_r.origin.x + 8.0,
+                row_r.origin.y + (row_r.size.y - 16.0) * 0.5,
+                16.0,
+                16.0,
+            );
+            emit_shell_icon_primitives(
+                icon,
+                icon_rect,
+                Token::TEXT_PRIMARY,
+                Token::CONTROL_FILL,
+                2,
+                &mut overlay.primitives,
+                &mut overlay.payloads,
+            );
+
+            let shortcut_reserve = if *action == TabActionsTopAction::ToggleVerticalTabs {
+                92.0
+            } else {
+                12.0
+            };
+            let label_rect = Rect::new(
+                icon_rect.max().x + 8.0,
+                row_r.origin.y,
+                (row_r.size.x - 32.0 - shortcut_reserve).max(40.0),
+                row_r.size.y,
+            );
+            let shaped = text_ctx.shape_line_ellipsized(
+                label,
+                label_rect,
+                13.0,
+                500,
+                AlignX::Left,
+                AlignY::Middle,
+            );
+            glyphs(
+                &shaped,
+                Token::TEXT_PRIMARY,
+                2,
+                &mut overlay.primitives,
+                &mut overlay.payloads,
+            );
+
+            if *action == TabActionsTopAction::ToggleVerticalTabs {
+                let hint_rect = Rect::new(
+                    row_r.max().x - 90.0,
+                    row_r.origin.y + 4.0,
+                    82.0,
+                    row_r.size.y - 8.0,
+                );
+                let hint_desc = registry
+                    .effective_binding_for(
+                        &CommandId::new(builtin_commands::TAB_TOGGLE_VERTICAL),
+                        &overrides,
+                    )
+                    .and_then(|eff| ShortcutHintDesc::from_effective_binding(hint_rect, &eff))
+                    .unwrap_or_else(|| {
+                        ShortcutHintDesc::from_chord(
+                            hint_rect,
+                            InputChord::character(',').with_ctrl().with_shift(),
+                        )
+                    })
+                    .with_available_width(Some(82.0))
+                    .with_z(2);
+                let hint_out = emit_shortcut_hint(
+                    act_key ^ 0x4849_4E54,
+                    &hint_desc,
+                    ControlState::default(),
+                    Some(text_ctx),
+                );
+                overlay.primitives.extend(hint_out.primitives);
+                overlay.payloads.extend(hint_out.payloads);
+            }
+
+            overlay.hits.push(
+                HitRegion::new(act_key, PORTAL_LAYER, 3, *row_r).with_cursor(CursorKind::Pointer),
+            );
+            overlay.focus_order.push(act_key);
+            overlay
+                .a11y
+                .push((act_key, A11yNode::new(Role::Button, label.to_owned(), *row_r)));
+        }
+
+        // 3. 分割线。
+        overlay
+            .primitives
+            .push(surface(geom.divider_rect, 0.0, Token::DIVIDER, 1));
+
+        // 4. 搜索区：直接复用 SearchBox（InlineFilter）承载输入、IME 组合态与清空按钮。
+        let search_node = tab_actions_flyout_search_node(self.base_key);
+        let sb_desc = flyout_search_box_desc(geom.search_rect).with_z(2);
+        let mut sb_state = self.state.search.clone();
+        let ti_desc = sb_desc.text_input_desc();
+        let text_r = Rect::new(
+            ti_desc.rect.origin.x + 28.0,
+            ti_desc.rect.origin.y + 2.0,
+            (ti_desc.rect.width() - 52.0).max(16.0),
+            (ti_desc.rect.height() - 4.0).max(12.0),
+        );
+        let display_str = if !sb_state.edit.text().is_empty() {
+            sb_state.edit.text().to_owned()
+        } else {
+            ti_desc.placeholder.clone()
+        };
+        let input_glyphs = text_ctx.shape_line(
+            &display_str,
+            text_r,
+            ti_desc.font_size,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        let caret_x = if sb_state.edit.text().is_empty() || sb_state.edit.cursor() == 0 {
+            text_r.origin.x
+        } else {
+            let cursor_byte = sb_state.edit.cursor().min(sb_state.edit.text().len());
+            let char_idx = sb_state.edit.text()[..cursor_byte].chars().count();
+            input_glyphs
+                .get(char_idx.saturating_sub(1))
+                .or_else(|| input_glyphs.last())
+                .map_or(text_r.origin.x, |g| g.rect.max().x.max(text_r.origin.x))
+        };
+        let sb_visual = SearchBoxVisual {
+            text_visual: TextInputVisual {
+                caret: Rect::new(
+                    caret_x,
+                    ti_desc.rect.origin.y + 6.0,
+                    1.5,
+                    (ti_desc.rect.height() - 12.0).max(1.0),
+                ),
+                caret_visible: sb_state.focused,
+                ..TextInputVisual::default()
+            },
+            input_glyphs: &input_glyphs,
+            ghost_glyphs: &[],
+            shortcut_glyphs: &[],
+            validation_glyphs: &[],
+            row_colored_glyphs: &[],
+            row_decorations: &[],
+        };
+        let sb_control = ControlState {
+            focused: sb_state.focused,
+            ..ControlState::default()
+        };
+        let sb_out = emit_search_box(
+            search_node,
+            &sb_desc,
+            &mut sb_state,
+            sb_control,
+            geom.popup_rect,
+            &sb_visual,
+        );
+        overlay.primitives.extend(sb_out.primitives);
+        overlay.payloads.extend(sb_out.payloads);
+        if let Some(hit) = sb_out.hit {
+            overlay.hits.push(hit);
+        }
+        overlay.hits.extend(sb_out.sub_hits);
+        if let Some(a11y) = sb_out.a11y {
+            overlay.a11y.push((search_node, a11y));
+        }
+        overlay.a11y.extend(sb_out.sub_a11y);
+        overlay.focus_order.push(search_node);
+
+        // 5. 结果区可滚动列表：显式声明 ScrollPersistence::Ephemeral（ADR-0062）。
+        let row_h = TAB_ACTIONS_RESULT_ROW_HEIGHT;
+        let total_content_height = (rows.len().max(1) as f32) * row_h;
+        let scroll_node = tab_actions_flyout_scroll_node(self.base_key);
+        out.scroll_areas.push(ScrollableArea::vertical(
+            scroll_node,
+            geom.list_viewport,
+            total_content_height,
+            ScrollPersistence::Ephemeral,
+        ));
+
+        let max_scroll = (total_content_height - geom.list_viewport.height()).max(0.0);
+        let scroll_y = self.state.scroll_y.clamp(0.0, max_scroll);
+        let highlighted = self.state.effective_highlighted_row(&rows);
+
+        if rows.is_empty() {
+            let empty_rect = Rect::new(
+                geom.list_viewport.origin.x + 8.0,
+                geom.list_viewport.origin.y,
+                (geom.list_viewport.width() - 16.0).max(20.0),
+                row_h,
+            );
+            let shaped = text_ctx.shape_line_ellipsized(
+                "No matching tabs",
+                empty_rect,
+                12.0,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+            );
+            glyphs(
+                &shaped,
+                Token::TEXT_SECONDARY,
+                2,
+                &mut overlay.primitives,
+                &mut overlay.payloads,
+            );
+        } else {
+            let first_visible = (scroll_y / row_h).floor().max(0.0) as usize;
+            let visible_slots = ((geom.list_viewport.height() / row_h).ceil().max(0.0) as usize)
+                .saturating_add(1);
+            let last_visible = first_visible.saturating_add(visible_slots).min(rows.len());
+
+            for (offset, row) in rows[first_visible..last_visible].iter().enumerate() {
+                let idx = first_visible + offset;
+                let y = geom.list_viewport.origin.y + idx as f32 * row_h - scroll_y;
+                let row_rect = Rect::new(
+                    geom.list_viewport.origin.x,
+                    y,
+                    geom.list_viewport.width(),
+                    row_h,
+                );
+                if row_rect.max().y <= geom.list_viewport.origin.y
+                    || row_rect.origin.y >= geom.list_viewport.max().y
+                {
+                    continue;
+                }
+
+                let row_key = tab_actions_flyout_item_node(self.base_key, idx);
+                match &row.kind {
+                    TabFlyoutRowKind::SectionHeader(header_title) => {
+                        let header_rect = Rect::new(
+                            row_rect.origin.x + 8.0,
+                            row_rect.origin.y,
+                            (row_rect.width() - 16.0).max(20.0),
+                            row_rect.height(),
+                        );
+                        let shaped = text_ctx.shape_line_ellipsized(
+                            header_title,
+                            header_rect,
+                            11.0,
+                            600,
+                            AlignX::Left,
+                            AlignY::Middle,
+                        );
+                        glyphs(
+                            &shaped,
+                            Token::TEXT_SECONDARY,
+                            2,
+                            &mut overlay.primitives,
+                            &mut overlay.payloads,
+                        );
+                        overlay
+                            .a11y
+                            .push((row_key, A11yNode::static_text(header_title.clone(), row_rect)));
+                    }
+                    TabFlyoutRowKind::OpenTab(entry) => {
+                        emit_result_row(
+                            row_key,
+                            row_rect,
+                            row,
+                            highlighted == Some(idx),
+                            entry.color_group.as_ref().map(|cg| cg.rgba),
+                            entry.active,
+                            None,
+                            text_ctx,
+                            &mut overlay,
+                        );
+                    }
+                    TabFlyoutRowKind::RecentlyClosed(_) => {
+                        emit_result_row(
+                            row_key,
+                            row_rect,
+                            row,
+                            highlighted == Some(idx),
+                            None,
+                            false,
+                            Some(ShellIcon::Undo),
+                            text_ctx,
+                            &mut overlay,
+                        );
+                    }
+                    TabFlyoutRowKind::ExternalSpaceTab(entry) => {
+                        emit_result_row(
+                            row_key,
+                            row_rect,
+                            row,
+                            highlighted == Some(idx),
+                            entry.accent_rgba,
+                            false,
+                            Some(ShellIcon::Layers),
+                            text_ctx,
+                            &mut overlay,
+                        );
+                    }
+                }
+            }
+        }
+
+        out.overlays.push(overlay);
+        out
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_result_row(
+    row_key: u64,
+    row_rect: Rect,
+    row: &TabFlyoutRow,
+    is_highlighted: bool,
+    dot_rgba: Option<[u8; 4]>,
+    is_active: bool,
+    leading_icon: Option<ShellIcon>,
+    text_ctx: &mut TextCtx<'_>,
+    overlay: &mut OverlaySurface,
+) {
+    if is_highlighted || is_active {
+        let fill = if is_highlighted {
+            Token::NAV_SELECTED
+        } else {
+            Token::CONTROL_FILL
+        };
+        overlay.primitives.push(surface(row_rect, 4.0, fill, 1));
+    }
+
+    let mut text_left = row_rect.origin.x + 8.0;
+    if let Some(rgba) = dot_rgba {
+        let dot_rect = Rect::new(
+            text_left,
+            row_rect.origin.y + (row_rect.height() - 8.0) * 0.5,
+            8.0,
+            8.0,
+        );
+        overlay
+            .primitives
+            .push(rgba_dot(dot_rect, 4.0, rgba, 2, 1.0));
+        text_left += 14.0;
+    } else if let Some(icon) = leading_icon {
+        let icon_rect = Rect::new(
+            text_left,
+            row_rect.origin.y + (row_rect.height() - 14.0) * 0.5,
+            14.0,
+            14.0,
+        );
+        emit_shell_icon_primitives(
+            icon,
+            icon_rect,
+            Token::TEXT_SECONDARY,
+            Token::CONTROL_FILL,
+            2,
+            &mut overlay.primitives,
+            &mut overlay.payloads,
+        );
+        text_left += 20.0;
+    }
+
+    let sub_reserve = if row.subtitle.is_some() { 84.0 } else { 8.0 };
+    let title_rect = Rect::new(
+        text_left,
+        row_rect.origin.y,
+        (row_rect.max().x - text_left - sub_reserve).max(32.0),
+        row_rect.height(),
+    );
+    let base_style = TextStyle::sized(13.0);
+    let spans: Vec<TextSpan> = build_highlight_spans(
+        &row.title,
+        &row.title_char_ranges,
+        base_style.clone(),
+        Token::TEXT_PRIMARY,
+        Token::PRIMARY,
+        Some(Token::PRIMARY_SOFT),
+    );
+    let rich_desc = RichTextLineDesc::new(title_rect, row.title.clone(), spans)
+        .with_base_style(base_style)
+        .with_z(2);
+    let (colored_quads, decorations) = text_ctx.shape_rich_line(&rich_desc);
+    for deco in decorations {
+        overlay
+            .primitives
+            .push(surface(deco.rect, 2.0, deco.color, 2));
+    }
+    for ColoredGlyphQuad { quad, color } in colored_quads {
+        glyphs(
+            core::slice::from_ref(&quad),
+            color,
+            3,
+            &mut overlay.primitives,
+            &mut overlay.payloads,
+        );
+    }
+
+    if let Some(sub) = row.subtitle.as_deref() {
+        let sub_rect = Rect::new(
+            (row_rect.max().x - 80.0).max(title_rect.max().x + 4.0),
+            row_rect.origin.y,
+            74.0,
+            row_rect.height(),
+        );
+        let shaped_sub = text_ctx.shape_line_ellipsized(
+            sub,
+            sub_rect,
+            11.0,
+            400,
+            AlignX::Right,
+            AlignY::Middle,
+        );
+        glyphs(
+            &shaped_sub,
+            Token::TEXT_SECONDARY,
+            2,
+            &mut overlay.primitives,
+            &mut overlay.payloads,
+        );
+    }
+
+    overlay
+        .hits
+        .push(HitRegion::new(row_key, PORTAL_LAYER, 3, row_rect).with_cursor(CursorKind::Pointer));
+    overlay.focus_order.push(row_key);
+    overlay.a11y.push((
+        row_key,
+        A11yNode::new(Role::ListItem, row.title.clone(), row_rect).clickable(),
+    ));
+}
+
+fn rgba_dot(
+    rect: Rect,
+    radius: f32,
+    rgba: [u8; 4],
+    z: u16,
+    opacity: f32,
+) -> GpuPrimitiveInstance {
+    let mut prim = instance(
+        rect,
+        [radius; 4],
+        Token::NONE,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::RoundedRect,
+        SubElement::Background,
+        z,
+    );
+    prim.fill_token_or_uv = pack_rgba8(rgba);
+    prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+        PrimType::RoundedRect,
+        BlendMode::Normal,
+        PrimFlags::DIRECT_RGBA_FILL.bits(),
+    );
+    prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
+    prim
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text_input::TextInputEvent;
+    use unbound_workspace::{ClosedTabCapturePolicy, ClosedTabPayload, ContentId, NodeId, SlotId};
+
+    fn sample_open_tabs() -> Vec<OpenTabFlyoutEntry> {
+        vec![
+            OpenTabFlyoutEntry {
+                group_id: 1,
+                slot_id: 10,
+                content_id: 100,
+                title: "Settings Overview".to_owned(),
+                active: true,
+                pinned: false,
+                color_group: Some(WorkspaceTabColorGroupTag {
+                    color_group_id: 7,
+                    title: "Config".to_owned(),
+                    rgba: [64, 156, 255, 255],
+                    collapsed: false,
+                }),
+            },
+            OpenTabFlyoutEntry {
+                group_id: 1,
+                slot_id: 11,
+                content_id: 101,
+                title: "系统设置".to_owned(),
+                active: false,
+                pinned: false,
+                color_group: None,
+            },
+        ]
+    }
+
+    fn sample_closed_history() -> ClosedTabHistory {
+        let mut hist = ClosedTabHistory::default();
+        hist.push_single_tab(
+            ClosedTabPayload {
+                content_id: ContentId::new(201),
+                title: "Release Notes".to_owned(),
+                icon_key: None,
+                pinned: false,
+                opaque_state: None,
+                persistable: true,
+            },
+            unbound_workspace::RestoreAnchor {
+                window_id: unbound_workspace::WindowId::new(1),
+                group_id: NodeId::new(1),
+                tab_index: 0,
+            },
+            ClosedTabCapturePolicy::normal(),
+            1_000,
+        );
+        hist.push_single_tab(
+            ClosedTabPayload {
+                content_id: ContentId::new(202),
+                title: "调试控制台".to_owned(),
+                icon_key: None,
+                pinned: false,
+                opaque_state: None,
+                persistable: true,
+            },
+            unbound_workspace::RestoreAnchor {
+                window_id: unbound_workspace::WindowId::new(1),
+                group_id: NodeId::new(1),
+                tab_index: 1,
+            },
+            ClosedTabCapturePolicy::normal(),
+            2_000,
+        );
+        hist
+    }
+
+    fn sample_external_tabs() -> Vec<ExternalSpaceTabEntry> {
+        vec![ExternalSpaceTabEntry {
+            space_id: "space-alpha".to_owned(),
+            space_name: "Alpha Project".to_owned(),
+            tab_id: "tab-99".to_owned(),
+            title: "Architecture Spec".to_owned(),
+            subtitle: Some("ADR-0070".to_owned()),
+            keywords: Some("design".to_owned()),
+            accent_rgba: Some([120, 200, 120, 255]),
+        }]
+    }
+
+    #[test]
+    fn resolves_grouped_sections_and_filters_with_pinyin_and_highlight_spans() {
+        let mut state = TabActionsFlyoutState::new();
+        state.open_and_focus();
+        let open = sample_open_tabs();
+        let hist = sample_closed_history();
+        let closed = collect_recently_closed_entries(&hist, 12);
+        let external = sample_external_tabs();
+
+        // 空查询时按 Open tabs -> Recently closed -> Other workspaces 顺序分组展示。
+        let all_rows = state.resolve_rows(&open, &closed, &external);
+        let headers: Vec<&str> = all_rows
+            .iter()
+            .filter_map(|r| match &r.kind {
+                TabFlyoutRowKind::SectionHeader(h) => Some(h.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(headers, vec!["Open tabs", "Recently closed", "Other workspaces"]);
+
+        // 拼音首字母 / 全拼过滤「系统设置」与「调试控制台」并产出 TextSpan 高亮区间。
+        state.reduce_search(
+            Rect::new(0.0, 0.0, 280.0, 32.0),
+            &SearchBoxEvent::Text(TextInputEvent::Insert("xtsz".to_owned())),
+        );
+        let py_rows = state.resolve_rows(&open, &closed, &external);
+        let open_hit = py_rows
+            .iter()
+            .find(|r| matches!(r.kind, TabFlyoutRowKind::OpenTab(_)))
+            .expect("pinyin xtsz should match 系统设置");
+        assert_eq!(open_hit.title, "系统设置");
+        assert!(!open_hit.title_char_ranges.is_empty());
+
+        // 跨空间检索「spec」命中 Other workspaces。
+        state.search.edit.set_text("spec");
+        let ext_rows = state.resolve_rows(&open, &closed, &external);
+        assert!(ext_rows
+            .iter()
+            .any(|r| matches!(r.kind, TabFlyoutRowKind::ExternalSpaceTab(_))));
+    }
+
+    #[test]
+    fn four_stage_escape_cancels_ime_clears_query_closes_dropdown_then_blurs_flyout() {
+        let mut state = TabActionsFlyoutState::new();
+        state.open_and_focus();
+        let search_rect = Rect::new(0.0, 0.0, 280.0, 32.0);
+
+        // 先写入查询文本并进入 IME 组合态。
+        state.reduce_search(
+            search_rect,
+            &SearchBoxEvent::Text(TextInputEvent::Insert("abc".to_owned())),
+        );
+        state.reduce_search(
+            search_rect,
+            &SearchBoxEvent::Text(TextInputEvent::ImePreedit {
+                text: "ni".to_owned(),
+                cursor: Some(2),
+            }),
+        );
+        assert!(state.search.is_composing());
+
+        // ① ImeCancel
+        assert_eq!(state.handle_escape(), Some(SearchBoxEscapeStage::ImeCancel));
+        assert!(!state.search.is_composing());
+        assert_eq!(state.search.query(), "abc");
+        assert!(state.open);
+
+        // ② QueryCleared
+        assert_eq!(
+            state.handle_escape(),
+            Some(SearchBoxEscapeStage::QueryCleared)
+        );
+        assert!(state.search.query().is_empty());
+        assert!(state.open);
+
+        // ③ DropdownClosed
+        assert_eq!(
+            state.handle_escape(),
+            Some(SearchBoxEscapeStage::DropdownClosed)
+        );
+        assert!(!state.search.open);
+        assert!(state.open);
+
+        // ④ Blurred -> 关闭浮层
+        assert_eq!(state.handle_escape(), Some(SearchBoxEscapeStage::Blurred));
+        assert!(!state.open);
+    }
+
+    #[test]
+    fn organize_tabs_action_visibility_follows_can_organize_tabs() {
+        let hidden_widget = TabActionsFlyoutWidget {
+            base_key: 1,
+            anchor_rect: Rect::new(0.0, 0.0, 32.0, 32.0),
+            viewport: Rect::new(0.0, 0.0, 1024.0, 768.0),
+            vertical_tabs: false,
+            can_organize_tabs: false,
+            state: TabActionsFlyoutState::new(),
+            open_tabs: Vec::new(),
+            recently_closed: Vec::new(),
+            external_space_tabs: Vec::new(),
+        };
+        let geom_hidden = hidden_widget.compute_geometry(0);
+        assert!(!geom_hidden
+            .action_rects
+            .iter()
+            .any(|(a, _)| *a == TabActionsTopAction::OrganizeTabs));
+
+        let shown_widget = TabActionsFlyoutWidget {
+            can_organize_tabs: true,
+            ..hidden_widget
+        };
+        let geom_shown = shown_widget.compute_geometry(0);
+        assert!(geom_shown
+            .action_rects
+            .iter()
+            .any(|(a, _)| *a == TabActionsTopAction::OrganizeTabs));
+    }
+}

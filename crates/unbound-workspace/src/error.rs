@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{ContentId, NodeId, SlotId};
+use crate::id::{ColorGroupId, ContentId, NodeId, SlotId};
 
 /// 工作区布局校验、事务提交与操作执行的结构化错误。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,6 +106,28 @@ pub enum WorkspaceError {
     NothingToUndo,
     /// 拓扑重做栈为空，无法继续重做。
     NothingToRedo,
+    /// 布局树中出现重复的 `ColorGroupId`。
+    DuplicateColorGroupId(ColorGroupId),
+    /// 目标标签色彩组不存在。
+    ColorGroupNotFound(ColorGroupId),
+    /// 固定标签不允许归属标签色彩组。
+    PinnedSlotInColorGroup {
+        /// 所属标签组标识。
+        group_id: NodeId,
+        /// 违例的固定标签槽位标识。
+        slot_id: SlotId,
+        /// 被错误关联的标签色彩组标识。
+        color_group_id: ColorGroupId,
+    },
+    /// 标签色彩组内的槽位未保持连续块排布。
+    NonContiguousColorGroup {
+        /// 所属标签组标识。
+        group_id: NodeId,
+        /// 不连续的标签色彩组标识。
+        color_group_id: ColorGroupId,
+    },
+    /// 创建标签色彩组时未提供任何合法的非固定目标槽位。
+    EmptyColorGroupSelection,
 }
 
 impl fmt::Display for WorkspaceError {
@@ -190,6 +212,30 @@ impl fmt::Display for WorkspaceError {
             Self::InvalidRatio { ratio } => write!(f, "invalid split ratio or delta: {ratio}"),
             Self::NothingToUndo => write!(f, "topology undo stack is empty"),
             Self::NothingToRedo => write!(f, "topology redo stack is empty"),
+            Self::DuplicateColorGroupId(id) => write!(f, "duplicate color group id: {id}"),
+            Self::ColorGroupNotFound(id) => write!(f, "tab color group not found: {id}"),
+            Self::PinnedSlotInColorGroup {
+                group_id,
+                slot_id,
+                color_group_id,
+            } => {
+                write!(
+                    f,
+                    "pinned slot {slot_id} in group {group_id} cannot belong to color group {color_group_id}"
+                )
+            }
+            Self::NonContiguousColorGroup {
+                group_id,
+                color_group_id,
+            } => {
+                write!(
+                    f,
+                    "color group {color_group_id} in group {group_id} must form a contiguous block"
+                )
+            }
+            Self::EmptyColorGroupSelection => {
+                write!(f, "cannot create a color group without unpinned slots")
+            }
         }
     }
 }

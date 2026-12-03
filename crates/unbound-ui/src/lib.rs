@@ -18,7 +18,8 @@ pub mod text;
 
 pub use app::{
     hit_test_title_bar, run_app, AppConfig, AppContext, BackdropPreference, ThemePreference,
-    TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle, DEFAULT_TITLE_BAR_HEIGHT,
+    TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle, WorkspaceConfig,
+    DEFAULT_TITLE_BAR_HEIGHT,
 };
 pub use canvas::UiCanvas;
 pub use icon::AppIcon;

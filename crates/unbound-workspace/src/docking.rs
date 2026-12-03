@@ -163,6 +163,9 @@ pub struct SnapshotLayoutMetrics {
     /// 单张标签卡片最大估算宽度（单位：dp，默认 `240.0`）。
     #[serde(default = "default_tab_max_width_dp")]
     pub tab_max_width_dp: f32,
+    /// 垂直标签栏展开或折叠宽度（单位：dp，默认 `0.0` 表示自动从 `WorkspacePolicy` 推导）。
+    #[serde(default)]
+    pub vertical_strip_width_dp: f32,
 }
 
 impl Default for SnapshotLayoutMetrics {
@@ -175,6 +178,7 @@ impl Default for SnapshotLayoutMetrics {
             right_controls_reserve_dp: 0.0,
             tab_min_width_dp: default_tab_min_width_dp(),
             tab_max_width_dp: default_tab_max_width_dp(),
+            vertical_strip_width_dp: 0.0,
         }
     }
 }
@@ -232,6 +236,9 @@ pub struct GroupHitSnapshot {
     pub nesting_depth: usize,
     /// 从外到内的嵌套祖先层级链。
     pub ancestor_chain: Vec<NestingAncestor>,
+    /// 该标签组是否渲染在窗口级左侧垂直标签栏中。
+    #[serde(default)]
+    pub is_vertical_strip: bool,
 }
 
 /// 冻结的单窗口命中测试快照。
@@ -266,16 +273,44 @@ impl BaselineHitSnapshot {
         let mut groups = Vec::new();
         let mut ancestors = Vec::new();
         let top_offset = f64::from(metrics.top_chrome_offset_dp).clamp(0.0, window_bounds.height);
+        let vertical_tabs = workspace.policy().vertical_tabs;
+        let v_strip_w = if vertical_tabs {
+            let raw_w = if metrics.vertical_strip_width_dp > 0.0 {
+                f64::from(metrics.vertical_strip_width_dp)
+            } else {
+                f64::from(workspace.policy().effective_vertical_strip_width_dp())
+            };
+            raw_w.clamp(0.0, window_bounds.width)
+        } else {
+            0.0
+        };
+        let vertical_strip_rect = if vertical_tabs && v_strip_w > 0.0 {
+            let strip_y = if top_offset > 0.0 && matches!(workspace.root(), LayoutNode::Split(_)) {
+                window_bounds.y + top_offset
+            } else {
+                window_bounds.y
+            };
+            let strip_h = (window_bounds.bottom() - strip_y).max(0.0);
+            Some(LayoutRect::new(window_bounds.x, strip_y, v_strip_w, strip_h))
+        } else {
+            None
+        };
         let root_bounds = LayoutRect::new(
-            window_bounds.x,
+            window_bounds.x + v_strip_w,
             window_bounds.y + top_offset,
-            window_bounds.width,
+            (window_bounds.width - v_strip_w).max(0.0),
             (window_bounds.height - top_offset).max(0.0),
         );
         let ctx = SnapshotBuildCtx {
             window_id: workspace.window_id(),
             window_bounds,
             metrics,
+            vertical_strip_group_id: if vertical_strip_rect.is_some() {
+                Some(workspace.focused_group_id())
+            } else {
+                None
+            },
+            vertical_strip_rect,
         };
         collect_active_group_snapshots(
             &ctx,
@@ -866,6 +901,7 @@ impl Workspace {
                 id: nested_slot_id,
                 pinned: outer_pinned,
                 custom_title,
+                color_group_id: None,
                 kind: TabSlotKind::Nested(Box::new(LayoutNode::TabGroup(inner_group))),
             };
             group.slots.insert(target_idx, nested_slot);
@@ -1000,6 +1036,7 @@ impl Workspace {
             id: NodeId(0),
             slots: Vec::new(),
             active_slot: None,
+            color_groups: Vec::new(),
         });
         let existing_root = std::mem::replace(tx.draft_root_mut(), placeholder);
         let children = if direction.inserts_before() {
@@ -1417,6 +1454,8 @@ struct SnapshotBuildCtx {
     window_id: WindowId,
     window_bounds: LayoutRect,
     metrics: SnapshotLayoutMetrics,
+    vertical_strip_group_id: Option<NodeId>,
+    vertical_strip_rect: Option<LayoutRect>,
 }
 
 /// 递归采集沿激活可见链展开的 `GroupHitSnapshot`。
@@ -1430,56 +1469,82 @@ fn collect_active_group_snapshots(
 ) {
     match node {
         LayoutNode::TabGroup(group) => {
-            let raw_tab_bar_h = if nesting_depth == 0 {
-                ctx.metrics.tab_bar_height_dp
-            } else {
-                f64::from(ctx.metrics.nested_tab_bar_height_dp)
-            };
-            let tab_bar_h = raw_tab_bar_h.clamp(0.0, bounds.height);
-            let reserve =
-                if nesting_depth == 0 && (bounds.right() - ctx.window_bounds.right()).abs() < 1.0 {
-                    f64::from(ctx.metrics.right_controls_reserve_dp).clamp(0.0, bounds.width)
-                } else {
-                    0.0
-                };
-            let usable_tab_bar_w = (bounds.width - reserve).max(0.0);
-            let tab_bar_rect = LayoutRect::new(bounds.x, bounds.y, usable_tab_bar_w, tab_bar_h);
-            let content_rect = LayoutRect::new(
-                bounds.x,
-                bounds.y + tab_bar_h,
-                bounds.width,
-                (bounds.height - tab_bar_h).max(0.0),
-            );
-
+            let is_vertical_strip = nesting_depth == 0
+                && ctx.vertical_strip_group_id == Some(group.id)
+                && ctx.vertical_strip_rect.is_some();
             let slot_count = group.slots.len();
-            let min_w = f64::from(ctx.metrics.tab_min_width_dp).max(0.0);
-            let max_w = f64::from(ctx.metrics.tab_max_width_dp).max(min_w);
-            let card_w = if slot_count == 0 {
-                0.0
-            } else {
-                let equal_w = usable_tab_bar_w / (slot_count as f64);
-                if max_w > 0.0 {
-                    equal_w.clamp(min_w, max_w)
-                } else {
-                    equal_w
+
+            let (tab_bar_rect, content_rect, tab_cards) = if is_vertical_strip {
+                let v_rect = ctx.vertical_strip_rect.unwrap_or(bounds);
+                let content_rect = bounds;
+                let row_h = 34.0_f64;
+                let header_h = 36.0_f64;
+                let mut cards = Vec::with_capacity(slot_count);
+                let mut cur_y = v_rect.y + header_h;
+                for (index, slot) in group.slots.iter().enumerate() {
+                    let rect = LayoutRect::new(v_rect.x, cur_y, v_rect.width, row_h);
+                    cards.push(TabCardHitSnapshot {
+                        slot_id: slot.id,
+                        index,
+                        rect,
+                        pinned: slot.pinned,
+                        is_nested: matches!(slot.kind, TabSlotKind::Nested(_)),
+                    });
+                    cur_y += row_h + 2.0;
                 }
-            };
-            let mut tab_cards = Vec::with_capacity(slot_count);
-            for (index, slot) in group.slots.iter().enumerate() {
-                let rect = LayoutRect::new(
-                    tab_bar_rect.x + card_w * (index as f64),
-                    tab_bar_rect.y,
-                    card_w,
-                    tab_bar_rect.height,
+                (v_rect, content_rect, cards)
+            } else {
+                let raw_tab_bar_h = if nesting_depth == 0 {
+                    ctx.metrics.tab_bar_height_dp
+                } else {
+                    f64::from(ctx.metrics.nested_tab_bar_height_dp)
+                };
+                let tab_bar_h = raw_tab_bar_h.clamp(0.0, bounds.height);
+                let reserve =
+                    if nesting_depth == 0 && (bounds.right() - ctx.window_bounds.right()).abs() < 1.0 {
+                        f64::from(ctx.metrics.right_controls_reserve_dp).clamp(0.0, bounds.width)
+                    } else {
+                        0.0
+                    };
+                let usable_tab_bar_w = (bounds.width - reserve).max(0.0);
+                let tab_bar_rect = LayoutRect::new(bounds.x, bounds.y, usable_tab_bar_w, tab_bar_h);
+                let content_rect = LayoutRect::new(
+                    bounds.x,
+                    bounds.y + tab_bar_h,
+                    bounds.width,
+                    (bounds.height - tab_bar_h).max(0.0),
                 );
-                tab_cards.push(TabCardHitSnapshot {
-                    slot_id: slot.id,
-                    index,
-                    rect,
-                    pinned: slot.pinned,
-                    is_nested: matches!(slot.kind, TabSlotKind::Nested(_)),
-                });
-            }
+
+                let min_w = f64::from(ctx.metrics.tab_min_width_dp).max(0.0);
+                let max_w = f64::from(ctx.metrics.tab_max_width_dp).max(min_w);
+                let card_w = if slot_count == 0 {
+                    0.0
+                } else {
+                    let equal_w = usable_tab_bar_w / (slot_count as f64);
+                    if max_w > 0.0 {
+                        equal_w.clamp(min_w, max_w)
+                    } else {
+                        equal_w
+                    }
+                };
+                let mut cards = Vec::with_capacity(slot_count);
+                for (index, slot) in group.slots.iter().enumerate() {
+                    let rect = LayoutRect::new(
+                        tab_bar_rect.x + card_w * (index as f64),
+                        tab_bar_rect.y,
+                        card_w,
+                        tab_bar_rect.height,
+                    );
+                    cards.push(TabCardHitSnapshot {
+                        slot_id: slot.id,
+                        index,
+                        rect,
+                        pinned: slot.pinned,
+                        is_nested: matches!(slot.kind, TabSlotKind::Nested(_)),
+                    });
+                }
+                (tab_bar_rect, content_rect, cards)
+            };
 
             out.push(GroupHitSnapshot {
                 window_id: ctx.window_id,
@@ -1493,6 +1558,7 @@ fn collect_active_group_snapshots(
                 slot_count,
                 nesting_depth,
                 ancestor_chain: ancestors.clone(),
+                is_vertical_strip,
             });
 
             // 后台未激活嵌套隔离：严格仅展开当前 active_slot 指向的嵌套子树。
@@ -2845,6 +2911,7 @@ mod tests {
             right_controls_reserve_dp: 140.0,
             tab_min_width_dp: 100.0,
             tab_max_width_dp: 240.0,
+            vertical_strip_width_dp: 0.0,
         };
         let snap = BaselineHitSnapshot::from_workspace(&ws, bounds, metrics);
 

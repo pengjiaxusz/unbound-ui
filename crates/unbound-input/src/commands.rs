@@ -74,6 +74,10 @@ pub mod builtin_commands {
     pub const NAV_CANCEL: &str = "unbound.nav.cancel";
 
     pub const TAB_CLOSE: &str = "unbound.tab_view.close";
+    pub const TAB_DUPLICATE: &str = "unbound.tab_view.duplicate";
+    pub const TAB_REOPEN_CLOSED: &str = "unbound.tab_view.reopen_closed";
+    pub const TAB_TOGGLE_VERTICAL: &str = "unbound.tab_view.toggle_vertical";
+    pub const TAB_SEARCH: &str = "unbound.tab_view.search";
     pub const TAB_NEXT: &str = "unbound.tab_view.next";
     pub const TAB_PREV: &str = "unbound.tab_view.prev";
 
@@ -324,6 +328,31 @@ impl CommandRegistry {
                 .with_context("TabView")
                 .with_default_binding(DefaultBinding::press(
                     InputChord::character('w').with_ctrl(),
+                )),
+            CommandMeta::new(builtin_commands::TAB_DUPLICATE, "Duplicate Tab", "Tabs")
+                .with_source(CommandSource::Builtin)
+                .with_context("TabView")
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('k').with_ctrl().with_shift(),
+                )),
+            CommandMeta::new(builtin_commands::TAB_REOPEN_CLOSED, "Reopen Closed Tab", "Tabs")
+                .with_source(CommandSource::Builtin)
+                .with_context("TabView")
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('t').with_ctrl().with_shift(),
+                )),
+            CommandMeta::new(builtin_commands::TAB_TOGGLE_VERTICAL, "Toggle Vertical Tabs", "Tabs")
+                .with_source(CommandSource::Builtin)
+                .with_context("TabView")
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character(',').with_ctrl().with_shift(),
+                )),
+            CommandMeta::new(builtin_commands::TAB_SEARCH, "Search Tabs", "Tabs")
+                .with_source(CommandSource::Builtin)
+                .with_context("TabView")
+                .with_keywords(&["search", "tabs", "switch", "find", "workspaces"])
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('a').with_ctrl().with_shift(),
                 )),
             CommandMeta::new(builtin_commands::TAB_NEXT, "Next Tab", "Tabs")
                 .with_source(CommandSource::Builtin)
@@ -908,5 +937,18 @@ mod tests {
             TriggerPhase::Click,
             Some("Canvas")
         ));
+    }
+
+    #[test]
+    fn tab_search_command_is_registered_with_ctrl_shift_a() {
+        let registry = CommandRegistry::with_builtin_defaults();
+        let overrides = KeymapOverrides::new();
+        let id = CommandId::new(builtin_commands::TAB_SEARCH);
+        let meta = registry.get(&id).expect("TAB_SEARCH must be registered");
+        assert_eq!(meta.title, "Search Tabs");
+        assert_eq!(
+            registry.shortcut_label_for(&id, &overrides).as_deref(),
+            Some("Ctrl+Shift+A")
+        );
     }
 }

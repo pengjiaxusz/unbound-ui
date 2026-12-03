@@ -151,6 +151,33 @@ impl WakeHandle {
     }
 }
 
+/// 面向外部桌面应用的高层工作区、垂直标签栏与命名工作空间开关配置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspaceConfig {
+    /// 是否启用内置工作区容器（默认 `false`，保持既有单视图应用零改动兼容）。
+    pub enabled: bool,
+    /// 是否默认启用左侧垂直标签栏（默认 `false`）。
+    pub vertical_tabs: bool,
+    /// 垂直标签栏初始是否固定展开（默认 `true`）。
+    pub vertical_strip_pinned: bool,
+    /// 是否启用命名工作空间切换与管理浮层（默认 `true`）。
+    pub workspace_spaces: bool,
+    /// 是否启用单窗格标题栏与标签栏壳层融合（默认 `true`）。
+    pub shell_fusion: bool,
+}
+
+impl Default for WorkspaceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            vertical_tabs: false,
+            vertical_strip_pinned: true,
+            workspace_spaces: true,
+            shell_fusion: true,
+        }
+    }
+}
+
 /// 窗口启动配置（默认启用无边框自绘标题栏、Mica 云母后景、跟随系统主题、框架默认图标与启动画面）。
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -178,6 +205,8 @@ pub struct AppConfig {
     pub show_title_bar_icon: bool,
     /// 单窗口同宿启动画面配置（默认开启）。
     pub splash: SplashConfig,
+    /// 工作区、垂直标签栏与命名工作空间开关配置（默认保持单视图向后兼容）。
+    pub workspace: WorkspaceConfig,
 }
 
 impl Default for AppConfig {
@@ -195,7 +224,32 @@ impl Default for AppConfig {
             icon: None,
             show_title_bar_icon: true,
             splash: SplashConfig::default(),
+            workspace: WorkspaceConfig::default(),
         }
+    }
+}
+
+impl AppConfig {
+    /// 配置工作区、垂直标签栏与命名工作空间开关。
+    #[must_use]
+    pub const fn with_workspace(mut self, workspace: WorkspaceConfig) -> Self {
+        self.workspace = workspace;
+        self
+    }
+
+    /// 便捷开关左侧垂直标签栏（同步启用工作区容器）。
+    #[must_use]
+    pub const fn with_vertical_tabs(mut self, vertical_tabs: bool) -> Self {
+        self.workspace.enabled = true;
+        self.workspace.vertical_tabs = vertical_tabs;
+        self
+    }
+
+    /// 便捷开关命名工作空间切换浮层。
+    #[must_use]
+    pub const fn with_workspace_spaces(mut self, enabled: bool) -> Self {
+        self.workspace.workspace_spaces = enabled;
+        self
     }
 }
 

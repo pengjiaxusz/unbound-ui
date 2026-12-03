@@ -2,6 +2,18 @@
 
 use serde::{Deserialize, Serialize};
 
+/// 垂直标签栏默认展开宽度（单位：dp，默认 `240.0`）。
+pub const DEFAULT_VERTICAL_STRIP_WIDTH_DP: f32 = 240.0;
+
+/// 垂直标签栏最小展开宽度（单位：dp，默认 `160.0`）。
+pub const MIN_VERTICAL_STRIP_WIDTH_DP: f32 = 160.0;
+
+/// 垂直标签栏最大展开宽度（单位：dp，默认 `360.0`）。
+pub const MAX_VERTICAL_STRIP_WIDTH_DP: f32 = 360.0;
+
+/// 垂直标签栏折叠态窄图标条宽度（单位：dp，默认 `48.0`）。
+pub const COLLAPSED_VERTICAL_STRIP_WIDTH_DP: f32 = 48.0;
+
 /// 关闭窗口内最后一个标签页时的行为策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LastTabPolicy {
@@ -102,6 +114,15 @@ pub struct WorkspacePolicy {
     pub close_activation_order: CloseActivationOrder,
     /// 拖拽与停靠相关阈值策略。
     pub drag: DragPolicy,
+    /// 是否启用窗口级左侧垂直标签栏（默认 `false`，支持 `WorkspaceCommand::ToggleVerticalTabs` 一键切换）。
+    #[serde(default)]
+    pub vertical_tabs: bool,
+    /// 垂直标签栏是否固定展开（默认 `true`；取消固定时折叠为 `48dp` 窄图标条，悬停时浮层展开）。
+    #[serde(default = "default_true")]
+    pub vertical_strip_pinned: bool,
+    /// 垂直标签栏固定展开宽度（单位：dp，默认 `240.0`，有效范围 `160.0..=360.0`）。
+    #[serde(default = "default_vertical_strip_width_dp")]
+    pub vertical_strip_width_dp: f32,
 }
 
 impl Default for WorkspacePolicy {
@@ -120,6 +141,9 @@ impl Default for WorkspacePolicy {
             secondary_window_last_tab_policy: LastTabPolicy::CloseWindow,
             close_activation_order: CloseActivationOrder::PreviousSibling,
             drag: DragPolicy::default(),
+            vertical_tabs: false,
+            vertical_strip_pinned: true,
+            vertical_strip_width_dp: DEFAULT_VERTICAL_STRIP_WIDTH_DP,
         }
     }
 }
@@ -133,6 +157,42 @@ impl WorkspacePolicy {
             self.secondary_window_last_tab_policy
         }
     }
+
+    /// 返回钳制在 `[160.0, 360.0]` 区间内的垂直标签栏展开宽度（dp）。
+    #[must_use]
+    pub fn clamped_vertical_strip_width_dp(&self) -> f32 {
+        if self.vertical_strip_width_dp.is_finite() {
+            self.vertical_strip_width_dp
+                .clamp(MIN_VERTICAL_STRIP_WIDTH_DP, MAX_VERTICAL_STRIP_WIDTH_DP)
+        } else {
+            DEFAULT_VERTICAL_STRIP_WIDTH_DP
+        }
+    }
+
+    /// 设置并钳制垂直标签栏展开宽度（单位：dp，钳制到 `160.0..=360.0`）。
+    pub fn set_vertical_strip_width_dp(&mut self, width_dp: f32) {
+        self.vertical_strip_width_dp = if width_dp.is_finite() {
+            width_dp.clamp(MIN_VERTICAL_STRIP_WIDTH_DP, MAX_VERTICAL_STRIP_WIDTH_DP)
+        } else {
+            DEFAULT_VERTICAL_STRIP_WIDTH_DP
+        };
+    }
+
+    /// 返回当前实际占用的左侧垂直标签栏实布局宽度（dp）。
+    ///
+    /// - 未启用垂直标签栏时返回 `0.0`；
+    /// - 取消固定时返回折叠窄条宽度 `48.0`；
+    /// - 固定展开时返回钳制后的 `vertical_strip_width_dp`。
+    #[must_use]
+    pub fn effective_vertical_strip_width_dp(&self) -> f32 {
+        if !self.vertical_tabs {
+            0.0
+        } else if !self.vertical_strip_pinned {
+            COLLAPSED_VERTICAL_STRIP_WIDTH_DP
+        } else {
+            self.clamped_vertical_strip_width_dp()
+        }
+    }
 }
 
 const fn default_tab_reattach_margin() -> f64 {
@@ -141,4 +201,8 @@ const fn default_tab_reattach_margin() -> f64 {
 
 const fn default_true() -> bool {
     true
+}
+
+const fn default_vertical_strip_width_dp() -> f32 {
+    DEFAULT_VERTICAL_STRIP_WIDTH_DP
 }
