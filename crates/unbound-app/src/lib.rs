@@ -159,7 +159,9 @@ pub use persistence::{
     DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, PERSISTED_UI_STATE_SCHEMA_VERSION,
 };
 pub use router::{RouteEntry, RouterStack, TransitionDirection};
-pub use scene_upload::{collect_backdrops, collect_backdrops_for_theme, scene_upload, scene_upload_with_canvas_camera};
+pub use scene_upload::{
+    collect_backdrops, collect_backdrops_for_theme, scene_upload, scene_upload_with_canvas_camera,
+};
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
     overflow_menu_item_key, overflow_menu_popup_key, select_option_key, select_popup_key,

@@ -278,6 +278,9 @@ impl ThemeSet {
                     Token::ACRYLIC_TINT_TRANSIENT,
                     Token::ACRYLIC_FALLBACK,
                     Token::FLYOUT_STROKE,
+                    Token::CAPTION_CLOSE_HOVER,
+                    Token::CAPTION_CLOSE_PRESSED,
+                    Token::ON_CAPTION_CLOSE,
                 ] {
                     set_tok(&mut dark_entries, token, win11_dark.color(token));
                 }
@@ -308,6 +311,9 @@ impl ThemeSet {
                     Token::ACRYLIC_TINT_TRANSIENT,
                     Token::ACRYLIC_FALLBACK,
                     Token::FLYOUT_STROKE,
+                    Token::CAPTION_CLOSE_HOVER,
+                    Token::CAPTION_CLOSE_PRESSED,
+                    Token::ON_CAPTION_CLOSE,
                 ] {
                     set_tok(&mut light_entries, token, win11_light.color(token));
                 }

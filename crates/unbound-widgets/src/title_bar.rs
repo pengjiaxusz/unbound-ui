@@ -79,6 +79,8 @@ pub struct TitleBarChrome {
     pub focused: bool,
     /// 是否显示底部 1px 分隔线（壳层融合态设为 `false`，由 `TabView` 统一绘制）。
     pub show_bottom_divider: bool,
+    /// 是否启用透明背景（Mica 等窗口级后景生效时设为 `true`，不铺实心 `HEADER_BG`）。
+    pub transparent_background: bool,
     /// 左侧固定非拖拽内容槽预留宽度（逻辑像素）。
     pub left_reserved_width: f32,
     /// 右侧自定义全局操作槽预留宽度（不含三枚系统窗口控制按钮，逻辑像素）。
@@ -102,6 +104,7 @@ impl TitleBarChrome {
         Self {
             focused,
             show_bottom_divider: true,
+            transparent_background: false,
             left_reserved_width: 0.0,
             right_reserved_width: 0.0,
             caption_reserved_width: TITLE_BAR_CAPTION_RESERVE,
@@ -116,6 +119,7 @@ impl TitleBarChrome {
         Self {
             focused,
             show_bottom_divider: desc.show_bottom_divider,
+            transparent_background: false,
             left_reserved_width: desc.left_reserved_width.max(0.0),
             right_reserved_width: desc.right_reserved_width.max(0.0),
             caption_reserved_width: caption.total_width(),
@@ -134,6 +138,13 @@ impl TitleBarChrome {
     #[must_use]
     pub const fn show_bottom_divider(mut self, show: bool) -> Self {
         self.show_bottom_divider = show;
+        self
+    }
+
+    /// 设置是否启用透明背景（开启后跳过实心 `HEADER_BG` 填充以透出 Mica 云母后景）。
+    #[must_use]
+    pub const fn transparent_background(mut self, transparent: bool) -> Self {
+        self.transparent_background = transparent;
         self
     }
 
@@ -192,17 +203,30 @@ impl UiWidget for TitleBarChrome {
         _text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
         let mut output = WidgetOutput::default();
-        output.primitives.push(instance(
+        let mut bg_prim = instance(
             rect,
             [0.0; 4],
-            Token::HEADER_BG,
+            if self.transparent_background {
+                Token::NONE
+            } else {
+                Token::HEADER_BG
+            },
             Token::NONE,
             0.0,
             0.0,
             PrimType::RoundedRect,
             SubElement::Background,
             TITLE_BAR_CHROME_Z,
-        ));
+        );
+        bg_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+            TITLE_BAR_CHROME_Z,
+            if self.transparent_background {
+                0.0
+            } else {
+                1.0
+            },
+        );
+        output.primitives.push(bg_prim);
         let rule = Rect::new(rect.origin.x, rect.max().y - 1.0, rect.size.x, 1.0);
         let mut rule_prim = instance(
             rule,
@@ -295,7 +319,11 @@ impl UiWidget for WindowCaptionButton {
         // 关闭按钮例外：悬停/按压铺 `WindowCaptionCloseButtonBackgroundPointerOver` =
         // #C42B1C，本仓库 `Token::ERROR` 在 Win11 浅色调色板中正是该值。
         let bg_token = if destructive {
-            Token::ERROR
+            if pressed {
+                Token::CAPTION_CLOSE_PRESSED
+            } else {
+                Token::CAPTION_CLOSE_HOVER
+            }
         } else if pressed {
             Token::PRESSED
         } else {
@@ -319,9 +347,8 @@ impl UiWidget for WindowCaptionButton {
         output.primitives.push(bg);
 
         let fg = if destructive && active {
-            // 关闭按钮悬停/按压时图标反白：WinUI `WindowCaptionCloseButtonForegroundPointerOver`
-            // 取 `TextOnAccentFillColorPrimary`（浅色 #FFFFFF）。
-            Token::ON_ERROR
+            // 关闭按钮悬停/按压时图标在亮色与暗色下均保持纯白，使用独立语义令牌。
+            Token::ON_CAPTION_CLOSE
         } else if self.focused || active {
             Token::TEXT_PRIMARY
         } else {
@@ -1509,16 +1536,16 @@ mod tests {
             Some("Restore window")
         );
 
-        // 关闭按钮悬停时必须呈 Win11 红底（Token::ERROR）+ 白色反白叉号（Token::ON_ERROR）。
+        // 关闭按钮悬停时必须呈 Win11 深红底（CAPTION_CLOSE_HOVER）+ 亮暗色一致纯白叉号（ON_CAPTION_CLOSE）。
         let close_prims = &maximized.entries[2].output.primitives;
         assert_eq!(
             close_prims[0].fill_token_or_uv,
-            u32::from(Token::ERROR.raw())
+            u32::from(Token::CAPTION_CLOSE_HOVER.raw())
         );
         assert_eq!(close_prims[0].opacity(), 1.0);
         assert_eq!(
             close_prims[1].fill_token_or_uv,
-            u32::from(Token::ON_ERROR.raw())
+            u32::from(Token::ON_CAPTION_CLOSE.raw())
         );
 
         // 显式 `.maximized(false)` 覆盖时不再跟随宿主 `window_maximized = true`。

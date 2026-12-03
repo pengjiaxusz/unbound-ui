@@ -175,6 +175,100 @@ impl WindowLaunchToken {
     }
 }
 
+/// 单分辨率 RGBA8 窗口图标帧。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowIconFrame {
+    /// 图标宽度（像素）。
+    pub width: u32,
+    /// 图标高度（像素）。
+    pub height: u32,
+    /// 行优先直通 RGBA8 像素数据（长度须等于 `width * height * 4`）。
+    pub rgba: Vec<u8>,
+}
+
+impl WindowIconFrame {
+    /// 构造并校验单帧 RGBA8 图标；若尺寸为零或字节长度不匹配则返回 `None`。
+    #[must_use]
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if width == 0 || height == 0 || rgba.len() != expected {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    /// 检查当前帧的宽高与 RGBA8 字节长度是否合法。
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && (self.width as usize)
+                .checked_mul(self.height as usize)
+                .and_then(|pixels| pixels.checked_mul(4))
+                == Some(self.rgba.len())
+    }
+}
+
+/// 跨平台多分辨率窗口图标（用于任务栏、Alt+Tab 与标题栏小图标）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowIcon {
+    /// 图标包含的各分辨率帧集合。
+    pub frames: Vec<WindowIconFrame>,
+}
+
+impl WindowIcon {
+    /// 从多分辨率帧集合构造窗口图标，自动过滤无效帧。
+    #[must_use]
+    pub fn from_frames(frames: Vec<WindowIconFrame>) -> Self {
+        Self {
+            frames: frames
+                .into_iter()
+                .filter(WindowIconFrame::is_valid)
+                .collect(),
+        }
+    }
+
+    /// 从单张 RGBA8 位图构造窗口图标。
+    #[must_use]
+    pub fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        Some(Self {
+            frames: vec![WindowIconFrame::new(width, height, rgba)?],
+        })
+    }
+
+    /// 图标是否不包含任何有效帧。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    /// 按目标边长选择最合适的图标帧：优先选不小于 `target_size` 的最小帧，
+    /// 若全部帧均小于 `target_size`，则回退到最大可用帧。
+    #[must_use]
+    pub fn best_frame(&self, target_size: u32) -> Option<&WindowIconFrame> {
+        let mut best_ge: Option<&WindowIconFrame> = None;
+        let mut largest: Option<&WindowIconFrame> = None;
+        for frame in self.frames.iter().filter(|f| f.is_valid()) {
+            let side = frame.width.min(frame.height);
+            if side >= target_size {
+                if best_ge.is_none_or(|cur| side < cur.width.min(cur.height)) {
+                    best_ge = Some(frame);
+                }
+            }
+            if largest.is_none_or(|cur| side > cur.width.min(cur.height)) {
+                largest = Some(frame);
+            }
+        }
+        best_ge.or(largest)
+    }
+}
+
 /// 平台窗口的配置参数。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowConfig {
@@ -232,6 +326,8 @@ pub struct WindowConfig {
     pub ghost_purpose: Option<GhostPurpose>,
     /// 可选的窗口启动配对令牌，用于在并发建窗场景下精确匹配建窗载荷。
     pub launch_token: Option<WindowLaunchToken>,
+    /// 可选的跨平台多分辨率窗口图标（建窗后自动应用至任务栏与系统标题栏）。
+    pub window_icon: Option<WindowIcon>,
 }
 
 impl Default for WindowConfig {
@@ -256,6 +352,7 @@ impl Default for WindowConfig {
             floating_policy: FloatingWindowPolicy::default(),
             ghost_purpose: None,
             launch_token: None,
+            window_icon: None,
         }
     }
 }
@@ -384,6 +481,13 @@ impl WindowConfig {
     #[must_use]
     pub const fn with_launch_token(mut self, token: WindowLaunchToken) -> Self {
         self.launch_token = Some(token);
+        self
+    }
+
+    /// 设置窗口图标（建窗后自动应用至任务栏与系统标题栏）。
+    #[must_use]
+    pub fn with_window_icon(mut self, icon: WindowIcon) -> Self {
+        self.window_icon = Some(icon);
         self
     }
 
@@ -1444,5 +1548,23 @@ mod tests {
         let t = Instant::now();
         let out = apply(&mut state, &PlatformEvent::CaptureLost, t);
         assert_eq!(out, vec![PlatformEvent::CaptureLost]);
+    }
+
+    #[test]
+    fn window_icon_validates_and_selects_best_frame() {
+        assert!(WindowIconFrame::new(0, 16, Vec::new()).is_none());
+        assert!(WindowIconFrame::new(4, 4, vec![0; 10]).is_none());
+
+        let f32 = WindowIconFrame::new(32, 32, vec![255; 32 * 32 * 4]).expect("32x32 frame");
+        let f256 = WindowIconFrame::new(256, 256, vec![128; 256 * 256 * 4]).expect("256x256 frame");
+        let icon = WindowIcon::from_frames(vec![f256, f32]);
+        assert!(!icon.is_empty());
+        assert_eq!(icon.best_frame(16).map(|f| f.width), Some(32));
+        assert_eq!(icon.best_frame(32).map(|f| f.width), Some(32));
+        assert_eq!(icon.best_frame(64).map(|f| f.width), Some(256));
+        assert_eq!(icon.best_frame(512).map(|f| f.width), Some(256));
+
+        let cfg = WindowConfig::default().with_window_icon(icon.clone());
+        assert_eq!(cfg.window_icon, Some(icon));
     }
 }

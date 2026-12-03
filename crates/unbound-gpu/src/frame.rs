@@ -7122,13 +7122,34 @@ mod tests {
     #[test]
     fn backdrop_overlay_split_tiers_deduplicates_sorts_and_caps_at_four() {
         let reqs = [
-            BackdropRequest { split_z: 1200, ..Default::default() },
-            BackdropRequest { split_z: 0, ..Default::default() },
-            BackdropRequest { split_z: 900, ..Default::default() },
-            BackdropRequest { split_z: 1100, ..Default::default() },
-            BackdropRequest { split_z: 900, ..Default::default() },
-            BackdropRequest { split_z: 1300, ..Default::default() },
-            BackdropRequest { split_z: 1400, ..Default::default() },
+            BackdropRequest {
+                split_z: 1200,
+                ..Default::default()
+            },
+            BackdropRequest {
+                split_z: 0,
+                ..Default::default()
+            },
+            BackdropRequest {
+                split_z: 900,
+                ..Default::default()
+            },
+            BackdropRequest {
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                split_z: 900,
+                ..Default::default()
+            },
+            BackdropRequest {
+                split_z: 1300,
+                ..Default::default()
+            },
+            BackdropRequest {
+                split_z: 1400,
+                ..Default::default()
+            },
         ];
         let (tiers, count) = backdrop_overlay_split_tiers(&reqs);
         assert_eq!(count, MAX_BACKDROP_TIERS);
@@ -7202,7 +7223,12 @@ mod tests {
         // `RenderTarget` 为 `B8G8R8A8_SRGB`，回读字节序为 `[b, g, r, a]`，转换为 `[r, g, b, a]` 断言。
         let px = |x: u32, y: u32| -> [u8; 4] {
             let idx = ((y * w + x) * 4) as usize;
-            [pixels[idx + 2], pixels[idx + 1], pixels[idx], pixels[idx + 3]]
+            [
+                pixels[idx + 2],
+                pixels[idx + 1],
+                pixels[idx],
+                pixels[idx + 3],
+            ]
         };
         // 黄色图标正上方 (60, 64) 应透出明显暖色光晕；远离图标的深色区 (196, 64) 应保持中性暗色。
         let over_yellow = px(60, 64);
