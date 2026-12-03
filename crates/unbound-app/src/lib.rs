@@ -12093,6 +12093,7 @@ impl<A: Application> AppRuntime<A> {
                         | WidgetSpec::ScrollScopeBegin { .. }
                         | WidgetSpec::ScrollScopeEnd
                         | WidgetSpec::MarqueeOverlay { .. }
+                        | WidgetSpec::AcrylicBackdrop { .. }
                         | WidgetSpec::TransformScopeBegin { .. }
                         | WidgetSpec::TransformScopeEnd
                         | WidgetSpec::OpacityScopeBegin { .. }
