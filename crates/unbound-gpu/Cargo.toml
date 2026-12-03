@@ -20,3 +20,7 @@ libloading.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "bench_bindless_tiles"
+test = false
