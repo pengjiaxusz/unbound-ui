@@ -3464,6 +3464,52 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .count()
     }
 
+    /// 判断是否存在尚未完成首帧提交、正等待延迟显窗的标准主窗口。
+    #[must_use]
+    pub(crate) fn has_pending_deferred_show(&self) -> bool {
+        self.registry.iter().any(|slot| {
+            slot.context.deferred_show_on_first_frame && !slot.context.first_frame_presented
+        })
+    }
+
+    /// 结合待延迟显窗状态判断是否应因无可见窗口且无存活托盘而退出事件循环。
+    #[must_use]
+    pub(crate) fn should_exit_windowless_now(&self) -> bool {
+        !self.has_pending_deferred_show()
+            && crate::should_exit_windowless(self.visible_window_count(), self.has_live_tray())
+    }
+
+    /// 判断当前待注册窗口是否应挂载主窗口启动画面与首帧延迟显窗（不得依赖硬编码 `WindowId(1)`）。
+    #[must_use]
+    pub(crate) fn should_attach_primary_splash(&self, role: WindowRole) -> bool {
+        self.registry.primary().is_none() && role == WindowRole::Standard
+    }
+
+    /// 按主窗口判定结果将启动画面与延迟显窗配置应用到目标窗口上下文。
+    pub(crate) fn configure_primary_splash_for_ctx(
+        &self,
+        ctx: &mut WindowContext<A>,
+        role: WindowRole,
+    ) -> bool {
+        if !self.should_attach_primary_splash(role) {
+            return false;
+        }
+        if self.primary_splash.enabled {
+            ctx.splash = Some(crate::splash::SplashController::with_system_motion(
+                self.primary_splash.clone(),
+                Instant::now(),
+            ));
+            if let Some(handle) = self.primary_startup_handle.clone() {
+                if let Some(waker) = &self.waker {
+                    handle.bind_waker(Arc::clone(waker));
+                }
+                ctx.startup_handle = Some(handle);
+            }
+        }
+        ctx.deferred_show_on_first_frame = self.primary_deferred_show;
+        true
+    }
+
     /// 返回多窗口协调器中是否存在任意窗口持有存活的托管系统托盘实例。
     #[must_use]
     pub fn has_live_tray(&self) -> bool {
@@ -3518,11 +3564,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
     pub fn step_tray_residency_headless(&mut self, id: WindowId) -> bool {
         let tray_events = {
             let Some(ctx) = self.registry.get_mut(id) else {
-                return self.registry.is_empty()
-                    || crate::should_exit_windowless(
-                        self.visible_window_count(),
-                        self.has_live_tray(),
-                    );
+                return self.registry.is_empty() || self.should_exit_windowless_now();
             };
             let (_, events) = ctx.runtime.drain_tray_events_with_list();
             ctx.runtime.report_tray_heartbeats();
@@ -3552,7 +3594,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 self.registry.set_visible(id, true);
             }
         }
-        crate::should_exit_windowless(self.visible_window_count(), self.has_live_tray())
+        self.should_exit_windowless_now()
     }
 
     /// 无头推进指定窗口的自定义托盘菜单请求排空与认领仲裁（供 L2 集成测试使用）。
@@ -4275,18 +4317,16 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let app = self.factory.create(id, &config);
         let mut ctx = WindowContext::new(app, &config);
         ctx.app_icon = self.app_icon.clone();
-        if id == WindowId(1) && self.primary_splash.enabled {
-            ctx.splash = Some(crate::splash::SplashController::with_system_motion(
-                self.primary_splash.clone(),
-                Instant::now(),
-            ));
-            if let Some(handle) = self.primary_startup_handle.clone() {
-                if let Some(waker) = &self.waker {
-                    handle.bind_waker(Arc::clone(waker));
-                }
-                ctx.startup_handle = Some(handle);
-            }
-            ctx.deferred_show_on_first_frame = self.primary_deferred_show;
+        if self.configure_primary_splash_for_ctx(&mut ctx, config.role)
+            && ctx.deferred_show_on_first_frame
+        {
+            // 延迟显窗期间保持首帧调度活跃，避免隐藏态被平台帧节流挂起而永远无法触发首帧显窗。
+            let now = Instant::now();
+            state.pacer.set_visible(true);
+            state.pacer.request_immediate(now);
+            ctx.pacer.set_visible(true);
+            ctx.pacer.request_immediate(now);
+            window.request_redraw();
         }
         if let Some(waker) = &self.waker {
             ctx.runtime
@@ -5055,7 +5095,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         }
 
-        if crate::should_exit_windowless(self.visible_window_count(), self.has_live_tray()) {
+        if self.should_exit_windowless_now() {
             return (tray_dirty, Flow::Exit);
         }
 
@@ -5760,7 +5800,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if self.drain_window_commands_live(id, window) == Flow::Exit {
             return Flow::Exit;
         }
-        if crate::should_exit_windowless(self.visible_window_count(), self.has_live_tray()) {
+        if self.should_exit_windowless_now() {
             return Flow::Exit;
         }
         // 在托盘事件与窗口命令同步完成后重新求值挂起态，确保托盘唤醒恢复可见后立即触发出帧。
@@ -6003,6 +6043,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         ctx.sync_viewports_3d(&report.viewports_3d, window);
         ctx.process_bc7_ops(report.bc7_ops, window);
 
+        let mut revealed_deferred_window = false;
+        let mut should_focus_revealed = false;
         if let Some(renderer) = &mut ctx.renderer {
             if !report.atlas_uploads.is_empty() {
                 if let Some(atlases) = renderer.atlases() {
@@ -6084,7 +6126,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 let handle_ready = ctx
                                     .startup_handle
                                     .as_ref()
-                                    .map_or(true, crate::splash::StartupHandle::is_ready);
+                                    .is_none_or(crate::splash::StartupHandle::is_ready);
                                 let _ = splash_ctrl.tick(now, handle_ready, false);
                                 if splash_ctrl.is_active() {
                                     splash_keep_animating = true;
@@ -6211,8 +6253,25 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 if ctx.deferred_show_on_first_frame && !ctx.first_frame_presented {
                                     ctx.first_frame_presented = true;
                                     ctx.deferred_show_on_first_frame = false;
-                                    window.set_visible(true);
+                                    if ctx.config.initial_maximized
+                                        && !ctx.config.floating_policy.no_activate
+                                    {
+                                        window.set_maximized_with_bounds(
+                                            true,
+                                            ctx.config.initial_normal_bounds,
+                                        );
+                                    } else if ctx.config.floating_policy.no_activate {
+                                        window.set_visible_no_activate(true);
+                                    } else {
+                                        window.set_visible(true);
+                                    }
                                     ctx.residency.set_visible(true);
+                                    ctx.pacer.set_visible(true);
+                                    state.visible = true;
+                                    state.pacer.set_visible(true);
+                                    state.occlusion.set_visible(true);
+                                    revealed_deferred_window = true;
+                                    should_focus_revealed = !ctx.config.floating_policy.no_activate;
                                 } else {
                                     ctx.first_frame_presented = true;
                                 }
@@ -6286,6 +6345,14 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             window.request_redraw();
         }
 
+        if revealed_deferred_window {
+            self.registry.set_visible(id, true);
+            if should_focus_revealed && self.focused_window_id.is_none() {
+                self.focused_window_id = Some(id);
+            }
+            self.geometries_dirty = true;
+        }
+
         if self
             .active_cross_window_drag
             .as_ref()
@@ -6300,7 +6367,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if self.drain_window_commands_live(id, window) == Flow::Exit {
             return Flow::Exit;
         }
-        if crate::should_exit_windowless(self.visible_window_count(), self.has_live_tray()) {
+        if self.should_exit_windowless_now() {
             return Flow::Exit;
         }
         // 每帧渲染后同步 IME 门控：仅在文本输入焦点态变化时调用平台层，避免非输入态吞吃单键热键。
@@ -8917,5 +8984,72 @@ mod tests {
             (1920, 1080),
             (1920, 1080)
         ));
+    }
+
+    #[test]
+    fn deferred_show_arms_for_non_one_primary_window_id_and_guards_windowless_exit() {
+        let primary_cfg = WindowConfig {
+            visible: false,
+            ..WindowConfig::default()
+        };
+        let mut coord =
+            MultiWindowCoordinator::new(primary_cfg.clone(), |id: WindowId, _: &WindowConfig| {
+                TaggedApp {
+                    window_id: id,
+                    events: Vec::new(),
+                }
+            });
+        coord.primary_splash = crate::splash::SplashConfig::default();
+        coord.primary_deferred_show = true;
+
+        // 模拟 Win32 原生 HWND 句柄对应的非 WindowId(1) 主窗口 ID。
+        let win32_primary_id = WindowId(0x001A_0524);
+        let primary_app = TaggedApp {
+            window_id: win32_primary_id,
+            events: Vec::new(),
+        };
+        let mut primary_ctx = WindowContext::new(primary_app, &primary_cfg);
+        assert!(
+            coord.configure_primary_splash_for_ctx(&mut primary_ctx, primary_cfg.role),
+            "non-WindowId(1) primary window must arm splash and deferred show"
+        );
+        assert!(primary_ctx.splash.is_some());
+        assert!(primary_ctx.deferred_show_on_first_frame);
+        let _ = coord.registry.insert(win32_primary_id, primary_ctx);
+        coord.registry.set_visible(win32_primary_id, false);
+
+        // 首帧提交前即使尚未挂载托盘，也不得误判为无窗退出。
+        assert_eq!(coord.visible_window_count(), 0);
+        assert!(coord.has_pending_deferred_show());
+        assert!(!coord.should_exit_windowless_now());
+
+        // 后续副窗不应再次挂载主窗口启动画面或延迟显窗。
+        let secondary_id = WindowId(0x001A_0888);
+        let secondary_cfg = WindowConfig::default();
+        let secondary_app = TaggedApp {
+            window_id: secondary_id,
+            events: Vec::new(),
+        };
+        let mut secondary_ctx = WindowContext::new(secondary_app, &secondary_cfg);
+        assert!(
+            !coord.configure_primary_splash_for_ctx(&mut secondary_ctx, secondary_cfg.role),
+            "secondary window must not arm primary splash"
+        );
+        assert!(secondary_ctx.splash.is_none());
+        assert!(!secondary_ctx.deferred_show_on_first_frame);
+
+        // 模拟首帧提交后延迟显窗完成：恢复可见且不再阻塞后续真实无窗退出判定。
+        if let Some(ctx) = coord.registry.get_mut(win32_primary_id) {
+            ctx.first_frame_presented = true;
+            ctx.deferred_show_on_first_frame = false;
+            ctx.residency.set_visible(true);
+        }
+        coord.registry.set_visible(win32_primary_id, true);
+        assert!(!coord.has_pending_deferred_show());
+        assert_eq!(coord.visible_window_count(), 1);
+        assert!(!coord.should_exit_windowless_now());
+
+        coord.registry.set_visible(win32_primary_id, false);
+        assert!(coord.should_exit_windowless_now());
     }
 }
