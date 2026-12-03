@@ -1246,7 +1246,7 @@ fn prerotated_bc7_portrait_asset_renders_upright_in_image_widget_and_draw_list()
     impl Application for Bc7PortraitApp {
         type State = Bc7PortraitState;
 
-        fn init(&mut self) -> Self::State {
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
             Bc7PortraitState::default()
         }
 

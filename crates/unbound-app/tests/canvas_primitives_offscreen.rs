@@ -583,7 +583,7 @@ mod offscreen_pixel_gates {
         impl Application for RotateApp {
             type State = RotateState;
 
-            fn init(&mut self) -> Self::State {
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
                 RotateState::default()
             }
 
@@ -652,9 +652,13 @@ mod offscreen_pixel_gates {
                     );
                     rt.state_mut().tex = Some(handle);
                     rt.state_mut().uploaded = true;
+                    rt.invalidate();
                 }
             }),
-            Err(OffscreenInitError::NoAdapter) => return,
+            Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                eprintln!("skipping offscreen prerotated quad test: {reason}");
+                return;
+            }
             Err(e) => panic!("unexpected offscreen init error: {e}"),
         };
 
