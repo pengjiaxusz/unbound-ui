@@ -62,8 +62,7 @@ pub use data::{
     PrimFlags, PrimType, PushConstants, SortedEntry, SubElement, TransformFlags, CLIP_NONE,
     GRADIENT_FLAG_DIRECT_RGBA, IMAGE_FILTER_MASK, IMAGE_FILTER_SHIFT, IMAGE_FLAG_DISABLE_ALPHA,
     IMAGE_FLAG_HALO_UV, IMAGE_FLAG_ROTATE_CCW90, PRIMITIVE_STRIDE, TRANSFORM_ANIMATED_BIT,
-    TRIANGLE_EDGE_AA_0,
-    TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2, TRIANGLE_EDGE_AA_ALL,
+    TRIANGLE_EDGE_AA_0, TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2, TRIANGLE_EDGE_AA_ALL,
 };
 pub use debug::{
     is_device_lost, recover_with, RecoveryError, RecoveryPolicy, RenderDoc, ValidationCounter,
@@ -77,7 +76,9 @@ pub use device::{
     DeviceExtensionResolution, Gpu, GpuConfig, GpuError, GpuFeatures, GpuInitDiagnostics,
     InstanceExtensionResolution, MemoryKind, TestGpuMode, Timeline,
 };
-pub use frame::{Camera, FrameStats, ManagedExternalTextureDesc, Renderer, SceneUpload};
+pub use frame::{
+    Camera, FrameStats, GpuMemoryWatermark, ManagedExternalTextureDesc, Renderer, SceneUpload,
+};
 pub use pool::{PersistentPool, PoolHandle, PoolStats, ScatterPatch};
 pub use quarantine::{EpochQuarantine, QuarantinedBlock};
 pub use ring::TransientRing;
@@ -85,7 +86,7 @@ pub use sdf::SdfPipeline;
 pub use sort::SortKey;
 pub use surface::{Surface, Swapchain};
 pub use swapchain::{is_supported, PresentConfig, PresentMode, ResizeBehaviour};
-pub use timing::{FrameTiming, TimestampScope};
+pub use timing::{FrameTiming, TimestampRing, TimestampScope, TimestampSlotTracker};
 pub use tlsf::{AllocError, Tlsf, TlsfStats, MIN_BLOCK};
 
 pub use inspector::{
