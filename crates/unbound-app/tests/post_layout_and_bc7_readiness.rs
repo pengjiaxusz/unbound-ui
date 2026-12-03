@@ -27,7 +27,7 @@ impl Application for AdaptiveGridApp {
 
     fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
         AdaptiveGridState {
-            observed_width: 400.0,
+            observed_width: 0.0,
             columns: 2,
             view_calls: 0,
             after_layout_calls: 0,
@@ -46,10 +46,11 @@ impl Application for AdaptiveGridApp {
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
         let cols = state.columns.max(1);
+        let vp = view.viewport_rect();
         let root_desc = RawNodeDesc::container()
             .row()
-            .width(Dim::percent(1.0))
-            .height(Dim::percent(1.0));
+            .width(Dim::px(vp.width()))
+            .height(Dim::px(vp.height()));
         view.container(0x7001_0000, root_desc, |row| {
             // 固定 200dp 侧栏，右侧弹性内容区随窗口尺寸变化
             let mut sidebar = RawNodeDesc::container()
@@ -58,10 +59,11 @@ impl Application for AdaptiveGridApp {
             sidebar.flex_shrink = 0.0;
             row.container(0x7001_0002, sidebar, |_| {});
 
-            let content = RawNodeDesc::container()
+            let mut content = RawNodeDesc::container()
                 .row()
                 .flex_grow(1.0)
                 .height(Dim::percent(1.0));
+            content.min_width = Dim::px(0.0);
             row.container(KEY_CONTENT_PANE, content, |pane| {
                 for i in 0..cols {
                     let card = RawNodeDesc::container()
@@ -140,16 +142,15 @@ fn bc7_asset_readiness_lifecycle_and_newly_ready_notifications() {
     });
     hub.set_bc7_upload_pacing(UploadPacingBudget::default());
 
-    assert_eq!(hub.bc7_asset_state(AssetId(9999)), CompressedAssetState::Missing);
+    assert_eq!(
+        hub.bc7_asset_state(AssetId(9999)),
+        CompressedAssetState::Missing
+    );
     assert!(!hub.is_bc7_ready(AssetId(9999)));
 
-    let payload = CompressedTexturePayload::new(
-        CompressedPixelFormat::Bc7Unorm,
-        64,
-        64,
-        vec![0u8; 64 * 64],
-    )
-    .expect("valid bc7 payload");
+    let payload =
+        CompressedTexturePayload::new(CompressedPixelFormat::Bc7Unorm, 64, 64, vec![0u8; 64 * 64])
+            .expect("valid bc7 payload");
     let id = hub
         .submit_compressed_bc7(payload)
         .expect("enqueue bc7 payload");

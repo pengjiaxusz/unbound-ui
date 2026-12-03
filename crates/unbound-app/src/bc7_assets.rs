@@ -590,7 +590,8 @@ impl Bc7AssetPool {
                 *state = Bc7PageSlotState::Ready(bound_slot);
                 if !was_ready {
                     for (&id, entry) in &self.entries {
-                        if matches!(entry.storage, Bc7EntryStorage::Atlas(alloc) if alloc.page == page_id) {
+                        if matches!(entry.storage, Bc7EntryStorage::Atlas(alloc) if alloc.page == page_id)
+                        {
                             self.newly_ready.push(id);
                         }
                     }
@@ -622,7 +623,8 @@ impl Bc7AssetPool {
         }
         match slot {
             Ok(bound_slot) => {
-                let was_ready = matches!(entry.storage, Bc7EntryStorage::Standalone { slot: Some(_) });
+                let was_ready =
+                    matches!(entry.storage, Bc7EntryStorage::Standalone { slot: Some(_) });
                 entry.storage = Bc7EntryStorage::Standalone {
                     slot: Some(bound_slot),
                 };

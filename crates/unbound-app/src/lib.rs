@@ -11174,157 +11174,157 @@ impl<A: Application> AppRuntime<A> {
             if convergence_pass == 0 {
                 self.widget_state.borrow_mut().begin_frame();
             }
-        for old_ephemeral in self.ephemeral_nodes.drain(..) {
-            if self.world.get(old_ephemeral).is_some() {
-                self.world.remove(old_ephemeral);
+            for old_ephemeral in self.ephemeral_nodes.drain(..) {
+                if self.world.get(old_ephemeral).is_some() {
+                    self.world.remove(old_ephemeral);
+                }
             }
-        }
-        self.seen_keys.clear();
-        self.declared_children.clear();
-        let root = self.world.root();
-        self.world.set_desc(
-            root,
-            RawNodeDesc::container().size(self.ctx.viewport.x, self.ctx.viewport.y),
-        );
+            self.seen_keys.clear();
+            self.declared_children.clear();
+            let root = self.world.root();
+            self.world.set_desc(
+                root,
+                RawNodeDesc::container().size(self.ctx.viewport.x, self.ctx.viewport.y),
+            );
 
-        self.title_bar_bindings.clear();
-        self.form_bindings.clear();
-        self.registered_selects.clear();
-        self.active_select_popups.clear();
-        let view_ctx = ViewContext {
-            viewport: self.ctx.viewport,
-            theme: self.ctx.theme,
-            motion_policy: self.ctx.motion_policy,
-            theme_transition: self.ctx.theme_transition,
-            theme_transition_remaining_secs: self.ctx.theme_transition_remaining_secs,
-            hovered: self.router.hover(),
-            pressed: self.router.pointer().pressed(),
-            focused: self.ctx.focused,
-            focus_visible: self.ctx.focus_visible,
-            force: self.force_rebuild,
-            window_maximized: self.ctx.window_maximized,
-            window_focused: self.ctx.window_focused,
-            window_always_on_top: self.ctx.window_always_on_top,
-            window_fullscreen: self.ctx.window_fullscreen,
-            locale: self.ctx.i18n.borrow().active_locale_enum(),
-            direction: self.ctx.i18n.borrow().direction(),
-            os_scale: self.ctx.os_scale,
-            elapsed_secs: self.time,
-            ui_scale: self.ctx.ui_scale,
-            effective_scale: self.ctx.effective_scale(),
-            scale_osd_remaining: self.ctx.scale_osd_remaining,
-        };
-        self.glyph_cache.begin_frame(self.frame_count);
-        let mut declared_overlays = FxHashSet::default();
-        let mut overlay_pending_ranges = Vec::new();
-        let mut workspace_pending_ranges = Vec::new();
-        let prev_window_overlay_key = self.window_content_overlay.begin_frame();
-        let event_sender = self.ctx.event_sender();
-        if !self.ctx.window_focused || self.has_tooltip_blocking_overlay() {
-            let now_ms = self.now_ms();
-            let _ = self.managed_tooltip.hide(&mut self.timers, now_ms);
-        }
-        self.managed_tooltip.registered_anchors.clear();
-        let active_managed_tooltip_anchor = self.managed_tooltip.visible_anchor();
-        self.glyph_cache.begin_frame(self.frame_count);
-        let _ = self.flush_scroll_commands();
-        let mut view = ViewBuilder {
-            collector: &mut self.collector,
-            ctx: view_ctx,
-            world: &mut self.world,
-            assets: &mut self.asset_hub,
-            parent: root,
-            pending: &mut self.pending,
-            widget_state: Rc::clone(&self.widget_state),
-            scroll_areas: Rc::clone(&self.ctx.scroll_areas),
-            pointer: self.ctx.pointer,
-            i18n: Rc::clone(&self.ctx.i18n),
-            node_keys: &mut self.node_keys,
-            sub_widget_rects: &self.sub_widget_rects,
-            seen_keys: &mut self.seen_keys,
-            declared_children: &mut self.declared_children,
-            ephemeral_nodes: &mut self.ephemeral_nodes,
-            focus_groups: &mut focus_groups,
-            title_bar_bindings: &mut self.title_bar_bindings,
-            semantic_intents: &mut self.semantic_intents,
-            event_sender,
-            depth: 0,
-            z_base: 0,
-            key_scope: KeyScope::root(),
-            form_bindings: &mut self.form_bindings,
-            registered_selects: &mut self.registered_selects,
-            active_select_popups: &mut self.active_select_popups,
-            overlays: &mut self.overlays,
-            focus: &mut self.focus,
-            declared_overlays: &mut declared_overlays,
-            overlay_pending_ranges: &mut overlay_pending_ranges,
-            window_content_overlay: &mut self.window_content_overlay,
-            workspace_pending_ranges: &mut workspace_pending_ranges,
-            in_tooltip_overlay: false,
-            managed_tooltip_anchors: &mut self.managed_tooltip.registered_anchors,
-            active_managed_tooltip_anchor,
-            command_registry: &self.command_registry,
-            keymap_overrides: &self.keymap_overrides,
-            text_engine: &mut self.text_engine,
-            glyph_cache: &mut self.glyph_cache,
-            atlas_clock: self.frame_count,
-            canvas_camera_override: None,
-        };
-        crate::crash::record_breadcrumb(
-            self.frame_count,
-            "view",
-            format!(
-                "viewport={}x{}",
-                self.ctx.viewport.x.max(0.0) as u32,
-                self.ctx.viewport.y.max(0.0) as u32
-            ),
-        );
-        self.app.view(&self.state, &mut view);
-        view.render_open_select_popups();
-        let canvas_camera_override = view.canvas_camera_override;
-        drop(view);
-        if let Some(cam_opt) = canvas_camera_override {
-            self.ctx.canvas_camera = cam_opt;
-        }
-        if let Some(prev_key) = prev_window_overlay_key {
-            let still_active = self
-                .window_content_overlay
-                .active()
-                .is_some_and(|active| active.key == prev_key);
-            if !still_active {
-                self.overlays.unregister_hub_overlay(prev_key);
+            self.title_bar_bindings.clear();
+            self.form_bindings.clear();
+            self.registered_selects.clear();
+            self.active_select_popups.clear();
+            let view_ctx = ViewContext {
+                viewport: self.ctx.viewport,
+                theme: self.ctx.theme,
+                motion_policy: self.ctx.motion_policy,
+                theme_transition: self.ctx.theme_transition,
+                theme_transition_remaining_secs: self.ctx.theme_transition_remaining_secs,
+                hovered: self.router.hover(),
+                pressed: self.router.pointer().pressed(),
+                focused: self.ctx.focused,
+                focus_visible: self.ctx.focus_visible,
+                force: self.force_rebuild,
+                window_maximized: self.ctx.window_maximized,
+                window_focused: self.ctx.window_focused,
+                window_always_on_top: self.ctx.window_always_on_top,
+                window_fullscreen: self.ctx.window_fullscreen,
+                locale: self.ctx.i18n.borrow().active_locale_enum(),
+                direction: self.ctx.i18n.borrow().direction(),
+                os_scale: self.ctx.os_scale,
+                elapsed_secs: self.time,
+                ui_scale: self.ctx.ui_scale,
+                effective_scale: self.ctx.effective_scale(),
+                scale_osd_remaining: self.ctx.scale_osd_remaining,
+            };
+            self.glyph_cache.begin_frame(self.frame_count);
+            let mut declared_overlays = FxHashSet::default();
+            let mut overlay_pending_ranges = Vec::new();
+            let mut workspace_pending_ranges = Vec::new();
+            let prev_window_overlay_key = self.window_content_overlay.begin_frame();
+            let event_sender = self.ctx.event_sender();
+            if !self.ctx.window_focused || self.has_tooltip_blocking_overlay() {
+                let now_ms = self.now_ms();
+                let _ = self.managed_tooltip.hide(&mut self.timers, now_ms);
             }
-        }
-        self.finalize_declared_overlays(
-            &declared_overlays,
-            &overlay_pending_ranges,
-            &workspace_pending_ranges,
-        );
-        self.reconcile_managed_tooltip_after_view();
-        self.sync_native_popups();
-        let vanished: Vec<(u64, NodeId)> = self
-            .node_keys
-            .iter()
-            .filter(|(k, _)| !self.seen_keys.contains(k))
-            .map(|(k, v)| (*k, *v))
-            .collect();
-        for (k, node) in vanished {
-            self.node_keys.remove(&k);
-            if self.world.get(node).is_some() {
-                self.world.remove(node);
+            self.managed_tooltip.registered_anchors.clear();
+            let active_managed_tooltip_anchor = self.managed_tooltip.visible_anchor();
+            self.glyph_cache.begin_frame(self.frame_count);
+            let _ = self.flush_scroll_commands();
+            let mut view = ViewBuilder {
+                collector: &mut self.collector,
+                ctx: view_ctx,
+                world: &mut self.world,
+                assets: &mut self.asset_hub,
+                parent: root,
+                pending: &mut self.pending,
+                widget_state: Rc::clone(&self.widget_state),
+                scroll_areas: Rc::clone(&self.ctx.scroll_areas),
+                pointer: self.ctx.pointer,
+                i18n: Rc::clone(&self.ctx.i18n),
+                node_keys: &mut self.node_keys,
+                sub_widget_rects: &self.sub_widget_rects,
+                seen_keys: &mut self.seen_keys,
+                declared_children: &mut self.declared_children,
+                ephemeral_nodes: &mut self.ephemeral_nodes,
+                focus_groups: &mut focus_groups,
+                title_bar_bindings: &mut self.title_bar_bindings,
+                semantic_intents: &mut self.semantic_intents,
+                event_sender,
+                depth: 0,
+                z_base: 0,
+                key_scope: KeyScope::root(),
+                form_bindings: &mut self.form_bindings,
+                registered_selects: &mut self.registered_selects,
+                active_select_popups: &mut self.active_select_popups,
+                overlays: &mut self.overlays,
+                focus: &mut self.focus,
+                declared_overlays: &mut declared_overlays,
+                overlay_pending_ranges: &mut overlay_pending_ranges,
+                window_content_overlay: &mut self.window_content_overlay,
+                workspace_pending_ranges: &mut workspace_pending_ranges,
+                in_tooltip_overlay: false,
+                managed_tooltip_anchors: &mut self.managed_tooltip.registered_anchors,
+                active_managed_tooltip_anchor,
+                command_registry: &self.command_registry,
+                keymap_overrides: &self.keymap_overrides,
+                text_engine: &mut self.text_engine,
+                glyph_cache: &mut self.glyph_cache,
+                atlas_clock: self.frame_count,
+                canvas_camera_override: None,
+            };
+            crate::crash::record_breadcrumb(
+                self.frame_count,
+                "view",
+                format!(
+                    "viewport={}x{}",
+                    self.ctx.viewport.x.max(0.0) as u32,
+                    self.ctx.viewport.y.max(0.0) as u32
+                ),
+            );
+            self.app.view(&self.state, &mut view);
+            view.render_open_select_popups();
+            let canvas_camera_override = view.canvas_camera_override;
+            drop(view);
+            if let Some(cam_opt) = canvas_camera_override {
+                self.ctx.canvas_camera = cam_opt;
             }
-        }
-        let mut reordered_any = false;
-        for (parent, desired) in self.declared_children.drain() {
-            if self.world.sync_children_order(parent, &desired) {
-                reordered_any = true;
+            if let Some(prev_key) = prev_window_overlay_key {
+                let still_active = self
+                    .window_content_overlay
+                    .active()
+                    .is_some_and(|active| active.key == prev_key);
+                if !still_active {
+                    self.overlays.unregister_hub_overlay(prev_key);
+                }
             }
-        }
-        crate::crash::record_breadcrumb(
-            self.frame_count,
-            "layout",
-            format!("nodes={}", self.world.len()),
-        );
+            self.finalize_declared_overlays(
+                &declared_overlays,
+                &overlay_pending_ranges,
+                &workspace_pending_ranges,
+            );
+            self.reconcile_managed_tooltip_after_view();
+            self.sync_native_popups();
+            let vanished: Vec<(u64, NodeId)> = self
+                .node_keys
+                .iter()
+                .filter(|(k, _)| !self.seen_keys.contains(k))
+                .map(|(k, v)| (*k, *v))
+                .collect();
+            for (k, node) in vanished {
+                self.node_keys.remove(&k);
+                if self.world.get(node).is_some() {
+                    self.world.remove(node);
+                }
+            }
+            let mut reordered_any = false;
+            for (parent, desired) in self.declared_children.drain() {
+                if self.world.sync_children_order(parent, &desired) {
+                    reordered_any = true;
+                }
+            }
+            crate::crash::record_breadcrumb(
+                self.frame_count,
+                "layout",
+                format!("nodes={}", self.world.len()),
+            );
             self.layout_pending(pass_dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
             if convergence_pass == 0 {
                 let layout_query = LayoutQuery {
