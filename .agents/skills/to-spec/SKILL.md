@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 本技能基于当前对话上下文与代码库理解产出一份 spec。**不要**再向用户提问追问；直接综合你已知的信息即可。
 
-issue tracker 与分诊标签词汇表应当已经提供给你；如果没有，请提示用户先运行 `/setup-matt-pocock-skills`。
+issue tracker 与标签词汇表应当已经提供给你；如果没有，请提示用户先运行 `/setup-matt-pocock-skills`。
 
 ## 流程
 
@@ -15,9 +15,12 @@ issue tracker 与分诊标签词汇表应当已经提供给你；如果没有，
 
 2. 勾勒出你打算用来测试该特性的接缝（seams）。优先复用现有接缝而非新建；尽量使用最高层级的接缝；若确需新接缝，也尽量在最高层提出。全代码库范围的接缝越少越好——理想数量是一个。
 
-与用户核对这些接缝是否符合他的预期。
+与用户核对这些接缝是否符合他的预期（仅在 `/ship` 流水线中且追问尾声已确认接缝时跳过此步）。
 
-3. 使用下方模板撰写 spec，然后发布到项目 issue tracker，并直接贴上 `ready-for-agent` 分诊标签（无需再额外走分诊）。
+3. 使用下方模板撰写 spec，然后发布到项目 issue tracker：
+   - **标题规范**：统一使用 `spec(<scope>): <简明标题>`（若关联 ADR 可选附 `（ADR-XXXX）`）；**禁止**把 `Q1, Q2` 等内部追问编号写进标题。
+   - **原地升级**：如果本次对话源自一个已有的想法 issue（或用户传入了 issue 编号/URL），必须**原地更新**该 issue（`gh issue edit <n> --title ... --body ...`）——按规范重写标题、替换为标准 spec 正文，并在 `## 补充说明` 中保留原想法要点；**绝不**另建重复 issue。
+   - **标签与状态**：调用 `node .agents/skills/setup-matt-pocock-skills/scripts/gh-issue-ops.mjs ensure-labels --issue <n> --labels spec` 贴上 `spec` 标签（**不要**贴 `ready-for-agent` 或 `enhancement` 等默认噪音标签），并通过 `gh-issue-ops.mjs set-status --issue <n> --status "Backlog"` 保持原生状态为 `Backlog`，待 `/to-tickets` 拆单后再转为 `Todo`。
 
 <spec-template>
 
