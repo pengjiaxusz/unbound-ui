@@ -549,20 +549,6 @@ impl<A: UnboundApp> RunnerHost<A> {
         );
     }
 
-    fn caption_state(&self, target: TitleBarHit) -> ControlState {
-        let phase = if self.pressed_caption == Some(target) {
-            PointerPhase::Pressed
-        } else if self.hovered_caption == Some(target) {
-            PointerPhase::Hovered
-        } else {
-            PointerPhase::Idle
-        };
-        ControlState {
-            phase,
-            ..ControlState::default()
-        }
-    }
-
     fn spawn_splash_wake_timer(&mut self) {
         if self.splash_timer_spawned || !self.splash.is_active() {
             return;
