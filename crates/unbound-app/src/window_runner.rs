@@ -1191,7 +1191,10 @@ impl<A: Application> WindowedRunner<A> {
                 crate::WindowCommand::BeginCrossWindowDrag { .. }
                 | crate::WindowCommand::EndCrossWindowDrag { .. }
                 | crate::WindowCommand::SyncDragProxyGhost { .. }
-                | crate::WindowCommand::CloseDragProxyGhost => {
+                | crate::WindowCommand::CloseDragProxyGhost
+                | crate::WindowCommand::SetTargetOuterPosition { .. }
+                | crate::WindowCommand::SetTargetVisible { .. }
+                | crate::WindowCommand::ActivateTargetWindow { .. } => {
                     eprintln!(
                         "[unbound-app] Cross-window drag commands require MultiWindowCoordinator"
                     );

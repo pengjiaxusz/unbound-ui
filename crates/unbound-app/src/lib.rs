@@ -281,7 +281,9 @@ pub use workspace_drag::{
     MAX_TEAR_OUT_WORK_AREA_RATIO, MIN_TEAR_OUT_PREVIEW_SIZE,
 };
 pub use workspace_shell::{
-    ShellTabDragSession, WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
+    compute_maximized_drag_restore, resolve_title_bar_drag_mode, MaximizedDragRestoreBounds,
+    MultiWindowTitleBarDragMode, ShellTabDragSession, WholeWindowDockRequest, WorkspaceShellConfig,
+    WorkspaceShellEventOutcome, WorkspaceWindowShell, MAXIMIZED_DRAG_RESTORE_THRESHOLD_DP,
     WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
 };
 
@@ -1147,6 +1149,8 @@ pub struct AppContext {
     all_window_geometries: Arc<Vec<WindowGeometry>>,
     /// Live cross-window drag hover state routed to this window when it is the active drop target.
     cross_window_drag_target: Option<CrossWindowDragTargetState>,
+    /// Authoritative cross-window drag route committed on drop, ready for host consumption.
+    committed_cross_window_drag: Option<CrossWindowDragRoute>,
     /// Candidate dock panes registered by this window for live cross-window drag routing.
     dock_candidate_panes: Vec<unbound_widgets::DockCandidatePane>,
     /// 待由运行时统一执行的程序化滚动指令队列（ADR-0056）。
@@ -1258,6 +1262,7 @@ impl AppContext {
             ime_preedit_active: false,
             all_window_geometries: Arc::new(Vec::new()),
             cross_window_drag_target: None,
+            committed_cross_window_drag: None,
             dock_candidate_panes: Vec::new(),
             scroll_commands: Vec::new(),
             tray_host: Rc::new(RefCell::new(ManagedTrayHost::new())),
@@ -2657,6 +2662,17 @@ impl AppContext {
         self.cross_window_drag_target.as_ref()
     }
 
+    /// Returns the authoritative committed cross-window drag route synced to this window, if any.
+    #[must_use]
+    pub fn committed_cross_window_drag(&self) -> Option<&CrossWindowDragRoute> {
+        self.committed_cross_window_drag.as_ref()
+    }
+
+    /// Takes and clears the authoritative committed cross-window drag route synced to this window.
+    pub fn take_committed_cross_window_drag(&mut self) -> Option<CrossWindowDragRoute> {
+        self.committed_cross_window_drag.take()
+    }
+
     /// Updates candidate dock panes exposed by this window for live cross-window drag routing.
     pub fn set_dock_candidate_panes(&mut self, panes: Vec<unbound_widgets::DockCandidatePane>) {
         self.dock_candidate_panes = panes;
@@ -2710,6 +2726,29 @@ impl AppContext {
     pub fn close_drag_proxy_ghost(&mut self) {
         self.pending_window_commands
             .push(WindowCommand::CloseDragProxyGhost);
+    }
+
+    /// Requests the multi-window coordinator to move a specific target window's outer origin in physical screen coordinates.
+    pub fn set_target_window_outer_position(
+        &mut self,
+        target: unbound_platform::WindowId,
+        x: i32,
+        y: i32,
+    ) {
+        self.pending_window_commands
+            .push(WindowCommand::SetTargetOuterPosition { target, x, y });
+    }
+
+    /// Requests the multi-window coordinator to show or hide a specific target window without stealing focus.
+    pub fn set_target_window_visible(&mut self, target: unbound_platform::WindowId, visible: bool) {
+        self.pending_window_commands
+            .push(WindowCommand::SetTargetVisible { target, visible });
+    }
+
+    /// Requests the multi-window coordinator to activate and bring a specific target window to the foreground.
+    pub fn activate_target_window(&mut self, target: unbound_platform::WindowId) {
+        self.pending_window_commands
+            .push(WindowCommand::ActivateTargetWindow { target });
     }
 }
 
@@ -3695,6 +3734,7 @@ pub struct ViewBuilder<'a> {
     pointer: Vec2,
     i18n: Rc<RefCell<I18nBundle>>,
     node_keys: &'a mut FxHashMap<u64, NodeId>,
+    sub_widget_rects: &'a FxHashMap<u64, Rect>,
     seen_keys: &'a mut FxHashSet<u64>,
     ephemeral_nodes: &'a mut Vec<NodeId>,
     focus_groups: &'a mut Vec<FocusGroup>,
@@ -3783,7 +3823,13 @@ impl<'a> ViewBuilder<'a> {
         } else {
             key
         };
-        let node_id = self.node_keys.get(&effective_key).copied()?;
+        let Some(node_id) = self.node_keys.get(&effective_key).copied() else {
+            return self
+                .sub_widget_rects
+                .get(&effective_key)
+                .or_else(|| self.sub_widget_rects.get(&key))
+                .copied();
+        };
         let node = self.world.get(node_id)?;
         let mut rect = node.world_rect;
         if !node.state.contains(unbound_world::NodeState::PORTAL) {
@@ -7729,6 +7775,27 @@ pub enum WindowCommand {
     },
     /// Closes the cross-screen drag proxy ghost window immediately.
     CloseDragProxyGhost,
+    /// Moves a specific target window's outer top-left corner in physical screen coordinates.
+    SetTargetOuterPosition {
+        /// Target window identifier.
+        target: unbound_platform::WindowId,
+        /// Target physical X coordinate.
+        x: i32,
+        /// Target physical Y coordinate.
+        y: i32,
+    },
+    /// Shows or hides a specific target window without stealing focus.
+    SetTargetVisible {
+        /// Target window identifier.
+        target: unbound_platform::WindowId,
+        /// Target visibility state.
+        visible: bool,
+    },
+    /// Activates a specific target window and brings it to the foreground.
+    ActivateTargetWindow {
+        /// Target window identifier.
+        target: unbound_platform::WindowId,
+    },
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -7981,6 +8048,8 @@ pub struct AppRuntime<A: Application> {
     asset_hub: AssetHub,
     pending: Vec<PendingWidget>,
     mounted_widgets: FxHashMap<u64, (Rect, Arc<dyn ErasedUiWidget>)>,
+    /// 多部件子热区逻辑矩形表（例如各标签页子项 `tab_item_node`），供 `widget_rect` 精确查询且不污染顶层 `node_keys`。
+    sub_widget_rects: FxHashMap<u64, Rect>,
     /// 上一次收到 `PointerMove` 悬停通知的已挂载 `UiWidget` 宿主键，用于指针移出时清理子项悬停态。
     last_hovered_widget: Option<u64>,
     /// 节点级精确局部悬停状态机（仅跟踪单次命中节点，避免每帧全表扫描矩形）。
@@ -8140,6 +8209,7 @@ impl<A: Application> AppRuntime<A> {
             asset_hub: AssetHub::new(),
             pending: Vec::new(),
             mounted_widgets: FxHashMap::default(),
+            sub_widget_rects: FxHashMap::default(),
             last_hovered_widget: None,
             local_hover: LocalHoverState::new(),
             widget_state,
@@ -8899,6 +8969,7 @@ impl<A: Application> AppRuntime<A> {
         self.mounted_widgets
             .get(&key)
             .map(|(rect, _)| *rect)
+            .or_else(|| self.sub_widget_rects.get(&key).copied())
             .or_else(|| {
                 self.node_keys
                     .get(&key)
@@ -10587,6 +10658,7 @@ impl<A: Application> AppRuntime<A> {
             pointer: self.ctx.pointer,
             i18n: Rc::clone(&self.ctx.i18n),
             node_keys: &mut self.node_keys,
+            sub_widget_rects: &self.sub_widget_rects,
             seen_keys: &mut self.seen_keys,
             ephemeral_nodes: &mut self.ephemeral_nodes,
             focus_groups: &mut focus_groups,
@@ -11503,6 +11575,25 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.cross_window_drag_target()
     }
 
+    /// Updates the authoritative committed cross-window drag route synced to this window.
+    pub fn set_committed_cross_window_drag(&mut self, route: Option<CrossWindowDragRoute>) {
+        if self.ctx.committed_cross_window_drag != route {
+            self.ctx.committed_cross_window_drag = route;
+            self.invalidate();
+        }
+    }
+
+    /// Returns the authoritative committed cross-window drag route synced to this window, if any.
+    #[must_use]
+    pub fn committed_cross_window_drag(&self) -> Option<&CrossWindowDragRoute> {
+        self.ctx.committed_cross_window_drag()
+    }
+
+    /// Takes and clears the authoritative committed cross-window drag route synced to this window.
+    pub fn take_committed_cross_window_drag(&mut self) -> Option<CrossWindowDragRoute> {
+        self.ctx.take_committed_cross_window_drag()
+    }
+
     /// Updates candidate dock panes exposed by this window for live cross-window drag routing.
     pub fn set_dock_candidate_panes(&mut self, panes: Vec<unbound_widgets::DockCandidatePane>) {
         self.ctx.set_dock_candidate_panes(panes);
@@ -11556,6 +11647,29 @@ impl<A: Application> AppRuntime<A> {
     pub fn close_drag_proxy_ghost(&mut self) {
         self.window_commands
             .push(WindowCommand::CloseDragProxyGhost);
+    }
+
+    /// Queues a command to move a specific target window's outer origin in physical screen coordinates.
+    pub fn set_target_window_outer_position(
+        &mut self,
+        target: unbound_platform::WindowId,
+        x: i32,
+        y: i32,
+    ) {
+        self.window_commands
+            .push(WindowCommand::SetTargetOuterPosition { target, x, y });
+    }
+
+    /// Queues a command to show or hide a specific target window without stealing focus.
+    pub fn set_target_window_visible(&mut self, target: unbound_platform::WindowId, visible: bool) {
+        self.window_commands
+            .push(WindowCommand::SetTargetVisible { target, visible });
+    }
+
+    /// Queues a command to activate and bring a specific target window to the foreground.
+    pub fn activate_target_window(&mut self, target: unbound_platform::WindowId) {
+        self.window_commands
+            .push(WindowCommand::ActivateTargetWindow { target });
     }
 
     /// 将原生 OLE 向外文件拖出操作的结果回灌给应用运行时。
@@ -12105,6 +12219,7 @@ impl<A: Application> AppRuntime<A> {
         }
 
         self.mounted_widgets.clear();
+        self.sub_widget_rects.clear();
         self.scroll_areas.clear();
         self.active_context_menus.clear();
         self.viewport_3d_nodes.clear();
@@ -12226,7 +12341,7 @@ impl<A: Application> AppRuntime<A> {
                                 selected: false,
                             }
                         };
-                        unbound_widgets::emit_tabs_with_control_states(
+                        let tabs_out = unbound_widgets::emit_tabs_with_control_states(
                             entry.key,
                             &resolved,
                             &tabs_state,
@@ -12247,7 +12362,13 @@ impl<A: Application> AppRuntime<A> {
                             },
                             |idx| resolve_sub(unbound_widgets::tab_close_node(entry.key, idx)),
                             resolve_sub(unbound_widgets::tab_add_node(entry.key)),
-                        )
+                        );
+                        let active_offset = self.collector.active_offset();
+                        for sub_hit in &tabs_out.sub_hits {
+                            self.sub_widget_rects
+                                .insert(sub_hit.node, sub_hit.bounds.translate(active_offset));
+                        }
+                        tabs_out
                     } else if let Some(addr_desc) = widget
                         .as_any()
                         .downcast_ref::<unbound_widgets::AddressBarDesc>()
