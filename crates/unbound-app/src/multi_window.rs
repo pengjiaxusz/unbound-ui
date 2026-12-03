@@ -4042,9 +4042,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 ..Default::default()
             };
             let (gpu, _attempts) =
-                recover_with(RecoveryPolicy::default(), || Gpu::new(gpu_config.clone())).map_err(
-                    |err| format!("shared GPU creation failed: {}", err.diagnostic_report()),
-                )?;
+                recover_with(RecoveryPolicy::default(), || Gpu::new(gpu_config.clone()))
+                    .map_err(|err| format!("shared GPU creation failed: {err:?}"))?;
             let shared = Arc::new(gpu);
             self.shared_gpu = Some(Arc::clone(&shared));
             shared
