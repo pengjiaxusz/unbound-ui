@@ -7758,7 +7758,7 @@ pub struct LayoutQuery<'a> {
     node_keys: &'a FxHashMap<u64, NodeId>,
     world: &'a UiWorld,
     viewport: Vec2,
-    scroll_areas: &'a Rc<RefCell<Vec<unbound_widgets::ScrollableArea>>>,
+    widget_state: &'a Rc<RefCell<WidgetStateStore>>,
 }
 
 impl LayoutQuery<'_> {
@@ -7792,11 +7792,10 @@ impl LayoutQuery<'_> {
     /// 查询指定滚动容器当前的滚动偏移。
     #[must_use]
     pub fn scroll_offset(&self, key: u64) -> Vec2 {
-        self.scroll_areas
+        self.widget_state
             .borrow()
-            .iter()
-            .find(|area| area.id == key)
-            .map_or(Vec2::ZERO, |area| area.offset)
+            .get::<unbound_widgets::ScrollState>(key)
+            .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
     }
 }
 
@@ -11293,7 +11292,7 @@ impl<A: Application> AppRuntime<A> {
                     node_keys: &self.node_keys,
                     world: &self.world,
                     viewport: self.ctx.viewport,
-                    scroll_areas: &self.ctx.scroll_areas,
+                    widget_state: &self.widget_state,
                 };
                 let post_layout_dirty =
                     self.app
