@@ -4041,10 +4041,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 ],
                 ..Default::default()
             };
-            let gpu = recover_with(RecoveryPolicy::default(), || Gpu::new(gpu_config.clone()))
-                .map_err(|err| {
-                    format!("shared GPU creation failed: {}", err.diagnostic_report())
-                })?;
+            let (gpu, _attempts) =
+                recover_with(RecoveryPolicy::default(), || Gpu::new(gpu_config.clone())).map_err(
+                    |err| format!("shared GPU creation failed: {}", err.diagnostic_report()),
+                )?;
             let shared = Arc::new(gpu);
             self.shared_gpu = Some(Arc::clone(&shared));
             shared
@@ -4137,7 +4137,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             tray_surface.destroy();
         }
         if let Some(prewarmed_win) = self.tray_menu_host.prewarmed_window_id() {
-            self.pending_tray_menu_close = Some(prewarmed_win);
+            self.pending_window_close_requests.push(prewarmed_win);
             let _ = self.tray_menu_host.unbind_prewarmed_window(prewarmed_win);
         } else {
             self.tray_menu_host.dismiss();
