@@ -2376,10 +2376,12 @@ mod tests {
     }
     #[test]
     fn vertical_strip_main_axis_mirroring_reorders_tears_out_and_reattaches() {
-        let mut policy = WorkspacePolicy::default();
-        policy.vertical_tabs = true;
-        policy.vertical_strip_pinned = true;
-        policy.vertical_strip_width_dp = 240.0;
+        let policy = WorkspacePolicy {
+            vertical_tabs: true,
+            vertical_strip_pinned: true,
+            vertical_strip_width_dp: 240.0,
+            ..WorkspacePolicy::default()
+        };
 
         let mut ws = Workspace::new(WindowId::new(1), true, ContentId::new(101), policy);
         let g = ws.focused_group_id();
@@ -2448,8 +2450,10 @@ mod tests {
 
     #[test]
     fn vertical_strip_same_window_edge_dock_creates_split_pane() {
-        let mut policy = WorkspacePolicy::default();
-        policy.vertical_tabs = true;
+        let policy = WorkspacePolicy {
+            vertical_tabs: true,
+            ..WorkspacePolicy::default()
+        };
         let mut ws = Workspace::new(WindowId::new(1), true, ContentId::new(101), policy);
         let g = ws.focused_group_id();
         let s1 = ws.root().find_group(g).unwrap().slots[0].id;
@@ -2502,8 +2506,10 @@ mod tests {
 
     #[test]
     fn color_group_header_drag_reorders_detaches_and_docks_whole_group() {
-        let mut policy = WorkspacePolicy::default();
-        policy.vertical_tabs = true;
+        let policy = WorkspacePolicy {
+            vertical_tabs: true,
+            ..WorkspacePolicy::default()
+        };
         let mut ws = Workspace::new(WindowId::new(1), true, ContentId::new(101), policy);
         let g = ws.focused_group_id();
         let s2 = ws.add_tab(g, ContentId::new(102), false).unwrap();

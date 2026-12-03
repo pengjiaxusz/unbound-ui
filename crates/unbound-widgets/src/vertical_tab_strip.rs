@@ -596,12 +596,13 @@ impl VerticalTabStripWidget {
                 continue;
             }
             let h_key = workspace_color_group_header_node(self.group_key, header.color_group_id);
-            let mut pill = rgba_surface(header.rect, 6.0, header.rgba, z + 2, opacity * 0.85);
-            if header.contains_active && header.collapsed {
-                pill.border_width = 1.5;
-                pill.border_token = Token::ACCENT;
-            }
+            let pill = rgba_surface(header.rect, 6.0, header.rgba, z + 2, opacity * 0.85);
             primitives.push(pill);
+            if header.contains_active && header.collapsed {
+                let mut ring = outlined(header.rect, 6.0, Token::NONE, Token::ACCENT, 1.5, 0.0, z + 2);
+                ring.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity);
+                primitives.push(ring);
+            }
 
             if !layout.collapsed_mode {
                 let title_text = if header.title.trim().is_empty() {
@@ -649,7 +650,7 @@ impl VerticalTabStripWidget {
             }
             let card_key = workspace_tab_card_node(self.group_key, item.slot_id);
             let fill = if item.active {
-                Token::SURFACE_SELECTED
+                Token::WORKSPACE_SURFACE
             } else {
                 Token::CARD_BG
             };
@@ -657,9 +658,10 @@ impl VerticalTabStripWidget {
                 outlined(
                     rect,
                     TAB_SHELL_CORNER_RADIUS,
-                    1.0,
                     fill,
                     Token::ACCENT,
+                    1.0,
+                    0.0,
                     z + 2,
                 )
             } else {
@@ -960,7 +962,7 @@ fn emit_vertical_text(
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<unbound_gpu::data::GpuPayload>,
 ) {
-    let shaped = ui_ctx.shape_in_rect(text, rect, font_size, weight, align_x, AlignY::Middle);
+    let shaped = ui_ctx.shape_line_ellipsized(text, rect, font_size, weight, align_x, AlignY::Middle);
     glyphs(&shaped, color, z, primitives, payloads);
 }
 
