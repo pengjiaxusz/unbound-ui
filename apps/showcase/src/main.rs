@@ -782,6 +782,7 @@ fn cursor_icon(kind: CursorKind) -> CursorIcon {
         CursorKind::ResizeNorthEastSouthWest => Icon::NeswResize,
         CursorKind::NotAllowed => Icon::NotAllowed,
         CursorKind::Default => Icon::Default,
+        CursorKind::Hidden => Icon::Hidden,
         CursorKind::Custom(id) => Icon::Custom(id),
     }
 }
@@ -1444,6 +1445,8 @@ impl Showcase {
             dirty_ranges: &[],
             aux_changed: false,
             backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
         };
         renderer.set_clear_alpha(1.0);
         let render_result = renderer.render_into_swapchain(&scene, &image, actual_w, actual_h);
@@ -1704,6 +1707,8 @@ impl Showcase {
             dirty_ranges,
             aux_changed: report.aux_changed,
             backdrops: &gpu_backdrops,
+            canvas_camera: None,
+            canvas_primitive_count: 0,
         };
         if let Err(error) = renderer.render_into_swapchain(&scene, &image, width, height) {
             eprintln!("render failed: {error}");
