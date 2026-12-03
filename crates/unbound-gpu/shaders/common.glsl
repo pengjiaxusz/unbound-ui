@@ -60,11 +60,13 @@
 //   bits 4..=6 : ExternalTextureFilter (0=Bilinear, 1=Nearest, 2=Trilinear,
 //                                       3=Bicubic, 4=Mitchell, 5=Lanczos2, 6=Lanczos3)
 //   bit  7     : IMAGE_FLAG_HALO_UV
+//   bit  8     : IMAGE_FLAG_ROTATE_CCW90
 #define IMAGE_CHANNEL_MASK       0x7u
 #define IMAGE_FLAG_DISABLE_ALPHA (1u << 3)
 #define IMAGE_FILTER_SHIFT       4u
 #define IMAGE_FILTER_MASK        0x7u
 #define IMAGE_FLAG_HALO_UV       (1u << 7)
+#define IMAGE_FLAG_ROTATE_CCW90  (1u << 8)
 
 #define IMAGE_FILTER_BILINEAR    0u
 #define IMAGE_FILTER_NEAREST     1u

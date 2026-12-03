@@ -146,6 +146,7 @@ pub enum Draw2dCommand {
         enable_alpha: bool,
         filter: ExternalTextureFilter,
         halo_uv: bool,
+        rotate_ccw90: bool,
     },
     /// 异步资源图集图像批量绘制命令（传入 `AssetId.0`，支持归一化 UV 裁切、圆角与不透明度）。
     ///
@@ -330,6 +331,7 @@ impl Draw2dCommand {
             enable_alpha: true,
             filter: ExternalTextureFilter::Bilinear,
             halo_uv: false,
+            rotate_ccw90: false,
         }
     }
 
@@ -544,6 +546,18 @@ impl Draw2dCommand {
     pub fn with_halo_uv(mut self, halo_uv: bool) -> Self {
         if let Self::ExternalImage { halo_uv: slot, .. } = &mut self {
             *slot = halo_uv;
+        }
+        self
+    }
+
+    /// 为 [`Self::ExternalImage`] 设置逆时针 90° UV 还原标志（用于顺时针 90° 预旋转纹理）。
+    #[must_use]
+    pub fn with_rotate_ccw90(mut self, rotate_ccw90: bool) -> Self {
+        if let Self::ExternalImage {
+            rotate_ccw90: slot, ..
+        } = &mut self
+        {
+            *slot = rotate_ccw90;
         }
         self
     }
@@ -1341,6 +1355,7 @@ fn emit_draw_list_inner(
                 enable_alpha,
                 filter,
                 halo_uv,
+                rotate_ccw90,
             } => {
                 let clamped_opacity = if opacity.is_finite() {
                     opacity.clamp(0.0, 1.0)
@@ -1366,14 +1381,17 @@ fn emit_draw_list_inner(
                     rect.height(),
                 );
                 let payload_idx = u32::try_from(output.payloads.len()).unwrap_or(u32::MAX);
-                output.payloads.push(GpuPayload::image_sampled(
-                    [u0, v0],
-                    [u1, v1],
-                    *channel_mask,
-                    *enable_alpha,
-                    *filter,
-                    *halo_uv,
-                ));
+                output.payloads.push(
+                    GpuPayload::image_sampled(
+                        [u0, v0],
+                        [u1, v1],
+                        *channel_mask,
+                        *enable_alpha,
+                        *filter,
+                        *halo_uv,
+                    )
+                    .with_image_rotate_ccw90(*rotate_ccw90),
+                );
                 let transform_idx = resolve_local_affine_to_world(origin, *transform)
                     .map_or(0, |gpu_tf| output.push_transform(gpu_tf));
                 let mut prim = primitive::instance(

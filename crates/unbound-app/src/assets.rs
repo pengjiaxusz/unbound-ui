@@ -1021,6 +1021,7 @@ impl ImageAssetResolver for AssetHub {
                     layer: *layer,
                     uv: *uv,
                     size: *size,
+                    rotate_ccw90: false,
                 }),
                 AssetResidency::Loading | AssetResidency::Failed => None,
             };

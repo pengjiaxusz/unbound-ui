@@ -14692,6 +14692,7 @@ impl<A: Application> AppRuntime<A> {
                                     enable_alpha,
                                     filter,
                                     halo_uv,
+                                    rotate_ccw90,
                                 } => {
                                     if let Some((slot, _, _)) = self
                                         .asset_hub
@@ -14708,6 +14709,7 @@ impl<A: Application> AppRuntime<A> {
                                             enable_alpha: *enable_alpha,
                                             filter: *filter,
                                             halo_uv: *halo_uv,
+                                            rotate_ccw90: *rotate_ccw90,
                                         });
                                     }
                                 }
@@ -14725,14 +14727,25 @@ impl<A: Application> AppRuntime<A> {
                                                 unbound_asset::AssetId(raw_id),
                                             )
                                         {
+                                            let [su0, sv0, su1, sv1] = if resolved_img.rotate_ccw90
+                                            {
+                                                [
+                                                    1.0 - uv_rect[3],
+                                                    uv_rect[0],
+                                                    1.0 - uv_rect[1],
+                                                    uv_rect[2],
+                                                ]
+                                            } else {
+                                                *uv_rect
+                                            };
                                             let u0 = resolved_img.uv.origin.x
-                                                + resolved_img.uv.width() * uv_rect[0];
+                                                + resolved_img.uv.width() * su0;
                                             let v0 = resolved_img.uv.origin.y
-                                                + resolved_img.uv.height() * uv_rect[1];
+                                                + resolved_img.uv.height() * sv0;
                                             let u1 = resolved_img.uv.origin.x
-                                                + resolved_img.uv.width() * uv_rect[2];
+                                                + resolved_img.uv.width() * su1;
                                             let v1 = resolved_img.uv.origin.y
-                                                + resolved_img.uv.height() * uv_rect[3];
+                                                + resolved_img.uv.height() * sv1;
                                             resolved.push(Draw2dCommand::ExternalImage {
                                                 rect: *img_rect,
                                                 handle: u64::from(resolved_img.layer),
@@ -14744,6 +14757,7 @@ impl<A: Application> AppRuntime<A> {
                                                 enable_alpha: true,
                                                 filter: ExternalTextureFilter::Bilinear,
                                                 halo_uv: false,
+                                                rotate_ccw90: resolved_img.rotate_ccw90,
                                             });
                                         }
                                     }
