@@ -982,7 +982,6 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_text::TextContext;
 
     fn sample_entries() -> Vec<WorkspaceSpaceFlyoutEntry> {
         vec![
@@ -1021,8 +1020,14 @@ mod tests {
             state,
             spaces: sample_entries(),
         };
-        let mut text_ctx = TextContext::new();
-        let mut tctx = TextCtx::new(&mut text_ctx, 1);
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut tctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
         let out = widget.emit_laid_out(0x1000, widget.viewport, ControlState::default(), &(), &mut tctx);
 
         assert_eq!(out.overlays.len(), 1);
@@ -1054,8 +1059,14 @@ mod tests {
             state,
             spaces: entries,
         };
-        let mut text_ctx = TextContext::new();
-        let mut tctx = TextCtx::new(&mut text_ctx, 1);
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut tctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
         let out = widget.emit_laid_out(0x2000, widget.viewport, ControlState::default(), &(), &mut tctx);
         let overlay = &out.overlays[0];
 

@@ -1321,22 +1321,38 @@ mod tests {
     fn sample_closed_history() -> ClosedTabHistory {
         let mut hist = ClosedTabHistory::default();
         hist.push_single_tab(
-            ClosedTabPayload::new(ContentId::new(201), "Release Notes", false, None, None),
-            NodeId::new(1),
-            SlotId::new(20),
-            0,
-            None,
-            1_000,
+            ClosedTabPayload {
+                content_id: ContentId::new(201),
+                title: "Release Notes".to_owned(),
+                icon_key: None,
+                pinned: false,
+                opaque_state: None,
+                persistable: true,
+            },
+            unbound_workspace::RestoreAnchor {
+                window_id: unbound_workspace::WindowId::new(1),
+                group_id: NodeId::new(1),
+                tab_index: 0,
+            },
             ClosedTabCapturePolicy::normal(),
+            1_000,
         );
         hist.push_single_tab(
-            ClosedTabPayload::new(ContentId::new(202), "调试控制台", false, None, None),
-            NodeId::new(1),
-            SlotId::new(21),
-            1,
-            None,
-            2_000,
+            ClosedTabPayload {
+                content_id: ContentId::new(202),
+                title: "调试控制台".to_owned(),
+                icon_key: None,
+                pinned: false,
+                opaque_state: None,
+                persistable: true,
+            },
+            unbound_workspace::RestoreAnchor {
+                window_id: unbound_workspace::WindowId::new(1),
+                group_id: NodeId::new(1),
+                tab_index: 1,
+            },
             ClosedTabCapturePolicy::normal(),
+            2_000,
         );
         hist
     }

@@ -3687,7 +3687,7 @@ impl WorkspaceWindowShell {
                     .last_tab_actions_anchor_rect
                     .unwrap_or_else(|| Rect::new(4.0, 4.0, 26.0, 26.0));
                 let spaces = self.build_workspace_space_flyout_entries();
-                let dark_mode = matches!(ctx.theme(), crate::ThemeKind::Dark | crate::ThemeKind::HighContrast);
+                let dark_mode = true;
                 let spaces_widget = WorkspaceSpacesFlyoutWidget {
                     base_key: self.config.base_key,
                     anchor_rect,
