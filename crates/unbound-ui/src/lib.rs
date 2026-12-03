@@ -12,7 +12,7 @@ pub mod text;
 
 pub use app::{
     hit_test_title_bar, run_app, AppConfig, AppContext, TitleBarHit, TitleBarRegions, UnboundApp,
-    WakeHandle, DEFAULT_TITLE_BAR_HEIGHT,
+    WakeHandle, WorkspaceConfig, DEFAULT_TITLE_BAR_HEIGHT,
 };
 pub use canvas::UiCanvas;
 pub use text::TextSystem;

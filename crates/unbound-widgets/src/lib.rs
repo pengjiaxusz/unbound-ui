@@ -34,6 +34,7 @@ pub mod shell;
 pub mod slot_fixture;
 pub mod surface_fill;
 pub mod tab_actions_flyout;
+pub mod workspace_spaces_flyout;
 pub mod tiling;
 pub mod title_bar;
 pub mod tree_search_filter;
@@ -150,6 +151,21 @@ pub use vertical_tab_strip::{
     VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_FLYOUT_BLUR,
     VERTICAL_STRIP_HEADER_HEIGHT, VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH,
     VERTICAL_STRIP_RESIZE_HANDLE_WIDTH, VERTICAL_TAB_ROW_GAP, VERTICAL_TAB_ROW_HEIGHT,
+};
+pub use workspace_spaces_flyout::{
+    workspace_space_color_label, workspace_space_shell_icon, workspace_space_swatch_token,
+    workspace_spaces_flyout_cancel_node, workspace_spaces_flyout_color_node,
+    workspace_spaces_flyout_delete_node, workspace_spaces_flyout_edit_node,
+    workspace_spaces_flyout_icon_node, workspace_spaces_flyout_item_node,
+    workspace_spaces_flyout_name_input_node, workspace_spaces_flyout_new_space_node,
+    workspace_spaces_flyout_new_win_node, workspace_spaces_flyout_overlay_node,
+    workspace_spaces_flyout_save_node, workspace_spaces_flyout_scroll_node,
+    WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutGeometry,
+    WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget, WORKSPACE_SPACES_EDITOR_HEIGHT,
+    WORKSPACE_SPACES_FLYOUT_BLUR, WORKSPACE_SPACES_FLYOUT_MAX_HEIGHT,
+    WORKSPACE_SPACES_FLYOUT_PADDING, WORKSPACE_SPACES_FLYOUT_RADIUS,
+    WORKSPACE_SPACES_FLYOUT_WIDTH, WORKSPACE_SPACES_FOOTER_HEIGHT,
+    WORKSPACE_SPACES_HEADER_HEIGHT, WORKSPACE_SPACES_ROW_HEIGHT,
 };
 pub use tab_actions_flyout::{
     collect_recently_closed_entries, flyout_search_box_desc, tab_actions_flyout_action_node,

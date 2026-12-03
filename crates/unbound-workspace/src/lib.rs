@@ -16,6 +16,7 @@ pub mod id;
 pub mod live_tab_drag;
 pub mod persistence;
 pub mod policy;
+pub mod spaces;
 pub mod transaction;
 pub mod tree;
 pub mod undo;
@@ -61,6 +62,12 @@ pub use persistence::{
     RestoredWindowSession, RestoredWorkspaceSession, SessionRestoreError, SkippedCorruptedPage,
     WindowGeometrySnapshot, WindowSessionSnapshot, WorkAreaRect, WorkspaceSessionSnapshot,
     MIN_VISIBLE_TITLEBAR_HEIGHT, MIN_VISIBLE_TITLEBAR_WIDTH, WORKSPACE_SESSION_SCHEMA_VERSION,
+};
+pub use spaces::{
+    OpenSpaceInNewWindowOutcome, RestoredWorkspaceSpaces, SkippedCorruptedSpacePage,
+    SwitchSpaceInPlaceOutcome, WorkspaceSpace, WorkspaceSpaceError, WorkspaceSpaceIcon,
+    WorkspaceSpaceId, WorkspaceSpaceManager, WorkspaceSpacesSnapshot,
+    DEFAULT_WORKSPACE_SPACE_NAME, WORKSPACE_SPACES_SCHEMA_VERSION,
 };
 pub use policy::{
     CloseActivationOrder, DragPolicy, LastTabPolicy, WorkspacePolicy,

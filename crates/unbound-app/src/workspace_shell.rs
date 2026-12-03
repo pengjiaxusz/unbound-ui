@@ -13,6 +13,7 @@
 //!   WindowContentOverlay < TitleBar L1 控制钮 < 模态弹窗/菜单/Tooltip`），
 //!   内容覆盖层或模态框激活时自动屏蔽底层分屏与标签拖拽。
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
@@ -47,7 +48,15 @@ use unbound_widgets::{
     SWATCH_SIZE, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, VERTICAL_STRIP_COLLAPSED_WIDTH,
     CrossSpaceJumpRequest, ExternalSpaceTabEntry, OpenTabFlyoutEntry, TabActionsFlyoutState,
     TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind,
-    TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_HEIGHT, WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH,
+    workspace_spaces_flyout_cancel_node, workspace_spaces_flyout_color_node,
+    workspace_spaces_flyout_delete_node, workspace_spaces_flyout_edit_node,
+    workspace_spaces_flyout_icon_node, workspace_spaces_flyout_item_node,
+    workspace_spaces_flyout_name_input_node, workspace_spaces_flyout_new_space_node,
+    workspace_spaces_flyout_new_win_node, workspace_spaces_flyout_overlay_node,
+    workspace_spaces_flyout_save_node, workspace_spaces_flyout_scroll_node,
+    WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState,
+    WorkspaceSpacesFlyoutWidget, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_HEIGHT,
+    WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH,
     WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
 };
 use unbound_workspace::{
@@ -57,7 +66,9 @@ use unbound_workspace::{
     LayoutRect, LevelStep, NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext,
     RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection, SplitNode, SplitOrientation,
     TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, WindowId as WorkspaceWindowId,
-    WorkAreaRect, Workspace, WorkspaceCommand, WorkspaceLifecycleEvent,
+    OpenSpaceInNewWindowOutcome, SwitchSpaceInPlaceOutcome, WorkAreaRect, Workspace,
+    WorkspaceCommand, WorkspaceLifecycleEvent, WorkspaceSpaceError, WorkspaceSpaceIcon,
+    WorkspaceSpaceId, WorkspaceSpaceManager,
 };
 
 use crate::workspace_delegate::{
@@ -247,6 +258,10 @@ pub struct WorkspaceShellEventOutcome {
     pub manage_workspaces_requested: bool,
     /// 若在浮层点击「Other workspaces」中的外部空间标签，携带跨空间跳转请求。
     pub cross_space_jump: Option<CrossSpaceJumpRequest>,
+    /// 若目标命名工作空间已在其他窗口打开，返回应聚焦的窗口标识（单活防双写）。
+    pub focus_existing_window: Option<WorkspaceWindowId>,
+    /// 若在工作空间浮层请求在独立新窗口打开某空间，携带目标工作空间标识。
+    pub open_space_in_new_window: Option<WorkspaceSpaceId>,
 }
 
 impl WorkspaceShellEventOutcome {
@@ -718,6 +733,12 @@ pub struct WorkspaceWindowShell {
     external_space_tabs: Vec<ExternalSpaceTabEntry>,
     /// 最近一次渲染的左上角触发按钮锚点矩形（供 `Ctrl+Shift+A` 锚定定位）。
     last_tab_actions_anchor_rect: Option<Rect>,
+    /// 进程级命名工作空间管理器（单活追踪与零磁盘 I/O 快照协议）。
+    space_manager: WorkspaceSpaceManager,
+    /// 左上角「命名工作空间切换与管理」浮层状态机。
+    workspace_spaces_flyout: WorkspaceSpacesFlyoutState,
+    /// 按 `SlotId` 维护的当前空间业务页轻快照。
+    content_snapshots: BTreeMap<SlotId, String>,
 }
 
 impl WorkspaceWindowShell {
@@ -725,6 +746,7 @@ impl WorkspaceWindowShell {
     #[must_use]
     pub fn new(workspace: Workspace, config: WorkspaceShellConfig) -> Self {
         let chrome_collapse = ChromeCollapseState::new(config.chrome_collapse);
+        let space_manager = WorkspaceSpaceManager::new(workspace.window_id(), &workspace);
         Self {
             workspace,
             config,
@@ -767,6 +789,9 @@ impl WorkspaceWindowShell {
             tab_actions_flyout: TabActionsFlyoutState::new(),
             external_space_tabs: Vec::new(),
             last_tab_actions_anchor_rect: None,
+            space_manager,
+            workspace_spaces_flyout: WorkspaceSpacesFlyoutState::new(),
+            content_snapshots: BTreeMap::new(),
         }
     }
 
@@ -946,6 +971,190 @@ impl WorkspaceWindowShell {
     #[must_use]
     pub const fn tab_actions_flyout_overlay_key(&self) -> u64 {
         tab_actions_flyout_overlay_node(self.config.base_key)
+    }
+
+    /// 获取进程级命名工作空间管理器的只读引用。
+    #[must_use]
+    pub const fn space_manager(&self) -> &WorkspaceSpaceManager {
+        &self.space_manager
+    }
+
+    /// 获取进程级命名工作空间管理器的可变引用。
+    pub fn space_manager_mut(&mut self) -> &mut WorkspaceSpaceManager {
+        &mut self.space_manager
+    }
+
+    /// 查询当前窗口正在承载的命名工作空间标识。
+    #[must_use]
+    pub fn active_space_id(&self) -> Option<WorkspaceSpaceId> {
+        self.space_manager.space_for_window(self.workspace.window_id())
+    }
+
+    /// 查询左上角「命名工作空间切换与管理」浮层是否处于打开状态。
+    #[must_use]
+    pub const fn is_workspace_spaces_flyout_open(&self) -> bool {
+        self.workspace_spaces_flyout.open
+    }
+
+    /// 打开左上角「命名工作空间切换与管理」浮层（同时收起其他互斥浮层）。
+    pub fn open_workspace_spaces_flyout(&mut self) {
+        self.tab_actions_flyout.close();
+        self.overflow_menu_group = None;
+        self.context_menu = None;
+        self.color_group_editor = None;
+        self.workspace_spaces_flyout.open();
+    }
+
+    /// 关闭左上角「命名工作空间切换与管理」浮层。
+    pub fn close_workspace_spaces_flyout(&mut self) {
+        self.workspace_spaces_flyout.close();
+    }
+
+    /// 切换左上角「命名工作空间切换与管理」浮层显隐。
+    pub fn toggle_workspace_spaces_flyout(&mut self) {
+        if self.workspace_spaces_flyout.open {
+            self.close_workspace_spaces_flyout();
+        } else {
+            self.open_workspace_spaces_flyout();
+        }
+    }
+
+    /// 获取工作空间管理浮层状态机只读引用。
+    #[must_use]
+    pub const fn workspace_spaces_flyout_state(&self) -> &WorkspaceSpacesFlyoutState {
+        &self.workspace_spaces_flyout
+    }
+
+    /// 获取工作空间管理浮层状态机可变引用。
+    pub fn workspace_spaces_flyout_state_mut(&mut self) -> &mut WorkspaceSpacesFlyoutState {
+        &mut self.workspace_spaces_flyout
+    }
+
+    /// 获取工作空间管理浮层 `OverlaySurface` 的节点键。
+    #[must_use]
+    pub const fn workspace_spaces_flyout_overlay_key(&self) -> u64 {
+        workspace_spaces_flyout_overlay_node(self.config.base_key)
+    }
+
+    /// 单窗原地热切换至目标命名工作空间（自动保存旧空间快照与隔离的 `ClosedTabHistory`）。
+    ///
+    /// 若目标空间已在另一窗口打开，返回 `Ok(Some(existing_window_id))` 以供聚焦，绝不双写。
+    pub fn switch_space_in_place(
+        &mut self,
+        target_space_id: WorkspaceSpaceId,
+    ) -> Result<Option<WorkspaceWindowId>, WorkspaceSpaceError> {
+        let outcome = self.space_manager.switch_space_in_place(
+            &self.workspace,
+            &self.closed_history,
+            self.content_snapshots.clone(),
+            target_space_id,
+        )?;
+        match outcome {
+            SwitchSpaceInPlaceOutcome::Switched {
+                workspace,
+                closed_history,
+                content_snapshots,
+                ..
+            } => {
+                self.workspace = workspace;
+                self.closed_history = closed_history;
+                self.content_snapshots = content_snapshots;
+                self.tab_drag = None;
+                self.vertical_hover_flyout = false;
+                self.vertical_resize_drag = None;
+                self.vertical_insert_indicator_y = None;
+                self.overflow_menu_group = None;
+                self.context_menu = None;
+                self.color_group_editor = None;
+                Ok(None)
+            }
+            SwitchSpaceInPlaceOutcome::FocusExistingWindow(existing_win) => Ok(Some(existing_win)),
+        }
+    }
+
+    /// 在独立新窗口打开目标命名工作空间（若已打开则返回 `FocusExistingWindow`）。
+    pub fn open_space_in_new_window(
+        &mut self,
+        target_space_id: WorkspaceSpaceId,
+        new_window_id: WorkspaceWindowId,
+    ) -> Result<OpenSpaceInNewWindowOutcome, WorkspaceSpaceError> {
+        self.space_manager.open_space_in_new_window(
+            target_space_id,
+            new_window_id,
+            self.workspace.policy(),
+        )
+    }
+
+    fn build_workspace_space_flyout_entries(&self) -> Vec<WorkspaceSpaceFlyoutEntry> {
+        let current_win = self.workspace.window_id();
+        let active_space = self.space_manager.space_for_window(current_win);
+        self.space_manager
+            .spaces()
+            .iter()
+            .map(|space| {
+                let is_active = active_space == Some(space.id);
+                let tab_count = if is_active {
+                    self.workspace.total_leaf_tab_count()
+                } else {
+                    space.tab_count()
+                };
+                let open_in_other = self
+                    .space_manager
+                    .active_window_for_space(space.id)
+                    .is_some_and(|win| win != current_win);
+                WorkspaceSpaceFlyoutEntry {
+                    id: space.id,
+                    name: space.name.clone(),
+                    icon: space.icon,
+                    accent_color: space.accent_color,
+                    tab_count,
+                    is_default: space.is_default,
+                    is_active_in_current_window: is_active,
+                    open_in_other_window: open_in_other,
+                }
+            })
+            .collect()
+    }
+
+    fn commit_workspace_spaces_flyout_edit(&mut self) -> bool {
+        let Some(mode) = self.workspace_spaces_flyout.edit_mode else {
+            return false;
+        };
+        let raw_name = self.workspace_spaces_flyout.name_input.display_text().trim().to_owned();
+        if raw_name.is_empty() {
+            return false;
+        }
+        let icon = self.workspace_spaces_flyout.draft_icon;
+        let color = self.workspace_spaces_flyout.draft_color;
+        match mode {
+            WorkspaceSpaceEditMode::Creating => {
+                let next_cid = ContentId::new(90_000 + self.space_manager.spaces().len() as u64);
+                if self
+                    .space_manager
+                    .create_space_with_default_tab(
+                        raw_name,
+                        icon,
+                        color,
+                        next_cid,
+                        self.workspace.policy(),
+                    )
+                    .is_ok()
+                {
+                    self.workspace_spaces_flyout.edit_mode = None;
+                    return true;
+                }
+            }
+            WorkspaceSpaceEditMode::Editing(space_id) => {
+                let ok_name = self.space_manager.rename_space(space_id, raw_name).is_ok();
+                let ok_color = self.space_manager.recolor_space(space_id, color).is_ok();
+                let ok_icon = self.space_manager.set_space_icon(space_id, icon).is_ok();
+                if ok_name && ok_color && ok_icon {
+                    self.workspace_spaces_flyout.edit_mode = None;
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// 从内置 [`ClosedTabHistory`] 弹出最新关闭条目并还原到当前工作区（对应 `Ctrl+Shift+T`）。
@@ -1966,6 +2175,7 @@ impl WorkspaceWindowShell {
                     }
                     if *node == tab_actions_flyout_action_node(flyout_base, TabActionsTopAction::ManageWorkspaces) {
                         self.close_tab_actions_flyout();
+                        self.open_workspace_spaces_flyout();
                         outcome.manage_workspaces_requested = true;
                         outcome.handled = true;
                         outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -1991,6 +2201,96 @@ impl WorkspaceWindowShell {
                     for (idx, row) in rows.iter().enumerate() {
                         if *node == tab_actions_flyout_item_node(flyout_base, idx) && row.is_interactive() {
                             self.activate_tab_flyout_row(row, delegate, &mut outcome);
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                    }
+                }
+
+                // 优先处理左上角「命名工作空间切换与管理」浮层点击。
+                if self.workspace_spaces_flyout.open {
+                    let flyout_base = self.config.base_key;
+                    if *node == workspace_spaces_flyout_new_space_node(flyout_base) {
+                        let next_num = self.space_manager.spaces().len() + 1;
+                        self.workspace_spaces_flyout
+                            .begin_create(format!("Workspace {next_num}"));
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    if *node == workspace_spaces_flyout_cancel_node(flyout_base) {
+                        self.workspace_spaces_flyout.cancel_edit();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    if *node == workspace_spaces_flyout_save_node(flyout_base) {
+                        let _ = self.commit_workspace_spaces_flyout_edit();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    if *node == workspace_spaces_flyout_name_input_node(flyout_base) {
+                        let _ = self.workspace_spaces_flyout.name_input.begin_edit();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    for (idx, icon) in WorkspaceSpaceIcon::presets().iter().enumerate() {
+                        if *node == workspace_spaces_flyout_icon_node(flyout_base, idx) {
+                            self.workspace_spaces_flyout.draft_icon = *icon;
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                    }
+                    for (idx, preset) in TabGroupColor::presets().iter().enumerate() {
+                        if *node == workspace_spaces_flyout_color_node(flyout_base, idx) {
+                            self.workspace_spaces_flyout.draft_color = *preset;
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                    }
+                    let entries = self.build_workspace_space_flyout_entries();
+                    for entry in &entries {
+                        if *node == workspace_spaces_flyout_item_node(flyout_base, entry.id.raw()) {
+                            if let Ok(Some(existing_win)) = self.switch_space_in_place(entry.id) {
+                                outcome.focus_existing_window = Some(existing_win);
+                            }
+                            self.close_workspace_spaces_flyout();
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                        if *node == workspace_spaces_flyout_new_win_node(flyout_base, entry.id.raw()) {
+                            if let Some(existing_win) =
+                                self.space_manager.active_window_for_space(entry.id)
+                            {
+                                outcome.focus_existing_window = Some(existing_win);
+                            } else {
+                                outcome.open_space_in_new_window = Some(entry.id);
+                            }
+                            self.close_workspace_spaces_flyout();
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                        if *node == workspace_spaces_flyout_edit_node(flyout_base, entry.id.raw()) {
+                            self.workspace_spaces_flyout.begin_edit(entry);
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                        if *node == workspace_spaces_flyout_delete_node(flyout_base, entry.id.raw())
+                            && !entry.is_default
+                        {
+                            if entry.is_active_in_current_window {
+                                let default_id = self.space_manager.default_space_id();
+                                let _ = self.switch_space_in_place(default_id);
+                            }
+                            let _ = self.space_manager.delete_space(entry.id);
                             outcome.handled = true;
                             outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                             return outcome;
@@ -2100,6 +2400,14 @@ impl WorkspaceWindowShell {
                 }
             }
             AppEvent::ScrollChanged { target, offset } => {
+                if self.workspace_spaces_flyout.open
+                    && *target == workspace_spaces_flyout_scroll_node(self.config.base_key)
+                {
+                    self.workspace_spaces_flyout.scroll_y = offset.y.max(0.0);
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::PAINT;
+                    return outcome;
+                }
                 if self.tab_actions_flyout.open
                     && *target == tab_actions_flyout_scroll_node(self.config.base_key)
                 {
@@ -2120,6 +2428,13 @@ impl WorkspaceWindowShell {
                 }
             }
             AppEvent::Wheel { pos, delta, .. } => {
+                if self.workspace_spaces_flyout.open {
+                    self.workspace_spaces_flyout.scroll_y =
+                        (self.workspace_spaces_flyout.scroll_y - delta.y * 32.0).max(0.0);
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::PAINT;
+                    return outcome;
+                }
                 if self.tab_actions_flyout.open {
                     self.tab_actions_flyout.scroll_y =
                         (self.tab_actions_flyout.scroll_y - delta.y * 32.0).max(0.0);
@@ -2201,6 +2516,36 @@ impl WorkspaceWindowShell {
                 let mods_changed = next_mods != self.current_modifiers;
                 self.current_modifiers = next_mods;
 
+                if *pressed && self.workspace_spaces_flyout.open {
+                    if self.workspace_spaces_flyout.edit_mode.is_some() {
+                        match key {
+                            AppKey::Escape => {
+                                self.workspace_spaces_flyout.cancel_edit();
+                                outcome.handled = true;
+                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                                return outcome;
+                            }
+                            AppKey::Enter => {
+                                let _ = self.commit_workspace_spaces_flyout_edit();
+                                outcome.handled = true;
+                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                                return outcome;
+                            }
+                            AppKey::Backspace => {
+                                self.workspace_spaces_flyout.name_input.draft_mut().backspace();
+                                outcome.handled = true;
+                                outcome.dirty |= DirtyFlags::PAINT;
+                                return outcome;
+                            }
+                            _ => {}
+                        }
+                    } else if matches!(key, AppKey::Escape) {
+                        self.close_workspace_spaces_flyout();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
                 if *pressed && matches!(key, AppKey::Escape) && self.tab_actions_flyout.open {
                     if let Some(stage) = self.tab_actions_flyout.handle_escape() {
                         if stage == SearchBoxEscapeStage::Blurred {
@@ -2313,6 +2658,7 @@ impl WorkspaceWindowShell {
                             || self.docking_overlay_active
                             || self.multi_split_gutter_drag.is_some(),
                         has_open_popup: self.tab_actions_flyout.open
+                            || self.workspace_spaces_flyout.open
                             || self.overflow_menu_group.is_some()
                             || self.context_menu.is_some()
                             || self.color_group_editor.is_some()
@@ -2488,6 +2834,20 @@ impl WorkspaceWindowShell {
                 }
             }
             AppEvent::Text { text } => {
+                if self.workspace_spaces_flyout.open
+                    && self.workspace_spaces_flyout.edit_mode.is_some()
+                {
+                    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                    if !clean.is_empty() {
+                        self.workspace_spaces_flyout
+                            .name_input
+                            .draft_mut()
+                            .insert(&clean, 48);
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
                 if self.tab_actions_flyout.open {
                     let clean: String = text.chars().filter(|c| !c.is_control()).collect();
                     if !clean.is_empty() {
@@ -2513,6 +2873,13 @@ impl WorkspaceWindowShell {
                 }
             }
             AppEvent::OverlayDismissed { node } => {
+                if self.workspace_spaces_flyout.open
+                    && *node == self.workspace_spaces_flyout_overlay_key()
+                {
+                    self.close_workspace_spaces_flyout();
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }
                 if self.tab_actions_flyout.open
                     && *node == self.tab_actions_flyout_overlay_key()
                 {
@@ -3313,6 +3680,33 @@ impl WorkspaceWindowShell {
             }
 
             // ----------------------------------------------------------------
+            // L5：左上角「命名工作空间切换与管理」浮层（OverlaySurface::popover + 亚克力）
+            // ----------------------------------------------------------------
+            if self.workspace_spaces_flyout.open {
+                let anchor_rect = self
+                    .last_tab_actions_anchor_rect
+                    .unwrap_or_else(|| Rect::new(4.0, 4.0, 26.0, 26.0));
+                let spaces = self.build_workspace_space_flyout_entries();
+                let dark_mode = matches!(ctx.theme(), crate::ThemeKind::Dark | crate::ThemeKind::HighContrast);
+                let spaces_widget = WorkspaceSpacesFlyoutWidget {
+                    base_key: self.config.base_key,
+                    anchor_rect,
+                    viewport,
+                    dark_mode,
+                    state: self.workspace_spaces_flyout.clone(),
+                    spaces,
+                };
+                let spaces_desc = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(0.0, 0.0, viewport.width().max(1.0), viewport.height().max(1.0));
+                root_ui.add_with_layout(
+                    mix_key(shell_root_key, 0x5753_4657),
+                    spaces_desc,
+                    spaces_widget,
+                );
+            }
+
+            // ----------------------------------------------------------------
             // L5：顶层拖拽反馈胶囊（DragFeedbackHud，严格非交互穿透）
             // ----------------------------------------------------------------
             if let Some(hud_spec) = self.active_hud_spec.clone() {
@@ -3851,6 +4245,7 @@ impl WorkspaceWindowShell {
             drag_docking_active: self.docking_overlay_active
                 || self.tab_drag.is_some_and(|s| s.dragging),
             popup_open: self.tab_actions_flyout.open
+                || self.workspace_spaces_flyout.open
                 || self.overflow_menu_group.is_some()
                 || self.context_menu.is_some()
                 || self.color_group_editor.is_some(),
@@ -6166,5 +6561,170 @@ mod tests {
         assert!(out4.handled);
         assert_eq!(out4.esc_step, Some(EscCancelStep::CloseTopPopup));
         assert!(!shell.is_tab_actions_flyout_open());
+    }
+
+    #[test]
+    fn workspace_spaces_flyout_opens_from_manage_workspaces_and_creates_switches_and_isolates_history() {
+        let (mut shell, gid, slots) = make_shell_with_tabs(2);
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let base_key = shell.config.base_key;
+
+        // 关闭默认空间的第二个标签，写入默认空间的 ClosedTabHistory。
+        let close_btn = workspace_tab_close_node(shell.group_node_key(gid), slots[1].raw());
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: close_btn,
+                pos: Vec2::new(180.0, 20.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert_eq!(shell.closed_history().len(), 1);
+
+        // 打开 TabActionsFlyout 并点击 Manage workspaces -> 自动打开 WorkspaceSpacesFlyout。
+        shell.open_tab_actions_flyout();
+        let manage_node = tab_actions_flyout_action_node(base_key, TabActionsTopAction::ManageWorkspaces);
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: manage_node,
+                pos: Vec2::new(60.0, 80.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert!(out.manage_workspaces_requested);
+        assert!(!shell.is_tab_actions_flyout_open());
+        assert!(shell.is_workspace_spaces_flyout_open());
+
+        // 点击 New workspace，选中图标与颜色，然后保存创建新工作空间。
+        let new_btn = workspace_spaces_flyout_new_space_node(base_key);
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: new_btn,
+                pos: Vec2::new(60.0, 260.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert_eq!(
+            shell.workspace_spaces_flyout_state().edit_mode,
+            Some(WorkspaceSpaceEditMode::Creating)
+        );
+
+        let icon_btn = workspace_spaces_flyout_icon_node(base_key, 2);
+        let _ = shell.handle_event(
+            &AppEvent::Click {
+                node: icon_btn,
+                pos: Vec2::new(40.0, 180.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let color_btn = workspace_spaces_flyout_color_node(base_key, 4);
+        let _ = shell.handle_event(
+            &AppEvent::Click {
+                node: color_btn,
+                pos: Vec2::new(80.0, 200.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let save_btn = workspace_spaces_flyout_save_node(base_key);
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: save_btn,
+                pos: Vec2::new(120.0, 220.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert_eq!(shell.space_manager().spaces().len(), 2);
+
+        let created_id = shell.space_manager().spaces()[1].id;
+        assert_eq!(shell.space_manager().spaces()[1].icon, WorkspaceSpaceIcon::Code);
+        assert_eq!(
+            shell.space_manager().spaces()[1].accent_color,
+            TabGroupColor::Orange
+        );
+
+        // 点击新创建的空间行：原地热切换，历史栈被隔离清空。
+        let item_node = workspace_spaces_flyout_item_node(base_key, created_id.raw());
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: item_node,
+                pos: Vec2::new(60.0, 120.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert!(!shell.is_workspace_spaces_flyout_open());
+        assert_eq!(shell.active_space_id(), Some(created_id));
+        assert_eq!(shell.closed_history().len(), 0);
+
+        // 切回默认空间，恢复其 1 条关闭历史。
+        let default_id = shell.space_manager().default_space_id();
+        let switch_back = shell
+            .switch_space_in_place(default_id)
+            .expect("switch back to default");
+        assert_eq!(switch_back, None);
+        assert_eq!(shell.active_space_id(), Some(default_id));
+        assert_eq!(shell.closed_history().len(), 1);
+    }
+
+    #[test]
+    fn workspace_spaces_flyout_prevents_dual_write_when_open_in_other_window() {
+        let (mut shell, _, _) = make_shell_with_tabs(1);
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let base_key = shell.config.base_key;
+
+        let second_id = shell
+            .space_manager_mut()
+            .create_space_with_default_tab(
+                "Backend",
+                WorkspaceSpaceIcon::Folder,
+                TabGroupColor::Green,
+                ContentId::new(777),
+                &WorkspacePolicy::default(),
+            )
+            .expect("create second space");
+
+        // 在副窗口 42 中打开 second_id。
+        let opened = shell
+            .open_space_in_new_window(second_id, WorkspaceWindowId::new(42))
+            .expect("open in window 42");
+        assert!(matches!(
+            opened,
+            OpenSpaceInNewWindowOutcome::Opened { space_id, .. } if space_id == second_id
+        ));
+
+        // 浮层中点击该空间：返回 focus_existing_window = Some(WindowId(42))，不切换当前窗。
+        shell.open_workspace_spaces_flyout();
+        let item_node = workspace_spaces_flyout_item_node(base_key, second_id.raw());
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: item_node,
+                pos: Vec2::new(60.0, 120.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert_eq!(out.focus_existing_window, Some(WorkspaceWindowId::new(42)));
+        assert_ne!(shell.active_space_id(), Some(second_id));
     }
 }
