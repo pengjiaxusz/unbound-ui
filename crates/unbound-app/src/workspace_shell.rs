@@ -870,6 +870,7 @@ impl WorkspaceWindowShell {
                                 kind: TabSlotKind::Nested(Box::new(other)),
                                 pinned: slot.pinned,
                                 custom_title: slot.custom_title,
+                                color_group_id: None,
                             }],
                         },
                         other => vec![TabSlot {
@@ -877,6 +878,7 @@ impl WorkspaceWindowShell {
                             kind: other,
                             pinned: slot.pinned,
                             custom_title: slot.custom_title,
+                            color_group_id: None,
                         }],
                     }
                 }

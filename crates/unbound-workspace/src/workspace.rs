@@ -11,12 +11,12 @@ use crate::events::{
     BeforeCloseContext, BeforeCloseHook, CloneOutcome, CloneProvider, CloseDecision, CloseReason,
     CloseTabOutcome, WorkspaceLifecycleEvent,
 };
-use crate::id::{ContentId, IdGenerator, NodeId, SlotId, WindowId};
+use crate::id::{ColorGroupId, ContentId, IdGenerator, NodeId, SlotId, WindowId};
 use crate::policy::{CloseActivationOrder, LastTabPolicy, WorkspacePolicy};
 use crate::transaction::WorkspaceTransaction;
 use crate::tree::{
     normalize_tree, validate_tree, LayoutNode, NormalizedRect, SplitDirection, SplitNode,
-    TabGroupNode, TabSlot, TabSlotKind,
+    TabColorGroup, TabGroupColor, TabGroupNode, TabSlot, TabSlotKind,
 };
 use crate::undo::{TopologyChangeKind, TopologyUndoStack};
 
@@ -104,6 +104,7 @@ impl Workspace {
                         id: gid,
                         slots: Vec::new(),
                         active_slot: None,
+                        color_groups: Vec::new(),
                     })
                 });
                 let focused_group_id = root.first_group_id().unwrap_or_else(|| root.id());
@@ -122,6 +123,7 @@ impl Workspace {
             }
             TabSlotKind::Page(_) => {
                 slot.pinned = false;
+                slot.color_group_id = None;
                 let mut ids = IdGenerator::new();
                 let group_id = ids.next_node_id();
                 let root = LayoutNode::TabGroup(TabGroupNode::new(group_id, vec![slot]));
@@ -338,10 +340,245 @@ impl Workspace {
         }
         let mut slot = group.slots.remove(idx);
         slot.pinned = pinned;
+        if pinned {
+            slot.color_group_id = None;
+        }
         let insert_idx = group.pinned_count();
         group.slots.insert(insert_idx, slot);
         tx.commit()?;
         Ok(())
+    }
+
+    /// 将指定标签组内的一组非固定槽位归入新建的标签色彩组（ADR-0070）。
+    ///
+    /// 归一化会自动将同组槽位收拢为连续块；若传入列表不包含任何合法的非固定槽位则返回
+    /// [`WorkspaceError::EmptyColorGroupSelection`]。
+    pub fn create_color_group(
+        &mut self,
+        group_id: NodeId,
+        slot_ids: &[SlotId],
+        title: impl Into<String>,
+        color: TabGroupColor,
+    ) -> Result<ColorGroupId, WorkspaceError> {
+        let mut tx = self.begin_transaction();
+        let color_group_id = tx.ids_mut().next_color_group_id();
+        let group = tx
+            .draft_root_mut()
+            .find_group_mut(group_id)
+            .ok_or(WorkspaceError::GroupNotFound(group_id))?;
+
+        let mut assigned_any = false;
+        for &sid in slot_ids {
+            let slot = group
+                .find_slot_mut(sid)
+                .ok_or(WorkspaceError::SlotNotFound(sid))?;
+            if slot.pinned {
+                return Err(WorkspaceError::PinnedSlotInColorGroup {
+                    group_id,
+                    slot_id: sid,
+                    color_group_id,
+                });
+            }
+            slot.color_group_id = Some(color_group_id);
+            assigned_any = true;
+        }
+        if !assigned_any {
+            return Err(WorkspaceError::EmptyColorGroupSelection);
+        }
+
+        group
+            .color_groups
+            .push(TabColorGroup::new(color_group_id, title, color));
+        tx.commit()?;
+        Ok(color_group_id)
+    }
+
+    /// 重命名指定标签色彩组。
+    pub fn rename_color_group(
+        &mut self,
+        group_id: NodeId,
+        color_group_id: ColorGroupId,
+        title: impl Into<String>,
+    ) -> Result<(), WorkspaceError> {
+        let mut tx = self.begin_transaction();
+        let group = tx
+            .draft_root_mut()
+            .find_group_mut(group_id)
+            .ok_or(WorkspaceError::GroupNotFound(group_id))?;
+        let cg = group
+            .find_color_group_mut(color_group_id)
+            .ok_or(WorkspaceError::ColorGroupNotFound(color_group_id))?;
+        cg.title = title.into();
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 修改指定标签色彩组的语义色盘或自定义颜色。
+    pub fn recolor_color_group(
+        &mut self,
+        group_id: NodeId,
+        color_group_id: ColorGroupId,
+        color: TabGroupColor,
+    ) -> Result<(), WorkspaceError> {
+        let mut tx = self.begin_transaction();
+        let group = tx
+            .draft_root_mut()
+            .find_group_mut(group_id)
+            .ok_or(WorkspaceError::GroupNotFound(group_id))?;
+        let cg = group
+            .find_color_group_mut(color_group_id)
+            .ok_or(WorkspaceError::ColorGroupNotFound(color_group_id))?;
+        cg.color = color;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 切换指定标签色彩组的折叠态并返回切换后的新状态（允许折叠当前激活标签所在组）。
+    pub fn toggle_color_group_collapsed(
+        &mut self,
+        group_id: NodeId,
+        color_group_id: ColorGroupId,
+    ) -> Result<bool, WorkspaceError> {
+        let mut tx = self.begin_transaction();
+        let group = tx
+            .draft_root_mut()
+            .find_group_mut(group_id)
+            .ok_or(WorkspaceError::GroupNotFound(group_id))?;
+        let cg = group
+            .find_color_group_mut(color_group_id)
+            .ok_or(WorkspaceError::ColorGroupNotFound(color_group_id))?;
+        cg.collapsed = !cg.collapsed;
+        let next = cg.collapsed;
+        tx.commit()?;
+        Ok(next)
+    }
+
+    /// 显式设置指定标签色彩组的折叠态。
+    pub fn set_color_group_collapsed(
+        &mut self,
+        group_id: NodeId,
+        color_group_id: ColorGroupId,
+        collapsed: bool,
+    ) -> Result<(), WorkspaceError> {
+        let mut tx = self.begin_transaction();
+        let group = tx
+            .draft_root_mut()
+            .find_group_mut(group_id)
+            .ok_or(WorkspaceError::GroupNotFound(group_id))?;
+        let cg = group
+            .find_color_group_mut(color_group_id)
+            .ok_or(WorkspaceError::ColorGroupNotFound(color_group_id))?;
+        if cg.collapsed == collapsed {
+            return Ok(());
+        }
+        cg.collapsed = collapsed;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 将指定非固定槽位加入已有标签色彩组（归一化后自动收拢至连续块）。
+    pub fn add_slot_to_color_group(
+        &mut self,
+        group_id: NodeId,
+        slot_id: SlotId,
+        color_group_id: ColorGroupId,
+    ) -> Result<(), WorkspaceError> {
+        let mut tx = self.begin_transaction();
+        let group = tx
+            .draft_root_mut()
+            .find_group_mut(group_id)
+            .ok_or(WorkspaceError::GroupNotFound(group_id))?;
+        if group.find_color_group(color_group_id).is_none() {
+            return Err(WorkspaceError::ColorGroupNotFound(color_group_id));
+        }
+        let slot = group
+            .find_slot_mut(slot_id)
+            .ok_or(WorkspaceError::SlotNotFound(slot_id))?;
+        if slot.pinned {
+            return Err(WorkspaceError::PinnedSlotInColorGroup {
+                group_id,
+                slot_id,
+                color_group_id,
+            });
+        }
+        slot.color_group_id = Some(color_group_id);
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 将指定槽位从其所属标签色彩组中移出（若该色彩组变空将在归一化中自动清理）。
+    pub fn remove_slot_from_color_group(
+        &mut self,
+        group_id: NodeId,
+        slot_id: SlotId,
+    ) -> Result<(), WorkspaceError> {
+        let mut tx = self.begin_transaction();
+        let group = tx
+            .draft_root_mut()
+            .find_group_mut(group_id)
+            .ok_or(WorkspaceError::GroupNotFound(group_id))?;
+        let slot = group
+            .find_slot_mut(slot_id)
+            .ok_or(WorkspaceError::SlotNotFound(slot_id))?;
+        if slot.color_group_id.is_none() {
+            return Ok(());
+        }
+        slot.color_group_id = None;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 解散指定标签色彩组但保留组内全部标签槽位。
+    pub fn ungroup_color_group(
+        &mut self,
+        group_id: NodeId,
+        color_group_id: ColorGroupId,
+    ) -> Result<(), WorkspaceError> {
+        let mut tx = self.begin_transaction();
+        let group = tx
+            .draft_root_mut()
+            .find_group_mut(group_id)
+            .ok_or(WorkspaceError::GroupNotFound(group_id))?;
+        if group.find_color_group(color_group_id).is_none() {
+            return Err(WorkspaceError::ColorGroupNotFound(color_group_id));
+        }
+        for slot in &mut group.slots {
+            if slot.color_group_id == Some(color_group_id) {
+                slot.color_group_id = None;
+            }
+        }
+        group.color_groups.retain(|cg| cg.id != color_group_id);
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 关闭指定标签色彩组内的全部槽位（逐项经过 `BeforeCloseHook` 拦截检查）。
+    pub fn close_color_group(
+        &mut self,
+        group_id: NodeId,
+        color_group_id: ColorGroupId,
+        hook: &mut dyn BeforeCloseHook,
+    ) -> Result<Vec<CloseTabOutcome>, WorkspaceError> {
+        let slot_ids = {
+            let group = self
+                .root
+                .find_group(group_id)
+                .ok_or(WorkspaceError::GroupNotFound(group_id))?;
+            if group.find_color_group(color_group_id).is_none() {
+                return Err(WorkspaceError::ColorGroupNotFound(color_group_id));
+            }
+            group.color_group_slot_ids(color_group_id)
+        };
+
+        let mut outcomes = Vec::with_capacity(slot_ids.len());
+        for slot_id in slot_ids {
+            if self.root.find_group(group_id).is_none() {
+                break;
+            }
+            let outcome = self.close_tab(group_id, slot_id, CloseReason::BatchClose, hook)?;
+            outcomes.push(outcome);
+        }
+        Ok(outcomes)
     }
 
     /// 在同一标签组内重排标签位置；严格遵守固定标签分区隔离边界。
@@ -994,6 +1231,11 @@ impl Workspace {
                     id: new_slot_id,
                     pinned: false,
                     custom_title: source_slot.custom_title.clone(),
+                    color_group_id: if dest_group_id == group_id {
+                        source_slot.color_group_id
+                    } else {
+                        None
+                    },
                     kind: TabSlotKind::Page(new_content_id),
                 };
 
@@ -1055,6 +1297,7 @@ impl Workspace {
                                 id: new_slot_id,
                                 pinned: false,
                                 custom_title: source_slot.custom_title.clone(),
+                                color_group_id: None,
                                 kind: TabSlotKind::Nested(Box::new(norm_cloned_sub)),
                             }
                         }
@@ -1063,6 +1306,7 @@ impl Workspace {
                             id: new_slot_id,
                             pinned: false,
                             custom_title: source_slot.custom_title.clone(),
+                            color_group_id: None,
                             kind: TabSlotKind::Nested(Box::new(norm_cloned_sub)),
                         }
                     }
@@ -1071,6 +1315,7 @@ impl Workspace {
                         id: new_slot_id,
                         pinned: false,
                         custom_title: source_slot.custom_title.clone(),
+                        color_group_id: None,
                         kind: TabSlotKind::Nested(Box::new(norm_cloned_sub)),
                     }
                 };
@@ -1365,6 +1610,7 @@ fn replace_group_with_split(
                     id: NodeId(0),
                     slots: Vec::new(),
                     active_slot: None,
+                    color_groups: Vec::new(),
                 });
                 let existing = std::mem::replace(node, placeholder);
                 let children = if direction.inserts_before() {
@@ -1455,6 +1701,7 @@ fn clone_layout_filtering_singletons<P: CloneProvider>(
                     id: new_slot_id,
                     pinned: slot.pinned,
                     custom_title: slot.custom_title.clone(),
+                    color_group_id: None,
                     kind: cloned_kind,
                 });
             }
@@ -1466,6 +1713,7 @@ fn clone_layout_filtering_singletons<P: CloneProvider>(
                 id: new_group_id,
                 slots: cloned_slots,
                 active_slot,
+                color_groups: Vec::new(),
             }))
         }
         LayoutNode::Split(split) => {

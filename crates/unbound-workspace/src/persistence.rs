@@ -523,6 +523,7 @@ pub(crate) fn prune_layout_slots(
                                 id: slot.id,
                                 pinned: slot.pinned,
                                 custom_title: slot.custom_title,
+                                color_group_id: slot.color_group_id,
                                 kind: TabSlotKind::Nested(Box::new(pruned_sub)),
                             });
                         }

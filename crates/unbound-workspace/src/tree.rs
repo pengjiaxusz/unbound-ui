@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::error::WorkspaceError;
-use crate::id::{ContentId, NodeId, SlotId};
+use crate::id::{ColorGroupId, ContentId, NodeId, SlotId};
 use crate::policy::WorkspacePolicy;
 
 /// 权重归一化总和校验容差。
@@ -82,6 +82,100 @@ pub enum TabSlotKind {
     Nested(Box<LayoutNode>),
 }
 
+/// 标签色彩组使用的 Fluent 2 语义色盘（支持浅色/深色主题自适应与自定义 RGBA 扩展）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TabGroupColor {
+    /// 强调蓝（默认）。
+    #[default]
+    Blue,
+    /// 青色。
+    Teal,
+    /// 绿色。
+    Green,
+    /// 琥珀黄。
+    Yellow,
+    /// 橙色。
+    Orange,
+    /// 红色。
+    Red,
+    /// 紫色。
+    Purple,
+    /// 粉红色。
+    Pink,
+    /// 中性灰。
+    Gray,
+    /// 宿主或用户自定义的 RGBA 颜色。
+    Custom([u8; 4]),
+}
+
+impl TabGroupColor {
+    /// 返回全部内置语义色盘预设（按 Edge / Fluent 2 视觉顺序排列）。
+    pub const fn presets() -> [Self; 9] {
+        [
+            Self::Blue,
+            Self::Teal,
+            Self::Green,
+            Self::Yellow,
+            Self::Orange,
+            Self::Red,
+            Self::Purple,
+            Self::Pink,
+            Self::Gray,
+        ]
+    }
+
+    /// 根据当前主题明暗模式返回对应的 RGBA 颜色值。
+    pub const fn rgba(self, dark_mode: bool) -> [u8; 4] {
+        match (self, dark_mode) {
+            (Self::Blue, false) => [0x00, 0x67, 0xC0, 0xFF],
+            (Self::Blue, true) => [0x60, 0xCD, 0xFF, 0xFF],
+            (Self::Teal, false) => [0x03, 0x83, 0x87, 0xFF],
+            (Self::Teal, true) => [0x4C, 0xC2, 0xC6, 0xFF],
+            (Self::Green, false) => [0x0F, 0x7B, 0x0F, 0xFF],
+            (Self::Green, true) => [0x6C, 0xCB, 0x5F, 0xFF],
+            (Self::Yellow, false) => [0x9D, 0x5D, 0x00, 0xFF],
+            (Self::Yellow, true) => [0xFC, 0xE1, 0x00, 0xFF],
+            (Self::Orange, false) => [0xCA, 0x50, 0x10, 0xFF],
+            (Self::Orange, true) => [0xF7, 0x8A, 0x4E, 0xFF],
+            (Self::Red, false) => [0xC4, 0x2B, 0x1C, 0xFF],
+            (Self::Red, true) => [0xFF, 0x99, 0xA4, 0xFF],
+            (Self::Purple, false) => [0x87, 0x64, 0xB8, 0xFF],
+            (Self::Purple, true) => [0xC2, 0x9F, 0xF0, 0xFF],
+            (Self::Pink, false) => [0xC2, 0x39, 0xB3, 0xFF],
+            (Self::Pink, true) => [0xF2, 0x86, 0xE2, 0xFF],
+            (Self::Gray, false) => [0x5D, 0x5A, 0x58, 0xFF],
+            (Self::Gray, true) => [0xA1, 0x9F, 0x9D, 0xFF],
+            (Self::Custom(rgba), _) => rgba,
+        }
+    }
+}
+
+/// 同一标签栏内的轻量彩色可折叠分组（ADR-0070），与重型 `Nested` 嵌套工作台严格正交。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabColorGroup {
+    /// 色彩组唯一标识。
+    pub id: ColorGroupId,
+    /// 分组展示标题（可为空，空时以纯色圆点胶囊展示）。
+    pub title: String,
+    /// 分组语义色盘或自定义颜色。
+    pub color: TabGroupColor,
+    /// 是否处于折叠态（允许折叠包含当前激活标签的色彩组）。
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
+impl TabColorGroup {
+    /// 创建一个展开态的标签色彩组。
+    pub fn new(id: ColorGroupId, title: impl Into<String>, color: TabGroupColor) -> Self {
+        Self {
+            id,
+            title: title.into(),
+            color,
+            collapsed: false,
+        }
+    }
+}
+
 /// 单个标签槽位。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TabSlot {
@@ -91,6 +185,9 @@ pub struct TabSlot {
     pub pinned: bool,
     /// 用户自定义标题（存在时阻止嵌套工作台自动拆包）。
     pub custom_title: Option<String>,
+    /// 可选所属标签色彩组标识（仅非固定槽位允许归属色彩组）。
+    #[serde(default)]
+    pub color_group_id: Option<ColorGroupId>,
     /// 槽位承载的实际内容或嵌套子树。
     pub kind: TabSlotKind,
 }
@@ -102,6 +199,7 @@ impl TabSlot {
             id,
             pinned: false,
             custom_title: None,
+            color_group_id: None,
             kind: TabSlotKind::Page(content_id),
         }
     }
@@ -112,6 +210,7 @@ impl TabSlot {
             id,
             pinned: true,
             custom_title: None,
+            color_group_id: None,
             kind: TabSlotKind::Page(content_id),
         }
     }
@@ -122,6 +221,7 @@ impl TabSlot {
             id,
             pinned: false,
             custom_title,
+            color_group_id: None,
             kind: TabSlotKind::Nested(Box::new(root)),
         }
     }
@@ -150,10 +250,13 @@ impl TabSlot {
 pub struct TabGroupNode {
     /// 标签组节点标识。
     pub id: NodeId,
-    /// 槽位列表（不变量：全部 `pinned == true` 的槽位严格位于最左侧）。
+    /// 槽位列表（不变量：全部 `pinned == true` 的槽位严格位于最左侧，同色彩组槽位连续排布）。
     pub slots: Vec<TabSlot>,
     /// 当前激活槽位（非空组必须指向组内某个有效槽位）。
     pub active_slot: Option<SlotId>,
+    /// 本标签栏内声明的轻量标签色彩组元数据列表。
+    #[serde(default)]
+    pub color_groups: Vec<TabColorGroup>,
 }
 
 impl TabGroupNode {
@@ -165,7 +268,32 @@ impl TabGroupNode {
             id,
             slots,
             active_slot,
+            color_groups: Vec::new(),
         }
+    }
+
+    /// 按 `ColorGroupId` 查找标签色彩组不可变引用。
+    pub fn find_color_group(&self, color_group_id: ColorGroupId) -> Option<&TabColorGroup> {
+        self.color_groups.iter().find(|cg| cg.id == color_group_id)
+    }
+
+    /// 按 `ColorGroupId` 查找标签色彩组可变引用。
+    pub fn find_color_group_mut(
+        &mut self,
+        color_group_id: ColorGroupId,
+    ) -> Option<&mut TabColorGroup> {
+        self.color_groups
+            .iter_mut()
+            .find(|cg| cg.id == color_group_id)
+    }
+
+    /// 收集归属指定标签色彩组的全部槽位标识（保持标签栏顺序）。
+    pub fn color_group_slot_ids(&self, color_group_id: ColorGroupId) -> Vec<SlotId> {
+        self.slots
+            .iter()
+            .filter(|slot| slot.color_group_id == Some(color_group_id))
+            .map(|slot| slot.id)
+            .collect()
     }
 
     /// 返回当前组内固定标签数量（即普通区的起始索引）。
@@ -209,8 +337,10 @@ impl TabGroupNode {
 fn partition_pinned_slots(slots: &mut Vec<TabSlot>) {
     let mut pinned = Vec::new();
     let mut regular = Vec::new();
-    for slot in slots.drain(..) {
+    for mut slot in slots.drain(..) {
         if slot.pinned {
+            // 固定标签严格不属于任何标签色彩组。
+            slot.color_group_id = None;
             pinned.push(slot);
         } else {
             regular.push(slot);
@@ -218,6 +348,36 @@ fn partition_pinned_slots(slots: &mut Vec<TabSlot>) {
     }
     slots.extend(pinned);
     slots.extend(regular);
+}
+
+/// 稳定紧缩同一标签色彩组的槽位，确保每个色彩组在标签栏内构成唯一连续块。
+///
+/// 首次出现某色彩组时，将该组内所有剩余成员按原相对顺序紧随其后收拢；
+/// 未归属任何色彩组的槽位保持原有相对位置。
+fn compact_color_group_blocks(slots: &mut Vec<TabSlot>) {
+    let mut emitted_groups = HashSet::new();
+    let mut result = Vec::with_capacity(slots.len());
+    let mut taken = vec![false; slots.len()];
+
+    for idx in 0..slots.len() {
+        if taken[idx] {
+            continue;
+        }
+        let cg = slots[idx].color_group_id;
+        taken[idx] = true;
+        result.push(slots[idx].clone());
+        if let Some(cg_id) = cg {
+            if emitted_groups.insert(cg_id) {
+                for other_idx in (idx + 1)..slots.len() {
+                    if !taken[other_idx] && slots[other_idx].color_group_id == Some(cg_id) {
+                        taken[other_idx] = true;
+                        result.push(slots[other_idx].clone());
+                    }
+                }
+            }
+        }
+    }
+    *slots = result;
 }
 
 /// N 路分屏容器节点。
@@ -676,6 +836,7 @@ pub fn normalize_tree(root: LayoutNode, policy: &WorkspacePolicy) -> Option<Layo
                             id: slot.id,
                             pinned: slot.pinned,
                             custom_title: slot.custom_title,
+                            color_group_id: slot.color_group_id,
                             kind: TabSlotKind::Nested(Box::new(norm_sub)),
                         });
                     }
@@ -686,6 +847,28 @@ pub fn normalize_tree(root: LayoutNode, policy: &WorkspacePolicy) -> Option<Layo
             if normalized_slots.is_empty() {
                 return None;
             }
+
+            // 去重色彩组定义，清理悬空引用，确保同组连续块并裁剪空色彩组。
+            let mut seen_cg_defs = HashSet::new();
+            group
+                .color_groups
+                .retain(|cg| seen_cg_defs.insert(cg.id));
+            for slot in &mut normalized_slots {
+                if let Some(cg_id) = slot.color_group_id {
+                    if !seen_cg_defs.contains(&cg_id) {
+                        slot.color_group_id = None;
+                    }
+                }
+            }
+            compact_color_group_blocks(&mut normalized_slots);
+            let live_cg_ids: HashSet<ColorGroupId> = normalized_slots
+                .iter()
+                .filter_map(|slot| slot.color_group_id)
+                .collect();
+            group
+                .color_groups
+                .retain(|cg| live_cg_ids.contains(&cg.id));
+
             group.slots = normalized_slots;
             let active_valid = group
                 .active_slot
@@ -768,6 +951,7 @@ pub fn validate_tree(root: &LayoutNode, policy: &WorkspacePolicy) -> Result<(), 
     let mut node_ids = HashSet::new();
     let mut slot_ids = HashSet::new();
     let mut content_ids = HashSet::new();
+    let mut color_group_ids = HashSet::new();
     validate_node(
         root,
         0,
@@ -775,6 +959,7 @@ pub fn validate_tree(root: &LayoutNode, policy: &WorkspacePolicy) -> Result<(), 
         &mut node_ids,
         &mut slot_ids,
         &mut content_ids,
+        &mut color_group_ids,
     )
 }
 
@@ -785,6 +970,7 @@ fn validate_node(
     node_ids: &mut HashSet<NodeId>,
     slot_ids: &mut HashSet<SlotId>,
     content_ids: &mut HashSet<ContentId>,
+    color_group_ids: &mut HashSet<ColorGroupId>,
 ) -> Result<(), WorkspaceError> {
     if depth > policy.max_nesting_depth {
         return Err(WorkspaceError::MaxNestingDepthExceeded {
@@ -802,8 +988,18 @@ fn validate_node(
             if group.slots.is_empty() {
                 return Err(WorkspaceError::EmptyRoot);
             }
+            let mut local_color_groups = HashSet::new();
+            for cg in &group.color_groups {
+                if !color_group_ids.insert(cg.id) {
+                    return Err(WorkspaceError::DuplicateColorGroupId(cg.id));
+                }
+                local_color_groups.insert(cg.id);
+            }
+
             let mut seen_unpinned = false;
             let mut active_found = false;
+            let mut closed_color_groups = HashSet::new();
+            let mut current_color_group: Option<ColorGroupId> = None;
 
             for slot in &group.slots {
                 if !slot_ids.insert(slot.id) {
@@ -819,8 +1015,33 @@ fn validate_node(
                             slot_id: slot.id,
                         });
                     }
+                    if let Some(cg_id) = slot.color_group_id {
+                        return Err(WorkspaceError::PinnedSlotInColorGroup {
+                            group_id: group.id,
+                            slot_id: slot.id,
+                            color_group_id: cg_id,
+                        });
+                    }
                 } else {
                     seen_unpinned = true;
+                }
+
+                if let Some(cg_id) = slot.color_group_id {
+                    if !local_color_groups.contains(&cg_id) {
+                        return Err(WorkspaceError::ColorGroupNotFound(cg_id));
+                    }
+                    if closed_color_groups.contains(&cg_id) {
+                        return Err(WorkspaceError::NonContiguousColorGroup {
+                            group_id: group.id,
+                            color_group_id: cg_id,
+                        });
+                    }
+                }
+                if current_color_group != slot.color_group_id {
+                    if let Some(prev_cg) = current_color_group {
+                        closed_color_groups.insert(prev_cg);
+                    }
+                    current_color_group = slot.color_group_id;
                 }
 
                 match &slot.kind {
@@ -833,7 +1054,15 @@ fn validate_node(
                         if !policy.allow_nested_workbench {
                             return Err(WorkspaceError::NestedWorkbenchDisabled);
                         }
-                        validate_node(sub, depth + 1, policy, node_ids, slot_ids, content_ids)?;
+                        validate_node(
+                            sub,
+                            depth + 1,
+                            policy,
+                            node_ids,
+                            slot_ids,
+                            content_ids,
+                            color_group_ids,
+                        )?;
                     }
                 }
             }
@@ -880,7 +1109,15 @@ fn validate_node(
             }
 
             for child in &split.children {
-                validate_node(child, depth, policy, node_ids, slot_ids, content_ids)?;
+                validate_node(
+                    child,
+                    depth,
+                    policy,
+                    node_ids,
+                    slot_ids,
+                    content_ids,
+                    color_group_ids,
+                )?;
             }
             Ok(())
         }

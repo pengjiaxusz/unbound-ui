@@ -1268,6 +1268,7 @@ impl LiveTabDragSession {
             kind: new_kind,
             pinned: orig.pinned,
             custom_title: orig.custom_title.clone(),
+            color_group_id: None,
         }
     }
 }

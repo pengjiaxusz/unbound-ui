@@ -51,7 +51,7 @@ pub use history::{
     PersistedClosedHistory, RestoreAnchor, RestoreContext, RestorePlan, RestoreTarget,
     DEFAULT_CLOSED_HISTORY_LIMIT,
 };
-pub use id::{ContentId, IdGenerator, NodeId, SlotId, WindowId};
+pub use id::{ColorGroupId, ContentId, IdGenerator, NodeId, SlotId, WindowId};
 pub use live_tab_drag::{
     LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase, LiveTabDragSession,
     LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, DEFAULT_TAB_REATTACH_MARGIN_DP,
@@ -66,8 +66,8 @@ pub use policy::{CloseActivationOrder, DragPolicy, LastTabPolicy, WorkspacePolic
 pub use transaction::{TransactionCommit, WorkspaceTransaction};
 pub use tree::{
     find_nearest_surviving_group, normalize_tree, validate_tree, LayoutNode, NormalizedRect,
-    SplitDirection, SplitNode, SplitOrientation, TabGroupNode, TabSlot, TabSlotKind,
-    WEIGHT_SUM_EPSILON,
+    SplitDirection, SplitNode, SplitOrientation, TabColorGroup, TabGroupColor, TabGroupNode,
+    TabSlot, TabSlotKind, WEIGHT_SUM_EPSILON,
 };
 pub use undo::{
     TopologyChangeKind, TopologySnapshot, TopologyUndoStack, DEFAULT_TOPOLOGY_UNDO_LIMIT,

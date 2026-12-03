@@ -866,6 +866,7 @@ impl Workspace {
                 id: nested_slot_id,
                 pinned: outer_pinned,
                 custom_title,
+                color_group_id: None,
                 kind: TabSlotKind::Nested(Box::new(LayoutNode::TabGroup(inner_group))),
             };
             group.slots.insert(target_idx, nested_slot);
@@ -1000,6 +1001,7 @@ impl Workspace {
             id: NodeId(0),
             slots: Vec::new(),
             active_slot: None,
+            color_groups: Vec::new(),
         });
         let existing_root = std::mem::replace(tx.draft_root_mut(), placeholder);
         let children = if direction.inserts_before() {

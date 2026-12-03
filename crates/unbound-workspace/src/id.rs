@@ -97,6 +97,32 @@ impl fmt::Display for WindowId {
     }
 }
 
+/// 标签色彩组唯一标识（对应 `TabColorGroup`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ColorGroupId(pub u64);
+
+impl ColorGroupId {
+    /// 从原始 `u64` 构造标签色彩组标识。
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// 获取底层 `u64` 原始值。
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for ColorGroupId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "color-group-{}", self.0)
+    }
+}
+
+const fn default_next_id() -> u64 {
+    1
+}
+
 /// 单调递增的工作区局部 ID 分配器。
 ///
 /// 随事务一起克隆与提交：若事务回滚，未提交的 ID 分配会同步撤销，避免产生无意义空洞。
@@ -104,6 +130,8 @@ impl fmt::Display for WindowId {
 pub struct IdGenerator {
     next_node: u64,
     next_slot: u64,
+    #[serde(default = "default_next_id")]
+    next_color_group: u64,
 }
 
 impl Default for IdGenerator {
@@ -118,6 +146,7 @@ impl IdGenerator {
         Self {
             next_node: 1,
             next_slot: 1,
+            next_color_group: 1,
         }
     }
 
@@ -135,21 +164,38 @@ impl IdGenerator {
         id
     }
 
+    /// 分配下一个 `ColorGroupId`。
+    pub fn next_color_group_id(&mut self) -> ColorGroupId {
+        let id = ColorGroupId(self.next_color_group);
+        self.next_color_group = self.next_color_group.saturating_add(1);
+        id
+    }
+
     /// 根据现有布局树推进水位线，确保后续分配的 ID 不会与外部导入或反序列化树冲突。
     pub fn sync_from_tree(&mut self, root: &LayoutNode) {
         self.observe_node(root);
     }
 
-    /// 递归扫描节点与槽位以更新内部水位线。
+    /// 递归扫描节点、槽位与标签色彩组以更新内部水位线。
     fn observe_node(&mut self, node: &LayoutNode) {
         match node {
             LayoutNode::TabGroup(group) => {
                 if group.id.0 >= self.next_node {
                     self.next_node = group.id.0.saturating_add(1);
                 }
+                for color_group in &group.color_groups {
+                    if color_group.id.0 >= self.next_color_group {
+                        self.next_color_group = color_group.id.0.saturating_add(1);
+                    }
+                }
                 for slot in &group.slots {
                     if slot.id.0 >= self.next_slot {
                         self.next_slot = slot.id.0.saturating_add(1);
+                    }
+                    if let Some(cg_id) = slot.color_group_id {
+                        if cg_id.0 >= self.next_color_group {
+                            self.next_color_group = cg_id.0.saturating_add(1);
+                        }
                     }
                     if let TabSlotKind::Nested(sub) = &slot.kind {
                         self.observe_node(sub);
