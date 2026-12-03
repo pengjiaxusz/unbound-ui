@@ -7753,7 +7753,7 @@ impl<'a> ViewBuilder<'a> {
 ///
 /// 布局求解完成后向 [`Application::on_after_layout`] 暴露的只读几何查询视图。
 pub struct LayoutQuery<'a> {
-    mounted_widgets: &'a FxHashMap<u64, (Rect, usize)>,
+    mounted_widgets: &'a FxHashMap<u64, (Rect, Arc<dyn ErasedUiWidget>)>,
     sub_widget_rects: &'a FxHashMap<u64, Rect>,
     node_keys: &'a FxHashMap<u64, NodeId>,
     world: &'a UiWorld,
