@@ -214,7 +214,7 @@ impl WorkspaceSpace {
 
         if let Some(zoomed_id) = self.zoomed_group_id {
             if workspace.focus_group(zoomed_id).is_ok() {
-                let _ = workspace.toggle_zoom();
+                let _ = workspace.toggle_zoom(Some(zoomed_id));
             }
         }
         let _ = workspace.focus_group(self.focused_group_id);
@@ -782,7 +782,7 @@ impl WorkspaceSpaceManager {
             let mut kept_snapshots = BTreeMap::new();
             collect_kept_slot_snapshots(&root, &space.content_snapshots, &mut kept_snapshots);
 
-            let focused_group_id = if root.find_tab_group(space.focused_group_id).is_some() {
+            let focused_group_id = if root.find_group(space.focused_group_id).is_some() {
                 space.focused_group_id
             } else {
                 root.first_group_id()
@@ -790,7 +790,7 @@ impl WorkspaceSpaceManager {
             };
             let zoomed_group_id = space
                 .zoomed_group_id
-                .filter(|&gid| root.find_tab_group(gid).is_some());
+                .filter(|&gid| root.find_group(gid).is_some());
 
             restored_spaces.push(WorkspaceSpace {
                 id: space.id,

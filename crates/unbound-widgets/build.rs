@@ -45,11 +45,13 @@ fn main() {
         "shell",
         "slot_fixture",
         "surface_fill",
+        "tab_actions_flyout",
         "tiling",
         "tree_search_filter",
         "title_bar",
         "vertical_tab_strip",
         "workspace_chrome",
+        "workspace_spaces_flyout",
     ];
 
     for line in lib_rs.lines() {
