@@ -9,12 +9,13 @@
 //!
 //! 本模块严格遵守单向分层边界：仅消费只读快照与纯值配置，绝不反向依赖 `unbound-app`。
 
+use crate::ergonomics::{AlignX, AlignY};
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::{FrameTiming, GpuMemoryWatermark, GpuPrimitiveInstance};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
-use unbound_text::{AlignX, AlignY, GlyphQuad};
+use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::overlay::{
@@ -614,7 +615,7 @@ pub fn format_bytes_compact(bytes: u32) -> String {
 #[must_use]
 pub fn status_token(snapshot: &PerformanceSnapshot) -> Token {
     if snapshot.is_idle {
-        Token::TEXT_MUTED
+        Token::TEXT_SECONDARY
     } else {
         let ratio = snapshot.budget_ratio();
         if ratio >= 1.0 {
@@ -661,7 +662,7 @@ where
             rect,
             10.0,
             Token::SURFACE,
-            Token::BORDER,
+            Token::CARD_BORDER,
             1.0,
             0.0,
             z,
@@ -736,7 +737,7 @@ where
             snap.budget_percent()
         )
     };
-    out.a11y = Some(A11yNode::new(Role::Status, rect, summary));
+    out.a11y = Some(A11yNode::new(Role::Status, summary, rect));
     out
 }
 
@@ -776,7 +777,7 @@ fn emit_compact<T>(
         600,
         AlignX::Left,
         AlignY::Middle,
-        Token::TEXT,
+        Token::TEXT_PRIMARY,
         z + 2,
     );
 
@@ -800,12 +801,12 @@ fn emit_compact<T>(
 
     if !desc.click_through {
         out.hit = Some(
-            HitRegion::new(toggle_button_key(node), LAYER, z, rect)
+            HitRegion::new(toggle_button_key(node), LAYER, u32::from(z), rect)
                 .with_cursor(CursorKind::Pointer),
         );
         out.sub_a11y.push((
             toggle_button_key(node),
-            A11yNode::new(Role::Button, rect, "Expand performance monitor"),
+            A11yNode::new(Role::Button, "Expand performance monitor", rect),
         ));
     }
 }
@@ -836,7 +837,7 @@ fn emit_standard<T>(
         600,
         AlignX::Left,
         AlignY::Middle,
-        Token::TEXT_MUTED,
+        Token::TEXT_SECONDARY,
         z + 2,
     );
 
@@ -862,7 +863,7 @@ fn emit_standard<T>(
         toggle_rect,
         4.0,
         Token::SURFACE_RAISED,
-        Token::BORDER,
+        Token::CARD_BORDER,
         1.0,
         0.0,
         z + 2,
@@ -875,7 +876,7 @@ fn emit_standard<T>(
         600,
         AlignX::Center,
         AlignY::Middle,
-        Token::TEXT,
+        Token::TEXT_PRIMARY,
         z + 3,
     );
 
@@ -922,7 +923,7 @@ fn emit_standard<T>(
             500,
             AlignX::Left,
             AlignY::Middle,
-            Token::TEXT_MUTED,
+            Token::TEXT_SECONDARY,
             z + 2,
         );
         push_text(
@@ -938,7 +939,7 @@ fn emit_standard<T>(
             600,
             AlignX::Right,
             AlignY::Middle,
-            Token::TEXT,
+            Token::TEXT_PRIMARY,
             z + 2,
         );
         y += 18.0;
@@ -950,7 +951,7 @@ fn emit_standard<T>(
         metric_rect,
         4.0,
         Token::SURFACE_RAISED,
-        Token::BORDER,
+        Token::CARD_BORDER,
         1.0,
         0.0,
         z + 2,
@@ -963,7 +964,7 @@ fn emit_standard<T>(
         500,
         AlignX::Center,
         AlignY::Middle,
-        Token::TEXT,
+        Token::TEXT_PRIMARY,
         z + 3,
     );
 
@@ -981,7 +982,7 @@ fn emit_standard<T>(
         400,
         AlignX::Right,
         AlignY::Middle,
-        Token::TEXT_MUTED,
+        Token::TEXT_SECONDARY,
         z + 2,
     );
 
@@ -997,7 +998,7 @@ fn emit_standard<T>(
         chart_rect,
         5.0,
         Token::SURFACE_SUNKEN,
-        Token::BORDER,
+        Token::CARD_BORDER,
         1.0,
         0.0,
         z + 2,
@@ -1014,22 +1015,32 @@ fn emit_standard<T>(
     );
 
     if !desc.click_through {
-        out.hit = Some(HitRegion::new(node, LAYER, z, rect));
+        out.hit = Some(HitRegion::new(node, LAYER, u32::from(z), rect));
         out.sub_hits.push(
-            HitRegion::new(toggle_button_key(node), LAYER, z + 3, toggle_rect)
-                .with_cursor(CursorKind::Pointer),
+            HitRegion::new(
+                toggle_button_key(node),
+                LAYER,
+                u32::from(z + 3),
+                toggle_rect,
+            )
+            .with_cursor(CursorKind::Pointer),
         );
         out.sub_hits.push(
-            HitRegion::new(metric_button_key(node), LAYER, z + 3, metric_rect)
-                .with_cursor(CursorKind::Pointer),
+            HitRegion::new(
+                metric_button_key(node),
+                LAYER,
+                u32::from(z + 3),
+                metric_rect,
+            )
+            .with_cursor(CursorKind::Pointer),
         );
         out.sub_a11y.push((
             toggle_button_key(node),
-            A11yNode::new(Role::Button, toggle_rect, "Collapse performance monitor"),
+            A11yNode::new(Role::Button, "Collapse performance monitor", toggle_rect),
         ));
         out.sub_a11y.push((
             metric_button_key(node),
-            A11yNode::new(Role::Button, metric_rect, "Switch chart metric"),
+            A11yNode::new(Role::Button, "Switch chart metric", metric_rect),
         ));
     }
 }
@@ -1095,8 +1106,8 @@ fn emit_expanded<T>(
     let kpis = [
         ("FRAME PACING", fps_main, fps_sub, badge_color),
         ("FRAME WORK", frame_main, frame_sub, Token::PRIMARY),
-        ("GPU TIME", gpu_main, cg_sub, Token::TEXT),
-        ("RENDER & UPLOAD", draw_main, draw_sub, Token::TEXT),
+        ("GPU TIME", gpu_main, cg_sub, Token::TEXT_PRIMARY),
+        ("RENDER & UPLOAD", draw_main, draw_sub, Token::TEXT_PRIMARY),
     ];
 
     for (idx, (title, value, detail, val_color)) in kpis.iter().enumerate() {
@@ -1112,7 +1123,7 @@ fn emit_expanded<T>(
             cell,
             8.0,
             Token::SURFACE_SUNKEN,
-            Token::BORDER,
+            Token::CARD_BORDER,
             1.0,
             0.0,
             z + 1,
@@ -1130,7 +1141,7 @@ fn emit_expanded<T>(
             600,
             AlignX::Left,
             AlignY::Middle,
-            Token::TEXT_MUTED,
+            Token::TEXT_SECONDARY,
             z + 2,
         );
         push_text(
@@ -1162,7 +1173,7 @@ fn emit_expanded<T>(
             400,
             AlignX::Left,
             AlignY::Middle,
-            Token::TEXT_MUTED,
+            Token::TEXT_SECONDARY,
             z + 2,
         );
     }
@@ -1186,7 +1197,7 @@ fn emit_expanded<T>(
         left_rect,
         8.0,
         Token::SURFACE_SUNKEN,
-        Token::BORDER,
+        Token::CARD_BORDER,
         1.0,
         0.0,
         z + 1,
@@ -1202,7 +1213,7 @@ fn emit_expanded<T>(
         metric_rect,
         5.0,
         Token::SURFACE_RAISED,
-        Token::BORDER,
+        Token::CARD_BORDER,
         1.0,
         0.0,
         z + 2,
@@ -1215,7 +1226,7 @@ fn emit_expanded<T>(
         600,
         AlignX::Center,
         AlignY::Middle,
-        Token::TEXT,
+        Token::TEXT_PRIMARY,
         z + 3,
     );
     let chart_hint = format!(
@@ -1236,7 +1247,7 @@ fn emit_expanded<T>(
         400,
         AlignX::Right,
         AlignY::Middle,
-        Token::TEXT_MUTED,
+        Token::TEXT_SECONDARY,
         z + 2,
     );
 
@@ -1262,7 +1273,7 @@ fn emit_expanded<T>(
         right_rect,
         8.0,
         Token::SURFACE_SUNKEN,
-        Token::BORDER,
+        Token::CARD_BORDER,
         1.0,
         0.0,
         z + 1,
@@ -1329,7 +1340,7 @@ fn emit_expanded<T>(
             500,
             AlignX::Left,
             AlignY::Middle,
-            Token::TEXT_MUTED,
+            Token::TEXT_SECONDARY,
             z + 2,
         );
         ry += 22.0;
@@ -1357,7 +1368,7 @@ fn emit_expanded<T>(
             500,
             AlignX::Left,
             AlignY::Middle,
-            Token::TEXT_MUTED,
+            Token::TEXT_SECONDARY,
             z + 2,
         );
         ry += 16.0;
@@ -1371,7 +1382,7 @@ fn emit_expanded<T>(
             400,
             AlignX::Left,
             AlignY::Middle,
-            Token::TEXT_MUTED,
+            Token::TEXT_SECONDARY,
             z + 2,
         );
     }
@@ -1392,7 +1403,7 @@ fn emit_expanded<T>(
                 chip,
                 6.0,
                 Token::SURFACE_SUNKEN,
-                Token::BORDER,
+                Token::CARD_BORDER,
                 1.0,
                 0.0,
                 z + 1,
@@ -1411,21 +1422,26 @@ fn emit_expanded<T>(
                 500,
                 AlignX::Left,
                 AlignY::Middle,
-                Token::TEXT,
+                Token::TEXT_PRIMARY,
                 z + 2,
             );
         }
     }
 
     if !desc.click_through {
-        out.hit = Some(HitRegion::new(node, LAYER, z, rect));
+        out.hit = Some(HitRegion::new(node, LAYER, u32::from(z), rect));
         out.sub_hits.push(
-            HitRegion::new(metric_button_key(node), LAYER, z + 3, metric_rect)
-                .with_cursor(CursorKind::Pointer),
+            HitRegion::new(
+                metric_button_key(node),
+                LAYER,
+                u32::from(z + 3),
+                metric_rect,
+            )
+            .with_cursor(CursorKind::Pointer),
         );
         out.sub_a11y.push((
             metric_button_key(node),
-            A11yNode::new(Role::Button, metric_rect, "Switch chart metric"),
+            A11yNode::new(Role::Button, "Switch chart metric", metric_rect),
         ));
     }
 }
@@ -1451,7 +1467,7 @@ fn emit_stage_row<T>(
         500,
         AlignX::Left,
         AlignY::Middle,
-        Token::TEXT_MUTED,
+        Token::TEXT_SECONDARY,
         z,
     );
     push_text(
@@ -1467,11 +1483,12 @@ fn emit_stage_row<T>(
         600,
         AlignX::Right,
         AlignY::Middle,
-        Token::TEXT,
+        Token::TEXT_PRIMARY,
         z,
     );
     let track = Rect::new(row.origin.x, row.origin.y + 14.0, row.size.x, 4.0);
-    out.primitives.push(surface(track, 2.0, Token::BORDER, z));
+    out.primitives
+        .push(surface(track, 2.0, Token::CARD_BORDER, z));
     let fw =
         (track.size.x * fill_ratio.clamp(0.0, 1.0)).max(if fill_ratio > 0.0 { 2.0 } else { 0.0 });
     if fw > 0.0 {
@@ -1529,7 +1546,7 @@ fn emit_history_bars(
             let h = (plot.size.y * frac).max(1.5);
             let x = plot.origin.x + idx as f32 * step;
             let color = if sample.is_idle_wake {
-                Token::TEXT_MUTED
+                Token::TEXT_SECONDARY
             } else if metric == PerformanceChartMetric::FrameTimeMs && val > budget_ms {
                 Token::ERROR
             } else if metric == PerformanceChartMetric::FrameTimeMs && val > budget_ms * 0.75 {

@@ -11277,14 +11277,14 @@ impl<A: Application> AppRuntime<A> {
                         let tw = (last.rect.max().x - first.rect.origin.x).max(0.0);
                         let th = (last.rect.max().y - first.rect.origin.y).max(size);
                         let dx = match align_x {
-                            unbound_text::AlignX::Left => 0.0,
-                            unbound_text::AlignX::Center => ((r.size.x - tw) * 0.5).max(0.0),
-                            unbound_text::AlignX::Right => (r.size.x - tw).max(0.0),
+                            unbound_widgets::AlignX::Left => 0.0,
+                            unbound_widgets::AlignX::Center => ((r.size.x - tw) * 0.5).max(0.0),
+                            unbound_widgets::AlignX::Right => (r.size.x - tw).max(0.0),
                         };
                         let dy = match align_y {
-                            unbound_text::AlignY::Top => 0.0,
-                            unbound_text::AlignY::Middle => ((r.size.y - th) * 0.5).max(0.0),
-                            unbound_text::AlignY::Bottom => (r.size.y - th).max(0.0),
+                            unbound_widgets::AlignY::Top => 0.0,
+                            unbound_widgets::AlignY::Middle => ((r.size.y - th) * 0.5).max(0.0),
+                            unbound_widgets::AlignY::Bottom => (r.size.y - th).max(0.0),
                         };
                         for q in &mut quads {
                             q.rect.origin.x += dx;

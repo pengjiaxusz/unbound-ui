@@ -7148,14 +7148,14 @@ fn draw_hud(canvas: &mut Canvas<'_>, state: &GalleryState, layout: &ShellLayout,
         control,
         |text, r, size, _weight, ax, ay| {
             let align_x = match ax {
-                unbound_text::AlignX::Left => AlignX::Start,
-                unbound_text::AlignX::Center => AlignX::Center,
-                unbound_text::AlignX::Right => AlignX::End,
+                unbound_widgets::AlignX::Left => AlignX::Start,
+                unbound_widgets::AlignX::Center => AlignX::Center,
+                unbound_widgets::AlignX::Right => AlignX::End,
             };
             let align_y = match ay {
-                unbound_text::AlignY::Top => AlignY::Top,
-                unbound_text::AlignY::Middle => AlignY::Center,
-                unbound_text::AlignY::Bottom => AlignY::Bottom,
+                unbound_widgets::AlignY::Top => AlignY::Top,
+                unbound_widgets::AlignY::Middle => AlignY::Center,
+                unbound_widgets::AlignY::Bottom => AlignY::Bottom,
             };
             canvas.layout_text(text, r, size, align_x, align_y).0
         },
