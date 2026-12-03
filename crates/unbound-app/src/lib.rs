@@ -6876,8 +6876,8 @@ impl<'a> ViewBuilder<'a> {
         let mut header_desc = RawNodeDesc::container()
             .row()
             .width(Dim::percent(100.0))
-            .align(Align::Center)
-            .justify(Justify::SpaceBetween)
+            .align(unbound_abi::Align::Center)
+            .justify(unbound_abi::Justify::SpaceBetween)
             .gap(16.0);
         header_desc.flex_shrink = 0.0;
         self.container(key, header_desc, |row| {
@@ -6893,7 +6893,10 @@ impl<'a> ViewBuilder<'a> {
                     }
                 }
             });
-            let mut action_row = RawNodeDesc::container().row().align(Align::Center).gap(8.0);
+            let mut action_row = RawNodeDesc::container()
+                .row()
+                .align(unbound_abi::Align::Center)
+                .gap(8.0);
             action_row.flex_shrink = 0.0;
             row.container(mix_key(key, 4), action_row, actions);
         })
@@ -6910,7 +6913,7 @@ impl<'a> ViewBuilder<'a> {
         let mut outer = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
-            .align(Align::Center);
+            .align(unbound_abi::Align::Center);
         outer.flex_shrink = 0.0;
         self.container(key, outer, |wrap| {
             let mut inner = RawNodeDesc::container()

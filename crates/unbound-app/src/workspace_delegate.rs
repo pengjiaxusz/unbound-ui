@@ -6,6 +6,7 @@
 //! - 单例声明、克隆、关闭前拦截 `before_close`、状态快照与恢复、精确生命周期回调
 //!   `on_lifecycle_event`、右键菜单扩展以及拖拽反馈胶囊定制均提供开箱即用的默认实现。
 
+use unbound_abi::Edges;
 use unbound_widgets::{DragFeedbackHudSpec, ShellIcon, WidgetIcon};
 use unbound_workspace::{
     ActiveDragKind, BeforeCloseContext, BeforeCloseHook, CloneProvider, CloseDecision,
