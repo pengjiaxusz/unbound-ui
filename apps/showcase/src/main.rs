@@ -1715,7 +1715,7 @@ impl Showcase {
         let incremental_upload = !dirty_ranges.is_empty();
         let now_ms = self.app.context().time * 1000.0;
         {
-            let st = &mut self.app.state_mut().state;
+            let st = &mut self.app.application_mut().shell_mut().state;
             st.perf.record_frame(unbound_app::FrameTelemetryInput {
                 now_ms,
                 work_ms,
