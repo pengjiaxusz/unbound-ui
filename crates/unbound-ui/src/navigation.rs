@@ -5,6 +5,8 @@
 //! - 自动随视口尺寸同步布局，输出右侧内容区矩形（`content_rect` / `content_inner_rect`）；
 //! - 一键路由指针悬停、点击命中与 [`UiCanvas`] 绘制。
 
+use std::time::Instant;
+
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ControlState;
 
@@ -28,6 +30,7 @@ pub struct NavigationShell {
     state: NavigationViewState,
     node_id: u64,
     last_layout: NavigationViewLayout,
+    last_tick: Option<Instant>,
 }
 
 impl NavigationShell {
@@ -46,6 +49,7 @@ impl NavigationShell {
             state,
             node_id: DEFAULT_NAV_SHELL_NODE_ID,
             last_layout,
+            last_tick: None,
         }
     }
 
@@ -138,6 +142,46 @@ impl NavigationShell {
         self.last_layout.pane_rect
     }
 
+    /// 导航窗格当前是否处于展开态。
+    #[must_use]
+    pub const fn is_pane_open(&self) -> bool {
+        self.state.is_pane_open
+    }
+
+    /// 开关导航窗格弹簧动效（关闭时立即收敛至终态，适合无头测试或瞬切场景）。
+    pub fn set_animations_enabled(&mut self, enabled: bool) {
+        self.state.set_animations_enabled(enabled, &self.desc);
+        self.last_layout = self.desc.compute_layout(&self.state);
+    }
+
+    /// 立即将导航窗格与指示条弹簧收敛到目标终态。
+    pub fn snap_animations(&mut self) {
+        self.state.snap_animations(&self.desc);
+        self.last_layout = self.desc.compute_layout(&self.state);
+    }
+
+    /// 按显式时间步长（秒）推进导航壳层弹簧动画；仍在运动时返回 `true`。
+    pub fn tick(&mut self, dt_secs: f32) -> bool {
+        let clamped = dt_secs.clamp(0.0, 0.1);
+        let active = self.state.tick(clamped, &self.desc);
+        self.last_layout = self.desc.compute_layout(&self.state);
+        active
+    }
+
+    /// 基于单调时钟自动计算帧间隔并推进导航壳层弹簧动画；仍在运动时返回 `true`。
+    pub fn tick_now(&mut self) -> bool {
+        let now = Instant::now();
+        let dt = self
+            .last_tick
+            .map_or(1.0 / 60.0, |prev| {
+                now.saturating_duration_since(prev).as_secs_f32()
+            })
+            .clamp(1.0 / 240.0, 0.05);
+        let active = self.tick(dt);
+        self.last_tick = active.then_some(now);
+        active
+    }
+
     /// 访问最近一次布局求解结果。
     #[must_use]
     pub const fn layout(&self) -> &NavigationViewLayout {
@@ -193,8 +237,21 @@ impl NavigationShell {
         let layout = self.desc.compute_layout(&self.state);
         let _ = self.state.handle_pointer_down(&self.desc, &layout, pos);
         let _ = self.state.handle_pointer_up(pos);
+        let events = self.state.drain_events();
+        if events.iter().any(|ev| {
+            matches!(
+                ev,
+                NavigationViewEvent::PaneOpening
+                    | NavigationViewEvent::PaneClosing
+                    | NavigationViewEvent::SelectionChanged { .. }
+            )
+        }) {
+            // 动画刚启动时先推进一小步并重置时钟基线，确保点击当帧即可见视觉响应。
+            let _ = self.state.tick(1.0 / 60.0, &self.desc);
+            self.last_tick = Some(Instant::now());
+        }
         self.last_layout = self.desc.compute_layout(&self.state);
-        self.state.drain_events()
+        events
     }
 
     /// 在给定边界矩形内将导航壳层一键绘制到 [`UiCanvas`]，并返回最新布局结果。
@@ -253,5 +310,60 @@ mod tests {
         let mut canvas = UiCanvas::new(&mut text, 1.0);
         let drawn_layout = shell.draw(bounds, &mut canvas);
         assert_eq!(drawn_layout.content_rect, shell.content_rect());
+    }
+
+    #[test]
+    fn navigation_shell_pane_toggle_collapses_and_expands_with_tick() {
+        let items = vec![
+            NavigationViewMenuItem::Item(NavigationViewItem::new(1, "Home")),
+            NavigationViewMenuItem::Item(NavigationViewItem::new(2, "Logs")),
+        ];
+        let mut shell = NavigationShell::new(items)
+            .with_pane_display_mode(NavigationViewPaneDisplayMode::Auto)
+            .with_selected(1);
+
+        let bounds = Rect::new(0.0, 32.0, 1120.0, 688.0);
+        let initial = shell.sync_bounds(bounds).clone();
+        assert!(shell.is_pane_open());
+        let expanded_w = initial.pane_rect.size.x;
+        let toggle_rect = initial.pane_toggle_rect.expect("pane toggle button rect");
+
+        // 点击汉堡折叠按钮后应触发 PaneClosing 并在弹簧步进后收敛至紧凑态。
+        let close_events = shell.on_click(bounds, toggle_rect.center());
+        assert!(close_events
+            .iter()
+            .any(|ev| matches!(ev, NavigationViewEvent::PaneClosing)));
+        assert!(!shell.is_pane_open());
+        for _ in 0..120 {
+            if !shell.tick(1.0 / 60.0) {
+                break;
+            }
+        }
+        let compact_w = shell.pane_rect().size.x;
+        assert!(
+            compact_w < expanded_w * 0.5,
+            "expected compact pane width < half of expanded ({compact_w} vs {expanded_w})"
+        );
+
+        // 再次点击汉堡按钮应重新展开回原始宽度。
+        let reopen_toggle = shell
+            .layout()
+            .pane_toggle_rect
+            .expect("compact toggle rect");
+        let open_events = shell.on_click(bounds, reopen_toggle.center());
+        assert!(open_events
+            .iter()
+            .any(|ev| matches!(ev, NavigationViewEvent::PaneOpening)));
+        assert!(shell.is_pane_open());
+        for _ in 0..120 {
+            if !shell.tick(1.0 / 60.0) {
+                break;
+            }
+        }
+        assert!(
+            (shell.pane_rect().size.x - expanded_w).abs() < 2.0,
+            "expected pane width to restore near {expanded_w}, got {}",
+            shell.pane_rect().size.x
+        );
     }
 }
