@@ -556,7 +556,11 @@ impl UiWorld {
         }
         for i in 0..final_order.len() {
             let id = final_order[i];
-            let prev = if i == 0 { no_node() } else { final_order[i - 1] };
+            let prev = if i == 0 {
+                no_node()
+            } else {
+                final_order[i - 1]
+            };
             let next = if i + 1 == final_order.len() {
                 no_node()
             } else {
@@ -1737,6 +1741,7 @@ mod tests {
         assert!(!w.sync_children_order(root, &[c, a, b]));
         assert!(!w.topology_dirty());
         assert!(w.layout_dirty.is_empty());
+    }
 
     #[test]
     #[should_panic(expected = "stale or removed SlotMap key")]
