@@ -524,6 +524,58 @@ impl<A: Application> WindowContext<A> {
         false
     }
 
+    /// 处理窗口最小化状态切换；恢复可见时吸附主题、强制全量失效并标记交换链重建，返回是否应立即请求重绘。
+    pub(crate) fn apply_minimized_event(&mut self, minimized: bool) -> bool {
+        self.pacer.set_minimized(minimized);
+        if minimized {
+            self.was_suspended = true;
+            false
+        } else {
+            self.was_suspended = false;
+            self.frame_dropped = true;
+            self.swapchain_dirty = true;
+            self.snap_theme_to_current_context();
+            self.runtime.invalidate();
+            self.pacer.request_immediate(Instant::now());
+            true
+        }
+    }
+
+    /// 处理窗口可见性切换；恢复可见时吸附主题、强制全量失效并标记交换链重建，返回是否应立即请求重绘。
+    pub(crate) fn apply_visibility_changed_event(&mut self, visible: bool) -> bool {
+        self.pacer.set_visible(visible);
+        self.residency.set_visible(visible);
+        if visible {
+            self.was_suspended = false;
+            self.frame_dropped = true;
+            self.swapchain_dirty = true;
+            self.snap_theme_to_current_context();
+            self.runtime.invalidate();
+            self.pacer.request_immediate(Instant::now());
+            true
+        } else {
+            self.was_suspended = true;
+            false
+        }
+    }
+
+    /// 处理窗口遮挡状态切换；解除遮挡时吸附主题并强制全量失效，返回是否应立即请求重绘。
+    pub(crate) fn apply_occluded_event(&mut self, occluded: bool) -> bool {
+        self.pacer.set_occluded(occluded);
+        let _ = self.runtime.set_window_occluded(occluded);
+        if occluded {
+            self.was_suspended = true;
+            false
+        } else {
+            self.was_suspended = false;
+            self.frame_dropped = true;
+            self.snap_theme_to_current_context();
+            self.runtime.invalidate();
+            self.pacer.request_immediate(Instant::now());
+            true
+        }
+    }
+
     fn sync_os_scale(&mut self, window: &NativeWindow) -> f32 {
         let raw = window.scale_factor() as f32;
         if raw.is_finite() && raw > 0.0 {
@@ -5024,33 +5076,18 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 ctx.pacer.note_activity(Instant::now());
             }
             PlatformEvent::Minimized(minimized) => {
-                ctx.pacer.set_minimized(minimized);
-                if !minimized {
-                    ctx.frame_dropped = true;
-                    ctx.pacer.request_immediate(Instant::now());
+                if ctx.apply_minimized_event(minimized) {
                     window.request_redraw();
                 }
             }
             PlatformEvent::VisibilityChanged(visible) => {
-                ctx.pacer.set_visible(visible);
-                ctx.residency.set_visible(visible);
                 visibility_changed = Some(visible);
-                if visible {
-                    ctx.was_suspended = false;
-                    ctx.frame_dropped = true;
-                    ctx.runtime.invalidate();
-                    ctx.pacer.request_immediate(Instant::now());
+                if ctx.apply_visibility_changed_event(visible) {
                     window.request_redraw();
-                } else {
-                    ctx.was_suspended = true;
                 }
             }
             PlatformEvent::Occluded(occluded) => {
-                ctx.pacer.set_occluded(occluded);
-                let _ = ctx.runtime.set_window_occluded(occluded);
-                if !occluded {
-                    ctx.frame_dropped = true;
-                    ctx.pacer.request_immediate(Instant::now());
+                if ctx.apply_occluded_event(occluded) {
                     window.request_redraw();
                 }
             }
@@ -5358,6 +5395,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     Ok(AcquireOutcome::Ready { image, suboptimal }) => {
                         if suboptimal {
                             ctx.swapchain_dirty = true;
+                            window.request_redraw();
                         }
                         if ctx.scene_generation == 0
                             || report.diff.bumps_generation()
@@ -5416,6 +5454,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                     state.resize.mark_out_of_date(unbound_platform::Extent::new(
                                         actual_w, actual_h,
                                     ));
+                                    ctx.pacer.request_immediate(Instant::now());
+                                    window.request_redraw();
                                 }
                                 Err(ref err) => {
                                     if is_device_lost(err) {
@@ -5440,6 +5480,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         state
                             .resize
                             .mark_out_of_date(unbound_platform::Extent::new(width, height));
+                        ctx.pacer.request_immediate(Instant::now());
+                        window.request_redraw();
                     }
                     Err(ref err) if is_device_lost(err) => {
                         eprintln!("[unbound-app] Shared GPU device lost during acquire on {id:?}");
@@ -7847,5 +7889,61 @@ mod tests {
         );
         assert!(coord.allows_file_drop_zone());
         assert!(coord.allows_workspace_docking());
+    }
+
+    #[test]
+    fn multi_window_minimized_occluded_and_visibility_restore_force_full_rebuild() {
+        let primary_cfg = WindowConfig::default().with_title("Primary");
+        let mut coord =
+            MultiWindowCoordinator::new(primary_cfg.clone(), |id: WindowId, _: &WindowConfig| {
+                TaggedApp {
+                    window_id: id,
+                    events: Vec::new(),
+                }
+            });
+        coord.register_headless_window(WindowId(1), primary_cfg);
+        let ctx = coord.registry_mut().get_mut(WindowId(1)).unwrap();
+        ctx.pacer
+            .set_throttle_policy(RenderThrottlePolicy::default());
+
+        let _ = ctx.runtime.frame(0.0);
+        ctx.frame_dropped = false;
+        ctx.swapchain_dirty = false;
+        assert!(!ctx.runtime.needs_full_rebuild());
+
+        // 1. 最小化后直接还原（无中间节流 tick）：必须触发全量重建与交换链重建
+        assert!(!ctx.apply_minimized_event(true));
+        assert!(ctx.was_suspended);
+        assert!(ctx.apply_minimized_event(false));
+        assert!(!ctx.was_suspended);
+        assert!(ctx.frame_dropped);
+        assert!(ctx.swapchain_dirty);
+        assert_eq!(ctx.runtime.dirty(), DirtyFlags::ALL);
+        assert!(ctx.runtime.needs_full_rebuild());
+
+        // 2. 遮挡后直接解除：必须触发全量重建
+        let _ = ctx.runtime.frame(0.0);
+        ctx.frame_dropped = false;
+        ctx.swapchain_dirty = false;
+        assert!(!ctx.apply_occluded_event(true));
+        assert!(ctx.was_suspended);
+        assert!(ctx.apply_occluded_event(false));
+        assert!(!ctx.was_suspended);
+        assert!(ctx.frame_dropped);
+        assert_eq!(ctx.runtime.dirty(), DirtyFlags::ALL);
+        assert!(ctx.runtime.needs_full_rebuild());
+
+        // 3. 隐藏后恢复可见：必须触发全量重建与交换链重建
+        let _ = ctx.runtime.frame(0.0);
+        ctx.frame_dropped = false;
+        ctx.swapchain_dirty = false;
+        assert!(!ctx.apply_visibility_changed_event(false));
+        assert!(ctx.was_suspended);
+        assert!(ctx.apply_visibility_changed_event(true));
+        assert!(!ctx.was_suspended);
+        assert!(ctx.frame_dropped);
+        assert!(ctx.swapchain_dirty);
+        assert_eq!(ctx.runtime.dirty(), DirtyFlags::ALL);
+        assert!(ctx.runtime.needs_full_rebuild());
     }
 }

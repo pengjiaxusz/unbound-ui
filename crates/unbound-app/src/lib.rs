@@ -9235,6 +9235,12 @@ impl<A: Application> AppRuntime<A> {
         self.force_rebuild = true;
     }
 
+    /// 返回下一帧是否已标记强制全量重建（例如从最小化、遮挡或隐藏态恢复可见后）。
+    #[must_use]
+    pub const fn needs_full_rebuild(&self) -> bool {
+        self.force_rebuild
+    }
+
     /// 更新当前键盘修饰键状态，并同步至 [`AppContext::modifiers`]。
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
         self.current_modifiers = modifiers;

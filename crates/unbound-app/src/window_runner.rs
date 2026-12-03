@@ -956,6 +956,67 @@ impl<A: Application> WindowedRunner<A> {
         false
     }
 
+    /// 处理窗口最小化状态切换；恢复可见时强制全量失效并标记交换链重建，返回是否应立即请求重绘。
+    pub(crate) fn apply_minimized_event(
+        &mut self,
+        state: &mut PlatformState,
+        minimized: bool,
+    ) -> bool {
+        state.pacer.set_minimized(minimized);
+        if minimized {
+            self.was_suspended = true;
+            false
+        } else {
+            self.was_suspended = false;
+            self.frame_dropped = true;
+            self.swapchain_dirty = true;
+            self.runtime.invalidate();
+            state.pacer.request_immediate(Instant::now());
+            true
+        }
+    }
+
+    /// 处理窗口可见性切换；恢复可见时强制全量失效并标记交换链重建，返回是否应立即请求重绘。
+    pub(crate) fn apply_visibility_changed_event(
+        &mut self,
+        state: &mut PlatformState,
+        visible: bool,
+    ) -> bool {
+        state.pacer.set_visible(visible);
+        self.residency.set_visible(visible);
+        if visible {
+            self.was_suspended = false;
+            self.frame_dropped = true;
+            self.swapchain_dirty = true;
+            self.runtime.invalidate();
+            state.pacer.request_immediate(Instant::now());
+            true
+        } else {
+            self.was_suspended = true;
+            false
+        }
+    }
+
+    /// 处理窗口遮挡状态切换；解除遮挡时强制全量失效，返回是否应立即请求重绘。
+    pub(crate) fn apply_occluded_event(
+        &mut self,
+        state: &mut PlatformState,
+        occluded: bool,
+    ) -> bool {
+        state.pacer.set_occluded(occluded);
+        let _ = self.runtime.set_window_occluded(occluded);
+        if occluded {
+            self.was_suspended = true;
+            false
+        } else {
+            self.was_suspended = false;
+            self.frame_dropped = true;
+            self.runtime.invalidate();
+            state.pacer.request_immediate(Instant::now());
+            true
+        }
+    }
+
     /// 排空应用运行时产生的窗口控制命令并执行平台动作。
     fn drain_runtime_commands(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
         self.drain_runtime_commands_with_outcome(state, window).0
@@ -2720,32 +2781,17 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 state.pacer.note_activity(Instant::now());
             }
             PlatformEvent::Minimized(minimized) => {
-                state.pacer.set_minimized(minimized);
-                if !minimized {
-                    self.frame_dropped = true;
-                    state.pacer.request_immediate(Instant::now());
+                if self.apply_minimized_event(state, minimized) {
                     window.request_redraw();
                 }
             }
             PlatformEvent::VisibilityChanged(visible) => {
-                state.pacer.set_visible(visible);
-                self.residency.set_visible(visible);
-                if visible {
-                    self.was_suspended = false;
-                    self.frame_dropped = true;
-                    self.runtime.invalidate();
-                    state.pacer.request_immediate(Instant::now());
+                if self.apply_visibility_changed_event(state, visible) {
                     window.request_redraw();
-                } else {
-                    self.was_suspended = true;
                 }
             }
             PlatformEvent::Occluded(occluded) => {
-                state.pacer.set_occluded(occluded);
-                let _ = self.runtime.set_window_occluded(occluded);
-                if !occluded {
-                    self.frame_dropped = true;
-                    state.pacer.request_immediate(Instant::now());
+                if self.apply_occluded_event(state, occluded) {
                     window.request_redraw();
                 }
             }
@@ -3012,6 +3058,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     Ok(AcquireOutcome::Ready { image, suboptimal }) => {
                         if suboptimal {
                             self.swapchain_dirty = true;
+                            window.request_redraw();
                         }
                         if self.scene_generation == 0
                             || report.diff.bumps_generation()
@@ -3054,7 +3101,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         {
                             self.frame_dropped = true;
                             if is_device_lost(err) {
-                                eprintln!("[unbound-app] GPU device lost during render. Triggering recovery...");
+                                eprintln!(
+                                    "[unbound-app] GPU device lost during render. Triggering recovery..."
+                                );
                                 self.recover_gpu(window);
                                 return Flow::Continue;
                             }
@@ -3074,10 +3123,14 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                 state.resize.mark_out_of_date(unbound_platform::Extent::new(
                                     actual_w, actual_h,
                                 ));
+                                state.pacer.request_immediate(Instant::now());
+                                window.request_redraw();
                             }
                             Err(ref err) => {
                                 if is_device_lost(err) {
-                                    eprintln!("[unbound-app] GPU device lost during present. Triggering recovery...");
+                                    eprintln!(
+                                        "[unbound-app] GPU device lost during present. Triggering recovery..."
+                                    );
                                     self.recover_gpu(window);
                                     return Flow::Continue;
                                 }
@@ -3092,6 +3145,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         state
                             .resize
                             .mark_out_of_date(unbound_platform::Extent::new(width, height));
+                        state.pacer.request_immediate(Instant::now());
+                        window.request_redraw();
                     }
                     Err(ref err) if is_device_lost(err) => {
                         self.frame_dropped = true;
@@ -3269,14 +3324,72 @@ mod tests {
         assert!(!runner.was_suspended);
         assert!(runner.frame_dropped);
         assert_ne!(runner.runtime().dirty(), DirtyFlags::NONE);
+        assert!(runner.runtime().needs_full_rebuild());
 
         runner.frame_dropped = false;
         let _ = runner.runtime_mut().frame(0.0);
+        assert!(!runner.runtime().needs_full_rebuild());
         state.pacer.set_occluded(true);
         assert!(runner.should_skip_frame_for_throttle(&state));
         state.pacer.set_occluded(false);
         assert!(!runner.should_skip_frame_for_throttle(&state));
         assert!(runner.frame_dropped);
+        assert!(runner.runtime().needs_full_rebuild());
+    }
+
+    #[test]
+    fn minimized_occluded_and_visibility_restore_force_full_rebuild_even_without_throttled_tick() {
+        let config = WindowConfig::default();
+        let mut runner = WindowedRunner::new(DummyApp, &config);
+        let mut state = PlatformState::new(
+            &config,
+            Extent::new(800, 600),
+            PresentWaitPolicy::from_extensions(&[]),
+        );
+        state
+            .pacer
+            .set_throttle_policy(RenderThrottlePolicy::default());
+
+        // 先消费初始帧，使 dirty 与 force_rebuild 均归零。
+        let _ = runner.runtime_mut().frame(0.0);
+        runner.frame_dropped = false;
+        runner.swapchain_dirty = false;
+        assert!(!runner.runtime().needs_full_rebuild());
+
+        // 1. 最小化期间未触发任何节流 tick，直接还原也必须触发全量重建与交换链重建。
+        assert!(!runner.apply_minimized_event(&mut state, true));
+        assert!(runner.was_suspended);
+        assert!(runner.apply_minimized_event(&mut state, false));
+        assert!(!runner.was_suspended);
+        assert!(runner.frame_dropped);
+        assert!(runner.swapchain_dirty);
+        assert_eq!(runner.runtime().dirty(), DirtyFlags::ALL);
+        assert!(runner.runtime().needs_full_rebuild());
+
+        // 2. 遮挡期间未触发任何节流 tick，解除遮挡也必须触发全量重建。
+        let _ = runner.runtime_mut().frame(0.0);
+        runner.frame_dropped = false;
+        runner.swapchain_dirty = false;
+        assert!(!runner.apply_occluded_event(&mut state, true));
+        assert!(runner.was_suspended);
+        assert!(runner.apply_occluded_event(&mut state, false));
+        assert!(!runner.was_suspended);
+        assert!(runner.frame_dropped);
+        assert_eq!(runner.runtime().dirty(), DirtyFlags::ALL);
+        assert!(runner.runtime().needs_full_rebuild());
+
+        // 3. 隐藏后恢复可见也必须触发全量重建与交换链重建。
+        let _ = runner.runtime_mut().frame(0.0);
+        runner.frame_dropped = false;
+        runner.swapchain_dirty = false;
+        assert!(!runner.apply_visibility_changed_event(&mut state, false));
+        assert!(runner.was_suspended);
+        assert!(runner.apply_visibility_changed_event(&mut state, true));
+        assert!(!runner.was_suspended);
+        assert!(runner.frame_dropped);
+        assert!(runner.swapchain_dirty);
+        assert_eq!(runner.runtime().dirty(), DirtyFlags::ALL);
+        assert!(runner.runtime().needs_full_rebuild());
     }
 
     #[test]
