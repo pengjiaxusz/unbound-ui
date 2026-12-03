@@ -559,115 +559,82 @@ fn focus_ring_page(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// KPI 卡片或滚动帧图表。
+/// 嵌入式性能监测面板（复用 `PerformanceMonitor` 独立组件，ADR-0070）或滚动帧图表。
 pub fn telemetry(ctx: &mut DemoCtx<'_, '_>, graph: bool) {
     if graph {
         frame_graph(ctx);
         return;
     }
     let rect = ctx.rect;
-    let palette = *ctx.canvas.palette;
-    let gpu = ctx.knob_on(0);
-    let window = ["1 s", "5 s", "10 s"][ctx.knob(1).min(2.0) as usize];
-    let stats = &ctx.state.demo;
-    let locale = ctx.state.locale;
-    let cards = [
-        (
-            locale.pick("Frame", "帧耗时"),
-            format!("{:.2} ms", stats.frame_ms),
-            locale.pick("16.7 ms budget", "16.7 ms 预算"),
-        ),
-        (
-            locale.pick("FPS", "帧率 (FPS)"),
-            format!("{:.0}", stats.fps),
-            window,
-        ),
-        (
-            locale.pick("Primitives", "图元数量"),
-            format!("{}", stats.primitive_count),
-            locale.pick("instances", "实例数"),
-        ),
-        (
-            locale.pick("Draw calls", "绘制调用"),
-            format!("{}", stats.draw_calls),
-            locale.pick("indirect", "间接绘制"),
-        ),
-        (
-            locale.pick("Upload", "上传字节"),
-            format!("{} B", stats.upload_bytes),
-            locale.pick("this frame", "本帧上传"),
-        ),
-        (
-            locale.pick("Frame budget", "帧预算占比"),
-            "23 %".to_string(),
-            if gpu {
-                locale.pick("GPU timing on", "已开启 GPU 计时")
-            } else {
-                locale.pick("CPU only", "仅 CPU 计时")
-            },
-        ),
-    ];
-    let columns = if rect.size.x > 520.0 { 3 } else { 2 };
-    let gap = 10.0;
-    let cell_w = (rect.size.x - gap * (columns - 1) as f32) / columns as f32;
-    // 帧率上限栏占用舞台底部 34 px。
-    let grid_height = (rect.size.y - 34.0).max(0.0);
-    let cell_h = (grid_height - gap) * 0.5;
-    for (index, (label, value, detail)) in cards.iter().enumerate() {
-        let col = index % columns;
-        let row = index / columns;
-        let cell = Rect::new(
-            rect.origin.x + col as f32 * (cell_w + gap),
-            rect.origin.y + row as f32 * (cell_h + gap),
-            cell_w,
-            cell_h,
-        );
-        ctx.canvas
-            .rect(cell, 9.0, palette.card_bg, palette.card_border, 1.0, 0.0);
-        ctx.canvas.text(
-            label,
-            Rect::new(
-                cell.origin.x + 12.0,
-                cell.origin.y + 10.0,
-                cell.size.x - 24.0,
-                14.0,
-            ),
-            9.0,
-            palette.text_muted,
-            AlignX::Start,
-            AlignY::Top,
-        );
-        ctx.canvas.text(
-            value,
-            Rect::new(
-                cell.origin.x + 12.0,
-                cell.origin.y + 26.0,
-                cell.size.x - 24.0,
-                28.0,
-            ),
-            20.0,
-            if index == 0 {
-                palette.primary
-            } else {
-                palette.text
-            },
-            AlignX::Start,
-            AlignY::Top,
-        );
-        ctx.canvas.text(
-            detail,
-            Rect::new(
-                cell.origin.x + 12.0,
-                cell.max().y - 22.0,
-                cell.size.x - 24.0,
-                14.0,
-            ),
-            9.5,
-            palette.text_muted,
-            AlignX::Start,
-            AlignY::Center,
-        );
+    let metric = match ctx.knob(1).min(2.0) as usize {
+        1 => unbound_widgets::PerformanceChartMetric::UploadBytes,
+        2 => unbound_widgets::PerformanceChartMetric::DrawCalls,
+        _ => unbound_widgets::PerformanceChartMetric::FrameTimeMs,
+    };
+    let mut snapshot = ctx.state.perf.snapshot().clone();
+    if snapshot.history.is_empty() && !ctx.state.demo.frame_history.is_empty() {
+        snapshot.history = ctx
+            .state
+            .demo
+            .frame_history
+            .iter()
+            .map(|s| unbound_widgets::PerformanceFrameSample {
+                work_ms: s.ms,
+                interval_ms: s.ms,
+                gpu_ms: None,
+                upload_bytes: s.upload as u32,
+                draw_calls: s.draws as u32,
+                primitives: ctx.state.demo.primitive_count,
+                is_idle_wake: false,
+            })
+            .collect();
     }
+    if snapshot.frame_ms <= 0.0 {
+        snapshot.frame_ms = ctx.state.demo.frame_ms;
+        snapshot.fps = ctx.state.demo.fps;
+        snapshot.submitted_primitives = ctx.state.demo.primitive_count;
+        snapshot.visible_primitives = ctx.state.demo.primitive_count;
+        snapshot.draw_calls = ctx.state.demo.draw_calls;
+        snapshot.upload_bytes = ctx.state.demo.upload_bytes;
+        snapshot.is_idle = false;
+    }
+    snapshot.fps_limit = ctx.state.fps_limit;
+
+    // 帧率上限栏保持与只读性能监测组件解耦，占用舞台底部 34 px。
+    let panel_rect = Rect::new(
+        rect.origin.x,
+        rect.origin.y,
+        rect.size.x,
+        (rect.size.y - 38.0).max(160.0),
+    );
+    let desc = unbound_widgets::PerformanceMonitorDesc::embedded(panel_rect, snapshot)
+        .with_metric(metric)
+        .with_budget_line(ctx.knob_on(0));
+    let node = ctx.part(1);
+    let control = ctx.canvas.control_state(node, false, false);
+    let output = unbound_widgets::emit_performance_monitor_with_shaper(
+        node,
+        &desc,
+        control,
+        |text, r, size, _weight, ax, ay| {
+            let align_x = match ax {
+                unbound_text::AlignX::Left => AlignX::Start,
+                unbound_text::AlignX::Center => AlignX::Center,
+                unbound_text::AlignX::Right => AlignX::End,
+            };
+            let align_y = match ay {
+                unbound_text::AlignY::Top => AlignY::Top,
+                unbound_text::AlignY::Middle => AlignY::Center,
+                unbound_text::AlignY::Bottom => AlignY::Bottom,
+            };
+            ctx.canvas.layout_text(text, r, size, align_x, align_y).0
+        },
+    );
+    ctx.canvas.widget_output(
+        unbound_widgets::WidgetCatalogId::PerformanceMonitor,
+        node,
+        &output,
+    );
     ctx.canvas.scroll_zone(rect, 4);
     fps_limit_bar(ctx);
 }

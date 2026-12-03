@@ -765,6 +765,8 @@ pub struct GalleryState {
     /// 自定义 FPS 上限的共享编辑状态。
     pub fps_input: TextEditor,
     pub show_hud: bool,
+    /// 统一运行时性能采集器（ADR-0070），供浮层 HUD 与 Telemetry 专页共享真实快照。
+    pub perf: unbound_app::PerformanceCollector,
     pub content_scroll: f32,
     pub knobs: HashMap<u32, f32>,
     pub expanded_code: HashSet<(u8, u8)>,
@@ -828,6 +830,11 @@ impl Default for GalleryState {
             // HUD 是从顶栏打开的浮动弹出层；默认显示会在 960×600 下遮挡首屏卡片。
             //
             show_hud: false,
+            perf: {
+                let mut collector = unbound_app::PerformanceCollector::new();
+                collector.set_fps_limit(120);
+                collector
+            },
             content_scroll: 0.0,
             knobs: HashMap::new(),
             expanded_code: HashSet::new(),
@@ -1353,6 +1360,7 @@ impl GalleryState {
         } else {
             fps.max(unbound_platform::MIN_FPS_LIMIT)
         };
+        self.perf.set_fps_limit(self.fps_limit);
         self.fps_input.edit.set_text(self.fps_limit.to_string());
         self.bump();
     }
@@ -2556,6 +2564,7 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::CurveEditor
         | WidgetCatalogId::NodeGraph
         | WidgetCatalogId::Gizmo
+        | WidgetCatalogId::PerformanceMonitor
         | WidgetCatalogId::TaskHud
         | WidgetCatalogId::RefreshContainer
         | WidgetCatalogId::AnnotatedScrollBar
