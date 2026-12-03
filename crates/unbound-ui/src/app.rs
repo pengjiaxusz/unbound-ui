@@ -586,16 +586,19 @@ impl<A: UnboundApp> RunnerHost<A> {
             });
     }
 
-    fn draw_default_splash(&self, frame: &SplashFrame, canvas: &mut UiCanvas<'_>) {
-        let vp = self.ctx.viewport;
+    fn draw_default_splash(
+        ctx: &AppContext,
+        splash_cfg: &SplashConfig,
+        frame: &SplashFrame,
+        canvas: &mut UiCanvas<'_>,
+    ) {
+        let vp = ctx.viewport;
         let alpha = frame.opacity;
         if alpha <= 0.0 {
             return;
         }
 
-        if !self.ctx.backdrop_active
-            || self.splash.config().background == SplashBackground::OpaqueSurface
-        {
+        if !ctx.backdrop_active || splash_cfg.background == SplashBackground::OpaqueSurface {
             canvas.rect_alpha(vp, 0.0, Token::SURFACE, alpha);
         }
 
@@ -604,7 +607,7 @@ impl<A: UnboundApp> RunnerHost<A> {
         let center_y = vp.origin.y + (vp.size.y - icon_size) * 0.5 - 8.0;
         let icon_rect = Rect::new(
             center_x,
-            center_y.max(self.ctx.title_bar_height + 16.0),
+            center_y.max(ctx.title_bar_height + 16.0),
             icon_size,
             icon_size,
         );
@@ -615,19 +618,17 @@ impl<A: UnboundApp> RunnerHost<A> {
             canvas.rect_alpha(icon_rect, 20.0, Token::ACCENT, alpha);
         }
 
-        if let Some(subtitle) = self.splash.config().subtitle.as_deref() {
-            if !subtitle.is_empty() {
-                let sub_rect = Rect::new(
-                    vp.origin.x + 24.0,
-                    icon_rect.max().y + 18.0,
-                    (vp.size.x - 48.0).max(0.0),
-                    24.0,
-                );
-                canvas.text_elided_alpha(sub_rect, subtitle, 13.0, Token::TEXT_SECONDARY, alpha);
-            }
+        if let Some(subtitle) = splash_cfg.subtitle.as_deref().filter(|s| !s.is_empty()) {
+            let sub_rect = Rect::new(
+                vp.origin.x + 24.0,
+                icon_rect.max().y + 18.0,
+                (vp.size.x - 48.0).max(0.0),
+                24.0,
+            );
+            canvas.text_elided_alpha(sub_rect, subtitle, 13.0, Token::TEXT_SECONDARY, alpha);
         }
 
-        if self.splash.config().show_progress_ring {
+        if splash_cfg.show_progress_ring {
             // 轻量单条脉冲指示器，保持零额外纹理分配。
             let bar_w = 96.0_f32;
             let bar_h = 3.0_f32;
@@ -651,20 +652,26 @@ impl<A: UnboundApp> RunnerHost<A> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_title_bar(
-        &self,
+        ctx: &AppContext,
+        app: &A,
+        show_title_bar_icon: bool,
+        title_icon_slot: Option<u32>,
+        hovered_caption: Option<TitleBarHit>,
+        pressed_caption: Option<TitleBarHit>,
         window_maximized: bool,
         splash_showing: bool,
         canvas: &mut UiCanvas<'_>,
     ) {
         let regions = TitleBarRegions::compute_with_icon(
-            self.ctx.viewport.size.x,
-            self.ctx.title_bar_height,
-            self.show_title_bar_icon && !splash_showing,
+            ctx.viewport.size.x,
+            ctx.title_bar_height,
+            show_title_bar_icon && !splash_showing,
         );
-        let chrome = TitleBarChrome::new(self.ctx.window_focused)
-            .transparent_background(self.ctx.backdrop_active)
-            .show_bottom_divider(!self.ctx.backdrop_active && !splash_showing);
+        let chrome = TitleBarChrome::new(ctx.window_focused)
+            .transparent_background(ctx.backdrop_active)
+            .show_bottom_divider(!ctx.backdrop_active && !splash_showing);
         let chrome_out = {
             let mut text_ctx = canvas.text_ctx();
             chrome.emit_laid_out(
@@ -679,8 +686,8 @@ impl<A: UnboundApp> RunnerHost<A> {
 
         if !splash_showing {
             let mut text_x = TITLE_BAR_LEFT_PADDING;
-            if let (Some(icon_rect), Some(slot)) = (regions.icon, self.title_icon_slot) {
-                let icon_opacity = if self.ctx.window_focused { 1.0 } else { 0.65 };
+            if let (Some(icon_rect), Some(slot)) = (regions.icon, title_icon_slot) {
+                let icon_opacity = if ctx.window_focused { 1.0 } else { 0.65 };
                 canvas.image(icon_rect, slot, 3.0, icon_opacity);
                 text_x = icon_rect.max().x + TITLE_BAR_ICON_GAP;
             }
@@ -688,13 +695,13 @@ impl<A: UnboundApp> RunnerHost<A> {
             let text_right = regions.min_btn.origin.x - 12.0;
             let avail_w = (text_right - text_x).max(0.0);
             if avail_w > 16.0 {
-                let title_color = if self.ctx.window_focused {
+                let title_color = if ctx.window_focused {
                     Token::TEXT_PRIMARY
                 } else {
                     Token::TEXT_DISABLED
                 };
-                let title = self.app.title();
-                let subtitle = self.app.subtitle();
+                let title = app.title();
+                let subtitle = app.subtitle();
                 let combined = if subtitle.is_empty() {
                     title.to_owned()
                 } else {
@@ -731,8 +738,18 @@ impl<A: UnboundApp> RunnerHost<A> {
 
         for (node_id, rect, kind, hit_kind) in buttons {
             let btn =
-                WindowCaptionButton::new(kind, regions.bar.size.y).focused(self.ctx.window_focused);
-            let ctrl = self.caption_state(hit_kind);
+                WindowCaptionButton::new(kind, regions.bar.size.y).focused(ctx.window_focused);
+            let phase = if pressed_caption == Some(hit_kind) {
+                PointerPhase::Pressed
+            } else if hovered_caption == Some(hit_kind) {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            };
+            let ctrl = ControlState {
+                phase,
+                ..ControlState::default()
+            };
             let out = {
                 let mut text_ctx = canvas.text_ctx();
                 btn.emit_laid_out(node_id, rect, ctrl, &(), &mut text_ctx)
@@ -1234,14 +1251,24 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             SplashPhase::Showing => {
                 let custom = self.app.draw_splash(&self.ctx, &splash_frame, &mut canvas);
                 if !custom {
-                    self.draw_default_splash(&splash_frame, &mut canvas);
+                    Self::draw_default_splash(
+                        &self.ctx,
+                        self.splash.config(),
+                        &splash_frame,
+                        &mut canvas,
+                    );
                 }
             }
             SplashPhase::FadingOut => {
                 self.app.draw(&self.ctx, &mut canvas);
                 let custom = self.app.draw_splash(&self.ctx, &splash_frame, &mut canvas);
                 if !custom {
-                    self.draw_default_splash(&splash_frame, &mut canvas);
+                    Self::draw_default_splash(
+                        &self.ctx,
+                        self.splash.config(),
+                        &splash_frame,
+                        &mut canvas,
+                    );
                 }
             }
             SplashPhase::Done => {
@@ -1250,7 +1277,17 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         }
 
         if self.custom_title_bar {
-            self.draw_title_bar(window.is_maximized(), splash_showing, &mut canvas);
+            Self::draw_title_bar(
+                &self.ctx,
+                &self.app,
+                self.show_title_bar_icon,
+                self.title_icon_slot,
+                self.hovered_caption,
+                self.pressed_caption,
+                window.is_maximized(),
+                splash_showing,
+                &mut canvas,
+            );
         }
 
         let primitives = canvas.primitives;

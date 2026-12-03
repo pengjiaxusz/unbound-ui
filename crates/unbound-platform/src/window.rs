@@ -256,10 +256,8 @@ impl WindowIcon {
         let mut largest: Option<&WindowIconFrame> = None;
         for frame in self.frames.iter().filter(|f| f.is_valid()) {
             let side = frame.width.min(frame.height);
-            if side >= target_size {
-                if best_ge.is_none_or(|cur| side < cur.width.min(cur.height)) {
-                    best_ge = Some(frame);
-                }
+            if side >= target_size && best_ge.is_none_or(|cur| side < cur.width.min(cur.height)) {
+                best_ge = Some(frame);
             }
             if largest.is_none_or(|cur| side > cur.width.min(cur.height)) {
                 largest = Some(frame);
