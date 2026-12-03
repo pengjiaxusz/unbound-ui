@@ -285,7 +285,7 @@ impl BaselineHitSnapshot {
             0.0
         };
         let vertical_strip_rect = if vertical_tabs && v_strip_w > 0.0 {
-            let strip_y = if top_offset > 0.0 && workspace.is_split() {
+            let strip_y = if top_offset > 0.0 && matches!(workspace.root(), LayoutNode::Split(_)) {
                 window_bounds.y + top_offset
             } else {
                 window_bounds.y

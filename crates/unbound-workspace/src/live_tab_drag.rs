@@ -436,7 +436,7 @@ impl LiveTabDragSession {
 
         let (group_id, first_slot_id) = {
             let mut found = None;
-            for gid in source_entry.workspace.root().group_ids() {
+            for gid in source_entry.workspace.root().collect_group_ids() {
                 if let Some(g) = source_entry.workspace.root().find_group(gid) {
                     if g.find_color_group(color_group_id).is_some() {
                         if let Some(first) = g.color_group_slot_ids(color_group_id).first().copied() {
@@ -615,7 +615,7 @@ impl LiveTabDragSession {
             .window(window_id)
             .map(|w| {
                 if let Some(cg_id) = self.dragged_color_group {
-                    w.workspace.root().group_count() == 1
+                    w.workspace.root().collect_top_level_group_ids().len() == 1
                         && w.workspace
                             .root()
                             .find_group(group_id)
@@ -2514,9 +2514,9 @@ mod tests {
         let cg = ws
             .create_color_group(
                 g,
+                &[s2, s3],
                 "Work",
                 crate::tree::TabGroupColor::Blue,
-                &[s2, s3],
             )
             .unwrap();
 
@@ -2561,7 +2561,7 @@ mod tests {
             LiveTabDragAction::CommittedEdgeOrNestDock { .. }
         ));
         let main_ws = &session.window(WindowId::new(1)).unwrap().workspace;
-        assert!(main_ws.is_split());
+        assert!(matches!(main_ws.root(), crate::tree::LayoutNode::Split(_)));
         assert_eq!(main_ws.root().top_level_slot_count(), 3);
     }
 }
