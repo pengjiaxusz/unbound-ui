@@ -20,15 +20,16 @@ use unbound_gpu::data::{
     GpuPayload, GpuPrimitiveInstance, PassLayer, PrimType, SubElement, CLIP_NONE,
 };
 use unbound_headless::{Diagnostic, Frame, NodeKind, NodeSnapshot, SourceLoc};
-use unbound_input::{pick_stack, HitRegion};
+use unbound_input::{pick_stack, HitRegion, DEBUG_LAYER};
 use unbound_layout::LayoutStats;
 use unbound_math::color::{linear_to_srgb, Color};
 use unbound_math::{f16, Rect, Vec2};
 use unbound_theme::{ThemeLut, Token};
 use unbound_widgets::{
-    A11yNodeInfo, BoxModelMetrics, DevToolsNodeItem, DevToolsPanelLayout, DevToolsSelectedDetail,
-    DevToolsSnapshot, DevToolsState, EventTraceEntry, PerfSummary, PerformanceSnapshot,
-    SceneCollector, StyleProperty, StylePropertyGroup, ViolationEntry,
+    is_devtools_key, A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem,
+    DevToolsPanelLayout, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, EventTraceEntry,
+    PerfSummary, PerformanceSnapshot, SceneCollector, StyleProperty, StylePropertyGroup,
+    ViolationEntry,
 };
 use unbound_world::{NodeId, UiWorld};
 
@@ -117,6 +118,14 @@ pub struct Inspector {
     last_panel_layout: Option<DevToolsPanelLayout>,
     last_tree_content_height: f32,
     last_detail_content_height: f32,
+    /// Pick 模式在页面区域按下锁定节点后，吞噬配对的 `pointer_up`，防止底层按钮误触发。
+    pick_swallow_next_up: bool,
+    /// 面板热区消费 `pointer_down` 后，吞噬配对的 `pointer_up`，防止穿透到底层应用。
+    panel_swallow_next_up: bool,
+    /// 抽屉边缘拖拽缩放的起始指针位置与初始面板尺寸。
+    resize_drag_origin: Option<(Vec2, f32)>,
+    /// Elements 树区与详情区分隔条拖拽的起始指针位置与初始分割比例。
+    splitter_drag_origin: Option<(Vec2, f32)>,
 }
 
 impl Inspector {
@@ -147,6 +156,8 @@ impl Inspector {
             self.devtools.search_focused = false;
             self.devtools.resizing = false;
             self.devtools.hovered_tree_key = None;
+            self.resize_drag_origin = None;
+            self.splitter_drag_origin = None;
         }
     }
 
@@ -217,18 +228,137 @@ impl Inspector {
         1.0
     }
 
-    /// 重新拾取 `pointer` 下的节点。
+    /// 读取是否需要吞噬下一次 Pick 配对 `pointer_up`。
+    #[must_use]
+    pub const fn pick_swallow_next_up(&self) -> bool {
+        self.pick_swallow_next_up
+    }
+
+    /// 设置是否吞噬下一次 Pick 配对 `pointer_up`。
+    pub fn set_pick_swallow_next_up(&mut self, swallow: bool) {
+        self.pick_swallow_next_up = swallow;
+    }
+
+    /// 消费并重置 Pick 配对 `pointer_up` 吞噬标志。
+    pub fn take_pick_swallow_next_up(&mut self) -> bool {
+        core::mem::replace(&mut self.pick_swallow_next_up, false)
+    }
+
+    /// 读取是否需要吞噬下一次面板点击配对 `pointer_up`。
+    #[must_use]
+    pub const fn panel_swallow_next_up(&self) -> bool {
+        self.panel_swallow_next_up
+    }
+
+    /// 设置是否吞噬下一次面板点击配对 `pointer_up`。
+    pub fn set_panel_swallow_next_up(&mut self, swallow: bool) {
+        self.panel_swallow_next_up = swallow;
+    }
+
+    /// 消费并重置面板点击配对 `pointer_up` 吞噬标志。
+    pub fn take_panel_swallow_next_up(&mut self) -> bool {
+        core::mem::replace(&mut self.panel_swallow_next_up, false)
+    }
+
+    /// 返回当前抽屉边缘缩放拖拽的起点与初始面板尺寸。
+    #[must_use]
+    pub const fn resize_drag_origin(&self) -> Option<(Vec2, f32)> {
+        self.resize_drag_origin
+    }
+
+    /// 设置抽屉边缘缩放拖拽的起点与初始面板尺寸。
+    pub fn set_resize_drag_origin(&mut self, origin: Option<(Vec2, f32)>) {
+        self.resize_drag_origin = origin;
+    }
+
+    /// 返回当前树/详情分隔条拖拽的起点与初始分割比例。
+    #[must_use]
+    pub const fn splitter_drag_origin(&self) -> Option<(Vec2, f32)> {
+        self.splitter_drag_origin
+    }
+
+    /// 设置树/详情分隔条拖拽的起点与初始分割比例。
+    pub fn set_splitter_drag_origin(&mut self, origin: Option<(Vec2, f32)>) {
+        self.splitter_drag_origin = origin;
+    }
+
+    /// 判断当前是否正在拖拽树/详情分隔条。
+    #[must_use]
+    pub const fn is_dragging_splitter(&self) -> bool {
+        self.splitter_drag_origin.is_some()
+    }
+
+    /// 取消面板边缘缩放与分隔条拖拽状态。
+    pub fn cancel_drags(&mut self) {
+        self.devtools.resizing = false;
+        self.resize_drag_origin = None;
+        self.splitter_drag_origin = None;
+    }
+
+    /// 清空当前页面悬停拾取节点；若原先存在拾取目标则返回 `true`。
+    pub fn clear_pick(&mut self) -> bool {
+        self.pick.take().is_some()
+    }
+
+    /// 选中目标节点、退出 Pick 模式并自动展开其全部祖先路径，确保其在 Elements 树中立即可见。
+    pub fn select_node_and_expand(&mut self, node_key: u64, viewport: Vec2) {
+        self.devtools
+            .apply_action(DevToolsAction::SelectNode(node_key), viewport);
+        if let Some(snapshot) = self.last_snapshot.as_ref() {
+            self.devtools.expand_ancestors_of(node_key, &snapshot.nodes);
+        }
+    }
+
+    /// 根据违规列表索引跳转选中对应节点并展开其全部祖先路径；索引越界时返回 `false`。
+    pub fn jump_to_violation_and_expand(&mut self, index: usize, viewport: Vec2) -> bool {
+        let Some(node_key) = self
+            .last_snapshot
+            .as_ref()
+            .and_then(|snap| snap.violations.get(index))
+            .map(|v| v.node_key)
+        else {
+            return false;
+        };
+        self.devtools
+            .apply_action(DevToolsAction::JumpToViolation(node_key), viewport);
+        if let Some(snapshot) = self.last_snapshot.as_ref() {
+            self.devtools.expand_ancestors_of(node_key, &snapshot.nodes);
+        }
+        true
+    }
+
+    /// 重新拾取 `pointer` 下的页面节点（自动排除 `DEBUG_LAYER` 与 DevTools 自身保留键，零自拾取）。
     ///
     /// 命中栈优先，因为这与点击行为一致；当指针位于非交互间隙时，
     /// 回退取最深层包含节点，使普通容器也能查看盒模型。
     pub fn update(&mut self, world: &UiWorld, regions: &[HitRegion], pointer: Vec2) {
-        let hit = pick_stack(regions, pointer)
-            .first()
-            .map(|region| region.node);
-        let id = hit
-            .and_then(|key| world.find_key(key))
-            .or_else(|| deepest_at(world, pointer));
+        let id = pick_page_node_id(world, regions, pointer);
         self.pick = id.map(|id| describe(world, id));
+    }
+
+    /// 更新页面悬停拾取预览，仅在拾取到的节点键或节点 ID 发生变化时返回 `true`。
+    pub fn update_for_page_pick(
+        &mut self,
+        world: &UiWorld,
+        regions: &[HitRegion],
+        pointer: Vec2,
+    ) -> bool {
+        let prev = self.pick.as_ref().map(|n| (n.id, n.key));
+        self.update(world, regions, pointer);
+        let next = self.pick.as_ref().map(|n| (n.id, n.key));
+        prev != next
+    }
+
+    /// 在页面区域执行元素拾取，返回与 `DevToolsSnapshot` 对齐的稳定节点键（排除 DevTools 自身热区）。
+    #[must_use]
+    pub fn pick_page_node_key(
+        &self,
+        world: &UiWorld,
+        regions: &[HitRegion],
+        pointer: Vec2,
+    ) -> Option<u64> {
+        let id = pick_page_node_id(world, regions, pointer)?;
+        resolve_snapshot_key_for_id(world, id)
     }
 
     /// 从检查器报告更新违规列表。
@@ -1004,6 +1134,41 @@ pub fn capture_frame(world: &UiWorld, viewport: Vec2) -> Frame {
     Frame::from_nodes(Rect::new(0.0, 0.0, viewport.x, viewport.y), nodes)
 }
 
+/// 在排除 `DEBUG_LAYER` 与 DevTools 保留键热区后，按“应用热区栈优先、回退最深层世界节点”拾取页面节点。
+fn pick_page_node_id(world: &UiWorld, regions: &[HitRegion], pointer: Vec2) -> Option<NodeId> {
+    for region in pick_stack(regions, pointer) {
+        if region.layer == DEBUG_LAYER || is_devtools_key(region.node) {
+            continue;
+        }
+        if let Some(id) = world.find_key(region.node) {
+            return Some(id);
+        }
+    }
+    deepest_at(world, pointer)
+}
+
+/// 解析世界节点在与 `build_snapshot` / `capture_frame` 一致的键空间中的稳定 `u64` 键。
+fn resolve_snapshot_key_for_id(world: &UiWorld, target_id: NodeId) -> Option<u64> {
+    let raw = world.get(target_id)?.desc.key;
+    if raw != 0 {
+        return Some(raw);
+    }
+    let mut synthetic = 1u64 << 63;
+    for id in world.walk(world.root()) {
+        let raw_key = world.node(id).desc.key;
+        let resolved = if raw_key == 0 {
+            synthetic += 1;
+            synthetic
+        } else {
+            raw_key
+        };
+        if id == target_id {
+            return Some(resolved);
+        }
+    }
+    None
+}
+
 fn deepest_at(world: &UiWorld, point: Vec2) -> Option<NodeId> {
     let mut best: Option<(u16, NodeId)> = None;
     for id in world.walk(world.root()) {
@@ -1388,5 +1553,112 @@ mod tests {
             .expect("button mirrored");
         assert!(node.kind.is_interactive());
         assert_eq!(node.parent, Some(root_key));
+    }
+
+    #[test]
+    fn page_picking_filters_out_debug_layer_and_devtools_keys() {
+        let (world, _, button) = world_with_button();
+        let mut inspector = Inspector::new();
+        inspector.set_enabled(true);
+
+        // 在应用按钮上方叠加 DevTools DEBUG_LAYER 面板热区，拾取必须忽略它并命中底层按钮。
+        let regions = vec![
+            HitRegion::new(42, 1, 1, Rect::new(100.0, 100.0, 120.0, 32.0)),
+            HitRegion::new(
+                unbound_widgets::devtools_panel_key(),
+                DEBUG_LAYER,
+                65_200,
+                Rect::new(0.0, 0.0, 800.0, 600.0),
+            ),
+            HitRegion::new(
+                unbound_widgets::devtools_pick_button_key(),
+                1,
+                99_999,
+                Rect::new(100.0, 100.0, 120.0, 32.0),
+            ),
+        ];
+
+        assert!(inspector.update_for_page_pick(&world, &regions, Vec2::new(110.0, 110.0)));
+        assert!(!inspector.update_for_page_pick(&world, &regions, Vec2::new(115.0, 112.0)));
+        let picked = inspector
+            .picked()
+            .expect("button picked through devtools layer");
+        assert_eq!(picked.id, button);
+        assert_eq!(picked.key, 42);
+        assert_eq!(
+            inspector.pick_page_node_key(&world, &regions, Vec2::new(110.0, 110.0)),
+            Some(42)
+        );
+    }
+
+    #[test]
+    fn swallow_flags_and_jump_to_violation_expand_ancestors() {
+        let mut inspector = Inspector::new();
+        inspector.set_enabled(true);
+        inspector.set_pick_swallow_next_up(true);
+        inspector.set_panel_swallow_next_up(true);
+        assert!(inspector.take_pick_swallow_next_up());
+        assert!(!inspector.take_pick_swallow_next_up());
+        assert!(inspector.take_panel_swallow_next_up());
+        assert!(!inspector.take_panel_swallow_next_up());
+
+        let snapshot = DevToolsSnapshot {
+            viewport: Vec2::new(800.0, 600.0),
+            nodes: vec![
+                DevToolsNodeItem {
+                    key: 1,
+                    parent_key: None,
+                    depth: 0,
+                    has_children: true,
+                    tag: "Box".to_owned(),
+                    label: "Root".to_owned(),
+                    world_rect: Rect::new(0.0, 0.0, 800.0, 600.0),
+                    primitive_count: 1,
+                    has_violation: false,
+                    is_hidden: false,
+                    is_portal: false,
+                },
+                DevToolsNodeItem {
+                    key: 2,
+                    parent_key: Some(1),
+                    depth: 1,
+                    has_children: true,
+                    tag: "Box".to_owned(),
+                    label: "Panel".to_owned(),
+                    world_rect: Rect::new(0.0, 0.0, 400.0, 300.0),
+                    primitive_count: 1,
+                    has_violation: false,
+                    is_hidden: false,
+                    is_portal: false,
+                },
+                DevToolsNodeItem {
+                    key: 3,
+                    parent_key: Some(2),
+                    depth: 2,
+                    has_children: false,
+                    tag: "Button".to_owned(),
+                    label: "Leaf".to_owned(),
+                    world_rect: Rect::new(10.0, 10.0, 80.0, 30.0),
+                    primitive_count: 1,
+                    has_violation: true,
+                    is_hidden: false,
+                    is_portal: false,
+                },
+            ],
+            violations: vec![ViolationEntry {
+                node_key: 3,
+                rule: "clip_overflow".to_owned(),
+                message: "overflow".to_owned(),
+                rect: Rect::new(10.0, 10.0, 80.0, 30.0),
+            }],
+            ..DevToolsSnapshot::default()
+        };
+        inspector.set_last_frame_state(snapshot, DevToolsPanelLayout::default(), 100.0, 100.0);
+
+        assert!(inspector.jump_to_violation_and_expand(0, Vec2::new(800.0, 600.0)));
+        assert_eq!(inspector.devtools().selected_key, Some(3));
+        assert!(inspector.devtools().expanded_keys.contains(&1));
+        assert!(inspector.devtools().expanded_keys.contains(&2));
+        assert!(!inspector.jump_to_violation_and_expand(5, Vec2::new(800.0, 600.0)));
     }
 }
