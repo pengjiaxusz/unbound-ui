@@ -15,6 +15,7 @@ use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::primitive::{curve_stroke, glyphs, instance, outlined, surface};
+use crate::shell::{emit_shell_icon_primitives, ShellIcon};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
 use crate::title_bar::{
     TITLE_BAR_CAPTION_Z, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH,
@@ -78,6 +79,9 @@ pub const WORKSPACE_OVERFLOW_BUTTON_HEIGHT: f32 = 28.0;
 
 /// 融合态“+”新建标签按钮宽度（逻辑像素）。
 pub const WORKSPACE_ADD_BUTTON_WIDTH: f32 = 28.0;
+
+/// 水平融合标签栏左上角「标签操作与搜索」触发钮预留宽度（dp）。
+pub const WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH: f32 = 34.0;
 
 /// 标签条内按钮间距（逻辑像素）。
 pub const WORKSPACE_STRIP_BUTTON_GAP: f32 = 4.0;
@@ -517,6 +521,12 @@ pub const fn workspace_tab_close_node(group_key: u64, slot_id: u64) -> u64 {
 #[must_use]
 pub const fn workspace_tab_overflow_node(group_key: u64) -> u64 {
     group_key ^ 0x5753_4F56_0000_0033u64
+}
+
+/// 标签栏左上角「标签操作与搜索」触发按钮的确定性节点键。
+#[must_use]
+pub const fn workspace_tab_actions_node(group_key: u64) -> u64 {
+    group_key ^ 0x5753_5441_0000_0066u64
 }
 
 /// 工作区标签栏末尾 `+` 新建标签按钮的确定性节点键。
@@ -1098,6 +1108,8 @@ pub struct WorkspaceTabStripWidget {
     pub fused_style: bool,
     /// 融合态左侧预留宽度。
     pub left_reserved_width: f32,
+    /// 是否在左侧预留区渲染「标签操作与搜索」触发按钮。
+    pub show_tab_actions_button: bool,
     /// 融合态右侧窗口控制钮预留宽度（仅融合态生效）。
     pub caption_reserved_width: f32,
     /// 融合态空白拖动区归属的节点键（通常为 `TITLE_BAR_DRAG_ID`）。
@@ -1123,6 +1135,7 @@ impl WorkspaceTabStripWidget {
             allow_add: true,
             fused_style: false,
             left_reserved_width: 0.0,
+            show_tab_actions_button: false,
             caption_reserved_width: 0.0,
             drag_hit_id: None,
             z_layer: WorkspaceZLayer::WorkspacePane,
@@ -1148,6 +1161,7 @@ impl WorkspaceTabStripWidget {
             allow_add: true,
             fused_style: true,
             left_reserved_width: 0.0,
+            show_tab_actions_button: false,
             caption_reserved_width,
             drag_hit_id: Some(drag_hit_id),
             z_layer: WorkspaceZLayer::FusedTabStrip,
@@ -1779,6 +1793,49 @@ impl UiWidget for WorkspaceTabStripWidget {
                         .with_cursor(CursorKind::Pointer),
                 );
             }
+        }
+
+        // 左上角「标签操作与搜索」触发按钮（仅在预留左侧空间足够时渲染）。
+        if self.show_tab_actions_button && self.left_reserved_width >= 28.0 {
+            let btn_size = 26.0_f32;
+            let btn_rect = Rect::new(
+                rect.origin.x + 4.0,
+                rect.origin.y + (rect.size.y - btn_size) * 0.5,
+                btn_size,
+                btn_size,
+            );
+            let act_key = workspace_tab_actions_node(self.group_key);
+            let act_z = base_z.saturating_add(35);
+            let mut act_prim = outlined(
+                btn_rect,
+                4.0,
+                Token::CONTROL_FILL,
+                Token::CONTROL_STROKE,
+                1.0,
+                0.0,
+                act_z,
+            );
+            act_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(act_z, opacity);
+            out.primitives.push(act_prim);
+            emit_shell_icon_primitives(
+                ShellIcon::ChevronDown,
+                btn_rect.inflate(-5.0),
+                Token::TEXT_PRIMARY,
+                Token::CONTROL_FILL,
+                act_z.saturating_add(2),
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            if !self.interaction_blocked {
+                out.sub_hits.push(
+                    HitRegion::new(act_key, hit_layer, u32::from(act_z), btn_rect)
+                        .with_cursor(CursorKind::Pointer),
+                );
+            }
+            out.sub_a11y.push((
+                act_key,
+                A11yNode::new(Role::Button, "Tab actions".to_owned(), btn_rect),
+            ));
         }
 
         // 末尾 `+` 新建标签按钮。

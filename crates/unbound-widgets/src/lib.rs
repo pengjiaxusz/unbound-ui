@@ -33,6 +33,7 @@ pub mod search_box;
 pub mod shell;
 pub mod slot_fixture;
 pub mod surface_fill;
+pub mod tab_actions_flyout;
 pub mod tiling;
 pub mod title_bar;
 pub mod tree_search_filter;
@@ -150,16 +151,28 @@ pub use vertical_tab_strip::{
     VERTICAL_STRIP_HEADER_HEIGHT, VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH,
     VERTICAL_STRIP_RESIZE_HANDLE_WIDTH, VERTICAL_TAB_ROW_GAP, VERTICAL_TAB_ROW_HEIGHT,
 };
+pub use tab_actions_flyout::{
+    collect_recently_closed_entries, flyout_search_box_desc, tab_actions_flyout_action_node,
+    tab_actions_flyout_item_node, tab_actions_flyout_overlay_node, tab_actions_flyout_scroll_node,
+    tab_actions_flyout_search_node, CrossSpaceJumpRequest, ExternalSpaceTabEntry,
+    OpenTabFlyoutEntry, RecentlyClosedFlyoutEntry, TabActionsFlyoutGeometry,
+    TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow,
+    TabFlyoutRowKind, TAB_ACTIONS_FLYOUT_BLUR, TAB_ACTIONS_FLYOUT_MAX_HEIGHT,
+    TAB_ACTIONS_FLYOUT_PADDING, TAB_ACTIONS_FLYOUT_RADIUS, TAB_ACTIONS_FLYOUT_WIDTH,
+    TAB_ACTIONS_RESULT_ROW_HEIGHT, TAB_ACTIONS_ROW_HEIGHT, TAB_ACTIONS_SEARCH_HEIGHT,
+    TAB_ACTIONS_SECTION_HEADER_HEIGHT,
+};
 pub use workspace_chrome::{
     compute_fused_title_bar_layout, format_unnamed_nested_title,
     workspace_color_group_header_node, workspace_overflow_item_node, workspace_tab_add_node,
-    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
+    workspace_tab_actions_node, workspace_tab_card_node, workspace_tab_close_node,
+    workspace_tab_overflow_node,
     ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState,
     ColorGroupHeaderLayout, FusedTitleBarLayout, NestedFrameMetrics, WorkspaceContentOverlayScrim,
     WorkspacePaneFrameWidget, WorkspaceTabColorGroupTag, WorkspaceTabStripHit,
     WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
     DEFAULT_CHROME_COLLAPSE_DWELL_MS, DEFAULT_CHROME_COLLAPSE_FADE_MS,
-    DEFAULT_CHROME_EDGE_TRIGGER_DP, DEFAULT_CHROME_SLIDE_IN_MS, WORKSPACE_ADD_BUTTON_WIDTH,
+    DEFAULT_CHROME_EDGE_TRIGGER_DP, DEFAULT_CHROME_SLIDE_IN_MS, WORKSPACE_ADD_BUTTON_WIDTH, WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH,
     WORKSPACE_COLOR_GROUP_BAR_HEIGHT, WORKSPACE_COLOR_GROUP_HEADER_GAP,
     WORKSPACE_COLOR_GROUP_HEADER_MAX_WIDTH, WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH,
     WORKSPACE_OVERFLOW_BUTTON_HEIGHT, WORKSPACE_OVERFLOW_BUTTON_WIDTH,
