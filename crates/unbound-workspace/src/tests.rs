@@ -10,10 +10,10 @@ use std::collections::HashSet;
 use crate::{
     normalize_tree, validate_tree, AllowAllCloseHook, BatchCloseScope, BeforeCloseContext,
     CloneOutcome, CloneProvider, CloseActivationOrder, CloseDecision, CloseReason, CloseTabOutcome,
-    ContentId, DragPolicy, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, NodeId,
-    SlotId, SplitDirection, SplitNode, SplitOrientation, TabGroupNode, TabSlot, TabSlotKind,
-    WindowId, Workspace, WorkspaceCommand, WorkspaceError, WorkspaceLifecycleEvent,
-    WorkspacePolicy, WEIGHT_SUM_EPSILON,
+    ColorGroupId, ContentId, DragPolicy, EscCancelContext, EscCancelStep, LastTabPolicy,
+    LayoutNode, NodeId, SlotId, SplitDirection, SplitNode, SplitOrientation, TabColorGroup,
+    TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, WindowId, Workspace, WorkspaceCommand,
+    WorkspaceError, WorkspaceLifecycleEvent, WorkspacePolicy, WEIGHT_SUM_EPSILON,
 };
 
 /// 测试用克隆提供者：记录单例集合并单调分配新的 `ContentId`。

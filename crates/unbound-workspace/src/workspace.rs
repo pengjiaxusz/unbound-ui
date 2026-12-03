@@ -553,12 +553,17 @@ impl Workspace {
     }
 
     /// 关闭指定标签色彩组内的全部槽位（逐项经过 `BeforeCloseHook` 拦截检查）。
-    pub fn close_color_group(
+    pub fn close_color_group<H, F>(
         &mut self,
         group_id: NodeId,
         color_group_id: ColorGroupId,
-        hook: &mut dyn BeforeCloseHook,
-    ) -> Result<Vec<CloseTabOutcome>, WorkspaceError> {
+        hook: &mut H,
+        mut default_content_factory: F,
+    ) -> Result<Vec<CloseTabOutcome>, WorkspaceError>
+    where
+        H: BeforeCloseHook,
+        F: FnMut() -> ContentId,
+    {
         let slot_ids = {
             let group = self
                 .root
@@ -575,7 +580,7 @@ impl Workspace {
             if self.root.find_group(group_id).is_none() {
                 break;
             }
-            let outcome = self.close_tab(group_id, slot_id, CloseReason::BatchClose, hook)?;
+            let outcome = self.close_tab(group_id, slot_id, hook, &mut default_content_factory)?;
             outcomes.push(outcome);
         }
         Ok(outcomes)

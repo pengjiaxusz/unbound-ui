@@ -25,19 +25,21 @@ use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::primitive::{instance, surface};
 use unbound_widgets::{
     build_drag_hud_layout, compute_fused_title_bar_layout, emit_drag_feedback_hud_with_text,
-    format_unnamed_nested_title, position_drag_hud_rect, workspace_overflow_item_node,
-    workspace_tab_add_node, workspace_tab_card_node, workspace_tab_close_node,
-    workspace_tab_overflow_node, ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput,
-    ChromeCollapsePhase, ChromeCollapseState, ControlState, DragFeedbackHudSpec, DragHudTokens,
-    FusedTitleBarLayout, NestedFrameMetrics, SplitPane, TextCtx, TitleBarDesc, UiWidget,
-    WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
+    format_unnamed_nested_title, position_drag_hud_rect, workspace_color_group_header_node,
+    workspace_overflow_item_node, workspace_tab_add_node, workspace_tab_card_node,
+    workspace_tab_close_node, workspace_tab_overflow_node, ButtonDesc, ChromeCollapseConfig,
+    ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState, ControlState,
+    DragFeedbackHudSpec, DragHudTokens, FusedTitleBarLayout, NestedFrameMetrics, SplitPane,
+    TextCtx, TitleBarDesc, UiWidget, WidgetOutput, WindowCaptionButtons,
+    WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget, WorkspaceTabColorGroupTag,
     WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
     DRAG_HUD_CURSOR_OFFSET, MULTI_SPLIT_GUTTER_SIZE, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
     TITLE_BAR_HEIGHT, WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
 };
 use unbound_workspace::{
     resolve_restore_plan, BatchRestoreItemPlan, CloneOutcome, CloseTabOutcome,
-    ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ContentId, DockCandidate,
+    ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ColorGroupId, ContentId,
+    DockCandidate,
     DragSource, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, LayoutRect, LevelStep,
     NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId,
     SnapshotLayoutMetrics, SplitNode, SplitOrientation, TabGroupNode, TabSlot, TabSlotKind,
@@ -1427,6 +1429,19 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
+                // 点击标签色彩组胶囊头：切换组折叠态（允许折叠包含激活标签的组）。
+                if let Some((group_id, cg_id)) = self.resolve_color_group_header_node(*node) {
+                    if self
+                        .workspace
+                        .toggle_color_group_collapsed(group_id, cg_id)
+                        .is_ok()
+                    {
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    }
+                    outcome.handled = true;
+                    return outcome;
+                }
+
                 // 点击 `+` 新建标签按钮：调用 delegate.create_default_content()。
                 if let Some(group_id) = self.resolve_add_button_node(*node) {
                     if let Some(new_cid) = delegate.create_default_content() {
@@ -2518,6 +2533,15 @@ impl WorkspaceWindowShell {
             .iter()
             .map(|slot| {
                 let active = group.active_slot == Some(slot.id);
+                let color_group = slot
+                    .color_group_id
+                    .and_then(|cg_id| group.find_color_group(cg_id))
+                    .map(|cg| WorkspaceTabColorGroupTag {
+                        color_group_id: cg.id.raw(),
+                        title: cg.title.clone(),
+                        rgba: cg.color.rgba(false),
+                        collapsed: cg.collapsed,
+                    });
                 match &slot.kind {
                     TabSlotKind::Page(cid) => {
                         let meta = delegate.tab_meta(*cid);
@@ -2530,6 +2554,7 @@ impl WorkspaceWindowShell {
                             is_nested: false,
                             dirty: meta.dirty,
                             badge: meta.badge,
+                            color_group,
                         }
                     }
                     TabSlotKind::Nested(sub_tree) => {
@@ -2553,6 +2578,7 @@ impl WorkspaceWindowShell {
                             is_nested: true,
                             dirty: false,
                             badge: None,
+                            color_group,
                         }
                     }
                 }
@@ -2639,6 +2665,20 @@ impl WorkspaceWindowShell {
             let group_key = self.group_node_key(group_id);
             if workspace_tab_overflow_node(group_key) == node {
                 return Some(group_id);
+            }
+        }
+        None
+    }
+
+    fn resolve_color_group_header_node(&self, node: u64) -> Option<(WorkspaceNodeId, ColorGroupId)> {
+        for group_id in self.workspace.root().collect_group_ids() {
+            let group_key = self.group_node_key(group_id);
+            if let Some(group) = self.workspace.root().find_group(group_id) {
+                for cg in &group.color_groups {
+                    if workspace_color_group_header_node(group_key, cg.id.raw()) == node {
+                        return Some((group_id, cg.id));
+                    }
+                }
             }
         }
         None
