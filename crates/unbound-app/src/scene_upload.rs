@@ -7,37 +7,92 @@
 use unbound_gpu::data::PassLayer;
 use unbound_gpu::frame::BackdropRequest;
 use unbound_gpu::{Camera, SceneUpload};
+use unbound_theme::{AcrylicPreset, AcrylicRecipe, Palette, ThemeKind, Token};
 use unbound_widgets::BackdropRequest as WidgetBackdrop;
 
-/// 收集需要模糊背景的浮层请求，并换算为物理像素。
+/// 按当前主题与透明效果开关收集需要应用内亚克力的浮层请求，并换算为物理像素（ADR-0067）。
 ///
-/// 控件侧的矩形是逻辑像素；GPU 侧的背板矩形是物理像素，两者相差一个
-/// `effective_scale`。
+/// 控件侧的矩形是逻辑像素；GPU 侧的背板矩形是物理像素，两者相差一个 `effective_scale`。
+/// 当处于高对比度主题、透明效果关闭或预设为 [`AcrylicPreset::Solid`] 且未显式覆写物理参数时，
+/// 该请求会被跳过，交由前景纯色回退底板承接。
+#[must_use]
+pub fn collect_backdrops_for_theme(
+    backdrops: &[WidgetBackdrop],
+    effective_scale: f32,
+    theme: ThemeKind,
+    palette: &Palette,
+    transparency_enabled: bool,
+) -> Vec<BackdropRequest> {
+    let tint_token = palette.color(Token::ACRYLIC_TINT_TRANSIENT);
+    backdrops
+        .iter()
+        .filter_map(|b| {
+            let has_override = b.tint_color.is_some()
+                || b.luminosity_opacity.is_some()
+                || b.noise_opacity.is_some()
+                || b.saturation.is_some();
+            let recipe = AcrylicRecipe::resolve(theme, b.preset, tint_token, transparency_enabled);
+            if recipe.is_none() && !has_override {
+                // 高对比度、关闭透明效果或 Solid 预设跳过 GPU 模糊 Pass。
+                if !transparency_enabled
+                    || matches!(theme, ThemeKind::HighContrast)
+                    || matches!(b.preset, AcrylicPreset::Solid)
+                {
+                    return None;
+                }
+            }
+            let (tint_color, luminosity_opacity, noise_opacity, saturation) = match recipe {
+                Some(r) => (
+                    b.tint_color.unwrap_or(r.tint_color),
+                    b.luminosity_opacity.unwrap_or(r.luminosity_opacity),
+                    b.noise_opacity.unwrap_or(r.noise_opacity),
+                    b.saturation.unwrap_or(r.saturation),
+                ),
+                None => (
+                    b.tint_color.unwrap_or([0.0; 4]),
+                    b.luminosity_opacity.unwrap_or(0.0),
+                    b.noise_opacity.unwrap_or(0.0),
+                    b.saturation.unwrap_or(0.0),
+                ),
+            };
+            Some(BackdropRequest {
+                rect: [
+                    b.rect.origin.x * effective_scale,
+                    b.rect.origin.y * effective_scale,
+                    b.rect.size.x * effective_scale,
+                    b.rect.size.y * effective_scale,
+                ],
+                radius: b.blur * effective_scale,
+                corner_radii: [
+                    b.corner_radii[0] * effective_scale,
+                    b.corner_radii[1] * effective_scale,
+                    b.corner_radii[2] * effective_scale,
+                    b.corner_radii[3] * effective_scale,
+                ],
+                layer_key_prefix: (PassLayer::Overlay as u64) << 56,
+                split_z: b.z,
+                tint_color,
+                luminosity_opacity,
+                noise_opacity,
+                saturation,
+            })
+        })
+        .collect()
+}
+
+/// 收集需要模糊背景的浮层请求，并换算为物理像素（默认使用 Win11 深色主题与开启透明效果）。
 #[must_use]
 pub fn collect_backdrops(
     backdrops: &[WidgetBackdrop],
     effective_scale: f32,
 ) -> Vec<BackdropRequest> {
-    backdrops
-        .iter()
-        .map(|b| BackdropRequest {
-            rect: [
-                b.rect.origin.x * effective_scale,
-                b.rect.origin.y * effective_scale,
-                b.rect.size.x * effective_scale,
-                b.rect.size.y * effective_scale,
-            ],
-            radius: b.blur * effective_scale,
-            corner_radii: [
-                b.corner_radii[0] * effective_scale,
-                b.corner_radii[1] * effective_scale,
-                b.corner_radii[2] * effective_scale,
-                b.corner_radii[3] * effective_scale,
-            ],
-            layer_key_prefix: (PassLayer::Overlay as u64) << 56,
-            split_z: b.z,
-        })
-        .collect()
+    collect_backdrops_for_theme(
+        backdrops,
+        effective_scale,
+        ThemeKind::Dark,
+        &unbound_theme::win11::dark(),
+        true,
+    )
 }
 
 /// 由场景收集器构造 GPU 上传描述。
@@ -113,5 +168,24 @@ mod tests {
         assert_eq!(req.radius, 36.0);
         assert_eq!(req.corner_radii, [12.0, 12.0, 12.0, 12.0]);
         assert_eq!(req.split_z, 1100);
+        assert!(req.luminosity_opacity > 0.8);
+        assert!(req.noise_opacity > 0.0);
+    }
+
+    #[test]
+    fn collect_backdrops_for_theme_skips_in_high_contrast_or_transparency_off() {
+        let widget_req = WidgetBackdrop::acrylic(
+            9,
+            Rect::new(0.0, 0.0, 160.0, 90.0),
+            AcrylicPreset::Transient,
+        )
+        .expect("transient acrylic request");
+        let dark = unbound_theme::win11::dark();
+        assert!(collect_backdrops_for_theme(&[widget_req], 1.0, ThemeKind::HighContrast, &dark, true).is_empty());
+        assert!(collect_backdrops_for_theme(&[widget_req], 1.0, ThemeKind::Dark, &dark, false).is_empty());
+        let light = unbound_theme::win11::light();
+        let resolved = collect_backdrops_for_theme(&[widget_req], 1.0, ThemeKind::Light, &light, true);
+        assert_eq!(resolved.len(), 1);
+        assert!(resolved[0].tint_color[0] > 0.9);
     }
 }

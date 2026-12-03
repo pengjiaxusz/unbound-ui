@@ -1674,27 +1674,15 @@ impl Showcase {
             (plan.generation, plan.ranges)
         };
         self.scene_generation = generation;
-        let gpu_backdrops: Vec<unbound_gpu::frame::BackdropRequest> = report
-            .backdrops
-            .iter()
-            .map(|b| unbound_gpu::frame::BackdropRequest {
-                rect: [
-                    b.rect.origin.x * scale,
-                    b.rect.origin.y * scale,
-                    b.rect.size.x * scale,
-                    b.rect.size.y * scale,
-                ],
-                radius: b.blur * scale,
-                corner_radii: [
-                    b.corner_radii[0] * scale,
-                    b.corner_radii[1] * scale,
-                    b.corner_radii[2] * scale,
-                    b.corner_radii[3] * scale,
-                ],
-                layer_key_prefix: (PassLayer::Overlay as u64) << 56,
-                split_z: b.z,
-            })
-            .collect();
+        let active_theme = self.app.context().theme;
+        let active_palette = self.app.active_palette();
+        let gpu_backdrops = unbound_app::collect_backdrops_for_theme(
+            &report.backdrops,
+            scale,
+            active_theme,
+            &active_palette,
+            true,
+        );
         let runtime_scene = self.app.scene();
         let scene = SceneUpload {
             primitives: &runtime_scene.primitives,

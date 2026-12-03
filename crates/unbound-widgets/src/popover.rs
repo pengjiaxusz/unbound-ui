@@ -61,7 +61,7 @@ impl PopoverDesc {
             // 对齐 WinUI `OverlayCornerRadius = 8`（FlyoutPresenter 的 CornerRadius）。
             radius: 8.0,
             z: 900,
-            backdrop_blur: 0.0,
+            backdrop_blur: crate::overlay::AcrylicPreset::Transient.default_blur(),
             show_arrow: false,
         }
     }
@@ -143,12 +143,34 @@ pub fn emit_popover(
             SubElement::Shadow,
             desc.z,
         ),
-        surface(rect, desc.radius, Token::OVERLAY_BG, desc.z),
+        {
+            let mut bg = surface(
+                rect,
+                desc.radius,
+                if desc.backdrop_blur > 0.0 && !state.disabled {
+                    Token::OVERLAY_BG
+                } else {
+                    Token::ACRYLIC_FALLBACK
+                },
+                desc.z,
+            );
+            if desc.backdrop_blur > 0.0 && !state.disabled {
+                bg.z_and_opacity = unbound_gpu::GpuPrimitiveInstance::pack_z_opacity(
+                    desc.z,
+                    crate::overlay::ACRYLIC_SURFACE_GLAZE_OPACITY,
+                );
+            }
+            bg
+        },
         instance(
             rect,
             radii,
             Token::NONE,
-            Token::CARD_BORDER,
+            if desc.backdrop_blur > 0.0 && !state.disabled {
+                Token::FLYOUT_STROKE
+            } else {
+                Token::CARD_BORDER
+            },
             POPOVER_BORDER_WIDTH,
             0.0,
             PrimType::RoundedRect,

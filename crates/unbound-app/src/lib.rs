@@ -150,7 +150,7 @@ pub use persistence::{
     DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, PERSISTED_UI_STATE_SCHEMA_VERSION,
 };
 pub use router::{RouteEntry, RouterStack, TransitionDirection};
-pub use scene_upload::{collect_backdrops, scene_upload, scene_upload_with_canvas_camera};
+pub use scene_upload::{collect_backdrops, collect_backdrops_for_theme, scene_upload, scene_upload_with_canvas_camera};
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
     overflow_menu_item_key, overflow_menu_popup_key, select_option_key, select_popup_key,
@@ -3408,6 +3408,13 @@ pub enum WidgetSpec {
         /// 视口坐标系中的选框矩形。
         marquee_rect: Rect,
     },
+    /// 应用内亚克力浮层背板（绘制期读取容器精确布局矩形并提交 GPU 亚克力请求，ADR-0067）。
+    AcrylicBackdrop {
+        /// 语义材质预设。
+        preset: unbound_theme::AcrylicPreset,
+        /// 圆角半径（逻辑像素）。
+        radius: f32,
+    },
     /// 复选框控件。
     Checkbox(CheckboxDesc),
     /// 切换开关。
@@ -4680,6 +4687,7 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::ScrollScopeBegin { .. }
             | WidgetSpec::ScrollScopeEnd
             | WidgetSpec::MarqueeOverlay { .. }
+            | WidgetSpec::AcrylicBackdrop { .. }
             | WidgetSpec::TransformScopeBegin { .. }
             | WidgetSpec::TransformScopeEnd
             | WidgetSpec::OpacityScopeBegin { .. }
@@ -6520,6 +6528,37 @@ impl<'a> ViewBuilder<'a> {
         node_desc.flex_shrink = 0.0;
         node_desc = node_desc.border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0);
         self.container(key, node_desc, build)
+    }
+
+    /// 声明 Win11 应用内亚克力浮层容器（8px 圆角 + 1px `FLYOUT_STROKE` 高光描边 + 柔和海拔阴影 + 真实 GPU 亚克力背板，ADR-0067）。
+    pub fn acrylic_flyout(
+        &mut self,
+        key: u64,
+        padding: f32,
+        gap: f32,
+        preset: unbound_theme::AcrylicPreset,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let radius = unbound_widgets::ACRYLIC_OVERLAY_RADIUS;
+        let mut node_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .padding(unbound_abi::Edges::all(padding))
+            .gap(gap)
+            .radius(radius)
+            .border(u32::from(unbound_theme::Token::FLYOUT_STROKE.raw()), 1.0);
+        node_desc.flex_shrink = 0.0;
+        node_desc.shadow_blur = unbound_widgets::ACRYLIC_OVERLAY_SHADOW;
+        let effective_key = self.scoped_key(key);
+        let z_base = self.z_base;
+        let node = self.container(key, node_desc, build);
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node,
+            spec: WidgetSpec::AcrylicBackdrop { preset, radius },
+            z_base,
+        });
+        node
     }
 
     /// 声明 Win11 风格面板卡片。
@@ -10168,6 +10207,18 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 处理主题变更并同步下发至全部存活托管系统托盘实例。
+    /// 返回当前激活主题对应的调色板，用于主题感知的应用内亚克力材质解析（ADR-0067）。
+    #[must_use]
+    pub fn active_palette(&self) -> unbound_theme::Palette {
+        unbound_theme::ThemeSet::for_product_with_system_accent(
+            self.ctx.preset,
+            self.ctx.accent,
+            self.ctx.resolved_system_accent(),
+        )
+        .palette(self.ctx.theme)
+        .clone()
+    }
+
     pub fn set_theme(&mut self, kind: ThemeKind) -> DirtyFlags {
         self.ctx.theme = kind;
         self.tray_host.borrow().sync_theme(kind);
@@ -14564,6 +14615,33 @@ impl<A: Application> AppRuntime<A> {
                         accent,
                         f32::from(entry.z_base.saturating_add(745)),
                     );
+                }
+                WidgetSpec::AcrylicBackdrop { preset, radius } => {
+                    if !rect.is_empty() {
+                        if matches!(self.ctx.theme, ThemeKind::HighContrast)
+                            || matches!(preset, unbound_theme::AcrylicPreset::Solid)
+                        {
+                            let fallback = unbound_widgets::primitive::surface(
+                                rect,
+                                *radius,
+                                unbound_theme::Token::ACRYLIC_FALLBACK,
+                                entry.z_base,
+                            );
+                            self.collector.push(
+                                entry.key,
+                                unbound_widgets::WidgetOutput {
+                                    primitives: vec![fallback],
+                                    ..Default::default()
+                                },
+                            );
+                        } else if let Some(bd) =
+                            unbound_widgets::BackdropRequest::acrylic(entry.key, rect, *preset)
+                        {
+                            self.collector
+                                .backdrops
+                                .push(bd.with_corner_radius(*radius).with_z(entry.z_base));
+                        }
+                    }
                 }
                 WidgetSpec::TextInline { text, style, color } => {
                     if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
