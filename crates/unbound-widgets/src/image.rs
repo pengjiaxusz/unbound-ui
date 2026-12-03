@@ -748,6 +748,7 @@ pub fn emit_icon(node: u64, desc: &IconDesc, state: ControlState) -> WidgetOutpu
         enable_alpha: true,
         filter: ExternalTextureFilter::Bilinear,
         interactive: false,
+        placeholder_when_unresolved: true,
     };
     emit_image(node, &image, state)
 }
