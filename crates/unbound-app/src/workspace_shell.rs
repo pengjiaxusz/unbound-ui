@@ -267,7 +267,7 @@ pub struct WorkspaceShellEventOutcome {
 impl WorkspaceShellEventOutcome {
     /// 转换为 [`EventOutcome`]：若外壳已消费该事件则停止继续向标题栏冒泡。
     #[must_use]
-    pub const fn into_event_outcome(self) -> EventOutcome {
+    pub fn into_event_outcome(self) -> EventOutcome {
         if self.handled {
             EventOutcome::stopping(self.dirty)
         } else {
@@ -5583,12 +5583,12 @@ impl WorkspaceWindowShell {
             let visual_items = self.build_tab_items(group, delegate);
             for (slot, visual) in group.slots.iter().zip(visual_items.into_iter()) {
                 let cid = match slot.kind {
-                    TabSlotKind::Page(cid) => cid.get(),
-                    TabSlotKind::Nested { .. } => slot.id.get(),
+                    TabSlotKind::Page(cid) => cid.raw(),
+                    TabSlotKind::Nested { .. } => slot.id.raw(),
                 };
                 entries.push(OpenTabFlyoutEntry {
-                    group_id: gid.get(),
-                    slot_id: slot.id.get(),
+                    group_id: gid.raw(),
+                    slot_id: slot.id.raw(),
                     content_id: cid,
                     title: visual.title,
                     active: visual.active,
