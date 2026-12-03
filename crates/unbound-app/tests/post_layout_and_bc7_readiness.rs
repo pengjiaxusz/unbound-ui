@@ -66,7 +66,7 @@ impl Application for AdaptiveGridApp {
                 for i in 0..cols {
                     let card = RawNodeDesc::container()
                         .width(Dim::px(100.0))
-                        .height(Dim::px(100.0))
+                        .height(Dim::px(100.0));
                     pane.container(KEY_GRID_CARD_BASE + i as u64, card, |_| {});
                 }
             });
