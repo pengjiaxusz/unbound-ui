@@ -767,7 +767,7 @@ impl UiWidget for TabActionsFlyoutWidget {
 
     fn initial_state(&self) -> Self::State {}
 
-    fn preferred_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::ZERO
     }
 
