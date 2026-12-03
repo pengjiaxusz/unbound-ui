@@ -37,10 +37,10 @@ use unbound_gpu::data::{
 };
 use unbound_input::{
     detect_conflicts, is_forbidden_global_left_click, should_isolate_for_text_input, CommandId,
-    CommandMeta, CommandRegistry, CursorKind, EffectiveBinding, FocusCause, FocusKey, FocusManager,
-    InputChord, InputSequence, KeyChord, KeyName, Keymap, KeymapOverrides, MouseButton,
-    PointerButton, PointerEvent, Router, ShortcutConflict, ShortcutContextStack, ShortcutEngine,
-    ShortcutInputEvent, TriggerPhase, WheelDirection,
+    CommandMeta, CommandRegistry, CommandSource, CursorKind, DefaultBinding, EffectiveBinding,
+    FocusCause, FocusKey, FocusManager, InputChord, InputSequence, KeyChord, KeyName, Keymap,
+    KeymapOverrides, MouseButton, PointerButton, PointerEvent, Router, ShortcutConflict,
+    ShortcutContextStack, ShortcutEngine, ShortcutInputEvent, TriggerPhase, WheelDirection,
 };
 use unbound_layout::{LayoutEngine, LayoutStats};
 use unbound_math::{Rect, Vec2};
@@ -4011,9 +4011,21 @@ pub struct ViewBuilder<'a> {
     /// 当前帧图集淘汰时钟。
     atlas_clock: u64,
     canvas_camera_override: Option<Option<CanvasCamera2D>>,
+    /// 本帧由自绘标题栏外壳上报的 DevTools 右侧停靠顶部避让高度。
+    devtools_top_inset_hint: Option<f32>,
 }
 
 impl<'a> ViewBuilder<'a> {
+    /// 上报本帧 DevTools 右侧停靠抽屉的顶部标题栏避让高度（逻辑像素）。
+    ///
+    /// 由 `WorkspaceWindowShell` 等自绘标题栏外壳在 `view()` 期间调用；若宿主已通过
+    /// [`AppRuntime::set_devtools_top_inset`] 显式覆盖，则以显式覆盖为准。
+    pub fn set_devtools_top_inset(&mut self, inset: f32) {
+        if inset.is_finite() {
+            self.devtools_top_inset_hint = Some(inset.max(0.0));
+        }
+    }
+
     /// 获取当前激活的标准语言区域枚举。
     #[must_use]
     pub fn locale(&self) -> Locale {
@@ -8391,6 +8403,42 @@ struct AutoScrollSession {
     direction: unbound_widgets::AutoScrollDirection,
 }
 
+/// 构造 `AppRuntime` 默认命令目录，预注册 UI DevTools 与性能监测器标准命令。
+fn default_runtime_command_registry() -> CommandRegistry {
+    let mut registry = CommandRegistry::new();
+    let commands = [
+        CommandMeta::new("devtools.toggle", "Toggle UI DevTools", "Developer")
+            .with_source(CommandSource::Builtin)
+            .with_keywords(&["devtools", "inspector", "elements", "debug"])
+            .with_default_binding(DefaultBinding::press(InputChord::function(12))),
+        CommandMeta::new("devtools.pick_element", "Pick UI Element", "Developer")
+            .with_source(CommandSource::Builtin)
+            .with_keywords(&["devtools", "pick", "inspect", "element"])
+            .with_default_binding(DefaultBinding::press(
+                InputChord::character('c').with_ctrl().with_shift(),
+            )),
+        CommandMeta::new(
+            "devtools.toggle_dock",
+            "Toggle DevTools Dock Side",
+            "Developer",
+        )
+        .with_source(CommandSource::Builtin)
+        .with_keywords(&["devtools", "dock", "right", "bottom"]),
+        CommandMeta::new(
+            "perf_monitor.toggle",
+            "Toggle Performance Monitor",
+            "Developer",
+        )
+        .with_source(CommandSource::Builtin)
+        .with_keywords(&["performance", "fps", "monitor", "telemetry"])
+        .with_default_binding(DefaultBinding::press(InputChord::function(9))),
+    ];
+    for meta in commands {
+        registry.register(meta);
+    }
+    registry
+}
+
 pub struct AppRuntime<A: Application> {
     app: A,
     state: A::State,
@@ -8433,6 +8481,8 @@ pub struct AppRuntime<A: Application> {
     on_keymap_override_changed: Option<KeymapOverridesCallback>,
     last_focused: Option<u64>,
     inspector: Inspector,
+    /// 宿主通过 [`Self::set_devtools_top_inset`] 显式设置的 DevTools 顶部避让覆盖值。
+    devtools_top_inset_override: Option<f32>,
     performance: PerformanceCollector,
     debug_sanitizers: bool,
     /// 根背景清屏 alpha：0 让 DWM 后景材质透出，1 输出主题表面色。
@@ -8590,13 +8640,14 @@ impl<A: Application> AppRuntime<A> {
             async_rx,
             keymap: Keymap::new(),
             key_context: None,
-            command_registry: CommandRegistry::new(),
+            command_registry: default_runtime_command_registry(),
             keymap_overrides: KeymapOverrides::new(),
             shortcut_engine: ShortcutEngine::new(),
             shortcut_context_stack: ShortcutContextStack::new(),
             on_keymap_override_changed: None,
             last_focused: None,
             inspector: Inspector::new(),
+            devtools_top_inset_override: None,
             performance: PerformanceCollector::new(),
             debug_sanitizers: false,
             clear_alpha: 1.0,
@@ -8987,14 +9038,58 @@ impl<A: Application> AppRuntime<A> {
         &mut self.inspector
     }
 
-    /// 切换检查器覆盖层；返回新状态。
+    /// 切换检查器 / UI DevTools 面板；返回新状态。
     pub fn toggle_inspector(&mut self) -> bool {
         let enabled = self.inspector.toggle();
         // 覆盖层属于场景的一部分，因此即使没有控件变脏，下一帧也必须重建。
-        //
         self.force_rebuild = true;
         self.dirty |= DirtyFlags::PAINT;
         enabled
+    }
+
+    /// 切换 UI DevTools 面板（[`Self::toggle_inspector`] 的语义别名）。
+    pub fn toggle_devtools(&mut self) -> bool {
+        self.toggle_inspector()
+    }
+
+    /// 切换 DevTools Pick Element 拾取模式；若 DevTools 未开启则先开启并进入拾取态。
+    pub fn toggle_devtools_pick(&mut self) -> bool {
+        if !self.inspector.enabled() {
+            self.inspector.set_enabled(true);
+            self.inspector.devtools_mut().pick_mode = true;
+        } else {
+            let pick = &mut self.inspector.devtools_mut().pick_mode;
+            *pick = !*pick;
+        }
+        self.force_rebuild = true;
+        self.dirty |= DirtyFlags::PAINT;
+        self.inspector.devtools().pick_mode
+    }
+
+    /// 只读访问 UI DevTools 状态机。
+    #[must_use]
+    pub const fn devtools_state(&self) -> &unbound_widgets::DevToolsState {
+        self.inspector.devtools()
+    }
+
+    /// 可变访问 UI DevTools 状态机。
+    pub fn devtools_state_mut(&mut self) -> &mut unbound_widgets::DevToolsState {
+        &mut *self.inspector.devtools_mut()
+    }
+
+    /// 显式设置 DevTools 右侧停靠面板的顶部避让高度（逻辑像素，用于避让自绘标题栏）。
+    pub fn set_devtools_top_inset(&mut self, inset: f32) {
+        let clamped = if inset.is_finite() {
+            inset.max(0.0)
+        } else {
+            0.0
+        };
+        self.devtools_top_inset_override = Some(clamped);
+        self.inspector.devtools_mut().top_inset = clamped;
+        if self.inspector.enabled() {
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+        }
     }
 
     /// 只读访问运行时性能采集器（ADR-0071）。
@@ -10436,19 +10531,37 @@ impl<A: Application> AppRuntime<A> {
         let mut flags = DirtyFlags::NONE;
         let prev_focus = self.ctx.focused.filter(|_| self.ctx.focus_visible);
         self.sync_performance_commands_from_ctx();
-        if pressed && self.performance.handle_key(&key) {
-            self.ctx.perf_monitor_visible = self.performance.is_active();
-            if matches!(key, AppKey::F(12)) {
-                // 保持既有 F12 DevTools 检查器契约兼容。
-                self.toggle_inspector();
-            }
-            self.force_rebuild = true;
-            self.dirty |= DirtyFlags::PAINT;
+        let no_mods = !modifiers.ctrl && !modifiers.shift && !modifiers.alt && !modifiers.meta;
+        let is_devtools_toggle = (no_mods && matches!(key, AppKey::F(12)))
+            || (modifiers.ctrl
+                && modifiers.shift
+                && !modifiers.alt
+                && !modifiers.meta
+                && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'i')))
+            || (modifiers.meta
+                && modifiers.alt
+                && !modifiers.ctrl
+                && !modifiers.shift
+                && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'i')));
+        if pressed && is_devtools_toggle {
+            // F12 / Ctrl+Shift+I / Meta+Alt+I 独占切换 UI DevTools，绝不触发 PerformanceMonitor 或传递给应用。
+            self.toggle_inspector();
             return DirtyFlags::PAINT;
         }
-        if pressed && matches!(key, AppKey::F(12)) {
-            // F12 为 DevTools 开关；绝不传递至应用。
-            self.toggle_inspector();
+        let is_devtools_pick =
+            ((modifiers.ctrl && modifiers.shift && !modifiers.alt && !modifiers.meta)
+                || (modifiers.meta && modifiers.shift && !modifiers.ctrl && !modifiers.alt))
+                && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'c'));
+        if pressed && is_devtools_pick {
+            // Ctrl+Shift+C / Meta+Shift+C 打开 DevTools 并切换 Pick Element 模式。
+            self.toggle_devtools_pick();
+            return DirtyFlags::PAINT;
+        }
+        if pressed && no_mods && self.performance.handle_key(&key) {
+            // PerformanceMonitor 仅响应自身 managed_hotkey（默认 F9），与 DevTools 彻底解耦。
+            self.ctx.perf_monitor_visible = self.performance.is_active();
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
             return DirtyFlags::PAINT;
         }
         if pressed && key == AppKey::Escape && self.auto_scroll.is_some() {
@@ -11201,6 +11314,7 @@ impl<A: Application> AppRuntime<A> {
             glyph_cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             canvas_camera_override: None,
+            devtools_top_inset_hint: None,
         };
         crate::crash::record_breadcrumb(
             self.frame_count,
@@ -11214,9 +11328,13 @@ impl<A: Application> AppRuntime<A> {
         self.app.view(&self.state, &mut view);
         view.render_open_select_popups();
         let canvas_camera_override = view.canvas_camera_override;
+        let devtools_top_inset_hint = view.devtools_top_inset_hint;
         drop(view);
         if let Some(cam_opt) = canvas_camera_override {
             self.ctx.canvas_camera = cam_opt;
+        }
+        if self.devtools_top_inset_override.is_none() {
+            self.inspector.devtools_mut().top_inset = devtools_top_inset_hint.unwrap_or(0.0);
         }
         if let Some(prev_key) = prev_window_overlay_key {
             let still_active = self
@@ -11352,6 +11470,169 @@ impl<A: Application> AppRuntime<A> {
                 regions.push(sub);
             }
         }
+        // DevTools 覆盖层 + 调试检查器循环：在 `router.set_regions(regions)` 之前执行，
+        // 保证四路快照采集发生在 DevTools 自身图元/热区注入之前（零自污染），
+        // 同时将 `DEBUG_LAYER` 面板热区写入本帧命中表以阻断穿透点击。
+        let inspector_active = self.inspector.enabled() || self.debug_sanitizers;
+        if inspector_active {
+            self.inspector.tick(dt);
+            self.inspector
+                .update(&self.world, &regions, self.ctx.pointer);
+            if self.debug_sanitizers {
+                let frame = inspector::capture_frame(&self.world, self.ctx.viewport);
+                let report = unbound_headless::Harness::run(&frame);
+                self.inspector.set_diagnostics(&report.diagnostics);
+            } else {
+                self.inspector.clear_diagnostics();
+            }
+            if self.inspector.enabled() {
+                let theme_set = unbound_theme::ThemeSet::for_product_with_system_accent(
+                    self.ctx.preset,
+                    self.ctx.accent,
+                    self.ctx.resolved_system_accent(),
+                );
+                let theme_lut =
+                    unbound_theme::ThemeLut::from_palette(theme_set.palette(self.ctx.theme));
+                let snapshot = self.inspector.build_snapshot(
+                    &self.world,
+                    &self.collector.semantics,
+                    &self.collector,
+                    &theme_lut,
+                    self.performance.snapshot(),
+                    &self.last_layout_stats,
+                    self.ctx.viewport,
+                );
+                self.inspector
+                    .devtools_mut()
+                    .sync_default_roots(&snapshot.nodes);
+
+                let scale = self.ctx.effective_scale();
+                let text_engine = &mut self.text_engine;
+                let glyph_cache = &mut self.glyph_cache;
+                let mut shape_text =
+                    |text: &str,
+                     r: Rect,
+                     size: f32,
+                     weight: u16,
+                     align_x: unbound_widgets::AlignX,
+                     align_y: unbound_widgets::AlignY| {
+                        let style = TextStyle::sized(size * scale);
+                        let shaped = text_engine.shape(text, &style);
+                        let origin = Vec2::new(r.origin.x * scale, r.origin.y * scale);
+                        let mut quads =
+                            glyph_cache.quads_for(text_engine, &shaped, origin, weight, false);
+                        if (scale - 1.0).abs() > 1e-6 {
+                            for q in &mut quads {
+                                q.rect.origin.x /= scale;
+                                q.rect.origin.y /= scale;
+                                q.rect.size.x /= scale;
+                                q.rect.size.y /= scale;
+                            }
+                        }
+                        if let (Some(first), Some(last)) = (quads.first(), quads.last()) {
+                            let tw = (last.rect.max().x - first.rect.origin.x).max(0.0);
+                            let th = (last.rect.max().y - first.rect.origin.y).max(size);
+                            let dx = match align_x {
+                                unbound_widgets::AlignX::Left => 0.0,
+                                unbound_widgets::AlignX::Center => ((r.size.x - tw) * 0.5).max(0.0),
+                                unbound_widgets::AlignX::Right => (r.size.x - tw).max(0.0),
+                            };
+                            let dy = match align_y {
+                                unbound_widgets::AlignY::Top => 0.0,
+                                unbound_widgets::AlignY::Middle => ((r.size.y - th) * 0.5).max(0.0),
+                                unbound_widgets::AlignY::Bottom => (r.size.y - th).max(0.0),
+                            };
+                            for q in &mut quads {
+                                q.rect.origin.x += dx;
+                                q.rect.origin.y += dy;
+                            }
+                        }
+                        quads
+                    };
+
+                // 1. 发射画布四层盒模型与静态违规红框高亮层（Z 65_000..=65_199，零热区）。
+                let highlight_out = unbound_widgets::emit_devtools_highlight_overlay_with_shaper(
+                    &snapshot,
+                    self.inspector.devtools(),
+                    &mut shape_text,
+                );
+                let hl_payload_base = self.collector.payloads.len() as u32;
+                self.collector.payloads.extend(highlight_out.payloads);
+                for mut prim in highlight_out.primitives {
+                    if matches!(prim.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
+                        prim.extra_payload_idx =
+                            prim.extra_payload_idx.saturating_add(hl_payload_base);
+                    }
+                    self.collector.primitives.push(prim);
+                }
+
+                // 2. 发射可交互 DevTools 停靠面板（Z 65_200..=65_535，热区全部落入 DEBUG_LAYER）。
+                let panel_out = unbound_widgets::emit_devtools_panel_with_shaper(
+                    &snapshot,
+                    self.inspector.devtools(),
+                    &mut shape_text,
+                );
+                let tree_clip_idx = if panel_out.tree_clip_rect.size.x > 0.0
+                    && panel_out.tree_clip_rect.size.y > 0.0
+                {
+                    let r = panel_out.tree_clip_rect;
+                    let idx = self.collector.clips.len() as u32;
+                    self.collector.clips.push(GpuClipNode::from_aabb([
+                        r.origin.x,
+                        r.origin.y,
+                        r.max().x,
+                        r.max().y,
+                    ]));
+                    idx
+                } else {
+                    CLIP_NONE
+                };
+                let detail_clip_idx = if panel_out.detail_clip_rect.size.x > 0.0
+                    && panel_out.detail_clip_rect.size.y > 0.0
+                {
+                    let r = panel_out.detail_clip_rect;
+                    let idx = self.collector.clips.len() as u32;
+                    self.collector.clips.push(GpuClipNode::from_aabb([
+                        r.origin.x,
+                        r.origin.y,
+                        r.max().x,
+                        r.max().y,
+                    ]));
+                    idx
+                } else {
+                    CLIP_NONE
+                };
+
+                let panel_payload_base = self.collector.payloads.len() as u32;
+                self.collector.payloads.extend(panel_out.output.payloads);
+                for (idx, mut prim) in panel_out.output.primitives.into_iter().enumerate() {
+                    if matches!(prim.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
+                        prim.extra_payload_idx =
+                            prim.extra_payload_idx.saturating_add(panel_payload_base);
+                    }
+                    if panel_out.tree_primitive_range.contains(&idx) {
+                        prim.clip_idx = tree_clip_idx;
+                    } else if panel_out.detail_primitive_range.contains(&idx) {
+                        prim.clip_idx = detail_clip_idx;
+                    }
+                    self.collector.primitives.push(prim);
+                }
+                if let Some(hit) = panel_out.output.hit {
+                    regions.push(hit);
+                }
+                for sub in panel_out.output.sub_hits {
+                    regions.push(sub);
+                }
+
+                self.inspector.set_last_frame_state(
+                    snapshot,
+                    panel_out.layout,
+                    panel_out.tree_content_height,
+                    panel_out.detail_content_height,
+                );
+            }
+        }
+
         self.router.set_regions(regions);
         // 帧末命中区域更新后立即同步路由悬停态，避免 `ctx.hovered` 与 `router.hover()` 出现 1 帧相位差闪烁。
         self.sync_router_context();
@@ -11362,86 +11643,6 @@ impl<A: Application> AppRuntime<A> {
             self.focus.register_group(group);
         }
         self.sync_focus_context();
-
-        // DevTools 覆盖层 + 调试检查器循环。两者均读取本帧刚产出的 world 与命中区域，
-        // 且均追加到图元列表末尾，使调试通道最后绘制。
-        //
-        let inspector_active = self.inspector.enabled() || self.debug_sanitizers;
-        if inspector_active {
-            self.inspector.tick(dt);
-            self.inspector
-                .update(&self.world, self.router.regions(), self.ctx.pointer);
-            if self.debug_sanitizers {
-                let frame = inspector::capture_frame(&self.world, self.ctx.viewport);
-                let report = unbound_headless::Harness::run(&frame);
-                self.inspector.set_diagnostics(&report.diagnostics);
-            } else {
-                self.inspector.clear_diagnostics();
-            }
-            if self.inspector.enabled() {
-                let scene = self.inspector.emit(self.ctx.viewport);
-                self.collector.primitives.extend(scene.primitives);
-                self.collector.payloads.extend(scene.payloads);
-                let panel_w = inspector::PANEL_WIDTH.min(self.ctx.viewport.x * 0.45);
-                let panel_x = self.ctx.viewport.x - panel_w + 12.0;
-                let scale = self.ctx.effective_scale();
-                let style = TextStyle::sized(11.0 * scale);
-                for (index, line) in scene.lines.iter().enumerate().take(16) {
-                    let shaped = self.text_engine.shape(line, &style);
-                    let origin = Vec2::new(panel_x * scale, (16.0 + index as f32 * 18.0) * scale);
-                    let mut quads = self.glyph_cache.quads_for(
-                        &mut self.text_engine,
-                        &shaped,
-                        origin,
-                        400,
-                        false,
-                    );
-                    for quad in &mut quads {
-                        if (scale - 1.0).abs() > 1e-6 {
-                            quad.rect.origin.x /= scale;
-                            quad.rect.origin.y /= scale;
-                            quad.rect.size.x /= scale;
-                            quad.rect.size.y /= scale;
-                        }
-                        let payload_idx = self.collector.payloads.len() as u32;
-                        self.collector.payloads.push(GpuPayload {
-                            p0: [quad.uv[0], quad.uv[1]],
-                            p1: [quad.uv[2], quad.uv[3]],
-                            p2: [0.0, 0.0],
-                            line_width: 0.0,
-                            extra: 0,
-                            flags: 0,
-                            _reserved: [0; 3],
-                        });
-                        let prim_type = if quad.color {
-                            PrimType::GlyphColor
-                        } else {
-                            PrimType::Glyph
-                        };
-                        let glyph = GpuPrimitiveInstance {
-                            local_pos: [quad.rect.origin.x, quad.rect.origin.y],
-                            size: [quad.rect.size.x, quad.rect.size.y],
-                            clip_idx: CLIP_NONE,
-                            border_token_or_tex: quad.layer,
-                            extra_payload_idx: payload_idx,
-                            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(u16::MAX, 1.0),
-                            fill_token_or_uv: u32::from(unbound_theme::Token::TEXT_PRIMARY.raw()),
-                            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
-                                prim_type,
-                                BlendMode::Normal,
-                                SubElement::Content as u16,
-                            ) | if quad.msdf {
-                                u32::from(PrimFlags::MSDF.bits()) << 16
-                            } else {
-                                0
-                            },
-                            ..Default::default()
-                        };
-                        self.collector.primitives.push(glyph);
-                    }
-                }
-            }
-        }
 
         // 仅图元*索引指向*的表决定切片修补（slice patch）能否修复图元池。
         // 负载变更（字形、渐变）通过 `aux_changed` 单独上传，因此在文本字段中

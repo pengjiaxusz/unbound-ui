@@ -1,35 +1,48 @@
 //! DevTools 检查器及调试循环的运行时侧实现。
 //!
-//! 检查器刻意*不是*一个控件：它直接向调试通道（最高 `z` 值，最后绘制）
-//! 的场景收集器绘制，并读取运行时使用的同一份 [`UiWorld`] 与命中区域。
-//! 这使其脱离布局树，开关检查器绝不会触发重新布局。
+//! 检查器刻意*不是*应用布局树中的控件：它在帧末直接读取运行时使用的同一份
+//! [`UiWorld`]、[`Semantics`]、[`SceneCollector`] 与 [`ThemeLut`]，
+//! 生成只读 [`DevToolsSnapshot`] 并委托 `unbound-widgets::devtools` 纯函数发射器绘制
+//! 画布四层盒模型高亮层与可交互停靠面板，开关检查器绝不会触发应用重新布局或空闲自激重绘
+//! （ADR-0071）。
 //!
-//!
-//! 当开启调试检查器时，每帧还会被镜像为 [`unbound_headless::Frame`]
-//! 并运行五项检查器。违规项会表现为闪烁的错误框与面板中的文本行。
-//!
+//! 当开启无头几何体检（`debug_sanitizers`）时，每帧还会被镜像为 [`unbound_headless::Frame`]
+//! 并运行五项检查器。违规项以静态高对比双层红框与面板条目呈现。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
-use unbound_abi::NodeFlags;
+use rustc_hash::{FxHashMap, FxHashSet};
+use unbound_a11y::{Semantics, MAX_TREE_DEPTH};
+use unbound_abi::{
+    unpack_rgba8, Dim, DimUnit, Display, NodeFlags, NodeTag, RawNodeDesc, PORTAL_Z_BASE,
+};
 use unbound_gpu::data::{
     GpuPayload, GpuPrimitiveInstance, PassLayer, PrimType, SubElement, CLIP_NONE,
 };
 use unbound_headless::{Diagnostic, Frame, NodeKind, NodeSnapshot, SourceLoc};
 use unbound_input::{pick_stack, HitRegion};
+use unbound_layout::LayoutStats;
+use unbound_math::color::{linear_to_srgb, Color};
 use unbound_math::{f16, Rect, Vec2};
-use unbound_theme::Token;
+use unbound_theme::{ThemeLut, Token};
+use unbound_widgets::{
+    A11yNodeInfo, BoxModelMetrics, DevToolsNodeItem, DevToolsPanelLayout, DevToolsSelectedDetail,
+    DevToolsSnapshot, DevToolsState, EventTraceEntry, PerfSummary, PerformanceSnapshot,
+    SceneCollector, StyleProperty, StylePropertyGroup, ViolationEntry,
+};
 use unbound_world::{NodeId, UiWorld};
 
 /// 图元 `z` 范围顶部：调试通道绘制在所有内容之上。
 pub const INSPECTOR_Z: u16 = u16::MAX;
 
-/// 右侧面板宽度（逻辑像素）。
+/// 右侧面板默认旧版宽度常量（兼容既有引用，逻辑像素）。
 pub const PANEL_WIDTH: f32 = 300.0;
-/// 标题条高度。
+/// 标题条高度常量（兼容既有引用，逻辑像素）。
 pub const PANEL_HEADER: f32 = 26.0;
-/// 违规边框闪烁速度（弧度/秒）。
-const BLINK_HZ: f32 = 2.0;
+/// 事件冒泡历史保留条数上限。
+const MAX_EVENT_TRACE_HISTORY: usize = 24;
+/// 节点树单行可读标签最大字符数。
+const MAX_NODE_LABEL_CHARS: usize = 48;
 
 /// 从 world 解析出的单帧盒模型。
 #[derive(Clone, Debug, PartialEq)]
@@ -58,7 +71,7 @@ pub struct Violation {
     pub message: String,
 }
 
-/// 检查器向单帧贡献的调试覆盖层。
+/// 检查器向单帧贡献的调试覆盖层（保留旧版公开结构体契约）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InspectorScene {
     /// 始终为 [`PassLayer::Debug`]：调用方在主场景之后追加。
@@ -91,54 +104,123 @@ pub struct EventTrace {
     pub stopped_at: Option<u64>,
 }
 
-/// 检查器状态：启用标志、拾取节点、违规列表、事件追踪与闪烁相位。
+/// 检查器状态：启用标志、拾取节点、违规列表、事件追踪与 DevTools 面板交互状态。
 #[derive(Clone, Debug, Default)]
 pub struct Inspector {
     enabled: bool,
     pick: Option<InspectorNode>,
     violations: Vec<Violation>,
     last_event: Option<EventTrace>,
-    blink: f32,
+    event_history: VecDeque<EventTraceEntry>,
+    devtools: DevToolsState,
+    last_snapshot: Option<DevToolsSnapshot>,
+    last_panel_layout: Option<DevToolsPanelLayout>,
+    last_tree_content_height: f32,
+    last_detail_content_height: f32,
 }
 
 impl Inspector {
+    /// 创建默认关闭的检查器实例。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 切换开关状态；返回新状态。
+    /// 切换开关状态；返回新状态，并同步 `DevToolsState::open`。
     pub fn toggle(&mut self) -> bool {
         self.enabled = !self.enabled;
+        self.sync_devtools_open();
         self.enabled
     }
 
+    /// 显式设置开关状态，并同步 `DevToolsState::open`。
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
+        self.sync_devtools_open();
     }
 
+    /// 将 `enabled` 同步到 `DevToolsState`；关闭时清空瞬态交互状态。
+    fn sync_devtools_open(&mut self) {
+        self.devtools.open = self.enabled;
+        if !self.enabled {
+            self.devtools.pick_mode = false;
+            self.devtools.search_focused = false;
+            self.devtools.resizing = false;
+            self.devtools.hovered_tree_key = None;
+        }
+    }
+
+    /// 返回当前是否已开启检查器 / DevTools。
     #[must_use]
     pub const fn enabled(&self) -> bool {
         self.enabled
     }
 
-    /// 推进闪烁相位。
-    pub fn tick(&mut self, dt: f32) {
-        self.blink = (self.blink + dt * BLINK_HZ * core::f32::consts::TAU)
-            .rem_euclid(core::f32::consts::TAU);
+    /// 只读访问 DevTools 面板状态机。
+    #[must_use]
+    pub const fn devtools(&self) -> &DevToolsState {
+        &self.devtools
     }
 
-    /// 闪烁不透明度，范围 `0.35..=1.0`。
+    /// 可变访问 DevTools 面板状态机。
+    pub fn devtools_mut(&mut self) -> &mut DevToolsState {
+        &mut self.devtools
+    }
+
+    /// 返回最近一帧采集的 DevTools 只读快照。
     #[must_use]
-    pub fn blink_opacity(&self) -> f32 {
-        0.35 + 0.325 * (self.blink.sin() + 1.0)
+    pub fn last_snapshot(&self) -> Option<&DevToolsSnapshot> {
+        self.last_snapshot.as_ref()
+    }
+
+    /// 返回最近一帧计算的 DevTools 面板区域切分。
+    #[must_use]
+    pub const fn last_panel_layout(&self) -> Option<DevToolsPanelLayout> {
+        self.last_panel_layout
+    }
+
+    /// 返回最近一帧 Elements 树区内容总高度（逻辑像素）。
+    #[must_use]
+    pub const fn last_tree_content_height(&self) -> f32 {
+        self.last_tree_content_height
+    }
+
+    /// 返回最近一帧详情区内容总高度（逻辑像素）。
+    #[must_use]
+    pub const fn last_detail_content_height(&self) -> f32 {
+        self.last_detail_content_height
+    }
+
+    /// 缓存最近一帧发射产出的快照、面板布局与滚动内容高度，供交互阶段消费。
+    pub fn set_last_frame_state(
+        &mut self,
+        snapshot: DevToolsSnapshot,
+        layout: DevToolsPanelLayout,
+        tree_content_height: f32,
+        detail_content_height: f32,
+    ) {
+        self.last_snapshot = Some(snapshot);
+        self.last_panel_layout = Some(layout);
+        self.last_tree_content_height = tree_content_height;
+        self.last_detail_content_height = detail_content_height;
+    }
+
+    /// 帧步进钩子（保留既有签名兼容）。
+    ///
+    /// 按 ADR-0071 空闲零自激重绘红线，违规红框改为静态高对比双层描边，
+    /// 不再推进定时闪烁相位或驱动额外重绘。
+    pub fn tick(&mut self, _dt: f32) {}
+
+    /// 返回违规框静态高对比不透明度（恒为 `1.0`，满足 ADR-0071 零闪烁红线）。
+    #[must_use]
+    pub const fn blink_opacity(&self) -> f32 {
+        1.0
     }
 
     /// 重新拾取 `pointer` 下的节点。
     ///
     /// 命中栈优先，因为这与点击行为一致；当指针位于非交互间隙时，
     /// 回退取最深层包含节点，使普通容器也能查看盒模型。
-    ///
     pub fn update(&mut self, world: &UiWorld, regions: &[HitRegion], pointer: Vec2) {
         let hit = pick_stack(regions, pointer)
             .first()
@@ -171,8 +253,18 @@ impl Inspector {
         &self.violations
     }
 
-    /// 记录最近一次离散事件的冒泡轨迹。
+    /// 记录最近一次离散事件的冒泡轨迹，同时写入 DevTools 事件历史环形队列。
     pub fn record_event(&mut self, trace: EventTrace) {
+        let entry = EventTraceEntry {
+            event_kind: trace.kind.to_owned(),
+            target_key: trace.path.first().copied().unwrap_or(0),
+            path: trace.path.clone(),
+            stopped_at: trace.stopped_at,
+        };
+        self.event_history.push_front(entry);
+        while self.event_history.len() > MAX_EVENT_TRACE_HISTORY {
+            self.event_history.pop_back();
+        }
         self.last_event = Some(trace);
     }
 
@@ -182,12 +274,165 @@ impl Inspector {
         self.last_event.as_ref()
     }
 
+    /// 读取近期记录的事件冒泡历史（最新条目在前）。
+    #[must_use]
+    pub fn event_history(&self) -> &VecDeque<EventTraceEntry> {
+        &self.event_history
+    }
+
+    /// 读取最近一次指针悬停拾取到的节点。
     #[must_use]
     pub fn picked(&self) -> Option<&InspectorNode> {
         self.pick.as_ref()
     }
 
-    /// 构建本帧的检查器覆盖层。
+    /// 四路数据融合采集器：从 `UiWorld`、`Semantics`、`SceneCollector` 与 `ThemeLut`
+    /// 构造单帧只读 [`DevToolsSnapshot`]。
+    ///
+    /// 必须在应用 `view()` 完成且 `collector` 已收集应用图元与语义树之后、
+    /// 注入 DevTools 自身图元之前调用，以确保 DevTools 面板自身绝不出现在节点树与图元统计中。
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_snapshot(
+        &self,
+        world: &UiWorld,
+        semantics: &Semantics,
+        collector: &SceneCollector,
+        theme_lut: &ThemeLut,
+        perf_snapshot: &PerformanceSnapshot,
+        layout_stats: &LayoutStats,
+        viewport: Vec2,
+    ) -> DevToolsSnapshot {
+        let root = world.root();
+        let ids: Vec<NodeId> = world.walk(root).collect();
+
+        // 第一遍：与 `capture_frame` 对齐键映射规则，为无显式键的节点分配确定性高位合成键，
+        // 保证违规记录中的 `Violation::node` 与树节点键一一对应。
+        let mut keys: FxHashMap<NodeId, u64> = FxHashMap::default();
+        keys.reserve(ids.len());
+        let mut key_to_id: FxHashMap<u64, NodeId> = FxHashMap::default();
+        key_to_id.reserve(ids.len());
+        let mut synthetic = 1u64 << 63;
+        for &id in &ids {
+            let raw_key = world.node(id).desc.key;
+            let resolved = if raw_key == 0 {
+                synthetic += 1;
+                synthetic
+            } else {
+                raw_key
+            };
+            keys.insert(id, resolved);
+            key_to_id.entry(resolved).or_insert(id);
+        }
+
+        let violation_keys: FxHashSet<u64> = self.violations.iter().map(|v| v.node).collect();
+        let mut portal_ancestors: FxHashMap<NodeId, bool> = FxHashMap::default();
+        portal_ancestors.reserve(ids.len());
+
+        // 第二遍：前序遍历构造扁平节点摘要列表。
+        let mut nodes = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            let data = world.node(id);
+            let key = keys.get(&id).copied().unwrap_or(0);
+            let parent_key = if id == root {
+                None
+            } else {
+                keys.get(&data.parent).copied()
+            };
+            let has_children = world.children(id).next().is_some();
+
+            let parent_is_portal = if id == root {
+                false
+            } else {
+                portal_ancestors.get(&data.parent).copied().unwrap_or(false)
+            };
+            let is_portal = parent_is_portal
+                || matches!(data.tag(), NodeTag::Portal)
+                || data.desc.has(NodeFlags::PORTAL_ROOT)
+                || data.desc.z_index >= PORTAL_Z_BASE;
+            portal_ancestors.insert(id, is_portal);
+
+            let is_hidden = data.desc.has(NodeFlags::HIDDEN)
+                || data.desc.display_kind() == Display::None
+                || (data.world_rect.size.x <= 0.0 && data.world_rect.size.y <= 0.0);
+
+            let a11y_node = semantics.get(key);
+            let tag = resolve_node_tag(data.tag(), a11y_node);
+            let label = resolve_node_label(key, a11y_node, world.text(id));
+            let primitive_count = collector
+                .node_spans
+                .get(&key)
+                .map_or(0, |(start, end)| end.saturating_sub(*start));
+
+            nodes.push(DevToolsNodeItem {
+                key,
+                parent_key,
+                depth: data.depth,
+                has_children,
+                tag,
+                label,
+                world_rect: data.world_rect,
+                primitive_count,
+                has_violation: violation_keys.contains(&key),
+                is_hidden,
+                is_portal,
+            });
+        }
+
+        let selected_key = self
+            .devtools
+            .selected_key
+            .or_else(|| self.pick.as_ref().map(|p| p.key));
+        let selected = selected_key.and_then(|key| {
+            let id = key_to_id
+                .get(&key)
+                .copied()
+                .or_else(|| world.find_key(key))?;
+            Some(build_selected_detail(
+                world, id, key, semantics, collector, theme_lut,
+            ))
+        });
+
+        let hovered_node_key = self
+            .devtools
+            .hovered_tree_key
+            .or_else(|| self.pick.as_ref().map(|p| p.key));
+
+        let violations: Vec<ViolationEntry> = self
+            .violations
+            .iter()
+            .map(|v| ViolationEntry {
+                node_key: v.node,
+                rule: v.rule.to_owned(),
+                message: v.message.clone(),
+                rect: v.rect,
+            })
+            .collect();
+
+        let total_nodes = nodes.len();
+        let total_primitives = collector.primitives.len();
+        let perf = PerfSummary {
+            fps: perf_snapshot.fps,
+            frame_ms: perf_snapshot.frame_ms,
+            layout_us: layout_stats.total_us(),
+            node_count: total_nodes,
+            primitive_count: total_primitives,
+        };
+
+        DevToolsSnapshot {
+            viewport,
+            nodes,
+            selected,
+            hovered_node_key,
+            event_trace: self.event_history.iter().cloned().collect(),
+            violations,
+            perf,
+            total_nodes,
+            total_primitives,
+        }
+    }
+
+    /// 构建本帧的旧版检查器覆盖层（保留公开方法契约供单元测试与向后兼容使用）。
     #[must_use]
     pub fn emit(&self, viewport: Vec2) -> InspectorScene {
         let mut scene = InspectorScene {
@@ -199,7 +444,7 @@ impl Inspector {
             return scene;
         }
 
-        // 先绘制违规框，使拾取到的盒模型覆盖其上。
+        // 先绘制静态高对比违规框，使拾取到的盒模型覆盖其上。
         let opacity = self.blink_opacity();
         for violation in &self.violations {
             push_ring(
@@ -253,6 +498,383 @@ impl Inspector {
     }
 }
 
+/// 解析节点在 Elements 树中展示的英文标签名：优先使用具体无障碍角色名，否则回退至 `NodeTag`。
+fn resolve_node_tag(tag: NodeTag, a11y: Option<&unbound_a11y::A11yNode>) -> String {
+    if let Some(node) = a11y {
+        if !matches!(
+            node.role,
+            accesskit::Role::Unknown | accesskit::Role::GenericContainer
+        ) {
+            return format!("{:?}", node.role);
+        }
+    }
+    format!("{tag:?}")
+}
+
+/// 解析节点在 Elements 树中展示的可读标识：优先 A11y `label` → `world.text(id)` 截断 → `#key`。
+fn resolve_node_label(
+    key: u64,
+    a11y: Option<&unbound_a11y::A11yNode>,
+    text: Option<&str>,
+) -> String {
+    if let Some(node) = a11y {
+        let trimmed = node.label.trim();
+        if !trimmed.is_empty() {
+            return truncate_label(trimmed, MAX_NODE_LABEL_CHARS);
+        }
+    }
+    if let Some(raw_text) = text {
+        let trimmed = raw_text.trim();
+        if !trimmed.is_empty() {
+            return truncate_label(trimmed, MAX_NODE_LABEL_CHARS);
+        }
+    }
+    format!("#{key}")
+}
+
+/// 按字符数安全截断过长标签文本，避免在 UTF-8 多字节边界处发生切片越界。
+fn truncate_label(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
+/// 为当前选中节点构造完整的 [`DevToolsSelectedDetail`]。
+fn build_selected_detail(
+    world: &UiWorld,
+    id: NodeId,
+    key: u64,
+    semantics: &Semantics,
+    collector: &SceneCollector,
+    theme_lut: &ThemeLut,
+) -> DevToolsSelectedDetail {
+    let data = world.node(id);
+    let desc = &data.desc;
+    let bw = desc.border_width.max(0.0);
+    let box_model = BoxModelMetrics::from_border_rect(
+        data.world_rect,
+        [
+            desc.margin.top,
+            desc.margin.right,
+            desc.margin.bottom,
+            desc.margin.left,
+        ],
+        [bw; 4],
+        [
+            desc.padding.top,
+            desc.padding.right,
+            desc.padding.bottom,
+            desc.padding.left,
+        ],
+    );
+    let source_loc = format!(
+        "{}:{}:{}",
+        data.source.file(),
+        data.source.line(),
+        data.source.column()
+    );
+    let a11y_node = semantics.get(key);
+    let tag = resolve_node_tag(data.tag(), a11y_node);
+    let label = resolve_node_label(key, a11y_node, world.text(id));
+    let primitive_count = collector
+        .node_spans
+        .get(&key)
+        .map_or(0, |(start, end)| end.saturating_sub(*start));
+
+    let style_groups = vec![
+        build_layout_style_group(desc, data.world_rect),
+        build_appearance_style_group(desc, theme_lut),
+        build_flags_style_group(desc),
+    ];
+    let a11y = build_a11y_info(key, semantics);
+
+    DevToolsSelectedDetail {
+        key,
+        tag,
+        label,
+        source_loc,
+        box_model,
+        style_groups,
+        a11y,
+        primitive_count,
+    }
+}
+
+/// 构造 `Layout` 样式属性分组。
+fn build_layout_style_group(desc: &RawNodeDesc, rect: Rect) -> StylePropertyGroup {
+    let mut properties = vec![
+        StyleProperty {
+            name: "display".to_owned(),
+            value: format!("{:?}", desc.display_kind()),
+            swatch_rgba: None,
+        },
+        StyleProperty {
+            name: "direction".to_owned(),
+            value: format!("{:?}", desc.direction_kind()),
+            swatch_rgba: None,
+        },
+        StyleProperty {
+            name: "position".to_owned(),
+            value: format!("{:?}", desc.position_kind()),
+            swatch_rgba: None,
+        },
+        StyleProperty {
+            name: "size".to_owned(),
+            value: format!("{} x {}", format_dim(desc.width), format_dim(desc.height)),
+            swatch_rgba: None,
+        },
+        StyleProperty {
+            name: "rect".to_owned(),
+            value: format!(
+                "({:.1}, {:.1}) {:.1}x{:.1}",
+                rect.origin.x, rect.origin.y, rect.size.x, rect.size.y
+            ),
+            swatch_rgba: None,
+        },
+        StyleProperty {
+            name: "align / justify".to_owned(),
+            value: format!("{:?} / {:?}", desc.align_items_kind(), desc.justify_kind()),
+            swatch_rgba: None,
+        },
+        StyleProperty {
+            name: "flex".to_owned(),
+            value: format!(
+                "grow {:.2} / shrink {:.2}",
+                desc.flex_grow, desc.flex_shrink
+            ),
+            swatch_rgba: None,
+        },
+        StyleProperty {
+            name: "z_index".to_owned(),
+            value: desc.z_index.to_string(),
+            swatch_rgba: None,
+        },
+    ];
+    if desc.gap_row.abs() > 0.001 || desc.gap_column.abs() > 0.001 {
+        properties.push(StyleProperty {
+            name: "gap".to_owned(),
+            value: format!("{:.1}, {:.1}", desc.gap_row, desc.gap_column),
+            swatch_rgba: None,
+        });
+    }
+    StylePropertyGroup {
+        title: "Layout".to_owned(),
+        properties,
+    }
+}
+
+/// 构造 `Appearance` 样式属性分组（融合 `ThemeLut` 色值与 `Token::name()`）。
+fn build_appearance_style_group(desc: &RawNodeDesc, theme_lut: &ThemeLut) -> StylePropertyGroup {
+    let (fill_val, fill_swatch) =
+        describe_color_field(desc.fill, desc.has(NodeFlags::FILL_RGBA), theme_lut);
+    let (border_val, border_swatch) = describe_color_field(
+        desc.border_color,
+        desc.has(NodeFlags::BORDER_RGBA),
+        theme_lut,
+    );
+    let (text_val, text_swatch) = describe_color_field(desc.text_color, false, theme_lut);
+
+    let r = desc.radius;
+    let properties = vec![
+        StyleProperty {
+            name: "fill".to_owned(),
+            value: fill_val,
+            swatch_rgba: fill_swatch,
+        },
+        StyleProperty {
+            name: "border".to_owned(),
+            value: format!("{:.1}px {border_val}", desc.border_width),
+            swatch_rgba: border_swatch,
+        },
+        StyleProperty {
+            name: "text_color".to_owned(),
+            value: text_val,
+            swatch_rgba: text_swatch,
+        },
+        StyleProperty {
+            name: "radius".to_owned(),
+            value: format!("[{:.1}, {:.1}, {:.1}, {:.1}]", r[0], r[1], r[2], r[3]),
+            swatch_rgba: None,
+        },
+        StyleProperty {
+            name: "opacity".to_owned(),
+            value: format!("{:.2}", desc.opacity),
+            swatch_rgba: None,
+        },
+        StyleProperty {
+            name: "font_size".to_owned(),
+            value: format!("{:.1}px", desc.font_size),
+            swatch_rgba: None,
+        },
+    ];
+    StylePropertyGroup {
+        title: "Appearance".to_owned(),
+        properties,
+    }
+}
+
+/// 构造 `Flags` 样式属性分组，列出所有置位的 `NodeFlags`。
+fn build_flags_style_group(desc: &RawNodeDesc) -> StylePropertyGroup {
+    const NAMED_FLAGS: [(NodeFlags, &str); 17] = [
+        (NodeFlags::CLIP, "CLIP"),
+        (NodeFlags::SCROLL_X, "SCROLL_X"),
+        (NodeFlags::SCROLL_Y, "SCROLL_Y"),
+        (NodeFlags::INTERACTIVE, "INTERACTIVE"),
+        (NodeFlags::FOCUSABLE, "FOCUSABLE"),
+        (NodeFlags::HIDDEN, "HIDDEN"),
+        (NodeFlags::TEXT_ELLIPSIS, "TEXT_ELLIPSIS"),
+        (NodeFlags::WRAP, "WRAP"),
+        (NodeFlags::ANIMATED, "ANIMATED"),
+        (NodeFlags::SUBPIXEL, "SUBPIXEL"),
+        (NodeFlags::RELAYOUT_BOUNDARY, "RELAYOUT_BOUNDARY"),
+        (NodeFlags::MEASURE_TEXT, "MEASURE_TEXT"),
+        (NodeFlags::DRAG_HANDLE, "DRAG_HANDLE"),
+        (NodeFlags::VIRTUALIZED, "VIRTUALIZED"),
+        (NodeFlags::PORTAL_ROOT, "PORTAL_ROOT"),
+        (NodeFlags::FILL_RGBA, "FILL_RGBA"),
+        (NodeFlags::BORDER_RGBA, "BORDER_RGBA"),
+    ];
+
+    let active: Vec<&str> = NAMED_FLAGS
+        .iter()
+        .filter(|(flag, _)| desc.has(*flag))
+        .map(|(_, name)| *name)
+        .collect();
+    let value = if active.is_empty() {
+        "none".to_owned()
+    } else {
+        active.join(" | ")
+    };
+
+    StylePropertyGroup {
+        title: "Flags".to_owned(),
+        properties: vec![StyleProperty {
+            name: "flags".to_owned(),
+            value,
+            swatch_rgba: None,
+        }],
+    }
+}
+
+/// 直接从 `unbound-a11y::Semantics` 投影无障碍节点信息（严守零第二套语义树，ADR-0047）。
+fn build_a11y_info(key: u64, semantics: &Semantics) -> Option<A11yNodeInfo> {
+    let node = semantics.get(key)?;
+    let mut states = Vec::new();
+    if semantics.focus() == key {
+        states.push("focused".to_owned());
+    }
+    if node.focusable {
+        states.push("focusable".to_owned());
+    }
+    if node.selected {
+        states.push("selected".to_owned());
+    }
+    if node.disabled {
+        states.push("disabled".to_owned());
+    }
+    if node.read_only {
+        states.push("read_only".to_owned());
+    }
+    if let Some(expanded) = node.expanded {
+        states.push(if expanded { "expanded" } else { "collapsed" }.to_owned());
+    }
+    if let Some(live) = node.live {
+        states.push(format!("live:{live:?}"));
+    }
+
+    let actions: Vec<String> = node.actions.iter().map(|a| format!("{a:?}")).collect();
+    let semantic_path = build_semantic_path(key, semantics);
+
+    Some(A11yNodeInfo {
+        role: format!("{:?}", node.role),
+        label: node.label.clone(),
+        value: node.value.clone(),
+        description: node.description.clone(),
+        bounds: node.bounds,
+        states,
+        actions,
+        semantic_path,
+    })
+}
+
+/// 沿 `Semantics::parent_of` 向上回溯构建语义路径（带环保护）。
+fn build_semantic_path(key: u64, semantics: &Semantics) -> String {
+    let mut segments = Vec::new();
+    let mut seen = FxHashSet::default();
+    let mut current = Some(key);
+    let mut guard = 0usize;
+    while let Some(id) = current {
+        if guard >= MAX_TREE_DEPTH || !seen.insert(id) {
+            break;
+        }
+        guard += 1;
+        if let Some(node) = semantics.get(id) {
+            segments.push(format!("{:?}", node.role));
+        } else {
+            segments.push(format!("#{id}"));
+        }
+        current = semantics.parent_of(id);
+    }
+    segments.reverse();
+    segments.join(" > ")
+}
+
+/// 格式化 `Dim` 维度值。
+fn format_dim(dim: Dim) -> String {
+    match dim.kind() {
+        DimUnit::Auto => "auto".to_owned(),
+        DimUnit::Px => format!("{:.1}px", dim.value),
+        DimUnit::Percent => format!("{:.1}%", dim.value),
+        DimUnit::Fr => format!("{:.2}fr", dim.value),
+    }
+}
+
+/// 解析颜色字段（支持直接 sRGB RGBA8 与 `Token` 主题令牌查表）。
+fn describe_color_field(
+    raw: u32,
+    is_rgba: bool,
+    theme_lut: &ThemeLut,
+) -> (String, Option<[u8; 4]>) {
+    if is_rgba {
+        let rgba = unpack_rgba8(raw);
+        return (format_rgba_hex(rgba), Some(rgba));
+    }
+    if raw == 0 {
+        return ("none".to_owned(), None);
+    }
+    let token = Token::new(raw as u16);
+    let rgba = linear_color_to_srgb8(theme_lut.color(token));
+    let hex = format_rgba_hex(rgba);
+    let label = match token.name() {
+        Some(name) => format!("Token::{name} ({hex})"),
+        None => format!("Token({}) ({hex})", token.raw()),
+    };
+    (label, Some(rgba))
+}
+
+/// 将线性光 `Color` 转换为 8 位 sRGB RGBA 数组。
+fn linear_color_to_srgb8(color: Color) -> [u8; 4] {
+    let to_u8 = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
+    [
+        to_u8(linear_to_srgb(color.r)),
+        to_u8(linear_to_srgb(color.g)),
+        to_u8(linear_to_srgb(color.b)),
+        to_u8(color.a),
+    ]
+}
+
+/// 将 RGBA8 格式化为 `#RRGGBBAA` 大写十六进制字符串。
+fn format_rgba_hex(rgba: [u8; 4]) -> String {
+    format!(
+        "#{:02X}{:02X}{:02X}{:02X}",
+        rgba[0], rgba[1], rgba[2], rgba[3]
+    )
+}
+
 /// 从 world 解析单个节点的盒模型。
 #[must_use]
 pub fn describe(world: &UiWorld, id: NodeId) -> InspectorNode {
@@ -289,7 +911,6 @@ pub fn describe(world: &UiWorld, id: NodeId) -> InspectorNode {
 ///
 /// ID 直接采用语义键，使诊断中的 `node` 无需侧表即可直接映射回控件。
 /// 零键会被分配一个私有高位 ID：0 是检查器的“无节点”哨兵。
-///
 #[must_use]
 pub fn capture_frame(world: &UiWorld, viewport: Vec2) -> Frame {
     let root = world.root();
@@ -311,7 +932,6 @@ pub fn capture_frame(world: &UiWorld, viewport: Vec2) -> Frame {
     }
 
     // 第二遍：构建快照。`walk` 为前序遍历，因此父节点路径在子节点请求前必然就绪。
-    //
     let mut paths: HashMap<NodeId, String> = HashMap::with_capacity(ids.len());
     let mut scrollable_ancestors: HashMap<NodeId, bool> = HashMap::with_capacity(ids.len());
     let mut nodes = Vec::with_capacity(ids.len());
@@ -340,8 +960,8 @@ pub fn capture_frame(world: &UiWorld, viewport: Vec2) -> Frame {
             || data.desc.has(NodeFlags::SCROLL_Y);
         scrollable_ancestors.insert(id, is_scrollable);
 
-        let is_portal = matches!(data.tag(), unbound_abi::NodeTag::Portal)
-            || data.desc.has(NodeFlags::PORTAL_ROOT);
+        let is_portal =
+            matches!(data.tag(), NodeTag::Portal) || data.desc.has(NodeFlags::PORTAL_ROOT);
 
         let kind = if world.text(id).is_some() {
             NodeKind::Text {
@@ -518,7 +1138,6 @@ fn push_panel(out: &mut Vec<GpuPrimitiveInstance>, viewport: Vec2, lines: &[Stri
         1.0,
     ));
     // 每行一条色带，使面板在视觉上直观反映报告，即便字体绘制由 host 负责。
-    //
     let row = 18.0;
     for (index, _) in lines.iter().enumerate().take(16) {
         let y = PANEL_HEADER + 8.0 + index as f32 * row;
@@ -542,10 +1161,13 @@ fn push_panel(out: &mut Vec<GpuPrimitiveInstance>, viewport: Vec2, lines: &[Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use accesskit::Role;
     use core::panic::Location;
     use rustc_hash::FxHashMap;
+    use unbound_a11y::A11yNode;
     use unbound_abi::{Edges, RawNodeDesc};
     use unbound_math::Rect;
+    use unbound_theme::{ThemeKind, ThemeSet};
 
     fn loc() -> &'static Location<'static> {
         Location::caller()
@@ -561,9 +1183,10 @@ mod tests {
             let mut desc = RawNodeDesc::container()
                 .size(120.0, 32.0)
                 .padding(Edges::all(8.0))
-                .border(0u32, 1.0)
+                .border(u32::from(Token::OUTLINE.raw()), 1.0)
                 .margin(Edges::all(4.0))
                 .key(42);
+            desc.fill = u32::from(Token::PRIMARY.raw());
             desc.flags |= NodeFlags::INTERACTIVE.bits();
             world.insert(root, desc, loc())
         };
@@ -614,7 +1237,7 @@ mod tests {
     }
 
     #[test]
-    fn diagnostics_become_blinking_error_boxes() {
+    fn diagnostics_render_static_high_contrast_error_boxes() {
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
         inspector.set_diagnostics(&[Diagnostic {
@@ -628,11 +1251,126 @@ mod tests {
         }]);
         let before = inspector.blink_opacity();
         inspector.tick(0.1);
-        assert_ne!(before, inspector.blink_opacity());
+        assert_eq!(before, 1.0);
+        assert_eq!(inspector.blink_opacity(), 1.0);
 
         let scene = inspector.emit(Vec2::new(800.0, 600.0));
         assert_eq!(scene.violations.len(), 1);
         assert!(scene.lines.iter().any(|line| line.contains("NoNaNOrInf")));
+    }
+
+    #[test]
+    fn toggle_and_set_enabled_sync_devtools_state_and_clear_transients() {
+        let mut inspector = Inspector::new();
+        assert!(!inspector.enabled());
+        assert!(!inspector.devtools().open);
+
+        assert!(inspector.toggle());
+        assert!(inspector.devtools().open);
+        inspector.devtools_mut().pick_mode = true;
+        inspector.devtools_mut().search_focused = true;
+        inspector.devtools_mut().resizing = true;
+        inspector.devtools_mut().hovered_tree_key = Some(42);
+
+        inspector.set_enabled(false);
+        assert!(!inspector.enabled());
+        assert!(!inspector.devtools().open);
+        assert!(!inspector.devtools().pick_mode);
+        assert!(!inspector.devtools().search_focused);
+        assert!(!inspector.devtools().resizing);
+        assert_eq!(inspector.devtools().hovered_tree_key, None);
+    }
+
+    #[test]
+    fn build_snapshot_fuses_world_a11y_scene_and_theme_data() {
+        let (world, _, _) = world_with_button();
+        let mut collector = SceneCollector::new(1);
+        collector.reset(1);
+        collector.node_spans.insert(42, (2, 7));
+        collector.upsert_semantic(
+            42,
+            A11yNode::new(
+                Role::Button,
+                "Save Changes",
+                Rect::new(100.0, 100.0, 120.0, 32.0),
+            )
+            .clickable(),
+        );
+        collector.rebuild_semantic_hierarchy(&world);
+
+        let theme_set = ThemeSet::default_set();
+        let theme_lut = ThemeLut::from_palette(theme_set.palette(ThemeKind::Dark));
+        let perf = PerformanceSnapshot {
+            fps: 60.0,
+            frame_ms: 4.5,
+            ..PerformanceSnapshot::default()
+        };
+        let layout_stats = LayoutStats {
+            nodes_visited: 2,
+            boundaries_solved: 1,
+            taffy_us: 120,
+            sync_us: 30,
+        };
+
+        let mut inspector = Inspector::new();
+        inspector.set_enabled(true);
+        inspector.devtools_mut().selected_key = Some(42);
+        inspector.record_event(EventTrace {
+            kind: "Click",
+            path: vec![42, 1],
+            stopped_at: Some(42),
+        });
+
+        let snapshot = inspector.build_snapshot(
+            &world,
+            &collector.semantics,
+            &collector,
+            &theme_lut,
+            &perf,
+            &layout_stats,
+            Vec2::new(800.0, 600.0),
+        );
+
+        assert_eq!(snapshot.total_nodes, 2);
+        assert_eq!(snapshot.perf.layout_us, 150);
+        assert_eq!(snapshot.event_trace.len(), 1);
+        assert_eq!(snapshot.event_trace[0].target_key, 42);
+
+        let btn = snapshot
+            .nodes
+            .iter()
+            .find(|n| n.key == 42)
+            .expect("button in snapshot");
+        assert_eq!(btn.tag, "Button");
+        assert_eq!(btn.label, "Save Changes");
+        assert_eq!(btn.primitive_count, 5);
+        assert_eq!(btn.parent_key, Some(1));
+
+        let detail = snapshot.selected.expect("selected button detail");
+        assert_eq!(detail.key, 42);
+        assert_eq!(detail.primitive_count, 5);
+        assert!(detail.source_loc.contains(':'));
+        assert_eq!(detail.box_model.padding, [8.0, 8.0, 8.0, 8.0]);
+        assert_eq!(detail.box_model.margin, [4.0, 4.0, 4.0, 4.0]);
+
+        let appearance = detail
+            .style_groups
+            .iter()
+            .find(|g| g.title == "Appearance")
+            .expect("Appearance group");
+        let fill_prop = appearance
+            .properties
+            .iter()
+            .find(|p| p.name == "fill")
+            .expect("fill property");
+        assert!(fill_prop.value.starts_with("Token::PRIMARY"));
+        assert!(fill_prop.swatch_rgba.is_some());
+
+        let a11y = detail.a11y.expect("A11y projection");
+        assert_eq!(a11y.role, "Button");
+        assert_eq!(a11y.label, "Save Changes");
+        assert!(a11y.semantic_path.contains("Button"));
+        assert!(a11y.actions.iter().any(|a| a == "Click"));
     }
 
     #[test]

@@ -3009,6 +3009,8 @@ impl WorkspaceWindowShell {
         } else {
             1.0
         };
+        // 将当前自绘标题栏有效高度同步至 DevTools 右侧抽屉顶部避让，保护右上角窗口控制按钮。
+        ui.set_devtools_top_inset(effective_bar_h);
 
         // 根外壳容器：强制 `min_size = 0 + CLIP`。
         let mut shell_desc = RawNodeDesc::container()
