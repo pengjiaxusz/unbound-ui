@@ -152,6 +152,7 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::RangeSelector
         | WidgetCatalogId::RadialGauge
         | WidgetCatalogId::ImageCropper
+        | WidgetCatalogId::PerformanceMonitor
         | WidgetCatalogId::TaskHud => KNOBS_NUMERIC,
 
         WidgetCatalogId::Table
@@ -509,6 +510,7 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::ShortcutBar => "view.add(ui_key!(\"scb\"), ShortcutBarDesc::new(rect, entries));",
         WidgetCatalogId::ShortcutManager => "emit_shortcut_manager(node, &desc, &mgr, &reg, &ov, ctrl, text_ctx);",
         WidgetCatalogId::NavigationView => "view.add(ui_key!(\"nav\"), NavigationViewDesc::new(rect, menu_items));",
+        WidgetCatalogId::PerformanceMonitor => "view.performance_monitor(ui_key!(\"perf\"), PerformanceMonitorDesc::embedded(rect, snapshot));",
         WidgetCatalogId::TaskHud => "view.add(ui_key!(\"hud\"), TaskHudDesc::new(rect, tasks));",
         WidgetCatalogId::RichEditBox => "view.add(ui_key!(\"reb\"), RichEditBoxDesc::new(rect, \"Document\"));",
         WidgetCatalogId::GridView => "view.add(ui_key!(\"gv\"), GridViewDesc::new(rect, 3, 2).selected(0));",
@@ -975,6 +977,7 @@ define_showcase_components! {
     SchemaForm => "Schema form", "Declarative schema-driven inspector form with dirty tracking and conditional fields.", 280.0,
     ShortcutBar => "Shortcut bar", "Contextual keycap shortcut hint bar with conflict detection.", 220.0,
     ShortcutManager => "Shortcut manager", "Full-featured keyboard, mouse, wheel, and sequence shortcut manager.", 340.0,
+    PerformanceMonitor => "Performance monitor", "Standalone live FPS, frame timing, CPU/GPU breakdown and render watermark monitor.", 300.0,
     TaskHud => "Task HUD", "Background task progress stack with cancellation affordances.", 260.0,
     NavigationView => "NavigationView", "Full-height navigation panel with grouped sections, active and hovered rows, badges and a pinned footer.", 420.0,
     RichEditBox => "Rich edit box", "WinUI 3 native rich text editor area.", 320.0,
@@ -1198,6 +1201,7 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::Table => "虚拟数据表 (Table)",
         WidgetCatalogId::TabView => "选项卡视图 (TabView)",
         WidgetCatalogId::TagInput => "标签输入框 (Tag Input)",
+        WidgetCatalogId::PerformanceMonitor => "性能监测器 (Performance Monitor)",
         WidgetCatalogId::TaskHud => "任务进度坞 (Task HUD)",
         WidgetCatalogId::TerminalView => "终端日志视图 (Terminal View)",
         WidgetCatalogId::TextBoxMultiline => "多行文本框 (TextBox)",
@@ -1464,6 +1468,9 @@ pub const fn component_description_localized(
         WidgetCatalogId::ShortcutManager => {
             "支持键鼠滚轮录制、7 种触发时机、多步序列与冲突仲裁的管理面板。"
         }
+        WidgetCatalogId::PerformanceMonitor => {
+            "支持紧凑胶囊、亚克力浮层与嵌入式面板的实时帧率与 GPU/CPU 性能监测组件。"
+        }
         WidgetCatalogId::TaskHud => "带取消操作入口的后台任务进度堆栈浮窗。",
         WidgetCatalogId::NavigationView => {
             "全高导航面板：包含分组标题、选中/悬停行、徽章与固定页脚。"
@@ -1692,6 +1699,9 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::Table => "基础数据表 虚拟行 table",
         WidgetCatalogId::TabView => "选项卡视图 标签页 tab view",
         WidgetCatalogId::TagInput => "标签输入框 多标签编辑 tag input",
+        WidgetCatalogId::PerformanceMonitor => {
+            "性能监测 帧率 遥测 浮窗 performance monitor fps hud"
+        }
         WidgetCatalogId::TaskHud => "后台任务浮窗 烘焙进度栈 task hud",
         WidgetCatalogId::TerminalView => "终端控制台 日志视图 terminal view",
         WidgetCatalogId::TextBoxMultiline => "多行文本框 文本编辑 text box multiline",

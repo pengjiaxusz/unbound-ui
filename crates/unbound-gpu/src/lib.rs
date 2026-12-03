@@ -76,7 +76,9 @@ pub use device::{
     DeviceExtensionResolution, Gpu, GpuConfig, GpuError, GpuFeatures, GpuInitDiagnostics,
     InstanceExtensionResolution, MemoryKind, TestGpuMode, Timeline,
 };
-pub use frame::{Camera, FrameStats, ManagedExternalTextureDesc, Renderer, SceneUpload};
+pub use frame::{
+    Camera, FrameStats, GpuMemoryWatermark, ManagedExternalTextureDesc, Renderer, SceneUpload,
+};
 pub use pool::{PersistentPool, PoolHandle, PoolStats, ScatterPatch};
 pub use quarantine::{EpochQuarantine, QuarantinedBlock};
 pub use ring::TransientRing;
@@ -84,7 +86,7 @@ pub use sdf::SdfPipeline;
 pub use sort::SortKey;
 pub use surface::{Surface, Swapchain};
 pub use swapchain::{is_supported, PresentConfig, PresentMode, ResizeBehaviour};
-pub use timing::{FrameTiming, TimestampScope};
+pub use timing::{FrameTiming, TimestampRing, TimestampScope, TimestampSlotTracker};
 pub use tlsf::{AllocError, Tlsf, TlsfStats, MIN_BLOCK};
 
 pub use inspector::{

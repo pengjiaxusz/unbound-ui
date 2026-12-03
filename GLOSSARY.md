@@ -872,3 +872,13 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 **关闭按钮语义色（Caption Close Token）**：
 `unbound-theme` 中专为窗口右上角关闭按钮悬停/按压定义的独立语义令牌（`Token::CAPTION_CLOSE_HOVER`、`Token::CAPTION_CLOSE_PRESSED`、`Token::ON_CAPTION_CLOSE`），确保在深色与浅色主题下均维持 Win11 规范红底（`#C42B1C`/`#B22A1A`）与纯白前景叉号，避免复用常规 `Token::ERROR` 导致暗色模式下误呈粉红。
 *避免使用*：用 `Token::ERROR` 代替关闭按钮背景色
+
+## 性能监测
+
+**性能监测器（PerformanceMonitor）**：
+面向所有下游应用的独立实时性能观测组件，支持紧凑浮层 HUD（可折叠展开）与嵌入式详情面板两种承载形态，仅消费只读性能快照而不反向依赖应用运行时。
+*避免使用*：PerfHud、Stats HUD、离线 KPI
+
+**性能快照（PerformanceSnapshot）**：
+运行时每帧自动汇总并暴露给界面的只读性能数据结构，包含帧节奏（FPS、帧耗时及滑动窗口历史）、CPU/GPU 分阶段耗时、渲染与场景计数以及下游可选注册的自定义指标。
+*避免使用*：手写 EMA 散字段、合成假曲线

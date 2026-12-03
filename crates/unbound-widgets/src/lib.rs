@@ -252,6 +252,7 @@ define_widget_catalog! {
         number_input,
         overlay,
         pagination,
+        performance_monitor,
         password_box,
         pin_input,
         pipeline_view,
@@ -517,6 +518,7 @@ define_widget_catalog! {
         Table => table,
         TabView => tabs,
         TagInput => tag_input,
+        PerformanceMonitor => performance_monitor,
         TaskHud => task_hud,
         TerminalView => terminal_view,
         TextBoxMultiline => text_area,
@@ -868,6 +870,15 @@ pub use media_transport_controls::{
     TimeDisplayMode, MEDIA_DEFAULT_FPS, MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS,
     MEDIA_PREVIEW_GAP, MEDIA_PROGRESS_THUMB_DIAMETER, MEDIA_PROGRESS_TRACK_ACTIVE_HEIGHT,
     MEDIA_PROGRESS_TRACK_HEIGHT, MEDIA_TRANSPORT_COMPACT_HEIGHT, MEDIA_TRANSPORT_FULL_HEIGHT,
+};
+pub use performance_monitor::{
+    emit_performance_monitor, emit_performance_monitor_with_shaper, format_bytes_compact,
+    metric_button_key, place_performance_monitor, status_token, toggle_button_key, CpuStageTiming,
+    CustomMetric, GpuStageTiming, PerformanceChartMetric, PerformanceFrameSample,
+    PerformanceMonitorCorner, PerformanceMonitorDesc, PerformanceMonitorMode,
+    PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks, COMPACT_HUD_SIZE,
+    DEFAULT_PERF_BUDGET_MS, DEFAULT_PERF_HISTORY_CAP, DEFAULT_PERF_MARGIN, EXPANDED_PANEL_MIN_SIZE,
+    STANDARD_HUD_SIZE,
 };
 pub use pipeline_view::{
     emit_pipeline_view, PipelineStageItem, PipelineStageStatus, PipelineSubStep, PipelineViewDesc,

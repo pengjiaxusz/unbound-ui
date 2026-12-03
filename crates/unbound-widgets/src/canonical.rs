@@ -535,7 +535,7 @@ pub const BASELINE_COUNT: usize = 110;
 pub const COMMUNITY_COUNT: usize = 72;
 
 /// Unbound 自有独有控件总数。
-pub const EXCLUSIVE_COUNT: usize = 46;
+pub const EXCLUSIVE_COUNT: usize = 47;
 
 /// 具备 WinUI 3 / 社区 8.x 原生真机参考配方覆盖的控件总数（Baseline 70 + Community 20）。
 pub const REFERENCE_BACKED_COUNT: usize = 139;
@@ -550,7 +550,7 @@ pub const INTERNAL_PRIMITIVE_COUNT: usize = 5;
 pub const HOST_OR_HARDWARE_DEPENDENT_COUNT: usize = 8;
 
 /// Unbound 自有独有控件的 Parity 边界总数（与 `EXCLUSIVE_COUNT` 一致）。
-pub const EXCLUSIVE_NATIVE_COUNT: usize = 46;
+pub const EXCLUSIVE_NATIVE_COUNT: usize = 47;
 
 impl WidgetCatalogId {
     /// 返回该控件所属的功能分类（编译期穷举，禁止通配符）。
@@ -737,6 +737,7 @@ impl WidgetCatalogId {
             | Self::InfoBadge
             | Self::Skeleton
             | Self::RadialGauge
+            | Self::PerformanceMonitor
             | Self::TaskHud
             | Self::PersonPicture
             | Self::AvatarGroup
@@ -931,6 +932,7 @@ impl WidgetCatalogId {
             | Self::StatusBar
             | Self::Stepper
             | Self::TagInput
+            | Self::PerformanceMonitor
             | Self::TaskHud
             | Self::TextBox
             | Self::ToggleButton
@@ -1182,6 +1184,7 @@ impl WidgetCatalogId {
             | Self::PropertyGrid
             | Self::PipelineView
             | Self::QueryBuilder
+            | Self::PerformanceMonitor
             | Self::TaskHud
             | Self::TreeTable
             | Self::Timeline
@@ -1426,6 +1429,7 @@ impl WidgetCatalogId {
             | Self::PropertyGrid
             | Self::PipelineView
             | Self::QueryBuilder
+            | Self::PerformanceMonitor
             | Self::TaskHud
             | Self::TreeTable
             | Self::Timeline
@@ -1695,6 +1699,7 @@ impl WidgetCatalogId {
             Self::ShortcutManager => "ShortcutManager",
             Self::StatusBar => "StatusBar",
             Self::Stepper => "Stepper",
+            Self::PerformanceMonitor => "PerformanceMonitor",
             Self::TaskHud => "TaskHud",
             Self::TerminalView => "TerminalView",
             Self::Timeline => "Timeline",
@@ -2133,7 +2138,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 228);
+        assert_eq!(WidgetCatalogId::COUNT, 229);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,

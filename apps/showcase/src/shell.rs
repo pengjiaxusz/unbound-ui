@@ -7105,90 +7105,66 @@ fn draw_hud(canvas: &mut Canvas<'_>, state: &GalleryState, layout: &ShellLayout,
     let Some(rect) = hud_rect(layout) else {
         return;
     };
-    let palette = *canvas.palette;
-    // 将遥测浮窗停靠在右下角：右上角区域归页面标题及其 crate 胶囊所有，
-    // 放在那里的 HUD 在任何窗口尺寸下都会遮挡它们。
-    //
-    canvas.rect(rect, 10.0, palette.hud_bg, palette.card_border, 1.0, 18.0);
-    canvas.text(
-        state.t("hud.title"),
-        Rect::new(
-            rect.origin.x + 12.0,
-            rect.origin.y + 8.0,
-            rect.size.x - 24.0,
-            14.0,
-        ),
-        9.5,
-        palette.hud_text,
-        AlignX::Start,
-        AlignY::Top,
-    );
-    let stats = &state.demo;
-    let prims = canvas.scene.primitives.len();
-    let glyphs = canvas.glyph_count();
-    let rows = [
-        (state.t("hud.frame"), format!("{:.2} ms", stats.frame_ms)),
-        (state.t("hud.fps"), format!("{:.0}", stats.fps)),
-        (state.t("hud.prims"), format!("{prims}")),
-        (state.t("hud.glyphs"), format!("{glyphs}")),
-        (state.t("hud.cards"), format!("{cards}")),
-        (
-            state.t("hud.limit"),
-            if state.fps_limit == 0 {
-                state.t("hud.uncapped").to_string()
-            } else {
-                format!("{} fps", state.fps_limit)
-            },
-        ),
-    ];
-    for (index, (label, value)) in rows.iter().enumerate() {
-        let y = rect.origin.y + 26.0 + index as f32 * 15.0;
-        canvas.text(
-            label,
-            Rect::new(rect.origin.x + 12.0, y, 70.0, 14.0),
-            9.5,
-            palette.hud_text,
-            AlignX::Start,
-            AlignY::Center,
-        );
-        canvas.text(
-            value,
-            Rect::new(rect.max().x - 100.0, y, 88.0, 14.0),
-            9.5,
-            palette.hud_text,
-            AlignX::End,
-            AlignY::Center,
-        );
+    let mut snapshot = state.perf.snapshot().clone();
+    // 若尚无真实 GPU 提交帧（例如无头单帧截图），回填当前场景图元与字形计数。
+    if snapshot.submitted_primitives == 0 {
+        snapshot.submitted_primitives = canvas.scene.primitives.len() as u32;
+        snapshot.visible_primitives = snapshot.submitted_primitives;
     }
-    // 迷你折线图（Sparkline）。
-    let chart = Rect::new(
-        rect.origin.x + 12.0,
-        rect.max().y - 26.0,
-        rect.size.x - 24.0,
-        16.0,
-    );
-    for index in 0..28 {
-        let phase = index as f32 / 28.0;
-        let value = 0.35 + (phase * 15.0 + stats.elapsed * 3.0).sin() * 0.22;
-        let height = chart.size.y * value.clamp(0.08, 0.95);
-        canvas.rect(
-            Rect::new(
-                chart.origin.x + phase * chart.size.x,
-                chart.max().y - height,
-                3.0,
-                height,
-            ),
-            1.0,
-            if index > 24 {
-                palette.warning
-            } else {
-                palette.primary
-            },
-            0,
-            0.0,
-            0.0,
-        );
+    if snapshot.glyph_count == 0 {
+        snapshot.glyph_count = canvas.glyph_count() as u32;
     }
+    snapshot.fps_limit = state.fps_limit;
+    snapshot
+        .custom_metrics
+        .push(unbound_widgets::CustomMetric::new(
+            "Cards",
+            cards.to_string(),
+        ));
+
+    let mode = state.perf.monitor_state.mode;
+    let desc = unbound_widgets::PerformanceMonitorDesc::floating(
+        layout.content,
+        unbound_widgets::PerformanceMonitorCorner::BottomRight,
+        mode,
+        snapshot,
+    )
+    .with_metric(state.perf.monitor_state.metric)
+    .with_acrylic(if state.theme.is_dark() {
+        unbound_widgets::AcrylicPreset::Transient
+    } else {
+        unbound_widgets::AcrylicPreset::Pane
+    });
+    let mut desc = desc;
+    // 在极窄视口下保持与既有布局安全矩形一致。
+    if mode == unbound_widgets::PerformanceMonitorMode::Standard && rect.size.x < desc.rect.size.x {
+        desc.rect = rect;
+    }
+    let node = target::id(Target::Hud);
+    let control = canvas.control_state(node, false, false);
+    let output = unbound_widgets::emit_performance_monitor_with_shaper(
+        node,
+        &desc,
+        control,
+        |text, r, size, _weight, ax, ay| {
+            let align_x = match ax {
+                unbound_widgets::AlignX::Left => AlignX::Start,
+                unbound_widgets::AlignX::Center => AlignX::Center,
+                unbound_widgets::AlignX::Right => AlignX::End,
+            };
+            let align_y = match ay {
+                unbound_widgets::AlignY::Top => AlignY::Top,
+                unbound_widgets::AlignY::Middle => AlignY::Center,
+                unbound_widgets::AlignY::Bottom => AlignY::Bottom,
+            };
+            canvas.layout_text(text, r, size, align_x, align_y).0
+        },
+    );
+    canvas.widget_output(
+        unbound_widgets::WidgetCatalogId::PerformanceMonitor,
+        node,
+        &output,
+    );
 }
 
 fn emit_showcase_search_box(

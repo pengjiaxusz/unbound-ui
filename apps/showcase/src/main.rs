@@ -1575,18 +1575,10 @@ impl Showcase {
         // 在借用渲染器前推进时间并重建场景：应用与 GPU 对象互不相交，
         // 但辅助方法会借用整个 `self`。
         //
+        let frame_work_started = Instant::now();
         let raw_dt = now.saturating_duration_since(self.last_frame).as_secs_f32();
         let dt = raw_dt.min(0.1);
         self.last_frame = now;
-        if dt > 0.0 {
-            // 指数移动平均：单次卡顿不得让 HUD 在 40 与 120 之间剧烈跳动。
-            //
-            let instant_fps = 1.0 / dt;
-            let alpha = 0.15;
-            let demo = &mut self.shell_mut().state.demo;
-            demo.fps += (instant_fps - demo.fps) * alpha;
-            demo.frame_ms += (dt * 1000.0 - demo.frame_ms) * alpha;
-        }
         // 当同一渲染器上存在第二个窗口时，每个窗口都会按自身视口重建并全量上传场景：
         // 共享实例池一次只能保存一个修补基准。
         //
@@ -1623,6 +1615,8 @@ impl Showcase {
         //
         let plan = upload_plan(self.scene_generation, &report.diff, self.frame_dropped);
 
+        let perf_active = self.shell().state.show_hud
+            || self.shell().state.active_page == showcase::pages::PageId::Telemetry;
         let scale = self.effective_scale();
         let Some(renderer) = &mut self.renderer else {
             return Flow::Continue;
@@ -1701,6 +1695,9 @@ impl Showcase {
             canvas_camera: None,
             canvas_primitive_count: 0,
         };
+        // 按需联动 GPU 时间戳开关：仅当浮层 HUD 开启或处于 Telemetry 页时录制查询。
+        let _ = renderer.set_timing_enabled(perf_active);
+        let gpu_submit_started = Instant::now();
         if let Err(error) = renderer.render_into_swapchain(&scene, &image, width, height) {
             eprintln!("render failed: {error}");
             self.frame_dropped = true;
@@ -1709,6 +1706,39 @@ impl Showcase {
         // 场景已到达缓冲池：diff 基准与 GPU 再次同步，后续若再丢帧将从干净起点开始。
         //
         self.frame_dropped = false;
+        let work_ms = frame_work_started.elapsed().as_secs_f32() * 1000.0;
+        let render_ms = gpu_submit_started.elapsed().as_secs_f32() * 1000.0;
+        let gpu_stats = renderer.last_stats();
+        let (visible_primitives, retired_draw_calls) = renderer.retired_draw_stats();
+        let gpu_timing = renderer.last_retired_gpu_timing();
+        let gpu_watermark = renderer.memory_watermark();
+        let incremental_upload = !dirty_ranges.is_empty();
+        let now_ms = self.app.context().time * 1000.0;
+        {
+            let st = &mut self.app.application_mut().shell_mut().state;
+            st.perf.record_frame(unbound_app::FrameTelemetryInput {
+                now_ms,
+                work_ms,
+                cpu: unbound_app::CpuStageTiming {
+                    render_ms,
+                    ..unbound_app::CpuStageTiming::default()
+                },
+                gpu_timing,
+                gpu_stats,
+                visible_primitives,
+                retired_draw_calls,
+                glyph_count: 0,
+                incremental_upload,
+                gpu_watermark,
+                glyph_atlas_bytes: 0,
+            });
+            let snap = st.perf.snapshot();
+            st.demo.fps = snap.fps;
+            st.demo.frame_ms = snap.frame_ms;
+            st.demo.draw_calls = snap.draw_calls;
+            st.demo.upload_bytes = snap.upload_bytes;
+            st.demo.primitive_count = snap.submitted_primitives;
+        }
         // 渲染完成信号量属于*当前* swapchain 图像，
         // 因此呈现引擎绝不会等待另一张图像仍持有的信号量。
         //

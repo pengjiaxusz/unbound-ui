@@ -3136,8 +3136,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
 
                         // 根背景清屏 alpha 由外观账本统一派生：原生后景要 0 让 DWM 材质
                         // 透出，自绘与纯色路径要 1。它只影响清屏色，不重配交换链。
+                        // 按需同步 GPU 时间戳采集开关：监测关闭时零 GPU query 开销（ADR-0071）。
+                        let _ = renderer
+                            .set_timing_enabled(self.runtime.is_performance_monitor_active());
                         let clear_alpha = self.appearance.applied_clear_alpha();
                         renderer.set_clear_alpha(clear_alpha);
+                        let render_started = Instant::now();
                         if let Err(ref err) =
                             renderer.render_into_swapchain(&scene, &image, actual_w, actual_h)
                         {
@@ -3154,6 +3158,32 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             eprintln!("[unbound-app] render failed: {err:?}");
                         } else {
                             self.frame_dropped = false;
+                            let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
+                            let gpu_stats = renderer.last_stats();
+                            let (visible_primitives, retired_draw_calls) =
+                                renderer.retired_draw_stats();
+                            let gpu_timing = renderer.last_retired_gpu_timing();
+                            let gpu_watermark = renderer.memory_watermark();
+                            let incremental_upload =
+                                !matches!(report.diff, crate::SceneDiff::Whole);
+                            let now_ms = self.runtime.context().time * 1000.0;
+                            self.runtime
+                                .record_frame_telemetry(crate::FrameTelemetryInput {
+                                    now_ms,
+                                    work_ms: render_ms,
+                                    cpu: crate::CpuStageTiming {
+                                        render_ms,
+                                        ..crate::CpuStageTiming::default()
+                                    },
+                                    gpu_timing,
+                                    gpu_stats,
+                                    visible_primitives,
+                                    retired_draw_calls,
+                                    glyph_count: 0,
+                                    incremental_upload,
+                                    gpu_watermark,
+                                    glyph_atlas_bytes: 0,
+                                });
                         }
 
                         match swapchain.present_outcome(

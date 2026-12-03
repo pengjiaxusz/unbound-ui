@@ -466,6 +466,23 @@ impl FrameStats {
     }
 }
 
+/// 渲染器持久缓冲池与 TLSF 分配器水位快照，供实时性能监测展示。
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct GpuMemoryWatermark {
+    /// 持久场景池当前活跃字节数。
+    pub pool_live_bytes: u32,
+    /// 持久场景池总容量（字节）。
+    pub pool_capacity_bytes: u32,
+    /// 持久场景池活跃槽位数。
+    pub pool_live_slots: u32,
+    /// TLSF 分配器已分配字节数。
+    pub tlsf_allocated_bytes: u32,
+    /// TLSF 分配器总容量（字节）。
+    pub tlsf_capacity_bytes: u32,
+    /// TLSF 空闲碎片率（`0.0..=1.0`）。
+    pub tlsf_fragmentation: f32,
+}
+
 /// 离屏池单个槽位持有的驱动图像资源。
 struct BlurTexture {
     desc: unbound_graph::TextureDesc,
@@ -1388,8 +1405,13 @@ pub struct Renderer {
     lut_generation: u64,
     /// 各在飞帧槽位已刷入的 LUT 代次，用于跳过静态帧的重复刷写。
     lut_slot_generations: Vec<u64>,
-    /// 启用计时时的 GPU 时间戳作用域。
-    timing: Option<crate::timing::TimestampScope>,
+    /// 启用按需计时时的多槽位 GPU 时间戳查询环（ADR-0071）。
+    timing: Option<crate::timing::TimestampRing>,
+    /// 当前正在录制的在飞帧槽位下标。
+    current_frame_slot: usize,
+    /// 最近一次退役槽位零阻塞读回的 GPU 可见图元数与间接绘制调用数。
+    retired_visible: u32,
+    retired_draw_calls: u32,
 
     prim_handle: PoolHandle,
     transform_handle: PoolHandle,
@@ -1824,6 +1846,9 @@ impl Renderer {
             lut_generation: 0,
             lut_slot_generations: vec![0; lut_slot_count],
             timing: None,
+            current_frame_slot: 0,
+            retired_visible: 0,
+            retired_draw_calls: 0,
             prim_handle,
             transform_handle,
             clip_handle,
@@ -2143,8 +2168,21 @@ impl Renderer {
         let frame_count = self.frames.len() as u32;
         let frame_slot = (self.frame_index % u64::from(frame_count)) as usize;
         let cmd = self.frames[frame_slot].command_buffer;
+        self.current_frame_slot = frame_slot;
         // 复用命令缓冲区前，上次使用该槽位的帧必须已退役。
         self.wait_for_previous_frame()?;
+        // 本槽位前序帧已退役，零阻塞读回其 GPU 计数器与按需时间戳。
+        if self.frame_index >= u64::from(frame_count) {
+            let counters_offset = self.frame_slices.counters_offset(frame_slot);
+            if let Some(ptr) = self.counters.host_ptr(counters_offset) {
+                let counters = unsafe { core::slice::from_raw_parts(ptr.cast::<u32>(), 4) };
+                self.retired_visible = counters[2];
+                self.retired_draw_calls = counters[1];
+            }
+            if let Some(ring) = &mut self.timing {
+                let _ = ring.try_read_retired(&self.gpu, frame_slot);
+            }
+        }
         // 围栏等待完成后，至少 `frames_in_flight` 帧前解绑的托管外部纹理已不再被 GPU 引用。
         let completed_generation = self.frame_index.saturating_add(1);
         self.reclaim_deferred_external_textures(completed_generation);
@@ -2191,21 +2229,11 @@ impl Renderer {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
         }
-        // 首个时间戳标记整帧在 GPU 上的起始时刻。
-        if let Some(scope) = &self.timing {
-            if self.gpu.features.host_query_reset {
-                // SAFETY: 查询池未被使用：此前使用它的帧已退役。
-                scope.reset(&self.gpu)?;
-            } else {
-                // 不支持宿主重置特性时，须在命令缓冲区内录制重置以保证早于后续时间戳写入。
-                // SAFETY: 刚开启的自有命令缓冲区。
-                unsafe {
-                    scope.reset_in_command_buffer(&self.gpu, cmd);
-                }
-            }
-            // SAFETY: 属于本渲染器的命令缓冲区。
+        // 首个时间戳标记整帧在 GPU 上的起始时刻（仅在按需监测开启时录制）。
+        if let Some(ring) = &mut self.timing {
+            // SAFETY: 刚开启的自有命令缓冲区，且当前槽位前序帧已退役。
             unsafe {
-                scope.write_at(&self.gpu, cmd, 0, vk::PipelineStageFlags::TOP_OF_PIPE);
+                ring.begin_slot(&self.gpu, cmd, frame_slot)?;
             }
         }
         // `record_frame` 内部的阶段标记负责闭合时间戳区间。
@@ -4771,17 +4799,82 @@ impl Renderer {
         result
     }
 
+    /// 按需启停实时非阻塞 GPU 时间戳采集（ADR-0071）。
+    ///
+    /// 返回当前实际是否处于激活状态；当设备不支持时间戳（`timestamp_period <= 0`）时
+    /// 优雅降级并返回 `Ok(false)`。
+    ///
+    /// # Errors
+    /// 首次分配查询池失败时返回 [`GpuError::Vulkan`]。
+    pub fn set_timing_enabled(&mut self, enabled: bool) -> Result<bool, GpuError> {
+        if !enabled {
+            if let Some(ring) = &mut self.timing {
+                ring.set_enabled(false);
+            }
+            return Ok(false);
+        }
+        if self.gpu.properties.limits.timestamp_period <= 0.0 {
+            return Ok(false);
+        }
+        if self.timing.is_none() {
+            let ring =
+                crate::timing::TimestampRing::new(&self.gpu, self.frames.len(), STAGE_MARKS)?;
+            self.timing = Some(ring);
+        }
+        if let Some(ring) = &mut self.timing {
+            ring.set_enabled(true);
+            return Ok(ring.is_enabled());
+        }
+        Ok(false)
+    }
+
+    /// 当前是否已启用按需 GPU 时间戳采集。
+    #[must_use]
+    pub fn timing_enabled(&self) -> bool {
+        self.timing
+            .as_ref()
+            .is_some_and(crate::timing::TimestampRing::is_enabled)
+    }
+
+    /// 获取最近一次已退役槽位零阻塞读回的 GPU 阶段耗时；未启用或首轮未退役时返回 `None`。
+    #[must_use]
+    pub fn last_retired_gpu_timing(&self) -> Option<crate::timing::FrameTiming> {
+        self.timing
+            .as_ref()
+            .and_then(crate::timing::TimestampRing::last_timing)
+    }
+
+    /// 获取最近一次已退役槽位零阻塞读回的 `(visible_primitives, draw_calls)`。
+    #[must_use]
+    pub const fn retired_draw_stats(&self) -> (u32, u32) {
+        (self.retired_visible, self.retired_draw_calls)
+    }
+
+    /// 获取当前持久化缓冲池与 TLSF 分配器的实时内存水位快照。
+    #[must_use]
+    pub fn memory_watermark(&mut self) -> GpuMemoryWatermark {
+        let pool = self.pool.stats();
+        let tlsf = self.pool.tlsf_stats();
+        GpuMemoryWatermark {
+            pool_live_bytes: pool.live_bytes,
+            pool_capacity_bytes: pool.capacity_bytes,
+            pool_live_slots: pool.live_slots,
+            tlsf_allocated_bytes: tlsf.allocated,
+            tlsf_capacity_bytes: tlsf.capacity,
+            tlsf_fragmentation: tlsf.fragmentation(),
+        }
+    }
+
     pub fn enable_timing(&mut self) -> Result<(), GpuError> {
-        let scope = crate::timing::TimestampScope::new(&self.gpu, STAGE_MARKS)?;
-        self.timing = Some(scope);
+        let _ = self.set_timing_enabled(true)?;
         Ok(())
     }
 
     /// 向命令缓冲区写入阶段时间戳标记。
     fn mark(&self, cmd: vk::CommandBuffer, index: u32, stage: vk::PipelineStageFlags) {
-        if let Some(scope) = &self.timing {
+        if let Some(ring) = &self.timing {
             // SAFETY: 属于本渲染器的命令缓冲区。
-            unsafe { scope.write_at(&self.gpu, cmd, index, stage) };
+            unsafe { ring.write_at(&self.gpu, cmd, self.current_frame_slot, index, stage) };
         }
     }
 
@@ -4790,21 +4883,21 @@ impl Renderer {
     /// # Errors
     /// 无法读取时间戳时返回 [`GpuError::Vulkan`]。
     pub fn read_gpu_ms(&mut self) -> Result<Option<f32>, GpuError> {
-        if self.timing.is_none() {
+        if !self.timing_enabled() || self.frame_index == 0 {
             return Ok(None);
         }
+        let frame_count = self.frames.len() as u32;
+        let frame_slot = ((self.frame_index - 1) % u64::from(frame_count)) as usize;
         {
-            let frame_count = self.frames.len() as u32;
-            let frame_slot = ((self.frame_index - 1) % u64::from(frame_count)) as usize;
             let fence = self.frames[frame_slot].in_flight;
             // SAFETY: 等待自有围栏不会死锁。
             unsafe {
                 self.gpu.device.wait_for_fences(&[fence], true, u64::MAX)?;
             }
         }
-        let scope = self.timing.as_mut().expect("the scope exists");
-        scope.read(&self.gpu)?;
-        Ok(scope.elapsed_ms(0, 1))
+        let ring = self.timing.as_mut().expect("the timing ring exists");
+        ring.read_slot_blocking(&self.gpu, frame_slot)?;
+        Ok(ring.last_elapsed_ms(0, 1))
     }
 
     /// 获取上一帧按阶段拆分的 GPU 耗时。会等待帧退役，勿在渲染循环热路径调用。
@@ -4812,12 +4905,12 @@ impl Renderer {
     /// # Errors
     /// 无法读取时间戳时返回 [`GpuError::Vulkan`]。
     pub fn read_frame_timing(&mut self) -> Result<Option<crate::timing::FrameTiming>, GpuError> {
-        if self.timing.is_none() {
+        if !self.timing_enabled() || self.frame_index == 0 {
             return Ok(None);
         }
+        let frame_count = self.frames.len() as u32;
+        let frame_slot = ((self.frame_index - 1) % u64::from(frame_count)) as usize;
         {
-            let frame_count = self.frames.len() as u32;
-            let frame_slot = ((self.frame_index - 1) % u64::from(frame_count)) as usize;
             let fence = self.frames[frame_slot].in_flight;
             // SAFETY: 等待自有围栏不会死锁。
             unsafe {
@@ -4826,9 +4919,9 @@ impl Renderer {
         }
         // 帧已退役，计数器亦已最终落盘。
         self.refresh_counters();
-        let scope = self.timing.as_mut().expect("the scope exists");
-        scope.read(&self.gpu)?;
-        Ok(Some(scope.frame_timing()))
+        let ring = self.timing.as_mut().expect("the timing ring exists");
+        let timing = ring.read_slot_blocking(&self.gpu, frame_slot)?;
+        Ok(Some(timing))
     }
 
     /// 上一帧的统计信息（须在帧退役并调用 [`Self::read_frame_timing`] 或 [`Self::read_pixels`] 后读取）。

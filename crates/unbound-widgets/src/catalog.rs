@@ -40,21 +40,21 @@ use crate::{
     GradientEditorState, GraphNodeDesc, GraphWire, HoverCardDesc, IconDesc, ImageAssetResolver,
     ImageDesc, LoadingOverlayDesc, MenuBarDesc, MenuBarItem, MenuBarState, MenuBarTokens, MenuDesc,
     MenuItem, MenuState, MinimapDesc, MinimapItem, MinimapState, ModalDesc, NaiveDate,
-    NinePatchDesc, NodeGraphState, NumberInputDesc, NumberInputState, PinSpec, PipelineStageItem,
-    PipelineViewDesc, PivotDesc, PointerPhase, PopoverDesc, Presence, ProgressDesc, ProgressState,
-    PropertyDesc, PropertyGridDesc, PropertyGridState, PropertySection, PropertyValue,
-    QueryBuilderDesc, QueryCombinator, QueryRule, RadioDesc, RadioGroupDesc, RadioTokens,
-    ResolvedImage, RichTextDesc, RulerDesc, RulerState, SchemaFieldKind, SchemaFieldSpec,
-    SchemaFormDesc, SchemaFormState, SchemaValue, ScrollState, ScrollViewDesc, SegmentedDesc,
-    SegmentedTokens, SelectDesc, SelectState, SelectionMode, Severity, ShortcutBarDesc,
-    ShortcutEntry, ShortcutManagerDesc, ShortcutManagerState, SkeletonDesc, SkeletonState,
-    SliderDesc, SliderTokens, SplitPaneDesc, SplitPaneState, SplitPaneTokens, StackDesc,
-    StatusBarDesc, SwitchDesc, SwitchTokens, TableDesc, TableState, TabsDesc, TabsState,
-    TabsTokens, TagInputDesc, TagInputState, TaskActivityItem, TaskHudDesc, TextAreaDesc,
-    TextAreaState, TextAreaVisual, TextEditState, TextInputDesc, TextInputVisual, ToastEntry,
-    ToolbarDesc, ToolbarItem, ToolbarState, ToolbarTokens, TooltipDesc, TreeViewDesc, TreeViewRow,
-    TreeViewTokens, VirtualRowTokens, WidgetCatalogId, WidgetOutput, WidgetShowcaseWitness,
-    WrapDesc, PIVOT_HEIGHT,
+    NinePatchDesc, NodeGraphState, NumberInputDesc, NumberInputState, PerformanceMonitorDesc,
+    PerformanceMonitorMode, PerformanceSnapshot, PinSpec, PipelineStageItem, PipelineViewDesc,
+    PivotDesc, PointerPhase, PopoverDesc, Presence, ProgressDesc, ProgressState, PropertyDesc,
+    PropertyGridDesc, PropertyGridState, PropertySection, PropertyValue, QueryBuilderDesc,
+    QueryCombinator, QueryRule, RadioDesc, RadioGroupDesc, RadioTokens, ResolvedImage,
+    RichTextDesc, RulerDesc, RulerState, SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc,
+    SchemaFormState, SchemaValue, ScrollState, ScrollViewDesc, SegmentedDesc, SegmentedTokens,
+    SelectDesc, SelectState, SelectionMode, Severity, ShortcutBarDesc, ShortcutEntry,
+    ShortcutManagerDesc, ShortcutManagerState, SkeletonDesc, SkeletonState, SliderDesc,
+    SliderTokens, SplitPaneDesc, SplitPaneState, SplitPaneTokens, StackDesc, StatusBarDesc,
+    SwitchDesc, SwitchTokens, TableDesc, TableState, TabsDesc, TabsState, TabsTokens, TagInputDesc,
+    TagInputState, TaskActivityItem, TaskHudDesc, TextAreaDesc, TextAreaState, TextAreaVisual,
+    TextEditState, TextInputDesc, TextInputVisual, ToastEntry, ToolbarDesc, ToolbarItem,
+    ToolbarState, ToolbarTokens, TooltipDesc, TreeViewDesc, TreeViewRow, TreeViewTokens,
+    VirtualRowTokens, WidgetCatalogId, WidgetOutput, WidgetShowcaseWitness, WrapDesc, PIVOT_HEIGHT,
 };
 
 struct ProbeImageResolver;
@@ -3898,6 +3898,32 @@ where
             let mut nav_state = crate::navigation_view::NavigationViewState::from_desc(&desc);
             nav_state.set_animations_enabled(false, &desc);
             emit_navigation_view_with_shaper(node, &desc, state, &nav_state, &mut shape)
+        }
+        WidgetCatalogId::PerformanceMonitor => {
+            let panel_r = Rect::new(
+                o.x,
+                o.y,
+                rect.size.x.clamp(240.0, 540.0),
+                rect.size.y.clamp(160.0, 280.0),
+            );
+            let mode = if panel_r.size.x >= 440.0 && panel_r.size.y >= 220.0 {
+                PerformanceMonitorMode::Expanded
+            } else {
+                PerformanceMonitorMode::Standard
+            };
+            let desc =
+                PerformanceMonitorDesc::embedded(panel_r, PerformanceSnapshot::catalog_preview())
+                    .with_mode(mode);
+            crate::performance_monitor::emit_performance_monitor_with_shaper(
+                node,
+                &desc,
+                state,
+                |text, r, size, _weight, _ax, _ay| {
+                    let origin =
+                        Vec2::new(r.origin.x, r.origin.y + (r.size.y - size).max(0.0) * 0.5);
+                    shape(text, origin, size)
+                },
+            )
         }
         WidgetCatalogId::TaskHud => {
             let hud_r = Rect::new(o.x, o.y, rect.size.x.min(340.0), 92.0);

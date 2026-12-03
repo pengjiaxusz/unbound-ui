@@ -238,3 +238,13 @@ pub use unbound_widgets::{
     MEDIA_PREVIEW_GAP, MEDIA_PROGRESS_THUMB_DIAMETER, MEDIA_PROGRESS_TRACK_ACTIVE_HEIGHT,
     MEDIA_PROGRESS_TRACK_HEIGHT, MEDIA_TRANSPORT_COMPACT_HEIGHT, MEDIA_TRANSPORT_FULL_HEIGHT,
 };
+
+pub use crate::performance::{
+    FrameTelemetryInput, PerformanceCollector, DISPLAY_THROTTLE_MS, IDLE_WAKE_THRESHOLD_MS,
+    MANAGED_PERF_MONITOR_KEY,
+};
+pub use unbound_widgets::{
+    CpuStageTiming, CustomMetric, GpuStageTiming, PerformanceChartMetric, PerformanceFrameSample,
+    PerformanceMonitorCorner, PerformanceMonitorDesc, PerformanceMonitorMode,
+    PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
+};
