@@ -6412,10 +6412,9 @@ mod tests {
 
     #[test]
     fn tab_strip_blank_area_and_fused_titlebar_context_menu_toggles_vertical_tabs_and_pin() {
-        let mut shell = make_test_shell(2);
-        let mut delegate = ContextMenuTestDelegate::new();
-        let mut ctx = AppContext::new();
-        let gid = shell.workspace().focused_group_id();
+        let (mut shell, gid, _slots) = make_shell_with_tabs(2);
+        let mut delegate = TestDelegate::new();
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
         let strip_key = shell.tab_strip_node_key(gid);
 
         assert!(!shell.is_vertical_tabs());
@@ -6427,7 +6426,7 @@ mod tests {
                 pos: Vec2::new(260.0, 18.0),
                 target: Some(strip_key),
                 button: PointerButton::Right,
-                modifiers: Modifiers::default(),
+                click_count: 1,
             },
             &mut ctx,
             &mut delegate,
@@ -6462,7 +6461,7 @@ mod tests {
                 pos: Vec2::new(40.0, 320.0),
                 target: Some(strip_key),
                 button: PointerButton::Right,
-                modifiers: Modifiers::default(),
+                click_count: 1,
             },
             &mut ctx,
             &mut delegate,
@@ -6494,7 +6493,7 @@ mod tests {
                 pos: Vec2::new(500.0, 16.0),
                 target: Some(TITLE_BAR_DRAG_ID),
                 button: PointerButton::Right,
-                modifiers: Modifiers::default(),
+                click_count: 1,
             },
             &mut ctx,
             &mut delegate,
