@@ -66,6 +66,7 @@ pub mod bc7_assets;
 pub mod canvas_camera;
 pub mod clock;
 pub mod control_plane;
+pub mod crash;
 pub mod ctl;
 pub mod floating_host;
 pub mod form;
@@ -114,6 +115,12 @@ pub use backdrop::{
 pub use bc7_assets::{Bc7GpuOp, DEFAULT_BC7_VRAM_BUDGET_BYTES};
 pub use canvas_camera::CanvasCamera2D;
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
+pub use crash::{
+    clear_breadcrumbs, install_panic_hook, is_headless_or_ci_env, recent_breadcrumbs,
+    record_breadcrumb, runtime_metadata, set_runtime_metadata, CrashBreadcrumb,
+    CrashBreadcrumbRing, CrashReportCallback, CrashReportConfig, PanicReport, RuntimeMetadata,
+    MAX_CRASH_BREADCRUMBS,
+};
 pub use floating_host::{
     compute_drag_proxy_rect, effective_policy, DragProxyGhostState, FloatingHost,
     FloatingHostState, FloatingWindowSpec, DEFAULT_DRAG_PROXY_CURSOR_OFFSET,
@@ -10831,6 +10838,15 @@ impl<A: Application> AppRuntime<A> {
             atlas_clock: self.frame_count,
             canvas_camera_override: None,
         };
+        crate::crash::record_breadcrumb(
+            self.frame_count,
+            "view",
+            format!(
+                "viewport={}x{}",
+                self.ctx.viewport.x.max(0.0) as u32,
+                self.ctx.viewport.y.max(0.0) as u32
+            ),
+        );
         self.app.view(&self.state, &mut view);
         view.render_open_select_popups();
         let canvas_camera_override = view.canvas_camera_override;
@@ -10872,6 +10888,11 @@ impl<A: Application> AppRuntime<A> {
                 reordered_any = true;
             }
         }
+        crate::crash::record_breadcrumb(
+            self.frame_count,
+            "layout",
+            format!("nodes={}", self.world.len()),
+        );
         self.layout_pending(dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
         let workspace_primitives = self
             .collector

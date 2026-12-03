@@ -367,6 +367,52 @@ pub fn pick_folder_async<F: FnOnce(Option<PathBuf>) + Send + 'static>(
     });
 }
 
+/// 将文本编码为以空字符结尾的 UTF-16 缓冲，并过滤内嵌 NUL 防止 Win32 截断。
+#[cfg(any(windows, test))]
+fn encode_utf16_nul_sanitized(text: &str) -> Vec<u16> {
+    let mut wide: Vec<u16> = text
+        .chars()
+        .filter(|&c| c != '\0')
+        .collect::<String>()
+        .encode_utf16()
+        .collect();
+    wide.push(0);
+    wide
+}
+
+/// 弹出操作系统原生崩溃对话框，询问用户是否复制完整诊断报告（ADR-0068）。
+///
+/// * **Windows**：调用 Win32 原生 `MessageBoxW`（不依赖可能已损坏的 Vulkan/UI 管线），
+///   用户点击「是」时返回 `true`。
+/// * **其他平台**：不强依赖外部对话框二进制，直接返回 `false`。
+#[must_use]
+pub fn show_native_crash_dialog(title: &str, summary: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use ::windows::core::PCWSTR;
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            MessageBoxW, IDYES, MB_ICONERROR, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+        };
+        let title_w = encode_utf16_nul_sanitized(title);
+        let body_w = encode_utf16_nul_sanitized(summary);
+        // SAFETY: `body_w` 与 `title_w` 均以 NUL 结尾且在调用期间保持存活；`hwnd = None` 为合法顶层对话框调用。
+        let choice = unsafe {
+            MessageBoxW(
+                None,
+                PCWSTR(body_w.as_ptr()),
+                PCWSTR(title_w.as_ptr()),
+                MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
+            )
+        };
+        choice == IDYES
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, summary);
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,5 +424,11 @@ mod tests {
         assert_eq!(open_file(FileDialogConfig::default()), Some(sample.clone()));
         assert_eq!(open_files(FileDialogConfig::default()), vec![sample]);
         set_mock_dialog_path(None);
+    }
+
+    #[test]
+    fn utf16_sanitized_encoding_strips_embedded_nul_and_terminates() {
+        let encoded = encode_utf16_nul_sanitized("a\0b");
+        assert_eq!(encoded, vec![u16::from(b'a'), u16::from(b'b'), 0]);
     }
 }

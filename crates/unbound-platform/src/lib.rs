@@ -82,7 +82,7 @@ pub use custom_cursor::{
 };
 pub use dialogs::{
     open_file, open_file_async, open_files, pick_folder, pick_folder_async, save_file,
-    save_file_async, set_mock_dialog_path, FileDialogConfig,
+    save_file_async, set_mock_dialog_path, show_native_crash_dialog, FileDialogConfig,
 };
 pub use drag_bridge::{
     classify_external_drag_feedback, current_process_elevation, current_process_integrity,
