@@ -114,6 +114,11 @@ enum Bc7EntryStorage {
 struct Bc7Entry {
     width: u32,
     height: u32,
+    logical_width: u32,
+    logical_height: u32,
+    stored_content_width: u32,
+    stored_content_height: u32,
+    pre_rotated_cw90: bool,
     /// 当前实际占用的显存字节数（精确 1 B/px；未驻留时为 0）。
     vram_bytes: u64,
     storage: Bc7EntryStorage,
@@ -244,6 +249,10 @@ impl Bc7AssetPool {
     ) -> Result<AssetId, AssetError> {
         let width = payload.width();
         let height = payload.height();
+        let logical_width = payload.logical_width();
+        let logical_height = payload.logical_height();
+        let (stored_content_width, stored_content_height) = payload.stored_content_size();
+        let pre_rotated_cw90 = payload.pre_rotated_cw90();
         self.upload_queue.enqueue(id, payload)?;
 
         match self.entries.get_mut(&id) {
@@ -256,6 +265,11 @@ impl Bc7AssetPool {
                 ) {
                     entry.width = width;
                     entry.height = height;
+                    entry.logical_width = logical_width;
+                    entry.logical_height = logical_height;
+                    entry.stored_content_width = stored_content_width;
+                    entry.stored_content_height = stored_content_height;
+                    entry.pre_rotated_cw90 = pre_rotated_cw90;
                     entry.storage = Bc7EntryStorage::Queued;
                 }
             }
@@ -265,6 +279,11 @@ impl Bc7AssetPool {
                     Bc7Entry {
                         width,
                         height,
+                        logical_width,
+                        logical_height,
+                        stored_content_width,
+                        stored_content_height,
+                        pre_rotated_cw90,
                         vram_bytes: 0,
                         storage: Bc7EntryStorage::Queued,
                         last_used_frame: self.current_frame,
@@ -312,6 +331,10 @@ impl Bc7AssetPool {
             let payload = item.payload;
             let width = payload.width();
             let height = payload.height();
+            let logical_width = payload.logical_width();
+            let logical_height = payload.logical_height();
+            let (stored_content_width, stored_content_height) = payload.stored_content_size();
+            let pre_rotated_cw90 = payload.pre_rotated_cw90();
             let entry_vram = payload.vram_bytes();
 
             // 若同 AssetId 之前已有驻留记录（覆写更新），先释放旧分配并扣减旧显存。
@@ -347,6 +370,11 @@ impl Bc7AssetPool {
                             Bc7Entry {
                                 width,
                                 height,
+                                logical_width,
+                                logical_height,
+                                stored_content_width,
+                                stored_content_height,
+                                pre_rotated_cw90,
                                 vram_bytes: entry_vram,
                                 storage: Bc7EntryStorage::Atlas(alloc),
                                 last_used_frame: self.current_frame,
@@ -363,6 +391,11 @@ impl Bc7AssetPool {
                             Bc7Entry {
                                 width,
                                 height,
+                                logical_width,
+                                logical_height,
+                                stored_content_width,
+                                stored_content_height,
+                                pre_rotated_cw90,
                                 vram_bytes: 0,
                                 storage: Bc7EntryStorage::Failed,
                                 last_used_frame: self.current_frame,
@@ -388,6 +421,11 @@ impl Bc7AssetPool {
                         Bc7Entry {
                             width,
                             height,
+                            logical_width,
+                            logical_height,
+                            stored_content_width,
+                            stored_content_height,
+                            pre_rotated_cw90,
                             vram_bytes: entry_vram,
                             storage: Bc7EntryStorage::Standalone { slot: initial_slot },
                             last_used_frame: self.current_frame,
@@ -592,18 +630,24 @@ impl Bc7AssetPool {
                 };
                 self.view_touched.borrow_mut().insert(id);
                 let [u0, v0, u1, v1] = alloc.uv_bounds();
+                let u_scale = (entry.stored_content_width as f32) / (alloc.width.max(1) as f32);
+                let v_scale = (entry.stored_content_height as f32) / (alloc.height.max(1) as f32);
                 Some(ResolvedImage {
                     layer,
-                    uv: Rect::new(u0, v0, u1 - u0, v1 - v0),
-                    size: Vec2::new(alloc.width as f32, alloc.height as f32),
+                    uv: Rect::new(u0, v0, (u1 - u0) * u_scale, (v1 - v0) * v_scale),
+                    size: Vec2::new(entry.logical_width as f32, entry.logical_height as f32),
+                    rotate_ccw90: entry.pre_rotated_cw90,
                 })
             }
             Bc7EntryStorage::Standalone { slot: Some(layer) } => {
                 self.view_touched.borrow_mut().insert(id);
+                let u_scale = (entry.stored_content_width as f32) / (entry.width.max(1) as f32);
+                let v_scale = (entry.stored_content_height as f32) / (entry.height.max(1) as f32);
                 Some(ResolvedImage {
                     layer,
-                    uv: Rect::new(0.0, 0.0, 1.0, 1.0),
-                    size: Vec2::new(entry.width as f32, entry.height as f32),
+                    uv: Rect::new(0.0, 0.0, u_scale, v_scale),
+                    size: Vec2::new(entry.logical_width as f32, entry.logical_height as f32),
+                    rotate_ccw90: entry.pre_rotated_cw90,
                 })
             }
             Bc7EntryStorage::Queued

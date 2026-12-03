@@ -566,4 +566,112 @@ mod offscreen_pixel_gates {
             "ui_layer_stays_screen_fixed",
         );
     }
+
+    // ------------------------------------------------------------------------
+    // 5. 顺时针 90° 预旋转竖图经 IMAGE_FLAG_ROTATE_CCW90 离屏着色器采样四角精准还原
+    // ------------------------------------------------------------------------
+    #[test]
+    fn prerotated_cw90_portrait_quad_restores_four_distinct_corner_colors() {
+        struct RotateApp;
+
+        #[derive(Default)]
+        struct RotateState {
+            tex: Option<ExternalTextureHandle>,
+            uploaded: bool,
+        }
+
+        impl Application for RotateApp {
+            type State = RotateState;
+
+            fn init(&mut self) -> Self::State {
+                RotateState::default()
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+                let mut cmds = vec![Draw2dCommand::solid_rect_rgba(
+                    Rect::new(0.0, 0.0, 200.0, 200.0),
+                    [16, 16, 20, 255],
+                    0.0,
+                )];
+                if let Some(handle) = state.tex {
+                    cmds.push(
+                        Draw2dCommand::external_image(
+                            Rect::new(20.0, 20.0, 64.0, 128.0),
+                            handle.0,
+                            [0.0, 0.0, 1.0, 1.0],
+                            0.0,
+                            1.0,
+                        )
+                        .with_filter(ExternalTextureFilter::Nearest)
+                        .with_rotate_ccw90(true),
+                    );
+                }
+                view.canvas_draw_list(BG_KEY, Some(Vec2::new(200.0, 200.0)), cmds);
+            }
+        }
+
+        // 构造逻辑 64x128 竖图（左上红、右上绿、左下蓝、右下黄），再顺时针旋转 90° 存入 128x64 纹理
+        let logical_w = 64u32;
+        let logical_h = 128u32;
+        let stored_w = logical_h;
+        let stored_h = logical_w;
+        let mut stored_rgba = vec![0u8; (stored_w * stored_h * 4) as usize];
+        for y in 0..logical_h {
+            for x in 0..logical_w {
+                let color: [u8; 4] = match (x < logical_w / 2, y < logical_h / 2) {
+                    (true, true) => [240, 20, 20, 255],   // Top-Left: Red
+                    (false, true) => [20, 240, 20, 255],  // Top-Right: Green
+                    (true, false) => [20, 40, 240, 255],  // Bottom-Left: Blue
+                    (false, false) => [240, 230, 20, 255], // Bottom-Right: Yellow
+                };
+                // CW90: (x, y) -> (H - 1 - y, x)
+                let sx = logical_h - 1 - y;
+                let sy = x;
+                let dst = ((sy * stored_w + sx) * 4) as usize;
+                stored_rgba[dst..dst + 4].copy_from_slice(&color);
+            }
+        }
+
+        let mut harness = match OffscreenTestHarness::try_new(RotateApp, 200, 200) {
+            Ok(h) => h.with_on_before_render(move |rt| {
+                if !rt.state().uploaded {
+                    let handle = rt.asset_hub_mut().upload_external_rgba8(
+                        stored_w,
+                        stored_h,
+                        true,
+                        stored_rgba.clone(),
+                    );
+                    rt.state_mut().tex = Some(handle);
+                    rt.state_mut().uploaded = true;
+                }
+            }),
+            Err(OffscreenInitError::NoAdapter) => return,
+            Err(e) => panic!("unexpected offscreen init error: {e}"),
+        };
+
+        let _ = harness
+            .render_frame(1.0 / 60.0)
+            .expect("render prerotated portrait frame");
+
+        // Quad is at (20, 20, 64, 128): check four quadrant centers
+        harness.assert_pixel_near(20 + 16, 20 + 32, [240, 20, 20, 255], 12, "top_left_red");
+        harness.assert_pixel_near(20 + 48, 20 + 32, [20, 240, 20, 255], 12, "top_right_green");
+        harness.assert_pixel_near(20 + 16, 20 + 96, [20, 40, 240, 255], 12, "bottom_left_blue");
+        harness.assert_pixel_near(
+            20 + 48,
+            20 + 96,
+            [240, 230, 20, 255],
+            12,
+            "bottom_right_yellow",
+        );
+    }
 }

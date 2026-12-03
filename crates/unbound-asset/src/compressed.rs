@@ -189,6 +189,9 @@ pub struct CompressedTexturePayload {
     format: CompressedPixelFormat,
     width: u32,
     height: u32,
+    logical_width: u32,
+    logical_height: u32,
+    pre_rotated_cw90: bool,
     bytes: Vec<u8>,
 }
 
@@ -234,8 +237,71 @@ impl CompressedTexturePayload {
             format,
             width,
             height,
+            logical_width: width,
+            logical_height: height,
+            pre_rotated_cw90: false,
             bytes,
         })
+    }
+
+    /// 声明该压缩载荷在编码存储前已执行顺时针 90° 预旋转（渲染期由着色器零拷贝逆旋还原）。
+    #[must_use]
+    pub const fn with_pre_rotated_cw90(mut self, pre_rotated: bool) -> Self {
+        self.pre_rotated_cw90 = pre_rotated;
+        if pre_rotated && self.logical_width == self.width && self.logical_height == self.height {
+            self.logical_width = self.height;
+            self.logical_height = self.width;
+        }
+        self
+    }
+
+    /// 显式声明压缩载荷对应的正向逻辑显示宽高（像素，不含 4×4 块对齐填充与预旋转）。
+    #[must_use]
+    pub const fn with_logical_size(mut self, logical_width: u32, logical_height: u32) -> Self {
+        if logical_width > 0 && logical_height > 0 {
+            self.logical_width = logical_width;
+            self.logical_height = logical_height;
+        }
+        self
+    }
+
+    /// 是否在编码存储前执行了顺时针 90° 预旋转。
+    #[must_use]
+    pub const fn pre_rotated_cw90(&self) -> bool {
+        self.pre_rotated_cw90
+    }
+
+    /// 返回正向逻辑显示宽度（像素）。
+    #[must_use]
+    pub const fn logical_width(&self) -> u32 {
+        self.logical_width
+    }
+
+    /// 返回正向逻辑显示高度（像素）。
+    #[must_use]
+    pub const fn logical_height(&self) -> u32 {
+        self.logical_height
+    }
+
+    /// 返回存储空间中的有效内容像素宽高（扣除 4×4 块对齐填充边）。
+    #[must_use]
+    pub const fn stored_content_size(&self) -> (u32, u32) {
+        let (cw, ch) = if self.pre_rotated_cw90 {
+            (self.logical_height, self.logical_width)
+        } else {
+            (self.logical_width, self.logical_height)
+        };
+        let clamped_w = if cw > 0 && cw <= self.width {
+            cw
+        } else {
+            self.width
+        };
+        let clamped_h = if ch > 0 && ch <= self.height {
+            ch
+        } else {
+            self.height
+        };
+        (clamped_w, clamped_h)
     }
 
     /// 构造 `CompressedPixelFormat::Bc7Unorm` 载荷的便捷入口。

@@ -56,8 +56,10 @@ pub struct ResolvedImage {
     pub layer: u32,
     /// 图像在图层中所占区域，归一化到 `0..1`。
     pub uv: Rect,
-    /// 图像自然尺寸（像素）。
+    /// 图像正向逻辑自然尺寸（像素）。
     pub size: Vec2,
+    /// 是否需要在片元着色器中对采样 UV 执行逆时针 90° 还原（对应顺时针 90° 预旋转存储）。
+    pub rotate_ccw90: bool,
 }
 
 /// 控件层与资源中心之间的接缝。
@@ -421,6 +423,7 @@ fn emit_image_inner(
             layer,
             uv: Rect::new(0.0, 0.0, 1.0, 1.0),
             size: natural_size,
+            rotate_ccw90: false,
         }),
         ImageSource::Asset(id) => resolver.and_then(|resolver| resolver.resolve(id)),
     };
@@ -431,12 +434,23 @@ fn emit_image_inner(
         Some(image) => {
             let fit = fit_image(desc.rect, image.size, desc.fit);
             let sample = desc.sample_uv.map_or(fit.uv, clamp_unit_uv);
+            // 顺时针 90° 预旋转纹理需先把逻辑采样矩形映射回存储 UV 空间，再由着色器逆旋还原。
+            let mapped_sample = if image.rotate_ccw90 {
+                Rect::new(
+                    1.0 - sample.max().y,
+                    sample.origin.x,
+                    sample.height(),
+                    sample.width(),
+                )
+            } else {
+                sample
+            };
             // 裁剪图集子矩形而非整层：该图像只是共享图集页中的一个槽位。
             let uv = Rect::new(
-                image.uv.origin.x + sample.origin.x * image.uv.width(),
-                image.uv.origin.y + sample.origin.y * image.uv.height(),
-                sample.width() * image.uv.width(),
-                sample.height() * image.uv.height(),
+                image.uv.origin.x + mapped_sample.origin.x * image.uv.width(),
+                image.uv.origin.y + mapped_sample.origin.y * image.uv.height(),
+                mapped_sample.width() * image.uv.width(),
+                mapped_sample.height() * image.uv.height(),
             );
             let mut primitive = instance(
                 fit.rect,
@@ -451,14 +465,17 @@ fn emit_image_inner(
             );
             primitive.border_token_or_tex = image.layer;
             primitives.push(primitive);
-            payloads.push(GpuPayload::image_sampled(
-                [uv.origin.x, uv.origin.y],
-                [uv.max().x, uv.max().y],
-                desc.channel_mask,
-                desc.enable_alpha,
-                desc.filter,
-                false,
-            ));
+            payloads.push(
+                GpuPayload::image_sampled(
+                    [uv.origin.x, uv.origin.y],
+                    [uv.max().x, uv.max().y],
+                    desc.channel_mask,
+                    desc.enable_alpha,
+                    desc.filter,
+                    false,
+                )
+                .with_image_rotate_ccw90(image.rotate_ccw90),
+            );
             fit.rect
         }
         None => {
@@ -1094,6 +1111,7 @@ mod tests {
             layer: 5,
             uv: Rect::new(0.25, 0.5, 0.5, 0.25),
             size: Vec2::new(64.0, 32.0),
+            rotate_ccw90: false,
         });
         let output = emit_image_with_assets(3, &desc, ControlState::default(), &resolved);
         assert_eq!(output.primitives.len(), 1);
@@ -1102,6 +1120,27 @@ mod tests {
         // `Fill` 采样整张图像，因此载荷即为图集矩形。
         assert_eq!(output.payloads[0].p0, [0.25, 0.5]);
         assert_eq!(output.payloads[0].p1, [0.75, 0.75]);
+        assert!(!output.payloads[0].image_rotate_ccw90());
+    }
+
+    #[test]
+    fn prerotated_portrait_asset_fits_upright_and_sets_ccw90_flag() {
+        let portrait_box = Rect::new(0.0, 0.0, 120.0, 240.0);
+        let desc = ImageDesc::new(portrait_box, Vec2::new(120.0, 240.0), 0)
+            .with_asset(AssetId(11))
+            .with_fit(ObjectFit::Contain);
+        let resolved = OneImage(ResolvedImage {
+            layer: 7,
+            uv: Rect::new(0.0, 0.0, 0.5, 0.25),
+            size: Vec2::new(128.0, 256.0),
+            rotate_ccw90: true,
+        });
+        let output = emit_image_with_assets(4, &desc, ControlState::default(), &resolved);
+        assert_eq!(output.primitives.len(), 1);
+        assert_eq!(output.primitives[0].size, [120.0, 240.0]);
+        assert!(output.payloads[0].image_rotate_ccw90());
+        assert_eq!(output.payloads[0].p0, [0.0, 0.0]);
+        assert_eq!(output.payloads[0].p1, [0.5, 0.25]);
     }
 
     #[test]

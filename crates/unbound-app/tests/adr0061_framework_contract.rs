@@ -1226,3 +1226,132 @@ fn scrollbar_drag_ignores_secondary_button_up_and_suppresses_spurious_drag_end_a
         "scrollbar track click must not leak AppEvent::Click to underlying nodes"
     );
 }
+
+#[test]
+fn prerotated_bc7_portrait_asset_renders_upright_in_image_widget_and_draw_list() {
+    use unbound_app::CompressedTexturePayload;
+    use unbound_asset::AssetId;
+    use unbound_widgets::image::{ImageDesc, ObjectFit};
+
+    const IMG_KEY: u64 = 0x6110_0001;
+    const LIST_KEY: u64 = 0x6110_0002;
+
+    struct Bc7PortraitApp;
+
+    #[derive(Default)]
+    struct Bc7PortraitState {
+        asset: Option<AssetId>,
+    }
+
+    impl Application for Bc7PortraitApp {
+        type State = Bc7PortraitState;
+
+        fn init(&mut self) -> Self::State {
+            Bc7PortraitState::default()
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            if let Some(asset) = state.asset {
+                let card = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(10.0, 10.0, 120.0, 240.0);
+                view.container(IMG_KEY ^ 1, card, |box_view| {
+                    box_view.image(
+                        IMG_KEY,
+                        ImageDesc::new(
+                            Rect::new(0.0, 0.0, 120.0, 240.0),
+                            Vec2::new(128.0, 256.0),
+                            0,
+                        )
+                        .with_asset(asset)
+                        .with_fit(ObjectFit::Contain),
+                    );
+                });
+                let list_box = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(160.0, 10.0, 80.0, 160.0);
+                view.canvas_draw_list_with_layout(
+                    LIST_KEY,
+                    list_box,
+                    Some(Vec2::new(80.0, 160.0)),
+                    vec![Draw2dCommand::asset_image(
+                        Rect::new(0.0, 0.0, 80.0, 160.0),
+                        u64::from(asset.0),
+                        [0.0, 0.0, 1.0, 1.0],
+                        0.0,
+                        1.0,
+                    )],
+                );
+            }
+        }
+    }
+
+    let mut rt = AppRuntime::new(Bc7PortraitApp, Vec2::new(400.0, 320.0));
+    // 构造 128x256 竖图顺时针预旋转为 256x128 存储的 BC7 载荷
+    let payload = CompressedTexturePayload::bc7_unorm(256, 128, vec![0u8; 256 * 128])
+        .expect("valid bc7 payload")
+        .with_pre_rotated_cw90(true)
+        .with_logical_size(128, 256);
+    let asset = rt
+        .asset_hub_mut()
+        .submit_compressed_bc7(payload)
+        .expect("submit bc7");
+    rt.state_mut().asset = Some(asset);
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    let scene = rt.scene();
+    let img_prims: Vec<_> = scene
+        .primitives
+        .iter()
+        .filter(|p| p.prim_type() == PrimType::Image)
+        .collect();
+    assert_eq!(
+        img_prims.len(),
+        2,
+        "expected both ImageDesc and Draw2dCommand::AssetImage primitives"
+    );
+
+    // 1. ImageDesc 必须按竖向逻辑尺寸 (128x256) 贴合 120x240 竖框，严禁压成横条，并置位 CCW90 标志
+    let widget_prim = img_prims
+        .iter()
+        .find(|p| (p.local_pos[0] - 10.0).abs() < 1.0)
+        .expect("widget image primitive");
+    assert!(
+        widget_prim.size[0] < widget_prim.size[1],
+        "portrait BC7 primitive must stay upright (w < h), got {:?}",
+        widget_prim.size
+    );
+    assert!(
+        (widget_prim.size[0] - 120.0).abs() < 1.0 && (widget_prim.size[1] - 240.0).abs() < 1.0,
+        "portrait BC7 must fill 120x240 container without letterboxing, got {:?}",
+        widget_prim.size
+    );
+    let widget_payload = scene.payloads[widget_prim.extra_payload_idx as usize];
+    assert!(
+        widget_payload.image_rotate_ccw90(),
+        "portrait BC7 ImageDesc payload must carry IMAGE_FLAG_ROTATE_CCW90"
+    );
+
+    // 2. Draw2dCommand::AssetImage 同样必须继承 IMAGE_FLAG_ROTATE_CCW90 标志
+    let draw_list_prim = img_prims
+        .iter()
+        .find(|p| (p.local_pos[0] - 160.0).abs() < 1.0)
+        .expect("draw_list asset_image primitive");
+    let draw_list_payload = scene.payloads[draw_list_prim.extra_payload_idx as usize];
+    assert!(
+        draw_list_payload.image_rotate_ccw90(),
+        "portrait BC7 Draw2dCommand::AssetImage payload must carry IMAGE_FLAG_ROTATE_CCW90"
+    );
+}

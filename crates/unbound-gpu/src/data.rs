@@ -525,6 +525,9 @@ pub const IMAGE_FILTER_MASK: u32 = 0x7 << IMAGE_FILTER_SHIFT;
 /// [`GpuPayload::flags`] 第 7 位：置位时表示 UV 已做 Halo 内缩，允许高阶重建核采样物理纹理 Halo 区。
 pub const IMAGE_FLAG_HALO_UV: u32 = 1 << 7;
 
+/// [`GpuPayload::flags`] 第 8 位：置位时在片元着色器中对图像采样坐标执行逆时针 90° 还原（用于顺时针 90° 预旋转纹理）。
+pub const IMAGE_FLAG_ROTATE_CCW90: u32 = 1 << 8;
+
 /// 统一 7 档图像采样重建滤波模式。
 ///
 /// 供 `unbound-gpu`、`ExternalTextureDesc` 与 `Draw2dCommand::ExternalImage` 共享，
@@ -894,6 +897,25 @@ impl GpuPayload {
     #[must_use]
     pub const fn image_has_halo_uv(&self) -> bool {
         (self.flags & IMAGE_FLAG_HALO_UV) != 0
+    }
+
+    /// 为图像载荷附加或清除逆时针 90° UV 还原标志。
+    #[inline]
+    #[must_use]
+    pub const fn with_image_rotate_ccw90(mut self, rotate_ccw90: bool) -> Self {
+        if rotate_ccw90 {
+            self.flags |= IMAGE_FLAG_ROTATE_CCW90;
+        } else {
+            self.flags &= !IMAGE_FLAG_ROTATE_CCW90;
+        }
+        self
+    }
+
+    /// 判断图像载荷是否启用了逆时针 90° UV 还原标志。
+    #[inline]
+    #[must_use]
+    pub const fn image_rotate_ccw90(&self) -> bool {
+        (self.flags & IMAGE_FLAG_ROTATE_CCW90) != 0
     }
 
     /// 构造程序化 SDF 网格载荷（次网格与主网格两级间距、线宽及颜色打包在同一 48B 载荷中）。

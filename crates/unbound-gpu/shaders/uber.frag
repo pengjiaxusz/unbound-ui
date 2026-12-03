@@ -286,7 +286,10 @@ void main() {
         Payload pl = PayloadBuf(pc.payloads_bda).p[v_misc.x];
         uint layer = v_tokens.y;
         vec2 tile = v_local / size;
-        vec2 uv = mix(pl.p0, pl.p1, tile);
+        vec2 sample_tile = (prim_type == PRIM_IMAGE && (flags & FLAG_MSDF) == 0u && (pl.flags & IMAGE_FLAG_ROTATE_CCW90) != 0u)
+            ? vec2(1.0 - tile.y, tile.x)
+            : tile;
+        vec2 uv = mix(pl.p0, pl.p1, sample_tile);
         bool on_dark = glyph_on_dark_surface(fill.rgb, flags);
         if (prim_type == PRIM_GLYPH) {
             tex_a = texture(u_atlas_r8[nonuniformEXT(layer)], uv).r;
