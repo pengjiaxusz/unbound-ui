@@ -411,6 +411,9 @@ enum ContextMenuTarget {
     },
 }
 
+/// 右键上下文菜单构建产物：展示条目与路径动作映射表。
+type ShellContextMenuSpec = (Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>);
+
 /// 工作区外壳当前打开的右键菜单状态。
 #[derive(Clone, Debug)]
 struct ActiveShellContextMenu {
@@ -4918,7 +4921,7 @@ impl WorkspaceWindowShell {
         anchor_key: u64,
         anchor_pos: Vec2,
         delegate: &D,
-    ) -> Option<(Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>)> {
+    ) -> Option<ShellContextMenuSpec> {
         match target {
             ContextMenuTarget::Tab { group_id, slot_id } => {
                 self.build_tab_context_menu_items(group_id, slot_id, delegate)
@@ -4943,7 +4946,7 @@ impl WorkspaceWindowShell {
         group_id: WorkspaceNodeId,
         slot_id: SlotId,
         delegate: &D,
-    ) -> Option<(Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>)> {
+    ) -> Option<ShellContextMenuSpec> {
         let group = self.workspace.root().find_group(group_id)?;
         let slot_idx = group.slot_index(slot_id)?;
         let slot = &group.slots[slot_idx];
@@ -5273,7 +5276,7 @@ impl WorkspaceWindowShell {
     fn build_tab_strip_context_menu_items(
         &self,
         group_id: WorkspaceNodeId,
-    ) -> Option<(Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>)> {
+    ) -> Option<ShellContextMenuSpec> {
         let _group = self.workspace.root().find_group(group_id)?;
         let mut items = Vec::new();
         let mut actions = FxHashMap::default();
@@ -5340,7 +5343,7 @@ impl WorkspaceWindowShell {
         color_group_id: ColorGroupId,
         anchor_key: u64,
         anchor_pos: Vec2,
-    ) -> Option<(Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>)> {
+    ) -> Option<ShellContextMenuSpec> {
         let group = self.workspace.root().find_group(group_id)?;
         let cg = group.find_color_group(color_group_id)?;
         let mut items = Vec::new();
