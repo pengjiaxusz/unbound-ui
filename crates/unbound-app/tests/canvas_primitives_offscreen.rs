@@ -628,9 +628,9 @@ mod offscreen_pixel_gates {
         for y in 0..logical_h {
             for x in 0..logical_w {
                 let color: [u8; 4] = match (x < logical_w / 2, y < logical_h / 2) {
-                    (true, true) => [240, 20, 20, 255],   // Top-Left: Red
-                    (false, true) => [20, 240, 20, 255],  // Top-Right: Green
-                    (true, false) => [20, 40, 240, 255],  // Bottom-Left: Blue
+                    (true, true) => [240, 20, 20, 255],    // Top-Left: Red
+                    (false, true) => [20, 240, 20, 255],   // Top-Right: Green
+                    (true, false) => [20, 40, 240, 255],   // Bottom-Left: Blue
                     (false, false) => [240, 230, 20, 255], // Bottom-Right: Yellow
                 };
                 // CW90: (x, y) -> (H - 1 - y, x)

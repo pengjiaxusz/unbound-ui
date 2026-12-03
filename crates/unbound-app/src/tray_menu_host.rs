@@ -1247,22 +1247,22 @@ mod tests {
         let backend = MockTrayBackend::new();
         let mut tray_host = ManagedTrayHost::with_backend(Arc::new(backend.clone()));
         let menu = TrayMenuModel::new(vec![
-            TrayMenuNode::action(1, "隐藏到托盘"),
-            TrayMenuNode::action(2, "快速跳转"),
+            TrayMenuNode::action(1, "Hide to Tray"),
+            TrayMenuNode::action(2, "Quick Jump"),
             TrayMenuNode::submenu(
                 10,
-                "外观主题",
+                "Appearance",
                 vec![
-                    TrayMenuNode::radio_item(11, "深色模式", "theme", false),
-                    TrayMenuNode::radio_item(12, "浅色模式", "theme", true),
-                    TrayMenuNode::radio_item(13, "跟随系统", "theme", false),
+                    TrayMenuNode::radio_item(11, "Dark Mode", "theme", false),
+                    TrayMenuNode::radio_item(12, "Light Mode", "theme", true),
+                    TrayMenuNode::radio_item(13, "Follow System", "theme", false),
                 ],
             ),
-            TrayMenuNode::check_item(3, "隐私遮罩", true).with_shortcut_hint("Ctrl+Alt+L"),
+            TrayMenuNode::check_item(3, "Privacy Mask", true).with_shortcut_hint("Ctrl+Alt+L"),
             TrayMenuNode::separator(),
-            TrayMenuNode::action(4, "退出 Dunting").with_shortcut_hint("Ctrl+Q"),
-            TrayMenuNode::action(5, "附加项 A"),
-            TrayMenuNode::action(6, "附加项 B"),
+            TrayMenuNode::action(4, "Quit App").with_shortcut_hint("Ctrl+Q"),
+            TrayMenuNode::action(5, "Extra Item A"),
+            TrayMenuNode::action(6, "Extra Item B"),
         ]);
         let tray_id = tray_host
             .mount(TrayConfig::new("Shrink & Hover Test").with_menu(menu))
@@ -1291,7 +1291,7 @@ mod tests {
         // 任务栏上方保留呼吸间距（不紧贴 1040）
         assert!(top_rect.y + (top_rect.height as i32) < 1040);
 
-        // 鼠标路过第 2 项 "外观主题"（子菜单）：只高亮，绝不劫持展开子菜单
+        // 鼠标路过第 2 项 "Appearance"（子菜单）：只高亮，绝不劫持展开子菜单
         let submenu_row_center = custom_host
             .active_desc()
             .expect("top desc")
@@ -1316,7 +1316,7 @@ mod tests {
             None
         );
 
-        // 点击 "外观主题" 展开 3 项子菜单：高度必须严格小于 8 项顶层菜单（杜绝底部大片空白）
+        // 点击 "Appearance" 展开 3 项子菜单：高度必须严格小于 8 项顶层菜单（杜绝底部大片空白）
         assert_eq!(
             custom_host.handle_pointer_click(&tray_host, submenu_row_center),
             None
@@ -1343,9 +1343,9 @@ mod tests {
         let backend = MockTrayBackend::new();
         let mut tray_host = ManagedTrayHost::with_backend(Arc::new(backend.clone()));
         let menu = TrayMenuModel::new(vec![
-            TrayMenuNode::action(1, "外观主题"),
-            TrayMenuNode::check_item(2, "隐私遮罩", true).with_shortcut_hint("Ctrl+Alt+L"),
-            TrayMenuNode::action(3, "退出 Dunting").with_shortcut_hint("Ctrl+Q"),
+            TrayMenuNode::action(1, "Appearance"),
+            TrayMenuNode::check_item(2, "Privacy Mask", true).with_shortcut_hint("Ctrl+Alt+L"),
+            TrayMenuNode::action(3, "Quit App").with_shortcut_hint("Ctrl+Q"),
         ]);
         let tray_id = tray_host
             .mount(TrayConfig::new("Glyph Isolation Test").with_menu(menu))

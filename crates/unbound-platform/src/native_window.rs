@@ -14,13 +14,13 @@ use raw_window_handle::{
 use crate::floating::{FloatingWindowCapabilities, MonitorBounds, MonitorWorkArea};
 use crate::win32_frame::{
     clear_window_accent_tint, install_custom_frame, set_window_accent_tint, set_window_backdrop,
-    set_window_dark_mode, FrameHitMetrics, WindowBackdropMaterial,
+    set_window_dark_mode, set_window_icon, FrameHitMetrics, WindowBackdropMaterial,
 };
 use crate::win32_window::{
     CursorIcon, PhysicalPosition, PhysicalSize, ResizeDirection, Window as Win32Window,
     WindowId as NativeWindowId,
 };
-use crate::window::{PlatformError, ScreenRect};
+use crate::window::{PlatformError, ScreenRect, WindowIcon};
 
 /// 跨平台原生窗口内部后端分派枚举。
 pub(crate) enum NativeWindowInner {
@@ -604,6 +604,18 @@ impl NativeWindow {
             NativeWindowInner::Wayland(w) => w.install_custom_frame(metrics),
             #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
             NativeWindowInner::X11(w) => w.install_custom_frame(metrics),
+        }
+    }
+
+    /// 设置原生窗口图标（Win32 通过 `WM_SETICON` 同步任务栏与系统标题栏；不支持的平台安全返回 `false`）。
+    pub fn set_window_icon(&self, icon: &WindowIcon) -> bool {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => set_window_icon(w.hwnd(), icon),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
+                let _ = icon;
+                false
+            }
         }
     }
 

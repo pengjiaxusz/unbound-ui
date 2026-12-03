@@ -32,6 +32,10 @@ use crate::generic_data_table::{
 };
 use crate::multi_split::{emit_multi_split, MultiSplitDesc, MultiSplitState};
 use crate::pagination::{emit_pagination, PaginationDesc, PaginationState};
+use crate::performance_monitor::{
+    emit_performance_monitor_with_shaper, PerformanceMonitorDesc, PerformanceMonitorMode,
+    PerformanceMonitorState, COMPACT_HUD_SIZE, EXPANDED_PANEL_MIN_SIZE, STANDARD_HUD_SIZE,
+};
 use crate::pipeline_view::{emit_pipeline_view, PipelineViewDesc};
 use crate::popconfirm::{emit_popconfirm, PopconfirmDesc};
 use crate::progress::{emit_progress, ProgressDesc, ProgressState};
@@ -3128,6 +3132,40 @@ impl UiWidget for PipelineViewDesc {
             ));
         }
         emit_pipeline_view(node, &desc, control, &glyphs)
+    }
+}
+
+impl UiWidget for PerformanceMonitorDesc {
+    type State = PerformanceMonitorState;
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let base = match self.mode {
+            PerformanceMonitorMode::Compact => COMPACT_HUD_SIZE,
+            PerformanceMonitorMode::Standard => STANDARD_HUD_SIZE,
+            PerformanceMonitorMode::Expanded => EXPANDED_PANEL_MIN_SIZE,
+        };
+        Vec2::new(
+            self.rect.width().max(base.x),
+            self.rect.height().max(base.y),
+        )
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        emit_performance_monitor_with_shaper(
+            node,
+            &desc,
+            control,
+            |text, r, size, weight, ax, ay| text_ctx.shape_line(text, r, size, weight, ax, ay),
+        )
     }
 }
 

@@ -119,9 +119,9 @@ pub use unbound_text::{
 };
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_theme::{
-    snap_ui_scale, step_ui_scale, typography, AccentBrand, ProductPreset, ThemeKind, ThemeState,
-    AcrylicPreset, AcrylicRecipe, ThemeTransition, ThemeTransitionConfig, Token, CANONICAL_SCALE_STEPS,
-    DEFAULT_THEME_TRANSITION_DURATION_SECS,
+    snap_ui_scale, step_ui_scale, typography, AccentBrand, AcrylicPreset, AcrylicRecipe,
+    ProductPreset, ThemeKind, ThemeState, ThemeTransition, ThemeTransitionConfig, Token,
+    CANONICAL_SCALE_STEPS, DEFAULT_THEME_TRANSITION_DURATION_SECS,
 };
 pub use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
 pub use unbound_widgets::marquee::{
@@ -237,4 +237,14 @@ pub use unbound_widgets::{
     TimeDisplayMode, MEDIA_DEFAULT_FPS, MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS,
     MEDIA_PREVIEW_GAP, MEDIA_PROGRESS_THUMB_DIAMETER, MEDIA_PROGRESS_TRACK_ACTIVE_HEIGHT,
     MEDIA_PROGRESS_TRACK_HEIGHT, MEDIA_TRANSPORT_COMPACT_HEIGHT, MEDIA_TRANSPORT_FULL_HEIGHT,
+};
+
+pub use crate::performance::{
+    FrameTelemetryInput, PerformanceCollector, DISPLAY_THROTTLE_MS, IDLE_WAKE_THRESHOLD_MS,
+    MANAGED_PERF_MONITOR_KEY,
+};
+pub use unbound_widgets::{
+    CpuStageTiming, CustomMetric, GpuStageTiming, PerformanceChartMetric, PerformanceFrameSample,
+    PerformanceMonitorCorner, PerformanceMonitorDesc, PerformanceMonitorMode,
+    PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
 };

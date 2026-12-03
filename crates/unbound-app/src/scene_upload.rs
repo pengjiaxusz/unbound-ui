@@ -181,10 +181,21 @@ mod tests {
         )
         .expect("transient acrylic request");
         let dark = unbound_theme::win11::dark();
-        assert!(collect_backdrops_for_theme(&[widget_req], 1.0, ThemeKind::HighContrast, &dark, true).is_empty());
-        assert!(collect_backdrops_for_theme(&[widget_req], 1.0, ThemeKind::Dark, &dark, false).is_empty());
+        assert!(collect_backdrops_for_theme(
+            &[widget_req],
+            1.0,
+            ThemeKind::HighContrast,
+            &dark,
+            true
+        )
+        .is_empty());
+        assert!(
+            collect_backdrops_for_theme(&[widget_req], 1.0, ThemeKind::Dark, &dark, false)
+                .is_empty()
+        );
         let light = unbound_theme::win11::light();
-        let resolved = collect_backdrops_for_theme(&[widget_req], 1.0, ThemeKind::Light, &light, true);
+        let resolved =
+            collect_backdrops_for_theme(&[widget_req], 1.0, ThemeKind::Light, &light, true);
         assert_eq!(resolved.len(), 1);
         assert!(resolved[0].tint_color[0] > 0.9);
     }

@@ -128,15 +128,19 @@ pub fn emit_title_bar_widget_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
     };
     let close_bg = if disabled {
         Token::CONTROL_DISABLED_BG
-    } else if pressed || hovered {
-        Token::ERROR
+    } else if pressed {
+        Token::CAPTION_CLOSE_PRESSED
+    } else if hovered {
+        Token::CAPTION_CLOSE_HOVER
     } else {
         Token::CONTROL_FILL
     };
     let close_border = if disabled {
         Token::CONTROL_DISABLED_BORDER
-    } else if pressed || hovered {
-        Token::ERROR
+    } else if pressed {
+        Token::CAPTION_CLOSE_PRESSED
+    } else if hovered {
+        Token::CAPTION_CLOSE_HOVER
     } else {
         Token::CONTROL_STROKE
     };
@@ -148,7 +152,7 @@ pub fn emit_title_bar_widget_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
     let close_icon_color = if disabled {
         Token::TEXT_DISABLED
     } else if pressed || hovered {
-        Token::ON_ERROR
+        Token::ON_CAPTION_CLOSE
     } else {
         Token::TEXT_PRIMARY
     };
@@ -167,13 +171,7 @@ pub fn emit_title_bar_widget_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
     let mut payloads = Vec::new();
 
     primitives.push(outlined(
-        desc.rect,
-        BAR_RADIUS,
-        bar_bg,
-        bar_border,
-        1.0,
-        0.0,
-        base_z,
+        desc.rect, BAR_RADIUS, bar_bg, bar_border, 1.0, 0.0, base_z,
     ));
 
     let slot_z = base_z.saturating_add(1);
