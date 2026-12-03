@@ -564,7 +564,7 @@ impl BackdropRequest {
 /// 与 [`unbound_theme::Token::CARD_BORDER`]；否则输出极轻釉面与 [`unbound_theme::Token::FLYOUT_STROKE`]，
 /// 由底层 GPU `backdrop.frag` 承载真实的明度混合、色调叠层与微噪点。
 #[must_use]
-pub fn emit_acrylic_surface(
+pub fn acrylic_surface_primitives(
     rect: Rect,
     radius: f32,
     z: u16,

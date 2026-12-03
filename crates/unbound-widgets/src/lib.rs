@@ -1082,7 +1082,7 @@ pub use number_input::{
     NUMBER_RADIUS, SPIN_WIDTH,
 };
 pub use overlay::{
-    emit_acrylic_surface, place_anchored_popup, place_combo_popup, place_tooltip_in_window,
+    acrylic_surface_primitives, place_anchored_popup, place_combo_popup, place_tooltip_in_window,
     AcrylicPreset, BackdropRequest, ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW,
     ACRYLIC_SURFACE_GLAZE_OPACITY,
     OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind, OverlayLayerKind,

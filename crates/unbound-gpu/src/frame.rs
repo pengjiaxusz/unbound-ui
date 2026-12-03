@@ -112,10 +112,10 @@ impl Camera {
 /// 矩形使用渲染目标的**物理像素**坐标。GPU 先绘制 `z < split_z` 的底层主场景，
 /// 再使用 Dual-Kawase 滤镜模糊该矩形后方区域并按 `corner_radii` 圆角遮罩合成回目标，
 /// 最后绘制 `z >= split_z` 的浮层自身半透明表面与内容。
-#[derive(Copy, Clone, Debug, PartialEq)]
 /// 单帧多段后景切分的安全上限（超出时将更高 `split_z` 请求合并到末段）。
 pub const MAX_BACKDROP_TIERS: usize = 4;
 
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BackdropRequest {
     /// 物理像素坐标 `(x, y, width, height)`。
     pub rect: [f32; 4],
