@@ -847,3 +847,10 @@ GPU 纹理绘制支持的 7 档采样模式集合（`Nearest`、`Bilinear`、`Tr
 **多段后景切分（Multi-Tier Backdrop Split）**：
 GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限 4 段）将 UI 渲染拆分为多个区间，逐段执行“绘制下层 → 模糊与材质合成 → 绘制上层”的分层策略，使嵌套浮层能够真实模糊其下方浮层。
 *避免使用*：全局单点 `min(split_z)` 切分
+**运行期故障报告（Runtime Fault Report）**：
+框架在非 Rust panic 场景（如 GPU 恢复熔断）下采集的结构化只读诊断快照，复用 `CrashBreadcrumbRing` 与环境/GPU 摘要生成 Markdown 报告，并通过 `on_fault` 回调与原生提示框交由宿主处理（ADR-0069）。
+*避免使用*：无限重试刷屏日志、静默吞掉不可恢复渲染错误
+
+**GPU 恢复熔断（GPU Recovery Circuit Breaker）**：
+在时间窗内连续多次 `DeviceLost` 或设备重建失败达到阈值后，停止无限重试重建并触发 `RuntimeFaultReport` 后安全退出事件循环的保护机制（ADR-0069）。
+*避免使用*：死循环重建交换链

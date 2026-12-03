@@ -508,6 +508,8 @@ pub struct WindowedRunner<A: Application> {
     tray_menu_shown: bool,
     /// 最近一次同步到预热托盘菜单窗的物理弹窗矩形，用于去重定位与尺寸下发。
     tray_menu_last_rect: Option<ScreenRect>,
+    /// 单窗 GPU 设备丢失恢复熔断器（ADR-0069）。
+    gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker,
 }
 
 impl<A: Application> WindowedRunner<A> {
@@ -607,6 +609,7 @@ impl<A: Application> WindowedRunner<A> {
             tray_menu_dirty: false,
             tray_menu_shown: false,
             tray_menu_last_rect: None,
+            gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker::default(),
         }
     }
 
@@ -2120,6 +2123,35 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
+    /// 触发单窗 GPU 设备恢复并在达到熔断阈值时上报非 Panic 运行期故障（ADR-0069）。
+    fn recover_gpu_or_trip_breaker(&mut self, window: &NativeWindow, detail: &str) -> Flow {
+        crate::crash::record_breadcrumb(0, "gpu_recovery", "single_window_device_lost");
+        if self.gpu_recovery_breaker.record_failure(Instant::now()) {
+            let failures = self.gpu_recovery_breaker.consecutive_failures();
+            let _ = crate::crash::report_runtime_fault(
+                crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                    consecutive_failures: failures,
+                },
+                format!("GPU device lost {failures} consecutive times; halting recovery."),
+                detail,
+            );
+            return Flow::Exit;
+        }
+        self.recover_gpu(window);
+        if self.renderer.is_none() && self.gpu_recovery_breaker.record_failure(Instant::now()) {
+            let failures = self.gpu_recovery_breaker.consecutive_failures();
+            let _ = crate::crash::report_runtime_fault(
+                crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                    consecutive_failures: failures,
+                },
+                format!("GPU recovery failed after {failures} attempts."),
+                detail,
+            );
+            return Flow::Exit;
+        }
+        Flow::Continue
+    }
+
     fn recover_gpu(&mut self, window: &NativeWindow) {
         if let Some(tray_surface) = self.tray_menu_surface.take() {
             tray_surface.destroy();
@@ -3037,8 +3069,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             }
         }
         if wait_device_lost {
-            self.recover_gpu(window);
-            return Flow::Continue;
+            return self.recover_gpu_or_trip_breaker(window, "wait_for_previous_frame: DeviceLost");
         }
         if wait_failed {
             return Flow::Continue;
@@ -3115,8 +3146,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                 eprintln!(
                                     "[unbound-app] GPU device lost during render. Triggering recovery..."
                                 );
-                                self.recover_gpu(window);
-                                return Flow::Continue;
+                                return self.recover_gpu_or_trip_breaker(
+                                    window,
+                                    "render_into_swapchain: DeviceLost",
+                                );
                             }
                             eprintln!("[unbound-app] render failed: {err:?}");
                         } else {
@@ -3142,13 +3175,16 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                     eprintln!(
                                         "[unbound-app] GPU device lost during present. Triggering recovery..."
                                     );
-                                    self.recover_gpu(window);
-                                    return Flow::Continue;
+                                    return self.recover_gpu_or_trip_breaker(
+                                        window,
+                                        "present_outcome: DeviceLost",
+                                    );
                                 }
                                 self.swapchain_dirty = true;
                             }
                         }
                         state.pacer.on_present(Instant::now());
+                        self.gpu_recovery_breaker.record_healthy_frame();
                     }
                     Ok(AcquireOutcome::OutOfDate) => {
                         self.swapchain_dirty = true;
@@ -3164,8 +3200,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         eprintln!(
                             "[unbound-app] GPU device lost during acquire. Triggering recovery..."
                         );
-                        self.recover_gpu(window);
-                        return Flow::Continue;
+                        return self
+                            .recover_gpu_or_trip_breaker(window, "acquire_outcome: DeviceLost");
                     }
                     _ => {
                         self.frame_dropped = true;
