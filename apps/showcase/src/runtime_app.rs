@@ -29,7 +29,7 @@ use unbound_math::Vec2;
 use crate::pages::PageId;
 use crate::shell::{
     ClipboardRequest, GalleryApp, Interaction, CONTENT_SCROLL_AREA_ID, LIST_SCROLL_AREA_IDS,
-    NAV_VIEW_NODE, PARITY_LIST_SCROLL_AREA_ID,
+    NAV_SCROLL_AREA_ID, PARITY_LIST_SCROLL_AREA_ID,
 };
 use crate::state::ThemeMode;
 use crate::target::{self, Target};
@@ -251,7 +251,11 @@ impl Application for GalleryApp {
             );
         }
         if (self.nav_view.scroll_offset - prev_nav).abs() > 0.01 {
-            ctx.scroll_to(NAV_VIEW_NODE, Vec2::new(0.0, self.nav_view.scroll_offset));
+            self.last_rt_nav_scroll = self.nav_view.scroll_offset;
+            ctx.scroll_to(
+                NAV_SCROLL_AREA_ID,
+                Vec2::new(0.0, self.nav_view.scroll_offset),
+            );
         }
         for card in 0..LIST_SCROLL_AREA_IDS.len() {
             if (self.state.demo.list_scroll[card] - prev_lists[card]).abs() > 0.01 {
@@ -321,10 +325,13 @@ impl Application for GalleryApp {
             self.state.content_scroll = rt_content;
             scroll_synced = true;
         }
-        let rt_nav = view.scroll_offset(NAV_VIEW_NODE).y;
-        if (rt_nav - self.nav_view.scroll_offset).abs() > 0.01 {
-            self.nav_view.scroll_offset = rt_nav;
-            scroll_synced = true;
+        let rt_nav = view.scroll_offset(NAV_SCROLL_AREA_ID).y;
+        if (rt_nav - self.last_rt_nav_scroll).abs() > 0.01 {
+            self.last_rt_nav_scroll = rt_nav;
+            if (rt_nav - self.nav_view.scroll_offset).abs() > 0.01 {
+                self.nav_view.scroll_offset = rt_nav;
+                scroll_synced = true;
+            }
         }
         for (card, &area_id) in LIST_SCROLL_AREA_IDS.iter().enumerate() {
             let rt_list = view.scroll_offset(area_id).y;

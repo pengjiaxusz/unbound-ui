@@ -153,3 +153,200 @@ fn showcase_sidebar_and_component_page_support_middle_mouse_auto_scroll() {
     rt.pointer_up(Vec2::new(nav_pt.x, nav_pt.y + 80.0), PointerButton::Middle);
     assert!(!rt.is_auto_scrolling());
 }
+
+#[test]
+fn runtime_content_scrollbar_drag_moves_page_smoothly_and_clears_resize_border() {
+    use showcase::shell::CONTENT_SCROLL_AREA_ID;
+    use showcase::target::{self, Target};
+    use unbound_input::PointerButton;
+
+    let mut rt = AppRuntime::new(GalleryRuntime::new(), Vec2::new(1280.0, 640.0));
+    rt.application_mut().navigate(PageId::Buttons);
+    let _ = rt.frame(0.0);
+
+    let bar_node = target::id(Target::ContentScrollbar);
+    let bar = rt
+        .router()
+        .regions()
+        .iter()
+        .find(|r| r.node == bar_node)
+        .expect("content scrollbar hit region must be registered")
+        .bounds;
+    assert!(
+        bar.max().x <= 1280.0 - 6.0 + 0.01,
+        "content scrollbar hit right {} must stay clear of 6px resize border",
+        bar.max().x
+    );
+    assert_eq!(rt.app().state.content_scroll, 0.0);
+
+    // 点击在蓝色滑块中轴，跨过 drag_slop 连续向下拖拽。
+    let grab = Vec2::new(bar.center().x, bar.origin.y + 12.0);
+    rt.pointer_move(grab);
+    rt.pointer_down(grab, PointerButton::Left);
+    let _ = rt.frame(0.0);
+
+    let mut prev = 0.0;
+    for step in 1..=8 {
+        let pt = Vec2::new(grab.x, grab.y + step as f32 * 24.0);
+        rt.pointer_move(pt);
+        let _ = rt.frame(0.0);
+        let scroll = rt.app().state.content_scroll;
+        assert!(
+            scroll > prev,
+            "step {step}: content_scroll {scroll} must advance past {prev}"
+        );
+        assert!(
+            (rt.context().scroll_offset(CONTENT_SCROLL_AREA_ID).y - scroll).abs() < 1.0,
+            "runtime ScrollState must stay in sync with showcase content_scroll"
+        );
+        prev = scroll;
+    }
+
+    let end_pt = Vec2::new(grab.x, grab.y + 8.0 * 24.0);
+    rt.pointer_up(end_pt, PointerButton::Left);
+    let _ = rt.frame(0.0);
+    let after_release = rt.app().state.content_scroll;
+    assert!(after_release > 50.0);
+
+    // 松手后再移动指针不应继续拖动页面。
+    rt.pointer_move(Vec2::new(grab.x, bar.origin.y + 4.0));
+    let _ = rt.frame(0.0);
+    assert!(
+        (rt.app().state.content_scroll - after_release).abs() < 0.01,
+        "pointer move after release must not drag content_scroll"
+    );
+}
+
+#[test]
+fn runtime_sidebar_nav_scrollbar_drag_keeps_expanded_and_scrolls() {
+    use showcase::shell::{NAV_SCROLLBAR_THUMB_NODE, NAV_SCROLL_AREA_ID};
+    use unbound_input::PointerButton;
+
+    let mut rt = AppRuntime::new(GalleryRuntime::new(), Vec2::new(1280.0, 520.0));
+    rt.application_mut().nav_view.animations_enabled = false;
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.app().nav_view.scroll_max > 0.0,
+        "sidebar menu must overflow at 520px viewport height"
+    );
+
+    let thumb = rt
+        .router()
+        .regions()
+        .iter()
+        .find(|r| r.node == NAV_SCROLLBAR_THUMB_NODE)
+        .expect("nav scrollbar thumb hit region must exist")
+        .bounds;
+    let start = thumb.center();
+    rt.pointer_move(start);
+    rt.pointer_down(start, PointerButton::Left);
+    assert!(
+        rt.app().nav_view.scrollbar_drag.is_some(),
+        "pressing nav scrollbar thumb must enter nav_view scrollbar drag"
+    );
+
+    // 拖拽期间故意横向移出 12px 轨道，验证滚动推进且滚动条维持展开态。
+    let dragged = Vec2::new(start.x + 80.0, start.y + 120.0);
+    rt.pointer_move(dragged);
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.app().nav_view.scroll_offset > 10.0,
+        "dragging nav scrollbar thumb must scroll sidebar, got {}",
+        rt.app().nav_view.scroll_offset
+    );
+    assert!(
+        (rt.context().scroll_offset(NAV_SCROLL_AREA_ID).y - rt.app().nav_view.scroll_offset).abs()
+            < 1.0,
+        "nav_view scroll_offset must match runtime ScrollState"
+    );
+    assert!(
+        rt.app().nav_view.scrollbar_drag.is_some(),
+        "nav scrollbar must keep active drag state even outside track x"
+    );
+
+    rt.pointer_up(dragged, PointerButton::Left);
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.app().nav_view.scrollbar_drag.is_none(),
+        "releasing left button must end nav scrollbar drag"
+    );
+}
+
+#[test]
+fn runtime_component_scroll_widgets_support_mouse_drag_and_wheel() {
+    use showcase::pages::DemoKind;
+    use unbound_widgets::WidgetCatalogId;
+    use unbound_input::PointerButton;
+
+    let mut rt = AppRuntime::new(GalleryRuntime::new(), Vec2::new(1280.0, 800.0));
+
+    for widget_id in [
+        WidgetCatalogId::ScrollView,
+        WidgetCatalogId::ScrollViewer,
+        WidgetCatalogId::AnnotatedScrollBar,
+    ] {
+        rt.application_mut().navigate_to_component(widget_id);
+        rt.invalidate();
+        let _ = rt.frame(0.0);
+
+        let card = PageId::Components
+            .examples()
+            .iter()
+            .position(|ex| matches!(ex.demo, DemoKind::Component { id } if id == widget_id))
+            .expect("component card must exist");
+        let spec = PageId::Components.examples()[card].knobs[0];
+        rt.application_mut()
+            .state
+            .set_knob(PageId::Components, card, 0, 10.0);
+        rt.invalidate();
+        let _ = rt.frame(0.0);
+
+        let stage = rt
+            .app()
+            .state
+            .sandbox
+            .stage_rect(widget_id)
+            .expect("component stage rect must be recorded");
+        let track_x = match widget_id {
+            WidgetCatalogId::AnnotatedScrollBar => {
+                stage.origin.x + (stage.size.x - 16.0).max(0.0) * 0.72 + 8.0
+            }
+            _ => stage.max().x - 8.0,
+        };
+        let press_pt = Vec2::new(track_x, stage.origin.y + 20.0);
+        let drag_pt = Vec2::new(track_x, stage.max().y - 12.0);
+
+        rt.pointer_move(press_pt);
+        rt.pointer_down(press_pt, PointerButton::Left);
+        rt.pointer_move(drag_pt);
+        let _ = rt.frame(0.0);
+
+        let after_drag = rt.app().state.knob(PageId::Components, card, 0, &spec);
+        assert!(
+            after_drag > 50.0,
+            "{widget_id:?}: dragging scrollbar thumb down must increase knob(0), got {after_drag}"
+        );
+
+        rt.pointer_up(drag_pt, PointerButton::Left);
+        rt.pointer_move(press_pt);
+        let _ = rt.frame(0.0);
+        let after_release = rt.app().state.knob(PageId::Components, card, 0, &spec);
+        assert!(
+            (after_release - after_drag).abs() < 0.01,
+            "{widget_id:?}: pointer move after release must not drag"
+        );
+
+        if matches!(
+            widget_id,
+            WidgetCatalogId::ScrollView | WidgetCatalogId::ScrollViewer
+        ) {
+            rt.wheel(stage.center(), Vec2::new(0.0, 2.0));
+            let _ = rt.frame(0.0);
+            let after_wheel = rt.app().state.knob(PageId::Components, card, 0, &spec);
+            assert!(
+                after_wheel < after_release,
+                "{widget_id:?}: scrolling wheel up must decrease offset ({after_release} -> {after_wheel})"
+            );
+        }
+    }
+}

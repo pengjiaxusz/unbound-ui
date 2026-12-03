@@ -1041,15 +1041,39 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .with_scrollbar_visibility(vis);
             let mut scroll_state = ScrollState::new();
             scroll_state.jump_to(&desc, Vec2::new(0.0, offset_norm * desc.max_offset().y));
+            let scroll_y = scroll_state.offset().y;
             let mut out = emit_scroll_view(node, &desc, &scroll_state, state).output;
+            // 在视口内渲染随滚动偏移平移的真实示例行，便于直观验收鼠标拖拽与滚轮效果。
+            let row_stride = 30.0_f32;
+            let first_row = (scroll_y / row_stride).floor().max(0.0) as usize;
+            let visible_rows = (stage.size.y / row_stride).ceil() as usize + 1;
+            for idx in first_row..(first_row + visible_rows).min(40) {
+                let row_y = o.y + idx as f32 * row_stride - scroll_y;
+                if row_y < o.y + 22.0 || row_y + 18.0 > stage.max().y - 4.0 {
+                    continue;
+                }
+                let line = format!(
+                    "Item {:02}  -  y = {:.0} px",
+                    idx + 1,
+                    idx as f32 * row_stride
+                );
+                let g = ctx.canvas.shape(&line, Vec2::new(o.x + 14.0, row_y), 11.5);
+                push_glyphs(
+                    &g,
+                    Token::TEXT_PRIMARY,
+                    desc.z.saturating_sub(2),
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+            }
             let txt = format!(
                 "ScrollView offset: {:.0} / {:.0} px",
-                scroll_state.offset().y,
+                scroll_y,
                 desc.max_offset().y
             );
             let g = ctx
                 .canvas
-                .shape(&txt, Vec2::new(o.x + 12.0, o.y + 12.0), 12.5);
+                .shape(&txt, Vec2::new(o.x + 12.0, o.y + 6.0), 12.0);
             push_glyphs(
                 &g,
                 Token::TEXT_SECONDARY,

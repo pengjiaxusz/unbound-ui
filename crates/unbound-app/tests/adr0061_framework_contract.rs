@@ -1031,3 +1031,198 @@ fn canvas_draw_list_asset_image_resolves_after_ready_above_parent_background() {
         parent_box.depth_u16()
     );
 }
+
+#[derive(Default)]
+struct ScrollbarRegressionState {
+    pointer_down_targets: Vec<Option<u64>>,
+    drag_end_count: usize,
+    click_targets: Vec<u64>,
+    overlay_open: bool,
+    synthesize_scrollbar: bool,
+}
+
+struct ScrollbarRegressionApp;
+
+const REG_SCROLL_KEY: u64 = 0x5245_475F_5343_524C;
+const REG_CUSTOM_BAR_KEY: u64 = 0x5245_475F_4355_5354;
+const REG_PORTAL_KEY: u64 = 0x5245_475F_504F_5254;
+
+impl Application for ScrollbarRegressionApp {
+    type State = ScrollbarRegressionState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        ScrollbarRegressionState {
+            synthesize_scrollbar: true,
+            ..Default::default()
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::PointerDown { target, .. } => state.pointer_down_targets.push(target),
+            AppEvent::DragEnd { .. } => state.drag_end_count += 1,
+            AppEvent::Click { node, .. } => state.click_targets.push(node),
+            _ => {}
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        let viewport = Rect::new(0.0, 0.0, 320.0, 200.0);
+        let area = unbound_widgets::ScrollableArea::vertical(
+            REG_SCROLL_KEY,
+            viewport,
+            1000.0,
+            unbound_widgets::ScrollPersistence::Ephemeral,
+        )
+        .with_visibility(ScrollBarVisibility::AlwaysExpanded)
+        .with_synthesize_scrollbar(state.synthesize_scrollbar);
+        view.register_scroll_area(area);
+
+        if !state.synthesize_scrollbar {
+            // 模拟宿主自绘自定义滚动条热区（节点键并非标准 v_thumb/v_track）。
+            view.collector().push_hit(unbound_input::HitRegion::new(
+                REG_CUSTOM_BAR_KEY,
+                unbound_input::hit::UI_LAYER,
+                50,
+                Rect::new(304.0, 8.0, 12.0, 184.0),
+            ));
+        }
+
+        if state.overlay_open {
+            // 模拟模态浮层覆盖整个滚动视口与滚动条区域。
+            view.collector().push_hit(unbound_input::HitRegion::new(
+                REG_PORTAL_KEY,
+                unbound_input::PORTAL_LAYER,
+                900,
+                viewport,
+            ));
+        }
+    }
+}
+
+#[test]
+fn non_synthesized_scroll_area_does_not_hijack_custom_scrollbar_clicks() {
+    let mut rt = AppRuntime::new(ScrollbarRegressionApp, Vec2::new(400.0, 300.0));
+    rt.state_mut().synthesize_scrollbar = false;
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let custom_pt = Vec2::new(310.0, 24.0);
+    rt.pointer_move(custom_pt);
+    rt.pointer_down(custom_pt, PointerButton::Left);
+    assert!(
+        !rt.is_any_scrollbar_dragging(),
+        "non-synthesized ScrollableArea must not hijack custom-node scrollbar press"
+    );
+    assert_eq!(
+        rt.state().pointer_down_targets,
+        vec![Some(REG_CUSTOM_BAR_KEY)],
+        "custom scrollbar press must reach Application::reduce"
+    );
+}
+
+#[test]
+fn portal_overlay_blocks_underlying_scrollbar_drag_and_track_jump() {
+    let mut rt = AppRuntime::new(ScrollbarRegressionApp, Vec2::new(400.0, 300.0));
+    rt.state_mut().overlay_open = true;
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let track = rt
+        .scrollbar_track_rect(REG_SCROLL_KEY, ScrollbarAxis::Vertical)
+        .expect("overflowing ScrollableArea must expose track rect");
+    let thumb = rt
+        .scrollbar_thumb_rect(REG_SCROLL_KEY, ScrollbarAxis::Vertical)
+        .expect("overflowing ScrollableArea must expose thumb rect");
+
+    // 1. 左键按在浮层覆盖的滑块坐标上，不得启动底层滚动条拖拽。
+    rt.pointer_move(thumb.center());
+    rt.pointer_down(thumb.center(), PointerButton::Left);
+    assert!(
+        !rt.is_any_scrollbar_dragging(),
+        "portal overlay must block underlying scrollbar thumb drag"
+    );
+    assert_eq!(
+        rt.state().pointer_down_targets.last().copied(),
+        Some(Some(REG_PORTAL_KEY)),
+        "click must go to the portal overlay instead of underlying scrollbar"
+    );
+    rt.pointer_up(thumb.center(), PointerButton::Left);
+
+    // 2. 中键点击轨道下方也不得穿透跳转底层滚动条。
+    let below = Vec2::new(track.center().x, track.max().y - 10.0);
+    rt.pointer_down(below, PointerButton::Middle);
+    rt.pointer_up(below, PointerButton::Middle);
+    assert_eq!(
+        rt.context().scroll_offset(REG_SCROLL_KEY).y,
+        0.0,
+        "portal overlay must block middle-click track jump on underlying scrollbar"
+    );
+}
+
+#[test]
+fn scrollbar_drag_ignores_secondary_button_up_and_suppresses_spurious_drag_end_and_click() {
+    let mut rt = AppRuntime::new(ScrollbarRegressionApp, Vec2::new(400.0, 300.0));
+    rt.frame(0.0);
+
+    let track = rt
+        .scrollbar_track_rect(REG_SCROLL_KEY, ScrollbarAxis::Vertical)
+        .expect("track rect");
+    let thumb = rt
+        .scrollbar_thumb_rect(REG_SCROLL_KEY, ScrollbarAxis::Vertical)
+        .expect("thumb rect");
+
+    // 1. 左键拖拽滑块，中途按/松右键不得中止左键拖拽。
+    rt.pointer_move(thumb.center());
+    rt.pointer_down(thumb.center(), PointerButton::Left);
+    assert!(rt.is_any_scrollbar_dragging());
+
+    let mid = Vec2::new(thumb.center().x, thumb.center().y + 40.0);
+    rt.pointer_move(mid);
+    let offset_mid = rt.context().scroll_offset(REG_SCROLL_KEY).y;
+    assert!(offset_mid > 50.0);
+
+    rt.pointer_down(mid, PointerButton::Right);
+    rt.pointer_up(mid, PointerButton::Right);
+    assert!(
+        rt.is_any_scrollbar_dragging(),
+        "releasing Right button must not abort active Left-button scrollbar drag"
+    );
+
+    let lower = Vec2::new(thumb.center().x, thumb.center().y + 90.0);
+    rt.pointer_move(lower);
+    assert!(
+        rt.context().scroll_offset(REG_SCROLL_KEY).y > offset_mid,
+        "scrollbar drag must continue advancing after secondary button release"
+    );
+
+    // 2. 释放左键后不泄漏孤儿 DragEnd 或 Click。
+    rt.pointer_up(lower, PointerButton::Left);
+    assert!(!rt.is_any_scrollbar_dragging());
+    assert_eq!(
+        rt.state().drag_end_count,
+        0,
+        "scrollbar drag release must not leak AppEvent::DragEnd"
+    );
+    assert!(
+        rt.state().click_targets.is_empty(),
+        "scrollbar drag release must not leak AppEvent::Click"
+    );
+
+    // 3. 点击空白轨道翻页并释放，也不得泄漏孤儿 AppEvent::Click。
+    rt.frame(0.0);
+    let above_thumb = Vec2::new(track.center().x, track.origin.y + 4.0);
+    rt.pointer_move(above_thumb);
+    rt.pointer_down(above_thumb, PointerButton::Left);
+    rt.pointer_up(above_thumb, PointerButton::Left);
+    assert!(
+        rt.state().click_targets.is_empty(),
+        "scrollbar track click must not leak AppEvent::Click to underlying nodes"
+    );
+}

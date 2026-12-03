@@ -271,7 +271,10 @@ impl Showcase {
         // 进行中的按压捕获操作（滚动条抓取、滑块拖拽、画布平移）独占指针：
         // 仅在按下拖拽期间屏蔽边缘缩放，未按下时始终允许窗口外圈 6px 热区响应缩放。
         let ctx = self.app.context();
-        if ctx.pressed.is_some() {
+        if ctx.pressed.is_some()
+            || self.app.is_any_scrollbar_dragging()
+            || self.shell().hover_captures_pointer(ctx.hovered)
+        {
             return None;
         }
         let size = window.inner_size();
