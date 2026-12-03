@@ -268,7 +268,6 @@ pub enum PageId {
     Flex,
     Overlays,
     DragDrop,
-    WorkspaceSpaces,
     ListView,
     Assets,
     Viewport,
@@ -1123,6 +1122,7 @@ pub enum DemoKind {
         tooltips: bool,
     },
     DragDrop,
+    WorkspaceSpaces,
     VirtualList {
         metrics: bool,
     },
