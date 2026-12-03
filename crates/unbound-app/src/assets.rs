@@ -23,7 +23,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::TextEngine;
 use unbound_widgets::{ImageAssetResolver, ResolvedImage};
 
-use crate::bc7_assets::{Bc7AssetPool, Bc7GpuOp};
+use crate::bc7_assets::{Bc7AssetPool, Bc7GpuOp, CompressedAssetState};
 use crate::video::{
     VideoSurfaceHandle, VideoSurfaceManager, VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState,
 };
@@ -994,6 +994,23 @@ impl AssetHub {
     #[must_use]
     pub const fn bc7_fallback_active(&self) -> bool {
         self.bc7.fallback_active()
+    }
+
+    /// 查询指定 BC7 压缩纹理资产的真实 GPU 可采样就绪态。
+    #[must_use]
+    pub fn bc7_asset_state(&self, id: AssetId) -> CompressedAssetState {
+        self.bc7.asset_state(id)
+    }
+
+    /// 判断指定 BC7 压缩纹理资产是否已达到 GPU 可采样就绪态。
+    #[must_use]
+    pub fn is_bc7_ready(&self, id: AssetId) -> bool {
+        self.bc7.is_ready(id)
+    }
+
+    /// 取出并清空最近新进入 [`CompressedAssetState::Ready`] 状态的 BC7 资产列表。
+    pub fn take_newly_ready_bc7_assets(&mut self) -> Vec<AssetId> {
+        self.bc7.take_newly_ready()
     }
 
     /// 判断指定 [`AssetId`] 当前是否驻留在独立 Bindless 外部槽（而非多页图集）。

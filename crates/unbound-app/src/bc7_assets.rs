@@ -91,6 +91,23 @@ enum Bc7PageSlotState {
     Failed,
 }
 
+/// 对外公开的压缩纹理资产 GPU 可采样就绪态。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CompressedAssetState {
+    /// 资产中心不存在该标识。
+    Missing,
+    /// 已进入应用侧帧级节拍上传队列，尚未分配 GPU 槽位。
+    Queued,
+    /// 已分配逻辑图集页或独立槽，正在等待窗口运行器完成 GPU 上传与 Bindless 绑定回写。
+    PendingGpu,
+    /// 已绑定有效 GPU 槽位，可供着色器直接采样。
+    Ready,
+    /// 已被 LRU 驱逐、主动取消或因设备恢复失效。
+    Evicted,
+    /// 分配或 GPU 上传失败。
+    Failed,
+}
+
 /// 单条 BC7 资产当前的驻留形态。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Bc7EntryStorage {
@@ -152,6 +169,8 @@ pub(crate) struct Bc7AssetPool {
     uploaded_this_frame: FxHashSet<AssetId>,
     /// 无头 / 降级模式下独立大纹理模拟槽位递增游标。
     next_fallback_standalone_offset: u32,
+    /// 最近新进入 [`CompressedAssetState::Ready`] 状态的资产队列（供下游驱动进度与淡入）。
+    newly_ready: Vec<AssetId>,
 }
 
 impl Default for Bc7AssetPool {
@@ -187,6 +206,7 @@ impl Bc7AssetPool {
             explicit_touched: RefCell::new(FxHashSet::default()),
             uploaded_this_frame: FxHashSet::default(),
             next_fallback_standalone_offset: 0,
+            newly_ready: Vec::new(),
         }
     }
 
@@ -383,6 +403,12 @@ impl Bc7AssetPool {
                         self.vram_bytes = self.vram_bytes.saturating_add(entry_vram);
                         self.uploaded_this_frame.insert(id);
                         self.uploads_this_frame += 1;
+                        if matches!(
+                            self.page_slots.get(&alloc.page),
+                            Some(Bc7PageSlotState::Ready(_))
+                        ) {
+                            self.newly_ready.push(id);
+                        }
                         self.dirty = true;
                     }
                     Err(_) => {
@@ -434,6 +460,9 @@ impl Bc7AssetPool {
                     self.vram_bytes = self.vram_bytes.saturating_add(entry_vram);
                     self.uploaded_this_frame.insert(id);
                     self.uploads_this_frame += 1;
+                    if initial_slot.is_some() {
+                        self.newly_ready.push(id);
+                    }
                     self.dirty = true;
                 }
             }
@@ -557,7 +586,15 @@ impl Bc7AssetPool {
         };
         match slot {
             Ok(bound_slot) => {
+                let was_ready = matches!(*state, Bc7PageSlotState::Ready(_));
                 *state = Bc7PageSlotState::Ready(bound_slot);
+                if !was_ready {
+                    for (&id, entry) in &self.entries {
+                        if matches!(entry.storage, Bc7EntryStorage::Atlas(alloc) if alloc.page == page_id) {
+                            self.newly_ready.push(id);
+                        }
+                    }
+                }
             }
             Err(_) => {
                 *state = Bc7PageSlotState::Failed;
@@ -585,9 +622,13 @@ impl Bc7AssetPool {
         }
         match slot {
             Ok(bound_slot) => {
+                let was_ready = matches!(entry.storage, Bc7EntryStorage::Standalone { slot: Some(_) });
                 entry.storage = Bc7EntryStorage::Standalone {
                     slot: Some(bound_slot),
                 };
+                if !was_ready {
+                    self.newly_ready.push(asset_id);
+                }
             }
             Err(_) => {
                 self.vram_bytes = self.vram_bytes.saturating_sub(entry.vram_bytes);
@@ -607,6 +648,7 @@ impl Bc7AssetPool {
         self.allocator.clear();
         self.page_slots.clear();
         self.uploaded_this_frame.clear();
+        self.newly_ready.clear();
         self.view_touched.borrow_mut().clear();
         self.explicit_touched.borrow_mut().clear();
         self.vram_bytes = 0;
@@ -723,6 +765,37 @@ impl Bc7AssetPool {
                 self.capabilities.active_backend,
                 CompressedTextureBackend::Rgba8Fallback
             )
+    }
+
+    /// 查询指定 BC7 压缩纹理资产的真实 GPU 可采样就绪态。
+    #[must_use]
+    pub(crate) fn asset_state(&self, id: AssetId) -> CompressedAssetState {
+        let Some(entry) = self.entries.get(&id) else {
+            return CompressedAssetState::Missing;
+        };
+        match entry.storage {
+            Bc7EntryStorage::Queued => CompressedAssetState::Queued,
+            Bc7EntryStorage::Atlas(alloc) => match self.page_slots.get(&alloc.page).copied() {
+                Some(Bc7PageSlotState::Ready(_)) => CompressedAssetState::Ready,
+                Some(Bc7PageSlotState::Pending) | None => CompressedAssetState::PendingGpu,
+                Some(Bc7PageSlotState::Failed) => CompressedAssetState::Failed,
+            },
+            Bc7EntryStorage::Standalone { slot: Some(_) } => CompressedAssetState::Ready,
+            Bc7EntryStorage::Standalone { slot: None } => CompressedAssetState::PendingGpu,
+            Bc7EntryStorage::Evicted => CompressedAssetState::Evicted,
+            Bc7EntryStorage::Failed => CompressedAssetState::Failed,
+        }
+    }
+
+    /// 判断指定 BC7 压缩纹理资产是否已达到 GPU 可采样就绪态。
+    #[must_use]
+    pub(crate) fn is_ready(&self, id: AssetId) -> bool {
+        self.asset_state(id) == CompressedAssetState::Ready
+    }
+
+    /// 取出并清空最近新进入 [`CompressedAssetState::Ready`] 状态的 BC7 资产列表。
+    pub(crate) fn take_newly_ready(&mut self) -> Vec<AssetId> {
+        core::mem::take(&mut self.newly_ready)
     }
 
     /// 判断指定 `AssetId` 当前是否驻留在独立 Bindless 外部槽（而非多页图集）。

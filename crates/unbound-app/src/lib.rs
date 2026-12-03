@@ -113,7 +113,7 @@ pub use backdrop::{
     fallback_reason_zh, is_mica_ready_event, material_name_zh, plan_summary_zh, MicaBackdrop,
     WindowBackdropController, MICA_READY_EVENT_ID,
 };
-pub use bc7_assets::{Bc7GpuOp, DEFAULT_BC7_VRAM_BUDGET_BYTES};
+pub use bc7_assets::{Bc7GpuOp, CompressedAssetState, DEFAULT_BC7_VRAM_BUDGET_BYTES};
 pub use canvas_camera::CanvasCamera2D;
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
 pub use crash::{
@@ -7751,6 +7751,55 @@ impl<'a> ViewBuilder<'a> {
 /// 该 trait 刻意保持极简：输入状态、输入事件、输出图元。
 /// 窗口化外壳、无头测试与 showcase 均驱动完全相同的三个方法。
 ///
+/// 布局求解完成后向 [`Application::on_after_layout`] 暴露的只读几何查询视图。
+pub struct LayoutQuery<'a> {
+    mounted_widgets: &'a FxHashMap<u64, (Rect, usize)>,
+    sub_widget_rects: &'a FxHashMap<u64, Rect>,
+    node_keys: &'a FxHashMap<u64, NodeId>,
+    world: &'a World,
+    viewport: Vec2,
+    scroll_areas: &'a Rc<RefCell<Vec<ScrollArea>>>,
+}
+
+impl LayoutQuery<'_> {
+    /// 查询本帧刚完成布局求解的控件世界矩形（按声明键索引）。
+    #[must_use]
+    pub fn widget_rect(&self, key: u64) -> Option<Rect> {
+        self.mounted_widgets
+            .get(&key)
+            .map(|(rect, _)| *rect)
+            .or_else(|| self.sub_widget_rects.get(&key).copied())
+            .or_else(|| {
+                self.node_keys
+                    .get(&key)
+                    .and_then(|node| self.world.get(*node))
+                    .map(|node| node.world_rect)
+            })
+    }
+
+    /// 返回当前逻辑视口尺寸（dp）。
+    #[must_use]
+    pub const fn viewport(&self) -> Vec2 {
+        self.viewport
+    }
+
+    /// 返回当前逻辑视口矩形（`(0, 0, width, height)`）。
+    #[must_use]
+    pub fn viewport_rect(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.viewport.x, self.viewport.y)
+    }
+
+    /// 查询指定滚动容器当前的滚动偏移。
+    #[must_use]
+    pub fn scroll_offset(&self, key: u64) -> Vec2 {
+        self.scroll_areas
+            .borrow()
+            .iter()
+            .find(|area| area.id == key)
+            .map_or(Vec2::ZERO, |area| area.offset)
+    }
+}
+
 pub trait Application {
     /// 应用状态类型。
     type State: 'static;
@@ -7777,6 +7826,21 @@ pub trait Application {
 
     /// 为当前状态发射场景。
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>);
+
+    /// 在本帧首次布局求解完成后触发的只读几何观察与有界收敛钩子。
+    ///
+    /// 当应用依赖弹性容器的实际布局矩形（如虚拟列表、自适应网格或视口舞台）时，
+    /// 可通过 `layout.widget_rect(key)` 读取最新矩形并更新状态；若返回非空 [`DirtyFlags`]，
+    /// 运行时将在**同一帧内**最多执行一次二次 `view() + layout()` 收敛，随后再进入绘制提交，
+    /// 从而实现窗口最大化、还原、贴靠与面板开关的 0 帧滞后且数学上杜绝布局震荡死循环。
+    fn on_after_layout(
+        &mut self,
+        _state: &mut Self::State,
+        _layout: &LayoutQuery<'_>,
+        _ctx: &mut AppContext,
+    ) -> DirtyFlags {
+        DirtyFlags::NONE
+    }
 
     /// 快照应用状态。
     ///
@@ -11059,11 +11123,17 @@ impl<A: Application> AppRuntime<A> {
         // 读取的仍是上一帧发布的顺序表，语义不受影响。
         self.sync_focus_context();
 
-        self.asset_hub.begin_bc7_view_pass();
-        self.collector.reset(ROOT);
-        self.pending.clear();
-        self.semantic_intents.clear();
-        self.widget_state.borrow_mut().begin_frame();
+        let mut pass_dirty = dirty;
+        let mut focus_groups = Vec::new();
+        for convergence_pass in 0..2u8 {
+            focus_groups.clear();
+            self.asset_hub.begin_bc7_view_pass();
+            self.collector.reset(ROOT);
+            self.pending.clear();
+            self.semantic_intents.clear();
+            if convergence_pass == 0 {
+                self.widget_state.borrow_mut().begin_frame();
+            }
         for old_ephemeral in self.ephemeral_nodes.drain(..) {
             if self.world.get(old_ephemeral).is_some() {
                 self.world.remove(old_ephemeral);
@@ -11104,7 +11174,6 @@ impl<A: Application> AppRuntime<A> {
             effective_scale: self.ctx.effective_scale(),
             scale_osd_remaining: self.ctx.scale_osd_remaining,
         };
-        let mut focus_groups = Vec::new();
         self.glyph_cache.begin_frame(self.frame_count);
         let mut declared_overlays = FxHashSet::default();
         let mut overlay_pending_ranges = Vec::new();
@@ -11216,7 +11285,26 @@ impl<A: Application> AppRuntime<A> {
             "layout",
             format!("nodes={}", self.world.len()),
         );
-        self.layout_pending(dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
+            self.layout_pending(pass_dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
+            if convergence_pass == 0 {
+                let layout_query = LayoutQuery {
+                    mounted_widgets: &self.mounted_widgets,
+                    sub_widget_rects: &self.sub_widget_rects,
+                    node_keys: &self.node_keys,
+                    world: &self.world,
+                    viewport: self.ctx.viewport,
+                    scroll_areas: &self.ctx.scroll_areas,
+                };
+                let post_layout_dirty =
+                    self.app
+                        .on_after_layout(&mut self.state, &layout_query, &mut self.ctx);
+                if post_layout_dirty != DirtyFlags::NONE {
+                    pass_dirty = post_layout_dirty;
+                    continue;
+                }
+            }
+            break;
+        }
         let workspace_primitives = self
             .collector
             .primitives

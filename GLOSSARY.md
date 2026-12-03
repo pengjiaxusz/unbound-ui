@@ -905,3 +905,9 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 运行时每帧自动汇总并暴露给界面的只读性能数据结构，包含帧节奏（FPS、帧耗时及滑动窗口历史）、CPU/GPU 分阶段耗时、渲染与场景计数以及下游可选注册的自定义指标。
 *避免使用*：手写 EMA 散字段、合成假曲线
 
+
+**有界布局后收敛（Bounded Post-Layout Convergence）**：
+`AppRuntime::frame()` 在首次视图构建与布局求解完成后通过 `Application::on_after_layout` 与只读 `LayoutQuery` 向应用暴露本帧最新 `widget_rect`，并在应用返回非空 `DirtyFlags` 时于同帧内执行最多 1 次二次 `view() + layout()` 收敛的机制；实现窗口最大化、贴靠与面板开关的 0 帧滞后，同时以硬上限 1 次杜绝布局震荡死循环。
+
+**压缩纹理 GPU 可采样就绪态（Compressed Texture GPU-Ready State）**：
+由 `AssetHub::bc7_asset_state` / `is_bc7_ready` / `take_newly_ready_bc7_assets` 暴露的压缩纹理生命周期权威状态（`Missing / Queued / PendingGpu / Ready / Evicted / Failed`），严格区分“已入节拍队列”“等待 GPU 槽位回写”与“已绑定有效 Bindless 槽位可直接采样”，避免下游将入队误判为可渲染。

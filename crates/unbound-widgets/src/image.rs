@@ -216,6 +216,8 @@ pub struct ImageDesc {
     pub filter: ExternalTextureFilter,
     /// 图像是否接受点击。
     pub interactive: bool,
+    /// 异步资产尚未解析就绪时是否绘制默认占位矩形（默认 `true`；设为 `false` 则跳过占位绘制，避免未就绪时闪黑）。
+    pub placeholder_when_unresolved: bool,
 }
 
 impl ImageDesc {
@@ -242,7 +244,22 @@ impl ImageDesc {
             enable_alpha: true,
             filter: ExternalTextureFilter::Bilinear,
             interactive: false,
+            placeholder_when_unresolved: true,
         }
+    }
+
+    /// 控制异步资产尚未解析就绪时是否绘制默认占位矩形。
+    #[must_use]
+    pub fn with_placeholder_when_unresolved(mut self, enabled: bool) -> Self {
+        self.placeholder_when_unresolved = enabled;
+        self
+    }
+
+    /// 禁用未解析资产时的默认占位矩形（跳过图像图元绘制，由外层容器或占位图标承接）。
+    #[must_use]
+    pub fn without_placeholder(mut self) -> Self {
+        self.placeholder_when_unresolved = false;
+        self
     }
 
     /// 设置对象填充模式。
@@ -479,34 +496,36 @@ fn emit_image_inner(
             fit.rect
         }
         None => {
-            // 加载中或失败：内凹表面保留原有包围盒与圆角。
-            // 交互图像悬停时改用 HOVER 薄纱，与 WinUI 缩略图占位态一致；
-            // 只切换令牌而不增减图元，保持交互态的图元拓扑恒定。
-            let placeholder = if desc.interactive && state.phase == PointerPhase::Hovered {
-                Token::HOVER
-            } else {
-                Token::SURFACE_SUNKEN
-            };
-            primitives.push(instance(
-                desc.rect,
-                desc.radius,
-                placeholder,
-                Token::NONE,
-                0.0,
-                0.0,
-                PrimType::RoundedRect,
-                SubElement::Background,
-                desc.z,
-            ));
-            payloads.push(GpuPayload {
-                p0: [0.0; 2],
-                p1: [0.0; 2],
-                p2: [0.0, 0.0],
-                line_width: 0.0,
-                extra: 0,
-                flags: 0,
-                _reserved: [0; 3],
-            });
+            if desc.placeholder_when_unresolved {
+                // 加载中或失败：内凹表面保留原有包围盒与圆角。
+                // 交互图像悬停时改用 HOVER 薄纱，与 WinUI 缩略图占位态一致；
+                // 只切换令牌而不增减图元，保持交互态的图元拓扑恒定。
+                let placeholder = if desc.interactive && state.phase == PointerPhase::Hovered {
+                    Token::HOVER
+                } else {
+                    Token::SURFACE_SUNKEN
+                };
+                primitives.push(instance(
+                    desc.rect,
+                    desc.radius,
+                    placeholder,
+                    Token::NONE,
+                    0.0,
+                    0.0,
+                    PrimType::RoundedRect,
+                    SubElement::Background,
+                    desc.z,
+                ));
+                payloads.push(GpuPayload {
+                    p0: [0.0; 2],
+                    p1: [0.0; 2],
+                    p2: [0.0, 0.0],
+                    line_width: 0.0,
+                    extra: 0,
+                    flags: 0,
+                    _reserved: [0; 3],
+                });
+            }
             desc.rect
         }
     };
