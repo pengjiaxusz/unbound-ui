@@ -793,3 +793,7 @@ GPU 纹理绘制支持的 7 档采样模式集合（`Nearest`、`Bilinear`、`Tr
 **量化旋转光标缓存（Quantized Rotated Cursor Cache）**：
 按 5° 角度桶与当前 DPR 动态光栅化并缓存方向性缩放/旋转自定义位图光标的辅助机制，配合 `pin` 保护避免高频旋转光标按 FIFO 驱逐常驻工具光标。
 *避免使用*：旋转图元时固定显示水平/垂直系统光标
+
+**声明序子节点协调（Declaration-Order Child Reconciliation）**：
+`ViewBuilder` 在容器作用域闭合时将 `UiWorld` 中直接子节点列表原地对齐到本帧声明顺序的增量协调机制（ADR-0066）；静态帧零标脏，仅在实际乱序时触发父节点 `LAYOUT | PAINT`。
+*避免使用*：靠下游包裹常驻占位槽位来维持子节点顺序
