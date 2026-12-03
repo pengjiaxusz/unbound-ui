@@ -25,50 +25,29 @@ use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::primitive::{instance, surface};
 use unbound_widgets::{
     build_drag_hud_layout, compute_fused_title_bar_layout, emit_drag_feedback_hud_with_text,
-<<<<<<< HEAD
     emit_inline_editable_text, format_unnamed_nested_title, position_drag_hud_rect,
+    vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node,
     workspace_color_group_header_node, workspace_overflow_item_node, workspace_tab_add_node,
     workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node, AlignX,
     AlignY, ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
-    ChromeCollapseState, ColorSwatchDesc, ControlState, DragFeedbackHudSpec, DragHudTokens,
-    EditTrigger, FusedTitleBarLayout, InlineEditableTextDesc, InlineEditableTextState, MenuDesc,
-    MenuItem, NestedFrameMetrics, PopoverDesc, SplitPane, TextCtx, TitleBarDesc, UiWidget,
-    WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
+    ChromeCollapseState, ColorSwatchDesc, ContextMenuState, ControlState, DragFeedbackHudSpec,
+    DragHudTokens, EditTrigger, FusedTitleBarLayout, InlineEditableTextDesc,
+    InlineEditableTextState, MenuDesc, MenuItem, NestedFrameMetrics, PopoverDesc, SplitPane,
+    TextCtx, TitleBarDesc, UiWidget, VerticalTabStripLayout, VerticalTabStripWidget, WidgetOutput,
+    WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
     WorkspaceTabColorGroupTag, WorkspaceTabStripLayout, WorkspaceTabStripWidget,
-    WorkspaceTabVisualItem, WorkspaceZLayer, ContextMenuState, DRAG_HUD_CURSOR_OFFSET,
-    MULTI_SPLIT_GUTTER_SIZE, SWATCH_SIZE, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
-=======
-    format_unnamed_nested_title, position_drag_hud_rect, workspace_color_group_header_node,
-    workspace_overflow_item_node, workspace_tab_add_node, workspace_tab_card_node,
-    workspace_tab_close_node, workspace_tab_overflow_node, ButtonDesc, ChromeCollapseConfig,
-    ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState, ControlState,
-    DragFeedbackHudSpec, DragHudTokens, FusedTitleBarLayout, NestedFrameMetrics, SplitPane,
-    TextCtx, TitleBarDesc, UiWidget, WidgetOutput, WindowCaptionButtons,
-    vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node, VerticalTabStripLayout,
-    VerticalTabStripWidget, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
-    WorkspaceTabColorGroupTag, WorkspaceTabStripLayout, WorkspaceTabStripWidget,
-    WorkspaceTabVisualItem, WorkspaceZLayer, VERTICAL_STRIP_COLLAPSED_WIDTH,
-    DRAG_HUD_CURSOR_OFFSET, MULTI_SPLIT_GUTTER_SIZE, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
->>>>>>> feat/wt-627-vertical-tabs
+    WorkspaceTabVisualItem, WorkspaceZLayer, DRAG_HUD_CURSOR_OFFSET, MULTI_SPLIT_GUTTER_SIZE,
+    SWATCH_SIZE, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, VERTICAL_STRIP_COLLAPSED_WIDTH,
     TITLE_BAR_HEIGHT, WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
 };
 use unbound_workspace::{
     resolve_restore_plan, BatchCloseScope, BatchRestoreItemPlan, CloneOutcome, CloseTabOutcome,
     ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ColorGroupId, ContentId,
-<<<<<<< HEAD
     DockCandidate, DragSource, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode,
     LayoutRect, LevelStep, NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext,
     RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection, SplitNode, SplitOrientation,
     TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, WindowId as WorkspaceWindowId,
-    WorkAreaRect, Workspace, WorkspaceLifecycleEvent,
-=======
-    DockCandidate,
-    DragSource, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, LayoutRect, LevelStep,
-    NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId,
-    SnapshotLayoutMetrics, SplitNode, SplitOrientation, TabGroupNode, TabSlot, TabSlotKind,
-    WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceCommand,
-    WorkspaceLifecycleEvent,
->>>>>>> feat/wt-627-vertical-tabs
+    WorkAreaRect, Workspace, WorkspaceCommand, WorkspaceLifecycleEvent,
 };
 
 use crate::workspace_delegate::{
@@ -707,14 +686,10 @@ pub struct WorkspaceWindowShell {
     rendered_depth_tokens: FxHashMap<WorkspaceNodeId, NestedFrameMetrics>,
     /// 受控 `SplitPane` 松手提交队列（线程安全轻量槽，在 `handle_event` / `render` 同步提交事务）。
     pending_split_commits: Arc<Mutex<Vec<PendingSplitCommit>>>,
-<<<<<<< HEAD
-    /// 是否切换为垂直标签栏布局偏好（由 `Ctrl+Shift+,` 或右键菜单切换）。
-    vertical_tabs: bool,
     /// 当前打开的标准标签或色彩组右键菜单状态。
     context_menu: Option<ActiveShellContextMenu>,
     /// 当前打开的色彩组「重命名与配色」气泡编辑状态。
     color_group_editor: Option<ColorGroupEditorState>,
-=======
     /// 垂直标签栏折叠态鼠标悬停临时展开浮层激活标志。
     vertical_hover_flyout: bool,
     /// 垂直标签栏右边缘调宽拖拽状态 `(start_x, start_width_dp)`。
@@ -723,7 +698,6 @@ pub struct WorkspaceWindowShell {
     vertical_insert_indicator_y: Option<f32>,
     /// 本帧已渲染的垂直标签栏布局快照。
     last_vertical_strip_layout: Option<VerticalTabStripLayout>,
->>>>>>> feat/wt-627-vertical-tabs
 }
 
 impl WorkspaceWindowShell {
@@ -764,34 +738,24 @@ impl WorkspaceWindowShell {
             rendered_top_insets: FxHashMap::default(),
             rendered_depth_tokens: FxHashMap::default(),
             pending_split_commits: Arc::new(Mutex::new(Vec::new())),
-<<<<<<< HEAD
-            vertical_tabs: false,
             context_menu: None,
             color_group_editor: None,
-=======
             vertical_hover_flyout: false,
             vertical_resize_drag: None,
             vertical_insert_indicator_y: None,
             last_vertical_strip_layout: None,
->>>>>>> feat/wt-627-vertical-tabs
         }
     }
 
     /// 查询当前是否处于垂直标签栏模式。
     #[must_use]
     pub const fn is_vertical_tabs(&self) -> bool {
-        self.vertical_tabs
+        self.workspace.policy().vertical_tabs
     }
 
     /// 显式设置垂直标签栏模式。
     pub fn set_vertical_tabs(&mut self, vertical: bool) {
-        self.vertical_tabs = vertical;
-    }
-
-    /// 切换垂直标签栏模式并返回切换后的状态。
-    pub fn toggle_vertical_tabs(&mut self) -> bool {
-        self.vertical_tabs = !self.vertical_tabs;
-        self.vertical_tabs
+        self.workspace.policy_mut().vertical_tabs = vertical;
     }
 
     /// 查询当前是否存在打开中的右键菜单。
@@ -4335,7 +4299,7 @@ impl WorkspaceWindowShell {
         let toggle_vertical_item = MenuItem::action("Toggle vertical tabs")
             .with_command_id(CommandId::new(builtin_commands::TAB_TOGGLE_VERTICAL))
             .with_shortcut("Ctrl+Shift+,")
-            .checked(self.vertical_tabs);
+            .checked(self.is_vertical_tabs());
         push_item(
             &mut items,
             &mut actions,
