@@ -267,7 +267,7 @@ struct MultiSplitGutterDrag {
 }
 
 /// 右键菜单动作路由条目（与 `MenuItem` 索引路径一一对应）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum ShellContextAction {
     NewTabInGroup {
         group_id: WorkspaceNodeId,
@@ -4529,7 +4529,7 @@ impl WorkspaceWindowShell {
                     .remove_slot_from_color_group(group_id, slot_id);
             }
             ShellContextAction::DuplicateTab { group_id, slot_id } => {
-                let mut provider = DelegateCloneProvider::new(delegate);
+                let mut provider = DelegateCloneProvider::new(delegate, self.fallback_content_seed);
                 if let Ok((_, events)) =
                     self.workspace
                         .clone_tab(group_id, slot_id, None, &mut provider)
@@ -4766,24 +4766,26 @@ impl WorkspaceWindowShell {
                         })
                 };
                 self.fallback_content_seed = fallback_seed;
-                if let Ok(close_outcome) = close_result {
-                    match close_outcome {
-                        CloseTabOutcome::Closed { events, .. }
-                        | CloseTabOutcome::ReplacedWithDefault { events, .. } => {
-                            self.record_closed_events_to_history(&events, delegate);
-                            for ev in &events {
-                                delegate.on_lifecycle_event(ev);
+                if let Ok(close_outcomes) = close_result {
+                    for close_outcome in close_outcomes {
+                        match close_outcome {
+                            CloseTabOutcome::Closed { events, .. }
+                            | CloseTabOutcome::ReplacedWithDefault { events, .. } => {
+                                self.record_closed_events_to_history(&events, delegate);
+                                for ev in &events {
+                                    delegate.on_lifecycle_event(ev);
+                                }
                             }
-                        }
-                        CloseTabOutcome::CloseWindowRequested { events, .. } => {
-                            self.record_closed_events_to_history(&events, delegate);
-                            for ev in &events {
-                                delegate.on_lifecycle_event(ev);
+                            CloseTabOutcome::CloseWindowRequested { events, .. } => {
+                                self.record_closed_events_to_history(&events, delegate);
+                                for ev in &events {
+                                    delegate.on_lifecycle_event(ev);
+                                }
+                                outcome.close_window_requested = true;
                             }
-                            outcome.close_window_requested = true;
+                            CloseTabOutcome::Cancelled { .. }
+                            | CloseTabOutcome::PreventedLastTab { .. } => {}
                         }
-                        CloseTabOutcome::Cancelled { .. }
-                        | CloseTabOutcome::PreventedLastTab { .. } => {}
                     }
                 }
             }
@@ -4910,16 +4912,19 @@ mod tests {
     }
 
     fn make_shell_with_tabs(count: usize) -> (WorkspaceWindowShell, WorkspaceNodeId, Vec<SlotId>) {
-        let gid = WorkspaceNodeId::new(10);
-        let s1 = SlotId::new(1);
         let mut ws = Workspace::new(
             WorkspaceWindowId::new(1),
             true,
-            gid,
-            s1,
             ContentId::new(101),
             WorkspacePolicy::default(),
         );
+        let gid = ws.focused_group_id();
+        let s1 = ws
+            .root()
+            .find_group(gid)
+            .expect("root group")
+            .slots[0]
+            .id;
         let mut slots = vec![s1];
         for i in 1..count {
             let sid = ws
