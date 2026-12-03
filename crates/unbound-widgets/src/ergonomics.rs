@@ -4546,6 +4546,286 @@ impl UiWidget for WidgetCatalogId {
     }
 }
 
+impl UiWidget for crate::media_transport_controls::MediaProgressBarDesc {
+    type State = crate::media_transport_controls::MediaProgressBarState;
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(200.0), self.rect.height().max(24.0))
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let track = desc.track_rect(true);
+        match event {
+            WidgetInputEvent::PointerMove { pos } => {
+                if rect.contains_point(*pos) {
+                    let prev = state.hover_ratio();
+                    let next = state.update_hover(pos.x, track);
+                    prev.is_none_or(|p| (p - next).abs() > 1e-4)
+                } else if state.hover_ratio().is_some() {
+                    state.clear_hover();
+                    true
+                } else {
+                    false
+                }
+            }
+            WidgetInputEvent::PointerDown { pos, .. } => {
+                if rect.contains_point(*pos) {
+                    state.begin_scrub(pos.x, track);
+                    true
+                } else {
+                    false
+                }
+            }
+            WidgetInputEvent::PointerDrag { pos } => {
+                if state.is_scrubbing() {
+                    state.update_scrub(pos.x, track);
+                    true
+                } else {
+                    false
+                }
+            }
+            WidgetInputEvent::PointerUp { pos } => {
+                if state.is_scrubbing() {
+                    state.update_scrub(pos.x, track);
+                    state.end_scrub();
+                    true
+                } else {
+                    false
+                }
+            }
+            WidgetInputEvent::KeyDown(chord) => match chord.key {
+                KeyName::Named("ArrowLeft") => {
+                    state
+                        .step_seconds(-crate::media_transport_controls::MEDIA_DEFAULT_STEP_SECONDS);
+                    true
+                }
+                KeyName::Named("ArrowRight") => {
+                    state.step_seconds(crate::media_transport_controls::MEDIA_DEFAULT_STEP_SECONDS);
+                    true
+                }
+                KeyName::Named("Home") => {
+                    state.seek_to_ratio(0.0);
+                    true
+                }
+                KeyName::Named("End") => {
+                    state.seek_to_ratio(1.0);
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        crate::media_transport_controls::emit_media_progress_bar(node, &desc, state, control, &[])
+    }
+}
+
+impl UiWidget for crate::media_transport_controls::MediaTransportControlsDesc {
+    type State = crate::media_transport_controls::MediaTransportControlsState;
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let min_h = match self.layout {
+            crate::media_transport_controls::MediaTransportLayout::Full => {
+                crate::media_transport_controls::MEDIA_TRANSPORT_FULL_HEIGHT
+            }
+            crate::media_transport_controls::MediaTransportLayout::Compact => {
+                crate::media_transport_controls::MEDIA_TRANSPORT_COMPACT_HEIGHT
+            }
+        };
+        let min_w = match self.layout {
+            crate::media_transport_controls::MediaTransportLayout::Full => 420.0,
+            crate::media_transport_controls::MediaTransportLayout::Compact => 280.0,
+        };
+        Vec2::new(self.rect.width().max(min_w), self.rect.height().max(min_h))
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let layout = desc.compute_layout();
+        match event {
+            WidgetInputEvent::PointerMove { pos } => {
+                let inside = rect.contains_point(*pos);
+                let mut changed = state.is_hovered() != inside;
+                state.set_hovered(inside);
+                if layout.progress_bar.contains_point(*pos) {
+                    let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
+                        layout.progress_bar,
+                    );
+                    let track = p_desc.track_rect(true);
+                    let prev = state.progress.hover_ratio();
+                    let next = state.progress.update_hover(pos.x, track);
+                    if prev.is_none_or(|p| (p - next).abs() > 1e-4) {
+                        changed = true;
+                    }
+                } else if state.progress.hover_ratio().is_some() {
+                    state.progress.clear_hover();
+                    changed = true;
+                }
+                changed
+            }
+            WidgetInputEvent::PointerDown { pos, .. } => {
+                if layout.progress_bar.contains_point(*pos) {
+                    let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
+                        layout.progress_bar,
+                    );
+                    state.progress.begin_scrub(pos.x, p_desc.track_rect(true));
+                    return true;
+                }
+                if layout.play_pause.contains_point(*pos) {
+                    state.toggle_play_pause();
+                    return true;
+                }
+                if layout.step_backward.is_some_and(|r| r.contains_point(*pos)) {
+                    state.step_backward();
+                    return true;
+                }
+                if layout.step_forward.is_some_and(|r| r.contains_point(*pos)) {
+                    state.step_forward();
+                    return true;
+                }
+                if layout.volume_toggle.is_some_and(|r| r.contains_point(*pos)) {
+                    state.toggle_mute();
+                    return true;
+                }
+                if let Some(vol_rect) = layout.volume_slider.filter(|r| r.contains_point(*pos)) {
+                    let ratio =
+                        crate::media_transport_controls::media_ratio_from_x(pos.x, vol_rect);
+                    state.set_volume(ratio);
+                    state.set_volume_scrubbing(true);
+                    return true;
+                }
+                if layout.time_label.contains_point(*pos) {
+                    state.progress.toggle_time_mode();
+                    return true;
+                }
+                if layout.playback_rate.is_some_and(|r| r.contains_point(*pos)) {
+                    state.cycle_playback_rate();
+                    return true;
+                }
+                if layout.audio_track.is_some_and(|r| r.contains_point(*pos)) {
+                    state.cycle_audio_track();
+                    return true;
+                }
+                if layout.repeat_mode.is_some_and(|r| r.contains_point(*pos)) {
+                    state.cycle_repeat_mode();
+                    return true;
+                }
+                if layout.fullscreen.is_some_and(|r| r.contains_point(*pos)) {
+                    state.toggle_fullscreen();
+                    return true;
+                }
+                false
+            }
+            WidgetInputEvent::PointerDrag { pos } => {
+                if state.progress.is_scrubbing() {
+                    let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
+                        layout.progress_bar,
+                    );
+                    state.progress.update_scrub(pos.x, p_desc.track_rect(true));
+                    return true;
+                }
+                if state.is_volume_scrubbing() {
+                    if let Some(vol_rect) = layout.volume_slider {
+                        let ratio =
+                            crate::media_transport_controls::media_ratio_from_x(pos.x, vol_rect);
+                        state.set_volume(ratio);
+                        return true;
+                    }
+                }
+                false
+            }
+            WidgetInputEvent::PointerUp { pos } => {
+                let mut changed = false;
+                if state.progress.is_scrubbing() {
+                    let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
+                        layout.progress_bar,
+                    );
+                    let track = p_desc.track_rect(true);
+                    state.progress.update_scrub(pos.x, track);
+                    state.progress.end_scrub();
+                    changed = true;
+                }
+                if state.is_volume_scrubbing() {
+                    state.set_volume_scrubbing(false);
+                    changed = true;
+                }
+                changed
+            }
+            WidgetInputEvent::KeyDown(chord) => match chord.key {
+                KeyName::Named("Space") => {
+                    state.toggle_play_pause();
+                    true
+                }
+                KeyName::Named("ArrowLeft") => {
+                    state.step_backward();
+                    true
+                }
+                KeyName::Named("ArrowRight") => {
+                    state.step_forward();
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let layout = desc.compute_layout();
+        let mut glyphs = Vec::new();
+        let time_str = format!(
+            "{} / {}",
+            state.progress.formatted_time(),
+            state.progress.formatted_duration()
+        );
+        glyphs.extend(text_ctx.shape_line_ellipsized(
+            &time_str,
+            layout.time_label,
+            12.0,
+            400,
+            AlignX::Right,
+            AlignY::Middle,
+        ));
+        if let Some(rate_rect) = layout.playback_rate {
+            let rate_str = state.formatted_playback_rate();
+            glyphs.extend(text_ctx.shape_line_ellipsized(
+                &rate_str,
+                rate_rect,
+                12.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            ));
+        }
+        crate::media_transport_controls::emit_media_transport_controls(
+            node, &desc, state, control, &glyphs,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

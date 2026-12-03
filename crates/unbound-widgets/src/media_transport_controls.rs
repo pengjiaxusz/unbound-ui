@@ -15,6 +15,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::avoidance::{AvoidanceItem, AvoidanceLayerId, AvoidanceRole};
 use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -106,6 +107,18 @@ pub enum MediaTransportLayout {
     Full,
     /// 紧凑单行布局：单行容纳播放/暂停、进度条、时间读数、静音与全屏按钮。
     Compact,
+}
+
+/// 媒体传输控制条的能力裁剪模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MediaTransportMode {
+    /// 完整视频模式：播停、逐帧/快进退、进度条+动态比例悬停预览浮窗插槽、音量/静音、倍速、音轨切换、循环、全屏。
+    #[default]
+    Video,
+    /// 音频模式：隐藏逐帧与音轨，支持内嵌波形底轨插槽。
+    Audio,
+    /// 动图模式：隐藏音量、音轨与视频抽帧预览，保留播停、逐帧、倍速、循环。
+    AnimatedImage,
 }
 
 /// 媒体循环播放模式。
@@ -262,6 +275,29 @@ pub fn media_ratio_from_x(x: f32, track_rect: Rect) -> f32 {
         return 0.0;
     }
     ((x - track_rect.origin.x) / track_rect.size.x).clamp(0.0, 1.0)
+}
+
+/// 按源媒体尺寸与最大预览框计算 Contain 等比无裁剪、无黑边的预览浮窗尺寸。
+///
+/// 若 `max_box` 任一维度非正或非有限值，返回 [`Vec2::ZERO`]；
+/// 若 `source_size` 任一维度非正或非有限值，则直接回退为 `max_box`。
+#[must_use]
+pub fn compute_contain_preview_size(source_size: Vec2, max_box: Vec2) -> Vec2 {
+    if !max_box.x.is_finite() || !max_box.y.is_finite() || max_box.x <= 0.0 || max_box.y <= 0.0 {
+        return Vec2::ZERO;
+    }
+    if !source_size.x.is_finite()
+        || !source_size.y.is_finite()
+        || source_size.x <= 0.0
+        || source_size.y <= 0.0
+    {
+        return max_box;
+    }
+    let scale = (max_box.x / source_size.x).min(max_box.y / source_size.y);
+    Vec2::new(
+        (source_size.x * scale).max(1.0),
+        (source_size.y * scale).max(1.0),
+    )
 }
 
 /// 根据悬停/擦洗比例计算缩略图预览槽在视口内的矩形坐标。
@@ -445,6 +481,12 @@ impl MediaProgressBarState {
         self.scrub_ratio.is_some()
     }
 
+    /// 返回当前寻址/播放进度比例（拖拽擦洗时优先返回擦洗比例，等价于 [`Self::display_ratio`]）。
+    #[must_use]
+    pub fn seek_ratio(&self) -> f32 {
+        self.display_ratio()
+    }
+
     /// 返回当前正在显示的进度比例（拖拽擦洗时优先返回擦洗比例）。
     #[must_use]
     pub fn display_ratio(&self) -> f32 {
@@ -602,10 +644,16 @@ pub struct MediaProgressBarDesc {
     pub rect: Rect,
     /// 已缓冲比例（`0.0..=1.0`）。
     pub buffered_ratio: f32,
-    /// 缩略图预览槽逻辑尺寸（宽 × 高，像素）；任一维度为 0 时不绘制预览槽。
+    /// 缩略图预览槽最大逻辑包围尺寸（宽 × 高，像素）；任一维度为 0 时不绘制预览槽。
     pub preview_size: Vec2,
+    /// 可选的源媒体宽高（用于 Contain 等比缩放预览浮窗，避免写死 16:9 导致裁剪或黑边）。
+    pub preview_source_size: Option<Vec2>,
     /// 预览槽夹紧使用的视口边界（默认与 `rect` 水平对齐）。
     pub viewport_bounds: Option<Rect>,
+    /// 是否启用内嵌波形底轨插槽（通常在音频模式下启用）。
+    pub show_waveform_slot: bool,
+    /// 可选的归一化波形峰值样本（`0.0..=1.0`），用于内嵌波形底轨插槽渲染。
+    pub waveform_peaks: Vec<f32>,
     /// 是否绘制滑块拇指。
     pub show_thumb: bool,
     /// 无障碍名称。
@@ -622,7 +670,10 @@ impl MediaProgressBarDesc {
             rect,
             buffered_ratio: 0.0,
             preview_size: Vec2::new(128.0, 72.0),
+            preview_source_size: None,
             viewport_bounds: None,
+            show_waveform_slot: false,
+            waveform_peaks: Vec::new(),
             show_thumb: true,
             label: "Media Progress".to_owned(),
             z: 500,
@@ -640,11 +691,57 @@ impl MediaProgressBarDesc {
         self
     }
 
-    /// 设置缩略图预览槽尺寸。
+    /// 设置缩略图预览槽最大包围尺寸。
     #[must_use]
     pub const fn with_preview_size(mut self, size: Vec2) -> Self {
         self.preview_size = size;
         self
+    }
+
+    /// 设置源媒体尺寸以启用动态 Contain 等比预览浮窗（无裁剪、无黑边）。
+    #[must_use]
+    pub const fn with_preview_source_size(mut self, source_size: Vec2) -> Self {
+        self.preview_source_size = Some(source_size);
+        self
+    }
+
+    /// 设置源媒体宽高比以启用动态 Contain 等比预览浮窗。
+    #[must_use]
+    pub fn with_preview_aspect_ratio(mut self, aspect_ratio: f32) -> Self {
+        if aspect_ratio.is_finite() && aspect_ratio > 0.0 {
+            self.preview_source_size = Some(Vec2::new(aspect_ratio, 1.0));
+        }
+        self
+    }
+
+    /// 配置是否启用内嵌波形底轨插槽。
+    #[must_use]
+    pub const fn with_waveform_slot(mut self, show: bool) -> Self {
+        self.show_waveform_slot = show;
+        self
+    }
+
+    /// 设置内嵌波形底轨插槽的归一化峰值样本。
+    #[must_use]
+    pub fn with_waveform_peaks(mut self, peaks: Vec<f32>) -> Self {
+        self.waveform_peaks = peaks;
+        self
+    }
+
+    /// 计算当前生效的预览浮窗尺寸（若配置了源尺寸/宽高比则按 Contain 等比适配）。
+    #[must_use]
+    pub fn effective_preview_size(&self) -> Vec2 {
+        if !self.preview_size.x.is_finite()
+            || !self.preview_size.y.is_finite()
+            || self.preview_size.x <= 0.0
+            || self.preview_size.y <= 0.0
+        {
+            return Vec2::ZERO;
+        }
+        match self.preview_source_size {
+            Some(source) => compute_contain_preview_size(source, self.preview_size),
+            None => self.preview_size,
+        }
     }
 
     /// 设置缩略图预览槽夹紧边界。
@@ -712,6 +809,52 @@ pub fn emit_media_progress_bar(
     let mut primitives = Vec::with_capacity(10 + label_glyphs.len());
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
+    // 0. 可选内嵌波形底轨插槽（音频模式）。
+    if desc.show_waveform_slot && track.size.x > 0.0 {
+        let wave_h = (desc.rect.size.y - 4.0).max(track.size.y + 6.0);
+        let wave_rect = Rect::new(
+            track.origin.x,
+            desc.rect.origin.y + (desc.rect.size.y - wave_h) * 0.5,
+            track.size.x,
+            wave_h,
+        );
+        primitives.push(surface(
+            wave_rect,
+            BUTTON_RADIUS,
+            Token::SURFACE_SUNKEN,
+            desc.z,
+        ));
+        if !desc.waveform_peaks.is_empty() {
+            let count = desc.waveform_peaks.len().min(64);
+            let step = wave_rect.size.x / count as f32;
+            let bar_w = (step * 0.55).clamp(1.5, 4.0);
+            for (idx, peak) in desc.waveform_peaks.iter().take(count).enumerate() {
+                let amp = if peak.is_finite() {
+                    peak.clamp(0.1, 1.0)
+                } else {
+                    0.2
+                };
+                let bar_h = (wave_rect.size.y * 0.8 * amp).max(2.0);
+                let cx = wave_rect.origin.x + step * (idx as f32 + 0.5);
+                let bar_rect = Rect::new(
+                    cx - bar_w * 0.5,
+                    wave_rect.center().y - bar_h * 0.5,
+                    bar_w,
+                    bar_h,
+                );
+                let bar_ratio = (idx as f32 + 0.5) / count as f32;
+                let bar_token = if control.disabled {
+                    Token::SLIDER_TRACK_DISABLED
+                } else if bar_ratio <= ratio {
+                    Token::PRIMARY_SOFT
+                } else {
+                    Token::CONTROL_STROKE_SUBTLE
+                };
+                primitives.push(surface(bar_rect, bar_w * 0.5, bar_token, desc.z));
+            }
+        }
+    }
+
     // 1. 轨道背景。
     let track_token = if control.disabled {
         Token::SLIDER_TRACK_DISABLED
@@ -771,17 +914,18 @@ pub fn emit_media_progress_bar(
             GpuPrimitiveInstance::pack_z_opacity(marker.depth_u16(), preview_opacity);
         primitives.push(marker);
 
-        if desc.preview_size.x > 0.0 && desc.preview_size.y > 0.0 {
+        let eff_preview_size = desc.effective_preview_size();
+        if eff_preview_size.x > 0.0 && eff_preview_size.y > 0.0 {
             let bounds = desc.viewport_bounds.unwrap_or_else(|| {
                 Rect::new(
                     desc.rect.origin.x,
-                    desc.rect.origin.y - desc.preview_size.y - MEDIA_PREVIEW_GAP - 4.0,
+                    desc.rect.origin.y - eff_preview_size.y - MEDIA_PREVIEW_GAP - 4.0,
                     desc.rect.size.x,
-                    desc.rect.size.y + desc.preview_size.y + MEDIA_PREVIEW_GAP + 4.0,
+                    desc.rect.size.y + eff_preview_size.y + MEDIA_PREVIEW_GAP + 4.0,
                 )
             });
             if let Some(preview_rect) =
-                state.thumbnail_preview_rect(track, desc.preview_size, bounds)
+                state.thumbnail_preview_rect(track, eff_preview_size, bounds)
             {
                 let mut preview = outlined(
                     preview_rect,
@@ -939,6 +1083,10 @@ pub struct MediaTransportControlsState {
     pub fullscreen: bool,
     /// 快退/快进步进秒数。
     pub step_seconds: f64,
+    /// 指针是否正悬停在控制条区域内（用于悬停保活）。
+    hovered: bool,
+    /// 是否正在拖拽音量滑轨。
+    volume_scrubbing: bool,
 }
 
 impl Default for MediaTransportControlsState {
@@ -964,6 +1112,8 @@ impl MediaTransportControlsState {
             repeat_mode: MediaRepeatMode::Off,
             fullscreen: false,
             step_seconds: MEDIA_DEFAULT_STEP_SECONDS,
+            hovered: false,
+            volume_scrubbing: false,
         }
     }
 
@@ -1131,6 +1281,59 @@ impl MediaTransportControlsState {
         self.fullscreen = !self.fullscreen;
         self.fullscreen
     }
+
+    /// 当前指针是否正悬停在控制条上。
+    #[must_use]
+    pub const fn is_hovered(&self) -> bool {
+        self.hovered
+    }
+
+    /// 设置指针悬停状态。
+    pub fn set_hovered(&mut self, hovered: bool) {
+        self.hovered = hovered;
+    }
+
+    /// 是否正处于音量滑轨拖拽状态。
+    #[must_use]
+    pub const fn is_volume_scrubbing(&self) -> bool {
+        self.volume_scrubbing
+    }
+
+    /// 设置音量滑轨拖拽状态。
+    pub fn set_volume_scrubbing(&mut self, scrubbing: bool) {
+        self.volume_scrubbing = scrubbing;
+    }
+
+    /// 返回当前进度条悬停比例。
+    #[must_use]
+    pub const fn hover_ratio(&self) -> Option<f32> {
+        self.progress.hover_ratio()
+    }
+
+    /// 返回当前进度条寻址比例。
+    #[must_use]
+    pub fn seek_ratio(&self) -> f32 {
+        self.progress.seek_ratio()
+    }
+
+    /// 返回当前进度条悬停时间（秒）。
+    #[must_use]
+    pub fn hover_time_seconds(&self) -> Option<f64> {
+        self.progress.hover_time_seconds()
+    }
+
+    /// 结合描述符的悬停保活配置，判断当前是否应抑制空闲自动隐藏。
+    #[must_use]
+    pub fn should_keep_alive(&self, desc: &MediaTransportControlsDesc) -> bool {
+        if !desc.auto_hide_enabled {
+            return true;
+        }
+        desc.hover_keep_alive
+            && (self.hovered
+                || self.progress.is_scrubbing()
+                || self.progress.hover_ratio().is_some()
+                || self.volume_scrubbing)
+    }
 }
 
 /// 媒体传输控制条各子部件的计算布局。
@@ -1140,6 +1343,8 @@ pub struct MediaTransportControlsLayout {
     pub container: Rect,
     /// 进度条区域。
     pub progress_bar: Rect,
+    /// 内嵌波形底轨插槽（仅音频模式且启用波形时为 `Some`）。
+    pub waveform_slot: Option<Rect>,
     /// 时间读数区域。
     pub time_label: Rect,
     /// 播放/暂停主按钮。
@@ -1167,13 +1372,21 @@ pub struct MediaTransportControlsLayout {
 pub struct MediaTransportControlsDesc {
     /// 控制条边界矩形。
     pub rect: Rect,
+    /// 能力裁剪模式（视频 / 音频 / 动图）。
+    pub mode: MediaTransportMode,
     /// 布局形态（完整双行 / 紧凑单行）。
     pub layout: MediaTransportLayout,
     /// 进度条缓冲比例（`0.0..=1.0`）。
     pub buffered_ratio: f32,
-    /// 缩略图预览槽尺寸。
+    /// 缩略图预览槽最大包围尺寸。
     pub preview_size: Vec2,
-    /// 是否启用 ± 步进按钮。
+    /// 可选的源媒体宽高（用于 Contain 等比自适应预览浮窗）。
+    pub preview_source_size: Option<Vec2>,
+    /// 在音频模式下是否显示内嵌波形底轨插槽。
+    pub show_waveform: bool,
+    /// 可选的归一化波形峰值样本（`0.0..=1.0`）。
+    pub waveform_peaks: Vec<f32>,
+    /// 是否启用 ± 步进/逐帧按钮。
     pub show_step_buttons: bool,
     /// 是否启用音量/静音控件。
     pub show_volume: bool,
@@ -1185,6 +1398,20 @@ pub struct MediaTransportControlsDesc {
     pub show_repeat_mode: bool,
     /// 是否启用全屏切换槽。
     pub show_fullscreen: bool,
+    /// 是否启用空闲自动隐藏元数据。
+    pub auto_hide_enabled: bool,
+    /// 悬停或拖拽擦洗时是否保活（抑制自动隐藏）。
+    pub hover_keep_alive: bool,
+    /// 自动避让所在层级（默认 [`AvoidanceLayerId::CHROME`]）。
+    pub avoidance_layer: AvoidanceLayerId,
+    /// 自动避让优先级（数值越大越先落位）。
+    pub avoidance_priority: i32,
+    /// 自动避让移动角色（默认 [`AvoidanceRole::Fixed`]）。
+    pub avoidance_role: AvoidanceRole,
+    /// 处于自动隐藏态时是否仍保留避让占位（默认 `true`）。
+    pub keeps_footprint_when_hidden: bool,
+    /// 可选的避让/预览边界矩形。
+    pub avoidance_bounds: Option<Rect>,
     /// 无障碍名称。
     pub label: String,
     /// 绘制深度键。
@@ -1192,23 +1419,41 @@ pub struct MediaTransportControlsDesc {
 }
 
 impl MediaTransportControlsDesc {
-    /// 创建默认完整双行媒体传输控制条描述符。
+    /// 创建默认完整双行视频媒体传输控制条描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
             rect,
+            mode: MediaTransportMode::Video,
             layout: MediaTransportLayout::Full,
             buffered_ratio: 0.0,
             preview_size: Vec2::new(128.0, 72.0),
+            preview_source_size: None,
+            show_waveform: true,
+            waveform_peaks: Vec::new(),
             show_step_buttons: true,
             show_volume: true,
             show_playback_rate: true,
             show_audio_track: true,
             show_repeat_mode: true,
             show_fullscreen: true,
+            auto_hide_enabled: true,
+            hover_keep_alive: true,
+            avoidance_layer: AvoidanceLayerId::CHROME,
+            avoidance_priority: 100,
+            avoidance_role: AvoidanceRole::Fixed,
+            keeps_footprint_when_hidden: true,
+            avoidance_bounds: None,
             label: "Media Transport Controls".to_owned(),
             z: 520,
         }
+    }
+
+    /// 设置能力裁剪模式（视频 / 音频 / 动图）。
+    #[must_use]
+    pub const fn with_mode(mut self, mode: MediaTransportMode) -> Self {
+        self.mode = mode;
+        self
     }
 
     /// 设置布局形态（完整 / 紧凑）。
@@ -1292,6 +1537,149 @@ impl MediaTransportControlsDesc {
         self
     }
 
+    /// 设置源媒体尺寸以启用动态 Contain 等比预览浮窗。
+    #[must_use]
+    pub const fn with_preview_source_size(mut self, source_size: Vec2) -> Self {
+        self.preview_source_size = Some(source_size);
+        self
+    }
+
+    /// 设置源媒体宽高比以启用动态 Contain 等比预览浮窗。
+    #[must_use]
+    pub fn with_preview_aspect_ratio(mut self, aspect_ratio: f32) -> Self {
+        if aspect_ratio.is_finite() && aspect_ratio > 0.0 {
+            self.preview_source_size = Some(Vec2::new(aspect_ratio, 1.0));
+        }
+        self
+    }
+
+    /// 配置音频模式下是否显示内嵌波形底轨插槽。
+    #[must_use]
+    pub const fn with_waveform(mut self, show: bool) -> Self {
+        self.show_waveform = show;
+        self
+    }
+
+    /// 设置内嵌波形底轨插槽的归一化峰值样本。
+    #[must_use]
+    pub fn with_waveform_peaks(mut self, peaks: Vec<f32>) -> Self {
+        self.waveform_peaks = peaks;
+        self
+    }
+
+    /// 配置是否启用空闲自动隐藏。
+    #[must_use]
+    pub const fn with_auto_hide_enabled(mut self, enabled: bool) -> Self {
+        self.auto_hide_enabled = enabled;
+        self
+    }
+
+    /// 配置悬停/擦洗时是否保活。
+    #[must_use]
+    pub const fn with_hover_keep_alive(mut self, keep_alive: bool) -> Self {
+        self.hover_keep_alive = keep_alive;
+        self
+    }
+
+    /// 配置自动避让层。
+    #[must_use]
+    pub const fn with_avoidance_layer(mut self, layer: AvoidanceLayerId) -> Self {
+        self.avoidance_layer = layer;
+        self
+    }
+
+    /// 配置自动避让优先级。
+    #[must_use]
+    pub const fn with_avoidance_priority(mut self, priority: i32) -> Self {
+        self.avoidance_priority = priority;
+        self
+    }
+
+    /// 配置自动避让角色。
+    #[must_use]
+    pub const fn with_avoidance_role(mut self, role: AvoidanceRole) -> Self {
+        self.avoidance_role = role;
+        self
+    }
+
+    /// 配置自动隐藏时是否保留避让占位。
+    #[must_use]
+    pub const fn with_keeps_footprint_when_hidden(mut self, keep: bool) -> Self {
+        self.keeps_footprint_when_hidden = keep;
+        self
+    }
+
+    /// 配置避让与预览夹紧边界。
+    #[must_use]
+    pub const fn with_avoidance_bounds(mut self, bounds: Rect) -> Self {
+        self.avoidance_bounds = Some(bounds);
+        self
+    }
+
+    /// 当前能力模式下是否显示逐帧/步进按钮。
+    #[must_use]
+    pub const fn effective_step_buttons(&self) -> bool {
+        self.show_step_buttons && !matches!(self.mode, MediaTransportMode::Audio)
+    }
+
+    /// 当前能力模式下是否显示音量与静音控件。
+    #[must_use]
+    pub const fn effective_volume(&self) -> bool {
+        self.show_volume && !matches!(self.mode, MediaTransportMode::AnimatedImage)
+    }
+
+    /// 当前能力模式下是否显示倍速按钮。
+    #[must_use]
+    pub const fn effective_playback_rate(&self) -> bool {
+        self.show_playback_rate
+    }
+
+    /// 当前能力模式下是否显示音轨切换按钮。
+    #[must_use]
+    pub const fn effective_audio_track(&self) -> bool {
+        self.show_audio_track && matches!(self.mode, MediaTransportMode::Video)
+    }
+
+    /// 当前能力模式下是否显示循环模式按钮。
+    #[must_use]
+    pub const fn effective_repeat_mode(&self) -> bool {
+        self.show_repeat_mode
+    }
+
+    /// 当前能力模式下是否显示全屏按钮。
+    #[must_use]
+    pub const fn effective_fullscreen(&self) -> bool {
+        self.show_fullscreen
+    }
+
+    /// 当前能力模式下是否显示视频抽帧悬停预览浮窗。
+    #[must_use]
+    pub const fn effective_preview_popup(&self) -> bool {
+        matches!(self.mode, MediaTransportMode::Video)
+    }
+
+    /// 当前能力模式下是否启用内嵌波形底轨插槽。
+    #[must_use]
+    pub const fn effective_waveform(&self) -> bool {
+        self.show_waveform && matches!(self.mode, MediaTransportMode::Audio)
+    }
+
+    /// 构造用于分层避让求解器的 [`AvoidanceItem`] 描述。
+    #[must_use]
+    pub const fn avoidance_item(&self, id: u64, rect: Rect, hidden: bool) -> AvoidanceItem {
+        AvoidanceItem {
+            id,
+            layer: self.avoidance_layer,
+            priority: self.avoidance_priority,
+            role: self.avoidance_role,
+            desired_rect: rect,
+            preferred_directions: crate::avoidance::DEFAULT_AVOIDANCE_DIRECTIONS,
+            min_gap: None,
+            hidden,
+            keeps_footprint_when_hidden: self.keeps_footprint_when_hidden,
+        }
+    }
+
     /// 根据当前布局形态与可见槽位配置计算所有子部件的几何矩形。
     #[must_use]
     pub fn compute_layout(&self) -> MediaTransportControlsLayout {
@@ -1323,7 +1711,7 @@ impl MediaTransportControlsDesc {
             PRIMARY_BUTTON_SIZE,
             PRIMARY_BUTTON_SIZE,
         );
-        let step_backward = self.show_step_buttons.then(|| {
+        let step_backward = self.effective_step_buttons().then(|| {
             Rect::new(
                 play_pause.origin.x - BUTTON_GAP - BUTTON_SIZE,
                 btn_y,
@@ -1331,7 +1719,7 @@ impl MediaTransportControlsDesc {
                 BUTTON_SIZE,
             )
         });
-        let step_forward = self.show_step_buttons.then(|| {
+        let step_forward = self.effective_step_buttons().then(|| {
             Rect::new(
                 play_pause.max().x + BUTTON_GAP,
                 btn_y,
@@ -1341,7 +1729,7 @@ impl MediaTransportControlsDesc {
         });
 
         // 左侧音量区：静音按钮 + 音量滑轨。
-        let (volume_toggle, volume_slider) = if self.show_volume {
+        let (volume_toggle, volume_slider) = if self.effective_volume() {
             let toggle = Rect::new(inner_x, btn_y, BUTTON_SIZE, BUTTON_SIZE);
             let left_limit = step_backward.map_or(play_pause.origin.x, |r| r.origin.x) - BUTTON_GAP;
             let slider_x = toggle.max().x + BUTTON_GAP;
@@ -1366,14 +1754,16 @@ impl MediaTransportControlsDesc {
             Some(rect)
         };
 
-        let fullscreen = alloc_right(self.show_fullscreen, BUTTON_SIZE);
-        let repeat_mode = alloc_right(self.show_repeat_mode, BUTTON_SIZE);
-        let audio_track = alloc_right(self.show_audio_track, BUTTON_SIZE);
-        let playback_rate = alloc_right(self.show_playback_rate, 44.0);
+        let fullscreen = alloc_right(self.effective_fullscreen(), BUTTON_SIZE);
+        let repeat_mode = alloc_right(self.effective_repeat_mode(), BUTTON_SIZE);
+        let audio_track = alloc_right(self.effective_audio_track(), BUTTON_SIZE);
+        let playback_rate = alloc_right(self.effective_playback_rate(), 44.0);
+        let waveform_slot = self.effective_waveform().then_some(progress_bar);
 
         MediaTransportControlsLayout {
             container: self.rect,
             progress_bar,
+            waveform_slot,
             time_label,
             play_pause,
             step_backward,
@@ -1393,7 +1783,7 @@ impl MediaTransportControlsDesc {
         let play_pause = Rect::new(inner_x, row_y, COMPACT_BUTTON_SIZE, COMPACT_BUTTON_SIZE);
 
         let mut cursor_right = self.rect.max().x - 8.0;
-        let fullscreen = self.show_fullscreen.then(|| {
+        let fullscreen = self.effective_fullscreen().then(|| {
             let rect = Rect::new(
                 cursor_right - COMPACT_BUTTON_SIZE,
                 row_y,
@@ -1403,7 +1793,7 @@ impl MediaTransportControlsDesc {
             cursor_right = rect.origin.x - BUTTON_GAP;
             rect
         });
-        let volume_toggle = self.show_volume.then(|| {
+        let volume_toggle = self.effective_volume().then(|| {
             let rect = Rect::new(
                 cursor_right - COMPACT_BUTTON_SIZE,
                 row_y,
@@ -1427,9 +1817,12 @@ impl MediaTransportControlsDesc {
         let progress_w = (time_label.origin.x - BUTTON_GAP - progress_x).max(0.0);
         let progress_bar = Rect::new(progress_x, row_y, progress_w, COMPACT_BUTTON_SIZE);
 
+        let waveform_slot = self.effective_waveform().then_some(progress_bar);
+
         MediaTransportControlsLayout {
             container: self.rect,
             progress_bar,
+            waveform_slot,
             time_label,
             play_pause,
             step_backward: None,
@@ -1499,10 +1892,24 @@ pub fn emit_media_transport_controls(
 
     // 2. 内嵌增强媒体进度条。
     let progress_node = media_transport_part_node(node, MediaTransportPart::ProgressBar);
-    let progress_desc = MediaProgressBarDesc::new(layout.progress_bar)
+    let mut progress_desc = MediaProgressBarDesc::new(layout.progress_bar)
         .with_buffered_ratio(desc.buffered_ratio)
-        .with_preview_size(desc.preview_size)
+        .with_preview_size(if desc.effective_preview_popup() {
+            desc.preview_size
+        } else {
+            Vec2::ZERO
+        })
+        .with_waveform_slot(desc.effective_waveform())
+        .with_waveform_peaks(desc.waveform_peaks.clone())
         .with_z(desc.z + 2);
+    if desc.effective_preview_popup() {
+        if let Some(src_size) = desc.preview_source_size {
+            progress_desc = progress_desc.with_preview_source_size(src_size);
+        }
+    }
+    if let Some(bounds) = desc.avoidance_bounds {
+        progress_desc = progress_desc.with_viewport_bounds(bounds);
+    }
     let progress_out =
         emit_media_progress_bar(progress_node, &progress_desc, &state.progress, control, &[]);
     let payload_offset = output.payloads.len() as u32;
