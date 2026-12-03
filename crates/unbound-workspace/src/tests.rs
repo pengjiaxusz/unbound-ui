@@ -1297,3 +1297,35 @@ fn color_group_validate_catches_non_contiguous_and_palette_adapts_theme() {
     assert_eq!(custom.rgba(false), [10, 20, 30, 255]);
     assert_eq!(custom.rgba(true), [10, 20, 30, 255]);
 }
+
+#[test]
+fn move_tab_to_nested_workbench_wraps_slot_and_respects_policy() {
+    let mut ws = Workspace::new(
+        WindowId::new(1),
+        true,
+        NodeId::new(10),
+        SlotId::new(1),
+        ContentId::new(100),
+        WorkspacePolicy::default(),
+    );
+    let gid = NodeId::new(10);
+    let s1 = SlotId::new(1);
+    let s2 = ws.add_tab(gid, ContentId::new(200), false).unwrap();
+
+    let nested_slot = ws
+        .move_tab_to_nested_workbench(gid, s2, Some("Sub Project".to_owned()))
+        .unwrap();
+    let group = ws.root().find_group(gid).unwrap();
+    assert_eq!(group.slots.len(), 2);
+    assert_eq!(group.active_slot, Some(nested_slot));
+    let wrapped = group.find_slot(nested_slot).unwrap();
+    assert_eq!(wrapped.custom_title.as_deref(), Some("Sub Project"));
+    assert!(matches!(wrapped.kind, TabSlotKind::Nested(_)));
+    assert_eq!(group.find_slot(s1).unwrap().kind, TabSlotKind::Page(ContentId::new(100)));
+
+    ws.policy_mut().allow_nested_workbench = false;
+    let err = ws
+        .move_tab_to_nested_workbench(gid, s1, None)
+        .unwrap_err();
+    assert!(matches!(err, WorkspaceError::NestedWorkbenchDisabled));
+}
