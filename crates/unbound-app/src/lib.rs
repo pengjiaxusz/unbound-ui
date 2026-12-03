@@ -252,6 +252,16 @@ pub use unbound_platform::WindowBackdropMaterial;
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::UiWidget;
 pub use unbound_widgets::slider::{Orientation, SliderOrientation};
+pub use unbound_widgets::{
+    compute_contain_preview_size, compute_thumbnail_preview_rect, emit_media_progress_bar,
+    emit_media_transport_controls, format_media_time, media_ratio_from_x,
+    media_transport_part_node, MediaProgressBarDesc, MediaProgressBarState, MediaRepeatMode,
+    MediaTransportControlsDesc, MediaTransportControlsLayout, MediaTransportControlsState,
+    MediaTransportLayout, MediaTransportMode, MediaTransportPart, TimeDisplayFormat,
+    TimeDisplayMode, MEDIA_DEFAULT_FPS, MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS,
+    MEDIA_PREVIEW_GAP, MEDIA_PROGRESS_THUMB_DIAMETER, MEDIA_PROGRESS_TRACK_ACTIVE_HEIGHT,
+    MEDIA_PROGRESS_TRACK_HEIGHT, MEDIA_TRANSPORT_COMPACT_HEIGHT, MEDIA_TRANSPORT_FULL_HEIGHT,
+};
 pub use unbound_widgets::{emit_procedural_grid, ProceduralGridDesc};
 pub use unbound_workspace::{
     LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase, LiveTabDragSession,
@@ -1621,6 +1631,93 @@ impl AppContext {
     /// 设置指定 `SliderDesc` 控件键的浮点值。
     pub fn set_slider_value(&self, key: u64, value: f32) {
         self.widget_state.borrow_mut().insert_state(key, value);
+    }
+
+    /// 读取指定 [`MediaProgressBarDesc`] 控件键的当前状态快照。
+    #[must_use]
+    pub fn media_progress_state(&self, key: u64) -> Option<MediaProgressBarState> {
+        self.widget_state
+            .borrow()
+            .get::<MediaProgressBarState>(key)
+            .cloned()
+    }
+
+    /// 设置或更新指定 [`MediaProgressBarDesc`] 控件键的状态。
+    pub fn set_media_progress_state(&self, key: u64, state: MediaProgressBarState) {
+        self.widget_state.borrow_mut().insert_state(key, state);
+    }
+
+    /// 读取指定 [`MediaProgressBarDesc`] 控件键当前的悬停比例信号。
+    #[must_use]
+    pub fn media_progress_hover_ratio(&self, key: u64) -> Option<f32> {
+        self.widget_state
+            .borrow()
+            .get::<MediaProgressBarState>(key)
+            .and_then(MediaProgressBarState::hover_ratio)
+    }
+
+    /// 读取指定 [`MediaProgressBarDesc`] 控件键当前的寻址/进度比例信号。
+    #[must_use]
+    pub fn media_progress_seek_ratio(&self, key: u64) -> Option<f32> {
+        self.widget_state
+            .borrow()
+            .get::<MediaProgressBarState>(key)
+            .map(MediaProgressBarState::seek_ratio)
+    }
+
+    /// 读取指定 [`MediaTransportControlsDesc`] 控件键的当前状态快照。
+    #[must_use]
+    pub fn media_transport_state(&self, key: u64) -> Option<MediaTransportControlsState> {
+        self.widget_state
+            .borrow()
+            .get::<MediaTransportControlsState>(key)
+            .cloned()
+    }
+
+    /// 设置或更新指定 [`MediaTransportControlsDesc`] 控件键的状态。
+    pub fn set_media_transport_state(&self, key: u64, state: MediaTransportControlsState) {
+        self.widget_state.borrow_mut().insert_state(key, state);
+    }
+
+    /// 读取指定 [`MediaTransportControlsDesc`] 控件键当前的进度条悬停比例信号。
+    #[must_use]
+    pub fn media_transport_hover_ratio(&self, key: u64) -> Option<f32> {
+        self.widget_state
+            .borrow()
+            .get::<MediaTransportControlsState>(key)
+            .and_then(MediaTransportControlsState::hover_ratio)
+    }
+
+    /// 读取指定 [`MediaTransportControlsDesc`] 控件键当前的进度条寻址比例信号。
+    #[must_use]
+    pub fn media_transport_seek_ratio(&self, key: u64) -> Option<f32> {
+        self.widget_state
+            .borrow()
+            .get::<MediaTransportControlsState>(key)
+            .map(MediaTransportControlsState::seek_ratio)
+    }
+
+    /// 结合当前控制条悬停/拖拽态生成空闲自动隐藏抑制条件。
+    #[must_use]
+    pub fn media_transport_auto_hide_suppressors(
+        &self,
+        key: u64,
+        desc: &MediaTransportControlsDesc,
+    ) -> crate::idle_auto_hide::IdleAutoHideSuppressors {
+        let store = self.widget_state.borrow();
+        let state = store.get::<MediaTransportControlsState>(key);
+        let hovering = state.is_some_and(|st| {
+            desc.hover_keep_alive && (st.is_hovered() || st.hover_ratio().is_some())
+        });
+        let dragging =
+            state.is_some_and(|st| st.progress.is_scrubbing() || st.is_volume_scrubbing());
+        crate::idle_auto_hide::IdleAutoHideSuppressors {
+            hovering_chrome: hovering,
+            popup_open: false,
+            dragging,
+            text_focused: false,
+            custom_suppressed: !desc.auto_hide_enabled,
+        }
     }
 
     /// 若指定滑块当前被按压/拖拽/聚焦且数值发生变化，将局部状态同步回字段。
@@ -4992,6 +5089,40 @@ impl<'a> ViewBuilder<'a> {
     /// 声明式进度指示器快捷方式。
     pub fn progress(&mut self, key: u64, desc: ProgressDesc) -> NodeId {
         self.add(key, desc)
+    }
+
+    /// 声明式增强媒体进度条快捷方式（支持悬停比例预览浮窗、动态 Contain 尺寸与内嵌波形插槽）。
+    pub fn media_progress_bar(&mut self, key: u64, desc: MediaProgressBarDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式增强媒体进度条快捷方式（带自定义布局约束）。
+    pub fn media_progress_bar_with_layout(
+        &mut self,
+        key: u64,
+        layout: RawNodeDesc,
+        desc: MediaProgressBarDesc,
+    ) -> NodeId {
+        self.add_with_layout(key, layout, desc)
+    }
+
+    /// 声明式媒体传输控制条快捷方式（支持 Video / Audio / AnimatedImage 三种能力裁剪模式）。
+    pub fn media_transport_controls(
+        &mut self,
+        key: u64,
+        desc: MediaTransportControlsDesc,
+    ) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式媒体传输控制条快捷方式（带自定义布局约束）。
+    pub fn media_transport_controls_with_layout(
+        &mut self,
+        key: u64,
+        layout: RawNodeDesc,
+        desc: MediaTransportControlsDesc,
+    ) -> NodeId {
+        self.add_with_layout(key, layout, desc)
     }
 
     /// 声明式工具提示（Tooltip）快捷方式（支持窗口内自动翻转与安全边距钳制）。
@@ -15789,32 +15920,34 @@ impl<A: Application> AppRuntime<A> {
                     self.sync_focus_context();
                     widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                 }
-                if let Some((rect, widget)) = self.mounted_widgets.get(target_key).cloned() {
-                    let skip_non_left_tabs = *button != PointerButton::Left
-                        && widget.as_any().is::<unbound_widgets::TabsDesc>();
-                    if !skip_non_left_tabs {
-                        let w_evt = unbound_widgets::WidgetInputEvent::PointerDown {
-                            pos: *pos,
-                            click_count: *click_count,
-                        };
-                        let mut store = self.widget_state.borrow_mut();
-                        let changed = widget.reduce_erased(*target_key, rect, &w_evt, &mut store);
-                        drop(store);
-                        if changed {
-                            let is_split_pane = self
-                                .widget_state
-                                .borrow()
-                                .get::<unbound_widgets::SplitPaneState>(*target_key)
-                                .is_some();
-                            if is_split_pane {
-                                self.force_rebuild = true;
-                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                            } else if self.sync_form_binding(*target_key) {
-                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                            } else {
-                                widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {
+                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
+                        let skip_non_left_tabs = *button != PointerButton::Left
+                            && widget.as_any().is::<unbound_widgets::TabsDesc>();
+                        if !skip_non_left_tabs {
+                            let w_evt = unbound_widgets::WidgetInputEvent::PointerDown {
+                                pos: *pos,
+                                click_count: *click_count,
+                            };
+                            let mut store = self.widget_state.borrow_mut();
+                            let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                            drop(store);
+                            if changed {
+                                let is_split_pane = self
+                                    .widget_state
+                                    .borrow()
+                                    .get::<unbound_widgets::SplitPaneState>(owner_key)
+                                    .is_some();
+                                if is_split_pane {
+                                    self.force_rebuild = true;
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                } else if self.sync_form_binding(owner_key) {
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                } else {
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                }
+                                widget_consumed = true;
                             }
-                            widget_consumed = true;
                         }
                     }
                 }
@@ -15840,26 +15973,28 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             AppEvent::Drag { node, pos, .. } => {
-                if let Some((rect, widget)) = self.mounted_widgets.get(node).cloned() {
-                    let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
-                    let mut store = self.widget_state.borrow_mut();
-                    let changed = widget.reduce_erased(*node, rect, &w_evt, &mut store);
-                    drop(store);
-                    if changed {
-                        let is_split_pane = self
-                            .widget_state
-                            .borrow()
-                            .get::<unbound_widgets::SplitPaneState>(*node)
-                            .is_some();
-                        if is_split_pane {
-                            self.force_rebuild = true;
-                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                        } else if self.sync_form_binding(*node) {
-                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                        } else {
-                            widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                if let Some(owner_key) = self.resolve_mounted_widget_key(*node) {
+                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
+                        let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
+                        let mut store = self.widget_state.borrow_mut();
+                        let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                        drop(store);
+                        if changed {
+                            let is_split_pane = self
+                                .widget_state
+                                .borrow()
+                                .get::<unbound_widgets::SplitPaneState>(owner_key)
+                                .is_some();
+                            if is_split_pane {
+                                self.force_rebuild = true;
+                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                            } else if self.sync_form_binding(owner_key) {
+                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                            } else {
+                                widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                            }
+                            widget_consumed = true;
                         }
-                        widget_consumed = true;
                     }
                 }
             }
@@ -15868,26 +16003,28 @@ impl<A: Application> AppRuntime<A> {
                 target: Some(target_key),
                 button,
             } if !matches!(*button, PointerButton::Back | PointerButton::Forward) => {
-                if let Some((rect, widget)) = self.mounted_widgets.get(target_key).cloned() {
-                    let w_evt = unbound_widgets::WidgetInputEvent::PointerUp { pos: *pos };
-                    let mut store = self.widget_state.borrow_mut();
-                    let changed = widget.reduce_erased(*target_key, rect, &w_evt, &mut store);
-                    drop(store);
-                    if changed {
-                        let is_split_pane = self
-                            .widget_state
-                            .borrow()
-                            .get::<unbound_widgets::SplitPaneState>(*target_key)
-                            .is_some();
-                        if is_split_pane {
-                            self.force_rebuild = true;
-                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                        } else if self.sync_form_binding(*target_key) {
-                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                        } else {
-                            widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {
+                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
+                        let w_evt = unbound_widgets::WidgetInputEvent::PointerUp { pos: *pos };
+                        let mut store = self.widget_state.borrow_mut();
+                        let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                        drop(store);
+                        if changed {
+                            let is_split_pane = self
+                                .widget_state
+                                .borrow()
+                                .get::<unbound_widgets::SplitPaneState>(owner_key)
+                                .is_some();
+                            if is_split_pane {
+                                self.force_rebuild = true;
+                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                            } else if self.sync_form_binding(owner_key) {
+                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                            } else {
+                                widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                            }
+                            widget_consumed = true;
                         }
-                        widget_consumed = true;
                     }
                 }
             }
