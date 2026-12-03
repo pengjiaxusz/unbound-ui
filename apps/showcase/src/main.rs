@@ -570,8 +570,6 @@ impl Showcase {
         // 读取外壳会与可变借用产生冲突。
         let limit = self.shell().state.effective_fps_limit();
         let composite_alpha = self.composite_alpha;
-        let perf_active = self.shell().state.show_hud
-            || self.shell().state.active_page == showcase::pages::PageId::Telemetry;
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
@@ -1617,6 +1615,8 @@ impl Showcase {
         //
         let plan = upload_plan(self.scene_generation, &report.diff, self.frame_dropped);
 
+        let perf_active = self.shell().state.show_hud
+            || self.shell().state.active_page == showcase::pages::PageId::Telemetry;
         let scale = self.effective_scale();
         let Some(renderer) = &mut self.renderer else {
             return Flow::Continue;
