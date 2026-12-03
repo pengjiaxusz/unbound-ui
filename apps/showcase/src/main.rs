@@ -1695,7 +1695,7 @@ impl Showcase {
         };
         // 按需联动 GPU 时间戳开关：仅当浮层 HUD 开启或处于 Telemetry 页时录制查询。
         let perf_active = self.shell().state.show_hud
-            || self.shell().state.page == unbound_showcase::Page::Telemetry;
+            || self.shell().state.active_page == showcase::pages::PageId::Telemetry;
         let _ = renderer.set_timing_enabled(perf_active);
         let gpu_submit_started = Instant::now();
         if let Err(error) = renderer.render_into_swapchain(&scene, &image, width, height) {
@@ -1712,7 +1712,7 @@ impl Showcase {
         let (visible_primitives, retired_draw_calls) = renderer.retired_draw_stats();
         let gpu_timing = renderer.last_retired_gpu_timing();
         let gpu_watermark = renderer.memory_watermark();
-        let incremental_upload = !matches!(report.diff, unbound_app::SceneDiff::Whole);
+        let incremental_upload = !dirty_ranges.is_empty();
         let now_ms = self.app.context().time * 1000.0;
         {
             let st = &mut self.shell_mut().state;

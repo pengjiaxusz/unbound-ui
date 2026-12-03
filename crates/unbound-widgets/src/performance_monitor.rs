@@ -682,13 +682,13 @@ where
         } else {
             ACRYLIC_OVERLAY_SHADOW
         };
-        out.primitives.extend(acrylic_surface_primitives(
-            rect,
-            radius,
-            z,
-            desc.acrylic,
-            shadow,
-        ));
+        let mut bg = acrylic_surface_primitives(rect, radius, z, desc.acrylic, shadow);
+        if matches!(control.phase, PointerPhase::Hovered | PointerPhase::Pressed) {
+            if let Some(stroke) = bg.last_mut() {
+                stroke.border_token = Token::PRIMARY.0;
+            }
+        }
+        out.primitives.extend(bg);
     }
 
     let mut push_text = |out: &mut WidgetOutput,
