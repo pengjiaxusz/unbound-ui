@@ -302,6 +302,7 @@ impl std::error::Error for WorkspaceSpaceError {}
 
 /// 单窗原地热切换工作空间的结果。
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum SwitchSpaceInPlaceOutcome {
     /// 已成功保存旧空间快照并切换恢复至目标工作空间。
     Switched {
@@ -320,6 +321,7 @@ pub enum SwitchSpaceInPlaceOutcome {
 
 /// 在独立新窗口打开命名工作空间的结果。
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum OpenSpaceInNewWindowOutcome {
     /// 已成功在新窗口绑定并打开目标工作空间。
     Opened {
