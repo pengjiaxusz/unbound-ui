@@ -3361,7 +3361,7 @@ impl UiWidget for GenericDataTableDesc {
     }
 
     fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let visible_len = state.resolve_visible_indices(&self.rows).len();
+        let visible_len = self.effective_visible_len(state);
         let col_widths = self.effective_column_widths(rect.width());
         match event {
             WidgetInputEvent::PointerDown { pos, .. } => {
@@ -3384,8 +3384,7 @@ impl UiWidget for GenericDataTableDesc {
                 let body_y = pos.y - header_bottom;
                 let slot_idx = (body_y / self.row_height.max(1.0)).floor() as usize;
                 if slot_idx < self.visible_row_slots {
-                    let first_row =
-                        state.first_row_index(self.row_height, visible_len, self.visible_row_slots);
+                    let first_row = self.effective_first_row_index(state, visible_len);
                     let logical_idx = first_row + slot_idx;
                     if logical_idx < visible_len {
                         state.focused_row = Some(logical_idx);
@@ -3485,38 +3484,71 @@ impl UiWidget for GenericDataTableDesc {
             hx += col_w;
         }
 
-        let visible_indices = state.resolve_visible_indices(&desc.rows);
-        let first_row = state.first_row_index(
-            desc.row_height,
-            visible_indices.len(),
-            desc.visible_row_slots,
-        );
         let header_bottom = rect.origin.y + 33.0;
-        for slot_idx in 0..desc.visible_row_slots {
-            let Some(&row_idx) = visible_indices.get(first_row + slot_idx) else {
-                break;
-            };
-            let Some(row_cells) = desc.rows.get(row_idx) else {
-                continue;
-            };
-            let ry = header_bottom + slot_idx as f32 * desc.row_height;
-            let mut cx = rect.origin.x + 10.0;
-            for (c_idx, col) in desc.columns.iter().enumerate() {
-                let col_w = col_widths.get(c_idx).copied().unwrap_or(col.width);
-                if let Some(cell_text) = row_cells.get(c_idx) {
-                    let cell_r = Rect::new(cx, ry, (col_w - 14.0).max(16.0), desc.row_height);
-                    glyphs.extend(text_ctx.shape_line(
-                        cell_text,
-                        cell_r,
-                        12.0,
-                        400,
-                        AlignX::Left,
-                        AlignY::Middle,
-                    ));
+        let visible_len = if desc.total_row_count.is_some() {
+            let total = desc.effective_visible_len(state);
+            let first_row = desc.effective_first_row_index(state, total);
+            for slot_idx in 0..desc.visible_row_slots {
+                let logical_idx = first_row + slot_idx;
+                if logical_idx >= total {
+                    break;
                 }
-                cx += col_w;
+                let Some(local_idx) = logical_idx.checked_sub(desc.row_window_start) else {
+                    continue;
+                };
+                let Some(row_cells) = desc.rows.get(local_idx) else {
+                    break;
+                };
+                let ry = header_bottom + slot_idx as f32 * desc.row_height;
+                let mut cx = rect.origin.x + 10.0;
+                for (c_idx, col) in desc.columns.iter().enumerate() {
+                    let col_w = col_widths.get(c_idx).copied().unwrap_or(col.width);
+                    if let Some(cell_text) = row_cells.get(c_idx) {
+                        let cell_r = Rect::new(cx, ry, (col_w - 14.0).max(16.0), desc.row_height);
+                        glyphs.extend(text_ctx.shape_line(
+                            cell_text,
+                            cell_r,
+                            12.0,
+                            400,
+                            AlignX::Left,
+                            AlignY::Middle,
+                        ));
+                    }
+                    cx += col_w;
+                }
             }
-        }
+            total
+        } else {
+            let visible_indices = state.resolve_visible_indices(&desc.rows);
+            let total = visible_indices.len();
+            let first_row = desc.effective_first_row_index(state, total);
+            for slot_idx in 0..desc.visible_row_slots {
+                let Some(&row_idx) = visible_indices.get(first_row + slot_idx) else {
+                    break;
+                };
+                let Some(row_cells) = desc.rows.get(row_idx) else {
+                    continue;
+                };
+                let ry = header_bottom + slot_idx as f32 * desc.row_height;
+                let mut cx = rect.origin.x + 10.0;
+                for (c_idx, col) in desc.columns.iter().enumerate() {
+                    let col_w = col_widths.get(c_idx).copied().unwrap_or(col.width);
+                    if let Some(cell_text) = row_cells.get(c_idx) {
+                        let cell_r = Rect::new(cx, ry, (col_w - 14.0).max(16.0), desc.row_height);
+                        glyphs.extend(text_ctx.shape_line(
+                            cell_text,
+                            cell_r,
+                            12.0,
+                            400,
+                            AlignX::Left,
+                            AlignY::Middle,
+                        ));
+                    }
+                    cx += col_w;
+                }
+            }
+            total
+        };
 
         if desc.show_summary_footer {
             let footer_r = Rect::new(
@@ -3530,8 +3562,8 @@ impl UiWidget for GenericDataTableDesc {
             } else {
                 format!(
                     "Showing {} of {} records",
-                    visible_indices.len().min(desc.visible_row_slots),
-                    desc.rows.len()
+                    visible_len.min(desc.visible_row_slots),
+                    visible_len
                 )
             };
             glyphs.extend(text_ctx.shape_line(
