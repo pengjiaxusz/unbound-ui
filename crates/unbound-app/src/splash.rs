@@ -397,7 +397,7 @@ pub fn compose_splash_overlay(
     }
 
     if transforms.is_empty() {
-        transforms.push(GpuTransform::identity());
+        transforms.push(GpuTransform::from_affine(unbound_math::Affine2::IDENTITY));
     }
 
     let z_base: u16 = 60_000;

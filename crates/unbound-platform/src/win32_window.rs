@@ -1460,6 +1460,7 @@ pub(crate) fn caret_rect_from_area(
 /// 将平台客户区矩形与最小化状态归一化为物理像素尺寸：
 /// 窗口处于最小化图标态（`IsIconic`）或客户区为空时严格返回 `(0, 0)`，
 /// 避免把最小化过渡态尺寸钳制为非零值并误触发交换链重建或视口缩框。
+#[cfg(any(windows, test))]
 #[must_use]
 pub(crate) const fn resolve_client_extent(
     is_iconic: bool,

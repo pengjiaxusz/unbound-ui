@@ -6103,10 +6103,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                     );
                                     Some((
                                         crate::splash::compose_splash_overlay(
-                                            ctx.runtime.scene().primitives,
-                                            ctx.runtime.scene().transforms,
-                                            ctx.runtime.scene().clips,
-                                            ctx.runtime.scene().payloads,
+                                            &ctx.runtime.scene().primitives,
+                                            &ctx.runtime.scene().transforms,
+                                            &ctx.runtime.scene().clips,
+                                            &ctx.runtime.scene().payloads,
                                             vp_logical,
                                             backdrop_active,
                                             splash_ctrl.config(),

@@ -1933,7 +1933,7 @@ mod win32 {
             }
         }
 
-        let initial_dark = crate::win32_frame::system_prefers_dark_mode();
+        let initial_dark = crate::win32_frame::system_prefers_dark_mode().unwrap_or(false);
         if let Some(icon) = config.resolved_window_icon(initial_dark) {
             let _ = crate::win32_frame::set_window_icon(hwnd.0 as isize, icon);
         }
