@@ -7,6 +7,10 @@ use unbound_layout::LayoutEngine;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::overlay::Placement;
 use unbound_widgets::tooltip::TooltipDesc;
+use unbound_workspace::{
+    ContentId, TabGroupColor, WindowId, Workspace, WorkspacePolicy, WorkspaceSpaceIcon,
+    WorkspaceSpaceManager,
+};
 use unbound_world::UiWorld;
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
@@ -123,7 +127,29 @@ pub const DRAG_EXAMPLES: &[ExampleDef] = &[ExampleDef::new(
     ],
     DemoKind::DragDrop,
 )
-.with_height(260.0)];
+.with_height(260.0),
+ExampleDef::new(
+    "Vertical tabs, color groups & workspace spaces",
+    "Toggle horizontal/vertical tab strip, inspect Fluent 2 tab color groups, open the top-left tab search or workspace switcher flyout, and see single-active hot switching.",
+    &["unbound-workspace/src/spaces.rs", "unbound-widgets/src/workspace_spaces_flyout.rs"],
+    r#"let mut mgr = WorkspaceSpaceManager::new(WindowId::new(1), &ws);
+let design = mgr.create_space_with_default_tab(
+    "Design",
+    WorkspaceSpaceIcon::Sparkles,
+    TabGroupColor::Purple,
+    ContentId::new(200),
+    &WorkspacePolicy::default(),
+)?;
+let outcome = mgr.switch_space_in_place(&ws, &history, snaps, design)?;"#,
+    "Interactive workspace preview with vertical/horizontal tab strip, color groups, context menu, and workspace switcher flyout.",
+    &[
+        KnobSpec::segmented("Tab strip", &["Horizontal", "Vertical"], 1),
+        KnobSpec::segmented("Active space", &["Default", "Design", "Backend"], 0),
+        KnobSpec::toggle("Show flyout", true),
+    ],
+    DemoKind::WorkspaceSpaces,
+)
+.with_height(320.0)];
 
 /// 弹性布局或盒模型。
 pub fn flex(ctx: &mut DemoCtx<'_, '_>, box_model: bool) {
@@ -1015,5 +1041,225 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
             AlignX::Start,
             AlignY::Center,
         );
+    }
+}
+
+
+/// 垂直标签栏、标签色彩组、右键菜单与命名工作空间单活切换演示。
+pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
+    let rect = ctx.rect;
+    let palette = *ctx.canvas.palette;
+    let vertical_tabs = ctx.knob(0) >= 0.5;
+    let active_space_idx = (ctx.knob(1) as usize).min(2);
+    let show_flyout = ctx.knob_on(2);
+    let locale = ctx.state.locale;
+
+    let policy = WorkspacePolicy::default();
+    let mut base_ws = Workspace::new(WindowId::new(1), true, ContentId::new(1), policy.clone());
+    let gid = base_ws.focused_group_id();
+    let _ = base_ws.add_tab(gid, ContentId::new(2), false);
+    let _ = base_ws.add_tab(gid, ContentId::new(3), false);
+
+    let mut mgr = WorkspaceSpaceManager::new(WindowId::new(1), &base_ws);
+    let _ = mgr.create_space_with_default_tab(
+        "Design",
+        WorkspaceSpaceIcon::Sparkles,
+        TabGroupColor::Purple,
+        ContentId::new(20),
+        &policy,
+    );
+    let _ = mgr.create_space_with_default_tab(
+        "Backend",
+        WorkspaceSpaceIcon::Code,
+        TabGroupColor::Teal,
+        ContentId::new(30),
+        &policy,
+    );
+    let spaces = mgr.spaces();
+    let active_space = &spaces[active_space_idx.min(spaces.len().saturating_sub(1))];
+
+    let frame = rect.inflate(-8.0);
+    ctx.canvas.rect(
+        frame,
+        10.0,
+        palette.stage_bg,
+        palette.card_border,
+        1.0,
+        6.0,
+    );
+
+    // 1. 标签栏（垂直或水平）+ 色彩组徽标。
+    let (strip_r, content_r) = if vertical_tabs {
+        let strip_w = 176.0_f32.min(frame.size.x * 0.34);
+        (
+            Rect::new(frame.origin.x + 6.0, frame.origin.y + 6.0, strip_w, frame.size.y - 12.0),
+            Rect::new(
+                frame.origin.x + strip_w + 14.0,
+                frame.origin.y + 6.0,
+                (frame.size.x - strip_w - 20.0).max(120.0),
+                frame.size.y - 12.0,
+            ),
+        )
+    } else {
+        (
+            Rect::new(frame.origin.x + 6.0, frame.origin.y + 6.0, frame.size.x - 12.0, 38.0),
+            Rect::new(
+                frame.origin.x + 6.0,
+                frame.origin.y + 50.0,
+                frame.size.x - 12.0,
+                (frame.size.y - 56.0).max(100.0),
+            ),
+        )
+    };
+
+    ctx.canvas.rect(
+        strip_r,
+        8.0,
+        palette.card_bg,
+        palette.card_border,
+        1.0,
+        0.0,
+    );
+
+    let tab_labels = [
+        ("Overview", TabGroupColor::Blue),
+        ("API Spec", TabGroupColor::Purple),
+        ("Runtime", TabGroupColor::Teal),
+    ];
+    for (idx, (label, group_color)) in tab_labels.iter().enumerate() {
+        let item_r = if vertical_tabs {
+            Rect::new(
+                strip_r.origin.x + 6.0,
+                strip_r.origin.y + 34.0 + idx as f32 * 30.0,
+                strip_r.size.x - 12.0,
+                26.0,
+            )
+        } else {
+            Rect::new(
+                strip_r.origin.x + 36.0 + idx as f32 * 112.0,
+                strip_r.origin.y + 5.0,
+                106.0,
+                28.0,
+            )
+        };
+        let is_active = idx == active_space_idx % tab_labels.len();
+        ctx.canvas.rect(
+            item_r,
+            6.0,
+            if is_active {
+                palette.primary_soft
+            } else {
+                palette.stage_bg
+            },
+            palette.card_border,
+            if is_active { 1.2 } else { 0.0 },
+            0.0,
+        );
+        let _ = group_color;
+        ctx.canvas.rect(
+            Rect::new(item_r.origin.x + 6.0, item_r.origin.y + 8.0, 4.0, 10.0),
+            2.0,
+            palette.primary,
+            0,
+            0.0,
+            0.0,
+        );
+        ctx.canvas.text(
+            label,
+            Rect::new(
+                item_r.origin.x + 16.0,
+                item_r.origin.y,
+                (item_r.size.x - 20.0).max(20.0),
+                item_r.size.y,
+            ),
+            10.5,
+            palette.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        ctx.control(
+            10 + idx as u16,
+            item_r,
+            Role::Tab,
+            &format!("Tab {label}"),
+            false,
+        );
+    }
+
+    // 2. 主内容区：当前空间摘要 + 右键菜单预览。
+    ctx.canvas.rect(
+        content_r,
+        8.0,
+        palette.card_bg,
+        palette.card_border,
+        1.0,
+        0.0,
+    );
+    let summary = format!(
+        "{}: {} ({} tabs, single-active)",
+        locale.pick("Space", "工作空间"),
+        active_space.name,
+        active_space.tab_count()
+    );
+    ctx.canvas.text(
+        &summary,
+        Rect::new(content_r.origin.x + 12.0, content_r.origin.y + 10.0, content_r.size.x - 24.0, 24.0),
+        12.0,
+        palette.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    // 3. 可选左上角工作空间切换浮层与右键菜单预览。
+    if show_flyout {
+        let flyout_r = Rect::new(
+            content_r.origin.x + 12.0,
+            content_r.origin.y + 42.0,
+            210.0_f32.min(content_r.size.x - 24.0),
+            (spaces.len() as f32 * 30.0 + 36.0).min(content_r.size.y - 52.0),
+        );
+        ctx.canvas.rect(
+            flyout_r,
+            8.0,
+            palette.stage_bg,
+            palette.primary,
+            1.2,
+            10.0,
+        );
+        for (idx, sp) in spaces.iter().enumerate() {
+            let row_r = Rect::new(
+                flyout_r.origin.x + 8.0,
+                flyout_r.origin.y + 8.0 + idx as f32 * 30.0,
+                flyout_r.size.x - 16.0,
+                26.0,
+            );
+            let is_cur = sp.id == active_space.id;
+            if is_cur {
+                ctx.canvas.rect(row_r, 5.0, palette.primary_soft, 0, 0.0, 0.0);
+            }
+            ctx.canvas.rect(
+                Rect::new(row_r.origin.x + 6.0, row_r.origin.y + 9.0, 8.0, 8.0),
+                4.0,
+                palette.primary,
+                0,
+                0.0,
+                0.0,
+            );
+            ctx.canvas.text(
+                &sp.name,
+                Rect::new(row_r.origin.x + 20.0, row_r.origin.y, row_r.size.x - 26.0, 26.0),
+                11.0,
+                palette.text,
+                AlignX::Start,
+                AlignY::Center,
+            );
+            ctx.control(
+                30 + idx as u16,
+                row_r,
+                Role::MenuItem,
+                &format!("Workspace {}", sp.name),
+                false,
+            );
+        }
     }
 }
