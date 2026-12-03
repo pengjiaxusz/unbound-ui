@@ -6,6 +6,7 @@
 //! - 单例声明、克隆、关闭前拦截 `before_close`、状态快照与恢复、精确生命周期回调
 //!   `on_lifecycle_event`、右键菜单扩展以及拖拽反馈胶囊定制均提供开箱即用的默认实现。
 
+use unbound_abi::Edges;
 use unbound_widgets::{DragFeedbackHudSpec, ShellIcon, WidgetIcon};
 use unbound_workspace::{
     ActiveDragKind, BeforeCloseContext, BeforeCloseHook, CloneProvider, CloseDecision,
@@ -254,6 +255,55 @@ pub struct DragHudCustomizeContext {
     pub content_id: Option<ContentId>,
 }
 
+/// 标准标签页内容区水平外边距（`dp`）。
+pub const STANDARD_TAB_CONTENT_INSET_X: f32 = 24.0;
+
+/// 标准标签页内容区垂直外边距（`dp`）。
+pub const STANDARD_TAB_CONTENT_INSET_Y: f32 = 20.0;
+
+/// 标签页内容区统一内边距语义档位。
+///
+/// 由工作区外壳统一施加在 `TabSlotKind::Page` 内容容器上，避免各业务页面各自手写
+/// 像素边距导致风格割裂；同时支持全幅面贴边工作台显式声明 [`Self::Flush`]。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum TabContentInset {
+    /// 框架统一标准页面边距（水平 `24.0dp`、垂直 `20.0dp`）。
+    #[default]
+    Standard,
+    /// 零边距贴边布局（适用于文件浏览、无限画布、媒体查看器等全幅面工作台）。
+    Flush,
+    /// 特殊嵌入式场景显式自定义边距。
+    Custom(Edges),
+}
+
+impl TabContentInset {
+    /// 返回标准页面边距对应的 [`Edges`] 值。
+    #[inline]
+    #[must_use]
+    pub const fn standard_edges() -> Edges {
+        Edges::xy(STANDARD_TAB_CONTENT_INSET_X, STANDARD_TAB_CONTENT_INSET_Y)
+    }
+
+    /// 解析为最终施加到标签页内容容器上的 [`Edges`]。
+    #[inline]
+    #[must_use]
+    pub const fn resolve(self) -> Edges {
+        match self {
+            Self::Standard => Self::standard_edges(),
+            Self::Flush => Edges::ZERO,
+            Self::Custom(edges) => edges,
+        }
+    }
+
+    /// 判断当前档位是否解析为零边距。
+    #[inline]
+    #[must_use]
+    pub fn is_flush(self) -> bool {
+        let e = self.resolve();
+        e.left == 0.0 && e.top == 0.0 && e.right == 0.0 && e.bottom == 0.0
+    }
+}
+
 /// 内置工作区宿主代理契约。
 ///
 /// 仅 [`Self::tab_meta`] 与 [`Self::render_content`] 两项为必填方法，
@@ -269,6 +319,11 @@ pub trait WorkspaceDelegate {
         ctx: &WorkspaceContentRenderContext,
         ui: &mut ViewBuilder<'_>,
     );
+
+    /// 返回指定内容页面的内容区边距覆写（返回 `None` 时沿用 `WorkspaceShellConfig::default_content_inset`）。
+    fn content_inset(&self, _content_id: ContentId) -> Option<TabContentInset> {
+        None
+    }
 
     /// 判断指定内容是否为全局单例（单例禁止克隆且恢复时优先跳转激活，默认 `false`）。
     fn is_singleton(&self, _content_id: ContentId) -> bool {

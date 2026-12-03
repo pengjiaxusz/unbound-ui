@@ -224,7 +224,11 @@ impl BenchHarness {
 
     fn wait_slot(&mut self, gpu: &Gpu, slot_idx: usize) -> Result<Option<f64>, GpuError> {
         let slot = &mut self.slots[slot_idx];
-        unsafe { gpu.device.wait_for_fences(&[slot.fence], true, u64::MAX).map_err(GpuError::from)? };
+        unsafe {
+            gpu.device
+                .wait_for_fences(&[slot.fence], true, u64::MAX)
+                .map_err(GpuError::from)?
+        };
         let gpu_ms = if slot.submitted {
             slot.submitted = false;
             slot.timestamp.read(gpu)?;
@@ -235,7 +239,12 @@ impl BenchHarness {
         Ok(gpu_ms)
     }
 
-    fn drain_all(&mut self, gpu: &Gpu, gpu_samples: &mut Vec<f64>, record: bool) -> Result<(), GpuError> {
+    fn drain_all(
+        &mut self,
+        gpu: &Gpu,
+        gpu_samples: &mut Vec<f64>,
+        record: bool,
+    ) -> Result<(), GpuError> {
         for idx in 0..self.slots.len() {
             if let Some(ms) = self.wait_slot(gpu, idx)? {
                 if record {
@@ -1095,8 +1104,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cold_results = [
         run_cold_start_atlas(&gpu, &pipelines, &mut harness, 2048, "A-2048 (16/page)")?,
         run_cold_start_atlas(&gpu, &pipelines, &mut harness, 4096, "A-4096 (64/page)")?,
-        run_cold_start_external(&gpu, &pipelines, &mut harness, false, "B1 External (cold create)")?,
-        run_cold_start_external(&gpu, &pipelines, &mut harness, true, "B2 External (prewarmed)")?,
+        run_cold_start_external(
+            &gpu,
+            &pipelines,
+            &mut harness,
+            false,
+            "B1 External (cold create)",
+        )?,
+        run_cold_start_external(
+            &gpu,
+            &pipelines,
+            &mut harness,
+            true,
+            "B2 External (prewarmed)",
+        )?,
     ];
     for r in &cold_results {
         println!(
@@ -1114,15 +1135,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!();
 
-    println!("=== Scenario 2: High-Freq Pan/Zoom LRU Streaming (200 frames, 64 resident tiles) ===");
+    println!(
+        "=== Scenario 2: High-Freq Pan/Zoom LRU Streaming (200 frames, 64 resident tiles) ==="
+    );
     println!("| Batch | Variant | CPU Mean (ms) | CPU P95 (ms) | CPU P99 (ms) | CPU Max (ms) | GPU Mean (ms) | GPU P95 (ms) | GPU P99 (ms) | GPU Max (ms) | Wall Mean (ms) |");
     println!("|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     for &k in &[8usize, 16, 32] {
         let rows = [
             run_stream_atlas(&gpu, &pipelines, &mut harness, 2048, k, "A-2048 (16/page)")?,
             run_stream_atlas(&gpu, &pipelines, &mut harness, 4096, k, "A-4096 (64/page)")?,
-            run_stream_external_dynamic(&gpu, &pipelines, &mut harness, k, "B1 External (create/destroy)")?,
-            run_stream_external_pooled(&gpu, &pipelines, &mut harness, k, "B2 External (pooled overwrite)")?,
+            run_stream_external_dynamic(
+                &gpu,
+                &pipelines,
+                &mut harness,
+                k,
+                "B1 External (create/destroy)",
+            )?,
+            run_stream_external_pooled(
+                &gpu,
+                &pipelines,
+                &mut harness,
+                k,
+                "B2 External (pooled overwrite)",
+            )?,
         ];
         for r in &rows {
             println!(

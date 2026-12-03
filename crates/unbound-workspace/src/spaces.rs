@@ -266,7 +266,10 @@ impl fmt::Display for WorkspaceSpaceError {
                 write!(f, "default workspace space {id} cannot be deleted")
             }
             Self::EmptySpaceName => write!(f, "workspace space name cannot be empty"),
-            Self::SpaceAlreadyOpenInWindow { space_id, window_id } => {
+            Self::SpaceAlreadyOpenInWindow {
+                space_id,
+                window_id,
+            } => {
                 write!(
                     f,
                     "workspace space {space_id} is already open in {window_id}"
@@ -285,7 +288,10 @@ impl fmt::Display for WorkspaceSpaceError {
                 )
             }
             Self::MissingDefaultSpace => {
-                write!(f, "workspace spaces snapshot does not contain a default space")
+                write!(
+                    f,
+                    "workspace spaces snapshot does not contain a default space"
+                )
             }
             Self::InvalidLayout(err) => write!(f, "workspace space layout invalid: {err}"),
         }
@@ -460,12 +466,16 @@ impl WorkspaceSpaceManager {
         if trimmed.is_empty() {
             return Err(WorkspaceSpaceError::EmptySpaceName);
         }
-        let normalized = normalize_tree(layout_tree, policy)
-            .ok_or(WorkspaceSpaceError::InvalidLayout(WorkspaceError::EmptyRoot))?;
+        let normalized = normalize_tree(layout_tree, policy).ok_or(
+            WorkspaceSpaceError::InvalidLayout(WorkspaceError::EmptyRoot),
+        )?;
         validate_tree(&normalized, policy).map_err(WorkspaceSpaceError::InvalidLayout)?;
-        let focused_group_id = normalized
-            .first_group_id()
-            .ok_or(WorkspaceSpaceError::InvalidLayout(WorkspaceError::EmptyRoot))?;
+        let focused_group_id =
+            normalized
+                .first_group_id()
+                .ok_or(WorkspaceSpaceError::InvalidLayout(
+                    WorkspaceError::EmptyRoot,
+                ))?;
 
         let id = WorkspaceSpaceId::new(self.next_space_id);
         self.next_space_id = self.next_space_id.saturating_add(1);
@@ -481,7 +491,9 @@ impl WorkspaceSpaceManager {
             vertical_tabs: policy.vertical_tabs,
             vertical_strip_pinned: policy.vertical_strip_pinned,
             vertical_strip_width_dp: clamp_vertical_width(policy.vertical_strip_width_dp),
-            closed_history: PersistedClosedHistory { entries: Vec::new() },
+            closed_history: PersistedClosedHistory {
+                entries: Vec::new(),
+            },
             content_snapshots: BTreeMap::new(),
         });
         Ok(id)
@@ -720,7 +732,10 @@ impl WorkspaceSpaceManager {
 
     /// 导出纯数据版本化工作空间集合快照（零磁盘 I/O，由宿主负责落盘）。
     #[must_use]
-    pub fn to_snapshot(&self, active_space_id: Option<WorkspaceSpaceId>) -> WorkspaceSpacesSnapshot {
+    pub fn to_snapshot(
+        &self,
+        active_space_id: Option<WorkspaceSpaceId>,
+    ) -> WorkspaceSpacesSnapshot {
         WorkspaceSpacesSnapshot {
             schema_version: WORKSPACE_SPACES_SCHEMA_VERSION,
             active_space_id: active_space_id.or_else(|| Some(self.default_space_id())),
@@ -987,7 +1002,10 @@ mod tests {
         let err = mgr
             .delete_space(default_id)
             .expect_err("default space must not be deletable");
-        assert_eq!(err, WorkspaceSpaceError::CannotDeleteDefaultSpace(default_id));
+        assert_eq!(
+            err,
+            WorkspaceSpaceError::CannotDeleteDefaultSpace(default_id)
+        );
     }
 
     #[test]
@@ -1190,11 +1208,19 @@ mod tests {
         assert_eq!(restored.skipped_pages[0].slot_id, corrupt_slot);
         assert!(restored.dropped_spaces.is_empty());
         assert_eq!(
-            restored.manager.space(default_id).expect("default").tab_count(),
+            restored
+                .manager
+                .space(default_id)
+                .expect("default")
+                .tab_count(),
             1
         );
         assert_eq!(
-            restored.manager.space(project_id).expect("project").tab_count(),
+            restored
+                .manager
+                .space(project_id)
+                .expect("project")
+                .tab_count(),
             1
         );
     }

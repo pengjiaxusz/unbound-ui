@@ -183,7 +183,12 @@ impl VerticalTabStripLayout {
             (Some(slot_r), Some(menu_r), pin_r)
         } else if show_pin_toggle && !collapsed_mode {
             let btn_size = 24.0_f32;
-            let pin_r = Rect::new(bounds.max().x - pad_x - btn_size, cursor_y, btn_size, btn_size);
+            let pin_r = Rect::new(
+                bounds.max().x - pad_x - btn_size,
+                cursor_y,
+                btn_size,
+                btn_size,
+            );
             cursor_y += btn_size + 4.0;
             (None, None, Some(pin_r))
         } else {
@@ -584,7 +589,10 @@ impl VerticalTabStripWidget {
                 );
                 focus_order.push(pin_key);
             }
-            a11y_children.push((pin_key, A11yNode::new(Role::Button, pin_label.to_owned(), pin_r)));
+            a11y_children.push((
+                pin_key,
+                A11yNode::new(Role::Button, pin_label.to_owned(), pin_r),
+            ));
         }
 
         // 2. 色彩组左色条与可折叠组头。
@@ -599,7 +607,15 @@ impl VerticalTabStripWidget {
             let pill = rgba_surface(header.rect, 6.0, header.rgba, z + 2, opacity * 0.85);
             primitives.push(pill);
             if header.contains_active && header.collapsed {
-                let mut ring = outlined(header.rect, 6.0, Token::NONE, Token::ACCENT, 1.5, 0.0, z + 2);
+                let mut ring = outlined(
+                    header.rect,
+                    6.0,
+                    Token::NONE,
+                    Token::ACCENT,
+                    1.5,
+                    0.0,
+                    z + 2,
+                );
                 ring.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity);
                 primitives.push(ring);
             }
@@ -727,7 +743,14 @@ impl VerticalTabStripWidget {
             if let Some(close_r) = layout.close_rects[idx] {
                 if close_r.size.x > 1.0 && close_r.size.y > 1.0 {
                     let close_key = workspace_tab_close_node(self.group_key, item.slot_id);
-                    emit_close_glyph(close_r, Token::TEXT_SECONDARY, z + 4, opacity, primitives, payloads);
+                    emit_close_glyph(
+                        close_r,
+                        Token::TEXT_SECONDARY,
+                        z + 4,
+                        opacity,
+                        primitives,
+                        payloads,
+                    );
                     if !self.interaction_blocked {
                         hits.push(
                             HitRegion::new(close_key, layer, u32::from(z + 4), close_r)
@@ -748,7 +771,11 @@ impl VerticalTabStripWidget {
             let mut bg = surface(add_r, 6.0, Token::CARD_BG, z + 2);
             bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity);
             primitives.push(bg);
-            let label = if layout.collapsed_mode { "+" } else { "+ New Tab" };
+            let label = if layout.collapsed_mode {
+                "+"
+            } else {
+                "+ New Tab"
+            };
             emit_vertical_text(
                 ui_ctx,
                 label,
@@ -962,7 +989,8 @@ fn emit_vertical_text(
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<unbound_gpu::data::GpuPayload>,
 ) {
-    let shaped = ui_ctx.shape_line_ellipsized(text, rect, font_size, weight, align_x, AlignY::Middle);
+    let shaped =
+        ui_ctx.shape_line_ellipsized(text, rect, font_size, weight, align_x, AlignY::Middle);
     glyphs(&shaped, color, z, primitives, payloads);
 }
 
@@ -1007,8 +1035,14 @@ fn emit_close_glyph(
     let min_dim = close_rect.size.x.min(close_rect.size.y);
     let half_span = (8.0_f32.min((min_dim - 6.0).max(3.5)).max(3.5)) * 0.5;
     for (start, end) in [
-        ([cx - half_span, cy - half_span], [cx + half_span, cy + half_span]),
-        ([cx + half_span, cy - half_span], [cx - half_span, cy + half_span]),
+        (
+            [cx - half_span, cy - half_span],
+            [cx + half_span, cy + half_span],
+        ),
+        (
+            [cx + half_span, cy - half_span],
+            [cx - half_span, cy + half_span],
+        ),
     ] {
         curve_stroke(start, end, 1.4, color, z, primitives, payloads);
         if let Some(prim) = primitives.last_mut() {

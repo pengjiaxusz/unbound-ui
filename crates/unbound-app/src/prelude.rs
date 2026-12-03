@@ -47,9 +47,10 @@ pub use crate::window_runner::{
     run_windowed, run_windowed_with_hwnd, ViewportPassFactory, WindowedRunner,
 };
 pub use crate::workspace_delegate::{
-    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContextMenuContext,
-    WorkspaceContentRenderContext, WorkspaceContentSnapshot, WorkspaceDelegate,
-    WorkspaceMenuAction, WorkspaceTabMeta,
+    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContentInset,
+    TabContextMenuContext, WorkspaceContentRenderContext, WorkspaceContentSnapshot,
+    WorkspaceDelegate, WorkspaceMenuAction, WorkspaceTabMeta, STANDARD_TAB_CONTENT_INSET_X,
+    STANDARD_TAB_CONTENT_INSET_Y,
 };
 pub use crate::workspace_drag::{
     AnimatedPanePreview, DragCancelReason, DragCoordinatorUpdate, DragUpgradeMode, DragWatchdog,

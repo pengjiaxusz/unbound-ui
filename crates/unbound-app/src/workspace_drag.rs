@@ -33,14 +33,14 @@ use unbound_widgets::{
     DRAG_HUD_CURSOR_OFFSET,
 };
 use unbound_workspace::{
-    simulate_drop, wrap_tree_as_nested, ActiveDragKind, BaselineHitSnapshot, ContentId,
-    DockCandidate, DockDragModifiers, DockEdge, DockForbidReason, DockSession, DragConflict,
-    DragPolicy, DragSessionArbitrator, DragSource, EvaluatedDockCandidate, LayoutNode, LayoutRect,
-    ColorGroupId, LevelBreadcrumb, LevelStep, LiveDockIndicator, LiveTabDragAction,
+    simulate_drop, wrap_tree_as_nested, ActiveDragKind, BaselineHitSnapshot, ColorGroupId,
+    ContentId, DockCandidate, DockDragModifiers, DockEdge, DockForbidReason, DockSession,
+    DragConflict, DragPolicy, DragSessionArbitrator, DragSource, EvaluatedDockCandidate,
+    LayoutNode, LayoutRect, LevelBreadcrumb, LevelStep, LiveDockIndicator, LiveTabDragAction,
     LiveTabDragError, LiveTabDragPhase, LiveTabDragSession, LiveTabDragStartParams,
-    LiveTabDragStep, LiveWindowEntry,
-    NodeId as WorkspaceNodeId, Point2D, SlotId, SnapshotLayoutMetrics, SplitOrientation, TabSlot,
-    TabSlotKind, WindowId as WorkspaceWindowId, Workspace, WorkspaceError,
+    LiveTabDragStep, LiveWindowEntry, NodeId as WorkspaceNodeId, Point2D, SlotId,
+    SnapshotLayoutMetrics, SplitOrientation, TabSlot, TabSlotKind, WindowId as WorkspaceWindowId,
+    Workspace, WorkspaceError,
 };
 
 use crate::{Application, MultiWindowCoordinator};
