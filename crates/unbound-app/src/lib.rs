@@ -9903,7 +9903,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 按下 `button`。
     pub fn pointer_down(&mut self, pos: Vec2, button: PointerButton) -> DirtyFlags {
-        if button == PointerButton::Primary
+        if button == PointerButton::Left
             && self.performance.managed_overlay
             && self.performance.is_active()
             && !self.performance.click_through
@@ -11300,8 +11300,8 @@ impl<A: Application> AppRuntime<A> {
             let payload_base = self.collector.payloads.len() as u32;
             self.collector.payloads.extend(out.payloads);
             for mut prim in out.primitives {
-                if prim.payload_index != u32::MAX {
-                    prim.payload_index = prim.payload_index.saturating_add(payload_base);
+                if matches!(prim.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
+                    prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
                 }
                 self.collector.primitives.push(prim);
             }
