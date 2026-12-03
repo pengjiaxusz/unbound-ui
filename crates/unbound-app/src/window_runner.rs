@@ -2074,7 +2074,8 @@ impl<A: Application> WindowedRunner<A> {
         }
 
         if needs_redraw {
-            self.runtime.invalidate();
+            // 常规 BC7 纹理上传仅更新像素内容，按需标记 PAINT 避免无条件触发整树布局重建与命中表刷新。
+            self.runtime.invalidate_paint();
             window.request_redraw();
         }
     }

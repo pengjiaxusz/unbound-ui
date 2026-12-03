@@ -9242,6 +9242,11 @@ impl<A: Application> AppRuntime<A> {
         self.force_rebuild
     }
 
+    /// 仅将下一帧标记为像素重绘，不触发整树布局重建与命中表刷新。
+    pub fn invalidate_paint(&mut self) {
+        self.dirty = self.dirty.merge(DirtyFlags::PAINT);
+    }
+
     /// 更新当前键盘修饰键状态，并同步至 [`AppContext::modifiers`]。
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
         self.current_modifiers = modifiers;
@@ -19561,6 +19566,70 @@ mod tests {
         assert!(report.dirty.contains(DirtyFlags::PAINT));
         assert!(!report.dirty.contains(DirtyFlags::LAYOUT));
         assert_eq!(rt.last_layout_stats, LayoutStats::default());
+    }
+
+    #[test]
+    fn invalidate_paint_marks_only_paint_without_layout_rebuild_or_click_loss() {
+        const BTN_KEY: u64 = 0x5800_0001;
+
+        #[derive(Default)]
+        struct ClickProbeApp {
+            clicks: usize,
+        }
+
+        impl Application for ClickProbeApp {
+            type State = ();
+
+            fn init(&mut self, _: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                event: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                if matches!(event, AppEvent::Click { node, .. } if node == BTN_KEY) {
+                    self.clicks += 1;
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    BTN_KEY,
+                    RawNodeDesc::container()
+                        .size(160.0, 64.0)
+                        .flags(NodeFlags::INTERACTIVE)
+                        .fill(u32::from(unbound_theme::Token::SURFACE.raw())),
+                    |_| {},
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(ClickProbeApp::default(), Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.0);
+        assert_eq!(rt.dirty(), DirtyFlags::NONE);
+        assert!(!rt.force_rebuild);
+
+        // 调用 invalidate_paint() 仅设置 PAINT，不触发 LAYOUT 与 force_rebuild。
+        rt.invalidate_paint();
+        assert_eq!(rt.dirty(), DirtyFlags::PAINT);
+        assert!(!rt.dirty().contains(DirtyFlags::LAYOUT));
+        assert!(!rt.force_rebuild);
+
+        let report = rt.frame(0.0);
+        assert!(report.dirty.contains(DirtyFlags::PAINT));
+        assert!(!report.dirty.contains(DirtyFlags::LAYOUT));
+        assert_eq!(rt.last_layout_stats, LayoutStats::default());
+
+        // 指针按下与松手之间连续触发 invalidate_paint() 并出帧，不得丢失 Click 事件。
+        let _ = rt.pointer_down(Vec2::new(40.0, 24.0), PointerButton::Left);
+        rt.invalidate_paint();
+        let mid_report = rt.frame(0.0);
+        assert!(mid_report.dirty.contains(DirtyFlags::PAINT));
+        assert!(!mid_report.dirty.contains(DirtyFlags::LAYOUT));
+        let _ = rt.pointer_up(Vec2::new(40.0, 24.0), PointerButton::Left);
+        assert_eq!(rt.app().clicks, 1);
     }
 
     #[test]
