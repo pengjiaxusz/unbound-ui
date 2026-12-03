@@ -39,6 +39,7 @@ pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_math::{Rect, Vec2};
 pub use unbound_platform::{WindowIcon, WindowIconFrame};
 pub use unbound_theme::{Palette, ThemeKind, ThemeLut, ThemeSet, Token};
+pub use unbound_widgets::shell::ShellIcon;
 pub use unbound_widgets::title_bar::{TitleBarChrome, WindowCaptionButton, WindowCaptionKind};
 pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
 pub use unbound_widgets::{ControlState, PointerPhase, WidgetOutput};

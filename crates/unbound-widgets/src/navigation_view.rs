@@ -17,7 +17,9 @@ use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_anim::{Spring, SpringPreset};
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{
-    parse_shortcut_str, CommandId, CommandRegistry, KeymapOverrides, ShortcutDisplaySpec,ClipRect, CursorKind, HitRegion, KeyChord, KeyName};
+    parse_shortcut_str, ClipRect, CommandId, CommandRegistry, CursorKind, HitRegion, KeyChord,
+    KeyName, KeymapOverrides, ShortcutDisplaySpec,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
@@ -354,7 +356,9 @@ impl NavigationViewItem {
         if let Some(cmd_id) = &self.shortcut_command {
             return registry.display_spec_for(cmd_id, overrides);
         }
-        self.tooltip_shortcut.clone().filter(|spec| !spec.is_empty())
+        self.tooltip_shortcut
+            .clone()
+            .filter(|spec| !spec.is_empty())
     }
 
     /// 是否拥有可展开的子菜单项。
@@ -580,6 +584,20 @@ pub struct NavigationViewLayout {
     pub menu_content_height: f32,
     /// 窗格展开动画进度（`0.0` = 紧凑态，`1.0` = 完全展开或 `Top` 模式）。
     pub pane_expand_progress: f32,
+}
+
+impl NavigationViewLayout {
+    /// 返回避让顶部页头（`header_rect`）后的内容体可用矩形。
+    #[must_use]
+    pub fn content_body_rect(&self) -> Rect {
+        let inner = self.content_inner_rect;
+        let Some(header) = self.header_rect else {
+            return inner;
+        };
+        let top = (header.max().y + 12.0).max(inner.origin.y);
+        let bottom = inner.max().y;
+        Rect::new(inner.origin.x, top, inner.size.x, (bottom - top).max(0.0))
+    }
 }
 
 /// `NavigationView` 发射输出（包含标准图元/语义与局部毛玻璃请求）。
@@ -1271,7 +1289,8 @@ impl NavigationViewState {
             }
             if row.rect.contains_point(pos) {
                 if let Some(id) = row.item_id() {
-                    self.focused_item_id = Some(id);
+                    // 对齐 WinUI 3：仅键盘导航显示焦点环，鼠标点击不常驻键盘焦点框。
+                    self.focused_item_id = None;
                     return self.invoke_item(desc, id);
                 }
             }
@@ -2904,8 +2923,7 @@ pub fn emit_navigation_view(
             0,
         ));
         popup_out.sub_hits.push(
-            HitRegion::new(overlay_key, CONTROL_LAYER, 0, popup_r)
-                .with_cursor(CursorKind::Default),
+            HitRegion::new(overlay_key, CONTROL_LAYER, 0, popup_r).with_cursor(CursorKind::Default),
         );
         for row in &layout.overflow_rows {
             emit_navigation_row(
@@ -2976,7 +2994,8 @@ pub fn emit_navigation_view(
             flyout_r,
             flyout_out,
         );
-        if let Some(bd) = BackdropRequest::new(overlay_key, flyout_r, NAVIGATION_VIEW_OVERLAY_BLUR) {
+        if let Some(bd) = BackdropRequest::new(overlay_key, flyout_r, NAVIGATION_VIEW_OVERLAY_BLUR)
+        {
             surface.backdrop = Some(bd);
         }
         out.overlays.push(surface);
@@ -3572,7 +3591,9 @@ impl UiWidget for NavigationViewDesc {
             WidgetInputEvent::Wheel { delta } => state.scroll_by(-delta.y),
             WidgetInputEvent::KeyDown(chord) => state.handle_key_down(&laid, &layout, *chord),
             WidgetInputEvent::TextInput(text) if state.search_focused => {
-                state.reduce_search_text(TextInputEvent::Insert(text.clone())).changed
+                state
+                    .reduce_search_text(TextInputEvent::Insert(text.clone()))
+                    .changed
             }
             _ => false,
         }
@@ -4220,5 +4241,35 @@ mod tests {
         let hits = state.search_menu_items(&desc);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].0, 1);
+    }
+
+    #[test]
+    fn pointer_click_clears_keyboard_focus_ring_and_content_body_rect_avoids_header() {
+        let desc = NavigationViewDesc::new(
+            Rect::new(0.0, 0.0, 1080.0, 680.0),
+            vec![
+                NavigationViewMenuItem::item(NavigationViewItem::new(1, "Overview")),
+                NavigationViewMenuItem::item(NavigationViewItem::new(2, "Details")),
+            ],
+        )
+        .header("Overview");
+        let mut state = NavigationViewState::from_desc(&desc);
+        state.focused_item_id = Some(1);
+        let layout = desc.compute_layout(&state);
+
+        let header = layout.header_rect.expect("header rect");
+        let body = layout.content_body_rect();
+        assert!(
+            body.origin.y >= header.max().y,
+            "content_body_rect must start below header_rect"
+        );
+
+        let second_row = layout
+            .rows
+            .iter()
+            .find(|row| row.item_id() == Some(2))
+            .expect("second row");
+        assert!(state.handle_pointer_down(&desc, &layout, second_row.rect.center()));
+        assert_eq!(state.focused_item_id, None);
     }
 }

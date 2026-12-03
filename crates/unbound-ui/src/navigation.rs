@@ -126,6 +126,12 @@ impl NavigationShell {
         self.last_layout.content_inner_rect
     }
 
+    /// 最近一次布局求解得到的避让顶部页头后的内容体矩形。
+    #[must_use]
+    pub fn content_body_rect(&self) -> Rect {
+        self.last_layout.content_body_rect()
+    }
+
     /// 最近一次布局求解得到的导航轨矩形。
     #[must_use]
     pub const fn pane_rect(&self) -> Rect {

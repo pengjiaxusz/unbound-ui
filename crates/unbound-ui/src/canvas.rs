@@ -188,19 +188,43 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
-    /// 直接提交任意 `unbound-widgets` 控件产出的 `WidgetOutput`（自动重映射 payload 与深度）。
+    /// 直接提交任意 `unbound-widgets` 控件产出的 `WidgetOutput`（自动重映射 payload、裁剪节点与深度）。
     pub fn widget(&mut self, output: WidgetOutput) {
         let payload_offset = self.payloads.len() as u32;
         self.payloads.extend(output.payloads);
+
+        let clip_offset = self.clips.len() as u32;
+        let current_clip = self.current_clip();
+        let parent_aabb = (current_clip != CLIP_NONE)
+            .then(|| {
+                self.clips
+                    .get(current_clip as usize)
+                    .map(|node| node.aabb_clip)
+            })
+            .flatten();
+        for mut clip_node in output.clips {
+            // 若画布外层已压入裁剪栈，则对局部裁剪节点的硬裁剪 AABB 求交，防止越出外层裁剪区。
+            if let Some(outer) = parent_aabb {
+                clip_node.aabb_clip = [
+                    clip_node.aabb_clip[0].max(outer[0]),
+                    clip_node.aabb_clip[1].max(outer[1]),
+                    clip_node.aabb_clip[2].min(outer[2]),
+                    clip_node.aabb_clip[3].min(outer[3]),
+                ];
+            }
+            self.clips.push(clip_node);
+        }
+
         let base_z = self.alloc_depth();
-        let clip = self.current_clip();
         let mut max_z = base_z;
         for mut prim in output.primitives {
             if WidgetOutput::primitive_uses_payload(&prim) {
                 prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_offset);
             }
             if prim.clip_idx == CLIP_NONE {
-                prim.clip_idx = clip;
+                prim.clip_idx = current_clip;
+            } else {
+                prim.clip_idx = prim.clip_idx.saturating_add(clip_offset);
             }
             let z = base_z.saturating_add(prim.depth_u16().min(100));
             max_z = max_z.max(z);
@@ -263,5 +287,33 @@ mod tests {
         assert_eq!(canvas.clips.len(), 1);
         assert!(!canvas.payloads.is_empty());
         assert!(!text.take_updates().is_empty());
+    }
+
+    #[test]
+    fn widget_merges_local_clips_and_remaps_clip_indices() {
+        let mut text = TextSystem::new();
+        let mut canvas = UiCanvas::new(&mut text, 1.0);
+        // 先在画布上压入一个外层裁剪区，验证子控件局部裁剪索引会按偏移重映射并与外层求交。
+        canvas.push_clip(Rect::new(0.0, 0.0, 800.0, 600.0));
+
+        let mut output = WidgetOutput::default();
+        let local_clip = output.push_clip(GpuClipNode::from_aabb([10.0, 20.0, 260.0, 500.0]));
+        let mut clipped_prim = surface(Rect::new(16.0, 40.0, 200.0, 36.0), 4.0, Token::SURFACE, 1);
+        clipped_prim.clip_idx = local_clip;
+        output.primitives.push(clipped_prim);
+
+        let unclipped_prim = surface(Rect::new(16.0, 540.0, 200.0, 36.0), 4.0, Token::SURFACE, 1);
+        output.primitives.push(unclipped_prim);
+
+        canvas.widget(output);
+        canvas.pop_clip();
+
+        // 随后压入右侧内容区裁剪，确认不会覆盖前面控件的局部裁剪节点。
+        canvas.push_clip(Rect::new(300.0, 0.0, 500.0, 600.0));
+
+        assert_eq!(canvas.clips.len(), 3);
+        assert_eq!(canvas.primitives[0].clip_idx, 1);
+        assert_eq!(canvas.clips[1].aabb_clip, [10.0, 20.0, 260.0, 500.0]);
+        assert_eq!(canvas.primitives[1].clip_idx, 0);
     }
 }
