@@ -520,7 +520,7 @@ impl VerticalTabStripWidget {
 
     fn emit_strip_contents(
         &self,
-        ui_ctx: &TextCtx,
+        ui_ctx: &mut TextCtx<'_>,
         layout: &VerticalTabStripLayout,
         z: u16,
         layer: u8,
@@ -545,13 +545,13 @@ impl VerticalTabStripWidget {
                     (menu_r.size.x - 16.0).max(4.0),
                     menu_r.size.y,
                 );
-                glyphs(
+                emit_vertical_text(
                     ui_ctx,
                     "Workspaces",
                     label_rect,
                     12.0,
+                    600,
                     AlignX::Left,
-                    AlignY::Center,
                     Token::TEXT_PRIMARY,
                     z + 2,
                     primitives,
@@ -615,13 +615,13 @@ impl VerticalTabStripWidget {
                     (header.rect.size.x - 16.0).max(4.0),
                     header.rect.size.y,
                 );
-                glyphs(
+                emit_vertical_text(
                     ui_ctx,
                     &title_text,
                     text_r,
                     11.5,
+                    600,
                     AlignX::Left,
-                    AlignY::Center,
                     Token::TEXT_PRIMARY,
                     z + 3,
                     primitives,
@@ -680,13 +680,13 @@ impl VerticalTabStripWidget {
                     (rect.size.x - 10.0 - text_right_pad).max(4.0),
                     rect.size.y,
                 );
-                glyphs(
+                emit_vertical_text(
                     ui_ctx,
                     &item.title,
                     text_r,
                     12.5,
+                    400,
                     AlignX::Left,
-                    AlignY::Center,
                     if item.active {
                         Token::TEXT_PRIMARY
                     } else {
@@ -699,13 +699,13 @@ impl VerticalTabStripWidget {
             } else if !item.title.is_empty() {
                 // 固定标签或折叠态窄条：居中显示首字母紧凑图标提示。
                 let initial: String = item.title.chars().take(1).collect();
-                glyphs(
+                emit_vertical_text(
                     ui_ctx,
                     &initial,
                     rect,
                     12.0,
+                    600,
                     AlignX::Center,
-                    AlignY::Center,
                     Token::TEXT_PRIMARY,
                     z + 3,
                     primitives,
@@ -747,17 +747,17 @@ impl VerticalTabStripWidget {
             bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity);
             primitives.push(bg);
             let label = if layout.collapsed_mode { "+" } else { "+ New Tab" };
-            glyphs(
+            emit_vertical_text(
                 ui_ctx,
                 label,
                 add_r,
                 12.0,
+                400,
                 if layout.collapsed_mode {
                     AlignX::Center
                 } else {
                     AlignX::Left
                 },
-                AlignY::Center,
                 Token::TEXT_SECONDARY,
                 z + 3,
                 primitives,
@@ -795,7 +795,7 @@ impl VerticalTabStripWidget {
                 let resize_key = vertical_tab_resize_edge_node(self.group_key);
                 hits.push(
                     HitRegion::new(resize_key, layer, u32::from(z + 5), edge_r)
-                        .with_cursor(CursorKind::EwResize),
+                        .with_cursor(CursorKind::ResizeEastWest),
                 );
             }
         }
@@ -874,8 +874,8 @@ impl UiWidget for VerticalTabStripWidget {
             primitives,
             payloads,
             sub_hits: hits.into(),
-            extra_a11y: a11y_children,
-            focus_order,
+            sub_a11y: a11y_children.into(),
+            sub_focus_order: focus_order.into(),
             ..Default::default()
         };
 
@@ -948,6 +948,22 @@ impl UiWidget for VerticalTabStripWidget {
     }
 }
 
+fn emit_vertical_text(
+    ui_ctx: &mut TextCtx<'_>,
+    text: &str,
+    rect: Rect,
+    font_size: f32,
+    weight: u16,
+    align_x: AlignX,
+    color: Token,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<unbound_gpu::data::GpuPayload>,
+) {
+    let shaped = ui_ctx.shape_in_rect(text, rect, font_size, weight, align_x, AlignY::Middle);
+    glyphs(&shaped, color, z, primitives, payloads);
+}
+
 fn rgba_surface(
     rect: Rect,
     radius: f32,
@@ -967,7 +983,7 @@ fn rgba_surface(
         z,
     );
     prim.fill_token_or_uv = pack_rgba8(rgba);
-    prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type_with_flags(
+    prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
         PrimType::RoundedRect,
         BlendMode::Normal,
         PrimFlags::DIRECT_RGBA_FILL.bits(),
