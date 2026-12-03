@@ -1,0 +1,150 @@
+//! 高层文本塑形与图集上传桥接。
+//!
+//! 封装 `unbound-text` 的 `TextEngine`、`GlyphCache` 与字形图集增量提取，
+//! 使应用层无需关心 `AtlasUpload` 或字体回退细节即可直接绘制清晰文本。
+
+use unbound_gpu::atlas::{AtlasKind, AtlasUpload};
+use unbound_math::{Rect, Vec2};
+use unbound_text::{AtlasUpdate, GlyphCache, GlyphQuad, TextEngine, TextStyle};
+
+/// 面向应用层的开箱即用文本塑形器与字形缓存。
+pub struct TextSystem {
+    engine: TextEngine,
+    cache: GlyphCache,
+}
+
+impl std::fmt::Debug for TextSystem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextSystem").finish_non_exhaustive()
+    }
+}
+
+impl Default for TextSystem {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TextSystem {
+    /// 创建带默认系统字体与回退链的文本塑形器。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            engine: TextEngine::new(),
+            cache: GlyphCache::new(),
+        }
+    }
+
+    /// 将单行文本塑形为逻辑像素空间中的字形四边形列表。
+    pub fn shape_line(
+        &mut self,
+        text: &str,
+        origin: Vec2,
+        font_size: f32,
+        scale: f32,
+    ) -> Vec<GlyphQuad> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let s = if scale > 0.0 { scale } else { 1.0 };
+        let style = TextStyle::sized(font_size * s);
+        let shaped = self.engine.shape(text, &style);
+        let mut quads = self
+            .cache
+            .quads_for(&mut self.engine, &shaped, origin * s, 400, false);
+        if (s - 1.0).abs() > f32::EPSILON {
+            for quad in &mut quads {
+                quad.rect = Rect::new(
+                    quad.rect.origin.x / s,
+                    quad.rect.origin.y / s,
+                    quad.rect.size.x / s,
+                    quad.rect.size.y / s,
+                );
+            }
+        }
+        quads
+    }
+
+    /// 在给定矩形宽度内绘制单行尾省略文本，返回逻辑像素字形四边形列表。
+    pub fn shape_elided(
+        &mut self,
+        text: &str,
+        rect: Rect,
+        font_size: f32,
+        scale: f32,
+    ) -> Vec<GlyphQuad> {
+        if text.is_empty() || rect.size.x <= 1.0 {
+            return Vec::new();
+        }
+        let s = if scale > 0.0 { scale } else { 1.0 };
+        let style = TextStyle::sized(font_size * s);
+        let shaped = self
+            .engine
+            .shape_elided(text, &style, (rect.size.x * s).max(1.0));
+        let line_h = (shaped.ascent + shaped.descent) / s;
+        let y = rect.origin.y + ((rect.size.y - line_h) * 0.5).max(0.0);
+        let origin = Vec2::new(rect.origin.x, y);
+        let mut quads = self
+            .cache
+            .quads_for(&mut self.engine, &shaped, origin * s, 400, false);
+        if (s - 1.0).abs() > f32::EPSILON {
+            for quad in &mut quads {
+                quad.rect = Rect::new(
+                    quad.rect.origin.x / s,
+                    quad.rect.origin.y / s,
+                    quad.rect.size.x / s,
+                    quad.rect.size.y / s,
+                );
+            }
+        }
+        quads
+    }
+
+    /// 构造供 `unbound-widgets` 使用的文本排版与光栅化上下文。
+    #[must_use]
+    pub fn text_ctx(&mut self, scale: f32) -> unbound_widgets::TextCtx<'_> {
+        unbound_widgets::TextCtx {
+            engine: &mut self.engine,
+            cache: &mut self.cache,
+            atlas_clock: 0,
+            raster_scale: if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            },
+        }
+    }
+
+    /// 提取自上次上传以来新增的光栅化字形图集增量。
+    pub fn take_updates(&mut self) -> Vec<AtlasUpdate> {
+        self.cache.take_updates()
+    }
+
+    /// 上传失败时归还字形增量，确保下一帧可重试而不丢失字形。
+    pub fn restore_updates(&mut self, updates: Vec<AtlasUpdate>) {
+        self.cache.restore_updates(updates);
+    }
+
+    /// 将 `AtlasUpdate` 转换为 GPU `AtlasUpload` 批处理载荷。
+    #[must_use]
+    pub fn to_gpu_uploads(updates: &[AtlasUpdate]) -> Vec<AtlasUpload> {
+        updates
+            .iter()
+            .map(|update| {
+                let kind = match update.target {
+                    unbound_text::AtlasTarget::Coverage => AtlasKind::R8,
+                    unbound_text::AtlasTarget::Color => AtlasKind::Rgba8,
+                };
+                AtlasUpload {
+                    kind,
+                    layer: update.layer,
+                    x: update.x,
+                    y: update.y,
+                    width: update.width,
+                    height: update.height,
+                    data: update.data.clone(),
+                }
+            })
+            .collect()
+    }
+}

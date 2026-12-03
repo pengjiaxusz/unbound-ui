@@ -1,0 +1,1535 @@
+//! 开箱即用的桌面应用宿主（`UnboundApp` + `run_app`）。
+//!
+//! 封装了外部桌面应用最容易出错的全部基础设施：
+//! - 默认启用无边框自绘正式标题栏（`TitleBarChrome` + 三枚独立 46×32 `WindowCaptionButton` +
+//!   可选 16px 左侧应用图标 + 拖拽/双击最大化/Win11 Snap Layout 热区）；
+//! - 默认启用 Windows 11 Mica 云母后景与系统主题跟随（`BackdropPreference::Mica` +
+//!   `ThemePreference::System`），不支持的环境自动无感退回不透明底色与不透明标题栏；
+//! - 内置单窗口同宿启动画面（`SplashConfig`）与零白屏首帧保护（建窗初始隐藏，首帧提交后显示）；
+//! - 自动初始化 Vulkan 1.3 设备、表面、交换链、`AtlasSet`（R8/RGBA8 字形图集）与 `ThemeSet::default_set()`；
+//! - 内置 `FramePacer` 静止零渲染节流，仅在界面脏、尺寸变化或后台通过 `WakeHandle` 唤醒时绘制；
+//! - 窗口关闭时自动 `wait_idle()` 并按逆序安全销毁全部 GPU 资源。
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use raw_window_handle::HasDisplayHandle;
+use unbound_gpu::atlas::AtlasSet;
+use unbound_gpu::frame::ManagedExternalTextureDesc;
+use unbound_gpu::surface::{AcquireOutcome, PresentOutcome};
+use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
+use unbound_gpu::{Camera, Gpu, GpuConfig, PassLayer, Renderer, SceneUpload, Surface, Swapchain};
+use unbound_math::{Rect, Vec2};
+use unbound_platform::backend::{Flow, PlatformApp, PlatformWindow};
+use unbound_platform::window::{
+    ButtonState, MouseButton, PlatformEvent, PlatformState, SurfaceAlpha, WindowConfig,
+};
+use unbound_platform::{
+    system_prefers_dark_mode, Extent, FrameHitMetrics, NativeWindow, WindowBackdropMaterial,
+};
+use unbound_theme::{ThemeKind, ThemeLut, ThemeSet, Token};
+use unbound_widgets::title_bar::{
+    TitleBarChrome, WindowCaptionButton, WindowCaptionKind, TITLE_BAR_CAPTION_WIDTH,
+    TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID, TITLE_BAR_HEIGHT, TITLE_BAR_MAXIMIZE_ID,
+    TITLE_BAR_MINIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH,
+};
+use unbound_widgets::{ControlState, PointerPhase, UiWidget};
+
+use crate::canvas::UiCanvas;
+use crate::icon::AppIcon;
+use crate::splash::{
+    SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, StartupHandle,
+};
+use crate::text::TextSystem;
+
+/// 交换链图像获取超时时间（1 秒）。
+const ACQUIRE_TIMEOUT_NS: u64 = 1_000_000_000;
+/// 自绘标题栏默认逻辑高度（与 Win11 `AppWindowTitleBar` 紧凑高度 `32px` 对齐）。
+pub const DEFAULT_TITLE_BAR_HEIGHT: f32 = TITLE_BAR_HEIGHT;
+/// 标题栏左侧应用图标逻辑边长（16×16）。
+const TITLE_BAR_ICON_SIZE: f32 = 16.0;
+/// 标题栏左侧内边距。
+const TITLE_BAR_LEFT_PADDING: f32 = 12.0;
+/// 图标与标题文本间距。
+const TITLE_BAR_ICON_GAP: f32 = 8.0;
+
+/// 窗口后景材质偏好。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackdropPreference {
+    /// Windows 11 标准云母材质（默认值；不支持环境自动无感退回不透明底色）。
+    #[default]
+    Mica,
+    /// 高浓度云母标签页材质（`DWMSBT_TABBEDWINDOW`）。
+    Tabbed,
+    /// 桌面亚克力毛玻璃材质（`DWMSBT_TRANSIENTWINDOW`）。
+    Acrylic,
+    /// 跟随系统默认策略（`DWMSBT_AUTO`）。
+    System,
+    /// 禁用窗口级透明后景，始终使用不透明主题表面底色。
+    None,
+}
+
+impl BackdropPreference {
+    /// 转换为平台层 DWM 材质枚举；`None` 表示关闭后景材质。
+    #[must_use]
+    pub const fn to_window_backdrop(self) -> Option<WindowBackdropMaterial> {
+        match self {
+            Self::Mica => Some(WindowBackdropMaterial::Mica),
+            Self::Tabbed => Some(WindowBackdropMaterial::Tabbed),
+            Self::Acrylic => Some(WindowBackdropMaterial::Acrylic),
+            Self::System => Some(WindowBackdropMaterial::System),
+            Self::None => None,
+        }
+    }
+}
+
+/// 应用主题偏好。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemePreference {
+    /// 自动跟随操作系统深色 / 浅色主题（默认值；动态响应 `PlatformEvent::ThemeChanged`）。
+    #[default]
+    System,
+    /// 固定深色主题。
+    Dark,
+    /// 固定浅色主题。
+    Light,
+    /// 固定高对比度主题。
+    HighContrast,
+}
+
+impl ThemePreference {
+    /// 根据系统当前深浅色探测结果与兜底主题解析生效的 [`ThemeKind`]。
+    #[must_use]
+    pub const fn resolve(self, system_dark: Option<bool>, fallback: ThemeKind) -> ThemeKind {
+        match self {
+            Self::System => match system_dark {
+                Some(true) => ThemeKind::Dark,
+                Some(false) => ThemeKind::Light,
+                None => fallback,
+            },
+            Self::Dark => ThemeKind::Dark,
+            Self::Light => ThemeKind::Light,
+            Self::HighContrast => ThemeKind::HighContrast,
+        }
+    }
+}
+
+/// 线程安全的窗口唤醒句柄，供后台工作线程在数据变化时唤醒静止的 UI 事件循环。
+type WakerFn = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub struct WakeHandle {
+    inner: Arc<Mutex<Option<WakerFn>>>,
+}
+
+impl std::fmt::Debug for WakeHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WakeHandle").finish_non_exhaustive()
+    }
+}
+
+impl WakeHandle {
+    /// 创建一个尚未绑定事件循环的唤醒句柄。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn set(&self, waker: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            *guard = Some(waker);
+        }
+    }
+
+    /// 从任意线程唤醒窗口事件循环并调度重绘。
+    pub fn wake(&self) {
+        if let Ok(guard) = self.inner.lock() {
+            if let Some(waker) = guard.as_ref() {
+                waker();
+            }
+        }
+    }
+}
+
+/// 窗口启动配置（默认启用无边框自绘标题栏、Mica 云母后景、跟随系统主题、框架默认图标与启动画面）。
+#[derive(Debug, Clone)]
+pub struct AppConfig {
+    /// 窗口标题。
+    pub title: String,
+    /// 初始逻辑宽度。
+    pub width: u32,
+    /// 初始逻辑高度。
+    pub height: u32,
+    /// 最小逻辑宽度。
+    pub min_width: u32,
+    /// 最小逻辑高度。
+    pub min_height: u32,
+    /// 当 `theme_preference` 为 `System` 且平台无法探测系统主题时的回退主题。
+    pub initial_theme: ThemeKind,
+    /// 主题偏好（默认跟随操作系统 [`ThemePreference::System`]）。
+    pub theme_preference: ThemePreference,
+    /// 窗口后景材质偏好（默认启用 [`BackdropPreference::Mica`]）。
+    pub backdrop: BackdropPreference,
+    /// 是否启用框架默认无边框自绘标题栏（默认开启 `true`）。
+    pub custom_title_bar: bool,
+    /// 应用图标（为 `None` 时自动兜底使用 [`AppIcon::framework_default`]）。
+    pub icon: Option<AppIcon>,
+    /// 是否在自绘标题栏左侧显示 16px 应用图标（默认开启 `true`）。
+    pub show_title_bar_icon: bool,
+    /// 单窗口同宿启动画面配置（默认开启）。
+    pub splash: SplashConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            title: String::from("Unbound UI App"),
+            width: 1120,
+            height: 720,
+            min_width: 640,
+            min_height: 420,
+            initial_theme: ThemeKind::Dark,
+            theme_preference: ThemePreference::System,
+            backdrop: BackdropPreference::Mica,
+            custom_title_bar: true,
+            icon: None,
+            show_title_bar_icon: true,
+            splash: SplashConfig::default(),
+        }
+    }
+}
+
+/// 传递给业务应用的只读/交互上下文。
+#[derive(Debug)]
+pub struct AppContext {
+    viewport: Rect,
+    cursor: Vec2,
+    scale: f32,
+    theme: ThemeKind,
+    title_bar_height: f32,
+    backdrop_active: bool,
+    window_focused: bool,
+    dirty: bool,
+    theme_dirty: bool,
+    wake: WakeHandle,
+}
+
+impl AppContext {
+    /// 整个窗口的逻辑像素矩形。
+    #[must_use]
+    pub const fn viewport(&self) -> Rect {
+        self.viewport
+    }
+
+    /// 扣除自绘标题栏之后的内容区逻辑像素矩形。
+    #[must_use]
+    pub fn content_rect(&self) -> Rect {
+        Rect::new(
+            0.0,
+            self.title_bar_height,
+            self.viewport.size.x,
+            (self.viewport.size.y - self.title_bar_height).max(0.0),
+        )
+    }
+
+    /// 当前指针逻辑像素坐标。
+    #[must_use]
+    pub const fn cursor(&self) -> Vec2 {
+        self.cursor
+    }
+
+    /// 当前 OS DPI 缩放因子。
+    #[must_use]
+    pub const fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// 当前主题类型（Dark / Light / HighContrast）。
+    #[must_use]
+    pub const fn theme(&self) -> ThemeKind {
+        self.theme
+    }
+
+    /// 当前窗口是否成功启用了原生半透明后景材质（如 Mica）。
+    #[must_use]
+    pub const fn is_backdrop_active(&self) -> bool {
+        self.backdrop_active
+    }
+
+    /// 当前窗口是否处于激活聚焦态。
+    #[must_use]
+    pub const fn is_focused(&self) -> bool {
+        self.window_focused
+    }
+
+    /// 切换目标主题并触发重绘。
+    pub fn set_theme(&mut self, theme: ThemeKind) {
+        if self.theme != theme {
+            self.theme = theme;
+            self.theme_dirty = true;
+            self.dirty = true;
+        }
+    }
+
+    /// 在暗色与浅色主题间切换。
+    pub fn toggle_theme(&mut self) {
+        let next = match self.theme {
+            ThemeKind::Dark => ThemeKind::Light,
+            ThemeKind::Light | ThemeKind::HighContrast => ThemeKind::Dark,
+        };
+        self.set_theme(next);
+    }
+
+    /// 标记界面需要重绘。
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    /// 获取可传入后台线程的窗口唤醒句柄。
+    #[must_use]
+    pub fn wake_handle(&self) -> WakeHandle {
+        self.wake.clone()
+    }
+}
+
+/// 外部桌面应用只需实现的极简回调契约。
+pub trait UnboundApp {
+    /// 窗口标题文本。
+    fn title(&self) -> &str;
+
+    /// 标题栏副标题文本。
+    fn subtitle(&self) -> &str {
+        ""
+    }
+
+    /// 窗口创建后注入跨线程唤醒句柄（可用于启动后台拉取线程）。
+    fn attach_wakeup(&mut self, _wake: WakeHandle) {}
+
+    /// 窗口创建后注入线程安全启动就绪句柄（后台初始化完成后可调用 [`StartupHandle::mark_ready`]）。
+    fn attach_startup(&mut self, _handle: StartupHandle) {}
+
+    /// 轮询应用是否已准备好退出启动画面（默认返回 `true`，等待 `min_duration` 后平滑淡出）。
+    fn startup_ready(&self) -> bool {
+        true
+    }
+
+    /// 启动画面超过 `max_timeout` 兜底时触发（便于记录诊断日志或切入降级主界面）。
+    fn on_startup_timeout(&mut self, _ctx: &mut AppContext) {}
+
+    /// 自定义绘制启动画面；返回 `false` 时由框架绘制默认居中大图标与可选副标题。
+    fn draw_splash(
+        &mut self,
+        _ctx: &AppContext,
+        _frame: &SplashFrame,
+        _canvas: &mut UiCanvas<'_>,
+    ) -> bool {
+        false
+    }
+
+    /// 绘制当前内容区（标题栏由框架自动绘制与处理交互）。
+    fn draw(&mut self, ctx: &AppContext, canvas: &mut UiCanvas<'_>);
+
+    /// 响应内容区内的鼠标左键点击事件（坐标已按逻辑像素对齐）。
+    fn on_click(&mut self, _ctx: &mut AppContext, _x: f32, _y: f32) {}
+
+    /// 响应内容区内的指针移动事件（坐标已按逻辑像素对齐；仅在需要更新悬停视觉时调用 `ctx.invalidate()`）。
+    fn on_pointer_move(&mut self, _ctx: &mut AppContext, _x: f32, _y: f32) {}
+
+    /// 每次唤醒且准备绘制前的状态同步钩子（应保持非阻塞！）。
+    fn poll_updates(&mut self, _ctx: &mut AppContext) {}
+}
+
+/// 自绘标题栏几何计算（严格对齐 Win11 `46×32` 贴边三键与最小 `48px` 拖拽区）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TitleBarRegions {
+    /// 整条标题栏包围盒。
+    pub bar: Rect,
+    /// 可拖拽空白区域（始终保障窗口宽度足够时至少保留 `48px`）。
+    pub drag: Rect,
+    /// 左侧 16×16 应用图标矩形（启用时有效）。
+    pub icon: Option<Rect>,
+    /// 最小化按钮矩形（46×height）。
+    pub min_btn: Rect,
+    /// 最大化 / 还原按钮矩形（46×height）。
+    pub max_btn: Rect,
+    /// 关闭按钮矩形（46×height，右缘严格贴边）。
+    pub close_btn: Rect,
+}
+
+impl TitleBarRegions {
+    /// 计算逻辑宽度 `width` 与高度 `height` 下的标题栏及贴边三键矩形。
+    #[must_use]
+    pub fn compute(width: f32, height: f32) -> Self {
+        Self::compute_with_icon(width, height, true)
+    }
+
+    /// 按是否展示左侧 16px 应用图标计算标题栏各区域几何。
+    #[must_use]
+    pub fn compute_with_icon(width: f32, height: f32, show_icon: bool) -> Self {
+        let w = width.max(0.0);
+        let h = height.max(24.0);
+        let bar = Rect::new(0.0, 0.0, w, h);
+
+        let btn_w = TITLE_BAR_CAPTION_WIDTH;
+        let close_btn = Rect::new((w - btn_w).max(0.0), 0.0, btn_w.min(w), h);
+        let max_btn = Rect::new(
+            (close_btn.origin.x - btn_w).max(0.0),
+            0.0,
+            btn_w.min(close_btn.origin.x),
+            h,
+        );
+        let min_btn = Rect::new(
+            (max_btn.origin.x - btn_w).max(0.0),
+            0.0,
+            btn_w.min(max_btn.origin.x),
+            h,
+        );
+
+        let caption_total = btn_w * 3.0;
+        let drag_w = (w - caption_total)
+            .max(TITLE_BAR_MIN_DRAG_WIDTH.min(w))
+            .min(w);
+        let drag = Rect::new(0.0, 0.0, drag_w, h);
+
+        let icon = if show_icon && drag_w >= TITLE_BAR_LEFT_PADDING + TITLE_BAR_ICON_SIZE + 8.0 {
+            Some(Rect::new(
+                TITLE_BAR_LEFT_PADDING,
+                ((h - TITLE_BAR_ICON_SIZE) * 0.5).max(0.0),
+                TITLE_BAR_ICON_SIZE,
+                TITLE_BAR_ICON_SIZE,
+            ))
+        } else {
+            None
+        };
+
+        Self {
+            bar,
+            drag,
+            icon,
+            min_btn,
+            max_btn,
+            close_btn,
+        }
+    }
+}
+
+/// 标题栏命中动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleBarHit {
+    Minimize,
+    ToggleMaximize,
+    Close,
+    Drag,
+}
+
+impl TitleBarHit {
+    /// 是否属于右上角三枚窗口控制按钮之一。
+    #[must_use]
+    pub const fn is_caption_button(self) -> bool {
+        matches!(self, Self::Minimize | Self::ToggleMaximize | Self::Close)
+    }
+}
+
+/// 判定逻辑坐标 `(x, y)` 命中的标题栏区域。
+#[must_use]
+pub fn hit_test_title_bar(regions: TitleBarRegions, x: f32, y: f32) -> Option<TitleBarHit> {
+    if !contains(regions.bar, x, y) {
+        return None;
+    }
+    if contains(regions.close_btn, x, y) {
+        Some(TitleBarHit::Close)
+    } else if contains(regions.max_btn, x, y) {
+        Some(TitleBarHit::ToggleMaximize)
+    } else if contains(regions.min_btn, x, y) {
+        Some(TitleBarHit::Minimize)
+    } else {
+        Some(TitleBarHit::Drag)
+    }
+}
+
+fn contains(r: Rect, x: f32, y: f32) -> bool {
+    r.size.x > 0.0
+        && r.size.y > 0.0
+        && x >= r.origin.x
+        && x < r.origin.x + r.size.x
+        && y >= r.origin.y
+        && y < r.origin.y + r.size.y
+}
+
+struct GpuResources {
+    renderer: Option<Renderer>,
+    swapchain: Option<Swapchain>,
+    surface: Option<Surface>,
+    atlases: Option<Arc<AtlasSet>>,
+    present: PresentConfig,
+}
+
+impl Drop for GpuResources {
+    fn drop(&mut self) {
+        if let Some(renderer) = self.renderer.take() {
+            renderer.gpu.wait_idle();
+            drop(self.atlases.take());
+            if let Some(swapchain) = self.swapchain.take() {
+                swapchain.destroy(&renderer.gpu);
+            }
+            if let Some(surface) = self.surface.take() {
+                surface.destroy(&renderer.gpu);
+            }
+            renderer.destroy();
+        }
+    }
+}
+
+struct RunnerHost<A: UnboundApp> {
+    app: A,
+    ctx: AppContext,
+    custom_title_bar: bool,
+    show_title_bar_icon: bool,
+    backdrop_preference: BackdropPreference,
+    theme_preference: ThemePreference,
+    app_icon: AppIcon,
+    title_icon_slot: Option<u32>,
+    splash_icon_slot: Option<u32>,
+    splash: SplashController,
+    startup_handle: StartupHandle,
+    first_frame_presented: bool,
+    splash_timer_spawned: bool,
+    hovered_caption: Option<TitleBarHit>,
+    pressed_caption: Option<TitleBarHit>,
+    frame_metrics: Arc<FrameHitMetrics>,
+    theme_set: ThemeSet,
+    text: TextSystem,
+    gpu: Option<GpuResources>,
+    init_error: Arc<Mutex<Option<String>>>,
+    scene_generation: u64,
+    swapchain_dirty: bool,
+    last_title_press: Option<(Instant, Vec2)>,
+}
+
+impl<A: UnboundApp> RunnerHost<A> {
+    fn record_error(&self, msg: String) {
+        if let Ok(mut guard) = self.init_error.lock() {
+            *guard = Some(msg);
+        }
+    }
+
+    fn upload_pending_glyphs(&mut self) {
+        let updates = self.text.take_updates();
+        if updates.is_empty() {
+            return;
+        }
+        let Some(gpu_res) = &self.gpu else {
+            self.text.restore_updates(updates);
+            return;
+        };
+        let (Some(atlases), Some(renderer)) = (&gpu_res.atlases, &gpu_res.renderer) else {
+            self.text.restore_updates(updates);
+            return;
+        };
+        let uploads = TextSystem::to_gpu_uploads(&updates);
+        if let Err(err) = atlases.upload_batch(&renderer.gpu, &uploads) {
+            eprintln!("warning: failed to upload glyph atlas batch: {err}");
+            self.text.restore_updates(updates);
+        }
+    }
+
+    fn sync_frame_hit_metrics(&self) {
+        if !self.custom_title_bar {
+            return;
+        }
+        let regions = TitleBarRegions::compute_with_icon(
+            self.ctx.viewport.size.x,
+            self.ctx.title_bar_height,
+            self.show_title_bar_icon,
+        );
+        self.frame_metrics.apply_caption_hit_contract(
+            Some(regions.max_btn),
+            self.ctx.scale,
+            self.ctx.scale,
+        );
+    }
+
+    fn spawn_splash_wake_timer(&mut self) {
+        if self.splash_timer_spawned || !self.splash.is_active() {
+            return;
+        }
+        self.splash_timer_spawned = true;
+        let min_duration = self.splash.config().min_duration;
+        let max_timeout = self.splash.config().max_timeout;
+        let wake = self.ctx.wake.clone();
+        let handle = self.startup_handle.clone();
+        let _ = std::thread::Builder::new()
+            .name(String::from("unbound-splash-timer"))
+            .spawn(move || {
+                if !min_duration.is_zero() {
+                    std::thread::sleep(min_duration);
+                }
+                wake.wake();
+                if !max_timeout.is_zero() && max_timeout > min_duration && !handle.is_ready() {
+                    std::thread::sleep(max_timeout.saturating_sub(min_duration));
+                    wake.wake();
+                }
+            });
+    }
+
+    fn draw_default_splash(
+        ctx: &AppContext,
+        splash_cfg: &SplashConfig,
+        frame: &SplashFrame,
+        canvas: &mut UiCanvas<'_>,
+    ) {
+        let vp = ctx.viewport;
+        let alpha = frame.opacity;
+        if alpha <= 0.0 {
+            return;
+        }
+
+        if !ctx.backdrop_active || splash_cfg.background == SplashBackground::OpaqueSurface {
+            canvas.rect_alpha(vp, 0.0, Token::SURFACE, alpha);
+        }
+
+        let icon_size = frame.icon_size.min(vp.size.x * 0.5).min(vp.size.y * 0.5);
+        let center_x = vp.origin.x + (vp.size.x - icon_size) * 0.5;
+        let center_y = vp.origin.y + (vp.size.y - icon_size) * 0.5 - 8.0;
+        let icon_rect = Rect::new(
+            center_x,
+            center_y.max(ctx.title_bar_height + 16.0),
+            icon_size,
+            icon_size,
+        );
+
+        if let Some(slot) = frame.icon_slot {
+            canvas.image(icon_rect, slot, 16.0, alpha);
+        } else {
+            canvas.rect_alpha(icon_rect, 20.0, Token::ACCENT, alpha);
+        }
+
+        if let Some(subtitle) = splash_cfg.subtitle.as_deref().filter(|s| !s.is_empty()) {
+            let sub_rect = Rect::new(
+                vp.origin.x + 24.0,
+                icon_rect.max().y + 18.0,
+                (vp.size.x - 48.0).max(0.0),
+                24.0,
+            );
+            canvas.text_elided_alpha(sub_rect, subtitle, 13.0, Token::TEXT_SECONDARY, alpha);
+        }
+
+        if splash_cfg.show_progress_ring {
+            // 轻量单条脉冲指示器，保持零额外纹理分配。
+            let bar_w = 96.0_f32;
+            let bar_h = 3.0_f32;
+            let bar_x = vp.origin.x + (vp.size.x - bar_w) * 0.5;
+            let bar_y = icon_rect.max().y + 46.0;
+            canvas.rect_alpha(
+                Rect::new(bar_x, bar_y, bar_w, bar_h),
+                1.5,
+                Token::OUTLINE,
+                alpha * 0.5,
+            );
+            let cycle = (frame.elapsed.as_secs_f32() * 1.4).fract();
+            let seg_w = 32.0_f32;
+            let seg_x = bar_x + (bar_w - seg_w) * cycle;
+            canvas.rect_alpha(
+                Rect::new(seg_x, bar_y, seg_w, bar_h),
+                1.5,
+                Token::ACCENT,
+                alpha,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_title_bar(
+        ctx: &AppContext,
+        app: &A,
+        show_title_bar_icon: bool,
+        title_icon_slot: Option<u32>,
+        hovered_caption: Option<TitleBarHit>,
+        pressed_caption: Option<TitleBarHit>,
+        window_maximized: bool,
+        splash_showing: bool,
+        canvas: &mut UiCanvas<'_>,
+    ) {
+        let regions = TitleBarRegions::compute_with_icon(
+            ctx.viewport.size.x,
+            ctx.title_bar_height,
+            show_title_bar_icon && !splash_showing,
+        );
+        let chrome = TitleBarChrome::new(ctx.window_focused)
+            .transparent_background(ctx.backdrop_active)
+            .show_bottom_divider(!ctx.backdrop_active && !splash_showing);
+        let chrome_out = {
+            let mut text_ctx = canvas.text_ctx();
+            chrome.emit_laid_out(
+                TITLE_BAR_DRAG_ID,
+                regions.bar,
+                ControlState::default(),
+                &(),
+                &mut text_ctx,
+            )
+        };
+        canvas.widget(chrome_out);
+
+        if !splash_showing {
+            let mut text_x = TITLE_BAR_LEFT_PADDING;
+            if let (Some(icon_rect), Some(slot)) = (regions.icon, title_icon_slot) {
+                let icon_opacity = if ctx.window_focused { 1.0 } else { 0.65 };
+                canvas.image(icon_rect, slot, 3.0, icon_opacity);
+                text_x = icon_rect.max().x + TITLE_BAR_ICON_GAP;
+            }
+
+            let text_right = regions.min_btn.origin.x - 12.0;
+            let avail_w = (text_right - text_x).max(0.0);
+            if avail_w > 16.0 {
+                let title_color = if ctx.window_focused {
+                    Token::TEXT_PRIMARY
+                } else {
+                    Token::TEXT_DISABLED
+                };
+                let title = app.title();
+                let subtitle = app.subtitle();
+                let combined = if subtitle.is_empty() {
+                    title.to_owned()
+                } else {
+                    format!("{title}  —  {subtitle}")
+                };
+                let title_rect = Rect::new(text_x, 0.0, avail_w, regions.bar.size.y);
+                canvas.text_elided(title_rect, &combined, 12.0, title_color);
+            }
+        }
+
+        // 三枚独立 46×32 贴边窗口控制按钮（逐键独立 hover / press 状态）。
+        let buttons = [
+            (
+                TITLE_BAR_MINIMIZE_ID,
+                regions.min_btn,
+                WindowCaptionKind::Minimize,
+                TitleBarHit::Minimize,
+            ),
+            (
+                TITLE_BAR_MAXIMIZE_ID,
+                regions.max_btn,
+                WindowCaptionKind::Maximize {
+                    maximized: window_maximized,
+                },
+                TitleBarHit::ToggleMaximize,
+            ),
+            (
+                TITLE_BAR_CLOSE_ID,
+                regions.close_btn,
+                WindowCaptionKind::Close,
+                TitleBarHit::Close,
+            ),
+        ];
+
+        for (node_id, rect, kind, hit_kind) in buttons {
+            let btn =
+                WindowCaptionButton::new(kind, regions.bar.size.y).focused(ctx.window_focused);
+            let phase = if pressed_caption == Some(hit_kind) {
+                PointerPhase::Pressed
+            } else if hovered_caption == Some(hit_kind) {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            };
+            let ctrl = ControlState {
+                phase,
+                ..ControlState::default()
+            };
+            let out = {
+                let mut text_ctx = canvas.text_ctx();
+                btn.emit_laid_out(node_id, rect, ctrl, &(), &mut text_ctx)
+            };
+            canvas.widget(out);
+        }
+    }
+}
+
+impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
+    fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
+        self.ctx.wake.set(waker);
+        self.app.attach_wakeup(self.ctx.wake.clone());
+        self.app.attach_startup(self.startup_handle.clone());
+    }
+
+    fn resumed(&mut self, state: &mut PlatformState, window: &NativeWindow) {
+        if self.gpu.is_some() {
+            return;
+        }
+
+        if self.custom_title_bar {
+            let _ = window.install_custom_frame(Arc::clone(&self.frame_metrics));
+        }
+
+        let _ = window.set_window_icon(&self.app_icon.to_window_icon());
+        window.set_dark_mode(matches!(self.ctx.theme, ThemeKind::Dark));
+
+        let instance_extensions = window
+            .display_handle()
+            .map(|handle| {
+                unbound_gpu::surface_extensions::required_instance_extensions(handle.as_raw())
+            })
+            .map(|exts| exts.into_iter().map(str::to_owned).collect())
+            .unwrap_or_else(|_| vec![String::from("VK_KHR_surface")]);
+
+        let gpu_config = GpuConfig {
+            instance_extensions,
+            device_extensions: vec![
+                String::from("VK_KHR_swapchain"),
+                String::from("VK_EXT_swapchain_maintenance1"),
+                String::from("VK_KHR_present_wait"),
+            ],
+            ..Default::default()
+        };
+
+        let gpu = match Gpu::new(gpu_config) {
+            Ok(gpu) => Arc::new(gpu),
+            Err(err) => {
+                let msg = format!(
+                    "failed to initialize Vulkan device: {err}\n{}",
+                    err.diagnostic_report()
+                );
+                eprintln!("{msg}");
+                self.record_error(msg);
+                window.request_close();
+                return;
+            }
+        };
+
+        let surface = match window.create_vulkan_surface(&gpu) {
+            Ok(surface) => surface,
+            Err(err) => {
+                let msg = format!(
+                    "failed to create Vulkan surface: {err}\n{}",
+                    err.diagnostic_report()
+                );
+                eprintln!("{msg}");
+                if let Ok(owned) = Arc::try_unwrap(gpu) {
+                    owned.destroy();
+                }
+                self.record_error(msg);
+                window.request_close();
+                return;
+            }
+        };
+
+        let size = window.inner_size();
+        let (width, height) = (size.width.max(1), size.height.max(1));
+        self.ctx.scale = (window.scale_factor() as f32).max(0.5);
+        self.ctx.viewport = Rect::new(
+            0.0,
+            0.0,
+            width as f32 / self.ctx.scale,
+            height as f32 / self.ctx.scale,
+        );
+        self.ctx.dirty = true;
+        self.sync_frame_hit_metrics();
+
+        let wants_backdrop = self.backdrop_preference.to_window_backdrop();
+        let supports_premul =
+            wants_backdrop.is_some() && surface.supports_premultiplied_alpha(&gpu).unwrap_or(false);
+        let mut present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false);
+        if supports_premul {
+            present = present.with_composite_alpha(CompositeAlphaMode::PreMultiplied);
+        }
+
+        let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
+            Ok(sc) => sc,
+            Err(err) => {
+                let msg = format!(
+                    "failed to create swapchain ({width}x{height}): {err}\n{}",
+                    err.diagnostic_report()
+                );
+                eprintln!("{msg}");
+                surface.destroy(&gpu);
+                if let Ok(owned) = Arc::try_unwrap(gpu) {
+                    owned.destroy();
+                }
+                self.record_error(msg);
+                window.request_close();
+                return;
+            }
+        };
+
+        let mut renderer = match Renderer::new_shared(Arc::clone(&gpu), width, height) {
+            Ok(r) => r,
+            Err(err) => {
+                let msg = format!(
+                    "failed to create renderer ({width}x{height}): {err}\n{}",
+                    err.diagnostic_report()
+                );
+                eprintln!("{msg}");
+                swapchain.destroy(&gpu);
+                surface.destroy(&gpu);
+                if let Ok(owned) = Arc::try_unwrap(gpu) {
+                    owned.destroy();
+                }
+                self.record_error(msg);
+                window.request_close();
+                return;
+            }
+        };
+
+        // 启用云母/透明后景材质；若驱动或操作系统不支持则自动无感回退不透明底色。
+        let backdrop_applied = match wants_backdrop {
+            Some(mat) if supports_premul => window.set_backdrop(mat),
+            _ => false,
+        };
+        if backdrop_applied {
+            renderer.set_clear_alpha(0.0);
+            self.ctx.backdrop_active = true;
+        } else {
+            renderer.set_clear_alpha(1.0);
+            self.ctx.backdrop_active = false;
+        }
+
+        let atlases = match AtlasSet::new(&renderer.gpu, 64) {
+            Ok(a) => Arc::new(a),
+            Err(err) => {
+                let msg = format!("failed to create glyph atlases: {err}");
+                eprintln!("{msg}");
+                swapchain.destroy(&renderer.gpu);
+                surface.destroy(&renderer.gpu);
+                renderer.destroy();
+                self.record_error(msg);
+                window.request_close();
+                return;
+            }
+        };
+
+        if let Err(err) = renderer.install_atlases(Arc::clone(&atlases)) {
+            let msg = format!("failed to bind glyph atlases: {err}");
+            eprintln!("{msg}");
+            drop(atlases);
+            swapchain.destroy(&renderer.gpu);
+            surface.destroy(&renderer.gpu);
+            renderer.destroy();
+            self.record_error(msg);
+            window.request_close();
+            return;
+        }
+
+        // 上传标题栏小图标与启动画面大图标到 GPU 外部 Bindless 槽位。
+        if let Some(small_frame) = self.app_icon.best_frame(32) {
+            let desc = ManagedExternalTextureDesc::new(small_frame.width, small_frame.height, true);
+            if let Ok(slot) = renderer.upload_external_rgba8(desc, &small_frame.rgba) {
+                self.title_icon_slot = Some(slot);
+            }
+        }
+        if let Some(large_frame) = self.app_icon.best_frame(256) {
+            let same_as_small = self
+                .app_icon
+                .best_frame(32)
+                .is_some_and(|sm| sm.width == large_frame.width && sm.height == large_frame.height);
+            if same_as_small && self.title_icon_slot.is_some() {
+                self.splash_icon_slot = self.title_icon_slot;
+            } else {
+                let desc =
+                    ManagedExternalTextureDesc::new(large_frame.width, large_frame.height, true);
+                if let Ok(slot) = renderer.upload_external_rgba8(desc, &large_frame.rgba) {
+                    self.splash_icon_slot = Some(slot);
+                }
+            }
+        }
+
+        let lut = ThemeLut::from_palette(self.theme_set.palette(self.ctx.theme));
+        if let Err(err) = renderer.write_theme_lut(&lut) {
+            eprintln!("warning: failed to write initial theme LUT: {err}");
+        }
+        self.ctx.theme_dirty = false;
+
+        state.set_present_extensions(&gpu.enabled_device_extensions);
+        state.pacer.request_immediate(Instant::now());
+
+        self.gpu = Some(GpuResources {
+            renderer: Some(renderer),
+            swapchain: Some(swapchain),
+            surface: Some(surface),
+            atlases: Some(atlases),
+            present,
+        });
+        self.spawn_splash_wake_timer();
+        window.request_redraw();
+    }
+
+    fn event(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        event: PlatformEvent,
+    ) -> Flow {
+        match event {
+            PlatformEvent::CloseRequested => Flow::Exit,
+            PlatformEvent::Resized(extent) | PlatformEvent::RecreateSwapchain(extent) => {
+                if extent.width > 0 && extent.height > 0 {
+                    self.ctx.viewport = Rect::new(
+                        0.0,
+                        0.0,
+                        extent.width as f32 / self.ctx.scale,
+                        extent.height as f32 / self.ctx.scale,
+                    );
+                    self.sync_frame_hit_metrics();
+                    self.swapchain_dirty = true;
+                    self.ctx.dirty = true;
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                }
+                Flow::Continue
+            }
+            PlatformEvent::ScaleFactorChanged(factor) => {
+                self.ctx.scale = (factor as f32).max(0.5);
+                let size = window.inner_size();
+                if size.width > 0 && size.height > 0 {
+                    self.ctx.viewport = Rect::new(
+                        0.0,
+                        0.0,
+                        size.width as f32 / self.ctx.scale,
+                        size.height as f32 / self.ctx.scale,
+                    );
+                    self.sync_frame_hit_metrics();
+                    self.ctx.dirty = true;
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                }
+                Flow::Continue
+            }
+            PlatformEvent::Focused(focused) => {
+                if self.ctx.window_focused != focused {
+                    self.ctx.window_focused = focused;
+                    if !focused {
+                        self.hovered_caption = None;
+                        self.pressed_caption = None;
+                    }
+                    self.ctx.dirty = true;
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                }
+                Flow::Continue
+            }
+            PlatformEvent::CaptureLost => {
+                if self.pressed_caption.take().is_some() {
+                    self.ctx.dirty = true;
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                }
+                Flow::Continue
+            }
+            PlatformEvent::ThemeChanged { dark } => {
+                if self.theme_preference == ThemePreference::System {
+                    let target = if dark {
+                        ThemeKind::Dark
+                    } else {
+                        ThemeKind::Light
+                    };
+                    self.ctx.set_theme(target);
+                    window.set_dark_mode(dark);
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                }
+                Flow::Continue
+            }
+            PlatformEvent::CursorMoved { x, y } => {
+                let pos = Vec2::new(x as f32, y as f32);
+                self.ctx.cursor = pos;
+
+                let mut caption_changed = false;
+                if self.custom_title_bar {
+                    let regions = TitleBarRegions::compute_with_icon(
+                        self.ctx.viewport.size.x,
+                        self.ctx.title_bar_height,
+                        self.show_title_bar_icon && !self.splash.is_showing(),
+                    );
+                    let new_hover = hit_test_title_bar(regions, pos.x, pos.y)
+                        .filter(|hit| hit.is_caption_button());
+                    if new_hover != self.hovered_caption {
+                        self.hovered_caption = new_hover;
+                        caption_changed = true;
+                    }
+                }
+
+                if !self.splash.is_showing() {
+                    self.app.on_pointer_move(&mut self.ctx, pos.x, pos.y);
+                }
+
+                if caption_changed || self.ctx.dirty {
+                    self.ctx.dirty = true;
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                }
+                Flow::Continue
+            }
+            PlatformEvent::MouseInput {
+                state: ButtonState::Pressed,
+                button: MouseButton::Left,
+            } => {
+                let pos = self.ctx.cursor;
+                if self.custom_title_bar {
+                    let regions = TitleBarRegions::compute_with_icon(
+                        self.ctx.viewport.size.x,
+                        self.ctx.title_bar_height,
+                        self.show_title_bar_icon && !self.splash.is_showing(),
+                    );
+                    if let Some(hit) = hit_test_title_bar(regions, pos.x, pos.y) {
+                        match hit {
+                            TitleBarHit::Close
+                            | TitleBarHit::Minimize
+                            | TitleBarHit::ToggleMaximize => {
+                                self.pressed_caption = Some(hit);
+                                self.ctx.dirty = true;
+                                state.pacer.request_immediate(Instant::now());
+                                window.request_redraw();
+                                return Flow::Continue;
+                            }
+                            TitleBarHit::Drag => {
+                                let now = Instant::now();
+                                let is_double =
+                                    self.last_title_press.is_some_and(|(prev_t, prev_p)| {
+                                        now.duration_since(prev_t) <= Duration::from_millis(400)
+                                            && (pos - prev_p).length() <= 6.0
+                                    });
+                                if is_double {
+                                    self.last_title_press = None;
+                                    window.set_maximized(!window.is_maximized());
+                                    self.ctx.dirty = true;
+                                    state.pacer.request_immediate(Instant::now());
+                                    window.request_redraw();
+                                } else {
+                                    self.last_title_press = Some((now, pos));
+                                    let _ = window.drag_window();
+                                }
+                                return Flow::Continue;
+                            }
+                        }
+                    }
+                }
+
+                if !self.splash.is_showing() {
+                    self.app.on_click(&mut self.ctx, pos.x, pos.y);
+                    if self.ctx.dirty {
+                        state.pacer.request_immediate(Instant::now());
+                        window.request_redraw();
+                    }
+                }
+                Flow::Continue
+            }
+            PlatformEvent::MouseInput {
+                state: ButtonState::Released,
+                button: MouseButton::Left,
+            } => {
+                if let Some(pressed) = self.pressed_caption.take() {
+                    self.ctx.dirty = true;
+                    let pos = self.ctx.cursor;
+                    let regions = TitleBarRegions::compute_with_icon(
+                        self.ctx.viewport.size.x,
+                        self.ctx.title_bar_height,
+                        self.show_title_bar_icon && !self.splash.is_showing(),
+                    );
+                    let released_hit = hit_test_title_bar(regions, pos.x, pos.y);
+                    if released_hit == Some(pressed) {
+                        match pressed {
+                            TitleBarHit::Close => return Flow::Exit,
+                            TitleBarHit::Minimize => {
+                                window.set_minimized(true);
+                            }
+                            TitleBarHit::ToggleMaximize => {
+                                window.set_maximized(!window.is_maximized());
+                            }
+                            TitleBarHit::Drag => {}
+                        }
+                    }
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                }
+                Flow::Continue
+            }
+            _ => Flow::Continue,
+        }
+    }
+
+    fn frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
+        if let Ok(guard) = self.init_error.lock() {
+            if guard.is_some() {
+                return Flow::Exit;
+            }
+        }
+
+        // 让应用同步检查后台线程推送的脏状态（非阻塞）。
+        self.app.poll_updates(&mut self.ctx);
+
+        let now = Instant::now();
+        let splash_tick = self.splash.tick(
+            now,
+            self.startup_handle.is_ready(),
+            self.app.startup_ready(),
+        );
+        if splash_tick.just_timed_out {
+            self.app.on_startup_timeout(&mut self.ctx);
+        }
+        if splash_tick.needs_redraw {
+            self.ctx.dirty = true;
+        }
+
+        // 静止零功耗核心门控：若无脏数据、无交换链重建且节拍器未请求帧，立即返回不占 CPU/GPU。
+        if !self.ctx.dirty
+            && !self.swapchain_dirty
+            && !self.splash.is_active()
+            && !state.pacer.should_render(now)
+        {
+            return Flow::Continue;
+        }
+        if !self.ctx.dirty
+            && !self.swapchain_dirty
+            && matches!(self.splash.phase(), SplashPhase::Showing)
+            && !self.splash.config().show_progress_ring
+        {
+            return Flow::Continue;
+        }
+
+        // 先处理 swapchain 重建与主题更新。
+        {
+            let Some(gpu_res) = self.gpu.as_mut() else {
+                return Flow::Continue;
+            };
+            let (Some(renderer), Some(swapchain), Some(surface)) = (
+                gpu_res.renderer.as_mut(),
+                gpu_res.swapchain.as_mut(),
+                gpu_res.surface.as_ref(),
+            ) else {
+                return Flow::Continue;
+            };
+
+            if self.swapchain_dirty {
+                let size = window.inner_size();
+                if size.width == 0 || size.height == 0 {
+                    return Flow::Continue;
+                }
+                if let Err(err) = swapchain.recreate(
+                    &renderer.gpu,
+                    surface,
+                    size.width,
+                    size.height,
+                    &gpu_res.present,
+                ) {
+                    eprintln!("warning: failed to recreate swapchain: {err}");
+                    return Flow::Continue;
+                }
+                self.swapchain_dirty = false;
+            }
+
+            if self.ctx.theme_dirty {
+                let lut = ThemeLut::from_palette(self.theme_set.palette(self.ctx.theme));
+                if let Err(err) = renderer.write_theme_lut(&lut) {
+                    eprintln!("warning: failed to write theme LUT: {err}");
+                }
+                window.set_dark_mode(matches!(self.ctx.theme, ThemeKind::Dark));
+                self.ctx.theme_dirty = false;
+            }
+        }
+
+        // 在借用 GPU 之前构建本帧场景并光栅化所需字形。
+        let scale = self.ctx.scale;
+        let splash_phase = self.splash.phase();
+        let splash_showing = matches!(splash_phase, SplashPhase::Showing);
+        let splash_frame = self.splash.frame(now, self.splash_icon_slot);
+        let mut canvas = UiCanvas::new(&mut self.text, scale);
+
+        match splash_phase {
+            SplashPhase::Showing => {
+                let custom = self.app.draw_splash(&self.ctx, &splash_frame, &mut canvas);
+                if !custom {
+                    Self::draw_default_splash(
+                        &self.ctx,
+                        self.splash.config(),
+                        &splash_frame,
+                        &mut canvas,
+                    );
+                }
+            }
+            SplashPhase::FadingOut => {
+                self.app.draw(&self.ctx, &mut canvas);
+                let custom = self.app.draw_splash(&self.ctx, &splash_frame, &mut canvas);
+                if !custom {
+                    Self::draw_default_splash(
+                        &self.ctx,
+                        self.splash.config(),
+                        &splash_frame,
+                        &mut canvas,
+                    );
+                }
+            }
+            SplashPhase::Done => {
+                self.app.draw(&self.ctx, &mut canvas);
+            }
+        }
+
+        if self.custom_title_bar {
+            Self::draw_title_bar(
+                &self.ctx,
+                &self.app,
+                self.show_title_bar_icon,
+                self.title_icon_slot,
+                self.hovered_caption,
+                self.pressed_caption,
+                window.is_maximized(),
+                splash_showing,
+                &mut canvas,
+            );
+        }
+
+        let primitives = canvas.primitives;
+        let transforms = canvas.transforms;
+        let clips = canvas.clips;
+        let payloads = canvas.payloads;
+
+        // 批量上传新光栅化的字形到 GPU AtlasSet。
+        self.upload_pending_glyphs();
+        self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
+        self.ctx.dirty = false;
+
+        let Some(gpu_res) = self.gpu.as_mut() else {
+            return Flow::Continue;
+        };
+        let (Some(renderer), Some(swapchain)) =
+            (gpu_res.renderer.as_mut(), gpu_res.swapchain.as_mut())
+        else {
+            return Flow::Continue;
+        };
+
+        let (width, height) = swapchain.extent();
+        if width == 0 || height == 0 {
+            return Flow::Continue;
+        }
+
+        if let Err(err) = renderer.wait_for_previous_frame() {
+            eprintln!("warning: wait_for_previous_frame failed: {err}");
+            return Flow::Continue;
+        }
+
+        let image = match swapchain.acquire_outcome(ACQUIRE_TIMEOUT_NS) {
+            Ok(AcquireOutcome::Ready { image, suboptimal }) => {
+                if suboptimal {
+                    self.swapchain_dirty = true;
+                }
+                image
+            }
+            Ok(AcquireOutcome::OutOfDate) => {
+                self.swapchain_dirty = true;
+                state.resize.mark_out_of_date(Extent::new(width, height));
+                return Flow::Continue;
+            }
+            Err(err) => {
+                eprintln!("warning: acquire_outcome failed: {err}");
+                return Flow::Continue;
+            }
+        };
+
+        let upload = SceneUpload {
+            primitives: &primitives,
+            transforms: &transforms,
+            clips: &clips,
+            payloads: &payloads,
+            generation: self.scene_generation,
+            camera: Camera::ui((width as f32, height as f32), scale),
+            key_prefix: (PassLayer::Ui as u64) << 56,
+            dirty_ranges: &[],
+            aux_changed: true,
+            backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
+        };
+
+        if let Err(err) = renderer.render_into_swapchain(&upload, &image, width, height) {
+            eprintln!("warning: render_into_swapchain failed: {err}");
+            return Flow::Continue;
+        }
+
+        match swapchain.present_outcome(&renderer.gpu, image.index, image.render_finished) {
+            Ok(PresentOutcome::Optimal) => {}
+            Ok(PresentOutcome::Recreate) => {
+                self.swapchain_dirty = true;
+                state.resize.mark_out_of_date(Extent::new(width, height));
+            }
+            Err(err) => {
+                eprintln!("warning: present_outcome failed: {err}");
+            }
+        }
+
+        // 零白屏首帧保护：首帧提交完成后再显示窗口。
+        if !self.first_frame_presented {
+            self.first_frame_presented = true;
+            window.set_visible(true);
+        }
+
+        state.pacer.on_present(Instant::now());
+
+        if matches!(self.splash.phase(), SplashPhase::FadingOut)
+            || (matches!(self.splash.phase(), SplashPhase::Showing)
+                && self.splash.config().show_progress_ring)
+        {
+            self.ctx.dirty = true;
+            state.pacer.request_immediate(Instant::now());
+            window.request_redraw();
+        }
+        Flow::Continue
+    }
+}
+
+/// 启动并运行桌面应用事件循环直至窗口关闭。
+///
+/// # Errors
+/// 窗口创建失败或 Vulkan 渲染后端初始化失败时返回人类可读错误说明。
+pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
+    let resolved_icon = config.icon.unwrap_or_else(AppIcon::framework_default);
+    let resolved_theme = config
+        .theme_preference
+        .resolve(system_prefers_dark_mode(), config.initial_theme);
+    let wants_backdrop = config.backdrop.to_window_backdrop();
+
+    let win_cfg = WindowConfig {
+        title: config.title,
+        width: config.width,
+        height: config.height,
+        resizable: true,
+        decorations: !config.custom_title_bar,
+        min_width: config.min_width,
+        min_height: config.min_height,
+        // 零白屏首帧保护：初始隐藏窗口，待 DWM 属性设置与首帧呈现完成后自动显示。
+        visible: false,
+        surface_alpha: if wants_backdrop.is_some() {
+            SurfaceAlpha::PreMultiplied
+        } else {
+            SurfaceAlpha::Opaque
+        },
+        backdrop: wants_backdrop,
+        window_icon: Some(resolved_icon.to_window_icon()),
+        ..Default::default()
+    };
+
+    let window =
+        PlatformWindow::new(&win_cfg).map_err(|err| format!("failed to open window: {err}"))?;
+
+    let title_bar_height = if config.custom_title_bar {
+        DEFAULT_TITLE_BAR_HEIGHT
+    } else {
+        0.0
+    };
+    let wake = WakeHandle::new();
+    let startup_handle = StartupHandle::new(wake.clone());
+    let init_error = Arc::new(Mutex::new(None));
+    let host = RunnerHost {
+        app,
+        ctx: AppContext {
+            viewport: Rect::new(0.0, 0.0, config.width as f32, config.height as f32),
+            cursor: Vec2::ZERO,
+            scale: 1.0,
+            theme: resolved_theme,
+            title_bar_height,
+            backdrop_active: false,
+            window_focused: true,
+            dirty: true,
+            theme_dirty: true,
+            wake,
+        },
+        custom_title_bar: config.custom_title_bar,
+        show_title_bar_icon: config.show_title_bar_icon,
+        backdrop_preference: config.backdrop,
+        theme_preference: config.theme_preference,
+        app_icon: resolved_icon,
+        title_icon_slot: None,
+        splash_icon_slot: None,
+        splash: SplashController::with_system_motion(config.splash, Instant::now()),
+        startup_handle,
+        first_frame_presented: false,
+        splash_timer_spawned: false,
+        hovered_caption: None,
+        pressed_caption: None,
+        frame_metrics: Arc::new(FrameHitMetrics::new()),
+        theme_set: ThemeSet::default_set(),
+        text: TextSystem::new(),
+        gpu: None,
+        init_error: Arc::clone(&init_error),
+        scene_generation: 0,
+        swapchain_dirty: false,
+        last_title_press: None,
+    };
+
+    window
+        .run(host)
+        .map_err(|err| format!("event loop exited with error: {err}"))?;
+
+    if let Ok(mut guard) = init_error.lock() {
+        if let Some(msg) = guard.take() {
+            return Err(msg);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_bar_regions_use_flush_46x32_buttons_and_preserve_min_drag() {
+        let regions = TitleBarRegions::compute(1000.0, DEFAULT_TITLE_BAR_HEIGHT);
+        assert_eq!(regions.bar.size.y, 32.0);
+        assert_eq!(regions.close_btn, Rect::new(954.0, 0.0, 46.0, 32.0));
+        assert_eq!(regions.max_btn, Rect::new(908.0, 0.0, 46.0, 32.0));
+        assert_eq!(regions.min_btn, Rect::new(862.0, 0.0, 46.0, 32.0));
+        assert_eq!(regions.drag.size.x, 862.0);
+        assert!(regions.icon.is_some());
+
+        assert_eq!(
+            hit_test_title_bar(regions, 980.0, 16.0),
+            Some(TitleBarHit::Close)
+        );
+        assert_eq!(
+            hit_test_title_bar(regions, 930.0, 16.0),
+            Some(TitleBarHit::ToggleMaximize)
+        );
+        assert_eq!(
+            hit_test_title_bar(regions, 880.0, 16.0),
+            Some(TitleBarHit::Minimize)
+        );
+        assert_eq!(
+            hit_test_title_bar(regions, 200.0, 16.0),
+            Some(TitleBarHit::Drag)
+        );
+        assert_eq!(hit_test_title_bar(regions, 200.0, 80.0), None);
+
+        // 极窄窗口仍保证拖拽区至少保留 48px。
+        let narrow = TitleBarRegions::compute(160.0, DEFAULT_TITLE_BAR_HEIGHT);
+        assert!(narrow.drag.size.x >= TITLE_BAR_MIN_DRAG_WIDTH);
+    }
+
+    #[test]
+    fn app_config_defaults_enable_mica_system_theme_and_splash() {
+        let cfg = AppConfig::default();
+        assert!(cfg.custom_title_bar);
+        assert!(cfg.show_title_bar_icon);
+        assert_eq!(cfg.backdrop, BackdropPreference::Mica);
+        assert_eq!(cfg.theme_preference, ThemePreference::System);
+        assert!(cfg.splash.enabled);
+        assert!(cfg.icon.is_none());
+    }
+
+    #[test]
+    fn theme_preference_resolves_system_and_explicit_modes() {
+        assert_eq!(
+            ThemePreference::System.resolve(Some(true), ThemeKind::Light),
+            ThemeKind::Dark
+        );
+        assert_eq!(
+            ThemePreference::System.resolve(Some(false), ThemeKind::Dark),
+            ThemeKind::Light
+        );
+        assert_eq!(
+            ThemePreference::System.resolve(None, ThemeKind::Dark),
+            ThemeKind::Dark
+        );
+        assert_eq!(
+            ThemePreference::Light.resolve(Some(true), ThemeKind::Dark),
+            ThemeKind::Light
+        );
+    }
+}

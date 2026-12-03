@@ -559,7 +559,7 @@ fn focus_ring_page(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 嵌入式性能监测面板（复用 `PerformanceMonitor` 独立组件，ADR-0070）或滚动帧图表。
+/// 嵌入式性能监测面板（复用 `PerformanceMonitor` 独立组件，ADR-0071）或滚动帧图表。
 pub fn telemetry(ctx: &mut DemoCtx<'_, '_>, graph: bool) {
     if graph {
         frame_graph(ctx);

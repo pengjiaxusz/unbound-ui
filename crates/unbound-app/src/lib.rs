@@ -2019,7 +2019,7 @@ impl AppContext {
             unbound_anim::MotionPolicy::new(self.motion_policy.reduced_motion, speed_scale);
     }
 
-    /// 返回最近一帧汇总的只读性能快照（ADR-0070）。
+    /// 返回最近一帧汇总的只读性能快照（ADR-0071）。
     #[must_use]
     pub fn performance_snapshot(&self) -> &PerformanceSnapshot {
         &self.performance_snapshot
@@ -5340,7 +5340,7 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式独立性能监测器快捷方式（ADR-0070）。
+    /// 声明式独立性能监测器快捷方式（ADR-0071）。
     pub fn performance_monitor(
         &mut self,
         key: u64,
@@ -8956,7 +8956,7 @@ impl<A: Application> AppRuntime<A> {
         enabled
     }
 
-    /// 只读访问运行时性能采集器（ADR-0070）。
+    /// 只读访问运行时性能采集器（ADR-0071）。
     #[must_use]
     pub const fn performance(&self) -> &PerformanceCollector {
         &self.performance

@@ -765,7 +765,7 @@ pub struct GalleryState {
     /// 自定义 FPS 上限的共享编辑状态。
     pub fps_input: TextEditor,
     pub show_hud: bool,
-    /// 统一运行时性能采集器（ADR-0070），供浮层 HUD 与 Telemetry 专页共享真实快照。
+    /// 统一运行时性能采集器（ADR-0071），供浮层 HUD 与 Telemetry 专页共享真实快照。
     pub perf: unbound_app::PerformanceCollector,
     pub content_scroll: f32,
     pub knobs: HashMap<u32, f32>,

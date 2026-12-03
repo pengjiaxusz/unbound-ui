@@ -150,7 +150,7 @@ impl TimestampSlotTracker {
     }
 }
 
-/// 按 `frames_in_flight` 槽位隔离的按需非阻塞 GPU 时间戳查询环（ADR-0070）。
+/// 按 `frames_in_flight` 槽位隔离的按需非阻塞 GPU 时间戳查询环（ADR-0071）。
 #[derive(Debug)]
 pub struct TimestampRing {
     pool: vk::QueryPool,

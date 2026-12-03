@@ -1,0 +1,44 @@
+//! `unbound-ui` 外部桌面应用统一入口（Facade）。
+//!
+//! 对外隐藏内部 20 余个底层 crate 的复杂组装细节，提供：
+//! - [`run_app`] + [`UnboundApp`]：默认自带正式无边框自绘标题栏（`TitleBarChrome` + 46×32
+//!   贴边三键）、Win11 Mica 云母后景、跟随系统深浅色主题、单窗口同宿启动画面、Vulkan 交换链、
+//!   `AtlasSet` 字形图集、`FramePacer` 静止零渲染节流与跨线程 [`WakeHandle`]；
+//! - [`AppIcon`]：统一多分辨率应用图标管线（同步任务栏、标题栏 16px 图标与启动画面大图标）；
+//! - [`NavigationShell`]：开箱即用的 Win11 透明云母导航轨 + 右侧圆角内容区高层壳层；
+//! - [`UiCanvas`] + [`TextSystem`]：开箱即用的圆角矩形、图像、文本塑形与 `unbound-widgets` 渲染；
+//! - [`unbound_headless`] / [`unbound_theme`] / [`unbound_widgets`] 重导出。
+
+pub mod app;
+pub mod canvas;
+pub mod icon;
+pub mod navigation;
+pub mod splash;
+pub mod text;
+
+pub use app::{
+    hit_test_title_bar, run_app, AppConfig, AppContext, BackdropPreference, ThemePreference,
+    TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle, DEFAULT_TITLE_BAR_HEIGHT,
+};
+pub use canvas::UiCanvas;
+pub use icon::AppIcon;
+pub use navigation::{
+    NavigationShell, NavigationViewBackButtonVisible, NavigationViewDesc,
+    NavigationViewDisplayMode, NavigationViewEvent, NavigationViewIcon, NavigationViewItem,
+    NavigationViewItemHeader, NavigationViewItemSeparator, NavigationViewLayout,
+    NavigationViewMenuItem, NavigationViewPaneDisplayMode, NavigationViewState,
+    NAVIGATION_VIEW_SETTINGS_ID,
+};
+pub use splash::{
+    SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, SplashTickResult,
+    StartupHandle,
+};
+pub use text::TextSystem;
+
+pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
+pub use unbound_math::{Rect, Vec2};
+pub use unbound_platform::{WindowIcon, WindowIconFrame};
+pub use unbound_theme::{Palette, ThemeKind, ThemeLut, ThemeSet, Token};
+pub use unbound_widgets::title_bar::{TitleBarChrome, WindowCaptionButton, WindowCaptionKind};
+pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
+pub use unbound_widgets::{ControlState, PointerPhase, WidgetOutput};

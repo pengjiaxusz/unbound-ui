@@ -710,6 +710,7 @@ mod win32 {
                     DefSubclassProc(hwnd, msg, wparam, lparam)
                 }
                 WM_NCDESTROY => {
+                    destroy_owned_window_icons(hwnd.0 as isize);
                     unregister_subclass_metrics(hwnd.0 as isize);
                     let _ =
                         RemoveWindowSubclass(hwnd, Some(custom_frame_subclass_proc), SUBCLASS_ID);
@@ -898,6 +899,211 @@ mod win32 {
             );
         }
     }
+
+    /// 进程内窗口已分配的原生 `HICON` 注册表（小图标、大图标），用于在替换或销毁时释放 GDI 资源。
+    fn owned_window_icons_registry() -> &'static Mutex<HashMap<isize, (isize, isize)>> {
+        static REGISTRY: OnceLock<Mutex<HashMap<isize, (isize, isize)>>> = OnceLock::new();
+        REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn destroy_hicon_raw(raw: isize) {
+        use ::windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
+        if raw != 0 {
+            // SAFETY: `raw` 是此前由 `CreateIconIndirect` 创建且由注册表独占持有的 `HICON`。
+            unsafe {
+                let _ = DestroyIcon(HICON(raw as *mut c_void));
+            }
+        }
+    }
+
+    fn destroy_owned_window_icons(hwnd: isize) {
+        let mut map = owned_window_icons_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((small, big)) = map.remove(&hwnd) {
+            destroy_hicon_raw(small);
+            if big != small {
+                destroy_hicon_raw(big);
+            }
+        }
+    }
+
+    fn create_hicon_from_frame(
+        frame: &crate::window::WindowIconFrame,
+    ) -> Option<::windows::Win32::UI::WindowsAndMessaging::HICON> {
+        use ::windows::Win32::Graphics::Gdi::{
+            CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+            DIB_RGB_COLORS, HGDIOBJ,
+        };
+        use ::windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
+
+        if !frame.is_valid() {
+            return None;
+        }
+        let width_i32 = i32::try_from(frame.width).ok()?;
+        let height_i32 = i32::try_from(frame.height).ok()?;
+        let expected_len = (frame.width as usize)
+            .checked_mul(frame.height as usize)?
+            .checked_mul(4)?;
+        if frame.rgba.len() != expected_len {
+            return None;
+        }
+
+        let mut bgra = Vec::with_capacity(expected_len);
+        for px in frame.rgba.chunks_exact(4) {
+            bgra.push(px[2]);
+            bgra.push(px[1]);
+            bgra.push(px[0]);
+            bgra.push(px[3]);
+        }
+
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width_i32,
+                biHeight: -height_i32,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut bits_ptr: *mut c_void = core::ptr::null_mut();
+        // SAFETY: `info` 已初始化为顶向下 32-bit BGRA `BITMAPINFO`，`bits_ptr` 接收 GDI 像素缓冲指针。
+        let hbm_color =
+            unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits_ptr, None, 0) }
+                .ok()?;
+        if hbm_color.is_invalid() || bits_ptr.is_null() {
+            if !hbm_color.is_invalid() {
+                // SAFETY: 释放无效指针对应的临时 GDI 位图。
+                unsafe {
+                    let _ = DeleteObject(HGDIOBJ(hbm_color.0));
+                }
+            }
+            return None;
+        }
+
+        // SAFETY: `CreateDIBSection` 已按 `expected_len` 字节分配连续可写像素缓冲。
+        let dst = unsafe { core::slice::from_raw_parts_mut(bits_ptr.cast::<u8>(), expected_len) };
+        dst.copy_from_slice(&bgra);
+
+        // SAFETY: `width_i32` 与 `height_i32` 为正整数，创建 1bpp 全 0 单色掩码位图。
+        let hbm_mask = unsafe { CreateBitmap(width_i32, height_i32, 1, 1, None) };
+        if hbm_mask.is_invalid() {
+            // SAFETY: 掩码创建失败时立即释放彩色 DIB 位图。
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(hbm_color.0));
+            }
+            return None;
+        }
+
+        let icon_info = ICONINFO {
+            fIcon: BOOL(1),
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: hbm_mask,
+            hbmColor: hbm_color,
+        };
+        // SAFETY: `icon_info` 持有有效临时位图；`CreateIconIndirect` 复制像素后立即销毁临时位图。
+        let hicon = unsafe { CreateIconIndirect(&icon_info) }.ok();
+        // SAFETY: 临时 GDI 位图不再需要，立即释放。
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(hbm_mask.0));
+            let _ = DeleteObject(HGDIOBJ(hbm_color.0));
+        }
+
+        hicon.filter(|icon| !icon.is_invalid())
+    }
+
+    /// 将多分辨率窗口图标写入指定 `HWND` 的大小图标槽位（`WM_SETICON`）。
+    pub fn set_window_icon(hwnd: isize, icon: &crate::window::WindowIcon) -> bool {
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SendMessageW, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON,
+            WM_SETICON,
+        };
+
+        if hwnd == 0 || icon.is_empty() {
+            return false;
+        }
+        // SAFETY: `GetSystemMetrics` 为只读系统指标查询。
+        let small_px = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
+        // SAFETY: `GetSystemMetrics` 为只读系统指标查询。
+        let big_px = unsafe { GetSystemMetrics(SM_CXICON) }.max(32) as u32;
+
+        let small_hicon = icon.best_frame(small_px).and_then(create_hicon_from_frame);
+        let big_hicon = icon.best_frame(big_px).and_then(create_hicon_from_frame);
+
+        if small_hicon.is_none() && big_hicon.is_none() {
+            return false;
+        }
+
+        let hwnd_ptr = hwnd_from_isize(hwnd);
+        let small_raw = small_hicon.map_or(0, |h| h.0 as isize);
+        let big_raw = big_hicon.map_or(0, |h| h.0 as isize);
+
+        if small_raw != 0 {
+            // SAFETY: 向有效窗口句柄发送 `WM_SETICON(ICON_SMALL)` 设置标题栏/任务栏小图标。
+            unsafe {
+                let _ = SendMessageW(
+                    hwnd_ptr,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(small_raw)),
+                );
+            }
+        }
+        if big_raw != 0 {
+            // SAFETY: 向有效窗口句柄发送 `WM_SETICON(ICON_BIG)` 设置任务栏/Alt+Tab 大图标。
+            unsafe {
+                let _ = SendMessageW(
+                    hwnd_ptr,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(big_raw)),
+                );
+            }
+        }
+
+        let prev = {
+            let mut map = owned_window_icons_registry()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.insert(hwnd, (small_raw, big_raw))
+        };
+        if let Some((old_small, old_big)) = prev {
+            destroy_hicon_raw(old_small);
+            if old_big != old_small {
+                destroy_hicon_raw(old_big);
+            }
+        }
+        true
+    }
+
+    /// 读取 Windows 注册表 `AppsUseLightTheme` 判断当前系统是否偏好深色模式。
+    pub fn system_prefers_dark_mode() -> Option<bool> {
+        use ::windows::core::w;
+        use ::windows::Win32::System::Registry::{
+            RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
+        };
+
+        let mut data: u32 = 1;
+        let mut size = core::mem::size_of::<u32>() as u32;
+        // SAFETY: 读取当前用户个性化注册表键值到栈上 `u32`。
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+                w!("AppsUseLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&raw mut data).cast::<c_void>()),
+                Some(&raw mut size),
+            )
+        };
+        status.is_ok().then_some(data == 0)
+    }
 }
 
 /// 在给定 HWND 上安装自定义边框处理。
@@ -938,6 +1144,34 @@ pub fn set_window_dark_mode(hwnd: isize, dark: bool) {
     #[cfg(not(windows))]
     {
         let _ = (hwnd, dark);
+    }
+}
+
+/// 将跨平台多分辨率 [`crate::window::WindowIcon`] 应用到指定原生窗口（Win32 `WM_SETICON`）。
+///
+/// 在非 Windows 平台或空句柄/空图标下安全返回 `false`，从不 panic。
+pub fn set_window_icon(hwnd: isize, icon: &crate::window::WindowIcon) -> bool {
+    #[cfg(windows)]
+    {
+        win32::set_window_icon(hwnd, icon)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, icon);
+        false
+    }
+}
+
+/// 查询操作系统当前是否偏好深色主题（Windows 读取 `AppsUseLightTheme`；不支持的平台返回 `None`）。
+#[must_use]
+pub fn system_prefers_dark_mode() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        win32::system_prefers_dark_mode()
+    }
+    #[cfg(not(windows))]
+    {
+        None
     }
 }
 
@@ -1091,6 +1325,14 @@ mod tests {
             WindowBackdropMaterial::None.dwm_backdrop_type_raw()
         );
         assert!(!set_window_backdrop(0, WindowBackdropMaterial::Mica));
+    }
+
+    #[test]
+    fn set_window_icon_rejects_null_hwnd_and_empty_icon() {
+        let empty = crate::window::WindowIcon::default();
+        assert!(!set_window_icon(0, &empty));
+        let icon = crate::window::WindowIcon::from_rgba(2, 2, vec![255; 16]).expect("valid icon");
+        assert!(!set_window_icon(0, &icon));
     }
 
     #[test]

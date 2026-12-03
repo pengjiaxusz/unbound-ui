@@ -1405,7 +1405,7 @@ pub struct Renderer {
     lut_generation: u64,
     /// 各在飞帧槽位已刷入的 LUT 代次，用于跳过静态帧的重复刷写。
     lut_slot_generations: Vec<u64>,
-    /// 启用按需计时时的多槽位 GPU 时间戳查询环（ADR-0070）。
+    /// 启用按需计时时的多槽位 GPU 时间戳查询环（ADR-0071）。
     timing: Option<crate::timing::TimestampRing>,
     /// 当前正在录制的在飞帧槽位下标。
     current_frame_slot: usize,
@@ -4799,7 +4799,7 @@ impl Renderer {
         result
     }
 
-    /// 按需启停实时非阻塞 GPU 时间戳采集（ADR-0070）。
+    /// 按需启停实时非阻塞 GPU 时间戳采集（ADR-0071）。
     ///
     /// 返回当前实际是否处于激活状态；当设备不支持时间戳（`timestamp_period <= 0`）时
     /// 优雅降级并返回 `Ok(false)`。

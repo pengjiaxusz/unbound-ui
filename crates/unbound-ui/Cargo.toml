@@ -1,0 +1,22 @@
+[package]
+name = "unbound-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Unified high-level desktop application facade for Unbound UI"
+
+[dependencies]
+png.workspace = true
+raw-window-handle.workspace = true
+unbound-gpu.workspace = true
+unbound-headless.workspace = true
+unbound-math.workspace = true
+unbound-platform.workspace = true
+unbound-text = { workspace = true, features = ["backend-swash"] }
+unbound-theme.workspace = true
+unbound-widgets.workspace = true
+
+[lints]
+workspace = true

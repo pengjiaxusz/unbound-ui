@@ -1,4 +1,4 @@
-//! 独立实时性能监测器组件（`PerformanceMonitor`，ADR-0070）。
+//! 独立实时性能监测器组件（`PerformanceMonitor`，ADR-0071）。
 //!
 //! 面向所有下游应用与 Showcase 提供统一的只读性能快照（[`PerformanceSnapshot`]）与
 //! 多形态可视化组件（[`PerformanceMonitorDesc`] / [`PerformanceMonitorState`]）：

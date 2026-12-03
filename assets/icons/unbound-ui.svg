@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="24" y1="20" x2="232" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="52%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="backPane" x1="56" y1="54" x2="178" y2="176" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#E0E7FF" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="frontPane" x1="80" y1="78" x2="206" y2="204" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#E0F2FE" stop-opacity="0.88"/>
+    </linearGradient>
+    <linearGradient id="accentPill" x1="100" y1="100" x2="162" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#bg)"/>
+  <rect x="17" y="17" width="222" height="222" rx="51" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="2"/>
+  <rect x="52" y="52" width="120" height="114" rx="24" fill="url(#backPane)" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="3"/>
+  <rect x="82" y="82" width="124" height="122" rx="26" fill="url(#frontPane)" stroke="#FFFFFF" stroke-opacity="0.85" stroke-width="2"/>
+  <rect x="102" y="106" width="56" height="14" rx="7" fill="url(#accentPill)"/>
+  <rect x="102" y="132" width="84" height="12" rx="6" fill="#3B82F6" fill-opacity="0.28"/>
+  <rect x="102" y="154" width="66" height="12" rx="6" fill="#6366F1" fill-opacity="0.24"/>
+  <circle cx="178" cy="113" r="7" fill="#38BDF8"/>
+</svg>

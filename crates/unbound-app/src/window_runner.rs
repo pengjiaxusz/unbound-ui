@@ -3136,7 +3136,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
 
                         // 根背景清屏 alpha 由外观账本统一派生：原生后景要 0 让 DWM 材质
                         // 透出，自绘与纯色路径要 1。它只影响清屏色，不重配交换链。
-                        // 按需同步 GPU 时间戳采集开关：监测关闭时零 GPU query 开销（ADR-0070）。
+                        // 按需同步 GPU 时间戳采集开关：监测关闭时零 GPU query 开销（ADR-0071）。
                         let _ = renderer
                             .set_timing_enabled(self.runtime.is_performance_monitor_active());
                         let clear_alpha = self.appearance.applied_clear_alpha();

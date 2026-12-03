@@ -33,3 +33,10 @@ issue 与 spec 存放在本仓库的 GitHub Issues 中，使用 `gh` CLI 操作�
 ## 状态持久化红线（ADR-0062）
 
 - 新增 `ScrollableArea` 或可恢复 UI 控件状态时，必须显式声明 `ScrollPersistence::Persist(PersistKey)` 或 `ScrollPersistence::Ephemeral`（禁止绕过或隐式忽略），且框架层严禁引入磁盘 I/O；接入细节按需查阅 `docs/persistence-guide.md`。
+
+## 外部桌面应用接入规范（Facade 优先）
+
+- **唯一推荐入口**：外部桌面应用（如子模块调用方）应直接依赖 `crates/unbound-ui`（即 `unbound-ui` crate），实现 `UnboundApp` trait 并调用 `run_app(AppConfig::default(), app)`；**禁止**在应用业务层直接手拼底层 `Gpu` / `Swapchain` / `AtlasSet` / `PlatformWindow` 样板。
+- **默认无边框自绘标题栏**：`AppConfig::default()` 已启用 `custom_title_bar: true`（`decorations: false` + 内置 `TitleBarWidget` 拖拽、双击最大化与三键控制），应用只需绘制 `ctx.content_rect()` 内的内容区。
+- **文本与零卡顿刷新**：文本统一经 `UiCanvas::text` / `UiCanvas::text_elided` 渲染（自动走 `TextSystem` + `AtlasSet` 上传）；后台 I/O 必须在独立线程执行，并通过 `WakeHandle::wake()` 唤醒静止的 `FramePacer`，严禁在绘制或事件回调中阻塞网络/IPC。
+- **极简参考**：直接参照 `crates/unbound-ui/examples/hello_window.rs`（约 50 行即可完整运行）。

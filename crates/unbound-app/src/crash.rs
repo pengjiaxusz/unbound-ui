@@ -362,10 +362,6 @@ fn env_flag_set(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|val| !val.is_empty() && val != "0" && val != "false")
 }
 
-/// 安装 Opt-in 结构化崩溃诊断 panic hook（ADR-0068）。
-///
-/// 仅在宿主应用显式调用时生效；默认状态下框架不会修改进程全局 panic hook。
-
 /// 默认 GPU 恢复熔断连续失败阈值（ADR-0069）。
 pub const DEFAULT_GPU_RECOVERY_MAX_FAILURES: u32 = 3;
 
