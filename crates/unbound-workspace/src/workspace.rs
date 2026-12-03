@@ -320,6 +320,69 @@ impl Workspace {
         Ok(slot_id)
     }
 
+    /// 将指定标签槽位收纳入新建的嵌套工作台槽位中（受 `allow_nested_workbench` 与最大深度约束）。
+    pub fn move_tab_to_nested_workbench(
+        &mut self,
+        group_id: NodeId,
+        slot_id: SlotId,
+        custom_title: Option<String>,
+    ) -> Result<SlotId, WorkspaceError> {
+        if !self.policy.allow_nested_workbench {
+            return Err(WorkspaceError::NestedWorkbenchDisabled);
+        }
+        let parent_depth = self
+            .root
+            .group_nesting_depth(group_id)
+            .ok_or(WorkspaceError::GroupNotFound(group_id))?;
+        let slot_snapshot = self
+            .root
+            .find_group(group_id)
+            .ok_or(WorkspaceError::GroupNotFound(group_id))?
+            .find_slot(slot_id)
+            .ok_or(WorkspaceError::SlotNotFound(slot_id))?;
+        let slot_inner_depth = match &slot_snapshot.kind {
+            TabSlotKind::Page(_) => 0,
+            TabSlotKind::Nested(sub) => 1 + sub.max_nesting_depth(),
+        };
+        let attempted_depth = parent_depth + 1 + slot_inner_depth;
+        if attempted_depth > self.policy.max_nesting_depth {
+            return Err(WorkspaceError::MaxNestingDepthExceeded {
+                max_depth: self.policy.max_nesting_depth,
+                attempted_depth,
+            });
+        }
+
+        let mut tx = self.begin_transaction();
+        let inner_group_id = tx.ids_mut().next_node_id();
+        let nested_slot_id = tx.ids_mut().next_slot_id();
+        let group = tx
+            .draft_root_mut()
+            .find_group_mut(group_id)
+            .ok_or(WorkspaceError::GroupNotFound(group_id))?;
+        let idx = group
+            .slot_index(slot_id)
+            .ok_or(WorkspaceError::SlotNotFound(slot_id))?;
+        let mut inner_slot = group.slots[idx].clone();
+        let was_pinned = inner_slot.pinned;
+        let was_color_group = inner_slot.color_group_id;
+        inner_slot.pinned = false;
+        inner_slot.color_group_id = None;
+
+        let nested_root = LayoutNode::TabGroup(TabGroupNode::new(inner_group_id, vec![inner_slot]));
+        let effective_title = custom_title.or_else(|| Some("Nested Workbench".to_owned()));
+        let mut outer_slot = TabSlot::nested(nested_slot_id, nested_root, effective_title);
+        outer_slot.pinned = was_pinned;
+        outer_slot.color_group_id = was_color_group;
+        group.slots[idx] = outer_slot;
+        if group.active_slot == Some(slot_id) {
+            group.active_slot = Some(nested_slot_id);
+        }
+        tx.set_focused_group(group_id);
+        tx.record_topology_undo(TopologyChangeKind::DockWithinWindow);
+        tx.commit()?;
+        Ok(nested_slot_id)
+    }
+
     /// 切换标签的固定状态（固定时迁至固定区末尾，取消固定时迁至普通区首位）。
     pub fn set_tab_pinned(
         &mut self,

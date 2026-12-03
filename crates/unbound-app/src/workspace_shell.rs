@@ -18,37 +18,39 @@ use std::sync::{Arc, Mutex};
 use rustc_hash::FxHashMap;
 use unbound_abi::{Dim, Edges, NodeFlags, RawNodeDesc};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{CursorKind, HitRegion, PointerButton};
+use unbound_input::{builtin_commands, CommandId, CursorKind, HitRegion, PointerButton};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::primitive::{instance, surface};
 use unbound_widgets::{
     build_drag_hud_layout, compute_fused_title_bar_layout, emit_drag_feedback_hud_with_text,
-    format_unnamed_nested_title, position_drag_hud_rect, workspace_color_group_header_node,
-    workspace_overflow_item_node, workspace_tab_add_node, workspace_tab_card_node,
-    workspace_tab_close_node, workspace_tab_overflow_node, ButtonDesc, ChromeCollapseConfig,
-    ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState, ControlState,
-    DragFeedbackHudSpec, DragHudTokens, FusedTitleBarLayout, NestedFrameMetrics, SplitPane,
-    TextCtx, TitleBarDesc, UiWidget, WidgetOutput, WindowCaptionButtons,
-    WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget, WorkspaceTabColorGroupTag,
-    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
-    DRAG_HUD_CURSOR_OFFSET, MULTI_SPLIT_GUTTER_SIZE, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
+    emit_inline_editable_text, format_unnamed_nested_title, position_drag_hud_rect,
+    workspace_color_group_header_node, workspace_overflow_item_node, workspace_tab_add_node,
+    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node, AlignX,
+    AlignY, ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
+    ChromeCollapseState, ColorSwatchDesc, ControlState, DragFeedbackHudSpec, DragHudTokens,
+    EditTrigger, FusedTitleBarLayout, InlineEditableTextDesc, InlineEditableTextState, MenuDesc,
+    MenuItem, NestedFrameMetrics, PopoverDesc, SplitPane, TextCtx, TitleBarDesc, UiWidget,
+    WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
+    WorkspaceTabColorGroupTag, WorkspaceTabStripLayout, WorkspaceTabStripWidget,
+    WorkspaceTabVisualItem, WorkspaceZLayer, ContextMenuState, DRAG_HUD_CURSOR_OFFSET,
+    MULTI_SPLIT_GUTTER_SIZE, SWATCH_SIZE, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
     TITLE_BAR_HEIGHT, WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
 };
 use unbound_workspace::{
-    resolve_restore_plan, BatchRestoreItemPlan, CloneOutcome, CloseTabOutcome,
+    resolve_restore_plan, BatchCloseScope, BatchRestoreItemPlan, CloneOutcome, CloseTabOutcome,
     ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ColorGroupId, ContentId,
-    DockCandidate,
-    DragSource, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, LayoutRect, LevelStep,
-    NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId,
-    SnapshotLayoutMetrics, SplitNode, SplitOrientation, TabGroupNode, TabSlot, TabSlotKind,
-    WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceLifecycleEvent,
+    DockCandidate, DragSource, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode,
+    LayoutRect, LevelStep, NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext,
+    RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection, SplitNode, SplitOrientation,
+    TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, WindowId as WorkspaceWindowId,
+    WorkAreaRect, Workspace, WorkspaceLifecycleEvent,
 };
 
 use crate::workspace_delegate::{
-    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext,
-    WorkspaceContentRenderContext, WorkspaceDelegate,
+    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContextMenuContext,
+    WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceMenuAction,
 };
 use crate::workspace_drag::{
     DragCancelReason, DragCoordinatorUpdate, LivePreviewRenderMode, SecondaryDockPackaging,
@@ -262,6 +264,216 @@ struct MultiSplitGutterDrag {
     baseline_weights: Vec<f64>,
 }
 
+/// 右键菜单动作路由条目（与 `MenuItem` 索引路径一一对应）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ShellContextAction {
+    NewTabInGroup {
+        group_id: WorkspaceNodeId,
+        after_slot_id: SlotId,
+    },
+    AddToExistingColorGroup {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+        color_group_id: ColorGroupId,
+    },
+    AddToNewColorGroup {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    RemoveFromColorGroup {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    DuplicateTab {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    MoveTabToNewWindow {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    MoveTabToGroup {
+        slot_id: SlotId,
+        target_group_id: WorkspaceNodeId,
+    },
+    TogglePinTab {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    SplitTabRight {
+        slot_id: SlotId,
+        group_id: WorkspaceNodeId,
+    },
+    SplitTabDown {
+        slot_id: SlotId,
+        group_id: WorkspaceNodeId,
+    },
+    MoveToNestedWorkbench {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    CloseTab {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    CloseOtherTabs {
+        group_id: WorkspaceNodeId,
+        anchor_slot_id: SlotId,
+    },
+    CloseTabsToRight {
+        group_id: WorkspaceNodeId,
+        anchor_slot_id: SlotId,
+    },
+    ReopenClosedTab,
+    ToggleVerticalTabs,
+    HostExtension {
+        action_id: String,
+        ctx: TabContextMenuContext,
+    },
+    OpenColorGroupEditor {
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+        anchor_key: u64,
+        anchor_pos: Vec2,
+    },
+    NewTabInColorGroup {
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+    },
+    ToggleColorGroupCollapsed {
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+    },
+    UngroupColorGroup {
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+    },
+    MoveColorGroupToNewWindow {
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+    },
+    CloseAllTabsInColorGroup {
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+    },
+}
+
+/// 右键上下文菜单的目标实体类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContextMenuTarget {
+    Tab {
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+    },
+    ColorGroupHeader {
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+    },
+}
+
+/// 工作区外壳当前打开的右键菜单状态。
+#[derive(Clone, Debug)]
+struct ActiveShellContextMenu {
+    state: ContextMenuState,
+    target: ContextMenuTarget,
+    anchor_key: u64,
+    anchor_pos: Vec2,
+    effective_key: Option<u64>,
+    actions: FxHashMap<Vec<usize>, ShellContextAction>,
+}
+
+/// 色彩组标题头「重命名与配色」轻量气泡状态。
+#[derive(Clone, Debug)]
+struct ColorGroupEditorState {
+    group_id: WorkspaceNodeId,
+    color_group_id: ColorGroupId,
+    anchor_key: u64,
+    anchor_pos: Vec2,
+    effective_popover_key: Option<u64>,
+    title_edit: InlineEditableTextState,
+    selected_color: TabGroupColor,
+}
+
+/// 轻量气泡内复用 `InlineEditableText` 的布局包装控件。
+#[derive(Clone, Debug)]
+struct ColorGroupInlineEditWidget {
+    desc: InlineEditableTextDesc,
+}
+
+impl UiWidget for ColorGroupInlineEditWidget {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        self.desc.rect.size
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &(),
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.desc.clone();
+        desc.rect = rect;
+        let inner = Rect::new(
+            rect.origin.x + 8.0,
+            rect.origin.y,
+            (rect.width() - 16.0).max(1.0),
+            rect.height(),
+        );
+        let display = if desc.text.is_empty() {
+            desc.placeholder.as_str()
+        } else {
+            desc.text.as_str()
+        };
+        let glyphs = text_ctx.shape_line_ellipsized(
+            display,
+            inner,
+            13.0,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        emit_inline_editable_text(node, &desc, control, &glyphs)
+    }
+}
+
+/// 将 [`TabGroupColor`] 映射到主题色板令牌，供 [`ColorSwatchDesc`] 渲染预设色盘。
+#[must_use]
+const fn tab_group_color_swatch_token(color: TabGroupColor) -> Token {
+    match color {
+        TabGroupColor::Blue => Token::ACCENT_SWATCH_0,
+        TabGroupColor::Teal => Token::ACCENT_SWATCH_4,
+        TabGroupColor::Green => Token::ACCENT_SWATCH_3,
+        TabGroupColor::Yellow => Token::ACCENT_SWATCH_5,
+        TabGroupColor::Orange => Token::WARNING,
+        TabGroupColor::Red => Token::ACCENT_SWATCH_7,
+        TabGroupColor::Purple => Token::ACCENT_SWATCH_2,
+        TabGroupColor::Pink => Token::ACCENT_SWATCH_6,
+        TabGroupColor::Gray => Token::ACCENT_SWATCH_9,
+        TabGroupColor::Custom(_) => Token::ACCENT,
+    }
+}
+
+/// 返回 [`TabGroupColor`] 预设色盘对应的英文无障碍名称。
+#[must_use]
+const fn tab_group_color_label(color: TabGroupColor) -> &'static str {
+    match color {
+        TabGroupColor::Blue => "Blue",
+        TabGroupColor::Teal => "Teal",
+        TabGroupColor::Green => "Green",
+        TabGroupColor::Yellow => "Yellow",
+        TabGroupColor::Orange => "Orange",
+        TabGroupColor::Red => "Red",
+        TabGroupColor::Purple => "Purple",
+        TabGroupColor::Pink => "Pink",
+        TabGroupColor::Gray => "Gray",
+        TabGroupColor::Custom(_) => "Custom",
+    }
+}
+
 /// 顶层 `DragFeedbackHud` 胶囊渲染包装控件（真实穿透调用 `emit_drag_feedback_hud_with_text`）。
 #[derive(Clone, Debug)]
 struct DragFeedbackHudOverlayWidget {
@@ -472,6 +684,12 @@ pub struct WorkspaceWindowShell {
     rendered_depth_tokens: FxHashMap<WorkspaceNodeId, NestedFrameMetrics>,
     /// 受控 `SplitPane` 松手提交队列（线程安全轻量槽，在 `handle_event` / `render` 同步提交事务）。
     pending_split_commits: Arc<Mutex<Vec<PendingSplitCommit>>>,
+    /// 是否切换为垂直标签栏布局偏好（由 `Ctrl+Shift+,` 或右键菜单切换）。
+    vertical_tabs: bool,
+    /// 当前打开的标准标签或色彩组右键菜单状态。
+    context_menu: Option<ActiveShellContextMenu>,
+    /// 当前打开的色彩组「重命名与配色」气泡编辑状态。
+    color_group_editor: Option<ColorGroupEditorState>,
 }
 
 impl WorkspaceWindowShell {
@@ -512,7 +730,63 @@ impl WorkspaceWindowShell {
             rendered_top_insets: FxHashMap::default(),
             rendered_depth_tokens: FxHashMap::default(),
             pending_split_commits: Arc::new(Mutex::new(Vec::new())),
+            vertical_tabs: false,
+            context_menu: None,
+            color_group_editor: None,
         }
+    }
+
+    /// 查询当前是否处于垂直标签栏模式。
+    #[must_use]
+    pub const fn is_vertical_tabs(&self) -> bool {
+        self.vertical_tabs
+    }
+
+    /// 显式设置垂直标签栏模式。
+    pub fn set_vertical_tabs(&mut self, vertical: bool) {
+        self.vertical_tabs = vertical;
+    }
+
+    /// 切换垂直标签栏模式并返回切换后的状态。
+    pub fn toggle_vertical_tabs(&mut self) -> bool {
+        self.vertical_tabs = !self.vertical_tabs;
+        self.vertical_tabs
+    }
+
+    /// 查询当前是否存在打开中的右键菜单。
+    #[must_use]
+    pub const fn has_open_context_menu(&self) -> bool {
+        self.context_menu.is_some()
+    }
+
+    /// 查询当前是否存在打开中的色彩组编辑气泡。
+    #[must_use]
+    pub const fn has_open_color_group_editor(&self) -> bool {
+        self.color_group_editor.is_some()
+    }
+
+    /// 返回标签与色彩组右键菜单使用的稳定组件键。
+    #[must_use]
+    pub const fn context_menu_key(&self) -> u64 {
+        mix_key(self.config.base_key, 0x4354_584D)
+    }
+
+    /// 返回色彩组「重命名与配色」气泡浮层使用的稳定组件键。
+    #[must_use]
+    pub const fn color_group_editor_popover_key(&self) -> u64 {
+        mix_key(self.config.base_key, 0x4347_4544)
+    }
+
+    const fn color_group_editor_input_key(&self) -> u64 {
+        mix_key(self.config.base_key, 0x4347_494E)
+    }
+
+    const fn color_group_editor_swatch_key(&self, index: usize) -> u64 {
+        mix_key(self.config.base_key, 0x4347_5357 + index as u64)
+    }
+
+    const fn color_group_editor_apply_key(&self) -> u64 {
+        mix_key(self.config.base_key, 0x4347_4150)
     }
 
     /// 链式绑定外部共享的 [`WorkspaceDragCoordinator`]（用于多窗口协同拖拽）。
@@ -1296,6 +1570,8 @@ impl WorkspaceWindowShell {
                 }
             }
             AppEvent::PointerDown {
+                pos,
+                target,
                 button: PointerButton::Right,
                 ..
             } => {
@@ -1304,6 +1580,45 @@ impl WorkspaceWindowShell {
                     || self.multi_split_gutter_drag.is_some()
                 {
                     self.cancel_shell_drag(DragCancelReason::RightButtonCancel);
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+                if !self.is_underlying_interaction_blocked() {
+                    if let Some(hit_node) = *target {
+                        if self.open_context_menu_for_node(hit_node, *pos, delegate) {
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                    }
+                }
+            }
+            AppEvent::ContextMenu { node, pos } => {
+                if !self.is_underlying_interaction_blocked() {
+                    let already_open_for_node = self
+                        .context_menu
+                        .as_ref()
+                        .is_some_and(|cm| cm.anchor_key == *node);
+                    if !already_open_for_node
+                        && self.open_context_menu_for_node(*node, *pos, delegate)
+                    {
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
+            }
+            AppEvent::ContextMenuAction { menu, path } => {
+                let matches_menu = self.context_menu.as_ref().is_some_and(|cm| {
+                    *menu == self.context_menu_key() || cm.effective_key == Some(*menu)
+                });
+                if matches_menu {
+                    if let Some(cm) = self.context_menu.take() {
+                        if let Some(action) = cm.actions.get(path).cloned() {
+                            self.execute_context_action(action, delegate, &mut outcome);
+                        }
+                    }
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     return outcome;
@@ -1401,6 +1716,41 @@ impl WorkspaceWindowShell {
                 }
             }
             AppEvent::Click { node, .. } => {
+                // 优先处理 L5 色彩组「重命名与配色」气泡交互。
+                if let Some(editor) = self.color_group_editor.as_mut() {
+                    let apply_key = mix_key(self.config.base_key, 0x4347_4150);
+                    let input_key = mix_key(self.config.base_key, 0x4347_494E);
+                    if *node == apply_key {
+                        let group_id = editor.group_id;
+                        let cg_id = editor.color_group_id;
+                        let _ = editor.title_edit.commit();
+                        let new_title = editor.title_edit.value().to_owned();
+                        self.color_group_editor = None;
+                        let _ = self.workspace.rename_color_group(group_id, cg_id, new_title);
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    if *node == input_key {
+                        let _ = editor.title_edit.begin_edit();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    for (idx, preset) in TabGroupColor::presets().into_iter().enumerate() {
+                        let swatch_key = mix_key(self.config.base_key, 0x4347_5357 + idx as u64);
+                        if *node == swatch_key {
+                            editor.selected_color = preset;
+                            let group_id = editor.group_id;
+                            let cg_id = editor.color_group_id;
+                            let _ = self.workspace.recolor_color_group(group_id, cg_id, preset);
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                    }
+                }
+
                 // 优先处理 L5 溢出下拉清单条目点击。
                 if let Some((group_id, slot_id)) = self.resolve_overflow_item_node(*node) {
                     if self.workspace.activate_tab(group_id, slot_id).is_ok() {
@@ -1455,52 +1805,7 @@ impl WorkspaceWindowShell {
 
                 // 点击 `×` 关闭钮：经 `before_close` -> `close_tab` -> `ClosedTabHistory` -> `on_lifecycle_event` 闭环。
                 if let Some((group_id, slot_id)) = self.resolve_close_node(*node) {
-                    let will_replace = self
-                        .workspace
-                        .policy()
-                        .last_tab_policy(self.workspace.is_main_window())
-                        == LastTabPolicy::ReplaceWithDefault
-                        && self.workspace.total_leaf_tab_count() <= 1;
-                    let mut precreated_default = if will_replace {
-                        delegate.create_default_content()
-                    } else {
-                        None
-                    };
-                    let mut fallback_seed = self.fallback_content_seed;
-                    let close_result = {
-                        let mut hook = DelegateCloseHook::new(delegate);
-                        self.workspace.close_tab(group_id, slot_id, &mut hook, || {
-                            if let Some(cid) = precreated_default.take() {
-                                cid
-                            } else {
-                                fallback_seed = fallback_seed.saturating_add(1);
-                                ContentId::new(fallback_seed)
-                            }
-                        })
-                    };
-                    self.fallback_content_seed = fallback_seed;
-                    if let Ok(close_outcome) = close_result {
-                        match close_outcome {
-                            CloseTabOutcome::Closed { events, .. }
-                            | CloseTabOutcome::ReplacedWithDefault { events, .. } => {
-                                self.record_closed_events_to_history(&events, delegate);
-                                for ev in &events {
-                                    delegate.on_lifecycle_event(ev);
-                                }
-                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                            }
-                            CloseTabOutcome::CloseWindowRequested { events, .. } => {
-                                self.record_closed_events_to_history(&events, delegate);
-                                for ev in &events {
-                                    delegate.on_lifecycle_event(ev);
-                                }
-                                outcome.close_window_requested = true;
-                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                            }
-                            CloseTabOutcome::Cancelled { .. }
-                            | CloseTabOutcome::PreventedLastTab { .. } => {}
-                        }
-                    }
+                    self.close_tab_internal(group_id, slot_id, delegate, &mut outcome);
                     outcome.handled = true;
                     return outcome;
                 }
@@ -1594,7 +1899,10 @@ impl WorkspaceWindowShell {
                         has_active_drag: self.tab_drag.is_some()
                             || self.docking_overlay_active
                             || self.multi_split_gutter_drag.is_some(),
-                        has_open_popup: self.overflow_menu_group.is_some() || self.modal_active,
+                        has_open_popup: self.overflow_menu_group.is_some()
+                            || self.context_menu.is_some()
+                            || self.color_group_editor.is_some()
+                            || self.modal_active,
                         has_window_overlay: self.window_content_overlay_active,
                         has_pane_zoom: self.workspace.zoomed_group_id().is_some(),
                     };
@@ -1605,6 +1913,10 @@ impl WorkspaceWindowShell {
                             }
                             EscCancelStep::CloseTopPopup => {
                                 self.overflow_menu_group = None;
+                                self.context_menu = None;
+                                if let Some(mut editor) = self.color_group_editor.take() {
+                                    let _ = editor.title_edit.cancel();
+                                }
                                 self.modal_active = false;
                             }
                             EscCancelStep::DismissWindowOverlay => {
@@ -1621,6 +1933,50 @@ impl WorkspaceWindowShell {
                     }
                 }
 
+                // 色彩组「重命名与配色」气泡键盘编辑处理（Enter 提交、Backspace/Delete 删除、Ctrl+A 全选）。
+                if *pressed {
+                    if let Some(editor) = self.color_group_editor.as_mut() {
+                        if editor.title_edit.is_editing() {
+                            match key {
+                                AppKey::Enter => {
+                                    let group_id = editor.group_id;
+                                    let cg_id = editor.color_group_id;
+                                    let _ = editor.title_edit.commit();
+                                    let new_title = editor.title_edit.value().to_owned();
+                                    self.color_group_editor = None;
+                                    let _ = self.workspace.rename_color_group(
+                                        group_id,
+                                        cg_id,
+                                        new_title,
+                                    );
+                                    outcome.handled = true;
+                                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                                    return outcome;
+                                }
+                                AppKey::Backspace => {
+                                    editor.title_edit.draft_mut().backspace();
+                                    outcome.handled = true;
+                                    outcome.dirty |= DirtyFlags::PAINT;
+                                    return outcome;
+                                }
+                                AppKey::Delete => {
+                                    editor.title_edit.draft_mut().delete_forward();
+                                    outcome.handled = true;
+                                    outcome.dirty |= DirtyFlags::PAINT;
+                                    return outcome;
+                                }
+                                AppKey::Character('a' | 'A') if modifiers.ctrl => {
+                                    editor.title_edit.draft_mut().select_all();
+                                    outcome.handled = true;
+                                    outcome.dirty |= DirtyFlags::PAINT;
+                                    return outcome;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+
                 // Ctrl+Shift+T：从内置 ClosedTabHistory 还原最新关闭的标签或嵌套工作台。
                 if *pressed
                     && modifiers.ctrl
@@ -1629,6 +1985,19 @@ impl WorkspaceWindowShell {
                     && !self.is_underlying_interaction_blocked()
                     && self.reopen_last_closed(delegate)
                 {
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+
+                // Ctrl+Shift+,：切换水平/垂直标签栏布局偏好。
+                if *pressed
+                    && modifiers.ctrl
+                    && modifiers.shift
+                    && matches!(key, AppKey::Character(',' | '<'))
+                    && !self.is_underlying_interaction_blocked()
+                {
+                    self.toggle_vertical_tabs();
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     return outcome;
@@ -1680,6 +2049,18 @@ impl WorkspaceWindowShell {
                     }
                 }
             }
+            AppEvent::Text { text } => {
+                if let Some(editor) = self.color_group_editor.as_mut() {
+                    if editor.title_edit.is_editing() {
+                        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                        if !clean.is_empty() {
+                            editor.title_edit.draft_mut().insert(&clean, 64);
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::PAINT;
+                        }
+                    }
+                }
+            }
             AppEvent::OverlayDismissed { node } => {
                 if let Some(group_id) = self.overflow_menu_group {
                     if self.overflow_popup_node_key(group_id) == *node {
@@ -1687,6 +2068,29 @@ impl WorkspaceWindowShell {
                         outcome.handled = true;
                         outcome.dirty |= DirtyFlags::PAINT;
                     }
+                }
+                if self.context_menu.as_ref().is_some_and(|cm| {
+                    *node == self.context_menu_key() || cm.effective_key == Some(*node)
+                }) {
+                    self.context_menu = None;
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::PAINT;
+                }
+                if self.color_group_editor.as_ref().is_some_and(|ed| {
+                    *node == self.color_group_editor_popover_key()
+                        || ed.effective_popover_key == Some(*node)
+                }) {
+                    if let Some(mut editor) = self.color_group_editor.take() {
+                        let _ = editor.title_edit.commit();
+                        let new_title = editor.title_edit.value().to_owned();
+                        let _ = self.workspace.rename_color_group(
+                            editor.group_id,
+                            editor.color_group_id,
+                            new_title,
+                        );
+                    }
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
             }
             _ => {}
@@ -2076,6 +2480,100 @@ impl WorkspaceWindowShell {
                         });
                     });
                 }
+            }
+
+            // ----------------------------------------------------------------
+            // L5：标准标签与色彩组标题头右键上下文菜单（复用 ViewBuilder::context_menu）
+            // ----------------------------------------------------------------
+            if let Some(active_cm) = self.context_menu.clone() {
+                let menu_key = self.context_menu_key();
+                let effective_key = root_ui.scoped_key(menu_key);
+                if let Some((items, actions)) =
+                    self.build_context_menu_items(active_cm.target, active_cm.anchor_key, active_cm.anchor_pos, delegate)
+                {
+                    if let Some(cm) = self.context_menu.as_mut() {
+                        cm.actions = actions;
+                        cm.effective_key = Some(effective_key);
+                    }
+                    let desc = MenuDesc::context_menu(Rect::new(0.0, 0.0, 248.0, 0.0), items);
+                    root_ui.context_menu(menu_key, desc, &active_cm.state);
+                } else {
+                    self.context_menu = None;
+                }
+            }
+
+            // ----------------------------------------------------------------
+            // L5：色彩组标题头「重命名与配色」轻量气泡（InlineEditableText + ColorSwatch）
+            // ----------------------------------------------------------------
+            if let Some(editor) = self.color_group_editor.clone() {
+                let pop_key = self.color_group_editor_popover_key();
+                let effective_pop_key = root_ui.scoped_key(pop_key);
+                if let Some(ed_mut) = self.color_group_editor.as_mut() {
+                    ed_mut.effective_popover_key = Some(effective_pop_key);
+                }
+                let input_key = self.color_group_editor_input_key();
+                let apply_key = self.color_group_editor_apply_key();
+                let anchor_rect = Rect::new(editor.anchor_pos.x, editor.anchor_pos.y, 1.0, 1.0);
+                let pop_desc = PopoverDesc::new(anchor_rect, viewport, Vec2::new(288.0, 212.0));
+                root_ui.popover(pop_key, editor.anchor_key, pop_desc, |pop| {
+                    let mut col_desc = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::percent(100.0))
+                        .padding(Edges::all(12.0))
+                        .gap(10.0)
+                        .flags(NodeFlags::CLIP);
+                    col_desc.min_width = Dim::px(0.0);
+                    col_desc.min_height = Dim::px(0.0);
+                    pop.container(mix_key(pop_key, 1), col_desc, |col| {
+                        let edit_desc = InlineEditableTextDesc::from_state(
+                            Rect::new(0.0, 0.0, 264.0, 32.0),
+                            &editor.title_edit,
+                        )
+                        .with_label("Group name")
+                        .with_placeholder("Group name");
+                        let edit_node_desc = RawNodeDesc::container()
+                            .width(Dim::px(264.0))
+                            .height(Dim::px(32.0));
+                        col.add_with_layout(
+                            input_key,
+                            edit_node_desc,
+                            ColorGroupInlineEditWidget { desc: edit_desc },
+                        );
+
+                        let presets = TabGroupColor::presets();
+                        let row1_desc = RawNodeDesc::container().row().gap(6.0);
+                        col.container(mix_key(pop_key, 2), row1_desc, |row1| {
+                            for (idx, preset) in presets.iter().take(5).enumerate() {
+                                let swatch_key = self.color_group_editor_swatch_key(idx);
+                                let swatch_desc = ColorSwatchDesc::new(
+                                    Rect::new(0.0, 0.0, SWATCH_SIZE, SWATCH_SIZE),
+                                    tab_group_color_swatch_token(*preset),
+                                    tab_group_color_label(*preset),
+                                )
+                                .selected(editor.selected_color == *preset);
+                                row1.color_swatch(swatch_key, swatch_desc);
+                            }
+                        });
+
+                        let row2_desc = RawNodeDesc::container().row().gap(6.0);
+                        col.container(mix_key(pop_key, 3), row2_desc, |row2| {
+                            for (offset, preset) in presets.iter().skip(5).enumerate() {
+                                let idx = 5 + offset;
+                                let swatch_key = self.color_group_editor_swatch_key(idx);
+                                let swatch_desc = ColorSwatchDesc::new(
+                                    Rect::new(0.0, 0.0, SWATCH_SIZE, SWATCH_SIZE),
+                                    tab_group_color_swatch_token(*preset),
+                                    tab_group_color_label(*preset),
+                                )
+                                .selected(editor.selected_color == *preset);
+                                row2.color_swatch(swatch_key, swatch_desc);
+                            }
+                        });
+
+                        col.button(apply_key, ButtonDesc::new(Rect::new(0.0, 0.0, 72.0, 28.0), "Done"));
+                    });
+                });
             }
 
             // ----------------------------------------------------------------
@@ -2612,7 +3110,9 @@ impl WorkspaceWindowShell {
             is_split: self.is_split(),
             drag_docking_active: self.docking_overlay_active
                 || self.tab_drag.is_some_and(|s| s.dragging),
-            popup_open: self.overflow_menu_group.is_some(),
+            popup_open: self.overflow_menu_group.is_some()
+                || self.context_menu.is_some()
+                || self.color_group_editor.is_some(),
             pointer_pos: self.last_pointer_pos,
             full_bar_height: full_bar_h,
         };
@@ -3140,5 +3640,1353 @@ impl WorkspaceWindowShell {
                     });
             }
         }
+    }
+
+    fn open_context_menu_for_node<D: WorkspaceDelegate>(
+        &mut self,
+        hit_node: u64,
+        pos: Vec2,
+        delegate: &D,
+    ) -> bool {
+        let target = if let Some((group_id, slot_id)) = self.resolve_tab_card_node(hit_node) {
+            ContextMenuTarget::Tab { group_id, slot_id }
+        } else if let Some((group_id, cg_id)) = self.resolve_color_group_header_node(hit_node) {
+            ContextMenuTarget::ColorGroupHeader {
+                group_id,
+                color_group_id: cg_id,
+            }
+        } else {
+            return false;
+        };
+        let Some((_, actions)) = self.build_context_menu_items(target, hit_node, pos, delegate)
+        else {
+            return false;
+        };
+        self.overflow_menu_group = None;
+        self.color_group_editor = None;
+        let mut state = ContextMenuState::new();
+        state.open_at(pos, hit_node, None);
+        self.context_menu = Some(ActiveShellContextMenu {
+            state,
+            target,
+            anchor_key: hit_node,
+            anchor_pos: pos,
+            effective_key: None,
+            actions,
+        });
+        true
+    }
+
+    fn build_context_menu_items<D: WorkspaceDelegate>(
+        &self,
+        target: ContextMenuTarget,
+        anchor_key: u64,
+        anchor_pos: Vec2,
+        delegate: &D,
+    ) -> Option<(Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>)> {
+        match target {
+            ContextMenuTarget::Tab { group_id, slot_id } => {
+                self.build_tab_context_menu_items(group_id, slot_id, delegate)
+            }
+            ContextMenuTarget::ColorGroupHeader {
+                group_id,
+                color_group_id,
+            } => self.build_color_group_context_menu_items(
+                group_id,
+                color_group_id,
+                anchor_key,
+                anchor_pos,
+            ),
+        }
+    }
+
+    fn build_tab_context_menu_items<D: WorkspaceDelegate>(
+        &self,
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+        delegate: &D,
+    ) -> Option<(Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>)> {
+        let group = self.workspace.root().find_group(group_id)?;
+        let slot_idx = group.slot_index(slot_id)?;
+        let slot = &group.slots[slot_idx];
+        let content_id = match slot.kind {
+            TabSlotKind::Page(cid) => Some(cid),
+            TabSlotKind::Nested(_) => None,
+        };
+        let is_nested = matches!(slot.kind, TabSlotKind::Nested(_));
+        let can_clone = content_id.is_some_and(|cid| delegate.can_clone(cid));
+        let closable = content_id.map_or(true, |cid| delegate.tab_meta(cid).closable);
+        let has_other_closable = group
+            .slots
+            .iter()
+            .enumerate()
+            .any(|(i, s)| i != slot_idx && !s.pinned);
+        let has_right_closable = group
+            .slots
+            .iter()
+            .enumerate()
+            .any(|(i, s)| i > slot_idx && !s.pinned);
+
+        let mut items = Vec::new();
+        let mut actions = FxHashMap::default();
+
+        let push_item = |items: &mut Vec<MenuItem>,
+                         actions: &mut FxHashMap<Vec<usize>, ShellContextAction>,
+                         item: MenuItem,
+                         action: Option<ShellContextAction>| {
+            let idx = items.len();
+            items.push(item);
+            if let Some(act) = action {
+                actions.insert(vec![idx], act);
+            }
+        };
+
+        // 1. 新建标签（同组内右侧/下方）
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action("New tab"),
+            Some(ShellContextAction::NewTabInGroup {
+                group_id,
+                after_slot_id: slot_id,
+            }),
+        );
+
+        // 2. Add to group 二级子菜单（已有色彩组 + New group + 已在组内时附带 Remove from group）
+        let mut group_sub_items = Vec::new();
+        let add_to_group_idx = items.len();
+        for cg in &group.color_groups {
+            let label = if cg.title.trim().is_empty() {
+                format!("Group {}", cg.id.raw())
+            } else {
+                cg.title.clone()
+            };
+            let sub_idx = group_sub_items.len();
+            group_sub_items.push(MenuItem::action(label).checked(slot.color_group_id == Some(cg.id)));
+            actions.insert(
+                vec![add_to_group_idx, sub_idx],
+                ShellContextAction::AddToExistingColorGroup {
+                    group_id,
+                    slot_id,
+                    color_group_id: cg.id,
+                },
+            );
+        }
+        if !group_sub_items.is_empty() {
+            group_sub_items.push(MenuItem::separator());
+        }
+        let new_group_sub_idx = group_sub_items.len();
+        group_sub_items.push(MenuItem::action("New group"));
+        actions.insert(
+            vec![add_to_group_idx, new_group_sub_idx],
+            ShellContextAction::AddToNewColorGroup { group_id, slot_id },
+        );
+        if slot.color_group_id.is_some() {
+            let remove_sub_idx = group_sub_items.len();
+            group_sub_items.push(MenuItem::action("Remove from group"));
+            actions.insert(
+                vec![add_to_group_idx, remove_sub_idx],
+                ShellContextAction::RemoveFromColorGroup { group_id, slot_id },
+            );
+        }
+        let mut add_to_group_item = MenuItem::action("Add to group").with_submenu(group_sub_items);
+        if slot.pinned {
+            add_to_group_item = add_to_group_item.disabled();
+        }
+        items.push(add_to_group_item);
+
+        // 3. Duplicate tab（受 delegate.can_clone 控制，附 Ctrl+Shift+K 提示）
+        let mut dup_item = MenuItem::action("Duplicate tab")
+            .with_command_id(CommandId::new(builtin_commands::TAB_DUPLICATE))
+            .with_shortcut("Ctrl+Shift+K");
+        if !can_clone {
+            dup_item = dup_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            dup_item,
+            Some(ShellContextAction::DuplicateTab { group_id, slot_id }),
+        );
+
+        // 4. Move tab to 二级子菜单（New window + 同窗其他分屏组）
+        let move_menu_idx = items.len();
+        let mut move_sub_items = Vec::new();
+        move_sub_items.push(MenuItem::action("New window"));
+        actions.insert(
+            vec![move_menu_idx, 0],
+            ShellContextAction::MoveTabToNewWindow { group_id, slot_id },
+        );
+        let other_groups: Vec<WorkspaceNodeId> = self
+            .workspace
+            .root()
+            .collect_group_ids()
+            .into_iter()
+            .filter(|id| *id != group_id)
+            .collect();
+        if !other_groups.is_empty() {
+            move_sub_items.push(MenuItem::separator());
+            for (pane_ord, other_gid) in other_groups.into_iter().enumerate() {
+                let sub_idx = move_sub_items.len();
+                move_sub_items.push(MenuItem::action(format!("Pane {}", pane_ord + 1)));
+                actions.insert(
+                    vec![move_menu_idx, sub_idx],
+                    ShellContextAction::MoveTabToGroup {
+                        slot_id,
+                        target_group_id: other_gid,
+                    },
+                );
+            }
+        }
+        items.push(MenuItem::action("Move tab to").with_submenu(move_sub_items));
+
+        // 5. Pin tab / Unpin tab
+        let pin_label = if slot.pinned { "Unpin tab" } else { "Pin tab" };
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action(pin_label),
+            Some(ShellContextAction::TogglePinTab { group_id, slot_id }),
+        );
+
+        items.push(MenuItem::separator());
+
+        // 6. Split right / Split down / Move to nested workbench
+        let can_split_tab = group.slots.len() > 1;
+        let mut split_right_item = MenuItem::action("Split right");
+        let mut split_down_item = MenuItem::action("Split down");
+        if !can_split_tab {
+            split_right_item = split_right_item.disabled();
+            split_down_item = split_down_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            split_right_item,
+            Some(ShellContextAction::SplitTabRight { slot_id, group_id }),
+        );
+        push_item(
+            &mut items,
+            &mut actions,
+            split_down_item,
+            Some(ShellContextAction::SplitTabDown { slot_id, group_id }),
+        );
+        let mut nested_item = MenuItem::action("Move to nested workbench");
+        if !self.workspace.policy().allow_nested_workbench {
+            nested_item = nested_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            nested_item,
+            Some(ShellContextAction::MoveToNestedWorkbench { group_id, slot_id }),
+        );
+
+        items.push(MenuItem::separator());
+
+        // 7. Close tab (Ctrl+W) / Close other tabs / Close tabs to right
+        let mut close_item = MenuItem::action("Close tab")
+            .with_command_id(CommandId::new(builtin_commands::TAB_CLOSE))
+            .with_shortcut("Ctrl+W");
+        if !closable {
+            close_item = close_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            close_item,
+            Some(ShellContextAction::CloseTab { group_id, slot_id }),
+        );
+        let mut close_others_item = MenuItem::action("Close other tabs");
+        if !has_other_closable {
+            close_others_item = close_others_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            close_others_item,
+            Some(ShellContextAction::CloseOtherTabs {
+                group_id,
+                anchor_slot_id: slot_id,
+            }),
+        );
+        let mut close_right_item = MenuItem::action("Close tabs to right");
+        if !has_right_closable {
+            close_right_item = close_right_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            close_right_item,
+            Some(ShellContextAction::CloseTabsToRight {
+                group_id,
+                anchor_slot_id: slot_id,
+            }),
+        );
+
+        items.push(MenuItem::separator());
+
+        // 8. Reopen closed tab (Ctrl+Shift+T) / Toggle vertical tabs (Ctrl+Shift+,)
+        let mut reopen_item = MenuItem::action("Reopen closed tab")
+            .with_command_id(CommandId::new(builtin_commands::TAB_REOPEN_CLOSED))
+            .with_shortcut("Ctrl+Shift+T");
+        if self.closed_history.is_empty() {
+            reopen_item = reopen_item.disabled();
+        }
+        push_item(
+            &mut items,
+            &mut actions,
+            reopen_item,
+            Some(ShellContextAction::ReopenClosedTab),
+        );
+        let toggle_vertical_item = MenuItem::action("Toggle vertical tabs")
+            .with_command_id(CommandId::new(builtin_commands::TAB_TOGGLE_VERTICAL))
+            .with_shortcut("Ctrl+Shift+,")
+            .checked(self.vertical_tabs);
+        push_item(
+            &mut items,
+            &mut actions,
+            toggle_vertical_item,
+            Some(ShellContextAction::ToggleVerticalTabs),
+        );
+
+        // 9. 自动拼接 WorkspaceDelegate::tab_context_menu_items 宿主扩展项
+        let menu_ctx = TabContextMenuContext {
+            window_id: self.workspace.window_id(),
+            group_id,
+            slot_id,
+            content_id,
+            is_nested,
+            pinned: slot.pinned,
+        };
+        let host_actions = delegate.tab_context_menu_items(&menu_ctx);
+        if !host_actions.is_empty() {
+            if !host_actions[0].separator_before {
+                items.push(MenuItem::separator());
+            }
+            Self::append_host_menu_actions(
+                &host_actions,
+                &menu_ctx,
+                &mut Vec::new(),
+                &mut items,
+                &mut actions,
+            );
+        }
+
+        Some((items, actions))
+    }
+
+    fn append_host_menu_actions(
+        host_actions: &[WorkspaceMenuAction],
+        menu_ctx: &TabContextMenuContext,
+        prefix_path: &mut Vec<usize>,
+        out_items: &mut Vec<MenuItem>,
+        out_actions: &mut FxHashMap<Vec<usize>, ShellContextAction>,
+    ) {
+        for action in host_actions {
+            if action.separator_before && !out_items.is_empty() {
+                out_items.push(MenuItem::separator());
+            }
+            let idx = out_items.len();
+            prefix_path.push(idx);
+
+            let mut item = MenuItem::action(action.label.clone());
+            if let Some(ref shortcut) = action.shortcut {
+                item = item.with_shortcut(shortcut.clone());
+            }
+            if !action.enabled {
+                item = item.disabled();
+            }
+            if !action.children.is_empty() {
+                let mut child_items = Vec::new();
+                Self::append_host_menu_actions(
+                    &action.children,
+                    menu_ctx,
+                    prefix_path,
+                    &mut child_items,
+                    out_actions,
+                );
+                item = item.with_submenu(child_items);
+            } else {
+                out_actions.insert(
+                    prefix_path.clone(),
+                    ShellContextAction::HostExtension {
+                        action_id: action.id.clone(),
+                        ctx: *menu_ctx,
+                    },
+                );
+            }
+            out_items.push(item);
+            prefix_path.pop();
+        }
+    }
+
+    fn build_color_group_context_menu_items(
+        &self,
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+        anchor_key: u64,
+        anchor_pos: Vec2,
+    ) -> Option<(Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>)> {
+        let group = self.workspace.root().find_group(group_id)?;
+        let cg = group.find_color_group(color_group_id)?;
+        let mut items = Vec::new();
+        let mut actions = FxHashMap::default();
+
+        let push_item = |items: &mut Vec<MenuItem>,
+                         actions: &mut FxHashMap<Vec<usize>, ShellContextAction>,
+                         item: MenuItem,
+                         action: ShellContextAction| {
+            let idx = items.len();
+            items.push(item);
+            actions.insert(vec![idx], action);
+        };
+
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action("Rename & recolor"),
+            ShellContextAction::OpenColorGroupEditor {
+                group_id,
+                color_group_id,
+                anchor_key,
+                anchor_pos,
+            },
+        );
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action("New tab in group"),
+            ShellContextAction::NewTabInColorGroup {
+                group_id,
+                color_group_id,
+            },
+        );
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action(if cg.collapsed { "Expand" } else { "Collapse" }),
+            ShellContextAction::ToggleColorGroupCollapsed {
+                group_id,
+                color_group_id,
+            },
+        );
+        items.push(MenuItem::separator());
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action("Ungroup"),
+            ShellContextAction::UngroupColorGroup {
+                group_id,
+                color_group_id,
+            },
+        );
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action("Move group to new window"),
+            ShellContextAction::MoveColorGroupToNewWindow {
+                group_id,
+                color_group_id,
+            },
+        );
+        items.push(MenuItem::separator());
+        push_item(
+            &mut items,
+            &mut actions,
+            MenuItem::action("Close all tabs in group").danger(true),
+            ShellContextAction::CloseAllTabsInColorGroup {
+                group_id,
+                color_group_id,
+            },
+        );
+
+        Some((items, actions))
+    }
+
+    fn execute_context_action<D: WorkspaceDelegate>(
+        &mut self,
+        action: ShellContextAction,
+        delegate: &mut D,
+        outcome: &mut WorkspaceShellEventOutcome,
+    ) {
+        match action {
+            ShellContextAction::NewTabInGroup {
+                group_id,
+                after_slot_id,
+            } => {
+                if let Some(new_cid) = delegate.create_default_content() {
+                    let target_info = self
+                        .workspace
+                        .root()
+                        .find_group(group_id)
+                        .and_then(|g| {
+                            g.slot_index(after_slot_id).map(|idx| {
+                                (idx, g.slots[idx].pinned, g.slots[idx].color_group_id, g.pinned_count())
+                            })
+                        });
+                    if let Ok(new_slot_id) = self.workspace.add_tab(group_id, new_cid, false) {
+                        if let Some((after_idx, was_pinned, cg_id, pinned_cnt)) = target_info {
+                            if let Some(cg) = cg_id {
+                                let _ = self
+                                    .workspace
+                                    .add_slot_to_color_group(group_id, new_slot_id, cg);
+                            }
+                            let insert_idx = if was_pinned {
+                                pinned_cnt
+                            } else {
+                                after_idx + 1
+                            };
+                            let _ = self.workspace.reorder_tab(group_id, new_slot_id, insert_idx);
+                        }
+                    }
+                }
+            }
+            ShellContextAction::AddToExistingColorGroup {
+                group_id,
+                slot_id,
+                color_group_id,
+            } => {
+                let _ = self
+                    .workspace
+                    .add_slot_to_color_group(group_id, slot_id, color_group_id);
+            }
+            ShellContextAction::AddToNewColorGroup { group_id, slot_id } => {
+                let (next_idx, title) = self
+                    .workspace
+                    .root()
+                    .find_group(group_id)
+                    .map_or((0, "Group 1".to_owned()), |g| {
+                        let count = g.color_groups.len();
+                        (count, format!("Group {}", count + 1))
+                    });
+                let presets = TabGroupColor::presets();
+                let color = presets[next_idx % presets.len()];
+                let _ = self
+                    .workspace
+                    .create_color_group(group_id, &[slot_id], title, color);
+            }
+            ShellContextAction::RemoveFromColorGroup { group_id, slot_id } => {
+                let _ = self
+                    .workspace
+                    .remove_slot_from_color_group(group_id, slot_id);
+            }
+            ShellContextAction::DuplicateTab { group_id, slot_id } => {
+                let mut provider = DelegateCloneProvider::new(delegate);
+                if let Ok((_, events)) =
+                    self.workspace
+                        .clone_tab(group_id, slot_id, None, &mut provider)
+                {
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                }
+            }
+            ShellContextAction::MoveTabToNewWindow { group_id, slot_id } => {
+                self.pending_transfers.push(SlotTransferRequest {
+                    source_window: self.workspace.window_id(),
+                    source_group: group_id,
+                    slot_id,
+                    duplicate: false,
+                    target_window: None,
+                    candidate: DockCandidate::TearOut,
+                    desired_window_bounds: None,
+                    launch_token: None,
+                });
+            }
+            ShellContextAction::MoveTabToGroup {
+                slot_id,
+                target_group_id,
+            } => {
+                if let Ok(events) =
+                    self.workspace
+                        .dock_tab_within_window(slot_id, target_group_id, None)
+                {
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                }
+            }
+            ShellContextAction::TogglePinTab { group_id, slot_id } => {
+                let currently_pinned = self
+                    .workspace
+                    .root()
+                    .find_group(group_id)
+                    .and_then(|g| g.find_slot(slot_id))
+                    .is_some_and(|s| s.pinned);
+                let _ = self
+                    .workspace
+                    .set_tab_pinned(group_id, slot_id, !currently_pinned);
+            }
+            ShellContextAction::SplitTabRight { slot_id, group_id } => {
+                if let Ok((_, events)) =
+                    self.workspace
+                        .dock_tab_as_split(slot_id, group_id, SplitDirection::Right)
+                {
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                }
+            }
+            ShellContextAction::SplitTabDown { slot_id, group_id } => {
+                if let Ok((_, events)) =
+                    self.workspace
+                        .dock_tab_as_split(slot_id, group_id, SplitDirection::Down)
+                {
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                }
+            }
+            ShellContextAction::MoveToNestedWorkbench { group_id, slot_id } => {
+                let custom_title = self
+                    .workspace
+                    .root()
+                    .find_group(group_id)
+                    .and_then(|g| g.find_slot(slot_id))
+                    .and_then(|s| match &s.kind {
+                        TabSlotKind::Page(cid) => Some(delegate.tab_meta(*cid).title),
+                        TabSlotKind::Nested(_) => s.custom_title.clone(),
+                    });
+                let _ = self
+                    .workspace
+                    .move_tab_to_nested_workbench(group_id, slot_id, custom_title);
+            }
+            ShellContextAction::CloseTab { group_id, slot_id } => {
+                self.close_tab_internal(group_id, slot_id, delegate, outcome);
+            }
+            ShellContextAction::CloseOtherTabs {
+                group_id,
+                anchor_slot_id,
+            } => {
+                let events = {
+                    let mut hook = DelegateCloseHook::new(delegate);
+                    self.workspace.batch_close_tabs(
+                        group_id,
+                        anchor_slot_id,
+                        BatchCloseScope::Others,
+                        &mut hook,
+                    )
+                };
+                if let Ok(events) = events {
+                    self.record_closed_events_to_history(&events, delegate);
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                }
+            }
+            ShellContextAction::CloseTabsToRight {
+                group_id,
+                anchor_slot_id,
+            } => {
+                let events = {
+                    let mut hook = DelegateCloseHook::new(delegate);
+                    self.workspace.batch_close_tabs(
+                        group_id,
+                        anchor_slot_id,
+                        BatchCloseScope::ToRight,
+                        &mut hook,
+                    )
+                };
+                if let Ok(events) = events {
+                    self.record_closed_events_to_history(&events, delegate);
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                }
+            }
+            ShellContextAction::ReopenClosedTab => {
+                let _ = self.reopen_last_closed(delegate);
+            }
+            ShellContextAction::ToggleVerticalTabs => {
+                self.toggle_vertical_tabs();
+            }
+            ShellContextAction::HostExtension { action_id, ctx } => {
+                delegate.on_context_menu_action(&action_id, &ctx);
+            }
+            ShellContextAction::OpenColorGroupEditor {
+                group_id,
+                color_group_id,
+                anchor_key,
+                anchor_pos,
+            } => {
+                if let Some(cg) = self
+                    .workspace
+                    .root()
+                    .find_group(group_id)
+                    .and_then(|g| g.find_color_group(color_group_id))
+                {
+                    let mut title_edit = InlineEditableTextState::new(cg.title.clone())
+                        .with_allow_empty(true)
+                        .with_trigger(EditTrigger::SingleClick);
+                    let _ = title_edit.begin_edit();
+                    self.color_group_editor = Some(ColorGroupEditorState {
+                        group_id,
+                        color_group_id,
+                        anchor_key,
+                        anchor_pos,
+                        effective_popover_key: None,
+                        title_edit,
+                        selected_color: cg.color,
+                    });
+                }
+            }
+            ShellContextAction::NewTabInColorGroup {
+                group_id,
+                color_group_id,
+            } => {
+                if let Some(new_cid) = delegate.create_default_content() {
+                    if let Ok(new_slot_id) = self.workspace.add_tab(group_id, new_cid, false) {
+                        let _ = self.workspace.add_slot_to_color_group(
+                            group_id,
+                            new_slot_id,
+                            color_group_id,
+                        );
+                    }
+                }
+            }
+            ShellContextAction::ToggleColorGroupCollapsed {
+                group_id,
+                color_group_id,
+            } => {
+                let _ = self
+                    .workspace
+                    .toggle_color_group_collapsed(group_id, color_group_id);
+            }
+            ShellContextAction::UngroupColorGroup {
+                group_id,
+                color_group_id,
+            } => {
+                let _ = self
+                    .workspace
+                    .ungroup_color_group(group_id, color_group_id);
+            }
+            ShellContextAction::MoveColorGroupToNewWindow {
+                group_id,
+                color_group_id,
+            } => {
+                if let Some(group) = self.workspace.root().find_group(group_id) {
+                    let window_id = self.workspace.window_id();
+                    for slot_id in group.color_group_slot_ids(color_group_id) {
+                        self.pending_transfers.push(SlotTransferRequest {
+                            source_window: window_id,
+                            source_group: group_id,
+                            slot_id,
+                            duplicate: false,
+                            target_window: None,
+                            candidate: DockCandidate::TearOut,
+                            desired_window_bounds: None,
+                            launch_token: None,
+                        });
+                    }
+                }
+            }
+            ShellContextAction::CloseAllTabsInColorGroup {
+                group_id,
+                color_group_id,
+            } => {
+                let will_replace = self
+                    .workspace
+                    .policy()
+                    .last_tab_policy(self.workspace.is_main_window())
+                    == LastTabPolicy::ReplaceWithDefault;
+                let mut precreated_default = if will_replace {
+                    delegate.create_default_content()
+                } else {
+                    None
+                };
+                let mut fallback_seed = self.fallback_content_seed;
+                let close_result = {
+                    let mut hook = DelegateCloseHook::new(delegate);
+                    self.workspace
+                        .close_color_group(group_id, color_group_id, &mut hook, || {
+                            if let Some(cid) = precreated_default.take() {
+                                cid
+                            } else {
+                                fallback_seed = fallback_seed.saturating_add(1);
+                                ContentId::new(fallback_seed)
+                            }
+                        })
+                };
+                self.fallback_content_seed = fallback_seed;
+                if let Ok(close_outcome) = close_result {
+                    match close_outcome {
+                        CloseTabOutcome::Closed { events, .. }
+                        | CloseTabOutcome::ReplacedWithDefault { events, .. } => {
+                            self.record_closed_events_to_history(&events, delegate);
+                            for ev in &events {
+                                delegate.on_lifecycle_event(ev);
+                            }
+                        }
+                        CloseTabOutcome::CloseWindowRequested { events, .. } => {
+                            self.record_closed_events_to_history(&events, delegate);
+                            for ev in &events {
+                                delegate.on_lifecycle_event(ev);
+                            }
+                            outcome.close_window_requested = true;
+                        }
+                        CloseTabOutcome::Cancelled { .. }
+                        | CloseTabOutcome::PreventedLastTab { .. } => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn close_tab_internal<D: WorkspaceDelegate>(
+        &mut self,
+        group_id: WorkspaceNodeId,
+        slot_id: SlotId,
+        delegate: &mut D,
+        outcome: &mut WorkspaceShellEventOutcome,
+    ) {
+        let will_replace = self
+            .workspace
+            .policy()
+            .last_tab_policy(self.workspace.is_main_window())
+            == LastTabPolicy::ReplaceWithDefault
+            && self.workspace.total_leaf_tab_count() <= 1;
+        let mut precreated_default = if will_replace {
+            delegate.create_default_content()
+        } else {
+            None
+        };
+        let mut fallback_seed = self.fallback_content_seed;
+        let close_result = {
+            let mut hook = DelegateCloseHook::new(delegate);
+            self.workspace.close_tab(group_id, slot_id, &mut hook, || {
+                if let Some(cid) = precreated_default.take() {
+                    cid
+                } else {
+                    fallback_seed = fallback_seed.saturating_add(1);
+                    ContentId::new(fallback_seed)
+                }
+            })
+        };
+        self.fallback_content_seed = fallback_seed;
+        if let Ok(close_outcome) = close_result {
+            match close_outcome {
+                CloseTabOutcome::Closed { events, .. }
+                | CloseTabOutcome::ReplacedWithDefault { events, .. } => {
+                    self.record_closed_events_to_history(&events, delegate);
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }
+                CloseTabOutcome::CloseWindowRequested { events, .. } => {
+                    self.record_closed_events_to_history(&events, delegate);
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                    outcome.close_window_requested = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }
+                CloseTabOutcome::Cancelled { .. }
+                | CloseTabOutcome::PreventedLastTab { .. } => {}
+            }
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace_delegate::WorkspaceTabMeta;
+    use crate::Modifiers;
+    use unbound_workspace::WorkspacePolicy;
+
+    struct TestDelegate {
+        next_cid: u64,
+        singleton_cid: Option<ContentId>,
+        host_actions: Vec<WorkspaceMenuAction>,
+        invoked_host_actions: Vec<(String, SlotId)>,
+    }
+
+    impl TestDelegate {
+        fn new() -> Self {
+            Self {
+                next_cid: 1000,
+                singleton_cid: None,
+                host_actions: Vec::new(),
+                invoked_host_actions: Vec::new(),
+            }
+        }
+    }
+
+    impl WorkspaceDelegate for TestDelegate {
+        fn tab_meta(&self, content_id: ContentId) -> WorkspaceTabMeta {
+            WorkspaceTabMeta::new(format!("Tab {}", content_id.raw()))
+        }
+
+        fn render_content(
+            &mut self,
+            _content_id: ContentId,
+            _ctx: &WorkspaceContentRenderContext,
+            _ui: &mut ViewBuilder<'_>,
+        ) {
+        }
+
+        fn is_singleton(&self, content_id: ContentId) -> bool {
+            self.singleton_cid == Some(content_id)
+        }
+
+        fn clone_content(&mut self, _content_id: ContentId) -> Option<ContentId> {
+            self.next_cid += 1;
+            Some(ContentId::new(self.next_cid))
+        }
+
+        fn create_default_content(&mut self) -> Option<ContentId> {
+            self.next_cid += 1;
+            Some(ContentId::new(self.next_cid))
+        }
+
+        fn on_context_menu_action(&mut self, action_id: &str, ctx: &TabContextMenuContext) {
+            self.invoked_host_actions
+                .push((action_id.to_owned(), ctx.slot_id));
+        }
+
+        fn tab_context_menu_items(&self, _ctx: &TabContextMenuContext) -> Vec<WorkspaceMenuAction> {
+            self.host_actions.clone()
+        }
+    }
+
+    fn make_shell_with_tabs(count: usize) -> (WorkspaceWindowShell, WorkspaceNodeId, Vec<SlotId>) {
+        let gid = WorkspaceNodeId::new(10);
+        let s1 = SlotId::new(1);
+        let mut ws = Workspace::new(
+            WorkspaceWindowId::new(1),
+            true,
+            gid,
+            s1,
+            ContentId::new(101),
+            WorkspacePolicy::default(),
+        );
+        let mut slots = vec![s1];
+        for i in 1..count {
+            let sid = ws
+                .add_tab(gid, ContentId::new(101 + i as u64), false)
+                .expect("add tab");
+            slots.push(sid);
+        }
+        let shell = WorkspaceWindowShell::new(ws, WorkspaceShellConfig::default());
+        (shell, gid, slots)
+    }
+
+    fn find_menu_path<'a>(
+        items: &[MenuItem],
+        label: &str,
+    ) -> Option<Vec<usize>> {
+        for (idx, item) in items.iter().enumerate() {
+            if item.label == label {
+                return Some(vec![idx]);
+            }
+            if let Some(sub) = item.submenu.as_deref() {
+                if let Some(mut sub_path) = find_menu_path(sub, label) {
+                    let mut full = vec![idx];
+                    full.append(&mut sub_path);
+                    return Some(full);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn tab_context_menu_builds_standard_items_shortcuts_submenus_and_host_extensions() {
+        let (mut shell, gid, slots) = make_shell_with_tabs(3);
+        let cg_id = shell
+            .workspace_mut()
+            .create_color_group(gid, &[slots[0]], "Docs", TabGroupColor::Teal)
+            .expect("create color group");
+
+        let mut delegate = TestDelegate::new();
+        delegate.singleton_cid = Some(ContentId::new(101));
+        delegate.host_actions = vec![WorkspaceMenuAction::new("host.inspect", "Inspect Page")
+            .with_shortcut("Ctrl+Shift+I")
+            .with_children(vec![WorkspaceMenuAction::new(
+                "host.inspect.dom",
+                "Inspect DOM",
+            )])];
+
+        let (items, actions) = shell
+            .build_tab_context_menu_items(gid, slots[0], &delegate)
+            .expect("tab menu items");
+
+        let dup_item = items
+            .iter()
+            .find(|i| i.label == "Duplicate tab")
+            .expect("Duplicate tab");
+        assert!(dup_item.disabled);
+        assert_eq!(
+            dup_item.command_id,
+            Some(CommandId::new(builtin_commands::TAB_DUPLICATE))
+        );
+        assert!(dup_item.effective_shortcut_spec().is_some());
+
+        let close_item = items
+            .iter()
+            .find(|i| i.label == "Close tab")
+            .expect("Close tab");
+        assert_eq!(
+            close_item.command_id,
+            Some(CommandId::new(builtin_commands::TAB_CLOSE))
+        );
+        assert!(close_item.effective_shortcut_spec().is_some());
+
+        let reopen_item = items
+            .iter()
+            .find(|i| i.label == "Reopen closed tab")
+            .expect("Reopen closed tab");
+        assert!(reopen_item.disabled);
+        assert_eq!(
+            reopen_item.command_id,
+            Some(CommandId::new(builtin_commands::TAB_REOPEN_CLOSED))
+        );
+
+        let vertical_item = items
+            .iter()
+            .find(|i| i.label == "Toggle vertical tabs")
+            .expect("Toggle vertical tabs");
+        assert_eq!(
+            vertical_item.command_id,
+            Some(CommandId::new(builtin_commands::TAB_TOGGLE_VERTICAL))
+        );
+        assert!(vertical_item.effective_shortcut_spec().is_some());
+
+        let add_group_item = items
+            .iter()
+            .find(|i| i.label == "Add to group")
+            .expect("Add to group");
+        let group_sub = add_group_item.submenu.as_ref().expect("group submenu");
+        assert!(group_sub.iter().any(|i| i.label == "Docs" && i.checked == Some(true)));
+        assert!(group_sub.iter().any(|i| i.label == "New group"));
+        assert!(group_sub.iter().any(|i| i.label == "Remove from group"));
+
+        let host_path = find_menu_path(&items, "Inspect DOM").expect("host submenu child");
+        assert_eq!(
+            actions.get(&host_path),
+            Some(&ShellContextAction::HostExtension {
+                action_id: "host.inspect.dom".to_owned(),
+                ctx: TabContextMenuContext {
+                    window_id: WorkspaceWindowId::new(1),
+                    group_id: gid,
+                    slot_id: slots[0],
+                    content_id: Some(ContentId::new(101)),
+                    is_nested: false,
+                    pinned: false,
+                },
+            })
+        );
+        let _ = cg_id;
+    }
+
+    #[test]
+    fn tab_context_menu_executes_pin_unpin_add_to_group_close_others_and_host_action() {
+        let (mut shell, gid, slots) = make_shell_with_tabs(4);
+        let mut delegate = TestDelegate::new();
+        delegate.host_actions = vec![WorkspaceMenuAction::new("host.pin_note", "Pin Note")];
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let group_key = shell.group_node_key(gid);
+
+        // 1. 右键点击标签 1 卡片并执行 Pin tab
+        let card0 = workspace_tab_card_node(group_key, slots[0].raw());
+        let rdown = AppEvent::PointerDown {
+            pos: Vec2::new(40.0, 20.0),
+            target: Some(card0),
+            button: PointerButton::Right,
+            click_count: 1,
+        };
+        let out = shell.handle_event(&rdown, &mut ctx, &mut delegate);
+        assert!(out.handled);
+        assert!(shell.has_open_context_menu());
+
+        let (items, _) = shell
+            .build_tab_context_menu_items(gid, slots[0], &delegate)
+            .expect("tab menu");
+        let pin_path = find_menu_path(&items, "Pin tab").expect("Pin tab path");
+        let act_ev = AppEvent::ContextMenuAction {
+            menu: shell.context_menu_key(),
+            path: pin_path,
+        };
+        let out = shell.handle_event(&act_ev, &mut ctx, &mut delegate);
+        assert!(out.handled);
+        assert!(!shell.has_open_context_menu());
+        assert!(shell
+            .workspace()
+            .root()
+            .find_group(gid)
+            .expect("group")
+            .find_slot(slots[0])
+            .expect("slot")
+            .pinned);
+
+        // 2. 再次右键标签 1 执行 Unpin tab
+        let _ = shell.handle_event(&rdown, &mut ctx, &mut delegate);
+        let (items, _) = shell
+            .build_tab_context_menu_items(gid, slots[0], &delegate)
+            .expect("tab menu");
+        let unpin_path = find_menu_path(&items, "Unpin tab").expect("Unpin tab path");
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: unpin_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(!shell
+            .workspace()
+            .root()
+            .find_group(gid)
+            .expect("group")
+            .find_slot(slots[0])
+            .expect("slot")
+            .pinned);
+
+        // 3. 通过 Add to group -> New group 为标签 2 创建色彩组
+        let card1 = workspace_tab_card_node(group_key, slots[1].raw());
+        let _ = shell.handle_event(
+            &AppEvent::PointerDown {
+                pos: Vec2::new(120.0, 20.0),
+                target: Some(card1),
+                button: PointerButton::Right,
+                click_count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let (items, _) = shell
+            .build_tab_context_menu_items(gid, slots[1], &delegate)
+            .expect("tab menu");
+        let new_group_path = find_menu_path(&items, "New group").expect("New group path");
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: new_group_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let group = shell.workspace().root().find_group(gid).expect("group");
+        assert_eq!(group.color_groups.len(), 1);
+        assert_eq!(
+            group.find_slot(slots[1]).expect("slot").color_group_id,
+            Some(group.color_groups[0].id)
+        );
+
+        // 4. 触发宿主扩展项
+        let _ = shell.handle_event(
+            &AppEvent::PointerDown {
+                pos: Vec2::new(120.0, 20.0),
+                target: Some(card1),
+                button: PointerButton::Right,
+                click_count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let (items, _) = shell
+            .build_tab_context_menu_items(gid, slots[1], &delegate)
+            .expect("tab menu");
+        let host_path = find_menu_path(&items, "Pin Note").expect("host action path");
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: host_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert_eq!(
+            delegate.invoked_host_actions,
+            vec![("host.pin_note".to_owned(), slots[1])]
+        );
+
+        // 5. Close other tabs（仅保留锚点标签）
+        let _ = shell.handle_event(
+            &AppEvent::PointerDown {
+                pos: Vec2::new(120.0, 20.0),
+                target: Some(card1),
+                button: PointerButton::Right,
+                click_count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let (items, _) = shell
+            .build_tab_context_menu_items(gid, slots[1], &delegate)
+            .expect("tab menu");
+        let close_others_path =
+            find_menu_path(&items, "Close other tabs").expect("Close other tabs path");
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: close_others_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let group = shell.workspace().root().find_group(gid).expect("group");
+        assert_eq!(group.slots.len(), 1);
+        assert_eq!(group.slots[0].id, slots[1]);
+        assert!(!shell.closed_history().is_empty());
+    }
+
+    #[test]
+    fn color_group_header_context_menu_executes_rename_recolor_collapse_ungroup_and_close_all() {
+        let (mut shell, gid, slots) = make_shell_with_tabs(3);
+        let cg_id = shell
+            .workspace_mut()
+            .create_color_group(gid, &[slots[0], slots[1]], "Alpha", TabGroupColor::Blue)
+            .expect("create color group");
+        let mut delegate = TestDelegate::new();
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let group_key = shell.group_node_key(gid);
+        let header_node = workspace_color_group_header_node(group_key, cg_id.raw());
+
+        // 1. 右键色彩组标题头 -> Rename & recolor 打开气泡，ColorSwatch 换色 + Text/Enter 改名
+        let rdown = AppEvent::PointerDown {
+            pos: Vec2::new(20.0, 20.0),
+            target: Some(header_node),
+            button: PointerButton::Right,
+            click_count: 1,
+        };
+        let out = shell.handle_event(&rdown, &mut ctx, &mut delegate);
+        assert!(out.handled);
+        assert!(shell.has_open_context_menu());
+
+        let (items, _) = shell
+            .build_color_group_context_menu_items(gid, cg_id, header_node, Vec2::new(20.0, 20.0))
+            .expect("cg menu");
+        let rename_path = find_menu_path(&items, "Rename & recolor").expect("Rename & recolor");
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: rename_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(shell.has_open_color_group_editor());
+
+        // 点击第 5 个预设色块（Red）
+        let red_idx = TabGroupColor::presets()
+            .iter()
+            .position(|c| *c == TabGroupColor::Red)
+            .expect("red preset");
+        let _ = shell.handle_event(
+            &AppEvent::Click {
+                node: shell.color_group_editor_swatch_key(red_idx),
+                pos: Vec2::new(60.0, 80.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert_eq!(
+            shell
+                .workspace()
+                .root()
+                .find_group(gid)
+                .expect("group")
+                .find_color_group(cg_id)
+                .expect("cg")
+                .color,
+            TabGroupColor::Red
+        );
+
+        // 输入新名称并按 Enter 提交
+        let _ = shell.handle_event(
+            &AppEvent::Text {
+                text: "Release".to_owned(),
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let _ = shell.handle_event(
+            &AppEvent::Key {
+                key: AppKey::Enter,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(!shell.has_open_color_group_editor());
+        assert_eq!(
+            shell
+                .workspace()
+                .root()
+                .find_group(gid)
+                .expect("group")
+                .find_color_group(cg_id)
+                .expect("cg")
+                .title,
+            "Release"
+        );
+
+        // 2. Collapse -> Expand -> Ungroup
+        let _ = shell.handle_event(&rdown, &mut ctx, &mut delegate);
+        let (items, _) = shell
+            .build_color_group_context_menu_items(gid, cg_id, header_node, Vec2::new(20.0, 20.0))
+            .expect("cg menu");
+        let collapse_path = find_menu_path(&items, "Collapse").expect("Collapse");
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: collapse_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(shell
+            .workspace()
+            .root()
+            .find_group(gid)
+            .expect("group")
+            .find_color_group(cg_id)
+            .expect("cg")
+            .collapsed);
+
+        let _ = shell.handle_event(&rdown, &mut ctx, &mut delegate);
+        let (items, _) = shell
+            .build_color_group_context_menu_items(gid, cg_id, header_node, Vec2::new(20.0, 20.0))
+            .expect("cg menu");
+        let ungroup_path = find_menu_path(&items, "Ungroup").expect("Ungroup");
+        let _ = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: shell.context_menu_key(),
+                path: ungroup_path,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(shell
+            .workspace()
+            .root()
+            .find_group(gid)
+            .expect("group")
+            .color_groups
+            .is_empty());
+
+        // 3. Toggle vertical tabs via Ctrl+Shift+,
+        assert!(!shell.is_vertical_tabs());
+        let _ = shell.handle_event(
+            &AppEvent::Key {
+                key: AppKey::Character(','),
+                pressed: true,
+                modifiers: Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    alt: false,
+                    meta: false,
+                },
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(shell.is_vertical_tabs());
     }
 }

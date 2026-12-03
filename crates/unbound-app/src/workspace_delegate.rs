@@ -177,6 +177,10 @@ pub struct WorkspaceMenuAction {
     pub enabled: bool,
     /// 在该条目之前是否插入分隔线。
     pub separator_before: bool,
+    /// 可选右侧快捷键提示字符串（经 `MenuItem::with_shortcut` 解析为 `ShortcutHint`）。
+    pub shortcut: Option<String>,
+    /// 可选二级子菜单扩展项列表。
+    pub children: Vec<WorkspaceMenuAction>,
 }
 
 impl WorkspaceMenuAction {
@@ -188,6 +192,8 @@ impl WorkspaceMenuAction {
             label: label.into(),
             enabled: true,
             separator_before: false,
+            shortcut: None,
+            children: Vec::new(),
         }
     }
 
@@ -202,6 +208,20 @@ impl WorkspaceMenuAction {
     #[must_use]
     pub const fn with_separator_before(mut self, separator_before: bool) -> Self {
         self.separator_before = separator_before;
+        self
+    }
+
+    /// 设置可选右侧快捷键提示字符串。
+    #[must_use]
+    pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
+        self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    /// 设置二级子菜单扩展项列表。
+    #[must_use]
+    pub fn with_children(mut self, children: Vec<WorkspaceMenuAction>) -> Self {
+        self.children = children;
         self
     }
 }
