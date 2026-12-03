@@ -1,0 +1,1609 @@
+//! 标准对话框与自动折行多行文本（`ViewBuilder` 扩展）。
+//!
+//! 本模块提供三项面向应用层的标准构建能力：
+//!
+//! * **自动折行多行文本**：[`ViewBuilder::text_wrapped`]、[`ViewBuilder::text_wrapped_muted`]
+//!   与 [`ViewBuilder::text_wrapped_with`]，按父容器可用宽度自动折行，正确处理中英文混排、
+//!   显式换行与超长无空格字符串（如文件路径或连续错误码），绝不穿出父容器右边界；
+//! * **标准确认弹窗**：[`StandardAlertDialog`] 与 [`ViewBuilder::alert_dialog`]，
+//!   基于 [`AlertDialogDesc`] / [`ConfirmTone`] / [`AlertFocus`] 提供标题、严重级别图标、
+//!   可滚动折行正文、2~3 个操作按钮、可选底部勾选槽位、全屏遮罩、`Esc` 控制与高危安全默认焦点；
+//! * **标准通用模态框**：[`StandardModal`] 与 [`ViewBuilder::modal`]，
+//!   基于 [`ModalDesc`] 与 [`ModalSizePreset`] 提供全屏遮罩、居中视口钳制（`vp - 32px`）、
+//!   可选标题栏与关闭按钮、内容区闭包以及 `Esc` / 遮罩点击控制。
+
+use accesskit::Role;
+use unbound_a11y::A11yNode;
+use unbound_abi::{Align, Dim, DimUnit, Edges, Justify, NodeCursorIcon, NodeFlags, RawNodeDesc};
+use unbound_input::FocusCause;
+use unbound_math::{Rect, Vec2};
+use unbound_text::TextStyle;
+use unbound_theme::Token;
+use unbound_widgets::alert_dialog::{
+    alert_cancel_node, alert_confirm_node, DIALOG_BORDER_WIDTH, DIALOG_ICON, DIALOG_PADDING,
+    DIALOG_RADIUS, DIALOG_SHADOW,
+};
+use unbound_widgets::button::{ButtonDesc, ButtonTokens, ButtonVariant};
+use unbound_widgets::checkbox::{CheckState, CheckboxDesc};
+use unbound_widgets::modal::{
+    MODAL_ACTION_GAP, MODAL_BORDER_WIDTH, MODAL_RADIUS, MODAL_SHADOW,
+};
+use unbound_widgets::overlay::OverlayEntry;
+use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
+use unbound_widgets::shell::{IconButtonDesc, ShellIcon};
+use unbound_widgets::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput};
+use unbound_world::NodeId;
+
+pub use unbound_widgets::alert_dialog::{AlertDialogDesc, AlertFocus, ConfirmTone};
+pub use unbound_widgets::modal::{ModalDesc, ModalSizePreset};
+
+use crate::{mix_key, ViewBuilder};
+
+/// 标准确认弹窗默认目标宽度（逻辑像素）。
+pub const DEFAULT_ALERT_DIALOG_WIDTH: f32 = 440.0;
+/// 标准确认弹窗默认最大高度（逻辑像素）。
+pub const DEFAULT_ALERT_DIALOG_MAX_HEIGHT: f32 = 520.0;
+/// 视口安全留白（左右/上下合计 32px，即单边 16px）。
+pub const DIALOG_VIEWPORT_INSET: f32 = 32.0;
+
+// ============================================================================
+// 自动折行多行文本（WrappedTextDesc & wrap_text_lines）
+// ============================================================================
+
+/// 按物理光栅化缩放比生成用于 `TextEngine` 塑形/折行的样式副本。
+fn scaled_text_style(style: &TextStyle, scale: f32) -> TextStyle {
+    let mut scaled = style.clone();
+    scaled.font_size = style.font_size.max(1.0) * scale;
+    if scaled.line_height > 0.0 {
+        scaled.line_height *= scale;
+    }
+    scaled.letter_spacing *= scale;
+    scaled
+}
+
+/// 在给定 `TextCtx` 下测量单行文本的逻辑像素宽度（保留字号、字重、字体族与字距）。
+fn measure_styled_width(text_ctx: &mut TextCtx<'_>, text: &str, style: &TextStyle) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let scale = text_ctx.effective_raster_scale();
+    let scaled = scaled_text_style(style, scale);
+    text_ctx.engine.shape(text, &scaled).width / scale
+}
+
+/// 计算单行文本的有效行高（逻辑像素）。
+#[must_use]
+fn effective_line_height(style: &TextStyle) -> f32 {
+    let base = style.font_size.max(1.0);
+    if style.line_height > 0.0 {
+        style.line_height.max(base)
+    } else {
+        (base * 1.35).ceil()
+    }
+}
+
+/// 对超出 `max_width` 的单个无空格超长片段执行 UTF-8 字符边界二分硬断行。
+///
+/// 保证每个产出子行的逻辑宽度都不超过 `max_width`（当 `max_width` 小于单个字形宽度时
+/// 至少前进 1 个 `char`，避免死循环）。
+fn hard_break_segment(
+    text_ctx: &mut TextCtx<'_>,
+    segment: &str,
+    style: &TextStyle,
+    max_width: f32,
+    out: &mut Vec<String>,
+) {
+    let mut rest = segment;
+    while !rest.is_empty() {
+        if measure_styled_width(text_ctx, rest, style) <= max_width {
+            out.push(rest.to_owned());
+            break;
+        }
+        // 收集所有合法字符结束字节偏移（不含 0，末尾为 rest.len()）。
+        let mut boundaries: Vec<usize> = rest
+            .char_indices()
+            .skip(1)
+            .map(|(byte_idx, _)| byte_idx)
+            .collect();
+        boundaries.push(rest.len());
+
+        // 二分查找能容纳于 `max_width` 内的最长前缀；至少保留 1 个字符。
+        let mut low = 0usize;
+        let mut high = boundaries.len();
+        let mut best = 1usize;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let count = mid + 1;
+            let end_byte = boundaries[mid];
+            let candidate = &rest[..end_byte];
+            if measure_styled_width(text_ctx, candidate, style) <= max_width {
+                best = count;
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        let cut_byte = boundaries[best - 1];
+        out.push(rest[..cut_byte].to_owned());
+        rest = &rest[cut_byte..];
+    }
+}
+
+/// 将 `text` 按 `max_width`（逻辑像素）自动折行为多行字符串列表。
+///
+/// 规则：
+/// 1. 严格保留显式 `\n` 换行及空行；
+/// 2. 优先使用 [`unbound_text::TextEngine::wrap`] 执行中英文混排与词边界自然折行；
+/// 3. 对自然折行后仍宽于 `max_width` 的行（如超长文件路径、URL 或连续数字报错串），
+///    自动退回 UTF-8 字符边界硬断行，确保绝不穿出父容器右边界。
+#[must_use]
+pub fn wrap_text_lines(
+    text_ctx: &mut TextCtx<'_>,
+    text: &str,
+    style: &TextStyle,
+    max_width: f32,
+) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let limit = if max_width.is_finite() && max_width > 1.0 {
+        max_width
+    } else {
+        1.0
+    };
+    let scale = text_ctx.effective_raster_scale();
+    let scaled = scaled_text_style(style, scale);
+    let physical_limit = (limit * scale).max(1.0);
+    let mut result = Vec::new();
+
+    for paragraph in text.split('\n') {
+        let paragraph = paragraph.strip_suffix('\r').unwrap_or(paragraph);
+        if paragraph.is_empty() {
+            result.push(String::new());
+            continue;
+        }
+        let wrapped = text_ctx.engine.wrap(paragraph, &scaled, physical_limit);
+        if wrapped.lines.is_empty() {
+            hard_break_segment(text_ctx, paragraph, style, limit, &mut result);
+            continue;
+        }
+        for line in &wrapped.lines {
+            let start = (line.start as usize).min(paragraph.len());
+            let end = (line.end as usize).min(paragraph.len()).max(start);
+            let slice = paragraph
+                .get(start..end)
+                .unwrap_or("")
+                .trim_end_matches(['\r', '\n']);
+            if slice.is_empty() {
+                result.push(String::new());
+                continue;
+            }
+            if measure_styled_width(text_ctx, slice, style) <= limit {
+                result.push(slice.to_owned());
+            } else {
+                hard_break_segment(text_ctx, slice, style, limit, &mut result);
+            }
+        }
+    }
+
+    result
+}
+
+/// 按父容器最大宽度自动折行的多行文本控件描述符。
+#[derive(Clone, Debug, PartialEq)]
+pub struct WrappedTextDesc {
+    /// 原始文本内容。
+    pub text: String,
+    /// 文本排版样式（字号、字重、行高、字体族等）。
+    pub style: TextStyle,
+    /// 文本前景色语义令牌。
+    pub color: Token,
+    /// 布局测量阶段使用的最大折行宽度提示（逻辑像素）；实际发射始终以最终布局矩形宽度为准。
+    pub max_width_hint: f32,
+    /// 局部绘制顺序键。
+    pub z: u16,
+}
+
+impl WrappedTextDesc {
+    /// 创建自动折行多行文本描述符。
+    #[must_use]
+    pub fn new(
+        text: impl Into<String>,
+        style: TextStyle,
+        color: Token,
+        max_width_hint: f32,
+    ) -> Self {
+        Self {
+            text: text.into(),
+            style,
+            color,
+            max_width_hint: max_width_hint.max(1.0),
+            z: 705,
+        }
+    }
+}
+
+impl UiWidget for WrappedTextDesc {
+    type State = ();
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let line_h = effective_line_height(&self.style);
+        if self.text.is_empty() {
+            return Vec2::new(0.0, line_h);
+        }
+        let max_w = self.max_width_hint.max(1.0);
+        let lines = wrap_text_lines(text_ctx, &self.text, &self.style, max_w);
+        let line_count = lines.len().max(1);
+        let measured_w = lines
+            .iter()
+            .map(|line| measure_styled_width(text_ctx, line, &self.style))
+            .fold(0.0_f32, f32::max)
+            .min(max_w);
+        Vec2::new(measured_w.ceil(), (line_count as f32 * line_h).ceil())
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        rect: Rect,
+        _control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        if self.text.is_empty() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return WidgetOutput::default();
+        }
+        let wrap_w = rect.width().max(1.0);
+        let line_h = effective_line_height(&self.style);
+        let lines = wrap_text_lines(text_ctx, &self.text, &self.style, wrap_w);
+        let mut primitives = Vec::new();
+        let mut payloads = Vec::new();
+        for (idx, line) in lines.iter().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            let line_r = Rect::new(
+                rect.origin.x,
+                rect.origin.y + idx as f32 * line_h,
+                wrap_w,
+                line_h,
+            );
+            let quads = text_ctx.shape_line_styled(
+                line,
+                line_r,
+                self.style.font_size.max(1.0),
+                self.style.weight,
+                self.style.family.as_deref(),
+                AlignX::Left,
+                AlignY::Middle,
+            );
+            emit_glyphs(&quads, self.color, self.z, &mut primitives, &mut payloads);
+        }
+        WidgetOutput {
+            primitives,
+            payloads,
+            a11y: Some(A11yNode::static_text(self.text.clone(), rect)),
+            ..Default::default()
+        }
+    }
+}
+
+// ============================================================================
+// 内部辅助控件：禁用态透传包装器 & 严重级别矢量图标徽章
+// ============================================================================
+
+/// 将禁用状态透传给内部 [`UiWidget`] 的轻量包装器。
+#[derive(Clone, Debug)]
+struct DisabledAwareWidget<W> {
+    inner: W,
+    disabled: bool,
+}
+
+impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
+    type State = W::State;
+
+    fn initial_state(&self) -> Self::State {
+        self.inner.initial_state()
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        self.inner.sync_state(state);
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        self.inner.intrinsic_size(text_ctx)
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        if self.disabled {
+            return false;
+        }
+        self.inner.reduce(state, rect, event)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let effective = ControlState {
+            disabled: control.disabled || self.disabled,
+            ..control
+        };
+        self.inner
+            .emit_laid_out(node, rect, effective, state, text_ctx)
+    }
+}
+
+/// 确认弹窗严重级别圆形图标徽章（Info 显示 `i`，Warning / Destructive 显示 `!`）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AlertSeverityBadge {
+    severity: AlertDialogSeverity,
+    size: f32,
+    z: u16,
+}
+
+impl UiWidget for AlertSeverityBadge {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let s = self.size.max(16.0);
+        Vec2::new(s, s)
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        rect: Rect,
+        _control: ControlState,
+        _state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let accent = self.severity.accent_token();
+        let fg = match self.severity {
+            AlertDialogSeverity::Destructive => Token::ON_ERROR,
+            AlertDialogSeverity::Info | AlertDialogSeverity::Warning => Token::ON_PRIMARY,
+        };
+        let cx = rect.origin.x + rect.width() * 0.5;
+        let bar_w = 2.0_f32;
+        let mut primitives = Vec::with_capacity(3);
+        primitives.push(surface(rect, rect.width() * 0.5, accent, self.z));
+
+        match self.severity {
+            AlertDialogSeverity::Info => {
+                // `i`：上方圆点 + 下方竖条。
+                primitives.push(surface(
+                    Rect::new(cx - bar_w * 0.5, rect.origin.y + 5.0, bar_w, 2.0),
+                    1.0,
+                    fg,
+                    self.z.saturating_add(1),
+                ));
+                primitives.push(surface(
+                    Rect::new(cx - bar_w * 0.5, rect.origin.y + 9.0, bar_w, 8.0),
+                    1.0,
+                    fg,
+                    self.z.saturating_add(1),
+                ));
+            }
+            AlertDialogSeverity::Warning | AlertDialogSeverity::Destructive => {
+                // `!`：上方竖条 + 下方圆点（与 `emit_alert_dialog` 保持一致）。
+                primitives.push(surface(
+                    Rect::new(cx - bar_w * 0.5, rect.origin.y + 5.0, bar_w, 8.0),
+                    1.0,
+                    fg,
+                    self.z.saturating_add(1),
+                ));
+                primitives.push(surface(
+                    Rect::new(cx - bar_w * 0.5, rect.max().y - 7.0, bar_w, 2.0),
+                    1.0,
+                    fg,
+                    self.z.saturating_add(1),
+                ));
+            }
+        }
+
+        WidgetOutput {
+            primitives,
+            ..Default::default()
+        }
+    }
+}
+
+/// 危险确认按钮的语义颜色令牌（错误红底 + 高对比前景色）。
+#[must_use]
+fn destructive_button_tokens() -> ButtonTokens {
+    ButtonTokens {
+        fill: Token::ERROR,
+        fill_hover: Token::ERROR,
+        fill_pressed: Token::ERROR,
+        fill_disabled: Token::DISABLED,
+        border: Token::ERROR,
+        label: Token::ON_ERROR,
+        label_disabled: Token::ON_DISABLED,
+        focus_ring: Token::FOCUS_RING,
+    }
+}
+
+// ============================================================================
+// 标准确认弹窗（StandardAlertDialog）
+// ============================================================================
+
+/// 标准确认弹窗的严重级别与语义图标。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AlertDialogSeverity {
+    /// 中性信息确认（主色调图标）。
+    #[default]
+    Info,
+    /// 警示确认（警告色调图标）。
+    Warning,
+    /// 高危不可逆操作（错误红色图标，且初始焦点严禁落在危险确认按钮上）。
+    Destructive,
+}
+
+impl AlertDialogSeverity {
+    /// 图标背景与强调色令牌。
+    #[must_use]
+    pub const fn accent_token(self) -> Token {
+        match self {
+            Self::Info => Token::PRIMARY,
+            Self::Warning => Token::WARNING,
+            Self::Destructive => Token::ERROR,
+        }
+    }
+
+    /// 对应的 [`ConfirmTone`]。
+    #[must_use]
+    pub const fn confirm_tone(self) -> ConfirmTone {
+        match self {
+            Self::Destructive => ConfirmTone::Destructive,
+            Self::Info | Self::Warning => ConfirmTone::Primary,
+        }
+    }
+
+    /// 从 [`ConfirmTone`] 映射严重级别。
+    #[must_use]
+    pub const fn from_confirm_tone(tone: ConfirmTone) -> Self {
+        match tone {
+            ConfirmTone::Primary => Self::Info,
+            ConfirmTone::Destructive => Self::Destructive,
+        }
+    }
+
+    /// 是否属于高危破坏性操作。
+    #[must_use]
+    pub const fn is_destructive(self) -> bool {
+        matches!(self, Self::Destructive)
+    }
+}
+
+/// 标准确认弹窗的单个底部操作按钮。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlertDialogAction {
+    /// 按钮控件键（在 `reduce` 中通过 `AppEvent::Click { node, .. }` 识别）。
+    pub key: u64,
+    /// 按钮标签文本。
+    pub label: String,
+    /// 是否禁用该按钮。
+    pub disabled: bool,
+}
+
+impl AlertDialogAction {
+    /// 创建启用状态的操作按钮。
+    #[must_use]
+    pub fn new(key: u64, label: impl Into<String>) -> Self {
+        Self {
+            key,
+            label: label.into(),
+            disabled: false,
+        }
+    }
+
+    /// 设置按钮禁用状态。
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+/// 标准确认弹窗的可选底部勾选槽位（例如“不再提示”或“同时清理关联文件”）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlertDialogCheckbox {
+    /// 复选框控件键。
+    pub key: u64,
+    /// 复选框标签文本。
+    pub label: String,
+    /// 当前是否勾选。
+    pub checked: bool,
+    /// 是否禁用。
+    pub disabled: bool,
+}
+
+impl AlertDialogCheckbox {
+    /// 创建底部复选框配置。
+    #[must_use]
+    pub fn new(key: u64, label: impl Into<String>, checked: bool) -> Self {
+        Self {
+            key,
+            label: label.into(),
+            checked,
+            disabled: false,
+        }
+    }
+
+    /// 设置复选框禁用状态。
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+/// 声明式标准确认弹窗配置（基于 [`AlertDialogDesc`] / [`ConfirmTone`] / [`AlertFocus`]）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct StandardAlertDialog {
+    /// 弹窗根浮层键（接入 `OverlayManager` 退栈与 `AppEvent::OverlayDismissed`）。
+    pub key: u64,
+    /// 可选自定义遮罩层命中键（未指定时由 `key` 确定性派生）。
+    pub scrim_key: Option<u64>,
+    /// 可选自定义卡片容器键（未指定时由 `key` 确定性派生）。
+    pub card_key: Option<u64>,
+    /// 主标题。
+    pub title: String,
+    /// 正文内容（自动折行，窄视口或长文本时支持垂直滚动）。
+    pub message: String,
+    /// 严重级别与图标风格（Info / Warning / Destructive）。
+    pub severity: AlertDialogSeverity,
+    /// 确认操作色调（与 `severity` 协同，`Destructive` 时强制安全默认焦点）。
+    pub tone: ConfirmTone,
+    /// 取消 / 安全操作按钮。
+    pub cancel: AlertDialogAction,
+    /// 可选第三安全操作按钮（如“预览变更”或次级安全确认）。
+    pub secondary: Option<AlertDialogAction>,
+    /// 主确认操作按钮。
+    pub confirm: AlertDialogAction,
+    /// 可选底部勾选槽位。
+    pub checkbox: Option<AlertDialogCheckbox>,
+    /// 是否允许按 `Esc` 关闭（默认 `true`）。
+    pub escape_dismissible: bool,
+    /// 是否允许点击遮罩层关闭（默认 `false`）。
+    pub scrim_dismissible: bool,
+    /// 目标卡片宽度（逻辑像素，默认 `440.0`，自动受 `viewport.x - 32.0` 钳制）。
+    pub max_width: f32,
+    /// 最大卡片高度（逻辑像素，默认 `520.0`，自动受 `viewport.y - 32.0` 钳制）。
+    pub max_height: f32,
+    /// 显式初始焦点偏好（高危 `Destructive` 时强制纠偏为 [`AlertFocus::Cancel`]）。
+    pub initial_focus: Option<AlertFocus>,
+}
+
+impl StandardAlertDialog {
+    /// 创建带键、标题与正文的标准确认弹窗。
+    #[must_use]
+    pub fn new(key: u64, title: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            key,
+            scrim_key: None,
+            card_key: None,
+            title: title.into(),
+            message: message.into(),
+            severity: AlertDialogSeverity::Info,
+            tone: ConfirmTone::Primary,
+            cancel: AlertDialogAction::new(alert_cancel_node(key), "Cancel"),
+            secondary: None,
+            confirm: AlertDialogAction::new(alert_confirm_node(key), "Confirm"),
+            checkbox: None,
+            escape_dismissible: true,
+            scrim_dismissible: false,
+            max_width: DEFAULT_ALERT_DIALOG_WIDTH,
+            max_height: DEFAULT_ALERT_DIALOG_MAX_HEIGHT,
+            initial_focus: None,
+        }
+    }
+
+    /// 从底层 [`AlertDialogDesc`] 桥接构造标准声明式确认弹窗。
+    #[must_use]
+    pub fn from_desc(key: u64, desc: &AlertDialogDesc) -> Self {
+        let mut out = Self::new(key, desc.title.clone(), desc.message.clone())
+            .tone(desc.tone)
+            .cancel_action(alert_cancel_node(key), desc.cancel_label.clone())
+            .confirm_action(alert_confirm_node(key), desc.confirm_label.clone());
+        if desc.rect.width() > 0.0 && desc.rect.width().is_finite() {
+            out.max_width = desc.rect.width();
+        }
+        if desc.rect.height() > 0.0 && desc.rect.height().is_finite() {
+            out.max_height = desc.rect.height();
+        }
+        out
+    }
+
+    /// 设置严重级别并同步 [`ConfirmTone`]。
+    #[must_use]
+    pub fn severity(mut self, severity: AlertDialogSeverity) -> Self {
+        self.severity = severity;
+        self.tone = severity.confirm_tone();
+        self
+    }
+
+    /// 设置 [`ConfirmTone`]；当为 [`ConfirmTone::Destructive`] 时同步提升严重级别为 `Destructive`。
+    #[must_use]
+    pub fn tone(mut self, tone: ConfirmTone) -> Self {
+        self.tone = tone;
+        if matches!(tone, ConfirmTone::Destructive) {
+            self.severity = AlertDialogSeverity::Destructive;
+        } else if matches!(self.severity, AlertDialogSeverity::Destructive) {
+            self.severity = AlertDialogSeverity::Info;
+        }
+        self
+    }
+
+    /// 设为信息确认弹窗。
+    #[must_use]
+    pub fn info(self) -> Self {
+        self.severity(AlertDialogSeverity::Info)
+    }
+
+    /// 设为警告确认弹窗。
+    #[must_use]
+    pub fn warning(self) -> Self {
+        self.severity(AlertDialogSeverity::Warning)
+    }
+
+    /// 设为高危破坏性确认弹窗（初始焦点强制落在取消/安全按钮上）。
+    #[must_use]
+    pub fn destructive(self) -> Self {
+        self.severity(AlertDialogSeverity::Destructive)
+    }
+
+    /// 设置取消/安全操作按钮键与标签。
+    #[must_use]
+    pub fn cancel_action(mut self, key: u64, label: impl Into<String>) -> Self {
+        self.cancel = AlertDialogAction::new(key, label);
+        self
+    }
+
+    /// 设置主确认操作按钮键与标签。
+    #[must_use]
+    pub fn confirm_action(mut self, key: u64, label: impl Into<String>) -> Self {
+        self.confirm = AlertDialogAction::new(key, label);
+        self
+    }
+
+    /// 设置可选的第三安全操作按钮（如“预览”或次级确认）。
+    #[must_use]
+    pub fn secondary_action(mut self, key: u64, label: impl Into<String>) -> Self {
+        self.secondary = Some(AlertDialogAction::new(key, label));
+        self
+    }
+
+    /// 使用完整 [`AlertDialogAction`] 替换取消与确认操作。
+    #[must_use]
+    pub fn with_actions(mut self, cancel: AlertDialogAction, confirm: AlertDialogAction) -> Self {
+        self.cancel = cancel;
+        self.confirm = confirm;
+        self
+    }
+
+    /// 使用完整 [`AlertDialogAction`] 设置可选第三安全操作。
+    #[must_use]
+    pub fn with_secondary_action(mut self, action: AlertDialogAction) -> Self {
+        self.secondary = Some(action);
+        self
+    }
+
+    /// 附加可选底部勾选槽位。
+    #[must_use]
+    pub fn with_checkbox(mut self, checkbox: AlertDialogCheckbox) -> Self {
+        self.checkbox = Some(checkbox);
+        self
+    }
+
+    /// 快捷附加可选底部勾选槽位。
+    #[must_use]
+    pub fn checkbox(self, key: u64, label: impl Into<String>, checked: bool) -> Self {
+        self.with_checkbox(AlertDialogCheckbox::new(key, label, checked))
+    }
+
+    /// 控制是否允许按 `Esc` 关闭。
+    #[must_use]
+    pub fn escape_dismissible(mut self, enabled: bool) -> Self {
+        self.escape_dismissible = enabled;
+        self
+    }
+
+    /// 控制是否允许点击遮罩层关闭。
+    #[must_use]
+    pub fn scrim_dismissible(mut self, enabled: bool) -> Self {
+        self.scrim_dismissible = enabled;
+        self
+    }
+
+    /// 设置自定义遮罩层命中键。
+    #[must_use]
+    pub fn scrim_key(mut self, key: u64) -> Self {
+        self.scrim_key = Some(key);
+        self
+    }
+
+    /// 设置自定义卡片容器键。
+    #[must_use]
+    pub fn card_key(mut self, key: u64) -> Self {
+        self.card_key = Some(key);
+        self
+    }
+
+    /// 设置弹窗目标最大宽度（逻辑像素）。
+    #[must_use]
+    pub fn max_width(mut self, width: f32) -> Self {
+        self.max_width = width;
+        self
+    }
+
+    /// 设置弹窗最大高度（逻辑像素）。
+    #[must_use]
+    pub fn max_height(mut self, height: f32) -> Self {
+        self.max_height = height;
+        self
+    }
+
+    /// 设置非高危场景下的初始焦点偏好。
+    ///
+    /// 注意：当弹窗为 `Destructive` 时，[`Self::resolved_initial_focus`] 仍强制返回 [`AlertFocus::Cancel`]。
+    #[must_use]
+    pub fn initial_focus(mut self, focus: AlertFocus) -> Self {
+        self.initial_focus = Some(focus);
+        self
+    }
+
+    /// 判断当前弹窗是否处于高危破坏性语义。
+    #[must_use]
+    pub const fn is_destructive(&self) -> bool {
+        self.severity.is_destructive() || matches!(self.tone, ConfirmTone::Destructive)
+    }
+
+    /// 解析遮罩层键。
+    #[must_use]
+    pub const fn resolved_scrim_key(&self) -> u64 {
+        match self.scrim_key {
+            Some(k) => k,
+            None => mix_key(self.key, 0x414C_5254_5F53_4352),
+        }
+    }
+
+    /// 解析卡片容器键。
+    #[must_use]
+    pub const fn resolved_card_key(&self) -> u64 {
+        match self.card_key {
+            Some(k) => k,
+            None => mix_key(self.key, 0x414C_5254_5F43_4152),
+        }
+    }
+
+    /// 解析安全初始焦点角色。
+    ///
+    /// 高危 `Destructive` 操作严禁将初始焦点落在危险确认按钮上，始终返回 [`AlertFocus::Cancel`]。
+    #[must_use]
+    pub const fn resolved_initial_focus(&self) -> AlertFocus {
+        if self.is_destructive() {
+            AlertFocus::Cancel
+        } else if let Some(explicit) = self.initial_focus {
+            explicit
+        } else {
+            AlertFocus::Confirm
+        }
+    }
+
+    /// 解析弹窗打开时应获得初始键盘焦点的安全控件键。
+    ///
+    /// 高危 `Destructive` 时绝不返回 `confirm.key`：优先返回 `cancel.key`（若未禁用），
+    /// 否则回退到可选的第三安全操作 `secondary.key`（若存在且未禁用）。
+    #[must_use]
+    pub fn resolved_initial_focus_key(&self) -> Option<u64> {
+        if self.is_destructive() {
+            if !self.cancel.disabled {
+                return Some(self.cancel.key);
+            }
+            if let Some(sec) = &self.secondary {
+                if !sec.disabled {
+                    return Some(sec.key);
+                }
+            }
+            return None;
+        }
+        match self.resolved_initial_focus() {
+            AlertFocus::Confirm => {
+                if !self.confirm.disabled {
+                    Some(self.confirm.key)
+                } else if !self.cancel.disabled {
+                    Some(self.cancel.key)
+                } else {
+                    self.secondary
+                        .as_ref()
+                        .filter(|a| !a.disabled)
+                        .map(|a| a.key)
+                }
+            }
+            AlertFocus::Cancel => {
+                if !self.cancel.disabled {
+                    Some(self.cancel.key)
+                } else if let Some(sec) = &self.secondary {
+                    if !sec.disabled {
+                        Some(sec.key)
+                    } else if !self.confirm.disabled {
+                        Some(self.confirm.key)
+                    } else {
+                        None
+                    }
+                } else if !self.confirm.disabled {
+                    Some(self.confirm.key)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// 收集弹窗内所有启用状态的可聚焦控件键（供模态焦点陷阱使用）。
+    #[must_use]
+    pub fn focus_scope(&self) -> Vec<u64> {
+        let mut scope = Vec::with_capacity(4);
+        if let Some(cb) = &self.checkbox {
+            if !cb.disabled {
+                scope.push(cb.key);
+            }
+        }
+        if let Some(sec) = &self.secondary {
+            if !sec.disabled {
+                scope.push(sec.key);
+            }
+        }
+        if !self.cancel.disabled {
+            scope.push(self.cancel.key);
+        }
+        if !self.confirm.disabled {
+            scope.push(self.confirm.key);
+        }
+        scope
+    }
+
+    /// 在给定视口尺寸下计算居中且钳制于 `viewport - 32px` 的卡片矩形。
+    #[must_use]
+    pub fn resolve_card_rect(&self, viewport: Vec2) -> Rect {
+        let vp_w = viewport.x.max(0.0);
+        let vp_h = viewport.y.max(0.0);
+        let max_w = (vp_w - DIALOG_VIEWPORT_INSET).max(200.0).min(vp_w.max(200.0));
+        let max_h = (vp_h - DIALOG_VIEWPORT_INSET).max(160.0).min(vp_h.max(160.0));
+        let w = self.max_width.max(240.0).min(max_w);
+        let h = self.max_height.max(180.0).min(max_h);
+        Rect::new((vp_w - w) * 0.5, (vp_h - h) * 0.5, w, h)
+    }
+}
+
+// ============================================================================
+// 标准通用模态框（StandardModal）
+// ============================================================================
+
+/// 声明式标准通用模态框配置（基于 [`ModalDesc`] 与 [`ModalSizePreset`]）。
+///
+/// 统一封装全屏遮罩、居中视口钳制（`vp - 32px`）、可选标题栏与关闭按钮、
+/// 内容区闭包以及 `Esc` / 遮罩点击控制，作为 [`ViewBuilder::modal_scrim`] 的标准升级替代品。
+#[derive(Clone, Debug, PartialEq)]
+pub struct StandardModal {
+    /// 模态框根浮层键（接入 `OverlayManager` 退栈与 `AppEvent::OverlayDismissed`）。
+    pub key: u64,
+    /// 可选自定义遮罩层命中键（`scrim_dismissible == true` 时点击触发 `AppEvent::Click`）。
+    pub scrim_key: Option<u64>,
+    /// 可选自定义卡片容器键。
+    pub card_key: Option<u64>,
+    /// 可选自定义关闭按钮键（`show_close_button == true` 时点击触发 `AppEvent::Click`）。
+    pub close_key: Option<u64>,
+    /// 标准尺寸档位（`Sm` / `Md` / `Lg` / `Xl` / `Full`）。
+    pub size: ModalSizePreset,
+    /// 可选自定义宽高覆盖（仍自动受 `viewport - 32px` 钳制）。
+    pub custom_size: Option<Vec2>,
+    /// 可选标题栏文本。
+    pub title: Option<String>,
+    /// 无障碍标签（为空时自动回退到 `title`）。
+    pub label: String,
+    /// 是否显示标题栏关闭按钮（默认 `true`）。
+    pub show_close_button: bool,
+    /// 是否允许按 `Esc` 关闭（默认 `true`）。
+    pub escape_dismissible: bool,
+    /// 是否允许点击遮罩层关闭（默认 `true`）。
+    pub scrim_dismissible: bool,
+    /// 内容区内边距（逻辑像素，默认 `20.0`）。
+    pub content_padding: f32,
+    /// 内容区子元素间距（逻辑像素，默认 `12.0`）。
+    pub content_gap: f32,
+    /// 圆角半径（默认 [`MODAL_RADIUS`] = `8.0`）。
+    pub radius: f32,
+    /// 背景模糊半径（默认 `0.0`）。
+    pub backdrop_blur: f32,
+    /// 标题栏高度（默认 `44.0`）。
+    pub title_bar_height: f32,
+    /// 显式指定的模态焦点陷阱作用域。
+    pub focus_scope: Vec<u64>,
+}
+
+impl StandardModal {
+    /// 使用指定根键与 [`ModalSizePreset`] 创建标准通用模态框。
+    #[must_use]
+    pub fn new(key: u64, size: ModalSizePreset) -> Self {
+        Self {
+            key,
+            scrim_key: None,
+            card_key: None,
+            close_key: None,
+            size,
+            custom_size: None,
+            title: None,
+            label: String::new(),
+            show_close_button: true,
+            escape_dismissible: true,
+            scrim_dismissible: true,
+            content_padding: 20.0,
+            content_gap: 12.0,
+            radius: MODAL_RADIUS,
+            backdrop_blur: 0.0,
+            title_bar_height: 44.0,
+            focus_scope: Vec::new(),
+        }
+    }
+
+    /// 从底层 [`ModalDesc`] 桥接构造标准通用模态框。
+    #[must_use]
+    pub fn from_desc(key: u64, desc: &ModalDesc) -> Self {
+        let mut out = Self::new(key, ModalSizePreset::Md)
+            .close_button(desc.close_button)
+            .radius(desc.radius)
+            .backdrop_blur(desc.backdrop_blur);
+        out.title_bar_height = desc.title_bar_height;
+        if !desc.label.is_empty() {
+            out.label = desc.label.clone();
+            out.title = Some(desc.label.clone());
+        }
+        if desc.rect.width() > 0.0
+            && desc.rect.height() > 0.0
+            && desc.rect.width().is_finite()
+            && desc.rect.height().is_finite()
+        {
+            out.custom_size = Some(Vec2::new(desc.rect.width(), desc.rect.height()));
+        }
+        out
+    }
+
+    /// 设置可选标题栏文本。
+    #[must_use]
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        let title = title.into();
+        if self.label.is_empty() {
+            self.label = title.clone();
+        }
+        self.title = Some(title);
+        self
+    }
+
+    /// 设置无障碍标签。
+    #[must_use]
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    /// 切换标准尺寸档位。
+    #[must_use]
+    pub fn size(mut self, size: ModalSizePreset) -> Self {
+        self.size = size;
+        self.custom_size = None;
+        self
+    }
+
+    /// 覆盖为自定义宽高（仍受 `viewport - 32px` 钳制）。
+    #[must_use]
+    pub fn custom_size(mut self, width: f32, height: f32) -> Self {
+        self.custom_size = Some(Vec2::new(width, height));
+        self
+    }
+
+    /// 控制是否显示标题栏关闭按钮。
+    #[must_use]
+    pub fn close_button(mut self, show: bool) -> Self {
+        self.show_close_button = show;
+        self
+    }
+
+    /// 设置自定义关闭按钮键。
+    #[must_use]
+    pub fn close_key(mut self, key: u64) -> Self {
+        self.close_key = Some(key);
+        self
+    }
+
+    /// 设置自定义遮罩层命中键。
+    #[must_use]
+    pub fn scrim_key(mut self, key: u64) -> Self {
+        self.scrim_key = Some(key);
+        self
+    }
+
+    /// 设置自定义卡片容器键。
+    #[must_use]
+    pub fn card_key(mut self, key: u64) -> Self {
+        self.card_key = Some(key);
+        self
+    }
+
+    /// 控制是否允许按 `Esc` 关闭。
+    #[must_use]
+    pub fn escape_dismissible(mut self, enabled: bool) -> Self {
+        self.escape_dismissible = enabled;
+        self
+    }
+
+    /// 控制是否允许点击遮罩层关闭。
+    #[must_use]
+    pub fn scrim_dismissible(mut self, enabled: bool) -> Self {
+        self.scrim_dismissible = enabled;
+        self
+    }
+
+    /// 设置内容区内边距（逻辑像素）。
+    #[must_use]
+    pub fn content_padding(mut self, padding: f32) -> Self {
+        self.content_padding = padding;
+        self
+    }
+
+    /// 设置内容区子元素间距（逻辑像素）。
+    #[must_use]
+    pub fn content_gap(mut self, gap: f32) -> Self {
+        self.content_gap = gap;
+        self
+    }
+
+    /// 设置卡片圆角半径。
+    #[must_use]
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    /// 设置背景模糊半径。
+    #[must_use]
+    pub fn backdrop_blur(mut self, blur: f32) -> Self {
+        self.backdrop_blur = blur;
+        self
+    }
+
+    /// 设置模态焦点陷阱内的可聚焦控件键列表。
+    #[must_use]
+    pub fn focus_scope(mut self, scope: Vec<u64>) -> Self {
+        self.focus_scope = scope;
+        self
+    }
+
+    /// 解析遮罩层键。
+    #[must_use]
+    pub const fn resolved_scrim_key(&self) -> u64 {
+        match self.scrim_key {
+            Some(k) => k,
+            None => mix_key(self.key, 0x4D4F_4441_4C5F_5343),
+        }
+    }
+
+    /// 解析卡片容器键。
+    #[must_use]
+    pub const fn resolved_card_key(&self) -> u64 {
+        match self.card_key {
+            Some(k) => k,
+            None => mix_key(self.key, 0x4D4F_4441_4C5F_4344),
+        }
+    }
+
+    /// 解析关闭按钮键。
+    #[must_use]
+    pub const fn resolved_close_key(&self) -> u64 {
+        match self.close_key {
+            Some(k) => k,
+            None => mix_key(self.key, 0x4D4F_4441_4C5F_434C),
+        }
+    }
+
+    /// 在给定视口尺寸下计算居中且钳制于 `viewport - 32px` 的卡片矩形。
+    #[must_use]
+    pub fn resolve_card_rect(&self, viewport: Vec2) -> Rect {
+        let vp_rect = Rect::new(0.0, 0.0, viewport.x.max(0.0), viewport.y.max(0.0));
+        if let Some(custom) = self.custom_size {
+            let w = custom
+                .x
+                .max(200.0)
+                .min((vp_rect.width() - DIALOG_VIEWPORT_INSET).max(200.0));
+            let h = custom
+                .y
+                .max(160.0)
+                .min((vp_rect.height() - DIALOG_VIEWPORT_INSET).max(160.0));
+            Rect::new(
+                vp_rect.origin.x + (vp_rect.width() - w) * 0.5,
+                vp_rect.origin.y + (vp_rect.height() - h) * 0.5,
+                w,
+                h,
+            )
+        } else {
+            self.size.resolve_centered_rect(vp_rect)
+        }
+    }
+
+    /// 生成对应的底层 [`ModalDesc`]。
+    #[must_use]
+    pub fn to_modal_desc(&self, viewport: Vec2) -> ModalDesc {
+        let mut desc = ModalDesc::new(self.resolve_card_rect(viewport));
+        let a11y_label = if !self.label.is_empty() {
+            self.label.clone()
+        } else {
+            self.title.clone().unwrap_or_default()
+        };
+        desc.label = a11y_label;
+        desc.radius = self.radius;
+        desc.backdrop_blur = self.backdrop_blur;
+        desc.close_button = self.show_close_button;
+        desc.title_bar_height = self.title_bar_height;
+        desc
+    }
+}
+
+// ============================================================================
+// ViewBuilder 扩展方法
+// ============================================================================
+
+impl<'a> ViewBuilder<'a> {
+    /// 沿父链推导当前节点可用的最大折行宽度（逻辑像素）。
+    ///
+    /// 结合显式祖先像素/百分比宽度、累计水平内边距/边框以及上一帧已求解布局矩形，
+    /// 确保首帧与后续帧均能按父容器宽度正确折行且绝不超出右边界。
+    fn resolve_wrapped_max_width(&self, key: u64) -> f32 {
+        let mut pad_x = 0.0_f32;
+        let mut scale_x = 1.0_f32;
+        let mut ancestor_limit: Option<f32> = None;
+        let mut cur = self.parent;
+        let mut hops = 0usize;
+
+        while hops < 64 {
+            let Some(node) = self.world.get(cur) else {
+                break;
+            };
+            pad_x += node.desc.padding.left.max(0.0)
+                + node.desc.padding.right.max(0.0)
+                + node.desc.border_width.max(0.0) * 2.0;
+
+            let unit = DimUnit::from_u8(node.desc.width.unit);
+            if unit == DimUnit::Px && node.desc.width.value.is_finite() && node.desc.width.value > 0.0
+            {
+                let inner = (node.desc.width.value * scale_x - pad_x).max(1.0);
+                ancestor_limit = Some(ancestor_limit.map_or(inner, |prev| prev.min(inner)));
+                break;
+            }
+            if unit == DimUnit::Percent
+                && node.desc.width.value.is_finite()
+                && node.desc.width.value > 0.0
+            {
+                scale_x *= (node.desc.width.value / 100.0).clamp(0.0, 1.0);
+            }
+
+            let max_unit = DimUnit::from_u8(node.desc.max_width.unit);
+            if max_unit == DimUnit::Px
+                && node.desc.max_width.value.is_finite()
+                && node.desc.max_width.value > 0.0
+            {
+                let inner = (node.desc.max_width.value * scale_x - pad_x).max(1.0);
+                ancestor_limit = Some(ancestor_limit.map_or(inner, |prev| prev.min(inner)));
+            }
+
+            if node.parent == cur {
+                break;
+            }
+            cur = node.parent;
+            hops += 1;
+        }
+
+        let fallback = ancestor_limit
+            .unwrap_or_else(|| (self.ctx.viewport.x * scale_x - pad_x).max(1.0));
+        let prev_w = self
+            .widget_rect(key)
+            .map(|r| r.width())
+            .filter(|w| w.is_finite() && *w > 1.0);
+
+        match (prev_w, ancestor_limit) {
+            (Some(pw), Some(al)) => pw.min(al).max(1.0),
+            (Some(pw), None) => pw.max(1.0),
+            (None, _) => fallback.max(1.0),
+        }
+    }
+
+    /// 放置按父容器最大宽度自动折行的多行文本（自定义样式与语义颜色令牌）。
+    ///
+    /// 正确处理中英文混排、显式换行以及超长无空格字符串（如长文件路径或连续数字报错），
+    /// 绝不穿出父容器右边界；不影响现有单行 [`Self::text_primary`] / [`Self::text_muted`] 语义。
+    pub fn text_wrapped_with(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        style: TextStyle,
+        color: Token,
+    ) -> NodeId {
+        let text = text.into();
+        let max_width_hint = self.resolve_wrapped_max_width(key);
+        let mut desc = RawNodeDesc::container()
+            .key(key)
+            .width(Dim::percent(100.0));
+        desc.min_width = Dim::px(0.0);
+        desc.flex_shrink = 0.0;
+        let widget = WrappedTextDesc::new(text.clone(), style, color, max_width_hint);
+        let node = self.add_with_layout(key, desc, widget);
+        self.world.set_text(node, text);
+        node
+    }
+
+    /// 放置主前景色（`Token::TEXT_PRIMARY`）自动折行多行文本。
+    pub fn text_wrapped(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        size: f32,
+        weight: u16,
+    ) -> NodeId {
+        let mut style = TextStyle::sized(size);
+        style.weight = weight;
+        self.text_wrapped_with(key, text, style, Token::TEXT_PRIMARY)
+    }
+
+    /// 放置次级柔和色（`Token::TEXT_SECONDARY`）自动折行多行文本。
+    pub fn text_wrapped_muted(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        size: f32,
+    ) -> NodeId {
+        let style = TextStyle::sized(size);
+        self.text_wrapped_with(key, text, style, Token::TEXT_SECONDARY)
+    }
+
+    /// 声明标准确认弹窗（全屏遮罩、严重级别图标、可滚动折行正文、2~3 操作按钮、可选勾选槽位、
+    /// `Esc` 控制与高危安全默认焦点）。
+    pub fn alert_dialog(&mut self, dialog: StandardAlertDialog) -> NodeId {
+        let effective_key = self.scoped_key(dialog.key);
+        self.declared_overlays.insert(effective_key);
+        if self.overlays.is_dismissed(effective_key) {
+            return self.world.root();
+        }
+
+        let vp = self.ctx.viewport;
+        let card_rect = dialog.resolve_card_rect(vp);
+        let raw_scope = dialog.focus_scope();
+        let scoped_focus: Vec<u64> = raw_scope.iter().map(|&k| self.scoped_key(k)).collect();
+        let was_open = self.overlays.stack().contains(effective_key);
+
+        let entry = OverlayEntry::modal(effective_key, card_rect, scoped_focus.clone());
+        let _ = self
+            .overlays
+            .open_declared_with_escape(entry, dialog.escape_dismissible, self.focus);
+
+        // 首次打开或当前焦点不在弹窗焦点作用域内时，自动落到安全默认焦点；
+        // 高危 `Destructive` 操作严禁将初始焦点落在危险确认按钮上。
+        let current_in_scope = self
+            .focus
+            .focused()
+            .is_some_and(|focused| scoped_focus.contains(&focused));
+        if !was_open || !current_in_scope {
+            if let Some(init_key) = dialog.resolved_initial_focus_key() {
+                let scoped_init = self.scoped_key(init_key);
+                self.focus.focus(scoped_init, FocusCause::Programmatic);
+            }
+        }
+
+        let scrim_key = dialog.resolved_scrim_key();
+        let card_key = dialog.resolved_card_key();
+        let mut scrim_desc = RawNodeDesc::container()
+            .absolute()
+            .size(vp.x, vp.y)
+            .z_index(1200)
+            .portal_root()
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .fill_token(u32::from(Token::SCRIM.raw()));
+        if dialog.scrim_dismissible {
+            scrim_desc = scrim_desc
+                .flags(NodeFlags::INTERACTIVE)
+                .cursor_icon(NodeCursorIcon::Default);
+        }
+
+        let is_destructive = dialog.is_destructive();
+        self.container(scrim_key, scrim_desc, |overlay| {
+            let mut card_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(card_rect.width()))
+                .height(Dim::px(card_rect.height()))
+                .padding(Edges::all(DIALOG_PADDING))
+                .gap(14.0)
+                .radius(DIALOG_RADIUS)
+                .flags(NodeFlags::CLIP)
+                .cursor_icon(NodeCursorIcon::Default)
+                .fill_token(u32::from(Token::OVERLAY_BG.raw()))
+                .border(u32::from(Token::CARD_BORDER.raw()), DIALOG_BORDER_WIDTH);
+            card_desc.shadow_blur = DIALOG_SHADOW;
+
+            let card_node = overlay.container(card_key, card_desc, |card| {
+                // 头部：严重级别图标 + 自动折行标题。
+                let mut header_desc = RawNodeDesc::container()
+                    .row()
+                    .width(Dim::percent(100.0))
+                    .align(Align::Center)
+                    .gap(12.0);
+                header_desc.flex_shrink = 0.0;
+                card.container(mix_key(dialog.key, 1), header_desc, |hdr| {
+                    hdr.add(
+                        mix_key(dialog.key, 2),
+                        AlertSeverityBadge {
+                            severity: dialog.severity,
+                            size: DIALOG_ICON,
+                            z: 706,
+                        },
+                    );
+                    hdr.col_grow(mix_key(dialog.key, 3), 0.0, |title_col| {
+                        title_col.text_wrapped(mix_key(dialog.key, 4), dialog.title.as_str(), 17.0, 600);
+                    });
+                });
+
+                // 正文：自动折行 + 窄视口/长文案垂直滚动。
+                let mut body_scroll_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0));
+                body_scroll_desc.flex_grow = 1.0;
+                body_scroll_desc.flex_shrink = 1.0;
+                body_scroll_desc.flex_basis = Dim::px(0.0);
+                body_scroll_desc.min_width = Dim::px(0.0);
+                body_scroll_desc.min_height = Dim::px(0.0);
+                card.scroll_view_with(
+                    mix_key(dialog.key, 5),
+                    body_scroll_desc,
+                    true,
+                    |body| {
+                        body.text_wrapped_muted(mix_key(dialog.key, 6), dialog.message.as_str(), 14.0);
+                    },
+                );
+
+                // 可选底部勾选槽位。
+                if let Some(cb) = &dialog.checkbox {
+                    let cb_desc = CheckboxDesc::new(Rect::ZERO, cb.label.as_str()).with_state(if cb.checked
+                    {
+                        CheckState::Checked
+                    } else {
+                        CheckState::Unchecked
+                    });
+                    if cb.disabled {
+                        card.add(
+                            cb.key,
+                            DisabledAwareWidget {
+                                inner: cb_desc,
+                                disabled: true,
+                            },
+                        );
+                    } else {
+                        card.checkbox(cb.key, cb_desc);
+                    }
+                }
+
+                // 底部分隔线。
+                let mut div_desc = RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::px(1.0))
+                    .fill_token(u32::from(Token::DIVIDER.raw()));
+                div_desc.flex_shrink = 0.0;
+                card.container(mix_key(dialog.key, 7), div_desc, |_| {});
+
+                // 底部操作按钮行（右对齐，支持 2~3 个操作：可选第三安全操作、取消、确认）。
+                let mut footer_desc = RawNodeDesc::container()
+                    .row()
+                    .width(Dim::percent(100.0))
+                    .align(Align::Center)
+                    .justify(Justify::FlexEnd)
+                    .gap(MODAL_ACTION_GAP);
+                footer_desc.flex_shrink = 0.0;
+                card.container(mix_key(dialog.key, 8), footer_desc, |footer| {
+                    if let Some(sec) = &dialog.secondary {
+                        let sec_desc =
+                            ButtonDesc::label(sec.label.as_str()).variant(ButtonVariant::Secondary);
+                        if sec.disabled {
+                            footer.add(
+                                sec.key,
+                                DisabledAwareWidget {
+                                    inner: sec_desc,
+                                    disabled: true,
+                                },
+                            );
+                        } else {
+                            footer.button(sec.key, sec_desc);
+                        }
+                    }
+
+                    let cancel_desc =
+                        ButtonDesc::label(dialog.cancel.label.as_str()).variant(ButtonVariant::Secondary);
+                    if dialog.cancel.disabled {
+                        footer.add(
+                            dialog.cancel.key,
+                            DisabledAwareWidget {
+                                inner: cancel_desc,
+                                disabled: true,
+                            },
+                        );
+                    } else {
+                        footer.button(dialog.cancel.key, cancel_desc);
+                    }
+
+                    let mut confirm_desc =
+                        ButtonDesc::label(dialog.confirm.label.as_str()).variant(ButtonVariant::Primary);
+                    if is_destructive {
+                        confirm_desc = confirm_desc.with_tokens(destructive_button_tokens());
+                    }
+                    if dialog.confirm.disabled {
+                        footer.add(
+                            dialog.confirm.key,
+                            DisabledAwareWidget {
+                                inner: confirm_desc,
+                                disabled: true,
+                            },
+                        );
+                    } else {
+                        footer.button(dialog.confirm.key, confirm_desc);
+                    }
+                });
+            });
+
+            // 为卡片补充 AlertDialog 无障碍语义标注。
+            let scoped_card = overlay.scoped_key(card_key);
+            let mut a11y = A11yNode::new(Role::AlertDialog, dialog.title.clone(), card_rect);
+            a11y.description = dialog.message.clone();
+            overlay.push(
+                mix_key(scoped_card, 0x4131_3159),
+                WidgetOutput {
+                    a11y: Some(a11y),
+                    ..Default::default()
+                },
+            );
+            let _ = card_node;
+        })
+    }
+
+    /// 声明标准通用模态框（基于 [`ModalDesc`] 与 [`ModalSizePreset`]）。
+    ///
+    /// 统一提供全屏遮罩、视口居中钳制（`vp - 32px`）、可选标题栏与关闭按钮、
+    /// 内容区闭包以及 `Esc` / 遮罩点击控制；保留 [`Self::modal_scrim`] 兼容老代码。
+    pub fn modal(&mut self, modal: StandardModal, build: impl FnOnce(&mut Self)) -> NodeId {
+        let effective_key = self.scoped_key(modal.key);
+        self.declared_overlays.insert(effective_key);
+        if self.overlays.is_dismissed(effective_key) {
+            return self.world.root();
+        }
+
+        let vp = self.ctx.viewport;
+        let card_rect = modal.resolve_card_rect(vp);
+        let scrim_key = modal.resolved_scrim_key();
+        let card_key = modal.resolved_card_key();
+        let close_key = modal.resolved_close_key();
+
+        let mut scoped_focus: Vec<u64> = modal
+            .focus_scope
+            .iter()
+            .map(|&k| self.scoped_key(k))
+            .collect();
+        if modal.show_close_button {
+            let scoped_close = self.scoped_key(close_key);
+            if !scoped_focus.contains(&scoped_close) {
+                scoped_focus.push(scoped_close);
+            }
+        }
+
+        let entry = OverlayEntry::modal(effective_key, card_rect, scoped_focus);
+        let _ = self
+            .overlays
+            .open_declared_with_escape(entry, modal.escape_dismissible, self.focus);
+
+        let mut scrim_desc = RawNodeDesc::container()
+            .absolute()
+            .size(vp.x, vp.y)
+            .z_index(1200)
+            .portal_root()
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .fill_token(u32::from(Token::SCRIM.raw()));
+        if modal.scrim_dismissible {
+            scrim_desc = scrim_desc
+                .flags(NodeFlags::INTERACTIVE)
+                .cursor_icon(NodeCursorIcon::Default);
+        }
+
+        let show_header = modal.title.is_some() || modal.show_close_button;
+        let a11y_label = if !modal.label.is_empty() {
+            modal.label.clone()
+        } else {
+            modal.title.clone().unwrap_or_default()
+        };
+
+        self.container(scrim_key, scrim_desc, |overlay| {
+            let mut card_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(card_rect.width()))
+                .height(Dim::px(card_rect.height()))
+                .padding(Edges::ZERO)
+                .gap(0.0)
+                .radius(modal.radius)
+                .flags(NodeFlags::CLIP)
+                .cursor_icon(NodeCursorIcon::Default)
+                .fill_token(u32::from(Token::OVERLAY_BG.raw()))
+                .border(u32::from(Token::CARD_BORDER.raw()), MODAL_BORDER_WIDTH);
+            card_desc.shadow_blur = MODAL_SHADOW;
+
+            overlay.container(card_key, card_desc, |card| {
+                if show_header {
+                    let mut header_desc = RawNodeDesc::container()
+                        .row()
+                        .width(Dim::percent(100.0))
+                        .padding(Edges::ltrb(20.0, 8.0, 12.0, 8.0))
+                        .align(Align::Center)
+                        .justify(Justify::SpaceBetween)
+                        .gap(12.0);
+                    header_desc.min_height = Dim::px(modal.title_bar_height.max(36.0));
+                    header_desc.flex_shrink = 0.0;
+
+                    card.container(mix_key(modal.key, 1), header_desc, |hdr| {
+                        if let Some(title) = &modal.title {
+                            hdr.col_grow(mix_key(modal.key, 2), 0.0, |title_col| {
+                                title_col.text_wrapped(mix_key(modal.key, 3), title.as_str(), 16.0, 600);
+                            });
+                        } else {
+                            hdr.spacer(mix_key(modal.key, 4));
+                        }
+                        if modal.show_close_button {
+                            let mut close_btn = IconButtonDesc::new(ShellIcon::Close, "Close")
+                                .size(28.0)
+                                .radius(4.0);
+                            close_btn.background = Token::OVERLAY_BG;
+                            hdr.icon_button(close_key, close_btn);
+                        }
+                    });
+
+                    let mut div_desc = RawNodeDesc::container()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::px(1.0))
+                        .fill_token(u32::from(Token::DIVIDER.raw()));
+                    div_desc.flex_shrink = 0.0;
+                    card.container(mix_key(modal.key, 5), div_desc, |_| {});
+                }
+
+                let mut body_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .padding(Edges::all(modal.content_padding.max(0.0)))
+                    .gap(modal.content_gap.max(0.0))
+                    .flags(NodeFlags::CLIP);
+                body_desc.flex_grow = 1.0;
+                body_desc.flex_shrink = 1.0;
+                body_desc.flex_basis = Dim::px(0.0);
+                body_desc.min_width = Dim::px(0.0);
+                body_desc.min_height = Dim::px(0.0);
+                card.container(mix_key(modal.key, 6), body_desc, build);
+            });
+
+            // 补充标准 Dialog 无障碍语义节点。
+            let scoped_card = overlay.scoped_key(card_key);
+            overlay.push(
+                mix_key(scoped_card, 0x4131_315A),
+                WidgetOutput {
+                    a11y: Some(A11yNode::new(Role::Dialog, a11y_label, card_rect)),
+                    ..Default::default()
+                },
+            );
+        })
+    }
+}

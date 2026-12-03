@@ -13,7 +13,7 @@ pub use crate::custom_pass::{
 };
 
 /// 扩展外部纹理槽位容量（支持下游资产应用的大规模缩略图与下游渲染工具的多 Pass RT 检视）。
-pub const EXTENDED_EXTERNAL_SLOTS: u32 = 256;
+pub const EXTENDED_EXTERNAL_SLOTS: u32 = 512;
 
 /// 跨 API / 跨进程外部显存句柄类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -89,19 +89,19 @@ impl ExternalImageDesc {
     }
 }
 
-/// 支持最多 256 个槽位的扩展外部纹理分配器（位图实现，O(1) 分配与释放，零堆分配）。
+/// 支持最多 512 个槽位的扩展外部纹理分配器（位图实现，O(1) 分配与释放，零堆分配）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExtendedExternalSlots {
-    words: [u64; 4],
+    words: [u64; 8],
     base_slot: u32,
 }
 
 impl ExtendedExternalSlots {
-    /// 以指定起始 Bindless 槽位创建 256 槽位分配器。
+    /// 以指定起始 Bindless 槽位创建 512 槽位分配器。
     #[must_use]
     pub const fn new(base_slot: u32) -> Self {
         Self {
-            words: [0; 4],
+            words: [0; 8],
             base_slot,
         }
     }
@@ -112,7 +112,7 @@ impl ExtendedExternalSlots {
         self.base_slot
     }
 
-    /// 总槽位容量（256）。
+    /// 总槽位容量（512）。
     #[must_use]
     pub const fn capacity(&self) -> u32 {
         EXTENDED_EXTERNAL_SLOTS
@@ -125,6 +125,10 @@ impl ExtendedExternalSlots {
             + self.words[1].count_ones()
             + self.words[2].count_ones()
             + self.words[3].count_ones()
+            + self.words[4].count_ones()
+            + self.words[5].count_ones()
+            + self.words[6].count_ones()
+            + self.words[7].count_ones()
     }
 
     /// 判断槽位是否属于本分配器管辖范围。
@@ -163,7 +167,7 @@ impl ExtendedExternalSlots {
 
     /// 清空全部已分配槽位。
     pub fn clear(&mut self) {
-        self.words = [0; 4];
+        self.words = [0; 8];
     }
 }
 
@@ -290,7 +294,7 @@ impl TextureInspectorParams {
 /// 已导入的外部共享纹理句柄包（持有 `VkImage`、`VkDeviceMemory`、`VkImageView` 与分配的 Bindless 槽位）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ImportedExternalTexture {
-    /// 分配的 Bindless 纹理槽位（`48..304`）。
+    /// 分配的 Bindless 纹理槽位（`48..560`）。
     pub bindless_slot: u32,
     /// 导入的 Vulkan 图像句柄。
     pub image: ash::vk::Image,
@@ -352,7 +356,7 @@ mod tests {
     #[test]
     fn extended_external_slots_allocate_all_256_and_reclaim() {
         let mut slots = ExtendedExternalSlots::new(64);
-        assert_eq!(slots.capacity(), 256);
+        assert_eq!(slots.capacity(), EXTENDED_EXTERNAL_SLOTS);
         assert_eq!(slots.used(), 0);
 
         let mut allocated = Vec::new();
@@ -360,13 +364,13 @@ mod tests {
             assert!(slots.owns(s));
             allocated.push(s);
         }
-        assert_eq!(allocated.len(), 256);
-        assert_eq!(slots.used(), 256);
+        assert_eq!(allocated.len(), EXTENDED_EXTERNAL_SLOTS as usize);
+        assert_eq!(slots.used(), EXTENDED_EXTERNAL_SLOTS);
         assert_eq!(slots.allocate(), None);
 
         assert!(slots.release(allocated[137]));
         assert!(!slots.release(allocated[137]));
-        assert_eq!(slots.used(), 255);
+        assert_eq!(slots.used(), EXTENDED_EXTERNAL_SLOTS - 1);
         assert_eq!(slots.allocate(), Some(allocated[137]));
     }
 

@@ -141,6 +141,80 @@ pub struct CompressedTextureCapabilities {
     pub active_backend: CompressedTextureBackend,
 }
 
+/// GPU 设备本地显存预算、实际占用与单张 2D 纹理尺寸上限遥测快照。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct GpuVramTelemetry {
+    /// 所有 `DEVICE_LOCAL` 显存堆的总容量（字节）。
+    pub device_local_total_bytes: u64,
+    /// 驱动报告的当前可用显存预算（字节）；不支持 `VK_EXT_memory_budget` 时回退为 `device_local_total_bytes`。
+    pub budget_bytes: u64,
+    /// 驱动报告的当前进程显存占用（字节）；不支持 `VK_EXT_memory_budget` 时回退为调用方传入的 `tracked_vram_bytes`。
+    pub usage_bytes: u64,
+    /// 当前设备是否已协商启用 `VK_EXT_memory_budget` 扩展。
+    pub supports_memory_budget_ext: bool,
+    /// 物理设备支持的单张 2D 纹理最大边长（`limits.maxImageDimension2D`，像素）。
+    pub max_image_dimension_2d: u32,
+}
+
+/// 统计物理设备内存属性中所有 `DEVICE_LOCAL` 显存堆的总容量（字节）。
+#[must_use]
+pub fn sum_device_local_heap_bytes(memory_properties: &vk::PhysicalDeviceMemoryProperties) -> u64 {
+    let heap_count = (memory_properties.memory_heap_count as usize)
+        .min(memory_properties.memory_heaps.len());
+    let mut total = 0u64;
+    for heap in &memory_properties.memory_heaps[..heap_count] {
+        if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
+            total = total.saturating_add(heap.size);
+        }
+    }
+    total
+}
+
+/// 依据显存堆属性与可选的 `VK_EXT_memory_budget` 原始数组构建 [`GpuVramTelemetry`]。
+///
+/// 当 `heap_budget` 与 `heap_usage` 均提供时，仅累加 `DEVICE_LOCAL` 堆对应的预算与占用；
+/// 否则回退为 `budget_bytes = device_local_total_bytes` 与 `usage_bytes = tracked_vram_bytes`。
+#[must_use]
+pub fn build_gpu_vram_telemetry(
+    memory_properties: &vk::PhysicalDeviceMemoryProperties,
+    heap_budget: Option<&[u64]>,
+    heap_usage: Option<&[u64]>,
+    tracked_vram_bytes: u64,
+    max_image_dimension_2d: u32,
+) -> GpuVramTelemetry {
+    let device_local_total_bytes = sum_device_local_heap_bytes(memory_properties);
+    let Some((budgets, usages)) = heap_budget.zip(heap_usage) else {
+        return GpuVramTelemetry {
+            device_local_total_bytes,
+            budget_bytes: device_local_total_bytes,
+            usage_bytes: tracked_vram_bytes,
+            supports_memory_budget_ext: false,
+            max_image_dimension_2d,
+        };
+    };
+
+    let heap_count = (memory_properties.memory_heap_count as usize)
+        .min(memory_properties.memory_heaps.len())
+        .min(budgets.len())
+        .min(usages.len());
+    let mut budget_bytes = 0u64;
+    let mut usage_bytes = 0u64;
+    for (index, heap) in memory_properties.memory_heaps[..heap_count].iter().enumerate() {
+        if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
+            budget_bytes = budget_bytes.saturating_add(budgets[index]);
+            usage_bytes = usage_bytes.saturating_add(usages[index]);
+        }
+    }
+
+    GpuVramTelemetry {
+        device_local_total_bytes,
+        budget_bytes,
+        usage_bytes,
+        supports_memory_budget_ext: true,
+        max_image_dimension_2d,
+    }
+}
+
 impl GpuFeatures {
     /// 架构正常运行不可或缺的核心特性集合。
     #[must_use]
@@ -745,6 +819,10 @@ pub struct Gpu {
     pub features: GpuFeatures,
     /// 设备压缩纹理（BC7）能力探测结果。
     compressed_textures: CompressedTextureCapabilities,
+    /// 缓存的物理设备单张 2D 纹理最大边长（`properties.limits.max_image_dimension2_d`）。
+    max_image_dimension_2d: u32,
+    /// 当前逻辑设备是否已启用 `VK_EXT_memory_budget` 扩展。
+    supports_memory_budget_ext: bool,
     pub enabled_device_extensions: Vec<String>,
     /// 实际启用的实例扩展列表。
     ///
@@ -913,6 +991,7 @@ pub fn is_optional_device_extension(name: &str) -> bool {
             | "VK_KHR_present_wait"
             | "VK_KHR_present_id"
             | "VK_KHR_external_memory_win32"
+            | "VK_EXT_memory_budget"
     )
 }
 
@@ -1126,16 +1205,13 @@ impl Gpu {
 
     unsafe fn new_inner(config: GpuConfig) -> Result<Self, GpuError> {
         let requested_device_extensions = {
+            let mut exts = config.device_extensions.clone();
+            push_unique(&mut exts, "VK_EXT_memory_budget");
             #[cfg(windows)]
             {
-                let mut exts = config.device_extensions.clone();
                 push_unique(&mut exts, "VK_KHR_external_memory_win32");
-                exts
             }
-            #[cfg(not(windows))]
-            {
-                config.device_extensions.clone()
-            }
+            exts
         };
         let mut diag = GpuInitDiagnostics {
             stage: "Entry::load",
@@ -1807,6 +1883,11 @@ impl Gpu {
         let khr_draw_indirect_count =
             ash::khr::draw_indirect_count::Device::new(&instance, &device);
 
+        let max_image_dimension_2d = properties.limits.max_image_dimension2_d;
+        let supports_memory_budget_ext = enabled_device_extensions
+            .iter()
+            .any(|ext| ext == "VK_EXT_memory_budget");
+
         let lifetime = DeviceLifetime {
             device: device.clone(),
             alive: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -1825,6 +1906,8 @@ impl Gpu {
             transfer_queue,
             features,
             compressed_textures,
+            max_image_dimension_2d,
+            supports_memory_budget_ext,
             enabled_device_extensions,
             enabled_instance_extensions,
             khr_dynamic_rendering,
@@ -1888,6 +1971,57 @@ impl Gpu {
     #[must_use]
     pub const fn compressed_texture_capabilities(&self) -> CompressedTextureCapabilities {
         self.compressed_textures
+    }
+
+    /// 返回物理设备支持的单张 2D 纹理最大边长（`limits.maxImageDimension2D`，像素）。
+    #[must_use]
+    pub const fn max_image_dimension_2d(&self) -> u32 {
+        self.max_image_dimension_2d
+    }
+
+    /// 返回当前逻辑设备是否已启用 `VK_EXT_memory_budget` 扩展。
+    #[must_use]
+    pub const fn supports_memory_budget_ext(&self) -> bool {
+        self.supports_memory_budget_ext
+    }
+
+    /// 查询当前 GPU 的设备本地显存预算、占用与单张 2D 纹理尺寸上限快照。
+    ///
+    /// * 当设备已启用 `VK_EXT_memory_budget` 时，通过 `vkGetPhysicalDeviceMemoryProperties2`
+    ///   实时读取各 `DEVICE_LOCAL` 堆的 `heapBudget` 与 `heapUsage`；
+    /// * 当驱动不支持该扩展时，安全回退为 `budget_bytes = device_local_total_bytes`
+    ///   与 `usage_bytes = tracked_vram_bytes`。
+    #[must_use]
+    pub fn query_vram_telemetry(&self, tracked_vram_bytes: u64) -> GpuVramTelemetry {
+        if self.supports_memory_budget_ext {
+            let mut budget_props = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+            let memory_properties = {
+                let mut mem_props2 =
+                    vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget_props);
+                // SAFETY: `self.instance` 与 `self.physical` 均有效，且已确认启用
+                // `VK_EXT_memory_budget` 扩展，链入 `VkPhysicalDeviceMemoryBudgetPropertiesEXT` 合法。
+                unsafe {
+                    self.instance
+                        .get_physical_device_memory_properties2(self.physical, &mut mem_props2);
+                }
+                mem_props2.memory_properties
+            };
+            build_gpu_vram_telemetry(
+                &memory_properties,
+                Some(&budget_props.heap_budget),
+                Some(&budget_props.heap_usage),
+                tracked_vram_bytes,
+                self.max_image_dimension_2d,
+            )
+        } else {
+            build_gpu_vram_telemetry(
+                &self.memory_properties,
+                None,
+                None,
+                tracked_vram_bytes,
+                self.max_image_dimension_2d,
+            )
+        }
     }
 
     /// 内存类型查找的公开封装（供纹理池使用）。

@@ -68,6 +68,7 @@ pub mod clock;
 pub mod control_plane;
 pub mod crash;
 pub mod ctl;
+mod dialogs; pub use dialogs::*;
 pub mod floating_host;
 pub mod form;
 pub mod gesture;
@@ -91,8 +92,10 @@ pub mod scheduler;
 pub mod settings;
 pub mod splash;
 pub mod state_store;
+pub mod telemetry;
 pub mod testing;
 pub mod theme_driver;
+pub mod tile_assets;
 pub mod tray;
 pub mod tray_menu_host;
 pub mod video;
@@ -175,11 +178,19 @@ pub use settings::{
     SettingsCard,
 };
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
+pub use telemetry::{
+    ResourceTelemetryInput, ResourceTelemetrySampler, ResourceTelemetrySnapshot,
+    DEFAULT_TELEMETRY_SAMPLE_INTERVAL,
+};
 pub use testing::{HeadlessTestHarness, InteractionDriver};
 #[cfg(feature = "offscreen-test")]
 pub use testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use theme_driver::{
     make_theme_snapshot_key, ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver,
+};
+pub use tile_assets::{
+    ResolvedTile, TileAtlasEntryState, TileAtlasHandle, TileAtlasOp, TileAtlasPool,
+    DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES,
 };
 pub use tray::{
     build_tray_menu_tree, compute_tray_menu_popup_rect, ManagedTrayHost, TrayCustomMenuHost,
@@ -266,12 +277,14 @@ pub use unbound_asset::{
     AtlasPageId, CompressedPixelFormat, CompressedTextureError, CompressedTexturePayload,
     UploadPacingBudget,
 };
-pub use unbound_gpu::device::{CompressedTextureBackend, CompressedTextureCapabilities};
+pub use unbound_gpu::device::{
+    CompressedTextureBackend, CompressedTextureCapabilities, GpuVramTelemetry,
+};
 pub use unbound_gpu::{
     ExternalTextureFilter, ImageChannelMask, TextureAddressMode, VideoUploadTier,
 };
 pub use unbound_input::{FocusGroup, FocusGroupMode, RovingKey, RovingOrientation};
-pub use unbound_platform::WindowBackdropMaterial;
+pub use unbound_platform::{HostMemoryTelemetry, WindowBackdropMaterial};
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::UiWidget;
 pub use unbound_widgets::slider::{Orientation, SliderOrientation};

@@ -523,6 +523,7 @@ impl VerticalTabStripWidget {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_strip_contents(
         &self,
         ui_ctx: &mut TextCtx<'_>,
@@ -977,6 +978,7 @@ impl UiWidget for VerticalTabStripWidget {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_vertical_text(
     ui_ctx: &mut TextCtx<'_>,
     text: &str,

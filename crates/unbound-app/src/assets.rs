@@ -226,6 +226,14 @@ impl ShelfAtlas {
         self.shelf_height = self.shelf_height.max(height + Self::PADDING);
         Some(allocation)
     }
+
+    const fn active_pages(&self) -> u32 {
+        if self.layer == 0 && self.shelf_y == 0 && self.shelf_height == 0 && self.cursor_x == 0 {
+            0
+        } else {
+            self.layer.saturating_add(1)
+        }
+    }
 }
 
 /// 主线程侧的资产前端。
@@ -958,6 +966,47 @@ impl AssetHub {
     /// 在设备丢失恢复（`recover_gpu`）或销毁 Vulkan 上下文时失效清空全部 BC7 页与独立槽。
     pub fn invalidate_all_bc7_pages(&mut self) {
         self.bc7.invalidate_all_pages();
+    }
+
+    /// 当前已使用的共享 RGBA8 内部图集页数量（`0..=EXTERNAL_TEXTURE_BASE`）。
+    #[must_use]
+    pub const fn rgba_atlas_pages(&self) -> u32 {
+        self.atlas.active_pages()
+    }
+
+    /// 当前已绑定就绪的外部托管 RGBA8 纹理数量。
+    #[must_use]
+    pub fn ready_external_texture_count(&self) -> u32 {
+        self.external_textures
+            .values()
+            .filter(|record| matches!(record.state, ExternalTextureState::Ready { .. }))
+            .count() as u32
+    }
+
+    /// 估算当前资产中心追踪的 GPU 纹理显存总字节数（RGBA8 图集页 + BC7 + 视频表面 + 已就绪外部纹理）。
+    #[must_use]
+    pub fn estimated_tracked_vram_bytes(&self) -> u64 {
+        let rgba_page_bytes = (PAGE_SIZE as u64)
+            .saturating_mul(PAGE_SIZE as u64)
+            .saturating_mul(4);
+        let rgba_atlas_bytes = (self.atlas.active_pages() as u64).saturating_mul(rgba_page_bytes);
+        let external_bytes = self
+            .external_textures
+            .values()
+            .fold(0u64, |acc, record| match record.state {
+                ExternalTextureState::Ready { width, height, .. } => acc.saturating_add(
+                    (width as u64)
+                        .saturating_mul(height as u64)
+                        .saturating_mul(4),
+                ),
+                ExternalTextureState::Pending
+                | ExternalTextureState::Failed
+                | ExternalTextureState::Released => acc,
+            });
+        rgba_atlas_bytes
+            .saturating_add(self.bc7.vram_bytes())
+            .saturating_add(self.video_surfaces.metrics().vram_bytes)
+            .saturating_add(external_bytes)
     }
 
     /// 当前活跃的 BC7 动态图集页数量。

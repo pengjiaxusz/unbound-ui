@@ -1097,7 +1097,7 @@ pub use menubar::{
     MenuBarState, MenuBarTokens,
 };
 pub use minimap::{emit_minimap, MinimapDesc, MinimapItem, MinimapState, MINIMAP_INSET};
-pub use modal::{emit_modal, DraggableModalState, ModalDesc, ModalOutput, ModalWidget};
+pub use modal::{emit_modal, DraggableModalState, ModalDesc, ModalFocus, ModalOutput, ModalSizePreset, ModalWidget};
 pub use multi_split::{emit_multi_split, MultiSplitDesc, MultiSplitState, MULTI_SPLIT_GUTTER_SIZE};
 pub use navigation_view::{
     emit_navigation_view, navigation_view_row_node, NavigationViewBackButtonVisible,
