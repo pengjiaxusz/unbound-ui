@@ -280,7 +280,7 @@ impl PerformanceCollector {
         // 曲线历史与即时计数始终逐帧推进；数字读数按 150ms 节流防抖。
         let should_refresh_display = self
             .last_display_refresh_ms
-            .map_or(true, |last| (input.now_ms - last) >= DISPLAY_THROTTLE_MS);
+            .is_none_or(|last| (input.now_ms - last) >= DISPLAY_THROTTLE_MS);
 
         self.snapshot.is_idle = false;
         self.snapshot.budget_ms = self.budget_ms;

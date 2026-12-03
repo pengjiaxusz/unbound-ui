@@ -7133,7 +7133,7 @@ fn draw_hud(canvas: &mut Canvas<'_>, state: &GalleryState, layout: &ShellLayout,
     .with_acrylic(if state.theme.is_dark() {
         unbound_widgets::AcrylicPreset::Transient
     } else {
-        unbound_widgets::AcrylicPreset::Base
+        unbound_widgets::AcrylicPreset::Pane
     });
     let mut desc = desc;
     // 在极窄视口下保持与既有布局安全矩形一致。

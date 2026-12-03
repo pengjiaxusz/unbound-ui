@@ -23,7 +23,7 @@ use crate::overlay::{
     ACRYLIC_OVERLAY_SHADOW,
 };
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
-use crate::{ControlState, WidgetOutput};
+use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 默认滑动历史窗口容量（帧）。
 pub const DEFAULT_PERF_HISTORY_CAP: usize = 120;
@@ -642,7 +642,7 @@ pub fn emit_performance_monitor(
 pub fn emit_performance_monitor_with_shaper<F>(
     node: u64,
     desc: &PerformanceMonitorDesc,
-    _control: ControlState,
+    control: ControlState,
     mut shape: F,
 ) -> WidgetOutput
 where
@@ -656,13 +656,17 @@ where
 
     let z = desc.z;
     // 底板：嵌入式走标准 Fluent 卡片，浮层走应用内亚克力（Solid 时自动回退高可读纯色底板）。
+    let border_token = match control.phase {
+        PointerPhase::Hovered | PointerPhase::Pressed => Token::PRIMARY,
+        PointerPhase::Idle => Token::CARD_BORDER,
+    };
     if desc.mode == PerformanceMonitorMode::Expanded && matches!(desc.acrylic, AcrylicPreset::Solid)
     {
         out.primitives.push(outlined(
             rect,
             10.0,
             Token::SURFACE,
-            Token::CARD_BORDER,
+            border_token,
             1.0,
             0.0,
             z,
