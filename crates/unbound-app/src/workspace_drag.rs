@@ -44,7 +44,7 @@ use unbound_workspace::{
 
 use crate::{Application, MultiWindowCoordinator};
 
-/// 副窗标题栏拖动期间的默认不透明度（ADR-0066：默认保持 `1.0` 不透明跟随）。
+/// 副窗标题栏拖动期间的默认不透明度（ADR-0067：默认保持 `1.0` 不透明跟随）。
 pub const DEFAULT_SECONDARY_DRAG_OPACITY: f32 = 1.0;
 
 /// 同窗真内容实时预览叠加的淡强调色边框不透明度。
