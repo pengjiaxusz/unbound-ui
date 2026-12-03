@@ -335,18 +335,26 @@ impl CommandRegistry {
                 .with_default_binding(DefaultBinding::press(
                     InputChord::character('k').with_ctrl().with_shift(),
                 )),
-            CommandMeta::new(builtin_commands::TAB_REOPEN_CLOSED, "Reopen Closed Tab", "Tabs")
-                .with_source(CommandSource::Builtin)
-                .with_context("TabView")
-                .with_default_binding(DefaultBinding::press(
-                    InputChord::character('t').with_ctrl().with_shift(),
-                )),
-            CommandMeta::new(builtin_commands::TAB_TOGGLE_VERTICAL, "Toggle Vertical Tabs", "Tabs")
-                .with_source(CommandSource::Builtin)
-                .with_context("TabView")
-                .with_default_binding(DefaultBinding::press(
-                    InputChord::character(',').with_ctrl().with_shift(),
-                )),
+            CommandMeta::new(
+                builtin_commands::TAB_REOPEN_CLOSED,
+                "Reopen Closed Tab",
+                "Tabs",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context("TabView")
+            .with_default_binding(DefaultBinding::press(
+                InputChord::character('t').with_ctrl().with_shift(),
+            )),
+            CommandMeta::new(
+                builtin_commands::TAB_TOGGLE_VERTICAL,
+                "Toggle Vertical Tabs",
+                "Tabs",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_context("TabView")
+            .with_default_binding(DefaultBinding::press(
+                InputChord::character(',').with_ctrl().with_shift(),
+            )),
             CommandMeta::new(builtin_commands::TAB_SEARCH, "Search Tabs", "Tabs")
                 .with_source(CommandSource::Builtin)
                 .with_context("TabView")

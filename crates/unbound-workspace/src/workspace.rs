@@ -1149,7 +1149,15 @@ impl Workspace {
         &mut self,
         group_id: NodeId,
         color_group_id: ColorGroupId,
-    ) -> Result<(TabColorGroup, Vec<TabSlot>, Vec<WorkspaceLifecycleEvent>, bool), WorkspaceError> {
+    ) -> Result<
+        (
+            TabColorGroup,
+            Vec<TabSlot>,
+            Vec<WorkspaceLifecycleEvent>,
+            bool,
+        ),
+        WorkspaceError,
+    > {
         let group = self
             .root
             .find_group(group_id)

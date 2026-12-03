@@ -291,7 +291,12 @@ impl BaselineHitSnapshot {
                 window_bounds.y
             };
             let strip_h = (window_bounds.bottom() - strip_y).max(0.0);
-            Some(LayoutRect::new(window_bounds.x, strip_y, v_strip_w, strip_h))
+            Some(LayoutRect::new(
+                window_bounds.x,
+                strip_y,
+                v_strip_w,
+                strip_h,
+            ))
         } else {
             None
         };
@@ -1500,12 +1505,13 @@ fn collect_active_group_snapshots(
                     f64::from(ctx.metrics.nested_tab_bar_height_dp)
                 };
                 let tab_bar_h = raw_tab_bar_h.clamp(0.0, bounds.height);
-                let reserve =
-                    if nesting_depth == 0 && (bounds.right() - ctx.window_bounds.right()).abs() < 1.0 {
-                        f64::from(ctx.metrics.right_controls_reserve_dp).clamp(0.0, bounds.width)
-                    } else {
-                        0.0
-                    };
+                let reserve = if nesting_depth == 0
+                    && (bounds.right() - ctx.window_bounds.right()).abs() < 1.0
+                {
+                    f64::from(ctx.metrics.right_controls_reserve_dp).clamp(0.0, bounds.width)
+                } else {
+                    0.0
+                };
                 let usable_tab_bar_w = (bounds.width - reserve).max(0.0);
                 let tab_bar_rect = LayoutRect::new(bounds.x, bounds.y, usable_tab_bar_w, tab_bar_h);
                 let content_rect = LayoutRect::new(

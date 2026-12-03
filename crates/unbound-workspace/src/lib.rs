@@ -63,16 +63,16 @@ pub use persistence::{
     WindowGeometrySnapshot, WindowSessionSnapshot, WorkAreaRect, WorkspaceSessionSnapshot,
     MIN_VISIBLE_TITLEBAR_HEIGHT, MIN_VISIBLE_TITLEBAR_WIDTH, WORKSPACE_SESSION_SCHEMA_VERSION,
 };
-pub use spaces::{
-    OpenSpaceInNewWindowOutcome, RestoredWorkspaceSpaces, SkippedCorruptedSpacePage,
-    SwitchSpaceInPlaceOutcome, WorkspaceSpace, WorkspaceSpaceError, WorkspaceSpaceIcon,
-    WorkspaceSpaceId, WorkspaceSpaceManager, WorkspaceSpacesSnapshot,
-    DEFAULT_WORKSPACE_SPACE_NAME, WORKSPACE_SPACES_SCHEMA_VERSION,
-};
 pub use policy::{
     CloseActivationOrder, DragPolicy, LastTabPolicy, WorkspacePolicy,
     COLLAPSED_VERTICAL_STRIP_WIDTH_DP, DEFAULT_VERTICAL_STRIP_WIDTH_DP,
     MAX_VERTICAL_STRIP_WIDTH_DP, MIN_VERTICAL_STRIP_WIDTH_DP,
+};
+pub use spaces::{
+    OpenSpaceInNewWindowOutcome, RestoredWorkspaceSpaces, SkippedCorruptedSpacePage,
+    SwitchSpaceInPlaceOutcome, WorkspaceSpace, WorkspaceSpaceError, WorkspaceSpaceIcon,
+    WorkspaceSpaceId, WorkspaceSpaceManager, WorkspaceSpacesSnapshot, DEFAULT_WORKSPACE_SPACE_NAME,
+    WORKSPACE_SPACES_SCHEMA_VERSION,
 };
 pub use transaction::{TransactionCommit, WorkspaceTransaction};
 pub use tree::{
