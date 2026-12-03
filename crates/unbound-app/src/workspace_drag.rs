@@ -36,8 +36,9 @@ use unbound_workspace::{
     simulate_drop, wrap_tree_as_nested, ActiveDragKind, BaselineHitSnapshot, ContentId,
     DockCandidate, DockDragModifiers, DockEdge, DockForbidReason, DockSession, DragConflict,
     DragPolicy, DragSessionArbitrator, DragSource, EvaluatedDockCandidate, LayoutNode, LayoutRect,
-    LevelBreadcrumb, LevelStep, LiveDockIndicator, LiveTabDragAction, LiveTabDragError,
-    LiveTabDragPhase, LiveTabDragSession, LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry,
+    ColorGroupId, LevelBreadcrumb, LevelStep, LiveDockIndicator, LiveTabDragAction,
+    LiveTabDragError, LiveTabDragPhase, LiveTabDragSession, LiveTabDragStartParams,
+    LiveTabDragStep, LiveWindowEntry,
     NodeId as WorkspaceNodeId, Point2D, SlotId, SnapshotLayoutMetrics, SplitOrientation, TabSlot,
     TabSlotKind, WindowId as WorkspaceWindowId, Workspace, WorkspaceError,
 };
@@ -2072,6 +2073,68 @@ impl WorkspaceDragCoordinator {
         Ok(initial_phase)
     }
 
+    /// 启动整组标签色彩组实时重排、拆窗与跨窗/同窗停靠会话。
+    pub fn begin_live_color_group_drag(
+        &mut self,
+        windows_top_to_bottom: Vec<LiveWindowEntry>,
+        source_window: WorkspaceWindowId,
+        color_group_id: ColorGroupId,
+        cursor: Point2D,
+        next_window_id: u64,
+        policy: DragPolicy,
+        now_ms: u64,
+        dpi_scale: f32,
+    ) -> Result<LiveTabDragPhase, WorkspaceDragStartError> {
+        let kind = ActiveDragKind::TabDrag {
+            source_window,
+            slot_id: SlotId::new(color_group_id.raw()),
+            duplicate: false,
+        };
+        self.arbitrator
+            .try_begin(kind)
+            .map_err(WorkspaceDragStartError::Conflict)?;
+
+        let session = match LiveTabDragSession::begin_color_group(
+            windows_top_to_bottom,
+            source_window,
+            color_group_id,
+            cursor,
+            next_window_id,
+            policy,
+        ) {
+            Ok(session) => session,
+            Err(LiveTabDragError::WindowNotFound(w)) => {
+                let _ = self.arbitrator.force_cancel();
+                return Err(WorkspaceDragStartError::WindowNotFound(w));
+            }
+            Err(LiveTabDragError::SlotNotFound(slot)) => {
+                let _ = self.arbitrator.force_cancel();
+                return Err(WorkspaceDragStartError::Workspace(
+                    WorkspaceError::SlotNotFound(slot),
+                ));
+            }
+            Err(LiveTabDragError::Workspace(err)) => {
+                let _ = self.arbitrator.force_cancel();
+                return Err(WorkspaceDragStartError::Workspace(err));
+            }
+        };
+
+        let initial_phase = session
+            .phase()
+            .cloned()
+            .expect("live color group drag session must start with a phase");
+        self.tab_drag = None;
+        self.window_drag = None;
+        self.split_resize = None;
+        self.last_ghost_directive = None;
+        self.last_live_preview = None;
+        self.last_cancel_reason = None;
+        self.last_live_rollback = None;
+        self.watchdog.arm(now_ms, dpi_scale);
+        self.live_tab_drag = Some(session);
+        Ok(initial_phase)
+    }
+
     /// 推进浏览器式实时 Tab 拖拽：标签栏内重排、超阈值立即拆真窗、进入他窗/原窗标签栏立即吸回。
     pub fn update_live_tab_drag(
         &mut self,
@@ -2127,6 +2190,14 @@ impl WorkspaceDragCoordinator {
             } => hover_indicator.as_ref(),
             LiveTabDragPhase::AttachedInTabStrip { .. } => None,
         }
+    }
+
+    /// 返回当前贴附态标签栏内的 `2px` 插入线逻辑矩形（垂直栏返回水平 `2px` 插入线）。
+    #[must_use]
+    pub fn live_insert_indicator(&self) -> Option<LayoutRect> {
+        self.live_tab_drag
+            .as_ref()
+            .and_then(LiveTabDragSession::insert_indicator_rect)
     }
 
     /// 当前是否正处于浏览器式实时 Tab 拖拽中。
