@@ -175,11 +175,12 @@ pub use unbound_input::CustomCursorId;
 pub use unbound_widgets::{
     build_drag_hud_layout, emit_canvas_tile_layer_in_layer, emit_checkerboard,
     emit_drag_feedback_hud, emit_drag_feedback_hud_with_text, emit_draw_list,
-    emit_draw_list_in_layer, emit_gradient_surface, emit_tiled_image, position_drag_hud_rect,
-    triangulate_polygon, CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, CheckerboardDesc,
-    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dCommand,
-    Draw2dListDesc, ExternalDropHint, GradientDirection, GradientSurfaceDesc, TiledImageDesc,
-    TilingBasis, TilingMode, TilingRange,
+    emit_draw_list_in_layer, emit_draw_list_in_layer_with_text, emit_draw_list_with_text,
+    emit_gradient_surface, emit_tiled_image, position_drag_hud_rect, triangulate_polygon,
+    CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, CheckerboardDesc,
+    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dColor,
+    Draw2dCommand, Draw2dListDesc, ExternalDropHint, GradientDirection, GradientSurfaceDesc,
+    TiledImageDesc, TilingBasis, TilingMode, TilingRange,
 };
 pub use unbound_workspace::{
     negotiate_drop_target, resolve_file_drop_effect, ActiveDragKind, DragConflict, DragGatePhase,
@@ -14327,13 +14328,14 @@ impl<A: Application> AppRuntime<A> {
                         } else {
                             rect
                         };
-                        unbound_widgets::emit_draw_list_in_layer(
+                        unbound_widgets::emit_draw_list_in_layer_with_text(
                             emit_bounds,
                             &resolved,
                             draw_z,
                             *clip,
                             *pass_layer,
                             *chunk_id,
+                            &mut text_ctx,
                         )
                     } else {
                         let emit_bounds = if *pass_layer == unbound_gpu::data::PassLayer::Canvas {
@@ -14341,13 +14343,14 @@ impl<A: Application> AppRuntime<A> {
                         } else {
                             rect
                         };
-                        unbound_widgets::emit_draw_list_in_layer(
+                        unbound_widgets::emit_draw_list_in_layer_with_text(
                             emit_bounds,
                             commands,
                             draw_z,
                             *clip,
                             *pass_layer,
                             *chunk_id,
+                            &mut text_ctx,
                         )
                     };
                     if !output.primitives.is_empty() {
@@ -18472,6 +18475,112 @@ mod tests {
         assert_eq!(rt.world().len(), 2);
         assert!(rt.collector.primitives.len() >= 1200);
         assert_eq!(rt.collector.primitives.len(), 1200);
+    }
+
+    #[test]
+    fn canvas_draw_list_batches_1000_plus_mixed_rects_glyphs_and_text_in_single_taffy_node() {
+        struct MixedDrawListApp;
+
+        impl Application for MixedDrawListApp {
+            type State = ();
+
+            fn init(&mut self, _: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut commands = Vec::with_capacity(1100);
+                for i in 0..500 {
+                    commands.push(Draw2dCommand::rounded_rect(
+                        Rect::new((i % 25) as f32 * 30.0, (i / 25) as f32 * 18.0, 26.0, 14.0),
+                        [3.0; 4],
+                        unbound_theme::Token::SURFACE_RAISED,
+                    ));
+                }
+                for i in 0..200 {
+                    commands.push(Draw2dCommand::solid_rect_rgba(
+                        Rect::new(
+                            (i % 25) as f32 * 30.0,
+                            380.0 + (i / 25) as f32 * 18.0,
+                            24.0,
+                            14.0,
+                        ),
+                        [80, 140, 220, 255],
+                        2.0,
+                    ));
+                }
+                for i in 0..250 {
+                    commands.push(Draw2dCommand::glyph_char(
+                        Rect::new(
+                            (i % 25) as f32 * 30.0,
+                            540.0 + (i / 25) as f32 * 24.0,
+                            20.0,
+                            20.0,
+                        ),
+                        'A',
+                        16.0,
+                        unbound_theme::Token::TEXT_PRIMARY,
+                    ));
+                }
+                for i in 0..150 {
+                    commands.push(Draw2dCommand::text(
+                        Rect::new(
+                            (i % 15) as f32 * 50.0,
+                            800.0 + (i / 15) as f32 * 18.0,
+                            44.0,
+                            16.0,
+                        ),
+                        "ID",
+                        12.0,
+                        unbound_theme::Token::TEXT_SECONDARY,
+                    ));
+                }
+                ui.canvas_draw_list(101, Some(Vec2::new(800.0, 1000.0)), commands);
+            }
+        }
+
+        let mut rt = AppRuntime::new(MixedDrawListApp, Vec2::new(800.0, 1000.0));
+        let _ = rt.frame(0.0);
+        // Only the root container + 1 CanvasDrawList Taffy node exist; zero extra layout nodes.
+        assert_eq!(rt.world().len(), 2);
+        assert!(
+            rt.collector.primitives.len() > 1000,
+            "expected >1000 batched primitives, got {}",
+            rt.collector.primitives.len()
+        );
+
+        let a_glyphs: Vec<&unbound_gpu::data::GpuPrimitiveInstance> = rt
+            .collector
+            .primitives
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.prim_type(),
+                    unbound_gpu::data::PrimType::Glyph | unbound_gpu::data::PrimType::GlyphColor
+                ) && p.fill_token_or_uv == u32::from(unbound_theme::Token::TEXT_PRIMARY.raw())
+            })
+            .collect();
+        assert_eq!(a_glyphs.len(), 250);
+        let first_layer = a_glyphs[0].border_token_or_tex;
+        let first_pl = rt.collector.payloads[a_glyphs[0].extra_payload_idx as usize];
+        for prim in &a_glyphs[1..] {
+            assert_eq!(prim.border_token_or_tex, first_layer);
+            let pl = rt.collector.payloads[prim.extra_payload_idx as usize];
+            assert_eq!(pl.p0, first_pl.p0);
+            assert_eq!(pl.p1, first_pl.p1);
+        }
+        assert!(
+            rt.glyph_cache.resident_glyphs() <= 8,
+            "expected identical glyphs to reuse a single atlas slot, got {} resident glyphs",
+            rt.glyph_cache.resident_glyphs()
+        );
     }
 
     #[test]

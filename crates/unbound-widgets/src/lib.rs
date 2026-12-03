@@ -114,8 +114,9 @@ pub use drag_hud::{
 };
 pub use draw_list::{
     emit_canvas_tile_layer, emit_canvas_tile_layer_in_layer, emit_draw_list,
-    emit_draw_list_in_layer, triangulate_polygon, CanvasTileDraw, CanvasTileLayerDesc,
-    CanvasTileTexture, Draw2dCommand, Draw2dListDesc,
+    emit_draw_list_in_layer, emit_draw_list_in_layer_with_text, emit_draw_list_with_text,
+    triangulate_polygon, CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, Draw2dColor,
+    Draw2dCommand, Draw2dListDesc,
 };
 pub use shell::{
     emit_brand_badge, emit_feature_card, emit_hero_backdrop, emit_icon_button,
