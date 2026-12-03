@@ -2,7 +2,7 @@
 
 **Status**: accepted
 
-我们为 `unbound-ui` 确立了独立的 **应用内亚克力（In-App Acrylic）** 渲染与控件体系：在 `unbound-gpu` 将局部背景模糊升级为 3 级 Dual-Kawase 并在 `backdrop.frag` 单 Pass 内完成明度混合（Luminosity Blend）、色调叠层（Tint）与程序化微噪点（Noise）合成；按去重升序 `split_z`（上限 4 段）执行多段后景切分；通过 `unbound-theme` 语义预设与 `unbound-widgets` 统一浮层底板原语，默认对 `Menu`、`Popover`、`ComboBox`、`HoverCard` 等瞬态浮层启用应用内亚克力，并在高对比度或透明效果关闭时无抖动回退到纯色底板。
+我们为 `unbound-ui` 确立了独立的 **应用内亚克力（In-App Acrylic）** 渲染与控件体系：在 `unbound-gpu` 采用单轮 `R16G16B16A16_SFLOAT` 高精度 Dual-Kawase 金字塔（1~5 级解析推导，每级无混叠偏移约束在 `0.5..=1.75` 纹素，替代旧 3 轮 8-bit UNORM 过度扩散管线）并在 `backdrop.frag` 单 Pass 内完成明度混合（Luminosity Blend）、色调叠层（Tint）与程序化微噪点（Noise）合成；按去重升序 `split_z`（上限 4 段）执行多段后景切分；通过 `unbound-theme` 语义预设与 `unbound-widgets` 统一浮层底板原语，默认对 `Menu`、`Popover`、`ComboBox`、`HoverCard` 等瞬态浮层启用应用内亚克力，并在高对比度或透明效果关闭时无抖动回退到纯色底板。
 
 ## Considered Options
 

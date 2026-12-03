@@ -115,6 +115,51 @@ impl Camera {
 /// 单帧多段后景切分的安全上限（超出时将更高 `split_z` 请求合并到末段）。
 pub const MAX_BACKDROP_TIERS: usize = 4;
 
+/// 应用内亚克力单轮 Dual-Kawase 金字塔的最大降采样级数（最高 1/32，覆盖 4K 高 DPI）。
+pub(crate) const MAX_BACKDROP_BLUR_LEVELS: usize = 5;
+
+/// 按目标物理高斯标准差 `radius` 与渲染目标尺寸，解析推导无混叠单轮 Dual-Kawase
+/// 金字塔级数与每级纹素偏移倍率（`0.5..=1.75`）。
+///
+/// 经典 SIGGRAPH 2015 Dual-Kawase（5-tap 降采 + 12 权重 8-tap 升采）在第 `k` 级
+/// 产生的单轴方差近似为 `(1.8333 * offset^2 + 0.75) * 4^k`，总方差为等比求和
+/// `(1.8333 * offset^2 + 0.75) * (4^levels - 1) / 3`。将每级偏移严格收敛在
+/// `[0.5, 1.75]` 纹素内可消除跨纹素欠采样与重影，避免多轮盲跑导致模糊过度扩散。
+#[must_use]
+pub(crate) fn backdrop_blur_plan(radius: f32, width: u32, height: u32) -> (usize, f32) {
+    // 兼容历史测试/调用传入 `radius <= 0.0` 时的保守默认模糊强度。
+    let sigma = if radius.is_finite() && radius > 0.0 {
+        radius.clamp(1.0, 96.0)
+    } else {
+        6.0
+    };
+    let mut max_levels = 1usize;
+    for lvl in 2..=MAX_BACKDROP_BLUR_LEVELS {
+        if (width >> lvl) >= 2 && (height >> lvl) >= 2 {
+            max_levels = lvl;
+        } else {
+            break;
+        }
+    }
+    // 优先选择在 `offset <= 1.5` 无混叠上限内即可覆盖目标 `sigma` 的最小金字塔级数。
+    const MAX_UNIT_VAR: f32 = 1.833_333_4 * 1.5 * 1.5 + 0.75;
+    let target_var = sigma * sigma;
+    let mut levels = max_levels;
+    for lvl in 1..=max_levels {
+        let geom = ((1u32 << (2 * lvl)) - 1) as f32 / 3.0;
+        if MAX_UNIT_VAR * geom >= target_var {
+            levels = lvl;
+            break;
+        }
+    }
+    let geom = ((1u32 << (2 * levels)) - 1) as f32 / 3.0;
+    let unit_var = target_var / geom;
+    let offset = ((unit_var - 0.75).max(0.0) / 1.833_333_4)
+        .sqrt()
+        .clamp(0.5, 1.75);
+    (levels, offset)
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BackdropRequest {
     /// 物理像素坐标 `(x, y, width, height)`。
@@ -602,13 +647,18 @@ impl BlurTargets {
             self.deferred_destroys
                 .defer(current_frame, frames_in_flight, old);
         }
+        let vk_format = match desc.format {
+            unbound_graph::TextureFormat::Rgba8 => vk::Format::R8G8B8A8_UNORM,
+            unbound_graph::TextureFormat::Rgba16f => vk::Format::R16G16B16A16_SFLOAT,
+            unbound_graph::TextureFormat::R8 => vk::Format::R8_UNORM,
+        };
         // SAFETY: 仅创建资源；所有权存入对应槽位。
         let (image, memory, view) = unsafe {
             RenderTarget::create_image(
                 gpu,
                 desc.width,
                 desc.height,
-                vk::Format::R8G8B8A8_UNORM,
+                vk_format,
                 vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE,
                 false,
             )?
@@ -2912,9 +2962,7 @@ impl Renderer {
     ) -> Result<(), GpuError> {
         use unbound_graph::TextureFormat;
 
-        let radius = request.radius.max(1.0);
-        let two_levels = radius > 8.0;
-        let three_levels = radius > 16.0;
+        let (levels, offset) = backdrop_blur_plan(request.radius, width, height);
 
         // 场景颜色附件转换为着色器只读采样源。
         let to_sample = [image_barrier(
@@ -2944,64 +2992,35 @@ impl Renderer {
 
         let current_frame = self.frame_index;
         let frames_in_flight = self.frames.len() as u32;
-        let half_desc = unbound_graph::TextureDesc::new(
-            (width / 2).max(1),
-            (height / 2).max(1),
-            TextureFormat::Rgba8,
-        );
+
+        // 为单轮 Dual-Kawase 金字塔按级分配 `R16G16B16A16_SFLOAT` 中间纹理，
+        // 避免深色线性值在 8-bit UNORM 下量化塌陷。
+        let mut mip_handles = Vec::with_capacity(levels);
+        let mut mip_views = Vec::with_capacity(levels);
+        let mut mip_sizes = Vec::with_capacity(levels);
+        for lvl in 0..levels {
+            let shift = (lvl + 1) as u32;
+            let mw = (width >> shift).max(1);
+            let mh = (height >> shift).max(1);
+            let desc = unbound_graph::TextureDesc::new(mw, mh, TextureFormat::Rgba16f);
+            let handle = self.blur.pool.acquire(desc);
+            let (view, image, is_new) = self.blur.ensure(
+                &self.gpu,
+                handle.slot,
+                desc,
+                current_frame,
+                frames_in_flight,
+            )?;
+            if is_new {
+                self.transition_blur_image(cmd, image);
+            }
+            mip_handles.push(handle);
+            mip_views.push(view);
+            mip_sizes.push((mw, mh));
+        }
+
         let full_desc =
-            unbound_graph::TextureDesc::new(width.max(1), height.max(1), TextureFormat::Rgba8);
-        let half = self.blur.pool.acquire(half_desc);
-        let (half_view, half_image, half_new) = self.blur.ensure(
-            &self.gpu,
-            half.slot,
-            half_desc,
-            current_frame,
-            frames_in_flight,
-        )?;
-
-        let mut quarter_handle = None;
-        let (quarter_view, quarter_image, quarter_new) = if two_levels {
-            let quarter_desc = unbound_graph::TextureDesc::new(
-                (width / 4).max(1),
-                (height / 4).max(1),
-                TextureFormat::Rgba8,
-            );
-            let quarter = self.blur.pool.acquire(quarter_desc);
-            quarter_handle = Some(quarter);
-            let (view, image, new) = self.blur.ensure(
-                &self.gpu,
-                quarter.slot,
-                quarter_desc,
-                current_frame,
-                frames_in_flight,
-            )?;
-            (view, image, new)
-        } else {
-            (vk::ImageView::null(), vk::Image::null(), false)
-        };
-
-        let mut eighth_handle = None;
-        let (eighth_view, eighth_image, eighth_new) = if three_levels {
-            let eighth_desc = unbound_graph::TextureDesc::new(
-                (width / 8).max(1),
-                (height / 8).max(1),
-                TextureFormat::Rgba8,
-            );
-            let eighth = self.blur.pool.acquire(eighth_desc);
-            eighth_handle = Some(eighth);
-            let (view, image, new) = self.blur.ensure(
-                &self.gpu,
-                eighth.slot,
-                eighth_desc,
-                current_frame,
-                frames_in_flight,
-            )?;
-            (view, image, new)
-        } else {
-            (vk::ImageView::null(), vk::Image::null(), false)
-        };
-
+            unbound_graph::TextureDesc::new(width.max(1), height.max(1), TextureFormat::Rgba16f);
         let full = self.blur.pool.acquire(full_desc);
         let (full_view, full_image, full_new) = self.blur.ensure(
             &self.gpu,
@@ -3010,141 +3029,59 @@ impl Renderer {
             current_frame,
             frames_in_flight,
         )?;
-
-        if half_new {
-            self.transition_blur_image(cmd, half_image);
-        }
-        if quarter_new {
-            self.transition_blur_image(cmd, quarter_image);
-        }
-        if eighth_new {
-            self.transition_blur_image(cmd, eighth_image);
-        }
         if full_new {
             self.transition_blur_image(cmd, full_image);
         }
 
         let scene_size = (width, height);
-        let half_size = (half_desc.width, half_desc.height);
-        let quarter_size = ((width / 4).max(1), (height / 4).max(1));
-        let eighth_size = ((width / 8).max(1), (height / 8).max(1));
 
-        // 执行三轮 Dual-Kawase 链路：多轮叠加将高频棋盘格响应衰减至接近零。
-        let mut source_view = color_view;
-        let mut source_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-        for _round in 0..3usize {
-            let s0 = self.blur.set_cursor;
+        // 单轮 Dual-Kawase 降采样：scene -> mip[0] -> ... -> mip[levels - 1]。
+        let mut src_view = color_view;
+        let mut src_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        let mut src_size = scene_size;
+        for lvl in 0..levels {
+            let set_idx = self.blur.set_cursor;
             self.blur.set_cursor += 1;
             self.blur_pass(
                 cmd,
                 frame_slot,
-                s0,
-                self.pipelines.blur_down,
-                source_view,
-                source_layout,
-                half_view,
-                half_size,
-                scene_size,
-                radius,
-                0,
+                set_idx,
+                self.pipelines.backdrop_blur_down,
+                src_view,
+                src_layout,
+                mip_views[lvl],
+                mip_sizes[lvl],
+                src_size,
+                offset,
+                lvl as u32,
             )?;
-            if two_levels {
-                let s1 = self.blur.set_cursor;
-                self.blur.set_cursor += 1;
-                self.blur_pass(
-                    cmd,
-                    frame_slot,
-                    s1,
-                    self.pipelines.blur_down,
-                    half_view,
-                    vk::ImageLayout::GENERAL,
-                    quarter_view,
-                    quarter_size,
-                    half_size,
-                    radius,
-                    1,
-                )?;
-                if three_levels {
-                    let s_e0 = self.blur.set_cursor;
-                    self.blur.set_cursor += 1;
-                    self.blur_pass(
-                        cmd,
-                        frame_slot,
-                        s_e0,
-                        self.pipelines.blur_down,
-                        quarter_view,
-                        vk::ImageLayout::GENERAL,
-                        eighth_view,
-                        eighth_size,
-                        quarter_size,
-                        radius,
-                        2,
-                    )?;
-                    let s_e1 = self.blur.set_cursor;
-                    self.blur.set_cursor += 1;
-                    self.blur_pass(
-                        cmd,
-                        frame_slot,
-                        s_e1,
-                        self.pipelines.blur_up,
-                        eighth_view,
-                        vk::ImageLayout::GENERAL,
-                        quarter_view,
-                        quarter_size,
-                        eighth_size,
-                        radius,
-                        2,
-                    )?;
-                }
-                let s2 = self.blur.set_cursor;
-                self.blur.set_cursor += 1;
-                self.blur_pass(
-                    cmd,
-                    frame_slot,
-                    s2,
-                    self.pipelines.blur_up,
-                    quarter_view,
-                    vk::ImageLayout::GENERAL,
-                    half_view,
-                    half_size,
-                    quarter_size,
-                    radius,
-                    1,
-                )?;
-                let s3 = self.blur.set_cursor;
-                self.blur.set_cursor += 1;
-                self.blur_pass(
-                    cmd,
-                    frame_slot,
-                    s3,
-                    self.pipelines.blur_up,
-                    half_view,
-                    vk::ImageLayout::GENERAL,
-                    full_view,
-                    scene_size,
-                    half_size,
-                    radius,
-                    0,
-                )?;
+            src_view = mip_views[lvl];
+            src_layout = vk::ImageLayout::GENERAL;
+            src_size = mip_sizes[lvl];
+        }
+
+        // 单轮 Dual-Kawase 升采样：mip[levels - 1] -> ... -> mip[0] -> full。
+        for lvl in (0..levels).rev() {
+            let (dst_view, dst_size) = if lvl == 0 {
+                (full_view, scene_size)
             } else {
-                let s1 = self.blur.set_cursor;
-                self.blur.set_cursor += 1;
-                self.blur_pass(
-                    cmd,
-                    frame_slot,
-                    s1,
-                    self.pipelines.blur_up,
-                    half_view,
-                    vk::ImageLayout::GENERAL,
-                    full_view,
-                    scene_size,
-                    half_size,
-                    radius,
-                    0,
-                )?;
-            }
-            source_view = full_view;
-            source_layout = vk::ImageLayout::GENERAL;
+                (mip_views[lvl - 1], mip_sizes[lvl - 1])
+            };
+            let set_idx = self.blur.set_cursor;
+            self.blur.set_cursor += 1;
+            self.blur_pass(
+                cmd,
+                frame_slot,
+                set_idx,
+                self.pipelines.backdrop_blur_up,
+                mip_views[lvl],
+                vk::ImageLayout::GENERAL,
+                dst_view,
+                dst_size,
+                mip_sizes[lvl],
+                offset,
+                lvl as u32,
+            )?;
         }
 
         let comp_set = self.blur.set_cursor;
@@ -3167,12 +3104,8 @@ impl Renderer {
             backdrop_pipeline,
         );
 
-        self.blur.pending_releases.push(half);
-        if let Some(quarter) = quarter_handle {
-            self.blur.pending_releases.push(quarter);
-        }
-        if let Some(eighth) = eighth_handle {
-            self.blur.pending_releases.push(eighth);
+        for handle in mip_handles {
+            self.blur.pending_releases.push(handle);
         }
         self.blur.pending_releases.push(full);
         Ok(())
@@ -7200,6 +7133,153 @@ mod tests {
         let (tiers, count) = backdrop_overlay_split_tiers(&reqs);
         assert_eq!(count, MAX_BACKDROP_TIERS);
         assert_eq!(tiers, [900, 1100, 1200, 1300]);
+    }
+
+    #[test]
+    fn backdrop_blur_plan_scales_levels_and_keeps_offsets_alias_free() {
+        let (lvl0, off0) = backdrop_blur_plan(0.0, 1920, 1080);
+        assert!((2..=3).contains(&lvl0));
+        assert!((0.5..=1.75).contains(&off0));
+
+        let (lvl20, off20) = backdrop_blur_plan(20.0, 1920, 1080);
+        assert_eq!(lvl20, 4);
+        assert!((0.5..=1.75).contains(&off20));
+
+        let (lvl30, off30) = backdrop_blur_plan(30.0, 1920, 1080);
+        assert_eq!(lvl30, 5);
+        assert!((0.5..=1.75).contains(&off30));
+
+        // 极小目标受限于分辨率上限时仍必须保持合法级数与安全偏移。
+        let (lvl_tiny, off_tiny) = backdrop_blur_plan(20.0, 8, 8);
+        assert_eq!(lvl_tiny, 2);
+        assert!((0.5..=1.75).contains(&off_tiny));
+    }
+
+    /// ADR-0069 验收：单轮高精度 Dual-Kawase 应用内亚克力必须保留局部透色光晕，
+    /// 不得将紧贴弹窗后方的亮色图标过度糊成整窗均匀灰汤，且计算调度次数受控。
+    #[test]
+    fn in_app_acrylic_preserves_local_color_bleed_and_limits_dispatches() {
+        let _guard = crate::device::gpu_test_guard();
+        let Some(gpu) = crate::device::test_device() else {
+            return;
+        };
+        let (w, h) = (256u32, 128u32);
+        let mut renderer = Renderer::new(gpu, w, h).expect("renderer");
+        let mut theme = vec![[0u16; 4]; 512];
+        // 令牌 2：深色背景 #1C1C1C；令牌 5：亮黄色文件夹 #F5C542。
+        theme[2] = unbound_math::Color::from_srgb8(28, 28, 28, 255).to_rgba16f();
+        theme[5] = unbound_math::Color::from_srgb8(245, 197, 66, 255).to_rgba16f();
+        renderer.write_theme(&theme).unwrap();
+
+        let prims = vec![
+            quad(0.0, 0.0, w as f32, h as f32, 2),
+            quad(16.0, 16.0, 88.0, 96.0, 5),
+        ];
+        let transforms = vec![GpuTransform::IDENTITY];
+        let tint_srgb = 44.0 / 255.0;
+        let backdrops = [BackdropRequest {
+            rect: [24.0, 12.0, 208.0, 104.0],
+            radius: 20.0,
+            corner_radii: [8.0; 4],
+            layer_key_prefix: (PassLayer::Overlay as u64) << 56,
+            split_z: 0,
+            tint_color: [tint_srgb, tint_srgb, tint_srgb, 0.18],
+            luminosity_opacity: 0.74,
+            noise_opacity: 0.016,
+            saturation: 1.25,
+        }];
+        let mut baseline_upload = scene(&prims, &transforms, 1);
+        baseline_upload.camera = Camera::ui((w as f32, h as f32), 1.0);
+        let baseline_stats = renderer.render(&baseline_upload).expect("baseline render");
+
+        let mut upload = scene(&prims, &transforms, 1);
+        upload.camera = Camera::ui((w as f32, h as f32), 1.0);
+        upload.backdrops = &backdrops;
+
+        let stats = renderer.render(&upload).expect("acrylic render");
+        let pixels = renderer.read_pixels().expect("acrylic readback");
+
+        // `RenderTarget` 为 `B8G8R8A8_SRGB`，回读字节序为 `[b, g, r, a]`，转换为 `[r, g, b, a]` 断言。
+        let px = |x: u32, y: u32| -> [u8; 4] {
+            let idx = ((y * w + x) * 4) as usize;
+            [pixels[idx + 2], pixels[idx + 1], pixels[idx], pixels[idx + 3]]
+        };
+        // 黄色图标正上方 (60, 64) 应透出明显暖色光晕；远离图标的深色区 (196, 64) 应保持中性暗色。
+        let over_yellow = px(60, 64);
+        let over_dark = px(196, 64);
+        assert!(
+            over_yellow[0] > over_dark[0].saturating_add(15),
+            "yellow glow must remain localized over icon: over_yellow={over_yellow:?}, over_dark={over_dark:?}"
+        );
+        assert!(
+            over_yellow[0] > over_yellow[2].saturating_add(15),
+            "yellow hue must survive luminosity blend: over_yellow={over_yellow:?}"
+        );
+        assert!(
+            (i16::from(over_dark[0]) - i16::from(over_dark[2])).abs() <= 8,
+            "far dark region must stay neutral without full-screen bleed: over_dark={over_dark:?}"
+        );
+        // 单轮 4 级金字塔新增模糊 dispatch 严格等于 8（远低于旧 3 轮 18 次模糊）。
+        let blur_dispatches = stats
+            .compute_dispatches
+            .saturating_sub(baseline_stats.compute_dispatches);
+        assert!(
+            (6..=10).contains(&blur_dispatches),
+            "single-round pyramid must keep blur compute dispatches bounded: blur_dispatches={blur_dispatches}, total={}, baseline={}",
+            stats.compute_dispatches,
+            baseline_stats.compute_dispatches
+        );
+        renderer.destroy();
+    }
+
+    /// ADR-0069 验收：深色微渐变经过 `R16G16B16A16_SFLOAT` 模糊后应保持单调可分辨阶梯，
+    /// 不得因 8-bit 线性量化而塌陷成同一亮度块。
+    #[test]
+    fn in_app_acrylic_dark_gradient_avoids_8bit_linear_quantization_collapse() {
+        let _guard = crate::device::gpu_test_guard();
+        let Some(gpu) = crate::device::test_device() else {
+            return;
+        };
+        let (w, h) = (256u32, 64u32);
+        let mut renderer = Renderer::new(gpu, w, h).expect("renderer");
+        let mut theme = vec![[0u16; 4]; 512];
+        theme[2] = unbound_math::Color::from_srgb8(18, 18, 18, 255).to_rgba16f();
+        theme[5] = unbound_math::Color::from_srgb8(42, 42, 42, 255).to_rgba16f();
+        theme[6] = unbound_math::Color::from_srgb8(72, 72, 72, 255).to_rgba16f();
+        renderer.write_theme(&theme).unwrap();
+
+        let prims = vec![
+            quad(0.0, 0.0, 86.0, h as f32, 2),
+            quad(86.0, 0.0, 84.0, h as f32, 5),
+            quad(170.0, 0.0, 86.0, h as f32, 6),
+        ];
+        let transforms = vec![GpuTransform::IDENTITY];
+        let backdrops = [BackdropRequest {
+            rect: [0.0, 0.0, w as f32, h as f32],
+            radius: 12.0,
+            corner_radii: [0.0; 4],
+            layer_key_prefix: (PassLayer::Overlay as u64) << 56,
+            split_z: 0,
+            ..Default::default()
+        }];
+        let mut upload = scene(&prims, &transforms, 1);
+        upload.camera = Camera::ui((w as f32, h as f32), 1.0);
+        upload.backdrops = &backdrops;
+
+        renderer.render(&upload).expect("dark gradient render");
+        let pixels = renderer.read_pixels().expect("dark gradient readback");
+        let luma_at = |x: u32| -> u8 {
+            let idx = ((32 * w + x) * 4) as usize;
+            pixels[idx]
+        };
+        let left = luma_at(32);
+        let mid = luma_at(128);
+        let right = luma_at(224);
+        assert!(
+            left < mid && mid < right,
+            "dark bands must stay strictly ordered in rgba16f blur: left={left}, mid={mid}, right={right}"
+        );
+        renderer.destroy();
     }
 
     /// 供无头 Vulkan 单测使用的最小 3D 视口 Pass（依赖 Dynamic Rendering 清屏并计数回调次数）。

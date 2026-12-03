@@ -1496,8 +1496,8 @@ impl AcrylicPreset {
     #[must_use]
     pub const fn default_blur(self) -> f32 {
         match self {
-            Self::Transient => 30.0,
-            Self::Pane => 36.0,
+            Self::Transient => 20.0,
+            Self::Pane => 26.0,
             Self::Solid => 0.0,
         }
     }
@@ -1535,38 +1535,38 @@ impl AcrylicRecipe {
             AcrylicPreset::Transient => {
                 if is_light {
                     Some(Self {
-                        blur: 30.0,
+                        blur: 20.0,
                         tint_color: [rgb[0], rgb[1], rgb[2], 0.16],
-                        luminosity_opacity: 0.85,
-                        noise_opacity: 0.015,
-                        saturation: 1.10,
+                        luminosity_opacity: 0.78,
+                        noise_opacity: 0.014,
+                        saturation: 1.15,
                     })
                 } else {
                     Some(Self {
-                        blur: 30.0,
-                        tint_color: [rgb[0], rgb[1], rgb[2], 0.22],
-                        luminosity_opacity: 0.88,
-                        noise_opacity: 0.018,
-                        saturation: 1.15,
+                        blur: 20.0,
+                        tint_color: [rgb[0], rgb[1], rgb[2], 0.18],
+                        luminosity_opacity: 0.74,
+                        noise_opacity: 0.016,
+                        saturation: 1.25,
                     })
                 }
             }
             AcrylicPreset::Pane => {
                 if is_light {
                     Some(Self {
-                        blur: 36.0,
-                        tint_color: [rgb[0], rgb[1], rgb[2], 0.25],
-                        luminosity_opacity: 0.88,
-                        noise_opacity: 0.015,
-                        saturation: 1.05,
+                        blur: 26.0,
+                        tint_color: [rgb[0], rgb[1], rgb[2], 0.24],
+                        luminosity_opacity: 0.84,
+                        noise_opacity: 0.014,
+                        saturation: 1.10,
                     })
                 } else {
                     Some(Self {
-                        blur: 36.0,
-                        tint_color: [rgb[0], rgb[1], rgb[2], 0.34],
-                        luminosity_opacity: 0.90,
-                        noise_opacity: 0.018,
-                        saturation: 1.10,
+                        blur: 26.0,
+                        tint_color: [rgb[0], rgb[1], rgb[2], 0.28],
+                        luminosity_opacity: 0.82,
+                        noise_opacity: 0.016,
+                        saturation: 1.15,
                     })
                 }
             }
@@ -1776,9 +1776,9 @@ mod tests {
             true,
         )
         .expect("dark transient acrylic must resolve");
-        assert_eq!(dark.blur, 30.0);
-        assert!(dark.luminosity_opacity > 0.8);
-        assert!(dark.tint_color[3] > 0.1 && dark.tint_color[3] < 0.4);
+        assert_eq!(dark.blur, 20.0);
+        assert!(dark.luminosity_opacity >= 0.7 && dark.luminosity_opacity <= 0.85);
+        assert!(dark.tint_color[3] > 0.1 && dark.tint_color[3] < 0.3);
         assert!(dark.noise_opacity > 0.0);
 
         let light_tint = win11::light().color(Token::ACRYLIC_TINT_TRANSIENT);

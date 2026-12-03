@@ -24,6 +24,8 @@ const SHADERS: &[&str] = &[
     "mtsdf_pack.comp",
     "blur_down.comp",
     "blur_up.comp",
+    "backdrop_blur_down.comp",
+    "backdrop_blur_up.comp",
     "backdrop.vert",
     "backdrop.frag",
     "video_convert.comp",
