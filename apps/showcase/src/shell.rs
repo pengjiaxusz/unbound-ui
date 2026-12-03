@@ -61,6 +61,8 @@ pub const NAV_SCROLLBAR_THUMB_NODE: u64 =
 pub const NAV_SCROLLBAR_TRACK_NODE: u64 =
     scrollbar_track_node(NAV_VIEW_NODE, ScrollbarAxis::Vertical);
 
+/// showcase 左侧边栏导航菜单的统一 `ScrollableArea` 键（与 `NavigationView` 滚轮链和中键自动滚动对齐）。
+pub const NAV_SCROLL_AREA_ID: u64 = 0x5348_4F57_4E41_5600;
 /// showcase 主内容视口的统一 `ScrollableArea` 键（与 `Target::ContentScrollbar` 同源）。
 pub const CONTENT_SCROLL_AREA_ID: u64 = 0x5348_4F57_434F_4E54;
 /// showcase 演示虚拟列表卡片 0/1 的统一 `ScrollableArea` 键。
@@ -237,8 +239,9 @@ fn content_scrollbar(layout: &ShellLayout, page: &PageLayout) -> Option<Scrollba
     if max_scroll <= 1.0 {
         return None;
     }
+    // 轨道距右缘保留 8px，使 12px 命中热区（`[W-18, W-6]`）严格避开 Win32 外圈 6px `HTRIGHT` 缩放边框。
     let track = Rect::new(
-        layout.content.max().x - 12.0,
+        layout.content.max().x - 14.0,
         layout.content.origin.y + 8.0,
         6.0,
         (layout.content.size.y - 16.0).max(1.0),
@@ -320,6 +323,11 @@ pub struct GalleryApp {
     list_scroll_drag: Option<(usize, f32)>,
     /// Parity 检视台左侧用例列表滚动条拖拽过程中的滑块抓取偏移量。
     parity_list_scroll_drag: Option<f32>,
+    /// 组件详情页内可拖拽滚动条（`ScrollView` / `ScrollViewer` / `AnnotatedScrollBar`）的捕获态：
+    /// `(组件 ID, 卡片索引, 指针距滑块顶部抓取偏移)`。
+    sandbox_scroll_drag: Option<(WidgetCatalogId, usize, f32)>,
+    /// 上次从运行时 `NAV_SCROLL_AREA_ID` 同步的侧边栏滚动偏移（避免覆写直接调用 `GalleryApp::wheel` 的变更）。
+    pub(crate) last_rt_nav_scroll: f32,
     /// 上次重建中发生变化的图元范围。
     ///
     /// 空列表表示“整个场景已变化”，渲染器需全量上传；非空列表表示“仅这些切片变化”，
@@ -495,6 +503,8 @@ impl GalleryApp {
             scroll_drag: None,
             list_scroll_drag: None,
             parity_list_scroll_drag: None,
+            sandbox_scroll_drag: None,
+            last_rt_nav_scroll: 0.0,
             dirty_ranges: Vec::new(),
             layout_key: LayoutKey {
                 width: 0,
@@ -1102,7 +1112,7 @@ impl GalleryApp {
                 .max(nav_vp.height() + self.nav_view.scroll_max);
             areas.push(
                 unbound_widgets::ScrollableArea::vertical(
-                    NAV_VIEW_NODE,
+                    NAV_SCROLL_AREA_ID,
                     nav_vp,
                     nav_content_h,
                     unbound_widgets::ScrollPersistence::persist("showcase/nav"),
@@ -2113,6 +2123,11 @@ impl GalleryApp {
                 }
             }
         }
+        if let Some((id, card, grab)) = self.sandbox_scroll_drag {
+            if self.state.active_page == PageId::Components {
+                self.update_sandbox_scrollbar_drag(id, card, position.y, grab);
+            }
+        }
         if let Some((id, node)) = self.drag_editor {
             if let Some(bounds) = self.region_bounds(node) {
                 let local_x = position.x - bounds.origin.x - Self::editor_padding(id);
@@ -2321,6 +2336,7 @@ impl GalleryApp {
             let _ = self.editor_event(id, unbound_widgets::text_input::TextInputEvent::PointerUp);
         }
         self.finish_drag(position);
+        self.sandbox_scroll_drag = None;
         self.dragging_range = None;
         self.panning = None;
         if self.state.demo.curve_editor.active().is_some() {
@@ -2342,6 +2358,7 @@ impl GalleryApp {
         self.scroll_drag = None;
         self.list_scroll_drag = None;
         self.parity_list_scroll_drag = None;
+        self.sandbox_scroll_drag = None;
         self.dragging_range = None;
         self.panning = None;
         // 编辑器拖拽也必须释放：否则失焦后仍会跟随指针拖动选区。
@@ -2421,6 +2438,13 @@ impl GalleryApp {
                             if self.state.sandbox.date_range_picker.handle_wheel(delta_y) {
                                 self.state.bump();
                             }
+                            return;
+                        }
+                    }
+                }
+                Some(id @ (WidgetCatalogId::ScrollView | WidgetCatalogId::ScrollViewer)) => {
+                    if let Some(rect) = self.state.sandbox.stage_rect(id) {
+                        if rect.contains_point(point) && self.wheel_sandbox_scrollbar(id, delta_y) {
                             return;
                         }
                     }
@@ -3150,6 +3174,141 @@ impl GalleryApp {
         }
     }
 
+    /// 计算组件详情页可拖拽滚动条的轨道矩形、滑块高度与当前百分比（`0.0..=100.0`）。
+    fn sandbox_scrollbar_metrics(
+        &self,
+        id: WidgetCatalogId,
+        card: usize,
+    ) -> Option<(Rect, f32, f32)> {
+        let stage = self.state.sandbox.stage_rect(id)?;
+        let example = PageId::Components.examples().get(card)?;
+        let pct_spec = example.knobs.first()?;
+        let pct = self
+            .state
+            .knob(PageId::Components, card, 0, pct_spec)
+            .clamp(0.0, 100.0);
+        match id {
+            WidgetCatalogId::ScrollView => {
+                // 禁用态或 Hidden 策略下不可交互。
+                if example
+                    .knobs
+                    .get(2)
+                    .is_some_and(|spec| self.state.knob(PageId::Components, card, 2, spec) >= 0.5)
+                {
+                    return None;
+                }
+                if example.knobs.get(1).is_some_and(|spec| {
+                    (self.state.knob(PageId::Components, card, 1, spec).round() as usize) % 3 == 2
+                }) {
+                    return None;
+                }
+                let desc =
+                    unbound_widgets::ScrollViewDesc::new(stage, Vec2::new(stage.size.x, 1200.0));
+                let track = desc.track_rect(false);
+                let thumb = desc.thumb_rect(Vec2::ZERO, false);
+                Some((track, thumb.height(), pct))
+            }
+            WidgetCatalogId::ScrollViewer => {
+                if example
+                    .knobs
+                    .get(1)
+                    .is_some_and(|spec| self.state.knob(PageId::Components, card, 1, spec) >= 0.5)
+                {
+                    return None;
+                }
+                let pad = 6.0;
+                let inner_h = (stage.size.y - pad * 2.0).max(1.0);
+                let track_w = 8.0_f32.min((stage.size.x - pad * 2.0).max(0.0));
+                let track = Rect::new(
+                    stage.origin.x + stage.size.x - pad - track_w,
+                    stage.origin.y + pad,
+                    track_w.max(12.0),
+                    inner_h,
+                );
+                let thumb_h = (inner_h * 0.45).clamp(24.0, inner_h);
+                Some((track, thumb_h, pct))
+            }
+            WidgetCatalogId::AnnotatedScrollBar => {
+                if example
+                    .knobs
+                    .get(2)
+                    .is_some_and(|spec| self.state.knob(PageId::Components, card, 2, spec) >= 0.5)
+                {
+                    return None;
+                }
+                let bar_x = stage.origin.x + (stage.size.x - 16.0).max(0.0) * 0.72;
+                let as_r = Rect::new(bar_x, stage.origin.y, 16.0, stage.size.y.max(100.0));
+                let thumb_h = (as_r.size.y * 0.16).clamp(18.0, as_r.size.y);
+                Some((as_r, thumb_h, pct))
+            }
+            _ => None,
+        }
+    }
+
+    /// 开始拖拽组件详情页中的滚动条滑块，或点击轨道跳转并继续拖拽。
+    fn begin_sandbox_scrollbar_drag(&mut self, id: WidgetCatalogId, card: usize, position: Vec2) {
+        let Some((track, thumb_h, pct)) = self.sandbox_scrollbar_metrics(id, card) else {
+            return;
+        };
+        let hit_band = Rect::new(
+            track.origin.x - 6.0,
+            track.origin.y,
+            track.size.x + 12.0,
+            track.size.y,
+        );
+        if !hit_band.contains_point(position) {
+            return;
+        }
+        let span = (track.size.y - thumb_h).max(1.0);
+        let thumb_top = track.origin.y + span * (pct / 100.0);
+        let grab = position.y - thumb_top;
+        if (0.0..=thumb_h).contains(&grab) {
+            self.sandbox_scroll_drag = Some((id, card, grab));
+        } else {
+            let centred_grab = thumb_h * 0.5;
+            self.sandbox_scroll_drag = Some((id, card, centred_grab));
+            self.update_sandbox_scrollbar_drag(id, card, position.y, centred_grab);
+        }
+    }
+
+    /// 按拖拽指针纵坐标更新组件详情页滚动条对应的旋钮百分比。
+    fn update_sandbox_scrollbar_drag(
+        &mut self,
+        id: WidgetCatalogId,
+        card: usize,
+        pointer_y: f32,
+        grab: f32,
+    ) {
+        let Some((track, thumb_h, prev_pct)) = self.sandbox_scrollbar_metrics(id, card) else {
+            return;
+        };
+        let span = (track.size.y - thumb_h).max(1.0);
+        let next_pct = (((pointer_y - grab - track.origin.y) / span).clamp(0.0, 1.0)) * 100.0;
+        if (next_pct - prev_pct).abs() > 0.01 {
+            self.state.set_knob(PageId::Components, card, 0, next_pct);
+        }
+    }
+
+    /// 在组件详情页的 `ScrollView` / `ScrollViewer` 舞台上响应鼠标滚轮并同步旋钮百分比。
+    fn wheel_sandbox_scrollbar(&mut self, id: WidgetCatalogId, delta_y: f32) -> bool {
+        let Some(card) = PageId::Components
+            .examples()
+            .iter()
+            .position(|ex| matches!(ex.demo, pages::DemoKind::Component { id: cid } if cid == id))
+        else {
+            return false;
+        };
+        let Some((_, _, prev_pct)) = self.sandbox_scrollbar_metrics(id, card) else {
+            return false;
+        };
+        let next_pct = (prev_pct - delta_y * 6.0).clamp(0.0, 100.0);
+        if (next_pct - prev_pct).abs() > 0.01 {
+            self.state.set_knob(PageId::Components, card, 0, next_pct);
+            return true;
+        }
+        false
+    }
+
     /// 开始按压捕获式交互。
     ///
     /// 仅需要*捕获*指针的控件在按压时响应：内容滚动条、滑块与可拖拽演示舞台。
@@ -3565,6 +3724,21 @@ impl GalleryApp {
         }
         if page == PageId::ListView && part == 200 {
             self.begin_list_scrollbar_drag(card as usize, position);
+        }
+        if page == PageId::Components {
+            if let Some(example) = PageId::Components.examples().get(card as usize) {
+                if let pages::DemoKind::Component { id } = example.demo {
+                    if matches!(
+                        id,
+                        WidgetCatalogId::ScrollView
+                            | WidgetCatalogId::ScrollViewer
+                            | WidgetCatalogId::AnnotatedScrollBar
+                    ) {
+                        self.begin_sandbox_scrollbar_drag(id, card as usize, position);
+                        return;
+                    }
+                }
+            }
         }
         if matches!(page, PageId::Sliders | PageId::Components) {
             if let Some(zone) = self

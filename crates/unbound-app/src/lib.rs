@@ -1631,6 +1631,18 @@ impl AppContext {
             .is_some_and(|st| st.dragging().is_some())
     }
 
+    /// 查询当前帧任意托管滚动容器是否正处于滚动条滑块拖拽态。
+    #[must_use]
+    pub fn is_any_scrollbar_dragging(&self) -> bool {
+        let areas = self.scroll_areas.borrow();
+        let store = self.widget_state.borrow();
+        areas.iter().any(|area| {
+            store
+                .get::<unbound_widgets::ScrollState>(area.id)
+                .is_some_and(|st| st.dragging().is_some())
+        })
+    }
+
     /// 读取指定 `SliderDesc` 控件键当前的浮点值。
     #[must_use]
     pub fn slider_value(&self, key: u64) -> Option<f32> {
@@ -4026,6 +4038,20 @@ impl<'a> ViewBuilder<'a> {
             .borrow()
             .get::<unbound_widgets::ScrollState>(effective_key)
             .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
+    }
+
+    /// 查询指定滚动区域当前是否正处于滚动条滑块拖拽态。
+    #[must_use]
+    pub fn is_scrollbar_dragging(&self, key: u64) -> bool {
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
+        };
+        self.widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(effective_key)
+            .is_some_and(|st| st.dragging().is_some())
     }
 
     /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
@@ -8285,6 +8311,10 @@ pub struct AppRuntime<A: Application> {
     edge_autoscroll: Option<EdgeAutoScrollLease>,
     drag_arbitrator: DragSessionArbitrator,
     suppress_pointer_up_button: Option<PointerButton>,
+    /// 本次左键按下是否已被运行时滚动条交互（滑块拖拽或轨道翻页/跳转）接管。
+    scrollbar_press_consumed: bool,
+    /// 抑制紧随滚动条按压释放后的孤儿 `Click` 事件，防止误触滚动条下方控件。
+    suppress_scrollbar_click: bool,
     last_pointer_down_stopped: bool,
     last_pointer_down_target: Option<u64>,
     /// 当前正在拖拽的分割面板控件键（在 `PointerDown` 命中分隔条或子热区时建立，避免 `Drag` 不冒泡导致丢失）。
@@ -8434,6 +8464,8 @@ impl<A: Application> AppRuntime<A> {
             edge_autoscroll: None,
             drag_arbitrator: DragSessionArbitrator::new(),
             suppress_pointer_up_button: None,
+            scrollbar_press_consumed: false,
+            suppress_scrollbar_click: false,
             last_pointer_down_stopped: false,
             last_pointer_down_target: None,
             active_split_drag: None,
@@ -9201,6 +9233,55 @@ impl<A: Application> AppRuntime<A> {
     ) -> Option<Rect> {
         let store = self.widget_state.borrow();
         scrollbar_thumb_rect_for(&self.scroll_areas, &store, key, axis)
+    }
+
+    /// 查询当前是否任意运行时托管的 `ScrollableArea` 正处于滚动条滑块拖拽态。
+    #[must_use]
+    pub fn is_any_scrollbar_dragging(&self) -> bool {
+        let store = self.widget_state.borrow();
+        self.scroll_areas.iter().any(|area| {
+            store
+                .get::<unbound_widgets::ScrollState>(area.id)
+                .is_some_and(|st| st.dragging().is_some())
+        })
+    }
+
+    /// 判断目标 `ScrollableArea` 在 `pos` 处是否被覆盖层或 `PORTAL_LAYER` 浮层遮挡。
+    fn is_scroll_area_blocked_by_overlay(
+        &self,
+        area: &unbound_widgets::ScrollableArea,
+        pos: Vec2,
+    ) -> bool {
+        let overlay_blocks = self.window_content_overlay.blocks_workspace_wheel(pos);
+        let has_portal_layer =
+            overlay_blocks
+                || self.router.regions().iter().any(|r| {
+                    r.layer == unbound_input::PORTAL_LAYER && r.bounds.contains_point(pos)
+                });
+        if !has_portal_layer {
+            return false;
+        }
+        let in_portal = area.layer == unbound_input::PORTAL_LAYER
+            || self.node_keys.get(&area.id).copied().is_some_and(|id| {
+                let mut cur = id;
+                for _ in 0..MAX_BUBBLE_DEPTH {
+                    let Some(d) = self.world.get(cur) else {
+                        break;
+                    };
+                    if d.desc.has(NodeFlags::PORTAL_ROOT)
+                        || d.desc.z_index >= PORTAL_Z_BASE
+                        || self.overlays.stack().contains(d.desc.key)
+                    {
+                        return true;
+                    }
+                    if d.parent == cur {
+                        break;
+                    }
+                    cur = d.parent;
+                }
+                false
+            });
+        !in_portal
     }
 
     /// 只读查询指定上下文菜单当前展开的级联子菜单索引路径。
@@ -11390,6 +11471,7 @@ impl<A: Application> AppRuntime<A> {
         for area in self.scroll_areas.iter().rev().cloned() {
             if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden
                 || area.scrollbar_style.intercept_track_click
+                || self.is_scroll_area_blocked_by_overlay(&area, pos)
             {
                 continue;
             }
@@ -15121,6 +15203,7 @@ impl<A: Application> AppRuntime<A> {
                 for stale_id in stale_ids {
                     self.managed_scroll_area_ids.remove(&stale_id);
                     if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(stale_id) {
+                        st.end_drag();
                         let zero = unbound_widgets::ScrollViewDesc::new(Rect::ZERO, Vec2::ZERO);
                         st.jump_to(&zero, Vec2::ZERO);
                     }
@@ -15207,7 +15290,11 @@ impl<A: Application> AppRuntime<A> {
                 click_count,
             } => {
                 if button == PointerButton::Left {
+                    self.scrollbar_press_consumed = false;
+                    self.suppress_scrollbar_click = false;
                     if self.current_modifiers.shift && self.try_jump_scrollbar_track(position) {
+                        self.scrollbar_press_consumed = true;
+                        self.suppress_scrollbar_click = true;
                         self.last_pointer_down_target = None;
                         self.active_split_drag = None;
                         self.last_pointer_down_path.clear();
@@ -15218,6 +15305,7 @@ impl<A: Application> AppRuntime<A> {
                     }
                     for area in self.scroll_areas.iter().rev().cloned() {
                         if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden
+                            || self.is_scroll_area_blocked_by_overlay(&area, position)
                         {
                             continue;
                         }
@@ -15239,16 +15327,20 @@ impl<A: Application> AppRuntime<A> {
                             area.id,
                             unbound_widgets::ScrollbarAxis::Horizontal,
                         );
-                        let on_scrollbar = (desc.axis.vertical()
+                        let hit_std_bar = target == Some(v_thumb)
+                            || target == Some(v_track)
+                            || target == Some(h_thumb)
+                            || target == Some(h_track);
+                        let in_track_rect = (desc.axis.vertical()
                             && max.y > 0.0
                             && desc.track_rect(false).contains_point(position))
                             || (desc.axis.horizontal()
                                 && max.x > 0.0
-                                && desc.track_rect(true).contains_point(position))
-                            || target == Some(v_thumb)
-                            || target == Some(v_track)
-                            || target == Some(h_thumb)
-                            || target == Some(h_track);
+                                && desc.track_rect(true).contains_point(position));
+                        // 仅当命中标准滚动条节点，或该区域由运行时合成滚动条且命中轨道矩形时接管；
+                        // `synthesize_scrollbar == false` 且由应用自绘独立热区的滚动条不被错位几何抢占。
+                        let on_scrollbar =
+                            hit_std_bar || (area.synthesize_scrollbar && in_track_rect);
                         if on_scrollbar {
                             let (handled, changed_offset) = {
                                 let mut store = self.widget_state.borrow_mut();
@@ -15269,6 +15361,9 @@ impl<A: Application> AppRuntime<A> {
                                 (changed, ((after - before).length() > 0.01).then_some(after))
                             };
                             if handled {
+                                self.scroll_persistence.cancel_on_user_interrupt(area.id);
+                                self.scrollbar_press_consumed = true;
+                                self.suppress_scrollbar_click = true;
                                 self.last_pointer_down_target = None;
                                 self.active_split_drag = None;
                                 self.last_pointer_down_path.clear();
@@ -15363,6 +15458,14 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 button,
             } => {
+                if button == PointerButton::Left
+                    && (self.scrollbar_press_consumed
+                        || self.suppress_scrollbar_click
+                        || self.is_any_scrollbar_dragging())
+                {
+                    self.suppress_scrollbar_click = false;
+                    return DirtyFlags::NONE;
+                }
                 let effective_target = self.active_split_drag.unwrap_or(target);
                 self.dispatch(AppEvent::DragEnd {
                     node: effective_target,
@@ -15375,23 +15478,30 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 button,
             } => {
-                let mut scroll_released = false;
-                for area in self.scroll_areas.iter().rev().cloned() {
-                    let desc = area.to_scroll_view_desc();
-                    let mut store = self.widget_state.borrow_mut();
-                    if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
-                        if st.reduce_pointer(&desc, unbound_widgets::ScrollPointerEvent::Release) {
-                            scroll_released = true;
+                if button == PointerButton::Left {
+                    let mut scroll_released = false;
+                    for area in self.scroll_areas.iter().rev().cloned() {
+                        let desc = area.to_scroll_view_desc();
+                        let mut store = self.widget_state.borrow_mut();
+                        if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
+                            if st
+                                .reduce_pointer(&desc, unbound_widgets::ScrollPointerEvent::Release)
+                            {
+                                scroll_released = true;
+                            }
                         }
                     }
-                }
-                if scroll_released {
-                    self.last_pointer_down_target = None;
-                    self.active_split_drag = None;
-                    self.last_pointer_down_path.clear();
-                    let dirty = DirtyFlags::PAINT;
-                    self.mark(dirty);
-                    return dirty;
+                    let press_consumed = core::mem::take(&mut self.scrollbar_press_consumed);
+                    if scroll_released || press_consumed {
+                        self.suppress_scrollbar_click = true;
+                        self.last_pointer_down_target = None;
+                        self.active_split_drag = None;
+                        self.last_pointer_down_path.clear();
+                        self.force_rebuild = true;
+                        let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        self.mark(dirty);
+                        return dirty;
+                    }
                 }
                 if button == PointerButton::Middle {
                     if let (Some(node), Some(hovered)) = (target, self.router.hover()) {
@@ -15466,6 +15576,11 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 count,
             } => {
+                if core::mem::take(&mut self.suppress_scrollbar_click) {
+                    self.last_pointer_down_target = None;
+                    self.last_pointer_down_path.clear();
+                    return DirtyFlags::NONE;
+                }
                 let down_matches = self.last_pointer_down_target.is_none_or(|down| {
                     down == target || self.last_pointer_down_path.contains(&target)
                 });
@@ -15545,6 +15660,8 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn cleanup_internal_pointer_drags(&mut self) -> DirtyFlags {
+        self.scrollbar_press_consumed = false;
+        self.suppress_scrollbar_click = false;
         self.last_pointer_down_target = None;
         self.last_pointer_down_path.clear();
         let _ = self.cancel_marquee_select();
