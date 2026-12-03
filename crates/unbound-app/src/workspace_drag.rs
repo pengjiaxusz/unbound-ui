@@ -25,6 +25,7 @@ use unbound_anim::{MotionPolicy, MotionToken, Tween};
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{
     GhostPurpose, ScreenRect, WindowConfig, WindowId as PlatformWindowId, WindowLaunchToken,
+    WindowRole,
 };
 use unbound_theme::Token;
 use unbound_widgets::{
@@ -43,8 +44,8 @@ use unbound_workspace::{
 
 use crate::{Application, MultiWindowCoordinator};
 
-/// 副窗标题栏拖动期间的默认半透明跟随不透明度（`~0.55`）。
-pub const DEFAULT_SECONDARY_DRAG_OPACITY: f32 = 0.55;
+/// 副窗标题栏拖动期间的默认不透明度（ADR-0066：默认保持 `1.0` 不透明跟随）。
+pub const DEFAULT_SECONDARY_DRAG_OPACITY: f32 = 1.0;
 
 /// 同窗真内容实时预览叠加的淡强调色边框不透明度。
 pub const DEFAULT_PREVIEW_BORDER_ALPHA: f32 = 0.35;
@@ -980,6 +981,10 @@ pub struct WorkspaceDragCoordinator {
     last_cancel_reason: Option<DragCancelReason>,
     tear_out_snapshot: Option<TearOutFrameSnapshot>,
     upgrade_mode: DragUpgradeMode,
+    /// 单次实时 Tab 拖拽内吸回后暂隐藏挂起的临时拆出原生窗口 ID（再次拉出直接复显复用）。
+    hidden_temp_window_id: Option<PlatformWindowId>,
+    /// 当前实时 Tab 拖拽会话中已拆出（或复显）的临时工作区窗口 ID（用于松手停留在拆出态时激活新窗）。
+    detached_temp_workspace_window: Option<WorkspaceWindowId>,
 }
 
 impl Default for WorkspaceDragCoordinator {
@@ -1008,6 +1013,8 @@ impl WorkspaceDragCoordinator {
             last_cancel_reason: None,
             tear_out_snapshot: None,
             upgrade_mode: DragUpgradeMode::None,
+            hidden_temp_window_id: None,
+            detached_temp_workspace_window: None,
         }
     }
 
@@ -2137,12 +2144,20 @@ impl WorkspaceDragCoordinator {
         TitleBarDragAction::OsNativeMove
     }
 
+    /// 查询当前实时 Tab 拖拽会话中暂隐藏挂起待复用的临时原生窗口 ID。
+    #[must_use]
+    pub const fn hidden_temp_window_id(&self) -> Option<PlatformWindowId> {
+        self.hidden_temp_window_id
+    }
+
     /// 将浏览器式实时 Tab 拖拽动作同步到 [`MultiWindowCoordinator`]：
-    /// - `DetachedToNewLiveWindow`：立即排队创建 100% 不透明真实副窗（严禁幽灵窗）；
-    /// - `MovedLiveWindow` / `StartedSingleTabWindowMove`：实时更新真窗物理坐标；
-    /// - `ReattachedToTabStrip` / `CommittedEdgeOrNestDock` / `RolledBack`：立即回收临时真窗。
+    /// - `DetachedToNewLiveWindow`：若已有暂隐藏的临时窗（`hidden_temp_window_id`），直接复显并定向位移复用；
+    ///   否则以 `no_activate = true` 排队创建 100% 不透明真实副窗（Win32 `SW_SHOWNOACTIVATE`，避免抢占源窗捕获）；
+    /// - `StartedSingleTabWindowMove` / `MovedLiveWindow`：更新内存坐标并下发定向外框位移命令驱动原生窗口紧跟光标；
+    /// - `ReattachedToTabStrip`：将刚拆出的临时窗口先隐藏挂起缓存到 `hidden_temp_window_id` 复用而非立刻销毁；
+    /// - `CommittedInPlace` / `CommittedEdgeOrNestDock` / `RolledBack`：统一异步排入延迟关窗回收，若最终停留在拆出态松手则激活新窗。
     pub fn sync_live_tab_drag_to_multi_window<A: Application>(
-        &self,
+        &mut self,
         action: &LiveTabDragAction,
         coordinator: &mut MultiWindowCoordinator<A>,
         window_map: &mut FxHashMap<WorkspaceWindowId, PlatformWindowId>,
@@ -2155,10 +2170,23 @@ impl WorkspaceDragCoordinator {
                 new_window_bounds,
                 ..
             } => {
+                let x = new_window_bounds.x.round() as i32;
+                let y = new_window_bounds.y.round() as i32;
+                self.detached_temp_workspace_window = Some(*new_window_id);
+                if let Some(reused_plat_id) = self.hidden_temp_window_id.take() {
+                    window_map.insert(*new_window_id, reused_plat_id);
+                    let _ = coordinator.set_target_window_outer_position(reused_plat_id, x, y);
+                    let _ = coordinator.set_target_window_visible(reused_plat_id, true);
+                    coordinator.set_cross_window_drag_excluded_window(Some(reused_plat_id));
+                    return None;
+                }
                 let token = coordinator.allocate_launch_token();
                 let mut cfg = make_window_config(*new_window_id, *new_window_bounds);
                 cfg.launch_token = Some(token);
                 cfg.ghost_purpose = None;
+                cfg.role = WindowRole::Standard;
+                cfg.floating_policy.no_activate = true;
+                cfg.initial_position = Some((x, y));
                 coordinator.queue_window(cfg);
                 Some(token)
             }
@@ -2173,42 +2201,77 @@ impl WorkspaceDragCoordinator {
                 ..
             } => {
                 if let Some(&plat_id) = window_map.get(window_id) {
-                    if let Some(wctx) = coordinator.registry_mut().get_mut(plat_id) {
-                        wctx.set_screen_origin((
-                            window_bounds.x.round() as i32,
-                            window_bounds.y.round() as i32,
-                        ));
-                    }
+                    let x = window_bounds.x.round() as i32;
+                    let y = window_bounds.y.round() as i32;
+                    let _ = coordinator.set_target_window_outer_position(plat_id, x, y);
+                    coordinator.set_cross_window_drag_excluded_window(Some(plat_id));
                 }
                 None
             }
             LiveTabDragAction::ReattachedToTabStrip {
                 destroyed_window_id,
                 ..
+            } => {
+                if let Some(plat_id) = window_map.remove(destroyed_window_id) {
+                    if let Some(prev_hidden) = self.hidden_temp_window_id.replace(plat_id) {
+                        if prev_hidden != plat_id {
+                            let _ = coordinator.schedule_deferred_window_close(prev_hidden);
+                        }
+                    }
+                    let _ = coordinator.set_target_window_visible(plat_id, false);
+                }
+                if self.detached_temp_workspace_window == Some(*destroyed_window_id) {
+                    self.detached_temp_workspace_window = None;
+                }
+                coordinator.set_cross_window_drag_excluded_window(None);
+                None
             }
-            | LiveTabDragAction::CommittedEdgeOrNestDock {
+            LiveTabDragAction::CommittedInPlace {
+                active_window_id, ..
+            } => {
+                if let Some(hidden_plat_id) = self.hidden_temp_window_id.take() {
+                    let _ = coordinator.schedule_deferred_window_close(hidden_plat_id);
+                }
+                let was_detached = self.detached_temp_workspace_window.take();
+                if was_detached == Some(*active_window_id) {
+                    if let Some(&plat_id) = window_map.get(active_window_id) {
+                        let _ = coordinator.activate_target_window(plat_id);
+                    }
+                }
+                coordinator.set_cross_window_drag_excluded_window(None);
+                None
+            }
+            LiveTabDragAction::CommittedEdgeOrNestDock {
                 destroyed_window_id,
                 ..
             } => {
+                if let Some(hidden_plat_id) = self.hidden_temp_window_id.take() {
+                    let _ = coordinator.schedule_deferred_window_close(hidden_plat_id);
+                }
+                self.detached_temp_workspace_window = None;
                 if let Some(plat_id) = window_map.remove(destroyed_window_id) {
                     let _ = coordinator.schedule_deferred_window_close(plat_id);
                 }
+                coordinator.set_cross_window_drag_excluded_window(None);
                 None
             }
             LiveTabDragAction::RolledBack {
                 destroyed_temp_windows,
                 ..
             } => {
+                if let Some(hidden_plat_id) = self.hidden_temp_window_id.take() {
+                    let _ = coordinator.schedule_deferred_window_close(hidden_plat_id);
+                }
+                self.detached_temp_workspace_window = None;
                 for ws_win_id in destroyed_temp_windows {
                     if let Some(plat_id) = window_map.remove(ws_win_id) {
                         let _ = coordinator.schedule_deferred_window_close(plat_id);
                     }
                 }
+                coordinator.set_cross_window_drag_excluded_window(None);
                 None
             }
-            LiveTabDragAction::None
-            | LiveTabDragAction::ReorderedInTabStrip { .. }
-            | LiveTabDragAction::CommittedInPlace { .. } => None,
+            LiveTabDragAction::None | LiveTabDragAction::ReorderedInTabStrip { .. } => None,
         }
     }
 
@@ -2226,6 +2289,7 @@ impl WorkspaceDragCoordinator {
         self.last_live_preview = None;
         self.tear_out_snapshot = None;
         self.upgrade_mode = DragUpgradeMode::None;
+        self.detached_temp_workspace_window = None;
         self.last_cancel_reason = Some(reason);
         prev
     }
@@ -3439,5 +3503,141 @@ mod tests {
             WatchdogVerdict::CancelAndRollback(DragCancelReason::SplitResizeFocusLost)
         );
         assert!(coord.split_resize_preview_weights().is_none());
+    }
+
+    #[test]
+    fn live_tab_drag_sync_uses_no_activate_spawn_hides_on_reattach_reuses_and_activates_on_commit()
+    {
+        use unbound_platform::PlatformApp;
+
+        struct DummyApp;
+        impl Application for DummyApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut crate::AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: crate::AppEvent,
+                _ctx: &mut crate::AppContext,
+            ) -> crate::EventOutcome {
+                crate::EventOutcome::default()
+            }
+            fn view(&mut self, _state: &Self::State, _ui: &mut crate::ViewBuilder<'_>) {}
+        }
+
+        let mut drag = WorkspaceDragCoordinator::new();
+        let mut mw = MultiWindowCoordinator::new(
+            WindowConfig::default(),
+            |_: PlatformWindowId, _: &WindowConfig| DummyApp,
+        );
+        mw.set_headless_capabilities(unbound_platform::FloatingWindowCapabilities::win32_full());
+        let src_plat = PlatformWindowId(1);
+        let temp_plat = PlatformWindowId(2);
+        mw.register_headless_window(src_plat, WindowConfig::default());
+
+        let mut window_map = FxHashMap::default();
+        window_map.insert(WorkspaceWindowId::new(1), src_plat);
+
+        // 1. 首次拆出：以 no_activate = true 排队创建 100% 不透明 Standard 真窗。
+        let detach_1 = LiveTabDragAction::DetachedToNewLiveWindow {
+            source_window: WorkspaceWindowId::new(1),
+            new_window_id: WorkspaceWindowId::new(2),
+            new_window_bounds: LayoutRect::new(240.0, 120.0, 640.0, 480.0),
+            slot_id: SlotId::new(10),
+            content_ids: vec![ContentId::new(100)],
+            source_window_became_empty: false,
+            duplicated: false,
+            singleton_degraded: false,
+        };
+        let token = drag.sync_live_tab_drag_to_multi_window(
+            &detach_1,
+            &mut mw,
+            &mut window_map,
+            |_, bounds| WindowConfig {
+                title: "Detached Tab".to_owned(),
+                width: bounds.width.round() as u32,
+                height: bounds.height.round() as u32,
+                ..WindowConfig::default()
+            },
+        );
+        assert!(token.is_some());
+        let queued = mw.take_window_request().expect("detached window queued");
+        assert_eq!(queued.role, WindowRole::Standard);
+        assert!(queued.floating_policy.no_activate);
+        assert_eq!(queued.initial_position, Some((240, 120)));
+
+        // 模拟原生窗口创建完成并绑定映射。
+        mw.register_headless_window(temp_plat, queued);
+        window_map.insert(WorkspaceWindowId::new(2), temp_plat);
+
+        // 2. 拖动活窗：下发定向外框位移命令同步原生窗口。
+        let move_action = LiveTabDragAction::MovedLiveWindow {
+            window_id: WorkspaceWindowId::new(2),
+            new_bounds: LayoutRect::new(360.0, 190.0, 640.0, 480.0),
+            indicator: None,
+        };
+        assert!(drag
+            .sync_live_tab_drag_to_multi_window(&move_action, &mut mw, &mut window_map, |_, _| {
+                WindowConfig::default()
+            },)
+            .is_none());
+        let syncs = mw.take_pending_floating_syncs();
+        assert!(syncs.iter().any(
+            |(id, s)| *id == temp_plat && s.outer_rect.map(|r| (r.x, r.y)) == Some((360, 190))
+        ));
+
+        // 3. 吸回标签栏：先隐藏挂起复用，不立刻销毁。
+        let reattach = LiveTabDragAction::ReattachedToTabStrip {
+            destroyed_window_id: WorkspaceWindowId::new(2),
+            target_window_id: WorkspaceWindowId::new(1),
+            target_group_id: WorkspaceNodeId::new(1),
+            slot_id: SlotId::new(10),
+            insert_index: 0,
+            target_tab_bar_rect: LayoutRect::new(0.0, 0.0, 600.0, 36.0),
+        };
+        let _ =
+            drag.sync_live_tab_drag_to_multi_window(&reattach, &mut mw, &mut window_map, |_, _| {
+                WindowConfig::default()
+            });
+        assert_eq!(drag.hidden_temp_window_id(), Some(temp_plat));
+        assert_eq!(mw.window_visible(temp_plat), Some(false));
+        assert!(mw.take_window_close_requests().is_empty());
+
+        // 4. 单次拖拽内再次拆出：直接复显并定向位移复用，不再新建窗口。
+        let detach_2 = LiveTabDragAction::DetachedToNewLiveWindow {
+            source_window: WorkspaceWindowId::new(1),
+            new_window_id: WorkspaceWindowId::new(3),
+            new_window_bounds: LayoutRect::new(420.0, 210.0, 640.0, 480.0),
+            slot_id: SlotId::new(10),
+            content_ids: vec![ContentId::new(100)],
+            source_window_became_empty: false,
+            duplicated: false,
+            singleton_degraded: false,
+        };
+        let token_2 =
+            drag.sync_live_tab_drag_to_multi_window(&detach_2, &mut mw, &mut window_map, |_, _| {
+                WindowConfig::default()
+            });
+        assert!(token_2.is_none());
+        assert!(mw.take_window_request().is_none());
+        assert_eq!(window_map.get(&WorkspaceWindowId::new(3)), Some(&temp_plat));
+        assert_eq!(mw.window_visible(temp_plat), Some(true));
+        let reuse_syncs = mw.take_pending_floating_syncs();
+        assert!(reuse_syncs.iter().any(|(id, s)| {
+            *id == temp_plat
+                && s.visible == Some(true)
+                && s.outer_rect.map(|r| (r.x, r.y)) == Some((420, 210))
+        }));
+
+        // 5. 松手停留在拆出态：激活新窗置顶到前台。
+        let commit = LiveTabDragAction::CommittedInPlace {
+            active_window_id: WorkspaceWindowId::new(3),
+            slot_id: SlotId::new(10),
+        };
+        let _ =
+            drag.sync_live_tab_drag_to_multi_window(&commit, &mut mw, &mut window_map, |_, _| {
+                WindowConfig::default()
+            });
+        assert_eq!(mw.take_pending_window_activations(), vec![temp_plat]);
     }
 }

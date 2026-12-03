@@ -2218,6 +2218,22 @@ impl Gpu {
         Ok(())
     }
 
+    /// 等待指定的一组围栏全部完成，不阻塞共享逻辑设备上其他窗口的提交队列。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 围栏等待错误（含设备丢失）。
+    pub fn wait_for_fences(&self, fences: &[vk::Fence]) -> Result<(), GpuError> {
+        if fences.is_empty() {
+            return Ok(());
+        }
+        // SAFETY: 调用方保证 `fences` 均归属于本逻辑设备且当前有效。
+        unsafe {
+            self.device
+                .wait_for_fences(fences, true, u64::MAX)
+                .map_err(GpuError::from)
+        }
+    }
+
     /// 阻塞等待整个设备空闲。
     pub fn wait_idle(&self) {
         // SAFETY: 设备存活且无外部约束。

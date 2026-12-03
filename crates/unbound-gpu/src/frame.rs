@@ -5401,10 +5401,23 @@ impl Renderer {
         Ok(plan)
     }
 
+    /// Waits for all non-null in-flight frame fences owned by this renderer without stalling other windows on the shared device.
+    pub fn wait_all_in_flight_fences(&self) {
+        let fences: Vec<vk::Fence> = self
+            .frames
+            .iter()
+            .map(|frame| frame.in_flight)
+            .filter(|fence| *fence != vk::Fence::null())
+            .collect();
+        if !fences.is_empty() {
+            let _ = self.gpu.wait_for_fences(&fences);
+        }
+    }
+
     /// 释放全部 GPU 资源并消费渲染器实例。
     pub fn destroy(self) {
-        // 先等待设备空闲，避免 present_semaphore 仍在队列使用中被销毁。
-        self.gpu.wait_idle();
+        // 仅等待当前渲染器在途帧围栏，避免共享逻辑设备上阻塞其他存活窗口的呈现队列。
+        self.wait_all_in_flight_fences();
         // SAFETY: 设备已空闲且本渲染器拥有该信号量。
         unsafe {
             self.gpu

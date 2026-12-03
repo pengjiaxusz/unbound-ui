@@ -37,10 +37,10 @@ use unbound_widgets::{
 };
 use unbound_workspace::{
     resolve_restore_plan, BatchRestoreItemPlan, CloneOutcome, CloseTabOutcome,
-    ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ContentId, DragSource,
-    EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, LayoutRect, LevelStep,
+    ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ContentId, DockCandidate,
+    DragSource, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, LayoutRect, LevelStep,
     NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId,
-    SnapshotLayoutMetrics, SplitNode, SplitOrientation, TabGroupNode, TabSlotKind,
+    SnapshotLayoutMetrics, SplitNode, SplitOrientation, TabGroupNode, TabSlot, TabSlotKind,
     WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceLifecycleEvent,
 };
 
@@ -49,10 +49,10 @@ use crate::workspace_delegate::{
     WorkspaceContentRenderContext, WorkspaceDelegate,
 };
 use crate::workspace_drag::{
-    DragCancelReason, DragCoordinatorUpdate, LivePreviewRenderMode, SlotTransferRequest,
-    TabDragStartParams, TitleBarDragAction, WorkspaceDragCommit, WorkspaceDragCoordinator,
-    WorkspaceDragModifiers, WorkspaceWindowDescriptor, DEFAULT_PREVIEW_BORDER_ALPHA,
-    DEFAULT_PREVIEW_BORDER_WIDTH_DP, DEFAULT_SECONDARY_DRAG_OPACITY,
+    DragCancelReason, DragCoordinatorUpdate, LivePreviewRenderMode, SecondaryDockPackaging,
+    SlotTransferRequest, TabDragStartParams, TitleBarDragAction, WorkspaceDragCommit,
+    WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceWindowDescriptor,
+    DEFAULT_PREVIEW_BORDER_ALPHA, DEFAULT_PREVIEW_BORDER_WIDTH_DP, DEFAULT_SECONDARY_DRAG_OPACITY,
 };
 use crate::{mix_key, AppContext, AppEvent, AppKey, DirtyFlags, EventOutcome, ViewBuilder};
 
@@ -62,6 +62,96 @@ pub const WORKSPACE_SHELL_BASE_KEY: u64 = 0x5753_5348_0000_0000;
 /// `L3 WindowContentOverlay` 拦截层默认节点键。
 pub const WORKSPACE_CONTENT_OVERLAY_NODE_KEY: u64 =
     WORKSPACE_SHELL_BASE_KEY ^ 0x0000_0000_0000_00A1;
+
+/// 最大化窗口在多窗标题栏拖动时触发自动还原的指针位移阈值（4 dp）。
+pub const MAXIMIZED_DRAG_RESTORE_THRESHOLD_DP: f64 = 4.0;
+
+/// 多窗标题栏空白区拖拽的智能分流结论（#587, Q2）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MultiWindowTitleBarDragMode {
+    /// 仅存单个工作区窗口（`live_window_count <= 1`）：走 OS 原生移动，保留系统 Snap Layout。
+    OsNativeMove,
+    /// 存在 2 个及以上存活工作区窗口（`live_window_count >= 2`）：
+    /// 统一走框架 100% 不透明整窗停靠拖拽（废除 0.55 半透明与 500ms 悬停延迟）。
+    WholeWindowDockDrag,
+}
+
+impl MultiWindowTitleBarDragMode {
+    /// 是否启用框架软件整窗停靠拖拽（`true`）而非 OS 原生移动（`false`）。
+    #[must_use]
+    pub const fn uses_software_drag(self) -> bool {
+        matches!(self, Self::WholeWindowDockDrag)
+    }
+}
+
+/// 按当前存活工作区窗口总数决定标题栏空白区拖动的分流策略（#587, Q2）。
+#[must_use]
+pub const fn resolve_title_bar_drag_mode(live_window_count: usize) -> MultiWindowTitleBarDragMode {
+    if live_window_count <= 1 {
+        MultiWindowTitleBarDragMode::OsNativeMove
+    } else {
+        MultiWindowTitleBarDragMode::WholeWindowDockDrag
+    }
+}
+
+/// 最大化窗口多窗拖动越过阈值自动还原后的窗口矩形与光标锚定偏移（#587, Q7）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaximizedDragRestoreBounds {
+    /// 还原后的窗口外框矩形（尺寸取自 `normal_bounds`，位置按水平点击比例锚定）。
+    pub restored_bounds: LayoutRect,
+    /// 光标相对还原后窗口左上角的抓握偏移（dp）。
+    pub grab_offset: Point2D,
+}
+
+/// 计算最大化窗口在多窗拖动时的自动还原矩形与抓握偏移（#587, Q7）。
+///
+/// 当指针自 `press_cursor` 移动欧氏距离达到 [`MAXIMIZED_DRAG_RESTORE_THRESHOLD_DP`]（`4dp`）时，
+/// 自动还原为 `normal_bounds` 尺寸并保持点击点在最大化标题栏中的水平比例锚定到 `current_cursor`。
+#[must_use]
+pub fn compute_maximized_drag_restore(
+    maximized_bounds: LayoutRect,
+    normal_bounds: LayoutRect,
+    press_cursor: Point2D,
+    current_cursor: Point2D,
+) -> Option<MaximizedDragRestoreBounds> {
+    let dx = current_cursor.x - press_cursor.x;
+    let dy = current_cursor.y - press_cursor.y;
+    if (dx * dx + dy * dy).sqrt() < MAXIMIZED_DRAG_RESTORE_THRESHOLD_DP {
+        return None;
+    }
+    let ratio_x = if maximized_bounds.width > 0.0 {
+        ((press_cursor.x - maximized_bounds.x) / maximized_bounds.width).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let restored_w = normal_bounds.width.max(1.0);
+    let restored_h = normal_bounds.height.max(1.0);
+    let grab_x = restored_w * ratio_x;
+    let grab_y = (press_cursor.y - maximized_bounds.y).clamp(0.0, restored_h);
+    let restored_bounds = LayoutRect::new(
+        current_cursor.x - grab_x,
+        current_cursor.y - grab_y,
+        restored_w,
+        restored_h,
+    );
+    Some(MaximizedDragRestoreBounds {
+        restored_bounds,
+        grab_offset: Point2D::new(grab_x, grab_y),
+    })
+}
+
+/// 跨窗整窗停靠提交后待宿主交接给目标窗口执行的请求（#587, Q3）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct WholeWindowDockRequest {
+    /// 被停靠并待关闭的源窗口标识。
+    pub source_window: WorkspaceWindowId,
+    /// 接收整窗合入的目标窗口标识。
+    pub target_window: WorkspaceWindowId,
+    /// 最终停靠候选位置。
+    pub candidate: DockCandidate,
+    /// 已打包的整窗内容载荷。
+    pub packaging: SecondaryDockPackaging,
+}
 
 /// 工作区窗口外壳配置。
 #[derive(Clone, Debug, PartialEq)]
@@ -364,6 +454,8 @@ pub struct WorkspaceWindowShell {
     pending_transfers: Vec<SlotTransferRequest>,
     /// `UpgradeToWindowMove` 松手产生的待执行整窗移动指令队列。
     pending_window_moves: Vec<(WorkspaceWindowId, Point2D)>,
+    /// `SecondaryWindowDock` 面向其他目标窗口时的待交接整窗停靠请求队列。
+    pending_window_docks: Vec<WholeWindowDockRequest>,
     /// N 路分屏（`N >= 3`）当前正在拖动的分隔条会话。
     multi_split_gutter_drag: Option<MultiSplitGutterDrag>,
     /// 本帧已渲染 N 路分屏（`N >= 3`）容器外框与轴向快照。
@@ -410,6 +502,7 @@ impl WorkspaceWindowShell {
             active_hud_rect: None,
             pending_transfers: Vec::new(),
             pending_window_moves: Vec::new(),
+            pending_window_docks: Vec::new(),
             multi_split_gutter_drag: None,
             multi_split_bounds: FxHashMap::default(),
             strip_rects: FxHashMap::default(),
@@ -475,6 +568,11 @@ impl WorkspaceWindowShell {
     /// 取出因 `UpgradeToWindowMove` 升级触发的待执行整窗移动指令队列。
     pub fn drain_pending_window_moves(&mut self) -> Vec<(WorkspaceWindowId, Point2D)> {
         core::mem::take(&mut self.pending_window_moves)
+    }
+
+    /// 取出本窗口整窗停靠松手后待交接给目标窗口的整窗合入请求队列。
+    pub fn drain_pending_window_docks(&mut self) -> Vec<WholeWindowDockRequest> {
+        core::mem::take(&mut self.pending_window_docks)
     }
 
     /// 派生 N 路分屏（`N >= 3`）第 `divider_index` 根分隔条热区的确定性节点键。
@@ -725,7 +823,7 @@ impl WorkspaceWindowShell {
         self.hover_preview_suppressed_override = suppressed;
     }
 
-    /// 根据主/副窗身份返回空白标题区按压拖动的分流策略。
+    /// 根据主/副窗身份返回空白标题区按压拖动的兼容分流策略。
     #[must_use]
     pub const fn title_bar_drag_action(&self) -> TitleBarDragAction {
         if self.workspace.is_main_window() {
@@ -734,6 +832,222 @@ impl WorkspaceWindowShell {
             TitleBarDragAction::SecondaryTranslucentFollow {
                 opacity: DEFAULT_SECONDARY_DRAG_OPACITY,
             }
+        }
+    }
+
+    /// 按当前存活工作区窗口总数返回多窗标题栏智能分流模式（#587, Q2）：
+    /// - `<= 1` 窗：[`MultiWindowTitleBarDragMode::OsNativeMove`]（`software_drag = false`）
+    /// - `>= 2` 窗：[`MultiWindowTitleBarDragMode::WholeWindowDockDrag`]（`software_drag = true`）
+    #[must_use]
+    pub const fn title_bar_drag_mode_for_window_count(
+        &self,
+        live_window_count: usize,
+    ) -> MultiWindowTitleBarDragMode {
+        resolve_title_bar_drag_mode(live_window_count)
+    }
+
+    /// 将整窗停靠提交（`SecondaryWindowDock`）按 Q3 打包规则应用到当前工作区：
+    /// - 单 Tab 扁平拆包（`UnwrappedSingleTab`）：直接作为单槽位插入/分屏/合并；
+    /// - 单组多 Tab（`WrappedNestedWorkbench` 内含单 `TabGroup`）：在非 `Nest` 落点展平合入；
+    /// - 分屏子树（`WrappedNestedWorkbench` 内含 `Split`）或 `Nest` 落点：作为嵌套工作台合入。
+    pub fn apply_whole_window_dock<D: WorkspaceDelegate>(
+        &mut self,
+        candidate: &DockCandidate,
+        packaging: SecondaryDockPackaging,
+        delegate: &mut D,
+    ) -> bool {
+        let slots: Vec<TabSlot> = match packaging {
+            SecondaryDockPackaging::UnwrappedSingleTab(slot) => vec![slot],
+            SecondaryDockPackaging::WrappedNestedWorkbench(slot) => {
+                if matches!(candidate, DockCandidate::Nest { .. }) {
+                    vec![slot]
+                } else {
+                    match slot.kind {
+                        TabSlotKind::Nested(sub_root) => match *sub_root {
+                            LayoutNode::TabGroup(group) if !group.slots.is_empty() => group.slots,
+                            other => vec![TabSlot {
+                                id: slot.id,
+                                kind: TabSlotKind::Nested(Box::new(other)),
+                                pinned: slot.pinned,
+                                custom_title: slot.custom_title,
+                            }],
+                        },
+                        other => vec![TabSlot {
+                            id: slot.id,
+                            kind: other,
+                            pinned: slot.pinned,
+                            custom_title: slot.custom_title,
+                        }],
+                    }
+                }
+            }
+        };
+        if slots.is_empty() {
+            return false;
+        }
+
+        let allocate_unique_slot_id = |ws: &Workspace, slot: &mut TabSlot| -> SlotId {
+            if !ws.root().contains_slot(slot.id) {
+                return slot.id;
+            }
+            let mut next = slot.id.raw().saturating_add(1).max(1);
+            while ws.root().contains_slot(SlotId::new(next)) {
+                next = next.saturating_add(1);
+            }
+            slot.id = SlotId::new(next);
+            slot.id
+        };
+
+        match candidate {
+            DockCandidate::TabBarInsert {
+                target_group_id,
+                insert_index,
+                ..
+            } => {
+                let mut applied = false;
+                for (offset, mut slot) in slots.into_iter().enumerate() {
+                    allocate_unique_slot_id(&self.workspace, &mut slot);
+                    if let Ok(events) = self.workspace.attach_tab_from_transfer(
+                        slot,
+                        *target_group_id,
+                        Some(insert_index.saturating_add(offset)),
+                    ) {
+                        for ev in &events {
+                            delegate.on_lifecycle_event(ev);
+                        }
+                        applied = true;
+                    }
+                }
+                applied
+            }
+            DockCandidate::CenterMerge {
+                target_group_id, ..
+            } => {
+                let mut applied = false;
+                for mut slot in slots {
+                    allocate_unique_slot_id(&self.workspace, &mut slot);
+                    if let Ok(events) =
+                        self.workspace
+                            .attach_tab_from_transfer(slot, *target_group_id, None)
+                    {
+                        for ev in &events {
+                            delegate.on_lifecycle_event(ev);
+                        }
+                        applied = true;
+                    }
+                }
+                applied
+            }
+            DockCandidate::EdgeSplit {
+                target_group_id,
+                edge,
+                ..
+            } => {
+                let mut iter = slots.into_iter();
+                let Some(mut first) = iter.next() else {
+                    return false;
+                };
+                let first_slot_id = allocate_unique_slot_id(&self.workspace, &mut first);
+                let Ok(attach_events) =
+                    self.workspace
+                        .attach_tab_from_transfer(first, *target_group_id, None)
+                else {
+                    return false;
+                };
+                for ev in &attach_events {
+                    delegate.on_lifecycle_event(ev);
+                }
+                let Ok((new_group_id, split_events)) = self.workspace.dock_tab_as_split(
+                    first_slot_id,
+                    *target_group_id,
+                    edge.to_split_direction(),
+                ) else {
+                    return true;
+                };
+                for ev in &split_events {
+                    delegate.on_lifecycle_event(ev);
+                }
+                for mut extra in iter {
+                    allocate_unique_slot_id(&self.workspace, &mut extra);
+                    if let Ok(events) =
+                        self.workspace
+                            .attach_tab_from_transfer(extra, new_group_id, None)
+                    {
+                        for ev in &events {
+                            delegate.on_lifecycle_event(ev);
+                        }
+                    }
+                }
+                true
+            }
+            DockCandidate::RootEdge { edge, .. } => {
+                let mut iter = slots.into_iter();
+                let Some(mut first) = iter.next() else {
+                    return false;
+                };
+                let anchor_group = self.workspace.focused_group_id();
+                let first_slot_id = allocate_unique_slot_id(&self.workspace, &mut first);
+                let Ok(attach_events) =
+                    self.workspace
+                        .attach_tab_from_transfer(first, anchor_group, None)
+                else {
+                    return false;
+                };
+                for ev in &attach_events {
+                    delegate.on_lifecycle_event(ev);
+                }
+                let Ok((new_group_id, split_events)) =
+                    self.workspace.dock_root_edge(first_slot_id, *edge)
+                else {
+                    return true;
+                };
+                for ev in &split_events {
+                    delegate.on_lifecycle_event(ev);
+                }
+                for mut extra in iter {
+                    allocate_unique_slot_id(&self.workspace, &mut extra);
+                    if let Ok(events) =
+                        self.workspace
+                            .attach_tab_from_transfer(extra, new_group_id, None)
+                    {
+                        for ev in &events {
+                            delegate.on_lifecycle_event(ev);
+                        }
+                    }
+                }
+                true
+            }
+            DockCandidate::Nest {
+                target_group_id,
+                target_slot_id,
+                ..
+            } => {
+                let Some(mut slot) = slots.into_iter().next() else {
+                    return false;
+                };
+                let slot_id = allocate_unique_slot_id(&self.workspace, &mut slot);
+                let Ok(attach_events) =
+                    self.workspace
+                        .attach_tab_from_transfer(slot, *target_group_id, None)
+                else {
+                    return false;
+                };
+                for ev in &attach_events {
+                    delegate.on_lifecycle_event(ev);
+                }
+                if let Ok((_, nest_events)) =
+                    self.workspace
+                        .dock_nest(slot_id, *target_group_id, *target_slot_id, None)
+                {
+                    for ev in &nest_events {
+                        delegate.on_lifecycle_event(ev);
+                    }
+                }
+                true
+            }
+            DockCandidate::NoOp
+            | DockCandidate::TearOut
+            | DockCandidate::UpgradeToWindowMove { .. } => false,
         }
     }
 
@@ -2633,9 +2947,30 @@ impl WorkspaceWindowShell {
             } => {
                 self.pending_window_moves.push((window_id, target_origin));
             }
-            WorkspaceDragCommit::NoOp
-            | WorkspaceDragCommit::SecondaryWindowDock { .. }
-            | WorkspaceDragCommit::SecondaryWindowReposition { .. } => {}
+            WorkspaceDragCommit::SecondaryWindowDock {
+                source_window,
+                target_window,
+                candidate,
+                packaging,
+            } => {
+                if target_window == self.workspace.window_id() {
+                    self.apply_whole_window_dock(&candidate, packaging, delegate);
+                } else {
+                    self.pending_window_docks.push(WholeWindowDockRequest {
+                        source_window,
+                        target_window,
+                        candidate,
+                        packaging,
+                    });
+                }
+            }
+            WorkspaceDragCommit::SecondaryWindowReposition {
+                source_window,
+                new_origin,
+            } => {
+                self.pending_window_moves.push((source_window, new_origin));
+            }
+            WorkspaceDragCommit::NoOp => {}
         }
         true
     }

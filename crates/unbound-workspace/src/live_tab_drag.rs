@@ -243,6 +243,17 @@ impl From<WorkspaceError> for LiveTabDragError {
     }
 }
 
+/// 独立真窗悬停单次快照探测的命中结果。
+enum DetachedHoverHit {
+    ReattachTabStrip {
+        target_window_id: WindowId,
+        target_group_id: NodeId,
+        insert_index: usize,
+        target_tab_bar_rect: LayoutRect,
+    },
+    EdgeOrNest(LiveDockIndicator),
+}
+
 /// 起拖前保存的单窗快照，用于 `Esc`/右键/系统中断原子回滚。
 #[derive(Clone, Debug)]
 struct BaselineWindowState {
@@ -541,6 +552,68 @@ impl LiveTabDragSession {
             });
         }
 
+        let Some(win_idx) = self.windows.iter().position(|w| w.window_id == window_id) else {
+            return Err(LiveTabDragError::WindowNotFound(window_id));
+        };
+        let snapshot = capture_window_snapshot(&self.windows[win_idx]);
+
+        // 优先检测同窗内其他 TabGroup 的标签栏（含 ±8dp 垂直磁吸带），命中后直接精确选位迁入目标组，
+        // 无需先拖出 >36dp 拆窗或拖到面板中心。
+        if !alt_held && !tab_bar_rect.contains(cursor) {
+            let margin = self.policy.tab_reattach_margin.max(0.0);
+            let mut other_groups: Vec<&GroupHitSnapshot> = snapshot
+                .groups
+                .iter()
+                .filter(|g| g.group_id != group_id)
+                .collect();
+            other_groups.sort_by_key(|a| std::cmp::Reverse(a.nesting_depth));
+            for gh in other_groups {
+                let bar = gh.tab_bar_rect;
+                let expanded_bar =
+                    LayoutRect::new(bar.x, bar.y - margin, bar.width, bar.height + margin * 2.0);
+                if expanded_bar.contains(cursor) {
+                    let target_group_id = gh.group_id;
+                    let target_index = compute_horizontal_insert_index(gh, cursor.x);
+                    if let Ok(events) = self.windows[win_idx].workspace.dock_tab_within_window(
+                        slot_id,
+                        target_group_id,
+                        Some(target_index),
+                    ) {
+                        let actual_index = self.windows[win_idx]
+                            .workspace
+                            .root()
+                            .find_group(target_group_id)
+                            .and_then(|g| g.slot_index(slot_id))
+                            .unwrap_or(target_index);
+                        let updated_bar = capture_window_snapshot(&self.windows[win_idx])
+                            .groups
+                            .into_iter()
+                            .find(|g| g.group_id == target_group_id)
+                            .map(|g| g.tab_bar_rect)
+                            .unwrap_or(bar);
+                        let next_phase = LiveTabDragPhase::AttachedInTabStrip {
+                            window_id,
+                            group_id: target_group_id,
+                            slot_id,
+                            insert_index: actual_index,
+                            tab_bar_rect: updated_bar,
+                        };
+                        self.phase = Some(next_phase.clone());
+                        return Ok(LiveTabDragStep {
+                            action: LiveTabDragAction::ReorderedInTabStrip {
+                                window_id,
+                                group_id: target_group_id,
+                                slot_id,
+                                insert_index: actual_index,
+                            },
+                            phase: Some(next_phase),
+                            lifecycle_events: events,
+                        });
+                    }
+                }
+            }
+        }
+
         // 计算光标距当前标签栏的垂直偏离距离（标签栏内部为 0）。
         let vertical_dist = vertical_distance_from_rect(cursor.y, tab_bar_rect);
         let horizontal_out = cursor.x < tab_bar_rect.x - self.policy.tab_tear_out_threshold
@@ -551,11 +624,7 @@ impl LiveTabDragSession {
             return self.detach_to_new_live_window(window_id, slot_id, cursor, alt_held);
         }
 
-        // 仍在标签栏及滞回带内：计算水平重排目标索引。
-        let Some(win_idx) = self.windows.iter().position(|w| w.window_id == window_id) else {
-            return Err(LiveTabDragError::WindowNotFound(window_id));
-        };
-        let snapshot = capture_window_snapshot(&self.windows[win_idx]);
+        // 仍在标签栏及滞回带内：复用本次快照计算水平重排目标索引。
         let target_index = snapshot
             .groups
             .iter()
@@ -742,11 +811,14 @@ impl LiveTabDragSession {
             bounds
         };
 
-        // 2. 跳过自身被拖窗口，按 Z 序从顶到底探测任意其他窗口（外层 + 内层嵌套）的标签栏磁吸带。
-        if !alt_held {
-            if let Some((target_window_id, target_group_id, insert_index, target_tab_bar_rect)) =
-                self.hit_test_reattach_tab_strip(live_window_id, cursor)
-            {
+        // 2. 单次 Z 序遍历复用同一份窗口快照，依次探测标签栏磁吸带与内容区边缘/嵌套指示（#588 快照去重）。
+        let indicator = match self.probe_detached_hover_target(live_window_id, cursor, alt_held) {
+            Some(DetachedHoverHit::ReattachTabStrip {
+                target_window_id,
+                target_group_id,
+                insert_index,
+                target_tab_bar_rect,
+            }) => {
                 return self.reattach_into_tab_strip(
                     live_window_id,
                     slot_id,
@@ -756,10 +828,9 @@ impl LiveTabDragSession {
                     target_tab_bar_rect,
                 );
             }
-        }
-
-        // 3. 未命中任何标签栏：检测目标窗口内容区边缘分屏或 Alt 嵌套落点指示（极简无幽灵卡片）。
-        let indicator = self.detect_edge_or_nest_indicator(live_window_id, cursor, alt_held);
+            Some(DetachedHoverHit::EdgeOrNest(indicator)) => Some(indicator),
+            None => None,
+        };
         let next_phase = LiveTabDragPhase::DetachedLiveWindow {
             live_window_id,
             group_id,
@@ -1011,44 +1082,103 @@ impl LiveTabDragSession {
         }
     }
 
-    /// 跳过自身被拖窗口，按 Z 序从顶到底探测目标窗口的可见标签栏（外层 + 内层嵌套）±`tab_reattach_margin` 磁吸带。
-    fn hit_test_reattach_tab_strip(
+    /// 跳过自身被拖窗口，单次按 Z 序从顶到底复用同一份窗口快照探测目标窗口的
+    /// 标签栏磁吸带与内容区边缘分屏/`Alt` 嵌套指示，消除重复 `capture_window_snapshot` 开销。
+    fn probe_detached_hover_target(
         &self,
         skip_window_id: WindowId,
         cursor: Point2D,
-    ) -> Option<(WindowId, NodeId, usize, LayoutRect)> {
+        alt_held: bool,
+    ) -> Option<DetachedHoverHit> {
         let margin = self.policy.tab_reattach_margin.max(0.0);
         for win in &self.windows {
             if win.window_id == skip_window_id {
                 continue;
             }
-            // 先检查窗口外框（含顶部磁吸容差）以遵守 Z 序遮挡关系。
-            let expanded_win = LayoutRect::new(
-                win.bounds.x - margin,
-                win.bounds.y - margin,
-                win.bounds.width + margin * 2.0,
-                win.bounds.height + margin * 2.0,
-            );
-            if !expanded_win.contains(cursor) {
+            let in_bounds = win.bounds.contains(cursor);
+            let in_expanded_bounds = if !alt_held && margin > 0.0 {
+                let expanded_win = LayoutRect::new(
+                    win.bounds.x - margin,
+                    win.bounds.y - margin,
+                    win.bounds.width + margin * 2.0,
+                    win.bounds.height + margin * 2.0,
+                );
+                expanded_win.contains(cursor)
+            } else {
+                in_bounds
+            };
+            if !in_expanded_bounds {
                 continue;
             }
+
             let snapshot = capture_window_snapshot(win);
-            // 优先匹配最深层可见内层标签栏（嵌套深度降序），再匹配外层标签栏。
             let mut groups: Vec<&GroupHitSnapshot> = snapshot.groups.iter().collect();
             groups.sort_by_key(|a| std::cmp::Reverse(a.nesting_depth));
-            for gh in groups {
-                let bar = gh.tab_bar_rect;
-                let expanded_bar =
-                    LayoutRect::new(bar.x, bar.y - margin, bar.width, bar.height + margin * 2.0);
-                if expanded_bar.contains(cursor) {
-                    let insert_index = compute_horizontal_insert_index(gh, cursor.x);
-                    return Some((win.window_id, gh.group_id, insert_index, bar));
+
+            if !alt_held {
+                for gh in &groups {
+                    let bar = gh.tab_bar_rect;
+                    let expanded_bar = LayoutRect::new(
+                        bar.x,
+                        bar.y - margin,
+                        bar.width,
+                        bar.height + margin * 2.0,
+                    );
+                    if expanded_bar.contains(cursor) {
+                        let insert_index = compute_horizontal_insert_index(gh, cursor.x);
+                        return Some(DetachedHoverHit::ReattachTabStrip {
+                            target_window_id: win.window_id,
+                            target_group_id: gh.group_id,
+                            insert_index,
+                            target_tab_bar_rect: bar,
+                        });
+                    }
                 }
             }
-            // 命中了更高 Z 序窗口的非标签栏区域：被此窗口遮挡，不再穿透到更底层的窗口。
-            if win.bounds.contains(cursor) {
+
+            if !in_bounds {
+                continue;
+            }
+
+            for gh in &groups {
+                if !gh.content_rect.contains(cursor) {
+                    continue;
+                }
+                if alt_held {
+                    let target_slot_id = gh
+                        .tab_cards
+                        .first()
+                        .map(|c| c.slot_id)
+                        .unwrap_or(SlotId::new(1));
+                    return Some(DetachedHoverHit::EdgeOrNest(LiveDockIndicator {
+                        target_window_id: win.window_id,
+                        target_group_id: gh.group_id,
+                        candidate: DockCandidate::Nest {
+                            window_id: win.window_id,
+                            target_group_id: gh.group_id,
+                            target_slot_id,
+                        },
+                        indicator_rect: gh.content_rect,
+                        is_nest: true,
+                    }));
+                }
+                if let Some((edge, rect)) = hit_content_edge(gh.content_rect, cursor, &self.policy)
+                {
+                    return Some(DetachedHoverHit::EdgeOrNest(LiveDockIndicator {
+                        target_window_id: win.window_id,
+                        target_group_id: gh.group_id,
+                        candidate: DockCandidate::EdgeSplit {
+                            window_id: win.window_id,
+                            target_group_id: gh.group_id,
+                            edge,
+                        },
+                        indicator_rect: rect,
+                        is_nest: false,
+                    }));
+                }
                 return None;
             }
+            return None;
         }
         None
     }
@@ -1709,5 +1839,148 @@ mod tests {
             2
         );
         assert_eq!(session.windows().len(), 2);
+    }
+
+    #[test]
+    fn same_window_cross_group_direct_tab_bar_merge_selects_insert_index() {
+        let mut ws = Workspace::new(
+            WindowId::new(1),
+            true,
+            ContentId::new(10),
+            WorkspacePolicy::default(),
+        );
+        let left_group = ws.focused_group_id();
+        let tab_a1 = ws.root().find_group(left_group).unwrap().slots[0].id;
+        let _tab_a2 = ws.add_tab(left_group, ContentId::new(11), false).unwrap();
+        let (right_group, _, _) = ws
+            .split_group(left_group, crate::SplitDirection::Right, ContentId::new(20))
+            .unwrap();
+        let _tab_b2 = ws.add_tab(right_group, ContentId::new(21), false).unwrap();
+
+        let win = LiveWindowEntry::new(
+            WindowId::new(1),
+            true,
+            LayoutRect::new(0.0, 0.0, 1000.0, 600.0),
+            ws,
+            SnapshotLayoutMetrics::default(),
+        );
+
+        let mut session = LiveTabDragSession::begin(
+            vec![win],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: tab_a1,
+                press_cursor: Point2D::new(80.0, 18.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+        )
+        .unwrap();
+
+        // Drag directly across to the right group's tab bar (x = 760 is near the second tab of right group [500..1000]).
+        let step = session
+            .update(Point2D::new(760.0, 18.0), false, false)
+            .unwrap();
+        match step.action {
+            LiveTabDragAction::ReattachedToTabStrip {
+                target_window_id,
+                target_group_id,
+                insert_index,
+                ..
+            } => {
+                assert_eq!(target_window_id, WindowId::new(1));
+                assert_eq!(target_group_id, right_group);
+                assert!(insert_index <= 2);
+            }
+            LiveTabDragAction::ReorderedInTabStrip {
+                window_id,
+                group_id,
+                insert_index,
+                ..
+            } => {
+                assert_eq!(window_id, WindowId::new(1));
+                assert_eq!(group_id, right_group);
+                assert!(insert_index <= 2);
+            }
+            other => panic!("expected direct cross-group tab bar merge, got {other:?}"),
+        }
+
+        // Still a single window with 3 tabs in the right group and 1 tab remaining in the left group.
+        assert_eq!(session.windows().len(), 1);
+        let ws_after = &session.window(WindowId::new(1)).unwrap().workspace;
+        assert_eq!(
+            ws_after.root().find_group(left_group).unwrap().slots.len(),
+            1
+        );
+        assert_eq!(
+            ws_after.root().find_group(right_group).unwrap().slots.len(),
+            3
+        );
+    }
+
+    #[test]
+    fn cross_window_tab_bar_magnetic_snap_within_8dp_reattaches() {
+        let (win_a, slots_a) = make_window(
+            1,
+            true,
+            LayoutRect::new(0.0, 100.0, 800.0, 600.0),
+            &[10, 20],
+        );
+        let (win_b, _) = make_window(
+            2,
+            false,
+            LayoutRect::new(900.0, 100.0, 800.0, 600.0),
+            &[30, 40],
+        );
+
+        let mut policy = DragPolicy::default();
+        policy.tab_reattach_margin = 8.0;
+
+        let mut session = LiveTabDragSession::begin(
+            vec![win_a, win_b],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: slots_a[1],
+                press_cursor: Point2D::new(450.0, 118.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            policy,
+        )
+        .unwrap();
+
+        // Detach into an ephemeral live window first.
+        let detached = session
+            .update(Point2D::new(450.0, 240.0), false, false)
+            .unwrap();
+        assert!(matches!(
+            detached.action,
+            LiveTabDragAction::DetachedToNewLiveWindow { .. }
+        ));
+
+        // Approach 6dp above Window B's tab bar (y = 100 - 6 = 94, within +-8dp magnetic snap band).
+        let snapped = session
+            .update(Point2D::new(1250.0, 94.0), false, false)
+            .unwrap();
+        assert!(matches!(
+            snapped.action,
+            LiveTabDragAction::ReattachedToTabStrip {
+                target_window_id,
+                ..
+            } if target_window_id == WindowId::new(2)
+        ));
+        assert_eq!(session.windows().len(), 2);
+        assert_eq!(
+            session
+                .window(WindowId::new(2))
+                .unwrap()
+                .workspace
+                .root()
+                .top_level_slot_count(),
+            3
+        );
     }
 }
