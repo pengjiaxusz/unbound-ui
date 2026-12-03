@@ -14,6 +14,7 @@ members = [
     "crates/unbound-a11y",
     "crates/unbound-theme",
     "crates/unbound-widgets",
+    "crates/unbound-ui",
     "crates/unbound-platform",
     "crates/unbound-app",
     "crates/unbound-asset",
@@ -61,6 +62,7 @@ unbound-agent = { path = "crates/unbound-agent" }
 unbound-kpi = { path = "crates/unbound-kpi" }
 unbound-theme = { path = "crates/unbound-theme" }
 unbound-widgets = { path = "crates/unbound-widgets" }
+unbound-ui = { path = "crates/unbound-ui" }
 unbound-workspace = { path = "crates/unbound-workspace" }
 
 crossbeam-channel = { version = "0.5", default-features = false, features = ["std"] }
