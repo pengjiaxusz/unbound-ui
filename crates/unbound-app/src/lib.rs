@@ -2019,7 +2019,6 @@ impl AppContext {
             unbound_anim::MotionPolicy::new(self.motion_policy.reduced_motion, speed_scale);
     }
 
-    #[must_use]
     /// 返回最近一帧汇总的只读性能快照（ADR-0070）。
     #[must_use]
     pub fn performance_snapshot(&self) -> &PerformanceSnapshot {
