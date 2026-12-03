@@ -81,6 +81,7 @@ pub mod layer_transition;
 pub mod local_hover;
 pub mod multi_window;
 pub mod overlay_manager;
+pub mod performance;
 pub mod persistence;
 pub mod prelude;
 pub mod router;
@@ -154,12 +155,18 @@ pub use multi_window::{
     WindowLaunchToken,
 };
 pub use overlay_manager::OverlayManager;
+pub use performance::{
+    FrameTelemetryInput, PerformanceCollector, DISPLAY_THROTTLE_MS, IDLE_WAKE_THRESHOLD_MS,
+    MANAGED_PERF_MONITOR_KEY,
+};
 pub use persistence::{
     PersistedScrollEntry, PersistedUiStateSnapshot, ScrollPersistenceManager, ScrollRestoreTicket,
     DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, PERSISTED_UI_STATE_SCHEMA_VERSION,
 };
 pub use router::{RouteEntry, RouterStack, TransitionDirection};
-pub use scene_upload::{collect_backdrops, collect_backdrops_for_theme, scene_upload, scene_upload_with_canvas_camera};
+pub use scene_upload::{
+    collect_backdrops, collect_backdrops_for_theme, scene_upload, scene_upload_with_canvas_camera,
+};
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
     overflow_menu_item_key, overflow_menu_popup_key, select_option_key, select_popup_key,
@@ -190,6 +197,11 @@ pub use unbound_widgets::{
     DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dColor,
     Draw2dCommand, Draw2dListDesc, ExternalDropHint, GradientDirection, GradientSurfaceDesc,
     TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+};
+pub use unbound_widgets::{
+    CpuStageTiming, CustomMetric, GpuStageTiming, PerformanceChartMetric, PerformanceFrameSample,
+    PerformanceMonitorCorner, PerformanceMonitorDesc, PerformanceMonitorMode,
+    PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
 };
 pub use unbound_workspace::{
     negotiate_drop_target, resolve_file_drop_effect, ActiveDragKind, DragConflict, DragGatePhase,
@@ -1052,6 +1064,22 @@ pub struct AppContext {
     /// `false` 时窗口运行器不再把 `ThemeChanged` 事件套用到应用上——应用自己管主题，
     /// 系统换肤不应该偷偷覆盖用户的选择（启动器的「主题跟随系统」开关就依赖这个位）。
     pub follow_system_theme: bool,
+    /// 当前只读性能快照（由运行时每帧同步，下游只读消费）。
+    performance_snapshot: PerformanceSnapshot,
+    /// 待同步回运行时的自定义性能指标变更队列。
+    pending_custom_metrics: Vec<(String, String, Option<String>)>,
+    /// 是否请求清空自定义性能指标。
+    pending_clear_custom_metrics: bool,
+    /// 待同步回运行时的托管浮层显隐覆写。
+    pending_perf_visible: Option<bool>,
+    /// 当前托管浮层可见性镜像（只读查询）。
+    perf_monitor_visible: bool,
+    /// 待同步回运行时的托管浮层停靠角覆写。
+    pending_perf_corner: Option<PerformanceMonitorCorner>,
+    /// 待同步回运行时的托管浮层鼠标穿透覆写。
+    pending_perf_click_through: Option<bool>,
+    /// 待同步回运行时的托管热键覆写（`Some(None)` 表示禁用热键）。
+    pending_perf_hotkey: Option<Option<AppKey>>,
     /// 当前宿主产品主题风格预设（如 `ProductPreset::RenderWorkbench`）。
     pub preset: unbound_theme::ProductPreset,
     /// 当前 OKLCH 品牌强调色预设（共 10 套）。
@@ -1216,6 +1244,14 @@ impl AppContext {
             viewport,
             theme: ThemeKind::Dark,
             follow_system_theme: true,
+            performance_snapshot: PerformanceSnapshot::default(),
+            pending_custom_metrics: Vec::new(),
+            pending_clear_custom_metrics: false,
+            pending_perf_visible: None,
+            perf_monitor_visible: false,
+            pending_perf_corner: None,
+            pending_perf_click_through: None,
+            pending_perf_hotkey: None,
             preset: unbound_theme::ProductPreset::Win11,
             accent: unbound_theme::AccentBrand::Blue,
             system_accent: None,
@@ -1981,6 +2017,64 @@ impl AppContext {
     pub fn set_motion_speed_scale(&mut self, speed_scale: f32) {
         self.motion_policy =
             unbound_anim::MotionPolicy::new(self.motion_policy.reduced_motion, speed_scale);
+    }
+
+    #[must_use]
+    /// 返回最近一帧汇总的只读性能快照（ADR-0070）。
+    #[must_use]
+    pub fn performance_snapshot(&self) -> &PerformanceSnapshot {
+        &self.performance_snapshot
+    }
+
+    /// 返回窗口级托管性能监测器当前是否可见。
+    #[must_use]
+    pub const fn performance_monitor_visible(&self) -> bool {
+        self.perf_monitor_visible
+    }
+
+    /// 显式设置窗口级托管性能监测器显隐状态。
+    pub fn set_performance_monitor_visible(&mut self, visible: bool) {
+        self.perf_monitor_visible = visible;
+        self.pending_perf_visible = Some(visible);
+    }
+
+    /// 切换窗口级托管性能监测器显隐状态并返回新值。
+    pub fn toggle_performance_monitor(&mut self) -> bool {
+        let next = !self.perf_monitor_visible;
+        self.set_performance_monitor_visible(next);
+        next
+    }
+
+    /// 设置窗口级托管性能监测器的停靠角。
+    pub fn set_performance_monitor_corner(&mut self, corner: PerformanceMonitorCorner) {
+        self.pending_perf_corner = Some(corner);
+    }
+
+    /// 设置窗口级托管性能监测器是否启用鼠标穿透。
+    pub fn set_performance_monitor_click_through(&mut self, click_through: bool) {
+        self.pending_perf_click_through = Some(click_through);
+    }
+
+    /// 覆写或禁用窗口级托管性能监测器热键（传 `None` 禁用默认 `F12` 绑定）。
+    pub fn set_performance_monitor_hotkey(&mut self, hotkey: Option<AppKey>) {
+        self.pending_perf_hotkey = Some(hotkey);
+    }
+
+    /// 注册或更新一条下游业务自定义性能指标。
+    pub fn set_custom_perf_metric(
+        &mut self,
+        label: impl Into<String>,
+        value: impl Into<String>,
+        detail: Option<String>,
+    ) {
+        self.pending_custom_metrics
+            .push((label.into(), value.into(), detail));
+    }
+
+    /// 清空全部下游业务自定义性能指标。
+    pub fn clear_custom_perf_metrics(&mut self) {
+        self.pending_custom_metrics.clear();
+        self.pending_clear_custom_metrics = true;
     }
 
     #[must_use]
@@ -5247,6 +5341,25 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
+    /// 声明式独立性能监测器快捷方式（ADR-0070）。
+    pub fn performance_monitor(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::PerformanceMonitorDesc,
+    ) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 以嵌入式完整面板形态挂载指定性能快照的快捷方式。
+    pub fn performance_monitor_embedded(
+        &mut self,
+        key: u64,
+        rect: Rect,
+        snapshot: PerformanceSnapshot,
+    ) -> NodeId {
+        self.add(key, PerformanceMonitorDesc::embedded(rect, snapshot))
+    }
+
     /// 声明式流水线阶段条快捷方式。
     pub fn pipeline_view(&mut self, key: u64, desc: unbound_widgets::PipelineViewDesc) -> NodeId {
         self.add(key, desc)
@@ -8280,6 +8393,7 @@ pub struct AppRuntime<A: Application> {
     on_keymap_override_changed: Option<KeymapOverridesCallback>,
     last_focused: Option<u64>,
     inspector: Inspector,
+    performance: PerformanceCollector,
     debug_sanitizers: bool,
     /// 根背景清屏 alpha：0 让 DWM 后景材质透出，1 输出主题表面色。
     ///
@@ -8443,6 +8557,7 @@ impl<A: Application> AppRuntime<A> {
             on_keymap_override_changed: None,
             last_focused: None,
             inspector: Inspector::new(),
+            performance: PerformanceCollector::new(),
             debug_sanitizers: false,
             clear_alpha: 1.0,
             backdrop_intent: AppearanceIntent::Material(None),
@@ -8840,6 +8955,57 @@ impl<A: Application> AppRuntime<A> {
         self.force_rebuild = true;
         self.dirty |= DirtyFlags::PAINT;
         enabled
+    }
+
+    /// 只读访问运行时性能采集器（ADR-0070）。
+    #[must_use]
+    pub const fn performance(&self) -> &PerformanceCollector {
+        &self.performance
+    }
+
+    /// 可变访问运行时性能采集器。
+    pub fn performance_mut(&mut self) -> &mut PerformanceCollector {
+        &mut self.performance
+    }
+
+    /// 性能监测器是否处于激活状态（用于联动 `unbound-gpu` 按需开启非阻塞 GPU 时间戳）。
+    #[must_use]
+    pub const fn is_performance_monitor_active(&self) -> bool {
+        self.performance.is_active()
+    }
+
+    /// 将单帧真实遥测数据记录到采集器并同步至 [`AppContext`] 只读快照。
+    ///
+    /// 本方法绝不标脏或请求空闲重绘，避免监测器引发静止页面空转。
+    pub fn record_frame_telemetry(&mut self, input: FrameTelemetryInput) {
+        self.sync_performance_commands_from_ctx();
+        self.performance.record_frame(input);
+        self.ctx.performance_snapshot = self.performance.snapshot().clone();
+        self.ctx.perf_monitor_visible = self.performance.is_active();
+    }
+
+    /// 将 [`AppContext`] 中排队的监测器控制命令同步回 [`PerformanceCollector`]。
+    fn sync_performance_commands_from_ctx(&mut self) {
+        if self.ctx.pending_clear_custom_metrics {
+            self.ctx.pending_clear_custom_metrics = false;
+            self.performance.clear_custom_metrics();
+        }
+        for (label, value, detail) in self.ctx.pending_custom_metrics.drain(..) {
+            self.performance.set_custom_metric(label, value, detail);
+        }
+        if let Some(vis) = self.ctx.pending_perf_visible.take() {
+            self.performance.set_visible(vis);
+        }
+        if let Some(corner) = self.ctx.pending_perf_corner.take() {
+            self.performance.set_corner(corner);
+        }
+        if let Some(ct) = self.ctx.pending_perf_click_through.take() {
+            self.performance.click_through = ct;
+        }
+        if let Some(hotkey) = self.ctx.pending_perf_hotkey.take() {
+            self.performance.set_hotkey(hotkey);
+        }
+        self.ctx.perf_monitor_visible = self.performance.is_active();
     }
 
     /// 开启或关闭每帧无头检查器通道。
@@ -9737,6 +9903,19 @@ impl<A: Application> AppRuntime<A> {
 
     /// 按下 `button`。
     pub fn pointer_down(&mut self, pos: Vec2, button: PointerButton) -> DirtyFlags {
+        if button == PointerButton::Primary
+            && self.performance.managed_overlay
+            && self.performance.is_active()
+            && !self.performance.click_through
+        {
+            if let Some(hit) = self.router.pick(pos) {
+                if self.performance.handle_click(hit.node) {
+                    self.force_rebuild = true;
+                    self.dirty |= DirtyFlags::PAINT;
+                    return DirtyFlags::PAINT;
+                }
+            }
+        }
         if self.auto_scroll.is_some() {
             self.ctx.pointer = pos;
             self.suppress_pointer_up_button = Some(button);
@@ -10216,6 +10395,17 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.modifiers = modifiers;
         let mut flags = DirtyFlags::NONE;
         let prev_focus = self.ctx.focused.filter(|_| self.ctx.focus_visible);
+        self.sync_performance_commands_from_ctx();
+        if pressed && self.performance.handle_key(&key) {
+            self.ctx.perf_monitor_visible = self.performance.is_active();
+            if matches!(key, AppKey::F(12)) {
+                // 保持既有 F12 DevTools 检查器契约兼容。
+                self.toggle_inspector();
+            }
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+            return DirtyFlags::PAINT;
+        }
         if pressed && matches!(key, AppKey::F(12)) {
             // F12 为 DevTools 开关；绝不传递至应用。
             self.toggle_inspector();
@@ -11044,10 +11234,84 @@ impl<A: Application> AppRuntime<A> {
 
         // 发布新的命中区域与焦点顺序。命中区域归属表与世界树同帧更新，
         // 使合成子命中键（sub_hits）能被映射回逻辑父链参与冒泡。
-        let regions = core::mem::take(&mut self.collector.regions);
+        let mut regions = core::mem::take(&mut self.collector.regions);
         self.hit_owners = core::mem::take(&mut self.collector.hit_owners)
             .into_iter()
             .collect();
+        self.sync_performance_commands_from_ctx();
+        if self.performance.managed_overlay && self.performance.is_active() {
+            let viewport_rect = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
+            let mut desc = PerformanceMonitorDesc::floating(
+                viewport_rect,
+                self.performance.monitor_state.corner,
+                self.performance.monitor_state.mode,
+                self.performance.snapshot().clone(),
+            )
+            .with_metric(self.performance.monitor_state.metric)
+            .with_click_through(self.performance.click_through);
+            if self.ctx.theme == ThemeKind::HighContrast {
+                desc = desc.with_acrylic(unbound_widgets::AcrylicPreset::Solid);
+            }
+            let scale = self.ctx.effective_scale();
+            let text_engine = &mut self.text_engine;
+            let glyph_cache = &mut self.glyph_cache;
+            let out = unbound_widgets::emit_performance_monitor_with_shaper(
+                MANAGED_PERF_MONITOR_KEY,
+                &desc,
+                ControlState::default(),
+                |text, r, size, weight, align_x, align_y| {
+                    let style = TextStyle::sized(size * scale);
+                    let shaped = text_engine.shape(text, &style);
+                    let origin = Vec2::new(r.origin.x * scale, r.origin.y * scale);
+                    let mut quads =
+                        glyph_cache.quads_for(text_engine, &shaped, origin, weight, false);
+                    if (scale - 1.0).abs() > 1e-6 {
+                        for q in &mut quads {
+                            q.rect.origin.x /= scale;
+                            q.rect.origin.y /= scale;
+                            q.rect.size.x /= scale;
+                            q.rect.size.y /= scale;
+                        }
+                    }
+                    if let (Some(first), Some(last)) = (quads.first(), quads.last()) {
+                        let tw = (last.rect.max().x - first.rect.origin.x).max(0.0);
+                        let th = (last.rect.max().y - first.rect.origin.y).max(size);
+                        let dx = match align_x {
+                            unbound_text::AlignX::Left => 0.0,
+                            unbound_text::AlignX::Center => ((r.size.x - tw) * 0.5).max(0.0),
+                            unbound_text::AlignX::Right => (r.size.x - tw).max(0.0),
+                        };
+                        let dy = match align_y {
+                            unbound_text::AlignY::Top => 0.0,
+                            unbound_text::AlignY::Middle => ((r.size.y - th) * 0.5).max(0.0),
+                            unbound_text::AlignY::Bottom => (r.size.y - th).max(0.0),
+                        };
+                        for q in &mut quads {
+                            q.rect.origin.x += dx;
+                            q.rect.origin.y += dy;
+                        }
+                    }
+                    quads
+                },
+            );
+            if let Some(req) = desc.backdrop_request(MANAGED_PERF_MONITOR_KEY) {
+                self.backdrops.push(req);
+            }
+            let payload_base = self.collector.payloads.len() as u32;
+            self.collector.payloads.extend(out.payloads);
+            for mut prim in out.primitives {
+                if prim.payload_index != u32::MAX {
+                    prim.payload_index = prim.payload_index.saturating_add(payload_base);
+                }
+                self.collector.primitives.push(prim);
+            }
+            if let Some(hit) = out.hit {
+                regions.push(hit);
+            }
+            for sub in out.sub_hits {
+                regions.push(sub);
+            }
+        }
         self.router.set_regions(regions);
         // 帧末命中区域更新后立即同步路由悬停态，避免 `ctx.hovered` 与 `router.hover()` 出现 1 帧相位差闪烁。
         self.sync_router_context();
