@@ -854,14 +854,14 @@ fn issue_553_shortcut_bar_five_stages_and_reflow_enlarges_high_priority() {
 #[test]
 fn issue_553_shortcut_bar_cjk_labels_no_overlap_no_oob() {
     let entries = vec![
-        ShortcutEntry::new("save", "保存文档", "Ctrl+S") // lang-ok
-            .with_short_label("保存") // lang-ok
+        ShortcutEntry::new("save", "保存文档", "Ctrl+S") // lang-ok: CJK layout test fixture
+            .with_short_label("保存") // lang-ok: CJK layout test fixture
             .with_priority(10),
-        ShortcutEntry::new("find", "查找替换", "Ctrl+H") // lang-ok
-            .with_short_label("查找") // lang-ok
+        ShortcutEntry::new("find", "查找替换", "Ctrl+H") // lang-ok: CJK layout test fixture
+            .with_short_label("查找") // lang-ok: CJK layout test fixture
             .with_priority(8),
-        ShortcutEntry::new("palette", "打开命令面板", "Ctrl+Shift+P") // lang-ok
-            .with_short_label("命令") // lang-ok
+        ShortcutEntry::new("palette", "打开命令面板", "Ctrl+Shift+P") // lang-ok: CJK layout test fixture
+            .with_short_label("命令") // lang-ok: CJK layout test fixture
             .with_priority(3),
     ];
 

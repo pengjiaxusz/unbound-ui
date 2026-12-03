@@ -153,9 +153,11 @@ impl ShortcutEntry {
     ) -> Option<Self> {
         let effective = registry.resolve_effective_bindings(overrides);
         let eff = effective.iter().find(|e| &e.command_id == command_id)?;
-        let def_chord = registry
-            .get(command_id)
-            .and_then(|m| m.default_binding.as_ref().map(|d| d.sequence.display_label()));
+        let def_chord = registry.get(command_id).and_then(|m| {
+            m.default_binding
+                .as_ref()
+                .map(|d| d.sequence.display_label())
+        });
         Self::from_effective(eff, def_chord)
     }
 
@@ -264,9 +266,11 @@ impl KeybindingManagerState {
         let bindings = effective
             .iter()
             .filter_map(|eff| {
-                let def_chord = registry
-                    .get(&eff.command_id)
-                    .and_then(|m| m.default_binding.as_ref().map(|d| d.sequence.display_label()));
+                let def_chord = registry.get(&eff.command_id).and_then(|m| {
+                    m.default_binding
+                        .as_ref()
+                        .map(|d| d.sequence.display_label())
+                });
                 ShortcutEntry::from_effective(eff, def_chord)
             })
             .collect();
@@ -276,7 +280,9 @@ impl KeybindingManagerState {
     /// 检查指定命令 ID 是否存在于当前状态。
     #[must_use]
     pub fn find_entry(&self, command_id: &CommandId) -> Option<&ShortcutEntry> {
-        self.bindings.iter().find(|b| b.action_id == command_id.as_str())
+        self.bindings
+            .iter()
+            .find(|b| b.action_id == command_id.as_str())
     }
 
     #[must_use]
@@ -360,8 +366,7 @@ impl KeybindingManagerState {
         self.bindings
             .iter()
             .filter(|e| {
-                e.context.eq_ignore_ascii_case(context)
-                    || e.context.eq_ignore_ascii_case("global")
+                e.context.eq_ignore_ascii_case(context) || e.context.eq_ignore_ascii_case("global")
             })
             .collect()
     }
@@ -684,7 +689,13 @@ impl ShortcutBarDesc {
 
             // 内层 3：全 Compact
             let compact_modes = vec![ShortcutItemMode::Compact; keep_count];
-            if fits_within(&visible_indices, &compact_modes, &cache, pill_w, available_w) {
+            if fits_within(
+                &visible_indices,
+                &compact_modes,
+                &cache,
+                pill_w,
+                available_w,
+            ) {
                 let stage = if fold_count == 0 {
                     ShortcutBarStage::Compact
                 } else {
@@ -754,7 +765,13 @@ impl ShortcutBarDesc {
                 hint_desc = hint_desc.with_variant(KbdVariant::Outline);
             }
             let hint_layout = hint_desc.compute_layout(None);
-            let lbl_x = x + m.hint_w + if m.label_w > 0.0 { KEYCAP_LABEL_GAP } else { 0.0 };
+            let lbl_x = x
+                + m.hint_w
+                + if m.label_w > 0.0 {
+                    KEYCAP_LABEL_GAP
+                } else {
+                    0.0
+                };
             let label_rect = Rect::new(lbl_x, item_y, m.label_w, item_h);
             let item_rect = Rect::new(x, item_y, m.total_w, item_h);
 
@@ -799,9 +816,9 @@ impl ShortcutBarState {
         laid_desc.rect = rect;
         let layout = laid_desc.compute_layout(text_ctx);
         let drawer_layout = if self.overflow_open && !layout.overflow_indices.is_empty() {
-            layout
-                .overflow_rect
-                .map(|anchor| compute_drawer_layout(&laid_desc, &layout.overflow_indices, anchor, None))
+            layout.overflow_rect.map(|anchor| {
+                compute_drawer_layout(&laid_desc, &layout.overflow_indices, anchor, None)
+            })
         } else {
             None
         };
@@ -818,7 +835,8 @@ impl ShortcutBarState {
                 false
             }
             WidgetInputEvent::PointerMove { pos } => {
-                let next_overflow_hover = layout.overflow_rect.is_some_and(|r| r.contains_point(*pos));
+                let next_overflow_hover =
+                    layout.overflow_rect.is_some_and(|r| r.contains_point(*pos));
                 let next_hovered = layout
                     .visible_items
                     .iter()
@@ -849,7 +867,11 @@ impl ShortcutBarState {
                     }
                     return true;
                 }
-                if let Some(item) = layout.visible_items.iter().find(|i| i.item_rect.contains_point(*pos)) {
+                if let Some(item) = layout
+                    .visible_items
+                    .iter()
+                    .find(|i| i.item_rect.contains_point(*pos))
+                {
                     if !laid_desc.entries[item.entry_index].disabled {
                         let next_focus = if self.focused_entry == Some(item.entry_index) {
                             None
@@ -1022,7 +1044,14 @@ pub fn emit_shortcut_bar(
     control: ControlState,
     glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
-    emit_shortcut_bar_inner(node, desc, control, &ShortcutBarState::default(), None, Some(glyphs))
+    emit_shortcut_bar_inner(
+        node,
+        desc,
+        control,
+        &ShortcutBarState::default(),
+        None,
+        Some(glyphs),
+    )
 }
 
 /// 发射底部快捷键提示栏（完整接入 `TextCtx` 实测、五阶段响应式引擎与 `OverlaySurface` 浮层通道）。
@@ -1198,10 +1227,10 @@ fn emit_shortcut_bar_inner(
 
         if !control.disabled {
             let ov_sub_id = overflow_sub_node(node);
-            let a11y_label = layout
-                .overflow_label
-                .as_ref()
-                .map_or_else(|| "More shortcuts".to_owned(), |l| format!("More shortcuts ({l})"));
+            let a11y_label = layout.overflow_label.as_ref().map_or_else(
+                || "More shortcuts".to_owned(),
+                |l| format!("More shortcuts ({l})"),
+            );
             sub_hits.push(
                 HitRegion::new(ov_sub_id, LAYER, u32::from(z + 2), ov_rect)
                     .with_cursor(CursorKind::Pointer),
@@ -1317,8 +1346,12 @@ fn compute_drawer_layout(
         let hint_desc = ShortcutHintDesc::from_spec(Rect::ZERO, entry.spec.clone())
             .with_dialect(desc.dialect)
             .with_size(KbdSize::Sm);
-        let hint_w = hint_desc.compute_layout(text_ctx.as_deref_mut()).bounds.width();
-        let label_w = measure_text_width(&entry.label, LABEL_FONT_SIZE, 400, text_ctx.as_deref_mut());
+        let hint_w = hint_desc
+            .compute_layout(text_ctx.as_deref_mut())
+            .bounds
+            .width();
+        let label_w =
+            measure_text_width(&entry.label, LABEL_FONT_SIZE, 400, text_ctx.as_deref_mut());
         max_hint_w = max_hint_w.max(hint_w);
         max_label_w = max_label_w.max(label_w);
         hint_widths.push(hint_w);
@@ -1337,7 +1370,9 @@ fn compute_drawer_layout(
     let popup_rect = placed.rect;
 
     let mut rows = Vec::with_capacity(overflow_indices.len());
-    for (row_idx, (&entry_idx, &hint_w)) in overflow_indices.iter().zip(hint_widths.iter()).enumerate() {
+    for (row_idx, (&entry_idx, &hint_w)) in
+        overflow_indices.iter().zip(hint_widths.iter()).enumerate()
+    {
         let entry = &desc.entries[entry_idx];
         let row_y = popup_rect.origin.y + DRAWER_PAD_Y + row_idx as f32 * DRAWER_ROW_HEIGHT;
         let row_rect = Rect::new(
@@ -1405,18 +1440,17 @@ fn build_overflow_drawer_overlay(
         0,
     ));
     overlay.hits.push(
-        HitRegion::new(overlay_key, PORTAL_LAYER, 0, dl.popup_rect).with_cursor(CursorKind::Default),
+        HitRegion::new(overlay_key, PORTAL_LAYER, 0, dl.popup_rect)
+            .with_cursor(CursorKind::Default),
     );
 
     for (row_idx, row) in dl.rows.iter().enumerate() {
         let entry = &desc.entries[row.entry_index];
         let hovered = !row.disabled && drawer_hovered == Some(row_idx);
-        let row_bg = if hovered {
-            Token::HOVER
-        } else {
-            Token::NONE
-        };
-        overlay.primitives.push(surface(row.rect, BAR_RADIUS, row_bg, 1));
+        let row_bg = if hovered { Token::HOVER } else { Token::NONE };
+        overlay
+            .primitives
+            .push(surface(row.rect, BAR_RADIUS, row_bg, 1));
 
         let hint_out = emit_shortcut_hint(
             overlay_key ^ ((row.entry_index as u64).wrapping_add(1) << 24),
@@ -1497,12 +1531,8 @@ fn build_focused_tooltip_overlay(
     let tip_w = (TOOLTIP_PAD_X * 2.0 + hint_w + gap + label_w).max(48.0);
     let tip_h = (KbdSize::Sm.height() + TOOLTIP_PAD_Y * 2.0).max(28.0);
     let viewport = desc.effective_viewport();
-    let placed = place_anchored_popup_detailed(
-        anchor,
-        Vec2::new(tip_w, tip_h),
-        viewport,
-        Placement::Top,
-    );
+    let placed =
+        place_anchored_popup_detailed(anchor, Vec2::new(tip_w, tip_h), viewport, Placement::Top);
     let tip_rect = placed.rect;
 
     let overlay_key = node ^ 0x5342_5450_0001;
@@ -1582,7 +1612,11 @@ fn append_primitives_with_payload_offset(
     for mut prim in src_primitives {
         if matches!(
             prim.prim_type(),
-            PrimType::Glyph | PrimType::GlyphColor | PrimType::Curve | PrimType::Triangle | PrimType::Arc
+            PrimType::Glyph
+                | PrimType::GlyphColor
+                | PrimType::Curve
+                | PrimType::Triangle
+                | PrimType::Arc
         ) {
             prim.fill_token_or_uv = prim.fill_token_or_uv.saturating_add(payload_offset);
         }
@@ -1648,10 +1682,9 @@ mod tests {
     fn from_registry_ignores_unbound_and_filters_context() {
         let mut reg = CommandRegistry::new();
         reg.register(
-            CommandMeta::new("cmd.global", "Global Save", "General")
-                .with_default_binding(DefaultBinding::press(
-                    InputChord::character('s').with_ctrl(),
-                )),
+            CommandMeta::new("cmd.global", "Global Save", "General").with_default_binding(
+                DefaultBinding::press(InputChord::character('s').with_ctrl()),
+            ),
         );
         reg.register(
             CommandMeta::new("cmd.viewport", "Frame Viewport", "Viewport")
@@ -1735,16 +1768,23 @@ mod tests {
             + BAR_PADDING * 2.0;
         let compact_w = entries
             .iter()
-            .map(|e| measure_entry_mode(e, ShortcutItemMode::Compact, KeyDisplayDialect::Windows, KbdSize::Xs, None).total_w)
+            .map(|e| {
+                measure_entry_mode(
+                    e,
+                    ShortcutItemMode::Compact,
+                    KeyDisplayDialect::Windows,
+                    KbdSize::Xs,
+                    None,
+                )
+                .total_w
+            })
             .sum::<f32>()
             + ITEM_GAP * 2.0
             + BAR_PADDING * 2.0
             + 2.0;
-        let compact_desc = ShortcutBarDesc::new(
-            Rect::new(0.0, 0.0, compact_w, 32.0),
-            entries.clone(),
-        )
-        .with_dialect(KeyDisplayDialect::Windows);
+        let compact_desc =
+            ShortcutBarDesc::new(Rect::new(0.0, 0.0, compact_w, 32.0), entries.clone())
+                .with_dialect(KeyDisplayDialect::Windows);
         let l_compact = compact_desc.compute_layout(None);
         assert_eq!(l_compact.stage, ShortcutBarStage::Compact);
 
@@ -1758,7 +1798,10 @@ mod tests {
         assert_eq!(l_collapsed.overflow_label.as_deref(), Some("+1"));
         assert_eq!(l_collapsed.visible_items.len(), 2);
         // 验证折叠后进入 Collapsed 且保留高优项。
-        assert!(matches!(l_collapsed.visible_items[0].mode, ShortcutItemMode::Full | ShortcutItemMode::Compact));
+        assert!(matches!(
+            l_collapsed.visible_items[0].mode,
+            ShortcutItemMode::Full | ShortcutItemMode::Compact
+        ));
 
         // 5. Icon 阶段：极窄宽度下仅保留单个图标按钮，全部条目入抽屉。
         let icon_desc = ShortcutBarDesc::new(Rect::new(0.0, 0.0, 44.0, 32.0), entries)
@@ -1776,8 +1819,16 @@ mod tests {
         let desc = ShortcutBarDesc::new(
             rect,
             vec![
-                ShortcutEntry::new("cmd.1", "打开全局命令面板" /* lang-ok */, "Ctrl+Shift+P"),
-                ShortcutEntry::new("cmd.2", "保存当前工程文件" /* lang-ok */, "Ctrl+S"),
+                ShortcutEntry::new(
+                    "cmd.1",
+                    "打开全局命令面板", /* lang-ok: CJK layout test fixture */
+                    "Ctrl+Shift+P",
+                ),
+                ShortcutEntry::new(
+                    "cmd.2",
+                    "保存当前工程文件", /* lang-ok: CJK layout test fixture */
+                    "Ctrl+S",
+                ),
             ],
         );
         let layout = desc.compute_layout(None);
@@ -1826,7 +1877,8 @@ mod tests {
         ));
         assert!(state.overflow_open);
 
-        let out_open = emit_shortcut_bar_with_state(1, &desc, ControlState::default(), &state, None);
+        let out_open =
+            emit_shortcut_bar_with_state(1, &desc, ControlState::default(), &state, None);
         assert_eq!(out_open.overlays.len(), 1);
         assert_eq!(out_open.overlays[0].kind, crate::overlay::OverlayKind::Menu);
         assert!(out_open.overlays[0].bounds.origin.y >= 0.0);
@@ -1856,7 +1908,10 @@ mod tests {
 
         let out_tip = emit_shortcut_bar_with_state(1, &desc, ControlState::default(), &state, None);
         assert_eq!(out_tip.overlays.len(), 1);
-        assert_eq!(out_tip.overlays[0].kind, crate::overlay::OverlayKind::Tooltip);
+        assert_eq!(
+            out_tip.overlays[0].kind,
+            crate::overlay::OverlayKind::Tooltip
+        );
         assert_eq!(
             out_tip.overlays[0].primitives[0].fill_token_or_uv,
             u32::from(Token::ON_SURFACE.raw())
