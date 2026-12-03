@@ -19,9 +19,7 @@ use unbound_gpu::pipeline::{
     ExternalTextureSlots, EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, MAX_RGBA_BINDLESS_SLOTS,
 };
 use unbound_gpu::tile_atlas::TileAtlasPagePreset;
-use unbound_platform::{
-    parse_proc_meminfo, parse_proc_status_vm_rss, query_host_memory_telemetry,
-};
+use unbound_platform::{parse_proc_meminfo, parse_proc_status_vm_rss, query_host_memory_telemetry};
 
 #[test]
 fn host_memory_telemetry_probe_reports_sane_values_without_panic() {
@@ -82,10 +80,7 @@ MemFree:        1024 MiB
 MemTotal:       16 GiB
 MemAvailable:   4096 B
 ";
-    assert_eq!(
-        parse_proc_meminfo(units),
-        (16 * 1024 * 1024 * 1024, 4096)
-    );
+    assert_eq!(parse_proc_meminfo(units), (16 * 1024 * 1024 * 1024, 4096));
 
     let overflow = "\
 MemTotal:       18446744073709551615 GiB
@@ -112,7 +107,10 @@ Threads:\t4
 ";
     assert_eq!(parse_proc_status_vm_rss(status), 123_456 * 1024);
 
-    assert_eq!(parse_proc_status_vm_rss("VmRSS: 256 MiB\n"), 256 * 1024 * 1024);
+    assert_eq!(
+        parse_proc_status_vm_rss("VmRSS: 256 MiB\n"),
+        256 * 1024 * 1024
+    );
     assert_eq!(parse_proc_status_vm_rss("Name: only_header\n"), 0);
     assert_eq!(parse_proc_status_vm_rss("VmRSS: invalid kB\n"), 0);
     assert_eq!(parse_proc_status_vm_rss(""), 0);
@@ -219,9 +217,7 @@ fn sampler_throttled_heartbeat_cache_vs_immediate_sample_is_deterministic() {
     assert_eq!(sampler.cached(), Some(&s1));
 
     // 窗口内（1499ms < 1500ms）：命中缓存，不调用闭包。
-    let s2 = sampler.sample_throttled_at(t0 + Duration::from_millis(1499), || {
-        make_sample(99, 999)
-    });
+    let s2 = sampler.sample_throttled_at(t0 + Duration::from_millis(1499), || make_sample(99, 999));
     assert_eq!(calls.get(), 1);
     assert_eq!(s2, s1);
 
@@ -244,17 +240,15 @@ fn sampler_throttled_heartbeat_cache_vs_immediate_sample_is_deterministic() {
     // 手动清空缓存：窗口内下一次 sample_throttled_at 也必须重新采样。
     sampler.invalidate_cache();
     assert!(sampler.cached().is_none());
-    let s5 = sampler.sample_throttled_at(t_now + Duration::from_millis(5), || {
-        make_sample(55, 8192)
-    });
+    let s5 =
+        sampler.sample_throttled_at(t_now + Duration::from_millis(5), || make_sample(55, 8192));
     assert_eq!(calls.get(), 4);
     assert_eq!(s5.external_slots_used, 55);
 
     // 节流间隔设为 0：每次节流采样都退化为即时采样。
     sampler.set_interval(Duration::ZERO);
-    let s6 = sampler.sample_throttled_at(t_now + Duration::from_millis(5), || {
-        make_sample(56, 8192)
-    });
+    let s6 =
+        sampler.sample_throttled_at(t_now + Duration::from_millis(5), || make_sample(56, 8192));
     assert_eq!(calls.get(), 5);
     assert_eq!(s6.external_slots_used, 56);
 }
@@ -290,10 +284,7 @@ fn bindless_slot_watermark_never_underflows_and_integrates_with_headless_collect
         .upload_tile(cell_bytes)
         .expect("headless tile upload must succeed");
     assert_eq!(tile_pool.page_count(), 1);
-    assert_eq!(
-        tile_pool.vram_bytes(),
-        tile_pool.layout().page_vram_bytes()
-    );
+    assert_eq!(tile_pool.vram_bytes(), tile_pool.layout().page_vram_bytes());
 
     let input =
         ResourceTelemetryInput::collect(&assets, None, slots.used(), tile_pool.vram_bytes());

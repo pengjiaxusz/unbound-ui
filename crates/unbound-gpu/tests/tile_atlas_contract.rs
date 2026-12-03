@@ -15,8 +15,8 @@ use unbound_gpu::pipeline::{
 };
 use unbound_gpu::tile_atlas::{
     compute_tile_cell_uv, validate_tile_rgba8_bytes, TileAtlasAllocator, TileAtlasLayout,
-    TileAtlasPagePreset, DEFAULT_CELL_PX, DEFAULT_TILE_HALO_PX, DEFAULT_TILE_PX,
-    MAX_TILE_GRID_DIM, MAX_TILE_PAGE_DIM, RGBA8_BYTES_PER_PIXEL,
+    TileAtlasPagePreset, DEFAULT_CELL_PX, DEFAULT_TILE_HALO_PX, DEFAULT_TILE_PX, MAX_TILE_GRID_DIM,
+    MAX_TILE_PAGE_DIM, RGBA8_BYTES_PER_PIXEL,
 };
 
 #[test]
@@ -97,7 +97,10 @@ fn tile_atlas_presets_2080_4160_and_custom_validation() {
     assert_eq!(std_layout.cells_per_page(), 16);
     assert_eq!(std_layout.cell_px(), 520);
     assert_eq!(std_layout.page_px(), 2080);
-    assert_eq!(std_layout.cell_byte_len(), 520 * 520 * RGBA8_BYTES_PER_PIXEL);
+    assert_eq!(
+        std_layout.cell_byte_len(),
+        520 * 520 * RGBA8_BYTES_PER_PIXEL
+    );
     assert_eq!(std_layout.page_vram_bytes(), 2080 * 2080 * 4);
 
     let large_layout = TileAtlasLayout::from_preset(TileAtlasPagePreset::Large4160);
@@ -142,9 +145,7 @@ fn tile_atlas_allocator_2080_and_4160_growth_and_lru_in_place_eviction() {
     assert_eq!(alloc.resident_count(), 16);
 
     // 第 17 个瓦片触发创建第 2 页。
-    let out16 = alloc
-        .allocate_or_evict(16)
-        .expect("page 1 must be created");
+    let out16 = alloc.allocate_or_evict(16).expect("page 1 must be created");
     assert!(out16.created_page);
     assert_eq!(out16.location.page_id, 1);
     assert_eq!(out16.location.cell_index, 0);
@@ -301,7 +302,9 @@ fn tile_atlas_halo_uv_inset_precision_prevents_neighbor_bleed() {
         // 相邻格之间水平与垂直隔离带严格等于 2 * halo_px / page_px（8px）。
         let uv_00 = layout.cell_uv_bounds(0).expect("cell 0");
         let uv_10 = layout.cell_uv_bounds(1).expect("cell 1");
-        let uv_01 = layout.cell_uv_bounds(layout.grid_dim).expect("next row cell");
+        let uv_01 = layout
+            .cell_uv_bounds(layout.grid_dim)
+            .expect("next row cell");
         assert!(((uv_10[0] - uv_00[2]) - expected_gap).abs() < 1e-6);
         assert!(((uv_01[1] - uv_00[3]) - expected_gap).abs() < 1e-6);
 
@@ -353,10 +356,13 @@ fn gpu_vram_telemetry_sums_device_local_heaps_and_falls_back_without_budget_ext(
     assert_eq!(sum_device_local_heap_bytes(&props), expected_total);
 
     // 路径 A：启用 VK_EXT_memory_budget 扩展，仅汇总 DEVICE_LOCAL 堆的预算与占用。
-    let budgets = [7 * 1024 * 1024 * 1024, 24 * 1024 * 1024 * 1024, 200 * 1024 * 1024];
+    let budgets = [
+        7 * 1024 * 1024 * 1024,
+        24 * 1024 * 1024 * 1024,
+        200 * 1024 * 1024,
+    ];
     let usages = [512 * 1024 * 1024, 4 * 1024 * 1024 * 1024, 32 * 1024 * 1024];
-    let with_ext =
-        build_gpu_vram_telemetry(&props, Some(&budgets), Some(&usages), 999, 16_384);
+    let with_ext = build_gpu_vram_telemetry(&props, Some(&budgets), Some(&usages), 999, 16_384);
     assert!(with_ext.supports_memory_budget_ext);
     assert_eq!(with_ext.device_local_total_bytes, expected_total);
     assert_eq!(

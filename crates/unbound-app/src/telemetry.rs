@@ -252,11 +252,7 @@ impl ResourceTelemetrySampler {
     ///
     /// 命中节流缓存时不会调用 `collect` 闭包，适用于确定性时钟测试或自定义外部数据源注入。
     #[must_use]
-    pub fn sample_throttled_at<F>(
-        &mut self,
-        now: Instant,
-        collect: F,
-    ) -> ResourceTelemetrySnapshot
+    pub fn sample_throttled_at<F>(&mut self, now: Instant, collect: F) -> ResourceTelemetrySnapshot
     where
         F: FnOnce() -> (HostMemoryTelemetry, ResourceTelemetryInput),
     {
