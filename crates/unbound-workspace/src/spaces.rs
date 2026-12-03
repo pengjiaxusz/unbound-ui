@@ -1009,30 +1009,31 @@ mod tests {
 
         // 在默认空间关闭一个标签，使其进入默认空间的 ClosedTabHistory。
         let gid = ws.focused_group_id();
-        let third_slot = ws.root().find_tab_group(gid).expect("group").slots[2].id;
-        let _ = ws.close_tab(
-            gid,
-            third_slot,
-            ClosedTabCapturePolicy::normal(),
-            &mut AllowAllCloseHook,
-            |slot| ClosedTabPayload {
-                content_id: match slot.kind {
-                    TabSlotKind::Page(cid) => cid,
-                    TabSlotKind::Nested(_) => ContentId::new(0),
-                },
+        let third_slot = ws.root().find_group(gid).expect("group").slots[2].id;
+        let _ = ws.close_tab(gid, third_slot, &mut AllowAllCloseHook, || {
+            ContentId::new(999)
+        });
+        let _ = history.push_single_tab(
+            ClosedTabPayload {
+                content_id: ContentId::new(102),
                 title: "Default Closed Tab".to_owned(),
                 icon_key: None,
                 pinned: false,
                 opaque_state: Some("default-state".to_owned()),
                 persistable: true,
             },
-            &mut history,
+            crate::history::RestoreAnchor {
+                window_id: WindowId::new(1),
+                group_id: gid,
+                tab_index: 2,
+            },
+            ClosedTabCapturePolicy::normal(),
             1000,
         );
         assert_eq!(history.len(), 1);
 
         let mut default_snapshots = BTreeMap::new();
-        let first_slot = ws.root().find_tab_group(gid).expect("group").slots[0].id;
+        let first_slot = ws.root().find_group(gid).expect("group").slots[0].id;
         default_snapshots.insert(first_slot, "scroll=42".to_owned());
 
         // 原地热切换到 Design System：旧空间快照保存，新空间历史栈为空且完全隔离。
