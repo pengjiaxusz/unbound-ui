@@ -1,15 +1,31 @@
-# 分诊标签映射（Triage Labels）
+# 标签词汇表（Label Vocabulary）
 
-本套技能统一使用五个规范分诊角色名。本文件将这五个角色映射到你仓库 issue tracker 实际使用的标签字符串。
+工作流就绪与推进状态（`Backlog` / `Todo` / `In progress` / `In review`）以及关闭原因（`Done` / `Not planned` / `Duplicate`）统一由 **GitHub 原生 Issue Status** 承载，**不再**使用 `ready-for-agent` 或 `wontfix` 标签。
+
+## 工件与工作流标签
+
+| 标签 | 含义 |
+| :--- | :--- |
+| `spec` | 父级规格说明（Spec）issue |
+| `ticket:feat` | 实施工单：新特性 |
+| `ticket:fix` | 实施工单：缺陷修复 |
+| `ticket:refactor` | 实施工单：重构 |
+| `ticket:test` | 实施工单：测试与门禁验收 |
+| `ticket:docs` | 实施工单：文档、术语表与 ADR |
+| `ticket:chore` | 实施工单：构建、CI 或维护 |
+| `wayfinder:map` | Wayfinder 决策主地图 |
+| `wayfinder:research` | Wayfinder 调研工单 |
+| `wayfinder:prototype` | Wayfinder 原型工单 |
+| `wayfinder:grilling` | Wayfinder 追问决策工单 |
+| `wayfinder:task` | Wayfinder 前置任务工单 |
+| `bug` | 独立缺陷报告 |
+
+## 例外分诊标签
 
 | 技能中的规范名 | 本仓库 tracker 中的标签 | 含义 |
 | :--- | :--- | :--- |
-| `needs-triage` | `needs-triage` | 需要维护者评估此 issue |
-| `needs-info` | `needs-info` | 等待提交者补充更多信息 |
-| `ready-for-agent` | `ready-for-agent` | 规格已明确，可交由 AFK Agent 执行 |
-| `ready-for-human` | `ready-for-human` | 需要人类亲自实现 |
-| `wontfix` | `wontfix` | 不予处理 / 关闭 |
+| `needs-triage` | `needs-triage` | 外部或未整理 issue，等待维护者评估 |
+| `needs-info` | `needs-info` | 信息不足，等待补充 |
+| `ready-for-human` | `ready-for-human` | 例外标记：需人类亲自实现或拍板（默认工单归 Agent） |
 
-当某个技能提到某个角色时（例如“贴上可交由 AFK Agent 处理的分诊标签”），使用本表中对应的标签字符串。
-
-如需匹配你仓库既有的标签命名体系，直接修改“本仓库 tracker 中的标签”这一列即可。
+运行 `node .agents/skills/setup-matt-pocock-skills/scripts/gh-issue-ops.mjs sync-labels --prune-defaults` 即可一键初始化上述标签并清理 GitHub 默认噪音标签（严格保护 `autorelease:*`）。
