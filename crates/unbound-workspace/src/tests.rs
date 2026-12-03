@@ -1303,13 +1303,11 @@ fn move_tab_to_nested_workbench_wraps_slot_and_respects_policy() {
     let mut ws = Workspace::new(
         WindowId::new(1),
         true,
-        NodeId::new(10),
-        SlotId::new(1),
         ContentId::new(100),
         WorkspacePolicy::default(),
     );
-    let gid = NodeId::new(10);
-    let s1 = SlotId::new(1);
+    let gid = ws.focused_group_id();
+    let s1 = ws.root().find_group(gid).unwrap().slots[0].id;
     let s2 = ws.add_tab(gid, ContentId::new(200), false).unwrap();
 
     let nested_slot = ws

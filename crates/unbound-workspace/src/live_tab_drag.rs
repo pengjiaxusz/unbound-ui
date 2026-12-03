@@ -1060,7 +1060,7 @@ impl LiveTabDragSession {
             return Err(LiveTabDragError::WindowNotFound(live_window_id));
         };
 
-        let (attached_slot_id, mut events) = if let Some(cg_id) = self.dragged_color_group {
+        let (attached_slot_id, events) = if let Some(cg_id) = self.dragged_color_group {
             let live_group_id = self.windows[live_idx]
                 .workspace
                 .root()
@@ -2383,10 +2383,7 @@ mod tests {
 
         let mut ws = Workspace::new(WindowId::new(1), true, ContentId::new(101), policy);
         let g = ws.focused_group_id();
-        let (_, s1, _) = ws.add_tab(g, ContentId::new(101), false).unwrap_or_else(|_| {
-            let root_slots = ws.root().find_group(g).unwrap().slots.clone();
-            (g, root_slots[0].id, Vec::new())
-        });
+        let s1 = ws.root().find_group(g).unwrap().slots[0].id;
         let s2 = ws.add_tab(g, ContentId::new(102), false).unwrap();
         let s3 = ws.add_tab(g, ContentId::new(103), false).unwrap();
         let _ = s1;
@@ -2500,7 +2497,7 @@ mod tests {
             committed.action,
             LiveTabDragAction::CommittedEdgeOrNestDock { .. }
         ));
-        assert!(session.window(WindowId::new(1)).unwrap().workspace.is_split());
+        assert!(matches!(session.window(WindowId::new(1)).unwrap().workspace.root(), crate::tree::LayoutNode::Split(_)));
     }
 
     #[test]

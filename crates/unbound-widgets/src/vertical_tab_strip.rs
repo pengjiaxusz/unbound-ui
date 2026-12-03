@@ -803,7 +803,30 @@ impl VerticalTabStripWidget {
 }
 
 impl UiWidget for VerticalTabStripWidget {
-    fn emit(&mut self, ui_ctx: &TextCtx, _state: ControlState, rect: Rect) -> WidgetOutput {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let w = if self.collapsed {
+            VERTICAL_STRIP_COLLAPSED_WIDTH
+        } else {
+            self.flyout_width
+                .clamp(VERTICAL_STRIP_MIN_WIDTH, VERTICAL_STRIP_MAX_WIDTH)
+        };
+        Vec2::new(w, 480.0)
+    }
+
+    fn reduce(&self, _state: &mut Self::State, _rect: Rect, _event: &WidgetInputEvent) -> bool {
+        false
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        rect: Rect,
+        _control: ControlState,
+        _state: &Self::State,
+        ui_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
         let layout = VerticalTabStripLayout::compute(
             rect,
             &self.items,
@@ -822,14 +845,14 @@ impl UiWidget for VerticalTabStripWidget {
         let z = self.z;
         let opacity = self.opacity.clamp(0.0, 1.0);
 
-        let mut bg = surface(rect, 0.0, Token::SURFACE_SECONDARY, z);
+        let mut bg = surface(rect, 0.0, Token::SURFACE_SUNKEN, z);
         bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
         primitives.push(bg);
 
         let mut right_border = surface(
             Rect::new(rect.max().x - 1.0, rect.origin.y, 1.0, rect.size.y),
             0.0,
-            Token::BORDER,
+            Token::DIVIDER,
             z + 1,
         );
         right_border.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity);
@@ -850,9 +873,9 @@ impl UiWidget for VerticalTabStripWidget {
         let mut out = WidgetOutput {
             primitives,
             payloads,
-            hits: hits.into(),
-            a11y_children: a11y_children.into(),
-            focus_order: focus_order.into(),
+            sub_hits: hits.into(),
+            extra_a11y: a11y_children,
+            focus_order,
             ..Default::default()
         };
 
@@ -889,9 +912,10 @@ impl UiWidget for VerticalTabStripWidget {
             let mut ov_bg = outlined(
                 flyout_rect,
                 0.0,
+                Token::OVERLAY_BG,
+                Token::CARD_BORDER,
                 1.0,
-                Token::SURFACE_SECONDARY,
-                Token::BORDER,
+                0.0,
                 0,
             );
             ov_bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(0, 0.92);
@@ -915,19 +939,12 @@ impl UiWidget for VerticalTabStripWidget {
             overlay.hits = ov_hits.into();
             overlay.a11y = ov_a11y.into();
             overlay.focus_order = ov_focus.into();
-            if let Some(bd) =
-                BackdropRequest::new(flyout_key, flyout_rect, VERTICAL_STRIP_FLYOUT_BLUR)
-            {
-                overlay = overlay.with_backdrop(bd);
-            }
+            overlay.backdrop =
+                BackdropRequest::new(flyout_key, flyout_rect, VERTICAL_STRIP_FLYOUT_BLUR);
             out.overlays.push(overlay);
         }
 
         out
-    }
-
-    fn handle_event(&mut self, _event: &WidgetInputEvent) -> bool {
-        false
     }
 }
 
@@ -950,10 +967,10 @@ fn rgba_surface(
         z,
     );
     prim.fill_token_or_uv = pack_rgba8(rgba);
-    prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+    prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type_with_flags(
         PrimType::RoundedRect,
         BlendMode::Normal,
-        PrimFlags::DIRECT_RGBA_FILL,
+        PrimFlags::DIRECT_RGBA_FILL.bits(),
     );
     prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
     prim
@@ -986,10 +1003,17 @@ fn emit_close_glyph(
 mod tests {
     use super::*;
     use crate::workspace_chrome::WorkspaceTabColorGroupTag;
-    use unbound_theme::Theme;
 
-    fn test_text_ctx() -> TextCtx {
-        TextCtx::new(Theme::dark())
+    fn emit_for_test(widget: &VerticalTabStripWidget, rect: Rect) -> WidgetOutput {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+        };
+        widget.emit_laid_out(0, rect, ControlState::default(), &(), &mut ctx)
     }
 
     #[test]
@@ -1046,10 +1070,8 @@ mod tests {
         assert!(layout.tab_rects[1].origin.y > layout.tab_rects[0].origin.y);
         assert!(layout.resize_edge_rect.is_none());
 
-        let ctx = test_text_ctx();
-        let out = widget.emit(
-            &ctx,
-            ControlState::default(),
+        let out = emit_for_test(
+            &widget,
             Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 720.0),
         );
         assert_eq!(out.scroll_areas.len(), 1);
@@ -1096,12 +1118,7 @@ mod tests {
         let mut widget =
             VerticalTabStripWidget::new(200, vec![WorkspaceTabVisualItem::new(1, "Alpha")]);
         widget.insert_indicator_y = Some(80.0);
-        let ctx = test_text_ctx();
-        let out = widget.emit(
-            &ctx,
-            ControlState::default(),
-            Rect::new(0.0, 0.0, 240.0, 600.0),
-        );
+        let out = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 600.0));
         assert!(out
             .primitives
             .iter()
