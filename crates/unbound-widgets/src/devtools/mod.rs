@@ -16,6 +16,16 @@ use unbound_math::{Rect, Vec2};
 
 use crate::scroll::{ScrollPersistence, ScrollState, ScrollableArea};
 
+mod emit;
+
+pub use emit::{
+    compute_detail_content_height, compute_panel_layout, compute_tree_content_height,
+    emit_devtools_highlight_overlay, emit_devtools_highlight_overlay_with_shaper,
+    emit_devtools_panel, emit_devtools_panel_with_shaper, DevToolsPanelLayout, DevToolsPanelOutput,
+    DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
+    DEVTOOLS_PANEL_Z_MAX,
+};
+
 /// DevTools 面板热区高位保留键命名空间基址（高 32 位固定为 `0xDEAD_7001`）。
 pub const DEVTOOLS_KEY_BASE: u64 = 0xDEAD_7001_0000_0000;
 /// DevTools 面板热区命名空间高 32 位掩码。
