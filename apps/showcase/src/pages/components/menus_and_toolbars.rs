@@ -828,10 +828,10 @@ fn render_command_palette(
     let mut out = emit_command_palette(&desc, &palette, tokens);
 
     let input_r = desc.input_rect();
-    let input_text = if palette.query.is_empty() {
+    let input_text = if palette.query().is_empty() {
         desc.placeholder.as_str()
     } else {
-        palette.query.as_str()
+        palette.query()
     };
     let input_text_rect = Rect::new(
         input_r.origin.x + 12.0,
@@ -846,7 +846,7 @@ fn render_command_palette(
         AlignX::Start,
         AlignY::Center,
     );
-    let input_color = if palette.query.is_empty() {
+    let input_color = if palette.query().is_empty() {
         tokens.hint
     } else {
         tokens.text

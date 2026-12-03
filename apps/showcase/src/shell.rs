@@ -2687,6 +2687,7 @@ impl GalleryApp {
                         _ => None,
                     },
                     PlatformKey::Character(text) => text.chars().next().map(SearchBoxKey::Char),
+                    PlatformKey::Other(_) => None,
                 };
                 if let Some(sb_key) = sb_key {
                     let query_before = self.state.search.text().to_owned();
@@ -6118,6 +6119,7 @@ fn draw_navigation_view_pane(
         sub_focus_order: remapped_focus.into(),
         scroll_areas: Default::default(),
         overlays: nav_output.overlays.clone(),
+        ..Default::default()
     };
 
     let clip_rect = nav_layout.overlay_rect.unwrap_or(nav_layout.pane_rect);
@@ -7135,7 +7137,7 @@ fn emit_showcase_search_box(
                 .max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0),
         );
         let popup_width = desc.rect.width().max(desc.min_popup_width);
-        let placed = place_anchored_popup(
+        let placed: unbound_widgets::PlacedPopup = place_anchored_popup(
             desc.rect,
             Vec2::new(popup_width, popup_height),
             viewport,
@@ -7438,7 +7440,7 @@ fn emit_showcase_search_overlay(
     }
 
     let final_bounds = overlay.bounds;
-    let portal_hits: smallvec::SmallVec<[unbound_input::HitRegion; 4]> = overlay
+    let portal_hits = overlay
         .hits
         .into_iter()
         .map(|mut hit| {
