@@ -2173,6 +2173,15 @@ fn main() {
         }
     };
 
+    let interactive_crash_dialog =
+        matches!(&command, Command::Gallery(options) if !options.headless);
+    unbound_app::crash::install_panic_hook(
+        unbound_app::crash::CrashReportConfig::new("unbound-showcase", env!("CARGO_PKG_VERSION"))
+            .with_interactive_dialog(interactive_crash_dialog)
+            .with_copy_to_clipboard(true)
+            .with_issue_url("https://github.com/pengjiaxusz/unbound-ui/issues/new"),
+    );
+
     match command {
         Command::Gallery(options) => run_gallery(options),
         Command::ParityDiff(options) => run_parity_diff(options),
