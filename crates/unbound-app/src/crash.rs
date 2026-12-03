@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 use std::panic::PanicHookInfo;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use unbound_platform::{show_native_crash_dialog, ClipboardProvider, SystemClipboard};
 
@@ -365,6 +365,396 @@ fn env_flag_set(name: &str) -> bool {
 /// 安装 Opt-in 结构化崩溃诊断 panic hook（ADR-0068）。
 ///
 /// 仅在宿主应用显式调用时生效；默认状态下框架不会修改进程全局 panic hook。
+
+/// 默认 GPU 恢复熔断连续失败阈值（ADR-0069）。
+pub const DEFAULT_GPU_RECOVERY_MAX_FAILURES: u32 = 3;
+
+/// 默认 GPU 恢复熔断统计时间窗（秒，ADR-0069）。
+pub const DEFAULT_GPU_RECOVERY_WINDOW_SECS: u64 = 15;
+
+/// 非 Panic 运行期故障类别（ADR-0069）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuntimeFaultKind {
+    /// 共享或单窗 GPU 设备连续丢失并在恢复熔断后终止重试。
+    GpuDeviceLostCircuitBreaker {
+        /// 当前统计窗内连续发生的设备丢失或恢复失败次数。
+        consecutive_failures: u32,
+    },
+    /// 其他不可恢复的框架或宿主运行期故障。
+    Custom {
+        /// 静态故障类别标识符。
+        kind: &'static str,
+    },
+}
+
+impl RuntimeFaultKind {
+    /// 返回简短可读的故障类别标签。
+    #[must_use]
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::GpuDeviceLostCircuitBreaker { .. } => "GpuDeviceLostCircuitBreaker",
+            Self::Custom { kind } => kind,
+        }
+    }
+}
+
+/// 非 Panic 运行期故障诊断报告（ADR-0069）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeFaultReport {
+    /// 宿主应用名称。
+    pub app_name: String,
+    /// 宿主应用版本号。
+    pub app_version: String,
+    /// `unbound-ui` 框架版本号。
+    pub framework_version: String,
+    /// 操作系统标识。
+    pub os: String,
+    /// CPU 架构标识。
+    pub arch: String,
+    /// 触发故障的线程名。
+    pub thread_name: String,
+    /// 故障类别。
+    pub fault_kind: RuntimeFaultKind,
+    /// 面向诊断的简明故障摘要。
+    pub summary: String,
+    /// 技术细节（如 `VK_ERROR_DEVICE_LOST` 或底层恢复错误信息）。
+    pub detail: String,
+    /// UTC Unix 秒级时间戳。
+    pub timestamp_unix_secs: u64,
+    /// 运行环境与 GPU 摘要。
+    pub runtime: RuntimeMetadata,
+    /// 故障发生前的最近帧内存面包屑。
+    pub breadcrumbs: Vec<CrashBreadcrumb>,
+    /// 可选的问题反馈地址。
+    pub issue_url: Option<String>,
+}
+
+impl RuntimeFaultReport {
+    /// 将运行期故障报告渲染为可直接粘贴至 Issue 的结构化 Markdown 文本。
+    #[must_use]
+    pub fn to_markdown(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(out, "# Runtime Fault Diagnostic Report");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "- **App**: {} ({})", self.app_name, self.app_version);
+        let _ = writeln!(
+            out,
+            "- **Framework**: unbound-ui {}",
+            self.framework_version
+        );
+        let _ = writeln!(out, "- **OS / Arch**: {} / {}", self.os, self.arch);
+        let _ = writeln!(out, "- **Thread**: {}", self.thread_name);
+        let _ = writeln!(out, "- **Timestamp (UTC)**: {}", self.timestamp_unix_secs);
+        let _ = writeln!(out, "- **Fault Kind**: `{}`", self.fault_kind.label());
+        if let Some(ref url) = self.issue_url {
+            let _ = writeln!(out, "- **Issue Tracker**: {url}");
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(out, "## Fault Summary");
+        let _ = writeln!(out, "```text");
+        let _ = writeln!(out, "{}", self.summary);
+        if !self.detail.is_empty() {
+            let _ = writeln!(out, "Detail: {}", self.detail);
+        }
+        let _ = writeln!(out, "```");
+
+        let _ = writeln!(out);
+        let _ = writeln!(out, "## Runtime Environment");
+        let _ = writeln!(
+            out,
+            "- **GPU Backend**: {}",
+            self.runtime.gpu_backend.as_deref().unwrap_or("unknown")
+        );
+        let _ = writeln!(
+            out,
+            "- **GPU Adapter**: {}",
+            self.runtime.gpu_adapter.as_deref().unwrap_or("unknown")
+        );
+        if let Some(ref extra) = self.runtime.extra {
+            let _ = writeln!(out, "- **Mode**: {extra}");
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## Recent Breadcrumbs (last {})",
+            self.breadcrumbs.len()
+        );
+        if self.breadcrumbs.is_empty() {
+            let _ = writeln!(out, "_No breadcrumbs recorded._");
+        } else {
+            for crumb in &self.breadcrumbs {
+                let _ = writeln!(
+                    out,
+                    "- frame `{}` [{}]: {}",
+                    crumb.frame, crumb.phase, crumb.detail
+                );
+            }
+        }
+        out
+    }
+
+    /// 生成原生对话框使用的简明正文。
+    #[must_use]
+    pub fn dialog_summary(&self) -> String {
+        let summary_preview = truncate_chars(&self.summary, MAX_DIALOG_MESSAGE_CHARS);
+        let mut text = format!(
+            "{} encountered a non-recoverable runtime fault and needs to close.\n\nFault: {} ({})\nSummary: {}",
+            self.app_name,
+            self.fault_kind.label(),
+            self.detail,
+            summary_preview
+        );
+        if let Some(ref url) = self.issue_url {
+            let _ = write!(text, "\n\nReport to: {url}");
+        }
+        text.push_str(
+            "\n\nClick OK to copy the diagnostic report (no personal files included) to your clipboard.",
+        );
+        text
+    }
+}
+
+/// 运行期故障报告回调类型（ADR-0069）。
+pub type RuntimeFaultCallback = Arc<dyn Fn(&RuntimeFaultReport) + Send + Sync + 'static>;
+
+/// 非 Panic 运行期故障报告器配置（ADR-0069）。
+#[derive(Clone)]
+pub struct RuntimeFaultConfig {
+    /// 宿主应用名称。
+    pub app_name: String,
+    /// 宿主应用版本号。
+    pub app_version: String,
+    /// 是否在交互桌面模式下弹出原生故障提示对话框。
+    pub interactive_dialog: bool,
+    /// 用户确认对话框后是否自动写入系统剪贴板。
+    pub copy_to_clipboard: bool,
+    /// 可选的问题反馈链接。
+    pub issue_url: Option<String>,
+    /// 可选宿主回调（由宿主自行决定落盘或上报，框架自身不写盘）。
+    pub on_fault: Option<RuntimeFaultCallback>,
+}
+
+impl std::fmt::Debug for RuntimeFaultConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RuntimeFaultConfig")
+            .field("app_name", &self.app_name)
+            .field("app_version", &self.app_version)
+            .field("interactive_dialog", &self.interactive_dialog)
+            .field("copy_to_clipboard", &self.copy_to_clipboard)
+            .field("issue_url", &self.issue_url)
+            .field("on_fault", &self.on_fault.as_ref().map(|_| "<callback>"))
+            .finish()
+    }
+}
+
+impl RuntimeFaultConfig {
+    /// 创建默认开启交互原生提示与剪贴板复制的运行期故障配置。
+    #[must_use]
+    pub fn new(app_name: impl Into<String>, app_version: impl Into<String>) -> Self {
+        Self {
+            app_name: app_name.into(),
+            app_version: app_version.into(),
+            interactive_dialog: true,
+            copy_to_clipboard: true,
+            issue_url: None,
+            on_fault: None,
+        }
+    }
+
+    /// 设置是否允许在交互桌面模式下弹出原生故障对话框。
+    #[must_use]
+    pub fn with_interactive_dialog(mut self, enabled: bool) -> Self {
+        self.interactive_dialog = enabled;
+        self
+    }
+
+    /// 设置确认对话框后是否自动复制到系统剪贴板。
+    #[must_use]
+    pub fn with_copy_to_clipboard(mut self, enabled: bool) -> Self {
+        self.copy_to_clipboard = enabled;
+        self
+    }
+
+    /// 设置可选的 Issue 反馈页面地址。
+    #[must_use]
+    pub fn with_issue_url(mut self, url: impl Into<String>) -> Self {
+        self.issue_url = Some(url.into());
+        self
+    }
+
+    /// 注册运行期故障报告回调，由宿主决定是否持久化或上报。
+    #[must_use]
+    pub fn with_on_fault(mut self, callback: RuntimeFaultCallback) -> Self {
+        self.on_fault = Some(callback);
+        self
+    }
+}
+
+static RUNTIME_FAULT_CONFIG: OnceLock<Mutex<Option<RuntimeFaultConfig>>> = OnceLock::new();
+static IN_RUNTIME_FAULT_HANDLER: AtomicBool = AtomicBool::new(false);
+
+fn runtime_fault_slot() -> &'static Mutex<Option<RuntimeFaultConfig>> {
+    RUNTIME_FAULT_CONFIG.get_or_init(|| Mutex::new(None))
+}
+
+/// 注册 Opt-in 非 Panic 运行期故障处理器（ADR-0069）。
+pub fn install_runtime_fault_handler(config: RuntimeFaultConfig) {
+    if let Ok(mut guard) = runtime_fault_slot().lock() {
+        *guard = Some(config);
+    }
+}
+
+/// 触发结构化非 Panic 运行期故障报告（ADR-0069）。
+///
+/// 始终向 `stderr` 输出脱敏 Markdown 报告；若宿主已调用
+/// [`install_runtime_fault_handler`]，则同时触发 `on_fault` 回调并在交互模式下弹出原生提示框。
+pub fn report_runtime_fault(
+    fault_kind: RuntimeFaultKind,
+    summary: impl Into<String>,
+    detail: impl Into<String>,
+) -> RuntimeFaultReport {
+    let config = runtime_fault_slot()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    let (app_name, app_version, interactive_dialog, copy_to_clipboard, issue_url, on_fault) =
+        match config {
+            Some(cfg) => (
+                cfg.app_name,
+                cfg.app_version,
+                cfg.interactive_dialog,
+                cfg.copy_to_clipboard,
+                cfg.issue_url,
+                cfg.on_fault,
+            ),
+            None => (
+                "unbound-app".to_string(),
+                env!("CARGO_PKG_VERSION").to_string(),
+                false,
+                false,
+                None,
+                None,
+            ),
+        };
+
+    let thread_name = std::thread::current()
+        .name()
+        .unwrap_or("unnamed")
+        .to_string();
+    let timestamp_unix_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |dur| dur.as_secs());
+
+    let report = RuntimeFaultReport {
+        app_name: app_name.clone(),
+        app_version,
+        framework_version: env!("CARGO_PKG_VERSION").to_string(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        thread_name,
+        fault_kind,
+        summary: summary.into(),
+        detail: detail.into(),
+        timestamp_unix_secs,
+        runtime: runtime_metadata(),
+        breadcrumbs: recent_breadcrumbs(),
+        issue_url,
+    };
+
+    if IN_RUNTIME_FAULT_HANDLER
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        eprintln!("nested runtime fault detected; skipping secondary handler");
+        return report;
+    }
+    let _reset = ReentrancyReset(&IN_RUNTIME_FAULT_HANDLER);
+
+    let markdown = report.to_markdown();
+    eprintln!("{markdown}");
+
+    if let Some(callback) = on_fault.as_ref() {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            callback(&report);
+        }));
+    }
+
+    let headless_or_ci = is_headless_or_ci_env();
+    if should_show_dialog(interactive_dialog, headless_or_ci) {
+        let title = format!("{app_name} - Graphics Recovery Failed");
+        let msg = report.dialog_summary();
+        let accepted = show_native_crash_dialog(&title, &msg);
+        if accepted && copy_to_clipboard {
+            let mut clipboard = SystemClipboard::default();
+            let _ = clipboard.write_text(&markdown);
+        }
+    }
+
+    report
+}
+
+/// GPU 设备丢失恢复熔断器（ADR-0069）。
+///
+/// 在指定时间窗内连续记录多次 `DeviceLost` 或恢复失败达到阈值后触发熔断，
+/// 防止渲染循环陷入无限重试与刷屏。
+#[derive(Clone, Debug)]
+pub struct GpuRecoveryBreaker {
+    max_failures: u32,
+    window: Duration,
+    window_start: Option<Instant>,
+    consecutive_failures: u32,
+}
+
+impl Default for GpuRecoveryBreaker {
+    fn default() -> Self {
+        Self::new(
+            DEFAULT_GPU_RECOVERY_MAX_FAILURES,
+            Duration::from_secs(DEFAULT_GPU_RECOVERY_WINDOW_SECS),
+        )
+    }
+}
+
+impl GpuRecoveryBreaker {
+    /// 创建自定义阈值与统计时间窗的熔断器。
+    #[must_use]
+    pub fn new(max_failures: u32, window: Duration) -> Self {
+        Self {
+            max_failures: max_failures.max(1),
+            window,
+            window_start: None,
+            consecutive_failures: 0,
+        }
+    }
+
+    /// 记录一次 `DeviceLost` 或恢复失败；当连续次数达到阈值时返回 `true` 表示熔断。
+    pub fn record_failure(&mut self, now: Instant) -> bool {
+        let expired = self
+            .window_start
+            .is_none_or(|start| now.saturating_duration_since(start) > self.window);
+        if expired {
+            self.window_start = Some(now);
+            self.consecutive_failures = 1;
+        } else {
+            self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        }
+        self.consecutive_failures >= self.max_failures
+    }
+
+    /// 记录一帧健康渲染与呈现，重置连续失败计数。
+    pub fn record_healthy_frame(&mut self) {
+        self.window_start = None;
+        self.consecutive_failures = 0;
+    }
+
+    /// 返回当前统计窗内的连续失败次数。
+    #[must_use]
+    pub const fn consecutive_failures(&self) -> u32 {
+        self.consecutive_failures
+    }
+}
+
 pub fn install_panic_hook(config: CrashReportConfig) {
     let config = Arc::new(config);
     std::panic::set_hook(Box::new(move |info| {
@@ -570,5 +960,56 @@ mod tests {
                 .is_err());
         }
         assert!(!flag.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn runtime_fault_report_markdown_contains_structured_sections() {
+        let report = RuntimeFaultReport {
+            app_name: "unbound-showcase".to_string(),
+            app_version: "0.1.0".to_string(),
+            framework_version: "0.1.0".to_string(),
+            os: "windows".to_string(),
+            arch: "x86_64".to_string(),
+            thread_name: "main".to_string(),
+            fault_kind: RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                consecutive_failures: 3,
+            },
+            summary: "Shared GPU device lost 3 times in a row".to_string(),
+            detail: "VK_ERROR_DEVICE_LOST".to_string(),
+            timestamp_unix_secs: 1_700_000_000,
+            runtime: RuntimeMetadata {
+                gpu_backend: Some("Vulkan".to_string()),
+                gpu_adapter: Some("Test GPU".to_string()),
+                extra: None,
+            },
+            breadcrumbs: vec![CrashBreadcrumb {
+                frame: 99,
+                phase: "gpu_recovery",
+                detail: "multi_window_device_lost".to_string(),
+            }],
+            issue_url: Some("https://github.com/pengjiaxusz/unbound-ui/issues/new".to_string()),
+        };
+
+        let md = report.to_markdown();
+        assert!(md.contains("# Runtime Fault Diagnostic Report"));
+        assert!(md.contains("`GpuDeviceLostCircuitBreaker`"));
+        assert!(md.contains("VK_ERROR_DEVICE_LOST"));
+        assert!(md.contains("multi_window_device_lost"));
+    }
+
+    #[test]
+    fn gpu_recovery_breaker_trips_at_threshold_and_resets_on_healthy_frame() {
+        let mut breaker = GpuRecoveryBreaker::new(3, Duration::from_secs(15));
+        let t0 = Instant::now();
+        assert!(!breaker.record_failure(t0));
+        assert_eq!(breaker.consecutive_failures(), 1);
+        assert!(!breaker.record_failure(t0 + Duration::from_secs(1)));
+        assert_eq!(breaker.consecutive_failures(), 2);
+        assert!(breaker.record_failure(t0 + Duration::from_secs(2)));
+        assert_eq!(breaker.consecutive_failures(), 3);
+
+        breaker.record_healthy_frame();
+        assert_eq!(breaker.consecutive_failures(), 0);
+        assert!(!breaker.record_failure(t0 + Duration::from_secs(3)));
     }
 }

@@ -15,7 +15,7 @@ use unbound_asset::{
     BC7_ATLAS_PAGE_SIZE,
 };
 use unbound_gpu::atlas::AtlasSet;
-use unbound_gpu::debug::is_device_lost;
+use unbound_gpu::debug::{is_device_lost, recover_with, RecoveryPolicy};
 use unbound_gpu::device::{Gpu, GpuConfig};
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
@@ -1575,6 +1575,8 @@ pub struct MultiWindowCoordinator<A: Application> {
     tray_menu_shown: bool,
     /// 最近一次同步到预热托盘菜单窗的物理弹窗矩形，用于去重定位与尺寸下发。
     tray_menu_last_rect: Option<ScreenRect>,
+    /// 多窗共享 GPU 设备丢失恢复熔断器（ADR-0069）。
+    gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker,
 }
 
 impl<A: Application> MultiWindowCoordinator<A> {
@@ -1651,6 +1653,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             tray_menu_dirty: false,
             tray_menu_shown: false,
             tray_menu_last_rect: None,
+            gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker::default(),
         }
     }
 
@@ -4012,6 +4015,177 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
+    /// 为指定窗口绑定（或设备重建后重绑）共享 Vulkan `Gpu`、`Surface`、`Swapchain` 与 `Renderer`。
+    fn reattach_window_gpu_resources(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) -> Result<(), String> {
+        let id = platform_window_id(window);
+        let size = window.inner_size();
+        let (width, height) = (size.width.max(1), size.height.max(1));
+
+        let gpu = if let Some(existing) = &self.shared_gpu {
+            Arc::clone(existing)
+        } else {
+            let instance_extensions = window_instance_extensions(window)?;
+            let gpu_config = GpuConfig {
+                app_name: "Unbound App (Recovered)".to_string(),
+                instance_extensions,
+                device_extensions: vec![
+                    "VK_KHR_swapchain".to_string(),
+                    "VK_EXT_swapchain_maintenance1".to_string(),
+                    "VK_KHR_present_wait".to_string(),
+                    "VK_KHR_dynamic_rendering".to_string(),
+                    "VK_KHR_synchronization2".to_string(),
+                ],
+                ..Default::default()
+            };
+            let (gpu, _attempts) =
+                recover_with(RecoveryPolicy::default(), || Gpu::new(gpu_config.clone()))
+                    .map_err(|err| format!("shared GPU creation failed: {err:?}"))?;
+            let shared = Arc::new(gpu);
+            self.shared_gpu = Some(Arc::clone(&shared));
+            shared
+        };
+
+        let surface = window
+            .create_vulkan_surface(&gpu)
+            .map_err(|err| format!("surface creation failed: {}", err.diagnostic_report()))?;
+
+        let Some(ctx) = self.registry.get_mut(id) else {
+            surface.destroy(&gpu);
+            return Err("window context missing during GPU reattach".to_string());
+        };
+        let os_scale = ctx.sync_os_scale(window);
+        let composite_alpha = resolve_composite_alpha(ctx.surface_alpha, &surface, &gpu);
+        let present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
+            .with_composite_alpha(composite_alpha);
+        let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
+            Ok(sc) => sc,
+            Err(err) => {
+                surface.destroy(&gpu);
+                return Err(format!(
+                    "swapchain creation failed: {}",
+                    err.diagnostic_report()
+                ));
+            }
+        };
+        let mut renderer = match Renderer::new_shared(Arc::clone(&gpu), width, height) {
+            Ok(r) => r,
+            Err(err) => {
+                swapchain.destroy(&gpu);
+                surface.destroy(&gpu);
+                return Err(format!(
+                    "renderer creation failed: {}",
+                    err.diagnostic_report()
+                ));
+            }
+        };
+        let atlases = match AtlasSet::new(&gpu, 64) {
+            Ok(a) => Arc::new(a),
+            Err(err) => {
+                swapchain.destroy(&gpu);
+                surface.destroy(&gpu);
+                renderer.destroy();
+                return Err(format!(
+                    "atlas creation failed: {}",
+                    err.diagnostic_report()
+                ));
+            }
+        };
+        if let Err(err) = renderer.install_atlases(atlases) {
+            swapchain.destroy(&gpu);
+            surface.destroy(&gpu);
+            renderer.destroy();
+            return Err(format!("atlas install failed: {}", err.diagnostic_report()));
+        }
+
+        let (chain_w, chain_h) = swapchain.extent();
+        ctx.committed_request = (width, height);
+        ctx.swapchain_dirty = false;
+        ctx.frame_dropped = false;
+        ctx.runtime.sync_physical_viewport(
+            Vec2::new(chain_w.max(1) as f32, chain_h.max(1) as f32),
+            os_scale,
+        );
+        let bc7_caps = renderer.compressed_texture_capabilities();
+        ctx.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
+        ctx.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
+        ctx.runtime
+            .asset_hub_mut()
+            .set_video_upload_tier(renderer.video_upload_capabilities().active_tier);
+        ctx.swapchain = Some(swapchain);
+        ctx.surface = Some(surface);
+        ctx.renderer = Some(renderer);
+        ctx.register_all_viewport_passes();
+        state.set_present_extensions(&gpu.enabled_device_extensions);
+        ctx.sync_appearance(window);
+        window.request_redraw();
+        Ok(())
+    }
+
+    /// 共享设备丢失时清理全部窗口的失效 Vulkan 资源并重建当前窗口设备，其余窗口在下次重绘时惰性重绑（ADR-0069）。
+    fn recover_shared_gpu(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) -> Result<(), String> {
+        crate::crash::record_breadcrumb(0, "gpu_recovery", "multi_window_device_lost");
+        if let Some(tray_surface) = self.tray_menu_surface.take() {
+            tray_surface.destroy();
+        }
+        if let Some(prewarmed_win) = self.tray_menu_host.prewarmed_window_id() {
+            self.pending_window_close_requests.push(prewarmed_win);
+            let _ = self.tray_menu_host.unbind_prewarmed_window(prewarmed_win);
+        } else {
+            self.tray_menu_host.dismiss();
+        }
+        self.tray_menu_shown = false;
+        self.tray_menu_last_rect = None;
+        self.tray_menu_dirty = false;
+
+        for slot in self.registry.iter_mut() {
+            let ctx = &mut slot.context;
+            ctx.external_gpu_slots.clear();
+            ctx.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
+            ctx.bc7_fallback_pages.clear();
+            ctx.bc7_fallback_standalone.clear();
+            ctx.runtime
+                .asset_hub_mut()
+                .invalidate_all_external_textures();
+            ctx.runtime.asset_hub_mut().invalidate_all_video_surfaces();
+            ctx.runtime.invalidate_all_viewport_3d_slots();
+            ctx.runtime.asset_hub_mut().invalidate_all_bc7_pages();
+            ctx.runtime.asset_hub_mut().set_bc7_gpu_backed(false);
+            ctx.runtime.invalidate();
+            let renderer = ctx.renderer.take();
+            let swapchain = ctx.swapchain.take();
+            let surface = ctx.surface.take();
+            if let Some(renderer) = renderer {
+                renderer.gpu.wait_idle();
+                if let Some(swapchain) = swapchain {
+                    swapchain.destroy(&renderer.gpu);
+                }
+                if let Some(surface) = surface {
+                    surface.destroy(&renderer.gpu);
+                }
+                renderer.destroy();
+            }
+        }
+
+        if let Some(gpu) = self.shared_gpu.take() {
+            gpu.wait_idle();
+            if let Ok(owned) = Arc::try_unwrap(gpu) {
+                owned.destroy();
+            }
+        }
+
+        self.reattach_window_gpu_resources(state, window)?;
+        crate::crash::record_breadcrumb(0, "gpu_recovery", "multi_window_recovered");
+        Ok(())
+    }
+
     fn attach_window_gpu(
         &mut self,
         state: &mut PlatformState,
@@ -5554,6 +5728,29 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if tray_flow == Flow::Exit {
             return Flow::Exit;
         }
+        let needs_reattach = self
+            .registry
+            .get(id)
+            .is_some_and(|ctx| ctx.renderer.is_none());
+        if needs_reattach {
+            if let Err(err) = self.reattach_window_gpu_resources(state, window) {
+                eprintln!("[unbound-app] Multi-window GPU reattach failed on {id:?}: {err}");
+                if self.gpu_recovery_breaker.record_failure(Instant::now()) {
+                    let failures = self.gpu_recovery_breaker.consecutive_failures();
+                    let _ = crate::crash::report_runtime_fault(
+                        crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                            consecutive_failures: failures,
+                        },
+                        format!(
+                            "Shared GPU reattach failed after {failures} consecutive attempts."
+                        ),
+                        err,
+                    );
+                    return Flow::Exit;
+                }
+                return Flow::Continue;
+            }
+        }
         let Some(ctx) = self.registry.get_mut(id) else {
             return Flow::Continue;
         };
@@ -5662,7 +5859,33 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
         }
         if device_lost {
-            self.invalidate_all_windows_bc7();
+            if self.gpu_recovery_breaker.record_failure(Instant::now()) {
+                let failures = self.gpu_recovery_breaker.consecutive_failures();
+                let _ = crate::crash::report_runtime_fault(
+                    crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                        consecutive_failures: failures,
+                    },
+                    format!(
+                        "Shared GPU device lost {failures} consecutive times; halting recovery."
+                    ),
+                    "VK_ERROR_DEVICE_LOST",
+                );
+                return Flow::Exit;
+            }
+            if let Err(err) = self.recover_shared_gpu(state, window) {
+                eprintln!("[unbound-app] Shared GPU recovery failed: {err}");
+                if self.gpu_recovery_breaker.record_failure(Instant::now()) {
+                    let failures = self.gpu_recovery_breaker.consecutive_failures();
+                    let _ = crate::crash::report_runtime_fault(
+                        crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                            consecutive_failures: failures,
+                        },
+                        format!("Shared GPU recovery failed after {failures} attempts."),
+                        err,
+                    );
+                    return Flow::Exit;
+                }
+            }
             return Flow::Continue;
         }
         if wait_failed {
@@ -5771,6 +5994,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             }
                             if !device_lost {
                                 ctx.pacer.on_present(Instant::now());
+                                self.gpu_recovery_breaker.record_healthy_frame();
                             }
                         }
                     }
@@ -5796,7 +6020,33 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
 
         if device_lost {
-            self.invalidate_all_windows_bc7();
+            if self.gpu_recovery_breaker.record_failure(Instant::now()) {
+                let failures = self.gpu_recovery_breaker.consecutive_failures();
+                let _ = crate::crash::report_runtime_fault(
+                    crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                        consecutive_failures: failures,
+                    },
+                    format!(
+                        "Shared GPU device lost {failures} consecutive times; halting recovery."
+                    ),
+                    "VK_ERROR_DEVICE_LOST",
+                );
+                return Flow::Exit;
+            }
+            if let Err(err) = self.recover_shared_gpu(state, window) {
+                eprintln!("[unbound-app] Shared GPU recovery failed: {err}");
+                if self.gpu_recovery_breaker.record_failure(Instant::now()) {
+                    let failures = self.gpu_recovery_breaker.consecutive_failures();
+                    let _ = crate::crash::report_runtime_fault(
+                        crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                            consecutive_failures: failures,
+                        },
+                        format!("Shared GPU recovery failed after {failures} attempts."),
+                        err,
+                    );
+                    return Flow::Exit;
+                }
+            }
             return Flow::Continue;
         }
 

@@ -116,10 +116,12 @@ pub use bc7_assets::{Bc7GpuOp, DEFAULT_BC7_VRAM_BUDGET_BYTES};
 pub use canvas_camera::CanvasCamera2D;
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
 pub use crash::{
-    clear_breadcrumbs, install_panic_hook, is_headless_or_ci_env, recent_breadcrumbs,
-    record_breadcrumb, runtime_metadata, set_runtime_metadata, CrashBreadcrumb,
-    CrashBreadcrumbRing, CrashReportCallback, CrashReportConfig, PanicReport, RuntimeMetadata,
-    MAX_CRASH_BREADCRUMBS,
+    clear_breadcrumbs, install_panic_hook, install_runtime_fault_handler, is_headless_or_ci_env,
+    recent_breadcrumbs, record_breadcrumb, report_runtime_fault, runtime_metadata,
+    set_runtime_metadata, CrashBreadcrumb, CrashBreadcrumbRing, CrashReportCallback,
+    CrashReportConfig, GpuRecoveryBreaker, PanicReport, RuntimeFaultCallback, RuntimeFaultConfig,
+    RuntimeFaultKind, RuntimeFaultReport, RuntimeMetadata, DEFAULT_GPU_RECOVERY_MAX_FAILURES,
+    DEFAULT_GPU_RECOVERY_WINDOW_SECS, MAX_CRASH_BREADCRUMBS,
 };
 pub use floating_host::{
     compute_drag_proxy_rect, effective_policy, DragProxyGhostState, FloatingHost,
