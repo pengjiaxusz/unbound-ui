@@ -3903,8 +3903,8 @@ where
             let panel_r = Rect::new(
                 o.x,
                 o.y,
-                rect.size.x.min(540.0).max(240.0),
-                rect.size.y.min(280.0).max(160.0),
+                rect.size.x.clamp(240.0, 540.0),
+                rect.size.y.clamp(160.0, 280.0),
             );
             let mode = if panel_r.size.x >= 440.0 && panel_r.size.y >= 220.0 {
                 PerformanceMonitorMode::Expanded
