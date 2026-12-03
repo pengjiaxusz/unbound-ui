@@ -718,7 +718,7 @@ impl GenericDataTableState {
         let mut bar = ScrollBarDesc::vertical(
             desc.body_rect(),
             desc.content_height(visible_len),
-            self.scroll_offset_y,
+            desc.effective_scroll_offset_y(self),
         );
         bar.z = desc.z.saturating_add(5);
         bar.layer = LAYER;
@@ -777,6 +777,12 @@ pub struct GenericDataTableDesc {
     pub row_height: f32,
     pub show_summary_footer: bool,
     pub z: u16,
+    /// 外部全量可见行数（宿主仅传入窗口切片时用于推导完整滚动内容高度与滚动条比例）。
+    pub total_row_count: Option<usize>,
+    /// 外部虚拟窗口模式下 `rows[0]` 对应的全局逻辑行索引。
+    pub row_window_start: usize,
+    /// 外部注入的垂直滚动偏移（例如运行时 `ScrollState` 单一真源），优先生效于 `state.scroll_offset_y`。
+    pub external_scroll_offset_y: Option<f32>,
 }
 
 impl GenericDataTableDesc {
@@ -792,6 +798,9 @@ impl GenericDataTableDesc {
             row_height: 32.0,
             show_summary_footer: true,
             z: 10,
+            total_row_count: None,
+            row_window_start: 0,
+            external_scroll_offset_y: None,
         }
     }
 
@@ -820,6 +829,50 @@ impl GenericDataTableDesc {
     pub fn with_footer(mut self, show_summary_footer: bool) -> Self {
         self.show_summary_footer = show_summary_footer;
         self
+    }
+
+    /// 声明外部虚拟窗口契约：`total_row_count` 为全量可见行数，`row_window_start` 为当前 `rows` 切片首行逻辑索引。
+    #[must_use]
+    pub fn with_virtual_window(mut self, total_row_count: usize, row_window_start: usize) -> Self {
+        self.total_row_count = Some(total_row_count);
+        self.row_window_start = row_window_start;
+        self
+    }
+
+    /// 注入外部垂直滚动偏移（例如来自运行时 `ScrollState` 单一真源），驱动首行定位与滚动条状态。
+    #[must_use]
+    pub fn with_scroll_offset_y(mut self, offset_y: f32) -> Self {
+        self.external_scroll_offset_y = Some(offset_y.max(0.0));
+        self
+    }
+
+    /// 解析当前生效的垂直滚动偏移（外部注入优先于控件内部状态）。
+    #[must_use]
+    pub fn effective_scroll_offset_y(&self, state: &GenericDataTableState) -> f32 {
+        self.external_scroll_offset_y
+            .unwrap_or(state.scroll_offset_y)
+            .max(0.0)
+    }
+
+    /// 解析表格全量可见行数（外部虚拟窗口模式优先使用 `total_row_count`）。
+    #[must_use]
+    pub fn effective_visible_len(&self, state: &GenericDataTableState) -> usize {
+        self.total_row_count
+            .unwrap_or_else(|| state.resolve_visible_indices(&self.rows).len())
+    }
+
+    /// 基于生效滚动偏移计算当前首个可视行逻辑索引。
+    #[must_use]
+    pub fn effective_first_row_index(
+        &self,
+        state: &GenericDataTableState,
+        visible_len: usize,
+    ) -> usize {
+        let max_first = visible_len.saturating_sub(self.visible_row_slots);
+        ((self.effective_scroll_offset_y(state) / self.row_height.max(1.0))
+            .floor()
+            .max(0.0) as usize)
+            .min(max_first)
     }
 
     /// 当表格容器宽度大于列宽总和时按比例拉伸各列宽度，填满整张表格。
@@ -928,7 +981,7 @@ impl GenericDataTableDesc {
         if !body.contains_point(pos) || visible_len == 0 {
             return None;
         }
-        let first_row = state.first_row_index(self.row_height, visible_len, self.visible_row_slots);
+        let first_row = self.effective_first_row_index(state, visible_len);
         let slot = ((pos.y - body.origin.y) / self.row_height.max(1.0)).floor() as usize;
         if slot >= self.visible_row_slots {
             return None;
@@ -980,8 +1033,8 @@ pub fn emit_generic_data_table(
         primitives.push(surface(sep_r, 0.0, Token::DIVIDER, z + 2));
     }
 
-    let visible_len = state.resolve_visible_indices(&desc.rows).len();
-    let first_row = state.first_row_index(desc.row_height, visible_len, desc.visible_row_slots);
+    let visible_len = desc.effective_visible_len(state);
+    let first_row = desc.effective_first_row_index(state, visible_len);
 
     // 悬停行：表格整体悬停时高亮当前焦点行，对应 WinUI
     // `ListViewItemBackgroundPointerOver` = `SubtleFillColorSecondary`（HOVER 令牌）。
@@ -1399,5 +1452,48 @@ mod tests {
         assert!((after_content.origin.y - before_content.origin.y).abs() < 1e-3);
         assert!(after_content.max().y > before_content.max().y + 60.0);
         assert!((after_vp.origin.y - (before_vp.origin.y - 64.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn generic_data_table_virtual_window_and_external_scroll_offset_drive_scroll_area_and_rows() {
+        let cols = vec![
+            DataColumnSpec::new("id", "ID", 80.0),
+            DataColumnSpec::new("name", "Name", 160.0),
+        ];
+        // 仅向描述符提供 40..56 的窗口切片，但全量行数为 2000
+        let sliced_rows: Vec<Vec<String>> = (40..56)
+            .map(|i| vec![format!("{i}"), format!("Row_{i:04}")])
+            .collect();
+        let rect = Rect::new(0.0, 0.0, 400.0, 320.0);
+        let scroll_y = 40.0 * 32.0;
+        let desc = GenericDataTableDesc::new(rect, cols, 8)
+            .with_rows(sliced_rows)
+            .with_virtual_window(2_000, 40)
+            .with_scroll_offset_y(scroll_y);
+
+        // 控件内部 state.scroll_offset_y 保持 0.0，验证外部偏移完全生效
+        let state = GenericDataTableState::new();
+        assert_eq!(desc.effective_visible_len(&state), 2_000);
+        assert_eq!(desc.effective_first_row_index(&state, 2_000), 40);
+
+        let bar = state.scrollbar_desc(&desc, 2_000);
+        assert!((bar.content_extent - 2_000.0 * 32.0).abs() < 0.5);
+        assert!((bar.scroll_offset - scroll_y).abs() < 0.5);
+        assert!(bar.is_overflowing());
+
+        let out = emit_generic_data_table(77, &desc, &state, ControlState::default(), &[]);
+        assert_eq!(out.scroll_areas.len(), 1);
+        assert!(
+            (out.scroll_areas[0].content_size.y - 2_000.0 * 32.0).abs() < 0.5,
+            "ScrollableArea content height must reflect total_row_count"
+        );
+
+        let body = desc.body_rect();
+        let hit = desc.hit_test_row(
+            &state,
+            Vec2::new(body.origin.x + 20.0, body.origin.y + 8.0),
+            2_000,
+        );
+        assert_eq!(hit, Some(40), "First slot must hit logical row 40");
     }
 }
