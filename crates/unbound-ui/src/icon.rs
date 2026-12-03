@@ -32,7 +32,7 @@ impl AppIcon {
         }
         if frames.is_empty() {
             // 极端兜底：生成 32×32 纯色占位帧，确保绝不 panic。
-            let fallback = vec![0x3B, 0x82, 0xF6, 0xFF].repeat(32 * 32);
+            let fallback = [0x3B, 0x82, 0xF6, 0xFF].repeat(32 * 32);
             if let Some(frame) = WindowIconFrame::new(32, 32, fallback) {
                 frames.push(frame);
             }
