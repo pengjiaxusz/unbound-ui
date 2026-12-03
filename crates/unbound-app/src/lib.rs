@@ -3695,6 +3695,7 @@ pub struct ViewBuilder<'a> {
     i18n: Rc<RefCell<I18nBundle>>,
     node_keys: &'a mut FxHashMap<u64, NodeId>,
     seen_keys: &'a mut FxHashSet<u64>,
+    declared_children: &'a mut FxHashMap<NodeId, Vec<NodeId>>,
     ephemeral_nodes: &'a mut Vec<NodeId>,
     focus_groups: &'a mut Vec<FocusGroup>,
     title_bar_bindings: &'a mut FxHashMap<u64, TitleBarBinding>,
@@ -4377,6 +4378,10 @@ impl<'a> ViewBuilder<'a> {
                 if let Some(node_data) = self.world.get(existing) {
                     if node_data.parent == self.parent {
                         self.world.set_desc(existing, desc);
+                        self.declared_children
+                            .entry(self.parent)
+                            .or_default()
+                            .push(existing);
                         return (effective_key, existing);
                     } else {
                         self.world.remove(existing);
@@ -4385,6 +4390,10 @@ impl<'a> ViewBuilder<'a> {
             }
         }
         let node = self.world.insert(self.parent, desc, loc);
+        self.declared_children
+            .entry(self.parent)
+            .or_default()
+            .push(node);
         if effective_key != 0 {
             self.node_keys.insert(effective_key, node);
         } else {
@@ -8013,6 +8022,7 @@ pub struct AppRuntime<A: Application> {
     /// 命中区域键 → 所属控件节点键，由 `SceneCollector` 每帧登记。
     hit_owners: FxHashMap<u64, u64>,
     seen_keys: FxHashSet<u64>,
+    declared_children: FxHashMap<NodeId, Vec<NodeId>>,
     ephemeral_nodes: Vec<NodeId>,
     last_layout_stats: LayoutStats,
     layout_initialized: bool,
@@ -8160,6 +8170,7 @@ impl<A: Application> AppRuntime<A> {
             node_keys: FxHashMap::default(),
             hit_owners: FxHashMap::default(),
             seen_keys: FxHashSet::default(),
+            declared_children: FxHashMap::default(),
             ephemeral_nodes: Vec::new(),
             last_layout_stats: LayoutStats::default(),
             layout_initialized: false,
@@ -10526,6 +10537,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         self.seen_keys.clear();
+        self.declared_children.clear();
         let root = self.world.root();
         self.world.set_desc(
             root,
@@ -10587,6 +10599,7 @@ impl<A: Application> AppRuntime<A> {
             i18n: Rc::clone(&self.ctx.i18n),
             node_keys: &mut self.node_keys,
             seen_keys: &mut self.seen_keys,
+            declared_children: &mut self.declared_children,
             ephemeral_nodes: &mut self.ephemeral_nodes,
             focus_groups: &mut focus_groups,
             title_bar_bindings: &mut self.title_bar_bindings,
@@ -10649,7 +10662,13 @@ impl<A: Application> AppRuntime<A> {
                 self.world.remove(node);
             }
         }
-        self.layout_pending(dirty.contains(DirtyFlags::LAYOUT));
+        let mut reordered_any = false;
+        for (parent, desired) in self.declared_children.drain() {
+            if self.world.sync_children_order(parent, &desired) {
+                reordered_any = true;
+            }
+        }
+        self.layout_pending(dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
         let workspace_primitives = self
             .collector
             .primitives
@@ -21441,5 +21460,201 @@ mod tests {
             .last()
             .expect("marquee primitive");
         assert_ne!(overlay_prim.clip_idx, unbound_gpu::data::CLIP_NONE);
+    }
+
+    #[test]
+    fn declaration_order_reconciliation_preserves_toolbar_and_icon_slot_geometry() {
+        const TOOLBAR_ROW: u64 = 0x6600_0001;
+        const LEFT_A: u64 = 0x6600_0002;
+        const LEFT_B: u64 = 0x6600_0003;
+        const SPACER: u64 = 0x6600_0004;
+        const RIGHT_BTN: u64 = 0x6600_0005;
+
+        const ITEM_ROW: u64 = 0x6600_0010;
+        const PLACEHOLDER_ICON: u64 = 0x6600_0011;
+        const REAL_ICON: u64 = 0x6600_0012;
+        const ITEM_LABEL: u64 = 0x6600_0013;
+
+        #[derive(Default)]
+        struct ReorderState {
+            show_left_buttons: bool,
+            icon_loaded: bool,
+            reverse_left: bool,
+        }
+
+        struct ReorderApp;
+
+        impl Application for ReorderApp {
+            type State = ReorderState;
+
+            fn init(&mut self, _ctx: &mut AppContext) -> ReorderState {
+                ReorderState::default()
+            }
+
+            fn view(&mut self, state: &ReorderState, v: &mut ViewBuilder<'_>) {
+                v.container(
+                    0x6600_0000,
+                    RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::percent(100.0)),
+                    |root| {
+                        // 1. 模拟命令栏：首帧窄窗隐藏左侧按钮，次帧宽窗恢复后不得跑到 spacer / 右侧按钮后面
+                        root.container(
+                            TOOLBAR_ROW,
+                            RawNodeDesc::container()
+                                .row()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(40.0))
+                                .gap(4.0),
+                            |bar| {
+                                if state.show_left_buttons {
+                                    if state.reverse_left {
+                                        bar.container(
+                                            LEFT_B,
+                                            RawNodeDesc::container()
+                                                .width(Dim::px(40.0))
+                                                .height(Dim::px(32.0)),
+                                            |_| {},
+                                        );
+                                        bar.container(
+                                            LEFT_A,
+                                            RawNodeDesc::container()
+                                                .width(Dim::px(40.0))
+                                                .height(Dim::px(32.0)),
+                                            |_| {},
+                                        );
+                                    } else {
+                                        bar.container(
+                                            LEFT_A,
+                                            RawNodeDesc::container()
+                                                .width(Dim::px(40.0))
+                                                .height(Dim::px(32.0)),
+                                            |_| {},
+                                        );
+                                        bar.container(
+                                            LEFT_B,
+                                            RawNodeDesc::container()
+                                                .width(Dim::px(40.0))
+                                                .height(Dim::px(32.0)),
+                                            |_| {},
+                                        );
+                                    }
+                                }
+                                bar.spacer(SPACER);
+                                bar.container(
+                                    RIGHT_BTN,
+                                    RawNodeDesc::container()
+                                        .width(Dim::px(60.0))
+                                        .height(Dim::px(32.0)),
+                                    |_| {},
+                                );
+                            },
+                        );
+
+                        // 2. 模拟详情行：首帧渲染占位图标 + 名称，次帧替换为真实图标键后图标必须仍在名称左侧
+                        root.container(
+                            ITEM_ROW,
+                            RawNodeDesc::container()
+                                .row()
+                                .width(Dim::px(300.0))
+                                .height(Dim::px(28.0))
+                                .gap(6.0),
+                            |row| {
+                                if state.icon_loaded {
+                                    row.container(
+                                        REAL_ICON,
+                                        RawNodeDesc::container()
+                                            .width(Dim::px(16.0))
+                                            .height(Dim::px(16.0)),
+                                        |_| {},
+                                    );
+                                } else {
+                                    row.container(
+                                        PLACEHOLDER_ICON,
+                                        RawNodeDesc::container()
+                                            .width(Dim::px(16.0))
+                                            .height(Dim::px(16.0)),
+                                        |_| {},
+                                    );
+                                }
+                                row.container(
+                                    ITEM_LABEL,
+                                    RawNodeDesc::container()
+                                        .width(Dim::px(120.0))
+                                        .height(Dim::px(16.0)),
+                                    |_| {},
+                                );
+                            },
+                        );
+                    },
+                );
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut ReorderState,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+
+        let mut rt = AppRuntime::new(ReorderApp, Vec2::new(600.0, 200.0));
+
+        // Frame 1: 窄窗状态（仅 spacer + RIGHT_BTN）+ 占位图标
+        let _ = rt.frame(0.0);
+        let ph_rect = rt.widget_rect(PLACEHOLDER_ICON).expect("placeholder rect");
+        let label_rect_1 = rt.widget_rect(ITEM_LABEL).expect("label rect frame 1");
+        assert!(ph_rect.origin.x < label_rect_1.origin.x);
+
+        // Frame 2: 宽窗恢复左侧按钮 + 异步图标加载完成切换为 REAL_ICON
+        rt.state_mut().show_left_buttons = true;
+        rt.state_mut().icon_loaded = true;
+        rt.force_rebuild = true;
+        let _ = rt.frame(0.016);
+
+        let left_a = rt.widget_rect(LEFT_A).expect("LEFT_A rect");
+        let left_b = rt.widget_rect(LEFT_B).expect("LEFT_B rect");
+        let spacer = rt.widget_rect(SPACER).expect("SPACER rect");
+        let right_btn = rt.widget_rect(RIGHT_BTN).expect("RIGHT_BTN rect");
+        assert!(
+            left_a.origin.x < left_b.origin.x
+                && left_b.origin.x < spacer.origin.x
+                && spacer.origin.x < right_btn.origin.x,
+            "工具栏恢复后应严格遵循声明序：left_a={:?} left_b={:?} spacer={:?} right={:?}",
+            left_a,
+            left_b,
+            spacer,
+            right_btn,
+        );
+        assert!(
+            left_a.origin.x < 10.0,
+            "左侧按钮不得被 spacer 推到右侧：left_a={:?}",
+            left_a
+        );
+
+        let real_icon = rt.widget_rect(REAL_ICON).expect("REAL_ICON rect");
+        let label_rect_2 = rt.widget_rect(ITEM_LABEL).expect("label rect frame 2");
+        assert!(
+            real_icon.origin.x < label_rect_2.origin.x,
+            "异步图标就绪后必须保持在名称左侧：icon={:?} label={:?}",
+            real_icon,
+            label_rect_2
+        );
+
+        // Frame 3: 兄弟顺序反转（LEFT_B 在 LEFT_A 之前）
+        rt.state_mut().reverse_left = true;
+        rt.force_rebuild = true;
+        let _ = rt.frame(0.032);
+        let left_a_3 = rt.widget_rect(LEFT_A).expect("LEFT_A rect frame 3");
+        let left_b_3 = rt.widget_rect(LEFT_B).expect("LEFT_B rect frame 3");
+        assert!(
+            left_b_3.origin.x < left_a_3.origin.x,
+            "兄弟声明序反转后坐标应同步反转：left_b={:?} left_a={:?}",
+            left_b_3,
+            left_a_3
+        );
     }
 }
