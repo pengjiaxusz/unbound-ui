@@ -301,6 +301,8 @@ pub struct Pipelines {
     active_blur_pool: Option<usize>,
     pub blur_down: vk::Pipeline,
     pub blur_up: vk::Pipeline,
+    pub backdrop_blur_down: vk::Pipeline,
+    pub backdrop_blur_up: vk::Pipeline,
     /// 全屏背景虚化合成图形管线。
     pub backdrop: vk::Pipeline,
     /// 视频 YUV/HDR 转 RGBA8 计算着色器的描述符集布局（3 个采样平面 + 1 个输出存储图像）。
@@ -522,6 +524,8 @@ impl Pipelines {
         };
         let blur_down = make_compute(shader::blur_down())?;
         let blur_up = make_compute(shader::blur_up())?;
+        let backdrop_blur_down = make_compute(shader::backdrop_blur_down())?;
+        let backdrop_blur_up = make_compute(shader::backdrop_blur_up())?;
 
         // 视频 YUV/HDR 至 RGBA8 计算转换管线（3 个只读采样平面 + 1 个只写存储图像）。
         let video_bindings = [
@@ -718,6 +722,8 @@ impl Pipelines {
             active_blur_pool: None,
             blur_down,
             blur_up,
+            backdrop_blur_down,
+            backdrop_blur_up,
             backdrop,
             video_set_layout,
             video_layout,
@@ -1106,6 +1112,8 @@ impl Pipelines {
         }
         device.destroy_pipeline(self.blur_down, None);
         device.destroy_pipeline(self.blur_up, None);
+        device.destroy_pipeline(self.backdrop_blur_down, None);
+        device.destroy_pipeline(self.backdrop_blur_up, None);
         device.destroy_pipeline(self.backdrop, None);
         device.destroy_pipeline(self.video_convert, None);
         device.destroy_pipeline_layout(self.video_layout, None);

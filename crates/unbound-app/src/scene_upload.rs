@@ -168,7 +168,7 @@ mod tests {
         assert_eq!(req.radius, 36.0);
         assert_eq!(req.corner_radii, [12.0, 12.0, 12.0, 12.0]);
         assert_eq!(req.split_z, 1100);
-        assert!(req.luminosity_opacity > 0.8);
+        assert!(req.luminosity_opacity >= 0.7 && req.luminosity_opacity <= 0.85);
         assert!(req.noise_opacity > 0.0);
     }
 

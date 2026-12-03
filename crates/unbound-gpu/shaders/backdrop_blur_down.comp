@@ -1,0 +1,43 @@
+#version 460
+
+// ---------------------------------------------------------------------------
+// 应用内亚克力（In-App Acrylic）高精度 Dual-Kawase 降采样（ADR-0069）。
+//
+// 采用标准 5-tap Dual-Kawase 降采样核并写入 `rgba16f` 线性浮点存储图像，
+// 避免深色背景在 8-bit 线性空间量化塌陷。`pc.radius` 为当前层级受控的
+// 无混叠纹素偏移倍率（典型范围 `0.5..=1.75`），不再直接乘入大物理半径。
+// ---------------------------------------------------------------------------
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_source;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D u_dest;
+
+layout(push_constant) uniform BlurPush {
+    // UV 空间中的源区域：(x, y, width, height)。
+    vec4 uv_rect;
+    // 目标像素尺寸。
+    vec2 dst_size;
+    // 当前层级无混叠偏移倍率（源纹素单位）。
+    float radius;
+    // 当前金字塔层级编号（从 0 开始）。
+    uint iteration;
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(pc.dst_size.x) || p.y >= int(pc.dst_size.y)) {
+        return;
+    }
+    vec2 uv = (vec2(p) + 0.5) / pc.dst_size;
+    vec2 suv = pc.uv_rect.xy + uv * pc.uv_rect.zw;
+    // 降采样源尺寸约为目标尺寸的 2 倍，故 1 源纹素对应 0.5 目标纹素。
+    vec2 halfpixel = (pc.uv_rect.zw / pc.dst_size) * 0.5 * max(pc.radius, 0.5);
+
+    vec4 sum = texture(u_source, suv) * 4.0;
+    sum += texture(u_source, suv - halfpixel);
+    sum += texture(u_source, suv + halfpixel);
+    sum += texture(u_source, suv + vec2(halfpixel.x, -halfpixel.y));
+    sum += texture(u_source, suv - vec2(halfpixel.x, -halfpixel.y));
+    imageStore(u_dest, p, sum * 0.125);
+}

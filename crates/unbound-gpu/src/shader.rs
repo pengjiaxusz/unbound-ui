@@ -61,6 +61,8 @@ embedded!(mtsdf, "mtsdf.comp", "mtsdf.comp");
 embedded!(mtsdf_pack, "mtsdf_pack.comp", "mtsdf_pack.comp");
 embedded!(blur_down, "blur_down.comp", "blur_down.comp");
 embedded!(blur_up, "blur_up.comp", "blur_up.comp");
+embedded!(backdrop_blur_down, "backdrop_blur_down.comp", "backdrop_blur_down.comp");
+embedded!(backdrop_blur_up, "backdrop_blur_up.comp", "backdrop_blur_up.comp");
 embedded!(backdrop_vert, "backdrop.vert", "backdrop.vert");
 embedded!(backdrop_frag, "backdrop.frag", "backdrop.frag");
 
@@ -78,7 +80,7 @@ pub fn video_convert() -> ShaderModule {
 
 /// 所有着色器模块列表，用于校验与诊断。
 #[must_use]
-pub fn all() -> [ShaderModule; 17] {
+pub fn all() -> [ShaderModule; 19] {
     [
         uber_vert(),
         uber_frag(),
@@ -94,6 +96,8 @@ pub fn all() -> [ShaderModule; 17] {
         mtsdf_pack(),
         blur_down(),
         blur_up(),
+        backdrop_blur_down(),
+        backdrop_blur_up(),
         backdrop_vert(),
         backdrop_frag(),
         VIDEO_CONVERT_COMP,

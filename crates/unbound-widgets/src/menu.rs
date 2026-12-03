@@ -54,7 +54,7 @@ pub const MENU_RADIUS: f32 = 8.0;
 /// 菜单浮层外描边厚度。对齐 WinUI `SurfaceStrokeColorFlyout`（1px 微描边）。
 pub const MENU_BORDER_WIDTH: f32 = 1.0;
 /// Win11 菜单亚克力毛玻璃模糊半径（逻辑像素，对齐 Fluent `AcrylicInAppFillColorDefault`）。
-pub const MENU_BACKDROP_BLUR: f32 = 30.0;
+pub const MENU_BACKDROP_BLUR: f32 = crate::overlay::AcrylicPreset::Transient.default_blur();
 /// Win11 菜单亚克力顶层釉面不透明度（真实明度/色调/噪点已由 GPU `backdrop.frag` 合成）。
 pub const MENU_ACRYLIC_SURFACE_OPACITY: f32 = crate::overlay::ACRYLIC_SURFACE_GLAZE_OPACITY;
 /// 下拉框选中项左侧强调条的宽度。
