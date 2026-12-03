@@ -31,8 +31,10 @@ use unbound_widgets::{
     ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState, ControlState,
     DragFeedbackHudSpec, DragHudTokens, FusedTitleBarLayout, NestedFrameMetrics, SplitPane,
     TextCtx, TitleBarDesc, UiWidget, WidgetOutput, WindowCaptionButtons,
-    WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget, WorkspaceTabColorGroupTag,
-    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
+    vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node, VerticalTabStripLayout,
+    VerticalTabStripWidget, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
+    WorkspaceTabColorGroupTag, WorkspaceTabStripLayout, WorkspaceTabStripWidget,
+    WorkspaceTabVisualItem, WorkspaceZLayer, VERTICAL_STRIP_COLLAPSED_WIDTH,
     DRAG_HUD_CURSOR_OFFSET, MULTI_SPLIT_GUTTER_SIZE, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
     TITLE_BAR_HEIGHT, WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
 };
@@ -43,7 +45,8 @@ use unbound_workspace::{
     DragSource, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, LayoutRect, LevelStep,
     NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId,
     SnapshotLayoutMetrics, SplitNode, SplitOrientation, TabGroupNode, TabSlot, TabSlotKind,
-    WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceLifecycleEvent,
+    WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceCommand,
+    WorkspaceLifecycleEvent,
 };
 
 use crate::workspace_delegate::{
@@ -472,6 +475,14 @@ pub struct WorkspaceWindowShell {
     rendered_depth_tokens: FxHashMap<WorkspaceNodeId, NestedFrameMetrics>,
     /// 受控 `SplitPane` 松手提交队列（线程安全轻量槽，在 `handle_event` / `render` 同步提交事务）。
     pending_split_commits: Arc<Mutex<Vec<PendingSplitCommit>>>,
+    /// 垂直标签栏折叠态鼠标悬停临时展开浮层激活标志。
+    vertical_hover_flyout: bool,
+    /// 垂直标签栏右边缘调宽拖拽状态 `(start_x, start_width_dp)`。
+    vertical_resize_drag: Option<(f32, f32)>,
+    /// 垂直标签栏内拖拽重排/吸回时显示的水平 `2px` 插入线 Y 坐标。
+    vertical_insert_indicator_y: Option<f32>,
+    /// 本帧已渲染的垂直标签栏布局快照。
+    last_vertical_strip_layout: Option<VerticalTabStripLayout>,
 }
 
 impl WorkspaceWindowShell {
@@ -512,6 +523,10 @@ impl WorkspaceWindowShell {
             rendered_top_insets: FxHashMap::default(),
             rendered_depth_tokens: FxHashMap::default(),
             pending_split_commits: Arc::new(Mutex::new(Vec::new())),
+            vertical_hover_flyout: false,
+            vertical_resize_drag: None,
+            vertical_insert_indicator_y: None,
+            last_vertical_strip_layout: None,
         }
     }
 
@@ -1087,6 +1102,7 @@ impl WorkspaceWindowShell {
                 right_controls_reserve_dp,
                 tab_min_width_dp: self.config.min_tab_width,
                 tab_max_width_dp: self.config.max_tab_width,
+                vertical_strip_width_dp: self.workspace.policy().effective_vertical_strip_width_dp(),
             },
         )
     }
@@ -1137,6 +1153,51 @@ impl WorkspaceWindowShell {
     #[must_use]
     pub fn last_fused_layout(&self) -> Option<&FusedTitleBarLayout> {
         self.last_fused_layout.as_ref()
+    }
+
+    /// 获取最近一帧窗口级垂直标签栏布局快照。
+    #[must_use]
+    pub fn last_vertical_strip_layout(&self) -> Option<&VerticalTabStripLayout> {
+        self.last_vertical_strip_layout.as_ref()
+    }
+
+    /// 当前是否处于折叠垂直栏悬停浮层展开态。
+    #[must_use]
+    pub const fn is_vertical_hover_flyout_open(&self) -> bool {
+        self.vertical_hover_flyout
+    }
+
+    /// 一键切换垂直/水平标签栏布局。
+    pub fn toggle_vertical_tabs(&mut self) -> bool {
+        self.vertical_hover_flyout = false;
+        self.vertical_resize_drag = None;
+        self.workspace.toggle_vertical_tabs()
+    }
+
+    /// 切换垂直标签栏固定展开/折叠窄条状态。
+    pub fn toggle_vertical_strip_pinned(&mut self) -> bool {
+        self.vertical_hover_flyout = false;
+        self.workspace.toggle_vertical_strip_pinned()
+    }
+
+    /// 分发并执行标准 [`WorkspaceCommand`]（当前优先覆盖垂直标签栏与固定态切换）。
+    pub fn execute_command<D: WorkspaceDelegate>(
+        &mut self,
+        command: &WorkspaceCommand,
+        delegate: &mut D,
+    ) -> bool {
+        match command {
+            WorkspaceCommand::ToggleVerticalTabs => {
+                self.toggle_vertical_tabs();
+                true
+            }
+            WorkspaceCommand::ToggleVerticalStripPinned => {
+                self.toggle_vertical_strip_pinned();
+                true
+            }
+            WorkspaceCommand::RestoreLastClosed => self.reopen_last_closed(delegate),
+            _ => false,
+        }
     }
 
     /// 查询上一帧级联传递给指定标签组的 `top_inset`（dp）。
@@ -1278,6 +1339,42 @@ impl WorkspaceWindowShell {
                 self.last_pointer_pos = Some(*pos);
                 self.hovered_close_slot = hovered.and_then(|node| self.resolve_close_node(node));
 
+                if let Some((start_x, start_w)) = self.vertical_resize_drag {
+                    let delta_x = pos.x - start_x;
+                    self.workspace
+                        .set_vertical_strip_width_dp(start_w + delta_x);
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+                if self.workspace.policy().vertical_tabs
+                    && !self.workspace.policy().vertical_strip_pinned
+                {
+                    let collapsed_w = VERTICAL_STRIP_COLLAPSED_WIDTH;
+                    let flyout_w = self.workspace.policy().clamped_vertical_strip_width_dp();
+                    let top_y = if self.is_shell_fused() {
+                        0.0
+                    } else {
+                        self.config.split_title_bar_height
+                    };
+                    let hit_w = if self.vertical_hover_flyout {
+                        flyout_w
+                    } else {
+                        collapsed_w
+                    };
+                    let in_zone = pos.x >= 0.0
+                        && pos.x <= hit_w
+                        && pos.y >= top_y
+                        && pos.y <= self.last_viewport.height();
+                    if in_zone != self.vertical_hover_flyout {
+                        self.vertical_hover_flyout = in_zone;
+                        outcome.dirty |= DirtyFlags::PAINT;
+                    }
+                } else if self.vertical_hover_flyout {
+                    self.vertical_hover_flyout = false;
+                    outcome.dirty |= DirtyFlags::PAINT;
+                }
+
                 if self.handle_multi_split_gutter_move(*pos) {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -1369,6 +1466,21 @@ impl WorkspaceWindowShell {
                     }
                 }
 
+                // 命中垂直标签栏右边缘调宽手柄（160..=360dp）。
+                if self.workspace.policy().vertical_tabs
+                    && self.workspace.policy().vertical_strip_pinned
+                {
+                    let v_group_key = self.group_node_key(self.workspace.focused_group_id());
+                    if hit_node == vertical_tab_resize_edge_node(v_group_key) {
+                        self.vertical_resize_drag = Some((
+                            pos.x,
+                            self.workspace.policy().clamped_vertical_strip_width_dp(),
+                        ));
+                        outcome.handled = true;
+                        return outcome;
+                    }
+                }
+
                 // 命中 `×` 关闭钮：明确禁止 Tab 起拖，等待 Click 触发关闭。
                 if let Some((group_id, slot_id)) = self.resolve_close_node(hit_node) {
                     self.hovered_close_slot = Some((group_id, slot_id));
@@ -1395,7 +1507,11 @@ impl WorkspaceWindowShell {
                 button: PointerButton::Left,
                 ..
             } => {
-                if self.finish_multi_split_gutter_drag() || self.commit_shell_tab_drag(delegate) {
+                let resize_done = self.vertical_resize_drag.take().is_some();
+                if resize_done
+                    || self.finish_multi_split_gutter_drag()
+                    || self.commit_shell_tab_drag(delegate)
+                {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
@@ -1415,6 +1531,17 @@ impl WorkspaceWindowShell {
                 // L3/L5 激活时忽略底层标签栏点击。
                 if self.is_underlying_interaction_blocked() {
                     return outcome;
+                }
+
+                // 点击垂直标签栏固定/折叠切换钮。
+                if self.workspace.policy().vertical_tabs {
+                    let v_group_key = self.group_node_key(self.workspace.focused_group_id());
+                    if *node == vertical_tab_pin_toggle_node(v_group_key) {
+                        self.toggle_vertical_strip_pinned();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
                 }
 
                 // 点击右侧溢出下拉清单触发钮：展开/收起清单。
@@ -1719,6 +1846,7 @@ impl WorkspaceWindowShell {
         self.rendered_top_insets.clear();
         self.rendered_depth_tokens.clear();
         self.last_fused_layout = None;
+        self.last_vertical_strip_layout = None;
 
         // 同步强制展开不变量（分屏 / 拖拽停靠期）。
         if self.is_split()
@@ -1802,7 +1930,240 @@ impl WorkspaceWindowShell {
             self.workspace.zoomed_group_id()
         };
 
+        let vertical_tabs = self.workspace.policy().vertical_tabs;
+        let v_strip_w = if vertical_tabs {
+            self.workspace.policy().effective_vertical_strip_width_dp()
+        } else {
+            0.0
+        };
+        let v_pinned = self.workspace.policy().vertical_strip_pinned;
+        let v_focused_group_id = self.workspace.focused_group_id();
+
         ui.container(shell_root_key, shell_desc, |root_ui| {
+            if vertical_tabs {
+                if fused {
+                    // 单窗格垂直栏融合态：左侧全高垂直栏（左上角预留菜单/工作空间槽位），右侧顶部为拖动区 + 窗口控制钮。
+                    let mut split_row_desc = RawNodeDesc::container()
+                        .row()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::percent(100.0))
+                        .flags(NodeFlags::CLIP);
+                    split_row_desc.min_width = Dim::px(0.0);
+                    split_row_desc.min_height = Dim::px(0.0);
+
+                    root_ui.container(mix_key(shell_root_key, 0x5652_4F57), split_row_desc, |row_ui| {
+                        if let Some(v_group) = root_tree.find_group(v_focused_group_id) {
+                            let group_key = self.group_node_key(v_group.id);
+                            let strip_key = self.tab_strip_node_key(v_group.id);
+                            let items = self.build_tab_items(v_group, delegate);
+                            let scroll_y = self.tab_scroll_offset(v_group.id);
+                            let v_rect = Rect::new(0.0, 0.0, v_strip_w, viewport.height().max(1.0));
+                            self.strip_rects.insert(v_group.id, v_rect);
+                            self.last_vertical_strip_layout = Some(VerticalTabStripLayout::compute(
+                                v_rect,
+                                &items,
+                                scroll_y,
+                                self.config.allow_add_tab,
+                                !v_pinned,
+                                true,
+                                true,
+                            ));
+                            let mut v_widget = VerticalTabStripWidget::new(group_key, items);
+                            v_widget.scroll_y = scroll_y;
+                            v_widget.collapsed = !v_pinned;
+                            v_widget.is_pinned = v_pinned;
+                            v_widget.hover_flyout_open = !v_pinned && self.vertical_hover_flyout;
+                            v_widget.flyout_width = self.workspace.policy().clamped_vertical_strip_width_dp();
+                            v_widget.allow_add = self.config.allow_add_tab;
+                            v_widget.show_top_slot = true;
+                            v_widget.show_pin_toggle = true;
+                            v_widget.insert_indicator_y = self.vertical_insert_indicator_y;
+                            v_widget.interaction_blocked = blocked;
+                            let mut v_desc = RawNodeDesc::container()
+                                .width(Dim::px(v_strip_w))
+                                .height(Dim::percent(100.0))
+                                .flags(NodeFlags::CLIP);
+                            v_desc.flex_shrink = 0.0;
+                            v_desc.min_width = Dim::px(0.0);
+                            v_desc.min_height = Dim::px(0.0);
+                            row_ui.add_with_layout(strip_key, v_desc, v_widget);
+                        }
+
+                        let mut right_col_desc = RawNodeDesc::container()
+                            .column()
+                            .flex_grow(1.0)
+                            .height(Dim::percent(100.0))
+                            .flags(NodeFlags::CLIP);
+                        right_col_desc.min_width = Dim::px(0.0);
+                        right_col_desc.min_height = Dim::px(0.0);
+                        row_ui.container(mix_key(shell_root_key, 0x5652_434F), right_col_desc, |right_ui| {
+                            let right_w = (viewport.width() - v_strip_w).max(1.0);
+                            right_ui.register_title_bar_binding(
+                                TITLE_BAR_DRAG_ID,
+                                caption.minimize_id,
+                                caption.maximize_id,
+                                caption.close_id,
+                                false,
+                            );
+                            let mut bar_desc = RawNodeDesc::container()
+                                .row()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(effective_bar_h))
+                                .flags(NodeFlags::CLIP);
+                            bar_desc.flex_shrink = 0.0;
+                            bar_desc.min_width = Dim::px(0.0);
+                            bar_desc.min_height = Dim::px(0.0);
+                            right_ui.container(TITLE_BAR_DRAG_ID, bar_desc, |bar| {
+                                if effective_bar_h > 1.0 {
+                                    let caption_w = caption.total_width();
+                                    let caption_desc = RawNodeDesc::container().row().absolute().bounds(
+                                        (right_w - caption_w).max(0.0),
+                                        0.0,
+                                        caption_w,
+                                        effective_bar_h,
+                                    );
+                                    let caption_aligned = caption.height(effective_bar_h.max(24.0));
+                                    bar.container(
+                                        mix_key(TITLE_BAR_DRAG_ID, 0x4341_5054),
+                                        caption_desc,
+                                        |cap| {
+                                            cap.window_caption_buttons(
+                                                mix_key(TITLE_BAR_DRAG_ID, 0x4342_544E),
+                                                caption_aligned,
+                                            );
+                                        },
+                                    );
+                                }
+                            });
+
+                            let mut body_desc = RawNodeDesc::container()
+                                .column()
+                                .width(Dim::percent(100.0))
+                                .flex_grow(1.0)
+                                .flags(NodeFlags::CLIP);
+                            body_desc.min_width = Dim::px(0.0);
+                            body_desc.min_height = Dim::px(0.0);
+                            let body_rect = Rect::new(
+                                v_strip_w,
+                                effective_bar_h,
+                                right_w,
+                                (viewport.height() - effective_bar_h).max(1.0),
+                            );
+                            right_ui.container(mix_key(shell_root_key, 0x424F_4459), body_desc, |body_ui| {
+                                self.render_layout_node(
+                                    body_ui,
+                                    &root_tree,
+                                    body_rect,
+                                    0,
+                                    effective_bar_h,
+                                    true,
+                                    blocked,
+                                    delegate,
+                                );
+                            });
+                        });
+                    });
+                } else {
+                    // 多窗格 N 路分屏垂直栏态：顶部标准标题栏，下方左侧垂直栏展示聚焦/主窗格，其余窗格保持紧凑水平条。
+                    let active_cid = self.active_focused_content_id();
+                    let title = delegate.window_title(active_cid);
+                    let mut tb_desc = TitleBarDesc::new(title);
+                    tb_desc.height = self.config.split_title_bar_height;
+                    tb_desc.show_minimize = caption.show_minimize;
+                    tb_desc.show_maximize = caption.show_maximize;
+                    tb_desc.show_close = caption.show_close;
+                    tb_desc.minimize_id = caption.minimize_id;
+                    tb_desc.maximize_id = caption.maximize_id;
+                    tb_desc.close_id = caption.close_id;
+                    root_ui.title_bar_with(tb_desc);
+
+                    let mut split_row_desc = RawNodeDesc::container()
+                        .row()
+                        .width(Dim::percent(100.0))
+                        .flex_grow(1.0)
+                        .flags(NodeFlags::CLIP);
+                    split_row_desc.min_width = Dim::px(0.0);
+                    split_row_desc.min_height = Dim::px(0.0);
+                    let content_h = (viewport.height() - effective_bar_h).max(1.0);
+                    let right_w = (viewport.width() - v_strip_w).max(1.0);
+
+                    root_ui.container(mix_key(shell_root_key, 0x5652_4F57), split_row_desc, |row_ui| {
+                        if let Some(v_group) = root_tree.find_group(v_focused_group_id) {
+                            let group_key = self.group_node_key(v_group.id);
+                            let strip_key = self.tab_strip_node_key(v_group.id);
+                            let items = self.build_tab_items(v_group, delegate);
+                            let scroll_y = self.tab_scroll_offset(v_group.id);
+                            let v_rect = Rect::new(0.0, effective_bar_h, v_strip_w, content_h);
+                            self.strip_rects.insert(v_group.id, v_rect);
+                            self.last_vertical_strip_layout = Some(VerticalTabStripLayout::compute(
+                                v_rect,
+                                &items,
+                                scroll_y,
+                                self.config.allow_add_tab,
+                                !v_pinned,
+                                false,
+                                true,
+                            ));
+                            let mut v_widget = VerticalTabStripWidget::new(group_key, items);
+                            v_widget.scroll_y = scroll_y;
+                            v_widget.collapsed = !v_pinned;
+                            v_widget.is_pinned = v_pinned;
+                            v_widget.hover_flyout_open = !v_pinned && self.vertical_hover_flyout;
+                            v_widget.flyout_width = self.workspace.policy().clamped_vertical_strip_width_dp();
+                            v_widget.allow_add = self.config.allow_add_tab;
+                            v_widget.show_top_slot = false;
+                            v_widget.show_pin_toggle = true;
+                            v_widget.insert_indicator_y = self.vertical_insert_indicator_y;
+                            v_widget.interaction_blocked = blocked;
+                            let mut v_desc = RawNodeDesc::container()
+                                .width(Dim::px(v_strip_w))
+                                .height(Dim::percent(100.0))
+                                .flags(NodeFlags::CLIP);
+                            v_desc.flex_shrink = 0.0;
+                            v_desc.min_width = Dim::px(0.0);
+                            v_desc.min_height = Dim::px(0.0);
+                            row_ui.add_with_layout(strip_key, v_desc, v_widget);
+                        }
+
+                        let mut body_desc = RawNodeDesc::container()
+                            .column()
+                            .flex_grow(1.0)
+                            .height(Dim::percent(100.0))
+                            .flags(NodeFlags::CLIP);
+                        body_desc.min_width = Dim::px(0.0);
+                        body_desc.min_height = Dim::px(0.0);
+                        let body_rect = Rect::new(v_strip_w, effective_bar_h, right_w, content_h);
+                        row_ui.container(mix_key(shell_root_key, 0x424F_4459), body_desc, |body_ui| {
+                            if let Some(zoom_id) = zoomed_group {
+                                if let Some(group) = root_tree.find_group(zoom_id) {
+                                    let depth = root_tree.group_nesting_depth(zoom_id).unwrap_or(0);
+                                    self.render_tab_group(
+                                        body_ui,
+                                        group,
+                                        body_rect,
+                                        depth,
+                                        effective_bar_h,
+                                        depth == 0 && group.id == v_focused_group_id,
+                                        blocked,
+                                        delegate,
+                                    );
+                                    return;
+                                }
+                            }
+                            self.render_layout_node(
+                                body_ui,
+                                &root_tree,
+                                body_rect,
+                                0,
+                                effective_bar_h,
+                                false,
+                                blocked,
+                                delegate,
+                            );
+                        });
+                    });
+                }
+            } else {
             // ----------------------------------------------------------------
             // L1 + L4：顶栏（单窗格壳层融合 或 分屏标准标题栏）
             // ----------------------------------------------------------------
@@ -1952,6 +2313,8 @@ impl WorkspaceWindowShell {
                     delegate,
                 );
             });
+
+            }
 
             // ----------------------------------------------------------------
             // L2：DockingOverlay 实时预览落点高亮边框（淡强调色 / Alt 嵌套紫色）
@@ -2381,7 +2744,11 @@ impl WorkspaceWindowShell {
     ) {
         let group_key = self.group_node_key(group.id);
         let is_focused = self.workspace.focused_group_id() == group.id;
-        let own_header_h = if fused_in_title_bar {
+        let hosted_in_vertical_strip = self.workspace.policy().vertical_tabs
+            && depth == 0
+            && self.workspace.focused_group_id() == group.id;
+        let omit_horizontal_strip = fused_in_title_bar || hosted_in_vertical_strip;
+        let own_header_h = if omit_horizontal_strip {
             0.0
         } else {
             self.config.embedded_tab_bar_height
@@ -2413,7 +2780,7 @@ impl WorkspaceWindowShell {
             );
 
             // 非融合态：发射窗格内嵌标签栏（支持 100..=240dp 钳制、横向滚动与右侧溢出清单）。
-            if !fused_in_title_bar {
+            if !omit_horizontal_strip {
                 let items = self.build_tab_items(group, delegate);
                 let scroll_x = self.tab_scroll_offset(group.id);
                 let strip_rect = Rect::new(

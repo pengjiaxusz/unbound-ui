@@ -1297,3 +1297,28 @@ fn color_group_validate_catches_non_contiguous_and_palette_adapts_theme() {
     assert_eq!(custom.rgba(false), [10, 20, 30, 255]);
     assert_eq!(custom.rgba(true), [10, 20, 30, 255]);
 }
+
+#[test]
+fn vertical_tab_policy_defaults_clamping_and_command_roundtrip() {
+    let mut policy = WorkspacePolicy::default();
+    assert!(!policy.vertical_tabs);
+    assert!(policy.vertical_strip_pinned);
+    assert!((policy.vertical_strip_width_dp - 240.0).abs() < 1e-6);
+    assert!((policy.effective_vertical_strip_width_dp() - 0.0).abs() < 1e-6);
+
+    policy.vertical_tabs = true;
+    assert!((policy.effective_vertical_strip_width_dp() - 240.0).abs() < 1e-6);
+
+    policy.set_vertical_strip_width_dp(80.0);
+    assert!((policy.clamped_vertical_strip_width_dp() - 160.0).abs() < 1e-6);
+    policy.set_vertical_strip_width_dp(500.0);
+    assert!((policy.clamped_vertical_strip_width_dp() - 360.0).abs() < 1e-6);
+
+    policy.vertical_strip_pinned = false;
+    assert!((policy.effective_vertical_strip_width_dp() - 48.0).abs() < 1e-6);
+
+    let cmd = WorkspaceCommand::ToggleVerticalTabs;
+    let encoded = serde_json::to_string(&cmd).expect("serialize ToggleVerticalTabs");
+    let decoded: WorkspaceCommand = serde_json::from_str(&encoded).expect("deserialize");
+    assert_eq!(decoded, WorkspaceCommand::ToggleVerticalTabs);
+}

@@ -48,6 +48,7 @@ fn main() {
         "tiling",
         "tree_search_filter",
         "title_bar",
+        "vertical_tab_strip",
         "workspace_chrome",
     ];
 

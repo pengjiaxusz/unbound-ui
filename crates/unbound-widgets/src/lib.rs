@@ -36,6 +36,7 @@ pub mod surface_fill;
 pub mod tiling;
 pub mod title_bar;
 pub mod tree_search_filter;
+pub mod vertical_tab_strip;
 pub mod workspace_chrome;
 
 pub use slot_fixture::{
@@ -138,6 +139,16 @@ pub use title_bar::{
     WindowCaptionKind, TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID,
     TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MINIMIZE_ID,
     TITLE_BAR_MIN_DRAG_WIDTH,
+};
+pub use vertical_tab_strip::{
+    vertical_tab_flyout_overlay_node, vertical_tab_pin_toggle_node,
+    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node,
+    vertical_tab_workspace_menu_node, VerticalTabStripLayout, VerticalTabStripWidget,
+    VERTICAL_COLOR_GROUP_BAR_WIDTH, VERTICAL_COLOR_GROUP_HEADER_HEIGHT,
+    VERTICAL_PINNED_TILE_COMPACT_SIZE, VERTICAL_PINNED_TILE_GAP, VERTICAL_PINNED_TILE_SIZE,
+    VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_FLYOUT_BLUR,
+    VERTICAL_STRIP_HEADER_HEIGHT, VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH,
+    VERTICAL_STRIP_RESIZE_HANDLE_WIDTH, VERTICAL_TAB_ROW_GAP, VERTICAL_TAB_ROW_HEIGHT,
 };
 pub use workspace_chrome::{
     compute_fused_title_bar_layout, format_unnamed_nested_title,
