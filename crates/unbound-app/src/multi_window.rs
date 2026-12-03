@@ -2524,6 +2524,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
     }
 
     /// 执行单帧跨窗拖拽坐标映射与候选路由，并允许显式排除指定窗口（例如拆出中的临时活窗或源窗口）。
+    #[allow(clippy::too_many_arguments)]
     pub fn route_cross_window_drag_excluding(
         &self,
         source_id: WindowId,
