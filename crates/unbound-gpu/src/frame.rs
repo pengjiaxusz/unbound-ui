@@ -113,6 +113,9 @@ impl Camera {
 /// 再使用 Dual-Kawase 滤镜模糊该矩形后方区域并按 `corner_radii` 圆角遮罩合成回目标，
 /// 最后绘制 `z >= split_z` 的浮层自身半透明表面与内容。
 #[derive(Copy, Clone, Debug, PartialEq)]
+/// 单帧多段后景切分的安全上限（超出时将更高 `split_z` 请求合并到末段）。
+pub const MAX_BACKDROP_TIERS: usize = 4;
+
 pub struct BackdropRequest {
     /// 物理像素坐标 `(x, y, width, height)`。
     pub rect: [f32; 4],
@@ -125,6 +128,14 @@ pub struct BackdropRequest {
     /// 底层场景与浮层的 Z 切分阈值：非零时渲染器先画 `z < split_z`，
     /// 再执行毛玻璃模糊与合成，最后以 `LOAD` 模式叠加 `z >= split_z` 的浮层图元。
     pub split_z: u16,
+    /// 亚克力色调叠层（归一化 sRGB `rgb` 与 `tint_opacity`）；全零时仅输出纯模糊。
+    pub tint_color: [f32; 4],
+    /// 明度混合强度 `[0.0, 1.0]`（Fluent 2 / WinUI 3 Luminosity Blend）。
+    pub luminosity_opacity: f32,
+    /// 屏幕空间程序化微噪点强度（典型值 `0.015..=0.025`）。
+    pub noise_opacity: f32,
+    /// 背景色彩饱和度增强系数（`<= 0.0` 视为 `1.0` 不变）。
+    pub saturation: f32,
 }
 
 impl Default for BackdropRequest {
@@ -135,14 +146,41 @@ impl Default for BackdropRequest {
             corner_radii: [0.0; 4],
             layer_key_prefix: (PassLayer::Overlay as u64) << 56,
             split_z: 0,
+            tint_color: [0.0; 4],
+            luminosity_opacity: 0.0,
+            noise_opacity: 0.0,
+            saturation: 0.0,
         }
     }
 }
 
+/// 收集本帧所有正 `split_z` 并去重升序排列，最多返回 [`MAX_BACKDROP_TIERS`] 个分段。
+#[must_use]
+pub(crate) fn backdrop_overlay_split_tiers(
+    backdrops: &[BackdropRequest],
+) -> ([u16; MAX_BACKDROP_TIERS], usize) {
+    let mut tiers = [0u16; MAX_BACKDROP_TIERS];
+    let mut count = 0usize;
+    let mut all_pos: Vec<u16> = backdrops
+        .iter()
+        .map(|b| b.split_z)
+        .filter(|&z| z > 0)
+        .collect();
+    all_pos.sort_unstable();
+    all_pos.dedup();
+    for z in all_pos.into_iter().take(MAX_BACKDROP_TIERS) {
+        tiers[count] = z;
+        count += 1;
+    }
+    (tiers, count)
+}
+
 /// 计算本帧毛玻璃背板请求的浮层 Z 切分阈值（取全部正 `split_z` 的最小值）。
 #[must_use]
+#[allow(dead_code)]
 pub(crate) fn backdrop_overlay_split_z(backdrops: &[BackdropRequest]) -> Option<u16> {
-    backdrops.iter().map(|b| b.split_z).filter(|&z| z > 0).min()
+    let (tiers, count) = backdrop_overlay_split_tiers(backdrops);
+    (count > 0).then_some(tiers[0])
 }
 
 /// 向上对齐至 `align` 的整数倍（用于满足存储缓冲与非一致显存刷写对齐要求）。
@@ -2515,8 +2553,50 @@ impl Renderer {
         if ui_count > 0 || !color_cleared {
             let clear_first = !color_cleared;
             let emit_marks = !color_cleared;
-            if let Some(split_z) = backdrop_overlay_split_z(scene.backdrops) {
-                // ---- 6a. 底层场景 Pass（z < split_z）-----------------------------
+            let (tiers, tier_count) = backdrop_overlay_split_tiers(scene.backdrops);
+            if tier_count > 0 {
+                // 多段后景切分（ADR-0067）：按去重升序 `split_z` 逐段绘制下层并执行亚克力合成，
+                // 单层浮层帧仅 1 段，与原两趟绘制 Pass 数完全一致。
+                let mut prev_z = 0u32;
+                for (idx, &tier_z) in tiers[..tier_count].iter().enumerate() {
+                    let is_first = idx == 0;
+                    let is_last_tier = idx + 1 == tier_count;
+                    self.record_cull_sort_indirect(
+                        cmd,
+                        scene,
+                        scene.camera,
+                        scene.key_prefix,
+                        ui_start,
+                        ui_count,
+                        frame_slot,
+                        prev_z,
+                        u32::from(tier_z),
+                        emit_marks && is_first,
+                    )?;
+                    self.begin_rendering(cmd, frame_slot, clear_first && is_first);
+                    self.record_graphics(
+                        cmd,
+                        scene,
+                        frame_slot,
+                        active_graphics,
+                        scene.camera,
+                        ui_start,
+                    );
+                    self.end_rendering(cmd);
+
+                    self.record_backdrop_for_tier(
+                        cmd,
+                        scene,
+                        active_graphics.backdrop,
+                        frame_slot,
+                        tier_z,
+                        is_last_tier,
+                    )?;
+                    self.record_pass_reuse_barrier(cmd);
+                    prev_z = u32::from(tier_z);
+                }
+
+                // 顶层浮层 Pass（z >= 末段 split_z，叠在最高层亚克力背板之上）
                 self.record_cull_sort_indirect(
                     cmd,
                     scene,
@@ -2525,35 +2605,7 @@ impl Renderer {
                     ui_start,
                     ui_count,
                     frame_slot,
-                    0,
-                    u32::from(split_z),
-                    emit_marks,
-                )?;
-                self.begin_rendering(cmd, frame_slot, clear_first);
-                self.record_graphics(
-                    cmd,
-                    scene,
-                    frame_slot,
-                    active_graphics,
-                    scene.camera,
-                    ui_start,
-                );
-                self.end_rendering(cmd);
-
-                // ---- 6b. 毛玻璃背景虚化（仅采样底层场景，再按圆角合成） -----------
-                self.record_backdrop(cmd, scene, active_graphics.backdrop, frame_slot)?;
-                self.record_pass_reuse_barrier(cmd);
-
-                // ---- 6c. 浮层 Overlay Pass（z >= split_z，叠在模糊背板之上） ------
-                self.record_cull_sort_indirect(
-                    cmd,
-                    scene,
-                    scene.camera,
-                    scene.key_prefix,
-                    ui_start,
-                    ui_count,
-                    frame_slot,
-                    u32::from(split_z),
+                    prev_z,
                     0,
                     false,
                 )?;
@@ -2567,6 +2619,18 @@ impl Renderer {
                     ui_start,
                 );
                 self.end_rendering(cmd);
+
+                // 兼容同帧混有 `split_z == 0` 的全场景后景请求。
+                if scene.backdrops.iter().any(|b| b.split_z == 0) {
+                    self.record_backdrop_for_tier(
+                        cmd,
+                        scene,
+                        active_graphics.backdrop,
+                        frame_slot,
+                        0,
+                        false,
+                    )?;
+                }
             } else {
                 // 无浮层切分请求：单 Pass 绘制全部 UI 图元，再按需执行全场景毛玻璃虚化。
                 self.record_cull_sort_indirect(
@@ -2775,6 +2839,65 @@ impl Renderer {
         Ok(())
     }
 
+    /// 仅为匹配指定 `tier_z` 分段的背板请求执行模糊与合成；
+    /// 当 `include_above_tier` 为 true 时，一并收纳超出 [`MAX_BACKDROP_TIERS`] 上限的更高 `split_z` 请求。
+    #[allow(clippy::too_many_arguments)]
+    fn record_backdrop_for_tier(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        scene: &SceneUpload<'_>,
+        backdrop_pipeline: vk::Pipeline,
+        frame_slot: usize,
+        tier_z: u16,
+        include_above_tier: bool,
+    ) -> Result<(), GpuError> {
+        if scene.backdrops.is_empty() {
+            return Ok(());
+        }
+        let (width, height, color_image, color_view) = if self.using_backdrop_scratch {
+            if let Some(scratch) = &self.backdrop_scratch {
+                (scratch.width, scratch.height, scratch.image, scratch.view)
+            } else {
+                return Ok(());
+            }
+        } else {
+            match self.external_color {
+                Some((image, view, w, h)) => (w, h, image, view),
+                None => (
+                    self.target.width,
+                    self.target.height,
+                    self.target.color,
+                    self.target.color_view,
+                ),
+            }
+        };
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        for request in scene.backdrops {
+            let matches = if tier_z == 0 {
+                request.split_z == 0
+            } else if include_above_tier {
+                request.split_z >= tier_z
+            } else {
+                request.split_z == tier_z
+            };
+            if matches {
+                self.record_one_backdrop(
+                    cmd,
+                    request,
+                    width,
+                    height,
+                    color_image,
+                    color_view,
+                    backdrop_pipeline,
+                    frame_slot,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn record_one_backdrop(
         &mut self,
@@ -2791,6 +2914,7 @@ impl Renderer {
 
         let radius = request.radius.max(1.0);
         let two_levels = radius > 8.0;
+        let three_levels = radius > 16.0;
 
         // 场景颜色附件转换为着色器只读采样源。
         let to_sample = [image_barrier(
@@ -2857,6 +2981,27 @@ impl Renderer {
             (vk::ImageView::null(), vk::Image::null(), false)
         };
 
+        let mut eighth_handle = None;
+        let (eighth_view, eighth_image, eighth_new) = if three_levels {
+            let eighth_desc = unbound_graph::TextureDesc::new(
+                (width / 8).max(1),
+                (height / 8).max(1),
+                TextureFormat::Rgba8,
+            );
+            let eighth = self.blur.pool.acquire(eighth_desc);
+            eighth_handle = Some(eighth);
+            let (view, image, new) = self.blur.ensure(
+                &self.gpu,
+                eighth.slot,
+                eighth_desc,
+                current_frame,
+                frames_in_flight,
+            )?;
+            (view, image, new)
+        } else {
+            (vk::ImageView::null(), vk::Image::null(), false)
+        };
+
         let full = self.blur.pool.acquire(full_desc);
         let (full_view, full_image, full_new) = self.blur.ensure(
             &self.gpu,
@@ -2872,6 +3017,9 @@ impl Renderer {
         if quarter_new {
             self.transition_blur_image(cmd, quarter_image);
         }
+        if eighth_new {
+            self.transition_blur_image(cmd, eighth_image);
+        }
         if full_new {
             self.transition_blur_image(cmd, full_image);
         }
@@ -2879,6 +3027,7 @@ impl Renderer {
         let scene_size = (width, height);
         let half_size = (half_desc.width, half_desc.height);
         let quarter_size = ((width / 4).max(1), (height / 4).max(1));
+        let eighth_size = ((width / 8).max(1), (height / 8).max(1));
 
         // 执行三轮 Dual-Kawase 链路：多轮叠加将高频棋盘格响应衰减至接近零。
         let mut source_view = color_view;
@@ -2915,6 +3064,38 @@ impl Renderer {
                     radius,
                     1,
                 )?;
+                if three_levels {
+                    let s_e0 = self.blur.set_cursor;
+                    self.blur.set_cursor += 1;
+                    self.blur_pass(
+                        cmd,
+                        frame_slot,
+                        s_e0,
+                        self.pipelines.blur_down,
+                        quarter_view,
+                        vk::ImageLayout::GENERAL,
+                        eighth_view,
+                        eighth_size,
+                        quarter_size,
+                        radius,
+                        2,
+                    )?;
+                    let s_e1 = self.blur.set_cursor;
+                    self.blur.set_cursor += 1;
+                    self.blur_pass(
+                        cmd,
+                        frame_slot,
+                        s_e1,
+                        self.pipelines.blur_up,
+                        eighth_view,
+                        vk::ImageLayout::GENERAL,
+                        quarter_view,
+                        quarter_size,
+                        eighth_size,
+                        radius,
+                        2,
+                    )?;
+                }
                 let s2 = self.blur.set_cursor;
                 self.blur.set_cursor += 1;
                 self.blur_pass(
@@ -2989,6 +3170,9 @@ impl Renderer {
         self.blur.pending_releases.push(half);
         if let Some(quarter) = quarter_handle {
             self.blur.pending_releases.push(quarter);
+        }
+        if let Some(eighth) = eighth_handle {
+            self.blur.pending_releases.push(eighth);
         }
         self.blur.pending_releases.push(full);
         Ok(())
@@ -3141,6 +3325,13 @@ impl Renderer {
         let push = BackdropCompositePush {
             rect: request.rect,
             radii: request.corner_radii,
+            tint_color: request.tint_color,
+            params: [
+                request.luminosity_opacity,
+                request.noise_opacity,
+                request.saturation,
+                0.0,
+            ],
         };
         let to_attachment = [image_barrier(
             color_image,
@@ -5907,6 +6098,7 @@ mod tests {
             corner_radii: [0.0; 4],
             layer_key_prefix: (PassLayer::Overlay as u64) << 56,
             split_z: 0,
+            ..Default::default()
         }];
         let blurred_scene = SceneUpload {
             backdrops: &backdrops,
@@ -6979,6 +7171,22 @@ mod tests {
             },
         ];
         assert_eq!(backdrop_overlay_split_z(&mixed), Some(1100));
+    }
+
+    #[test]
+    fn backdrop_overlay_split_tiers_deduplicates_sorts_and_caps_at_four() {
+        let reqs = [
+            BackdropRequest { split_z: 1200, ..Default::default() },
+            BackdropRequest { split_z: 0, ..Default::default() },
+            BackdropRequest { split_z: 900, ..Default::default() },
+            BackdropRequest { split_z: 1100, ..Default::default() },
+            BackdropRequest { split_z: 900, ..Default::default() },
+            BackdropRequest { split_z: 1300, ..Default::default() },
+            BackdropRequest { split_z: 1400, ..Default::default() },
+        ];
+        let (tiers, count) = backdrop_overlay_split_tiers(&reqs);
+        assert_eq!(count, MAX_BACKDROP_TIERS);
+        assert_eq!(tiers, [900, 1100, 1200, 1300]);
     }
 
     /// 供无头 Vulkan 单测使用的最小 3D 视口 Pass（依赖 Dynamic Rendering 清屏并计数回调次数）。

@@ -1105,7 +1105,7 @@ impl BlurPush {
     pub const SIZE: u32 = core::mem::size_of::<Self>() as u32;
 }
 
-/// 背景虚化合成 Pass 的 Push Constant。
+/// 应用内亚克力与背景虚化合成 Pass 的 Push Constant（64 字节，ADR-0067）。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct BackdropCompositePush {
@@ -1113,6 +1113,10 @@ pub struct BackdropCompositePush {
     pub rect: [f32; 4],
     /// 圆角半径：左上、右上、右下、左下。
     pub radii: [f32; 4],
+    /// 亚克力色调叠层：`(r, g, b, tint_opacity)`（归一化 sRGB）；全零时仅输出纯模糊。
+    pub tint_color: [f32; 4],
+    /// 物理材质参数：`(luminosity_opacity, noise_opacity, saturation, reserved)`。
+    pub params: [f32; 4],
 }
 
 impl BackdropCompositePush {
@@ -1496,9 +1500,9 @@ mod tests {
     }
 
     #[test]
-    fn backdrop_composite_push_constants_are_32_bytes() {
-        assert_eq!(size_of::<BackdropCompositePush>(), 32);
-        assert_eq!(BackdropCompositePush::SIZE, 32);
+    fn backdrop_composite_push_constants_are_64_bytes() {
+        assert_eq!(size_of::<BackdropCompositePush>(), 64);
+        assert_eq!(BackdropCompositePush::SIZE, 64);
     }
 
     #[test]
