@@ -450,6 +450,20 @@ impl From<PlacedPopup> for Rect {
 ///
 /// 需要毛玻璃背景的组件返回此请求。调用方收集一帧内的请求；
 /// 若列表为空，渲染图会完全跳过模糊 Pass。
+pub use unbound_theme::AcrylicPreset;
+
+/// 应用内亚克力（In-App Acrylic）表面在启用 GPU 材质时叠加于顶部的极轻主题釉面不透明度。
+///
+/// 完整的明度混合、色调叠层与微噪点已由 `backdrop.frag` 单 Pass 完成，
+/// 顶层图元仅需极轻釉面与 1px 高光描边，避免厚重纯色遮蔽下层透色晕染。
+pub const ACRYLIC_SURFACE_GLAZE_OPACITY: f32 = 0.08;
+
+/// 应用内亚克力浮层标准圆角半径（对齐 WinUI 3 `OverlayCornerRadius = 8`）。
+pub const ACRYLIC_OVERLAY_RADIUS: f32 = 8.0;
+
+/// 应用内亚克力浮层标准海拔阴影半径（对齐 WinUI 3 `FlyoutElevation`）。
+pub const ACRYLIC_OVERLAY_SHADOW: f32 = 20.0;
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BackdropRequest {
     /// 拥有该效果的节点。
@@ -462,6 +476,16 @@ pub struct BackdropRequest {
     pub corner_radii: [f32; 4],
     /// 所属浮层的基准绘制 Z 值（非零时 GPU 渲染器先绘制 `< z` 底层，再合成模糊背板，最后绘制 `>= z` 浮层）。
     pub z: u16,
+    /// 语义材质预设（决定主题色调、明度混合、噪点强度与高对比度回退）。
+    pub preset: AcrylicPreset,
+    /// 可选物理色调叠层覆写（归一化 sRGB `rgb` 与 `tint_opacity`）；`None` 时按 `preset` 随主题解析。
+    pub tint_color: Option<[f32; 4]>,
+    /// 可选明度混合强度覆写 `[0.0, 1.0]`。
+    pub luminosity_opacity: Option<f32>,
+    /// 可选微噪点强度覆写。
+    pub noise_opacity: Option<f32>,
+    /// 可选背景饱和度增强系数覆写。
+    pub saturation: Option<f32>,
 }
 
 impl BackdropRequest {
@@ -474,7 +498,19 @@ impl BackdropRequest {
             blur,
             corner_radii: [0.0; 4],
             z: 0,
+            preset: AcrylicPreset::Transient,
+            tint_color: None,
+            luminosity_opacity: None,
+            noise_opacity: None,
+            saturation: None,
         })
+    }
+
+    /// 按 Fluent 2 语义预设直接构造应用内亚克力请求；[`AcrylicPreset::Solid`] 返回 `None`。
+    #[must_use]
+    pub fn acrylic(node: u64, rect: Rect, preset: AcrylicPreset) -> Option<Self> {
+        let blur = preset.default_blur();
+        Self::new(node, rect, blur).map(|req| req.with_preset(preset))
     }
 
     /// 为背板遮罩设置统一圆角半径（逻辑像素）。
@@ -497,6 +533,91 @@ impl BackdropRequest {
         self.z = z;
         self
     }
+
+    /// 设置应用内亚克力语义预设。
+    #[must_use]
+    pub const fn with_preset(mut self, preset: AcrylicPreset) -> Self {
+        self.preset = preset;
+        self
+    }
+
+    /// 显式覆写底层物理亚克力材质参数（适用于特殊 HUD 或自定义半透明工具面板）。
+    #[must_use]
+    pub const fn with_material(
+        mut self,
+        tint_color: [f32; 4],
+        luminosity_opacity: f32,
+        noise_opacity: f32,
+        saturation: f32,
+    ) -> Self {
+        self.tint_color = Some(tint_color);
+        self.luminosity_opacity = Some(luminosity_opacity);
+        self.noise_opacity = Some(noise_opacity);
+        self.saturation = Some(saturation);
+        self
+    }
+}
+
+/// 生成标准的 Win11 亚克力浮层底板图元序列（海拔阴影 + 釉面/回退填充 + 1px 高光微描边）。
+///
+/// 当 `preset` 为 [`AcrylicPreset::Solid`] 时输出不透明的 [`unbound_theme::Token::ACRYLIC_FALLBACK`]
+/// 与 [`unbound_theme::Token::CARD_BORDER`]；否则输出极轻釉面与 [`unbound_theme::Token::FLYOUT_STROKE`]，
+/// 由底层 GPU `backdrop.frag` 承载真实的明度混合、色调叠层与微噪点。
+#[must_use]
+pub fn acrylic_surface_primitives(
+    rect: Rect,
+    radius: f32,
+    z: u16,
+    preset: AcrylicPreset,
+    shadow_blur: f32,
+) -> Vec<unbound_gpu::GpuPrimitiveInstance> {
+    use unbound_gpu::{GpuPrimitiveInstance, PrimType, SubElement};
+    use unbound_theme::Token;
+    let radii = [radius; 4];
+    let solid = matches!(preset, AcrylicPreset::Solid);
+    let mut fill = crate::primitive::surface(
+        rect,
+        radius,
+        if solid {
+            Token::ACRYLIC_FALLBACK
+        } else {
+            Token::OVERLAY_BG
+        },
+        z,
+    );
+    if !solid {
+        fill.z_and_opacity =
+            GpuPrimitiveInstance::pack_z_opacity(z, ACRYLIC_SURFACE_GLAZE_OPACITY);
+    }
+    vec![
+        crate::primitive::instance(
+            rect,
+            radii,
+            Token::NONE,
+            Token::NONE,
+            0.0,
+            shadow_blur,
+            PrimType::Shadow,
+            SubElement::Shadow,
+            z,
+        ),
+        fill,
+        crate::primitive::instance(
+            rect,
+            radii,
+            Token::NONE,
+            if solid {
+                Token::CARD_BORDER
+            } else {
+                Token::FLYOUT_STROKE
+            },
+            1.0,
+            0.0,
+            PrimType::RoundedRect,
+            SubElement::Border,
+            z,
+        ),
+    ]
 }
 
 /// 浮层条目的类型。

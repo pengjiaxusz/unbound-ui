@@ -3082,8 +3082,15 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         // 此处必须传入交换链物理尺寸 `(actual_w, actual_h)`，严禁传入已除以缩放比的逻辑尺寸。
                         let camera =
                             Camera::ui((actual_w as f32, actual_h as f32), effective_scale);
-                        let backdrops =
-                            crate::collect_backdrops(&report.backdrops, effective_scale);
+                        let active_theme = self.runtime.context().theme;
+                        let active_palette = self.runtime.active_palette();
+                        let backdrops = crate::collect_backdrops_for_theme(
+                            &report.backdrops,
+                            effective_scale,
+                            active_theme,
+                            &active_palette,
+                            true,
+                        );
                         let canvas_camera = self.runtime.resolved_canvas_gpu_camera();
                         let scene_data = self.runtime.scene();
                         let scene = crate::scene_upload_with_canvas_camera(

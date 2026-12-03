@@ -5706,8 +5706,15 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         let effective_scale = ctx.runtime.context().effective_scale();
                         let camera =
                             Camera::ui((actual_w as f32, actual_h as f32), effective_scale);
-                        let backdrops =
-                            crate::collect_backdrops(&report.backdrops, effective_scale);
+                        let active_theme = ctx.runtime.context().theme;
+                        let active_palette = ctx.runtime.active_palette();
+                        let backdrops = crate::collect_backdrops_for_theme(
+                            &report.backdrops,
+                            effective_scale,
+                            active_theme,
+                            &active_palette,
+                            true,
+                        );
                         let canvas_camera = ctx.runtime.resolved_canvas_gpu_camera();
                         let scene_data = ctx.runtime.scene();
                         let scene = crate::scene_upload_with_canvas_camera(

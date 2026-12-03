@@ -397,6 +397,12 @@ impl Token {
     pub const WORKSPACE_NESTED_BORDER_3: Self = Self(111);
     /// 当前聚焦工作区窗格的轻量视觉高亮描边色。
     pub const WORKSPACE_PANE_FOCUS_BORDER: Self = Self(112);
+    /// 瞬态浮层应用内亚克力色调基色（对齐 Fluent 2 `AcrylicInAppFillColorDefault`，ADR-0067）。
+    pub const ACRYLIC_TINT_TRANSIENT: Self = Self(113);
+    /// 应用内亚克力无障碍/越界纯色回退底板色（对齐 Fluent 2 `AcrylicBackgroundFillColorDefaultFallback`）。
+    pub const ACRYLIC_FALLBACK: Self = Self(114);
+    /// 浮层亚克力外框 1px 高光微描边（对齐 WinUI `SurfaceStrokeColorFlyout`）。
+    pub const FLYOUT_STROKE: Self = Self(115);
 
     /// 按嵌套深度返回递进的工作台背景表面令牌（深度 `0` 为顶层主工作区）。
     #[must_use]
@@ -428,7 +434,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 112] = [
+pub const TOKENS: [Token; 115] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -541,6 +547,9 @@ pub const TOKENS: [Token; 112] = [
     Token::WORKSPACE_NESTED_BORDER_2,
     Token::WORKSPACE_NESTED_BORDER_3,
     Token::WORKSPACE_PANE_FOCUS_BORDER,
+    Token::ACRYLIC_TINT_TRANSIENT,
+    Token::ACRYLIC_FALLBACK,
+    Token::FLYOUT_STROKE,
 ];
 
 /// 当前激活的主题。
@@ -782,6 +791,18 @@ impl ThemeSet {
                     Color::from_srgb8(38, 110, 255, 160),
                 ),
                 (
+                    Token::ACRYLIC_TINT_TRANSIENT,
+                    Color::from_srgb8(252, 252, 252, 255),
+                ),
+                (
+                    Token::ACRYLIC_FALLBACK,
+                    Color::from_srgb8(249, 249, 249, 255),
+                ),
+                (
+                    Token::FLYOUT_STROKE,
+                    Color::from_srgb8(0, 0, 0, 15),
+                ),
+                (
                     Token::CONTROL_DISABLED_BG,
                     Color::from_srgb8(241, 242, 246, 255),
                 ),
@@ -983,6 +1004,18 @@ impl ThemeSet {
                     Color::from_srgb8(96, 165, 250, 170),
                 ),
                 (
+                    Token::ACRYLIC_TINT_TRANSIENT,
+                    Color::from_srgb8(44, 44, 44, 255),
+                ),
+                (
+                    Token::ACRYLIC_FALLBACK,
+                    Color::from_srgb8(44, 44, 44, 255),
+                ),
+                (
+                    Token::FLYOUT_STROKE,
+                    Color::from_srgb8(255, 255, 255, 24),
+                ),
+                (
                     Token::CONTROL_DISABLED_BG,
                     Color::from_srgb8(34, 36, 43, 255),
                 ),
@@ -1165,6 +1198,9 @@ impl ThemeSet {
                 Token::WORKSPACE_PANE_FOCUS_BORDER,
                 Color::from_srgb8(255, 230, 0, 255),
             ),
+            (Token::ACRYLIC_TINT_TRANSIENT, Color::BLACK),
+            (Token::ACRYLIC_FALLBACK, Color::BLACK),
+            (Token::FLYOUT_STROKE, Color::WHITE),
             (
                 Token::CONTROL_DISABLED_BG,
                 Color::from_srgb8(32, 32, 32, 255),
@@ -1427,6 +1463,117 @@ impl ThemeState {
     }
 }
 
+
+/// 应用内亚克力（In-App Acrylic）语义材质预设（ADR-0067）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AcrylicPreset {
+    /// 瞬态浮层（Menu、Popover、ComboBox、HoverCard 等），对齐 Win11 `MenuFlyout` 亚克力。
+    #[default]
+    Transient,
+    /// 侧栏与大面积辅助面板（NavigationView / Drawer / 悬浮工具面板）。
+    Pane,
+    /// 纯色回退（高对比度、关闭透明效果或越界独立子窗）。
+    Solid,
+}
+
+/// 经主题解析后的应用内亚克力物理材质配方。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct AcrylicRecipe {
+    /// 逻辑像素 Dual-Kawase 模糊半径。
+    pub blur: f32,
+    /// 归一化 sRGB 色调叠层 `(r, g, b, tint_opacity)`。
+    pub tint_color: [f32; 4],
+    /// 明度混合强度 `[0.0, 1.0]`（Fluent 2 Luminosity Blend）。
+    pub luminosity_opacity: f32,
+    /// 屏幕空间程序化微噪点强度。
+    pub noise_opacity: f32,
+    /// 背景色彩饱和度增强系数。
+    pub saturation: f32,
+}
+
+impl AcrylicPreset {
+    /// 该预设默认建议的逻辑像素模糊半径；[`Self::Solid`] 返回 `0.0`。
+    #[must_use]
+    pub const fn default_blur(self) -> f32 {
+        match self {
+            Self::Transient => 30.0,
+            Self::Pane => 36.0,
+            Self::Solid => 0.0,
+        }
+    }
+}
+
+impl AcrylicRecipe {
+    /// 按主题模式、语义预设与透明效果开关解析物理材质配方；
+    /// 处于高对比度主题、[`AcrylicPreset::Solid`] 或关闭透明效果时返回 `None`（回退纯色底板）。
+    #[must_use]
+    pub fn resolve(
+        kind: ThemeKind,
+        preset: AcrylicPreset,
+        tint_token_color: Color,
+        transparency_enabled: bool,
+    ) -> Option<Self> {
+        if !transparency_enabled || matches!(kind, ThemeKind::HighContrast) {
+            return None;
+        }
+        let is_light = matches!(kind, ThemeKind::Light);
+        let to_srgb = |c: f32| -> f32 {
+            let clamped = c.clamp(0.0, 1.0);
+            if clamped <= 0.003_130_8 {
+                clamped * 12.92
+            } else {
+                1.055 * clamped.powf(1.0 / 2.4) - 0.055
+            }
+        };
+        let rgb = [
+            to_srgb(tint_token_color.r),
+            to_srgb(tint_token_color.g),
+            to_srgb(tint_token_color.b),
+        ];
+        match preset {
+            AcrylicPreset::Solid => None,
+            AcrylicPreset::Transient => {
+                if is_light {
+                    Some(Self {
+                        blur: 30.0,
+                        tint_color: [rgb[0], rgb[1], rgb[2], 0.16],
+                        luminosity_opacity: 0.85,
+                        noise_opacity: 0.015,
+                        saturation: 1.10,
+                    })
+                } else {
+                    Some(Self {
+                        blur: 30.0,
+                        tint_color: [rgb[0], rgb[1], rgb[2], 0.22],
+                        luminosity_opacity: 0.88,
+                        noise_opacity: 0.018,
+                        saturation: 1.15,
+                    })
+                }
+            }
+            AcrylicPreset::Pane => {
+                if is_light {
+                    Some(Self {
+                        blur: 36.0,
+                        tint_color: [rgb[0], rgb[1], rgb[2], 0.25],
+                        luminosity_opacity: 0.88,
+                        noise_opacity: 0.015,
+                        saturation: 1.05,
+                    })
+                } else {
+                    Some(Self {
+                        blur: 36.0,
+                        tint_color: [rgb[0], rgb[1], rgb[2], 0.34],
+                        luminosity_opacity: 0.90,
+                        noise_opacity: 0.018,
+                        saturation: 1.10,
+                    })
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1617,5 +1764,43 @@ mod tests {
     #[test]
     fn a_token_out_of_range_saturates_instead_of_panicking() {
         assert_eq!(Token::new(u16::MAX).index(), MAX_TOKENS - 1);
+    }
+
+    #[test]
+    fn acrylic_recipe_resolves_dark_light_and_fallbacks() {
+        let dark_tint = win11::dark().color(Token::ACRYLIC_TINT_TRANSIENT);
+        let dark = AcrylicRecipe::resolve(
+            ThemeKind::Dark,
+            AcrylicPreset::Transient,
+            dark_tint,
+            true,
+        )
+        .expect("dark transient acrylic must resolve");
+        assert_eq!(dark.blur, 30.0);
+        assert!(dark.luminosity_opacity > 0.8);
+        assert!(dark.tint_color[3] > 0.1 && dark.tint_color[3] < 0.4);
+        assert!(dark.noise_opacity > 0.0);
+
+        let light_tint = win11::light().color(Token::ACRYLIC_TINT_TRANSIENT);
+        let light = AcrylicRecipe::resolve(
+            ThemeKind::Light,
+            AcrylicPreset::Transient,
+            light_tint,
+            true,
+        )
+        .expect("light transient acrylic must resolve");
+        assert!(light.tint_color[0] > 0.9);
+
+        assert!(
+            AcrylicRecipe::resolve(ThemeKind::HighContrast, AcrylicPreset::Transient, dark_tint, true)
+                .is_none()
+        );
+        assert!(
+            AcrylicRecipe::resolve(ThemeKind::Dark, AcrylicPreset::Solid, dark_tint, true).is_none()
+        );
+        assert!(
+            AcrylicRecipe::resolve(ThemeKind::Dark, AcrylicPreset::Transient, dark_tint, false)
+                .is_none()
+        );
     }
 }

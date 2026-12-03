@@ -275,6 +275,9 @@ impl ThemeSet {
                     Token::WORKSPACE_NESTED_BORDER_2,
                     Token::WORKSPACE_NESTED_BORDER_3,
                     Token::WORKSPACE_PANE_FOCUS_BORDER,
+                    Token::ACRYLIC_TINT_TRANSIENT,
+                    Token::ACRYLIC_FALLBACK,
+                    Token::FLYOUT_STROKE,
                 ] {
                     set_tok(&mut dark_entries, token, win11_dark.color(token));
                 }
@@ -302,6 +305,9 @@ impl ThemeSet {
                     Token::WORKSPACE_NESTED_BORDER_2,
                     Token::WORKSPACE_NESTED_BORDER_3,
                     Token::WORKSPACE_PANE_FOCUS_BORDER,
+                    Token::ACRYLIC_TINT_TRANSIENT,
+                    Token::ACRYLIC_FALLBACK,
+                    Token::FLYOUT_STROKE,
                 ] {
                     set_tok(&mut light_entries, token, win11_light.color(token));
                 }

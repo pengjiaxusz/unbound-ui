@@ -606,17 +606,28 @@ pub fn emit_combobox_popup(
 ) -> WidgetOutput {
     let overlay_key = 0x4342_4F56_0001u64;
     let mut overlay = crate::OverlaySurface::menu(overlay_key, popup);
-    overlay.primitives.push(surface(
+    overlay.backdrop = crate::overlay::BackdropRequest::acrylic(
+        overlay_key,
+        popup,
+        crate::overlay::AcrylicPreset::Transient,
+    )
+    .map(|b| b.with_corner_radius(COMBO_POPUP_RADIUS));
+    let mut cb_bg = surface(
         popup,
         COMBO_POPUP_RADIUS,
         Token::OVERLAY_BG,
         0,
-    ));
+    );
+    cb_bg.z_and_opacity = unbound_gpu::GpuPrimitiveInstance::pack_z_opacity(
+        0,
+        crate::overlay::ACRYLIC_SURFACE_GLAZE_OPACITY,
+    );
+    overlay.primitives.push(cb_bg);
     overlay.primitives.push(outlined(
         popup,
         COMBO_POPUP_RADIUS,
         Token::NONE,
-        Token::CARD_BORDER,
+        Token::FLYOUT_STROKE,
         1.0,
         0.0,
         0,
