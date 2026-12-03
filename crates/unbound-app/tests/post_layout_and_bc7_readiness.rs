@@ -41,7 +41,7 @@ impl Application for AdaptiveGridApp {
         _event: AppEvent,
         _ctx: &mut AppContext,
     ) -> EventOutcome {
-        EventOutcome::ignored()
+        EventOutcome::default()
     }
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
@@ -67,7 +67,6 @@ impl Application for AdaptiveGridApp {
                     let card = RawNodeDesc::container()
                         .width(Dim::px(100.0))
                         .height(Dim::px(100.0))
-                        .fill(Token::SURFACE_RAISED);
                     pane.container(KEY_GRID_CARD_BASE + i as u64, card, |_| {});
                 }
             });
@@ -139,10 +138,7 @@ fn bc7_asset_readiness_lifecycle_and_newly_ready_notifications() {
         supports_bc7: true,
         active_backend: CompressedTextureBackend::NativeBc7,
     });
-    hub.set_bc7_upload_pacing(UploadPacingBudget {
-        max_uploads_per_frame: 4,
-        max_bytes_per_frame: 1024 * 1024,
-    });
+    hub.set_bc7_upload_pacing(UploadPacingBudget::default());
 
     assert_eq!(hub.bc7_asset_state(AssetId(9999)), CompressedAssetState::Missing);
     assert!(!hub.is_bc7_ready(AssetId(9999)));
