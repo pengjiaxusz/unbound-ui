@@ -66,6 +66,7 @@ pub mod bc7_assets;
 pub mod canvas_camera;
 pub mod clock;
 pub mod control_plane;
+pub mod crash;
 pub mod ctl;
 pub mod floating_host;
 pub mod form;
@@ -114,6 +115,12 @@ pub use backdrop::{
 pub use bc7_assets::{Bc7GpuOp, DEFAULT_BC7_VRAM_BUDGET_BYTES};
 pub use canvas_camera::CanvasCamera2D;
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
+pub use crash::{
+    clear_breadcrumbs, install_panic_hook, is_headless_or_ci_env, recent_breadcrumbs,
+    record_breadcrumb, runtime_metadata, set_runtime_metadata, CrashBreadcrumb,
+    CrashBreadcrumbRing, CrashReportCallback, CrashReportConfig, PanicReport, RuntimeMetadata,
+    MAX_CRASH_BREADCRUMBS,
+};
 pub use floating_host::{
     compute_drag_proxy_rect, effective_policy, DragProxyGhostState, FloatingHost,
     FloatingHostState, FloatingWindowSpec, DEFAULT_DRAG_PROXY_CURSOR_OFFSET,
@@ -175,11 +182,12 @@ pub use unbound_input::CustomCursorId;
 pub use unbound_widgets::{
     build_drag_hud_layout, emit_canvas_tile_layer_in_layer, emit_checkerboard,
     emit_drag_feedback_hud, emit_drag_feedback_hud_with_text, emit_draw_list,
-    emit_draw_list_in_layer, emit_gradient_surface, emit_tiled_image, position_drag_hud_rect,
-    triangulate_polygon, CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, CheckerboardDesc,
-    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dCommand,
-    Draw2dListDesc, ExternalDropHint, GradientDirection, GradientSurfaceDesc, TiledImageDesc,
-    TilingBasis, TilingMode, TilingRange,
+    emit_draw_list_in_layer, emit_draw_list_in_layer_with_text, emit_draw_list_with_text,
+    emit_gradient_surface, emit_tiled_image, position_drag_hud_rect, triangulate_polygon,
+    CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, CheckerboardDesc,
+    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dColor,
+    Draw2dCommand, Draw2dListDesc, ExternalDropHint, GradientDirection, GradientSurfaceDesc,
+    TiledImageDesc, TilingBasis, TilingMode, TilingRange,
 };
 pub use unbound_workspace::{
     negotiate_drop_target, resolve_file_drop_effect, ActiveDragKind, DragConflict, DragGatePhase,
@@ -251,6 +259,16 @@ pub use unbound_platform::WindowBackdropMaterial;
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::UiWidget;
 pub use unbound_widgets::slider::{Orientation, SliderOrientation};
+pub use unbound_widgets::{
+    compute_contain_preview_size, compute_thumbnail_preview_rect, emit_media_progress_bar,
+    emit_media_transport_controls, format_media_time, media_ratio_from_x,
+    media_transport_part_node, MediaProgressBarDesc, MediaProgressBarState, MediaRepeatMode,
+    MediaTransportControlsDesc, MediaTransportControlsLayout, MediaTransportControlsState,
+    MediaTransportLayout, MediaTransportMode, MediaTransportPart, TimeDisplayFormat,
+    TimeDisplayMode, MEDIA_DEFAULT_FPS, MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS,
+    MEDIA_PREVIEW_GAP, MEDIA_PROGRESS_THUMB_DIAMETER, MEDIA_PROGRESS_TRACK_ACTIVE_HEIGHT,
+    MEDIA_PROGRESS_TRACK_HEIGHT, MEDIA_TRANSPORT_COMPACT_HEIGHT, MEDIA_TRANSPORT_FULL_HEIGHT,
+};
 pub use unbound_widgets::{emit_procedural_grid, ProceduralGridDesc};
 pub use unbound_workspace::{
     LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase, LiveTabDragSession,
@@ -280,7 +298,9 @@ pub use workspace_drag::{
     MAX_TEAR_OUT_WORK_AREA_RATIO, MIN_TEAR_OUT_PREVIEW_SIZE,
 };
 pub use workspace_shell::{
-    ShellTabDragSession, WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
+    compute_maximized_drag_restore, resolve_title_bar_drag_mode, MaximizedDragRestoreBounds,
+    MultiWindowTitleBarDragMode, ShellTabDragSession, WholeWindowDockRequest, WorkspaceShellConfig,
+    WorkspaceShellEventOutcome, WorkspaceWindowShell, MAXIMIZED_DRAG_RESTORE_THRESHOLD_DP,
     WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
 };
 
@@ -1146,6 +1166,8 @@ pub struct AppContext {
     all_window_geometries: Arc<Vec<WindowGeometry>>,
     /// Live cross-window drag hover state routed to this window when it is the active drop target.
     cross_window_drag_target: Option<CrossWindowDragTargetState>,
+    /// Authoritative cross-window drag route committed on drop, ready for host consumption.
+    committed_cross_window_drag: Option<CrossWindowDragRoute>,
     /// Candidate dock panes registered by this window for live cross-window drag routing.
     dock_candidate_panes: Vec<unbound_widgets::DockCandidatePane>,
     /// 待由运行时统一执行的程序化滚动指令队列（ADR-0056）。
@@ -1257,6 +1279,7 @@ impl AppContext {
             ime_preedit_active: false,
             all_window_geometries: Arc::new(Vec::new()),
             cross_window_drag_target: None,
+            committed_cross_window_drag: None,
             dock_candidate_panes: Vec::new(),
             scroll_commands: Vec::new(),
             tray_host: Rc::new(RefCell::new(ManagedTrayHost::new())),
@@ -1615,6 +1638,93 @@ impl AppContext {
     /// 设置指定 `SliderDesc` 控件键的浮点值。
     pub fn set_slider_value(&self, key: u64, value: f32) {
         self.widget_state.borrow_mut().insert_state(key, value);
+    }
+
+    /// 读取指定 [`MediaProgressBarDesc`] 控件键的当前状态快照。
+    #[must_use]
+    pub fn media_progress_state(&self, key: u64) -> Option<MediaProgressBarState> {
+        self.widget_state
+            .borrow()
+            .get::<MediaProgressBarState>(key)
+            .cloned()
+    }
+
+    /// 设置或更新指定 [`MediaProgressBarDesc`] 控件键的状态。
+    pub fn set_media_progress_state(&self, key: u64, state: MediaProgressBarState) {
+        self.widget_state.borrow_mut().insert_state(key, state);
+    }
+
+    /// 读取指定 [`MediaProgressBarDesc`] 控件键当前的悬停比例信号。
+    #[must_use]
+    pub fn media_progress_hover_ratio(&self, key: u64) -> Option<f32> {
+        self.widget_state
+            .borrow()
+            .get::<MediaProgressBarState>(key)
+            .and_then(MediaProgressBarState::hover_ratio)
+    }
+
+    /// 读取指定 [`MediaProgressBarDesc`] 控件键当前的寻址/进度比例信号。
+    #[must_use]
+    pub fn media_progress_seek_ratio(&self, key: u64) -> Option<f32> {
+        self.widget_state
+            .borrow()
+            .get::<MediaProgressBarState>(key)
+            .map(MediaProgressBarState::seek_ratio)
+    }
+
+    /// 读取指定 [`MediaTransportControlsDesc`] 控件键的当前状态快照。
+    #[must_use]
+    pub fn media_transport_state(&self, key: u64) -> Option<MediaTransportControlsState> {
+        self.widget_state
+            .borrow()
+            .get::<MediaTransportControlsState>(key)
+            .cloned()
+    }
+
+    /// 设置或更新指定 [`MediaTransportControlsDesc`] 控件键的状态。
+    pub fn set_media_transport_state(&self, key: u64, state: MediaTransportControlsState) {
+        self.widget_state.borrow_mut().insert_state(key, state);
+    }
+
+    /// 读取指定 [`MediaTransportControlsDesc`] 控件键当前的进度条悬停比例信号。
+    #[must_use]
+    pub fn media_transport_hover_ratio(&self, key: u64) -> Option<f32> {
+        self.widget_state
+            .borrow()
+            .get::<MediaTransportControlsState>(key)
+            .and_then(MediaTransportControlsState::hover_ratio)
+    }
+
+    /// 读取指定 [`MediaTransportControlsDesc`] 控件键当前的进度条寻址比例信号。
+    #[must_use]
+    pub fn media_transport_seek_ratio(&self, key: u64) -> Option<f32> {
+        self.widget_state
+            .borrow()
+            .get::<MediaTransportControlsState>(key)
+            .map(MediaTransportControlsState::seek_ratio)
+    }
+
+    /// 结合当前控制条悬停/拖拽态生成空闲自动隐藏抑制条件。
+    #[must_use]
+    pub fn media_transport_auto_hide_suppressors(
+        &self,
+        key: u64,
+        desc: &MediaTransportControlsDesc,
+    ) -> crate::idle_auto_hide::IdleAutoHideSuppressors {
+        let store = self.widget_state.borrow();
+        let state = store.get::<MediaTransportControlsState>(key);
+        let hovering = state.is_some_and(|st| {
+            desc.hover_keep_alive && (st.is_hovered() || st.hover_ratio().is_some())
+        });
+        let dragging =
+            state.is_some_and(|st| st.progress.is_scrubbing() || st.is_volume_scrubbing());
+        crate::idle_auto_hide::IdleAutoHideSuppressors {
+            hovering_chrome: hovering,
+            popup_open: false,
+            dragging,
+            text_focused: false,
+            custom_suppressed: !desc.auto_hide_enabled,
+        }
     }
 
     /// 若指定滑块当前被按压/拖拽/聚焦且数值发生变化，将局部状态同步回字段。
@@ -2656,6 +2766,17 @@ impl AppContext {
         self.cross_window_drag_target.as_ref()
     }
 
+    /// Returns the authoritative committed cross-window drag route synced to this window, if any.
+    #[must_use]
+    pub fn committed_cross_window_drag(&self) -> Option<&CrossWindowDragRoute> {
+        self.committed_cross_window_drag.as_ref()
+    }
+
+    /// Takes and clears the authoritative committed cross-window drag route synced to this window.
+    pub fn take_committed_cross_window_drag(&mut self) -> Option<CrossWindowDragRoute> {
+        self.committed_cross_window_drag.take()
+    }
+
     /// Updates candidate dock panes exposed by this window for live cross-window drag routing.
     pub fn set_dock_candidate_panes(&mut self, panes: Vec<unbound_widgets::DockCandidatePane>) {
         self.dock_candidate_panes = panes;
@@ -2709,6 +2830,29 @@ impl AppContext {
     pub fn close_drag_proxy_ghost(&mut self) {
         self.pending_window_commands
             .push(WindowCommand::CloseDragProxyGhost);
+    }
+
+    /// Requests the multi-window coordinator to move a specific target window's outer origin in physical screen coordinates.
+    pub fn set_target_window_outer_position(
+        &mut self,
+        target: unbound_platform::WindowId,
+        x: i32,
+        y: i32,
+    ) {
+        self.pending_window_commands
+            .push(WindowCommand::SetTargetOuterPosition { target, x, y });
+    }
+
+    /// Requests the multi-window coordinator to show or hide a specific target window without stealing focus.
+    pub fn set_target_window_visible(&mut self, target: unbound_platform::WindowId, visible: bool) {
+        self.pending_window_commands
+            .push(WindowCommand::SetTargetVisible { target, visible });
+    }
+
+    /// Requests the multi-window coordinator to activate and bring a specific target window to the foreground.
+    pub fn activate_target_window(&mut self, target: unbound_platform::WindowId) {
+        self.pending_window_commands
+            .push(WindowCommand::ActivateTargetWindow { target });
     }
 }
 
@@ -3701,7 +3845,9 @@ pub struct ViewBuilder<'a> {
     pointer: Vec2,
     i18n: Rc<RefCell<I18nBundle>>,
     node_keys: &'a mut FxHashMap<u64, NodeId>,
+    sub_widget_rects: &'a FxHashMap<u64, Rect>,
     seen_keys: &'a mut FxHashSet<u64>,
+    declared_children: &'a mut FxHashMap<NodeId, Vec<NodeId>>,
     ephemeral_nodes: &'a mut Vec<NodeId>,
     focus_groups: &'a mut Vec<FocusGroup>,
     title_bar_bindings: &'a mut FxHashMap<u64, TitleBarBinding>,
@@ -3789,7 +3935,13 @@ impl<'a> ViewBuilder<'a> {
         } else {
             key
         };
-        let node_id = self.node_keys.get(&effective_key).copied()?;
+        let Some(node_id) = self.node_keys.get(&effective_key).copied() else {
+            return self
+                .sub_widget_rects
+                .get(&effective_key)
+                .or_else(|| self.sub_widget_rects.get(&key))
+                .copied();
+        };
         let node = self.world.get(node_id)?;
         let mut rect = node.world_rect;
         if !node.state.contains(unbound_world::NodeState::PORTAL) {
@@ -4384,6 +4536,10 @@ impl<'a> ViewBuilder<'a> {
                 if let Some(node_data) = self.world.get(existing) {
                     if node_data.parent == self.parent {
                         self.world.set_desc(existing, desc);
+                        self.declared_children
+                            .entry(self.parent)
+                            .or_default()
+                            .push(existing);
                         return (effective_key, existing);
                     } else {
                         self.world.remove(existing);
@@ -4392,6 +4548,10 @@ impl<'a> ViewBuilder<'a> {
             }
         }
         let node = self.world.insert(self.parent, desc, loc);
+        self.declared_children
+            .entry(self.parent)
+            .or_default()
+            .push(node);
         if effective_key != 0 {
             self.node_keys.insert(effective_key, node);
         } else {
@@ -4944,6 +5104,40 @@ impl<'a> ViewBuilder<'a> {
     /// 声明式进度指示器快捷方式。
     pub fn progress(&mut self, key: u64, desc: ProgressDesc) -> NodeId {
         self.add(key, desc)
+    }
+
+    /// 声明式增强媒体进度条快捷方式（支持悬停比例预览浮窗、动态 Contain 尺寸与内嵌波形插槽）。
+    pub fn media_progress_bar(&mut self, key: u64, desc: MediaProgressBarDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式增强媒体进度条快捷方式（带自定义布局约束）。
+    pub fn media_progress_bar_with_layout(
+        &mut self,
+        key: u64,
+        layout: RawNodeDesc,
+        desc: MediaProgressBarDesc,
+    ) -> NodeId {
+        self.add_with_layout(key, layout, desc)
+    }
+
+    /// 声明式媒体传输控制条快捷方式（支持 Video / Audio / AnimatedImage 三种能力裁剪模式）。
+    pub fn media_transport_controls(
+        &mut self,
+        key: u64,
+        desc: MediaTransportControlsDesc,
+    ) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式媒体传输控制条快捷方式（带自定义布局约束）。
+    pub fn media_transport_controls_with_layout(
+        &mut self,
+        key: u64,
+        layout: RawNodeDesc,
+        desc: MediaTransportControlsDesc,
+    ) -> NodeId {
+        self.add_with_layout(key, layout, desc)
     }
 
     /// 声明式工具提示（Tooltip）快捷方式（支持窗口内自动翻转与安全边距钳制）。
@@ -7767,6 +7961,27 @@ pub enum WindowCommand {
     },
     /// Closes the cross-screen drag proxy ghost window immediately.
     CloseDragProxyGhost,
+    /// Moves a specific target window's outer top-left corner in physical screen coordinates.
+    SetTargetOuterPosition {
+        /// Target window identifier.
+        target: unbound_platform::WindowId,
+        /// Target physical X coordinate.
+        x: i32,
+        /// Target physical Y coordinate.
+        y: i32,
+    },
+    /// Shows or hides a specific target window without stealing focus.
+    SetTargetVisible {
+        /// Target window identifier.
+        target: unbound_platform::WindowId,
+        /// Target visibility state.
+        visible: bool,
+    },
+    /// Activates a specific target window and brings it to the foreground.
+    ActivateTargetWindow {
+        /// Target window identifier.
+        target: unbound_platform::WindowId,
+    },
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -8019,6 +8234,8 @@ pub struct AppRuntime<A: Application> {
     asset_hub: AssetHub,
     pending: Vec<PendingWidget>,
     mounted_widgets: FxHashMap<u64, (Rect, Arc<dyn ErasedUiWidget>)>,
+    /// 多部件子热区逻辑矩形表（例如各标签页子项 `tab_item_node`），供 `widget_rect` 精确查询且不污染顶层 `node_keys`。
+    sub_widget_rects: FxHashMap<u64, Rect>,
     /// 上一次收到 `PointerMove` 悬停通知的已挂载 `UiWidget` 宿主键，用于指针移出时清理子项悬停态。
     last_hovered_widget: Option<u64>,
     /// 节点级精确局部悬停状态机（仅跟踪单次命中节点，避免每帧全表扫描矩形）。
@@ -8052,6 +8269,7 @@ pub struct AppRuntime<A: Application> {
     /// 命中区域键 → 所属控件节点键，由 `SceneCollector` 每帧登记。
     hit_owners: FxHashMap<u64, u64>,
     seen_keys: FxHashSet<u64>,
+    declared_children: FxHashMap<NodeId, Vec<NodeId>>,
     ephemeral_nodes: Vec<NodeId>,
     last_layout_stats: LayoutStats,
     layout_initialized: bool,
@@ -8178,6 +8396,7 @@ impl<A: Application> AppRuntime<A> {
             asset_hub: AssetHub::new(),
             pending: Vec::new(),
             mounted_widgets: FxHashMap::default(),
+            sub_widget_rects: FxHashMap::default(),
             last_hovered_widget: None,
             local_hover: LocalHoverState::new(),
             widget_state,
@@ -8199,6 +8418,7 @@ impl<A: Application> AppRuntime<A> {
             node_keys: FxHashMap::default(),
             hit_owners: FxHashMap::default(),
             seen_keys: FxHashSet::default(),
+            declared_children: FxHashMap::default(),
             ephemeral_nodes: Vec::new(),
             last_layout_stats: LayoutStats::default(),
             layout_initialized: false,
@@ -8937,6 +9157,7 @@ impl<A: Application> AppRuntime<A> {
         self.mounted_widgets
             .get(&key)
             .map(|(rect, _)| *rect)
+            .or_else(|| self.sub_widget_rects.get(&key).copied())
             .or_else(|| {
                 self.node_keys
                     .get(&key)
@@ -10577,6 +10798,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         self.seen_keys.clear();
+        self.declared_children.clear();
         let root = self.world.root();
         self.world.set_desc(
             root,
@@ -10637,7 +10859,9 @@ impl<A: Application> AppRuntime<A> {
             pointer: self.ctx.pointer,
             i18n: Rc::clone(&self.ctx.i18n),
             node_keys: &mut self.node_keys,
+            sub_widget_rects: &self.sub_widget_rects,
             seen_keys: &mut self.seen_keys,
+            declared_children: &mut self.declared_children,
             ephemeral_nodes: &mut self.ephemeral_nodes,
             focus_groups: &mut focus_groups,
             title_bar_bindings: &mut self.title_bar_bindings,
@@ -10665,6 +10889,15 @@ impl<A: Application> AppRuntime<A> {
             atlas_clock: self.frame_count,
             canvas_camera_override: None,
         };
+        crate::crash::record_breadcrumb(
+            self.frame_count,
+            "view",
+            format!(
+                "viewport={}x{}",
+                self.ctx.viewport.x.max(0.0) as u32,
+                self.ctx.viewport.y.max(0.0) as u32
+            ),
+        );
         self.app.view(&self.state, &mut view);
         view.render_open_select_popups();
         let canvas_camera_override = view.canvas_camera_override;
@@ -10700,7 +10933,18 @@ impl<A: Application> AppRuntime<A> {
                 self.world.remove(node);
             }
         }
-        self.layout_pending(dirty.contains(DirtyFlags::LAYOUT));
+        let mut reordered_any = false;
+        for (parent, desired) in self.declared_children.drain() {
+            if self.world.sync_children_order(parent, &desired) {
+                reordered_any = true;
+            }
+        }
+        crate::crash::record_breadcrumb(
+            self.frame_count,
+            "layout",
+            format!("nodes={}", self.world.len()),
+        );
+        self.layout_pending(dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
         let workspace_primitives = self
             .collector
             .primitives
@@ -11553,6 +11797,25 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.cross_window_drag_target()
     }
 
+    /// Updates the authoritative committed cross-window drag route synced to this window.
+    pub fn set_committed_cross_window_drag(&mut self, route: Option<CrossWindowDragRoute>) {
+        if self.ctx.committed_cross_window_drag != route {
+            self.ctx.committed_cross_window_drag = route;
+            self.invalidate();
+        }
+    }
+
+    /// Returns the authoritative committed cross-window drag route synced to this window, if any.
+    #[must_use]
+    pub fn committed_cross_window_drag(&self) -> Option<&CrossWindowDragRoute> {
+        self.ctx.committed_cross_window_drag()
+    }
+
+    /// Takes and clears the authoritative committed cross-window drag route synced to this window.
+    pub fn take_committed_cross_window_drag(&mut self) -> Option<CrossWindowDragRoute> {
+        self.ctx.take_committed_cross_window_drag()
+    }
+
     /// Updates candidate dock panes exposed by this window for live cross-window drag routing.
     pub fn set_dock_candidate_panes(&mut self, panes: Vec<unbound_widgets::DockCandidatePane>) {
         self.ctx.set_dock_candidate_panes(panes);
@@ -11606,6 +11869,29 @@ impl<A: Application> AppRuntime<A> {
     pub fn close_drag_proxy_ghost(&mut self) {
         self.window_commands
             .push(WindowCommand::CloseDragProxyGhost);
+    }
+
+    /// Queues a command to move a specific target window's outer origin in physical screen coordinates.
+    pub fn set_target_window_outer_position(
+        &mut self,
+        target: unbound_platform::WindowId,
+        x: i32,
+        y: i32,
+    ) {
+        self.window_commands
+            .push(WindowCommand::SetTargetOuterPosition { target, x, y });
+    }
+
+    /// Queues a command to show or hide a specific target window without stealing focus.
+    pub fn set_target_window_visible(&mut self, target: unbound_platform::WindowId, visible: bool) {
+        self.window_commands
+            .push(WindowCommand::SetTargetVisible { target, visible });
+    }
+
+    /// Queues a command to activate and bring a specific target window to the foreground.
+    pub fn activate_target_window(&mut self, target: unbound_platform::WindowId) {
+        self.window_commands
+            .push(WindowCommand::ActivateTargetWindow { target });
     }
 
     /// 将原生 OLE 向外文件拖出操作的结果回灌给应用运行时。
@@ -12156,6 +12442,7 @@ impl<A: Application> AppRuntime<A> {
         }
 
         self.mounted_widgets.clear();
+        self.sub_widget_rects.clear();
         self.scroll_areas.clear();
         self.active_context_menus.clear();
         self.viewport_3d_nodes.clear();
@@ -12277,7 +12564,7 @@ impl<A: Application> AppRuntime<A> {
                                 selected: false,
                             }
                         };
-                        unbound_widgets::emit_tabs_with_control_states(
+                        let tabs_out = unbound_widgets::emit_tabs_with_control_states(
                             entry.key,
                             &resolved,
                             &tabs_state,
@@ -12298,7 +12585,13 @@ impl<A: Application> AppRuntime<A> {
                             },
                             |idx| resolve_sub(unbound_widgets::tab_close_node(entry.key, idx)),
                             resolve_sub(unbound_widgets::tab_add_node(entry.key)),
-                        )
+                        );
+                        let active_offset = self.collector.active_offset();
+                        for sub_hit in &tabs_out.sub_hits {
+                            self.sub_widget_rects
+                                .insert(sub_hit.node, sub_hit.bounds.translate(active_offset));
+                        }
+                        tabs_out
                     } else if let Some(addr_desc) = widget
                         .as_any()
                         .downcast_ref::<unbound_widgets::AddressBarDesc>()
@@ -14379,13 +14672,14 @@ impl<A: Application> AppRuntime<A> {
                         } else {
                             rect
                         };
-                        unbound_widgets::emit_draw_list_in_layer(
+                        unbound_widgets::emit_draw_list_in_layer_with_text(
                             emit_bounds,
                             &resolved,
                             draw_z,
                             *clip,
                             *pass_layer,
                             *chunk_id,
+                            &mut text_ctx,
                         )
                     } else {
                         let emit_bounds = if *pass_layer == unbound_gpu::data::PassLayer::Canvas {
@@ -14393,13 +14687,14 @@ impl<A: Application> AppRuntime<A> {
                         } else {
                             rect
                         };
-                        unbound_widgets::emit_draw_list_in_layer(
+                        unbound_widgets::emit_draw_list_in_layer_with_text(
                             emit_bounds,
                             commands,
                             draw_z,
                             *clip,
                             *pass_layer,
                             *chunk_id,
+                            &mut text_ctx,
                         )
                     };
                     if !output.primitives.is_empty() {
@@ -15725,32 +16020,34 @@ impl<A: Application> AppRuntime<A> {
                     self.sync_focus_context();
                     widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                 }
-                if let Some((rect, widget)) = self.mounted_widgets.get(target_key).cloned() {
-                    let skip_non_left_tabs = *button != PointerButton::Left
-                        && widget.as_any().is::<unbound_widgets::TabsDesc>();
-                    if !skip_non_left_tabs {
-                        let w_evt = unbound_widgets::WidgetInputEvent::PointerDown {
-                            pos: *pos,
-                            click_count: *click_count,
-                        };
-                        let mut store = self.widget_state.borrow_mut();
-                        let changed = widget.reduce_erased(*target_key, rect, &w_evt, &mut store);
-                        drop(store);
-                        if changed {
-                            let is_split_pane = self
-                                .widget_state
-                                .borrow()
-                                .get::<unbound_widgets::SplitPaneState>(*target_key)
-                                .is_some();
-                            if is_split_pane {
-                                self.force_rebuild = true;
-                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                            } else if self.sync_form_binding(*target_key) {
-                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                            } else {
-                                widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {
+                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
+                        let skip_non_left_tabs = *button != PointerButton::Left
+                            && widget.as_any().is::<unbound_widgets::TabsDesc>();
+                        if !skip_non_left_tabs {
+                            let w_evt = unbound_widgets::WidgetInputEvent::PointerDown {
+                                pos: *pos,
+                                click_count: *click_count,
+                            };
+                            let mut store = self.widget_state.borrow_mut();
+                            let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                            drop(store);
+                            if changed {
+                                let is_split_pane = self
+                                    .widget_state
+                                    .borrow()
+                                    .get::<unbound_widgets::SplitPaneState>(owner_key)
+                                    .is_some();
+                                if is_split_pane {
+                                    self.force_rebuild = true;
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                } else if self.sync_form_binding(owner_key) {
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                } else {
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                }
+                                widget_consumed = true;
                             }
-                            widget_consumed = true;
                         }
                     }
                 }
@@ -15776,26 +16073,28 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             AppEvent::Drag { node, pos, .. } => {
-                if let Some((rect, widget)) = self.mounted_widgets.get(node).cloned() {
-                    let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
-                    let mut store = self.widget_state.borrow_mut();
-                    let changed = widget.reduce_erased(*node, rect, &w_evt, &mut store);
-                    drop(store);
-                    if changed {
-                        let is_split_pane = self
-                            .widget_state
-                            .borrow()
-                            .get::<unbound_widgets::SplitPaneState>(*node)
-                            .is_some();
-                        if is_split_pane {
-                            self.force_rebuild = true;
-                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                        } else if self.sync_form_binding(*node) {
-                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                        } else {
-                            widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                if let Some(owner_key) = self.resolve_mounted_widget_key(*node) {
+                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
+                        let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
+                        let mut store = self.widget_state.borrow_mut();
+                        let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                        drop(store);
+                        if changed {
+                            let is_split_pane = self
+                                .widget_state
+                                .borrow()
+                                .get::<unbound_widgets::SplitPaneState>(owner_key)
+                                .is_some();
+                            if is_split_pane {
+                                self.force_rebuild = true;
+                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                            } else if self.sync_form_binding(owner_key) {
+                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                            } else {
+                                widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                            }
+                            widget_consumed = true;
                         }
-                        widget_consumed = true;
                     }
                 }
             }
@@ -15804,26 +16103,28 @@ impl<A: Application> AppRuntime<A> {
                 target: Some(target_key),
                 button,
             } if !matches!(*button, PointerButton::Back | PointerButton::Forward) => {
-                if let Some((rect, widget)) = self.mounted_widgets.get(target_key).cloned() {
-                    let w_evt = unbound_widgets::WidgetInputEvent::PointerUp { pos: *pos };
-                    let mut store = self.widget_state.borrow_mut();
-                    let changed = widget.reduce_erased(*target_key, rect, &w_evt, &mut store);
-                    drop(store);
-                    if changed {
-                        let is_split_pane = self
-                            .widget_state
-                            .borrow()
-                            .get::<unbound_widgets::SplitPaneState>(*target_key)
-                            .is_some();
-                        if is_split_pane {
-                            self.force_rebuild = true;
-                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                        } else if self.sync_form_binding(*target_key) {
-                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                        } else {
-                            widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {
+                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
+                        let w_evt = unbound_widgets::WidgetInputEvent::PointerUp { pos: *pos };
+                        let mut store = self.widget_state.borrow_mut();
+                        let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                        drop(store);
+                        if changed {
+                            let is_split_pane = self
+                                .widget_state
+                                .borrow()
+                                .get::<unbound_widgets::SplitPaneState>(owner_key)
+                                .is_some();
+                            if is_split_pane {
+                                self.force_rebuild = true;
+                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                            } else if self.sync_form_binding(owner_key) {
+                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                            } else {
+                                widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                            }
+                            widget_consumed = true;
                         }
-                        widget_consumed = true;
                     }
                 }
             }
@@ -18551,6 +18852,112 @@ mod tests {
         assert_eq!(rt.world().len(), 2);
         assert!(rt.collector.primitives.len() >= 1200);
         assert_eq!(rt.collector.primitives.len(), 1200);
+    }
+
+    #[test]
+    fn canvas_draw_list_batches_1000_plus_mixed_rects_glyphs_and_text_in_single_taffy_node() {
+        struct MixedDrawListApp;
+
+        impl Application for MixedDrawListApp {
+            type State = ();
+
+            fn init(&mut self, _: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut commands = Vec::with_capacity(1100);
+                for i in 0..500 {
+                    commands.push(Draw2dCommand::rounded_rect(
+                        Rect::new((i % 25) as f32 * 30.0, (i / 25) as f32 * 18.0, 26.0, 14.0),
+                        [3.0; 4],
+                        unbound_theme::Token::SURFACE_RAISED,
+                    ));
+                }
+                for i in 0..200 {
+                    commands.push(Draw2dCommand::solid_rect_rgba(
+                        Rect::new(
+                            (i % 25) as f32 * 30.0,
+                            380.0 + (i / 25) as f32 * 18.0,
+                            24.0,
+                            14.0,
+                        ),
+                        [80, 140, 220, 255],
+                        2.0,
+                    ));
+                }
+                for i in 0..250 {
+                    commands.push(Draw2dCommand::glyph_char(
+                        Rect::new(
+                            (i % 25) as f32 * 30.0,
+                            540.0 + (i / 25) as f32 * 24.0,
+                            20.0,
+                            20.0,
+                        ),
+                        'A',
+                        16.0,
+                        unbound_theme::Token::TEXT_PRIMARY,
+                    ));
+                }
+                for i in 0..150 {
+                    commands.push(Draw2dCommand::text(
+                        Rect::new(
+                            (i % 15) as f32 * 50.0,
+                            800.0 + (i / 15) as f32 * 18.0,
+                            44.0,
+                            16.0,
+                        ),
+                        "ID",
+                        12.0,
+                        unbound_theme::Token::TEXT_SECONDARY,
+                    ));
+                }
+                ui.canvas_draw_list(101, Some(Vec2::new(800.0, 1000.0)), commands);
+            }
+        }
+
+        let mut rt = AppRuntime::new(MixedDrawListApp, Vec2::new(800.0, 1000.0));
+        let _ = rt.frame(0.0);
+        // Only the root container + 1 CanvasDrawList Taffy node exist; zero extra layout nodes.
+        assert_eq!(rt.world().len(), 2);
+        assert!(
+            rt.collector.primitives.len() > 1000,
+            "expected >1000 batched primitives, got {}",
+            rt.collector.primitives.len()
+        );
+
+        let a_glyphs: Vec<&unbound_gpu::data::GpuPrimitiveInstance> = rt
+            .collector
+            .primitives
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.prim_type(),
+                    unbound_gpu::data::PrimType::Glyph | unbound_gpu::data::PrimType::GlyphColor
+                ) && p.fill_token_or_uv == u32::from(unbound_theme::Token::TEXT_PRIMARY.raw())
+            })
+            .collect();
+        assert_eq!(a_glyphs.len(), 250);
+        let first_layer = a_glyphs[0].border_token_or_tex;
+        let first_pl = rt.collector.payloads[a_glyphs[0].extra_payload_idx as usize];
+        for prim in &a_glyphs[1..] {
+            assert_eq!(prim.border_token_or_tex, first_layer);
+            let pl = rt.collector.payloads[prim.extra_payload_idx as usize];
+            assert_eq!(pl.p0, first_pl.p0);
+            assert_eq!(pl.p1, first_pl.p1);
+        }
+        assert!(
+            rt.glyph_cache.resident_glyphs() <= 8,
+            "expected identical glyphs to reuse a single atlas slot, got {} resident glyphs",
+            rt.glyph_cache.resident_glyphs()
+        );
     }
 
     #[test]
@@ -21520,5 +21927,201 @@ mod tests {
             .last()
             .expect("marquee primitive");
         assert_ne!(overlay_prim.clip_idx, unbound_gpu::data::CLIP_NONE);
+    }
+
+    #[test]
+    fn declaration_order_reconciliation_preserves_toolbar_and_icon_slot_geometry() {
+        const TOOLBAR_ROW: u64 = 0x6600_0001;
+        const LEFT_A: u64 = 0x6600_0002;
+        const LEFT_B: u64 = 0x6600_0003;
+        const SPACER: u64 = 0x6600_0004;
+        const RIGHT_BTN: u64 = 0x6600_0005;
+
+        const ITEM_ROW: u64 = 0x6600_0010;
+        const PLACEHOLDER_ICON: u64 = 0x6600_0011;
+        const REAL_ICON: u64 = 0x6600_0012;
+        const ITEM_LABEL: u64 = 0x6600_0013;
+
+        #[derive(Default)]
+        struct ReorderState {
+            show_left_buttons: bool,
+            icon_loaded: bool,
+            reverse_left: bool,
+        }
+
+        struct ReorderApp;
+
+        impl Application for ReorderApp {
+            type State = ReorderState;
+
+            fn init(&mut self, _ctx: &mut AppContext) -> ReorderState {
+                ReorderState::default()
+            }
+
+            fn view(&mut self, state: &ReorderState, v: &mut ViewBuilder<'_>) {
+                v.container(
+                    0x6600_0000,
+                    RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::percent(100.0)),
+                    |root| {
+                        // 1. 模拟命令栏：首帧窄窗隐藏左侧按钮，次帧宽窗恢复后不得跑到 spacer / 右侧按钮后面
+                        root.container(
+                            TOOLBAR_ROW,
+                            RawNodeDesc::container()
+                                .row()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(40.0))
+                                .gap(4.0),
+                            |bar| {
+                                if state.show_left_buttons {
+                                    if state.reverse_left {
+                                        bar.container(
+                                            LEFT_B,
+                                            RawNodeDesc::container()
+                                                .width(Dim::px(40.0))
+                                                .height(Dim::px(32.0)),
+                                            |_| {},
+                                        );
+                                        bar.container(
+                                            LEFT_A,
+                                            RawNodeDesc::container()
+                                                .width(Dim::px(40.0))
+                                                .height(Dim::px(32.0)),
+                                            |_| {},
+                                        );
+                                    } else {
+                                        bar.container(
+                                            LEFT_A,
+                                            RawNodeDesc::container()
+                                                .width(Dim::px(40.0))
+                                                .height(Dim::px(32.0)),
+                                            |_| {},
+                                        );
+                                        bar.container(
+                                            LEFT_B,
+                                            RawNodeDesc::container()
+                                                .width(Dim::px(40.0))
+                                                .height(Dim::px(32.0)),
+                                            |_| {},
+                                        );
+                                    }
+                                }
+                                bar.spacer(SPACER);
+                                bar.container(
+                                    RIGHT_BTN,
+                                    RawNodeDesc::container()
+                                        .width(Dim::px(60.0))
+                                        .height(Dim::px(32.0)),
+                                    |_| {},
+                                );
+                            },
+                        );
+
+                        // 2. 模拟详情行：首帧渲染占位图标 + 名称，次帧替换为真实图标键后图标必须仍在名称左侧
+                        root.container(
+                            ITEM_ROW,
+                            RawNodeDesc::container()
+                                .row()
+                                .width(Dim::px(300.0))
+                                .height(Dim::px(28.0))
+                                .gap(6.0),
+                            |row| {
+                                if state.icon_loaded {
+                                    row.container(
+                                        REAL_ICON,
+                                        RawNodeDesc::container()
+                                            .width(Dim::px(16.0))
+                                            .height(Dim::px(16.0)),
+                                        |_| {},
+                                    );
+                                } else {
+                                    row.container(
+                                        PLACEHOLDER_ICON,
+                                        RawNodeDesc::container()
+                                            .width(Dim::px(16.0))
+                                            .height(Dim::px(16.0)),
+                                        |_| {},
+                                    );
+                                }
+                                row.container(
+                                    ITEM_LABEL,
+                                    RawNodeDesc::container()
+                                        .width(Dim::px(120.0))
+                                        .height(Dim::px(16.0)),
+                                    |_| {},
+                                );
+                            },
+                        );
+                    },
+                );
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut ReorderState,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+
+        let mut rt = AppRuntime::new(ReorderApp, Vec2::new(600.0, 200.0));
+
+        // Frame 1: 窄窗状态（仅 spacer + RIGHT_BTN）+ 占位图标
+        let _ = rt.frame(0.0);
+        let ph_rect = rt.widget_rect(PLACEHOLDER_ICON).expect("placeholder rect");
+        let label_rect_1 = rt.widget_rect(ITEM_LABEL).expect("label rect frame 1");
+        assert!(ph_rect.origin.x < label_rect_1.origin.x);
+
+        // Frame 2: 宽窗恢复左侧按钮 + 异步图标加载完成切换为 REAL_ICON
+        rt.state_mut().show_left_buttons = true;
+        rt.state_mut().icon_loaded = true;
+        rt.force_rebuild = true;
+        let _ = rt.frame(0.016);
+
+        let left_a = rt.widget_rect(LEFT_A).expect("LEFT_A rect");
+        let left_b = rt.widget_rect(LEFT_B).expect("LEFT_B rect");
+        let spacer = rt.widget_rect(SPACER).expect("SPACER rect");
+        let right_btn = rt.widget_rect(RIGHT_BTN).expect("RIGHT_BTN rect");
+        assert!(
+            left_a.origin.x < left_b.origin.x
+                && left_b.origin.x < spacer.origin.x
+                && spacer.origin.x < right_btn.origin.x,
+            "工具栏恢复后应严格遵循声明序：left_a={:?} left_b={:?} spacer={:?} right={:?}",
+            left_a,
+            left_b,
+            spacer,
+            right_btn,
+        );
+        assert!(
+            left_a.origin.x < 10.0,
+            "左侧按钮不得被 spacer 推到右侧：left_a={:?}",
+            left_a
+        );
+
+        let real_icon = rt.widget_rect(REAL_ICON).expect("REAL_ICON rect");
+        let label_rect_2 = rt.widget_rect(ITEM_LABEL).expect("label rect frame 2");
+        assert!(
+            real_icon.origin.x < label_rect_2.origin.x,
+            "异步图标就绪后必须保持在名称左侧：icon={:?} label={:?}",
+            real_icon,
+            label_rect_2
+        );
+
+        // Frame 3: 兄弟顺序反转（LEFT_B 在 LEFT_A 之前）
+        rt.state_mut().reverse_left = true;
+        rt.force_rebuild = true;
+        let _ = rt.frame(0.032);
+        let left_a_3 = rt.widget_rect(LEFT_A).expect("LEFT_A rect frame 3");
+        let left_b_3 = rt.widget_rect(LEFT_B).expect("LEFT_B rect frame 3");
+        assert!(
+            left_b_3.origin.x < left_a_3.origin.x,
+            "兄弟声明序反转后坐标应同步反转：left_b={:?} left_a={:?}",
+            left_b_3,
+            left_a_3
+        );
     }
 }

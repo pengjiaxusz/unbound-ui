@@ -1254,8 +1254,9 @@ impl<A: Application> WindowContext<A> {
         let renderer = self.renderer.take();
         let swapchain = self.swapchain.take();
         let surface = self.surface.take();
-        if let Some(renderer) = renderer {
-            renderer.gpu.wait_idle();
+        if let Some(mut renderer) = renderer {
+            // 仅等待本窗口自身在飞帧围栏退役，禁止调用全局 `vkDeviceWaitIdle` 阻塞共享 `VkDevice` 上的其他存活窗口。
+            let _ = renderer.wait_for_previous_frame();
             if let Some(swapchain) = swapchain {
                 swapchain.destroy(&renderer.gpu);
             }
@@ -1479,6 +1480,7 @@ struct ActiveCrossWindowDrag {
     title: String,
     proxy_size: (u32, u32),
     overlay: unbound_widgets::DockOverlayState,
+    excluded_window: Option<WindowId>,
     last_target_window: Option<WindowId>,
     last_route: Option<CrossWindowDragRoute>,
     last_update: Instant,
@@ -1520,6 +1522,8 @@ pub struct MultiWindowCoordinator<A: Application> {
     focused_window_id: Option<WindowId>,
     headless_work_areas: Vec<MonitorWorkArea>,
     pending_floating_live_syncs: FxHashMap<WindowId, FloatingLiveSync>,
+    /// 本轮事件泵末尾待激活并置顶到前台的目标原生窗口 ID 队列。
+    pending_window_activations: Vec<WindowId>,
     primary_config: WindowConfig,
     factory: Box<dyn MultiWindowFactory<A>>,
     on_window_created: Option<WindowCreatedHook>,
@@ -1531,13 +1535,21 @@ pub struct MultiWindowCoordinator<A: Application> {
     shared_theme_trigger: Option<(ThemeSnapshotKey, f64)>,
     /// Active live cross-window drag routing session, if any.
     active_cross_window_drag: Option<ActiveCrossWindowDrag>,
+    /// 最近一次非取消结束的跨窗拖拽权威提交路由，供上层通过 [`Self::take_committed_cross_window_drag`] 消费。
+    committed_cross_window_drag: Option<CrossWindowDragRoute>,
+    /// 多窗几何快照脏标记（仅在窗口位置/尺寸/可见性/集合变化时置位，避免拖拽每像素重复广播）。
+    geometries_dirty: bool,
+    /// 最近一次广播给各窗口运行时的几何快照，用于等值去重。
+    last_broadcast_geometries: Option<Arc<Vec<WindowGeometry>>>,
+    /// 累计实际执行全窗几何广播的次数（用于节流验证与诊断）。
+    geometry_broadcast_count: u64,
     /// 进程级唯一拖拽会话互斥仲裁器（防止数据拖拽与工作区拖拽串台）。
     drag_arbitrator: unbound_workspace::DragSessionArbitrator,
     /// 当前驱动 `GhostPurpose::DragProxy` 展示的统一无焦点反馈胶囊规格。
     active_drag_hud: Option<unbound_widgets::DragFeedbackHudSpec>,
     /// 当前驱动 `GhostPurpose::TearOutPreview` 幽灵窗贴图的真实帧 RGBA8 快照（若有）。
     active_tear_out_snapshot: Option<crate::TearOutFrameSnapshot>,
-    /// 副窗 `WindowDrag` 期间同步的半透明不透明度表（默认 `1.0`，拖动中通常为 `0.55`）。
+    /// 窗口 `WindowDrag` 期间的可选不透明度覆写表（默认保持 `1.0` 不透明）。
     window_opacities: FxHashMap<WindowId, f32>,
     /// 数据拖拽悬停未激活 Tab 的 500ms 自动切页计时器。
     tab_hover_timer: unbound_workspace::TabHoverActivateTimer,
@@ -1610,6 +1622,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             focused_window_id: None,
             headless_work_areas: Vec::new(),
             pending_floating_live_syncs: FxHashMap::default(),
+            pending_window_activations: Vec::new(),
             primary_config,
             factory: Box::new(factory),
             on_window_created: None,
@@ -1618,6 +1631,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
             theme_clock_epoch: Instant::now(),
             shared_theme_trigger: None,
             active_cross_window_drag: None,
+            committed_cross_window_drag: None,
+            geometries_dirty: true,
+            last_broadcast_geometries: None,
+            geometry_broadcast_count: 0,
             drag_arbitrator: unbound_workspace::DragSessionArbitrator::new(),
             active_drag_hud: None,
             active_tear_out_snapshot: None,
@@ -2290,9 +2307,38 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .map(|geom| geom.id)
     }
 
+    /// 标记多窗几何快照已脏，待下次同步时向各窗口运行时广播。
+    pub fn mark_geometries_dirty(&mut self) {
+        self.geometries_dirty = true;
+    }
+
+    /// 返回累计实际向全窗运行时广播几何快照的次数。
+    #[must_use]
+    pub const fn geometry_broadcast_count(&self) -> u64 {
+        self.geometry_broadcast_count
+    }
+
+    /// 仅在几何脏标记置位时执行全窗几何广播，几何未变化时零分配跳过。
+    pub fn sync_all_window_geometries_to_runtimes_if_dirty(&mut self) -> bool {
+        if !self.geometries_dirty {
+            return false;
+        }
+        self.sync_all_window_geometries_to_runtimes();
+        true
+    }
+
     /// Broadcasts the current in-process multi-window geometry snapshot into every registered `AppRuntime`.
     pub fn sync_all_window_geometries_to_runtimes(&mut self) {
-        let snapshot = Arc::new(self.all_window_geometries());
+        let current = self.all_window_geometries();
+        if !self.geometries_dirty
+            && self
+                .last_broadcast_geometries
+                .as_deref()
+                .is_some_and(|prev| prev == &current)
+        {
+            return;
+        }
+        let snapshot = Arc::new(current);
         for slot in self.registry.iter_mut() {
             let bounds = self
                 .floating_host
@@ -2304,6 +2350,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 .runtime
                 .set_all_window_geometries(Arc::clone(&snapshot));
         }
+        self.last_broadcast_geometries = Some(snapshot);
+        self.geometries_dirty = false;
+        self.geometry_broadcast_count = self.geometry_broadcast_count.saturating_add(1);
     }
 
     /// 查询指定窗口当前是否可见。
@@ -2356,6 +2405,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         };
         ctx.set_screen_origin(origin);
         ctx.runtime.set_window_screen_origin(origin, id);
+        self.geometries_dirty = true;
         self.sync_all_window_geometries_to_runtimes();
         true
     }
@@ -2366,6 +2416,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             return false;
         };
         ctx.set_os_scale(os_scale);
+        self.geometries_dirty = true;
         self.sync_all_window_geometries_to_runtimes();
         true
     }
@@ -2404,7 +2455,20 @@ impl<A: Application> MultiWindowCoordinator<A> {
     /// 在全部已注册窗口中按屏幕物理坐标命中目标窗口，并返回 `(target_window, target_local_logical)`。
     #[must_use]
     pub fn hit_test_screen_window(&self, screen_physical: Vec2) -> Option<(WindowId, Vec2)> {
+        self.hit_test_screen_window_excluding(screen_physical, None)
+    }
+
+    /// 在全部已注册窗口中按屏幕物理坐标命中目标窗口，并可选排除指定窗口（如整窗拖拽时的源窗口或当前拆出的活窗）。
+    #[must_use]
+    pub fn hit_test_screen_window_excluding(
+        &self,
+        screen_physical: Vec2,
+        exclude_window: Option<WindowId>,
+    ) -> Option<(WindowId, Vec2)> {
         for slot in self.registry.iter() {
+            if exclude_window == Some(slot.id) {
+                continue;
+            }
             let floating = self.floating_host.get(slot.id);
             let visible = floating.map_or(slot.visible, |s| s.visible);
             let role = floating.map_or(slot.context.config.role, |s| s.role);
@@ -2432,6 +2496,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
     /// 执行单帧跨窗拖拽坐标映射与候选路由：
     /// `source_local_logical` → 屏幕物理坐标 → 命中目标 `WindowId` → 目标窗局部逻辑坐标，
     /// 并驱动 [`unbound_widgets::DockOverlayState`] 与 `TearOut` 拖拽代理协同。
+    ///
+    /// 当拖拽源为整窗（[`unbound_widgets::DockDragSource::Shell`]）时自动排除 `source_id` 自身，
+    /// 避免标题栏整窗拖拽命中自身触发 `"Cannot Dock Here"`。
     pub fn route_cross_window_drag(
         &self,
         source_id: WindowId,
@@ -2441,8 +2508,41 @@ impl<A: Application> MultiWindowCoordinator<A> {
         dt: f32,
         proxy_title: &str,
     ) -> Option<CrossWindowDragRoute> {
+        let auto_exclude = match overlay.source() {
+            Some(unbound_widgets::DockDragSource::Shell { .. }) => Some(source_id),
+            _ => None,
+        };
+        self.route_cross_window_drag_excluding(
+            source_id,
+            source_local_logical,
+            overlay,
+            window_panes,
+            dt,
+            proxy_title,
+            auto_exclude,
+        )
+    }
+
+    /// 执行单帧跨窗拖拽坐标映射与候选路由，并允许显式排除指定窗口（例如拆出中的临时活窗或源窗口）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn route_cross_window_drag_excluding(
+        &self,
+        source_id: WindowId,
+        source_local_logical: Vec2,
+        overlay: &mut unbound_widgets::DockOverlayState,
+        window_panes: &[(WindowId, Vec<unbound_widgets::DockCandidatePane>)],
+        dt: f32,
+        proxy_title: &str,
+        exclude_window: Option<WindowId>,
+    ) -> Option<CrossWindowDragRoute> {
         let screen_physical = self.local_to_screen_physical(source_id, source_local_logical)?;
-        let hit = self.hit_test_screen_window(screen_physical);
+        let effective_exclude = match overlay.source() {
+            Some(unbound_widgets::DockDragSource::Shell { .. }) => {
+                exclude_window.or(Some(source_id))
+            }
+            _ => exclude_window,
+        };
+        let hit = self.hit_test_screen_window_excluding(screen_physical, effective_exclude);
 
         if let Some((target_id, target_local)) = hit {
             let target_ctx = self.registry.get(target_id)?;
@@ -2498,6 +2598,29 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .and_then(|drag| drag.last_route.as_ref())
     }
 
+    /// 取出最近一次正常松手提交的权威跨窗拖拽路由载荷（消费后清空）。
+    pub fn take_committed_cross_window_drag(&mut self) -> Option<CrossWindowDragRoute> {
+        self.committed_cross_window_drag.take()
+    }
+
+    /// 只读查看最近一次正常松手提交的权威跨窗拖拽路由载荷。
+    #[must_use]
+    pub fn committed_cross_window_drag(&self) -> Option<&CrossWindowDragRoute> {
+        self.committed_cross_window_drag.as_ref()
+    }
+
+    /// 更新当前活跃跨窗拖拽路由在屏幕命中测试中应排除的窗口（例如实时拆出的临时活窗）。
+    pub fn set_cross_window_drag_excluded_window(&mut self, window_id: Option<WindowId>) {
+        if let Some(active) = self.active_cross_window_drag.as_mut() {
+            active.excluded_window = match active.source {
+                unbound_widgets::DockDragSource::Shell { .. } => {
+                    window_id.or(Some(active.source_window))
+                }
+                unbound_widgets::DockDragSource::Tab { .. } => window_id,
+            };
+        }
+    }
+
     /// Returns the active cross-screen drag proxy ghost window state, if any.
     #[must_use]
     pub fn drag_proxy_ghost(&self) -> Option<&crate::DragProxyGhostState> {
@@ -2539,6 +2662,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
     /// 强制取消当前全部活跃拖拽会话（含跨窗停靠路由、悬停切页计时器与反馈胶囊）。
     pub fn force_cancel_drag_session(&mut self) -> unbound_workspace::ActiveDragKind {
         let prev = self.drag_arbitrator.force_cancel();
+        self.committed_cross_window_drag = None;
         let _ = self.finish_cross_window_drag(true);
         self.tab_hover_timer.reset();
         self.active_drag_hud = None;
@@ -2752,7 +2876,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         out
     }
 
-    /// 同步副窗 `WindowDrag` 期间的半透明不透明度（典型值为 `0.55`；传入 `1.0` 恢复不透明）。
+    /// 同步窗口 `WindowDrag` 期间的可选不透明度（默认保持 `1.0` 不透明）。
     pub fn sync_window_drag_opacity(&mut self, window_id: WindowId, opacity: f32) -> bool {
         let clamped = if opacity.is_finite() {
             opacity.clamp(0.05, 1.0)
@@ -2980,6 +3104,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 ctx.set_screen_origin((applied_rect.x, applied_rect.y));
                 ctx.set_outer_bounds(applied_rect);
             }
+            self.geometries_dirty = true;
             let sync = self.pending_floating_live_syncs.entry(id).or_default();
             sync.visible = Some(applied_visible);
             if self
@@ -3076,12 +3201,21 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let mut overlay = unbound_widgets::DockOverlayState::new();
         overlay.begin_drag(source, pointer_local);
         let clamped_size = (proxy_size.0.max(1), proxy_size.1.max(1));
+        self.committed_cross_window_drag = None;
+        for slot in self.registry.iter_mut() {
+            slot.context.runtime.set_committed_cross_window_drag(None);
+        }
+        let excluded_window = match source {
+            unbound_widgets::DockDragSource::Shell { .. } => Some(source_window),
+            unbound_widgets::DockDragSource::Tab { .. } => None,
+        };
         self.active_cross_window_drag = Some(ActiveCrossWindowDrag {
             source_window,
             source,
             title: title.into(),
             proxy_size: clamped_size,
             overlay,
+            excluded_window,
             last_target_window: None,
             last_route: None,
             last_update: Instant::now(),
@@ -3111,13 +3245,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
             return None;
         }
         let window_panes = self.collect_dock_candidate_panes();
-        let route = self.route_cross_window_drag(
+        let route = self.route_cross_window_drag_excluding(
             source_id,
             source_local_logical,
             &mut active.overlay,
             &window_panes,
             dt,
             &active.title,
+            active.excluded_window,
         );
         let Some(route) = route else {
             self.active_cross_window_drag = Some(active);
@@ -3183,12 +3318,16 @@ impl<A: Application> MultiWindowCoordinator<A> {
         active.last_route = Some(route.clone());
         active.last_update = Instant::now();
         self.active_cross_window_drag = Some(active);
-        self.sync_all_window_geometries_to_runtimes();
+        let _ = self.sync_all_window_geometries_to_runtimes_if_dirty();
         Some(route)
     }
 
     /// Finishes or cancels the active cross-window drag session, clearing target previews and closing the ghost proxy.
-    pub fn finish_cross_window_drag(&mut self, _cancelled: bool) -> Option<CrossWindowDragRoute> {
+    ///
+    /// - `cancelled == false`：保留最后有效的 [`CrossWindowDragRoute`] 并暂存到
+    ///   [`Self::take_committed_cross_window_drag`]，供上层完成权威整窗/标签 Dock 提交；
+    /// - `cancelled == true`：清零暂存提交载荷并返回 `None`。
+    pub fn finish_cross_window_drag(&mut self, cancelled: bool) -> Option<CrossWindowDragRoute> {
         let active = self.active_cross_window_drag.take()?;
         let drag_kind = drag_kind_for_dock_source(active.source_window, active.source);
         let _ = self.drag_arbitrator.end(drag_kind);
@@ -3203,8 +3342,35 @@ impl<A: Application> MultiWindowCoordinator<A> {
             slot.context.runtime.set_cross_window_drag_target(None);
         }
         self.close_drag_proxy_ghost_window();
+        self.geometries_dirty = true;
         self.sync_all_window_geometries_to_runtimes();
-        active.last_route
+        for slot in self.registry.iter_mut() {
+            slot.context.runtime.set_committed_cross_window_drag(None);
+        }
+        if cancelled {
+            self.committed_cross_window_drag = None;
+            None
+        } else {
+            let committed = active.last_route;
+            self.committed_cross_window_drag = committed.clone();
+            if let Some(route) = committed.as_ref() {
+                if let Some(src_ctx) = self.registry.get_mut(active.source_window) {
+                    src_ctx
+                        .runtime
+                        .set_committed_cross_window_drag(Some(route.clone()));
+                }
+                if let Some(target_id) = route.target_window {
+                    if target_id != active.source_window {
+                        if let Some(dst_ctx) = self.registry.get_mut(target_id) {
+                            dst_ctx
+                                .runtime
+                                .set_committed_cross_window_drag(Some(route.clone()));
+                        }
+                    }
+                }
+            }
+            committed
+        }
     }
 
     /// 统计当前注册表中处于可见状态的 `Standard` 主窗口数量。
@@ -3378,6 +3544,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
         let _ = self.floating_host.unregister(id);
         self.pending_floating_live_syncs.remove(&id);
+        self.pending_window_activations.retain(|&wid| wid != id);
+        self.geometries_dirty = true;
         let owner_to_notify = self.floating_window_owners.remove(&id);
         if self.focused_window_id == Some(id) {
             self.focused_window_id = None;
@@ -3466,21 +3634,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
             }
             WindowCommand::SetWindowVisibleNoActivate { id, visible } => {
-                if self.floating_host.set_visible(*id, *visible) {
-                    self.registry.set_visible(*id, *visible);
-                    if let Some(target_ctx) = self.registry.get_mut(*id) {
-                        target_ctx.pacer.set_visible(*visible);
-                        if *visible {
-                            // 跨窗唤醒休眠幽灵窗时同步解除节流挂起并标全量脏，防止首帧被跳过。
-                            target_ctx.pacer.set_occluded(false);
-                            target_ctx.pacer.set_minimized(false);
-                            target_ctx.pacer.request_immediate(Instant::now());
-                            target_ctx.runtime.mark(crate::DirtyFlags::ALL);
-                        }
-                    }
-                    let sync = self.pending_floating_live_syncs.entry(*id).or_default();
-                    sync.visible = Some(*visible);
-                }
+                let _ = self.set_target_window_visible(*id, *visible);
             }
             WindowCommand::SetWindowAlwaysOnTop { id, topmost } => {
                 if let Some(eff_topmost) = self.floating_host.set_always_on_top(*id, *topmost) {
@@ -3523,6 +3677,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     *rect
                 };
                 if let Some(applied) = self.floating_host.set_outer_rect(*id, target_rect) {
+                    self.geometries_dirty = true;
                     if self
                         .floating_host
                         .capabilities()
@@ -3530,6 +3685,22 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     {
                         let sync = self.pending_floating_live_syncs.entry(*id).or_default();
                         sync.outer_rect = Some(applied);
+                    }
+                } else if let Some(target_ctx) = self.registry.get_mut(*id) {
+                    target_ctx.set_screen_origin((target_rect.x, target_rect.y));
+                    target_ctx.set_outer_bounds(target_rect);
+                    target_ctx
+                        .runtime
+                        .set_window_screen_origin((target_rect.x, target_rect.y), *id);
+                    target_ctx.runtime.set_window_outer_bounds(target_rect);
+                    self.geometries_dirty = true;
+                    if self
+                        .floating_host
+                        .capabilities()
+                        .supports_global_positioning
+                    {
+                        let sync = self.pending_floating_live_syncs.entry(*id).or_default();
+                        sync.outer_rect = Some(target_rect);
                     }
                 }
             }
@@ -3566,7 +3737,102 @@ impl<A: Application> MultiWindowCoordinator<A> {
         unbound_platform::apply_floating_live_sync(window, sync);
     }
 
-    /// 排空待跨窗口同步到目标原生窗口的运行期热更新状态（如唤醒/定位休眠 `Ghost` 窗）。
+    /// 定向设置任意目标窗口（含 `Standard` 实时拆出真窗与浮窗）的屏幕物理外框左上角坐标。
+    ///
+    /// 同步更新内存几何并写入跨窗运行期同步队列，由平台事件泵末尾以无激活方式驱动原生窗口紧跟光标。
+    pub fn set_target_window_outer_position(&mut self, target: WindowId, x: i32, y: i32) -> bool {
+        let updated_rect = if let Some(state) = self.floating_host.get(target) {
+            let rect = ScreenRect::new(x, y, state.outer_rect.width, state.outer_rect.height);
+            let applied = self
+                .floating_host
+                .set_outer_rect(target, rect)
+                .unwrap_or(rect);
+            if let Some(ctx) = self.registry.get_mut(target) {
+                ctx.set_screen_origin((applied.x, applied.y));
+                ctx.set_outer_bounds(applied);
+                ctx.runtime
+                    .set_window_screen_origin((applied.x, applied.y), target);
+                ctx.runtime.set_window_outer_bounds(applied);
+            }
+            applied
+        } else if let Some(ctx) = self.registry.get_mut(target) {
+            let mut bounds = ctx.outer_bounds();
+            bounds.x = x;
+            bounds.y = y;
+            ctx.set_screen_origin((x, y));
+            ctx.set_outer_bounds(bounds);
+            ctx.runtime.set_window_screen_origin((x, y), target);
+            ctx.runtime.set_window_outer_bounds(bounds);
+            bounds
+        } else {
+            return false;
+        };
+        self.geometries_dirty = true;
+        if self
+            .floating_host
+            .capabilities()
+            .supports_global_positioning
+        {
+            let sync = self.pending_floating_live_syncs.entry(target).or_default();
+            sync.outer_rect = Some(updated_rect);
+        }
+        true
+    }
+
+    /// 定向设置任意目标窗口（含 `Standard` 临时拆出窗与浮窗）的无激活可见性。
+    ///
+    /// 隐藏时挂起节流；复显时解除遮挡/最小化标记并标全量脏，同时排入无激活显示同步队列（`SW_SHOWNOACTIVATE`）。
+    pub fn set_target_window_visible(&mut self, target: WindowId, visible: bool) -> bool {
+        let in_floating = self.floating_host.set_visible(target, visible);
+        let in_registry = self.registry.get(target).is_some();
+        if !in_floating && !in_registry {
+            return false;
+        }
+        self.registry.set_visible(target, visible);
+        if let Some(target_ctx) = self.registry.get_mut(target) {
+            target_ctx.pacer.set_visible(visible);
+            if visible {
+                target_ctx.pacer.set_occluded(false);
+                target_ctx.pacer.set_minimized(false);
+                target_ctx.pacer.request_immediate(Instant::now());
+                target_ctx.runtime.mark(crate::DirtyFlags::ALL);
+            }
+        }
+        self.geometries_dirty = true;
+        let sync = self.pending_floating_live_syncs.entry(target).or_default();
+        sync.visible = Some(visible);
+        true
+    }
+
+    /// 定向激活目标窗口并将其置顶到前台（用于无激活拆出真窗在松手落定后正式获焦）。
+    pub fn activate_target_window(&mut self, target: WindowId) -> bool {
+        let Some(target_ctx) = self.registry.get_mut(target) else {
+            return false;
+        };
+        target_ctx.pacer.set_visible(true);
+        target_ctx.pacer.set_occluded(false);
+        target_ctx.pacer.set_minimized(false);
+        target_ctx.pacer.set_focused(true);
+        target_ctx.pacer.request_immediate(Instant::now());
+        target_ctx.runtime.mark(crate::DirtyFlags::ALL);
+        let _ = target_ctx.runtime.set_window_focused(true);
+        self.registry.set_visible(target, true);
+        if !self.is_window_no_activate(target) {
+            self.focused_window_id = Some(target);
+        }
+        if !self.pending_window_activations.contains(&target) {
+            self.pending_window_activations.push(target);
+        }
+        self.geometries_dirty = true;
+        true
+    }
+
+    /// 排空待激活置顶到前台的目标原生窗口 ID 队列。
+    pub fn take_pending_window_activations(&mut self) -> Vec<WindowId> {
+        core::mem::take(&mut self.pending_window_activations)
+    }
+
+    /// 排空待跨窗口同步到目标原生窗口的运行期热更新状态（如唤醒/定位休眠 `Ghost` 窗或拆出真窗）。
     pub fn take_pending_floating_syncs(&mut self) -> Vec<(WindowId, FloatingLiveSync)> {
         core::mem::take(&mut self.pending_floating_live_syncs)
             .into_iter()
@@ -3703,6 +3969,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
                 WindowCommand::CloseDragProxyGhost => {
                     self.close_drag_proxy_ghost_window();
+                }
+                WindowCommand::SetTargetOuterPosition { target, x, y } => {
+                    let _ = self.set_target_window_outer_position(target, x, y);
+                }
+                WindowCommand::SetTargetVisible { target, visible } => {
+                    let _ = self.set_target_window_visible(target, visible);
+                }
+                WindowCommand::ActivateTargetWindow { target } => {
+                    let _ = self.activate_target_window(target);
                 }
             }
         }
@@ -3984,10 +4259,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
             if let Some(slot) = self.registry.get_mut(id) {
                 slot.runtime.sync_window_always_on_top(eff_topmost);
             }
-            if visible && self.focused_window_id.is_none() {
+            if !policy.no_activate && visible && self.focused_window_id.is_none() {
                 self.focused_window_id = Some(id);
             }
         }
+        self.geometries_dirty = true;
         self.sync_all_window_geometries_to_runtimes();
         if let Some(hook) = self.on_window_created.as_mut() {
             hook(id, window);
@@ -4146,7 +4422,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     other @ (WindowCommand::BeginCrossWindowDrag { .. }
                     | WindowCommand::EndCrossWindowDrag { .. }
                     | WindowCommand::SyncDragProxyGhost { .. }
-                    | WindowCommand::CloseDragProxyGhost) => {
+                    | WindowCommand::CloseDragProxyGhost
+                    | WindowCommand::SetTargetOuterPosition { .. }
+                    | WindowCommand::SetTargetVisible { .. }
+                    | WindowCommand::ActivateTargetWindow { .. }) => {
                         deferred_cross_drag.push(other);
                     }
                 }
@@ -4291,6 +4570,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
                 WindowCommand::CloseDragProxyGhost => {
                     self.close_drag_proxy_ghost_window();
+                }
+                WindowCommand::SetTargetOuterPosition { target, x, y } => {
+                    let _ = self.set_target_window_outer_position(target, x, y);
+                }
+                WindowCommand::SetTargetVisible { target, visible } => {
+                    let _ = self.set_target_window_visible(target, visible);
+                }
+                WindowCommand::ActivateTargetWindow { target } => {
+                    let _ = self.activate_target_window(target);
                 }
                 _ => {}
             }
@@ -4690,6 +4978,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
 
     fn take_pending_floating_syncs(&mut self) -> Vec<(WindowId, FloatingLiveSync)> {
         MultiWindowCoordinator::take_pending_floating_syncs(self)
+    }
+
+    fn take_pending_window_activations(&mut self) -> Vec<WindowId> {
+        MultiWindowCoordinator::take_pending_window_activations(self)
     }
 
     fn take_popup_sync_requests(&mut self) -> Vec<(u64, PopupWindowConfig)> {
@@ -5154,6 +5446,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
         }
         if geometry_changed {
+            self.geometries_dirty = true;
             self.sync_all_window_geometries_to_runtimes();
         }
         if let Some(local_pos) = drag_move_local {
@@ -5523,7 +5816,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         {
             let _ = self.step_active_cross_window_drag(id, pointer_local, dt);
         } else {
-            self.sync_all_window_geometries_to_runtimes();
+            let _ = self.sync_all_window_geometries_to_runtimes_if_dirty();
         }
         self.flush_floating_live_sync(id, window);
 
@@ -7952,5 +8245,176 @@ mod tests {
         assert!(ctx.swapchain_dirty);
         assert_eq!(ctx.runtime.dirty(), DirtyFlags::ALL);
         assert!(ctx.runtime.needs_full_rebuild());
+    }
+
+    #[test]
+    fn shell_drag_excludes_source_window_and_retains_committed_route_unless_cancelled() {
+        let cfg_a = WindowConfig {
+            title: "WinA".to_owned(),
+            width: 400,
+            height: 300,
+            position: WindowPosition::Physical { x: 0, y: 0 },
+            ..WindowConfig::default()
+        };
+        let cfg_b = WindowConfig {
+            title: "WinB".to_owned(),
+            width: 400,
+            height: 300,
+            position: WindowPosition::Physical { x: 100, y: 0 },
+            ..WindowConfig::default()
+        };
+        let mut coord =
+            MultiWindowCoordinator::new(cfg_a.clone(), |id: WindowId, _: &WindowConfig| {
+                TaggedApp {
+                    window_id: id,
+                    events: Vec::new(),
+                }
+            });
+        let win_a = WindowId(1);
+        let win_b = WindowId(2);
+        coord.register_headless_window(win_a, cfg_a);
+        coord.register_headless_window(win_b, cfg_b);
+
+        // 重叠区域 (200, 100) 若不排除源窗会命中 win_a；排除 win_a 后必须穿透命中 win_b。
+        assert_eq!(
+            coord
+                .hit_test_screen_window(Vec2::new(200.0, 100.0))
+                .map(|(id, _)| id),
+            Some(win_a)
+        );
+        assert_eq!(
+            coord
+                .hit_test_screen_window_excluding(Vec2::new(200.0, 100.0), Some(win_a))
+                .map(|(id, _)| id),
+            Some(win_b)
+        );
+
+        // 发起整窗 Shell 拖拽：即使光标落在 win_a 与 win_b 重叠区，也绝不命中 win_a 自身。
+        let route = coord
+            .begin_cross_window_drag(
+                win_a,
+                unbound_widgets::DockDragSource::Shell { window_id: win_a.0 },
+                "WinA",
+                Vec2::new(200.0, 100.0),
+                (200, 44),
+            )
+            .expect("shell drag route");
+        assert_eq!(route.target_window, Some(win_b));
+        assert!(!route.tear_out);
+
+        // 非取消结束：保留权威提交路由供上层 take_committed_cross_window_drag() 消费。
+        let finished = coord.finish_cross_window_drag(false);
+        assert_eq!(finished.as_ref().and_then(|r| r.target_window), Some(win_b));
+        let committed = coord
+            .take_committed_cross_window_drag()
+            .expect("committed route must be retained");
+        assert_eq!(committed.target_window, Some(win_b));
+        assert!(coord.take_committed_cross_window_drag().is_none());
+
+        // 取消结束：不提交并清零。
+        let _ = coord.begin_cross_window_drag(
+            win_a,
+            unbound_widgets::DockDragSource::Shell { window_id: win_a.0 },
+            "WinA",
+            Vec2::new(200.0, 100.0),
+            (200, 44),
+        );
+        assert!(coord.finish_cross_window_drag(true).is_none());
+        assert!(coord.take_committed_cross_window_drag().is_none());
+    }
+
+    #[test]
+    fn targeted_standard_window_controls_queue_live_syncs_and_activations() {
+        let cfg_a = WindowConfig::default().with_title("Main");
+        let mut cfg_b = WindowConfig::default().with_title("Detached");
+        cfg_b.floating_policy.no_activate = true;
+        let mut coord =
+            MultiWindowCoordinator::new(cfg_a.clone(), |id: WindowId, _: &WindowConfig| {
+                TaggedApp {
+                    window_id: id,
+                    events: Vec::new(),
+                }
+            });
+        coord.set_headless_capabilities(FloatingWindowCapabilities::win32_full());
+        let win_a = WindowId(1);
+        let win_b = WindowId(2);
+        coord.register_headless_window(win_a, cfg_a);
+        coord.register_headless_window(win_b, cfg_b);
+
+        assert!(coord.set_target_window_outer_position(win_b, 320, 180));
+        assert_eq!(
+            coord.outer_bounds(win_b).map(|r| (r.x, r.y)),
+            Some((320, 180))
+        );
+        assert!(coord.set_target_window_visible(win_b, false));
+        assert_eq!(coord.window_visible(win_b), Some(false));
+        let syncs = coord.take_pending_floating_syncs();
+        let b_sync = syncs
+            .into_iter()
+            .find(|(id, _)| *id == win_b)
+            .map(|(_, s)| s)
+            .expect("target window live sync queued");
+        assert_eq!(b_sync.visible, Some(false));
+        assert_eq!(b_sync.outer_rect.map(|r| (r.x, r.y)), Some((320, 180)));
+
+        assert!(coord.activate_target_window(win_b));
+        assert_eq!(coord.window_visible(win_b), Some(true));
+        assert_eq!(coord.focused_window_id(), Some(win_b));
+        assert_eq!(coord.take_pending_window_activations(), vec![win_b]);
+        assert!(coord.take_pending_window_activations().is_empty());
+    }
+
+    #[test]
+    fn cross_window_drag_move_throttles_geometry_broadcasts_when_unchanged() {
+        let cfg_a = WindowConfig {
+            title: "WinA".to_owned(),
+            width: 400,
+            height: 300,
+            position: WindowPosition::Physical { x: 0, y: 0 },
+            ..WindowConfig::default()
+        };
+        let cfg_b = WindowConfig {
+            title: "WinB".to_owned(),
+            width: 400,
+            height: 300,
+            position: WindowPosition::Physical { x: 500, y: 0 },
+            ..WindowConfig::default()
+        };
+        let mut coord =
+            MultiWindowCoordinator::new(cfg_a.clone(), |id: WindowId, _: &WindowConfig| {
+                TaggedApp {
+                    window_id: id,
+                    events: Vec::new(),
+                }
+            });
+        let win_a = WindowId(1);
+        let win_b = WindowId(2);
+        coord.register_headless_window(win_a, cfg_a);
+        coord.register_headless_window(win_b, cfg_b);
+
+        let _ = coord.begin_cross_window_drag(
+            win_a,
+            unbound_widgets::DockDragSource::Tab {
+                window_id: win_a.0,
+                pane_id: 1,
+                tab_id: 1,
+            },
+            "Tab 1",
+            Vec2::new(600.0, 100.0),
+            (180, 44),
+        );
+        let baseline = coord.geometry_broadcast_count();
+        for step in 0..10 {
+            let _ = coord.process_cross_window_drag_move(
+                win_a,
+                Vec2::new(600.0 + step as f32, 100.0),
+                1.0 / 120.0,
+            );
+        }
+        assert_eq!(
+            coord.geometry_broadcast_count(),
+            baseline,
+            "unchanged window geometries must not rebroadcast on every drag pixel"
+        );
     }
 }

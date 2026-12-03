@@ -4,17 +4,54 @@
 //! 批量发射通道：所有命令坐标均以宿主容器 `bounds.origin` 为原点，经 [`emit_draw_list`]
 //! 直接打包为 [`GpuPrimitiveInstance`] 与 [`GpuPayload`] 并可选挂载单一 AABB 裁剪节点。
 
+use std::borrow::Cow;
 use unbound_canvas::ResolvedTileDraw;
 use unbound_gpu::data::{
     pack_rgba8, BlendMode, ExternalTextureFilter, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
     GpuTransform, ImageChannelMask, PassLayer, PrimFlags, PrimType, SubElement, CLIP_NONE,
     TRIANGLE_EDGE_AA_0, TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2,
 };
+
 use unbound_math::{Affine2, Rect, Vec2};
+use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::elided_text::{elide_text_with_measure, ElideMode};
+use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::surface_fill::GradientDirection;
 use crate::{primitive, WidgetOutput};
+
+/// Color source for 2D draw list glyph and text commands.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Draw2dColor {
+    /// Theme palette token resolved dynamically on the GPU.
+    Token(Token),
+    /// Direct sRGB RGBA8 color passed via `PrimFlags::DIRECT_RGBA_FILL`.
+    Rgba([u8; 4]),
+}
+
+impl Draw2dColor {
+    /// Returns `true` if this color is fully transparent and produces no visible output.
+    #[must_use]
+    pub const fn is_transparent(self) -> bool {
+        match self {
+            Self::Token(token) => token.raw() == Token::NONE.raw(),
+            Self::Rgba(rgba) => rgba[3] == 0,
+        }
+    }
+}
+
+impl From<Token> for Draw2dColor {
+    fn from(token: Token) -> Self {
+        Self::Token(token)
+    }
+}
+
+impl From<[u8; 4]> for Draw2dColor {
+    fn from(rgba: [u8; 4]) -> Self {
+        Self::Rgba(rgba)
+    }
+}
 
 /// 单条 2D 批量绘制命令（坐标均相对于容器 `bounds.origin`）。
 #[derive(Clone, Debug, PartialEq)]
@@ -119,6 +156,39 @@ pub enum Draw2dCommand {
         asset_id: u64,
         uv_rect: [f32; 4],
         radius: f32,
+        opacity: f32,
+    },
+    /// Single glyph or symbol string rendered through the shared glyph atlas.
+    ///
+    /// Coordinates in `bounds` are relative to the host container's `bounds.origin`.
+    /// When emitted via [`emit_draw_list_with_text`] or `unbound-app`'s `CanvasDrawList`,
+    /// identical `(glyph, font_size, phase)` entries reuse a single atlas slot and batch
+    /// into the existing MDI pipeline without allocating extra layout nodes.
+    Glyph {
+        bounds: Rect,
+        glyph: String,
+        font_size: f32,
+        color: Draw2dColor,
+        weight: u16,
+        align_x: AlignX,
+        align_y: AlignY,
+        family: Option<String>,
+        opacity: f32,
+    },
+    /// Single-line text rendered through the shared text shaper and glyph atlas.
+    ///
+    /// Coordinates in `bounds` are relative to the host container's `bounds.origin`.
+    /// Supports horizontal/vertical alignment inside `bounds` and optional width elision.
+    Text {
+        bounds: Rect,
+        text: String,
+        font_size: f32,
+        color: Draw2dColor,
+        weight: u16,
+        align_x: AlignX,
+        align_y: AlignY,
+        elide: Option<ElideMode>,
+        family: Option<String>,
         opacity: f32,
     },
 }
@@ -281,6 +351,60 @@ impl Draw2dCommand {
         }
     }
 
+    /// Constructs a centered glyph command with default weight `400` and opacity `1.0`.
+    #[must_use]
+    pub fn glyph(
+        bounds: Rect,
+        glyph: impl Into<String>,
+        font_size: f32,
+        color: impl Into<Draw2dColor>,
+    ) -> Self {
+        Self::Glyph {
+            bounds,
+            glyph: glyph.into(),
+            font_size,
+            color: color.into(),
+            weight: 400,
+            align_x: AlignX::Center,
+            align_y: AlignY::Middle,
+            family: None,
+            opacity: 1.0,
+        }
+    }
+
+    /// Constructs a centered single-codepoint glyph command with default weight `400` and opacity `1.0`.
+    #[must_use]
+    pub fn glyph_char(
+        bounds: Rect,
+        codepoint: char,
+        font_size: f32,
+        color: impl Into<Draw2dColor>,
+    ) -> Self {
+        Self::glyph(bounds, codepoint.to_string(), font_size, color)
+    }
+
+    /// Constructs a single-line text command aligned `(Left, Middle)` with default weight `400` and opacity `1.0`.
+    #[must_use]
+    pub fn text(
+        bounds: Rect,
+        text: impl Into<String>,
+        font_size: f32,
+        color: impl Into<Draw2dColor>,
+    ) -> Self {
+        Self::Text {
+            bounds,
+            text: text.into(),
+            font_size,
+            color: color.into(),
+            weight: 400,
+            align_x: AlignX::Left,
+            align_y: AlignY::Middle,
+            elide: None,
+            family: None,
+            opacity: 1.0,
+        }
+    }
+
     /// 为矩形、圆角矩形或圆形附加描边颜色与线宽（其他命令保持不变）。
     #[must_use]
     pub fn with_stroke(mut self, stroke: Token, stroke_width: f32) -> Self {
@@ -310,7 +434,9 @@ impl Draw2dCommand {
             | Self::CheckerboardRect { .. }
             | Self::SolidRectRgba { .. }
             | Self::ExternalImage { .. }
-            | Self::AssetImage { .. } => {}
+            | Self::AssetImage { .. }
+            | Self::Glyph { .. }
+            | Self::Text { .. } => {}
         }
         self
     }
@@ -328,7 +454,9 @@ impl Draw2dCommand {
             | Self::GradientRect { opacity: o, .. }
             | Self::CheckerboardRect { opacity: o, .. }
             | Self::ExternalImage { opacity: o, .. }
-            | Self::AssetImage { opacity: o, .. } => {
+            | Self::AssetImage { opacity: o, .. }
+            | Self::Glyph { opacity: o, .. }
+            | Self::Text { opacity: o, .. } => {
                 *o = opacity;
             }
             Self::SolidRectRgba { rgba, .. } => {
@@ -416,6 +544,61 @@ impl Draw2dCommand {
     pub fn with_halo_uv(mut self, halo_uv: bool) -> Self {
         if let Self::ExternalImage { halo_uv: slot, .. } = &mut self {
             *slot = halo_uv;
+        }
+        self
+    }
+
+    /// Sets horizontal and vertical alignment for [`Self::Glyph`] and [`Self::Text`] commands.
+    #[must_use]
+    pub fn with_align(mut self, align_x: AlignX, align_y: AlignY) -> Self {
+        match &mut self {
+            Self::Glyph {
+                align_x: ax,
+                align_y: ay,
+                ..
+            }
+            | Self::Text {
+                align_x: ax,
+                align_y: ay,
+                ..
+            } => {
+                *ax = align_x;
+                *ay = align_y;
+            }
+            _ => {}
+        }
+        self
+    }
+
+    /// Sets font weight for [`Self::Glyph`] and [`Self::Text`] commands.
+    #[must_use]
+    pub fn with_weight(mut self, weight: u16) -> Self {
+        match &mut self {
+            Self::Glyph { weight: w, .. } | Self::Text { weight: w, .. } => {
+                *w = weight;
+            }
+            _ => {}
+        }
+        self
+    }
+
+    /// Sets optional width elision mode for [`Self::Text`] commands.
+    #[must_use]
+    pub fn with_elide(mut self, elide: Option<ElideMode>) -> Self {
+        if let Self::Text { elide: slot, .. } = &mut self {
+            *slot = elide;
+        }
+        self
+    }
+
+    /// Sets an explicit font family override for [`Self::Glyph`] and [`Self::Text`] commands.
+    #[must_use]
+    pub fn with_font_family(mut self, family: impl Into<String>) -> Self {
+        match &mut self {
+            Self::Glyph { family: slot, .. } | Self::Text { family: slot, .. } => {
+                *slot = Some(family.into());
+            }
+            _ => {}
         }
         self
     }
@@ -760,6 +943,28 @@ pub fn emit_draw_list_in_layer(
     output
 }
 
+/// Emits a 2D draw list into the specified pass layer and chunk origin, shaping any
+/// [`Draw2dCommand::Glyph`] and [`Draw2dCommand::Text`] commands through `text_ctx`.
+#[must_use]
+pub fn emit_draw_list_in_layer_with_text(
+    bounds: Rect,
+    commands: &[Draw2dCommand],
+    z_base: u16,
+    clip: bool,
+    pass_layer: PassLayer,
+    chunk_id: [i32; 2],
+    text_ctx: &mut TextCtx<'_>,
+) -> WidgetOutput {
+    let mut output = emit_draw_list_with_text(bounds, commands, z_base, clip, text_ctx);
+    output.pass_layer = pass_layer;
+    if chunk_id != [0, 0] {
+        for prim in &mut output.primitives {
+            prim.chunk_id = chunk_id;
+        }
+    }
+    output
+}
+
 /// 将画布瓦片直通层批次发射到指定渲染通道与 chunk 原点的 [`WidgetOutput`]。
 #[must_use]
 pub fn emit_canvas_tile_layer_in_layer(
@@ -786,6 +991,29 @@ pub fn emit_draw_list(
     commands: &[Draw2dCommand],
     z_base: u16,
     clip: bool,
+) -> WidgetOutput {
+    emit_draw_list_inner(bounds, commands, z_base, clip, None)
+}
+
+/// Emits a 2D draw list while shaping [`Draw2dCommand::Glyph`] and [`Draw2dCommand::Text`]
+/// commands through the shared [`TextCtx`] (reusing its `TextEngine` and `GlyphCache`).
+#[must_use]
+pub fn emit_draw_list_with_text(
+    bounds: Rect,
+    commands: &[Draw2dCommand],
+    z_base: u16,
+    clip: bool,
+    text_ctx: &mut TextCtx<'_>,
+) -> WidgetOutput {
+    emit_draw_list_inner(bounds, commands, z_base, clip, Some(text_ctx))
+}
+
+fn emit_draw_list_inner(
+    bounds: Rect,
+    commands: &[Draw2dCommand],
+    z_base: u16,
+    clip: bool,
+    mut text_ctx: Option<&mut TextCtx<'_>>,
 ) -> WidgetOutput {
     if bounds.width() <= 0.0 || bounds.height() <= 0.0 || commands.is_empty() {
         return WidgetOutput::default();
@@ -1170,10 +1398,205 @@ pub fn emit_draw_list(
                 // 未经运行时解析的异步资产引用在纯控件层安全忽略。
                 continue;
             }
+            Draw2dCommand::Glyph {
+                bounds: glyph_bounds,
+                glyph,
+                font_size,
+                color,
+                weight,
+                align_x,
+                align_y,
+                family,
+                opacity,
+            } => {
+                let clamped_opacity = if opacity.is_finite() {
+                    opacity.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if glyph.is_empty()
+                    || glyph_bounds.width() <= 0.0
+                    || glyph_bounds.height() <= 0.0
+                    || !font_size.is_finite()
+                    || *font_size <= 0.0
+                    || clamped_opacity <= 0.0
+                    || color.is_transparent()
+                {
+                    continue;
+                }
+                let Some(ctx) = text_ctx.as_deref_mut() else {
+                    continue;
+                };
+                let effective_size = font_size.max(1.0);
+                let world_rect = Rect::new(
+                    origin.x + glyph_bounds.origin.x,
+                    origin.y + glyph_bounds.origin.y,
+                    glyph_bounds.width(),
+                    glyph_bounds.height(),
+                );
+                let is_pua_symbol = glyph
+                    .chars()
+                    .all(|ch| ('\u{E000}'..='\u{F8FF}').contains(&ch));
+                let quads = if family.is_none() && is_pua_symbol {
+                    if *align_x == AlignX::Center && *align_y == AlignY::Middle && *weight == 400 {
+                        ctx.shape_symbol_glyph(glyph, world_rect, effective_size)
+                            .unwrap_or_else(|| {
+                                ctx.shape_line_styled(
+                                    glyph,
+                                    world_rect,
+                                    effective_size,
+                                    *weight,
+                                    None,
+                                    *align_x,
+                                    *align_y,
+                                )
+                            })
+                    } else {
+                        let sym_family = ctx.symbol_font_family().map(str::to_owned);
+                        ctx.shape_line_styled(
+                            glyph,
+                            world_rect,
+                            effective_size,
+                            *weight,
+                            sym_family.as_deref(),
+                            *align_x,
+                            *align_y,
+                        )
+                    }
+                } else {
+                    ctx.shape_line_styled(
+                        glyph,
+                        world_rect,
+                        effective_size,
+                        *weight,
+                        family.as_deref(),
+                        *align_x,
+                        *align_y,
+                    )
+                };
+                emit_draw_list_glyph_quads(
+                    &mut output,
+                    &quads,
+                    *color,
+                    clamped_opacity,
+                    z_base,
+                    clip_idx,
+                );
+            }
+            Draw2dCommand::Text {
+                bounds: text_bounds,
+                text,
+                font_size,
+                color,
+                weight,
+                align_x,
+                align_y,
+                elide,
+                family,
+                opacity,
+            } => {
+                let clamped_opacity = if opacity.is_finite() {
+                    opacity.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if text.is_empty()
+                    || text_bounds.width() <= 0.0
+                    || text_bounds.height() <= 0.0
+                    || !font_size.is_finite()
+                    || *font_size <= 0.0
+                    || clamped_opacity <= 0.0
+                    || color.is_transparent()
+                {
+                    continue;
+                }
+                let Some(ctx) = text_ctx.as_deref_mut() else {
+                    continue;
+                };
+                let effective_size = font_size.max(1.0);
+                let display: Cow<'_, str> = if let Some(mode) = *elide {
+                    let elided =
+                        elide_text_with_measure(text, text_bounds.width(), mode, |candidate| {
+                            if let Some(fam) = family.as_deref() {
+                                let scale = ctx.effective_raster_scale();
+                                let mut style =
+                                    unbound_text::TextStyle::sized(effective_size * scale);
+                                style.weight = *weight;
+                                style.family = Some(fam.to_owned());
+                                ctx.engine.shape(candidate, &style).width / scale
+                            } else {
+                                ctx.measure_line(candidate, effective_size, *weight).x
+                            }
+                        });
+                    Cow::Owned(elided.display)
+                } else {
+                    Cow::Borrowed(text.as_str())
+                };
+                if display.is_empty() {
+                    continue;
+                }
+                let world_rect = Rect::new(
+                    origin.x + text_bounds.origin.x,
+                    origin.y + text_bounds.origin.y,
+                    text_bounds.width(),
+                    text_bounds.height(),
+                );
+                let quads = ctx.shape_line_styled(
+                    display.as_ref(),
+                    world_rect,
+                    effective_size,
+                    *weight,
+                    family.as_deref(),
+                    *align_x,
+                    *align_y,
+                );
+                emit_draw_list_glyph_quads(
+                    &mut output,
+                    &quads,
+                    *color,
+                    clamped_opacity,
+                    z_base,
+                    clip_idx,
+                );
+            }
         }
     }
 
     output
+}
+
+/// Emits shaped glyph quads into `output` with draw-list clipping, opacity, and optional direct RGBA color.
+fn emit_draw_list_glyph_quads(
+    output: &mut WidgetOutput,
+    quads: &[GlyphQuad],
+    color: Draw2dColor,
+    opacity: f32,
+    z_base: u16,
+    clip_idx: u32,
+) {
+    if quads.is_empty() {
+        return;
+    }
+    let start_idx = output.primitives.len();
+    let token = match color {
+        Draw2dColor::Token(token) => token,
+        Draw2dColor::Rgba(_) => Token::NONE,
+    };
+    primitive::glyphs(
+        quads,
+        token,
+        z_base,
+        &mut output.primitives,
+        &mut output.payloads,
+    );
+    for prim in &mut output.primitives[start_idx..] {
+        prim.clip_idx = clip_idx;
+        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_base, opacity);
+        if let Draw2dColor::Rgba(rgba) = color {
+            prim.fill_token_or_uv = pack_rgba8(rgba);
+            prim.prim_type_and_flags |= u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+        }
+    }
 }
 
 /// 将 [`CanvasTileDraw`] 瓦片直通列表直接批量发射为 [`WidgetOutput`]（零 Taffy 子节点开销）。
@@ -1956,6 +2379,176 @@ mod tests {
         assert_eq!(
             collector.payloads[1].image_filter(),
             ExternalTextureFilter::Bicubic
+        );
+    }
+
+    #[test]
+    fn emits_glyph_and_text_commands_with_color_modes_elision_and_degenerate_skip() {
+        let bounds = Rect::new(20.0, 10.0, 400.0, 200.0);
+        let direct_rgba = [240, 128, 32, 255];
+        let commands = vec![
+            Draw2dCommand::glyph_char(Rect::new(0.0, 0.0, 24.0, 24.0), 'A', 16.0, Token::ACCENT),
+            Draw2dCommand::glyph(Rect::new(30.0, 0.0, 24.0, 24.0), "B", 16.0, direct_rgba)
+                .with_align(AlignX::Left, AlignY::Top)
+                .with_opacity(0.75),
+            Draw2dCommand::text(
+                Rect::new(0.0, 40.0, 240.0, 24.0),
+                "Hello",
+                14.0,
+                Token::TEXT_PRIMARY,
+            )
+            .with_weight(600),
+            Draw2dCommand::text(
+                Rect::new(0.0, 72.0, 32.0, 24.0),
+                "VeryLongSingleLineLabelForElision",
+                14.0,
+                direct_rgba,
+            )
+            .with_elide(Some(ElideMode::End)),
+            // Degenerate commands must be skipped safely.
+            Draw2dCommand::glyph(Rect::new(0.0, 0.0, 20.0, 20.0), "", 16.0, Token::ACCENT),
+            Draw2dCommand::glyph_char(Rect::new(0.0, 0.0, 20.0, 20.0), 'X', 0.0, Token::ACCENT),
+            Draw2dCommand::text(
+                Rect::new(0.0, 0.0, 100.0, 20.0),
+                "Hidden",
+                14.0,
+                Token::NONE,
+            ),
+            Draw2dCommand::text(
+                Rect::new(0.0, 0.0, 100.0, 20.0),
+                "ZeroAlpha",
+                14.0,
+                [255, 255, 255, 0],
+            ),
+        ];
+
+        // Plain emit_draw_list without TextCtx must safely skip Glyph and Text.
+        let without_text = emit_draw_list(bounds, &commands, 60, true);
+        assert!(without_text.primitives.is_empty());
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
+        let out = emit_draw_list_with_text(bounds, &commands, 60, true, &mut text_ctx);
+        assert!(!out.primitives.is_empty());
+        assert_eq!(out.clips.len(), 1);
+        for prim in &out.primitives {
+            assert!(
+                matches!(prim.prim_type(), PrimType::Glyph | PrimType::GlyphColor),
+                "expected glyph primitive, got {:?}",
+                prim.prim_type()
+            );
+            assert_eq!(prim.clip_idx, 0);
+            assert_eq!(prim.depth_u16(), 60);
+        }
+        let has_token_accent = out
+            .primitives
+            .iter()
+            .any(|p| p.fill_token_or_uv == u32::from(Token::ACCENT.raw()));
+        let has_direct_rgba = out.primitives.iter().any(|p| {
+            let (_, _, flags) = GpuPrimitiveInstance::unpack_type(p.prim_type_and_flags);
+            (flags & PrimFlags::DIRECT_RGBA_FILL.bits()) != 0
+                && p.fill_token_or_uv == pack_rgba8(direct_rgba)
+        });
+        assert!(has_token_accent);
+        assert!(has_direct_rgba);
+    }
+
+    #[test]
+    fn mixed_batch_of_over_1000_rects_glyphs_and_text_reuses_single_atlas_slot() {
+        let mut commands = Vec::with_capacity(1100);
+        for i in 0..400 {
+            commands.push(Draw2dCommand::rounded_rect(
+                Rect::new((i % 40) as f32 * 20.0, (i / 40) as f32 * 20.0, 18.0, 18.0),
+                [4.0; 4],
+                Token::SURFACE_RAISED,
+            ));
+        }
+        for i in 0..200 {
+            commands.push(Draw2dCommand::solid_rect_rgba(
+                Rect::new(
+                    (i % 40) as f32 * 20.0,
+                    220.0 + (i / 40) as f32 * 20.0,
+                    16.0,
+                    16.0,
+                ),
+                [64, 160, 255, 220],
+                3.0,
+            ));
+        }
+        for i in 0..300 {
+            commands.push(Draw2dCommand::glyph_char(
+                Rect::new(
+                    (i % 30) as f32 * 24.0,
+                    340.0 + (i / 30) as f32 * 24.0,
+                    20.0,
+                    20.0,
+                ),
+                'A',
+                16.0,
+                Token::TEXT_PRIMARY,
+            ));
+        }
+        for i in 0..200 {
+            commands.push(Draw2dCommand::text(
+                Rect::new(
+                    (i % 20) as f32 * 40.0,
+                    600.0 + (i / 20) as f32 * 18.0,
+                    36.0,
+                    16.0,
+                ),
+                "OK",
+                12.0,
+                Token::TEXT_SECONDARY,
+            ));
+        }
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
+        let out = emit_draw_list_with_text(
+            Rect::new(0.0, 0.0, 1000.0, 900.0),
+            &commands,
+            80,
+            true,
+            &mut text_ctx,
+        );
+        assert!(out.primitives.len() > 1000, "got {}", out.primitives.len());
+
+        // All 300 identical 'A' glyphs (placed at integer-aligned bounds with identical font_size)
+        // must hit the exact same atlas layer and UV slot.
+        let a_glyphs: Vec<&GpuPrimitiveInstance> = out
+            .primitives
+            .iter()
+            .filter(|p| {
+                matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor)
+                    && p.fill_token_or_uv == u32::from(Token::TEXT_PRIMARY.raw())
+            })
+            .collect();
+        assert_eq!(a_glyphs.len(), 300);
+        let first_layer = a_glyphs[0].border_token_or_tex;
+        let first_pl = out.payloads[a_glyphs[0].extra_payload_idx as usize];
+        for prim in &a_glyphs[1..] {
+            assert_eq!(prim.border_token_or_tex, first_layer);
+            let pl = out.payloads[prim.extra_payload_idx as usize];
+            assert_eq!(pl.p0, first_pl.p0);
+            assert_eq!(pl.p1, first_pl.p1);
+        }
+        // Only a handful of unique glyphs ('A', 'O', 'K') should be resident in the atlas.
+        assert!(
+            cache.resident_glyphs() <= 8,
+            "expected shared atlas reuse, got {} resident glyphs",
+            cache.resident_glyphs()
         );
     }
 }

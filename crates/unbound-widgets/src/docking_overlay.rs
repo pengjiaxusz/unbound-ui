@@ -27,6 +27,9 @@ pub const SHELL_DWELL_TOLERANCE_PX: f32 = 12.0;
 /// 标签栏重排插入指示线宽度（2 px）。
 pub const REORDER_INDICATOR_WIDTH: f32 = 2.0;
 
+/// 标签栏上下垂直磁吸容差（8 dp）。
+pub const TAB_BAR_MAGNET_MARGIN_PX: f32 = 8.0;
+
 /// 整窗外缘吸附带厚度（逻辑像素）。
 pub const ROOT_EDGE_BAND_PX: f32 = 24.0;
 
@@ -150,6 +153,8 @@ pub struct DockCandidatePane {
     pub tab_bar_height: f32,
     /// 标签栏内各标签页矩形（用于计算 `Reorder` 2px 插入指示线）。
     pub tab_rects: Vec<Rect>,
+    /// 可选排除的标签栏区域（如融合标题栏右侧系统窗口按钮区）。
+    pub excluded_tab_bar_rect: Option<Rect>,
     /// 嵌套层级深度（数值越大越靠近最内层面板）。
     pub nesting_depth: u8,
     /// 是否允许中心合并。
@@ -169,6 +174,7 @@ impl DockCandidatePane {
             rect,
             tab_bar_height: DOCK_TAB_BAR,
             tab_rects: Vec::new(),
+            excluded_tab_bar_rect: None,
             nesting_depth: 0,
             allow_center: true,
             allow_nest: false,
@@ -187,6 +193,13 @@ impl DockCandidatePane {
     #[must_use]
     pub fn with_tab_rects(mut self, tab_rects: Vec<Rect>) -> Self {
         self.tab_rects = tab_rects;
+        self
+    }
+
+    /// 设置标签栏中需要排除的保留区矩形（如融合标题栏右侧系统窗口按钮区）。
+    #[must_use]
+    pub const fn with_excluded_tab_bar_rect(mut self, rect: Rect) -> Self {
+        self.excluded_tab_bar_rect = Some(rect);
         self
     }
 
@@ -209,6 +222,28 @@ impl DockCandidatePane {
     pub fn tab_bar_rect(&self) -> Rect {
         let h = self.tab_bar_height.max(0.0).min(self.rect.size.y.max(0.0));
         Rect::new(self.rect.origin.x, self.rect.origin.y, self.rect.size.x, h)
+    }
+
+    /// 面板顶部标签栏含上下 `±8dp` 垂直磁吸容差的命中矩形。
+    #[must_use]
+    pub fn tab_bar_magnet_rect(&self) -> Rect {
+        let bar = self.tab_bar_rect();
+        if bar.size.x <= 0.0 || bar.size.y <= 0.0 {
+            return Rect::ZERO;
+        }
+        Rect::new(
+            bar.origin.x,
+            bar.origin.y - TAB_BAR_MAGNET_MARGIN_PX,
+            bar.size.x,
+            bar.size.y + TAB_BAR_MAGNET_MARGIN_PX * 2.0,
+        )
+    }
+
+    /// 判断指针是否落在被排除的标签栏保留区内（例如系统窗口按钮区）。
+    #[must_use]
+    pub fn is_in_excluded_tab_bar(&self, pointer: Vec2) -> bool {
+        self.excluded_tab_bar_rect
+            .is_some_and(|ex| ex.size.x > 0.0 && ex.size.y > 0.0 && ex.contains_point(pointer))
     }
 
     /// 避开顶部标签栏后的内容区矩形（`Center` 预览目标）。
@@ -567,7 +602,7 @@ impl DockOverlayState {
         self.dwell_target_window = None;
         self.dwell_anchor = pointer;
         self.dwell_elapsed = 0.0;
-        self.dwell_armed = !source.is_shell();
+        self.dwell_armed = true;
         self.visibility = Tween::settled(0.0, MotionToken::OverlayPreview);
     }
 
@@ -702,39 +737,11 @@ impl DockOverlayState {
             0
         };
 
-        // 更新整窗外壳跨视口 500ms / 12px 驻留防抖状态机。
-        if source.is_shell() {
-            match target_window {
-                Some(dst_win) if dst_win != source.window_id() => {
-                    if self.dwell_target_window != Some(dst_win) {
-                        self.dwell_target_window = Some(dst_win);
-                        self.dwell_anchor = pointer;
-                        self.dwell_elapsed = 0.0;
-                        self.dwell_armed = false;
-                    } else if !self.dwell_armed {
-                        let dist = (pointer - self.dwell_anchor).length();
-                        if dist > SHELL_DWELL_TOLERANCE_PX {
-                            self.dwell_anchor = pointer;
-                            self.dwell_elapsed = 0.0;
-                        } else if dt.is_finite() && dt > 0.0 {
-                            self.dwell_elapsed += dt;
-                            if self.dwell_elapsed >= SHELL_DWELL_SECS {
-                                self.dwell_armed = true;
-                            }
-                        }
-                    }
-                }
-                _ => {
-                    self.dwell_target_window = target_window;
-                    self.dwell_anchor = pointer;
-                    self.dwell_elapsed = 0.0;
-                    self.dwell_armed = false;
-                }
-            }
-        } else {
-            self.dwell_target_window = target_window;
-            self.dwell_armed = true;
-        }
+        // 废除旧版 500ms 跨窗悬停延迟：单标签与整窗拖拽均即时武装停靠预览。
+        self.dwell_target_window = target_window;
+        self.dwell_anchor = pointer;
+        self.dwell_elapsed = 0.0;
+        self.dwell_armed = true;
 
         // 驱动 `MotionToken::OverlayPreview`（120ms）显隐过渡；减弱动画时单步瞬切。
         let target_alpha = if self.visible_target().is_some() {
@@ -773,11 +780,8 @@ impl DockOverlayState {
         Some(proxy)
     }
 
-    fn requires_dwell_for(&self, target_window: Option<u64>) -> bool {
-        match (self.source, target_window) {
-            (Some(DockDragSource::Shell { window_id: src }), Some(dst)) => dst != src,
-            _ => false,
-        }
+    fn requires_dwell_for(&self, _target_window: Option<u64>) -> bool {
+        false
     }
 }
 
@@ -789,7 +793,18 @@ pub fn resolve_candidates(
     windows: &[DockCandidateWindow],
 ) -> Vec<DockDropTarget> {
     let Some(window) = windows.iter().find(|w| {
-        w.bounds.size.x > 0.0 && w.bounds.size.y > 0.0 && w.bounds.contains_point(pointer)
+        if matches!(source, DockDragSource::Shell { window_id } if window_id == w.window_id) {
+            return false;
+        }
+        w.bounds.size.x > 0.0
+            && w.bounds.size.y > 0.0
+            && (w.bounds.contains_point(pointer)
+                || w.panes.iter().any(|p| {
+                    p.rect.size.x > 0.0
+                        && p.rect.size.y > 0.0
+                        && p.tab_bar_magnet_rect().contains_point(pointer)
+                        && !p.is_in_excluded_tab_bar(pointer)
+                }))
     }) else {
         return vec![DockDropTarget::tear_out()];
     };
@@ -803,7 +818,13 @@ pub fn resolve_candidates(
     let mut matched_panes: Vec<&DockCandidatePane> = window
         .panes
         .iter()
-        .filter(|p| p.rect.size.x > 0.0 && p.rect.size.y > 0.0 && p.rect.contains_point(pointer))
+        .filter(|p| {
+            p.rect.size.x > 0.0
+                && p.rect.size.y > 0.0
+                && (p.rect.contains_point(pointer)
+                    || (p.tab_bar_magnet_rect().contains_point(pointer)
+                        && !p.is_in_excluded_tab_bar(pointer)))
+        })
         .collect();
     // 按嵌套深度降序、面积升序排序，保证最内层面板排在索引 0。
     matched_panes.sort_by(|a, b| {
@@ -896,14 +917,15 @@ fn resolve_pane_target(
         } if window_id == window.window_id && pane_id == pane.pane_id
     );
 
-    // 1. 指针落在标签栏内且存在标签几何时，生成 `Reorder` 2px 插入指示线。
-    if !source.is_shell()
-        && tab_bar.size.y > 0.0
-        && tab_bar.contains_point(pointer)
-        && !pane.tab_rects.is_empty()
+    // 1. 指针落在标签栏及其上下 ±8dp 垂直磁吸带内（且避开排除区）时，
+    //    单标签与整窗拖拽均命中 `Reorder` 2px 插入指示线；即使 `tab_rects` 为空也安全回退末尾。
+    let tab_bar_magnet = pane.tab_bar_magnet_rect();
+    if tab_bar.size.y > 0.0
+        && tab_bar_magnet.contains_point(pointer)
+        && !pane.is_in_excluded_tab_bar(pointer)
     {
         let (insert_index, line_x) = resolve_tab_reorder_line(&pane.tab_rects, tab_bar, pointer.x);
-        let blocked = window.blocked || pane.blocked;
+        let blocked = window.blocked || pane.blocked || dragging_self_shell;
         let preview_rect = Rect::new(
             (line_x - REORDER_INDICATOR_WIDTH * 0.5).clamp(
                 tab_bar.origin.x,
@@ -928,6 +950,8 @@ fn resolve_pane_target(
             preview_rect,
             hint: if blocked {
                 "Cannot Reorder Here".to_owned()
+            } else if source.is_shell() {
+                "Dock Into Tab Bar".to_owned()
             } else {
                 "Reorder Tab".to_owned()
             },
@@ -936,9 +960,16 @@ fn resolve_pane_target(
         };
     }
 
-    // 2. 在面板内判定四边外侧 25% 区域或中心区。
+    // 2. 在面板内容区（标签栏下方）判定四边外侧 25% 区域或中心区。
+    let content = pane.content_rect();
+    let vertical_bounds = if content.size.y > 0.0 {
+        content
+    } else {
+        pane.rect
+    };
     let nx = ((pointer.x - pane.rect.origin.x) / pane.rect.size.x).clamp(0.0, 1.0);
-    let ny = ((pointer.y - pane.rect.origin.y) / pane.rect.size.y).clamp(0.0, 1.0);
+    let ny =
+        ((pointer.y - vertical_bounds.origin.y) / vertical_bounds.size.y.max(1.0)).clamp(0.0, 1.0);
     let mut best_edge: Option<DockEdge> = None;
     let mut best_dist = 0.25_f32;
     if nx < best_dist {
@@ -980,7 +1011,6 @@ fn resolve_pane_target(
     }
 
     // 3. 中心区域：避开顶部标签栏，仅高亮内容区；拖回自身原组中心视为 `Blocked`。
-    let content = pane.content_rect();
     if pane.allow_nest && !window.blocked && !pane.blocked && !dragging_self_shell && !is_self_pane
     {
         let inset = 6.0_f32
@@ -1626,7 +1656,7 @@ mod tests {
         assert!(tab_state.visible_target().is_some());
         assert_eq!(tab_state.preview_opacity(), 1.0);
 
-        // 2. 整窗外壳跨窗拖入：未满 500ms 静默隐藏
+        // 2. 整窗外壳跨窗拖入：已废除 500ms 悬停延迟，首帧即时显示停靠预览
         let mut shell_state = DockOverlayState::new();
         shell_state.begin_drag(
             DockDragSource::Shell { window_id: 2 },
@@ -1635,40 +1665,29 @@ mod tests {
         shell_state.update(
             Vec2::new(200.0, 160.0),
             core::slice::from_ref(&win),
-            0.20,
-            policy,
-        );
-        assert!(!shell_state.is_dwell_armed());
-        assert!(shell_state.visible_target().is_none());
-
-        // 超过 12px 大幅移动会重置驻留计时器
-        shell_state.update(
-            Vec2::new(225.0, 160.0),
-            core::slice::from_ref(&win),
-            0.40,
-            policy,
-        );
-        assert!(!shell_state.is_dwell_armed());
-        assert!(shell_state.visible_target().is_none());
-
-        // 在 12px 容差内停留累计满 500ms 后武装显示
-        shell_state.update(
-            Vec2::new(230.0, 162.0),
-            core::slice::from_ref(&win),
-            0.25,
-            policy,
-        );
-        assert!(!shell_state.is_dwell_armed());
-        shell_state.update(
-            Vec2::new(232.0, 163.0),
-            core::slice::from_ref(&win),
-            0.26,
+            0.016,
             policy,
         );
         assert!(shell_state.is_dwell_armed());
         assert!(shell_state.visible_target().is_some());
+        assert_eq!(shell_state.preview_opacity(), 1.0);
 
-        // 已武装后在同一窗口内微调或移动不再重置
+        // 整窗拖到目标面板标签栏（含 ±8dp 磁吸带）命中 Reorder 精确插入位置
+        shell_state.update(
+            Vec2::new(180.0, DOCK_TAB_BAR + 4.0),
+            core::slice::from_ref(&win),
+            0.016,
+            policy,
+        );
+        assert!(matches!(
+            shell_state.visible_target().map(|t| t.kind),
+            Some(DockDropKind::Reorder {
+                insert_index: 2,
+                ..
+            })
+        ));
+
+        // 移动到内容区后仍保持即时显示
         shell_state.update(Vec2::new(350.0, 200.0), &[win], 0.016, policy);
         assert!(shell_state.is_dwell_armed());
         assert!(shell_state.visible_target().is_some());
@@ -1831,5 +1850,120 @@ mod tests {
             .iter()
             .filter(|p| p.prim_type() == PrimType::Glyph)
             .count();
+    }
+
+    #[test]
+    fn tab_bar_magnetic_snap_plus_minus_8dp_and_excluded_system_button_rect() {
+        let excluded_buttons = Rect::new(280.0, 0.0, 120.0, DOCK_TAB_BAR);
+        let pane = DockCandidatePane::new(10, Rect::new(0.0, 0.0, 400.0, 300.0))
+            .with_tab_rects(vec![
+                Rect::new(0.0, 0.0, 100.0, DOCK_TAB_BAR),
+                Rect::new(100.0, 0.0, 100.0, DOCK_TAB_BAR),
+            ])
+            .with_excluded_tab_bar_rect(excluded_buttons);
+        let win = DockCandidateWindow::new(1, Rect::new(0.0, 0.0, 400.0, 300.0), vec![pane]);
+        let source = DockDragSource::Tab {
+            window_id: 2,
+            pane_id: 99,
+            tab_id: 7,
+        };
+
+        // Within +8dp below the tab bar snaps to Reorder.
+        let below_targets = resolve_candidates(
+            source,
+            Vec2::new(90.0, DOCK_TAB_BAR + TAB_BAR_MAGNET_MARGIN_PX - 1.0),
+            core::slice::from_ref(&win),
+        );
+        assert!(matches!(
+            below_targets.first().map(|t| (t.kind, t.semantic)),
+            Some((
+                DockDropKind::Reorder {
+                    insert_index: 1,
+                    ..
+                },
+                DockDropSemantic::Allowed
+            ))
+        ));
+
+        // Within -8dp above the tab bar also snaps to Reorder.
+        let above_targets = resolve_candidates(
+            source,
+            Vec2::new(10.0, -(TAB_BAR_MAGNET_MARGIN_PX - 1.0)),
+            core::slice::from_ref(&win),
+        );
+        assert!(matches!(
+            above_targets.first().map(|t| (t.kind, t.semantic)),
+            Some((
+                DockDropKind::Reorder {
+                    insert_index: 0,
+                    ..
+                },
+                DockDropSemantic::Allowed
+            ))
+        ));
+
+        // Pointer over excluded system window buttons must not trigger tab-bar Reorder.
+        let excluded_targets = resolve_candidates(
+            source,
+            Vec2::new(340.0, DOCK_TAB_BAR * 0.5),
+            core::slice::from_ref(&win),
+        );
+        assert!(
+            !excluded_targets
+                .iter()
+                .any(|t| matches!(t.kind, DockDropKind::Reorder { .. })),
+            "excluded system button area must never produce Reorder candidates"
+        );
+    }
+
+    #[test]
+    fn whole_window_shell_drag_excludes_self_zero_cannot_dock_here() {
+        let win_self = sample_window();
+        let pane_other = DockCandidatePane::new(20, Rect::new(500.0, 0.0, 400.0, 300.0));
+        let win_other =
+            DockCandidateWindow::new(2, Rect::new(500.0, 0.0, 400.0, 300.0), vec![pane_other]);
+        let source = DockDragSource::Shell { window_id: 1 };
+
+        let self_targets = resolve_candidates(
+            source,
+            Vec2::new(200.0, 150.0),
+            &[win_self.clone(), win_other.clone()],
+        );
+        assert!(
+            self_targets
+                .iter()
+                .all(|t| t.kind == DockDropKind::TearOut && t.semantic != DockDropSemantic::Blocked),
+            "whole-window drag over own window must exclude self and never emit Blocked or Cannot Dock Here"
+        );
+
+        let mut state = DockOverlayState::new();
+        state.begin_drag(source, Vec2::new(200.0, 150.0));
+        state.update(
+            Vec2::new(200.0, 150.0),
+            &[win_self.clone(), win_other.clone()],
+            0.016,
+            MotionPolicy::reduced(),
+        );
+        assert!(state.visible_target().is_none());
+        assert!(
+            !state
+                .candidates()
+                .iter()
+                .any(|c| c.semantic == DockDropSemantic::Blocked),
+            "whole-window drag over self must never emit Blocked or Cannot Dock Here"
+        );
+
+        // Moving over another window immediately surfaces Allowed candidates without dwell.
+        state.update(
+            Vec2::new(700.0, 150.0),
+            &[win_self, win_other],
+            0.016,
+            MotionPolicy::reduced(),
+        );
+        let target = state
+            .visible_target()
+            .expect("other window must be immediately dockable");
+        assert_eq!(target.window_id, Some(2));
+        assert_eq!(target.semantic, DockDropSemantic::Allowed);
     }
 }

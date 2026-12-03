@@ -277,6 +277,11 @@ impl NativeWindow {
         }
     }
 
+    /// 激活窗口并将其置顶到前台（[`Self::activate_foreground`] 的便捷别名）。
+    pub fn activate(&self) {
+        self.activate_foreground();
+    }
+
     /// 窗口是否使用系统原生装饰。
     #[must_use]
     pub fn is_decorated(&self) -> bool {

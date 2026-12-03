@@ -563,7 +563,7 @@ fn secondary_window_translucent_debounce_and_single_vs_multi_packaging() {
             vec![main_desc.clone(), sec_single_desc.clone()],
         )
         .expect("begin secondary");
-    assert!((coord.secondary_window_opacity() - 0.55).abs() < 1e-4);
+    assert!((coord.secondary_window_opacity() - DEFAULT_SECONDARY_DRAG_OPACITY).abs() < 1e-4);
     let _ = coord.update_window_drag(Point2D::new(400.0, 300.0), 0);
     let pass_through = coord
         .update_window_drag(Point2D::new(405.0, 302.0), 499)
@@ -888,4 +888,384 @@ fn smooth_layout_animation_and_reduced_motion_instant_snap() {
     } else {
         panic!("expected live preview in reduced_motion mode");
     }
+}
+
+#[test]
+fn regression_589_detach_no_activate_targeted_follow_and_single_drag_reuse() {
+    use rustc_hash::FxHashMap;
+    use unbound_platform::{FloatingWindowCapabilities, PlatformApp, WindowPosition, WindowRole};
+    use unbound_workspace::{
+        DragPolicy, LiveTabDragAction, LiveTabDragSession, LiveTabDragStartParams, LiveWindowEntry,
+    };
+
+    let (ws_main, main_slots) = make_workspace(1, true, &[10, 20, 30]);
+    let main_entry = LiveWindowEntry::new(
+        WorkspaceWindowId::new(1),
+        true,
+        LayoutRect::new(100.0, 100.0, 900.0, 600.0),
+        ws_main,
+        SnapshotLayoutMetrics::default(),
+    );
+
+    let mut session = LiveTabDragSession::begin(
+        vec![main_entry],
+        LiveTabDragStartParams {
+            source_window: WorkspaceWindowId::new(1),
+            slot_id: main_slots[1],
+            press_cursor: Point2D::new(420.0, 118.0),
+            duplicate_requested: false,
+            is_singleton: false,
+            next_window_id: 200,
+        },
+        DragPolicy::default(),
+    )
+    .expect("begin live tab drag");
+
+    let mut coord = WorkspaceDragCoordinator::new();
+    let main_cfg = WindowConfig {
+        title: "Main".to_owned(),
+        width: 900,
+        height: 600,
+        position: WindowPosition::Physical { x: 100, y: 100 },
+        ..WindowConfig::default()
+    };
+    let mut mw =
+        MultiWindowCoordinator::new(main_cfg.clone(), |_: PlatformWindowId, _: &WindowConfig| {
+            EmptyDummyApp
+        });
+    mw.set_headless_capabilities(FloatingWindowCapabilities::win32_full());
+    let main_plat_id = PlatformWindowId(1);
+    mw.register_headless_window(main_plat_id, main_cfg);
+    assert_eq!(mw.focused_window_id(), Some(main_plat_id));
+
+    let mut window_map: FxHashMap<WorkspaceWindowId, PlatformWindowId> = FxHashMap::default();
+    window_map.insert(WorkspaceWindowId::new(1), main_plat_id);
+
+    // 1. Detach tab out of strip -> queues Standard no_activate window without stealing focus.
+    let detach_1 = session
+        .update(Point2D::new(420.0, 260.0), false, false)
+        .expect("detach 1");
+    let detached_ws_id = match &detach_1.action {
+        LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => *new_window_id,
+        other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+    };
+    let token = coord
+        .sync_live_tab_drag_to_multi_window(
+            &detach_1.action,
+            &mut mw,
+            &mut window_map,
+            |ws_id, bounds| WindowConfig {
+                title: format!("Detached {}", ws_id.raw()),
+                width: bounds.width.round() as u32,
+                height: bounds.height.round() as u32,
+                ..WindowConfig::default()
+            },
+        )
+        .expect("initial detach must allocate launch token");
+    let queued = mw.take_window_request().expect("queued detached window");
+    assert_eq!(queued.launch_token, Some(token));
+    assert_eq!(queued.role, WindowRole::Standard);
+    assert!(queued.floating_policy.no_activate);
+    assert!(queued.ghost_purpose.is_none());
+    assert!(queued.initial_position.is_some());
+
+    let temp_plat_id = PlatformWindowId(2);
+    mw.register_headless_window(temp_plat_id, queued);
+    window_map.insert(detached_ws_id, temp_plat_id);
+    assert_eq!(
+        mw.focused_window_id(),
+        Some(main_plat_id),
+        "no_activate detached window must not steal focus from source window"
+    );
+
+    // 2. Move detached window -> targeted outer position sync follows cursor.
+    let moved = session
+        .update(Point2D::new(560.0, 320.0), false, false)
+        .expect("move live window");
+    let _ = coord.sync_live_tab_drag_to_multi_window(
+        &moved.action,
+        &mut mw,
+        &mut window_map,
+        |_, _| WindowConfig::default(),
+    );
+    let syncs = mw.take_pending_floating_syncs();
+    assert!(
+        syncs
+            .iter()
+            .any(|(id, sync)| *id == temp_plat_id && sync.outer_rect.is_some()),
+        "moving detached live window must enqueue targeted outer rect sync"
+    );
+
+    // 3. Reattach back into main tab bar -> temporarily hides temp window for reuse.
+    let reattach = session
+        .update(Point2D::new(420.0, 118.0), false, false)
+        .expect("reattach to strip");
+    assert!(matches!(
+        reattach.action,
+        LiveTabDragAction::ReattachedToTabStrip { .. }
+    ));
+    let _ = coord.sync_live_tab_drag_to_multi_window(
+        &reattach.action,
+        &mut mw,
+        &mut window_map,
+        |_, _| WindowConfig::default(),
+    );
+    assert_eq!(coord.hidden_temp_window_id(), Some(temp_plat_id));
+    assert_eq!(mw.window_visible(temp_plat_id), Some(false));
+
+    // 4. Detach again within same drag -> reuses hidden temp window without queuing a new one.
+    let detach_2 = session
+        .update(Point2D::new(500.0, 280.0), false, false)
+        .expect("detach 2");
+    let token_2 = coord.sync_live_tab_drag_to_multi_window(
+        &detach_2.action,
+        &mut mw,
+        &mut window_map,
+        |_, _| WindowConfig::default(),
+    );
+    assert!(
+        token_2.is_none(),
+        "second detach in same drag must reuse hidden temporary window"
+    );
+    assert!(mw.take_window_request().is_none());
+    assert!(coord.hidden_temp_window_id().is_none());
+    assert_eq!(mw.window_visible(temp_plat_id), Some(true));
+
+    // 5. WindowCommand routing via AppRuntime -> MultiWindowCoordinator::route_window_commands.
+    let main_rt = &mut mw.registry_mut().get_mut(main_plat_id).unwrap().runtime;
+    main_rt.set_target_window_outer_position(temp_plat_id, 640, 220);
+    main_rt.set_target_window_visible(temp_plat_id, false);
+    main_rt.activate_target_window(temp_plat_id);
+    let _ = mw.route_window_commands(main_plat_id);
+    assert_eq!(
+        mw.outer_bounds(temp_plat_id).map(|r| (r.x, r.y)),
+        Some((640, 220))
+    );
+    assert_eq!(mw.window_visible(temp_plat_id), Some(true));
+    assert_eq!(mw.take_pending_window_activations(), vec![temp_plat_id]);
+}
+
+#[test]
+fn regression_589_tab_item_node_real_rect_registration_and_query() {
+    use unbound_widgets::{tab_item_node, TabsDesc};
+
+    const TABS_KEY: u64 = 0x5890_0001;
+
+    struct TabsHostApp;
+
+    impl Application for TabsHostApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let desc = TabsDesc::new(
+                Rect::new(0.0, 0.0, 600.0, 36.0),
+                &["Alpha", "Beta", "Gamma"],
+            );
+            ui.tabs(TABS_KEY, desc);
+        }
+    }
+
+    let mut rt = AppRuntime::new(TabsHostApp, Vec2::new(800.0, 200.0));
+    rt.frame(0.0);
+
+    let r0 = rt
+        .widget_rect(tab_item_node(TABS_KEY, 0))
+        .expect("tab 0 rect must be registered");
+    let r1 = rt
+        .widget_rect(tab_item_node(TABS_KEY, 1))
+        .expect("tab 1 rect must be registered");
+    let r2 = rt
+        .widget_rect(tab_item_node(TABS_KEY, 2))
+        .expect("tab 2 rect must be registered");
+
+    assert!(r0.size.x > 0.0 && r0.size.y > 0.0);
+    assert!(r1.size.x > 0.0 && r1.size.y > 0.0);
+    assert!(r2.size.x > 0.0 && r2.size.y > 0.0);
+    assert!(r0.origin.x < r1.origin.x && r1.origin.x < r2.origin.x);
+}
+
+#[test]
+fn regression_589_title_bar_smart_routing_and_maximized_4dp_restore() {
+    use unbound_app::{
+        compute_maximized_drag_restore, resolve_title_bar_drag_mode, MultiWindowTitleBarDragMode,
+    };
+
+    let (ws_main, _) = make_workspace(1, true, &[1, 2]);
+    let shell = WorkspaceWindowShell::new(ws_main, WorkspaceShellConfig::default());
+
+    assert_eq!(
+        resolve_title_bar_drag_mode(1),
+        MultiWindowTitleBarDragMode::OsNativeMove
+    );
+    assert!(!shell
+        .title_bar_drag_mode_for_window_count(1)
+        .uses_software_drag());
+    assert_eq!(
+        shell.title_bar_drag_mode_for_window_count(2),
+        MultiWindowTitleBarDragMode::WholeWindowDockDrag
+    );
+    assert!(shell
+        .title_bar_drag_mode_for_window_count(2)
+        .uses_software_drag());
+
+    let max_bounds = LayoutRect::new(0.0, 0.0, 1920.0, 1040.0);
+    let normal_bounds = LayoutRect::new(200.0, 120.0, 960.0, 640.0);
+    let press = Point2D::new(960.0, 18.0); // 50% across maximized title bar
+
+    // Below 4dp threshold -> must not restore yet.
+    assert!(compute_maximized_drag_restore(
+        max_bounds,
+        normal_bounds,
+        press,
+        Point2D::new(962.0, 20.0),
+    )
+    .is_none());
+
+    // Crossing >= 4dp threshold -> restores normal size proportionally anchored to cursor X ratio (0.5).
+    let restored =
+        compute_maximized_drag_restore(max_bounds, normal_bounds, press, Point2D::new(960.0, 24.0))
+            .expect("crossing 4dp threshold must restore maximized window");
+    assert!((restored.restored_bounds.width - 960.0).abs() < 1e-3);
+    assert!((restored.restored_bounds.height - 640.0).abs() < 1e-3);
+    assert!((restored.grab_offset.x - 480.0).abs() < 1e-3);
+    assert!((restored.restored_bounds.x - 480.0).abs() < 1e-3);
+}
+
+#[test]
+fn regression_589_whole_window_drag_self_exclusion_commit_sync_and_geometry_dedup() {
+    use unbound_platform::WindowPosition;
+    use unbound_widgets::{DockCandidatePane, DockDragSource, DockDropSemantic};
+
+    let cfg_a = WindowConfig {
+        title: "Window A".to_owned(),
+        width: 500,
+        height: 400,
+        position: WindowPosition::Physical { x: 0, y: 0 },
+        ..WindowConfig::default()
+    };
+    let cfg_b = WindowConfig {
+        title: "Window B".to_owned(),
+        width: 500,
+        height: 400,
+        position: WindowPosition::Physical { x: 200, y: 0 },
+        ..WindowConfig::default()
+    };
+    let mut mw =
+        MultiWindowCoordinator::new(cfg_a.clone(), |_: PlatformWindowId, _: &WindowConfig| {
+            EmptyDummyApp
+        });
+    let win_a = PlatformWindowId(1);
+    let win_b = PlatformWindowId(2);
+    mw.register_headless_window(win_a, cfg_a);
+    mw.register_headless_window(win_b, cfg_b);
+    mw.registry_mut()
+        .get_mut(win_b)
+        .unwrap()
+        .runtime
+        .set_dock_candidate_panes(vec![DockCandidatePane::new(
+            20,
+            Rect::new(0.0, 0.0, 500.0, 400.0),
+        )]);
+
+    // 1. Whole-window Shell drag over overlapping region excludes win_a and targets win_b with Allowed semantic.
+    let route = mw
+        .begin_cross_window_drag(
+            win_a,
+            DockDragSource::Shell { window_id: win_a.0 },
+            "Window A",
+            Vec2::new(300.0, 200.0),
+            (200, 44),
+        )
+        .expect("whole-window shell drag route");
+    assert_eq!(route.target_window, Some(win_b));
+    assert!(!route.tear_out);
+    assert_ne!(
+        route.target.as_ref().map(|t| t.semantic),
+        Some(DockDropSemantic::Blocked)
+    );
+
+    // 2. Geometry broadcast deduplication: unchanged drag frames must not increment geometry_broadcast_count.
+    let baseline_broadcasts = mw.geometry_broadcast_count();
+    for step in 1..=8 {
+        let _ = mw.process_cross_window_drag_move(
+            win_a,
+            Vec2::new(300.0 + step as f32 * 2.0, 200.0),
+            1.0 / 120.0,
+        );
+    }
+    assert_eq!(
+        mw.geometry_broadcast_count(),
+        baseline_broadcasts,
+        "geometry_broadcast_count must not grow on unchanged frames"
+    );
+
+    // Moving a window marks geometries dirty and broadcasts once on the next move.
+    assert!(mw.set_target_window_outer_position(win_a, 20, 10));
+    let _ = mw.process_cross_window_drag_move(win_a, Vec2::new(320.0, 200.0), 1.0 / 120.0);
+    assert_eq!(mw.geometry_broadcast_count(), baseline_broadcasts + 1);
+
+    // 3. finish_cross_window_drag(false) preserves authoritative route on coordinator AND syncs to source & target runtimes.
+    let finished = mw
+        .finish_cross_window_drag(false)
+        .expect("non-cancelled finish must return committed route");
+    assert_eq!(finished.target_window, Some(win_b));
+    assert_eq!(
+        mw.take_committed_cross_window_drag()
+            .and_then(|r| r.target_window),
+        Some(win_b)
+    );
+    assert_eq!(
+        mw.registry_mut()
+            .get_mut(win_a)
+            .unwrap()
+            .runtime
+            .take_committed_cross_window_drag()
+            .and_then(|r| r.target_window),
+        Some(win_b)
+    );
+    assert_eq!(
+        mw.registry_mut()
+            .get_mut(win_b)
+            .unwrap()
+            .runtime
+            .take_committed_cross_window_drag()
+            .and_then(|r| r.target_window),
+        Some(win_b)
+    );
+
+    // 4. finish_cross_window_drag(true) cancels and clears coordinator and window contexts.
+    let _ = mw.begin_cross_window_drag(
+        win_a,
+        DockDragSource::Shell { window_id: win_a.0 },
+        "Window A",
+        Vec2::new(300.0, 200.0),
+        (200, 44),
+    );
+    assert!(mw.finish_cross_window_drag(true).is_none());
+    assert!(mw.take_committed_cross_window_drag().is_none());
+    assert!(mw
+        .registry_mut()
+        .get_mut(win_a)
+        .unwrap()
+        .runtime
+        .take_committed_cross_window_drag()
+        .is_none());
+    assert!(mw
+        .registry_mut()
+        .get_mut(win_b)
+        .unwrap()
+        .runtime
+        .take_committed_cross_window_drag()
+        .is_none());
 }

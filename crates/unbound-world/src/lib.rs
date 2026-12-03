@@ -351,12 +351,28 @@ impl UiWorld {
     /// # Panic 说明
     /// 当 `id` 不是活跃节点时 panic；可使用 [`Self::contains`] 预先检查。
     #[must_use]
+    #[track_caller]
     pub fn node(&self, id: NodeId) -> &NodeData {
-        &self.nodes[id]
+        let active_nodes = self.nodes.len();
+        let Some(node) = self.nodes.get(id) else {
+            panic!(
+                "invalid NodeId {id:?} (stale or removed SlotMap key; active_nodes={active_nodes})"
+            );
+        };
+        node
     }
 
+    /// # Panic 说明
+    /// 当 `id` 不是活跃节点时 panic；可使用 [`Self::contains`] 预先检查。
+    #[track_caller]
     pub fn node_mut(&mut self, id: NodeId) -> &mut NodeData {
-        &mut self.nodes[id]
+        let active_nodes = self.nodes.len();
+        let Some(node) = self.nodes.get_mut(id) else {
+            panic!(
+                "invalid NodeId {id:?} (stale or removed SlotMap key; active_nodes={active_nodes})"
+            );
+        };
+        node
     }
 
     /// 将新节点作为 `parent` 的最后一个子节点插入。
@@ -478,6 +494,87 @@ impl UiWorld {
         }
         self.refresh_depth(id);
         self.topology_dirty = true;
+    }
+
+    /// 将 `parent` 的直接子节点链表原地对齐到 `desired` 声明顺序（ADR-0066）。
+    ///
+    /// - 静态帧快速路径：若现存子节点序列已与 `desired` 完全一致，零分配、零改写、零标脏并返回 `false`；
+    /// - 若存在未出现在 `desired` 中的现存活子节点，保留其既有相对顺序并衔接在 `desired` 之后；
+    /// - 仅当最终链表顺序确实发生变化时原地重连双向链表，清除 `parent` 的 `LAID_OUT` 并标记
+    ///   `layout_dirty` / `paint_dirty` / `topology_dirty`，返回 `true`。
+    pub fn sync_children_order(&mut self, parent: NodeId, desired: &[NodeId]) -> bool {
+        let Some(parent_node) = self.nodes.get(parent) else {
+            return false;
+        };
+        let mut cur = parent_node.first_child;
+        let mut exact_match = true;
+        for &want in desired {
+            if cur != want {
+                exact_match = false;
+                break;
+            }
+            cur = self.nodes[cur].next_sibling;
+        }
+        if exact_match && cur.is_null() {
+            return false;
+        }
+
+        let mut current_children = Vec::new();
+        let mut walk = self.nodes[parent].first_child;
+        while !walk.is_null() {
+            current_children.push(walk);
+            walk = self.nodes[walk].next_sibling;
+        }
+        if current_children.len() <= 1 {
+            return false;
+        }
+
+        let mut final_order = Vec::with_capacity(current_children.len());
+        let mut seen = FxHashSet::default();
+        for &want in desired {
+            if self.nodes.get(want).is_some_and(|n| n.parent == parent) && seen.insert(want) {
+                final_order.push(want);
+            }
+        }
+        for &existing in &current_children {
+            if seen.insert(existing) {
+                final_order.push(existing);
+            }
+        }
+
+        if final_order == current_children {
+            return false;
+        }
+
+        let first = final_order[0];
+        let last = final_order[final_order.len() - 1];
+        {
+            let p = &mut self.nodes[parent];
+            p.first_child = first;
+            p.last_child = last;
+            p.state.remove(NodeState::LAID_OUT);
+        }
+        for i in 0..final_order.len() {
+            let id = final_order[i];
+            let prev = if i == 0 {
+                no_node()
+            } else {
+                final_order[i - 1]
+            };
+            let next = if i + 1 == final_order.len() {
+                no_node()
+            } else {
+                final_order[i + 1]
+            };
+            let n = &mut self.nodes[id];
+            n.prev_sibling = prev;
+            n.next_sibling = next;
+        }
+
+        self.mark_layout_dirty(parent);
+        self.mark_paint_dirty(parent);
+        self.topology_dirty = true;
+        true
     }
 
     /// 将 `id` 移动到 `new_parent` 下作为最后一个子节点。
@@ -1607,5 +1704,60 @@ mod tests {
 
         assert_eq!(w.node(scroller).content_size, Vec2::new(100.0, 150.0));
         assert_eq!(w.node(scroller).scroll_offset, Vec2::new(0.0, 50.0));
+    }
+
+    #[test]
+    fn sync_children_order_reorders_and_stays_clean_when_unchanged() {
+        let (mut w, root) = world();
+        let a = w.insert(root, RawNodeDesc::container(), loc());
+        let b = w.insert(root, RawNodeDesc::container(), loc());
+        let c = w.insert(root, RawNodeDesc::container(), loc());
+        w.clear_dirty();
+
+        // 静态帧快速路径：顺序已一致时零标脏
+        assert!(!w.sync_children_order(root, &[a, b, c]));
+        assert!(!w.topology_dirty());
+        assert!(w.layout_dirty.is_empty());
+        assert!(w.paint_dirty.is_empty());
+
+        // 声明序变化：重连双向链表并标记脏状态
+        assert!(w.sync_children_order(root, &[c, a, b]));
+        assert!(w.topology_dirty());
+        assert!(!w.layout_dirty.is_empty());
+        assert!(!w.paint_dirty.is_empty());
+        let children: Vec<NodeId> = w.children(root).collect();
+        assert_eq!(children, vec![c, a, b]);
+        assert_eq!(w.node(root).first_child, c);
+        assert_eq!(w.node(root).last_child, b);
+        assert!(w.node(c).prev_sibling.is_null());
+        assert_eq!(w.node(c).next_sibling, a);
+        assert_eq!(w.node(a).prev_sibling, c);
+        assert_eq!(w.node(a).next_sibling, b);
+        assert_eq!(w.node(b).prev_sibling, a);
+        assert!(w.node(b).next_sibling.is_null());
+
+        // 再次以相同顺序同步：零标脏
+        w.clear_dirty();
+        assert!(!w.sync_children_order(root, &[c, a, b]));
+        assert!(!w.topology_dirty());
+        assert!(w.layout_dirty.is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "stale or removed SlotMap key")]
+    fn node_panics_with_stale_id_context() {
+        let (mut w, root) = world();
+        let child = w.insert(root, RawNodeDesc::container().size(10.0, 10.0), loc());
+        w.remove(child);
+        let _ = w.node(child);
+    }
+
+    #[test]
+    #[should_panic(expected = "stale or removed SlotMap key")]
+    fn node_mut_panics_with_stale_id_context() {
+        let (mut w, root) = world();
+        let child = w.insert(root, RawNodeDesc::container().size(10.0, 10.0), loc());
+        w.remove(child);
+        let _ = w.node_mut(child);
     }
 }

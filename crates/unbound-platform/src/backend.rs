@@ -126,6 +126,11 @@ pub trait PlatformApp {
         Vec::new()
     }
 
+    /// 排空本轮事件泵末尾需要激活并置顶到前台的目标原生窗口 ID 列表。
+    fn take_pending_window_activations(&mut self) -> Vec<crate::windows::WindowId> {
+        Vec::new()
+    }
+
     /// 排空本帧需要同步（创建或重定位）的越界原生弹出窗请求。
     fn take_popup_sync_requests(&mut self) -> Vec<(u64, crate::popup_host::PopupWindowConfig)> {
         Vec::new()
@@ -193,6 +198,28 @@ pub const fn should_suppress_mouse_leave(has_capture: bool, inside_client: bool)
 #[must_use]
 pub const fn should_emit_capture_lost(releasing_self: bool, new_capture_is_self: bool) -> bool {
     !releasing_self && !new_capture_is_self
+}
+
+/// 纯逻辑判定新建窗口首次显示时是否应使用无激活模式（Win32 `SW_SHOWNOACTIVATE`）。
+///
+/// 无论是浮窗还是实时拆出的临时 `Standard` 真窗，只要配置 `floating_policy.no_activate == true`，
+/// 首次显示均不得抢占前景焦点，避免触发源窗口 `WM_CAPTURECHANGED` 中断拖拽捕获。
+#[must_use]
+pub const fn should_show_no_activate(config: &WindowConfig) -> bool {
+    config.floating_policy.no_activate
+}
+
+/// 纯逻辑判定 `WM_MOUSEACTIVATE` 是否应永久返回 `MA_NOACTIVATE` 禁止点击激活。
+///
+/// 仅非标准角色（`Ghost` / `FloatingIsland`）在开启 `no_activate` 时永久拒绝鼠标激活；
+/// 标准窗口（`WindowRole::Standard`）即便以无激活方式首次弹出（如 Tab 拆窗），
+/// 后续松手激活或用户点击时仍应允许正常获得前台焦点。
+#[must_use]
+pub const fn should_suppress_mouse_activate(
+    role: crate::floating::WindowRole,
+    no_activate: bool,
+) -> bool {
+    !matches!(role, crate::floating::WindowRole::Standard) && no_activate
 }
 
 /// 纯逻辑判定是否应吞掉 `WM_SYSKEYUP` 防止 `Alt` 激活系统菜单并劫持焦点。
@@ -1816,7 +1843,10 @@ mod win32 {
             decorations: config.decorations,
             resizable: config.resizable,
             is_popup: false,
-            no_activate: config.floating_policy.no_activate,
+            no_activate: should_suppress_mouse_activate(
+                config.role,
+                config.floating_policy.no_activate,
+            ),
             min_width: eff_min_w,
             min_height: eff_min_h,
             frame_extra_w: std::cell::Cell::new(0),
@@ -2000,8 +2030,9 @@ mod win32 {
             destroyed,
         ));
         let a11y = PlatformA11y::for_win32(hwnd.0 as isize);
+        let show_no_activate = should_show_no_activate(config);
         if config.visible {
-            if !config.floating_policy.no_activate && config.initial_maximized {
+            if !show_no_activate && config.initial_maximized {
                 let normal_bounds = config.initial_normal_bounds.or_else(|| {
                     let mut rc = RECT::default();
                     if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok()
@@ -2023,7 +2054,7 @@ mod win32 {
                 }
                 window.set_maximized_with_bounds(true, normal_bounds);
             } else {
-                let show_cmd = if config.floating_policy.no_activate {
+                let show_cmd = if show_no_activate {
                     SW_SHOWNOACTIVATE
                 } else {
                     SW_SHOW
@@ -2041,7 +2072,7 @@ mod win32 {
         );
         state.scale_factor = window.scale_factor();
         state.visible = window.is_visible().unwrap_or(true);
-        if config.floating_policy.no_activate {
+        if show_no_activate {
             state.focused = false;
         }
 
@@ -2729,6 +2760,21 @@ mod win32 {
                     }
                 }
             }
+            for activate_id in app.take_pending_window_activations() {
+                if let Some(entry) = windows.iter_mut().find(|e| {
+                    crate::windows::WindowId(e.window.raw_win32_hwnd() as u64) == activate_id
+                }) {
+                    entry.window.activate_foreground();
+                    entry.state.visible = true;
+                    entry.state.occluded = false;
+                    entry.state.minimized = false;
+                    entry.state.pacer.set_visible(true);
+                    entry.state.pacer.set_occluded(false);
+                    entry.state.pacer.set_minimized(false);
+                    entry.state.pacer.request_immediate(Instant::now());
+                    entry.window.request_redraw();
+                }
+            }
             if !windows.iter().any(|e| e.window.id() == primary_id) {
                 if let Some(next_primary) = windows.first() {
                     primary_id = next_primary.window.id();
@@ -3017,5 +3063,29 @@ mod style_tests {
         assert!(!should_emit_capture_lost(true, false));
         assert!(!should_emit_capture_lost(false, true));
         assert!(!should_emit_capture_lost(true, true));
+    }
+
+    #[test]
+    fn detached_standard_window_shows_no_activate_without_blocking_later_mouse_activation() {
+        let mut cfg = WindowConfig::default();
+        assert!(!should_show_no_activate(&cfg));
+        cfg.floating_policy.no_activate = true;
+        assert!(should_show_no_activate(&cfg));
+        assert!(!should_suppress_mouse_activate(
+            crate::floating::WindowRole::Standard,
+            true
+        ));
+        assert!(should_suppress_mouse_activate(
+            crate::floating::WindowRole::Ghost,
+            true
+        ));
+        assert!(should_suppress_mouse_activate(
+            crate::floating::WindowRole::FloatingIsland,
+            true
+        ));
+        assert!(!should_suppress_mouse_activate(
+            crate::floating::WindowRole::FloatingIsland,
+            false
+        ));
     }
 }
