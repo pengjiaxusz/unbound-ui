@@ -1935,8 +1935,10 @@ mod tests {
             &[30, 40],
         );
 
-        let mut policy = DragPolicy::default();
-        policy.tab_reattach_margin = 8.0;
+        let policy = DragPolicy {
+            tab_reattach_margin: 8.0,
+            ..DragPolicy::default()
+        };
 
         let mut session = LiveTabDragSession::begin(
             vec![win_a, win_b],
