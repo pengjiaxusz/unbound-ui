@@ -13,7 +13,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{
-    pack_rgba8, BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+    pack_rgba8, BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
 };
 use unbound_input::{
     builtin_commands, CommandId, CommandRegistry, CursorKind, HitRegion, InputChord,
@@ -27,7 +27,7 @@ use unbound_text::{TextSpan, TextStyle};
 use unbound_theme::Token;
 use unbound_workspace::{ClosedEntry, ClosedTabHistory};
 
-use crate::overlay::{place_anchored_popup, BackdropRequest, Placement};
+use crate::overlay::{place_anchored_popup_detailed, BackdropRequest, Placement};
 use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
@@ -234,7 +234,7 @@ pub fn collect_recently_closed_entries(
                 ..
             } => {
                 let title = if payload.title.trim().is_empty() {
-                    format!("Tab {}", payload.content_id.get())
+                    format!("Tab {}", payload.content_id.raw())
                 } else {
                     payload.title.clone()
                 };
@@ -257,7 +257,7 @@ pub fn collect_recently_closed_entries(
                         break;
                     }
                     let title = if item.payload.title.trim().is_empty() {
-                        format!("Tab {}", item.payload.content_id.get())
+                        format!("Tab {}", item.payload.content_id.raw())
                     } else {
                         item.payload.title.clone()
                     };
@@ -701,7 +701,7 @@ impl TabActionsFlyoutWidget {
             .clamp(210.0, TAB_ACTIONS_FLYOUT_MAX_HEIGHT);
 
         let popup_w = TAB_ACTIONS_FLYOUT_WIDTH.min((self.viewport.width() - 8.0).max(200.0));
-        let placed = place_anchored_popup(
+        let placed = place_anchored_popup_detailed(
             self.anchor_rect,
             Vec2::new(popup_w, desired_h),
             self.viewport,
@@ -899,7 +899,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                             InputChord::character(',').with_ctrl().with_shift(),
                         )
                     })
-                    .with_available_width(82.0)
+                    .with_available_width(Some(82.0))
                     .with_z(2);
                 let hint_out = emit_shortcut_hint(
                     act_key ^ 0x4849_4E54,

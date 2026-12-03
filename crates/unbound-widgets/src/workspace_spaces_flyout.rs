@@ -11,7 +11,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{pack_rgba8, GpuPrimitiveInstance};
+use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -21,12 +21,12 @@ use crate::color_swatch::{emit_color_swatch, ColorSwatchDesc};
 use crate::inline_editable_text::{
     emit_inline_editable_text, EditTrigger, InlineEditableTextDesc, InlineEditableTextState,
 };
-use crate::overlay::{place_anchored_popup, BackdropRequest, Placement};
+use crate::overlay::{place_anchored_popup_detailed, BackdropRequest, Placement};
 use crate::primitive::{glyphs, outlined, surface};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::shell::{emit_shell_icon_primitives, ShellIcon};
 use crate::{
-    AlignX, AlignY, ControlState, OverlaySurface, PointerPhase, TextCtx, UiWidget, WidgetInputEvent,
+    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent,
     WidgetOutput,
 };
 
@@ -336,12 +336,11 @@ impl WorkspaceSpacesFlyoutWidget {
         let list_h = list_rows_h.min(max_list_h);
         let desired_h = (fixed_h + list_h).min(WORKSPACE_SPACES_FLYOUT_MAX_HEIGHT);
 
-        let placed = place_anchored_popup(
+        let placed = place_anchored_popup_detailed(
             self.anchor_rect,
             Vec2::new(WORKSPACE_SPACES_FLYOUT_WIDTH, desired_h),
             self.viewport,
-            Placement::Bottom,
-            4.0,
+            Placement::BottomStart,
         );
         let popup_rect = placed.rect;
         let inner_x = popup_rect.origin.x + pad;
@@ -513,7 +512,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 || self.state.hovered_space == Some(entry.id);
             if entry.is_active_in_current_window || is_highlighted {
                 let row_bg = if entry.is_active_in_current_window {
-                    Token::SUBTLE_FILL
+                    Token::PRIMARY_SOFT
                 } else {
                     Token::HOVER
                 };
@@ -524,8 +523,12 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
 
             // 左侧强调色圆点 + 图标。
             let dot_rect = Rect::new(row_rect.origin.x + 8.0, row_rect.origin.y + 14.0, 8.0, 8.0);
-            let mut dot = surface(dot_rect, 4.0, Token::PRIMARY, 2);
-            dot.color_override_rgba = pack_rgba8(entry.accent_color.rgba(self.dark_mode));
+            let dot = surface(
+                dot_rect,
+                4.0,
+                workspace_space_swatch_token(entry.accent_color),
+                2,
+            );
             overlay.primitives.push(dot);
 
             let icon_rect = Rect::new(
@@ -784,7 +787,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                     overlay.primitives.push(outlined(
                         icon_btn_r,
                         4.0,
-                        Token::SUBTLE_FILL,
+                        Token::PRIMARY_SOFT,
                         Token::PRIMARY,
                         1.5,
                         0.0,
@@ -830,10 +833,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 let swatch_out = emit_color_swatch(
                     swatch_node,
                     &swatch_desc,
-                    ControlState {
-                        phase: PointerPhase::Rest,
-                        ..ControlState::default()
-                    },
+                    ControlState::default(),
                 );
                 overlay.primitives.extend(swatch_out.primitives);
                 overlay.payloads.extend(swatch_out.payloads);
