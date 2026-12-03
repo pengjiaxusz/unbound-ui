@@ -7438,7 +7438,7 @@ fn emit_showcase_search_overlay(
     }
 
     let final_bounds = overlay.bounds;
-    let portal_hits: smallvec::SmallVec<[unbound_input::HitRegion; 4]> = overlay
+    let portal_hits = overlay
         .hits
         .into_iter()
         .map(|mut hit| {

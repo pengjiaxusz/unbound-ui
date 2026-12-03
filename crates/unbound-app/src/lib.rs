@@ -3331,6 +3331,7 @@ fn raw_transform_to_affine(m: [f32; 6]) -> Option<unbound_math::Affine2> {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum WidgetSpec {
     /// 实现自动固有尺寸测量与发射的声明式 [`UiWidget`]。
     UiWidget(Arc<dyn ErasedUiWidget>),
@@ -21138,7 +21139,9 @@ mod tests {
         impl Application for EdgeScrollApp {
             type State = ();
 
-            fn build(&self, _state: &(), view: &mut ViewBuilder<'_>) {
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn view(&mut self, _state: &(), view: &mut ViewBuilder<'_>) {
                 let area = unbound_widgets::ScrollableArea::both(
                     SCROLL_KEY,
                     Rect::new(0.0, 0.0, 400.0, 300.0),
@@ -21166,11 +21169,11 @@ mod tests {
                     }
                     _ => {}
                 }
-                EventOutcome::IGNORED
+                EventOutcome::new(DirtyFlags::NONE)
             }
         }
 
-        let mut rt = AppRuntime::new(EdgeScrollApp::default(), (), (400.0, 300.0));
+        let mut rt = AppRuntime::new(EdgeScrollApp::default(), Vec2::new(400.0, 300.0));
         let _ = rt.frame(0.0);
         assert_eq!(rt.next_wake_in(), None);
 
@@ -21196,12 +21199,12 @@ mod tests {
 
         // 3. tick 推进时应先更新 ScrollState 并派发 ScrollChanged，随后才派发 Tick。
         let _ = rt.tick(0.05);
-        assert_eq!(rt.app().events.len(), 2);
-        assert_eq!(rt.app().events[0].0, "scroll");
-        assert_eq!(rt.app().events[1].0, "tick");
-        assert!(rt.app().events[0].1.x > 0.0);
-        assert!(rt.app().events[0].1.y > 0.0);
-        assert_eq!(rt.app().events[0].1, rt.app().events[1].1);
+        assert_eq!(rt.application().events.len(), 2);
+        assert_eq!(rt.application().events[0].0, "scroll");
+        assert_eq!(rt.application().events[1].0, "tick");
+        assert!(rt.application().events[0].1.x > 0.0);
+        assert!(rt.application().events[0].1.y > 0.0);
+        assert_eq!(rt.application().events[0].1, rt.application().events[1].1);
 
         // 4. 抵达最大内容边界后，next_wake_in 应恢复为 None（不空转）。
         let _ = rt.tick(2.0);
@@ -21243,30 +21246,32 @@ mod tests {
         struct MarqueeArbitrationApp;
 
         impl Application for MarqueeArbitrationApp {
-            fn build(&self, v: &mut ViewBuilder<'_>) {
-                v.scroll_area(
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn view(&mut self, _state: &(), v: &mut ViewBuilder<'_>) {
+                let area = unbound_widgets::ScrollableArea::vertical(
                     SCROLL_KEY,
-                    RawNodeDesc::container()
-                        .width(Dim::px(300.0))
-                        .height(Dim::px(200.0)),
-                    |sv| {
-                        let mut tall = RawNodeDesc::container()
-                            .width(Dim::px(280.0))
-                            .height(Dim::px(1200.0));
-                        tall.flex_shrink = 0.0;
-                        sv.container(0x5251_0002, tall, |_| {});
-                    },
+                    Rect::new(0.0, 0.0, 300.0, 200.0),
+                    1200.0,
+                    unbound_widgets::ScrollPersistence::Ephemeral,
                 );
+                v.register_scroll_area(area);
             }
 
-            fn reduce(&mut self, _event: AppEvent, _ctx: &mut AppContext) -> ReduceOutcome {
-                ReduceOutcome::default()
+            fn reduce(
+                &mut self,
+                _state: &mut (),
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
             }
         }
 
         let mut rt = AppRuntime::new(MarqueeArbitrationApp, Vec2::new(320.0, 240.0));
-        let mut text = unbound_text::TextContext::new();
-        rt.build_frame(&mut text);
+        let _ = rt.frame(0.0);
 
         // 激活 MarqueeSelect 期间：静音文件投放、工作区停靠，并阻止中键自动滚动。
         assert!(rt.begin_marquee_select(SCROLL_KEY).is_ok());
@@ -21307,7 +21312,11 @@ mod tests {
         }
 
         impl Application for MasonryMarqueeApp {
-            fn build(&self, v: &mut ViewBuilder<'_>) {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn view(&mut self, _state: &(), v: &mut ViewBuilder<'_>) {
                 let items = vec![
                     unbound_widgets::virtual_masonry::MasonryItem {
                         id: 1,
@@ -21322,19 +21331,24 @@ mod tests {
                     unbound_widgets::VirtualMasonryDesc::new(Rect::new(0.0, 0.0, 300.0, 240.0), 2)
                         .with_marquee_rect(self.marquee);
                 v.virtual_masonry(MASONRY_KEY, desc, &items, 40.0, |cell, idx, _r| {
-                    cell.text_label(0x5252_1000 + idx as u64, format!("Item {idx}"));
+                    cell.text_primary(0x5252_1000 + idx as u64, format!("Item {idx}"), 14.0, 400);
                 });
             }
 
-            fn reduce(&mut self, _event: AppEvent, _ctx: &mut AppContext) -> ReduceOutcome {
-                ReduceOutcome::default()
+            fn reduce(
+                &mut self,
+                _state: &mut (),
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
             }
         }
 
-        let mut text = unbound_text::TextContext::new();
         let mut rt_idle =
             AppRuntime::new(MasonryMarqueeApp { marquee: None }, Vec2::new(320.0, 260.0));
-        let idle_frame = rt_idle.build_frame(&mut text);
+        let _ = rt_idle.frame(0.0);
+        let idle_prim_count = rt_idle.scene().primitives.len();
 
         // 空白区可命中虚拟瀑布流背景容器（NodeFlags::INTERACTIVE）。
         let blank_hit = rt_idle
@@ -21350,12 +21364,13 @@ mod tests {
             },
             Vec2::new(320.0, 260.0),
         );
-        let marquee_frame = rt_marquee.build_frame(&mut text);
-        assert_eq!(
-            marquee_frame.primitives.len(),
-            idle_frame.primitives.len() + 1
-        );
-        let overlay_prim = marquee_frame.primitives.last().expect("marquee primitive");
+        let _ = rt_marquee.frame(0.0);
+        assert_eq!(rt_marquee.scene().primitives.len(), idle_prim_count + 1);
+        let overlay_prim = rt_marquee
+            .scene()
+            .primitives
+            .last()
+            .expect("marquee primitive");
         assert_ne!(overlay_prim.clip_idx, unbound_gpu::data::CLIP_NONE);
     }
 }
