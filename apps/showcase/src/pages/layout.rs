@@ -1155,11 +1155,11 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
             if is_active { 1.2 } else { 0.0 },
             0.0,
         );
-        let rgba = group_color.rgba(true);
+        let _ = group_color;
         ctx.canvas.rect(
             Rect::new(item_r.origin.x + 6.0, item_r.origin.y + 8.0, 4.0, 10.0),
             2.0,
-            rgba,
+            palette.primary,
             0,
             0.0,
             0.0,
@@ -1173,8 +1173,8 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
                 item_r.size.y,
             ),
             10.5,
-            palette.text_primary,
-            AlignX::Left,
+            palette.text,
+            AlignX::Start,
             AlignY::Center,
         );
         ctx.control(
@@ -1205,8 +1205,8 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         &summary,
         Rect::new(content_r.origin.x + 12.0, content_r.origin.y + 10.0, content_r.size.x - 24.0, 24.0),
         12.0,
-        palette.text_primary,
-        AlignX::Left,
+        palette.text,
+        AlignX::Start,
         AlignY::Center,
     );
 
@@ -1240,7 +1240,7 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
             ctx.canvas.rect(
                 Rect::new(row_r.origin.x + 6.0, row_r.origin.y + 9.0, 8.0, 8.0),
                 4.0,
-                sp.accent_color.rgba(true),
+                palette.primary,
                 0,
                 0.0,
                 0.0,
@@ -1249,8 +1249,8 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
                 &sp.name,
                 Rect::new(row_r.origin.x + 20.0, row_r.origin.y, row_r.size.x - 26.0, 26.0),
                 11.0,
-                palette.text_primary,
-                AlignX::Left,
+                palette.text,
+                AlignX::Start,
                 AlignY::Center,
             );
             ctx.control(
