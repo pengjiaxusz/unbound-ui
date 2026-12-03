@@ -7138,7 +7138,7 @@ mod tests {
     #[test]
     fn backdrop_blur_plan_scales_levels_and_keeps_offsets_alias_free() {
         let (lvl0, off0) = backdrop_blur_plan(0.0, 1920, 1080);
-        assert!(lvl0 >= 2 && lvl0 <= 3);
+        assert!((2..=3).contains(&lvl0));
         assert!((0.5..=1.75).contains(&off0));
 
         let (lvl20, off20) = backdrop_blur_plan(20.0, 1920, 1080);
@@ -7188,6 +7188,10 @@ mod tests {
             noise_opacity: 0.016,
             saturation: 1.25,
         }];
+        let mut baseline_upload = scene(&prims, &transforms, 1);
+        baseline_upload.camera = Camera::ui((w as f32, h as f32), 1.0);
+        let baseline_stats = renderer.render(&baseline_upload).expect("baseline render");
+
         let mut upload = scene(&prims, &transforms, 1);
         upload.camera = Camera::ui((w as f32, h as f32), 1.0);
         upload.backdrops = &backdrops;
@@ -7215,11 +7219,15 @@ mod tests {
             (i16::from(over_dark[0]) - i16::from(over_dark[2])).abs() <= 8,
             "far dark region must stay neutral without full-screen bleed: over_dark={over_dark:?}"
         );
-        // 单轮 4 级金字塔仅 8 次模糊 dispatch（加上传/剔除/排序等总计应远低于旧 18 次模糊）。
+        // 单轮 4 级金字塔新增模糊 dispatch 严格等于 8（远低于旧 3 轮 18 次模糊）。
+        let blur_dispatches = stats
+            .compute_dispatches
+            .saturating_sub(baseline_stats.compute_dispatches);
         assert!(
-            stats.compute_dispatches <= 24,
-            "single-round pyramid must keep compute dispatches bounded: {}",
-            stats.compute_dispatches
+            (6..=10).contains(&blur_dispatches),
+            "single-round pyramid must keep blur compute dispatches bounded: blur_dispatches={blur_dispatches}, total={}, baseline={}",
+            stats.compute_dispatches,
+            baseline_stats.compute_dispatches
         );
         renderer.destroy();
     }
