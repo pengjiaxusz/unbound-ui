@@ -284,7 +284,6 @@
 | `QueryBuilder` | QueryBuilder | `Text & Form` | `Unbound Native` | `ExclusiveNative` | `query_builder.rs` |
 | `Ruler` | Ruler | `Canvas, Graph & DevTools` | `Unbound Native` | `ExclusiveNative` | `ruler.rs` |
 | `ShortcutBar` | ShortcutBar | `Menus & Toolbars` | `Unbound Native` | `ExclusiveNative` | `shortcut_bar.rs` |
-| `ShortcutHint` | ShortcutHint | `Menus & Toolbars` | `Unbound Native` | `ExclusiveNative` | `shortcut_hint.rs` |
 | `ShortcutManager` | ShortcutManager | `Menus & Toolbars` | `Unbound Native` | `ExclusiveNative` | `shortcut_manager.rs` |
 | `StatusBar` | StatusBar | `Menus & Toolbars` | `Unbound Native` | `ExclusiveNative` | `toolbar.rs` |
 | `Stepper` | Stepper | `Basic Input` | `Unbound Native` | `ExclusiveNative` | `stepper.rs` |
@@ -298,6 +297,7 @@
 | `TreeTable` | TreeTable | `Collections & Data` | `Unbound Native` | `ExclusiveNative` | `tree_table.rs` |
 | `Watermark` | Watermark | `Layout & Containers` | `Unbound Native` | `ExclusiveNative` | `watermark.rs` |
 | `Viewport3D` | Viewport3D | `Canvas, Graph & DevTools` | `Unbound Native` | `ExclusiveNative` | `viewport_3d.rs` |
+| `ShortcutHint` | ShortcutHint | `Menus & Toolbars` | `Unbound Native` | `ExclusiveNative` | `shortcut_hint.rs` |
 
 ## 六、未实现生态扩充路线图（`ControlRoadmap` · 共 0 项）
 
