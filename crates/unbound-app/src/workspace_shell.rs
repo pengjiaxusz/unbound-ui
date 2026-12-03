@@ -6314,8 +6314,16 @@ mod tests {
         fn new(can_organize: bool) -> Self {
             let mut titles = FxHashMap::default();
             titles.insert(ContentId::new(101), "Alpha Overview".to_owned());
-            titles.insert(ContentId::new(102), "System Settings".to_owned());
-            titles.insert(ContentId::new(103), "Debug Console".to_owned());
+            titles.insert(
+                ContentId::new(102),
+                "系统设置" /* lang-ok: pinyin test */
+                    .to_owned(),
+            );
+            titles.insert(
+                ContentId::new(103),
+                "调试控制台" /* lang-ok: pinyin test */
+                    .to_owned(),
+            );
             Self {
                 can_organize,
                 organized_groups: Vec::new(),
@@ -6454,7 +6462,10 @@ mod tests {
             .iter()
             .position(|r| matches!(r.kind, TabFlyoutRowKind::RecentlyClosed(_)))
             .expect("recently closed row should match pinyin query");
-        assert_eq!(rows[closed_idx].title, "Debug Console");
+        assert_eq!(
+            rows[closed_idx].title,
+            "调试控制台" /* lang-ok: pinyin test */
+        );
         assert!(!rows[closed_idx].title_char_ranges.is_empty());
 
         // 点击该最近关闭条目，直接从 ClosedTabHistory 恢复到工作区。
