@@ -351,12 +351,28 @@ impl UiWorld {
     /// # Panic 说明
     /// 当 `id` 不是活跃节点时 panic；可使用 [`Self::contains`] 预先检查。
     #[must_use]
+    #[track_caller]
     pub fn node(&self, id: NodeId) -> &NodeData {
-        &self.nodes[id]
+        let active_nodes = self.nodes.len();
+        let Some(node) = self.nodes.get(id) else {
+            panic!(
+                "invalid NodeId {id:?} (stale or removed SlotMap key; active_nodes={active_nodes})"
+            );
+        };
+        node
     }
 
+    /// # Panic 说明
+    /// 当 `id` 不是活跃节点时 panic；可使用 [`Self::contains`] 预先检查。
+    #[track_caller]
     pub fn node_mut(&mut self, id: NodeId) -> &mut NodeData {
-        &mut self.nodes[id]
+        let active_nodes = self.nodes.len();
+        let Some(node) = self.nodes.get_mut(id) else {
+            panic!(
+                "invalid NodeId {id:?} (stale or removed SlotMap key; active_nodes={active_nodes})"
+            );
+        };
+        node
     }
 
     /// 将新节点作为 `parent` 的最后一个子节点插入。
@@ -540,7 +556,11 @@ impl UiWorld {
         }
         for i in 0..final_order.len() {
             let id = final_order[i];
-            let prev = if i == 0 { no_node() } else { final_order[i - 1] };
+            let prev = if i == 0 {
+                no_node()
+            } else {
+                final_order[i - 1]
+            };
             let next = if i + 1 == final_order.len() {
                 no_node()
             } else {
@@ -1721,5 +1741,23 @@ mod tests {
         assert!(!w.sync_children_order(root, &[c, a, b]));
         assert!(!w.topology_dirty());
         assert!(w.layout_dirty.is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "stale or removed SlotMap key")]
+    fn node_panics_with_stale_id_context() {
+        let (mut w, root) = world();
+        let child = w.insert(root, RawNodeDesc::container().size(10.0, 10.0), loc());
+        w.remove(child);
+        let _ = w.node(child);
+    }
+
+    #[test]
+    #[should_panic(expected = "stale or removed SlotMap key")]
+    fn node_mut_panics_with_stale_id_context() {
+        let (mut w, root) = world();
+        let child = w.insert(root, RawNodeDesc::container().size(10.0, 10.0), loc());
+        w.remove(child);
+        let _ = w.node_mut(child);
     }
 }

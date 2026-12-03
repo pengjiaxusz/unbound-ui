@@ -650,10 +650,9 @@ impl ShellTree {
 
     /// 丢弃页面现有卡片并为当前页面模板重新构建。
     fn rebuild_page(&mut self, state: &GalleryState) {
-        for nodes in &self.cards {
+        for nodes in self.cards.drain(..) {
             self.world.remove(nodes.card);
         }
-        self.cards.clear();
         if let Some(node) = self.template_body.take() {
             self.world.remove(node);
         }
@@ -868,10 +867,8 @@ impl ShellTree {
         }
 
         let inner = (page_width - CARD_PAD_X * 2.0).max(0.0);
-        let mut open_panels: Vec<(usize, NodeId)> = Vec::new();
-        let mut closed_panels: Vec<NodeId> = Vec::new();
 
-        for (vec_index, nodes) in self.cards.iter().enumerate() {
+        for nodes in &mut self.cards {
             let example_index = nodes.example_index;
             let Some(example) = page.examples().get(example_index) else {
                 continue;
@@ -963,21 +960,102 @@ impl ShellTree {
                         bottom: 0.0,
                     };
                     let panel = insert(&mut self.world, nodes.card, desc);
-                    open_panels.push((vec_index, panel));
+                    nodes.code_panel = Some(panel);
                 }
-                (false, Some(panel)) => closed_panels.push(panel),
+                (false, Some(_)) => {
+                    // 原子取走并清空句柄后再移除节点，杜绝悬挂 `NodeId` 残留。
+                    if let Some(panel) = nodes.code_panel.take() {
+                        self.world.remove(panel);
+                    }
+                }
                 (true, Some(panel)) => {
                     self.world.node_mut(panel).desc.height = Dim::px(panel_height);
                 }
                 (false, None) => {}
             }
         }
+    }
+}
 
-        for panel in closed_panels {
-            self.world.remove(panel);
-        }
-        for (index, panel) in open_panels {
-            self.cards[index].code_panel = Some(panel);
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pages::PageId;
+
+    fn workshop_state(page: PageId) -> GalleryState {
+        let mut state = GalleryState::default();
+        state.active_page = page;
+        state
+    }
+
+    #[test]
+    fn code_panel_open_close_reopen_roundtrip_does_not_panic() {
+        let mut tree = ShellTree::new();
+        let mut state = workshop_state(PageId::Buttons);
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
+
+        tree.solve(&state, viewport, 240.0);
+        assert!(tree.page_layout(&state, 0.0).cards[0].code_panel.is_none());
+
+        // 首次展开代码面板
+        state.toggle_code(PageId::Buttons, 0);
+        tree.solve(&state, viewport, 240.0);
+        let opened = tree.page_layout(&state, 0.0).cards[0].code_panel;
+        assert!(opened.is_some());
+        assert!(opened.unwrap_or(Rect::ZERO).size.y > 0.0);
+
+        // 收起代码面板：节点销毁后句柄必须同步清空
+        state.toggle_code(PageId::Buttons, 0);
+        tree.solve(&state, viewport, 240.0);
+        assert!(tree.page_layout(&state, 0.0).cards[0].code_panel.is_none());
+
+        // 再次展开代码面板：历史上此处因残留失效 SlotMap key 而 panic
+        state.toggle_code(PageId::Buttons, 0);
+        tree.solve(&state, viewport, 240.0);
+        let reopened = tree.page_layout(&state, 0.0).cards[0].code_panel;
+        assert!(reopened.is_some());
+        assert!(reopened.unwrap_or(Rect::ZERO).size.y > 0.0);
+    }
+
+    #[test]
+    fn code_panel_toggle_under_narrow_folded_viewport_does_not_panic() {
+        let mut tree = ShellTree::new();
+        let mut state = workshop_state(PageId::Buttons);
+        // 窄视口触发 `options_folded()` 二次 `update_page` 重排路径
+        let narrow = Rect::new(0.0, 0.0, 560.0, 720.0);
+
+        state.toggle_code(PageId::Buttons, 0);
+        tree.solve(&state, narrow, 0.0);
+        assert!(tree.page_layout(&state, 0.0).cards[0].code_panel.is_some());
+
+        state.toggle_code(PageId::Buttons, 0);
+        tree.solve(&state, narrow, 0.0);
+        assert!(tree.page_layout(&state, 0.0).cards[0].code_panel.is_none());
+
+        state.toggle_code(PageId::Buttons, 0);
+        tree.solve(&state, narrow, 0.0);
+        assert!(tree.page_layout(&state, 0.0).cards[0].code_panel.is_some());
+    }
+
+    #[test]
+    fn page_switch_after_code_panel_open_rebuilds_cleanly() {
+        let mut tree = ShellTree::new();
+        let mut state = workshop_state(PageId::Buttons);
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
+
+        state.toggle_code(PageId::Buttons, 0);
+        tree.solve(&state, viewport, 240.0);
+        assert!(tree.page_layout(&state, 0.0).cards[0].code_panel.is_some());
+
+        state.active_page = PageId::Toggles;
+        tree.solve(&state, viewport, 240.0);
+
+        state.active_page = PageId::Buttons;
+        tree.solve(&state, viewport, 240.0);
+        assert!(tree.page_layout(&state, 0.0).cards[0].code_panel.is_some());
+
+        state.toggle_code(PageId::Buttons, 0);
+        tree.solve(&state, viewport, 240.0);
+        assert!(tree.page_layout(&state, 0.0).cards[0].code_panel.is_none());
     }
 }
