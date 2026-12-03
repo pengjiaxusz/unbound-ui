@@ -450,7 +450,6 @@ impl From<PlacedPopup> for Rect {
 ///
 /// 需要毛玻璃背景的组件返回此请求。调用方收集一帧内的请求；
 /// 若列表为空，渲染图会完全跳过模糊 Pass。
-#[derive(Copy, Clone, Debug, PartialEq)]
 pub use unbound_theme::AcrylicPreset;
 
 /// 应用内亚克力（In-App Acrylic）表面在启用 GPU 材质时叠加于顶部的极轻主题釉面不透明度。
@@ -465,6 +464,7 @@ pub const ACRYLIC_OVERLAY_RADIUS: f32 = 8.0;
 /// 应用内亚克力浮层标准海拔阴影半径（对齐 WinUI 3 `FlyoutElevation`）。
 pub const ACRYLIC_OVERLAY_SHADOW: f32 = 20.0;
 
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BackdropRequest {
     /// 拥有该效果的节点。
     pub node: u64,
