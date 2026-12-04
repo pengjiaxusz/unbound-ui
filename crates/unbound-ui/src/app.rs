@@ -1465,6 +1465,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 
         if let Err(err) = renderer.render_into_swapchain(&upload, &image, width, height) {
             eprintln!("warning: render_into_swapchain failed: {err}");
+            self.swapchain_dirty = true;
             return Flow::Continue;
         }
 
