@@ -1,0 +1,325 @@
+//! Chrome 风格独立原生 DevTools 窗口表面（`DevToolsWindowSurface`）。
+//!
+//! 复用宿主窗口同一份 `Arc<Gpu>`（同 `VkDevice`），但独立持有该原生窗口的
+//! `Surface`、`Swapchain`、`Renderer`、`AtlasSet`、`TextEngine` 与 `GlyphCache`，
+//! 与宿主的字形图集、场景缓冲及呈现节流彻底隔离，确保独立 DevTools 窗口
+//! 具备原生窗口装饰、可拖拽缩放、跨显示器移动与独立渲染闭环。
+
+use std::sync::Arc;
+
+use unbound_gpu::atlas::AtlasSet;
+use unbound_gpu::camera::Camera;
+use unbound_gpu::data::PassLayer;
+use unbound_gpu::device::Gpu;
+use unbound_gpu::renderer::{Renderer, SceneUpload};
+use unbound_gpu::surface::{AcquireOutcome, CompositeAlpha, PresentConfig, Surface, Swapchain};
+use unbound_math::Vec2;
+use unbound_platform::{NativeWindow, WindowConfig, WindowId, WindowRole};
+use unbound_text::{GlyphCache, TextEngine};
+use unbound_theme::ThemeLut;
+
+use crate::DevToolsUndockedFrame;
+
+/// 独立 DevTools 窗口默认逻辑宽度。
+pub const DEVTOOLS_WINDOW_DEFAULT_WIDTH: u32 = 960;
+/// 独立 DevTools 窗口默认逻辑高度。
+pub const DEVTOOLS_WINDOW_DEFAULT_HEIGHT: u32 = 640;
+/// 独立 DevTools 窗口最小逻辑宽度。
+pub const DEVTOOLS_WINDOW_MIN_WIDTH: u32 = 480;
+/// 独立 DevTools 窗口最小逻辑高度。
+pub const DEVTOOLS_WINDOW_MIN_HEIGHT: u32 = 360;
+
+/// 构造 Chrome 风格独立 DevTools 原生窗口的标准配置（启用系统原生标题栏装饰与自由缩放）。
+#[must_use]
+pub fn devtools_window_config(target_title: &str) -> WindowConfig {
+    let title = format_devtools_window_title(target_title);
+    WindowConfig {
+        title,
+        width: DEVTOOLS_WINDOW_DEFAULT_WIDTH,
+        height: DEVTOOLS_WINDOW_DEFAULT_HEIGHT,
+        resizable: true,
+        decorations: true,
+        min_width: DEVTOOLS_WINDOW_MIN_WIDTH,
+        min_height: DEVTOOLS_WINDOW_MIN_HEIGHT,
+        visible: true,
+        role: WindowRole::Standard,
+        ..WindowConfig::default()
+    }
+}
+
+/// 格式化独立 DevTools 窗口标题（`"DevTools - <target_title>"`）。
+#[must_use]
+pub fn format_devtools_window_title(target_title: &str) -> String {
+    let trimmed = target_title.trim();
+    if trimmed.is_empty() {
+        "DevTools".to_owned()
+    } else {
+        format!("DevTools - {trimmed}")
+    }
+}
+
+/// 独立 DevTools 原生窗口的 Vulkan 呈现表面与文本光栅上下文。
+pub struct DevToolsWindowSurface {
+    window_id: WindowId,
+    surface: Surface,
+    swapchain: Swapchain,
+    renderer: Renderer,
+    atlases: Arc<AtlasSet>,
+    text_engine: TextEngine,
+    glyph_cache: GlyphCache,
+    viewport: Vec2,
+    physical_size: (u32, u32),
+    scale: f32,
+    title: String,
+    scene_generation: u64,
+    swapchain_dirty: bool,
+    /// 是否需要重绘独立 DevTools 窗口。
+    pub dirty: bool,
+}
+
+impl DevToolsWindowSurface {
+    /// 基于共享 `Arc<Gpu>` 与已创建的平台原生窗口初始化独立 DevTools 呈现表面。
+    pub fn create(
+        gpu: Arc<Gpu>,
+        window: &NativeWindow,
+        target_title: &str,
+    ) -> Result<Self, String> {
+        let size = window.inner_size();
+        let (width, height) = (size.width.max(1), size.height.max(1));
+        let scale = (window.scale_factor() as f32).clamp(0.5, 4.0);
+        let window_id = WindowId(window.id().0 as u64);
+
+        let surface = window
+            .create_vulkan_surface(&gpu)
+            .map_err(|err| format!("devtools window surface creation failed: {err:?}"))?;
+        let present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
+            .with_composite_alpha(CompositeAlpha::Opaque);
+        let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
+            Ok(sc) => sc,
+            Err(err) => {
+                surface.destroy(&gpu);
+                return Err(format!(
+                    "devtools window swapchain creation failed: {err:?}"
+                ));
+            }
+        };
+        let mut renderer = match Renderer::new_shared(Arc::clone(&gpu), width, height) {
+            Ok(r) => r,
+            Err(err) => {
+                swapchain.destroy(&gpu);
+                surface.destroy(&gpu);
+                return Err(format!("devtools window renderer creation failed: {err:?}"));
+            }
+        };
+        let atlases = match AtlasSet::new(&renderer.gpu, 16) {
+            Ok(a) => Arc::new(a),
+            Err(err) => {
+                swapchain.destroy(&renderer.gpu);
+                surface.destroy(&renderer.gpu);
+                renderer.destroy();
+                return Err(format!("devtools window atlas creation failed: {err:?}"));
+            }
+        };
+        if let Err(err) = renderer.install_atlases(Arc::clone(&atlases)) {
+            atlases.free();
+            swapchain.destroy(&renderer.gpu);
+            surface.destroy(&renderer.gpu);
+            renderer.destroy();
+            return Err(format!("devtools window atlas install failed: {err:?}"));
+        }
+
+        let title = format_devtools_window_title(target_title);
+        window.set_title(&title);
+
+        let viewport = Vec2::new(
+            (width as f32 / scale).max(1.0),
+            (height as f32 / scale).max(1.0),
+        );
+        Ok(Self {
+            window_id,
+            surface,
+            swapchain,
+            renderer,
+            atlases,
+            text_engine: TextEngine::new(),
+            glyph_cache: GlyphCache::new(),
+            viewport,
+            physical_size: (width, height),
+            scale,
+            title,
+            scene_generation: 0,
+            swapchain_dirty: false,
+            dirty: true,
+        })
+    }
+
+    /// 返回绑定的平台原生窗口唯一标识符。
+    #[must_use]
+    pub const fn window_id(&self) -> WindowId {
+        self.window_id
+    }
+
+    /// 返回独立 DevTools 窗口当前逻辑视口尺寸。
+    #[must_use]
+    pub const fn viewport(&self) -> Vec2 {
+        self.viewport
+    }
+
+    /// 返回独立 DevTools 窗口当前 DPI 缩放比。
+    #[must_use]
+    pub const fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// 标记独立 DevTools 窗口需要重绘。
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// 标记交换链需要重建并触发重绘。
+    pub fn mark_swapchain_dirty(&mut self) {
+        self.swapchain_dirty = true;
+        self.dirty = true;
+    }
+
+    /// 同步独立 DevTools 窗口物理尺寸与 DPI 缩放比。
+    pub fn resize(&mut self, physical_width: u32, physical_height: u32, scale: f32) {
+        let w = physical_width.max(1);
+        let h = physical_height.max(1);
+        let safe_scale = if scale.is_finite() && scale > 0.0 {
+            scale.clamp(0.5, 4.0)
+        } else {
+            self.scale
+        };
+        if self.physical_size != (w, h) {
+            self.physical_size = (w, h);
+            self.swapchain_dirty = true;
+        }
+        self.scale = safe_scale;
+        self.viewport = Vec2::new(
+            (w as f32 / safe_scale).max(1.0),
+            (h as f32 / safe_scale).max(1.0),
+        );
+        self.dirty = true;
+    }
+
+    /// 更新独立 DevTools 窗口标题（仅在目标标题变化时下发原生标题同步）。
+    pub fn set_title(&mut self, window: &NativeWindow, target_title: &str) {
+        let next = format_devtools_window_title(target_title);
+        if self.title != next {
+            self.title = next;
+            window.set_title(&self.title);
+        }
+    }
+
+    /// 可变借用独立 DevTools 窗口专属的文本引擎与字形缓存（零共享污染）。
+    pub fn text_and_glyph_cache_mut(&mut self) -> (&mut TextEngine, &mut GlyphCache) {
+        self.glyph_cache
+            .begin_frame(self.scene_generation.wrapping_add(1));
+        (&mut self.text_engine, &mut self.glyph_cache)
+    }
+
+    /// 将单帧独立 DevTools 渲染数据包提交至独立 Vulkan 交换链并呈现。
+    pub fn render(
+        &mut self,
+        frame: &DevToolsUndockedFrame,
+        theme_lut: &ThemeLut,
+    ) -> Result<(), String> {
+        let (target_w, target_h) = (self.physical_size.0.max(1), self.physical_size.1.max(1));
+        if self.swapchain_dirty || self.swapchain.extent() != (target_w, target_h) {
+            let present = PresentConfig::from_capabilities(
+                &self.renderer.gpu.enabled_device_extensions,
+                false,
+            )
+            .with_composite_alpha(CompositeAlpha::Opaque);
+            self.swapchain
+                .recreate(
+                    &self.renderer.gpu,
+                    &self.surface,
+                    target_w,
+                    target_h,
+                    &present,
+                )
+                .map_err(|err| format!("devtools window swapchain recreate failed: {err:?}"))?;
+            let (actual_w, actual_h) = self.swapchain.extent();
+            let _ = self.renderer.ensure_depth_size(actual_w, actual_h);
+            self.swapchain_dirty = false;
+        }
+
+        let _ = self.renderer.write_theme_lut(theme_lut);
+        if !frame.atlas_uploads.is_empty() {
+            self.atlases
+                .upload_batch(&self.renderer.gpu, &frame.atlas_uploads)
+                .map_err(|err| format!("devtools window atlas upload failed: {err:?}"))?;
+        }
+        self.renderer
+            .wait_for_previous_frame()
+            .map_err(|err| format!("devtools window wait_for_previous_frame failed: {err:?}"))?;
+
+        match self.swapchain.acquire_outcome(500_000_000) {
+            Ok(AcquireOutcome::Ready { image, suboptimal }) => {
+                if suboptimal {
+                    self.swapchain_dirty = true;
+                }
+                self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
+                let (actual_w, actual_h) = self.swapchain.extent();
+                let camera = Camera::ui((actual_w as f32, actual_h as f32), self.scale);
+                let scene = SceneUpload {
+                    primitives: &frame.primitives,
+                    transforms: &[],
+                    clips: &frame.clips,
+                    payloads: &frame.payloads,
+                    generation: self.scene_generation,
+                    camera,
+                    key_prefix: (PassLayer::Ui as u64) << 56,
+                    dirty_ranges: &[],
+                    aux_changed: true,
+                    backdrops: &[],
+                    canvas_camera: None,
+                    canvas_primitive_count: 0,
+                };
+                self.renderer.set_clear_alpha(1.0);
+                if let Err(err) = self
+                    .renderer
+                    .render_into_swapchain(&scene, &image, actual_w, actual_h)
+                {
+                    self.swapchain_dirty = true;
+                    return Err(format!("devtools window render failed: {err:?}"));
+                }
+                match self.swapchain.present_outcome(
+                    &self.renderer.gpu,
+                    image.index,
+                    image.render_finished,
+                ) {
+                    Ok(unbound_gpu::surface::PresentOutcome::Optimal) => {
+                        self.dirty = false;
+                        Ok(())
+                    }
+                    Ok(unbound_gpu::surface::PresentOutcome::Recreate) => {
+                        self.swapchain_dirty = true;
+                        self.dirty = false;
+                        Ok(())
+                    }
+                    Err(err) => {
+                        self.swapchain_dirty = true;
+                        Err(format!("devtools window present failed: {err:?}"))
+                    }
+                }
+            }
+            Ok(AcquireOutcome::OutOfDate) => {
+                self.swapchain_dirty = true;
+                Err("devtools window swapchain out of date".to_owned())
+            }
+            Err(err) => Err(format!("devtools window acquire failed: {err:?}")),
+        }
+    }
+
+    /// 显式销毁独立 DevTools 窗口占用的全部 Vulkan 表面、交换链、图集与渲染器资源。
+    pub fn destroy(self) {
+        self.renderer.gpu.wait_idle();
+        self.swapchain.destroy(&self.renderer.gpu);
+        self.surface.destroy(&self.renderer.gpu);
+        self.atlases.free();
+        self.renderer.destroy();
+    }
+}

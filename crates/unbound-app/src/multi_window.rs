@@ -1678,6 +1678,12 @@ pub struct MultiWindowCoordinator<A: Application> {
     tray_menu_shown: bool,
     /// 最近一次同步到预热托盘菜单窗的物理弹窗矩形，用于去重定位与尺寸下发。
     tray_menu_last_rect: Option<ScreenRect>,
+    /// 按目标宿主 `WindowId` 1-to-1 索引的 Chrome 风格独立原生 DevTools 窗口表面表。
+    devtools_windows: FxHashMap<WindowId, crate::devtools_window::DevToolsWindowSurface>,
+    /// 独立 DevTools 原生窗口 ID 到目标宿主 `WindowId` 的反向索引表。
+    devtools_window_to_target: FxHashMap<WindowId, WindowId>,
+    /// 已向平台循环请求创建、等待 `window_created` 回调绑定的目标宿主 `WindowId` 队列。
+    pending_devtools_creations: VecDeque<WindowId>,
     /// 多窗共享 GPU 设备丢失恢复熔断器（ADR-0069）。
     gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker,
     /// 一旦在存在活跃视频表面时发生 `DeviceLost`，后续恢复会话强制降级视频上传为安全的 Tier 2 `AsyncStaging`。
@@ -1777,6 +1783,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             tray_menu_dirty: false,
             tray_menu_shown: false,
             tray_menu_last_rect: None,
+            devtools_windows: FxHashMap::default(),
+            devtools_window_to_target: FxHashMap::default(),
+            pending_devtools_creations: VecDeque::new(),
             gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker::default(),
             video_zero_copy_demoted: false,
             last_resource_reclaim_tick: Instant::now(),
@@ -3722,6 +3731,107 @@ impl<A: Application> MultiWindowCoordinator<A> {
     }
 
     /// 按严格回收顺序关闭并移除指定窗口；若无任何 `Standard` 窗口存活则级联关闭全部浮窗并释放共享 GPU。
+    /// 同步多窗口 DevTools 协调态：
+    /// 1. 禁止 `Ghost` 窗口内部开启停靠 DevTools；
+    /// 2. 向全部已开启 DevTools 的窗口同步可检查目标窗口列表；
+    /// 3. 处理独立 DevTools 窗口发起的目标窗口切换请求并平滑迁移绑定；
+    /// 4. 回收已退出 `Undocked` 或关闭检查器的独立 DevTools 窗口表面。
+    fn sync_devtools_coordination(&mut self) {
+        // 1. Ghost 窗口禁止在内部打开停靠 DevTools。
+        for slot in self.registry.iter_mut() {
+            if slot.context.config.role == WindowRole::Ghost
+                && slot.context.runtime.inspector().enabled()
+                && slot.context.runtime.devtools_state().dock.is_docked()
+            {
+                slot.context.runtime.inspector_mut().close();
+            }
+        }
+
+        // 2. 构造全部存活目标窗口列表（标准窗与幽灵窗均纳入并标注 `is_ghost`）。
+        let targets: Vec<unbound_widgets::DevToolsTargetWindow> = self
+            .registry
+            .iter()
+            .map(|slot| unbound_widgets::DevToolsTargetWindow {
+                id: slot.id.0,
+                title: slot.context.config.title.clone(),
+                is_active: self.focused_window_id == Some(slot.id),
+                is_ghost: slot.context.config.role == WindowRole::Ghost,
+            })
+            .collect();
+
+        let mut switch_requests: Vec<(WindowId, WindowId)> = Vec::new();
+        for slot in self.registry.iter_mut() {
+            if slot.context.runtime.inspector().enabled() {
+                slot.context
+                    .runtime
+                    .set_devtools_target_windows(targets.clone(), slot.id.0);
+                if let Some(next_raw) = slot.context.runtime.take_devtools_target_switch_request() {
+                    let next_id = WindowId(next_raw);
+                    if next_id != slot.id {
+                        switch_requests.push((slot.id, next_id));
+                    }
+                }
+            }
+        }
+
+        // 3. 平滑迁移独立 DevTools 窗口绑定至新目标宿主窗口。
+        for (old_host, new_host) in switch_requests {
+            if self.registry.get(new_host).is_none() {
+                continue;
+            }
+            if let Some(mut surf) = self.devtools_windows.remove(&old_host) {
+                if let Some(old_ctx) = self.registry.get_mut(old_host) {
+                    old_ctx.runtime.inspector_mut().close();
+                }
+                // 若新目标原本已绑定独立 DevTools 窗口，先销毁旧窗口避免重复。
+                if let Some(existing) = self.devtools_windows.remove(&new_host) {
+                    let existing_dt_id = existing.window_id();
+                    self.devtools_window_to_target.remove(&existing_dt_id);
+                    existing.destroy();
+                    self.pending_window_close_requests.push(existing_dt_id);
+                }
+                if let Some(new_ctx) = self.registry.get_mut(new_host) {
+                    new_ctx.runtime.devtools_state_mut().dock =
+                        unbound_widgets::DevToolsDockSide::Undocked;
+                    new_ctx.runtime.inspector_mut().set_enabled(true);
+                    new_ctx
+                        .runtime
+                        .set_devtools_target_windows(targets.clone(), new_host.0);
+                    new_ctx.pacer.note_activity(Instant::now());
+                }
+                let dt_wid = surf.window_id();
+                surf.mark_dirty();
+                self.devtools_windows.insert(new_host, surf);
+                self.devtools_window_to_target.insert(dt_wid, new_host);
+            }
+        }
+
+        // 4. 回收不再需要独立 DevTools 窗口的宿主绑定。
+        let stale_hosts: Vec<WindowId> = self
+            .devtools_windows
+            .keys()
+            .copied()
+            .filter(|host_id| {
+                self.registry
+                    .get(*host_id)
+                    .is_none_or(|ctx| !ctx.runtime.devtools_wants_undocked_window())
+            })
+            .collect();
+        for host_id in stale_hosts {
+            if let Some(surf) = self.devtools_windows.remove(&host_id) {
+                let dt_wid = surf.window_id();
+                self.devtools_window_to_target.remove(&dt_wid);
+                surf.destroy();
+                self.pending_window_close_requests.push(dt_wid);
+            }
+        }
+        self.pending_devtools_creations.retain(|host_id| {
+            self.registry
+                .get(*host_id)
+                .is_some_and(|ctx| ctx.runtime.devtools_wants_undocked_window())
+        });
+    }
+
     pub fn close_window(&mut self, id: WindowId) -> bool {
         if self
             .active_cross_window_drag
@@ -3730,6 +3840,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
         {
             let _ = self.finish_cross_window_drag(true);
         }
+        if let Some(devtools_surf) = self.devtools_windows.remove(&id) {
+            let dt_wid = devtools_surf.window_id();
+            self.devtools_window_to_target.remove(&dt_wid);
+            devtools_surf.destroy();
+            self.pending_window_close_requests.push(dt_wid);
+        }
+        self.pending_devtools_creations
+            .retain(|&host_id| host_id != id);
         let _ = self.floating_host.unregister(id);
         self.pending_floating_live_syncs.remove(&id);
         self.pending_window_activations.retain(|&wid| wid != id);
@@ -5199,6 +5317,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
 impl<A: Application> Drop for MultiWindowCoordinator<A> {
     fn drop(&mut self) {
+        self.devtools_window_to_target.clear();
+        for (_, surf) in self.devtools_windows.drain() {
+            surf.destroy();
+        }
         if let Some(tray_surface) = self.tray_menu_surface.take() {
             tray_surface.destroy();
         }
@@ -5267,6 +5389,32 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             return;
         }
+        if !self.pending_devtools_creations.is_empty() && self.pending_created_configs.is_empty() {
+            if let Some(host_id) = self.pending_devtools_creations.pop_front() {
+                if let (Some(shared_gpu), Some(host_ctx)) = (
+                    self.shared_gpu.as_ref().map(Arc::clone),
+                    self.registry.get(host_id),
+                ) {
+                    let target_title = host_ctx.config.title.clone();
+                    match crate::devtools_window::DevToolsWindowSurface::create(
+                        shared_gpu,
+                        window,
+                        &target_title,
+                    ) {
+                        Ok(devtools_surface) => {
+                            let dt_wid = devtools_surface.window_id();
+                            self.devtools_windows.insert(host_id, devtools_surface);
+                            self.devtools_window_to_target.insert(dt_wid, host_id);
+                            window.request_redraw();
+                        }
+                        Err(err) => {
+                            eprintln!("[unbound-app] {err}");
+                        }
+                    }
+                }
+            }
+            return;
+        }
         if self.tray_menu_host.is_prewarm_pending() && self.pending_created_configs.is_empty() {
             let tray_win_id = platform_window_id(window);
             self.tray_menu_host.bind_prewarmed_window(tray_win_id);
@@ -5325,6 +5473,18 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if window.is_popup() {
             return;
         }
+        if let Some(host_id) = self.devtools_window_to_target.remove(&id) {
+            if let Some(surf) = self.devtools_windows.remove(&host_id) {
+                surf.destroy();
+            }
+            if let Some(host_ctx) = self.registry.get_mut(host_id) {
+                if host_ctx.runtime.devtools_wants_undocked_window() {
+                    host_ctx.runtime.inspector_mut().close();
+                    host_ctx.pacer.note_activity(Instant::now());
+                }
+            }
+            return;
+        }
         if self.tray_menu_host.unbind_prewarmed_window(id) {
             if let Some(tray_surface) = self.tray_menu_surface.take() {
                 tray_surface.destroy();
@@ -5343,6 +5503,22 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             let config = req.config.clone();
             self.pending_created_configs.push_back(req);
             return Some(config);
+        }
+        if self.shared_gpu.is_some() {
+            let next_devtools_host = self.registry.iter().find_map(|slot| {
+                let host_id = slot.id;
+                let wants = slot.context.runtime.devtools_wants_undocked_window();
+                let already = self.devtools_windows.contains_key(&host_id)
+                    || self.pending_devtools_creations.contains(&host_id);
+                (wants && !already).then(|| (host_id, slot.context.config.title.clone()))
+            });
+            if let Some((host_id, title)) = next_devtools_host {
+                let token = WindowLaunchToken::next();
+                self.pending_devtools_creations.push_back(host_id);
+                return Some(
+                    crate::devtools_window::devtools_window_config(&title).with_launch_token(token),
+                );
+            }
         }
         if self.shared_gpu.is_some()
             && self
@@ -5385,6 +5561,72 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
     ) -> Flow {
         self.maybe_tick_resource_idle_reclaim(Instant::now());
         let id = platform_window_id(window);
+        if let Some(&host_id) = self.devtools_window_to_target.get(&id) {
+            let mut needs_redraw = false;
+            let (dt_vp, dt_scale) = self
+                .devtools_windows
+                .get(&host_id)
+                .map_or((Vec2::new(960.0, 640.0), 1.0), |s| {
+                    (s.viewport(), s.scale())
+                });
+            match &event {
+                PlatformEvent::Resized(extent) | PlatformEvent::RecreateSwapchain(extent) => {
+                    let next_scale = (window.scale_factor() as f32).clamp(0.5, 4.0);
+                    if let Some(surf) = self.devtools_windows.get_mut(&host_id) {
+                        surf.resize(extent.width, extent.height, next_scale);
+                    }
+                    needs_redraw = true;
+                }
+                PlatformEvent::ScaleFactorChanged(sf) => {
+                    let size = window.inner_size();
+                    if let Some(surf) = self.devtools_windows.get_mut(&host_id) {
+                        surf.resize(size.width, size.height, (*sf as f32).clamp(0.5, 4.0));
+                    }
+                    needs_redraw = true;
+                }
+                PlatformEvent::RedrawRequested => {
+                    if let Some(surf) = self.devtools_windows.get_mut(&host_id) {
+                        surf.mark_dirty();
+                    }
+                }
+                PlatformEvent::CursorMoved { x, y } => {
+                    let logical_event = PlatformEvent::CursorMoved {
+                        x: *x / f64::from(dt_scale),
+                        y: *y / f64::from(dt_scale),
+                    };
+                    if let Some(host_ctx) = self.registry.get_mut(host_id) {
+                        if host_ctx
+                            .runtime
+                            .handle_undocked_devtools_window_event(&logical_event, dt_vp)
+                        {
+                            host_ctx.pacer.note_activity(Instant::now());
+                            needs_redraw = true;
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(host_ctx) = self.registry.get_mut(host_id) {
+                        if host_ctx
+                            .runtime
+                            .handle_undocked_devtools_window_event(&event, dt_vp)
+                        {
+                            host_ctx.pacer.note_activity(Instant::now());
+                            needs_redraw = true;
+                        }
+                    }
+                }
+            }
+            self.sync_devtools_coordination();
+            if needs_redraw {
+                if let Some(&active_host) = self.devtools_window_to_target.get(&id) {
+                    if let Some(surf) = self.devtools_windows.get_mut(&active_host) {
+                        surf.mark_dirty();
+                        window.request_redraw();
+                    }
+                }
+            }
+            return Flow::Continue;
+        }
         if self.tray_menu_host.is_prewarmed_window(id) {
             let scale = self
                 .tray_menu_host
@@ -5900,6 +6142,40 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Continue;
         }
         let id = platform_window_id(window);
+        if let Some(&host_id) = self.devtools_window_to_target.get(&id) {
+            let Some(host_ctx) = self.registry.get_mut(host_id) else {
+                self.sync_devtools_coordination();
+                return Flow::Continue;
+            };
+            if !host_ctx.runtime.devtools_wants_undocked_window() {
+                self.sync_devtools_coordination();
+                return Flow::Continue;
+            }
+            let target_title = host_ctx.config.title.clone();
+            let theme_lut =
+                unbound_theme::ThemeLut::from_palette(host_ctx.runtime.active_palette());
+            if let Some(mut surf) = self.devtools_windows.remove(&host_id) {
+                surf.set_title(window, &target_title);
+                if surf.dirty {
+                    let vp = surf.viewport();
+                    let scale = surf.scale();
+                    let frame = {
+                        let (text_engine, glyph_cache) = surf.text_and_glyph_cache_mut();
+                        host_ctx.runtime.render_undocked_devtools_frame(
+                            vp,
+                            scale,
+                            text_engine,
+                            glyph_cache,
+                        )
+                    };
+                    if let Err(err) = surf.render(&frame, &theme_lut) {
+                        eprintln!("[unbound-app] {err}");
+                    }
+                }
+                self.devtools_windows.insert(host_id, surf);
+            }
+            return Flow::Continue;
+        }
         if self.tray_menu_host.is_prewarmed_window(id) {
             if !self.tray_menu_host.is_open() {
                 if self.tray_menu_shown {
@@ -6529,6 +6805,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 ctx.ime_allowed = Some(ime_needed);
                 window.set_ime_allowed(ime_needed);
             }
+        }
+        self.sync_devtools_coordination();
+        if let Some(surf) = self.devtools_windows.get_mut(&id) {
+            surf.mark_dirty();
         }
         if !self.drain_deferred_window_closes().is_empty() && self.registry.is_empty() {
             return Flow::Exit;

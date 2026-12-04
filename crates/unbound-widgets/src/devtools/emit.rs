@@ -25,14 +25,22 @@ use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 
 use super::{
     BoxModelMetrics, DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsContextMenuState,
-    DevToolsDockSide, DevToolsNodeItem, DevToolsSelectableSpan, DevToolsSelectedDetail,
-    DevToolsSnapshot, DevToolsSpanSection, DevToolsState, DevToolsStrings, DevToolsTab,
-    DevToolsTextSelection, ancestor_chain_indices, devtools_breadcrumb_node_key,
+    DevToolsDockSide, DevToolsEventFilter, DevToolsNodeItem, DevToolsSelectableSpan,
+    DevToolsSelectedDetail, DevToolsSnapshot, DevToolsSpanSection, DevToolsState, DevToolsStrings,
+    DevToolsTab, DevToolsTextSelection, PseudoStateKind, StylePropertyGroup,
+    ancestor_chain_indices, devtools_breadcrumb_node_key, devtools_clear_overrides_key,
     devtools_close_button_key, devtools_context_menu_item_key, devtools_context_menu_key,
     devtools_copy_source_key, devtools_copy_summary_key, devtools_detail_scroll_key,
-    devtools_dock_toggle_key, devtools_panel_key, devtools_pick_button_key,
-    devtools_resize_handle_key, devtools_search_box_key, devtools_selectable_span_key,
-    devtools_splitter_handle_key, devtools_tab_key, devtools_toggle_box_model_key,
+    devtools_dock_menu_key, devtools_dock_option_key, devtools_dock_toggle_key,
+    devtools_event_filter_key, devtools_event_jump_key, devtools_event_row_key,
+    devtools_events_clear_key, devtools_events_pause_key, devtools_force_state_toggle_key,
+    devtools_forced_pseudo_state_key, devtools_panel_key, devtools_pick_button_key,
+    devtools_resize_handle_key, devtools_search_box_key, devtools_search_clear_key,
+    devtools_search_next_key, devtools_search_prev_key, devtools_selectable_span_key,
+    devtools_splitter_handle_key, devtools_style_filter_box_key, devtools_tab_key,
+    devtools_target_window_button_key, devtools_target_window_item_key,
+    devtools_target_window_menu_key, devtools_toggle_box_model_key,
+    devtools_toggle_hit_regions_key, devtools_toggle_layout_bounds_key,
     devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_scroll_key,
     devtools_tree_toggle_key, devtools_violation_row_key,
 };
@@ -65,6 +73,10 @@ const TREE_PADDING_Y: f32 = 4.0;
 const TREE_INDENT_STEP: f32 = 14.0;
 /// 详情区通用内边距（逻辑像素）。
 const DETAIL_PADDING: f32 = 8.0;
+/// Styles 页签顶部过滤条高度（逻辑像素）。
+const STYLE_FILTER_BAR_HEIGHT: f32 = 26.0;
+/// Styles 页签 `:hov` 强制伪状态栏高度（逻辑像素）。
+const FORCE_STATE_BAR_HEIGHT: f32 = 28.0;
 /// 详情区盒模型示意图高度（逻辑像素）。
 const BOX_MODEL_DIAGRAM_HEIGHT: f32 = 132.0;
 /// 详情区源码位置行高度（逻辑像素）。
@@ -75,10 +87,22 @@ const SECTION_HEADER_HEIGHT: f32 = 22.0;
 const DETAIL_ROW_HEIGHT: f32 = 22.0;
 /// 违规条目卡片高度（逻辑像素）。
 const VIOLATION_ROW_HEIGHT: f32 = 38.0;
-/// 事件冒泡轨迹条目高度（逻辑像素）。
+/// 事件冒泡轨迹条目基础高度（逻辑像素）。
 const EVENT_TRACE_ROW_HEIGHT: f32 = 34.0;
+/// 事件卡片展开后追加高度（逻辑像素）。
+const EVENT_TRACE_EXPANDED_EXTRA: f32 = 46.0;
+/// Events 页签录制控制条高度（逻辑像素）。
+const EVENTS_CONTROL_BAR_HEIGHT: f32 = 24.0;
+/// Events 页签分类过滤胶囊条高度（逻辑像素）。
+const EVENTS_FILTER_BAR_HEIGHT: f32 = 24.0;
+/// Perf 页签实时帧耗时柱状图高度（逻辑像素）。
+const PERF_CHART_HEIGHT: f32 = 96.0;
+/// Rendering 叠层开关单行高度（逻辑像素）。
+const OVERLAY_TOGGLE_ROW_HEIGHT: f32 = 24.0;
+/// 布局边界与热区诊断叠层单帧最大绘制数量上限（防止超大型树导致卡顿）。
+const MAX_DIAGNOSTIC_OVERLAY_RECTS: usize = 256;
 
-// Chrome DevTools 风格四层盒模型与静态违规红框 RGBA8 色板。
+// Chrome DevTools 风格四层盒模型与诊断覆盖层 RGBA8 色板。
 const MARGIN_FILL_RGBA: [u8; 4] = [246, 178, 107, 92];
 const MARGIN_BORDER_RGBA: [u8; 4] = [246, 178, 107, 224];
 const BORDER_FILL_RGBA: [u8; 4] = [255, 229, 153, 96];
@@ -91,9 +115,21 @@ const CONTENT_BORDER_RGBA: [u8; 4] = [111, 168, 220, 236];
 const VIOLATION_HALO_FILL_RGBA: [u8; 4] = [239, 68, 68, 36];
 const VIOLATION_HALO_BORDER_RGBA: [u8; 4] = [239, 68, 68, 118];
 const VIOLATION_SOLID_BORDER_RGBA: [u8; 4] = [239, 68, 68, 245];
+/// Rendering 叠层：全树布局边界淡青色 1px 线框。
+const LAYOUT_BOUNDS_BORDER_RGBA: [u8; 4] = [56, 189, 248, 112];
+/// Rendering 叠层：命中热区淡紫色 1px 线框。
+const HIT_REGIONS_BORDER_RGBA: [u8; 4] = [192, 132, 252, 132];
+/// Elements 树行覆写指示圆点（琥珀橙）。
+const OVERRIDE_DOT_RGBA: [u8; 4] = [245, 158, 11, 255];
+/// 性能柱状图阈值色板（<=8.3ms 绿 / <=16.6ms 黄 / >16.6ms 红）及参考线。
+const PERF_BAR_GOOD_RGBA: [u8; 4] = [34, 197, 94, 220];
+const PERF_BAR_WARN_RGBA: [u8; 4] = [245, 158, 11, 225];
+const PERF_BAR_BAD_RGBA: [u8; 4] = [239, 68, 68, 235];
+const PERF_REF_60_RGBA: [u8; 4] = [245, 158, 11, 150];
+const PERF_REF_120_RGBA: [u8; 4] = [34, 197, 94, 135];
 /// 文本选区半透明蓝高亮背景（`rgba(56, 132, 255, 0.35)`）。
 const SELECTION_HIGHLIGHT_RGBA: [u8; 4] = [56, 132, 255, 89];
-/// Chrome DevTools 风格深色上下文菜单色板与几何常量。
+/// Chrome DevTools 风格深色上下文/下拉菜单色板与几何常量。
 const CONTEXT_MENU_BG_RGBA: [u8; 4] = [32, 33, 36, 248];
 const CONTEXT_MENU_BORDER_RGBA: [u8; 4] = [72, 75, 82, 255];
 const CONTEXT_MENU_HOVER_RGBA: [u8; 4] = [56, 132, 255, 72];
@@ -107,7 +143,7 @@ const CONTEXT_MENU_SEP_H: f32 = 7.0;
 pub struct DevToolsPanelLayout {
     /// 整个面板抽屉外边界矩形。
     pub panel_rect: Rect,
-    /// 抽屉边缘尺寸拖拽手柄矩形。
+    /// 抽屉边缘尺寸拖拽手柄矩形（`Undocked` 模式下为 `Rect::ZERO`）。
     pub resize_handle_rect: Rect,
     /// 顶部工具栏矩形。
     pub toolbar_rect: Rect,
@@ -154,8 +190,8 @@ pub struct DevToolsPanelOutput {
 
 /// 计算 DevTools 面板的确定性区域切分。
 ///
-/// * `Right` 模式：顶部工具栏 + 搜索栏，下方按 `split_ratio` 上下切分为树区与详情区；
-/// * `Bottom` 模式：顶部工具栏，下方按 `split_ratio` 左右切分为（搜索栏 + 树区）与（标签栏 + 详情区）。
+/// * `Right` / `Left` 模式：顶部工具栏 + 搜索栏，下方按 `split_ratio` 上下切分为树区与详情区；
+/// * `Bottom` / `Undocked` 模式：顶部工具栏，下方按 `split_ratio` 左右切分为（搜索栏 + 树区）与（标签栏 + 详情区）。
 #[must_use]
 pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPanelLayout {
     let panel_rect = state.panel_rect(viewport);
@@ -175,16 +211,33 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
     };
 
     match state.dock {
-        DevToolsDockSide::Right => {
+        DevToolsDockSide::Right | DevToolsDockSide::Left => {
             let handle_w = RESIZE_HANDLE_THICKNESS.min(panel_rect.size.x);
-            let resize_handle_rect = Rect::new(
-                panel_rect.origin.x,
-                panel_rect.origin.y,
-                handle_w,
-                panel_rect.size.y,
-            );
-            let inner_x = panel_rect.origin.x + handle_w;
-            let inner_w = (panel_rect.size.x - handle_w).max(0.0);
+            let (resize_handle_rect, inner_x, inner_w) = if state.dock == DevToolsDockSide::Right {
+                (
+                    Rect::new(
+                        panel_rect.origin.x,
+                        panel_rect.origin.y,
+                        handle_w,
+                        panel_rect.size.y,
+                    ),
+                    panel_rect.origin.x + handle_w,
+                    (panel_rect.size.x - handle_w).max(0.0),
+                )
+            } else {
+                let inner_w = (panel_rect.size.x - handle_w).max(0.0);
+                (
+                    Rect::new(
+                        panel_rect.origin.x + inner_w,
+                        panel_rect.origin.y,
+                        handle_w,
+                        panel_rect.size.y,
+                    ),
+                    panel_rect.origin.x,
+                    inner_w,
+                )
+            };
+
             let mut cursor_y = panel_rect.origin.y;
             let bottom_y = panel_rect.max().y;
 
@@ -233,14 +286,21 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
                 breadcrumb_rect,
             }
         }
-        DevToolsDockSide::Bottom => {
-            let handle_h = RESIZE_HANDLE_THICKNESS.min(panel_rect.size.y);
-            let resize_handle_rect = Rect::new(
-                panel_rect.origin.x,
-                panel_rect.origin.y,
-                panel_rect.size.x,
-                handle_h,
-            );
+        DevToolsDockSide::Bottom | DevToolsDockSide::Undocked => {
+            let (resize_handle_rect, handle_h) = if state.dock == DevToolsDockSide::Bottom {
+                let h = RESIZE_HANDLE_THICKNESS.min(panel_rect.size.y);
+                (
+                    Rect::new(
+                        panel_rect.origin.x,
+                        panel_rect.origin.y,
+                        panel_rect.size.x,
+                        h,
+                    ),
+                    h,
+                )
+            } else {
+                (Rect::ZERO, 0.0)
+            };
             let mut cursor_y = panel_rect.origin.y + handle_h;
             let bottom_y = panel_rect.max().y;
 
@@ -308,6 +368,35 @@ pub fn compute_tree_content_height(visible_row_count: usize) -> f32 {
     TREE_PADDING_Y * 2.0 + (visible_row_count as f32) * TREE_ROW_HEIGHT
 }
 
+/// 按 `style_filter` 过滤选中节点的样式分组列表（保留标题或属性名/值匹配的非空分组）。
+fn filter_style_groups<'a>(
+    groups: &'a [StylePropertyGroup],
+    style_filter: &str,
+) -> Vec<(&'a str, Vec<&'a super::StyleProperty>)> {
+    let needle = style_filter.trim().to_ascii_lowercase();
+    let mut result = Vec::with_capacity(groups.len());
+    for group in groups {
+        if needle.is_empty() || group.title.to_ascii_lowercase().contains(&needle) {
+            if !group.properties.is_empty() {
+                result.push((group.title.as_str(), group.properties.iter().collect()));
+            }
+            continue;
+        }
+        let matched: Vec<_> = group
+            .properties
+            .iter()
+            .filter(|prop| {
+                prop.name.to_ascii_lowercase().contains(&needle)
+                    || prop.value.to_ascii_lowercase().contains(&needle)
+            })
+            .collect();
+        if !matched.is_empty() {
+            result.push((group.title.as_str(), matched));
+        }
+    }
+    result
+}
+
 /// 计算当前活动详情标签页的总内容高度（逻辑像素），用于详情区滚动范围钳制。
 #[must_use]
 pub fn compute_detail_content_height(snapshot: &DevToolsSnapshot, state: &DevToolsState) -> f32 {
@@ -316,8 +405,11 @@ pub fn compute_detail_content_height(snapshot: &DevToolsSnapshot, state: &DevToo
             let Some(detail) = snapshot.selected.as_ref() else {
                 return DETAIL_PADDING * 2.0 + DETAIL_ROW_HEIGHT;
             };
-            let mut h = DETAIL_PADDING * 2.0
-                + BOX_MODEL_DIAGRAM_HEIGHT
+            let mut h = DETAIL_PADDING * 2.0 + STYLE_FILTER_BAR_HEIGHT + 6.0;
+            if state.show_force_state_bar {
+                h += FORCE_STATE_BAR_HEIGHT + 6.0;
+            }
+            h += BOX_MODEL_DIAGRAM_HEIGHT
                 + 8.0
                 + SOURCE_ROW_HEIGHT
                 + 8.0
@@ -325,9 +417,10 @@ pub fn compute_detail_content_height(snapshot: &DevToolsSnapshot, state: &DevToo
                 + 4.0
                 + 4.0 * DETAIL_ROW_HEIGHT
                 + 6.0;
-            for group in &detail.style_groups {
+            let filtered = filter_style_groups(&detail.style_groups, &state.style_filter);
+            for (_, props) in filtered {
                 h += SECTION_HEADER_HEIGHT + 4.0;
-                h += (group.properties.len() as f32) * DETAIL_ROW_HEIGHT;
+                h += (props.len() as f32) * DETAIL_ROW_HEIGHT;
                 h += 6.0;
             }
             h
@@ -341,15 +434,28 @@ pub fn compute_detail_content_height(snapshot: &DevToolsSnapshot, state: &DevToo
             if !has_a11y {
                 return DETAIL_PADDING * 2.0 + DETAIL_ROW_HEIGHT;
             }
-            // Role / Label / Value / Description / Bounds / States / Actions / Path 共 8 行。
             DETAIL_PADDING * 2.0 + SECTION_HEADER_HEIGHT + 8.0 * DETAIL_ROW_HEIGHT + 8.0
         }
         DevToolsTab::EventsAndHealth => {
-            let mut h = DETAIL_PADDING * 2.0 + SECTION_HEADER_HEIGHT + 4.0;
-            if snapshot.event_trace.is_empty() {
+            let mut h = DETAIL_PADDING * 2.0
+                + EVENTS_CONTROL_BAR_HEIGHT
+                + 4.0
+                + EVENTS_FILTER_BAR_HEIGHT
+                + 6.0
+                + SECTION_HEADER_HEIGHT
+                + 4.0;
+            let filtered_events = state.filtered_event_indices(&snapshot.event_trace);
+            if filtered_events.is_empty() {
                 h += DETAIL_ROW_HEIGHT;
             } else {
-                h += (snapshot.event_trace.len() as f32) * (EVENT_TRACE_ROW_HEIGHT + 4.0);
+                for &orig_idx in &filtered_events {
+                    let extra = if state.expanded_event_index == Some(orig_idx) {
+                        EVENT_TRACE_EXPANDED_EXTRA
+                    } else {
+                        0.0
+                    };
+                    h += EVENT_TRACE_ROW_HEIGHT + extra + 4.0;
+                }
             }
             h += 10.0 + SECTION_HEADER_HEIGHT + 4.0;
             if snapshot.violations.is_empty() {
@@ -360,8 +466,20 @@ pub fn compute_detail_content_height(snapshot: &DevToolsSnapshot, state: &DevToo
             h
         }
         DevToolsTab::Perf => {
-            // 标题 + 5 项核心指标行（FPS / Frame / Layout / Nodes / Primitives）。
-            DETAIL_PADDING * 2.0 + SECTION_HEADER_HEIGHT + 5.0 * (DETAIL_ROW_HEIGHT + 4.0) + 8.0
+            // 性能摘要标题 + 9 项指标 + 帧耗时图表标题 + 图表区 + Rendering 叠层标题 + 3 项叠层开关。
+            DETAIL_PADDING * 2.0
+                + SECTION_HEADER_HEIGHT
+                + 6.0
+                + 9.0 * (DETAIL_ROW_HEIGHT + 4.0)
+                + 8.0
+                + SECTION_HEADER_HEIGHT
+                + 4.0
+                + PERF_CHART_HEIGHT
+                + 10.0
+                + SECTION_HEADER_HEIGHT
+                + 4.0
+                + 3.0 * (OVERLAY_TOGGLE_ROW_HEIGHT + 4.0)
+                + 8.0
         }
     }
 }
@@ -382,10 +500,28 @@ pub fn emit_devtools_panel(
 pub fn emit_devtools_panel_with_shaper<F>(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
-    mut shaper: F,
+    shaper: F,
 ) -> DevToolsPanelOutput
 where
     F: FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
+{
+    emit_devtools_panel_with_shaper_and_char_measurer(snapshot, state, shaper, |_, _, _| None)
+}
+
+/// 带精确字符 X 坐标度量回调的完整 DevTools 面板发射入口。
+///
+/// `char_measurer` 接收 `(text, font_size, weight)`，若返回 `Some(offsets)`（长度为 `char_count + 1`，
+/// 相对文本左缘的像素偏移），选区命中与高亮框将直接使用精确字形度量；返回 `None` 时自动使用
+/// [`compute_char_x_offsets`] 从真实 `GlyphQuad` 边界提取精确字符偏移。
+pub fn emit_devtools_panel_with_shaper_and_char_measurer<F, M>(
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+    mut shaper: F,
+    mut char_measurer: M,
+) -> DevToolsPanelOutput
+where
+    F: FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
+    M: FnMut(&str, f32, u16) -> Option<Vec<f32>>,
 {
     let layout = compute_panel_layout(state, snapshot.viewport);
     let visible_indices = state.visible_tree_row_indices(&snapshot.nodes);
@@ -452,13 +588,14 @@ where
         spans: Vec::new(),
         selection: state.text_selection,
         shaper: &mut shaper,
+        char_measurer: &mut char_measurer,
     };
 
-    // 2. 边缘拖拽调宽/调高手柄。
+    // 2. 边缘拖拽调宽/调高手柄（Undocked 模式下不发射）。
     emit_resize_handle(&layout, state, z_handle, &mut out);
 
-    // 3. 顶部工具栏（Pick / Right-Bottom / Box / Health / 复制反馈胶囊 / Close）。
-    emit_toolbar(
+    // 3. 顶部工具栏（Pick / Dock 下拉 / Target Window 下拉 / Box / Health / 复制反馈 / Close）。
+    let (dock_btn_rect, target_btn_rect) = emit_toolbar(
         &layout.toolbar_rect,
         snapshot,
         state,
@@ -468,9 +605,10 @@ where
         &mut emitter,
     );
 
-    // 4. 内联节点过滤搜索框。
+    // 4. 内联节点过滤搜索框（含匹配计数、▲/▼ 跳转与 × 清空按钮）。
     emit_search_bar(
         &layout.search_rect,
+        snapshot,
         state,
         z_chrome,
         z_chrome_text,
@@ -547,13 +685,36 @@ where
         &mut emitter,
     );
 
-    // 12. DevTools 独立右键菜单（位于 DEBUG_LAYER 顶层 z_handle + 20，自动做视口边界夹紧）。
+    // 12. 工具栏停靠模式下拉菜单与多窗口目标选择器下拉菜单（z_handle + 14）。
+    if state.dock_menu_open {
+        let anchor = Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0);
+        emit_dock_dropdown_menu(
+            state,
+            anchor,
+            snapshot.viewport,
+            z_handle + 14,
+            &mut out,
+            &mut emitter,
+        );
+    } else if state.target_menu_open && !state.target_windows.is_empty() {
+        let anchor = Vec2::new(target_btn_rect.origin.x, target_btn_rect.max().y + 2.0);
+        emit_target_window_dropdown_menu(
+            state,
+            anchor,
+            snapshot.viewport,
+            z_handle + 14,
+            &mut out,
+            &mut emitter,
+        );
+    }
+
+    // 13. DevTools 独立右键菜单（位于 DEBUG_LAYER 顶层 z_handle + 24，自动做视口边界夹紧）。
     let (context_menu_rect, context_menu_item_rects) =
         if state.context_menu.open && !state.context_menu.items.is_empty() {
             emit_context_menu(
                 &state.context_menu,
                 snapshot.viewport,
-                z_handle + 20,
+                z_handle + 24,
                 &mut out,
                 &mut emitter,
             )
@@ -576,7 +737,7 @@ where
     }
 }
 
-/// 无头测试入口：使用空文本塑形器发射画布高亮覆盖层（四层盒模型 + 静态违规双层红框）。
+/// 无头测试入口：使用空文本塑形器发射画布高亮覆盖层（四层盒模型 + 布局边界 + 热区线框 + 静态违规双层红框）。
 #[must_use]
 pub fn emit_devtools_highlight_overlay(
     snapshot: &DevToolsSnapshot,
@@ -587,10 +748,10 @@ pub fn emit_devtools_highlight_overlay(
 
 /// 完整发射画布高亮覆盖层（深度严格位于 `65_000..=65_199`，零热区、零闪烁动画）。
 ///
+/// * 当 `state.show_layout_bounds` 为真时，对全树可见节点绘制淡青色 1px 布局边界线框（限量防止卡顿）；
+/// * 当 `state.show_hit_regions` 为真时，对 `snapshot.hit_region_rects` 绘制淡紫色 1px 命中热区线框；
 /// * 当 `state.show_violations` 为真时，对 `snapshot.violations` 绘制静态高对比双层红框；
-/// * 当 `state.show_box_model` 为真且存在高亮目标（优先 `state.hovered_tree_key` /
-///   `snapshot.hovered_node_key`，否则 `snapshot.selected`）时，绘制四层盒模型半透明彩色填充与线框
-///   及自动钳制在 `viewport` 内的浮动尺寸/源码标牌。
+/// * 当 `state.show_box_model` 为真且存在高亮目标时，绘制四层盒模型半透明彩色填充与浮动尺寸/源码标牌。
 pub fn emit_devtools_highlight_overlay_with_shaper<F>(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
@@ -604,7 +765,53 @@ where
         return out;
     }
 
-    // 1. 静态高对比双层红框（零定时动画，满足 ADR-0071 空闲零自激重绘红线）。
+    // 1. 全树布局边界线框叠层（淡青色 1px，限量 256 个避免超大型树卡顿）。
+    if state.show_layout_bounds {
+        let mut drawn = 0usize;
+        for node in &snapshot.nodes {
+            if drawn >= MAX_DIAGNOSTIC_OVERLAY_RECTS {
+                break;
+            }
+            if node.is_hidden || state.hidden_nodes.contains(&node.key) {
+                continue;
+            }
+            let r = node.world_rect;
+            if r.size.x <= 0.5 || r.size.y <= 0.5 {
+                continue;
+            }
+            push_rgba_outline(
+                &mut out.primitives,
+                r,
+                LAYOUT_BOUNDS_BORDER_RGBA,
+                1.0,
+                DEVTOOLS_HIGHLIGHT_Z_BASE + 3,
+            );
+            drawn += 1;
+        }
+    }
+
+    // 2. 命中热区边界线框叠层（淡紫色 1px，限量 256 个）。
+    if state.show_hit_regions {
+        let mut drawn = 0usize;
+        for &r in &snapshot.hit_region_rects {
+            if drawn >= MAX_DIAGNOSTIC_OVERLAY_RECTS {
+                break;
+            }
+            if r.size.x <= 0.5 || r.size.y <= 0.5 {
+                continue;
+            }
+            push_rgba_outline(
+                &mut out.primitives,
+                r,
+                HIT_REGIONS_BORDER_RGBA,
+                1.0,
+                DEVTOOLS_HIGHLIGHT_Z_BASE + 4,
+            );
+            drawn += 1;
+        }
+    }
+
+    // 3. 静态高对比双层红框（零定时动画，满足 ADR-0071 空闲零自激重绘红线）。
     if state.show_violations {
         for violation in &snapshot.violations {
             let r = violation.rect;
@@ -636,7 +843,7 @@ where
         }
     }
 
-    // 2. 四层盒模型半透明彩色覆盖与浮动标签标牌。
+    // 4. 四层盒模型半透明彩色覆盖与浮动标签标牌。
     if state.show_box_model {
         if let Some(target) = resolve_highlight_target(snapshot, state) {
             emit_box_model_highlight(&target, snapshot.viewport, &mut out, &mut shaper);
@@ -724,7 +931,6 @@ fn emit_box_model_highlight<F>(
     let z_line = DEVTOOLS_HIGHLIGHT_Z_BASE + 18;
     let z_tip = DEVTOOLS_HIGHLIGHT_Z_BASE + 30;
 
-    // 非重叠色带填充：Margin（橙）-> Border（黄）-> Padding（绿）-> Content（蓝）。
     push_rgba_ring(
         &mut out.primitives,
         bm.margin_rect,
@@ -756,7 +962,6 @@ fn emit_box_model_highlight<F>(
         );
     }
 
-    // 各层细线轮廓。
     if bm.margin_rect != bm.border_rect {
         push_rgba_outline(
             &mut out.primitives,
@@ -797,7 +1002,6 @@ fn emit_box_model_highlight<F>(
         );
     }
 
-    // Chrome 风格浮动节点信息标牌（tag#key / label · WxH · source_loc），自动钳制在视口范围内不溢出。
     let display = target.display_name.map(str::trim).filter(|s| !s.is_empty());
     let semantic = target.semantic_id.map(str::trim).filter(|s| !s.is_empty());
     let identity = if let Some(name) = display {
@@ -873,7 +1077,7 @@ fn emit_box_model_highlight<F>(
     }
 }
 
-/// 发射抽屉边缘缩放手柄及其视觉指示条。
+/// 发射抽屉边缘缩放手柄及其视觉指示条（`Undocked` 模式下跳过）。
 fn emit_resize_handle(
     layout: &DevToolsPanelLayout,
     state: &DevToolsState,
@@ -881,7 +1085,7 @@ fn emit_resize_handle(
     out: &mut WidgetOutput,
 ) {
     let rect = layout.resize_handle_rect;
-    if rect.size.x <= 0.0 || rect.size.y <= 0.0 {
+    if rect.size.x <= 0.0 || rect.size.y <= 0.0 || state.dock == DevToolsDockSide::Undocked {
         return;
     }
     let bar_token = if state.resizing {
@@ -899,6 +1103,13 @@ fn emit_resize_handle(
             ),
             CursorKind::ResizeEastWest,
         ),
+        DevToolsDockSide::Left => {
+            let w = 2.0_f32.min(rect.size.x);
+            (
+                Rect::new(rect.max().x - w, rect.origin.y, w, rect.size.y),
+                CursorKind::ResizeEastWest,
+            )
+        }
         DevToolsDockSide::Bottom => (
             Rect::new(
                 rect.origin.x,
@@ -908,6 +1119,7 @@ fn emit_resize_handle(
             ),
             CursorKind::ResizeNorthSouth,
         ),
+        DevToolsDockSide::Undocked => return,
     };
     out.primitives.push(surface(visual_rect, 0.0, bar_token, z));
     out.sub_hits.push(
@@ -921,7 +1133,9 @@ fn emit_resize_handle(
     );
 }
 
-/// 发射顶部工具栏与 5 个操作按钮（Pick / Dock / Box / Health / 复制反馈胶囊 / Close）。
+/// 发射顶部工具栏（Pick / Dock 下拉 / 多窗口目标选择器 / Box / Health / 复制反馈胶囊 / Close）。
+///
+/// 返回 `(dock_btn_rect, target_btn_rect)` 供后续在顶层定位下拉菜单。
 fn emit_toolbar(
     toolbar_rect: &Rect,
     snapshot: &DevToolsSnapshot,
@@ -930,13 +1144,12 @@ fn emit_toolbar(
     z_text: u16,
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_>,
-) {
+) -> (Rect, Rect) {
     if toolbar_rect.size.x <= 2.0 || toolbar_rect.size.y <= 2.0 {
-        return;
+        return (Rect::ZERO, Rect::ZERO);
     }
     out.primitives
         .push(surface(*toolbar_rect, 0.0, Token::HEADER_BG, z_bg));
-    // 底部 1px 分隔线。
     out.primitives.push(surface(
         Rect::new(
             toolbar_rect.origin.x,
@@ -962,39 +1175,56 @@ fn emit_toolbar(
     );
 
     let strings = DevToolsStrings::for_locale(state.locale);
-    let dock_label = match state.dock {
-        DevToolsDockSide::Right => strings.dock_right,
-        DevToolsDockSide::Bottom => strings.dock_bottom,
-    };
+    let dock_label = format!("{} v", state.dock.short_label(strings));
     let health_label = if snapshot.violations.is_empty() {
         strings.health.to_owned()
     } else {
         format!("{} ({})", strings.health, snapshot.violations.len())
     };
+    let show_target_selector =
+        state.target_windows.len() > 1 || state.dock == DevToolsDockSide::Undocked;
+    let target_label = if let Some(win) = state.active_target_window() {
+        let short = truncate_ascii_or_chars(&win.title, 14);
+        format!("{short} v")
+    } else {
+        format!("{} v", strings.target_window)
+    };
 
-    let left_buttons: [(u64, &str, bool, bool); 4] = [
+    let mut left_buttons: Vec<(u64, String, bool, bool)> = vec![
         (
             devtools_pick_button_key(),
-            strings.pick,
+            strings.pick.to_owned(),
             state.pick_mode,
             false,
         ),
-        (devtools_dock_toggle_key(), dock_label, false, false),
+        (
+            devtools_dock_toggle_key(),
+            dock_label,
+            state.dock_menu_open,
+            false,
+        ),
         (
             devtools_toggle_box_model_key(),
-            strings.box_model,
+            strings.box_model.to_owned(),
             state.show_box_model,
             false,
         ),
         (
             devtools_toggle_violations_key(),
-            health_label.as_str(),
+            health_label,
             state.show_violations,
             !snapshot.violations.is_empty(),
         ),
     ];
+    if show_target_selector {
+        left_buttons.push((
+            devtools_target_window_button_key(),
+            target_label,
+            state.target_menu_open,
+            false,
+        ));
+    }
 
-    // 若存在短暂复制成功反馈（如 "Copied" / "已复制"），在 Close 按钮左侧绘制轻提示胶囊。
     let mut right_edge = close_rect.origin.x;
     if let Some((msg, ttl)) = state.copy_feedback.as_ref() {
         if *ttl > 0 && !msg.is_empty() {
@@ -1026,14 +1256,20 @@ fn emit_toolbar(
             }
         }
     }
+
     let left_limit = (right_edge - gap).max(toolbar_rect.origin.x + pad_x);
     let avail_left = (left_limit - (toolbar_rect.origin.x + pad_x)).max(0.0);
-    let total_gaps = gap * 3.0;
-    let max_btn_w = ((avail_left - total_gaps) / 4.0).max(0.0);
+    let btn_count = left_buttons.len() as f32;
+    let total_gaps = gap * (btn_count - 1.0).max(0.0);
+    let max_btn_w = ((avail_left - total_gaps) / btn_count.max(1.0)).max(0.0);
 
+    let mut dock_btn_rect = Rect::ZERO;
+    let mut target_btn_rect = Rect::ZERO;
     let mut cur_x = toolbar_rect.origin.x + pad_x;
-    for (key, label, active, warn_dot) in left_buttons {
-        let desired_w = (label.len() as f32 * 6.8 + 14.0).clamp(38.0, 76.0);
+    for (key, label, active, warn_dot) in &left_buttons {
+        let is_target = *key == devtools_target_window_button_key();
+        let desired_w = (label.chars().count() as f32 * 6.8 + 14.0)
+            .clamp(38.0, if is_target { 132.0 } else { 84.0 });
         let btn_w = desired_w
             .min(max_btn_w.max(32.0))
             .min((left_limit - cur_x).max(0.0));
@@ -1041,14 +1277,19 @@ fn emit_toolbar(
             break;
         }
         let btn_rect = Rect::new(cur_x, btn_y, btn_w, btn_h);
-        let (fill, border, fg) = if active {
+        if *key == devtools_dock_toggle_key() {
+            dock_btn_rect = btn_rect;
+        } else if is_target {
+            target_btn_rect = btn_rect;
+        }
+        let (fill, border, fg) = if *active {
             (Token::PRIMARY, Token::PRIMARY, Token::ON_PRIMARY)
         } else {
             (Token::SURFACE_RAISED, Token::OUTLINE, Token::TEXT_PRIMARY)
         };
         out.primitives
             .push(outlined(btn_rect, 4.0, fill, border, 1.0, 0.0, z_bg + 2));
-        if warn_dot && !active && btn_w > 18.0 {
+        if *warn_dot && !*active && btn_w > 18.0 {
             let dot = Rect::new(btn_rect.max().x - 8.0, btn_rect.origin.y + 3.0, 5.0, 5.0);
             out.primitives
                 .push(surface(dot, 2.5, Token::ERROR, z_bg + 3));
@@ -1058,20 +1299,19 @@ fn emit_toolbar(
             label,
             btn_rect,
             11.0,
-            if active { 600 } else { 500 },
+            if *active { 600 } else { 500 },
             AlignX::Center,
             AlignY::Middle,
             fg,
             z_text,
         );
         out.sub_hits.push(
-            HitRegion::new(key, DEBUG_LAYER, u32::from(z_text), btn_rect)
+            HitRegion::new(*key, DEBUG_LAYER, u32::from(z_text), btn_rect)
                 .with_cursor(CursorKind::Pointer),
         );
         cur_x += btn_w + gap;
     }
 
-    // 右对齐 Close 按钮。
     if close_rect.size.x >= 8.0 {
         out.primitives.push(outlined(
             close_rect,
@@ -1103,11 +1343,189 @@ fn emit_toolbar(
             .with_cursor(CursorKind::Pointer),
         );
     }
+
+    (dock_btn_rect, target_btn_rect)
 }
 
-/// 发射内联搜索过滤框。
+/// 发射工具栏停靠模式下拉菜单（Undock / Left / Bottom / Right）。
+fn emit_dock_dropdown_menu(
+    state: &DevToolsState,
+    anchor: Vec2,
+    viewport: Vec2,
+    z_menu: u16,
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_>,
+) {
+    let strings = DevToolsStrings::for_locale(state.locale);
+    let items: Vec<(u64, String, bool)> = DevToolsDockSide::ALL
+        .iter()
+        .copied()
+        .map(|side| {
+            let active = state.dock == side;
+            let prefix = if active { "* " } else { "  " };
+            (
+                devtools_dock_option_key(side),
+                format!("{prefix}{}", side.menu_label(strings)),
+                active,
+            )
+        })
+        .collect();
+    emit_toolbar_dropdown_list(
+        devtools_dock_menu_key(),
+        &items,
+        anchor,
+        viewport,
+        z_menu,
+        out,
+        emitter,
+    );
+}
+
+/// 发射多窗口目标选择器下拉菜单。
+fn emit_target_window_dropdown_menu(
+    state: &DevToolsState,
+    anchor: Vec2,
+    viewport: Vec2,
+    z_menu: u16,
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_>,
+) {
+    let strings = DevToolsStrings::for_locale(state.locale);
+    let active_id = state.active_target_window().map(|w| w.id);
+    let items: Vec<(u64, String, bool)> = state
+        .target_windows
+        .iter()
+        .enumerate()
+        .map(|(idx, win)| {
+            let selected = active_id == Some(win.id);
+            let prefix = if selected { "* " } else { "  " };
+            let mut suffix = String::new();
+            if win.is_active {
+                suffix.push_str(&format!(" [{}]", strings.target_active_tag));
+            }
+            if win.is_ghost {
+                suffix.push_str(&format!(" [{}]", strings.target_ghost_tag));
+            }
+            (
+                devtools_target_window_item_key(idx),
+                format!("{prefix}{}{suffix}", win.title),
+                selected,
+            )
+        })
+        .collect();
+    emit_toolbar_dropdown_list(
+        devtools_target_window_menu_key(),
+        &items,
+        anchor,
+        viewport,
+        z_menu,
+        out,
+        emitter,
+    );
+}
+
+/// 通用工具栏深色下拉菜单发射器（自动做视口边界夹紧）。
+fn emit_toolbar_dropdown_list(
+    bg_key: u64,
+    items: &[(u64, String, bool)],
+    anchor: Vec2,
+    viewport: Vec2,
+    z_menu: u16,
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_>,
+) {
+    if items.is_empty() {
+        return;
+    }
+    let vw = if viewport.x.is_finite() {
+        viewport.x.max(120.0)
+    } else {
+        800.0
+    };
+    let vh = if viewport.y.is_finite() {
+        viewport.y.max(80.0)
+    } else {
+        600.0
+    };
+    let max_chars = items
+        .iter()
+        .map(|(_, label, _)| label.chars().count())
+        .max()
+        .unwrap_or(14);
+    let menu_w = (max_chars as f32 * 7.2 + 24.0)
+        .clamp(176.0, 280.0)
+        .min((vw - 8.0).max(120.0));
+    let menu_h = CONTEXT_MENU_PAD_Y * 2.0 + (items.len() as f32) * CONTEXT_MENU_ITEM_H;
+    let max_x = (vw - menu_w - 4.0).max(4.0);
+    let max_y = (vh - menu_h - 4.0).max(4.0);
+    let ax = if anchor.x.is_finite() { anchor.x } else { 4.0 };
+    let ay = if anchor.y.is_finite() { anchor.y } else { 4.0 };
+    let menu_rect = Rect::new(ax.clamp(4.0, max_x), ay.clamp(4.0, max_y), menu_w, menu_h);
+
+    push_rgba_rect(
+        &mut out.primitives,
+        menu_rect,
+        CONTEXT_MENU_BG_RGBA,
+        6.0,
+        z_menu,
+    );
+    push_rgba_outline(
+        &mut out.primitives,
+        menu_rect,
+        CONTEXT_MENU_BORDER_RGBA,
+        1.0,
+        z_menu + 1,
+    );
+    out.sub_hits.push(
+        HitRegion::new(bg_key, DEBUG_LAYER, u32::from(z_menu), menu_rect)
+            .with_cursor(CursorKind::Default),
+    );
+
+    let mut cur_y = menu_rect.origin.y + CONTEXT_MENU_PAD_Y;
+    for (item_key, label, active) in items {
+        let item_rect = Rect::new(
+            menu_rect.origin.x + 4.0,
+            cur_y,
+            (menu_rect.size.x - 8.0).max(0.0),
+            CONTEXT_MENU_ITEM_H,
+        );
+        if *active {
+            push_rgba_rect(
+                &mut out.primitives,
+                item_rect,
+                CONTEXT_MENU_HOVER_RGBA,
+                4.0,
+                z_menu + 2,
+            );
+        }
+        emitter.push_plain(
+            out,
+            label,
+            Rect::new(
+                item_rect.origin.x + 6.0,
+                item_rect.origin.y,
+                (item_rect.size.x - 12.0).max(0.0),
+                item_rect.size.y,
+            ),
+            11.0,
+            if *active { 600 } else { 400 },
+            AlignX::Left,
+            AlignY::Middle,
+            Token::HUD_TEXT,
+            z_menu + 4,
+        );
+        out.sub_hits.push(
+            HitRegion::new(*item_key, DEBUG_LAYER, u32::from(z_menu + 4), item_rect)
+                .with_cursor(CursorKind::Pointer),
+        );
+        cur_y += CONTEXT_MENU_ITEM_H;
+    }
+}
+
+/// 发射内联搜索过滤框（右侧显示实时匹配计数 `cur/total`、`▲`/`▼` 导航与 `×` 清空按钮）。
 fn emit_search_bar(
     search_rect: &Rect,
+    snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
     z_bg: u16,
     z_text: u16,
@@ -1145,6 +1563,126 @@ fn emit_search_bar(
         z_bg + 2,
     ));
 
+    let has_query = !state.search_query.trim().is_empty();
+    let mut right_edge = input_rect.max().x - 3.0;
+    if has_query && input_rect.size.x > 110.0 {
+        let btn_w = 18.0;
+        let btn_h = (input_rect.size.y - 4.0).max(12.0);
+        let btn_y = input_rect.origin.y + (input_rect.size.y - btn_h) * 0.5;
+
+        // 清空按钮 (×)
+        let clear_rect = Rect::new(right_edge - btn_w, btn_y, btn_w, btn_h);
+        out.primitives
+            .push(surface(clear_rect, 3.0, Token::SURFACE_RAISED, z_bg + 3));
+        emitter.push_plain(
+            out,
+            "×",
+            clear_rect,
+            11.0,
+            600,
+            AlignX::Center,
+            AlignY::Middle,
+            Token::TEXT_SECONDARY,
+            z_text + 1,
+        );
+        out.sub_hits.push(
+            HitRegion::new(
+                devtools_search_clear_key(),
+                DEBUG_LAYER,
+                u32::from(z_text + 2),
+                clear_rect,
+            )
+            .with_cursor(CursorKind::Pointer),
+        );
+        right_edge = clear_rect.origin.x - 2.0;
+
+        // 下一个匹配按钮 (▼)
+        let next_rect = Rect::new(right_edge - btn_w, btn_y, btn_w, btn_h);
+        out.primitives
+            .push(surface(next_rect, 3.0, Token::SURFACE_RAISED, z_bg + 3));
+        emitter.push_plain(
+            out,
+            "▼",
+            next_rect,
+            9.0,
+            600,
+            AlignX::Center,
+            AlignY::Middle,
+            Token::TEXT_SECONDARY,
+            z_text + 1,
+        );
+        out.sub_hits.push(
+            HitRegion::new(
+                devtools_search_next_key(),
+                DEBUG_LAYER,
+                u32::from(z_text + 2),
+                next_rect,
+            )
+            .with_cursor(CursorKind::Pointer),
+        );
+        right_edge = next_rect.origin.x - 2.0;
+
+        // 上一个匹配按钮 (▲)
+        let prev_rect = Rect::new(right_edge - btn_w, btn_y, btn_w, btn_h);
+        out.primitives
+            .push(surface(prev_rect, 3.0, Token::SURFACE_RAISED, z_bg + 3));
+        emitter.push_plain(
+            out,
+            "▲",
+            prev_rect,
+            9.0,
+            600,
+            AlignX::Center,
+            AlignY::Middle,
+            Token::TEXT_SECONDARY,
+            z_text + 1,
+        );
+        out.sub_hits.push(
+            HitRegion::new(
+                devtools_search_prev_key(),
+                DEBUG_LAYER,
+                u32::from(z_text + 2),
+                prev_rect,
+            )
+            .with_cursor(CursorKind::Pointer),
+        );
+        right_edge = prev_rect.origin.x - 4.0;
+
+        // 实时匹配计数（例如 "2/15" 或 "0/0"）
+        let match_count = state.matching_node_indices(&snapshot.nodes).len();
+        let count_label = if match_count == 0 {
+            "0/0".to_owned()
+        } else {
+            let cur = state.search_match_index.min(match_count - 1) + 1;
+            format!("{cur}/{match_count}")
+        };
+        let count_w = (count_label.len() as f32 * 6.4 + 6.0).clamp(28.0, 52.0);
+        if right_edge - count_w > input_rect.origin.x + 40.0 {
+            let count_rect = Rect::new(
+                right_edge - count_w,
+                input_rect.origin.y,
+                count_w,
+                input_rect.size.y,
+            );
+            emitter.push_plain(
+                out,
+                &count_label,
+                count_rect,
+                10.0,
+                500,
+                AlignX::Right,
+                AlignY::Middle,
+                if match_count == 0 {
+                    Token::ERROR
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                z_text + 1,
+            );
+            right_edge = count_rect.origin.x - 4.0;
+        }
+    }
+
     let strings = DevToolsStrings::for_locale(state.locale);
     let (display_text, color) = if state.search_query.is_empty() {
         (strings.search_placeholder, Token::TEXT_SECONDARY)
@@ -1154,7 +1692,7 @@ fn emit_search_bar(
     let text_rect = Rect::new(
         input_rect.origin.x + 8.0,
         input_rect.origin.y,
-        (input_rect.size.x - 16.0).max(0.0),
+        (right_edge - (input_rect.origin.x + 8.0)).max(0.0),
         input_rect.size.y,
     );
     emitter.push_plain(
@@ -1232,6 +1770,7 @@ fn emit_tree_pane(
     let end = last_idx.min(visible_indices.len());
     let clip = ClipRect::new(*tree_rect);
     let search_active = !state.search_query.trim().is_empty();
+    let strings = DevToolsStrings::for_locale(state.locale);
 
     for (offset, &node_idx) in visible_indices[start..end].iter().enumerate() {
         let node = &snapshot.nodes[node_idx];
@@ -1245,6 +1784,8 @@ fn emit_tree_pane(
         let is_selected = state.selected_key == Some(node.key);
         let is_hovered =
             state.hovered_tree_key == Some(node.key) || snapshot.hovered_node_key == Some(node.key);
+        let is_hidden_override = state.hidden_nodes.contains(&node.key);
+        let has_override = state.has_any_override_for(node.key);
 
         if is_selected {
             out.primitives
@@ -1258,7 +1799,6 @@ fn emit_tree_pane(
         let toggle_x = tree_rect.origin.x + 6.0 + indent;
         let toggle_size = 16.0;
 
-        // 展开/折叠三角指示器及独立命中热区（Z 高于整行热区）。
         if node.has_children {
             let toggle_rect = Rect::new(
                 toggle_x,
@@ -1299,7 +1839,7 @@ fn emit_tree_pane(
             );
         }
 
-        // 右侧图元数徽标与违规标记点。
+        // 右侧图元数徽标、违规红点与实时覆写琥珀橙圆点。
         let mut right_cursor = tree_rect.max().x - 6.0;
         if node.has_violation {
             let dot_size = 6.0;
@@ -1311,6 +1851,23 @@ fn emit_tree_pane(
             );
             out.primitives
                 .push(surface(dot_rect, 3.0, Token::ERROR, z_row + 2));
+            right_cursor -= dot_size + 6.0;
+        }
+        if has_override {
+            let dot_size = 6.0;
+            let dot_rect = Rect::new(
+                right_cursor - dot_size,
+                row_y + (TREE_ROW_HEIGHT - dot_size) * 0.5,
+                dot_size,
+                dot_size,
+            );
+            push_rgba_rect(
+                &mut out.primitives,
+                dot_rect,
+                OVERRIDE_DOT_RGBA,
+                3.0,
+                z_row + 2,
+            );
             right_cursor -= dot_size + 6.0;
         }
 
@@ -1351,14 +1908,24 @@ fn emit_tree_pane(
             right_cursor -= badge_w + 6.0;
         }
 
-        // 主文本：Tag + 可读 label + WxH 尺寸。
         let text_x = toggle_x + toggle_size + 2.0;
         let text_w = (right_cursor - text_x).max(0.0);
         if text_w > 8.0 {
-            let row_label = format_tree_row_label(node);
+            let base_label = format_tree_row_label(node);
+            let forced_labels = state.forced_state_for(node.key).active_labels();
+            let mut row_label = base_label;
+            if is_hidden_override {
+                row_label.push(' ');
+                row_label.push_str(strings.hidden_badge);
+            }
+            if !forced_labels.is_empty() {
+                row_label.push_str(" [");
+                row_label.push_str(&forced_labels.join(" "));
+                row_label.push(']');
+            }
             let text_color = if is_selected {
                 Token::ON_SELECTION
-            } else if node.is_hidden {
+            } else if node.is_hidden || is_hidden_override {
                 Token::TEXT_DISABLED
             } else {
                 Token::TEXT_PRIMARY
@@ -1381,7 +1948,6 @@ fn emit_tree_pane(
             );
         }
 
-        // 整行热区（附带 tree_rect 裁剪，防止滚动出界后穿透命中）。
         out.sub_hits.push(
             HitRegion::new(
                 devtools_tree_row_key(node_idx),
@@ -1443,33 +2009,30 @@ fn emit_splitter(
     }
     out.primitives.push(surface(rect, 0.0, Token::DIVIDER, z));
 
-    let (grip_rect, cursor) = match state.dock {
-        DevToolsDockSide::Right => {
-            let gw = 28.0_f32.min(rect.size.x * 0.5);
-            let gh = 2.0_f32.min(rect.size.y);
-            (
-                Rect::new(
-                    rect.origin.x + (rect.size.x - gw) * 0.5,
-                    rect.origin.y + (rect.size.y - gh) * 0.5,
-                    gw,
-                    gh,
-                ),
-                CursorKind::ResizeNorthSouth,
-            )
-        }
-        DevToolsDockSide::Bottom => {
-            let gw = 2.0_f32.min(rect.size.x);
-            let gh = 28.0_f32.min(rect.size.y * 0.5);
-            (
-                Rect::new(
-                    rect.origin.x + (rect.size.x - gw) * 0.5,
-                    rect.origin.y + (rect.size.y - gh) * 0.5,
-                    gw,
-                    gh,
-                ),
-                CursorKind::ResizeEastWest,
-            )
-        }
+    let (grip_rect, cursor) = if !state.dock.is_horizontal_split() {
+        let gw = 28.0_f32.min(rect.size.x * 0.5);
+        let gh = 2.0_f32.min(rect.size.y);
+        (
+            Rect::new(
+                rect.origin.x + (rect.size.x - gw) * 0.5,
+                rect.origin.y + (rect.size.y - gh) * 0.5,
+                gw,
+                gh,
+            ),
+            CursorKind::ResizeNorthSouth,
+        )
+    } else {
+        let gw = 2.0_f32.min(rect.size.x);
+        let gh = 28.0_f32.min(rect.size.y * 0.5);
+        (
+            Rect::new(
+                rect.origin.x + (rect.size.x - gw) * 0.5,
+                rect.origin.y + (rect.size.y - gh) * 0.5,
+                gw,
+                gh,
+            ),
+            CursorKind::ResizeEastWest,
+        )
     };
     out.primitives
         .push(surface(grip_rect, 1.0, Token::OUTLINE_STRONG, z + 1));
@@ -1617,6 +2180,7 @@ fn emit_detail_pane(
             content_w,
             start_y,
             snapshot,
+            state,
             DevToolsStrings::for_locale(state.locale),
             clip,
             z_base,
@@ -1630,6 +2194,7 @@ fn emit_detail_pane(
             content_w,
             start_y,
             snapshot,
+            state,
             DevToolsStrings::for_locale(state.locale),
             clip,
             z_base,
@@ -1640,7 +2205,7 @@ fn emit_detail_pane(
     }
 }
 
-/// 发射 `Styles & Layout` 标签页：四层盒模型示意图、源码位置 + Copy 按钮、样式属性分组与色块。
+/// 发射 `Styles & Layout` 标签页：样式过滤条 + `:hov` 强制伪状态栏 + 清除覆写入口 + 四层盒模型示意图 + 源码位置 + 样式属性分组。
 #[expect(clippy::too_many_arguments)]
 fn emit_styles_tab(
     detail_rect: &Rect,
@@ -1680,6 +2245,241 @@ fn emit_styles_tab(
         return;
     };
 
+    // 0. 顶部样式属性过滤框 + `:hov` 按钮 + 一键清除覆写按钮。
+    let filter_bar_rect = Rect::new(x, y, w, STYLE_FILTER_BAR_HEIGHT);
+    if rect_intersects_y(filter_bar_rect, *detail_rect) {
+        let mut right_edge = x + w;
+        let gap = 4.0;
+
+        if state.has_any_overrides() {
+            let reset_w = (strings.clear_overrides.chars().count() as f32 * 6.8 + 12.0)
+                .clamp(46.0, 74.0)
+                .min(w * 0.3);
+            let reset_rect = Rect::new(
+                (right_edge - reset_w).max(x),
+                y + 1.0,
+                reset_w,
+                (STYLE_FILTER_BAR_HEIGHT - 2.0).max(12.0),
+            );
+            out.primitives.push(outlined(
+                reset_rect,
+                3.0,
+                Token::ERROR_SOFT,
+                Token::ERROR,
+                1.0,
+                0.0,
+                z_base + 1,
+            ));
+            emitter.push_plain(
+                out,
+                strings.clear_overrides,
+                reset_rect,
+                10.0,
+                600,
+                AlignX::Center,
+                AlignY::Middle,
+                Token::ERROR,
+                z_text,
+            );
+            out.sub_hits.push(
+                HitRegion::new(
+                    devtools_clear_overrides_key(),
+                    DEBUG_LAYER,
+                    u32::from(z_text + 1),
+                    reset_rect,
+                )
+                .with_cursor(CursorKind::Pointer)
+                .with_clip(clip),
+            );
+            right_edge = reset_rect.origin.x - gap;
+        }
+
+        let hov_w = 38.0_f32.min((w * 0.25).max(28.0));
+        let hov_rect = Rect::new(
+            (right_edge - hov_w).max(x),
+            y + 1.0,
+            hov_w,
+            (STYLE_FILTER_BAR_HEIGHT - 2.0).max(12.0),
+        );
+        let forced = state.forced_state_for(detail.key);
+        let hov_active = state.show_force_state_bar || forced.any();
+        out.primitives.push(outlined(
+            hov_rect,
+            3.0,
+            if hov_active {
+                Token::PRIMARY
+            } else {
+                Token::SURFACE_RAISED
+            },
+            if hov_active {
+                Token::PRIMARY
+            } else {
+                Token::OUTLINE
+            },
+            1.0,
+            0.0,
+            z_base + 1,
+        ));
+        emitter.push_plain(
+            out,
+            strings.force_state_btn,
+            hov_rect,
+            10.5,
+            600,
+            AlignX::Center,
+            AlignY::Middle,
+            if hov_active {
+                Token::ON_PRIMARY
+            } else {
+                Token::TEXT_PRIMARY
+            },
+            z_text,
+        );
+        out.sub_hits.push(
+            HitRegion::new(
+                devtools_force_state_toggle_key(),
+                DEBUG_LAYER,
+                u32::from(z_text + 1),
+                hov_rect,
+            )
+            .with_cursor(CursorKind::Pointer)
+            .with_clip(clip),
+        );
+        right_edge = hov_rect.origin.x - gap;
+
+        let filter_w = (right_edge - x).max(0.0);
+        if filter_w > 24.0 {
+            let filter_rect = Rect::new(
+                x,
+                y + 1.0,
+                filter_w,
+                (STYLE_FILTER_BAR_HEIGHT - 2.0).max(12.0),
+            );
+            let (border, bw) = if state.style_filter_focused {
+                (Token::FOCUS_RING, 2.0)
+            } else {
+                (Token::OUTLINE, 1.0)
+            };
+            out.primitives.push(outlined(
+                filter_rect,
+                3.0,
+                Token::SURFACE_SUNKEN,
+                border,
+                bw,
+                0.0,
+                z_base + 1,
+            ));
+            let (text, fg) = if state.style_filter.is_empty() {
+                (strings.style_filter_placeholder, Token::TEXT_SECONDARY)
+            } else {
+                (state.style_filter.as_str(), Token::TEXT_PRIMARY)
+            };
+            emitter.push_plain(
+                out,
+                text,
+                Rect::new(
+                    filter_rect.origin.x + 6.0,
+                    filter_rect.origin.y,
+                    (filter_rect.size.x - 12.0).max(0.0),
+                    filter_rect.size.y,
+                ),
+                10.5,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+                fg,
+                z_text,
+            );
+            out.sub_hits.push(
+                HitRegion::new(
+                    devtools_style_filter_box_key(),
+                    DEBUG_LAYER,
+                    u32::from(z_text + 1),
+                    filter_rect,
+                )
+                .with_cursor(CursorKind::Text)
+                .with_clip(clip),
+            );
+        }
+    }
+    y += STYLE_FILTER_BAR_HEIGHT + 6.0;
+
+    // 0.5 展开后的 `:hov` 强制伪状态复选开关栏（`:hover` / `:active` / `:focus` / `:disabled`）。
+    if state.show_force_state_bar {
+        let bar_rect = Rect::new(x, y, w, FORCE_STATE_BAR_HEIGHT);
+        if rect_intersects_y(bar_rect, *detail_rect) {
+            out.primitives.push(outlined(
+                bar_rect,
+                4.0,
+                Token::SURFACE_RAISED,
+                Token::DIVIDER,
+                1.0,
+                0.0,
+                z_base,
+            ));
+            let forced = state.forced_state_for(detail.key);
+            let count = PseudoStateKind::ALL.len() as f32;
+            let gap = 4.0;
+            let pad = 4.0;
+            let pill_w = ((w - pad * 2.0 - gap * (count - 1.0)) / count).max(16.0);
+            let pill_h = (FORCE_STATE_BAR_HEIGHT - 8.0).max(14.0);
+            let pill_y = y + (FORCE_STATE_BAR_HEIGHT - pill_h) * 0.5;
+            for (idx, kind) in PseudoStateKind::ALL.iter().copied().enumerate() {
+                let px = x + pad + (idx as f32) * (pill_w + gap);
+                let pill_rect = Rect::new(px, pill_y, pill_w, pill_h);
+                let checked = forced.get(kind);
+                out.primitives.push(outlined(
+                    pill_rect,
+                    3.0,
+                    if checked {
+                        Token::PRIMARY
+                    } else {
+                        Token::SURFACE_SUNKEN
+                    },
+                    if checked {
+                        Token::PRIMARY
+                    } else {
+                        Token::OUTLINE
+                    },
+                    1.0,
+                    0.0,
+                    z_base + 1,
+                ));
+                let lbl = if checked {
+                    format!("[x] {}", kind.label())
+                } else {
+                    kind.label().to_owned()
+                };
+                emitter.push_plain(
+                    out,
+                    &lbl,
+                    pill_rect,
+                    9.5,
+                    if checked { 600 } else { 500 },
+                    AlignX::Center,
+                    AlignY::Middle,
+                    if checked {
+                        Token::ON_PRIMARY
+                    } else {
+                        Token::TEXT_PRIMARY
+                    },
+                    z_text,
+                );
+                out.sub_hits.push(
+                    HitRegion::new(
+                        devtools_forced_pseudo_state_key(kind),
+                        DEBUG_LAYER,
+                        u32::from(z_text + 1),
+                        pill_rect,
+                    )
+                    .with_cursor(CursorKind::Pointer)
+                    .with_clip(clip),
+                );
+            }
+        }
+        y += FORCE_STATE_BAR_HEIGHT + 6.0;
+    }
+
     // 1. 四层盒模型嵌套矩形图。
     let diagram_rect = Rect::new(x, y, w, BOX_MODEL_DIAGRAM_HEIGHT);
     if rect_intersects_y(diagram_rect, *detail_rect) {
@@ -1695,7 +2495,7 @@ fn emit_styles_tab(
     }
     y += BOX_MODEL_DIAGRAM_HEIGHT + 8.0;
 
-    // 2. 源码位置行 + Copy 按钮。
+    // 2. 源码位置行 + Copy / Summary 按钮。
     let source_row = Rect::new(x, y, w, SOURCE_ROW_HEIGHT);
     if rect_intersects_y(source_row, *detail_rect) {
         out.primitives.push(outlined(
@@ -1896,15 +2696,16 @@ fn emit_styles_tab(
     }
     y += 6.0;
 
-    // 3. 样式属性分组列表（含 10x10 颜色小方块预览）。
-    for group in &detail.style_groups {
+    // 3. 按 `style_filter` 实时过滤后的样式属性分组列表（含 10x10 颜色小方块预览）。
+    let filtered_groups = filter_style_groups(&detail.style_groups, &state.style_filter);
+    for (group_title, props) in filtered_groups {
         let header_rect = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
         if rect_intersects_y(header_rect, *detail_rect) {
             out.primitives
                 .push(surface(header_rect, 3.0, Token::SURFACE_RAISED, z_base));
             emitter.push_plain(
                 out,
-                &group.title,
+                group_title,
                 Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
                 11.0,
                 600,
@@ -1916,7 +2717,7 @@ fn emit_styles_tab(
         }
         y += SECTION_HEADER_HEIGHT + 4.0;
 
-        for prop in &group.properties {
+        for prop in props {
             let row_rect = Rect::new(x, y, w, DETAIL_ROW_HEIGHT);
             if rect_intersects_y(row_rect, *detail_rect) {
                 let name_w = (w * 0.42).clamp(64.0, 140.0);
@@ -1994,7 +2795,6 @@ fn emit_box_model_diagram(
     let padding_box = inset_uniform(border_box, 18.0, 14.0);
     let content_box = inset_uniform(padding_box, 18.0, 14.0);
 
-    // 四层嵌套色块与细边框。
     push_rgba_rect(
         &mut out.primitives,
         margin_box,
@@ -2055,7 +2855,6 @@ fn emit_box_model_diagram(
         z_base + 4,
     );
 
-    // 左上角层名标签。
     emitter.push_plain(
         out,
         "margin",
@@ -2105,7 +2904,6 @@ fn emit_box_model_diagram(
         z_text,
     );
 
-    // 各层四边数值文本（top / right / bottom / left），均注册可选中文本跨度。
     emit_box_side_values(
         margin_box, "margin", bm.margin, 14.0, clip, z_text, out, emitter,
     );
@@ -2123,7 +2921,6 @@ fn emit_box_model_diagram(
         emitter,
     );
 
-    // 中心 Content 尺寸文本。
     let content_label = format!(
         "{:.0} x {:.0}",
         bm.content_size.x.max(0.0),
@@ -2347,7 +3144,7 @@ fn emit_a11y_tab(
     }
 }
 
-/// 发射 `Events & Health` 标签页：事件冒泡轨迹（高亮 `stopped_at`）与可点击跳转的违规列表。
+/// 发射 `Events & Health` 标签页：Pause/Resume + Clear + 分类过滤胶囊 + 可展开事件冒泡轨迹 + 可点击跳转违规列表。
 #[expect(clippy::too_many_arguments)]
 fn emit_events_and_health_tab(
     detail_rect: &Rect,
@@ -2355,6 +3152,7 @@ fn emit_events_and_health_tab(
     w: f32,
     mut y: f32,
     snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
     strings: &DevToolsStrings,
     clip: ClipRect,
     z_base: u16,
@@ -2362,14 +3160,173 @@ fn emit_events_and_health_tab(
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_>,
 ) {
+    // 0. 录制控制栏（Pause/Resume + Clear）。
+    let ctrl_rect = Rect::new(x, y, w, EVENTS_CONTROL_BAR_HEIGHT);
+    if rect_intersects_y(ctrl_rect, *detail_rect) {
+        let pause_label = if state.events_paused {
+            strings.events_resume
+        } else {
+            strings.events_pause
+        };
+        let pause_w = (pause_label.chars().count() as f32 * 7.0 + 16.0).clamp(52.0, 88.0);
+        let pause_rect = Rect::new(x, y, pause_w.min(w * 0.45), EVENTS_CONTROL_BAR_HEIGHT);
+        out.primitives.push(outlined(
+            pause_rect,
+            4.0,
+            if state.events_paused {
+                Token::WARNING
+            } else {
+                Token::SURFACE_RAISED
+            },
+            if state.events_paused {
+                Token::WARNING
+            } else {
+                Token::OUTLINE
+            },
+            1.0,
+            0.0,
+            z_base + 1,
+        ));
+        emitter.push_plain(
+            out,
+            pause_label,
+            pause_rect,
+            10.5,
+            600,
+            AlignX::Center,
+            AlignY::Middle,
+            if state.events_paused {
+                Token::ON_PRIMARY
+            } else {
+                Token::TEXT_PRIMARY
+            },
+            z_text,
+        );
+        out.sub_hits.push(
+            HitRegion::new(
+                devtools_events_pause_key(),
+                DEBUG_LAYER,
+                u32::from(z_text + 1),
+                pause_rect,
+            )
+            .with_cursor(CursorKind::Pointer)
+            .with_clip(clip),
+        );
+
+        let clear_w = (strings.events_clear.chars().count() as f32 * 7.0 + 16.0).clamp(48.0, 82.0);
+        let clear_x = pause_rect.max().x + 6.0;
+        let clear_w_clamped = clear_w.min((x + w - clear_x).max(0.0));
+        if clear_w_clamped > 16.0 {
+            let clear_rect = Rect::new(clear_x, y, clear_w_clamped, EVENTS_CONTROL_BAR_HEIGHT);
+            out.primitives.push(outlined(
+                clear_rect,
+                4.0,
+                Token::SURFACE_RAISED,
+                Token::OUTLINE,
+                1.0,
+                0.0,
+                z_base + 1,
+            ));
+            emitter.push_plain(
+                out,
+                strings.events_clear,
+                clear_rect,
+                10.5,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+                Token::TEXT_PRIMARY,
+                z_text,
+            );
+            out.sub_hits.push(
+                HitRegion::new(
+                    devtools_events_clear_key(),
+                    DEBUG_LAYER,
+                    u32::from(z_text + 1),
+                    clear_rect,
+                )
+                .with_cursor(CursorKind::Pointer)
+                .with_clip(clip),
+            );
+        }
+    }
+    y += EVENTS_CONTROL_BAR_HEIGHT + 4.0;
+
+    // 0.5 事件分类过滤胶囊栏（All / Pointer / Key / Focus / Scroll / Action）。
+    let filter_bar_rect = Rect::new(x, y, w, EVENTS_FILTER_BAR_HEIGHT);
+    if rect_intersects_y(filter_bar_rect, *detail_rect) {
+        let count = DevToolsEventFilter::ALL.len() as f32;
+        let gap = 3.0;
+        let chip_w = ((w - gap * (count - 1.0)) / count).max(16.0);
+        for (i, filter) in DevToolsEventFilter::ALL.iter().copied().enumerate() {
+            let cx = x + (i as f32) * (chip_w + gap);
+            let chip_rect = Rect::new(
+                cx,
+                y + 1.0,
+                chip_w,
+                (EVENTS_FILTER_BAR_HEIGHT - 2.0).max(14.0),
+            );
+            let active = state.event_filter == filter;
+            out.primitives.push(outlined(
+                chip_rect,
+                8.0,
+                if active {
+                    Token::PRIMARY
+                } else {
+                    Token::SURFACE_RAISED
+                },
+                if active {
+                    Token::PRIMARY
+                } else {
+                    Token::OUTLINE
+                },
+                1.0,
+                0.0,
+                z_base + 1,
+            ));
+            emitter.push_plain(
+                out,
+                filter.label(strings),
+                chip_rect,
+                9.5,
+                if active { 600 } else { 500 },
+                AlignX::Center,
+                AlignY::Middle,
+                if active {
+                    Token::ON_PRIMARY
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                z_text,
+            );
+            out.sub_hits.push(
+                HitRegion::new(
+                    devtools_event_filter_key(filter),
+                    DEBUG_LAYER,
+                    u32::from(z_text + 1),
+                    chip_rect,
+                )
+                .with_cursor(CursorKind::Pointer)
+                .with_clip(clip),
+            );
+        }
+    }
+    y += EVENTS_FILTER_BAR_HEIGHT + 6.0;
+
     // 1. Event Trace 区块。
+    let filtered_indices = state.filtered_event_indices(&snapshot.event_trace);
     let trace_header = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
     if rect_intersects_y(trace_header, *detail_rect) {
         out.primitives
             .push(surface(trace_header, 3.0, Token::SURFACE_RAISED, z_base));
         emitter.push_plain(
             out,
-            &format!("{} ({})", strings.event_trace, snapshot.event_trace.len()),
+            &format!(
+                "{} ({}/{})",
+                strings.event_trace,
+                filtered_indices.len(),
+                snapshot.event_trace.len()
+            ),
             Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
             11.0,
             600,
@@ -2381,7 +3338,7 @@ fn emit_events_and_health_tab(
     }
     y += SECTION_HEADER_HEIGHT + 4.0;
 
-    if snapshot.event_trace.is_empty() {
+    if filtered_indices.is_empty() {
         let empty_rect = Rect::new(x, y, w, DETAIL_ROW_HEIGHT);
         if rect_intersects_y(empty_rect, *detail_rect) {
             emitter.push_plain(
@@ -2398,10 +3355,20 @@ fn emit_events_and_health_tab(
         }
         y += DETAIL_ROW_HEIGHT;
     } else {
-        for entry in &snapshot.event_trace {
-            let card_rect = Rect::new(x, y, w, EVENT_TRACE_ROW_HEIGHT);
+        for &orig_idx in &filtered_indices {
+            let entry = &snapshot.event_trace[orig_idx];
+            let expanded = state.expanded_event_index == Some(orig_idx);
+            let card_h = EVENT_TRACE_ROW_HEIGHT
+                + if expanded {
+                    EVENT_TRACE_EXPANDED_EXTRA
+                } else {
+                    0.0
+                };
+            let card_rect = Rect::new(x, y, w, card_h);
             if rect_intersects_y(card_rect, *detail_rect) {
-                let border = if entry.stopped_at.is_some() {
+                let border = if expanded {
+                    Token::PRIMARY
+                } else if entry.stopped_at.is_some() {
                     Token::WARNING
                 } else {
                     Token::DIVIDER
@@ -2415,7 +3382,8 @@ fn emit_events_and_health_tab(
                     0.0,
                     z_base,
                 ));
-                let top_line = format!("{} -> #{}", entry.event_kind, entry.target_key);
+                let chevron = if expanded { "v" } else { ">" };
+                let top_line = format!("{chevron} {} -> #{}", entry.event_kind, entry.target_key);
                 emitter.push_selectable(
                     out,
                     &top_line,
@@ -2429,7 +3397,7 @@ fn emit_events_and_health_tab(
                     DevToolsSpanSection::EventsAndHealth,
                     Some(&entry.event_kind),
                     Some(&top_line),
-                    true,
+                    false,
                     Some(clip),
                 );
 
@@ -2463,11 +3431,75 @@ fn emit_events_and_health_tab(
                     DevToolsSpanSection::EventsAndHealth,
                     Some("Path"),
                     Some(&chain),
-                    true,
+                    false,
                     Some(clip),
                 );
+
+                out.sub_hits.push(
+                    HitRegion::new(
+                        devtools_event_row_key(orig_idx),
+                        DEBUG_LAYER,
+                        u32::from(z_text),
+                        card_rect,
+                    )
+                    .with_cursor(CursorKind::Pointer)
+                    .with_clip(clip),
+                );
+
+                if expanded {
+                    let stopped_str = match entry.stopped_at {
+                        Some(k) => {
+                            format!("{}: #{k} (hops={})", strings.stopped_at, entry.path.len())
+                        }
+                        None => format!("{}: - (hops={})", strings.stopped_at, entry.path.len()),
+                    };
+                    emitter.push_plain(
+                        out,
+                        &stopped_str,
+                        Rect::new(x + 8.0, y + 34.0, (w - 16.0).max(0.0), 16.0),
+                        9.5,
+                        400,
+                        AlignX::Left,
+                        AlignY::Middle,
+                        Token::TEXT_SECONDARY,
+                        z_text,
+                    );
+                    let jump_w = (strings.inspect_target.chars().count() as f32 * 6.8 + 16.0)
+                        .clamp(78.0, (w - 16.0).max(78.0));
+                    let jump_rect = Rect::new(x + 8.0, y + 53.0, jump_w, 20.0);
+                    out.primitives.push(outlined(
+                        jump_rect,
+                        3.0,
+                        Token::PRIMARY_SOFT,
+                        Token::PRIMARY,
+                        1.0,
+                        0.0,
+                        z_base + 1,
+                    ));
+                    emitter.push_plain(
+                        out,
+                        strings.inspect_target,
+                        jump_rect,
+                        10.0,
+                        600,
+                        AlignX::Center,
+                        AlignY::Middle,
+                        Token::PRIMARY,
+                        z_text + 1,
+                    );
+                    out.sub_hits.push(
+                        HitRegion::new(
+                            devtools_event_jump_key(orig_idx),
+                            DEBUG_LAYER,
+                            u32::from(z_text + 2),
+                            jump_rect,
+                        )
+                        .with_cursor(CursorKind::Pointer)
+                        .with_clip(clip),
+                    );
+                }
             }
-            y += EVENT_TRACE_ROW_HEIGHT + 4.0;
+            y += card_h + 4.0;
         }
     }
 
@@ -2574,7 +3606,7 @@ fn emit_events_and_health_tab(
     }
 }
 
-/// 发射 `Perf` 标签页：展示 FPS、Frame ms、Layout us、Nodes、Primitives 摘要。
+/// 发射 `Perf` 标签页：9 项核心与扩展性能指标 + 120 帧柱状耗时图（含 16.6ms / 8.3ms 参考线）+ Rendering 诊断叠层开关组。
 #[expect(clippy::too_many_arguments)]
 fn emit_perf_tab(
     detail_rect: &Rect,
@@ -2582,6 +3614,7 @@ fn emit_perf_tab(
     w: f32,
     mut y: f32,
     snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
     strings: &DevToolsStrings,
     clip: ClipRect,
     z_base: u16,
@@ -2608,12 +3641,26 @@ fn emit_perf_tab(
     y += SECTION_HEADER_HEIGHT + 6.0;
 
     let perf = snapshot.perf;
+    let stats = &state.perf_stats;
+    let p95_max = format!("{:.2} / {:.2} ms", stats.p95_frame_ms, stats.max_frame_ms);
+    let hit_count = if stats.hit_region_count > 0 {
+        stats.hit_region_count
+    } else {
+        snapshot.hit_region_rects.len()
+    };
     let metrics = [
         (strings.perf_fps, format!("{:.1}", perf.fps)),
         (strings.perf_frame_time, format!("{:.2} ms", perf.frame_ms)),
+        (strings.perf_p95_max, p95_max),
         (strings.perf_layout_time, format!("{} us", perf.layout_us)),
+        (
+            strings.perf_render_time,
+            format!("{} us", stats.last_render_us),
+        ),
         (strings.perf_nodes, format!("{}", perf.node_count)),
         (strings.perf_primitives, format!("{}", perf.primitive_count)),
+        (strings.perf_hit_regions, format!("{hit_count}")),
+        (strings.perf_glyphs, format!("{}", stats.glyph_count)),
     ];
 
     for (label, value) in metrics {
@@ -2640,6 +3687,207 @@ fn emit_perf_tab(
             );
         }
         y += DETAIL_ROW_HEIGHT + 4.0;
+    }
+
+    y += 8.0;
+
+    // 2. 实时帧耗时垂直柱状图（120 帧滚动历史 + 16.6ms / 8.3ms 参考线）。
+    let chart_header = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
+    if rect_intersects_y(chart_header, *detail_rect) {
+        out.primitives
+            .push(surface(chart_header, 3.0, Token::SURFACE_RAISED, z_base));
+        emitter.push_plain(
+            out,
+            strings.perf_frame_chart,
+            Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
+            11.0,
+            600,
+            AlignX::Left,
+            AlignY::Middle,
+            Token::TEXT_PRIMARY,
+            z_text,
+        );
+    }
+    y += SECTION_HEADER_HEIGHT + 4.0;
+
+    let chart_rect = Rect::new(x, y, w, PERF_CHART_HEIGHT);
+    if rect_intersects_y(chart_rect, *detail_rect) {
+        out.primitives.push(outlined(
+            chart_rect,
+            4.0,
+            Token::SURFACE_SUNKEN,
+            Token::DIVIDER,
+            1.0,
+            0.0,
+            z_base,
+        ));
+        let plot_pad = 4.0;
+        let plot_x = chart_rect.origin.x + plot_pad;
+        let plot_y = chart_rect.origin.y + plot_pad;
+        let plot_w = (chart_rect.size.x - plot_pad * 2.0).max(0.0);
+        let plot_h = (chart_rect.size.y - plot_pad * 2.0).max(0.0);
+        if plot_w > 4.0 && plot_h > 4.0 {
+            let max_scale = 33.3_f32.max(stats.max_frame_ms * 1.15);
+            let samples: Vec<f32> = if stats.frame_time_history_ms.is_empty() {
+                if perf.frame_ms > 0.0 {
+                    vec![perf.frame_ms]
+                } else {
+                    Vec::new()
+                }
+            } else {
+                stats.frame_time_history_ms.iter().copied().collect()
+            };
+
+            let capacity = super::DEVTOOLS_PERF_HISTORY_CAPACITY
+                .max(samples.len())
+                .max(1);
+            let bar_slot_w = plot_w / (capacity as f32);
+            let bar_w = (bar_slot_w * 0.78).max(1.0);
+            let start_slot = capacity.saturating_sub(samples.len());
+            for (idx, &ms) in samples.iter().enumerate() {
+                let ratio = (ms / max_scale).clamp(0.0, 1.0);
+                let bar_h = (plot_h * ratio).max(1.5);
+                let bx = plot_x + ((start_slot + idx) as f32) * bar_slot_w;
+                let by = plot_y + plot_h - bar_h;
+                let rgba = if ms <= 8.3 {
+                    PERF_BAR_GOOD_RGBA
+                } else if ms <= 16.6 {
+                    PERF_BAR_WARN_RGBA
+                } else {
+                    PERF_BAR_BAD_RGBA
+                };
+                push_rgba_rect(
+                    &mut out.primitives,
+                    Rect::new(bx, by, bar_w, bar_h),
+                    rgba,
+                    0.0,
+                    z_base + 1,
+                );
+            }
+
+            // 16.6ms (60fps) 与 8.3ms (120fps) 参考线。
+            for (target_ms, rgba, tag) in [
+                (16.6_f32, PERF_REF_60_RGBA, "16.6ms"),
+                (8.3_f32, PERF_REF_120_RGBA, "8.3ms"),
+            ] {
+                let line_y = plot_y + plot_h * (1.0 - (target_ms / max_scale).clamp(0.0, 1.0));
+                push_rgba_rect(
+                    &mut out.primitives,
+                    Rect::new(plot_x, line_y, plot_w, 1.0),
+                    rgba,
+                    0.0,
+                    z_base + 2,
+                );
+                emitter.push_plain(
+                    out,
+                    tag,
+                    Rect::new(plot_x + 2.0, (line_y - 12.0).max(plot_y), 44.0, 12.0),
+                    8.5,
+                    500,
+                    AlignX::Left,
+                    AlignY::Middle,
+                    Token::TEXT_SECONDARY,
+                    z_text,
+                );
+            }
+        }
+    }
+    y += PERF_CHART_HEIGHT + 10.0;
+
+    // 3. Rendering 诊断叠层复选开关组。
+    let render_header = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
+    if rect_intersects_y(render_header, *detail_rect) {
+        out.primitives
+            .push(surface(render_header, 3.0, Token::SURFACE_RAISED, z_base));
+        emitter.push_plain(
+            out,
+            strings.rendering_overlays,
+            Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
+            11.0,
+            600,
+            AlignX::Left,
+            AlignY::Middle,
+            Token::TEXT_PRIMARY,
+            z_text,
+        );
+    }
+    y += SECTION_HEADER_HEIGHT + 4.0;
+
+    let toggles = [
+        (
+            devtools_toggle_layout_bounds_key(),
+            strings.overlay_layout_bounds,
+            state.show_layout_bounds,
+            LAYOUT_BOUNDS_BORDER_RGBA,
+        ),
+        (
+            devtools_toggle_hit_regions_key(),
+            strings.overlay_hit_regions,
+            state.show_hit_regions,
+            HIT_REGIONS_BORDER_RGBA,
+        ),
+        (
+            devtools_toggle_violations_key(),
+            strings.overlay_health_violations,
+            state.show_violations,
+            VIOLATION_SOLID_BORDER_RGBA,
+        ),
+    ];
+
+    for (key, label, enabled, swatch) in toggles {
+        let row_rect = Rect::new(x, y, w, OVERLAY_TOGGLE_ROW_HEIGHT);
+        if rect_intersects_y(row_rect, *detail_rect) {
+            out.primitives.push(outlined(
+                row_rect,
+                4.0,
+                if enabled {
+                    Token::PRIMARY_SOFT
+                } else {
+                    Token::CARD_BG
+                },
+                if enabled {
+                    Token::PRIMARY
+                } else {
+                    Token::DIVIDER
+                },
+                1.0,
+                0.0,
+                z_base,
+            ));
+            let swatch_rect = Rect::new(
+                x + 8.0,
+                y + (OVERLAY_TOGGLE_ROW_HEIGHT - 10.0) * 0.5,
+                10.0,
+                10.0,
+            );
+            push_rgba_rect(&mut out.primitives, swatch_rect, swatch, 2.0, z_base + 1);
+            let check_text = if enabled {
+                format!("[x] {label}")
+            } else {
+                format!("[ ] {label}")
+            };
+            emitter.push_plain(
+                out,
+                &check_text,
+                Rect::new(x + 24.0, y, (w - 30.0).max(0.0), OVERLAY_TOGGLE_ROW_HEIGHT),
+                10.5,
+                if enabled { 600 } else { 400 },
+                AlignX::Left,
+                AlignY::Middle,
+                if enabled {
+                    Token::PRIMARY
+                } else {
+                    Token::TEXT_PRIMARY
+                },
+                z_text,
+            );
+            out.sub_hits.push(
+                HitRegion::new(key, DEBUG_LAYER, u32::from(z_text + 1), row_rect)
+                    .with_cursor(CursorKind::Pointer)
+                    .with_clip(clip),
+            );
+        }
+        y += OVERLAY_TOGGLE_ROW_HEIGHT + 4.0;
     }
 }
 
@@ -2689,7 +3937,6 @@ fn emit_breadcrumb_bar(
         return;
     }
 
-    // 超长路径保留尾部节点，确保当前选中项与就近祖先始终可见。
     let max_items = ((rect.size.x / 68.0).floor() as usize).clamp(2, 8);
     let start_idx = chain.len().saturating_sub(max_items);
     let visible_chain = &chain[start_idx..];
@@ -2844,12 +4091,15 @@ fn emit_kv_row(
 
 /// DevTools 文本整形回调类型别名。
 type TextShaperFn<'a> = &'a mut dyn FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>;
+/// DevTools 可选精确字符 X 偏移度量回调类型别名。
+type CharMeasurerFn<'a> = &'a mut dyn FnMut(&str, f32, u16) -> Option<Vec<f32>>;
 
 /// 带可选中文本跨度登记与半透明蓝选区高亮的文本发射器。
 struct SpanTextEmitter<'a> {
     spans: Vec<DevToolsSelectableSpan>,
     selection: Option<DevToolsTextSelection>,
     shaper: TextShaperFn<'a>,
+    char_measurer: CharMeasurerFn<'a>,
 }
 
 impl SpanTextEmitter<'_> {
@@ -2874,7 +4124,7 @@ impl SpanTextEmitter<'_> {
         emit_glyphs(&quads, color, z, &mut out.primitives, &mut out.payloads);
     }
 
-    /// 发射可选中文本跨度：计算每字符 X 坐标表、绘制选区高亮背景并按需发射 `CursorKind::Text` 热区。
+    /// 发射可选中文本跨度：计算每字符精确 X 坐标表、绘制选区高亮背景并按需发射 `CursorKind::Text` 热区。
     #[expect(clippy::too_many_arguments)]
     fn push_selectable(
         &mut self,
@@ -2897,7 +4147,23 @@ impl SpanTextEmitter<'_> {
             return;
         }
         let quads = (self.shaper)(text, rect, size, weight, align_x, align_y);
-        let char_xs = compute_char_xs(text, &quads, rect, size, align_x);
+        let char_count = text.chars().count();
+        let char_xs = if let Some(measured) = (self.char_measurer)(text, size, weight) {
+            if measured.len() == char_count + 1 {
+                let total_w = measured.last().copied().unwrap_or(0.0).max(0.0);
+                let start_x = match align_x {
+                    AlignX::Left => 0.0,
+                    AlignX::Center => ((rect.size.x - total_w) * 0.5).max(0.0),
+                    AlignX::Right => (rect.size.x - total_w).max(0.0),
+                };
+                measured.into_iter().map(|v| start_x + v.max(0.0)).collect()
+            } else {
+                compute_char_x_offsets(text, &quads, rect, size, align_x)
+            }
+        } else {
+            compute_char_x_offsets(text, &quads, rect, size, align_x)
+        };
+
         let span_id = self.spans.len() as u32;
         let span = DevToolsSelectableSpan {
             id: span_id,
@@ -2949,18 +4215,28 @@ impl SpanTextEmitter<'_> {
     }
 }
 
-/// 根据字形四元组或等比例字符宽度计算每个字符前缘相对 `rect.origin.x` 的 X 坐标序列（长度 `char_count + 1`）。
-fn compute_char_xs(
+/// 根据真实字形四元组（含空白字符跳过场景）或回退估算计算每个字符边界相对 `rect.origin.x` 的 X 坐标序列（长度 `char_count + 1`）。
+///
+/// 优先顺序：
+/// 1. `quads.len() == char_count`：直接使用每个 `GlyphQuad` 的精确左右边界；
+/// 2. `quads.len() == non_whitespace_char_count`（标准 shaper 跳过空格字形）：将每个可见字符对齐至其真实
+///    `GlyphQuad`，相邻字形间的连续空白按真实间隙均匀插值，消除混合中英文 + 空格时的选区漂移；
+/// 3. 其余场景（无头测试空 `quads` 或合字）：按字形总宽或字号比例优雅回退。
+#[must_use]
+pub fn compute_char_x_offsets(
     text: &str,
     quads: &[GlyphQuad],
     rect: Rect,
     font_size: f32,
     align_x: AlignX,
 ) -> Vec<f32> {
-    let char_count = text.chars().count();
+    let chars: Vec<char> = text.chars().collect();
+    let char_count = chars.len();
     if char_count == 0 {
         return vec![0.0];
     }
+
+    // 情况 1：每个字符都有独立 GlyphQuad。
     if quads.len() == char_count {
         let mut xs = Vec::with_capacity(char_count + 1);
         let mut prev = 0.0_f32;
@@ -2976,8 +4252,60 @@ fn compute_char_xs(
         return xs;
     }
 
+    // 情况 2：shaper 跳过了空白字符（混合中英文含空格的典型真实场景）。
+    let non_ws_count = chars.iter().filter(|c| !c.is_whitespace()).count();
+    if !quads.is_empty() && quads.len() == non_ws_count {
+        let space_w = (font_size.max(6.0) * 0.28).max(2.0);
+        let mut xs = vec![0.0_f32; char_count + 1];
+        let mut q_idx = 0usize;
+        let mut i = 0usize;
+        let mut cursor_x = (quads[0].rect.origin.x - rect.origin.x).max(0.0);
+
+        // 处理前导空白。
+        let leading_ws = chars.iter().take_while(|c| c.is_whitespace()).count();
+        if leading_ws > 0 {
+            let lead_start = (cursor_x - (leading_ws as f32) * space_w).max(0.0);
+            let step = (cursor_x - lead_start) / (leading_ws as f32);
+            for k in 0..leading_ws {
+                xs[k] = lead_start + (k as f32) * step;
+            }
+            i = leading_ws;
+        }
+
+        while i < char_count {
+            if !chars[i].is_whitespace() {
+                let q = &quads[q_idx];
+                let left = (q.rect.origin.x - rect.origin.x).max(cursor_x);
+                let right = (q.rect.max().x - rect.origin.x).max(left);
+                xs[i] = left;
+                cursor_x = right;
+                q_idx += 1;
+                i += 1;
+            } else {
+                let ws_start = i;
+                while i < char_count && chars[i].is_whitespace() {
+                    i += 1;
+                }
+                let ws_len = i - ws_start;
+                let end_x = if q_idx < quads.len() {
+                    (quads[q_idx].rect.origin.x - rect.origin.x).max(cursor_x)
+                } else {
+                    cursor_x + (ws_len as f32) * space_w
+                };
+                let step = (end_x - cursor_x) / (ws_len as f32);
+                for k in 0..ws_len {
+                    xs[ws_start + k] = cursor_x + (k as f32) * step;
+                }
+                cursor_x = end_x;
+            }
+        }
+        xs[char_count] = cursor_x;
+        return xs;
+    }
+
+    // 情况 3：合字或无头测试空 quads 回退估算。
     let mut total_weight = 0.0_f32;
-    for ch in text.chars() {
+    for &ch in &chars {
         total_weight += if ch.is_ascii() { 0.58 } else { 1.0 };
     }
     let (start_x, total_w) = if let (Some(first), Some(last)) = (quads.first(), quads.last()) {
@@ -2998,7 +4326,7 @@ fn compute_char_xs(
     let mut xs = Vec::with_capacity(char_count + 1);
     xs.push(start_x);
     let mut acc = 0.0_f32;
-    for ch in text.chars() {
+    for &ch in &chars {
         acc += if ch.is_ascii() { 0.58 } else { 1.0 };
         let frac = if total_weight > 0.0 {
             acc / total_weight
@@ -3060,7 +4388,6 @@ fn emit_context_menu(
     };
     let menu_rect = Rect::new(ax.clamp(4.0, max_x), ay.clamp(4.0, max_y), menu_w, menu_h);
 
-    // 深色圆角面板底板与 1px 边框。
     push_rgba_rect(
         &mut out.primitives,
         menu_rect,
@@ -3213,7 +4540,6 @@ fn push_rgba_outline(
         .min(rect.size.x * 0.5)
         .min(rect.size.y * 0.5)
         .max(0.5);
-    // 上边与下边。
     push_rgba_rect(
         primitives,
         Rect::new(rect.origin.x, rect.origin.y, rect.size.x, t),
@@ -3228,7 +4554,6 @@ fn push_rgba_outline(
         0.0,
         z,
     );
-    // 左边与右边（扣除上下角避免半透明叠色）。
     let mid_h = (rect.size.y - t * 2.0).max(0.0);
     if mid_h > 0.0 {
         push_rgba_rect(
@@ -3360,18 +4685,20 @@ fn shorten_source_loc(loc: &str) -> &str {
 mod tests {
     use unbound_input::DEBUG_LAYER;
     use unbound_math::{Rect, Vec2};
+    use unbound_text::GlyphQuad;
 
     use super::{
         DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
-        DEVTOOLS_PANEL_Z_MAX, compute_panel_layout, emit_devtools_highlight_overlay,
-        emit_devtools_panel,
+        DEVTOOLS_PANEL_Z_MAX, compute_char_x_offsets, compute_panel_layout,
+        emit_devtools_highlight_overlay, emit_devtools_panel,
     };
     use crate::devtools::{
-        A11yNodeInfo, BoxModelMetrics, DevToolsDockSide, DevToolsHitTarget, DevToolsNodeItem,
-        DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsTab, EventTraceEntry,
-        PerfSummary, StyleProperty, StylePropertyGroup, ViolationEntry, decode_devtools_key,
-        is_devtools_key,
+        A11yNodeInfo, BoxModelMetrics, DevToolsDockSide, DevToolsEventFilter, DevToolsHitTarget,
+        DevToolsNodeItem, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsTab,
+        DevToolsTargetWindow, EventTraceEntry, PerfSummary, PseudoStateKind, StyleProperty,
+        StylePropertyGroup, ViolationEntry, decode_devtools_key, is_devtools_key,
     };
+    use crate::ergonomics::AlignX;
 
     fn make_node(
         key: u64,
@@ -3467,6 +4794,7 @@ mod tests {
                 message: "Child extends past parent clip rect".to_owned(),
                 rect: Rect::new(120.0, 100.0, 180.0, 44.0),
             }],
+            hit_region_rects: vec![Rect::new(120.0, 100.0, 180.0, 44.0)],
             perf: PerfSummary {
                 fps: 120.0,
                 frame_ms: 4.2,
@@ -3480,13 +4808,27 @@ mod tests {
     }
 
     #[test]
-    fn panel_hits_use_debug_layer_and_devtools_namespace_in_both_dock_modes() {
+    fn panel_hits_use_debug_layer_and_devtools_namespace_in_all_four_dock_modes() {
         let snapshot = make_rich_snapshot(12);
-        for dock in [DevToolsDockSide::Right, DevToolsDockSide::Bottom] {
+        for dock in DevToolsDockSide::ALL {
             let mut state = DevToolsState::new();
             state.open = true;
             state.dock = dock;
             state.selected_key = Some(2);
+            state.target_windows = vec![
+                DevToolsTargetWindow {
+                    id: 1,
+                    title: "Main".to_owned(),
+                    is_active: true,
+                    is_ghost: false,
+                },
+                DevToolsTargetWindow {
+                    id: 2,
+                    title: "Popup".to_owned(),
+                    is_active: false,
+                    is_ghost: true,
+                },
+            ];
 
             let emitted = emit_devtools_panel(&snapshot, &state);
             let layout = compute_panel_layout(&state, snapshot.viewport);
@@ -3512,7 +4854,6 @@ mod tests {
                 );
             }
 
-            // 全部面板图元深度均必须位于 DEVTOOLS_PANEL_Z_BASE..=DEVTOOLS_PANEL_Z_MAX。
             assert!(!emitted.output.primitives.is_empty());
             for prim in &emitted.output.primitives {
                 let z = prim.depth_u16();
@@ -3540,7 +4881,6 @@ mod tests {
         assert!(emitted.detail_primitive_range.end <= total_prims);
         assert!(emitted.tree_primitive_range.end <= emitted.detail_primitive_range.start);
 
-        // 统计发射出的树行热区数，应远小于 200（仅渲染可视切片）。
         let tree_row_hits: Vec<_> = emitted
             .output
             .sub_hits
@@ -3568,11 +4908,16 @@ mod tests {
     }
 
     #[test]
-    fn all_four_tabs_emit_primitives_and_required_interactive_hits() {
+    fn all_four_tabs_emit_primitives_and_upgraded_interactive_hits() {
         let snapshot = make_rich_snapshot(8);
         let mut state = DevToolsState::new();
         state.open = true;
         state.selected_key = Some(2);
+        state.show_force_state_bar = true;
+        state.expanded_event_index = Some(0);
+        state.record_perf_frame(6.5, 250, 420, 12, 340);
+        state.record_perf_frame(14.0, 310, 500, 12, 340);
+        state.record_perf_frame(21.0, 450, 720, 12, 340);
 
         for tab in DevToolsTab::ALL {
             state.active_tab = tab;
@@ -3584,35 +4929,70 @@ mod tests {
             assert!(emitted.detail_content_height > 0.0);
 
             if tab == DevToolsTab::StylesAndLayout {
-                let has_copy = emitted.output.sub_hits.iter().any(|h| {
+                assert!(emitted.output.sub_hits.iter().any(|h| {
+                    decode_devtools_key(h.node) == Some(DevToolsHitTarget::StyleFilterBox)
+                }));
+                assert!(emitted.output.sub_hits.iter().any(|h| {
+                    decode_devtools_key(h.node) == Some(DevToolsHitTarget::ForceStateToggleButton)
+                }));
+                assert!(emitted.output.sub_hits.iter().any(|h| {
+                    decode_devtools_key(h.node)
+                        == Some(DevToolsHitTarget::ForcedPseudoStateCheckbox(
+                            PseudoStateKind::Hover,
+                        ))
+                }));
+                assert!(emitted.output.sub_hits.iter().any(|h| {
                     decode_devtools_key(h.node) == Some(DevToolsHitTarget::CopySourceButton)
                         && h.clip.is_some()
-                });
-                assert!(
-                    has_copy,
-                    "StylesAndLayout tab must emit clipped CopySourceButton hit"
-                );
+                }));
             }
             if tab == DevToolsTab::EventsAndHealth {
-                let has_violation = emitted.output.sub_hits.iter().any(|h| {
+                assert!(emitted.output.sub_hits.iter().any(|h| {
+                    decode_devtools_key(h.node) == Some(DevToolsHitTarget::EventsPauseButton)
+                }));
+                assert!(emitted.output.sub_hits.iter().any(|h| {
+                    decode_devtools_key(h.node) == Some(DevToolsHitTarget::EventsClearButton)
+                }));
+                assert!(emitted.output.sub_hits.iter().any(|h| {
+                    decode_devtools_key(h.node)
+                        == Some(DevToolsHitTarget::EventFilterChip(
+                            DevToolsEventFilter::Pointer,
+                        ))
+                }));
+                assert!(emitted.output.sub_hits.iter().any(|h| {
+                    decode_devtools_key(h.node) == Some(DevToolsHitTarget::EventJumpTargetButton(0))
+                }));
+                assert!(emitted.output.sub_hits.iter().any(|h| {
                     decode_devtools_key(h.node) == Some(DevToolsHitTarget::ViolationRow(0))
                         && h.clip.is_some()
-                });
-                assert!(
-                    has_violation,
-                    "EventsAndHealth tab must emit clipped ViolationRow hit"
-                );
+                }));
+            }
+            if tab == DevToolsTab::Perf {
+                // 向下滚动以覆盖底部的 Rendering 叠层开关。
+                state
+                    .detail_scroll
+                    .set_offset_unclamped(Vec2::new(0.0, 260.0));
+                let scrolled_perf = emit_devtools_panel(&snapshot, &state);
+                assert!(scrolled_perf.output.sub_hits.iter().any(|h| {
+                    decode_devtools_key(h.node) == Some(DevToolsHitTarget::ToggleLayoutBoundsButton)
+                }));
+                assert!(scrolled_perf.output.sub_hits.iter().any(|h| {
+                    decode_devtools_key(h.node) == Some(DevToolsHitTarget::ToggleHitRegionsButton)
+                }));
+                state.detail_scroll.set_offset_unclamped(Vec2::ZERO);
             }
         }
     }
 
     #[test]
-    fn highlight_overlay_depth_is_clamped_and_has_zero_hit_regions() {
+    fn highlight_overlay_emits_layout_bounds_hit_regions_and_zero_hit_regions() {
         let snapshot = make_rich_snapshot(6);
         let mut state = DevToolsState::new();
         state.open = true;
         state.show_box_model = true;
         state.show_violations = true;
+        state.show_layout_bounds = true;
+        state.show_hit_regions = true;
 
         let overlay = emit_devtools_highlight_overlay(&snapshot, &state);
         assert!(overlay.hit.is_none());
@@ -3629,6 +5009,34 @@ mod tests {
     }
 
     #[test]
+    fn compute_char_x_offsets_aligns_mixed_cjk_ascii_with_skipped_space_quads() {
+        let text = "A \u{4E2D} B";
+        let rect = Rect::new(100.0, 20.0, 200.0, 20.0);
+        let make_quad = |x: f32, w: f32| GlyphQuad {
+            rect: Rect::new(rect.origin.x + x, 22.0, w, 14.0),
+            uv: [0.0; 4],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        };
+        // 仅 3 个非空白字符生成了 GlyphQuad（空格被 shaper 跳过）。
+        let quads = vec![
+            make_quad(0.0, 8.0),   // 'A' -> [0, 8]
+            make_quad(12.0, 14.0), // '中' -> [12, 26]
+            make_quad(30.0, 8.0),  // 'B' -> [30, 38]
+        ];
+        let xs = compute_char_x_offsets(text, &quads, rect, 12.0, AlignX::Left);
+        assert_eq!(xs.len(), 6);
+        assert_eq!(xs[0], 0.0);
+        assert_eq!(xs[1], 8.0);
+        assert_eq!(xs[2], 12.0);
+        assert_eq!(xs[3], 26.0);
+        assert_eq!(xs[4], 30.0);
+        assert_eq!(xs[5], 38.0);
+    }
+
+    #[test]
     fn panel_emits_selectable_spans_selection_highlight_and_clamped_context_menu() {
         use crate::devtools::{DevToolsSpanSection, DevToolsTextSelection};
         use unbound_input::CursorKind;
@@ -3639,7 +5047,6 @@ mod tests {
         state.selected_key = Some(2);
         state.sync_default_roots(&snapshot.nodes);
 
-        // 1. 首次发射收集 Styles 页签、TreeRow、Breadcrumb 全部可选中跨度。
         let first = emit_devtools_panel(&snapshot, &state);
         assert!(!first.selectable_spans.is_empty());
         assert!(
@@ -3648,24 +5055,6 @@ mod tests {
                 .iter()
                 .any(|s| s.tab_section == DevToolsSpanSection::TreeRow)
         );
-        assert!(
-            first
-                .selectable_spans
-                .iter()
-                .any(|s| s.tab_section == DevToolsSpanSection::StylesIdentity)
-        );
-        // 在 720px 右侧停靠高度下 StylesProperty 位于折线下方，向下滚动详情区后即可发射并选中。
-        state
-            .detail_scroll
-            .set_offset_unclamped(Vec2::new(0.0, 220.0));
-        let scrolled = emit_devtools_panel(&snapshot, &state);
-        assert!(
-            scrolled
-                .selectable_spans
-                .iter()
-                .any(|s| s.tab_section == DevToolsSpanSection::StylesProperty)
-        );
-        state.detail_scroll.set_offset_unclamped(Vec2::ZERO);
         assert!(
             first
                 .selectable_spans
@@ -3685,7 +5074,24 @@ mod tests {
                 .any(|s| s.tab_section == DevToolsSpanSection::Breadcrumb)
         );
 
-        // 详情跨度热区必须携带 CursorKind::Text。
+        state
+            .detail_scroll
+            .set_offset_unclamped(Vec2::new(0.0, 240.0));
+        let scrolled = emit_devtools_panel(&snapshot, &state);
+        assert!(
+            scrolled
+                .selectable_spans
+                .iter()
+                .any(|s| s.tab_section == DevToolsSpanSection::StylesIdentity)
+        );
+        assert!(
+            scrolled
+                .selectable_spans
+                .iter()
+                .any(|s| s.tab_section == DevToolsSpanSection::StylesProperty)
+        );
+        state.detail_scroll.set_offset_unclamped(Vec2::ZERO);
+
         let has_text_cursor_hit = first.output.sub_hits.iter().any(|h| {
             matches!(
                 decode_devtools_key(h.node),
@@ -3694,15 +5100,14 @@ mod tests {
         });
         assert!(has_text_cursor_hit);
 
-        // 2. 选中首个 Identity 跨度并在视口右下角弹出右键菜单，验证选区高亮与菜单视口夹紧。
-        let id_span = first
+        let src_span = first
             .selectable_spans
             .iter()
-            .find(|s| s.tab_section == DevToolsSpanSection::StylesIdentity && s.char_count() >= 4)
-            .expect("identity selectable span");
+            .find(|s| s.tab_section == DevToolsSpanSection::StylesSource && s.char_count() >= 4)
+            .expect("source selectable span");
         state.selectable_spans = first.selectable_spans.clone();
         state.text_selection = Some(DevToolsTextSelection {
-            span_id: id_span.id,
+            span_id: src_span.id,
             anchor: 0,
             focus: 4,
             dragging: false,

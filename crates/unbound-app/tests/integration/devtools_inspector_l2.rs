@@ -17,10 +17,11 @@ use unbound_app::{
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
-    ButtonDesc, ButtonVariant, DevToolsDockSide, DevToolsTab, ScrollPersistence, ScrollableArea,
-    devtools_copy_source_key, devtools_dock_toggle_key, devtools_resize_handle_key,
-    devtools_search_box_key, devtools_tab_key, devtools_tree_row_key, devtools_tree_toggle_key,
-    devtools_violation_row_key, is_devtools_key,
+    ButtonDesc, ButtonVariant, DevToolsDockSide, DevToolsEventFilter, DevToolsLayoutSnapshot,
+    DevToolsTab, DevToolsTargetWindow, PointerPhase, PseudoStateKind, ScrollPersistence,
+    ScrollableArea, devtools_copy_source_key, devtools_dock_option_key, devtools_dock_toggle_key,
+    devtools_resize_handle_key, devtools_search_box_key, devtools_tab_key, devtools_tree_row_key,
+    devtools_tree_toggle_key, devtools_violation_row_key, is_devtools_key,
 };
 
 const ROOT_KEY: u64 = 1000;
@@ -600,13 +601,23 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         Some(expected_violation_node)
     );
 
-    // 6. 点击 DockToggleButton 验证 Right <-> Bottom 切换。
+    // 6. 点击 DockToggleButton 打开四态停靠下拉菜单，并通过菜单选项验证 Right <-> Bottom 切换。
     assert_eq!(
         harness.runtime().devtools_state().dock,
         DevToolsDockSide::Right
     );
     let dock_pos = devtools_hit_center(harness.runtime(), devtools_dock_toggle_key());
     harness.click(dock_pos);
+    harness.step_frames(1, 1.0 / 60.0);
+    assert!(
+        harness.runtime().devtools_state().dock_menu_open,
+        "clicking DockToggleButton must open the 4-state dock menu"
+    );
+    let bottom_opt = devtools_hit_center(
+        harness.runtime(),
+        devtools_dock_option_key(DevToolsDockSide::Bottom),
+    );
+    harness.click(bottom_opt);
     harness.step_frames(1, 1.0 / 60.0);
     assert_eq!(
         harness.runtime().devtools_state().dock,
@@ -615,6 +626,12 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
 
     let dock_pos = devtools_hit_center(harness.runtime(), devtools_dock_toggle_key());
     harness.click(dock_pos);
+    harness.step_frames(1, 1.0 / 60.0);
+    let right_opt = devtools_hit_center(
+        harness.runtime(),
+        devtools_dock_option_key(DevToolsDockSide::Right),
+    );
+    harness.click(right_opt);
     harness.step_frames(1, 1.0 / 60.0);
     assert_eq!(
         harness.runtime().devtools_state().dock,
@@ -1464,4 +1481,253 @@ fn devtools_context_menu_tracks_zh_cn_locale_and_closes_on_escape_or_outside_cli
         0,
         "outside click that dismisses DevTools context menu must be consumed without triggering underlying button"
     );
+}
+
+#[test]
+fn devtools_top_level_viewport_split_right_bottom_left_and_undocked_restore() {
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+    assert_eq!(rt.context().viewport, Vec2::new(1280.0, 800.0));
+    assert_eq!(rt.full_viewport(), Vec2::new(1280.0, 800.0));
+
+    // 1. 默认右侧停靠：宿主内容视口宽度被顶层切分收缩，高度保持 800。
+    rt.key_tap(AppKey::F(12), Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    let right_vp = rt.devtools_content_viewport();
+    assert_eq!(right_vp.origin, Vec2::ZERO);
+    assert!(
+        right_vp.size.x < 1280.0 && right_vp.size.x >= 240.0,
+        "Right dock must shrink host viewport width, got {right_vp:?}"
+    );
+    assert_eq!(right_vp.size.y, 800.0);
+    assert_eq!(rt.context().viewport, right_vp.size);
+
+    // 2. 切换到底部停靠：宿主宽度恢复 1280，高度收缩。
+    rt.devtools_state_mut().apply_action(
+        unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Bottom),
+        rt.full_viewport(),
+    );
+    let _ = rt.frame(1.0 / 60.0);
+    let bottom_vp = rt.devtools_content_viewport();
+    assert_eq!(bottom_vp.origin, Vec2::ZERO);
+    assert_eq!(bottom_vp.size.x, 1280.0);
+    assert!(
+        bottom_vp.size.y < 800.0 && bottom_vp.size.y >= 180.0,
+        "Bottom dock must shrink host viewport height, got {bottom_vp:?}"
+    );
+    assert_eq!(rt.context().viewport, bottom_vp.size);
+
+    // 3. 切换到左侧停靠：宿主视口 origin.x > 0，宿主图元与热区向右平移 +origin.x，点击宿主按钮仍精准命中。
+    rt.devtools_state_mut().apply_action(
+        unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Left),
+        rt.full_viewport(),
+    );
+    let _ = rt.frame(1.0 / 60.0);
+    let left_vp = rt.devtools_content_viewport();
+    assert!(
+        left_vp.origin.x > 200.0,
+        "Left dock must shift host content origin rightward, got {left_vp:?}"
+    );
+    assert_eq!(rt.context().viewport, left_vp.size);
+    let btn_rect = rt
+        .widget_rect(TARGET_BTN_KEY)
+        .expect("target button rect must exist under Left dock");
+    assert!(
+        btn_rect.origin.x >= left_vp.origin.x,
+        "target button {btn_rect:?} must be shifted right of left-dock panel ({})",
+        left_vp.origin.x
+    );
+    rt.pointer_move(btn_rect.center());
+    rt.pointer_down(btn_rect.center(), PointerButton::Left);
+    rt.pointer_up(btn_rect.center(), PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state().target_clicks,
+        1,
+        "clicking shifted host button under Left dock must reach host app"
+    );
+
+    // 4. 切换到 Undocked 独立窗口模式：宿主恢复完整视口，且宿主路由器不再含面板热区。
+    rt.devtools_state_mut().apply_action(
+        unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Undocked),
+        rt.full_viewport(),
+    );
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_wants_undocked_window());
+    assert_eq!(rt.context().viewport, Vec2::new(1280.0, 800.0));
+    assert!(
+        !rt.router_regions().iter().any(|r| is_devtools_key(r.node)),
+        "Undocked mode must not emit DevTools panel hit regions in host window"
+    );
+}
+
+#[test]
+fn devtools_undocked_window_render_and_event_bridge_roundtrip() {
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+    rt.key_tap(AppKey::F(12), Modifiers::default());
+    rt.devtools_state_mut().apply_action(
+        unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Undocked),
+        rt.full_viewport(),
+    );
+    rt.set_devtools_target_windows(
+        vec![
+            DevToolsTargetWindow {
+                id: 1,
+                title: "Main Window".to_owned(),
+                is_active: true,
+                is_ghost: false,
+            },
+            DevToolsTargetWindow {
+                id: 2,
+                title: "Secondary Window".to_owned(),
+                is_active: false,
+                is_ghost: false,
+            },
+        ],
+        1,
+    );
+    let _ = rt.frame(1.0 / 60.0);
+
+    let mut text_engine = unbound_text::TextEngine::new();
+    let mut glyph_cache = unbound_text::GlyphCache::new();
+    let dt_vp = Vec2::new(960.0, 640.0);
+    let primitives =
+        rt.render_undocked_devtools_primitives(dt_vp, 1.0, &mut text_engine, &mut glyph_cache);
+    assert!(
+        !primitives.is_empty(),
+        "undocked DevTools renderer must emit panel primitives"
+    );
+
+    // 向独立 DevTools 窗口发送 CloseRequested：仅关闭 DevTools，不破坏宿主状态。
+    let changed = rt.handle_undocked_devtools_window_event(
+        &unbound_platform::PlatformEvent::CloseRequested,
+        dt_vp,
+    );
+    assert!(changed);
+    assert!(!rt.inspector().enabled());
+    assert!(!rt.devtools_wants_undocked_window());
+}
+
+#[test]
+fn devtools_keyboard_navigation_search_cycling_hide_and_forced_pseudo_states() {
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+    rt.key_tap(AppKey::F(12), Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 聚焦面板并验证方向键树导航（Down / Up）。
+    let target_idx = devtools_node_index(&rt, TARGET_BTN_KEY);
+    let row_pos = devtools_hit_center(&rt, devtools_tree_row_key(target_idx));
+    rt.pointer_down(row_pos, PointerButton::Left);
+    rt.pointer_up(row_pos, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(rt.devtools_state().selected_key, Some(TARGET_BTN_KEY));
+
+    rt.key_tap(AppKey::Down, Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    let after_down = rt.devtools_state().selected_key;
+    assert_ne!(
+        after_down,
+        Some(TARGET_BTN_KEY),
+        "ArrowDown must move selection to next visible tree node"
+    );
+
+    rt.key_tap(AppKey::Up, Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.devtools_state().selected_key,
+        Some(TARGET_BTN_KEY),
+        "ArrowUp must move selection back to target button"
+    );
+
+    // 按 H 键隐藏选中节点，并验证图元数量减少；再按 H 键恢复。
+    let prims_before_hide = rt.scene().primitives.len();
+    rt.key_tap(AppKey::Character('h'), Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_state().is_node_hidden(TARGET_BTN_KEY));
+    assert!(
+        rt.scene().primitives.len() < prims_before_hide,
+        "hiding target node must omit its emitted primitives"
+    );
+    rt.key_tap(AppKey::Character('h'), Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.devtools_state().is_node_hidden(TARGET_BTN_KEY));
+
+    // 强制伪状态覆写（:hover / :active / :focus / :disabled）实时驱动 effective_control_state。
+    rt.devtools_state_mut()
+        .toggle_forced_state(TARGET_BTN_KEY, PseudoStateKind::Hover);
+    let hovered_state = rt.effective_control_state(TARGET_BTN_KEY, false, false);
+    assert_eq!(hovered_state.phase, PointerPhase::Hovered);
+
+    rt.devtools_state_mut()
+        .toggle_forced_state(TARGET_BTN_KEY, PseudoStateKind::Active);
+    let active_state = rt.effective_control_state(TARGET_BTN_KEY, false, false);
+    assert_eq!(active_state.phase, PointerPhase::Pressed);
+
+    rt.devtools_state_mut()
+        .toggle_forced_state(TARGET_BTN_KEY, PseudoStateKind::Focus);
+    let focused_state = rt.effective_control_state(TARGET_BTN_KEY, false, false);
+    assert!(focused_state.focused);
+
+    rt.devtools_state_mut()
+        .toggle_forced_state(TARGET_BTN_KEY, PseudoStateKind::Disabled);
+    let disabled_state = rt.effective_control_state(TARGET_BTN_KEY, false, false);
+    assert!(disabled_state.disabled);
+    assert_eq!(disabled_state.phase, PointerPhase::Idle);
+
+    // Ctrl+F 聚焦搜索框，输入过滤词并按 Enter / Shift+Enter 在匹配间跳转。
+    rt.key_tap(AppKey::Character('f'), ctrl_only());
+    assert!(rt.devtools_state().search_focused);
+    rt.text("Button");
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_state().search_match_count >= 1);
+    rt.key_tap(AppKey::Enter, Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_state().selected_key.is_some());
+
+    // 校验性能环形历史与事件录制暂停/清空。
+    assert!(
+        !rt.devtools_state()
+            .perf_stats
+            .frame_time_history_ms
+            .is_empty()
+    );
+    rt.devtools_state_mut().events_paused = true;
+    rt.inspector_mut().clear_events();
+    assert!(rt.inspector().event_history().is_empty());
+    rt.devtools_state_mut().event_filter = DevToolsEventFilter::Pointer;
+}
+
+#[test]
+fn devtools_layout_snapshot_roundtrip_persists_dock_size_tab_and_overlays() {
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+
+    let saved = DevToolsLayoutSnapshot {
+        dock_side: DevToolsDockSide::Left,
+        panel_size: 420.0,
+        split_ratio: 0.6,
+        active_tab: DevToolsTab::Perf,
+        show_box_model: false,
+        show_layout_bounds: true,
+        show_hit_regions: true,
+        show_health_overlay: false,
+    };
+    rt.apply_devtools_layout_snapshot(&saved);
+    let _ = rt.frame(1.0 / 60.0);
+
+    let restored = rt.devtools_layout_snapshot();
+    assert_eq!(restored.dock_side, DevToolsDockSide::Left);
+    assert!((restored.panel_size - 420.0).abs() < 1e-3);
+    assert!((restored.split_ratio - 0.6).abs() < 1e-3);
+    assert_eq!(restored.active_tab, DevToolsTab::Perf);
+    assert!(!restored.show_box_model);
+    assert!(restored.show_layout_bounds);
+    assert!(restored.show_hit_regions);
+    assert!(!restored.show_health_overlay);
+
+    // 校验 AppContext 镜像同步一致。
+    let ctx_snap = rt.context().devtools_layout_snapshot();
+    assert_eq!(ctx_snap, restored);
 }

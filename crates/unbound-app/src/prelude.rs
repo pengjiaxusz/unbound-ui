@@ -265,4 +265,7 @@ pub use unbound_widgets::{
     PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
 };
 
-pub use crate::DevToolsPolicy;
+pub use crate::{
+    DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsPerfStats, DevToolsPolicy,
+    DevToolsTargetWindow, ForcedPseudoStates, PseudoStateKind,
+};
