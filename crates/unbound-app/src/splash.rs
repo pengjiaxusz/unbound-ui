@@ -517,11 +517,11 @@ mod tests {
         // 显窗后 100ms 仍未满 min_duration(200ms)，必须继续保持 Showing
         let early = ctrl.tick(t_reveal + Duration::from_millis(100), true, false);
         assert_eq!(ctrl.phase(), SplashPhase::Showing);
-        assert!(!early.needs_redraw || early.phase == SplashPhase::Showing);
+        assert!(!early.just_timed_out);
 
         // 显窗后满 200ms 才允许进入 FadingOut
         let after_min = ctrl.tick(t_reveal + Duration::from_millis(200), true, false);
-        assert_eq!(after_min.phase, SplashPhase::FadingOut);
+        assert!(after_min.needs_redraw);
         assert_eq!(ctrl.phase(), SplashPhase::FadingOut);
     }
 
