@@ -559,6 +559,7 @@ fn collect_interrupt_callbacks_locked(
         .collect()
 }
 
+#[derive(Debug)]
 struct LruEntry<V> {
     value: V,
     bytes: usize,
@@ -635,7 +636,8 @@ where
     pub fn get_at(&mut self, key: &K, now: Instant) -> Option<&V> {
         let entry = self.entries.get_mut(key)?;
         self.order.remove(&entry.access_seq);
-        let seq = self.alloc_seq();
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1).max(1);
         entry.access_seq = seq;
         entry.last_access = now;
         self.order.insert(seq, key.clone());
@@ -651,7 +653,8 @@ where
     pub fn get_mut_at(&mut self, key: &K, now: Instant) -> Option<&mut V> {
         let entry = self.entries.get_mut(key)?;
         self.order.remove(&entry.access_seq);
-        let seq = self.alloc_seq();
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1).max(1);
         entry.access_seq = seq;
         entry.last_access = now;
         self.order.insert(seq, key.clone());

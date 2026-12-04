@@ -1688,7 +1688,7 @@ pub struct MultiWindowCoordinator<A: Application> {
 
 impl<A: Application> MultiWindowCoordinator<A> {
     /// 进程级资源空闲回收的低频触发间隔（1 秒）。
-    const RESOURCE_IDLE_RECLAIM_INTERVAL: Duration = Duration::from_secs(1);
+    const RESOURCE_IDLE_RECLAIM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
     /// 按低频节流触发进程级 [`crate::resource::ResourceRegistry`] 的空闲资源回收钩子。
     fn maybe_tick_resource_idle_reclaim(&mut self, now: Instant) {
