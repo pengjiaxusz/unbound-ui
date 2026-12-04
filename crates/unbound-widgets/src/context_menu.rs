@@ -392,18 +392,18 @@ where
     }
 }
 
-/// 泛型声明式上下文菜单装配引擎。
-pub struct MenuComposer<Ctx> {
-    contributors: Vec<Box<dyn MenuContributor<Ctx>>>,
+/// 泛型声明式上下文菜单装配引擎（支持含生命周期借用的上下文类型）。
+pub struct MenuComposer<'a, Ctx> {
+    contributors: Vec<Box<dyn MenuContributor<Ctx> + 'a>>,
 }
 
-impl<Ctx> Default for MenuComposer<Ctx> {
+impl<Ctx> Default for MenuComposer<'_, Ctx> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<Ctx> MenuComposer<Ctx> {
+impl<'a, Ctx: 'a> MenuComposer<'a, Ctx> {
     /// 创建空的菜单装配引擎。
     #[must_use]
     pub fn new() -> Self {
@@ -415,7 +415,7 @@ impl<Ctx> MenuComposer<Ctx> {
     /// 注册一个实现了 [`MenuContributor`] 的菜单贡献者。
     pub fn register<C>(&mut self, contributor: C) -> &mut Self
     where
-        C: MenuContributor<Ctx> + 'static,
+        C: MenuContributor<Ctx> + 'a,
     {
         self.contributors.push(Box::new(contributor));
         self
@@ -424,7 +424,7 @@ impl<Ctx> MenuComposer<Ctx> {
     /// 以闭包形式注册轻量菜单贡献者。
     pub fn register_fn<F>(&mut self, func: F) -> &mut Self
     where
-        F: Fn(&Ctx, &mut Vec<MenuContribution>) + 'static,
+        F: Fn(&Ctx, &mut Vec<MenuContribution>) + 'a,
     {
         self.contributors.push(Box::new(FnContributor {
             func,
