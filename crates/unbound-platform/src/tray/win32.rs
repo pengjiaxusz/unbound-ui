@@ -18,53 +18,53 @@ use core::ffi::c_void;
 use core::mem::size_of;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use ::windows::core::{w, BOOL, GUID, PCSTR, PCWSTR, PWSTR};
 use ::windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use ::windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateDIBSection, DeleteObject, GetMonitorInfoW, MonitorFromPoint, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
+    DeleteObject, GetMonitorInfoW, HBITMAP, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromPoint,
 };
 use ::windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
 use ::windows::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LoadLibraryW,
 };
 use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use ::windows::Win32::UI::Shell::{
-    ExtractIconExW, ITaskbarList3, Shell_NotifyIconGetRect, Shell_NotifyIconW, TaskbarList,
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIIF_ERROR, NIIF_INFO, NIIF_WARNING,
-    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIS_HIDDEN, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
-    NOTIFY_ICON_STATE, TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
+    ExtractIconExW, ITaskbarList3, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIIF_ERROR,
+    NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIS_HIDDEN, NOTIFY_ICON_STATE,
+    NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW, TBPF_ERROR,
+    TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED, TaskbarList,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
-    GetWindowLongPtrW, InsertMenuItemW, KillTimer, LoadIconW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    TrackPopupMenuEx, TranslateMessage, UnregisterClassW, GWLP_USERDATA, HICON, HMENU, ICONINFO,
-    IDI_APPLICATION, MENUITEMINFOW, MFS_CHECKED, MFS_ENABLED, MFS_GRAYED, MFS_UNCHECKED,
-    MFT_RADIOCHECK, MFT_SEPARATOR, MFT_STRING, MIIM_BITMAP, MIIM_FTYPE, MIIM_ID, MIIM_STATE,
-    MIIM_STRING, MIIM_SUBMENU, MSG, SM_CXSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU,
-    WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetSystemMetrics,
+    GetWindowLongPtrW, HICON, HMENU, ICONINFO, IDI_APPLICATION, InsertMenuItemW, KillTimer,
+    LoadIconW, MENUITEMINFOW, MFS_CHECKED, MFS_ENABLED, MFS_GRAYED, MFS_UNCHECKED, MFT_RADIOCHECK,
+    MFT_SEPARATOR, MFT_STRING, MIIM_BITMAP, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING,
+    MIIM_SUBMENU, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SM_CXSMICON, SetForegroundWindow, SetTimer, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage,
+    UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
+use ::windows::core::{BOOL, GUID, PCSTR, PCWSTR, PWSTR, w};
 
 use super::menu::{
-    select_active_menu, TrayMenuDiff, TrayMenuIcon, TrayMenuModel, TrayMenuNode, TrayMenuTracker,
+    TrayMenuDiff, TrayMenuIcon, TrayMenuModel, TrayMenuNode, TrayMenuTracker, select_active_menu,
 };
 use super::model::{
-    decide_menu_dispatch, resolve_activation_event, select_best_frame, RescueCallback,
-    TrayActivationPolicy, TrayConfig, TrayCustomMenuRequest, TrayEvent, TrayHeartbeatState,
-    TrayIconSource, TrayId, TrayMenuAnchor, TrayMenuClaimState, TrayMenuClaimTracker,
-    TrayMenuDispatchKind, TrayMenuId, TrayMenuPresentationPolicy, TrayMenuRequestId, TrayRgbaFrame,
-    TrayStatus, TrayThemeMode, TrayWaker,
+    RescueCallback, TrayActivationPolicy, TrayConfig, TrayCustomMenuRequest, TrayEvent,
+    TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuAnchor, TrayMenuClaimState,
+    TrayMenuClaimTracker, TrayMenuDispatchKind, TrayMenuId, TrayMenuPresentationPolicy,
+    TrayMenuRequestId, TrayRgbaFrame, TrayStatus, TrayThemeMode, TrayWaker, decide_menu_dispatch,
+    resolve_activation_event, select_best_frame,
 };
 use super::{TaskbarProgressState, TrayBackend, TrayNotificationSeverity};
 use crate::ScreenRect;
@@ -281,11 +281,7 @@ fn anchor_probe_point(icon_rect: Option<ScreenRect>, cursor_pos: (i32, i32)) -> 
 /// 将 Win32 DPI 值换算为缩放因子（96 DPI 对应 `1.0`，非法零值安全回退 `1.0`）。
 #[must_use]
 fn dpi_to_scale_factor(dpi: u32) -> f32 {
-    if dpi == 0 {
-        1.0
-    } else {
-        dpi as f32 / 96.0
-    }
+    if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
 }
 
 /// 组装托盘菜单弹出锚点，对无效矩形或非正/非有限缩放因子执行安全回退。
@@ -2343,18 +2339,18 @@ fn cleanup_all_icons(hwnd: HWND, ctx: &WorkerContext) {
 #[cfg(test)]
 mod tests {
     use super::{
-        anchor_probe_point, build_tray_anchor, clamp_timer_timeout_ms, dpi_to_scale_factor,
-        evaluate_timer_expiration, format_menu_label, is_tray_hidden, rgba_to_bgra,
-        rgba_to_premultiplied_bgra, screen_rect_from_ltrb, theme_mode_to_preferred_app_mode,
-        timer_id_for_uid, uid_from_timer_id, write_wide_truncated, MenuCommandTable,
-        PreferredAppMode, TimerExpireOutcome, TrayUidRegistry, INITIAL_TRAY_UID,
-        TIMER_EARLY_TOLERANCE_MS,
+        INITIAL_TRAY_UID, MenuCommandTable, PreferredAppMode, TIMER_EARLY_TOLERANCE_MS,
+        TimerExpireOutcome, TrayUidRegistry, anchor_probe_point, build_tray_anchor,
+        clamp_timer_timeout_ms, dpi_to_scale_factor, evaluate_timer_expiration, format_menu_label,
+        is_tray_hidden, rgba_to_bgra, rgba_to_premultiplied_bgra, screen_rect_from_ltrb,
+        theme_mode_to_preferred_app_mode, timer_id_for_uid, uid_from_timer_id,
+        write_wide_truncated,
     };
+    use crate::ScreenRect;
     use crate::tray::{
         TrayId, TrayMenuClaimState, TrayMenuClaimTracker, TrayMenuId, TrayMenuModel, TrayMenuNode,
         TrayStatus, TrayThemeMode,
     };
-    use crate::ScreenRect;
 
     #[test]
     fn rgba_to_bgra_swaps_red_and_blue_and_ignores_trailing_bytes() {

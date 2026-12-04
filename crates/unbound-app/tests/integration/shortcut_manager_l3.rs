@@ -4,8 +4,8 @@ use unbound_app::prelude::*;
 use unbound_app::testing::HeadlessTestHarness;
 use unbound_app::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder};
 use unbound_widgets::{
-    emit_shortcut_manager, ConflictResolution, ControlState, ShortcutCommitOutcome,
-    ShortcutManagerDesc, ShortcutManagerState, TextCtx,
+    ConflictResolution, ControlState, ShortcutCommitOutcome, ShortcutManagerDesc,
+    ShortcutManagerState, TextCtx, emit_shortcut_manager,
 };
 
 struct ShortcutManagerHarnessApp;

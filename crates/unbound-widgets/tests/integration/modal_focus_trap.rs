@@ -9,7 +9,7 @@ use unbound_a11y::Semantics;
 use unbound_headless::driver::TestApp;
 use unbound_input::{FocusKey, FocusManager, HitRegion};
 use unbound_math::{Rect, Vec2};
-use unbound_widgets::{emit_modal, ControlState, ModalDesc};
+use unbound_widgets::{ControlState, ModalDesc, emit_modal};
 
 fn viewport() -> Rect {
     Rect::new(0.0, 0.0, 1280.0, 720.0)

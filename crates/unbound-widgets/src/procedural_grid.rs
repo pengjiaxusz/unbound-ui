@@ -7,8 +7,8 @@ use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
-use crate::primitive::instance;
 use crate::WidgetOutput;
+use crate::primitive::instance;
 
 /// 程序化 SDF 网格绘制模式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

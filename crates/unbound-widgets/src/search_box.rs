@@ -15,21 +15,21 @@ use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::{
-    build_highlight_spans, SearchCache, SearchConfig, SearchField, SearchMatcher, SearchOutcome,
+    SearchCache, SearchConfig, SearchField, SearchMatcher, SearchOutcome, build_highlight_spans,
 };
 use unbound_text::{GlyphQuad, TextSpan, TextStyle};
 use unbound_theme::Token;
 
-use crate::kbd::{emit_kbd, KbdDesc, KbdSize};
-use crate::overlay::{place_anchored_popup, PlacedPopup, Placement};
+use crate::kbd::{KbdDesc, KbdSize, emit_kbd};
+use crate::overlay::{PlacedPopup, Placement, place_anchored_popup};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
-use crate::shell::{emit_icon_button, emit_shell_icon_primitives, IconButtonDesc, ShellIcon};
+use crate::shell::{IconButtonDesc, ShellIcon, emit_icon_button, emit_shell_icon_primitives};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
-    emit_text_input, reduce_text_input, TextEditState, TextInputDesc, TextInputEvent,
-    TextInputOutcome, TextInputVisual, ValidationState,
+    TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, TextInputVisual,
+    ValidationState, emit_text_input, reduce_text_input,
 };
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 

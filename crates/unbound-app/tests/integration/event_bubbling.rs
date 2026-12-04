@@ -10,16 +10,16 @@
 
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::{
-    ui_key, AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
-    Modifiers, TitleBarSlots, ViewBuilder, WindowCommand,
+    AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
+    TitleBarSlots, ViewBuilder, WindowCommand, ui_key,
 };
 use unbound_input::{HitRegion, PointerButton};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ergonomics::{TextCtx, UiWidget};
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ButtonVariant, CheckboxDesc, ControlState, OverlayEntry, OverlayKind,
-    TextInputDesc, TitleBarDesc, WidgetOutput, TITLE_BAR_CLOSE_ID, TITLE_BAR_MAXIMIZE_ID,
-    TITLE_BAR_MINIMIZE_ID,
+    TITLE_BAR_CLOSE_ID, TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MINIMIZE_ID, TextInputDesc, TitleBarDesc,
+    WidgetOutput,
 };
 
 const BG_PAGE: u64 = 100;

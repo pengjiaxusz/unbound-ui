@@ -13,7 +13,7 @@
 //! 这样做的直接好处是：合成输入不抢真实鼠标，不影响用户操作电脑；
 //! 而 Agent 拿到的仍是**完整颗粒度**的语义信息，不是截图。
 
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use unbound_app::AppRuntime;

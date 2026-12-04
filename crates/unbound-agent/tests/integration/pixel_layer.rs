@@ -169,9 +169,11 @@ fn sampling_outside_the_frame_fails_loudly() {
         .expect("the offscreen capture must succeed");
 
     assert!(frame.color_at(Vec2::new(-4.0, -4.0)).is_none());
-    assert!(frame
-        .color_at(Vec2::new(VIEW_WIDTH as f32 + 10.0, 10.0))
-        .is_none());
+    assert!(
+        frame
+            .color_at(Vec2::new(VIEW_WIDTH as f32 + 10.0, 10.0))
+            .is_none()
+    );
     assert!(frame.color_at(Vec2::new(f32::NAN, f32::NAN)).is_none());
 }
 

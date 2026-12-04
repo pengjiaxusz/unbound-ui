@@ -9,29 +9,29 @@ use unbound_input::CursorKind;
 use unbound_input::HitRegion;
 use unbound_math::Rect;
 use unbound_theme::Token;
-use unbound_widgets::badge::{emit_badge, BadgeDesc, BadgeVariant};
+use unbound_widgets::badge::{BadgeDesc, BadgeVariant, emit_badge};
 use unbound_widgets::breadcrumb::{
-    emit_crumb, emit_crumb_separator, BreadcrumbDesc, BreadcrumbTokens, Crumb,
+    BreadcrumbDesc, BreadcrumbTokens, Crumb, emit_crumb, emit_crumb_separator,
 };
 use unbound_widgets::button::{
-    emit_button_with_tokens, ButtonDesc, ButtonTokens, ButtonVariant as EngineButtonVariant,
+    ButtonDesc, ButtonTokens, ButtonVariant as EngineButtonVariant, emit_button_with_tokens,
 };
-use unbound_widgets::checkbox::{emit_checkbox, CheckboxDesc, CheckboxTokens};
+use unbound_widgets::checkbox::{CheckboxDesc, CheckboxTokens, emit_checkbox};
 use unbound_widgets::menu::{
-    emit_menu_with_rows, menu_item_node, MenuDesc, MenuItem, MenuItemRenderRow, MenuState,
-    MENU_LAYER,
+    MENU_LAYER, MenuDesc, MenuItem, MenuItemRenderRow, MenuState, emit_menu_with_rows,
+    menu_item_node,
 };
-use unbound_widgets::radio::{emit_radio, RadioDesc, RadioTokens};
+use unbound_widgets::radio::{RadioDesc, RadioTokens, emit_radio};
 use unbound_widgets::segmented::{
-    emit_segmented_frame, emit_segmented_segment, SegmentedDesc, SegmentedTokens,
+    SegmentedDesc, SegmentedTokens, emit_segmented_frame, emit_segmented_segment,
 };
-use unbound_widgets::select::{emit_select_with_glyphs, SelectDesc, SelectState};
+use unbound_widgets::select::{SelectDesc, SelectState, emit_select_with_glyphs};
 use unbound_widgets::shell::{emit_brand_badge, emit_feature_card, emit_icon_button};
-use unbound_widgets::slider::{emit_slider, SliderDesc, SliderTokens};
-use unbound_widgets::switch::{emit_switch, SwitchDesc, SwitchTokens};
+use unbound_widgets::slider::{SliderDesc, SliderTokens, emit_slider};
+use unbound_widgets::switch::{SwitchDesc, SwitchTokens, emit_switch};
 use unbound_widgets::{ControlState, WidgetCatalogId};
 
-use crate::canvas::{quads_bounds, AlignX, AlignY, Canvas, Visual};
+use crate::canvas::{AlignX, AlignY, Canvas, Visual, quads_bounds};
 use crate::target::Target;
 
 /// 按钮的视觉权重。
@@ -770,8 +770,8 @@ pub fn badge_right_aligned(
 }
 
 pub use unbound_widgets::shell::{
-    emit_shell_icon_primitives, AppBrandBadgeDesc, FeatureCardDesc, HeroBackdropDesc,
-    IconButtonDesc, ShellIcon as Icon,
+    AppBrandBadgeDesc, FeatureCardDesc, HeroBackdropDesc, IconButtonDesc, ShellIcon as Icon,
+    emit_shell_icon_primitives,
 };
 
 /// 将图标居中绘制在 `rect` 中。

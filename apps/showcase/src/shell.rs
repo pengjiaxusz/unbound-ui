@@ -16,24 +16,24 @@ use unbound_platform::{Modifiers, PlatformKey};
 use unbound_text::{SearchConfig, TextStyle};
 use unbound_theme::Token;
 use unbound_widgets::curve_editor::{CurveEditorDesc, CurveEditorState, CurveHandle};
-use unbound_widgets::diff::{diff_primitives, SceneDiff};
+use unbound_widgets::diff::{SceneDiff, diff_primitives};
 use unbound_widgets::navigation_view::{
-    emit_navigation_view, navigation_view_row_node, NavigationViewBackButtonVisible,
-    NavigationViewDesc, NavigationViewEvent, NavigationViewItem, NavigationViewLayout,
-    NavigationViewMenuItem, NavigationViewPaneDisplayMode, NavigationViewRowKind,
-    NavigationViewState, NavigationViewTitleBarSync, NAVIGATION_VIEW_COMPACT_PANE_LENGTH,
+    NAVIGATION_VIEW_COMPACT_PANE_LENGTH, NavigationViewBackButtonVisible, NavigationViewDesc,
+    NavigationViewEvent, NavigationViewItem, NavigationViewLayout, NavigationViewMenuItem,
+    NavigationViewPaneDisplayMode, NavigationViewRowKind, NavigationViewState,
+    NavigationViewTitleBarSync, emit_navigation_view, navigation_view_row_node,
 };
-use unbound_widgets::overlay::{place_anchored_popup, Placement};
+use unbound_widgets::overlay::{Placement, place_anchored_popup};
 use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
 use unbound_widgets::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
-use unbound_widgets::scroll::{scrollbar_thumb_node, scrollbar_track_node, ScrollbarAxis};
+use unbound_widgets::scroll::{ScrollbarAxis, scrollbar_thumb_node, scrollbar_track_node};
 use unbound_widgets::{
-    build_search_row_rich_text, emit_search_box, emit_window_caption_buttons, reduce_search_box,
-    search_box_clear_node, search_box_scroll_node, CompletionMode, ControlState, OverlaySurface,
-    ResolvedSearchItem, SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey,
-    SearchBoxMode, SearchBoxVisual, SearchItem, SearchItemKind, ShellIcon, WidgetCatalogId,
-    WidgetOutput, WindowCaptionButtonControlStates, WindowCaptionButtons,
-    WindowCaptionButtonsLayout, WindowCaptionFrameHitContract, SEARCH_BOX_POPUP_PADDING,
+    CompletionMode, ControlState, OverlaySurface, ResolvedSearchItem, SEARCH_BOX_POPUP_PADDING,
+    SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
+    SearchBoxVisual, SearchItem, SearchItemKind, ShellIcon, WidgetCatalogId, WidgetOutput,
+    WindowCaptionButtonControlStates, WindowCaptionButtons, WindowCaptionButtonsLayout,
+    WindowCaptionFrameHitContract, build_search_row_rich_text, emit_search_box,
+    emit_window_caption_buttons, reduce_search_box, search_box_clear_node, search_box_scroll_node,
 };
 
 use crate::canvas::{AlignX, AlignY, Canvas, RangeZone};
@@ -43,7 +43,7 @@ use unbound_widgets::{ControlCategory, ControlClass, ControlOrigin, ControlRoadm
 
 use crate::pages::{self, CategoryId, DemoCtx, KnobSpec, PageId, PageTemplate};
 use crate::state::{EditorId, GalleryState, ThemeMode, ZOOM_STEPS};
-use crate::target::{self, Target, ROOT};
+use crate::target::{self, ROOT, Target};
 use crate::widgets::{self, Icon};
 
 /// `NavigationView` 展开窗格宽度（与展厅壳层既有设计一致）。
@@ -736,7 +736,7 @@ impl GalleryApp {
         id: EditorId,
         event: unbound_widgets::text_input::TextInputEvent,
     ) -> unbound_widgets::text_input::TextInputOutcome {
-        use unbound_widgets::text_input::{reduce_text_input, TextInputDesc, TextInputEvent};
+        use unbound_widgets::text_input::{TextInputDesc, TextInputEvent, reduce_text_input};
 
         // FPS 输入只接受数字，最多三位；粘贴与输入法提交同样过滤，
         // 避免非法字符经非按键通道进入缓冲区。
@@ -3263,11 +3263,7 @@ impl GalleryApp {
             .as_ref()
             .map_or(0.0, |page| content_max_scroll(&self.layout, page));
         let next = if step.is_infinite() {
-            if step > 0.0 {
-                max
-            } else {
-                0.0
-            }
+            if step > 0.0 { max } else { 0.0 }
         } else {
             (self.state.content_scroll + step).clamp(0.0, max)
         };
@@ -4088,11 +4084,11 @@ impl GalleryApp {
         match page {
             PageId::Parity => {
                 use pages::parity_report::{
-                    ParityStatusFilter, ParityViewMode, BACKDROP_FILTER_PART, CASE_ROW_BASE,
-                    CURTAIN_AUTO_PART, CURTAIN_DIR_PART, CURTAIN_LOCK_PART, CURTAIN_STAGE_PART,
-                    DISABLED_TOGGLE_PART, OVERLAY_SOURCE_BASE, OVERLAY_SPLIT_BASE, REFRESH_PART,
-                    RESET_FILTER_PART, SORT_MODE_PART, STATUS_FILTER_BASE, THEME_FILTER_PART,
-                    VIEW_MODE_BASE, ZOOM_BASE,
+                    BACKDROP_FILTER_PART, CASE_ROW_BASE, CURTAIN_AUTO_PART, CURTAIN_DIR_PART,
+                    CURTAIN_LOCK_PART, CURTAIN_STAGE_PART, DISABLED_TOGGLE_PART,
+                    OVERLAY_SOURCE_BASE, OVERLAY_SPLIT_BASE, ParityStatusFilter, ParityViewMode,
+                    REFRESH_PART, RESET_FILTER_PART, SORT_MODE_PART, STATUS_FILTER_BASE,
+                    THEME_FILTER_PART, VIEW_MODE_BASE, ZOOM_BASE,
                 };
                 if part == REFRESH_PART {
                     self.state.demo.parity_reload = true;
@@ -5563,10 +5559,10 @@ fn draw_editor_menu(canvas: &mut Canvas<'_>, paint: Option<&EditorMenuPaint>) {
     use unbound_input::KeyDisplayDialect;
     use unbound_widgets::kbd::{KbdSize, KbdVariant};
     use unbound_widgets::menu::{
-        arbitrate_row_shortcut, emit_menu_with_rows, menu_item_node, MenuItemRenderRow, MenuState,
-        MENU_LAYER, MENU_PANEL_PADDING,
+        MENU_LAYER, MENU_PANEL_PADDING, MenuItemRenderRow, MenuState, arbitrate_row_shortcut,
+        emit_menu_with_rows, menu_item_node,
     };
-    use unbound_widgets::shortcut_hint::{emit_shortcut_hint_with_shaper, ShortcutHintDesc};
+    use unbound_widgets::shortcut_hint::{ShortcutHintDesc, emit_shortcut_hint_with_shaper};
 
     let Some((desc, highlighted)) = paint else {
         return;
@@ -7291,8 +7287,8 @@ fn draw_code_bar(
     card: &CardLayout,
     example: &crate::pages::ExampleDef,
 ) {
-    use unbound_widgets::code_block::{emit_code_block, CodeBlockDesc, CodeBlockState};
-    use unbound_widgets::collapsible::{emit_collapsible, CollapsibleDesc};
+    use unbound_widgets::code_block::{CodeBlockDesc, CodeBlockState, emit_code_block};
+    use unbound_widgets::collapsible::{CollapsibleDesc, emit_collapsible};
 
     let palette = *canvas.palette;
     let node = target::id(Target::Code(page.page.index() as u8, card.index as u8));

@@ -1,10 +1,10 @@
 //! L1/L2 集成测试：有状态手势会话状态机、语义锚点解析、确定性虚拟时钟、租约超时与物理抢占。
 
 use unbound_app::{
-    resolve_anchor_point, AppEvent, AppKey, Application, ClockMode, DirtyFlags,
-    DragDiagnosticsSnapshot, EventOutcome, GestureCancelReason, GesturePointerButton,
-    GestureSessionError, HeadlessTestHarness, Modifiers, SemanticAnchor, SemanticAnchorTarget,
-    StagedGestureAction, VIRTUAL_FRAME_DT_SECS,
+    AppEvent, AppKey, Application, ClockMode, DirtyFlags, DragDiagnosticsSnapshot, EventOutcome,
+    GestureCancelReason, GesturePointerButton, GestureSessionError, HeadlessTestHarness, Modifiers,
+    SemanticAnchor, SemanticAnchorTarget, StagedGestureAction, VIRTUAL_FRAME_DT_SECS,
+    resolve_anchor_point,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
@@ -184,12 +184,14 @@ fn staged_gesture_full_lifecycle_routes_through_app_runtime_and_preserves_transi
     assert!(modded.snapshot.modifiers.alt);
 
     let _ = harness.gesture_key("Tab", true).expect("press Tab");
-    assert!(harness
-        .runtime()
-        .state()
-        .keys
-        .iter()
-        .any(|(k, pressed, m)| *k == AppKey::Tab && *pressed && m.alt));
+    assert!(
+        harness
+            .runtime()
+            .state()
+            .keys
+            .iter()
+            .any(|(k, pressed, m)| *k == AppKey::Tab && *pressed && m.alt)
+    );
 
     let _ = harness
         .gesture_wheel(0.0, -120.0)
@@ -326,12 +328,14 @@ fn lease_timeout_automatically_rolls_back_and_blocks_stale_actions() {
         .expect("termination recorded");
     assert_eq!(term.reason, GestureCancelReason::LeaseExpired);
     assert!(!harness.runtime().state().pointer_ups.is_empty());
-    assert!(harness
-        .runtime()
-        .state()
-        .keys
-        .iter()
-        .any(|(k, pressed, _)| *k == AppKey::Escape && *pressed));
+    assert!(
+        harness
+            .runtime()
+            .state()
+            .keys
+            .iter()
+            .any(|(k, pressed, _)| *k == AppKey::Escape && *pressed)
+    );
 }
 
 #[test]
@@ -382,9 +386,11 @@ fn physical_pointer_and_escape_preempt_active_gesture() {
         .gesture_begin(SemanticAnchorTarget::node(SOURCE_NODE))
         .expect("begin second");
     let second_id = second.session_id.expect("second id");
-    assert!(harness
-        .preempt_gesture_by_physical_key_down(AppKey::Tab)
-        .is_none());
+    assert!(
+        harness
+            .preempt_gesture_by_physical_key_down(AppKey::Tab)
+            .is_none()
+    );
     assert!(harness.gesture_manager().is_active());
 
     let esc_term = harness

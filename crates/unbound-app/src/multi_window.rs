@@ -8,14 +8,14 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::theme_driver::{make_theme_snapshot_key, ThemeSnapshotKey, ThemeTransitionDriver};
+use crate::theme_driver::{ThemeSnapshotKey, ThemeTransitionDriver, make_theme_snapshot_key};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_asset::{
-    decode_bc7_to_rgba8_fallback, AssetId, AtlasPageId, CompressedTexturePayload,
-    BC7_ATLAS_PAGE_SIZE,
+    AssetId, AtlasPageId, BC7_ATLAS_PAGE_SIZE, CompressedTexturePayload,
+    decode_bc7_to_rgba8_fallback,
 };
 use unbound_gpu::atlas::AtlasSet;
-use unbound_gpu::debug::{is_device_lost, recover_with, RecoveryPolicy};
+use unbound_gpu::debug::{RecoveryPolicy, is_device_lost, recover_with};
 use unbound_gpu::device::{Gpu, GpuConfig};
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
@@ -29,10 +29,10 @@ use unbound_platform::window::{
     PlatformState, ScreenRect, SurfaceAlpha, WindowConfig, WindowPosition,
 };
 use unbound_platform::{
-    begin_outbound_file_drag, clamp_rect_to_work_area, resolve_floating_placement, solve_edge_snap,
     FloatingPlacementStrategy, FloatingWindowCapabilities, FloatingWindowPolicy, FramePacer,
     MonitorWorkArea, NativeWindow, OutboundFileDragOutcome, PopupHostRegistry, PopupWindowConfig,
-    RelativeMonitorAnchor, WindowId, WindowRegistry, WindowRole,
+    RelativeMonitorAnchor, WindowId, WindowRegistry, WindowRole, begin_outbound_file_drag,
+    clamp_rect_to_work_area, resolve_floating_placement, solve_edge_snap,
 };
 use unbound_theme::ThemeSet;
 
@@ -48,8 +48,8 @@ use crate::{
     ExternalTextureOp, ImeUpdate, Modifiers as AppModifiers, ThemeKind, VideoSurfaceOp,
     WindowCommand,
 };
-use unbound_widgets::context_menu::ContextMenuState;
 use unbound_widgets::ContextKey;
+use unbound_widgets::context_menu::ContextMenuState;
 
 pub use unbound_platform::window::{GhostPurpose, WindowLaunchToken};
 
@@ -1822,9 +1822,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
     #[must_use]
     pub fn with_control_extension(
         mut self,
-        handler: impl FnMut(&mut AppRuntime<A>, &str, serde_json::Value) -> Result<serde_json::Value, String>
-            + Send
-            + 'static,
+        handler: impl FnMut(
+            &mut AppRuntime<A>,
+            &str,
+            serde_json::Value,
+        ) -> Result<serde_json::Value, String>
+        + Send
+        + 'static,
     ) -> Self {
         self.control_extension = Some(Box::new(handler));
         self
@@ -6759,16 +6763,20 @@ mod tests {
             unbound_platform::RenderThrottleState::Active
         );
 
-        assert!(coord
-            .registry_mut()
-            .get_mut(WindowId(1))
-            .unwrap()
-            .should_skip_frame_for_throttle());
-        assert!(!coord
-            .registry_mut()
-            .get_mut(WindowId(2))
-            .unwrap()
-            .should_skip_frame_for_throttle());
+        assert!(
+            coord
+                .registry_mut()
+                .get_mut(WindowId(1))
+                .unwrap()
+                .should_skip_frame_for_throttle()
+        );
+        assert!(
+            !coord
+                .registry_mut()
+                .get_mut(WindowId(2))
+                .unwrap()
+                .should_skip_frame_for_throttle()
+        );
 
         // 窗口 2 活跃动画时，即使窗口 1 遮挡暂停，协调器的 next_wake 仍返回窗口 2 的唤醒时间。
         coord
@@ -7558,26 +7566,30 @@ mod tests {
         assert_eq!(target_b.source_window, win_a);
         assert_eq!(target_b.local_logical, Vec2::new(200.0, 150.0));
         assert!(target_b.target.is_some());
-        assert!(coord
-            .registry()
-            .get(win_c)
-            .unwrap()
-            .runtime
-            .cross_window_drag_target()
-            .is_none());
+        assert!(
+            coord
+                .registry()
+                .get(win_c)
+                .unwrap()
+                .runtime
+                .cross_window_drag_target()
+                .is_none()
+        );
 
         // Move pointer into window C -> window B preview is cleared and window C becomes active.
         let route_c = coord
             .process_cross_window_drag_move(win_a, Vec2::new(1200.0, 150.0), 1.0 / 60.0)
             .expect("route into window C");
         assert_eq!(route_c.target_window, Some(win_c));
-        assert!(coord
-            .registry()
-            .get(win_b)
-            .unwrap()
-            .runtime
-            .cross_window_drag_target()
-            .is_none());
+        assert!(
+            coord
+                .registry()
+                .get(win_b)
+                .unwrap()
+                .runtime
+                .cross_window_drag_target()
+                .is_none()
+        );
         let target_c = coord
             .registry()
             .get(win_c)
@@ -7593,13 +7605,15 @@ mod tests {
             .process_cross_window_drag_move(win_a, Vec2::new(450.0, 150.0), 1.0 / 60.0)
             .expect("tear out route");
         assert!(tear.tear_out);
-        assert!(coord
-            .registry()
-            .get(win_c)
-            .unwrap()
-            .runtime
-            .cross_window_drag_target()
-            .is_none());
+        assert!(
+            coord
+                .registry()
+                .get(win_c)
+                .unwrap()
+                .runtime
+                .cross_window_drag_target()
+                .is_none()
+        );
 
         // Finishing drag clears active session cleanly.
         let _ = coord.finish_cross_window_drag(false);
@@ -7731,12 +7745,14 @@ mod tests {
         coord.set_headless_capabilities(FloatingWindowCapabilities::win32_full());
         coord.register_headless_window(WindowId(1), primary_cfg);
         assert_eq!(coord.window_role(WindowId(1)), Some(WindowRole::Standard));
-        assert!(!coord
-            .registry()
-            .get(WindowId(1))
-            .unwrap()
-            .runtime
-            .is_always_on_top());
+        assert!(
+            !coord
+                .registry()
+                .get(WindowId(1))
+                .unwrap()
+                .runtime
+                .is_always_on_top()
+        );
 
         // Toggle standard window topmost via SetWindowAlwaysOnTop.
         coord
@@ -7746,13 +7762,15 @@ mod tests {
             .runtime
             .set_window_always_on_top(WindowId(1), true);
         assert!(coord.route_window_commands(WindowId(1)).is_empty());
-        assert!(coord
-            .registry()
-            .get(WindowId(1))
-            .unwrap()
-            .runtime
-            .context()
-            .is_always_on_top());
+        assert!(
+            coord
+                .registry()
+                .get(WindowId(1))
+                .unwrap()
+                .runtime
+                .context()
+                .is_always_on_top()
+        );
 
         // Toggle back off via SetAlwaysOnTop on the current window.
         coord
@@ -7762,13 +7780,15 @@ mod tests {
             .runtime
             .set_always_on_top(false);
         assert!(coord.route_window_commands(WindowId(1)).is_empty());
-        assert!(!coord
-            .registry()
-            .get(WindowId(1))
-            .unwrap()
-            .runtime
-            .context()
-            .is_always_on_top());
+        assert!(
+            !coord
+                .registry()
+                .get(WindowId(1))
+                .unwrap()
+                .runtime
+                .context()
+                .is_always_on_top()
+        );
 
         // On Wayland xdg_toplevel fallback, supports_topmost is false so state degrades safely.
         coord.set_headless_capabilities(FloatingWindowCapabilities::wayland_xdg_fallback());
@@ -7779,13 +7799,15 @@ mod tests {
             .runtime
             .set_window_always_on_top(WindowId(1), true);
         assert!(coord.route_window_commands(WindowId(1)).is_empty());
-        assert!(!coord
-            .registry()
-            .get(WindowId(1))
-            .unwrap()
-            .runtime
-            .context()
-            .is_always_on_top());
+        assert!(
+            !coord
+                .registry()
+                .get(WindowId(1))
+                .unwrap()
+                .runtime
+                .context()
+                .is_always_on_top()
+        );
     }
 
     #[test]
@@ -8430,12 +8452,16 @@ mod tests {
         assert!(!coord.is_fullscreen(win1));
         assert!(coord.is_fullscreen(win2));
         let syncs_after = coord.take_pending_floating_syncs();
-        assert!(syncs_after
-            .iter()
-            .any(|(id, s)| *id == win1 && s.fullscreen == Some(false)));
-        assert!(syncs_after
-            .iter()
-            .any(|(id, s)| *id == win2 && s.fullscreen == Some(true)));
+        assert!(
+            syncs_after
+                .iter()
+                .any(|(id, s)| *id == win1 && s.fullscreen == Some(false))
+        );
+        assert!(
+            syncs_after
+                .iter()
+                .any(|(id, s)| *id == win2 && s.fullscreen == Some(true))
+        );
     }
 
     #[test]
@@ -8797,19 +8823,21 @@ mod tests {
         assert_eq!(coord.try_begin_drag_session(data_drag), Ok(()));
         assert!(coord.allows_file_drop_zone());
         assert!(!coord.allows_workspace_docking());
-        assert!(coord
-            .begin_cross_window_drag(
-                main_id,
-                unbound_widgets::DockDragSource::Tab {
-                    window_id: 1,
-                    pane_id: 1,
-                    tab_id: 7,
-                },
-                "Blocked Tab",
-                Vec2::new(20.0, 20.0),
-                (180, 44),
-            )
-            .is_none());
+        assert!(
+            coord
+                .begin_cross_window_drag(
+                    main_id,
+                    unbound_widgets::DockDragSource::Tab {
+                        window_id: 1,
+                        pane_id: 1,
+                        tab_id: 7,
+                    },
+                    "Blocked Tab",
+                    Vec2::new(20.0, 20.0),
+                    (180, 44),
+                )
+                .is_none()
+        );
 
         // 2. 数据拖拽悬停未激活 Tab 满 500ms 触发切页事件。
         let hover_target = unbound_workspace::TabHoverTarget {

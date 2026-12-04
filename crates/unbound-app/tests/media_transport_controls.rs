@@ -366,10 +366,11 @@ fn headless_widget_tree_hover_seek_click_routing_and_auto_hide_keep_alive() {
         .media_transport_hover_ratio(CONTROLS_KEY)
         .expect("hover_ratio should be set");
     assert!((hover_ratio - 0.75).abs() < 1e-2, "got {hover_ratio}");
-    assert!(ctx
-        .media_transport_state(CONTROLS_KEY)
-        .expect("state")
-        .should_keep_alive(&desc));
+    assert!(
+        ctx.media_transport_state(CONTROLS_KEY)
+            .expect("state")
+            .should_keep_alive(&desc)
+    );
 
     // 推进超过空闲延迟 500ms（1.0s）：由于悬停保活生效，auto_hide 应保持 Visible。
     harness.runtime_mut().tick(1.0);
@@ -433,12 +434,14 @@ fn headless_widget_tree_hover_seek_click_routing_and_auto_hide_keep_alive() {
     assert!((pos_after_step - 65.0).abs() < 0.5, "got {pos_after_step}");
 
     harness.click(layout.volume_toggle.unwrap().center());
-    assert!(harness
-        .runtime()
-        .context()
-        .media_transport_state(CONTROLS_KEY)
-        .unwrap()
-        .is_muted());
+    assert!(
+        harness
+            .runtime()
+            .context()
+            .media_transport_state(CONTROLS_KEY)
+            .unwrap()
+            .is_muted()
+    );
 
     harness.click(layout.playback_rate.unwrap().center());
     assert!(
@@ -488,12 +491,14 @@ fn headless_widget_tree_hover_seek_click_routing_and_auto_hide_keep_alive() {
     // 5. 指针离开控制条区域后，悬停保活解除，tick 超过阈值后自动隐藏至 Hidden，且避让占位保留。
     harness.runtime_mut().pointer_move(Vec2::new(750.0, 180.0));
     let _ = harness.step_frame(1.0 / 60.0);
-    assert!(!harness
-        .runtime()
-        .context()
-        .media_transport_state(CONTROLS_KEY)
-        .unwrap()
-        .should_keep_alive(&desc));
+    assert!(
+        !harness
+            .runtime()
+            .context()
+            .media_transport_state(CONTROLS_KEY)
+            .unwrap()
+            .should_keep_alive(&desc)
+    );
 
     harness.runtime_mut().tick(0.7);
     assert_eq!(

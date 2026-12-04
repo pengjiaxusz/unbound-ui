@@ -1536,20 +1536,22 @@ mod tests {
 
         // 测试设备未请求 `VK_EXT_swapchain_maintenance1`，因此不得声明该特性已启用：
         // 该标志反映的是特性启用状态，而非扩展名存在与否。
-        assert!(!gpu
-            .enabled_device_extensions
-            .iter()
-            .any(|name| name == "VK_EXT_swapchain_maintenance1"));
+        assert!(
+            !gpu.enabled_device_extensions
+                .iter()
+                .any(|name| name == "VK_EXT_swapchain_maintenance1")
+        );
         assert!(
             !gpu.features.swapchain_maintenance1,
             "the feature must not be enabled without the extension"
         );
 
         // 表面维护扩展依赖链引入的实例扩展，仅在请求该设备扩展时才会被添加。
-        assert!(!gpu
-            .enabled_instance_extensions
-            .iter()
-            .any(|name| name == "VK_EXT_surface_maintenance1"));
+        assert!(
+            !gpu.enabled_instance_extensions
+                .iter()
+                .any(|name| name == "VK_EXT_surface_maintenance1")
+        );
 
         gpu.destroy();
     }

@@ -3,8 +3,8 @@
 use std::ops::{Deref, DerefMut};
 
 use accesskit::Role;
-use showcase::pages::backdrop::{MATERIAL_PART_BASE, SOURCE_PART_BASE};
 use showcase::pages::PageId;
+use showcase::pages::backdrop::{MATERIAL_PART_BASE, SOURCE_PART_BASE};
 use showcase::shell::GalleryApp;
 use showcase::state::ThemeMode;
 use showcase::target::{self, Target};
@@ -3400,9 +3400,10 @@ fn tooltip_demo_page_uses_win11_shell_and_renders_plain_and_rich_content_bilingu
     let plain_pos = rect_of(&app, plain_trigger).center();
     app.pointer_move(plain_pos);
     app.rebuild(VIEWPORT);
-    assert!(app
-        .emitted_widgets()
-        .contains(&unbound_widgets::WidgetCatalogId::ToolTip));
+    assert!(
+        app.emitted_widgets()
+            .contains(&unbound_widgets::WidgetCatalogId::ToolTip)
+    );
     let plain_a11y = app
         .semantics
         .get(tip_node)
@@ -3689,10 +3690,10 @@ fn category_hub_and_single_control_detail_track_recents_and_favorites() {
 
 #[test]
 fn parity_inspector_uses_inspector_template_and_supports_view_modes() {
+    use showcase::pages::PageTemplate;
     use showcase::pages::parity_report::{
         ParityCase, ParityReport, ParityStatus, ParityStatusFilter, ParityViewMode,
     };
-    use showcase::pages::PageTemplate;
 
     let mut app = app();
     app.state.demo.parity_report = Some(ParityReport {
@@ -4077,9 +4078,11 @@ fn zero_impl_community_origins_visible_in_sidebar_and_all_components_by_default(
     assert!(!app.state.include_planned_controls);
     let impl_entries = showcase::pages::components::filtered_hub_entries(&app.state);
     assert_eq!(impl_entries.len(), WidgetCatalogId::COUNT);
-    assert!(impl_entries
-        .iter()
-        .all(|entry| matches!(entry, HubEntry::Implemented(_))));
+    assert!(
+        impl_entries
+            .iter()
+            .all(|entry| matches!(entry, HubEntry::Implemented(_)))
+    );
 
     for origin in COMMUNITY_ORIGINS {
         let impl_count = WidgetCatalogId::ids_in_origin(origin).count();

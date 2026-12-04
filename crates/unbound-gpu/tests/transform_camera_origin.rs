@@ -11,8 +11,8 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use unbound_gpu::data::{
-    BlendMode, GpuClipNode, GpuPrimitiveInstance, GpuTransform, PassLayer, PrimFlags, PrimType,
-    SubElement, CLIP_NONE,
+    BlendMode, CLIP_NONE, GpuClipNode, GpuPrimitiveInstance, GpuTransform, PassLayer, PrimFlags,
+    PrimType, SubElement,
 };
 use unbound_gpu::device::{gpu_test_guard, test_device};
 use unbound_gpu::frame::{Camera, Renderer, SceneUpload};

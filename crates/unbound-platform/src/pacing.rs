@@ -429,11 +429,7 @@ impl FramePacer {
         self.last_present = Some(match self.last_present {
             Some(previous) if !interval.is_zero() => {
                 let next = previous + interval;
-                if now > next + interval {
-                    now
-                } else {
-                    next
-                }
+                if now > next + interval { now } else { next }
             }
             _ => now,
         });

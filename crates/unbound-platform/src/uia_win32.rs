@@ -15,10 +15,10 @@
 //! 业务代码里不需要出现一行 UIA 专用逻辑。
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc::Sender, Arc};
+use std::sync::{Arc, mpsc::Sender};
 
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
-use accesskit_windows::{SubclassingAdapter, HWND};
+use accesskit_windows::{HWND, SubclassingAdapter};
 use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
 /// UIA 的激活处理器。

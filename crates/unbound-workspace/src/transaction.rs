@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use crate::error::WorkspaceError;
 use crate::events::WorkspaceLifecycleEvent;
 use crate::id::{ContentId, IdGenerator, NodeId};
-use crate::tree::{find_nearest_surviving_group, normalize_tree, validate_tree, LayoutNode};
+use crate::tree::{LayoutNode, find_nearest_surviving_group, normalize_tree, validate_tree};
 use crate::undo::{TopologyChangeKind, TopologySnapshot};
 use crate::workspace::Workspace;
 

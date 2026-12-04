@@ -6,36 +6,36 @@ use unbound_math::{Color, Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 use unbound_widgets::canvas_toolbar::{
-    emit_canvas_toolbar, CanvasTool, CanvasToolbarDesc, CanvasToolbarState,
+    CanvasTool, CanvasToolbarDesc, CanvasToolbarState, emit_canvas_toolbar,
 };
 use unbound_widgets::code_block::{
-    emit_code_block, highlight_line, CodeBlockDesc, CodeBlockState, CODE_LINE_HEIGHT,
+    CODE_LINE_HEIGHT, CodeBlockDesc, CodeBlockState, emit_code_block, highlight_line,
 };
-use unbound_widgets::code_editor::{emit_code_editor, CodeEditorState};
+use unbound_widgets::code_editor::{CodeEditorState, emit_code_editor};
 use unbound_widgets::curve_editor::{
-    emit_curve_editor, emit_gradient_editor, CurveEditorDesc, CurveEditorState,
-    GradientEditorState, GradientStop,
+    CurveEditorDesc, CurveEditorState, GradientEditorState, GradientStop, emit_curve_editor,
+    emit_gradient_editor,
 };
-use unbound_widgets::gizmo::{emit_gizmo, GizmoDesc};
-use unbound_widgets::ink_canvas::{emit_ink_canvas_with_shaper, InkCanvasDesc};
-use unbound_widgets::ink_presenter::{emit_ink_presenter, InkPresenterDesc};
-use unbound_widgets::magnifier::{emit_magnifier_with_shaper, MagnifierDesc};
-use unbound_widgets::metadata_control::{emit_metadata_control_with_shaper, MetadataControlDesc};
-use unbound_widgets::minimap::{emit_minimap, MinimapDesc, MinimapItem, MinimapState};
+use unbound_widgets::gizmo::{GizmoDesc, emit_gizmo};
+use unbound_widgets::ink_canvas::{InkCanvasDesc, emit_ink_canvas_with_shaper};
+use unbound_widgets::ink_presenter::{InkPresenterDesc, emit_ink_presenter};
+use unbound_widgets::magnifier::{MagnifierDesc, emit_magnifier_with_shaper};
+use unbound_widgets::metadata_control::{MetadataControlDesc, emit_metadata_control_with_shaper};
+use unbound_widgets::minimap::{MinimapDesc, MinimapItem, MinimapState, emit_minimap};
 use unbound_widgets::node_graph::{
-    emit_node_graph, GraphNodeDesc, GraphWire, NodeGraphState, PinSpec, NODE_HEADER,
+    GraphNodeDesc, GraphWire, NODE_HEADER, NodeGraphState, PinSpec, emit_node_graph,
 };
 use unbound_widgets::pipeline_visual::{
-    emit_pipeline_visual_with_shaper, PipelineStage, PipelineVisualDesc,
+    PipelineStage, PipelineVisualDesc, emit_pipeline_visual_with_shaper,
 };
 use unbound_widgets::primitive::{glyphs as push_glyphs, surface as push_surface};
-use unbound_widgets::ruler::{emit_rulers, GuideAxis, RulerDesc, RulerState};
-use unbound_widgets::swap_chain_panel::{emit_swap_chain_panel_with_shaper, SwapChainPanelDesc};
+use unbound_widgets::ruler::{GuideAxis, RulerDesc, RulerState, emit_rulers};
+use unbound_widgets::swap_chain_panel::{SwapChainPanelDesc, emit_swap_chain_panel_with_shaper};
 use unbound_widgets::terminal_view::{
-    emit_terminal_view_with_glyphs, TerminalViewDesc, TerminalViewState, TERMINAL_LINE_HEIGHT,
+    TERMINAL_LINE_HEIGHT, TerminalViewDesc, TerminalViewState, emit_terminal_view_with_glyphs,
 };
-use unbound_widgets::timeline_track::{emit_timeline_track, Keyframe, TimelineTrackDesc};
-use unbound_widgets::viewport_3d::{emit_viewport_3d, Viewport3DDesc, ViewportId};
+use unbound_widgets::timeline_track::{Keyframe, TimelineTrackDesc, emit_timeline_track};
+use unbound_widgets::viewport_3d::{Viewport3DDesc, ViewportId, emit_viewport_3d};
 use unbound_widgets::{PointerPhase, WidgetCatalogId};
 
 use crate::canvas::{AlignX, AlignY};

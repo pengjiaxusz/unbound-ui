@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use unbound_asset::AssetId;
 use unbound_backdrop::{
-    wallpaper_stamp, BackdropGenerator, MicaRequest, UvRect, WallpaperStamp, WallpaperTexture,
+    BackdropGenerator, MicaRequest, UvRect, WallpaperStamp, WallpaperTexture, wallpaper_stamp,
 };
 use unbound_math::Rect;
 use unbound_widgets::ImageAssetResolver;
@@ -30,7 +30,7 @@ use crate::{AppEventSender, ViewBuilder};
 
 pub mod controller;
 pub use controller::{
-    fallback_reason_zh, material_name_zh, plan_summary_zh, WindowBackdropController,
+    WindowBackdropController, fallback_reason_zh, material_name_zh, plan_summary_zh,
 };
 
 /// 云母纹理就绪事件 ID（后台线程 → UI 线程）。

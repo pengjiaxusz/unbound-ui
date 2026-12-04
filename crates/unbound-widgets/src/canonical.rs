@@ -2164,10 +2164,12 @@ mod tests {
             WidgetCatalogId::TabView.capabilities().overflow,
             OverflowStrategy::TabStripButtons
         );
-        assert!(!WidgetCatalogId::TabView
-            .capabilities()
-            .overflow
-            .uses_overlay_scrollbar());
+        assert!(
+            !WidgetCatalogId::TabView
+                .capabilities()
+                .overflow
+                .uses_overlay_scrollbar()
+        );
         assert_eq!(
             WidgetCatalogId::Form.capabilities().overflow,
             OverflowStrategy::ExternalScrollView

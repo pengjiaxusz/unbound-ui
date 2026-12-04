@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use accesskit::Role;
 use unbound_agent::{
-    ctl_script_of_events, minimize_failing_events, rust_regression_skeleton_of_events, ActionLog,
-    AgentSession, GesturePointerButton, RecordedEvent, RecordedStep, SemanticAction,
-    SemanticAnchor, SemanticAnchorTarget, StagedGestureAction,
+    ActionLog, AgentSession, GesturePointerButton, RecordedEvent, RecordedStep, SemanticAction,
+    SemanticAnchor, SemanticAnchorTarget, StagedGestureAction, ctl_script_of_events,
+    minimize_failing_events, rust_regression_skeleton_of_events,
 };
 use unbound_app::prelude::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
@@ -420,8 +420,11 @@ fn event_exporters_emit_ctl_script_and_rust_regression_skeleton() {
     assert!(
         ctl_script.contains("<app> ctl gesture move --outside-window 1 --dx 40 --dy 0 --steps 4")
     );
-    assert!(ctl_script
-        .contains("<app> ctl gesture modifier --alt true --ctrl false --shift false --meta false"));
+    assert!(
+        ctl_script.contains(
+            "<app> ctl gesture modifier --alt true --ctrl false --shift false --meta false"
+        )
+    );
     assert!(ctl_script.contains("<app> ctl gesture hover --ms 500"));
     assert!(ctl_script.contains("<app> ctl gesture commit"));
     assert!(ctl_script.contains("<app> ctl clock advance --ms 500"));

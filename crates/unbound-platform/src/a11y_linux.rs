@@ -8,13 +8,13 @@
 //! - 当环境缺失 AT-SPI / D-Bus 会话总线时自动降级为空传输层并仅记录一次降级日志，绝不阻塞或崩溃。
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Once};
 
 use accesskit::{ActionRequest, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
 use unbound_a11y::Semantics;
 
-use crate::a11y_bridge::{engine_action, A11yBridge, A11yRequest, A11yTransport};
+use crate::a11y_bridge::{A11yBridge, A11yRequest, A11yTransport, engine_action};
 
 /// 跨平台窗口几何矩形（屏幕逻辑/物理边界，供 AT-SPI 同步窗口位置与尺寸）。
 #[derive(Copy, Clone, Debug, PartialEq)]

@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use raw_window_handle::{
@@ -35,12 +35,12 @@ use smithay_client_toolkit::seat::pointer::{
     PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer,
 };
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
+use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::xdg::popup::{Popup, PopupConfigure, PopupHandler};
 use smithay_client_toolkit::shell::xdg::window::{
     Window as SctkWindow, WindowConfigure, WindowDecorations, WindowHandler,
 };
 use smithay_client_toolkit::shell::xdg::{XdgShell, XdgSurface};
-use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shm::slot::{Buffer as ShmBuffer, SlotPool};
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{
@@ -59,25 +59,25 @@ use wayland_protocols::wp::text_input::zv3::client::{
 };
 use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_toplevel};
 
-use crate::backend::{push_coalesced_event, Flow, PlatformApp};
+use crate::backend::{Flow, PlatformApp, push_coalesced_event};
 use crate::floating::{FloatingWindowCapabilities, MonitorBounds, MonitorWorkArea, WindowRole};
 use crate::native_window::NativeWindow;
 use crate::pacing::PresentWaitPolicy;
 use crate::popup_host::PopupWindowConfig;
 use crate::resize::Extent;
 use crate::wayland_logic::{
-    compute_wayland_ime_cursor_rect, compute_wayland_popup_placement, csd_resize_direction_at,
-    cursor_for_resize_direction, register_wayland_clipboard, set_primary_output_metrics,
-    translate_evdev_key, KeyRepeatState, PrimaryOutputMetrics, WaylandClipboardBackend,
-    WaylandFrameThrottle, WaylandImeProtocolAction, WaylandImeState,
+    KeyRepeatState, PrimaryOutputMetrics, WaylandClipboardBackend, WaylandFrameThrottle,
+    WaylandImeProtocolAction, WaylandImeState, compute_wayland_ime_cursor_rect,
+    compute_wayland_popup_placement, csd_resize_direction_at, cursor_for_resize_direction,
+    register_wayland_clipboard, set_primary_output_metrics, translate_evdev_key,
 };
 use crate::win32_frame::FrameHitMetrics;
 use crate::win32_window::{
     CursorIcon, PhysicalPosition, PhysicalSize, ResizeDirection, WindowId as NativeWindowId,
 };
 use crate::window::{
-    apply, ButtonState, Modifiers, MouseButton, PlatformError, PlatformEvent, PlatformState,
-    ScreenRect, WindowConfig,
+    ButtonState, Modifiers, MouseButton, PlatformError, PlatformEvent, PlatformState, ScreenRect,
+    WindowConfig, apply,
 };
 
 const WAYLAND_CLIPBOARD_MIME: &str = "text/plain;charset=utf-8";

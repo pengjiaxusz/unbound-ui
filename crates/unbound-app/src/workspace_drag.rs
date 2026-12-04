@@ -29,18 +29,17 @@ use unbound_platform::{
 };
 use unbound_theme::Token;
 use unbound_widgets::{
-    build_drag_hud_layout, position_drag_hud_rect, DragFeedbackHudLayout, DragFeedbackHudSpec,
-    DRAG_HUD_CURSOR_OFFSET,
+    DRAG_HUD_CURSOR_OFFSET, DragFeedbackHudLayout, DragFeedbackHudSpec, build_drag_hud_layout,
+    position_drag_hud_rect,
 };
 use unbound_workspace::{
-    simulate_drop, wrap_tree_as_nested, ActiveDragKind, BaselineHitSnapshot, ColorGroupId,
-    ContentId, DockCandidate, DockDragModifiers, DockEdge, DockForbidReason, DockSession,
-    DragConflict, DragPolicy, DragSessionArbitrator, DragSource, EvaluatedDockCandidate,
-    LayoutNode, LayoutRect, LevelBreadcrumb, LevelStep, LiveDockIndicator, LiveTabDragAction,
-    LiveTabDragError, LiveTabDragPhase, LiveTabDragSession, LiveTabDragStartParams,
-    LiveTabDragStep, LiveWindowEntry, NodeId as WorkspaceNodeId, Point2D, SlotId,
-    SnapshotLayoutMetrics, SplitOrientation, TabSlot, TabSlotKind, WindowId as WorkspaceWindowId,
-    Workspace, WorkspaceError,
+    ActiveDragKind, BaselineHitSnapshot, ColorGroupId, ContentId, DockCandidate, DockDragModifiers,
+    DockEdge, DockForbidReason, DockSession, DragConflict, DragPolicy, DragSessionArbitrator,
+    DragSource, EvaluatedDockCandidate, LayoutNode, LayoutRect, LevelBreadcrumb, LevelStep,
+    LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase, LiveTabDragSession,
+    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, NodeId as WorkspaceNodeId, Point2D,
+    SlotId, SnapshotLayoutMetrics, SplitOrientation, TabSlot, TabSlotKind,
+    WindowId as WorkspaceWindowId, Workspace, WorkspaceError, simulate_drop, wrap_tree_as_nested,
 };
 
 use crate::{Application, MultiWindowCoordinator};
@@ -3651,11 +3650,15 @@ mod tests {
             new_bounds: LayoutRect::new(360.0, 190.0, 640.0, 480.0),
             indicator: None,
         };
-        assert!(drag
-            .sync_live_tab_drag_to_multi_window(&move_action, &mut mw, &mut window_map, |_, _| {
-                WindowConfig::default()
-            },)
-            .is_none());
+        assert!(
+            drag.sync_live_tab_drag_to_multi_window(
+                &move_action,
+                &mut mw,
+                &mut window_map,
+                |_, _| { WindowConfig::default() },
+            )
+            .is_none()
+        );
         let syncs = mw.take_pending_floating_syncs();
         assert!(syncs.iter().any(
             |(id, s)| *id == temp_plat && s.outer_rect.map(|r| (r.x, r.y)) == Some((360, 190))

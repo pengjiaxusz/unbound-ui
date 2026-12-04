@@ -9,12 +9,12 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::control_plane::{
-    decode_base64, list_active_manifests, remove_manifest, resolve_instances_dir,
-    select_manifest_with_path, ControlStatus, DndInjectSpec, DndIntegrityLevelSpec,
-    DndInterruptSpec, DndPayloadSpec, InstanceManifest, NodeSnapshot, TreeSnapshot, WindowSummary,
+    ControlStatus, DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec,
+    InstanceManifest, NodeSnapshot, TreeSnapshot, WindowSummary, decode_base64,
+    list_active_manifests, remove_manifest, resolve_instances_dir, select_manifest_with_path,
 };
 use crate::gesture::{
     DragDiagnosticsSnapshot, DragModifiersSnapshot, GesturePointerButton, SemanticAnchor,
@@ -317,7 +317,7 @@ fn execute_ctl_subcommand(
                 _ => {
                     return Err(CtlCallError::from(
                         "usage: ctl cmd <list|run> [command-id]".to_owned(),
-                    ))
+                    ));
                 }
             }
         }

@@ -863,13 +863,14 @@ mod tests {
         );
 
         // 跨用途定向修改位置与可见性必须被拒绝。
-        assert!(host
-            .set_ghost_rect_for_purpose(
+        assert!(
+            host.set_ghost_rect_for_purpose(
                 GhostPurpose::TearOutPreview,
                 custom_id,
                 ScreenRect::new(0, 0, 10, 10)
             )
-            .is_none());
+            .is_none()
+        );
         assert!(!host.set_ghost_visible_for_purpose(GhostPurpose::Custom(99), custom_id, false));
         assert_eq!(host.get(custom_id).unwrap().outer_rect, custom_rect);
         assert!(host.get(custom_id).unwrap().visible);

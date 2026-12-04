@@ -1152,7 +1152,7 @@ impl GlyphCache {
         weight: u16,
         italic: bool,
     ) -> ClusterResolution {
-        use crate::composite::{cluster_hash, ColorLayer, CompositeOutcome, LayerColor};
+        use crate::composite::{ColorLayer, CompositeOutcome, LayerColor, cluster_hash};
         use crate::directwrite::{ClusterGlyph, ColorClusterOutcome};
         use crate::settings::EmojiFallback;
 
@@ -2117,7 +2117,7 @@ mod tests {
     #[test]
     fn color_layer_solid_and_bitmap_preserve_negative_bearing_y_above_baseline() {
         use crate::composite::{
-            composite_layers, BitmapLayer, ColorLayer, CompositeOutcome, Layer, LayerColor,
+            BitmapLayer, ColorLayer, CompositeOutcome, Layer, LayerColor, composite_layers,
         };
 
         // 模拟 DirectWrite GetAlphaTextureBounds / horizontalLeftOrigin 返回的 Y 向下坐标：

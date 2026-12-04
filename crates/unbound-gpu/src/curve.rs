@@ -9,7 +9,7 @@ use unbound_math::Vec2;
 use unbound_vector::CurveInstance;
 
 use crate::data::{
-    GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags, PrimType, SubElement, CLIP_NONE,
+    CLIP_NONE, GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags, PrimType, SubElement,
 };
 
 /// 已就绪、可直接上传的曲线数据。

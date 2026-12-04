@@ -1146,18 +1146,26 @@ mod tests {
         let mut evicted = Vec::new();
         let mut atlas = GlyphAtlas::new(small());
         atlas.begin_frame(1);
-        assert!(atlas
-            .allocate_coverage(GlyphKey::new(1, 16.0, 0, false, 1), 12, 12, &mut evicted)
-            .is_some());
-        assert!(atlas
-            .allocate_coverage(GlyphKey::new(1, 16.0, 1, false, 1), 12, 12, &mut evicted)
-            .is_some());
-        assert!(atlas
-            .allocate_color(GlyphKey::new(2, 16.0, 0, false, 1), 16, 16, &mut evicted)
-            .is_some());
-        assert!(atlas
-            .allocate_color(GlyphKey::new(3, 16.0, 0, true, 1), 32, 32, &mut evicted)
-            .is_some());
+        assert!(
+            atlas
+                .allocate_coverage(GlyphKey::new(1, 16.0, 0, false, 1), 12, 12, &mut evicted)
+                .is_some()
+        );
+        assert!(
+            atlas
+                .allocate_coverage(GlyphKey::new(1, 16.0, 1, false, 1), 12, 12, &mut evicted)
+                .is_some()
+        );
+        assert!(
+            atlas
+                .allocate_color(GlyphKey::new(2, 16.0, 0, false, 1), 16, 16, &mut evicted)
+                .is_some()
+        );
+        assert!(
+            atlas
+                .allocate_color(GlyphKey::new(3, 16.0, 0, true, 1), 32, 32, &mut evicted)
+                .is_some()
+        );
         assert_eq!(atlas.r8.len(), 2);
         assert_eq!(atlas.rgba.as_ref().map(|a| a.len()), Some(2));
         assert!(atlas.memory_bytes() > 0);

@@ -12,18 +12,18 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::gesture::StagedGestureAction;
 use crate::testing::{DesktopCompositeMetadata, DesktopWindowCompositeEntry};
 
 use super::bridge::{
-    encode_rgba_png, BridgeCommand, BridgeResponse, ControlBridge, DEFAULT_BRIDGE_TIMEOUT,
+    BridgeCommand, BridgeResponse, ControlBridge, DEFAULT_BRIDGE_TIMEOUT, encode_rgba_png,
 };
 use super::protocol::{
-    encode_base64, ControlStatus, DesktopScreenshotResult, DndInjectSpec, NodeQuerySpec,
-    ReproBundle, ReproStep, ScreenshotResult, ScreenshotScope, SemanticActionSpec,
-    WaitConditionSpec, WindowSummary, WindowTarget, TEST_INJECTORS_DISABLED_CODE,
+    ControlStatus, DesktopScreenshotResult, DndInjectSpec, NodeQuerySpec, ReproBundle, ReproStep,
+    ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
+    WaitConditionSpec, WindowSummary, WindowTarget, encode_base64,
 };
 
 /// 网关级虚拟桌面全景合成截屏回调（返回 `(width, height, rgba8_bytes, metadata)`）。
@@ -1136,7 +1136,9 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
             if !state.test_injectors_enabled() {
                 return Err((
                     -32003,
-                    format!("{TEST_INJECTORS_DISABLED_CODE}: dnd_inject is disabled in release GUI mode"),
+                    format!(
+                        "{TEST_INJECTORS_DISABLED_CODE}: dnd_inject is disabled in release GUI mode"
+                    ),
                 ));
             }
             let dnd_val = args.get("dnd").cloned().unwrap_or(args);
@@ -1148,7 +1150,9 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
             if !state.test_injectors_enabled() {
                 return Err((
                     -32003,
-                    format!("{TEST_INJECTORS_DISABLED_CODE}: clock_advance is disabled in release GUI mode"),
+                    format!(
+                        "{TEST_INJECTORS_DISABLED_CODE}: clock_advance is disabled in release GUI mode"
+                    ),
                 ));
             }
             let ms = args

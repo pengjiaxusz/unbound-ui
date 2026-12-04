@@ -13,9 +13,9 @@ use std::collections::VecDeque;
 use crate::AppKey;
 use unbound_gpu::{FrameStats, FrameTiming, GpuMemoryWatermark};
 use unbound_widgets::{
-    CpuStageTiming, CustomMetric, GpuStageTiming, PerformanceChartMetric, PerformanceFrameSample,
-    PerformanceMonitorCorner, PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot,
-    ResourceWatermarks, DEFAULT_PERF_BUDGET_MS, DEFAULT_PERF_HISTORY_CAP,
+    CpuStageTiming, CustomMetric, DEFAULT_PERF_BUDGET_MS, DEFAULT_PERF_HISTORY_CAP, GpuStageTiming,
+    PerformanceChartMetric, PerformanceFrameSample, PerformanceMonitorCorner,
+    PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
 };
 
 /// 超过该呈现间隔（毫秒）即判定为按需重绘空闲休眠唤醒，不计入卡顿尖峰与 1% Low。

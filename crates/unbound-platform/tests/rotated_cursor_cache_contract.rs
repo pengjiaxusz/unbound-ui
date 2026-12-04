@@ -2,7 +2,7 @@
 
 use unbound_input::RotatedCursorKind;
 use unbound_platform::{
-    CustomCursorRegistry, QuantizedRotatedCursorCache, DEFAULT_ROTATED_CURSOR_LOGICAL_SIZE,
+    CustomCursorRegistry, DEFAULT_ROTATED_CURSOR_LOGICAL_SIZE, QuantizedRotatedCursorCache,
     ROTATED_CURSOR_ANGLE_BUCKETS,
 };
 

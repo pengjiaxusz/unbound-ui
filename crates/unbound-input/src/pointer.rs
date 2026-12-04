@@ -536,9 +536,11 @@ mod tests {
             .unwrap();
         assert!(matches!(down, PointerEvent::Down { click_count: 2, .. }));
         let events = p.on_up(Vec2::new(21.0, 20.0), PointerButton::Left, 0.25);
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, PointerEvent::DoubleClick { target: 4, .. })));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PointerEvent::DoubleClick { target: 4, .. }))
+        );
     }
 
     #[test]
@@ -694,9 +696,11 @@ mod tests {
                 ..
             }
         ));
-        assert!(!events
-            .iter()
-            .any(|event| matches!(event, PointerEvent::Click { .. })));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, PointerEvent::Click { .. }))
+        );
     }
 
     #[test]

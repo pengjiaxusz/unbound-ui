@@ -21,7 +21,7 @@ use unbound_math::Vec2;
 pub mod tokens;
 
 pub use tokens::{
-    DurationToken, EasingToken, MotionPolicy, MotionToken, Tween, MAX_SPEED_SCALE, MIN_SPEED_SCALE,
+    DurationToken, EasingToken, MAX_SPEED_SCALE, MIN_SPEED_SCALE, MotionPolicy, MotionToken, Tween,
 };
 
 /// 最大积分时间步长；4 ms 可确保半隐式欧拉法即使面对高刚度弹簧也保持稳定。

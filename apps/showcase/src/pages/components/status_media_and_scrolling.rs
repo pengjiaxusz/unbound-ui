@@ -6,7 +6,17 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::primitive::{curve_stroke, glyphs as push_glyphs, outlined, surface};
 use unbound_widgets::{
-    emit_alert, emit_animated_icon, emit_animated_visual_player_with_shaper,
+    AlertDesc, AnimatedIconDesc, AnimatedVisualPlayerDesc, AnnotatedScrollBarDesc, AvatarDesc,
+    AvatarGroupDesc, BadgeDesc, BadgeVariant, BannerDesc, BitmapIconDesc, CameraPreviewDesc,
+    CaptureElementDesc, IconDesc, ImageCropperDesc, ImageDesc, ImageExDesc, ImageIconDesc,
+    LoadingOverlayDesc, LottieVisualSourceDesc, MapControlDesc, MarqueeTextDesc,
+    MediaPlayerElementDesc, MediaTransportControlsDesc, MediaTransportControlsState,
+    MediaTransportLayout, ObjectFit, ParallaxViewDesc, PathIconDesc, Presence, ProgressDesc,
+    ProgressState, RadialGaugeDesc, RadialGradientBrushDesc, RefreshContainerDesc, RivePlayerDesc,
+    ScrollBarVisibility, ScrollPresenterDesc, ScrollState, ScrollViewDesc, ScrollViewerDesc,
+    Severity, ShieldDesc, SkeletonDesc, SkeletonState, SpinnerDesc, SymbolIconDesc,
+    TaskActivityItem, TaskHudDesc, TaskStatus, TileControlDesc, WebView2Desc, WidgetCatalogId,
+    WidgetOutput, emit_alert, emit_animated_icon, emit_animated_visual_player_with_shaper,
     emit_annotated_scroll_bar, emit_avatar, emit_avatar_group, emit_badge, emit_banner,
     emit_bitmap_icon, emit_camera_preview_with_shaper, emit_capture_element_with_shaper, emit_icon,
     emit_image, emit_image_cropper, emit_image_ex_with_shaper, emit_image_icon,
@@ -17,17 +27,7 @@ use unbound_widgets::{
     emit_rive_player_with_shaper, emit_scroll_presenter_with_shaper, emit_scroll_view,
     emit_scroll_viewer_with_shaper, emit_shield_with_shaper, emit_skeleton, emit_spinner,
     emit_symbol_icon_with_shaper, emit_task_hud, emit_tile_control_with_shaper,
-    emit_web_view_2_with_shaper, AlertDesc, AnimatedIconDesc, AnimatedVisualPlayerDesc,
-    AnnotatedScrollBarDesc, AvatarDesc, AvatarGroupDesc, BadgeDesc, BadgeVariant, BannerDesc,
-    BitmapIconDesc, CameraPreviewDesc, CaptureElementDesc, IconDesc, ImageCropperDesc, ImageDesc,
-    ImageExDesc, ImageIconDesc, LoadingOverlayDesc, LottieVisualSourceDesc, MapControlDesc,
-    MarqueeTextDesc, MediaPlayerElementDesc, MediaTransportControlsDesc,
-    MediaTransportControlsState, MediaTransportLayout, ObjectFit, ParallaxViewDesc, PathIconDesc,
-    Presence, ProgressDesc, ProgressState, RadialGaugeDesc, RadialGradientBrushDesc,
-    RefreshContainerDesc, RivePlayerDesc, ScrollBarVisibility, ScrollPresenterDesc, ScrollState,
-    ScrollViewDesc, ScrollViewerDesc, Severity, ShieldDesc, SkeletonDesc, SkeletonState,
-    SpinnerDesc, SymbolIconDesc, TaskActivityItem, TaskHudDesc, TaskStatus, TileControlDesc,
-    WebView2Desc, WidgetCatalogId, WidgetOutput,
+    emit_web_view_2_with_shaper,
 };
 
 use crate::canvas::{AlignX, AlignY};
@@ -1023,8 +1023,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 hud_h,
             );
             let tasks = if collapsed {
-                vec![TaskActivityItem::new(1, "Baking KTX2 mipmaps", progress)
-                    .with_status(status, None)]
+                vec![
+                    TaskActivityItem::new(1, "Baking KTX2 mipmaps", progress)
+                        .with_status(status, None),
+                ]
             } else {
                 vec![
                     TaskActivityItem::new(1, "Baking KTX2 mipmaps", progress)

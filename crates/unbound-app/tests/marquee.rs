@@ -20,7 +20,7 @@ use unbound_app::{
     EventOutcome, Modifiers, ViewBuilder,
 };
 use unbound_gpu::data::{
-    pack_rgba8, BlendMode, GpuClipNode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+    BlendMode, GpuClipNode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
 use unbound_input::{HitRegion, PointerButton};
 use unbound_math::{Color, Rect, Vec2};
@@ -1130,13 +1130,14 @@ fn l2_process_level_drag_exclusivity_blocks_drop_docking_and_middle_autoscroll()
     assert!(!arb.allows_middle_auto_scroll());
 
     // 框选期间禁止开启其他拖拽会话。
-    assert!(arb
-        .try_begin(ActiveDragKind::TabDrag {
+    assert!(
+        arb.try_begin(ActiveDragKind::TabDrag {
             source_window: w0,
             slot_id: SlotId::new(1),
             duplicate: false,
         })
-        .is_err());
+        .is_err()
+    );
     assert!(!arb.finish_marquee_select(w0, SCROLL_AREA_ID + 1));
     assert!(arb.finish_marquee_select(w0, SCROLL_AREA_ID));
     assert_eq!(arb.active(), ActiveDragKind::None);

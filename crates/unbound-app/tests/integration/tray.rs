@@ -4,19 +4,19 @@
 //! `Custom` / `ExitOnLastWindow`）零窗 0 FPS 休眠与唤醒恢复、无托盘防僵尸退出、
 //! 以及主线程停滞下的零锁急救回调全链路。
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use unbound_app::prelude::{
-    compute_tray_menu_popup_rect, decide_window_close, should_exit_windowless, AppContext,
-    AppEvent, AppRuntime, AppWaker, Application, CloseAction, ContextKey, DirtyFlags, EventOutcome,
-    MockTrayBackend, MultiWindowCoordinator, RenderThrottleState, ScreenRect, ThemeKind,
-    TrayActivationPolicy, TrayConfig, TrayCustomMenuPresentResult, TrayEvent, TrayIconSource,
-    TrayId, TrayMenuAnchor, TrayMenuClaimState, TrayMenuDispatchKind, TrayMenuId, TrayMenuModel,
-    TrayMenuNode, TrayMenuPresentationOutcome, TrayNotificationSeverity, TrayStatus, TrayThemeMode,
-    Vec2, ViewBuilder, WindowClosePolicy, WindowConfig, WindowId, WindowedRunner,
-    DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
+    AppContext, AppEvent, AppRuntime, AppWaker, Application, CloseAction, ContextKey,
+    DEFAULT_CUSTOM_MENU_TIMEOUT_MS, DirtyFlags, EventOutcome, MockTrayBackend,
+    MultiWindowCoordinator, RenderThrottleState, ScreenRect, ThemeKind, TrayActivationPolicy,
+    TrayConfig, TrayCustomMenuPresentResult, TrayEvent, TrayIconSource, TrayId, TrayMenuAnchor,
+    TrayMenuClaimState, TrayMenuDispatchKind, TrayMenuId, TrayMenuModel, TrayMenuNode,
+    TrayMenuPresentationOutcome, TrayNotificationSeverity, TrayStatus, TrayThemeMode, Vec2,
+    ViewBuilder, WindowClosePolicy, WindowConfig, WindowId, WindowedRunner,
+    compute_tray_menu_popup_rect, decide_window_close, should_exit_windowless,
 };
 use unbound_platform::{Extent, PlatformState, PresentWaitPolicy};
 
@@ -226,11 +226,13 @@ fn managed_tray_end_to_end_waker_events_theme_and_raii_drop() {
     // 注册同步急救回调：命中时在后台直接执行，不唤醒主循环也不产生 AppEvent::Tray。
     let rescue_hits = Arc::new(AtomicUsize::new(0));
     let rescue_hits_clone = Arc::clone(&rescue_hits);
-    assert!(runtime
-        .context()
-        .tray_register_rescue_callback(tray_id, TrayMenuId(900), move || {
-            rescue_hits_clone.fetch_add(1, Ordering::SeqCst);
-        }));
+    assert!(
+        runtime
+            .context()
+            .tray_register_rescue_callback(tray_id, TrayMenuId(900), move || {
+                rescue_hits_clone.fetch_add(1, Ordering::SeqCst);
+            })
+    );
     assert!(backend.simulate_menu_command(tray_id, TrayMenuId(900)));
     assert_eq!(rescue_hits.load(Ordering::SeqCst), 1);
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
@@ -536,12 +538,14 @@ fn windowless_exits_cleanly_when_all_trays_unmounted_single_and_multi_window() {
     // 关闭最后一个可见窗口时进入 HideToTray 零窗休眠。
     assert!(!coord.dispatch_close_requested(main_id));
     assert_eq!(coord.visible_window_count(), 0);
-    assert!(coord
-        .registry()
-        .get(main_id)
-        .expect("main alive")
-        .pacer
-        .is_suspended());
+    assert!(
+        coord
+            .registry()
+            .get(main_id)
+            .expect("main alive")
+            .pacer
+            .is_suspended()
+    );
     assert!(!coord.step_tray_residency_headless(main_id));
 
     // 托盘 Activated 唤醒恢复主窗。
@@ -551,23 +555,27 @@ fn windowless_exits_cleanly_when_all_trays_unmounted_single_and_multi_window() {
     );
     assert!(!coord.step_tray_residency_headless(main_id));
     assert_eq!(coord.visible_window_count(), 1);
-    assert!(!coord
-        .registry()
-        .get(main_id)
-        .expect("main restored")
-        .pacer
-        .is_suspended());
+    assert!(
+        !coord
+            .registry()
+            .get(main_id)
+            .expect("main restored")
+            .pacer
+            .is_suspended()
+    );
 
     // 再次隐藏后卸载最后一个托盘：协调器判定零窗无托盘，干净退出。
     assert!(!coord.dispatch_close_requested(main_id));
     assert_eq!(coord.visible_window_count(), 0);
-    assert!(coord
-        .registry_mut()
-        .get_mut(main_id)
-        .expect("main hidden")
-        .runtime
-        .context_mut()
-        .unmount_tray(main_tray_id));
+    assert!(
+        coord
+            .registry_mut()
+            .get_mut(main_id)
+            .expect("main hidden")
+            .runtime
+            .context_mut()
+            .unmount_tray(main_tray_id)
+    );
     assert!(!coord.has_live_tray());
     assert!(coord.step_tray_residency_headless(main_id));
 }
@@ -586,16 +594,20 @@ fn stalled_main_thread_triggers_lock_free_rescue_callback_without_main_loop() {
     let tray_id = runtime.state().tray_id.expect("tray mounted in init");
     let rescue_hits = Arc::new(AtomicUsize::new(0));
     let rescue_hits_clone = Arc::clone(&rescue_hits);
-    assert!(runtime
-        .context()
-        .tray_register_rescue_callback(tray_id, TrayMenuId(900), move || {
-            rescue_hits_clone.fetch_add(1, Ordering::SeqCst);
-        }));
+    assert!(
+        runtime
+            .context()
+            .tray_register_rescue_callback(tray_id, TrayMenuId(900), move || {
+                rescue_hits_clone.fetch_add(1, Ordering::SeqCst);
+            })
+    );
 
     // 模拟主线程心跳停滞：完全不调用 `drain_tray_events` 或 `frame`，验证急救回调可零阻塞直达。
-    assert!(runtime
-        .context()
-        .tray_set_heartbeat_stalled_override(tray_id, Some(true)));
+    assert!(
+        runtime
+            .context()
+            .tray_set_heartbeat_stalled_override(tray_id, Some(true))
+    );
     assert!(runtime.context().tray_is_heartbeat_stalled(tray_id));
 
     assert!(backend.simulate_menu_command(tray_id, TrayMenuId(900)));
@@ -640,11 +652,13 @@ fn custom_tray_menu_claim_keyboard_and_pointer_submenu_dispatch() {
         ),
         TrayMenuNode::action(99, "Quit"),
     ]);
-    assert!(runner
-        .runtime()
-        .context()
-        .tray_set_menu(tray_id, rich_menu)
-        .is_some());
+    assert!(
+        runner
+            .runtime()
+            .context()
+            .tray_set_menu(tray_id, rich_menu)
+            .is_some()
+    );
 
     // 1. 正常右键触发自定义菜单请求 -> 认领成功 -> 打开自绘菜单 -> 键盘导航进入子菜单并回车派发命令 12。
     let anchor = TrayMenuAnchor::new((1820, 1020))
@@ -715,9 +729,11 @@ fn custom_tray_menu_claim_keyboard_and_pointer_submenu_dispatch() {
         .expect("active desc")
         .item_rect(0)
         .center();
-    assert!(runner
-        .tray_menu_host_mut()
-        .handle_pointer_move(first_item_center));
+    assert!(
+        runner
+            .tray_menu_host_mut()
+            .handle_pointer_move(first_item_center)
+    );
     let clicked = runner.handle_tray_menu_click_headless(first_item_center);
     assert_eq!(clicked, Some(TrayMenuId(1)));
     assert!(!runner.tray_menu_host().is_open());
@@ -831,10 +847,12 @@ fn stalled_heartbeat_short_circuits_to_native_rescue_without_custom_request() {
         .tray_id
         .expect("tray mounted in init");
 
-    assert!(runner
-        .runtime()
-        .context()
-        .tray_set_heartbeat_stalled_override(tray_id, Some(true)));
+    assert!(
+        runner
+            .runtime()
+            .context()
+            .tray_set_heartbeat_stalled_override(tray_id, Some(true))
+    );
     assert_eq!(
         backend.simulate_context_menu(tray_id, TrayMenuAnchor::new((600, 600))),
         Some(TrayMenuDispatchKind::ImmediateNativeRescue)

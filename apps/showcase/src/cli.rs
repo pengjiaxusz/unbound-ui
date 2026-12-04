@@ -199,7 +199,7 @@ fn parse_parity_diff(args: &[String]) -> Result<ParityDiffOptions, String> {
             other => {
                 return Err(format!(
                     "unexpected argument `{other}` for parity-diff\n{USAGE}"
-                ))
+                ));
             }
         }
         index += 1;

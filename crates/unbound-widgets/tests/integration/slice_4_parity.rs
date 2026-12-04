@@ -5,17 +5,11 @@
 //! `TimePicker`、`PersonPicture`、`FontIcon`、`AppBarButton`、`AppBarToggleButton`、
 //! `Pivot`、`Image` 在正常态、禁用态、聚焦态与选中态下的几何尺寸、图元类型与颜色令牌衰减。
 
-use unbound_gpu::data::{PrimType, SubElement, CLIP_NONE};
+use unbound_gpu::data::{CLIP_NONE, PrimType, SubElement};
 use unbound_math::Rect;
 use unbound_text::{GlyphCache, TextEngine};
 use unbound_theme::Token;
 use unbound_widgets::slot_fixture::{
-    emit_canonical_app_bar_button_fixture, emit_canonical_app_bar_toggle_button_fixture,
-    emit_canonical_expander_fixture, emit_canonical_flyout_fixture,
-    emit_canonical_font_icon_fixture, emit_canonical_image_fixture,
-    emit_canonical_info_bar_fixture, emit_canonical_menu_flyout_fixture,
-    emit_canonical_person_picture_fixture, emit_canonical_pivot_fixture,
-    emit_canonical_split_view_fixture, emit_canonical_time_picker_fixture, FixtureState,
     CANONICAL_APP_BAR_BUTTON_HEIGHT, CANONICAL_APP_BAR_BUTTON_WIDTH,
     CANONICAL_APP_BAR_TOGGLE_BUTTON_HEIGHT, CANONICAL_APP_BAR_TOGGLE_BUTTON_WIDTH,
     CANONICAL_EXPANDER_HEADER_HEIGHT, CANONICAL_EXPANDER_WIDTH, CANONICAL_FLYOUT_HEIGHT,
@@ -24,10 +18,16 @@ use unbound_widgets::slot_fixture::{
     CANONICAL_PERSON_PICTURE_SIZE, CANONICAL_PIVOT_HEIGHT, CANONICAL_PIVOT_WIDTH,
     CANONICAL_SPLIT_VIEW_HEIGHT, CANONICAL_SPLIT_VIEW_PANE_WIDTH, CANONICAL_SPLIT_VIEW_WIDTH,
     CANONICAL_TIME_COLUMNS, CANONICAL_TIME_PICKER_HEIGHT, CANONICAL_TIME_PICKER_WIDTH,
+    FixtureState, emit_canonical_app_bar_button_fixture,
+    emit_canonical_app_bar_toggle_button_fixture, emit_canonical_expander_fixture,
+    emit_canonical_flyout_fixture, emit_canonical_font_icon_fixture, emit_canonical_image_fixture,
+    emit_canonical_info_bar_fixture, emit_canonical_menu_flyout_fixture,
+    emit_canonical_person_picture_fixture, emit_canonical_pivot_fixture,
+    emit_canonical_split_view_fixture, emit_canonical_time_picker_fixture,
 };
 use unbound_widgets::{
-    emit_calendar_view, CalendarDisplayMode, CalendarSelectionMode, CalendarState, ControlState,
-    DatePickerDesc, NaiveDate, TextCtx,
+    CalendarDisplayMode, CalendarSelectionMode, CalendarState, ControlState, DatePickerDesc,
+    NaiveDate, TextCtx, emit_calendar_view,
 };
 
 /// 构造供无头测试使用的测量上下文。
@@ -577,16 +577,20 @@ fn font_icon_falls_back_to_all_apps_when_symbol_font_disabled() {
                 .all(|p| p.prim_type() != PrimType::Glyph),
             "disabled symbol font must fall back to ShellIcon::AllApps vector geometry"
         );
-        assert!(normal
-            .output
-            .primitives
-            .iter()
-            .all(|p| Token::new(p.fill_token_or_uv as u16) == Token::TEXT_PRIMARY));
-        assert!(disabled
-            .output
-            .primitives
-            .iter()
-            .all(|p| Token::new(p.fill_token_or_uv as u16) == Token::TEXT_DISABLED));
+        assert!(
+            normal
+                .output
+                .primitives
+                .iter()
+                .all(|p| Token::new(p.fill_token_or_uv as u16) == Token::TEXT_PRIMARY)
+        );
+        assert!(
+            disabled
+                .output
+                .primitives
+                .iter()
+                .all(|p| Token::new(p.fill_token_or_uv as u16) == Token::TEXT_DISABLED)
+        );
     });
 }
 
@@ -942,21 +946,24 @@ fn parity_20261121_visual_diagnosis_batch_regressions() {
             text_ctx,
             100,
         );
-        assert!(img
-            .output
-            .primitives
-            .iter()
-            .any(|p| { p.fill_token_or_uv as u16 == 328 && p.radii()[0] == 0.0 }));
+        assert!(
+            img.output
+                .primitives
+                .iter()
+                .any(|p| { p.fill_token_or_uv as u16 == 328 && p.radii()[0] == 0.0 })
+        );
         let img_disabled = emit_canonical_image_fixture(
             Rect::new(16.0, 16.0, 64.0, 64.0),
             FixtureState::disabled(),
             text_ctx,
             100,
         );
-        assert!(img_disabled
-            .output
-            .primitives
-            .iter()
-            .any(|p| { p.fill_token_or_uv as u16 == 333 && (p.opacity() - 1.0).abs() < 1e-4 }));
+        assert!(
+            img_disabled
+                .output
+                .primitives
+                .iter()
+                .any(|p| { p.fill_token_or_uv as u16 == 333 && (p.opacity() - 1.0).abs() < 1e-4 })
+        );
     });
 }

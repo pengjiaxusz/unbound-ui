@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use unbound_platform::{show_native_crash_dialog, ClipboardProvider, SystemClipboard};
+use unbound_platform::{ClipboardProvider, SystemClipboard, show_native_crash_dialog};
 
 /// 纯内存崩溃面包屑环形缓冲区的最大条目数。
 pub const MAX_CRASH_BREADCRUMBS: usize = 32;
@@ -971,14 +971,16 @@ mod tests {
     #[test]
     fn reentrancy_guard_blocks_nested_entry_and_restores_on_drop() {
         let flag = AtomicBool::new(false);
-        assert!(flag
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok());
+        assert!(
+            flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        );
         {
             let _guard = ReentrancyReset(&flag);
-            assert!(flag
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err());
+            assert!(
+                flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+            );
         }
         assert!(!flag.load(Ordering::SeqCst));
     }

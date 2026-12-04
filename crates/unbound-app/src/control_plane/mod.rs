@@ -26,22 +26,22 @@ use crate::testing::{DesktopCompositeMetadata, VirtualDesktopHarness};
 use crate::{AppRuntime, Application};
 
 pub use bridge::{
-    encode_rgba_png, filter_nodes, settle_runtime, snapshot_tree, ControlBridge,
-    ControlBridgeHandle, ExtensionCallback, ScreenshotCallback,
+    ControlBridge, ControlBridgeHandle, ExtensionCallback, ScreenshotCallback, encode_rgba_png,
+    filter_nodes, settle_runtime, snapshot_tree,
 };
 pub use discovery::{
-    list_active_manifests, remove_manifest, resolve_instances_dir, select_manifest,
-    select_manifest_with_path, write_manifest, InstanceManifest,
+    InstanceManifest, list_active_manifests, remove_manifest, resolve_instances_dir,
+    select_manifest, select_manifest_with_path, write_manifest,
 };
 pub use protocol::{
-    decode_base64, encode_base64, ActionOutcome, ClockAdvanceOutcome, CommandInfo, ControlStatus,
-    DesktopScreenshotResult, DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec,
-    DndInterruptSpec, DndPayloadSpec, GestureOutcome, GestureRequest, NodeQuerySpec, NodeSnapshot,
-    ReproBundle, ReproStep, ScreenshotResult, ScreenshotScope, SemanticActionSpec, TreeSnapshot,
-    WaitConditionSpec, WindowSummary, WindowTarget, TEST_INJECTORS_DISABLED_CODE,
+    ActionOutcome, ClockAdvanceOutcome, CommandInfo, ControlStatus, DesktopScreenshotResult,
+    DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec,
+    GestureOutcome, GestureRequest, NodeQuerySpec, NodeSnapshot, ReproBundle, ReproStep,
+    ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
+    TreeSnapshot, WaitConditionSpec, WindowSummary, WindowTarget, decode_base64, encode_base64,
 };
 pub use server::DesktopScreenshotCallback;
-use server::{spawn_gateway_server, GatewayState, GatewayWindowEntry};
+use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server};
 
 /// 控制面启用策略。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

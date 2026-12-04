@@ -9,8 +9,8 @@ use unbound_headless::driver::TestApp;
 use unbound_input::CursorKind;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::text_input::{
-    emit_text_input, reduce_text_input, TextEditState, TextInputDesc, TextInputEvent,
-    TextInputVisual, TextInputWidget, ValidationState,
+    TextEditState, TextInputDesc, TextInputEvent, TextInputVisual, TextInputWidget,
+    ValidationState, emit_text_input, reduce_text_input,
 };
 use unbound_widgets::{ControlState, WidgetHarness};
 

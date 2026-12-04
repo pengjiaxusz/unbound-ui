@@ -456,11 +456,7 @@ pub(crate) fn resolve_deferred_maximized_bounds(
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const fn win32_nchittest_passthrough(click_through: bool) -> Option<isize> {
-    if click_through {
-        Some(-1)
-    } else {
-        None
-    }
+    if click_through { Some(-1) } else { None }
 }
 
 #[must_use]
@@ -510,46 +506,44 @@ mod win32 {
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::time::Duration;
 
-    use ::windows::core::{s, w, BOOL, PCWSTR};
     use ::windows::Win32::Foundation::{
         CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
     };
     use ::windows::Win32::Graphics::Gdi::{
-        ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
-        MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+        MonitorFromWindow, ScreenToClient,
     };
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use ::windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
-    use ::windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    use ::windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     use ::windows::Win32::UI::Controls::WM_MOUSELEAVE;
     use ::windows::Win32::UI::HiDpi::{
-        GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
     };
     use ::windows::Win32::UI::Input::Ime::{
-        ImmGetCompositionStringW, ImmGetContext, ImmGetDescriptionW, ImmReleaseContext,
-        GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC, IMECHARPOSITION, IME_COMPOSITION_STRING,
-        IMR_QUERYCHARPOSITION,
+        GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC, IME_COMPOSITION_STRING, IMECHARPOSITION,
+        IMR_QUERYCHARPOSITION, ImmGetCompositionStringW, ImmGetContext, ImmGetDescriptionW,
+        ImmReleaseContext,
     };
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetCapture, GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, MapVirtualKeyW,
-        ReleaseCapture, SetCapture, ToUnicode, TrackMouseEvent, MAPVK_VSC_TO_VK, TME_LEAVE,
-        TME_NONCLIENT, TRACKMOUSEEVENT, VK_APPS, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE,
-        VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU,
-        VK_NEXT, VK_PRIOR, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
-        VK_UP,
+        GetCapture, GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, MAPVK_VSC_TO_VK,
+        MapVirtualKeyW, ReleaseCapture, SetCapture, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+        ToUnicode, TrackMouseEvent, VK_APPS, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN,
+        VK_END, VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT,
+        VK_PRIOR, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
     };
     use ::windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-        GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed, LoadCursorW,
-        MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, RegisterClassExW,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_HREDRAW,
-        CS_OWNDC, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+        CREATESTRUCTW, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
+        DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect,
+        GetCursorPos, GetWindowLongPtrW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
         HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-        HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MINMAXINFO, MSG,
-        MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SIZE_MAXIMIZED,
-        SIZE_MINIMIZED, SIZE_RESTORED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE,
-        SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_STYLE,
+        HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsIconic, IsZoomed, LoadCursorW, MA_NOACTIVATE,
+        MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, NCCALCSIZE_PARAMS,
+        PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassExW, SIZE_MAXIMIZED,
+        SIZE_MINIMIZED, SIZE_RESTORED, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+        SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
         WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
         WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST,
         WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
@@ -560,13 +554,14 @@ mod win32 {
         WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
         WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST,
     };
+    use ::windows::core::{BOOL, PCWSTR, s, w};
 
     use crate::pacing::PresentWaitPolicy;
     use crate::resize::Extent;
     use crate::win32_window::{CursorIcon, WM_APP_WAKE};
     use crate::window::{
-        apply, resolve_window_placement, ButtonState, ImeEvent, Modifiers, MouseButton,
-        PlatformEvent, PlatformKey, WindowPosition,
+        ButtonState, ImeEvent, Modifiers, MouseButton, PlatformEvent, PlatformKey, WindowPosition,
+        apply, resolve_window_placement,
     };
 
     const INFINITE_TIMEOUT: u32 = u32::MAX;
@@ -2936,7 +2931,7 @@ mod win32 {
 
         #[test]
         fn high_res_waitable_timer_arms_or_falls_back_cleanly() {
-            use super::{wait_for_events_or_deadline, HighResWaitableTimer};
+            use super::{HighResWaitableTimer, wait_for_events_or_deadline};
             use std::time::Duration;
 
             // 在支持的 Windows 10 1803+ 系统上应可创建并成功装填，零时长拒绝装填以触发回退；

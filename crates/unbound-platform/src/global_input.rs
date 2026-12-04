@@ -361,8 +361,8 @@ mod win32_hook {
 
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, LLMHF_INJECTED,
-        MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_MOUSEMOVE,
+        CallNextHookEx, HHOOK, LLMHF_INJECTED, MSLLHOOKSTRUCT, SetWindowsHookExW,
+        UnhookWindowsHookEx, WH_MOUSE_LL, WM_MOUSEMOVE,
     };
 
     use super::{PointerDelta, PointerWrapFilter, RawPointerSample};
@@ -1240,9 +1240,11 @@ mod tests {
         );
         assert_eq!(result.len(), 2);
         assert_eq!(released, result);
-        assert!(released
-            .iter()
-            .all(|(_, reason)| *reason == KeyReleaseReason::WindowFocusLost));
+        assert!(
+            released
+                .iter()
+                .all(|(_, reason)| *reason == KeyReleaseReason::WindowFocusLost)
+        );
         assert!(!watchdog.is_watching());
     }
 

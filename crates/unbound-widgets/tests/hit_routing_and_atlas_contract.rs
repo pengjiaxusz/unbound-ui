@@ -12,17 +12,16 @@ use unbound_gpu::data::PrimType;
 use unbound_math::Rect;
 use unbound_text::{GlyphCache, TextEngine};
 use unbound_widgets::address_bar::{
-    compute_layout as compute_address_bar_layout, emit_address_bar, AddressBarDesc, AddressBarState,
+    AddressBarDesc, AddressBarState, compute_layout as compute_address_bar_layout, emit_address_bar,
 };
 use unbound_widgets::command_bar_flyout::CommandBarFlyoutDesc;
-use unbound_widgets::menubar::{MenuBarDesc, MenuBarItem, MENUBAR_HEIGHT};
+use unbound_widgets::menubar::{MENUBAR_HEIGHT, MenuBarDesc, MenuBarItem};
 use unbound_widgets::navigation_view::{
-    emit_navigation_view, navigation_view_row_node, NavigationViewDesc, NavigationViewItem,
-    NavigationViewMenuItem, NavigationViewPaneDisplayMode, NavigationViewRowKind,
-    NavigationViewState,
+    NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem, NavigationViewPaneDisplayMode,
+    NavigationViewRowKind, NavigationViewState, emit_navigation_view, navigation_view_row_node,
 };
-use unbound_widgets::pivot::{PivotDesc, PIVOT_HEIGHT};
-use unbound_widgets::shortcut_bar::{emit_shortcut_bar, ShortcutBarDesc, ShortcutEntry};
+use unbound_widgets::pivot::{PIVOT_HEIGHT, PivotDesc};
+use unbound_widgets::shortcut_bar::{ShortcutBarDesc, ShortcutEntry, emit_shortcut_bar};
 use unbound_widgets::{ControlState, ShellIcon, TextCtx, UiWidget, WidgetInputEvent};
 
 /// 剥离 Rust 单行注释与块注释，返回当前行剩余的代码片段（用于静态门禁扫描）。

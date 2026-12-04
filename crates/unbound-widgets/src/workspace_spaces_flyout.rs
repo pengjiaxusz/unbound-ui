@@ -17,14 +17,14 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_workspace::{TabGroupColor, WorkspaceSpaceIcon, WorkspaceSpaceId};
 
-use crate::color_swatch::{emit_color_swatch, ColorSwatchDesc};
+use crate::color_swatch::{ColorSwatchDesc, emit_color_swatch};
 use crate::inline_editable_text::{
-    emit_inline_editable_text, EditTrigger, InlineEditableTextDesc, InlineEditableTextState,
+    EditTrigger, InlineEditableTextDesc, InlineEditableTextState, emit_inline_editable_text,
 };
-use crate::overlay::{place_anchored_popup_detailed, BackdropRequest, Placement};
+use crate::overlay::{BackdropRequest, Placement, place_anchored_popup_detailed};
 use crate::primitive::{glyphs, outlined, surface};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
-use crate::shell::{emit_shell_icon_primitives, ShellIcon};
+use crate::shell::{ShellIcon, emit_shell_icon_primitives};
 use crate::{
     AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
 };

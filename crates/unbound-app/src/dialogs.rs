@@ -20,8 +20,8 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::TextStyle;
 use unbound_theme::Token;
 use unbound_widgets::alert_dialog::{
-    alert_cancel_node, alert_confirm_node, DIALOG_BORDER_WIDTH, DIALOG_ICON, DIALOG_PADDING,
-    DIALOG_RADIUS, DIALOG_SHADOW,
+    DIALOG_BORDER_WIDTH, DIALOG_ICON, DIALOG_PADDING, DIALOG_RADIUS, DIALOG_SHADOW,
+    alert_cancel_node, alert_confirm_node,
 };
 use unbound_widgets::button::{ButtonDesc, ButtonTokens, ButtonVariant};
 use unbound_widgets::checkbox::{CheckState, CheckboxDesc};
@@ -37,7 +37,7 @@ use unbound_world::NodeId;
 pub use unbound_widgets::alert_dialog::{AlertDialogDesc, AlertFocus, ConfirmTone};
 pub use unbound_widgets::modal::{ModalDesc, ModalSizePreset};
 
-use crate::{mix_key, ViewBuilder};
+use crate::{ViewBuilder, mix_key};
 
 /// 标准确认弹窗默认目标宽度（逻辑像素）。
 pub const DEFAULT_ALERT_DIALOG_WIDTH: f32 = 440.0;

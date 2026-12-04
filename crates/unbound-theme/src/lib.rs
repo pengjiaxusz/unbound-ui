@@ -20,12 +20,12 @@ pub mod win11;
 pub mod zoom;
 
 pub use presets::{
-    snap_ui_scale, step_ui_scale, AccentBrand, ProductPreset, CANONICAL_SCALE_STEPS,
+    AccentBrand, CANONICAL_SCALE_STEPS, ProductPreset, snap_ui_scale, step_ui_scale,
 };
 pub use snapping::{edge_screen, edge_screen_snapped, jitter, snap_error, snap_screen};
 pub use transition::{
-    ease_out_cubic_bezier, interpolate_color_oklab, ThemeTransition, ThemeTransitionConfig,
-    DEFAULT_THEME_TRANSITION_DURATION_SECS,
+    DEFAULT_THEME_TRANSITION_DURATION_SECS, ThemeTransition, ThemeTransitionConfig,
+    ease_out_cubic_bezier, interpolate_color_oklab,
 };
 pub use zoom::ZoomLayers;
 
@@ -1971,24 +1971,23 @@ mod tests {
                 .expect("light transient acrylic must resolve");
         assert!(light.tint_color[0] > 0.9);
 
-        assert!(AcrylicRecipe::resolve(
-            ThemeKind::HighContrast,
-            AcrylicPreset::Transient,
-            dark_tint,
-            true
-        )
-        .is_none());
+        assert!(
+            AcrylicRecipe::resolve(
+                ThemeKind::HighContrast,
+                AcrylicPreset::Transient,
+                dark_tint,
+                true
+            )
+            .is_none()
+        );
         assert!(
             AcrylicRecipe::resolve(ThemeKind::Dark, AcrylicPreset::Solid, dark_tint, true)
                 .is_none()
         );
-        assert!(AcrylicRecipe::resolve(
-            ThemeKind::Dark,
-            AcrylicPreset::Transient,
-            dark_tint,
-            false
-        )
-        .is_none());
+        assert!(
+            AcrylicRecipe::resolve(ThemeKind::Dark, AcrylicPreset::Transient, dark_tint, false)
+                .is_none()
+        );
     }
 
     #[test]

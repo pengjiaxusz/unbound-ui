@@ -464,11 +464,7 @@ const fn role_rank(role: AvoidanceRole) -> u8 {
 }
 
 fn sanitize_non_negative(v: f32) -> f32 {
-    if v.is_finite() {
-        v.max(0.0)
-    } else {
-        0.0
-    }
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
 fn sanitize_safe_area(rect: Rect) -> Rect {
@@ -509,11 +505,7 @@ fn fits_inside_safe_area(rect: Rect, safe: Rect) -> bool {
 
 fn overlap_area(a: Rect, b: Rect) -> f32 {
     let inter = a.intersect(&b);
-    if inter.is_empty() {
-        0.0
-    } else {
-        inter.area()
-    }
+    if inter.is_empty() { 0.0 } else { inter.area() }
 }
 
 fn conflicts_with_gap(a: Rect, b: Rect, gap: f32) -> bool {
@@ -668,8 +660,8 @@ fn solve_movable_item(
 #[cfg(test)]
 mod tests {
     use super::{
-        fits_inside_safe_area, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
-        AvoidanceOffsetAnimator, LayeredAvoidanceSolver,
+        AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig, AvoidanceOffsetAnimator,
+        LayeredAvoidanceSolver, fits_inside_safe_area,
     };
     use unbound_math::{Rect, Vec2};
 
@@ -1157,20 +1149,12 @@ pub const fn build_draggable_avoidance_item(
 
 #[inline]
 fn fp_sanitize_finite(v: f32) -> f32 {
-    if v.is_finite() {
-        v
-    } else {
-        0.0
-    }
+    if v.is_finite() { v } else { 0.0 }
 }
 
 #[inline]
 fn fp_sanitize_non_negative(v: f32) -> f32 {
-    if v.is_finite() {
-        v.max(0.0)
-    } else {
-        0.0
-    }
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
 #[cfg(test)]

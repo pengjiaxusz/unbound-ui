@@ -3,15 +3,15 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::theme_driver::{make_theme_snapshot_key, ThemeTransitionDriver};
+use crate::theme_driver::{ThemeTransitionDriver, make_theme_snapshot_key};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_asset::{
-    decode_bc7_to_rgba8_fallback, AssetId, AtlasPageId, CompressedTexturePayload,
-    BC7_ATLAS_PAGE_SIZE,
+    AssetId, AtlasPageId, BC7_ATLAS_PAGE_SIZE, CompressedTexturePayload,
+    decode_bc7_to_rgba8_fallback,
 };
 use unbound_gpu::atlas::AtlasSet;
 use unbound_gpu::data::PassLayer;
-use unbound_gpu::debug::{is_device_lost, recover_with, RecoveryPolicy};
+use unbound_gpu::debug::{RecoveryPolicy, is_device_lost, recover_with};
 use unbound_gpu::device::{Gpu, GpuConfig};
 use unbound_gpu::surface::{AcquireOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
@@ -25,12 +25,12 @@ use unbound_platform::window::{
     PlatformState, ScreenRect, SurfaceAlpha, WindowConfig, WindowPosition,
 };
 use unbound_platform::{
-    begin_outbound_file_drag, FloatingLiveSync, NativeWindow, OutboundFileDragOutcome,
-    PopupHostRegistry, PopupWindowConfig, WindowId, WindowLaunchToken,
+    FloatingLiveSync, NativeWindow, OutboundFileDragOutcome, PopupHostRegistry, PopupWindowConfig,
+    WindowId, WindowLaunchToken, begin_outbound_file_drag,
 };
 use unbound_theme::ThemeSet;
-use unbound_widgets::context_menu::ContextMenuState;
 use unbound_widgets::ContextKey;
+use unbound_widgets::context_menu::ContextMenuState;
 
 use crate::appearance::{AppearanceCaps, AppearanceDiff, WindowAppearance};
 use crate::control_plane::{
@@ -653,9 +653,13 @@ impl<A: Application> WindowedRunner<A> {
     #[must_use]
     pub fn with_control_extension(
         mut self,
-        handler: impl FnMut(&mut AppRuntime<A>, &str, serde_json::Value) -> Result<serde_json::Value, String>
-            + Send
-            + 'static,
+        handler: impl FnMut(
+            &mut AppRuntime<A>,
+            &str,
+            serde_json::Value,
+        ) -> Result<serde_json::Value, String>
+        + Send
+        + 'static,
     ) -> Self {
         self.control_extension = Some(Box::new(handler));
         self

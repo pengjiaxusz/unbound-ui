@@ -5,20 +5,19 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use unbound_app::control_plane::{
-    decode_base64, resolve_instances_dir, run_headless_control_host,
-    run_headless_multi_window_control_host, select_manifest, ControlPlaneConfig,
-    ControlPlaneGateway, ControlPlanePolicy, DesktopScreenshotResult, InstanceManifest,
-    ScreenshotCallback, WindowSummary,
+    ControlPlaneConfig, ControlPlaneGateway, ControlPlanePolicy, DesktopScreenshotResult,
+    InstanceManifest, ScreenshotCallback, WindowSummary, decode_base64, resolve_instances_dir,
+    run_headless_control_host, run_headless_multi_window_control_host, select_manifest,
 };
 use unbound_app::ctl::run_ctl_args;
 use unbound_app::testing::{
-    shared_offscreen_gpu, DesktopCompositeMetadata, OffscreenInitError, OffscreenTestHarness,
+    DesktopCompositeMetadata, OffscreenInitError, OffscreenTestHarness, shared_offscreen_gpu,
 };
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
@@ -608,14 +607,16 @@ fn headless_offscreen_multi_window_virtual_desktop_composite_screenshot() {
     assert_eq!(meta.origin_x, 0);
     assert_eq!(meta.origin_y, 0);
     assert_eq!(meta.windows.len(), 3);
-    assert!(meta
-        .windows
-        .iter()
-        .any(|w| w.purpose == "main" && w.role == "standard" && w.visible));
-    assert!(meta
-        .windows
-        .iter()
-        .any(|w| w.purpose == "secondary" && w.role == "standard" && w.visible));
+    assert!(
+        meta.windows
+            .iter()
+            .any(|w| w.purpose == "main" && w.role == "standard" && w.visible)
+    );
+    assert!(
+        meta.windows
+            .iter()
+            .any(|w| w.purpose == "secondary" && w.role == "standard" && w.visible)
+    );
     let ghost = meta
         .windows
         .iter()

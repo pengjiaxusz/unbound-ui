@@ -16,13 +16,13 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::drag_bridge::{
-    classify_external_drag_feedback, ExternalDragFeedback, PlatformDragPayload, PlatformDragProbe,
-    ProcessElevationLevel, ProcessIntegrityLevel,
+    ExternalDragFeedback, PlatformDragPayload, PlatformDragProbe, ProcessElevationLevel,
+    ProcessIntegrityLevel, classify_external_drag_feedback,
 };
 use crate::overlay_host::FileDragEffect;
 use crate::window::{Modifiers, ScreenRect};
 use crate::z_order::{
-    resolve_topmost_window_at_point, TopLevelWindowEntry, ZOrderHitTarget, ZOrderProbeFilter,
+    TopLevelWindowEntry, ZOrderHitTarget, ZOrderProbeFilter, resolve_topmost_window_at_point,
 };
 
 /// 未显式指定第三方遮挡窗口句柄时的默认虚拟外部窗口句柄。
@@ -626,9 +626,9 @@ mod tests {
 
     use super::*;
     use crate::drag_bridge::{
-        select_inbound_drop_strategy, ElevatedDropHoverPoller, ElevatedHoverPollGate,
-        ElevatedHoverTransition, ExternalDropRejectReason, InProcessDragRoute,
-        InProcessFileDragSession, InboundDropStrategy, NativePlatformDragProbe,
+        ElevatedDropHoverPoller, ElevatedHoverPollGate, ElevatedHoverTransition,
+        ExternalDropRejectReason, InProcessDragRoute, InProcessFileDragSession,
+        InboundDropStrategy, NativePlatformDragProbe, select_inbound_drop_strategy,
     };
 
     #[test]

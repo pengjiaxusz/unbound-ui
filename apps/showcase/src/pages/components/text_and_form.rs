@@ -6,66 +6,66 @@ use unbound_text::selection::merge_line_rects;
 use unbound_text::{TextSpan, TextStyle};
 use unbound_theme::Token;
 use unbound_widgets::autocomplete::{
-    emit_autocomplete_with_suggestions, AutoCompleteDesc, AutoCompleteState,
+    AutoCompleteDesc, AutoCompleteState, emit_autocomplete_with_suggestions,
 };
-use unbound_widgets::cascader::{emit_cascader, CascaderDesc, CascaderOption};
+use unbound_widgets::cascader::{CascaderDesc, CascaderOption, emit_cascader};
 use unbound_widgets::descriptions::{
-    emit_descriptions_with_glyphs, DescriptionsDesc, DescriptionsState, DESCRIPTION_ROW_HEIGHT,
+    DESCRIPTION_ROW_HEIGHT, DescriptionsDesc, DescriptionsState, emit_descriptions_with_glyphs,
 };
 use unbound_widgets::expression_number_box::{
-    emit_expression_number_box_with_shaper, ExpressionNumberBoxDesc,
+    ExpressionNumberBoxDesc, emit_expression_number_box_with_shaper,
 };
-use unbound_widgets::file_drop::{emit_file_drop, FileDropDesc, FileDropState};
+use unbound_widgets::file_drop::{FileDropDesc, FileDropState, emit_file_drop};
 use unbound_widgets::form::{
-    emit_form_label, emit_form_message, emit_form_root, layout_form, FormDesc, FormField,
-    FormFieldDesc, FormLayout,
+    FormDesc, FormField, FormFieldDesc, FormLayout, emit_form_label, emit_form_message,
+    emit_form_root, layout_form,
 };
 use unbound_widgets::headered_text_block::{
-    emit_headered_text_block_with_shaper, HeaderedTextBlockDesc,
+    HeaderedTextBlockDesc, emit_headered_text_block_with_shaper,
 };
-use unbound_widgets::hotkey_input::{emit_hotkey_input_with_text_ctx, HotkeyInputDesc};
+use unbound_widgets::hotkey_input::{HotkeyInputDesc, emit_hotkey_input_with_text_ctx};
 use unbound_widgets::markdown_text_block::{
-    emit_markdown_text_block, MarkdownBlock, MarkdownTextBlockDesc, MarkdownTextBlockState,
+    MarkdownBlock, MarkdownTextBlockDesc, MarkdownTextBlockState, emit_markdown_text_block,
 };
 use unbound_widgets::number_input::{
-    emit_number_input, evaluate_expression, NumberInputDesc, NumberInputState,
+    NumberInputDesc, NumberInputState, emit_number_input, evaluate_expression,
 };
-use unbound_widgets::password_box::{emit_password_box, PasswordBoxDesc, PasswordBoxState};
-use unbound_widgets::pin_input::{emit_pin_input, PinInputDesc};
+use unbound_widgets::password_box::{PasswordBoxDesc, PasswordBoxState, emit_password_box};
+use unbound_widgets::pin_input::{PinInputDesc, emit_pin_input};
 use unbound_widgets::primitive::{glyphs as push_glyphs, outlined, surface};
 use unbound_widgets::property_grid::{
-    emit_property_grid, PropertyDesc, PropertyGridDesc, PropertyGridState, PropertySection,
-    PropertyValue,
+    PropertyDesc, PropertyGridDesc, PropertyGridState, PropertySection, PropertyValue,
+    emit_property_grid,
 };
 use unbound_widgets::query_builder::{
-    emit_query_builder, QueryBuilderDesc, QueryCombinator, QueryRule,
+    QueryBuilderDesc, QueryCombinator, QueryRule, emit_query_builder,
 };
-use unbound_widgets::rich_edit_box::{emit_rich_edit_box, RichEditBoxDesc};
+use unbound_widgets::rich_edit_box::{RichEditBoxDesc, emit_rich_edit_box};
 use unbound_widgets::rich_suggest_box::{
-    emit_rich_suggest_box_with_shaper, extract_prefix_trigger, RichSuggestBoxDesc,
+    RichSuggestBoxDesc, emit_rich_suggest_box_with_shaper, extract_prefix_trigger,
 };
-use unbound_widgets::rich_text::{emit_rich_text, parse_markdown, BlockKind, RichTextDesc};
+use unbound_widgets::rich_text::{BlockKind, RichTextDesc, emit_rich_text, parse_markdown};
 use unbound_widgets::rich_text_block_overflow::{
-    emit_rich_text_block_overflow_with_shaper, RichTextBlockOverflowDesc,
+    RichTextBlockOverflowDesc, emit_rich_text_block_overflow_with_shaper,
 };
 use unbound_widgets::rich_text_line::{
-    emit_rich_text_line, ColoredGlyphQuad, RichTextLineDesc, SpanDecoration,
+    ColoredGlyphQuad, RichTextLineDesc, SpanDecoration, emit_rich_text_line,
 };
 use unbound_widgets::schema_form::{
-    emit_schema_form, SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc, SchemaFormState,
-    SchemaValue,
+    SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc, SchemaFormState, SchemaValue,
+    emit_schema_form,
 };
 use unbound_widgets::tag_input::{
-    emit_tag_input, layout_tags, TagInputDesc, TAG_GAP, TAG_HEIGHT, TAG_INSET,
+    TAG_GAP, TAG_HEIGHT, TAG_INSET, TagInputDesc, emit_tag_input, layout_tags,
 };
 use unbound_widgets::text_area::{
-    emit_text_area, logical_lines, TextAreaDesc, TextAreaState, TextAreaVisual,
+    TextAreaDesc, TextAreaState, TextAreaVisual, emit_text_area, logical_lines,
 };
-use unbound_widgets::text_block::{emit_text_block_with_shaper, TextBlockDesc};
+use unbound_widgets::text_block::{TextBlockDesc, emit_text_block_with_shaper};
 use unbound_widgets::text_input::{
-    emit_text_input, TextEditState, TextInputDesc, TextInputVisual, ValidationState,
+    TextEditState, TextInputDesc, TextInputVisual, ValidationState, emit_text_input,
 };
-use unbound_widgets::transfer::{emit_transfer, TransferDesc};
+use unbound_widgets::transfer::{TransferDesc, emit_transfer};
 use unbound_widgets::{PointerPhase, WidgetCatalogId, WidgetOutput};
 
 use crate::canvas::{AlignX, AlignY};
@@ -1669,14 +1669,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             }
             let desc = PropertyGridDesc::new(
                 stage,
-                vec![PropertySection::new("Transform")
-                    .with_row(PropertyDesc::new(
-                        "Position X",
-                        PropertyValue::Number(120.0),
-                    ))
-                    .with_row(PropertyDesc::new("Position Y", PropertyValue::Number(64.0)))
-                    .with_row(PropertyDesc::new("Scale", PropertyValue::Number(1.25)))
-                    .with_row(PropertyDesc::new("Visible", PropertyValue::Bool(true)))],
+                vec![
+                    PropertySection::new("Transform")
+                        .with_row(PropertyDesc::new(
+                            "Position X",
+                            PropertyValue::Number(120.0),
+                        ))
+                        .with_row(PropertyDesc::new("Position Y", PropertyValue::Number(64.0)))
+                        .with_row(PropertyDesc::new("Scale", PropertyValue::Number(1.25)))
+                        .with_row(PropertyDesc::new("Visible", PropertyValue::Bool(true))),
+                ],
             );
             let mut pg_state = PropertyGridState::new();
             if collapsed {

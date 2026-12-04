@@ -6,18 +6,18 @@ use unbound_input::{KeyChord, KeyName};
 use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphCache, TextEngine};
 use unbound_widgets::scroll::{
-    scrollbar_thumb_node, scrollbar_track_node, ScrollBarVisibility, ScrollbarAxis,
     SCROLLBAR_EDGE_INSET, SCROLLBAR_HOLD, SCROLLBAR_IDLE_OPACITY, SCROLLBAR_THUMB_IDLE_WIDTH,
-    SCROLLBAR_THUMB_WIDTH, SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_WIDTH,
+    SCROLLBAR_THUMB_WIDTH, SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_WIDTH, ScrollBarVisibility,
+    ScrollbarAxis, scrollbar_thumb_node, scrollbar_track_node,
 };
 use unbound_widgets::{
-    emit_navigation_view, ControlState, NavigationViewBackButtonVisible, NavigationViewDesc,
-    NavigationViewDisplayMode, NavigationViewEvent, NavigationViewItem, NavigationViewMenuItem,
-    NavigationViewPaneDisplayMode, NavigationViewState, PointerPhase, ShellIcon, TextCtx, UiWidget,
-    WidgetInputEvent, NAVIGATION_VIEW_BACK_BUTTON_ID, NAVIGATION_VIEW_COMPACT_PANE_LENGTH,
+    ControlState, NAVIGATION_VIEW_BACK_BUTTON_ID, NAVIGATION_VIEW_COMPACT_PANE_LENGTH,
     NAVIGATION_VIEW_OPEN_PANE_LENGTH, NAVIGATION_VIEW_OVERFLOW_BUTTON_ID,
     NAVIGATION_VIEW_PANE_PADDING, NAVIGATION_VIEW_PANE_TOGGLE_ID, NAVIGATION_VIEW_SEARCH_BUTTON_ID,
-    NAVIGATION_VIEW_SETTINGS_ID,
+    NAVIGATION_VIEW_SETTINGS_ID, NavigationViewBackButtonVisible, NavigationViewDesc,
+    NavigationViewDisplayMode, NavigationViewEvent, NavigationViewItem, NavigationViewMenuItem,
+    NavigationViewPaneDisplayMode, NavigationViewState, PointerPhase, ShellIcon, TextCtx, UiWidget,
+    WidgetInputEvent, emit_navigation_view,
 };
 
 fn sample_desc(rect: Rect, mode: NavigationViewPaneDisplayMode) -> NavigationViewDesc {
@@ -115,20 +115,24 @@ fn auto_mode_switches_breakpoints_and_emits_display_mode_changed() {
     state.sync_viewport(&desc, 800.0);
     assert_eq!(state.display_mode, NavigationViewDisplayMode::Compact);
     assert!(!state.is_pane_open);
-    assert!(state
-        .drain_events()
-        .contains(&NavigationViewEvent::DisplayModeChanged {
-            display_mode: NavigationViewDisplayMode::Compact,
-        }));
+    assert!(
+        state
+            .drain_events()
+            .contains(&NavigationViewEvent::DisplayModeChanged {
+                display_mode: NavigationViewDisplayMode::Compact,
+            })
+    );
 
     state.sync_viewport(&desc, 500.0);
     assert_eq!(state.display_mode, NavigationViewDisplayMode::Minimal);
     assert!(!state.is_pane_open);
-    assert!(state
-        .drain_events()
-        .contains(&NavigationViewEvent::DisplayModeChanged {
-            display_mode: NavigationViewDisplayMode::Minimal,
-        }));
+    assert!(
+        state
+            .drain_events()
+            .contains(&NavigationViewEvent::DisplayModeChanged {
+                display_mode: NavigationViewDisplayMode::Minimal,
+            })
+    );
 }
 
 #[test]
@@ -174,9 +178,11 @@ fn compact_and_minimal_overlays_emit_backdrop_and_light_dismiss() {
     let dismissed = state.handle_pointer_down(&desc, &open.layout, Vec2::new(600.0, 300.0));
     assert!(dismissed);
     assert!(!state.is_pane_open);
-    assert!(state
-        .drain_events()
-        .contains(&NavigationViewEvent::PaneClosing));
+    assert!(
+        state
+            .drain_events()
+            .contains(&NavigationViewEvent::PaneClosing)
+    );
 
     // 再次打开后按返回键：只关闭浮层，不发 BackRequested。
     state.set_pane_open(true, &desc);
@@ -189,9 +195,11 @@ fn compact_and_minimal_overlays_emit_backdrop_and_light_dismiss() {
 
     // 浮层已关闭时再按返回键：发出 BackRequested。
     assert!(state.request_back(&desc));
-    assert!(state
-        .drain_events()
-        .contains(&NavigationViewEvent::BackRequested));
+    assert!(
+        state
+            .drain_events()
+            .contains(&NavigationViewEvent::BackRequested)
+    );
 }
 
 #[test]
@@ -239,9 +247,11 @@ fn hierarchical_ancestor_selection_fallback_and_compact_flyout() {
     assert!(state.invoke_item(&desc, 2));
     assert!(state.is_item_expanded(2));
     assert_eq!(state.selected_item_id, Some(1));
-    assert!(state
-        .drain_events()
-        .contains(&NavigationViewEvent::Expanding { item_id: 2 }));
+    assert!(
+        state
+            .drain_events()
+            .contains(&NavigationViewEvent::Expanding { item_id: 2 })
+    );
 
     // 选中子项 22，再折叠父项 2：有效指示条回退到父项 2。
     assert!(state.invoke_item(&desc, 22));
@@ -325,16 +335,20 @@ fn independent_scroll_search_expand_title_bar_sync_and_keyboard() {
     };
     let emitted = emit_navigation_view(99, &left_desc, ControlState::default(), &kstate, &mut ctx);
     assert_eq!(emitted.output.a11y.as_ref().unwrap().role, Role::Navigation);
-    assert!(emitted
-        .output
-        .sub_a11y
-        .iter()
-        .any(|(_, n)| n.role == Role::TreeItem && n.label == "Collections"));
-    assert!(emitted
-        .output
-        .sub_a11y
-        .iter()
-        .any(|(_, n)| n.role == Role::Tab && n.label == "Settings"));
+    assert!(
+        emitted
+            .output
+            .sub_a11y
+            .iter()
+            .any(|(_, n)| n.role == Role::TreeItem && n.label == "Collections")
+    );
+    assert!(
+        emitted
+            .output
+            .sub_a11y
+            .iter()
+            .any(|(_, n)| n.role == Role::Tab && n.label == "Settings")
+    );
     const { assert!(NAVIGATION_VIEW_SETTINGS_ID != NAVIGATION_VIEW_BACK_BUTTON_ID) };
     const { assert!(NAVIGATION_VIEW_PANE_TOGGLE_ID != NAVIGATION_VIEW_SETTINGS_ID) };
 }
@@ -715,11 +729,13 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
         &state,
         &mut ctx,
     );
-    assert!(!hidden_out
-        .output
-        .sub_hits
-        .iter()
-        .any(|h| h.node == thumb_node || h.node == track_node));
+    assert!(
+        !hidden_out
+            .output
+            .sub_hits
+            .iter()
+            .any(|h| h.node == thumb_node || h.node == track_node)
+    );
 
     // 7. Top 模式即便条目溢出也不发射任何滚动条（继续走溢出按钮）。
     let top_overflow = overflow_desc.pane_display_mode(NavigationViewPaneDisplayMode::Top);
@@ -733,11 +749,13 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
         &mut ctx,
     );
     assert!(top_out.layout.overflow_button_rect.is_some());
-    assert!(!top_out
-        .output
-        .sub_hits
-        .iter()
-        .any(|h| h.node == thumb_node || h.node == track_node));
+    assert!(
+        !top_out
+            .output
+            .sub_hits
+            .iter()
+            .any(|h| h.node == thumb_node || h.node == track_node)
+    );
 }
 
 #[test]
@@ -879,11 +897,13 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
     assert!(!state.scrollbar_hovered);
     let compact_left =
         emit_navigation_view(owner_node, &desc, ControlState::default(), &state, &mut ctx);
-    assert!(!compact_left
-        .output
-        .sub_hits
-        .iter()
-        .any(|h| h.node == thumb_node || h.node == track_node));
+    assert!(
+        !compact_left
+            .output
+            .sub_hits
+            .iter()
+            .any(|h| h.node == thumb_node || h.node == track_node)
+    );
 
     // 4. 紧凑折叠态未悬停但近期发生滚轮滚动：按需显现滚动条；保持时长到期后自动重新隐藏。
     state.scroll_max = (compact_left.layout.menu_content_height

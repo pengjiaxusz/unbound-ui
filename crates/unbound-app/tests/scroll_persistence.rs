@@ -226,9 +226,9 @@ fn timeout_and_content_ready_safely_clamp_and_consume_ticket() {
 fn combined_workspace_and_ui_state_snapshot_roundtrip() {
     use std::collections::BTreeMap;
     use unbound_workspace::{
-        restore_session_tolerant, ClosedTabHistory, ContentId, LayoutNode, NodeId,
-        PrimaryClosePolicy, SlotId, TabGroupNode, TabSlot, WindowGeometrySnapshot, WindowId,
-        WindowSessionSnapshot, WorkAreaRect, WorkspacePolicy, WorkspaceSessionSnapshot,
+        ClosedTabHistory, ContentId, LayoutNode, NodeId, PrimaryClosePolicy, SlotId, TabGroupNode,
+        TabSlot, WindowGeometrySnapshot, WindowId, WindowSessionSnapshot, WorkAreaRect,
+        WorkspacePolicy, WorkspaceSessionSnapshot, restore_session_tolerant,
     };
 
     let mut ui_snapshot = PersistedUiStateSnapshot::default();

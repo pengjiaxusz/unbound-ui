@@ -94,7 +94,7 @@ pub fn read_rgba_png(path: &Path) -> Result<Image, String> {
             return Err(format!(
                 "{}: unsupported color type {other:?}",
                 path.display()
-            ))
+            ));
         }
     };
     Ok(Image {

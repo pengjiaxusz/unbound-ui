@@ -9,32 +9,32 @@
 //! - ShapedText 命中测试（`hit_byte_index`、`caret_rect_at`、`selection_rects`）
 //! - CodeEditor 括号匹配与 TextEditState 指针命中测试
 
-use unbound_input::{pick, KeyChord};
+use unbound_input::{KeyChord, pick};
 use unbound_math::{Rect, Vec2};
 use unbound_text::{TextEngine, TextStyle};
-use unbound_widgets::code_editor::{emit_code_editor, CodeEditorDesc, CodeEditorState};
-use unbound_widgets::data_grid::{cell_node, emit_data_grid, DataGridDesc, DataGridState};
+use unbound_widgets::code_editor::{CodeEditorDesc, CodeEditorState, emit_code_editor};
+use unbound_widgets::data_grid::{DataGridDesc, DataGridState, cell_node, emit_data_grid};
 use unbound_widgets::hotkey_input::{
-    emit_hotkey_input, hotkey_clear_node, HotkeyInputDesc, HotkeyInputState,
+    HotkeyInputDesc, HotkeyInputState, emit_hotkey_input, hotkey_clear_node,
 };
 use unbound_widgets::pagination::{
-    emit_pagination, pagination_next_node, pagination_page_node, pagination_prev_node,
-    PaginationDesc,
+    PaginationDesc, emit_pagination, pagination_next_node, pagination_page_node,
+    pagination_prev_node,
 };
 use unbound_widgets::popconfirm::{
-    emit_popconfirm, popconfirm_cancel_node, popconfirm_confirm_node, PopconfirmDesc,
+    PopconfirmDesc, emit_popconfirm, popconfirm_cancel_node, popconfirm_confirm_node,
 };
 use unbound_widgets::text_input::{
-    clear_button_node, emit_text_input, TextEditState, TextInputDesc, TextInputVisual,
+    TextEditState, TextInputDesc, TextInputVisual, clear_button_node, emit_text_input,
 };
 use unbound_widgets::timeline_track::{
-    emit_timeline_track, timeline_keyframe_node, timeline_playhead_node, Keyframe,
-    TimelineTrackDesc, TimelineTrackState,
+    Keyframe, TimelineTrackDesc, TimelineTrackState, emit_timeline_track, timeline_keyframe_node,
+    timeline_playhead_node,
 };
-use unbound_widgets::tour::{emit_tour, tour_next_node, tour_prev_node, tour_skip_node, TourDesc};
+use unbound_widgets::tour::{TourDesc, emit_tour, tour_next_node, tour_prev_node, tour_skip_node};
 use unbound_widgets::transfer::{
-    emit_transfer, move_left_node, move_right_node, transfer_item_node, TransferDesc, TransferItem,
-    TransferState,
+    TransferDesc, TransferItem, TransferState, emit_transfer, move_left_node, move_right_node,
+    transfer_item_node,
 };
 use unbound_widgets::{ControlState, SceneCollector};
 
@@ -145,18 +145,24 @@ fn pagination_registers_page_and_arrow_sub_hits() {
         emit_pagination(base, &desc, ControlState::default(), &[]),
     );
 
-    assert!(scene
-        .regions
-        .iter()
-        .any(|r| r.node == pagination_prev_node(base)));
-    assert!(scene
-        .regions
-        .iter()
-        .any(|r| r.node == pagination_next_node(base)));
-    assert!(scene
-        .regions
-        .iter()
-        .any(|r| r.node == pagination_page_node(base, 3)));
+    assert!(
+        scene
+            .regions
+            .iter()
+            .any(|r| r.node == pagination_prev_node(base))
+    );
+    assert!(
+        scene
+            .regions
+            .iter()
+            .any(|r| r.node == pagination_next_node(base))
+    );
+    assert!(
+        scene
+            .regions
+            .iter()
+            .any(|r| r.node == pagination_page_node(base, 3))
+    );
 }
 
 #[test]
@@ -187,15 +193,19 @@ fn transfer_registers_action_buttons_and_moves_checked_items() {
         emit_transfer(base, &desc, ControlState::default(), &[]),
     );
 
-    assert!(scene
-        .regions
-        .iter()
-        .any(|r| r.node == move_right_node(base)));
+    assert!(
+        scene
+            .regions
+            .iter()
+            .any(|r| r.node == move_right_node(base))
+    );
     assert!(scene.regions.iter().any(|r| r.node == move_left_node(base)));
-    assert!(scene
-        .regions
-        .iter()
-        .any(|r| r.node == transfer_item_node(base, 1)));
+    assert!(
+        scene
+            .regions
+            .iter()
+            .any(|r| r.node == transfer_item_node(base, 1))
+    );
 
     let moved = st.move_checked(true);
     assert_eq!(moved, 1);
@@ -225,18 +235,24 @@ fn timeline_track_registers_keyframes_and_playhead_and_scrubs() {
         emit_timeline_track(base, &desc, ControlState::default(), &[]),
     );
 
-    assert!(scene
-        .regions
-        .iter()
-        .any(|r| r.node == timeline_keyframe_node(base, 0)));
-    assert!(scene
-        .regions
-        .iter()
-        .any(|r| r.node == timeline_keyframe_node(base, 1)));
-    assert!(scene
-        .regions
-        .iter()
-        .any(|r| r.node == timeline_playhead_node(base)));
+    assert!(
+        scene
+            .regions
+            .iter()
+            .any(|r| r.node == timeline_keyframe_node(base, 0))
+    );
+    assert!(
+        scene
+            .regions
+            .iter()
+            .any(|r| r.node == timeline_keyframe_node(base, 1))
+    );
+    assert!(
+        scene
+            .regions
+            .iter()
+            .any(|r| r.node == timeline_playhead_node(base))
+    );
 
     let mut state = TimelineTrackState {
         playhead: 2.0,
@@ -279,10 +295,11 @@ fn shaped_text_hit_testing_and_text_edit_pointer_selection() {
         &TextInputVisual::default(),
         &mut [],
     );
-    assert!(out
-        .sub_hits
-        .iter()
-        .any(|r| r.node == clear_button_node(base)));
+    assert!(
+        out.sub_hits
+            .iter()
+            .any(|r| r.node == clear_button_node(base))
+    );
 }
 
 #[test]
@@ -313,10 +330,12 @@ fn code_editor_matching_bracket_and_hotkey_recording() {
 
     let hk_desc = HotkeyInputDesc::new(Rect::new(0.0, 0.0, 160.0, 32.0), "Ctrl+K");
     let hk_out = emit_hotkey_input(9009, &hk_desc, ControlState::default(), &[]);
-    assert!(hk_out
-        .sub_hits
-        .iter()
-        .any(|r| r.node == hotkey_clear_node(9009)));
+    assert!(
+        hk_out
+            .sub_hits
+            .iter()
+            .any(|r| r.node == hotkey_clear_node(9009))
+    );
 }
 
 #[test]

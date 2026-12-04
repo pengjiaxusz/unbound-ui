@@ -10,8 +10,8 @@
 //! `tests/gallery.rs` 中的集成测试使用此装置；GPU 像素测试则使用
 //! [`ButtonHarness::rebuild_with`] 来烘焙特定状态。
 
-use unbound_headless::driver::{ClickReport, TestApp};
 use unbound_headless::Report;
+use unbound_headless::driver::{ClickReport, TestApp};
 use unbound_input::PointerEvent;
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;

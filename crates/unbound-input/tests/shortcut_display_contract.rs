@@ -1,9 +1,9 @@
 //! ADR-0064 统一快捷键展示 IR、安全解析器、方言、命令联动与读屏契约测试（L1）。
 
 use unbound_input::{
-    parse_shortcut_str, CommandId, CommandMeta, CommandRegistry, DefaultBinding, InputChord,
-    InputKey, InputSequence, KeyCapTokenIr, KeyDisplayDialect, KeymapOverrides, MouseButton,
-    ShortcutDisplaySpec, ShortcutParseError, TriggerPhase, WheelDirection,
+    CommandId, CommandMeta, CommandRegistry, DefaultBinding, InputChord, InputKey, InputSequence,
+    KeyCapTokenIr, KeyDisplayDialect, KeymapOverrides, MouseButton, ShortcutDisplaySpec,
+    ShortcutParseError, TriggerPhase, WheelDirection, parse_shortcut_str,
 };
 
 #[test]

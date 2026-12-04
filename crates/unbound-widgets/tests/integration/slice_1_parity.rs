@@ -14,13 +14,13 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphCache, TextEngine};
 use unbound_theme::Token;
 use unbound_widgets::containers::{CARD_BORDER_WIDTH, CARD_RADIUS};
-use unbound_widgets::scroll::{emit_scroll_view, ScrollState, ScrollViewDesc};
+use unbound_widgets::scroll::{ScrollState, ScrollViewDesc, emit_scroll_view};
 use unbound_widgets::slot_fixture::{
-    emit_canonical_text_rows_fixture, FixtureState, CANONICAL_ROW_ITEMS, STANDARD_STACK_SPACING,
+    CANONICAL_ROW_ITEMS, FixtureState, STANDARD_STACK_SPACING, emit_canonical_text_rows_fixture,
 };
 use unbound_widgets::{
-    emit_rich_edit_box, primitive, ControlState, PointerPhase, RichEditBoxDesc, TextCtx,
-    WidgetOutput, RICH_EDIT_PADDING_X, RICH_EDIT_PADDING_Y, RICH_EDIT_RADIUS,
+    ControlState, PointerPhase, RICH_EDIT_PADDING_X, RICH_EDIT_PADDING_Y, RICH_EDIT_RADIUS,
+    RichEditBoxDesc, TextCtx, WidgetOutput, emit_rich_edit_box, primitive,
 };
 
 /// 构造供纯代码级测试使用的测量上下文。
@@ -222,8 +222,8 @@ fn rich_edit_box_renders_glyphs_with_theme_tokens() {
 
 #[test]
 fn rich_edit_box_catalog_pure_and_composite_variants_conformance() {
-    use unbound_widgets::catalog::emit_widget_with_shaper;
     use unbound_widgets::WidgetCatalogId;
+    use unbound_widgets::catalog::emit_widget_with_shaper;
 
     let rect = Rect::new(0.0, 0.0, 320.0, 140.0);
     let mut shaper =

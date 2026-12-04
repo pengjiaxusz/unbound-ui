@@ -64,10 +64,12 @@ mod tests {
             required_instance_extensions(RawDisplayHandle::Xcb(XcbDisplayHandle::new(None, 0)))
                 .contains(&"VK_KHR_xcb_surface")
         );
-        assert!(required_instance_extensions(RawDisplayHandle::Wayland(
-            WaylandDisplayHandle::new(NonNull::dangling())
-        ))
-        .contains(&"VK_KHR_wayland_surface"));
+        assert!(
+            required_instance_extensions(RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
+                NonNull::dangling()
+            )))
+            .contains(&"VK_KHR_wayland_surface")
+        );
     }
 
     #[test]
@@ -76,10 +78,10 @@ mod tests {
             required_instance_extensions(RawDisplayHandle::AppKit(AppKitDisplayHandle::new()))
                 .contains(&"VK_EXT_metal_surface")
         );
-        assert!(required_instance_extensions(RawDisplayHandle::Android(
-            AndroidDisplayHandle::new()
-        ))
-        .contains(&"VK_KHR_android_surface"));
+        assert!(
+            required_instance_extensions(RawDisplayHandle::Android(AndroidDisplayHandle::new()))
+                .contains(&"VK_KHR_android_surface")
+        );
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! 对齐的 GPU 相机转换及同帧互逆投影方法 `world_to_screen` / `screen_to_world`。
 
 use unbound_gpu::Camera;
-use unbound_math::{Vec2, CHUNK_SIZE};
+use unbound_math::{CHUNK_SIZE, Vec2};
 
 /// 通用 2D 无限画布相机配置。
 ///

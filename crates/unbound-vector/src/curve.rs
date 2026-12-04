@@ -17,7 +17,7 @@
 
 use unbound_math::Vec2;
 
-use crate::{cubic_to_quads, Obb, QuadSegment};
+use crate::{Obb, QuadSegment, cubic_to_quads};
 
 /// 为 GPU 准备的二次贝塞尔曲线实例。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]

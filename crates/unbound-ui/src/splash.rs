@@ -6,8 +6,8 @@
 //! - 内置最短防闪烁驻留（`min_duration`）、最大超时兜底（`max_timeout`）与平滑淡出（`fade_duration`）；
 //! - 尊重操作系统减弱动态效果偏好（`unbound_platform::prefers_reduced_motion()`）。
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::app::WakeHandle;
@@ -354,9 +354,10 @@ mod tests {
         let _ = ctrl.tick(t_fade + Duration::from_millis(180), true, false);
         assert_eq!(ctrl.phase(), SplashPhase::Done);
         assert_eq!(ctrl.opacity(t_fade + Duration::from_millis(180)), 0.0);
-        assert!(ctrl
-            .next_wake_delay(t_fade + Duration::from_millis(200))
-            .is_none());
+        assert!(
+            ctrl.next_wake_delay(t_fade + Duration::from_millis(200))
+                .is_none()
+        );
     }
 
     #[test]

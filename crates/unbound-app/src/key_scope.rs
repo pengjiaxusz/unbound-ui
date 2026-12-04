@@ -5,7 +5,7 @@
 //! 消除动态列表与组件嵌套中的手动基址算术（如 `10_000 + idx * 30 + offset`），
 //! 在声明期（`view`）与归约期（`reduce`）提供确定性、无碰撞的命名空间推导与强类型 Action 分发。
 
-use crate::{mix_key, KeyDiscriminator};
+use crate::{KeyDiscriminator, mix_key};
 
 /// 确定性分层键作用域（Key Scope）。
 ///

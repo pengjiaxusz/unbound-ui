@@ -2,11 +2,11 @@
 
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
-use unbound_widgets::slider::{
-    emit_slider, reduce_slider_key, value_from_pointer, Orientation, SliderDesc, SliderKey,
-    SliderTokens,
-};
 use unbound_widgets::ControlState;
+use unbound_widgets::slider::{
+    Orientation, SliderDesc, SliderKey, SliderTokens, emit_slider, reduce_slider_key,
+    value_from_pointer,
+};
 
 fn desc() -> SliderDesc {
     SliderDesc::new(

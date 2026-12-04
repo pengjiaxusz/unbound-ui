@@ -15,7 +15,7 @@
 //! 并在 [`Gpu::destroy`] 中严格释放一次。
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use core::ffi::{c_char, CStr};
+use core::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ash::vk;
@@ -334,16 +334,24 @@ pub fn explain_vk_result(result: vk::Result) -> &'static str {
         vk::Result::ERROR_LAYER_NOT_PRESENT => {
             "the requested Vulkan validation layer (e.g. VK_LAYER_KHRONOS_validation) is not installed"
         }
-        vk::Result::ERROR_OUT_OF_HOST_MEMORY => "not enough system RAM to complete the Vulkan allocation",
-        vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => "not enough VRAM to complete the Vulkan allocation",
+        vk::Result::ERROR_OUT_OF_HOST_MEMORY => {
+            "not enough system RAM to complete the Vulkan allocation"
+        }
+        vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
+            "not enough VRAM to complete the Vulkan allocation"
+        }
         vk::Result::ERROR_DEVICE_LOST => {
             "the GPU device was lost (driver reset, TDR timeout, or the card dropped off the bus)"
         }
-        vk::Result::ERROR_SURFACE_LOST_KHR => "the window surface (VkSurfaceKHR) is no longer valid",
+        vk::Result::ERROR_SURFACE_LOST_KHR => {
+            "the window surface (VkSurfaceKHR) is no longer valid"
+        }
         vk::Result::ERROR_NATIVE_WINDOW_IN_USE_KHR => {
             "the native window handle (HWND) is already owned by another live VkSurfaceKHR"
         }
-        vk::Result::ERROR_OUT_OF_DATE_KHR => "the swapchain no longer matches the window size and must be recreated",
+        vk::Result::ERROR_OUT_OF_DATE_KHR => {
+            "the swapchain no longer matches the window size and must be recreated"
+        }
         _ => "a low-level Vulkan call returned an unexpected error code",
     }
 }
@@ -2613,12 +2621,16 @@ mod tests {
             &mut extensions,
             &["VK_EXT_swapchain_maintenance1".to_string()],
         );
-        assert!(extensions
-            .iter()
-            .any(|e| e == "VK_KHR_get_surface_capabilities2"));
-        assert!(extensions
-            .iter()
-            .any(|e| e == "VK_EXT_surface_maintenance1"));
+        assert!(
+            extensions
+                .iter()
+                .any(|e| e == "VK_KHR_get_surface_capabilities2")
+        );
+        assert!(
+            extensions
+                .iter()
+                .any(|e| e == "VK_EXT_surface_maintenance1")
+        );
 
         // 第二次解析不得产生重复项。
         let before = extensions.len();
@@ -2671,9 +2683,11 @@ mod tests {
         let mut extensions = vec!["VK_EXT_surface_maintenance1".to_string()];
         resolve_instance_extension_dependencies(&mut extensions, &[]);
         assert_eq!(extensions[0], "VK_KHR_surface");
-        assert!(extensions
-            .iter()
-            .any(|e| e == "VK_KHR_get_surface_capabilities2"));
+        assert!(
+            extensions
+                .iter()
+                .any(|e| e == "VK_KHR_get_surface_capabilities2")
+        );
     }
 
     /// 回归测试：Windows 10 旧版加载器/驱动不支持 `VK_EXT_surface_maintenance1` 时，
@@ -2700,14 +2714,18 @@ mod tests {
         ];
         let inst_res = filter_instance_extensions(&desired_inst, &available_inst);
         assert!(inst_res.missing_required.is_empty());
-        assert!(!inst_res
-            .enabled
-            .iter()
-            .any(|e| e == "VK_EXT_surface_maintenance1"));
-        assert!(inst_res
-            .skipped
-            .iter()
-            .any(|e| e == "VK_EXT_surface_maintenance1"));
+        assert!(
+            !inst_res
+                .enabled
+                .iter()
+                .any(|e| e == "VK_EXT_surface_maintenance1")
+        );
+        assert!(
+            inst_res
+                .skipped
+                .iter()
+                .any(|e| e == "VK_EXT_surface_maintenance1")
+        );
 
         // 即使物理设备列表包含 VK_EXT_swapchain_maintenance1，由于实例未启用
         // VK_EXT_surface_maintenance1，设备层也必须自动跳过它；同时若缺少 VK_KHR_present_id，
@@ -2727,18 +2745,24 @@ mod tests {
         );
         assert!(dev_res.missing_required.is_empty());
         assert!(dev_res.enabled.iter().any(|e| e == "VK_KHR_swapchain"));
-        assert!(dev_res
-            .enabled
-            .iter()
-            .any(|e| e == "VK_KHR_dynamic_rendering"));
-        assert!(dev_res
-            .enabled
-            .iter()
-            .any(|e| e == "VK_KHR_synchronization2"));
-        assert!(!dev_res
-            .enabled
-            .iter()
-            .any(|e| e == "VK_EXT_swapchain_maintenance1"));
+        assert!(
+            dev_res
+                .enabled
+                .iter()
+                .any(|e| e == "VK_KHR_dynamic_rendering")
+        );
+        assert!(
+            dev_res
+                .enabled
+                .iter()
+                .any(|e| e == "VK_KHR_synchronization2")
+        );
+        assert!(
+            !dev_res
+                .enabled
+                .iter()
+                .any(|e| e == "VK_EXT_swapchain_maintenance1")
+        );
         assert!(!dev_res.enabled.iter().any(|e| e == "VK_KHR_present_wait"));
         assert!(!dev_res.enabled.iter().any(|e| e == "VK_KHR_present_id"));
     }

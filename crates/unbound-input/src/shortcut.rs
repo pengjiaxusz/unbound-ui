@@ -14,7 +14,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use smallvec::{smallvec, SmallVec};
+use smallvec::{SmallVec, smallvec};
 use unbound_math::Vec2;
 
 use crate::keymap::{KeyChord, KeyName};
@@ -1542,28 +1542,32 @@ mod tests {
         ));
 
         // 1. 完整 3 步触发
-        assert!(engine
-            .process(
-                ShortcutInputEvent::Press {
-                    chord: c1,
-                    position: Vec2::ZERO,
-                    now: 0.0
-                },
-                &[]
-            )
-            .is_empty());
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Press {
+                        chord: c1,
+                        position: Vec2::ZERO,
+                        now: 0.0
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
         assert_eq!(engine.pending_sequence().map(<[InputChord]>::len), Some(1));
 
-        assert!(engine
-            .process(
-                ShortcutInputEvent::Press {
-                    chord: c2,
-                    position: Vec2::ZERO,
-                    now: 0.2
-                },
-                &[]
-            )
-            .is_empty());
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Press {
+                        chord: c2,
+                        position: Vec2::ZERO,
+                        now: 0.2
+                    },
+                    &[]
+                )
+                .is_empty()
+        );
         assert_eq!(engine.pending_sequence().map(<[InputChord]>::len), Some(2));
 
         let m = engine.process(

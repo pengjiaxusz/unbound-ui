@@ -9,10 +9,10 @@ use unbound_input::Router;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::button::ButtonDesc;
 use unbound_widgets::scroll::{
-    emit_scroll_view, emit_scrollbar, scrollbar_thumb_node, scrollbar_track_node,
-    update_virtual_list, ScrollBarDesc, ScrollBarVisibility, ScrollState, ScrollViewDesc,
-    ScrollbarAxis, SCROLLBAR_EDGE_INSET, SCROLLBAR_IDLE_OPACITY, SCROLLBAR_THUMB_IDLE_WIDTH,
-    SCROLLBAR_THUMB_WIDTH, SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_WIDTH,
+    SCROLLBAR_EDGE_INSET, SCROLLBAR_IDLE_OPACITY, SCROLLBAR_THUMB_IDLE_WIDTH,
+    SCROLLBAR_THUMB_WIDTH, SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_WIDTH, ScrollBarDesc,
+    ScrollBarVisibility, ScrollState, ScrollViewDesc, ScrollbarAxis, emit_scroll_view,
+    emit_scrollbar, scrollbar_thumb_node, scrollbar_track_node, update_virtual_list,
 };
 use unbound_widgets::text_input::TextInputDesc;
 use unbound_widgets::{ButtonWidget, ControlState, SceneCollector, TextInputWidget, WidgetDesc};
@@ -76,11 +76,13 @@ fn the_clip_and_transform_stay_in_sync_with_the_offset() {
 
     assert_eq!(output.clip.aabb_clip, [0.0, 0.0, 400.0, 300.0]);
     assert_eq!(output.transform.translation, [0.0, -420.0]);
-    assert!(output
-        .output
-        .hit
-        .as_ref()
-        .is_some_and(|hit| hit.bounds.contains_rect(&desc.rect)));
+    assert!(
+        output
+            .output
+            .hit
+            .as_ref()
+            .is_some_and(|hit| hit.bounds.contains_rect(&desc.rect))
+    );
 }
 
 #[test]
@@ -255,12 +257,16 @@ fn collect_children_inherits_the_scroll_clip_and_transform() {
     assert_eq!(collector.clips.len(), 1);
     assert_eq!(collector.transforms.len(), 2, "identity + scroll");
     let primitives = collector.span(button.key()).expect("button emitted");
-    assert!(primitives
-        .iter()
-        .all(|primitive| primitive.clip_idx != u32::MAX));
-    assert!(primitives
-        .iter()
-        .all(|primitive| primitive.transform_idx == 1));
+    assert!(
+        primitives
+            .iter()
+            .all(|primitive| primitive.clip_idx != u32::MAX)
+    );
+    assert!(
+        primitives
+            .iter()
+            .all(|primitive| primitive.transform_idx == 1)
+    );
 }
 
 #[test]

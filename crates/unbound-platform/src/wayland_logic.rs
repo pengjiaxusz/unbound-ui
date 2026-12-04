@@ -854,17 +854,21 @@ mod tests {
         repeat.set_repeat_info(20, 300);
         let t0 = Instant::now();
         repeat.on_key_down(30, PlatformKey::Character("a".into()), Some("a".into()), t0);
-        assert!(repeat
-            .poll_repeat(t0 + Duration::from_millis(200))
-            .is_none());
+        assert!(
+            repeat
+                .poll_repeat(t0 + Duration::from_millis(200))
+                .is_none()
+        );
         assert_eq!(
             repeat.poll_repeat(t0 + Duration::from_millis(300)),
             Some((PlatformKey::Character("a".into()), Some("a".into())))
         );
         repeat.on_key_up(30);
-        assert!(repeat
-            .poll_repeat(t0 + Duration::from_millis(500))
-            .is_none());
+        assert!(
+            repeat
+                .poll_repeat(t0 + Duration::from_millis(500))
+                .is_none()
+        );
     }
 
     #[test]

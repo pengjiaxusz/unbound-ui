@@ -19,15 +19,29 @@ use std::sync::{Arc, Mutex};
 use rustc_hash::FxHashMap;
 use unbound_abi::{Dim, Edges, NodeFlags, RawNodeDesc};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{builtin_commands, CommandId, CursorKind, HitRegion, PointerButton};
+use unbound_input::{CommandId, CursorKind, HitRegion, PointerButton, builtin_commands};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::primitive::{instance, surface};
-use unbound_widgets::search_box::{search_box_clear_node, SearchBoxEscapeStage, SearchBoxEvent};
+use unbound_widgets::search_box::{SearchBoxEscapeStage, SearchBoxEvent, search_box_clear_node};
 use unbound_widgets::text_input::TextInputEvent;
 use unbound_widgets::{
-    build_drag_hud_layout, collect_recently_closed_entries, compute_fused_title_bar_layout,
+    AlignX, AlignY, ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
+    ChromeCollapseState, ColorSwatchDesc, ContextMenuState, ControlState, CrossSpaceJumpRequest,
+    DRAG_HUD_CURSOR_OFFSET, DragFeedbackHudSpec, DragHudTokens, EditTrigger, ExternalSpaceTabEntry,
+    FusedTitleBarLayout, InlineEditableTextDesc, InlineEditableTextState, MULTI_SPLIT_GUTTER_SIZE,
+    MenuDesc, MenuItem, NestedFrameMetrics, OpenTabFlyoutEntry, PopoverDesc, SWATCH_SIZE,
+    SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
+    TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction,
+    TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
+    VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripLayout, VerticalTabStripWidget,
+    WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH, WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
+    WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
+    WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState,
+    WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag, WorkspaceTabStripLayout,
+    WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer, build_drag_hud_layout,
+    collect_recently_closed_entries, compute_fused_title_bar_layout,
     emit_drag_feedback_hud_with_text, emit_inline_editable_text, format_unnamed_nested_title,
     position_drag_hud_rect, tab_actions_flyout_action_node, tab_actions_flyout_item_node,
     tab_actions_flyout_overlay_node, tab_actions_flyout_scroll_node,
@@ -40,32 +54,18 @@ use unbound_widgets::{
     workspace_spaces_flyout_new_space_node, workspace_spaces_flyout_new_win_node,
     workspace_spaces_flyout_overlay_node, workspace_spaces_flyout_save_node,
     workspace_spaces_flyout_scroll_node, workspace_tab_actions_node, workspace_tab_add_node,
-    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node, AlignX, AlignY,
-    ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
-    ChromeCollapseState, ColorSwatchDesc, ContextMenuState, ControlState, CrossSpaceJumpRequest,
-    DragFeedbackHudSpec, DragHudTokens, EditTrigger, ExternalSpaceTabEntry, FusedTitleBarLayout,
-    InlineEditableTextDesc, InlineEditableTextState, MenuDesc, MenuItem, NestedFrameMetrics,
-    OpenTabFlyoutEntry, PopoverDesc, SplitPane, TabActionsFlyoutState, TabActionsFlyoutWidget,
-    TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
-    VerticalTabStripLayout, VerticalTabStripWidget, WidgetOutput, WindowCaptionButtons,
-    WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget, WorkspaceSpaceEditMode,
-    WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget,
-    WorkspaceTabColorGroupTag, WorkspaceTabStripLayout, WorkspaceTabStripWidget,
-    WorkspaceTabVisualItem, WorkspaceZLayer, DRAG_HUD_CURSOR_OFFSET, MULTI_SPLIT_GUTTER_SIZE,
-    SWATCH_SIZE, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
-    TITLE_BAR_HEIGHT, VERTICAL_STRIP_COLLAPSED_WIDTH, WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH,
-    WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
+    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
 };
 use unbound_workspace::{
-    resolve_restore_plan, BatchCloseScope, BatchRestoreItemPlan, CloneOutcome, CloseTabOutcome,
-    ClosedEntry, ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ColorGroupId,
-    ContentId, DockCandidate, DragSource, EscCancelContext, EscCancelStep, LastTabPolicy,
-    LayoutNode, LayoutRect, LevelStep, NodeId as WorkspaceNodeId, OpenSpaceInNewWindowOutcome,
-    Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId, SnapshotLayoutMetrics,
-    SplitDirection, SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome, TabGroupColor,
-    TabGroupNode, TabSlot, TabSlotKind, WindowId as WorkspaceWindowId, WorkAreaRect, Workspace,
-    WorkspaceCommand, WorkspaceLifecycleEvent, WorkspaceSpaceError, WorkspaceSpaceIcon,
-    WorkspaceSpaceId, WorkspaceSpaceManager,
+    BatchCloseScope, BatchRestoreItemPlan, CloneOutcome, CloseTabOutcome, ClosedEntry,
+    ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ColorGroupId, ContentId,
+    DockCandidate, DragSource, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode,
+    LayoutRect, LevelStep, NodeId as WorkspaceNodeId, OpenSpaceInNewWindowOutcome, Point2D,
+    RestoreAnchor, RestoreContext, RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection,
+    SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome, TabGroupColor, TabGroupNode, TabSlot,
+    TabSlotKind, WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceCommand,
+    WorkspaceLifecycleEvent, WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId,
+    WorkspaceSpaceManager, resolve_restore_plan,
 };
 
 use crate::workspace_delegate::{
@@ -73,12 +73,12 @@ use crate::workspace_delegate::{
     TabContextMenuContext, WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceMenuAction,
 };
 use crate::workspace_drag::{
+    DEFAULT_PREVIEW_BORDER_ALPHA, DEFAULT_PREVIEW_BORDER_WIDTH_DP, DEFAULT_SECONDARY_DRAG_OPACITY,
     DragCancelReason, DragCoordinatorUpdate, LivePreviewRenderMode, SecondaryDockPackaging,
     SlotTransferRequest, TabDragStartParams, TitleBarDragAction, WorkspaceDragCommit,
     WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceWindowDescriptor,
-    DEFAULT_PREVIEW_BORDER_ALPHA, DEFAULT_PREVIEW_BORDER_WIDTH_DP, DEFAULT_SECONDARY_DRAG_OPACITY,
 };
-use crate::{mix_key, AppContext, AppEvent, AppKey, DirtyFlags, EventOutcome, ViewBuilder};
+use crate::{AppContext, AppEvent, AppKey, DirtyFlags, EventOutcome, ViewBuilder, mix_key};
 
 /// 工作区窗口外壳默认基础节点键（避开 `ROOT` 与标题栏保留键段）。
 pub const WORKSPACE_SHELL_BASE_KEY: u64 = 0x5753_5348_0000_0000;
@@ -5913,8 +5913,8 @@ impl WorkspaceWindowShell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace_delegate::WorkspaceTabMeta;
     use crate::Modifiers;
+    use crate::workspace_delegate::WorkspaceTabMeta;
     use unbound_workspace::WorkspacePolicy;
 
     struct TestDelegate {
@@ -6018,12 +6018,14 @@ mod tests {
 
         let mut delegate = TestDelegate::new();
         delegate.singleton_cid = Some(ContentId::new(101));
-        delegate.host_actions = vec![WorkspaceMenuAction::new("host.inspect", "Inspect Page")
-            .with_shortcut("Ctrl+Shift+I")
-            .with_children(vec![WorkspaceMenuAction::new(
-                "host.inspect.dom",
-                "Inspect DOM",
-            )])];
+        delegate.host_actions = vec![
+            WorkspaceMenuAction::new("host.inspect", "Inspect Page")
+                .with_shortcut("Ctrl+Shift+I")
+                .with_children(vec![WorkspaceMenuAction::new(
+                    "host.inspect.dom",
+                    "Inspect DOM",
+                )]),
+        ];
 
         let (items, actions) = shell
             .build_tab_context_menu_items(gid, slots[0], &delegate)
@@ -6075,9 +6077,11 @@ mod tests {
             .find(|i| i.label == "Add to group")
             .expect("Add to group");
         let group_sub = add_group_item.submenu.as_ref().expect("group submenu");
-        assert!(group_sub
-            .iter()
-            .any(|i| i.label == "Docs" && i.checked == Some(true)));
+        assert!(
+            group_sub
+                .iter()
+                .any(|i| i.label == "Docs" && i.checked == Some(true))
+        );
         assert!(group_sub.iter().any(|i| i.label == "New group"));
         assert!(group_sub.iter().any(|i| i.label == "Remove from group"));
 
@@ -6386,13 +6390,15 @@ mod tests {
             &mut ctx,
             &mut delegate,
         );
-        assert!(shell
-            .workspace()
-            .root()
-            .find_group(gid)
-            .expect("group")
-            .color_groups
-            .is_empty());
+        assert!(
+            shell
+                .workspace()
+                .root()
+                .find_group(gid)
+                .expect("group")
+                .color_groups
+                .is_empty()
+        );
 
         // 3. Toggle vertical tabs via Ctrl+Shift+,
         assert!(!shell.is_vertical_tabs());
@@ -6872,8 +6878,8 @@ mod tests {
     }
 
     #[test]
-    fn workspace_spaces_flyout_opens_from_manage_workspaces_and_creates_switches_and_isolates_history(
-    ) {
+    fn workspace_spaces_flyout_opens_from_manage_workspaces_and_creates_switches_and_isolates_history()
+     {
         let (mut shell, gid, slots) = make_shell_with_tabs(2);
         let mut delegate = FlyoutTestDelegate::new(false);
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));

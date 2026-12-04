@@ -281,8 +281,8 @@ pub fn discover_command_shortcuts(
 mod shortcut_tests {
     use super::*;
     use unbound_input::{
-        builtin_commands, CommandId, CommandRegistry, InputChord, InputSequence, KeymapOverrides,
-        TriggerPhase,
+        CommandId, CommandRegistry, InputChord, InputSequence, KeymapOverrides, TriggerPhase,
+        builtin_commands,
     };
 
     #[test]

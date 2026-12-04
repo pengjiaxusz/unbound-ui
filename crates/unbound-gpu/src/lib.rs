@@ -48,35 +48,36 @@ pub mod video;
 
 pub use atlas::{AtlasKind, AtlasSet, AtlasTexture, AtlasUpload};
 pub use bc7_atlas::{
-    validate_bc7_subregion, BC7_BLOCK_BYTES, BC7_BLOCK_DIM, BC7_MODE6_TRANSPARENT_BLACK,
-    BC7_PAGE_SIZE,
+    BC7_BLOCK_BYTES, BC7_BLOCK_DIM, BC7_MODE6_TRANSPARENT_BLACK, BC7_PAGE_SIZE,
+    validate_bc7_subregion,
 };
-pub use curve::{cubic_to_draws, CurveDraw};
+pub use curve::{CurveDraw, cubic_to_draws};
 pub use custom_pass::{
-    clamp_render_scale, compute_viewport_physical_extent, CustomViewportPass, ViewportCamera3D,
+    CustomViewportPass, MAX_VIEWPORT_RENDER_SCALE, MIN_VIEWPORT_RENDER_SCALE, ViewportCamera3D,
     ViewportCameraConstraints, ViewportDepthMode, ViewportId, ViewportMsaa, ViewportPassContext,
-    ViewportReadback, ViewportRenderPassDesc, MAX_VIEWPORT_RENDER_SCALE, MIN_VIEWPORT_RENDER_SCALE,
+    ViewportReadback, ViewportRenderPassDesc, clamp_render_scale, compute_viewport_physical_extent,
 };
 pub use data::{
-    pack_rgba8, unpack_rgba8, BlendMode, DrawIndirectCommand, FramePushConstants, GpuClipNode,
-    GpuPayload, GpuPrimitiveInstance, GpuScatterPatch, GpuTransform, ImageChannelMask, PassLayer,
-    PrimFlags, PrimType, PushConstants, SortedEntry, SubElement, TransformFlags, CLIP_NONE,
-    GRADIENT_FLAG_DIRECT_RGBA, IMAGE_FILTER_MASK, IMAGE_FILTER_SHIFT, IMAGE_FLAG_DISABLE_ALPHA,
-    IMAGE_FLAG_HALO_UV, IMAGE_FLAG_ROTATE_CCW90, PRIMITIVE_STRIDE, TRANSFORM_ANIMATED_BIT,
-    TRIANGLE_EDGE_AA_0, TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2, TRIANGLE_EDGE_AA_ALL,
+    BlendMode, CLIP_NONE, DrawIndirectCommand, FramePushConstants, GRADIENT_FLAG_DIRECT_RGBA,
+    GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuScatterPatch, GpuTransform,
+    IMAGE_FILTER_MASK, IMAGE_FILTER_SHIFT, IMAGE_FLAG_DISABLE_ALPHA, IMAGE_FLAG_HALO_UV,
+    IMAGE_FLAG_ROTATE_CCW90, ImageChannelMask, PRIMITIVE_STRIDE, PassLayer, PrimFlags, PrimType,
+    PushConstants, SortedEntry, SubElement, TRANSFORM_ANIMATED_BIT, TRIANGLE_EDGE_AA_0,
+    TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2, TRIANGLE_EDGE_AA_ALL, TransformFlags, pack_rgba8,
+    unpack_rgba8,
 };
 pub use debug::{
-    is_device_lost, recover_with, RecoveryError, RecoveryPolicy, RenderDoc, ValidationCounter,
-    VALIDATION,
+    RecoveryError, RecoveryPolicy, RenderDoc, VALIDATION, ValidationCounter, is_device_lost,
+    recover_with,
 };
 pub use device::{
-    build_gpu_vram_telemetry, create_headless_gpu, explain_vk_result, filter_instance_extensions,
+    Buffer, CompressedTextureBackend, CompressedTextureCapabilities, DeviceExtensionResolution,
+    Gpu, GpuConfig, GpuError, GpuFeatures, GpuInitDiagnostics, GpuVramTelemetry,
+    InstanceExtensionResolution, MemoryKind, TestGpuMode, Timeline, build_gpu_vram_telemetry,
+    create_headless_gpu, explain_vk_result, filter_instance_extensions,
     is_13_backport_device_extension, is_l3_required_from_env, is_optional_device_extension,
     is_optional_instance_extension, last_init_diagnostics, resolve_device_extensions,
-    sum_device_local_heap_bytes, try_headless_gpu, Buffer, CompressedTextureBackend,
-    CompressedTextureCapabilities, DeviceExtensionResolution, Gpu, GpuConfig, GpuError,
-    GpuFeatures, GpuInitDiagnostics, GpuVramTelemetry, InstanceExtensionResolution, MemoryKind,
-    TestGpuMode, Timeline,
+    sum_device_local_heap_bytes, try_headless_gpu,
 };
 pub use frame::{
     Camera, FrameStats, GpuMemoryWatermark, ManagedExternalTextureDesc, Renderer, SceneUpload,
@@ -87,32 +88,33 @@ pub use ring::TransientRing;
 pub use sdf::SdfPipeline;
 pub use sort::SortKey;
 pub use surface::{Surface, Swapchain};
-pub use swapchain::{is_supported, PresentConfig, PresentMode, ResizeBehaviour};
+pub use swapchain::{PresentConfig, PresentMode, ResizeBehaviour, is_supported};
 pub use timing::{FrameTiming, TimestampRing, TimestampScope, TimestampSlotTracker};
-pub use tlsf::{AllocError, Tlsf, TlsfStats, MIN_BLOCK};
+pub use tlsf::{AllocError, MIN_BLOCK, Tlsf, TlsfStats};
 
 pub use inspector::{
-    ChannelMask, ExtendedExternalSlots, ExternalImageDesc, ExternalMemoryHandleKind,
-    ExternalMemoryImporter, ImportedExternalTexture, TextureInspectorParams,
-    EXTENDED_EXTERNAL_SLOTS,
+    ChannelMask, EXTENDED_EXTERNAL_SLOTS, ExtendedExternalSlots, ExternalImageDesc,
+    ExternalMemoryHandleKind, ExternalMemoryImporter, ImportedExternalTexture,
+    TextureInspectorParams,
 };
 pub use pipeline::{
-    ExternalTextureFilter, TextureAddressMode, EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS,
-    MAX_ATLAS_LAYERS, MAX_RGBA_BINDLESS_SLOTS,
+    EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, ExternalTextureFilter, MAX_ATLAS_LAYERS,
+    MAX_RGBA_BINDLESS_SLOTS, TextureAddressMode,
 };
 pub use texture_blur::{
-    KawasePassKind, KawasePassStep, TextureBlurParams, TextureBlurPlan, TextureBlurSlotTracker,
-    TextureBlurSyncDecision, DEFAULT_MAX_BLUR_RADIUS, MAX_KAWASE_ROUNDS, MIN_TWO_LEVEL_EXTENT,
+    DEFAULT_MAX_BLUR_RADIUS, KawasePassKind, KawasePassStep, MAX_KAWASE_ROUNDS,
+    MIN_TWO_LEVEL_EXTENT, TextureBlurParams, TextureBlurPlan, TextureBlurSlotTracker,
+    TextureBlurSyncDecision,
 };
 pub use tile_atlas::{
-    compute_tile_cell_uv, validate_tile_rgba8_bytes, TileAllocOutcome, TileAtlasAllocator,
-    TileAtlasConfig, TileAtlasLayout, TileAtlasManager, TileAtlasPagePreset, TileCellLocation,
     DEFAULT_CELL_PX, DEFAULT_COLD_PAGE_RETAIN_FRAMES, DEFAULT_TILE_HALO_PX, DEFAULT_TILE_PX,
-    MAX_TILE_GRID_DIM, MAX_TILE_PAGE_DIM, RGBA8_BYTES_PER_PIXEL,
+    MAX_TILE_GRID_DIM, MAX_TILE_PAGE_DIM, RGBA8_BYTES_PER_PIXEL, TileAllocOutcome,
+    TileAtlasAllocator, TileAtlasConfig, TileAtlasLayout, TileAtlasManager, TileAtlasPagePreset,
+    TileCellLocation, compute_tile_cell_uv, validate_tile_rgba8_bytes,
 };
 pub use video::{
-    convert_video_frame_cpu, convert_yuv_pixel_cpu, convert_yuv_pixel_cpu_with_peak,
-    resolve_upload_tier, StagingRingScheduler, VideoAsyncStagingRing, VideoConvertPush,
-    VideoDeferredDestroyQueue, VideoFormatMask, VideoFrameUploadResult, VideoUploadCapabilities,
-    VideoUploadTier, DEFAULT_HDR_PEAK_NITS, SDR_REFERENCE_WHITE_NITS,
+    DEFAULT_HDR_PEAK_NITS, SDR_REFERENCE_WHITE_NITS, StagingRingScheduler, VideoAsyncStagingRing,
+    VideoConvertPush, VideoDeferredDestroyQueue, VideoFormatMask, VideoFrameUploadResult,
+    VideoUploadCapabilities, VideoUploadTier, convert_video_frame_cpu, convert_yuv_pixel_cpu,
+    convert_yuv_pixel_cpu_with_peak, resolve_upload_tier,
 };

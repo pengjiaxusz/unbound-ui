@@ -9,8 +9,8 @@
 
 use crate::mica::{DEFAULT_MAX_WIDTH, DEFAULT_SIGMA};
 use crate::selection::{
-    resolve_combination, BackdropCapabilities, BackdropSelection, BackdropSource, FallbackReason,
-    MaterialKind, UnavailableReason,
+    BackdropCapabilities, BackdropSelection, BackdropSource, FallbackReason, MaterialKind,
+    UnavailableReason, resolve_combination,
 };
 
 /// 屏幕坐标系中的物理像素矩形。
@@ -707,8 +707,7 @@ mod tests {
                         "material {material:?} source {source:?} must only produce a texture when self-drawn"
                     );
                     assert_eq!(
-                        plan.root_background_transparent,
-                        has_system_request,
+                        plan.root_background_transparent, has_system_request,
                         "material {material:?} source {source:?} must stay opaque until the texture is ready"
                     );
                     input.self_drawn_ready = true;

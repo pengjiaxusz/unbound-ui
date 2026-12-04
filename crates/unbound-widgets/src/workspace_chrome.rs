@@ -7,15 +7,15 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{
-    pack_rgba8, BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+    BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
 use unbound_input::{CursorKind, HitRegion};
-use unbound_math::{f16, Rect, Vec2};
+use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::primitive::{curve_stroke, glyphs, instance, outlined, surface};
-use crate::shell::{emit_shell_icon_primitives, ShellIcon};
+use crate::shell::{ShellIcon, emit_shell_icon_primitives};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
 use crate::title_bar::{
     TITLE_BAR_CAPTION_Z, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH,
@@ -749,11 +749,7 @@ impl WorkspaceTabStripLayout {
         let regular_avail_w =
             (viewport_w - pinned_count as f32 * pinned_w - divider_w - headers_total_w).max(0.0);
         let effective_tab_width = if visible_regular_count == 0 {
-            if pinned_count > 0 {
-                pinned_w
-            } else {
-                max_w
-            }
+            if pinned_count > 0 { pinned_w } else { max_w }
         } else {
             (regular_avail_w / visible_regular_count as f32).clamp(min_w, max_w)
         };

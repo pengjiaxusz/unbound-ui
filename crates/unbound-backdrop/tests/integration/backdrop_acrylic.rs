@@ -9,10 +9,10 @@
 //! 独立于被测实现的推导。
 
 use unbound_backdrop::{
+    BackdropCapabilities, BackdropCompositeAlpha, BackdropInputs, BackdropPlan, BackdropSelection,
+    BackdropSource, DwmMaterial, FallbackReason, MaterialKind, PixelRect, UnavailableReason,
     has_self_drawn_variant, native_available, required_build, resolve_combination,
-    system_material_request, unavailable_reason, BackdropCapabilities, BackdropCompositeAlpha,
-    BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DwmMaterial, FallbackReason,
-    MaterialKind, PixelRect, UnavailableReason,
+    system_material_request, unavailable_reason,
 };
 
 /// 主屏物理矩形：自绘纹理的采样空间。

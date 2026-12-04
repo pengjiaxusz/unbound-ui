@@ -8,12 +8,12 @@
 use std::collections::HashSet;
 
 use crate::{
-    normalize_tree, validate_tree, AllowAllCloseHook, BatchCloseScope, BeforeCloseContext,
-    CloneOutcome, CloneProvider, CloseActivationOrder, CloseDecision, CloseReason, CloseTabOutcome,
-    ColorGroupId, ContentId, DragPolicy, EscCancelContext, EscCancelStep, LastTabPolicy,
-    LayoutNode, NodeId, SlotId, SplitDirection, SplitNode, SplitOrientation, TabColorGroup,
-    TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, WindowId, Workspace, WorkspaceCommand,
-    WorkspaceError, WorkspaceLifecycleEvent, WorkspacePolicy, WEIGHT_SUM_EPSILON,
+    AllowAllCloseHook, BatchCloseScope, BeforeCloseContext, CloneOutcome, CloneProvider,
+    CloseActivationOrder, CloseDecision, CloseReason, CloseTabOutcome, ColorGroupId, ContentId,
+    DragPolicy, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, NodeId, SlotId,
+    SplitDirection, SplitNode, SplitOrientation, TabColorGroup, TabGroupColor, TabGroupNode,
+    TabSlot, TabSlotKind, WEIGHT_SUM_EPSILON, WindowId, Workspace, WorkspaceCommand,
+    WorkspaceError, WorkspaceLifecycleEvent, WorkspacePolicy, normalize_tree, validate_tree,
 };
 
 /// 测试用克隆提供者：记录单例集合并单调分配新的 `ContentId`。
@@ -1130,9 +1130,11 @@ fn pinned_tab_auto_unpins_with_event_on_cross_group_split_and_transfer() {
     let move_events = win_a
         .dock_tab_within_window(pinned_s1, g2, None)
         .expect("cross group move");
-    assert!(move_events
-        .iter()
-        .any(WorkspaceLifecycleEvent::is_unpinned_by_drag));
+    assert!(
+        move_events
+            .iter()
+            .any(WorkspaceLifecycleEvent::is_unpinned_by_drag)
+    );
     assert!(
         !win_a
             .root()
@@ -1146,9 +1148,11 @@ fn pinned_tab_auto_unpins_with_event_on_cross_group_split_and_transfer() {
     let (g3, split_events) = win_a
         .dock_tab_as_split(pinned_s2, g2, SplitDirection::Down)
         .expect("split pinned");
-    assert!(split_events
-        .iter()
-        .any(WorkspaceLifecycleEvent::is_unpinned_by_drag));
+    assert!(
+        split_events
+            .iter()
+            .any(WorkspaceLifecycleEvent::is_unpinned_by_drag)
+    );
     assert!(
         !win_a
             .root()
@@ -1169,9 +1173,11 @@ fn pinned_tab_auto_unpins_with_event_on_cross_group_split_and_transfer() {
     let attach_events = win_b
         .attach_tab_from_transfer(TabSlot::pinned_page(SlotId(99), ContentId(99)), gb, None)
         .expect("attach pinned");
-    assert!(attach_events
-        .iter()
-        .any(WorkspaceLifecycleEvent::is_unpinned_by_drag));
+    assert!(
+        attach_events
+            .iter()
+            .any(WorkspaceLifecycleEvent::is_unpinned_by_drag)
+    );
     assert!(
         !win_b
             .root()

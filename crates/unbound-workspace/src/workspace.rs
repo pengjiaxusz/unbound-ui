@@ -15,8 +15,8 @@ use crate::id::{ColorGroupId, ContentId, IdGenerator, NodeId, SlotId, WindowId};
 use crate::policy::{CloseActivationOrder, LastTabPolicy, WorkspacePolicy};
 use crate::transaction::WorkspaceTransaction;
 use crate::tree::{
-    normalize_tree, validate_tree, LayoutNode, NormalizedRect, SplitDirection, SplitNode,
-    TabColorGroup, TabGroupColor, TabGroupNode, TabSlot, TabSlotKind,
+    LayoutNode, NormalizedRect, SplitDirection, SplitNode, TabColorGroup, TabGroupColor,
+    TabGroupNode, TabSlot, TabSlotKind, normalize_tree, validate_tree,
 };
 use crate::undo::{TopologyChangeKind, TopologyUndoStack};
 

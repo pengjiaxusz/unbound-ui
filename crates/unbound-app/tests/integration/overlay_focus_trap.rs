@@ -6,9 +6,9 @@ use unbound_app::{
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
+use unbound_widgets::ButtonDesc;
 use unbound_widgets::button::emit_button;
 use unbound_widgets::overlay::OverlayEntry;
-use unbound_widgets::ButtonDesc;
 
 const TRIGGER: u64 = 1;
 const TAB_A: u64 = 2;

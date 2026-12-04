@@ -6,8 +6,8 @@
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
-use unbound_widgets::select::{emit_select, emit_select_with_glyphs, SelectDesc, SelectState};
 use unbound_widgets::ControlState;
+use unbound_widgets::select::{SelectDesc, SelectState, emit_select, emit_select_with_glyphs};
 
 fn desc() -> SelectDesc {
     SelectDesc::new(
@@ -44,10 +44,12 @@ fn the_arrow_is_two_curve_strokes_that_stay_pointing_down() {
         "fill, border, 2 strokes, ring, bottom accent"
     );
     assert_eq!(closed.payloads.len(), 2, "one payload per chevron stroke");
-    assert!(closed
-        .payloads
-        .iter()
-        .all(|payload| payload.line_width > 0.0));
+    assert!(
+        closed
+            .payloads
+            .iter()
+            .all(|payload| payload.line_width > 0.0)
+    );
     // 收起时：在图元局部空间中两端位于顶点上方。
     assert!(closed.payloads[0].p0[1] < closed.payloads[0].p2[1]);
 

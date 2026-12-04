@@ -1015,11 +1015,7 @@ pub const TEXT_RENDER_INFO: PageInfo = PageInfo {
     title: "Text Rendering Pipeline & Rasterizer Console",
     short: "Text Render",
     description: "Interactive text rasterization, subpixel phase quantization, distance field generation and emoji pipeline inspection console.",
-    crates: &[
-        "unbound-text",
-        "unbound-app",
-        "unbound-platform",
-    ],
+    crates: &["unbound-text", "unbound-app", "unbound-platform"],
     keywords: "text render directwrite swash cosmic sdf mtsdf phase subpixel emoji glyph rasterizer",
 };
 

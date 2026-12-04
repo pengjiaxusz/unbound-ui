@@ -240,9 +240,11 @@ fn address_bar_outside_dismiss_cancels_edit_and_closes_dropdown() {
     assert!(!state.dropdown_open);
 
     let events = state.drain_events();
-    assert!(events
-        .iter()
-        .any(|ev| matches!(ev, AddressBarEvent::EditCancelled)));
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, AddressBarEvent::EditCancelled))
+    );
 }
 
 #[test]
@@ -285,10 +287,12 @@ fn address_bar_mru_history_delete_and_shift_delete_event() {
     }));
 
     // 内存 MRU 列表中仅剩余 "/etc/hosts"，越界删除应返回 false
-    assert!(!state
-        .history_entries()
-        .iter()
-        .any(|entry| entry.title == "/var/log" || entry.query == "/var/log"));
+    assert!(
+        !state
+            .history_entries()
+            .iter()
+            .any(|entry| entry.title == "/var/log" || entry.query == "/var/log")
+    );
     assert!(!state.delete_history_at(&desc, 99));
 }
 
@@ -510,9 +514,10 @@ fn transfer_and_shortcut_manager_chinese_pinyin_filter() {
 
     // 负向：无匹配快捷键命令返回空
     mgr.set_search_query("nonexistent_shortcut");
-    assert!(mgr
-        .filtered_bindings_with_outcomes(&registry, &overrides)
-        .is_empty());
+    assert!(
+        mgr.filtered_bindings_with_outcomes(&registry, &overrides)
+            .is_empty()
+    );
 }
 
 #[test]
@@ -640,9 +645,10 @@ fn property_grid_filter_sections_preserves_matching_groups() {
     assert!(!sections[0].rows[0].label_ranges.is_empty());
 
     // 负向：无匹配属性时返回空分组列表
-    assert!(desc
-        .filter_sections("no_such_property", &matcher)
-        .is_empty());
+    assert!(
+        desc.filter_sections("no_such_property", &matcher)
+            .is_empty()
+    );
 }
 
 #[test]

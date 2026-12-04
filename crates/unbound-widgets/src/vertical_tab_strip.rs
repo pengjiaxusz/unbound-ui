@@ -4,7 +4,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{
-    pack_rgba8, BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+    BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
@@ -16,8 +16,9 @@ use crate::primitive::{curve_stroke, glyphs, instance, outlined, surface};
 use crate::scroll::{PersistKey, ScrollPersistence, ScrollableArea};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_SHELL_CORNER_RADIUS};
 use crate::workspace_chrome::{
+    ColorGroupHeaderLayout, WorkspaceTabVisualItem, WorkspaceZLayer,
     workspace_color_group_header_node, workspace_tab_add_node, workspace_tab_card_node,
-    workspace_tab_close_node, ColorGroupHeaderLayout, WorkspaceTabVisualItem, WorkspaceZLayer,
+    workspace_tab_close_node,
 };
 use crate::{
     AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
@@ -1173,9 +1174,10 @@ mod tests {
             VerticalTabStripWidget::new(200, vec![WorkspaceTabVisualItem::new(1, "Alpha")]);
         widget.insert_indicator_y = Some(80.0);
         let out = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 600.0));
-        assert!(out
-            .primitives
-            .iter()
-            .any(|p| (p.size[1] - 2.0).abs() < 0.01 && p.size[0] > 100.0));
+        assert!(
+            out.primitives
+                .iter()
+                .any(|p| (p.size[1] - 2.0).abs() < 0.01 && p.size[0] > 100.0)
+        );
     }
 }

@@ -11,10 +11,10 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphQuad, SearchConfig};
 use unbound_widgets::text_input::{TextInputEvent, TextInputVisual};
 use unbound_widgets::{
-    build_search_row_rich_text, emit_search_box, reduce_search_box, CompletionMode, ControlState,
-    OverlayKind, ScrollPersistence, SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent,
-    SearchBoxKey, SearchBoxMode, SearchBoxOutcome, SearchBoxState, SearchBoxVisual, SearchItem,
-    SearchItemKind, SearchSelectionMode, SearchSource, SearchVisibility, WidgetOutput,
+    CompletionMode, ControlState, OverlayKind, ScrollPersistence, SearchBoxDesc,
+    SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode, SearchBoxOutcome,
+    SearchBoxState, SearchBoxVisual, SearchItem, SearchItemKind, SearchSelectionMode, SearchSource,
+    SearchVisibility, WidgetOutput, build_search_row_rich_text, emit_search_box, reduce_search_box,
 };
 
 const NODE_ID: u64 = 7001;
@@ -707,9 +707,11 @@ fn custom_input_submission_and_validation_banner_rendering() {
 
     // 无精确匹配且 allow_custom_input = true 时，应包含 CustomAdd 项。
     let resolved = state.resolve_items(&base_desc);
-    assert!(resolved
-        .iter()
-        .any(|entry| entry.item.kind == SearchItemKind::CustomAdd));
+    assert!(
+        resolved
+            .iter()
+            .any(|entry| entry.item.kind == SearchItemKind::CustomAdd)
+    );
 
     // 按 Enter 触发 custom_submitted。
     let custom_out = reduce_search_box(&base_desc, &mut state, &key(SearchBoxKey::Enter));
@@ -732,10 +734,12 @@ fn custom_input_submission_and_validation_banner_rendering() {
         &mut strict_state,
         &SearchBoxEvent::Text(TextInputEvent::Insert("mango".to_owned())),
     );
-    assert!(strict_state
-        .resolve_items(&strict_desc)
-        .iter()
-        .all(|entry| entry.item.kind != SearchItemKind::CustomAdd));
+    assert!(
+        strict_state
+            .resolve_items(&strict_desc)
+            .iter()
+            .all(|entry| entry.item.kind != SearchItemKind::CustomAdd)
+    );
     let strict_enter =
         reduce_search_box(&strict_desc, &mut strict_state, &key(SearchBoxKey::Enter));
     assert_eq!(strict_enter.custom_submitted, None);
@@ -905,10 +909,12 @@ fn external_results_reject_stale_query_seq_and_accept_latest() {
     let rejected =
         state.apply_external_results(stale_seq, vec![SearchItem::new("stale_id", "Stale Result")]);
     assert!(!rejected);
-    assert!(state
-        .resolve_items(&desc)
-        .iter()
-        .all(|r| r.item.id != "stale_id"));
+    assert!(
+        state
+            .resolve_items(&desc)
+            .iter()
+            .all(|r| r.item.id != "stale_id")
+    );
 
     // 最新序列号返回 true 并更新结果。
     let accepted = state.apply_external_results(
@@ -916,10 +922,12 @@ fn external_results_reject_stale_query_seq_and_accept_latest() {
         vec![SearchItem::new("fresh_id", "Fresh Result")],
     );
     assert!(accepted);
-    assert!(state
-        .resolve_items(&desc)
-        .iter()
-        .any(|r| r.item.id == "fresh_id"));
+    assert!(
+        state
+            .resolve_items(&desc)
+            .iter()
+            .any(|r| r.item.id == "fresh_id")
+    );
 }
 
 #[test]

@@ -13,8 +13,8 @@ use raw_window_handle::{
 
 use crate::floating::{FloatingWindowCapabilities, MonitorBounds, MonitorWorkArea};
 use crate::win32_frame::{
-    clear_window_accent_tint, install_custom_frame, set_window_accent_tint, set_window_backdrop,
-    set_window_dark_mode, set_window_icon, FrameHitMetrics, WindowBackdropMaterial,
+    FrameHitMetrics, WindowBackdropMaterial, clear_window_accent_tint, install_custom_frame,
+    set_window_accent_tint, set_window_backdrop, set_window_dark_mode, set_window_icon,
 };
 use crate::win32_window::{
     CursorIcon, PhysicalPosition, PhysicalSize, ResizeDirection, Window as Win32Window,

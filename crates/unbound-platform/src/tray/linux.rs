@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -22,11 +22,11 @@ use zbus::{Connection, MatchRule, MessageStream};
 
 use super::menu::{TrayMenuDiff, TrayMenuIcon, TrayMenuModel, TrayMenuNode, TrayMenuTracker};
 use super::model::{
-    resolve_activation_event, rgba_to_argb32_be, RescueCallback, TrayActivationPolicy, TrayConfig,
-    TrayEvent, TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuId, TrayMenuPresentationPolicy,
-    TrayRgbaFrame, TrayStatus, TrayThemeMode, TrayWaker,
+    RescueCallback, TrayActivationPolicy, TrayConfig, TrayEvent, TrayHeartbeatState,
+    TrayIconSource, TrayId, TrayMenuId, TrayMenuPresentationPolicy, TrayRgbaFrame, TrayStatus,
+    TrayThemeMode, TrayWaker, resolve_activation_event, rgba_to_argb32_be,
 };
-use super::{notification_urgency, TrayBackend, TrayNotificationSeverity};
+use super::{TrayBackend, TrayNotificationSeverity, notification_urgency};
 
 const SNI_WATCHER_BUS: &str = "org.kde.StatusNotifierWatcher";
 const SNI_WATCHER_PATH: &str = "/StatusNotifierWatcher";
@@ -1868,24 +1868,24 @@ impl TrayBackend for LinuxTrayBackend {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use zbus::zvariant::Value;
 
     use super::{
-        build_dbusmenu_layout, collect_updated_props_for_diff, encode_rgba_to_png,
-        icon_source_to_sni_name, icon_source_to_sni_pixmap, item_dbus_id, item_is_menu_for_policy,
-        item_object_path, menu_object_path, node_to_dbus_properties, tray_status_to_sni,
-        DbusMenuIdMap, LinuxTrayBackend, LinuxTrayInstance,
-    };
-    use crate::tray::menu::{TrayMenuIcon, TrayMenuModel, TrayMenuNode};
-    use crate::tray::model::{
-        resolve_activation_event, resolve_menu_presentation_policy, TrayActivationPolicy,
-        TrayConfig, TrayEvent, TrayIconSource, TrayId, TrayMenuId, TrayMenuPresentationPolicy,
-        TrayRgbaFrame, TrayStatus,
+        DbusMenuIdMap, LinuxTrayBackend, LinuxTrayInstance, build_dbusmenu_layout,
+        collect_updated_props_for_diff, encode_rgba_to_png, icon_source_to_sni_name,
+        icon_source_to_sni_pixmap, item_dbus_id, item_is_menu_for_policy, item_object_path,
+        menu_object_path, node_to_dbus_properties, tray_status_to_sni,
     };
     use crate::tray::TrayBackend;
+    use crate::tray::menu::{TrayMenuIcon, TrayMenuModel, TrayMenuNode};
+    use crate::tray::model::{
+        TrayActivationPolicy, TrayConfig, TrayEvent, TrayIconSource, TrayId, TrayMenuId,
+        TrayMenuPresentationPolicy, TrayRgbaFrame, TrayStatus, resolve_activation_event,
+        resolve_menu_presentation_policy,
+    };
 
     #[test]
     fn isolated_object_paths_and_ids_by_tray_id() {
@@ -2287,8 +2287,12 @@ mod tests {
 
         assert!(backend.set_menu_presentation_policy(id, TrayMenuPresentationPolicy::NativeOnly));
         assert!(backend.set_custom_menu_timeout_ms(id, 300));
-        assert!(!backend
-            .set_menu_presentation_policy(TrayId(999_999), TrayMenuPresentationPolicy::NativeOnly));
+        assert!(
+            !backend.set_menu_presentation_policy(
+                TrayId(999_999),
+                TrayMenuPresentationPolicy::NativeOnly
+            )
+        );
         assert!(!backend.set_custom_menu_timeout_ms(TrayId(999_999), 300));
         assert!(backend.destroy(id));
     }

@@ -6,8 +6,8 @@
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::overlay::{OverlayEntry, OverlayStack, PlacedPopup};
 use unbound_widgets::{
-    place_anchored_popup, place_tooltip_in_window, ControlState, Placement, TooltipDesc,
-    TOOLTIP_VIEWPORT_MARGIN,
+    ControlState, Placement, TOOLTIP_VIEWPORT_MARGIN, TooltipDesc, place_anchored_popup,
+    place_tooltip_in_window,
 };
 
 fn viewport() -> Rect {

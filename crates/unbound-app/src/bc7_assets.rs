@@ -14,17 +14,17 @@ use std::cell::RefCell;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_asset::{
-    route_compressed_texture, AssetError, AssetId, AtlasAllocation, AtlasPageId,
-    CompressedTexturePayload, CompressedTextureRoute, CompressedUploadQueue,
-    TieredShelfMultiPageAllocator, UploadPacingBudget, DEFAULT_COMPRESSED_ATLAS_THRESHOLD,
+    AssetError, AssetId, AtlasAllocation, AtlasPageId, CompressedTexturePayload,
+    CompressedTextureRoute, CompressedUploadQueue, DEFAULT_COMPRESSED_ATLAS_THRESHOLD,
+    TieredShelfMultiPageAllocator, UploadPacingBudget, route_compressed_texture,
 };
 use unbound_gpu::device::{CompressedTextureBackend, CompressedTextureCapabilities};
 use unbound_gpu::pipeline::{EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ResolvedImage;
 
-use crate::assets::AssetResidency;
 use crate::DirtyFlags;
+use crate::assets::AssetResidency;
 
 /// 默认 BC7 显存预算上限（128 MiB，按真实 1 B/px 记账）。
 pub const DEFAULT_BC7_VRAM_BUDGET_BYTES: u64 = 128 * 1024 * 1024;

@@ -839,9 +839,11 @@ mod tests {
         assert_eq!(all_matches.len(), 2);
 
         drop(lease_a);
-        assert!(registry
-            .active_leases_matching(&[ResourceKey::new("c:/Work")])
-            .is_empty());
+        assert!(
+            registry
+                .active_leases_matching(&[ResourceKey::new("c:/Work")])
+                .is_empty()
+        );
         assert_eq!(registry.active_leases_matching(&[]).len(), 1);
 
         drop(lease_b);
@@ -904,19 +906,25 @@ mod tests {
         assert!(reentry_blocked.load(Ordering::SeqCst));
         assert!(registry.is_silenced(&ResourceKey::new("c:/Library/sub/clip.mp4")));
         assert!(!registry.is_silenced(&ResourceKey::new("c:/Other/clip.mp4")));
-        assert!(registry
-            .acquire("bg-decoder", ResourceKey::new("c:/Library/new.mp4"), false)
-            .is_none());
-        assert!(registry
-            .acquire("bg-decoder", ResourceKey::new("c:/Other/new.mp4"), false)
-            .is_some());
+        assert!(
+            registry
+                .acquire("bg-decoder", ResourceKey::new("c:/Library/new.mp4"), false)
+                .is_none()
+        );
+        assert!(
+            registry
+                .acquire("bg-decoder", ResourceKey::new("c:/Other/new.mp4"), false)
+                .is_some()
+        );
 
         // 释放静默闸后恢复正常租约申请。
         drop(guard);
         assert!(!registry.is_silenced(&ResourceKey::new("c:/Library/sub/clip.mp4")));
-        assert!(registry
-            .acquire("bg-decoder", ResourceKey::new("c:/Library/new.mp4"), false)
-            .is_some());
+        assert!(
+            registry
+                .acquire("bg-decoder", ResourceKey::new("c:/Library/new.mp4"), false)
+                .is_some()
+        );
 
         // include_foreground = true 时同步打断前台占用者。
         let guard_all = registry.reclaim_and_guard(vec![ResourceKey::new("c:/Library")], true);

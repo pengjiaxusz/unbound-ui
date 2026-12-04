@@ -11,12 +11,12 @@
 use showcase::layout_tree::ShellTree;
 use showcase::pages::{DemoKind, PageId};
 use showcase::shell::GalleryApp;
-use showcase::state::{reduce_showcase_component, ComponentSandboxState, GalleryState};
+use showcase::state::{ComponentSandboxState, GalleryState, reduce_showcase_component};
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{Modifiers, PlatformKey};
-use unbound_widgets::address_bar::{compute_layout, AddressBarDesc, ADDRESS_BAR_HEIGHT};
-use unbound_widgets::tag_input::{layout_tags, TagInputDesc};
 use unbound_widgets::WidgetCatalogId;
+use unbound_widgets::address_bar::{ADDRESS_BAR_HEIGHT, AddressBarDesc, compute_layout};
+use unbound_widgets::tag_input::{TagInputDesc, layout_tags};
 
 #[test]
 fn editable_controls_click_focuses_without_mutating_text() {
@@ -199,13 +199,14 @@ fn tag_input_supports_real_commit_and_close_chip() {
     );
     assert!(removed);
     assert_eq!(app.state.sandbox.tag_input.tags().len(), initial_len);
-    assert!(!app
-        .state
-        .sandbox
-        .tag_input
-        .tags()
-        .iter()
-        .any(|t| t == "rust"));
+    assert!(
+        !app.state
+            .sandbox
+            .tag_input
+            .tags()
+            .iter()
+            .any(|t| t == "rust")
+    );
 }
 
 #[test]

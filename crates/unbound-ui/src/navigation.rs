@@ -11,11 +11,11 @@ use unbound_math::{Rect, Vec2};
 use unbound_widgets::ControlState;
 
 pub use unbound_widgets::navigation_view::{
-    emit_navigation_view, NavigationViewBackButtonVisible, NavigationViewDesc,
+    NAVIGATION_VIEW_SETTINGS_ID, NavigationViewBackButtonVisible, NavigationViewDesc,
     NavigationViewDisplayMode, NavigationViewEvent, NavigationViewIcon, NavigationViewItem,
     NavigationViewItemHeader, NavigationViewItemSeparator, NavigationViewLayout,
     NavigationViewMenuItem, NavigationViewPaneDisplayMode, NavigationViewState,
-    NAVIGATION_VIEW_SETTINGS_ID,
+    emit_navigation_view,
 };
 
 use crate::canvas::UiCanvas;
@@ -330,9 +330,11 @@ mod tests {
 
         // 点击汉堡折叠按钮后应触发 PaneClosing 并在弹簧步进后收敛至紧凑态。
         let close_events = shell.on_click(bounds, toggle_rect.center());
-        assert!(close_events
-            .iter()
-            .any(|ev| matches!(ev, NavigationViewEvent::PaneClosing)));
+        assert!(
+            close_events
+                .iter()
+                .any(|ev| matches!(ev, NavigationViewEvent::PaneClosing))
+        );
         assert!(!shell.is_pane_open());
         for _ in 0..120 {
             if !shell.tick(1.0 / 60.0) {
@@ -351,9 +353,11 @@ mod tests {
             .pane_toggle_rect
             .expect("compact toggle rect");
         let open_events = shell.on_click(bounds, reopen_toggle.center());
-        assert!(open_events
-            .iter()
-            .any(|ev| matches!(ev, NavigationViewEvent::PaneOpening)));
+        assert!(
+            open_events
+                .iter()
+                .any(|ev| matches!(ev, NavigationViewEvent::PaneOpening))
+        );
         assert!(shell.is_pane_open());
         for _ in 0..120 {
             if !shell.tick(1.0 / 60.0) {

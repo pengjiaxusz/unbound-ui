@@ -8,14 +8,14 @@
 use accesskit::Role;
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yNode, Semantics};
-use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, CLIP_NONE};
+use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance};
 use unbound_input::{ClipRect, CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphQuad, TextStyle};
 use unbound_widgets::{ControlState, PointerPhase, WidgetCatalogId, WidgetOutput};
 
 use crate::gallery::{Gallery, Labels, Palette};
-use crate::target::{self, Target, ROOT};
+use crate::target::{self, ROOT, Target};
 
 /// 框内水平对齐方式。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1189,7 +1189,7 @@ impl<'a> Canvas<'a> {
         placement: unbound_widgets::overlay::Placement,
     ) -> unbound_widgets::tooltip::TooltipLayout {
         use unbound_widgets::tooltip::{
-            TooltipDesc, TOOLTIP_FONT_SIZE, TOOLTIP_LINE_HEIGHT, TOOLTIP_MAX_WIDTH, TOOLTIP_PADDING,
+            TOOLTIP_FONT_SIZE, TOOLTIP_LINE_HEIGHT, TOOLTIP_MAX_WIDTH, TOOLTIP_PADDING, TooltipDesc,
         };
 
         let max_content_w = (TOOLTIP_MAX_WIDTH - TOOLTIP_PADDING.horizontal()).max(1.0);
@@ -1283,7 +1283,7 @@ impl<'a> Canvas<'a> {
         use unbound_theme::Token;
         use unbound_widgets::primitive::glyphs as emit_glyphs;
         use unbound_widgets::shortcut_hint::emit_shortcut_hint_with_shaper;
-        use unbound_widgets::tooltip::{TooltipDesc, TOOLTIP_FONT_SIZE};
+        use unbound_widgets::tooltip::{TOOLTIP_FONT_SIZE, TooltipDesc};
 
         if shortcut_keys.is_empty() {
             return self.emit_tooltip_plain(node, anchor_node, anchor, viewport, text, placement);
@@ -1389,7 +1389,7 @@ pub fn quads_bounds(quads: &[GlyphQuad]) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gallery::{palette, Gallery, Labels};
+    use crate::gallery::{Gallery, Labels, palette};
 
     /// 基于空场景的画布。
     fn canvas<'a>(

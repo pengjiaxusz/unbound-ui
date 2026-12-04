@@ -29,7 +29,10 @@ pub const OVERLAYS_INFO: PageInfo = PageInfo {
     title: "Portals & overlays",
     short: "Portals",
     description: "Menus, dialogs and tooltips paint above the page on portal layers. Tooltips automatically flip and clamp within the window bounds.",
-    crates: &["unbound-widgets/src/tooltip.rs", "unbound-widgets/src/overlay.rs"],
+    crates: &[
+        "unbound-widgets/src/tooltip.rs",
+        "unbound-widgets/src/overlay.rs",
+    ],
     keywords: "portal overlay modal dialog dropdown menu tooltip popup z order auto flip clamp",
 };
 
@@ -601,7 +604,7 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
     use unbound_widgets::kbd::{KbdSize, KbdVariant};
     use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
     use unbound_widgets::shortcut_hint::{
-        emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
+        OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint_with_shaper,
     };
     use unbound_widgets::tooltip::{TOOLTIP_FONT_SIZE, TOOLTIP_MAX_WIDTH, TOOLTIP_PADDING};
     use unbound_widgets::{ControlState, WidgetOutput};

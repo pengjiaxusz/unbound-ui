@@ -5,8 +5,8 @@
 //! 基准面、云母透明语义、亮暗差异与 4 KiB 查找表结构。
 
 use showcase::theme;
-use unbound_math::color::linear_to_srgb;
 use unbound_math::Color;
+use unbound_math::color::linear_to_srgb;
 use unbound_theme::{ThemeLut, Token};
 
 fn srgb8(value: f32) -> f32 {

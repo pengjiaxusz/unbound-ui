@@ -7,15 +7,15 @@
 //! - **GPU 实例化平铺路径**：当使用 `ClampToEdge`、子矩形裁切或 `Mirror`/`HalfBrick` 模式时，
 //!   按可见晶格范围发射逐图块实例并共享旋转变换。
 
+use unbound_gpu::TextureAddressMode;
 use unbound_gpu::data::{
     GpuClipNode, GpuPayload, GpuPrimitiveInstance, ImageChannelMask, PrimType, SubElement,
 };
-use unbound_gpu::TextureAddressMode;
 use unbound_math::{Affine2, Rect, Vec2};
 use unbound_theme::Token;
 
-use crate::primitive::instance;
 use crate::WidgetOutput;
+use crate::primitive::instance;
 
 /// 单次实例化平铺允许发射的最大图块实例上限（防止极小瓦片在大视口下导致内存暴涨）。
 pub const MAX_TILING_INSTANCES: usize = 4096;

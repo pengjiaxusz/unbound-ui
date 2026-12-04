@@ -11,9 +11,9 @@
 
 use image::{DynamicImage, ImageBuffer, Rgba};
 use unbound_backdrop::{
-    texture_statistics, BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource,
-    MaterialKind, MicaRequest, PixelRect, StatisticsRequest, WallpaperTexture, DEFAULT_MAX_WIDTH,
-    DEFAULT_SIGMA,
+    BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_MAX_WIDTH,
+    DEFAULT_SIGMA, MaterialKind, MicaRequest, PixelRect, StatisticsRequest, WallpaperTexture,
+    texture_statistics,
 };
 
 /// 主屏物理矩形。

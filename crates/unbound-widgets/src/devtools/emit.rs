@@ -12,29 +12,29 @@
 use core::ops::Range;
 
 use unbound_gpu::data::{
-    pack_rgba8, BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+    BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
-use unbound_input::{ClipRect, CursorKind, HitRegion, DEBUG_LAYER};
+use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::WidgetOutput;
 use crate::ergonomics::{AlignX, AlignY};
 use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
-use crate::WidgetOutput;
 
 use super::{
-    ancestor_chain_indices, devtools_breadcrumb_node_key, devtools_close_button_key,
-    devtools_context_menu_item_key, devtools_context_menu_key, devtools_copy_source_key,
-    devtools_copy_summary_key, devtools_detail_scroll_key, devtools_dock_toggle_key,
-    devtools_panel_key, devtools_pick_button_key, devtools_resize_handle_key,
-    devtools_search_box_key, devtools_selectable_span_key, devtools_splitter_handle_key,
-    devtools_tab_key, devtools_toggle_box_model_key, devtools_toggle_violations_key,
-    devtools_tree_row_key, devtools_tree_scroll_key, devtools_tree_toggle_key,
-    devtools_violation_row_key, BoxModelMetrics, DevToolsContextMenuState, DevToolsDockSide,
-    DevToolsNodeItem, DevToolsSelectableSpan, DevToolsSelectedDetail, DevToolsSnapshot,
-    DevToolsSpanSection, DevToolsState, DevToolsStrings, DevToolsTab, DevToolsTextSelection,
-    DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO,
+    BoxModelMetrics, DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsContextMenuState,
+    DevToolsDockSide, DevToolsNodeItem, DevToolsSelectableSpan, DevToolsSelectedDetail,
+    DevToolsSnapshot, DevToolsSpanSection, DevToolsState, DevToolsStrings, DevToolsTab,
+    DevToolsTextSelection, ancestor_chain_indices, devtools_breadcrumb_node_key,
+    devtools_close_button_key, devtools_context_menu_item_key, devtools_context_menu_key,
+    devtools_copy_source_key, devtools_copy_summary_key, devtools_detail_scroll_key,
+    devtools_dock_toggle_key, devtools_panel_key, devtools_pick_button_key,
+    devtools_resize_handle_key, devtools_search_box_key, devtools_selectable_span_key,
+    devtools_splitter_handle_key, devtools_tab_key, devtools_toggle_box_model_key,
+    devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_scroll_key,
+    devtools_tree_toggle_key, devtools_violation_row_key,
 };
 
 /// 画布高亮覆盖层基准深度（位于 `ZBand::TopMost` 最大值 `64_999` 之上，区间 `65_000..=65_199`）。
@@ -3337,11 +3337,7 @@ fn format_side_value(v: f32) -> String {
 
 /// 空字符串回退为 `"-"`。
 fn non_empty_or_dash(s: &str) -> &str {
-    if s.is_empty() {
-        "-"
-    } else {
-        s
-    }
+    if s.is_empty() { "-" } else { s }
 }
 
 /// 截断过长文本（按字符边界安全截断并附加 `"..."`）。
@@ -3366,15 +3362,15 @@ mod tests {
     use unbound_math::{Rect, Vec2};
 
     use super::{
-        compute_panel_layout, emit_devtools_highlight_overlay, emit_devtools_panel,
         DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
-        DEVTOOLS_PANEL_Z_MAX,
+        DEVTOOLS_PANEL_Z_MAX, compute_panel_layout, emit_devtools_highlight_overlay,
+        emit_devtools_panel,
     };
     use crate::devtools::{
-        decode_devtools_key, is_devtools_key, A11yNodeInfo, BoxModelMetrics, DevToolsDockSide,
-        DevToolsHitTarget, DevToolsNodeItem, DevToolsSelectedDetail, DevToolsSnapshot,
-        DevToolsState, DevToolsTab, EventTraceEntry, PerfSummary, StyleProperty,
-        StylePropertyGroup, ViolationEntry,
+        A11yNodeInfo, BoxModelMetrics, DevToolsDockSide, DevToolsHitTarget, DevToolsNodeItem,
+        DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsTab, EventTraceEntry,
+        PerfSummary, StyleProperty, StylePropertyGroup, ViolationEntry, decode_devtools_key,
+        is_devtools_key,
     };
 
     fn make_node(
@@ -3646,36 +3642,48 @@ mod tests {
         // 1. 首次发射收集 Styles 页签、TreeRow、Breadcrumb 全部可选中跨度。
         let first = emit_devtools_panel(&snapshot, &state);
         assert!(!first.selectable_spans.is_empty());
-        assert!(first
-            .selectable_spans
-            .iter()
-            .any(|s| s.tab_section == DevToolsSpanSection::TreeRow));
-        assert!(first
-            .selectable_spans
-            .iter()
-            .any(|s| s.tab_section == DevToolsSpanSection::StylesIdentity));
+        assert!(
+            first
+                .selectable_spans
+                .iter()
+                .any(|s| s.tab_section == DevToolsSpanSection::TreeRow)
+        );
+        assert!(
+            first
+                .selectable_spans
+                .iter()
+                .any(|s| s.tab_section == DevToolsSpanSection::StylesIdentity)
+        );
         // 在 720px 右侧停靠高度下 StylesProperty 位于折线下方，向下滚动详情区后即可发射并选中。
         state
             .detail_scroll
             .set_offset_unclamped(Vec2::new(0.0, 220.0));
         let scrolled = emit_devtools_panel(&snapshot, &state);
-        assert!(scrolled
-            .selectable_spans
-            .iter()
-            .any(|s| s.tab_section == DevToolsSpanSection::StylesProperty));
+        assert!(
+            scrolled
+                .selectable_spans
+                .iter()
+                .any(|s| s.tab_section == DevToolsSpanSection::StylesProperty)
+        );
         state.detail_scroll.set_offset_unclamped(Vec2::ZERO);
-        assert!(first
-            .selectable_spans
-            .iter()
-            .any(|s| s.tab_section == DevToolsSpanSection::StylesSource));
-        assert!(first
-            .selectable_spans
-            .iter()
-            .any(|s| s.tab_section == DevToolsSpanSection::StylesBoxModel));
-        assert!(first
-            .selectable_spans
-            .iter()
-            .any(|s| s.tab_section == DevToolsSpanSection::Breadcrumb));
+        assert!(
+            first
+                .selectable_spans
+                .iter()
+                .any(|s| s.tab_section == DevToolsSpanSection::StylesSource)
+        );
+        assert!(
+            first
+                .selectable_spans
+                .iter()
+                .any(|s| s.tab_section == DevToolsSpanSection::StylesBoxModel)
+        );
+        assert!(
+            first
+                .selectable_spans
+                .iter()
+                .any(|s| s.tab_section == DevToolsSpanSection::Breadcrumb)
+        );
 
         // 详情跨度热区必须携带 CursorKind::Text。
         let has_text_cursor_hit = first.output.sub_hits.iter().any(|h| {

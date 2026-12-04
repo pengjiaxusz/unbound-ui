@@ -4,7 +4,7 @@
 //! 因此分配器劫持、渲染上下文与状态移交均得到端到端验证。
 //!
 
-use app_guest::{vtable, State};
+use app_guest::{State, vtable};
 use unbound_abi::action::{ActionKind, RawAction};
 use unbound_host::{GuestHost, StateHandoff};
 
