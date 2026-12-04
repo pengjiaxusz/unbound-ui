@@ -148,7 +148,6 @@ pub use gesture_session::{
 pub use guest_bridge::GuestAppAdapter;
 pub use i18n::{global_locale, set_global_locale, I18nBundle, LayoutDirection, Locale};
 pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};
-pub use unbound_widgets::DevToolsPolicy;
 pub use key_scope::KeyScope;
 pub use layer_transition::{
     CrossFadeLayer, LayerCrossFadeState, OpacityEasing, OpacityTransitionConfig,
@@ -203,6 +202,7 @@ pub use tray::{
 };
 pub use unbound_abi::{FillColor, NodeCursorIcon};
 pub use unbound_input::CustomCursorId;
+pub use unbound_widgets::DevToolsPolicy;
 pub use unbound_widgets::{
     build_drag_hud_layout, emit_canvas_tile_layer_in_layer, emit_checkerboard,
     emit_drag_feedback_hud, emit_drag_feedback_hud_with_text, emit_draw_list,
@@ -15623,9 +15623,9 @@ impl<A: Application> AppRuntime<A> {
                     let mut desc = desc.clone();
                     desc.z = entry.z_base.saturating_add(desc.z.min(100));
                     let mut inspect_item_index = desc.items.iter().position(|item| {
-                        item.id
-                            .as_ref()
-                            .is_some_and(|id| id.as_str() == unbound_widgets::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
+                        item.id.as_ref().is_some_and(|id| {
+                            id.as_str() == unbound_widgets::DEVTOOLS_INSPECT_CONTEXT_MENU_ID
+                        })
                     });
                     if inspect_item_index.is_none()
                         && self.devtools_policy.injects_context_menu_item()

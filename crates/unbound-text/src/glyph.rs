@@ -1459,7 +1459,10 @@ impl GlyphCache {
                                         resolved.size.y,
                                     ),
                                     uv: resolved.slot.uv,
-                                    layer: resolved.slot.layer.saturating_add(self.atlas.base_layer()),
+                                    layer: resolved
+                                        .slot
+                                        .layer
+                                        .saturating_add(self.atlas.base_layer()),
                                     color: resolved.color,
                                     msdf: resolved.msdf,
                                     phase: 0,
@@ -1526,7 +1529,7 @@ impl GlyphCache {
         }
     }
 
-        pub fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.resolved.clear();
         self.atlas.clear();
         self.updates.clear();

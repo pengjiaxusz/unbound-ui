@@ -2411,7 +2411,7 @@ fn emit_breadcrumb_bar<T>(
             400,
             AlignX::Left,
             AlignY::Middle,
-            Token::TEXT_MUTED,
+            Token::TEXT_SECONDARY,
             z_text,
         );
         return;
@@ -2444,7 +2444,7 @@ fn emit_breadcrumb_bar<T>(
                 400,
                 AlignX::Center,
                 AlignY::Middle,
-                Token::TEXT_MUTED,
+                Token::TEXT_SECONDARY,
                 z_text,
             );
             x += sep_w;

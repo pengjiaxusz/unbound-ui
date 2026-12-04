@@ -747,10 +747,7 @@ fn build_projected_fallback_nodes(
             guard += 1;
             let children = semantics.children_of(id);
             let a11y = semantics.get(id);
-            let tag = a11y.map_or_else(
-                || "Root".to_owned(),
-                |n| format!("{:?}", n.role),
-            );
+            let tag = a11y.map_or_else(|| "Root".to_owned(), |n| format!("{:?}", n.role));
             let label = a11y.map_or_else(
                 || format!("#{id:x}"),
                 |n| {
@@ -762,10 +759,8 @@ fn build_projected_fallback_nodes(
                     }
                 },
             );
-            let mut world_rect = a11y.map_or_else(
-                || Rect::new(0.0, 0.0, viewport.x, viewport.y),
-                |n| n.bounds,
-            );
+            let mut world_rect =
+                a11y.map_or_else(|| Rect::new(0.0, 0.0, viewport.x, viewport.y), |n| n.bounds);
             if world_rect.size.x <= 0.0 && world_rect.size.y <= 0.0 {
                 if let Some(&rb) = region_bounds.get(&id) {
                     world_rect = rb;
@@ -837,10 +832,7 @@ fn build_projected_fallback_nodes(
 
         for (key, bounds, is_portal) in orphan_regions {
             let a11y = semantics.get(key);
-            let tag = a11y.map_or_else(
-                || "Region".to_owned(),
-                |n| format!("{:?}", n.role),
-            );
+            let tag = a11y.map_or_else(|| "Region".to_owned(), |n| format!("{:?}", n.role));
             let label = resolve_node_label(key, a11y, None);
             let primitive_count = collector
                 .node_spans
@@ -870,7 +862,8 @@ fn build_projected_selected_detail(
     node: &DevToolsNodeItem,
     semantics: &Semantics,
 ) -> DevToolsSelectedDetail {
-    let box_model = BoxModelMetrics::from_border_rect(node.world_rect, [0.0; 4], [0.0; 4], [0.0; 4]);
+    let box_model =
+        BoxModelMetrics::from_border_rect(node.world_rect, [0.0; 4], [0.0; 4], [0.0; 4]);
     let layout_props = vec![
         StyleProperty {
             name: "bounds".to_owned(),
