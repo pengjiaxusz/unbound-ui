@@ -1308,10 +1308,11 @@ impl<'a> ViewBuilder<'a> {
 
         let scrim_key = dialog.resolved_scrim_key();
         let card_key = dialog.resolved_card_key();
+        let modal_z = self.resolve_modal_z_index(effective_key);
         let mut scrim_desc = RawNodeDesc::container()
             .absolute()
             .size(vp.x, vp.y)
-            .z_index(1200)
+            .z_index(i32::from(modal_z))
             .portal_root()
             .align(Align::Center)
             .justify(Justify::Center)
@@ -1513,10 +1514,11 @@ impl<'a> ViewBuilder<'a> {
             self.overlays
                 .open_declared_with_escape(entry, modal.escape_dismissible, self.focus);
 
+        let modal_z = self.resolve_modal_z_index(effective_key);
         let mut scrim_desc = RawNodeDesc::container()
             .absolute()
             .size(vp.x, vp.y)
-            .z_index(1200)
+            .z_index(i32::from(modal_z))
             .portal_root()
             .align(Align::Center)
             .justify(Justify::Center)

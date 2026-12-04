@@ -6151,6 +6151,9 @@ impl<'a> ViewBuilder<'a> {
     ) -> u16 {
         let idx = u16::try_from(stack_idx).unwrap_or(20).min(20);
         match kind {
+            unbound_widgets::overlay::OverlayKind::Modal => unbound_abi::ZBand::MODAL_BASE
+                .saturating_add(idx.min(8).saturating_mul(1000))
+                .min(unbound_abi::ZBand::MODAL_MAX.saturating_sub(1000)),
             unbound_widgets::overlay::OverlayKind::Menu => 25_000_u16
                 .saturating_add(idx.saturating_mul(1000))
                 .min(49_000),
@@ -7038,7 +7041,23 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明全屏遮罩居中模态弹窗容器（自动开启 `z_index = 1200` 浮层与 `SCRIM` 命中遮罩）。
+    /// 为模态层按 ADR-0060 [`unbound_abi::ZBand::Modal`] 分配绘制基准 Z 序。
+    ///
+    /// 同一帧存在多层嵌套模态框时按声明顺序步进 `1000`（严格高于内部控件最大局部 Z 偏移，
+    /// 避免下层模态框的图标或按钮穿透上层模态遮罩与卡片底板），并钳制在 `ZBand::MODAL_MAX` 之内。
+    pub(crate) fn resolve_modal_z_index(&self, effective_key: u64) -> u16 {
+        let modal_idx = self
+            .overlays
+            .stack()
+            .entries()
+            .iter()
+            .filter(|e| e.kind == unbound_widgets::overlay::OverlayKind::Modal)
+            .position(|e| e.node == effective_key)
+            .unwrap_or(0);
+        Self::overlay_layer_z(unbound_widgets::overlay::OverlayKind::Modal, modal_idx)
+    }
+
+    /// 声明全屏遮罩居中模态弹窗容器（自动开启 `ZBand::MODAL_BASE` 浮层与 `SCRIM` 命中遮罩）。
     #[track_caller]
     pub fn modal_scrim(
         &mut self,
@@ -7052,7 +7071,7 @@ impl<'a> ViewBuilder<'a> {
         let scrim_desc = RawNodeDesc::container()
             .absolute()
             .size(vp.x, vp.y)
-            .z_index(1200)
+            .z_index(i32::from(unbound_abi::ZBand::MODAL_BASE))
             .portal_root()
             .align(unbound_abi::Align::Center)
             .justify(unbound_abi::Justify::Center)
@@ -7076,7 +7095,7 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明右侧滑出抽屉浮层容器（自动开启 `z_index = 1150` 浮层与左侧半透明遮罩）。
+    /// 声明右侧滑出抽屉浮层容器（自动开启 `ZBand::MODAL_BASE` 浮层与左侧半透明遮罩）。
     #[track_caller]
     pub fn drawer_right(
         &mut self,
@@ -7090,7 +7109,7 @@ impl<'a> ViewBuilder<'a> {
             .row()
             .absolute()
             .size(vp.x, vp.y)
-            .z_index(1150)
+            .z_index(i32::from(unbound_abi::ZBand::MODAL_BASE))
             .portal_root()
             .justify(unbound_abi::Justify::FlexEnd)
             .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()));
@@ -8497,11 +8516,15 @@ impl<'a> ViewBuilder<'a> {
                 .window_content_overlay
                 .active()
                 .map_or(0, |active| i32::from(active.z_index));
-            let highest_overlay_z = stack_overlay_z.max(window_overlay_z);
+            let highest_overlay_z = stack_overlay_z
+                .max(window_overlay_z)
+                .max(i32::from(self.z_base));
             let popup_z = highest_overlay_z
                 .saturating_add(900)
                 .max(2900)
-                .min(i32::from(u16::MAX - 200));
+                .min(i32::from(
+                    unbound_abi::ZBand::TOP_MOST_BASE.saturating_sub(200),
+                ));
             let popup_key = select_popup_key(select_key);
             let mut popup_desc = RawNodeDesc::container()
                 .column()

@@ -643,3 +643,143 @@ fn modal_escape_dismissible_flag_is_respected() {
         "modal with escape_dismissible(true) must close on Esc"
     );
 }
+
+// ============================================================================
+// ADR-0060 ZBand::Modal 回归：模态弹窗与确认框严格盖过悬浮亚克力浮岛子控件
+// ============================================================================
+
+#[test]
+fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
+    const ISLAND_KEY: u64 = 0x7280_0001;
+    const ISLAND_BTN_KEY: u64 = 0x7280_0002;
+    const ISLAND_TEXT_KEY: u64 = 0x7280_0003;
+    const DLG_SCRIM_KEY: u64 = 0x7280_0010;
+    const DLG_CARD_KEY: u64 = 0x7280_0011;
+    const DLG_CONFIRM_KEY: u64 = 0x7280_0012;
+    const DLG_CANCEL_KEY: u64 = 0x7280_0013;
+
+    #[derive(Default)]
+    struct IslandModalState {
+        island_btn_clicks: usize,
+        confirm_clicks: usize,
+    }
+
+    struct IslandModalApp;
+
+    impl Application for IslandModalApp {
+        type State = IslandModalState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            IslandModalState::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Click { node, .. } if node == ISLAND_BTN_KEY => {
+                    state.island_btn_clicks += 1;
+                    EventOutcome::new(DirtyFlags::PAINT)
+                }
+                AppEvent::Click { node, .. } if node == DLG_CONFIRM_KEY => {
+                    state.confirm_clicks += 1;
+                    EventOutcome::new(DirtyFlags::PAINT)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            // 1. 底层悬浮亚克力浮岛（位于 FLOATING_ACRYLIC_Z_BASE = 960，内含按钮与文本）。
+            ui.floating_acrylic_column(
+                ISLAND_KEY,
+                unbound_math::Rect::new(40.0, 40.0, 620.0, 400.0),
+                unbound_abi::Edges::all(20.0),
+                12.0,
+                unbound_theme::AcrylicPreset::Medium,
+                |island| {
+                    island.text_primary(ISLAND_TEXT_KEY, "Floating Acrylic Island", 16.0, 600);
+                    island.button(
+                        ISLAND_BTN_KEY,
+                        unbound_widgets::ButtonDesc::label("Background Island Action")
+                            .variant(unbound_widgets::ButtonVariant::Primary),
+                    );
+                },
+            );
+
+            // 2. 居中模态确认框（必须完整落入 ZBand::Modal >= 50_000，完全压住浮岛内容）。
+            let dialog = StandardAlertDialog::new(
+                DLG_SCRIM_KEY,
+                "Confirm Bulk Operation",
+                "This dialog must render completely above floating acrylic islands.",
+            )
+            .scrim_key(DLG_SCRIM_KEY)
+            .card_key(DLG_CARD_KEY)
+            .warning()
+            .confirm_action(DLG_CONFIRM_KEY, "Continue")
+            .cancel_action(DLG_CANCEL_KEY, "Cancel")
+            .scrim_dismissible(false);
+            ui.alert_dialog(dialog);
+        }
+    }
+
+    let mut rt = AppRuntime::new(IslandModalApp, Vec2::new(800.0, 560.0));
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.frame(1.0 / 60.0);
+
+    let island_btn_rect = rt
+        .widget_rect(ISLAND_BTN_KEY)
+        .expect("floating acrylic island button must lay out");
+    let dialog_card_rect = rt
+        .widget_rect(DLG_CARD_KEY)
+        .expect("alert dialog card must lay out");
+
+    // 1. 浮岛内按钮与文本图元深度严格低于 ZBand::POPUP_BASE。
+    let island_max_z = rt
+        .scene()
+        .primitives
+        .iter()
+        .filter(|p| {
+            let z = p.depth_u16();
+            z >= unbound_app::FLOATING_ACRYLIC_Z_BASE && z < unbound_abi::ZBand::POPUP_BASE
+        })
+        .map(|p| p.depth_u16())
+        .max()
+        .expect("floating acrylic island must emit primitives");
+    assert!(
+        island_max_z < unbound_abi::ZBand::POPUP_BASE,
+        "floating acrylic island max z ({island_max_z}) must stay below ZBand::POPUP_BASE"
+    );
+
+    // 2. 模态遮罩与卡片底板图元全部落入 ZBand::Modal（>= 50_000），严格高于浮岛全部子图元。
+    let modal_min_z = rt
+        .scene()
+        .primitives
+        .iter()
+        .filter(|p| p.depth_u16() >= unbound_abi::ZBand::MODAL_BASE)
+        .map(|p| p.depth_u16())
+        .min()
+        .expect("alert dialog must emit primitives in ZBand::Modal");
+    assert!(
+        modal_min_z >= unbound_abi::ZBand::MODAL_BASE && modal_min_z > island_max_z,
+        "modal min z ({modal_min_z}) must be >= MODAL_BASE and strictly > island max z ({island_max_z})"
+    );
+
+    // 3. 命中测试同样被模态遮罩截断：点击浮岛按钮所在坐标不得穿透触发底层按钮。
+    assert!(
+        dialog_card_rect.width() > 0.0 && dialog_card_rect.height() > 0.0,
+        "alert dialog card must have non-zero size"
+    );
+    let click_pt = island_btn_rect.center();
+    let _ = rt.pointer_down(click_pt, PointerButton::Left);
+    let _ = rt.pointer_up(click_pt, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state().island_btn_clicks,
+        0,
+        "clicking over floating acrylic island button while alert_dialog is open must not pierce modal scrim"
+    );
+}
