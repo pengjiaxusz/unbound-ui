@@ -424,7 +424,13 @@ fn tree_view_row_and_toggle_right_click_keeps_context_menu_alive_and_dismisses_o
 
     // 从首帧场景图元读取首行实际布局矩形，避免硬编码根容器偏移。
     let (branch_start, _) = rt.scene().node_spans[&TREE_ROW_BRANCH_ID];
-    let branch_rect = rt.scene().primitives[branch_start as usize].rect;
+    let branch_prim = rt.scene().primitives[branch_start as usize];
+    let branch_rect = Rect::new(
+        branch_prim.local_pos[0],
+        branch_prim.local_pos[1],
+        branch_prim.size[0],
+        branch_prim.size[1],
+    );
 
     // 场景 1：真实右键命中 TreeView 树行主体，打开上下文菜单后不被 prune_anchors 裁剪且图元正常渲染。
     let row_body_pos = Vec2::new(
