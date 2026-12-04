@@ -1248,6 +1248,7 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_DESTROY => {
+                crate::win32_frame::unregister_borderless_dwm_config(hwnd.0 as isize);
                 if let Some(reg) = data.inbound_drop_reg.take() {
                     crate::drag_bridge::revoke_inbound_drop_bridge(hwnd.0 as isize, reg);
                 }
@@ -1934,22 +1935,24 @@ mod win32 {
             user_data.inbound_drop_reg.set(Some(reg));
         }
 
+        let has_backdrop = config
+            .backdrop
+            .is_some_and(|material| material != crate::win32_frame::WindowBackdropMaterial::None);
         if !config.decorations {
-            if config.role == crate::floating::WindowRole::Ghost {
-                // 幽灵窗跳过 `apply_borderless_dwm`（不扩展 1px DWM 顶边），并显式保持 Win11 方角。
-                let corner_pref = ::windows::Win32::Graphics::Dwm::DWMWCP_DONOTROUND;
-                unsafe {
-                    let _ = ::windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                        hwnd,
-                        ::windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE,
-                        (&raw const corner_pref).cast::<c_void>(),
-                        core::mem::size_of_val(&corner_pref) as u32,
-                    );
-                }
-            } else {
-                // 无边框窗口经 WM_NCCALCSIZE 去除非客户区后，通过扩展 1px 顶边帧恢复 DWM 阴影与圆角。
-                crate::win32_frame::apply_borderless_dwm(hwnd.0 as isize);
-            }
+            // 按每窗配置应用无边框 DWM 圆角偏好与 1px 顶边阴影开关，并记录供子类化与 DWM 重组复用。
+            crate::win32_frame::apply_borderless_dwm_with_config(
+                hwnd.0 as isize,
+                crate::win32_frame::BorderlessDwmConfig {
+                    corner_preference: config.corner_preference,
+                    borderless_shadow: config.borderless_shadow,
+                },
+                has_backdrop,
+            );
+        } else if config.corner_preference != crate::window::WindowCornerPreference::Default {
+            let _ = crate::win32_frame::set_window_corner_preference(
+                hwnd.0 as isize,
+                config.corner_preference,
+            );
         }
 
         let initial_dark = crate::win32_frame::system_prefers_dark_mode().unwrap_or(false);

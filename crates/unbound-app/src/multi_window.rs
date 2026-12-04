@@ -1682,9 +1682,24 @@ pub struct MultiWindowCoordinator<A: Application> {
     gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker,
     /// 一旦在存在活跃视频表面时发生 `DeviceLost`，后续恢复会话强制降级视频上传为安全的 Tier 2 `AsyncStaging`。
     video_zero_copy_demoted: bool,
+    /// 上次触发全局资源协调器空闲回收的单调时钟时刻（每秒低频轮询一次）。
+    last_resource_reclaim_tick: Instant,
 }
 
 impl<A: Application> MultiWindowCoordinator<A> {
+    /// 进程级资源空闲回收的低频触发间隔（1 秒）。
+    const RESOURCE_IDLE_RECLAIM_INTERVAL: Duration = Duration::from_secs(1);
+
+    /// 按低频节流触发进程级 [`crate::resource::ResourceRegistry`] 的空闲资源回收钩子。
+    fn maybe_tick_resource_idle_reclaim(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.last_resource_reclaim_tick)
+            >= Self::RESOURCE_IDLE_RECLAIM_INTERVAL
+        {
+            self.last_resource_reclaim_tick = now;
+            crate::resource::ResourceRegistry::global().tick_idle_reclaim(now);
+        }
+    }
+
     /// 为指定窗口设置活跃的 2D 画布世界相机（供 `PassLayer::Canvas` 渲染通道使用）。
     pub fn set_window_canvas_camera(
         &mut self,
@@ -1764,6 +1779,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             tray_menu_last_rect: None,
             gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker::default(),
             video_zero_copy_demoted: false,
+            last_resource_reclaim_tick: Instant::now(),
         }
     }
 
@@ -5203,7 +5219,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
 
     fn next_wake(&self) -> Option<Instant> {
         let now = Instant::now();
-        self.registry
+        let window_wake = self
+            .registry
             .iter()
             .filter(|slot| !slot.context.pacer.is_suspended())
             .filter_map(|slot| {
@@ -5214,7 +5231,14 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     (a, b) => a.or(b),
                 }
             })
-            .min()
+            .min();
+        let reclaim_wake = crate::resource::ResourceRegistry::global()
+            .has_idle_reclaim_owners()
+            .then_some(self.last_resource_reclaim_tick + Self::RESOURCE_IDLE_RECLAIM_INTERVAL);
+        match (window_wake, reclaim_wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn resumed(&mut self, state: &mut PlatformState, window: &NativeWindow) {
@@ -5355,6 +5379,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         window: &NativeWindow,
         event: PlatformEvent,
     ) -> Flow {
+        self.maybe_tick_resource_idle_reclaim(Instant::now());
         let id = platform_window_id(window);
         if self.tray_menu_host.is_prewarmed_window(id) {
             let scale = self
@@ -5866,6 +5891,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
     }
 
     fn frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
+        self.maybe_tick_resource_idle_reclaim(Instant::now());
         if window.is_popup() || self.resolve_popup_window(window).is_some() {
             return Flow::Continue;
         }

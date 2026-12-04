@@ -2202,7 +2202,7 @@ fn main() {
         unbound_app::crash::CrashReportConfig::new("unbound-showcase", env!("CARGO_PKG_VERSION"))
             .with_interactive_dialog(interactive_crash_dialog)
             .with_copy_to_clipboard(true)
-            .with_issue_url("https://github.com/pengjiaxusz/unbound-ui/issues/new"),
+            .with_issue_url("https://github.com/unbound-ui/unbound-ui/issues/new"),
     );
 
     match command {

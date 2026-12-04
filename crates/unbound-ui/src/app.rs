@@ -23,6 +23,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_platform::backend::{Flow, PlatformApp, PlatformWindow};
 use unbound_platform::window::{
     ButtonState, MouseButton, PlatformEvent, PlatformState, SurfaceAlpha, WindowConfig,
+    WindowCornerPreference,
 };
 use unbound_platform::{
     system_prefers_dark_mode, Extent, FrameHitMetrics, NativeWindow, WindowBackdropMaterial,
@@ -209,6 +210,10 @@ pub struct AppConfig {
     pub workspace: WorkspaceConfig,
     /// 内置 UI DevTools 启用策略（默认 [`unbound_widgets::DevToolsPolicy::Enabled`]）。
     pub devtools_policy: unbound_widgets::DevToolsPolicy,
+    /// 窗口圆角偏好（默认 [`WindowCornerPreference::Default`]）。
+    pub corner_preference: WindowCornerPreference,
+    /// 无边框窗口是否启用 1px 顶边 DWM 阴影扩展（默认 `true`）。
+    pub borderless_shadow: bool,
 }
 
 impl Default for AppConfig {
@@ -228,6 +233,8 @@ impl Default for AppConfig {
             splash: SplashConfig::default(),
             workspace: WorkspaceConfig::default(),
             devtools_policy: unbound_widgets::DevToolsPolicy::Enabled,
+            corner_preference: WindowCornerPreference::Default,
+            borderless_shadow: true,
         }
     }
 }
@@ -237,6 +244,20 @@ impl AppConfig {
     #[must_use]
     pub const fn with_workspace(mut self, workspace: WorkspaceConfig) -> Self {
         self.workspace = workspace;
+        self
+    }
+
+    /// 设置窗口圆角偏好（映射至 Win11 `DWMWA_WINDOW_CORNER_PREFERENCE`）。
+    #[must_use]
+    pub const fn with_corner_preference(mut self, preference: WindowCornerPreference) -> Self {
+        self.corner_preference = preference;
+        self
+    }
+
+    /// 设置无边框窗口是否启用 1px 顶边 DWM 阴影扩展。
+    #[must_use]
+    pub const fn with_borderless_shadow(mut self, enabled: bool) -> Self {
+        self.borderless_shadow = enabled;
         self
     }
 
@@ -1509,6 +1530,8 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         backdrop: wants_backdrop,
         window_icon: Some(resolved_icon.to_window_icon()),
         dark_window_icon: resolved_icon.to_dark_window_icon(),
+        corner_preference: config.corner_preference,
+        borderless_shadow: config.borderless_shadow,
         ..Default::default()
     };
 

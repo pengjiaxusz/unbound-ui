@@ -36,7 +36,7 @@
 | `WinUIEx` | WinUIEx | `Community` | 2 | 0 | 2 | [Link](https://github.com/dotMorten/Winuiex) |
 | `LiveCharts2` | LiveCharts2 | `Community` | 1 | 0 | 1 | [Link](https://livecharts.dev/docs/winui/2.0.0-rc1/Overview.Installation) |
 | `PowerToys` | PowerToys | `Community` | 1 | 0 | 1 | [Link](https://github.com/microsoft/PowerToys) |
-| `UnboundNative` | Unbound Native | `Exclusive` | 47 | 0 | 47 | [Link](https://github.com/pengjiaxusz/unbound-ui) |
+| `UnboundNative` | Unbound Native | `Exclusive` | 47 | 0 | 47 | [Link](https://github.com/unbound-ui/unbound-ui) |
 
 ## 四、按功能分类（`ControlCategory`）汇总
 

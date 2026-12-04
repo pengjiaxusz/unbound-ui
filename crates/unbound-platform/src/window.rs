@@ -127,6 +127,35 @@ pub enum SurfaceAlpha {
     PreMultiplied,
 }
 
+/// 窗口圆角偏好（映射至 Win11 `DWMWA_WINDOW_CORNER_PREFERENCE`）。
+///
+/// 允许按窗口语义精细控制操作系统级窗口圆角策略，避免无边框窗口或幽灵覆盖层被迫硬编码统一圆角。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WindowCornerPreference {
+    /// 交由操作系统默认策略决定（`DWMWCP_DEFAULT`）。
+    #[default]
+    Default,
+    /// 禁用圆角，保持锐利直角（`DWMWCP_DONOTROUND`）。
+    DoNotRound,
+    /// 标准系统圆角（`DWMWCP_ROUND`）。
+    Round,
+    /// 小半径圆角（`DWMWCP_ROUNDSMALL`）。
+    RoundSmall,
+}
+
+impl WindowCornerPreference {
+    /// 转换为 Win32 `DWM_WINDOW_CORNER_PREFERENCE` 对应的原始整数枚举值。
+    #[must_use]
+    pub const fn dwm_corner_preference_raw(self) -> u32 {
+        match self {
+            Self::Default => 0,
+            Self::DoNotRound => 1,
+            Self::Round => 2,
+            Self::RoundSmall => 3,
+        }
+    }
+}
+
 /// 幽灵窗（`Ghost`）的结构化用途标识。
 ///
 /// 用于在并发创建多类幽灵窗时精确区分拖拽代理窗、拖出预览窗与业务自定义幽灵窗，
@@ -328,6 +357,10 @@ pub struct WindowConfig {
     pub window_icon: Option<WindowIcon>,
     /// 可选的深色主题专用多分辨率窗口图标（深色模式生效时优先于 `window_icon` 应用，未设置时自动回退至 `window_icon`）。
     pub dark_window_icon: Option<WindowIcon>,
+    /// 窗口圆角偏好（默认 [`WindowCornerPreference::Default`]；幽灵窗默认 [`WindowCornerPreference::DoNotRound`]）。
+    pub corner_preference: WindowCornerPreference,
+    /// 无边框窗口是否扩展 1px 顶边 DWM 阴影帧（默认 `true`；幽灵窗默认 `false`）。
+    pub borderless_shadow: bool,
 }
 
 impl Default for WindowConfig {
@@ -354,6 +387,8 @@ impl Default for WindowConfig {
             launch_token: None,
             window_icon: None,
             dark_window_icon: None,
+            corner_preference: WindowCornerPreference::Default,
+            borderless_shadow: true,
         }
     }
 }
@@ -455,6 +490,20 @@ impl WindowConfig {
         self
     }
 
+    /// 设置窗口圆角偏好（映射至 Win11 `DWMWA_WINDOW_CORNER_PREFERENCE`）。
+    #[must_use]
+    pub const fn with_corner_preference(mut self, preference: WindowCornerPreference) -> Self {
+        self.corner_preference = preference;
+        self
+    }
+
+    /// 设置无边框窗口是否启用 1px 顶边 DWM 阴影扩展。
+    #[must_use]
+    pub const fn with_borderless_shadow(mut self, enabled: bool) -> Self {
+        self.borderless_shadow = enabled;
+        self
+    }
+
     /// 设置窗口语义角色，并同步更新对应的默认浮窗策略。
     #[must_use]
     pub const fn with_role(mut self, role: WindowRole) -> Self {
@@ -518,17 +567,19 @@ impl WindowConfig {
         }
     }
 
-    /// 配置为幽灵透明覆盖层（无边框、不可缩放、无激活、置顶、跳过任务栏、鼠标穿透）。
+    /// 配置为幽灵透明覆盖层（无边框、不可缩放、无激活、置顶、跳过任务栏、鼠标穿透、方角且无阴影）。
     #[must_use]
     pub const fn ghost(mut self) -> Self {
         self.role = WindowRole::Ghost;
         self.floating_policy = FloatingWindowPolicy::ghost_default();
         self.decorations = false;
         self.resizable = false;
+        self.corner_preference = WindowCornerPreference::DoNotRound;
+        self.borderless_shadow = false;
         self
     }
 
-    /// 配置为带明确用途标识的幽灵透明覆盖层（在多窗口协调器中按用途物理隔离）。
+    /// 配置为带明确用途标识的幽灵透明覆盖层（在多窗口协调器中按用途物理隔离，默认方角且无阴影）。
     #[must_use]
     pub const fn ghost_with_purpose(mut self, purpose: GhostPurpose) -> Self {
         self.role = WindowRole::Ghost;
@@ -536,6 +587,8 @@ impl WindowConfig {
         self.ghost_purpose = Some(purpose);
         self.decorations = false;
         self.resizable = false;
+        self.corner_preference = WindowCornerPreference::DoNotRound;
+        self.borderless_shadow = false;
         self
     }
 
@@ -1601,5 +1654,50 @@ mod tests {
             WindowConfig::default().with_themed_window_icon(icon.clone(), dark_icon.clone());
         assert_eq!(themed.resolved_window_icon(false), Some(&icon));
         assert_eq!(themed.resolved_window_icon(true), Some(&dark_icon));
+    }
+
+    #[test]
+    fn window_corner_preference_and_borderless_shadow_defaults_and_builders() {
+        assert_eq!(
+            WindowCornerPreference::default(),
+            WindowCornerPreference::Default
+        );
+        assert_eq!(
+            WindowCornerPreference::Default.dwm_corner_preference_raw(),
+            0
+        );
+        assert_eq!(
+            WindowCornerPreference::DoNotRound.dwm_corner_preference_raw(),
+            1
+        );
+        assert_eq!(WindowCornerPreference::Round.dwm_corner_preference_raw(), 2);
+        assert_eq!(
+            WindowCornerPreference::RoundSmall.dwm_corner_preference_raw(),
+            3
+        );
+
+        let default_cfg = WindowConfig::default();
+        assert_eq!(
+            default_cfg.corner_preference,
+            WindowCornerPreference::Default
+        );
+        assert!(default_cfg.borderless_shadow);
+
+        let custom = WindowConfig::default()
+            .with_corner_preference(WindowCornerPreference::RoundSmall)
+            .with_borderless_shadow(false);
+        assert_eq!(custom.corner_preference, WindowCornerPreference::RoundSmall);
+        assert!(!custom.borderless_shadow);
+
+        let ghost = WindowConfig::default().ghost();
+        assert_eq!(ghost.corner_preference, WindowCornerPreference::DoNotRound);
+        assert!(!ghost.borderless_shadow);
+
+        let ghost_purpose = WindowConfig::default().ghost_with_purpose(GhostPurpose::DragProxy);
+        assert_eq!(
+            ghost_purpose.corner_preference,
+            WindowCornerPreference::DoNotRound
+        );
+        assert!(!ghost_purpose.borderless_shadow);
     }
 }

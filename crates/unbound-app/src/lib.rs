@@ -89,6 +89,7 @@ pub mod overlay_manager;
 pub mod performance;
 pub mod persistence;
 pub mod prelude;
+pub mod resource;
 pub mod router;
 pub mod scene_upload;
 pub mod scheduler;
@@ -170,6 +171,10 @@ pub use performance::{
 pub use persistence::{
     PersistedScrollEntry, PersistedUiStateSnapshot, ScrollPersistenceManager, ScrollRestoreTicket,
     DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, PERSISTED_UI_STATE_SCHEMA_VERSION,
+};
+pub use resource::{
+    ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, OperationSilenceGuard,
+    ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
 };
 pub use router::{RouteEntry, RouterStack, TransitionDirection};
 pub use scene_upload::{
@@ -298,7 +303,7 @@ pub use unbound_gpu::{
     ExternalTextureFilter, ImageChannelMask, TextureAddressMode, VideoUploadTier,
 };
 pub use unbound_input::{FocusGroup, FocusGroupMode, RovingKey, RovingOrientation};
-pub use unbound_platform::{HostMemoryTelemetry, WindowBackdropMaterial};
+pub use unbound_platform::{HostMemoryTelemetry, WindowBackdropMaterial, WindowCornerPreference};
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::UiWidget;
 pub use unbound_widgets::slider::{Orientation, SliderOrientation};

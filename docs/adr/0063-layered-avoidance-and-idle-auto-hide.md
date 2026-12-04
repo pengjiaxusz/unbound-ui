@@ -2,7 +2,7 @@
 
 **Status**: accepted
 
-**Related**: [ADR-0060（统一浮层通道与五段式 Z 域分层不变量）](0060-unified-overlay-surface-channel-and-z-band-invariants.md)、[#543](https://github.com/pengjiaxusz/unbound-ui/issues/543)、[#544](https://github.com/pengjiaxusz/unbound-ui/issues/544)
+**Related**: [ADR-0060（统一浮层通道与五段式 Z 域分层不变量）](0060-unified-overlay-surface-channel-and-z-band-invariants.md)、[#543](https://github.com/unbound-ui/unbound-ui/issues/543)、[#544](https://github.com/unbound-ui/unbound-ui/issues/544)
 
 ## Context
 
