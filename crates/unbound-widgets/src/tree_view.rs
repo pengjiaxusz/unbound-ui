@@ -20,14 +20,14 @@ use unbound_world::virtualize::{TreeRow, VirtualTree, WindowUpdate};
 use crate::ergonomics::TextCtx;
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::primitive::{curve_stroke, focus_ring, glyphs, instance, outlined};
-use crate::shortcut_hint::{
-    emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
-};
 use crate::scroll::{
     emit_scrollbar, ScrollBarDesc, ScrollBarOutput, ScrollPointerEvent, ScrollState, ScrollViewDesc,
 };
 use crate::shell::{
     emit_shell_icon_primitives, emit_widget_icon_primitives, ShellIcon, WidgetIcon,
+};
+use crate::shortcut_hint::{
+    emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
 };
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::TextEditState;
@@ -588,7 +588,11 @@ impl TreeViewState {
                         .matched_order()
                         .iter()
                         .copied()
-                        .chain(all_ids.into_iter().filter(|id| self.search_filter.is_visible(*id)))
+                        .chain(
+                            all_ids
+                                .into_iter()
+                                .filter(|id| self.search_filter.is_visible(*id)),
+                        )
                         .collect();
                     self.rebuild(&filtered_roots, |id| {
                         children_of(id)
@@ -1604,7 +1608,8 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     if let Some(spec) = options.shortcut.as_ref().filter(|s| !s.is_empty()) {
         let has_icon = icon != TreeRowIcon::None;
         let has_trailing = options.trailing_icon.is_some();
-        let avail_w = tree_row_shortcut_available_width(desc, row.row.depth, has_icon, has_trailing);
+        let avail_w =
+            tree_row_shortcut_available_width(desc, row.row.depth, has_icon, has_trailing);
         let hint_h = KbdSize::Xs.height();
         let hint_y = rect.origin.y + (rect.size.y - hint_h) * 0.5;
         let mut hint_desc = ShortcutHintDesc::from_spec(
@@ -1715,6 +1720,19 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
 #[must_use]
 pub const fn tree_toggle_node(row_id: u64) -> u64 {
     row_id ^ 0x5452_4545_0001
+}
+
+/// 将命中的树行热区键或折叠箭头子热区键统一归一为对应的行标识 `row_id`。
+#[must_use]
+pub fn resolve_tree_row_hit(hit_node: u64, row_ids: &[u64]) -> Option<u64> {
+    if row_ids.contains(&hit_node) {
+        return Some(hit_node);
+    }
+    let candidate = tree_toggle_node(hit_node);
+    if row_ids.contains(&candidate) {
+        return Some(candidate);
+    }
+    None
 }
 
 /// 输出位于树行上方独立 [`TREE_DIVIDER_HEIGHT`]（`14px`）分隔行垂直居中处的柔和 1px 水平分区分隔线

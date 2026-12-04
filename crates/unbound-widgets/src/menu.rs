@@ -255,9 +255,77 @@ pub struct MenuItemRenderRow<'a> {
     pub phase: PointerPhase,
 }
 
+/// 菜单项稳定语义标识（用于按语义 ID 路由激活与状态更新，彻底取代脆弱下标）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MenuItemId(pub String);
+
+impl MenuItemId {
+    /// 构造语义菜单项标识。
+    #[must_use]
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// 以字符串切片访问内部标识。
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for MenuItemId {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for MenuItemId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl core::fmt::Display for MenuItemId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// 分段切换菜单行（`Segment`）的单个选项定义。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SegmentOption {
+    /// 选项对应的语义值。
+    pub value: String,
+    /// 选项展示文案。
+    pub label: String,
+    /// 可选前置图标。
+    pub widget_icon: WidgetIcon,
+}
+
+impl SegmentOption {
+    /// 创建纯文本分段选项。
+    #[must_use]
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+            widget_icon: WidgetIcon::None,
+        }
+    }
+
+    /// 附加统一前置图标。
+    #[must_use]
+    pub fn with_widget_icon(mut self, icon: WidgetIcon) -> Self {
+        self.widget_icon = icon;
+        self
+    }
+}
+
 /// 菜单中的单行条目。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuItem {
+    /// 稳定语义标识（推荐所有可交互项显式设置，支持跨语言与级联深搜路由）。
+    pub id: Option<MenuItemId>,
     /// 可见标签。
     pub label: String,
     /// 绘制在右侧的快捷键提示（兼容保留，推荐使用 `shortcut_spec` 或 `command_id`）。
@@ -283,6 +351,16 @@ pub struct MenuItem {
     pub widget_icon: WidgetIcon,
     /// 可勾选行的勾选状态（`Some` 表示可勾选）。
     pub checked: Option<bool>,
+    /// 是否为开关切换行（默认开启 `keep_open` 保活语义，点击不解散菜单）。
+    pub is_switch: bool,
+    /// 点击/激活该行后是否保持菜单打开（Zero-Dismiss on Toggle）。
+    pub keep_open: bool,
+    /// 分段切换行的选项列表（非空时表示分段切换行）。
+    pub segments: Option<Vec<SegmentOption>>,
+    /// 分段切换行当前激活的语义值。
+    pub active_segment: Option<String>,
+    /// 可选悬停提示文本。
+    pub tooltip: Option<String>,
     /// 按 `ArrowRight` 打开的嵌套子菜单（若有）。
     pub submenu: Option<Vec<MenuItem>>,
 }
@@ -292,6 +370,7 @@ impl MenuItem {
     #[must_use]
     pub fn action(label: impl Into<String>) -> Self {
         Self {
+            id: None,
             label: label.into(),
             shortcut: String::new(),
             shortcut_spec: None,
@@ -303,6 +382,66 @@ impl MenuItem {
             icon: None,
             widget_icon: WidgetIcon::None,
             checked: None,
+            is_switch: false,
+            keep_open: false,
+            segments: None,
+            active_segment: None,
+            tooltip: None,
+            submenu: None,
+        }
+    }
+
+    /// 创建零解散保活开关行（`Switch`，默认 `keep_open = true`）。
+    #[must_use]
+    pub fn switch(id: impl Into<MenuItemId>, label: impl Into<String>, checked: bool) -> Self {
+        Self {
+            id: Some(id.into()),
+            label: label.into(),
+            shortcut: String::new(),
+            shortcut_spec: None,
+            command_id: None,
+            disabled: false,
+            separator: false,
+            selected: false,
+            danger: false,
+            icon: None,
+            widget_icon: WidgetIcon::None,
+            checked: Some(checked),
+            is_switch: true,
+            keep_open: true,
+            segments: None,
+            active_segment: None,
+            tooltip: None,
+            submenu: None,
+        }
+    }
+
+    /// 创建零解散保活分段切换行（`Segment`，默认 `keep_open = true`）。
+    #[must_use]
+    pub fn segment(
+        id: impl Into<MenuItemId>,
+        label: impl Into<String>,
+        options: Vec<SegmentOption>,
+        active_value: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: Some(id.into()),
+            label: label.into(),
+            shortcut: String::new(),
+            shortcut_spec: None,
+            command_id: None,
+            disabled: false,
+            separator: false,
+            selected: false,
+            danger: false,
+            icon: None,
+            widget_icon: WidgetIcon::None,
+            checked: None,
+            is_switch: false,
+            keep_open: true,
+            segments: Some(options),
+            active_segment: Some(active_value.into()),
+            tooltip: None,
             submenu: None,
         }
     }
@@ -311,6 +450,7 @@ impl MenuItem {
     #[must_use]
     pub fn separator() -> Self {
         Self {
+            id: None,
             label: String::new(),
             shortcut: String::new(),
             shortcut_spec: None,
@@ -322,8 +462,34 @@ impl MenuItem {
             icon: None,
             widget_icon: WidgetIcon::None,
             checked: None,
+            is_switch: false,
+            keep_open: false,
+            segments: None,
+            active_segment: None,
+            tooltip: None,
             submenu: None,
         }
+    }
+
+    /// 绑定稳定语义标识。
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<MenuItemId>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// 配置点击该项后是否保持菜单打开。
+    #[must_use]
+    pub fn keep_open(mut self, keep_open: bool) -> Self {
+        self.keep_open = keep_open;
+        self
+    }
+
+    /// 附加悬停提示文本。
+    #[must_use]
+    pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
     }
 
     /// 标记该行为当前值（下拉框选中项）。
@@ -344,7 +510,9 @@ impl MenuItem {
     #[must_use]
     pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
         let raw = shortcut.into();
-        self.shortcut_spec = parse_shortcut_str(&raw).ok().filter(|spec| !spec.is_empty());
+        self.shortcut_spec = parse_shortcut_str(&raw)
+            .ok()
+            .filter(|spec| !spec.is_empty());
         self.shortcut = raw;
         self
     }
@@ -446,6 +614,154 @@ impl MenuItem {
     pub fn has_submenu(&self) -> bool {
         self.submenu.as_ref().is_some_and(|items| !items.is_empty())
     }
+
+    /// 判断菜单项是否为可激活叶子行（非分隔符且无子菜单）。
+    #[must_use]
+    pub fn is_leaf(&self) -> bool {
+        !self.separator && !self.has_submenu()
+    }
+
+    /// 返回点击该行后是否应保持菜单不关闭。
+    #[must_use]
+    pub fn is_keep_open(&self) -> bool {
+        self.keep_open || self.is_switch || self.segments.is_some()
+    }
+}
+
+/// 在菜单项树（含嵌套子菜单）中按语义标识递归查找条目。
+#[must_use]
+pub fn find_menu_item_by_id<'a>(items: &'a [MenuItem], id: &str) -> Option<&'a MenuItem> {
+    for item in items {
+        if item
+            .id
+            .as_ref()
+            .is_some_and(|item_id| item_id.as_str() == id)
+        {
+            return Some(item);
+        }
+        if let Some(sub) = item.submenu.as_deref() {
+            if let Some(found) = find_menu_item_by_id(sub, id) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// 在菜单项树（含嵌套子菜单）中按语义标识递归查找其完整索引路径。
+#[must_use]
+pub fn find_menu_item_path_by_id(items: &[MenuItem], id: &str) -> Option<Vec<usize>> {
+    fn walk(items: &[MenuItem], id: &str, prefix: &mut Vec<usize>) -> Option<Vec<usize>> {
+        for (idx, item) in items.iter().enumerate() {
+            prefix.push(idx);
+            if item
+                .id
+                .as_ref()
+                .is_some_and(|item_id| item_id.as_str() == id)
+            {
+                return Some(prefix.clone());
+            }
+            if let Some(sub) = item.submenu.as_deref() {
+                if let Some(found) = walk(sub, id, prefix) {
+                    return Some(found);
+                }
+            }
+            prefix.pop();
+        }
+        None
+    }
+    let mut prefix = Vec::new();
+    walk(items, id, &mut prefix)
+}
+
+/// 按多级索引路径在菜单项树中定位目标条目。
+#[must_use]
+pub fn find_menu_item_by_path<'a>(items: &'a [MenuItem], path: &[usize]) -> Option<&'a MenuItem> {
+    let (&first, rest) = path.split_first()?;
+    let item = items.get(first)?;
+    if rest.is_empty() {
+        Some(item)
+    } else {
+        find_menu_item_by_path(item.submenu.as_deref()?, rest)
+    }
+}
+
+/// 按语义标识递归更新菜单项的勾选/开关状态，返回是否命中并更新。
+pub fn set_menu_item_checked_by_id(items: &mut [MenuItem], id: &str, checked: bool) -> bool {
+    for item in items {
+        if item
+            .id
+            .as_ref()
+            .is_some_and(|item_id| item_id.as_str() == id)
+        {
+            item.checked = Some(checked);
+            return true;
+        }
+        if let Some(sub) = item.submenu.as_deref_mut() {
+            if set_menu_item_checked_by_id(sub, id, checked) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 按语义标识递归更新分段切换行的当前激活值，返回是否命中并更新。
+pub fn set_menu_item_segment_by_id(
+    items: &mut [MenuItem],
+    id: &str,
+    value: impl Into<String>,
+) -> bool {
+    let val = value.into();
+    fn walk(items: &mut [MenuItem], id: &str, val: &str) -> bool {
+        for item in items {
+            if item
+                .id
+                .as_ref()
+                .is_some_and(|item_id| item_id.as_str() == id)
+                && item
+                    .segments
+                    .as_ref()
+                    .is_some_and(|opts| opts.iter().any(|opt| opt.value == val))
+            {
+                item.active_segment = Some(val.to_owned());
+                return true;
+            }
+            if let Some(sub) = item.submenu.as_deref_mut() {
+                if walk(sub, id, val) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    walk(items, id, &val)
+}
+
+/// 递归清理菜单项列表中的首尾分隔符与连续重复分隔符。
+#[must_use]
+pub fn sanitize_menu_separators(items: Vec<MenuItem>) -> Vec<MenuItem> {
+    let mut out: Vec<MenuItem> = Vec::with_capacity(items.len());
+    for mut item in items {
+        if let Some(sub) = item.submenu.take() {
+            let cleaned = sanitize_menu_separators(sub);
+            if !cleaned.is_empty() {
+                item.submenu = Some(cleaned);
+            }
+        }
+        if item.separator {
+            if out.is_empty() || out.last().is_some_and(|prev| prev.separator) {
+                continue;
+            }
+            out.push(item);
+        } else {
+            out.push(item);
+        }
+    }
+    while out.last().is_some_and(|item| item.separator) {
+        out.pop();
+    }
+    out
 }
 
 /// 菜单的纯描述符。
@@ -547,6 +863,18 @@ impl MenuDesc {
         for item in &mut self.items {
             item.sync_shortcut(registry, overrides);
         }
+    }
+
+    /// 在当前菜单树中按语义标识递归查找条目。
+    #[must_use]
+    pub fn find_by_id(&self, id: &str) -> Option<&MenuItem> {
+        find_menu_item_by_id(&self.items, id)
+    }
+
+    /// 按多级索引路径在当前菜单树中定位目标条目。
+    #[must_use]
+    pub fn item_at_path(&self, path: &[usize]) -> Option<&MenuItem> {
+        find_menu_item_by_path(&self.items, path)
     }
 
     /// 判断当前菜单是否需要为左侧图标列保留统一对齐宽度。
@@ -1327,7 +1655,8 @@ pub fn emit_menu_with_text_ctx(
         );
 
         let label_glyphs = if arb.label_max_width > 0.0 && !item.label.is_empty() {
-            let fitted = text_ctx.ellipsize_line(&item.label, label_font_size, 400, arb.label_max_width);
+            let fitted =
+                text_ctx.ellipsize_line(&item.label, label_font_size, 400, arb.label_max_width);
             if fitted.is_empty() {
                 Vec::new()
             } else {
@@ -1364,7 +1693,8 @@ pub fn emit_menu_with_text_ctx(
         })
         .collect();
 
-    let (mut out, entry) = emit_menu_with_rows(node, anchor_node, desc, state, control, &render_rows);
+    let (mut out, entry) =
+        emit_menu_with_rows(node, anchor_node, desc, state, control, &render_rows);
     for (idx, hint_opt) in row_hints.into_iter().enumerate() {
         let Some(hint_desc) = hint_opt else {
             continue;
@@ -1844,7 +2174,8 @@ mod tests {
 
     #[test]
     fn menu_item_parses_shortcut_and_arbitrates_narrow_space() {
-        let item = MenuItem::action("Very Long Menu Action Title").with_shortcut("Ctrl+Shift+P / F2");
+        let item =
+            MenuItem::action("Very Long Menu Action Title").with_shortcut("Ctrl+Shift+P / F2");
         assert!(item.effective_shortcut_spec().is_some());
 
         // 宽空间：完整保留主文案与快捷键。

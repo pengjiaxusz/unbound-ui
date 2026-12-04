@@ -28,6 +28,7 @@ pub mod draw_list;
 pub mod ergonomics;
 pub mod inventory;
 pub mod marquee;
+pub mod menu_composer;
 pub mod primitive;
 pub mod procedural_grid;
 pub mod search_box;
@@ -756,11 +757,12 @@ pub use address_bar::{
     address_bar_owns_node, address_bar_sub_node, compute_layout, compute_text_edit_visual,
     emit_address_bar, emit_address_bar_chrome, emit_address_bar_dropdown_text_layer,
     emit_address_bar_dropdown_text_overlay, emit_address_bar_text_layer,
-    emit_address_bar_with_dropdown, emit_address_bar_with_visual, AddressBarChromeStyle,
-    AddressBarDesc, AddressBarDropdownLayout, AddressBarDropdownMode, AddressBarEvent,
-    AddressBarHitKind, AddressBarLayout, AddressBarState, AddressBarTextVisual,
-    BreadcrumbDropdownAnchor, BreadcrumbDropdownItem, BreadcrumbDropdownLayout, PathSegment,
-    SearchIconPlacement, SegmentLayout, ADDRESS_BAR_FONT_SIZE, ADDRESS_BAR_HEIGHT,
+    emit_address_bar_with_dropdown, emit_address_bar_with_visual, resolve_address_bar_segment_hit,
+    resolve_address_bar_sub_node, AddressBarChromeStyle, AddressBarDesc, AddressBarDropdownLayout,
+    AddressBarDropdownMode, AddressBarEvent, AddressBarHitKind, AddressBarLayout, AddressBarState,
+    AddressBarTextVisual, BreadcrumbDropdownAnchor, BreadcrumbDropdownItem,
+    BreadcrumbDropdownLayout, PathSegment, SearchIconPlacement, SegmentLayout,
+    ADDRESS_BAR_FONT_SIZE, ADDRESS_BAR_HEIGHT,
 };
 pub use copy_button::{
     emit_copy_button, emit_read_only_input, read_only_copy_node, CopyButtonDesc, CopyButtonState,
@@ -1047,7 +1049,10 @@ pub use containers::{
     emit_border, emit_card, emit_stack, CardDesc, CardTokens, StackDesc, WrapDesc,
     CARD_BORDER_WIDTH, CARD_ELEVATIONS, CARD_RADIUS, WRAP_FLAG,
 };
-pub use context_menu::{ContextClose, ContextKey, ContextMenuState};
+pub use context_menu::{
+    ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuService, ContextMenuState,
+    MenuInteraction, SessionToken,
+};
 pub use curve_editor::{
     emit_curve_editor, emit_gradient_editor, CurveEditorDesc, CurveEditorState, CurveHandle,
     GradientEditorState, GradientStop,
@@ -1113,10 +1118,16 @@ pub use marquee::{
 };
 pub use masonry::{emit_masonry, AspectRatioBoxDesc, MasonryDesc, MasonryItem};
 pub use menu::{
-    emit_menu, emit_menu_with_rows, measure_menu_width, menu_item_node, place_submenu_rect,
-    submenu_panel_node, MenuDesc, MenuItem, MenuItemRenderRow, MenuState, MenuWidget,
-    CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY, MENU_BACKDROP_BLUR, MENU_ICON_SIZE,
-    MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_RADIUS, MENU_SEPARATOR_HEIGHT,
+    emit_menu, emit_menu_with_rows, find_menu_item_by_id, find_menu_item_by_path,
+    find_menu_item_path_by_id, measure_menu_width, menu_item_node, place_submenu_rect,
+    sanitize_menu_separators, set_menu_item_checked_by_id, set_menu_item_segment_by_id,
+    submenu_panel_node, MenuDesc, MenuItem, MenuItemId, MenuItemRenderRow, MenuState, MenuWidget,
+    SegmentOption, CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY, MENU_BACKDROP_BLUR,
+    MENU_ICON_SIZE, MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_RADIUS,
+    MENU_SEPARATOR_HEIGHT,
+};
+pub use menu_composer::{
+    compose_contributions, MenuComposer, MenuContribution, MenuContributor, MenuSection,
 };
 pub use menubar::{
     emit_menubar, emit_menubar_item, reduce_menubar_key, MenuBarDesc, MenuBarItem, MenuBarKey,
@@ -1302,10 +1313,11 @@ pub use tree_table::{
 };
 pub use tree_view::{
     emit_tree_background, emit_tree_row, emit_tree_row_divider, emit_tree_row_with_icon,
-    emit_tree_row_with_options, emit_tree_scrollbar, tree_row_label_max_width, tree_row_label_x,
-    tree_row_trailing_icon_rect, tree_toggle_node, TreeRowIcon, TreeRowOptions, TreeViewDensity,
-    TreeViewDesc, TreeViewEvent, TreeViewRow, TreeViewState, TreeViewTokens, TREE_DIVIDER_HEIGHT,
-    TREE_FONT_SIZE, TREE_ICON_GAP, TREE_ICON_SIZE, TREE_ROW_COMPACT, TREE_TRAILING_ICON_SIZE,
+    emit_tree_row_with_options, emit_tree_scrollbar, resolve_tree_row_hit,
+    tree_row_label_max_width, tree_row_label_x, tree_row_trailing_icon_rect, tree_toggle_node,
+    TreeRowIcon, TreeRowOptions, TreeViewDensity, TreeViewDesc, TreeViewEvent, TreeViewRow,
+    TreeViewState, TreeViewTokens, TREE_DIVIDER_HEIGHT, TREE_FONT_SIZE, TREE_ICON_GAP,
+    TREE_ICON_SIZE, TREE_ROW_COMPACT, TREE_TRAILING_ICON_SIZE,
 };
 pub use virtual_masonry::{emit_virtual_masonry, VirtualMasonryDesc, VirtualMasonryState};
 pub use virtual_views::{

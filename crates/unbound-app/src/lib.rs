@@ -8501,8 +8501,8 @@ struct ActiveContextMenuLevel {
     path: Vec<usize>,
     /// 当前层级面板在视口中的实际矩形。
     rect: Rect,
-    /// 当前层级每项的状态：`(selectable, has_submenu)`。
-    items: Vec<(bool, bool)>,
+    /// 当前层级每项的状态：`(selectable, has_submenu, keep_open)`。
+    items: Vec<(bool, bool, bool)>,
 }
 
 /// 单帧已挂载上下文菜单（含级联子菜单链）的交互与点击反解条目。
@@ -15535,7 +15535,13 @@ impl<A: Application> AppRuntime<A> {
                         items: desc
                             .items
                             .iter()
-                            .map(|item| (!state.disabled && item.selectable(), item.has_submenu()))
+                            .map(|item| {
+                                (
+                                    !state.disabled && item.selectable(),
+                                    item.has_submenu(),
+                                    item.is_keep_open(),
+                                )
+                            })
                             .collect(),
                     });
 
@@ -15623,7 +15629,11 @@ impl<A: Application> AppRuntime<A> {
                                 .items
                                 .iter()
                                 .map(|item| {
-                                    (!state.disabled && item.selectable(), item.has_submenu())
+                                    (
+                                        !state.disabled && item.selectable(),
+                                        item.has_submenu(),
+                                        item.is_keep_open(),
+                                    )
                                 })
                                 .collect(),
                         });
@@ -16758,7 +16768,7 @@ impl<A: Application> AppRuntime<A> {
                         TabSubHit::Item { .. } => {}
                     }
                 }
-                if let Some((menu_owner_key, item_path, has_submenu)) =
+                if let Some((menu_owner_key, item_path, has_submenu, keep_open)) =
                     self.resolve_context_menu_item_path(target)
                 {
                     if has_submenu {
@@ -16771,16 +16781,24 @@ impl<A: Application> AppRuntime<A> {
                     }
                     self.ctx
                         .record_context_menu_activated_path(menu_owner_key, item_path.clone());
-                    self.context_menu_submenu_paths.remove(&menu_owner_key);
-                    let closed = self.overlays.close(menu_owner_key, &mut self.focus);
-                    if closed {
-                        self.sync_focus_context();
-                    }
+                    let closed = if keep_open {
+                        false
+                    } else {
+                        self.context_menu_submenu_paths.remove(&menu_owner_key);
+                        let did_close = self.overlays.close(menu_owner_key, &mut self.focus);
+                        if did_close {
+                            self.sync_focus_context();
+                        }
+                        did_close
+                    };
                     let mut flags = self.dispatch(AppEvent::ContextMenuAction {
                         menu: menu_owner_key,
                         path: item_path,
                     });
-                    if closed {
+                    if keep_open {
+                        self.force_rebuild = true;
+                        flags = flags.merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT);
+                    } else if closed {
                         self.force_rebuild = true;
                         flags = flags.merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT).merge(
                             self.dispatch(AppEvent::OverlayDismissed {
@@ -17124,16 +17142,36 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 将命中的子热区键反解为所属上下文菜单的用户键、完整项路径以及是否携带子菜单。
-    fn resolve_context_menu_item_path(&self, target: u64) -> Option<(u64, Vec<usize>, bool)> {
+    /// 批量关闭本窗口内全部可轻关闭临时浮层（含上下文菜单与级联路径），供失焦与多窗单会话互斥使用。
+    pub fn dismiss_transient_overlays(&mut self, restore_focus: bool) -> Vec<u64> {
+        let closed = self
+            .overlays
+            .dismiss_all_light_dismiss(&mut self.focus, restore_focus);
+        if closed.is_empty() {
+            return closed;
+        }
+        if restore_focus {
+            self.sync_focus_context();
+        }
+        for &node in &closed {
+            self.context_menu_submenu_paths.remove(&node);
+            let _ = self.dispatch(AppEvent::OverlayDismissed { node });
+        }
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::PAINT | DirtyFlags::LAYOUT);
+        closed
+    }
+
+    /// 将命中的子热区键反解为所属上下文菜单的用户键、完整项路径、是否携带子菜单及是否保活。
+    fn resolve_context_menu_item_path(&self, target: u64) -> Option<(u64, Vec<usize>, bool, bool)> {
         for menu in self.active_context_menus.iter().rev() {
             for level in menu.levels.iter().rev() {
-                for (idx, &(selectable, has_submenu)) in level.items.iter().enumerate() {
+                for (idx, &(selectable, has_submenu, keep_open)) in level.items.iter().enumerate() {
                     if selectable && target == unbound_widgets::menu_item_node(level.panel_key, idx)
                     {
                         let mut full_path = level.path.clone();
                         full_path.push(idx);
-                        return Some((menu.owner_key, full_path, has_submenu));
+                        return Some((menu.owner_key, full_path, has_submenu, keep_open));
                     }
                 }
             }
@@ -17147,7 +17185,8 @@ impl<A: Application> AppRuntime<A> {
         let Some(target) = hovered else {
             return DirtyFlags::NONE;
         };
-        let Some((owner_key, full_path, has_submenu)) = self.resolve_context_menu_item_path(target)
+        let Some((owner_key, full_path, has_submenu, _keep_open)) =
+            self.resolve_context_menu_item_path(target)
         else {
             return DirtyFlags::NONE;
         };
