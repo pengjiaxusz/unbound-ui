@@ -280,6 +280,14 @@ impl SplashController {
         }
     }
 
+    /// 当窗口采用首帧延迟显示（`deferred_show_on_first_frame`）时，在窗口真正变为可见的时刻
+    /// 重置最短驻留计时起点，避免 GPU 初始化与首帧渲染耗尽 `min_duration`。
+    pub fn on_window_revealed(&mut self, now: Instant) {
+        if matches!(self.phase, SplashPhase::Showing) {
+            self.start = now;
+        }
+    }
+
     /// 推进一次启动画面状态机。
     pub fn tick(&mut self, now: Instant, handle_ready: bool, app_ready: bool) -> SplashTickResult {
         match self.phase {
@@ -492,6 +500,29 @@ mod tests {
 
         let _ = ctrl.tick(t_fade + Duration::from_millis(180), true, false);
         assert_eq!(ctrl.phase(), SplashPhase::Done);
+    }
+
+    #[test]
+    fn splash_on_window_revealed_resets_min_duration_start() {
+        let t0 = Instant::now();
+        let cfg = SplashConfig {
+            min_duration: Duration::from_millis(200),
+            fade_duration: Duration::from_millis(180),
+            ..SplashConfig::default()
+        };
+        let mut ctrl = SplashController::new(cfg, t0, false);
+        let t_reveal = t0 + Duration::from_millis(350);
+        ctrl.on_window_revealed(t_reveal);
+
+        // 显窗后 100ms 仍未满 min_duration(200ms)，必须继续保持 Showing
+        let early = ctrl.tick(t_reveal + Duration::from_millis(100), true, false);
+        assert_eq!(ctrl.phase(), SplashPhase::Showing);
+        assert!(!early.just_timed_out);
+
+        // 显窗后满 200ms 才允许进入 FadingOut
+        let after_min = ctrl.tick(t_reveal + Duration::from_millis(200), true, false);
+        assert!(after_min.needs_redraw);
+        assert_eq!(ctrl.phase(), SplashPhase::FadingOut);
     }
 
     #[test]
