@@ -124,9 +124,10 @@ fn multiline_textbox_supports_real_typing_newline_backspace_and_escape() {
         .sandbox
         .get_text(WidgetCatalogId::TextBoxMultiline, "")
         .to_owned();
-    app.on_key(
+    app.key(
         &PlatformKey::Named("Enter".to_owned()),
         Modifiers::default(),
+        None,
     );
     app.type_text("Line 4: Live edit");
     let after_type = app
@@ -135,9 +136,10 @@ fn multiline_textbox_supports_real_typing_newline_backspace_and_escape() {
         .get_text(WidgetCatalogId::TextBoxMultiline, "");
     assert_eq!(after_type, format!("{initial}\nLine 4: Live edit"));
 
-    app.on_key(
+    app.key(
         &PlatformKey::Named("Backspace".to_owned()),
         Modifiers::default(),
+        None,
     );
     let after_bs = app
         .state
@@ -145,9 +147,10 @@ fn multiline_textbox_supports_real_typing_newline_backspace_and_escape() {
         .get_text(WidgetCatalogId::TextBoxMultiline, "");
     assert_eq!(after_bs, format!("{initial}\nLine 4: Live edi"));
 
-    app.on_key(
+    app.key(
         &PlatformKey::Named("Escape".to_owned()),
         Modifiers::default(),
+        None,
     );
     assert_eq!(app.state.sandbox.active_text_widget, None);
 }
@@ -163,9 +166,10 @@ fn tag_input_supports_real_commit_and_close_chip() {
     // 聚焦并输入新标签 + 回车提交。
     app.state.sandbox.focus_text_widget(WidgetCatalogId::TagInput, "");
     app.type_text("shaders");
-    app.on_key(
+    app.key(
         &PlatformKey::Named("Enter".to_owned()),
         Modifiers::default(),
+        None,
     );
     assert_eq!(app.state.sandbox.tag_input.tags().len(), initial_len + 1);
     assert_eq!(
@@ -250,9 +254,10 @@ fn address_bar_supports_breadcrumb_history_up_refresh_and_edit_commit() {
     ));
     assert!(app.state.sandbox.address_bar_editing);
     app.type_text("Projects/Unbound/Docs");
-    app.on_key(
+    app.key(
         &PlatformKey::Named("Enter".to_owned()),
         Modifiers::default(),
+        None,
     );
     assert!(!app.state.sandbox.address_bar_editing);
     assert_eq!(
@@ -278,8 +283,8 @@ fn component_knob_panels_never_clip_bottom_controls() {
     for id in checked_ids {
         let mut state = GalleryState::default();
         state.navigate_to_component(id);
-        let layout = tree.compute(Vec2::new(1440.0, 900.0), &state);
-        let page = layout.page.as_ref().expect("component page layout");
+        let _shell = tree.solve(&state, Rect::new(0.0, 0.0, 1440.0, 900.0), 240.0);
+        let page = tree.page_layout(&state, 0.0);
         let card = page
             .cards
             .iter()
