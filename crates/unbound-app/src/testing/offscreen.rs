@@ -1001,8 +1001,13 @@ impl<A: Application> OffscreenTestHarness<A> {
             .as_ref()
             .expect("no rendered frame available; call render_frame first");
         if frame.region_is_uniform(rect) {
+            let sample = frame
+                .clamp_rect(rect)
+                .map(|(x0, y0, _, _)| frame.pixel(x0, y0));
             let dump = self.dump_failure_png(frame, &format!("{label}_uniform"));
-            panic!("offscreen region {rect:?} is uniform ({label}); dump={dump:?}");
+            panic!(
+                "offscreen region {rect:?} is uniform ({label}); sample={sample:?}; dump={dump:?}"
+            );
         }
     }
 
