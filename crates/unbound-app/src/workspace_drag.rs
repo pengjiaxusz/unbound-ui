@@ -2074,6 +2074,10 @@ impl WorkspaceDragCoordinator {
     }
 
     /// 启动整组标签色彩组实时重排、拆窗与跨窗/同窗停靠会话。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "keep public drag entry signature aligned with session begin"
+    )]
     pub fn begin_live_color_group_drag(
         &mut self,
         windows_top_to_bottom: Vec<LiveWindowEntry>,

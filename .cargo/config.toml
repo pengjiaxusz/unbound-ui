@@ -6,6 +6,10 @@
 # 项目特有的 [alias]、rustflags、target 配置请写在受管区域外部
 # 模板更新时仅替换上方 PENGJ_TEMPLATE 区域，本区域内容 100% 保留
 
+# Windows rust-lld 链接大型测试二进制时默认 4KiB PDB 页大小上限为 4GiB，调大至 16KiB 以支持 16GiB PDB
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+rustflags = ["-C", "link-arg=/pdbpagesize:16384"]
+
 # PENGJ_TEMPLATE_START
 # 由 pengj-templates 托管：update 只替换本块，块外内容归用户所有
 [target.x86_64-pc-windows-msvc]
