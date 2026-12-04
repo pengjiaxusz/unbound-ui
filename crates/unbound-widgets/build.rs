@@ -32,6 +32,7 @@ fn main() {
         "canonical",
         "catalog",
         "column_header_bar",
+        "devtools",
         "diff",
         "docking_overlay",
         "drag_hud",

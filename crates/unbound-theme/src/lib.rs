@@ -431,6 +431,133 @@ impl Token {
             _ => Self::WORKSPACE_NESTED_BORDER_3,
         }
     }
+
+    /// 返回已定义语义色令牌的英文常量名；未分配的槽位 ID 返回 `None`。
+    #[must_use]
+    pub const fn name(self) -> Option<&'static str> {
+        match self {
+            Self::NONE => Some("NONE"),
+            Self::SHADOW => Some("SHADOW"),
+            Self::SURFACE => Some("SURFACE"),
+            Self::SURFACE_RAISED => Some("SURFACE_RAISED"),
+            Self::SURFACE_SUNKEN => Some("SURFACE_SUNKEN"),
+            Self::PRIMARY => Some("PRIMARY"),
+            Self::ON_PRIMARY => Some("ON_PRIMARY"),
+            Self::ACCENT => Some("ACCENT"),
+            Self::ON_ACCENT => Some("ON_ACCENT"),
+            Self::OUTLINE => Some("OUTLINE"),
+            Self::OUTLINE_STRONG => Some("OUTLINE_STRONG"),
+            Self::ON_SURFACE => Some("ON_SURFACE"),
+            Self::ON_SURFACE_MUTED => Some("ON_SURFACE_MUTED"),
+            Self::ERROR => Some("ERROR"),
+            Self::ON_ERROR => Some("ON_ERROR"),
+            Self::WARNING => Some("WARNING"),
+            Self::SUCCESS => Some("SUCCESS"),
+            Self::SELECTION => Some("SELECTION"),
+            Self::ON_SELECTION => Some("ON_SELECTION"),
+            Self::HOVER => Some("HOVER"),
+            Self::PRESSED => Some("PRESSED"),
+            Self::DISABLED => Some("DISABLED"),
+            Self::ON_DISABLED => Some("ON_DISABLED"),
+            Self::GRID => Some("GRID"),
+            Self::CANVAS_BACKDROP => Some("CANVAS_BACKDROP"),
+            Self::CANVAS_NODE => Some("CANVAS_NODE"),
+            Self::CANVAS_NODE_SELECTED => Some("CANVAS_NODE_SELECTED"),
+            Self::SNAP_GUIDE => Some("SNAP_GUIDE"),
+            Self::TEXT_PRIMARY => Some("TEXT_PRIMARY"),
+            Self::TEXT_SECONDARY => Some("TEXT_SECONDARY"),
+            Self::TEXT_DISABLED => Some("TEXT_DISABLED"),
+            Self::SCRIM => Some("SCRIM"),
+            Self::PRIMARY_HOVER => Some("PRIMARY_HOVER"),
+            Self::PRIMARY_PRESSED => Some("PRIMARY_PRESSED"),
+            Self::PRIMARY_SOFT => Some("PRIMARY_SOFT"),
+            Self::SECONDARY_SOFT => Some("SECONDARY_SOFT"),
+            Self::SUCCESS_SOFT => Some("SUCCESS_SOFT"),
+            Self::WARNING_SOFT => Some("WARNING_SOFT"),
+            Self::ERROR_SOFT => Some("ERROR_SOFT"),
+            Self::FOCUS_RING => Some("FOCUS_RING"),
+            Self::CONTROL_TRACK => Some("CONTROL_TRACK"),
+            Self::CONTROL_THUMB => Some("CONTROL_THUMB"),
+            Self::CONTROL_HOVER => Some("CONTROL_HOVER"),
+            Self::HEADER_BG => Some("HEADER_BG"),
+            Self::NAV_BG => Some("NAV_BG"),
+            Self::NAV_HOVER => Some("NAV_HOVER"),
+            Self::NAV_SELECTED => Some("NAV_SELECTED"),
+            Self::DIVIDER => Some("DIVIDER"),
+            Self::CODE_BG => Some("CODE_BG"),
+            Self::CODE_TEXT => Some("CODE_TEXT"),
+            Self::OVERLAY_BG => Some("OVERLAY_BG"),
+            Self::HERO_START => Some("HERO_START"),
+            Self::HERO_END => Some("HERO_END"),
+            Self::ON_HERO => Some("ON_HERO"),
+            Self::HERO_SCRIM => Some("HERO_SCRIM"),
+            Self::HUD_BG => Some("HUD_BG"),
+            Self::HUD_TEXT => Some("HUD_TEXT"),
+            Self::ACCENT_SOFT => Some("ACCENT_SOFT"),
+            Self::GRID_DOT => Some("GRID_DOT"),
+            Self::NAV_TEXT => Some("NAV_TEXT"),
+            Self::NAV_TEXT_MUTED => Some("NAV_TEXT_MUTED"),
+            Self::SECONDARY => Some("SECONDARY"),
+            Self::CARD_BG => Some("CARD_BG"),
+            Self::CARD_BORDER => Some("CARD_BORDER"),
+            Self::CONTROL_DISABLED_BG => Some("CONTROL_DISABLED_BG"),
+            Self::CONTROL_DISABLED_BORDER => Some("CONTROL_DISABLED_BORDER"),
+            Self::CONTROL_DISABLED_THUMB => Some("CONTROL_DISABLED_THUMB"),
+            Self::INDETERMINATE_FILL => Some("INDETERMINATE_FILL"),
+            Self::INPUT_BG => Some("INPUT_BG"),
+            Self::INPUT_BORDER_HOVER => Some("INPUT_BORDER_HOVER"),
+            Self::INPUT_BORDER_ERROR => Some("INPUT_BORDER_ERROR"),
+            Self::INPUT_BORDER_WARNING => Some("INPUT_BORDER_WARNING"),
+            Self::PREEDIT_UNDERLINE => Some("PREEDIT_UNDERLINE"),
+            Self::SUBMENU_ARROW => Some("SUBMENU_ARROW"),
+            Self::ACCENT_SWATCH_0 => Some("ACCENT_SWATCH_0"),
+            Self::ACCENT_SWATCH_1 => Some("ACCENT_SWATCH_1"),
+            Self::ACCENT_SWATCH_2 => Some("ACCENT_SWATCH_2"),
+            Self::ACCENT_SWATCH_3 => Some("ACCENT_SWATCH_3"),
+            Self::ACCENT_SWATCH_4 => Some("ACCENT_SWATCH_4"),
+            Self::ACCENT_SWATCH_5 => Some("ACCENT_SWATCH_5"),
+            Self::ACCENT_SWATCH_6 => Some("ACCENT_SWATCH_6"),
+            Self::ACCENT_SWATCH_7 => Some("ACCENT_SWATCH_7"),
+            Self::ACCENT_SWATCH_8 => Some("ACCENT_SWATCH_8"),
+            Self::ACCENT_SWATCH_9 => Some("ACCENT_SWATCH_9"),
+            Self::CONTROL_FILL => Some("CONTROL_FILL"),
+            Self::CONTROL_STROKE => Some("CONTROL_STROKE"),
+            Self::CONTROL_TRACK_STROKE => Some("CONTROL_TRACK_STROKE"),
+            Self::CONTROL_THUMB_ON => Some("CONTROL_THUMB_ON"),
+            Self::SWITCH_THUMB_OFF => Some("SWITCH_THUMB_OFF"),
+            Self::CONTROL_ALT_FILL_SECONDARY => Some("CONTROL_ALT_FILL_SECONDARY"),
+            Self::CONTROL_ALT_FILL_DISABLED => Some("CONTROL_ALT_FILL_DISABLED"),
+            Self::CONTROL_STRONG_STROKE_DISABLED => Some("CONTROL_STRONG_STROKE_DISABLED"),
+            Self::SLIDER_TRACK_DISABLED => Some("SLIDER_TRACK_DISABLED"),
+            Self::SLIDER_FILL_DISABLED => Some("SLIDER_FILL_DISABLED"),
+            Self::SLIDER_THUMB_DISABLED => Some("SLIDER_THUMB_DISABLED"),
+            Self::CONTROL_STROKE_SECONDARY => Some("CONTROL_STROKE_SECONDARY"),
+            Self::CONTROL_STROKE_STRONG => Some("CONTROL_STROKE_STRONG"),
+            Self::SLIDER_THUMB_DISK => Some("SLIDER_THUMB_DISK"),
+            Self::NAV_CONTENT_BG => Some("NAV_CONTENT_BG"),
+            Self::NAV_CONTENT_STROKE => Some("NAV_CONTENT_STROKE"),
+            Self::CONTROL_STROKE_SUBTLE => Some("CONTROL_STROKE_SUBTLE"),
+            Self::WORKSPACE_SURFACE => Some("WORKSPACE_SURFACE"),
+            Self::STATUS_BAR_SURFACE => Some("STATUS_BAR_SURFACE"),
+            Self::PILL_INPUT_FILL => Some("PILL_INPUT_FILL"),
+            Self::ITEM_SELECTED_BG => Some("ITEM_SELECTED_BG"),
+            Self::ITEM_SELECTED_BORDER => Some("ITEM_SELECTED_BORDER"),
+            Self::WORKSPACE_NESTED_BG_1 => Some("WORKSPACE_NESTED_BG_1"),
+            Self::WORKSPACE_NESTED_BG_2 => Some("WORKSPACE_NESTED_BG_2"),
+            Self::WORKSPACE_NESTED_BG_3 => Some("WORKSPACE_NESTED_BG_3"),
+            Self::WORKSPACE_NESTED_BORDER_1 => Some("WORKSPACE_NESTED_BORDER_1"),
+            Self::WORKSPACE_NESTED_BORDER_2 => Some("WORKSPACE_NESTED_BORDER_2"),
+            Self::WORKSPACE_NESTED_BORDER_3 => Some("WORKSPACE_NESTED_BORDER_3"),
+            Self::WORKSPACE_PANE_FOCUS_BORDER => Some("WORKSPACE_PANE_FOCUS_BORDER"),
+            Self::ACRYLIC_TINT_TRANSIENT => Some("ACRYLIC_TINT_TRANSIENT"),
+            Self::ACRYLIC_FALLBACK => Some("ACRYLIC_FALLBACK"),
+            Self::FLYOUT_STROKE => Some("FLYOUT_STROKE"),
+            Self::CAPTION_CLOSE_HOVER => Some("CAPTION_CLOSE_HOVER"),
+            Self::CAPTION_CLOSE_PRESSED => Some("CAPTION_CLOSE_PRESSED"),
+            Self::ON_CAPTION_CLOSE => Some("ON_CAPTION_CLOSE"),
+            _ => None,
+        }
+    }
 }
 
 /// 设计系统定义的全部语义令牌集合。
@@ -1796,6 +1923,35 @@ mod tests {
     #[test]
     fn a_token_out_of_range_saturates_instead_of_panicking() {
         assert_eq!(Token::new(u16::MAX).index(), MAX_TOKENS - 1);
+    }
+
+    #[test]
+    fn token_names_cover_all_defined_tokens_uniquely_and_reject_unknown_ids() {
+        let mut seen = std::collections::HashSet::new();
+        let none_name = Token::NONE.name().expect("Token::NONE must have a name");
+        assert_eq!(none_name, "NONE");
+        assert!(seen.insert(none_name));
+
+        for token in TOKENS {
+            let name = token
+                .name()
+                .unwrap_or_else(|| panic!("token {} missing name()", token.raw()));
+            assert!(!name.is_empty(), "token {} has empty name", token.raw());
+            assert!(
+                seen.insert(name),
+                "duplicate token name {name} for id {}",
+                token.raw()
+            );
+        }
+
+        assert_eq!(Token::SURFACE.name(), Some("SURFACE"));
+        assert_eq!(Token::ACCENT.name(), Some("ACCENT"));
+        assert_eq!(Token::ON_CAPTION_CLOSE.name(), Some("ON_CAPTION_CLOSE"));
+
+        // 未分配的槽位 ID 必须返回 None。
+        assert_eq!(Token::new(119).name(), None);
+        assert_eq!(Token::new(256).name(), None);
+        assert_eq!(Token::new(u16::MAX).name(), None);
     }
 
     #[test]

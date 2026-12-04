@@ -12,6 +12,9 @@ mod control_plane;
 mod control_plane_l3;
 mod ctl_cli;
 mod declarative_ergonomics;
+mod devtools_inspector_l2;
+#[cfg(feature = "offscreen-test")]
+mod devtools_inspector_l3;
 mod event_bubbling;
 mod form_binding;
 mod form_validation;

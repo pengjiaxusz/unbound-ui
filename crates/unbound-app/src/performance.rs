@@ -5,7 +5,7 @@
 //! - 过滤超过 [`IDLE_WAKE_THRESHOLD_MS`]（`250 ms`）的按需重绘休眠唤醒间隔，避免把节能静止误报为
 //!   卡顿尖峰或污染 1% Low / P95；
 //! - 维护 120 帧滑动窗口与 [`DISPLAY_THROTTLE_MS`]（`150 ms`）数字读数防抖，同时保证曲线逐帧记录；
-//! - 管理窗口级浮层 `PerformanceMonitor` 的显隐、热键（默认 `F12`，支持覆写或禁用）与下游自定义指标；
+//! - 管理窗口级浮层 `PerformanceMonitor` 的显隐、热键（默认 `F9`，与 DevTools 的 `F12` 解耦，支持覆写或禁用）与下游自定义指标；
 //! - 开启监测器本身绝不触发空闲窗口空转重绘。
 
 use std::collections::VecDeque;
@@ -67,7 +67,7 @@ pub struct PerformanceCollector {
     snapshot: PerformanceSnapshot,
     /// 窗口级浮层状态（显隐、Compact/Standard 形态、停靠角、当前曲线指标）。
     pub monitor_state: PerformanceMonitorState,
-    /// 托管浮层快捷键（默认 `F12`；设为 `None` 可禁用默认热键）。
+    /// 托管浮层快捷键（默认 `F9`；设为 `None` 可禁用默认热键）。
     pub managed_hotkey: Option<AppKey>,
     /// 托管浮层是否启用鼠标穿透。
     pub click_through: bool,
@@ -82,7 +82,7 @@ impl Default for PerformanceCollector {
 }
 
 impl PerformanceCollector {
-    /// 构造默认性能采集器（120 帧窗口、60 FPS 默认预算、默认 `F12` 托管开关且初始隐藏）。
+    /// 构造默认性能采集器（120 帧窗口、60 FPS 默认预算、默认 `F9` 托管开关且初始隐藏）。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -97,7 +97,7 @@ impl PerformanceCollector {
             custom_metrics: Vec::new(),
             snapshot: PerformanceSnapshot::default(),
             monitor_state: PerformanceMonitorState::default(),
-            managed_hotkey: Some(AppKey::F(12)),
+            managed_hotkey: Some(AppKey::F(9)),
             click_through: false,
             managed_overlay: true,
         }
@@ -435,11 +435,14 @@ mod tests {
     fn hotkey_and_custom_metrics_work() {
         let mut collector = PerformanceCollector::new();
         assert!(!collector.is_active());
-        assert!(collector.handle_key(&AppKey::F(12)));
+        // F12 已独占分配给 UI DevTools，不应触发 PerformanceMonitor。
+        assert!(!collector.handle_key(&AppKey::F(12)));
+        assert!(!collector.is_active());
+        assert!(collector.handle_key(&AppKey::F(9)));
         assert!(collector.is_active());
 
         collector.set_hotkey(None);
-        assert!(!collector.handle_key(&AppKey::F(12)));
+        assert!(!collector.handle_key(&AppKey::F(9)));
 
         collector.set_custom_metric("DecodeQ", "3", None);
         assert_eq!(collector.snapshot().custom_metrics.len(), 1);
