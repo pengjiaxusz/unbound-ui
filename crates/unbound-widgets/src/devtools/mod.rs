@@ -416,20 +416,21 @@ impl DevToolsEventFilter {
             return true;
         }
         let lower = event_kind.to_ascii_lowercase();
-        let is_pointer = lower.contains("pointer")
-            || lower.contains("mouse")
-            || lower.contains("click")
-            || lower.contains("drag")
-            || lower.contains("hover")
-            || lower.contains("tap");
+        let is_scroll =
+            lower.contains("scroll") || lower.contains("wheel") || lower.contains("pan");
+        let is_pointer = !is_scroll
+            && (lower.contains("pointer")
+                || lower.contains("mouse")
+                || lower.contains("click")
+                || lower.contains("drag")
+                || lower.contains("hover")
+                || lower.contains("tap"));
         let is_key = lower.contains("key")
             || lower.contains("char")
             || lower.contains("text")
             || lower.contains("ime")
             || lower.contains("shortcut");
         let is_focus = lower.contains("focus") || lower.contains("blur");
-        let is_scroll =
-            lower.contains("scroll") || lower.contains("wheel") || lower.contains("pan");
         match self {
             Self::All => true,
             Self::Pointer => is_pointer,
@@ -2119,9 +2120,7 @@ impl DevToolsState {
     pub fn sync_search_matches(&mut self, snapshot: &DevToolsSnapshot) {
         let matches = self.matching_node_indices(&snapshot.nodes);
         self.search_match_count = matches.len();
-        if matches.is_empty() {
-            self.search_match_index = 0;
-        } else if self.search_match_index >= matches.len() {
+        if matches.is_empty() || self.search_match_index >= matches.len() {
             self.search_match_index = 0;
         }
     }

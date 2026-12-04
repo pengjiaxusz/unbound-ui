@@ -4266,8 +4266,8 @@ pub fn compute_char_x_offsets(
         if leading_ws > 0 {
             let lead_start = (cursor_x - (leading_ws as f32) * space_w).max(0.0);
             let step = (cursor_x - lead_start) / (leading_ws as f32);
-            for k in 0..leading_ws {
-                xs[k] = lead_start + (k as f32) * step;
+            for (k, slot) in xs.iter_mut().enumerate().take(leading_ws) {
+                *slot = lead_start + (k as f32) * step;
             }
             i = leading_ws;
         }

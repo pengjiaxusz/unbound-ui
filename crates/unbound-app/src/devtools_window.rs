@@ -8,11 +8,11 @@
 use std::sync::Arc;
 
 use unbound_gpu::atlas::AtlasSet;
-use unbound_gpu::camera::Camera;
 use unbound_gpu::data::PassLayer;
 use unbound_gpu::device::Gpu;
-use unbound_gpu::renderer::{Renderer, SceneUpload};
-use unbound_gpu::surface::{AcquireOutcome, CompositeAlpha, PresentConfig, Surface, Swapchain};
+use unbound_gpu::frame::{Camera, Renderer, SceneUpload};
+use unbound_gpu::surface::{AcquireOutcome, Surface, Swapchain};
+use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
 use unbound_math::Vec2;
 use unbound_platform::{NativeWindow, WindowConfig, WindowId, WindowRole};
 use unbound_text::{GlyphCache, TextEngine};
@@ -93,7 +93,7 @@ impl DevToolsWindowSurface {
             .create_vulkan_surface(&gpu)
             .map_err(|err| format!("devtools window surface creation failed: {err:?}"))?;
         let present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
-            .with_composite_alpha(CompositeAlpha::Opaque);
+            .with_composite_alpha(CompositeAlphaMode::Opaque);
         let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
             Ok(sc) => sc,
             Err(err) => {
@@ -231,7 +231,7 @@ impl DevToolsWindowSurface {
                 &self.renderer.gpu.enabled_device_extensions,
                 false,
             )
-            .with_composite_alpha(CompositeAlpha::Opaque);
+            .with_composite_alpha(CompositeAlphaMode::Opaque);
             self.swapchain
                 .recreate(
                     &self.renderer.gpu,

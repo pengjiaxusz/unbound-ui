@@ -6153,7 +6153,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             let target_title = host_ctx.config.title.clone();
             let theme_lut =
-                unbound_theme::ThemeLut::from_palette(host_ctx.runtime.active_palette());
+                unbound_theme::ThemeLut::from_palette(&host_ctx.runtime.active_palette());
             if let Some(mut surf) = self.devtools_windows.remove(&host_id) {
                 surf.set_title(window, &target_title);
                 if surf.dirty {

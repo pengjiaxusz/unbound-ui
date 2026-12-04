@@ -3077,7 +3077,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 self.sync_devtools_window_lifecycle();
                 return Flow::Continue;
             }
-            let theme_lut = unbound_theme::ThemeLut::from_palette(self.runtime.active_palette());
+            let theme_lut = unbound_theme::ThemeLut::from_palette(&self.runtime.active_palette());
             if let Some(mut surf) = self.devtools_window.take() {
                 surf.set_title(window, &self.control_title);
                 if surf.dirty {

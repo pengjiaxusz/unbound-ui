@@ -38,9 +38,9 @@ use unbound_gpu::data::{
 use unbound_input::{
     CommandId, CommandMeta, CommandRegistry, CommandSource, CursorKind, DefaultBinding,
     EffectiveBinding, FocusCause, FocusKey, FocusManager, InputChord, InputSequence, KeyChord,
-    KeyName, Keymap, KeymapOverrides, MouseButton, PointerButton, PointerEvent, Router,
-    ShortcutConflict, ShortcutContextStack, ShortcutEngine, ShortcutInputEvent, TriggerPhase,
-    WheelDirection, detect_conflicts, is_forbidden_global_left_click,
+    KeyName, Keymap, KeymapOverrides, MouseButton, PointerButton, PointerConfig, PointerEvent,
+    Router, ShortcutConflict, ShortcutContextStack, ShortcutEngine, ShortcutInputEvent,
+    TriggerPhase, WheelDirection, detect_conflicts, is_forbidden_global_left_click,
     should_isolate_for_text_input,
 };
 use unbound_layout::{LayoutEngine, LayoutStats};
@@ -9071,7 +9071,7 @@ impl<A: Application> AppRuntime<A> {
             last_right_click_pos: None,
             devtools_top_inset_override: None,
             full_viewport: viewport,
-            last_devtools_content_viewport: Rect::from_origin_size(Vec2::ZERO, viewport),
+            last_devtools_content_viewport: Rect::new(0.0, 0.0, viewport.x, viewport.y),
             devtools_undocked_router: Router::new(PointerConfig::default()),
             devtools_undocked_pointer: Vec2::ZERO,
             devtools_undocked_modifiers: Modifiers::default(),
@@ -9617,7 +9617,7 @@ impl<A: Application> AppRuntime<A> {
                 .devtools()
                 .content_viewport(self.full_viewport)
         } else {
-            Rect::from_origin_size(Vec2::ZERO, self.full_viewport)
+            Rect::new(0.0, 0.0, self.full_viewport.x, self.full_viewport.y)
         }
     }
 
@@ -10485,7 +10485,11 @@ impl<A: Application> AppRuntime<A> {
 
             let changed = self.dispatch_devtools_panel_left_click(target, pos, viewport);
             return Some(if changed {
-                self.mark_devtools_paint() | (self.dirty & DirtyFlags::LAYOUT)
+                let mut flags = self.mark_devtools_paint();
+                if self.dirty.contains(DirtyFlags::LAYOUT) {
+                    flags |= DirtyFlags::LAYOUT;
+                }
+                flags
             } else {
                 DirtyFlags::NONE
             });
@@ -11471,7 +11475,12 @@ impl<A: Application> AppRuntime<A> {
                     .is_some()
             }
             unbound_platform::PlatformEvent::ModifiersChanged(mods) => {
-                self.devtools_undocked_modifiers = *mods;
+                self.devtools_undocked_modifiers = Modifiers {
+                    shift: mods.shift,
+                    ctrl: mods.control,
+                    alt: mods.alt,
+                    meta: mods.meta,
+                };
                 false
             }
             unbound_platform::PlatformEvent::KeyInput { state, key, .. } => {
@@ -11490,17 +11499,19 @@ impl<A: Application> AppRuntime<A> {
                         return true;
                     }
                 }
-                if let Some(flags) = self.handle_devtools_key(app_key, pressed, mods) {
-                    if flags != DirtyFlags::NONE {
-                        return true;
-                    }
+                if let Some(flags) = self.handle_devtools_key(app_key, pressed, mods)
+                    && flags != DirtyFlags::NONE
+                {
+                    return true;
                 }
-                if pressed && !mods.ctrl && !mods.alt && !mods.meta {
-                    if let unbound_platform::PlatformKey::Character(text) = key {
-                        if let Some(flags) = self.handle_devtools_text(text) {
-                            return flags != DirtyFlags::NONE;
-                        }
-                    }
+                if pressed
+                    && !mods.ctrl
+                    && !mods.alt
+                    && !mods.meta
+                    && let unbound_platform::PlatformKey::Character(text) = key
+                    && let Some(flags) = self.handle_devtools_text(text)
+                {
+                    return flags != DirtyFlags::NONE;
                 }
                 false
             }
