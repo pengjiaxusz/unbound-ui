@@ -18485,6 +18485,16 @@ impl<A: Application> AppRuntime<A> {
                 };
                 return;
             }
+            if self
+                .inspector
+                .devtools()
+                .text_selection
+                .is_some_and(|sel| sel.dragging)
+            {
+                self.ctx.hovered = None;
+                self.ctx.cursor = CursorKind::Text;
+                return;
+            }
             let pos = self.ctx.pointer;
             let layout = self.devtools_layout();
             let hit_devtools = self.devtools_hit_at(pos);

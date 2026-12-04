@@ -2842,11 +2842,14 @@ fn emit_kv_row(
     );
 }
 
+/// DevTools 文本整形回调类型别名。
+type TextShaperFn<'a> = &'a mut dyn FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>;
+
 /// 带可选中文本跨度登记与半透明蓝选区高亮的文本发射器。
 struct SpanTextEmitter<'a> {
     spans: Vec<DevToolsSelectableSpan>,
     selection: Option<DevToolsTextSelection>,
-    shaper: &'a mut dyn FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
+    shaper: TextShaperFn<'a>,
 }
 
 impl SpanTextEmitter<'_> {
@@ -3651,10 +3654,14 @@ mod tests {
             .selectable_spans
             .iter()
             .any(|s| s.tab_section == DevToolsSpanSection::StylesIdentity));
-        assert!(first
+        // 在 720px 右侧停靠高度下 StylesProperty 位于折线下方，向下滚动详情区后即可发射并选中。
+        state.detail_scroll_y = 220.0;
+        let scrolled = emit_devtools_panel(&snapshot, &state);
+        assert!(scrolled
             .selectable_spans
             .iter()
             .any(|s| s.tab_section == DevToolsSpanSection::StylesProperty));
+        state.detail_scroll_y = 0.0;
         assert!(first
             .selectable_spans
             .iter()

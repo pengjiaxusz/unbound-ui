@@ -872,7 +872,7 @@ fn build_projected_fallback_nodes(
     violation_keys: &FxHashSet<u64>,
     viewport: Vec2,
 ) -> Vec<DevToolsNodeItem> {
-    let mut nodes = Vec::new();
+    let mut nodes: Vec<DevToolsNodeItem> = Vec::new();
     let mut seen: FxHashSet<u64> = FxHashSet::default();
 
     let mut region_bounds: FxHashMap<u64, Rect> = FxHashMap::default();
