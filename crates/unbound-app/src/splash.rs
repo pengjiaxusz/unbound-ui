@@ -462,18 +462,16 @@ pub fn compose_splash_phase_overlay(
     }
 
     let z_base: u16 = 60_000;
-    // 在 Showing 阶段：OpaqueSurface 绘制 100% 不透明主题底色；InheritBackdrop 且后景激活时透出干净云母材质。
-    // 在 FadingOut 阶段：从 1.0 平滑淡出至 0.0，确保底层主界面由隐渐显、无突兀叠加感。
+    // 在 Showing 与 FadingOut 阶段保持一致：
+    // - OpaqueSurface：始终绘制主题表面底色遮罩并随 opacity 平滑淡出；
+    // - InheritBackdrop：窗口云母/后景材质激活时完全不绘制背景遮罩，让云母效果直接透出且淡出零黑/白闪；
+    //   当窗口未启用或不支持后景材质时，自动退回主题表面底色并随 opacity 平滑淡出。
     let draw_bg = match config.background {
         SplashBackground::OpaqueSurface => true,
-        SplashBackground::InheritBackdrop => !showing_only || !backdrop_active,
+        SplashBackground::InheritBackdrop => !backdrop_active,
     };
     if draw_bg {
-        let bg_alpha = match config.background {
-            SplashBackground::OpaqueSurface => alpha,
-            SplashBackground::InheritBackdrop if backdrop_active => (alpha * 0.96).clamp(0.0, 1.0),
-            SplashBackground::InheritBackdrop => alpha,
-        };
+        let bg_alpha = alpha;
         primitives.push(GpuPrimitiveInstance {
             chunk_id: [0, 0],
             local_pos: [0.0, 0.0],
@@ -649,6 +647,81 @@ mod tests {
         );
         assert_eq!(fade_prims.len(), 3);
         assert!(fade_prims[2].size[0] > cfg.icon_size);
+    }
+
+    #[test]
+    fn splash_inherit_backdrop_omits_background_when_backdrop_active() {
+        let dummy = GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [10.0, 10.0],
+            size: [100.0, 40.0],
+            corner_radii: f16::pack_radii([0.0; 4]),
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: CLIP_NONE,
+            fill_token_or_uv: u32::from(Token::SURFACE.raw()),
+            border_token_or_tex: u32::from(Token::NONE.raw()),
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                PrimType::RoundedRect,
+                BlendMode::Normal,
+                PrimFlags::EMPTY.bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1, 1.0),
+            extra_payload_idx: 0,
+        };
+        let cfg = SplashConfig {
+            background: SplashBackground::InheritBackdrop,
+            ..SplashConfig::default()
+        };
+
+        // 云母/后景激活时，Showing 阶段仅绘制居中图标，不绘制黑/白背景遮罩
+        let (showing_prims, _, _, _) = compose_splash_phase_overlay(
+            &[dummy],
+            &[],
+            &[],
+            &[],
+            Vec2::new(2560.0, 1400.0),
+            true,
+            &cfg,
+            SplashPhase::Showing,
+            1.0,
+            Some(9),
+        );
+        assert_eq!(showing_prims.len(), 1);
+        assert_eq!(showing_prims[0].border_token_or_tex, 9);
+
+        // 云母/后景激活时，FadingOut 阶段同样不绘制背景遮罩，仅保留主界面图元与淡出图标
+        let (fade_prims, _, _, _) = compose_splash_phase_overlay(
+            &[dummy],
+            &[],
+            &[],
+            &[],
+            Vec2::new(2560.0, 1400.0),
+            true,
+            &cfg,
+            SplashPhase::FadingOut,
+            0.5,
+            Some(9),
+        );
+        assert_eq!(fade_prims.len(), 2);
+        assert_eq!(fade_prims[1].border_token_or_tex, 9);
+
+        // 窗口未启用云母/后景时，自动退回主题表面底色遮罩
+        let (fallback_showing, _, _, _) = compose_splash_phase_overlay(
+            &[dummy],
+            &[],
+            &[],
+            &[],
+            Vec2::new(1280.0, 800.0),
+            false,
+            &cfg,
+            SplashPhase::Showing,
+            1.0,
+            Some(9),
+        );
+        assert_eq!(fallback_showing.len(), 2);
+        assert_eq!(fallback_showing[1].border_token_or_tex, 9);
     }
 
     #[test]

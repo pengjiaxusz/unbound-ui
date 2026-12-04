@@ -433,6 +433,25 @@ pub(crate) const fn should_accept_file_drops(role: crate::floating::WindowRole) 
     !matches!(role, crate::floating::WindowRole::Ghost)
 }
 
+/// 计算隐藏创建的初始最大化窗口在首帧渲染前应预置的工作区几何与需保留的常规外框。
+///
+/// 当窗口因启动画面延迟显示（`visible = false`）且 `initial_maximized = true` 时：
+/// - 优先保留 `config_normal_bounds`，缺省时回退到定位后的当前常规外框，供后续取消最大化还原；
+/// - 将隐藏窗口预先尺寸化到目标显示器 `rcWork`，使首帧交换链与启动画面直接按最大化尺寸渲染。
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn resolve_deferred_maximized_bounds(
+    config_normal_bounds: Option<crate::ScreenRect>,
+    current_outer: Option<crate::ScreenRect>,
+    work_area: (i32, i32, i32, i32),
+) -> (Option<crate::ScreenRect>, crate::ScreenRect) {
+    let preserved_normal = config_normal_bounds.or(current_outer);
+    let work_w = (work_area.2 - work_area.0).max(1) as u32;
+    let work_h = (work_area.3 - work_area.1).max(1) as u32;
+    let maximized_work_rect = crate::ScreenRect::new(work_area.0, work_area.1, work_w, work_h);
+    (preserved_normal, maximized_work_rect)
+}
+
 /// 当窗口处于鼠标穿透态时，返回 `WM_NCHITTEST` 应直接响应的 `HTTRANSPARENT (-1)`。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -2075,6 +2094,61 @@ mod win32 {
                     let _ = ShowWindow(hwnd, show_cmd);
                 }
             }
+        } else if !show_no_activate && config.initial_maximized {
+            // 隐藏创建的初始最大化窗口（如启动画面延迟显窗）在首帧渲染前预置为目标显示器工作区尺寸，
+            // 同时缓存常规外框供后续取消最大化还原，避免首帧启动画面仍按非最大化尺寸渲染。
+            let current_outer = {
+                let mut rc = RECT::default();
+                if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok()
+                    && rc.right > rc.left
+                    && rc.bottom > rc.top
+                {
+                    Some(crate::ScreenRect::new(
+                        rc.left,
+                        rc.top,
+                        (rc.right - rc.left) as u32,
+                        (rc.bottom - rc.top) as u32,
+                    ))
+                } else {
+                    None
+                }
+            };
+            let target_monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+            let mut target_mi = MONITORINFO {
+                cbSize: core::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let target_work_area =
+                if unsafe { GetMonitorInfoW(target_monitor, &mut target_mi) }.as_bool() {
+                    (
+                        target_mi.rcWork.left,
+                        target_mi.rcWork.top,
+                        target_mi.rcWork.right,
+                        target_mi.rcWork.bottom,
+                    )
+                } else {
+                    work_area
+                };
+            let (preserved_normal, work_rect) = resolve_deferred_maximized_bounds(
+                config.initial_normal_bounds,
+                current_outer,
+                target_work_area,
+            );
+            if let Some(nb) = preserved_normal {
+                window.set_normal_bounds(nb);
+            }
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    work_rect.x,
+                    work_rect.y,
+                    work_rect.width as i32,
+                    work_rect.height as i32,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+            user_data.events.borrow_mut().clear();
         }
         let size = window.inner_size();
         let mut state = PlatformState::new(
@@ -2918,6 +2992,21 @@ mod style_tests {
         assert_eq!(fixed_style & WS_MAXIMIZEBOX, 0);
         assert_eq!(fixed_style & WS_POPUP, 0);
         assert_eq!(fixed_style & WS_SYSMENU, 0);
+    }
+
+    #[test]
+    fn deferred_maximized_bounds_preserves_normal_rect_and_uses_work_area() {
+        let current = crate::ScreenRect::new(120, 80, 1280, 800);
+        let (normal, work) =
+            resolve_deferred_maximized_bounds(None, Some(current), (0, 0, 2560, 1400));
+        assert_eq!(normal, Some(current));
+        assert_eq!(work, crate::ScreenRect::new(0, 0, 2560, 1400));
+
+        let explicit = crate::ScreenRect::new(200, 100, 1000, 700);
+        let (normal_explicit, work_secondary) =
+            resolve_deferred_maximized_bounds(Some(explicit), Some(current), (2560, 0, 4480, 1040));
+        assert_eq!(normal_explicit, Some(explicit));
+        assert_eq!(work_secondary, crate::ScreenRect::new(2560, 0, 1920, 1040));
     }
 
     #[test]
