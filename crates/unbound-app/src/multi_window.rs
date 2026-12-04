@@ -5972,7 +5972,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             Vec2::new(chain_w.max(1) as f32, chain_h.max(1) as f32),
             os_scale,
         );
-        let maximized = window.is_maximized();
+        let maximized = window.is_maximized()
+            || (ctx.deferred_show_on_first_frame
+                && ctx.config.initial_maximized
+                && !ctx.config.floating_policy.no_activate);
         ctx.runtime.context_mut().window_maximized = maximized;
         if let Some(native_normal) = window.normal_bounds() {
             ctx.set_normal_bounds(Some(native_normal));
@@ -6290,10 +6293,17 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                     if ctx.config.initial_maximized
                                         && !ctx.config.floating_policy.no_activate
                                     {
-                                        window.set_maximized_with_bounds(
-                                            true,
-                                            ctx.config.initial_normal_bounds,
-                                        );
+                                        let normal_bounds = ctx
+                                            .config
+                                            .initial_normal_bounds
+                                            .or_else(|| window.normal_bounds());
+                                        window.set_maximized_with_bounds(true, normal_bounds);
+                                        let post_size = window.inner_size();
+                                        if (post_size.width, post_size.height)
+                                            != (actual_w, actual_h)
+                                        {
+                                            ctx.swapchain_dirty = true;
+                                        }
                                     } else if ctx.config.floating_policy.no_activate {
                                         window.set_visible_no_activate(true);
                                     } else {
