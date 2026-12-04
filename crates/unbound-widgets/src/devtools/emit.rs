@@ -754,7 +754,7 @@ fn emit_box_model_highlight<F>(
     // Chrome 风格浮动节点信息标牌（tag#key / label · WxH · source_loc），自动钳制在视口范围内不溢出。
     let identity = if !target.label.is_empty() {
         let short_name: String = target.label.chars().take(20).collect();
-        format!("{} "{}"", target.tag, short_name)
+        format!("{} \"{}\"", target.tag, short_name)
     } else {
         format!("{}#{:x}", target.tag, target.key & 0xFFFF)
     };

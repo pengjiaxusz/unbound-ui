@@ -1091,7 +1091,7 @@ pub fn format_diagnostic_summary(detail: &DevToolsSelectedDetail) -> String {
         parts.push(format!("{}#{:#x}", detail.tag, detail.key));
     } else {
         parts.push(format!(
-            "{}#{:#x} ("{}")",
+            "{}#{:#x} (\"{}\")",
             detail.tag, detail.key, detail.label
         ));
     }

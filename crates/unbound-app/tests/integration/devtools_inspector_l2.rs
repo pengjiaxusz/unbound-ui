@@ -672,7 +672,7 @@ fn devtools_policy_gates_hotkeys_and_shift_right_click_inspect() {
     assert_eq!(rt.devtools_policy(), unbound_app::DevToolsPolicy::Enabled);
     let btn_rect = rt.widget_rect(KEY_ALPHA).expect("alpha button rect");
     let center = btn_rect.center();
-    rt.key(AppKey::Character(' '), false, Modifiers::SHIFT);
+    rt.key(AppKey::Character('\0'), false, Modifiers::SHIFT);
     rt.pointer_down(center, PointerButton::Right);
     let _ = rt.frame(1.0 / 60.0);
     assert!(
@@ -692,7 +692,7 @@ fn devtools_policy_gates_hotkeys_and_shift_right_click_inspect() {
     assert!(!rt.inspector().enabled());
     rt.key_tap(AppKey::Character('c'), Modifiers::CTRL_SHIFT);
     assert!(!rt.inspector().enabled());
-    rt.key(AppKey::Character(' '), false, Modifiers::SHIFT);
+    rt.key(AppKey::Character('\0'), false, Modifiers::SHIFT);
     rt.pointer_down(center, PointerButton::Right);
     assert!(!rt.inspector().enabled());
 
