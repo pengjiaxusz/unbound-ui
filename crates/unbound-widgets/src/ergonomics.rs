@@ -906,7 +906,12 @@ impl UiWidget for ButtonDesc {
             };
             let avail_w = (rect.width() - inset_left - 6.0 - icon_extra - chevron_extra).max(0.0);
             (
-                Rect::new(rect.origin.x + inset_left, rect.origin.y, avail_w, rect.height()),
+                Rect::new(
+                    rect.origin.x + inset_left,
+                    rect.origin.y,
+                    avail_w,
+                    rect.height(),
+                ),
                 AlignX::Left,
             )
         } else {
@@ -1130,7 +1135,8 @@ impl UiWidget for SwitchDesc {
                     let avail_w = (state_right - rect.origin.x).max(0.0);
                     let measured_status_w = text_ctx.measure_line(status, 14.0, 400).x.ceil();
                     if desc.label.is_empty() {
-                        let status_r = Rect::new(rect.origin.x, rect.origin.y, avail_w, rect.height());
+                        let status_r =
+                            Rect::new(rect.origin.x, rect.origin.y, avail_w, rect.height());
                         glyphs.extend(text_ctx.shape_line_ellipsized(
                             status,
                             status_r,

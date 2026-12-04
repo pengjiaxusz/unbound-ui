@@ -111,9 +111,7 @@ pub mod workspace_delegate;
 pub mod workspace_drag;
 pub mod workspace_shell;
 
-pub use unbound_widgets::{
-    NavigationTransitionInfo, PageTransitionState, PageTransitionTransform,
-};
+pub use unbound_widgets::{NavigationTransitionInfo, PageTransitionState, PageTransitionTransform};
 
 /// 派生 Win11 面包屑页头第 `index` 个父级段的确定性交互节点键。
 ///
@@ -122,7 +120,10 @@ pub use unbound_widgets::{
 /// 即可识别用户点击了哪一层父级路径。
 #[must_use]
 pub fn win11_breadcrumb_segment_key(header_key: impl KeyDiscriminator, index: usize) -> u64 {
-    mix_key(header_key.into_u64(), 0xb2ea_dc20_0000_0000u64 ^ (index as u64))
+    mix_key(
+        header_key.into_u64(),
+        0xb2ea_dc20_0000_0000u64 ^ (index as u64),
+    )
 }
 
 pub use appearance::{
@@ -7493,10 +7494,8 @@ impl<'a> ViewBuilder<'a> {
         } else {
             0.0
         };
-        let has_motion = transform.active
-            || ox.abs() > 1e-4
-            || oy.abs() > 1e-4
-            || (scale - 1.0).abs() > 1e-4;
+        let has_motion =
+            transform.active || ox.abs() > 1e-4 || oy.abs() > 1e-4 || (scale - 1.0).abs() > 1e-4;
         if has_motion {
             // 若存在缩放且已有上一帧容器矩形，以容器中心作为缩放枢轴消除原点漂移。
             let (pivot_dx, pivot_dy) = if (scale - 1.0).abs() > 1e-4 {
@@ -7588,8 +7587,8 @@ impl<'a> ViewBuilder<'a> {
                         .flags(NodeFlags::INTERACTIVE);
                     seg_desc.flex_shrink = 0.0;
                     if is_pressed {
-                        seg_desc = seg_desc
-                            .fill_token(u32::from(unbound_theme::Token::PRESSED.raw()));
+                        seg_desc =
+                            seg_desc.fill_token(u32::from(unbound_theme::Token::PRESSED.raw()));
                     }
                     let text_token = if is_hovered || is_pressed {
                         unbound_theme::Token::TEXT_PRIMARY
@@ -7599,19 +7598,16 @@ impl<'a> ViewBuilder<'a> {
                     ui.container(seg_key, seg_desc, |btn| {
                         let mut style = TextStyle::sized(title_size);
                         style.weight = semibold;
-                        btn.text_inline(
-                            mix_key(seg_key, 0x1),
-                            *segment,
-                            style,
-                            text_token,
-                        );
+                        btn.text_inline(mix_key(seg_key, 0x1), *segment, style, text_token);
                     });
 
                     ui.shell_icon(
                         mix_key(raw_key, 0xb2ea_5e90 ^ (idx as u64)),
-                        unbound_widgets::ShellIconDesc::new(unbound_widgets::ShellIcon::ChevronRight)
-                            .size(16.0)
-                            .color(unbound_theme::Token::TEXT_SECONDARY),
+                        unbound_widgets::ShellIconDesc::new(
+                            unbound_widgets::ShellIcon::ChevronRight,
+                        )
+                        .size(16.0)
+                        .color(unbound_theme::Token::TEXT_SECONDARY),
                     );
                 }
             }
@@ -7677,7 +7673,9 @@ impl<'a> ViewBuilder<'a> {
         self.container(raw_key, item_desc, |ui| {
             // 左侧 3px × 16px 垂直指示条（未选中态透明占位以保持图标横坐标恒定）。
             let mut pill_desc = RawNodeDesc::container()
-                .width(Dim::px(unbound_theme::typography::geometry::NAV_INDICATOR_WIDTH))
+                .width(Dim::px(
+                    unbound_theme::typography::geometry::NAV_INDICATOR_WIDTH,
+                ))
                 .height(Dim::px(16.0))
                 .radius(1.5);
             pill_desc.flex_shrink = 0.0;

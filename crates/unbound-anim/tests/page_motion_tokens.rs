@@ -1,7 +1,7 @@
 //! Win11 页面转场与展开器动效令牌（`MotionToken` / `MotionPolicy`）的契约与边界测试。
 
 use unbound_anim::{
-    DurationToken, EasingToken, MotionPolicy, MotionToken, MAX_SPEED_SCALE, MIN_SPEED_SCALE,
+    DurationToken, EasingToken, MAX_SPEED_SCALE, MIN_SPEED_SCALE, MotionPolicy, MotionToken,
 };
 
 /// 全部新增的 Win11 页面与展开器语义动效令牌及其规范期望（毫秒、秒、缓动档位）。
@@ -191,7 +191,10 @@ fn page_motion_tweens_advance_monotonically_and_settle_deterministically() {
             );
             prev = current;
             steps += 1;
-            assert!(steps < 120, "{token:?} tween failed to settle within 120 frames");
+            assert!(
+                steps < 120,
+                "{token:?} tween failed to settle within 120 frames"
+            );
         }
 
         assert!(tween.is_settled(), "{token:?} tween must report settled");

@@ -10,26 +10,26 @@
 
 use unbound_math::Rect;
 use unbound_text::{GlyphCache, TextEngine};
-use unbound_theme::typography::geometry::CONTROL_RADIUS;
 use unbound_theme::Token;
-use unbound_widgets::banner::{emit_banner, BannerDesc};
+use unbound_theme::typography::geometry::CONTROL_RADIUS;
+use unbound_widgets::banner::{BannerDesc, emit_banner};
 use unbound_widgets::breadcrumb::{
-    emit_breadcrumb_header, BreadcrumbDesc, BreadcrumbStyle, BreadcrumbTokens, Crumb,
-    CRUMB_PAGE_HEADER_FONT_SIZE, CRUMB_PAGE_HEADER_FONT_WEIGHT, CRUMB_PAGE_HEADER_GAP,
+    BreadcrumbDesc, BreadcrumbStyle, BreadcrumbTokens, CRUMB_PAGE_HEADER_FONT_SIZE,
+    CRUMB_PAGE_HEADER_FONT_WEIGHT, CRUMB_PAGE_HEADER_GAP, Crumb, emit_breadcrumb_header,
 };
-use unbound_widgets::button::{emit_button, ButtonDesc, ButtonVariant};
+use unbound_widgets::button::{ButtonDesc, ButtonVariant, emit_button};
 use unbound_widgets::frame::{
     NavigationTransitionInfo, PageTransitionState, PageTransitionTransform,
 };
 use unbound_widgets::navigation_view::{
-    emit_navigation_view, NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem,
-    NavigationViewState,
+    NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem, NavigationViewState,
+    emit_navigation_view,
 };
 use unbound_widgets::settings_expander::{
-    SettingsExpanderDesc, SettingsExpanderItem, SettingsExpanderState, EXPANDER_CONTENT_BG_TOKEN,
-    SETTINGS_EXPANDER_ANIM_DURATION_S, SETTINGS_EXPANDER_ITEM_HEIGHT,
+    EXPANDER_CONTENT_BG_TOKEN, SETTINGS_EXPANDER_ANIM_DURATION_S, SETTINGS_EXPANDER_ITEM_HEIGHT,
+    SettingsExpanderDesc, SettingsExpanderItem, SettingsExpanderState,
 };
-use unbound_widgets::switch::{SwitchDesc, SwitchLayout, SWITCH_TRACK};
+use unbound_widgets::switch::{SWITCH_TRACK, SwitchDesc, SwitchLayout};
 use unbound_widgets::{ControlState, PointerPhase, Severity, TextCtx, UiWidget};
 
 /// 在无头环境下执行一段需要 `TextCtx` 的控件排版/发射闭包。
@@ -53,7 +53,10 @@ fn page_transition_all_six_variants_follow_expected_trajectories() {
     assert!(state.is_animating());
     let start = state.current_transform();
     assert!(start.active);
-    assert!(start.offset_x > 0.0, "SlideFromRight must start with positive offset_x");
+    assert!(
+        start.offset_x > 0.0,
+        "SlideFromRight must start with positive offset_x"
+    );
     assert!(start.offset_y.abs() < f32::EPSILON);
     assert!((start.scale - 1.0).abs() < f32::EPSILON);
     assert!(state.tick(0.05));
@@ -61,26 +64,38 @@ fn page_transition_all_six_variants_follow_expected_trajectories() {
     assert!(mid.offset_x > 0.0 && mid.offset_x < start.offset_x);
     assert!(mid.opacity > start.opacity);
     assert!(!state.tick(1.0));
-    assert_eq!(state.current_transform(), PageTransitionTransform::identity());
+    assert_eq!(
+        state.current_transform(),
+        PageTransitionTransform::identity()
+    );
 
     // 2. SlideFromLeft：负向 X 滑入归零。
     state.navigate(3, NavigationTransitionInfo::SlideFromLeft);
     let start = state.current_transform();
     assert!(start.active);
-    assert!(start.offset_x < 0.0, "SlideFromLeft must start with negative offset_x");
+    assert!(
+        start.offset_x < 0.0,
+        "SlideFromLeft must start with negative offset_x"
+    );
     assert!(start.offset_y.abs() < f32::EPSILON);
     assert!((start.scale - 1.0).abs() < f32::EPSILON);
     assert!(state.tick(0.05));
     let mid = state.current_transform();
     assert!(mid.offset_x < 0.0 && mid.offset_x > start.offset_x);
     assert!(!state.tick(1.0));
-    assert_eq!(state.current_transform(), PageTransitionTransform::identity());
+    assert_eq!(
+        state.current_transform(),
+        PageTransitionTransform::identity()
+    );
 
     // 3. DrillIn：轻度放大（< 1.0 -> 1.0）+ 正向 X 左移归零。
     state.navigate(4, NavigationTransitionInfo::DrillIn);
     let start = state.current_transform();
     assert!(start.active);
-    assert!(start.offset_x > 0.0, "DrillIn must start with positive offset_x");
+    assert!(
+        start.offset_x > 0.0,
+        "DrillIn must start with positive offset_x"
+    );
     assert!(start.scale < 1.0, "DrillIn must start scaled down (< 1.0)");
     assert!(start.offset_y.abs() < f32::EPSILON);
     assert!(state.tick(0.06));
@@ -88,13 +103,19 @@ fn page_transition_all_six_variants_follow_expected_trajectories() {
     assert!(mid.offset_x > 0.0 && mid.offset_x < start.offset_x);
     assert!(mid.scale > start.scale && mid.scale < 1.0);
     assert!(!state.tick(1.0));
-    assert_eq!(state.current_transform(), PageTransitionTransform::identity());
+    assert_eq!(
+        state.current_transform(),
+        PageTransitionTransform::identity()
+    );
 
     // 4. DrillOut：轻度收缩（> 1.0 -> 1.0）+ 负向 X 右移归零。
     state.navigate(5, NavigationTransitionInfo::DrillOut);
     let start = state.current_transform();
     assert!(start.active);
-    assert!(start.offset_x < 0.0, "DrillOut must start with negative offset_x");
+    assert!(
+        start.offset_x < 0.0,
+        "DrillOut must start with negative offset_x"
+    );
     assert!(start.scale > 1.0, "DrillOut must start scaled up (> 1.0)");
     assert!(start.offset_y.abs() < f32::EPSILON);
     assert!(state.tick(0.06));
@@ -102,28 +123,45 @@ fn page_transition_all_six_variants_follow_expected_trajectories() {
     assert!(mid.offset_x < 0.0 && mid.offset_x > start.offset_x);
     assert!(mid.scale < start.scale && mid.scale > 1.0);
     assert!(!state.tick(1.0));
-    assert_eq!(state.current_transform(), PageTransitionTransform::identity());
+    assert_eq!(
+        state.current_transform(),
+        PageTransitionTransform::identity()
+    );
 
     // 5. Entrance：正向 Y 上浮归零。
     state.navigate(6, NavigationTransitionInfo::Entrance);
     let start = state.current_transform();
     assert!(start.active);
     assert!(start.offset_x.abs() < f32::EPSILON);
-    assert!(start.offset_y > 0.0, "Entrance must start with positive offset_y");
+    assert!(
+        start.offset_y > 0.0,
+        "Entrance must start with positive offset_y"
+    );
     assert!((start.scale - 1.0).abs() < f32::EPSILON);
     assert!(state.tick(0.05));
     let mid = state.current_transform();
     assert!(mid.offset_y > 0.0 && mid.offset_y < start.offset_y);
     assert!(!state.tick(1.0));
-    assert_eq!(state.current_transform(), PageTransitionTransform::identity());
+    assert_eq!(
+        state.current_transform(),
+        PageTransitionTransform::identity()
+    );
 
     // 6. Suppress：零时长瞬切。
-    assert!(NavigationTransitionInfo::Suppress.default_duration_s().abs() < f32::EPSILON);
+    assert!(
+        NavigationTransitionInfo::Suppress
+            .default_duration_s()
+            .abs()
+            < f32::EPSILON
+    );
     state.navigate(7, NavigationTransitionInfo::Suppress);
     assert_eq!(state.active_route_id(), 7);
     assert!(!state.is_animating());
     assert!((state.progress() - 1.0).abs() < f32::EPSILON);
-    assert_eq!(state.current_transform(), PageTransitionTransform::identity());
+    assert_eq!(
+        state.current_transform(),
+        PageTransitionTransform::identity()
+    );
     assert!(!state.tick(0.016));
 }
 
@@ -133,7 +171,10 @@ fn page_transition_handles_non_positive_dt_and_completes_to_identity() {
     // 初始静止态调用 tick 必须安全返回 false。
     assert!(!state.is_animating());
     assert!(!state.tick(0.016));
-    assert_eq!(state.current_transform(), PageTransitionTransform::identity());
+    assert_eq!(
+        state.current_transform(),
+        PageTransitionTransform::identity()
+    );
 
     state.navigate(20, NavigationTransitionInfo::SlideFromRight);
     let initial_transform = state.current_transform();
@@ -158,7 +199,10 @@ fn page_transition_handles_non_positive_dt_and_completes_to_identity() {
     assert!(!state.tick(duration * 0.5 + 0.01));
     assert!(!state.is_animating());
     assert!((state.progress() - 1.0).abs() < f32::EPSILON);
-    assert_eq!(state.current_transform(), PageTransitionTransform::identity());
+    assert_eq!(
+        state.current_transform(),
+        PageTransitionTransform::identity()
+    );
 }
 
 #[test]
@@ -168,7 +212,10 @@ fn page_transition_reduced_motion_same_route_guard_and_mid_flight_reset() {
     // 同路由导航不得重复触发转场动画。
     state.navigate(1, NavigationTransitionInfo::SlideFromRight);
     assert!(!state.is_animating());
-    assert_eq!(state.current_transform(), PageTransitionTransform::identity());
+    assert_eq!(
+        state.current_transform(),
+        PageTransitionTransform::identity()
+    );
 
     // 启动 SlideFromRight 并推进到中途。
     state.navigate(2, NavigationTransitionInfo::SlideFromRight);
@@ -193,12 +240,18 @@ fn page_transition_reduced_motion_same_route_guard_and_mid_flight_reset() {
     state.set_reduced_motion(true);
     assert!(!state.is_animating());
     assert!((state.progress() - 1.0).abs() < f32::EPSILON);
-    assert_eq!(state.current_transform(), PageTransitionTransform::identity());
+    assert_eq!(
+        state.current_transform(),
+        PageTransitionTransform::identity()
+    );
 
     state.navigate(4, NavigationTransitionInfo::DrillIn);
     assert_eq!(state.active_route_id(), 4);
     assert!(!state.is_animating());
-    assert_eq!(state.current_transform(), PageTransitionTransform::identity());
+    assert_eq!(
+        state.current_transform(),
+        PageTransitionTransform::identity()
+    );
 }
 
 #[test]
@@ -222,7 +275,10 @@ fn button_nav_item_selected_has_no_primary_border_and_uses_control_radius() {
 
     // 发射图元校验：主背景图元边框令牌保持 Token::NONE，且存在左侧 3x16 强调指示条。
     let out = emit_button(1, &active_nav, ControlState::default(), &mut []);
-    let bg = out.primitives.first().expect("nav_item emits background primitive");
+    let bg = out
+        .primitives
+        .first()
+        .expect("nav_item emits background primitive");
     assert_eq!(bg.fill_token_or_uv, u32::from(Token::NAV_SELECTED.raw()));
     assert_eq!(bg.border_token_or_tex, u32::from(Token::NONE.raw()));
     let has_indicator_bar = out.primitives.iter().any(|p| {
@@ -299,12 +355,18 @@ fn banner_uses_win11_infobar_tokens_circular_badge_and_subtle_close_button() {
     let idle_out = emit_banner(1, &info_desc, ControlState::default(), &[]);
 
     // 容器背景为 INFO_SOFT，边框固定为 1px CARD_BORDER。
-    let bg = idle_out.primitives.first().expect("banner emits container primitive");
+    let bg = idle_out
+        .primitives
+        .first()
+        .expect("banner emits container primitive");
     assert_eq!(bg.fill_token_or_uv, u32::from(Token::INFO_SOFT.raw()));
     assert_eq!(bg.border_token_or_tex, u32::from(Token::CARD_BORDER.raw()));
 
     // 左侧语义状态徽章为 16x16 圆形（而非旧版 4px 竖条），颜色为 Token::INFO。
-    let badge = idle_out.primitives.get(1).expect("banner emits status badge");
+    let badge = idle_out
+        .primitives
+        .get(1)
+        .expect("banner emits status badge");
     assert_eq!(badge.fill_token_or_uv, u32::from(Token::INFO.raw()));
     assert!((badge.size[0] - 16.0).abs() < 1e-3);
     assert!((badge.size[1] - 16.0).abs() < 1e-3);
@@ -315,16 +377,21 @@ fn banner_uses_win11_infobar_tokens_circular_badge_and_subtle_close_button() {
         ..ControlState::default()
     };
     let hover_out = emit_banner(1, &info_desc, hovered_state, &[]);
-    let has_subtle_idle_close = idle_out
-        .primitives
-        .iter()
-        .any(|p| p.fill_token_or_uv == u32::from(Token::NONE.raw()) && (p.size[0] - 24.0).abs() < 1e-3);
-    let has_hover_close = hover_out
-        .primitives
-        .iter()
-        .any(|p| p.fill_token_or_uv == u32::from(Token::CONTROL_HOVER.raw()) && (p.size[0] - 24.0).abs() < 1e-3);
-    assert!(has_subtle_idle_close, "idle banner close button must use subtle Token::NONE fill");
-    assert!(has_hover_close, "hovered banner close button must use Token::CONTROL_HOVER fill");
+    let has_subtle_idle_close = idle_out.primitives.iter().any(|p| {
+        p.fill_token_or_uv == u32::from(Token::NONE.raw()) && (p.size[0] - 24.0).abs() < 1e-3
+    });
+    let has_hover_close = hover_out.primitives.iter().any(|p| {
+        p.fill_token_or_uv == u32::from(Token::CONTROL_HOVER.raw())
+            && (p.size[0] - 24.0).abs() < 1e-3
+    });
+    assert!(
+        has_subtle_idle_close,
+        "idle banner close button must use subtle Token::NONE fill"
+    );
+    assert!(
+        has_hover_close,
+        "hovered banner close button must use Token::CONTROL_HOVER fill"
+    );
 
     // 其余严重级别同样使用柔和背景 + CARD_BORDER 描边。
     for (severity, expected_fill) in [
@@ -340,7 +407,10 @@ fn banner_uses_win11_infobar_tokens_circular_badge_and_subtle_close_button() {
         );
         let container = out.primitives.first().expect("banner container");
         assert_eq!(container.fill_token_or_uv, u32::from(expected_fill.raw()));
-        assert_eq!(container.border_token_or_tex, u32::from(Token::CARD_BORDER.raw()));
+        assert_eq!(
+            container.border_token_or_tex,
+            u32::from(Token::CARD_BORDER.raw())
+        );
     }
 }
 
@@ -372,7 +442,10 @@ fn settings_expander_state_ticks_smoothly_and_handles_reduced_motion_and_snap() 
         );
         prev = state.progress;
         steps += 1;
-        assert!(steps < 30, "SettingsExpanderState must converge within 180ms");
+        assert!(
+            steps < 30,
+            "SettingsExpanderState must converge within 180ms"
+        );
     }
     assert!((state.progress - 1.0).abs() < f32::EPSILON);
 
@@ -389,7 +462,10 @@ fn settings_expander_state_ticks_smoothly_and_handles_reduced_motion_and_snap() 
         );
         prev_down = state.progress;
         down_steps += 1;
-        assert!(down_steps < 30, "SettingsExpanderState collapse must converge");
+        assert!(
+            down_steps < 30,
+            "SettingsExpanderState collapse must converge"
+        );
     }
     assert!(state.progress.abs() < f32::EPSILON);
 
@@ -487,16 +563,24 @@ fn navigation_view_transparent_content_and_breadcrumb_page_header_contract() {
         );
 
         // 2. BreadcrumbStyle::PageHeader 公开契约校验。
-        assert!((BreadcrumbStyle::PageHeader.font_size() - CRUMB_PAGE_HEADER_FONT_SIZE).abs() < f32::EPSILON);
+        assert!(
+            (BreadcrumbStyle::PageHeader.font_size() - CRUMB_PAGE_HEADER_FONT_SIZE).abs()
+                < f32::EPSILON
+        );
         assert!((CRUMB_PAGE_HEADER_FONT_SIZE - 28.0).abs() < f32::EPSILON);
         assert_eq!(
             BreadcrumbStyle::PageHeader.font_weight(),
             CRUMB_PAGE_HEADER_FONT_WEIGHT
         );
         assert_eq!(CRUMB_PAGE_HEADER_FONT_WEIGHT, 600);
-        assert!((BreadcrumbStyle::PageHeader.default_gap() - CRUMB_PAGE_HEADER_GAP).abs() < f32::EPSILON);
+        assert!(
+            (BreadcrumbStyle::PageHeader.default_gap() - CRUMB_PAGE_HEADER_GAP).abs()
+                < f32::EPSILON
+        );
         assert!((CRUMB_PAGE_HEADER_GAP - 10.0).abs() < f32::EPSILON);
-        assert!((BreadcrumbStyle::PageHeader.default_separator_width() - 12.0).abs() < f32::EPSILON);
+        assert!(
+            (BreadcrumbStyle::PageHeader.default_separator_width() - 12.0).abs() < f32::EPSILON
+        );
 
         let header_tokens = BreadcrumbTokens::for_style(BreadcrumbStyle::PageHeader);
         assert_eq!(header_tokens, BreadcrumbTokens::page_header());
@@ -505,15 +589,18 @@ fn navigation_view_transparent_content_and_breadcrumb_page_header_contract() {
         assert_eq!(header_tokens.separator, Token::TEXT_SECONDARY);
 
         let crumbs = vec![Crumb::new(10, "System"), Crumb::new(11, "Display")];
-        let crumb_desc =
-            BreadcrumbDesc::new(Rect::new(0.0, 0.0, 600.0, 40.0), crumbs)
-                .style(BreadcrumbStyle::PageHeader);
+        let crumb_desc = BreadcrumbDesc::new(Rect::new(0.0, 0.0, 600.0, 40.0), crumbs)
+            .style(BreadcrumbStyle::PageHeader);
         assert_eq!(crumb_desc.style, BreadcrumbStyle::PageHeader);
         assert!((crumb_desc.gap - 10.0).abs() < f32::EPSILON);
         assert!((crumb_desc.separator_width - 12.0).abs() < f32::EPSILON);
 
         let header_out = emit_breadcrumb_header(&crumb_desc, ControlState::default(), text_ctx);
-        assert_eq!(header_out.sub_a11y.len(), 2, "two crumbs must emit two a11y nodes");
+        assert_eq!(
+            header_out.sub_a11y.len(),
+            2,
+            "two crumbs must emit two a11y nodes"
+        );
         assert!(
             header_out.primitives.len() >= 2,
             "PageHeader breadcrumb must emit separator and crumb primitives"

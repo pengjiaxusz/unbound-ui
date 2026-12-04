@@ -2,7 +2,7 @@
 
 use unbound_math::color::Color;
 use unbound_theme::{
-    typography, win11, AccentBrand, Palette, ProductPreset, ThemeKind, ThemeSet, Token, TOKENS,
+    AccentBrand, Palette, ProductPreset, TOKENS, ThemeKind, ThemeSet, Token, typography, win11,
 };
 
 /// 将前景色按标准源覆盖公式（Source-Over）合成到背景色上，用于评估薄纱令牌在暗色表面上的实际亮度。
@@ -43,7 +43,10 @@ fn new_win11_tokens_are_valid_and_distinct_from_none_across_themes() {
             Token::NONE,
             "new token {token:?} must not collide with Token::NONE"
         );
-        assert!(token.raw() > 0, "new token {token:?} must have non-zero raw id");
+        assert!(
+            token.raw() > 0,
+            "new token {token:?} must have non-zero raw id"
+        );
         assert!(
             TOKENS.contains(&token),
             "new token {token:?} must be listed in TOKENS"
@@ -185,10 +188,14 @@ fn win11_typography_geometry_and_font_size_constants_match_spec() {
 
     // 字号阶梯单调递增关系校验。
     assert!(typography::font_size::CAPTION < typography::font_size::BODY);
-    assert!((typography::font_size::BODY_STRONG - typography::font_size::BODY).abs() < f32::EPSILON);
+    assert!(
+        (typography::font_size::BODY_STRONG - typography::font_size::BODY).abs() < f32::EPSILON
+    );
     assert!(typography::font_size::BODY_STRONG < typography::font_size::SECTION_TITLE);
     assert!(typography::font_size::SECTION_TITLE < typography::font_size::SUBTITLE);
     assert!(typography::font_size::SUBTITLE < typography::font_size::TITLE);
-    assert!((typography::font_size::TITLE - typography::font_size::PAGE_TITLE).abs() < f32::EPSILON);
+    assert!(
+        (typography::font_size::TITLE - typography::font_size::PAGE_TITLE).abs() < f32::EPSILON
+    );
     assert!(typography::font_size::TITLE < typography::font_size::DISPLAY);
 }

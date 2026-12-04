@@ -270,6 +270,4 @@ pub use crate::{
     DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsPerfStats, DevToolsPolicy,
     DevToolsTargetWindow, ForcedPseudoStates, PseudoStateKind,
 };
-pub use unbound_widgets::{
-    NavigationTransitionInfo, PageTransitionState, PageTransitionTransform,
-};
+pub use unbound_widgets::{NavigationTransitionInfo, PageTransitionState, PageTransitionTransform};
