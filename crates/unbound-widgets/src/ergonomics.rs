@@ -43,13 +43,8 @@ use crate::query_builder::{QueryBuilderDesc, emit_query_builder};
 use crate::schema_form::{
     LABEL_FONT_SIZE, SchemaFormDesc, SchemaFormEvent, SchemaFormState, emit_schema_form,
 };
-<<<<<<< HEAD
-use crate::select::{shape_and_emit_select, SelectDesc, SelectState};
-use crate::shortcut_bar::{emit_shortcut_bar_with_state, ShortcutBarDesc, ShortcutBarState};
-=======
-use crate::select::{SelectDesc, SelectState, emit_select_with_glyphs};
+use crate::select::{SelectDesc, SelectState, shape_and_emit_select};
 use crate::shortcut_bar::{ShortcutBarDesc, ShortcutBarState, emit_shortcut_bar_with_state};
->>>>>>> origin/main
 use crate::slider::{
     Orientation, SliderDesc, SliderKey, SliderTokens, emit_slider, reduce_slider_key,
     value_from_pointer,
