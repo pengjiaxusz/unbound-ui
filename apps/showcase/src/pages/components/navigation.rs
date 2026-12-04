@@ -3,8 +3,8 @@
 
 use unbound_math::Rect;
 use unbound_widgets::address_bar::{
-    compute_layout, emit_address_bar, AddressBarChromeStyle, AddressBarDesc, AddressBarState,
-    ADDRESS_BAR_HEIGHT,
+    compute_layout, compute_text_edit_visual, emit_address_bar_with_visual, AddressBarChromeStyle,
+    AddressBarDesc, AddressBarState, AddressBarTextVisual, ADDRESS_BAR_HEIGHT,
 };
 use unbound_widgets::breadcrumb::{
     emit_crumb, emit_crumb_ellipsis, emit_crumb_separator, BreadcrumbDesc, BreadcrumbState,
@@ -26,6 +26,7 @@ use unbound_widgets::tabs::{
     emit_tabs_with_control_states, tab_add_node, tab_close_node, tab_item_node, TabViewStyle,
     TabWidthMode, TabsDesc, TabsState,
 };
+use unbound_widgets::text_input::TextEditState;
 use unbound_widgets::title_bar_widget::{emit_title_bar_widget_with_shaper, TitleBarWidgetDesc};
 use unbound_widgets::{ControlState, PointerPhase, ShellIcon, WidgetCatalogId, WidgetOutput};
 
@@ -94,7 +95,7 @@ const KNOBS_TITLE_BAR: &[KnobSpec] = &[
 
 const KNOBS_STEP_BAR_WIZARD: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
-    KnobSpec::segmented("ActiveStep", &["Step 1", "Step 2", "Step 3"], 1),
+    KnobSpec::segmented("ActiveStep", &["Step 1", "Step 2", "Step 3", "Step 4"], 1),
     KnobSpec::segmented("Steps", &["3 Steps", "4 Steps"], 0),
 ];
 
@@ -121,61 +122,58 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
 pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
         WidgetCatalogId::NavigationView => Some(
-            "view.add(ui_key!(\"nav\"), NavigationViewDesc::new(rect, menu_items).pane_display_mode(NavigationViewPaneDisplayMode::Left));",
+            "let desc = NavigationViewDesc::new(rect, menu_items)\n    .pane_display_mode(NavigationViewPaneDisplayMode::Left)\n    .is_settings_visible(true);\nemit_navigation_view(node, &desc, state, &nav_state, &mut text_ctx);",
         ),
         WidgetCatalogId::TabView => Some(
-            "view.add(ui_key!(\"tb\"), TabsDesc::new(rect, &[\"One\", \"Two\", \"Three\"]).with_addable(true));",
+            "let desc = TabsDesc::new(rect, &[\"One\", \"Two\", \"Three\"])\n    .with_style(TabViewStyle::Standard)\n    .with_addable(true);\nemit_tabs_with_control_states(node, &desc, &tabs_state, &mut text_ctx, tab_st, close_st, add_st);",
         ),
         WidgetCatalogId::Pivot => Some(
-            "view.add(ui_key!(\"pivot\"), PivotDesc::new(rect, &[\"Overview\", \"Activity\", \"Settings\"]).with_selected(0));",
+            "let desc = PivotDesc::new(rect, &[\"Overview\", \"Activity\", \"Settings\"])\n    .with_gap(12.0)\n    .with_selected(0);\nemit_pivot_item(item_node, &desc, idx, item_state, &quads);",
         ),
         WidgetCatalogId::BreadcrumbBar => Some(
-            "view.add(ui_key!(\"bc\"), BreadcrumbDesc::new(rect, vec![Crumb::new(1, \"Root\"), Crumb::new(2, \"src\")]));",
+            "let desc = BreadcrumbDesc::new(rect, vec![Crumb::new(1, \"Root\"), Crumb::new(2, \"src\"), Crumb::new(3, \"main.rs\")]);\nlet slots = desc.layout(&[44.0, 36.0, 68.0]);",
         ),
         WidgetCatalogId::SelectorBar => Some(
-            "view.add(ui_key!(\"seg\"), SegmentedDesc::new(rect, &[\"One\", \"Two\", \"Three\"]).with_selected(0));",
+            "let desc = SegmentedDesc::new(rect, &[\"One\", \"Two\", \"Three\"])\n    .with_selected(0)\n    .with_disabled(2, false);\nemit_segmented_frame(&desc, SegmentedTokens::standard());",
         ),
-        WidgetCatalogId::PipsPager => {
-            Some("view.add(ui_key!(\"pg\"), PaginationDesc::new(rect, 12, 1).dots());")
-        }
+        WidgetCatalogId::PipsPager => Some(
+            "let desc = PaginationDesc::new(rect, 12, 1).with_style(PaginationStyle::Numbers);\nemit_pagination(node, &desc, state, &glyphs);",
+        ),
         WidgetCatalogId::AddressBar => Some(
-            "view.add(ui_key!(\"addr\"), AddressBarDesc::new(rect, vec![\"Workspace\".into(), \"Assets\".into()]));",
+            "let desc = AddressBarDesc::new(rect, vec![\"Workspace\".into(), \"Assets\".into(), \"Shaders\".into(), \"PBR\".into()])\n    .with_chrome_style(AddressBarChromeStyle::BorderlessPill)\n    .with_nav_state(can_go_back, can_go_forward, can_go_up);\nemit_address_bar_with_visual(node, &desc, &ab_state, control, &glyphs, &placeholder, &visual);",
         ),
         WidgetCatalogId::Frame => Some(
-            "view.add(ui_key!(\"fr\"), FrameDesc::new(rect, \"Home Page\", \"Navigation Frame Content\").with_can_go_back(true));",
+            "let desc = FrameDesc::new(rect, \"Home Page\", \"Navigation Frame Content\")\n    .with_can_go_back(true);\nemit_frame_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::TitleBar => Some(
-            "view.add(ui_key!(\"title\"), TitleBarWidgetDesc::new(rect, \"Unbound App\", \"Preview\"));",
+            "let desc = TitleBarWidgetDesc::new(rect, \"Unbound App\", \"Preview\");\nemit_title_bar_widget_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::StepBarWizard => Some(
-            "view.add(ui_key!(\"stepw\"), StepBarWizardDesc::new(rect, vec![\"Info\".into(), \"Config\".into(), \"Done\".into()], 1));",
+            "let desc = StepBarWizardDesc::new(rect, vec![\"Info\".into(), \"Config\".into(), \"Done\".into()], 1)\n    .with_content_text(\"Configure step options\");\nemit_step_bar_wizard_with_shaper(node, &desc, state, shape);",
         ),
         _ => None,
     }
 }
 
-/// 绘制组件卡片标题并返回舞台矩形、主节点 ID 与基础控件状态。
-fn begin_stage(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> (Rect, u64, ControlState) {
+/// 绘制组件卡片标题与状态摘要，并返回舞台矩形、主节点 ID 与基础控件状态。
+fn begin_stage(
+    ctx: &mut DemoCtx<'_, '_>,
+    id: WidgetCatalogId,
+    status: Option<&str>,
+) -> (Rect, u64, ControlState) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
-    let clicks = ctx.state.sandbox.get_clicks(id);
-    let title_text = if clicks > 0 {
-        format!(
-            "{} • {} {}",
-            id.module_name(),
-            clicks,
-            ctx.state.locale.pick("clicks", "次点击")
-        )
-    } else {
-        id.module_name().to_string()
+    let title_text = match status {
+        Some(summary) if !summary.is_empty() => format!("{} • {summary}", id.module_name()),
+        _ => id.module_name().to_owned(),
     };
 
-    ctx.canvas.text(
+    ctx.canvas.text_elided(
         &title_text,
         Rect::new(
             rect.origin.x + 16.0,
             rect.origin.y + 12.0,
-            rect.size.x - 32.0,
+            (rect.size.x - 32.0).max(40.0),
             18.0,
         ),
         11.0,
@@ -194,10 +192,7 @@ fn begin_stage(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> (Rect, u64, Co
     ctx.state.sandbox.set_stage_rect(id, stage);
 
     let node = ctx.part(1);
-    let checked = ctx.state.sandbox.get_toggle(id);
-    let selected_idx = ctx.state.sandbox.get_selected(id);
-    let selected = checked || selected_idx > 0;
-    let mut state = ctx.canvas.control_state(node, false, selected);
+    let mut state = ctx.canvas.control_state(node, false, false);
     if ctx.knob_on(0) {
         state.disabled = true;
         state.phase = PointerPhase::Idle;
@@ -210,73 +205,158 @@ fn knob_index(ctx: &DemoCtx<'_, '_>, index: usize) -> usize {
     ctx.knob(index).round().max(0.0) as usize
 }
 
+/// 在舞台下方绘制结构化内容或状态预览卡片，充分利用扩容后的舞台高度。
+fn draw_detail_card(
+    ctx: &mut DemoCtx<'_, '_>,
+    rect: Rect,
+    title: &str,
+    subtitle: &str,
+    rows: &[(&str, &str)],
+    footer: Option<&str>,
+) {
+    if rect.size.x < 120.0 || rect.size.y < 52.0 {
+        return;
+    }
+    let palette = *ctx.canvas.palette;
+    ctx.canvas
+        .rect(rect, 6.0, palette.surface, palette.border, 1.0, 0.0);
+
+    let pad = 14.0_f32;
+    let inner_x = rect.origin.x + pad;
+    let inner_w = (rect.size.x - pad * 2.0).max(40.0);
+    let mut cursor_y = rect.origin.y + 12.0;
+
+    ctx.canvas.text_elided(
+        title,
+        Rect::new(inner_x, cursor_y, inner_w, 18.0),
+        13.0,
+        palette.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    cursor_y += 20.0;
+
+    if cursor_y + 16.0 <= rect.max().y - 10.0 && !subtitle.is_empty() {
+        ctx.canvas.text_elided(
+            subtitle,
+            Rect::new(inner_x, cursor_y, inner_w, 16.0),
+            11.5,
+            palette.text_muted,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        cursor_y += 22.0;
+    }
+
+    let footer_reserve = if footer.is_some() { 26.0 } else { 10.0 };
+    if !rows.is_empty() && cursor_y + 22.0 <= rect.max().y - footer_reserve {
+        ctx.canvas.divider(inner_x, cursor_y, inner_w);
+        cursor_y += 10.0;
+        let label_w = (inner_w * 0.42).min(180.0);
+        let value_x = inner_x + label_w + 8.0;
+        let value_w = (inner_w - label_w - 8.0).max(40.0);
+        for &(label, value) in rows {
+            if cursor_y + 18.0 > rect.max().y - footer_reserve {
+                break;
+            }
+            ctx.canvas.text_elided(
+                label,
+                Rect::new(inner_x, cursor_y, label_w, 18.0),
+                11.5,
+                palette.text_muted,
+                AlignX::Start,
+                AlignY::Center,
+            );
+            ctx.canvas.text_elided(
+                value,
+                Rect::new(value_x, cursor_y, value_w, 18.0),
+                11.5,
+                palette.text,
+                AlignX::End,
+                AlignY::Center,
+            );
+            cursor_y += 22.0;
+        }
+    }
+
+    if let Some(tip) = footer {
+        let foot_y = rect.max().y - 24.0;
+        if foot_y >= cursor_y - 2.0 {
+            ctx.canvas.text_elided(
+                tip,
+                Rect::new(inner_x, foot_y, inner_w, 16.0),
+                11.0,
+                palette.text_muted,
+                AlignX::Start,
+                AlignY::Center,
+            );
+        }
+    }
+}
+
 /// 渲染该分类下组件的真实交互舞台；已处理返回 `true`，否则返回 `false` 走默认回退。
 pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     match id {
         WidgetCatalogId::NavigationView => {
-            let (stage, node, state) = begin_stage(ctx, id);
-            render_navigation_view(ctx, id, stage, node, state);
+            render_navigation_view(ctx, id);
             true
         }
         WidgetCatalogId::TabView => {
-            let (stage, node, state) = begin_stage(ctx, id);
-            render_tab_view(ctx, id, stage, node, state);
+            render_tab_view(ctx, id);
             true
         }
         WidgetCatalogId::Pivot => {
-            let (stage, node, state) = begin_stage(ctx, id);
-            render_pivot(ctx, id, stage, node, state);
+            render_pivot(ctx, id);
             true
         }
         WidgetCatalogId::BreadcrumbBar => {
-            let (stage, node, state) = begin_stage(ctx, id);
-            render_breadcrumb_bar(ctx, id, stage, node, state);
+            render_breadcrumb_bar(ctx, id);
             true
         }
         WidgetCatalogId::SelectorBar => {
-            let (stage, node, state) = begin_stage(ctx, id);
-            render_selector_bar(ctx, id, stage, node, state);
+            render_selector_bar(ctx, id);
             true
         }
         WidgetCatalogId::PipsPager => {
-            let (stage, node, state) = begin_stage(ctx, id);
-            render_pips_pager(ctx, id, stage, node, state);
+            render_pips_pager(ctx, id);
             true
         }
         WidgetCatalogId::AddressBar => {
-            let (stage, node, state) = begin_stage(ctx, id);
-            render_address_bar(ctx, id, stage, node, state);
+            render_address_bar(ctx, id);
             true
         }
         WidgetCatalogId::Frame => {
-            let (stage, node, state) = begin_stage(ctx, id);
-            render_frame(ctx, id, stage, node, state);
+            render_frame(ctx, id);
             true
         }
         WidgetCatalogId::TitleBar => {
-            let (stage, node, state) = begin_stage(ctx, id);
-            render_title_bar(ctx, id, stage, node, state);
+            render_title_bar(ctx, id);
             true
         }
         WidgetCatalogId::StepBarWizard => {
-            let (stage, node, state) = begin_stage(ctx, id);
-            render_step_bar_wizard(ctx, id, stage, node, state);
+            render_step_bar_wizard(ctx, id);
             true
         }
         _ => false,
     }
 }
 
-fn render_navigation_view(
-    ctx: &mut DemoCtx<'_, '_>,
-    id: WidgetCatalogId,
-    stage: Rect,
-    node: u64,
-    state: ControlState,
-) {
+fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let selected_idx = ctx.state.sandbox.get_selected(id);
     let demo_ids = [1u64, 2, 3, 9];
-    let selected_item_id = demo_ids[selected_idx % demo_ids.len()];
+    let page_idx = selected_idx % demo_ids.len();
+    let selected_item_id = demo_ids[page_idx];
+
+    let (pane_mode, mode_label) = match knob_index(ctx, 1) {
+        1 => (NavigationViewPaneDisplayMode::Top, "Top"),
+        2 => (NavigationViewPaneDisplayMode::LeftCompact, "Compact"),
+        3 => (NavigationViewPaneDisplayMode::LeftMinimal, "Minimal"),
+        _ => (NavigationViewPaneDisplayMode::Left, "Left"),
+    };
+    let page_names = ["Home", "Sessions", "Analytics", "Account"];
+    let status = format!("{} · {mode_label}", page_names[page_idx]);
+    let (stage, node, state) = begin_stage(ctx, id, Some(&status));
+
     let toggle_part = ctx.part(200);
     let hovered_item = if ctx.canvas.hovered(toggle_part) {
         Some(NAVIGATION_VIEW_PANE_TOGGLE_ID)
@@ -288,12 +368,6 @@ fn render_navigation_view(
             .map(|(_, &item_id)| item_id)
     };
 
-    let pane_mode = match knob_index(ctx, 1) {
-        1 => NavigationViewPaneDisplayMode::Top,
-        2 => NavigationViewPaneDisplayMode::LeftCompact,
-        3 => NavigationViewPaneDisplayMode::LeftMinimal,
-        _ => NavigationViewPaneDisplayMode::Left,
-    };
     let settings_visible = ctx.knob_on(2);
     let show_search = ctx.knob_on(3);
     let show_back = ctx.knob_on(4);
@@ -355,25 +429,74 @@ fn render_navigation_view(
         }
     }
     ctx.canvas.widget_output(id, node, &nav_out.output);
+
+    // 在非覆盖遮挡状态下，于主内容区渲染当前选中导航项对应的真实内容卡片。
+    let overlay_blocking = nav_out.layout.is_overlay && nav_state.is_pane_open;
+    let content_r = nav_out.layout.content_inner_rect;
+    if !overlay_blocking && content_r.size.x >= 140.0 && content_r.size.y >= 72.0 {
+        let locale = ctx.state.locale;
+        let (title, subtitle, rows): (&str, &str, &[(&str, &str)]) = match page_idx {
+            1 => (
+                locale.pick("Active Sessions", "活跃会话"),
+                locale.pick(
+                    "3 active GPU render sessions connected to this workspace.",
+                    "当前工作区已连接 3 个活跃 GPU 渲染会话。",
+                ),
+                &[
+                    ("Primary GPU", "Vulkan 1.3 · 120 FPS"),
+                    ("Frame Budget", "4.2 ms / 8.3 ms"),
+                ],
+            ),
+            2 => (
+                locale.pick("Analytics Overview", "分析概览"),
+                locale.pick(
+                    "Layout, text shaping, and draw call metrics from the last build.",
+                    "来自最近一次构建的布局、文本塑形与绘制调用指标。",
+                ),
+                &[
+                    ("Draw Calls", "14 / frame"),
+                    ("Atlas Occupancy", "38%"),
+                ],
+            ),
+            3 => (
+                locale.pick("Account & Profile", "账户与偏好"),
+                locale.pick(
+                    "Manage workspace sync, theme presets, and accessibility options.",
+                    "管理工作区同步、主题预设与无障碍选项。",
+                ),
+                &[
+                    ("Sync Status", "Up to date"),
+                    ("Theme Mode", "System Fluent"),
+                ],
+            ),
+            _ => (
+                locale.pick("Workspace Home", "工作区主页"),
+                locale.pick(
+                    "Select items in the navigation pane or toggle collapse.",
+                    "点击导航栏条目切换页面，或点击左上角按钮折叠窗格。",
+                ),
+                &[
+                    ("Pane Mode", mode_label),
+                    ("Pane State", if nav_state.is_pane_open { "Open" } else { "Collapsed" }),
+                ],
+            ),
+        };
+        draw_detail_card(ctx, content_r, title, subtitle, rows, None);
+    }
 }
 
-fn render_tab_view(
-    ctx: &mut DemoCtx<'_, '_>,
-    id: WidgetCatalogId,
-    stage: Rect,
-    node: u64,
-    state: ControlState,
-) {
+fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let selected_idx = ctx.state.sandbox.get_selected(id);
-    let titles: Vec<&str> = ctx
-        .state
-        .sandbox
-        .tab_view_tabs
-        .iter()
-        .map(String::as_str)
-        .collect();
-    let count = titles.len().max(1);
+    let titles: Vec<String> = ctx.state.sandbox.tab_view_tabs.clone();
+    let title_refs: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let count = title_refs.len().max(1);
     let active = selected_idx.min(count - 1);
+    let active_title = title_refs.get(active).copied().unwrap_or("Tab");
+    let status = format!(
+        "{active_title} · {count} {}",
+        ctx.state.locale.pick("tabs", "个标签")
+    );
+    let (stage, node, state) = begin_stage(ctx, id, Some(&status));
 
     let style = match knob_index(ctx, 1) {
         1 => TabViewStyle::ShellChrome,
@@ -386,14 +509,10 @@ fn render_tab_view(
     let closable = ctx.knob_on(3);
     let addable = ctx.knob_on(4);
 
+    let bar_h = stage.size.y.min(36.0);
     let mut desc = TabsDesc::new(
-        Rect::new(
-            stage.origin.x,
-            stage.origin.y,
-            stage.size.x,
-            stage.size.y.min(36.0),
-        ),
-        &titles,
+        Rect::new(stage.origin.x, stage.origin.y, stage.size.x, bar_h),
+        &title_refs,
     )
     .with_style(style)
     .with_width_mode(width_mode)
@@ -448,17 +567,70 @@ fn render_tab_view(
         }
     }
     ctx.canvas.widget_output(id, node, &out);
+
+    let content_y = stage.origin.y + bar_h + 10.0;
+    let content_h = (stage.max().y - content_y).max(0.0);
+    let content_r = Rect::new(stage.origin.x, content_y, stage.size.x, content_h);
+    let locale = ctx.state.locale;
+    let tab_num = format!("{} / {}", active + 1, count);
+    let style_str = if style == TabViewStyle::ShellChrome {
+        "ShellChrome"
+    } else {
+        "Standard"
+    };
+    let (card_title, card_sub) = match active_title {
+        "One" => (
+            locale.pick("Tab One — Dashboard", "标签 One — 概览面板"),
+            locale.pick(
+                "Primary workspace summary with pinned metrics and quick actions.",
+                "主工作区概览，展示关键指标与常用快捷操作。",
+            ),
+        ),
+        "Two" => (
+            locale.pick("Tab Two — Activity Log", "标签 Two — 活动日志"),
+            locale.pick(
+                "Chronological stream of build events, warnings, and shader reloads.",
+                "按时间顺序展示构建事件、告警与着色器热重载记录。",
+            ),
+        ),
+        "Three" => (
+            locale.pick("Tab Three — Configuration", "标签 Three — 项目配置"),
+            locale.pick(
+                "Workspace flags, feature toggles, and target backend overrides.",
+                "工作区开关、特性标记与目标后端覆盖项。",
+            ),
+        ),
+        _ => (
+            locale.pick("Dynamic Tab Document", "动态新建标签页"),
+            locale.pick(
+                "Newly added tab created interactively via the + button.",
+                "通过 + 按钮动态创建的交互标签页。",
+            ),
+        ),
+    };
+    let tip = locale.pick(
+        "Tip: Click a tab to switch · Click + to add · Click × to close",
+        "提示：点击标签切换内容 · 点击 + 新增标签 · 点击 × 关闭标签",
+    );
+    draw_detail_card(
+        ctx,
+        content_r,
+        card_title,
+        card_sub,
+        &[
+            (locale.pick("Active Tab", "当前标签"), active_title),
+            (locale.pick("Position", "位置"), &tab_num),
+            (locale.pick("Chrome Style", "外观样式"), style_str),
+        ],
+        Some(tip),
+    );
 }
 
-fn render_pivot(
-    ctx: &mut DemoCtx<'_, '_>,
-    id: WidgetCatalogId,
-    stage: Rect,
-    node: u64,
-    state: ControlState,
-) {
+fn render_pivot(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let labels = ["Overview", "Activity", "Settings"];
     let selected = ctx.state.sandbox.get_selected(id) % labels.len();
+    let (stage, node, state) = begin_stage(ctx, id, Some(labels[selected]));
+
     let gap = ctx.knob(1).clamp(0.0, 24.0);
     let indicator_h = ctx.knob(2).clamp(1.0, 5.0);
 
@@ -497,21 +669,70 @@ fn render_pivot(
         out.append_child_primitives(item);
     }
     ctx.canvas.widget_output(id, node, &out);
+
+    let divider_y = stage.origin.y + PIVOT_HEIGHT + 2.0;
+    ctx.canvas.divider(stage.origin.x, divider_y, stage.size.x);
+
+    let content_y = divider_y + 12.0;
+    let content_r = Rect::new(
+        stage.origin.x,
+        content_y,
+        stage.size.x,
+        (stage.max().y - content_y).max(0.0),
+    );
+    let locale = ctx.state.locale;
+    let (title, subtitle, rows): (&str, &str, &[(&str, &str)]) = match selected {
+        1 => (
+            locale.pick("Recent Activity", "近期活动"),
+            locale.pick(
+                "Latest commits, shader rebuilds, and visual parity runs.",
+                "最新提交、着色器重编译与视觉一致性校验记录。",
+            ),
+            &[
+                ("10:42", "Merged navigation showcase updates"),
+                ("09:18", "Passed 1:1 parity diff suite"),
+            ],
+        ),
+        2 => (
+            locale.pick("Pivot Preferences", "枢轴视图设置"),
+            locale.pick(
+                "Customize section spacing, indicator weight, and focus behavior.",
+                "调整分组间距、底部指示条粗细与键盘焦点行为。",
+            ),
+            &[
+                ("Keyboard Nav", "Left / Right arrows"),
+                ("Selection", "Single active section"),
+            ],
+        ),
+        _ => (
+            locale.pick("Project Overview", "项目总览"),
+            locale.pick(
+                "High-level summary for the currently selected Pivot section.",
+                "当前选中 Pivot 分组的概览摘要内容。",
+            ),
+            &[
+                ("Health", "All checks green"),
+                ("Latency", "1.8 ms p95"),
+            ],
+        ),
+    };
+    draw_detail_card(ctx, content_r, title, subtitle, rows, None);
 }
 
-fn render_breadcrumb_bar(
-    ctx: &mut DemoCtx<'_, '_>,
-    id: WidgetCatalogId,
-    stage: Rect,
-    node: u64,
-    state: ControlState,
-) {
+fn render_breadcrumb_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let crumbs = vec![
         Crumb::new(1, "Root"),
         Crumb::new(2, "src"),
         Crumb::new(3, "main.rs"),
     ];
     let selected = ctx.state.sandbox.get_selected(id) % crumbs.len();
+    let current_path = match selected {
+        0 => "Root",
+        1 => "Root / src",
+        _ => "Root / src / main.rs",
+    };
+    let (stage, node, state) = begin_stage(ctx, id, Some(current_path));
+
     let gap = ctx.knob(1).clamp(2.0, 16.0);
     let compact_width = ctx.knob_on(2);
     let bc_width = if compact_width {
@@ -562,26 +783,71 @@ fn render_breadcrumb_bar(
         out.append_child_primitives(sep);
     }
     ctx.canvas.widget_output(id, node, &out);
+
+    let content_y = stage.origin.y + 40.0;
+    let content_r = Rect::new(
+        stage.origin.x,
+        content_y,
+        stage.size.x,
+        (stage.max().y - content_y).max(0.0),
+    );
+    let locale = ctx.state.locale;
+    let (title, subtitle, rows): (&str, &str, &[(&str, &str)]) = match selected {
+        0 => (
+            locale.pick("Directory: Root", "目录：Root"),
+            locale.pick(
+                "Repository root containing workspace manifest and source folders.",
+                "仓库根目录，包含工作区清单与源码目录。",
+            ),
+            &[("Cargo.toml", "Workspace manifest"), ("src/", "Source tree")],
+        ),
+        1 => (
+            locale.pick("Directory: Root / src", "目录：Root / src"),
+            locale.pick(
+                "Application crate source modules and entry points.",
+                "应用 crate 源码模块与入口文件。",
+            ),
+            &[("main.rs", "Entry point"), ("state.rs", "App state")],
+        ),
+        _ => (
+            locale.pick("File: main.rs", "文件：main.rs"),
+            locale.pick(
+                "Executable entry module bootstrapping window and event loop.",
+                "引导窗口创建与事件循环的可执行入口模块。",
+            ),
+            &[("Path", "Root / src / main.rs"), ("Language", "Rust")],
+        ),
+    };
+    draw_detail_card(
+        ctx,
+        content_r,
+        title,
+        subtitle,
+        rows,
+        Some(locale.pick(
+            "Tip: Click any breadcrumb segment to inspect that hierarchy level.",
+            "提示：点击任意面包屑节点即可切换并查看对应层级内容。",
+        )),
+    );
 }
 
-fn render_selector_bar(
-    ctx: &mut DemoCtx<'_, '_>,
-    id: WidgetCatalogId,
-    stage: Rect,
-    node: u64,
-    state: ControlState,
-) {
+fn render_selector_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let labels = ["One", "Two", "Three"];
-    let selected = ctx.state.sandbox.get_selected(id) % labels.len();
     let disable_last = ctx.knob_on(1);
     let compact = ctx.knob_on(2);
-    let max_w = if compact { 220.0 } else { 320.0 };
+    let mut selected = ctx.state.sandbox.get_selected(id) % labels.len();
+    if disable_last && selected == 2 {
+        selected = 1;
+    }
+    let (stage, node, state) = begin_stage(ctx, id, Some(labels[selected]));
 
+    let max_w = if compact { 220.0 } else { 320.0 };
+    let bar_h = stage.size.y.min(36.0);
     let ctrl_rect = Rect::new(
         stage.origin.x,
         stage.origin.y,
         stage.size.x.min(max_w),
-        stage.size.y.min(36.0),
+        bar_h,
     );
     let desc = SegmentedDesc::new(ctrl_rect, &labels)
         .with_selected(selected)
@@ -609,21 +875,62 @@ fn render_selector_bar(
         out.append_child_primitives(seg);
     }
     ctx.canvas.widget_output(id, node, &out);
+
+    let content_y = stage.origin.y + bar_h + 14.0;
+    let content_r = Rect::new(
+        stage.origin.x,
+        content_y,
+        stage.size.x,
+        (stage.max().y - content_y).max(0.0),
+    );
+    let locale = ctx.state.locale;
+    let last_state = if disable_last {
+        locale.pick("Disabled", "已禁用")
+    } else {
+        locale.pick("Enabled", "可用")
+    };
+    let width_label = if compact {
+        locale.pick("Compact (220px)", "紧凑 (220px)")
+    } else {
+        locale.pick("Standard (320px)", "标准 (320px)")
+    };
+    let (title, subtitle) = match selected {
+        1 => (
+            locale.pick("Selection: Two", "当前选中：Two"),
+            locale.pick(
+                "Showing filtered items matching segment Two.",
+                "展示与分段 Two 匹配的过滤内容。",
+            ),
+        ),
+        2 => (
+            locale.pick("Selection: Three", "当前选中：Three"),
+            locale.pick(
+                "Showing filtered items matching segment Three.",
+                "展示与分段 Three 匹配的过滤内容。",
+            ),
+        ),
+        _ => (
+            locale.pick("Selection: One", "当前选中：One"),
+            locale.pick(
+                "Showing filtered items matching segment One.",
+                "展示与分段 One 匹配的过滤内容。",
+            ),
+        ),
+    };
+    draw_detail_card(
+        ctx,
+        content_r,
+        title,
+        subtitle,
+        &[
+            (locale.pick("Layout Width", "条带宽度"), width_label),
+            (locale.pick("Third Item", "第三项状态"), last_state),
+        ],
+        None,
+    );
 }
 
-fn render_pips_pager(
-    ctx: &mut DemoCtx<'_, '_>,
-    id: WidgetCatalogId,
-    stage: Rect,
-    node: u64,
-    state: ControlState,
-) {
-    let pg_r = Rect::new(
-        stage.origin.x,
-        stage.origin.y,
-        stage.size.x.min(380.0),
-        stage.size.y.min(36.0),
-    );
+fn render_pips_pager(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let style = match knob_index(ctx, 1) {
         1 => PaginationStyle::Dots,
         _ => PaginationStyle::Numbers,
@@ -634,6 +941,16 @@ fn render_pips_pager(
         _ => 12,
     };
     let current_page = ctx.state.sandbox.pips_page.clamp(1, total_pages);
+    let status = format!("Page {current_page} / {total_pages}");
+    let (stage, node, state) = begin_stage(ctx, id, Some(&status));
+
+    let bar_h = stage.size.y.min(36.0);
+    let pg_r = Rect::new(
+        stage.origin.x,
+        stage.origin.y,
+        stage.size.x.min(380.0),
+        bar_h,
+    );
     let desc = PaginationDesc::new(pg_r, total_pages, current_page).with_style(style);
 
     let mut glyphs = Vec::new();
@@ -654,47 +971,97 @@ fn render_pips_pager(
                 slot_h,
             );
             let txt = if idx == 0 {
-                "<".to_owned()
+                Some("<".to_owned())
             } else if idx == total_slots - 1 {
-                ">".to_owned()
+                Some(">".to_owned())
             } else if let Some(p) = slots[idx - 1] {
-                p.to_string()
+                Some(p.to_string())
+            } else if total_pages > slots.len() {
+                Some("...".to_owned())
             } else {
-                "...".to_owned()
+                // 总页数不超过可见槽位数时，隐藏多余槽位且不绘制占位省略号。
+                None
             };
-            let (q, _) = ctx
-                .canvas
-                .layout_text(&txt, r, 12.0, AlignX::Center, AlignY::Center);
-            glyphs.extend(q);
+            if let Some(label) = txt {
+                let (q, _) = ctx
+                    .canvas
+                    .layout_text(&label, r, 12.0, AlignX::Center, AlignY::Center);
+                glyphs.extend(q);
+            }
         }
     }
     let out = emit_pagination(node, &desc, state, &glyphs);
     ctx.canvas.widget_output(id, node, &out);
+
+    let content_y = stage.origin.y + bar_h + 14.0;
+    let content_r = Rect::new(
+        stage.origin.x,
+        content_y,
+        stage.size.x,
+        (stage.max().y - content_y).max(0.0),
+    );
+    let locale = ctx.state.locale;
+    let start_item = (current_page - 1) * 10 + 1;
+    let end_item = current_page * 10;
+    let range_str = format!("{start_item}–{end_item} / {}", total_pages * 10);
+    let style_name = if style == PaginationStyle::Dots {
+        "Dots"
+    } else {
+        "Numbers"
+    };
+    let card_title = format!(
+        "{} {current_page} / {total_pages}",
+        locale.pick("Page", "第")
+    );
+    draw_detail_card(
+        ctx,
+        content_r,
+        &card_title,
+        locale.pick(
+            "Use the pager buttons to step through paginated items.",
+            "点击上方页码或前后翻页按钮浏览分页数据。",
+        ),
+        &[
+            (locale.pick("Visible Items", "当前条目范围"), &range_str),
+            (locale.pick("Display Style", "显示样式"), style_name),
+        ],
+        None,
+    );
 }
 
-fn render_address_bar(
-    ctx: &mut DemoCtx<'_, '_>,
-    id: WidgetCatalogId,
-    stage: Rect,
-    node: u64,
-    state: ControlState,
-) {
+fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
+    let segments = if ctx.state.sandbox.address_bar_segments.is_empty() {
+        vec!["Workspace".to_owned()]
+    } else {
+        ctx.state.sandbox.address_bar_segments.clone()
+    };
+    let history_pos = ctx.state.sandbox.address_bar_history_pos;
+    let history_len = ctx.state.sandbox.address_bar_history.len().max(1);
+    let refresh_count = ctx.state.sandbox.address_bar_refresh_count;
+    let can_go_back = history_pos > 0;
+    let can_go_forward = history_pos + 1 < history_len;
+    let can_go_up = segments.len() > 1;
+    let full_path = segments.join("/");
+    let edit_text = ctx.state.sandbox.get_text(id, &full_path).to_owned();
+    let raw_editing = ctx.state.sandbox.address_bar_editing;
+    let raw_focused = ctx.state.sandbox.is_text_focused(id);
+
+    let locale = ctx.state.locale;
+    let mode_tag = if raw_editing {
+        locale.pick("Edit Mode", "编辑模式")
+    } else {
+        locale.pick("Breadcrumb Mode", "面包屑模式")
+    };
+    let header_status = format!("{mode_tag} · {}/{}", history_pos + 1, history_len);
+    let (stage, node, state) = begin_stage(ctx, id, Some(&header_status));
+
+    // 与 `state.rs` 中的点击命中宽度 `620.0` 严格对齐。
     let ab_r = Rect::new(
         stage.origin.x,
         stage.origin.y,
-        stage.size.x.min(560.0),
+        stage.size.x.min(620.0),
         ADDRESS_BAR_HEIGHT,
     );
-    let all_segments = ["Workspace", "Assets", "Shaders"];
-    let depth = ctx
-        .state
-        .sandbox
-        .address_bar_depth
-        .clamp(1, all_segments.len());
-    let segments: Vec<String> = all_segments[..depth]
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
 
     let chrome_style = match knob_index(ctx, 1) {
         1 => AddressBarChromeStyle::Outlined,
@@ -704,8 +1071,9 @@ fn render_address_bar(
     let show_refresh = ctx.knob_on(3);
     let show_search = ctx.knob_on(4);
 
-    let mut desc = AddressBarDesc::new(ab_r, segments)
+    let mut desc = AddressBarDesc::new(ab_r, segments.clone())
         .with_chrome_style(chrome_style)
+        .with_nav_state(can_go_back, can_go_forward, can_go_up)
         .with_nav_buttons(show_nav)
         .with_refresh(show_refresh);
     desc = if show_search {
@@ -714,20 +1082,41 @@ fn render_address_bar(
         desc.without_search()
     };
 
+    let editing = raw_editing && !state.disabled;
+    let focused = raw_focused && !state.disabled;
     let mut ab_state = AddressBarState::new();
-    ab_state.editing = ctx.state.sandbox.get_toggle(id);
+    ab_state.editing = editing;
+    ab_state.edit_buffer = edit_text.clone();
+    ab_state.can_go_back = can_go_back;
+    ab_state.can_go_forward = can_go_forward;
+    ab_state.can_go_up = can_go_up;
+
+    let mut ab_control = state;
+    ab_control.focused = focused || editing;
 
     // 严格复用组件真实 `compute_layout`，避免硬编码坐标压住刷新键与溢出符号。
     let layout = compute_layout(&desc);
-    let mut glyphs = Vec::new();
+    let mut primary_glyphs = Vec::new();
+    let mut placeholder_glyphs = Vec::new();
+    let mut visual = AddressBarTextVisual::default();
+
     if ab_state.editing {
         let edit_r = layout.edit_text_rect(false);
         if edit_r.width() > 4.0 {
-            let full = desc.full_path();
             let (q, _) = ctx
                 .canvas
-                .layout_text(&full, edit_r, 12.0, AlignX::Start, AlignY::Center);
-            glyphs.extend(q);
+                .layout_text(&edit_text, edit_r, 12.0, AlignX::Start, AlignY::Center);
+            primary_glyphs.extend(q);
+            let edit_snapshot = ctx
+                .state
+                .sandbox
+                .text_edit(id)
+                .cloned()
+                .unwrap_or_else(|| TextEditState::with_text(&edit_text));
+            visual.edit_visual =
+                compute_text_edit_visual(&edit_snapshot, edit_r, focused, |prefix| {
+                    ctx.canvas.labels.metrics(prefix, 12.0).width
+                });
         }
     } else {
         for seg_layout in &layout.segments {
@@ -739,10 +1128,11 @@ fn render_address_bar(
                     AlignX::Center,
                     AlignY::Center,
                 );
-                glyphs.extend(q);
+                primary_glyphs.extend(q);
             }
         }
     }
+
     if show_search {
         if let Some(search_r) = layout.search_text_rect(false) {
             if search_r.width() > 4.0 {
@@ -753,27 +1143,161 @@ fn render_address_bar(
                     AlignX::Start,
                     AlignY::Center,
                 );
-                glyphs.extend(q);
+                placeholder_glyphs.extend(q);
             }
         }
     }
-    let out = emit_address_bar(node, &desc, &ab_state, state, &glyphs);
+
+    let out = emit_address_bar_with_visual(
+        node,
+        &desc,
+        &ab_state,
+        ab_control,
+        &primary_glyphs,
+        &placeholder_glyphs,
+        &visual,
+    );
     ctx.canvas.widget_output(id, node, &out);
+
+    // 在地址栏下方绘制清晰的状态栏与操作引导卡片。
+    let status_y = ab_r.max().y + 14.0;
+    let status_h = (stage.max().y - status_y).max(0.0);
+    let status_r = Rect::new(stage.origin.x, status_y, ab_r.size.x, status_h);
+    if status_r.size.x >= 160.0 && status_r.size.y >= 64.0 {
+        let palette = *ctx.canvas.palette;
+        ctx.canvas
+            .rect(status_r, 6.0, palette.surface, palette.border, 1.0, 0.0);
+
+        let pad = 14.0_f32;
+        let inner_x = status_r.origin.x + pad;
+        let inner_w = (status_r.size.x - pad * 2.0).max(40.0);
+        let mut y = status_r.origin.y + 12.0;
+
+        // 顶部行：当前完整路径 + 模式徽标（面包屑模式 / 编辑模式）。
+        let badge_w = 104.0_f32.min(inner_w * 0.35);
+        let badge_r = Rect::new(inner_x + inner_w - badge_w, y - 1.0, badge_w, 20.0);
+        let (badge_bg, badge_border, badge_fg) = if editing {
+            (palette.primary_soft, palette.primary, palette.primary)
+        } else {
+            (palette.card_bg, palette.border, palette.text_muted)
+        };
+        ctx.canvas
+            .rect(badge_r, 4.0, badge_bg, badge_border, 1.0, 0.0);
+        ctx.canvas.text_elided(
+            mode_tag,
+            badge_r,
+            11.0,
+            badge_fg,
+            AlignX::Center,
+            AlignY::Center,
+        );
+
+        let path_line = if editing {
+            format!("{} {edit_text}", locale.pick("Editing:", "编辑中："))
+        } else {
+            format!("{} {full_path}", locale.pick("Path:", "当前路径："))
+        };
+        ctx.canvas.text_elided(
+            &path_line,
+            Rect::new(inner_x, y, (inner_w - badge_w - 10.0).max(40.0), 18.0),
+            12.5,
+            palette.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        y += 28.0;
+
+        if y + 20.0 <= status_r.max().y - 24.0 {
+            ctx.canvas.divider(inner_x, y - 4.0, inner_w);
+            y += 6.0;
+            let history_text = format!(
+                "{} {} / {}  ·  {} {}",
+                locale.pick("History", "历史位置"),
+                history_pos + 1,
+                history_len,
+                locale.pick("Depth", "层级"),
+                segments.len()
+            );
+            let refresh_text = format!(
+                "{}: {refresh_count}  ·  {}{}{}",
+                locale.pick("Refreshes", "刷新次数"),
+                if can_go_back { "← " } else { "" },
+                if can_go_forward { "→ " } else { "" },
+                if can_go_up {
+                    "↑"
+                } else {
+                    locale.pick("Root", "根目录")
+                }
+            );
+            let left_w = (inner_w * 0.52).max(80.0);
+            ctx.canvas.text_elided(
+                &history_text,
+                Rect::new(inner_x, y, left_w, 18.0),
+                11.5,
+                palette.text_muted,
+                AlignX::Start,
+                AlignY::Center,
+            );
+            ctx.canvas.text_elided(
+                &refresh_text,
+                Rect::new(
+                    inner_x + left_w + 8.0,
+                    y,
+                    (inner_w - left_w - 8.0).max(40.0),
+                    18.0,
+                ),
+                11.5,
+                palette.text,
+                AlignX::End,
+                AlignY::Center,
+            );
+            y += 24.0;
+        }
+
+        let tip_y = status_r.max().y - 24.0;
+        if tip_y >= y - 2.0 {
+            let tip = locale.pick(
+                "Click a crumb to jump · Click empty space to type path & Enter (Esc cancels) · Use ← → ↑ ↻",
+                "点击面包屑跳转层级 · 点击空白处输入路径并回车（Esc 取消）· 使用左侧 ← → ↑ ↻ 导航",
+            );
+            ctx.canvas.text_elided(
+                tip,
+                Rect::new(inner_x, tip_y, inner_w, 16.0),
+                11.0,
+                palette.text_muted,
+                AlignX::Start,
+                AlignY::Center,
+            );
+        }
+    }
 }
 
-fn render_frame(
-    ctx: &mut DemoCtx<'_, '_>,
-    id: WidgetCatalogId,
-    stage: Rect,
-    node: u64,
-    state: ControlState,
-) {
+fn render_frame(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let can_go_back = ctx.knob_on(1);
-    let (title, body) = match knob_index(ctx, 2) {
-        1 => ("Details View", "Inspect item properties and history"),
-        2 => ("Settings Page", "Adjust workspace preferences"),
-        _ => ("Home Page", "Navigation Frame Content"),
+    let (page_name, title, body) = match knob_index(ctx, 2) {
+        1 => (
+            "Details",
+            "Details View",
+            "Inspect item properties, navigation stack metadata, and transition state.",
+        ),
+        2 => (
+            "Settings",
+            "Settings Page",
+            "Adjust workspace preferences, theme defaults, and back-stack behavior.",
+        ),
+        _ => (
+            "Home",
+            "Home Page",
+            "Navigation Frame content host with optional back-button header.",
+        ),
     };
+    let status = if can_go_back {
+        format!("{page_name} · Back enabled")
+    } else {
+        format!("{page_name} · Root")
+    };
+    let (stage, node, state) = begin_stage(ctx, id, Some(&status));
+
     let desc = FrameDesc::new(stage, title, body).with_can_go_back(can_go_back);
     let out = emit_frame_with_shaper(node, &desc, state, |text, origin, size| {
         ctx.canvas.shape(text, origin, size)
@@ -781,19 +1305,7 @@ fn render_frame(
     ctx.canvas.widget_output(id, node, &out);
 }
 
-fn render_title_bar(
-    ctx: &mut DemoCtx<'_, '_>,
-    id: WidgetCatalogId,
-    stage: Rect,
-    node: u64,
-    state: ControlState,
-) {
-    let bar_rect = Rect::new(
-        stage.origin.x,
-        stage.origin.y,
-        stage.size.x,
-        stage.size.y.min(40.0),
-    );
+fn render_title_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let show_subtitle = ctx.knob_on(1);
     let title = match knob_index(ctx, 2) {
         1 => "Document 1",
@@ -801,22 +1313,68 @@ fn render_title_bar(
         _ => "Unbound App",
     };
     let subtitle = if show_subtitle { "Preview" } else { "" };
+    let status = if show_subtitle {
+        format!("{title} · {subtitle}")
+    } else {
+        title.to_owned()
+    };
+    let (stage, node, state) = begin_stage(ctx, id, Some(&status));
+
+    let bar_h = stage.size.y.min(40.0);
+    let bar_rect = Rect::new(stage.origin.x, stage.origin.y, stage.size.x, bar_h);
     let desc = TitleBarWidgetDesc::new(bar_rect, title, subtitle);
     let out = emit_title_bar_widget_with_shaper(node, &desc, state, |text, origin, size| {
         ctx.canvas.shape(text, origin, size)
     });
     ctx.canvas.widget_output(id, node, &out);
+
+    // 紧贴标题栏下方绘制模拟应用窗口内容区，完整呈现自定义标题栏效果。
+    let body_y = bar_rect.max().y + 8.0;
+    let body_r = Rect::new(
+        stage.origin.x,
+        body_y,
+        stage.size.x,
+        (stage.max().y - body_y).max(0.0),
+    );
+    let locale = ctx.state.locale;
+    let subtitle_state = if show_subtitle {
+        locale.pick("Visible (Preview)", "显示 (Preview)")
+    } else {
+        locale.pick("Hidden", "隐藏")
+    };
+    let body_desc = match knob_index(ctx, 2) {
+        1 => locale.pick(
+            "Document window viewport with custom Fluent chrome and caption controls.",
+            "文档窗口视口预览，配合作业区自绘 Fluent 标题栏与三键控制。",
+        ),
+        2 => locale.pick(
+            "Settings window surface anchored directly beneath the custom TitleBar.",
+            "紧贴自定义标题栏下方的设置窗口主体区域。",
+        ),
+        _ => locale.pick(
+            "Main desktop shell viewport paired with drag region and window caption buttons.",
+            "主桌面应用视口预览，搭配拖拽区与最小化/最大化/关闭三键。",
+        ),
+    };
+    draw_detail_card(
+        ctx,
+        body_r,
+        title,
+        body_desc,
+        &[
+            (locale.pick("Subtitle", "副标题"), subtitle_state),
+            (
+                locale.pick("Caption Buttons", "窗口控制键"),
+                "Minimize · Maximize · Close",
+            ),
+        ],
+        None,
+    );
 }
 
-fn render_step_bar_wizard(
-    ctx: &mut DemoCtx<'_, '_>,
-    id: WidgetCatalogId,
-    stage: Rect,
-    node: u64,
-    state: ControlState,
-) {
-    let active_step = knob_index(ctx, 1).min(2);
-    let steps = if knob_index(ctx, 2) == 1 {
+fn render_step_bar_wizard(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
+    let four_steps = knob_index(ctx, 2) == 1;
+    let steps = if four_steps {
         vec![
             "Info".to_owned(),
             "Config".to_owned(),
@@ -826,14 +1384,96 @@ fn render_step_bar_wizard(
     } else {
         vec!["Info".to_owned(), "Config".to_owned(), "Done".to_owned()]
     };
-    let content_text = match active_step {
-        0 => "Enter basic project metadata",
-        1 => "Configure step options",
-        _ => "Review and finish setup",
+    let active_step = knob_index(ctx, 1).min(steps.len() - 1);
+    let step_name = steps[active_step].as_str();
+    let status = format!("Step {} / {} · {step_name}", active_step + 1, steps.len());
+    let (stage, node, state) = begin_stage(ctx, id, Some(&status));
+
+    let content_text = match (four_steps, active_step) {
+        (_, 0) => "Step 1: Enter basic project metadata and workspace target",
+        (_, 1) => "Step 2: Configure renderer backend and layout options",
+        (true, 2) => "Step 3: Review summary and verify configuration before launch",
+        (true, _) => "Step 4: Setup complete — ready to open workspace",
+        (false, _) => "Step 3: Review summary and finish setup",
     };
-    let desc = StepBarWizardDesc::new(stage, steps, active_step).with_content_text(content_text);
+
+    let wizard_h = if stage.size.y >= 200.0 {
+        (stage.size.y - 84.0).max(110.0)
+    } else {
+        stage.size.y
+    };
+    let wizard_r = Rect::new(stage.origin.x, stage.origin.y, stage.size.x, wizard_h);
+    let desc =
+        StepBarWizardDesc::new(wizard_r, steps.clone(), active_step).with_content_text(content_text);
     let out = emit_step_bar_wizard_with_shaper(node, &desc, state, |text, origin, size| {
         ctx.canvas.shape(text, origin, size)
     });
     ctx.canvas.widget_output(id, node, &out);
+
+    // 当舞台高度充裕时，在向导容器下方绘制步骤进度条与完成度摘要。
+    let summary_y = wizard_r.max().y + 12.0;
+    let summary_h = (stage.max().y - summary_y).max(0.0);
+    if summary_h >= 56.0 && stage.size.x >= 160.0 {
+        let palette = *ctx.canvas.palette;
+        let locale = ctx.state.locale;
+        let summary_r = Rect::new(stage.origin.x, summary_y, stage.size.x, summary_h);
+        ctx.canvas
+            .rect(summary_r, 6.0, palette.surface, palette.border, 1.0, 0.0);
+
+        let pad = 14.0_f32;
+        let inner_x = summary_r.origin.x + pad;
+        let inner_w = (summary_r.size.x - pad * 2.0).max(40.0);
+        let completed = active_step;
+        let pct = ((active_step + 1) * 100) / steps.len();
+        let left_label = format!(
+            "{} {} / {} — {step_name}",
+            locale.pick("Current Step", "当前步骤"),
+            active_step + 1,
+            steps.len()
+        );
+        let right_label = format!(
+            "{}: {completed}  ·  {pct}%",
+            locale.pick("Completed", "已完成")
+        );
+
+        let text_y = summary_r.origin.y + 12.0;
+        let half_w = (inner_w * 0.55).max(80.0);
+        ctx.canvas.text_elided(
+            &left_label,
+            Rect::new(inner_x, text_y, half_w, 18.0),
+            12.0,
+            palette.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        ctx.canvas.text_elided(
+            &right_label,
+            Rect::new(
+                inner_x + half_w + 8.0,
+                text_y,
+                (inner_w - half_w - 8.0).max(40.0),
+                18.0,
+            ),
+            11.5,
+            palette.text_muted,
+            AlignX::End,
+            AlignY::Center,
+        );
+
+        let track_y = text_y + 26.0;
+        if track_y + 8.0 <= summary_r.max().y - 8.0 {
+            let track_r = Rect::new(inner_x, track_y, inner_w, 6.0);
+            ctx.canvas
+                .rect(track_r, 3.0, palette.control_track, palette.border, 0.0, 0.0);
+            let fill_w = (inner_w * (active_step + 1) as f32 / steps.len() as f32).clamp(8.0, inner_w);
+            ctx.canvas.rect(
+                Rect::new(inner_x, track_y, fill_w, 6.0),
+                3.0,
+                palette.primary,
+                palette.primary,
+                0.0,
+                0.0,
+            );
+        }
+    }
 }

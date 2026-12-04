@@ -277,7 +277,13 @@ pub fn emit_split_menu_flyout_item_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<
 
     if let Some(hint_desc) = arb.shortcut_hint {
         let hint_out = emit_shortcut_hint_with_shaper(node, &hint_desc, state, &mut shape);
-        primitives.extend(hint_out.primitives);
+        let payload_base = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
+        for mut prim in hint_out.primitives {
+            if payload_base != 0 && WidgetOutput::primitive_uses_payload(&prim) {
+                prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
+            }
+            primitives.push(prim);
+        }
         payloads.extend(hint_out.payloads);
     }
 

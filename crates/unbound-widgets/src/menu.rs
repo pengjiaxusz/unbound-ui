@@ -1709,8 +1709,7 @@ pub fn emit_menu_with_text_ctx(
             },
             Some(text_ctx),
         );
-        out.primitives.extend(hint_out.primitives);
-        out.payloads.extend(hint_out.payloads);
+        out.append_child_primitives(hint_out);
     }
 
     (out, entry)

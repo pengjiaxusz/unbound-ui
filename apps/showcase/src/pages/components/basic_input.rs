@@ -22,9 +22,10 @@ use unbound_widgets::color_picker_button::{
 use unbound_widgets::color_swatch::{emit_color_swatch, ColorSwatchDesc, SWATCH_SIZE};
 use unbound_widgets::combobox::{
     emit_combobox_popup, emit_combobox_trigger, ComboItem, ComboboxDesc, ComboboxState,
+    COMBO_PADDING, COMBO_ROW,
 };
 use unbound_widgets::drop_down_button::{
-    emit_drop_down_button, DropDownButtonDesc, DropDownButtonState,
+    emit_drop_down_button, DropDownButtonDesc, DropDownButtonState, DROP_DOWN_BUTTON_CHEVRON_INSET,
 };
 use unbound_widgets::eyedropper::{emit_eyedropper_with_shaper, EyedropperDesc};
 use unbound_widgets::hyperlink_button::{emit_hyperlink_button, HyperlinkButtonDesc};
@@ -38,7 +39,7 @@ use unbound_widgets::select::{emit_select_with_glyphs, SelectDesc, SelectState};
 use unbound_widgets::shortcut_key_visual::{
     emit_shortcut_key_visual_with_shaper, ShortcutKeyVisualDesc,
 };
-use unbound_widgets::slider::{emit_slider, SliderDesc, SliderTokens};
+use unbound_widgets::slider::{emit_slider, SliderDesc, SliderTokens, SLIDER_LABELED_HEIGHT};
 use unbound_widgets::split_button::{
     emit_split_button_with_glyphs, SplitButtonDesc, SplitButtonState, DROPDOWN_WIDTH,
 };
@@ -46,7 +47,9 @@ use unbound_widgets::stepper::{
     emit_stepper, StepItem, StepStatus, StepperDesc, StepperOrientation,
 };
 use unbound_widgets::swipe_control::{emit_swipe_control, SwipeControlDesc, SwipeSide};
-use unbound_widgets::switch::{emit_switch, SwitchDesc, SwitchLayout, SwitchTokens};
+use unbound_widgets::switch::{
+    emit_switch, SwitchDesc, SwitchLayout, SwitchTokens, SWITCH_HEADER_LINE,
+};
 use unbound_widgets::toggle_button::{
     emit_toggle_button_with_glyphs, ToggleButtonDesc, ToggleButtonState,
 };
@@ -168,7 +171,7 @@ const KNOBS_STEPPER: &[KnobSpec] = &[
 const KNOBS_COLOR_PICKER: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
     KnobSpec::slider("Hue", 0.0, 360.0, 15.0, 210.0, "deg"),
-    KnobSpec::segmented("Format", &["Hex", "Rgb", "Hsv"], 0),
+    KnobSpec::segmented("Format", &["Hex", "Rgba", "Oklch"], 0),
 ];
 
 const KNOBS_COLOR_SWATCH: &[KnobSpec] = &[
@@ -196,7 +199,7 @@ const KNOBS_COMBO_BOX: &[KnobSpec] = &[
 
 const KNOBS_COMBO_BOX_EDITABLE: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
-    KnobSpec::segmented("Item", &["Apple", "Banana", "Cherry"], 0),
+    KnobSpec::segmented("Preset", &["Segoe UI Variable", "Cascadia Mono", "Consolas"], 0),
     KnobSpec::toggle("Show Popup", true),
 ];
 
@@ -300,7 +303,7 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
              let out = emit_checkbox(node, &desc, state, &[], &glyphs, CheckboxTokens::standard());",
         ),
         WidgetCatalogId::CheckBoxWithDescription => Some(
-            "let desc = CheckBoxWithDescriptionDesc::new(rect, \"Auto Save\", \"Save changes automatically\")\n\
+            "let desc = CheckBoxWithDescriptionDesc::new(rect, \"Auto Save\", \"Save changes automatically on focus loss\")\n\
              \x20   .with_checked(true);\n\
              let out = emit_checkbox_with_description_with_shaper(node, &desc, state, shaper);",
         ),
@@ -378,11 +381,14 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
         WidgetCatalogId::ComboBoxEditable => Some(
             "let desc = ComboboxDesc::new(rect, items);\n\
              let mut combo = ComboboxState::new(&desc);\n\
+             combo.set_query(&desc, \"Segoe UI Variable\");\n\
+             combo.set_open(true);\n\
              let out = emit_combobox_trigger(node, &desc, &combo, state, &mut trig_glyphs);",
         ),
         WidgetCatalogId::SwipeControl => Some(
             "let desc = SwipeControlDesc::new(rect)\n\
              \x20   .with_left(\"Delete\")\n\
+             \x20   .with_right(\"Archive\")\n\
              \x20   .side(SwipeSide::Left);\n\
              let out = emit_swipe_control(node, &desc, state, &mut glyphs);",
         ),
@@ -426,6 +432,13 @@ fn shape_centered_y(
         .0
 }
 
+/// 在给定矩形中右对齐并垂直居中塑形文本。
+fn shape_right_y(ctx: &mut DemoCtx<'_, '_>, text: &str, rect: Rect, size: f32) -> Vec<GlyphQuad> {
+    ctx.canvas
+        .layout_text(text, rect, size, AlignX::End, AlignY::Center)
+        .0
+}
+
 /// 合并子控件输出到主输出，保留子命中区域、无障碍节点与浮层。
 fn merge_child(dst: &mut WidgetOutput, child_node: u64, mut src: WidgetOutput) {
     if let Some(mut hit) = src.hit.take() {
@@ -444,6 +457,33 @@ fn knob_index(ctx: &DemoCtx<'_, '_>, idx: usize) -> usize {
     ctx.knob(idx).round().max(0.0) as usize
 }
 
+/// 读取沙盒内由真实点击写入的选中索引（未点击过时返回 `None`，避免盲目叠加旋钮索引）。
+fn sandbox_selected_opt(ctx: &DemoCtx<'_, '_>, id: WidgetCatalogId) -> Option<usize> {
+    ctx.state.sandbox.selected_indices.get(&(id as u8)).copied()
+}
+
+/// 构造点击触发类按钮的顶部标题文本（按需附加点击计数与附加状态）。
+fn click_title(
+    ctx: &DemoCtx<'_, '_>,
+    id: WidgetCatalogId,
+    clicks: u32,
+    suffix: Option<&str>,
+) -> String {
+    let mut parts = vec![id.module_name().to_owned()];
+    if clicks > 0 {
+        parts.push(format!(
+            "{clicks} {}",
+            ctx.state.locale.pick("clicks", "次点击")
+        ));
+    }
+    if let Some(extra) = suffix {
+        if !extra.is_empty() {
+            parts.push(extra.to_owned());
+        }
+    }
+    parts.join(" • ")
+}
+
 /// 渲染该分类下组件的真实交互舞台；已处理返回 `true`，否则返回 `false` 走默认回退。
 pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     if knobs_for(id).is_none() {
@@ -453,31 +493,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
     let clicks = ctx.state.sandbox.get_clicks(id);
-
-    // 卡片顶部标题与实时交互计数。
-    let title_text = if clicks > 0 {
-        format!(
-            "{} • {} {}",
-            id.module_name(),
-            clicks,
-            ctx.state.locale.pick("clicks", "次点击")
-        )
-    } else {
-        id.module_name().to_owned()
-    };
-    ctx.canvas.text(
-        &title_text,
-        Rect::new(
-            rect.origin.x + 16.0,
-            rect.origin.y + 12.0,
-            rect.size.x - 32.0,
-            18.0,
-        ),
-        11.0,
-        palette.text_muted,
-        AlignX::Start,
-        AlignY::Top,
-    );
 
     let pad_x = 24.0_f32;
     let stage = Rect::new(
@@ -491,7 +506,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     let node = ctx.part(1);
     let disabled = ctx.knob_on(0);
     let sandbox_toggle = ctx.state.sandbox.get_toggle(id);
-    let sandbox_selected = ctx.state.sandbox.get_selected(id);
     let mut state = ctx.canvas.control_state(node, disabled, sandbox_toggle);
     if disabled {
         state.phase = PointerPhase::Idle;
@@ -499,7 +513,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
     let o = stage.origin;
 
-    match id {
+    let title_text = match id {
         WidgetCatalogId::Button => {
             let variant = match knob_index(ctx, 1) % 3 {
                 0 => ButtonVariant::Primary,
@@ -513,7 +527,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             };
             let loading = ctx.knob_on(3);
 
-            let btn_w = (stage.size.x * 0.50).clamp(112.0, 168.0);
+            let btn_w = (stage.size.x * 0.50).clamp(112.0, 168.0).min(stage.size.x);
             let btn_h = stage.size.y.min(size.height());
             let btn_r = Rect::new(o.x, o.y, btn_w, btn_h);
             let desc = ButtonDesc::new(btn_r, "Save Changes")
@@ -524,18 +538,29 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let mut out = emit_button(node, &desc, state, &mut glyphs);
 
             // 右侧并排展示带图标的次要按钮，覆盖 `emit_button_with_tokens` 用法。
-            let btn2_w = (stage.size.x - btn_w - 12.0).clamp(88.0, 140.0);
-            let btn2_r = Rect::new(btn_r.max().x + 12.0, o.y, btn2_w, btn_h);
-            let node2 = ctx.part(2);
-            let state2 = ctx.canvas.control_state(node2, disabled, false);
-            let desc2 = ButtonDesc::new(btn2_r, "Apply")
-                .with_variant(ButtonVariant::Secondary)
-                .with_size(size)
-                .with_shell_icon(ShellIcon::Check);
-            let mut glyphs2 = shape_centered(ctx, "Apply", btn2_r, 13.0);
-            let out2 = emit_button_with_tokens(node2, &desc2, state2, desc2.tokens(), &mut glyphs2);
-            merge_child(&mut out, node2, out2);
+            let avail_w = (stage.size.x - btn_w - 12.0).max(0.0);
+            if avail_w >= 80.0 {
+                let btn2_w = avail_w.min(136.0);
+                let btn2_r = Rect::new(btn_r.max().x + 12.0, o.y, btn2_w, btn_h);
+                let node2 = ctx.part(2);
+                let state2 = ctx.canvas.control_state(node2, disabled, false);
+                let desc2 = ButtonDesc::new(btn2_r, "Apply")
+                    .with_variant(ButtonVariant::Secondary)
+                    .with_size(size)
+                    .with_shell_icon(ShellIcon::Check);
+                let mut glyphs2 = shape_centered(ctx, "Apply", btn2_r, 13.0);
+                let out2 =
+                    emit_button_with_tokens(node2, &desc2, state2, desc2.tokens(), &mut glyphs2);
+                merge_child(&mut out, node2, out2);
+            }
             ctx.canvas.widget_output(id, node, &out);
+
+            click_title(
+                ctx,
+                id,
+                clicks,
+                loading.then_some(ctx.state.locale.pick("Loading", "加载中")),
+            )
         }
 
         WidgetCatalogId::ToggleButton => {
@@ -548,6 +573,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let tb_ctrl = ctx.canvas.control_state(node, disabled, checked);
             let out = emit_toggle_button_with_glyphs(node, &desc, &tb_state, tb_ctrl, &glyphs);
             ctx.canvas.widget_output(id, node, &out);
+
+            format!(
+                "{} • {}",
+                id.module_name(),
+                if checked {
+                    ctx.state.locale.pick("Checked", "已选中")
+                } else {
+                    ctx.state.locale.pick("Unchecked", "未选中")
+                }
+            )
         }
 
         WidgetCatalogId::SplitButton => {
@@ -575,6 +610,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let glyphs = shape_centered(ctx, "Run Build", main_r, 13.0);
             let out = emit_split_button_with_glyphs(node, &desc, &sb_state, state, &glyphs);
             ctx.canvas.widget_output(id, node, &out);
+
+            click_title(
+                ctx,
+                id,
+                clicks,
+                menu_open.then_some(ctx.state.locale.pick("Menu Open", "菜单已展开")),
+            )
         }
 
         WidgetCatalogId::ToggleSplitButton => {
@@ -587,57 +629,98 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let tsb_ctrl = ctx.canvas.control_state(node, disabled, checked);
             let out = emit_toggle_split_button(node, &desc, &tsb_state, tsb_ctrl, &mut glyphs);
             ctx.canvas.widget_output(id, node, &out);
+
+            let state_label = if checked {
+                ctx.state.locale.pick("Checked", "已选中")
+            } else {
+                ctx.state.locale.pick("Unchecked", "未选中")
+            };
+            if menu_open {
+                format!(
+                    "{} • {} • {}",
+                    id.module_name(),
+                    state_label,
+                    ctx.state.locale.pick("Menu Open", "菜单已展开")
+                )
+            } else {
+                format!("{} • {}", id.module_name(), state_label)
+            }
         }
 
         WidgetCatalogId::DropDownButton => {
-            let open = ctx.knob_on(1) ^ (clicks % 2 == 1);
+            let open = ctx.knob_on(1);
             let dd_r = Rect::new(o.x, o.y, stage.size.x.min(180.0), stage.size.y.min(34.0));
             let desc = DropDownButtonDesc::new(dd_r, "Options").disabled(disabled);
             let dd_state = DropDownButtonState { open };
-            let mut glyphs = shape_centered(ctx, "Options", dd_r, 13.0);
+            // 为右侧固定下拉箭头预留宽度，避免文字与箭头重叠。
+            let text_r = Rect::new(
+                dd_r.origin.x + 12.0,
+                dd_r.origin.y,
+                (dd_r.width() - DROP_DOWN_BUTTON_CHEVRON_INSET - 20.0).max(20.0),
+                dd_r.height(),
+            );
+            let mut glyphs = shape_centered_y(ctx, "Options", text_r, text_r.origin.x, 13.0);
             let dd_ctrl = ctx.canvas.control_state(node, disabled, open);
             let out = emit_drop_down_button(node, &desc, &dd_state, dd_ctrl, &mut glyphs);
             ctx.canvas.widget_output(id, node, &out);
+
+            click_title(
+                ctx,
+                id,
+                clicks,
+                open.then_some(ctx.state.locale.pick("Open", "已展开")),
+            )
         }
 
         WidgetCatalogId::HyperlinkButton => {
+            let with_uri = ctx.knob_on(1);
             let hb_r = Rect::new(o.x, o.y, stage.size.x.min(180.0), stage.size.y.min(32.0));
             let mut desc = HyperlinkButtonDesc::new(hb_r, "Documentation").disabled(disabled);
-            if ctx.knob_on(1) {
+            if with_uri {
                 desc = desc.with_uri("https://unbound.ui/docs");
             }
             let mut glyphs = shape_centered(ctx, "Documentation", hb_r, 13.0);
             let out = emit_hyperlink_button(node, &desc, state, &mut glyphs);
             ctx.canvas.widget_output(id, node, &out);
+
+            click_title(ctx, id, clicks, with_uri.then_some("https://unbound.ui/docs"))
         }
 
         WidgetCatalogId::RepeatButton => {
             let interval_ms = ctx.knob(2).round().clamp(50.0, 400.0) as u32;
+            let held = ctx.knob_on(1) || state.phase == PointerPhase::Pressed;
             let rb_r = Rect::new(o.x, o.y, stage.size.x.min(180.0), stage.size.y.min(34.0));
             let desc = RepeatButtonDesc::new(rb_r, "Hold to Repeat")
                 .with_timing(400, interval_ms)
                 .disabled(disabled);
             let mut repeat = RepeatButtonState::new();
-            if ctx.knob_on(1) || state.phase == PointerPhase::Pressed {
+            if held {
                 repeat.begin();
                 repeat.elapsed_ms = 700;
             }
             let mut glyphs = shape_centered(ctx, "Hold to Repeat", rb_r, 13.0);
             let out = emit_repeat_button(node, &desc, &repeat, state, &mut glyphs);
             ctx.canvas.widget_output(id, node, &out);
+
+            let suffix = if held {
+                format!("{interval_ms}ms • {}", ctx.state.locale.pick("Held", "长按中"))
+            } else {
+                format!("{interval_ms}ms")
+            };
+            click_title(ctx, id, clicks, Some(&suffix))
         }
 
         WidgetCatalogId::CheckBox => {
-            let base_idx = knob_index(ctx, 1) % 3;
-            let effective_idx = (base_idx + usize::from(sandbox_toggle)) % 3;
-            let check_state = match effective_idx {
-                0 => CheckState::Unchecked,
-                1 => CheckState::Checked,
+            // 点击在未选/已选间自然切换；三态由旋钮显式指定，点击半选态转为已选。
+            let check_state = match (knob_index(ctx, 1) % 3, sandbox_toggle) {
+                (0, false) | (1, true) => CheckState::Unchecked,
+                (1, false) | (0, true) | (2, true) => CheckState::Checked,
                 _ => CheckState::Indeterminate,
             };
             let ctrl_r = Rect::new(o.x, o.y, stage.size.x.min(220.0), stage.size.y.min(32.0));
             let desc = CheckboxDesc::new(ctrl_r, "Snap to grid").with_state(check_state);
-            let glyphs = shape_centered_y(ctx, "Snap to grid", ctrl_r, o.x + 26.0, 13.0);
+            let label_r = desc.label_rect();
+            let glyphs = shape_centered_y(ctx, "Snap to grid", label_r, label_r.origin.x, 13.0);
             let cb_ctrl =
                 ctx.canvas
                     .control_state(node, disabled, check_state == CheckState::Checked);
@@ -650,11 +733,18 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 CheckboxTokens::standard(),
             );
             ctx.canvas.widget_output(id, node, &out);
+
+            let state_label = match check_state {
+                CheckState::Unchecked => ctx.state.locale.pick("Unchecked", "未勾选"),
+                CheckState::Checked => ctx.state.locale.pick("Checked", "已勾选"),
+                CheckState::Indeterminate => ctx.state.locale.pick("Indeterminate", "半选"),
+            };
+            format!("{} • {}", id.module_name(), state_label)
         }
 
         WidgetCatalogId::CheckBoxWithDescription => {
             let checked = ctx.knob_on(1) ^ sandbox_toggle;
-            let cb_r = Rect::new(o.x, o.y, stage.size.x.min(300.0), stage.size.y.min(58.0));
+            let cb_r = Rect::new(o.x, o.y, stage.size.x.min(340.0), stage.size.y.min(64.0));
             let desc = CheckBoxWithDescriptionDesc::new(
                 cb_r,
                 "Auto Save",
@@ -667,11 +757,22 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     ctx.canvas.shape(t, p, s)
                 });
             ctx.canvas.widget_output(id, node, &out);
+
+            format!(
+                "{} • {}",
+                id.module_name(),
+                if checked {
+                    ctx.state.locale.pick("Checked", "已勾选")
+                } else {
+                    ctx.state.locale.pick("Unchecked", "未勾选")
+                }
+            )
         }
 
         WidgetCatalogId::RadioButton => {
             let labels = ["Comfortable", "Compact", "Dense"];
-            let sel = (knob_index(ctx, 1) + sandbox_selected) % labels.len();
+            let sel = sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1))
+                % labels.len();
             let item_w = (stage.size.x / 3.0).clamp(96.0, 140.0);
             let row_h = stage.size.y.min(32.0);
             let mut out = WidgetOutput::default();
@@ -680,7 +781,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 let item_node = ctx.part(10 + idx as u16);
                 let item_state = ctx.canvas.control_state(item_node, disabled, idx == sel);
                 let r_desc = RadioDesc::new(item_r, lbl).with_selected(idx == sel);
-                let glyphs = shape_centered_y(ctx, lbl, item_r, item_r.origin.x + 24.0, 12.5);
+                let label_r = r_desc.label_rect();
+                let glyphs = shape_centered_y(ctx, lbl, label_r, label_r.origin.x, 12.5);
                 let item_out = emit_radio(
                     item_node,
                     &r_desc,
@@ -695,25 +797,27 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 }
             }
             ctx.canvas.widget_output(id, node, &out);
+
+            format!("{} • {}", id.module_name(), labels[sel])
         }
 
         WidgetCatalogId::RadioButtons => {
-            let sel = (knob_index(ctx, 1) + sandbox_selected) % 3;
-            let rb_r = Rect::new(o.x, o.y, stage.size.x.min(260.0), stage.size.y.min(120.0));
+            let labels = ["Option A", "Option B", "Option C"];
+            let sel = sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1))
+                % labels.len();
+            let rb_r = Rect::new(o.x, o.y, stage.size.x.min(260.0), stage.size.y.min(144.0));
             let desc = RadioButtonsDesc::new(
                 rb_r,
                 "Options",
-                vec![
-                    "Option A".to_owned(),
-                    "Option B".to_owned(),
-                    "Option C".to_owned(),
-                ],
+                labels.iter().map(|&s| s.to_owned()).collect(),
             )
             .with_selected_index(sel);
             let out = emit_radio_buttons_with_shaper(node, &desc, state, |t, p, s| {
                 ctx.canvas.shape(t, p, s)
             });
             ctx.canvas.widget_output(id, node, &out);
+
+            format!("{} • {}", id.module_name(), labels[sel])
         }
 
         WidgetCatalogId::ToggleSwitch => {
@@ -725,18 +829,24 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             };
             let sw_h = match layout {
                 SwitchLayout::Row => stage.size.y.min(32.0),
-                SwitchLayout::Header => stage.size.y.min(54.0),
+                SwitchLayout::Header => stage.size.y.min(56.0),
             };
-            let sw_r = Rect::new(o.x, o.y, stage.size.x.min(240.0), sw_h);
+            let sw_r = Rect::new(o.x, o.y, stage.size.x.min(260.0), sw_h);
             let desc = SwitchDesc::new(sw_r, "Hardware Acceleration")
                 .with_on(is_on)
                 .with_layout(layout);
-            let label_r = Rect::new(
-                sw_r.origin.x,
-                sw_r.origin.y,
-                (sw_r.size.x - desc.track_rect().size.x - 10.0).max(40.0),
-                sw_r.size.y,
-            );
+            // Row 排版文字与轨道同行居左；Header 排版文字独占顶部标题行，避免覆盖下方轨道。
+            let label_r = match layout {
+                SwitchLayout::Row => Rect::new(
+                    sw_r.origin.x,
+                    sw_r.origin.y,
+                    (sw_r.size.x - desc.track_rect().size.x - 12.0).max(40.0),
+                    sw_r.size.y,
+                ),
+                SwitchLayout::Header => {
+                    Rect::new(sw_r.origin.x, sw_r.origin.y, sw_r.size.x, SWITCH_HEADER_LINE)
+                }
+            };
             let glyphs = shape_centered_y(
                 ctx,
                 "Hardware Acceleration",
@@ -747,24 +857,43 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let sw_ctrl = ctx.canvas.control_state(node, disabled, is_on);
             let out = emit_switch(node, &desc, sw_ctrl, &glyphs, SwitchTokens::standard());
             ctx.canvas.widget_output(id, node, &out);
+
+            format!(
+                "{} • {}",
+                id.module_name(),
+                if is_on {
+                    ctx.state.locale.pick("On", "开启")
+                } else {
+                    ctx.state.locale.pick("Off", "关闭")
+                }
+            )
         }
 
         WidgetCatalogId::Segmented => {
             let labels = ["Day", "Week", "Month"];
-            let sel = (knob_index(ctx, 1) + sandbox_selected) % labels.len();
+            let disable_last = ctx.knob_on(2);
+            let raw_sel = sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1))
+                % labels.len();
+            let sel = if disable_last && raw_sel == 2 {
+                1
+            } else {
+                raw_sel
+            };
             let seg_r = Rect::new(o.x, o.y, stage.size.x.min(280.0), stage.size.y.min(34.0));
             let desc = SegmentedDesc::new(seg_r, &labels)
                 .with_selected(sel)
-                .with_disabled(2, ctx.knob_on(2));
+                .with_disabled(2, disable_last);
             let out =
                 emit_segmented_with_shaper(node, &desc, state, |t, p, s| ctx.canvas.shape(t, p, s));
             ctx.canvas.widget_output(id, node, &out);
+
+            format!("{} • {}", id.module_name(), labels[sel])
         }
 
         WidgetCatalogId::Chip => {
-            let selected = ctx.knob_on(1) ^ (clicks % 2 == 1);
+            let selected = ctx.knob_on(1);
             let closable = ctx.knob_on(2);
-            let chip_r = Rect::new(o.x, o.y, if closable { 108.0 } else { 88.0 }, 30.0);
+            let chip_r = Rect::new(o.x, o.y, if closable { 112.0 } else { 88.0 }, 30.0);
             let mut desc = ChipDesc::new(chip_r, "Filter").disabled(disabled);
             if selected {
                 desc = desc.selected();
@@ -776,6 +905,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let chip_ctrl = ctx.canvas.control_state(node, disabled, selected);
             let out = emit_chip(node, &desc, chip_ctrl, &glyphs);
             ctx.canvas.widget_output(id, node, &out);
+
+            format!(
+                "{} • {}",
+                id.module_name(),
+                if selected {
+                    ctx.state.locale.pick("Selected", "已选中")
+                } else {
+                    ctx.state.locale.pick("Unselected", "未选中")
+                }
+            )
         }
 
         WidgetCatalogId::Slider => {
@@ -786,7 +925,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .get(&(id as u8))
                 .copied()
                 .unwrap_or_else(|| ctx.knob(1));
-            let ctrl_r = Rect::new(o.x, o.y, stage.size.x.min(320.0), stage.size.y.min(36.0));
+            // 启用双区防重叠布局所需的 44px 高度，标签居顶部 20px 区域，轨道与刻度居下方。
+            let ctrl_r = Rect::new(
+                o.x,
+                o.y,
+                stage.size.x.min(320.0),
+                stage.size.y.min(SLIDER_LABELED_HEIGHT),
+            );
             let desc = SliderDesc::new(ctrl_r, "Opacity", val, 0.0, 100.0)
                 .with_step(5.0)
                 .with_ticks(ctx.knob_on(2))
@@ -794,11 +939,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let text = format!("Opacity: {val:.0}%");
             let glyphs = ctx.canvas.shape(
                 &text,
-                Vec2::new(ctrl_r.origin.x, ctrl_r.origin.y + 24.0),
+                Vec2::new(ctrl_r.origin.x, ctrl_r.origin.y + 2.0),
                 12.0,
             );
             let out = emit_slider(node, &desc, state, &glyphs, SliderTokens::standard());
             ctx.canvas.widget_output(id, node, &out);
+
+            format!("{} • {val:.0}%", id.module_name())
         }
 
         WidgetCatalogId::RangeSelector => {
@@ -812,43 +959,58 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let mut glyphs = shape_centered(
                 ctx,
                 &range_text,
-                Rect::new(rs_r.origin.x, rs_r.max().y + 2.0, rs_r.width(), 16.0),
+                Rect::new(rs_r.origin.x, rs_r.max().y + 4.0, rs_r.width(), 16.0),
                 11.5,
             );
             let out = emit_range_selector(node, &desc, state, &mut glyphs);
             ctx.canvas.widget_output(id, node, &out);
+
+            format!("{} • {range_text}", id.module_name())
         }
 
         WidgetCatalogId::RatingControl => {
             let rating_r = Rect::new(o.x, o.y, stage.size.x.min(200.0), stage.size.y.min(36.0));
+            let read_only = ctx.knob_on(1);
+            let allow_half = ctx.knob_on(2);
             let knob_rating = ctx.knob(3);
-            let value = if (ctx.state.sandbox.rating_value - 4.5).abs() > 0.01 {
+            let raw_value = if !read_only && (ctx.state.sandbox.rating_value - 4.5).abs() > 0.01 {
                 ctx.state.sandbox.rating_value
             } else {
                 knob_rating
             };
+            let value = if allow_half {
+                raw_value
+            } else {
+                raw_value.round().clamp(1.0, 5.0)
+            };
             let desc = RatingDesc {
                 rect: rating_r,
                 value,
-                allow_half: ctx.knob_on(2),
-                read_only: ctx.knob_on(1),
+                allow_half,
+                read_only,
                 label: "Rating".to_owned(),
                 z: 600,
             };
             let mut text_ctx = ctx.canvas.text_ctx(1);
             let out = render_rating_with_text(node, &desc, state, &mut text_ctx);
             ctx.canvas.widget_output(id, node, &out);
+
+            format!("{} • {value:.1} / 5", id.module_name())
         }
 
         WidgetCatalogId::Stepper => {
-            let active_step = (knob_index(ctx, 1) + sandbox_selected) % 3;
+            let step_names = ["Plan", "Build", "Ship"];
+            let active_step = sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1))
+                % step_names.len();
             let orientation = if knob_index(ctx, 2) % 2 == 1 {
                 StepperOrientation::Vertical
             } else {
                 StepperOrientation::Horizontal
             };
             let stp_r = match orientation {
-                StepperOrientation::Horizontal => Rect::new(o.x, o.y, stage.size.x, 64.0),
+                StepperOrientation::Horizontal => {
+                    Rect::new(o.x, o.y, stage.size.x.min(360.0), 40.0)
+                }
                 StepperOrientation::Vertical => {
                     Rect::new(o.x, o.y, stage.size.x.min(240.0), stage.size.y.min(132.0))
                 }
@@ -876,25 +1038,27 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let mut glyphs = Vec::new();
             match orientation {
                 StepperOrientation::Horizontal => {
-                    let slot_w = (stp_r.width() - 16.0).max(96.0) / 3.0;
-                    for (idx, lbl) in labels.iter().enumerate() {
-                        let lbl_r = Rect::new(
-                            stp_r.origin.x + 8.0 + idx as f32 * slot_w,
-                            stp_r.origin.y + 36.0,
-                            slot_w,
-                            18.0,
-                        );
-                        glyphs.extend(shape_centered(ctx, lbl, lbl_r, 11.5));
-                    }
+                    // 水平模式圆点分布在左/中/右端，标签置于轨道下方对齐对应圆点，避免压住圆点。
+                    let lbl_y = stp_r.max().y + 6.0;
+                    let slot_w = (stp_r.width() / 3.0).max(40.0);
+                    let left_r = Rect::new(stp_r.origin.x, lbl_y, slot_w, 18.0);
+                    let mid_r = Rect::new(stp_r.origin.x + slot_w, lbl_y, slot_w, 18.0);
+                    let right_r = Rect::new(stp_r.max().x - slot_w, lbl_y, slot_w, 18.0);
+                    glyphs.extend(shape_centered_y(ctx, labels[0], left_r, left_r.origin.x, 11.5));
+                    glyphs.extend(shape_centered(ctx, labels[1], mid_r, 11.5));
+                    glyphs.extend(shape_right_y(ctx, labels[2], right_r, 11.5));
                 }
                 StepperOrientation::Vertical => {
-                    let row_h = (stp_r.height() - 16.0).max(60.0) / 3.0;
+                    let pad_y = 8.0_f32.min((stp_r.height() * 0.1).max(0.0));
+                    let badge_sz = 22.0_f32.min(((stp_r.height() - pad_y * 2.0) / 3.0).max(4.0));
+                    let span = (stp_r.height() - badge_sz - pad_y * 2.0).max(0.0);
                     for (idx, lbl) in labels.iter().enumerate() {
+                        let cy = stp_r.origin.y + pad_y + badge_sz * 0.5 + span * (idx as f32 * 0.5);
                         let lbl_r = Rect::new(
-                            stp_r.origin.x + 42.0,
-                            stp_r.origin.y + 8.0 + idx as f32 * row_h,
-                            (stp_r.width() - 50.0).max(40.0),
-                            row_h,
+                            stp_r.origin.x + 48.0,
+                            cy - 10.0,
+                            (stp_r.width() - 56.0).max(40.0),
+                            20.0,
                         );
                         glyphs.extend(shape_centered_y(ctx, lbl, lbl_r, lbl_r.origin.x, 11.5));
                     }
@@ -902,6 +1066,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             }
             let out = emit_stepper(node, &desc, state, &glyphs);
             ctx.canvas.widget_output(id, node, &out);
+
+            format!(
+                "{} • {}/3 {}",
+                id.module_name(),
+                active_step + 1,
+                step_names[active_step]
+            )
         }
 
         WidgetCatalogId::ColorPicker => {
@@ -920,18 +1091,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let mut desc = ColorPickerDesc::new(cp_rect);
             desc.disabled = disabled;
             desc.format = format;
-            let color = Hsva::new(hue, 0.85, 0.90, 1.0).to_color();
-            let picker = ColorPickerState::new(color);
-            let (r, g, b) = (
-                (color.r * 255.0).round() as u8,
-                (color.g * 255.0).round() as u8,
-                (color.b * 255.0).round() as u8,
-            );
-            let readout = match format {
-                ColorFormat::Hex => format!("#{r:02X}{g:02X}{b:02X}"),
-                ColorFormat::Rgba => format!("rgba({r}, {g}, {b}, 1.0)"),
-                ColorFormat::Oklch => format!("oklch(0.68 0.16 {hue:.0})"),
-            };
+            let hsva = Hsva::new(hue, 0.85, 0.90, 1.0);
+            let picker = ColorPickerState::new(hsva.to_color());
+            let readout = format.format(hsva);
             let layout = desc.layout();
             let text_pos = match layout.swatches.last() {
                 Some(last) => Vec2::new(last.max().x + 12.0, last.origin.y + 3.0),
@@ -940,10 +1102,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let mut glyphs = ctx.canvas.shape(&readout, text_pos, 11.5);
             let out = emit_color_picker(node, &desc, &picker, state, &mut glyphs);
             ctx.canvas.widget_output(id, node, &out);
+
+            format!("{} • {readout}", id.module_name())
         }
 
         WidgetCatalogId::ColorSwatch => {
-            let idx = (knob_index(ctx, 2) + clicks as usize) % 10;
+            let idx = knob_index(ctx, 2) % 10;
             let selected = ctx.knob_on(1);
             let swatch_r = Rect::new(o.x, o.y, SWATCH_SIZE, SWATCH_SIZE);
             let desc = ColorSwatchDesc::new(swatch_r, Token::accent_swatch(idx), "Accent swatch")
@@ -951,101 +1115,147 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let sw_ctrl = ctx.canvas.control_state(node, disabled, selected);
             let out = emit_color_swatch(node, &desc, sw_ctrl);
             ctx.canvas.widget_output(id, node, &out);
+
+            if selected {
+                format!(
+                    "{} • Swatch #{idx} • {}",
+                    id.module_name(),
+                    ctx.state.locale.pick("Selected", "已选中")
+                )
+            } else {
+                format!("{} • Swatch #{idx}", id.module_name())
+            }
         }
 
         WidgetCatalogId::ColorPickerButton => {
             let palette_hex = ["#0078D4", "#107C10", "#D83B01", "#8764B8"];
-            let hex = palette_hex[(knob_index(ctx, 1) + clicks as usize) % palette_hex.len()];
+            let hex = palette_hex[knob_index(ctx, 1) % palette_hex.len()];
+            let show_label = ctx.knob_on(2);
             let cpb_r = Rect::new(
                 o.x,
                 o.y,
-                if ctx.knob_on(2) { 132.0 } else { 64.0 },
+                if show_label { 132.0 } else { 64.0 },
                 stage.size.y.min(34.0),
             );
             let mut desc = ColorPickerButtonDesc::new(cpb_r, hex);
-            if ctx.knob_on(2) {
+            if show_label {
                 desc = desc.with_label(hex);
             }
             let out = emit_color_picker_button_with_shaper(node, &desc, state, |t, p, s| {
                 ctx.canvas.shape(t, p, s)
             });
             ctx.canvas.widget_output(id, node, &out);
+
+            format!("{} • {hex}", id.module_name())
         }
 
         WidgetCatalogId::Eyedropper => {
             let samples = ["#0078D4", "#E74856", "#00CC6A", "#FFB900"];
-            let hex = samples[(knob_index(ctx, 1) + clicks as usize) % samples.len()];
+            let hex = samples[knob_index(ctx, 1) % samples.len()];
             let eye_r = Rect::new(o.x, o.y, stage.size.x.min(136.0), stage.size.y.min(124.0));
             let desc = EyedropperDesc::new(eye_r, hex);
             let out = emit_eyedropper_with_shaper(node, &desc, state, |t, p, s| {
                 ctx.canvas.shape(t, p, s)
             });
             ctx.canvas.widget_output(id, node, &out);
+
+            format!("{} • {hex}", id.module_name())
         }
 
         WidgetCatalogId::ComboBox => {
             let options = ["Apple", "Banana", "Cherry"];
+            let disable_last = ctx.knob_on(2);
             let ctrl_r = Rect::new(o.x, o.y, stage.size.x.min(220.0), stage.size.y.min(34.0));
             let mut desc = SelectDesc::new(
                 ctrl_r,
-                vec!["Apple".into(), "Banana".into(), "Cherry".into()],
+                options.iter().map(|&s| s.to_owned()).collect(),
             )
             .with_placeholder("Choose fruit...");
-            if ctx.knob_on(2) {
+            if disable_last {
                 desc = desc.with_disabled_option(2);
             }
             let mut select_state = SelectState::new();
             let k_sel = knob_index(ctx, 1);
-            select_state.selected = if sandbox_selected > 0 {
-                Some((sandbox_selected - 1) % options.len())
-            } else if k_sel > 0 {
-                Some((k_sel - 1) % options.len())
-            } else {
-                None
-            };
-            let display = desc.display_text(&select_state);
-            let glyphs = shape_centered_y(ctx, display, ctrl_r, ctrl_r.origin.x + 10.0, 13.0);
+            select_state.selected = sandbox_selected_opt(ctx, id)
+                .map(|i| i % options.len())
+                .or_else(|| (k_sel > 0).then(|| (k_sel - 1) % options.len()));
+            let display = desc.display_text(&select_state).to_owned();
+            let glyphs = shape_centered_y(ctx, &display, ctrl_r, ctrl_r.origin.x + 12.0, 13.0);
             let out = emit_select_with_glyphs(node, &desc, &select_state, state, &glyphs);
             ctx.canvas.widget_output(id, node, &out);
+
+            let status = select_state
+                .selected
+                .map_or(ctx.state.locale.pick("None", "未选择"), |i| options[i]);
+            format!("{} • {status}", id.module_name())
         }
 
         WidgetCatalogId::ComboBoxEditable => {
-            let labels = ["Apple", "Banana", "Cherry"];
-            let active_idx = (knob_index(ctx, 1) + sandbox_selected) % labels.len();
-            let ctrl_r = Rect::new(o.x, o.y, stage.size.x.min(220.0), stage.size.y.min(34.0));
+            let labels = ["Segoe UI Variable", "Cascadia Mono", "Consolas"];
+            let preset_idx = knob_index(ctx, 1) % labels.len();
+            let preset = labels[preset_idx];
+            let show_popup = ctx.knob_on(2);
+            let focused = ctx.state.sandbox.is_text_focused(id) && !disabled;
+            let text = ctx.state.sandbox.get_text(id, preset).to_owned();
+
+            let ctrl_r = Rect::new(o.x, o.y, stage.size.x.min(260.0), stage.size.y.min(34.0));
             let mut desc = ComboboxDesc::new(
                 ctrl_r,
                 vec![
-                    ComboItem::new("apple", "Apple"),
-                    ComboItem::new("banana", "Banana"),
-                    ComboItem::new("cherry", "Cherry"),
+                    ComboItem::new("segoe", "Segoe UI Variable"),
+                    ComboItem::new("cascadia", "Cascadia Mono"),
+                    ComboItem::new("consolas", "Consolas"),
                 ],
             );
             desc.disabled = disabled;
-            desc.placeholder = "Type or pick...".to_owned();
+            desc.placeholder = "Type or pick font...".to_owned();
+
             let mut combo = ComboboxState::new(&desc);
-            combo.move_highlight(&desc, active_idx as isize);
-            let mut trig_glyphs = shape_centered_y(
-                ctx,
-                labels[active_idx],
-                ctrl_r,
+            combo.set_query(&desc, text.as_str());
+            combo.set_open(show_popup && !disabled);
+
+            let mut combo_ctrl = ctx.canvas.control_state(node, disabled, false);
+            combo_ctrl.focused = focused;
+            if disabled {
+                combo_ctrl.phase = PointerPhase::Idle;
+            }
+
+            let display = if text.is_empty() {
+                desc.placeholder.as_str()
+            } else {
+                text.as_str()
+            };
+            let text_r = Rect::new(
                 ctrl_r.origin.x + 10.0,
-                13.0,
+                ctrl_r.origin.y,
+                (ctrl_r.width() - 36.0).max(20.0),
+                ctrl_r.height(),
             );
-            let mut out = emit_combobox_trigger(node, &desc, &combo, state, &mut trig_glyphs);
-            if ctx.knob_on(2) && stage.size.y >= 110.0 {
-                let popup_r = Rect::new(
-                    ctrl_r.origin.x,
-                    ctrl_r.max().y + 4.0,
-                    ctrl_r.width(),
-                    (stage.max().y - ctrl_r.max().y - 4.0).clamp(56.0, 108.0),
-                );
+            let mut trig_glyphs = shape_centered_y(ctx, display, text_r, text_r.origin.x, 13.0);
+            let mut out = emit_combobox_trigger(node, &desc, &combo, combo_ctrl, &mut trig_glyphs);
+
+            if show_popup && !disabled && stage.size.y >= 110.0 {
+                let filtered = combo.filtered();
+                let visible_rows = filtered.len().max(1);
+                let popup_h = (COMBO_PADDING * 2.0 + visible_rows as f32 * COMBO_ROW)
+                    .min((stage.max().y - ctrl_r.max().y - 4.0).max(40.0));
+                let popup_r = Rect::new(ctrl_r.origin.x, ctrl_r.max().y + 4.0, ctrl_r.width(), popup_h);
                 let mut popup_glyphs = Vec::new();
-                for (row, lbl) in labels.iter().enumerate() {
-                    let row_y = popup_r.origin.y + 4.0 + row as f32 * 28.0 + 7.0;
-                    popup_glyphs.extend(ctx.canvas.shape(
-                        lbl,
-                        Vec2::new(popup_r.origin.x + 12.0, row_y),
+                for (row, &item_idx) in filtered.iter().enumerate() {
+                    let row_r = Rect::new(
+                        popup_r.origin.x + 12.0,
+                        popup_r.origin.y + COMBO_PADDING + row as f32 * COMBO_ROW,
+                        (popup_r.width() - 24.0).max(20.0),
+                        COMBO_ROW,
+                    );
+                    if row_r.max().y > popup_r.max().y + 1.0 {
+                        break;
+                    }
+                    popup_glyphs.extend(shape_centered_y(
+                        ctx,
+                        &desc.items[item_idx].label,
+                        row_r,
+                        row_r.origin.x,
                         12.5,
                     ));
                 }
@@ -1053,23 +1263,44 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     &desc,
                     &combo,
                     popup_r,
-                    Some(active_idx),
+                    combo.highlighted(),
                     &mut popup_glyphs,
                 );
                 merge_child(&mut out, ctx.part(20), popup_out);
                 out.flatten_overlays_for_preview();
             }
             ctx.canvas.widget_output(id, node, &out);
+
+            if focused {
+                format!(
+                    "{} • \"{text}\" • {}",
+                    id.module_name(),
+                    ctx.state.locale.pick("Focused", "已聚焦")
+                )
+            } else {
+                format!("{} • \"{text}\"", id.module_name())
+            }
         }
 
         WidgetCatalogId::SwipeControl => {
-            let side_idx = (knob_index(ctx, 1) + sandbox_selected) % 3;
+            let side_idx = sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1)) % 3;
             let side = match side_idx {
                 0 => SwipeSide::Closed,
                 1 => SwipeSide::Left,
                 _ => SwipeSide::Right,
             };
-            let sw_r = Rect::new(o.x, o.y, stage.size.x.min(300.0), 48.0);
+            // 左右留出滑动平移余量，确保 `content_rect` 向左/向右滑出时仍位于舞台内。
+            let sw_w = if stage.size.x >= 360.0 {
+                (stage.size.x - 192.0).clamp(160.0, 300.0)
+            } else {
+                stage.size.x.min(300.0)
+            };
+            let sw_x = if stage.size.x >= 360.0 {
+                o.x + (stage.size.x - sw_w) * 0.5
+            } else {
+                o.x
+            };
+            let sw_r = Rect::new(sw_x, o.y, sw_w, 48.0);
             let desc = SwipeControlDesc::new(sw_r).side(side).disabled(disabled);
             let content = desc.content_rect();
             let mut glyphs = shape_centered_y(
@@ -1079,51 +1310,87 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 content.origin.x + 12.0,
                 12.5,
             );
-            glyphs.extend(shape_centered(ctx, "Delete", desc.left_rect(), 11.0));
-            glyphs.extend(shape_centered(ctx, "Archive", desc.right_rect(), 11.0));
+            // 仅在对应操作槽真实露出时绘制槽位文字，避免关闭态或被遮挡槽位的文字穿透内容卡片。
+            match side {
+                SwipeSide::Closed => {}
+                SwipeSide::Left => {
+                    glyphs.extend(shape_centered(ctx, "Archive", desc.right_rect(), 11.0));
+                }
+                SwipeSide::Right => {
+                    glyphs.extend(shape_centered(ctx, "Delete", desc.left_rect(), 11.0));
+                }
+            }
             let out = emit_swipe_control(node, &desc, state, &mut glyphs);
             ctx.canvas.widget_output(id, node, &out);
+
+            let side_label = match side {
+                SwipeSide::Closed => ctx.state.locale.pick("Closed", "收起"),
+                SwipeSide::Left => ctx.state.locale.pick("Left", "左滑"),
+                SwipeSide::Right => ctx.state.locale.pick("Right", "右滑"),
+            };
+            format!("{} • {side_label}", id.module_name())
         }
 
         WidgetCatalogId::TokenView => {
+            let tokens = ["Rust", "WinUI", "GPU"];
             let sel = match knob_index(ctx, 2) % 4 {
                 0 => None,
                 n => Some(n - 1),
             };
-            let tv_r = Rect::new(o.x, o.y, stage.size.x.min(260.0), stage.size.y.min(38.0));
-            let desc = TokenViewDesc::new(
-                tv_r,
-                vec!["Rust".to_owned(), "WinUI".to_owned(), "GPU".to_owned()],
-            )
-            .with_removable(ctx.knob_on(1))
-            .with_selected_index(sel);
+            let tv_r = Rect::new(o.x, o.y, stage.size.x.min(280.0), stage.size.y.min(38.0));
+            let desc = TokenViewDesc::new(tv_r, tokens.iter().map(|&s| s.to_owned()).collect())
+                .with_removable(ctx.knob_on(1))
+                .with_selected_index(sel);
             let out = emit_token_view_with_shaper(node, &desc, state, |t, p, s| {
                 ctx.canvas.shape(t, p, s)
             });
             ctx.canvas.widget_output(id, node, &out);
+
+            let status = sel.map_or(ctx.state.locale.pick("None", "未选中"), |i| tokens[i]);
+            format!("{} • {status}", id.module_name())
         }
 
         WidgetCatalogId::ShortcutKeyVisual => {
-            let keys = match knob_index(ctx, 1) % 3 {
-                0 => vec!["Meta".to_owned(), "Shift".to_owned(), "T".to_owned()],
-                1 => vec!["Ctrl".to_owned(), "K".to_owned()],
-                _ => vec!["Alt".to_owned(), "Enter".to_owned()],
+            let (preset_label, keys) = match knob_index(ctx, 1) % 3 {
+                0 => (
+                    "Win+Shift+T",
+                    vec!["Meta".to_owned(), "Shift".to_owned(), "T".to_owned()],
+                ),
+                1 => ("Ctrl+K", vec!["Ctrl".to_owned(), "K".to_owned()]),
+                _ => ("Alt+Enter", vec!["Alt".to_owned(), "Enter".to_owned()]),
             };
-            let dialect = if knob_index(ctx, 2) % 2 == 1 {
-                KeyDisplayDialect::MacOs
+            let (dialect_label, dialect) = if knob_index(ctx, 2) % 2 == 1 {
+                ("macOS", KeyDisplayDialect::MacOs)
             } else {
-                KeyDisplayDialect::Windows
+                ("Windows", KeyDisplayDialect::Windows)
             };
-            let skv_r = Rect::new(o.x, o.y, stage.size.x.min(200.0), stage.size.y.min(36.0));
+            let skv_r = Rect::new(o.x, o.y, stage.size.x.min(240.0), stage.size.y.min(36.0));
             let desc = ShortcutKeyVisualDesc::new_with_dialect(skv_r, keys, dialect);
             let out = emit_shortcut_key_visual_with_shaper(node, &desc, state, |t, p, s| {
                 ctx.canvas.shape(t, p, s)
             });
             ctx.canvas.widget_output(id, node, &out);
+
+            format!("{} • {preset_label} ({dialect_label})", id.module_name())
         }
 
         _ => return false,
-    }
+    };
+
+    // 卡片顶部标题与实时状态反馈（仅按钮类控件展示点击计数，其余控件展示清晰状态值）。
+    ctx.canvas.text(
+        &title_text,
+        Rect::new(
+            rect.origin.x + 16.0,
+            rect.origin.y + 12.0,
+            rect.size.x - 32.0,
+            18.0,
+        ),
+        11.0,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Top,
+    );
 
     true
 }

@@ -44,7 +44,7 @@ const KNOBS_PROGRESS_BAR: &[KnobSpec] = &[
 
 const KNOBS_PROGRESS_RING: &[KnobSpec] = &[
     KnobSpec::slider("Phase", 0.0, 100.0, 5.0, 25.0, "%"),
-    KnobSpec::slider("Size", 20.0, 64.0, 4.0, 36.0, "px"),
+    KnobSpec::slider("Size", 20.0, 64.0, 4.0, 40.0, "px"),
     KnobSpec::toggle("Disabled", false),
 ];
 
@@ -82,7 +82,7 @@ const KNOBS_SKELETON: &[KnobSpec] = &[
 
 const KNOBS_RADIAL_GAUGE: &[KnobSpec] = &[
     KnobSpec::slider("Value", 0.0, 100.0, 5.0, 65.0, "%"),
-    KnobSpec::slider("Segments", 4.0, 24.0, 2.0, 12.0, ""),
+    KnobSpec::slider("Size", 120.0, 220.0, 10.0, 180.0, "px"),
     KnobSpec::toggle("Disabled", false),
 ];
 
@@ -98,13 +98,13 @@ const KNOBS_PERSON_PICTURE: &[KnobSpec] = &[
         &["None", "Online", "Away", "Busy", "Offline"],
         1,
     ),
-    KnobSpec::slider("Size", 32.0, 72.0, 4.0, 48.0, "px"),
+    KnobSpec::slider("Size", 32.0, 80.0, 4.0, 56.0, "px"),
     KnobSpec::toggle("Disabled", false),
 ];
 
 const KNOBS_AVATAR_GROUP: &[KnobSpec] = &[
     KnobSpec::slider("Max Visible", 1.0, 5.0, 1.0, 3.0, ""),
-    KnobSpec::slider("Overlap", 16.0, 36.0, 2.0, 24.0, "px"),
+    KnobSpec::slider("Overlap", 18.0, 40.0, 2.0, 28.0, "px"),
 ];
 
 const KNOBS_IMAGE: &[KnobSpec] = &[
@@ -114,13 +114,13 @@ const KNOBS_IMAGE: &[KnobSpec] = &[
 ];
 
 const KNOBS_FONT_ICON: &[KnobSpec] = &[
-    KnobSpec::slider("Size", 20.0, 56.0, 4.0, 32.0, "px"),
+    KnobSpec::slider("Size", 20.0, 64.0, 4.0, 40.0, "px"),
     KnobSpec::segmented("Tint", &["Primary", "Success", "Warning", "Error"], 0),
     KnobSpec::toggle("Disabled", false),
 ];
 
 const KNOBS_IMAGE_CROPPER: &[KnobSpec] = &[
-    KnobSpec::slider("Inset", 8.0, 48.0, 4.0, 24.0, "px"),
+    KnobSpec::slider("Inset", 8.0, 56.0, 4.0, 28.0, "px"),
     KnobSpec::toggle("Disabled", false),
 ];
 
@@ -144,18 +144,18 @@ const KNOBS_ANNOTATED_SCROLL_BAR: &[KnobSpec] = &[
 
 const KNOBS_SYMBOL_ICON: &[KnobSpec] = &[
     KnobSpec::segmented("Symbol", &["Settings", "Search", "Home", "Favorite"], 0),
-    KnobSpec::slider("Font Size", 14.0, 36.0, 2.0, 20.0, "px"),
+    KnobSpec::slider("Font Size", 16.0, 40.0, 2.0, 24.0, "px"),
     KnobSpec::toggle("Disabled", false),
 ];
 
 const KNOBS_BITMAP_ICON: &[KnobSpec] = &[
     KnobSpec::toggle("Monochrome", true),
-    KnobSpec::slider("Size", 20.0, 56.0, 4.0, 32.0, "px"),
+    KnobSpec::slider("Size", 20.0, 64.0, 4.0, 36.0, "px"),
     KnobSpec::toggle("Disabled", false),
 ];
 
 const KNOBS_ICON_SELECTABLE: &[KnobSpec] = &[
-    KnobSpec::slider("Size", 20.0, 56.0, 4.0, 32.0, "px"),
+    KnobSpec::slider("Size", 20.0, 64.0, 4.0, 36.0, "px"),
     KnobSpec::toggle("Selected", false),
     KnobSpec::toggle("Disabled", false),
 ];
@@ -173,6 +173,7 @@ const KNOBS_SCROLL_PRESENTER: &[KnobSpec] = &[
 const KNOBS_MEDIA_TRANSPORT: &[KnobSpec] = &[
     KnobSpec::segmented("Layout", &["Full", "Compact"], 0),
     KnobSpec::toggle("Playing", false),
+    KnobSpec::slider("Position", 0.0, 100.0, 5.0, 30.0, "%"),
     KnobSpec::slider("Buffered", 0.0, 100.0, 5.0, 65.0, "%"),
     KnobSpec::toggle("Disabled", false),
 ];
@@ -184,7 +185,7 @@ const KNOBS_MEDIA_PLAYER: &[KnobSpec] = &[
 
 const KNOBS_ANIMATED_ICON: &[KnobSpec] = &[
     KnobSpec::slider("Progress", 0.0, 100.0, 5.0, 35.0, "%"),
-    KnobSpec::slider("Size", 24.0, 64.0, 4.0, 40.0, "px"),
+    KnobSpec::slider("Size", 24.0, 64.0, 4.0, 44.0, "px"),
     KnobSpec::toggle("Disabled", false),
 ];
 
@@ -194,8 +195,8 @@ const KNOBS_ANIMATED_VISUAL_PLAYER: &[KnobSpec] = &[
 ];
 
 const KNOBS_PARALLAX_VIEW: &[KnobSpec] = &[
-    KnobSpec::slider("Shift X", -24.0, 24.0, 2.0, 12.0, "px"),
-    KnobSpec::slider("Shift Y", -16.0, 16.0, 2.0, 8.0, "px"),
+    KnobSpec::slider("Shift X", 0.0, 24.0, 2.0, 12.0, "px"),
+    KnobSpec::slider("Shift Y", 0.0, 24.0, 2.0, 8.0, "px"),
     KnobSpec::toggle("Disabled", false),
 ];
 
@@ -242,7 +243,7 @@ const KNOBS_RIVE_PLAYER: &[KnobSpec] = &[
 ];
 
 const KNOBS_MARQUEE_TEXT: &[KnobSpec] = &[
-    KnobSpec::slider("Offset", 0.0, 120.0, 5.0, 0.0, "px"),
+    KnobSpec::slider("Offset", 0.0, 180.0, 5.0, 0.0, "px"),
     KnobSpec::toggle("Disabled", false),
 ];
 
@@ -254,12 +255,12 @@ const KNOBS_IMAGE_EX: &[KnobSpec] = &[
 
 const KNOBS_TILE_CONTROL: &[KnobSpec] = &[
     KnobSpec::slider("Tile Size", 12.0, 48.0, 4.0, 24.0, "px"),
-    KnobSpec::slider("Offset X", 0.0, 32.0, 2.0, 0.0, "px"),
+    KnobSpec::slider("Offset X", 0.0, 48.0, 2.0, 0.0, "px"),
     KnobSpec::toggle("Disabled", false),
 ];
 
 const KNOBS_SHIELD: &[KnobSpec] = &[
-    KnobSpec::slider("Split Ratio", 25.0, 75.0, 5.0, 45.0, "%"),
+    KnobSpec::slider("Split Ratio", 30.0, 70.0, 5.0, 45.0, "%"),
     KnobSpec::segmented("Status", &["passing", "warning", "failing"], 0),
     KnobSpec::toggle("Disabled", false),
 ];
@@ -326,13 +327,13 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
         ),
         WidgetCatalogId::LoadingOverlay => Some(
             "let desc = LoadingOverlayDesc {\n\
-             \x20   rect, active: true, phase: 0.35, label: \"Loading...\".into(), z: 100,\n\
+             \x20   rect, active: true, phase: 0.35, label: \"Syncing workspace assets...\".into(), z: 100,\n\
              };\n\
              let output = emit_loading_overlay(&desc, state);",
         ),
         WidgetCatalogId::InfoBar => Some(
-            "let desc = AlertDesc::new(rect, Severity::Info, \"System update\")\n\
-             \x20   .with_message(\"Version 2.4 is ready.\")\n\
+            "let desc = AlertDesc::new(rect, Severity::Info, \"System update available\")\n\
+             \x20   .with_message(\"Version 2.4 includes Vulkan frame pacing fixes.\")\n\
              \x20   .dismissible();\n\
              let output = emit_alert(node, &desc, &glyphs, state);",
         ),
@@ -353,11 +354,11 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
              let output = emit_skeleton(&desc, &sk_state);",
         ),
         WidgetCatalogId::RadialGauge => Some(
-            "let desc = RadialGaugeDesc::new(rect).value_norm(0.65).with_segments(12);\n\
+            "let desc = RadialGaugeDesc::new(rect).value_norm(0.65);\n\
              let output = emit_radial_gauge(node, &desc, state, &mut glyphs);",
         ),
         WidgetCatalogId::TaskHud => Some(
-            "let tasks = vec![TaskActivityItem::new(1, \"Baking mipmaps\", 0.6)];\n\
+            "let tasks = vec![TaskActivityItem::new(1, \"Baking KTX2 mipmaps\", 0.6)];\n\
              let desc = TaskHudDesc::new(rect, tasks).with_collapsed(false);\n\
              let output = emit_task_hud(node, &desc, state, &glyphs);",
         ),
@@ -368,13 +369,14 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
         WidgetCatalogId::AvatarGroup => Some(
             "let mut desc = AvatarGroupDesc::new(rect, avatars);\n\
              desc.max_visible = 3;\n\
+             desc.overlap = 28.0;\n\
              let output = emit_avatar_group(&desc, &member_glyphs, &overflow_glyphs);",
         ),
         WidgetCatalogId::Image => Some(
             "let desc = ImageDesc::new(rect, Vec2::new(100.0, 100.0), 7)\n\
              \x20   .with_fit(ObjectFit::Cover)\n\
              \x20   .with_radius(8.0)\n\
-             \x20   .with_border(1.0, Token::OUTLINE);\n\
+             \x20   .with_border(1.5, Token::OUTLINE);\n\
              let output = emit_image(node, &desc, state);",
         ),
         WidgetCatalogId::FontIcon => Some(
@@ -382,7 +384,7 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
              let output = emit_icon(node, &desc, state);",
         ),
         WidgetCatalogId::ImageCropper => Some(
-            "let desc = ImageCropperDesc::new(rect).with_inset(24.0);\n\
+            "let desc = ImageCropperDesc::new(rect).with_inset(28.0);\n\
              let output = emit_image_cropper(node, &desc, state, &mut glyphs);",
         ),
         WidgetCatalogId::ScrollView => Some(
@@ -397,11 +399,14 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
              let output = emit_refresh_container(node, &desc, state, &mut glyphs);",
         ),
         WidgetCatalogId::AnnotatedScrollBar => Some(
-            "let desc = AnnotatedScrollBarDesc::new(rect).thumb(0.45).preview(0.45);\n\
+            "let desc = AnnotatedScrollBarDesc::new(rect)\n\
+             \x20   .with_labels([\"Overview\", \"Layout\", \"Shaders\", \"Input\", \"Export\"])\n\
+             \x20   .thumb(0.45)\n\
+             \x20   .preview(0.45);\n\
              let output = emit_annotated_scroll_bar(node, &desc, state, &mut glyphs);",
         ),
         WidgetCatalogId::SymbolIcon => Some(
-            "let desc = SymbolIconDesc::new(rect, \"\\u{E713}\").with_font_size(20.0);\n\
+            "let desc = SymbolIconDesc::new(rect, \"\\u{E713}\").with_font_size(24.0);\n\
              let output = emit_symbol_icon_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::BitmapIcon => Some(
@@ -417,22 +422,26 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
              let output = emit_image_icon(node, &desc, state);",
         ),
         WidgetCatalogId::ScrollViewer => Some(
-            "let desc = ScrollViewerDesc::default_parity(rect).with_scroll_ratio(0.25);\n\
+            "let items = vec![\"01 · Render Pipeline\".into(), \"02 · Glyph Atlas\".into()];\n\
+             let desc = ScrollViewerDesc::new(rect, items).with_scroll_ratio(0.25);\n\
              let output = emit_scroll_viewer_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::ScrollPresenter => Some(
-            "let desc = ScrollPresenterDesc::default_parity(rect).with_zoom_factor(1.0);\n\
+            "let items = vec![\"Layer 01 · Surface Mesh\".into(), \"Layer 02 · Shadow Pass\".into()];\n\
+             let desc = ScrollPresenterDesc::new(rect, items).with_zoom_factor(1.0);\n\
              let output = emit_scroll_presenter_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::MediaTransportControls => Some(
             "let desc = MediaTransportControlsDesc::new(rect)\n\
              \x20   .with_layout(MediaTransportLayout::Full)\n\
              \x20   .with_buffered_ratio(0.65);\n\
-             let mtc_state = MediaTransportControlsState::new(120.0);\n\
-             let output = emit_media_transport_controls(node, &desc, &mtc_state, state, &[]);",
+             let mut mtc_state = MediaTransportControlsState::new(120.0);\n\
+             mtc_state.progress.set_position_seconds(36.0);\n\
+             let output = emit_media_transport_controls(node, &desc, &mtc_state, state, &glyphs);",
         ),
         WidgetCatalogId::MediaPlayerElement => Some(
-            "let desc = MediaPlayerElementDesc::new(rect, \"Media Preview\").with_progress(0.3);\n\
+            "let desc = MediaPlayerElementDesc::new(rect, \"Big Buck Bunny — 4K HDR\")\n\
+             \x20   .with_progress(0.3);\n\
              let output = emit_media_player_element_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::AnimatedIcon => Some(
@@ -440,7 +449,8 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
              let output = emit_animated_icon(node, &desc, state);",
         ),
         WidgetCatalogId::AnimatedVisualPlayer => Some(
-            "let desc = AnimatedVisualPlayerDesc::new(rect, \"Lottie Frame\").with_progress(0.25);\n\
+            "let desc = AnimatedVisualPlayerDesc::new(rect, \"Lottie · onboarding_hero.json\")\n\
+             \x20   .with_progress(0.25);\n\
              let output = emit_animated_visual_player_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::ParallaxView => Some(
@@ -448,19 +458,19 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
              let output = emit_parallax_view_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::WebView2 => Some(
-            "let desc = WebView2Desc::new(rect, \"https://example.invalid\", \"WebView2 Host Surface\");\n\
+            "let desc = WebView2Desc::new(rect, \"https://docs.unbound-ui.dev/widgets\", \"WebView2 Ready\");\n\
              let output = emit_web_view_2_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::CaptureElement => Some(
-            "let desc = CaptureElementDesc::new(rect, \"Front Camera\");\n\
+            "let desc = CaptureElementDesc::new(rect, \"Front Camera · 1080p 60fps\");\n\
              let output = emit_capture_element_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::MapControl => Some(
-            "let desc = MapControlDesc::new(rect, \"Map Viewport\").with_pin(0.5, 0.5);\n\
+            "let desc = MapControlDesc::new(rect, \"Taipei 101 · (50%, 50%)\").with_pin(0.5, 0.5);\n\
              let output = emit_map_control_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::LottieVisualSource => Some(
-            "let desc = LottieVisualSourceDesc::new(rect, \"spinner.json\", 60);\n\
+            "let desc = LottieVisualSourceDesc::new(rect, \"spinner.json · 60 frames\", 60);\n\
              let output = emit_lottie_visual_source_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::RadialGradientBrush => Some(
@@ -472,19 +482,24 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
              let output = emit_camera_preview_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::RivePlayer => Some(
-            "let desc = RivePlayerDesc::new(rect, \"StateMachine\").with_playing(true);\n\
+            "let desc = RivePlayerDesc::new(rect, \"Idle\").with_playing(true);\n\
              let output = emit_rive_player_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::MarqueeText => Some(
-            "let desc = MarqueeTextDesc::new(rect, \"Now Playing — Unbound UI\").with_offset_px(0.0);\n\
+            "let desc = MarqueeTextDesc::new(rect, \"Now Playing — Unbound UI GPU-Native Marquee\")\n\
+             \x20   .with_offset_px(0.0);\n\
              let output = emit_marquee_text_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::ImageEx => Some(
-            "let desc = ImageExDesc::new(rect, \"cover.png\").with_progress(0.65).with_cached(true);\n\
+            "let desc = ImageExDesc::new(rect, \"assets/hero_cover_4k.webp\")\n\
+             \x20   .with_progress(0.65)\n\
+             \x20   .with_cached(true);\n\
              let output = emit_image_ex_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::TileControl => Some(
-            "let desc = TileControlDesc::new(rect, \"Tiled Surface\").with_tile_size(24.0);\n\
+            "let desc = TileControlDesc::new(rect, \"Tiled Surface\")\n\
+             \x20   .with_tile_size(24.0)\n\
+             \x20   .with_offset(0.0, 0.0);\n\
              let output = emit_tile_control_with_shaper(node, &desc, state, shape);",
         ),
         WidgetCatalogId::Shield => Some(
@@ -499,20 +514,9 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
 fn begin_stage(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> Rect {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
-    let clicks = ctx.state.sandbox.get_clicks(id);
-    let title_text = if clicks > 0 {
-        format!(
-            "{} • {} {}",
-            id.module_name(),
-            clicks,
-            ctx.state.locale.pick("clicks", "次点击")
-        )
-    } else {
-        id.module_name().to_owned()
-    };
 
     ctx.canvas.text(
-        &title_text,
+        id.module_name(),
         Rect::new(
             rect.origin.x + 16.0,
             rect.origin.y + 12.0,
@@ -549,24 +553,24 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
     let stage = begin_stage(ctx, id);
     let node = ctx.part(1);
-    let checked = ctx.state.sandbox.get_toggle(id);
-    let selected_idx = ctx.state.sandbox.get_selected(id);
-    let base_selected = checked || selected_idx > 0;
     let o = stage.origin;
 
     let output: WidgetOutput = match id {
         WidgetCatalogId::ProgressBar => {
             let value_norm = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
             let indeterminate = ctx.knob_on(1);
-            let bar_r = Rect::new(o.x, o.y + 16.0, stage.size.x, 10.0);
+            let bar_w = stage.size.x.min(440.0);
+            let bar_x = o.x + (stage.size.x - bar_w) * 0.5;
+            let bar_y = o.y + (stage.size.y - 10.0) * 0.5;
+            let bar_r = Rect::new(bar_x, bar_y, bar_w, 10.0);
             let desc = if indeterminate {
                 ProgressDesc::new(bar_r)
                     .indeterminate()
-                    .with_label("Progress")
+                    .with_label("Downloading shader-cache-v2.4.pak")
             } else {
                 ProgressDesc::new(bar_r)
                     .value(value_norm)
-                    .with_label("Progress")
+                    .with_label("Downloading shader-cache-v2.4.pak")
             };
             let mut progress_state = ProgressState::new();
             if indeterminate {
@@ -575,14 +579,40 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 progress_state.jump_to(value_norm);
             }
             let mut out = emit_progress(&desc, &progress_state);
-            let label = if indeterminate {
-                "Indeterminate".to_owned()
-            } else {
-                format!("{:.0}%", value_norm * 100.0)
-            };
-            let g = ctx.canvas.shape(&label, Vec2::new(o.x, o.y + 36.0), 12.0);
+            let title_r = Rect::new(bar_x, bar_y - 26.0, bar_w, 18.0);
+            let (title_g, _) = ctx.canvas.layout_text(
+                "Downloading shader-cache-v2.4.pak",
+                title_r,
+                12.5,
+                AlignX::Start,
+                AlignY::Center,
+            );
             push_glyphs(
-                &g,
+                &title_g,
+                Token::TEXT_PRIMARY,
+                desc.z + 1,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            let status = if indeterminate {
+                "Indeterminate — syncing pipeline assets...".to_owned()
+            } else {
+                format!(
+                    "{:.0}%  ·  {:.1} / 128.0 MB",
+                    value_norm * 100.0,
+                    value_norm * 128.0
+                )
+            };
+            let status_r = Rect::new(bar_x, bar_y + 18.0, bar_w, 18.0);
+            let (status_g, _) = ctx.canvas.layout_text(
+                &status,
+                status_r,
+                11.5,
+                AlignX::Start,
+                AlignY::Center,
+            );
+            push_glyphs(
+                &status_g,
                 Token::TEXT_SECONDARY,
                 desc.z + 1,
                 &mut out.primitives,
@@ -594,35 +624,97 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let phase = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
             let size = ctx
                 .knob(1)
-                .clamp(20.0, stage.size.x.min(stage.size.y).max(20.0));
+                .clamp(20.0, stage.size.x.min(stage.size.y - 36.0).max(20.0));
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let ring_r = Rect::new(
                 o.x + (stage.size.x - size) * 0.5,
-                o.y + (stage.size.y - size) * 0.5,
+                o.y + (stage.size.y - size - 24.0).max(0.0) * 0.5,
                 size,
                 size,
             );
             let desc = SpinnerDesc::new(ring_r, phase);
-            emit_spinner(&desc, state)
+            let mut out = emit_spinner(&desc, state);
+            let caption = format!("Phase {:.0}%  ·  {}px", phase * 100.0, size.round() as u32);
+            let cap_r = Rect::new(o.x, ring_r.max().y + 12.0, stage.size.x, 18.0);
+            let (cap_g, _) =
+                ctx.canvas
+                    .layout_text(&caption, cap_r, 11.5, AlignX::Center, AlignY::Center);
+            push_glyphs(
+                &cap_g,
+                if disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                desc.z + 2,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            out
         }
         WidgetCatalogId::LoadingOverlay => {
             let active = ctx.knob_on(0);
             let phase = (ctx.knob(1) / 100.0).clamp(0.0, 1.0);
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let desc = LoadingOverlayDesc {
                 rect: stage,
                 active,
                 phase,
-                label: "Loading...".to_owned(),
+                label: "Syncing workspace assets...".to_owned(),
                 z: 100,
             };
             let mut out = emit_loading_overlay(&desc, state);
+            // 在遮罩底层绘制真实内容卡片，确保关闭 Active 时可见被锁定的内容而非空白区域
+            let bg_card = Rect::new(
+                o.x + 16.0,
+                o.y + 16.0,
+                (stage.size.x - 32.0).max(40.0),
+                (stage.size.y - 32.0).max(40.0),
+            );
+            out.primitives.push(outlined(
+                bg_card,
+                8.0,
+                Token::CARD_BG,
+                Token::CARD_BORDER,
+                1.0,
+                0.0,
+                80,
+            ));
+            let (hdr_g, _) = ctx.canvas.layout_text(
+                "Asset Pipeline · Workspace Cache",
+                Rect::new(bg_card.origin.x + 16.0, bg_card.origin.y + 16.0, bg_card.size.x - 32.0, 20.0),
+                13.0,
+                AlignX::Start,
+                AlignY::Center,
+            );
+            push_glyphs(&hdr_g, Token::TEXT_PRIMARY, 82, &mut out.primitives, &mut out.payloads);
+            let (body_g, _) = ctx.canvas.layout_text(
+                "248 textures indexed · 14 WGSL modules up to date",
+                Rect::new(bg_card.origin.x + 16.0, bg_card.origin.y + 42.0, bg_card.size.x - 32.0, 18.0),
+                11.5,
+                AlignX::Start,
+                AlignY::Center,
+            );
+            push_glyphs(&body_g, Token::TEXT_SECONDARY, 82, &mut out.primitives, &mut out.payloads);
+            let bar_bg = Rect::new(
+                bg_card.origin.x + 16.0,
+                bg_card.origin.y + 72.0,
+                (bg_card.size.x - 32.0).max(20.0),
+                10.0,
+            );
+            out.primitives.push(surface(bar_bg, 5.0, Token::SURFACE_SUNKEN, 82));
+            out.primitives.push(surface(
+                Rect::new(bar_bg.origin.x, bar_bg.origin.y, bar_bg.size.x * 0.72, 10.0),
+                5.0,
+                Token::PRIMARY_SOFT,
+                83,
+            ));
             if active {
                 let lbl_r = Rect::new(o.x, o.y + stage.size.y * 0.5 + 26.0, stage.size.x, 20.0);
                 let (g, _) = ctx.canvas.layout_text(
-                    "Loading...",
+                    "Syncing workspace assets...",
                     lbl_r,
                     12.5,
                     AlignX::Center,
@@ -630,7 +722,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 );
                 push_glyphs(
                     &g,
-                    Token::TEXT_SECONDARY,
+                    Token::TEXT_PRIMARY,
                     desc.z + 2,
                     &mut out.primitives,
                     &mut out.payloads,
@@ -648,12 +740,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 1 => (
                     Severity::Success,
                     "Build succeeded",
-                    "All components compiled with zero warnings.",
+                    "All 39 status and media widgets compiled with zero warnings.",
                 ),
                 2 => (
                     Severity::Warning,
                     "Low disk space",
-                    "Less than 2 GB remaining on the asset cache volume.",
+                    "Less than 2 GB remaining on the shader cache volume.",
                 ),
                 _ => (
                     Severity::Error,
@@ -663,9 +755,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             };
             let dismissible = ctx.knob_on(1);
             let show_icon = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, false, base_selected);
-            let mut desc = AlertDesc::new(Rect::new(o.x, o.y, stage.size.x, 68.0), severity, title)
-                .with_message(msg);
+            let state = ctx.canvas.control_state(node, false, false);
+            let bar_w = stage.size.x.min(520.0);
+            let bar_h = 68.0_f32.min(stage.size.y);
+            let bar_r = Rect::new(
+                o.x + (stage.size.x - bar_w) * 0.5,
+                o.y + (stage.size.y - bar_h) * 0.5,
+                bar_w,
+                bar_h,
+            );
+            let mut desc = AlertDesc::new(bar_r, severity, title).with_message(msg);
             if dismissible {
                 desc = desc.dismissible();
             }
@@ -695,20 +794,25 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         }
         WidgetCatalogId::Banner => {
             let (severity, msg) = match seg_idx(ctx, 0) % 4 {
-                0 => (Severity::Info, "Hot reload ready"),
-                1 => (Severity::Success, "Connected to asset daemon"),
-                2 => (Severity::Warning, "Shader cache rebuilding"),
-                _ => (Severity::Error, "GPU device lost — recovering"),
+                0 => (Severity::Info, "Hot reload ready — watching 14 shader modules"),
+                1 => (Severity::Success, "Connected to local asset daemon (127.0.0.1:8080)"),
+                2 => (Severity::Warning, "Shader pipeline cache rebuilding in background"),
+                _ => (Severity::Error, "GPU device lost — attempting swapchain recovery"),
             };
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
-            let bnr_r = Rect::new(o.x, o.y + 8.0, stage.size.x, 44.0);
+            let state = ctx.canvas.control_state(node, disabled, false);
+            let bnr_h = 44.0_f32.min(stage.size.y);
+            let bnr_r = Rect::new(o.x, o.y + (stage.size.y - bnr_h) * 0.5, stage.size.x, bnr_h);
             let desc = BannerDesc::new(bnr_r, msg, severity);
-            let glyphs = ctx.canvas.shape(
-                msg,
-                Vec2::new(bnr_r.origin.x + 16.0, bnr_r.origin.y + 15.0),
-                13.0,
+            let text_r = Rect::new(
+                bnr_r.origin.x + 16.0,
+                bnr_r.origin.y,
+                (bnr_r.size.x - 48.0).max(40.0),
+                bnr_r.size.y,
             );
+            let (glyphs, _) =
+                ctx.canvas
+                    .layout_text(msg, text_r, 12.5, AlignX::Start, AlignY::Center);
             emit_banner(node, &desc, state, &glyphs)
         }
         WidgetCatalogId::InfoBadge => {
@@ -722,29 +826,85 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let show_dot = ctx.knob_on(1);
             let dot_only = ctx.knob_on(2);
             if dot_only {
-                let dot_r = Rect::new(o.x, o.y + 8.0, 14.0, 14.0);
+                let dot_r = Rect::new(
+                    o.x + (stage.size.x - 16.0) * 0.5,
+                    o.y + (stage.size.y - 36.0) * 0.5,
+                    16.0,
+                    16.0,
+                );
                 let desc = BadgeDesc::status_dot(dot_r, variant);
-                emit_badge(&desc, &[])
+                let mut out = emit_badge(&desc, &[]);
+                let cap = format!("Status Dot · {text}");
+                let (g, _) = ctx.canvas.layout_text(
+                    &cap,
+                    Rect::new(o.x, dot_r.max().y + 12.0, stage.size.x, 18.0),
+                    11.5,
+                    AlignX::Center,
+                    AlignY::Center,
+                );
+                push_glyphs(
+                    &g,
+                    Token::TEXT_SECONDARY,
+                    desc.z + 2,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+                out
             } else {
-                let badge_r = Rect::new(o.x, o.y + 4.0, 108.0, 26.0);
+                let badge_w = 116.0_f32.min(stage.size.x);
+                let badge_h = 28.0;
+                let badge_r = Rect::new(
+                    o.x + (stage.size.x - badge_w) * 0.5,
+                    o.y + (stage.size.y - badge_h - 24.0).max(0.0) * 0.5,
+                    badge_w,
+                    badge_h,
+                );
                 let mut desc = BadgeDesc::new(badge_r, text).variant(variant);
                 if show_dot {
                     desc = desc.with_dot();
                 }
-                let text_x = if show_dot { o.x + 22.0 } else { o.x + 12.0 };
+                let text_r = if show_dot {
+                    Rect::new(
+                        badge_r.origin.x + 22.0,
+                        badge_r.origin.y,
+                        (badge_r.size.x - 30.0).max(16.0),
+                        badge_r.size.y,
+                    )
+                } else {
+                    badge_r
+                };
                 let (glyphs, _) = ctx.canvas.layout_text(
                     text,
-                    Rect::new(
-                        text_x,
-                        badge_r.origin.y,
-                        badge_r.size.x - 24.0,
-                        badge_r.size.y,
-                    ),
+                    text_r,
                     12.5,
-                    AlignX::Start,
+                    if show_dot {
+                        AlignX::Start
+                    } else {
+                        AlignX::Center
+                    },
                     AlignY::Center,
                 );
-                emit_badge(&desc, &glyphs)
+                let mut out = emit_badge(&desc, &glyphs);
+                let cap = if show_dot {
+                    format!("Badge · {text} (with dot)")
+                } else {
+                    format!("Badge · {text}")
+                };
+                let (g, _) = ctx.canvas.layout_text(
+                    &cap,
+                    Rect::new(o.x, badge_r.max().y + 12.0, stage.size.x, 18.0),
+                    11.5,
+                    AlignX::Center,
+                    AlignY::Center,
+                );
+                push_glyphs(
+                    &g,
+                    Token::TEXT_SECONDARY,
+                    desc.z + 2,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+                out
             }
         }
         WidgetCatalogId::Skeleton => {
@@ -752,37 +912,38 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let phase = (ctx.knob(1) / 100.0).clamp(0.0, 1.0);
             let mut sk_state = SkeletonState::new();
             sk_state.set_phase(phase);
-            let mut avatar_s = SkeletonDesc::new(Rect::new(o.x, o.y, 40.0, 40.0)).with_radius(20.0);
-            let mut line1_s = SkeletonDesc::new(Rect::new(
-                o.x + 52.0,
-                o.y + 4.0,
-                (stage.size.x - 52.0).max(40.0) * 0.55,
-                14.0,
-            ));
-            let mut line2_s = SkeletonDesc::new(Rect::new(
-                o.x + 52.0,
-                o.y + 24.0,
-                (stage.size.x - 52.0).max(40.0) * 0.85,
-                12.0,
-            ));
+            let card_w = stage.size.x.min(440.0);
+            let card_h = 176.0_f32.min(stage.size.y);
+            let cx = o.x + (stage.size.x - card_w) * 0.5;
+            let cy = o.y + (stage.size.y - card_h) * 0.5;
+            let text_w = (card_w - 56.0).max(40.0);
+            let mut blocks = vec![
+                SkeletonDesc::new(Rect::new(cx, cy, 44.0, 44.0)).with_radius(22.0),
+                SkeletonDesc::new(Rect::new(cx + 56.0, cy + 4.0, text_w * 0.52, 14.0))
+                    .with_radius(4.0),
+                SkeletonDesc::new(Rect::new(cx + 56.0, cy + 26.0, text_w * 0.80, 12.0))
+                    .with_radius(4.0),
+                SkeletonDesc::new(Rect::new(cx, cy + 56.0, card_w, 72.0)).with_radius(8.0),
+                SkeletonDesc::new(Rect::new(cx, cy + 140.0, card_w * 0.92, 12.0)).with_radius(4.0),
+                SkeletonDesc::new(Rect::new(cx, cy + 160.0, card_w * 0.64, 12.0)).with_radius(4.0),
+            ];
             if animated {
-                avatar_s = avatar_s.animated();
-                line1_s = line1_s.animated();
-                line2_s = line2_s.animated();
+                for b in &mut blocks {
+                    *b = (*b).animated();
+                }
             }
-            let mut out = emit_skeleton(&avatar_s, &sk_state);
-            let l1 = emit_skeleton(&line1_s, &sk_state);
-            let l2 = emit_skeleton(&line2_s, &sk_state);
-            out.primitives.extend(l1.primitives);
-            out.primitives.extend(l2.primitives);
+            let mut out = emit_skeleton(&blocks[0], &sk_state);
+            for b in &blocks[1..] {
+                out.primitives.extend(emit_skeleton(b, &sk_state).primitives);
+            }
             out
         }
         WidgetCatalogId::RadialGauge => {
             let value_norm = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
-            let segments = (ctx.knob(1).round().max(4.0)) as usize;
+            let max_side = stage.size.x.min(stage.size.y).max(100.0);
+            let side = ctx.knob(1).clamp(120.0, max_side);
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
-            let side = stage.size.x.min(stage.size.y).min(170.0);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let rg_r = Rect::new(
                 o.x + (stage.size.x - side) * 0.5,
                 o.y + (stage.size.y - side) * 0.5,
@@ -791,13 +952,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             );
             let desc = RadialGaugeDesc::new(rg_r)
                 .value_norm(value_norm)
-                .with_segments(segments)
                 .disabled(disabled);
             let pct = format!("{:.0}%", value_norm * 100.0);
             let (mut glyphs, _) = ctx.canvas.layout_text(
                 &pct,
-                Rect::new(rg_r.center().x - 40.0, rg_r.center().y + 16.0, 80.0, 18.0),
-                12.0,
+                Rect::new(rg_r.center().x - 40.0, rg_r.center().y + side * 0.14, 80.0, 20.0),
+                13.5,
                 AlignX::Center,
                 AlignY::Center,
             );
@@ -812,9 +972,15 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 2 => TaskStatus::Completed,
                 _ => TaskStatus::Failed,
             };
-            let state = ctx.canvas.control_state(node, false, base_selected);
-            let hud_h = if collapsed { 48.0 } else { 96.0 };
-            let hud_r = Rect::new(o.x, o.y, stage.size.x.min(340.0), hud_h);
+            let state = ctx.canvas.control_state(node, false, false);
+            let hud_w = stage.size.x.min(380.0);
+            let hud_h = if collapsed { 52.0 } else { 136.0_f32.min(stage.size.y) };
+            let hud_r = Rect::new(
+                o.x + (stage.size.x - hud_w) * 0.5,
+                o.y + (stage.size.y - hud_h) * 0.5,
+                hud_w,
+                hud_h,
+            );
             let tasks = if collapsed {
                 vec![TaskActivityItem::new(1, "Baking KTX2 mipmaps", progress)
                     .with_status(status, None)]
@@ -822,7 +988,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 vec![
                     TaskActivityItem::new(1, "Baking KTX2 mipmaps", progress)
                         .with_status(status, None),
-                    TaskActivityItem::new(2, "Indexing CJK Pinyin", 1.0)
+                    TaskActivityItem::new(2, "Compiling WGSL shaders", 0.85)
+                        .with_status(TaskStatus::Running, None),
+                    TaskActivityItem::new(3, "Indexing CJK Pinyin", 1.0)
                         .with_status(TaskStatus::Completed, None),
                 ]
             };
@@ -830,7 +998,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let mut glyphs = Vec::new();
             for (idx, task) in desc.tasks.iter().enumerate() {
                 let y = hud_r.origin.y + 10.0 + idx as f32 * 40.0;
-                let row_r = Rect::new(hud_r.origin.x + 12.0, y, hud_r.size.x - 44.0, 18.0);
+                let row_r = Rect::new(hud_r.origin.x + 12.0, y, (hud_r.size.x - 44.0).max(20.0), 18.0);
                 let txt = format!("{} ({:.0}%)", task.title, task.progress * 100.0);
                 let (g, _) =
                     ctx.canvas
@@ -840,21 +1008,21 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             emit_task_hud(node, &desc, state, &glyphs)
         }
         WidgetCatalogId::PersonPicture => {
-            let presence = match seg_idx(ctx, 0) % 5 {
-                0 => None,
-                1 => Some(Presence::Online),
-                2 => Some(Presence::Away),
-                3 => Some(Presence::Busy),
-                _ => Some(Presence::Offline),
+            let (presence, pres_label) = match seg_idx(ctx, 0) % 5 {
+                0 => (None, "No presence"),
+                1 => (Some(Presence::Online), "Online"),
+                2 => (Some(Presence::Away), "Away"),
+                3 => (Some(Presence::Busy), "Busy"),
+                _ => (Some(Presence::Offline), "Offline"),
             };
             let side = ctx
                 .knob(1)
-                .clamp(28.0, stage.size.x.min(stage.size.y).max(28.0));
+                .clamp(32.0, stage.size.x.min(stage.size.y - 36.0).max(32.0));
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let ava_r = Rect::new(
                 o.x + (stage.size.x - side) * 0.5,
-                o.y + (stage.size.y - side) * 0.5,
+                o.y + (stage.size.y - side - 24.0).max(0.0) * 0.5,
                 side,
                 side,
             );
@@ -870,23 +1038,56 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 AlignX::Center,
                 AlignY::Center,
             );
-            emit_avatar(node, &desc, &glyphs, state)
+            let mut out = emit_avatar(node, &desc, &glyphs, state);
+            let cap = format!("Ada Lovelace · {pres_label}");
+            let (cap_g, _) = ctx.canvas.layout_text(
+                &cap,
+                Rect::new(o.x, ava_r.max().y + 12.0, stage.size.x, 18.0),
+                12.0,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            push_glyphs(
+                &cap_g,
+                if disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                desc.z + 2,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            out
         }
         WidgetCatalogId::AvatarGroup => {
             let max_visible = (ctx.knob(0).round().clamp(1.0, 5.0)) as usize;
-            let overlap = ctx.knob(1).clamp(16.0, 36.0);
-            let names = ["Alice", "Bob", "Carol", "Dave", "Eve", "Frank"];
+            let overlap = ctx.knob(1).clamp(18.0, 40.0);
+            let names = [
+                "Ada Lovelace",
+                "Grace Hopper",
+                "Alan Turing",
+                "Margaret Hamilton",
+                "Linus Torvalds",
+                "Ken Thompson",
+            ];
+            let avatar_sz = 44.0_f32;
             let avatars: Vec<AvatarDesc> = names
                 .iter()
-                .enumerate()
-                .map(|(i, name)| {
-                    AvatarDesc::new(Rect::new(o.x + i as f32 * overlap, o.y, 40.0, 40.0), *name)
-                })
+                .map(|name| AvatarDesc::new(Rect::new(o.x, o.y, avatar_sz, avatar_sz), *name))
                 .collect();
-            let mut desc =
-                AvatarGroupDesc::new(Rect::new(o.x, o.y + 8.0, stage.size.x, 40.0), avatars);
-            desc.max_visible = max_visible;
-            desc.overlap = overlap;
+            let mut probe = AvatarGroupDesc::new(Rect::new(o.x, o.y, stage.size.x, avatar_sz), avatars);
+            probe.max_visible = max_visible;
+            probe.overlap = overlap;
+            let group_w = probe.painted_width().min(stage.size.x);
+            let group_r = Rect::new(
+                o.x + (stage.size.x - group_w) * 0.5,
+                o.y + (stage.size.y - avatar_sz - 24.0).max(0.0) * 0.5,
+                group_w,
+                avatar_sz,
+            );
+            probe.rect = group_r;
+            let desc = probe;
             let mut member_glyphs = Vec::with_capacity(desc.visible_count());
             for i in 0..desc.visible_count() {
                 if let (Some(av), Some(r)) = (desc.avatars.get(i), desc.avatar_rect(i)) {
@@ -909,7 +1110,28 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 } else {
                     Vec::new()
                 };
-            emit_avatar_group(&desc, &member_glyphs, &overflow_glyphs)
+            let mut out = emit_avatar_group(&desc, &member_glyphs, &overflow_glyphs);
+            let cap = format!(
+                "Showing {} of {} members  ·  overlap {}px",
+                desc.visible_count(),
+                names.len(),
+                overlap.round() as u32
+            );
+            let (cap_g, _) = ctx.canvas.layout_text(
+                &cap,
+                Rect::new(o.x, group_r.max().y + 14.0, stage.size.x, 18.0),
+                11.5,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            push_glyphs(
+                &cap_g,
+                Token::TEXT_SECONDARY,
+                desc.z + 4,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            out
         }
         WidgetCatalogId::Image => {
             let (fit, fit_label) = match seg_idx(ctx, 0) % 4 {
@@ -920,8 +1142,15 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             };
             let radius = ctx.knob(1).clamp(0.0, 24.0);
             let has_border = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, false, base_selected);
-            let img_r = Rect::new(o.x, o.y, stage.size.x.min(240.0), stage.size.y.min(140.0));
+            let state = ctx.canvas.control_state(node, false, false);
+            let img_w = stage.size.x.min(320.0);
+            let img_h = stage.size.y.min(180.0);
+            let img_r = Rect::new(
+                o.x + (stage.size.x - img_w) * 0.5,
+                o.y + (stage.size.y - img_h) * 0.5,
+                img_w,
+                img_h,
+            );
             let mut desc = ImageDesc::new(img_r, Vec2::new(100.0, 100.0), 7)
                 .with_fit(fit)
                 .with_radius(radius)
@@ -930,7 +1159,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 desc = desc.with_border(1.5, Token::OUTLINE);
             }
             let mut out = emit_image(node, &desc, state);
-            // 无外部 GPU 纹理绑定时，绘制矢量预览占位以直观反映圆角与边框旋钮变化
+            // 无外部 GPU 纹理绑定时，绘制随 ObjectFit / Radius / Border 变化的矢量预览
             out.primitives.push(outlined(
                 img_r,
                 radius,
@@ -944,35 +1173,67 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 0.0,
                 desc.z,
             ));
-            let sun_r = Rect::new(img_r.origin.x + 24.0, img_r.origin.y + 20.0, 22.0, 22.0);
+            let inner_r = match fit {
+                ObjectFit::Fill | ObjectFit::Cover => Rect::new(
+                    img_r.origin.x + 8.0,
+                    img_r.origin.y + 8.0,
+                    (img_r.size.x - 16.0).max(20.0),
+                    (img_r.size.y - 16.0).max(20.0),
+                ),
+                ObjectFit::Contain => {
+                    let s = (img_r.size.x.min(img_r.size.y) - 16.0).max(20.0);
+                    Rect::new(
+                        img_r.origin.x + (img_r.size.x - s) * 0.5,
+                        img_r.origin.y + (img_r.size.y - s) * 0.5,
+                        s,
+                        s,
+                    )
+                }
+                ObjectFit::None => {
+                    let s = 92.0_f32.min(img_r.size.x - 16.0).min(img_r.size.y - 16.0).max(20.0);
+                    Rect::new(
+                        img_r.origin.x + (img_r.size.x - s) * 0.5,
+                        img_r.origin.y + (img_r.size.y - s) * 0.5,
+                        s,
+                        s,
+                    )
+                }
+            };
+            out.primitives.push(surface(
+                inner_r,
+                (radius * 0.6).min(12.0),
+                Token::PRIMARY_SOFT,
+                desc.z + 1,
+            ));
+            let sun_r = Rect::new(inner_r.origin.x + 14.0, inner_r.origin.y + 12.0, 20.0, 20.0);
             out.primitives
-                .push(surface(sun_r, 11.0, Token::WARNING, desc.z + 1));
-            let lbl = format!("Image (100x100 · {fit_label})");
+                .push(surface(sun_r, 10.0, Token::WARNING, desc.z + 2));
+            let lbl = format!("Image (100×100 · {fit_label} · r={:.0}px)", radius);
             let (g, _) = ctx
                 .canvas
                 .layout_text(&lbl, img_r, 12.0, AlignX::Center, AlignY::Center);
             push_glyphs(
                 &g,
-                Token::TEXT_SECONDARY,
-                desc.z + 2,
+                Token::TEXT_PRIMARY,
+                desc.z + 3,
                 &mut out.primitives,
                 &mut out.payloads,
             );
             out
         }
         WidgetCatalogId::FontIcon => {
-            let size = ctx.knob(0).clamp(20.0, 56.0);
-            let tint = match seg_idx(ctx, 1) % 4 {
-                0 => Token::PRIMARY,
-                1 => Token::SUCCESS,
-                2 => Token::WARNING,
-                _ => Token::ERROR,
+            let size = ctx.knob(0).clamp(20.0, 64.0);
+            let (tint, tint_name) = match seg_idx(ctx, 1) % 4 {
+                0 => (Token::PRIMARY, "Primary"),
+                1 => (Token::SUCCESS, "Success"),
+                2 => (Token::WARNING, "Warning"),
+                _ => (Token::ERROR, "Error"),
             };
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let icon_r = Rect::new(
                 o.x + (stage.size.x - size) * 0.5,
-                o.y + (stage.size.y - size) * 0.5,
+                o.y + (stage.size.y - size - 24.0).max(0.0) * 0.5,
                 size,
                 size,
             );
@@ -1009,23 +1270,51 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 &mut out.primitives,
                 &mut out.payloads,
             );
-            out
-        }
-        WidgetCatalogId::ImageCropper => {
-            let inset = ctx.knob(0).clamp(8.0, 48.0);
-            let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
-            let ic_r = Rect::new(o.x, o.y, stage.size.x.min(320.0), stage.size.y.max(120.0));
-            let desc = ImageCropperDesc::new(ic_r)
-                .with_inset(inset)
-                .disabled(disabled);
-            let (mut glyphs, _) = ctx.canvas.layout_text(
-                "Crop",
-                desc.crop_rect(),
-                11.0,
+            let cap = format!("FontIcon · {}px · {tint_name}", size.round() as u32);
+            let (cap_g, _) = ctx.canvas.layout_text(
+                &cap,
+                Rect::new(o.x, icon_r.max().y + 12.0, stage.size.x, 18.0),
+                11.5,
                 AlignX::Center,
                 AlignY::Center,
             );
+            push_glyphs(
+                &cap_g,
+                if disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                desc.z + 2,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            out
+        }
+        WidgetCatalogId::ImageCropper => {
+            let inset = ctx.knob(0).clamp(8.0, 56.0);
+            let disabled = ctx.knob_on(1);
+            let state = ctx.canvas.control_state(node, disabled, false);
+            let ic_w = stage.size.x.min(420.0);
+            let ic_h = stage.size.y.min(240.0);
+            let ic_r = Rect::new(
+                o.x + (stage.size.x - ic_w) * 0.5,
+                o.y + (stage.size.y - ic_h) * 0.5,
+                ic_w,
+                ic_h,
+            );
+            let desc = ImageCropperDesc::new(ic_r)
+                .with_inset(inset)
+                .disabled(disabled);
+            let crop = desc.crop_rect();
+            let lbl = format!(
+                "Crop {} × {}",
+                crop.width().round() as u32,
+                crop.height().round() as u32
+            );
+            let (mut glyphs, _) =
+                ctx.canvas
+                    .layout_text(&lbl, crop, 12.0, AlignX::Center, AlignY::Center);
             emit_image_cropper(node, &desc, state, &mut glyphs)
         }
         WidgetCatalogId::ScrollView => {
@@ -1036,31 +1325,35 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 _ => ScrollBarVisibility::Hidden,
             };
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let desc = ScrollViewDesc::new(stage, Vec2::new(stage.size.x, 1200.0))
                 .with_scrollbar_visibility(vis);
             let mut scroll_state = ScrollState::new();
             scroll_state.jump_to(&desc, Vec2::new(0.0, offset_norm * desc.max_offset().y));
             let scroll_y = scroll_state.offset().y;
             let mut out = emit_scroll_view(node, &desc, &scroll_state, state).output;
-            // 在视口内渲染随滚动偏移平移的真实示例行，便于直观验收鼠标拖拽与滚轮效果。
+            // 在视口内渲染随滚动偏移平移的真实示例行
             let row_stride = 30.0_f32;
             let first_row = (scroll_y / row_stride).floor().max(0.0) as usize;
-            let visible_rows = (stage.size.y / row_stride).ceil() as usize + 1;
+            let visible_rows = (stage.size.y / row_stride).ceil() as usize + 2;
             for idx in first_row..(first_row + visible_rows).min(40) {
-                let row_y = o.y + idx as f32 * row_stride - scroll_y;
-                if row_y < o.y + 22.0 || row_y + 18.0 > stage.max().y - 4.0 {
+                let row_y = o.y + 28.0 + idx as f32 * row_stride - scroll_y;
+                if row_y < o.y + 28.0 || row_y + 18.0 > stage.max().y - 6.0 {
                     continue;
                 }
                 let line = format!(
-                    "Item {:02}  -  y = {:.0} px",
+                    "Item {:02}  ·  Viewport telemetry row  (y = {:.0} px)",
                     idx + 1,
                     idx as f32 * row_stride
                 );
                 let g = ctx.canvas.shape(&line, Vec2::new(o.x + 14.0, row_y), 11.5);
                 push_glyphs(
                     &g,
-                    Token::TEXT_PRIMARY,
+                    if disabled {
+                        Token::TEXT_DISABLED
+                    } else {
+                        Token::TEXT_PRIMARY
+                    },
                     desc.z.saturating_sub(2),
                     &mut out.primitives,
                     &mut out.payloads,
@@ -1087,21 +1380,30 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let pull = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
             let refreshing = ctx.knob_on(1);
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
-            let rf_r = Rect::new(o.x, o.y, stage.size.x.min(280.0), stage.size.y.max(120.0));
+            let state = ctx.canvas.control_state(node, disabled, false);
+            let rf_w = stage.size.x.min(400.0);
+            let rf_h = stage.size.y.min(240.0);
+            let rf_r = Rect::new(
+                o.x + (stage.size.x - rf_w) * 0.5,
+                o.y + (stage.size.y - rf_h) * 0.5,
+                rf_w,
+                rf_h,
+            );
             let desc = RefreshContainerDesc::new(rf_r)
                 .pull(pull)
                 .refreshing(refreshing)
                 .disabled(disabled);
             let label = if refreshing {
-                "Refreshing..."
+                "Refreshing feed...".to_owned()
+            } else if pull >= 1.0 {
+                "Release to refresh (100%)".to_owned()
             } else {
-                "Pull to refresh"
+                format!("Pull to refresh ({:.0}%)", pull * 100.0)
             };
             let (mut glyphs, _) = ctx.canvas.layout_text(
-                label,
+                &label,
                 desc.content_rect(),
-                13.5,
+                13.0,
                 AlignX::Center,
                 AlignY::Center,
             );
@@ -1111,10 +1413,14 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let thumb = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
             let show_preview = ctx.knob_on(1);
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
+            let sections = ["Overview", "Layout", "Shaders", "Input", "Export"];
             let bar_x = o.x + (stage.size.x - 16.0).max(0.0) * 0.72;
-            let as_r = Rect::new(bar_x, o.y, 16.0, stage.size.y.max(100.0));
+            let bar_y = o.y + 12.0;
+            let bar_h = (stage.size.y - 24.0).max(80.0);
+            let as_r = Rect::new(bar_x, bar_y, 16.0, bar_h);
             let mut desc = AnnotatedScrollBarDesc::new(as_r)
+                .with_labels(sections)
                 .thumb(thumb)
                 .disabled(disabled);
             if show_preview {
@@ -1125,97 +1431,259 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 let tick = desc.tick_rect(index);
                 glyphs.extend(ctx.canvas.shape(
                     label,
-                    Vec2::new(tick.origin.x + 12.0, tick.origin.y - 6.0),
-                    9.5,
+                    Vec2::new(tick.origin.x + 10.0, tick.origin.y - 6.0),
+                    10.0,
                 ));
             }
             if show_preview {
-                let pct = format!("{:.0}%", thumb * 100.0);
+                let sec_idx = ((thumb * (sections.len() - 1) as f32).round() as usize)
+                    .min(sections.len() - 1);
+                let preview_txt = format!("{} {:.0}%", &sections[sec_idx][..3], thumb * 100.0);
                 let (pv, _) = ctx.canvas.layout_text(
-                    &pct,
+                    &preview_txt,
                     desc.preview_rect(),
-                    10.5,
+                    10.0,
                     AlignX::Center,
                     AlignY::Center,
                 );
                 glyphs.extend(pv);
             }
-            emit_annotated_scroll_bar(node, &desc, state, &mut glyphs)
+            let mut out = emit_annotated_scroll_bar(node, &desc, state, &mut glyphs);
+            // 左侧辅以文档章节预览卡片，直观反映当前滚动刻度所在区段
+            let doc_w = (bar_x - 80.0 - o.x).max(0.0);
+            if doc_w >= 120.0 {
+                let doc_r = Rect::new(o.x, bar_y, doc_w, bar_h);
+                out.primitives.push(outlined(
+                    doc_r,
+                    6.0,
+                    Token::CARD_BG,
+                    Token::CARD_BORDER,
+                    1.0,
+                    0.0,
+                    desc.z.saturating_sub(4),
+                ));
+                let active_idx = ((thumb * (sections.len() - 1) as f32).round() as usize)
+                    .min(sections.len() - 1);
+                let row_h = ((bar_h - 24.0) / sections.len() as f32).min(38.0);
+                for (i, sec) in sections.iter().enumerate() {
+                    let row_r = Rect::new(
+                        doc_r.origin.x + 12.0,
+                        doc_r.origin.y + 12.0 + i as f32 * row_h,
+                        (doc_r.size.x - 24.0).max(20.0),
+                        (row_h - 6.0).max(16.0),
+                    );
+                    if i == active_idx {
+                        out.primitives.push(surface(
+                            row_r,
+                            4.0,
+                            Token::PRIMARY_SOFT,
+                            desc.z.saturating_sub(3),
+                        ));
+                    }
+                    let (rg, _) = ctx.canvas.layout_text(
+                        &format!("0{} · {sec}", i + 1),
+                        Rect::new(row_r.origin.x + 10.0, row_r.origin.y, row_r.size.x - 20.0, row_r.size.y),
+                        11.5,
+                        AlignX::Start,
+                        AlignY::Center,
+                    );
+                    push_glyphs(
+                        &rg,
+                        if i == active_idx {
+                            Token::PRIMARY
+                        } else {
+                            Token::TEXT_SECONDARY
+                        },
+                        desc.z.saturating_sub(2),
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                }
+            }
+            out
         }
         WidgetCatalogId::SymbolIcon => {
-            let glyph = match seg_idx(ctx, 0) % 4 {
-                0 => "\u{E713}",
-                1 => "\u{E721}",
-                2 => "\u{E80F}",
-                _ => "\u{E734}",
+            let (glyph, name, code) = match seg_idx(ctx, 0) % 4 {
+                0 => ("\u{E713}", "Settings", "U+E713"),
+                1 => ("\u{E721}", "Search", "U+E721"),
+                2 => ("\u{E80F}", "Home", "U+E80F"),
+                _ => ("\u{E734}", "Favorite", "U+E734"),
             };
-            let font_size = ctx.knob(1).clamp(14.0, 36.0);
+            let font_size = ctx.knob(1).clamp(16.0, 40.0);
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
-            let side = (font_size + 16.0).clamp(32.0, 56.0);
+            let state = ctx.canvas.control_state(node, disabled, false);
+            let side = (font_size + 18.0).clamp(36.0, 64.0);
             let icon_r = Rect::new(
                 o.x + (stage.size.x - side) * 0.5,
-                o.y + (stage.size.y - side) * 0.5,
+                o.y + (stage.size.y - side - 24.0).max(0.0) * 0.5,
                 side,
                 side,
             );
             let desc = SymbolIconDesc::new(icon_r, glyph).with_font_size(font_size);
-            emit_symbol_icon_with_shaper(node, &desc, state, |t, p, s| ctx.canvas.shape(t, p, s))
+            let mut out = emit_symbol_icon_with_shaper(node, &desc, state, |t, p, s| {
+                ctx.canvas.shape(t, p, s)
+            });
+            let cap = format!("{name} ({code}) · {}px", font_size.round() as u32);
+            let (cap_g, _) = ctx.canvas.layout_text(
+                &cap,
+                Rect::new(o.x, icon_r.max().y + 12.0, stage.size.x, 18.0),
+                11.5,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            push_glyphs(
+                &cap_g,
+                if disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                104,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            out
         }
         WidgetCatalogId::BitmapIcon => {
             let monochrome = ctx.knob_on(0);
-            let size = ctx.knob(1).clamp(20.0, 56.0);
+            let size = ctx.knob(1).clamp(20.0, 64.0);
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let icon_r = Rect::new(
                 o.x + (stage.size.x - size) * 0.5,
-                o.y + (stage.size.y - size) * 0.5,
+                o.y + (stage.size.y - size - 24.0).max(0.0) * 0.5,
                 size,
                 size,
             );
             let desc = BitmapIconDesc::new(icon_r).with_monochrome(monochrome);
-            emit_bitmap_icon(node, &desc, state)
+            let mut out = emit_bitmap_icon(node, &desc, state);
+            let mode = if monochrome { "Monochrome" } else { "Full Color" };
+            let cap = format!("{mode} · {}px", size.round() as u32);
+            let (cap_g, _) = ctx.canvas.layout_text(
+                &cap,
+                Rect::new(o.x, icon_r.max().y + 12.0, stage.size.x, 18.0),
+                11.5,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            push_glyphs(
+                &cap_g,
+                if disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                104,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            out
         }
         WidgetCatalogId::PathIcon => {
-            let size = ctx.knob(0).clamp(20.0, 56.0);
-            let selected = ctx.knob_on(1) || base_selected;
+            let size = ctx.knob(0).clamp(20.0, 64.0);
+            let selected = ctx.knob_on(1);
             let disabled = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, disabled, selected);
             let icon_r = Rect::new(
                 o.x + (stage.size.x - size) * 0.5,
-                o.y + (stage.size.y - size) * 0.5,
+                o.y + (stage.size.y - size - 24.0).max(0.0) * 0.5,
                 size,
                 size,
             );
             let desc = PathIconDesc::new(icon_r);
-            emit_path_icon(node, &desc, state)
+            let mut out = emit_path_icon(node, &desc, state);
+            let cap = format!(
+                "PathIcon · {}px{}",
+                size.round() as u32,
+                if selected { " · Selected" } else { "" }
+            );
+            let (cap_g, _) = ctx.canvas.layout_text(
+                &cap,
+                Rect::new(o.x, icon_r.max().y + 12.0, stage.size.x, 18.0),
+                11.5,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            push_glyphs(
+                &cap_g,
+                if disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                104,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            out
         }
         WidgetCatalogId::ImageIcon => {
-            let size = ctx.knob(0).clamp(20.0, 56.0);
-            let selected = ctx.knob_on(1) || base_selected;
+            let size = ctx.knob(0).clamp(20.0, 64.0);
+            let selected = ctx.knob_on(1);
             let disabled = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, disabled, selected);
             let icon_r = Rect::new(
                 o.x + (stage.size.x - size) * 0.5,
-                o.y + (stage.size.y - size) * 0.5,
+                o.y + (stage.size.y - size - 24.0).max(0.0) * 0.5,
                 size,
                 size,
             );
             let desc = ImageIconDesc::new(icon_r);
-            emit_image_icon(node, &desc, state)
+            let mut out = emit_image_icon(node, &desc, state);
+            let cap = format!(
+                "ImageIcon · {}px{}",
+                size.round() as u32,
+                if selected { " · Selected" } else { "" }
+            );
+            let (cap_g, _) = ctx.canvas.layout_text(
+                &cap,
+                Rect::new(o.x, icon_r.max().y + 12.0, stage.size.x, 18.0),
+                11.5,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            push_glyphs(
+                &cap_g,
+                if disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                104,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            out
         }
         WidgetCatalogId::ScrollViewer => {
             let ratio = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
-            let desc = ScrollViewerDesc::default_parity(stage).with_scroll_ratio(ratio);
+            let state = ctx.canvas.control_state(node, disabled, false);
+            let items = vec![
+                "01 · Vulkan Swapchain & Frame Pacing".to_owned(),
+                "02 · Glyph Atlas & Subpixel Cache".to_owned(),
+                "03 · Dual-Kawase Acrylic Blur Pass".to_owned(),
+                "04 · Retained Layout Tree Solver".to_owned(),
+                "05 · Hit-Test Spatial Index".to_owned(),
+                "06 · AccessKit Semantic Tree Sync".to_owned(),
+                "07 · Pointer & Wheel Gesture Router".to_owned(),
+                "08 · Theme Token Hot-Reload Daemon".to_owned(),
+            ];
+            let desc = ScrollViewerDesc::new(stage, items).with_scroll_ratio(ratio);
             emit_scroll_viewer_with_shaper(node, &desc, state, |t, p, s| ctx.canvas.shape(t, p, s))
         }
         WidgetCatalogId::ScrollPresenter => {
             let zoom = ctx.knob(0).clamp(0.5, 2.0);
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
-            let desc = ScrollPresenterDesc::default_parity(stage).with_zoom_factor(zoom);
+            let state = ctx.canvas.control_state(node, disabled, false);
+            let items = vec![
+                "Layer 01 · Surface Mesh Geometry".to_owned(),
+                "Layer 02 · Elevation Shadow Pass".to_owned(),
+                "Layer 03 · Acrylic Backdrop Composite".to_owned(),
+                "Layer 04 · Vector Glyph & Icon Overlay".to_owned(),
+                "Layer 05 · Focus Ring & A11y Bounds".to_owned(),
+            ];
+            let desc = ScrollPresenterDesc::new(stage, items).with_zoom_factor(zoom);
             emit_scroll_presenter_with_shaper(node, &desc, state, |t, p, s| {
                 ctx.canvas.shape(t, p, s)
             })
@@ -1227,27 +1695,59 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 MediaTransportLayout::Compact
             };
             let playing = ctx.knob_on(1);
-            let buffered = (ctx.knob(2) / 100.0).clamp(0.0, 1.0);
-            let disabled = ctx.knob_on(3);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let position = (ctx.knob(2) / 100.0).clamp(0.0, 1.0);
+            let buffered = (ctx.knob(3) / 100.0).clamp(0.0, 1.0);
+            let disabled = ctx.knob_on(4);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let height: f32 = match layout {
                 MediaTransportLayout::Full => 88.0,
-                MediaTransportLayout::Compact => 44.0,
+                MediaTransportLayout::Compact => 48.0,
             };
-            let mtc_r = Rect::new(o.x, o.y, stage.size.x, height.min(stage.size.y));
+            let clamped_h = height.min(stage.size.y);
+            let mtc_r = Rect::new(
+                o.x,
+                o.y + (stage.size.y - clamped_h) * 0.5,
+                stage.size.x,
+                clamped_h,
+            );
             let desc = MediaTransportControlsDesc::new(mtc_r)
                 .with_layout(layout)
                 .with_buffered_ratio(buffered);
             let mut mtc_state = MediaTransportControlsState::new(120.0);
             mtc_state.playing = playing;
-            mtc_state.progress.set_position_seconds(36.0);
-            emit_media_transport_controls(node, &desc, &mtc_state, state, &[])
+            mtc_state.progress.set_position_seconds(f64::from(120.0 * position));
+            let mtc_layout = desc.compute_layout();
+            let mut text_glyphs = ctx
+                .canvas
+                .layout_text(
+                    &mtc_state.progress.formatted_time(),
+                    mtc_layout.time_label,
+                    11.5,
+                    AlignX::Center,
+                    AlignY::Center,
+                )
+                .0;
+            if let Some(rate_r) = mtc_layout.playback_rate {
+                text_glyphs.extend(
+                    ctx.canvas
+                        .layout_text(
+                            &mtc_state.formatted_playback_rate(),
+                            rate_r,
+                            11.0,
+                            AlignX::Center,
+                            AlignY::Center,
+                        )
+                        .0,
+                );
+            }
+            emit_media_transport_controls(node, &desc, &mtc_state, state, &text_glyphs)
         }
         WidgetCatalogId::MediaPlayerElement => {
             let progress = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
-            let desc = MediaPlayerElementDesc::new(stage, "Media Preview").with_progress(progress);
+            let state = ctx.canvas.control_state(node, disabled, false);
+            let desc = MediaPlayerElementDesc::new(stage, "Big Buck Bunny — 4K HDR Preview")
+                .with_progress(progress);
             emit_media_player_element_with_shaper(node, &desc, state, |t, p, s| {
                 ctx.canvas.shape(t, p, s)
             })
@@ -1256,53 +1756,75 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let progress = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
             let size = ctx.knob(1).clamp(24.0, 64.0);
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let icon_r = Rect::new(
                 o.x + (stage.size.x - size) * 0.5,
-                o.y + (stage.size.y - size) * 0.5,
+                o.y + (stage.size.y - size - 24.0).max(0.0) * 0.5,
                 size,
                 size,
             );
             let desc = AnimatedIconDesc::new(icon_r).with_progress(progress);
-            emit_animated_icon(node, &desc, state)
+            let mut out = emit_animated_icon(node, &desc, state);
+            let cap = format!("Keyframe progress · {:.0}%", progress * 100.0);
+            let (cap_g, _) = ctx.canvas.layout_text(
+                &cap,
+                Rect::new(o.x, icon_r.max().y + 12.0, stage.size.x, 18.0),
+                11.5,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            push_glyphs(
+                &cap_g,
+                if disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                104,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            out
         }
         WidgetCatalogId::AnimatedVisualPlayer => {
             let progress = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
-            let desc = AnimatedVisualPlayerDesc::new(stage, "Lottie Frame").with_progress(progress);
+            let state = ctx.canvas.control_state(node, disabled, false);
+            let desc =
+                AnimatedVisualPlayerDesc::new(stage, "Lottie Composition · onboarding_hero.json")
+                    .with_progress(progress);
             emit_animated_visual_player_with_shaper(node, &desc, state, |t, p, s| {
                 ctx.canvas.shape(t, p, s)
             })
         }
         WidgetCatalogId::ParallaxView => {
-            let shift_x = ctx.knob(0);
-            let shift_y = ctx.knob(1);
+            let shift_x = ctx.knob(0).clamp(0.0, 24.0);
+            let shift_y = ctx.knob(1).clamp(0.0, 24.0);
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
-            let desc =
-                ParallaxViewDesc::new(stage, "Parallax Foreground").with_shift(shift_x, shift_y);
+            let state = ctx.canvas.control_state(node, disabled, false);
+            let label = format!("Parallax Foreground (shift {:.0}px, {:.0}px)", shift_x, shift_y);
+            let desc = ParallaxViewDesc::new(stage, label).with_shift(shift_x, shift_y);
             emit_parallax_view_with_shaper(node, &desc, state, |t, p, s| ctx.canvas.shape(t, p, s))
         }
         WidgetCatalogId::WebView2 => {
             let (url, status) = match seg_idx(ctx, 0) % 3 {
-                0 => ("https://docs.unbound-ui.dev", "WebView2 Ready"),
-                1 => ("http://127.0.0.1:8080/preview", "Dev Server Attached"),
-                _ => ("about:blank", "Offline Fallback"),
+                0 => ("https://docs.unbound-ui.dev/widgets", "WebView2 Host Ready · Chromium 132"),
+                1 => ("http://127.0.0.1:8080/preview", "Dev Server Attached · HMR Active"),
+                _ => ("about:blank", "Offline Fallback · Sandboxed Surface"),
             };
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let desc = WebView2Desc::new(stage, url, status);
             emit_web_view_2_with_shaper(node, &desc, state, |t, p, s| ctx.canvas.shape(t, p, s))
         }
         WidgetCatalogId::CaptureElement => {
             let device = match seg_idx(ctx, 0) % 3 {
-                0 => "Front Camera (1080p)",
-                1 => "USB 4K Capture",
-                _ => "Virtual Feed",
+                0 => "Front Camera · 1080p 60fps",
+                1 => "USB 4K Capture · MJPEG",
+                _ => "Virtual Feed · Test Pattern",
             };
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let desc = CaptureElementDesc::new(stage, device);
             emit_capture_element_with_shaper(node, &desc, state, |t, p, s| {
                 ctx.canvas.shape(t, p, s)
@@ -1312,18 +1834,19 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let pin_x = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
             let pin_y = (ctx.knob(1) / 100.0).clamp(0.0, 1.0);
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
-            let desc = MapControlDesc::new(stage, "Map Viewport").with_pin(pin_x, pin_y);
+            let state = ctx.canvas.control_state(node, disabled, false);
+            let loc = format!("Taipei 101 · Pin ({:.0}%, {:.0}%)", pin_x * 100.0, pin_y * 100.0);
+            let desc = MapControlDesc::new(stage, loc).with_pin(pin_x, pin_y);
             emit_map_control_with_shaper(node, &desc, state, |t, p, s| ctx.canvas.shape(t, p, s))
         }
         WidgetCatalogId::LottieVisualSource => {
             let (name, frames) = match seg_idx(ctx, 0) % 3 {
-                0 => ("spinner.json", 60),
-                1 => ("check.json", 45),
-                _ => ("confetti.json", 90),
+                0 => ("spinner.json · 60 frames @ 60fps", 60),
+                1 => ("check.json · 45 frames @ 60fps", 45),
+                _ => ("confetti.json · 90 frames @ 60fps", 90),
             };
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let desc = LottieVisualSourceDesc::new(stage, name, frames);
             emit_lottie_visual_source_with_shaper(node, &desc, state, |t, p, s| {
                 ctx.canvas.shape(t, p, s)
@@ -1333,7 +1856,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let cx = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
             let cy = (ctx.knob(1) / 100.0).clamp(0.0, 1.0);
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let desc = RadialGradientBrushDesc::default_parity(stage).with_center(cx, cy);
             emit_radial_gradient_brush_with_shaper(node, &desc, state, |t, p, s| {
                 ctx.canvas.shape(t, p, s)
@@ -1346,7 +1869,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 _ => "4K",
             };
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let desc = CameraPreviewDesc::new(stage, badge);
             emit_camera_preview_with_shaper(node, &desc, state, |t, p, s| ctx.canvas.shape(t, p, s))
         }
@@ -1358,26 +1881,29 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 _ => "Action",
             };
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let desc = RivePlayerDesc::new(stage, machine).with_playing(is_playing);
             emit_rive_player_with_shaper(node, &desc, state, |t, p, s| ctx.canvas.shape(t, p, s))
         }
         WidgetCatalogId::MarqueeText => {
             let offset_px = ctx.knob(0).max(0.0);
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
-            let bar_r = Rect::new(o.x, o.y + 12.0, stage.size.x, 36.0);
-            let desc =
-                MarqueeTextDesc::new(bar_r, "Now Playing — Unbound UI GPU-Native Marquee Text")
-                    .with_offset_px(offset_px);
+            let state = ctx.canvas.control_state(node, disabled, false);
+            let bar_h = 40.0_f32.min(stage.size.y);
+            let bar_r = Rect::new(o.x, o.y + (stage.size.y - bar_h) * 0.5, stage.size.x, bar_h);
+            let desc = MarqueeTextDesc::new(
+                bar_r,
+                "Now Playing — Unbound UI GPU-Native Marquee Text · 120 FPS Vulkan Compositor",
+            )
+            .with_offset_px(offset_px);
             emit_marquee_text_with_shaper(node, &desc, state, |t, p, s| ctx.canvas.shape(t, p, s))
         }
         WidgetCatalogId::ImageEx => {
             let progress = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
             let cached = ctx.knob_on(1);
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
-            let desc = ImageExDesc::new(stage, "cover.png")
+            let state = ctx.canvas.control_state(node, disabled, false);
+            let desc = ImageExDesc::new(stage, "assets/hero_cover_4k.webp")
                 .with_progress(progress)
                 .with_cached(cached);
             emit_image_ex_with_shaper(node, &desc, state, |t, p, s| ctx.canvas.shape(t, p, s))
@@ -1386,26 +1912,28 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let tile_size = ctx.knob(0).clamp(12.0, 48.0);
             let offset_x = ctx.knob(1);
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
             let desc = TileControlDesc::new(stage, "Tiled Surface")
                 .with_tile_size(tile_size)
                 .with_offset(offset_x, 0.0);
             emit_tile_control_with_shaper(node, &desc, state, |t, p, s| ctx.canvas.shape(t, p, s))
         }
         WidgetCatalogId::Shield => {
-            let split_ratio = (ctx.knob(0) / 100.0).clamp(0.2, 0.8);
+            let split_ratio = (ctx.knob(0) / 100.0).clamp(0.3, 0.7);
             let status = match seg_idx(ctx, 1) % 3 {
                 0 => "passing",
                 1 => "warning",
                 _ => "failing",
             };
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, base_selected);
+            let state = ctx.canvas.control_state(node, disabled, false);
+            let sh_w = stage.size.x.min(220.0);
+            let sh_h = 30.0_f32.min(stage.size.y);
             let sh_r = Rect::new(
-                o.x + (stage.size.x - 160.0).max(0.0) * 0.5,
-                o.y + (stage.size.y - 28.0).max(0.0) * 0.5,
-                stage.size.x.min(160.0),
-                28.0,
+                o.x + (stage.size.x - sh_w) * 0.5,
+                o.y + (stage.size.y - sh_h) * 0.5,
+                sh_w,
+                sh_h,
             );
             let desc = ShieldDesc::new(sh_r, "build", status).with_split_ratio(split_ratio);
             emit_shield_with_shaper(node, &desc, state, |t, p, s| ctx.canvas.shape(t, p, s))

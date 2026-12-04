@@ -135,6 +135,16 @@ pub fn emit_shield_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         Token::CONTROL_DISABLED_THUMB
     } else if state.selected {
         Token::PRIMARY
+    } else if desc.status.eq_ignore_ascii_case("failing")
+        || desc.status.eq_ignore_ascii_case("failed")
+        || desc.status.eq_ignore_ascii_case("error")
+    {
+        Token::ERROR
+    } else if desc.status.eq_ignore_ascii_case("warning")
+        || desc.status.eq_ignore_ascii_case("warn")
+        || desc.status.eq_ignore_ascii_case("pending")
+    {
+        Token::WARNING
     } else {
         Token::SUCCESS
     };

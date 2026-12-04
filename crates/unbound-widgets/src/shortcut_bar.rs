@@ -1607,18 +1607,11 @@ fn append_primitives_with_payload_offset(
     dst_primitives: &mut Vec<GpuPrimitiveInstance>,
     dst_payloads: &mut Vec<unbound_gpu::data::GpuPayload>,
 ) {
-    let payload_offset = dst_payloads.len() as u32;
+    let payload_offset = u32::try_from(dst_payloads.len()).unwrap_or(u32::MAX);
     dst_payloads.extend(src_payloads);
     for mut prim in src_primitives {
-        if matches!(
-            prim.prim_type(),
-            PrimType::Glyph
-                | PrimType::GlyphColor
-                | PrimType::Curve
-                | PrimType::Triangle
-                | PrimType::Arc
-        ) {
-            prim.fill_token_or_uv = prim.fill_token_or_uv.saturating_add(payload_offset);
+        if payload_offset != 0 && WidgetOutput::primitive_uses_payload(&prim) {
+            prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_offset);
         }
         dst_primitives.push(prim);
     }

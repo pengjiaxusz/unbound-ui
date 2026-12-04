@@ -904,8 +904,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                     ControlState::default(),
                     Some(text_ctx),
                 );
-                overlay.primitives.extend(hint_out.primitives);
-                overlay.payloads.extend(hint_out.payloads);
+                overlay.append_child_primitives(hint_out);
             }
 
             overlay.hits.push(
@@ -987,16 +986,16 @@ impl UiWidget for TabActionsFlyoutWidget {
             geom.popup_rect,
             &sb_visual,
         );
-        overlay.primitives.extend(sb_out.primitives);
-        overlay.payloads.extend(sb_out.payloads);
-        if let Some(hit) = sb_out.hit {
+        let mut sb_out = sb_out;
+        if let Some(hit) = sb_out.hit.take() {
             overlay.hits.push(hit);
         }
-        overlay.hits.extend(sb_out.sub_hits);
-        if let Some(a11y) = sb_out.a11y {
+        overlay.hits.extend(core::mem::take(&mut sb_out.sub_hits));
+        if let Some(a11y) = sb_out.a11y.take() {
             overlay.a11y.push((search_node, a11y));
         }
-        overlay.a11y.extend(sb_out.sub_a11y);
+        overlay.a11y.extend(core::mem::take(&mut sb_out.sub_a11y));
+        overlay.append_child_primitives(sb_out);
         overlay.focus_order.push(search_node);
 
         // 5. 结果区可滚动列表：显式声明 ScrollPersistence::Ephemeral（ADR-0062）。

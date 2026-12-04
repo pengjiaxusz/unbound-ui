@@ -1222,6 +1222,7 @@ impl GalleryState {
         self.search.blur();
         self.demo.text.blur();
         self.fps_input.blur();
+        self.sandbox.blur_text_widget();
     }
 
     /// 返回当前激活页面应使用的顶层布局模板（ADR 0036）。
@@ -1701,15 +1702,29 @@ pub struct ComponentSandboxState {
     pub toggles: HashMap<u8, bool>,
     pub selected_indices: HashMap<u8, usize>,
     pub text_buffers: HashMap<u8, String>,
+    /// 各可编辑控件的真实 `TextEditState`（支持键盘输入、退格、光标移动、选区与 IME）。
+    pub text_edits: HashMap<u8, unbound_widgets::text_input::TextEditState>,
+    /// 当前在组件详情页持有真实键盘/IME 焦点的可编辑控件。
+    pub active_text_widget: Option<WidgetCatalogId>,
+    /// `TagInput` 详情页的真实标签输入状态（支持芯片关闭、输入与回车/逗号提交）。
+    pub tag_input: unbound_widgets::tag_input::TagInputState,
+    /// 最近一帧 `TagInput` 控件实际渲染矩形（供芯片关闭按钮精确命中）。
+    pub tag_input_stage_rect: Cell<Option<Rect>>,
+    /// `HotkeyInput` 详情页实时捕获的快捷键文本。
+    pub hotkey_text: String,
     pub slider_values: HashMap<u8, f32>,
     /// `CalendarView` 详情页的真实交互状态。
     pub calendar_view: CalendarState,
     /// `DateRangePicker` 详情页的真实 Range 交互状态。
     pub date_range_picker: CalendarState,
+    /// `CalendarDatePicker` 详情页的真实交互状态（含展开浮层与持久化日历视图）。
+    pub calendar_date_picker: unbound_widgets::calendar_date_picker::CalendarDatePickerState,
     /// 最近一帧 `CalendarView` 舞台实际渲染矩形（供指针命中与悬停路由）。
     pub calendar_stage_rect: Cell<Option<Rect>>,
     /// 最近一帧 `DateRangePicker` 舞台实际渲染矩形。
     pub date_range_stage_rect: Cell<Option<Rect>>,
+    /// 最近一帧 `CalendarDatePicker` 触发器实际渲染矩形（供展开浮层与日历点击路由）。
+    pub calendar_date_picker_stage_rect: Cell<Option<Rect>>,
     /// 最近一帧各组件演示舞台的实际渲染矩形（供精确指针命中与连续值映射）。
     pub stage_rects: RefCell<HashMap<u8, Rect>>,
     /// `TabView` 演示的当前标签标题列表（支持点击选中、关闭单个标签与新增恢复）。
@@ -1718,8 +1733,18 @@ pub struct ComponentSandboxState {
     pub tab_view_next_id: usize,
     /// `NavigationView` 演示窗格的展开/折叠状态。
     pub nav_demo_pane_open: bool,
-    /// `AddressBar` 演示当前激活的路径段深度（`1..=3`）。
+    /// `AddressBar` 演示当前激活的路径段深度（兼容字段）。
     pub address_bar_depth: usize,
+    /// `AddressBar` 当前完整路径段列表。
+    pub address_bar_segments: Vec<String>,
+    /// `AddressBar` 导航历史栈（支持后退/前进）。
+    pub address_bar_history: Vec<Vec<String>>,
+    /// `AddressBar` 当前历史栈游标。
+    pub address_bar_history_pos: usize,
+    /// `AddressBar` 是否处于路径文本编辑态。
+    pub address_bar_editing: bool,
+    /// `AddressBar` 刷新计数。
+    pub address_bar_refresh_count: u32,
     /// `RatingControl` 演示的当前评分（`0.5..=5.0`，支持半星精度）。
     pub rating_value: f32,
     /// `PipsPager` 演示的当前页码（`1..=12`）。
@@ -1743,21 +1768,49 @@ impl Default for ComponentSandboxState {
             date_range_picker.blackout_dates.push(blk);
         }
 
+        let calendar_date_picker =
+            unbound_widgets::calendar_date_picker::CalendarDatePickerState::with_date(today);
+
+        let mut tag_input = unbound_widgets::tag_input::TagInputState::new();
+        let tag_desc = unbound_widgets::tag_input::TagInputDesc::new(Rect::ZERO);
+        for t in ["rust", "vulkan", "wgpu", "fluent"] {
+            let _ = tag_input.insert_tag(t, &tag_desc);
+        }
+
+        let initial_segments = vec![
+            "Workspace".to_owned(),
+            "Assets".to_owned(),
+            "Shaders".to_owned(),
+            "PBR".to_owned(),
+        ];
+
         Self {
             click_counts: HashMap::new(),
             toggles: HashMap::new(),
             selected_indices: HashMap::new(),
             text_buffers: HashMap::new(),
+            text_edits: HashMap::new(),
+            active_text_widget: None,
+            tag_input,
+            tag_input_stage_rect: Cell::new(None),
+            hotkey_text: "Ctrl+Shift+P".to_owned(),
             slider_values: HashMap::new(),
             calendar_view,
             date_range_picker,
+            calendar_date_picker,
             calendar_stage_rect: Cell::new(None),
             date_range_stage_rect: Cell::new(None),
+            calendar_date_picker_stage_rect: Cell::new(None),
             stage_rects: RefCell::new(HashMap::new()),
             tab_view_tabs: vec!["One".to_owned(), "Two".to_owned(), "Three".to_owned()],
             tab_view_next_id: 4,
             nav_demo_pane_open: true,
-            address_bar_depth: 3,
+            address_bar_depth: initial_segments.len(),
+            address_bar_history: vec![initial_segments.clone()],
+            address_bar_segments: initial_segments,
+            address_bar_history_pos: 0,
+            address_bar_editing: false,
+            address_bar_refresh_count: 0,
             rating_value: 4.5,
             pips_page: 1,
         }
@@ -1780,10 +1833,128 @@ impl ComponentSandboxState {
         self.selected_indices.get(&(id as u8)).copied().unwrap_or(0)
     }
 
+    /// 返回各可编辑控件的默认演示文本，确保首次点击聚焦时保留真实初始内容而非清空或拼接假文本。
+    #[must_use]
+    pub const fn default_text_for(id: WidgetCatalogId) -> &'static str {
+        match id {
+            WidgetCatalogId::TextBox => "Unbound UI",
+            WidgetCatalogId::TextBoxMultiline => {
+                "Line 1: Release notes
+Line 2: Fluent 2 metrics
+Line 3: Ready for input"
+            }
+            WidgetCatalogId::PasswordBox => "hunter2",
+            WidgetCatalogId::AutoSuggestBox => "Button",
+            WidgetCatalogId::ComboBoxEditable => "Segoe UI Variable",
+            WidgetCatalogId::PinInput => "4829",
+            WidgetCatalogId::NumberBox => "42.0",
+            WidgetCatalogId::ExpressionNumberBox => "1280 / 2 + 64",
+            WidgetCatalogId::RichEditBox => {
+                "Fluent Design System
+Type here to edit formatted notes."
+            }
+            WidgetCatalogId::RichSuggestBox => "Notify @alex about #release-v2",
+            WidgetCatalogId::CodeEditor => {
+                "fn greet(name: &str) -> String {\n    format!(\"Hello, {name}!\")\n}"
+            }
+            WidgetCatalogId::TerminalView => "cargo nextest run -p unbound-widgets",
+            WidgetCatalogId::AddressBar => "Workspace/Assets/Shaders/PBR",
+            _ => "",
+        }
+    }
+
+    /// 判断控件是否支持回车插入换行符。
+    #[must_use]
+    pub const fn is_multiline_widget(id: WidgetCatalogId) -> bool {
+        matches!(
+            id,
+            WidgetCatalogId::TextBoxMultiline
+                | WidgetCatalogId::CodeEditor
+                | WidgetCatalogId::RichEditBox
+                | WidgetCatalogId::TerminalView
+        )
+    }
+
+    /// 判断指定可编辑控件当前是否持有键盘焦点。
+    #[must_use]
+    pub fn is_text_focused(&self, id: WidgetCatalogId) -> bool {
+        self.active_text_widget == Some(id)
+    }
+
+    /// 聚焦指定可编辑控件并按需初始化其真实编辑状态。
+    pub fn focus_text_widget(&mut self, id: WidgetCatalogId, default: &str) {
+        self.active_text_widget = Some(id);
+        if id != WidgetCatalogId::TagInput && id != WidgetCatalogId::HotkeyInput {
+            let _ = self.text_edit_mut(id, default);
+        }
+    }
+
+    /// 清除当前组件沙盒内可编辑控件的键盘焦点。
+    pub fn blur_text_widget(&mut self) {
+        if let Some(prev) = self.active_text_widget.take() {
+            if prev == WidgetCatalogId::AddressBar {
+                self.address_bar_editing = false;
+            }
+        }
+    }
+
+    /// 读取指定控件的只读 `TextEditState`（未初始化时返回 `None`）。
+    #[must_use]
+    pub fn text_edit(&self, id: WidgetCatalogId) -> Option<&unbound_widgets::text_input::TextEditState> {
+        self.text_edits.get(&(id as u8))
+    }
+
+    /// 获取或以默认内容初始化指定控件的 `TextEditState`。
+    pub fn text_edit_mut(
+        &mut self,
+        id: WidgetCatalogId,
+        default: &str,
+    ) -> &mut unbound_widgets::text_input::TextEditState {
+        let key = id as u8;
+        self.text_edits.entry(key).or_insert_with(|| {
+            let init = self
+                .text_buffers
+                .get(&key)
+                .map(String::as_str)
+                .unwrap_or(default);
+            let mut st = unbound_widgets::text_input::TextEditState::with_text(init);
+            let end = st.text().len();
+            st.set_cursor(end, false);
+            st
+        })
+    }
+
+    /// 导航 `AddressBar` 到指定路径段并压入历史栈。
+    pub fn navigate_address_bar(&mut self, segments: Vec<String>) {
+        if segments.is_empty() {
+            return;
+        }
+        if self.address_bar_segments == segments {
+            self.address_bar_depth = segments.len();
+            return;
+        }
+        self.address_bar_history
+            .truncate(self.address_bar_history_pos + 1);
+        self.address_bar_history.push(segments.clone());
+        self.address_bar_history_pos = self.address_bar_history.len() - 1;
+        self.address_bar_depth = segments.len();
+        self.address_bar_segments = segments;
+        let joined = self.address_bar_segments.join("/");
+        self.text_edits.insert(
+            WidgetCatalogId::AddressBar as u8,
+            unbound_widgets::text_input::TextEditState::with_text(&joined),
+        );
+    }
+
+    /// 读取指定控件当前文本（优先返回真实 `TextEditState` 缓冲，其次兼容 `text_buffers`，最后回退 `default`）。
     #[must_use]
     pub fn get_text<'a>(&'a self, id: WidgetCatalogId, default: &'a str) -> &'a str {
+        let key = id as u8;
+        if let Some(edit) = self.text_edits.get(&key) {
+            return edit.text();
+        }
         self.text_buffers
-            .get(&(id as u8))
+            .get(&key)
             .map(String::as_str)
             .unwrap_or(default)
     }
@@ -1834,12 +2005,38 @@ pub fn reduce_showcase_component(
     let stage = stage_rect.or_else(|| sandbox.stage_rect(id));
     let sub_idx = (part >= 1000).then(|| (part - 1000) as usize);
     match id {
+        // 仅真正具有点击触发语义的按钮类控件累加点击计数，禁止非按钮/展示类控件点击暗改内容。
         WidgetCatalogId::Button
         | WidgetCatalogId::SplitButton
         | WidgetCatalogId::HyperlinkButton
         | WidgetCatalogId::RepeatButton
         | WidgetCatalogId::DropDownButton
-        | WidgetCatalogId::Descriptions
+        | WidgetCatalogId::AppBarButton => {
+            let count = sandbox.click_counts.entry(key).or_insert(0);
+            *count = count.wrapping_add(1);
+            true
+        }
+        // 具有勾选/翻转/开关语义的控件。
+        WidgetCatalogId::CheckBoxWithDescription | WidgetCatalogId::FlipSide => {
+            let on = sandbox.toggles.entry(key).or_insert(false);
+            *on = !*on;
+            true
+        }
+        // 分段选择器按点击 X 坐标精确命中对应分段，而非盲目自增。
+        WidgetCatalogId::Segmented => {
+            if let Some(idx) = sub_idx {
+                sandbox.selected_indices.insert(key, idx % 3);
+                true
+            } else if let (Some(pos), Some(rect)) = (click_pos, stage) {
+                let rel = ((pos.x - rect.origin.x) / rect.size.x.max(1.0)).clamp(0.0, 0.999);
+                sandbox.selected_indices.insert(key, (rel * 3.0).floor() as usize);
+                true
+            } else {
+                false
+            }
+        }
+        // 纯展示、容器、排版与只读类控件：点击舞台不暗改假内容，全部由右侧可调参数或自身子控件驱动。
+        WidgetCatalogId::Descriptions
         | WidgetCatalogId::InfoBar
         | WidgetCatalogId::AlertDialog
         | WidgetCatalogId::InfoBadge
@@ -1879,7 +2076,6 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::ShortcutBar
         | WidgetCatalogId::ShortcutManager
         | WidgetCatalogId::CommandBarFlyout
-        | WidgetCatalogId::AppBarButton
         | WidgetCatalogId::AppBarSeparator
         | WidgetCatalogId::AppBarElementContainer
         | WidgetCatalogId::TextBlock
@@ -1924,11 +2120,9 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::ColorPickerButton
         | WidgetCatalogId::WrapLayout
         | WidgetCatalogId::StaggeredLayout
-        | WidgetCatalogId::Segmented
         | WidgetCatalogId::LayoutTransformControl
         | WidgetCatalogId::MetadataControl
         | WidgetCatalogId::TabbedCommandBar
-        | WidgetCatalogId::RichSuggestBox
         | WidgetCatalogId::DataTablePanel
         | WidgetCatalogId::CanvasLayout
         | WidgetCatalogId::StackedNotificationsBehavior
@@ -1953,26 +2147,20 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::Growl
         | WidgetCatalogId::Shield
         | WidgetCatalogId::StepBarWizard
-        | WidgetCatalogId::CheckBoxWithDescription
-        | WidgetCatalogId::FlipSide
         | WidgetCatalogId::AnalogClock
         | WidgetCatalogId::Magnifier
         | WidgetCatalogId::ExcelColumnFilterTable
         | WidgetCatalogId::SplashScreen
-        | WidgetCatalogId::ExpressionNumberBox
         | WidgetCatalogId::LiveChartsSuite
         | WidgetCatalogId::ShortcutKeyVisual
         | WidgetCatalogId::ShortcutHint
-        | WidgetCatalogId::ColorSwatch => {
-            let count = sandbox.click_counts.entry(key).or_insert(0);
-            *count = count.wrapping_add(1);
-            true
-        }
+        | WidgetCatalogId::ColorSwatch
+        | WidgetCatalogId::Skeleton
+        | WidgetCatalogId::CodeBlock => false,
         WidgetCatalogId::CheckBox
         | WidgetCatalogId::ToggleSwitch
         | WidgetCatalogId::ToggleButton
         | WidgetCatalogId::ToggleSplitButton
-        | WidgetCatalogId::CalendarDatePicker
         | WidgetCatalogId::Callout
         | WidgetCatalogId::Expander
         | WidgetCatalogId::SettingsCard
@@ -2240,44 +2428,83 @@ pub fn reduce_showcase_component(
             false
         }
         WidgetCatalogId::AddressBar => {
-            let all_segments = ["Workspace", "Assets", "Shaders"];
-            let depth = sandbox.address_bar_depth.clamp(1, all_segments.len());
-            let editing = sandbox.toggles.get(&key).copied().unwrap_or(false);
-            if !editing {
-                if let (Some(pos), Some(rect)) = (click_pos, stage) {
-                    let ab_r = Rect::new(
-                        rect.origin.x,
-                        rect.origin.y,
-                        rect.size.x.min(560.0),
-                        unbound_widgets::address_bar::ADDRESS_BAR_HEIGHT,
-                    );
-                    let segments: Vec<String> = all_segments[..depth]
-                        .iter()
-                        .map(|s| (*s).to_owned())
-                        .collect();
-                    let desc = unbound_widgets::address_bar::AddressBarDesc::new(ab_r, segments);
-                    let layout = unbound_widgets::address_bar::compute_layout(&desc);
+            if let (Some(pos), Some(rect)) = (click_pos, stage) {
+                let ab_r = Rect::new(
+                    rect.origin.x,
+                    rect.origin.y,
+                    rect.size.x.min(620.0),
+                    unbound_widgets::address_bar::ADDRESS_BAR_HEIGHT,
+                );
+                let desc = unbound_widgets::address_bar::AddressBarDesc::new(
+                    ab_r,
+                    sandbox.address_bar_segments.clone(),
+                );
+                let layout = unbound_widgets::address_bar::compute_layout(&desc);
+                if layout.back_rect.is_some_and(|r| r.contains_point(pos)) {
+                    if sandbox.address_bar_history_pos > 0 {
+                        sandbox.address_bar_history_pos -= 1;
+                        let target = sandbox.address_bar_history[sandbox.address_bar_history_pos].clone();
+                        sandbox.address_bar_depth = target.len();
+                        sandbox.address_bar_segments = target;
+                        sandbox.address_bar_editing = false;
+                        sandbox.blur_text_widget();
+                        return true;
+                    }
+                    return false;
+                }
+                if layout.forward_rect.is_some_and(|r| r.contains_point(pos)) {
+                    if sandbox.address_bar_history_pos + 1 < sandbox.address_bar_history.len() {
+                        sandbox.address_bar_history_pos += 1;
+                        let target = sandbox.address_bar_history[sandbox.address_bar_history_pos].clone();
+                        sandbox.address_bar_depth = target.len();
+                        sandbox.address_bar_segments = target;
+                        sandbox.address_bar_editing = false;
+                        sandbox.blur_text_widget();
+                        return true;
+                    }
+                    return false;
+                }
+                if layout.up_rect.is_some_and(|r| r.contains_point(pos)) {
+                    if sandbox.address_bar_segments.len() > 1 {
+                        let mut parent = sandbox.address_bar_segments.clone();
+                        parent.pop();
+                        sandbox.navigate_address_bar(parent);
+                        sandbox.address_bar_editing = false;
+                        sandbox.blur_text_widget();
+                        return true;
+                    }
+                    return false;
+                }
+                if layout.refresh_rect.is_some_and(|r| r.contains_point(pos)) {
+                    sandbox.address_bar_refresh_count =
+                        sandbox.address_bar_refresh_count.wrapping_add(1);
+                    return true;
+                }
+                if !sandbox.address_bar_editing {
                     for seg_layout in &layout.segments {
                         if seg_layout.label_rect.contains_point(pos) {
-                            let idx = seg_layout.index;
-                            let new_depth = if idx + 1 == depth && depth < all_segments.len() {
-                                all_segments.len()
-                            } else {
-                                idx + 1
-                            };
-                            sandbox.address_bar_depth = new_depth;
-                            sandbox.selected_indices.insert(key, idx);
+                            let next = sandbox.address_bar_segments[..=seg_layout.index].to_vec();
+                            sandbox.navigate_address_bar(next);
+                            sandbox.selected_indices.insert(key, seg_layout.index);
                             return true;
                         }
                     }
+                    if layout.address_rect.contains_point(pos) {
+                        sandbox.address_bar_editing = true;
+                        let joined = sandbox.address_bar_segments.join("/");
+                        let edit = sandbox.text_edit_mut(WidgetCatalogId::AddressBar, &joined);
+                        edit.set_text(&joined);
+                        edit.select_all();
+                        sandbox.focus_text_widget(WidgetCatalogId::AddressBar, &joined);
+                        return true;
+                    }
+                } else if layout.address_rect.contains_point(pos) {
+                    let joined = sandbox.address_bar_segments.join("/");
+                    sandbox.focus_text_widget(WidgetCatalogId::AddressBar, &joined);
+                    return true;
                 }
             }
-            let on = sandbox.toggles.entry(key).or_insert(false);
-            *on = !*on;
-            if !*on {
-                sandbox.address_bar_depth = all_segments.len();
-            }
-            true
+            false
         }
         WidgetCatalogId::BreadcrumbBar => {
             let target = if (10..13).contains(&part) {
@@ -2483,6 +2710,7 @@ pub fn reduce_showcase_component(
                 false
             }
         }
+        // 仅在显式命中子项热区（sub_idx）时更新选中项，禁止任意点击盲目 `(sel + 1) % 5` 循环切换。
         WidgetCatalogId::TreeTable
         | WidgetCatalogId::VirtualMasonry
         | WidgetCatalogId::MenuFlyout
@@ -2510,11 +2738,10 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::RadioButtons => {
             if let Some(idx) = sub_idx {
                 sandbox.selected_indices.insert(key, idx);
+                true
             } else {
-                let sel = sandbox.selected_indices.entry(key).or_insert(0);
-                *sel = (*sel + 1) % 5;
+                false
             }
-            true
         }
         WidgetCatalogId::CalendarView => {
             if let (Some(pos), Some(rect)) = (click_pos, sandbox.calendar_stage_rect.get()) {
@@ -2528,6 +2755,22 @@ pub fn reduce_showcase_component(
             if let (Some(pos), Some(rect)) = (click_pos, sandbox.date_range_stage_rect.get()) {
                 let desc = DatePickerDesc::new(rect);
                 sandbox.date_range_picker.handle_click(&desc, pos)
+            } else {
+                false
+            }
+        }
+        WidgetCatalogId::CalendarDatePicker => {
+            if let (Some(pos), Some(rect)) =
+                (click_pos, sandbox.calendar_date_picker_stage_rect.get())
+            {
+                use unbound_widgets::UiWidget;
+                let desc =
+                    unbound_widgets::calendar_date_picker::CalendarDatePickerDesc::new(rect);
+                let event = unbound_widgets::WidgetInputEvent::PointerDown {
+                    pos,
+                    click_count: 1,
+                };
+                desc.reduce(&mut sandbox.calendar_date_picker, rect, &event)
             } else {
                 false
             }
@@ -2547,42 +2790,63 @@ pub fn reduce_showcase_component(
                 sandbox.slider_values.insert(key, val);
                 true
             } else {
-                let val = sandbox.slider_values.entry(key).or_insert(50.0);
-                *val = (*val + 10.0) % 100.0;
+                false
+            }
+        }
+        // 仅真正的连续拖拽/取色/裁剪控件按指针 X 位置更新数值；展示型进度条/仪表盘不再点击跳变。
+        WidgetCatalogId::RangeSelector
+        | WidgetCatalogId::ScrollView
+        | WidgetCatalogId::ColorPicker
+        | WidgetCatalogId::GradientEditor
+        | WidgetCatalogId::CurveEditor
+        | WidgetCatalogId::ImageCropper => {
+            if let (Some(pos), Some(rect)) = (click_pos, stage) {
+                let t = ((pos.x - rect.origin.x) / rect.size.x.max(1.0)).clamp(0.0, 1.0);
+                sandbox.slider_values.insert(key, (t * 100.0).round());
                 true
+            } else {
+                false
             }
         }
         WidgetCatalogId::MultiSplit
         | WidgetCatalogId::ProgressBar
-        | WidgetCatalogId::NumberBox
         | WidgetCatalogId::ProgressRing
         | WidgetCatalogId::AspectRatioBox
         | WidgetCatalogId::SplitPane
         | WidgetCatalogId::Ruler
         | WidgetCatalogId::Minimap
-        | WidgetCatalogId::ScrollView
-        | WidgetCatalogId::ColorPicker
-        | WidgetCatalogId::GradientEditor
-        | WidgetCatalogId::CurveEditor
         | WidgetCatalogId::NodeGraph
         | WidgetCatalogId::Gizmo
         | WidgetCatalogId::PerformanceMonitor
         | WidgetCatalogId::TaskHud
         | WidgetCatalogId::RefreshContainer
         | WidgetCatalogId::AnnotatedScrollBar
-        | WidgetCatalogId::RangeSelector
         | WidgetCatalogId::RadialGauge
-        | WidgetCatalogId::ImageCropper
-        | WidgetCatalogId::Viewport3D => {
-            if let (Some(pos), Some(rect)) = (click_pos, stage) {
-                let t = ((pos.x - rect.origin.x) / rect.size.x.max(1.0)).clamp(0.0, 1.0);
-                sandbox.slider_values.insert(key, (t * 100.0).round());
-            } else {
-                let val = sandbox.slider_values.entry(key).or_insert(50.0);
-                *val = (*val + 10.0) % 100.0;
+        | WidgetCatalogId::Viewport3D => false,
+        // `TagInput`：点击芯片关闭按钮删除该标签，点击芯片选中，点击空白区聚焦真实输入框。
+        WidgetCatalogId::TagInput => {
+            if let (Some(pos), Some(rect)) = (click_pos, sandbox.tag_input_stage_rect.get().or(stage)) {
+                let desc = unbound_widgets::tag_input::TagInputDesc::new(rect);
+                let layout = unbound_widgets::tag_input::layout_tags(&desc, &sandbox.tag_input, |s| {
+                    s.chars().count() as f32 * 7.2
+                });
+                for (i, close_r) in layout.close.iter().enumerate() {
+                    if close_r.contains_point(pos) {
+                        sandbox.tag_input.delete_tag(i);
+                        return true;
+                    }
+                }
+                for chip_r in &layout.chips {
+                    if chip_r.contains_point(pos) {
+                        sandbox.focus_text_widget(WidgetCatalogId::TagInput, "");
+                        return true;
+                    }
+                }
             }
+            sandbox.focus_text_widget(WidgetCatalogId::TagInput, "");
             true
         }
+        // 所有可编辑文本/数值/快捷键输入控件：点击仅获取真实键盘与 IME 焦点，绝不篡改文本内容。
         WidgetCatalogId::TextBox
         | WidgetCatalogId::TerminalView
         | WidgetCatalogId::TextBoxMultiline
@@ -2590,18 +2854,14 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::AutoSuggestBox
         | WidgetCatalogId::ComboBoxEditable
         | WidgetCatalogId::PinInput
-        | WidgetCatalogId::TagInput
         | WidgetCatalogId::HotkeyInput
-        | WidgetCatalogId::CodeBlock
         | WidgetCatalogId::CodeEditor
         | WidgetCatalogId::RichEditBox
-        | WidgetCatalogId::Skeleton => {
-            let text = sandbox.text_buffers.entry(key).or_default();
-            if text.len() >= 12 {
-                text.clear();
-            } else {
-                text.push_str("Unbound ");
-            }
+        | WidgetCatalogId::RichSuggestBox
+        | WidgetCatalogId::NumberBox
+        | WidgetCatalogId::ExpressionNumberBox => {
+            let default = ComponentSandboxState::default_text_for(id);
+            sandbox.focus_text_widget(id, default);
             true
         }
     }

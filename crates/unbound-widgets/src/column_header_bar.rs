@@ -973,8 +973,7 @@ pub fn emit_column_header_bar(
 ) -> WidgetOutput {
     let mut out = emit_column_header_bar_chrome(node, desc, state, control);
     let text_out = emit_column_header_bar_text_layer(glyphs, control.disabled, desc.z);
-    out.primitives.extend(text_out.primitives);
-    out.payloads.extend(text_out.payloads);
+    out.append_child_primitives(text_out);
     out
 }
 

@@ -1888,6 +1888,16 @@ fn emit_dropdown_overlay(
         .saturating_add(visible_slots)
         .min(resolved.len());
 
+    // 为下拉列表视口创建独立裁剪节点，防止滚动或底部扩展 Footer 时列表行溢出覆盖底部栏。
+    let list_clip_idx = u32::try_from(overlay.clips.len()).unwrap_or(unbound_gpu::CLIP_NONE - 1);
+    overlay.clips.push(unbound_gpu::GpuClipNode::from_aabb([
+        list_viewport.origin.x,
+        list_viewport.origin.y,
+        list_viewport.max().x,
+        list_viewport.max().y,
+    ]));
+    let list_prim_start = overlay.primitives.len();
+
     for (rel_idx, entry) in resolved[first_visible..last_visible].iter().enumerate() {
         let idx = first_visible + rel_idx;
         let y = list_viewport.origin.y + idx as f32 * row_h - scroll_y;
@@ -2025,8 +2035,7 @@ fn emit_dropdown_overlay(
                     ..ControlState::default()
                 },
             );
-            overlay.primitives.extend(rich_out.primitives);
-            overlay.payloads.extend(rich_out.payloads);
+            overlay.append_child_primitives(rich_out);
         }
 
         let row_key = search_box_row_node(node, idx);
@@ -2076,6 +2085,12 @@ fn emit_dropdown_overlay(
                 A11yNode::new(Role::Button, "Delete history item", del_rect).clickable(),
                 true,
             );
+        }
+    }
+
+    for prim in &mut overlay.primitives[list_prim_start..] {
+        if prim.clip_idx == unbound_gpu::CLIP_NONE {
+            prim.clip_idx = list_clip_idx;
         }
     }
 

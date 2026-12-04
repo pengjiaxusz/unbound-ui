@@ -247,6 +247,16 @@ fn absolute(x: f32, y: f32, width: f32, height: f32) -> RawNodeDesc {
 
 /// 单个旋钮行的度量信息：行高、控件高度，以及该行是否自带标题。
 ///
+/// 计算右侧可调参数面板完整展示所有旋钮行所需的最小高度，避免底部参数被源码栏裁剪。
+fn required_knobs_height(knobs: &[KnobSpec]) -> f32 {
+    if knobs.is_empty() {
+        return 0.0;
+    }
+    let rows_h: f32 = knobs.iter().map(|spec| knob_row_metrics(spec).0).sum();
+    let gaps = knobs.len().saturating_sub(1) as f32 * KNOB_GAP;
+    KNOB_ROW_TOP + rows_h + gaps + 16.0
+}
+
 fn knob_row_metrics(spec: &KnobSpec) -> (f32, f32, bool) {
     match spec {
         KnobSpec::Toggle { .. } | KnobSpec::CheckBox { .. } => (44.0, 30.0, false),
@@ -704,9 +714,12 @@ impl ShellTree {
             head_desc.height = Dim::px(CARD_HEAD);
             insert(&mut self.world, card, head_desc);
 
+            let effective_stage_h = example
+                .stage_height
+                .max(required_knobs_height(example.knobs));
             let mut body_desc = row();
             body_desc.width = Dim::percent(100.0);
-            body_desc.height = Dim::px(example.stage_height);
+            body_desc.height = Dim::px(effective_stage_h);
             body_desc.gap_column = BODY_GAP;
             body_desc.gap_row = STAGE_GAP;
             body_desc = body_desc.align(Align::FlexStart);
@@ -714,7 +727,7 @@ impl ShellTree {
             let body = insert(&mut self.world, card, body_desc);
 
             let mut stage_desc = column();
-            stage_desc.height = Dim::px(example.stage_height);
+            stage_desc.height = Dim::px(effective_stage_h);
             stage_desc.flex_grow = 1.0;
             stage_desc.flex_basis = Dim::px(STAGE_BASIS);
             stage_desc.min_width = Dim::px(STAGE_MIN);
@@ -728,7 +741,7 @@ impl ShellTree {
                 panel_desc.width = Dim::percent(KNOB_SHARE);
                 panel_desc.min_width = Dim::px(KNOB_MIN);
                 panel_desc.max_width = Dim::px(KNOB_MAX);
-                panel_desc.height = Dim::px(example.stage_height);
+                panel_desc.height = Dim::px(effective_stage_h);
                 let panel = insert(&mut self.world, body, panel_desc);
                 knobs = Some(panel);
 
@@ -739,7 +752,7 @@ impl ShellTree {
 
                 let mut list_desc = row();
                 list_desc.width = Dim::percent(100.0);
-                list_desc.height = Dim::px((example.stage_height - KNOB_ROW_TOP).max(0.0));
+                list_desc.height = Dim::px((effective_stage_h - KNOB_ROW_TOP).max(0.0));
                 list_desc.gap_column = KNOB_GAP;
                 list_desc.gap_row = KNOB_GAP;
                 list_desc = list_desc.align(Align::FlexStart);
@@ -880,10 +893,15 @@ impl ShellTree {
                 0.0
             };
             let folded = folded && nodes.knobs.is_some();
+            let knobs_min_h = if folded {
+                0.0
+            } else {
+                required_knobs_height(example.knobs)
+            };
             let stage_height = if matches!(example.demo, DemoKind::ParityReport) {
                 avail_body_h.max(PARITY_STAGE_MIN)
             } else {
-                example.stage_height
+                example.stage_height.max(knobs_min_h)
             };
             {
                 let desc = &mut self.world.node_mut(nodes.stage).desc;
@@ -915,7 +933,7 @@ impl ShellTree {
                 let knob_height = if folded {
                     KNOB_FOLDED
                 } else {
-                    example.stage_height
+                    stage_height
                 };
                 let desc = &mut self.world.node_mut(panel).desc;
                 desc.width = if folded {

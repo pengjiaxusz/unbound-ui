@@ -754,15 +754,15 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 },
                 &label_glyphs,
             );
-            overlay.primitives.extend(edit_out.primitives);
-            overlay.payloads.extend(edit_out.payloads);
-            if let Some(hit) = edit_out.hit {
+            let mut edit_out = edit_out;
+            if let Some(hit) = edit_out.hit.take() {
                 overlay.hits.push(hit);
             }
-            overlay.hits.extend(edit_out.sub_hits);
-            if let Some(a11y) = edit_out.a11y {
+            overlay.hits.extend(core::mem::take(&mut edit_out.sub_hits));
+            if let Some(a11y) = edit_out.a11y.take() {
                 overlay.a11y.push((input_node, a11y));
             }
+            overlay.append_child_primitives(edit_out);
             overlay.focus_order.push(input_node);
 
             // 图标选择行。
@@ -824,14 +824,14 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 let swatch_node = workspace_spaces_flyout_color_node(self.base_key, idx);
                 let swatch_out =
                     emit_color_swatch(swatch_node, &swatch_desc, ControlState::default());
-                overlay.primitives.extend(swatch_out.primitives);
-                overlay.payloads.extend(swatch_out.payloads);
-                if let Some(hit) = swatch_out.hit {
+                let mut swatch_out = swatch_out;
+                if let Some(hit) = swatch_out.hit.take() {
                     overlay.hits.push(hit);
                 }
-                if let Some(a11y) = swatch_out.a11y {
+                if let Some(a11y) = swatch_out.a11y.take() {
                     overlay.a11y.push((swatch_node, a11y));
                 }
+                overlay.append_child_primitives(swatch_out);
             }
 
             // 确认 / 取消按钮。

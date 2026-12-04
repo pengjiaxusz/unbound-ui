@@ -38,6 +38,8 @@ pub const TAG_GAP: f32 = 6.0;
 pub const TAG_PADDING: f32 = 8.0;
 /// 为芯片关闭按钮预留的宽度。
 pub const TAG_CLOSE: f32 = 14.0;
+/// 芯片关闭按钮距离芯片右边缘的留白，确保右侧视觉边距与左侧文本内边距对称。
+pub const TAG_CLOSE_RIGHT_INSET: f32 = 5.0;
 /// 边框与芯片之间的内边距。
 pub const TAG_INSET: f32 = 8.0;
 /// 输入框的圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
@@ -444,7 +446,8 @@ pub fn layout_tags(
     let row_end = content.max().x;
 
     for tag in &state.tags {
-        let width = (measure(tag) + TAG_PADDING * 2.0 + TAG_CLOSE).max(TAG_HEIGHT);
+        let width =
+            (measure(tag) + TAG_PADDING * 2.0 + TAG_CLOSE + TAG_CLOSE_RIGHT_INSET).max(TAG_HEIGHT);
         if x > content.origin.x && x + width > row_end {
             x = content.origin.x;
             y += TAG_HEIGHT + TAG_GAP;
@@ -453,7 +456,7 @@ pub fn layout_tags(
         let chip = Rect::new(x, y, width, TAG_HEIGHT);
         chips.push(chip);
         close.push(Rect::new(
-            chip.max().x - TAG_CLOSE,
+            chip.max().x - TAG_CLOSE - TAG_CLOSE_RIGHT_INSET,
             chip.origin.y,
             TAG_CLOSE,
             chip.size.y,

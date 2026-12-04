@@ -8,7 +8,9 @@ use unbound_theme::Token;
 use unbound_widgets::canvas_toolbar::{
     emit_canvas_toolbar, CanvasTool, CanvasToolbarDesc, CanvasToolbarState,
 };
-use unbound_widgets::code_block::{emit_code_block, highlight_line, CodeBlockDesc, CodeBlockState};
+use unbound_widgets::code_block::{
+    emit_code_block, highlight_line, CodeBlockDesc, CodeBlockState, CODE_LINE_HEIGHT,
+};
 use unbound_widgets::code_editor::{emit_code_editor, CodeEditorState};
 use unbound_widgets::curve_editor::{
     emit_curve_editor, emit_gradient_editor, CurveEditorDesc, CurveEditorState,
@@ -21,23 +23,24 @@ use unbound_widgets::magnifier::{emit_magnifier_with_shaper, MagnifierDesc};
 use unbound_widgets::metadata_control::{emit_metadata_control_with_shaper, MetadataControlDesc};
 use unbound_widgets::minimap::{emit_minimap, MinimapDesc, MinimapItem, MinimapState};
 use unbound_widgets::node_graph::{
-    emit_node_graph, GraphNodeDesc, GraphWire, NodeGraphState, PinSpec,
+    emit_node_graph, GraphNodeDesc, GraphWire, NodeGraphState, PinSpec, NODE_HEADER,
 };
 use unbound_widgets::pipeline_visual::{
     emit_pipeline_visual_with_shaper, PipelineStage, PipelineVisualDesc,
 };
-use unbound_widgets::primitive::glyphs as push_glyphs;
+use unbound_widgets::primitive::{glyphs as push_glyphs, surface as push_surface};
 use unbound_widgets::ruler::{emit_rulers, GuideAxis, RulerDesc, RulerState};
 use unbound_widgets::swap_chain_panel::{emit_swap_chain_panel_with_shaper, SwapChainPanelDesc};
 use unbound_widgets::terminal_view::{
-    emit_terminal_view_with_glyphs, TerminalViewDesc, TerminalViewState,
+    emit_terminal_view_with_glyphs, TerminalViewDesc, TerminalViewState, TERMINAL_LINE_HEIGHT,
 };
 use unbound_widgets::timeline_track::{emit_timeline_track, Keyframe, TimelineTrackDesc};
 use unbound_widgets::viewport_3d::{emit_viewport_3d, Viewport3DDesc, ViewportId};
-use unbound_widgets::WidgetCatalogId;
+use unbound_widgets::{PointerPhase, WidgetCatalogId};
 
 use crate::canvas::{AlignX, AlignY};
 use crate::pages::{DemoCtx, KnobSpec};
+use crate::state::ComponentSandboxState;
 
 const KNOBS_NODE_GRAPH: &[KnobSpec] = &[
     KnobSpec::segmented("Selection", &["None", "Input", "Output", "Both"], 1),
@@ -100,18 +103,18 @@ const KNOBS_CODE_BLOCK: &[KnobSpec] = &[
     KnobSpec::segmented("Language", &["Rust", "HLSL", "GLSL"], 0),
     KnobSpec::toggle("Line Numbers", true),
     KnobSpec::toggle("Copyable", true),
-    KnobSpec::slider("Highlight Line", 0.0, 4.0, 1.0, 2.0, ""),
+    KnobSpec::slider("Highlight Line", 0.0, 6.0, 1.0, 2.0, ""),
 ];
 
 const KNOBS_CODE_EDITOR: &[KnobSpec] = &[
-    KnobSpec::slider("Cursor Line", 0.0, 3.0, 1.0, 1.0, ""),
+    KnobSpec::slider("Cursor Line", 0.0, 5.0, 1.0, 1.0, ""),
     KnobSpec::toggle("Selection", true),
     KnobSpec::toggle("ReadOnly", false),
     KnobSpec::toggle("Disabled", false),
 ];
 
 const KNOBS_TERMINAL_VIEW: &[KnobSpec] = &[
-    KnobSpec::slider("Cursor Line", 0.0, 3.0, 1.0, 1.0, ""),
+    KnobSpec::slider("Cursor Line", 0.0, 5.0, 1.0, 4.0, ""),
     KnobSpec::toggle("Follow Tail", true),
     KnobSpec::slider("Radius", 0.0, 12.0, 2.0, 4.0, "px"),
     KnobSpec::toggle("Disabled", false),
@@ -155,6 +158,18 @@ const KNOBS_MAGNIFIER: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
 ];
 
+/// 将字节偏移安全折算为 `(0-based 行号, 当前行光标前的文本切片)`。
+fn cursor_line_and_prefix(text: &str, byte_offset: usize) -> (usize, &str) {
+    let mut clamped = byte_offset.min(text.len());
+    while clamped > 0 && !text.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    let before = &text[..clamped];
+    let line_idx = before.bytes().filter(|&b| b == b'\n').count();
+    let line_start = before.rfind('\n').map_or(0, |pos| pos + 1);
+    (line_idx, &before[line_start..])
+}
+
 /// 返回该分类下各组件的专属属性旋钮；未覆盖时返回 `None` 走默认回退。
 #[must_use]
 pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
@@ -187,10 +202,16 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
         WidgetCatalogId::NodeGraph => Some(
             r#"let nodes = vec![
-    GraphNodeDesc::new(1, pos_a, Vec2::new(150.0, 100.0), "Input")
-        .with_ports(vec![PinSpec::new("in")], vec![PinSpec::new("out")]),
-    GraphNodeDesc::new(2, pos_b, Vec2::new(150.0, 100.0), "Output")
-        .with_ports(vec![PinSpec::new("in").flow()], vec![PinSpec::new("out")]),
+    GraphNodeDesc::new(1, pos_a, Vec2::new(180.0, 128.0), "Input")
+        .with_ports(
+            vec![PinSpec::new("uv"), PinSpec::new("time")],
+            vec![PinSpec::new("color"), PinSpec::new("mask")],
+        ),
+    GraphNodeDesc::new(2, pos_b, Vec2::new(180.0, 128.0), "Output")
+        .with_ports(
+            vec![PinSpec::new("color"), PinSpec::new("alpha")],
+            vec![PinSpec::new("frame")],
+        ),
 ];
 let wires = [GraphWire { from_node: 1, from_pin: 0, to_node: 2, to_pin: 0 }];
 let mut ng_state = NodeGraphState::new();
@@ -221,7 +242,8 @@ ruler_state.end();
 let out = emit_rulers(node, &desc, &ruler_state, state).output;"#,
         ),
         WidgetCatalogId::CurveEditor => Some(
-            r#"let desc = CurveEditorDesc::new(rect);
+            r#"let mut desc = CurveEditorDesc::new(rect);
+desc.padding = 26.0;
 let curve = CurveEditorState::with_points(Vec2::new(0.25, 0.1), Vec2::new(0.25, 1.0));
 let out = emit_curve_editor(node, &desc, &curve, state);"#,
         ),
@@ -238,7 +260,7 @@ let out = emit_gradient_editor(node, rect, &grad, state, 100);"#,
     rect,
     1.6,
     4.0,
-    vec![Keyframe { track: 0, time: 0.8 }, Keyframe { track: 1, time: 2.0 }],
+    vec![Keyframe { track: 0, time: 0.6 }, Keyframe { track: 1, time: 1.4 }],
 );
 let out = emit_timeline_track(node, &desc, state, &glyphs);"#,
         ),
@@ -250,7 +272,7 @@ desc.highlight_lines = vec![2];
 let out = emit_code_block(node, &desc, &CodeBlockState::new(), &glyphs, state);"#,
         ),
         WidgetCatalogId::CodeEditor => Some(
-            r#"let mut editor = CodeEditorState::new("fn render_frame() {\n    submit_commands();\n}");
+            r#"let mut editor = CodeEditorState::new("fn greet(name: &str) -> String {\n    format!(\"Hello, {name}!\")\n}");
 editor.cursor_line = 1;
 editor.set_read_only(false);
 let desc = editor.to_desc(rect);
@@ -260,13 +282,14 @@ let out = emit_code_editor(node, &desc, state, &glyphs);"#,
             r#"let mut desc = TerminalViewDesc::new(rect).with_lines(lines);
 desc.follow_tail = true;
 let mut term_state = TerminalViewState::new();
-term_state.cursor_line = 1;
+term_state.cursor_line = 4;
 let out = emit_terminal_view_with_glyphs(node, &desc, &term_state, state, &glyphs);"#,
         ),
         WidgetCatalogId::Viewport3D => Some(
             r#"let desc = Viewport3DDesc::new(ViewportId::new(1))
     .with_size(rect.size)
     .with_opacity(1.0)
+    .with_border(1.0, Token::OUTLINE)
     .with_interactive(true)
     .with_alt("3D viewport");
 let out = emit_viewport_3d(node, rect, &desc, state);"#,
@@ -345,16 +368,18 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
-    let clicks = ctx.state.sandbox.get_clicks(id);
-    let title_text = if clicks > 0 {
+    let is_editing = matches!(
+        id,
+        WidgetCatalogId::CodeEditor | WidgetCatalogId::TerminalView
+    ) && ctx.state.sandbox.is_text_focused(id);
+    let title_text = if is_editing {
         format!(
-            "{} • {} {}",
+            "{} • {}",
             id.module_name(),
-            clicks,
-            ctx.state.locale.pick("clicks", "次点击")
+            ctx.state.locale.pick("Editing", "编辑中")
         )
     } else {
-        id.module_name().to_string()
+        id.module_name().to_owned()
     };
     ctx.canvas.text(
         &title_text,
@@ -380,53 +405,71 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     ctx.state.sandbox.set_stage_rect(id, stage);
 
     let node = ctx.part(1);
-    let selected_idx = ctx.state.sandbox.get_selected(id);
-    let checked = ctx.state.sandbox.get_toggle(id);
-    let selected = checked || selected_idx > 0;
+    let selected = ctx.state.sandbox.get_toggle(id) || ctx.state.sandbox.get_selected(id) > 0;
 
     match id {
         WidgetCatalogId::NodeGraph => {
-            let state = ctx.canvas.control_state(node, false, selected);
-            let _ = state;
             let sel_mode = ctx.knob(0).round().max(0.0) as usize;
             let active_wire = ctx.knob_on(1);
             let flow_pin = ctx.knob_on(2);
 
-            let node_w = ((stage.size.x - 90.0) * 0.5).clamp(110.0, 160.0);
-            let node_h = stage.size.y.clamp(86.0, 120.0);
-            let gap = (stage.size.x - node_w * 2.0).clamp(40.0, 140.0);
-            let in_pin_b = if flow_pin {
-                PinSpec::new("exec").flow()
-            } else {
-                PinSpec::new("in")
-            };
+            let node_w = ((stage.size.x - 110.0) * 0.5).clamp(132.0, 200.0);
+            let node_h = (stage.size.y * 0.45).clamp(108.0, 148.0);
+            let gap = (stage.size.x - node_w * 2.0 - 24.0).clamp(56.0, 160.0);
+            let total_w = node_w * 2.0 + gap;
+            let start_x = stage.origin.x + ((stage.size.x - total_w) * 0.5).max(8.0);
+            let center_y = stage.origin.y + ((stage.size.y - node_h) * 0.5).max(12.0);
+            let offset_y = ((stage.size.y - node_h) * 0.14).clamp(0.0, 28.0);
+
             let out_pin_a = if flow_pin {
                 PinSpec::new("next").flow()
             } else {
-                PinSpec::new("out")
+                PinSpec::new("color")
+            };
+            let in_pin_b = if flow_pin {
+                PinSpec::new("exec").flow()
+            } else {
+                PinSpec::new("color")
             };
             let nodes = vec![
                 GraphNodeDesc::new(
                     1,
-                    Vec2::new(stage.origin.x + 8.0, stage.origin.y + 8.0),
+                    Vec2::new(start_x, (center_y - offset_y).max(stage.origin.y + 8.0)),
                     Vec2::new(node_w, node_h),
                     "Input",
                 )
-                .with_ports(vec![PinSpec::new("in")], vec![out_pin_a]),
+                .with_ports(
+                    vec![PinSpec::new("uv"), PinSpec::new("time")],
+                    vec![out_pin_a, PinSpec::new("mask")],
+                ),
                 GraphNodeDesc::new(
                     2,
-                    Vec2::new(stage.origin.x + 8.0 + node_w + gap, stage.origin.y + 8.0),
+                    Vec2::new(
+                        start_x + node_w + gap,
+                        (center_y + offset_y).min(stage.max().y - node_h - 8.0),
+                    ),
                     Vec2::new(node_w, node_h),
                     "Output",
                 )
-                .with_ports(vec![in_pin_b], vec![PinSpec::new("out")]),
+                .with_ports(
+                    vec![in_pin_b, PinSpec::new("alpha")],
+                    vec![PinSpec::new("frame")],
+                ),
             ];
-            let wires = [GraphWire {
-                from_node: 1,
-                from_pin: 0,
-                to_node: 2,
-                to_pin: 0,
-            }];
+            let wires = [
+                GraphWire {
+                    from_node: 1,
+                    from_pin: 0,
+                    to_node: 2,
+                    to_pin: 0,
+                },
+                GraphWire {
+                    from_node: 1,
+                    from_pin: 1,
+                    to_node: 2,
+                    to_pin: 1,
+                },
+            ];
             let mut ng_state = NodeGraphState::new();
             match sel_mode {
                 1 => ng_state.select(1),
@@ -438,10 +481,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 _ => {}
             }
             if active_wire {
-                let norm = (ctx.state.sandbox.get_slider(id, 50.0) / 100.0).clamp(0.0, 1.0);
                 let cursor = Vec2::new(
-                    stage.origin.x + 24.0 + norm * (stage.size.x - 48.0).max(20.0),
-                    stage.origin.y + node_h * 0.55,
+                    start_x + node_w + gap * 0.52,
+                    center_y + node_h * 0.72,
                 );
                 ng_state.begin_wire(1, 0, cursor);
                 ng_state.drag_wire(cursor, &nodes);
@@ -449,24 +491,39 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let node_glyphs: Vec<Vec<GlyphQuad>> = nodes
                 .iter()
                 .map(|n| {
-                    let mut g =
-                        ctx.canvas
-                            .shape(&n.title, Vec2::new(n.pos.x + 10.0, n.pos.y + 7.0), 12.0);
+                    let (mut g, _) = ctx.canvas.layout_text(
+                        &n.title,
+                        Rect::new(n.pos.x + 12.0, n.pos.y, n.size.x - 24.0, NODE_HEADER),
+                        12.0,
+                        AlignX::Start,
+                        AlignY::Center,
+                    );
                     for (idx, pin) in n.inputs.iter().enumerate() {
                         let c = n.input_center(idx);
-                        g.extend(ctx.canvas.shape(
+                        let (q, _) = ctx.canvas.layout_text(
                             &pin.label,
-                            Vec2::new(n.pos.x + 12.0, c.y - 6.0),
+                            Rect::new(n.pos.x + 12.0, c.y - 8.0, n.size.x * 0.45, 16.0),
                             11.0,
-                        ));
+                            AlignX::Start,
+                            AlignY::Center,
+                        );
+                        g.extend(q);
                     }
                     for (idx, pin) in n.outputs.iter().enumerate() {
                         let c = n.output_center(idx);
-                        g.extend(ctx.canvas.shape(
+                        let (q, _) = ctx.canvas.layout_text(
                             &pin.label,
-                            Vec2::new(n.pos.x + n.size.x - 34.0, c.y - 6.0),
+                            Rect::new(
+                                n.pos.x + n.size.x * 0.5,
+                                c.y - 8.0,
+                                n.size.x * 0.5 - 12.0,
+                                16.0,
+                            ),
                             11.0,
-                        ));
+                            AlignX::End,
+                            AlignY::Center,
+                        );
+                        g.extend(q);
                     }
                     g
                 })
@@ -480,17 +537,27 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::CanvasToolbar => {
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, selected);
+            let mut state = ctx.canvas.control_state(node, disabled, false);
+            if disabled {
+                state.phase = PointerPhase::Idle;
+            }
             let tools = CanvasTool::ALL;
-            let knob_tool = ctx.knob(0).round().max(0.0) as usize;
-            let tool_idx = (knob_tool + selected_idx) % tools.len();
+            let knob_tool = (ctx.knob(0).round().max(0.0) as usize).min(tools.len() - 1);
+            let tool_idx = ctx
+                .state
+                .sandbox
+                .selected_indices
+                .get(&(id as u8))
+                .copied()
+                .map_or(knob_tool, |idx| idx % tools.len());
             let zoom = (ctx.knob(1) / 100.0).clamp(0.25, 4.0);
 
+            let tb_h = (stage.size.y * 0.65).clamp(84.0, 140.0);
             let tb_vp = Rect::new(
                 stage.origin.x,
-                stage.origin.y,
-                stage.size.x.min(380.0),
-                (stage.size.y * 0.7).clamp(64.0, 96.0),
+                stage.origin.y + (stage.size.y - tb_h) * 0.5,
+                stage.size.x,
+                tb_h,
             );
             let desc = CanvasToolbarDesc::new(tb_vp);
             let mut toolbar = CanvasToolbarState::new(zoom);
@@ -528,14 +595,15 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::Minimap => {
             let state = ctx.canvas.control_state(node, false, selected);
-            let slider_shift = (ctx.state.sandbox.get_slider(id, 50.0) - 50.0) * 3.0;
-            let cam_x = (ctx.knob(0) + slider_shift).clamp(0.0, 620.0);
+            let cam_x = ctx.knob(0).clamp(0.0, 620.0);
             let cam_y = ctx.knob(1).clamp(0.0, 720.0);
+            let mm_w = stage.size.x.min(340.0);
+            let mm_h = stage.size.y.min(220.0);
             let mm_rect = Rect::new(
-                stage.origin.x,
-                stage.origin.y,
-                stage.size.x.min(280.0),
-                stage.size.y.min(180.0),
+                stage.origin.x + (stage.size.x - mm_w) * 0.5,
+                stage.origin.y + (stage.size.y - mm_h) * 0.5,
+                mm_w,
+                mm_h,
             );
             let desc = MinimapDesc::new(
                 mm_rect,
@@ -544,20 +612,24 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             );
             let items = [
                 MinimapItem {
-                    bounds: Rect::new(80.0, 100.0, 220.0, 140.0),
+                    bounds: Rect::new(80.0, 90.0, 220.0, 140.0),
                     token: Token::PRIMARY,
                 },
                 MinimapItem {
-                    bounds: Rect::new(380.0, 160.0, 260.0, 160.0),
+                    bounds: Rect::new(370.0, 150.0, 260.0, 160.0),
                     token: Token::SUCCESS,
                 },
                 MinimapItem {
-                    bounds: Rect::new(220.0, 440.0, 280.0, 180.0),
+                    bounds: Rect::new(200.0, 430.0, 280.0, 180.0),
                     token: Token::WARNING,
                 },
                 MinimapItem {
-                    bounds: Rect::new(620.0, 520.0, 240.0, 160.0),
+                    bounds: Rect::new(610.0, 510.0, 250.0, 170.0),
                     token: Token::SECONDARY,
+                },
+                MinimapItem {
+                    bounds: Rect::new(710.0, 110.0, 180.0, 150.0),
+                    token: Token::ACCENT,
                 },
             ];
             let mut mm_state = MinimapState::new();
@@ -576,12 +648,14 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let rot_deg = ctx.knob(0);
             let show_size = ctx.knob_on(1);
             let zoom = ctx.knob(2).max(0.5);
-            let gizmo_bounds = if stage.size.x > 120.0 && stage.size.y > 90.0 {
+            let gizmo_bounds = if stage.size.x > 160.0 && stage.size.y > 140.0 {
+                let box_w = (stage.size.x - 140.0).clamp(110.0, 176.0);
+                let box_h = (stage.size.y - 120.0).clamp(64.0, 108.0);
                 Rect::new(
-                    stage.origin.x + 36.0,
-                    stage.origin.y + 30.0,
-                    (stage.size.x - 72.0).min(220.0),
-                    (stage.size.y - 68.0).clamp(36.0, 96.0),
+                    stage.center().x - box_w * 0.5,
+                    stage.center().y - box_h * 0.5 - 6.0,
+                    box_w,
+                    box_h,
                 )
             } else {
                 stage
@@ -632,7 +706,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             ruler_state.begin(GuideAxis::X, guide_x);
             ruler_state.end();
             if show_h_guide {
-                ruler_state.begin(GuideAxis::Y, 40.0);
+                ruler_state.begin(GuideAxis::Y, 80.0);
                 ruler_state.end();
             }
             let mut out = emit_rulers(node, &desc, &ruler_state, state).output;
@@ -657,6 +731,27 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     );
                 }
             }
+            for (world, major) in desc.ticks(GuideAxis::Y) {
+                if !major {
+                    continue;
+                }
+                let sy = desc.screen(GuideAxis::Y, world);
+                if sy >= inner_vp.origin.y && sy <= inner_vp.max().y - 16.0 {
+                    let lbl = desc.label(world);
+                    let g = ctx.canvas.shape(
+                        &lbl,
+                        Vec2::new(inner_vp.origin.x - band + 2.0, sy + 2.0),
+                        9.0,
+                    );
+                    push_glyphs(
+                        &g,
+                        Token::TEXT_SECONDARY,
+                        desc.z + 2,
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                }
+            }
             if out.hit.is_none() {
                 out.hit = Some(HitRegion::new(node, 0, 0, stage));
             }
@@ -665,28 +760,34 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::CurveEditor => {
             let disabled = ctx.knob_on(3);
-            let state = ctx.canvas.control_state(node, disabled, selected);
+            let mut state = ctx.canvas.control_state(node, disabled, selected);
+            if disabled {
+                state.phase = PointerPhase::Idle;
+            }
             let preset = ctx.knob(0).round().max(0.0) as usize;
             let (p1, p2) = match preset {
                 1 => (Vec2::new(0.25, 0.1), Vec2::new(0.25, 1.0)),
                 2 => (Vec2::new(0.0, 0.0), Vec2::new(1.0, 1.0)),
                 3 => (Vec2::new(0.42, 0.0), Vec2::new(1.0, 1.0)),
-                4 => (Vec2::new(0.34, 1.56), Vec2::new(0.64, 1.0)),
+                4 => (Vec2::new(0.34, 1.28), Vec2::new(0.64, 1.0)),
                 _ => (Vec2::new(ctx.knob(1), 0.15), Vec2::new(0.25, ctx.knob(2))),
             };
+            let ce_w = stage.size.x.min(440.0);
+            let ce_h = (stage.size.y - 16.0).clamp(160.0, 248.0);
             let ce_rect = Rect::new(
-                stage.origin.x,
-                stage.origin.y,
-                stage.size.x.min(340.0),
-                stage.size.y.min(200.0),
+                stage.origin.x + (stage.size.x - ce_w) * 0.5,
+                stage.origin.y + (stage.size.y - ce_h) * 0.5,
+                ce_w,
+                ce_h,
             );
-            let desc = CurveEditorDesc::new(ce_rect);
+            let mut desc = CurveEditorDesc::new(ce_rect);
+            desc.padding = 26.0;
             let curve = CurveEditorState::with_points(p1, p2);
             let mut out = emit_curve_editor(node, &desc, &curve, state);
             let css = curve.css();
             let g = ctx.canvas.shape(
                 &css,
-                Vec2::new(ce_rect.origin.x + 12.0, ce_rect.origin.y + 8.0),
+                Vec2::new(ce_rect.origin.x + 12.0, ce_rect.origin.y + 6.0),
                 11.0,
             );
             push_glyphs(
@@ -701,7 +802,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::GradientEditor => {
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, selected);
+            let mut state = ctx.canvas.control_state(node, disabled, selected);
+            if disabled {
+                state.phase = PointerPhase::Idle;
+            }
             let stop_count = (ctx.knob(0).round() as usize).clamp(2, 4);
             let mid_offset = ctx.knob(1).clamp(0.15, 0.85);
 
@@ -718,18 +822,29 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     color: Color::from_srgb8(168, 85, 247, 255),
                 });
             }
+            let grad_w = stage.size.x.min(480.0);
+            let grad_h = stage.size.y.clamp(84.0, 112.0);
             let grad_rect = Rect::new(
-                stage.origin.x,
-                stage.origin.y,
-                stage.size.x.min(360.0),
-                stage.size.y.min(64.0),
+                stage.origin.x + (stage.size.x - grad_w) * 0.5,
+                stage.origin.y + (stage.size.y - grad_h) * 0.5 - 10.0,
+                grad_w,
+                grad_h,
             );
             let mut out = emit_gradient_editor(node, grad_rect, &grad, state, 100);
-            let summary = format!("OKLCH Gradient · {} stops", grad.stops().len());
+            let offsets: Vec<String> = grad
+                .stops()
+                .iter()
+                .map(|s| format!("{:.0}%", s.offset * 100.0))
+                .collect();
+            let summary = format!(
+                "OKLCH Gradient · {} stops ({})",
+                grad.stops().len(),
+                offsets.join(", ")
+            );
             let g = ctx.canvas.shape(
                 &summary,
-                Vec2::new(grad_rect.origin.x + 8.0, grad_rect.max().y - 16.0),
-                11.0,
+                Vec2::new(grad_rect.origin.x + 8.0, grad_rect.max().y + 10.0),
+                11.5,
             );
             push_glyphs(
                 &g,
@@ -743,7 +858,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::TimelineTrack => {
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, selected);
+            let mut state = ctx.canvas.control_state(node, disabled, selected);
+            if disabled {
+                state.phase = PointerPhase::Idle;
+            }
             let playhead = ctx.knob(0).clamp(0.0, 4.0);
             let kf_count = (ctx.knob(1).round() as usize).clamp(1, 6);
             let sample_kfs = [
@@ -773,24 +891,43 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 },
             ];
             let keyframes = sample_kfs[..kf_count].to_vec();
+            let tt_h = (stage.size.y - 32.0).clamp(132.0, 210.0);
             let tt_rect = Rect::new(
                 stage.origin.x,
-                stage.origin.y,
+                stage.origin.y + (stage.size.y - tt_h - 22.0).max(0.0) * 0.5,
                 stage.size.x,
-                stage.size.y.clamp(88.0, 120.0),
+                tt_h,
             );
             let desc = TimelineTrackDesc::new(tt_rect, playhead, 4.0, keyframes);
             let pad = 6.0;
             let lane_h = ((tt_rect.height() - pad * 4.0) / 3.0).max(14.0);
             let mut glyphs = Vec::new();
             for (i, name) in ["Transform", "Opacity", "Camera"].iter().enumerate() {
-                let ly = tt_rect.origin.y + pad + i as f32 * (lane_h + pad) + 4.0;
-                glyphs.extend(
-                    ctx.canvas
-                        .shape(name, Vec2::new(tt_rect.origin.x + 12.0, ly), 11.0),
+                let lane_rect = Rect::new(
+                    tt_rect.origin.x + 12.0,
+                    tt_rect.origin.y + pad + i as f32 * (lane_h + pad),
+                    120.0,
+                    lane_h,
                 );
+                let (q, _) =
+                    ctx.canvas
+                        .layout_text(name, lane_rect, 11.5, AlignX::Start, AlignY::Center);
+                glyphs.extend(q);
             }
-            let out = emit_timeline_track(node, &desc, state, &glyphs);
+            let mut out = emit_timeline_track(node, &desc, state, &glyphs);
+            let status = format!("Playhead: {playhead:.1}s / 4.0s · {kf_count} keyframes");
+            let status_g = ctx.canvas.shape(
+                &status,
+                Vec2::new(tt_rect.origin.x + 6.0, tt_rect.max().y + 8.0),
+                11.0,
+            );
+            push_glyphs(
+                &status_g,
+                Token::TEXT_SECONDARY,
+                desc.z + 5,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
             ctx.canvas.widget_output(id, node, &out);
         }
 
@@ -804,15 +941,15 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let (lang, code) = match lang_idx {
                 1 => (
                     "hlsl",
-                    "float4 main(float2 uv : TEXCOORD0) : SV_Target {\n    return float4(uv, 0.5, 1.0);\n}",
+                    "cbuffer FrameData : register(b0) {\n    float4x4 viewProj;\n};\nfloat4 main(float2 uv : TEXCOORD0) : SV_Target {\n    return float4(uv, 0.5, 1.0);\n}",
                 ),
                 2 => (
                     "glsl",
-                    "void main() {\n    fragColor = vec4(vUv, 0.5, 1.0);\n}",
+                    "layout(location = 0) in vec2 vUv;\nlayout(location = 0) out vec4 fragColor;\nvoid main() {\n    float glow = clamp(vUv.x + vUv.y, 0.0, 1.0);\n    fragColor = vec4(vUv, glow, 1.0);\n}",
                 ),
                 _ => (
                     "rust",
-                    "fn main() {\n    let x = 42;\n    println!(\"{x}\");\n}",
+                    "pub fn render_frame(pass: &mut RenderPass) {\n    let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);\n    pass.set_viewport(viewport);\n    pass.draw_indexed(0..6, 0, 0..1);\n    // Submit command buffer\n}",
                 ),
             };
 
@@ -820,7 +957,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 stage.origin.x,
                 stage.origin.y,
                 stage.size.x,
-                stage.size.y.clamp(92.0, 140.0),
+                stage.size.y.clamp(140.0, 236.0),
             );
             let mut desc = CodeBlockDesc::new(cb_rect, code, lang);
             desc.show_numbers = show_numbers;
@@ -828,19 +965,26 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             if hl_line > 0 {
                 desc.highlight_lines = vec![hl_line];
             }
-            let mut cb_state = CodeBlockState::new();
-            if clicks > 0 {
-                cb_state.mark_copied(0.1);
-            }
+            let cb_state = CodeBlockState::new();
             let mut out = emit_code_block(node, &desc, &cb_state, &[], state);
             for (i, line) in code.lines().enumerate() {
                 let text_pos = desc.text_origin(i);
+                if text_pos.y + 14.0 > cb_rect.max().y {
+                    break;
+                }
                 if desc.show_numbers {
                     let num_str = format!("{}", i + 1);
-                    let num_g = ctx.canvas.shape(
+                    let (num_g, _) = ctx.canvas.layout_text(
                         &num_str,
-                        Vec2::new(desc.gutter_rect().origin.x + 16.0, text_pos.y),
-                        12.0,
+                        Rect::new(
+                            desc.gutter_rect().origin.x + 4.0,
+                            desc.line_rect(i).origin.y,
+                            (desc.gutter_rect().width() - 12.0).max(12.0),
+                            CODE_LINE_HEIGHT,
+                        ),
+                        11.5,
+                        AlignX::End,
+                        AlignY::Center,
                     );
                     push_glyphs(
                         &num_g,
@@ -854,13 +998,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 for span in highlight_line(line) {
                     let seg = &line[span.range.clone()];
                     if !seg.is_empty() {
+                        let seg_w = ctx.canvas.labels.metrics(seg, 12.5).width;
                         let seg_g = ctx.canvas.shape(seg, Vec2::new(x_cursor, text_pos.y), 12.5);
-                        let adv = seg_g
-                            .last()
-                            .map_or(seg.len() as f32 * 7.5, |q| q.rect.max().x - x_cursor);
-                        let leading_ws = seg.len() - seg.trim_start().len();
-                        let trailing_ws = seg.len() - seg.trim_end().len();
-                        x_cursor += adv + (leading_ws + trailing_ws) as f32 * 7.2;
+                        x_cursor += seg_w;
                         push_glyphs(
                             &seg_g,
                             span.token.token(),
@@ -876,44 +1016,90 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::CodeEditor => {
             let disabled = ctx.knob_on(3);
-            let state = ctx.canvas.control_state(node, disabled, selected);
-            let cursor_line = (ctx.knob(0).round().max(0.0) as usize).min(3);
             let show_sel = ctx.knob_on(1);
             let read_only = ctx.knob_on(2);
-
-            let extra = ctx.state.sandbox.get_text(id, "");
-            let source = if extra.is_empty() {
-                "fn render_frame() {\n    submit_commands();\n    present_swapchain();\n}"
-                    .to_owned()
-            } else {
-                format!("fn render_frame() {{\n    // {extra}\n    submit_commands();\n}}")
-            };
-            let mut ed_state = CodeEditorState::new(source);
-            ed_state.cursor_line = cursor_line;
-            ed_state.cursor_col = 4;
-            ed_state.set_read_only(read_only);
-            if show_sel {
-                ed_state.selection = Some(((cursor_line, 4), (cursor_line, 18)));
+            let text_focused = !disabled && ctx.state.sandbox.is_text_focused(id);
+            let mut state = ctx.canvas.control_state(node, disabled, false);
+            if disabled {
+                state.phase = PointerPhase::Idle;
             }
+            state.focused = !disabled && (state.focused || text_focused);
+
+            let default_src = ComponentSandboxState::default_text_for(id);
+            let source = ctx.state.sandbox.get_text(id, default_src);
+            let line_count = source.split('\n').count().max(1);
+
+            let mut ed_state = CodeEditorState::new(source);
+            ed_state.set_read_only(read_only);
+            if text_focused {
+                let byte_pos = ctx
+                    .state
+                    .sandbox
+                    .text_edit(id)
+                    .map_or(source.len(), |e| e.cursor());
+                let (line_idx, prefix) = cursor_line_and_prefix(source, byte_pos);
+                ed_state.cursor_line = line_idx.min(line_count - 1);
+                let prefix_w = ctx.canvas.labels.metrics(prefix, 12.5).width;
+                ed_state.cursor_col = (prefix_w / 8.0).round() as usize;
+            } else {
+                let cursor_line = (ctx.knob(0).round().max(0.0) as usize).min(line_count - 1);
+                ed_state.cursor_line = cursor_line;
+                ed_state.cursor_col = 4;
+                if show_sel {
+                    ed_state.selection = Some(((cursor_line, 4), (cursor_line, 18)));
+                }
+            }
+
             let ce_rect = Rect::new(
                 stage.origin.x,
                 stage.origin.y,
                 stage.size.x,
-                stage.size.y.clamp(96.0, 128.0),
+                stage.size.y.clamp(160.0, 320.0),
             );
-            let desc = ed_state.to_desc(ce_rect);
+            let max_lines = ((ce_rect.height() - 12.0) / CODE_LINE_HEIGHT)
+                .floor()
+                .max(1.0) as usize;
+            let first_visible = if ed_state.cursor_line >= max_lines {
+                ed_state.cursor_line + 1 - max_lines
+            } else {
+                0
+            };
+
+            let mut desc = ed_state.to_desc(ce_rect);
+            desc.scroll.y = first_visible as f32 * CODE_LINE_HEIGHT;
+
+            let gutter_w = 34.0_f32.min(ce_rect.width() * 0.25);
             let mut glyphs = Vec::new();
-            for (idx, line) in desc.lines.iter().take(4).enumerate() {
-                let y = ce_rect.origin.y + 8.0 + idx as f32 * 20.0;
-                glyphs.extend(ctx.canvas.shape(
+            for (idx, line) in desc
+                .lines
+                .iter()
+                .enumerate()
+                .skip(first_visible)
+                .take(max_lines)
+            {
+                let vis_idx = idx - first_visible;
+                let row_y = ce_rect.origin.y + 6.0 + vis_idx as f32 * CODE_LINE_HEIGHT;
+                let (num_q, _) = ctx.canvas.layout_text(
                     &format!("{}", idx + 1),
-                    Vec2::new(ce_rect.origin.x + 12.0, y),
-                    12.0,
-                ));
-                glyphs.extend(
-                    ctx.canvas
-                        .shape(line, Vec2::new(ce_rect.origin.x + 44.0, y), 12.5),
+                    Rect::new(
+                        ce_rect.origin.x + 2.0,
+                        row_y,
+                        (gutter_w - 6.0).max(12.0),
+                        CODE_LINE_HEIGHT,
+                    ),
+                    11.5,
+                    AlignX::End,
+                    AlignY::Center,
                 );
+                glyphs.extend(num_q);
+                glyphs.extend(ctx.canvas.shape(
+                    line,
+                    Vec2::new(
+                        ce_rect.origin.x + gutter_w + 10.0,
+                        row_y + (CODE_LINE_HEIGHT - 12.5) * 0.5,
+                    ),
+                    12.5,
+                ));
             }
             let out = emit_code_editor(node, &desc, state, &glyphs);
             ctx.canvas.widget_output(id, node, &out);
@@ -921,58 +1107,148 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::TerminalView => {
             let disabled = ctx.knob_on(3);
-            let state = ctx.canvas.control_state(node, disabled, selected);
-            let cursor_line = (ctx.knob(0).round().max(0.0) as usize).min(3);
+            let text_focused = !disabled && ctx.state.sandbox.is_text_focused(id);
+            let mut state = ctx.canvas.control_state(node, disabled, false);
+            if disabled {
+                state.phase = PointerPhase::Idle;
+            }
+            state.focused = !disabled && (state.focused || text_focused);
+
             let follow_tail = ctx.knob_on(1);
             let radius = ctx.knob(2);
+            let default_cmd = ComponentSandboxState::default_text_for(id);
+            let input_text = ctx.state.sandbox.get_text(id, default_cmd);
 
-            let lines = vec![
+            let mut lines = vec![
                 "$ cargo nextest run --workspace".to_owned(),
                 "PASS [ 0.14s] unbound-widgets::catalog".to_owned(),
                 "PASS [ 0.22s] unbound-gpu::pipeline".to_owned(),
                 "Summary: 142 passed, 0 failed".to_owned(),
             ];
+            let prompt_base = lines.len();
+            for (i, cmd_line) in input_text.split('\n').enumerate() {
+                if i == 0 {
+                    lines.push(format!("$ {cmd_line}"));
+                } else {
+                    lines.push(format!("> {cmd_line}"));
+                }
+            }
+
+            let (cursor_line, caret_prefix) = if text_focused {
+                let byte_pos = ctx
+                    .state
+                    .sandbox
+                    .text_edit(id)
+                    .map_or(input_text.len(), |e| e.cursor());
+                let (rel_line, prefix) = cursor_line_and_prefix(input_text, byte_pos);
+                let prompt_mark = if rel_line == 0 { "$ " } else { "> " };
+                (
+                    (prompt_base + rel_line).min(lines.len() - 1),
+                    Some(format!("{prompt_mark}{prefix}")),
+                )
+            } else {
+                (
+                    (ctx.knob(0).round().max(0.0) as usize).min(lines.len() - 1),
+                    None,
+                )
+            };
+
             let tv_rect = Rect::new(
                 stage.origin.x,
                 stage.origin.y,
                 stage.size.x,
-                stage.size.y.clamp(96.0, 128.0),
+                stage.size.y.clamp(160.0, 320.0),
             );
+            let max_lines = ((tv_rect.height() - 16.0) / TERMINAL_LINE_HEIGHT)
+                .floor()
+                .max(1.0) as usize;
+            let first_visible = if cursor_line >= max_lines {
+                cursor_line + 1 - max_lines
+            } else if follow_tail && lines.len() > max_lines {
+                lines.len() - max_lines
+            } else {
+                0
+            };
+
             let mut desc = TerminalViewDesc::new(tv_rect).with_lines(lines.clone());
             desc.follow_tail = follow_tail;
             desc.radius = radius;
             let mut tv_state = TerminalViewState::new();
             tv_state.cursor_line = cursor_line;
+            tv_state.scroll_y = first_visible as f32 * TERMINAL_LINE_HEIGHT;
 
+            let gutter_w = 40.0_f32.min(tv_rect.width() * 0.25);
             let mut glyphs = Vec::new();
-            for (idx, line) in lines.iter().enumerate() {
-                let y = tv_rect.origin.y + 8.0 + idx as f32 * 20.0;
-                glyphs.extend(ctx.canvas.shape(
+            for (idx, line) in lines
+                .iter()
+                .enumerate()
+                .skip(first_visible)
+                .take(max_lines)
+            {
+                let vis_idx = idx - first_visible;
+                let row_y = tv_rect.origin.y + 8.0 + vis_idx as f32 * TERMINAL_LINE_HEIGHT;
+                let (num_q, _) = ctx.canvas.layout_text(
                     &format!("{}", idx + 1),
-                    Vec2::new(tv_rect.origin.x + 14.0, y),
-                    12.0,
-                ));
-                glyphs.extend(
-                    ctx.canvas
-                        .shape(line, Vec2::new(tv_rect.origin.x + 48.0, y), 12.5),
+                    Rect::new(
+                        tv_rect.origin.x + 2.0,
+                        row_y,
+                        (gutter_w - 8.0).max(12.0),
+                        TERMINAL_LINE_HEIGHT,
+                    ),
+                    11.5,
+                    AlignX::End,
+                    AlignY::Center,
                 );
+                glyphs.extend(num_q);
+                glyphs.extend(ctx.canvas.shape(
+                    line,
+                    Vec2::new(
+                        tv_rect.origin.x + gutter_w + 8.0,
+                        row_y + (TERMINAL_LINE_HEIGHT - 12.5) * 0.5,
+                    ),
+                    12.5,
+                ));
             }
-            let out = emit_terminal_view_with_glyphs(node, &desc, &tv_state, state, &glyphs);
+            let mut out = emit_terminal_view_with_glyphs(node, &desc, &tv_state, state, &glyphs);
+            if let Some(prefix) = caret_prefix {
+                let vis_line = cursor_line.saturating_sub(first_visible);
+                let caret_y = (tv_rect.origin.y
+                    + 8.0
+                    + vis_line as f32 * TERMINAL_LINE_HEIGHT
+                    + 2.0)
+                    .min(tv_rect.max().y - 18.0);
+                let caret_x = (tv_rect.origin.x
+                    + gutter_w
+                    + 8.0
+                    + ctx.canvas.labels.metrics(&prefix, 12.5).width)
+                    .clamp(tv_rect.origin.x + gutter_w + 8.0, tv_rect.max().x - 8.0);
+                out.primitives.push(push_surface(
+                    Rect::new(caret_x, caret_y, 2.0, 15.0),
+                    1.0,
+                    Token::PRIMARY,
+                    704,
+                ));
+            }
             ctx.canvas.widget_output(id, node, &out);
         }
 
         WidgetCatalogId::Viewport3D => {
             let disabled = ctx.knob_on(3);
-            let state = ctx.canvas.control_state(node, disabled, selected);
+            let mut state = ctx.canvas.control_state(node, disabled, selected);
+            if disabled {
+                state.phase = PointerPhase::Idle;
+            }
             let opacity = ctx.knob(0).clamp(0.2, 1.0);
             let border_w = ctx.knob(1).clamp(0.0, 4.0);
             let interactive = ctx.knob_on(2);
 
+            let vp_w = stage.size.x.min(540.0);
+            let vp_h = stage.size.y.clamp(180.0, 320.0);
             let vp_rect = Rect::new(
-                stage.origin.x,
-                stage.origin.y,
-                stage.size.x.min(340.0),
-                stage.size.y.clamp(110.0, 180.0),
+                stage.origin.x + (stage.size.x - vp_w) * 0.5,
+                stage.origin.y + (stage.size.y - vp_h) * 0.5,
+                vp_w,
+                vp_h,
             );
             let desc = Viewport3DDesc::new(ViewportId::new(1))
                 .with_size(vp_rect.size)
@@ -981,10 +1257,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .with_interactive(interactive)
                 .with_alt("3D viewport");
             let mut out = emit_viewport_3d(node, vp_rect, &desc, state);
-            let label = format!("Viewport3D · {:.0}%", opacity * 100.0);
+            let mode = if interactive { "Orbit / Pan / Zoom" } else { "Static" };
+            let label = format!("Viewport3D · {:.0}% · {mode}", opacity * 100.0);
             let (g, _) =
                 ctx.canvas
-                    .layout_text(&label, vp_rect, 12.0, AlignX::Center, AlignY::Center);
+                    .layout_text(&label, vp_rect, 12.5, AlignX::Center, AlignY::Center);
             push_glyphs(
                 &g,
                 Token::TEXT_SECONDARY,
@@ -997,18 +1274,23 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::SwapChainPanel => {
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, selected);
+            let mut state = ctx.canvas.control_state(node, disabled, selected);
+            if disabled {
+                state.phase = PointerPhase::Idle;
+            }
             let backend_idx = ctx.knob(0).round().max(0.0) as usize;
             let backend_label = match backend_idx {
                 1 => "DX12 SwapChain",
                 2 => "Metal SwapChain",
                 _ => "Vulkan 1.3 SwapChain",
             };
+            let panel_w = stage.size.x.min(500.0);
+            let panel_h = stage.size.y.clamp(130.0, 196.0);
             let panel_rect = Rect::new(
-                stage.origin.x,
-                stage.origin.y,
-                stage.size.x.min(360.0),
-                stage.size.y.clamp(100.0, 160.0),
+                stage.origin.x + (stage.size.x - panel_w) * 0.5,
+                stage.origin.y + (stage.size.y - panel_h) * 0.5,
+                panel_w,
+                panel_h,
             );
             let desc = SwapChainPanelDesc::new(panel_rect, backend_label);
             let out = emit_swap_chain_panel_with_shaper(node, &desc, state, |txt, org, sz| {
@@ -1019,18 +1301,23 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::InkCanvas => {
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, selected);
-            let tool_idx = (ctx.knob(0).round().max(0.0) as usize + clicks as usize) % 3;
+            let mut state = ctx.canvas.control_state(node, disabled, selected);
+            if disabled {
+                state.phase = PointerPhase::Idle;
+            }
+            let tool_idx = (ctx.knob(0).round().max(0.0) as usize).min(2);
             let label = match tool_idx {
                 1 => "Highlighter",
                 2 => "Eraser",
                 _ => "Ink Pen",
             };
+            let ink_w = stage.size.x.min(520.0);
+            let ink_h = stage.size.y.clamp(160.0, 248.0);
             let ink_rect = Rect::new(
-                stage.origin.x,
-                stage.origin.y,
-                stage.size.x.min(360.0),
-                stage.size.y.clamp(100.0, 160.0),
+                stage.origin.x + (stage.size.x - ink_w) * 0.5,
+                stage.origin.y + (stage.size.y - ink_h) * 0.5,
+                ink_w,
+                ink_h,
             );
             let desc = InkCanvasDesc::new(ink_rect, label).with_active_tool(tool_idx);
             let out = emit_ink_canvas_with_shaper(node, &desc, state, |txt, org, sz| {
@@ -1041,13 +1328,18 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::InkPresenter => {
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, selected);
+            let mut state = ctx.canvas.control_state(node, disabled, selected);
+            if disabled {
+                state.phase = PointerPhase::Idle;
+            }
             let stroke_w = ctx.knob(0).clamp(1.0, 8.0);
+            let ink_w = stage.size.x.min(520.0);
+            let ink_h = stage.size.y.clamp(160.0, 248.0);
             let ink_rect = Rect::new(
-                stage.origin.x,
-                stage.origin.y,
-                stage.size.x.min(360.0),
-                stage.size.y.clamp(90.0, 150.0),
+                stage.origin.x + (stage.size.x - ink_w) * 0.5,
+                stage.origin.y + (stage.size.y - ink_h) * 0.5,
+                ink_w,
+                ink_h,
             );
             let desc = InkPresenterDesc::new(ink_rect).with_stroke_width(stroke_w);
             let out = emit_ink_presenter(node, &desc, state);
@@ -1056,18 +1348,23 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::MetadataControl => {
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, selected);
+            let mut state = ctx.canvas.control_state(node, disabled, selected);
+            if disabled {
+                state.phase = PointerPhase::Idle;
+            }
             let sep_idx = ctx.knob(0).round().max(0.0) as usize;
             let sep = match sep_idx {
                 1 => " | ",
                 2 => " / ",
                 _ => " • ",
             };
+            let meta_w = stage.size.x.min(400.0);
+            let meta_h = 36.0_f32.min(stage.size.y);
             let meta_rect = Rect::new(
-                stage.origin.x,
-                stage.origin.y,
-                stage.size.x.min(320.0),
-                30.0,
+                stage.origin.x + (stage.size.x - meta_w) * 0.5,
+                stage.origin.y + (stage.size.y - meta_h) * 0.5,
+                meta_w,
+                meta_h,
             );
             let desc = MetadataControlDesc::default_parity(meta_rect).with_separator(sep);
             let out = emit_metadata_control_with_shaper(node, &desc, state, |txt, org, sz| {
@@ -1078,18 +1375,23 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::PipelineVisual => {
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, selected);
+            let mut state = ctx.canvas.control_state(node, disabled, selected);
+            if disabled {
+                state.phase = PointerPhase::Idle;
+            }
             let count = (ctx.knob(0).round() as usize).clamp(2, 5);
             let names = ["Source", "Blur", "Blend", "ToneMap", "Present"];
             let stages: Vec<PipelineStage> = names[..count]
                 .iter()
                 .map(|&n| PipelineStage::new(n))
                 .collect();
+            let pipe_w = stage.size.x.min(560.0);
+            let pipe_h = 72.0_f32.min(stage.size.y);
             let pipe_rect = Rect::new(
-                stage.origin.x,
-                stage.origin.y,
-                stage.size.x.min(440.0),
-                56.0,
+                stage.origin.x + (stage.size.x - pipe_w) * 0.5,
+                stage.origin.y + (stage.size.y - pipe_h) * 0.5,
+                pipe_w,
+                pipe_h,
             );
             let desc = PipelineVisualDesc::new(pipe_rect, stages);
             let out = emit_pipeline_visual_with_shaper(node, &desc, state, |txt, org, sz| {
@@ -1100,11 +1402,19 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::Magnifier => {
             let disabled = ctx.knob_on(2);
-            let state = ctx.canvas.control_state(node, disabled, selected);
+            let mut state = ctx.canvas.control_state(node, disabled, selected);
+            if disabled {
+                state.phase = PointerPhase::Idle;
+            }
             let zoom = ctx.knob(0).clamp(1.0, 16.0);
             let cells = (ctx.knob(1).round() as usize).clamp(3, 9);
-            let side = stage.size.x.min(stage.size.y).clamp(96.0, 150.0);
-            let mag_rect = Rect::new(stage.origin.x, stage.origin.y, side, side);
+            let side = stage.size.x.min(stage.size.y).clamp(140.0, 236.0);
+            let mag_rect = Rect::new(
+                stage.origin.x + (stage.size.x - side) * 0.5,
+                stage.origin.y + (stage.size.y - side) * 0.5,
+                side,
+                side,
+            );
             let desc = MagnifierDesc::new(mag_rect)
                 .with_zoom_factor(zoom)
                 .with_grid_cells(cells)
