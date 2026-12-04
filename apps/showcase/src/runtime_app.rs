@@ -277,12 +277,21 @@ impl Application for GalleryApp {
                 Vec2::new(0.0, self.state.search.scroll_offset_y),
             );
         }
+        if self.take_devtools_toggle_request() {
+            ctx.request_devtools_toggle();
+        }
+        if self.state.show_devtools != ctx.devtools_open {
+            self.state.show_devtools = ctx.devtools_open;
+            self.state.bump();
+        }
         // 外壳会绘制被请求的每一帧；`view` 根据交互快照决定是否需要重建场景。
         //
         EventOutcome::new(DirtyFlags::LAYOUT)
     }
 
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+        // 上报展厅自绘标题栏高度，确保右侧停靠的 UI DevTools 抽屉避让右上角窗口控制三键。
+        view.set_devtools_top_inset(crate::layout_tree::TOP_BAR_HEIGHT);
         let live_rescue = self.tray_rescue_atomic_count();
         if live_rescue != self.state.tray.rescue_trigger_count {
             self.state.tray.rescue_trigger_count = live_rescue;

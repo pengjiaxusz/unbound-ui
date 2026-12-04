@@ -662,3 +662,149 @@ fn devtools_zero_self_triggered_redraw_even_with_violations() {
         );
     }
 }
+
+#[test]
+fn devtools_policy_gates_hotkeys_and_shift_right_click_inspect() {
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+
+    let shift_mods = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let ctrl_shift_mods = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+
+    // 默认策略为 Enabled：Shift+右键直接开启 DevTools 并锁定命中节点。
+    assert_eq!(rt.devtools_policy(), unbound_app::DevToolsPolicy::Enabled);
+    let btn_rect = rt.widget_rect(TARGET_BTN_KEY).expect("target button rect");
+    let center = btn_rect.center();
+    rt.key(AppKey::Character('\0'), false, shift_mods);
+    rt.pointer_down(center, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.inspector().enabled(),
+        "Shift+RightClick under Enabled policy must open DevTools"
+    );
+    assert_eq!(
+        rt.devtools_state().selected_key,
+        Some(TARGET_BTN_KEY),
+        "Shift+RightClick must directly select element under cursor"
+    );
+
+    // 切换为 Disabled：自动关闭 DevTools 且 F12 / Ctrl+Shift+C / Shift+右键均失效。
+    rt.set_devtools_policy(unbound_app::DevToolsPolicy::Disabled);
+    assert!(!rt.inspector().enabled());
+    rt.key_tap(AppKey::F(12), Modifiers::default());
+    assert!(!rt.inspector().enabled());
+    rt.key_tap(AppKey::Character('c'), ctrl_shift_mods);
+    assert!(!rt.inspector().enabled());
+    rt.key(AppKey::Character('\0'), false, shift_mods);
+    rt.pointer_down(center, PointerButton::Right);
+    assert!(!rt.inspector().enabled());
+
+    // 切换为 HotkeyOnly：热键与 Shift+右键恢复，但不向普通上下文菜单注入项。
+    rt.set_devtools_policy(unbound_app::DevToolsPolicy::HotkeyOnly);
+    assert!(!rt.devtools_policy().injects_context_menu_item());
+    rt.key_tap(AppKey::F(12), Modifiers::default());
+    assert!(rt.inspector().enabled());
+}
+
+#[test]
+fn devtools_breadcrumb_and_copy_summary_work_end_to_end() {
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+
+    let btn_rect = rt.widget_rect(TARGET_BTN_KEY).expect("target button rect");
+    let picked = rt.inspect_at(btn_rect.center());
+    assert_eq!(picked, Some(TARGET_BTN_KEY));
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 点击 CopySummaryButton：写入紧凑诊断摘要并回填 last_copied_summary。
+    let summary_hit = devtools_hit_center(&rt, unbound_widgets::devtools_copy_summary_key());
+    rt.pointer_down(summary_hit, PointerButton::Left);
+    rt.pointer_up(summary_hit, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    let summary = rt
+        .devtools_state()
+        .last_copied_summary
+        .as_deref()
+        .expect("last_copied_summary must be populated");
+    assert!(summary.contains("rect="));
+    assert!(summary.contains("primitives="));
+
+    // 底栏必须产出祖先面包屑热区，点击根面包屑可将选中切换到根节点。
+    let root_crumb = devtools_hit_center(&rt, unbound_widgets::devtools_breadcrumb_node_key(0));
+    rt.pointer_down(root_crumb, PointerButton::Left);
+    rt.pointer_up(root_crumb, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    let root_key = rt.inspector().last_snapshot().expect("snapshot").nodes[0].key;
+    assert_eq!(rt.devtools_state().selected_key, Some(root_key));
+}
+
+#[test]
+fn devtools_fallback_projected_tree_populates_non_world_views() {
+    struct RawSceneOnlyApp;
+
+    impl Application for RawSceneOnlyApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let collector = view.collector();
+            collector.regions.push(unbound_input::HitRegion::new(
+                0xABCD_0001,
+                0,
+                10,
+                Rect::new(40.0, 60.0, 120.0, 36.0),
+            ));
+            collector.semantics.reset(1);
+            collector.semantics.upsert(
+                1,
+                unbound_a11y::A11yNode::new(
+                    accesskit::Role::Window,
+                    "RawWindow",
+                    Rect::new(0.0, 0.0, 800.0, 600.0),
+                ),
+            );
+            collector.semantics.upsert(
+                0xABCD_0001,
+                unbound_a11y::A11yNode::new(
+                    accesskit::Role::Button,
+                    "ProjectedButton",
+                    Rect::new(40.0, 60.0, 120.0, 36.0),
+                ),
+            );
+            collector.semantics.set_children(1, &[0xABCD_0001]);
+        }
+    }
+
+    let mut rt = AppRuntime::new(RawSceneOnlyApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+    let picked = rt.inspect_at(Vec2::new(80.0, 75.0));
+    assert_eq!(picked, Some(0xABCD_0001));
+    let _ = rt.frame(1.0 / 60.0);
+
+    let snap = rt.inspector().last_snapshot().expect("fallback snapshot");
+    assert!(
+        snap.nodes.len() >= 2,
+        "fallback projected tree must expose semantics/region nodes, got {}",
+        snap.nodes.len()
+    );
+    let detail = snap.selected.as_ref().expect("projected selected detail");
+    assert_eq!(detail.key, 0xABCD_0001);
+    assert_eq!(detail.label, "ProjectedButton");
+}

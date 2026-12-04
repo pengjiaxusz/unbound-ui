@@ -25,6 +25,8 @@ pub enum Target {
     Snap,
     /// 切换性能 HUD。
     Hud,
+    /// 切换内置 UI DevTools 检查面板。
+    DevTools,
     /// 悬浮性能监测器卡片本体（与顶栏开关按钮隔离，避免点击卡片本体误关 HUD）。
     HudOverlay,
     /// 聚焦全局搜索框。
@@ -135,6 +137,7 @@ const TAG_CONTENT_NAV_ROADMAP: u64 = 39;
 const TAG_PARITY_LIST_SCROLLBAR: u64 = 40;
 const TAG_CONTROL_PLANNED_TOGGLE: u64 = 41;
 const TAG_HUD_OVERLAY: u64 = 42;
+const TAG_DEVTOOLS: u64 = 43;
 
 /// 展厅的语义根节点。
 pub const ROOT: u64 = 1;
@@ -165,6 +168,7 @@ pub const fn id(target: Target) -> u64 {
         Target::Lang(index) => tag(TAG_LANG) | index as u64,
         Target::Snap => tag(TAG_SNAP),
         Target::Hud => tag(TAG_HUD),
+        Target::DevTools => tag(TAG_DEVTOOLS),
         Target::HudOverlay => tag(TAG_HUD_OVERLAY),
         Target::Search => tag(TAG_SEARCH),
         Target::SearchResult(page) => tag(TAG_SEARCH_RESULT) | page as u64,
@@ -225,6 +229,7 @@ pub const fn decode(value: u64) -> Option<Target> {
         TAG_LANG => Target::Lang((low & 0xff) as u8),
         TAG_SNAP => Target::Snap,
         TAG_HUD => Target::Hud,
+        TAG_DEVTOOLS => Target::DevTools,
         TAG_HUD_OVERLAY => Target::HudOverlay,
         TAG_SEARCH => Target::Search,
         TAG_SEARCH_RESULT => Target::SearchResult((low & 0xff) as u8),
@@ -290,6 +295,7 @@ mod tests {
             Target::Lang(1),
             Target::Snap,
             Target::Hud,
+            Target::DevTools,
             Target::HudOverlay,
             Target::Search,
             Target::SearchResult(7),

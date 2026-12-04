@@ -765,6 +765,8 @@ pub struct GalleryState {
     /// 自定义 FPS 上限的共享编辑状态。
     pub fps_input: TextEditor,
     pub show_hud: bool,
+    /// 当前内置 UI DevTools 面板是否处于开启状态（镜像运行时状态，用于顶栏按钮高亮）。
+    pub show_devtools: bool,
     /// 统一运行时性能采集器（ADR-0071），供浮层 HUD 与 Telemetry 专页共享真实快照。
     pub perf: unbound_app::PerformanceCollector,
     pub content_scroll: f32,
@@ -830,6 +832,7 @@ impl Default for GalleryState {
             // HUD 是从顶栏打开的浮动弹出层；默认显示会在 960×600 下遮挡首屏卡片。
             //
             show_hud: false,
+            show_devtools: false,
             perf: {
                 let mut collector = unbound_app::PerformanceCollector::new();
                 collector.set_fps_limit(120);

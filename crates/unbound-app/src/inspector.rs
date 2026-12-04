@@ -377,6 +377,22 @@ impl Inspector {
         regions: &[HitRegion],
         pointer: Vec2,
     ) -> Option<u64> {
+        // 应用热区优先：若命中的有效页面热区不在 `UiWorld` 中（自绘/直拼场景），直接返回该热区键，
+        // 与回退投影树节点键保持一一对应。
+        for region in regions.iter().rev() {
+            if region.layer == DEBUG_LAYER || is_devtools_key(region.node) || region.node == 0 {
+                continue;
+            }
+            if !region.bounds.contains_point(pointer)
+                || region.clip.is_some_and(|c| !c.rect.contains_point(pointer))
+            {
+                continue;
+            }
+            if let Some(id) = world.find_key(region.node) {
+                return resolve_snapshot_key_for_id(world, id);
+            }
+            return Some(region.node);
+        }
         let id = pick_page_node_id(world, regions, pointer)?;
         resolve_snapshot_key_for_id(world, id)
     }
@@ -529,18 +545,37 @@ impl Inspector {
             });
         }
 
+        // 当应用采用自绘/直拼场景而未写入 `UiWorld` 子树时，自动从 `Semantics` 与 `HitRegion`
+        // 投影结构化节点树，保证 Elements 树与元素拾取在所有视图架构下开箱即用。
+        let used_fallback_tree = if nodes.len() <= 1 {
+            let projected =
+                build_projected_fallback_nodes(semantics, collector, &violation_keys, viewport);
+            if !projected.is_empty() {
+                nodes = projected;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
         let selected_key = self
             .devtools
             .selected_key
             .or_else(|| self.pick.as_ref().map(|p| p.key));
         let selected = selected_key.and_then(|key| {
-            let id = key_to_id
-                .get(&key)
-                .copied()
-                .or_else(|| world.find_key(key))?;
-            Some(build_selected_detail(
-                world, id, key, semantics, collector, theme_lut,
-            ))
+            if let Some(id) = key_to_id.get(&key).copied().or_else(|| world.find_key(key)) {
+                if !used_fallback_tree || key_to_id.contains_key(&key) {
+                    return Some(build_selected_detail(
+                        world, id, key, semantics, collector, theme_lut,
+                    ));
+                }
+            }
+            nodes
+                .iter()
+                .find(|n| n.key == key)
+                .map(|node| build_projected_selected_detail(node, semantics))
         });
 
         let hovered_node_key = self.devtools.hovered_tree_key.or_else(|| {
@@ -692,6 +727,194 @@ fn truncate_label(text: &str, max_chars: usize) -> String {
         format!("{prefix}...")
     } else {
         prefix
+    }
+}
+
+/// 在 `UiWorld` 仅含空根节点的非布局树视图下，从 `Semantics` 语义树与 `SceneCollector::regions`
+/// 投影结构化的只读节点列表，保证 Elements 树与拾取详情立即可用。
+fn build_projected_fallback_nodes(
+    semantics: &Semantics,
+    collector: &SceneCollector,
+    violation_keys: &FxHashSet<u64>,
+    viewport: Vec2,
+) -> Vec<DevToolsNodeItem> {
+    let mut nodes = Vec::new();
+    let mut seen: FxHashSet<u64> = FxHashSet::default();
+
+    let mut region_bounds: FxHashMap<u64, Rect> = FxHashMap::default();
+    for region in &collector.regions {
+        if region.layer == DEBUG_LAYER || is_devtools_key(region.node) || region.node == 0 {
+            continue;
+        }
+        region_bounds.entry(region.node).or_insert(region.bounds);
+    }
+
+    // 1. 优先从 `Semantics` 语义根做先序 DFS 投影，保留真实父子层级与角色标签。
+    let mut root_key: Option<u64> = None;
+    if !semantics.is_empty() {
+        let sem_root = semantics.root();
+        let mut stack: Vec<(u64, Option<u64>, u16)> = vec![(sem_root, None, 0)];
+        let mut guard = 0usize;
+        let max_visit = semantics.len().saturating_add(64);
+        while let Some((id, parent_key, depth)) = stack.pop() {
+            if guard > max_visit || !seen.insert(id) {
+                continue;
+            }
+            guard += 1;
+            let children = semantics.children_of(id);
+            let a11y = semantics.get(id);
+            let tag = a11y.map_or_else(|| "Root".to_owned(), |n| format!("{:?}", n.role));
+            let label = a11y.map_or_else(
+                || format!("#{id:x}"),
+                |n| {
+                    let trimmed = n.label.trim();
+                    if trimmed.is_empty() {
+                        format!("#{id:x}")
+                    } else {
+                        truncate_label(trimmed, 40)
+                    }
+                },
+            );
+            let mut world_rect =
+                a11y.map_or_else(|| Rect::new(0.0, 0.0, viewport.x, viewport.y), |n| n.bounds);
+            if world_rect.size.x <= 0.0 && world_rect.size.y <= 0.0 {
+                if let Some(&rb) = region_bounds.get(&id) {
+                    world_rect = rb;
+                } else if parent_key.is_none() {
+                    world_rect = Rect::new(0.0, 0.0, viewport.x, viewport.y);
+                }
+            }
+            let primitive_count = collector
+                .node_spans
+                .get(&id)
+                .map_or(0, |(start, end)| end.saturating_sub(*start));
+            let is_hidden = world_rect.size.x <= 0.0 && world_rect.size.y <= 0.0;
+            if root_key.is_none() {
+                root_key = Some(id);
+            }
+            nodes.push(DevToolsNodeItem {
+                key: id,
+                parent_key,
+                depth,
+                has_children: !children.is_empty(),
+                tag,
+                label,
+                world_rect,
+                primitive_count,
+                has_violation: violation_keys.contains(&id),
+                is_hidden,
+                is_portal: false,
+            });
+            for &child in children.iter().rev() {
+                stack.push((child, Some(id), depth.saturating_add(1)));
+            }
+        }
+    }
+
+    // 2. 补充仅存在于 `collector.regions` 中的应用热区（排除 DEBUG_LAYER 与 DevTools 保留键）。
+    let mut orphan_regions: Vec<(u64, Rect, bool)> = Vec::new();
+    for region in &collector.regions {
+        if region.layer == DEBUG_LAYER || is_devtools_key(region.node) || region.node == 0 {
+            continue;
+        }
+        if seen.insert(region.node) {
+            orphan_regions.push((region.node, region.bounds, region.layer > 0));
+        }
+    }
+
+    if !orphan_regions.is_empty() {
+        let parent_for_orphans = if let Some(rk) = root_key {
+            if let Some(root_item) = nodes.iter_mut().find(|n| n.key == rk) {
+                root_item.has_children = true;
+            }
+            rk
+        } else {
+            let synthetic_root = (1u64 << 63) | 1;
+            nodes.push(DevToolsNodeItem {
+                key: synthetic_root,
+                parent_key: None,
+                depth: 0,
+                has_children: true,
+                tag: "Root".to_owned(),
+                label: "Viewport".to_owned(),
+                world_rect: Rect::new(0.0, 0.0, viewport.x, viewport.y),
+                primitive_count: 0,
+                has_violation: false,
+                is_hidden: false,
+                is_portal: false,
+            });
+            synthetic_root
+        };
+
+        for (key, bounds, is_portal) in orphan_regions {
+            let a11y = semantics.get(key);
+            let tag = a11y.map_or_else(|| "Region".to_owned(), |n| format!("{:?}", n.role));
+            let label = resolve_node_label(key, a11y, None);
+            let primitive_count = collector
+                .node_spans
+                .get(&key)
+                .map_or(0, |(start, end)| end.saturating_sub(*start));
+            nodes.push(DevToolsNodeItem {
+                key,
+                parent_key: Some(parent_for_orphans),
+                depth: 1,
+                has_children: false,
+                tag,
+                label,
+                world_rect: bounds,
+                primitive_count,
+                has_violation: violation_keys.contains(&key),
+                is_hidden: bounds.size.x <= 0.0 && bounds.size.y <= 0.0,
+                is_portal,
+            });
+        }
+    }
+
+    nodes
+}
+
+/// 为非 `UiWorld` 回退投影节点构造只读 [`DevToolsSelectedDetail`]。
+fn build_projected_selected_detail(
+    node: &DevToolsNodeItem,
+    semantics: &Semantics,
+) -> DevToolsSelectedDetail {
+    let box_model =
+        BoxModelMetrics::from_border_rect(node.world_rect, [0.0; 4], [0.0; 4], [0.0; 4]);
+    let layout_props = vec![
+        StyleProperty {
+            name: "bounds".to_owned(),
+            value: format!(
+                "({:.1}, {:.1}) {:.1} x {:.1}",
+                node.world_rect.origin.x,
+                node.world_rect.origin.y,
+                node.world_rect.size.x,
+                node.world_rect.size.y
+            ),
+            swatch_rgba: None,
+        },
+        StyleProperty {
+            name: "source".to_owned(),
+            value: "Projected (Semantics / HitRegion)".to_owned(),
+            swatch_rgba: None,
+        },
+        StyleProperty {
+            name: "primitives".to_owned(),
+            value: node.primitive_count.to_string(),
+            swatch_rgba: None,
+        },
+    ];
+    DevToolsSelectedDetail {
+        key: node.key,
+        tag: node.tag.clone(),
+        label: node.label.clone(),
+        source_loc: String::new(),
+        box_model,
+        style_groups: vec![StylePropertyGroup {
+            title: "Layout".to_owned(),
+            properties: layout_props,
+        }],
+        a11y: build_a11y_info(node.key, semantics),
+        primitive_count: node.primitive_count,
     }
 }
 

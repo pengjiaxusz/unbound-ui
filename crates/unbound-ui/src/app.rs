@@ -207,6 +207,8 @@ pub struct AppConfig {
     pub splash: SplashConfig,
     /// 工作区、垂直标签栏与命名工作空间开关配置（默认保持单视图向后兼容）。
     pub workspace: WorkspaceConfig,
+    /// 内置 UI DevTools 启用策略（默认 [`unbound_widgets::DevToolsPolicy::Enabled`]）。
+    pub devtools_policy: unbound_widgets::DevToolsPolicy,
 }
 
 impl Default for AppConfig {
@@ -225,6 +227,7 @@ impl Default for AppConfig {
             show_title_bar_icon: true,
             splash: SplashConfig::default(),
             workspace: WorkspaceConfig::default(),
+            devtools_policy: unbound_widgets::DevToolsPolicy::Enabled,
         }
     }
 }

@@ -44,3 +44,5 @@ pub use unbound_widgets::shell::ShellIcon;
 pub use unbound_widgets::title_bar::{TitleBarChrome, WindowCaptionButton, WindowCaptionKind};
 pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
 pub use unbound_widgets::{ControlState, PointerPhase, WidgetOutput};
+
+pub use unbound_widgets::DevToolsPolicy;

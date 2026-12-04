@@ -202,6 +202,7 @@ pub use tray::{
 };
 pub use unbound_abi::{FillColor, NodeCursorIcon};
 pub use unbound_input::CustomCursorId;
+pub use unbound_widgets::DevToolsPolicy;
 pub use unbound_widgets::{
     build_drag_hud_layout, emit_canvas_tile_layer_in_layer, emit_checkerboard,
     emit_drag_feedback_hud, emit_drag_feedback_hud_with_text, emit_draw_list,
@@ -1097,6 +1098,18 @@ pub struct AppContext {
     pending_perf_click_through: Option<bool>,
     /// 待同步回运行时的托管热键覆写（`Some(None)` 表示禁用热键）。
     pending_perf_hotkey: Option<Option<AppKey>>,
+    /// 当前 UI DevTools 是否处于开启状态（只读镜像，每帧由运行时同步）。
+    pub devtools_open: bool,
+    /// 当前生效的 UI DevTools 策略（只读镜像，每帧由运行时同步）。
+    pub devtools_policy: unbound_widgets::DevToolsPolicy,
+    /// 待同步回运行时的 UI DevTools 策略覆写。
+    pending_devtools_policy: Option<unbound_widgets::DevToolsPolicy>,
+    /// 待同步回运行时的 UI DevTools 开关切换请求。
+    pending_devtools_toggle: bool,
+    /// 待同步回运行时的 UI DevTools Pick 模式切换请求。
+    pending_devtools_pick: bool,
+    /// 待同步回运行时的 UI DevTools 坐标直达检查请求。
+    pending_devtools_inspect_at: Option<Vec2>,
     /// 当前宿主产品主题风格预设（如 `ProductPreset::RenderWorkbench`）。
     pub preset: unbound_theme::ProductPreset,
     /// 当前 OKLCH 品牌强调色预设（共 10 套）。
@@ -1269,6 +1282,12 @@ impl AppContext {
             pending_perf_corner: None,
             pending_perf_click_through: None,
             pending_perf_hotkey: None,
+            devtools_open: false,
+            devtools_policy: unbound_widgets::DevToolsPolicy::Enabled,
+            pending_devtools_policy: None,
+            pending_devtools_toggle: false,
+            pending_devtools_pick: false,
+            pending_devtools_inspect_at: None,
             preset: unbound_theme::ProductPreset::Win11,
             accent: unbound_theme::AccentBrand::Blue,
             system_accent: None,
@@ -2071,9 +2090,30 @@ impl AppContext {
         self.pending_perf_click_through = Some(click_through);
     }
 
-    /// 覆写或禁用窗口级托管性能监测器热键（传 `None` 禁用默认 `F12` 绑定）。
+    /// 覆写或禁用窗口级托管性能监测器热键（传 `None` 禁用默认 `F9` 绑定）。
     pub fn set_performance_monitor_hotkey(&mut self, hotkey: Option<AppKey>) {
         self.pending_perf_hotkey = Some(hotkey);
+    }
+
+    /// 设置窗口级 UI DevTools 启用策略（`Enabled` / `HotkeyOnly` / `Disabled`）。
+    pub fn set_devtools_policy(&mut self, policy: unbound_widgets::DevToolsPolicy) {
+        self.devtools_policy = policy;
+        self.pending_devtools_policy = Some(policy);
+    }
+
+    /// 请求切换 UI DevTools 面板开关（若当前策略为 `Disabled` 则被忽略）。
+    pub fn request_devtools_toggle(&mut self) {
+        self.pending_devtools_toggle = true;
+    }
+
+    /// 请求切换 UI DevTools Pick Element 拾取模式（若当前策略为 `Disabled` 则被忽略）。
+    pub fn request_devtools_pick(&mut self) {
+        self.pending_devtools_pick = true;
+    }
+
+    /// 请求立即开启 UI DevTools 并锁定 `pos` 坐标下的页面元素。
+    pub fn request_devtools_inspect_at(&mut self, pos: Vec2) {
+        self.pending_devtools_inspect_at = Some(pos);
     }
 
     /// 注册或更新一条下游业务自定义性能指标。
@@ -8514,6 +8554,10 @@ struct ActiveContextMenu {
     open_submenu_path: Vec<usize>,
     /// 所有已展开层级的面板快照（索引 0 为根菜单，索引 `d` 为第 `d` 级子菜单）。
     levels: Vec<ActiveContextMenuLevel>,
+    /// 若本菜单由运行时自动追加了「Inspect Element」保留项，记录其在根菜单中的索引。
+    inspect_item_index: Option<usize>,
+    /// 触发该上下文菜单时的逻辑坐标（点击「Inspect Element」时据此拾取原目标元素）。
+    inspect_origin: Vec2,
 }
 
 /// 负责事件归约与场景 diff 的应用运行时。
@@ -8614,6 +8658,10 @@ pub struct AppRuntime<A: Application> {
     on_keymap_override_changed: Option<KeymapOverridesCallback>,
     last_focused: Option<u64>,
     inspector: Inspector,
+    /// UI DevTools 内置启用策略（默认 [`unbound_widgets::DevToolsPolicy::Enabled`]）。
+    devtools_policy: unbound_widgets::DevToolsPolicy,
+    /// 最近一次右键按下的逻辑坐标（供上下文菜单「Inspect Element」精准锁定原目标节点）。
+    last_right_click_pos: Option<Vec2>,
     /// 宿主通过 [`Self::set_devtools_top_inset`] 显式设置的 DevTools 顶部避让覆盖值。
     devtools_top_inset_override: Option<f32>,
     performance: PerformanceCollector,
@@ -8780,6 +8828,8 @@ impl<A: Application> AppRuntime<A> {
             on_keymap_override_changed: None,
             last_focused: None,
             inspector: Inspector::new(),
+            devtools_policy: unbound_widgets::DevToolsPolicy::Enabled,
+            last_right_click_pos: None,
             devtools_top_inset_override: None,
             performance: PerformanceCollector::new(),
             debug_sanitizers: false,
@@ -9171,9 +9221,44 @@ impl<A: Application> AppRuntime<A> {
         &mut self.inspector
     }
 
-    /// 切换检查器 / UI DevTools 面板；返回新状态。
+    /// 返回当前生效的 UI DevTools 内置策略。
+    #[must_use]
+    pub const fn devtools_policy(&self) -> unbound_widgets::DevToolsPolicy {
+        self.devtools_policy
+    }
+
+    /// 设置 UI DevTools 内置策略；切为 [`unbound_widgets::DevToolsPolicy::Disabled`] 时自动关闭面板。
+    pub fn set_devtools_policy(&mut self, policy: unbound_widgets::DevToolsPolicy) {
+        self.devtools_policy = policy;
+        self.ctx.devtools_policy = policy;
+        if policy.is_disabled() && self.inspector.enabled() {
+            self.inspector.set_enabled(false);
+            self.ctx.devtools_open = false;
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+        }
+    }
+
+    /// 设置运行时内部字形缓存写入 GPU `AtlasSet` 时的起始层偏移（供外部自持独立字形缓存的宿主做层段隔离）。
+    pub fn set_glyph_base_layer(&mut self, base_layer: u32) {
+        self.glyph_cache.set_base_layer(base_layer);
+        self.force_rebuild = true;
+        self.dirty |= DirtyFlags::PAINT;
+    }
+
+    /// 切换检查器 / UI DevTools 面板；返回新状态。若当前策略为 `Disabled`，保持关闭。
     pub fn toggle_inspector(&mut self) -> bool {
+        if self.devtools_policy.is_disabled() {
+            if self.inspector.enabled() {
+                self.inspector.set_enabled(false);
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+            }
+            self.ctx.devtools_open = false;
+            return false;
+        }
         let enabled = self.inspector.toggle();
+        self.ctx.devtools_open = enabled;
         // 覆盖层属于场景的一部分，因此即使没有控件变脏，下一帧也必须重建。
         self.force_rebuild = true;
         self.dirty |= DirtyFlags::PAINT;
@@ -9187,6 +9272,9 @@ impl<A: Application> AppRuntime<A> {
 
     /// 切换 DevTools Pick Element 拾取模式；若 DevTools 未开启则先开启并进入拾取态。
     pub fn toggle_devtools_pick(&mut self) -> bool {
+        if self.devtools_policy.is_disabled() {
+            return false;
+        }
         if !self.inspector.enabled() {
             self.inspector.set_enabled(true);
             self.inspector.devtools_mut().pick_mode = true;
@@ -9194,9 +9282,35 @@ impl<A: Application> AppRuntime<A> {
             let pick = &mut self.inspector.devtools_mut().pick_mode;
             *pick = !*pick;
         }
+        self.ctx.devtools_open = self.inspector.enabled();
         self.force_rebuild = true;
         self.dirty |= DirtyFlags::PAINT;
         self.inspector.devtools().pick_mode
+    }
+
+    /// 开启 UI DevTools 并立即检查逻辑坐标 `pos` 处的页面元素（展开祖先链并锁定选中）。
+    ///
+    /// 若当前策略为 [`unbound_widgets::DevToolsPolicy::Disabled`]，返回 `None` 且不开启面板。
+    pub fn inspect_at(&mut self, pos: Vec2) -> Option<u64> {
+        if self.devtools_policy.is_disabled() {
+            return None;
+        }
+        self.inspector.set_enabled(true);
+        self.ctx.devtools_open = true;
+        self.inspector
+            .update(&self.world, self.router.regions(), pos);
+        let picked = self
+            .inspector
+            .pick_page_node_key(&self.world, self.router.regions(), pos);
+        let viewport = self.ctx.viewport;
+        if let Some(target_key) = picked {
+            self.inspector.select_node_and_expand(target_key, viewport);
+        } else {
+            self.inspector.devtools_mut().pick_mode = false;
+        }
+        self.force_rebuild = true;
+        self.dirty |= DirtyFlags::PAINT;
+        picked
     }
 
     /// 只读访问 UI DevTools 状态机。
@@ -9469,6 +9583,28 @@ impl<A: Application> AppRuntime<A> {
                         changed = true;
                     }
                 }
+                Some(unbound_widgets::DevToolsHitTarget::CopySummaryButton) => {
+                    if let Some(summary) = self
+                        .inspector
+                        .last_snapshot()
+                        .and_then(|snap| snap.selected.as_ref())
+                        .map(unbound_widgets::format_diagnostic_summary)
+                    {
+                        self.ctx.clipboard_set(&summary);
+                        self.inspector.devtools_mut().last_copied_summary = Some(summary);
+                        changed = true;
+                    }
+                }
+                Some(unbound_widgets::DevToolsHitTarget::BreadcrumbNode(node_idx)) => {
+                    let node_key = self
+                        .inspector
+                        .last_snapshot()
+                        .and_then(|snap| snap.nodes.get(node_idx).map(|n| n.key));
+                    if let Some(node_key) = node_key {
+                        self.inspector.select_node_and_expand(node_key, viewport);
+                        changed = true;
+                    }
+                }
                 Some(unbound_widgets::DevToolsHitTarget::TreeToggle(node_idx)) => {
                     let node_key = self
                         .inspector
@@ -9693,6 +9829,27 @@ impl<A: Application> AppRuntime<A> {
         self.performance.record_frame(input);
         self.ctx.performance_snapshot = self.performance.snapshot().clone();
         self.ctx.perf_monitor_visible = self.performance.is_active();
+        self.sync_devtools_context_overrides();
+    }
+
+    /// 消费 `AppContext` 侧排队的 UI DevTools 策略覆写与动作请求，并同步只读镜像字段。
+    fn sync_devtools_context_overrides(&mut self) {
+        if let Some(policy) = self.ctx.pending_devtools_policy.take() {
+            self.set_devtools_policy(policy);
+        }
+        if self.ctx.pending_devtools_toggle {
+            self.ctx.pending_devtools_toggle = false;
+            let _ = self.toggle_devtools();
+        }
+        if self.ctx.pending_devtools_pick {
+            self.ctx.pending_devtools_pick = false;
+            let _ = self.toggle_devtools_pick();
+        }
+        if let Some(pos) = self.ctx.pending_devtools_inspect_at.take() {
+            let _ = self.inspect_at(pos);
+        }
+        self.ctx.devtools_open = self.inspector.enabled();
+        self.ctx.devtools_policy = self.devtools_policy;
     }
 
     /// 将 [`AppContext`] 中排队的监测器控制命令同步回 [`PerformanceCollector`]。
@@ -10622,6 +10779,15 @@ impl<A: Application> AppRuntime<A> {
         if let Some(flags) = self.handle_devtools_pointer_down(pos, button) {
             return flags;
         }
+        if button == PointerButton::Right {
+            self.last_right_click_pos = Some(pos);
+            if self.current_modifiers.shift && self.devtools_policy.allows_shift_right_click() {
+                self.ctx.pointer = pos;
+                let _ = self.inspect_at(pos);
+                self.suppress_pointer_up_button = Some(PointerButton::Right);
+                return DirtyFlags::PAINT;
+            }
+        }
         if button == PointerButton::Left
             && self.performance.managed_overlay
             && self.performance.is_active()
@@ -11136,7 +11302,7 @@ impl<A: Application> AppRuntime<A> {
                 && !modifiers.ctrl
                 && !modifiers.shift
                 && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'i')));
-        if pressed && is_devtools_toggle {
+        if pressed && is_devtools_toggle && self.devtools_policy.allows_hotkeys() {
             // F12 / Ctrl+Shift+I / Meta+Alt+I 独占切换 UI DevTools，绝不触发 PerformanceMonitor 或传递给应用。
             self.toggle_inspector();
             return DirtyFlags::PAINT;
@@ -11145,7 +11311,7 @@ impl<A: Application> AppRuntime<A> {
             ((modifiers.ctrl && modifiers.shift && !modifiers.alt && !modifiers.meta)
                 || (modifiers.meta && modifiers.shift && !modifiers.ctrl && !modifiers.alt))
                 && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'c'));
-        if pressed && is_devtools_pick {
+        if pressed && is_devtools_pick && self.devtools_policy.allows_hotkeys() {
             // Ctrl+Shift+C / Meta+Shift+C 打开 DevTools 并切换 Pick Element 模式。
             self.toggle_devtools_pick();
             return DirtyFlags::PAINT;
@@ -11712,6 +11878,7 @@ impl<A: Application> AppRuntime<A> {
     /// 无脏标志且未强制重建的帧为空操作，报告 [`SceneDiff::Identical`]——零开销路径。
     ///
     pub fn frame(&mut self, dt: f32) -> FrameReport {
+        self.sync_devtools_context_overrides();
         self.frame_count = self.frame_count.wrapping_add(1);
         self.advance(dt);
         // 界面语言切换会改变东亚字体族（简中 / 繁中 / 日文 / 韩文的汉字字形不同）。
@@ -15461,6 +15628,31 @@ impl<A: Application> AppRuntime<A> {
                 } => {
                     let mut desc = desc.clone();
                     desc.z = entry.z_base.saturating_add(desc.z.min(100));
+                    let mut inspect_item_index = desc.items.iter().position(|item| {
+                        item.id.as_ref().is_some_and(|id| {
+                            id.as_str() == unbound_widgets::DEVTOOLS_INSPECT_CONTEXT_MENU_ID
+                        })
+                    });
+                    if inspect_item_index.is_none()
+                        && self.devtools_policy.injects_context_menu_item()
+                    {
+                        if !desc.items.is_empty() {
+                            desc.items.push(unbound_widgets::MenuItem::separator());
+                        }
+                        inspect_item_index = Some(desc.items.len());
+                        desc.items.push(
+                            unbound_widgets::MenuItem::action("Inspect Element")
+                                .with_id(unbound_widgets::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
+                                .with_shortcut("Ctrl+Shift+C"),
+                        );
+                        let new_h = desc.content_height();
+                        desc.rect.size.y = new_h;
+                        let vp_h = desc.viewport.map_or(self.ctx.viewport.y, |v| v.max().y);
+                        if desc.rect.max().y > vp_h {
+                            desc.rect.origin.y = (vp_h - new_h).max(0.0);
+                        }
+                    }
+                    let inspect_origin = self.last_right_click_pos.unwrap_or(desc.rect.origin);
                     desc.sync_shortcuts(&self.command_registry, &self.keymap_overrides);
                     resolve_menu_item_icons(&self.asset_hub, &mut desc.items);
                     let raw_open_path = self
@@ -15646,6 +15838,8 @@ impl<A: Application> AppRuntime<A> {
                         owner_key: *owner_key,
                         open_submenu_path,
                         levels,
+                        inspect_item_index,
+                        inspect_origin,
                     });
                 }
                 WidgetSpec::CommandPalette {
@@ -16772,6 +16966,34 @@ impl<A: Application> AppRuntime<A> {
                 if let Some((menu_owner_key, item_path, has_submenu, keep_open)) =
                     self.resolve_context_menu_item_path(target)
                 {
+                    if item_path.len() == 1 {
+                        let inspect_origin = self.active_context_menus.iter().rev().find_map(|m| {
+                            if m.owner_key == menu_owner_key
+                                && m.inspect_item_index == Some(item_path[0])
+                            {
+                                Some(m.inspect_origin)
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(origin) = inspect_origin {
+                            self.context_menu_submenu_paths.remove(&menu_owner_key);
+                            let did_close = self.overlays.close(menu_owner_key, &mut self.focus);
+                            if did_close {
+                                self.sync_focus_context();
+                            }
+                            let _ = self.inspect_at(origin);
+                            let mut flags = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                            if did_close {
+                                flags = flags.merge(self.dispatch(AppEvent::OverlayDismissed {
+                                    node: menu_owner_key,
+                                }));
+                            }
+                            self.force_rebuild = true;
+                            self.mark(flags);
+                            return flags;
+                        }
+                    }
                     if has_submenu {
                         self.context_menu_submenu_paths
                             .insert(menu_owner_key, item_path);
