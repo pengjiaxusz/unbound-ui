@@ -82,8 +82,9 @@ pub use custom_cursor::{
     MAX_CUSTOM_CURSOR_SIZE, ROTATED_CURSOR_ANGLE_BUCKETS,
 };
 pub use dialogs::{
-    open_file, open_file_async, open_files, pick_folder, pick_folder_async, save_file,
-    save_file_async, set_mock_dialog_path, show_native_crash_dialog, FileDialogConfig,
+    open_file, open_file_async, open_files, open_files_async, pick_folder, pick_folder_async,
+    pick_folders, pick_folders_async, save_file, save_file_async, set_mock_dialog_path,
+    set_mock_dialog_paths, show_native_crash_dialog, FileDialogConfig,
 };
 pub use drag_bridge::{
     classify_external_drag_feedback, current_process_elevation, current_process_integrity,
