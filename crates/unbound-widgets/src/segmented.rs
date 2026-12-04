@@ -450,10 +450,155 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         };
         if let Some(text) = desc.labels.get(index) {
             let origin = Vec2::new(
-                seg_rect.origin.x + 8.0,
+                seg_rect.origin.x,
                 seg_rect.origin.y + (seg_rect.height() - SEGMENT_FONT_SIZE).max(0.0) * 0.5,
             );
-            let quads = shape(text, origin, SEGMENT_FONT_SIZE);
+            let mut quads = shape(text, origin, SEGMENT_FONT_SIZE);
+            if !quads.is_empty() {
+                let mut min_x = f32::INFINITY;
+                let mut max_x = f32::NEG_INFINITY;
+                for q in &quads {
+                    min_x = min_x.min(q.rect.origin.x);
+                    max_x = max_x.max(q.rect.max().x);
+                }
+                let ink_w = (max_x - min_x).max(0.0);
+                let pad_x = 4.0;
+                // 按段宽水平居中，并在窄段中按内边距裁剪防溢出。
+                let target_x = seg_rect.origin.x + ((seg_rect.width() - ink_w) * 0.5).max(pad_x);
+                let dx = target_x - min_x;
+                for q in &mut quads {
+                    q.rect.origin.x += dx;
+                }
+                let max_allowed_x = seg_rect.max().x - pad_x + 0.5;
+                quads.retain(|q| q.rect.max().x <= max_allowed_x);
+            }
+            glyphs(&quads, label_color, text_z, &mut primitives, &mut payloads);
+        }
+    }
+
+    primitives.push(focus_ring(
+        desc.rect,
+        4.0,
+        Token::FOCUS_RING,
+        2.0,
+        base_z.saturating_add(4),
+        state.focused && !disabled,
+    ));
+
+    WidgetOutput {
+        primitives,
+        payloads,
+        hit: (!disabled).then(|| {
+            HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
+                .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                .with_cursor(CursorKind::Pointer)
+        }),
+        a11y: Some(A11yNode::new(Role::TabList, "Segmented", desc.rect).disabled(disabled)),
+        focusable: !disabled,
+        ..Default::default()
+    }
+}
+
+/// 整体发射分段单选条图元，并使用 [`crate::ergonomics::TextCtx::shape_line_ellipsized`] 居中塑形各段标签防溢出。
+#[must_use]
+pub fn shape_and_emit_segmented(
+    node: u64,
+    desc: &SegmentedDesc,
+    state: ControlState,
+    text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+) -> WidgetOutput {
+    let base_z = desc.z;
+    let disabled = state.disabled;
+    let hovered = !disabled && state.phase == PointerPhase::Hovered;
+    let pressed = !disabled && state.phase == PointerPhase::Pressed;
+    let tokens = SegmentedTokens::standard();
+
+    let frame_bg = if disabled {
+        Token::CONTROL_DISABLED_BG
+    } else {
+        tokens.frame
+    };
+    let frame_border = if disabled {
+        Token::CONTROL_DISABLED_BORDER
+    } else if state.selected {
+        Token::PRIMARY
+    } else if hovered || pressed {
+        Token::INPUT_BORDER_HOVER
+    } else {
+        Token::CONTROL_STROKE
+    };
+
+    let count = desc.count();
+    let active_index = desc.selected.min(count.saturating_sub(1));
+    let mut primitives = Vec::with_capacity(2 + count);
+    let mut payloads = Vec::new();
+
+    primitives.push(outlined(
+        desc.rect,
+        4.0,
+        frame_bg,
+        frame_border,
+        1.0,
+        0.0,
+        base_z,
+    ));
+
+    let slot_z = base_z.saturating_add(1);
+    let text_z = base_z.saturating_add(2);
+    for index in 0..count {
+        let seg_rect = desc.segment_rect(index);
+        let is_active = index == active_index;
+        let slot_disabled = disabled || desc.is_disabled(index);
+
+        let (slot_fill, slot_border, border_w) = if is_active {
+            if slot_disabled {
+                (Token::CONTROL_DISABLED_BORDER, Token::NONE, 0.0)
+            } else if pressed {
+                (Token::PRIMARY_PRESSED, Token::PRIMARY_PRESSED, 1.0)
+            } else if hovered {
+                (Token::PRIMARY_HOVER, Token::PRIMARY_HOVER, 1.0)
+            } else {
+                (tokens.selected, tokens.selected_border, 1.0)
+            }
+        } else if !slot_disabled && hovered {
+            (tokens.hover, Token::NONE, 0.0)
+        } else {
+            (Token::NONE, Token::NONE, 0.0)
+        };
+
+        primitives.push(outlined(
+            seg_rect,
+            4.0,
+            slot_fill,
+            slot_border,
+            border_w,
+            0.0,
+            slot_z,
+        ));
+
+        let label_color = if slot_disabled {
+            Token::TEXT_DISABLED
+        } else if is_active {
+            tokens.label_selected
+        } else {
+            tokens.label
+        };
+        if let Some(text) = desc.labels.get(index) {
+            let pad_x = 4.0;
+            let inner = Rect::new(
+                seg_rect.origin.x + pad_x,
+                seg_rect.origin.y,
+                (seg_rect.width() - pad_x * 2.0).max(0.0),
+                seg_rect.height(),
+            );
+            let quads = text_ctx.shape_line_ellipsized(
+                text,
+                inner,
+                SEGMENT_FONT_SIZE,
+                400,
+                crate::ergonomics::AlignX::Center,
+                crate::ergonomics::AlignY::Middle,
+            );
             glyphs(&quads, label_color, text_z, &mut primitives, &mut payloads);
         }
     }

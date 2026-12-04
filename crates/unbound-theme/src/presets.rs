@@ -134,14 +134,20 @@ impl ThemeSet {
     #[must_use]
     pub fn for_product(preset: ProductPreset, accent: AccentBrand) -> Self {
         let base = Self::standard();
-        // Win11 预设自带完整八套调色板与专用强调色阶梯（WinUI 的强调填充更亮、
-        // 且深色下配深色前景），因此以它为底再套品牌色；其余预设以 Material（standard）为底。
-        let (seed_light, seed_dark) = match preset {
-            ProductPreset::Win11 => (crate::win11::light(), crate::win11::dark()),
-            _ => (
+        // Win11、AssetManager 与 RenderWorkbench 统一以 Win11 Fluent 2 调色板与强调色阶梯为底
+        // （Mica 透底 + 5% 白薄纱卡片 + 6% 白薄纱控件 + 暗色高明度强调色配深色前景），
+        // 仅显式选择 Standard 时沿用 Material 底板。
+        let uses_win11_base = matches!(
+            preset,
+            ProductPreset::Win11 | ProductPreset::AssetManager | ProductPreset::RenderWorkbench
+        );
+        let (seed_light, seed_dark) = if uses_win11_base {
+            (crate::win11::light(), crate::win11::dark())
+        } else {
+            (
                 base.palette(ThemeKind::Light).clone(),
                 base.palette(ThemeKind::Dark).clone(),
-            ),
+            )
         };
 
         let mut light_entries: Vec<(Token, Color)> = crate::TOKENS
@@ -159,23 +165,23 @@ impl ThemeSet {
             }
         };
 
-        let (lp, lh, lpr, lsoft, lon) = if preset == ProductPreset::Win11 {
+        let (lp, lh, lpr, lsoft, lon) = if uses_win11_base {
             crate::win11::accent_ramp(accent, false)
         } else {
             let (p, h, pr, soft) = accent.light_ramp();
             (p, h, pr, soft, Color::WHITE)
         };
-        let (dp, dh, dpr, dsoft, don) = if preset == ProductPreset::Win11 {
+        let (dp, dh, dpr, dsoft, don) = if uses_win11_base {
             crate::win11::accent_ramp(accent, true)
         } else {
             let (p, h, pr, soft) = accent.dark_ramp();
             (p, h, pr, soft, Color::WHITE)
         };
 
-        // Win11 默认蓝就是 WinUI 自己的强调色阶梯：种子调色板里已是
+        // Win11 体系默认蓝就是 WinUI 自己的强调色阶梯：种子调色板里已是
         // `#005FB8`（浅）/ `#60CDFF`（深），再套 OKLCH 近似反而会让
         // 复选框、开关与滑块偏离原生像素。仅品牌色才需要重算强调色。
-        let native_accent = preset == ProductPreset::Win11 && accent == crate::AccentBrand::Blue;
+        let native_accent = uses_win11_base && accent == crate::AccentBrand::Blue;
         for (entries, (p, h, pr, soft, on)) in [
             (&mut light_entries, (lp, lh, lpr, lsoft, lon)),
             (&mut dark_entries, (dp, dh, dpr, dsoft, don)),
@@ -191,19 +197,19 @@ impl ThemeSet {
             set_tok(entries, Token::SELECTION, p.with_alpha(0.22));
             set_tok(entries, Token::INDETERMINATE_FILL, p);
             set_tok(entries, Token::PREEDIT_UNDERLINE, p);
-            if preset == ProductPreset::Win11 {
+            if uses_win11_base {
                 set_tok(entries, Token::ON_PRIMARY, on);
             }
         }
 
         // 10 套品牌色板：每格填入对应品牌的主强调色，供「颜色网格」逐格上色。
         for (idx, brand) in crate::AccentBrand::ALL.iter().enumerate() {
-            let light = if preset == ProductPreset::Win11 {
+            let light = if uses_win11_base {
                 crate::win11::accent_ramp(*brand, false).0
             } else {
                 brand.light_ramp().0
             };
-            let dark = if preset == ProductPreset::Win11 {
+            let dark = if uses_win11_base {
                 crate::win11::accent_ramp(*brand, true).0
             } else {
                 brand.dark_ramp().0
@@ -219,7 +225,7 @@ impl ThemeSet {
             .map(|&t| (t, base.palette(ThemeKind::HighContrast).color(t)))
             .collect();
         for (idx, brand) in crate::AccentBrand::ALL.iter().enumerate() {
-            let ramp = if preset == ProductPreset::Win11 {
+            let ramp = if uses_win11_base {
                 crate::win11::accent_ramp(*brand, false).0
             } else {
                 brand.light_ramp().0
@@ -227,143 +233,35 @@ impl ThemeSet {
             set_tok(&mut high_contrast_entries, Token::accent_swatch(idx), ramp);
         }
 
+        // Win11 底板已提供完整的 Mica 透底（`HEADER_BG` / `NAV_BG` 透明）、
+        // 5% 白薄纱卡片（`CARD_BG`）、6% 白薄纱控件（`CONTROL_FILL`）与 `WORKSPACE_*` 语义令牌；
+        // 专业预设仅按场景微调画布/下沉背景，不再以不透明实色覆写卡片与导航栏。
         match preset {
             ProductPreset::Win11 | ProductPreset::Standard => {}
             ProductPreset::AssetManager => {
-                // AssetManager 采用中性暗房灰底，消除蓝色偏色对贴图/材质审视的干扰
-                set_tok(
-                    &mut dark_entries,
-                    Token::SURFACE,
-                    Color::from_srgb8(20, 20, 22, 255),
-                );
-                set_tok(
-                    &mut dark_entries,
-                    Token::SURFACE_RAISED,
-                    Color::from_srgb8(28, 28, 31, 255),
-                );
+                // 资产管理场景保留纯中性暗房画布背板，消除偏色对贴图/材质审视的干扰。
                 set_tok(
                     &mut dark_entries,
                     Token::SURFACE_SUNKEN,
-                    Color::from_srgb8(13, 13, 15, 255),
-                );
-                set_tok(
-                    &mut dark_entries,
-                    Token::CARD_BG,
-                    Color::from_srgb8(26, 26, 29, 255),
+                    Color::from_srgb8(18, 18, 20, 255),
                 );
                 set_tok(
                     &mut dark_entries,
                     Token::CANVAS_BACKDROP,
                     Color::from_srgb8(15, 15, 17, 255),
                 );
-                // 暗色与亮色交互薄纱令牌对齐 Win11 中性层次，彻底消除 Material `#223454` 亮蓝选中底
-                let win11_dark = crate::win11::dark();
-                for token in [
-                    Token::NAV_SELECTED,
-                    Token::NAV_HOVER,
-                    Token::HOVER,
-                    Token::PRESSED,
-                    Token::WORKSPACE_SURFACE,
-                    Token::STATUS_BAR_SURFACE,
-                    Token::PILL_INPUT_FILL,
-                    Token::ITEM_SELECTED_BG,
-                    Token::ITEM_SELECTED_BORDER,
-                    Token::WORKSPACE_NESTED_BG_1,
-                    Token::WORKSPACE_NESTED_BG_2,
-                    Token::WORKSPACE_NESTED_BG_3,
-                    Token::WORKSPACE_NESTED_BORDER_1,
-                    Token::WORKSPACE_NESTED_BORDER_2,
-                    Token::WORKSPACE_NESTED_BORDER_3,
-                    Token::WORKSPACE_PANE_FOCUS_BORDER,
-                    Token::ACRYLIC_TINT_TRANSIENT,
-                    Token::ACRYLIC_FALLBACK,
-                    Token::FLYOUT_STROKE,
-                    Token::CAPTION_CLOSE_HOVER,
-                    Token::CAPTION_CLOSE_PRESSED,
-                    Token::ON_CAPTION_CLOSE,
-                ] {
-                    set_tok(&mut dark_entries, token, win11_dark.color(token));
-                }
-                // 补齐暗色导航栏底色，避免回退至偏蓝紫的 `#16161B`，与 Win11 暗色 `#191919` 对齐。
-                set_tok(
-                    &mut dark_entries,
-                    Token::NAV_BG,
-                    win11_dark.color(Token::WORKSPACE_SURFACE),
-                );
-                let win11_light = crate::win11::light();
-                for token in [
-                    Token::NAV_SELECTED,
-                    Token::NAV_HOVER,
-                    Token::HOVER,
-                    Token::PRESSED,
-                    Token::WORKSPACE_SURFACE,
-                    Token::STATUS_BAR_SURFACE,
-                    Token::PILL_INPUT_FILL,
-                    Token::ITEM_SELECTED_BG,
-                    Token::ITEM_SELECTED_BORDER,
-                    Token::WORKSPACE_NESTED_BG_1,
-                    Token::WORKSPACE_NESTED_BG_2,
-                    Token::WORKSPACE_NESTED_BG_3,
-                    Token::WORKSPACE_NESTED_BORDER_1,
-                    Token::WORKSPACE_NESTED_BORDER_2,
-                    Token::WORKSPACE_NESTED_BORDER_3,
-                    Token::WORKSPACE_PANE_FOCUS_BORDER,
-                    Token::ACRYLIC_TINT_TRANSIENT,
-                    Token::ACRYLIC_FALLBACK,
-                    Token::FLYOUT_STROKE,
-                    Token::CAPTION_CLOSE_HOVER,
-                    Token::CAPTION_CLOSE_PRESSED,
-                    Token::ON_CAPTION_CLOSE,
-                ] {
-                    set_tok(&mut light_entries, token, win11_light.color(token));
-                }
             }
             ProductPreset::RenderWorkbench => {
-                // RenderDebugger Launcher 对齐 Showcase Gallery 的深邃石板层次配色体系
-                set_tok(
-                    &mut dark_entries,
-                    Token::SURFACE,
-                    Color::from_srgb8(18, 19, 24, 255),
-                );
-                set_tok(
-                    &mut dark_entries,
-                    Token::SURFACE_RAISED,
-                    Color::from_srgb8(26, 28, 35, 255),
-                );
+                // 渲染工作台保留深邃冷灰画布背板与下沉区，同时完整继承 Win11 三层薄纱壳层。
                 set_tok(
                     &mut dark_entries,
                     Token::SURFACE_SUNKEN,
-                    Color::from_srgb8(13, 14, 19, 255),
+                    Color::from_srgb8(18, 19, 23, 255),
                 );
                 set_tok(
                     &mut dark_entries,
-                    Token::CARD_BG,
-                    Color::from_srgb8(25, 27, 34, 255),
-                );
-                set_tok(
-                    &mut dark_entries,
-                    Token::CARD_BORDER,
-                    Color::from_srgb8(44, 48, 59, 255),
-                );
-                set_tok(
-                    &mut dark_entries,
-                    Token::HEADER_BG,
-                    Color::from_srgb8(17, 18, 23, 0),
-                );
-                set_tok(
-                    &mut dark_entries,
-                    Token::NAV_BG,
-                    Color::from_srgb8(21, 22, 28, 255),
-                );
-                set_tok(
-                    &mut dark_entries,
-                    Token::NAV_HOVER,
-                    Color::from_srgb8(33, 36, 45, 255),
-                );
-                set_tok(
-                    &mut dark_entries,
-                    Token::NAV_SELECTED,
-                    Color::from_srgb8(34, 52, 86, 255),
+                    Token::CANVAS_BACKDROP,
+                    Color::from_srgb8(16, 17, 21, 255),
                 );
             }
         }
@@ -510,18 +408,47 @@ mod tests {
                 dark.color(Token::NAV_SELECTED),
                 Color::from_srgb8(34, 52, 84, 255)
             );
-            // 确保 AssetManager 暗色导航栏底色对齐 Win11 暗色 `#191919`（不再回退至 `#16161B`）
+            // 确保 AssetManager 完整继承 Win11 Mica 透底导航栏、半透明白薄纱卡片与控件填充
             assert_eq!(
                 dark.color(Token::NAV_BG),
-                Color::from_srgb8(25, 25, 25, 255),
-                "AssetManager dark NAV_BG must align with #191919 for accent {accent:?}"
+                win11_dark.color(Token::NAV_BG),
+                "AssetManager dark NAV_BG must inherit Win11 transparent Mica for accent {accent:?}"
+            );
+            assert_eq!(dark.color(Token::NAV_BG).a, 0.0);
+            assert_eq!(
+                dark.color(Token::CARD_BG),
+                win11_dark.color(Token::CARD_BG),
+                "AssetManager dark CARD_BG must inherit Win11 white veil for accent {accent:?}"
+            );
+            assert!(dark.color(Token::CARD_BG).a > 0.0 && dark.color(Token::CARD_BG).a < 1.0);
+            assert_eq!(
+                dark.color(Token::CONTROL_FILL),
+                win11_dark.color(Token::CONTROL_FILL),
+                "AssetManager dark CONTROL_FILL must inherit Win11 white veil for accent {accent:?}"
             );
             assert_eq!(
-                dark.color(Token::NAV_BG),
+                dark.color(Token::WORKSPACE_SURFACE),
                 win11_dark.color(Token::WORKSPACE_SURFACE),
-                "AssetManager dark NAV_BG must match win11::dark() WORKSPACE_SURFACE for accent {accent:?}"
+                "AssetManager dark WORKSPACE_SURFACE must match win11::dark() for accent {accent:?}"
             );
         }
+
+        // 确保 RenderWorkbench 同样基于 Win11 透明薄纱底板，不再使用不透明暗色卡片或 Material 蓝选中底
+        let rw = ThemeSet::for_product(ProductPreset::RenderWorkbench, AccentBrand::Blue);
+        let rw_dark = rw.palette(ThemeKind::Dark);
+        assert_eq!(rw_dark.color(Token::NAV_BG).a, 0.0);
+        assert_eq!(
+            rw_dark.color(Token::CARD_BG),
+            win11_dark.color(Token::CARD_BG)
+        );
+        assert_eq!(
+            rw_dark.color(Token::NAV_SELECTED),
+            win11_dark.color(Token::NAV_SELECTED)
+        );
+        assert_eq!(
+            rw_dark.color(Token::ON_PRIMARY),
+            win11_dark.color(Token::ON_PRIMARY)
+        );
 
         // 确保 ProductPreset::Win11 与 ProductPreset::Standard 既有基准令牌不被改动
         let win11_default = ThemeSet::for_product(ProductPreset::Win11, AccentBrand::Blue);

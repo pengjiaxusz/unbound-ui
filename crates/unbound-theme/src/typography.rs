@@ -24,6 +24,10 @@ pub mod weight {
 
 /// 字号阶梯。
 pub mod font_size {
+    /// 展示级大号标题（WinUI 3 Type Ramp `Display` = 68px）。
+    pub const DISPLAY: f32 = 68.0;
+    /// 页面主标题（WinUI 3 Type Ramp `Title` = 28px，与 [`PAGE_TITLE`] 对齐）。
+    pub const TITLE: f32 = 28.0;
     /// 页面大标题：Win11 内容页顶部的 28px 半粗标题。
     pub const PAGE_TITLE: f32 = 28.0;
     /// 弹窗 / 抽屉标题。
@@ -32,6 +36,8 @@ pub mod font_size {
     pub const SUBTITLE: f32 = 16.0;
     /// 卡片分组标题（Win11 设置页里的小节标题）。
     pub const SECTION_TITLE: f32 = 15.0;
+    /// 强调正文（WinUI 3 Type Ramp `Body Strong` = 14px，配合半粗字重使用）。
+    pub const BODY_STRONG: f32 = 14.0;
     /// 正文与卡片行标题：Win11 界面最常见的字号。
     pub const BODY: f32 = 14.0;
     /// 次级说明文字（卡片行副标题、路径、提示）。
@@ -137,6 +143,10 @@ pub mod geometry {
     pub const TREE_DIVIDER_HEIGHT: f32 = 14.0;
     /// 列表/网格项选中圆角半径（`4px`）。
     pub const ITEM_SELECTED_RADIUS: f32 = 4.0;
+    /// 设置页堆叠卡片之间的紧凑垂直间距（Win11 `SettingsCard` 实测 `3px`）。
+    pub const SETTINGS_CARD_STACK_GAP: f32 = 3.0;
+    /// 浮层容器圆角半径（菜单、气泡、弹窗等，对齐 WinUI 3 `OverlayCornerRadius = 8`）。
+    pub const OVERLAY_RADIUS: f32 = 8.0;
 }
 
 /// 标题栏高度。
@@ -156,8 +166,13 @@ mod tests {
 
     #[test]
     fn win11_fluent_typography_and_geometry_scale_constants() {
+        assert!((font_size::DISPLAY - 68.0).abs() < f32::EPSILON);
+        assert!((font_size::TITLE - 28.0).abs() < f32::EPSILON);
+        assert!((font_size::BODY_STRONG - 14.0).abs() < f32::EPSILON);
         assert!((font_size::BODY - 14.0).abs() < f32::EPSILON);
         assert!((font_size::CAPTION - 12.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_CARD_STACK_GAP - 3.0).abs() < f32::EPSILON);
+        assert!((geometry::OVERLAY_RADIUS - 8.0).abs() < f32::EPSILON);
         assert!((TITLE_BAR_FUSED_HEIGHT - 48.0).abs() < f32::EPSILON);
         assert!((STATUS_BAR_HEIGHT - 32.0).abs() < f32::EPSILON);
         assert!((geometry::TAB_STRIP_HEIGHT - 48.0).abs() < f32::EPSILON);

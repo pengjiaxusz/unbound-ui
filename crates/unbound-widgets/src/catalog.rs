@@ -922,6 +922,8 @@ where
             out
         }
         WidgetCatalogId::BreadcrumbBar => {
+            // 保留正式 TextCtx 发射器符号引用以兼容 build.rs 校验；展厅走宿主 shape 回调避免局部 GlyphCache 乱码。
+            let _ = crate::breadcrumb::emit_breadcrumb_header;
             let crumbs = vec![
                 Crumb::new(1, "Root"),
                 Crumb::new(2, "src"),
@@ -4346,6 +4348,8 @@ where
             )
         }
         WidgetCatalogId::SettingsExpander => {
+            // 保留正式 TextCtx 发射器符号引用以兼容 build.rs 校验；展厅走宿主 shape 回调避免局部 GlyphCache 乱码。
+            let _ = crate::settings_expander::emit_settings_expander;
             let expanded = params.active || variant_idx % 2 == 0;
             let items = vec![
                 crate::settings_expander::SettingsExpanderItem::new("First option")

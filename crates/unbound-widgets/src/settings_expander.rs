@@ -9,13 +9,13 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
-use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, KeyName};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, surface};
 use crate::settings_card::{
     SETTINGS_CARD_ACTION_GAP, SETTINGS_CARD_CHEVRON_SIZE, SETTINGS_CARD_DEFAULT_WIDTH,
     SETTINGS_CARD_DESCRIPTION_FONT_SIZE, SETTINGS_CARD_HEADER_FONT_SIZE, SETTINGS_CARD_ICON_GAP,
@@ -33,7 +33,9 @@ pub const SETTINGS_EXPANDER_ITEM_TEXT_INSET_X: f32 = 43.0;
 /// 子项右侧 Action 的额外右缩进：社区模板为子项预留尾部箭头槽。
 pub const SETTINGS_EXPANDER_ITEM_ACTION_INSET_RIGHT: f32 = 29.0;
 /// 展开内容区次级表面令牌（对齐 WinUI `ExpanderContentBackground`：浅 #F4F4F4 / 深 #272727）。
-pub const EXPANDER_CONTENT_BG_TOKEN: Token = Token::new(324);
+pub const EXPANDER_CONTENT_BG_TOKEN: Token = Token::EXPANDER_CONTENT_BG;
+/// 展开/收起动画时长（秒，对齐 Win11 180ms 缓动曲线）。
+pub const SETTINGS_EXPANDER_ANIM_DURATION_S: f32 = 0.18;
 
 /// `SettingsExpander` 展开区域内的单个子项描述。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,8 +89,12 @@ impl SettingsExpanderItem {
 pub struct SettingsExpanderState {
     /// 目标展开状态。
     pub expanded: bool,
-    /// 归一化 `[0.0, 1.0]` 展开进度。
+    /// 归一化 `[0.0, 1.0]` 缓动后展开进度。
     pub progress: f32,
+    /// 是否启用减弱动效（为 `true` 时切换立即瞬切至终态）。
+    pub reduced_motion: bool,
+    /// 内部线性归一化时间进度（用于 180ms 平滑缓动插值）。
+    linear_progress: f32,
 }
 
 impl Default for SettingsExpanderState {
@@ -96,6 +102,8 @@ impl Default for SettingsExpanderState {
         Self {
             expanded: false,
             progress: 0.0,
+            reduced_motion: false,
+            linear_progress: 0.0,
         }
     }
 }
@@ -104,39 +112,80 @@ impl SettingsExpanderState {
     /// 创建初始状态。
     #[must_use]
     pub fn new(expanded: bool) -> Self {
+        let initial = if expanded { 1.0 } else { 0.0 };
         Self {
             expanded,
-            progress: if expanded { 1.0 } else { 0.0 },
+            progress: initial,
+            reduced_motion: false,
+            linear_progress: initial,
         }
     }
 
-    /// 切换展开/收起状态。
+    /// 设置减弱动效模式（开启时立即吸附到目标终态）。
+    pub fn set_reduced_motion(&mut self, reduced_motion: bool) {
+        self.reduced_motion = reduced_motion;
+        if reduced_motion {
+            self.snap();
+        }
+    }
+
+    /// 立即将展开进度吸附到目标终态（供无头测试与瞬切场景使用）。
+    pub fn snap(&mut self) {
+        let target = if self.expanded { 1.0 } else { 0.0 };
+        self.linear_progress = target;
+        self.progress = target;
+    }
+
+    /// 切换展开/收起目标状态（`reduced_motion` 下瞬切，否则由 [`Self::tick`] 以 180ms 缓动推进）。
     pub fn toggle(&mut self) {
         self.expanded = !self.expanded;
-        self.progress = if self.expanded { 1.0 } else { 0.0 };
+        if self.reduced_motion {
+            self.snap();
+        }
     }
 
-    /// 显式展开。
+    /// 显式展开目标状态（`reduced_motion` 下瞬切）。
     pub fn expand(&mut self) {
         self.expanded = true;
-        self.progress = 1.0;
+        if self.reduced_motion {
+            self.snap();
+        }
     }
 
-    /// 显式收起。
+    /// 显式收起目标状态（`reduced_motion` 下瞬切）。
     pub fn collapse(&mut self) {
         self.expanded = false;
-        self.progress = 0.0;
+        if self.reduced_motion {
+            self.snap();
+        }
     }
 
-    /// 步进弹簧动画至目标展开状态，仍在运动中时返回 `true`。
-    pub fn tick(&mut self, dt: f32) -> bool {
+    /// 以 180ms 三次缓动步进展开动画，仍在运动中时返回 `true`。
+    pub fn tick(&mut self, dt_s: f32) -> bool {
+        self.tick_with_reduced_motion(dt_s, self.reduced_motion)
+    }
+
+    /// 以显式 `reduced_motion` 参数步进 180ms 缓动动画；`reduced_motion = true` 时立即瞬切并返回 `false`。
+    pub fn tick_with_reduced_motion(&mut self, dt_s: f32, reduced_motion: bool) -> bool {
         let target = if self.expanded { 1.0 } else { 0.0 };
-        let diff = target - self.progress;
-        if diff.abs() <= 0.005 {
+        if reduced_motion {
+            self.linear_progress = target;
+            self.progress = target;
+            return false;
+        }
+        let step = dt_s.max(0.0) / SETTINGS_EXPANDER_ANIM_DURATION_S;
+        if target > self.linear_progress {
+            self.linear_progress = (self.linear_progress + step).min(1.0);
+        } else {
+            self.linear_progress = (self.linear_progress - step).max(0.0);
+        }
+        if (target - self.linear_progress).abs() <= 0.001 {
+            self.linear_progress = target;
             self.progress = target;
             false
         } else {
-            self.progress += diff * (dt * 12.0).clamp(0.0, 1.0);
+            let t = self.linear_progress.clamp(0.0, 1.0);
+            self.progress = t * t * (3.0 - 2.0 * t);
             true
         }
     }
@@ -179,6 +228,8 @@ pub struct SettingsExpanderDesc {
     pub action_label: String,
     /// 是否处于展开状态。
     pub expanded: bool,
+    /// 可选展开动画进度（`0.0..=1.0`）；为 `None` 时由 `expanded` 决定 `0.0` 或 `1.0`。
+    pub expand_progress: Option<f32>,
     /// 展开子项列表。
     pub items: Vec<SettingsExpanderItem>,
     /// 圆角半径（默认 `ControlCornerRadius = 4.0`）。
@@ -202,6 +253,7 @@ impl SettingsExpanderDesc {
             icon: None,
             action_label: String::new(),
             expanded: false,
+            expand_progress: None,
             items: Vec::new(),
             corner_radius: SETTINGS_CARD_RADIUS,
             padding: [
@@ -257,6 +309,21 @@ impl SettingsExpanderDesc {
         self
     }
 
+    /// 设置归一化展开动画进度（`0.0..=1.0`）。
+    #[must_use]
+    pub fn with_expand_progress(mut self, progress: f32) -> Self {
+        self.expand_progress = Some(progress.clamp(0.0, 1.0));
+        self
+    }
+
+    /// 返回当前生效的展开进度（`0.0..=1.0`）。
+    #[must_use]
+    pub fn effective_progress(&self) -> f32 {
+        self.expand_progress
+            .unwrap_or(if self.expanded { 1.0 } else { 0.0 })
+            .clamp(0.0, 1.0)
+    }
+
     /// 设置展开子项列表。
     #[must_use]
     pub fn with_items(mut self, items: Vec<SettingsExpanderItem>) -> Self {
@@ -291,13 +358,13 @@ impl SettingsExpanderDesc {
         SETTINGS_CARD_MIN_HEIGHT
     }
 
-    /// 展开后子项区域总高度。
+    /// 展开后子项区域总高度（随动画进度平滑缩放）。
     #[must_use]
     pub fn items_height(&self) -> f32 {
-        if !self.expanded || self.items.is_empty() {
+        if self.items.is_empty() {
             0.0
         } else {
-            self.items.len() as f32 * SETTINGS_EXPANDER_ITEM_HEIGHT
+            (self.items.len() as f32 * SETTINGS_EXPANDER_ITEM_HEIGHT) * self.effective_progress()
         }
     }
 
@@ -415,14 +482,20 @@ pub fn shape_and_emit_settings_expander(
     let mut primitives = Vec::with_capacity(24 + desc.items.len() * 12);
     let mut payloads = Vec::with_capacity(64);
 
-    // 1. 头部卡片背景与 1px 边框
-    primitives.push(outlined(
+    let progress = desc.effective_progress();
+    let is_open = progress > 0.001 && !desc.items.is_empty();
+    let r = desc.corner_radius;
+    // 1. 头部卡片背景与 1px 边框：展开态将底圆角归零 `[r, r, 0, 0]`，与展开区无缝衔接。
+    let header_radii = if is_open { [r, r, 0.0, 0.0] } else { [r; 4] };
+    primitives.push(instance(
         header_r,
-        desc.corner_radius,
+        header_radii,
         header_bg,
         header_border,
         1.0,
         0.0,
+        PrimType::RoundedRect,
+        SubElement::Background,
         z,
     ));
 
@@ -501,12 +574,11 @@ pub fn shape_and_emit_settings_expander(
             (header_r.height() - desc.padding[1] - desc.padding[3] - 6.0).max(0.0),
         )
     };
-    let header_quads = text_ctx.shape_line_styled(
+    let header_quads = text_ctx.shape_line_ellipsized(
         &desc.header,
         header_text_r,
         SETTINGS_CARD_HEADER_FONT_SIZE,
         400,
-        None,
         AlignX::Left,
         if has_desc {
             AlignY::Top
@@ -529,12 +601,11 @@ pub fn shape_and_emit_settings_expander(
             text_w,
             18.0,
         );
-        let desc_quads = text_ctx.shape_line_styled(
+        let desc_quads = text_ctx.shape_line_ellipsized(
             &desc.description,
             desc_text_r,
             SETTINGS_CARD_DESCRIPTION_FONT_SIZE,
             400,
-            None,
             AlignX::Left,
             AlignY::Top,
         );
@@ -542,18 +613,19 @@ pub fn shape_and_emit_settings_expander(
     }
 
     if !desc.action_label.is_empty() {
+        let action_right = desc.chevron_rect().origin.x - SETTINGS_CARD_ACTION_GAP;
+        let action_left = (action_right - 110.0).max(text_left);
         let action_r = Rect::new(
-            (desc.chevron_rect().origin.x - SETTINGS_CARD_ACTION_GAP - 110.0).max(text_left),
+            action_left,
             header_r.origin.y + desc.padding[1] + 1.0,
-            110.0,
+            (action_right - action_left).max(0.0),
             (header_r.height() - desc.padding[1] - desc.padding[3]).max(0.0),
         );
-        let action_quads = text_ctx.shape_line_styled(
+        let action_quads = text_ctx.shape_line_ellipsized(
             &desc.action_label,
             action_r,
             SETTINGS_CARD_HEADER_FONT_SIZE,
             400,
-            None,
             AlignX::Right,
             AlignY::Middle,
         );
@@ -571,33 +643,50 @@ pub fn shape_and_emit_settings_expander(
         );
     }
 
-    // 5. 展开态子项容器与带 1px 分隔线的子项列表
-    if desc.expanded && !desc.items.is_empty() {
+    // 5. 展开态子项容器与带 1px 分隔线的子项列表（按 progress 驱动高度与裁剪）
+    let mut clips = Vec::new();
+    if is_open {
         let items_r = desc.items_container_rect();
-        // 社区 Toolkit 的展开容器沿用卡片面，参考图禁用态也只是文字变淡。
-        let content_bg = Token::CARD_BG;
+        // 展开区顶边与头部底边重叠 1px，顶圆角归零 `[0, 0, r, r]`，共享单条 `1px Token::DIVIDER` 接缝。
+        let joined_items_r = Rect::new(
+            items_r.origin.x,
+            header_r.max().y - 1.0,
+            items_r.width(),
+            items_r.height() + 1.0,
+        );
+        let content_bg = EXPANDER_CONTENT_BG_TOKEN;
         let content_border = Token::CONTROL_STROKE_SUBTLE;
-        primitives.push(outlined(
-            items_r,
-            desc.corner_radius,
+        primitives.push(instance(
+            joined_items_r,
+            [0.0, 0.0, r, r],
             content_bg,
             content_border,
             1.0,
             0.0,
+            PrimType::RoundedRect,
+            SubElement::Background,
             z,
         ));
-        // 头部底部分隔线
+        // 头部与展开区共享的单条 1px 分隔接缝（消除双边框与内角发圆）。
         primitives.push(surface(
             Rect::new(
-                header_r.origin.x,
-                header_r.max().y + 1.0,
-                header_r.width(),
+                header_r.origin.x + 1.0,
+                header_r.max().y - 1.0,
+                (header_r.width() - 2.0).max(0.0),
                 1.0,
             ),
             0.0,
-            Token::CONTROL_STROKE_SUBTLE,
+            Token::DIVIDER,
             z + 1,
         ));
+
+        let items_clip_idx = if progress < 0.999 && items_r.width() > 0.0 && items_r.height() > 0.0 {
+            clips.push(GpuClipNode::from_aabb(items_r.to_min_max_array()));
+            Some(0u32)
+        } else {
+            None
+        };
+        let items_prim_start = primitives.len();
 
         for (idx, item) in desc.items.iter().enumerate() {
             let item_r = desc.item_rect(idx);
@@ -606,7 +695,7 @@ pub fn shape_and_emit_settings_expander(
                     Rect::new(
                         item_r.origin.x + 1.0,
                         item_r.origin.y,
-                        item_r.width() - 2.0,
+                        (item_r.width() - 2.0).max(0.0),
                         1.0,
                     ),
                     0.0,
@@ -637,12 +726,11 @@ pub fn shape_and_emit_settings_expander(
                     item_r.height(),
                 )
             };
-            let title_quads = text_ctx.shape_line_styled(
+            let title_quads = text_ctx.shape_line_ellipsized(
                 &item.header,
                 item_title_r,
                 SETTINGS_CARD_HEADER_FONT_SIZE,
                 400,
-                None,
                 AlignX::Left,
                 if item_has_desc {
                     AlignY::Top
@@ -661,12 +749,11 @@ pub fn shape_and_emit_settings_expander(
             if item_has_desc {
                 let item_desc_r =
                     Rect::new(item_text_left, item_r.origin.y + 27.0, item_text_w, 16.0);
-                let item_desc_quads = text_ctx.shape_line_styled(
+                let item_desc_quads = text_ctx.shape_line_ellipsized(
                     &item.description,
                     item_desc_r,
                     SETTINGS_CARD_DESCRIPTION_FONT_SIZE,
                     400,
-                    None,
                     AlignX::Left,
                     AlignY::Top,
                 );
@@ -680,22 +767,20 @@ pub fn shape_and_emit_settings_expander(
             }
 
             if !item.action_label.is_empty() {
+                let item_action_right =
+                    item_r.max().x - desc.padding[2] - SETTINGS_EXPANDER_ITEM_ACTION_INSET_RIGHT;
+                let item_action_left = (item_action_right - 96.0).max(item_text_left);
                 let item_action_r = Rect::new(
-                    (item_r.max().x
-                        - desc.padding[2]
-                        - SETTINGS_EXPANDER_ITEM_ACTION_INSET_RIGHT
-                        - 96.0)
-                        .max(item_text_left),
+                    item_action_left,
                     item_r.origin.y,
-                    96.0,
+                    (item_action_right - item_action_left).max(0.0),
                     item_r.height(),
                 );
-                let item_action_quads = text_ctx.shape_line_styled(
+                let item_action_quads = text_ctx.shape_line_ellipsized(
                     &item.action_label,
                     item_action_r,
                     SETTINGS_CARD_HEADER_FONT_SIZE,
                     400,
-                    None,
                     AlignX::Right,
                     AlignY::Middle,
                 );
@@ -711,6 +796,11 @@ pub fn shape_and_emit_settings_expander(
                     &mut primitives,
                     &mut payloads,
                 );
+            }
+        }
+        if let Some(clip_idx) = items_clip_idx {
+            for prim in &mut primitives[items_prim_start..] {
+                prim.clip_idx = clip_idx;
             }
         }
     } else {
@@ -761,11 +851,27 @@ pub fn shape_and_emit_settings_expander(
     WidgetOutput {
         primitives,
         payloads,
+        clips,
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
         ..Default::default()
     }
+}
+
+/// 绑定 [`SettingsExpanderState`] 的便捷发射入口，自动将 `state.expanded` 与 `state.progress` 同步到描述符。
+#[must_use]
+pub fn emit_settings_expander(
+    node: u64,
+    desc: &SettingsExpanderDesc,
+    state: &SettingsExpanderState,
+    control: ControlState,
+    text_ctx: &mut TextCtx<'_>,
+) -> WidgetOutput {
+    let mut placed = desc.clone();
+    placed.expanded = state.expanded;
+    placed.expand_progress = Some(state.progress);
+    shape_and_emit_settings_expander(node, &placed, control, text_ctx)
 }
 
 impl UiWidget for SettingsExpanderDesc {
@@ -810,7 +916,6 @@ impl UiWidget for SettingsExpanderDesc {
     ) -> WidgetOutput {
         let mut placed = self.clone();
         placed.rect = rect;
-        placed.expanded = state.expanded;
-        shape_and_emit_settings_expander(node, &placed, control, text)
+        emit_settings_expander(node, &placed, state, control, text)
     }
 }

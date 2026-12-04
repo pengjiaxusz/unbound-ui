@@ -357,11 +357,11 @@ impl ButtonDesc {
         self
     }
 
-    /// 紧凑无阴影按钮样式（28px 高，6px 圆角）。
+    /// 紧凑无阴影按钮样式（28px 高，统一 `CONTROL_RADIUS = 4px` 圆角）。
     #[must_use]
     pub fn compact(mut self) -> Self {
         self.size = ButtonSize::Sm;
-        self.radius = 6.0;
+        self.radius = unbound_theme::typography::geometry::CONTROL_RADIUS;
         self.font_size = 12.5;
         self.shadow = 0.0;
         self
@@ -381,18 +381,14 @@ impl ButtonDesc {
         self
     }
 
-    /// 侧边栏一级导航菜单项。
+    /// 侧边栏一级导航菜单项（Win11 风格：选中态使用柔和 `NAV_SELECTED` 底色 + 无强调色外框 + 左侧 3×16px 垂直指示条）。
     #[must_use]
     pub fn nav_item(label: impl Into<String>, active: bool) -> Self {
         Self::new(Rect::ZERO, label)
-            .with_variant(if active {
-                ButtonVariant::Secondary
-            } else {
-                ButtonVariant::Subtle
-            })
+            .with_variant(ButtonVariant::Subtle)
             .with_size(ButtonSize::Sm)
             .with_shadow(0.0)
-            .with_radius(6.0)
+            .with_radius(unbound_theme::typography::geometry::CONTROL_RADIUS)
             .with_font_size(12.5)
             .left_align()
             .selected(active)
@@ -518,14 +514,14 @@ impl ButtonDesc {
             .with_tokens(slot)
     }
 
-    /// 紧凑图标/工具栏按钮。
+    /// 紧凑图标/工具栏按钮（统一 `CONTROL_RADIUS = 4px` 圆角）。
     #[must_use]
     pub fn icon_btn(label: impl Into<String>) -> Self {
         Self::new(Rect::ZERO, label)
             .with_variant(ButtonVariant::Subtle)
             .with_size(ButtonSize::Sm)
             .with_shadow(0.0)
-            .with_radius(5.0)
+            .with_radius(unbound_theme::typography::geometry::CONTROL_RADIUS)
             .with_font_size(12.0)
     }
 
@@ -1061,7 +1057,12 @@ pub fn emit_button_with_tokens(
     }
 
     if desc.active_selected && desc.show_selection_indicator {
-        let bar_h = (rect.size.y * 0.52).clamp(10.0, 16.0);
+        // Win11 导航项左侧垂直指示条：3px 宽 × 16px 高（超矮容器按比例收缩）。
+        let bar_h = if rect.size.y >= 20.0 {
+            16.0
+        } else {
+            (rect.size.y * 0.6).clamp(6.0, 16.0)
+        };
         let bar_rect = Rect::new(
             rect.origin.x + 2.0,
             rect.origin.y + (rect.size.y - bar_h) * 0.5,
@@ -1562,5 +1563,17 @@ mod tests {
         let mut item = ButtonDesc::list_item("Item", true);
         item.rect = Rect::new(0.0, 0.0, 160.0, 32.0);
         assert!(has_left_accent_bar(&item));
+    }
+
+    #[test]
+    fn nav_item_active_uses_win11_indicator_without_primary_border_and_unified_radii() {
+        let nav = ButtonDesc::nav_item("System", true);
+        let tokens = nav.tokens();
+        assert_eq!(tokens.fill, Token::NAV_SELECTED);
+        assert_eq!(tokens.border, Token::NONE);
+        assert_eq!(nav.radius, 4.0);
+        assert_eq!(desc().compact().radius, 4.0);
+        assert_eq!(ButtonDesc::icon_btn("X").radius, 4.0);
+        assert_eq!(ButtonDesc::pill_filter("All", true).radius, 11.0);
     }
 }
