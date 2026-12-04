@@ -101,9 +101,12 @@ pub fn dark() -> Palette {
         (Token::ON_ERROR, c(0, 0, 0, 255)),
         (Token::WARNING, c(252, 225, 0, 255)),
         (Token::SUCCESS, c(108, 203, 95, 255)),
+        (Token::INFO, c(96, 205, 255, 255)),
         (Token::ERROR_SOFT, c(58, 34, 36, 255)),
         (Token::WARNING_SOFT, c(51, 41, 12, 255)),
         (Token::SUCCESS_SOFT, c(35, 43, 30, 255)),
+        // Win11 暗色 InfoBar 柔和中性半透明薄纱底板。
+        (Token::INFO_SOFT, c(255, 255, 255, veil(10))),
         (Token::SHADOW, c(0, 0, 0, 140)),
         (Token::SCRIM, c(0, 0, 0, 128)),
         // ---- 强调色（WinUI 深色强调填充 = #60CDFF，前景为黑） -------------
@@ -171,6 +174,8 @@ pub fn dark() -> Palette {
         (Token::NAV_TEXT_MUTED, c(197, 197, 197, 255)),
         // 深色 `CardBackgroundFillColorDefault` 为 5.12% 白薄纱，叠在 `#202020` 上实测为 (43,43,43)。
         (Token::CARD_BG, c(255, 255, 255, veil(13))),
+        // 对齐 WinUI 3 `ExpanderContentBackground`，比卡片背景略深一档的白薄纱。
+        (Token::EXPANDER_CONTENT_BG, c(255, 255, 255, veil(8))),
         // `NavigationViewContentBackground` = `LayerFillColorDefault`：深色实测 (39,39,39)。
         (Token::NAV_CONTENT_BG, c(255, 255, 255, veil(6))),
         // `ControlStrokeColorDefault` 深色为 15% 黑，叠在 `#202020` 上实测 (29,29,29)。
@@ -262,9 +267,11 @@ pub fn light() -> Palette {
         (Token::ON_ERROR, c(255, 255, 255, 255)),
         (Token::WARNING, c(157, 93, 0, 255)),
         (Token::SUCCESS, c(15, 123, 15, 255)),
+        (Token::INFO, c(0, 95, 184, 255)),
         (Token::ERROR_SOFT, c(253, 231, 233, 255)),
         (Token::WARNING_SOFT, c(252, 240, 214, 255)),
         (Token::SUCCESS_SOFT, c(223, 246, 221, 255)),
+        (Token::INFO_SOFT, c(244, 244, 244, 255)),
         (Token::SHADOW, c(0, 0, 0, 36)),
         (Token::SCRIM, c(0, 0, 0, 90)),
         (Token::PRIMARY, c(0, 95, 184, 255)),
@@ -325,6 +332,8 @@ pub fn light() -> Palette {
         (Token::NAV_TEXT, c(26, 26, 26, 255)),
         (Token::NAV_TEXT_MUTED, c(92, 92, 92, 255)),
         (Token::CARD_BG, c(255, 255, 255, 178)),
+        // 浅色 `ExpanderContentBackground`：50% 白薄纱。
+        (Token::EXPANDER_CONTENT_BG, c(255, 255, 255, 128)),
         // 浅色 `LayerFillColorDefault` 为 50% 白薄纱，叠在 `#F3F3F3` 上实测 (249,249,249)。
         (Token::NAV_CONTENT_BG, c(255, 255, 255, 128)),
         // `ControlStrokeColorDefault` 浅色为 6% 黑，叠在 `#F3F3F3` 上实测 (229,229,229)。

@@ -106,6 +106,20 @@ pub mod workspace_delegate;
 pub mod workspace_drag;
 pub mod workspace_shell;
 
+pub use unbound_widgets::{
+    NavigationTransitionInfo, PageTransitionState, PageTransitionTransform,
+};
+
+/// 派生 Win11 面包屑页头第 `index` 个父级段的确定性交互节点键。
+///
+/// 配合 [`ViewBuilder::win11_breadcrumb_header`] 使用：应用在 `reduce` 中监听
+/// `AppEvent::Click { node, .. }` 并比对 `win11_breadcrumb_segment_key(header_key, idx)`
+/// 即可识别用户点击了哪一层父级路径。
+#[must_use]
+pub fn win11_breadcrumb_segment_key(header_key: impl KeyDiscriminator, index: usize) -> u64 {
+    mix_key(header_key.into_u64(), 0xb2ea_dc20_0000_0000u64 ^ (index as u64))
+}
+
 pub use appearance::{
     apply_appearance_diff_to_platform, apply_appearance_diff_to_window, backdrop_channel_request,
     dwm_material_to_platform, AppearanceCaps, AppearanceDiff, AppearanceIntent, BackdropChannel,
@@ -7136,6 +7150,9 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明两端对齐的水平行容器（`width: 100%`, `Justify::SpaceBetween`, `Align::Center`）。
+    ///
+    /// 若左侧包含可变长文本或嵌套列，请配合 [`Self::col_grow`]（或改用 [`Self::row_space_between_safe`]），
+    /// 避免左列以 `width: 100%` 撑爆整行并将右侧操作控件挤出可视区。
     pub fn row_between(&mut self, key: u64, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
             .row()
@@ -7145,6 +7162,458 @@ impl<'a> ViewBuilder<'a> {
             .gap(8.0);
         desc.flex_shrink = 0.0;
         self.container(key, desc, build)
+    }
+
+    /// 声明防溢出的两端对齐水平行容器（`width: 100%`, `min_width: 0`, `NodeFlags::CLIP`）。
+    ///
+    /// 适用于与 [`Self::col_grow`] 组合承载左侧自适应标题与右侧固定操作区的场景，
+    /// 防止子项固有最小宽度反向撑破父容器。
+    pub fn row_space_between_safe(
+        &mut self,
+        key: impl KeyDiscriminator,
+        gap: f32,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let mut desc = RawNodeDesc::container()
+            .row()
+            .width(Dim::percent(100.0))
+            .align(unbound_abi::Align::Center)
+            .justify(unbound_abi::Justify::SpaceBetween)
+            .gap(gap)
+            .flags(NodeFlags::CLIP);
+        desc.min_width = Dim::px(0.0);
+        desc.flex_shrink = 0.0;
+        self.container(raw_key, desc, build)
+    }
+
+    /// 结合上一帧槽位矩形对单行文本执行末尾省略号截断，防止窄容器内文字溢出。
+    fn elide_for_slot(&mut self, slot_key: u64, text: &str, font_size: f32, weight: u16) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        let Some(rect) = self.widget_rect(slot_key) else {
+            return text.to_owned();
+        };
+        let avail_width = rect.width();
+        if !avail_width.is_finite() || avail_width <= 0.0 {
+            return text.to_owned();
+        }
+        let scale = if self.ctx.effective_scale.is_finite() && self.ctx.effective_scale > 0.0 {
+            self.ctx.effective_scale
+        } else {
+            1.0
+        };
+        let mut style = TextStyle::sized(font_size * scale);
+        style.weight = weight;
+        let engine = &mut *self.text_engine;
+        let elided = unbound_widgets::elide_text_with_measure(
+            text,
+            avail_width,
+            unbound_widgets::ElideMode::End,
+            |candidate| engine.shape(candidate, &style).width / scale,
+        );
+        elided.display
+    }
+
+    /// 声明 Win11 页面转场宿主容器。
+    ///
+    /// - 外层容器开启 `NodeFlags::CLIP`，防止子页在滑入或缩放阶段越界溢出到侧栏区域；
+    /// - 内层列容器通过 GPU 2D 仿射变换应用 `transform.offset_x` / `offset_y` / `scale`
+    ///   （不触发布局重排抖动），并在 `transform.opacity < 1.0` 时经不透明度作用域透传给全部子孙图元。
+    pub fn page_transition_container(
+        &mut self,
+        key: impl KeyDiscriminator,
+        transform: PageTransitionTransform,
+        content: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let inner_key = mix_key(raw_key, 0x72a1_5170_0001);
+
+        let mut outer_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0))
+            .flags(NodeFlags::CLIP);
+        outer_desc.min_width = Dim::px(0.0);
+        outer_desc.min_height = Dim::px(0.0);
+        outer_desc.flex_grow = 1.0;
+        outer_desc.flex_basis = Dim::px(0.0);
+
+        let outer_rect = self.widget_rect(raw_key);
+
+        let mut inner_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        inner_desc.min_width = Dim::px(0.0);
+        inner_desc.min_height = Dim::px(0.0);
+        inner_desc.flex_grow = 1.0;
+        inner_desc.flex_basis = Dim::px(0.0);
+
+        let scale = if transform.scale.is_finite() && transform.scale > 0.0 {
+            transform.scale
+        } else {
+            1.0
+        };
+        let ox = if transform.offset_x.is_finite() {
+            transform.offset_x
+        } else {
+            0.0
+        };
+        let oy = if transform.offset_y.is_finite() {
+            transform.offset_y
+        } else {
+            0.0
+        };
+        let has_motion = transform.active
+            || ox.abs() > 1e-4
+            || oy.abs() > 1e-4
+            || (scale - 1.0).abs() > 1e-4;
+        if has_motion {
+            // 若存在缩放且已有上一帧容器矩形，以容器中心作为缩放枢轴消除原点漂移。
+            let (pivot_dx, pivot_dy) = if (scale - 1.0).abs() > 1e-4 {
+                if let Some(rect) = outer_rect {
+                    let cx = rect.origin.x + rect.width() * 0.5;
+                    let cy = rect.origin.y + rect.height() * 0.5;
+                    (cx * (1.0 - scale), cy * (1.0 - scale))
+                } else {
+                    (0.0, 0.0)
+                }
+            } else {
+                (0.0, 0.0)
+            };
+            inner_desc =
+                inner_desc.transform([scale, 0.0, 0.0, scale, ox + pivot_dx, oy + pivot_dy]);
+        }
+
+        let opacity = if transform.opacity.is_finite() {
+            transform.opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let apply_opacity = transform.active && opacity < 1.0;
+
+        self.container(raw_key, outer_desc, |ui| {
+            if apply_opacity {
+                ui.container_with_opacity(inner_key, inner_desc, opacity, content);
+            } else {
+                ui.container(inner_key, inner_desc, content);
+            }
+        })
+    }
+
+    /// 声明 Win11 设置页标准 28px SemiBold 面包屑页头（如 `Apps > Installed apps`）。
+    ///
+    /// - 除末尾活跃段外，所有父级段均为可点击交互区，节点键由
+    ///   [`win11_breadcrumb_segment_key`] 确定性派生；静息态为 `Token::TEXT_SECONDARY`，
+    ///   悬停/按下高亮为 `Token::TEXT_PRIMARY`；
+    /// - 段间绘制清晰的 16px `ShellIcon::ChevronRight` 矢量分隔符；
+    /// - 末尾活跃段使用 `Token::TEXT_PRIMARY` 28px SemiBold 且不可点击。
+    pub fn win11_breadcrumb_header(
+        &mut self,
+        key: impl KeyDiscriminator,
+        segments: &[&str],
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let mut row_desc = RawNodeDesc::container()
+            .row()
+            .width(Dim::percent(100.0))
+            .align(unbound_abi::Align::Center)
+            .gap(8.0);
+        row_desc.flex_shrink = 0.0;
+
+        let title_size = unbound_theme::typography::font_size::PAGE_TITLE;
+        let semibold = unbound_theme::typography::weight::SEMIBOLD;
+
+        self.container(raw_key, row_desc, |ui| {
+            let count = segments.len();
+            for (idx, segment) in segments.iter().enumerate() {
+                let is_last = idx + 1 == count;
+                if is_last {
+                    let mut style = TextStyle::sized(title_size);
+                    style.weight = semibold;
+                    ui.text_inline(
+                        mix_key(raw_key, 0xb2ea_1a57 ^ (idx as u64)),
+                        *segment,
+                        style,
+                        unbound_theme::Token::TEXT_PRIMARY,
+                    );
+                } else {
+                    let seg_key = win11_breadcrumb_segment_key(raw_key, idx);
+                    let effective_seg_key = if !ui.key_scope.is_root() && seg_key != 0 {
+                        ui.key_scope.key(seg_key)
+                    } else {
+                        seg_key
+                    };
+                    let is_hovered = ui.ctx.hovered == Some(effective_seg_key);
+                    let is_pressed = ui.ctx.pressed == Some(effective_seg_key);
+                    ui.declare_semantics(
+                        seg_key,
+                        SemanticIntent::new(Role::Button, (*segment).to_owned()),
+                    );
+
+                    let mut seg_desc = RawNodeDesc::container()
+                        .row()
+                        .align(unbound_abi::Align::Center)
+                        .padding(unbound_abi::Edges::ltrb(4.0, 2.0, 4.0, 2.0))
+                        .radius(unbound_theme::typography::geometry::CONTROL_RADIUS)
+                        .flags(NodeFlags::INTERACTIVE);
+                    seg_desc.flex_shrink = 0.0;
+                    if is_pressed {
+                        seg_desc = seg_desc
+                            .fill_token(u32::from(unbound_theme::Token::PRESSED.raw()));
+                    }
+                    let text_token = if is_hovered || is_pressed {
+                        unbound_theme::Token::TEXT_PRIMARY
+                    } else {
+                        unbound_theme::Token::TEXT_SECONDARY
+                    };
+                    ui.container(seg_key, seg_desc, |btn| {
+                        let mut style = TextStyle::sized(title_size);
+                        style.weight = semibold;
+                        btn.text_inline(
+                            mix_key(seg_key, 0x1),
+                            *segment,
+                            style,
+                            text_token,
+                        );
+                    });
+
+                    ui.shell_icon(
+                        mix_key(raw_key, 0xb2ea_5e90 ^ (idx as u64)),
+                        unbound_widgets::ShellIconDesc::new(unbound_widgets::ShellIcon::ChevronRight)
+                            .size(16.0)
+                            .color(unbound_theme::Token::TEXT_SECONDARY),
+                    );
+                }
+            }
+        })
+    }
+
+    /// 声明 Win11 设置页左侧无边框透明侧栏项（高度 36px，圆角 4px，零外框描边）。
+    ///
+    /// - 静息态全透明，悬停态 `Token::NAV_HOVER`，按下态 `Token::PRESSED`，选中态 `Token::NAV_SELECTED`；
+    /// - 选中态在左侧绘制 `3px × 16px` 圆角 `Token::PRIMARY` 垂直指示条，未选中态以等宽透明槽占位，
+    ///   确保图标与文本在切换选中时零水平跳动；
+    /// - 内部承载可选 16px 图标与 14px 单行自动省略标题，点击通过 `AppEvent::Click { node, .. }` 命中 `key`。
+    pub fn win11_nav_sidebar_item(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon: Option<unbound_widgets::ShellIcon>,
+        label: &str,
+        selected: bool,
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let effective_key = if !self.key_scope.is_root() && raw_key != 0 {
+            self.key_scope.key(raw_key)
+        } else {
+            raw_key
+        };
+        let is_hovered = self.ctx.hovered == Some(effective_key);
+        let is_pressed = self.ctx.pressed == Some(effective_key);
+
+        self.declare_semantics(
+            raw_key,
+            SemanticIntent::new(Role::Tab, label.to_owned()).with_selected(selected),
+        );
+
+        let mut item_desc = RawNodeDesc::container()
+            .row()
+            .width(Dim::percent(100.0))
+            .height(Dim::px(36.0))
+            .align(unbound_abi::Align::Center)
+            .padding(unbound_abi::Edges::ltrb(3.0, 0.0, 12.0, 0.0))
+            .gap(9.0)
+            .radius(unbound_theme::typography::geometry::NAV_RADIUS)
+            .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
+        item_desc.min_width = Dim::px(0.0);
+        item_desc.flex_shrink = 0.0;
+
+        if selected {
+            item_desc = item_desc.fill_token(u32::from(unbound_theme::Token::NAV_SELECTED.raw()));
+        } else if is_pressed {
+            item_desc = item_desc.fill_token(u32::from(unbound_theme::Token::PRESSED.raw()));
+        } else if is_hovered {
+            item_desc = item_desc.fill_token(u32::from(unbound_theme::Token::NAV_HOVER.raw()));
+        }
+
+        let label_slot_key = mix_key(raw_key, 0x51de_1ab1);
+        let font_size = unbound_theme::typography::font_size::BODY;
+        let font_weight = if selected {
+            unbound_theme::typography::weight::SEMIBOLD
+        } else {
+            unbound_theme::typography::weight::REGULAR
+        };
+        let display_label = self.elide_for_slot(label_slot_key, label, font_size, font_weight);
+
+        self.container(raw_key, item_desc, |ui| {
+            // 左侧 3px × 16px 垂直指示条（未选中态透明占位以保持图标横坐标恒定）。
+            let mut pill_desc = RawNodeDesc::container()
+                .width(Dim::px(unbound_theme::typography::geometry::NAV_INDICATOR_WIDTH))
+                .height(Dim::px(16.0))
+                .radius(1.5);
+            pill_desc.flex_shrink = 0.0;
+            if selected {
+                pill_desc = pill_desc.fill_token(u32::from(unbound_theme::Token::PRIMARY.raw()));
+            }
+            ui.container(mix_key(raw_key, 0x51de_9111), pill_desc, |_| {});
+
+            let mut content_desc = RawNodeDesc::container()
+                .row()
+                .align(unbound_abi::Align::Center)
+                .gap(unbound_theme::typography::geometry::NAV_ICON_GAP)
+                .flags(NodeFlags::CLIP);
+            content_desc.min_width = Dim::px(0.0);
+            content_desc.flex_grow = 1.0;
+            content_desc.flex_basis = Dim::px(0.0);
+
+            ui.container(mix_key(raw_key, 0x51de_c017), content_desc, |row| {
+                if let Some(ic) = icon {
+                    row.shell_icon(
+                        mix_key(raw_key, 0x51de_1c01),
+                        unbound_widgets::ShellIconDesc::new(ic)
+                            .size(unbound_theme::typography::geometry::NAV_ICON_SIZE)
+                            .color(unbound_theme::Token::TEXT_PRIMARY),
+                    );
+                }
+
+                let mut text_slot = RawNodeDesc::container()
+                    .row()
+                    .align(unbound_abi::Align::Center)
+                    .flags(NodeFlags::CLIP);
+                text_slot.min_width = Dim::px(0.0);
+                text_slot.flex_grow = 1.0;
+                text_slot.flex_basis = Dim::px(0.0);
+
+                row.container(label_slot_key, text_slot, |slot| {
+                    let mut style = TextStyle::sized(font_size);
+                    style.weight = font_weight;
+                    slot.text_inline(
+                        mix_key(raw_key, 0x51de_7e47),
+                        display_label,
+                        style,
+                        unbound_theme::Token::TEXT_PRIMARY,
+                    );
+                });
+            });
+        })
+    }
+
+    /// 声明 Win11 设置页标准可点击钻入卡片（`SettingsCard` 质感）。
+    ///
+    /// - 外观采用 `Token::CARD_BG` + `1px Token::CARD_BORDER` + `4px` 圆角 + `16px/12px` 内边距；
+    ///   悬停切换为 `Token::HOVER`，按下切换为 `Token::PRESSED`；
+    /// - 左侧可选 16px 图标，中间 14px 主标题与 12px `TEXT_SECONDARY` 副标题均支持单行自动省略不溢出，
+    ///   右侧承载可选次要提示文本与 12px `ShellIcon::ChevronRight` 矢量箭头；
+    /// - 点击通过 `AppEvent::Click { node, .. }` 精准命中 `key`。
+    pub fn win11_drill_in_card(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon: Option<unbound_widgets::ShellIcon>,
+        title: &str,
+        subtitle: &str,
+        trailing_hint: Option<&str>,
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let effective_key = if !self.key_scope.is_root() && raw_key != 0 {
+            self.key_scope.key(raw_key)
+        } else {
+            raw_key
+        };
+        let is_hovered = self.ctx.hovered == Some(effective_key);
+        let is_pressed = self.ctx.pressed == Some(effective_key);
+
+        let mut intent = SemanticIntent::new(Role::Button, title.to_owned());
+        if !subtitle.is_empty() {
+            intent = intent.with_description(subtitle.to_owned());
+        }
+        self.declare_semantics(raw_key, intent);
+
+        let bg_token = if is_pressed {
+            unbound_theme::Token::PRESSED
+        } else if is_hovered {
+            unbound_theme::Token::HOVER
+        } else {
+            unbound_theme::Token::CARD_BG
+        };
+
+        let mut card_desc = RawNodeDesc::container()
+            .row()
+            .width(Dim::percent(100.0))
+            .align(unbound_abi::Align::Center)
+            .padding(unbound_abi::Edges::ltrb(16.0, 12.0, 16.0, 12.0))
+            .gap(16.0)
+            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .fill_token(u32::from(bg_token.raw()))
+            .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0)
+            .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
+        card_desc.min_width = Dim::px(0.0);
+        card_desc.min_height = Dim::px(48.0);
+        card_desc.flex_shrink = 0.0;
+
+        let text_col_key = mix_key(raw_key, 0xd211_7e47);
+        let title_size = unbound_theme::typography::font_size::BODY;
+        let title_weight = unbound_theme::typography::weight::SEMIBOLD;
+        let subtitle_size = unbound_theme::typography::font_size::CAPTION;
+        let subtitle_weight = unbound_theme::typography::weight::REGULAR;
+        let display_title = self.elide_for_slot(text_col_key, title, title_size, title_weight);
+        let display_subtitle =
+            self.elide_for_slot(text_col_key, subtitle, subtitle_size, subtitle_weight);
+
+        self.container(raw_key, card_desc, |ui| {
+            if let Some(ic) = icon {
+                ui.shell_icon(
+                    mix_key(raw_key, 0xd211_1c01),
+                    unbound_widgets::ShellIconDesc::new(ic)
+                        .size(unbound_theme::typography::geometry::SETTINGS_ROW_ICON_SIZE)
+                        .color(unbound_theme::Token::TEXT_PRIMARY),
+                );
+            }
+
+            let mut text_col = RawNodeDesc::container()
+                .column()
+                .gap(2.0)
+                .flags(NodeFlags::CLIP);
+            text_col.min_width = Dim::px(0.0);
+            text_col.min_height = Dim::px(0.0);
+            text_col.flex_grow = 1.0;
+            text_col.flex_basis = Dim::px(0.0);
+
+            ui.container(text_col_key, text_col, |col| {
+                col.text_primary(
+                    mix_key(raw_key, 0xd211_7171),
+                    display_title,
+                    title_size,
+                    title_weight,
+                );
+                if !subtitle.is_empty() {
+                    col.text_muted(
+                        mix_key(raw_key, 0xd211_50b7),
+                        display_subtitle,
+                        subtitle_size,
+                    );
+                }
+            });
+
+            ui.row_center(mix_key(raw_key, 0xd211_72a1), 8.0, |right| {
+                if let Some(hint) = trailing_hint {
+                    if !hint.is_empty() {
+                        right.text_muted(
+                            mix_key(raw_key, 0xd211_4117),
+                            hint,
+                            unbound_theme::typography::font_size::CAPTION,
+                        );
+                    }
+                }
+                right.shell_icon(
+                    mix_key(raw_key, 0xd211_c4e7),
+                    unbound_widgets::ShellIconDesc::new(unbound_widgets::ShellIcon::ChevronRight)
+                        .size(12.0)
+                        .color(unbound_theme::Token::TEXT_SECONDARY),
+                );
+            });
+        })
     }
 
     /// 声明左对齐的满宽水平行容器（`width: 100%`, `Justify::FlexStart`, `Align::Center`）。

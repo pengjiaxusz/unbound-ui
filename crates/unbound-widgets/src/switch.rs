@@ -153,6 +153,10 @@ pub struct SwitchDesc {
     pub rect: Rect,
     /// 无障碍标签。
     pub label: String,
+    /// 开启状态显示在开关轨道左侧的可选状态文案（如 `"On"`）。
+    pub on_label: Option<String>,
+    /// 关闭状态显示在开关轨道左侧的可选状态文案（如 `"Off"`）。
+    pub off_label: Option<String>,
     /// 开关是否处于开启状态。
     pub on: bool,
     /// 旋钮的动画位置（`0..=1`）。
@@ -177,6 +181,8 @@ impl SwitchDesc {
         Self {
             rect,
             label: label.into(),
+            on_label: None,
+            off_label: None,
             on: false,
             thumb_t: None,
             track_size: SWITCH_TRACK,
@@ -198,6 +204,28 @@ impl SwitchDesc {
     pub fn with_on(mut self, on: bool) -> Self {
         self.on = on;
         self
+    }
+
+    /// 配置开启/关闭状态显示在开关轨道左侧的状态文案（例如 `"On"` / `"Off"`）。
+    #[must_use]
+    pub fn with_state_labels(
+        mut self,
+        on_label: impl Into<String>,
+        off_label: impl Into<String>,
+    ) -> Self {
+        self.on_label = Some(on_label.into());
+        self.off_label = Some(off_label.into());
+        self
+    }
+
+    /// 返回当前开关状态对应的状态文案（若已配置）。
+    #[must_use]
+    pub fn active_state_label(&self) -> Option<&str> {
+        if self.on {
+            self.on_label.as_deref()
+        } else {
+            self.off_label.as_deref()
+        }
     }
 
     /// 在插值位置绘制旋钮，而非直接对齐到目标端。
@@ -502,5 +530,14 @@ mod tests {
             tokens,
         );
         assert_eq!(idle.primitives.len(), hovered.primitives.len());
+    }
+
+    #[test]
+    fn state_labels_follow_on_off_state() {
+        let off = desc().with_state_labels("On", "Off");
+        assert_eq!(off.active_state_label(), Some("Off"));
+        let on = off.with_on(true);
+        assert_eq!(on.active_state_label(), Some("On"));
+        assert_eq!(desc().active_state_label(), None);
     }
 }

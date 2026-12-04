@@ -126,6 +126,17 @@ impl SelectDesc {
             .map_or(self.placeholder.as_str(), String::as_str)
     }
 
+    /// 收起态文本可用矩形（扣除左侧 12px 内边距与右侧 28px 下拉箭头区，防止长选项撞击箭头）。
+    #[must_use]
+    pub fn text_rect(&self) -> Rect {
+        Rect::new(
+            self.rect.origin.x + 12.0,
+            self.rect.origin.y,
+            (self.rect.width() - 40.0).max(0.0),
+            self.rect.height(),
+        )
+    }
+
     /// 显示文本的颜色槽位。
     ///
     /// 占位文本使用次要文本色，真实选中项使用主要文本色。
@@ -476,6 +487,27 @@ pub fn emit_select(
     control: ControlState,
 ) -> WidgetOutput {
     emit_select_with_glyphs(node, desc, state, control, &[])
+}
+
+/// 塑形收起态文本（自动按扣除下拉箭头区后的宽度省略截断）并发射选择框图元。
+#[must_use]
+pub fn shape_and_emit_select(
+    node: u64,
+    desc: &SelectDesc,
+    state: &SelectState,
+    control: ControlState,
+    text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+) -> WidgetOutput {
+    let display = desc.display_text(state);
+    let glyphs = text_ctx.shape_line_ellipsized(
+        display,
+        desc.text_rect(),
+        14.0,
+        400,
+        crate::ergonomics::AlignX::Left,
+        crate::ergonomics::AlignY::Middle,
+    );
+    emit_select_with_glyphs(node, desc, state, control, &glyphs)
 }
 
 /// 输出带有已塑形标签字形的收起选择框。

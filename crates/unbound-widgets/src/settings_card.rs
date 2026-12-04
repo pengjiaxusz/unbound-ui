@@ -470,12 +470,11 @@ pub fn shape_and_emit_settings_card(
     } else {
         text_area
     };
-    let header_quads = text_ctx.shape_line_styled(
+    let header_quads = text_ctx.shape_line_ellipsized(
         &desc.header,
         header_rect,
         SETTINGS_CARD_HEADER_FONT_SIZE,
         400,
-        None,
         AlignX::Left,
         if has_desc {
             AlignY::Top
@@ -491,12 +490,11 @@ pub fn shape_and_emit_settings_card(
             text_area.width(),
             (text_area.height() - 24.0).max(16.0),
         );
-        text_ctx.shape_line_styled(
+        text_ctx.shape_line_ellipsized(
             &desc.description,
             desc_rect,
             SETTINGS_CARD_DESCRIPTION_FONT_SIZE,
             400,
-            None,
             AlignX::Left,
             AlignY::Top,
         )
@@ -511,18 +509,18 @@ pub fn shape_and_emit_settings_card(
         } else {
             desc.rect.max().x - desc.padding[2]
         };
+        let action_left = (action_right - 120.0).max(text_area.origin.x);
         let action_rect = Rect::new(
-            (action_right - 120.0).max(text_area.origin.x),
+            action_left,
             desc.rect.origin.y + desc.padding[1] + 1.0,
-            120.0,
+            (action_right - action_left).max(0.0),
             (desc.rect.height() - desc.padding[1] - desc.padding[3]).max(0.0),
         );
-        text_ctx.shape_line_styled(
+        text_ctx.shape_line_ellipsized(
             &desc.action_label,
             action_rect,
             SETTINGS_CARD_HEADER_FONT_SIZE,
             400,
-            None,
             AlignX::Right,
             AlignY::Middle,
         )

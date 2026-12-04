@@ -38,7 +38,7 @@ impl BannerDesc {
     }
 }
 
-/// 发射固定形状的横幅（1 背景 + 1 强调条 + 1 关闭胶囊 + 1 焦点环 = 4 个图元）。
+/// 发射 Win11 `InfoBar` 规范横幅（柔和背景 + 1px 微弱描边 + 16×16 圆形状态徽章 + Subtle 关闭按钮 + 焦点环）。
 #[must_use]
 pub fn emit_banner(
     node: u64,
@@ -46,66 +46,159 @@ pub fn emit_banner(
     state: ControlState,
     label_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(4 + label_glyphs.len());
-    let mut payloads = Vec::with_capacity(label_glyphs.len());
+    let mut primitives = Vec::with_capacity(8 + label_glyphs.len());
+    let mut payloads = Vec::with_capacity(4 + label_glyphs.len());
 
     let (fill, accent) = match desc.severity {
-        Severity::Info => (Token::PRIMARY_SOFT, Token::PRIMARY),
+        Severity::Info => (Token::INFO_SOFT, Token::INFO),
         Severity::Success => (Token::SUCCESS_SOFT, Token::SUCCESS),
         Severity::Warning => (Token::WARNING_SOFT, Token::WARNING),
         Severity::Error => (Token::ERROR_SOFT, Token::ERROR),
     };
     let hovered = state.phase == PointerPhase::Hovered;
-    // 容器圆角与描边对齐 WinUI `ControlCornerRadius = 4`、`InfoBarBorderThickness = 1`。
+    let pressed = state.phase == PointerPhase::Pressed;
+    // 容器圆角与描边对齐 WinUI `InfoBar`：`ControlCornerRadius = 4`，柔和背景 + 1px `CARD_BORDER` 微弱描边。
     primitives.push(outlined(
         desc.rect,
         4.0,
         fill,
-        if hovered || state.focused {
-            Token::FOCUS_RING
-        } else {
-            accent
-        },
+        Token::CARD_BORDER,
         1.0,
         0.0,
         desc.z,
     ));
 
-    // 左侧状态条 4px，与 InfoBar 的严重级别状态条一致。
-    let bar_r = Rect::new(
-        desc.rect.origin.x,
-        desc.rect.origin.y,
-        4.0,
-        desc.rect.height(),
+    // 左侧 16×16 圆形语义状态徽章（替代旧版 4px 粗竖条）。
+    let badge_size = 16.0;
+    let badge_r = Rect::new(
+        desc.rect.origin.x + 14.0,
+        desc.rect.origin.y + (desc.rect.height() - badge_size) * 0.5,
+        badge_size,
+        badge_size,
     );
-    primitives.push(surface(bar_r, 2.0, accent, desc.z + 1));
+    primitives.push(surface(badge_r, badge_size * 0.5, accent, desc.z + 1));
 
+    // 圆形徽章内部语义符号（固定图元数，跨 24 态保持结构恒定）。
+    let bx = badge_r.center().x;
+    let by = badge_r.center().y;
+    match desc.severity {
+        Severity::Info => {
+            primitives.push(surface(
+                Rect::new(bx - 1.0, by - 4.2, 2.0, 2.0),
+                1.0,
+                Token::ON_PRIMARY,
+                desc.z + 2,
+            ));
+            curve_stroke(
+                [bx, by - 1.0],
+                [bx, by + 4.0],
+                1.5,
+                Token::ON_PRIMARY,
+                desc.z + 2,
+                &mut primitives,
+                &mut payloads,
+            );
+        }
+        Severity::Success => {
+            curve_stroke(
+                [bx - 3.5, by + 0.2],
+                [bx - 1.0, by + 2.8],
+                1.5,
+                Token::ON_PRIMARY,
+                desc.z + 2,
+                &mut primitives,
+                &mut payloads,
+            );
+            curve_stroke(
+                [bx - 1.0, by + 2.8],
+                [bx + 3.8, by - 2.6],
+                1.5,
+                Token::ON_PRIMARY,
+                desc.z + 2,
+                &mut primitives,
+                &mut payloads,
+            );
+        }
+        Severity::Warning => {
+            curve_stroke(
+                [bx, by - 4.0],
+                [bx, by + 1.0],
+                1.5,
+                Token::ON_PRIMARY,
+                desc.z + 2,
+                &mut primitives,
+                &mut payloads,
+            );
+            primitives.push(surface(
+                Rect::new(bx - 1.0, by + 2.5, 2.0, 2.0),
+                1.0,
+                Token::ON_PRIMARY,
+                desc.z + 2,
+            ));
+        }
+        Severity::Error => {
+            curve_stroke(
+                [bx - 3.0, by - 3.0],
+                [bx + 3.0, by + 3.0],
+                1.5,
+                Token::ON_PRIMARY,
+                desc.z + 2,
+                &mut primitives,
+                &mut payloads,
+            );
+            curve_stroke(
+                [bx + 3.0, by - 3.0],
+                [bx - 3.0, by + 3.0],
+                1.5,
+                Token::ON_PRIMARY,
+                desc.z + 2,
+                &mut primitives,
+                &mut payloads,
+            );
+        }
+    }
+
+    // 右侧关闭按钮采用透明 Subtle 风格（悬停/按下呈现淡薄纱，去掉实心亮色方块）。
+    let close_size = 24.0_f32.min(desc.rect.height().max(16.0));
     let close_r = Rect::new(
-        desc.rect.max().x - 26.0,
-        desc.rect.origin.y + (desc.rect.height() - 18.0) * 0.5,
-        18.0,
-        18.0,
+        desc.rect.max().x - close_size - 8.0,
+        desc.rect.origin.y + (desc.rect.height() - close_size) * 0.5,
+        close_size,
+        close_size,
     );
-    // 关闭按钮圆角对齐 WinUI `ControlCornerRadius = 4`。
-    primitives.push(surface(close_r, 4.0, accent, desc.z + 1));
-    // 关闭叉号取 8px，接近 WinUI `InfoBarCloseButtonGlyphSize = 16` 与
-    // `InfoBarCloseButtonSize = 38` 的比例。
+    let close_fill = if state.disabled {
+        Token::NONE
+    } else if pressed {
+        Token::PRESSED
+    } else if hovered {
+        Token::CONTROL_HOVER
+    } else {
+        Token::NONE
+    };
+    let close_ink = if state.disabled {
+        Token::TEXT_DISABLED
+    } else if hovered || pressed {
+        Token::TEXT_PRIMARY
+    } else {
+        Token::TEXT_SECONDARY
+    };
+    primitives.push(surface(close_r, 4.0, close_fill, desc.z + 1));
     let cx = close_r.center().x;
     let cy = close_r.center().y;
     curve_stroke(
-        [cx - 4.0, cy - 4.0],
-        [cx + 4.0, cy + 4.0],
-        1.5,
-        Token::ON_PRIMARY,
+        [cx - 3.5, cy - 3.5],
+        [cx + 3.5, cy + 3.5],
+        1.25,
+        close_ink,
         desc.z + 2,
         &mut primitives,
         &mut payloads,
     );
     curve_stroke(
-        [cx + 4.0, cy - 4.0],
-        [cx - 4.0, cy + 4.0],
-        1.5,
-        Token::ON_PRIMARY,
+        [cx + 3.5, cy - 3.5],
+        [cx - 3.5, cy + 3.5],
+        1.25,
+        close_ink,
         desc.z + 2,
         &mut primitives,
         &mut payloads,

@@ -716,20 +716,48 @@ impl NavigationViewState {
         }
     }
 
+    /// 计算当前选中项指示条在布局中的目标主轴中心坐标与目标长度。
+    fn selected_indicator_target(&self, desc: &NavigationViewDesc) -> Option<(f32, f32)> {
+        let layout = desc.compute_layout(self);
+        let effective_selected = self.effective_selected_id(desc)?;
+        let selected_row = layout.rows.iter().find(|row| match &row.kind {
+            NavigationViewRowKind::Item { item, .. } => item.id == effective_selected,
+            NavigationViewRowKind::FooterItem { item } => item.id == effective_selected,
+            NavigationViewRowKind::Settings => effective_selected == NAVIGATION_VIEW_SETTINGS_ID,
+            NavigationViewRowKind::Header { .. } | NavigationViewRowKind::Separator { .. } => false,
+        })?;
+        if layout.is_top {
+            Some((
+                selected_row.rect.center().x,
+                NAVIGATION_VIEW_TOP_INDICATOR_WIDTH,
+            ))
+        } else {
+            Some((
+                selected_row.rect.center().y,
+                NAVIGATION_VIEW_INDICATOR_HEIGHT,
+            ))
+        }
+    }
+
     /// 立即将全部动效弹簧收敛到终态（供无头测试与双端 Parity 零抖动快照使用）。
     pub fn snap_animations(&mut self, desc: &NavigationViewDesc) {
         let target_w = self.target_pane_width(desc);
         self.pane_width_spring.snap_to(target_w);
         let target_overlay = if self.is_overlay_open(desc) { 1.0 } else { 0.0 };
         self.overlay_progress_spring.snap_to(target_overlay);
-        let target_len = if desc.pane_display_mode == NavigationViewPaneDisplayMode::Top {
-            NAVIGATION_VIEW_TOP_INDICATOR_WIDTH
+        if let Some((target_pos, target_len)) = self.selected_indicator_target(desc) {
+            self.indicator_pos_spring.snap_to(target_pos);
+            self.indicator_len_spring.snap_to(target_len);
         } else {
-            NAVIGATION_VIEW_INDICATOR_HEIGHT
-        };
-        self.indicator_len_spring.snap_to(target_len);
-        self.indicator_pos_spring
-            .snap_to(self.indicator_pos_spring.target);
+            let target_len = if desc.pane_display_mode == NavigationViewPaneDisplayMode::Top {
+                NAVIGATION_VIEW_TOP_INDICATOR_WIDTH
+            } else {
+                NAVIGATION_VIEW_INDICATOR_HEIGHT
+            };
+            self.indicator_len_spring.snap_to(target_len);
+            self.indicator_pos_spring
+                .snap_to(self.indicator_pos_spring.target);
+        }
     }
 
     /// 推进所有弹簧动效 `dt` 秒；若仍有动效在运行返回 `true`。
@@ -742,6 +770,18 @@ impl NavigationViewState {
             .set_target(self.target_pane_width(desc));
         self.overlay_progress_spring
             .set_target(if self.is_overlay_open(desc) { 1.0 } else { 0.0 });
+        if let Some((target_pos, target_len)) = self.selected_indicator_target(desc) {
+            // 首次同步时直接定位到初始选中项，避免指示条从 y=0 飞入。
+            if self.indicator_pos_spring.value == 0.0
+                && self.indicator_pos_spring.target == 0.0
+                && self.indicator_pos_spring.velocity == 0.0
+            {
+                self.indicator_pos_spring.snap_to(target_pos);
+            } else {
+                self.indicator_pos_spring.set_target(target_pos);
+            }
+            self.indicator_len_spring.set_target(target_len);
+        }
         let a = self.pane_width_spring.step(dt);
         let b = self.indicator_pos_spring.step(dt);
         let c = self.indicator_len_spring.step(dt);
@@ -1492,6 +1532,8 @@ pub struct NavigationViewDesc {
     pub hovered_item_id: Option<u64>,
     /// Left 窗格菜单区滚动条可见性策略（默认 [`ScrollBarVisibility::Auto`]）。
     pub scrollbar_visibility: ScrollBarVisibility,
+    /// 是否跳过右侧内容区背景与边框绘制以直接透出底层 Mica（默认 `false`）。
+    pub transparent_content: bool,
     /// 无障碍标签。
     pub label: String,
     /// 基础绘制深度。
@@ -1529,6 +1571,7 @@ impl NavigationViewDesc {
             selected_item_id: None,
             hovered_item_id: None,
             scrollbar_visibility: ScrollBarVisibility::Auto,
+            transparent_content: false,
             label: "NavigationView".to_owned(),
             z: 610,
         }
@@ -1590,6 +1633,13 @@ impl NavigationViewDesc {
     #[must_use]
     pub const fn is_settings_visible(mut self, visible: bool) -> Self {
         self.is_settings_visible = visible;
+        self
+    }
+
+    /// 设置是否跳过右侧内容区外框绘制以直接透出底层 Mica（默认 `false`）。
+    #[must_use]
+    pub const fn with_transparent_content(mut self, transparent: bool) -> Self {
+        self.transparent_content = transparent;
         self
     }
 
@@ -2420,21 +2470,24 @@ pub fn emit_navigation_view(
     out.primitives
         .push(surface(layout.pane_rect, 0.0, Token::NONE, z));
 
-    // 2. 右侧/下方内容区圆角表面（对齐 Windows 11 LayerFillColorDefault + 1px 描边）。
-    let content_radius = if layout.is_top {
-        0.0
-    } else {
-        NAVIGATION_VIEW_CONTENT_CORNER_RADIUS
-    };
-    out.primitives.push(outlined(
-        layout.content_rect,
-        content_radius,
-        Token::NAV_CONTENT_BG,
-        Token::NAV_CONTENT_STROKE,
-        1.0,
-        0.0,
-        z,
-    ));
+    // 2. 右侧/下方内容区圆角表面（对齐 Windows 11 LayerFillColorDefault + 1px 描边）；
+    //    当 `transparent_content` 为 `true` 时跳过背景与外框绘制，直接透出底层 Mica。
+    if !desc.transparent_content {
+        let content_radius = if layout.is_top {
+            0.0
+        } else {
+            NAVIGATION_VIEW_CONTENT_CORNER_RADIUS
+        };
+        out.primitives.push(outlined(
+            layout.content_rect,
+            content_radius,
+            Token::NAV_CONTENT_BG,
+            Token::NAV_CONTENT_STROKE,
+            1.0,
+            0.0,
+            z,
+        ));
+    }
 
     // 3. 顶部页头标题（若存在）。
     if let (Some(header_r), Some(header_text)) = (layout.header_rect, desc.header.as_deref()) {
@@ -2798,6 +2851,111 @@ pub fn emit_navigation_view(
                     prim.clip_idx = clip_idx;
                 }
             }
+        }
+    }
+
+    // 7.35 单一全局弹簧驱动的 3px 圆角选中指示条（Win11 侧栏/顶栏切换滑动动画）。
+    {
+        let collapsed = pane_t <= 0.01;
+        let selected_row_info = effective_selected.and_then(|sel_id| {
+            layout.rows.iter().find_map(|row| match &row.kind {
+                NavigationViewRowKind::Item { item, depth, .. } if item.id == sel_id => {
+                    Some((row.rect, *depth, true, disabled || !item.is_enabled))
+                }
+                NavigationViewRowKind::FooterItem { item } if item.id == sel_id => {
+                    Some((row.rect, 0, false, disabled || !item.is_enabled))
+                }
+                NavigationViewRowKind::Settings if sel_id == NAVIGATION_VIEW_SETTINGS_ID => {
+                    Some((row.rect, 0, false, disabled))
+                }
+                _ => None,
+            })
+        });
+        let spring_uninitialized = !state.animations_enabled
+            || (state.indicator_pos_spring.value == 0.0
+                && state.indicator_pos_spring.target == 0.0
+                && state.indicator_pos_spring.velocity == 0.0);
+        if pane_visible {
+            if let Some((sel_rect, depth, is_main_menu, item_disabled)) = selected_row_info {
+                let indicator_rect = if layout.is_top {
+                    let target_cx = sel_rect.center().x;
+                    let cx = if spring_uninitialized {
+                        target_cx
+                    } else {
+                        state.indicator_pos_spring.value
+                    };
+                    let len = if spring_uninitialized {
+                        NAVIGATION_VIEW_TOP_INDICATOR_WIDTH
+                    } else {
+                        state.indicator_len_spring.value.clamp(6.0, 48.0)
+                    };
+                    Rect::new(
+                        cx - len * 0.5,
+                        sel_rect.max().y - NAVIGATION_VIEW_TOP_INDICATOR_HEIGHT,
+                        len,
+                        NAVIGATION_VIEW_TOP_INDICATOR_HEIGHT,
+                    )
+                } else {
+                    let indicator_indent = if collapsed {
+                        0.0
+                    } else {
+                        depth as f32 * NAVIGATION_VIEW_CHILD_INDENT
+                    };
+                    let target_cy = sel_rect.center().y;
+                    let cy = if spring_uninitialized {
+                        target_cy
+                    } else {
+                        state.indicator_pos_spring.value
+                    };
+                    let len = if spring_uninitialized {
+                        NAVIGATION_VIEW_INDICATOR_HEIGHT
+                    } else {
+                        state.indicator_len_spring.value.clamp(6.0, 48.0)
+                    };
+                    Rect::new(
+                        sel_rect.origin.x + indicator_indent,
+                        cy - len * 0.5,
+                        NAVIGATION_VIEW_INDICATOR_WIDTH,
+                        len,
+                    )
+                };
+                let mut indicator = surface(
+                    indicator_rect,
+                    NAVIGATION_VIEW_INDICATOR_RADIUS,
+                    Token::PRIMARY,
+                    active_z + 2,
+                );
+                if item_disabled {
+                    // WinUI 禁用态仍保留强调条，但压到约 30% 不透明度。
+                    indicator.z_and_opacity =
+                        GpuPrimitiveInstance::pack_z_opacity(indicator.depth_u16(), 0.30);
+                }
+                if !layout.is_top && is_main_menu {
+                    if let Some(clip_idx) = menu_clip_idx {
+                        indicator.clip_idx = clip_idx;
+                    }
+                }
+                out.primitives.push(indicator);
+            } else {
+                let mut hidden = surface(
+                    Rect::ZERO,
+                    NAVIGATION_VIEW_INDICATOR_RADIUS,
+                    Token::PRIMARY,
+                    active_z + 2,
+                );
+                hidden.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(hidden.depth_u16(), 0.0);
+                out.primitives.push(hidden);
+            }
+        } else {
+            let mut hidden = surface(
+                Rect::ZERO,
+                NAVIGATION_VIEW_INDICATOR_RADIUS,
+                Token::PRIMARY,
+                active_z + 2,
+            );
+            hidden.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(hidden.depth_u16(), 0.0);
+            out.primitives.push(hidden);
         }
     }
 
@@ -3276,42 +3434,7 @@ fn emit_interactive_nav_item(
     };
     out.primitives.push(surface(rect, 4.0, row_fill, z));
 
-    // 选中指示条：Left 在左缘 3×16 竖胶囊，Top 在底边 16×3 水平胶囊；未选中以不透明度 0 保持恒定图元数。
-    let indicator_rect = if is_top {
-        Rect::new(
-            rect.origin.x + (rect.width() - NAVIGATION_VIEW_TOP_INDICATOR_WIDTH) * 0.5,
-            rect.max().y - NAVIGATION_VIEW_TOP_INDICATOR_HEIGHT,
-            NAVIGATION_VIEW_TOP_INDICATOR_WIDTH,
-            NAVIGATION_VIEW_TOP_INDICATOR_HEIGHT,
-        )
-    } else {
-        // 层级子项的强调条落在**子项自己的按钮左缘**（父项缩进宽度之后），
-        // 而不是整条窗格的左缘：参考图父项 x=20、子项 x=51。
-        let indicator_indent = if collapsed {
-            0.0
-        } else {
-            depth as f32 * NAVIGATION_VIEW_CHILD_INDENT
-        };
-        Rect::new(
-            rect.origin.x + indicator_indent,
-            rect.origin.y + (rect.height() - NAVIGATION_VIEW_INDICATOR_HEIGHT) * 0.5,
-            NAVIGATION_VIEW_INDICATOR_WIDTH,
-            NAVIGATION_VIEW_INDICATOR_HEIGHT,
-        )
-    };
-    let mut indicator = surface(
-        indicator_rect,
-        NAVIGATION_VIEW_INDICATOR_RADIUS,
-        Token::PRIMARY,
-        z + 2,
-    );
-    if !selected {
-        indicator.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(indicator.depth_u16(), 0.0);
-    } else if disabled {
-        // WinUI 禁用态仍保留强调条，但压到约 30% 不透明度（实测浅色 #A9C5E0 叠在 #F3F3F3 上）。
-        indicator.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(indicator.depth_u16(), 0.30);
-    }
-    out.primitives.push(indicator);
+    // 选中指示条已提升为 `emit_navigation_view` 中的单一全局弹簧插值图元，此处不再逐行重复发射。
 
     let ink = if disabled {
         Token::TEXT_DISABLED

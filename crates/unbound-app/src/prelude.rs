@@ -261,3 +261,8 @@ pub use unbound_widgets::{
     PerformanceMonitorCorner, PerformanceMonitorDesc, PerformanceMonitorMode,
     PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
 };
+
+pub use crate::win11_breadcrumb_segment_key;
+pub use unbound_widgets::{
+    NavigationTransitionInfo, PageTransitionState, PageTransitionTransform,
+};

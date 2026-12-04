@@ -43,7 +43,7 @@ use crate::query_builder::{emit_query_builder, QueryBuilderDesc};
 use crate::schema_form::{
     emit_schema_form, SchemaFormDesc, SchemaFormEvent, SchemaFormState, LABEL_FONT_SIZE,
 };
-use crate::select::{emit_select_with_glyphs, SelectDesc, SelectState};
+use crate::select::{shape_and_emit_select, SelectDesc, SelectState};
 use crate::shortcut_bar::{emit_shortcut_bar_with_state, ShortcutBarDesc, ShortcutBarState};
 use crate::slider::{
     emit_slider, reduce_slider_key, value_from_pointer, Orientation, SliderDesc, SliderKey,
@@ -887,25 +887,50 @@ impl UiWidget for ButtonDesc {
         desc.rect = rect;
         desc.centre_label =
             desc.effective_widget_icon() != crate::shell::WidgetIcon::None || desc.dropdown_chevron;
+        let has_widget_icon = desc.effective_widget_icon() != crate::shell::WidgetIcon::None;
+        let icon_extra = if desc.loading {
+            crate::button::BUTTON_LOADING_SIZE + crate::button::BUTTON_CONTENT_GAP
+        } else if has_widget_icon {
+            crate::button::BUTTON_SHELL_ICON_SIZE + crate::button::BUTTON_CONTENT_GAP
+        } else if desc.icon.is_some() {
+            desc.font_size + crate::button::BUTTON_CONTENT_GAP
+        } else {
+            0.0
+        };
+        let chevron_extra = if desc.dropdown_chevron {
+            crate::button::BUTTON_DROPDOWN_CHEVRON_SIZE + crate::button::BUTTON_DROPDOWN_CHEVRON_GAP
+        } else {
+            0.0
+        };
         let (text_rect, align_x) = if desc.left_align {
             let inset_left = if desc.active_selected && desc.show_selection_indicator {
                 11.0
             } else {
                 9.0
             };
+            let avail_w = (rect.width() - inset_left - 6.0 - icon_extra - chevron_extra).max(0.0);
             (
-                Rect::new(
-                    rect.origin.x + inset_left,
-                    rect.origin.y,
-                    (rect.width() - inset_left - 6.0).max(0.0),
-                    rect.height(),
-                ),
+                Rect::new(rect.origin.x + inset_left, rect.origin.y, avail_w, rect.height()),
                 AlignX::Left,
             )
         } else {
-            (rect, AlignX::Center)
+            let pad_x = if desc.label.chars().count() <= 2 {
+                4.0
+            } else {
+                8.0
+            };
+            let avail_w = (rect.width() - pad_x - icon_extra - chevron_extra).max(0.0);
+            (
+                Rect::new(
+                    rect.origin.x + (rect.width() - avail_w) * 0.5,
+                    rect.origin.y,
+                    avail_w,
+                    rect.height(),
+                ),
+                AlignX::Center,
+            )
         };
-        let mut glyphs = text_ctx.shape_line(
+        let mut glyphs = text_ctx.shape_line_ellipsized(
             &desc.label,
             text_rect,
             desc.font_size,
@@ -959,7 +984,7 @@ impl UiWidget for CheckboxDesc {
         desc.state = *state;
         control.selected = desc.state.is_checked();
         let label_r = desc.label_rect();
-        let mut glyphs = text_ctx.shape_line(
+        let mut glyphs = text_ctx.shape_line_ellipsized(
             &desc.label,
             label_r,
             14.0,
@@ -991,32 +1016,52 @@ impl UiWidget for SwitchDesc {
     }
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let measured = text_ctx.measure_line(&self.label, 14.0, 400);
         let label_w = if self.label.is_empty() {
             0.0
         } else {
-            measured.x
+            text_ctx.measure_line(&self.label, 14.0, 400).x
         };
+        let state_label_w = [self.on_label.as_deref(), self.off_label.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .map(|s| text_ctx.measure_line(s, 14.0, 400).x)
+            .fold(0.0_f32, f32::max);
         let (w, h) = match self.layout {
-            // Header 排版：标签独占一行，轨道在下一行左对齐。
-            SwitchLayout::Header => (
-                label_w
-                    .max(self.track_size.0)
-                    .max(crate::switch::SWITCH_MIN_WIDTH)
-                    .max(self.rect.width()),
-                (SWITCH_HEADER_LINE
-                    + SWITCH_HEADER_GAP
-                    + self.track_size.1
-                    + crate::switch::SWITCH_HEADER_TAIL)
-                    .max(self.rect.height()),
-            ),
-            // 标签在左、轨道在右，两者之间留 10px：
-            // 旧算法只按「轨道宽 + 标签宽」估算总宽，却把标签画在轨道右侧 50px 处，
-            // 于是标签必然压在轨道上——设置页里的开关会盖住自己的文字。
-            SwitchLayout::Row => (
-                (label_w + SWITCH_LABEL_GAP + self.track_size.0).max(self.rect.width()),
-                self.track_size.1.max(26.0).max(self.rect.height()),
-            ),
+            // Header 排版：标签独占一行，轨道与可选状态文案在下一行左对齐。
+            SwitchLayout::Header => {
+                let track_row_w = self.track_size.0
+                    + if state_label_w > 0.0 {
+                        SWITCH_LABEL_GAP + state_label_w
+                    } else {
+                        0.0
+                    };
+                (
+                    label_w
+                        .max(track_row_w)
+                        .max(crate::switch::SWITCH_MIN_WIDTH)
+                        .max(self.rect.width()),
+                    (SWITCH_HEADER_LINE
+                        + SWITCH_HEADER_GAP
+                        + self.track_size.1
+                        + crate::switch::SWITCH_HEADER_TAIL)
+                        .max(self.rect.height()),
+                )
+            }
+            // Row 排版：标签在左、可选状态文案紧邻轨道左侧（gap = 12px）；`label` 为空时不占多余间距。
+            SwitchLayout::Row => {
+                let mut total_w = self.track_size.0;
+                if state_label_w > 0.0 {
+                    total_w += SWITCH_LABEL_GAP + state_label_w;
+                }
+                if label_w > 0.0 {
+                    total_w += SWITCH_LABEL_GAP + label_w;
+                }
+                (
+                    total_w.max(self.rect.width()),
+                    self.track_size.1.max(26.0).max(self.rect.height()),
+                )
+            }
         };
         Vec2::new(w, h)
     }
@@ -1041,32 +1086,110 @@ impl UiWidget for SwitchDesc {
         desc.rect = rect;
         desc.on = *state;
         control.selected = desc.on;
-        // Win11 设置行是「文字在左、开关在右」；WinUI 模板的 Header 排版则是
-        // 「标题在上、开关在左下」。两种排版各自决定标签字形的位置。
-        let label_r = match desc.layout {
-            SwitchLayout::Header => Rect::new(
-                rect.origin.x,
-                rect.origin.y,
-                rect.width(),
-                SWITCH_HEADER_LINE,
-            ),
-            SwitchLayout::Row => Rect::new(
-                rect.origin.x,
-                rect.origin.y,
-                (rect.width() - desc.track_size.0 - SWITCH_LABEL_GAP).max(0.0),
-                rect.height(),
-            ),
-        };
-        let glyphs = text_ctx.shape_line(
-            &desc.label,
-            label_r,
-            14.0,
-            400,
-            AlignX::Left,
-            AlignY::Middle,
-        );
-        // Header 文本与标准正文共用同一基线：参考截图墨迹顶端 y=21，
-        // 与本引擎直接居中后的位置一致，无需额外补偿。
+        // Win11 设置行是「文字在左、可选状态文案在轨道左侧 12px、开关在右」；
+        // WinUI 模板的 Header 排版则是「标题在上、开关在左下」。
+        let state_text = desc.active_state_label().filter(|s| !s.is_empty());
+        let mut glyphs = Vec::new();
+        match desc.layout {
+            SwitchLayout::Header => {
+                if !desc.label.is_empty() {
+                    let label_r = Rect::new(
+                        rect.origin.x,
+                        rect.origin.y,
+                        rect.width(),
+                        SWITCH_HEADER_LINE,
+                    );
+                    glyphs.extend(text_ctx.shape_line_ellipsized(
+                        &desc.label,
+                        label_r,
+                        14.0,
+                        400,
+                        AlignX::Left,
+                        AlignY::Middle,
+                    ));
+                }
+                if let Some(status) = state_text {
+                    let track_r = desc.track_rect();
+                    let status_x = track_r.max().x + SWITCH_LABEL_GAP;
+                    let status_r = Rect::new(
+                        status_x,
+                        track_r.origin.y,
+                        (rect.max().x - status_x).max(0.0),
+                        track_r.height(),
+                    );
+                    glyphs.extend(text_ctx.shape_line_ellipsized(
+                        status,
+                        status_r,
+                        14.0,
+                        400,
+                        AlignX::Left,
+                        AlignY::Middle,
+                    ));
+                }
+            }
+            SwitchLayout::Row => {
+                let track_left = desc.track_rect().origin.x;
+                let state_right = track_left - SWITCH_LABEL_GAP;
+                if let Some(status) = state_text {
+                    let avail_w = (state_right - rect.origin.x).max(0.0);
+                    let measured_status_w = text_ctx.measure_line(status, 14.0, 400).x.ceil();
+                    if desc.label.is_empty() {
+                        let status_r = Rect::new(rect.origin.x, rect.origin.y, avail_w, rect.height());
+                        glyphs.extend(text_ctx.shape_line_ellipsized(
+                            status,
+                            status_r,
+                            14.0,
+                            400,
+                            AlignX::Right,
+                            AlignY::Middle,
+                        ));
+                    } else {
+                        let status_w = measured_status_w.min(avail_w);
+                        let status_x = state_right - status_w;
+                        let label_w = (status_x - SWITCH_LABEL_GAP - rect.origin.x).max(0.0);
+                        if label_w > 0.0 {
+                            let label_r =
+                                Rect::new(rect.origin.x, rect.origin.y, label_w, rect.height());
+                            glyphs.extend(text_ctx.shape_line_ellipsized(
+                                &desc.label,
+                                label_r,
+                                14.0,
+                                400,
+                                AlignX::Left,
+                                AlignY::Middle,
+                            ));
+                        }
+                        if status_w > 0.0 {
+                            let status_r =
+                                Rect::new(status_x, rect.origin.y, status_w, rect.height());
+                            glyphs.extend(text_ctx.shape_line_ellipsized(
+                                status,
+                                status_r,
+                                14.0,
+                                400,
+                                AlignX::Right,
+                                AlignY::Middle,
+                            ));
+                        }
+                    }
+                } else if !desc.label.is_empty() {
+                    let label_r = Rect::new(
+                        rect.origin.x,
+                        rect.origin.y,
+                        (state_right - rect.origin.x).max(0.0),
+                        rect.height(),
+                    );
+                    glyphs.extend(text_ctx.shape_line_ellipsized(
+                        &desc.label,
+                        label_r,
+                        14.0,
+                        400,
+                        AlignX::Left,
+                        AlignY::Middle,
+                    ));
+                }
+            }
+        }
         emit_switch(node, &desc, control, &glyphs, SwitchTokens::standard())
     }
 }
@@ -1467,17 +1590,7 @@ impl UiWidget for SelectDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        let display = desc.display_text(state);
-        // Win11 下拉框的文本左内边距是 12px（参考截图中框左沿 16、墨迹左沿 29，
-        // 扣掉字形 1px 左侧承距后为 12）。
-        let text_r = Rect::new(
-            rect.origin.x + 12.0,
-            rect.origin.y,
-            (rect.width() - 34.0).max(0.0),
-            rect.height(),
-        );
-        let glyphs = text_ctx.shape_line(display, text_r, 14.0, 400, AlignX::Left, AlignY::Middle);
-        emit_select_with_glyphs(node, &desc, state, control, &glyphs)
+        shape_and_emit_select(node, &desc, state, control, text_ctx)
     }
 }
 
@@ -2289,10 +2402,10 @@ impl UiWidget for SplitButtonDesc {
         let content_r = Rect::new(
             action_r.origin.x + 11.0,
             action_r.origin.y,
-            (action_r.width() - 11.0).max(0.0),
+            (action_r.width() - 22.0).max(0.0),
             action_r.height(),
         );
-        let mut glyphs = text_ctx.shape_line(
+        let glyphs = text_ctx.shape_line_ellipsized(
             &desc.label,
             content_r,
             14.0,
@@ -2300,7 +2413,6 @@ impl UiWidget for SplitButtonDesc {
             AlignX::Left,
             AlignY::Middle,
         );
-        glyphs.retain(|quad| quad.rect.origin.x < action_r.max().x - 13.0);
         emit_split_button_with_glyphs(node, &desc, state, control, &glyphs)
     }
 }
@@ -2335,8 +2447,20 @@ impl UiWidget for ToggleButtonDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        let glyphs =
-            text_ctx.shape_line(&desc.label, rect, 14.0, 500, AlignX::Center, AlignY::Middle);
+        let inner_r = Rect::new(
+            rect.origin.x + 6.0,
+            rect.origin.y,
+            (rect.width() - 12.0).max(0.0),
+            rect.height(),
+        );
+        let glyphs = text_ctx.shape_line_ellipsized(
+            &desc.label,
+            inner_r,
+            14.0,
+            500,
+            AlignX::Center,
+            AlignY::Middle,
+        );
         emit_toggle_button_with_glyphs(node, &desc, state, control, &glyphs)
     }
 }
@@ -4185,8 +4309,14 @@ impl UiWidget for crate::combobox::ComboboxDesc {
             (rect.width() - 30.0).max(16.0),
             (rect.height() - 4.0).max(16.0),
         );
-        let mut glyphs =
-            text_ctx.shape_line(&display, text_r, 13.0, 400, AlignX::Left, AlignY::Middle);
+        let mut glyphs = text_ctx.shape_line_ellipsized(
+            &display,
+            text_r,
+            13.0,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+        );
         crate::combobox::emit_combobox_trigger(node, &desc, state, control, &mut glyphs)
     }
 }

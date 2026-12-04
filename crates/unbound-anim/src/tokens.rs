@@ -23,8 +23,14 @@ pub enum DurationToken {
     Quick,
     /// 120 ms：停靠预览叠加层与轻浮层进入。
     Short,
-    /// 180 ms：面板尺寸调整与中等区域过渡。
+    /// 180 ms：面板尺寸调整、展开器展开与中等区域过渡。
     Medium,
+    /// 200 ms：Win11 同级页面滑动转场。
+    PageSlide,
+    /// 220 ms：Win11 页面入场渐显滑入。
+    PageEntrance,
+    /// 250 ms：Win11 层级下钻页面转场。
+    PageDrillIn,
     /// 280 ms：主题切换与全局大面积平滑过渡。
     Slow,
 }
@@ -38,6 +44,9 @@ impl DurationToken {
             Self::Quick => 90,
             Self::Short => 120,
             Self::Medium => 180,
+            Self::PageSlide => 200,
+            Self::PageEntrance => 220,
+            Self::PageDrillIn => 250,
             Self::Slow => 280,
         }
     }
@@ -50,6 +59,9 @@ impl DurationToken {
             Self::Quick => 0.09,
             Self::Short => 0.12,
             Self::Medium => 0.18,
+            Self::PageSlide => 0.20,
+            Self::PageEntrance => 0.22,
+            Self::PageDrillIn => 0.25,
             Self::Slow => 0.28,
         }
     }
@@ -140,6 +152,14 @@ pub enum MotionToken {
     PanelResize,
     /// 主题明暗或强调色全局过渡（280 ms / Decelerate）。
     ThemeTransition,
+    /// Win11 同级页面横向/纵向滑动转场（200 ms / Decelerate）。
+    PageSlide,
+    /// Win11 层级下钻页面进入转场（250 ms / Decelerate）。
+    PageDrillIn,
+    /// Win11 页面入场渐显与轻微位移（220 ms / Decelerate）。
+    PageEntrance,
+    /// Win11 展开器（Expander）内容区展开/收起（180 ms / FastOutSlowIn）。
+    ExpanderExpand,
 }
 
 impl MotionToken {
@@ -149,19 +169,33 @@ impl MotionToken {
         match self {
             Self::MicroInteraction | Self::OverlayExit => DurationToken::Quick,
             Self::OverlayPreview | Self::OverlayEnter => DurationToken::Short,
-            Self::PanelResize => DurationToken::Medium,
+            Self::PanelResize | Self::ExpanderExpand => DurationToken::Medium,
+            Self::PageSlide => DurationToken::PageSlide,
+            Self::PageEntrance => DurationToken::PageEntrance,
+            Self::PageDrillIn => DurationToken::PageDrillIn,
             Self::ThemeTransition => DurationToken::Slow,
         }
+    }
+
+    /// 该语义令牌对应的基准时长（毫秒）。
+    #[must_use]
+    pub const fn duration_ms(self) -> u32 {
+        self.duration().millis()
     }
 
     /// 该语义令牌对应的缓动曲线档位。
     #[must_use]
     pub const fn easing(self) -> EasingToken {
         match self {
-            Self::MicroInteraction | Self::PanelResize => EasingToken::FastOutSlowIn,
-            Self::OverlayPreview | Self::OverlayEnter | Self::ThemeTransition => {
-                EasingToken::Decelerate
+            Self::MicroInteraction | Self::PanelResize | Self::ExpanderExpand => {
+                EasingToken::FastOutSlowIn
             }
+            Self::OverlayPreview
+            | Self::OverlayEnter
+            | Self::ThemeTransition
+            | Self::PageSlide
+            | Self::PageDrillIn
+            | Self::PageEntrance => EasingToken::Decelerate,
             Self::OverlayExit => EasingToken::Accelerate,
         }
     }
@@ -457,13 +491,31 @@ mod tests {
         assert_eq!(DurationToken::Quick.millis(), 90);
         assert_eq!(DurationToken::Short.millis(), 120);
         assert_eq!(DurationToken::Medium.millis(), 180);
+        assert_eq!(DurationToken::PageSlide.millis(), 200);
+        assert_eq!(DurationToken::PageEntrance.millis(), 220);
+        assert_eq!(DurationToken::PageDrillIn.millis(), 250);
         assert_eq!(DurationToken::Slow.millis(), 280);
 
         assert!((DurationToken::Instant.secs() - 0.0).abs() < 1e-6);
         assert!((DurationToken::Quick.secs() - 0.09).abs() < 1e-6);
         assert!((DurationToken::Short.secs() - 0.12).abs() < 1e-6);
         assert!((DurationToken::Medium.secs() - 0.18).abs() < 1e-6);
+        assert!((DurationToken::PageSlide.secs() - 0.20).abs() < 1e-6);
+        assert!((DurationToken::PageEntrance.secs() - 0.22).abs() < 1e-6);
+        assert!((DurationToken::PageDrillIn.secs() - 0.25).abs() < 1e-6);
         assert!((DurationToken::Slow.secs() - 0.28).abs() < 1e-6);
+
+        assert_eq!(MotionToken::PageSlide.duration_ms(), 200);
+        assert_eq!(MotionToken::PageSlide.easing(), EasingToken::Decelerate);
+        assert_eq!(MotionToken::PageDrillIn.duration_ms(), 250);
+        assert_eq!(MotionToken::PageDrillIn.easing(), EasingToken::Decelerate);
+        assert_eq!(MotionToken::PageEntrance.duration_ms(), 220);
+        assert_eq!(MotionToken::PageEntrance.easing(), EasingToken::Decelerate);
+        assert_eq!(MotionToken::ExpanderExpand.duration_ms(), 180);
+        assert_eq!(
+            MotionToken::ExpanderExpand.easing(),
+            EasingToken::FastOutSlowIn
+        );
     }
 
     #[test]

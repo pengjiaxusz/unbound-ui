@@ -23,6 +23,63 @@ pub const CRUMB_GAP: f32 = 8.0;
 /// 为省略号面包屑预留的宽度。
 pub const CRUMB_ELLIPSIS: f32 = 24.0;
 
+/// Win11 页头面包屑（[`BreadcrumbStyle::PageHeader`]）分隔符两侧间距（10px）。
+pub const CRUMB_PAGE_HEADER_GAP: f32 = 10.0;
+
+/// Win11 页头面包屑字号（28px）。
+pub const CRUMB_PAGE_HEADER_FONT_SIZE: f32 = 28.0;
+
+/// Win11 页头面包屑字重（SemiBold = 600）。
+pub const CRUMB_PAGE_HEADER_FONT_WEIGHT: u16 = 600;
+
+/// 面包屑导航视觉样式变体。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BreadcrumbStyle {
+    /// 标准紧凑面包屑栏（14px Regular，默认）。
+    #[default]
+    Standard,
+    /// Win11 设置页头面包屑（28px SemiBold，父级 `TEXT_SECONDARY` 可点击，末项 `TEXT_PRIMARY` 不可点击，间距 10px）。
+    PageHeader,
+}
+
+impl BreadcrumbStyle {
+    /// 当前样式对应的文本字号（逻辑像素）。
+    #[must_use]
+    pub const fn font_size(self) -> f32 {
+        match self {
+            Self::Standard => 14.0,
+            Self::PageHeader => CRUMB_PAGE_HEADER_FONT_SIZE,
+        }
+    }
+
+    /// 当前样式对应的文本字重。
+    #[must_use]
+    pub const fn font_weight(self) -> u16 {
+        match self {
+            Self::Standard => 400,
+            Self::PageHeader => CRUMB_PAGE_HEADER_FONT_WEIGHT,
+        }
+    }
+
+    /// 当前样式默认的分隔符两侧间距。
+    #[must_use]
+    pub const fn default_gap(self) -> f32 {
+        match self {
+            Self::Standard => CRUMB_GAP,
+            Self::PageHeader => CRUMB_PAGE_HEADER_GAP,
+        }
+    }
+
+    /// 当前样式默认的分隔符宽度。
+    #[must_use]
+    pub const fn default_separator_width(self) -> f32 {
+        match self {
+            Self::Standard => 8.0,
+            Self::PageHeader => 12.0,
+        }
+    }
+}
+
 /// 单个面包屑项。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Crumb {
@@ -54,6 +111,8 @@ pub struct BreadcrumbDesc {
     pub gap: f32,
     /// 分隔符字形的宽度。
     pub separator_width: f32,
+    /// 面包屑视觉样式变体。
+    pub style: BreadcrumbStyle,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -67,8 +126,18 @@ impl BreadcrumbDesc {
             crumbs,
             gap: CRUMB_GAP,
             separator_width: 8.0,
+            style: BreadcrumbStyle::Standard,
             z: 520,
         }
+    }
+
+    /// 切换面包屑视觉样式（`PageHeader` 自动采用 10px 间距与 12px 分隔符槽宽）。
+    #[must_use]
+    pub const fn style(mut self, style: BreadcrumbStyle) -> Self {
+        self.style = style;
+        self.gap = style.default_gap();
+        self.separator_width = style.default_separator_width();
+        self
     }
 
     /// 单个已布局的槽位。
@@ -239,6 +308,27 @@ impl BreadcrumbTokens {
             focus_ring: Token::FOCUS_RING,
         }
     }
+
+    /// Win11 设置页头面包屑配色（父级 `TEXT_SECONDARY`，当前末项 `TEXT_PRIMARY`）。
+    #[must_use]
+    pub fn page_header() -> Self {
+        Self {
+            text: Token::TEXT_SECONDARY,
+            text_current: Token::TEXT_PRIMARY,
+            separator: Token::TEXT_SECONDARY,
+            ellipsis: Token::TEXT_SECONDARY,
+            focus_ring: Token::FOCUS_RING,
+        }
+    }
+
+    /// 按 [`BreadcrumbStyle`] 返回对应默认配色方案。
+    #[must_use]
+    pub fn for_style(style: BreadcrumbStyle) -> Self {
+        match style {
+            BreadcrumbStyle::Standard => Self::standard(),
+            BreadcrumbStyle::PageHeader => Self::page_header(),
+        }
+    }
 }
 
 /// 发射两个槽位之间的分隔符。
@@ -253,17 +343,20 @@ pub fn emit_crumb_separator(
     }
     let x = slot.rect.max().x + desc.gap;
     let y = slot.rect.origin.y + slot.rect.size.y * 0.5;
-    let arm = desc.separator_width * 0.25;
+    let (arm, stroke_w) = match desc.style {
+        BreadcrumbStyle::Standard => (desc.separator_width * 0.25, 1.5),
+        BreadcrumbStyle::PageHeader => (5.0, 2.0),
+    };
     let mut primitives = Vec::with_capacity(2);
     let mut payloads = Vec::with_capacity(2);
     for (start, end) in [
-        ([x, y - arm], [x + arm * 1.6, y]),
-        ([x + arm * 1.6, y], [x, y + arm]),
+        ([x, y - arm], [x + arm * 1.4, y]),
+        ([x + arm * 1.4, y], [x, y + arm]),
     ] {
         curve_stroke(
             start,
             end,
-            1.5,
+            stroke_w,
             tokens.separator,
             desc.z,
             &mut primitives,
@@ -387,6 +480,85 @@ pub fn emit_crumb_ellipsis(
         focusable: !control.disabled,
         ..Default::default()
     }
+}
+
+/// 发射完整的 Win11 页头面包屑（28px SemiBold，父级 `TEXT_SECONDARY` 可点击，末项 `TEXT_PRIMARY` 不可点击，`10px` 间距与 `>` 矢量分隔符）。
+#[must_use]
+pub fn emit_breadcrumb_header(
+    desc: &BreadcrumbDesc,
+    control: ControlState,
+    text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+) -> WidgetOutput {
+    let header_desc = if desc.style == BreadcrumbStyle::PageHeader {
+        desc.clone()
+    } else {
+        desc.clone().style(BreadcrumbStyle::PageHeader)
+    };
+    let tokens = BreadcrumbTokens::for_style(header_desc.style);
+    let font_size = header_desc.style.font_size();
+    let font_weight = header_desc.style.font_weight();
+
+    let widths: Vec<f32> = header_desc
+        .crumbs
+        .iter()
+        .map(|crumb| text_ctx.measure_line(&crumb.label, font_size, font_weight).x.ceil())
+        .collect();
+    let slots = header_desc.layout(&widths);
+    let mut out = WidgetOutput::default();
+    let ellipsis_state = BreadcrumbState::new();
+
+    for slot in &slots {
+        if let Some(index) = slot.crumb {
+            if let Some(crumb) = header_desc.crumbs.get(index) {
+                let quads = text_ctx.shape_line_ellipsized(
+                    &crumb.label,
+                    slot.rect,
+                    font_size,
+                    font_weight,
+                    crate::ergonomics::AlignX::Left,
+                    crate::ergonomics::AlignY::Middle,
+                );
+                let mut item_out = emit_crumb(&header_desc, slot, control, &quads, tokens);
+                let hit = item_out.hit.take();
+                let a11y = item_out.a11y.take();
+                out.append_child_primitives(item_out);
+                if let Some(hit) = hit {
+                    out.sub_hits.push(hit);
+                }
+                if let Some(a11y) = a11y {
+                    out.sub_a11y.push((crumb.id, a11y));
+                }
+            }
+        } else {
+            let ellipsis_id = header_desc
+                .crumbs
+                .first()
+                .map_or(0, |c| c.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 1);
+            let mut el_out = emit_crumb_ellipsis(
+                ellipsis_id,
+                &header_desc,
+                slot,
+                &ellipsis_state,
+                control,
+                tokens,
+            );
+            let hit = el_out.hit.take();
+            let a11y = el_out.a11y.take();
+            out.append_child_primitives(el_out);
+            if let Some(hit) = hit {
+                out.sub_hits.push(hit);
+            }
+            if let Some(a11y) = a11y {
+                out.sub_a11y.push((ellipsis_id, a11y));
+            }
+        }
+        if slot.separator {
+            let sep_out = emit_crumb_separator(&header_desc, slot, tokens);
+            out.append_child_primitives(sep_out);
+        }
+    }
+
+    out
 }
 
 #[cfg(test)]
@@ -529,5 +701,17 @@ mod tests {
         );
         // 此处字形列表为空；焦点环是唯一图元，未聚焦时保持隐藏。
         assert_eq!(output.primitives.len(), 1);
+    }
+
+    #[test]
+    fn page_header_style_uses_28px_semibold_and_10px_gap() {
+        let d = desc().style(BreadcrumbStyle::PageHeader);
+        assert_eq!(d.style, BreadcrumbStyle::PageHeader);
+        assert_eq!(d.gap, 10.0);
+        assert_eq!(d.style.font_size(), 28.0);
+        assert_eq!(d.style.font_weight(), 600);
+        let tokens = BreadcrumbTokens::for_style(d.style);
+        assert_eq!(tokens.text, Token::TEXT_SECONDARY);
+        assert_eq!(tokens.text_current, Token::TEXT_PRIMARY);
     }
 }

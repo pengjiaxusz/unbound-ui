@@ -5,6 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_anim::CubicBezier;
 use unbound_input::{HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -306,6 +307,222 @@ pub fn emit_frame_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         ),
         focusable: !disabled,
         ..Default::default()
+    }
+}
+
+
+/// Win11 Fluent 强减速页面转场缓动曲线（起步迅捷、落位利落刹停）。
+const WIN11_DECELERATE_CURVE: CubicBezier = CubicBezier {
+    x1: 0.1,
+    y1: 0.9,
+    x2: 0.2,
+    y2: 1.0,
+};
+/// 左右滑动转场的默认水平位移（逻辑像素）。
+const SLIDE_OFFSET_DP: f32 = 56.0;
+/// 左右滑动转场的默认时长（秒）。
+const SLIDE_DURATION_S: f32 = 0.20;
+/// 钻入/钻出转场的默认水平微移量（逻辑像素）。
+const DRILL_OFFSET_DP: f32 = 24.0;
+/// 钻入/钻出转场的默认时长（秒）。
+const DRILL_DURATION_S: f32 = 0.24;
+/// 钻入转场的起始缩放比例（`0.95 -> 1.0`）。
+const DRILL_IN_START_SCALE: f32 = 0.95;
+/// 钻出转场的起始缩放比例（`1.04 -> 1.0`）。
+const DRILL_OUT_START_SCALE: f32 = 1.04;
+/// 侧栏切换一级分类上浮入场的默认垂直位移（逻辑像素）。
+const ENTRANCE_OFFSET_Y_DP: f32 = 20.0;
+/// 侧栏切换一级分类上浮入场的默认时长（秒）。
+const ENTRANCE_DURATION_S: f32 = 0.22;
+/// 透明度在前 65% 转场时长内完成淡入至 `1.0`，避免后半段发虚。
+const OPACITY_FADE_PORTION: f32 = 0.65;
+
+/// 页面导航转场类型（对齐 WinUI 3 `NavigationTransitionInfo` 语义）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NavigationTransitionInfo {
+    /// 父页进入子页：子页从右侧 `+56px` 迅捷左滑入位并淡入（`0.20s`）。
+    #[default]
+    SlideFromRight,
+    /// 子页返回父页：父页从左侧 `-56px` 迅捷右滑入位并淡入（`0.20s`）。
+    SlideFromLeft,
+    /// 深层钻入：轻微放大（`0.95 -> 1.0`）+ 轻微左移（`+24px -> 0`）+ 淡入（`0.24s`）。
+    DrillIn,
+    /// 返回上级：轻微收缩（`1.04 -> 1.0`）+ 轻微右移（`-24px -> 0`）+ 淡入（`0.24s`）。
+    DrillOut,
+    /// 侧栏切换一级分类：轻微上浮（`+20px -> 0`）+ 淡入（`0.22s`）。
+    Entrance,
+    /// 抑制动效并立即瞬切（`0.0s`）。
+    Suppress,
+}
+
+impl NavigationTransitionInfo {
+    /// 返回该转场类型的默认时长（秒）。
+    #[must_use]
+    pub const fn default_duration_s(self) -> f32 {
+        match self {
+            Self::SlideFromRight | Self::SlideFromLeft => SLIDE_DURATION_S,
+            Self::DrillIn | Self::DrillOut => DRILL_DURATION_S,
+            Self::Entrance => ENTRANCE_DURATION_S,
+            Self::Suppress => 0.0,
+        }
+    }
+}
+
+/// 当前帧页面转场变换快照，用于驱动容器 GPU 变换与不透明度作用域。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageTransitionTransform {
+    /// 水平平移量（逻辑像素）。
+    pub offset_x: f32,
+    /// 垂直平移量（逻辑像素）。
+    pub offset_y: f32,
+    /// 等比缩放系数（静止时为 `1.0`）。
+    pub scale: f32,
+    /// 不透明度（`0.0..=1.0`，静止时为 `1.0`）。
+    pub opacity: f32,
+    /// 当前是否处于活跃转场阶段。
+    pub active: bool,
+}
+
+impl PageTransitionTransform {
+    /// 返回无偏移、无缩放、完全不透明的静止单位变换。
+    #[must_use]
+    pub const fn identity() -> Self {
+        Self {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            scale: 1.0,
+            opacity: 1.0,
+            active: false,
+        }
+    }
+}
+
+impl Default for PageTransitionTransform {
+    fn default() -> Self {
+        Self::identity()
+    }
+}
+
+/// Win11 页面转场状态机：追踪当前路由与转场进度，静止时零重绘开销。
+#[derive(Debug, Clone)]
+pub struct PageTransitionState {
+    active_route_id: u64,
+    transition: NavigationTransitionInfo,
+    elapsed_s: f32,
+    duration_s: f32,
+    reduced_motion: bool,
+}
+
+impl PageTransitionState {
+    /// 以初始路由标识创建静止状态的页面转场控制器。
+    #[must_use]
+    pub const fn new(initial_route_id: u64) -> Self {
+        Self {
+            active_route_id: initial_route_id,
+            transition: NavigationTransitionInfo::Suppress,
+            elapsed_s: 0.0,
+            duration_s: 0.0,
+            reduced_motion: false,
+        }
+    }
+
+    /// 切换至目标路由并按指定转场策略启动动画。
+    ///
+    /// 若目标路由与当前路由相同则保持原状避免重复闪烁；
+    /// 若已启用减弱动效（`reduced_motion`）或转场为 [`NavigationTransitionInfo::Suppress`]，
+    /// 则直接完成切换且不产生动画帧。
+    pub fn navigate(&mut self, next_route_id: u64, info: NavigationTransitionInfo) {
+        if next_route_id == self.active_route_id {
+            return;
+        }
+        self.active_route_id = next_route_id;
+        if self.reduced_motion || info == NavigationTransitionInfo::Suppress {
+            self.transition = NavigationTransitionInfo::Suppress;
+            self.elapsed_s = 0.0;
+            self.duration_s = 0.0;
+            return;
+        }
+        self.transition = info;
+        self.elapsed_s = 0.0;
+        self.duration_s = info.default_duration_s();
+    }
+
+    /// 推进转场时钟 `dt_s` 秒；动画进行中返回 `true` 驱动持续重绘，结束后返回 `false`。
+    pub fn tick(&mut self, dt_s: f32) -> bool {
+        if !self.is_animating() {
+            return false;
+        }
+        if dt_s.is_finite() && dt_s > 0.0 {
+            self.elapsed_s = (self.elapsed_s + dt_s).min(self.duration_s);
+        }
+        self.is_animating()
+    }
+
+    /// 采样当前帧对应的页面变换参数。
+    #[must_use]
+    pub fn current_transform(&self) -> PageTransitionTransform {
+        if !self.is_animating() {
+            return PageTransitionTransform::identity();
+        }
+        let t = self.progress();
+        let eased = WIN11_DECELERATE_CURVE.sample(t).clamp(0.0, 1.0);
+        let remaining = 1.0 - eased;
+        let alpha_t = (t / OPACITY_FADE_PORTION).clamp(0.0, 1.0);
+        let opacity = WIN11_DECELERATE_CURVE.sample(alpha_t).clamp(0.0, 1.0);
+
+        let (offset_x, offset_y, scale) = match self.transition {
+            NavigationTransitionInfo::SlideFromRight => (SLIDE_OFFSET_DP * remaining, 0.0, 1.0),
+            NavigationTransitionInfo::SlideFromLeft => (-SLIDE_OFFSET_DP * remaining, 0.0, 1.0),
+            NavigationTransitionInfo::DrillIn => (
+                DRILL_OFFSET_DP * remaining,
+                0.0,
+                DRILL_IN_START_SCALE + (1.0 - DRILL_IN_START_SCALE) * eased,
+            ),
+            NavigationTransitionInfo::DrillOut => (
+                -DRILL_OFFSET_DP * remaining,
+                0.0,
+                DRILL_OUT_START_SCALE - (DRILL_OUT_START_SCALE - 1.0) * eased,
+            ),
+            NavigationTransitionInfo::Entrance => (0.0, ENTRANCE_OFFSET_Y_DP * remaining, 1.0),
+            NavigationTransitionInfo::Suppress => return PageTransitionTransform::identity(),
+        };
+
+        PageTransitionTransform {
+            offset_x,
+            offset_y,
+            scale,
+            opacity,
+            active: true,
+        }
+    }
+
+    /// 返回当前是否仍有未完成的页面转场动画。
+    #[must_use]
+    pub fn is_animating(&self) -> bool {
+        !self.reduced_motion && self.duration_s > 0.0 && self.elapsed_s < self.duration_s
+    }
+
+    /// 返回归一化线性进度（`0.0..=1.0`）；静止或瞬切时返回 `1.0`。
+    #[must_use]
+    pub fn progress(&self) -> f32 {
+        if self.reduced_motion || self.duration_s <= 0.0 {
+            return 1.0;
+        }
+        (self.elapsed_s / self.duration_s).clamp(0.0, 1.0)
+    }
+
+    /// 返回当前激活的路由标识。
+    #[must_use]
+    pub const fn active_route_id(&self) -> u64 {
+        self.active_route_id
+    }
+
+    /// 设置系统减弱动效偏好；开启时立即收口当前转场动画。
+    pub fn set_reduced_motion(&mut self, enabled: bool) {
+        self.reduced_motion = enabled;
+        if enabled {
+            self.elapsed_s = self.duration_s;
+        }
     }
 }
 

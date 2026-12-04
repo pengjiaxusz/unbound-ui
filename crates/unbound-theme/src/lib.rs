@@ -409,6 +409,12 @@ impl Token {
     pub const CAPTION_CLOSE_PRESSED: Self = Self(117);
     /// 窗口关闭按钮悬停/按压态前景叉号色（亮暗色统一为纯白 `#FFFFFF`）。
     pub const ON_CAPTION_CLOSE: Self = Self(118);
+    /// 信息提示前景色（对齐 WinUI 3 `SystemFillColorAttention` / InfoBar 信息图标）。
+    pub const INFO: Self = Self(119);
+    /// 信息提示柔和底色（对齐 WinUI 3 InfoBar 柔和中性/淡蓝底板）。
+    pub const INFO_SOFT: Self = Self(120);
+    /// 展开器内容区背景色（对齐 WinUI 3 `ExpanderContentBackground`，暗色略深于卡片）。
+    pub const EXPANDER_CONTENT_BG: Self = Self(121);
 
     /// 按嵌套深度返回递进的工作台背景表面令牌（深度 `0` 为顶层主工作区）。
     #[must_use]
@@ -555,6 +561,9 @@ impl Token {
             Self::CAPTION_CLOSE_HOVER => Some("CAPTION_CLOSE_HOVER"),
             Self::CAPTION_CLOSE_PRESSED => Some("CAPTION_CLOSE_PRESSED"),
             Self::ON_CAPTION_CLOSE => Some("ON_CAPTION_CLOSE"),
+            Self::INFO => Some("INFO"),
+            Self::INFO_SOFT => Some("INFO_SOFT"),
+            Self::EXPANDER_CONTENT_BG => Some("EXPANDER_CONTENT_BG"),
             _ => None,
         }
     }
@@ -567,7 +576,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 118] = [
+pub const TOKENS: [Token; 121] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -686,6 +695,9 @@ pub const TOKENS: [Token; 118] = [
     Token::CAPTION_CLOSE_HOVER,
     Token::CAPTION_CLOSE_PRESSED,
     Token::ON_CAPTION_CLOSE,
+    Token::INFO,
+    Token::INFO_SOFT,
+    Token::EXPANDER_CONTENT_BG,
 ];
 
 /// 当前激活的主题。
@@ -947,6 +959,12 @@ impl ThemeSet {
                     Token::ON_CAPTION_CLOSE,
                     Color::from_srgb8(255, 255, 255, 255),
                 ),
+                (Token::INFO, Color::from_srgb8(0, 95, 184, 255)),
+                (Token::INFO_SOFT, Color::from_srgb8(232, 240, 254, 255)),
+                (
+                    Token::EXPANDER_CONTENT_BG,
+                    Color::from_srgb8(248, 249, 251, 255),
+                ),
                 (
                     Token::CONTROL_DISABLED_BG,
                     Color::from_srgb8(241, 242, 246, 255),
@@ -1166,6 +1184,12 @@ impl ThemeSet {
                     Token::ON_CAPTION_CLOSE,
                     Color::from_srgb8(255, 255, 255, 255),
                 ),
+                (Token::INFO, Color::from_srgb8(96, 205, 255, 255)),
+                (Token::INFO_SOFT, Color::from_srgb8(30, 48, 86, 255)),
+                (
+                    Token::EXPANDER_CONTENT_BG,
+                    Color::from_srgb8(22, 23, 29, 255),
+                ),
                 (
                     Token::CONTROL_DISABLED_BG,
                     Color::from_srgb8(34, 36, 43, 255),
@@ -1198,7 +1222,11 @@ impl ThemeSet {
                     Color::from_srgb8(138, 138, 138, 255),
                 ),
                 (Token::CONTROL_THUMB_ON, Color::BLACK),
-                (Token::SWITCH_THUMB_OFF, Color::from_srgb8(0, 0, 0, 158)),
+                // 暗色下关闭态旋钮采用可见浅色薄纱（对齐 `TextFillColorSecondary` `#C5FFFFFF`）。
+                (
+                    Token::SWITCH_THUMB_OFF,
+                    Color::from_srgb8(255, 255, 255, 197),
+                ),
                 (
                     Token::CONTROL_ALT_FILL_SECONDARY,
                     Color::from_srgb8(29, 29, 29, 255),
@@ -1361,6 +1389,9 @@ impl ThemeSet {
                 Color::from_srgb8(160, 28, 18, 255),
             ),
             (Token::ON_CAPTION_CLOSE, Color::WHITE),
+            (Token::INFO, Color::from_srgb8(0, 230, 255, 255)),
+            (Token::INFO_SOFT, Color::from_srgb8(0, 48, 60, 255)),
+            (Token::EXPANDER_CONTENT_BG, Color::BLACK),
             (
                 Token::CONTROL_DISABLED_BG,
                 Color::from_srgb8(32, 32, 32, 255),
@@ -1947,9 +1978,15 @@ mod tests {
         assert_eq!(Token::SURFACE.name(), Some("SURFACE"));
         assert_eq!(Token::ACCENT.name(), Some("ACCENT"));
         assert_eq!(Token::ON_CAPTION_CLOSE.name(), Some("ON_CAPTION_CLOSE"));
+        assert_eq!(Token::INFO.name(), Some("INFO"));
+        assert_eq!(Token::INFO_SOFT.name(), Some("INFO_SOFT"));
+        assert_eq!(
+            Token::EXPANDER_CONTENT_BG.name(),
+            Some("EXPANDER_CONTENT_BG")
+        );
 
         // 未分配的槽位 ID 必须返回 None。
-        assert_eq!(Token::new(119).name(), None);
+        assert_eq!(Token::new(122).name(), None);
         assert_eq!(Token::new(256).name(), None);
         assert_eq!(Token::new(u16::MAX).name(), None);
     }

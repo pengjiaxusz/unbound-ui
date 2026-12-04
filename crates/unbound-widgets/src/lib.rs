@@ -1377,7 +1377,10 @@ pub use chart_wasdk::{emit_chart_wasdk, emit_chart_wasdk_with_shaper, ChartWasdk
 pub use content_presenter::{
     emit_content_presenter, emit_content_presenter_with_shaper, ContentPresenterDesc,
 };
-pub use frame::{emit_frame, emit_frame_with_shaper, FrameDesc};
+pub use frame::{
+    emit_frame, emit_frame_with_shaper, FrameDesc, NavigationTransitionInfo, PageTransitionState,
+    PageTransitionTransform,
+};
 pub use grid_panel::{
     emit_grid_panel, emit_grid_panel_with_shaper, solve_grid_cells, GridCell, GridPanelDesc,
     GridTrack,
