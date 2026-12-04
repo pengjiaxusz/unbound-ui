@@ -713,6 +713,7 @@ mod tests {
         assert!(placed.max().y <= 600.0);
         assert!(placed.origin.x >= 0.0 && placed.origin.y >= 0.0);
         assert_eq!(placed.origin.x, 580.0, "the menu flips left of the pointer");
+        assert_eq!(placed.origin.y, 440.0, "the menu flips above the pointer");
     }
 
     #[test]
@@ -832,7 +833,6 @@ mod tests {
             })
         );
         assert!(!svc.is_open());
-        assert_eq!(placed.origin.y, 440.0, "the menu flips above the pointer");
     }
 
     #[test]
