@@ -8854,6 +8854,100 @@ impl WindowResidencyState {
     }
 }
 
+/// 隐藏态窗口延迟复显完成后需执行的原生显窗动作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DeferredRevealAction {
+    /// 显窗后是否需要同步置顶并激活到前台（`activate_foreground`）。
+    pub activate_foreground: bool,
+}
+
+/// 窗口从隐藏态复显的延迟显窗状态机。
+///
+/// 当窗口处于隐藏态并收到复显请求（`WindowCommand::SetVisible(true)` 或 `HideToTray` 托盘自动唤醒）时，
+/// 先进入挂起复显态并驱动一帧最新画面完成 `present`，再显式调用 `window.set_visible(true)` 与按需
+/// `window.activate_foreground()`，消除先显窗再重绘导致的残留旧帧闪现；若期间收到 `SetVisible(false)`
+/// 则取消挂起，若遇最小化、`0x0` 尺寸或帧跳过/失败则走兜底路径立即显窗，防止窗口永久不可见。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DeferredRevealState {
+    pending: bool,
+    activate_foreground: bool,
+}
+
+impl DeferredRevealState {
+    /// 创建空闲态（无挂起复显）的状态机。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            pending: false,
+            activate_foreground: false,
+        }
+    }
+
+    /// 返回当前是否正在等待一帧新画面 `present` 后再显窗。
+    #[must_use]
+    pub const fn is_pending(&self) -> bool {
+        self.pending
+    }
+
+    /// 返回挂起复显完成后是否需要同步激活窗口到前台。
+    #[must_use]
+    pub const fn wants_activate_foreground(&self) -> bool {
+        self.pending && self.activate_foreground
+    }
+
+    /// 请求显示窗口：若当前处于隐藏态或已在等待复显，则进入/保持挂起态并返回 `true`；
+    /// 若窗口本就可见则返回 `false` 走常规即时路径。
+    pub fn request_show(&mut self, currently_visible: bool, activate_foreground: bool) -> bool {
+        if !currently_visible || self.pending {
+            self.pending = true;
+            self.activate_foreground |= activate_foreground;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 在等待复显期间合并 `WindowCommand::ActivateForeground` 意图；
+    /// 若当前处于挂起态则记录并在显窗后执行（返回 `true`），否则返回 `false` 立即激活。
+    pub fn note_activate_foreground(&mut self) -> bool {
+        if self.pending {
+            self.activate_foreground = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 取消挂起复显状态（例如等待期间收到 `SetVisible(false)` 或再次隐藏），返回取消前是否处于挂起态。
+    pub fn cancel(&mut self) -> bool {
+        let was_pending = self.pending;
+        self.pending = false;
+        self.activate_foreground = false;
+        was_pending
+    }
+
+    /// 新画面成功 `present` 后消费挂起复显状态并返回待执行的显窗动作。
+    #[must_use]
+    pub fn on_frame_presented(&mut self) -> Option<DeferredRevealAction> {
+        if !self.pending {
+            return None;
+        }
+        let action = DeferredRevealAction {
+            activate_foreground: self.activate_foreground,
+        };
+        self.pending = false;
+        self.activate_foreground = false;
+        Some(action)
+    }
+
+    /// 当帧因最小化、`0x0` 尺寸、节流跳过或渲染/呈现失败而无法正常 `present` 时，
+    /// 立即消费挂起复显状态并返回兜底显窗动作，确保窗口不会永久停留在不可见状态。
+    #[must_use]
+    pub fn fallback_reveal(&mut self) -> Option<DeferredRevealAction> {
+        self.on_frame_presented()
+    }
+}
+
 /// 标题栏通过冒泡兜底产出的窗口控制意图，由窗口运行器在输入处理后消费执行。
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowCommand {

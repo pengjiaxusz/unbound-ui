@@ -486,6 +486,8 @@ pub struct WindowedRunner<A: Application> {
     was_suspended: bool,
     /// 零窗后台常驻与托盘休眠状态机（跟踪可见性与 `HideToTray` 恢复意图）。
     residency: crate::WindowResidencyState,
+    /// 隐藏态复显保护：从隐藏态恢复可见时先渲染并提交一帧新画面，再显式显示与按需激活窗口。
+    deferred_reveal: crate::DeferredRevealState,
     /// 已注册的 3D 视口自定义渲染通道工厂集合（建窗初始化与设备恢复后自动重注册）。
     viewport_pass_factories: Vec<ViewportPassFactory>,
     /// 缓存最近一次同步到原生窗口的 IME 允许状态，仅在变化时下发平台调用。
@@ -609,6 +611,7 @@ impl<A: Application> WindowedRunner<A> {
                 residency.set_visible(config.visible);
                 residency
             },
+            deferred_reveal: crate::DeferredRevealState::new(),
             viewport_pass_factories: Vec::new(),
             ime_allowed: None,
             control_config: ControlPlaneConfig::default(),
@@ -1008,6 +1011,67 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
+    /// 结合挂起复显状态判断是否应因无可见窗口且无存活托盘而触发防僵尸退出。
+    #[must_use]
+    pub(crate) fn should_exit_zombie_now(&self) -> bool {
+        !self.deferred_reveal.is_pending()
+            && self
+                .residency
+                .should_exit_zombie(self.runtime.has_live_tray())
+    }
+
+    /// 若窗口处于隐藏态或已在等待复显，则挂起延迟复显并立即解除节流、标记脏与请求重绘。
+    fn arm_deferred_reveal(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        activate_foreground: bool,
+    ) -> bool {
+        if !self
+            .deferred_reveal
+            .request_show(self.residency.is_visible(), activate_foreground)
+        {
+            return false;
+        }
+        let now = Instant::now();
+        state.pacer.set_visible(true);
+        state.pacer.set_occluded(false);
+        state.pacer.set_minimized(false);
+        self.was_suspended = false;
+        self.frame_dropped = true;
+        self.runtime.invalidate();
+        state.pacer.request_immediate(now);
+        window.request_redraw();
+        true
+    }
+
+    /// 在新帧成功 `present` 或进入兜底路径时消费挂起复显状态，立刻显示窗口并按需激活到前台。
+    fn finish_deferred_reveal(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        fallback: bool,
+    ) -> Option<crate::DeferredRevealAction> {
+        let action = if fallback {
+            self.deferred_reveal.fallback_reveal()
+        } else {
+            self.deferred_reveal.on_frame_presented()
+        }?;
+        window.set_visible(true);
+        if action.activate_foreground {
+            window.activate_foreground();
+        }
+        self.residency.set_visible(true);
+        state.visible = true;
+        state.occluded = false;
+        state.minimized = false;
+        state.pacer.set_visible(true);
+        state.pacer.set_occluded(false);
+        state.pacer.set_minimized(false);
+        state.occlusion.set_visible(true);
+        Some(action)
+    }
+
     /// 处理窗口可见性切换；恢复可见时强制全量失效并标记交换链重建，返回是否应立即请求重绘。
     pub(crate) fn apply_visibility_changed_event(
         &mut self,
@@ -1017,6 +1081,7 @@ impl<A: Application> WindowedRunner<A> {
         state.pacer.set_visible(visible);
         self.residency.set_visible(visible);
         if visible {
+            let _ = self.deferred_reveal.cancel();
             self.was_suspended = false;
             self.frame_dropped = true;
             self.swapchain_dirty = true;
@@ -1117,22 +1182,30 @@ impl<A: Application> WindowedRunner<A> {
                     );
                 }
                 crate::WindowCommand::SetVisible(visible) => {
-                    window.set_visible(visible);
-                    state.pacer.set_visible(visible);
-                    self.residency.set_visible(visible);
                     explicit_visible = Some(visible);
                     if visible {
-                        self.was_suspended = false;
-                        self.frame_dropped = true;
-                        self.runtime.invalidate();
-                        state.pacer.request_immediate(Instant::now());
-                        window.request_redraw();
+                        if !self.arm_deferred_reveal(state, window, false) {
+                            window.set_visible(true);
+                            state.pacer.set_visible(true);
+                            self.residency.set_visible(true);
+                            self.was_suspended = false;
+                            self.frame_dropped = true;
+                            self.runtime.invalidate();
+                            state.pacer.request_immediate(Instant::now());
+                            window.request_redraw();
+                        }
                     } else {
+                        let _ = self.deferred_reveal.cancel();
+                        window.set_visible(false);
+                        state.pacer.set_visible(false);
+                        self.residency.set_visible(false);
                         self.was_suspended = true;
                     }
                 }
                 crate::WindowCommand::ActivateForeground => {
-                    window.activate_foreground();
+                    if !self.deferred_reveal.note_activate_foreground() {
+                        window.activate_foreground();
+                    }
                 }
                 crate::WindowCommand::SetOuterPosition { x, y } => {
                     window.set_outer_position(x, y);
@@ -1374,24 +1447,17 @@ impl<A: Application> WindowedRunner<A> {
 
         if saw_activated
             && explicit_visible != Some(false)
+            && !self.deferred_reveal.is_pending()
             && self
                 .residency
                 .should_restore_on_tray_activate(self.runtime.window_close_policy())
         {
-            window.set_visible(true);
-            window.activate_foreground();
-            state.pacer.set_visible(true);
-            self.was_suspended = false;
-            self.frame_dropped = true;
-            self.runtime.invalidate();
-            state.pacer.request_immediate(Instant::now());
-            window.request_redraw();
+            // 先保持不可见直到新帧完成 present，避免托盘唤醒先闪现隐藏前的旧帧。
+            self.residency.set_visible(false);
+            let _ = self.arm_deferred_reveal(state, window, true);
         }
 
-        if self
-            .residency
-            .should_exit_zombie(self.runtime.has_live_tray())
-        {
+        if self.should_exit_zombie_now() {
             self.destroy_vulkan();
             return Flow::Exit;
         }
@@ -2354,6 +2420,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
     }
 
     fn next_wake(&self) -> Option<Instant> {
+        if self.deferred_reveal.is_pending() {
+            return Some(Instant::now());
+        }
         self.runtime
             .next_wake_in()
             .map(|delay| self.last_frame + delay)
@@ -3021,6 +3090,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     .handle_close_request(policy, visible_count, has_live_tray)
                 {
                     crate::CloseAction::HideToTray => {
+                        let _ = self.deferred_reveal.cancel();
                         window.set_visible(false);
                         state.pacer.set_visible(false);
                         self.was_suspended = true;
@@ -3050,16 +3120,15 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             return Flow::Exit;
         }
 
-        if self
-            .residency
-            .should_exit_zombie(self.runtime.has_live_tray())
-        {
+        if self.should_exit_zombie_now() {
             self.destroy_vulkan();
             return Flow::Exit;
         }
 
         self.sync_devtools_window_lifecycle();
-        if self.runtime.dirty() != crate::DirtyFlags::NONE && !state.pacer.is_suspended() {
+        if (self.runtime.dirty() != crate::DirtyFlags::NONE && !state.pacer.is_suspended())
+            || self.deferred_reveal.is_pending()
+        {
             state.pacer.request_immediate(Instant::now());
             window.request_redraw();
         }
@@ -3151,10 +3220,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             return Flow::Exit;
         }
         if self.should_skip_frame_for_throttle(state) || window.is_minimized() {
+            let _ = self.finish_deferred_reveal(state, window, true);
             return Flow::Continue;
         }
         let size = window.inner_size();
         if size.width == 0 || size.height == 0 {
+            let _ = self.finish_deferred_reveal(state, window, true);
             return Flow::Continue;
         }
         self.sync_live_window_geometry(window);
@@ -3187,6 +3258,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 {
                     eprintln!("[unbound-app] Could not recreate swapchain: {error:?}");
                     self.swapchain_dirty = true;
+                    let _ = self.finish_deferred_reveal(state, window, true);
                     return Flow::Continue;
                 }
                 let (actual_w, actual_h) = swapchain.extent();
@@ -3198,6 +3270,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     state.pacer.request_immediate(now);
                     window.request_redraw();
                     if actual_w == 0 || actual_h == 0 {
+                        let _ = self.finish_deferred_reveal(state, window, true);
                         return Flow::Continue;
                     }
                 } else {
@@ -3246,10 +3319,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         if self.drain_runtime_commands(state, window) == Flow::Exit {
             return Flow::Exit;
         }
-        if self
-            .residency
-            .should_exit_zombie(self.runtime.has_live_tray())
-        {
+        if self.should_exit_zombie_now() {
             self.destroy_vulkan();
             return Flow::Exit;
         }
@@ -3271,9 +3341,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             }
         }
         if wait_device_lost {
+            let _ = self.finish_deferred_reveal(state, window, true);
             return self.recover_gpu_or_trip_breaker(window, "wait_for_previous_frame: DeviceLost");
         }
         if wait_failed {
+            let _ = self.finish_deferred_reveal(state, window, true);
             return Flow::Continue;
         }
 
@@ -3283,6 +3355,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         self.sync_viewports_3d(&report.viewports_3d, window);
         self.process_bc7_ops(report.bc7_ops, window);
 
+        let mut frame_presented = false;
         if let (Some(renderer), Some(atlases)) = (&mut self.renderer, &self.atlases) {
             if !report.atlas_uploads.is_empty() {
                 if let Err(error) = atlases.upload_batch(&renderer.gpu, &report.atlas_uploads) {
@@ -3352,6 +3425,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                 eprintln!(
                                     "[unbound-app] GPU device lost during render. Triggering recovery..."
                                 );
+                                let _ = self.finish_deferred_reveal(state, window, true);
                                 return self.recover_gpu_or_trip_breaker(
                                     window,
                                     "render_into_swapchain: DeviceLost",
@@ -3393,15 +3467,16 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         };
 
                         if !render_ok {
+                            let _ = self.finish_deferred_reveal(state, window, true);
                             return Flow::Continue;
                         }
 
-                        match swapchain.present_outcome(
+                        let present_ok = match swapchain.present_outcome(
                             &renderer.gpu,
                             image.index,
                             image.render_finished,
                         ) {
-                            Ok(unbound_gpu::surface::PresentOutcome::Optimal) => {}
+                            Ok(unbound_gpu::surface::PresentOutcome::Optimal) => true,
                             Ok(unbound_gpu::surface::PresentOutcome::Recreate) => {
                                 self.swapchain_dirty = true;
                                 state.resize.mark_out_of_date(unbound_platform::Extent::new(
@@ -3409,19 +3484,25 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                 ));
                                 state.pacer.request_immediate(Instant::now());
                                 window.request_redraw();
+                                true
                             }
                             Err(ref err) => {
                                 if is_device_lost(err) {
                                     eprintln!(
                                         "[unbound-app] GPU device lost during present. Triggering recovery..."
                                     );
+                                    let _ = self.finish_deferred_reveal(state, window, true);
                                     return self.recover_gpu_or_trip_breaker(
                                         window,
                                         "present_outcome: DeviceLost",
                                     );
                                 }
                                 self.swapchain_dirty = true;
+                                false
                             }
+                        };
+                        if present_ok {
+                            frame_presented = true;
                         }
                         state.pacer.on_present(Instant::now());
                         self.gpu_recovery_breaker.record_healthy_frame();
@@ -3440,6 +3521,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         eprintln!(
                             "[unbound-app] GPU device lost during acquire. Triggering recovery..."
                         );
+                        let _ = self.finish_deferred_reveal(state, window, true);
                         return self
                             .recover_gpu_or_trip_breaker(window, "acquire_outcome: DeviceLost");
                     }
@@ -3448,6 +3530,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     }
                 }
             }
+        }
+
+        // 新帧成功 present 后立即显窗；若因无交换链/渲染器、OutOfDate 或呈现失败未能 present，
+        // 则立刻走兜底路径显窗，绝不允许窗口永久卡在不可见状态。
+        if self.deferred_reveal.is_pending() {
+            let _ = self.finish_deferred_reveal(state, window, !frame_presented);
         }
 
         if let Some(metrics) = &self.frame_metrics {
@@ -3829,5 +3917,34 @@ mod tests {
 
         runner.runtime.focus_node(None);
         assert!(!is_text_input_focused(runner.runtime()));
+    }
+
+    #[test]
+    fn window_runner_deferred_reveal_protects_zombie_exit_and_schedules_immediate_wake() {
+        let mut runner = WindowedRunner::new(DummyApp, &WindowConfig::default());
+        runner.residency.set_visible(false);
+        assert!(runner.should_exit_zombie_now());
+        assert!(runner.next_wake().is_none());
+
+        // 隐藏态请求复显并合并 ActivateForeground：阻止僵尸退出并立即安排唤醒驱动新帧。
+        assert!(runner.deferred_reveal.request_show(false, false));
+        assert!(runner.deferred_reveal.note_activate_foreground());
+        assert!(!runner.should_exit_zombie_now());
+        assert!(runner.next_wake().is_some());
+
+        // 中途收到 SetVisible(false) 取消挂起后，恢复常规退出与休眠判定。
+        assert!(runner.deferred_reveal.cancel());
+        assert!(runner.should_exit_zombie_now());
+        assert!(runner.next_wake().is_none());
+
+        // 再次挂起后模拟 present 成功消费动作。
+        assert!(runner.deferred_reveal.request_show(false, true));
+        assert_eq!(
+            runner.deferred_reveal.on_frame_presented(),
+            Some(crate::DeferredRevealAction {
+                activate_foreground: true,
+            })
+        );
+        assert!(!runner.deferred_reveal.is_pending());
     }
 }

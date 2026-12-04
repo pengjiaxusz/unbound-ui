@@ -295,6 +295,8 @@ pub struct WindowContext<A: Application> {
     startup_handle: Option<crate::splash::StartupHandle>,
     /// 零白屏首帧保护：首帧提交完成后再显示主窗口。
     deferred_show_on_first_frame: bool,
+    /// 隐藏态复显保护：从隐藏态恢复可见时先渲染并提交一帧新画面，再显式显示与按需激活窗口。
+    deferred_reveal: crate::DeferredRevealState,
     /// 是否已完成至少一次交换链呈现。
     first_frame_presented: bool,
     /// 已注册的 3D 视口自定义渲染通道工厂集合。
@@ -374,6 +376,7 @@ impl<A: Application> WindowContext<A> {
             splash: None,
             startup_handle: None,
             deferred_show_on_first_frame: false,
+            deferred_reveal: crate::DeferredRevealState::new(),
             first_frame_presented: false,
             viewport_pass_factories: Vec::new(),
             ime_allowed: None,
@@ -574,11 +577,82 @@ impl<A: Application> WindowContext<A> {
         }
     }
 
+    /// 若当前窗口处于隐藏态（含首帧尚未呈现）或已在等待复显，则挂起延迟复显并立即唤醒一帧渲染。
+    ///
+    /// 返回 `true` 表示本次显窗已延迟至新帧 `present`（或兜底路径）执行，调用方不得立刻 `set_visible(true)`。
+    pub(crate) fn arm_deferred_reveal(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        activate_foreground: bool,
+    ) -> bool {
+        let currently_visible = self.residency.is_visible()
+            && !(self.deferred_show_on_first_frame && !self.first_frame_presented);
+        if !self
+            .deferred_reveal
+            .request_show(currently_visible, activate_foreground)
+        {
+            return false;
+        }
+        let now = Instant::now();
+        self.pacer.set_visible(true);
+        self.pacer.set_occluded(false);
+        self.pacer.set_minimized(false);
+        self.was_suspended = false;
+        self.frame_dropped = true;
+        self.snap_theme_to_current_context();
+        self.runtime.invalidate();
+        self.pacer.request_immediate(now);
+        state.pacer.set_visible(true);
+        state.pacer.set_occluded(false);
+        state.pacer.set_minimized(false);
+        state.pacer.request_immediate(now);
+        window.request_redraw();
+        true
+    }
+
+    /// 消费挂起复显状态并在原生窗口上执行显窗与按需前台激活。
+    pub(crate) fn finish_deferred_reveal_on_window(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        fallback: bool,
+    ) -> Option<crate::DeferredRevealAction> {
+        let action = if fallback {
+            self.deferred_reveal.fallback_reveal()
+        } else {
+            self.deferred_reveal.on_frame_presented()
+        }?;
+        let no_activate =
+            self.config.role != WindowRole::Standard && self.config.floating_policy.no_activate;
+        if no_activate {
+            window.set_visible_no_activate(true);
+        } else {
+            window.set_visible(true);
+            if action.activate_foreground {
+                window.activate_foreground();
+            }
+        }
+        self.residency.set_visible(true);
+        self.pacer.set_visible(true);
+        self.pacer.set_occluded(false);
+        self.pacer.set_minimized(false);
+        state.visible = true;
+        state.occluded = false;
+        state.minimized = false;
+        state.pacer.set_visible(true);
+        state.pacer.set_occluded(false);
+        state.pacer.set_minimized(false);
+        state.occlusion.set_visible(true);
+        Some(action)
+    }
+
     /// 处理窗口可见性切换；恢复可见时吸附主题、强制全量失效并标记交换链重建，返回是否应立即请求重绘。
     pub(crate) fn apply_visibility_changed_event(&mut self, visible: bool) -> bool {
         self.pacer.set_visible(visible);
         self.residency.set_visible(visible);
         if visible {
+            let _ = self.deferred_reveal.cancel();
             self.was_suspended = false;
             self.frame_dropped = true;
             self.swapchain_dirty = true;
@@ -3537,11 +3611,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .count()
     }
 
-    /// 判断是否存在尚未完成首帧提交、正等待延迟显窗的标准主窗口。
+    /// 判断是否存在尚未完成首帧提交或正等待隐藏态复显提交的窗口。
     #[must_use]
     pub(crate) fn has_pending_deferred_show(&self) -> bool {
         self.registry.iter().any(|slot| {
-            slot.context.deferred_show_on_first_frame && !slot.context.first_frame_presented
+            (slot.context.deferred_show_on_first_frame && !slot.context.first_frame_presented)
+                || slot.context.deferred_reveal.is_pending()
         })
     }
 
@@ -4769,19 +4844,27 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    fn drain_window_commands_live(&mut self, id: WindowId, window: &NativeWindow) -> Flow {
-        self.drain_window_commands_live_with_outcome(id, window).0
+    fn drain_window_commands_live(
+        &mut self,
+        id: WindowId,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) -> Flow {
+        self.drain_window_commands_live_with_outcome(id, state, window)
+            .0
     }
 
     fn drain_window_commands_live_with_outcome(
         &mut self,
         id: WindowId,
+        state: &mut PlatformState,
         window: &NativeWindow,
     ) -> (Flow, Option<bool>) {
         let mut outbound_drag = None;
         let mut close_targets = Vec::new();
         let mut close_self = false;
         let mut explicit_visible = None;
+        let mut deferred_visible = false;
         let mut deferred_floating = Vec::new();
         let mut deferred_cross_drag = Vec::new();
 
@@ -4860,22 +4943,38 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         );
                     }
                     WindowCommand::SetVisible(visible) => {
-                        window.set_visible(visible);
-                        ctx.pacer.set_visible(visible);
-                        ctx.residency.set_visible(visible);
                         explicit_visible = Some(visible);
                         if visible {
-                            ctx.was_suspended = false;
-                            ctx.frame_dropped = true;
-                            ctx.runtime.invalidate();
-                            ctx.pacer.request_immediate(Instant::now());
-                            window.request_redraw();
+                            if ctx.arm_deferred_reveal(state, window, false) {
+                                deferred_visible = true;
+                            } else {
+                                window.set_visible(true);
+                                ctx.pacer.set_visible(true);
+                                state.pacer.set_visible(true);
+                                ctx.residency.set_visible(true);
+                                ctx.was_suspended = false;
+                                ctx.frame_dropped = true;
+                                ctx.runtime.invalidate();
+                                let now = Instant::now();
+                                ctx.pacer.request_immediate(now);
+                                state.pacer.request_immediate(now);
+                                window.request_redraw();
+                                deferred_visible = false;
+                            }
                         } else {
+                            let _ = ctx.deferred_reveal.cancel();
+                            window.set_visible(false);
+                            ctx.pacer.set_visible(false);
+                            state.pacer.set_visible(false);
+                            ctx.residency.set_visible(false);
                             ctx.was_suspended = true;
+                            deferred_visible = false;
                         }
                     }
                     WindowCommand::ActivateForeground => {
-                        window.activate_foreground();
+                        if !ctx.deferred_reveal.note_activate_foreground() {
+                            window.activate_foreground();
+                        }
                     }
                     WindowCommand::SetOuterPosition { x, y } => {
                         window.set_outer_position(x, y);
@@ -5083,7 +5182,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         }
 
-        if let Some(visible) = explicit_visible {
+        if let Some(visible) = explicit_visible.filter(|_| !deferred_visible) {
             self.registry.set_visible(id, visible);
         }
 
@@ -5237,10 +5336,31 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
+    /// 在帧跳过、最小化、零尺寸或渲染/呈现失败时立即兜底显窗，防止窗口永久停留在隐藏态。
+    fn flush_deferred_reveal_fallback(
+        &mut self,
+        id: WindowId,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) {
+        let action = self
+            .registry
+            .get_mut(id)
+            .and_then(|ctx| ctx.finish_deferred_reveal_on_window(state, window, true));
+        if let Some(action) = action {
+            self.registry.set_visible(id, true);
+            if action.activate_foreground && !self.is_window_no_activate(id) {
+                self.focused_window_id = Some(id);
+            }
+            self.geometries_dirty = true;
+        }
+    }
+
     /// 排空指定窗口托管托盘事件、上报心跳，并同步 `HideToTray` 唤醒恢复与无托盘防僵尸退出。
     fn drain_tray_and_sync_residency(
         &mut self,
         id: WindowId,
+        state: &mut PlatformState,
         window: &NativeWindow,
     ) -> (bool, Flow) {
         self.drain_custom_tray_menu_requests_live(id);
@@ -5257,7 +5377,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .any(|ev| matches!(ev, unbound_platform::TrayEvent::Activated { .. }));
 
         let (flow, explicit_visible) = if tray_dirty || !tray_events.is_empty() {
-            self.drain_window_commands_live_with_outcome(id, window)
+            self.drain_window_commands_live_with_outcome(id, state, window)
         } else {
             (Flow::Continue, None)
         };
@@ -5266,24 +5386,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
 
         if saw_activated && explicit_visible != Some(false) {
-            let restored = self.registry.get_mut(id).is_some_and(|ctx| {
+            if let Some(ctx) = self.registry.get_mut(id) {
                 let policy = ctx.runtime.window_close_policy();
-                if ctx.residency.should_restore_on_tray_activate(policy) {
-                    window.set_visible(true);
-                    window.activate_foreground();
-                    ctx.pacer.set_visible(true);
-                    ctx.was_suspended = false;
-                    ctx.frame_dropped = true;
-                    ctx.runtime.invalidate();
-                    ctx.pacer.request_immediate(Instant::now());
-                    window.request_redraw();
-                    true
-                } else {
-                    false
+                if !ctx.deferred_reveal.is_pending()
+                    && ctx.residency.should_restore_on_tray_activate(policy)
+                {
+                    // 先保持不可见直到新帧完成 present，避免托盘唤醒先闪现隐藏前的旧帧。
+                    ctx.residency.set_visible(false);
+                    let _ = ctx.arm_deferred_reveal(state, window, true);
                 }
-            });
-            if restored {
-                self.registry.set_visible(id, true);
             }
         }
 
@@ -5349,6 +5460,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
 
     fn next_wake(&self) -> Option<Instant> {
         let now = Instant::now();
+        if self
+            .registry
+            .iter()
+            .any(|slot| slot.context.deferred_reveal.is_pending())
+        {
+            return Some(now);
+        }
         let window_wake = self
             .registry
             .iter()
@@ -6043,8 +6161,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     .handle_close_request(policy, visible_count, has_live_tray)
                 {
                     crate::CloseAction::HideToTray => {
+                        let _ = ctx.deferred_reveal.cancel();
                         window.set_visible(false);
                         ctx.pacer.set_visible(false);
+                        state.pacer.set_visible(false);
                         ctx.was_suspended = true;
                         visibility_changed = Some(false);
                     }
@@ -6114,7 +6234,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             return Flow::Continue;
         }
-        let (tray_dirty, tray_flow) = self.drain_tray_and_sync_residency(id, window);
+        let (tray_dirty, tray_flow) = self.drain_tray_and_sync_residency(id, state, window);
         if tray_dirty {
             dirty = true;
         }
@@ -6122,18 +6242,17 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Exit;
         }
         self.flush_floating_live_sync(id, window);
-        if self.drain_window_commands_live(id, window) == Flow::Exit {
+        if self.drain_window_commands_live(id, state, window) == Flow::Exit {
             return Flow::Exit;
         }
         if self.should_exit_windowless_now() {
             return Flow::Exit;
         }
-        // 在托盘事件与窗口命令同步完成后重新求值挂起态，确保托盘唤醒恢复可见后立即触发出帧。
-        let suspended = self
-            .registry
-            .get(id)
-            .is_some_and(|ctx| ctx.pacer.is_suspended());
-        if dirty && !suspended {
+        // 在托盘事件与窗口命令同步完成后重新求值挂起态，确保托盘唤醒或隐藏态延迟复显立即触发出帧。
+        let (suspended, pending_reveal) = self.registry.get(id).map_or((false, false), |ctx| {
+            (ctx.pacer.is_suspended(), ctx.deferred_reveal.is_pending())
+        });
+        if (dirty && !suspended) || pending_reveal {
             state.pacer.request_immediate(Instant::now());
             window.request_redraw();
         }
@@ -6220,7 +6339,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             return Flow::Continue;
         }
-        let (_, tray_flow) = self.drain_tray_and_sync_residency(id, window);
+        let (_, tray_flow) = self.drain_tray_and_sync_residency(id, state, window);
         if tray_flow == Flow::Exit {
             return Flow::Exit;
         }
@@ -6244,6 +6363,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     );
                     return Flow::Exit;
                 }
+                self.flush_deferred_reveal_fallback(id, state, window);
                 return Flow::Continue;
             }
         }
@@ -6251,10 +6371,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Continue;
         };
         if ctx.should_skip_frame_for_throttle() || window.is_minimized() {
+            self.flush_deferred_reveal_fallback(id, state, window);
             return Flow::Continue;
         }
         let size = window.inner_size();
         if size.width == 0 || size.height == 0 {
+            self.flush_deferred_reveal_fallback(id, state, window);
             return Flow::Continue;
         }
         let (width, height) = (size.width.max(1), size.height.max(1));
@@ -6293,6 +6415,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 {
                     eprintln!("[unbound-app] Could not recreate swapchain: {error:?}");
                     ctx.swapchain_dirty = true;
+                    self.flush_deferred_reveal_fallback(id, state, window);
                     return Flow::Continue;
                 }
                 let (actual_w, actual_h) = swapchain.extent();
@@ -6301,6 +6424,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     ctx.pacer.request_immediate(now);
                     window.request_redraw();
                     if actual_w == 0 || actual_h == 0 {
+                        self.flush_deferred_reveal_fallback(id, state, window);
                         return Flow::Continue;
                     }
                 } else {
@@ -6394,9 +6518,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     return Flow::Exit;
                 }
             }
+            self.flush_deferred_reveal_fallback(id, state, window);
             return Flow::Continue;
         }
         if wait_failed {
+            self.flush_deferred_reveal_fallback(id, state, window);
             return Flow::Continue;
         }
 
@@ -6426,6 +6552,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
 
         let mut revealed_deferred_window = false;
         let mut should_focus_revealed = false;
+        let mut frame_presented = false;
         if !device_lost {
             if let Some(renderer) = &mut ctx.renderer {
                 if !report.atlas_uploads.is_empty() {
@@ -6642,12 +6769,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             true
                         };
                         if render_ok && !device_lost {
-                            match swapchain.present_outcome(
+                            let present_ok = match swapchain.present_outcome(
                                 &renderer.gpu,
                                 image.index,
                                 image.render_finished,
                             ) {
-                                Ok(PresentOutcome::Optimal) => {}
+                                Ok(PresentOutcome::Optimal) => true,
                                 Ok(PresentOutcome::Recreate) => {
                                     ctx.swapchain_dirty = true;
                                     state.resize.mark_out_of_date(unbound_platform::Extent::new(
@@ -6655,6 +6782,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                     ));
                                     ctx.pacer.request_immediate(Instant::now());
                                     window.request_redraw();
+                                    true
                                 }
                                 Err(ref err) => {
                                     if is_device_lost(err) {
@@ -6666,43 +6794,57 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                     } else {
                                         ctx.swapchain_dirty = true;
                                     }
+                                    false
                                 }
-                            }
+                            };
                             if !device_lost {
-                                if ctx.deferred_show_on_first_frame && !ctx.first_frame_presented {
-                                    ctx.first_frame_presented = true;
-                                    ctx.deferred_show_on_first_frame = false;
-                                    if ctx.config.initial_maximized
-                                        && !ctx.config.floating_policy.no_activate
+                                if present_ok {
+                                    if ctx.deferred_show_on_first_frame
+                                        && !ctx.first_frame_presented
                                     {
-                                        let normal_bounds = ctx
-                                            .config
-                                            .initial_normal_bounds
-                                            .or_else(|| window.normal_bounds());
-                                        window.set_maximized_with_bounds(true, normal_bounds);
-                                        let post_size = window.inner_size();
-                                        if (post_size.width, post_size.height)
-                                            != (actual_w, actual_h)
+                                        let pending_reveal =
+                                            ctx.deferred_reveal.on_frame_presented();
+                                        ctx.first_frame_presented = true;
+                                        ctx.deferred_show_on_first_frame = false;
+                                        if ctx.config.initial_maximized
+                                            && !ctx.config.floating_policy.no_activate
                                         {
-                                            ctx.swapchain_dirty = true;
+                                            let normal_bounds = ctx
+                                                .config
+                                                .initial_normal_bounds
+                                                .or_else(|| window.normal_bounds());
+                                            window.set_maximized_with_bounds(true, normal_bounds);
+                                            let post_size = window.inner_size();
+                                            if (post_size.width, post_size.height)
+                                                != (actual_w, actual_h)
+                                            {
+                                                ctx.swapchain_dirty = true;
+                                            }
+                                        } else if ctx.config.floating_policy.no_activate {
+                                            window.set_visible_no_activate(true);
+                                        } else {
+                                            window.set_visible(true);
                                         }
-                                    } else if ctx.config.floating_policy.no_activate {
-                                        window.set_visible_no_activate(true);
+                                        if pending_reveal.is_some_and(|a| a.activate_foreground)
+                                            && !ctx.config.floating_policy.no_activate
+                                        {
+                                            window.activate_foreground();
+                                        }
+                                        ctx.residency.set_visible(true);
+                                        ctx.pacer.set_visible(true);
+                                        state.visible = true;
+                                        state.pacer.set_visible(true);
+                                        state.occlusion.set_visible(true);
+                                        revealed_deferred_window = true;
+                                        should_focus_revealed =
+                                            !ctx.config.floating_policy.no_activate;
+                                        if let Some(splash_ctrl) = ctx.splash.as_mut() {
+                                            splash_ctrl.on_window_revealed(Instant::now());
+                                        }
                                     } else {
-                                        window.set_visible(true);
+                                        ctx.first_frame_presented = true;
+                                        frame_presented = true;
                                     }
-                                    ctx.residency.set_visible(true);
-                                    ctx.pacer.set_visible(true);
-                                    state.visible = true;
-                                    state.pacer.set_visible(true);
-                                    state.occlusion.set_visible(true);
-                                    revealed_deferred_window = true;
-                                    should_focus_revealed = !ctx.config.floating_policy.no_activate;
-                                    if let Some(splash_ctrl) = ctx.splash.as_mut() {
-                                        splash_ctrl.on_window_revealed(Instant::now());
-                                    }
-                                } else {
-                                    ctx.first_frame_presented = true;
                                 }
                                 ctx.pacer.on_present(Instant::now());
                                 if splash_keep_animating {
@@ -6734,7 +6876,27 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
         }
 
+        // 新帧成功 present 后立即显窗；若因无交换链/渲染器、OutOfDate 或渲染/呈现失败未能 present，
+        // 则立刻走兜底路径显窗，确保窗口不会永久停留在不可见状态。
+        if ctx.deferred_reveal.is_pending() {
+            if let Some(action) =
+                ctx.finish_deferred_reveal_on_window(state, window, !frame_presented)
+            {
+                revealed_deferred_window = true;
+                should_focus_revealed = action.activate_foreground
+                    && !(ctx.config.role != WindowRole::Standard
+                        && ctx.config.floating_policy.no_activate);
+            }
+        }
+
         if device_lost {
+            if revealed_deferred_window {
+                self.registry.set_visible(id, true);
+                if should_focus_revealed && self.focused_window_id.is_none() {
+                    self.focused_window_id = Some(id);
+                }
+                self.geometries_dirty = true;
+            }
             if had_video_activity {
                 self.video_zero_copy_demoted = true;
             }
@@ -6796,7 +6958,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         self.flush_floating_live_sync(id, window);
 
-        if self.drain_window_commands_live(id, window) == Flow::Exit {
+        if self.drain_window_commands_live(id, state, window) == Flow::Exit {
             return Flow::Exit;
         }
         if self.should_exit_windowless_now() {
@@ -9511,5 +9673,108 @@ mod tests {
 
         coord.registry.set_visible(win32_primary_id, false);
         assert!(coord.should_exit_windowless_now());
+    }
+
+    #[test]
+    fn deferred_reveal_state_machine_covers_coalesce_cancel_and_fallback() {
+        let mut reveal = crate::DeferredRevealState::new();
+        assert!(!reveal.is_pending());
+        assert!(!reveal.wants_activate_foreground());
+
+        // 已可见窗口请求显示走即时路径，不进入挂起态。
+        assert!(!reveal.request_show(true, false));
+        assert!(!reveal.is_pending());
+        assert!(!reveal.note_activate_foreground());
+
+        // 隐藏态窗口请求复显 -> 合并 ActivateForeground -> present 成功后消费显窗与激活。
+        assert!(reveal.request_show(false, false));
+        assert!(reveal.is_pending());
+        assert!(!reveal.wants_activate_foreground());
+        assert!(reveal.note_activate_foreground());
+        assert!(reveal.wants_activate_foreground());
+        // 挂起期间重复收到 SetVisible(true) 不得冲掉已合并的 activate_foreground。
+        assert!(reveal.request_show(true, false));
+        assert!(reveal.wants_activate_foreground());
+        assert_eq!(
+            reveal.on_frame_presented(),
+            Some(crate::DeferredRevealAction {
+                activate_foreground: true,
+            })
+        );
+        assert!(!reveal.is_pending());
+        assert_eq!(reveal.on_frame_presented(), None);
+
+        // 隐藏态请求复显后，若中途收到 SetVisible(false) 必须取消挂起，后续 present 不得再显窗。
+        assert!(reveal.request_show(false, true));
+        assert!(reveal.is_pending());
+        assert!(reveal.cancel());
+        assert!(!reveal.is_pending());
+        assert!(!reveal.wants_activate_foreground());
+        assert_eq!(reveal.on_frame_presented(), None);
+
+        // 零尺寸 / 最小化 / 帧跳过兜底路径必须立即消费挂起态并触发显窗。
+        assert!(reveal.request_show(false, false));
+        assert!(reveal.note_activate_foreground());
+        assert_eq!(
+            reveal.fallback_reveal(),
+            Some(crate::DeferredRevealAction {
+                activate_foreground: true,
+            })
+        );
+        assert!(!reveal.is_pending());
+        assert_eq!(reveal.fallback_reveal(), None);
+    }
+
+    #[test]
+    fn coordinator_pending_deferred_reveal_blocks_windowless_exit_and_wakes_immediately() {
+        let cfg = WindowConfig::default();
+        let mut coord =
+            MultiWindowCoordinator::new(cfg.clone(), |id: WindowId, _: &WindowConfig| TaggedApp {
+                window_id: id,
+                events: Vec::new(),
+            });
+        coord.register_headless_window(WindowId(1), cfg);
+
+        // 隐藏窗口且无存活托盘时，正常情况下会触发无窗退出。
+        if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
+            ctx.residency.set_visible(false);
+            ctx.pacer.set_visible(false);
+        }
+        coord.registry.set_visible(WindowId(1), false);
+        assert!(!coord.has_pending_deferred_show());
+        assert!(coord.should_exit_windowless_now());
+
+        // 挂起隐藏态复显后，不得误判为无窗退出，且 next_wake 应立即唤醒事件循环驱动新帧。
+        if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
+            assert!(ctx.deferred_reveal.request_show(false, false));
+            assert!(ctx.deferred_reveal.note_activate_foreground());
+        }
+        assert!(coord.has_pending_deferred_show());
+        assert!(!coord.should_exit_windowless_now());
+        assert!(coord.next_wake().is_some());
+
+        // 收到 SetVisible(false) 取消后，恢复无窗退出判定。
+        if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
+            assert!(ctx.deferred_reveal.cancel());
+        }
+        assert!(!coord.has_pending_deferred_show());
+        assert!(coord.should_exit_windowless_now());
+
+        // 再次进入挂起态并模拟零尺寸/跳过帧兜底显窗完成。
+        if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
+            assert!(ctx.deferred_reveal.request_show(false, true));
+            let action = ctx.deferred_reveal.fallback_reveal();
+            assert_eq!(
+                action,
+                Some(crate::DeferredRevealAction {
+                    activate_foreground: true,
+                })
+            );
+            ctx.residency.set_visible(true);
+            ctx.pacer.set_visible(true);
+        }
+        coord.registry.set_visible(WindowId(1), true);
+        assert!(!coord.has_pending_deferred_show());
+        assert!(!coord.should_exit_windowless_now());
     }
 }
