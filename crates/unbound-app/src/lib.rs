@@ -10152,13 +10152,13 @@ impl<A: Application> AppRuntime<A> {
                             viewport,
                         );
                     }
-                    unbound_widgets::DevToolsContextAction::FilterByTag => {
-                        if !node.tag.trim().is_empty() {
-                            self.inspector.devtools_mut().apply_action(
-                                unbound_widgets::DevToolsAction::SetSearchQuery(node.tag.clone()),
-                                viewport,
-                            );
-                        }
+                    unbound_widgets::DevToolsContextAction::FilterByTag
+                        if !node.tag.trim().is_empty() =>
+                    {
+                        self.inspector.devtools_mut().apply_action(
+                            unbound_widgets::DevToolsAction::SetSearchQuery(node.tag.clone()),
+                            viewport,
+                        );
                     }
                     _ => {}
                 }
