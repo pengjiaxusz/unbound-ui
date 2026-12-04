@@ -2274,7 +2274,7 @@ mod tests {
             let desc = PerformanceMonitorDesc::new(card, snap.clone());
             let out = emit_performance_monitor(77, &desc, ControlState::default());
             for prim in &out.primitives {
-                let p_bottom = prim.origin[1] + prim.size[1];
+                let p_bottom = prim.local_pos[1] + prim.size[1];
                 assert!(
                     p_bottom <= card.max().y + 3.0,
                     "primitive overflowed card bottom: {p_bottom} > {} (card size {size:?})",
