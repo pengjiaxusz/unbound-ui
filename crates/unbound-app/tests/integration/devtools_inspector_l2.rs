@@ -1503,9 +1503,10 @@ fn devtools_top_level_viewport_split_right_bottom_left_and_undocked_restore() {
     assert_eq!(rt.context().viewport, right_vp.size);
 
     // 2. 切换到底部停靠：宿主宽度恢复 1280，高度收缩。
+    let full_vp = rt.full_viewport();
     rt.devtools_state_mut().apply_action(
         unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Bottom),
-        rt.full_viewport(),
+        full_vp,
     );
     let _ = rt.frame(1.0 / 60.0);
     let bottom_vp = rt.devtools_content_viewport();
@@ -1518,9 +1519,10 @@ fn devtools_top_level_viewport_split_right_bottom_left_and_undocked_restore() {
     assert_eq!(rt.context().viewport, bottom_vp.size);
 
     // 3. 切换到左侧停靠：宿主视口 origin.x > 0，宿主图元与热区向右平移 +origin.x，点击宿主按钮仍精准命中。
+    let full_vp = rt.full_viewport();
     rt.devtools_state_mut().apply_action(
         unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Left),
-        rt.full_viewport(),
+        full_vp,
     );
     let _ = rt.frame(1.0 / 60.0);
     let left_vp = rt.devtools_content_viewport();
@@ -1542,21 +1544,25 @@ fn devtools_top_level_viewport_split_right_bottom_left_and_undocked_restore() {
     rt.pointer_up(btn_rect.center(), PointerButton::Left);
     let _ = rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state().target_clicks,
+        rt.state().left_clicks,
         1,
         "clicking shifted host button under Left dock must reach host app"
     );
 
     // 4. 切换到 Undocked 独立窗口模式：宿主恢复完整视口，且宿主路由器不再含面板热区。
+    let full_vp = rt.full_viewport();
     rt.devtools_state_mut().apply_action(
         unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Undocked),
-        rt.full_viewport(),
+        full_vp,
     );
     let _ = rt.frame(1.0 / 60.0);
     assert!(rt.devtools_wants_undocked_window());
     assert_eq!(rt.context().viewport, Vec2::new(1280.0, 800.0));
     assert!(
-        !rt.router_regions().iter().any(|r| is_devtools_key(r.node)),
+        !rt.router()
+            .regions()
+            .iter()
+            .any(|r| is_devtools_key(r.node)),
         "Undocked mode must not emit DevTools panel hit regions in host window"
     );
 }
@@ -1566,9 +1572,10 @@ fn devtools_undocked_window_render_and_event_bridge_roundtrip() {
     let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
     let _ = rt.frame(0.0);
     rt.key_tap(AppKey::F(12), Modifiers::default());
+    let full_vp = rt.full_viewport();
     rt.devtools_state_mut().apply_action(
         unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Undocked),
-        rt.full_viewport(),
+        full_vp,
     );
     rt.set_devtools_target_windows(
         vec![
