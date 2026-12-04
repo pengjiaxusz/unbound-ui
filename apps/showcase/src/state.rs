@@ -1853,9 +1853,7 @@ Type here to edit formatted notes."
             }
             WidgetCatalogId::RichSuggestBox => "Notify @alex about #release-v2",
             WidgetCatalogId::CodeEditor => {
-                "fn greet(name: &str) -> String {
-    format!("Hello, {name}!")
-}"
+                "fn greet(name: &str) -> String {\n    format!(\"Hello, {name}!\")\n}"
             }
             WidgetCatalogId::TerminalView => "cargo nextest run -p unbound-widgets",
             WidgetCatalogId::AddressBar => "Workspace/Assets/Shaders/PBR",
@@ -1885,21 +1883,13 @@ Type here to edit formatted notes."
     pub fn focus_text_widget(&mut self, id: WidgetCatalogId, default: &str) {
         self.active_text_widget = Some(id);
         if id != WidgetCatalogId::TagInput && id != WidgetCatalogId::HotkeyInput {
-            let edit = self.text_edit_mut(id, default);
-            edit.focus();
-        } else if id == WidgetCatalogId::TagInput {
-            self.tag_input.input.focus();
+            let _ = self.text_edit_mut(id, default);
         }
     }
 
     /// 清除当前组件沙盒内可编辑控件的键盘焦点。
     pub fn blur_text_widget(&mut self) {
         if let Some(prev) = self.active_text_widget.take() {
-            if prev == WidgetCatalogId::TagInput {
-                self.tag_input.input.blur();
-            } else if let Some(edit) = self.text_edits.get_mut(&(prev as u8)) {
-                edit.blur();
-            }
             if prev == WidgetCatalogId::AddressBar {
                 self.address_bar_editing = false;
             }
@@ -1926,7 +1916,8 @@ Type here to edit formatted notes."
                 .map(String::as_str)
                 .unwrap_or(default);
             let mut st = unbound_widgets::text_input::TextEditState::with_text(init);
-            st.move_end(false);
+            let end = st.text().len();
+            st.set_cursor(end, false);
             st
         })
     }
@@ -2496,7 +2487,7 @@ pub fn reduce_showcase_component(
                             return true;
                         }
                     }
-                    if layout.path_rect.contains_point(pos) {
+                    if layout.address_rect.contains_point(pos) {
                         sandbox.address_bar_editing = true;
                         let joined = sandbox.address_bar_segments.join("/");
                         let edit = sandbox.text_edit_mut(WidgetCatalogId::AddressBar, &joined);
@@ -2505,7 +2496,7 @@ pub fn reduce_showcase_component(
                         sandbox.focus_text_widget(WidgetCatalogId::AddressBar, &joined);
                         return true;
                     }
-                } else if layout.path_rect.contains_point(pos) {
+                } else if layout.address_rect.contains_point(pos) {
                     let joined = sandbox.address_bar_segments.join("/");
                     sandbox.focus_text_widget(WidgetCatalogId::AddressBar, &joined);
                     return true;
@@ -2843,15 +2834,13 @@ pub fn reduce_showcase_component(
                         return true;
                     }
                 }
-                for (i, chip_r) in layout.chips.iter().enumerate() {
+                for chip_r in &layout.chips {
                     if chip_r.contains_point(pos) {
-                        sandbox.tag_input.selected = Some(i);
                         sandbox.focus_text_widget(WidgetCatalogId::TagInput, "");
                         return true;
                     }
                 }
             }
-            sandbox.tag_input.selected = None;
             sandbox.focus_text_widget(WidgetCatalogId::TagInput, "");
             true
         }

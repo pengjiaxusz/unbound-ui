@@ -1337,7 +1337,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 "GPU Frame Time (ms) · 120 FPS Budget",
                 Rect::new(o.x, o.y, stage.size.x.min(580.0), 20.0),
                 12.0,
-                palette.text_secondary,
+                palette.text_muted,
                 AlignX::Start,
                 AlignY::Top,
             );
@@ -1606,9 +1606,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     Rect::new(o.x + 4.0, pv_r.max().y + 12.0, pv_r.size.x - 8.0, 22.0),
                     11.5,
                     if sel.has_error {
-                        palette.text_primary
+                        palette.text
                     } else {
-                        palette.text_secondary
+                        palette.text_muted
                     },
                     AlignX::Start,
                     AlignY::Center,

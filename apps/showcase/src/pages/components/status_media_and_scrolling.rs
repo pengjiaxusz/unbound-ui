@@ -1715,7 +1715,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .with_buffered_ratio(buffered);
             let mut mtc_state = MediaTransportControlsState::new(120.0);
             mtc_state.playing = playing;
-            mtc_state.progress.set_position_seconds(120.0 * position);
+            mtc_state.progress.set_position_seconds(f64::from(120.0 * position));
             let mtc_layout = desc.compute_layout();
             let mut text_glyphs = ctx
                 .canvas

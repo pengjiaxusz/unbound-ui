@@ -814,10 +814,10 @@ impl GalleryApp {
         if let Some(wid) = self.state.sandbox.active_text_widget {
             if wid == WidgetCatalogId::TagInput {
                 let desc = unbound_widgets::tag_input::TagInputDesc::new(Rect::ZERO);
-                if self.state.sandbox.tag_input.handle_text_event(
+                if self.state.sandbox.tag_input.on_text_input(
                     &desc,
                     &unbound_widgets::text_input::TextInputEvent::Paste(text.to_string()),
-                ) {
+                ).changed {
                     self.state.bump();
                 }
                 return;
@@ -2587,10 +2587,10 @@ impl GalleryApp {
         if let Some(wid) = self.state.sandbox.active_text_widget {
             if wid == WidgetCatalogId::TagInput {
                 let desc = unbound_widgets::tag_input::TagInputDesc::new(Rect::ZERO);
-                if self.state.sandbox.tag_input.handle_text_event(
+                if self.state.sandbox.tag_input.on_text_input(
                     &desc,
                     &unbound_widgets::text_input::TextInputEvent::Insert(filtered),
-                ) {
+                ).changed {
                     self.state.bump();
                 }
                 return;
@@ -2683,7 +2683,7 @@ impl GalleryApp {
                     id,
                     TextInputEvent::ImePreedit {
                         text: update.preedit.clone(),
-                        cursor: update.cursor,
+                        cursor: update.cursor_range.map(|(a, _)| a),
                     },
                 );
             }
@@ -2699,7 +2699,7 @@ impl GalleryApp {
             } else if update.enabled || !update.preedit.is_empty() {
                 Some(TextInputEvent::ImePreedit {
                     text: update.preedit.clone(),
-                    cursor: update.cursor,
+                    cursor: update.cursor_range.map(|(a, _)| a),
                 })
             } else {
                 None
@@ -2707,7 +2707,7 @@ impl GalleryApp {
             if let Some(ev) = ev {
                 if wid == WidgetCatalogId::TagInput {
                     let desc = unbound_widgets::tag_input::TagInputDesc::new(Rect::ZERO);
-                    if self.state.sandbox.tag_input.handle_text_event(&desc, &ev) {
+                    if self.state.sandbox.tag_input.on_text_input(&desc, &ev).changed {
                         self.state.bump();
                     }
                 } else {
@@ -2983,7 +2983,7 @@ impl GalleryApp {
             if let Some(event) = Self::key_to_edit_event(key, modifiers) {
                 if wid == WidgetCatalogId::TagInput {
                     let desc = unbound_widgets::tag_input::TagInputDesc::new(Rect::ZERO);
-                    if self.state.sandbox.tag_input.handle_text_event(&desc, &event) {
+                    if self.state.sandbox.tag_input.on_text_input(&desc, &event).changed {
                         self.state.bump();
                     }
                 } else {

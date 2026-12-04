@@ -157,7 +157,7 @@ fn tag_input_supports_real_commit_and_close_chip() {
     let mut app = GalleryApp::new();
     app.navigate_to_component(WidgetCatalogId::TagInput);
 
-    let initial_len = app.state.sandbox.tag_input.tags.len();
+    let initial_len = app.state.sandbox.tag_input.tags().len();
     assert!(initial_len >= 4);
 
     // 聚焦并输入新标签 + 回车提交。
@@ -167,9 +167,9 @@ fn tag_input_supports_real_commit_and_close_chip() {
         &PlatformKey::Named("Enter".to_owned()),
         Modifiers::default(),
     );
-    assert_eq!(app.state.sandbox.tag_input.tags.len(), initial_len + 1);
+    assert_eq!(app.state.sandbox.tag_input.tags().len(), initial_len + 1);
     assert_eq!(
-        app.state.sandbox.tag_input.tags.last().map(String::as_str),
+        app.state.sandbox.tag_input.tags().last().map(String::as_str),
         Some("shaders")
     );
 
@@ -189,8 +189,8 @@ fn tag_input_supports_real_commit_and_close_chip() {
         1,
     );
     assert!(removed);
-    assert_eq!(app.state.sandbox.tag_input.tags.len(), initial_len);
-    assert!(!app.state.sandbox.tag_input.tags.iter().any(|t| t == "rust"));
+    assert_eq!(app.state.sandbox.tag_input.tags().len(), initial_len);
+    assert!(!app.state.sandbox.tag_input.tags().iter().any(|t| t == "rust"));
 }
 
 #[test]
@@ -240,7 +240,7 @@ fn address_bar_supports_breadcrumb_history_up_refresh_and_edit_commit() {
     assert_eq!(app.state.sandbox.address_bar_refresh_count, 1);
 
     // 4. 点击路径空白区进入编辑态，输入新路径并回车提交
-    let blank_pos = Vec2::new(layout.path_rect.max().x - 16.0, layout.path_rect.center().y);
+    let blank_pos = Vec2::new(layout.address_rect.max().x - 16.0, layout.address_rect.center().y);
     assert!(reduce_showcase_component(
         WidgetCatalogId::AddressBar,
         &mut app.state.sandbox,

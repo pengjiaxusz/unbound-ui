@@ -77,7 +77,7 @@ fn overlay_append_child_primitives_relocates_payload_and_clip_indices() {
         0.0,
         0.0,
         PrimType::Glyph,
-        SubElement::Glyph,
+        SubElement::Content,
         1,
     );
     glyph_prim.extra_payload_idx = 0;
@@ -200,7 +200,7 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
     open_state.open = true;
 
     let mut engine = TextEngine::new();
-    let mut cache = GlyphCache::new(512, 512);
+    let mut cache = GlyphCache::new();
     let mut text_ctx = TextCtx {
         engine: &mut engine,
         cache: &mut cache,
