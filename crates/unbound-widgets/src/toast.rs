@@ -30,7 +30,7 @@ pub const TOAST_DURATION_MS: f32 = 4000.0;
 /// 新 Toast 向上滑入的起始距离。
 pub const TOAST_SLIDE_IN: f32 = 16.0;
 /// 关闭按钮正方形尺寸。
-pub const TOAST_CLOSE_SIZE: f32 = 18.0;
+pub const TOAST_CLOSE_SIZE: f32 = 24.0;
 /// 操作按钮尺寸（高 32 对齐 WinUI 标准 `Button` 高度）。
 pub const TOAST_ACTION_SIZE: (f32, f32) = (76.0, 32.0);
 /// Toast 圆角半径。对齐 WinUI `ControlCornerRadius = 4`（InfoBar 的 CornerRadius）。
@@ -391,6 +391,18 @@ impl ToastLayout {
     }
 }
 
+/// 返回指定 Toast 节点对应的关闭按钮子命中节点键。
+#[must_use]
+pub const fn toast_close_node(node: u64) -> u64 {
+    node ^ (1 << 62)
+}
+
+/// 返回指定 Toast 节点对应的操作按钮子命中节点键。
+#[must_use]
+pub const fn toast_action_node(node: u64) -> u64 {
+    node ^ (1 << 61)
+}
+
 /// 单条 Toast 的输出结果。
 #[derive(Clone, Debug)]
 pub struct ToastOutput {
@@ -456,7 +468,7 @@ pub fn emit_toast(
     ];
 
     let close = entry.close_rect(rect);
-    let inset = 5.0;
+    let inset = 7.0;
     stroke(
         (close.origin.x + inset, close.origin.y + inset),
         (close.max().x - inset, close.max().y - inset),
@@ -477,13 +489,32 @@ pub fn emit_toast(
     );
 
     let mut glyph_primitives = Vec::with_capacity(toast_glyphs.len());
-    crate::primitive::glyphs(
-        toast_glyphs,
-        Token::TEXT_PRIMARY,
-        562,
-        &mut glyph_primitives,
-        &mut payloads,
-    );
+    if offset_y.abs() <= f32::EPSILON {
+        crate::primitive::glyphs(
+            toast_glyphs,
+            Token::TEXT_PRIMARY,
+            562,
+            &mut glyph_primitives,
+            &mut payloads,
+        );
+    } else {
+        // 滑入动画期间卡片整体按 `offset_y` 垂直平移，外部基于原始 `rect` 排版的字形需同步偏移。
+        let shifted_glyphs: Vec<GlyphQuad> = toast_glyphs
+            .iter()
+            .copied()
+            .map(|mut quad| {
+                quad.rect.origin.y += offset_y;
+                quad
+            })
+            .collect();
+        crate::primitive::glyphs(
+            &shifted_glyphs,
+            Token::TEXT_PRIMARY,
+            562,
+            &mut glyph_primitives,
+            &mut payloads,
+        );
+    }
 
     let action = entry.action_rect(rect);
     if let Some(action) = action {
@@ -503,6 +534,18 @@ pub fn emit_toast(
     a11y.description = entry.message.clone();
     a11y.value = entry.severity.label().to_owned();
 
+    let close_hit = HitRegion::new(toast_close_node(node), PORTAL_LAYER, 562, close)
+        .with_cursor(CursorKind::Pointer);
+    let action_hit = action.map(|action| {
+        HitRegion::new(toast_action_node(node), PORTAL_LAYER, 562, action)
+            .with_cursor(CursorKind::Pointer)
+    });
+    let mut sub_hits = smallvec::SmallVec::new();
+    sub_hits.push(close_hit.clone());
+    if let Some(ref action_hit) = action_hit {
+        sub_hits.push(action_hit.clone());
+    }
+
     ToastOutput {
         output: WidgetOutput {
             primitives: primitives_raw,
@@ -512,16 +555,13 @@ pub fn emit_toast(
             hit: Some(
                 HitRegion::new(node, PORTAL_LAYER, 560, rect).with_cursor(CursorKind::Default),
             ),
+            sub_hits,
             a11y: Some(a11y),
             focusable: false,
             ..Default::default()
         },
-        close: HitRegion::new(node ^ (1 << 62), PORTAL_LAYER, 562, close)
-            .with_cursor(CursorKind::Pointer),
-        action: action.map(|action| {
-            HitRegion::new(node ^ (1 << 61), PORTAL_LAYER, 562, action)
-                .with_cursor(CursorKind::Pointer)
-        }),
+        close: close_hit,
+        action: action_hit,
     }
 }
 
@@ -677,5 +717,77 @@ mod tests {
             // UNORM16 舍入会将 0.5 推高至约 0.50001。
             assert!(primitive.opacity() <= 0.501);
         }
+    }
+
+    #[test]
+    fn sub_hits_expose_close_and_action_above_body() {
+        let mut toast = entry(4);
+        toast.y_spring.value = 0.0;
+        let rect = Rect::new(900.0, 600.0, 320.0, 64.0);
+        let without_action = emit_toast(11, &toast, rect, &[], ControlState::default());
+        let body_hit = without_action.output.hit.as_ref().expect("body hit");
+        assert_eq!(body_hit.layer, PORTAL_LAYER);
+        assert_eq!(without_action.output.sub_hits.len(), 1);
+        let close_sub = &without_action.output.sub_hits[0];
+        assert_eq!(close_sub, &without_action.close);
+        assert_eq!(close_sub.node, toast_close_node(11));
+        assert_eq!(close_sub.layer, PORTAL_LAYER);
+        assert!(close_sub.z > body_hit.z);
+        assert_eq!(close_sub.bounds.size.x, TOAST_CLOSE_SIZE);
+        assert_eq!(close_sub.bounds.size.y, TOAST_CLOSE_SIZE);
+
+        let with_action = emit_toast(
+            11,
+            &toast.with_action("Undo"),
+            rect,
+            &[],
+            ControlState::default(),
+        );
+        let action_hit = with_action.action.as_ref().expect("action hit");
+        assert_eq!(with_action.output.sub_hits.len(), 2);
+        assert_eq!(&with_action.output.sub_hits[0], &with_action.close);
+        assert_eq!(&with_action.output.sub_hits[1], action_hit);
+        assert_eq!(action_hit.node, toast_action_node(11));
+        assert_eq!(action_hit.layer, PORTAL_LAYER);
+        assert!(action_hit.z > body_hit.z);
+    }
+
+    #[test]
+    fn slide_in_offset_moves_card_and_glyphs_together() {
+        let mut toast = entry(5);
+        toast.y_spring.value = 12.5;
+        toast.opacity_spring.value = 1.0;
+        let rect = Rect::new(900.0, 600.0, 320.0, 64.0);
+        let glyph = GlyphQuad {
+            rect: Rect::new(920.0, 616.0, 8.0, 12.0),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        };
+        let output = emit_toast(11, &toast, rect, &[glyph], ControlState::default());
+        let expected_card_y = rect.origin.y + 12.5;
+        assert_eq!(output.output.primitives[1].local_pos[1], expected_card_y);
+        assert_eq!(
+            output
+                .output
+                .hit
+                .as_ref()
+                .expect("body hit")
+                .bounds
+                .origin
+                .y,
+            expected_card_y
+        );
+        assert_eq!(output.close.bounds.origin.y, expected_card_y + 8.0);
+        let glyph_prim = output
+            .output
+            .primitives
+            .iter()
+            .find(|p| GpuPrimitiveInstance::unpack_type(p.prim_type_and_flags).0 == PrimType::Glyph)
+            .expect("glyph primitive");
+        assert_eq!(glyph_prim.local_pos[0], glyph.rect.origin.x);
+        assert_eq!(glyph_prim.local_pos[1], glyph.rect.origin.y + 12.5);
     }
 }

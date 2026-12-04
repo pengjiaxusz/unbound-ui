@@ -1293,6 +1293,7 @@ pub use timeline_track::{Keyframe, TimelineTrackDesc, TimelineTrackState, emit_t
 pub use toast::{
     TOAST_ACTION_SIZE, TOAST_CLOSE_SIZE, TOAST_DURATION_MS, TOAST_RADIUS, TOAST_SLIDE_IN,
     ToastEntry, ToastLayout, ToastOutput, ToastSpring, ToastStack, ToastTick, emit_toast,
+    toast_action_node, toast_close_node,
 };
 pub use toggle_button::{
     ToggleButtonDesc, ToggleButtonState, emit_toggle_button, emit_toggle_button_with_glyphs,
