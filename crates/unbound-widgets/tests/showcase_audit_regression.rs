@@ -44,20 +44,20 @@ fn tag_input_close_button_preserves_right_inset() {
     for (chip, close) in layout.chips.iter().zip(layout.close.iter()) {
         assert!(
             close.origin.x >= chip.origin.x,
-            "关闭按钮左边界不得超出芯片左边界"
+            "close button left edge must stay inside chip"
         );
         assert!(
             close.max().x <= chip.max().x,
-            "关闭按钮右边界不得超出芯片右边界"
+            "close button right edge must stay inside chip"
         );
         let right_margin = chip.max().x - close.max().x;
         assert!(
             (right_margin - TAG_CLOSE_RIGHT_INSET).abs() < 1e-3,
-            "关闭按钮右侧留白应等于 TAG_CLOSE_RIGHT_INSET ({TAG_CLOSE_RIGHT_INSET})，实际为 {right_margin}"
+            "close button right inset must equal TAG_CLOSE_RIGHT_INSET ({TAG_CLOSE_RIGHT_INSET}), got {right_margin}"
         );
         assert!(
             (close.width() - TAG_CLOSE).abs() < 1e-3,
-            "关闭按钮宽度应保持 TAG_CLOSE ({TAG_CLOSE})"
+            "close button width must equal TAG_CLOSE ({TAG_CLOSE})"
         );
     }
 }
@@ -95,11 +95,11 @@ fn overlay_append_child_primitives_relocates_payload_and_clip_indices() {
     let appended = overlay.primitives.last().expect("child primitive appended");
     assert_eq!(
         appended.extra_payload_idx, 2,
-        "子图元载荷索引应偏移 +2，避免覆盖父浮层既有载荷"
+        "child primitive payload index must be shifted by +2"
     );
     assert_eq!(
         appended.clip_idx, 1,
-        "子图元局部裁剪索引应偏移 +1，避免误用父浮层 0 号裁剪节点"
+        "child primitive clip index must be shifted by +1"
     );
 }
 
@@ -148,11 +148,11 @@ fn search_box_dropdown_relocates_row_glyph_payloads_and_clips_rows() {
         &visual,
     );
 
-    assert_eq!(output.overlays.len(), 1, "展开态搜索框应输出 1 个下拉浮层");
+    assert_eq!(output.overlays.len(), 1, "open search box must emit 1 dropdown overlay");
     let overlay = &output.overlays[0];
     assert!(
         !overlay.clips.is_empty(),
-        "下拉浮层应包含独立的列表视口裁剪节点"
+        "dropdown overlay must include a dedicated list viewport clip node"
     );
 
     let mut seen_glyph_payloads = HashSet::new();
@@ -162,22 +162,22 @@ fn search_box_dropdown_relocates_row_glyph_payloads_and_clips_rows() {
             glyph_count += 1;
             assert!(
                 (prim.extra_payload_idx as usize) < overlay.payloads.len(),
-                "字形载荷索引 {} 不得越界 (len={})",
+                "glyph payload index {} out of bounds (len={})",
                 prim.extra_payload_idx,
                 overlay.payloads.len()
             );
             assert!(
                 seen_glyph_payloads.insert(prim.extra_payload_idx),
-                "不同行字形载荷索引 {} 不得发生碰撞复用",
+                "glyph payload index {} collided across rows",
                 prim.extra_payload_idx
             );
             assert_ne!(
                 prim.clip_idx, CLIP_NONE,
-                "列表行字形图元必须绑定视口裁剪节点，避免溢出覆盖 Footer"
+                "list row glyph primitive must bind list viewport clip node"
             );
         }
     }
-    assert_eq!(glyph_count, 9, "3 行 × 3 字形应全部发出且载荷索引唯一");
+    assert_eq!(glyph_count, 9, "expected 9 unique glyph payloads across 3 rows");
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
 
     assert!(
         open_out.primitives.len() > closed_out.primitives.len() + 20,
-        "展开态 CalendarDatePicker 必须渲染完整日历视图而非空白浮层壳 (closed={}, open={})",
+        "open CalendarDatePicker must render full calendar primitives (closed={}, open={})",
         closed_out.primitives.len(),
         open_out.primitives.len()
     );
@@ -220,5 +220,5 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
         },
     );
     assert!(toggled);
-    assert!(interactive.open, "点击触发器后应展开日历浮层");
+    assert!(interactive.open, "clicking trigger must open calendar flyout");
 }

@@ -50,20 +50,20 @@ fn editable_controls_click_focuses_without_mutating_text() {
                 Some(stage),
                 1,
             );
-            assert!(changed, "{id:?} 点击应触发聚焦更新");
+            assert!(changed, "{id:?} click must focus editor");
             assert_eq!(
                 sandbox.active_text_widget,
                 Some(id),
-                "{id:?} 点击后应成为当前聚焦编辑器"
+                "{id:?} must become active_text_widget after click"
             );
             let after = sandbox.get_text(id, default);
             assert_eq!(
                 after, before,
-                "{id:?} 单击绝不得篡改或拼接假文本 (before={before:?}, after={after:?})"
+                "{id:?} click must not mutate text (before={before:?}, after={after:?})"
             );
             assert!(
                 !after.contains("Unbound Unbound"),
-                "{id:?} 不得出现历史反模式 Unbound 重复拼接"
+                "{id:?} must not append repeated Unbound text"
             );
         }
     }
@@ -89,17 +89,17 @@ fn display_controls_click_does_not_mutate_dummy_state() {
             reduce_showcase_component(id, &mut sandbox, Some(stage.center()), Some(stage), 1);
         assert!(
             !changed,
-            "展示型/非子热区控件 {id:?} 点击不应暗改假状态"
+            "display control {id:?} click must not mutate dummy state"
         );
         assert_eq!(
             sandbox.get_clicks(id),
             0,
-            "{id:?} 不应累加虚假点击计数"
+            "{id:?} must not increment click_counts"
         );
         assert_eq!(
             sandbox.get_selected(id),
             0,
-            "{id:?} 不应盲目轮播选中索引"
+            "{id:?} must not cycle selected_indices"
         );
     }
 }
@@ -117,7 +117,7 @@ fn multiline_textbox_supports_real_typing_newline_backspace_and_escape() {
         Some(stage),
         1,
     ));
-    assert!(app.ime_active(), "聚焦多行文本框后应激活 IME");
+    assert!(app.ime_active(), "focusing TextBoxMultiline must activate IME");
 
     let initial = app
         .state
@@ -293,7 +293,7 @@ fn component_knob_panels_never_clip_bottom_controls() {
         if let Some(last_row) = card.knob_rows.last() {
             assert!(
                 last_row.control.max().y <= card.knobs.max().y + 1.0,
-                "{id:?} 最后一个可调参数行底部 ({}) 不得溢出参数面板底部 ({})",
+                "{id:?} last knob row bottom ({}) must not overflow knob panel bottom ({})",
                 last_row.control.max().y,
                 card.knobs.max().y
             );
