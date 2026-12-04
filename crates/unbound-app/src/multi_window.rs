@@ -4220,6 +4220,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 device_extensions: vec![
                     "VK_KHR_swapchain".to_string(),
                     "VK_EXT_swapchain_maintenance1".to_string(),
+                    "VK_KHR_present_mode_fifo_latest_ready".to_string(),
+                    "VK_EXT_present_mode_fifo_latest_ready".to_string(),
                     "VK_KHR_present_wait".to_string(),
                     "VK_KHR_dynamic_rendering".to_string(),
                     "VK_KHR_synchronization2".to_string(),
@@ -4424,6 +4426,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 device_extensions: vec![
                     "VK_KHR_swapchain".to_string(),
                     "VK_EXT_swapchain_maintenance1".to_string(),
+                    "VK_KHR_present_mode_fifo_latest_ready".to_string(),
+                    "VK_EXT_present_mode_fifo_latest_ready".to_string(),
                     "VK_KHR_present_wait".to_string(),
                     "VK_KHR_dynamic_rendering".to_string(),
                     "VK_KHR_synchronization2".to_string(),

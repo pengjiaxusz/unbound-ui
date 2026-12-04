@@ -14448,17 +14448,18 @@ impl<A: Application> AppRuntime<A> {
 
             let viewport = self.ctx.viewport;
             let root = self.world.root();
-            let texts: Vec<(NodeId, String, TextStyle)> = self
-                .pending
-                .iter()
-                .filter_map(|entry| match &entry.spec {
-                    WidgetSpec::Text { text, style } => {
-                        Some((entry.node, text.clone(), style.clone()))
-                    }
-                    _ => None,
-                })
-                .collect();
             if !self.layout_initialized || self.world.topology_dirty() || self.force_rebuild {
+                // 构建 `NodeId -> (&str, &TextStyle)` 哈希索引，将文本测量回调从 O(N) 线性扫描降为 O(1) 且避免拷贝。
+                let text_map: FxHashMap<NodeId, (&str, &TextStyle)> = self
+                    .pending
+                    .iter()
+                    .filter_map(|entry| match &entry.spec {
+                        WidgetSpec::Text { text, style } => {
+                            Some((entry.node, (text.as_str(), style)))
+                        }
+                        _ => None,
+                    })
+                    .collect();
                 let world = &mut self.world;
                 let text_engine = &mut self.text_engine;
                 self.last_layout_stats = self.layout.solve_with_measurer(
@@ -14466,8 +14467,7 @@ impl<A: Application> AppRuntime<A> {
                     root,
                     viewport,
                     |id, known_width, available| {
-                        let Some((_, text, style)) = texts.iter().find(|(node, _, _)| *node == id)
-                        else {
+                        let Some((text, style)) = text_map.get(&id).copied() else {
                             return Vec2::ZERO;
                         };
                         let space = match available.width {

@@ -18,7 +18,7 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 pub use taffy::AvailableSpace;
 use taffy::prelude::*;
 use taffy::{Layout, LayoutInput, LayoutOutput, TaffyTree};
@@ -388,10 +388,30 @@ fn preorder(world: &UiWorld, root: NodeId) -> Vec<NodeId> {
 // 布局引擎
 // ---------------------------------------------------------------------------
 
+/// 计算节点文本内容的快速指纹，用于检测换行文本内容变化并精准标脏。
+fn hash_text(text: Option<&str>) -> u64 {
+    let Some(s) = text else {
+        return 0;
+    };
+    use core::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// 节点最近一次同步到 Taffy 的样式、固有测量尺寸、文本指纹与子列表缓存。
+struct NodeSyncCache {
+    style: Style,
+    measure: Option<Vec2>,
+    text_hash: u64,
+    children: Vec<taffy::NodeId>,
+}
+
 /// 基于 UI 世界树（UiWorld）的持久化布局引擎。
 pub struct LayoutEngine {
     taffy: TaffyTree<NodeId>,
     map: FxHashMap<NodeId, taffy::NodeId>,
+    cache: FxHashMap<NodeId, NodeSyncCache>,
     rects: FxHashMap<NodeId, Rect>,
     /// 上一次 `collect` 访问过的节点列表，在多次求解间复用以减少分配。
     changed: Vec<NodeId>,
@@ -417,6 +437,7 @@ impl LayoutEngine {
         Self {
             taffy: TaffyTree::new(),
             map: FxHashMap::default(),
+            cache: FxHashMap::default(),
             rects: FxHashMap::default(),
             changed: Vec::new(),
         }
@@ -426,6 +447,7 @@ impl LayoutEngine {
     pub fn clear(&mut self) {
         self.taffy = TaffyTree::new();
         self.map.clear();
+        self.cache.clear();
         self.rects.clear();
     }
 
@@ -434,34 +456,36 @@ impl LayoutEngine {
         self.map.len()
     }
 
-    /// 创建缺失的 Taffy 节点并刷新所有样式。
+    /// 整树单次重建 Taffy 树与增量同步缓存。
     ///
-    /// 样式写入是无条件的，因为做样式差异对比的开销与直接写入相当；
-    /// 真正重要的脏跟踪发生在*上层*，由上层决定是否需要调用本方法。
-    ///
-    pub fn sync(&mut self, world: &UiWorld, root: NodeId) {
+    /// 仅在被移除节点包含绝对定位项（`Position::Absolute`）时触发：
+    /// Taffy 将绝对定位子项缓存在包含块的 `hoisted_children` 中，直接 `remove`
+    /// 会在未重跑定位流程的包含块中残留失效 `SlotMap` 键；整树单次重建可一次性消除悬空引用，
+    /// 同时避免旧实现中“先全量同步再销毁重插”的 2 倍构建开销。
+    fn rebuild_tree(&mut self, world: &UiWorld, root: NodeId) {
         let order = preorder(world, root);
-        // 第一阶段：确保每个节点都存在并携带正确的样式。
+        let live: FxHashSet<NodeId> = order.iter().copied().collect();
+        self.taffy = TaffyTree::new();
+        self.map.clear();
+        self.cache.clear();
+        self.rects.clear();
         for id in &order {
             let style = style_for(world, *id);
-            match self.map.get(id) {
-                Some(t) => {
-                    let _ = self.taffy.set_style(*t, style);
-                }
-                None => {
-                    let t = self
-                        .taffy
-                        .new_leaf_with_context(style, *id)
-                        .expect("taffy node allocation");
-                    self.map.insert(*id, t);
-                }
+            let measure = world.get(*id).and_then(|n| n.measure);
+            let text_hash = hash_text(world.text(*id));
+            if let Ok(t) = self.taffy.new_leaf_with_context(style.clone(), *id) {
+                self.map.insert(*id, t);
+                self.cache.insert(
+                    *id,
+                    NodeSyncCache {
+                        style,
+                        measure,
+                        text_hash,
+                        children: Vec::new(),
+                    },
+                );
             }
         }
-        // 第二阶段：在所有节点均已创建后挂接子节点。
-        //
-        // 只挂接本次遍历实际到达的节点：世界树的子链可能仍指向已释放的槽位，
-        // 而映射表要到第三阶段才清理，直接 `map.get` 会把死节点挂成 Taffy 子节点。
-        let live: std::collections::HashSet<NodeId> = order.iter().copied().collect();
         for id in &order {
             let Some(t) = self.map.get(id).copied() else {
                 continue;
@@ -471,46 +495,88 @@ impl LayoutEngine {
                 .filter(|c| live.contains(c))
                 .filter_map(|c| self.map.get(&c).copied())
                 .collect();
-            let _ = self.taffy.set_children(t, &kids);
+            if !kids.is_empty() {
+                let _ = self.taffy.set_children(t, &kids);
+                if let Some(cached) = self.cache.get_mut(id) {
+                    cached.children = kids;
+                }
+            }
         }
-        // 第三阶段：移除已离开世界树的节点。
-        //
-        // `UiWorld::remove` 会释放槽位，若不清理，引擎会永久保留对应的 Taffy 节点、
-        // 映射表项与缓存矩形：长时间运行中反复创建和销毁组件会持续泄漏。
-        //
-        // 但删除不能只做 `taffy.remove`：绝对定位子项被记录在包含块的
-        // `hoisted_children` 里，而 Taffy 只在该包含块重跑定位流程时才重建这份列表。
-        // 直接删节点会在列表里留下悬空键，下一次 `round_layout` 就抛
-        // `invalid SlotMap key`——虚拟列表滚动、浮层关闭等场景必然触发。
-        //
-        // 因此一旦检测到节点离开世界树，就整棵重建 Taffy 树：结构变更本身是低频事件，
-        // 重建一次性保证不再有指向已释放键的引用，也不会残留任何缓存矩形。
+    }
+
+    /// 增量同步世界树节点到 Taffy：仅在样式、固有测量尺寸、文本内容或子节点列表实际变化时
+    /// 写入 Taffy，以保留 Taffy 内部布局缓存并避免无关子树失效。
+    pub fn sync(&mut self, world: &UiWorld, root: NodeId) {
         let dead: Vec<NodeId> = self
             .map
             .keys()
             .filter(|id| !world.contains(**id))
             .copied()
             .collect();
-        if dead.is_empty() {
+        let dead_has_absolute = dead.iter().any(|id| {
+            self.cache
+                .get(id)
+                .is_some_and(|c| c.style.position == taffy::Position::Absolute)
+        });
+        if dead_has_absolute {
+            // 被移除节点含绝对定位项时直接以世界根节点重建一次，防止包含块 `hoisted_children`
+            // 残留悬空键，同时避免子树 `sync` 丢失其余分支。
+            self.rebuild_tree(world, world.root());
             return;
         }
-        for id in &dead {
-            if let Some(taffy_id) = self.map.remove(id) {
-                let _ = self.taffy.remove(taffy_id);
-            }
-            self.rects.remove(id);
-        }
-        self.taffy = taffy::TaffyTree::new();
-        self.map.clear();
-        self.rects.clear();
+
+        let order = preorder(world, root);
+        // 第一阶段：创建缺失节点，并仅在样式、固有测量或文本变更时更新/标脏。
         for id in &order {
             let style = style_for(world, *id);
-            let t = self
-                .taffy
-                .new_leaf_with_context(style, *id)
-                .expect("taffy node allocation");
-            self.map.insert(*id, t);
+            let measure = world.get(*id).and_then(|n| n.measure);
+            let text_hash = hash_text(world.text(*id));
+            match self.map.get(id).copied() {
+                Some(t) => {
+                    if let Some(cached) = self.cache.get_mut(id) {
+                        if cached.style != style {
+                            let _ = self.taffy.set_style(t, style.clone());
+                            cached.style = style;
+                            cached.measure = measure;
+                            cached.text_hash = text_hash;
+                        } else if cached.measure != measure || cached.text_hash != text_hash {
+                            let _ = self.taffy.mark_dirty(t);
+                            cached.measure = measure;
+                            cached.text_hash = text_hash;
+                        }
+                    } else {
+                        let _ = self.taffy.set_style(t, style.clone());
+                        self.cache.insert(
+                            *id,
+                            NodeSyncCache {
+                                style,
+                                measure,
+                                text_hash,
+                                children: Vec::new(),
+                            },
+                        );
+                    }
+                }
+                None => {
+                    if let Ok(t) = self.taffy.new_leaf_with_context(style.clone(), *id) {
+                        self.map.insert(*id, t);
+                        self.cache.insert(
+                            *id,
+                            NodeSyncCache {
+                                style,
+                                measure,
+                                text_hash,
+                                children: Vec::new(),
+                            },
+                        );
+                    }
+                }
+            }
         }
+
+        // 第二阶段：在所有存活节点均已创建后，仅在子列表实际变化时更新父子关系。
+        // 只挂接本次遍历实际到达的存活节点，防止第三阶段清理前把死节点挂入 Taffy。
+        let live: FxHashSet<NodeId> = order.iter().copied().collect();
         for id in &order {
             let Some(t) = self.map.get(id).copied() else {
                 continue;
@@ -520,7 +586,25 @@ impl LayoutEngine {
                 .filter(|c| live.contains(c))
                 .filter_map(|c| self.map.get(&c).copied())
                 .collect();
-            let _ = self.taffy.set_children(t, &kids);
+            let unchanged = self
+                .cache
+                .get(id)
+                .is_some_and(|cached| cached.children == kids);
+            if !unchanged {
+                let _ = self.taffy.set_children(t, &kids);
+                if let Some(cached) = self.cache.get_mut(id) {
+                    cached.children = kids;
+                }
+            }
+        }
+
+        // 第三阶段：增量移除已离开世界树的非绝对定位节点并清理对应缓存与脏矩形。
+        for id in &dead {
+            if let Some(taffy_id) = self.map.remove(id) {
+                let _ = self.taffy.remove(taffy_id);
+            }
+            self.cache.remove(id);
+            self.rects.remove(id);
         }
     }
 
@@ -636,6 +720,9 @@ impl LayoutEngine {
         for (id, size) in measured {
             if let Some(node) = world.get_mut(id) {
                 node.measure = Some(size);
+            }
+            if let Some(cached) = self.cache.get_mut(&id) {
+                cached.measure = Some(size);
             }
         }
         let taffy_us = start.elapsed().as_micros() as u64;
@@ -1467,5 +1554,81 @@ mod tests {
             "column 3 in a 3x100px grid must start near x=200, got {:?}",
             r
         );
+    }
+
+    /// 增量同步在节点增删、样式不变与固有测量更新时必须与全量重建结果完全一致，且不残留脏矩形。
+    #[test]
+    fn incremental_sync_add_remove_and_unchanged_style_matches_fresh_solve() {
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(400.0);
+        w.node_mut(root).desc.height = Dim::px(300.0);
+        w.node_mut(root).desc.gap_row = 8.0;
+
+        let a = w.insert(root, RawNodeDesc::container().size(200.0, 40.0), loc());
+        let b = w.insert(root, RawNodeDesc::container().size(200.0, 50.0), loc());
+        let c = w.insert(root, RawNodeDesc::text().flags(NodeFlags::MEASURE_TEXT), loc());
+        w.node_mut(c).measure = Some(Vec2::new(100.0, 20.0));
+
+        let mut engine = LayoutEngine::new();
+        let viewport = Vec2::new(400.0, 300.0);
+        engine.solve(&mut w, root, viewport);
+
+        // 样式不变时再次求解，结果应完全稳定。
+        let before_a = engine.rect(a).expect("rect a");
+        let before_b = engine.rect(b).expect("rect b");
+        engine.solve(&mut w, root, viewport);
+        assert_eq!(engine.rect(a), Some(before_a));
+        assert_eq!(engine.rect(b), Some(before_b));
+
+        // 增量删除非绝对定位节点 `b`，新增 `d`，并修改 `c` 的固有测量尺寸。
+        w.remove(b);
+        let d = w.insert(root, RawNodeDesc::container().size(180.0, 30.0), loc());
+        w.node_mut(c).measure = Some(Vec2::new(120.0, 36.0));
+        engine.solve(&mut w, root, viewport);
+
+        // 被移除节点不得残留旧矩形。
+        assert!(engine.rect(b).is_none());
+        assert_eq!(engine.node_count(), 4);
+
+        // 与全新引擎的求解结果逐节点比对，必须完全一致。
+        let mut fresh = LayoutEngine::new();
+        fresh.solve(&mut w, root, viewport);
+        for id in [root, a, c, d] {
+            assert_eq!(
+                engine.rect(id),
+                fresh.rect(id),
+                "incremental sync rect mismatch for {id:?}"
+            );
+        }
+    }
+
+    /// 移除绝对定位节点后，增量同步必须安全重建且与全新求解结果一致。
+    #[test]
+    fn sync_removing_absolute_node_stays_consistent_with_fresh_solve() {
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(300.0);
+        w.node_mut(root).desc.height = Dim::px(200.0);
+
+        let flow = w.insert(root, RawNodeDesc::container().size(120.0, 40.0), loc());
+        let mut overlay_desc = RawNodeDesc::container().size(80.0, 30.0).absolute();
+        overlay_desc.inset = Edges::trbl(12.0, 16.0, 0.0, 0.0);
+        let overlay = w.insert(root, overlay_desc, loc());
+
+        let mut engine = LayoutEngine::new();
+        let viewport = Vec2::new(300.0, 200.0);
+        engine.solve(&mut w, root, viewport);
+        assert!(engine.rect(overlay).is_some());
+
+        w.remove(overlay);
+        engine.solve(&mut w, root, viewport);
+        assert!(engine.rect(overlay).is_none());
+        assert_eq!(engine.node_count(), 2);
+
+        let mut fresh = LayoutEngine::new();
+        fresh.solve(&mut w, root, viewport);
+        assert_eq!(engine.rect(root), fresh.rect(root));
+        assert_eq!(engine.rect(flow), fresh.rect(flow));
     }
 }

@@ -542,16 +542,56 @@ pub(crate) const fn resolve_swapchain_image_usage(
 
 /// 将策略模式映射为 Vulkan 呈现模式。
 ///
-/// 仅当驱动提供 `VK_PRESENT_MODE_FIFO_LATEST_READY_EXT` 时 `FifoLatestReady` 才合法；
-/// 所有 Vulkan 实现必须支持 `VK_PRESENT_MODE_FIFO_KHR`，因此将其作为回退。
+/// 仅当驱动启用扩展且表面支持 `VK_PRESENT_MODE_FIFO_LATEST_READY_EXT` 时才使用该模式；
+/// 否则优先回退到 `VK_PRESENT_MODE_MAILBOX_KHR`（避免 VSync 掉半帧），再回退到所有
+/// Vulkan 实现均必须支持的 `VK_PRESENT_MODE_FIFO_KHR`。
 pub(crate) fn resolve_present_mode(
     mode: PresentMode,
     supports_latest_ready: bool,
+    supports_mailbox: bool,
 ) -> vk::PresentModeKHR {
     match mode {
         PresentMode::FifoLatestReady if supports_latest_ready => PRESENT_MODE_FIFO_LATEST_READY,
-        PresentMode::FifoLatestReady | PresentMode::Fifo => vk::PresentModeKHR::FIFO,
+        PresentMode::FifoLatestReady if supports_mailbox => vk::PresentModeKHR::MAILBOX,
+        PresentMode::Mailbox if supports_mailbox => vk::PresentModeKHR::MAILBOX,
+        PresentMode::FifoLatestReady | PresentMode::Mailbox | PresentMode::Fifo => {
+            vk::PresentModeKHR::FIFO
+        }
         PresentMode::Immediate => vk::PresentModeKHR::IMMEDIATE,
+    }
+}
+
+/// 判定给定实际呈现模式是否应启用 `VK_KHR_present_wait` 步调等待。
+///
+/// `Mailbox` 与 `Immediate` 本身不阻塞在垂直同步队列上，对它们执行 `vkWaitForPresentKHR`
+/// 会人为引入串行等待并破坏无阻塞低延迟特性。
+pub(crate) const fn should_wait_for_present(
+    requested: bool,
+    has_present_wait: bool,
+    present_mode: vk::PresentModeKHR,
+) -> bool {
+    requested
+        && has_present_wait
+        && !matches!(
+            present_mode,
+            vk::PresentModeKHR::MAILBOX | vk::PresentModeKHR::IMMEDIATE
+        )
+}
+
+/// 计算本次呈现后应等待的 `present_id`（流水线步调目标）。
+///
+/// 返回上一帧已提交的 `last_presented_id`（而非本帧 `present_id`），从而允许
+/// `frames_in_flight = 2` 的 CPU/GPU 流水线重叠，避免双缓冲退化为单帧锁步串行。
+pub(crate) const fn present_wait_target_id(
+    wait_for_present: bool,
+    out_of_date: bool,
+    skip_wait: bool,
+    last_presented_id: u64,
+) -> Option<u64> {
+    if wait_for_present && !out_of_date && !skip_wait && last_presented_id > 0 {
+        Some(last_presented_id)
+    } else {
+        None
     }
 }
 
@@ -668,6 +708,10 @@ pub struct Swapchain {
     ///
     /// 规范要求非零标识符必须严格大于同一交换链此前传入的所有标识符。
     next_present_id: u64,
+    /// 上一次成功提交到呈现引擎的呈现标识符（0 表示本交换链尚未成功呈现过）。
+    ///
+    /// 等待前一帧上屏而非本帧，使双缓冲在飞帧流水线得以重叠。
+    last_presented_id: u64,
     /// 是否等待画面真正呈现到屏幕。
     wait_for_present: bool,
     /// `VK_KHR_present_wait` 扩展及特性可用。
@@ -770,10 +814,13 @@ impl Swapchain {
                 .enabled_device_extensions
                 .iter()
                 .any(|name| name == "VK_KHR_present_mode_fifo_latest_ready");
-        let supports_latest_ready =
-            latest_ready_extension && modes.contains(&PRESENT_MODE_FIFO_LATEST_READY);
+        let supports_latest_ready = latest_ready_extension
+            && gpu.features.present_mode_fifo_latest_ready
+            && modes.contains(&PRESENT_MODE_FIFO_LATEST_READY);
+        let supports_mailbox = modes.contains(&vk::PresentModeKHR::MAILBOX);
 
-        let present_mode = resolve_present_mode(config.mode, supports_latest_ready);
+        let present_mode =
+            resolve_present_mode(config.mode, supports_latest_ready, supports_mailbox);
         // 仅请求表面实际支持的呈现模式。
         let present_mode = if modes.contains(&present_mode) {
             present_mode
@@ -963,7 +1010,12 @@ impl Swapchain {
             acquired: None,
             extent: (extent.width, extent.height),
             next_present_id: 1,
-            wait_for_present: config.wait_for_present && has_present_wait,
+            last_presented_id: 0,
+            wait_for_present: should_wait_for_present(
+                config.wait_for_present,
+                has_present_wait,
+                present_mode,
+            ),
             has_present_wait,
             has_maintenance1,
             present_timeouts: 0,
@@ -1183,18 +1235,27 @@ impl Swapchain {
         if self.has_present_wait {
             // 同一交换链的呈现标识符必须保持严格递增。
             self.next_present_id += 1;
+            let prev_presented_id = self.last_presented_id;
+            if !out_of_date {
+                self.last_presented_id = present_id;
+            }
             // 重建后的首帧从不等待：合成器可能仍持有旧交换链。
             let skip_wait = core::mem::take(&mut self.skip_present_wait_once);
-            if self.wait_for_present && !out_of_date && !skip_wait {
-                // 阻塞等待直至图像真正上屏。这是低延迟路径的核心：在真实上屏后立即采样输入队列，
-                // 使交互响应在紧邻的下一帧生效，而非延迟三帧。
+            if let Some(wait_id) = present_wait_target_id(
+                self.wait_for_present,
+                out_of_date,
+                skip_wait,
+                prev_presented_id,
+            ) {
+                // 等待上一帧（`prev_presented_id`）真正上屏而非本帧：保持 `frames_in_flight = 2`
+                // 流水线重叠，避免刚提交完本帧就同步阻塞把双缓冲退化为单帧串行锁步。
                 //
                 // 等待**有界**：对于未参与合成、被遮挡或最小化的窗口，超时仅表示
                 // “本帧未实际显示”，属于偶发抖动而非致命错误。
-                // SAFETY: 交换链仍存活且该标识符刚刚传入 `queue_present`。
+                // SAFETY: 交换链仍存活且 `wait_id` 此前已成功传入同一交换链的 `queue_present`。
                 let waited = unsafe {
                     ash::khr::present_wait::Device::new(&gpu.instance, &gpu.device)
-                        .wait_for_present(self.swapchain, present_id, PRESENT_WAIT_TIMEOUT_NS)
+                        .wait_for_present(self.swapchain, wait_id, PRESENT_WAIT_TIMEOUT_NS)
                 };
                 match waited {
                     Ok(()) => {
@@ -1367,29 +1428,72 @@ mod tests {
     #[test]
     fn fifo_latest_ready_maps_to_the_extension_present_mode() {
         assert_eq!(
-            resolve_present_mode(PresentMode::FifoLatestReady, true).as_raw(),
+            resolve_present_mode(PresentMode::FifoLatestReady, true, true).as_raw(),
             1_000_361_000,
             "VK_PRESENT_MODE_FIFO_LATEST_READY_EXT"
         );
         assert_ne!(
-            resolve_present_mode(PresentMode::FifoLatestReady, true),
+            resolve_present_mode(PresentMode::FifoLatestReady, true, true),
             vk::PresentModeKHR::from_raw(1_000_111_000),
             "1000111000 is VK_PRESENT_MODE_SHARED_DEMAND_REFRESH_KHR"
         );
 
-        // 缺少该扩展时请求此模式非法，故回退到 FIFO。
+        // 不支持 latest-ready 时优先回退到 Mailbox，表面也不支持 Mailbox 时再回退 FIFO。
         assert_eq!(
-            resolve_present_mode(PresentMode::FifoLatestReady, false),
+            resolve_present_mode(PresentMode::FifoLatestReady, false, true),
+            vk::PresentModeKHR::MAILBOX
+        );
+        assert_eq!(
+            resolve_present_mode(PresentMode::FifoLatestReady, false, false),
             vk::PresentModeKHR::FIFO
         );
         assert_eq!(
-            resolve_present_mode(PresentMode::Fifo, true),
+            resolve_present_mode(PresentMode::Mailbox, false, true),
+            vk::PresentModeKHR::MAILBOX
+        );
+        assert_eq!(
+            resolve_present_mode(PresentMode::Mailbox, false, false),
             vk::PresentModeKHR::FIFO
         );
         assert_eq!(
-            resolve_present_mode(PresentMode::Immediate, true),
+            resolve_present_mode(PresentMode::Fifo, true, true),
+            vk::PresentModeKHR::FIFO
+        );
+        assert_eq!(
+            resolve_present_mode(PresentMode::Immediate, true, true),
             vk::PresentModeKHR::IMMEDIATE
         );
+    }
+
+    #[test]
+    fn present_wait_skips_non_vsync_modes_and_pipelines_previous_frame() {
+        // Mailbox 与 Immediate 不阻塞在 present_wait 上。
+        assert!(!should_wait_for_present(
+            true,
+            true,
+            vk::PresentModeKHR::MAILBOX
+        ));
+        assert!(!should_wait_for_present(
+            true,
+            true,
+            vk::PresentModeKHR::IMMEDIATE
+        ));
+        assert!(should_wait_for_present(
+            true,
+            true,
+            vk::PresentModeKHR::FIFO
+        ));
+        assert!(should_wait_for_present(
+            true,
+            true,
+            PRESENT_MODE_FIFO_LATEST_READY
+        ));
+
+        // 首帧尚未有前序呈现 ID（0）时不等待；后续帧等待前一帧上屏。
+        assert_eq!(present_wait_target_id(true, false, false, 0), None);
+        assert_eq!(present_wait_target_id(true, false, false, 1), Some(1));
+        assert_eq!(present_wait_target_id(true, true, false, 2), None);
+        assert_eq!(present_wait_target_id(true, false, true, 2), None);
     }
 
     /// 驱动的 `currentExtent` 是表面权威尺寸：相差 1 像素即可导致下一帧报告交换链过期。
@@ -1522,7 +1626,7 @@ mod tests {
     fn swapchain_recreate_retires_the_old_handle_cleanly() {
         // 呈现模式与尺寸是决定驱动是否接受新交换链的两个核心决策。
         assert_eq!(
-            resolve_present_mode(PresentMode::FifoLatestReady, false),
+            resolve_present_mode(PresentMode::FifoLatestReady, false, false),
             vk::PresentModeKHR::FIFO
         );
         let extent = resolve_extent((1280, 720), (0, 0), (u32::MAX, u32::MAX), 640, 360);

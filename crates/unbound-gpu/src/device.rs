@@ -115,6 +115,10 @@ pub struct GpuFeatures {
     ///
     /// 低延迟呈现路径 `VK_KHR_present_wait` 依赖此特性。
     pub present_id: bool,
+    /// `presentModeFifoLatestReady`：允许交换链使用 `VK_PRESENT_MODE_FIFO_LATEST_READY_EXT`。
+    ///
+    /// 仅当 `VK_KHR/EXT_present_mode_fifo_latest_ready` 扩展与其特性同时启用时为 true。
+    pub present_mode_fifo_latest_ready: bool,
     /// `textureCompressionBC`：可选硬件特性，启用原生 BC7 等块压缩纹理采样。
     pub texture_compression_bc: bool,
     /// 当持久化池位于 ReBAR 宿主可见显存时为 true。
@@ -999,6 +1003,8 @@ pub fn is_optional_device_extension(name: &str) -> bool {
     matches!(
         name,
         "VK_EXT_swapchain_maintenance1"
+            | "VK_KHR_present_mode_fifo_latest_ready"
+            | "VK_EXT_present_mode_fifo_latest_ready"
             | "VK_KHR_present_wait"
             | "VK_KHR_present_id"
             | "VK_KHR_external_memory_win32"
@@ -1101,6 +1107,38 @@ pub fn resolve_device_extensions(
                 push_unique(&mut enabled, "VK_KHR_present_id");
             } else {
                 skipped.push("VK_KHR_present_id (driver does not expose extension)".to_string());
+            }
+            continue;
+        }
+
+        if name == "VK_KHR_present_mode_fifo_latest_ready" {
+            if has_dev_ext("VK_KHR_present_mode_fifo_latest_ready") {
+                push_unique(&mut enabled, "VK_KHR_present_mode_fifo_latest_ready");
+            } else {
+                skipped.push(
+                    "VK_KHR_present_mode_fifo_latest_ready (driver does not expose extension)"
+                        .to_string(),
+                );
+            }
+            continue;
+        }
+
+        if name == "VK_EXT_present_mode_fifo_latest_ready" {
+            if enabled
+                .iter()
+                .any(|e| e == "VK_KHR_present_mode_fifo_latest_ready")
+            {
+                skipped.push(
+                    "VK_EXT_present_mode_fifo_latest_ready (superseded by KHR promotion)"
+                        .to_string(),
+                );
+            } else if has_dev_ext("VK_EXT_present_mode_fifo_latest_ready") {
+                push_unique(&mut enabled, "VK_EXT_present_mode_fifo_latest_ready");
+            } else {
+                skipped.push(
+                    "VK_EXT_present_mode_fifo_latest_ready (driver does not expose extension)"
+                        .to_string(),
+                );
             }
             continue;
         }
@@ -1530,9 +1568,28 @@ impl Gpu {
         // 呈现相关特性位于独立结构体中，仅在对应扩展已通过跨层校验后再链入查询。
         let mut present_wait_query = vk::PhysicalDevicePresentWaitFeaturesKHR::default();
         let mut present_id_query = vk::PhysicalDevicePresentIdFeaturesKHR::default();
+        /// `VK_EXT/KHR_present_mode_fifo_latest_ready` 特性查询/启用结构体。
+        ///
+        /// `ash` 0.38 早于该扩展，按 Vulkan 注册表规范（`sType = 1000361000`）手工对齐声明。
+        #[repr(C)]
+        struct PhysicalDevicePresentModeFifoLatestReadyFeatures {
+            s_type: vk::StructureType,
+            p_next: *mut core::ffi::c_void,
+            present_mode_fifo_latest_ready: vk::Bool32,
+        }
+        const FIFO_LATEST_READY_FEATURES_STYPE: vk::StructureType =
+            vk::StructureType::from_raw(1_000_361_000);
+
         let mut maintenance1_query = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default();
         let mut demote_query =
             vk::PhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT::default();
+        let mut latest_ready_query = PhysicalDevicePresentModeFifoLatestReadyFeatures {
+            s_type: FIFO_LATEST_READY_FEATURES_STYPE,
+            p_next: core::ptr::null_mut(),
+            present_mode_fifo_latest_ready: vk::FALSE,
+        };
+        let has_latest_ready_ext = has_enabled_dev_ext("VK_KHR_present_mode_fifo_latest_ready")
+            || has_enabled_dev_ext("VK_EXT_present_mode_fifo_latest_ready");
         let core;
         {
             let mut query = vk::PhysicalDeviceFeatures2::default().push_next(&mut f12);
@@ -1554,6 +1611,10 @@ impl Gpu {
             }
             if has_enabled_dev_ext("VK_EXT_swapchain_maintenance1") {
                 query = query.push_next(&mut maintenance1_query);
+            }
+            if has_latest_ready_ext {
+                latest_ready_query.p_next = query.p_next;
+                query.p_next = (&raw mut latest_ready_query).cast::<core::ffi::c_void>();
             }
             instance.get_physical_device_features2(physical, &mut query);
             core = query.features;
@@ -1579,6 +1640,8 @@ impl Gpu {
         // 闭包 `has_enabled_dev_ext` 持有不可变借用，需在其最后一次调用结束后才能可变借用。
         let swapchain_maintenance1_supported = has_enabled_dev_ext("VK_EXT_swapchain_maintenance1")
             && maintenance1_query.swapchain_maintenance1 == vk::TRUE;
+        let fifo_latest_ready_supported = has_latest_ready_ext
+            && latest_ready_query.present_mode_fifo_latest_ready == vk::TRUE;
         let external_memory_win32_supported = has_enabled_dev_ext("VK_KHR_external_memory_win32");
         if !present_wait_supported {
             device_exts.retain(|e| e != "VK_KHR_present_wait" && e != "VK_KHR_present_id");
@@ -1586,6 +1649,13 @@ impl Gpu {
 
         if !swapchain_maintenance1_supported {
             device_exts.retain(|e| e != "VK_EXT_swapchain_maintenance1");
+        }
+
+        if !fifo_latest_ready_supported {
+            device_exts.retain(|e| {
+                e != "VK_KHR_present_mode_fifo_latest_ready"
+                    && e != "VK_EXT_present_mode_fifo_latest_ready"
+            });
         }
         diag.enabled_device_extensions = device_exts.clone();
 
@@ -1621,6 +1691,7 @@ impl Gpu {
             swapchain_maintenance1: swapchain_maintenance1_supported,
             present_wait: present_wait_supported,
             present_id: present_wait_supported,
+            present_mode_fifo_latest_ready: fifo_latest_ready_supported,
             texture_compression_bc: core.texture_compression_bc == vk::TRUE,
             rebar: false,
             external_memory_win32: external_memory_win32_supported,
@@ -1760,6 +1831,19 @@ impl Gpu {
         }
         if features.swapchain_maintenance1 {
             device_create = device_create.push_next(&mut maintenance1_features);
+        }
+        let mut latest_ready_features = PhysicalDevicePresentModeFifoLatestReadyFeatures {
+            s_type: FIFO_LATEST_READY_FEATURES_STYPE,
+            p_next: core::ptr::null_mut(),
+            present_mode_fifo_latest_ready: if features.present_mode_fifo_latest_ready {
+                vk::TRUE
+            } else {
+                vk::FALSE
+            },
+        };
+        if features.present_mode_fifo_latest_ready {
+            latest_ready_features.p_next = device_create.p_next.cast_mut();
+            device_create.p_next = (&raw const latest_ready_features).cast::<core::ffi::c_void>();
         }
 
         let device = match instance.create_device(physical, &device_create, None) {
