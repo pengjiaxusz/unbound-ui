@@ -39,6 +39,10 @@ const KIND_STATIC: u64 = 0x0000_0000_0000_0000;
 const KIND_TREE_ROW: u64 = 0x0000_0000_1000_0000;
 const KIND_TREE_TOGGLE: u64 = 0x0000_0000_2000_0000;
 const KIND_VIOLATION_ROW: u64 = 0x0000_0000_3000_0000;
+const KIND_BREADCRUMB_NODE: u64 = 0x0000_0000_4000_0000;
+
+/// 统一上下文菜单自动注入的「Inspect Element」保留项语义标识符。
+pub const DEVTOOLS_INSPECT_CONTEXT_MENU_ID: &str = "devtools.inspect_element";
 
 const STATIC_PANEL: u64 = 0x0001;
 const STATIC_PICK_BUTTON: u64 = 0x0002;
@@ -56,6 +60,7 @@ const STATIC_TAB_PERF: u64 = 0x000D;
 const STATIC_COPY_SOURCE: u64 = 0x000E;
 const STATIC_TREE_SCROLL: u64 = 0x000F;
 const STATIC_DETAIL_SCROLL: u64 = 0x0010;
+const STATIC_COPY_SUMMARY: u64 = 0x0011;
 
 /// 右侧停靠默认抽屉宽度（逻辑像素）。
 pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
@@ -73,6 +78,51 @@ pub const DEVTOOLS_DEFAULT_SPLIT_RATIO: f32 = 0.52;
 pub const DEVTOOLS_MIN_SPLIT_RATIO: f32 = 0.2;
 /// 分割比例上限。
 pub const DEVTOOLS_MAX_SPLIT_RATIO: f32 = 0.8;
+
+/// UI DevTools 内置启用策略（由宿主或应用设置按需配置）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DevToolsPolicy {
+    /// 完整启用（框架默认）：热键、所有上下文菜单自动追加 Inspect Element 与空白区右键兜底均开启。
+    #[default]
+    Enabled,
+    /// 仅热键与 `Shift+右键` 启用：随时可按 `F12` / `Ctrl+Shift+I` / `Ctrl+Shift+C` 或 `Shift+右键` 直达，
+    /// 但不向普通业务上下文菜单注入条目，避免打扰日常使用。
+    HotkeyOnly,
+    /// 完全禁用：热键、上下文菜单注入与 `Shift+右键` 均不生效。
+    Disabled,
+}
+
+impl DevToolsPolicy {
+    /// 是否允许通过全局热键（`F12` / `Ctrl+Shift+I` / `Ctrl+Shift+C`）开启或切换 DevTools。
+    #[must_use]
+    pub const fn allows_hotkeys(self) -> bool {
+        matches!(self, Self::Enabled | Self::HotkeyOnly)
+    }
+
+    /// 是否允许通过 `Shift+右键` 强制直达目标元素检查。
+    #[must_use]
+    pub const fn allows_shift_right_click(self) -> bool {
+        matches!(self, Self::Enabled | Self::HotkeyOnly)
+    }
+
+    /// 是否向常规上下文菜单自动追加分隔线与「Inspect Element」项。
+    #[must_use]
+    pub const fn injects_context_menu_item(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+
+    /// 是否允许在无业务菜单的空白区域普通右键弹出兜底检查菜单。
+    #[must_use]
+    pub const fn allows_blank_right_click(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+
+    /// 当前策略是否为完全禁用。
+    #[must_use]
+    pub const fn is_disabled(self) -> bool {
+        matches!(self, Self::Disabled)
+    }
+}
 
 /// DevTools 抽屉停靠方向。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -173,12 +223,16 @@ pub enum DevToolsHitTarget {
     Tab(DevToolsTab),
     /// 源码位置一键复制按钮。
     CopySourceButton,
+    /// 紧凑诊断摘要一键复制按钮。
+    CopySummaryButton,
     /// Elements 树单行（携带 `snapshot.nodes` 下标索引）。
     TreeRow(usize),
     /// Elements 树行展开/折叠箭头（携带 `snapshot.nodes` 下标索引）。
     TreeToggle(usize),
     /// 违规列表单行（携带违规列表索引）。
     ViolationRow(usize),
+    /// 底栏祖先面包屑节点按钮（携带 `snapshot.nodes` 下标索引）。
+    BreadcrumbNode(usize),
 }
 
 /// 判断给定 `u64` 节点键是否属于 DevTools 高位保留命名空间。
@@ -259,6 +313,12 @@ pub const fn devtools_copy_source_key() -> u64 {
     DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_COPY_SOURCE
 }
 
+/// 构造诊断摘要复制按钮热区键。
+#[must_use]
+pub const fn devtools_copy_summary_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_COPY_SUMMARY
+}
+
 /// 构造 Elements 树区滚动容器静态子键。
 #[must_use]
 pub const fn devtools_tree_scroll_key() -> u64 {
@@ -289,6 +349,12 @@ pub const fn devtools_violation_row_key(index: usize) -> u64 {
     DEVTOOLS_KEY_BASE | KIND_VIOLATION_ROW | ((index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
 }
 
+/// 构造底栏祖先面包屑节点热区键（嵌入 `snapshot.nodes` 下标索引的低 28 位载荷）。
+#[must_use]
+pub const fn devtools_breadcrumb_node_key(node_index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_BREADCRUMB_NODE | ((node_index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
 /// 将 [`DevToolsHitTarget`] 编码为确定性 `u64` 热区键。
 #[must_use]
 pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
@@ -304,9 +370,11 @@ pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
         DevToolsHitTarget::SplitterHandle => devtools_splitter_handle_key(),
         DevToolsHitTarget::Tab(tab) => devtools_tab_key(tab),
         DevToolsHitTarget::CopySourceButton => devtools_copy_source_key(),
+        DevToolsHitTarget::CopySummaryButton => devtools_copy_summary_key(),
         DevToolsHitTarget::TreeRow(node_index) => devtools_tree_row_key(node_index),
         DevToolsHitTarget::TreeToggle(node_index) => devtools_tree_toggle_key(node_index),
         DevToolsHitTarget::ViolationRow(index) => devtools_violation_row_key(index),
+        DevToolsHitTarget::BreadcrumbNode(node_index) => devtools_breadcrumb_node_key(node_index),
     }
 }
 
@@ -338,11 +406,13 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             }
             STATIC_TAB_PERF => Some(DevToolsHitTarget::Tab(DevToolsTab::Perf)),
             STATIC_COPY_SOURCE => Some(DevToolsHitTarget::CopySourceButton),
+            STATIC_COPY_SUMMARY => Some(DevToolsHitTarget::CopySummaryButton),
             _ => None,
         },
         KIND_TREE_ROW => Some(DevToolsHitTarget::TreeRow(payload as usize)),
         KIND_TREE_TOGGLE => Some(DevToolsHitTarget::TreeToggle(payload as usize)),
         KIND_VIOLATION_ROW => Some(DevToolsHitTarget::ViolationRow(payload as usize)),
+        KIND_BREADCRUMB_NODE => Some(DevToolsHitTarget::BreadcrumbNode(payload as usize)),
         _ => None,
     }
 }
@@ -593,6 +663,8 @@ pub enum DevToolsAction {
     SetSearchQuery(String),
     /// 请求复制当前选中节点的源码位置。
     CopySourceLoc,
+    /// 请求复制当前选中节点的紧凑诊断摘要。
+    CopySummary,
     /// 从违规条目跳转并选中目标节点。
     JumpToViolation(u64),
     /// 按逻辑像素增量调整抽屉宽度（Right）或高度（Bottom）。
@@ -642,6 +714,8 @@ pub struct DevToolsState {
     pub top_inset: f32,
     /// 最近一次已复制到剪贴板的源码位置（用于界面反馈）。
     pub last_copied_source: Option<String>,
+    /// 最近一次已复制到剪贴板的诊断摘要（用于界面反馈）。
+    pub last_copied_summary: Option<String>,
     /// 已执行过首次默认展开的根节点集合，避免用户手动折叠根节点后被重复自动展开。
     initialized_roots: FxHashSet<u64>,
     /// 记录是否执行过任意手动展开/折叠操作。
@@ -682,6 +756,7 @@ impl DevToolsState {
             resizing: false,
             top_inset: 0.0,
             last_copied_source: None,
+            last_copied_summary: None,
             initialized_roots: FxHashSet::default(),
             has_toggled_any: false,
         }
@@ -885,7 +960,7 @@ impl DevToolsState {
                 self.search_query = query;
                 self.tree_scroll.set_offset_unclamped(Vec2::ZERO);
             }
-            DevToolsAction::CopySourceLoc => {}
+            DevToolsAction::CopySourceLoc | DevToolsAction::CopySummary => {}
             DevToolsAction::JumpToViolation(node_key) => {
                 self.selected_key = Some(node_key);
                 self.pick_mode = false;
@@ -968,6 +1043,89 @@ fn node_matches_query(node: &DevToolsNodeItem, needle_lower: &str) -> bool {
     }
     let key_tag = format!("#{}", node.key);
     key_tag.contains(needle_lower)
+}
+
+/// 沿 `parent_key` 向上收集从根节点到 `selected_key` 的祖先链（返回 `nodes` 下标顺序：根 -> 选中节点）。
+///
+/// 内置步数上限防环保护；若未选中或目标节点不在快照中，返回空列表。
+#[must_use]
+pub fn ancestor_chain_indices(nodes: &[DevToolsNodeItem], selected_key: Option<u64>) -> Vec<usize> {
+    let Some(target_key) = selected_key else {
+        return Vec::new();
+    };
+    let mut key_to_idx: FxHashMap<u64, usize> = FxHashMap::default();
+    key_to_idx.reserve(nodes.len());
+    for (idx, node) in nodes.iter().enumerate() {
+        key_to_idx.entry(node.key).or_insert(idx);
+    }
+    let Some(mut cur_idx) = key_to_idx.get(&target_key).copied() else {
+        return Vec::new();
+    };
+    let mut chain = Vec::new();
+    let mut guard = 0usize;
+    while guard <= nodes.len() {
+        guard += 1;
+        chain.push(cur_idx);
+        let Some(parent_key) = nodes[cur_idx].parent_key else {
+            break;
+        };
+        let Some(parent_idx) = key_to_idx.get(&parent_key).copied() else {
+            break;
+        };
+        if parent_idx == cur_idx {
+            break;
+        }
+        cur_idx = parent_idx;
+    }
+    chain.reverse();
+    chain
+}
+
+/// 将当前选中节点的详情格式化为紧凑、便于直接贴入工单或排障对话的英文诊断摘要。
+#[must_use]
+pub fn format_diagnostic_summary(detail: &DevToolsSelectedDetail) -> String {
+    let bm = detail.box_model;
+    let r = bm.border_rect;
+    let mut parts = Vec::with_capacity(6);
+    if detail.label.is_empty() {
+        parts.push(format!("{}#{:#x}", detail.tag, detail.key));
+    } else {
+        parts.push(format!(
+            "{}#{:#x} ("{}")",
+            detail.tag, detail.key, detail.label
+        ));
+    }
+    parts.push(format!(
+        "rect=({:.1}, {:.1}, {:.1}x{:.1})",
+        r.origin.x, r.origin.y, r.size.x, r.size.y
+    ));
+    parts.push(format!(
+        "margin=[{:.0},{:.0},{:.0},{:.0}] border=[{:.0},{:.0},{:.0},{:.0}] padding=[{:.0},{:.0},{:.0},{:.0}]",
+        bm.margin[0],
+        bm.margin[1],
+        bm.margin[2],
+        bm.margin[3],
+        bm.border[0],
+        bm.border[1],
+        bm.border[2],
+        bm.border[3],
+        bm.padding[0],
+        bm.padding[1],
+        bm.padding[2],
+        bm.padding[3],
+    ));
+    if let Some(a11y) = &detail.a11y {
+        if !a11y.semantic_path.is_empty() {
+            parts.push(format!("a11y={}", a11y.semantic_path));
+        } else if !a11y.role.is_empty() {
+            parts.push(format!("a11y_role={}", a11y.role));
+        }
+    }
+    if !detail.source_loc.is_empty() {
+        parts.push(format!("src={}", detail.source_loc));
+    }
+    parts.push(format!("primitives={}", detail.primitive_count));
+    parts.join(" | ")
 }
 
 #[cfg(test)]

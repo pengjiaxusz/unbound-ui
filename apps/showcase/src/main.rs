@@ -165,6 +165,8 @@ impl Showcase {
                 //
                 app.set_external_diff(true);
                 let mut rt = AppRuntime::new(app, Vec2::new(1440.0, 900.0));
+                // 物理隔离运行时字形缓存到高位图集层（8..），彻底避免与展厅自持的 `labels.cache`（0..8）槽位互相覆盖。
+                rt.set_glyph_base_layer(8);
                 rt.set_clipboard(Box::new(unbound_platform::SystemClipboard::new()));
                 rt.application_mut().arm_tray_rescue_force_exit(true);
                 let backend_name = rt.tray_host().backend_name().to_owned();

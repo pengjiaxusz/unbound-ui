@@ -313,6 +313,8 @@ pub struct GalleryApp {
     dragging_range: Option<u64>,
     effective_scale: f32,
     pending_window: Option<WindowCommand>,
+    /// 待交由运行时执行的 UI DevTools 开关切换请求。
+    pending_devtools_toggle: bool,
     /// 为标题栏图标镜像原生窗口的最大化状态。
     pub window_maximized: bool,
     /// 当页面高于视口时显示的页面滚动条。
@@ -498,6 +500,7 @@ impl GalleryApp {
             dragging_range: None,
             effective_scale: 1.0,
             pending_window: None,
+            pending_devtools_toggle: false,
             window_maximized: false,
             scrollbar: None,
             scroll_drag: None,
@@ -1056,6 +1059,11 @@ impl GalleryApp {
     /// 取出上次按压请求的窗口动作（如有）。
     pub fn take_window_command(&mut self) -> Option<WindowCommand> {
         self.pending_window.take()
+    }
+
+    /// 取出并清空待处理的 UI DevTools 开关切换请求。
+    pub fn take_devtools_toggle_request(&mut self) -> bool {
+        core::mem::take(&mut self.pending_devtools_toggle)
     }
 
     /// 由宿主运行时接管帧 diff。
@@ -3567,6 +3575,10 @@ impl GalleryApp {
                 self.state.show_hud = !self.state.show_hud;
                 self.state.bump();
             }
+            Target::DevTools => {
+                self.pending_devtools_toggle = true;
+                self.state.bump();
+            }
             Target::HudOverlay => {}
             Target::Search => {
                 self.focus_editor_at(
@@ -5208,6 +5220,14 @@ fn draw_top_bar(
         state.t("a11y.hud"),
         state.show_hud,
     );
+    widgets::icon_button(
+        canvas,
+        target::id(Target::DevTools),
+        layout.devtools,
+        Icon::Layers,
+        "UI DevTools",
+        state.show_devtools,
+    );
 
     // 客户端窗口按钮（ADR-0029 独立 WindowCaptionButtons 发射器）。
     draw_window_controls(canvas, state, layout, window_maximized, atlas_clock);
@@ -5480,6 +5500,16 @@ fn tooltip_target_of(
                     "tooltip.pixel_snap.off"
                 })
                 .to_owned(),
+            shortcut: &[],
+            placement: Placement::Bottom,
+        },
+        Target::DevTools => ShellTooltipTarget {
+            anchor: layout.devtools,
+            text: if state.show_devtools {
+                "Close UI DevTools (F12)".to_owned()
+            } else {
+                "Open UI DevTools (F12)".to_owned()
+            },
             shortcut: &[],
             placement: Placement::Bottom,
         },

@@ -847,7 +847,7 @@ impl GlyphCache {
             let data = pad_rgba(&data, width, height, pad);
             self.updates.push(AtlasUpdate {
                 target: AtlasTarget::Color,
-                layer: slot.layer,
+                layer: slot.layer.saturating_add(self.atlas.base_layer()),
                 x: slot.x,
                 y: slot.y,
                 width: slot.w,
@@ -870,7 +870,7 @@ impl GlyphCache {
             let data = pad_field(&field.data, width, height, pad);
             self.updates.push(AtlasUpdate {
                 target: AtlasTarget::Color,
-                layer: slot.layer,
+                layer: slot.layer.saturating_add(self.atlas.base_layer()),
                 x: slot.x,
                 y: slot.y,
                 width: slot.w,
@@ -892,7 +892,7 @@ impl GlyphCache {
             let data = pad_r8(&data, width, height, pad);
             self.updates.push(AtlasUpdate {
                 target: AtlasTarget::Coverage,
-                layer: slot.layer,
+                layer: slot.layer.saturating_add(self.atlas.base_layer()),
                 x: slot.x,
                 y: slot.y,
                 width: slot.w,
@@ -1363,7 +1363,7 @@ impl GlyphCache {
                                     resolved.size.y,
                                 ),
                                 uv: resolved.slot.uv,
-                                layer: resolved.slot.layer,
+                                layer: resolved.slot.layer.saturating_add(self.atlas.base_layer()),
                                 color: resolved.color,
                                 msdf: resolved.msdf,
                                 // 彩色簇锁相位 0：原点已取整，不再有亚像素位移。
@@ -1400,7 +1400,7 @@ impl GlyphCache {
                             resolved.size.y,
                         ),
                         uv: resolved.slot.uv,
-                        layer: resolved.slot.layer,
+                        layer: resolved.slot.layer.saturating_add(self.atlas.base_layer()),
                         color: resolved.color,
                         msdf: resolved.msdf,
                         phase,
@@ -1459,7 +1459,7 @@ impl GlyphCache {
                                         resolved.size.y,
                                     ),
                                     uv: resolved.slot.uv,
-                                    layer: resolved.slot.layer,
+                                    layer: resolved.slot.layer.saturating_add(self.atlas.base_layer()),
                                     color: resolved.color,
                                     msdf: resolved.msdf,
                                     phase: 0,
@@ -1498,7 +1498,7 @@ impl GlyphCache {
                                 resolved.size.y,
                             ),
                             uv: resolved.slot.uv,
-                            layer: resolved.slot.layer,
+                            layer: resolved.slot.layer.saturating_add(self.atlas.base_layer()),
                             color: resolved.color,
                             msdf: resolved.msdf,
                             phase,
@@ -1512,7 +1512,21 @@ impl GlyphCache {
     }
 
     /// 丢弃所有已缓存字形（图集扩容或字体重载时调用）。
-    pub fn clear(&mut self) {
+    /// 返回当前字形缓存写入 GPU `AtlasSet` 时的起始层偏移。
+    #[must_use]
+    pub const fn base_layer(&self) -> u32 {
+        self.atlas.base_layer()
+    }
+
+    /// 设置写入 GPU `AtlasSet` 时的起始层偏移并清空现有缓存，避免多缓存共享 `AtlasSet` 时层槽冲突。
+    pub fn set_base_layer(&mut self, base_layer: u32) {
+        if self.atlas.base_layer() != base_layer {
+            self.atlas.set_base_layer(base_layer);
+            self.clear();
+        }
+    }
+
+        pub fn clear(&mut self) {
         self.resolved.clear();
         self.atlas.clear();
         self.updates.clear();

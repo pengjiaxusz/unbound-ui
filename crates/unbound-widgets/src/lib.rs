@@ -115,8 +115,9 @@ pub use column_header_bar::{
     COLUMN_FILTER_BUTTON_WIDTH, COLUMN_HEADER_BAR_HEIGHT, COLUMN_RESIZE_HANDLE_WIDTH,
 };
 pub use devtools::{
-    compute_detail_content_height, compute_panel_layout, compute_tree_content_height,
-    decode_devtools_key, devtools_close_button_key, devtools_copy_source_key,
+    ancestor_chain_indices, compute_detail_content_height, compute_panel_layout,
+    compute_tree_content_height, decode_devtools_key, devtools_breadcrumb_node_key,
+    devtools_close_button_key, devtools_copy_source_key, devtools_copy_summary_key,
     devtools_detail_scroll_key, devtools_dock_toggle_key, devtools_panel_key,
     devtools_pick_button_key, devtools_resize_handle_key, devtools_search_box_key,
     devtools_splitter_handle_key, devtools_tab_key, devtools_toggle_box_model_key,
@@ -126,7 +127,8 @@ pub use devtools::{
     emit_devtools_panel_with_shaper, encode_devtools_key, is_devtools_key, A11yNodeInfo,
     BoxModelMetrics, DevToolsAction, DevToolsDockSide, DevToolsHitTarget, DevToolsNodeItem,
     DevToolsPanelLayout, DevToolsPanelOutput, DevToolsSelectedDetail, DevToolsSnapshot,
-    DevToolsState, DevToolsTab, EventTraceEntry, PerfSummary, StyleProperty, StylePropertyGroup,
+    format_diagnostic_summary, DevToolsPolicy, DevToolsState, DevToolsTab, EventTraceEntry,
+    PerfSummary, StyleProperty, StylePropertyGroup, DEVTOOLS_INSPECT_CONTEXT_MENU_ID,
     ViolationEntry, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH,
     DEVTOOLS_DEFAULT_SPLIT_RATIO, DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX,
     DEVTOOLS_KEY_BASE, DEVTOOLS_KEY_KIND_MASK, DEVTOOLS_KEY_MASK, DEVTOOLS_KEY_PAYLOAD_MASK,

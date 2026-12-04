@@ -646,6 +646,8 @@ pub struct GlyphAtlas {
     pub rgba: Option<Box<Atlas>>,
     /// 渲染器每帧递增的代际计数器。
     pub frame: u64,
+    /// 输出到 GPU `AtlasSet` 时的起始层偏移（默认 `0`，供多缓存共享同一 `AtlasSet` 时物理隔离层段）。
+    base_layer: u32,
 }
 
 /// R8 图集存储的水平亚像素相位数。
@@ -667,6 +669,7 @@ impl GlyphAtlas {
             r8: Atlas::new(config, 1),
             rgba: None,
             frame: 0,
+            base_layer: 0,
         }
     }
 
@@ -674,6 +677,17 @@ impl GlyphAtlas {
     #[must_use]
     pub fn config(&self) -> AtlasConfig {
         self.config
+    }
+
+    /// 返回输出到 GPU `AtlasSet` 时的层索引基址偏移。
+    #[must_use]
+    pub const fn base_layer(&self) -> u32 {
+        self.base_layer
+    }
+
+    /// 设置输出到 GPU `AtlasSet` 时的层索引基址偏移。
+    pub fn set_base_layer(&mut self, base_layer: u32) {
+        self.base_layer = base_layer;
     }
 
     /// 获取 RGBA 图集只读引用（若已分配）。

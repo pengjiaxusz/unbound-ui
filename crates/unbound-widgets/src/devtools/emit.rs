@@ -24,7 +24,8 @@ use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 use crate::WidgetOutput;
 
 use super::{
-    devtools_close_button_key, devtools_copy_source_key, devtools_detail_scroll_key,
+    ancestor_chain_indices, devtools_breadcrumb_node_key, devtools_close_button_key,
+    devtools_copy_source_key, devtools_copy_summary_key, devtools_detail_scroll_key,
     devtools_dock_toggle_key, devtools_panel_key, devtools_pick_button_key,
     devtools_resize_handle_key, devtools_search_box_key, devtools_splitter_handle_key,
     devtools_tab_key, devtools_toggle_box_model_key, devtools_toggle_violations_key,
@@ -53,6 +54,7 @@ const SEARCH_BAR_HEIGHT: f32 = 28.0;
 const SPLITTER_THICKNESS: f32 = 6.0;
 /// 详情区标签栏高度（逻辑像素）。
 const TAB_BAR_HEIGHT: f32 = 28.0;
+const BREADCRUMB_BAR_HEIGHT: f32 = 24.0;
 /// Elements 树单行高度（逻辑像素）。
 const TREE_ROW_HEIGHT: f32 = 24.0;
 /// Elements 树区上下内边距（逻辑像素）。
@@ -107,6 +109,8 @@ pub struct DevToolsPanelLayout {
     pub tab_bar_rect: Rect,
     /// 详情区可滚动内容视口矩形。
     pub detail_rect: Rect,
+    /// 底栏祖先面包屑路径条矩形。
+    pub breadcrumb_rect: Rect,
 }
 
 /// DevTools 面板发射结果（附带显式裁剪矩形、图元切片范围与滚动内容高度）。
@@ -174,7 +178,11 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
             let search_rect = Rect::new(inner_x, cursor_y, inner_w, search_h);
             cursor_y += search_h;
 
-            let body_h = (bottom_y - cursor_y).max(0.0);
+            let avail_after_search = (bottom_y - cursor_y).max(0.0);
+            let breadcrumb_h = BREADCRUMB_BAR_HEIGHT.min(avail_after_search);
+            let breadcrumb_rect =
+                Rect::new(inner_x, bottom_y - breadcrumb_h, inner_w, breadcrumb_h);
+            let body_h = (avail_after_search - breadcrumb_h).max(0.0);
             let splitter_h = SPLITTER_THICKNESS.min(body_h);
             let split_avail_h = (body_h - splitter_h).max(0.0);
             let tree_h = (split_avail_h * split_ratio)
@@ -204,6 +212,7 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
                 splitter_rect,
                 tab_bar_rect,
                 detail_rect,
+                breadcrumb_rect,
             }
         }
         DevToolsDockSide::Bottom => {
@@ -222,7 +231,15 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
                 Rect::new(panel_rect.origin.x, cursor_y, panel_rect.size.x, toolbar_h);
             cursor_y += toolbar_h;
 
-            let body_h = (bottom_y - cursor_y).max(0.0);
+            let avail_after_toolbar = (bottom_y - cursor_y).max(0.0);
+            let breadcrumb_h = BREADCRUMB_BAR_HEIGHT.min(avail_after_toolbar);
+            let breadcrumb_rect = Rect::new(
+                panel_rect.origin.x,
+                bottom_y - breadcrumb_h,
+                panel_rect.size.x,
+                breadcrumb_h,
+            );
+            let body_h = (avail_after_toolbar - breadcrumb_h).max(0.0);
             let splitter_w = SPLITTER_THICKNESS.min(panel_rect.size.x);
             let split_avail_w = (panel_rect.size.x - splitter_w).max(0.0);
             let left_w = (split_avail_w * split_ratio)
@@ -261,6 +278,7 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
                 splitter_rect,
                 tab_bar_rect,
                 detail_rect,
+                breadcrumb_rect,
             }
         }
     }
@@ -497,6 +515,17 @@ where
     );
     let detail_end = out.primitives.len();
 
+    // 11. 底栏祖先面包屑路径条（支持点击任意祖先节点快速切换选中）。
+    emit_breadcrumb_bar(
+        &layout.breadcrumb_rect,
+        snapshot,
+        state,
+        z_chrome,
+        z_chrome_text,
+        &mut out,
+        &mut push_text,
+    );
+
     DevToolsPanelOutput {
         output: out,
         layout,
@@ -584,7 +613,9 @@ where
 
 /// 画布四层盒模型高亮目标元数据。
 struct HighlightTarget<'a> {
+    key: u64,
     tag: &'a str,
+    label: &'a str,
     source_loc: &'a str,
     box_model: BoxModelMetrics,
 }
@@ -600,7 +631,9 @@ fn resolve_highlight_target<'a>(
         if let Some(selected) = snapshot.selected.as_ref() {
             if selected.key == key {
                 return Some(HighlightTarget {
+                    key: selected.key,
                     tag: selected.tag.as_str(),
+                    label: selected.label.as_str(),
                     source_loc: selected.source_loc.as_str(),
                     box_model: selected.box_model,
                 });
@@ -608,7 +641,9 @@ fn resolve_highlight_target<'a>(
         }
         if let Some(node) = snapshot.nodes.iter().find(|n| n.key == key) {
             return Some(HighlightTarget {
+                key: node.key,
                 tag: node.tag.as_str(),
+                label: node.label.as_str(),
                 source_loc: "",
                 box_model: BoxModelMetrics::from_border_rect(
                     node.world_rect,
@@ -621,7 +656,9 @@ fn resolve_highlight_target<'a>(
     }
 
     snapshot.selected.as_ref().map(|selected| HighlightTarget {
+        key: selected.key,
         tag: selected.tag.as_str(),
+        label: selected.label.as_str(),
         source_loc: selected.source_loc.as_str(),
         box_model: selected.box_model,
     })
@@ -714,10 +751,16 @@ fn emit_box_model_highlight<F>(
         );
     }
 
-    // 浮动尺寸与源码位置标签标牌，自动钳制在视口范围内不溢出。
+    // Chrome 风格浮动节点信息标牌（tag#key / label · WxH · source_loc），自动钳制在视口范围内不溢出。
+    let identity = if !target.label.is_empty() {
+        let short_name: String = target.label.chars().take(20).collect();
+        format!("{} "{}"", target.tag, short_name)
+    } else {
+        format!("{}#{:x}", target.tag, target.key & 0xFFFF)
+    };
     let size_text = format!(
-        "{}  {:.0}x{:.0}",
-        target.tag, bm.border_rect.size.x, bm.border_rect.size.y
+        "{identity}  {:.0}x{:.0}",
+        bm.border_rect.size.x, bm.border_rect.size.y
     );
     let label = if target.source_loc.is_empty() {
         size_text
@@ -1542,9 +1585,16 @@ fn emit_styles_tab<T>(
             0.0,
             z_base,
         ));
-        let copy_w = 50.0_f32.min((w * 0.3).max(36.0));
+        let summary_w = 58.0_f32.min((w * 0.24).max(40.0));
+        let copy_w = 46.0_f32.min((w * 0.2).max(34.0));
+        let summary_rect = Rect::new(
+            (source_row.max().x - summary_w - 3.0).max(source_row.origin.x),
+            source_row.origin.y + 3.0,
+            summary_w,
+            (SOURCE_ROW_HEIGHT - 6.0).max(0.0),
+        );
         let copy_rect = Rect::new(
-            (source_row.max().x - copy_w - 3.0).max(source_row.origin.x),
+            (summary_rect.origin.x - copy_w - 4.0).max(source_row.origin.x),
             source_row.origin.y + 3.0,
             copy_w,
             (SOURCE_ROW_HEIGHT - 6.0).max(0.0),
@@ -1557,7 +1607,7 @@ fn emit_styles_tab<T>(
         let loc_rect = Rect::new(
             source_row.origin.x + 6.0,
             source_row.origin.y,
-            (copy_rect.origin.x - source_row.origin.x - 10.0).max(0.0),
+            (copy_rect.origin.x - source_row.origin.x - 8.0).max(0.0),
             source_row.size.y,
         );
         push_text(
@@ -1608,6 +1658,46 @@ fn emit_styles_tab<T>(
                 DEBUG_LAYER,
                 u32::from(z_text + 1),
                 copy_rect,
+            )
+            .with_cursor(CursorKind::Pointer)
+            .with_clip(clip),
+        );
+
+        let summary_copied = state.last_copied_summary.is_some();
+        out.primitives.push(outlined(
+            summary_rect,
+            3.0,
+            if summary_copied {
+                Token::SUCCESS_SOFT
+            } else {
+                Token::SURFACE_RAISED
+            },
+            Token::OUTLINE,
+            1.0,
+            0.0,
+            z_base + 1,
+        ));
+        push_text(
+            out,
+            if summary_copied { "Copied" } else { "Summary" },
+            summary_rect,
+            10.0,
+            600,
+            AlignX::Center,
+            AlignY::Middle,
+            if summary_copied {
+                Token::SUCCESS
+            } else {
+                Token::TEXT_PRIMARY
+            },
+            z_text,
+        );
+        out.sub_hits.push(
+            HitRegion::new(
+                devtools_copy_summary_key(),
+                DEBUG_LAYER,
+                u32::from(z_text + 1),
+                summary_rect,
             )
             .with_cursor(CursorKind::Pointer)
             .with_clip(clip),
@@ -2279,6 +2369,145 @@ fn emit_perf_tab<T>(
 }
 
 /// 发射单条左键右值文本行。
+/// 发射底栏祖先面包屑路径条（`Root > ... > Selected`），支持点击任意祖先节点切换选中。
+fn emit_breadcrumb_bar<T>(
+    rect: &Rect,
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+    z_chrome: u16,
+    z_text: u16,
+    out: &mut WidgetOutput,
+    push_text: &mut T,
+) where
+    T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
+{
+    if rect.size.x <= 4.0 || rect.size.y <= 4.0 {
+        return;
+    }
+    out.primitives
+        .push(surface(*rect, 0.0, Token::SURFACE_RAISED, z_chrome));
+    out.primitives.push(surface(
+        Rect::new(rect.origin.x, rect.origin.y, rect.size.x, 1.0),
+        0.0,
+        Token::DIVIDER,
+        z_chrome + 1,
+    ));
+
+    let selected_key = state
+        .selected_key
+        .or_else(|| snapshot.selected.as_ref().map(|d| d.key));
+    let chain = ancestor_chain_indices(&snapshot.nodes, selected_key);
+    if chain.is_empty() {
+        push_text(
+            out,
+            "No node selected",
+            Rect::new(
+                rect.origin.x + 8.0,
+                rect.origin.y,
+                (rect.size.x - 16.0).max(0.0),
+                rect.size.y,
+            ),
+            10.5,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+            Token::TEXT_MUTED,
+            z_text,
+        );
+        return;
+    }
+
+    // 超长路径保留尾部节点，确保当前选中项与就近祖先始终可见。
+    let max_items = ((rect.size.x / 68.0).floor() as usize).clamp(2, 8);
+    let start_idx = chain.len().saturating_sub(max_items);
+    let visible_chain = &chain[start_idx..];
+
+    let mut x = rect.origin.x + 6.0;
+    let right_limit = rect.max().x - 6.0;
+    let btn_h = (rect.size.y - 4.0).max(12.0);
+    let btn_y = rect.origin.y + (rect.size.y - btn_h) * 0.5;
+
+    for (pos, &node_idx) in visible_chain.iter().enumerate() {
+        if x >= right_limit {
+            break;
+        }
+        if pos > 0 {
+            let sep_w = 10.0;
+            if x + sep_w >= right_limit {
+                break;
+            }
+            push_text(
+                out,
+                ">",
+                Rect::new(x, rect.origin.y, sep_w, rect.size.y),
+                10.0,
+                400,
+                AlignX::Center,
+                AlignY::Middle,
+                Token::TEXT_MUTED,
+                z_text,
+            );
+            x += sep_w;
+        }
+        let node = &snapshot.nodes[node_idx];
+        let is_selected = Some(node.key) == selected_key;
+        let item_text = if node.label.is_empty() {
+            node.tag.clone()
+        } else {
+            let short_lbl: String = node.label.chars().take(10).collect();
+            format!("{}({})", node.tag, short_lbl)
+        };
+        let est_w = (item_text.len() as f32 * 6.0 + 12.0).clamp(32.0, 120.0);
+        let avail_w = (right_limit - x).max(0.0);
+        if avail_w < 24.0 {
+            break;
+        }
+        let btn_w = est_w.min(avail_w);
+        let btn_rect = Rect::new(x, btn_y, btn_w, btn_h);
+        if is_selected {
+            out.primitives.push(outlined(
+                btn_rect,
+                3.0,
+                Token::ACCENT_SOFT,
+                Token::ACCENT,
+                1.0,
+                0.0,
+                z_chrome + 2,
+            ));
+        }
+        push_text(
+            out,
+            &item_text,
+            Rect::new(
+                btn_rect.origin.x + 4.0,
+                btn_rect.origin.y,
+                (btn_rect.size.x - 8.0).max(0.0),
+                btn_rect.size.y,
+            ),
+            10.5,
+            if is_selected { 600 } else { 400 },
+            AlignX::Left,
+            AlignY::Middle,
+            if is_selected {
+                Token::ACCENT
+            } else {
+                Token::TEXT_SECONDARY
+            },
+            z_text,
+        );
+        out.sub_hits.push(
+            HitRegion::new(
+                devtools_breadcrumb_node_key(node_idx),
+                DEBUG_LAYER,
+                u32::from(z_text + 1),
+                btn_rect,
+            )
+            .with_cursor(CursorKind::Pointer),
+        );
+        x += btn_w + 2.0;
+    }
+}
+
 fn emit_kv_row<T>(
     rect: Rect,
     key: &str,

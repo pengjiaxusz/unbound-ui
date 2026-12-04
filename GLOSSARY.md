@@ -926,3 +926,11 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 
 **点阵拼线反模式（Dot-Stamping Anti-Pattern）**：
 在循环中沿圆周或参数曲线批量发射 `surface()` 小圆点来近似弧线、曲线或辅助线的遗留做法；已由 `scripts/check_no_dot_stamping.py` 静态门禁永久禁止。
+
+## UI 调试工具
+
+**UI 调试工具（UI DevTools）**：
+框架默认内置于 `AppRuntime` 的 Chrome 风格可视化界面检视与诊断工具，支持热键（`F12` / `Ctrl+Shift+I` / `Ctrl+Shift+C`）、上下文菜单「Inspect Element」与 `Shift+右键` 直达元素检查，按 `DevToolsPolicy` 三态策略控制开放边界。
+
+**回退投影树（Fallback Projected Tree）**：
+当应用采用直拼场景而未写入 `UiWorld` 布局子树时，UI DevTools 自动从无障碍语义树（`Semantics`）与交互热区表（`HitRegion`）投影出的只读结构化节点树，保证所有渲染架构均可检视与拾取。

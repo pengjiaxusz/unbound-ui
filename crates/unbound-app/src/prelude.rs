@@ -261,3 +261,5 @@ pub use unbound_widgets::{
     PerformanceMonitorCorner, PerformanceMonitorDesc, PerformanceMonitorMode,
     PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
 };
+
+pub use crate::DevToolsPolicy;

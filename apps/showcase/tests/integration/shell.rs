@@ -4596,3 +4596,43 @@ fn performance_hud_buttons_switch_mode_metric_corner_and_pause_without_closing()
         unbound_widgets::PerformanceMonitorMode::Expanded
     );
 }
+
+#[test]
+fn showcase_devtools_top_inset_projected_tree_and_topbar_button() {
+    let mut app = showcase::runtime_app::GalleryRuntime::new();
+    app.set_external_diff(true);
+    let mut rt = unbound_app::AppRuntime::new(app, Vec2::new(1440.0, 900.0));
+    rt.set_glyph_base_layer(8);
+    let _ = rt.frame(0.0);
+
+    // 1. 标题栏顶部避让必须自动上报，保护右上角三键。
+    assert!(
+        rt.devtools_state().top_inset >= showcase::layout_tree::TOP_BAR_HEIGHT,
+        "showcase must report top_inset >= TOP_BAR_HEIGHT, got {}",
+        rt.devtools_state().top_inset
+    );
+
+    // 2. 点击顶栏 Target::DevTools 按钮可开启内置 DevTools，且回退投影树非空。
+    let btn_rect = rt.application().shell().layout.devtools;
+    assert!(btn_rect.size.x > 0.0 && btn_rect.size.y > 0.0);
+    let center = btn_rect.center();
+    rt.pointer_move(center);
+    rt.pointer_down(center, unbound_input::PointerButton::Left);
+    rt.pointer_up(center, unbound_input::PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.frame(1.0 / 60.0);
+
+    assert!(
+        rt.inspector().enabled(),
+        "clicking topbar Target::DevTools button must open UI DevTools"
+    );
+    let snap = rt
+        .inspector()
+        .last_snapshot()
+        .expect("showcase DevTools snapshot must be built");
+    assert!(
+        snap.nodes.len() > 1,
+        "showcase Elements tree must be populated via fallback projection, got {} node(s)",
+        snap.nodes.len()
+    );
+}
