@@ -515,10 +515,8 @@ fn render_menu_bar(
         let popup_y = anchor.y + 4.0;
         let avail_h = (stage.max().y - popup_y).max(40.0);
 
-        let mut popup_desc = MenuDesc::new(
-            Rect::new(popup_x, popup_y, popup_w, avail_h),
-            popup_items,
-        );
+        let mut popup_desc =
+            MenuDesc::new(Rect::new(popup_x, popup_y, popup_w, avail_h), popup_items);
         popup_desc.rect.size.y = popup_desc.content_height().min(avail_h);
 
         let mut popup_state = MenuState::new();
@@ -567,9 +565,7 @@ fn render_menu_flyout(
     let mut save_item = MenuItem::action("Save").with_shortcut("Ctrl+S");
     let mut rename_item = MenuItem::action("Rename").with_shortcut("F2");
     let mut share_item = MenuItem::action("Share Link").with_shortcut("Ctrl+Shift+L");
-    let mut delete_item = MenuItem::action("Delete")
-        .with_shortcut("Del")
-        .danger(true);
+    let mut delete_item = MenuItem::action("Delete").with_shortcut("Del").danger(true);
     if show_icons {
         open_item = open_item.with_widget_icon(WidgetIcon::Vector(ShellIcon::Layers));
         save_item = save_item.checked(true);
@@ -965,7 +961,12 @@ fn render_app_bar_button(
     let palette = *ctx.canvas.palette;
     ctx.canvas.text(
         label,
-        Rect::new(ab_r.origin.x - 12.0, ab_r.max().y + 6.0, ab_r.size.x + 24.0, 16.0),
+        Rect::new(
+            ab_r.origin.x - 12.0,
+            ab_r.max().y + 6.0,
+            ab_r.size.x + 24.0,
+            16.0,
+        ),
         11.0,
         palette.text_muted,
         AlignX::Center,
@@ -1009,7 +1010,12 @@ fn render_app_bar_toggle_button(
     let palette = *ctx.canvas.palette;
     ctx.canvas.text(
         "Bold",
-        Rect::new(at_r.origin.x - 12.0, at_r.max().y + 6.0, at_r.size.x + 24.0, 16.0),
+        Rect::new(
+            at_r.origin.x - 12.0,
+            at_r.max().y + 6.0,
+            at_r.size.x + 24.0,
+            16.0,
+        ),
         11.0,
         palette.text_muted,
         AlignX::Center,

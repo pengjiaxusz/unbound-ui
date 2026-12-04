@@ -453,10 +453,7 @@ fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                     "Layout, text shaping, and draw call metrics from the last build.",
                     "来自最近一次构建的布局、文本塑形与绘制调用指标。",
                 ),
-                &[
-                    ("Draw Calls", "14 / frame"),
-                    ("Atlas Occupancy", "38%"),
-                ],
+                &[("Draw Calls", "14 / frame"), ("Atlas Occupancy", "38%")],
             ),
             3 => (
                 locale.pick("Account & Profile", "账户与偏好"),
@@ -477,7 +474,14 @@ fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                 ),
                 &[
                     ("Pane Mode", mode_label),
-                    ("Pane State", if nav_state.is_pane_open { "Open" } else { "Collapsed" }),
+                    (
+                        "Pane State",
+                        if nav_state.is_pane_open {
+                            "Open"
+                        } else {
+                            "Collapsed"
+                        },
+                    ),
                 ],
             ),
         };
@@ -710,10 +714,7 @@ fn render_pivot(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                 "High-level summary for the currently selected Pivot section.",
                 "当前选中 Pivot 分组的概览摘要内容。",
             ),
-            &[
-                ("Health", "All checks green"),
-                ("Latency", "1.8 ms p95"),
-            ],
+            &[("Health", "All checks green"), ("Latency", "1.8 ms p95")],
         ),
     };
     draw_detail_card(ctx, content_r, title, subtitle, rows, None);
@@ -799,7 +800,10 @@ fn render_breadcrumb_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                 "Repository root containing workspace manifest and source folders.",
                 "仓库根目录，包含工作区清单与源码目录。",
             ),
-            &[("Cargo.toml", "Workspace manifest"), ("src/", "Source tree")],
+            &[
+                ("Cargo.toml", "Workspace manifest"),
+                ("src/", "Source tree"),
+            ],
         ),
         1 => (
             locale.pick("Directory: Root / src", "目录：Root / src"),
@@ -983,9 +987,9 @@ fn render_pips_pager(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                 None
             };
             if let Some(label) = txt {
-                let (q, _) = ctx
-                    .canvas
-                    .layout_text(&label, r, 12.0, AlignX::Center, AlignY::Center);
+                let (q, _) =
+                    ctx.canvas
+                        .layout_text(&label, r, 12.0, AlignX::Center, AlignY::Center);
                 glyphs.extend(q);
             }
         }
@@ -1103,9 +1107,9 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     if ab_state.editing {
         let edit_r = layout.edit_text_rect(false);
         if edit_r.width() > 4.0 {
-            let (q, _) = ctx
-                .canvas
-                .layout_text(&edit_text, edit_r, 12.0, AlignX::Start, AlignY::Center);
+            let (q, _) =
+                ctx.canvas
+                    .layout_text(&edit_text, edit_r, 12.0, AlignX::Start, AlignY::Center);
             primary_glyphs.extend(q);
             let edit_snapshot = ctx
                 .state
@@ -1403,8 +1407,8 @@ fn render_step_bar_wizard(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         stage.size.y
     };
     let wizard_r = Rect::new(stage.origin.x, stage.origin.y, stage.size.x, wizard_h);
-    let desc =
-        StepBarWizardDesc::new(wizard_r, steps.clone(), active_step).with_content_text(content_text);
+    let desc = StepBarWizardDesc::new(wizard_r, steps.clone(), active_step)
+        .with_content_text(content_text);
     let out = emit_step_bar_wizard_with_shaper(node, &desc, state, |text, origin, size| {
         ctx.canvas.shape(text, origin, size)
     });
@@ -1463,9 +1467,16 @@ fn render_step_bar_wizard(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         let track_y = text_y + 26.0;
         if track_y + 8.0 <= summary_r.max().y - 8.0 {
             let track_r = Rect::new(inner_x, track_y, inner_w, 6.0);
-            ctx.canvas
-                .rect(track_r, 3.0, palette.control_track, palette.border, 0.0, 0.0);
-            let fill_w = (inner_w * (active_step + 1) as f32 / steps.len() as f32).clamp(8.0, inner_w);
+            ctx.canvas.rect(
+                track_r,
+                3.0,
+                palette.control_track,
+                palette.border,
+                0.0,
+                0.0,
+            );
+            let fill_w =
+                (inner_w * (active_step + 1) as f32 / steps.len() as f32).clamp(8.0, inner_w);
             ctx.canvas.rect(
                 Rect::new(inner_x, track_y, fill_w, 6.0),
                 3.0,

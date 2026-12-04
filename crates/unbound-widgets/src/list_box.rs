@@ -407,8 +407,12 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                 } else {
                     emit_shortcut_hint(hint_node, &hint_desc, hint_state, text_ctx.as_deref_mut())
                 };
-                primitives.extend(hint_out.primitives);
-                payloads.extend(hint_out.payloads);
+                WidgetOutput::extend_primitives_and_payloads(
+                    &mut primitives,
+                    &mut payloads,
+                    hint_out.primitives,
+                    hint_out.payloads,
+                );
             }
         }
     }

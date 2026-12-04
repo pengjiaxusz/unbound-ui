@@ -814,16 +814,23 @@ impl GalleryApp {
         if let Some(wid) = self.state.sandbox.active_text_widget {
             if wid == WidgetCatalogId::TagInput {
                 let desc = unbound_widgets::tag_input::TagInputDesc::new(Rect::ZERO);
-                if self.state.sandbox.tag_input.on_text_input(
-                    &desc,
-                    &unbound_widgets::text_input::TextInputEvent::Paste(text.to_string()),
-                ).changed {
+                if self
+                    .state
+                    .sandbox
+                    .tag_input
+                    .on_text_input(
+                        &desc,
+                        &unbound_widgets::text_input::TextInputEvent::Paste(text.to_string()),
+                    )
+                    .changed
+                {
                     self.state.bump();
                 }
                 return;
             }
             let default = crate::state::ComponentSandboxState::default_text_for(wid);
-            let mut desc = unbound_widgets::text_input::TextInputDesc::new(Rect::new(0.0, 0.0, 1.0, 1.0));
+            let mut desc =
+                unbound_widgets::text_input::TextInputDesc::new(Rect::new(0.0, 0.0, 1.0, 1.0));
             desc.max_bytes = 4096;
             let edit = self.state.sandbox.text_edit_mut(wid, default);
             let outcome = unbound_widgets::text_input::reduce_text_input(
@@ -2472,7 +2479,12 @@ impl GalleryApp {
                 }
                 Some(WidgetCatalogId::CalendarDatePicker) => {
                     if self.state.sandbox.calendar_date_picker.open
-                        && self.state.sandbox.calendar_date_picker.calendar.handle_wheel(delta_y)
+                        && self
+                            .state
+                            .sandbox
+                            .calendar_date_picker
+                            .calendar
+                            .handle_wheel(delta_y)
                     {
                         self.state.bump();
                         return;
@@ -2587,10 +2599,16 @@ impl GalleryApp {
         if let Some(wid) = self.state.sandbox.active_text_widget {
             if wid == WidgetCatalogId::TagInput {
                 let desc = unbound_widgets::tag_input::TagInputDesc::new(Rect::ZERO);
-                if self.state.sandbox.tag_input.on_text_input(
-                    &desc,
-                    &unbound_widgets::text_input::TextInputEvent::Insert(filtered),
-                ).changed {
+                if self
+                    .state
+                    .sandbox
+                    .tag_input
+                    .on_text_input(
+                        &desc,
+                        &unbound_widgets::text_input::TextInputEvent::Insert(filtered),
+                    )
+                    .changed
+                {
                     self.state.bump();
                 }
                 return;
@@ -2615,7 +2633,8 @@ impl GalleryApp {
             } else {
                 256
             };
-            let mut desc = unbound_widgets::text_input::TextInputDesc::new(Rect::new(0.0, 0.0, 1.0, 1.0));
+            let mut desc =
+                unbound_widgets::text_input::TextInputDesc::new(Rect::new(0.0, 0.0, 1.0, 1.0));
             desc.max_bytes = max_bytes;
             let edit = self.state.sandbox.text_edit_mut(wid, default);
             let outcome = unbound_widgets::text_input::reduce_text_input(
@@ -2707,12 +2726,20 @@ impl GalleryApp {
             if let Some(ev) = ev {
                 if wid == WidgetCatalogId::TagInput {
                     let desc = unbound_widgets::tag_input::TagInputDesc::new(Rect::ZERO);
-                    if self.state.sandbox.tag_input.on_text_input(&desc, &ev).changed {
+                    if self
+                        .state
+                        .sandbox
+                        .tag_input
+                        .on_text_input(&desc, &ev)
+                        .changed
+                    {
                         self.state.bump();
                     }
                 } else {
                     let default = crate::state::ComponentSandboxState::default_text_for(wid);
-                    let mut desc = unbound_widgets::text_input::TextInputDesc::new(Rect::new(0.0, 0.0, 1.0, 1.0));
+                    let mut desc = unbound_widgets::text_input::TextInputDesc::new(Rect::new(
+                        0.0, 0.0, 1.0, 1.0,
+                    ));
                     desc.max_bytes = 4096;
                     let edit = self.state.sandbox.text_edit_mut(wid, default);
                     let outcome = unbound_widgets::text_input::reduce_text_input(&desc, edit, &ev);
@@ -2946,7 +2973,11 @@ impl GalleryApp {
                             self.state.bump();
                         }
                     } else if wid == WidgetCatalogId::AddressBar {
-                        let raw = self.state.sandbox.get_text(wid, "Workspace/Assets/Shaders").to_owned();
+                        let raw = self
+                            .state
+                            .sandbox
+                            .get_text(wid, "Workspace/Assets/Shaders")
+                            .to_owned();
                         let segs: Vec<String> = raw
                             .split(['/', '\\'])
                             .map(str::trim)
@@ -2961,7 +2992,9 @@ impl GalleryApp {
                         self.state.bump();
                     } else if crate::state::ComponentSandboxState::is_multiline_widget(wid) {
                         let default = crate::state::ComponentSandboxState::default_text_for(wid);
-                        let mut desc = unbound_widgets::text_input::TextInputDesc::new(Rect::new(0.0, 0.0, 1.0, 1.0));
+                        let mut desc = unbound_widgets::text_input::TextInputDesc::new(Rect::new(
+                            0.0, 0.0, 1.0, 1.0,
+                        ));
                         desc.max_bytes = 4096;
                         let edit = self.state.sandbox.text_edit_mut(wid, default);
                         let outcome = unbound_widgets::text_input::reduce_text_input(
@@ -2983,15 +3016,24 @@ impl GalleryApp {
             if let Some(event) = Self::key_to_edit_event(key, modifiers) {
                 if wid == WidgetCatalogId::TagInput {
                     let desc = unbound_widgets::tag_input::TagInputDesc::new(Rect::ZERO);
-                    if self.state.sandbox.tag_input.on_text_input(&desc, &event).changed {
+                    if self
+                        .state
+                        .sandbox
+                        .tag_input
+                        .on_text_input(&desc, &event)
+                        .changed
+                    {
                         self.state.bump();
                     }
                 } else {
                     let default = crate::state::ComponentSandboxState::default_text_for(wid);
-                    let mut desc = unbound_widgets::text_input::TextInputDesc::new(Rect::new(0.0, 0.0, 1.0, 1.0));
+                    let mut desc = unbound_widgets::text_input::TextInputDesc::new(Rect::new(
+                        0.0, 0.0, 1.0, 1.0,
+                    ));
                     desc.max_bytes = 4096;
                     let edit = self.state.sandbox.text_edit_mut(wid, default);
-                    let outcome = unbound_widgets::text_input::reduce_text_input(&desc, edit, &event);
+                    let outcome =
+                        unbound_widgets::text_input::reduce_text_input(&desc, edit, &event);
                     if outcome.changed {
                         self.state.bump();
                     }

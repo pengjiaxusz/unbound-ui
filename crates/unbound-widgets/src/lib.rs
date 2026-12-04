@@ -1950,6 +1950,25 @@ impl WidgetOutput {
         uses_by_type || has_payload_flag
     }
 
+    /// 将子组件生成的图元与载荷追加到目标缓冲区，并自动对使用载荷的图元重定位 `extra_payload_idx`。
+    pub fn extend_primitives_and_payloads(
+        dst_primitives: &mut Vec<GpuPrimitiveInstance>,
+        dst_payloads: &mut Vec<GpuPayload>,
+        mut src_primitives: Vec<GpuPrimitiveInstance>,
+        src_payloads: Vec<GpuPayload>,
+    ) {
+        let payload_base = u32::try_from(dst_payloads.len()).unwrap_or(u32::MAX);
+        if payload_base != 0 {
+            for prim in &mut src_primitives {
+                if Self::primitive_uses_payload(prim) {
+                    prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
+                }
+            }
+        }
+        dst_primitives.extend(src_primitives);
+        dst_payloads.extend(src_payloads);
+    }
+
     /// 追加一条局部裁剪节点并返回其局部索引。
     pub fn push_clip(&mut self, node: GpuClipNode) -> u32 {
         let index = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);

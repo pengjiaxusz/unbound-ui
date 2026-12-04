@@ -189,7 +189,10 @@ fn search_box_dropdown_relocates_row_glyph_payloads_and_clips_rows() {
             );
         }
     }
-    assert_eq!(glyph_count, 9, "expected 9 unique glyph payloads across 3 rows");
+    assert_eq!(
+        glyph_count, 9,
+        "expected 9 unique glyph payloads across 3 rows"
+    );
 }
 
 #[test]
@@ -210,10 +213,20 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
         raster_scale: 1.0,
     };
 
-    let closed_out =
-        desc.emit_laid_out(1, trigger, ControlState::default(), &closed_state, &mut text_ctx);
-    let open_out =
-        desc.emit_laid_out(1, trigger, ControlState::default(), &open_state, &mut text_ctx);
+    let closed_out = desc.emit_laid_out(
+        1,
+        trigger,
+        ControlState::default(),
+        &closed_state,
+        &mut text_ctx,
+    );
+    let open_out = desc.emit_laid_out(
+        1,
+        trigger,
+        ControlState::default(),
+        &open_state,
+        &mut text_ctx,
+    );
 
     assert!(
         closed_out.overlays.is_empty(),
@@ -241,5 +254,8 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
         },
     );
     assert!(toggled);
-    assert!(interactive.open, "clicking trigger must open calendar flyout");
+    assert!(
+        interactive.open,
+        "clicking trigger must open calendar flyout"
+    );
 }

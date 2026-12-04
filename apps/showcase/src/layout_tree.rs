@@ -930,11 +930,7 @@ impl ShellTree {
                 desc.height = Dim::px(body_height);
             }
             if let Some(panel) = nodes.knobs {
-                let knob_height = if folded {
-                    KNOB_FOLDED
-                } else {
-                    stage_height
-                };
+                let knob_height = if folded { KNOB_FOLDED } else { stage_height };
                 let desc = &mut self.world.node_mut(panel).desc;
                 desc.width = if folded {
                     Dim::percent(100.0)
