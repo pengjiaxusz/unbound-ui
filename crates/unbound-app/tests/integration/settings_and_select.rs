@@ -155,7 +155,8 @@ fn test_select_bound_lifecycle_and_light_dismiss() {
     let opt_key_1 = select_option_key(1012, 1);
     let dirty = runtime.dispatch(AppEvent::Click {
         node: opt_key_1,
-        button: PointerButton::Left,
+        pos: Vec2::new(60.0, 60.0),
+        count: 1,
     });
     assert!(dirty.contains(DirtyFlags::ALL));
 

@@ -19287,13 +19287,11 @@ mod tests {
         // 1. 校验标签字形、ShortcutHint 快捷键图元（连接符与键帽）、危险项前景色、禁用项前景色与外部彩色图标槽位。
         assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Glyph
             && p.fill_token_or_uv == u32::from(Token::TEXT_PRIMARY.raw())));
+        assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Curve
+            && p.fill_token_or_uv == u32::from(Token::TEXT_SECONDARY.raw())));
         assert!(menu_prims
             .iter()
-            .any(|p| p.prim_type() == PrimType::QuadraticCurve
-                && p.fill_token_or_uv == u32::from(Token::TEXT_SECONDARY.raw())));
-        assert!(menu_prims
-            .iter()
-            .any(|p| p.prim_type() == PrimType::BoxSurface
+            .any(|p| p.prim_type() == PrimType::RoundedRect
                 && p.fill_token_or_uv == u32::from(Token::SURFACE_RAISED.raw())
                 && p.border_token_or_tex == u32::from(Token::CONTROL_STROKE.raw())));
         assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Glyph
