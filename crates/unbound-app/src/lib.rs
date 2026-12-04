@@ -3123,6 +3123,8 @@ pub struct TreeViewRowSnapshot {
     y_offset: f32,
     /// 是否处于选中态。
     selected: bool,
+    /// 是否处于右键上下文目标保活高亮态。
+    context_target: bool,
     /// 行前置图标槽配置。
     icon: unbound_widgets::TreeRowIcon,
     /// 可选节点显示标签（未设置时发射阶段回退 `Node <id>`）。
@@ -5861,6 +5863,7 @@ impl<'a> ViewBuilder<'a> {
                     item: row.item,
                     y_offset: state.item_y_with_row_height(row.item, desc.row_height),
                     selected: state.selected.contains(&id),
+                    context_target: state.context_target() == Some(id),
                     icon: state.row_icon(id),
                     label: state.row_label(id).map(str::to_owned),
                     divider_before: state.has_row_divider_before(id),
@@ -14749,7 +14752,11 @@ impl<A: Application> AppRuntime<A> {
                     } else {
                         unbound_widgets::TreeViewTokens::standard()
                     };
-                    let mut bg = unbound_widgets::emit_tree_background(&desc, tokens);
+                    let mut bg = if state.disabled {
+                        unbound_widgets::emit_tree_background(&desc, tokens)
+                    } else {
+                        unbound_widgets::emit_tree_background_with_hit(entry.key, &desc, tokens)
+                    };
                     if bg.a11y.is_none() {
                         bg.a11y = Some(A11yNode::new(Role::Tree, "TreeView", desc.rect));
                     }
@@ -14870,7 +14877,9 @@ impl<A: Application> AppRuntime<A> {
                             &desc,
                             &row,
                             resolved_icon,
-                            snap.options.clone(),
+                            snap.options
+                                .clone()
+                                .with_context_target(snap.context_target),
                             snap.selected,
                             row_state,
                             &label,

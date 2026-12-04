@@ -215,3 +215,128 @@ fn composer_and_service_end_to_end_semantic_routing() {
     );
     assert!(!svc.is_open());
 }
+
+const TREE_CTX_KEY: u64 = 0x7001;
+
+struct TreeContextMenuApp {
+    tree: std::cell::RefCell<TreeViewState>,
+    context_events: Vec<(u64, Vec2)>,
+}
+
+impl TreeContextMenuApp {
+    fn new() -> Self {
+        let mut tree = TreeViewState::new_with_density(TreeViewDensity::Compact);
+        let roots = vec![
+            unbound_world::virtualize::TreeRow::new(1, 0, true),
+            unbound_world::virtualize::TreeRow::new(2, 0, false),
+        ];
+        tree.rebuild(&roots, |_| Vec::new());
+        tree.selected.insert(1);
+        Self {
+            tree: std::cell::RefCell::new(tree),
+            context_events: Vec::new(),
+        }
+    }
+}
+
+impl Application for TreeContextMenuApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) {}
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+        let desc = TreeViewDesc::new(Rect::new(20.0, 20.0, 240.0, 180.0))
+            .with_density(TreeViewDensity::Compact)
+            .with_navigation_pane(true);
+        let mut tree = self.tree.borrow_mut();
+        view.tree_view(TREE_CTX_KEY, desc, &mut tree);
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        if let AppEvent::ContextMenu { node, pos } = event {
+            self.context_events.push((node, pos));
+            return EventOutcome::stopping(DirtyFlags::ALL);
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+}
+
+#[test]
+fn tree_view_background_right_click_dispatches_context_menu_and_context_target_highlights_row() {
+    let mut rt = AppRuntime::new(TreeContextMenuApp::new(), Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
+
+    // 两行紧凑高度共 56px（y: 20..76），y = 140 位于树行下方空白视口区域。
+    let blank_pos = Vec2::new(120.0, 140.0);
+
+    // 1. 悬停空白区域命中 TreeView 控件键，且不误高亮任何未选中树行。
+    rt.pointer_move(blank_pos);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.router().hover(), Some(TREE_CTX_KEY));
+    let (row2_start, _) = rt.scene().node_spans[&2];
+    assert_eq!(
+        rt.scene().primitives[row2_start as usize].fill_token_or_uv,
+        u32::from(unbound_theme::Token::NONE.raw()),
+        "hovering tree background must not highlight unselected rows"
+    );
+
+    // 2. 左键点击空白区域不破坏既有选中态，也不误高亮未选中行。
+    rt.pointer_down(blank_pos, PointerButton::Left);
+    rt.pointer_up(blank_pos, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.app().tree.borrow().selected.contains(&1));
+    assert!(!rt.app().tree.borrow().selected.contains(&2));
+    assert!(rt.app().context_events.is_empty());
+
+    // 3. 右键点击空白区域命中 TreeView 控件键并派发 AppEvent::ContextMenu。
+    rt.pointer_down(blank_pos, PointerButton::Right);
+    rt.pointer_up(blank_pos, PointerButton::Right);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.app()
+            .context_events
+            .iter()
+            .any(|(node, _)| *node == TREE_CTX_KEY),
+        "right-clicking empty tree viewport must dispatch ContextMenu for the TreeView key"
+    );
+
+    // 4. 设置未选中第 2 行为 context_target，移开指针后仍保持保活高亮与 1.5px 描边。
+    rt.app().tree.borrow_mut().set_context_target(Some(2));
+    rt.pointer_move(Vec2::new(600.0, 400.0));
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    let (row2_start, _) = rt.scene().node_spans[&2];
+    let row2_bg = rt.scene().primitives[row2_start as usize];
+    assert_eq!(
+        row2_bg.fill_token_or_uv,
+        u32::from(unbound_theme::Token::NAV_HOVER.raw()),
+        "context_target unselected row must keep hover background fill"
+    );
+    assert_eq!(
+        row2_bg.border_token_or_tex,
+        u32::from(unbound_theme::Token::FOCUS_RING.raw()),
+        "context_target row must render focus ring border"
+    );
+    assert_eq!(row2_bg.border_width, unbound_math::f16::f32_to_f16(1.5));
+
+    // 5. 清除 context_target 后恢复静息态。
+    rt.app().tree.borrow_mut().set_context_target(None);
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    let (row2_start, _) = rt.scene().node_spans[&2];
+    let row2_bg = rt.scene().primitives[row2_start as usize];
+    assert_eq!(
+        row2_bg.fill_token_or_uv,
+        u32::from(unbound_theme::Token::NONE.raw())
+    );
+    assert_eq!(
+        row2_bg.border_token_or_tex,
+        u32::from(unbound_theme::Token::NONE.raw())
+    );
+    assert_eq!(row2_bg.border_width, 0);
+}
