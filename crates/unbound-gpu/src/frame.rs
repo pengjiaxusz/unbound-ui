@@ -46,6 +46,39 @@ const RADIX_BLOCK: u32 = 256;
 /// 每个图层 Pass 允许的间接绘制批次上限。
 pub const MAX_DRAW_RUNS: u32 = 16;
 /// 写入命令缓冲区的阶段时间戳标记数量。
+/// 瞬态上传环按需扩容的绝对总字节上限（256 MiB），防止异常场景无限占用宿主可见显存。
+const MAX_TRANSIENT_RING_BYTES: u64 = 256 << 20;
+
+/// 计算满足单帧槽位 `needed_slot_bytes` 的新瞬态环总字节容量（256B 对齐、按 2 的幂增长）。
+///
+/// 若超过 [`MAX_TRANSIENT_RING_BYTES`] 或 `u32::MAX` 则返回 `None`。
+fn compute_grown_ring_total_bytes(
+    current_slot_bytes: u32,
+    needed_slot_bytes: usize,
+    frames_in_flight: u32,
+) -> Option<u32> {
+    if frames_in_flight == 0 {
+        return None;
+    }
+    let needed = u64::try_from(needed_slot_bytes).ok()?;
+    let aligned_need = align_up(needed.max(256), 256);
+    let max_slot =
+        (MAX_TRANSIENT_RING_BYTES.min(u64::from(u32::MAX))) / u64::from(frames_in_flight);
+    let max_slot_aligned = max_slot & !255;
+    if aligned_need > max_slot_aligned {
+        return None;
+    }
+    let min_slot = u64::from(current_slot_bytes)
+        .saturating_mul(2)
+        .max(aligned_need);
+    let grown_slot = min_slot
+        .checked_next_power_of_two()
+        .map_or(max_slot_aligned, |v| align_up(v, 256).min(max_slot_aligned));
+    let final_slot = grown_slot.max(aligned_need);
+    let total = final_slot.checked_mul(u64::from(frames_in_flight))?;
+    u32::try_from(total).ok()
+}
+
 const STAGE_MARKS: u32 = 6;
 /// 3D 视口离屏颜色附件格式（与托管外部纹理及 `uber.frag` 的 `srgb_to_linear` 路径保持一致）。
 const VIEWPORT_COLOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
@@ -1477,6 +1510,8 @@ pub struct Renderer {
     backdrop_scratch: Option<BackdropScratch>,
     /// 尺寸或格式变更退役的旧中转附件延迟销毁队列。
     deferred_scratch_destroys: DeferredDestroyQueue<BackdropScratch>,
+    /// 按需扩容退役的旧瞬态上传环缓冲延迟销毁队列（保护在飞帧 BDA 读取）。
+    deferred_ring_destroys: DeferredDestroyQueue<Buffer>,
     /// 本帧是否通过 `backdrop_scratch` 渲染并在末尾拷贝回 `external_color`。
     using_backdrop_scratch: bool,
     /// 借用颜色附件的像素格式（默认 [`COLOR_FORMAT`]，窗口交换链可回退为 `R8G8B8A8_SRGB`）。
@@ -1889,6 +1924,7 @@ impl Renderer {
             external_color: None,
             backdrop_scratch: None,
             deferred_scratch_destroys: DeferredDestroyQueue::new(),
+            deferred_ring_destroys: DeferredDestroyQueue::new(),
             using_backdrop_scratch: false,
             external_color_format: COLOR_FORMAT,
             external_present: false,
@@ -2160,6 +2196,40 @@ impl Renderer {
         Ok(())
     }
 
+    /// 确保宿主可见瞬态上传环的单帧槽位至少可容纳 `needed_slot_bytes` 字节。
+    ///
+    /// 当密集文本或大型场景单帧上传超出当前槽位容量时，按 2 的幂次自动扩容至安全上限，
+    /// 并将旧 `ring_buffer` 推入延迟销毁队列，确保在飞帧的 BDA 散射拷贝安全完成。
+    fn ensure_ring_capacity(&mut self, needed_slot_bytes: usize) -> Result<(), GpuError> {
+        let current_slot = self.ring.slot_capacity();
+        if needed_slot_bytes <= current_slot as usize {
+            return Ok(());
+        }
+        let frames_in_flight = self.frames.len() as u32;
+        let Some(new_total) =
+            compute_grown_ring_total_bytes(current_slot, needed_slot_bytes, frames_in_flight)
+        else {
+            return Err(GpuError::Allocation(format!(
+                "transient ring exhausted: {needed_slot_bytes} bytes needed, {current_slot} available (max {} bytes)",
+                MAX_TRANSIENT_RING_BYTES / u64::from(frames_in_flight.max(1))
+            )));
+        };
+        let new_buffer = self.gpu.create_buffer(
+            u64::from(new_total),
+            vk::BufferUsageFlags::STORAGE_BUFFER
+                | vk::BufferUsageFlags::TRANSFER_SRC
+                | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+            MemoryKind::HostVisible,
+            "transient-ring",
+        )?;
+        let old_buffer = core::mem::replace(&mut self.ring_buffer, new_buffer);
+        self.deferred_ring_destroys
+            .defer(self.frame_index, frames_in_flight, old_buffer);
+        self.ring = TransientRing::new(new_total, frames_in_flight);
+        self.ring.begin_frame(self.frame_index);
+        Ok(())
+    }
+
     /// 离屏渲染单个图层 Pass 并返回帧统计信息。
     ///
     /// # Errors
@@ -2194,10 +2264,9 @@ impl Renderer {
         self.sync_lut_slot(frame_slot)?;
         {
             let gpu = &self.gpu;
-            let sync = &self.frames[frame_slot];
-            // SAFETY: 围栏与命令缓冲区归本渲染器独占；等待自身围栏不会死锁。
+            // SAFETY: 命令缓冲区归本渲染器独占，且前序提交围栏已等待完成。
+            // 围栏重置延后至紧邻 `submit_graphics_queue2` 前执行，防止提交前失败造成下帧死锁。
             unsafe {
-                gpu.device.reset_fences(&[sync.in_flight])?;
                 gpu.device
                     .reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())?;
             }
@@ -2285,6 +2354,7 @@ impl Renderer {
                     .command_buffer_infos(&command_infos)
                     .wait_semaphore_infos(&wait_infos[..wait_count as usize])
                     .signal_semaphore_infos(&signal_infos[..signal_count]);
+                gpu.device.reset_fences(&[fence])?;
                 gpu.submit_graphics_queue2(&[submit], fence)?;
             }
         }
@@ -4692,6 +4762,10 @@ impl Renderer {
             .drain_ready_with(completed_frame, |scratch| unsafe {
                 scratch.destroy(gpu);
             });
+        self.deferred_ring_destroys
+            .drain_ready_with(completed_frame, |buffer| unsafe {
+                gpu.destroy_buffer(&buffer);
+            });
         Ok(())
     }
 
@@ -5563,6 +5637,11 @@ impl Renderer {
             return Ok(plan);
         }
 
+        let needed_bytes = bytes.len();
+        self.ensure_ring_capacity(needed_bytes)?;
+        let bytes = &self.staging_bytes;
+        let spans = &self.staging_spans;
+
         // 在宿主可见瞬态环中预留载荷空间，直接拷贝无需额外暂存缓冲区。
         let ring_slot = self.ring.allocate(bytes.len() as u32, 256).ok_or_else(|| {
             GpuError::Allocation(format!(
@@ -5712,6 +5791,9 @@ impl Renderer {
             }
             this.deferred_scratch_destroys.drain_all_with(|scratch| {
                 scratch.destroy(&this.gpu);
+            });
+            this.deferred_ring_destroys.drain_all_with(|buffer| {
+                this.gpu.destroy_buffer(&buffer);
             });
             this.target.destroy(&this.gpu);
             this.blur.destroy(&this.gpu);
@@ -7028,6 +7110,24 @@ mod tests {
             assert!((renderer.surface_color[1] - expected_surface.g).abs() < 1e-2);
             assert!((renderer.surface_color[2] - expected_surface.b).abs() < 1e-2);
         }
+    }
+
+    #[test]
+    fn transient_ring_growth_computes_power_of_two_slots_and_enforces_cap() {
+        // 典型大文本/密集图元场景：当前槽位 2 MiB，单帧需要 5,959,008 B，应扩容至每槽位 8 MiB（总计 16 MiB）。
+        let total = compute_grown_ring_total_bytes(2 << 20, 5_959_008, 2)
+            .expect("5.96 MiB upload must fit within 256 MiB ceiling");
+        assert_eq!(total, 16 << 20);
+        let ring = TransientRing::new(total, 2);
+        assert_eq!(ring.slot_capacity(), 8 << 20);
+        assert!(ring.slot_capacity() as usize >= 5_959_008);
+
+        // 超过安全总上限（256 MiB / 2 = 128 MiB 单槽位）时必须拒绝并返回 None。
+        assert_eq!(
+            compute_grown_ring_total_bytes(2 << 20, (128 << 20) + 1, 2),
+            None
+        );
+        assert_eq!(compute_grown_ring_total_bytes(2 << 20, 1024, 0), None);
     }
 
     #[test]

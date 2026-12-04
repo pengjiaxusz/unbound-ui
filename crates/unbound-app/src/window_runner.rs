@@ -368,9 +368,13 @@ impl TrayMenuWindowSurface {
                     canvas_primitive_count: 0,
                 };
                 self.renderer.set_clear_alpha(0.0);
-                self.renderer
+                if let Err(err) = self
+                    .renderer
                     .render_into_swapchain(&scene, &image, actual_w, actual_h)
-                    .map_err(|err| format!("tray menu render failed: {err:?}"))?;
+                {
+                    self.swapchain_dirty = true;
+                    return Err(format!("tray menu render failed: {err:?}"));
+                }
                 match self.swapchain.present_outcome(
                     &self.renderer.gpu,
                     image.index,
@@ -3169,7 +3173,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         let clear_alpha = self.appearance.applied_clear_alpha();
                         renderer.set_clear_alpha(clear_alpha);
                         let render_started = Instant::now();
-                        if let Err(ref err) =
+                        let render_ok = if let Err(ref err) =
                             renderer.render_into_swapchain(&scene, &image, actual_w, actual_h)
                         {
                             self.frame_dropped = true;
@@ -3183,6 +3187,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                 );
                             }
                             eprintln!("[unbound-app] render failed: {err:?}");
+                            // 渲染失败时 `image.render_finished` 未被置位，严禁调用 present 造成队列死锁。
+                            self.swapchain_dirty = true;
+                            false
                         } else {
                             self.frame_dropped = false;
                             let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
@@ -3211,6 +3218,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                     gpu_watermark,
                                     glyph_atlas_bytes: 0,
                                 });
+                            true
+                        };
+
+                        if !render_ok {
+                            return Flow::Continue;
                         }
 
                         match swapchain.present_outcome(

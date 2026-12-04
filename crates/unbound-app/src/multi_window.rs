@@ -6339,7 +6339,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
                             renderer.render_into_swapchain(&scene, &image, actual_w, actual_h)
                         };
-                        if let Err(ref err) = render_result {
+                        let render_ok = if let Err(ref err) = render_result {
                             ctx.frame_dropped = true;
                             if is_device_lost(err) {
                                 eprintln!(
@@ -6348,11 +6348,16 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 device_lost = true;
                             } else {
                                 eprintln!("[unbound-app] multi-window render failed: {err:?}");
+                                // 渲染提交前失败时 `image.render_finished` 未被置位，严禁调用 present，
+                                // 并标记交换链重建以回收已获取的图像与 `image.available` 信号量。
+                                ctx.swapchain_dirty = true;
                             }
+                            false
                         } else {
                             ctx.frame_dropped = false;
-                        }
-                        if !device_lost {
+                            true
+                        };
+                        if render_ok && !device_lost {
                             match swapchain.present_outcome(
                                 &renderer.gpu,
                                 image.index,
