@@ -734,6 +734,24 @@ impl BlurTargets {
     }
 }
 
+/// 背景模糊金字塔的 256px 桶对齐步长（与 `ensure_depth_size` 对齐策略一致）。
+const BLUR_BUCKET_PX: u32 = 256;
+
+/// 将背景模糊逻辑维度向上对齐到 256px 桶尺寸，消除窗口拖拽缩放时的逐像素纹理重建。
+#[inline]
+const fn blur_bucket_dim(dim: u32) -> u32 {
+    let clamped = if dim == 0 { 1 } else { dim };
+    clamped.div_ceil(BLUR_BUCKET_PX) * BLUR_BUCKET_PX
+}
+
+/// 计算桶对齐纹理中有效逻辑子区域的归一化 UV 矩形 `[0, 0, logical_w / alloc_w, logical_h / alloc_h]`。
+#[inline]
+fn blur_uv_rect(logical: (u32, u32), alloc: (u32, u32)) -> [f32; 4] {
+    let w = (logical.0 as f32 / alloc.0.max(1) as f32).clamp(0.0, 1.0);
+    let h = (logical.1 as f32 / alloc.1.max(1) as f32).clamp(0.0, 1.0);
+    [0.0, 0.0, w, h]
+}
+
 /// 渲染器托管的外部 RGBA8 纹理描述。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ManagedExternalTextureDesc {
@@ -3087,16 +3105,23 @@ impl Renderer {
         let current_frame = self.frame_index;
         let frames_in_flight = self.frames.len() as u32;
 
-        // 为单轮 Dual-Kawase 金字塔按级分配 `R16G16B16A16_SFLOAT` 中间纹理，
-        // 避免深色线性值在 8-bit UNORM 下量化塌陷。
+        // 为单轮 Dual-Kawase 金字塔按 256px 桶对齐分配 `R16G16B16A16_SFLOAT` 中间纹理：
+        // 拖拽缩放窗口时，只要仍在同一 256px 桶内即可直接复用底层纹理，消除逐像素重建与延后销毁抖动；
+        // 各 Pass 通过 `uv_rect` 严格限定有效逻辑子区域，且 `backdrop.frag` 按 `textureSize` 归一化采样，
+        // 保证视觉输出与精确尺寸分配完全一致。
+        let alloc_full_w = blur_bucket_dim(width);
+        let alloc_full_h = blur_bucket_dim(height);
         let mut mip_handles = Vec::with_capacity(levels);
         let mut mip_views = Vec::with_capacity(levels);
         let mut mip_sizes = Vec::with_capacity(levels);
+        let mut mip_alloc_sizes = Vec::with_capacity(levels);
         for lvl in 0..levels {
             let shift = (lvl + 1) as u32;
             let mw = (width >> shift).max(1);
             let mh = (height >> shift).max(1);
-            let desc = unbound_graph::TextureDesc::new(mw, mh, TextureFormat::Rgba16f);
+            let alloc_mw = (alloc_full_w >> shift).max(1);
+            let alloc_mh = (alloc_full_h >> shift).max(1);
+            let desc = unbound_graph::TextureDesc::new(alloc_mw, alloc_mh, TextureFormat::Rgba16f);
             let handle = self.blur.pool.acquire(desc);
             let (view, image, is_new) = self.blur.ensure(
                 &self.gpu,
@@ -3111,10 +3136,11 @@ impl Renderer {
             mip_handles.push(handle);
             mip_views.push(view);
             mip_sizes.push((mw, mh));
+            mip_alloc_sizes.push((alloc_mw, alloc_mh));
         }
 
         let full_desc =
-            unbound_graph::TextureDesc::new(width.max(1), height.max(1), TextureFormat::Rgba16f);
+            unbound_graph::TextureDesc::new(alloc_full_w, alloc_full_h, TextureFormat::Rgba16f);
         let full = self.blur.pool.acquire(full_desc);
         let (full_view, full_image, full_new) = self.blur.ensure(
             &self.gpu,
@@ -3133,6 +3159,7 @@ impl Renderer {
         let mut src_view = color_view;
         let mut src_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         let mut src_size = scene_size;
+        let mut src_uv_rect = [0.0, 0.0, 1.0, 1.0];
         for lvl in 0..levels {
             let set_idx = self.blur.set_cursor;
             self.blur.set_cursor += 1;
@@ -3146,12 +3173,14 @@ impl Renderer {
                 mip_views[lvl],
                 mip_sizes[lvl],
                 src_size,
+                src_uv_rect,
                 offset,
                 lvl as u32,
             )?;
             src_view = mip_views[lvl];
             src_layout = vk::ImageLayout::GENERAL;
             src_size = mip_sizes[lvl];
+            src_uv_rect = blur_uv_rect(mip_sizes[lvl], mip_alloc_sizes[lvl]);
         }
 
         // 单轮 Dual-Kawase 升采样：mip[levels - 1] -> ... -> mip[0] -> full。
@@ -3173,6 +3202,7 @@ impl Renderer {
                 dst_view,
                 dst_size,
                 mip_sizes[lvl],
+                blur_uv_rect(mip_sizes[lvl], mip_alloc_sizes[lvl]),
                 offset,
                 lvl as u32,
             )?;
@@ -3275,6 +3305,7 @@ impl Renderer {
         dest_view: vk::ImageView,
         dest_size: (u32, u32),
         _source_size: (u32, u32),
+        source_uv_rect: [f32; 4],
         radius: f32,
         iteration: u32,
     ) -> Result<(), GpuError> {
@@ -3282,7 +3313,7 @@ impl Renderer {
             self.bind_blur_binding(frame_slot, set_index, source_view, source_layout, dest_view)?;
 
         let push = BlurPush {
-            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            uv_rect: source_uv_rect,
             dst_size: [dest_size.0 as f32, dest_size.1 as f32],
             radius,
             iteration,
@@ -3963,6 +3994,7 @@ impl Renderer {
                     step_dst_view,
                     step.dst_size,
                     step.src_size,
+                    [0.0, 0.0, 1.0, 1.0],
                     step.offset_radius,
                     step.iteration,
                 )?;
@@ -7955,5 +7987,21 @@ mod tests {
         assert_eq!(capped_blur_output_extent(400, 300), (400, 300));
         assert_eq!(capped_blur_output_extent(512, 512), (512, 512));
         assert_eq!(capped_blur_output_extent(0, 0), (1, 1));
+    }
+
+    #[test]
+    fn blur_bucket_alignment_and_uv_rect_are_consistent() {
+        assert_eq!(blur_bucket_dim(0), 256);
+        assert_eq!(blur_bucket_dim(1), 256);
+        assert_eq!(blur_bucket_dim(256), 256);
+        assert_eq!(blur_bucket_dim(257), 512);
+        assert_eq!(blur_bucket_dim(1100), 1280);
+        assert_eq!(blur_bucket_dim(1280), 1280);
+
+        let uv = blur_uv_rect((640, 360), (1280, 512));
+        assert_eq!(uv[0], 0.0);
+        assert_eq!(uv[1], 0.0);
+        assert!((uv[2] - 0.5).abs() < 1e-6);
+        assert!((uv[3] - (360.0 / 512.0)).abs() < 1e-6);
     }
 }

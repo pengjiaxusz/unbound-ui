@@ -711,16 +711,20 @@ mod win32 {
         }
     }
 
+    /// 模态缩放即时帧的最小间隔：防止同 1~2ms 内连续重入两次 `WM_SIZE` 触发冗余整帧绘制。
+    /// 被节流的最新尺寸仍保留在 `push_coalesced_event` 队列中，由下一次 `WM_SIZE` 或退出模态后的主循环兜底消费。
+    const MODAL_FRAME_MIN_INTERVAL: Duration = Duration::from_millis(2);
+
     std::thread_local! {
-        /// 在 `DispatchMessageW` 进入系统模态移动/缩放循环期间挂载的单步即时渲染回调。
+        /// 在 `DispatchMessageW` 进入系统模态缩放循环期间挂载的单步即时渲染回调。
         static MODAL_FRAME_CALLBACK: std::cell::Cell<Option<*mut dyn FnMut(HWND)>> = const { std::cell::Cell::new(None) };
-        /// 防止模态移动/缩放即时渲染期间产生递归重入的守卫标志。
+        /// 防止模态缩放即时渲染期间产生递归重入的守卫标志。
         static MODAL_FRAME_BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// 上一次模态即时帧开始时间，用于过滤短时间窗内的重复 `WM_SIZE` 刷帧。
+        static MODAL_LAST_FRAME: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     }
 
     /// 在单次 `DispatchMessageW` 派发期间临时挂载模态即时帧回调，离开作用域即卸载。
-    ///
-    /// 该守卫同时服务系统模态移动与模态缩放：两者都在派发内高频产生几何变化，必须各自即时出帧。
     struct ModalDispatchGuard;
 
     impl ModalDispatchGuard {
@@ -739,11 +743,21 @@ mod win32 {
     impl Drop for ModalDispatchGuard {
         fn drop(&mut self) {
             MODAL_FRAME_CALLBACK.with(|slot| slot.set(None));
+            MODAL_LAST_FRAME.with(|slot| slot.set(None));
         }
     }
 
-    /// 模态移动与缩放共用的即时帧入口：请求并同步渲染一帧，避免几何变化积压到拖拽结束才消费。
+    /// 模态缩放即时帧入口：请求并同步渲染一帧，避免尺寸变化积压到拖拽结束才消费，
+    /// 同时施加最小帧间隔保护以避免极短时间内重复触发整帧绘制。
     fn trigger_modal_immediate_frame(hwnd: HWND) {
+        let now = Instant::now();
+        let throttled = MODAL_LAST_FRAME.with(|slot| {
+            slot.get()
+                .is_some_and(|last| now.duration_since(last) < MODAL_FRAME_MIN_INTERVAL)
+        });
+        if throttled {
+            return;
+        }
         let busy = MODAL_FRAME_BUSY.with(|flag| {
             if flag.get() {
                 true
@@ -755,6 +769,7 @@ mod win32 {
         if busy {
             return;
         }
+        MODAL_LAST_FRAME.with(|slot| slot.set(Some(now)));
         let cb_ptr = MODAL_FRAME_CALLBACK.with(std::cell::Cell::get);
         if let Some(ptr) = cb_ptr {
             // SAFETY: `ptr` 由当前线程上层的 `ModalDispatchGuard` 挂载，且 `MODAL_FRAME_BUSY` 已阻止重入。
@@ -1310,12 +1325,12 @@ mod win32 {
                 LRESULT(0)
             }
             WM_MOVE => {
-                // `WM_MOVE` 的 lParam 是客户区左上角的屏幕物理坐标；尺寸变化由 `WM_SIZE` 处理。
+                // `WM_MOVE` 的 lParam 是客户区左上角的屏幕物理坐标，本身不改变窗口尺寸与内部布局。
+                // 拖拽左/上边框缩放时 Windows 会先派发 `WM_MOVE` 再紧跟 `WM_SIZE`；此处仅原地合并
+                // 位置事件，不立即同步刷帧，由紧随其后的 `WM_SIZE` 或退出模态后的主循环统一消费。
                 let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 push_coalesced_event(&mut data.events.borrow_mut(), PlatformEvent::Moved { x, y });
-                data.redraw_requested.store(true, Ordering::Release);
-                trigger_modal_immediate_frame(hwnd);
                 LRESULT(0)
             }
             WM_DPICHANGED => {
@@ -2495,13 +2510,9 @@ mod win32 {
                         entry.state.pacer.request_immediate(now);
                         if app.frame(&mut entry.state, &entry.window) == Flow::Exit {
                             modal_exit = true;
-                            return;
                         }
-                        if pump_a11y(&mut app, &mut entry.a11y, &mut entry.state, &entry.window)
-                            == Flow::Exit
-                        {
-                            modal_exit = true;
-                        }
+                        // 模态拖拽缩放期间跳过高频同步无障碍树更新；退出模态拖拽（`WM_EXITSIZEMOVE`）后
+                        // 主循环会统一执行一次 `pump_a11y` 同步最终几何信息。
                     };
                     let _guard = ModalDispatchGuard::install(&mut modal_step);
                     unsafe {
