@@ -4550,3 +4550,50 @@ fn sidebar_grouping_switcher_decouples_mode_from_navigation_and_syncs_planned() 
     assert!(app.regions.iter().any(|r| r.node == origin_toggle_id));
     assert!(app.regions.iter().any(|r| r.node == planned_off_id));
 }
+
+#[test]
+fn performance_hud_buttons_switch_mode_metric_corner_and_pause_without_closing() {
+    let mut app = GalleryApp::new();
+    app.resize(1440.0, 900.0);
+    app.state.show_hud = true;
+    app.rebuild();
+
+    let hud_overlay = target::id(Target::HudOverlay);
+    // 默认以紧凑胶囊态悬浮，不遮挡右侧控件。
+    assert_eq!(
+        app.state.perf.monitor_state.mode,
+        unbound_widgets::PerformanceMonitorMode::Compact
+    );
+
+    // 点击展开按钮切换至 Standard 浮层卡片，且不会误关 HUD。
+    app.click(unbound_widgets::toggle_button_key(hud_overlay), Vec2::ZERO);
+    assert!(app.state.show_hud);
+    assert_eq!(
+        app.state.perf.monitor_state.mode,
+        unbound_widgets::PerformanceMonitorMode::Standard
+    );
+
+    // 点击卡片本体不会误关 HUD（修复原先复用 Target::Hud 导致的误关缺陷）。
+    app.click(hud_overlay, Vec2::ZERO);
+    assert!(app.state.show_hud);
+
+    // 点击四档指标标签、冻结按钮、四角切换按钮与展开完整面板按钮。
+    app.click(unbound_widgets::metric_tab_key(hud_overlay, 1), Vec2::ZERO);
+    assert_eq!(
+        app.state.perf.monitor_state.metric,
+        unbound_widgets::PerformanceChartMetric::GpuTimeMs
+    );
+
+    app.click(unbound_widgets::pause_button_key(hud_overlay), Vec2::ZERO);
+    assert!(app.state.perf.monitor_state.paused);
+
+    let prev_corner = app.state.perf.monitor_state.corner;
+    app.click(unbound_widgets::corner_button_key(hud_overlay), Vec2::ZERO);
+    assert_ne!(app.state.perf.monitor_state.corner, prev_corner);
+
+    app.click(unbound_widgets::expand_button_key(hud_overlay), Vec2::ZERO);
+    assert_eq!(
+        app.state.perf.monitor_state.mode,
+        unbound_widgets::PerformanceMonitorMode::Expanded
+    );
+}

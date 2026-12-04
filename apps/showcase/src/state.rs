@@ -833,6 +833,8 @@ impl Default for GalleryState {
             perf: {
                 let mut collector = unbound_app::PerformanceCollector::new();
                 collector.set_fps_limit(120);
+                // Showcase 浮层默认以紧凑胶囊态出现，避免遮挡右侧选项面板，可一键展开至标准/完整态。
+                collector.monitor_state.mode = unbound_widgets::PerformanceMonitorMode::Compact;
                 collector
             },
             content_scroll: 0.0,

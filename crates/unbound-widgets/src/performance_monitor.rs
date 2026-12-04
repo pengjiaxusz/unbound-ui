@@ -12,6 +12,7 @@
 use crate::ergonomics::{AlignX, AlignY};
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_gpu::data::GpuPayload;
 use unbound_gpu::{FrameTiming, GpuMemoryWatermark, GpuPrimitiveInstance};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
@@ -22,7 +23,9 @@ use crate::overlay::{
     acrylic_surface_primitives, AcrylicPreset, BackdropRequest, ACRYLIC_OVERLAY_RADIUS,
     ACRYLIC_OVERLAY_SHADOW,
 };
-use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{
+    curve_stroke, dashed_line_stroke, glyphs as emit_glyphs, outlined, polyline_stroke, surface,
+};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 默认滑动历史窗口容量（帧）。
@@ -32,26 +35,61 @@ pub const DEFAULT_PERF_BUDGET_MS: f32 = 16.666_666;
 /// 浮层停靠默认外边距（逻辑像素）。
 pub const DEFAULT_PERF_MARGIN: f32 = 14.0;
 /// Compact 胶囊默认尺寸。
-pub const COMPACT_HUD_SIZE: Vec2 = Vec2::new(228.0, 34.0);
-/// Standard 浮层卡片默认尺寸。
-pub const STANDARD_HUD_SIZE: Vec2 = Vec2::new(272.0, 212.0);
+pub const COMPACT_HUD_SIZE: Vec2 = Vec2::new(240.0, 36.0);
+/// Standard 浮层卡片默认尺寸（容纳顶栏、双栏 KPI、4 档指标标签、图表区、CPU/GPU 占比条与底栏，杜绝溢出）。
+pub const STANDARD_HUD_SIZE: Vec2 = Vec2::new(316.0, 304.0);
 /// Expanded 嵌入式面板默认最小尺寸。
-pub const EXPANDED_PANEL_MIN_SIZE: Vec2 = Vec2::new(520.0, 276.0);
+pub const EXPANDED_PANEL_MIN_SIZE: Vec2 = Vec2::new(520.0, 320.0);
 
 const LAYER: u8 = 1;
 const TOGGLE_KEY_SALT: u64 = 0x5045_5246_0000_0001;
 const METRIC_KEY_SALT: u64 = 0x5045_5246_0000_0002;
+const PAUSE_KEY_SALT: u64 = 0x5045_5246_0000_0003;
+const CORNER_KEY_SALT: u64 = 0x5045_5246_0000_0004;
+const EXPAND_KEY_SALT: u64 = 0x5045_5246_0000_0005;
+const COPY_KEY_SALT: u64 = 0x5045_5246_0000_0006;
+const METRIC_TAB_KEY_BASE: u64 = 0x5045_5246_0000_0010;
 
-/// 派生「展开/收起」切换按钮的稳定子节点键。
+/// 派生「展开/收起（Compact ↔ Standard）」切换按钮的稳定子节点键。
 #[must_use]
 pub const fn toggle_button_key(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ TOGGLE_KEY_SALT
 }
 
-/// 派生「切换滚动曲线指标」按钮的稳定子节点键。
+/// 派生「循环切换滚动曲线指标」按钮的稳定子节点键。
 #[must_use]
 pub const fn metric_button_key(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ METRIC_KEY_SALT
+}
+
+/// 派生「冻结/恢复采样」按钮的稳定子节点键。
+#[must_use]
+pub const fn pause_button_key(node: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ PAUSE_KEY_SALT
+}
+
+/// 派生「切换停靠角落」按钮的稳定子节点键。
+#[must_use]
+pub const fn corner_button_key(node: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ CORNER_KEY_SALT
+}
+
+/// 派生「展开/还原完整分析面板（Standard ↔ Expanded）」按钮的稳定子节点键。
+#[must_use]
+pub const fn expand_button_key(node: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ EXPAND_KEY_SALT
+}
+
+/// 派生「复制性能快照摘要」按钮的稳定子节点键。
+#[must_use]
+pub const fn copy_button_key(node: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ COPY_KEY_SALT
+}
+
+/// 派生第 `index` 个（`0..4`）指标分段标签的稳定子节点键。
+#[must_use]
+pub const fn metric_tab_key(node: u64, index: usize) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (METRIC_TAB_KEY_BASE + index as u64)
 }
 
 /// 单帧 CPU 分阶段耗时（毫秒）。
@@ -322,6 +360,28 @@ impl PerformanceSnapshot {
             custom_metrics: vec![CustomMetric::new("Assets", "248 cached")],
         }
     }
+
+    /// 格式化便于复制与排障的纯文本性能快照摘要。
+    #[must_use]
+    pub fn format_summary(&self) -> String {
+        let gpu = self
+            .gpu
+            .map_or_else(|| "N/A".to_owned(), |g| format!("{:.2} ms", g.total_ms));
+        format!(
+            "FPS: {:.0} (1% Low {:.0}) | Frame: {:.2} ms (P95 {:.1}, Budget {:.1} ms) | CPU: {:.2} ms | GPU: {gpu} | Primitives: {}/{} | Glyphs: {} | Draw: {} dc | Upload: {}",
+            self.fps,
+            self.fps_1_percent_low,
+            self.frame_ms,
+            self.frame_ms_p95,
+            self.budget_ms,
+            self.cpu.total_ms(),
+            self.visible_primitives,
+            self.submitted_primitives,
+            self.glyph_count,
+            self.draw_calls,
+            format_bytes_compact(self.upload_bytes),
+        )
+    }
 }
 
 /// 性能监测器展示形态。
@@ -346,6 +406,19 @@ pub enum PerformanceMonitorCorner {
     BottomRight,
 }
 
+impl PerformanceMonitorCorner {
+    /// 按顺时针顺序轮换停靠角落，便于一键避让下方内容。
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::BottomRight => Self::BottomLeft,
+            Self::BottomLeft => Self::TopLeft,
+            Self::TopLeft => Self::TopRight,
+            Self::TopRight => Self::BottomRight,
+        }
+    }
+}
+
 /// 滚动曲线当前展示的指标序列。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PerformanceChartMetric {
@@ -357,6 +430,14 @@ pub enum PerformanceChartMetric {
 }
 
 impl PerformanceChartMetric {
+    /// 全部四档指标顺序，供分段标签页直接渲染与索引。
+    pub const ALL: [Self; 4] = [
+        Self::FrameTimeMs,
+        Self::GpuTimeMs,
+        Self::UploadBytes,
+        Self::DrawCalls,
+    ];
+
     /// 循环切换至下一个曲线指标。
     #[must_use]
     pub const fn next(self) -> Self {
@@ -379,6 +460,17 @@ impl PerformanceChartMetric {
         }
     }
 
+    /// 返回用于四档分段标签页的紧凑标签。
+    #[must_use]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::FrameTimeMs => "Frame ms",
+            Self::GpuTimeMs => "GPU ms",
+            Self::UploadBytes => "Upload",
+            Self::DrawCalls => "Draws",
+        }
+    }
+
     /// 从单个采样点提取对应数值。
     #[must_use]
     pub fn sample_value(self, sample: &PerformanceFrameSample) -> f32 {
@@ -391,6 +483,23 @@ impl PerformanceChartMetric {
     }
 }
 
+/// 性能监测器子控件点击产生的语义动作。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PerformanceMonitorAction {
+    /// 未命中任何子控件。
+    None,
+    /// 展示形态已切换。
+    ModeChanged(PerformanceMonitorMode),
+    /// 图表指标已切换。
+    MetricChanged(PerformanceChartMetric),
+    /// 浮层停靠角落已轮换。
+    CornerChanged(PerformanceMonitorCorner),
+    /// 采样冻结状态已切换。
+    PausedChanged(bool),
+    /// 请求复制当前性能快照文本摘要。
+    CopySnapshot,
+}
+
 /// 性能监测器运行时交互状态（瞬态诊断状态，不落盘，符合 ADR-0062）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PerformanceMonitorState {
@@ -398,6 +507,8 @@ pub struct PerformanceMonitorState {
     pub mode: PerformanceMonitorMode,
     pub corner: PerformanceMonitorCorner,
     pub metric: PerformanceChartMetric,
+    /// 是否冻结实时采样以便排查单帧尖峰。
+    pub paused: bool,
 }
 
 impl Default for PerformanceMonitorState {
@@ -407,6 +518,7 @@ impl Default for PerformanceMonitorState {
             mode: PerformanceMonitorMode::Standard,
             corner: PerformanceMonitorCorner::BottomRight,
             metric: PerformanceChartMetric::FrameTimeMs,
+            paused: false,
         }
     }
 }
@@ -428,22 +540,69 @@ impl PerformanceMonitorState {
         };
     }
 
+    /// 在 Standard 浮层与 Expanded 完整分析面板之间切换。
+    pub fn toggle_expanded(&mut self) {
+        self.mode = match self.mode {
+            PerformanceMonitorMode::Expanded => PerformanceMonitorMode::Standard,
+            PerformanceMonitorMode::Compact | PerformanceMonitorMode::Standard => {
+                PerformanceMonitorMode::Expanded
+            }
+        };
+    }
+
+    /// 切换采样冻结状态并返回新值。
+    pub fn toggle_paused(&mut self) -> bool {
+        self.paused = !self.paused;
+        self.paused
+    }
+
+    /// 顺时针切换浮层停靠角。
+    pub fn cycle_corner(&mut self) {
+        self.corner = self.corner.next();
+    }
+
     /// 切换滚动曲线指标。
     pub fn cycle_metric(&mut self) {
         self.metric = self.metric.next();
     }
 
-    /// 处理子部件点击事件；命中返回 `true`。
-    pub fn handle_click(&mut self, base_node: u64, clicked_key: u64) -> bool {
+    /// 处理全部子部件点击事件并返回语义动作。
+    pub fn handle_action(&mut self, base_node: u64, clicked_key: u64) -> PerformanceMonitorAction {
         if clicked_key == toggle_button_key(base_node) {
             self.toggle_compact();
-            return true;
+            return PerformanceMonitorAction::ModeChanged(self.mode);
+        }
+        if clicked_key == expand_button_key(base_node) {
+            self.toggle_expanded();
+            return PerformanceMonitorAction::ModeChanged(self.mode);
+        }
+        if clicked_key == pause_button_key(base_node) {
+            let paused = self.toggle_paused();
+            return PerformanceMonitorAction::PausedChanged(paused);
+        }
+        if clicked_key == corner_button_key(base_node) {
+            self.cycle_corner();
+            return PerformanceMonitorAction::CornerChanged(self.corner);
+        }
+        if clicked_key == copy_button_key(base_node) {
+            return PerformanceMonitorAction::CopySnapshot;
         }
         if clicked_key == metric_button_key(base_node) {
             self.cycle_metric();
-            return true;
+            return PerformanceMonitorAction::MetricChanged(self.metric);
         }
-        false
+        for (idx, &metric) in PerformanceChartMetric::ALL.iter().enumerate() {
+            if clicked_key == metric_tab_key(base_node, idx) {
+                self.metric = metric;
+                return PerformanceMonitorAction::MetricChanged(metric);
+            }
+        }
+        PerformanceMonitorAction::None
+    }
+
+    /// 处理子部件点击事件；命中返回 `true`。
+    pub fn handle_click(&mut self, base_node: u64, clicked_key: u64) -> bool {
+        self.handle_action(base_node, clicked_key) != PerformanceMonitorAction::None
     }
 }
 
@@ -494,6 +653,8 @@ pub struct PerformanceMonitorDesc {
     pub click_through: bool,
     /// 是否绘制目标帧预算参考线。
     pub show_budget_line: bool,
+    /// 当前是否处于冻结采样态（用于显示徽标与暂停/恢复图标）。
+    pub paused: bool,
     /// 绘制基准 Z 层级。
     pub z: u16,
 }
@@ -510,6 +671,7 @@ impl PerformanceMonitorDesc {
             acrylic: AcrylicPreset::Transient,
             click_through: false,
             show_budget_line: true,
+            paused: false,
             z: 1,
         }
     }
@@ -531,6 +693,7 @@ impl PerformanceMonitorDesc {
             acrylic: AcrylicPreset::Transient,
             click_through: false,
             show_budget_line: true,
+            paused: false,
             z: unbound_abi::PORTAL_Z_BASE as u16 + 40,
         }
     }
@@ -546,6 +709,7 @@ impl PerformanceMonitorDesc {
             acrylic: AcrylicPreset::Solid,
             click_through: false,
             show_budget_line: true,
+            paused: false,
             z: 1,
         }
     }
@@ -577,6 +741,12 @@ impl PerformanceMonitorDesc {
     #[must_use]
     pub const fn with_budget_line(mut self, show: bool) -> Self {
         self.show_budget_line = show;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_paused(mut self, paused: bool) -> Self {
+        self.paused = paused;
         self
     }
 
@@ -769,20 +939,41 @@ fn emit_compact<T>(
     let snap = &desc.snapshot;
 
     // 左侧状态圆点
+    let dot_color = if desc.paused {
+        Token::WARNING
+    } else {
+        badge_color
+    };
     let dot = Rect::new(
         rect.origin.x + 11.0,
         rect.origin.y + (rect.size.y - 8.0) * 0.5,
         8.0,
         8.0,
     );
-    out.primitives.push(surface(dot, 4.0, badge_color, z + 2));
+    out.primitives.push(surface(dot, 4.0, dot_color, z + 2));
 
-    let label = if snap.is_idle {
+    let label = if desc.paused {
+        format!("Paused · {:.1} ms", snap.frame_ms)
+    } else if snap.is_idle {
         format!("Idle · {:.1} ms", snap.frame_ms)
     } else {
         format!("{:.0} FPS · {:.1} ms", snap.fps, snap.frame_ms)
     };
-    let text_w = (rect.size.x - 86.0).max(72.0);
+    let expand_sz = 20.0;
+    let expand_rect = Rect::new(
+        rect.max().x - expand_sz - 8.0,
+        rect.origin.y + (rect.size.y - expand_sz) * 0.5,
+        expand_sz,
+        expand_sz,
+    );
+    let spark_w = 48.0;
+    let spark = Rect::new(
+        expand_rect.origin.x - spark_w - 8.0,
+        rect.origin.y + 8.0,
+        spark_w,
+        (rect.size.y - 16.0).max(6.0),
+    );
+    let text_w = (spark.origin.x - (rect.origin.x + 25.0) - 6.0).max(72.0);
     push_text(
         out,
         &label,
@@ -795,22 +986,47 @@ fn emit_compact<T>(
         z + 2,
     );
 
-    // 右侧真实迷你实时柱状图（来自 history，绝无合成正弦波）
-    let spark = Rect::new(
-        rect.max().x - 58.0,
-        rect.origin.y + 7.0,
-        46.0,
-        (rect.size.y - 14.0).max(6.0),
-    );
-    emit_history_bars(
+    // 右侧解析矢量迷你折线（基于 `polyline_stroke`，平滑抗锯齿）
+    emit_sparkline_curve(
         &mut out.primitives,
+        &mut out.payloads,
         spark,
         &snap.history,
-        PerformanceChartMetric::FrameTimeMs,
         snap.budget_ms,
-        false,
-        16,
+        dot_color,
+        24,
         z + 2,
+    );
+
+    // 最右侧展开图标按钮（`+` 解析矢量十字）
+    out.primitives.push(outlined(
+        expand_rect,
+        5.0,
+        Token::SURFACE_RAISED,
+        Token::CARD_BORDER,
+        1.0,
+        0.0,
+        z + 2,
+    ));
+    let ecx = expand_rect.center().x;
+    let ecy = expand_rect.center().y;
+    curve_stroke(
+        [ecx - 3.5, ecy],
+        [ecx + 3.5, ecy],
+        1.4,
+        Token::TEXT_PRIMARY,
+        z + 3,
+        &mut out.primitives,
+        &mut out.payloads,
+    );
+    curve_stroke(
+        [ecx, ecy - 3.5],
+        [ecx, ecy + 3.5],
+        1.4,
+        Token::TEXT_PRIMARY,
+        z + 3,
+        &mut out.primitives,
+        &mut out.payloads,
     );
 
     if !desc.click_through {
@@ -838,15 +1054,25 @@ fn emit_standard<T>(
     let z = desc.z;
     let snap = &desc.snapshot;
     let pad = 12.0;
+    let inner_w = (rect.size.x - pad * 2.0).max(120.0);
 
-    // 顶栏：标题 + 状态徽标 + 收起按钮
-    let dot = Rect::new(rect.origin.x + pad, rect.origin.y + 13.0, 7.0, 7.0);
-    out.primitives.push(surface(dot, 3.5, badge_color, z + 2));
-
+    // 1. 顶栏：状态圆点 + 标题 + 预算徽标 + 四个可点击解析矢量图标按钮（Pause / Corner / Collapse / Expand）
+    let header_y = rect.origin.y + 8.0;
+    let dot_color = if desc.paused {
+        Token::WARNING
+    } else {
+        badge_color
+    };
+    out.primitives.push(surface(
+        Rect::new(rect.origin.x + pad, header_y + 6.0, 7.0, 7.0),
+        3.5,
+        dot_color,
+        z + 2,
+    ));
     push_text(
         out,
         "PERFORMANCE",
-        Rect::new(rect.origin.x + pad + 12.0, rect.origin.y + 8.0, 108.0, 16.0),
+        Rect::new(rect.origin.x + pad + 12.0, header_y, 92.0, 20.0),
         9.5,
         600,
         AlignX::Left,
@@ -855,207 +1081,478 @@ fn emit_standard<T>(
         z + 2,
     );
 
-    let status_label = if snap.is_idle {
+    let btn_w = 22.0;
+    let btn_h = 18.0;
+    let btn_gap = 4.0;
+    let btn_y = header_y + 1.0;
+    let expand_rect = Rect::new(rect.max().x - pad - btn_w, btn_y, btn_w, btn_h);
+    let collapse_rect = Rect::new(expand_rect.origin.x - btn_gap - btn_w, btn_y, btn_w, btn_h);
+    let corner_rect = Rect::new(
+        collapse_rect.origin.x - btn_gap - btn_w,
+        btn_y,
+        btn_w,
+        btn_h,
+    );
+    let pause_rect = Rect::new(corner_rect.origin.x - btn_gap - btn_w, btn_y, btn_w, btn_h);
+
+    let status_label = if desc.paused {
+        "PAUSED".to_owned()
+    } else if snap.is_idle {
         "IDLE".to_owned()
     } else {
         format!("{:.0}%", snap.budget_percent())
     };
+    let badge_w = (pause_rect.origin.x - (rect.origin.x + pad + 104.0) - 6.0).max(34.0);
     push_text(
         out,
         &status_label,
-        Rect::new(rect.max().x - 86.0, rect.origin.y + 8.0, 44.0, 16.0),
+        Rect::new(pause_rect.origin.x - badge_w - 6.0, header_y, badge_w, 20.0),
         9.5,
         600,
         AlignX::Right,
         AlignY::Middle,
-        badge_color,
+        dot_color,
         z + 2,
     );
 
-    let toggle_rect = Rect::new(rect.max().x - 36.0, rect.origin.y + 7.0, 24.0, 18.0);
-    out.primitives.push(outlined(
-        toggle_rect,
-        4.0,
-        Token::SURFACE_RAISED,
-        Token::CARD_BORDER,
-        1.0,
-        0.0,
-        z + 2,
-    ));
-    push_text(
-        out,
-        "-",
-        toggle_rect,
-        11.0,
-        600,
-        AlignX::Center,
-        AlignY::Middle,
+    // 绘制四个工具按钮底板与解析矢量图标
+    for (btn_rect, active) in [
+        (pause_rect, desc.paused),
+        (corner_rect, false),
+        (collapse_rect, false),
+        (expand_rect, false),
+    ] {
+        out.primitives.push(outlined(
+            btn_rect,
+            4.0,
+            if active {
+                Token::PRIMARY
+            } else {
+                Token::SURFACE_RAISED
+            },
+            Token::CARD_BORDER,
+            1.0,
+            0.0,
+            z + 2,
+        ));
+    }
+
+    // Pause / Resume 图标
+    let pcx = pause_rect.center().x;
+    let pcy = pause_rect.center().y;
+    let p_tok = if desc.paused {
+        Token::ON_PRIMARY
+    } else {
+        Token::TEXT_PRIMARY
+    };
+    if desc.paused {
+        // 播放三角（恢复采样）
+        curve_stroke(
+            [pcx - 2.5, pcy - 3.5],
+            [pcx - 2.5, pcy + 3.5],
+            1.4,
+            p_tok,
+            z + 3,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+        curve_stroke(
+            [pcx - 2.5, pcy - 3.5],
+            [pcx + 3.5, pcy],
+            1.4,
+            p_tok,
+            z + 3,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+        curve_stroke(
+            [pcx + 3.5, pcy],
+            [pcx - 2.5, pcy + 3.5],
+            1.4,
+            p_tok,
+            z + 3,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+    } else {
+        // 双竖暂停线
+        curve_stroke(
+            [pcx - 2.2, pcy - 3.5],
+            [pcx - 2.2, pcy + 3.5],
+            1.6,
+            p_tok,
+            z + 3,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+        curve_stroke(
+            [pcx + 2.2, pcy - 3.5],
+            [pcx + 2.2, pcy + 3.5],
+            1.6,
+            p_tok,
+            z + 3,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+    }
+
+    // Corner Snap 图标（角落折角）
+    let ccx = corner_rect.center().x;
+    let ccy = corner_rect.center().y;
+    curve_stroke(
+        [ccx - 3.5, ccy - 3.5],
+        [ccx + 3.5, ccy - 3.5],
+        1.3,
         Token::TEXT_PRIMARY,
         z + 3,
+        &mut out.primitives,
+        &mut out.payloads,
+    );
+    curve_stroke(
+        [ccx + 3.5, ccy - 3.5],
+        [ccx + 3.5, ccy + 3.5],
+        1.3,
+        Token::TEXT_PRIMARY,
+        z + 3,
+        &mut out.primitives,
+        &mut out.payloads,
+    );
+    curve_stroke(
+        [ccx - 3.0, ccy + 3.0],
+        [ccx + 2.5, ccy - 2.5],
+        1.3,
+        Token::TEXT_PRIMARY,
+        z + 3,
+        &mut out.primitives,
+        &mut out.payloads,
     );
 
-    // 核心指标行
-    let gpu_str = snap
-        .gpu
-        .map_or_else(|| "N/A".to_owned(), |g| format!("{:.2} ms", g.total_ms));
-    let fps_str = if snap.is_idle {
+    // Collapse 图标（水平短横 `-`）
+    let lcx = collapse_rect.center().x;
+    let lcy = collapse_rect.center().y;
+    curve_stroke(
+        [lcx - 3.5, lcy],
+        [lcx + 3.5, lcy],
+        1.5,
+        Token::TEXT_PRIMARY,
+        z + 3,
+        &mut out.primitives,
+        &mut out.payloads,
+    );
+
+    // Expand 图标（`+`）
+    let xcx = expand_rect.center().x;
+    let xcy = expand_rect.center().y;
+    curve_stroke(
+        [xcx - 3.5, xcy],
+        [xcx + 3.5, xcy],
+        1.4,
+        Token::TEXT_PRIMARY,
+        z + 3,
+        &mut out.primitives,
+        &mut out.payloads,
+    );
+    curve_stroke(
+        [xcx, xcy - 3.5],
+        [xcx, xcy + 3.5],
+        1.4,
+        Token::TEXT_PRIMARY,
+        z + 3,
+        &mut out.primitives,
+        &mut out.payloads,
+    );
+
+    // 2. 双栏核心 KPI 卡（FPS + Frame ms）
+    let kpi_y = header_y + 26.0;
+    let kpi_h = 50.0;
+    let kpi_gap = 8.0;
+    let kpi_w = (inner_w - kpi_gap) * 0.5;
+    let left_kpi = Rect::new(rect.origin.x + pad, kpi_y, kpi_w, kpi_h);
+    let right_kpi = Rect::new(left_kpi.max().x + kpi_gap, kpi_y, kpi_w, kpi_h);
+
+    let fps_main = if snap.is_idle {
         "Idle".to_owned()
     } else {
-        format!("{:.0} (1% {:.0})", snap.fps, snap.fps_1_percent_low)
+        format!("{:.0} FPS", snap.fps)
     };
-    let frame_str = format!("{:.2} ms (P95 {:.1})", snap.frame_ms, snap.frame_ms_p95);
-    let cpu_gpu_str = format!("{:.2} / {gpu_str}", snap.cpu.total_ms());
-    let scene_str = format!(
-        "{}/{} · {} gl",
-        snap.visible_primitives, snap.submitted_primitives, snap.glyph_count
-    );
-    let draw_str = format!(
-        "{} dc · {} {}",
-        snap.draw_calls,
-        format_bytes_compact(snap.upload_bytes),
-        if snap.incremental_upload {
-            "inc"
-        } else {
-            "full"
-        }
-    );
-    let rows = [
-        ("FPS", fps_str),
-        ("Frame", frame_str),
-        ("CPU / GPU", cpu_gpu_str),
-        ("Scene", scene_str),
-        ("Draw / Up", draw_str),
-    ];
+    let fps_sub = format!("1% Low {:.0}", snap.fps_1_percent_low);
+    let frame_main = format!("{:.2} ms", snap.frame_ms);
+    let frame_sub = format!("P95 {:.1} · Bud {:.1}", snap.frame_ms_p95, snap.budget_ms);
 
-    let mut y = rect.origin.y + 30.0;
-    for (label, value) in &rows {
+    for (card, main_val, sub_val, val_col) in [
+        (left_kpi, fps_main, fps_sub, dot_color),
+        (right_kpi, frame_main, frame_sub, Token::TEXT_PRIMARY),
+    ] {
+        out.primitives.push(outlined(
+            card,
+            7.0,
+            Token::SURFACE_SUNKEN,
+            Token::CARD_BORDER,
+            1.0,
+            0.0,
+            z + 1,
+        ));
         push_text(
             out,
-            label,
-            Rect::new(rect.origin.x + pad, y, 68.0, 16.0),
-            9.5,
-            500,
-            AlignX::Left,
+            &main_val,
+            Rect::new(
+                card.origin.x + 8.0,
+                card.origin.y + 6.0,
+                (card.size.x - 16.0).max(20.0),
+                22.0,
+            ),
+            15.0,
+            700,
+            AlignX::Center,
+            AlignY::Middle,
+            val_col,
+            z + 2,
+        );
+        push_text(
+            out,
+            &sub_val,
+            Rect::new(
+                card.origin.x + 6.0,
+                card.origin.y + 30.0,
+                (card.size.x - 12.0).max(20.0),
+                14.0,
+            ),
+            8.5,
+            400,
+            AlignX::Center,
             AlignY::Middle,
             Token::TEXT_SECONDARY,
             z + 2,
         );
-        push_text(
-            out,
-            value,
-            Rect::new(
-                rect.origin.x + pad + 70.0,
-                y,
-                (rect.size.x - pad * 2.0 - 70.0).max(40.0),
-                16.0,
-            ),
-            9.5,
-            600,
-            AlignX::Right,
-            AlignY::Middle,
-            Token::TEXT_PRIMARY,
-            z + 2,
-        );
-        y += 18.0;
     }
 
-    // 指标切换胶囊 + 真实滚动曲线区
-    let metric_rect = Rect::new(rect.origin.x + pad, y + 4.0, 78.0, 18.0);
+    // 3. 四档可点击指标分段标签（Frame ms / GPU ms / Upload / Draws）
+    let tabs_y = kpi_y + kpi_h + 8.0;
+    let tabs_h = 22.0;
+    let tabs_track = Rect::new(rect.origin.x + pad, tabs_y, inner_w, tabs_h);
     out.primitives.push(outlined(
-        metric_rect,
-        4.0,
-        Token::SURFACE_RAISED,
-        Token::CARD_BORDER,
-        1.0,
-        0.0,
-        z + 2,
-    ));
-    push_text(
-        out,
-        desc.metric.label(),
-        metric_rect,
-        9.0,
-        500,
-        AlignX::Center,
-        AlignY::Middle,
-        Token::TEXT_PRIMARY,
-        z + 3,
-    );
-
-    let budget_tag = format!("Budget {:.1} ms", snap.budget_ms);
-    push_text(
-        out,
-        &budget_tag,
-        Rect::new(
-            metric_rect.max().x + 6.0,
-            y + 4.0,
-            (rect.max().x - pad - metric_rect.max().x - 6.0).max(40.0),
-            18.0,
-        ),
-        8.5,
-        400,
-        AlignX::Right,
-        AlignY::Middle,
-        Token::TEXT_SECONDARY,
-        z + 2,
-    );
-
-    let chart_top = metric_rect.max().y + 6.0;
-    let chart_h = (rect.max().y - pad - chart_top).max(24.0);
-    let chart_rect = Rect::new(
-        rect.origin.x + pad,
-        chart_top,
-        (rect.size.x - pad * 2.0).max(40.0),
-        chart_h,
-    );
-    out.primitives.push(outlined(
-        chart_rect,
-        5.0,
+        tabs_track,
+        6.0,
         Token::SURFACE_SUNKEN,
         Token::CARD_BORDER,
         1.0,
         0.0,
-        z + 2,
+        z + 1,
     ));
-    emit_history_bars(
-        &mut out.primitives,
-        chart_rect.inflate(-3.0),
-        &snap.history,
-        desc.metric,
-        snap.budget_ms,
-        desc.show_budget_line,
-        48,
-        z + 3,
-    );
+    let tab_w = (inner_w - 4.0) / PerformanceChartMetric::ALL.len() as f32;
+    let mut tab_rects = [Rect::new(0.0, 0.0, 0.0, 0.0); 4];
+    for (idx, &metric) in PerformanceChartMetric::ALL.iter().enumerate() {
+        let tr = Rect::new(
+            tabs_track.origin.x + 2.0 + idx as f32 * tab_w,
+            tabs_track.origin.y + 2.0,
+            tab_w,
+            tabs_h - 4.0,
+        );
+        tab_rects[idx] = tr;
+        let selected = desc.metric == metric;
+        if selected {
+            out.primitives.push(surface(tr, 4.0, Token::PRIMARY, z + 2));
+        }
+        push_text(
+            out,
+            metric.short_label(),
+            tr,
+            8.5,
+            if selected { 600 } else { 500 },
+            AlignX::Center,
+            AlignY::Middle,
+            if selected {
+                Token::ON_PRIMARY
+            } else {
+                Token::TEXT_SECONDARY
+            },
+            z + 3,
+        );
+    }
 
+    // 4. 底部锚定区：紧凑底栏 + CPU/GPU 堆叠占比条（严格收在 `rect.max().y - pad` 内）
+    let footer_h = 14.0;
+    let footer_y = (rect.max().y - pad - footer_h).max(tabs_y + tabs_h + 4.0);
+    let cpu_bar_h = 22.0;
+    let cpu_bar_y = footer_y - cpu_bar_h - 6.0;
+
+    let cap_str = if snap.fps_limit == 0 {
+        "Inf".to_owned()
+    } else {
+        snap.fps_limit.to_string()
+    };
+    let footer_text = format!(
+        "{}/{} · {} gl | {} dc · {} | Cap {}",
+        snap.visible_primitives,
+        snap.submitted_primitives,
+        snap.glyph_count,
+        snap.draw_calls,
+        format_bytes_compact(snap.upload_bytes),
+        cap_str
+    );
+    if footer_y + footer_h <= rect.max().y - 4.0 {
+        push_text(
+            out,
+            &footer_text,
+            Rect::new(rect.origin.x + pad, footer_y, inner_w, footer_h),
+            8.5,
+            400,
+            AlignX::Center,
+            AlignY::Middle,
+            Token::TEXT_SECONDARY,
+            z + 2,
+        );
+    }
+
+    // CPU / GPU 堆叠比例条
+    if cpu_bar_y >= tabs_y + tabs_h + 6.0 {
+        let cpu_ms = snap.cpu.total_ms();
+        let gpu_ms = snap.gpu.map_or(0.0, |g| g.total_ms);
+        let sum_ms = (cpu_ms + gpu_ms).max(0.001);
+        let cpu_frac = (cpu_ms / sum_ms).clamp(0.15, 0.85);
+        let bar_rect = Rect::new(rect.origin.x + pad, cpu_bar_y, inner_w, cpu_bar_h);
+        out.primitives.push(outlined(
+            bar_rect,
+            5.0,
+            Token::SURFACE_SUNKEN,
+            Token::CARD_BORDER,
+            1.0,
+            0.0,
+            z + 1,
+        ));
+        let cpu_w = ((inner_w - 4.0) * cpu_frac).max(24.0);
+        let gpu_w = (inner_w - 4.0 - cpu_w - 2.0).max(0.0);
+        let cpu_seg = Rect::new(
+            bar_rect.origin.x + 2.0,
+            bar_rect.origin.y + 2.0,
+            cpu_w,
+            cpu_bar_h - 4.0,
+        );
+        out.primitives
+            .push(surface(cpu_seg, 3.0, Token::PRIMARY, z + 2));
+        let cpu_label = format!("CPU {:.2} ms", cpu_ms);
+        push_text(
+            out,
+            &cpu_label,
+            Rect::new(
+                cpu_seg.origin.x + 6.0,
+                cpu_seg.origin.y,
+                (cpu_seg.size.x - 8.0).max(20.0),
+                cpu_seg.size.y,
+            ),
+            8.5,
+            600,
+            AlignX::Left,
+            AlignY::Middle,
+            Token::ON_PRIMARY,
+            z + 3,
+        );
+        if gpu_w >= 24.0 {
+            let gpu_seg = Rect::new(
+                cpu_seg.max().x + 2.0,
+                bar_rect.origin.y + 2.0,
+                gpu_w,
+                cpu_bar_h - 4.0,
+            );
+            out.primitives
+                .push(surface(gpu_seg, 3.0, Token::WARNING, z + 2));
+            let gpu_label = snap.gpu.map_or_else(
+                || "GPU N/A".to_owned(),
+                |g| format!("GPU {:.2} ms", g.total_ms),
+            );
+            push_text(
+                out,
+                &gpu_label,
+                Rect::new(
+                    gpu_seg.origin.x + 4.0,
+                    gpu_seg.origin.y,
+                    (gpu_seg.size.x - 8.0).max(20.0),
+                    gpu_seg.size.y,
+                ),
+                8.5,
+                600,
+                AlignX::Right,
+                AlignY::Middle,
+                Token::ON_PRIMARY,
+                z + 3,
+            );
+        }
+    }
+
+    // 5. 严格受控的滚动图表区（绝不向下冲出卡片边框）
+    let chart_top = tabs_y + tabs_h + 8.0;
+    let chart_bottom = (cpu_bar_y - 6.0).min(rect.max().y - pad);
+    let chart_h = chart_bottom - chart_top;
+    if chart_h >= 20.0 {
+        let chart_rect = Rect::new(rect.origin.x + pad, chart_top, inner_w, chart_h);
+        out.primitives.push(outlined(
+            chart_rect,
+            6.0,
+            Token::SURFACE_SUNKEN,
+            Token::CARD_BORDER,
+            1.0,
+            0.0,
+            z + 1,
+        ));
+        emit_history_bars(
+            &mut out.primitives,
+            &mut out.payloads,
+            chart_rect.inflate(-4.0),
+            &snap.history,
+            desc.metric,
+            snap.budget_ms,
+            desc.show_budget_line,
+            48,
+            z + 2,
+        );
+    }
+
+    // 6. 交互热区与无障碍节点
     if !desc.click_through {
         out.hit = Some(HitRegion::new(node, LAYER, u32::from(z), rect));
-        out.sub_hits.push(
-            HitRegion::new(
+        for (key, r, label) in [
+            (
+                pause_button_key(node),
+                pause_rect,
+                if desc.paused {
+                    "Resume performance monitor"
+                } else {
+                    "Pause performance monitor"
+                },
+            ),
+            (
+                corner_button_key(node),
+                corner_rect,
+                "Snap performance monitor corner",
+            ),
+            (
                 toggle_button_key(node),
-                LAYER,
-                u32::from(z + 3),
-                toggle_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
-        );
-        out.sub_hits.push(
-            HitRegion::new(
-                metric_button_key(node),
-                LAYER,
-                u32::from(z + 3),
-                metric_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
-        );
-        out.sub_a11y.push((
-            toggle_button_key(node),
-            A11yNode::new(Role::Button, "Collapse performance monitor", toggle_rect),
-        ));
-        out.sub_a11y.push((
-            metric_button_key(node),
-            A11yNode::new(Role::Button, "Switch chart metric", metric_rect),
-        ));
+                collapse_rect,
+                "Collapse performance monitor",
+            ),
+            (
+                expand_button_key(node),
+                expand_rect,
+                "Expand performance monitor",
+            ),
+        ] {
+            out.sub_hits.push(
+                HitRegion::new(key, LAYER, u32::from(z + 4), r).with_cursor(CursorKind::Pointer),
+            );
+            out.sub_a11y
+                .push((key, A11yNode::new(Role::Button, label, r)));
+        }
+        for (idx, &metric) in PerformanceChartMetric::ALL.iter().enumerate() {
+            let key = metric_tab_key(node, idx);
+            let r = tab_rects[idx];
+            out.sub_hits.push(
+                HitRegion::new(key, LAYER, u32::from(z + 4), r).with_cursor(CursorKind::Pointer),
+            );
+            out.sub_a11y.push((
+                key,
+                A11yNode::new(Role::Tab, format!("Show {} chart", metric.label()), r),
+            ));
+        }
     }
 }
 
@@ -1243,27 +1740,75 @@ fn emit_expanded<T>(
         Token::TEXT_PRIMARY,
         z + 3,
     );
-    let chart_hint = format!(
-        "{} samples · budget {:.1} ms",
-        snap.history.len(),
-        snap.budget_ms
+    let copy_rect = Rect::new(
+        left_rect.max().x - 62.0,
+        left_rect.origin.y + 8.0,
+        52.0,
+        20.0,
     );
-    push_text(
-        out,
-        &chart_hint,
-        Rect::new(
-            metric_rect.max().x + 8.0,
-            left_rect.origin.y + 8.0,
-            (left_rect.max().x - 10.0 - metric_rect.max().x - 8.0).max(40.0),
-            20.0,
+    let pause_rect = Rect::new(
+        copy_rect.origin.x - 60.0,
+        left_rect.origin.y + 8.0,
+        54.0,
+        20.0,
+    );
+    for (r, text, active) in [
+        (
+            pause_rect,
+            if desc.paused { "Resume" } else { "Freeze" },
+            desc.paused,
         ),
-        9.0,
-        400,
-        AlignX::Right,
-        AlignY::Middle,
-        Token::TEXT_SECONDARY,
-        z + 2,
-    );
+        (copy_rect, "Copy", false),
+    ] {
+        out.primitives.push(outlined(
+            r,
+            5.0,
+            if active {
+                Token::PRIMARY
+            } else {
+                Token::SURFACE_RAISED
+            },
+            Token::CARD_BORDER,
+            1.0,
+            0.0,
+            z + 2,
+        ));
+        push_text(
+            out,
+            text,
+            r,
+            9.0,
+            500,
+            AlignX::Center,
+            AlignY::Middle,
+            if active {
+                Token::ON_PRIMARY
+            } else {
+                Token::TEXT_PRIMARY
+            },
+            z + 3,
+        );
+    }
+    let chart_hint = format!("{}f · {:.1}ms", snap.history.len(), snap.budget_ms);
+    let hint_w = (pause_rect.origin.x - metric_rect.max().x - 12.0).max(0.0);
+    if hint_w >= 48.0 {
+        push_text(
+            out,
+            &chart_hint,
+            Rect::new(
+                metric_rect.max().x + 6.0,
+                left_rect.origin.y + 8.0,
+                hint_w,
+                20.0,
+            ),
+            8.5,
+            400,
+            AlignX::Right,
+            AlignY::Middle,
+            Token::TEXT_SECONDARY,
+            z + 2,
+        );
+    }
 
     let plot_rect = Rect::new(
         left_rect.origin.x + 10.0,
@@ -1273,6 +1818,7 @@ fn emit_expanded<T>(
     );
     emit_history_bars(
         &mut out.primitives,
+        &mut out.payloads,
         plot_rect,
         &snap.history,
         desc.metric,
@@ -1457,6 +2003,22 @@ fn emit_expanded<T>(
             metric_button_key(node),
             A11yNode::new(Role::Button, "Switch chart metric", metric_rect),
         ));
+        out.sub_hits.push(
+            HitRegion::new(pause_button_key(node), LAYER, u32::from(z + 3), pause_rect)
+                .with_cursor(CursorKind::Pointer),
+        );
+        out.sub_a11y.push((
+            pause_button_key(node),
+            A11yNode::new(Role::Button, "Freeze performance monitor", pause_rect),
+        ));
+        out.sub_hits.push(
+            HitRegion::new(copy_button_key(node), LAYER, u32::from(z + 3), copy_rect)
+                .with_cursor(CursorKind::Pointer),
+        );
+        out.sub_a11y.push((
+            copy_button_key(node),
+            A11yNode::new(Role::Button, "Copy performance snapshot", copy_rect),
+        ));
     }
 }
 
@@ -1516,8 +2078,45 @@ fn emit_stage_row<T>(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn emit_sparkline_curve(
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+    plot: Rect,
+    history: &[PerformanceFrameSample],
+    budget_ms: f32,
+    color: Token,
+    max_points: usize,
+    z: u16,
+) {
+    if plot.size.x <= 4.0 || plot.size.y <= 4.0 || history.len() < 2 {
+        return;
+    }
+    let slice = if history.len() > max_points {
+        &history[history.len() - max_points..]
+    } else {
+        history
+    };
+    let y_max = (budget_ms.max(1.0) * 1.5).max(
+        slice
+            .iter()
+            .map(|s| s.work_ms.max(0.0))
+            .fold(0.0f32, f32::max),
+    );
+    let step = plot.size.x / (slice.len() - 1).max(1) as f32;
+    let mut points = Vec::with_capacity(slice.len());
+    for (idx, sample) in slice.iter().enumerate() {
+        let frac = (sample.work_ms.max(0.0) / y_max.max(0.001)).clamp(0.05, 1.0);
+        let x = plot.origin.x + idx as f32 * step;
+        let y = plot.max().y - plot.size.y * frac;
+        points.push([x, y]);
+    }
+    polyline_stroke(&points, 1.4, color, 1.0, z, primitives, payloads);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_history_bars(
     primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
     plot: Rect,
     history: &[PerformanceFrameSample],
     metric: PerformanceChartMetric,
@@ -1580,12 +2179,18 @@ fn emit_history_bars(
     if show_budget_line && metric == PerformanceChartMetric::FrameTimeMs && budget_ms > 0.0 {
         let frac = (budget_ms / y_max.max(0.001)).clamp(0.0, 1.0);
         let line_y = plot.max().y - plot.size.y * frac;
-        primitives.push(surface(
-            Rect::new(plot.origin.x, line_y, plot.size.x, 1.0),
-            0.0,
+        dashed_line_stroke(
+            [plot.origin.x, line_y],
+            [plot.max().x, line_y],
+            1.2,
+            5.0,
+            4.0,
             Token::WARNING,
+            0.95,
             z + 1,
-        ));
+            primitives,
+            payloads,
+        );
     }
 }
 
@@ -1659,5 +2264,49 @@ mod tests {
             .sub_hits
             .iter()
             .any(|h| h.node == metric_button_key(12)));
+    }
+
+    #[test]
+    fn standard_mode_never_overflows_card_bounds() {
+        let snap = PerformanceSnapshot::catalog_preview();
+        for size in [STANDARD_HUD_SIZE, Vec2::new(240.0, 180.0)] {
+            let card = Rect::new(100.0, 100.0, size.x, size.y);
+            let desc = PerformanceMonitorDesc::new(card, snap.clone());
+            let out = emit_performance_monitor(77, &desc, ControlState::default());
+            for prim in &out.primitives {
+                let p_bottom = prim.origin[1] + prim.size[1];
+                assert!(
+                    p_bottom <= card.max().y + 3.0,
+                    "primitive overflowed card bottom: {p_bottom} > {} (card size {size:?})",
+                    card.max().y
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn state_handles_pause_corner_expand_copy_and_metric_tabs() {
+        let mut state = PerformanceMonitorState::default();
+        assert_eq!(
+            state.handle_action(9, pause_button_key(9)),
+            PerformanceMonitorAction::PausedChanged(true)
+        );
+        assert!(state.paused);
+        assert_eq!(
+            state.handle_action(9, corner_button_key(9)),
+            PerformanceMonitorAction::CornerChanged(PerformanceMonitorCorner::BottomLeft)
+        );
+        assert_eq!(
+            state.handle_action(9, expand_button_key(9)),
+            PerformanceMonitorAction::ModeChanged(PerformanceMonitorMode::Expanded)
+        );
+        assert_eq!(
+            state.handle_action(9, metric_tab_key(9, 2)),
+            PerformanceMonitorAction::MetricChanged(PerformanceChartMetric::UploadBytes)
+        );
+        assert_eq!(
+            state.handle_action(9, copy_button_key(9)),
+            PerformanceMonitorAction::CopySnapshot
+        );
     }
 }
