@@ -187,15 +187,17 @@ fn win11_typography_geometry_and_font_size_constants_match_spec() {
     );
 
     // 字号阶梯单调递增关系校验。
-    assert!(typography::font_size::CAPTION < typography::font_size::BODY);
+    const {
+        assert!(typography::font_size::CAPTION < typography::font_size::BODY);
+        assert!(typography::font_size::BODY_STRONG < typography::font_size::SECTION_TITLE);
+        assert!(typography::font_size::SECTION_TITLE < typography::font_size::SUBTITLE);
+        assert!(typography::font_size::SUBTITLE < typography::font_size::TITLE);
+        assert!(typography::font_size::TITLE < typography::font_size::DISPLAY);
+    }
     assert!(
         (typography::font_size::BODY_STRONG - typography::font_size::BODY).abs() < f32::EPSILON
     );
-    assert!(typography::font_size::BODY_STRONG < typography::font_size::SECTION_TITLE);
-    assert!(typography::font_size::SECTION_TITLE < typography::font_size::SUBTITLE);
-    assert!(typography::font_size::SUBTITLE < typography::font_size::TITLE);
     assert!(
         (typography::font_size::TITLE - typography::font_size::PAGE_TITLE).abs() < f32::EPSILON
     );
-    assert!(typography::font_size::TITLE < typography::font_size::DISPLAY);
 }

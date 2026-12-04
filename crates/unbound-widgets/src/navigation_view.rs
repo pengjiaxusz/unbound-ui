@@ -2818,7 +2818,103 @@ pub fn emit_navigation_view(
     } else {
         None
     };
+    // 预构单一全局弹簧驱动的 3px 圆角选中指示条；若选中项属于 Left 主菜单，
+    // 紧接主菜单行尾部发射（页脚行之前）以保持主菜单裁剪区间连续。
+    let (indicator_prim, indicator_in_main_menu) = {
+        let collapsed = pane_t <= 0.01;
+        let selected_row_info = effective_selected.and_then(|sel_id| {
+            layout.rows.iter().find_map(|row| match &row.kind {
+                NavigationViewRowKind::Item { item, depth, .. } if item.id == sel_id => {
+                    Some((row.rect, *depth, true, disabled || !item.is_enabled))
+                }
+                NavigationViewRowKind::FooterItem { item } if item.id == sel_id => {
+                    Some((row.rect, 0, false, disabled || !item.is_enabled))
+                }
+                NavigationViewRowKind::Settings if sel_id == NAVIGATION_VIEW_SETTINGS_ID => {
+                    Some((row.rect, 0, false, disabled))
+                }
+                _ => None,
+            })
+        });
+        let spring_uninitialized = !state.animations_enabled
+            || (state.indicator_pos_spring.value == 0.0
+                && state.indicator_pos_spring.target == 0.0
+                && state.indicator_pos_spring.velocity == 0.0);
+        if pane_visible
+            && let Some((sel_rect, depth, is_main_menu, item_disabled)) = selected_row_info
+        {
+            let indicator_rect = if layout.is_top {
+                let target_cx = sel_rect.center().x;
+                let cx = if spring_uninitialized {
+                    target_cx
+                } else {
+                    state.indicator_pos_spring.value
+                };
+                let len = if spring_uninitialized {
+                    NAVIGATION_VIEW_TOP_INDICATOR_WIDTH
+                } else {
+                    state.indicator_len_spring.value.clamp(6.0, 48.0)
+                };
+                Rect::new(
+                    cx - len * 0.5,
+                    sel_rect.max().y - NAVIGATION_VIEW_TOP_INDICATOR_HEIGHT,
+                    len,
+                    NAVIGATION_VIEW_TOP_INDICATOR_HEIGHT,
+                )
+            } else {
+                let indicator_indent = if collapsed {
+                    0.0
+                } else {
+                    depth as f32 * NAVIGATION_VIEW_CHILD_INDENT
+                };
+                let target_cy = sel_rect.center().y;
+                let cy = if spring_uninitialized {
+                    target_cy
+                } else {
+                    state.indicator_pos_spring.value
+                };
+                let len = if spring_uninitialized {
+                    NAVIGATION_VIEW_INDICATOR_HEIGHT
+                } else {
+                    state.indicator_len_spring.value.clamp(6.0, 48.0)
+                };
+                Rect::new(
+                    sel_rect.origin.x + indicator_indent,
+                    cy - len * 0.5,
+                    NAVIGATION_VIEW_INDICATOR_WIDTH,
+                    len,
+                )
+            };
+            let mut indicator = surface(
+                indicator_rect,
+                NAVIGATION_VIEW_INDICATOR_RADIUS,
+                Token::PRIMARY,
+                active_z + 2,
+            );
+            if item_disabled {
+                // WinUI 禁用态仍保留强调条，但压到约 30% 不透明度。
+                indicator.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(indicator.depth_u16(), 0.30);
+            }
+            let in_main_menu = !layout.is_top && is_main_menu;
+            if in_main_menu && let Some(clip_idx) = menu_clip_idx {
+                indicator.clip_idx = clip_idx;
+            }
+            (indicator, in_main_menu)
+        } else {
+            let mut hidden = surface(
+                Rect::ZERO,
+                NAVIGATION_VIEW_INDICATOR_RADIUS,
+                Token::PRIMARY,
+                active_z + 2,
+            );
+            hidden.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(hidden.depth_u16(), 0.0);
+            (hidden, false)
+        }
+    };
+
     let row_clip_right = (!layout.is_top).then_some(pane_right_edge);
+    let mut indicator_emitted = false;
     for row in &layout.rows {
         let is_main_menu_row = match &row.kind {
             NavigationViewRowKind::Item { .. } => true,
@@ -2827,6 +2923,10 @@ pub fn emit_navigation_view(
                 row.rect.origin.y < layout.menu_viewport_rect.max().y
             }
         };
+        if indicator_in_main_menu && !is_main_menu_row && !indicator_emitted {
+            out.primitives.push(indicator_prim);
+            indicator_emitted = true;
+        }
         let row_prim_start = out.primitives.len();
         let row_hit_clip =
             (!layout.is_top && is_main_menu_row).then_some(layout.menu_viewport_rect);
@@ -2853,110 +2953,8 @@ pub fn emit_navigation_view(
             }
         }
     }
-
-    // 7.35 单一全局弹簧驱动的 3px 圆角选中指示条（Win11 侧栏/顶栏切换滑动动画）。
-    {
-        let collapsed = pane_t <= 0.01;
-        let selected_row_info = effective_selected.and_then(|sel_id| {
-            layout.rows.iter().find_map(|row| match &row.kind {
-                NavigationViewRowKind::Item { item, depth, .. } if item.id == sel_id => {
-                    Some((row.rect, *depth, true, disabled || !item.is_enabled))
-                }
-                NavigationViewRowKind::FooterItem { item } if item.id == sel_id => {
-                    Some((row.rect, 0, false, disabled || !item.is_enabled))
-                }
-                NavigationViewRowKind::Settings if sel_id == NAVIGATION_VIEW_SETTINGS_ID => {
-                    Some((row.rect, 0, false, disabled))
-                }
-                _ => None,
-            })
-        });
-        let spring_uninitialized = !state.animations_enabled
-            || (state.indicator_pos_spring.value == 0.0
-                && state.indicator_pos_spring.target == 0.0
-                && state.indicator_pos_spring.velocity == 0.0);
-        if pane_visible {
-            if let Some((sel_rect, depth, is_main_menu, item_disabled)) = selected_row_info {
-                let indicator_rect = if layout.is_top {
-                    let target_cx = sel_rect.center().x;
-                    let cx = if spring_uninitialized {
-                        target_cx
-                    } else {
-                        state.indicator_pos_spring.value
-                    };
-                    let len = if spring_uninitialized {
-                        NAVIGATION_VIEW_TOP_INDICATOR_WIDTH
-                    } else {
-                        state.indicator_len_spring.value.clamp(6.0, 48.0)
-                    };
-                    Rect::new(
-                        cx - len * 0.5,
-                        sel_rect.max().y - NAVIGATION_VIEW_TOP_INDICATOR_HEIGHT,
-                        len,
-                        NAVIGATION_VIEW_TOP_INDICATOR_HEIGHT,
-                    )
-                } else {
-                    let indicator_indent = if collapsed {
-                        0.0
-                    } else {
-                        depth as f32 * NAVIGATION_VIEW_CHILD_INDENT
-                    };
-                    let target_cy = sel_rect.center().y;
-                    let cy = if spring_uninitialized {
-                        target_cy
-                    } else {
-                        state.indicator_pos_spring.value
-                    };
-                    let len = if spring_uninitialized {
-                        NAVIGATION_VIEW_INDICATOR_HEIGHT
-                    } else {
-                        state.indicator_len_spring.value.clamp(6.0, 48.0)
-                    };
-                    Rect::new(
-                        sel_rect.origin.x + indicator_indent,
-                        cy - len * 0.5,
-                        NAVIGATION_VIEW_INDICATOR_WIDTH,
-                        len,
-                    )
-                };
-                let mut indicator = surface(
-                    indicator_rect,
-                    NAVIGATION_VIEW_INDICATOR_RADIUS,
-                    Token::PRIMARY,
-                    active_z + 2,
-                );
-                if item_disabled {
-                    // WinUI 禁用态仍保留强调条，但压到约 30% 不透明度。
-                    indicator.z_and_opacity =
-                        GpuPrimitiveInstance::pack_z_opacity(indicator.depth_u16(), 0.30);
-                }
-                if !layout.is_top && is_main_menu {
-                    if let Some(clip_idx) = menu_clip_idx {
-                        indicator.clip_idx = clip_idx;
-                    }
-                }
-                out.primitives.push(indicator);
-            } else {
-                let mut hidden = surface(
-                    Rect::ZERO,
-                    NAVIGATION_VIEW_INDICATOR_RADIUS,
-                    Token::PRIMARY,
-                    active_z + 2,
-                );
-                hidden.z_and_opacity =
-                    GpuPrimitiveInstance::pack_z_opacity(hidden.depth_u16(), 0.0);
-                out.primitives.push(hidden);
-            }
-        } else {
-            let mut hidden = surface(
-                Rect::ZERO,
-                NAVIGATION_VIEW_INDICATOR_RADIUS,
-                Token::PRIMARY,
-                active_z + 2,
-            );
-            hidden.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(hidden.depth_u16(), 0.0);
-            out.primitives.push(hidden);
-        }
+    if !indicator_emitted {
+        out.primitives.push(indicator_prim);
     }
 
     // 7.4 Left 窗格菜单溢出且存在页脚时，按 WinUI 3 FooterMenuItemsTopSeparator 发射 1px 页脚顶部分隔线。
