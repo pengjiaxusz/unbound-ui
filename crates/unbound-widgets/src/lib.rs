@@ -2662,7 +2662,16 @@ impl SceneCollector {
         canvas_count
     }
 
-    pub fn push(&mut self, key: u64, mut output: WidgetOutput) {
+    /// 追加控件输出，并默认将热区归属到 `key` 自身。
+    pub fn push(&mut self, key: u64, output: WidgetOutput) {
+        self.push_with_owner(key, key, output);
+    }
+
+    /// 追加控件输出：以 `span_key` 索引节点图元范围、语义与焦点，同时将全部命中热区归属至 `owner_key`。
+    ///
+    /// 适用于 `TreeView` 行、`Dock` 标签、`CommandPalette` 候选项等在控件内部发射子图元的场景：
+    /// 维持既有 `node_spans[&span_key]` 契约，并确保 `hit_owners` 指向已登记在 `seen_keys` 中的宿主控件键。
+    pub fn push_with_owner(&mut self, span_key: u64, owner_key: u64, mut output: WidgetOutput) {
         let active_opacity = self.current_opacity();
         if active_opacity < 0.9999 {
             for primitive in &mut output.primitives {
@@ -2753,11 +2762,11 @@ impl SceneCollector {
 
         if let Some(hit) = output.hit.as_mut() {
             self.scope_hit(hit);
-            self.hit_owners.push((hit.node, key));
+            self.hit_owners.push((hit.node, owner_key));
         }
         for sub_hit in &mut output.sub_hits {
             self.scope_hit(sub_hit);
-            self.hit_owners.push((sub_hit.node, key));
+            self.hit_owners.push((sub_hit.node, owner_key));
         }
 
         // 每个 widget 都从零开始索引*自己的* `payloads` 切片，而收集器把
@@ -2776,12 +2785,12 @@ impl SceneCollector {
             let start = u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX);
             self.canvas_primitives.extend(output.primitives);
             let end = u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX);
-            self.canvas_node_spans.insert(key, (start, end));
+            self.canvas_node_spans.insert(span_key, (start, end));
         } else {
             let start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
             self.primitives.extend(output.primitives);
             let end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
-            self.node_spans.insert(key, (start, end));
+            self.node_spans.insert(span_key, (start, end));
         }
         self.payloads.extend(output.payloads);
         if let Some(hit) = output.hit {
@@ -2789,7 +2798,7 @@ impl SceneCollector {
         }
         self.regions.extend(output.sub_hits);
         if let Some(node) = output.a11y {
-            self.upsert_semantic(key, node);
+            self.upsert_semantic(span_key, node);
         }
         for (sub_key, mut sub_node) in output.sub_a11y {
             if let Some((_, affine)) = active_transform {
@@ -2799,10 +2808,10 @@ impl SceneCollector {
                 sub_node.bounds = sub_node.bounds.intersect(&clip_rect);
             }
             self.upsert_semantic(sub_key, sub_node);
-            self.semantics.reparent(sub_key, key);
+            self.semantics.reparent(sub_key, span_key);
         }
         if output.focusable {
-            self.focus_order.push(key);
+            self.focus_order.push(span_key);
         }
         for mut area in output.scroll_areas {
             if let Some((_, affine)) = active_transform {
@@ -2821,7 +2830,7 @@ impl SceneCollector {
             self.focus_order.push(sub_focus);
         }
         for overlay in output.overlays {
-            self.push_overlay_surface(key, overlay, active_transform, active_opacity);
+            self.push_overlay_surface(owner_key, overlay, active_transform, active_opacity);
         }
     }
 
@@ -3594,5 +3603,27 @@ mod tests {
         assert_eq!(collector.clips[1].radii_0, collector.clips[0].radii_0);
         // `CLIP_NONE` 图元沿用外层栈顶索引 0。
         assert_eq!(collector.primitives[1].clip_idx, outer_idx);
+    }
+
+    #[test]
+    fn scene_collector_push_with_owner_preserves_span_key_and_maps_hit_owners() {
+        let mut collector = SceneCollector::new(0);
+        let owner_key = 0x7000;
+        let span_key = 0x7001;
+        let sub_key = 0x7002;
+        let rect = Rect::new(10.0, 10.0, 100.0, 28.0);
+        let mut out = WidgetOutput {
+            primitives: vec![GpuPrimitiveInstance::default()],
+            hit: Some(HitRegion::ui(span_key, 1, rect)),
+            ..Default::default()
+        };
+        out.sub_hits.push(HitRegion::ui(sub_key, 2, rect));
+
+        collector.push_with_owner(span_key, owner_key, out);
+
+        assert_eq!(collector.node_spans.get(&span_key), Some(&(0, 1)));
+        assert!(!collector.node_spans.contains_key(&owner_key));
+        assert!(collector.hit_owners.contains(&(span_key, owner_key)));
+        assert!(collector.hit_owners.contains(&(sub_key, owner_key)));
     }
 }

@@ -1549,11 +1549,21 @@ impl ScrollViewOutput {
 
     /// 一次性推入滚动视图自身输出**以及**滚动条命中区域，防止调用方遗漏。
     pub fn push_into(self, collector: &mut SceneCollector, key: u64) {
+        self.push_into_with_owner(collector, key, key);
+    }
+
+    /// 一次性推入滚动视图自身输出以及滚动条命中区域，以 `span_key` 索引图元范围并将热区归属至 `owner_key`。
+    pub fn push_into_with_owner(
+        self,
+        collector: &mut SceneCollector,
+        span_key: u64,
+        owner_key: u64,
+    ) {
         for hit in &self.hits {
-            collector.hit_owners.push((hit.node, key));
+            collector.hit_owners.push((hit.node, owner_key));
         }
         self.register_hits(collector);
-        collector.push(key, self.output);
+        collector.push_with_owner(span_key, owner_key, self.output);
     }
 }
 
@@ -2794,11 +2804,13 @@ mod tests {
         let output = emit_scroll_view(7, &desc, &state, ControlState::default());
         assert_eq!(output.clip.aabb_clip, [0.0, 0.0, 400.0, 300.0]);
         assert_eq!(output.transform.translation, [0.0, -120.0]);
-        assert!(output
-            .output
-            .hit
-            .as_ref()
-            .is_some_and(|hit| hit.bounds.contains_rect(&desc.rect)));
+        assert!(
+            output
+                .output
+                .hit
+                .as_ref()
+                .is_some_and(|hit| hit.bounds.contains_rect(&desc.rect))
+        );
     }
 
     #[test]
@@ -2873,22 +2885,30 @@ mod tests {
             5,
             "viewport hit plus two thumbs and two tracks"
         );
-        assert!(collector
-            .regions
-            .iter()
-            .any(|r| r.node == scrollbar_thumb_node(90, ScrollbarAxis::Vertical)));
-        assert!(collector
-            .regions
-            .iter()
-            .any(|r| r.node == scrollbar_track_node(90, ScrollbarAxis::Vertical)));
-        assert!(collector
-            .regions
-            .iter()
-            .any(|r| r.node == scrollbar_thumb_node(90, ScrollbarAxis::Horizontal)));
-        assert!(collector
-            .regions
-            .iter()
-            .any(|r| r.node == scrollbar_track_node(90, ScrollbarAxis::Horizontal)));
+        assert!(
+            collector
+                .regions
+                .iter()
+                .any(|r| r.node == scrollbar_thumb_node(90, ScrollbarAxis::Vertical))
+        );
+        assert!(
+            collector
+                .regions
+                .iter()
+                .any(|r| r.node == scrollbar_track_node(90, ScrollbarAxis::Vertical))
+        );
+        assert!(
+            collector
+                .regions
+                .iter()
+                .any(|r| r.node == scrollbar_thumb_node(90, ScrollbarAxis::Horizontal))
+        );
+        assert!(
+            collector
+                .regions
+                .iter()
+                .any(|r| r.node == scrollbar_track_node(90, ScrollbarAxis::Horizontal))
+        );
     }
 
     #[test]
