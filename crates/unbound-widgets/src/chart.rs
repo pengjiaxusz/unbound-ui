@@ -460,14 +460,15 @@ fn push_line(
         let p3 = mapped[(index + 2).min(mapped.len() - 1)];
         let c1 = p1 + (p2 - p0) / 6.0;
         let c2 = p2 - (p3 - p1) / 6.0;
+        let pad = (CHART_STROKE * 0.5 + 1.5).ceil();
         for quad in cubic_to_quads(p1, c1, c2, p2, 0.2) {
             let min = Vec2::new(
-                quad.p0.x.min(quad.p1.x).min(quad.p2.x),
-                quad.p0.y.min(quad.p1.y).min(quad.p2.y),
+                quad.p0.x.min(quad.p1.x).min(quad.p2.x) - pad,
+                quad.p0.y.min(quad.p1.y).min(quad.p2.y) - pad,
             );
             let max = Vec2::new(
-                quad.p0.x.max(quad.p1.x).max(quad.p2.x),
-                quad.p0.y.max(quad.p1.y).max(quad.p2.y),
+                quad.p0.x.max(quad.p1.x).max(quad.p2.x) + pad,
+                quad.p0.y.max(quad.p1.y).max(quad.p2.y) + pad,
             );
             let origin = Rect::new(
                 min.x,

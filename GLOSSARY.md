@@ -914,3 +914,15 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 
 **压缩纹理 GPU 可采样就绪态（Compressed Texture GPU-Ready State）**：
 由 `AssetHub::bc7_asset_state` / `is_bc7_ready` / `take_newly_ready_bc7_assets` 暴露的压缩纹理生命周期权威状态（`Missing / Queued / PendingGpu / Ready / Evicted / Failed`），严格区分“已入节拍队列”“等待 GPU 槽位回写”与“已绑定有效 Bindless 槽位可直接采样”，避免下游将入队误判为可渲染。
+
+## 矢量描边与曲线渲染
+
+**解析矢量描边（Analytic Stroke）**：
+在片元着色器中直接求解有向距离场（SDF）并做屏幕空间抗锯齿的矢量描边原语族（`PrimType::Curve` / `PrimType::Arc` 及高层封装 `curve_stroke`、`quad_bezier_stroke`、`cubic_bezier_stroke`、`polyline_stroke`、`dashed_line_stroke`、`arc_stroke`）。所有斜线、折线、贝塞尔曲线与圆弧必须走解析矢量描边，并外扩包围盒以容纳半线宽与抗锯齿过渡带。
+*避免使用*：用圆角矩形拼曲线、循环贴圆点
+
+**轴对齐分隔线（Hairline Divider）**：
+仅用于水平或垂直 1px 分隔/网格线的实心矩形图元（`PrimType::Line` 在 `uber.frag` 中按轴对齐矩形绘制，不得用于任意角度斜线或曲线）。
+
+**点阵拼线反模式（Dot-Stamping Anti-Pattern）**：
+在循环中沿圆周或参数曲线批量发射 `surface()` 小圆点来近似弧线、曲线或辅助线的遗留做法；已由 `scripts/check_no_dot_stamping.py` 静态门禁永久禁止。

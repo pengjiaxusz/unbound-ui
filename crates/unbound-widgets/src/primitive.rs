@@ -8,9 +8,10 @@
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, CLIP_NONE,
 };
-use unbound_math::{f16, Rect};
+use unbound_math::{f16, Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
+use unbound_vector::cubic_to_quads;
 
 /// 构建图元实例。
 #[allow(clippy::too_many_arguments)]
@@ -281,4 +282,209 @@ pub fn gradient_surface(
     prim.prim_type_and_flags |= u32::from(PrimFlags::GRADIENT_LINEAR.bits()) << 16;
     prim.extra_payload_idx = payload_idx;
     primitives.push(prim);
+}
+
+/// 发射单段二次贝塞尔解析描边（自动按 `thickness * 0.5 + 1.5` 外扩包围盒防止边缘与抗锯齿裁切）。
+#[allow(clippy::too_many_arguments)]
+pub fn quad_bezier_stroke(
+    p0: [f32; 2],
+    p1: [f32; 2],
+    p2: [f32; 2],
+    thickness: f32,
+    color: Token,
+    opacity: f32,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    if thickness <= 0.0 || opacity <= 0.0 {
+        return;
+    }
+    let pad = (thickness * 0.5 + 1.5).ceil();
+    let min_x = p0[0].min(p1[0]).min(p2[0]) - pad;
+    let min_y = p0[1].min(p1[1]).min(p2[1]) - pad;
+    let max_x = p0[0].max(p1[0]).max(p2[0]) + pad;
+    let max_y = p0[1].max(p1[1]).max(p2[1]) + pad;
+    let payload_idx = payloads.len() as u32;
+    payloads.push(GpuPayload::curve(
+        [p0[0] - min_x, p0[1] - min_y],
+        [p1[0] - min_x, p1[1] - min_y],
+        [p2[0] - min_x, p2[1] - min_y],
+        thickness,
+    ));
+    let mut prim = instance(
+        Rect::new(
+            min_x,
+            min_y,
+            (max_x - min_x).max(1.0),
+            (max_y - min_y).max(1.0),
+        ),
+        [0.0; 4],
+        color,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::Curve,
+        SubElement::Content,
+        z,
+    );
+    prim.extra_payload_idx = payload_idx;
+    prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity.clamp(0.0, 1.0));
+    primitives.push(prim);
+}
+
+/// 发射三次贝塞尔解析描边（通过 `unbound_vector::cubic_to_quads` 按 0.25px 容限转为连续二次贝塞尔 `PrimType::Curve`）。
+#[allow(clippy::too_many_arguments)]
+pub fn cubic_bezier_stroke(
+    p0: Vec2,
+    p1: Vec2,
+    p2: Vec2,
+    p3: Vec2,
+    thickness: f32,
+    color: Token,
+    opacity: f32,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    if thickness <= 0.0 || opacity <= 0.0 {
+        return;
+    }
+    for quad in cubic_to_quads(p0, p1, p2, p3, 0.25) {
+        quad_bezier_stroke(
+            [quad.p0.x, quad.p0.y],
+            [quad.p1.x, quad.p1.y],
+            [quad.p2.x, quad.p2.y],
+            thickness,
+            color,
+            opacity,
+            z,
+            primitives,
+            payloads,
+        );
+    }
+}
+
+/// 发射连续折线解析描边（逐段发射 `PrimType::Curve`，带圆头端帽与抗锯齿）。
+#[allow(clippy::too_many_arguments)]
+pub fn polyline_stroke(
+    points: &[[f32; 2]],
+    thickness: f32,
+    color: Token,
+    opacity: f32,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    if points.len() < 2 || thickness <= 0.0 || opacity <= 0.0 {
+        return;
+    }
+    for seg in points.windows(2) {
+        let a = seg[0];
+        let b = seg[1];
+        let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+        quad_bezier_stroke(
+            a, mid, b, thickness, color, opacity, z, primitives, payloads,
+        );
+    }
+}
+
+/// 按真实欧氏弧长切分发射任意角度虚线描边（基于 `PrimType::Curve`，避免点阵近似）。
+#[allow(clippy::too_many_arguments)]
+pub fn dashed_line_stroke(
+    start: [f32; 2],
+    end: [f32; 2],
+    thickness: f32,
+    dash_len: f32,
+    gap_len: f32,
+    color: Token,
+    opacity: f32,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    if thickness <= 0.0 || opacity <= 0.0 {
+        return;
+    }
+    let dx = end[0] - start[0];
+    let dy = end[1] - start[1];
+    let total_len = dx.hypot(dy);
+    if total_len <= 1e-4 {
+        return;
+    }
+    let dash = dash_len.max(1.0);
+    let gap = gap_len.max(0.0);
+    let period = dash + gap;
+    let ux = dx / total_len;
+    let uy = dy / total_len;
+    let mut dist = 0.0;
+    while dist < total_len {
+        let seg_end = (dist + dash).min(total_len);
+        let a = [start[0] + ux * dist, start[1] + uy * dist];
+        let b = [start[0] + ux * seg_end, start[1] + uy * seg_end];
+        let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+        quad_bezier_stroke(
+            a, mid, b, thickness, color, opacity, z, primitives, payloads,
+        );
+        dist += period;
+    }
+}
+
+#[cfg(test)]
+mod stroke_tests {
+    use super::*;
+
+    #[test]
+    fn cubic_bezier_stroke_emits_padded_curve_primitives() {
+        let mut primitives = Vec::new();
+        let mut payloads = Vec::new();
+        cubic_bezier_stroke(
+            Vec2::new(0.0, 100.0),
+            Vec2::new(40.0, 0.0),
+            Vec2::new(60.0, 100.0),
+            Vec2::new(100.0, 0.0),
+            2.0,
+            Token::PRIMARY,
+            1.0,
+            10,
+            &mut primitives,
+            &mut payloads,
+        );
+        assert!(!primitives.is_empty());
+        assert_eq!(primitives.len(), payloads.len());
+        assert!(primitives.iter().all(|p| p.prim_type() == PrimType::Curve));
+    }
+
+    #[test]
+    fn polyline_and_dashed_line_emit_curve_primitives() {
+        let mut primitives = Vec::new();
+        let mut payloads = Vec::new();
+        polyline_stroke(
+            &[[0.0, 0.0], [20.0, 10.0], [40.0, 0.0]],
+            1.5,
+            Token::PRIMARY,
+            1.0,
+            10,
+            &mut primitives,
+            &mut payloads,
+        );
+        assert_eq!(primitives.len(), 2);
+        assert_eq!(payloads.len(), 2);
+
+        let before = primitives.len();
+        dashed_line_stroke(
+            [0.0, 0.0],
+            [30.0, 0.0],
+            1.0,
+            6.0,
+            4.0,
+            Token::WARNING,
+            0.9,
+            11,
+            &mut primitives,
+            &mut payloads,
+        );
+        assert_eq!(primitives.len() - before, 3);
+        assert_eq!(primitives.len(), payloads.len());
+    }
 }

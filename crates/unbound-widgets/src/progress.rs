@@ -6,8 +6,8 @@
 //! 这是表达“未知耗时”最诚实的方式。
 //!
 //!
-//! 圆形变体由短圆角线段拼接而非解析圆弧构建：这样圆环可与其余图元共享圆角矩形着色器，
-//! 且已填充与未填充的圆环在图元池中具有完全相同的结构。
+//! 圆形变体使用单图元解析圆弧 SDF（`primitive::arc_stroke`）绘制轨道环与扫掠弧，
+//! 保持恒定 2 图元结构且无任何点阵接缝。
 //!
 
 use accesskit::Role;
@@ -15,7 +15,7 @@ use unbound_a11y::A11yNode;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
-use crate::primitive::surface;
+use crate::primitive::{arc_stroke, surface};
 use crate::WidgetOutput;
 
 /// 近似完整圆环所用的分段数。
@@ -265,7 +265,8 @@ impl ProgressTokens {
 #[must_use]
 pub fn emit_progress(desc: &ProgressDesc, state: &ProgressState) -> WidgetOutput {
     let tokens = ProgressTokens::standard();
-    let mut primitives = Vec::with_capacity(RING_SEGMENTS + 2);
+    let mut primitives = Vec::with_capacity(2);
+    let mut payloads = Vec::with_capacity(2);
     match desc.kind {
         ProgressKind::Linear => {
             let bar = desc.bar_rect();
@@ -295,28 +296,40 @@ pub fn emit_progress(desc: &ProgressDesc, state: &ProgressState) -> WidgetOutput
         ProgressKind::Circular => {
             let centre = desc.centre();
             let radius = desc.radius();
-            let centre_rect = Rect::new(
-                centre.x - radius - desc.thickness * 0.5,
-                centre.y - radius - desc.thickness * 0.5,
-                radius * 2.0 + desc.thickness,
-                radius * 2.0 + desc.thickness,
+            let thickness = desc.thickness.max(1.0);
+            // 完整 360° 空心轨道圆环（单图元解析圆弧 SDF）。
+            arc_stroke(
+                [centre.x, centre.y],
+                radius,
+                0.0,
+                std::f32::consts::TAU,
+                thickness,
+                tokens.track,
+                1.0,
+                desc.z,
+                &mut primitives,
+                &mut payloads,
             );
-            primitives.push(surface(centre_rect, radius, tokens.track, desc.z));
-            let (start, sweep) = match desc.value {
-                Some(_) => (0.0, state.shown),
-                None => (state.phase, 0.25),
+            let (start_frac, sweep_frac) = match desc.value {
+                Some(_) => (0.0, state.shown.clamp(0.0, 1.0)),
+                None => (state.phase, 0.28),
             };
-            for segment in 0..RING_SEGMENTS {
-                if segment as f32 / RING_SEGMENTS as f32 >= sweep {
-                    break;
-                }
-                primitives.push(surface(
-                    desc.segment_rect(start, sweep, segment),
-                    desc.thickness * 0.5,
-                    tokens.fill,
-                    desc.z + 1,
-                ));
-            }
+            let start_angle = start_frac * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            let sweep_angle = sweep_frac * std::f32::consts::TAU;
+            // 当扫掠角趋近 0 时将不透明度置零，避免 `sd_arc` 在起点渲染孤立圆帽点，同时保持 2 图元结构稳定。
+            let sweep_opacity = if sweep_angle > 1e-4 { 1.0 } else { 0.0 };
+            arc_stroke(
+                [centre.x, centre.y],
+                radius,
+                start_angle,
+                sweep_angle.max(1e-4),
+                thickness,
+                tokens.fill,
+                sweep_opacity,
+                desc.z + 1,
+                &mut primitives,
+                &mut payloads,
+            );
         }
     }
 
@@ -330,7 +343,7 @@ pub fn emit_progress(desc: &ProgressDesc, state: &ProgressState) -> WidgetOutput
 
     WidgetOutput {
         primitives,
-        payloads: Vec::new(),
+        payloads,
         hit: None,
         a11y: Some(a11y),
         focusable: false,
@@ -415,10 +428,15 @@ mod tests {
     }
 
     #[test]
-    fn an_indeterminate_ring_emits_a_quarter_arc() {
+    fn an_indeterminate_ring_emits_analytic_track_and_sweep_arcs() {
         let desc = ProgressDesc::circular(Rect::new(0.0, 0.0, 40.0, 40.0)).indeterminate();
         let output = emit_progress(&desc, &ProgressState::new());
-        assert_eq!(output.primitives.len(), 1 + RING_SEGMENTS / 4);
+        assert_eq!(output.primitives.len(), 2);
+        assert_eq!(output.payloads.len(), 2);
+        assert!(output
+            .primitives
+            .iter()
+            .all(|p| p.prim_type() == unbound_gpu::data::PrimType::Arc));
         assert_eq!(output.a11y.expect("progress").value, "In progress");
     }
 }

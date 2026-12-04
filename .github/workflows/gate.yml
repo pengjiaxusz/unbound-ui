@@ -127,6 +127,10 @@ jobs:
           fi
           exit "$status"
 
+      - name: 校验禁止点阵拼线门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: python3 scripts/check_no_dot_stamping.py
+
       - name: 校验文案语言
         run: |
           set +e

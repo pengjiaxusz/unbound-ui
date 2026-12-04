@@ -4,8 +4,8 @@
 //! 曲线编辑器存储三次缓动曲线 `(0,0) - p1 - p2 - (1,1)` 的两个控制点；
 //! 渐变编辑器存储按偏移排序的色标。
 //!
-//! 曲线绘制为点状折线。这是刻意为之的设计，而非使用描边路径图元：
-//! 点状曲线无需变换表和曲面细分缓冲区，使编辑器保持纯发射器特性，同时视觉上依然清晰可辨。
+//! 曲线通过 `primitive::cubic_bezier_stroke` 转为解析二次贝塞尔 SDF 描边（`PrimType::Curve`），
+//! 切线辅助杆使用 `primitive::dashed_line_stroke`，彻底告别点阵近似。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -14,7 +14,9 @@ use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Color, Rect, Vec2};
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, instance, outlined, surface};
+use crate::primitive::{
+    cubic_bezier_stroke, dashed_line_stroke, focus_ring, instance, outlined, surface,
+};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
@@ -353,7 +355,8 @@ pub fn emit_curve_editor(
 ) -> WidgetOutput {
     let rect = desc.rect;
     let frame = desc.frame();
-    let mut primitives = Vec::with_capacity(CURVE_DOTS + 20);
+    let mut primitives = Vec::with_capacity(28);
+    let mut payloads = Vec::with_capacity(16);
 
     primitives.push(surface(rect, 8.0, Token::SURFACE_SUNKEN, desc.z));
     for index in 1..4 {
@@ -392,32 +395,37 @@ pub fn emit_curve_editor(
         ));
     }
 
-    for step in 0..=CURVE_DOTS {
-        let point = desc.to_screen(state.sample(step as f32 / CURVE_DOTS as f32));
-        primitives.push(surface(
-            Rect::new(point.x - 1.25, point.y - 1.25, 2.5, 2.5),
+    // 两条切线辅助杆使用解析虚线描边，层次位于曲线本体下方。
+    for (from, to) in [(Vec2::ZERO, state.p1), (Vec2::new(1.0, 1.0), state.p2)] {
+        let a = desc.to_screen(from);
+        let b = desc.to_screen(to);
+        dashed_line_stroke(
+            [a.x, a.y],
+            [b.x, b.y],
             1.25,
-            Token::PRIMARY,
+            4.0,
+            4.0,
+            Token::OUTLINE_STRONG,
+            0.85,
             desc.z,
-        ));
+            &mut primitives,
+            &mut payloads,
+        );
     }
 
-    // 两条切线辅助杆以点状绘制，因此无需变换矩阵。
-    for (from, to) in [(Vec2::ZERO, state.p1), (Vec2::new(1.0, 1.0), state.p2)] {
-        for step in 0..=8 {
-            let t = step as f32 / 8.0;
-            let point = desc.to_screen(Vec2::new(
-                from.x + (to.x - from.x) * t,
-                from.y + (to.y - from.y) * t,
-            ));
-            primitives.push(surface(
-                Rect::new(point.x - 0.75, point.y - 0.75, 1.5, 1.5),
-                0.75,
-                Token::OUTLINE_STRONG,
-                desc.z,
-            ));
-        }
-    }
+    // 三次贝塞尔曲线通过 `cubic_to_quads` 转为平滑解析 `PrimType::Curve` 描边。
+    cubic_bezier_stroke(
+        desc.to_screen(Vec2::ZERO),
+        desc.to_screen(state.p1),
+        desc.to_screen(state.p2),
+        desc.to_screen(Vec2::new(1.0, 1.0)),
+        2.25,
+        Token::PRIMARY,
+        1.0,
+        desc.z + 1,
+        &mut primitives,
+        &mut payloads,
+    );
 
     for (handle, point) in [(CurveHandle::P1, state.p1), (CurveHandle::P2, state.p2)] {
         let screen = desc.to_screen(point);
@@ -463,7 +471,7 @@ pub fn emit_curve_editor(
 
     WidgetOutput {
         primitives,
-        payloads: Vec::new(),
+        payloads,
         hit,
         a11y: Some(a11y),
         focusable: !control.disabled,
@@ -687,10 +695,16 @@ mod tests {
             output.hit.as_ref().map(|hit| hit.cursor),
             Some(Some(CursorKind::Crosshair))
         );
-        assert_eq!(
-            output.primitives.len(),
-            1 + 6 + (CURVE_DOTS + 1) + 18 + 2 + 1
+        let curve_count = output
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Curve)
+            .count();
+        assert!(
+            curve_count >= 3,
+            "expected analytic curve strokes, got {curve_count}"
         );
+        assert_eq!(output.payloads.len(), curve_count);
     }
 
     #[test]
