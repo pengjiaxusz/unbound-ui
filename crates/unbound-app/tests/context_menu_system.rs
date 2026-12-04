@@ -425,18 +425,11 @@ fn tree_view_row_and_toggle_right_click_keeps_context_menu_alive_and_dismisses_o
     // 从首帧场景图元读取首行实际布局矩形，避免硬编码根容器偏移。
     let (branch_start, _) = rt.scene().node_spans[&TREE_ROW_BRANCH_ID];
     let branch_prim = rt.scene().primitives[branch_start as usize];
-    let branch_rect = Rect::new(
-        branch_prim.local_pos[0],
-        branch_prim.local_pos[1],
-        branch_prim.size[0],
-        branch_prim.size[1],
-    );
+    let [bx, by] = branch_prim.local_pos;
+    let [bw, bh] = branch_prim.size;
 
     // 场景 1：真实右键命中 TreeView 树行主体，打开上下文菜单后不被 prune_anchors 裁剪且图元正常渲染。
-    let row_body_pos = Vec2::new(
-        branch_rect.x + branch_rect.w * 0.5,
-        branch_rect.y + branch_rect.h * 0.5,
-    );
+    let row_body_pos = Vec2::new(bx + bw * 0.5, by + bh * 0.5);
     rt.pointer_move(row_body_pos);
     rt.pointer_down(row_body_pos, PointerButton::Right);
     rt.pointer_up(row_body_pos, PointerButton::Right);
@@ -473,7 +466,7 @@ fn tree_view_row_and_toggle_right_click_keeps_context_menu_alive_and_dismisses_o
 
     // 场景 2：真实右键命中 TreeView 树行的展开/折叠箭头（tree_toggle_node），浮层同样存活且渲染图元。
     // depth=0 时 arrow_x = branch_rect.x + 14，独立热区 toggle_r = (arrow_x - 4, y + 4, 20, 20)，中心 x = branch_rect.x + 20。
-    let toggle_pos = Vec2::new(branch_rect.x + 20.0, branch_rect.y + branch_rect.h * 0.5);
+    let toggle_pos = Vec2::new(bx + 20.0, by + bh * 0.5);
     rt.pointer_move(toggle_pos);
     rt.pointer_down(toggle_pos, PointerButton::Right);
     rt.pointer_up(toggle_pos, PointerButton::Right);
