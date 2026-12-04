@@ -699,7 +699,7 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
                 unbound_math::Rect::new(40.0, 40.0, 620.0, 400.0),
                 unbound_abi::Edges::all(20.0),
                 12.0,
-                unbound_theme::AcrylicPreset::Medium,
+                unbound_theme::AcrylicPreset::Pane,
                 |island| {
                     island.text_primary(ISLAND_TEXT_KEY, "Floating Acrylic Island", 16.0, 600);
                     island.button(
