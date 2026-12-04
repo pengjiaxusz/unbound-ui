@@ -927,7 +927,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let bordered = ctx.knob_on(1);
             let sort_mode = ctx.knob(2).round().clamp(0.0, 2.0) as usize;
             let row_h = ctx.knob(3).clamp(28.0, 44.0);
-            let mut row_data = vec![
+            let mut row_data = [
                 ("unbound-gpu", "Render", "Stable", "412 KB"),
                 ("unbound-widgets", "UI Kit", "Active", "628 KB"),
                 ("unbound-text", "Typography", "Stable", "284 KB"),
@@ -1105,7 +1105,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let sort_mode = ctx.knob(1).round().clamp(0.0, 2.0) as usize;
             let row_h = ctx.knob(2).clamp(28.0, 40.0);
 
-            let mut sample_rows = vec![
+            let mut sample_rows = [
                 ["shader_uber.spv", "SPIR-V", "1", "128 KB"],
                 ["material_pbr.mat", "Material", "—", "64 KB"],
                 ["env_studio.ktx2", "BC6H", "8", "4.2 MB"],

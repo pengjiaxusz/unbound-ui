@@ -113,8 +113,10 @@ fn search_box_dropdown_relocates_row_glyph_payloads_and_clips_rows() {
     let desc = SearchBoxDesc::new(Rect::new(20.0, 16.0, 320.0, 32.0))
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_items(items);
-    let mut state = SearchBoxState::default();
-    state.open = true;
+    let mut state = SearchBoxState {
+        open: true,
+        ..SearchBoxState::default()
+    };
 
     let make_row_glyphs = |row_idx: usize| -> Vec<ColoredGlyphQuad> {
         (0..3)

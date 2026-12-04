@@ -929,7 +929,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             ];
             if animated {
                 for b in &mut blocks {
-                    *b = b.clone().animated();
+                    *b = (*b).animated();
                 }
             }
             let mut out = emit_skeleton(&blocks[0], &sk_state);
