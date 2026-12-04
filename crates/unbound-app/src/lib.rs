@@ -23383,17 +23383,19 @@ mod tests {
             "base BoxSurface should be >= 80, got {low_box_z}"
         );
 
-        // 2. 验证第 2 层 Portal（>= 3000）的 BoxSurface 严格高于第 1 层 Portal（2000..3000）的所有图元。
+        // 2. 验证第 2 层 Modal Portal（>= MODAL_BASE + 1000）的 BoxSurface 严格高于第 1 层 Modal Portal（MODAL_BASE..MODAL_BASE + 1000）的所有图元。
+        let modal_base = unbound_abi::ZBand::MODAL_BASE;
+        let modal_layer2_base = modal_base.saturating_add(1000);
         let layer1_max_z = prims
             .iter()
             .map(|p| p.depth_u16())
-            .filter(|&z| (2000..3000).contains(&z))
+            .filter(|&z| (modal_base..modal_layer2_base).contains(&z))
             .max()
             .expect("layer 1 primitives");
         let layer2_min_z = prims
             .iter()
             .map(|p| p.depth_u16())
-            .filter(|&z| z >= 3000)
+            .filter(|&z| z >= modal_layer2_base)
             .min()
             .expect("layer 2 primitives");
         assert!(

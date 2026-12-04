@@ -744,7 +744,7 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
         .iter()
         .filter(|p| {
             let z = p.depth_u16();
-            z >= unbound_app::FLOATING_ACRYLIC_Z_BASE && z < unbound_abi::ZBand::POPUP_BASE
+            (unbound_app::FLOATING_ACRYLIC_Z_BASE..unbound_abi::ZBand::POPUP_BASE).contains(&z)
         })
         .map(|p| p.depth_u16())
         .max()
