@@ -922,7 +922,7 @@ mod tests {
                 detail: "nodes=128".to_string(),
             }],
             backtrace: "0: test_frame\n1: main".to_string(),
-            issue_url: Some("https://github.com/pengjiaxusz/unbound-ui/issues/new".to_string()),
+            issue_url: Some("https://github.com/unbound-ui/unbound-ui/issues/new".to_string()),
         };
 
         let md = report.to_markdown();
@@ -934,7 +934,7 @@ mod tests {
         assert!(md.contains("frame=42 phase=layout nodes=128"));
         assert!(md.contains("## Backtrace"));
         assert!(md.contains("0: test_frame"));
-        assert!(md.contains("https://github.com/pengjiaxusz/unbound-ui/issues/new"));
+        assert!(md.contains("https://github.com/unbound-ui/unbound-ui/issues/new"));
     }
 
     #[test]
@@ -1008,7 +1008,7 @@ mod tests {
                 phase: "gpu_recovery",
                 detail: "multi_window_device_lost".to_string(),
             }],
-            issue_url: Some("https://github.com/pengjiaxusz/unbound-ui/issues/new".to_string()),
+            issue_url: Some("https://github.com/unbound-ui/unbound-ui/issues/new".to_string()),
         };
 
         let md = report.to_markdown();
