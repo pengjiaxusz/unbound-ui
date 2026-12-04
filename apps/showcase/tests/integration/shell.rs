@@ -3468,11 +3468,13 @@ fn tooltip_demo_page_uses_win11_shell_and_renders_plain_and_rich_content_bilingu
         }),
         "rich demo tooltip shell must use CARD_BORDER and 4.0px radius"
     );
+    let (kbd_fill, kbd_border, _, _) =
+        unbound_widgets::kbd::KbdVariant::Outline.resolve_tokens(false);
     assert!(
-        tip_prims.iter().any(
-            |p| p.fill_token_or_uv == u32::from(Token::SURFACE_RAISED.raw())
-                && p.border_token_or_tex == u32::from(Token::CONTROL_STROKE.raw())
-        ),
+        tip_prims.iter().any(|p| {
+            p.fill_token_or_uv == u32::from(kbd_fill.raw())
+                && p.border_token_or_tex == u32::from(kbd_border.raw())
+        }),
         "rich demo tooltip must render Kbd keycap badge primitives"
     );
     assert!(
@@ -3810,7 +3812,10 @@ fn sidebar_nav_mode_switch_and_origin_filtering_cover_all_implemented_controls()
         Some(ControlOrigin::WindowsCommunityToolkit)
     );
     let wct_items = showcase::pages::components::filtered_hub_controls(&app.state);
-    assert_eq!(wct_items.len(), unbound_widgets::COMMUNITY_COUNT);
+    assert_eq!(
+        wct_items.len(),
+        WidgetCatalogId::ids_in_origin(ControlOrigin::WindowsCommunityToolkit).count()
+    );
 
     // 切回按功能分类视图并验证列表具体出处筛选条
     click_node(&mut app, target::id(Target::NavTreeModeToggle(0)));
@@ -3893,7 +3898,7 @@ fn zero_impl_community_origins_visible_in_sidebar_and_all_components_by_default(
     use unbound_widgets::navigation_view::NavigationViewRowKind;
     use unbound_widgets::{ControlOrigin, ControlRoadmap, WidgetCatalogId};
 
-    const ZERO_IMPL_ORIGINS: [ControlOrigin; 5] = [
+    const COMMUNITY_ORIGINS: [ControlOrigin; 5] = [
         ControlOrigin::DevWinUI,
         ControlOrigin::WinUITableView,
         ControlOrigin::WinUIEx,
@@ -3907,14 +3912,14 @@ fn zero_impl_community_origins_visible_in_sidebar_and_all_components_by_default(
         "include_planned_controls must default to true"
     );
 
-    // 先记录仅看已实现模式下的基线发射器集合，用于后续验证零污染。
+    // 先记录仅看已实现模式下的基线发射器集合，用于后续验证规划页零污染。
     app.navigate_to_category(None);
     app.rebuild(VIEWPORT);
     click_node(&mut app, target::id(Target::RoadmapFilterToggle(0)));
     let baseline_emitted = app.emitted_widgets().clone();
     click_node(&mut app, target::id(Target::RoadmapFilterToggle(1)));
 
-    // 1. 按来历视图下保留全部零实现社区库，并展示 `已实现/总计` 计数。
+    // 1. 按来历视图下保留全部社区库，并动态校验 `已实现/总计` 计数与卡片分布。
     click_node(&mut app, target::id(Target::NavTreeModeToggle(1)));
     assert_eq!(app.state.nav_tree_mode, NavTreeMode::ByOrigin);
 
@@ -3942,13 +3947,15 @@ fn zero_impl_community_origins_visible_in_sidebar_and_all_components_by_default(
         )
     );
 
-    for origin in ZERO_IMPL_ORIGINS {
+    for origin in COMMUNITY_ORIGINS {
         // 每次点击前重置为折叠态的 ByOrigin 树，避免前序分组展开后将尾部来历挤出视口裁剪区。
         click_node(&mut app, target::id(Target::NavTreeModeToggle(1)));
+        let impl_count = WidgetCatalogId::ids_in_origin(origin).count();
         let planned_count = ControlRoadmap::by_origin(origin).count();
+        let total = impl_count + planned_count;
         assert!(
-            planned_count > 0,
-            "zero-impl community origin {origin:?} must have roadmap entries"
+            total > 0,
+            "community origin {origin:?} must have implemented or roadmap entries"
         );
         let nav_id = target::id(Target::NavOrigin(origin as u8));
         let row_label = app
@@ -3962,17 +3969,17 @@ fn zero_impl_community_origins_visible_in_sidebar_and_all_components_by_default(
                 _ => None,
             })
             .unwrap_or_else(|| {
-                panic!("zero-impl origin {origin:?} must remain visible in ByOrigin sidebar")
+                panic!("community origin {origin:?} must remain visible in ByOrigin sidebar")
             });
         assert_eq!(
             row_label,
-            format!("{} (0/{planned_count})", origin.badge_label())
+            format!("{} ({impl_count}/{total})", origin.badge_label())
         );
 
-        // 点击零实现社区库分组进入来历页：标题展示 `0/总计`，卡片列表非空且全部为 `Planned`。
+        // 点击社区库分组进入来历页：标题展示 `已实现/总计`，卡片列表数量与已实现/规划分布均匹配。
         click_node(&mut app, nav_id);
         assert_eq!(app.state.active_origin, Some(origin));
-        let expected_heading = format!("{} (0/{planned_count})", origin.label());
+        let expected_heading = format!("{} ({impl_count}/{total})", origin.label());
         assert!(
             app.semantics
                 .iter()
@@ -3981,33 +3988,49 @@ fn zero_impl_community_origins_visible_in_sidebar_and_all_components_by_default(
             "origin page heading for {origin:?} must equal {expected_heading:?}"
         );
         let entries = showcase::pages::components::filtered_hub_entries(&app.state);
-        assert_eq!(entries.len(), planned_count);
-        assert!(entries
+        assert_eq!(entries.len(), total);
+        let actual_impl = entries
             .iter()
-            .all(|entry| matches!(entry, HubEntry::Planned(_))));
+            .filter(|entry| matches!(entry, HubEntry::Implemented(_)))
+            .count();
+        let actual_planned = entries
+            .iter()
+            .filter(|entry| matches!(entry, HubEntry::Planned(_)))
+            .count();
+        assert_eq!(actual_impl, impl_count);
+        assert_eq!(actual_planned, planned_count);
 
-        // 点击首张规划卡片可正常打开规划详情页且不污染 `emitted_widgets`。
-        let HubEntry::Planned(first_idx) = entries[0] else {
-            unreachable!("verified all entries are Planned above");
-        };
-        click_node(
-            &mut app,
-            target::id(Target::ContentNavRoadmap(first_idx as u8)),
-        );
-        assert_eq!(app.state.active_roadmap, Some(first_idx));
-        assert!(app.state.active_component.is_none());
-        assert!(
-            app.emitted_widgets().is_subset(&baseline_emitted),
-            "planned detail page for {origin:?} must not pollute emitted_widgets: {:?} vs baseline {:?}",
-            app.emitted_widgets(),
-            baseline_emitted
-        );
+        // 点击首张卡片可正常打开对应详情页；若为规划项则不得污染 `emitted_widgets`。
+        match entries[0] {
+            HubEntry::Implemented(first_id) => {
+                click_node(
+                    &mut app,
+                    target::id(Target::ContentNavComponent(first_id as u8)),
+                );
+                assert_eq!(app.state.active_component, Some(first_id));
+                assert!(app.state.active_roadmap.is_none());
+            }
+            HubEntry::Planned(first_idx) => {
+                click_node(
+                    &mut app,
+                    target::id(Target::ContentNavRoadmap(first_idx as u8)),
+                );
+                assert_eq!(app.state.active_roadmap, Some(first_idx));
+                assert!(app.state.active_component.is_none());
+                assert!(
+                    app.emitted_widgets().is_subset(&baseline_emitted),
+                    "planned detail page for {origin:?} must not pollute emitted_widgets: {:?} vs baseline {:?}",
+                    app.emitted_widgets(),
+                    baseline_emitted
+                );
+            }
+        }
     }
 
-    // 2. 在 `All Components` 中核查所有零实现社区库筛选胶囊均可见、可点击并能进入详情页。
+    // 2. 在 `All Components` 中核查所有社区库筛选胶囊均可见、可点击并能进入详情页。
     app.navigate_to_category(None);
     app.rebuild(VIEWPORT);
-    for origin in ZERO_IMPL_ORIGINS {
+    for origin in COMMUNITY_ORIGINS {
         let pill_id = target::id(Target::ControlOriginFilter(origin as u8 + 1));
         assert!(
             app.regions.iter().any(|r| r.node == pill_id),
@@ -4015,25 +4038,41 @@ fn zero_impl_community_origins_visible_in_sidebar_and_all_components_by_default(
         );
         click_node(&mut app, pill_id);
         let entries = showcase::pages::components::filtered_hub_entries(&app.state);
+        let impl_count = WidgetCatalogId::ids_in_origin(origin).count();
         let planned_count = ControlRoadmap::by_origin(origin).count();
-        assert_eq!(entries.len(), planned_count);
-        assert!(entries
+        assert_eq!(entries.len(), impl_count + planned_count);
+        let actual_impl = entries
             .iter()
-            .all(|entry| matches!(entry, HubEntry::Planned(_))));
-        let HubEntry::Planned(first_idx) = entries[0] else {
-            unreachable!("verified all entries are Planned above");
-        };
-        click_node(
-            &mut app,
-            target::id(Target::ContentNavRoadmap(first_idx as u8)),
-        );
-        assert_eq!(app.state.active_roadmap, Some(first_idx));
+            .filter(|entry| matches!(entry, HubEntry::Implemented(_)))
+            .count();
+        let actual_planned = entries
+            .iter()
+            .filter(|entry| matches!(entry, HubEntry::Planned(_)))
+            .count();
+        assert_eq!(actual_impl, impl_count);
+        assert_eq!(actual_planned, planned_count);
+        match entries[0] {
+            HubEntry::Implemented(first_id) => {
+                click_node(
+                    &mut app,
+                    target::id(Target::ContentNavComponent(first_id as u8)),
+                );
+                assert_eq!(app.state.active_component, Some(first_id));
+            }
+            HubEntry::Planned(first_idx) => {
+                click_node(
+                    &mut app,
+                    target::id(Target::ContentNavRoadmap(first_idx as u8)),
+                );
+                assert_eq!(app.state.active_roadmap, Some(first_idx));
+            }
+        }
         // 返回 All Components 继续检验下一项。
         app.navigate_to_category(None);
         app.rebuild(VIEWPORT);
     }
 
-    // 3. 切换为“仅看已实现”后隐藏规划组件，且 ByOrigin 侧边栏隐藏零实现社区库并改用单数字计数。
+    // 3. 切换为“仅看已实现”后隐藏规划组件，且 ByOrigin 侧边栏按实际已实现数显隐并改用单数字计数。
     click_node(&mut app, target::id(Target::RoadmapFilterToggle(0)));
     assert!(!app.state.include_planned_controls);
     let impl_entries = showcase::pages::components::filtered_hub_entries(&app.state);
@@ -4042,15 +4081,38 @@ fn zero_impl_community_origins_visible_in_sidebar_and_all_components_by_default(
         .iter()
         .all(|entry| matches!(entry, HubEntry::Implemented(_))));
 
-    for origin in ZERO_IMPL_ORIGINS {
+    for origin in COMMUNITY_ORIGINS {
+        let impl_count = WidgetCatalogId::ids_in_origin(origin).count();
         let nav_id = target::id(Target::NavOrigin(origin as u8));
-        assert!(
-            !app.nav_layout
+        if impl_count == 0 {
+            assert!(
+                !app.nav_layout
+                    .rows
+                    .iter()
+                    .any(|row| row.item_id() == Some(nav_id)),
+                "zero-impl origin {origin:?} should be hidden when include_planned_controls is false"
+            );
+        } else {
+            let row_label = app
+                .nav_layout
                 .rows
                 .iter()
-                .any(|row| row.item_id() == Some(nav_id)),
-            "zero-impl origin {origin:?} should be hidden when include_planned_controls is false"
-        );
+                .find_map(|row| match &row.kind {
+                    NavigationViewRowKind::Item { item, .. } if item.id == nav_id => {
+                        Some(item.content.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "implemented community origin {origin:?} must stay visible in Implemented Only mode"
+                    )
+                });
+            assert_eq!(
+                row_label,
+                format!("{} ({impl_count})", origin.badge_label())
+            );
+        }
     }
     let winui_impl_only_label = app
         .nav_layout

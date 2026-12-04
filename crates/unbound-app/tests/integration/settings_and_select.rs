@@ -153,11 +153,9 @@ fn test_select_bound_lifecycle_and_light_dismiss() {
 
     // 2. 点击第 2 项（浅色模式，索引 1）：应当自动更新状态、触发 select_bound 回调并关闭浮层
     let opt_key_1 = select_option_key(1012, 1);
-    let dirty = runtime.dispatch(AppEvent::PointerDown {
-        pos: Vec2::new(700.0, 60.0),
+    let dirty = runtime.dispatch(AppEvent::Click {
+        node: opt_key_1,
         button: PointerButton::Left,
-        click_count: 1,
-        target: Some(opt_key_1),
     });
     assert!(dirty.contains(DirtyFlags::ALL));
 

@@ -304,20 +304,28 @@ pub fn style_for(world: &UiWorld, id: NodeId) -> Style {
     style
 }
 
-/// 从 Taffy 已知尺寸解析叶子节点尺寸，若未知则回退到预测量固有尺寸（文本、图像），
+/// 通过 `taffy::compute_leaf_layout` 解析叶子节点尺寸（保留自身 `style.size` /
+/// `min_size` / `max_size` / `padding` / `border`），未定维度回退到预测量固有尺寸，
 /// 最后回退为零。
-fn measure_leaf(input: &LayoutInput, id: Option<NodeId>, world: &UiWorld) -> LayoutOutput {
+fn measure_leaf(
+    input: LayoutInput,
+    style: &Style,
+    id: Option<NodeId>,
+    world: &UiWorld,
+) -> LayoutOutput {
     let intrinsic = id
         .and_then(|id| world.get(id))
         .and_then(|n| n.measure)
         .unwrap_or(Vec2::ZERO);
-    let width = input.known_dimensions.width.unwrap_or(intrinsic.x).max(0.0);
-    let height = input
-        .known_dimensions
-        .height
-        .unwrap_or(intrinsic.y)
-        .max(0.0);
-    LayoutOutput::from_outer_size(taffy::Size { width, height })
+    taffy::compute_leaf_layout(
+        input,
+        style,
+        |_, _| 0.0,
+        |known, _| taffy::Size {
+            width: known.width.unwrap_or(intrinsic.x).max(0.0),
+            height: known.height.unwrap_or(intrinsic.y).max(0.0),
+        },
+    )
 }
 
 fn available(viewport: Vec2) -> taffy::Size<AvailableSpace> {
@@ -540,12 +548,12 @@ impl LayoutEngine {
                 |input: LayoutInput,
                  _node: taffy::NodeId,
                  ctx: Option<&mut NodeId>,
-                 _style: &Style| {
+                 style: &Style| {
                     // Taffy 可能对其带上下文创建的任何节点调用测量函数（包括普通容器）。
-                    // 它传入的已知尺寸具有权威性：若忽略它们，会导致所有固定尺寸的叶子节点
-                    // 被静默折叠为 0。
+                    // 委托 `taffy::compute_leaf_layout` 解析自身样式尺寸，避免无子节点且
+                    // `known_dimensions` 为 `NONE` 时丢失 `style.size`。
                     //
-                    measure_leaf(&input, ctx.map(|c| *c), world_ref)
+                    measure_leaf(input, style, ctx.map(|c| *c), world_ref)
                 },
             );
         }
@@ -601,16 +609,16 @@ impl LayoutEngine {
                 |input: LayoutInput,
                  _node: taffy::NodeId,
                  ctx: Option<&mut NodeId>,
-                 _style: &Style| {
+                 style: &Style| {
                     let Some(id) = ctx.map(|c| *c) else {
-                        return measure_leaf(&input, None, world_ref);
+                        return measure_leaf(input, style, None, world_ref);
                     };
                     let wraps = world_ref
                         .get(id)
                         .is_some_and(|node| node.desc.has(NodeFlags::WRAP))
                         && world_ref.text(id).is_some();
                     if !wraps {
-                        return measure_leaf(&input, Some(id), world_ref);
+                        return measure_leaf(input, style, Some(id), world_ref);
                     }
                     let known_width = input.known_dimensions.width.or(input.parent_size.width);
                     let intrinsic = measure_fn(id, known_width, input.available_space);
@@ -762,12 +770,12 @@ impl LayoutEngine {
                 |input: LayoutInput,
                  _node: taffy::NodeId,
                  ctx: Option<&mut NodeId>,
-                 _style: &Style| {
+                 style: &Style| {
                     // Taffy 可能对其带上下文创建的任何节点调用测量函数（包括普通容器）。
-                    // 它传入的已知尺寸具有权威性：若忽略它们，会导致所有固定尺寸的叶子节点
-                    // 被静默折叠为 0。
+                    // 委托 `taffy::compute_leaf_layout` 解析自身样式尺寸，避免无子节点且
+                    // `known_dimensions` 为 `NONE` 时丢失 `style.size`。
                     //
-                    measure_leaf(&input, ctx.map(|c| *c), world_ref)
+                    measure_leaf(input, style, ctx.map(|c| *c), world_ref)
                 },
             );
         }
@@ -873,8 +881,8 @@ fn solve_isolated(world: &UiWorld, root: NodeId, viewport: Vec2) -> Vec<(NodeId,
     let _ = tree.compute_layout_with_measure(
         root_t,
         available(viewport),
-        |input: LayoutInput, _node: taffy::NodeId, ctx: Option<&mut NodeId>, _style: &Style| {
-            measure_leaf(&input, ctx.map(|c| *c), world)
+        |input: LayoutInput, _node: taffy::NodeId, ctx: Option<&mut NodeId>, style: &Style| {
+            measure_leaf(input, style, ctx.map(|c| *c), world)
         },
     );
     let mut out = Vec::with_capacity(order.len());

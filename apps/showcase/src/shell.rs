@@ -2287,7 +2287,8 @@ impl GalleryApp {
                             | Target::SearchComponent(_)
                     )
             });
-        if self.state.search.open && !is_search_node {
+        let had_focused_editor = self.focused_editor().is_some();
+        if self.state.search.open && !editor_related {
             let now_ms = self.clock_ms();
             let desc = self.search_box_desc();
             let _ = reduce_search_box(
@@ -2297,7 +2298,7 @@ impl GalleryApp {
             );
             self.state.bump();
         }
-        if self.focused_editor().is_some() && !editor_related {
+        if had_focused_editor && !editor_related {
             self.state.blur_editors();
             self.state.bump();
         }

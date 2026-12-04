@@ -19284,11 +19284,18 @@ mod tests {
             .expect("context menu primitive span");
         let menu_prims = &rt.scene().primitives[span.0 as usize..span.1 as usize];
 
-        // 1. 校验标签字形、快捷键字形、危险项前景色、禁用项前景色与外部彩色图标槽位。
+        // 1. 校验标签字形、ShortcutHint 快捷键图元（连接符与键帽）、危险项前景色、禁用项前景色与外部彩色图标槽位。
         assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Glyph
             && p.fill_token_or_uv == u32::from(Token::TEXT_PRIMARY.raw())));
-        assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Glyph
-            && p.fill_token_or_uv == u32::from(Token::TEXT_SECONDARY.raw())));
+        assert!(menu_prims
+            .iter()
+            .any(|p| p.prim_type() == PrimType::QuadraticCurve
+                && p.fill_token_or_uv == u32::from(Token::TEXT_SECONDARY.raw())));
+        assert!(menu_prims
+            .iter()
+            .any(|p| p.prim_type() == PrimType::BoxSurface
+                && p.fill_token_or_uv == u32::from(Token::SURFACE_RAISED.raw())
+                && p.border_token_or_tex == u32::from(Token::CONTROL_STROKE.raw())));
         assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Glyph
             && p.fill_token_or_uv == u32::from(Token::ERROR.raw())));
         assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Glyph
@@ -20301,7 +20308,7 @@ mod tests {
                     },
                 );
 
-                // 第 1 层 Portal 含默认 ExternalTexture（z 偏移 690 -> 1100 + 690 = 1790）。
+                // 第 1 层 Portal 含默认 ExternalTexture（z 偏移 690 -> 2000 + 690 = 2690）。
                 ui.overlay_layer(
                     100,
                     unbound_widgets::overlay::OverlayEntry::modal(100, bounds, Vec::new()),
@@ -20317,7 +20324,7 @@ mod tests {
                     },
                 );
 
-                // 第 2 层 Portal 含 BoxSurface + Badge + Text（z_base = 2100，BoxSurface >= 2180 > 1790）。
+                // 第 2 层 Portal 含 BoxSurface + Badge + Text（z_base = 3000，BoxSurface >= 3080 > 2690）。
                 ui.overlay_layer(
                     200,
                     unbound_widgets::overlay::OverlayEntry::modal(200, bounds, Vec::new()),
@@ -20360,17 +20367,17 @@ mod tests {
             "base BoxSurface should be >= 80, got {low_box_z}"
         );
 
-        // 2. 验证第 2 层 Portal（>= 2100）的 BoxSurface 严格高于第 1 层 Portal（1100..2100）的所有图元。
+        // 2. 验证第 2 层 Portal（>= 3000）的 BoxSurface 严格高于第 1 层 Portal（2000..3000）的所有图元。
         let layer1_max_z = prims
             .iter()
             .map(|p| p.depth_u16())
-            .filter(|&z| (1100..2100).contains(&z))
+            .filter(|&z| (2000..3000).contains(&z))
             .max()
             .expect("layer 1 primitives");
         let layer2_min_z = prims
             .iter()
             .map(|p| p.depth_u16())
-            .filter(|&z| z >= 2100)
+            .filter(|&z| z >= 3000)
             .min()
             .expect("layer 2 primitives");
         assert!(
@@ -21619,9 +21626,14 @@ mod tests {
             Vec2::new(640.0, 480.0),
         );
         let _ = rt.frame(0.0);
+        let initial_select_y = rt
+            .widget_rect(SELECT_KEY)
+            .expect("initial select rect")
+            .origin
+            .y;
 
         // 先滚动内层 ScrollView，使 Select 视觉位置上移。
-        let _ = rt.wheel(Vec2::new(150.0, 120.0), Vec2::new(0.0, -80.0));
+        let _ = rt.wheel(Vec2::new(150.0, 120.0), Vec2::new(0.0, -1.5));
         let _ = rt.frame(0.0);
         let scroll_y = rt
             .widget_state
@@ -21631,9 +21643,9 @@ mod tests {
         assert!(scroll_y > 10.0, "expected scroll_y > 10.0, got {scroll_y}");
 
         let select_visual_rect = rt.widget_rect(SELECT_KEY).expect("select visual rect");
-        // 未滚动前 Select 位于 40 + 120 = 160；滚动后视觉 Y 应下移扣除 scroll_y。
+        // 滚动后视觉 Y 应相对初始位置扣除 scroll_y。
         assert!(
-            (select_visual_rect.origin.y - (160.0 - scroll_y)).abs() < 1.5,
+            (select_visual_rect.origin.y - (initial_select_y - scroll_y)).abs() < 1.5,
             "unexpected select visual rect: {:?}",
             select_visual_rect
         );
@@ -22772,13 +22784,8 @@ mod tests {
         for prim in image_prims {
             assert_ne!(prim.clip_idx, unbound_gpu::CLIP_NONE);
             let clip = rt.scene().clips[prim.clip_idx as usize];
-            for i in 0..4 {
-                assert!(
-                    (clip.aabb_clip[i] - expected[i]).abs() < 1e-3,
-                    "clip[{i}]={} expected={}",
-                    clip.aabb_clip[i],
-                    expected[i]
-                );
+            for (i, (&got, &exp)) in clip.aabb_clip.iter().zip(&expected).enumerate() {
+                assert!((got - exp).abs() < 1e-3, "clip[{i}]={got} expected={exp}",);
             }
             assert_ne!(prim.transform_idx, 0);
         }

@@ -537,7 +537,7 @@ mod offscreen_pixel_gates {
 
         let viewport = Vec2::new(400.0, 300.0);
         let screen_center = cam.world_to_screen([0, 0], Vec2::new(200.0, 150.0), viewport);
-        let screen_outside = cam.world_to_screen([0, 0], Vec2::new(400.0, 320.0), viewport);
+        let screen_outside = cam.world_to_screen([0, 0], Vec2::new(280.0, 150.0), viewport);
 
         // 世界矩形中心经平移/缩放/旋转投影后必须精准命中亮红色像素
         harness.assert_pixel_near(
