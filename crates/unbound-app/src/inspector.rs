@@ -43,7 +43,7 @@ pub const PANEL_WIDTH: f32 = 300.0;
 /// 标题条高度常量（兼容既有引用，逻辑像素）。
 pub const PANEL_HEADER: f32 = 26.0;
 /// 事件冒泡历史保留条数上限。
-const MAX_EVENT_TRACE_HISTORY: usize = 24;
+const MAX_EVENT_TRACE_HISTORY: usize = 200;
 /// 节点树单行可读标签最大字符数。
 const MAX_NODE_LABEL_CHARS: usize = 48;
 
@@ -150,13 +150,21 @@ impl Inspector {
         self.sync_devtools_open();
     }
 
+    /// 关闭检查器并同步清空全部瞬态交互状态。
+    pub fn close(&mut self) {
+        self.set_enabled(false);
+    }
+
     /// 将 `enabled` 同步到 `DevToolsState`；关闭时清空瞬态交互状态。
     fn sync_devtools_open(&mut self) {
         self.devtools.open = self.enabled;
         if !self.enabled {
             self.devtools.pick_mode = false;
             self.devtools.search_focused = false;
+            self.devtools.style_filter_focused = false;
             self.devtools.resizing = false;
+            self.devtools.dock_menu_open = false;
+            self.devtools.target_menu_open = false;
             self.devtools.hovered_tree_key = None;
             self.devtools.clear_text_selection();
             self.devtools.panel_has_focus = false;
@@ -169,6 +177,12 @@ impl Inspector {
     /// 返回当前是否已开启检查器 / DevTools。
     #[must_use]
     pub const fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// 返回当前是否已开启检查器 / DevTools（[`Self::enabled`] 的语义别名）。
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
         self.enabled
     }
 
@@ -456,7 +470,12 @@ impl Inspector {
     }
 
     /// 记录最近一次离散事件的冒泡轨迹，同时写入 DevTools 事件历史环形队列。
+    ///
+    /// 当 `devtools.events_paused` 为 `true` 时暂停写入。
     pub fn record_event(&mut self, trace: EventTrace) {
+        if self.devtools.events_paused {
+            return;
+        }
         let entry = EventTraceEntry {
             event_kind: trace.kind.to_owned(),
             target_key: trace.path.first().copied().unwrap_or(0),
@@ -468,6 +487,46 @@ impl Inspector {
             self.event_history.pop_back();
         }
         self.last_event = Some(trace);
+    }
+
+    /// 清空全部事件冒泡历史并重置展开详情游标。
+    pub fn clear_events(&mut self) {
+        self.event_history.clear();
+        self.last_event = None;
+        self.devtools.expanded_event_index = None;
+    }
+
+    /// 收集当前被 `hidden_nodes` 覆写隐藏的全部节点及其后代节点集合（含 `NodeId` 与稳定键）。
+    #[must_use]
+    pub fn collect_hidden_subtree(&self, world: &UiWorld) -> (FxHashSet<NodeId>, FxHashSet<u64>) {
+        let mut hidden_ids = FxHashSet::default();
+        let mut hidden_keys = FxHashSet::default();
+        if !self.enabled || self.devtools.hidden_nodes.is_empty() {
+            return (hidden_ids, hidden_keys);
+        }
+        let root = world.root();
+        let mut synthetic = 1u64 << 63;
+        for id in world.walk(root) {
+            let data = world.node(id);
+            let resolved_key = if data.desc.key == 0 {
+                synthetic += 1;
+                synthetic
+            } else {
+                data.desc.key
+            };
+            let parent_hidden = id != root && hidden_ids.contains(&data.parent);
+            if parent_hidden || self.devtools.hidden_nodes.contains(&resolved_key) {
+                hidden_ids.insert(id);
+                hidden_keys.insert(resolved_key);
+                if data.desc.key != 0 {
+                    hidden_keys.insert(data.desc.key);
+                }
+            }
+        }
+        for &key in &self.devtools.hidden_nodes {
+            hidden_keys.insert(key);
+        }
+        (hidden_ids, hidden_keys)
     }
 
     /// 读取最近一次记录的事件冒泡轨迹。
@@ -559,6 +618,7 @@ impl Inspector {
 
             let is_hidden = data.desc.has(NodeFlags::HIDDEN)
                 || data.desc.display_kind() == Display::None
+                || self.devtools.is_node_hidden(key)
                 || (data.world_rect.size.x <= 0.0 && data.world_rect.size.y <= 0.0);
 
             let a11y_node = semantics.get(key);
@@ -669,6 +729,18 @@ impl Inspector {
             primitive_count: total_primitives,
         };
 
+        let hit_region_rects: Vec<Rect> = collector
+            .regions
+            .iter()
+            .filter(|r| {
+                r.layer != DEBUG_LAYER
+                    && !is_devtools_key(r.node)
+                    && r.bounds.size.x > 0.0
+                    && r.bounds.size.y > 0.0
+            })
+            .map(|r| r.bounds)
+            .collect();
+
         DevToolsSnapshot {
             viewport,
             nodes,
@@ -676,6 +748,7 @@ impl Inspector {
             hovered_node_key,
             event_trace: self.event_history.iter().cloned().collect(),
             violations,
+            hit_region_rects,
             perf,
             total_nodes,
             total_primitives,

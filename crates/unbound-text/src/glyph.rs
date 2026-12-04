@@ -257,6 +257,12 @@ pub struct GlyphCache {
     ///
     faces: Vec<fontdb::ID>,
     face_index: FxHashMap<fontdb::ID, u32>,
+    /// 按 `fontdb::ID` 懒缓存该字体面是否为可变字体（含 OpenType `fvar` 表）。
+    ///
+    /// 静态多文件字体（如 `Microsoft YaHei` 的 `msyh.ttc` 400 与 `msyhbd.ttc` 700）
+    /// 在 DirectWrite 光栅化与图集缓存键中必须锁定 `fontdb` 选中的字重，防止切换到
+    /// 另一个静态字体文件引发跨文件 `glyph_id` 错配。
+    face_is_variable: FxHashMap<fontdb::ID, bool>,
     /// 自上次排空以来被图集淘汰的键。
     ///
     /// 图集会回收被淘汰字形的矩形区域，仍指向该区域的缓存条目将采样到
@@ -369,6 +375,7 @@ impl GlyphCache {
             snap_phases: false,
             faces: Vec::new(),
             face_index: FxHashMap::default(),
+            face_is_variable: FxHashMap::default(),
             evicted: Vec::new(),
             misses: 0,
             hits: 0,
@@ -576,6 +583,36 @@ impl GlyphCache {
         i
     }
 
+    /// 懒检测指定字体面是否为可变字体（Variable Font），按 `fontdb::ID` 缓存结果。
+    fn is_variable_face(&mut self, engine: &mut TextEngine, face: fontdb::ID) -> bool {
+        if let Some(&cached) = self.face_is_variable.get(&face) {
+            return cached;
+        }
+        let is_var = engine
+            .font_system_mut()
+            .db()
+            .with_face_data(face, has_fvar_table)
+            .unwrap_or(false);
+        self.face_is_variable.insert(face, is_var);
+        is_var
+    }
+
+    /// 计算指定字体面在 DirectWrite 与图集缓存中应使用的有效字重。
+    fn effective_face_weight(
+        &mut self,
+        engine: &mut TextEngine,
+        face: fontdb::ID,
+        requested_weight: u16,
+    ) -> u16 {
+        let is_variable = self.is_variable_face(engine, face);
+        let face_weight = engine
+            .font_system_mut()
+            .db()
+            .face(face)
+            .map_or(0, |info| info.weight.0);
+        resolve_directwrite_face_weight(face_weight, requested_weight, is_variable)
+    }
+
     /// 推进图集淘汰时钟。
     pub fn begin_frame(&mut self, frame: u64) {
         self.atlas.begin_frame(frame);
@@ -700,11 +737,14 @@ impl GlyphCache {
         let phase = mode.quantize_x(pen.x).1;
         let sdf_mode = self.use_sdf;
         let face_index = u64::from(self.face_id(face));
+        let effective_weight = self.effective_face_weight(engine, face, weight);
         // 光栅化字重必须与文本段塑形时使用的字重一致。此前在此叠加“光学”
         // 补偿导致小号标签比其排版步进更粗，且 18 px 处的阶跃造成字号变化时
         // 字重突变。
         //
-        // 光栅化结果取决于相位、字重与斜体倾斜，因此三者均纳入键中。
+        // 光栅化结果取决于相位、字重与斜体倾斜，因此三者均纳入键中；静态字体
+        // 通过 `effective_weight` 锁定为其所属字体面的固有字重，既与 DirectWrite
+        // `FaceKey` 保持一致，也避免不同请求字重在图集中重复缓存同一静态字形。
         //
         let key = GlyphKey::styled_with_mode(
             glyph.glyph_id,
@@ -712,7 +752,7 @@ impl GlyphCache {
             phase,
             sdf_mode,
             face_index,
-            weight,
+            effective_weight,
             italic,
             mode,
             self.settings.emoji_presentation as u8,
@@ -735,7 +775,7 @@ impl GlyphCache {
         if try_directwrite {
             let phase_offset = mode.phase_offset(phase);
             if let Some(raster) =
-                self.raster_directwrite(engine, face, glyph, phase_offset, italic, weight)
+                self.raster_directwrite(engine, face, glyph, phase_offset, italic, effective_weight)
             {
                 return self.commit_raster(
                     key,
@@ -760,7 +800,7 @@ impl GlyphCache {
         {
             let phase_offset = mode.phase_offset(phase);
             if let Some(raster) =
-                self.rasterize_cosmic(engine, face, glyph, phase_offset, italic, weight)
+                self.rasterize_cosmic(engine, face, glyph, phase_offset, italic, effective_weight)
             {
                 self.commit_raster(
                     key,
@@ -955,17 +995,21 @@ impl GlyphCache {
         italic: bool,
         weight: u16,
     ) -> Option<crate::directwrite::RasterizedGlyph> {
-        let directwrite = self.directwrite.as_mut()?;
+        if self.directwrite.is_none() {
+            return None;
+        }
+        let effective_weight = self.effective_face_weight(engine, face, weight);
         let key = {
             let info = engine.font_system_mut().db().face(face)?;
             crate::directwrite::FaceKey {
                 family: info.families.first()?.0.clone(),
-                weight: if weight != 0 { weight } else { info.weight.0 },
+                weight: effective_weight,
                 italic: italic
                     || matches!(info.style, fontdb::Style::Italic | fontdb::Style::Oblique),
             }
         };
         let mono = self.settings.emoji_presentation == crate::settings::EmojiPresentation::Mono;
+        let directwrite = self.directwrite.as_mut()?;
         directwrite.rasterize(
             &key,
             glyph.glyph_id,
@@ -1159,6 +1203,7 @@ impl GlyphCache {
         let Some(first) = glyphs.first().copied() else {
             return ClusterResolution::NotColor;
         };
+        let effective_weight = self.effective_face_weight(engine, face, weight);
         let face_key = {
             let Some(info) = engine.font_system_mut().db().face(face) else {
                 return ClusterResolution::NotColor;
@@ -1168,7 +1213,7 @@ impl GlyphCache {
             };
             crate::directwrite::FaceKey {
                 family: family.0.clone(),
-                weight: if weight != 0 { weight } else { info.weight.0 },
+                weight: effective_weight,
                 italic: italic
                     || matches!(info.style, fontdb::Style::Italic | fontdb::Style::Oblique),
             }
@@ -1189,7 +1234,7 @@ impl GlyphCache {
             0,
             false,
             u64::from(face_index),
-            weight,
+            effective_weight,
             italic,
             PhaseMode::One,
             crate::settings::EmojiPresentation::Color as u8,
@@ -1610,6 +1655,124 @@ fn pad_field(src: &[u8], w: u32, h: u32, pad: u32) -> Vec<u8> {
 
 // `SubpixelBin` 体现了上述八相位方案并在 `CacheKey::new` 中使用；
 // 保留显式导入以便读者查阅。
+
+/// 计算 DirectWrite 光栅化与图集缓存应使用的有效字重。
+///
+/// - 可变字体（Variable Font，如 `Segoe UI Variable`）在单一字体文件内支持连续字重轴，
+///   保留 `requested_weight`（非零时）以维持连续字重光栅化能力；
+/// - 静态多文件字体（如 `Microsoft YaHei` 的 `msyh.ttc` 400 与 `msyhbd.ttc` 700）的各字重
+///   对应不同字体文件与各自独立的 `glyph_id` 映射，必须锁定为 `cosmic-text` 塑形阶段选中的
+///   `face_weight`（非零时），防止 DirectWrite 切换到另一个静态文件造成跨文件 GID 错配。
+#[must_use]
+fn resolve_directwrite_face_weight(
+    face_weight: u16,
+    requested_weight: u16,
+    is_variable: bool,
+) -> u16 {
+    if is_variable {
+        if requested_weight != 0 {
+            requested_weight
+        } else {
+            face_weight
+        }
+    } else if face_weight != 0 {
+        face_weight
+    } else {
+        requested_weight
+    }
+}
+
+/// 从 OpenType / TrueType / TTC 字体二进制数据中检查指定字体面是否包含 `fvar` 表。
+///
+/// 零新增依赖、不依赖 `swash` 或 `cfg(windows)`，对截断或畸形数据均安全返回 `false`。
+#[must_use]
+fn has_fvar_table(data: &[u8], face_index: u32) -> bool {
+    let read_u16 = |offset: usize| -> Option<u16> {
+        let end = offset.checked_add(2)?;
+        let bytes: [u8; 2] = data.get(offset..end)?.try_into().ok()?;
+        Some(u16::from_be_bytes(bytes))
+    };
+    let read_u32 = |offset: usize| -> Option<u32> {
+        let end = offset.checked_add(4)?;
+        let bytes: [u8; 4] = data.get(offset..end)?.try_into().ok()?;
+        Some(u32::from_be_bytes(bytes))
+    };
+
+    let Some(magic) = data.get(..4) else {
+        return false;
+    };
+
+    // TTC（TrueType Collection）以 `ttcf` 开头，偏移 8 处为字体数，偏移 12 起为各字体面
+    // Offset Table 的字节偏移数组；单字体文件（TTF / OTF）仅接受 `face_index == 0`。
+    let sfnt_offset = if magic == b"ttcf" {
+        let Some(num_fonts) = read_u32(8) else {
+            return false;
+        };
+        if face_index >= num_fonts {
+            return false;
+        }
+        let Ok(face_idx) = usize::try_from(face_index) else {
+            return false;
+        };
+        let Some(entry_offset) = face_idx
+            .checked_mul(4)
+            .and_then(|delta| 12usize.checked_add(delta))
+        else {
+            return false;
+        };
+        let Some(offset) = read_u32(entry_offset) else {
+            return false;
+        };
+        let Ok(sfnt_off) = usize::try_from(offset) else {
+            return false;
+        };
+        sfnt_off
+    } else {
+        if face_index != 0 {
+            return false;
+        }
+        0
+    };
+
+    let Some(sfnt_end) = sfnt_offset.checked_add(4) else {
+        return false;
+    };
+    let Some(sfnt_version) = data.get(sfnt_offset..sfnt_end) else {
+        return false;
+    };
+    if !matches!(
+        sfnt_version,
+        [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"typ1"
+    ) {
+        return false;
+    }
+
+    let Some(num_tables) = sfnt_offset.checked_add(4).and_then(read_u16) else {
+        return false;
+    };
+    let Some(records_start) = sfnt_offset.checked_add(12) else {
+        return false;
+    };
+
+    for i in 0..usize::from(num_tables) {
+        let Some(rec_start) = i
+            .checked_mul(16)
+            .and_then(|delta| records_start.checked_add(delta))
+        else {
+            return false;
+        };
+        let Some(rec_end) = rec_start.checked_add(16) else {
+            return false;
+        };
+        let Some(record) = data.get(rec_start..rec_end) else {
+            return false;
+        };
+        if record.get(..4) == Some(b"fvar") {
+            return true;
+        }
+    }
+    false
+}
 
 #[cfg(test)]
 #[allow(deprecated)]
@@ -2204,5 +2367,76 @@ mod tests {
             )
             .expect("commit bitmap color glyph");
         assert_eq!(solid_resolved.bearing.y, bmp_resolved.bearing.y);
+    }
+
+    #[test]
+    fn resolve_directwrite_face_weight_passes_requested_weight_for_variable_fonts() {
+        for requested in [400u16, 500, 600, 700] {
+            assert_eq!(
+                resolve_directwrite_face_weight(400, requested, true),
+                requested,
+                "variable font should preserve requested weight {requested}"
+            );
+        }
+        // 请求字重为 0 时回退至字体面固有字重。
+        assert_eq!(resolve_directwrite_face_weight(400, 0, true), 400);
+        assert_eq!(resolve_directwrite_face_weight(700, 0, true), 700);
+    }
+
+    #[test]
+    fn resolve_directwrite_face_weight_locks_face_weight_for_static_fonts() {
+        // 静态多文件字体（如 msyh.ttc 400 vs msyhbd.ttc 700）必须锁定 face_weight，
+        // 防止 DirectWrite 切换到另一静态文件导致跨文件 GID 错配。
+        assert_eq!(resolve_directwrite_face_weight(400, 600, false), 400);
+        assert_eq!(resolve_directwrite_face_weight(400, 700, false), 400);
+        assert_eq!(resolve_directwrite_face_weight(700, 600, false), 700);
+        assert_eq!(resolve_directwrite_face_weight(400, 0, false), 400);
+        // 仅当 face_weight 为 0 时回退 requested_weight。
+        assert_eq!(resolve_directwrite_face_weight(0, 600, false), 600);
+    }
+
+    #[test]
+    fn has_fvar_table_detects_variable_and_static_sfnt_and_ttc() {
+        fn build_sfnt(tags: &[[u8; 4]]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(&[0x00, 0x01, 0x00, 0x00]); // TrueType sfntVersion
+            out.extend_from_slice(&(tags.len() as u16).to_be_bytes());
+            out.extend_from_slice(&0u16.to_be_bytes()); // searchRange
+            out.extend_from_slice(&0u16.to_be_bytes()); // entrySelector
+            out.extend_from_slice(&0u16.to_be_bytes()); // rangeShift
+            for tag in tags {
+                out.extend_from_slice(tag);
+                out.extend_from_slice(&0u32.to_be_bytes()); // checkSum
+                out.extend_from_slice(&0u32.to_be_bytes()); // offset
+                out.extend_from_slice(&16u32.to_be_bytes()); // length
+            }
+            out
+        }
+
+        let static_sfnt = build_sfnt(&[*b"cmap", *b"glyf", *b"head"]);
+        let variable_sfnt = build_sfnt(&[*b"cmap", *b"fvar", *b"glyf"]);
+        assert!(!has_fvar_table(&static_sfnt, 0));
+        assert!(has_fvar_table(&variable_sfnt, 0));
+        assert!(!has_fvar_table(&variable_sfnt, 1));
+
+        // 构造包含 2 个字体面的 TTC：索引 0 为静态字体，索引 1 为可变字体。
+        let header_len = 12usize + 2 * 4;
+        let face0_offset = header_len as u32;
+        let face1_offset = (header_len + static_sfnt.len()) as u32;
+        let mut ttc = Vec::new();
+        ttc.extend_from_slice(b"ttcf");
+        ttc.extend_from_slice(&1u16.to_be_bytes());
+        ttc.extend_from_slice(&0u16.to_be_bytes());
+        ttc.extend_from_slice(&2u32.to_be_bytes());
+        ttc.extend_from_slice(&face0_offset.to_be_bytes());
+        ttc.extend_from_slice(&face1_offset.to_be_bytes());
+        ttc.extend_from_slice(&static_sfnt);
+        ttc.extend_from_slice(&variable_sfnt);
+
+        assert!(!has_fvar_table(&ttc, 0));
+        assert!(has_fvar_table(&ttc, 1));
+        assert!(!has_fvar_table(&ttc, 2));
+        assert!(!has_fvar_table(&[], 0));
+        assert!(!has_fvar_table(b"not-a-font", 0));
     }
 }

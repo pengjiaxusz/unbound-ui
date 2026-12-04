@@ -514,6 +514,12 @@ pub struct WindowedRunner<A: Application> {
     tray_menu_shown: bool,
     /// 最近一次同步到预热托盘菜单窗的物理弹窗矩形，用于去重定位与尺寸下发。
     tray_menu_last_rect: Option<ScreenRect>,
+    /// Chrome 风格独立原生 DevTools 窗口表面（仅在 `Undocked` 模式按需创建）。
+    devtools_window: Option<crate::devtools_window::DevToolsWindowSurface>,
+    /// 是否已向平台循环提交独立 DevTools 窗口创建请求、等待 `window_created` 回调。
+    devtools_window_pending: bool,
+    /// 待本轮事件泵末尾由平台关闭销毁的独立 DevTools 原生窗口 ID。
+    pending_devtools_close: Option<WindowId>,
     /// 单窗 GPU 设备丢失恢复熔断器（ADR-0069）。
     gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker,
 }
@@ -617,6 +623,9 @@ impl<A: Application> WindowedRunner<A> {
             tray_menu_dirty: false,
             tray_menu_shown: false,
             tray_menu_last_rect: None,
+            devtools_window: None,
+            devtools_window_pending: false,
+            pending_devtools_close: None,
             gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker::default(),
         }
     }
@@ -2106,7 +2115,25 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
+    /// 同步独立 DevTools 窗口生命周期：退出 `Undocked` 或关闭检查器时销毁表面并请求关闭原生窗口。
+    fn sync_devtools_window_lifecycle(&mut self) {
+        if !self.runtime.devtools_wants_undocked_window() {
+            self.devtools_window_pending = false;
+            if let Some(surf) = self.devtools_window.take() {
+                let wid = surf.window_id();
+                surf.destroy();
+                self.pending_devtools_close = Some(wid);
+            }
+        }
+    }
+
     fn destroy_vulkan(&mut self) {
+        self.devtools_window_pending = false;
+        if let Some(devtools_surface) = self.devtools_window.take() {
+            let wid = devtools_surface.window_id();
+            devtools_surface.destroy();
+            self.pending_devtools_close = Some(wid);
+        }
         if let Some(tray_surface) = self.tray_menu_surface.take() {
             tray_surface.destroy();
         }
@@ -2336,6 +2363,18 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
 
     fn take_window_request(&mut self) -> Option<WindowConfig> {
         if self.surface.is_some()
+            && self.runtime.devtools_wants_undocked_window()
+            && self.devtools_window.is_none()
+            && !self.devtools_window_pending
+        {
+            let token = WindowLaunchToken::next();
+            self.devtools_window_pending = true;
+            return Some(
+                crate::devtools_window::devtools_window_config(&self.control_title)
+                    .with_launch_token(token),
+            );
+        }
+        if self.surface.is_some()
             && self.tray_menu_host.should_prewarm(
                 self.runtime.has_live_tray(),
                 self.runtime.supports_custom_menu(),
@@ -2349,7 +2388,14 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
     }
 
     fn take_window_close_requests(&mut self) -> Vec<WindowId> {
-        self.pending_tray_menu_close.take().into_iter().collect()
+        let mut closes = Vec::new();
+        if let Some(wid) = self.pending_tray_menu_close.take() {
+            closes.push(wid);
+        }
+        if let Some(wid) = self.pending_devtools_close.take() {
+            closes.push(wid);
+        }
+        closes
     }
 
     fn take_pending_floating_syncs(&mut self) -> Vec<(WindowId, FloatingLiveSync)> {
@@ -2365,6 +2411,26 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             let win_id = WindowId(window.id().0 as u64);
             self.native_popup_windows.insert(win_id, popup_id);
             let _ = self.popup_host.bind_native_window(popup_id, win_id);
+            return;
+        }
+        if self.surface.is_some() && self.devtools_window_pending {
+            self.devtools_window_pending = false;
+            if let Some(renderer) = &self.renderer {
+                let shared_gpu = renderer.shared_gpu();
+                match crate::devtools_window::DevToolsWindowSurface::create(
+                    shared_gpu,
+                    window,
+                    &self.control_title,
+                ) {
+                    Ok(devtools_surface) => {
+                        self.devtools_window = Some(devtools_surface);
+                        window.request_redraw();
+                    }
+                    Err(err) => {
+                        eprintln!("[unbound-app] {err}");
+                    }
+                }
+            }
             return;
         }
         if self.surface.is_some() && self.tray_menu_host.is_prewarm_pending() {
@@ -2602,7 +2668,70 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             }
             return Flow::Continue;
         }
-        let tray_win_id = WindowId(window.id().0 as u64);
+        let win_id = WindowId(window.id().0 as u64);
+        if self
+            .devtools_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == win_id)
+        {
+            let mut needs_redraw = false;
+            let (dt_vp, dt_scale) = self
+                .devtools_window
+                .as_ref()
+                .map_or((Vec2::new(960.0, 640.0), 1.0), |s| {
+                    (s.viewport(), s.scale())
+                });
+            match &event {
+                PlatformEvent::Resized(extent) | PlatformEvent::RecreateSwapchain(extent) => {
+                    let next_scale = (window.scale_factor() as f32).clamp(0.5, 4.0);
+                    if let Some(surf) = self.devtools_window.as_mut() {
+                        surf.resize(extent.width, extent.height, next_scale);
+                    }
+                    needs_redraw = true;
+                }
+                PlatformEvent::ScaleFactorChanged(sf) => {
+                    let size = window.inner_size();
+                    if let Some(surf) = self.devtools_window.as_mut() {
+                        surf.resize(size.width, size.height, (*sf as f32).clamp(0.5, 4.0));
+                    }
+                    needs_redraw = true;
+                }
+                PlatformEvent::RedrawRequested => {
+                    if let Some(surf) = self.devtools_window.as_mut() {
+                        surf.mark_dirty();
+                    }
+                }
+                PlatformEvent::CursorMoved { x, y } => {
+                    let logical_event = PlatformEvent::CursorMoved {
+                        x: *x / f64::from(dt_scale),
+                        y: *y / f64::from(dt_scale),
+                    };
+                    if self
+                        .runtime
+                        .handle_undocked_devtools_window_event(&logical_event, dt_vp)
+                    {
+                        needs_redraw = true;
+                    }
+                }
+                _ => {
+                    if self
+                        .runtime
+                        .handle_undocked_devtools_window_event(&event, dt_vp)
+                    {
+                        needs_redraw = true;
+                    }
+                }
+            }
+            self.sync_devtools_window_lifecycle();
+            if needs_redraw {
+                if let Some(surf) = self.devtools_window.as_mut() {
+                    surf.mark_dirty();
+                    window.request_redraw();
+                }
+            }
+            return Flow::Continue;
+        }
+        let tray_win_id = win_id;
         if self.tray_menu_host.is_prewarmed_window(tray_win_id) {
             let scale = self
                 .tray_menu_host
@@ -2925,6 +3054,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             return Flow::Exit;
         }
 
+        self.sync_devtools_window_lifecycle();
         if self.runtime.dirty() != crate::DirtyFlags::NONE && !state.pacer.is_suspended() {
             state.pacer.request_immediate(Instant::now());
             window.request_redraw();
@@ -2937,7 +3067,40 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         if self.resolve_popup_id(window).is_some() {
             return Flow::Continue;
         }
-        let tray_win_id = WindowId(window.id().0 as u64);
+        let win_id = WindowId(window.id().0 as u64);
+        if self
+            .devtools_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == win_id)
+        {
+            if !self.runtime.devtools_wants_undocked_window() {
+                self.sync_devtools_window_lifecycle();
+                return Flow::Continue;
+            }
+            let theme_lut = unbound_theme::ThemeLut::from_palette(&self.runtime.active_palette());
+            if let Some(mut surf) = self.devtools_window.take() {
+                surf.set_title(window, &self.control_title);
+                if surf.dirty {
+                    let vp = surf.viewport();
+                    let scale = surf.scale();
+                    let frame = {
+                        let (text_engine, glyph_cache) = surf.text_and_glyph_cache_mut();
+                        self.runtime.render_undocked_devtools_frame(
+                            vp,
+                            scale,
+                            text_engine,
+                            glyph_cache,
+                        )
+                    };
+                    if let Err(err) = surf.render(&frame, &theme_lut) {
+                        eprintln!("[unbound-app] {err}");
+                    }
+                }
+                self.devtools_window = Some(surf);
+            }
+            return Flow::Continue;
+        }
+        let tray_win_id = win_id;
         if self.tray_menu_host.is_prewarmed_window(tray_win_id) {
             if !self.tray_menu_host.is_open() {
                 if self.tray_menu_shown {
@@ -3299,6 +3462,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             );
         }
 
+        self.sync_devtools_window_lifecycle();
+        if let Some(surf) = self.devtools_window.as_mut() {
+            surf.mark_dirty();
+        }
         let keep_animating =
             self.runtime.context().scale_osd_remaining > 0.0 || report.dirty.needs_rebuild();
         state.pacer.set_animating(keep_animating);
@@ -3318,6 +3485,20 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
 
     fn window_closing(&mut self, window: &NativeWindow) {
         let win_id = WindowId(window.id().0 as u64);
+        if self
+            .devtools_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == win_id)
+        {
+            if let Some(surf) = self.devtools_window.take() {
+                surf.destroy();
+            }
+            self.devtools_window_pending = false;
+            if self.runtime.devtools_wants_undocked_window() {
+                self.runtime.inspector_mut().close();
+            }
+            return;
+        }
         if self.tray_menu_host.unbind_prewarmed_window(win_id) {
             if let Some(tray_surface) = self.tray_menu_surface.take() {
                 tray_surface.destroy();
