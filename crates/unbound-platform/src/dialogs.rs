@@ -121,7 +121,6 @@ fn infer_default_extension(
 #[cfg(windows)]
 mod win32 {
     use super::*;
-    use core::ffi::c_void;
     use ::windows::core::PCWSTR;
     use ::windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
     use ::windows::Win32::System::Com::{
@@ -132,8 +131,10 @@ mod win32 {
     use ::windows::Win32::UI::Shell::{
         FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem,
         SHCreateItemFromParsingName, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
-        FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+        FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+        SIGDN_FILESYSPATH,
     };
+    use core::ffi::c_void;
 
     struct ComScope {
         should_uninitialize: bool,
@@ -142,9 +143,8 @@ mod win32 {
     impl ComScope {
         fn enter() -> Option<Self> {
             // SAFETY: 按微软官方文档在当前线程以 STA 模式初始化 COM；若线程已用其他模型初始化则安全复用。
-            let hr = unsafe {
-                CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
-            };
+            let hr =
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
             if hr == S_OK || hr == S_FALSE {
                 Some(Self {
                     should_uninitialize: true,
@@ -306,10 +306,7 @@ mod win32 {
 
         // SAFETY: 读取并叠加标准保存对话框标志位。
         if let Ok(mut opts) = unsafe { dialog.GetOptions() } {
-            opts |= FOS_FORCEFILESYSTEM
-                | FOS_PATHMUSTEXIST
-                | FOS_OVERWRITEPROMPT
-                | FOS_NOCHANGEDIR;
+            opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT | FOS_NOCHANGEDIR;
             // SAFETY: `opts` 为合法 `FILEOPENDIALOGOPTIONS` 组合。
             let _ = unsafe { dialog.SetOptions(opts) };
         }
@@ -618,7 +615,10 @@ mod tests {
         let sample = PathBuf::from("/tmp/mock_selection.png");
         set_mock_dialog_path(Some(sample.clone()));
         assert_eq!(open_file(FileDialogConfig::default()), Some(sample.clone()));
-        assert_eq!(open_files(FileDialogConfig::default()), vec![sample.clone()]);
+        assert_eq!(
+            open_files(FileDialogConfig::default()),
+            vec![sample.clone()]
+        );
         assert_eq!(
             pick_folder(FileDialogConfig::default()),
             Some(sample.clone())
@@ -679,7 +679,10 @@ mod tests {
             infer_default_extension(Some("no_ext"), &filters),
             Some("png".to_owned())
         );
-        assert_eq!(infer_default_extension(None, &filters), Some("png".to_owned()));
+        assert_eq!(
+            infer_default_extension(None, &filters),
+            Some("png".to_owned())
+        );
         assert_eq!(
             infer_default_extension(None, &[("All".to_owned(), "*.*".to_owned())]),
             None
