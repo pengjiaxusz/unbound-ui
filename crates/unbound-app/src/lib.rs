@@ -23724,11 +23724,11 @@ mod tests {
         impl Application for FloatingApp {
             type State = FloatingState;
 
-            fn init(&mut self) -> Self::State {
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
                 FloatingState::default()
             }
 
-            fn view(&self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
                 view.container(
                     71_000,
                     RawNodeDesc::container()
@@ -23831,7 +23831,7 @@ mod tests {
             ) -> EventOutcome {
                 if let AppEvent::Click { node, .. } = event {
                     state.clicked.push(node);
-                    return EventOutcome::new(DirtyFlags::VIEW);
+                    return EventOutcome::new(DirtyFlags::LAYOUT);
                 }
                 EventOutcome::new(DirtyFlags::NONE)
             }
@@ -23920,9 +23920,9 @@ mod tests {
             scroll_rect.origin.x + scroll_rect.width() * 0.5,
             scroll_rect.origin.y + scroll_rect.height() * 0.5,
         );
-        let before_scroll = rt.scroll_offset(SCROLL_KEY).y;
+        let before_scroll = rt.ctx.scroll_offset(SCROLL_KEY).y;
         rt.wheel(scroll_center, Vec2::new(0.0, -60.0));
-        let after_scroll = rt.scroll_offset(SCROLL_KEY).y;
+        let after_scroll = rt.ctx.scroll_offset(SCROLL_KEY).y;
         assert!(
             after_scroll > before_scroll,
             "floating acrylic islands must not block sibling scroll areas: before={before_scroll}, after={after_scroll}"
@@ -23972,9 +23972,9 @@ mod tests {
         impl Application for StandaloneFlyoutApp {
             type State = ();
 
-            fn init(&mut self) -> Self::State {}
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
 
-            fn view(&self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
                 view.container(
                     71_099,
                     RawNodeDesc::container()
@@ -24074,5 +24074,4 @@ mod tests {
             );
         }
     }
-
 }
