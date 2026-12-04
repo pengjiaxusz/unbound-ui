@@ -1622,6 +1622,10 @@ fn devtools_keyboard_navigation_search_cycling_hide_and_forced_pseudo_states() {
     let _ = rt.frame(0.0);
     rt.key_tap(AppKey::F(12), Modifiers::default());
     let _ = rt.frame(1.0 / 60.0);
+    if let Some(snap) = rt.inspector().snapshot().cloned() {
+        rt.devtools_state_mut().expand_recursively(&snap, 0);
+    }
+    let _ = rt.frame(1.0 / 60.0);
 
     // 聚焦面板并验证方向键树导航（Down / Up）。
     let target_idx = devtools_node_index(&rt, TARGET_BTN_KEY);
