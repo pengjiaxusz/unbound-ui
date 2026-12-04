@@ -10238,9 +10238,11 @@ impl<A: Application> AppRuntime<A> {
         self.set_motion_policy(policy);
     }
 
-    /// 设置指定下拉选择框的展开/收起状态。
-    pub fn set_select_open(&self, key: u64, open: bool) {
+    /// 设置指定下拉选择框的展开/收起状态，并标脏触发下一帧浮层重建。
+    pub fn set_select_open(&mut self, key: u64, open: bool) {
         self.ctx.set_select_open(key, open);
+        self.force_rebuild = true;
+        self.dirty |= DirtyFlags::ALL;
     }
 
     /// 设置当前活跃的 2D 画布世界相机（`None` 清除画布相机）。

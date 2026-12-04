@@ -68,7 +68,12 @@ fn measure_styled_width(text_ctx: &mut TextCtx<'_>, text: &str, style: &TextStyl
     }
     let scale = text_ctx.effective_raster_scale();
     let scaled = scaled_text_style(style, scale);
-    text_ctx.engine.shape(text, &scaled).width / scale
+    let shape_w = text_ctx.engine.shape(text, &scaled).width;
+    let laid_out_w = text_ctx
+        .engine
+        .shape_laid_out(text, &scaled)
+        .map_or(0.0, |shaped| shaped.width);
+    shape_w.max(laid_out_w) / scale
 }
 
 /// 计算单行文本的有效行高（逻辑像素）。

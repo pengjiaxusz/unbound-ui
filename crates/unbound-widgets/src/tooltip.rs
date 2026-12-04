@@ -665,7 +665,11 @@ impl TooltipDesc {
         if self.label.is_empty() {
             spec.a11y_label(self.shortcut_dialect)
         } else {
-            format!("{} ({})", self.label, spec.plain_text(self.shortcut_dialect))
+            format!(
+                "{} ({})",
+                self.label,
+                spec.plain_text(self.shortcut_dialect)
+            )
         }
     }
 
@@ -743,7 +747,12 @@ impl TooltipDesc {
     #[must_use]
     pub fn measured_with_text_ctx(&self, text_ctx: &mut TextCtx<'_>) -> Self {
         let mut out = self.clone();
-        if out.label.is_empty() && out.shortcut.as_ref().is_none_or(ShortcutDisplaySpec::is_empty) {
+        if out.label.is_empty()
+            && out
+                .shortcut
+                .as_ref()
+                .is_none_or(ShortcutDisplaySpec::is_empty)
+        {
             return out;
         }
         let max_content_w = out.max_content_width();
@@ -796,10 +805,10 @@ impl TooltipDesc {
                 (wrapped.height / scale).max(line_count * line_h),
             )
         } else if !out.label.contains('\n')
-            && single_w + TOOLTIP_SHORTCUT_GAP + hint_w <= max_content_w
+            && single_w.ceil() + TOOLTIP_SHORTCUT_GAP + hint_w <= max_content_w
         {
             Vec2::new(
-                (single_w + TOOLTIP_SHORTCUT_GAP + hint_w).clamp(16.0, max_content_w),
+                (single_w.ceil() + TOOLTIP_SHORTCUT_GAP + hint_w).clamp(16.0, max_content_w),
                 TOOLTIP_LINE_HEIGHT.max(hint_h),
             )
         } else {
@@ -866,10 +875,10 @@ impl TooltipDesc {
                 .min(max_content_w);
             Vec2::new(widest, lines.len().max(1) as f32 * TOOLTIP_LINE_HEIGHT)
         } else if !out.label.contains('\n')
-            && single_w + TOOLTIP_SHORTCUT_GAP + hint_w <= max_content_w
+            && single_w.ceil() + TOOLTIP_SHORTCUT_GAP + hint_w <= max_content_w
         {
             Vec2::new(
-                (single_w + TOOLTIP_SHORTCUT_GAP + hint_w).clamp(16.0, max_content_w),
+                (single_w.ceil() + TOOLTIP_SHORTCUT_GAP + hint_w).clamp(16.0, max_content_w),
                 TOOLTIP_LINE_HEIGHT.max(hint_h),
             )
         } else {
@@ -1005,15 +1014,19 @@ impl TooltipDesc {
             .map_or_else(|| measured.content_rect(), |sc| sc.text_rect);
 
         if !measured.label.is_empty() && text_rect.width() > 0.0 {
+            let inline_single_line = shortcut_layout.as_ref().is_some_and(|sc| !sc.stacked_below)
+                && !measured.label.contains('\n');
             let scale = text_ctx.effective_raster_scale();
             let mut style = unbound_text::TextStyle::sized(TOOLTIP_FONT_SIZE * scale);
             style.weight = 400;
-            let wrapped = text_ctx
-                .engine
-                .wrap(&measured.label, &style, text_rect.width().max(1.0) * scale);
+            let wrapped = text_ctx.engine.wrap(
+                &measured.label,
+                &style,
+                (text_rect.width().max(1.0) + 0.5) * scale,
+            );
             let line_h = (wrapped.line_height / scale).max(TOOLTIP_LINE_HEIGHT);
             let mut text_quads = Vec::new();
-            if wrapped.lines.len() <= 1 {
+            if inline_single_line || wrapped.lines.len() <= 1 {
                 text_quads.extend(text_ctx.shape_line(
                     &measured.label,
                     text_rect,
