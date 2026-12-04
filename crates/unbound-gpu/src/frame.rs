@@ -3611,7 +3611,19 @@ impl Renderer {
     /// 返回当前渲染器设备协商后的视频帧上传能力与层级画像。
     #[must_use]
     pub fn video_upload_capabilities(&self) -> crate::video::VideoUploadCapabilities {
-        self.gpu.video_upload_capabilities()
+        if self.video.is_external_zero_copy_demoted() {
+            crate::video::VideoUploadCapabilities::from_device_extensions(
+                false,
+                self.gpu.frames_in_flight() as usize,
+            )
+        } else {
+            self.gpu.video_upload_capabilities()
+        }
+    }
+
+    /// 在设备丢失恢复后将视频上传通路安全降级为 Tier 2 异步 Staging，禁止再次尝试 Win32 外部显存导入。
+    pub fn demote_video_upload_to_async_staging(&mut self) {
+        self.video.demote_to_async_staging();
     }
 
     /// 上传一帧 YUV/HDR 视频并转换为目标 Bindless 外部 RGBA8 纹理槽。

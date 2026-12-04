@@ -720,12 +720,16 @@ impl<A: Application> WindowContext<A> {
         }
     }
 
-    fn process_external_texture_ops(&mut self, ops: Vec<ExternalTextureOp>, window: &NativeWindow) {
+    fn process_external_texture_ops(
+        &mut self,
+        ops: Vec<ExternalTextureOp>,
+        window: &NativeWindow,
+    ) -> bool {
         if ops.is_empty() {
-            return;
+            return false;
         }
         let Some(renderer) = &mut self.renderer else {
-            return;
+            return false;
         };
         let mut needs_redraw = false;
         for op in ops {
@@ -758,6 +762,9 @@ impl<A: Application> WindowContext<A> {
                             self.runtime
                                 .asset_hub_mut()
                                 .commit_external_texture_slot(handle, Err(format!("{error:?}")));
+                            if is_device_lost(&error) {
+                                return true;
+                            }
                             needs_redraw = true;
                         }
                     }
@@ -781,6 +788,9 @@ impl<A: Application> WindowContext<A> {
                             self.runtime
                                 .asset_hub_mut()
                                 .commit_external_texture_slot(handle, Err(format!("{error:?}")));
+                            if is_device_lost(&error) {
+                                return true;
+                            }
                         }
                     } else {
                         if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
@@ -812,6 +822,9 @@ impl<A: Application> WindowContext<A> {
                                     handle,
                                     Err(format!("{error:?}")),
                                 );
+                                if is_device_lost(&error) {
+                                    return true;
+                                }
                             }
                         }
                     }
@@ -858,15 +871,21 @@ impl<A: Application> WindowContext<A> {
             self.runtime.invalidate();
             window.request_redraw();
         }
+        false
     }
 
     /// 消费本窗口的视频表面上传、离屏驱逐与释放操作，并将分配结果回写至 `AssetHub`。
-    fn process_video_surface_ops(&mut self, ops: Vec<VideoSurfaceOp>, window: &NativeWindow) {
+    /// 返回 `true` 表示上传过程中捕获到 `DeviceLost`，调用方须立即短路并触发共享设备恢复。
+    fn process_video_surface_ops(
+        &mut self,
+        ops: Vec<VideoSurfaceOp>,
+        window: &NativeWindow,
+    ) -> bool {
         if ops.is_empty() {
-            return;
+            return false;
         }
         let Some(renderer) = &mut self.renderer else {
-            return;
+            return false;
         };
         let mut needs_redraw = false;
         for op in ops {
@@ -907,6 +926,7 @@ impl<A: Application> WindowContext<A> {
                             "[unbound-app] Could not upload video frame for {handle:?} ({}x{}): {error:?}",
                             frame.width, frame.height
                         );
+                        let lost = is_device_lost(&error);
                         if let Some(stale_slot) = self
                             .runtime
                             .asset_hub_mut()
@@ -917,17 +937,24 @@ impl<A: Application> WindowContext<A> {
                                 frame.format,
                             )
                         {
-                            if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot) {
-                                let _ = renderer.destroy_external_texture(blur_slot);
-                                self.runtime
-                                    .asset_hub_mut()
-                                    .commit_blurred_texture_slot(stale_slot, None);
+                            if !lost {
+                                if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot)
+                                {
+                                    let _ = renderer.destroy_external_texture(blur_slot);
+                                    self.runtime
+                                        .asset_hub_mut()
+                                        .commit_blurred_texture_slot(stale_slot, None);
+                                }
+                                if let Err(destroy_err) = renderer.destroy_video_surface(stale_slot)
+                                {
+                                    eprintln!(
+                                        "[unbound-app] Could not destroy failed video surface {handle:?} (slot {stale_slot}): {destroy_err:?}"
+                                    );
+                                }
                             }
-                            if let Err(destroy_err) = renderer.destroy_video_surface(stale_slot) {
-                                eprintln!(
-                                    "[unbound-app] Could not destroy failed video surface {handle:?} (slot {stale_slot}): {destroy_err:?}"
-                                );
-                            }
+                        }
+                        if lost {
+                            return true;
                         }
                         needs_redraw = true;
                     }
@@ -967,6 +994,7 @@ impl<A: Application> WindowContext<A> {
             self.runtime.invalidate();
             window.request_redraw();
         }
+        false
     }
 
     /// 执行本窗口外部纹理与视频表面的零拷贝 GPU 高斯模糊 Pass 并缓存输出槽位。
@@ -1652,6 +1680,8 @@ pub struct MultiWindowCoordinator<A: Application> {
     tray_menu_last_rect: Option<ScreenRect>,
     /// 多窗共享 GPU 设备丢失恢复熔断器（ADR-0069）。
     gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker,
+    /// 一旦在存在活跃视频表面时发生 `DeviceLost`，后续恢复会话强制降级视频上传为安全的 Tier 2 `AsyncStaging`。
+    video_zero_copy_demoted: bool,
 }
 
 impl<A: Application> MultiWindowCoordinator<A> {
@@ -1733,6 +1763,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             tray_menu_shown: false,
             tray_menu_last_rect: None,
             gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker::default(),
+            video_zero_copy_demoted: false,
         }
     }
 
@@ -4243,6 +4274,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             Vec2::new(chain_w.max(1) as f32, chain_h.max(1) as f32),
             os_scale,
         );
+        if self.video_zero_copy_demoted {
+            renderer.demote_video_upload_to_async_staging();
+        }
         let bc7_caps = renderer.compressed_texture_capabilities();
         ctx.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         ctx.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
@@ -4476,6 +4510,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         ctx.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
         ctx.swapchain = Some(swapchain);
+        if self.video_zero_copy_demoted {
+            renderer.demote_video_upload_to_async_staging();
+        }
         let video_tier = renderer.video_upload_capabilities().active_tier;
         ctx.runtime
             .asset_hub_mut()
@@ -6053,22 +6090,52 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Continue;
         }
 
-        ctx.process_external_texture_ops(report.external_texture_ops, window);
-        ctx.process_video_surface_ops(report.video_surface_ops, window);
-        let blur_backfilled = ctx.process_texture_blurs(&report.texture_blurs, window);
-        ctx.sync_viewports_3d(&report.viewports_3d, window);
-        ctx.process_bc7_ops(report.bc7_ops, window);
+        let had_video_activity = !report.video_surface_ops.is_empty()
+            || ctx
+                .runtime
+                .asset_hub()
+                .video_surface_metrics()
+                .active_surfaces
+                > 0;
+        if ctx.process_external_texture_ops(report.external_texture_ops, window) {
+            ctx.frame_dropped = true;
+            device_lost = true;
+        }
+        if !device_lost && ctx.process_video_surface_ops(report.video_surface_ops, window) {
+            ctx.frame_dropped = true;
+            device_lost = true;
+        }
+        let blur_backfilled = if !device_lost {
+            let backfilled = ctx.process_texture_blurs(&report.texture_blurs, window);
+            ctx.sync_viewports_3d(&report.viewports_3d, window);
+            ctx.process_bc7_ops(report.bc7_ops, window);
+            backfilled
+        } else {
+            false
+        };
 
         let mut revealed_deferred_window = false;
         let mut should_focus_revealed = false;
-        if let Some(renderer) = &mut ctx.renderer {
-            if !report.atlas_uploads.is_empty() {
-                if let Some(atlases) = renderer.atlases() {
-                    if let Err(error) = atlases.upload_batch(&renderer.gpu, &report.atlas_uploads) {
-                        eprintln!("[unbound-app] Could not upload window atlas glyphs: {error:?}");
+        if !device_lost {
+            if let Some(renderer) = &mut ctx.renderer {
+                if !report.atlas_uploads.is_empty() {
+                    if let Some(atlases) = renderer.atlases() {
+                        if let Err(error) =
+                            atlases.upload_batch(&renderer.gpu, &report.atlas_uploads)
+                        {
+                            eprintln!(
+                                "[unbound-app] Could not upload window atlas glyphs: {error:?}"
+                            );
+                            if is_device_lost(&error) {
+                                ctx.frame_dropped = true;
+                                device_lost = true;
+                            }
+                        }
                     }
                 }
             }
+        }
+        if let Some(renderer) = (!device_lost).then_some(()).and(ctx.renderer.as_mut()) {
             if let Some(swapchain) = &mut ctx.swapchain {
                 match swapchain.acquire_outcome(1_000_000_000) {
                     Ok(AcquireOutcome::Ready { image, suboptimal }) => {
@@ -6353,6 +6420,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
 
         if device_lost {
+            if had_video_activity {
+                self.video_zero_copy_demoted = true;
+            }
             if self.gpu_recovery_breaker.record_failure(Instant::now()) {
                 let failures = self.gpu_recovery_breaker.consecutive_failures();
                 let _ = crate::crash::report_runtime_fault(
