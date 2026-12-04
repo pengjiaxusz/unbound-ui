@@ -188,6 +188,24 @@ pub enum ShellIcon {
     StarFilled,
     /// 所有应用（四宫格应用网格，供 `FontIcon` `U+E71D` 回退）图标。
     AllApps,
+    /// 隐藏/闭眼（带斜杠的眼睛轮廓）图标。
+    EyeOff,
+    /// 锁定（闭合挂锁）图标。
+    Lock,
+    /// 解锁（开启挂锁）图标。
+    Unlock,
+    /// 历史记录（逆时针时钟指针）图标。
+    History,
+    /// 编组（双叠选框与角点）图标。
+    Group,
+    /// 解组（分离选框）图标。
+    Ungroup,
+    /// 顺时针旋转箭头图标。
+    RotateCw,
+    /// 拖拽把手（2×3 抓取圆点）图标。
+    DragHandle,
+    /// 复位视口（四角定位框）图标。
+    ResetView,
 }
 
 /// 跨控件统一图标变体（支持内置 Fluent 几何矢量图标与外部 RGBA8 彩色纹理双通道）。
@@ -2619,6 +2637,212 @@ pub fn emit_shell_icon_primitives(
                 }
             }
         }
+        ShellIcon::EyeOff => {
+            // 眼睛外廓 + 对角隐藏斜杠。
+            primitives.push(outlined(
+                Rect::new(c.x - 6.2, c.y - 3.6, 12.4, 7.2),
+                3.6,
+                Token::NONE,
+                color,
+                1.4,
+                0.0,
+                z,
+            ));
+            primitives.push(surface(
+                Rect::new(c.x - 1.8, c.y - 1.8, 3.6, 3.6),
+                1.8,
+                color,
+                z,
+            ));
+            curve_stroke(
+                [c.x - 6.2, c.y - 5.4],
+                [c.x + 6.2, c.y + 5.4],
+                1.6,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+        }
+        ShellIcon::Lock => {
+            // 闭合挂锁：顶部 U 形锁梁 + 底部圆角锁体。
+            primitives.push(outlined(
+                Rect::new(c.x - 3.4, c.y - 6.2, 6.8, 6.0),
+                3.4,
+                Token::NONE,
+                color,
+                1.4,
+                0.0,
+                z,
+            ));
+            primitives.push(outlined(
+                Rect::new(c.x - 5.2, c.y - 1.2, 10.4, 7.4),
+                1.8,
+                Token::NONE,
+                color,
+                1.4,
+                0.0,
+                z,
+            ));
+            primitives.push(surface(
+                Rect::new(c.x - 1.1, c.y + 1.4, 2.2, 2.4),
+                1.0,
+                color,
+                z,
+            ));
+        }
+        ShellIcon::Unlock => {
+            // 开启挂锁：右移开启锁梁 + 底部圆角锁体。
+            primitives.push(outlined(
+                Rect::new(c.x - 1.2, c.y - 6.4, 6.2, 5.6),
+                3.0,
+                Token::NONE,
+                color,
+                1.4,
+                0.0,
+                z,
+            ));
+            primitives.push(outlined(
+                Rect::new(c.x - 5.2, c.y - 1.2, 10.4, 7.4),
+                1.8,
+                Token::NONE,
+                color,
+                1.4,
+                0.0,
+                z,
+            ));
+        }
+        ShellIcon::History => {
+            // 历史时钟：圆环外廓 + 时针分针 + 左上回溯箭头。
+            primitives.push(outlined(
+                Rect::new(c.x - 5.8, c.y - 5.8, 11.6, 11.6),
+                5.8,
+                Token::NONE,
+                color,
+                1.4,
+                0.0,
+                z,
+            ));
+            primitives.push(surface(
+                Rect::new(c.x - 0.7, c.y - 3.4, 1.4, 4.0),
+                0.7,
+                color,
+                z,
+            ));
+            primitives.push(surface(
+                Rect::new(c.x - 0.4, c.y - 0.4, 3.6, 1.4),
+                0.7,
+                color,
+                z,
+            ));
+        }
+        ShellIcon::Group => {
+            // 编组：外接虚框感轮廓 + 内部两张重叠图元卡片。
+            primitives.push(outlined(
+                Rect::new(c.x - 6.2, c.y - 6.2, 12.4, 12.4),
+                2.0,
+                Token::NONE,
+                color,
+                1.2,
+                0.0,
+                z,
+            ));
+            primitives.push(outlined(
+                Rect::new(c.x - 3.8, c.y - 3.8, 5.2, 5.2),
+                1.0,
+                Token::NONE,
+                color,
+                1.3,
+                0.0,
+                z,
+            ));
+            primitives.push(outlined(
+                Rect::new(c.x - 1.2, c.y - 1.2, 5.2, 5.2),
+                1.0,
+                Token::NONE,
+                color,
+                1.3,
+                0.0,
+                z,
+            ));
+        }
+        ShellIcon::Ungroup => {
+            // 解组：左上与右下分离的两个独立选框。
+            primitives.push(outlined(
+                Rect::new(c.x - 6.0, c.y - 6.0, 6.2, 6.2),
+                1.2,
+                Token::NONE,
+                color,
+                1.4,
+                0.0,
+                z,
+            ));
+            primitives.push(outlined(
+                Rect::new(c.x - 0.2, c.y - 0.2, 6.2, 6.2),
+                1.2,
+                Token::NONE,
+                color,
+                1.4,
+                0.0,
+                z,
+            ));
+        }
+        ShellIcon::RotateCw => {
+            // 顺时针旋转：圆环 + 右上方向箭头。
+            primitives.push(outlined(
+                Rect::new(c.x - 5.4, c.y - 5.4, 10.8, 10.8),
+                5.4,
+                Token::NONE,
+                color,
+                1.5,
+                0.0,
+                z,
+            ));
+            primitives.push(surface(
+                Rect::new(c.x + 2.2, c.y - 6.0, 3.6, 3.6),
+                0.8,
+                color,
+                z,
+            ));
+        }
+        ShellIcon::DragHandle => {
+            // 2×3 抓取圆点（悬浮面板拖拽把手）。
+            for row in 0..3 {
+                for col in 0..2 {
+                    primitives.push(surface(
+                        Rect::new(
+                            c.x - 2.6 + col as f32 * 3.6,
+                            c.y - 4.4 + row as f32 * 3.6,
+                            1.8,
+                            1.8,
+                        ),
+                        0.9,
+                        color,
+                        z,
+                    ));
+                }
+            }
+        }
+        ShellIcon::ResetView => {
+            // 四角定位框 + 中心圆点（复位视口）。
+            for &(dx, dy) in &[(-5.6_f32, -5.6_f32), (2.4, -5.6), (-5.6, 2.4), (2.4, 2.4)] {
+                primitives.push(outlined(
+                    Rect::new(c.x + dx, c.y + dy, 3.2, 3.2),
+                    0.8,
+                    Token::NONE,
+                    color,
+                    1.3,
+                    0.0,
+                    z,
+                ));
+            }
+            primitives.push(surface(
+                Rect::new(c.x - 1.4, c.y - 1.4, 2.8, 2.8),
+                1.4,
+                color,
+                z,
+            ));
+        }
     }
 
     // 统一将 ShellIcon 全部矢量图元提升至 SubElement::Content，
@@ -3937,6 +4161,15 @@ mod tests {
             ShellIcon::Star,
             ShellIcon::StarFilled,
             ShellIcon::AllApps,
+            ShellIcon::EyeOff,
+            ShellIcon::Lock,
+            ShellIcon::Unlock,
+            ShellIcon::History,
+            ShellIcon::Group,
+            ShellIcon::Ungroup,
+            ShellIcon::RotateCw,
+            ShellIcon::DragHandle,
+            ShellIcon::ResetView,
         ];
         let small = Rect::new(0.0, 0.0, 16.0, 16.0);
         let large = Rect::new(4.0, 4.0, 32.0, 32.0);

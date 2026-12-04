@@ -11,6 +11,8 @@
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
+
 use unbound_math::{Rect, Vec2};
 
 /// 默认避让间距（逻辑像素）。
@@ -827,5 +829,445 @@ mod tests {
         let after_snap = anim.step(&base_sol, 0.016, true);
         assert!(!after_snap);
         assert_eq!(anim.offset_of(2), Vec2::ZERO);
+    }
+}
+
+/// 默认边缘磁吸阈值（逻辑像素）。
+pub const DEFAULT_EDGE_SNAP_THRESHOLD: f32 = 8.0;
+
+/// 拖动中浮岛在同层避让求解器中获得的临时最高优先级。
+pub const DRAGGING_AVOIDANCE_PRIORITY: i32 = 10_000;
+
+/// 浮岛在视口安全区内的九宫格/边缘吸附锚点。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EdgeAnchor {
+    /// 左上角锚点。
+    #[default]
+    TopLeft,
+    /// 顶部水平居中锚点。
+    TopCenter,
+    /// 右上角锚点。
+    TopRight,
+    /// 左侧垂直居中锚点。
+    CenterLeft,
+    /// 右侧垂直居中锚点。
+    CenterRight,
+    /// 左下角锚点。
+    BottomLeft,
+    /// 底部水平居中锚点。
+    BottomCenter,
+    /// 右下角锚点。
+    BottomRight,
+}
+
+/// 视口缩放稳定的浮岛边缘锚定偏移坐标。
+///
+/// `offset_x` / `offset_y` 始终以逻辑像素记录相对对应锚点基准位的增量：
+/// - 靠左/靠顶时正值向画布内侧偏移；
+/// - 靠右/靠底时负值向画布内侧偏移，正值向边缘方向；
+/// - 居中时表示相对水平/垂直中心线的微调偏移。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct EdgeAnchoredOffset {
+    /// 吸附锚点方位。
+    pub anchor: EdgeAnchor,
+    /// 相对锚点基准位的水平偏移（逻辑像素）。
+    pub offset_x: f32,
+    /// 相对锚点基准位的垂直偏移（逻辑像素）。
+    pub offset_y: f32,
+}
+
+impl EdgeAnchoredOffset {
+    /// 构造指定锚点与偏移的浮岛坐标。
+    #[must_use]
+    pub const fn new(anchor: EdgeAnchor, offset_x: f32, offset_y: f32) -> Self {
+        Self {
+            anchor,
+            offset_x,
+            offset_y,
+        }
+    }
+
+    /// 构造贴合指定锚点零额外偏移的默认坐标。
+    #[must_use]
+    pub const fn at(anchor: EdgeAnchor) -> Self {
+        Self::new(anchor, 0.0, 0.0)
+    }
+
+    /// 将边缘锚定坐标解析为当前视口安全区内的绝对逻辑像素矩形，并钳制防越界。
+    #[must_use]
+    pub fn resolve_rect(self, viewport: Rect, size: Vec2, safe_margin: f32) -> Rect {
+        let margin = fp_sanitize_non_negative(safe_margin);
+        let vw = fp_sanitize_non_negative(viewport.size.x);
+        let vh = fp_sanitize_non_negative(viewport.size.y);
+        let usable_w = (vw - margin * 2.0).max(0.0);
+        let usable_h = (vh - margin * 2.0).max(0.0);
+        let w = fp_sanitize_non_negative(size.x).min(usable_w);
+        let h = fp_sanitize_non_negative(size.y).min(usable_h);
+
+        let min_x = viewport.origin.x + margin;
+        let max_x = (viewport.origin.x + vw - margin - w).max(min_x);
+        let min_y = viewport.origin.y + margin;
+        let max_y = (viewport.origin.y + vh - margin - h).max(min_y);
+        let center_x = viewport.origin.x + (vw - w) * 0.5;
+        let center_y = viewport.origin.y + (vh - h) * 0.5;
+
+        let (base_x, base_y) = match self.anchor {
+            EdgeAnchor::TopLeft => (min_x, min_y),
+            EdgeAnchor::TopCenter => (center_x, min_y),
+            EdgeAnchor::TopRight => (max_x, min_y),
+            EdgeAnchor::CenterLeft => (min_x, center_y),
+            EdgeAnchor::CenterRight => (max_x, center_y),
+            EdgeAnchor::BottomLeft => (min_x, max_y),
+            EdgeAnchor::BottomCenter => (center_x, max_y),
+            EdgeAnchor::BottomRight => (max_x, max_y),
+        };
+
+        let ox = fp_sanitize_finite(self.offset_x);
+        let oy = fp_sanitize_finite(self.offset_y);
+
+        Rect::new(
+            (base_x + ox).clamp(min_x, max_x),
+            (base_y + oy).clamp(min_y, max_y),
+            w,
+            h,
+        )
+    }
+
+    /// 从拖拽结束时的绝对矩形反推出最近边缘锚点与磁吸后的相对偏移。
+    #[must_use]
+    pub fn from_rect(rect: Rect, viewport: Rect, safe_margin: f32, snap_threshold: f32) -> Self {
+        let margin = fp_sanitize_non_negative(safe_margin);
+        let snap = fp_sanitize_non_negative(snap_threshold);
+        let vw = fp_sanitize_non_negative(viewport.size.x);
+        let vh = fp_sanitize_non_negative(viewport.size.y);
+        let usable_w = (vw - margin * 2.0).max(0.0);
+        let usable_h = (vh - margin * 2.0).max(0.0);
+        let w = fp_sanitize_non_negative(rect.size.x).min(usable_w);
+        let h = fp_sanitize_non_negative(rect.size.y).min(usable_h);
+
+        let min_x = viewport.origin.x + margin;
+        let max_x = (viewport.origin.x + vw - margin - w).max(min_x);
+        let min_y = viewport.origin.y + margin;
+        let max_y = (viewport.origin.y + vh - margin - h).max(min_y);
+        let center_x = viewport.origin.x + (vw - w) * 0.5;
+        let center_y = viewport.origin.y + (vh - h) * 0.5;
+
+        let x = fp_sanitize_finite(rect.origin.x).clamp(min_x, max_x);
+        let y = fp_sanitize_finite(rect.origin.y).clamp(min_y, max_y);
+
+        let d_left = (x - min_x).abs();
+        let d_hcenter = (x - center_x).abs();
+        let d_right = (max_x - x).abs();
+
+        let d_top = (y - min_y).abs();
+        let d_vcenter = (y - center_y).abs();
+        let d_bottom = (max_y - y).abs();
+
+        // 水平三选一：左 / 中 / 右
+        let h_bucket = if d_hcenter <= d_left && d_hcenter <= d_right && d_hcenter <= snap * 2.5 {
+            1u8
+        } else if d_left <= d_right {
+            0u8
+        } else {
+            2u8
+        };
+
+        // 垂直三选一：顶 / 中 / 底（仅当水平贴左或贴右时允许垂直居中锚点）
+        let v_bucket = if h_bucket != 1
+            && d_vcenter <= d_top
+            && d_vcenter <= d_bottom
+            && d_vcenter <= snap * 2.5
+        {
+            1u8
+        } else if d_top <= d_bottom {
+            0u8
+        } else {
+            2u8
+        };
+
+        let anchor = match (h_bucket, v_bucket) {
+            (0, 0) => EdgeAnchor::TopLeft,
+            (1, 0) => EdgeAnchor::TopCenter,
+            (2, 0) => EdgeAnchor::TopRight,
+            (0, 1) => EdgeAnchor::CenterLeft,
+            (2, 1) => EdgeAnchor::CenterRight,
+            (0, 2) => EdgeAnchor::BottomLeft,
+            (1, 2) => EdgeAnchor::BottomCenter,
+            _ => EdgeAnchor::BottomRight,
+        };
+
+        let (base_x, base_y) = match anchor {
+            EdgeAnchor::TopLeft => (min_x, min_y),
+            EdgeAnchor::TopCenter => (center_x, min_y),
+            EdgeAnchor::TopRight => (max_x, min_y),
+            EdgeAnchor::CenterLeft => (min_x, center_y),
+            EdgeAnchor::CenterRight => (max_x, center_y),
+            EdgeAnchor::BottomLeft => (min_x, max_y),
+            EdgeAnchor::BottomCenter => (center_x, max_y),
+            EdgeAnchor::BottomRight => (max_x, max_y),
+        };
+
+        let raw_ox = x - base_x;
+        let raw_oy = y - base_y;
+        let offset_x = if raw_ox.abs() <= snap { 0.0 } else { raw_ox };
+        let offset_y = if raw_oy.abs() <= snap { 0.0 } else { raw_oy };
+
+        Self {
+            anchor,
+            offset_x,
+            offset_y,
+        }
+    }
+}
+
+/// 一体化导轨抽屉浮岛的抽屉展开方向。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DrawerExpandSide {
+    /// 导轨位于视口左半区时，抽屉向右侧（画布内侧）展开。
+    #[default]
+    Right,
+    /// 导轨位于视口右半区时，抽屉向左侧（画布内侧）展开。
+    Left,
+}
+
+/// 一体化「导轨 + 抽屉」耦合浮岛的求解几何结果。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FloatingRailDrawerGeometry {
+    /// 抽屉相对导轨的展开方向。
+    pub expand_side: DrawerExpandSide,
+    /// 导轨矩形（逻辑像素）。
+    pub rail_rect: Rect,
+    /// 展开态抽屉矩形（未展开时宽为 0）。
+    pub drawer_rect: Rect,
+    /// 整体耦合外接矩形（供避让求解器按单个整体浮岛参与避让）。
+    pub union_rect: Rect,
+}
+
+/// 一体化「导轨 + 抽屉」耦合浮岛布局求解器。
+pub struct FloatingRailDrawerLayout;
+
+impl FloatingRailDrawerLayout {
+    /// 根据导轨期望矩形、抽屉尺寸与视口范围，自动判向展开并计算耦合外接矩形。
+    #[must_use]
+    pub fn resolve(
+        rail_rect: Rect,
+        drawer_open: bool,
+        drawer_size: Vec2,
+        viewport: Rect,
+        safe_margin: f32,
+        gap: f32,
+    ) -> FloatingRailDrawerGeometry {
+        let margin = fp_sanitize_non_negative(safe_margin);
+        let inner_gap = fp_sanitize_non_negative(gap);
+        let vw = fp_sanitize_non_negative(viewport.size.x);
+        let vh = fp_sanitize_non_negative(viewport.size.y);
+        let min_x = viewport.origin.x + margin;
+        let max_x_edge = (viewport.origin.x + vw - margin).max(min_x);
+        let min_y = viewport.origin.y + margin;
+        let max_y_edge = (viewport.origin.y + vh - margin).max(min_y);
+
+        let rail_w = fp_sanitize_non_negative(rail_rect.size.x).min((max_x_edge - min_x).max(0.0));
+        let rail_h = fp_sanitize_non_negative(rail_rect.size.y).min((max_y_edge - min_y).max(0.0));
+        let rx =
+            fp_sanitize_finite(rail_rect.origin.x).clamp(min_x, (max_x_edge - rail_w).max(min_x));
+        let ry =
+            fp_sanitize_finite(rail_rect.origin.y).clamp(min_y, (max_y_edge - rail_h).max(min_y));
+        let clamped_rail = Rect::new(rx, ry, rail_w, rail_h);
+
+        let rail_center_x = clamped_rail.origin.x + clamped_rail.size.x * 0.5;
+        let viewport_center_x = viewport.origin.x + vw * 0.5;
+        let expand_side = if rail_center_x <= viewport_center_x {
+            DrawerExpandSide::Right
+        } else {
+            DrawerExpandSide::Left
+        };
+
+        if !drawer_open {
+            return FloatingRailDrawerGeometry {
+                expand_side,
+                rail_rect: clamped_rail,
+                drawer_rect: Rect::new(clamped_rail.origin.x, clamped_rail.origin.y, 0.0, 0.0),
+                union_rect: clamped_rail,
+            };
+        }
+
+        let avail_w = (max_x_edge - min_x - rail_w - inner_gap).max(0.0);
+        let dw = fp_sanitize_non_negative(drawer_size.x).min(avail_w);
+        let dh = fp_sanitize_non_negative(drawer_size.y).min((max_y_edge - min_y).max(0.0));
+        let dy = clamped_rail
+            .origin
+            .y
+            .clamp(min_y, (max_y_edge - dh).max(min_y));
+
+        let (final_rail_x, drawer_x) = match expand_side {
+            DrawerExpandSide::Right => {
+                let desired_dx = clamped_rail.origin.x + rail_w + inner_gap;
+                let max_dx = (max_x_edge - dw).max(min_x);
+                let dx = desired_dx.min(max_dx);
+                let adjusted_rx = (dx - inner_gap - rail_w).max(min_x);
+                (adjusted_rx, dx)
+            }
+            DrawerExpandSide::Left => {
+                let desired_dx = clamped_rail.origin.x - inner_gap - dw;
+                let dx = desired_dx.max(min_x);
+                let adjusted_rx = (dx + dw + inner_gap).min((max_x_edge - rail_w).max(min_x));
+                (adjusted_rx, dx)
+            }
+        };
+
+        let final_rail = Rect::new(final_rail_x, clamped_rail.origin.y, rail_w, rail_h);
+        let drawer_rect = Rect::new(drawer_x, dy, dw, dh);
+        let ux0 = final_rail.origin.x.min(drawer_rect.origin.x);
+        let uy0 = final_rail.origin.y.min(drawer_rect.origin.y);
+        let ux1 = (final_rail.origin.x + final_rail.size.x)
+            .max(drawer_rect.origin.x + drawer_rect.size.x);
+        let uy1 = (final_rail.origin.y + final_rail.size.y)
+            .max(drawer_rect.origin.y + drawer_rect.size.y);
+
+        FloatingRailDrawerGeometry {
+            expand_side,
+            rail_rect: final_rail,
+            drawer_rect,
+            union_rect: Rect::new(ux0, uy0, (ux1 - ux0).max(0.0), (uy1 - uy0).max(0.0)),
+        }
+    }
+}
+
+/// 构造参与分层避让的可拖动浮岛节点。
+///
+/// 当 `is_dragging == true` 时，自动将该浮岛临时提升为同层最高优先级 `Fixed` 障碍
+/// （[`DRAGGING_AVOIDANCE_PRIORITY`]），从而驱动同层兄弟浮岛平滑滑移让位，
+/// 同时不破坏兄弟浮岛自身持久化的期望坐标。
+#[must_use]
+pub const fn build_draggable_avoidance_item(
+    id: u64,
+    layer: AvoidanceLayerId,
+    base_priority: i32,
+    is_dragging: bool,
+    desired_rect: Rect,
+    preferred_directions: [AvoidanceDirection; 4],
+) -> AvoidanceItem {
+    let item = if is_dragging {
+        AvoidanceItem::fixed(id, layer, DRAGGING_AVOIDANCE_PRIORITY, desired_rect)
+    } else {
+        AvoidanceItem::movable(id, layer, base_priority, desired_rect)
+    };
+    item.with_preferred_directions(preferred_directions)
+}
+
+#[inline]
+fn fp_sanitize_finite(v: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn fp_sanitize_non_negative(v: f32) -> f32 {
+    if v.is_finite() {
+        v.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+#[cfg(test)]
+mod floating_panel_tests {
+    use super::*;
+
+    #[test]
+    fn edge_anchored_offset_snaps_within_threshold_and_survives_resize() {
+        let vp1 = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let size = Vec2::new(260.0, 44.0);
+        // 拖至右下角距安全边仅 4dp，应磁吸到 BottomRight (0, 0)
+        let dropped = Rect::new(
+            1280.0 - 12.0 - 260.0 - 4.0,
+            720.0 - 12.0 - 44.0 - 3.0,
+            260.0,
+            44.0,
+        );
+        let anchored = EdgeAnchoredOffset::from_rect(dropped, vp1, 12.0, 8.0);
+        assert_eq!(anchored.anchor, EdgeAnchor::BottomRight);
+        assert_eq!(anchored.offset_x, 0.0);
+        assert_eq!(anchored.offset_y, 0.0);
+
+        // 窗口放大到 1920x1080 后，浮岛应仍紧贴右下角安全边距
+        let vp2 = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let resolved = anchored.resolve_rect(vp2, size, 12.0);
+        assert!((resolved.origin.x - (1920.0 - 12.0 - 260.0)).abs() < 0.01);
+        assert!((resolved.origin.y - (1080.0 - 12.0 - 44.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn rail_drawer_auto_flips_expansion_side_by_viewport_half() {
+        let vp = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let left_rail = Rect::new(12.0, 72.0, 44.0, 320.0);
+        let left_geo = FloatingRailDrawerLayout::resolve(
+            left_rail,
+            true,
+            Vec2::new(260.0, 480.0),
+            vp,
+            12.0,
+            8.0,
+        );
+        assert_eq!(left_geo.expand_side, DrawerExpandSide::Right);
+        assert!(left_geo.drawer_rect.origin.x > left_geo.rail_rect.origin.x);
+
+        let right_rail = Rect::new(1280.0 - 12.0 - 44.0, 72.0, 44.0, 320.0);
+        let right_geo = FloatingRailDrawerLayout::resolve(
+            right_rail,
+            true,
+            Vec2::new(260.0, 480.0),
+            vp,
+            12.0,
+            8.0,
+        );
+        assert_eq!(right_geo.expand_side, DrawerExpandSide::Left);
+        assert!(right_geo.drawer_rect.origin.x < right_geo.rail_rect.origin.x);
+    }
+
+    #[test]
+    fn dragging_island_temporarily_outranks_and_displaces_sibling_in_avoidance_solver() {
+        let vp = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let cfg = AvoidanceLayoutConfig::from_viewport(vp.size.x, vp.size.y, 12.0, 12.0, 8.0);
+
+        let sibling_rect = Rect::new(12.0, 660.0, 220.0, 44.0);
+        // 低基础优先级浮岛正在被拖动并压到原本高优先级兄弟上
+        let dragged = build_draggable_avoidance_item(
+            2,
+            AvoidanceLayerId::CHROME,
+            10,
+            true,
+            Rect::new(20.0, 660.0, 200.0, 44.0),
+            [
+                AvoidanceDirection::Up,
+                AvoidanceDirection::Right,
+                AvoidanceDirection::Left,
+                AvoidanceDirection::Down,
+            ],
+        );
+        let sibling = build_draggable_avoidance_item(
+            1,
+            AvoidanceLayerId::CHROME,
+            100,
+            false,
+            sibling_rect,
+            [
+                AvoidanceDirection::Up,
+                AvoidanceDirection::Right,
+                AvoidanceDirection::Left,
+                AvoidanceDirection::Down,
+            ],
+        );
+
+        let solution = LayeredAvoidanceSolver::solve(&cfg, &[sibling, dragged]);
+        let solved_dragged = solution.get(2).expect("dragged solved");
+        let solved_sibling = solution.get(1).expect("sibling solved");
+
+        assert!(!solved_dragged.displaced);
+        assert!(solved_sibling.displaced);
+        assert!(!solved_sibling.overlapped);
     }
 }
