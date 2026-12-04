@@ -454,23 +454,25 @@ pub fn emit_hotkey_input_with_text_ctx(
     let a11y_value = if let Some(ref spec) = resolved_spec {
         let hint_h = KbdSize::Sm.height();
         let hint_y = desc.rect.origin.y + (desc.rect.height() - hint_h) * 0.5;
-        let hint_desc = ShortcutHintDesc::from_spec(
-            Rect::new(slot_x, hint_y, slot_w, hint_h),
-            spec.clone(),
-        )
-        .with_variant(KbdVariant::Outline)
-        .with_size(KbdSize::Sm)
-        .with_dialect(desc.dialect)
-        .with_available_width(Some(slot_w))
-        .with_overflow_policy(OverflowPolicy::Visible)
-        .with_z(desc.z + 1);
+        let hint_desc =
+            ShortcutHintDesc::from_spec(Rect::new(slot_x, hint_y, slot_w, hint_h), spec.clone())
+                .with_variant(KbdVariant::Outline)
+                .with_size(KbdSize::Sm)
+                .with_dialect(desc.dialect)
+                .with_available_width(Some(slot_w))
+                .with_overflow_policy(OverflowPolicy::Visible)
+                .with_z(desc.z + 1);
         let hint_state = ControlState {
             disabled: state.disabled,
             ..ControlState::default()
         };
         let hint_out = emit_shortcut_hint(node ^ 0x484B_5F48, &hint_desc, hint_state, text_ctx);
-        primitives.extend(hint_out.primitives);
-        payloads.extend(hint_out.payloads);
+        WidgetOutput::extend_primitives_and_payloads(
+            &mut primitives,
+            &mut payloads,
+            hint_out.primitives,
+            hint_out.payloads,
+        );
         spec.a11y_label(desc.dialect)
     } else {
         let capsule_r = Rect::new(

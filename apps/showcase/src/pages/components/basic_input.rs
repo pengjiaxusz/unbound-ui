@@ -199,7 +199,11 @@ const KNOBS_COMBO_BOX: &[KnobSpec] = &[
 
 const KNOBS_COMBO_BOX_EDITABLE: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
-    KnobSpec::segmented("Preset", &["Segoe UI Variable", "Cascadia Mono", "Consolas"], 0),
+    KnobSpec::segmented(
+        "Preset",
+        &["Segoe UI Variable", "Cascadia Mono", "Consolas"],
+        0,
+    ),
     KnobSpec::toggle("Show Popup", true),
 ];
 
@@ -683,7 +687,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let out = emit_hyperlink_button(node, &desc, state, &mut glyphs);
             ctx.canvas.widget_output(id, node, &out);
 
-            click_title(ctx, id, clicks, with_uri.then_some("https://unbound.ui/docs"))
+            click_title(
+                ctx,
+                id,
+                clicks,
+                with_uri.then_some("https://unbound.ui/docs"),
+            )
         }
 
         WidgetCatalogId::RepeatButton => {
@@ -703,7 +712,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             ctx.canvas.widget_output(id, node, &out);
 
             let suffix = if held {
-                format!("{interval_ms}ms • {}", ctx.state.locale.pick("Held", "长按中"))
+                format!(
+                    "{interval_ms}ms • {}",
+                    ctx.state.locale.pick("Held", "长按中")
+                )
             } else {
                 format!("{interval_ms}ms")
             };
@@ -771,8 +783,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::RadioButton => {
             let labels = ["Comfortable", "Compact", "Dense"];
-            let sel = sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1))
-                % labels.len();
+            let sel =
+                sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1)) % labels.len();
             let item_w = (stage.size.x / 3.0).clamp(96.0, 140.0);
             let row_h = stage.size.y.min(32.0);
             let mut out = WidgetOutput::default();
@@ -803,8 +815,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::RadioButtons => {
             let labels = ["Option A", "Option B", "Option C"];
-            let sel = sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1))
-                % labels.len();
+            let sel =
+                sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1)) % labels.len();
             let rb_r = Rect::new(o.x, o.y, stage.size.x.min(260.0), stage.size.y.min(144.0));
             let desc = RadioButtonsDesc::new(
                 rb_r,
@@ -843,9 +855,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     (sw_r.size.x - desc.track_rect().size.x - 12.0).max(40.0),
                     sw_r.size.y,
                 ),
-                SwitchLayout::Header => {
-                    Rect::new(sw_r.origin.x, sw_r.origin.y, sw_r.size.x, SWITCH_HEADER_LINE)
-                }
+                SwitchLayout::Header => Rect::new(
+                    sw_r.origin.x,
+                    sw_r.origin.y,
+                    sw_r.size.x,
+                    SWITCH_HEADER_LINE,
+                ),
             };
             let glyphs = shape_centered_y(
                 ctx,
@@ -872,8 +887,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         WidgetCatalogId::Segmented => {
             let labels = ["Day", "Week", "Month"];
             let disable_last = ctx.knob_on(2);
-            let raw_sel = sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1))
-                % labels.len();
+            let raw_sel =
+                sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1)) % labels.len();
             let sel = if disable_last && raw_sel == 2 {
                 1
             } else {
@@ -1044,7 +1059,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     let left_r = Rect::new(stp_r.origin.x, lbl_y, slot_w, 18.0);
                     let mid_r = Rect::new(stp_r.origin.x + slot_w, lbl_y, slot_w, 18.0);
                     let right_r = Rect::new(stp_r.max().x - slot_w, lbl_y, slot_w, 18.0);
-                    glyphs.extend(shape_centered_y(ctx, labels[0], left_r, left_r.origin.x, 11.5));
+                    glyphs.extend(shape_centered_y(
+                        ctx,
+                        labels[0],
+                        left_r,
+                        left_r.origin.x,
+                        11.5,
+                    ));
                     glyphs.extend(shape_centered(ctx, labels[1], mid_r, 11.5));
                     glyphs.extend(shape_right_y(ctx, labels[2], right_r, 11.5));
                 }
@@ -1053,7 +1074,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     let badge_sz = 22.0_f32.min(((stp_r.height() - pad_y * 2.0) / 3.0).max(4.0));
                     let span = (stp_r.height() - badge_sz - pad_y * 2.0).max(0.0);
                     for (idx, lbl) in labels.iter().enumerate() {
-                        let cy = stp_r.origin.y + pad_y + badge_sz * 0.5 + span * (idx as f32 * 0.5);
+                        let cy =
+                            stp_r.origin.y + pad_y + badge_sz * 0.5 + span * (idx as f32 * 0.5);
                         let lbl_r = Rect::new(
                             stp_r.origin.x + 48.0,
                             cy - 10.0,
@@ -1166,11 +1188,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let options = ["Apple", "Banana", "Cherry"];
             let disable_last = ctx.knob_on(2);
             let ctrl_r = Rect::new(o.x, o.y, stage.size.x.min(220.0), stage.size.y.min(34.0));
-            let mut desc = SelectDesc::new(
-                ctrl_r,
-                options.iter().map(|&s| s.to_owned()).collect(),
-            )
-            .with_placeholder("Choose fruit...");
+            let mut desc = SelectDesc::new(ctrl_r, options.iter().map(|&s| s.to_owned()).collect())
+                .with_placeholder("Choose fruit...");
             if disable_last {
                 desc = desc.with_disabled_option(2);
             }
@@ -1239,7 +1258,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 let visible_rows = filtered.len().max(1);
                 let popup_h = (COMBO_PADDING * 2.0 + visible_rows as f32 * COMBO_ROW)
                     .min((stage.max().y - ctrl_r.max().y - 4.0).max(40.0));
-                let popup_r = Rect::new(ctrl_r.origin.x, ctrl_r.max().y + 4.0, ctrl_r.width(), popup_h);
+                let popup_r = Rect::new(
+                    ctrl_r.origin.x,
+                    ctrl_r.max().y + 4.0,
+                    ctrl_r.width(),
+                    popup_h,
+                );
                 let mut popup_glyphs = Vec::new();
                 for (row, &item_idx) in filtered.iter().enumerate() {
                     let row_r = Rect::new(

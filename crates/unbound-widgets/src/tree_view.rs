@@ -1643,8 +1643,12 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
             } else {
                 emit_shortcut_hint(hint_node, &hint_desc, hint_state, text_ctx)
             };
-            primitives.extend(hint_out.primitives);
-            payloads.extend(hint_out.payloads);
+            WidgetOutput::extend_primitives_and_payloads(
+                &mut primitives,
+                &mut payloads,
+                hint_out.primitives,
+                hint_out.payloads,
+            );
             shortcut_a11y = spec.a11y_label(layout.dialect);
         }
     }

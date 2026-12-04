@@ -442,12 +442,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 );
                 let (meta_g, _) = ctx.canvas.layout_text(
                     meta,
-                    Rect::new(
-                        row_r.max().x - 116.0,
-                        row_r.origin.y,
-                        102.0,
-                        row_h,
-                    ),
+                    Rect::new(row_r.max().x - 116.0, row_r.origin.y, 102.0, row_h),
                     11.5,
                     AlignX::End,
                     AlignY::Center,
@@ -610,9 +605,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     } else {
                         AlignX::Start
                     };
-                    let (q, _) =
-                        ctx.canvas
-                            .layout_text(lbl, text_r, 12.0, align_x, AlignY::Center);
+                    let (q, _) = ctx
+                        .canvas
+                        .layout_text(lbl, text_r, 12.0, align_x, AlignY::Center);
                     glyphs.extend(q);
                     sub_hits.push(HitRegion::new(
                         ctx.part(1000 + index as u16),
@@ -714,10 +709,14 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let active_row = selected_idx % visible_len;
             let mut tree_out = emit_tree_background(&desc, tokens);
             let mut divider_row = None;
-            for (idx, (trow, label, icon, trailing)) in
-                entries.iter().take(visible_len).enumerate()
+            for (idx, (trow, label, icon, trailing)) in entries.iter().take(visible_len).enumerate()
             {
-                let row_rect = Rect::new(tv_r.origin.x, tv_r.origin.y + idx as f32 * rh, tv_r.size.x, rh);
+                let row_rect = Rect::new(
+                    tv_r.origin.x,
+                    tv_r.origin.y + idx as f32 * rh,
+                    tv_r.size.x,
+                    rh,
+                );
                 let tv_row = TreeViewRow {
                     row: *trow,
                     item: idx,
@@ -756,9 +755,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 } else {
                     emit_tree_row_with_icon(&desc, &tv_row, *icon, is_sel, row_state, &g, tokens)
                 };
-                tree_out
-                    .sub_hits
-                    .push(HitRegion::new(row_node, 0, u32::from(desc.z) + 5, row_rect));
+                tree_out.sub_hits.push(HitRegion::new(
+                    row_node,
+                    0,
+                    u32::from(desc.z) + 5,
+                    row_rect,
+                ));
                 tree_out.append_child_primitives(row_out);
             }
             if let Some(div_row) = divider_row {
@@ -877,20 +879,28 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 2 => "Name ▼",
                 _ => "Name",
             };
-            let col_xs = [tt_r.origin.x, tt_r.origin.x + col0_w, tt_r.origin.x + col0_w + col1_w];
+            let col_xs = [
+                tt_r.origin.x,
+                tt_r.origin.x + col0_w,
+                tt_r.origin.x + col0_w + col1_w,
+            ];
             let col_ws = [col0_w, col1_w, col2_w];
             let header_titles = [header_label_0, "Kind", "Size"];
             for c_idx in 0..3 {
-                let align_x = if c_idx == 2 { AlignX::End } else { AlignX::Start };
+                let align_x = if c_idx == 2 {
+                    AlignX::End
+                } else {
+                    AlignX::Start
+                };
                 let hr = Rect::new(
                     col_xs[c_idx] + 12.0,
                     tt_r.origin.y,
                     (col_ws[c_idx] - 24.0).max(1.0),
                     header_h,
                 );
-                let (q, _) = ctx
-                    .canvas
-                    .layout_text(header_titles[c_idx], hr, 12.0, align_x, AlignY::Center);
+                let (q, _) =
+                    ctx.canvas
+                        .layout_text(header_titles[c_idx], hr, 12.0, align_x, AlignY::Center);
                 glyphs.extend(q);
             }
             let mut sub_hits = Vec::with_capacity(visible_count);
@@ -899,16 +909,20 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 let indent = 24.0 + row.depth as f32 * 16.0;
                 for (c_idx, cell) in row.cells.iter().take(3).enumerate() {
                     let left_pad = if c_idx == 0 { indent } else { 12.0 };
-                    let align_x = if c_idx == 2 { AlignX::End } else { AlignX::Start };
+                    let align_x = if c_idx == 2 {
+                        AlignX::End
+                    } else {
+                        AlignX::Start
+                    };
                     let cr = Rect::new(
                         col_xs[c_idx] + left_pad,
                         ry,
                         (col_ws[c_idx] - left_pad - 12.0).max(1.0),
                         row_h,
                     );
-                    let (q, _) =
-                        ctx.canvas
-                            .layout_text(cell, cr, 12.0, align_x, AlignY::Center);
+                    let (q, _) = ctx
+                        .canvas
+                        .layout_text(cell, cr, 12.0, align_x, AlignY::Center);
                     glyphs.extend(q);
                 }
                 sub_hits.push(HitRegion::new(
@@ -990,7 +1004,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 let cells = [*crate_name, *owner, *status, *size];
                 let mut g = Vec::new();
                 for c_idx in 0..4 {
-                    let align_x = if c_idx == 3 { AlignX::End } else { AlignX::Start };
+                    let align_x = if c_idx == 3 {
+                        AlignX::End
+                    } else {
+                        AlignX::Start
+                    };
                     let cr = Rect::new(
                         col_xs[c_idx] + 12.0,
                         ry,
@@ -1018,7 +1036,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let hdr_titles = [hdr0, "Owner", "Status", "Binary"];
             let mut hdr_g = Vec::new();
             for c_idx in 0..4 {
-                let align_x = if c_idx == 3 { AlignX::End } else { AlignX::Start };
+                let align_x = if c_idx == 3 {
+                    AlignX::End
+                } else {
+                    AlignX::Start
+                };
                 let hr = Rect::new(
                     col_xs[c_idx] + 12.0,
                     tbl_r.origin.y,
@@ -1043,12 +1065,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let dg_r = Rect::new(o.x, o.y, stage.size.x.min(580.0), dg_h);
             let gutter_w = 18.0;
             let body_w = (dg_r.size.x - gutter_w).max(200.0);
-            let col_widths = [
-                body_w * 0.32,
-                body_w * 0.22,
-                body_w * 0.23,
-                body_w * 0.23,
-            ];
+            let col_widths = [body_w * 0.32, body_w * 0.22, body_w * 0.23, body_w * 0.23];
             let columns = vec![
                 ColumnSpec::new("Service", col_widths[0]),
                 ColumnSpec::new("Region", col_widths[1]),
@@ -1092,9 +1109,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     } else {
                         txt.clone()
                     };
-                    let (q, _) = ctx
-                        .canvas
-                        .layout_text(&display, text_r, 12.0, align_x, AlignY::Center);
+                    let (q, _) =
+                        ctx.canvas
+                            .layout_text(&display, text_r, 12.0, align_x, AlignY::Center);
                     glyphs.extend(q);
                 }
             }
@@ -1121,8 +1138,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
             let footer_h = if show_footer { 28.0 } else { 0.0 };
             let header_h = 33.0;
-            let max_slots = (((stage.size.y - header_h - footer_h - 4.0) / row_h).floor() as usize)
-                .max(1);
+            let max_slots =
+                (((stage.size.y - header_h - footer_h - 4.0) / row_h).floor() as usize).max(1);
             let visible_slots = sample_rows.len().min(max_slots);
             let dt_h = (header_h + visible_slots as f32 * row_h + footer_h + 2.0).min(stage.size.y);
             let dt_r = Rect::new(o.x, o.y, stage.size.x.min(580.0), dt_h);
@@ -1161,11 +1178,15 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let mut glyphs = Vec::new();
             let mut hx = dt_r.origin.x;
             for (c_idx, (col, &cw)) in desc.columns.iter().zip(col_widths.iter()).enumerate() {
-                let align_x = if c_idx >= 2 { AlignX::End } else { AlignX::Start };
+                let align_x = if c_idx >= 2 {
+                    AlignX::End
+                } else {
+                    AlignX::Start
+                };
                 let hr = Rect::new(hx + 10.0, dt_r.origin.y + 1.0, (cw - 20.0).max(1.0), 32.0);
-                let (q, _) =
-                    ctx.canvas
-                        .layout_text(&col.title, hr, 12.0, align_x, AlignY::Center);
+                let (q, _) = ctx
+                    .canvas
+                    .layout_text(&col.title, hr, 12.0, align_x, AlignY::Center);
                 glyphs.extend(q);
                 hx += cw;
             }
@@ -1174,7 +1195,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 let ry = dt_r.origin.y + header_h + r_idx as f32 * desc.row_height;
                 let mut cx = dt_r.origin.x;
                 for (c_idx, (&cell_txt, &cw)) in row.iter().zip(col_widths.iter()).enumerate() {
-                    let align_x = if c_idx >= 2 { AlignX::End } else { AlignX::Start };
+                    let align_x = if c_idx >= 2 {
+                        AlignX::End
+                    } else {
+                        AlignX::Start
+                    };
                     let cr = Rect::new(cx + 10.0, ry, (cw - 20.0).max(1.0), desc.row_height);
                     let (q, _) =
                         ctx.canvas
@@ -1186,7 +1211,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     ctx.part(1000 + r_idx as u16),
                     0,
                     u32::from(desc.z) + 5,
-                    Rect::new(dt_r.origin.x + 2.0, ry, (dt_r.size.x - 4.0).max(1.0), desc.row_height),
+                    Rect::new(
+                        dt_r.origin.x + 2.0,
+                        ry,
+                        (dt_r.size.x - 4.0).max(1.0),
+                        desc.row_height,
+                    ),
                 ));
             }
             if show_footer {
@@ -1449,12 +1479,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 );
                 let (ts_g, _) = ctx.canvas.layout_text(
                     &item.timestamp,
-                    Rect::new(
-                        card_r.max().x - 80.0,
-                        card_r.origin.y,
-                        80.0,
-                        card_r.size.y,
-                    ),
+                    Rect::new(card_r.max().x - 80.0, card_r.origin.y, 80.0, card_r.size.y),
                     11.5,
                     AlignX::End,
                     AlignY::Center,
@@ -1489,9 +1514,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             for i in 0..nodes {
                 let nr = desc.node_rect(i);
                 let lbl = format!("{}", i + 1);
-                let (q, _) =
-                    ctx.canvas
-                        .layout_text(&lbl, nr, 10.5, AlignX::Center, AlignY::Center);
+                let (q, _) = ctx
+                    .canvas
+                    .layout_text(&lbl, nr, 10.5, AlignX::Center, AlignY::Center);
                 glyphs.extend(q);
                 if !disabled {
                     sub_hits.push(HitRegion::new(
@@ -1560,9 +1585,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                         PipelineStageStatus::Failed => "Failed",
                         PipelineStageStatus::Pending => "Queued",
                     };
-                    let (q1, _) =
-                        ctx.canvas
-                            .layout_text(&stg.name, title_r, 12.0, AlignX::Start, AlignY::Center);
+                    let (q1, _) = ctx.canvas.layout_text(
+                        &stg.name,
+                        title_r,
+                        12.0,
+                        AlignX::Start,
+                        AlignY::Center,
+                    );
                     let (q2, _) = ctx.canvas.layout_text(
                         &format!("{:.2} ms", stg.duration_ms),
                         dur_r,
@@ -1776,8 +1805,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 items.push(HeaderedTreeItem::new("Cargo.toml", 0, false, false));
             }
             let htv_r = Rect::new(o.x, o.y, stage.size.x.min(420.0), stage.size.y.min(248.0));
-            let desc = HeaderedTreeViewDesc::new(htv_r, "Workspace Explorer", items)
-                .with_chrome(chrome);
+            let desc =
+                HeaderedTreeViewDesc::new(htv_r, "Workspace Explorer", items).with_chrome(chrome);
             emit_headered_tree_view_with_shaper(node, &desc, state, |t, origin, size| {
                 ctx.canvas.shape(t, origin, size)
             })

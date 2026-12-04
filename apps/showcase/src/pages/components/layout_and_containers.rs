@@ -1645,7 +1645,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     RelativeChild::new(118.0, 38.0, RelativeAnchor::RightOf(0), 10.0, "RightOf(0)"),
                     RelativeChild::new(232.0, 42.0, RelativeAnchor::Below(0), 10.0, "Below(0)"),
                     RelativeChild::new(112.0, 38.0, RelativeAnchor::AlignRight, 0.0, "AlignRight"),
-                    RelativeChild::new(148.0, 34.0, RelativeAnchor::AlignBottom, 0.0, "AlignBottom"),
+                    RelativeChild::new(
+                        148.0,
+                        34.0,
+                        RelativeAnchor::AlignBottom,
+                        0.0,
+                        "AlignBottom",
+                    ),
                 ]);
             emit_relative_panel_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
@@ -1862,17 +1868,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 0.0,
                 700,
             ));
-            let bound_label = format!(
-                "Bound: {val:.0}px{}",
-                if inverted { " (Inv)" } else { "" }
-            );
-            let (bg, _) = ctx.canvas.layout_text(
-                &bound_label,
-                bound_r,
-                12.0,
-                AlignX::Center,
-                AlignY::Center,
-            );
+            let bound_label = format!("Bound: {val:.0}px{}", if inverted { " (Inv)" } else { "" });
+            let (bg, _) =
+                ctx.canvas
+                    .layout_text(&bound_label, bound_r, 12.0, AlignX::Center, AlignY::Center);
             primitive::glyphs(
                 &bg,
                 Token::PRIMARY,
@@ -2235,7 +2234,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             // 补充分隔线两侧的上下文块，直观呈现水平/垂直方向与缩进边距效果。
             let (first_r, second_r, first_txt, second_txt) = if horizontal {
                 (
-                    Rect::new(o.x, o.y + 8.0, stage.size.x, (div_r.origin.y - o.y - 16.0).max(24.0)),
+                    Rect::new(
+                        o.x,
+                        o.y + 8.0,
+                        stage.size.x,
+                        (div_r.origin.y - o.y - 16.0).max(24.0),
+                    ),
                     Rect::new(
                         o.x,
                         div_r.max().y + 8.0,
@@ -2247,7 +2251,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 )
             } else {
                 (
-                    Rect::new(o.x, o.y + 8.0, (div_r.origin.x - o.x - 12.0).max(40.0), stage.size.y - 16.0),
+                    Rect::new(
+                        o.x,
+                        o.y + 8.0,
+                        (div_r.origin.x - o.x - 12.0).max(40.0),
+                        stage.size.y - 16.0,
+                    ),
                     Rect::new(
                         div_r.max().x + 12.0,
                         o.y + 8.0,
@@ -2384,7 +2393,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 }
                 let (dg, _) = ctx.canvas.layout_text(
                     line,
-                    Rect::new(wm_r.origin.x + 20.0, y, (wm_r.size.x - 40.0).max(40.0), 22.0),
+                    Rect::new(
+                        wm_r.origin.x + 20.0,
+                        y,
+                        (wm_r.size.x - 40.0).max(40.0),
+                        22.0,
+                    ),
                     if idx == 0 { 13.5 } else { 12.0 },
                     AlignX::Start,
                     AlignY::Center,

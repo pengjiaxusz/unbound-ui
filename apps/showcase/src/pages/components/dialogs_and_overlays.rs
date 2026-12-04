@@ -670,7 +670,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 34.0,
             );
             if !open {
-                let out = emit_reopen_trigger(ctx.canvas, node, trig_r, "Empty cart", disabled, 200);
+                let out =
+                    emit_reopen_trigger(ctx.canvas, node, trig_r, "Empty cart", disabled, 200);
                 ctx.canvas.widget_output(id, node, &out);
                 return true;
             }
@@ -895,14 +896,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 34.0,
             );
             if !open || disabled {
-                let out = emit_reopen_trigger(
-                    ctx.canvas,
-                    node,
-                    trig_r,
-                    "Save workspace",
-                    disabled,
-                    200,
-                );
+                let out =
+                    emit_reopen_trigger(ctx.canvas, node, trig_r, "Save workspace", disabled, 200);
                 ctx.canvas.widget_output(id, node, &out);
                 return true;
             }
@@ -1029,7 +1024,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     11.5,
                 ));
             }
-            let primary_g = shape_centered(ctx.canvas, &desc.primary_label, desc.primary_rect(), 11.5);
+            let primary_g =
+                shape_centered(ctx.canvas, &desc.primary_label, desc.primary_rect(), 11.5);
             let mut out = emit_teaching_tip(node, &desc, state, &mut glyphs);
             push_glyphs(
                 &mut out,
@@ -1373,7 +1369,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
             let mut glyphs = ctx.canvas.shape(
                 title,
-                Vec2::new(bubble_r.origin.x + TOUR_BUBBLE_PADDING, bubble_r.origin.y + 5.0),
+                Vec2::new(
+                    bubble_r.origin.x + TOUR_BUBBLE_PADDING,
+                    bubble_r.origin.y + 5.0,
+                ),
                 11.5,
             );
             glyphs.extend(shape_centered(ctx.canvas, "Skip", skip_r, 11.5));
@@ -1671,7 +1670,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 th_w,
                 th_h,
             );
-            let desc = TransitionHelperDesc::new(th_r, from_label, to_label).with_progress(progress);
+            let desc =
+                TransitionHelperDesc::new(th_r, from_label, to_label).with_progress(progress);
             let out =
                 emit_transition_helper_with_shaper(node, &desc, state, |text, origin, size| {
                     ctx.canvas.shape(text, origin, size)

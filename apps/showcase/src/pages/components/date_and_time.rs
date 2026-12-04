@@ -296,7 +296,12 @@ fn render_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
         DATE_PICKER_WHEEL_TRIGGER_HEIGHT
     };
     let trigger_y = stage.origin.y + ((stage.size.y - total_h) * 0.5).max(8.0);
-    let trigger_rect = Rect::new(trigger_x, trigger_y, trigger_w, DATE_PICKER_WHEEL_TRIGGER_HEIGHT);
+    let trigger_rect = Rect::new(
+        trigger_x,
+        trigger_y,
+        trigger_w,
+        DATE_PICKER_WHEEL_TRIGGER_HEIGHT,
+    );
 
     let desc = DatePickerWheelDesc::new(trigger_rect)
         .with_label("DatePicker")
@@ -424,7 +429,8 @@ fn render_calendar_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     }
 
     let mut text_ctx = ctx.canvas.text_ctx(1);
-    let mut output = UiWidget::emit_laid_out(&desc, node, ctrl_rect, control, &picker, &mut text_ctx);
+    let mut output =
+        UiWidget::emit_laid_out(&desc, node, ctrl_rect, control, &picker, &mut text_ctx);
     // 将浮层内的日历命中热区同步到 sub_hits，确保点击日历格与翻页箭头可路由回沙盒状态机。
     for overlay in &output.overlays {
         output.sub_hits.extend(overlay.hits.iter().cloned());

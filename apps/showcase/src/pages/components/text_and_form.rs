@@ -142,7 +142,11 @@ const KNOBS_HOTKEY_INPUT: &[KnobSpec] = &[
 const KNOBS_CASCADER: &[KnobSpec] = &[
     KnobSpec::segmented(
         "Path",
-        &["UI / Layout / Flex", "UI / Widgets / Table", "GPU / Vulkan / Pass"],
+        &[
+            "UI / Layout / Flex",
+            "UI / Widgets / Table",
+            "GPU / Vulkan / Pass",
+        ],
         0,
     ),
     KnobSpec::toggle("Disabled", false),
@@ -435,9 +439,7 @@ fn stage_header_text(ctx: &DemoCtx<'_, '_>, id: WidgetCatalogId) -> String {
             } else {
                 format!(
                     "{module} • {}",
-                    ctx.state
-                        .locale
-                        .pick("Click to type", "点击即可直接键入")
+                    ctx.state.locale.pick("Click to type", "点击即可直接键入")
                 )
             }
         }
@@ -615,11 +617,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let caret_rect = if let Some(line) = lines.get(caret_line_idx) {
                 let slice = &text[line.start..line.end];
                 let rel = cursor.saturating_sub(line.start).min(slice.len());
-                let cx = (text_rect.origin.x + caret_x(ctx.canvas.labels, slice, rel, 13.0))
-                    .clamp(
-                        text_rect.origin.x,
-                        (text_rect.max().x - 2.0).max(text_rect.origin.x),
-                    );
+                let cx = (text_rect.origin.x + caret_x(ctx.canvas.labels, slice, rel, 13.0)).clamp(
+                    text_rect.origin.x,
+                    (text_rect.max().x - 2.0).max(text_rect.origin.x),
+                );
                 let cy = (text_rect.origin.y + 3.0 + caret_line_idx as f32 * line_height)
                     .min((text_rect.max().y - line_height).max(text_rect.origin.y));
                 Rect::new(cx, cy, 1.5, (line_height - 4.0).max(12.0))
@@ -695,7 +696,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     + 10.0
                     + caret_x(ctx.canvas.labels, &display, disp_cursor, 13.0))
                 .clamp(pw_r.origin.x + 10.0, max_x);
-                append_caret(&mut out, cx, pw_r.origin.y + 7.0, pw_r.size.y - 14.0, desc.z + 4);
+                append_caret(
+                    &mut out,
+                    cx,
+                    pw_r.origin.y + 7.0,
+                    pw_r.size.y - 14.0,
+                    desc.z + 4,
+                );
             }
             out
         }
@@ -733,9 +740,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .clamp(desc.min, desc.max);
             let mut number = NumberInputState::new(numeric_val);
             let (display_text, caret_cursor) = if focused {
-                let edit = maybe_edit.unwrap_or_else(|| {
-                    TextEditState::with_text(number.format_value(&desc))
-                });
+                let edit = maybe_edit
+                    .unwrap_or_else(|| TextEditState::with_text(number.format_value(&desc)));
                 number.begin_edit(&desc);
                 let cur = edit.cursor();
                 (edit.text().to_owned(), Some(cur))
@@ -1296,7 +1302,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let pin_r = Rect::new(
                 stage.origin.x,
                 stage.origin.y,
-                stage.size.x.min(length as f32 * 44.0 + (length - 1) as f32 * 6.0),
+                stage
+                    .size
+                    .x
+                    .min(length as f32 * 44.0 + (length - 1) as f32 * 6.0),
                 42.0_f32.min(stage.size.y),
             );
             let edit = resolve_edit_state(&ctx.state.sandbox, id);
@@ -1329,7 +1338,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 } else {
                     (cell.max().x - 8.0).max(cell.center().x)
                 };
-                append_caret(&mut out, cx, cell.origin.y + 9.0, cell.size.y - 18.0, desc.z + 4);
+                append_caret(
+                    &mut out,
+                    cx,
+                    cell.origin.y + 9.0,
+                    cell.size.y - 18.0,
+                    desc.z + 4,
+                );
             }
             out
         }
@@ -1625,7 +1640,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .item("Accessibility", "AccessKit");
             desc.radius = radius;
             let total_rows = desc.items.len().div_ceil(cols).max(1) as f32;
-            let row_h = DESCRIPTION_ROW_HEIGHT.min(((stage.height() - 12.0) / total_rows).max(18.0));
+            let row_h =
+                DESCRIPTION_ROW_HEIGHT.min(((stage.height() - 12.0) / total_rows).max(18.0));
             let col_w = (stage.width() / cols as f32).max(80.0);
             let mut glyphs = Vec::new();
             for (idx, item) in desc.items.iter().enumerate() {
@@ -1654,7 +1670,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let desc = PropertyGridDesc::new(
                 stage,
                 vec![PropertySection::new("Transform")
-                    .with_row(PropertyDesc::new("Position X", PropertyValue::Number(120.0)))
+                    .with_row(PropertyDesc::new(
+                        "Position X",
+                        PropertyValue::Number(120.0),
+                    ))
                     .with_row(PropertyDesc::new("Position Y", PropertyValue::Number(64.0)))
                     .with_row(PropertyDesc::new("Scale", PropertyValue::Number(1.25)))
                     .with_row(PropertyDesc::new("Visible", PropertyValue::Bool(true)))],
@@ -1740,7 +1759,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 stage.origin.x,
                 stage.origin.y,
                 stage.size.x,
-                (48.0 + rule_count as f32 * 34.0).min(stage.size.y).max(84.0),
+                (48.0 + rule_count as f32 * 34.0)
+                    .min(stage.size.y)
+                    .max(84.0),
             );
             let desc = QueryBuilderDesc::new(qb_r, comb, all_rules[..rule_count].to_vec());
             let comb_r = Rect::new(qb_r.origin.x + 12.0, qb_r.origin.y + 10.0, 56.0, 24.0);

@@ -1900,7 +1900,10 @@ Type here to edit formatted notes."
 
     /// 读取指定控件的只读 `TextEditState`（未初始化时返回 `None`）。
     #[must_use]
-    pub fn text_edit(&self, id: WidgetCatalogId) -> Option<&unbound_widgets::text_input::TextEditState> {
+    pub fn text_edit(
+        &self,
+        id: WidgetCatalogId,
+    ) -> Option<&unbound_widgets::text_input::TextEditState> {
         self.text_edits.get(&(id as u8))
     }
 
@@ -2029,7 +2032,9 @@ pub fn reduce_showcase_component(
                 true
             } else if let (Some(pos), Some(rect)) = (click_pos, stage) {
                 let rel = ((pos.x - rect.origin.x) / rect.size.x.max(1.0)).clamp(0.0, 0.999);
-                sandbox.selected_indices.insert(key, (rel * 3.0).floor() as usize);
+                sandbox
+                    .selected_indices
+                    .insert(key, (rel * 3.0).floor() as usize);
                 true
             } else {
                 false
@@ -2443,7 +2448,8 @@ pub fn reduce_showcase_component(
                 if layout.back_rect.is_some_and(|r| r.contains_point(pos)) {
                     if sandbox.address_bar_history_pos > 0 {
                         sandbox.address_bar_history_pos -= 1;
-                        let target = sandbox.address_bar_history[sandbox.address_bar_history_pos].clone();
+                        let target =
+                            sandbox.address_bar_history[sandbox.address_bar_history_pos].clone();
                         sandbox.address_bar_depth = target.len();
                         sandbox.address_bar_segments = target;
                         sandbox.address_bar_editing = false;
@@ -2455,7 +2461,8 @@ pub fn reduce_showcase_component(
                 if layout.forward_rect.is_some_and(|r| r.contains_point(pos)) {
                     if sandbox.address_bar_history_pos + 1 < sandbox.address_bar_history.len() {
                         sandbox.address_bar_history_pos += 1;
-                        let target = sandbox.address_bar_history[sandbox.address_bar_history_pos].clone();
+                        let target =
+                            sandbox.address_bar_history[sandbox.address_bar_history_pos].clone();
                         sandbox.address_bar_depth = target.len();
                         sandbox.address_bar_segments = target;
                         sandbox.address_bar_editing = false;
@@ -2764,8 +2771,7 @@ pub fn reduce_showcase_component(
                 (click_pos, sandbox.calendar_date_picker_stage_rect.get())
             {
                 use unbound_widgets::UiWidget;
-                let desc =
-                    unbound_widgets::calendar_date_picker::CalendarDatePickerDesc::new(rect);
+                let desc = unbound_widgets::calendar_date_picker::CalendarDatePickerDesc::new(rect);
                 let event = unbound_widgets::WidgetInputEvent::PointerDown {
                     pos,
                     click_count: 1,
@@ -2825,11 +2831,14 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::Viewport3D => false,
         // `TagInput`：点击芯片关闭按钮删除该标签，点击芯片选中，点击空白区聚焦真实输入框。
         WidgetCatalogId::TagInput => {
-            if let (Some(pos), Some(rect)) = (click_pos, sandbox.tag_input_stage_rect.get().or(stage)) {
+            if let (Some(pos), Some(rect)) =
+                (click_pos, sandbox.tag_input_stage_rect.get().or(stage))
+            {
                 let desc = unbound_widgets::tag_input::TagInputDesc::new(rect);
-                let layout = unbound_widgets::tag_input::layout_tags(&desc, &sandbox.tag_input, |s| {
-                    s.chars().count() as f32 * 7.2
-                });
+                let layout =
+                    unbound_widgets::tag_input::layout_tags(&desc, &sandbox.tag_input, |s| {
+                        s.chars().count() as f32 * 7.2
+                    });
                 for (i, close_r) in layout.close.iter().enumerate() {
                     if close_r.contains_point(pos) {
                         sandbox.tag_input.delete_tag(i);

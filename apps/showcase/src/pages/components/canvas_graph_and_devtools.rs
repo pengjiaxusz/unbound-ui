@@ -481,10 +481,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 _ => {}
             }
             if active_wire {
-                let cursor = Vec2::new(
-                    start_x + node_w + gap * 0.52,
-                    center_y + node_h * 0.72,
-                );
+                let cursor = Vec2::new(start_x + node_w + gap * 0.52, center_y + node_h * 0.72);
                 ng_state.begin_wire(1, 0, cursor);
                 ng_state.drag_wire(cursor, &nodes);
             }
@@ -1179,12 +1176,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
             let gutter_w = 40.0_f32.min(tv_rect.width() * 0.25);
             let mut glyphs = Vec::new();
-            for (idx, line) in lines
-                .iter()
-                .enumerate()
-                .skip(first_visible)
-                .take(max_lines)
-            {
+            for (idx, line) in lines.iter().enumerate().skip(first_visible).take(max_lines) {
                 let vis_idx = idx - first_visible;
                 let row_y = tv_rect.origin.y + 8.0 + vis_idx as f32 * TERMINAL_LINE_HEIGHT;
                 let (num_q, _) = ctx.canvas.layout_text(
@@ -1212,11 +1204,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let mut out = emit_terminal_view_with_glyphs(node, &desc, &tv_state, state, &glyphs);
             if let Some(prefix) = caret_prefix {
                 let vis_line = cursor_line.saturating_sub(first_visible);
-                let caret_y = (tv_rect.origin.y
-                    + 8.0
-                    + vis_line as f32 * TERMINAL_LINE_HEIGHT
-                    + 2.0)
-                    .min(tv_rect.max().y - 18.0);
+                let caret_y =
+                    (tv_rect.origin.y + 8.0 + vis_line as f32 * TERMINAL_LINE_HEIGHT + 2.0)
+                        .min(tv_rect.max().y - 18.0);
                 let caret_x = (tv_rect.origin.x
                     + gutter_w
                     + 8.0
@@ -1257,7 +1247,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .with_interactive(interactive)
                 .with_alt("3D viewport");
             let mut out = emit_viewport_3d(node, vp_rect, &desc, state);
-            let mode = if interactive { "Orbit / Pan / Zoom" } else { "Static" };
+            let mode = if interactive {
+                "Orbit / Pan / Zoom"
+            } else {
+                "Static"
+            };
             let label = format!("Viewport3D · {:.0}% · {mode}", opacity * 100.0);
             let (g, _) =
                 ctx.canvas
