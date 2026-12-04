@@ -86,7 +86,7 @@ self.cursor_col = self.cursor_col.min(len);
 ## 六、issue 同步模板（英文，与仓库历史一致）
 
 ```bash
-REPO="pengjiaxusz/unbound-ui"
+REPO="unbound-ui/unbound-ui"
 gh issue close 102 -R "$REPO" -c "Implemented ScaleOsd state machine, OverlayStack mounting, AccessKit Live::Polite semantics, and headless geometry tests."
 gh issue comment 114 -R "$REPO" -b "All 12 tickets (#102-#113) have been implemented as individual commits (<base>..<head>), verified locally with \`just check\` and \`just test\` (<N> passed / 0 failed), and pushed to \`main\`.
 

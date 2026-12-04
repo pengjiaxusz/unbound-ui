@@ -2,7 +2,7 @@
 
 **Status**: accepted
 
-**Related**: 局部修订 [ADR-0014](0014-window-appearance-ledger.md)（仅修订系统托盘图标裁决，任务栏进度与气泡通知维持原裁决）；关联 [ADR-0032](0032-linux-native-wayland-backend-and-wsi-compat.md)、[ADR-0045](0045-four-tier-testing-and-offscreen-harness.md)、[#471](https://github.com/pengjiaxusz/unbound-ui/issues/471)
+**Related**: 局部修订 [ADR-0014](0014-window-appearance-ledger.md)（仅修订系统托盘图标裁决，任务栏进度与气泡通知维持原裁决）；关联 [ADR-0032](0032-linux-native-wayland-backend-and-wsi-compat.md)、[ADR-0045](0045-four-tier-testing-and-offscreen-harness.md)、[#471](https://github.com/unbound-ui/unbound-ui/issues/471)
 
 ## Context
 

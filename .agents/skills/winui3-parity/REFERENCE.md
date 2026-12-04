@@ -89,7 +89,7 @@ gh workflow run ci-run.yml \
 ```bash
 # 云端触发 parity-smoke.yml（按单个或逗号分隔控件精准回归）
 gh workflow run parity-smoke.yml \
-  --repo pengjiaxusz/unbound-ui \
+  --repo unbound-ui/unbound-ui \
   --ref "$(git rev-parse --abbrev-ref HEAD)" \
   -f control="Grid,Canvas,TextBlock" \
   -f theme="all" \

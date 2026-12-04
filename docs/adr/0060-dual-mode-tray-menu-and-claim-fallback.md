@@ -2,7 +2,7 @@
 
 **Status**: accepted
 
-**Related**: 局部修订 [ADR-0059](0059-cross-platform-managed-system-tray.md)（仅修订第 2 条菜单渲染路线，多实例句柄、零窗后台常驻、心跳急救与跨平台激活降级契约维持不变）；关联 [#496](https://github.com/pengjiaxusz/unbound-ui/issues/496)
+**Related**: 局部修订 [ADR-0059](0059-cross-platform-managed-system-tray.md)（仅修订第 2 条菜单渲染路线，多实例句柄、零窗后台常驻、心跳急救与跨平台激活降级契约维持不变）；关联 [#496](https://github.com/unbound-ui/unbound-ui/issues/496)
 
 ## Context
 
