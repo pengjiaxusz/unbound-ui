@@ -148,6 +148,18 @@ pub struct DevToolsStrings {
     pub menu_copy_property: &'static str,
     /// 右键菜单：复制全部属性。
     pub menu_copy_all_properties: &'static str,
+    /// 右键菜单：复制显示名称。
+    pub menu_copy_display_name: &'static str,
+    /// 右键菜单：选中父节点。
+    pub menu_select_parent: &'static str,
+    /// 右键菜单：切换盒模型高亮。
+    pub menu_toggle_box_model: &'static str,
+    /// 右键菜单：按标签过滤。
+    pub menu_filter_by_tag: &'static str,
+    /// 右键菜单：复制选中文本。
+    pub menu_copy_selection: &'static str,
+    /// 右键菜单：复制当前页签摘要。
+    pub menu_copy_tab_summary: &'static str,
 }
 
 impl DevToolsStrings {
@@ -207,6 +219,12 @@ impl DevToolsStrings {
         menu_copy_value: "Copy Value",
         menu_copy_property: "Copy Property",
         menu_copy_all_properties: "Copy All Properties",
+        menu_copy_display_name: "Copy Display Name",
+        menu_select_parent: "Select Parent",
+        menu_toggle_box_model: "Toggle Box Model",
+        menu_filter_by_tag: "Filter by Tag",
+        menu_copy_selection: "Copy Selection",
+        menu_copy_tab_summary: "Copy Tab Summary",
     };
 
     /// 简体中文文案表。
@@ -265,6 +283,12 @@ impl DevToolsStrings {
         menu_copy_value: "复制值",
         menu_copy_property: "复制属性",
         menu_copy_all_properties: "复制全部属性",
+        menu_copy_display_name: "复制显示名称",
+        menu_select_parent: "选中父节点",
+        menu_toggle_box_model: "切换盒模型高亮",
+        menu_filter_by_tag: "按标签过滤",
+        menu_copy_selection: "复制选中文本",
+        menu_copy_tab_summary: "复制当前页签摘要",
     };
 
     /// 根据面板语言返回对应的静态本地化文案表引用。

@@ -9582,6 +9582,74 @@ impl<A: Application> AppRuntime<A> {
             return Some(self.mark_devtools_paint());
         }
 
+        // 2.5 正在拖选 DevTools 文本跨度：实时更新选区焦点索引并保持 I-beam 光标。
+        if self
+            .inspector
+            .devtools()
+            .text_selection
+            .is_some_and(|sel| sel.dragging)
+        {
+            let changed = {
+                let dt = self.inspector.devtools_mut();
+                if let Some(mut sel) = dt.text_selection {
+                    if let Some(span) = dt.selectable_spans.iter().find(|s| s.id == sel.span_id) {
+                        let next_focus = span.hit_char_index(pos.x);
+                        if next_focus != sel.focus {
+                            sel.focus = next_focus;
+                            dt.text_selection = Some(sel);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            self.ctx.cursor = CursorKind::Text;
+            return Some(if changed {
+                self.mark_devtools_paint()
+            } else {
+                DirtyFlags::NONE
+            });
+        }
+
+        // 2.6 DevTools 独立右键菜单打开期间：更新悬停条目高亮并严格消费移动事件。
+        if self.inspector.devtools().context_menu.open {
+            let hit_devtools = self.devtools_hit_at(pos);
+            let next_hover = hit_devtools.and_then(|(key, _)| {
+                let unbound_widgets::DevToolsHitTarget::ContextMenuItem(idx) =
+                    unbound_widgets::decode_devtools_key(key)?
+                else {
+                    return None;
+                };
+                self.inspector
+                    .devtools()
+                    .context_menu
+                    .items
+                    .get(idx)
+                    .filter(|item| item.enabled)
+                    .map(|_| idx)
+            });
+            let hover_changed = self.inspector.devtools().context_menu.hovered_index != next_hover;
+            if hover_changed {
+                self.inspector.devtools_mut().context_menu.hovered_index = next_hover;
+            }
+            self.ctx.hovered = None;
+            self.ctx.cursor = if next_hover.is_some() {
+                CursorKind::Pointer
+            } else {
+                CursorKind::Default
+            };
+            return Some(if hover_changed {
+                self.mark_devtools_paint()
+            } else {
+                DirtyFlags::NONE
+            });
+        }
+
         let layout = self.devtools_layout();
         let hit_devtools = self.devtools_hit_at(pos);
         let in_panel = hit_devtools.is_some() || layout.panel_rect.contains_point(pos);
@@ -9656,17 +9724,107 @@ impl<A: Application> AppRuntime<A> {
         let viewport = self.ctx.viewport;
         let layout = self.devtools_layout();
         let hit_devtools = self.devtools_hit_at(pos);
+        let target = hit_devtools.and_then(|(key, _)| unbound_widgets::decode_devtools_key(key));
+
+        // 0. DevTools 独立右键菜单打开期间优先拦截：点击菜单项执行动作并关闭；点击外部关闭并消费事件。
+        if self.inspector.devtools().context_menu.open {
+            self.ctx.pointer = pos;
+            self.inspector.set_panel_swallow_next_up(Some(button));
+            match button {
+                PointerButton::Left => match target {
+                    Some(unbound_widgets::DevToolsHitTarget::ContextMenuItem(idx)) => {
+                        let maybe_action = self
+                            .inspector
+                            .devtools()
+                            .context_menu
+                            .items
+                            .get(idx)
+                            .and_then(|item| item.enabled.then_some(item.action));
+                        if let Some(action) = maybe_action {
+                            self.execute_devtools_context_action(action);
+                            self.inspector.devtools_mut().close_context_menu();
+                            return Some(self.mark_devtools_paint());
+                        }
+                        return Some(DirtyFlags::NONE);
+                    }
+                    Some(unbound_widgets::DevToolsHitTarget::ContextMenu) => {
+                        return Some(DirtyFlags::NONE);
+                    }
+                    _ => {
+                        self.inspector.devtools_mut().close_context_menu();
+                        return Some(self.mark_devtools_paint());
+                    }
+                },
+                PointerButton::Right => {
+                    self.inspector.devtools_mut().close_context_menu();
+                    if !layout.panel_rect.contains_point(pos) {
+                        return Some(self.mark_devtools_paint());
+                    }
+                    // 若在面板内继续右键点击新目标，直接落入下方右键分发逻辑重新弹出菜单。
+                }
+                _ => {
+                    self.inspector.devtools_mut().close_context_menu();
+                    return Some(self.mark_devtools_paint());
+                }
+            }
+        }
+
         let in_panel = hit_devtools.is_some() || layout.panel_rect.contains_point(pos);
 
         if in_panel {
             self.ctx.pointer = pos;
             self.inspector.set_panel_swallow_next_up(Some(button));
+            self.inspector.devtools_mut().panel_has_focus = true;
+
+            // 面板内右键点击：完全由 DevTools 独立托管，绝不写入宿主 active_context_menus 或触发 Inspect Element。
+            if button == PointerButton::Right {
+                match target {
+                    Some(
+                        unbound_widgets::DevToolsHitTarget::TreeRow(node_idx)
+                        | unbound_widgets::DevToolsHitTarget::TreeToggle(node_idx),
+                    ) => {
+                        if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
+                            if let Some(node) = snapshot.nodes.get(node_idx) {
+                                let node_key = node.key;
+                                self.inspector.devtools_mut().apply_action(
+                                    unbound_widgets::DevToolsAction::SelectNode(node_key),
+                                    viewport,
+                                );
+                                let has_source_loc = snapshot.selected.as_ref().is_some_and(|d| {
+                                    d.key == node_key && !d.source_loc.trim().is_empty()
+                                }) || self
+                                    .inspector
+                                    .node_source_loc(&self.world, node_key)
+                                    .is_some();
+                                self.inspector
+                                    .devtools_mut()
+                                    .open_tree_context_menu_with_source(
+                                        &snapshot,
+                                        node_idx,
+                                        pos,
+                                        has_source_loc,
+                                    );
+                                return Some(self.mark_devtools_paint());
+                            }
+                        }
+                        return Some(DirtyFlags::NONE);
+                    }
+                    Some(unbound_widgets::DevToolsHitTarget::SelectableSpan(span_id)) => {
+                        self.inspector
+                            .devtools_mut()
+                            .open_detail_context_menu(span_id, pos);
+                        return Some(self.mark_devtools_paint());
+                    }
+                    _ => {
+                        return Some(DirtyFlags::NONE);
+                    }
+                }
+            }
+
             if button != PointerButton::Left {
                 return Some(DirtyFlags::NONE);
             }
 
-            let target =
-                hit_devtools.and_then(|(key, _)| unbound_widgets::decode_devtools_key(key));
             let mut changed = false;
 
             // 点击面板内非搜索框区域时自动退出搜索聚焦。
@@ -9677,6 +9835,16 @@ impl<A: Application> AppRuntime<A> {
                     unbound_widgets::DevToolsAction::FocusSearch(false),
                     viewport,
                 );
+                changed = true;
+            }
+
+            // 点击面板内非可选中文本跨度时清空既有文本选区。
+            if !matches!(
+                target,
+                Some(unbound_widgets::DevToolsHitTarget::SelectableSpan(_))
+            ) && self.inspector.devtools().text_selection.is_some()
+            {
+                self.inspector.devtools_mut().clear_text_selection();
                 changed = true;
             }
 
@@ -9743,7 +9911,9 @@ impl<A: Application> AppRuntime<A> {
                         .filter(|loc| !loc.is_empty())
                     {
                         self.ctx.clipboard_set(&loc);
-                        self.inspector.devtools_mut().last_copied_source = Some(loc);
+                        let dt = self.inspector.devtools_mut();
+                        dt.last_copied_source = Some(loc);
+                        dt.trigger_copy_feedback();
                         changed = true;
                     }
                 }
@@ -9755,7 +9925,9 @@ impl<A: Application> AppRuntime<A> {
                         .map(unbound_widgets::format_diagnostic_summary)
                     {
                         self.ctx.clipboard_set(&summary);
-                        self.inspector.devtools_mut().last_copied_summary = Some(summary);
+                        let dt = self.inspector.devtools_mut();
+                        dt.last_copied_summary = Some(summary);
+                        dt.trigger_copy_feedback();
                         changed = true;
                     }
                 }
@@ -9800,7 +9972,44 @@ impl<A: Application> AppRuntime<A> {
                         changed = true;
                     }
                 }
-                Some(unbound_widgets::DevToolsHitTarget::Panel) | None => {}
+                Some(unbound_widgets::DevToolsHitTarget::SelectableSpan(span_id)) => {
+                    let now_ms = self.now_ms();
+                    let dt = self.inspector.devtools_mut();
+                    if let Some(span) = dt.selectable_spans.iter().find(|s| s.id == span_id) {
+                        let idx = span.hit_char_index(pos.x);
+                        let char_count = span.char_count();
+                        let is_double = dt.last_span_click.is_some_and(|rec| {
+                            rec.span_id == span_id && now_ms.saturating_sub(rec.time_ms) <= 350
+                        });
+                        if is_double {
+                            dt.text_selection = Some(unbound_widgets::DevToolsTextSelection {
+                                span_id,
+                                anchor: 0,
+                                focus: char_count,
+                                dragging: false,
+                            });
+                            dt.last_span_click = None;
+                        } else {
+                            dt.text_selection = Some(unbound_widgets::DevToolsTextSelection {
+                                span_id,
+                                anchor: idx,
+                                focus: idx,
+                                dragging: true,
+                            });
+                            dt.last_span_click = Some(unbound_widgets::DevToolsSpanClickRecord {
+                                span_id,
+                                time_ms: now_ms,
+                            });
+                        }
+                        changed = true;
+                    }
+                }
+                Some(
+                    unbound_widgets::DevToolsHitTarget::Panel
+                    | unbound_widgets::DevToolsHitTarget::ContextMenu
+                    | unbound_widgets::DevToolsHitTarget::ContextMenuItem(_),
+                )
+                | None => {}
             }
 
             return Some(if changed {
@@ -9831,13 +10040,174 @@ impl<A: Application> AppRuntime<A> {
             return Some(self.mark_devtools_paint());
         }
 
-        // 非 Pick 模式点击页面区域时，若搜索框原先聚焦则失焦并放行点击给底层应用。
+        // 非 Pick 模式点击页面区域时，退出 DevTools 面板焦点并失焦搜索框，放行点击给底层应用。
+        self.inspector.devtools_mut().panel_has_focus = false;
         if self.inspector.devtools().search_focused {
             self.inspector.devtools_mut().search_focused = false;
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::PAINT;
         }
         None
+    }
+
+    /// 执行 DevTools 独立右键菜单语义动作（写入剪贴板、子树展开/折叠、选中父节点、切盒模型或填过滤词）。
+    fn execute_devtools_context_action(&mut self, action: unbound_widgets::DevToolsContextAction) {
+        let viewport = self.ctx.viewport;
+        let target = self.inspector.devtools().context_menu.target;
+        match target {
+            Some(unbound_widgets::DevToolsContextTarget::TreeNode { node_idx }) => {
+                let Some(snapshot) = self.inspector.last_snapshot().cloned() else {
+                    return;
+                };
+                let Some(node) = snapshot.nodes.get(node_idx) else {
+                    return;
+                };
+                match action {
+                    unbound_widgets::DevToolsContextAction::CopyDisplayName => {
+                        let text = node
+                            .display_name
+                            .clone()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| {
+                                if !node.label.trim().is_empty() {
+                                    node.label.clone()
+                                } else {
+                                    node.tag.clone()
+                                }
+                            });
+                        self.ctx.clipboard_set(&text);
+                        self.inspector.devtools_mut().trigger_copy_feedback();
+                    }
+                    unbound_widgets::DevToolsContextAction::CopySemanticId => {
+                        if let Some(sem) =
+                            node.semantic_id.as_deref().filter(|s| !s.trim().is_empty())
+                        {
+                            self.ctx.clipboard_set(sem);
+                            self.inspector.devtools_mut().trigger_copy_feedback();
+                        }
+                    }
+                    unbound_widgets::DevToolsContextAction::CopyTreePath => {
+                        if !node.tree_path.trim().is_empty() {
+                            self.ctx.clipboard_set(&node.tree_path);
+                            self.inspector.devtools_mut().trigger_copy_feedback();
+                        }
+                    }
+                    unbound_widgets::DevToolsContextAction::CopyNodeKey => {
+                        let text = format!("{:#x}", node.key);
+                        self.ctx.clipboard_set(&text);
+                        self.inspector.devtools_mut().trigger_copy_feedback();
+                    }
+                    unbound_widgets::DevToolsContextAction::CopySourceLocation => {
+                        let loc = snapshot
+                            .selected
+                            .as_ref()
+                            .filter(|d| d.key == node.key && !d.source_loc.trim().is_empty())
+                            .map(|d| d.source_loc.clone())
+                            .or_else(|| self.inspector.node_source_loc(&self.world, node.key));
+                        if let Some(loc) = loc {
+                            self.ctx.clipboard_set(&loc);
+                            let dt = self.inspector.devtools_mut();
+                            dt.last_copied_source = Some(loc);
+                            dt.trigger_copy_feedback();
+                        }
+                    }
+                    unbound_widgets::DevToolsContextAction::CopyNodeSummary => {
+                        let summary = snapshot
+                            .selected
+                            .as_ref()
+                            .filter(|d| d.key == node.key)
+                            .map(unbound_widgets::format_diagnostic_summary)
+                            .unwrap_or_else(|| {
+                                format!("{}#{:#x} ({})", node.tag, node.key, node.tree_path)
+                            });
+                        self.ctx.clipboard_set(&summary);
+                        let dt = self.inspector.devtools_mut();
+                        dt.last_copied_summary = Some(summary);
+                        dt.trigger_copy_feedback();
+                    }
+                    unbound_widgets::DevToolsContextAction::ExpandRecursively => {
+                        let _ = self
+                            .inspector
+                            .devtools_mut()
+                            .expand_recursively(&snapshot, node_idx);
+                    }
+                    unbound_widgets::DevToolsContextAction::CollapseChildren => {
+                        let _ = self
+                            .inspector
+                            .devtools_mut()
+                            .collapse_children(&snapshot, node_idx);
+                    }
+                    unbound_widgets::DevToolsContextAction::SelectParent => {
+                        let _ = self
+                            .inspector
+                            .devtools_mut()
+                            .select_parent(&snapshot, node_idx);
+                    }
+                    unbound_widgets::DevToolsContextAction::ToggleBoxModel => {
+                        self.inspector.devtools_mut().apply_action(
+                            unbound_widgets::DevToolsAction::ToggleBoxModel,
+                            viewport,
+                        );
+                    }
+                    unbound_widgets::DevToolsContextAction::FilterByTag => {
+                        if !node.tag.trim().is_empty() {
+                            self.inspector.devtools_mut().apply_action(
+                                unbound_widgets::DevToolsAction::SetSearchQuery(node.tag.clone()),
+                                viewport,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some(unbound_widgets::DevToolsContextTarget::DetailSpan { span_id }) => {
+                let maybe_span = self
+                    .inspector
+                    .devtools()
+                    .selectable_spans
+                    .iter()
+                    .find(|s| s.id == span_id)
+                    .cloned();
+                match action {
+                    unbound_widgets::DevToolsContextAction::CopySelection => {
+                        if let Some(text) = self.inspector.devtools().selected_text() {
+                            self.ctx.clipboard_set(&text);
+                            self.inspector.devtools_mut().trigger_copy_feedback();
+                        }
+                    }
+                    unbound_widgets::DevToolsContextAction::CopyValue => {
+                        if let Some(span) = maybe_span {
+                            let text = span.value_text.unwrap_or(span.text);
+                            if !text.is_empty() {
+                                self.ctx.clipboard_set(&text);
+                                self.inspector.devtools_mut().trigger_copy_feedback();
+                            }
+                        }
+                    }
+                    unbound_widgets::DevToolsContextAction::CopyProperty => {
+                        if let Some(span) = maybe_span {
+                            if let Some(key_lbl) = span.key_label {
+                                let val = span.value_text.unwrap_or(span.text);
+                                let text = format!("{key_lbl}: {val}");
+                                self.ctx.clipboard_set(&text);
+                                self.inspector.devtools_mut().trigger_copy_feedback();
+                            }
+                        }
+                    }
+                    unbound_widgets::DevToolsContextAction::CopyTabSummary => {
+                        if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
+                            let summary = self.inspector.devtools().format_tab_summary(&snapshot);
+                            if !summary.is_empty() {
+                                self.ctx.clipboard_set(&summary);
+                                self.inspector.devtools_mut().trigger_copy_feedback();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None => {}
+        }
     }
 
     /// 处理 DevTools 配对 `pointer_up` 吞噬与拖拽结束。
@@ -9859,6 +10229,21 @@ impl<A: Application> AppRuntime<A> {
         {
             self.ctx.pointer = pos;
             self.inspector.cancel_drags();
+            let _ = self.inspector.take_panel_swallow_next_up(button);
+            return Some(self.mark_devtools_paint());
+        }
+        if self.inspector.enabled()
+            && button == PointerButton::Left
+            && self
+                .inspector
+                .devtools()
+                .text_selection
+                .is_some_and(|sel| sel.dragging)
+        {
+            self.ctx.pointer = pos;
+            if let Some(sel) = self.inspector.devtools_mut().text_selection.as_mut() {
+                sel.dragging = false;
+            }
             let _ = self.inspector.take_panel_swallow_next_up(button);
             return Some(self.mark_devtools_paint());
         }
@@ -9906,10 +10291,20 @@ impl<A: Application> AppRuntime<A> {
         Some(self.mark_devtools_paint())
     }
 
-    /// 处理 DevTools 搜索框独立键盘焦点隔离与分层 `Escape` 退栈（在全局热键之后、应用事件之前）。
-    fn handle_devtools_key(&mut self, key: AppKey, pressed: bool) -> Option<DirtyFlags> {
+    /// 处理 DevTools 右键菜单关闭、搜索框独立键盘焦点隔离、`Ctrl+C` 复制与分层 `Escape` 退栈。
+    fn handle_devtools_key(
+        &mut self,
+        key: AppKey,
+        pressed: bool,
+        modifiers: Modifiers,
+    ) -> Option<DirtyFlags> {
         if !self.inspector.enabled() {
             return None;
+        }
+        // 优先拦截 Escape 关闭 DevTools 独立右键菜单，绝不泄漏给底层应用。
+        if pressed && key == AppKey::Escape && self.inspector.devtools().context_menu.open {
+            self.inspector.devtools_mut().close_context_menu();
+            return Some(self.mark_devtools_paint());
         }
         if self.inspector.devtools().search_focused {
             if !pressed {
@@ -9934,6 +10329,47 @@ impl<A: Application> AppRuntime<A> {
                 _ => {
                     // 搜索框聚焦期间消费所有非全局热键的按键，严防泄漏给主应用快捷键或输入框。
                     return Some(DirtyFlags::NONE);
+                }
+            }
+        }
+
+        // Ctrl+C / Cmd+C：优先复制 DevTools 面板内非空文本选区，否则若面板聚焦则复制当前选中树节点摘要。
+        let is_copy = pressed
+            && (modifiers.ctrl || modifiers.meta)
+            && !modifiers.shift
+            && !modifiers.alt
+            && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'c'));
+        if is_copy {
+            if let Some(selected_text) = self.inspector.devtools().selected_text() {
+                self.ctx.clipboard_set(&selected_text);
+                self.inspector.devtools_mut().trigger_copy_feedback();
+                return Some(self.mark_devtools_paint());
+            }
+            if self.inspector.devtools().panel_has_focus {
+                let node_text = self.inspector.last_snapshot().and_then(|snap| {
+                    snap.selected
+                        .as_ref()
+                        .map(unbound_widgets::format_diagnostic_summary)
+                        .or_else(|| {
+                            let sel_key = self.inspector.devtools().selected_key?;
+                            snap.nodes.iter().find(|n| n.key == sel_key).map(|n| {
+                                n.display_name
+                                    .clone()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or_else(|| {
+                                        if !n.label.trim().is_empty() {
+                                            n.label.clone()
+                                        } else {
+                                            n.tag.clone()
+                                        }
+                                    })
+                            })
+                        })
+                });
+                if let Some(text) = node_text {
+                    self.ctx.clipboard_set(&text);
+                    self.inspector.devtools_mut().trigger_copy_feedback();
+                    return Some(self.mark_devtools_paint());
                 }
             }
         }
@@ -10501,6 +10937,12 @@ impl<A: Application> AppRuntime<A> {
             .find(|menu| menu.owner_key == owner_key)
             .map(|menu| menu.levels.iter().map(|lvl| lvl.rect).collect())
             .unwrap_or_default()
+    }
+
+    /// 查询当前是否存在任意由宿主托管的活跃业务上下文菜单（用于断言 DevTools 右键菜单零泄漏）。
+    #[must_use]
+    pub fn has_active_context_menu(&self) -> bool {
+        !self.active_context_menus.is_empty()
     }
 
     fn now_ms(&self) -> u64 {
@@ -11490,7 +11932,7 @@ impl<A: Application> AppRuntime<A> {
             self.dirty |= DirtyFlags::PAINT;
             return DirtyFlags::PAINT;
         }
-        if let Some(devtools_flags) = self.handle_devtools_key(key, pressed) {
+        if let Some(devtools_flags) = self.handle_devtools_key(key, pressed, modifiers) {
             return devtools_flags;
         }
         if pressed && key == AppKey::Escape && self.auto_scroll.is_some() {
@@ -12462,8 +12904,13 @@ impl<A: Application> AppRuntime<A> {
                 self.inspector.clear_diagnostics();
             }
             if self.inspector.enabled() {
-                self.inspector.devtools_mut().locale =
+                let next_locale =
                     unbound_widgets::DevToolsLocale::from_locale_tag(self.ctx.locale().tag());
+                let dt = self.inspector.devtools_mut();
+                if dt.locale != next_locale {
+                    dt.locale = next_locale;
+                    dt.refresh_context_menu_labels();
+                }
                 let theme_set = unbound_theme::ThemeSet::for_product_with_system_accent(
                     self.ctx.preset,
                     self.ctx.accent,
@@ -12612,6 +13059,12 @@ impl<A: Application> AppRuntime<A> {
                     panel_out.tree_content_height,
                     panel_out.detail_content_height,
                 );
+                self.inspector.sync_emitted_panel_state(
+                    panel_out.selectable_spans,
+                    panel_out.context_menu_rect,
+                    panel_out.context_menu_item_rects,
+                );
+                self.inspector.devtools_mut().decay_copy_feedback_on_frame();
             }
         }
 

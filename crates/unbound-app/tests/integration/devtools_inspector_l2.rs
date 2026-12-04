@@ -1039,3 +1039,425 @@ fn devtools_semantic_meta_bilingual_i18n_tree_path_and_track_caller_source_loc()
         Some("内容网格") // lang-ok: zh-CN i18n test fixture
     );
 }
+
+/// 构造用于选区复制与右键菜单 L2 测试的三层语义化节点测试应用。
+struct DevToolsUxProbeApp;
+
+const UX_ROOT_KEY: u64 = 9101;
+const UX_BROWSER_KEY: u64 = 9102;
+const UX_GRID_KEY: u64 = 9103;
+const UX_LEAF_BTN_KEY: u64 = 9104;
+
+impl Application for DevToolsUxProbeApp {
+    type State = u32;
+
+    fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+        ctx.i18n_mut().register_bilingual(&[
+            ("ux.window_root", "Window Root", "窗口根容器"), // lang-ok: zh-CN i18n test fixture
+            ("ux.file_browser", "File Browser", "文件浏览器"), // lang-ok: zh-CN i18n test fixture
+            ("ux.content_grid", "Content Grid", "内容网格"), // lang-ok: zh-CN i18n test fixture
+        ]);
+        ctx.set_locale("en-US");
+        0
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        if let AppEvent::Click { node, .. } = event {
+            if node == UX_LEAF_BTN_KEY {
+                *state += 1;
+                return EventOutcome::new(DirtyFlags::PAINT);
+            }
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+        use unbound_app::NodeDebugMeta;
+
+        view.named_container(
+            UX_ROOT_KEY,
+            NodeDebugMeta::new("WindowRoot")
+                .with_i18n_key("ux.window_root")
+                .with_role_name("Window"),
+            RawNodeDesc::container()
+                .column()
+                .width(Dim::px(1280.0))
+                .height(Dim::px(800.0)),
+            |root| {
+                root.named_container(
+                    UX_BROWSER_KEY,
+                    NodeDebugMeta::new("FileBrowser")
+                        .with_i18n_key("ux.file_browser")
+                        .with_role_name("Region"),
+                    RawNodeDesc::container()
+                        .column()
+                        .width(Dim::px(600.0))
+                        .height(Dim::px(500.0)),
+                    |browser| {
+                        browser.named_container(
+                            UX_GRID_KEY,
+                            NodeDebugMeta::new("ContentGrid")
+                                .with_i18n_key("ux.content_grid")
+                                .with_role_name("Grid"),
+                            RawNodeDesc::container()
+                                .row()
+                                .width(Dim::px(400.0))
+                                .height(Dim::px(200.0))
+                                .padding(Edges::all(12.0)),
+                            |grid| {
+                                grid.button(
+                                    UX_LEAF_BTN_KEY,
+                                    ButtonDesc::label("ExportReport")
+                                        .variant(ButtonVariant::Primary),
+                                );
+                            },
+                        );
+                    },
+                );
+            },
+        );
+    }
+}
+
+/// 构造 `Ctrl` 单修饰键。
+const fn ctrl_only() -> Modifiers {
+    Modifiers {
+        ctrl: true,
+        shift: false,
+        alt: false,
+        meta: false,
+    }
+}
+
+/// 辅助：在当前打开的 DevTools 右键菜单中按动作枚举查找条目下标并左键点击。
+fn click_devtools_menu_action<A: Application>(
+    rt: &mut AppRuntime<A>,
+    action: unbound_widgets::DevToolsContextAction,
+) {
+    let idx = rt
+        .devtools_state()
+        .context_menu
+        .items
+        .iter()
+        .position(|item| item.action == action && item.enabled)
+        .unwrap_or_else(|| panic!("expected enabled DevTools menu action {action:?}"));
+    let pos = devtools_hit_center(rt, unbound_widgets::devtools_context_menu_item_key(idx));
+    rt.pointer_move(pos);
+    rt.pointer_down(pos, PointerButton::Left);
+    rt.pointer_up(pos, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn devtools_detail_text_drag_double_click_and_ctrl_c_copy() {
+    use unbound_input::CursorKind;
+    use unbound_widgets::DevToolsSpanSection;
+
+    let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
+    rt.set_inspector_enabled(true);
+    rt.devtools_state_mut().selected_key = Some(UX_GRID_KEY);
+    let _ = rt.frame(0.0);
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 定位 Styles -> Identity 区中文本为 "ContentGrid" 的可选中跨度。
+    let span = rt
+        .devtools_state()
+        .selectable_spans
+        .iter()
+        .find(|s| s.tab_section == DevToolsSpanSection::StylesIdentity && s.text == "ContentGrid")
+        .cloned()
+        .expect("expected ContentGrid selectable span in Identity section");
+
+    // 悬停详情文本跨度必须呈现标准 I-beam（CursorKind::Text）光标。
+    let mid_y = span.rect.center().y;
+    let start_x = span.rect.origin.x + span.char_xs[0] + 0.5;
+    let end_x = span.rect.origin.x + span.char_xs[7] - 0.5;
+    rt.pointer_move(Vec2::new(start_x, mid_y));
+    assert_eq!(rt.cursor(), CursorKind::Text);
+
+    // 1. 鼠标拖选前 7 个字符（"Content"）并按 Ctrl+C 复制到 MemoryClipboard。
+    rt.pointer_down(Vec2::new(start_x, mid_y), PointerButton::Left);
+    rt.pointer_move(Vec2::new(end_x, mid_y));
+    rt.pointer_up(Vec2::new(end_x, mid_y), PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+
+    let sel_preview = rt
+        .devtools_state()
+        .selected_text()
+        .expect("drag selection must produce non-empty selected_text");
+    assert_eq!(sel_preview, "Content");
+
+    rt.key_tap(AppKey::Character('c'), ctrl_only());
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.context().clipboard_get().as_deref(),
+        Some("Content"),
+        "Ctrl+C must copy dragged substring into MemoryClipboard"
+    );
+    assert!(
+        rt.devtools_state().copy_feedback.is_some(),
+        "copying must trigger transient copy feedback badge"
+    );
+
+    // 2. 在 350ms 内双击同一跨度触发全选并 Ctrl+C 复制整段文本 "ContentGrid"。
+    let dbl_pos = Vec2::new(span.rect.origin.x + span.char_xs[2], mid_y);
+    rt.pointer_down(dbl_pos, PointerButton::Left);
+    rt.pointer_up(dbl_pos, PointerButton::Left);
+    let _ = rt.frame(0.05);
+    rt.pointer_down(dbl_pos, PointerButton::Left);
+    rt.pointer_up(dbl_pos, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+
+    assert_eq!(
+        rt.devtools_state().selected_text().as_deref(),
+        Some("ContentGrid")
+    );
+    rt.key_tap(AppKey::Character('c'), ctrl_only());
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.context().clipboard_get().as_deref(),
+        Some("ContentGrid"),
+        "double-click + Ctrl+C must copy entire span text"
+    );
+}
+
+#[test]
+fn devtools_tree_context_menu_isolated_and_all_actions_work() {
+    use unbound_widgets::DevToolsContextAction;
+
+    let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
+    rt.set_inspector_enabled(true);
+    let _ = rt.frame(0.0);
+    // 展开所有祖先以便 FileBrowser 行在 Elements 树中可见。
+    if let Some(snap) = rt.inspector().last_snapshot().cloned() {
+        rt.devtools_state_mut().expand_recursively(&snap, 0);
+    }
+    let _ = rt.frame(1.0 / 60.0);
+
+    let open_browser_menu = |rt: &mut AppRuntime<DevToolsUxProbeApp>| {
+        let browser_idx = devtools_node_index(rt, UX_BROWSER_KEY);
+        let row_pos = devtools_hit_center(rt, devtools_tree_row_key(browser_idx));
+        rt.pointer_down(row_pos, PointerButton::Right);
+        rt.pointer_up(row_pos, PointerButton::Right);
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(rt.devtools_state().context_menu.open);
+        // 严禁向宿主上下文菜单泄漏，也不得包含 ADR-0074 的 "Inspect Element"。
+        assert!(
+            !rt.has_active_context_menu(),
+            "DevTools right-click must never leak into host active_context_menus"
+        );
+        assert!(
+            rt.devtools_state()
+                .context_menu
+                .items
+                .iter()
+                .all(|item| !item.label.contains("Inspect Element")),
+            "DevTools menu must never inject host Inspect Element item"
+        );
+    };
+
+    // 1. CopyDisplayName
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyDisplayName);
+    assert_eq!(
+        rt.context().clipboard_get().as_deref(),
+        Some("File Browser")
+    );
+    assert!(!rt.devtools_state().context_menu.open);
+
+    // 2. CopySemanticId
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopySemanticId);
+    assert_eq!(rt.context().clipboard_get().as_deref(), Some("FileBrowser"));
+
+    // 3. CopyTreePath
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyTreePath);
+    let copied_path = rt
+        .context()
+        .clipboard_get()
+        .expect("CopyTreePath must write clipboard");
+    assert!(copied_path.ends_with("WindowRoot > FileBrowser"));
+
+    // 4. CopyNodeKey / CopySourceLocation / CopyNodeSummary
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyNodeKey);
+    assert_eq!(
+        rt.context().clipboard_get().as_deref(),
+        Some(format!("{UX_BROWSER_KEY:#x}").as_str())
+    );
+
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopySourceLocation);
+    let copied_loc = rt
+        .context()
+        .clipboard_get()
+        .expect("CopySourceLocation must write clipboard");
+    assert!(copied_loc.contains("devtools_inspector_l2.rs"));
+
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyNodeSummary);
+    let copied_summary = rt
+        .context()
+        .clipboard_get()
+        .expect("CopyNodeSummary must write clipboard");
+    assert!(copied_summary.contains("rect="));
+
+    // 5. CollapseChildren -> ExpandRecursively
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CollapseChildren);
+    assert!(!rt.devtools_state().expanded_keys.contains(&UX_BROWSER_KEY));
+    assert!(!rt.devtools_state().expanded_keys.contains(&UX_GRID_KEY));
+
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::ExpandRecursively);
+    assert!(rt.devtools_state().expanded_keys.contains(&UX_BROWSER_KEY));
+    assert!(rt.devtools_state().expanded_keys.contains(&UX_GRID_KEY));
+
+    // 6. ToggleBoxModel
+    let box_before = rt.devtools_state().show_box_model;
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::ToggleBoxModel);
+    assert_eq!(rt.devtools_state().show_box_model, !box_before);
+
+    // 7. SelectParent（FileBrowser 的父节点为 WindowRoot）
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::SelectParent);
+    assert_eq!(rt.devtools_state().selected_key, Some(UX_ROOT_KEY));
+
+    // 8. FilterByTag（FileBrowser 的 role_name 为 Region）
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::FilterByTag);
+    assert_eq!(rt.devtools_state().search_query, "Region");
+}
+
+#[test]
+fn devtools_detail_span_context_menu_copy_value_property_and_selection() {
+    use unbound_widgets::{
+        devtools_selectable_span_key, DevToolsContextAction, DevToolsSpanSection,
+    };
+
+    let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
+    rt.set_inspector_enabled(true);
+    rt.devtools_state_mut().selected_key = Some(UX_GRID_KEY);
+    let _ = rt.frame(0.0);
+    let _ = rt.frame(1.0 / 60.0);
+
+    let find_sem_span = |rt: &AppRuntime<DevToolsUxProbeApp>| {
+        rt.devtools_state()
+            .selectable_spans
+            .iter()
+            .find(|s| {
+                s.tab_section == DevToolsSpanSection::StylesIdentity && s.text == "ContentGrid"
+            })
+            .cloned()
+            .expect("expected ContentGrid span")
+    };
+
+    // 1. 右键属性行 -> CopyValue
+    let span = find_sem_span(&rt);
+    let pos = devtools_hit_center(&rt, devtools_selectable_span_key(span.id));
+    rt.pointer_down(pos, PointerButton::Right);
+    rt.pointer_up(pos, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_state().context_menu.open);
+    assert!(!rt.has_active_context_menu());
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyValue);
+    assert_eq!(rt.context().clipboard_get().as_deref(), Some("ContentGrid"));
+
+    // 2. 右键属性行 -> CopyProperty
+    let span = find_sem_span(&rt);
+    let pos = devtools_hit_center(&rt, devtools_selectable_span_key(span.id));
+    rt.pointer_down(pos, PointerButton::Right);
+    rt.pointer_up(pos, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyProperty);
+    assert_eq!(
+        rt.context().clipboard_get().as_deref(),
+        Some("Semantic ID: ContentGrid")
+    );
+
+    // 3. 先拖选 "Content"，再右键 -> CopySelection
+    let span = find_sem_span(&rt);
+    let mid_y = span.rect.center().y;
+    let start_x = span.rect.origin.x + span.char_xs[0] + 0.5;
+    let end_x = span.rect.origin.x + span.char_xs[7] - 0.5;
+    rt.pointer_down(Vec2::new(start_x, mid_y), PointerButton::Left);
+    rt.pointer_move(Vec2::new(end_x, mid_y));
+    rt.pointer_up(Vec2::new(end_x, mid_y), PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+
+    let span = find_sem_span(&rt);
+    let pos = devtools_hit_center(&rt, devtools_selectable_span_key(span.id));
+    rt.pointer_down(pos, PointerButton::Right);
+    rt.pointer_up(pos, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopySelection);
+    assert_eq!(rt.context().clipboard_get().as_deref(), Some("Content"));
+}
+
+#[test]
+fn devtools_context_menu_tracks_zh_cn_locale_and_closes_on_escape_or_outside_click() {
+    use unbound_app::{DevToolsLocale, DevToolsStrings};
+    use unbound_widgets::DevToolsContextAction;
+
+    let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
+    rt.set_inspector_enabled(true);
+    let _ = rt.set_locale("zh-CN");
+    let _ = rt.frame(0.0);
+    if let Some(snap) = rt.inspector().last_snapshot().cloned() {
+        rt.devtools_state_mut().expand_recursively(&snap, 0);
+    }
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(rt.devtools_state().locale, DevToolsLocale::ZhCn);
+
+    let browser_idx = devtools_node_index(&rt, UX_BROWSER_KEY);
+    let row_pos = devtools_hit_center(&rt, devtools_tree_row_key(browser_idx));
+    rt.pointer_down(row_pos, PointerButton::Right);
+    rt.pointer_up(row_pos, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_state().context_menu.open);
+
+    // 校验右键菜单文案已同步中文化。
+    let zh = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+    let copy_item = rt
+        .devtools_state()
+        .context_menu
+        .items
+        .iter()
+        .find(|item| item.action == DevToolsContextAction::CopyDisplayName)
+        .expect("CopyDisplayName item");
+    assert_eq!(copy_item.label, zh.menu_copy_display_name);
+
+    // 1. 按 Escape 关闭右键菜单，且 DevTools 保持打开。
+    rt.key_tap(AppKey::Escape, Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.devtools_state().context_menu.open);
+    assert!(rt.inspector().enabled());
+
+    // 2. 再次打开菜单后点击菜单外部区域（例如页面左侧按钮处）：关闭菜单并消费事件不误触底层按钮。
+    let row_pos = devtools_hit_center(&rt, devtools_tree_row_key(browser_idx));
+    rt.pointer_down(row_pos, PointerButton::Right);
+    rt.pointer_up(row_pos, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_state().context_menu.open);
+
+    let outside_pos = rt
+        .widget_rect(UX_LEAF_BTN_KEY)
+        .map(|r| r.center())
+        .unwrap_or(Vec2::new(60.0, 60.0));
+    rt.pointer_down(outside_pos, PointerButton::Left);
+    rt.pointer_up(outside_pos, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.devtools_state().context_menu.open);
+    assert_eq!(
+        *rt.state(),
+        0,
+        "outside click that dismisses DevTools context menu must be consumed without triggering underlying button"
+    );
+}

@@ -27,9 +27,9 @@ use unbound_math::{f16, Rect, Vec2};
 use unbound_theme::{ThemeLut, Token};
 use unbound_widgets::{
     is_devtools_key, A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem,
-    DevToolsPanelLayout, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, EventTraceEntry,
-    PerfSummary, PerformanceSnapshot, SceneCollector, StyleProperty, StylePropertyGroup,
-    ViolationEntry,
+    DevToolsPanelLayout, DevToolsSelectableSpan, DevToolsSelectedDetail, DevToolsSnapshot,
+    DevToolsState, EventTraceEntry, PerfSummary, PerformanceSnapshot, SceneCollector,
+    StyleProperty, StylePropertyGroup, ViolationEntry,
 };
 use unbound_world::{NodeDebugMeta, NodeId, UiWorld};
 
@@ -158,6 +158,9 @@ impl Inspector {
             self.devtools.search_focused = false;
             self.devtools.resizing = false;
             self.devtools.hovered_tree_key = None;
+            self.devtools.clear_text_selection();
+            self.devtools.panel_has_focus = false;
+            self.devtools.close_context_menu();
             self.resize_drag_origin = None;
             self.splitter_drag_origin = None;
         }
@@ -216,6 +219,37 @@ impl Inspector {
         self.last_panel_layout = Some(layout);
         self.last_tree_content_height = tree_content_height;
         self.last_detail_content_height = detail_content_height;
+    }
+
+    /// 同步本帧面板发射产出的可选中文本跨度列表与右键菜单布局矩形。
+    pub fn sync_emitted_panel_state(
+        &mut self,
+        selectable_spans: Vec<DevToolsSelectableSpan>,
+        context_menu_rect: Rect,
+        context_menu_item_rects: Vec<Rect>,
+    ) {
+        self.devtools.selectable_spans = selectable_spans;
+        if self.devtools.context_menu.open {
+            self.devtools.context_menu.menu_rect = context_menu_rect;
+            self.devtools.context_menu.item_rects = context_menu_item_rects;
+        }
+    }
+
+    /// 查询指定节点键在 `UiWorld` 中的声明源码位置（`"file:line:col"`）。
+    #[must_use]
+    pub fn node_source_loc(&self, world: &UiWorld, node_key: u64) -> Option<String> {
+        let id = world.find_key(node_key)?;
+        let data = world.get(id)?;
+        let file = data.source.file();
+        if file.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{}:{}:{}",
+            file,
+            data.source.line(),
+            data.source.column()
+        ))
     }
 
     /// 帧步进钩子（保留既有签名兼容）。
