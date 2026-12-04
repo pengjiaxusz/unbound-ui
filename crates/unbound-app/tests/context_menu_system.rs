@@ -12,8 +12,8 @@ use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, Eve
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
-    AddressBarHitKind, MenuComposer, MenuContribution, MenuDesc, MenuItem, MenuSection,
-    address_bar_sub_node, tree_toggle_node,
+    AddressBarHitKind, ContextClose, ContextMenuState, MenuComposer, MenuContribution, MenuDesc,
+    MenuItem, MenuSection, address_bar_sub_node, tree_toggle_node,
 };
 
 const ANCHOR_KEY: u64 = 0xA001;
@@ -339,4 +339,164 @@ fn tree_view_background_right_click_dispatches_context_menu_and_context_target_h
         u32::from(unbound_theme::Token::NONE.raw())
     );
     assert_eq!(row2_bg.border_width, 0);
+}
+
+const TREE_ROW_CTX_KEY: u64 = 0x7101;
+const TREE_ROW_MENU_KEY: u64 = 0x7102;
+const TREE_ROW_BRANCH_ID: u64 = 101;
+const TREE_ROW_LEAF_ID: u64 = 102;
+
+struct TreeRowContextMenuApp {
+    tree: std::cell::RefCell<TreeViewState>,
+    menu_state: ContextMenuState,
+    last_context_node: Option<u64>,
+}
+
+impl TreeRowContextMenuApp {
+    fn new() -> Self {
+        let mut tree = TreeViewState::new_with_density(TreeViewDensity::Compact);
+        let roots = vec![
+            unbound_world::virtualize::TreeRow::new(TREE_ROW_BRANCH_ID, 0, true),
+            unbound_world::virtualize::TreeRow::new(TREE_ROW_LEAF_ID, 0, false),
+        ];
+        tree.rebuild(&roots, |_| Vec::new());
+        Self {
+            tree: std::cell::RefCell::new(tree),
+            menu_state: ContextMenuState::new(),
+            last_context_node: None,
+        }
+    }
+}
+
+impl Application for TreeRowContextMenuApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) {}
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+        let desc = TreeViewDesc::new(Rect::new(20.0, 20.0, 240.0, 180.0))
+            .with_density(TreeViewDensity::Compact)
+            .with_navigation_pane(true);
+        {
+            let mut tree = self.tree.borrow_mut();
+            view.tree_view(TREE_ROW_CTX_KEY, desc, &mut tree);
+        }
+        let menu_desc = MenuDesc::context_menu(
+            Rect::new(0.0, 0.0, 180.0, 0.0),
+            vec![
+                MenuItem::action("Open").with_id("tree.open"),
+                MenuItem::separator(),
+                MenuItem::action("Rename").with_id("tree.rename"),
+            ],
+        );
+        view.context_menu(TREE_ROW_MENU_KEY, menu_desc, &self.menu_state);
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::ContextMenu { node, pos } => {
+                self.last_context_node = Some(node);
+                self.menu_state.open_at(pos, node, None);
+                return EventOutcome::stopping(DirtyFlags::ALL);
+            }
+            AppEvent::OverlayDismissed { node } if node == TREE_ROW_MENU_KEY => {
+                self.menu_state.close(ContextClose::ClickOutside);
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            _ => {}
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+}
+
+#[test]
+fn tree_view_row_and_toggle_right_click_keeps_context_menu_alive_and_dismisses_outside() {
+    let mut rt = AppRuntime::new(TreeRowContextMenuApp::new(), Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
+
+    assert!(!rt.has_active_context_menu());
+    let base_primitives = rt.scene().primitives.len();
+
+    // 从首帧场景图元读取首行实际布局矩形，避免硬编码根容器偏移。
+    let (branch_start, _) = rt.scene().node_spans[&TREE_ROW_BRANCH_ID];
+    let branch_prim = rt.scene().primitives[branch_start as usize];
+    let [bx, by] = branch_prim.local_pos;
+    let [bw, bh] = branch_prim.size;
+
+    // 场景 1：真实右键命中 TreeView 树行主体，打开上下文菜单后不被 prune_anchors 裁剪且图元正常渲染。
+    let row_body_pos = Vec2::new(bx + bw * 0.5, by + bh * 0.5);
+    rt.pointer_move(row_body_pos);
+    rt.pointer_down(row_body_pos, PointerButton::Right);
+    rt.pointer_up(row_body_pos, PointerButton::Right);
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(rt.app().last_context_node, Some(TREE_ROW_BRANCH_ID));
+    assert!(
+        rt.has_active_context_menu(),
+        "context menu anchored to TreeView row must survive prune_anchors"
+    );
+    assert!(rt.overlays().stack().contains(TREE_ROW_MENU_KEY));
+    assert!(
+        !rt.context_menu_level_rects(TREE_ROW_MENU_KEY).is_empty(),
+        "mounted context menu must report non-empty level rects"
+    );
+    assert!(
+        rt.scene().primitives.len() > base_primitives,
+        "context menu primitives must be emitted into the scene"
+    );
+
+    // 场景 3（先验证点击外部可正常收起，为场景 2 复位干净状态）。
+    let outside_pos = Vec2::new(700.0, 500.0);
+    rt.pointer_move(outside_pos);
+    rt.pointer_down(outside_pos, PointerButton::Left);
+    rt.pointer_up(outside_pos, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+
+    assert!(
+        !rt.has_active_context_menu(),
+        "clicking outside must dismiss active context menu"
+    );
+    assert!(!rt.overlays().stack().contains(TREE_ROW_MENU_KEY));
+    assert!(!rt.app().menu_state.is_open());
+
+    // 场景 2：真实右键命中 TreeView 树行的展开/折叠箭头（tree_toggle_node），浮层同样存活且渲染图元。
+    // depth=0 时 arrow_x = branch_rect.x + 14，独立热区 toggle_r = (arrow_x - 4, y + 4, 20, 20)，中心 x = branch_rect.x + 20。
+    let toggle_pos = Vec2::new(bx + 20.0, by + bh * 0.5);
+    rt.pointer_move(toggle_pos);
+    rt.pointer_down(toggle_pos, PointerButton::Right);
+    rt.pointer_up(toggle_pos, PointerButton::Right);
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(
+        rt.app().last_context_node,
+        Some(tree_toggle_node(TREE_ROW_BRANCH_ID))
+    );
+    assert!(
+        rt.has_active_context_menu(),
+        "context menu anchored to TreeView toggle chevron must survive prune_anchors"
+    );
+    assert!(rt.overlays().stack().contains(TREE_ROW_MENU_KEY));
+    assert!(
+        !rt.context_menu_level_rects(TREE_ROW_MENU_KEY).is_empty(),
+        "mounted context menu anchored to toggle chevron must report non-empty level rects"
+    );
+    assert!(
+        rt.scene().primitives.len() > base_primitives,
+        "context menu primitives must be emitted when anchored to toggle chevron"
+    );
+
+    // 再次点击外部验证收起。
+    rt.pointer_move(outside_pos);
+    rt.pointer_down(outside_pos, PointerButton::Left);
+    rt.pointer_up(outside_pos, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+
+    assert!(!rt.has_active_context_menu());
+    assert!(!rt.overlays().stack().contains(TREE_ROW_MENU_KEY));
+    assert!(!rt.app().menu_state.is_open());
 }

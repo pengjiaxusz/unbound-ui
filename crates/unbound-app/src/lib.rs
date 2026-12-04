@@ -16792,7 +16792,8 @@ impl<A: Application> AppRuntime<A> {
                         if let Some(a11y) = row_out.a11y.as_mut() {
                             a11y.label = raw_label;
                         }
-                        self.collector.push(row.row.id, row_out);
+                        self.collector
+                            .push_with_owner(row.row.id, entry.key, row_out);
                     }
                     self.collector.pop_clip();
 
@@ -16857,7 +16858,11 @@ impl<A: Application> AppRuntime<A> {
                         let sb_out = unbound_widgets::emit_scroll_view(
                             entry.key, &sb_desc, &sb_state, sb_control,
                         );
-                        sb_out.push_into(&mut self.collector, entry.key ^ 0x5452_4545_0003);
+                        sb_out.push_into_with_owner(
+                            &mut self.collector,
+                            entry.key ^ 0x5452_4545_0003,
+                            entry.key,
+                        );
                     }
                 }
                 WidgetSpec::AddressBar {
@@ -17439,7 +17444,11 @@ impl<A: Application> AppRuntime<A> {
                         state.disabled,
                         desc.z,
                     );
-                    self.collector.push(entry.key ^ 0x4348_5458_0001, text_out);
+                    self.collector.push_with_owner(
+                        entry.key ^ 0x4348_5458_0001,
+                        entry.key,
+                        text_out,
+                    );
                     self.collector.pop_clip();
                 }
                 WidgetSpec::Dock { state: dock_state } => {
@@ -17480,7 +17489,7 @@ impl<A: Application> AppRuntime<A> {
                                 tokens,
                                 z.saturating_add(2),
                             );
-                            self.collector.push(tab.id, tab_out);
+                            self.collector.push_with_owner(tab.id, entry.key, tab_out);
                         }
                     }
                     if !root_a11y_pushed {
@@ -17493,8 +17502,11 @@ impl<A: Application> AppRuntime<A> {
                     if let Some(hover) = dock_state.hover {
                         let preview =
                             unbound_widgets::emit_dock_preview(hover, tokens, z.saturating_add(20));
-                        self.collector
-                            .push(mix_key(entry.key, 0x444F_434B), preview);
+                        self.collector.push_with_owner(
+                            mix_key(entry.key, 0x444F_434B),
+                            entry.key,
+                            preview,
+                        );
                     }
                 }
                 WidgetSpec::Minimap { desc, items } => {
@@ -17732,22 +17744,17 @@ impl<A: Application> AppRuntime<A> {
                         if let Some(backdrop) = sub_desc.backdrop_request(panel_key) {
                             self.collector.backdrops.push(backdrop);
                         }
-                        let mut owned_hit_nodes = Vec::with_capacity(1 + sub_out.sub_hits.len());
                         if let Some(hit) = sub_out.hit.as_mut() {
                             hit.layer = unbound_input::PORTAL_LAYER;
                             hit.z = hit.z.saturating_add(u32::from(entry.z_base));
-                            owned_hit_nodes.push(hit.node);
                         }
                         for sub_hit in &mut sub_out.sub_hits {
                             sub_hit.layer = unbound_input::PORTAL_LAYER;
                             sub_hit.z = sub_hit.z.saturating_add(u32::from(entry.z_base));
-                            owned_hit_nodes.push(sub_hit.node);
                         }
-                        self.collector.push(panel_key, sub_out);
                         // 将级联子菜单面板与子项热区归属至根菜单节点，确保轻关闭不会误判子菜单为外部点击。
-                        for hit_node in owned_hit_nodes {
-                            self.collector.hit_owners.push((hit_node, entry.key));
-                        }
+                        self.collector
+                            .push_with_owner(panel_key, entry.key, sub_out);
                         levels.push(ActiveContextMenuLevel {
                             panel_key,
                             path: path_prefix.clone(),
@@ -17805,7 +17812,11 @@ impl<A: Application> AppRuntime<A> {
                                     tokens,
                                     &mut text_ctx,
                                 );
-                            self.collector.push(mix_key(entry.key, cmd.id), row_out);
+                            self.collector.push_with_owner(
+                                mix_key(entry.key, cmd.id),
+                                entry.key,
+                                row_out,
+                            );
                         }
                     }
                 }
