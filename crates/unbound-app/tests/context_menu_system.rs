@@ -8,18 +8,21 @@
 //! 5. `AddressBar` 面包屑分段与 `TreeView` 行/折叠箭头右键命中反解。
 
 use unbound_app::prelude::*;
+use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
-    address_bar_sub_node, menu_item_node, tree_toggle_node, AddressBarHitKind, MenuComposer,
-    MenuContribution, MenuDesc, MenuItem, MenuSection,
+    address_bar_sub_node, tree_toggle_node, AddressBarHitKind, MenuComposer, MenuContribution,
+    MenuDesc, MenuItem, MenuSection,
 };
+
+const ANCHOR_KEY: u64 = 0xA001;
+const MENU_KEY: u64 = 0xC001;
 
 struct KeepOpenMenuApp {
     service: ContextMenuService,
     include_subfolders: bool,
     run_count: usize,
-    menu_key: u64,
 }
 
 impl KeepOpenMenuApp {
@@ -30,29 +33,38 @@ impl KeepOpenMenuApp {
             MenuItem::separator(),
             MenuItem::action("Run now").with_id("opt.run"),
         ];
-        let _ = service.open(Vec2::new(20.0, 20.0), 101, None, items);
+        let _ = service.open(Vec2::new(20.0, 20.0), ANCHOR_KEY, None, items);
         Self {
             service,
             include_subfolders: false,
             run_count: 0,
-            menu_key: 0xC001,
         }
     }
 }
 
 impl Application for KeepOpenMenuApp {
-    fn view(&self, view: &mut ViewBuilder<'_>) {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) {}
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+        view.button(ANCHOR_KEY, ButtonDesc::primary("Anchor"));
         let viewport = view.viewport_rect();
         if let Some(desc) = self.service.current_desc(200.0, 320.0, viewport) {
-            view.context_menu(self.menu_key, desc, self.service.state());
+            view.context_menu(MENU_KEY, desc, self.service.state());
         }
     }
 
-    fn event(&mut self, ev: &AppEvent, _ctx: &mut AppContext) -> DirtyFlags {
-        match ev {
-            AppEvent::ContextMenuAction { menu, path } if *menu == self.menu_key => {
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::ContextMenuAction { menu, path } if menu == MENU_KEY => {
                 let token = self.service.session_token();
-                if let Some(interaction) = self.service.activate_by_path(path, token) {
+                if let Some(interaction) = self.service.activate_by_path(&path, token) {
                     match interaction {
                         MenuInteraction::Toggled { id, checked, .. }
                             if id.as_str() == "opt.subfolders" =>
@@ -64,38 +76,43 @@ impl Application for KeepOpenMenuApp {
                         }
                         _ => {}
                     }
-                    return DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return EventOutcome::stopping(DirtyFlags::ALL);
                 }
             }
-            AppEvent::OverlayDismissed { node } if *node == self.menu_key => {
+            AppEvent::OverlayDismissed { node } if node == MENU_KEY => {
                 let _ = self.service.dismiss(ContextMenuDismissReason::ClickOutside);
-                return DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                return EventOutcome::new(DirtyFlags::ALL);
             }
             _ => {}
         }
-        DirtyFlags::NONE
+        EventOutcome::new(DirtyFlags::NONE)
     }
 }
 
 #[test]
 fn runtime_keep_open_switch_stays_open_while_regular_leaf_dismisses() {
-    let mut rt = AppRuntime::new(KeepOpenMenuApp::new());
-    rt.resize(800.0, 600.0);
-    let _ = rt.render_frame();
+    let mut rt = AppRuntime::new(KeepOpenMenuApp::new(), Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
 
     assert!(rt.app().service.is_open());
     assert!(!rt.app().include_subfolders);
+    assert!(rt.overlays().stack().contains(MENU_KEY));
+
+    let menu_desc = rt
+        .app()
+        .service
+        .current_desc(200.0, 320.0, Rect::new(0.0, 0.0, 800.0, 600.0))
+        .expect("menu desc must exist");
 
     // 1. 点击第 0 项（Switch，keep_open = true）：菜单保持打开，状态翻转。
-    let switch_node = menu_item_node(0xC001, 0);
-    let switch_rect = rt
-        .hit_rect(switch_node)
-        .expect("switch item hit rect must exist");
-    let switch_pos = switch_rect.center();
-    let _ = rt.pointer_move(switch_pos);
-    let _ = rt.pointer_down(PointerButton::Left, switch_pos);
-    let _ = rt.pointer_up(PointerButton::Left, switch_pos);
-    let _ = rt.render_frame();
+    let switch_pos = Vec2::new(
+        menu_desc.rect.origin.x + 60.0,
+        menu_desc.rect.origin.y + 4.0 + 16.0,
+    );
+    rt.pointer_move(switch_pos);
+    rt.pointer_down(switch_pos, PointerButton::Left);
+    rt.pointer_up(switch_pos, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
 
     assert!(
         rt.app().include_subfolders,
@@ -106,37 +123,37 @@ fn runtime_keep_open_switch_stays_open_while_regular_leaf_dismisses() {
         "keep_open switch click must keep menu open"
     );
     assert!(
-        rt.overlays().stack().contains(0xC001),
+        rt.overlays().stack().contains(MENU_KEY),
         "overlay must remain mounted after keep_open click"
     );
 
-    // 2. 点击第 2 项（普通 Action）：触发执行并自动解散菜单。
-    let run_node = menu_item_node(0xC001, 2);
-    let run_rect = rt.hit_rect(run_node).expect("run item hit rect must exist");
-    let run_pos = run_rect.center();
-    let _ = rt.pointer_move(run_pos);
-    let _ = rt.pointer_down(PointerButton::Left, run_pos);
-    let _ = rt.pointer_up(PointerButton::Left, run_pos);
-    let _ = rt.render_frame();
+    // 2. 点击第 2 项（普通 Action，跨过 32px 第 0 项与 9px 分隔符）：触发执行并自动解散菜单。
+    let run_pos = Vec2::new(
+        menu_desc.rect.origin.x + 60.0,
+        menu_desc.rect.origin.y + 4.0 + 32.0 + 9.0 + 16.0,
+    );
+    rt.pointer_move(run_pos);
+    rt.pointer_down(run_pos, PointerButton::Left);
+    rt.pointer_up(run_pos, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
 
     assert_eq!(rt.app().run_count, 1);
     assert!(
         !rt.app().service.is_open(),
         "regular leaf activation must dismiss menu"
     );
-    assert!(!rt.overlays().stack().contains(0xC001));
+    assert!(!rt.overlays().stack().contains(MENU_KEY));
 }
 
 #[test]
 fn runtime_dismiss_transient_overlays_clears_open_context_menu() {
-    let mut rt = AppRuntime::new(KeepOpenMenuApp::new());
-    rt.resize(800.0, 600.0);
-    let _ = rt.render_frame();
-    assert!(rt.overlays().stack().contains(0xC001));
+    let mut rt = AppRuntime::new(KeepOpenMenuApp::new(), Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
+    assert!(rt.overlays().stack().contains(MENU_KEY));
 
     let closed = rt.dismiss_transient_overlays(false);
-    assert_eq!(closed, vec![0xC001]);
-    assert!(!rt.overlays().stack().contains(0xC001));
+    assert_eq!(closed, vec![MENU_KEY]);
+    assert!(!rt.overlays().stack().contains(MENU_KEY));
     assert!(!rt.app().service.is_open());
 }
 
