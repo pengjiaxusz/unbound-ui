@@ -740,7 +740,8 @@ const BLUR_BUCKET_PX: u32 = 256;
 /// 将背景模糊逻辑维度向上对齐到 256px 桶尺寸，消除窗口拖拽缩放时的逐像素纹理重建。
 #[inline]
 const fn blur_bucket_dim(dim: u32) -> u32 {
-    dim.max(1).div_ceil(BLUR_BUCKET_PX) * BLUR_BUCKET_PX
+    let clamped = if dim == 0 { 1 } else { dim };
+    clamped.div_ceil(BLUR_BUCKET_PX) * BLUR_BUCKET_PX
 }
 
 /// 计算桶对齐纹理中有效逻辑子区域的归一化 UV 矩形 `[0, 0, logical_w / alloc_w, logical_h / alloc_h]`。

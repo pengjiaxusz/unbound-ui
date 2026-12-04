@@ -1640,8 +1640,8 @@ impl Gpu {
         // 闭包 `has_enabled_dev_ext` 持有不可变借用，需在其最后一次调用结束后才能可变借用。
         let swapchain_maintenance1_supported = has_enabled_dev_ext("VK_EXT_swapchain_maintenance1")
             && maintenance1_query.swapchain_maintenance1 == vk::TRUE;
-        let fifo_latest_ready_supported = has_latest_ready_ext
-            && latest_ready_query.present_mode_fifo_latest_ready == vk::TRUE;
+        let fifo_latest_ready_supported =
+            has_latest_ready_ext && latest_ready_query.present_mode_fifo_latest_ready == vk::TRUE;
         let external_memory_win32_supported = has_enabled_dev_ext("VK_KHR_external_memory_win32");
         if !present_wait_supported {
             device_exts.retain(|e| e != "VK_KHR_present_wait" && e != "VK_KHR_present_id");

@@ -1567,7 +1567,11 @@ mod tests {
 
         let a = w.insert(root, RawNodeDesc::container().size(200.0, 40.0), loc());
         let b = w.insert(root, RawNodeDesc::container().size(200.0, 50.0), loc());
-        let c = w.insert(root, RawNodeDesc::text().flags(NodeFlags::MEASURE_TEXT), loc());
+        let c = w.insert(
+            root,
+            RawNodeDesc::text().flags(NodeFlags::MEASURE_TEXT),
+            loc(),
+        );
         w.node_mut(c).measure = Some(Vec2::new(100.0, 20.0));
 
         let mut engine = LayoutEngine::new();
