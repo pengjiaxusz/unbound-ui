@@ -222,6 +222,10 @@ impl PerformanceCollector {
 
     /// 记录一帧真实遥测数据并更新只读 [`PerformanceSnapshot`]。
     pub fn record_frame(&mut self, input: FrameTelemetryInput) {
+        if self.monitor_state.paused {
+            self.last_frame_at_ms = Some(input.now_ms);
+            return;
+        }
         let interval_ms = self
             .last_frame_at_ms
             .map_or(input.work_ms.max(0.1), |prev| {

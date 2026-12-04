@@ -3014,6 +3014,25 @@ impl GalleryApp {
     /// 因此这是唯一的激活入口。
     ///
     pub fn click(&mut self, node: u64, position: Vec2) {
+        let hud_overlay_node = target::id(Target::HudOverlay);
+        match self
+            .state
+            .perf
+            .monitor_state
+            .handle_action(hud_overlay_node, node)
+        {
+            unbound_widgets::PerformanceMonitorAction::None => {}
+            unbound_widgets::PerformanceMonitorAction::CopySnapshot => {
+                let summary = self.state.perf.snapshot().format_summary();
+                self.pending_clipboard = Some(ClipboardRequest::Write(summary));
+                self.state.bump();
+                return;
+            }
+            _ => {
+                self.state.bump();
+                return;
+            }
+        }
         let search_node = target::id(Target::Search);
         if node == search_box_clear_node(search_node) {
             let desc = self.search_box_desc();
@@ -3548,6 +3567,7 @@ impl GalleryApp {
                 self.state.show_hud = !self.state.show_hud;
                 self.state.bump();
             }
+            Target::HudOverlay => {}
             Target::Search => {
                 self.focus_editor_at(
                     EditorId::Search,
@@ -7124,24 +7144,18 @@ fn draw_hud(canvas: &mut Canvas<'_>, state: &GalleryState, layout: &ShellLayout,
         ));
 
     let mode = state.perf.monitor_state.mode;
-    let desc = unbound_widgets::PerformanceMonitorDesc::floating(
-        layout.content,
-        unbound_widgets::PerformanceMonitorCorner::BottomRight,
-        mode,
-        snapshot,
-    )
-    .with_metric(state.perf.monitor_state.metric)
-    .with_acrylic(if state.theme.is_dark() {
-        unbound_widgets::AcrylicPreset::Transient
-    } else {
-        unbound_widgets::AcrylicPreset::Pane
-    });
-    let mut desc = desc;
-    // 在极窄视口下保持与既有布局安全矩形一致。
-    if mode == unbound_widgets::PerformanceMonitorMode::Standard && rect.size.x < desc.rect.size.x {
-        desc.rect = rect;
-    }
-    let node = target::id(Target::Hud);
+    let corner = state.perf.monitor_state.corner;
+    let desc =
+        unbound_widgets::PerformanceMonitorDesc::floating(layout.content, corner, mode, snapshot)
+            .with_metric(state.perf.monitor_state.metric)
+            .with_paused(state.perf.monitor_state.paused)
+            .with_acrylic(if state.theme.is_dark() {
+                unbound_widgets::AcrylicPreset::Transient
+            } else {
+                unbound_widgets::AcrylicPreset::Pane
+            });
+    let _ = rect;
+    let node = target::id(Target::HudOverlay);
     let control = canvas.control_state(node, false, false);
     let output = unbound_widgets::emit_performance_monitor_with_shaper(
         node,

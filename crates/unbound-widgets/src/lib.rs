@@ -938,13 +938,14 @@ pub use media_transport_controls::{
     MEDIA_PROGRESS_TRACK_HEIGHT, MEDIA_TRANSPORT_COMPACT_HEIGHT, MEDIA_TRANSPORT_FULL_HEIGHT,
 };
 pub use performance_monitor::{
-    emit_performance_monitor, emit_performance_monitor_with_shaper, format_bytes_compact,
-    metric_button_key, place_performance_monitor, status_token, toggle_button_key, CpuStageTiming,
-    CustomMetric, GpuStageTiming, PerformanceChartMetric, PerformanceFrameSample,
-    PerformanceMonitorCorner, PerformanceMonitorDesc, PerformanceMonitorMode,
-    PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks, COMPACT_HUD_SIZE,
-    DEFAULT_PERF_BUDGET_MS, DEFAULT_PERF_HISTORY_CAP, DEFAULT_PERF_MARGIN, EXPANDED_PANEL_MIN_SIZE,
-    STANDARD_HUD_SIZE,
+    copy_button_key, corner_button_key, emit_performance_monitor,
+    emit_performance_monitor_with_shaper, expand_button_key, format_bytes_compact,
+    metric_button_key, metric_tab_key, pause_button_key, place_performance_monitor, status_token,
+    toggle_button_key, CpuStageTiming, CustomMetric, GpuStageTiming, PerformanceChartMetric,
+    PerformanceFrameSample, PerformanceMonitorAction, PerformanceMonitorCorner,
+    PerformanceMonitorDesc, PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot,
+    ResourceWatermarks, COMPACT_HUD_SIZE, DEFAULT_PERF_BUDGET_MS, DEFAULT_PERF_HISTORY_CAP,
+    DEFAULT_PERF_MARGIN, EXPANDED_PANEL_MIN_SIZE, STANDARD_HUD_SIZE,
 };
 pub use pipeline_view::{
     emit_pipeline_view, PipelineStageItem, PipelineStageStatus, PipelineSubStep, PipelineViewDesc,
