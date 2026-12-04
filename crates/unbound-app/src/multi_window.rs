@@ -6135,10 +6135,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
             }
         }
-        if let Some(renderer) = (!device_lost)
-            .then_some(())
-            .and_then(|()| ctx.renderer.as_mut())
-        {
+        if let Some(renderer) = (!device_lost).then_some(()).and(ctx.renderer.as_mut()) {
             if let Some(swapchain) = &mut ctx.swapchain {
                 match swapchain.acquire_outcome(1_000_000_000) {
                     Ok(AcquireOutcome::Ready { image, suboptimal }) => {
