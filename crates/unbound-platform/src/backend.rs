@@ -433,9 +433,6 @@ pub(crate) const fn should_accept_file_drops(role: crate::floating::WindowRole) 
     !matches!(role, crate::floating::WindowRole::Ghost)
 }
 
-/// 当窗口处于鼠标穿透态时，返回 `WM_NCHITTEST` 应直接响应的 `HTTRANSPARENT (-1)`。
-#[must_use]
-#[cfg_attr(not(windows), allow(dead_code))]
 /// 计算隐藏创建的初始最大化窗口在首帧渲染前应预置的工作区几何与需保留的常规外框。
 ///
 /// 当窗口因启动画面延迟显示（`visible = false`）且 `initial_maximized = true` 时：
@@ -455,6 +452,9 @@ pub(crate) fn resolve_deferred_maximized_bounds(
     (preserved_normal, maximized_work_rect)
 }
 
+/// 当窗口处于鼠标穿透态时，返回 `WM_NCHITTEST` 应直接响应的 `HTTRANSPARENT (-1)`。
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const fn win32_nchittest_passthrough(click_through: bool) -> Option<isize> {
     if click_through {
         Some(-1)
