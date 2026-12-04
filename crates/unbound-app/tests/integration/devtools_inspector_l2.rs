@@ -668,11 +668,21 @@ fn devtools_policy_gates_hotkeys_and_shift_right_click_inspect() {
     let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
     let _ = rt.frame(0.0);
 
+    let shift_mods = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let ctrl_shift_mods = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+
     // 默认策略为 Enabled：Shift+右键直接开启 DevTools 并锁定命中节点。
     assert_eq!(rt.devtools_policy(), unbound_app::DevToolsPolicy::Enabled);
-    let btn_rect = rt.widget_rect(KEY_ALPHA).expect("alpha button rect");
+    let btn_rect = rt.widget_rect(TARGET_BTN_KEY).expect("target button rect");
     let center = btn_rect.center();
-    rt.key(AppKey::Character('\0'), false, Modifiers::SHIFT);
+    rt.key(AppKey::Character('\0'), false, shift_mods);
     rt.pointer_down(center, PointerButton::Right);
     let _ = rt.frame(1.0 / 60.0);
     assert!(
@@ -681,7 +691,7 @@ fn devtools_policy_gates_hotkeys_and_shift_right_click_inspect() {
     );
     assert_eq!(
         rt.devtools_state().selected_key,
-        Some(KEY_ALPHA),
+        Some(TARGET_BTN_KEY),
         "Shift+RightClick must directly select element under cursor"
     );
 
@@ -690,9 +700,9 @@ fn devtools_policy_gates_hotkeys_and_shift_right_click_inspect() {
     assert!(!rt.inspector().enabled());
     rt.key_tap(AppKey::F(12), Modifiers::default());
     assert!(!rt.inspector().enabled());
-    rt.key_tap(AppKey::Character('c'), Modifiers::CTRL_SHIFT);
+    rt.key_tap(AppKey::Character('c'), ctrl_shift_mods);
     assert!(!rt.inspector().enabled());
-    rt.key(AppKey::Character('\0'), false, Modifiers::SHIFT);
+    rt.key(AppKey::Character('\0'), false, shift_mods);
     rt.pointer_down(center, PointerButton::Right);
     assert!(!rt.inspector().enabled());
 
@@ -708,22 +718,13 @@ fn devtools_breadcrumb_and_copy_summary_work_end_to_end() {
     let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
     let _ = rt.frame(0.0);
 
-    let btn_rect = rt.widget_rect(KEY_ALPHA).expect("alpha button rect");
+    let btn_rect = rt.widget_rect(TARGET_BTN_KEY).expect("target button rect");
     let picked = rt.inspect_at(btn_rect.center());
-    assert_eq!(picked, Some(KEY_ALPHA));
+    assert_eq!(picked, Some(TARGET_BTN_KEY));
     let _ = rt.frame(1.0 / 60.0);
 
     // 点击 CopySummaryButton：写入紧凑诊断摘要并回填 last_copied_summary。
-    let summary_hit = rt
-        .hit_regions()
-        .iter()
-        .find(|r| {
-            unbound_widgets::decode_devtools_key(r.node)
-                == Some(unbound_widgets::DevToolsHitTarget::CopySummaryButton)
-        })
-        .expect("CopySummaryButton hit must exist")
-        .bounds
-        .center();
+    let summary_hit = devtools_hit_center(&rt, unbound_widgets::devtools_copy_summary_key());
     rt.pointer_down(summary_hit, PointerButton::Left);
     rt.pointer_up(summary_hit, PointerButton::Left);
     let _ = rt.frame(1.0 / 60.0);
@@ -736,16 +737,7 @@ fn devtools_breadcrumb_and_copy_summary_work_end_to_end() {
     assert!(summary.contains("primitives="));
 
     // 底栏必须产出祖先面包屑热区，点击根面包屑可将选中切换到根节点。
-    let root_crumb = rt
-        .hit_regions()
-        .iter()
-        .find(|r| {
-            unbound_widgets::decode_devtools_key(r.node)
-                == Some(unbound_widgets::DevToolsHitTarget::BreadcrumbNode(0))
-        })
-        .expect("root BreadcrumbNode(0) hit must exist")
-        .bounds
-        .center();
+    let root_crumb = devtools_hit_center(&rt, unbound_widgets::devtools_breadcrumb_node_key(0));
     rt.pointer_down(root_crumb, PointerButton::Left);
     rt.pointer_up(root_crumb, PointerButton::Left);
     let _ = rt.frame(1.0 / 60.0);
@@ -783,7 +775,7 @@ fn devtools_fallback_projected_tree_populates_non_world_views() {
             collector.semantics.upsert(
                 1,
                 unbound_a11y::A11yNode::new(
-                    unbound_a11y::Role::Window,
+                    accesskit::Role::Window,
                     "RawWindow",
                     Rect::new(0.0, 0.0, 800.0, 600.0),
                 ),
@@ -791,7 +783,7 @@ fn devtools_fallback_projected_tree_populates_non_world_views() {
             collector.semantics.upsert(
                 0xABCD_0001,
                 unbound_a11y::A11yNode::new(
-                    unbound_a11y::Role::Button,
+                    accesskit::Role::Button,
                     "ProjectedButton",
                     Rect::new(40.0, 60.0, 120.0, 36.0),
                 ),

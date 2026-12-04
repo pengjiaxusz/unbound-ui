@@ -292,10 +292,6 @@ impl Application for GalleryApp {
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
         // 上报展厅自绘标题栏高度，确保右侧停靠的 UI DevTools 抽屉避让右上角窗口控制三键。
         view.set_devtools_top_inset(crate::layout_tree::TOP_BAR_HEIGHT);
-        if self.state.show_devtools != view.ctx.devtools_open {
-            self.state.show_devtools = view.ctx.devtools_open;
-            self.state.bump();
-        }
         let live_rescue = self.tray_rescue_atomic_count();
         if live_rescue != self.state.tray.rescue_trigger_count {
             self.state.tray.rescue_trigger_count = live_rescue;
