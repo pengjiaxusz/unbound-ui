@@ -9182,14 +9182,14 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.cursor = hit_devtools.map_or(CursorKind::Default, |(_, cursor)| cursor);
 
             let next_tree_hover = hit_devtools.and_then(|(key, _)| {
-                let unbound_widgets::DevToolsHitTarget::TreeRow(payload) =
+                let unbound_widgets::DevToolsHitTarget::TreeRow(node_idx) =
                     unbound_widgets::decode_devtools_key(key)?
                 else {
                     return None;
                 };
-                self.inspector.last_snapshot().and_then(|snap| {
-                    unbound_widgets::resolve_devtools_node_key(payload, &snap.nodes)
-                })
+                self.inspector
+                    .last_snapshot()
+                    .and_then(|snap| snap.nodes.get(node_idx).map(|n| n.key))
             });
             let hover_changed = self.inspector.devtools().hovered_tree_key != next_tree_hover;
             if hover_changed {
@@ -9249,7 +9249,7 @@ impl<A: Application> AppRuntime<A> {
 
         if in_panel {
             self.ctx.pointer = pos;
-            self.inspector.set_panel_swallow_next_up(true);
+            self.inspector.set_panel_swallow_next_up(Some(button));
             if button != PointerButton::Left {
                 return Some(DirtyFlags::NONE);
             }
@@ -9336,10 +9336,11 @@ impl<A: Application> AppRuntime<A> {
                         changed = true;
                     }
                 }
-                Some(unbound_widgets::DevToolsHitTarget::TreeToggle(payload)) => {
-                    let node_key = self.inspector.last_snapshot().and_then(|snap| {
-                        unbound_widgets::resolve_devtools_node_key(payload, &snap.nodes)
-                    });
+                Some(unbound_widgets::DevToolsHitTarget::TreeToggle(node_idx)) => {
+                    let node_key = self
+                        .inspector
+                        .last_snapshot()
+                        .and_then(|snap| snap.nodes.get(node_idx).map(|n| n.key));
                     if let Some(node_key) = node_key {
                         self.inspector.devtools_mut().apply_action(
                             unbound_widgets::DevToolsAction::ToggleExpand(node_key),
@@ -9348,10 +9349,11 @@ impl<A: Application> AppRuntime<A> {
                         changed = true;
                     }
                 }
-                Some(unbound_widgets::DevToolsHitTarget::TreeRow(payload)) => {
-                    let node_key = self.inspector.last_snapshot().and_then(|snap| {
-                        unbound_widgets::resolve_devtools_node_key(payload, &snap.nodes)
-                    });
+                Some(unbound_widgets::DevToolsHitTarget::TreeRow(node_idx)) => {
+                    let node_key = self
+                        .inspector
+                        .last_snapshot()
+                        .and_then(|snap| snap.nodes.get(node_idx).map(|n| n.key));
                     if let Some(node_key) = node_key {
                         self.inspector.devtools_mut().apply_action(
                             unbound_widgets::DevToolsAction::SelectNode(node_key),
@@ -9392,7 +9394,7 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 self.inspector.devtools_mut().pick_mode = false;
             }
-            self.inspector.set_pick_swallow_next_up(true);
+            self.inspector.set_pick_swallow_next_up(Some(button));
             return Some(self.mark_devtools_paint());
         }
 
@@ -9409,20 +9411,25 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 注意：先检查 `pick_swallow_next_up` 与 `panel_swallow_next_up`（不依赖 `enabled()`），
     /// 确保点击关闭按钮后松手也不会穿透触发下方应用按钮。
-    fn handle_devtools_pointer_up(&mut self, pos: Vec2) -> Option<DirtyFlags> {
-        if self.inspector.take_pick_swallow_next_up() {
+    fn handle_devtools_pointer_up(
+        &mut self,
+        pos: Vec2,
+        button: PointerButton,
+    ) -> Option<DirtyFlags> {
+        if self.inspector.take_pick_swallow_next_up(button) {
             self.ctx.pointer = pos;
             return Some(DirtyFlags::NONE);
         }
         if self.inspector.enabled()
+            && button == PointerButton::Left
             && (self.inspector.devtools().resizing || self.inspector.is_dragging_splitter())
         {
             self.ctx.pointer = pos;
             self.inspector.cancel_drags();
-            let _ = self.inspector.take_panel_swallow_next_up();
+            let _ = self.inspector.take_panel_swallow_next_up(button);
             return Some(self.mark_devtools_paint());
         }
-        if self.inspector.take_panel_swallow_next_up() {
+        if self.inspector.take_panel_swallow_next_up(button) {
             self.ctx.pointer = pos;
             return Some(DirtyFlags::NONE);
         }
@@ -9443,7 +9450,7 @@ impl<A: Application> AppRuntime<A> {
         if layout.tree_rect.contains_point(pos) {
             let content_height = self.inspector.last_tree_content_height();
             let area = self.inspector.devtools().tree_scrollable_area(
-                unbound_widgets::devtools_panel_key(),
+                unbound_widgets::devtools_tree_scroll_key(),
                 layout.tree_rect,
                 content_height,
             );
@@ -9454,7 +9461,7 @@ impl<A: Application> AppRuntime<A> {
         } else if layout.detail_rect.contains_point(pos) {
             let content_height = self.inspector.last_detail_content_height();
             let area = self.inspector.devtools().detail_scrollable_area(
-                unbound_widgets::devtools_panel_key(),
+                unbound_widgets::devtools_detail_scroll_key(),
                 layout.detail_rect,
                 content_height,
             );
@@ -10631,7 +10638,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 释放 `button`。
     pub fn pointer_up(&mut self, pos: Vec2, button: PointerButton) -> DirtyFlags {
-        if let Some(flags) = self.handle_devtools_pointer_up(pos) {
+        if let Some(flags) = self.handle_devtools_pointer_up(pos, button) {
             return flags;
         }
         if self.suppress_pointer_up_button == Some(button) {
@@ -10712,8 +10719,8 @@ impl<A: Application> AppRuntime<A> {
     pub fn cancel_pointer(&mut self) -> DirtyFlags {
         self.suppress_pointer_up_button = None;
         self.inspector.cancel_drags();
-        let _ = self.inspector.take_pick_swallow_next_up();
-        let _ = self.inspector.take_panel_swallow_next_up();
+        self.inspector.clear_pick_swallow_next_up();
+        self.inspector.clear_panel_swallow_next_up();
         self.exit_auto_scroll();
         self.clear_edge_autoscroll();
         let _ = self.cancel_marquee_select();
@@ -17410,7 +17417,10 @@ impl<A: Application> AppRuntime<A> {
                 auto_scroll_cursor::auto_scroll_cursor_kind(session.axes, session.direction);
             return;
         }
-        self.ctx.hovered = self.router.hover();
+        self.ctx.hovered = self
+            .router
+            .hover()
+            .filter(|&k| !unbound_widgets::is_devtools_key(k));
         self.ctx.pressed = self.router.pointer().pressed();
         self.ctx.cursor = self.router.cursor();
     }

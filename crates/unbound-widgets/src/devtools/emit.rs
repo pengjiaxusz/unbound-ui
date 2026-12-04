@@ -24,13 +24,14 @@ use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 use crate::WidgetOutput;
 
 use super::{
-    devtools_close_button_key, devtools_copy_source_key, devtools_dock_toggle_key,
-    devtools_panel_key, devtools_pick_button_key, devtools_resize_handle_key,
-    devtools_search_box_key, devtools_splitter_handle_key, devtools_tab_key,
-    devtools_toggle_box_model_key, devtools_toggle_violations_key, devtools_tree_row_key,
-    devtools_tree_toggle_key, devtools_violation_row_key, BoxModelMetrics, DevToolsDockSide,
-    DevToolsNodeItem, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsTab,
-    DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO,
+    devtools_close_button_key, devtools_copy_source_key, devtools_detail_scroll_key,
+    devtools_dock_toggle_key, devtools_panel_key, devtools_pick_button_key,
+    devtools_resize_handle_key, devtools_search_box_key, devtools_splitter_handle_key,
+    devtools_tab_key, devtools_toggle_box_model_key, devtools_toggle_violations_key,
+    devtools_tree_row_key, devtools_tree_scroll_key, devtools_tree_toggle_key,
+    devtools_violation_row_key, BoxModelMetrics, DevToolsDockSide, DevToolsNodeItem,
+    DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsTab, DEVTOOLS_MAX_SPLIT_RATIO,
+    DEVTOOLS_MIN_SPLIT_RATIO,
 };
 
 /// 画布高亮覆盖层基准深度（位于 `ZBand::TopMost` 最大值 `64_999` 之上，区间 `65_000..=65_199`）。
@@ -344,8 +345,8 @@ where
     F: FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
 {
     let layout = compute_panel_layout(state, snapshot.viewport);
-    let visible_rows = state.visible_tree_rows(&snapshot.nodes);
-    let tree_content_height = compute_tree_content_height(visible_rows.len());
+    let visible_indices = state.visible_tree_row_indices(&snapshot.nodes);
+    let tree_content_height = compute_tree_content_height(visible_indices.len());
     let detail_content_height = compute_detail_content_height(snapshot, state);
 
     let mut out = WidgetOutput::default();
@@ -386,14 +387,14 @@ where
         layout.panel_rect,
     ));
 
-    // 注册显式瞬态滚动容器元数据（ADR-0062）。
+    // 注册显式瞬态滚动容器元数据（ADR-0062），树区与详情区使用独立静态子键。
     out.scroll_areas.push(state.tree_scrollable_area(
-        devtools_panel_key(),
+        devtools_tree_scroll_key(),
         layout.tree_rect,
         tree_content_height,
     ));
     out.scroll_areas.push(state.detail_scrollable_area(
-        devtools_panel_key(),
+        devtools_detail_scroll_key(),
         layout.detail_rect,
         detail_content_height,
     ));
@@ -452,7 +453,7 @@ where
     let tree_start = out.primitives.len();
     emit_tree_pane(
         &layout.tree_rect,
-        &visible_rows,
+        &visible_indices,
         snapshot,
         state,
         tree_content_height,
@@ -1043,10 +1044,10 @@ fn emit_search_bar<T>(
 }
 
 /// 发射 Elements 节点树区的虚拟化可见切片（所有行热区与展开箭头热区均带 `tree_rect` 裁剪）。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn emit_tree_pane<T>(
     tree_rect: &Rect,
-    visible_rows: &[&DevToolsNodeItem],
+    visible_indices: &[usize],
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
     content_height: f32,
@@ -1061,7 +1062,7 @@ fn emit_tree_pane<T>(
         return;
     }
 
-    if visible_rows.is_empty() {
+    if visible_indices.is_empty() {
         let empty_msg = if state.search_query.trim().is_empty() {
             "No UI nodes"
         } else {
@@ -1092,12 +1093,13 @@ fn emit_tree_pane<T>(
     let first_idx = ((scroll_y - TREE_PADDING_Y).max(0.0) / TREE_ROW_HEIGHT).floor() as usize;
     let last_idx = (((scroll_y + tree_rect.size.y - TREE_PADDING_Y).max(0.0)) / TREE_ROW_HEIGHT)
         .ceil() as usize;
-    let start = first_idx.min(visible_rows.len());
-    let end = last_idx.min(visible_rows.len());
+    let start = first_idx.min(visible_indices.len());
+    let end = last_idx.min(visible_indices.len());
     let clip = ClipRect::new(*tree_rect);
     let search_active = !state.search_query.trim().is_empty();
 
-    for (offset, node) in visible_rows[start..end].iter().enumerate() {
+    for (offset, &node_idx) in visible_indices[start..end].iter().enumerate() {
+        let node = &snapshot.nodes[node_idx];
         let idx = start + offset;
         let row_y = tree_rect.origin.y + TREE_PADDING_Y + (idx as f32) * TREE_ROW_HEIGHT - scroll_y;
         if row_y + TREE_ROW_HEIGHT <= tree_rect.origin.y || row_y >= tree_rect.max().y {
@@ -1152,7 +1154,7 @@ fn emit_tree_pane<T>(
             );
             out.sub_hits.push(
                 HitRegion::new(
-                    devtools_tree_toggle_key(node.key),
+                    devtools_tree_toggle_key(node_idx),
                     DEBUG_LAYER,
                     u32::from(z_text + 2),
                     toggle_rect,
@@ -1242,7 +1244,7 @@ fn emit_tree_pane<T>(
         // 整行热区（附带 tree_rect 裁剪，防止滚动出界后穿透命中）。
         out.sub_hits.push(
             HitRegion::new(
-                devtools_tree_row_key(node.key),
+                devtools_tree_row_key(node_idx),
                 DEBUG_LAYER,
                 u32::from(z_row + 1),
                 row_rect,
@@ -1393,7 +1395,7 @@ fn emit_tab_bar<T>(
 }
 
 /// 发射当前激活详情标签页的可滚动内容区。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn emit_detail_pane<T>(
     detail_rect: &Rect,
     snapshot: &DevToolsSnapshot,
@@ -1474,7 +1476,7 @@ fn emit_detail_pane<T>(
 }
 
 /// 发射 `Styles & Layout` 标签页：四层盒模型示意图、源码位置 + Copy 按钮、样式属性分组与色块。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn emit_styles_tab<T>(
     detail_rect: &Rect,
     x: f32,
@@ -1915,7 +1917,7 @@ fn emit_box_side_values<T>(
 }
 
 /// 发射 `A11y` 标签页：直接展示 `A11yNodeInfo` 各字段（无数据时显示 `"No accessibility node"`）。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn emit_a11y_tab<T>(
     detail_rect: &Rect,
     x: f32,
@@ -2009,7 +2011,7 @@ fn emit_a11y_tab<T>(
 }
 
 /// 发射 `Events & Health` 标签页：事件冒泡轨迹（高亮 `stopped_at`）与可点击跳转的违规列表。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn emit_events_and_health_tab<T>(
     detail_rect: &Rect,
     x: f32,
@@ -2217,7 +2219,7 @@ fn emit_events_and_health_tab<T>(
 }
 
 /// 发射 `Perf` 标签页：展示 FPS、Frame ms、Layout us、Nodes、Primitives 摘要。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn emit_perf_tab<T>(
     detail_rect: &Rect,
     x: f32,
@@ -2518,7 +2520,7 @@ fn truncate_ascii_or_chars(text: &str, max_chars: usize) -> String {
 
 /// 压缩源码路径，仅保留末级文件名与行列号，避免浮动标牌过宽。
 fn shorten_source_loc(loc: &str) -> &str {
-    loc.rsplit('/').next().unwrap_or(loc)
+    loc.rsplit(['/', '\\']).next().unwrap_or(loc)
 }
 
 #[cfg(test)]

@@ -32,7 +32,7 @@ pub const DEVTOOLS_KEY_BASE: u64 = 0xDEAD_7001_0000_0000;
 pub const DEVTOOLS_KEY_MASK: u64 = 0xFFFF_FFFF_0000_0000;
 /// DevTools 键低 32 位中的类型标签掩码（bit 28..32）。
 pub const DEVTOOLS_KEY_KIND_MASK: u64 = 0x0000_0000_F000_0000;
-/// DevTools 键低 28 位载荷掩码（用于携带节点键低位或违规行索引）。
+/// DevTools 键低 28 位载荷掩码（用于携带节点快照下标或违规行索引）。
 pub const DEVTOOLS_KEY_PAYLOAD_MASK: u64 = 0x0000_0000_0FFF_FFFF;
 
 const KIND_STATIC: u64 = 0x0000_0000_0000_0000;
@@ -54,6 +54,8 @@ const STATIC_TAB_A11Y: u64 = 0x000B;
 const STATIC_TAB_EVENTS_AND_HEALTH: u64 = 0x000C;
 const STATIC_TAB_PERF: u64 = 0x000D;
 const STATIC_COPY_SOURCE: u64 = 0x000E;
+const STATIC_TREE_SCROLL: u64 = 0x000F;
+const STATIC_DETAIL_SCROLL: u64 = 0x0010;
 
 /// 右侧停靠默认抽屉宽度（逻辑像素）。
 pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
@@ -171,10 +173,10 @@ pub enum DevToolsHitTarget {
     Tab(DevToolsTab),
     /// 源码位置一键复制按钮。
     CopySourceButton,
-    /// Elements 树单行（携带节点键低 28 位载荷）。
-    TreeRow(u64),
-    /// Elements 树行展开/折叠箭头（携带节点键低 28 位载荷）。
-    TreeToggle(u64),
+    /// Elements 树单行（携带 `snapshot.nodes` 下标索引）。
+    TreeRow(usize),
+    /// Elements 树行展开/折叠箭头（携带 `snapshot.nodes` 下标索引）。
+    TreeToggle(usize),
     /// 违规列表单行（携带违规列表索引）。
     ViolationRow(usize),
 }
@@ -257,16 +259,28 @@ pub const fn devtools_copy_source_key() -> u64 {
     DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_COPY_SOURCE
 }
 
-/// 构造 Elements 树行热区键（嵌入 `node_key` 的低 28 位载荷）。
+/// 构造 Elements 树区滚动容器静态子键。
 #[must_use]
-pub const fn devtools_tree_row_key(node_key: u64) -> u64 {
-    DEVTOOLS_KEY_BASE | KIND_TREE_ROW | (node_key & DEVTOOLS_KEY_PAYLOAD_MASK)
+pub const fn devtools_tree_scroll_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_TREE_SCROLL
 }
 
-/// 构造 Elements 树行展开/折叠箭头热区键（嵌入 `node_key` 的低 28 位载荷）。
+/// 构造详情区滚动容器静态子键。
 #[must_use]
-pub const fn devtools_tree_toggle_key(node_key: u64) -> u64 {
-    DEVTOOLS_KEY_BASE | KIND_TREE_TOGGLE | (node_key & DEVTOOLS_KEY_PAYLOAD_MASK)
+pub const fn devtools_detail_scroll_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_DETAIL_SCROLL
+}
+
+/// 构造 Elements 树行热区键（嵌入 `snapshot.nodes` 下标索引的低 28 位载荷）。
+#[must_use]
+pub const fn devtools_tree_row_key(node_index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_TREE_ROW | ((node_index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造 Elements 树行展开/折叠箭头热区键（嵌入 `snapshot.nodes` 下标索引的低 28 位载荷）。
+#[must_use]
+pub const fn devtools_tree_toggle_key(node_index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_TREE_TOGGLE | ((node_index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
 }
 
 /// 构造违规列表行热区键（嵌入列表下标低 28 位）。
@@ -290,8 +304,8 @@ pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
         DevToolsHitTarget::SplitterHandle => devtools_splitter_handle_key(),
         DevToolsHitTarget::Tab(tab) => devtools_tab_key(tab),
         DevToolsHitTarget::CopySourceButton => devtools_copy_source_key(),
-        DevToolsHitTarget::TreeRow(node_key) => devtools_tree_row_key(node_key),
-        DevToolsHitTarget::TreeToggle(node_key) => devtools_tree_toggle_key(node_key),
+        DevToolsHitTarget::TreeRow(node_index) => devtools_tree_row_key(node_index),
+        DevToolsHitTarget::TreeToggle(node_index) => devtools_tree_toggle_key(node_index),
         DevToolsHitTarget::ViolationRow(index) => devtools_violation_row_key(index),
     }
 }
@@ -326,26 +340,11 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             STATIC_COPY_SOURCE => Some(DevToolsHitTarget::CopySourceButton),
             _ => None,
         },
-        KIND_TREE_ROW => Some(DevToolsHitTarget::TreeRow(payload)),
-        KIND_TREE_TOGGLE => Some(DevToolsHitTarget::TreeToggle(payload)),
+        KIND_TREE_ROW => Some(DevToolsHitTarget::TreeRow(payload as usize)),
+        KIND_TREE_TOGGLE => Some(DevToolsHitTarget::TreeToggle(payload as usize)),
         KIND_VIOLATION_ROW => Some(DevToolsHitTarget::ViolationRow(payload as usize)),
         _ => None,
     }
-}
-
-/// 判断解码出的 28 位节点载荷是否与完整的 64 位节点键匹配。
-#[must_use]
-pub const fn devtools_node_key_matches(encoded_payload: u64, full_node_key: u64) -> bool {
-    (full_node_key & DEVTOOLS_KEY_PAYLOAD_MASK) == (encoded_payload & DEVTOOLS_KEY_PAYLOAD_MASK)
-}
-
-/// 根据解码出的 28 位节点载荷，在当前节点快照中还原完整的 64 位节点键。
-#[must_use]
-pub fn resolve_devtools_node_key(encoded_payload: u64, nodes: &[DevToolsNodeItem]) -> Option<u64> {
-    nodes
-        .iter()
-        .find(|item| devtools_node_key_matches(encoded_payload, item.key))
-        .map(|item| item.key)
 }
 
 /// Elements 树中的单个节点只读摘要项（扁平先序排列）。
@@ -811,21 +810,30 @@ impl DevToolsState {
             && self.expanded_keys.is_empty()
     }
 
-    /// 计算当前应在 Elements 树区渲染的可见节点行列表。
+    /// 计算当前应在 Elements 树区渲染的可见节点在 `nodes` 中的下标列表。
     ///
     /// * **无搜索词**：按 `expanded_keys` 决定子树展开/折叠（首次未初始化的根节点默认展开）；
     /// * **有搜索词**：按 `tag` / `label` / `#key` 执行忽略大小写子串匹配，自动保留全部
     ///   匹配节点及其祖先路径，且绝不修改 `expanded_keys`，清空搜索词后无损恢复原展开状态。
     #[must_use]
+    pub fn visible_tree_row_indices(&self, nodes: &[DevToolsNodeItem]) -> Vec<usize> {
+        let trimmed = self.search_query.trim();
+        if trimmed.is_empty() {
+            return self.visible_indices_unfiltered(nodes);
+        }
+        visible_indices_filtered(nodes, trimmed)
+    }
+
+    /// 计算当前应在 Elements 树区渲染的可见节点行列表。
+    #[must_use]
     pub fn visible_tree_rows<'a>(
         &self,
         nodes: &'a [DevToolsNodeItem],
     ) -> Vec<&'a DevToolsNodeItem> {
-        let trimmed = self.search_query.trim();
-        if trimmed.is_empty() {
-            return self.visible_rows_unfiltered(nodes);
-        }
-        visible_rows_filtered(nodes, trimmed)
+        self.visible_tree_row_indices(nodes)
+            .into_iter()
+            .map(|idx| &nodes[idx])
+            .collect()
     }
 
     /// 执行一条 [`DevToolsAction`] 状态跃迁。
@@ -850,6 +858,7 @@ impl DevToolsState {
                 self.pick_mode = false;
                 self.search_focused = false;
                 self.resizing = false;
+                self.hovered_tree_key = None;
             }
             DevToolsAction::SelectNode(key) => {
                 self.selected_key = Some(key);
@@ -897,22 +906,19 @@ impl DevToolsState {
         }
     }
 
-    /// 无搜索词时基于祖先展开状态裁剪扁平先序树。
-    fn visible_rows_unfiltered<'a>(
-        &self,
-        nodes: &'a [DevToolsNodeItem],
-    ) -> Vec<&'a DevToolsNodeItem> {
+    /// 无搜索词时基于祖先展开状态裁剪扁平先序树，返回可见节点的原始下标。
+    fn visible_indices_unfiltered(&self, nodes: &[DevToolsNodeItem]) -> Vec<usize> {
         let mut visible = Vec::with_capacity(nodes.len());
         let mut collapsed_at_depth: Option<u16> = None;
 
-        for node in nodes {
+        for (idx, node) in nodes.iter().enumerate() {
             if let Some(limit_depth) = collapsed_at_depth {
                 if node.depth > limit_depth {
                     continue;
                 }
                 collapsed_at_depth = None;
             }
-            visible.push(node);
+            visible.push(idx);
             if node.has_children && !self.is_node_expanded(node) {
                 collapsed_at_depth = Some(node.depth);
             }
@@ -921,11 +927,8 @@ impl DevToolsState {
     }
 }
 
-/// 有搜索词时忽略大小写匹配 `tag` / `label` / `#key`，并保留全部祖先路径。
-fn visible_rows_filtered<'a>(
-    nodes: &'a [DevToolsNodeItem],
-    trimmed_query: &str,
-) -> Vec<&'a DevToolsNodeItem> {
+/// 有搜索词时忽略大小写匹配 `tag` / `label` / `#key`，并保留全部祖先路径，返回原始下标。
+fn visible_indices_filtered(nodes: &[DevToolsNodeItem], trimmed_query: &str) -> Vec<usize> {
     let needle = trimmed_query.to_ascii_lowercase();
     let mut parent_map: FxHashMap<u64, Option<u64>> = FxHashMap::default();
     for node in nodes {
@@ -950,7 +953,8 @@ fn visible_rows_filtered<'a>(
 
     nodes
         .iter()
-        .filter(|node| visible_keys.contains(&node.key))
+        .enumerate()
+        .filter_map(|(idx, node)| visible_keys.contains(&node.key).then_some(idx))
         .collect()
 }
 
@@ -970,15 +974,14 @@ fn node_matches_query(node: &DevToolsNodeItem, needle_lower: &str) -> bool {
 mod tests {
     use super::{
         decode_devtools_key, devtools_close_button_key, devtools_copy_source_key,
-        devtools_dock_toggle_key, devtools_node_key_matches, devtools_panel_key,
+        devtools_detail_scroll_key, devtools_dock_toggle_key, devtools_panel_key,
         devtools_pick_button_key, devtools_resize_handle_key, devtools_search_box_key,
         devtools_splitter_handle_key, devtools_tab_key, devtools_toggle_box_model_key,
-        devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_toggle_key,
-        devtools_violation_row_key, encode_devtools_key, is_devtools_key,
-        resolve_devtools_node_key, BoxModelMetrics, DevToolsAction, DevToolsDockSide,
-        DevToolsHitTarget, DevToolsNodeItem, DevToolsState, DevToolsTab,
-        DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH, DEVTOOLS_KEY_BASE,
-        DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_RIGHT_WIDTH,
+        devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_scroll_key,
+        devtools_tree_toggle_key, devtools_violation_row_key, encode_devtools_key, is_devtools_key,
+        BoxModelMetrics, DevToolsAction, DevToolsDockSide, DevToolsHitTarget, DevToolsNodeItem,
+        DevToolsState, DevToolsTab, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH,
+        DEVTOOLS_KEY_BASE, DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_RIGHT_WIDTH,
     };
     use crate::scroll::ScrollPersistence;
     use rustc_hash::FxHashSet;
@@ -1095,16 +1098,27 @@ mod tests {
             Some(DevToolsHitTarget::ViolationRow(7))
         );
 
-        // 校验高 64 位哈希节点键仍能保留在命名空间内并可通过快照还原完整键。
-        let big_key = 0x1234_5678_9ABC_DEF0_u64;
-        let encoded_big = devtools_tree_row_key(big_key);
-        assert!(is_devtools_key(encoded_big));
-        let Some(DevToolsHitTarget::TreeRow(payload)) = decode_devtools_key(encoded_big) else {
-            panic!("expected TreeRow");
+        // 校验低 28 位完全相同的两个 64 位哈希节点键通过快照下标索引可零碰撞还原完整键。
+        let key_a = 0x1000_0000_0ABC_DEF0_u64;
+        let key_b = 0x2000_0000_0ABC_DEF0_u64;
+        let nodes = [
+            sample_node(key_a, None, 0, false, "Box", "HashedA"),
+            sample_node(key_b, None, 0, false, "Box", "HashedB"),
+        ];
+        let encoded_a = devtools_tree_row_key(0);
+        let encoded_b = devtools_tree_row_key(1);
+        assert_ne!(encoded_a, encoded_b);
+        assert!(is_devtools_key(encoded_a) && is_devtools_key(encoded_b));
+        let Some(DevToolsHitTarget::TreeRow(idx_a)) = decode_devtools_key(encoded_a) else {
+            panic!("expected TreeRow for node 0");
         };
-        assert!(devtools_node_key_matches(payload, big_key));
-        let nodes = vec![sample_node(big_key, None, 0, false, "Box", "Hashed")];
-        assert_eq!(resolve_devtools_node_key(payload, &nodes), Some(big_key));
+        let Some(DevToolsHitTarget::TreeRow(idx_b)) = decode_devtools_key(encoded_b) else {
+            panic!("expected TreeRow for node 1");
+        };
+        assert_eq!(idx_a, 0);
+        assert_eq!(idx_b, 1);
+        assert_eq!(nodes.get(idx_a).map(|n| n.key), Some(key_a));
+        assert_eq!(nodes.get(idx_b).map(|n| n.key), Some(key_b));
 
         // 非 DevTools 命名空间键与未知静态编码必须返回 None。
         assert!(!is_devtools_key(0));
@@ -1274,15 +1288,20 @@ mod tests {
             ScrollPersistence::Ephemeral
         );
         let tree_area = state.tree_scrollable_area(
-            devtools_panel_key(),
+            devtools_tree_scroll_key(),
             Rect::new(0.0, 0.0, 300.0, 200.0),
             900.0,
         );
         let detail_area = state.detail_scrollable_area(
-            devtools_panel_key(),
+            devtools_detail_scroll_key(),
             Rect::new(0.0, 200.0, 300.0, 200.0),
             500.0,
         );
+        assert_ne!(tree_area.id, detail_area.id);
+        assert_ne!(tree_area.id, devtools_panel_key());
+        assert_ne!(detail_area.id, devtools_panel_key());
+        assert!(is_devtools_key(tree_area.id));
+        assert!(is_devtools_key(detail_area.id));
         assert_eq!(tree_area.persistence, ScrollPersistence::Ephemeral);
         assert_eq!(detail_area.persistence, ScrollPersistence::Ephemeral);
 
@@ -1343,5 +1362,6 @@ mod tests {
         assert!(!state.pick_mode);
         assert!(!state.search_focused);
         assert!(!state.resizing);
+        assert_eq!(state.hovered_tree_key, None);
     }
 }

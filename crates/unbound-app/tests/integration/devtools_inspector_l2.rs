@@ -167,6 +167,17 @@ const fn ctrl_shift() -> Modifiers {
     }
 }
 
+/// 在最近一帧 DevTools 快照中查找指定节点键对应的 `snapshot.nodes` 下标。
+fn devtools_node_index<A: Application>(rt: &AppRuntime<A>, node_key: u64) -> usize {
+    rt.inspector()
+        .last_snapshot()
+        .expect("DevTools snapshot must exist")
+        .nodes
+        .iter()
+        .position(|n| n.key == node_key)
+        .unwrap_or_else(|| panic!("expected node key {node_key} in DevTools snapshot"))
+}
+
 /// 在当前帧的命中区域表中查找指定 DevTools 热区键的可点击中心点（自动避开裁剪区外侧）。
 fn devtools_hit_center<A: Application>(rt: &AppRuntime<A>, key: u64) -> Vec2 {
     let region = rt
@@ -366,17 +377,29 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
     );
     let expected_violation_node = harness.runtime().inspector().violations()[0].node;
 
-    // 预先展开 LEFT_SECTION_KEY，便于验证搜索过滤与清空搜索词后无损恢复展开态。
+    // 预先展开应用根节点 ROOT_KEY（其位于世界隐式根节点下方），再展开 LEFT_SECTION_KEY，
+    // 便于验证搜索过滤与清空搜索词后无损恢复展开态。
+    if !harness
+        .runtime()
+        .devtools_state()
+        .expanded_keys
+        .contains(&ROOT_KEY)
+    {
+        let root_idx = devtools_node_index(harness.runtime(), ROOT_KEY);
+        let root_toggle =
+            devtools_hit_center(harness.runtime(), devtools_tree_toggle_key(root_idx));
+        harness.click(root_toggle);
+        harness.step_frames(1, 1.0 / 60.0);
+    }
     if !harness
         .runtime()
         .devtools_state()
         .expanded_keys
         .contains(&LEFT_SECTION_KEY)
     {
-        let section_toggle = devtools_hit_center(
-            harness.runtime(),
-            devtools_tree_toggle_key(LEFT_SECTION_KEY),
-        );
+        let section_idx = devtools_node_index(harness.runtime(), LEFT_SECTION_KEY);
+        let section_toggle =
+            devtools_hit_center(harness.runtime(), devtools_tree_toggle_key(section_idx));
         harness.click(section_toggle);
         harness.step_frames(1, 1.0 / 60.0);
     }
@@ -456,10 +479,9 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
     assert_eq!(harness.runtime().state().received_texts.len(), texts_before);
 
     // 确认清空搜索词后，先展开 LEFT_SECTION_KEY（若默认仅展开根节点），再测试折叠/展开/悬停/选中。
-    let section_toggle = devtools_hit_center(
-        harness.runtime(),
-        devtools_tree_toggle_key(LEFT_SECTION_KEY),
-    );
+    let section_idx = devtools_node_index(harness.runtime(), LEFT_SECTION_KEY);
+    let section_toggle =
+        devtools_hit_center(harness.runtime(), devtools_tree_toggle_key(section_idx));
     let initially_expanded = harness
         .runtime()
         .devtools_state()
@@ -479,10 +501,8 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
     );
 
     // 2. 点击树节点折叠/展开按钮，验证子行隐藏与恢复。
-    let toggle_pos = devtools_hit_center(
-        harness.runtime(),
-        devtools_tree_toggle_key(LEFT_SECTION_KEY),
-    );
+    let section_idx = devtools_node_index(harness.runtime(), LEFT_SECTION_KEY);
+    let toggle_pos = devtools_hit_center(harness.runtime(), devtools_tree_toggle_key(section_idx));
     harness.click(toggle_pos);
     harness.step_frames(1, 1.0 / 60.0);
     assert!(!harness
@@ -503,10 +523,8 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
     }
 
     // 再次点击展开按钮恢复子节点可见。
-    let toggle_pos = devtools_hit_center(
-        harness.runtime(),
-        devtools_tree_toggle_key(LEFT_SECTION_KEY),
-    );
+    let section_idx = devtools_node_index(harness.runtime(), LEFT_SECTION_KEY);
+    let toggle_pos = devtools_hit_center(harness.runtime(), devtools_tree_toggle_key(section_idx));
     harness.click(toggle_pos);
     harness.step_frames(1, 1.0 / 60.0);
     assert!(harness
@@ -516,7 +534,8 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         .contains(&LEFT_SECTION_KEY));
 
     // 悬停树行更新 hovered_tree_key，点击树行切换 selected_key。
-    let row_pos = devtools_hit_center(harness.runtime(), devtools_tree_row_key(TARGET_BTN_KEY));
+    let target_idx = devtools_node_index(harness.runtime(), TARGET_BTN_KEY);
+    let row_pos = devtools_hit_center(harness.runtime(), devtools_tree_row_key(target_idx));
     let _ = harness.runtime_mut().pointer_move(row_pos);
     harness.step_frames(1, 1.0 / 60.0);
     assert_eq!(

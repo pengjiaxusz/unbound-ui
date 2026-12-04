@@ -20,7 +20,7 @@ use unbound_gpu::data::{
     GpuPayload, GpuPrimitiveInstance, PassLayer, PrimType, SubElement, CLIP_NONE,
 };
 use unbound_headless::{Diagnostic, Frame, NodeKind, NodeSnapshot, SourceLoc};
-use unbound_input::{pick_stack, HitRegion, DEBUG_LAYER};
+use unbound_input::{pick_stack, HitRegion, PointerButton, DEBUG_LAYER};
 use unbound_layout::LayoutStats;
 use unbound_math::color::{linear_to_srgb, Color};
 use unbound_math::{f16, Rect, Vec2};
@@ -118,10 +118,10 @@ pub struct Inspector {
     last_panel_layout: Option<DevToolsPanelLayout>,
     last_tree_content_height: f32,
     last_detail_content_height: f32,
-    /// Pick 模式在页面区域按下锁定节点后，吞噬配对的 `pointer_up`，防止底层按钮误触发。
-    pick_swallow_next_up: bool,
-    /// 面板热区消费 `pointer_down` 后，吞噬配对的 `pointer_up`，防止穿透到底层应用。
-    panel_swallow_next_up: bool,
+    /// Pick 模式在页面区域按下锁定节点后，吞噬配对按键的 `pointer_up`，防止底层按钮误触发。
+    pick_swallow_next_up: Option<PointerButton>,
+    /// 面板热区消费 `pointer_down` 后，吞噬配对按键的 `pointer_up`，防止穿透到底层应用。
+    panel_swallow_next_up: Option<PointerButton>,
     /// 抽屉边缘拖拽缩放的起始指针位置与初始面板尺寸。
     resize_drag_origin: Option<(Vec2, f32)>,
     /// Elements 树区与详情区分隔条拖拽的起始指针位置与初始分割比例。
@@ -228,36 +228,56 @@ impl Inspector {
         1.0
     }
 
-    /// 读取是否需要吞噬下一次 Pick 配对 `pointer_up`。
+    /// 读取需要吞噬下一次 Pick 配对 `pointer_up` 的按键。
     #[must_use]
-    pub const fn pick_swallow_next_up(&self) -> bool {
+    pub const fn pick_swallow_next_up(&self) -> Option<PointerButton> {
         self.pick_swallow_next_up
     }
 
-    /// 设置是否吞噬下一次 Pick 配对 `pointer_up`。
-    pub fn set_pick_swallow_next_up(&mut self, swallow: bool) {
-        self.pick_swallow_next_up = swallow;
+    /// 设置需要吞噬下一次 Pick 配对 `pointer_up` 的按键。
+    pub fn set_pick_swallow_next_up(&mut self, button: Option<PointerButton>) {
+        self.pick_swallow_next_up = button;
     }
 
-    /// 消费并重置 Pick 配对 `pointer_up` 吞噬标志。
-    pub fn take_pick_swallow_next_up(&mut self) -> bool {
-        core::mem::replace(&mut self.pick_swallow_next_up, false)
+    /// 若 `button` 与已记录的 Pick 吞噬按键配对，则消费并返回 `true`。
+    pub fn take_pick_swallow_next_up(&mut self, button: PointerButton) -> bool {
+        if self.pick_swallow_next_up == Some(button) {
+            self.pick_swallow_next_up = None;
+            true
+        } else {
+            false
+        }
     }
 
-    /// 读取是否需要吞噬下一次面板点击配对 `pointer_up`。
+    /// 清空 Pick 配对 `pointer_up` 吞噬记录（用于指针取消）。
+    pub fn clear_pick_swallow_next_up(&mut self) {
+        self.pick_swallow_next_up = None;
+    }
+
+    /// 读取需要吞噬下一次面板点击配对 `pointer_up` 的按键。
     #[must_use]
-    pub const fn panel_swallow_next_up(&self) -> bool {
+    pub const fn panel_swallow_next_up(&self) -> Option<PointerButton> {
         self.panel_swallow_next_up
     }
 
-    /// 设置是否吞噬下一次面板点击配对 `pointer_up`。
-    pub fn set_panel_swallow_next_up(&mut self, swallow: bool) {
-        self.panel_swallow_next_up = swallow;
+    /// 设置需要吞噬下一次面板点击配对 `pointer_up` 的按键。
+    pub fn set_panel_swallow_next_up(&mut self, button: Option<PointerButton>) {
+        self.panel_swallow_next_up = button;
     }
 
-    /// 消费并重置面板点击配对 `pointer_up` 吞噬标志。
-    pub fn take_panel_swallow_next_up(&mut self) -> bool {
-        core::mem::replace(&mut self.panel_swallow_next_up, false)
+    /// 若 `button` 与已记录的面板吞噬按键配对，则消费并返回 `true`。
+    pub fn take_panel_swallow_next_up(&mut self, button: PointerButton) -> bool {
+        if self.panel_swallow_next_up == Some(button) {
+            self.panel_swallow_next_up = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 清空面板点击配对 `pointer_up` 吞噬记录（用于指针取消）。
+    pub fn clear_panel_swallow_next_up(&mut self) {
+        self.panel_swallow_next_up = None;
     }
 
     /// 返回当前抽屉边缘缩放拖拽的起点与初始面板尺寸。
@@ -422,7 +442,7 @@ impl Inspector {
     /// 必须在应用 `view()` 完成且 `collector` 已收集应用图元与语义树之后、
     /// 注入 DevTools 自身图元之前调用，以确保 DevTools 面板自身绝不出现在节点树与图元统计中。
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn build_snapshot(
         &self,
         world: &UiWorld,
@@ -523,10 +543,12 @@ impl Inspector {
             ))
         });
 
-        let hovered_node_key = self
-            .devtools
-            .hovered_tree_key
-            .or_else(|| self.pick.as_ref().map(|p| p.key));
+        let hovered_node_key = self.devtools.hovered_tree_key.or_else(|| {
+            self.devtools
+                .pick_mode
+                .then(|| self.pick.as_ref().map(|p| p.key))
+                .flatten()
+        });
 
         let violations: Vec<ViolationEntry> = self
             .violations
@@ -1026,9 +1048,10 @@ pub fn describe(world: &UiWorld, id: NodeId) -> InspectorNode {
         data.desc.margin.right,
         data.desc.margin.bottom,
     );
+    let key = resolve_snapshot_key_for_id(world, id).unwrap_or(data.desc.key);
     InspectorNode {
         id,
-        key: data.desc.key,
+        key,
         source: SourceLoc::from_location(data.source),
         margin,
         border,
@@ -1595,12 +1618,14 @@ mod tests {
     fn swallow_flags_and_jump_to_violation_expand_ancestors() {
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
-        inspector.set_pick_swallow_next_up(true);
-        inspector.set_panel_swallow_next_up(true);
-        assert!(inspector.take_pick_swallow_next_up());
-        assert!(!inspector.take_pick_swallow_next_up());
-        assert!(inspector.take_panel_swallow_next_up());
-        assert!(!inspector.take_panel_swallow_next_up());
+        inspector.set_pick_swallow_next_up(Some(PointerButton::Left));
+        inspector.set_panel_swallow_next_up(Some(PointerButton::Left));
+        assert!(!inspector.take_pick_swallow_next_up(PointerButton::Right));
+        assert!(inspector.take_pick_swallow_next_up(PointerButton::Left));
+        assert!(!inspector.take_pick_swallow_next_up(PointerButton::Left));
+        assert!(!inspector.take_panel_swallow_next_up(PointerButton::Right));
+        assert!(inspector.take_panel_swallow_next_up(PointerButton::Left));
+        assert!(!inspector.take_panel_swallow_next_up(PointerButton::Left));
 
         let snapshot = DevToolsSnapshot {
             viewport: Vec2::new(800.0, 600.0),
@@ -1660,5 +1685,64 @@ mod tests {
         assert!(inspector.devtools().expanded_keys.contains(&1));
         assert!(inspector.devtools().expanded_keys.contains(&2));
         assert!(!inspector.jump_to_violation_and_expand(5, Vec2::new(800.0, 600.0)));
+    }
+
+    #[test]
+    fn non_pick_hover_does_not_hijack_highlight_and_unkeyed_describe_matches_snapshot() {
+        let mut world = UiWorld::new();
+        let root = world.root();
+        if let Some(data) = world.get_mut(root) {
+            data.desc = RawNodeDesc::container().size(800.0, 600.0).key(1);
+        }
+        // 插入无显式键（raw_key == 0）的普通容器节点。
+        let unkeyed = world.insert(root, RawNodeDesc::container().size(200.0, 100.0), loc());
+        let mut rects = FxHashMap::default();
+        rects.insert(root, Rect::new(0.0, 0.0, 800.0, 600.0));
+        rects.insert(unkeyed, Rect::new(50.0, 50.0, 200.0, 100.0));
+        world.apply_rects(&rects);
+
+        let mut collector = SceneCollector::new(1);
+        collector.reset(1);
+        let theme_set = ThemeSet::default_set();
+        let theme_lut = ThemeLut::from_palette(theme_set.palette(ThemeKind::Dark));
+        let perf = PerformanceSnapshot::default();
+        let layout_stats = LayoutStats::default();
+
+        let mut inspector = Inspector::new();
+        inspector.set_enabled(true);
+        inspector.devtools_mut().selected_key = Some(1);
+        inspector.update(&world, &[], Vec2::new(100.0, 80.0));
+        let (picked_id, picked_key) = {
+            let picked = inspector.picked().expect("unkeyed container picked");
+            (picked.id, picked.key)
+        };
+        assert_eq!(picked_id, unkeyed);
+        assert_ne!(picked_key, 0, "unkeyed node must receive synthetic key");
+
+        // 非 Pick 模式下，页面悬停不得劫持 snapshot.hovered_node_key。
+        let snap_locked = inspector.build_snapshot(
+            &world,
+            &collector.semantics,
+            &collector,
+            &theme_lut,
+            &perf,
+            &layout_stats,
+            Vec2::new(800.0, 600.0),
+        );
+        assert_eq!(snap_locked.hovered_node_key, None);
+        assert!(snap_locked.nodes.iter().any(|n| n.key == picked_key));
+
+        // 开启 Pick 模式后，hovered_node_key 必须精确匹配快照中该无键节点的合成键。
+        inspector.devtools_mut().pick_mode = true;
+        let snap_pick = inspector.build_snapshot(
+            &world,
+            &collector.semantics,
+            &collector,
+            &theme_lut,
+            &perf,
+            &layout_stats,
+            Vec2::new(800.0, 600.0),
+        );
+        assert_eq!(snap_pick.hovered_node_key, Some(picked_key));
     }
 }
