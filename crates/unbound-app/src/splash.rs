@@ -394,10 +394,63 @@ pub fn compose_splash_overlay(
     Vec<GpuClipNode>,
     Vec<GpuPayload>,
 ) {
-    let mut primitives = base_primitives.to_vec();
-    let mut transforms = base_transforms.to_vec();
-    let clips = base_clips.to_vec();
-    let mut payloads = base_payloads.to_vec();
+    compose_splash_phase_overlay(
+        base_primitives,
+        base_transforms,
+        base_clips,
+        base_payloads,
+        viewport_logical,
+        backdrop_active,
+        config,
+        SplashPhase::FadingOut,
+        opacity,
+        icon_slot,
+    )
+}
+
+/// 按当前启动画面阶段合成场景图元：
+/// - `SplashPhase::Showing`：完全隔离底层主界面图元，仅绘制纯净启动背景与居中应用图标，避免主界面提前透出；
+/// - `SplashPhase::FadingOut`：保留底层已就绪主界面，在上层将启动遮罩与居中图标按 `opacity`（`1.0 -> 0.0`）平滑淡出显露主界面。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn compose_splash_phase_overlay(
+    base_primitives: &[GpuPrimitiveInstance],
+    base_transforms: &[GpuTransform],
+    base_clips: &[GpuClipNode],
+    base_payloads: &[GpuPayload],
+    viewport_logical: Vec2,
+    backdrop_active: bool,
+    config: &SplashConfig,
+    phase: SplashPhase,
+    opacity: f32,
+    icon_slot: Option<u32>,
+) -> (
+    Vec<GpuPrimitiveInstance>,
+    Vec<GpuTransform>,
+    Vec<GpuClipNode>,
+    Vec<GpuPayload>,
+) {
+    let showing_only = matches!(phase, SplashPhase::Showing);
+    let mut primitives = if showing_only {
+        Vec::with_capacity(2)
+    } else {
+        base_primitives.to_vec()
+    };
+    let mut transforms = if showing_only {
+        Vec::with_capacity(1)
+    } else {
+        base_transforms.to_vec()
+    };
+    let clips = if showing_only {
+        Vec::new()
+    } else {
+        base_clips.to_vec()
+    };
+    let mut payloads = if showing_only {
+        Vec::with_capacity(1)
+    } else {
+        base_payloads.to_vec()
+    };
 
     let alpha = opacity.clamp(0.0, 1.0);
     if alpha <= 0.001 || viewport_logical.x <= 1.0 || viewport_logical.y <= 1.0 {
@@ -409,35 +462,49 @@ pub fn compose_splash_overlay(
     }
 
     let z_base: u16 = 60_000;
-    let bg_alpha = match config.background {
-        SplashBackground::InheritBackdrop if backdrop_active => (alpha * 0.72).clamp(0.0, 1.0),
-        SplashBackground::InheritBackdrop | SplashBackground::OpaqueSurface => alpha,
+    // 在 Showing 阶段：OpaqueSurface 绘制 100% 不透明主题底色；InheritBackdrop 且后景激活时透出干净云母材质。
+    // 在 FadingOut 阶段：从 1.0 平滑淡出至 0.0，确保底层主界面由隐渐显、无突兀叠加感。
+    let draw_bg = match config.background {
+        SplashBackground::OpaqueSurface => true,
+        SplashBackground::InheritBackdrop => !showing_only || !backdrop_active,
     };
-
-    primitives.push(GpuPrimitiveInstance {
-        chunk_id: [0, 0],
-        local_pos: [0.0, 0.0],
-        size: [viewport_logical.x, viewport_logical.y],
-        corner_radii: f16::pack_radii([0.0; 4]),
-        border_width: 0,
-        shadow_blur: 0,
-        transform_idx: 0,
-        clip_idx: CLIP_NONE,
-        fill_token_or_uv: u32::from(Token::SURFACE.raw()),
-        border_token_or_tex: u32::from(Token::NONE.raw()),
-        prim_type_and_flags: GpuPrimitiveInstance::pack_type(
-            PrimType::RoundedRect,
-            BlendMode::Normal,
-            PrimFlags::with_sub(SubElement::Background, PrimFlags::EMPTY).bits(),
-        ),
-        z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z_base, bg_alpha),
-        extra_payload_idx: 0,
-    });
+    if draw_bg {
+        let bg_alpha = match config.background {
+            SplashBackground::OpaqueSurface => alpha,
+            SplashBackground::InheritBackdrop if backdrop_active => (alpha * 0.96).clamp(0.0, 1.0),
+            SplashBackground::InheritBackdrop => alpha,
+        };
+        primitives.push(GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [0.0, 0.0],
+            size: [viewport_logical.x, viewport_logical.y],
+            corner_radii: f16::pack_radii([0.0; 4]),
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: CLIP_NONE,
+            fill_token_or_uv: u32::from(Token::SURFACE.raw()),
+            border_token_or_tex: u32::from(Token::NONE.raw()),
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                PrimType::RoundedRect,
+                BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Background, PrimFlags::EMPTY).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z_base, bg_alpha),
+            extra_payload_idx: 0,
+        });
+    }
 
     if let Some(slot) = icon_slot {
-        let side = config
+        let base_side = config
             .icon_size
             .clamp(32.0, viewport_logical.x.min(viewport_logical.y) * 0.6);
+        let fade_scale = if matches!(phase, SplashPhase::FadingOut) {
+            1.0 + (1.0 - alpha) * 0.06
+        } else {
+            1.0
+        };
+        let side = (base_side * fade_scale).round();
         let x = ((viewport_logical.x - side) * 0.5).round();
         let y = ((viewport_logical.y - side) * 0.5).round();
         let payload_idx = payloads.len() as u32;
@@ -523,6 +590,65 @@ mod tests {
         let after_min = ctrl.tick(t_reveal + Duration::from_millis(200), true, false);
         assert!(after_min.needs_redraw);
         assert_eq!(ctrl.phase(), SplashPhase::FadingOut);
+    }
+
+    #[test]
+    fn splash_showing_phase_hides_base_primitives_and_fading_out_reveals_them() {
+        let dummy = GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [10.0, 10.0],
+            size: [100.0, 40.0],
+            corner_radii: f16::pack_radii([0.0; 4]),
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: CLIP_NONE,
+            fill_token_or_uv: u32::from(Token::SURFACE.raw()),
+            border_token_or_tex: u32::from(Token::NONE.raw()),
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                PrimType::RoundedRect,
+                BlendMode::Normal,
+                PrimFlags::EMPTY.bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1, 1.0),
+            extra_payload_idx: 0,
+        };
+        let cfg = SplashConfig {
+            background: SplashBackground::OpaqueSurface,
+            ..SplashConfig::default()
+        };
+
+        // Showing 阶段严禁把主界面 base_primitives 混入场景
+        let (showing_prims, _, _, _) = compose_splash_phase_overlay(
+            &[dummy],
+            &[],
+            &[],
+            &[],
+            Vec2::new(1280.0, 800.0),
+            true,
+            &cfg,
+            SplashPhase::Showing,
+            1.0,
+            Some(9),
+        );
+        assert_eq!(showing_prims.len(), 2);
+        assert_eq!(showing_prims[1].border_token_or_tex, 9);
+
+        // FadingOut 阶段保留底层主界面并在顶层叠加半透明遮罩与微放大图标
+        let (fade_prims, _, _, _) = compose_splash_phase_overlay(
+            &[dummy],
+            &[],
+            &[],
+            &[],
+            Vec2::new(1280.0, 800.0),
+            true,
+            &cfg,
+            SplashPhase::FadingOut,
+            0.5,
+            Some(9),
+        );
+        assert_eq!(fade_prims.len(), 3);
+        assert!(fade_prims[2].size[0] > cfg.icon_size);
     }
 
     #[test]
