@@ -1277,6 +1277,14 @@ pub struct AppContext {
     tray_host: Rc<RefCell<ManagedTrayHost>>,
     /// 声明式窗口关闭策略（默认 `ExitOnLastWindow`，与既有应用保持兼容）。
     window_close_policy: WindowClosePolicy,
+    /// 当前帧位于活跃浮层子树内的节点键快照（供 `is_node_in_overlay` 只读查询）。
+    overlay_nodes: Rc<RefCell<FxHashSet<u64>>>,
+    /// 当前帧活跃浮层的视口矩形快照（供 `is_point_in_overlay` 只读查询）。
+    overlay_rects: Rc<RefCell<Vec<Rect>>>,
+    /// 当前帧已挂载的内置交互控件及其子热区归属键快照（供 `is_mounted_widget` 只读查询）。
+    mounted_widget_keys: Rc<RefCell<FxHashSet<u64>>>,
+    /// 当前正在分发的事件是否已被框架内置挂载控件消费（仅在 `reduce` 回调期间有效）。
+    widget_consumed: bool,
 }
 
 impl core::fmt::Debug for AppContext {
@@ -1401,6 +1409,10 @@ impl AppContext {
             scroll_commands: Vec::new(),
             tray_host: Rc::new(RefCell::new(ManagedTrayHost::new())),
             window_close_policy: WindowClosePolicy::default(),
+            overlay_nodes: Rc::new(RefCell::new(FxHashSet::default())),
+            overlay_rects: Rc::new(RefCell::new(Vec::new())),
+            mounted_widget_keys: Rc::new(RefCell::new(FxHashSet::default())),
+            widget_consumed: false,
         }
     }
 
@@ -1756,6 +1768,46 @@ impl AppContext {
                 .get::<unbound_widgets::ScrollState>(area.id)
                 .is_some_and(|st| st.dragging().is_some())
         })
+    }
+
+    /// 判定给定节点是否位于任意活跃浮层子树内。
+    ///
+    /// 覆盖声明式 `overlay_layer`、`PORTAL_ROOT` / `PORTAL_LAYER`、上下文菜单与 `Select` 弹层等；
+    /// 浮层关闭后会立即从快照中清理，避免返回陈旧状态。
+    #[must_use]
+    pub fn is_node_in_overlay(&self, node: u64) -> bool {
+        self.overlay_nodes.borrow().contains(&node)
+    }
+
+    /// 判定给定视口坐标是否落入任意活跃浮层区域内。
+    ///
+    /// 覆盖 `overlays.stack()` 中可见浮层的布局/容器矩形、活跃上下文菜单、
+    /// `Select` 弹层以及任意活跃的 `PORTAL_ROOT` 浮层区域；无活跃浮层时快速返回 `false`。
+    #[must_use]
+    pub fn is_point_in_overlay(&self, pos: Vec2) -> bool {
+        let rects = self.overlay_rects.borrow();
+        if rects.is_empty() {
+            return false;
+        }
+        rects.iter().any(|rect| rect.contains_point(pos))
+    }
+
+    /// 判定给定节点（或其子热区归属键）是否为当前已挂载的内置交互控件。
+    ///
+    /// 覆盖 `mounted_widgets` 中的全部交互控件（如 `SliderDesc`、`Checkbox`、`TextInput`、
+    /// `Select`、`SplitPane` 等）及其子热区合成键。
+    #[must_use]
+    pub fn is_mounted_widget(&self, node: u64) -> bool {
+        self.mounted_widget_keys.borrow().contains(&node)
+    }
+
+    /// 返回当前正在分发的事件是否已被框架内置挂载控件消费。
+    ///
+    /// 该标志仅在 `Application::reduce` 回调期间反映本次事件的内置控件消费状态，
+    /// 回调返回后立即复位为 `false`，杜绝跨事件泄漏。
+    #[must_use]
+    pub const fn is_widget_consumed(&self) -> bool {
+        self.widget_consumed
     }
 
     /// 读取指定 `SliderDesc` 控件键当前的浮点值。
@@ -9563,6 +9615,8 @@ pub struct AppRuntime<A: Application> {
     form_bindings: FormBindingStore,
     registered_selects: Vec<(u64, unbound_widgets::SelectDesc)>,
     active_select_popups: Vec<ActiveSelectPopup>,
+    /// 本帧内已关闭但尚未触发下一帧重建的 `Select` 弹层容器键集合，防止浮层查询返回陈旧状态。
+    dismissed_select_popups: FxHashSet<u64>,
     /// 本帧已挂载的上下文菜单项与级联子菜单面板表，用于悬停展开与点击反解。
     active_context_menus: Vec<ActiveContextMenu>,
     /// 跨帧持久化的上下文菜单级联子菜单展开路径（按 `owner_key` 索引）。
@@ -9716,6 +9770,7 @@ impl<A: Application> AppRuntime<A> {
             form_bindings: FormBindingStore::new(),
             registered_selects: Vec::new(),
             active_select_popups: Vec::new(),
+            dismissed_select_popups: FxHashSet::default(),
             active_context_menus: Vec::new(),
             context_menu_submenu_paths: FxHashMap::default(),
             window_screen_origin: (0, 0),
@@ -13111,6 +13166,7 @@ impl<A: Application> AppRuntime<A> {
             let _ = self.dismiss_managed_tooltip(false);
         }
         self.sync_focus_context();
+        self.sync_overlay_context();
         self.mark(DirtyFlags::PAINT);
         key
     }
@@ -13120,6 +13176,7 @@ impl<A: Application> AppRuntime<A> {
         let closed = self.overlays.close(node, &mut self.focus);
         if closed {
             self.sync_focus_context();
+            self.sync_overlay_context();
             self.mark(DirtyFlags::PAINT);
         }
         closed
@@ -13183,9 +13240,12 @@ impl<A: Application> AppRuntime<A> {
                 for popup in &self.active_select_popups {
                     let st = store.entry::<unbound_widgets::SelectState>(popup.select_key);
                     st.close();
+                    self.dismissed_select_popups
+                        .insert(select_popup_key(popup.select_key));
                 }
                 drop(store);
                 self.active_select_popups.clear();
+                self.sync_overlay_context();
                 flags = flags.merge(DirtyFlags::ALL);
             }
         }
@@ -13196,6 +13256,7 @@ impl<A: Application> AppRuntime<A> {
             if let Some(node) = self.overlays.handle_pointer_down(pos, &mut self.focus) {
                 self.context_menu_submenu_paths.remove(&node);
                 self.sync_focus_context();
+                self.sync_overlay_context();
                 flags = flags
                     .merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
                     .merge(self.dispatch(AppEvent::OverlayDismissed { node }));
@@ -13765,6 +13826,7 @@ impl<A: Application> AppRuntime<A> {
             if let Some(node) = closed_overlay {
                 self.context_menu_submenu_paths.remove(&node);
                 self.sync_focus_context();
+                self.sync_overlay_context();
                 flags = flags
                     .merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
                     .merge(self.dispatch(AppEvent::OverlayDismissed { node }));
@@ -14406,6 +14468,7 @@ impl<A: Application> AppRuntime<A> {
             self.form_bindings.clear();
             self.registered_selects.clear();
             self.active_select_popups.clear();
+            self.dismissed_select_popups.clear();
             let view_ctx = ViewContext {
                 viewport: self.ctx.viewport,
                 theme: self.ctx.theme,
@@ -14968,6 +15031,8 @@ impl<A: Application> AppRuntime<A> {
             self.focus.register_group(group);
         }
         self.sync_focus_context();
+        self.sync_overlay_context();
+        self.sync_mounted_widgets_context();
 
         // 仅图元*索引指向*的表决定切片修补（slice patch）能否修复图元池。
         // 负载变更（字形、渐变）通过 `aux_changed` 单独上传，因此在文本字段中
@@ -15823,6 +15888,7 @@ impl<A: Application> AppRuntime<A> {
         self.active_native_popups.remove(&id);
         let _ = self.overlays.close(id, &mut self.focus);
         self.sync_focus_context();
+        self.sync_overlay_context();
         let flags = self
             .dispatch(AppEvent::NativePopupDismissed { id })
             .merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT);
@@ -19546,6 +19612,7 @@ impl<A: Application> AppRuntime<A> {
                             let did_close = self.overlays.close(menu_owner_key, &mut self.focus);
                             if did_close {
                                 self.sync_focus_context();
+                                self.sync_overlay_context();
                             }
                             let _ = self.inspect_at(origin);
                             let mut flags = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
@@ -19576,6 +19643,7 @@ impl<A: Application> AppRuntime<A> {
                         let did_close = self.overlays.close(menu_owner_key, &mut self.focus);
                         if did_close {
                             self.sync_focus_context();
+                            self.sync_overlay_context();
                         }
                         did_close
                     };
@@ -19941,6 +20009,7 @@ impl<A: Application> AppRuntime<A> {
         if restore_focus {
             self.sync_focus_context();
         }
+        self.sync_overlay_context();
         for &node in &closed {
             self.context_menu_submenu_paths.remove(&node);
             let _ = self.dispatch(AppEvent::OverlayDismissed { node });
@@ -20020,8 +20089,11 @@ impl<A: Application> AppRuntime<A> {
                 st.close();
             }
             self.sync_form_binding(select_key);
+            self.dismissed_select_popups
+                .insert(select_popup_key(select_key));
             self.active_select_popups
                 .retain(|p| p.select_key != select_key);
+            self.sync_overlay_context();
             self.mark(DirtyFlags::ALL);
             return true;
         }
@@ -20174,6 +20246,24 @@ impl<A: Application> AppRuntime<A> {
                             widget_consumed = true;
                         }
                     }
+                } else if let Some(owner_key) = self.resolve_mounted_widget_key(*node) {
+                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
+                        if widget.as_any().is::<SliderDesc>() {
+                            let w_evt =
+                                unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
+                            let mut store = self.widget_state.borrow_mut();
+                            let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                            drop(store);
+                            if changed {
+                                if self.sync_form_binding(owner_key) {
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                } else {
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                }
+                                widget_consumed = true;
+                            }
+                        }
+                    }
                 }
             }
             AppEvent::Drag { node, pos, .. } => {
@@ -20280,9 +20370,12 @@ impl<A: Application> AppRuntime<A> {
                     for popup in &self.active_select_popups {
                         let st = store.entry::<unbound_widgets::SelectState>(popup.select_key);
                         st.close();
+                        self.dismissed_select_popups
+                            .insert(select_popup_key(popup.select_key));
                     }
                     drop(store);
                     self.active_select_popups.clear();
+                    self.sync_overlay_context();
                     widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                     widget_consumed = true;
                 }
@@ -20342,11 +20435,13 @@ impl<A: Application> AppRuntime<A> {
             _ => {}
         }
 
+        self.ctx.widget_consumed = widget_consumed;
         let mut outcome = if ime_absorbed {
             EventOutcome::new(widget_dirty)
         } else {
             self.app.reduce(&mut self.state, event, &mut self.ctx)
         };
+        self.ctx.widget_consumed = false;
         outcome.dirty = outcome.dirty.merge(widget_dirty);
         if widget_consumed {
             outcome.propagation = Propagation::Stop;
@@ -20468,6 +20563,149 @@ impl<A: Application> AppRuntime<A> {
     fn sync_focus_context(&mut self) {
         self.ctx.focused = self.focus.focused();
         self.ctx.focus_visible = self.focus.focus_visible();
+    }
+
+    /// 判断指定 `UiWorld` 节点当前是否构成活跃的 Portal / 浮层边界。
+    ///
+    /// 已被 `OverlayManager` 或 `Select` 弹层关闭、但尚未在下一帧重建出树的旧节点不再视为活跃边界。
+    fn is_active_portal_boundary(&self, key: u64, id: NodeId) -> bool {
+        if self
+            .overlays
+            .stack()
+            .visible_entries()
+            .any(|entry| entry.node == key)
+        {
+            return true;
+        }
+        if key != 0
+            && (self.overlays.is_dismissed(key) || self.dismissed_select_popups.contains(&key))
+        {
+            return false;
+        }
+        self.world
+            .get(id)
+            .is_some_and(|data| data.desc.has(NodeFlags::PORTAL_ROOT))
+    }
+
+    /// 沿 `UiWorld` 父链检查给定节点自身或其任意祖先是否位于活跃浮层边界内。
+    fn is_world_node_in_active_overlay(&self, start_key: u64, start_id: NodeId) -> bool {
+        if self.is_active_portal_boundary(start_key, start_id) {
+            return true;
+        }
+        let mut curr_id = start_id;
+        for _ in 0..MAX_BUBBLE_DEPTH {
+            let Some(data) = self.world.get(curr_id) else {
+                break;
+            };
+            let parent_id = data.parent;
+            if parent_id == curr_id {
+                break;
+            }
+            let Some(parent_data) = self.world.get(parent_id) else {
+                break;
+            };
+            if self.is_active_portal_boundary(parent_data.desc.key, parent_id) {
+                return true;
+            }
+            curr_id = parent_id;
+        }
+        false
+    }
+
+    /// 同步当前活跃浮层的节点集合与区域矩形快照至 `self.ctx`。
+    fn sync_overlay_context(&mut self) {
+        let mut nodes = core::mem::take(&mut *self.ctx.overlay_nodes.borrow_mut());
+        nodes.clear();
+        let mut rects = core::mem::take(&mut *self.ctx.overlay_rects.borrow_mut());
+        rects.clear();
+
+        let push_rect = |rects: &mut Vec<Rect>, rect: Rect| {
+            if rect.width() > 0.0 && rect.height() > 0.0 {
+                rects.push(rect);
+            }
+        };
+
+        // 1. 活跃 `OverlayStack` 中的可见浮层根键与其声明矩形。
+        for entry in self.overlays.stack().visible_entries() {
+            nodes.insert(entry.node);
+            push_rect(&mut rects, entry.bounds);
+        }
+
+        // 2. 遍历世界树具名节点，覆盖声明式 `overlay_layer`、`PORTAL_ROOT` 及其任意嵌套后代。
+        for (&key, &id) in &self.node_keys {
+            if self.is_active_portal_boundary(key, id) {
+                nodes.insert(key);
+                if let Some(data) = self.world.get(id) {
+                    push_rect(&mut rects, data.world_rect);
+                }
+            } else if self.is_world_node_in_active_overlay(key, id) {
+                nodes.insert(key);
+            }
+        }
+
+        // 3. 活跃上下文菜单（含级联子菜单面板与各菜单项热区键）。
+        for menu in &self.active_context_menus {
+            if self.overlays.is_dismissed(menu.owner_key) {
+                continue;
+            }
+            nodes.insert(menu.owner_key);
+            for level in &menu.levels {
+                nodes.insert(level.panel_key);
+                push_rect(&mut rects, level.rect);
+                for idx in 0..level.items.len() {
+                    nodes.insert(unbound_widgets::menu_item_node(level.panel_key, idx));
+                }
+            }
+        }
+
+        // 4. 活跃 `Select` 下拉弹层（容器键、选项键与弹层矩形）。
+        for popup in &self.active_select_popups {
+            nodes.insert(select_popup_key(popup.select_key));
+            for &opt_key in &popup.option_keys {
+                nodes.insert(opt_key);
+            }
+            push_rect(&mut rects, popup.bounds);
+        }
+
+        // 5. 子热区归属映射：若宿主键位于活跃浮层内，则对应合成子键同样归属活跃浮层。
+        for (&sub_key, &owner_key) in &self.hit_owners {
+            if nodes.contains(&owner_key) {
+                nodes.insert(sub_key);
+            }
+        }
+
+        // 6. 活跃浮层内子控件在 `PORTAL_LAYER` 上发射的实际命中矩形（含超出容器声明矩形的子树）。
+        if !nodes.is_empty() {
+            let host_offset = self.devtools_content_viewport().origin;
+            let has_offset = host_offset.x.abs() > 0.01 || host_offset.y.abs() > 0.01;
+            for region in self.router.regions() {
+                if region.layer == unbound_input::PORTAL_LAYER && nodes.contains(&region.node) {
+                    let bounds = if has_offset {
+                        region
+                            .bounds
+                            .translate(Vec2::new(-host_offset.x, -host_offset.y))
+                    } else {
+                        region.bounds
+                    };
+                    push_rect(&mut rects, bounds);
+                }
+            }
+        }
+
+        *self.ctx.overlay_nodes.borrow_mut() = nodes;
+        *self.ctx.overlay_rects.borrow_mut() = rects;
+    }
+
+    /// 同步当前帧已挂载的内置交互控件键集合（含子热区归属键）至 `self.ctx`。
+    fn sync_mounted_widgets_context(&mut self) {
+        let mut keys = self.ctx.mounted_widget_keys.borrow_mut();
+        keys.clear();
+        keys.extend(self.mounted_widgets.keys().copied());
+        for (&sub_key, &owner_key) in &self.hit_owners {
+            if self.mounted_widgets.contains_key(&owner_key) {
+                keys.insert(sub_key);
+            }
+        }
     }
 }
 
@@ -26826,5 +27064,304 @@ mod tests {
         rt.force_rebuild = true;
         rt.frame(0.016);
         assert_eq!(rt.cursor(), CursorKind::Pointer);
+    }
+
+    #[test]
+    fn app_context_overlay_node_and_point_queries_track_open_and_close() {
+        use unbound_widgets::overlay::OverlayEntry;
+
+        const CANVAS_BOX_KEY: u64 = 73_101;
+        const ANCHOR_BTN_KEY: u64 = 73_102;
+        const OVERLAY_KEY: u64 = 73_103;
+        const OVERLAY_SLIDER_KEY: u64 = 73_104;
+
+        struct OverlayQueryApp {
+            show_overlay: bool,
+        }
+
+        impl Application for OverlayQueryApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    CANVAS_BOX_KEY,
+                    RawNodeDesc::container().column().size(800.0, 600.0),
+                    |c| {
+                        c.button(
+                            ANCHOR_BTN_KEY,
+                            ButtonDesc::new(Rect::new(20.0, 20.0, 100.0, 32.0), "Anchor"),
+                        );
+                    },
+                );
+                if self.show_overlay {
+                    let bounds = Rect::new(200.0, 120.0, 260.0, 140.0);
+                    ui.overlay_layer(
+                        OVERLAY_KEY,
+                        OverlayEntry::popover(OVERLAY_KEY, ANCHOR_BTN_KEY, bounds),
+                        |ov| {
+                            ov.slider(
+                                OVERLAY_SLIDER_KEY,
+                                SliderDesc::new(
+                                    Rect::new(0.0, 0.0, 220.0, 28.0),
+                                    "Opacity",
+                                    0.5,
+                                    0.0,
+                                    1.0,
+                                ),
+                            );
+                        },
+                    );
+                }
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            OverlayQueryApp { show_overlay: true },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt.frame(0.0);
+
+        // 浮层开启期间：浮层根与其嵌套滑块命中浮层，主画布容器与按钮不命中。
+        assert!(rt.context().is_node_in_overlay(OVERLAY_KEY));
+        assert!(rt.context().is_node_in_overlay(OVERLAY_SLIDER_KEY));
+        assert!(!rt.context().is_node_in_overlay(CANVAS_BOX_KEY));
+        assert!(!rt.context().is_node_in_overlay(ANCHOR_BTN_KEY));
+
+        // 坐标命中查询：浮层内返回 true，浮层外返回 false。
+        assert!(rt.context().is_point_in_overlay(Vec2::new(250.0, 160.0)));
+        assert!(!rt.context().is_point_in_overlay(Vec2::new(30.0, 30.0)));
+        assert!(!rt.context().is_point_in_overlay(Vec2::new(700.0, 500.0)));
+
+        // 通过 Esc 关闭浮层后（即使尚未重建下一帧），节点与坐标查询均立即清理为 false。
+        let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+        assert!(!rt.context().is_node_in_overlay(OVERLAY_KEY));
+        assert!(!rt.context().is_node_in_overlay(OVERLAY_SLIDER_KEY));
+        assert!(!rt.context().is_point_in_overlay(Vec2::new(250.0, 160.0)));
+
+        // 重建下一帧（关闭状态）后保持 false，无陈旧状态残留。
+        rt.application_mut().show_overlay = false;
+        rt.invalidate();
+        let _ = rt.frame(0.016);
+        assert!(!rt.context().is_node_in_overlay(OVERLAY_KEY));
+        assert!(!rt.context().is_node_in_overlay(OVERLAY_SLIDER_KEY));
+        assert!(!rt.context().is_point_in_overlay(Vec2::new(250.0, 160.0)));
+    }
+
+    #[test]
+    fn app_context_is_mounted_widget_distinguishes_widgets_and_containers() {
+        const CONTAINER_KEY: u64 = 73_201;
+        const SLIDER_KEY: u64 = 73_202;
+        const CHECKBOX_KEY: u64 = 73_203;
+
+        struct MountedWidgetApp;
+        impl Application for MountedWidgetApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    CONTAINER_KEY,
+                    RawNodeDesc::container()
+                        .column()
+                        .size(400.0, 300.0)
+                        .gap(8.0),
+                    |c| {
+                        c.slider(
+                            SLIDER_KEY,
+                            SliderDesc::new(
+                                Rect::new(0.0, 0.0, 200.0, 28.0),
+                                "Volume",
+                                0.5,
+                                0.0,
+                                1.0,
+                            ),
+                        );
+                        c.checkbox(
+                            CHECKBOX_KEY,
+                            CheckboxDesc::new(Rect::new(0.0, 0.0, 120.0, 28.0), "Mute"),
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(MountedWidgetApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        assert!(rt.context().is_mounted_widget(SLIDER_KEY));
+        assert!(rt.context().is_mounted_widget(CHECKBOX_KEY));
+        assert!(!rt.context().is_mounted_widget(CONTAINER_KEY));
+        assert!(!rt.context().is_mounted_widget(999_999));
+    }
+
+    #[test]
+    fn slider_drag_start_and_drag_update_value_and_set_widget_consumed() {
+        const CANVAS_KEY: u64 = 73_301;
+        const SLIDER_KEY: u64 = 73_302;
+
+        struct SliderDragApp {
+            drag_start_consumed: Vec<(u64, bool, Option<f32>)>,
+            drag_consumed: Vec<(u64, bool, Option<f32>)>,
+            pointer_move_consumed: Vec<bool>,
+        }
+
+        impl Application for SliderDragApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut (),
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                match event {
+                    AppEvent::DragStart { node, .. } => {
+                        self.drag_start_consumed.push((
+                            node,
+                            ctx.is_widget_consumed(),
+                            ctx.slider_value(SLIDER_KEY),
+                        ));
+                    }
+                    AppEvent::Drag { node, .. } => {
+                        self.drag_consumed.push((
+                            node,
+                            ctx.is_widget_consumed(),
+                            ctx.slider_value(SLIDER_KEY),
+                        ));
+                    }
+                    AppEvent::PointerMove { .. } => {
+                        self.pointer_move_consumed.push(ctx.is_widget_consumed());
+                    }
+                    _ => {}
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    CANVAS_KEY,
+                    RawNodeDesc::container()
+                        .column()
+                        .size(500.0, 300.0)
+                        .flags(NodeFlags::INTERACTIVE),
+                    |c| {
+                        c.slider(
+                            SLIDER_KEY,
+                            SliderDesc::new(Rect::new(0.0, 0.0, 240.0, 32.0), "", 0.0, 0.0, 100.0),
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            SliderDragApp {
+                drag_start_consumed: Vec::new(),
+                drag_consumed: Vec::new(),
+                pointer_move_consumed: Vec::new(),
+            },
+            Vec2::new(500.0, 300.0),
+        );
+        let _ = rt.frame(0.0);
+
+        let slider_rect = rt
+            .widget_rect(SLIDER_KEY)
+            .expect("slider layout rect must exist");
+        let y = slider_rect.origin.y + slider_rect.size.y * 0.5;
+        let x_start = slider_rect.origin.x + slider_rect.size.x * 0.10;
+        let x_mid = slider_rect.origin.x + slider_rect.size.x * 0.50;
+        let x_end = slider_rect.origin.x + slider_rect.size.x * 0.85;
+
+        // 按下并拖动滑块：DragStart 与 Drag 期间均应标记 widget_consumed == true 且同步更新滑块值。
+        let _ = rt.pointer_move(Vec2::new(x_start, y));
+        let _ = rt.pointer_down(Vec2::new(x_start, y), PointerButton::Left);
+        let _ = rt.pointer_move(Vec2::new(x_mid, y));
+        let _ = rt.pointer_move(Vec2::new(x_end, y));
+        let _ = rt.pointer_up(Vec2::new(x_end, y), PointerButton::Left);
+
+        // 派发返回后标志必须复位为 false，杜绝跨事件泄漏。
+        assert!(!rt.context().is_widget_consumed());
+
+        let slider_drag_starts: Vec<_> = rt
+            .app()
+            .drag_start_consumed
+            .iter()
+            .copied()
+            .filter(|(node, _, _)| *node == SLIDER_KEY)
+            .collect();
+        assert_eq!(
+            slider_drag_starts.len(),
+            1,
+            "SliderDesc drag must fire DragStart into app.reduce"
+        );
+        assert!(
+            slider_drag_starts[0].1,
+            "is_widget_consumed() must be true during SliderDesc DragStart"
+        );
+        let drag_start_val = slider_drag_starts[0]
+            .2
+            .expect("slider value must be present during DragStart");
+        assert!(
+            drag_start_val > 30.0 && drag_start_val < 70.0,
+            "SliderDesc value must already be updated on DragStart, got {drag_start_val}"
+        );
+
+        let slider_drags: Vec<_> = rt
+            .app()
+            .drag_consumed
+            .iter()
+            .copied()
+            .filter(|(node, _, _)| *node == SLIDER_KEY)
+            .collect();
+        assert!(
+            !slider_drags.is_empty(),
+            "SliderDesc drag must fire Drag into app.reduce"
+        );
+        assert!(
+            slider_drags.iter().all(|(_, consumed, _)| *consumed),
+            "is_widget_consumed() must be true during SliderDesc Drag"
+        );
+        let drag_end_val = slider_drags
+            .last()
+            .and_then(|(_, _, val)| *val)
+            .expect("slider value must be present during Drag");
+        assert!(
+            drag_end_val > drag_start_val,
+            "SliderDesc value must advance on Drag: start={drag_start_val}, end={drag_end_val}"
+        );
+
+        // 普通 PointerMove 事件期间 is_widget_consumed() 必须为 false。
+        assert!(
+            !rt.app().pointer_move_consumed.is_empty()
+                && rt.app().pointer_move_consumed.iter().all(|c| !*c),
+            "is_widget_consumed() must be false during plain PointerMove"
+        );
+
+        // 在非控件普通容器上拖拽：DragStart 与 Drag 期间 is_widget_consumed() 必须为 false。
+        let canvas_start = Vec2::new(400.0, 200.0);
+        let canvas_mid = Vec2::new(440.0, 220.0);
+        let canvas_end = Vec2::new(470.0, 240.0);
+        let _ = rt.pointer_move(canvas_start);
+        let _ = rt.pointer_down(canvas_start, PointerButton::Left);
+        let _ = rt.pointer_move(canvas_mid);
+        let _ = rt.pointer_move(canvas_end);
+        let _ = rt.pointer_up(canvas_end, PointerButton::Left);
+
+        let canvas_drag_starts: Vec<_> = rt
+            .app()
+            .drag_start_consumed
+            .iter()
+            .copied()
+            .filter(|(node, _, _)| *node == CANVAS_KEY)
+            .collect();
+        assert_eq!(canvas_drag_starts.len(), 1);
+        assert!(
+            !canvas_drag_starts[0].1,
+            "is_widget_consumed() must be false when dragging non-widget container"
+        );
     }
 }
