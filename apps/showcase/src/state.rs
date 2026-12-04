@@ -2775,7 +2775,7 @@ pub fn reduce_showcase_component(
                     unbound_widgets::calendar_date_picker::CalendarDatePickerDesc::new(rect);
                 let event = unbound_widgets::WidgetInputEvent::PointerDown {
                     pos,
-                    button: unbound_input::PointerButton::Left,
+                    click_count: 1,
                 };
                 desc.reduce(&mut sandbox.calendar_date_picker, rect, &event)
             } else {

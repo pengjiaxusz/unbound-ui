@@ -8,15 +8,12 @@
 
 use std::collections::HashSet;
 
-use unbound_gpu::data::{GpuPayload, PrimType};
+use unbound_gpu::data::{GpuPayload, PrimType, SubElement};
 use unbound_gpu::{GpuClipNode, CLIP_NONE};
-use unbound_input::PointerButton;
-use unbound_math::{Rect, Vec2};
-use unbound_text::{AtlasCache, GlyphQuad, TextEngine};
+use unbound_math::Rect;
+use unbound_text::{GlyphCache, GlyphQuad, TextEngine};
 use unbound_theme::Token;
-use unbound_widgets::calendar_date_picker::{
-    CalendarDatePickerDesc, CalendarDatePickerState,
-};
+use unbound_widgets::calendar_date_picker::{CalendarDatePickerDesc, CalendarDatePickerState};
 use unbound_widgets::date_picker::NaiveDate;
 use unbound_widgets::rich_text_line::ColoredGlyphQuad;
 use unbound_widgets::search_box::{
@@ -65,7 +62,6 @@ fn tag_input_close_button_preserves_right_inset() {
 #[test]
 fn overlay_append_child_primitives_relocates_payload_and_clip_indices() {
     let mut overlay = OverlaySurface::popover(1, Rect::new(0.0, 0.0, 300.0, 200.0));
-    // 预置 2 个载荷与 1 个裁剪节点，模拟已绘制图标/视口后的状态。
     overlay.payloads.push(GpuPayload::default());
     overlay.payloads.push(GpuPayload::default());
     overlay
@@ -73,13 +69,17 @@ fn overlay_append_child_primitives_relocates_payload_and_clip_indices() {
         .push(GpuClipNode::from_aabb([0.0, 0.0, 300.0, 200.0]));
 
     let mut child = WidgetOutput::default();
-    let mut glyph_prim = unbound_widgets::primitive::surface(
+    let mut glyph_prim = unbound_widgets::primitive::instance(
         Rect::new(10.0, 10.0, 12.0, 12.0),
-        0.0,
+        [0.0; 4],
         Token::TEXT_PRIMARY,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::Glyph,
+        SubElement::Glyph,
         1,
     );
-    glyph_prim.prim_type = PrimType::Glyph as u32;
     glyph_prim.extra_payload_idx = 0;
     glyph_prim.clip_idx = 0;
     child.primitives.push(glyph_prim);
@@ -114,17 +114,23 @@ fn search_box_dropdown_relocates_row_glyph_payloads_and_clips_rows() {
         .with_mode(SearchBoxMode::DropdownSuggest)
         .with_items(items);
     let mut state = SearchBoxState::default();
-    state.popup_open = true;
+    state.open = true;
 
     let make_row_glyphs = |row_idx: usize| -> Vec<ColoredGlyphQuad> {
         (0..3)
             .map(|c| ColoredGlyphQuad {
                 quad: GlyphQuad {
-                    rect: Rect::new(40.0 + c as f32 * 8.0, 60.0 + row_idx as f32 * 32.0, 7.0, 14.0),
-                    uv_min: Vec2::new(0.0, 0.0),
-                    uv_max: Vec2::new(0.1, 0.1),
-                    atlas_layer: 0,
-                    is_color: false,
+                    rect: Rect::new(
+                        40.0 + c as f32 * 8.0,
+                        60.0 + row_idx as f32 * 32.0,
+                        7.0,
+                        14.0,
+                    ),
+                    uv: [0.0, 0.0, 0.1, 0.1],
+                    layer: 0,
+                    color: false,
+                    msdf: false,
+                    phase: 0,
                 },
                 color: Token::TEXT_PRIMARY,
             })
@@ -148,7 +154,11 @@ fn search_box_dropdown_relocates_row_glyph_payloads_and_clips_rows() {
         &visual,
     );
 
-    assert_eq!(output.overlays.len(), 1, "open search box must emit 1 dropdown overlay");
+    assert_eq!(
+        output.overlays.len(),
+        1,
+        "open search box must emit 1 dropdown overlay"
+    );
     let overlay = &output.overlays[0];
     assert!(
         !overlay.clips.is_empty(),
@@ -158,7 +168,7 @@ fn search_box_dropdown_relocates_row_glyph_payloads_and_clips_rows() {
     let mut seen_glyph_payloads = HashSet::new();
     let mut glyph_count = 0usize;
     for prim in &overlay.primitives {
-        if prim.prim_type == PrimType::Glyph as u32 {
+        if prim.prim_type() == PrimType::Glyph {
             glyph_count += 1;
             assert!(
                 (prim.extra_payload_idx as usize) < overlay.payloads.len(),
@@ -190,7 +200,7 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
     open_state.open = true;
 
     let mut engine = TextEngine::new();
-    let mut cache = AtlasCache::new(512, 512);
+    let mut cache = GlyphCache::new(512, 512);
     let mut text_ctx = TextCtx {
         engine: &mut engine,
         cache: &mut cache,
@@ -198,8 +208,10 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
         raster_scale: 1.0,
     };
 
-    let closed_out = desc.emit_laid_out(1, trigger, ControlState::default(), &closed_state, &mut text_ctx);
-    let open_out = desc.emit_laid_out(1, trigger, ControlState::default(), &open_state, &mut text_ctx);
+    let closed_out =
+        desc.emit_laid_out(1, trigger, ControlState::default(), &closed_state, &mut text_ctx);
+    let open_out =
+        desc.emit_laid_out(1, trigger, ControlState::default(), &open_state, &mut text_ctx);
 
     assert!(
         open_out.primitives.len() > closed_out.primitives.len() + 20,
@@ -208,7 +220,6 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
         open_out.primitives.len()
     );
 
-    // 验证点击触发器可正常切换展开态。
     let mut interactive = CalendarDatePickerState::with_date(today);
     assert!(!interactive.open);
     let toggled = desc.reduce(
@@ -216,7 +227,7 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
         trigger,
         &WidgetInputEvent::PointerDown {
             pos: trigger.center(),
-            button: PointerButton::Left,
+            click_count: 1,
         },
     );
     assert!(toggled);
