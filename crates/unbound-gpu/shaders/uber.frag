@@ -430,6 +430,13 @@ void main() {
             ? step(d, w)
             : clamp((w - d) / aa + 0.5, 0.0, 1.0);
         surface = vec4(fill.rgb, fill.a * cov);
+    } else if (prim_type == PRIM_CONCAVE_CORNER) {
+        // 外凹圆角：实例矩形为 r × r，`v_radii.xy` 存放圆心局部坐标，`v_radii.z` 存放半径 r。
+        float radius = max(v_radii.z, 0.001);
+        float sd = radius - length(v_local - v_radii.xy);
+        float aa_corner = max(fwidth(sd), 1e-4);
+        float cov = coverage_from_sd(sd, aa_corner);
+        surface = vec4(fill.rgb, fill.a * cov);
     } else if (prim_type == PRIM_TRIANGLE) {
         // 任意填充三角形：内部共享边采用严格左上角半平面归属规则（零缝隙、零双重混合），
         // 外轮廓边（`pl.flags` 低 3 位标记）使用 1px 解析抗锯齿。

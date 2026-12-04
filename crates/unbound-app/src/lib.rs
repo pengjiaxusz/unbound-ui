@@ -1013,6 +1013,8 @@ enum TabSubHit {
     Close(TabHitTarget),
     /// 标签栏末尾 `+` 新建按钮。
     Add,
+    /// 标签栏末尾 `+ | v` 组合按钮右侧下拉菜单按钮。
+    AddDropdown,
 }
 
 /// 运行时在 `reduce` 期间提供的读写世界视图。
@@ -1250,6 +1252,8 @@ pub struct AppContext {
     tab_close_requests: Rc<RefCell<FxHashMap<u64, TabHitTarget>>>,
     /// 各标签栏待消费的新建按钮（`+`）点击请求。
     tab_add_requests: Rc<RefCell<FxHashSet<u64>>>,
+    /// 各标签栏待消费的 `+ | v` 右侧下拉菜单按钮点击请求（保存下拉按钮锚点矩形）。
+    tab_add_dropdown_requests: Rc<RefCell<FxHashMap<u64, Rect>>>,
     /// 各标签栏最近一次右键命中的具体标签目标（索引与 ID）。
     tab_context_targets: Rc<RefCell<FxHashMap<u64, TabHitTarget>>>,
     /// 各上下文菜单待消费的最近一次左键点击激活项路径（按 `ViewBuilder::context_menu` 的 `key` 索引）。
@@ -1382,6 +1386,7 @@ impl AppContext {
             pending_window_commands: Vec::new(),
             tab_close_requests: Rc::new(RefCell::new(FxHashMap::default())),
             tab_add_requests: Rc::new(RefCell::new(FxHashSet::default())),
+            tab_add_dropdown_requests: Rc::new(RefCell::new(FxHashMap::default())),
             tab_context_targets: Rc::new(RefCell::new(FxHashMap::default())),
             context_menu_activated: Rc::new(RefCell::new(FxHashMap::default())),
             scroll_areas: Rc::new(RefCell::new(Vec::new())),
@@ -1913,6 +1918,11 @@ impl AppContext {
         self.tab_add_requests.borrow_mut().remove(&key)
     }
 
+    /// 取出并消费指定标签栏最近一次 `+ | v` 右侧下拉菜单按钮点击请求，返回其逻辑锚点矩形。
+    pub fn take_tab_add_dropdown_request(&self, key: u64) -> Option<Rect> {
+        self.tab_add_dropdown_requests.borrow_mut().remove(&key)
+    }
+
     /// 查询指定标签栏最近一次右键上下文菜单命中的具体标签目标（索引与 ID）。
     #[must_use]
     pub fn tab_context_target(&self, key: u64) -> Option<TabHitTarget> {
@@ -1930,6 +1940,12 @@ impl AppContext {
 
     pub(crate) fn record_tab_add_request(&self, key: u64) {
         self.tab_add_requests.borrow_mut().insert(key);
+    }
+
+    pub(crate) fn record_tab_add_dropdown_request(&self, key: u64, anchor: Rect) {
+        self.tab_add_dropdown_requests
+            .borrow_mut()
+            .insert(key, anchor);
     }
 
     pub(crate) fn record_tab_context_target(&self, key: u64, target: TabHitTarget) {
@@ -16466,7 +16482,7 @@ impl<A: Application> AppRuntime<A> {
                                 selected: false,
                             }
                         };
-                        let tabs_out = unbound_widgets::emit_tabs_with_control_states(
+                        let tabs_out = unbound_widgets::emit_tabs_with_split_add_control_states(
                             entry.key,
                             &resolved,
                             &tabs_state,
@@ -16487,6 +16503,7 @@ impl<A: Application> AppRuntime<A> {
                             },
                             |idx| resolve_sub(unbound_widgets::tab_close_node(entry.key, idx)),
                             resolve_sub(unbound_widgets::tab_add_node(entry.key)),
+                            resolve_sub(unbound_widgets::tab_add_dropdown_node(entry.key)),
                         );
                         let active_offset = self.collector.active_offset();
                         for sub_hit in &tabs_out.sub_hits {
@@ -19502,6 +19519,14 @@ impl<A: Application> AppRuntime<A> {
                         TabSubHit::Add => {
                             self.ctx.record_tab_add_request(tabs_key);
                         }
+                        TabSubHit::AddDropdown => {
+                            let anchor = self
+                                .sub_widget_rects
+                                .get(&target)
+                                .copied()
+                                .unwrap_or(Rect::ZERO);
+                            self.ctx.record_tab_add_dropdown_request(tabs_key, anchor);
+                        }
                         TabSubHit::Item { .. } => {}
                     }
                 }
@@ -19855,6 +19880,9 @@ impl<A: Application> AppRuntime<A> {
             .downcast_ref::<unbound_widgets::TabsDesc>()?;
         if node == unbound_widgets::tab_add_node(owner) {
             return Some((owner, TabSubHit::Add));
+        }
+        if node == unbound_widgets::tab_add_dropdown_node(owner) {
+            return Some((owner, TabSubHit::AddDropdown));
         }
         for (idx, item) in tabs_desc.items.iter().enumerate() {
             if node == unbound_widgets::tab_close_node(owner, idx) {
@@ -22053,7 +22081,7 @@ mod tests {
         let add_rect = laid_desc.add_rect().expect("add button rect");
         let add_center = add_rect.center();
 
-        let tokens = TabsTokens::standard();
+        let tokens = TabsTokens::shell_chrome();
         let tab_bg_fill = |rt: &AppRuntime<TabsInteractionApp>, idx: usize| -> u32 {
             let r = laid_desc.tab_rect(idx, 0.0);
             let scene = rt.scene();

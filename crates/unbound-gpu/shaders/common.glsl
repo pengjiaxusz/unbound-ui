@@ -35,6 +35,7 @@
 #define PRIM_PROCEDURAL_GRID 8u
 #define PRIM_TRIANGLE        9u
 #define PRIM_ARC             10u
+#define PRIM_CONCAVE_CORNER  11u
 
 // 图元标志位，镜像 Rust 侧的 `PrimFlags`。它们位于 `type_flags` 的高 16 位，
 // 使顶点和片元阶段无需第二套解包约定即可直接读取。

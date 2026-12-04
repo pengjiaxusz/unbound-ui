@@ -66,6 +66,44 @@ pub fn surface(rect: Rect, radius: f32, fill: Token, z: u16) -> GpuPrimitiveInst
     )
 }
 
+/// 外凹圆角图元（`PrimType::ConcaveCorner`）。
+///
+/// 实例矩形尺寸为 `radius × radius`，`circle_center` 为局部圆心坐标
+/// （左下外凹角 `[0.0, 0.0]`、右下外凹角 `[radius, 0.0]`），用于壳层标签页向外平滑圆角。
+pub fn concave_corner(
+    rect: Rect,
+    circle_center: [f32; 2],
+    radius: f32,
+    fill: Token,
+    z: u16,
+) -> GpuPrimitiveInstance {
+    instance(
+        rect,
+        [circle_center[0], circle_center[1], radius, 0.0],
+        fill,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::ConcaveCorner,
+        SubElement::Background,
+        z,
+    )
+}
+
+/// 带显式不透明度的外凹圆角图元（用于保持跨状态图元数恒定，非激活态可置 `0.0`）。
+pub fn concave_corner_with_opacity(
+    rect: Rect,
+    circle_center: [f32; 2],
+    radius: f32,
+    fill: Token,
+    opacity: f32,
+    z: u16,
+) -> GpuPrimitiveInstance {
+    let mut prim = concave_corner(rect, circle_center, radius, fill, z);
+    prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity.clamp(0.0, 1.0));
+    prim
+}
+
 /// 带细边框的圆角矩形。
 pub fn outlined(
     rect: Rect,

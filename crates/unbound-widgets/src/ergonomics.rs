@@ -4506,17 +4506,7 @@ impl UiWidget for crate::tabs::TabsDesc {
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let tab_w = self.effective_tab_width();
-        let add_w = if self.addable {
-            match self.style {
-                crate::tabs::TabViewStyle::Standard => crate::tabs::TAB_STRIP_HEIGHT,
-                crate::tabs::TabViewStyle::ShellChrome => {
-                    crate::tabs::TAB_ADD_GAP + crate::tabs::TAB_ADD_WIDTH
-                }
-            }
-        } else {
-            0.0
-        };
-        let w = (self.count() as f32 * tab_w + add_w)
+        let w = (self.shell_left_inset() + self.count() as f32 * tab_w + self.add_cluster_width())
             .max(self.rect.width())
             .max(200.0);
         Vec2::new(w, self.rect.height().max(crate::tabs::TAB_STRIP_HEIGHT))
@@ -4528,12 +4518,14 @@ impl UiWidget for crate::tabs::TabsDesc {
             desc.rect = rect;
             if desc.hit_test_close(state.scroll_x, *pos).is_some()
                 || desc.hit_test_add(state.scroll_x, *pos)
+                || desc.hit_test_add_dropdown(state.scroll_x, *pos)
             {
                 return true;
             }
-            let rel_x = pos.x - rect.origin.x + state.scroll_x;
+            let left_origin = rect.origin.x + desc.shell_left_inset();
+            let rel_x = pos.x - left_origin + state.scroll_x;
             let tab_w = desc.effective_tab_width().max(1.0);
-            if rel_x >= 0.0 && pos.x <= rect.origin.x + desc.strip_width() {
+            if rel_x >= 0.0 && pos.x <= left_origin + desc.strip_width() {
                 let idx = (rel_x / tab_w).floor() as usize;
                 if idx < desc.count() {
                     state.activate(&desc, idx);

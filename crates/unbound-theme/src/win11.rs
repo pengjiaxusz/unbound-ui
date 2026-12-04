@@ -31,7 +31,7 @@ fn c(r: u8, g: u8, b: u8, a: u8) -> Color {
 ///
 /// 这里按 WinUI 在 sRGB 空间的结果反解线性 alpha，把观感拉回原生。
 /// 参照底色取深色基准面 `#202020`；底色更亮时偏差略增，但仍在肉眼难辨的范围内。
-fn veil(alpha: u8) -> u8 {
+pub(crate) fn veil(alpha: u8) -> u8 {
     const BASE: f32 = 32.0;
     let base_linear = unbound_math::color::srgb_to_linear(BASE / 255.0);
     let target = BASE + (255.0 - BASE) * (f32::from(alpha) / 255.0);
@@ -64,10 +64,12 @@ pub fn dark() -> Palette {
         (Token::SURFACE, c(32, 32, 32, 255)),
         (Token::SURFACE_RAISED, c(43, 43, 43, 255)),
         (Token::SURFACE_SUNKEN, c(26, 26, 26, 255)),
-        // Win11 暗色壳层分层：主工作区 #191919、独立状态栏 #1c1c1c、胶囊输入 #2c2b33 半透明填充
+        // Win11 暗色壳层分层：主工作区 #191919、独立状态栏 #1c1c1c、半透明云母地址栏薄纱与壳层叠加面
         (Token::WORKSPACE_SURFACE, c(25, 25, 25, 255)),
         (Token::STATUS_BAR_SURFACE, c(28, 28, 28, 255)),
-        (Token::PILL_INPUT_FILL, c(44, 43, 51, 230)),
+        (Token::PILL_INPUT_FILL, c(255, 255, 255, veil(14))),
+        // WinUI 3 `LayerOnMicaBaseAltFillColorDefault`：供壳层选中标签、外凹角与地址栏共享的半透明云母叠加层
+        (Token::CHROME_SURFACE, c(255, 255, 255, veil(20))),
         // 列表/网格中性选中态：半透明深灰底 + 浅灰白 1px 细描边（不强绑亮蓝）
         (Token::ITEM_SELECTED_BG, c(255, 255, 255, veil(28))),
         (Token::ITEM_SELECTED_BORDER, c(255, 255, 255, veil(110))),
@@ -237,6 +239,8 @@ pub fn light() -> Palette {
         (Token::WORKSPACE_SURFACE, c(255, 255, 255, 255)),
         (Token::STATUS_BAR_SURFACE, c(243, 243, 243, 255)),
         (Token::PILL_INPUT_FILL, c(255, 255, 255, 204)),
+        // WinUI 3 `#B3FFFFFF`：浅色云母壳层选中标签、外凹角与地址栏共享薄纱
+        (Token::CHROME_SURFACE, c(255, 255, 255, 179)),
         (Token::ITEM_SELECTED_BG, c(0, 0, 0, light_base_veil(16))),
         (Token::ITEM_SELECTED_BORDER, c(0, 0, 0, light_base_veil(96))),
         // 嵌套工作台按深度递进的浅色阶梯与聚焦窗格轻量高亮
@@ -487,10 +491,17 @@ mod tests {
         assert_eq!(dark.color(Token::WORKSPACE_SURFACE), c(25, 25, 25, 255));
         // 次级深灰独立状态栏表面（#1c1c1c）
         assert_eq!(dark.color(Token::STATUS_BAR_SURFACE), c(28, 28, 28, 255));
-        // 无描边胶囊输入框填充（#2c2b33 附近半透明深灰）
+        // 无描边云母胶囊输入框填充（线性空间白色薄纱，自然透出底层云母）
         let pill = dark.color(Token::PILL_INPUT_FILL);
-        assert_eq!(pill, c(44, 43, 51, 230));
-        assert!(pill.a > 0.5 && pill.a < 1.0);
+        assert_eq!(pill, c(255, 255, 255, veil(14)));
+        assert!(pill.a > 0.0 && pill.a < 0.5);
+        // 壳层选中标签与外凹角共享半透明云母叠加层
+        let chrome_dark = dark.color(Token::CHROME_SURFACE);
+        assert_eq!(chrome_dark, c(255, 255, 255, veil(20)));
+        assert!(chrome_dark.a > 0.0 && chrome_dark.a < 0.5);
+        let chrome_light = light.color(Token::CHROME_SURFACE);
+        assert_eq!(chrome_light, c(255, 255, 255, 179));
+        assert!(chrome_light.a > 0.5 && chrome_light.a < 1.0);
 
         // 列表/网格选中态：半透明深灰底 + 浅灰白 1px 细描边（中性无蓝偏）+ 2px 近直角圆角
         let sel_bg = dark.color(Token::ITEM_SELECTED_BG);
