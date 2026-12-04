@@ -6993,6 +6993,7 @@ impl<'a> ViewBuilder<'a> {
             node_desc.column()
         };
         node_desc = node_desc
+            .absolute()
             .bounds(
                 rect.origin.x,
                 rect.origin.y,
