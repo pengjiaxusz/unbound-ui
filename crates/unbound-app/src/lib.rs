@@ -13217,7 +13217,8 @@ impl<A: Application> AppRuntime<A> {
                 for popup in &self.active_select_popups {
                     let st = store.entry::<unbound_widgets::SelectState>(popup.select_key);
                     st.close();
-                    self.dismissed_select_popups.insert(select_popup_key(popup.select_key));
+                    self.dismissed_select_popups
+                        .insert(select_popup_key(popup.select_key));
                 }
                 drop(store);
                 self.active_select_popups.clear();
@@ -20065,7 +20066,8 @@ impl<A: Application> AppRuntime<A> {
                 st.close();
             }
             self.sync_form_binding(select_key);
-            self.dismissed_select_popups.insert(select_popup_key(select_key));
+            self.dismissed_select_popups
+                .insert(select_popup_key(select_key));
             self.active_select_popups
                 .retain(|p| p.select_key != select_key);
             self.sync_overlay_context();
@@ -20345,7 +20347,8 @@ impl<A: Application> AppRuntime<A> {
                     for popup in &self.active_select_popups {
                         let st = store.entry::<unbound_widgets::SelectState>(popup.select_key);
                         st.close();
-                        self.dismissed_select_popups.insert(select_popup_key(popup.select_key));
+                        self.dismissed_select_popups
+                            .insert(select_popup_key(popup.select_key));
                     }
                     drop(store);
                     self.active_select_popups.clear();
@@ -20543,7 +20546,12 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 已被 `OverlayManager` 或 `Select` 弹层关闭、但尚未在下一帧重建出树的旧节点不再视为活跃边界。
     fn is_active_portal_boundary(&self, key: u64, id: NodeId) -> bool {
-        if self.overlays.stack().visible_entries().any(|entry| entry.node == key) {
+        if self
+            .overlays
+            .stack()
+            .visible_entries()
+            .any(|entry| entry.node == key)
+        {
             return true;
         }
         if key != 0
@@ -20650,7 +20658,9 @@ impl<A: Application> AppRuntime<A> {
             for region in self.router.regions() {
                 if region.layer == unbound_input::PORTAL_LAYER && nodes.contains(&region.node) {
                     let bounds = if has_offset {
-                        region.bounds.translate(Vec2::new(-host_offset.x, -host_offset.y))
+                        region
+                            .bounds
+                            .translate(Vec2::new(-host_offset.x, -host_offset.y))
                     } else {
                         region.bounds
                     };
@@ -27131,7 +27141,10 @@ mod tests {
             fn view(&mut self, _: &(), ui: &mut ViewBuilder<'_>) {
                 ui.container(
                     CONTAINER_KEY,
-                    RawNodeDesc::container().column().size(400.0, 300.0).gap(8.0),
+                    RawNodeDesc::container()
+                        .column()
+                        .size(400.0, 300.0)
+                        .gap(8.0),
                     |c| {
                         c.slider(
                             SLIDER_KEY,
@@ -27230,7 +27243,9 @@ mod tests {
         );
         let _ = rt.frame(0.0);
 
-        let slider_rect = rt.widget_rect(SLIDER_KEY).expect("slider layout rect must exist");
+        let slider_rect = rt
+            .widget_rect(SLIDER_KEY)
+            .expect("slider layout rect must exist");
         let y = slider_rect.origin.y + slider_rect.size.y * 0.5;
         let x_start = slider_rect.origin.x + slider_rect.size.x * 0.10;
         let x_mid = slider_rect.origin.x + slider_rect.size.x * 0.50;
@@ -27277,7 +27292,10 @@ mod tests {
             .copied()
             .filter(|(node, _, _)| *node == SLIDER_KEY)
             .collect();
-        assert!(!slider_drags.is_empty(), "SliderDesc drag must fire Drag into app.reduce");
+        assert!(
+            !slider_drags.is_empty(),
+            "SliderDesc drag must fire Drag into app.reduce"
+        );
         assert!(
             slider_drags.iter().all(|(_, consumed, _)| *consumed),
             "is_widget_consumed() must be true during SliderDesc Drag"
