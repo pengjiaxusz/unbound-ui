@@ -4958,7 +4958,8 @@ impl<'a> ViewBuilder<'a> {
         if has_surface {
             let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
             let surface_z = next_z_base.saturating_add(depth_z);
-            let hit_scrim = i32::from(next_z_base) >= PORTAL_Z_BASE
+            let hit_scrim = !is_interactive
+                && i32::from(next_z_base) >= PORTAL_Z_BASE
                 && fill_color == unbound_abi::FillColor::Token(unbound_theme::Token::SCRIM.raw());
             self.pending.push(PendingWidget {
                 key: effective_key
@@ -18610,10 +18611,13 @@ impl<A: Application> AppRuntime<A> {
                 }
                 WidgetSpec::InteractiveHit { z, cursor } => {
                     if rect.width() > 0.0 && rect.height() > 0.0 {
-                        let hit = Some(
+                        let hit = Some(if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+                            unbound_input::HitRegion::new(entry.key, 2, u32::from(*z), rect)
+                                .with_cursor(*cursor)
+                        } else {
                             unbound_input::HitRegion::ui(entry.key, u32::from(*z), rect)
-                                .with_cursor(*cursor),
-                        );
+                                .with_cursor(*cursor)
+                        });
                         self.collector.push(
                             entry.key,
                             WidgetOutput {
