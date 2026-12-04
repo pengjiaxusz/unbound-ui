@@ -1622,7 +1622,7 @@ fn devtools_keyboard_navigation_search_cycling_hide_and_forced_pseudo_states() {
     let _ = rt.frame(0.0);
     rt.key_tap(AppKey::F(12), Modifiers::default());
     let _ = rt.frame(1.0 / 60.0);
-    if let Some(snap) = rt.inspector().snapshot().cloned() {
+    if let Some(snap) = rt.inspector().last_snapshot().cloned() {
         rt.devtools_state_mut().expand_recursively(&snap, 0);
     }
     let _ = rt.frame(1.0 / 60.0);
