@@ -96,6 +96,11 @@ pub use slot_fixture::{
 };
 
 pub use avoidance::{
+    build_draggable_avoidance_item, DrawerExpandSide, EdgeAnchor, EdgeAnchoredOffset,
+    FloatingRailDrawerGeometry, FloatingRailDrawerLayout, DEFAULT_EDGE_SNAP_THRESHOLD,
+    DRAGGING_AVOIDANCE_PRIORITY,
+};
+pub use avoidance::{
     AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
     AvoidanceOffsetAnimator, AvoidanceRole, AvoidanceSolution, AvoidanceSolvedItem,
     LayeredAvoidanceSolver, DEFAULT_AVOIDANCE_ANIMATION_SPEED, DEFAULT_AVOIDANCE_DIRECTIONS,

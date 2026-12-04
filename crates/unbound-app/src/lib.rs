@@ -6948,6 +6948,75 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
+    /// 声明横向排布的绝对定位 Win11 全悬浮亚克力浮岛容器（8px 圆角 + 1px 描边 + 阴影 + GPU 亚克力背板）。
+    pub fn floating_acrylic_row(
+        &mut self,
+        key: u64,
+        rect: Rect,
+        padding: unbound_abi::Edges,
+        gap: f32,
+        preset: unbound_theme::AcrylicPreset,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.floating_acrylic_island_inner(key, rect, padding, gap, preset, true, build)
+    }
+
+    /// 声明纵向排布的绝对定位 Win11 全悬浮亚克力浮岛容器（8px 圆角 + 1px 描边 + 阴影 + GPU 亚克力背板）。
+    pub fn floating_acrylic_column(
+        &mut self,
+        key: u64,
+        rect: Rect,
+        padding: unbound_abi::Edges,
+        gap: f32,
+        preset: unbound_theme::AcrylicPreset,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.floating_acrylic_island_inner(key, rect, padding, gap, preset, false, build)
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn floating_acrylic_island_inner(
+        &mut self,
+        key: u64,
+        rect: Rect,
+        padding: unbound_abi::Edges,
+        gap: f32,
+        preset: unbound_theme::AcrylicPreset,
+        is_row: bool,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let radius = unbound_widgets::ACRYLIC_OVERLAY_RADIUS;
+        let mut node_desc = RawNodeDesc::container();
+        node_desc = if is_row {
+            node_desc.row().align(unbound_abi::Align::Center)
+        } else {
+            node_desc.column()
+        };
+        node_desc = node_desc
+            .bounds(
+                rect.origin.x,
+                rect.origin.y,
+                rect.size.x.max(1.0),
+                rect.size.y.max(1.0),
+            )
+            .padding(padding)
+            .gap(gap)
+            .radius(radius)
+            .border(u32::from(unbound_theme::Token::FLYOUT_STROKE.raw()), 1.0);
+        node_desc.flex_shrink = 0.0;
+        node_desc.shadow_blur = unbound_widgets::ACRYLIC_OVERLAY_SHADOW;
+        let effective_key = self.scoped_key(key);
+        let z_base = self.z_base;
+        let node = self.container(key, node_desc, build);
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node,
+            spec: WidgetSpec::AcrylicBackdrop { preset, radius },
+            z_base,
+        });
+        node
+    }
+
     /// 声明 Win11 风格面板卡片。
     ///
     /// Win11 的分组卡片是**近乎方角**的 4px 圆角 + 一层极细描边，
