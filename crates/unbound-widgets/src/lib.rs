@@ -28,7 +28,6 @@ pub mod draw_list;
 pub mod ergonomics;
 pub mod inventory;
 pub mod marquee;
-pub mod menu_composer;
 pub mod primitive;
 pub mod procedural_grid;
 pub mod search_box;

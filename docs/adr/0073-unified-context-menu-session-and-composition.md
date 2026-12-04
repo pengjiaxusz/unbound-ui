@@ -28,7 +28,7 @@
 
 ### 第二层：声明式菜单贡献与装配引擎
 
-- 在 `unbound_widgets::menu_composer` 中提供泛型 `MenuSection`、`MenuContribution`、`MenuContributor<Ctx>` 与 `MenuComposer<Ctx>`。
+- 在 `unbound_widgets::context_menu` 中提供泛型 `MenuSection`、`MenuContribution`、`MenuContributor<Ctx>` 与 `MenuComposer<Ctx>`。
 - 任意宿主可按上下文类型 `Ctx` 注册共享贡献者与视图专属贡献者；`compose(&ctx)` 确定性排序、在非空相邻分组间自动插入分隔符，并递归清理首尾及连续重复分隔符。
 
 ## 权衡与兼容性
