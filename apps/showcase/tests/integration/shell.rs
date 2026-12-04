@@ -4554,9 +4554,8 @@ fn sidebar_grouping_switcher_decouples_mode_from_navigation_and_syncs_planned() 
 #[test]
 fn performance_hud_buttons_switch_mode_metric_corner_and_pause_without_closing() {
     let mut app = GalleryApp::new();
-    app.resize(1440.0, 900.0);
     app.state.show_hud = true;
-    app.rebuild();
+    app.rebuild(1440.0, 900.0);
 
     let hud_overlay = target::id(Target::HudOverlay);
     // 默认以紧凑胶囊态悬浮，不遮挡右侧控件。
