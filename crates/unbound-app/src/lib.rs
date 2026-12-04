@@ -9829,6 +9829,11 @@ impl<A: Application> AppRuntime<A> {
         self.performance.record_frame(input);
         self.ctx.performance_snapshot = self.performance.snapshot().clone();
         self.ctx.perf_monitor_visible = self.performance.is_active();
+        self.sync_devtools_context_overrides();
+    }
+
+    /// 消费 `AppContext` 侧排队的 UI DevTools 策略覆写与动作请求，并同步只读镜像字段。
+    fn sync_devtools_context_overrides(&mut self) {
         if let Some(policy) = self.ctx.pending_devtools_policy.take() {
             self.set_devtools_policy(policy);
         }
@@ -11873,6 +11878,7 @@ impl<A: Application> AppRuntime<A> {
     /// 无脏标志且未强制重建的帧为空操作，报告 [`SceneDiff::Identical`]——零开销路径。
     ///
     pub fn frame(&mut self, dt: f32) -> FrameReport {
+        self.sync_devtools_context_overrides();
         self.frame_count = self.frame_count.wrapping_add(1);
         self.advance(dt);
         // 界面语言切换会改变东亚字体族（简中 / 繁中 / 日文 / 韩文的汉字字形不同）。

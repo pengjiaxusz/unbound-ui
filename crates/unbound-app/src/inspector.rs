@@ -377,6 +377,20 @@ impl Inspector {
         regions: &[HitRegion],
         pointer: Vec2,
     ) -> Option<u64> {
+        // 应用热区优先：若命中的有效页面热区不在 `UiWorld` 中（自绘/直拼场景），直接返回该热区键，
+        // 与回退投影树节点键保持一一对应。
+        for region in regions.iter().rev() {
+            if region.layer == DEBUG_LAYER || is_devtools_key(region.node) || region.node == 0 {
+                continue;
+            }
+            if !region.contains(pointer) {
+                continue;
+            }
+            if let Some(id) = world.find_key(region.node) {
+                return resolve_snapshot_key_for_id(world, id);
+            }
+            return Some(region.node);
+        }
         let id = pick_page_node_id(world, regions, pointer)?;
         resolve_snapshot_key_for_id(world, id)
     }

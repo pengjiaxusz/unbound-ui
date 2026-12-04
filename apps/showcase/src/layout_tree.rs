@@ -322,7 +322,7 @@ fn chrome_rects(width: f32, compact: bool) -> [Rect; 11] {
     // 逻辑视口太小，无法容纳输入框，此时浮层是唯一的入口。
     let search_width = if width < 900.0 {
         32.0
-    } else if width < 1000.0 {
+    } else if width < 1140.0 {
         170.0
     } else {
         (width * 0.24).clamp(220.0, 380.0)
