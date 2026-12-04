@@ -56,6 +56,8 @@ use unbound_widgets::progress::{ProgressDesc, ProgressState};
 use unbound_widgets::slider::SliderDesc;
 use unbound_widgets::switch::SwitchDesc;
 use unbound_widgets::{BackdropRequest, ControlState, SceneCollector, WidgetOutput};
+pub use unbound_widgets::{DevToolsLocale, DevToolsStrings};
+pub use unbound_world::NodeDebugMeta;
 use unbound_world::{NodeId, UiWorld};
 
 pub mod appearance;
@@ -4522,11 +4524,13 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明纵向堆叠容器。子节点按顺序布局。
+    #[track_caller]
     pub fn column(&mut self, key: u64, build: impl FnOnce(&mut Self)) -> NodeId {
         self.container(key, RawNodeDesc::container().column().gap(8.0), build)
     }
 
     /// 声明横向堆叠容器。
+    #[track_caller]
     pub fn row(&mut self, key: u64, build: impl FnOnce(&mut Self)) -> NodeId {
         self.container(key, RawNodeDesc::container().row().gap(8.0), build)
     }
@@ -4546,6 +4550,7 @@ impl<'a> ViewBuilder<'a> {
     /// 右上角固定渲染与 Showcase 一致的贴边几何窗口控制按钮（最小化 / 最大化 / 关闭），
     /// 并自动同步 `AppContext::window_maximized` 状态；其余控件通过插槽注入，空白区域自动
     /// 回落为系统原生拖拽与双击最大化。
+    #[track_caller]
     pub fn title_bar_custom(
         &mut self,
         desc: unbound_widgets::TitleBarDesc,
@@ -4570,6 +4575,10 @@ impl<'a> ViewBuilder<'a> {
             .align(unbound_abi::Align::Center)
             .gap(8.0);
         self.container(root_key, bar_desc, |bar| {
+            bar.world.set_debug_meta_if_absent(
+                bar.parent,
+                NodeDebugMeta::new("TitleBar").with_role_name("TitleBar"),
+            );
             // 背景绝对定位铺满整条标题栏，不随左右插槽的内边距偏移。
             let chrome_desc = RawNodeDesc::container()
                 .absolute()
@@ -4646,6 +4655,7 @@ impl<'a> ViewBuilder<'a> {
     ///
     /// 供标准标题栏与自定义顶栏共同复用：按 Win11 规范无间隔横向排布可见按钮、禁止 Flex 压缩，
     /// 并自动跟随 `AppContext::window_maximized` 同步最大化/还原图标。
+    #[track_caller]
     pub fn window_caption_buttons(
         &mut self,
         key: u64,
@@ -4672,6 +4682,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明最多包含 8 条显式列轨道的网格容器。
+    #[track_caller]
     pub fn grid(&mut self, key: u64, columns: &[Dim], build: impl FnOnce(&mut Self)) -> NodeId {
         let desc = RawNodeDesc::container()
             .display(unbound_abi::Display::Grid)
@@ -4762,7 +4773,44 @@ impl<'a> ViewBuilder<'a> {
         (effective_key, node)
     }
 
+    /// 使用显式语义调试元数据声明布局容器（自动将 `meta` 挂接到该容器节点）。
+    #[track_caller]
+    pub fn named_container(
+        &mut self,
+        key: u64,
+        meta: NodeDebugMeta,
+        desc: RawNodeDesc,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let node = self.container(key, desc, build);
+        self.world.set_debug_meta(node, meta);
+        node
+    }
+
+    /// 按当前帧已对账的节点键挂接语义调试元数据，支持对 `container` / `scroll_view` / `virtual_list` 等追加语义名。
+    pub fn set_node_debug_meta(&mut self, key: u64, meta: NodeDebugMeta) {
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
+        };
+        if let Some(&node) = self.node_keys.get(&effective_key) {
+            self.world.set_debug_meta(node, meta);
+        } else if effective_key != key {
+            if let Some(&node) = self.node_keys.get(&key) {
+                self.world.set_debug_meta(node, meta);
+            }
+        }
+    }
+
+    /// 直接为当前父容器节点挂接语义调试元数据（适用于在容器构建闭包内部标注当前节点）。
+    pub fn annotate_current_node(&mut self, meta: NodeDebugMeta) {
+        let current = self.parent;
+        self.world.set_debug_meta(current, meta);
+    }
+
     /// 使用显式描述符声明布局容器（若配置了背景填充、边框或阴影，将自动按树深度发射表面图元）。
+    #[track_caller]
     pub fn container(
         &mut self,
         key: u64,
@@ -4879,6 +4927,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式带不透明度作用域的布局容器：同时将 `opacity` 透传给自身表面与全部子孙图元。
+    #[track_caller]
     pub fn container_with_opacity(
         &mut self,
         key: u64,
@@ -4930,6 +4979,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 在当前容器中放置控件；实际发射在布局完成后进行。
+    #[track_caller]
     pub fn widget(&mut self, key: u64, mut desc: RawNodeDesc, spec: WidgetSpec) -> NodeId {
         desc.key = key;
         let intrinsic = match &spec {
@@ -5075,6 +5125,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 添加任意支持自动固有尺寸测量与布局的声明式 [`UiWidget`]。
+    #[track_caller]
     pub fn add<W: unbound_widgets::UiWidget + 'static>(&mut self, key: u64, widget: W) -> NodeId {
         let mut desc = RawNodeDesc::container();
         desc.flex_shrink = 0.0;
@@ -5082,6 +5133,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 添加任意带自定义布局约束的声明式 [`UiWidget`]。
+    #[track_caller]
     pub fn add_with_layout<W: unbound_widgets::UiWidget + 'static>(
         &mut self,
         key: u64,
@@ -5106,26 +5158,31 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式按钮快捷方式。
+    #[track_caller]
     pub fn button(&mut self, key: u64, desc: ButtonDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式复选框快捷方式。
+    #[track_caller]
     pub fn checkbox(&mut self, key: u64, desc: CheckboxDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式开关快捷方式。
+    #[track_caller]
     pub fn switch(&mut self, key: u64, desc: SwitchDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式滑动条快捷方式。
+    #[track_caller]
     pub fn slider(&mut self, key: u64, desc: SliderDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式文本输入框快捷方式。
+    #[track_caller]
     pub fn text_input(&mut self, key: u64, desc: unbound_widgets::TextInputDesc) -> NodeId {
         self.add(key, desc)
     }
@@ -5224,6 +5281,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式下拉选择框快捷方式。
+    #[track_caller]
     pub fn select(&mut self, key: u64, desc: unbound_widgets::SelectDesc) -> NodeId {
         // `self.add` 内部已自动将 `SelectDesc` 注册到 `registered_selects`，无需重复 push。
         self.add(key, desc)
@@ -5248,6 +5306,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式双向绑定下拉选择框快捷方式（带自定义节点布局）。
+    #[track_caller]
     pub fn select_bound_with_layout<S: 'static>(
         &mut self,
         key: impl KeyDiscriminator,
@@ -5289,31 +5348,37 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式徽章快捷方式。
+    #[track_caller]
     pub fn badge(&mut self, key: u64, desc: BadgeDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式分割线快捷方式。
+    #[track_caller]
     pub fn divider(&mut self, key: u64, desc: DividerDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式提示横幅快捷方式。
+    #[track_caller]
     pub fn alert(&mut self, key: u64, desc: AlertDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式进度指示器快捷方式。
+    #[track_caller]
     pub fn progress(&mut self, key: u64, desc: ProgressDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式增强媒体进度条快捷方式（支持悬停比例预览浮窗、动态 Contain 尺寸与内嵌波形插槽）。
+    #[track_caller]
     pub fn media_progress_bar(&mut self, key: u64, desc: MediaProgressBarDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式增强媒体进度条快捷方式（带自定义布局约束）。
+    #[track_caller]
     pub fn media_progress_bar_with_layout(
         &mut self,
         key: u64,
@@ -5324,6 +5389,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式媒体传输控制条快捷方式（支持 Video / Audio / AnimatedImage 三种能力裁剪模式）。
+    #[track_caller]
     pub fn media_transport_controls(
         &mut self,
         key: u64,
@@ -5333,6 +5399,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式媒体传输控制条快捷方式（带自定义布局约束）。
+    #[track_caller]
     pub fn media_transport_controls_with_layout(
         &mut self,
         key: u64,
@@ -5343,61 +5410,73 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式工具提示（Tooltip）快捷方式（支持窗口内自动翻转与安全边距钳制）。
+    #[track_caller]
     pub fn tooltip(&mut self, key: u64, desc: unbound_widgets::TooltipDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式快捷键录制框快捷方式。
+    #[track_caller]
     pub fn hotkey_input(&mut self, key: u64, desc: unbound_widgets::HotkeyInputDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式颜色选择器快捷方式。
+    #[track_caller]
     pub fn color_picker(&mut self, key: u64, desc: unbound_widgets::ColorPickerDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式颜色色块快捷方式（Win11 设置应用「个性化 > 颜色」里的色块网格单元）。
+    #[track_caller]
     pub fn color_swatch(&mut self, key: u64, desc: unbound_widgets::ColorSwatchDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式语法高亮只读代码块快捷方式。
+    #[track_caller]
     pub fn code_block(&mut self, key: u64, desc: unbound_widgets::CodeBlockDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式代码编辑器快捷方式。
+    #[track_caller]
     pub fn code_editor(&mut self, key: u64, desc: unbound_widgets::CodeEditorDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式数字输入框快捷方式。
+    #[track_caller]
     pub fn number_input(&mut self, key: u64, desc: unbound_widgets::NumberInputDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式可搜索组合框快捷方式。
+    #[track_caller]
     pub fn combobox(&mut self, key: u64, desc: unbound_widgets::ComboboxDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式自动补全输入框快捷方式。
+    #[track_caller]
     pub fn autocomplete(&mut self, key: u64, desc: unbound_widgets::AutoCompleteDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式标签页栏快捷方式。
+    #[track_caller]
     pub fn tabs(&mut self, key: u64, desc: unbound_widgets::TabsDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式折线/柱状/面积图表快捷方式。
+    #[track_caller]
     pub fn chart(&mut self, key: u64, desc: unbound_widgets::ChartDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式泛型数据表快捷方式。
+    #[track_caller]
     pub fn generic_data_table(
         &mut self,
         key: u64,
@@ -5407,21 +5486,25 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式 Schema 驱动表单快捷方式。
+    #[track_caller]
     pub fn schema_form(&mut self, key: u64, desc: unbound_widgets::SchemaFormDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式终端日志视图快捷方式。
+    #[track_caller]
     pub fn terminal_view(&mut self, key: u64, desc: unbound_widgets::TerminalViewDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式任务进度悬浮坞快捷方式。
+    #[track_caller]
     pub fn task_hud(&mut self, key: u64, desc: unbound_widgets::TaskHudDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式独立性能监测器快捷方式（ADR-0071）。
+    #[track_caller]
     pub fn performance_monitor(
         &mut self,
         key: u64,
@@ -5431,6 +5514,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 以嵌入式完整面板形态挂载指定性能快照的快捷方式。
+    #[track_caller]
     pub fn performance_monitor_embedded(
         &mut self,
         key: u64,
@@ -5441,26 +5525,31 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式流水线阶段条快捷方式。
+    #[track_caller]
     pub fn pipeline_view(&mut self, key: u64, desc: unbound_widgets::PipelineViewDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式几何矢量外壳图标快捷方式。
+    #[track_caller]
     pub fn shell_icon(&mut self, key: u64, desc: unbound_widgets::ShellIconDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式几何矢量图标按钮快捷方式。
+    #[track_caller]
     pub fn icon_button(&mut self, key: u64, desc: unbound_widgets::IconButtonDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式应用品牌徽标（圆角渐变色块 + 中心字母）快捷方式。
+    #[track_caller]
     pub fn brand_badge(&mut self, key: u64, desc: unbound_widgets::AppBrandBadgeDesc) -> NodeId {
         self.add(key, desc)
     }
 
     /// 声明式 Showcase 风格特性入口卡片快捷方式。
+    #[track_caller]
     pub fn feature_card(&mut self, key: u64, desc: unbound_widgets::FeatureCardDesc) -> NodeId {
         let mut layout = RawNodeDesc::container()
             .width(Dim::percent(100.0))
@@ -5470,6 +5559,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式图像控件（支持图集层与异步资产中心解析）。
+    #[track_caller]
     pub fn image(&mut self, key: u64, desc: unbound_widgets::ImageDesc) -> NodeId {
         let mut node_desc = RawNodeDesc::container();
         if desc.rect.width() > 0.0 {
@@ -5498,6 +5588,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 带自定义布局描述符的声明式程序化 SDF 网格控件。
+    #[track_caller]
     pub fn procedural_grid_with_layout(
         &mut self,
         key: u64,
@@ -5524,6 +5615,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 带自定义布局描述符的声明式四向自定义双色 GPU 渐变表面。
+    #[track_caller]
     pub fn gradient_surface_with_layout(
         &mut self,
         key: u64,
@@ -5546,6 +5638,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 带自定义布局描述符的声明式严格像素级正方形程序化棋盘格表面。
+    #[track_caller]
     pub fn checkerboard_with_layout(
         &mut self,
         key: u64,
@@ -5573,6 +5666,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// Declarative external texture image widget with custom layout descriptor and UV/transform options.
+    #[track_caller]
     pub fn image_external_with_layout(
         &mut self,
         key: u64,
@@ -5588,6 +5682,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// Declarative transform gizmo with an active drag preview and snap guides.
+    #[track_caller]
     pub fn gizmo_with_preview(
         &mut self,
         key: u64,
@@ -5609,6 +5704,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式视频表面控件：未就绪或已驱逐时绘制受控圆角占位图元，就绪后发射 `PRIM_IMAGE` 采样绑定槽位。
+    #[track_caller]
     pub fn video_surface(&mut self, key: u64, desc: VideoSurfaceDesc) -> NodeId {
         let node_desc = RawNodeDesc::container().size(desc.size.x.max(0.0), desc.size.y.max(0.0));
         self.widget(key, node_desc, WidgetSpec::VideoSurface(desc))
@@ -5674,6 +5770,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 使用 [`Draw2dListDesc`] 提交声明式轻量级 2D 批量绘制列表（支持 `PassLayer` 与 chunked 原点）。
+    #[track_caller]
     pub fn canvas_draw_list_desc(
         &mut self,
         id: u64,
@@ -5764,6 +5861,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式 3D 视口控件（允许传入自定义布局容器约束）。
+    #[track_caller]
     pub fn viewport_3d_with_layout(
         &mut self,
         key: impl KeyDiscriminator,
@@ -5796,6 +5894,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式虚拟树形视图控件。
+    #[track_caller]
     pub fn tree_view(
         &mut self,
         key: u64,
@@ -5896,6 +5995,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式双模路径地址栏控件。
+    #[track_caller]
     pub fn address_bar(
         &mut self,
         key: u64,
@@ -5926,6 +6026,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式通用表头控件（支持列对齐、1px 竖分隔线、独立排序矢量箭头、边界拖拽调宽、列尾过滤按钮与横向滚动联动）。
+    #[track_caller]
     pub fn column_header_bar(
         &mut self,
         key: u64,
@@ -5956,6 +6057,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式停靠面板树控件。
+    #[track_caller]
     pub fn dock(&mut self, key: u64, state: &unbound_widgets::DockState) -> NodeId {
         let node_desc = RawNodeDesc::container()
             .width(Dim::percent(100.0))
@@ -5970,6 +6072,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式画布缩略导航小地图控件。
+    #[track_caller]
     pub fn minimap(
         &mut self,
         key: u64,
@@ -5991,6 +6094,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式统一浮层容器：接入 [`OverlayManager`] Z 序、焦点陷阱、外部点击与 `Esc` 关闭以及锚点裁剪。
+    #[track_caller]
     pub fn overlay_layer(
         &mut self,
         key: u64,
@@ -6038,6 +6142,10 @@ impl<'a> ViewBuilder<'a> {
             .portal_root();
         let (_, overlay_node) =
             self.reconcile_node(key, container_desc, core::panic::Location::caller());
+        self.world.set_debug_meta_if_absent(
+            overlay_node,
+            NodeDebugMeta::new("OverlayLayer").with_role_name("OverlayLayer"),
+        );
         let pending_start = self.pending.len();
         self.parent = overlay_node;
         build(self);
@@ -6068,6 +6176,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明窗口级内容覆盖层（支持 `BelowTitleBar` 避让标题栏与 `FullWindow` 全窗沉浸模式）。
+    #[track_caller]
     pub fn window_content_overlay(
         &mut self,
         desc: WindowContentOverlayDesc,
@@ -6121,6 +6230,10 @@ impl<'a> ViewBuilder<'a> {
             .portal_root();
         let (_, overlay_node) =
             self.reconcile_node(desc.key, container_desc, core::panic::Location::caller());
+        self.world.set_debug_meta_if_absent(
+            overlay_node,
+            NodeDebugMeta::new("WindowContentOverlay").with_role_name("WindowContentOverlay"),
+        );
         if desc.opaque_occludes_background {
             self.pending.push(PendingWidget {
                 key: effective_key
@@ -6514,6 +6627,7 @@ impl<'a> ViewBuilder<'a> {
     ///
     /// 仅对与当前视口（含上下 `overscan` 行余量）相交的索引区间调用 `build_item`，
     /// 前后不可见区域不构造任何子节点。
+    #[track_caller]
     pub fn virtual_list(
         &mut self,
         key: u64,
@@ -6541,6 +6655,10 @@ impl<'a> ViewBuilder<'a> {
         // 满高容器在纵向父容器里必须禁止收缩，否则同层还有其它满高兄弟时会被压扁。
         desc.flex_shrink = 0.0;
         let (_, scroll_node) = self.reconcile_node(key, desc, core::panic::Location::caller());
+        self.world.set_debug_meta_if_absent(
+            scroll_node,
+            NodeDebugMeta::new("VirtualList").with_role_name("VirtualList"),
+        );
         self.declare_semantic(key, Role::List, "VirtualList");
 
         let parent_saved = core::mem::replace(&mut self.parent, scroll_node);
@@ -6600,6 +6718,7 @@ impl<'a> ViewBuilder<'a> {
     ///
     /// 按最短列优先排布全部条目矩形，但仅对与当前视口（含上下 `overscan` 逻辑像素余量）
     /// 相交的条目调用 `build_item`。
+    #[track_caller]
     pub fn virtual_masonry(
         &mut self,
         key: u64,
@@ -6671,6 +6790,10 @@ impl<'a> ViewBuilder<'a> {
         }
         let (_, scroll_node) =
             self.reconcile_node(key, container_desc, core::panic::Location::caller());
+        self.world.set_debug_meta_if_absent(
+            scroll_node,
+            NodeDebugMeta::new("VirtualMasonry").with_role_name("VirtualMasonry"),
+        );
         self.declare_semantic(key, Role::Grid, "VirtualMasonry");
         if effective_key != 0 {
             let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
@@ -6742,6 +6865,7 @@ impl<'a> ViewBuilder<'a> {
         scroll_node
     }
 
+    #[track_caller]
     pub fn stage_box(
         &mut self,
         key: u64,
@@ -6762,6 +6886,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式 Showcase 风格章节卡片容器（`radius = 12.0`, 标题 + 右侧胶囊徽章组 + 副标题 + 内容区）。
+    #[track_caller]
     pub fn showcase_card(
         &mut self,
         key: u64,
@@ -6850,6 +6975,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明全屏遮罩居中模态弹窗容器（自动开启 `z_index = 1200` 浮层与 `SCRIM` 命中遮罩）。
+    #[track_caller]
     pub fn modal_scrim(
         &mut self,
         scrim_key: u64,
@@ -6887,6 +7013,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明右侧滑出抽屉浮层容器（自动开启 `z_index = 1150` 浮层与左侧半透明遮罩）。
+    #[track_caller]
     pub fn drawer_right(
         &mut self,
         scrim_key: u64,
@@ -6920,6 +7047,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明式卡片容器快捷方式（自动绘制 `CARD_BG` 背景、`CARD_BORDER` 边框与圆角）。
+    #[track_caller]
     pub fn card(
         &mut self,
         key: u64,
@@ -6947,6 +7075,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明宽屏居中最大宽度阅读列容器（避免超宽显示器下表单与列表横向拉爆或偏左失衡）。
+    #[track_caller]
     pub fn centered_reading_column(
         &mut self,
         key: u64,
@@ -6971,6 +7100,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明 Win11 应用内亚克力浮层容器（8px 圆角 + 1px `FLYOUT_STROKE` 高光描边 + 柔和海拔阴影 + 真实 GPU 亚克力背板，ADR-0067）。
+    #[track_caller]
     pub fn acrylic_flyout(
         &mut self,
         key: u64,
@@ -7018,6 +7148,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明纵向排布的绝对定位 Win11 全悬浮亚克力浮岛容器（8px 圆角 + 1px 描边 + 阴影 + GPU 亚克力背板）。
+    #[track_caller]
     pub fn floating_acrylic_column(
         &mut self,
         key: u64,
@@ -7082,6 +7213,7 @@ impl<'a> ViewBuilder<'a> {
     /// Win11 的分组卡片是**近乎方角**的 4px 圆角 + 一层极细描边，
     /// 层次来自「同一张云母上叠一层薄纱」，而不是大圆角加投影——
     /// 后者是 Material / Fluent 旧版观感。这里刻意不发射阴影。
+    #[track_caller]
     pub fn panel_card(
         &mut self,
         key: u64,
@@ -7102,6 +7234,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明深色内凹舞台容器框（适用于代码预览、路径框、子列表）。
+    #[track_caller]
     pub fn sunken_box(
         &mut self,
         key: u64,
@@ -7127,6 +7260,7 @@ impl<'a> ViewBuilder<'a> {
     /// 靠 1px 分隔线而不是留白隔开——这正是 Win11 设置页「一张卡片里排若干行」
     /// 的读法。卡片本身是 4px 圆角的薄纱加细描边，没有阴影。
     /// 内置 [`SettingsCard`] 包装器，自动管理设置行排版与连续多行间的 1px 分隔线。
+    #[track_caller]
     pub fn settings_card(
         &mut self,
         key: impl KeyDiscriminator,
@@ -7152,6 +7286,7 @@ impl<'a> ViewBuilder<'a> {
     ///
     /// 文字左缩进恒为 57px（`SETTINGS_ROW_TEXT_INSET`）——与 Win11 原生一致：
     /// 不论该行有没有前置图标，标题与副标题都落在同一条竖线上。
+    #[track_caller]
     pub fn settings_row(&mut self, key: u64, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
             .column()
@@ -7168,6 +7303,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明带前置图标槽的设置行（左侧留出图标位，文字缩进与无图标行对齐）。
+    #[track_caller]
     pub fn settings_row_with_icon(&mut self, key: u64, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
             .column()
@@ -7195,6 +7331,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明两端对齐的水平行容器（`width: 100%`, `Justify::SpaceBetween`, `Align::Center`）。
+    #[track_caller]
     pub fn row_between(&mut self, key: u64, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
             .row()
@@ -7211,6 +7348,7 @@ impl<'a> ViewBuilder<'a> {
     /// 与 [`Self::row_between`] 的差别：两端对齐会把「图标 + 文字」这一组整体
     /// 推到最左、把行内控件推到最右；左对齐版本让中间的 `col_grow` 自然吸收
     /// 剩余宽度，于是**文字紧跟在图标之后**——这正是 Win11 设置行的读法。
+    #[track_caller]
     pub fn row_start(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
             .row()
@@ -7223,6 +7361,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明垂直居中的水平行容器（`Align::Center`）。
+    #[track_caller]
     pub fn row_center(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
             .row()
@@ -7233,6 +7372,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明自动换行的水平流式容器（适用于筛选项胶囊组、工具栏按钮组）。
+    #[track_caller]
     pub fn row_wrap(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
             .row()
@@ -7245,6 +7385,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明占满宽度的纵向堆叠容器。
+    #[track_caller]
     pub fn col_stretch(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
             .column()
@@ -7261,6 +7402,7 @@ impl<'a> ViewBuilder<'a> {
     /// 必须改用本方法，否则左列会吃掉整行宽度，把右侧按钮挤出可视区；同时默认补齐
     /// `min_height = Dim::px(0.0)`，防止 Taffy `min-height: auto` 撑破纵向父容器
     /// 导致底部状态栏等兄弟节点被挤出视口。
+    #[track_caller]
     pub fn col_grow(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container().column().gap(gap);
         desc.min_width = Dim::px(0.0);
@@ -7274,11 +7416,16 @@ impl<'a> ViewBuilder<'a> {
     pub fn spacer(&mut self, key: u64) -> NodeId {
         let mut desc = RawNodeDesc::container();
         desc.flex_grow = 1.0;
-        self.reconcile_node(key, desc, core::panic::Location::caller())
-            .1
+        let node = self
+            .reconcile_node(key, desc, core::panic::Location::caller())
+            .1;
+        self.world
+            .set_debug_meta_if_absent(node, NodeDebugMeta::new("Spacer").with_role_name("Spacer"));
+        node
     }
 
     /// 声明式滚动视图容器快捷方式（支持真实裁剪、平移与滚轮滚动）。
+    #[track_caller]
     pub fn scroll_view(
         &mut self,
         key: u64,
@@ -7299,6 +7446,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 使用自定义外部布局描述符声明滚动视图容器。
+    #[track_caller]
     pub fn scroll_view_with(
         &mut self,
         key: u64,
@@ -7317,6 +7465,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 使用自定义布局描述符、滚动条可见性策略与人机厚度样式声明滚动视图容器。
+    #[track_caller]
     pub fn scroll_view_with_visibility(
         &mut self,
         key: u64,
@@ -7333,6 +7482,10 @@ impl<'a> ViewBuilder<'a> {
         }
         let (effective_key, scroll_node) =
             self.reconcile_node(key, desc, core::panic::Location::caller());
+        self.world.set_debug_meta_if_absent(
+            scroll_node,
+            NodeDebugMeta::new("ScrollView").with_role_name("ScrollView"),
+        );
         let parent_saved = core::mem::replace(&mut self.parent, scroll_node);
         let mut inner_desc = if vertical {
             RawNodeDesc::container()
@@ -7397,6 +7550,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 带完整配置（比例范围、热区/细线尺寸、配色与比例变更回调）的可交互分栏容器。
+    #[track_caller]
     pub fn split_pane_with(
         &mut self,
         key: u64,
@@ -7494,6 +7648,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 放置自动换行段落。其跨越容器宽度，测量高度来自 [`TextEngine::wrap`]。
+    #[track_caller]
     pub fn text(&mut self, key: u64, text: impl Into<String>, style: TextStyle) -> NodeId {
         let text = text.into();
         let is_long_paragraph = text.len() > 64 || text.contains('\n');
@@ -7528,6 +7683,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 放置带语义颜色令牌的单行自适应宽度文本标签。
+    #[track_caller]
     pub fn text_inline(
         &mut self,
         key: u64,
@@ -7550,6 +7706,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// `text_inline` 的语义别名。
+    #[track_caller]
     pub fn text_colored(
         &mut self,
         key: u64,
@@ -7561,6 +7718,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 放置主前景色（`TEXT_PRIMARY`）单行文本。
+    #[track_caller]
     pub fn text_primary(
         &mut self,
         key: u64,
@@ -7574,12 +7732,14 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 放置次级柔和色（`TEXT_SECONDARY`）单行文本。
+    #[track_caller]
     pub fn text_muted(&mut self, key: u64, text: impl Into<String>, size: f32) -> NodeId {
         let style = TextStyle::sized(size);
         self.text_inline(key, text, style, unbound_theme::Token::TEXT_SECONDARY)
     }
 
     /// 放置强调色（`PRIMARY`）单行文本。
+    #[track_caller]
     pub fn text_accent(
         &mut self,
         key: u64,
@@ -7593,6 +7753,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// Place a single-line rich text widget rendering colored [`unbound_text::TextSpan`] runs.
+    #[track_caller]
     pub fn rich_text_line(&mut self, key: u64, desc: unbound_widgets::RichTextLineDesc) -> NodeId {
         let mut node_desc = RawNodeDesc::container().key(key);
         node_desc.flex_shrink = 0.0;
@@ -7615,6 +7776,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// Place a single-line rich text widget from raw text, colored spans, and a base text style.
+    #[track_caller]
     pub fn rich_text_spans(
         &mut self,
         key: u64,
@@ -7628,6 +7790,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// Place a monospace single-line rich text widget (for syntax-highlighted code or logs).
+    #[track_caller]
     pub fn rich_text_line_mono(
         &mut self,
         key: u64,
@@ -7774,6 +7937,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 为本帧挂载且处于展开态（`open == true`）的下拉选择框自动在顶层渲染选项列表浮层。
+    #[track_caller]
     pub fn render_open_select_popups(&mut self) {
         let registered = core::mem::take(self.registered_selects);
         for (select_key, desc) in registered {
@@ -9437,6 +9601,77 @@ impl<A: Application> AppRuntime<A> {
             return Some(self.mark_devtools_paint());
         }
 
+        // 2.5 正在拖选 DevTools 文本跨度：实时更新选区焦点索引并保持 I-beam 光标。
+        if self
+            .inspector
+            .devtools()
+            .text_selection
+            .is_some_and(|sel| sel.dragging)
+        {
+            let changed = {
+                let dt = self.inspector.devtools_mut();
+                if let Some(mut sel) = dt.text_selection {
+                    if let Some(span) = dt.selectable_spans.iter().find(|s| s.id == sel.span_id) {
+                        let next_focus = span.hit_char_index(pos.x);
+                        if next_focus != sel.focus {
+                            sel.focus = next_focus;
+                            dt.text_selection = Some(sel);
+                            if sel.focus != sel.anchor {
+                                dt.last_span_click = None;
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            self.ctx.cursor = CursorKind::Text;
+            return Some(if changed {
+                self.mark_devtools_paint()
+            } else {
+                DirtyFlags::NONE
+            });
+        }
+
+        // 2.6 DevTools 独立右键菜单打开期间：更新悬停条目高亮并严格消费移动事件。
+        if self.inspector.devtools().context_menu.open {
+            let hit_devtools = self.devtools_hit_at(pos);
+            let next_hover = hit_devtools.and_then(|(key, _)| {
+                let unbound_widgets::DevToolsHitTarget::ContextMenuItem(idx) =
+                    unbound_widgets::decode_devtools_key(key)?
+                else {
+                    return None;
+                };
+                self.inspector
+                    .devtools()
+                    .context_menu
+                    .items
+                    .get(idx)
+                    .filter(|item| item.enabled)
+                    .map(|_| idx)
+            });
+            let hover_changed = self.inspector.devtools().context_menu.hovered_index != next_hover;
+            if hover_changed {
+                self.inspector.devtools_mut().context_menu.hovered_index = next_hover;
+            }
+            self.ctx.hovered = None;
+            self.ctx.cursor = if next_hover.is_some() {
+                CursorKind::Pointer
+            } else {
+                CursorKind::Default
+            };
+            return Some(if hover_changed {
+                self.mark_devtools_paint()
+            } else {
+                DirtyFlags::NONE
+            });
+        }
+
         let layout = self.devtools_layout();
         let hit_devtools = self.devtools_hit_at(pos);
         let in_panel = hit_devtools.is_some() || layout.panel_rect.contains_point(pos);
@@ -9511,17 +9746,107 @@ impl<A: Application> AppRuntime<A> {
         let viewport = self.ctx.viewport;
         let layout = self.devtools_layout();
         let hit_devtools = self.devtools_hit_at(pos);
+        let target = hit_devtools.and_then(|(key, _)| unbound_widgets::decode_devtools_key(key));
+
+        // 0. DevTools 独立右键菜单打开期间优先拦截：点击菜单项执行动作并关闭；点击外部关闭并消费事件。
+        if self.inspector.devtools().context_menu.open {
+            self.ctx.pointer = pos;
+            self.inspector.set_panel_swallow_next_up(Some(button));
+            match button {
+                PointerButton::Left => match target {
+                    Some(unbound_widgets::DevToolsHitTarget::ContextMenuItem(idx)) => {
+                        let maybe_action = self
+                            .inspector
+                            .devtools()
+                            .context_menu
+                            .items
+                            .get(idx)
+                            .and_then(|item| item.enabled.then_some(item.action));
+                        if let Some(action) = maybe_action {
+                            self.execute_devtools_context_action(action);
+                            self.inspector.devtools_mut().close_context_menu();
+                            return Some(self.mark_devtools_paint());
+                        }
+                        return Some(DirtyFlags::NONE);
+                    }
+                    Some(unbound_widgets::DevToolsHitTarget::ContextMenu) => {
+                        return Some(DirtyFlags::NONE);
+                    }
+                    _ => {
+                        self.inspector.devtools_mut().close_context_menu();
+                        return Some(self.mark_devtools_paint());
+                    }
+                },
+                PointerButton::Right => {
+                    self.inspector.devtools_mut().close_context_menu();
+                    if !layout.panel_rect.contains_point(pos) {
+                        return Some(self.mark_devtools_paint());
+                    }
+                    // 若在面板内继续右键点击新目标，直接落入下方右键分发逻辑重新弹出菜单。
+                }
+                _ => {
+                    self.inspector.devtools_mut().close_context_menu();
+                    return Some(self.mark_devtools_paint());
+                }
+            }
+        }
+
         let in_panel = hit_devtools.is_some() || layout.panel_rect.contains_point(pos);
 
         if in_panel {
             self.ctx.pointer = pos;
             self.inspector.set_panel_swallow_next_up(Some(button));
+            self.inspector.devtools_mut().panel_has_focus = true;
+
+            // 面板内右键点击：完全由 DevTools 独立托管，绝不写入宿主 active_context_menus 或触发 Inspect Element。
+            if button == PointerButton::Right {
+                match target {
+                    Some(
+                        unbound_widgets::DevToolsHitTarget::TreeRow(node_idx)
+                        | unbound_widgets::DevToolsHitTarget::TreeToggle(node_idx),
+                    ) => {
+                        if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
+                            if let Some(node) = snapshot.nodes.get(node_idx) {
+                                let node_key = node.key;
+                                self.inspector.devtools_mut().apply_action(
+                                    unbound_widgets::DevToolsAction::SelectNode(node_key),
+                                    viewport,
+                                );
+                                let has_source_loc = snapshot.selected.as_ref().is_some_and(|d| {
+                                    d.key == node_key && !d.source_loc.trim().is_empty()
+                                }) || self
+                                    .inspector
+                                    .node_source_loc(&self.world, node_key)
+                                    .is_some();
+                                self.inspector
+                                    .devtools_mut()
+                                    .open_tree_context_menu_with_source(
+                                        &snapshot,
+                                        node_idx,
+                                        pos,
+                                        has_source_loc,
+                                    );
+                                return Some(self.mark_devtools_paint());
+                            }
+                        }
+                        return Some(DirtyFlags::NONE);
+                    }
+                    Some(unbound_widgets::DevToolsHitTarget::SelectableSpan(span_id)) => {
+                        self.inspector
+                            .devtools_mut()
+                            .open_detail_context_menu(span_id, pos);
+                        return Some(self.mark_devtools_paint());
+                    }
+                    _ => {
+                        return Some(DirtyFlags::NONE);
+                    }
+                }
+            }
+
             if button != PointerButton::Left {
                 return Some(DirtyFlags::NONE);
             }
 
-            let target =
-                hit_devtools.and_then(|(key, _)| unbound_widgets::decode_devtools_key(key));
             let mut changed = false;
 
             // 点击面板内非搜索框区域时自动退出搜索聚焦。
@@ -9532,6 +9857,16 @@ impl<A: Application> AppRuntime<A> {
                     unbound_widgets::DevToolsAction::FocusSearch(false),
                     viewport,
                 );
+                changed = true;
+            }
+
+            // 点击面板内非可选中文本跨度时清空既有文本选区。
+            if !matches!(
+                target,
+                Some(unbound_widgets::DevToolsHitTarget::SelectableSpan(_))
+            ) && self.inspector.devtools().text_selection.is_some()
+            {
+                self.inspector.devtools_mut().clear_text_selection();
                 changed = true;
             }
 
@@ -9598,7 +9933,9 @@ impl<A: Application> AppRuntime<A> {
                         .filter(|loc| !loc.is_empty())
                     {
                         self.ctx.clipboard_set(&loc);
-                        self.inspector.devtools_mut().last_copied_source = Some(loc);
+                        let dt = self.inspector.devtools_mut();
+                        dt.last_copied_source = Some(loc);
+                        dt.trigger_copy_feedback();
                         changed = true;
                     }
                 }
@@ -9610,7 +9947,9 @@ impl<A: Application> AppRuntime<A> {
                         .map(unbound_widgets::format_diagnostic_summary)
                     {
                         self.ctx.clipboard_set(&summary);
-                        self.inspector.devtools_mut().last_copied_summary = Some(summary);
+                        let dt = self.inspector.devtools_mut();
+                        dt.last_copied_summary = Some(summary);
+                        dt.trigger_copy_feedback();
                         changed = true;
                     }
                 }
@@ -9655,7 +9994,44 @@ impl<A: Application> AppRuntime<A> {
                         changed = true;
                     }
                 }
-                Some(unbound_widgets::DevToolsHitTarget::Panel) | None => {}
+                Some(unbound_widgets::DevToolsHitTarget::SelectableSpan(span_id)) => {
+                    let now_ms = self.now_ms();
+                    let dt = self.inspector.devtools_mut();
+                    if let Some(span) = dt.selectable_spans.iter().find(|s| s.id == span_id) {
+                        let idx = span.hit_char_index(pos.x);
+                        let char_count = span.char_count();
+                        let is_double = dt.last_span_click.is_some_and(|rec| {
+                            rec.span_id == span_id && now_ms.saturating_sub(rec.time_ms) <= 350
+                        });
+                        if is_double {
+                            dt.text_selection = Some(unbound_widgets::DevToolsTextSelection {
+                                span_id,
+                                anchor: 0,
+                                focus: char_count,
+                                dragging: false,
+                            });
+                            dt.last_span_click = None;
+                        } else {
+                            dt.text_selection = Some(unbound_widgets::DevToolsTextSelection {
+                                span_id,
+                                anchor: idx,
+                                focus: idx,
+                                dragging: true,
+                            });
+                            dt.last_span_click = Some(unbound_widgets::DevToolsSpanClickRecord {
+                                span_id,
+                                time_ms: now_ms,
+                            });
+                        }
+                        changed = true;
+                    }
+                }
+                Some(
+                    unbound_widgets::DevToolsHitTarget::Panel
+                    | unbound_widgets::DevToolsHitTarget::ContextMenu
+                    | unbound_widgets::DevToolsHitTarget::ContextMenuItem(_),
+                )
+                | None => {}
             }
 
             return Some(if changed {
@@ -9686,13 +10062,174 @@ impl<A: Application> AppRuntime<A> {
             return Some(self.mark_devtools_paint());
         }
 
-        // 非 Pick 模式点击页面区域时，若搜索框原先聚焦则失焦并放行点击给底层应用。
+        // 非 Pick 模式点击页面区域时，退出 DevTools 面板焦点并失焦搜索框，放行点击给底层应用。
+        self.inspector.devtools_mut().panel_has_focus = false;
         if self.inspector.devtools().search_focused {
             self.inspector.devtools_mut().search_focused = false;
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::PAINT;
         }
         None
+    }
+
+    /// 执行 DevTools 独立右键菜单语义动作（写入剪贴板、子树展开/折叠、选中父节点、切盒模型或填过滤词）。
+    fn execute_devtools_context_action(&mut self, action: unbound_widgets::DevToolsContextAction) {
+        let viewport = self.ctx.viewport;
+        let target = self.inspector.devtools().context_menu.target;
+        match target {
+            Some(unbound_widgets::DevToolsContextTarget::TreeNode { node_idx }) => {
+                let Some(snapshot) = self.inspector.last_snapshot().cloned() else {
+                    return;
+                };
+                let Some(node) = snapshot.nodes.get(node_idx) else {
+                    return;
+                };
+                match action {
+                    unbound_widgets::DevToolsContextAction::CopyDisplayName => {
+                        let text = node
+                            .display_name
+                            .clone()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| {
+                                if !node.label.trim().is_empty() {
+                                    node.label.clone()
+                                } else {
+                                    node.tag.clone()
+                                }
+                            });
+                        self.ctx.clipboard_set(&text);
+                        self.inspector.devtools_mut().trigger_copy_feedback();
+                    }
+                    unbound_widgets::DevToolsContextAction::CopySemanticId => {
+                        if let Some(sem) =
+                            node.semantic_id.as_deref().filter(|s| !s.trim().is_empty())
+                        {
+                            self.ctx.clipboard_set(sem);
+                            self.inspector.devtools_mut().trigger_copy_feedback();
+                        }
+                    }
+                    unbound_widgets::DevToolsContextAction::CopyTreePath => {
+                        if !node.tree_path.trim().is_empty() {
+                            self.ctx.clipboard_set(&node.tree_path);
+                            self.inspector.devtools_mut().trigger_copy_feedback();
+                        }
+                    }
+                    unbound_widgets::DevToolsContextAction::CopyNodeKey => {
+                        let text = format!("{:#x}", node.key);
+                        self.ctx.clipboard_set(&text);
+                        self.inspector.devtools_mut().trigger_copy_feedback();
+                    }
+                    unbound_widgets::DevToolsContextAction::CopySourceLocation => {
+                        let loc = snapshot
+                            .selected
+                            .as_ref()
+                            .filter(|d| d.key == node.key && !d.source_loc.trim().is_empty())
+                            .map(|d| d.source_loc.clone())
+                            .or_else(|| self.inspector.node_source_loc(&self.world, node.key));
+                        if let Some(loc) = loc {
+                            self.ctx.clipboard_set(&loc);
+                            let dt = self.inspector.devtools_mut();
+                            dt.last_copied_source = Some(loc);
+                            dt.trigger_copy_feedback();
+                        }
+                    }
+                    unbound_widgets::DevToolsContextAction::CopyNodeSummary => {
+                        let summary = snapshot
+                            .selected
+                            .as_ref()
+                            .filter(|d| d.key == node.key)
+                            .map(unbound_widgets::format_diagnostic_summary)
+                            .unwrap_or_else(|| {
+                                format!("{}#{:#x} ({})", node.tag, node.key, node.tree_path)
+                            });
+                        self.ctx.clipboard_set(&summary);
+                        let dt = self.inspector.devtools_mut();
+                        dt.last_copied_summary = Some(summary);
+                        dt.trigger_copy_feedback();
+                    }
+                    unbound_widgets::DevToolsContextAction::ExpandRecursively => {
+                        let _ = self
+                            .inspector
+                            .devtools_mut()
+                            .expand_recursively(&snapshot, node_idx);
+                    }
+                    unbound_widgets::DevToolsContextAction::CollapseChildren => {
+                        let _ = self
+                            .inspector
+                            .devtools_mut()
+                            .collapse_children(&snapshot, node_idx);
+                    }
+                    unbound_widgets::DevToolsContextAction::SelectParent => {
+                        let _ = self
+                            .inspector
+                            .devtools_mut()
+                            .select_parent(&snapshot, node_idx);
+                    }
+                    unbound_widgets::DevToolsContextAction::ToggleBoxModel => {
+                        self.inspector.devtools_mut().apply_action(
+                            unbound_widgets::DevToolsAction::ToggleBoxModel,
+                            viewport,
+                        );
+                    }
+                    unbound_widgets::DevToolsContextAction::FilterByTag
+                        if !node.tag.trim().is_empty() =>
+                    {
+                        self.inspector.devtools_mut().apply_action(
+                            unbound_widgets::DevToolsAction::SetSearchQuery(node.tag.clone()),
+                            viewport,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            Some(unbound_widgets::DevToolsContextTarget::DetailSpan { span_id }) => {
+                let maybe_span = self
+                    .inspector
+                    .devtools()
+                    .selectable_spans
+                    .iter()
+                    .find(|s| s.id == span_id)
+                    .cloned();
+                match action {
+                    unbound_widgets::DevToolsContextAction::CopySelection => {
+                        if let Some(text) = self.inspector.devtools().selected_text() {
+                            self.ctx.clipboard_set(&text);
+                            self.inspector.devtools_mut().trigger_copy_feedback();
+                        }
+                    }
+                    unbound_widgets::DevToolsContextAction::CopyValue => {
+                        if let Some(span) = maybe_span {
+                            let text = span.value_text.unwrap_or(span.text);
+                            if !text.is_empty() {
+                                self.ctx.clipboard_set(&text);
+                                self.inspector.devtools_mut().trigger_copy_feedback();
+                            }
+                        }
+                    }
+                    unbound_widgets::DevToolsContextAction::CopyProperty => {
+                        if let Some(span) = maybe_span {
+                            if let Some(key_lbl) = span.key_label {
+                                let val = span.value_text.unwrap_or(span.text);
+                                let text = format!("{key_lbl}: {val}");
+                                self.ctx.clipboard_set(&text);
+                                self.inspector.devtools_mut().trigger_copy_feedback();
+                            }
+                        }
+                    }
+                    unbound_widgets::DevToolsContextAction::CopyTabSummary => {
+                        if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
+                            let summary = self.inspector.devtools().format_tab_summary(&snapshot);
+                            if !summary.is_empty() {
+                                self.ctx.clipboard_set(&summary);
+                                self.inspector.devtools_mut().trigger_copy_feedback();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None => {}
+        }
     }
 
     /// 处理 DevTools 配对 `pointer_up` 吞噬与拖拽结束。
@@ -9714,6 +10251,21 @@ impl<A: Application> AppRuntime<A> {
         {
             self.ctx.pointer = pos;
             self.inspector.cancel_drags();
+            let _ = self.inspector.take_panel_swallow_next_up(button);
+            return Some(self.mark_devtools_paint());
+        }
+        if self.inspector.enabled()
+            && button == PointerButton::Left
+            && self
+                .inspector
+                .devtools()
+                .text_selection
+                .is_some_and(|sel| sel.dragging)
+        {
+            self.ctx.pointer = pos;
+            if let Some(sel) = self.inspector.devtools_mut().text_selection.as_mut() {
+                sel.dragging = false;
+            }
             let _ = self.inspector.take_panel_swallow_next_up(button);
             return Some(self.mark_devtools_paint());
         }
@@ -9761,10 +10313,20 @@ impl<A: Application> AppRuntime<A> {
         Some(self.mark_devtools_paint())
     }
 
-    /// 处理 DevTools 搜索框独立键盘焦点隔离与分层 `Escape` 退栈（在全局热键之后、应用事件之前）。
-    fn handle_devtools_key(&mut self, key: AppKey, pressed: bool) -> Option<DirtyFlags> {
+    /// 处理 DevTools 右键菜单关闭、搜索框独立键盘焦点隔离、`Ctrl+C` 复制与分层 `Escape` 退栈。
+    fn handle_devtools_key(
+        &mut self,
+        key: AppKey,
+        pressed: bool,
+        modifiers: Modifiers,
+    ) -> Option<DirtyFlags> {
         if !self.inspector.enabled() {
             return None;
+        }
+        // 优先拦截 Escape 关闭 DevTools 独立右键菜单，绝不泄漏给底层应用。
+        if pressed && key == AppKey::Escape && self.inspector.devtools().context_menu.open {
+            self.inspector.devtools_mut().close_context_menu();
+            return Some(self.mark_devtools_paint());
         }
         if self.inspector.devtools().search_focused {
             if !pressed {
@@ -9789,6 +10351,47 @@ impl<A: Application> AppRuntime<A> {
                 _ => {
                     // 搜索框聚焦期间消费所有非全局热键的按键，严防泄漏给主应用快捷键或输入框。
                     return Some(DirtyFlags::NONE);
+                }
+            }
+        }
+
+        // Ctrl+C / Cmd+C：优先复制 DevTools 面板内非空文本选区，否则若面板聚焦则复制当前选中树节点摘要。
+        let is_copy = pressed
+            && (modifiers.ctrl || modifiers.meta)
+            && !modifiers.shift
+            && !modifiers.alt
+            && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'c'));
+        if is_copy {
+            if let Some(selected_text) = self.inspector.devtools().selected_text() {
+                self.ctx.clipboard_set(&selected_text);
+                self.inspector.devtools_mut().trigger_copy_feedback();
+                return Some(self.mark_devtools_paint());
+            }
+            if self.inspector.devtools().panel_has_focus {
+                let node_text = self.inspector.last_snapshot().and_then(|snap| {
+                    snap.selected
+                        .as_ref()
+                        .map(unbound_widgets::format_diagnostic_summary)
+                        .or_else(|| {
+                            let sel_key = self.inspector.devtools().selected_key?;
+                            snap.nodes.iter().find(|n| n.key == sel_key).map(|n| {
+                                n.display_name
+                                    .clone()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or_else(|| {
+                                        if !n.label.trim().is_empty() {
+                                            n.label.clone()
+                                        } else {
+                                            n.tag.clone()
+                                        }
+                                    })
+                            })
+                        })
+                });
+                if let Some(text) = node_text {
+                    self.ctx.clipboard_set(&text);
+                    self.inspector.devtools_mut().trigger_copy_feedback();
+                    return Some(self.mark_devtools_paint());
                 }
             }
         }
@@ -10358,6 +10961,12 @@ impl<A: Application> AppRuntime<A> {
             .unwrap_or_default()
     }
 
+    /// 查询当前是否存在任意由宿主托管的活跃业务上下文菜单（用于断言 DevTools 右键菜单零泄漏）。
+    #[must_use]
+    pub fn has_active_context_menu(&self) -> bool {
+        !self.active_context_menus.is_empty()
+    }
+
     fn now_ms(&self) -> u64 {
         millis(Duration::from_secs_f64(self.time.max(0.0)))
     }
@@ -10699,6 +11308,9 @@ impl<A: Application> AppRuntime<A> {
     /// 移动指针，产生悬停 / 移动事件。
     pub fn pointer_move(&mut self, pos: Vec2) -> DirtyFlags {
         self.ctx.pointer = pos;
+        // 无论 DevTools 是否短路消费移动事件，都同步更新路由器最近坐标，
+        // 杜绝后续 `set_regions` 重放进入面板前的陈旧宿主坐标导致光标闪烁。
+        self.router.set_last_position(pos);
         if let Some(flags) = self.handle_devtools_pointer_move(pos) {
             return flags;
         }
@@ -11342,7 +11954,7 @@ impl<A: Application> AppRuntime<A> {
             self.dirty |= DirtyFlags::PAINT;
             return DirtyFlags::PAINT;
         }
-        if let Some(devtools_flags) = self.handle_devtools_key(key, pressed) {
+        if let Some(devtools_flags) = self.handle_devtools_key(key, pressed, modifiers) {
             return devtools_flags;
         }
         if pressed && key == AppKey::Escape && self.auto_scroll.is_some() {
@@ -11633,6 +12245,8 @@ impl<A: Application> AppRuntime<A> {
     pub fn set_locale(&mut self, locale: impl Into<String>) -> DirtyFlags {
         let tag = locale.into();
         self.ctx.set_locale(tag.clone());
+        self.inspector.devtools_mut().locale =
+            unbound_widgets::DevToolsLocale::from_locale_tag(&tag);
         self.force_rebuild = true;
         let flags = self
             .dispatch(AppEvent::LocaleChanged { locale: tag })
@@ -12312,6 +12926,13 @@ impl<A: Application> AppRuntime<A> {
                 self.inspector.clear_diagnostics();
             }
             if self.inspector.enabled() {
+                let next_locale =
+                    unbound_widgets::DevToolsLocale::from_locale_tag(self.ctx.locale().tag());
+                let dt = self.inspector.devtools_mut();
+                if dt.locale != next_locale {
+                    dt.locale = next_locale;
+                    dt.refresh_context_menu_labels();
+                }
                 let theme_set = unbound_theme::ThemeSet::for_product_with_system_accent(
                     self.ctx.preset,
                     self.ctx.accent,
@@ -12319,15 +12940,19 @@ impl<A: Application> AppRuntime<A> {
                 );
                 let theme_lut =
                     unbound_theme::ThemeLut::from_palette(theme_set.palette(self.ctx.theme));
-                let snapshot = self.inspector.build_snapshot(
-                    &self.world,
-                    &self.collector.semantics,
-                    &self.collector,
-                    &theme_lut,
-                    self.performance.snapshot(),
-                    &self.last_layout_stats,
-                    self.ctx.viewport,
-                );
+                let snapshot = {
+                    let i18n = self.ctx.i18n();
+                    self.inspector.build_snapshot(
+                        &self.world,
+                        &self.collector.semantics,
+                        &self.collector,
+                        &theme_lut,
+                        self.performance.snapshot(),
+                        &self.last_layout_stats,
+                        self.ctx.viewport,
+                        &i18n,
+                    )
+                };
                 self.inspector
                     .devtools_mut()
                     .sync_default_roots(&snapshot.nodes);
@@ -12456,6 +13081,12 @@ impl<A: Application> AppRuntime<A> {
                     panel_out.tree_content_height,
                     panel_out.detail_content_height,
                 );
+                self.inspector.sync_emitted_panel_state(
+                    panel_out.selectable_spans,
+                    panel_out.context_menu_rect,
+                    panel_out.context_menu_item_rects,
+                );
+                self.inspector.devtools_mut().decay_copy_feedback_on_frame();
             }
         }
 
@@ -17866,6 +18497,53 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.cursor =
                 auto_scroll_cursor::auto_scroll_cursor_kind(session.axes, session.direction);
             return;
+        }
+        if self.inspector.enabled() {
+            let dock = self.inspector.devtools().dock;
+            if self.inspector.devtools().resizing {
+                self.ctx.hovered = None;
+                self.ctx.pressed = None;
+                self.ctx.cursor = match dock {
+                    unbound_widgets::DevToolsDockSide::Right => CursorKind::ResizeEastWest,
+                    unbound_widgets::DevToolsDockSide::Bottom => CursorKind::ResizeNorthSouth,
+                };
+                return;
+            }
+            if self.inspector.splitter_drag_origin().is_some() {
+                self.ctx.hovered = None;
+                self.ctx.pressed = None;
+                self.ctx.cursor = match dock {
+                    unbound_widgets::DevToolsDockSide::Right => CursorKind::ResizeNorthSouth,
+                    unbound_widgets::DevToolsDockSide::Bottom => CursorKind::ResizeEastWest,
+                };
+                return;
+            }
+            if self
+                .inspector
+                .devtools()
+                .text_selection
+                .is_some_and(|sel| sel.dragging)
+            {
+                self.ctx.hovered = None;
+                self.ctx.cursor = CursorKind::Text;
+                return;
+            }
+            let pos = self.ctx.pointer;
+            let layout = self.devtools_layout();
+            let hit_devtools = self.devtools_hit_at(pos);
+            let in_panel = hit_devtools.is_some() || layout.panel_rect.contains_point(pos);
+            if in_panel {
+                self.ctx.hovered = None;
+                self.ctx.pressed = self.router.pointer().pressed();
+                self.ctx.cursor = hit_devtools.map_or(CursorKind::Default, |(_, cursor)| cursor);
+                return;
+            }
+            if self.inspector.devtools().pick_mode {
+                self.ctx.hovered = None;
+                self.ctx.pressed = None;
+                self.ctx.cursor = CursorKind::Crosshair;
+                return;
+            }
         }
         self.ctx.hovered = self
             .router

@@ -934,3 +934,15 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 
 **回退投影树（Fallback Projected Tree）**：
 当应用采用直拼场景而未写入 `UiWorld` 布局子树时，UI DevTools 自动从无障碍语义树（`Semantics`）与交互热区表（`HitRegion`）投影出的只读结构化节点树，保证所有渲染架构均可检视与拾取。
+
+## 节点语义调试元数据（NodeDebugMeta）
+
+存放在 `UiWorld` sidecar 映射表中的轻量级调试标注结构（含 `semantic_id`、`i18n_key`、`display_name` 与 `role_name`），用于为 DevTools Elements 树、画布悬停标牌与 Styles Identity 区块提供人类可读的节点名称与祖先路径，而不改变 `RawNodeDesc` 的 `Pod` ABI 布局或触发布局标脏。它不是无障碍语义树（`A11yNode`）的替代品，仅服务于调试与诊断可视化。
+
+## 跨层光标遮挡（Cross-Layer Cursor Occlusion）
+
+输入路由器在解析指针光标时，先锁定覆盖当前指针坐标的最高 `layer`，再仅在该层内按 `(z, node)` 选取显式光标的规则；当高层覆盖指针但未声明光标时解析为 `CursorKind::Default`，绝不穿透展示低层宿主控件的 `Pointer` 或 `Text` 光标。
+
+## DevTools 本地化词表（DevToolsStrings）
+
+位于 `unbound-widgets::devtools` 的零分配静态双语（`en-US` / `zh-CN`）文案表，配合 `DevToolsLocale` 与运行时对 `AppContext::locale()` 的同步机制，实现 DevTools 面板工具栏、页签、属性分组与右键菜单的实时语言切换，且不引入 `unbound-widgets` 对 `unbound-app` 的反向依赖。

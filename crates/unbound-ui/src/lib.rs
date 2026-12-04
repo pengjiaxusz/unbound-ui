@@ -45,4 +45,5 @@ pub use unbound_widgets::title_bar::{TitleBarChrome, WindowCaptionButton, Window
 pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
 pub use unbound_widgets::{ControlState, PointerPhase, WidgetOutput};
 
-pub use unbound_widgets::DevToolsPolicy;
+pub use unbound_widgets::{DevToolsLocale, DevToolsPolicy, DevToolsStrings};
+pub use unbound_world::NodeDebugMeta;

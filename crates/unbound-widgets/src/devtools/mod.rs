@@ -17,6 +17,9 @@ use unbound_math::{Rect, Vec2};
 use crate::scroll::{ScrollPersistence, ScrollState, ScrollableArea};
 
 mod emit;
+mod i18n;
+
+pub use i18n::{DevToolsLocale, DevToolsStrings};
 
 pub use emit::{
     compute_detail_content_height, compute_panel_layout, compute_tree_content_height,
@@ -40,6 +43,8 @@ const KIND_TREE_ROW: u64 = 0x0000_0000_1000_0000;
 const KIND_TREE_TOGGLE: u64 = 0x0000_0000_2000_0000;
 const KIND_VIOLATION_ROW: u64 = 0x0000_0000_3000_0000;
 const KIND_BREADCRUMB_NODE: u64 = 0x0000_0000_4000_0000;
+const KIND_SELECTABLE_SPAN: u64 = 0x0000_0000_5000_0000;
+const KIND_CONTEXT_MENU_ITEM: u64 = 0x0000_0000_6000_0000;
 
 /// 统一上下文菜单自动注入的「Inspect Element」保留项语义标识符。
 pub const DEVTOOLS_INSPECT_CONTEXT_MENU_ID: &str = "devtools.inspect_element";
@@ -61,6 +66,7 @@ const STATIC_COPY_SOURCE: u64 = 0x000E;
 const STATIC_TREE_SCROLL: u64 = 0x000F;
 const STATIC_DETAIL_SCROLL: u64 = 0x0010;
 const STATIC_COPY_SUMMARY: u64 = 0x0011;
+const STATIC_CONTEXT_MENU: u64 = 0x0012;
 
 /// 右侧停靠默认抽屉宽度（逻辑像素）。
 pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
@@ -233,6 +239,12 @@ pub enum DevToolsHitTarget {
     ViolationRow(usize),
     /// 底栏祖先面包屑节点按钮（携带 `snapshot.nodes` 下标索引）。
     BreadcrumbNode(usize),
+    /// 可选中文本跨度（携带当帧 `DevToolsSelectableSpan::id`）。
+    SelectableSpan(u32),
+    /// DevTools 独立右键菜单背景容器。
+    ContextMenu,
+    /// DevTools 独立右键菜单条目（携带 `DevToolsContextMenuState::items` 下标）。
+    ContextMenuItem(usize),
 }
 
 /// 判断给定 `u64` 节点键是否属于 DevTools 高位保留命名空间。
@@ -355,6 +367,24 @@ pub const fn devtools_breadcrumb_node_key(node_index: usize) -> u64 {
     DEVTOOLS_KEY_BASE | KIND_BREADCRUMB_NODE | ((node_index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
 }
 
+/// 构造可选中文本跨度热区键（嵌入 `span_id` 低 28 位载荷）。
+#[must_use]
+pub const fn devtools_selectable_span_key(span_id: u32) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_SELECTABLE_SPAN | ((span_id as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造 DevTools 独立右键菜单背景热区键。
+#[must_use]
+pub const fn devtools_context_menu_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_CONTEXT_MENU
+}
+
+/// 构造 DevTools 独立右键菜单条目热区键（嵌入条目索引低 28 位载荷）。
+#[must_use]
+pub const fn devtools_context_menu_item_key(index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_CONTEXT_MENU_ITEM | ((index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
 /// 将 [`DevToolsHitTarget`] 编码为确定性 `u64` 热区键。
 #[must_use]
 pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
@@ -375,6 +405,9 @@ pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
         DevToolsHitTarget::TreeToggle(node_index) => devtools_tree_toggle_key(node_index),
         DevToolsHitTarget::ViolationRow(index) => devtools_violation_row_key(index),
         DevToolsHitTarget::BreadcrumbNode(node_index) => devtools_breadcrumb_node_key(node_index),
+        DevToolsHitTarget::SelectableSpan(span_id) => devtools_selectable_span_key(span_id),
+        DevToolsHitTarget::ContextMenu => devtools_context_menu_key(),
+        DevToolsHitTarget::ContextMenuItem(index) => devtools_context_menu_item_key(index),
     }
 }
 
@@ -407,12 +440,15 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             STATIC_TAB_PERF => Some(DevToolsHitTarget::Tab(DevToolsTab::Perf)),
             STATIC_COPY_SOURCE => Some(DevToolsHitTarget::CopySourceButton),
             STATIC_COPY_SUMMARY => Some(DevToolsHitTarget::CopySummaryButton),
+            STATIC_CONTEXT_MENU => Some(DevToolsHitTarget::ContextMenu),
             _ => None,
         },
         KIND_TREE_ROW => Some(DevToolsHitTarget::TreeRow(payload as usize)),
         KIND_TREE_TOGGLE => Some(DevToolsHitTarget::TreeToggle(payload as usize)),
         KIND_VIOLATION_ROW => Some(DevToolsHitTarget::ViolationRow(payload as usize)),
         KIND_BREADCRUMB_NODE => Some(DevToolsHitTarget::BreadcrumbNode(payload as usize)),
+        KIND_SELECTABLE_SPAN => Some(DevToolsHitTarget::SelectableSpan(payload as u32)),
+        KIND_CONTEXT_MENU_ITEM => Some(DevToolsHitTarget::ContextMenuItem(payload as usize)),
         _ => None,
     }
 }
@@ -432,6 +468,12 @@ pub struct DevToolsNodeItem {
     pub tag: String,
     /// 可读标识文本（优先 A11y label，其次文本内容截断，否则为空串）。
     pub label: String,
+    /// 节点稳定语义标识符（来自 `NodeDebugMeta::semantic_id`）。
+    pub semantic_id: Option<String>,
+    /// 解析后的本地化展示名称（优先 `i18n_key` → `display_name` → A11y `label` → 文本内容）。
+    pub display_name: Option<String>,
+    /// 从根到当前节点的祖先语义路径（如 `"WindowRoot > FileBrowser > ContentGrid"`）。
+    pub tree_path: String,
     /// 节点在世界/视口坐标系中的最终包围盒。
     pub world_rect: Rect,
     /// 该节点发射的 GPU 图元数量。
@@ -560,6 +602,14 @@ pub struct DevToolsSelectedDetail {
     pub tag: String,
     /// 节点可读标识。
     pub label: String,
+    /// 节点稳定语义标识符（来自 `NodeDebugMeta::semantic_id`）。
+    pub semantic_id: Option<String>,
+    /// 节点关联的 i18n 词条键（来自 `NodeDebugMeta::i18n_key`）。
+    pub i18n_key: Option<String>,
+    /// 解析后的本地化展示名称。
+    pub display_name: Option<String>,
+    /// 从根到当前节点的祖先语义路径。
+    pub tree_path: String,
     /// 声明源码位置（例如 `"crates/app/src/main.rs:42:9"`）。
     pub source_loc: String,
     /// 四层盒模型度量。
@@ -671,11 +721,279 @@ pub enum DevToolsAction {
     ResizeDelta(f32),
 }
 
+/// DevTools 可选中文本跨度所属面板分区。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum DevToolsSpanSection {
+    /// Elements 节点树行文本。
+    TreeRow,
+    /// 底栏祖先面包屑路径条。
+    Breadcrumb,
+    /// Styles 页签：四层盒模型数值。
+    StylesBoxModel,
+    /// Styles 页签：源码位置。
+    StylesSource,
+    /// Styles 页签：语义标识区（Identity）。
+    StylesIdentity,
+    /// Styles 页签：样式与布局属性分组。
+    StylesProperty,
+    /// A11y 页签：无障碍属性行。
+    A11y,
+    /// Events & Health 页签：事件轨迹与布局违规记录。
+    EventsAndHealth,
+    /// Perf 页签：帧性能指标行。
+    Perf,
+}
+
+/// 当帧注册的单段可选中文本跨度（用于拖选、双击全选、选区高亮与右键复制）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevToolsSelectableSpan {
+    /// 当帧唯一跨度编号（从 `0` 起递增）。
+    pub id: u32,
+    /// 文本跨度在视口坐标系中的包围盒。
+    pub rect: Rect,
+    /// 跨度完整展示文本。
+    pub text: String,
+    /// 可选属性名标签（若属于键值属性行，用于右键「Copy Property」）。
+    pub key_label: Option<String>,
+    /// 可选属性值文本（若属于键值属性行，用于右键「Copy Value」）。
+    pub value_text: Option<String>,
+    /// 所属面板分区。
+    pub tab_section: DevToolsSpanSection,
+    /// 每个字符前缘相对 `rect.origin.x` 的 X 坐标，末尾含总宽（长度为 `char_count + 1`）。
+    pub char_xs: Vec<f32>,
+}
+
+impl DevToolsSelectableSpan {
+    /// 返回跨度文本的 Unicode 标量字符数。
+    #[must_use]
+    pub fn char_count(&self) -> usize {
+        self.text.chars().count()
+    }
+
+    /// 按视口 X 坐标通过二分查找定位最近的字符插入索引（范围 `0..=char_count`）。
+    #[must_use]
+    pub fn hit_char_index(&self, viewport_x: f32) -> usize {
+        let count = self.char_count();
+        if count == 0 || self.char_xs.len() < 2 {
+            return 0;
+        }
+        let local_x = viewport_x - self.rect.origin.x;
+        if !local_x.is_finite() || local_x <= self.char_xs[0] {
+            return 0;
+        }
+        let last_idx = self.char_xs.len() - 1;
+        if local_x >= self.char_xs[last_idx] {
+            return count;
+        }
+        let idx = self.char_xs.partition_point(|&cx| cx < local_x);
+        if idx == 0 {
+            return 0;
+        }
+        if idx >= self.char_xs.len() {
+            return count;
+        }
+        let left = self.char_xs[idx - 1];
+        let right = self.char_xs[idx];
+        let mid = (left + right) * 0.5;
+        let chosen = if local_x < mid { idx - 1 } else { idx };
+        chosen.min(count)
+    }
+
+    /// 按字符索引区间安全截取子串（自动规范化 `start` 与 `end` 顺序）。
+    #[must_use]
+    pub fn slice_chars(&self, start: usize, end: usize) -> String {
+        let (lo, hi) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        self.text
+            .chars()
+            .skip(lo)
+            .take(hi.saturating_sub(lo))
+            .collect()
+    }
+
+    /// 计算选区在视口坐标系中的高亮矩形；选区为空或无有效宽度时返回 `None`。
+    #[must_use]
+    pub fn selection_rect(&self, start: usize, end: usize) -> Option<Rect> {
+        let (lo, hi) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        if lo == hi || self.char_xs.len() < 2 {
+            return None;
+        }
+        let max_idx = self.char_xs.len() - 1;
+        let x0 = self.char_xs[lo.min(max_idx)].max(0.0);
+        let x1 = self.char_xs[hi.min(max_idx)].max(x0);
+        let w = (x1 - x0).min((self.rect.size.x - x0).max(0.0));
+        if w <= 0.5 {
+            return None;
+        }
+        Some(Rect::new(
+            self.rect.origin.x + x0,
+            self.rect.origin.y + 1.0,
+            w,
+            (self.rect.size.y - 2.0).max(2.0),
+        ))
+    }
+}
+
+/// DevTools 面板内单跨度文本选区状态。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct DevToolsTextSelection {
+    /// 目标文本跨度 ID（对应 [`DevToolsSelectableSpan::id`]）。
+    pub span_id: u32,
+    /// 选区锚点字符索引（按下起点）。
+    pub anchor: usize,
+    /// 选区焦点字符索引（拖拽终点）。
+    pub focus: usize,
+    /// 当前是否正处于鼠标左键拖选过程。
+    pub dragging: bool,
+}
+
+impl DevToolsTextSelection {
+    /// 返回规范化后的有序字符区间 `(start, end)`。
+    #[must_use]
+    pub const fn ordered_range(&self) -> (usize, usize) {
+        if self.anchor <= self.focus {
+            (self.anchor, self.focus)
+        } else {
+            (self.focus, self.anchor)
+        }
+    }
+
+    /// 判断选区是否为空（`anchor == focus`）。
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.anchor == self.focus
+    }
+}
+
+/// DevTools 详情文本跨度上次左键点击记录（用于 350ms 内双击全选判定）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct DevToolsSpanClickRecord {
+    /// 上次点击的跨度 ID。
+    pub span_id: u32,
+    /// 上次点击时刻（运行时毫秒时间戳）。
+    pub time_ms: u64,
+}
+
+/// DevTools 独立右键菜单目标类型。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DevToolsContextTarget {
+    /// Elements 节点树行（携带 `snapshot.nodes` 下标）。
+    TreeNode {
+        /// 目标节点在 `DevToolsSnapshot::nodes` 中的下标。
+        node_idx: usize,
+    },
+    /// 详情区或面包屑可选中文本跨度（携带 `DevToolsSelectableSpan::id`）。
+    DetailSpan {
+        /// 目标文本跨度编号。
+        span_id: u32,
+    },
+}
+
+/// DevTools 右键菜单语义动作枚举。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DevToolsContextAction {
+    /// 复制节点本地化显示名称。
+    CopyDisplayName,
+    /// 复制节点语义 ID（`NodeDebugMeta::semantic_id`）。
+    CopySemanticId,
+    /// 复制节点祖先语义路径（`tree_path`）。
+    CopyTreePath,
+    /// 复制节点稳定键（十六进制）。
+    CopyNodeKey,
+    /// 复制节点声明源码位置。
+    CopySourceLocation,
+    /// 复制节点紧凑诊断摘要。
+    CopyNodeSummary,
+    /// 递归展开该节点及其全部后代子树。
+    ExpandRecursively,
+    /// 折叠该节点及其全部子节点。
+    CollapseChildren,
+    /// 选中当前节点的父节点。
+    SelectParent,
+    /// 切换画布四层盒模型高亮覆盖层。
+    ToggleBoxModel,
+    /// 按当前节点类型标签填入搜索过滤框。
+    FilterByTag,
+    /// 复制当前选中的文本子串。
+    CopySelection,
+    /// 复制当前属性行的值（或跨度文本）。
+    CopyValue,
+    /// 复制当前属性行的完整键值对（`key: value`）。
+    CopyProperty,
+    /// 复制当前活动详情页签的全部可读摘要。
+    CopyTabSummary,
+}
+
+impl DevToolsContextAction {
+    /// 根据当前界面语言返回对应的本地化菜单项文案。
+    #[must_use]
+    pub const fn label(self, strings: &DevToolsStrings) -> &'static str {
+        match self {
+            Self::CopyDisplayName => strings.menu_copy_display_name,
+            Self::CopySemanticId => strings.menu_copy_semantic_id,
+            Self::CopyTreePath => strings.menu_copy_tree_path,
+            Self::CopyNodeKey => strings.menu_copy_key,
+            Self::CopySourceLocation => strings.menu_copy_source_loc,
+            Self::CopyNodeSummary => strings.menu_copy_summary,
+            Self::ExpandRecursively => strings.menu_expand_recursively,
+            Self::CollapseChildren => strings.menu_collapse_children,
+            Self::SelectParent => strings.menu_select_parent,
+            Self::ToggleBoxModel => strings.menu_toggle_box_model,
+            Self::FilterByTag => strings.menu_filter_by_tag,
+            Self::CopySelection => strings.menu_copy_selection,
+            Self::CopyValue => strings.menu_copy_value,
+            Self::CopyProperty => strings.menu_copy_property,
+            Self::CopyTabSummary => strings.menu_copy_tab_summary,
+        }
+    }
+}
+
+/// DevTools 右键菜单单条菜单项。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevToolsContextMenuItem {
+    /// 关联的语义动作。
+    pub action: DevToolsContextAction,
+    /// 本地化展示文案。
+    pub label: String,
+    /// 是否可点击（`false` 时灰显且忽略点击）。
+    pub enabled: bool,
+    /// 是否在该条目上方绘制 1px 分隔线。
+    pub separator_before: bool,
+}
+
+/// DevTools 独立托管于 `DEBUG_LAYER` 的上下文菜单状态（零宿主菜单冲突）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DevToolsContextMenuState {
+    /// 菜单当前是否处于打开状态。
+    pub open: bool,
+    /// 菜单锚点坐标（右键点击时的逻辑视口坐标）。
+    pub anchor: Vec2,
+    /// 右键命中的语义目标（树节点或详情跨度）。
+    pub target: Option<DevToolsContextTarget>,
+    /// 当前构建好的菜单项列表。
+    pub items: Vec<DevToolsContextMenuItem>,
+    /// 当前指针悬停的菜单项下标。
+    pub hovered_index: Option<usize>,
+    /// 最近一帧渲染计算出的菜单外框矩形（已做视口边界夹紧）。
+    pub menu_rect: Rect,
+    /// 最近一帧渲染计算出的各菜单项矩形列表（与 `items` 一一对应）。
+    pub item_rects: Vec<Rect>,
+}
+
 /// DevTools 面板纯交互状态机。
 #[derive(Clone, Debug)]
 pub struct DevToolsState {
     /// 面板是否打开。
     pub open: bool,
+    /// 面板界面当前语言（由运行时从 `AppContext::locale()` 实时同步）。
+    pub locale: DevToolsLocale,
     /// 是否处于画布元素拾取（Pick）模式。
     pub pick_mode: bool,
     /// 当前停靠方向。
@@ -716,6 +1034,18 @@ pub struct DevToolsState {
     pub last_copied_source: Option<String>,
     /// 最近一次已复制到剪贴板的诊断摘要（用于界面反馈）。
     pub last_copied_summary: Option<String>,
+    /// 当帧面板发射出的全部可选中文本跨度列表。
+    pub selectable_spans: Vec<DevToolsSelectableSpan>,
+    /// 当前面板内的文本选区状态。
+    pub text_selection: Option<DevToolsTextSelection>,
+    /// 最近一次详情跨度左键点击记录（用于 350ms 内双击全选判定）。
+    pub last_span_click: Option<DevToolsSpanClickRecord>,
+    /// 短暂的复制成功反馈轻提示（文案与剩余展示帧数）。
+    pub copy_feedback: Option<(String, u8)>,
+    /// 最近一次指针交互是否落在 DevTools 面板内（供 `Ctrl+C` 决策使用）。
+    pub panel_has_focus: bool,
+    /// DevTools 独立托管于 `DEBUG_LAYER` 的右键上下文菜单状态。
+    pub context_menu: DevToolsContextMenuState,
     /// 已执行过首次默认展开的根节点集合，避免用户手动折叠根节点后被重复自动展开。
     initialized_roots: FxHashSet<u64>,
     /// 记录是否执行过任意手动展开/折叠操作。
@@ -737,6 +1067,7 @@ impl DevToolsState {
     pub fn new() -> Self {
         Self {
             open: false,
+            locale: DevToolsLocale::EnUs,
             pick_mode: false,
             dock: DevToolsDockSide::Right,
             panel_size: DEVTOOLS_DEFAULT_RIGHT_WIDTH,
@@ -757,6 +1088,12 @@ impl DevToolsState {
             top_inset: 0.0,
             last_copied_source: None,
             last_copied_summary: None,
+            selectable_spans: Vec::new(),
+            text_selection: None,
+            last_span_click: None,
+            copy_feedback: None,
+            panel_has_focus: false,
+            context_menu: DevToolsContextMenuState::default(),
             initialized_roots: FxHashSet::default(),
             has_toggled_any: false,
         }
@@ -934,6 +1271,10 @@ impl DevToolsState {
                 self.search_focused = false;
                 self.resizing = false;
                 self.hovered_tree_key = None;
+                self.text_selection = None;
+                self.last_span_click = None;
+                self.panel_has_focus = false;
+                self.close_context_menu();
             }
             DevToolsAction::SelectNode(key) => {
                 self.selected_key = Some(key);
@@ -981,6 +1322,311 @@ impl DevToolsState {
         }
     }
 
+    /// 触发短暂的复制成功反馈轻提示（使用当前语言对应的 `"Copied"` / `"已复制"` 文案）。
+    pub fn trigger_copy_feedback(&mut self) {
+        let label = DevToolsStrings::for_locale(self.locale).copied.to_owned();
+        self.copy_feedback = Some((label, 60));
+    }
+
+    /// 在实际渲染帧中衰减复制反馈剩余帧数（不主动标脏，严格遵循 ADR-0071 零自激重绘）。
+    pub fn decay_copy_feedback_on_frame(&mut self) {
+        if let Some((_, ttl)) = self.copy_feedback.as_mut() {
+            if *ttl <= 1 {
+                self.copy_feedback = None;
+            } else {
+                *ttl -= 1;
+            }
+        }
+    }
+
+    /// 提取当前非空文本选区对应的字符子串；无有效选区时返回 `None`。
+    #[must_use]
+    pub fn selected_text(&self) -> Option<String> {
+        let sel = self.text_selection?;
+        if sel.is_empty() {
+            return None;
+        }
+        let span = self.selectable_spans.iter().find(|s| s.id == sel.span_id)?;
+        let text = span.slice_chars(sel.anchor, sel.focus);
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// 清空当前文本选区与双击记录。
+    pub fn clear_text_selection(&mut self) {
+        self.text_selection = None;
+        self.last_span_click = None;
+    }
+
+    /// 关闭 DevTools 独立右键菜单并清空瞬态矩形与悬停状态。
+    pub fn close_context_menu(&mut self) {
+        self.context_menu.open = false;
+        self.context_menu.hovered_index = None;
+        self.context_menu.target = None;
+        self.context_menu.items.clear();
+        self.context_menu.menu_rect = Rect::ZERO;
+        self.context_menu.item_rects.clear();
+    }
+
+    /// 针对 Elements 树节点打开 DevTools 独立右键菜单（自动依据快照判断源码位置可用性）。
+    pub fn open_tree_context_menu(
+        &mut self,
+        snapshot: &DevToolsSnapshot,
+        node_idx: usize,
+        anchor: Vec2,
+    ) {
+        let has_source_loc = snapshot.nodes.get(node_idx).is_some_and(|node| {
+            snapshot
+                .selected
+                .as_ref()
+                .is_some_and(|d| d.key == node.key && !d.source_loc.trim().is_empty())
+        });
+        self.open_tree_context_menu_with_source(snapshot, node_idx, anchor, has_source_loc);
+    }
+
+    /// 针对 Elements 树节点打开 DevTools 独立右键菜单（由调用方提供精确源码位置可用性）。
+    pub fn open_tree_context_menu_with_source(
+        &mut self,
+        snapshot: &DevToolsSnapshot,
+        node_idx: usize,
+        anchor: Vec2,
+        has_source_loc: bool,
+    ) {
+        let Some(node) = snapshot.nodes.get(node_idx) else {
+            self.close_context_menu();
+            return;
+        };
+        let strings = DevToolsStrings::for_locale(self.locale);
+        let has_display_name = node
+            .display_name
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || !node.label.trim().is_empty();
+        let has_semantic_id = node
+            .semantic_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_tree_path = !node.tree_path.trim().is_empty();
+        let has_parent = node.parent_key.is_some();
+        let has_tag = !node.tag.trim().is_empty();
+
+        let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
+            DevToolsContextMenuItem {
+                action,
+                label: action.label(strings).to_owned(),
+                enabled,
+                separator_before,
+            }
+        };
+
+        let items = vec![
+            make(
+                DevToolsContextAction::CopyDisplayName,
+                has_display_name,
+                false,
+            ),
+            make(
+                DevToolsContextAction::CopySemanticId,
+                has_semantic_id,
+                false,
+            ),
+            make(DevToolsContextAction::CopyTreePath, has_tree_path, false),
+            make(DevToolsContextAction::CopyNodeKey, true, false),
+            make(
+                DevToolsContextAction::CopySourceLocation,
+                has_source_loc,
+                false,
+            ),
+            make(DevToolsContextAction::CopyNodeSummary, true, false),
+            make(
+                DevToolsContextAction::ExpandRecursively,
+                node.has_children,
+                true,
+            ),
+            make(
+                DevToolsContextAction::CollapseChildren,
+                node.has_children,
+                false,
+            ),
+            make(DevToolsContextAction::SelectParent, has_parent, false),
+            make(DevToolsContextAction::ToggleBoxModel, true, true),
+            make(DevToolsContextAction::FilterByTag, has_tag, false),
+        ];
+
+        self.context_menu = DevToolsContextMenuState {
+            open: true,
+            anchor,
+            target: Some(DevToolsContextTarget::TreeNode { node_idx }),
+            items,
+            hovered_index: None,
+            menu_rect: Rect::ZERO,
+            item_rects: Vec::new(),
+        };
+    }
+
+    /// 针对详情区或面包屑可选中文本跨度打开 DevTools 独立右键菜单。
+    pub fn open_detail_context_menu(&mut self, span_id: u32, anchor: Vec2) {
+        let Some(span) = self.selectable_spans.iter().find(|s| s.id == span_id) else {
+            self.close_context_menu();
+            return;
+        };
+        let strings = DevToolsStrings::for_locale(self.locale);
+        let has_selection = self
+            .text_selection
+            .is_some_and(|sel| sel.span_id == span_id && !sel.is_empty());
+        let has_value =
+            span.value_text.as_deref().is_some_and(|v| !v.is_empty()) || !span.text.is_empty();
+        let has_property = span.key_label.as_deref().is_some_and(|k| !k.is_empty());
+
+        let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
+            DevToolsContextMenuItem {
+                action,
+                label: action.label(strings).to_owned(),
+                enabled,
+                separator_before,
+            }
+        };
+
+        let items = vec![
+            make(DevToolsContextAction::CopySelection, has_selection, false),
+            make(DevToolsContextAction::CopyValue, has_value, false),
+            make(DevToolsContextAction::CopyProperty, has_property, false),
+            make(DevToolsContextAction::CopyTabSummary, true, true),
+        ];
+
+        self.context_menu = DevToolsContextMenuState {
+            open: true,
+            anchor,
+            target: Some(DevToolsContextTarget::DetailSpan { span_id }),
+            items,
+            hovered_index: None,
+            menu_rect: Rect::ZERO,
+            item_rects: Vec::new(),
+        };
+    }
+
+    /// 按当前 `locale` 原地刷新已打开右键菜单的本地化文案（支持运行时热切语言）。
+    pub fn refresh_context_menu_labels(&mut self) {
+        if !self.context_menu.open {
+            return;
+        }
+        let strings = DevToolsStrings::for_locale(self.locale);
+        for item in &mut self.context_menu.items {
+            item.label = item.action.label(strings).to_owned();
+        }
+    }
+
+    /// 递归展开指定节点及其全部有子节点的后代子树。
+    pub fn expand_recursively(&mut self, snapshot: &DevToolsSnapshot, node_idx: usize) -> bool {
+        let Some(root_node) = snapshot.nodes.get(node_idx) else {
+            return false;
+        };
+        let base_depth = root_node.depth;
+        self.has_toggled_any = true;
+        if root_node.has_children {
+            self.initialized_roots.insert(root_node.key);
+            self.expanded_keys.insert(root_node.key);
+        }
+        for node in snapshot.nodes.iter().skip(node_idx + 1) {
+            if node.depth <= base_depth {
+                break;
+            }
+            if node.has_children {
+                self.initialized_roots.insert(node.key);
+                self.expanded_keys.insert(node.key);
+            }
+        }
+        true
+    }
+
+    /// 折叠指定节点及其全部后代子节点的展开状态。
+    pub fn collapse_children(&mut self, snapshot: &DevToolsSnapshot, node_idx: usize) -> bool {
+        let Some(root_node) = snapshot.nodes.get(node_idx) else {
+            return false;
+        };
+        let base_depth = root_node.depth;
+        self.has_toggled_any = true;
+        self.initialized_roots.insert(root_node.key);
+        self.expanded_keys.remove(&root_node.key);
+        for node in snapshot.nodes.iter().skip(node_idx + 1) {
+            if node.depth <= base_depth {
+                break;
+            }
+            self.initialized_roots.insert(node.key);
+            self.expanded_keys.remove(&node.key);
+        }
+        true
+    }
+
+    /// 选中指定节点的父节点并确保其祖先路径展开；若该节点无父节点返回 `false`。
+    pub fn select_parent(&mut self, snapshot: &DevToolsSnapshot, node_idx: usize) -> bool {
+        let Some(parent_key) = snapshot.nodes.get(node_idx).and_then(|n| n.parent_key) else {
+            return false;
+        };
+        self.selected_key = Some(parent_key);
+        self.pick_mode = false;
+        self.expand_ancestors_of(parent_key, &snapshot.nodes);
+        true
+    }
+
+    /// 格式化当前活动详情页签的全部可读摘要（供右键「Copy Tab Summary」写入剪贴板）。
+    #[must_use]
+    pub fn format_tab_summary(&self, snapshot: &DevToolsSnapshot) -> String {
+        let mut lines = Vec::new();
+        match self.active_tab {
+            DevToolsTab::StylesAndLayout => {
+                if let Some(detail) = snapshot.selected.as_ref() {
+                    lines.push(format_diagnostic_summary(detail));
+                    if let Some(name) = detail.display_name.as_deref() {
+                        lines.push(format!("Display Name: {name}"));
+                    }
+                    if let Some(sem) = detail.semantic_id.as_deref() {
+                        lines.push(format!("Semantic ID: {sem}"));
+                    }
+                    if let Some(i18n_key) = detail.i18n_key.as_deref() {
+                        lines.push(format!("i18n Key: {i18n_key}"));
+                    }
+                    if !detail.tree_path.is_empty() {
+                        lines.push(format!("Tree Path: {}", detail.tree_path));
+                    }
+                    for group in &detail.style_groups {
+                        for prop in &group.properties {
+                            lines.push(format!("{}: {}", prop.name, prop.value));
+                        }
+                    }
+                }
+            }
+            DevToolsTab::A11y => {
+                if let Some(a11y) = snapshot.selected.as_ref().and_then(|d| d.a11y.as_ref()) {
+                    lines.push(format!("Role: {}", a11y.role));
+                    lines.push(format!("Label: {}", a11y.label));
+                    lines.push(format!("Value: {}", a11y.value));
+                    lines.push(format!("Description: {}", a11y.description));
+                    lines.push(format!("Semantic Path: {}", a11y.semantic_path));
+                }
+            }
+            DevToolsTab::EventsAndHealth => {
+                for entry in &snapshot.event_trace {
+                    lines.push(format!("{} -> #{}", entry.event_kind, entry.target_key));
+                }
+                for v in &snapshot.violations {
+                    lines.push(format!("{} (#{}): {}", v.rule, v.node_key, v.message));
+                }
+            }
+            DevToolsTab::Perf => {
+                let p = snapshot.perf;
+                lines.push(format!("FPS: {:.1}", p.fps));
+                lines.push(format!("Frame Time: {:.2} ms", p.frame_ms));
+                lines.push(format!("Layout Time: {} us", p.layout_us));
+                lines.push(format!("Nodes: {}", p.node_count));
+                lines.push(format!("Primitives: {}", p.primitive_count));
+            }
+        }
+        lines.join(
+            "
+",
+        )
+    }
+
     /// 无搜索词时基于祖先展开状态裁剪扁平先序树，返回可见节点的原始下标。
     fn visible_indices_unfiltered(&self, nodes: &[DevToolsNodeItem]) -> Vec<usize> {
         let mut visible = Vec::with_capacity(nodes.len());
@@ -1004,7 +1650,7 @@ impl DevToolsState {
 
 /// 有搜索词时忽略大小写匹配 `tag` / `label` / `#key`，并保留全部祖先路径，返回原始下标。
 fn visible_indices_filtered(nodes: &[DevToolsNodeItem], trimmed_query: &str) -> Vec<usize> {
-    let needle = trimmed_query.to_ascii_lowercase();
+    let needle = trimmed_query.to_lowercase();
     let mut parent_map: FxHashMap<u64, Option<u64>> = FxHashMap::default();
     for node in nodes {
         parent_map.insert(node.key, node.parent_key);
@@ -1033,13 +1679,23 @@ fn visible_indices_filtered(nodes: &[DevToolsNodeItem], trimmed_query: &str) -> 
         .collect()
 }
 
-/// 判断单个节点是否匹配小写化后的搜索词（支持 `tag`、`label` 与 `#key`）。
+/// 判断单个节点是否匹配小写化后的搜索词（支持 `tag`、`label`、`display_name`、`semantic_id` 与 `#key`）。
 fn node_matches_query(node: &DevToolsNodeItem, needle_lower: &str) -> bool {
-    if node.tag.to_ascii_lowercase().contains(needle_lower) {
+    if node.tag.to_lowercase().contains(needle_lower) {
         return true;
     }
-    if node.label.to_ascii_lowercase().contains(needle_lower) {
+    if node.label.to_lowercase().contains(needle_lower) {
         return true;
+    }
+    if let Some(display_name) = node.display_name.as_deref() {
+        if display_name.to_lowercase().contains(needle_lower) {
+            return true;
+        }
+    }
+    if let Some(semantic_id) = node.semantic_id.as_deref() {
+        if semantic_id.to_lowercase().contains(needle_lower) {
+            return true;
+        }
     }
     let key_tag = format!("#{}", node.key);
     key_tag.contains(needle_lower)
@@ -1160,6 +1816,9 @@ mod tests {
             has_children,
             tag: tag.to_owned(),
             label: label.to_owned(),
+            semantic_id: None,
+            display_name: None,
+            tree_path: String::new(),
             world_rect: Rect::new(0.0, 0.0, 100.0, 32.0),
             primitive_count: 2,
             has_violation: false,
@@ -1521,5 +2180,135 @@ mod tests {
         assert!(!state.search_focused);
         assert!(!state.resizing);
         assert_eq!(state.hovered_tree_key, None);
+    }
+
+    #[test]
+    fn selectable_span_hit_slice_and_context_menu_keys_work() {
+        use super::{
+            devtools_context_menu_item_key, devtools_context_menu_key,
+            devtools_selectable_span_key, DevToolsSelectableSpan, DevToolsSpanSection,
+        };
+
+        let span_key = devtools_selectable_span_key(17);
+        let menu_key = devtools_context_menu_key();
+        let item_key = devtools_context_menu_item_key(5);
+        assert!(is_devtools_key(span_key));
+        assert!(is_devtools_key(menu_key));
+        assert!(is_devtools_key(item_key));
+        assert_eq!(
+            decode_devtools_key(span_key),
+            Some(DevToolsHitTarget::SelectableSpan(17))
+        );
+        assert_eq!(
+            decode_devtools_key(menu_key),
+            Some(DevToolsHitTarget::ContextMenu)
+        );
+        assert_eq!(
+            decode_devtools_key(item_key),
+            Some(DevToolsHitTarget::ContextMenuItem(5))
+        );
+
+        let span = DevToolsSelectableSpan {
+            id: 0,
+            rect: Rect::new(100.0, 20.0, 120.0, 22.0),
+            text: "SaveButton".to_owned(),
+            key_label: Some("Semantic ID".to_owned()),
+            value_text: Some("SaveButton".to_owned()),
+            tab_section: DevToolsSpanSection::StylesIdentity,
+            char_xs: (0..=10).map(|i| (i as f32) * 8.0).collect(),
+        };
+        assert_eq!(span.char_count(), 10);
+        assert_eq!(span.hit_char_index(90.0), 0);
+        assert_eq!(span.hit_char_index(100.0), 0);
+        assert_eq!(span.hit_char_index(103.0), 0);
+        assert_eq!(span.hit_char_index(105.0), 1);
+        assert_eq!(span.hit_char_index(132.0), 4);
+        assert_eq!(span.hit_char_index(250.0), 10);
+        assert_eq!(span.slice_chars(4, 0), "Save");
+        assert_eq!(span.slice_chars(4, 10), "Button");
+        let sel_rect = span
+            .selection_rect(0, 4)
+            .expect("non-empty selection must yield highlight rect");
+        assert_eq!(sel_rect.origin.x, 100.0);
+        assert_eq!(sel_rect.size.x, 32.0);
+        assert!(span.selection_rect(3, 3).is_none());
+    }
+
+    #[test]
+    fn tree_context_helpers_expand_collapse_select_parent_and_localize_menu() {
+        use super::{
+            DevToolsContextAction, DevToolsLocale, DevToolsSnapshot, DevToolsStrings,
+            DevToolsTextSelection,
+        };
+
+        let mut nodes = sample_tree();
+        nodes[1].semantic_id = Some("MainToolbar".to_owned());
+        nodes[1].display_name = Some("Header".to_owned());
+        nodes[1].tree_path = "Window > MainToolbar".to_owned();
+        let snapshot = DevToolsSnapshot {
+            viewport: Vec2::new(1280.0, 720.0),
+            nodes,
+            ..DevToolsSnapshot::default()
+        };
+
+        let mut state = DevToolsState::new();
+        assert!(state.expand_recursively(&snapshot, 0));
+        assert!(state.expanded_keys.contains(&1));
+        assert!(state.expanded_keys.contains(&2));
+        assert!(state.expanded_keys.contains(&5));
+
+        assert!(state.collapse_children(&snapshot, 1));
+        assert!(!state.expanded_keys.contains(&2));
+        assert!(state.expanded_keys.contains(&1));
+
+        assert!(state.select_parent(&snapshot, 2));
+        assert_eq!(state.selected_key, Some(2));
+        assert!(!state.select_parent(&snapshot, 0));
+
+        // 英文菜单与热切中文菜单文案同步。
+        state.open_tree_context_menu_with_source(&snapshot, 1, Vec2::new(400.0, 200.0), true);
+        assert!(state.context_menu.open);
+        let en_strings = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+        assert_eq!(
+            state.context_menu.items[0].action,
+            DevToolsContextAction::CopyDisplayName
+        );
+        assert_eq!(
+            state.context_menu.items[0].label,
+            en_strings.menu_copy_display_name
+        );
+
+        state.locale = DevToolsLocale::ZhCn;
+        state.refresh_context_menu_labels();
+        let zh_strings = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+        assert_eq!(
+            state.context_menu.items[0].label,
+            zh_strings.menu_copy_display_name
+        );
+
+        // 选区提取与复制反馈。
+        state.selectable_spans.push(super::DevToolsSelectableSpan {
+            id: 9,
+            rect: Rect::new(0.0, 0.0, 100.0, 20.0),
+            text: "HelloWorld".to_owned(),
+            key_label: Some("Label".to_owned()),
+            value_text: Some("HelloWorld".to_owned()),
+            tab_section: super::DevToolsSpanSection::StylesIdentity,
+            char_xs: (0..=10).map(|i| (i as f32) * 6.0).collect(),
+        });
+        state.text_selection = Some(DevToolsTextSelection {
+            span_id: 9,
+            anchor: 0,
+            focus: 5,
+            dragging: false,
+        });
+        assert_eq!(state.selected_text().as_deref(), Some("Hello"));
+        state.open_detail_context_menu(9, Vec2::new(50.0, 50.0));
+        assert!(state.context_menu.open);
+        assert!(state.context_menu.items[0].enabled);
+
+        state.close_context_menu();
+        assert!(!state.context_menu.open);
+        assert!(state.context_menu.items.is_empty());
     }
 }

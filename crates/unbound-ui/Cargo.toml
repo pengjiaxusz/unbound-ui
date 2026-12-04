@@ -17,6 +17,7 @@ unbound-platform.workspace = true
 unbound-text = { workspace = true, features = ["backend-swash"] }
 unbound-theme.workspace = true
 unbound-widgets.workspace = true
+unbound-world.workspace = true
 
 [lints]
 workspace = true

@@ -25,14 +25,16 @@ use crate::WidgetOutput;
 
 use super::{
     ancestor_chain_indices, devtools_breadcrumb_node_key, devtools_close_button_key,
-    devtools_copy_source_key, devtools_copy_summary_key, devtools_detail_scroll_key,
-    devtools_dock_toggle_key, devtools_panel_key, devtools_pick_button_key,
-    devtools_resize_handle_key, devtools_search_box_key, devtools_splitter_handle_key,
+    devtools_context_menu_item_key, devtools_context_menu_key, devtools_copy_source_key,
+    devtools_copy_summary_key, devtools_detail_scroll_key, devtools_dock_toggle_key,
+    devtools_panel_key, devtools_pick_button_key, devtools_resize_handle_key,
+    devtools_search_box_key, devtools_selectable_span_key, devtools_splitter_handle_key,
     devtools_tab_key, devtools_toggle_box_model_key, devtools_toggle_violations_key,
     devtools_tree_row_key, devtools_tree_scroll_key, devtools_tree_toggle_key,
-    devtools_violation_row_key, BoxModelMetrics, DevToolsDockSide, DevToolsNodeItem,
-    DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsTab, DEVTOOLS_MAX_SPLIT_RATIO,
-    DEVTOOLS_MIN_SPLIT_RATIO,
+    devtools_violation_row_key, BoxModelMetrics, DevToolsContextMenuState, DevToolsDockSide,
+    DevToolsNodeItem, DevToolsSelectableSpan, DevToolsSelectedDetail, DevToolsSnapshot,
+    DevToolsSpanSection, DevToolsState, DevToolsStrings, DevToolsTab, DevToolsTextSelection,
+    DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO,
 };
 
 /// 画布高亮覆盖层基准深度（位于 `ZBand::TopMost` 最大值 `64_999` 之上，区间 `65_000..=65_199`）。
@@ -89,6 +91,16 @@ const CONTENT_BORDER_RGBA: [u8; 4] = [111, 168, 220, 236];
 const VIOLATION_HALO_FILL_RGBA: [u8; 4] = [239, 68, 68, 36];
 const VIOLATION_HALO_BORDER_RGBA: [u8; 4] = [239, 68, 68, 118];
 const VIOLATION_SOLID_BORDER_RGBA: [u8; 4] = [239, 68, 68, 245];
+/// 文本选区半透明蓝高亮背景（`rgba(56, 132, 255, 0.35)`）。
+const SELECTION_HIGHLIGHT_RGBA: [u8; 4] = [56, 132, 255, 89];
+/// Chrome DevTools 风格深色上下文菜单色板与几何常量。
+const CONTEXT_MENU_BG_RGBA: [u8; 4] = [32, 33, 36, 248];
+const CONTEXT_MENU_BORDER_RGBA: [u8; 4] = [72, 75, 82, 255];
+const CONTEXT_MENU_HOVER_RGBA: [u8; 4] = [56, 132, 255, 72];
+const CONTEXT_MENU_SEP_RGBA: [u8; 4] = [66, 69, 76, 200];
+const CONTEXT_MENU_PAD_Y: f32 = 4.0;
+const CONTEXT_MENU_ITEM_H: f32 = 24.0;
+const CONTEXT_MENU_SEP_H: f32 = 7.0;
 
 /// DevTools 面板确定性区域切分结果。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -132,6 +144,12 @@ pub struct DevToolsPanelOutput {
     pub tree_content_height: f32,
     /// 详情区总内容高度（用于 `detail_scroll` 滚动范围钳制）。
     pub detail_content_height: f32,
+    /// 本帧注册的全部可选中文本跨度列表。
+    pub selectable_spans: Vec<DevToolsSelectableSpan>,
+    /// 本帧渲染的独立右键菜单外框矩形（未打开时为 `Rect::ZERO`）。
+    pub context_menu_rect: Rect,
+    /// 本帧渲染的独立右键菜单各条目矩形列表。
+    pub context_menu_item_rects: Vec<Rect>,
 }
 
 /// 计算 DevTools 面板的确定性区域切分。
@@ -298,8 +316,15 @@ pub fn compute_detail_content_height(snapshot: &DevToolsSnapshot, state: &DevToo
             let Some(detail) = snapshot.selected.as_ref() else {
                 return DETAIL_PADDING * 2.0 + DETAIL_ROW_HEIGHT;
             };
-            let mut h =
-                DETAIL_PADDING * 2.0 + BOX_MODEL_DIAGRAM_HEIGHT + 8.0 + SOURCE_ROW_HEIGHT + 8.0;
+            let mut h = DETAIL_PADDING * 2.0
+                + BOX_MODEL_DIAGRAM_HEIGHT
+                + 8.0
+                + SOURCE_ROW_HEIGHT
+                + 8.0
+                + SECTION_HEADER_HEIGHT
+                + 4.0
+                + 4.0 * DETAIL_ROW_HEIGHT
+                + 6.0;
             for group in &detail.style_groups {
                 h += SECTION_HEADER_HEIGHT + 4.0;
                 h += (group.properties.len() as f32) * DETAIL_ROW_HEIGHT;
@@ -378,6 +403,9 @@ where
             detail_primitive_range: 0..0,
             tree_content_height,
             detail_content_height,
+            selectable_spans: Vec::new(),
+            context_menu_rect: Rect::ZERO,
+            context_menu_item_rects: Vec::new(),
         };
     }
 
@@ -398,12 +426,15 @@ where
         10.0,
         z_bg,
     ));
-    out.hit = Some(HitRegion::new(
-        devtools_panel_key(),
-        DEBUG_LAYER,
-        u32::from(z_bg),
-        layout.panel_rect,
-    ));
+    out.hit = Some(
+        HitRegion::new(
+            devtools_panel_key(),
+            DEBUG_LAYER,
+            u32::from(z_bg),
+            layout.panel_rect,
+        )
+        .with_cursor(CursorKind::Default),
+    );
 
     // 注册显式瞬态滚动容器元数据（ADR-0062），树区与详情区使用独立静态子键。
     out.scroll_areas.push(state.tree_scrollable_area(
@@ -417,26 +448,16 @@ where
         detail_content_height,
     ));
 
-    let mut push_text = |out: &mut WidgetOutput,
-                         text: &str,
-                         rect: Rect,
-                         size: f32,
-                         weight: u16,
-                         align_x: AlignX,
-                         align_y: AlignY,
-                         color: Token,
-                         z: u16| {
-        if rect.size.x <= 2.0 || rect.size.y <= 2.0 || text.is_empty() {
-            return;
-        }
-        let quads = shaper(text, rect, size, weight, align_x, align_y);
-        emit_glyphs(&quads, color, z, &mut out.primitives, &mut out.payloads);
+    let mut emitter = SpanTextEmitter {
+        spans: Vec::new(),
+        selection: state.text_selection,
+        shaper: &mut shaper,
     };
 
     // 2. 边缘拖拽调宽/调高手柄。
     emit_resize_handle(&layout, state, z_handle, &mut out);
 
-    // 3. 顶部工具栏（Pick / Right-Bottom / Box / Health / Close）。
+    // 3. 顶部工具栏（Pick / Right-Bottom / Box / Health / 复制反馈胶囊 / Close）。
     emit_toolbar(
         &layout.toolbar_rect,
         snapshot,
@@ -444,7 +465,7 @@ where
         z_chrome,
         z_chrome_text,
         &mut out,
-        &mut push_text,
+        &mut emitter,
     );
 
     // 4. 内联节点过滤搜索框。
@@ -454,7 +475,7 @@ where
         z_chrome,
         z_chrome_text,
         &mut out,
-        &mut push_text,
+        &mut emitter,
     );
 
     // 5. 树区背景底板（非滚动区本身）。
@@ -478,7 +499,7 @@ where
         z_content,
         z_content_text,
         &mut out,
-        &mut push_text,
+        &mut emitter,
     );
     let tree_end = out.primitives.len();
 
@@ -492,7 +513,7 @@ where
         z_chrome,
         z_chrome_text,
         &mut out,
-        &mut push_text,
+        &mut emitter,
     );
 
     // 9. 详情区背景底板。
@@ -511,11 +532,11 @@ where
         z_content,
         z_content_text,
         &mut out,
-        &mut push_text,
+        &mut emitter,
     );
     let detail_end = out.primitives.len();
 
-    // 11. 底栏祖先面包屑路径条（支持点击任意祖先节点快速切换选中）。
+    // 11. 底栏祖先面包屑路径条（支持点击任意祖先节点快速切换选中，并注册可选中文本跨度）。
     emit_breadcrumb_bar(
         &layout.breadcrumb_rect,
         snapshot,
@@ -523,8 +544,22 @@ where
         z_chrome,
         z_chrome_text,
         &mut out,
-        &mut push_text,
+        &mut emitter,
     );
+
+    // 12. DevTools 独立右键菜单（位于 DEBUG_LAYER 顶层 z_handle + 20，自动做视口边界夹紧）。
+    let (context_menu_rect, context_menu_item_rects) =
+        if state.context_menu.open && !state.context_menu.items.is_empty() {
+            emit_context_menu(
+                &state.context_menu,
+                snapshot.viewport,
+                z_handle + 20,
+                &mut out,
+                &mut emitter,
+            )
+        } else {
+            (Rect::ZERO, Vec::new())
+        };
 
     DevToolsPanelOutput {
         output: out,
@@ -535,6 +570,9 @@ where
         detail_primitive_range: detail_start..detail_end,
         tree_content_height,
         detail_content_height,
+        selectable_spans: emitter.spans,
+        context_menu_rect,
+        context_menu_item_rects,
     }
 }
 
@@ -616,6 +654,8 @@ struct HighlightTarget<'a> {
     key: u64,
     tag: &'a str,
     label: &'a str,
+    display_name: Option<&'a str>,
+    semantic_id: Option<&'a str>,
     source_loc: &'a str,
     box_model: BoxModelMetrics,
 }
@@ -634,6 +674,8 @@ fn resolve_highlight_target<'a>(
                     key: selected.key,
                     tag: selected.tag.as_str(),
                     label: selected.label.as_str(),
+                    display_name: selected.display_name.as_deref(),
+                    semantic_id: selected.semantic_id.as_deref(),
                     source_loc: selected.source_loc.as_str(),
                     box_model: selected.box_model,
                 });
@@ -644,6 +686,8 @@ fn resolve_highlight_target<'a>(
                 key: node.key,
                 tag: node.tag.as_str(),
                 label: node.label.as_str(),
+                display_name: node.display_name.as_deref(),
+                semantic_id: node.semantic_id.as_deref(),
                 source_loc: "",
                 box_model: BoxModelMetrics::from_border_rect(
                     node.world_rect,
@@ -659,6 +703,8 @@ fn resolve_highlight_target<'a>(
         key: selected.key,
         tag: selected.tag.as_str(),
         label: selected.label.as_str(),
+        display_name: selected.display_name.as_deref(),
+        semantic_id: selected.semantic_id.as_deref(),
         source_loc: selected.source_loc.as_str(),
         box_model: selected.box_model,
     })
@@ -752,7 +798,20 @@ fn emit_box_model_highlight<F>(
     }
 
     // Chrome 风格浮动节点信息标牌（tag#key / label · WxH · source_loc），自动钳制在视口范围内不溢出。
-    let identity = if !target.label.is_empty() {
+    let display = target.display_name.map(str::trim).filter(|s| !s.is_empty());
+    let semantic = target.semantic_id.map(str::trim).filter(|s| !s.is_empty());
+    let identity = if let Some(name) = display {
+        let short_name: String = name.chars().take(20).collect();
+        if let Some(sem) = semantic {
+            let short_sem: String = sem.chars().take(18).collect();
+            format!("{short_name} <{}> #{short_sem}", target.tag)
+        } else {
+            format!("{short_name} <{}>", target.tag)
+        }
+    } else if let Some(sem) = semantic {
+        let short_sem: String = sem.chars().take(20).collect();
+        format!("<{}> #{short_sem}", target.tag)
+    } else if !target.label.is_empty() {
         let short_name: String = target.label.chars().take(20).collect();
         format!("{} \"{}\"", target.tag, short_name)
     } else {
@@ -862,18 +921,16 @@ fn emit_resize_handle(
     );
 }
 
-/// 发射顶部工具栏与 5 个操作按钮（Pick / Dock / Box / Health / Close）。
-fn emit_toolbar<T>(
+/// 发射顶部工具栏与 5 个操作按钮（Pick / Dock / Box / Health / 复制反馈胶囊 / Close）。
+fn emit_toolbar(
     toolbar_rect: &Rect,
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    push_text: &mut T,
-) where
-    T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
-{
+    emitter: &mut SpanTextEmitter<'_>,
+) {
     if toolbar_rect.size.x <= 2.0 || toolbar_rect.size.y <= 2.0 {
         return;
     }
@@ -904,22 +961,28 @@ fn emit_toolbar<T>(
         btn_h,
     );
 
+    let strings = DevToolsStrings::for_locale(state.locale);
     let dock_label = match state.dock {
-        DevToolsDockSide::Right => "Right",
-        DevToolsDockSide::Bottom => "Bottom",
+        DevToolsDockSide::Right => strings.dock_right,
+        DevToolsDockSide::Bottom => strings.dock_bottom,
     };
     let health_label = if snapshot.violations.is_empty() {
-        "Health".to_owned()
+        strings.health.to_owned()
     } else {
-        format!("Health ({})", snapshot.violations.len())
+        format!("{} ({})", strings.health, snapshot.violations.len())
     };
 
     let left_buttons: [(u64, &str, bool, bool); 4] = [
-        (devtools_pick_button_key(), "Pick", state.pick_mode, false),
+        (
+            devtools_pick_button_key(),
+            strings.pick,
+            state.pick_mode,
+            false,
+        ),
         (devtools_dock_toggle_key(), dock_label, false, false),
         (
             devtools_toggle_box_model_key(),
-            "Box",
+            strings.box_model,
             state.show_box_model,
             false,
         ),
@@ -931,7 +994,39 @@ fn emit_toolbar<T>(
         ),
     ];
 
-    let left_limit = (close_rect.origin.x - gap).max(toolbar_rect.origin.x + pad_x);
+    // 若存在短暂复制成功反馈（如 "Copied" / "已复制"），在 Close 按钮左侧绘制轻提示胶囊。
+    let mut right_edge = close_rect.origin.x;
+    if let Some((msg, ttl)) = state.copy_feedback.as_ref() {
+        if *ttl > 0 && !msg.is_empty() {
+            let pill_w = (msg.chars().count() as f32 * 8.0 + 14.0).clamp(44.0, 96.0);
+            let pill_x = close_rect.origin.x - gap - pill_w;
+            if pill_x > toolbar_rect.origin.x + pad_x + 120.0 {
+                let pill_rect = Rect::new(pill_x, btn_y, pill_w, btn_h);
+                out.primitives.push(outlined(
+                    pill_rect,
+                    4.0,
+                    Token::SUCCESS_SOFT,
+                    Token::SUCCESS,
+                    1.0,
+                    0.0,
+                    z_bg + 2,
+                ));
+                emitter.push_plain(
+                    out,
+                    msg,
+                    pill_rect,
+                    10.5,
+                    600,
+                    AlignX::Center,
+                    AlignY::Middle,
+                    Token::SUCCESS,
+                    z_text,
+                );
+                right_edge = pill_rect.origin.x;
+            }
+        }
+    }
+    let left_limit = (right_edge - gap).max(toolbar_rect.origin.x + pad_x);
     let avail_left = (left_limit - (toolbar_rect.origin.x + pad_x)).max(0.0);
     let total_gaps = gap * 3.0;
     let max_btn_w = ((avail_left - total_gaps) / 4.0).max(0.0);
@@ -958,7 +1053,7 @@ fn emit_toolbar<T>(
             out.primitives
                 .push(surface(dot, 2.5, Token::ERROR, z_bg + 3));
         }
-        push_text(
+        emitter.push_plain(
             out,
             label,
             btn_rect,
@@ -987,9 +1082,9 @@ fn emit_toolbar<T>(
             0.0,
             z_bg + 2,
         ));
-        push_text(
+        emitter.push_plain(
             out,
-            "Close",
+            strings.close,
             close_rect,
             11.0,
             500,
@@ -1011,16 +1106,14 @@ fn emit_toolbar<T>(
 }
 
 /// 发射内联搜索过滤框。
-fn emit_search_bar<T>(
+fn emit_search_bar(
     search_rect: &Rect,
     state: &DevToolsState,
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    push_text: &mut T,
-) where
-    T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
-{
+    emitter: &mut SpanTextEmitter<'_>,
+) {
     if search_rect.size.x <= 4.0 || search_rect.size.y <= 4.0 {
         return;
     }
@@ -1052,8 +1145,9 @@ fn emit_search_bar<T>(
         z_bg + 2,
     ));
 
+    let strings = DevToolsStrings::for_locale(state.locale);
     let (display_text, color) = if state.search_query.is_empty() {
-        ("Filter nodes...", Token::TEXT_SECONDARY)
+        (strings.search_placeholder, Token::TEXT_SECONDARY)
     } else {
         (state.search_query.as_str(), Token::TEXT_PRIMARY)
     };
@@ -1063,7 +1157,7 @@ fn emit_search_bar<T>(
         (input_rect.size.x - 16.0).max(0.0),
         input_rect.size.y,
     );
-    push_text(
+    emitter.push_plain(
         out,
         display_text,
         text_rect,
@@ -1088,7 +1182,7 @@ fn emit_search_bar<T>(
 
 /// 发射 Elements 节点树区的虚拟化可见切片（所有行热区与展开箭头热区均带 `tree_rect` 裁剪）。
 #[expect(clippy::too_many_arguments)]
-fn emit_tree_pane<T>(
+fn emit_tree_pane(
     tree_rect: &Rect,
     visible_indices: &[usize],
     snapshot: &DevToolsSnapshot,
@@ -1097,10 +1191,8 @@ fn emit_tree_pane<T>(
     z_row: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    push_text: &mut T,
-) where
-    T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
-{
+    emitter: &mut SpanTextEmitter<'_>,
+) {
     if tree_rect.size.x <= 2.0 || tree_rect.size.y <= 2.0 {
         return;
     }
@@ -1111,7 +1203,7 @@ fn emit_tree_pane<T>(
         } else {
             "No matching nodes"
         };
-        push_text(
+        emitter.push_plain(
             out,
             empty_msg,
             *tree_rect,
@@ -1184,7 +1276,7 @@ fn emit_tree_pane<T>(
             } else {
                 Token::TEXT_SECONDARY
             };
-            push_text(
+            emitter.push_plain(
                 out,
                 arrow,
                 toggle_rect,
@@ -1241,7 +1333,7 @@ fn emit_tree_pane<T>(
                 },
                 z_row + 1,
             ));
-            push_text(
+            emitter.push_plain(
                 out,
                 &badge_text,
                 badge_rect,
@@ -1271,7 +1363,7 @@ fn emit_tree_pane<T>(
             } else {
                 Token::TEXT_PRIMARY
             };
-            push_text(
+            emitter.push_selectable(
                 out,
                 &row_label,
                 Rect::new(text_x, row_y, text_w, TREE_ROW_HEIGHT),
@@ -1281,6 +1373,11 @@ fn emit_tree_pane<T>(
                 AlignY::Middle,
                 text_color,
                 z_text,
+                DevToolsSpanSection::TreeRow,
+                Some(&node.tag),
+                Some(&row_label),
+                false,
+                Some(clip),
             );
         }
 
@@ -1298,10 +1395,33 @@ fn emit_tree_pane<T>(
     }
 }
 
-/// 格式化 Elements 树单行展示文本：`Tag "label" WxH`。
+/// 格式化 Elements 树单行展示文本：优先本地化 `display_name` + `<Tag>` + `#semantic_id` + `WxH`，
+/// 无语义元数据时优雅回退至原有 `Tag "label"  WxH` 格式。
 fn format_tree_row_label(node: &DevToolsNodeItem) -> String {
     let w = node.world_rect.size.x.round() as i32;
     let h = node.world_rect.size.y.round() as i32;
+    let display = node
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let semantic = node
+        .semantic_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(name) = display {
+        let short_name = truncate_ascii_or_chars(name, 24);
+        if let Some(sem) = semantic {
+            let short_sem = truncate_ascii_or_chars(sem, 20);
+            return format!("{short_name} <{}> #{short_sem}  {w}x{h}", node.tag);
+        }
+        return format!("{short_name} <{}>  {w}x{h}", node.tag);
+    }
+    if let Some(sem) = semantic {
+        let short_sem = truncate_ascii_or_chars(sem, 24);
+        return format!("<{}> #{short_sem}  {w}x{h}", node.tag);
+    }
     if node.label.is_empty() {
         format!("{}  {}x{}", node.tag, w, h)
     } else {
@@ -1365,16 +1485,14 @@ fn emit_splitter(
 }
 
 /// 发射详情区 4 个标签页切换按钮（Styles / A11y / Events / Perf）。
-fn emit_tab_bar<T>(
+fn emit_tab_bar(
     tab_bar_rect: &Rect,
     state: &DevToolsState,
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    push_text: &mut T,
-) where
-    T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
-{
+    emitter: &mut SpanTextEmitter<'_>,
+) {
     if tab_bar_rect.size.x <= 2.0 || tab_bar_rect.size.y <= 2.0 {
         return;
     }
@@ -1409,13 +1527,14 @@ fn emit_tab_bar<T>(
             ));
         }
 
+        let strings = DevToolsStrings::for_locale(state.locale);
         let short_label = match tab {
-            DevToolsTab::StylesAndLayout => "Styles",
-            DevToolsTab::A11y => "A11y",
-            DevToolsTab::EventsAndHealth => "Events",
-            DevToolsTab::Perf => "Perf",
+            DevToolsTab::StylesAndLayout => strings.tab_styles,
+            DevToolsTab::A11y => strings.tab_a11y,
+            DevToolsTab::EventsAndHealth => strings.tab_events,
+            DevToolsTab::Perf => strings.tab_perf,
         };
-        push_text(
+        emitter.push_plain(
             out,
             short_label,
             rect,
@@ -1439,7 +1558,7 @@ fn emit_tab_bar<T>(
 
 /// 发射当前激活详情标签页的可滚动内容区。
 #[expect(clippy::too_many_arguments)]
-fn emit_detail_pane<T>(
+fn emit_detail_pane(
     detail_rect: &Rect,
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
@@ -1447,10 +1566,8 @@ fn emit_detail_pane<T>(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    push_text: &mut T,
-) where
-    T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
-{
+    emitter: &mut SpanTextEmitter<'_>,
+) {
     if detail_rect.size.x <= 4.0 || detail_rect.size.y <= 4.0 {
         return;
     }
@@ -1479,7 +1596,7 @@ fn emit_detail_pane<T>(
             z_base,
             z_text,
             out,
-            push_text,
+            emitter,
         ),
         DevToolsTab::A11y => emit_a11y_tab(
             detail_rect,
@@ -1487,10 +1604,12 @@ fn emit_detail_pane<T>(
             content_w,
             start_y,
             snapshot.selected.as_ref(),
+            DevToolsStrings::for_locale(state.locale),
+            clip,
             z_base,
             z_text,
             out,
-            push_text,
+            emitter,
         ),
         DevToolsTab::EventsAndHealth => emit_events_and_health_tab(
             detail_rect,
@@ -1498,11 +1617,12 @@ fn emit_detail_pane<T>(
             content_w,
             start_y,
             snapshot,
+            DevToolsStrings::for_locale(state.locale),
             clip,
             z_base,
             z_text,
             out,
-            push_text,
+            emitter,
         ),
         DevToolsTab::Perf => emit_perf_tab(
             detail_rect,
@@ -1510,17 +1630,19 @@ fn emit_detail_pane<T>(
             content_w,
             start_y,
             snapshot,
+            DevToolsStrings::for_locale(state.locale),
+            clip,
             z_base,
             z_text,
             out,
-            push_text,
+            emitter,
         ),
     }
 }
 
 /// 发射 `Styles & Layout` 标签页：四层盒模型示意图、源码位置 + Copy 按钮、样式属性分组与色块。
 #[expect(clippy::too_many_arguments)]
-fn emit_styles_tab<T>(
+fn emit_styles_tab(
     detail_rect: &Rect,
     x: f32,
     w: f32,
@@ -1531,10 +1653,9 @@ fn emit_styles_tab<T>(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    push_text: &mut T,
-) where
-    T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
-{
+    emitter: &mut SpanTextEmitter<'_>,
+) {
+    let strings = DevToolsStrings::for_locale(state.locale);
     let Some(detail) = selected else {
         out.primitives.push(outlined(
             Rect::new(x, detail_rect.origin.y + DETAIL_PADDING, w, 28.0),
@@ -1545,9 +1666,9 @@ fn emit_styles_tab<T>(
             0.0,
             z_base,
         ));
-        push_text(
+        emitter.push_plain(
             out,
-            "Select a node to inspect",
+            strings.select_node_hint,
             Rect::new(x, detail_rect.origin.y + DETAIL_PADDING, w, 28.0),
             11.0,
             400,
@@ -1565,10 +1686,11 @@ fn emit_styles_tab<T>(
         emit_box_model_diagram(
             diagram_rect,
             &detail.box_model,
+            clip,
             z_base,
             z_text,
             out,
-            push_text,
+            emitter,
         );
     }
     y += BOX_MODEL_DIAGRAM_HEIGHT + 8.0;
@@ -1600,7 +1722,7 @@ fn emit_styles_tab<T>(
             (SOURCE_ROW_HEIGHT - 6.0).max(0.0),
         );
         let loc_text = if detail.source_loc.is_empty() {
-            "No source location"
+            strings.no_source_location
         } else {
             detail.source_loc.as_str()
         };
@@ -1610,7 +1732,7 @@ fn emit_styles_tab<T>(
             (copy_rect.origin.x - source_row.origin.x - 8.0).max(0.0),
             source_row.size.y,
         );
-        push_text(
+        emitter.push_selectable(
             out,
             loc_text,
             loc_rect,
@@ -1620,6 +1742,11 @@ fn emit_styles_tab<T>(
             AlignY::Middle,
             Token::CODE_TEXT,
             z_text,
+            DevToolsSpanSection::StylesSource,
+            Some("Source"),
+            Some(loc_text),
+            true,
+            Some(clip),
         );
 
         let copied = !detail.source_loc.is_empty()
@@ -1637,9 +1764,9 @@ fn emit_styles_tab<T>(
             0.0,
             z_base + 1,
         ));
-        push_text(
+        emitter.push_plain(
             out,
-            if copied { "Copied" } else { "Copy" },
+            if copied { strings.copied } else { strings.copy },
             copy_rect,
             10.0,
             600,
@@ -1677,9 +1804,13 @@ fn emit_styles_tab<T>(
             0.0,
             z_base + 1,
         ));
-        push_text(
+        emitter.push_plain(
             out,
-            if summary_copied { "Copied" } else { "Summary" },
+            if summary_copied {
+                strings.copied
+            } else {
+                strings.summary
+            },
             summary_rect,
             10.0,
             600,
@@ -1705,13 +1836,73 @@ fn emit_styles_tab<T>(
     }
     y += SOURCE_ROW_HEIGHT + 8.0;
 
+    // 2.5 Identity / 语义标识区（展示 Display Name / Semantic ID / i18n Key / Tree Path）。
+    let id_header = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
+    if rect_intersects_y(id_header, *detail_rect) {
+        out.primitives
+            .push(surface(id_header, 3.0, Token::SURFACE_RAISED, z_base));
+        emitter.push_plain(
+            out,
+            strings.identity_section,
+            Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
+            11.0,
+            600,
+            AlignX::Left,
+            AlignY::Middle,
+            Token::TEXT_PRIMARY,
+            z_text,
+        );
+    }
+    y += SECTION_HEADER_HEIGHT + 4.0;
+
+    let display_val = detail
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| non_empty_or_dash(&detail.label));
+    let semantic_val = detail
+        .semantic_id
+        .as_deref()
+        .map(non_empty_or_dash)
+        .unwrap_or("-");
+    let i18n_val = detail
+        .i18n_key
+        .as_deref()
+        .map(non_empty_or_dash)
+        .unwrap_or("-");
+    let path_val = non_empty_or_dash(&detail.tree_path);
+    let identity_rows: [(&str, &str); 4] = [
+        (strings.display_name, display_val),
+        (strings.semantic_id, semantic_val),
+        (strings.i18n_key, i18n_val),
+        (strings.tree_path, path_val),
+    ];
+    for (label, value) in identity_rows {
+        let row_rect = Rect::new(x, y, w, DETAIL_ROW_HEIGHT);
+        if rect_intersects_y(row_rect, *detail_rect) {
+            emit_kv_row(
+                row_rect,
+                label,
+                value,
+                DevToolsSpanSection::StylesIdentity,
+                clip,
+                z_text,
+                out,
+                emitter,
+            );
+        }
+        y += DETAIL_ROW_HEIGHT;
+    }
+    y += 6.0;
+
     // 3. 样式属性分组列表（含 10x10 颜色小方块预览）。
     for group in &detail.style_groups {
         let header_rect = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
         if rect_intersects_y(header_rect, *detail_rect) {
             out.primitives
                 .push(surface(header_rect, 3.0, Token::SURFACE_RAISED, z_base));
-            push_text(
+            emitter.push_plain(
                 out,
                 &group.title,
                 Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
@@ -1730,7 +1921,7 @@ fn emit_styles_tab<T>(
             if rect_intersects_y(row_rect, *detail_rect) {
                 let name_w = (w * 0.42).clamp(64.0, 140.0);
                 let name_rect = Rect::new(x + 6.0, y, (name_w - 6.0).max(0.0), DETAIL_ROW_HEIGHT);
-                push_text(
+                emitter.push_selectable(
                     out,
                     &prop.name,
                     name_rect,
@@ -1740,6 +1931,11 @@ fn emit_styles_tab<T>(
                     AlignY::Middle,
                     Token::TEXT_SECONDARY,
                     z_text,
+                    DevToolsSpanSection::StylesProperty,
+                    Some(&prop.name),
+                    Some(&prop.value),
+                    true,
+                    Some(clip),
                 );
 
                 let mut val_x = x + name_w + 4.0;
@@ -1760,7 +1956,7 @@ fn emit_styles_tab<T>(
                 }
                 let val_rect =
                     Rect::new(val_x, y, (x + w - val_x - 4.0).max(0.0), DETAIL_ROW_HEIGHT);
-                push_text(
+                emitter.push_selectable(
                     out,
                     &prop.value,
                     val_rect,
@@ -1770,6 +1966,11 @@ fn emit_styles_tab<T>(
                     AlignY::Middle,
                     Token::TEXT_PRIMARY,
                     z_text,
+                    DevToolsSpanSection::StylesProperty,
+                    Some(&prop.name),
+                    Some(&prop.value),
+                    true,
+                    Some(clip),
                 );
             }
             y += DETAIL_ROW_HEIGHT;
@@ -1779,16 +1980,15 @@ fn emit_styles_tab<T>(
 }
 
 /// 在详情区绘制四层盒模型嵌套矩形图（Margin 橙 / Border 黄 / Padding 绿 / Content 蓝 + 四边数值）。
-fn emit_box_model_diagram<T>(
+fn emit_box_model_diagram(
     rect: Rect,
     bm: &BoxModelMetrics,
+    clip: ClipRect,
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    push_text: &mut T,
-) where
-    T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
-{
+    emitter: &mut SpanTextEmitter<'_>,
+) {
     let margin_box = rect;
     let border_box = inset_uniform(margin_box, 18.0, 14.0);
     let padding_box = inset_uniform(border_box, 18.0, 14.0);
@@ -1856,7 +2056,7 @@ fn emit_box_model_diagram<T>(
     );
 
     // 左上角层名标签。
-    push_text(
+    emitter.push_plain(
         out,
         "margin",
         Rect::new(
@@ -1872,7 +2072,7 @@ fn emit_box_model_diagram<T>(
         Token::TEXT_PRIMARY,
         z_text,
     );
-    push_text(
+    emitter.push_plain(
         out,
         "border",
         Rect::new(
@@ -1888,7 +2088,7 @@ fn emit_box_model_diagram<T>(
         Token::TEXT_PRIMARY,
         z_text,
     );
-    push_text(
+    emitter.push_plain(
         out,
         "padding",
         Rect::new(
@@ -1905,10 +2105,23 @@ fn emit_box_model_diagram<T>(
         z_text,
     );
 
-    // 各层四边数值文本（top / right / bottom / left）。
-    emit_box_side_values(margin_box, bm.margin, 14.0, z_text, out, push_text);
-    emit_box_side_values(border_box, bm.border, 14.0, z_text, out, push_text);
-    emit_box_side_values(padding_box, bm.padding, 14.0, z_text, out, push_text);
+    // 各层四边数值文本（top / right / bottom / left），均注册可选中文本跨度。
+    emit_box_side_values(
+        margin_box, "margin", bm.margin, 14.0, clip, z_text, out, emitter,
+    );
+    emit_box_side_values(
+        border_box, "border", bm.border, 14.0, clip, z_text, out, emitter,
+    );
+    emit_box_side_values(
+        padding_box,
+        "padding",
+        bm.padding,
+        14.0,
+        clip,
+        z_text,
+        out,
+        emitter,
+    );
 
     // 中心 Content 尺寸文本。
     let content_label = format!(
@@ -1916,7 +2129,7 @@ fn emit_box_model_diagram<T>(
         bm.content_size.x.max(0.0),
         bm.content_size.y.max(0.0)
     );
-    push_text(
+    emitter.push_selectable(
         out,
         &content_label,
         content_box,
@@ -1926,101 +2139,120 @@ fn emit_box_model_diagram<T>(
         AlignY::Middle,
         Token::TEXT_PRIMARY,
         z_text,
+        DevToolsSpanSection::StylesBoxModel,
+        Some("content"),
+        Some(&content_label),
+        true,
+        Some(clip),
     );
 }
 
-/// 在盒模型某一层的四边中点发射 `[top, right, bottom, left]` 数值文本。
-fn emit_box_side_values<T>(
+/// 在盒模型某一层的四边中点发射 `[top, right, bottom, left]` 可选中数值文本。
+#[expect(clippy::too_many_arguments)]
+fn emit_box_side_values(
     box_rect: Rect,
+    layer_name: &str,
     sides: [f32; 4],
     band: f32,
+    clip: ClipRect,
     z_text: u16,
     out: &mut WidgetOutput,
-    push_text: &mut T,
-) where
-    T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
-{
+    emitter: &mut SpanTextEmitter<'_>,
+) {
     let top_s = format_side_value(sides[0]);
     let right_s = format_side_value(sides[1]);
     let bottom_s = format_side_value(sides[2]);
     let left_s = format_side_value(sides[3]);
+    let top_key = format!("{layer_name}-top");
+    let right_key = format!("{layer_name}-right");
+    let bottom_key = format!("{layer_name}-bottom");
+    let left_key = format!("{layer_name}-left");
 
-    push_text(
+    let top_w = (box_rect.size.x - (band + 4.0) * 2.0).max(16.0);
+    let top_x = box_rect.origin.x + (box_rect.size.x - top_w) * 0.5;
+    emitter.push_selectable(
         out,
         &top_s,
-        Rect::new(box_rect.origin.x, box_rect.origin.y, box_rect.size.x, band),
+        Rect::new(top_x, box_rect.origin.y, top_w, band),
         9.0,
         500,
         AlignX::Center,
         AlignY::Middle,
         Token::TEXT_PRIMARY,
         z_text,
+        DevToolsSpanSection::StylesBoxModel,
+        Some(&top_key),
+        Some(&top_s),
+        true,
+        Some(clip),
     );
-    push_text(
+    emitter.push_selectable(
         out,
         &bottom_s,
-        Rect::new(
-            box_rect.origin.x,
-            box_rect.max().y - band,
-            box_rect.size.x,
-            band,
-        ),
+        Rect::new(top_x, box_rect.max().y - band, top_w, band),
         9.0,
         500,
         AlignX::Center,
         AlignY::Middle,
         Token::TEXT_PRIMARY,
         z_text,
+        DevToolsSpanSection::StylesBoxModel,
+        Some(&bottom_key),
+        Some(&bottom_s),
+        true,
+        Some(clip),
     );
-    push_text(
+    let side_h = (box_rect.size.y - band * 2.0).max(12.0);
+    let side_y = box_rect.origin.y + (box_rect.size.y - side_h) * 0.5;
+    emitter.push_selectable(
         out,
         &left_s,
-        Rect::new(
-            box_rect.origin.x,
-            box_rect.origin.y,
-            band + 4.0,
-            box_rect.size.y,
-        ),
+        Rect::new(box_rect.origin.x, side_y, band + 4.0, side_h),
         9.0,
         500,
         AlignX::Center,
         AlignY::Middle,
         Token::TEXT_PRIMARY,
         z_text,
+        DevToolsSpanSection::StylesBoxModel,
+        Some(&left_key),
+        Some(&left_s),
+        true,
+        Some(clip),
     );
-    push_text(
+    emitter.push_selectable(
         out,
         &right_s,
-        Rect::new(
-            box_rect.max().x - (band + 4.0),
-            box_rect.origin.y,
-            band + 4.0,
-            box_rect.size.y,
-        ),
+        Rect::new(box_rect.max().x - (band + 4.0), side_y, band + 4.0, side_h),
         9.0,
         500,
         AlignX::Center,
         AlignY::Middle,
         Token::TEXT_PRIMARY,
         z_text,
+        DevToolsSpanSection::StylesBoxModel,
+        Some(&right_key),
+        Some(&right_s),
+        true,
+        Some(clip),
     );
 }
 
 /// 发射 `A11y` 标签页：直接展示 `A11yNodeInfo` 各字段（无数据时显示 `"No accessibility node"`）。
 #[expect(clippy::too_many_arguments)]
-fn emit_a11y_tab<T>(
+fn emit_a11y_tab(
     detail_rect: &Rect,
     x: f32,
     w: f32,
     mut y: f32,
     selected: Option<&DevToolsSelectedDetail>,
+    strings: &DevToolsStrings,
+    clip: ClipRect,
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    push_text: &mut T,
-) where
-    T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
-{
+    emitter: &mut SpanTextEmitter<'_>,
+) {
     let a11y = selected.and_then(|s| s.a11y.as_ref());
     let Some(info) = a11y else {
         let box_rect = Rect::new(x, detail_rect.origin.y + DETAIL_PADDING, w, 28.0);
@@ -2033,9 +2265,9 @@ fn emit_a11y_tab<T>(
             0.0,
             z_base,
         ));
-        push_text(
+        emitter.push_plain(
             out,
-            "No accessibility node",
+            strings.no_a11y_node,
             box_rect,
             11.0,
             400,
@@ -2051,9 +2283,9 @@ fn emit_a11y_tab<T>(
     if rect_intersects_y(header_rect, *detail_rect) {
         out.primitives
             .push(surface(header_rect, 3.0, Token::SURFACE_RAISED, z_base));
-        push_text(
+        emitter.push_plain(
             out,
-            "Accessibility Node",
+            strings.a11y_section,
             Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
             11.0,
             600,
@@ -2081,20 +2313,35 @@ fn emit_a11y_tab<T>(
     };
 
     let rows: [(&str, &str); 8] = [
-        ("Role", non_empty_or_dash(&info.role)),
-        ("Label", non_empty_or_dash(&info.label)),
-        ("Value", non_empty_or_dash(&info.value)),
-        ("Description", non_empty_or_dash(&info.description)),
-        ("Bounds", bounds_text.as_str()),
-        ("States", states_text.as_str()),
-        ("Actions", actions_text.as_str()),
-        ("Semantic Path", non_empty_or_dash(&info.semantic_path)),
+        (strings.a11y_role, non_empty_or_dash(&info.role)),
+        (strings.a11y_label, non_empty_or_dash(&info.label)),
+        (strings.a11y_value, non_empty_or_dash(&info.value)),
+        (
+            strings.a11y_description,
+            non_empty_or_dash(&info.description),
+        ),
+        (strings.a11y_bounds, bounds_text.as_str()),
+        (strings.a11y_states, states_text.as_str()),
+        (strings.a11y_actions, actions_text.as_str()),
+        (
+            strings.a11y_semantic_path,
+            non_empty_or_dash(&info.semantic_path),
+        ),
     ];
 
     for (label, value) in rows {
         let row_rect = Rect::new(x, y, w, DETAIL_ROW_HEIGHT);
         if rect_intersects_y(row_rect, *detail_rect) {
-            emit_kv_row(row_rect, label, value, z_text, out, push_text);
+            emit_kv_row(
+                row_rect,
+                label,
+                value,
+                DevToolsSpanSection::A11y,
+                clip,
+                z_text,
+                out,
+                emitter,
+            );
         }
         y += DETAIL_ROW_HEIGHT;
     }
@@ -2102,28 +2349,27 @@ fn emit_a11y_tab<T>(
 
 /// 发射 `Events & Health` 标签页：事件冒泡轨迹（高亮 `stopped_at`）与可点击跳转的违规列表。
 #[expect(clippy::too_many_arguments)]
-fn emit_events_and_health_tab<T>(
+fn emit_events_and_health_tab(
     detail_rect: &Rect,
     x: f32,
     w: f32,
     mut y: f32,
     snapshot: &DevToolsSnapshot,
+    strings: &DevToolsStrings,
     clip: ClipRect,
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    push_text: &mut T,
-) where
-    T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
-{
+    emitter: &mut SpanTextEmitter<'_>,
+) {
     // 1. Event Trace 区块。
     let trace_header = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
     if rect_intersects_y(trace_header, *detail_rect) {
         out.primitives
             .push(surface(trace_header, 3.0, Token::SURFACE_RAISED, z_base));
-        push_text(
+        emitter.push_plain(
             out,
-            &format!("Event Trace ({})", snapshot.event_trace.len()),
+            &format!("{} ({})", strings.event_trace, snapshot.event_trace.len()),
             Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
             11.0,
             600,
@@ -2138,9 +2384,9 @@ fn emit_events_and_health_tab<T>(
     if snapshot.event_trace.is_empty() {
         let empty_rect = Rect::new(x, y, w, DETAIL_ROW_HEIGHT);
         if rect_intersects_y(empty_rect, *detail_rect) {
-            push_text(
+            emitter.push_plain(
                 out,
-                "No recent events",
+                strings.no_recent_events,
                 empty_rect,
                 10.5,
                 400,
@@ -2170,7 +2416,7 @@ fn emit_events_and_health_tab<T>(
                     z_base,
                 ));
                 let top_line = format!("{} -> #{}", entry.event_kind, entry.target_key);
-                push_text(
+                emitter.push_selectable(
                     out,
                     &top_line,
                     Rect::new(x + 6.0, y + 2.0, (w - 12.0).max(0.0), 15.0),
@@ -2180,6 +2426,11 @@ fn emit_events_and_health_tab<T>(
                     AlignY::Middle,
                     Token::TEXT_PRIMARY,
                     z_text,
+                    DevToolsSpanSection::EventsAndHealth,
+                    Some(&entry.event_kind),
+                    Some(&top_line),
+                    true,
+                    Some(clip),
                 );
 
                 let chain = entry
@@ -2199,7 +2450,7 @@ fn emit_events_and_health_tab<T>(
                 } else {
                     Token::TEXT_SECONDARY
                 };
-                push_text(
+                emitter.push_selectable(
                     out,
                     &chain,
                     Rect::new(x + 6.0, y + 17.0, (w - 12.0).max(0.0), 15.0),
@@ -2209,6 +2460,11 @@ fn emit_events_and_health_tab<T>(
                     AlignY::Middle,
                     chain_color,
                     z_text,
+                    DevToolsSpanSection::EventsAndHealth,
+                    Some("Path"),
+                    Some(&chain),
+                    true,
+                    Some(clip),
                 );
             }
             y += EVENT_TRACE_ROW_HEIGHT + 4.0;
@@ -2222,9 +2478,9 @@ fn emit_events_and_health_tab<T>(
     if rect_intersects_y(health_header, *detail_rect) {
         out.primitives
             .push(surface(health_header, 3.0, Token::SURFACE_RAISED, z_base));
-        push_text(
+        emitter.push_plain(
             out,
-            &format!("Violations ({})", snapshot.violations.len()),
+            &format!("{} ({})", strings.violations, snapshot.violations.len()),
             Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
             11.0,
             600,
@@ -2243,9 +2499,9 @@ fn emit_events_and_health_tab<T>(
     if snapshot.violations.is_empty() {
         let empty_rect = Rect::new(x, y, w, DETAIL_ROW_HEIGHT);
         if rect_intersects_y(empty_rect, *detail_rect) {
-            push_text(
+            emitter.push_plain(
                 out,
-                "No layout violations",
+                strings.no_layout_violations,
                 empty_rect,
                 10.5,
                 400,
@@ -2271,7 +2527,7 @@ fn emit_events_and_health_tab<T>(
                 z_base,
             ));
             let title = format!("{}  (#{})", violation.rule, violation.node_key);
-            push_text(
+            emitter.push_selectable(
                 out,
                 &title,
                 Rect::new(x + 8.0, y + 3.0, (w - 16.0).max(0.0), 16.0),
@@ -2281,8 +2537,13 @@ fn emit_events_and_health_tab<T>(
                 AlignY::Middle,
                 Token::ERROR,
                 z_text,
+                DevToolsSpanSection::EventsAndHealth,
+                Some(&violation.rule),
+                Some(&title),
+                false,
+                Some(clip),
             );
-            push_text(
+            emitter.push_selectable(
                 out,
                 &violation.message,
                 Rect::new(x + 8.0, y + 19.0, (w - 16.0).max(0.0), 16.0),
@@ -2292,6 +2553,11 @@ fn emit_events_and_health_tab<T>(
                 AlignY::Middle,
                 Token::TEXT_PRIMARY,
                 z_text,
+                DevToolsSpanSection::EventsAndHealth,
+                Some(&violation.rule),
+                Some(&violation.message),
+                false,
+                Some(clip),
             );
             out.sub_hits.push(
                 HitRegion::new(
@@ -2310,26 +2576,26 @@ fn emit_events_and_health_tab<T>(
 
 /// 发射 `Perf` 标签页：展示 FPS、Frame ms、Layout us、Nodes、Primitives 摘要。
 #[expect(clippy::too_many_arguments)]
-fn emit_perf_tab<T>(
+fn emit_perf_tab(
     detail_rect: &Rect,
     x: f32,
     w: f32,
     mut y: f32,
     snapshot: &DevToolsSnapshot,
+    strings: &DevToolsStrings,
+    clip: ClipRect,
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    push_text: &mut T,
-) where
-    T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
-{
+    emitter: &mut SpanTextEmitter<'_>,
+) {
     let header_rect = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
     if rect_intersects_y(header_rect, *detail_rect) {
         out.primitives
             .push(surface(header_rect, 3.0, Token::SURFACE_RAISED, z_base));
-        push_text(
+        emitter.push_plain(
             out,
-            "Frame Performance Summary",
+            strings.perf_summary,
             Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
             11.0,
             600,
@@ -2343,11 +2609,11 @@ fn emit_perf_tab<T>(
 
     let perf = snapshot.perf;
     let metrics = [
-        ("FPS", format!("{:.1}", perf.fps)),
-        ("Frame Time", format!("{:.2} ms", perf.frame_ms)),
-        ("Layout Time", format!("{} us", perf.layout_us)),
-        ("Nodes", format!("{}", perf.node_count)),
-        ("Primitives", format!("{}", perf.primitive_count)),
+        (strings.perf_fps, format!("{:.1}", perf.fps)),
+        (strings.perf_frame_time, format!("{:.2} ms", perf.frame_ms)),
+        (strings.perf_layout_time, format!("{} us", perf.layout_us)),
+        (strings.perf_nodes, format!("{}", perf.node_count)),
+        (strings.perf_primitives, format!("{}", perf.primitive_count)),
     ];
 
     for (label, value) in metrics {
@@ -2362,25 +2628,31 @@ fn emit_perf_tab<T>(
                 0.0,
                 z_base,
             ));
-            emit_kv_row(row_rect, label, &value, z_text, out, push_text);
+            emit_kv_row(
+                row_rect,
+                label,
+                &value,
+                DevToolsSpanSection::Perf,
+                clip,
+                z_text,
+                out,
+                emitter,
+            );
         }
         y += DETAIL_ROW_HEIGHT + 4.0;
     }
 }
 
-/// 发射单条左键右值文本行。
-/// 发射底栏祖先面包屑路径条（`Root > ... > Selected`），支持点击任意祖先节点切换选中。
-fn emit_breadcrumb_bar<T>(
+/// 发射底栏祖先面包屑路径条（`Root > ... > Selected`），支持点击任意祖先节点切换选中并注册可选中跨度。
+fn emit_breadcrumb_bar(
     rect: &Rect,
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
     z_chrome: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    push_text: &mut T,
-) where
-    T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
-{
+    emitter: &mut SpanTextEmitter<'_>,
+) {
     if rect.size.x <= 4.0 || rect.size.y <= 4.0 {
         return;
     }
@@ -2398,7 +2670,7 @@ fn emit_breadcrumb_bar<T>(
         .or_else(|| snapshot.selected.as_ref().map(|d| d.key));
     let chain = ancestor_chain_indices(&snapshot.nodes, selected_key);
     if chain.is_empty() {
-        push_text(
+        emitter.push_plain(
             out,
             "No node selected",
             Rect::new(
@@ -2436,7 +2708,7 @@ fn emit_breadcrumb_bar<T>(
             if x + sep_w >= right_limit {
                 break;
             }
-            push_text(
+            emitter.push_plain(
                 out,
                 ">",
                 Rect::new(x, rect.origin.y, sep_w, rect.size.y),
@@ -2475,7 +2747,7 @@ fn emit_breadcrumb_bar<T>(
                 z_chrome + 2,
             ));
         }
-        push_text(
+        emitter.push_selectable(
             out,
             &item_text,
             Rect::new(
@@ -2494,6 +2766,11 @@ fn emit_breadcrumb_bar<T>(
                 Token::TEXT_SECONDARY
             },
             z_text,
+            DevToolsSpanSection::Breadcrumb,
+            Some("Breadcrumb"),
+            Some(&node.tree_path),
+            true,
+            None,
         );
         out.sub_hits.push(
             HitRegion::new(
@@ -2508,18 +2785,20 @@ fn emit_breadcrumb_bar<T>(
     }
 }
 
-fn emit_kv_row<T>(
+/// 发射单条左键右值属性行，并为键名与键值分别登记可选中文本跨度与 I-beam 热区。
+#[expect(clippy::too_many_arguments)]
+fn emit_kv_row(
     rect: Rect,
     key: &str,
     value: &str,
+    section: DevToolsSpanSection,
+    clip: ClipRect,
     z_text: u16,
     out: &mut WidgetOutput,
-    push_text: &mut T,
-) where
-    T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
-{
+    emitter: &mut SpanTextEmitter<'_>,
+) {
     let key_w = (rect.size.x * 0.42).clamp(64.0, 140.0);
-    push_text(
+    emitter.push_selectable(
         out,
         key,
         Rect::new(
@@ -2534,8 +2813,13 @@ fn emit_kv_row<T>(
         AlignY::Middle,
         Token::TEXT_SECONDARY,
         z_text,
+        section,
+        Some(key),
+        Some(value),
+        true,
+        Some(clip),
     );
-    push_text(
+    emitter.push_selectable(
         out,
         value,
         Rect::new(
@@ -2550,7 +2834,331 @@ fn emit_kv_row<T>(
         AlignY::Middle,
         Token::TEXT_PRIMARY,
         z_text,
+        section,
+        Some(key),
+        Some(value),
+        true,
+        Some(clip),
     );
+}
+
+/// DevTools 文本整形回调类型别名。
+type TextShaperFn<'a> = &'a mut dyn FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>;
+
+/// 带可选中文本跨度登记与半透明蓝选区高亮的文本发射器。
+struct SpanTextEmitter<'a> {
+    spans: Vec<DevToolsSelectableSpan>,
+    selection: Option<DevToolsTextSelection>,
+    shaper: TextShaperFn<'a>,
+}
+
+impl SpanTextEmitter<'_> {
+    /// 发射普通非可选中文本（按钮、分组标题、占位文案、菜单项等）。
+    #[expect(clippy::too_many_arguments)]
+    fn push_plain(
+        &mut self,
+        out: &mut WidgetOutput,
+        text: &str,
+        rect: Rect,
+        size: f32,
+        weight: u16,
+        align_x: AlignX,
+        align_y: AlignY,
+        color: Token,
+        z: u16,
+    ) {
+        if rect.size.x <= 2.0 || rect.size.y <= 2.0 || text.is_empty() {
+            return;
+        }
+        let quads = (self.shaper)(text, rect, size, weight, align_x, align_y);
+        emit_glyphs(&quads, color, z, &mut out.primitives, &mut out.payloads);
+    }
+
+    /// 发射可选中文本跨度：计算每字符 X 坐标表、绘制选区高亮背景并按需发射 `CursorKind::Text` 热区。
+    #[expect(clippy::too_many_arguments)]
+    fn push_selectable(
+        &mut self,
+        out: &mut WidgetOutput,
+        text: &str,
+        rect: Rect,
+        size: f32,
+        weight: u16,
+        align_x: AlignX,
+        align_y: AlignY,
+        color: Token,
+        z_text: u16,
+        tab_section: DevToolsSpanSection,
+        key_label: Option<&str>,
+        value_text: Option<&str>,
+        emit_hit: bool,
+        clip: Option<ClipRect>,
+    ) {
+        if rect.size.x <= 2.0 || rect.size.y <= 2.0 || text.is_empty() {
+            return;
+        }
+        let quads = (self.shaper)(text, rect, size, weight, align_x, align_y);
+        let char_xs = compute_char_xs(text, &quads, rect, size, align_x);
+        let span_id = self.spans.len() as u32;
+        let span = DevToolsSelectableSpan {
+            id: span_id,
+            rect,
+            text: text.to_owned(),
+            key_label: key_label.map(str::to_owned),
+            value_text: value_text.map(str::to_owned),
+            tab_section,
+            char_xs,
+        };
+
+        if let Some(sel) = self.selection {
+            if sel.span_id == span_id && !sel.is_empty() {
+                if let Some(sel_rect) = span.selection_rect(sel.anchor, sel.focus) {
+                    push_rgba_rect(
+                        &mut out.primitives,
+                        sel_rect,
+                        SELECTION_HIGHLIGHT_RGBA,
+                        2.0,
+                        z_text.saturating_sub(1),
+                    );
+                }
+            }
+        }
+
+        emit_glyphs(
+            &quads,
+            color,
+            z_text,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+
+        if emit_hit {
+            let mut hit = HitRegion::new(
+                devtools_selectable_span_key(span_id),
+                DEBUG_LAYER,
+                u32::from(z_text),
+                rect,
+            )
+            .with_cursor(CursorKind::Text);
+            if let Some(c) = clip {
+                hit = hit.with_clip(c);
+            }
+            out.sub_hits.push(hit);
+        }
+
+        self.spans.push(span);
+    }
+}
+
+/// 根据字形四元组或等比例字符宽度计算每个字符前缘相对 `rect.origin.x` 的 X 坐标序列（长度 `char_count + 1`）。
+fn compute_char_xs(
+    text: &str,
+    quads: &[GlyphQuad],
+    rect: Rect,
+    font_size: f32,
+    align_x: AlignX,
+) -> Vec<f32> {
+    let char_count = text.chars().count();
+    if char_count == 0 {
+        return vec![0.0];
+    }
+    if quads.len() == char_count {
+        let mut xs = Vec::with_capacity(char_count + 1);
+        let mut prev = 0.0_f32;
+        for q in quads {
+            let x = (q.rect.origin.x - rect.origin.x).max(prev);
+            xs.push(x);
+            prev = x;
+        }
+        if let Some(last) = quads.last() {
+            let end_x = (last.rect.max().x - rect.origin.x).max(prev);
+            xs.push(end_x);
+        }
+        return xs;
+    }
+
+    let mut total_weight = 0.0_f32;
+    for ch in text.chars() {
+        total_weight += if ch.is_ascii() { 0.58 } else { 1.0 };
+    }
+    let (start_x, total_w) = if let (Some(first), Some(last)) = (quads.first(), quads.last()) {
+        (
+            (first.rect.origin.x - rect.origin.x).max(0.0),
+            (last.rect.max().x - first.rect.origin.x).max(0.0),
+        )
+    } else {
+        let est_w = (total_weight * font_size.max(6.0)).min(rect.size.x.max(0.0));
+        let sx = match align_x {
+            AlignX::Left => 0.0,
+            AlignX::Center => ((rect.size.x - est_w) * 0.5).max(0.0),
+            AlignX::Right => (rect.size.x - est_w).max(0.0),
+        };
+        (sx, est_w)
+    };
+
+    let mut xs = Vec::with_capacity(char_count + 1);
+    xs.push(start_x);
+    let mut acc = 0.0_f32;
+    for ch in text.chars() {
+        acc += if ch.is_ascii() { 0.58 } else { 1.0 };
+        let frac = if total_weight > 0.0 {
+            acc / total_weight
+        } else {
+            1.0
+        };
+        xs.push(start_x + total_w * frac);
+    }
+    xs
+}
+
+/// 在 `DEBUG_LAYER` 顶层发射 Chrome DevTools 风格深色上下文菜单，并自动执行视口边界夹紧。
+fn emit_context_menu(
+    menu: &DevToolsContextMenuState,
+    viewport: Vec2,
+    z_menu: u16,
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_>,
+) -> (Rect, Vec<Rect>) {
+    let vw = if viewport.x.is_finite() {
+        viewport.x.max(120.0)
+    } else {
+        800.0
+    };
+    let vh = if viewport.y.is_finite() {
+        viewport.y.max(80.0)
+    } else {
+        600.0
+    };
+    let max_chars = menu
+        .items
+        .iter()
+        .map(|item| item.label.chars().count())
+        .max()
+        .unwrap_or(12);
+    let desired_w = (max_chars as f32 * 7.5 + 28.0).clamp(180.0, 280.0);
+    let menu_w = desired_w.min((vw - 8.0).max(120.0));
+    let sep_count = menu
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(i, item)| *i > 0 && item.separator_before)
+        .count();
+    let menu_h = CONTEXT_MENU_PAD_Y * 2.0
+        + (menu.items.len() as f32) * CONTEXT_MENU_ITEM_H
+        + (sep_count as f32) * CONTEXT_MENU_SEP_H;
+
+    let max_x = (vw - menu_w - 4.0).max(4.0);
+    let max_y = (vh - menu_h - 4.0).max(4.0);
+    let ax = if menu.anchor.x.is_finite() {
+        menu.anchor.x
+    } else {
+        4.0
+    };
+    let ay = if menu.anchor.y.is_finite() {
+        menu.anchor.y
+    } else {
+        4.0
+    };
+    let menu_rect = Rect::new(ax.clamp(4.0, max_x), ay.clamp(4.0, max_y), menu_w, menu_h);
+
+    // 深色圆角面板底板与 1px 边框。
+    push_rgba_rect(
+        &mut out.primitives,
+        menu_rect,
+        CONTEXT_MENU_BG_RGBA,
+        6.0,
+        z_menu,
+    );
+    push_rgba_outline(
+        &mut out.primitives,
+        menu_rect,
+        CONTEXT_MENU_BORDER_RGBA,
+        1.0,
+        z_menu + 1,
+    );
+    out.sub_hits.push(
+        HitRegion::new(
+            devtools_context_menu_key(),
+            DEBUG_LAYER,
+            u32::from(z_menu),
+            menu_rect,
+        )
+        .with_cursor(CursorKind::Default),
+    );
+
+    let mut item_rects = Vec::with_capacity(menu.items.len());
+    let mut cur_y = menu_rect.origin.y + CONTEXT_MENU_PAD_Y;
+    for (idx, item) in menu.items.iter().enumerate() {
+        if idx > 0 && item.separator_before {
+            let sep_y = cur_y + (CONTEXT_MENU_SEP_H - 1.0) * 0.5;
+            push_rgba_rect(
+                &mut out.primitives,
+                Rect::new(
+                    menu_rect.origin.x + 8.0,
+                    sep_y,
+                    (menu_rect.size.x - 16.0).max(0.0),
+                    1.0,
+                ),
+                CONTEXT_MENU_SEP_RGBA,
+                0.0,
+                z_menu + 2,
+            );
+            cur_y += CONTEXT_MENU_SEP_H;
+        }
+
+        let item_rect = Rect::new(
+            menu_rect.origin.x + 4.0,
+            cur_y,
+            (menu_rect.size.x - 8.0).max(0.0),
+            CONTEXT_MENU_ITEM_H,
+        );
+        if item.enabled && menu.hovered_index == Some(idx) {
+            push_rgba_rect(
+                &mut out.primitives,
+                item_rect,
+                CONTEXT_MENU_HOVER_RGBA,
+                4.0,
+                z_menu + 2,
+            );
+        }
+        let text_color = if item.enabled {
+            Token::HUD_TEXT
+        } else {
+            Token::TEXT_DISABLED
+        };
+        emitter.push_plain(
+            out,
+            &item.label,
+            Rect::new(
+                item_rect.origin.x + 8.0,
+                item_rect.origin.y,
+                (item_rect.size.x - 16.0).max(0.0),
+                item_rect.size.y,
+            ),
+            11.0,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+            text_color,
+            z_menu + 4,
+        );
+        out.sub_hits.push(
+            HitRegion::new(
+                devtools_context_menu_item_key(idx),
+                DEBUG_LAYER,
+                u32::from(z_menu + 4),
+                item_rect,
+            )
+            .with_cursor(if item.enabled {
+                CursorKind::Pointer
+            } else {
+                CursorKind::Default
+            }),
+        );
+        item_rects.push(item_rect);
+        cur_y += CONTEXT_MENU_ITEM_H;
+    }
+
+    (menu_rect, item_rects)
 }
 
 /// 推入直接 RGBA8 填充圆角矩形图元（经 `PrimFlags::DIRECT_RGBA_FILL` 直传，无需修改主题 LUT）。
@@ -2782,6 +3390,9 @@ mod tests {
             has_children,
             tag: "Button".to_owned(),
             label: format!("Item {key}"),
+            semantic_id: None,
+            display_name: None,
+            tree_path: String::new(),
             world_rect: Rect::new(20.0, 40.0 + (key as f32) * 2.0, 120.0, 32.0),
             primitive_count: 3,
             has_violation: key % 10 == 0,
@@ -2802,6 +3413,10 @@ mod tests {
             key: 2,
             tag: "Button".to_owned(),
             label: "Save".to_owned(),
+            semantic_id: Some("SaveButton".to_owned()),
+            i18n_key: None,
+            display_name: Some("Save".to_owned()),
+            tree_path: "Root > SaveButton".to_owned(),
             source_loc: "crates/unbound-app/src/demo.rs:88:12".to_owned(),
             box_model: BoxModelMetrics::from_border_rect(
                 Rect::new(120.0, 100.0, 180.0, 44.0),
@@ -3015,5 +3630,92 @@ mod tests {
                 "highlight primitive depth {z} out of range 65_000..=65_199"
             );
         }
+    }
+
+    #[test]
+    fn panel_emits_selectable_spans_selection_highlight_and_clamped_context_menu() {
+        use crate::devtools::{DevToolsSpanSection, DevToolsTextSelection};
+        use unbound_input::CursorKind;
+
+        let snapshot = make_rich_snapshot(6);
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.selected_key = Some(2);
+        state.sync_default_roots(&snapshot.nodes);
+
+        // 1. 首次发射收集 Styles 页签、TreeRow、Breadcrumb 全部可选中跨度。
+        let first = emit_devtools_panel(&snapshot, &state);
+        assert!(!first.selectable_spans.is_empty());
+        assert!(first
+            .selectable_spans
+            .iter()
+            .any(|s| s.tab_section == DevToolsSpanSection::TreeRow));
+        assert!(first
+            .selectable_spans
+            .iter()
+            .any(|s| s.tab_section == DevToolsSpanSection::StylesIdentity));
+        // 在 720px 右侧停靠高度下 StylesProperty 位于折线下方，向下滚动详情区后即可发射并选中。
+        state
+            .detail_scroll
+            .set_offset_unclamped(Vec2::new(0.0, 220.0));
+        let scrolled = emit_devtools_panel(&snapshot, &state);
+        assert!(scrolled
+            .selectable_spans
+            .iter()
+            .any(|s| s.tab_section == DevToolsSpanSection::StylesProperty));
+        state.detail_scroll.set_offset_unclamped(Vec2::ZERO);
+        assert!(first
+            .selectable_spans
+            .iter()
+            .any(|s| s.tab_section == DevToolsSpanSection::StylesSource));
+        assert!(first
+            .selectable_spans
+            .iter()
+            .any(|s| s.tab_section == DevToolsSpanSection::StylesBoxModel));
+        assert!(first
+            .selectable_spans
+            .iter()
+            .any(|s| s.tab_section == DevToolsSpanSection::Breadcrumb));
+
+        // 详情跨度热区必须携带 CursorKind::Text。
+        let has_text_cursor_hit = first.output.sub_hits.iter().any(|h| {
+            matches!(
+                decode_devtools_key(h.node),
+                Some(DevToolsHitTarget::SelectableSpan(_))
+            ) && h.cursor == Some(CursorKind::Text)
+        });
+        assert!(has_text_cursor_hit);
+
+        // 2. 选中首个 Identity 跨度并在视口右下角弹出右键菜单，验证选区高亮与菜单视口夹紧。
+        let id_span = first
+            .selectable_spans
+            .iter()
+            .find(|s| s.tab_section == DevToolsSpanSection::StylesIdentity && s.char_count() >= 4)
+            .expect("identity selectable span");
+        state.selectable_spans = first.selectable_spans.clone();
+        state.text_selection = Some(DevToolsTextSelection {
+            span_id: id_span.id,
+            anchor: 0,
+            focus: 4,
+            dragging: false,
+        });
+        state.open_tree_context_menu(&snapshot, 1, Vec2::new(1275.0, 715.0));
+
+        let second = emit_devtools_panel(&snapshot, &state);
+        assert!(second.context_menu_rect.size.x >= 120.0);
+        assert!(second.context_menu_rect.max().x <= snapshot.viewport.x);
+        assert!(second.context_menu_rect.max().y <= snapshot.viewport.y);
+        assert_eq!(
+            second.context_menu_item_rects.len(),
+            state.context_menu.items.len()
+        );
+        assert!(second.output.sub_hits.iter().any(|h| {
+            decode_devtools_key(h.node) == Some(DevToolsHitTarget::ContextMenu)
+                && h.layer == DEBUG_LAYER
+        }));
+        assert!(second.output.sub_hits.iter().any(|h| {
+            decode_devtools_key(h.node) == Some(DevToolsHitTarget::ContextMenuItem(0))
+                && h.layer == DEBUG_LAYER
+        }));
     }
 }
