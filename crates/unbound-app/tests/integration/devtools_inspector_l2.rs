@@ -834,7 +834,7 @@ fn devtools_resize_and_splitter_cursors_stay_stable_across_redraw_frames() {
     );
 
     // 2. 开启 DevTools（默认右侧停靠），渲染一帧以生成面板全部热区。
-    rt.set_inspector_enabled(true);
+    assert!(rt.toggle_devtools());
     let _ = rt.frame(1.0 / 60.0);
 
     // 3. 移入外边缘调宽手柄，连续执行多轮重绘帧（每帧触发 router.set_regions + sync_router_context），
@@ -977,7 +977,7 @@ fn devtools_semantic_meta_bilingual_i18n_tree_path_and_track_caller_source_loc()
     }
 
     let mut rt = AppRuntime::new(SemanticI18nApp, Vec2::new(1280.0, 800.0));
-    rt.set_inspector_enabled(true);
+    assert!(rt.toggle_devtools());
     rt.devtools_state_mut().selected_key = Some(GRID_KEY);
     let _ = rt.frame(0.0);
 
@@ -1159,7 +1159,7 @@ fn devtools_detail_text_drag_double_click_and_ctrl_c_copy() {
     use unbound_widgets::DevToolsSpanSection;
 
     let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
-    rt.set_inspector_enabled(true);
+    assert!(rt.toggle_devtools());
     rt.devtools_state_mut().selected_key = Some(UX_GRID_KEY);
     let _ = rt.frame(0.0);
     let _ = rt.frame(1.0 / 60.0);
@@ -1231,7 +1231,7 @@ fn devtools_tree_context_menu_isolated_and_all_actions_work() {
     use unbound_widgets::DevToolsContextAction;
 
     let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
-    rt.set_inspector_enabled(true);
+    assert!(rt.toggle_devtools());
     let _ = rt.frame(0.0);
     // 展开所有祖先以便 FileBrowser 行在 Elements 树中可见。
     if let Some(snap) = rt.inspector().last_snapshot().cloned() {
@@ -1343,7 +1343,7 @@ fn devtools_detail_span_context_menu_copy_value_property_and_selection() {
     };
 
     let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
-    rt.set_inspector_enabled(true);
+    assert!(rt.toggle_devtools());
     rt.devtools_state_mut().selected_key = Some(UX_GRID_KEY);
     let _ = rt.frame(0.0);
     let _ = rt.frame(1.0 / 60.0);
@@ -1407,7 +1407,7 @@ fn devtools_context_menu_tracks_zh_cn_locale_and_closes_on_escape_or_outside_cli
     use unbound_widgets::DevToolsContextAction;
 
     let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
-    rt.set_inspector_enabled(true);
+    assert!(rt.toggle_devtools());
     let _ = rt.set_locale("zh-CN");
     let _ = rt.frame(0.0);
     if let Some(snap) = rt.inspector().last_snapshot().cloned() {
