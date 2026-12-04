@@ -249,9 +249,14 @@ check-inventory:
 check-inventory:
     @cargo run -p unbound-widgets --example gen_inventory -- --check docs/winui3-control-inventory.md
 
-# 覆盖框架 gate-check：在语言守卫之外同步校验清单文档一致性
+# 校验组件层是否存在循环贴点画线反模式（零编译门禁）
+check-no-dot-stamping:
+    @python3 scripts/check_no_dot_stamping.py
+
+# 覆盖框架 gate-check：在语言守卫之外同步校验清单文档与矢量描边门禁
 gate-check:
     @pengj-templates-cli gate check
+    @just check-no-dot-stamping
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）

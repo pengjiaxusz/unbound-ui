@@ -754,7 +754,7 @@ fn progress_bar(ctx: &mut DemoCtx<'_, '_>) {
     );
     ctx.canvas.text(
         locale.pick(
-            "bar + ring · one rounded-rect shader",
+            "bar + ring · analytic SDF arc",
             "进度条 + 进度环 · 共用同一圆角矩形着色器",
         ),
         Rect::new(track.origin.x, track.max().y + 38.0, track.size.x, 16.0),

@@ -6,13 +6,13 @@ use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_math::Rect;
 use unbound_theme::Token;
 
-use crate::primitive::{outlined, surface};
+use crate::primitive::{arc_stroke, surface};
 use crate::{ControlState, WidgetOutput};
 
 /// 加载环描边宽度。对齐 WinUI `ProgressRingStrokeThickness = 4`。
 const SPINNER_STROKE: f32 = 4.0;
-/// 旋转圆点直径，与描边同宽。
-const SPINNER_DOT: f32 = 4.0;
+/// 旋转加载弧扫掠角度（约 108°，对齐 WinUI 3 `ProgressRing` 视觉比例）。
+const SPINNER_SWEEP: f32 = core::f32::consts::TAU * 0.30;
 
 /// [`Spinner`] 加载环的描述符。
 #[derive(Clone, Debug, PartialEq)]
@@ -55,53 +55,55 @@ pub struct LoadingOverlayDesc {
     pub z: u16,
 }
 
-/// 输出结构稳定的加载环（1 个外环 + 1 个旋转指示圆点 = 2 个图元）。
+/// 输出结构稳定的加载环（1 个完整轨道圆弧 + 1 个旋转扫掠圆弧 = 2 个解析圆弧图元）。
 #[must_use]
 pub fn emit_spinner(desc: &SpinnerDesc, state: ControlState) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(2);
+    let mut payloads = Vec::with_capacity(2);
     // WinUI `ProgressRing` 的 MinWidth/MinHeight = 16。
     let sz = desc.rect.width().min(desc.rect.height()).max(16.0);
     let cx = desc.rect.origin.x + desc.rect.width() * 0.5;
     let cy = desc.rect.origin.y + desc.rect.height() * 0.5;
-    let ring_r = Rect::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz);
+    let stroke = SPINNER_STROKE.min(sz * 0.25);
+    let radius = (sz * 0.5 - stroke * 0.5).max(2.0);
 
-    primitives.push(outlined(
-        ring_r,
-        sz * 0.5,
-        Token::SURFACE_SUNKEN,
-        Token::CARD_BORDER,
-        SPINNER_STROKE,
+    arc_stroke(
+        [cx, cy],
+        radius,
         0.0,
+        core::f32::consts::TAU,
+        stroke,
+        Token::CARD_BORDER,
+        1.0,
         desc.z,
-    ));
-
-    let angle = desc.phase * core::f32::consts::TAU;
-    // 圆点中心落在 4px 描边的中心线上。
-    let orbit = (sz * 0.5 - SPINNER_STROKE * 0.5).max(2.0);
-    let dot_sz = SPINNER_DOT.min(sz * 0.35);
-    let dot_r = Rect::new(
-        cx + angle.cos() * orbit - dot_sz * 0.5,
-        cy + angle.sin() * orbit - dot_sz * 0.5,
-        dot_sz,
-        dot_sz,
+        &mut primitives,
+        &mut payloads,
     );
-    primitives.push(surface(
-        dot_r,
-        dot_sz * 0.5,
+
+    let start_angle = desc.phase * core::f32::consts::TAU - core::f32::consts::FRAC_PI_2;
+    arc_stroke(
+        [cx, cy],
+        radius,
+        start_angle,
+        SPINNER_SWEEP,
+        stroke,
         if state.disabled {
             Token::DISABLED
         } else {
             Token::PRIMARY
         },
+        1.0,
         desc.z + 1,
-    ));
+        &mut primitives,
+        &mut payloads,
+    );
 
     let a11y = A11yNode::new(Role::ProgressIndicator, desc.label.clone(), desc.rect)
         .disabled(state.disabled);
 
     WidgetOutput {
         primitives,
-        payloads: Vec::new(),
+        payloads,
         hit: None,
         a11y: Some(a11y),
         focusable: false,
@@ -141,7 +143,7 @@ pub fn emit_loading_overlay(desc: &LoadingOverlayDesc, state: ControlState) -> W
 
     WidgetOutput {
         primitives,
-        payloads: Vec::new(),
+        payloads: spin.payloads,
         hit: None,
         a11y: Some(a11y),
         focusable: false,
