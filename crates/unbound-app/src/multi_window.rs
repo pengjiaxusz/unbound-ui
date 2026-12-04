@@ -6123,11 +6123,16 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                         }
                                     }
                                 }
-                                let handle_ready = ctx
-                                    .startup_handle
-                                    .as_ref()
-                                    .is_none_or(crate::splash::StartupHandle::is_ready);
-                                let _ = splash_ctrl.tick(now, handle_ready, false);
+                                let can_dismiss =
+                                    ctx.first_frame_presented || !ctx.deferred_show_on_first_frame;
+                                let handle_ready = can_dismiss
+                                    && ctx
+                                        .startup_handle
+                                        .as_ref()
+                                        .is_none_or(crate::splash::StartupHandle::is_ready);
+                                if can_dismiss {
+                                    let _ = splash_ctrl.tick(now, handle_ready, false);
+                                }
                                 if splash_ctrl.is_active() {
                                     splash_keep_animating = true;
                                     let is_dark = active_theme == ThemeKind::Dark;
@@ -6272,6 +6277,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                     state.occlusion.set_visible(true);
                                     revealed_deferred_window = true;
                                     should_focus_revealed = !ctx.config.floating_policy.no_activate;
+                                    if let Some(splash_ctrl) = ctx.splash.as_mut() {
+                                        splash_ctrl.on_window_revealed(Instant::now());
+                                    }
                                 } else {
                                     ctx.first_frame_presented = true;
                                 }
