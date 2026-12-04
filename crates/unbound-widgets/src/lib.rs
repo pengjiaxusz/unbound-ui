@@ -1281,9 +1281,8 @@ pub use tabs::{
     TAB_SHELL_ITEM_HEIGHT, TAB_SHELL_LEFT_INSET, TAB_SHELL_TOP_INSET, TAB_STRIP_HEIGHT,
     TabDragSession, TabItem, TabViewEvent, TabViewStyle, TabWidthMode, TabsDesc, TabsKey,
     TabsState, TabsTokens, emit_tab, emit_tab_close, emit_tabs_add, emit_tabs_add_dropdown,
-    emit_tabs_add_scrolled, emit_tabs_strip, emit_tabs_with_control_states,
-    emit_tabs_with_split_add_control_states, reduce_tabs_key, tab_add_dropdown_node, tab_add_node,
-    tab_close_node, tab_item_node,
+    emit_tabs_strip, emit_tabs_with_control_states, emit_tabs_with_split_add_control_states,
+    reduce_tabs_key, tab_add_dropdown_node, tab_add_node, tab_close_node, tab_item_node,
 };
 pub use tag_input::{
     TAG_CLOSE, TAG_GAP, TAG_HEIGHT, TAG_INSET, TAG_PADDING, TAG_RADIUS, TagInputDesc,

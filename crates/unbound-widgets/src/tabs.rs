@@ -1551,7 +1551,7 @@ pub fn emit_tab_close(
 
 /// 输出末尾的“+”按钮（按给定水平滚动偏移定位）。
 #[must_use]
-pub fn emit_tabs_add_scrolled(
+fn emit_tabs_add_scrolled(
     node: u64,
     desc: &TabsDesc,
     scroll: f32,
