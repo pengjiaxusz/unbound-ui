@@ -48,7 +48,7 @@ impl Application for KeepOpenMenuApp {
     fn init(&mut self, _ctx: &mut AppContext) {}
 
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
-        view.button(ANCHOR_KEY, ButtonDesc::primary("Anchor"));
+        view.button(ANCHOR_KEY, ButtonDesc::label("Anchor"));
         let viewport = view.viewport_rect();
         if let Some(desc) = self.service.current_desc(200.0, 320.0, viewport) {
             view.context_menu(MENU_KEY, desc, self.service.state());
