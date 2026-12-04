@@ -6148,8 +6148,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                         actual_w as f32 / effective_scale.max(0.5),
                                         actual_h as f32 / effective_scale.max(0.5),
                                     );
+                                    let phase = splash_ctrl.phase();
                                     Some((
-                                        crate::splash::compose_splash_overlay(
+                                        crate::splash::compose_splash_phase_overlay(
                                             &ctx.runtime.scene().primitives,
                                             &ctx.runtime.scene().transforms,
                                             &ctx.runtime.scene().clips,
@@ -6157,9 +6158,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                             vp_logical,
                                             backdrop_active,
                                             splash_ctrl.config(),
+                                            phase,
                                             opacity,
                                             icon_slot,
                                         ),
+                                        phase,
                                         ctx.scene_generation.wrapping_add(1).max(1),
                                     ))
                                 } else {
@@ -6175,45 +6178,58 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         };
 
                         let scene_data = ctx.runtime.scene();
-                        let render_result =
-                            if let Some(((s_prims, s_transforms, s_clips, s_payloads), s_gen)) =
-                                splash_overlay
-                            {
-                                ctx.scene_generation = s_gen;
-                                let splash_scene = unbound_gpu::SceneUpload {
-                                    primitives: &s_prims,
-                                    transforms: &s_transforms,
-                                    clips: &s_clips,
-                                    payloads: &s_payloads,
-                                    generation: s_gen,
-                                    camera,
-                                    key_prefix: 0,
-                                    dirty_ranges: &[],
-                                    aux_changed: true,
-                                    backdrops: &backdrops,
-                                    canvas_camera,
-                                    canvas_primitive_count: scene_data.canvas_primitive_count,
-                                };
-                                renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
-                                renderer.render_into_swapchain(
-                                    &splash_scene,
-                                    &image,
-                                    actual_w,
-                                    actual_h,
-                                )
+                        let render_result = if let Some((
+                            (s_prims, s_transforms, s_clips, s_payloads),
+                            s_phase,
+                            s_gen,
+                        )) = splash_overlay
+                        {
+                            ctx.scene_generation = s_gen;
+                            let showing_only =
+                                matches!(s_phase, crate::splash::SplashPhase::Showing);
+                            let splash_backdrops = if showing_only {
+                                &[][..]
                             } else {
-                                let scene = crate::scene_upload_with_canvas_camera(
-                                    scene_data,
-                                    &backdrops,
-                                    camera,
-                                    canvas_camera,
-                                    ctx.scene_generation,
-                                    dirty_ranges,
-                                    report.aux_changed,
-                                );
-                                renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
-                                renderer.render_into_swapchain(&scene, &image, actual_w, actual_h)
+                                &backdrops[..]
                             };
+                            let splash_scene = unbound_gpu::SceneUpload {
+                                primitives: &s_prims,
+                                transforms: &s_transforms,
+                                clips: &s_clips,
+                                payloads: &s_payloads,
+                                generation: s_gen,
+                                camera,
+                                key_prefix: 0,
+                                dirty_ranges: &[],
+                                aux_changed: true,
+                                backdrops: splash_backdrops,
+                                canvas_camera,
+                                canvas_primitive_count: if showing_only {
+                                    0
+                                } else {
+                                    scene_data.canvas_primitive_count
+                                },
+                            };
+                            renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
+                            renderer.render_into_swapchain(
+                                &splash_scene,
+                                &image,
+                                actual_w,
+                                actual_h,
+                            )
+                        } else {
+                            let scene = crate::scene_upload_with_canvas_camera(
+                                scene_data,
+                                &backdrops,
+                                camera,
+                                canvas_camera,
+                                ctx.scene_generation,
+                                dirty_ranges,
+                                report.aux_changed,
+                            );
+                            renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
+                            renderer.render_into_swapchain(&scene, &image, actual_w, actual_h)
+                        };
                         if let Err(ref err) = render_result {
                             ctx.frame_dropped = true;
                             if is_device_lost(err) {
