@@ -234,11 +234,11 @@ mod win32 {
             return Vec::new();
         };
         // SAFETY: COM 已在本线程初始化，创建系统标准 `FileOpenDialog` 对象。
-        let Ok(dialog): ::windows::core::Result<IFileOpenDialog> =
-            unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL) }
-        else {
-            return Vec::new();
-        };
+        let dialog: IFileOpenDialog =
+            match unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL) } {
+                Ok(d) => d,
+                Err(_) => return Vec::new(),
+            };
 
         let base_dialog: IFileDialog = dialog.clone().into();
         apply_common_config(&base_dialog, config, pick_folders);
