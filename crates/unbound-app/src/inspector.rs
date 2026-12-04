@@ -383,7 +383,9 @@ impl Inspector {
             if region.layer == DEBUG_LAYER || is_devtools_key(region.node) || region.node == 0 {
                 continue;
             }
-            if !region.contains(pointer) {
+            if !region.bounds.contains_point(pointer)
+                || region.clip.is_some_and(|c| !c.rect.contains_point(pointer))
+            {
                 continue;
             }
             if let Some(id) = world.find_key(region.node) {
