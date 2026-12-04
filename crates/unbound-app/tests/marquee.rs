@@ -1375,7 +1375,6 @@ fn l3_offscreen_marquee_diff_viewport_clip_and_cancel_cleanup() {
     {
         let rt = harness.runtime_mut();
         rt.key(AppKey::Escape, true, Modifiers::default());
-        rt.frame(1.0 / 60.0);
         assert!(rt.state().marquee.is_idle());
     }
     let after_escape = harness

@@ -1266,7 +1266,7 @@ fn parse_meta_f32(text: &str, key: &str) -> Option<f32> {
 }
 
 /// 按用例名构造描述符并发射图元，返回固有尺寸。
-#[allow(clippy::large_unopt_stack_frames)]
+#[allow(unknown_lints, clippy::large_unopt_stack_frames)]
 fn emit_case(
     case: &ParityCase<'_>,
     rect: Rect,

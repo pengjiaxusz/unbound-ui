@@ -1275,7 +1275,7 @@ fn rgba_dot(rect: Rect, radius: f32, rgba: [u8; 4], z: u16, opacity: f32) -> Gpu
 mod tests {
     use super::*;
     use crate::text_input::TextInputEvent;
-    use unbound_workspace::{ClosedTabCapturePolicy, ClosedTabPayload, ContentId, NodeId, SlotId};
+    use unbound_workspace::{ClosedTabCapturePolicy, ClosedTabPayload, ContentId, NodeId};
 
     fn sample_open_tabs() -> Vec<OpenTabFlyoutEntry> {
         vec![

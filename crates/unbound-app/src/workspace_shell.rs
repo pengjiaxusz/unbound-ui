@@ -24,9 +24,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::primitive::{instance, surface};
-use unbound_widgets::search_box::{
-    search_box_clear_node, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey,
-};
+use unbound_widgets::search_box::{search_box_clear_node, SearchBoxEscapeStage, SearchBoxEvent};
 use unbound_widgets::text_input::TextInputEvent;
 use unbound_widgets::{
     build_drag_hud_layout, collect_recently_closed_entries, compute_fused_title_bar_layout,
@@ -4958,7 +4956,7 @@ impl WorkspaceWindowShell {
         };
         let is_nested = matches!(slot.kind, TabSlotKind::Nested(_));
         let can_clone = content_id.is_some_and(|cid| delegate.can_clone(cid));
-        let closable = content_id.map_or(true, |cid| delegate.tab_meta(cid).closable);
+        let closable = content_id.is_none_or(|cid| delegate.tab_meta(cid).closable);
         let has_other_closable = group
             .slots
             .iter()
@@ -5773,7 +5771,7 @@ impl WorkspaceWindowShell {
                 continue;
             };
             let visual_items = self.build_tab_items(group, delegate);
-            for (slot, visual) in group.slots.iter().zip(visual_items.into_iter()) {
+            for (slot, visual) in group.slots.iter().zip(visual_items) {
                 let cid = match slot.kind {
                     TabSlotKind::Page(cid) => cid.raw(),
                     TabSlotKind::Nested { .. } => slot.id.raw(),
@@ -5994,7 +5992,7 @@ mod tests {
         (shell, gid, slots)
     }
 
-    fn find_menu_path<'a>(items: &[MenuItem], label: &str) -> Option<Vec<usize>> {
+    fn find_menu_path(items: &[MenuItem], label: &str) -> Option<Vec<usize>> {
         for (idx, item) in items.iter().enumerate() {
             if item.label == label {
                 return Some(vec![idx]);

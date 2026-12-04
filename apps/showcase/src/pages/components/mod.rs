@@ -1088,7 +1088,7 @@ define_showcase_components! {
     ExpressionNumberBox => "ExpressionNumberBox", "Numeric input evaluating inline arithmetic expressions.", 200.0,
     LiveChartsSuite => "Cartesian / Polar / Pie Chart Suite", "Multi-series chart suite with interactive crosshair tooltips.", 260.0,
     ShortcutKeyVisual => "ShortcutControl / KeyVisual", "PowerToys-style keycap visual display for shortcuts.", 200.0,
-    ShortcutHint => "ShortcutHint", "Adaptive inline and trailing shortcut keycap hint with progressive degradation.", 140.0,
+    ShortcutHint => "ShortcutHint", "Adaptive inline and trailing shortcut keycap hint with progressive degradation.", 200.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。

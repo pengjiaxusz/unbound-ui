@@ -1117,6 +1117,8 @@ pub fn reduce_search_box(
         SearchBoxEvent::FocusLost => {
             state.focused = false;
             state.open = false;
+            state.edit.cancel_composition();
+            state.edit.set_cursor(state.edit.cursor(), false);
             SearchBoxOutcome {
                 handled: true,
                 ..SearchBoxOutcome::default()
@@ -1125,6 +1127,8 @@ pub fn reduce_search_box(
         SearchBoxEvent::OutsideDismiss { now_ms } => {
             state.open = false;
             state.focused = false;
+            state.edit.cancel_composition();
+            state.edit.set_cursor(state.edit.cursor(), false);
             state.last_outside_dismiss_ms = Some(*now_ms);
             SearchBoxOutcome {
                 handled: true,
