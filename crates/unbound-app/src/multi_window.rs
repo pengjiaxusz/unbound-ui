@@ -6128,8 +6128,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         }
                     }
                 }
-                if !device_lost {
-                    if let Some(swapchain) = &mut ctx.swapchain {
+            }
+        }
+        if let Some(renderer) = (!device_lost)
+            .then_some(())
+            .and_then(|()| ctx.renderer.as_mut())
+        {
+            if let Some(swapchain) = &mut ctx.swapchain {
                 match swapchain.acquire_outcome(1_000_000_000) {
                     Ok(AcquireOutcome::Ready { image, suboptimal }) => {
                         if suboptimal {
@@ -6407,8 +6412,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     }
                     _ => {
                         ctx.frame_dropped = true;
-                    }
-                }
                     }
                 }
             }
