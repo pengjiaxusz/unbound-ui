@@ -152,6 +152,8 @@ fn all_knob_specs_and_example_headers_translate_to_chinese() {
         "GPU",
         "HLSL",
         "Hex",
+        "WGSL",
+        "ms",
         "Rgba",
         "Oklch",
         "Segoe UI Variable",
