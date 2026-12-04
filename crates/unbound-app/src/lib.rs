@@ -6139,6 +6139,28 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
+    /// 计算声明式浮层在 `ZBand::Popup` 内的确定性基准绘制深度。
+    ///
+    /// `OverlayKind::Menu`（右键/上下文/下拉菜单）固定分配到高位子带（`25_000..=49_000`），
+    /// 严格高于 `Popover` / `Tooltip` 等非菜单浮层（`2_000..=24_000`），
+    /// 彻底避免非菜单悬浮内容因入栈先后顺序不同而覆盖在右键菜单之上。
+    #[must_use]
+    pub(crate) fn overlay_layer_z(
+        kind: unbound_widgets::overlay::OverlayKind,
+        stack_idx: usize,
+    ) -> u16 {
+        let idx = u16::try_from(stack_idx).unwrap_or(20).min(20);
+        match kind {
+            unbound_widgets::overlay::OverlayKind::Menu => 25_000_u16
+                .saturating_add(idx.saturating_mul(1000))
+                .min(49_000),
+            _ => (PORTAL_Z_BASE as u16)
+                .saturating_add(1000)
+                .saturating_add(idx.saturating_mul(1000))
+                .min(24_000),
+        }
+    }
+
     /// 声明式统一浮层容器：接入 [`OverlayManager`] Z 序、焦点陷阱、外部点击与 `Esc` 关闭以及锚点裁剪。
     #[track_caller]
     pub fn overlay_layer(
@@ -6161,11 +6183,7 @@ impl<'a> ViewBuilder<'a> {
             .iter()
             .position(|e| e.node == effective_key)
             .unwrap_or(0);
-        let overlay_z = (PORTAL_Z_BASE as u16).saturating_add(1000).saturating_add(
-            u16::try_from(stack_idx)
-                .unwrap_or(u16::MAX)
-                .saturating_mul(1000),
-        );
+        let overlay_z = Self::overlay_layer_z(entry.kind, stack_idx);
 
         let is_tooltip = entry.kind == unbound_widgets::overlay::OverlayKind::Tooltip;
         let parent_saved = core::mem::replace(&mut self.parent, self.world.root());
@@ -8466,16 +8484,15 @@ impl<'a> ViewBuilder<'a> {
                 Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y),
                 unbound_widgets::select::SELECT_POPUP_MARGIN,
             );
-            let stack_overlay_z = if self.overlays.stack().entries().is_empty() {
-                0
-            } else {
-                let max_idx = self.overlays.stack().entries().len().saturating_sub(1);
-                PORTAL_Z_BASE.saturating_add(1000).saturating_add(
-                    i32::try_from(max_idx)
-                        .unwrap_or(i32::MAX)
-                        .saturating_mul(1000),
-                )
-            };
+            let stack_overlay_z = self
+                .overlays
+                .stack()
+                .entries()
+                .iter()
+                .enumerate()
+                .map(|(idx, entry)| i32::from(Self::overlay_layer_z(entry.kind, idx)))
+                .max()
+                .unwrap_or(0);
             let window_overlay_z = self
                 .window_content_overlay
                 .active()
@@ -20852,6 +20869,28 @@ mod tests {
         let _ = rt.frame(0.0);
         assert_eq!(last_list_first.load(Ordering::SeqCst), 48);
         assert_eq!(list_calls.load(Ordering::SeqCst), 14);
+    }
+
+    #[test]
+    fn overlay_layer_menu_z_always_above_popover_and_tooltip_regardless_of_stack_order() {
+        use unbound_abi::ZBand;
+        use unbound_widgets::overlay::OverlayKind;
+
+        let menu_first = ViewBuilder::overlay_layer_z(OverlayKind::Menu, 0);
+        let popover_later = ViewBuilder::overlay_layer_z(OverlayKind::Popover, 5);
+        let tooltip_later = ViewBuilder::overlay_layer_z(OverlayKind::Tooltip, 8);
+
+        assert_eq!(ZBand::classify(menu_first), ZBand::Popup);
+        assert_eq!(ZBand::classify(popover_later), ZBand::Popup);
+        assert_eq!(ZBand::classify(tooltip_later), ZBand::Popup);
+        assert!(
+            menu_first > popover_later,
+            "Menu(idx=0, z={menu_first}) must always sit above Popover(idx=5, z={popover_later})"
+        );
+        assert!(
+            menu_first > tooltip_later,
+            "Menu(idx=0, z={menu_first}) must always sit above Tooltip(idx=8, z={tooltip_later})"
+        );
     }
 
     #[test]
