@@ -9597,6 +9597,9 @@ impl<A: Application> AppRuntime<A> {
                         if next_focus != sel.focus {
                             sel.focus = next_focus;
                             dt.text_selection = Some(sel);
+                            if sel.focus != sel.anchor {
+                                dt.last_span_click = None;
+                            }
                             true
                         } else {
                             false

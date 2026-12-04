@@ -3655,13 +3655,15 @@ mod tests {
             .iter()
             .any(|s| s.tab_section == DevToolsSpanSection::StylesIdentity));
         // 在 720px 右侧停靠高度下 StylesProperty 位于折线下方，向下滚动详情区后即可发射并选中。
-        state.detail_scroll = 220.0;
+        state
+            .detail_scroll
+            .set_offset_unclamped(Vec2::new(0.0, 220.0));
         let scrolled = emit_devtools_panel(&snapshot, &state);
         assert!(scrolled
             .selectable_spans
             .iter()
             .any(|s| s.tab_section == DevToolsSpanSection::StylesProperty));
-        state.detail_scroll = 0.0;
+        state.detail_scroll.set_offset_unclamped(Vec2::ZERO);
         assert!(first
             .selectable_spans
             .iter()
