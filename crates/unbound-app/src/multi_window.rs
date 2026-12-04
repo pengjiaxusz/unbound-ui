@@ -6187,8 +6187,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             ctx.scene_generation = s_gen;
                             let showing_only =
                                 matches!(s_phase, crate::splash::SplashPhase::Showing);
-                            let splash_backdrops: &[unbound_gpu::BackdropRegion] =
-                                if showing_only { &[] } else { &backdrops };
+                            let splash_backdrops = if showing_only {
+                                &[][..]
+                            } else {
+                                &backdrops[..]
+                            };
                             let splash_scene = unbound_gpu::SceneUpload {
                                 primitives: &s_prims,
                                 transforms: &s_transforms,
