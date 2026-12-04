@@ -397,7 +397,7 @@ pub struct MenuComposer<'a, Ctx> {
     contributors: Vec<Box<dyn MenuContributor<Ctx> + 'a>>,
 }
 
-impl<Ctx> Default for MenuComposer<'_, Ctx> {
+impl<'a, Ctx: 'a> Default for MenuComposer<'a, Ctx> {
     fn default() -> Self {
         Self::new()
     }

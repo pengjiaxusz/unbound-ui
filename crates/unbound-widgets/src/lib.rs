@@ -1049,8 +1049,9 @@ pub use containers::{
     CARD_BORDER_WIDTH, CARD_ELEVATIONS, CARD_RADIUS, WRAP_FLAG,
 };
 pub use context_menu::{
-    ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuService, ContextMenuState,
-    MenuInteraction, SessionToken,
+    compose_contributions, ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuService,
+    ContextMenuState, MenuComposer, MenuContribution, MenuContributor, MenuInteraction,
+    MenuSection, SessionToken,
 };
 pub use curve_editor::{
     emit_curve_editor, emit_gradient_editor, CurveEditorDesc, CurveEditorState, CurveHandle,
@@ -1124,9 +1125,6 @@ pub use menu::{
     SegmentOption, CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY, MENU_BACKDROP_BLUR,
     MENU_ICON_SIZE, MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_RADIUS,
     MENU_SEPARATOR_HEIGHT,
-};
-pub use menu_composer::{
-    compose_contributions, MenuComposer, MenuContribution, MenuContributor, MenuSection,
 };
 pub use menubar::{
     emit_menubar, emit_menubar_item, reduce_menubar_key, MenuBarDesc, MenuBarItem, MenuBarKey,
