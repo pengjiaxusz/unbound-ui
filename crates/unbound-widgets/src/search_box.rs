@@ -1890,9 +1890,12 @@ fn emit_dropdown_overlay(
 
     // 为下拉列表视口创建独立裁剪节点，防止滚动或底部扩展 Footer 时列表行溢出覆盖底部栏。
     let list_clip_idx = u32::try_from(overlay.clips.len()).unwrap_or(unbound_gpu::CLIP_NONE - 1);
-    overlay
-        .clips
-        .push(unbound_gpu::GpuClipNode::rect(list_viewport));
+    overlay.clips.push(unbound_gpu::GpuClipNode::from_aabb([
+        list_viewport.origin.x,
+        list_viewport.origin.y,
+        list_viewport.max().x,
+        list_viewport.max().y,
+    ]));
     let list_prim_start = overlay.primitives.len();
 
     for (rel_idx, entry) in resolved[first_visible..last_visible].iter().enumerate() {

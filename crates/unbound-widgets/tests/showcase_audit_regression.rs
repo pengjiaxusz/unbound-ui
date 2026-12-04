@@ -70,7 +70,7 @@ fn overlay_append_child_primitives_relocates_payload_and_clip_indices() {
     overlay.payloads.push(GpuPayload::default());
     overlay
         .clips
-        .push(GpuClipNode::rect(Rect::new(0.0, 0.0, 300.0, 200.0)));
+        .push(GpuClipNode::from_aabb([0.0, 0.0, 300.0, 200.0]));
 
     let mut child = WidgetOutput::default();
     let mut glyph_prim = unbound_widgets::primitive::surface(
@@ -86,7 +86,7 @@ fn overlay_append_child_primitives_relocates_payload_and_clip_indices() {
     child.payloads.push(GpuPayload::default());
     child
         .clips
-        .push(GpuClipNode::rect(Rect::new(4.0, 4.0, 100.0, 20.0)));
+        .push(GpuClipNode::from_aabb([4.0, 4.0, 104.0, 24.0]));
 
     overlay.append_child_primitives(child);
 
