@@ -1415,7 +1415,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let disabled = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, disabled, false);
             let sections = ["Overview", "Layout", "Shaders", "Input", "Export"];
-            let bar_x = o.x + (stage.size.x - 16.0).max(0.0) * 0.76;
+            let bar_x = o.x + (stage.size.x - 16.0).max(0.0) * 0.72;
             let bar_y = o.y + 12.0;
             let bar_h = (stage.size.y - 24.0).max(80.0);
             let as_r = Rect::new(bar_x, bar_y, 16.0, bar_h);
