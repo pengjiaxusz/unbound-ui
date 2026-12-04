@@ -1311,8 +1311,8 @@ pub use tree_table::{
     TREE_TABLE_HEADER_HEIGHT, TREE_TABLE_ROW_HEIGHT,
 };
 pub use tree_view::{
-    emit_tree_background, emit_tree_row, emit_tree_row_divider, emit_tree_row_with_icon,
-    emit_tree_row_with_options, emit_tree_scrollbar, resolve_tree_row_hit,
+    emit_tree_background, emit_tree_background_with_hit, emit_tree_row, emit_tree_row_divider,
+    emit_tree_row_with_icon, emit_tree_row_with_options, emit_tree_scrollbar, resolve_tree_row_hit,
     tree_row_label_max_width, tree_row_label_x, tree_row_trailing_icon_rect, tree_toggle_node,
     TreeRowIcon, TreeRowOptions, TreeViewDensity, TreeViewDesc, TreeViewEvent, TreeViewRow,
     TreeViewState, TreeViewTokens, TREE_DIVIDER_HEIGHT, TREE_FONT_SIZE, TREE_ICON_GAP,

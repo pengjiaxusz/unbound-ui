@@ -2464,7 +2464,11 @@ where
                 item: 1,
                 rect: Rect::new(o.x, o.y + 36.0, rect.size.x, 36.0),
             };
-            let mut out = crate::tree_view::emit_tree_background(&desc, TreeViewTokens::standard());
+            let mut out = crate::tree_view::emit_tree_background_with_hit(
+                node,
+                &desc,
+                TreeViewTokens::standard(),
+            );
             let root_g = shape("Root", Vec2::new(o.x + 32.0, o.y + 11.0), 14.0);
             let root_out = crate::tree_view::emit_tree_row_with_icon(
                 &desc,
@@ -5122,6 +5126,7 @@ pub fn _register_text_ctx_emitters() {
     let _ = crate::menu::emit_menu_with_text_ctx;
     let _ = crate::command_palette::emit_command_row_with_text_ctx;
     let _ = crate::list_box::emit_list_box_with_text_ctx;
+    let _ = crate::tree_view::emit_tree_background;
     let _ = crate::tree_view::emit_tree_row_with_options_and_text_ctx;
     let _ = crate::hotkey_input::emit_hotkey_input_with_text_ctx;
     let _ = crate::kbd::emit_kbd_with_text_ctx;
