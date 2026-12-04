@@ -434,17 +434,17 @@ mod win32 {
     //!
     //! 句柄生命周期严格受限于每次打开/关闭剪贴板的作用域。
 
-    use ::windows::core::w;
     use ::windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
-    use ::windows::Win32::Graphics::Gdi::{BITMAPINFOHEADER, BI_RGB};
+    use ::windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
     use ::windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
         OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
     use ::windows::Win32::System::Memory::{
-        GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+        GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
     };
     use ::windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+    use ::windows::core::w;
 
     const CF_DIB: u32 = 8;
     const CF_UNICODETEXT: u32 = 13;
@@ -576,8 +576,8 @@ mod win32 {
         }
     }
 
-    pub(super) fn read_preferred_drop_effect(
-    ) -> Result<Option<super::ClipboardFileDropEffect>, super::ClipboardError> {
+    pub(super) fn read_preferred_drop_effect()
+    -> Result<Option<super::ClipboardFileDropEffect>, super::ClipboardError> {
         unsafe {
             let format = RegisterClipboardFormatW(w!("Preferred DropEffect"));
             if format == 0 {

@@ -6,9 +6,9 @@
 //!
 
 use unbound_gpu::data::{
-    BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, CLIP_NONE,
+    BlendMode, CLIP_NONE, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
 };
-use unbound_math::{f16, Rect, Vec2};
+use unbound_math::{Rect, Vec2, f16};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 use unbound_vector::cubic_to_quads;

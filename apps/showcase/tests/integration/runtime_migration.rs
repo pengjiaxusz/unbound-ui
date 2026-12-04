@@ -219,7 +219,7 @@ fn runtime_content_scrollbar_drag_moves_page_smoothly_and_clears_resize_border()
 
 #[test]
 fn runtime_sidebar_nav_scrollbar_drag_keeps_expanded_and_scrolls() {
-    use showcase::shell::{NAV_SCROLLBAR_THUMB_NODE, NAV_SCROLL_AREA_ID};
+    use showcase::shell::{NAV_SCROLL_AREA_ID, NAV_SCROLLBAR_THUMB_NODE};
     use unbound_input::PointerButton;
 
     let mut rt = AppRuntime::new(GalleryRuntime::new(), Vec2::new(1280.0, 520.0));

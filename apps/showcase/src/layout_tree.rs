@@ -108,6 +108,7 @@ pub struct ShellLayout {
     pub zoom: Rect,
     pub snap: Rect,
     pub hud: Rect,
+    pub devtools: Rect,
     pub window_minimize: Rect,
     pub window_maximize: Rect,
     pub window_close: Rect,
@@ -157,6 +158,7 @@ struct ChromeNodes {
     zoom: NodeId,
     snap: NodeId,
     hud: NodeId,
+    devtools: NodeId,
     minimize: NodeId,
     maximize: NodeId,
     close: NodeId,
@@ -275,7 +277,7 @@ fn code_panel_height(example: &ExampleDef) -> f32 {
 ///
 /// 标题栏是一条挂在右边缘的控件链，外加位于栏中央的搜索框。
 /// 窗口缩放控件与语言选择控件均采用紧凑下拉选择器形式，大幅释放顶栏水平空间。
-fn chrome_rects(width: f32, compact: bool) -> [Rect; 10] {
+fn chrome_rects(width: f32, compact: bool) -> [Rect; 11] {
     // 窗口按钮锚定在右边缘且始终优先：窄窗口绝不能把“关闭”挤出屏幕，
     // 且关闭按钮必须紧贴边缘，使屏幕角落成为有效点击目标。
     //
@@ -317,6 +319,7 @@ fn chrome_rects(width: f32, compact: bool) -> [Rect; 10] {
         }
     };
 
+    let devtools = take(32.0);
     let hud = take(32.0);
     let snap = take(32.0);
     // 窗口缩放与尺寸调整改为紧凑下拉选择器（78px / 64px），取代原先 190px 的四段式分段控件。
@@ -329,7 +332,7 @@ fn chrome_rects(width: f32, compact: bool) -> [Rect; 10] {
     // 逻辑视口太小，无法容纳输入框，此时浮层是唯一的入口。
     let search_width = if width < 900.0 {
         32.0
-    } else if width < 1000.0 {
+    } else if width < 1140.0 {
         170.0
     } else {
         (width * 0.24).clamp(220.0, 380.0)
@@ -351,7 +354,7 @@ fn chrome_rects(width: f32, compact: bool) -> [Rect; 10] {
         Rect::new(0.0, 12.0, 0.0, 32.0)
     };
     [
-        nav_toggle, search, lang, theme, zoom, snap, hud, minimize, maximize, close,
+        nav_toggle, search, lang, theme, zoom, snap, hud, devtools, minimize, maximize, close,
     ]
 }
 
@@ -414,6 +417,7 @@ impl ShellTree {
             zoom: insert(&mut world, top_bar, absolute(0.0, 0.0, 0.0, 0.0)),
             snap: insert(&mut world, top_bar, absolute(0.0, 0.0, 0.0, 0.0)),
             hud: insert(&mut world, top_bar, absolute(0.0, 0.0, 0.0, 0.0)),
+            devtools: insert(&mut world, top_bar, absolute(0.0, 0.0, 0.0, 0.0)),
             minimize: insert(&mut world, top_bar, absolute(0.0, 0.0, 0.0, 0.0)),
             maximize: insert(&mut world, top_bar, absolute(0.0, 0.0, 0.0, 0.0)),
             close: insert(&mut world, top_bar, absolute(0.0, 0.0, 0.0, 0.0)),
@@ -509,6 +513,7 @@ impl ShellTree {
             self.chrome.zoom,
             self.chrome.snap,
             self.chrome.hud,
+            self.chrome.devtools,
             self.chrome.minimize,
             self.chrome.maximize,
             self.chrome.close,
@@ -553,6 +558,7 @@ impl ShellTree {
             zoom: rect(self.chrome.zoom),
             snap: rect(self.chrome.snap),
             hud: rect(self.chrome.hud),
+            devtools: rect(self.chrome.devtools),
             window_minimize: rect(self.chrome.minimize),
             window_maximize: rect(self.chrome.maximize),
             window_close: rect(self.chrome.close),
@@ -930,11 +936,7 @@ impl ShellTree {
                 desc.height = Dim::px(body_height);
             }
             if let Some(panel) = nodes.knobs {
-                let knob_height = if folded {
-                    KNOB_FOLDED
-                } else {
-                    stage_height
-                };
+                let knob_height = if folded { KNOB_FOLDED } else { stage_height };
                 let desc = &mut self.world.node_mut(panel).desc;
                 desc.width = if folded {
                     Dim::percent(100.0)

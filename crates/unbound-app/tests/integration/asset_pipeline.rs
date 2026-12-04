@@ -10,7 +10,7 @@ use unbound_app::{AssetHub, AssetResidency};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType};
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextEngine;
-use unbound_widgets::{emit_image_with_assets, ControlState, ImageDesc, ObjectFit};
+use unbound_widgets::{ControlState, ImageDesc, ObjectFit, emit_image_with_assets};
 
 fn png_bytes(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = Vec::new();

@@ -20,14 +20,14 @@ pub mod tile_pyramid;
 pub mod undo;
 
 pub use obb::{
-    point_in_quad, quad_from_affine, quad_intersects_quad, quad_intersects_rect,
-    sat_convex_polygons_intersect, Obb,
+    Obb, point_in_quad, quad_from_affine, quad_intersects_quad, quad_intersects_rect,
+    sat_convex_polygons_intersect,
 };
-pub use quadtree::{Element, LooseQuadtree, QueryStats, MAX_DEPTH};
+pub use quadtree::{Element, LooseQuadtree, MAX_DEPTH, QueryStats};
 pub use select::{Handle, HandleDrag, Marquee, Modifiers, Selection, SelectionMode, Transform2};
 pub use snap::{Axis, SnapConfig, SnapGuide, SnapKind, SnapResult, Snapper};
 pub use tile_pyramid::{
-    ResolvedTileDraw, TileKey, TilePyramidCache, TilePyramidSpec, TileSchedulePlan,
-    DEFAULT_TILE_HALO_PX, DEFAULT_TILE_SIZE,
+    DEFAULT_TILE_HALO_PX, DEFAULT_TILE_SIZE, ResolvedTileDraw, TileKey, TilePyramidCache,
+    TilePyramidSpec, TileSchedulePlan,
 };
 pub use undo::{Edit, Transaction, TransactionKind, UndoStack};

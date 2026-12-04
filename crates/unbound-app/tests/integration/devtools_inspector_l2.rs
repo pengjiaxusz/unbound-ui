@@ -17,10 +17,11 @@ use unbound_app::{
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
-    devtools_copy_source_key, devtools_dock_toggle_key, devtools_resize_handle_key,
-    devtools_search_box_key, devtools_tab_key, devtools_tree_row_key, devtools_tree_toggle_key,
-    devtools_violation_row_key, is_devtools_key, ButtonDesc, ButtonVariant, DevToolsDockSide,
-    DevToolsTab, ScrollPersistence, ScrollableArea,
+    ButtonDesc, ButtonVariant, DevToolsDockSide, DevToolsEventFilter, DevToolsLayoutSnapshot,
+    DevToolsTab, DevToolsTargetWindow, PointerPhase, PseudoStateKind, ScrollPersistence,
+    ScrollableArea, devtools_copy_source_key, devtools_dock_option_key, devtools_dock_toggle_key,
+    devtools_resize_handle_key, devtools_search_box_key, devtools_tab_key, devtools_tree_row_key,
+    devtools_tree_toggle_key, devtools_violation_row_key, is_devtools_key,
 };
 
 const ROOT_KEY: u64 = 1000;
@@ -505,11 +506,13 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
     let toggle_pos = devtools_hit_center(harness.runtime(), devtools_tree_toggle_key(section_idx));
     harness.click(toggle_pos);
     harness.step_frames(1, 1.0 / 60.0);
-    assert!(!harness
-        .runtime()
-        .devtools_state()
-        .expanded_keys
-        .contains(&LEFT_SECTION_KEY));
+    assert!(
+        !harness
+            .runtime()
+            .devtools_state()
+            .expanded_keys
+            .contains(&LEFT_SECTION_KEY)
+    );
     {
         let snap = harness.runtime().inspector().last_snapshot().unwrap();
         let visible = harness
@@ -527,11 +530,13 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
     let toggle_pos = devtools_hit_center(harness.runtime(), devtools_tree_toggle_key(section_idx));
     harness.click(toggle_pos);
     harness.step_frames(1, 1.0 / 60.0);
-    assert!(harness
-        .runtime()
-        .devtools_state()
-        .expanded_keys
-        .contains(&LEFT_SECTION_KEY));
+    assert!(
+        harness
+            .runtime()
+            .devtools_state()
+            .expanded_keys
+            .contains(&LEFT_SECTION_KEY)
+    );
 
     // 悬停树行更新 hovered_tree_key，点击树行切换 selected_key。
     let target_idx = devtools_node_index(harness.runtime(), TARGET_BTN_KEY);
@@ -596,13 +601,23 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         Some(expected_violation_node)
     );
 
-    // 6. 点击 DockToggleButton 验证 Right <-> Bottom 切换。
+    // 6. 点击 DockToggleButton 打开四态停靠下拉菜单，并通过菜单选项验证 Right <-> Bottom 切换。
     assert_eq!(
         harness.runtime().devtools_state().dock,
         DevToolsDockSide::Right
     );
     let dock_pos = devtools_hit_center(harness.runtime(), devtools_dock_toggle_key());
     harness.click(dock_pos);
+    harness.step_frames(1, 1.0 / 60.0);
+    assert!(
+        harness.runtime().devtools_state().dock_menu_open,
+        "clicking DockToggleButton must open the 4-state dock menu"
+    );
+    let bottom_opt = devtools_hit_center(
+        harness.runtime(),
+        devtools_dock_option_key(DevToolsDockSide::Bottom),
+    );
+    harness.click(bottom_opt);
     harness.step_frames(1, 1.0 / 60.0);
     assert_eq!(
         harness.runtime().devtools_state().dock,
@@ -611,6 +626,12 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
 
     let dock_pos = devtools_hit_center(harness.runtime(), devtools_dock_toggle_key());
     harness.click(dock_pos);
+    harness.step_frames(1, 1.0 / 60.0);
+    let right_opt = devtools_hit_center(
+        harness.runtime(),
+        devtools_dock_option_key(DevToolsDockSide::Right),
+    );
+    harness.click(right_opt);
     harness.step_frames(1, 1.0 / 60.0);
     assert_eq!(
         harness.runtime().devtools_state().dock,
@@ -661,4 +682,1063 @@ fn devtools_zero_self_triggered_redraw_even_with_violations() {
             "runtime dirty flags must remain NONE on idle frame #{idx}"
         );
     }
+}
+
+#[test]
+fn devtools_policy_gates_hotkeys_and_shift_right_click_inspect() {
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+
+    let shift_mods = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let ctrl_shift_mods = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+
+    // 默认策略为 Enabled：Shift+右键直接开启 DevTools 并锁定命中节点。
+    assert_eq!(rt.devtools_policy(), unbound_app::DevToolsPolicy::Enabled);
+    let btn_rect = rt.widget_rect(TARGET_BTN_KEY).expect("target button rect");
+    let center = btn_rect.center();
+    rt.key(AppKey::Character('\0'), false, shift_mods);
+    rt.pointer_down(center, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.inspector().enabled(),
+        "Shift+RightClick under Enabled policy must open DevTools"
+    );
+    assert_eq!(
+        rt.devtools_state().selected_key,
+        Some(TARGET_BTN_KEY),
+        "Shift+RightClick must directly select element under cursor"
+    );
+
+    // 切换为 Disabled：自动关闭 DevTools 且 F12 / Ctrl+Shift+C / Shift+右键均失效。
+    rt.set_devtools_policy(unbound_app::DevToolsPolicy::Disabled);
+    assert!(!rt.inspector().enabled());
+    rt.key_tap(AppKey::F(12), Modifiers::default());
+    assert!(!rt.inspector().enabled());
+    rt.key_tap(AppKey::Character('c'), ctrl_shift_mods);
+    assert!(!rt.inspector().enabled());
+    rt.key(AppKey::Character('\0'), false, shift_mods);
+    rt.pointer_down(center, PointerButton::Right);
+    assert!(!rt.inspector().enabled());
+
+    // 切换为 HotkeyOnly：热键与 Shift+右键恢复，但不向普通上下文菜单注入项。
+    rt.set_devtools_policy(unbound_app::DevToolsPolicy::HotkeyOnly);
+    assert!(!rt.devtools_policy().injects_context_menu_item());
+    rt.key_tap(AppKey::F(12), Modifiers::default());
+    assert!(rt.inspector().enabled());
+}
+
+#[test]
+fn devtools_breadcrumb_and_copy_summary_work_end_to_end() {
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+
+    let btn_rect = rt.widget_rect(TARGET_BTN_KEY).expect("target button rect");
+    let picked = rt.inspect_at(btn_rect.center());
+    assert_eq!(picked, Some(TARGET_BTN_KEY));
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 点击 CopySummaryButton：写入紧凑诊断摘要并回填 last_copied_summary。
+    let summary_hit = devtools_hit_center(&rt, unbound_widgets::devtools_copy_summary_key());
+    rt.pointer_down(summary_hit, PointerButton::Left);
+    rt.pointer_up(summary_hit, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    let summary = rt
+        .devtools_state()
+        .last_copied_summary
+        .as_deref()
+        .expect("last_copied_summary must be populated");
+    assert!(summary.contains("rect="));
+    assert!(summary.contains("primitives="));
+
+    // 底栏必须产出祖先面包屑热区，点击根面包屑可将选中切换到根节点。
+    let root_crumb = devtools_hit_center(&rt, unbound_widgets::devtools_breadcrumb_node_key(0));
+    rt.pointer_down(root_crumb, PointerButton::Left);
+    rt.pointer_up(root_crumb, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    let root_key = rt.inspector().last_snapshot().expect("snapshot").nodes[0].key;
+    assert_eq!(rt.devtools_state().selected_key, Some(root_key));
+}
+
+#[test]
+fn devtools_fallback_projected_tree_populates_non_world_views() {
+    struct RawSceneOnlyApp;
+
+    impl Application for RawSceneOnlyApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let collector = view.collector();
+            collector.regions.push(unbound_input::HitRegion::new(
+                0xABCD_0001,
+                0,
+                10,
+                Rect::new(40.0, 60.0, 120.0, 36.0),
+            ));
+            collector.semantics.reset(1);
+            collector.semantics.upsert(
+                1,
+                unbound_a11y::A11yNode::new(
+                    accesskit::Role::Window,
+                    "RawWindow",
+                    Rect::new(0.0, 0.0, 800.0, 600.0),
+                ),
+            );
+            collector.semantics.upsert(
+                0xABCD_0001,
+                unbound_a11y::A11yNode::new(
+                    accesskit::Role::Button,
+                    "ProjectedButton",
+                    Rect::new(40.0, 60.0, 120.0, 36.0),
+                ),
+            );
+            collector.semantics.set_children(1, &[0xABCD_0001]);
+        }
+    }
+
+    let mut rt = AppRuntime::new(RawSceneOnlyApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+    let picked = rt.inspect_at(Vec2::new(80.0, 75.0));
+    assert_eq!(picked, Some(0xABCD_0001));
+    let _ = rt.frame(1.0 / 60.0);
+
+    let snap = rt.inspector().last_snapshot().expect("fallback snapshot");
+    assert!(
+        snap.nodes.len() >= 2,
+        "fallback projected tree must expose semantics/region nodes, got {}",
+        snap.nodes.len()
+    );
+    let detail = snap.selected.as_ref().expect("projected selected detail");
+    assert_eq!(detail.key, 0xABCD_0001);
+    assert_eq!(detail.label, "ProjectedButton");
+}
+
+#[test]
+fn devtools_resize_and_splitter_cursors_stay_stable_across_redraw_frames() {
+    use unbound_input::CursorKind;
+    use unbound_widgets::{
+        compute_panel_layout, devtools_pick_button_key, devtools_splitter_handle_key,
+    };
+
+    let viewport = Vec2::new(1280.0, 800.0);
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), viewport);
+    let _ = rt.frame(0.0);
+
+    // 1. 先将鼠标移至带 `CursorKind::Pointer` 的宿主交互按钮，模拟用户从宿主区进入面板前状态。
+    let btn_rect = rt
+        .widget_rect(TARGET_BTN_KEY)
+        .expect("TARGET_BTN_KEY must have a layout rect");
+    let btn_center = btn_rect.center();
+    rt.pointer_move(btn_center);
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.cursor(),
+        CursorKind::Pointer,
+        "hovering host interactive button must resolve to Pointer"
+    );
+
+    // 2. 开启 DevTools（默认右侧停靠），渲染一帧以生成面板全部热区。
+    assert!(rt.toggle_devtools());
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 3. 移入外边缘调宽手柄，连续执行多轮重绘帧（每帧触发 router.set_regions + sync_router_context），
+    //    断言每帧前后光标均稳定为 ResizeEastWest，绝不闪回宿主按钮的 Pointer。
+    let resize_pos = devtools_hit_center(&rt, devtools_resize_handle_key());
+    rt.pointer_move(resize_pos);
+    assert_eq!(rt.cursor(), CursorKind::ResizeEastWest);
+    for step in 0..5 {
+        let _ = rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.cursor(),
+            CursorKind::ResizeEastWest,
+            "resize handle cursor flickered on frame {step}"
+        );
+        // 模拟在手柄上微动 0.5px 触发下一轮移动与重绘。
+        rt.pointer_move(Vec2::new(resize_pos.x, resize_pos.y + (step as f32) * 0.5));
+        assert_eq!(rt.cursor(), CursorKind::ResizeEastWest);
+    }
+
+    // 4. 移入内部树/详情分隔条，连续多轮重绘断言始终稳定为 ResizeNorthSouth。
+    let splitter_pos = devtools_hit_center(&rt, devtools_splitter_handle_key());
+    rt.pointer_move(splitter_pos);
+    assert_eq!(rt.cursor(), CursorKind::ResizeNorthSouth);
+    for step in 0..5 {
+        let _ = rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.cursor(),
+            CursorKind::ResizeNorthSouth,
+            "splitter handle cursor flickered on frame {step}"
+        );
+    }
+
+    // 5. 移入面板空白区（底层右侧按钮在其正下方），连续重绘断言稳定为 Default，不被底层 Pointer 穿透。
+    let layout = compute_panel_layout(rt.devtools_state(), viewport);
+    let blank_pos = Vec2::new(
+        layout.detail_rect.origin.x + layout.detail_rect.size.x - 12.0,
+        layout.detail_rect.origin.y + layout.detail_rect.size.y - 12.0,
+    );
+    rt.pointer_move(blank_pos);
+    assert_eq!(rt.cursor(), CursorKind::Default);
+    for step in 0..3 {
+        let _ = rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.cursor(),
+            CursorKind::Default,
+            "panel blank area cursor leaked lower-layer cursor on frame {step}"
+        );
+    }
+
+    // 6. 开启 Pick 模式并将鼠标移到画布按钮上，连续多帧断言稳定为 Crosshair。
+    let pick_btn = devtools_hit_center(&rt, devtools_pick_button_key());
+    rt.pointer_down(pick_btn, PointerButton::Left);
+    rt.pointer_up(pick_btn, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_state().pick_mode);
+
+    rt.pointer_move(btn_center);
+    assert_eq!(rt.cursor(), CursorKind::Crosshair);
+    for step in 0..3 {
+        let _ = rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.cursor(),
+            CursorKind::Crosshair,
+            "pick mode canvas cursor must stay Crosshair on frame {step}"
+        );
+    }
+}
+
+#[test]
+fn devtools_semantic_meta_bilingual_i18n_tree_path_and_track_caller_source_loc() {
+    use unbound_app::{DevToolsLocale, NodeDebugMeta};
+
+    const WIN_ROOT_KEY: u64 = 9001;
+    const BROWSER_KEY: u64 = 9002;
+    const GRID_KEY: u64 = 9003;
+
+    struct SemanticI18nApp;
+
+    impl Application for SemanticI18nApp {
+        type State = ();
+
+        fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+            ctx.i18n_mut().register_bilingual(&[
+                ("node.window_root", "Window Root", "窗口根容器"), // lang-ok: zh-CN i18n test fixture
+                ("node.file_browser", "File Browser", "文件浏览器"), // lang-ok: zh-CN i18n test fixture
+                ("node.content_grid", "Content Grid", "内容网格"), // lang-ok: zh-CN i18n test fixture
+            ]);
+            ctx.set_locale("en-US");
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            view.named_container(
+                WIN_ROOT_KEY,
+                NodeDebugMeta::new("WindowRoot")
+                    .with_i18n_key("node.window_root")
+                    .with_role_name("Window"),
+                RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(1280.0))
+                    .height(Dim::px(800.0)),
+                |root| {
+                    root.named_container(
+                        BROWSER_KEY,
+                        NodeDebugMeta::new("FileBrowser")
+                            .with_i18n_key("node.file_browser")
+                            .with_role_name("Region"),
+                        RawNodeDesc::container()
+                            .column()
+                            .width(Dim::px(800.0))
+                            .height(Dim::px(600.0)),
+                        |browser| {
+                            browser.container(
+                                GRID_KEY,
+                                RawNodeDesc::container()
+                                    .row()
+                                    .width(Dim::px(600.0))
+                                    .height(Dim::px(400.0)),
+                                |grid| {
+                                    grid.annotate_current_node(
+                                        NodeDebugMeta::new("ContentGrid")
+                                            .with_i18n_key("node.content_grid")
+                                            .with_role_name("Grid"),
+                                    );
+                                },
+                            );
+                        },
+                    );
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(SemanticI18nApp, Vec2::new(1280.0, 800.0));
+    assert!(rt.toggle_devtools());
+    rt.devtools_state_mut().selected_key = Some(GRID_KEY);
+    let _ = rt.frame(0.0);
+
+    // 1. 英文环境下校验 DevToolsLocale、本地化 display_name、tree_path 与 #[track_caller] 源码位置。
+    assert_eq!(rt.devtools_state().locale, DevToolsLocale::EnUs);
+    let snap_en = rt.inspector().last_snapshot().expect("en-US snapshot");
+    let grid_en = snap_en
+        .nodes
+        .iter()
+        .find(|n| n.key == GRID_KEY)
+        .expect("ContentGrid node in en-US snapshot");
+    assert_eq!(grid_en.tag, "Grid");
+    assert_eq!(grid_en.semantic_id.as_deref(), Some("ContentGrid"));
+    assert_eq!(grid_en.display_name.as_deref(), Some("Content Grid"));
+    assert!(
+        grid_en
+            .tree_path
+            .ends_with("WindowRoot > FileBrowser > ContentGrid"),
+        "unexpected tree_path: {}",
+        grid_en.tree_path
+    );
+
+    let detail_en = snap_en.selected.as_ref().expect("selected detail");
+    assert_eq!(detail_en.semantic_id.as_deref(), Some("ContentGrid"));
+    assert_eq!(detail_en.i18n_key.as_deref(), Some("node.content_grid"));
+    assert_eq!(detail_en.display_name.as_deref(), Some("Content Grid"));
+    assert!(
+        detail_en.source_loc.contains("devtools_inspector_l2.rs"),
+        "source_loc must point to caller test file, got: {}",
+        detail_en.source_loc
+    );
+    assert!(
+        !detail_en.source_loc.contains("unbound-app/src/lib.rs"),
+        "source_loc must not point to framework internal lib.rs, got: {}",
+        detail_en.source_loc
+    );
+
+    // 2. 热切换至 zh-CN 后，DevToolsState::locale 与 Elements 树节点名立即中文化。
+    let _ = rt.set_locale("zh-CN");
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(rt.devtools_state().locale, DevToolsLocale::ZhCn);
+    let snap_zh = rt.inspector().last_snapshot().expect("zh-CN snapshot");
+    let browser_zh = snap_zh
+        .nodes
+        .iter()
+        .find(|n| n.key == BROWSER_KEY)
+        .expect("FileBrowser node in zh-CN snapshot");
+    assert_eq!(
+        browser_zh.display_name.as_deref(),
+        Some("文件浏览器") // lang-ok: zh-CN i18n test fixture
+    );
+    let grid_zh = snap_zh
+        .nodes
+        .iter()
+        .find(|n| n.key == GRID_KEY)
+        .expect("ContentGrid node in zh-CN snapshot");
+    assert_eq!(
+        grid_zh.display_name.as_deref(),
+        Some("内容网格") // lang-ok: zh-CN i18n test fixture
+    );
+}
+
+/// 构造用于选区复制与右键菜单 L2 测试的三层语义化节点测试应用。
+struct DevToolsUxProbeApp;
+
+const UX_ROOT_KEY: u64 = 9101;
+const UX_BROWSER_KEY: u64 = 9102;
+const UX_GRID_KEY: u64 = 9103;
+const UX_LEAF_BTN_KEY: u64 = 9104;
+
+impl Application for DevToolsUxProbeApp {
+    type State = u32;
+
+    fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+        ctx.i18n_mut().register_bilingual(&[
+            ("ux.window_root", "Window Root", "窗口根容器"), // lang-ok: zh-CN i18n test fixture
+            ("ux.file_browser", "File Browser", "文件浏览器"), // lang-ok: zh-CN i18n test fixture
+            ("ux.content_grid", "Content Grid", "内容网格"), // lang-ok: zh-CN i18n test fixture
+        ]);
+        ctx.set_locale("en-US");
+        0
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        if let AppEvent::Click { node, .. } = event {
+            if node == UX_LEAF_BTN_KEY {
+                *state += 1;
+                return EventOutcome::new(DirtyFlags::PAINT);
+            }
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+        use unbound_app::NodeDebugMeta;
+
+        view.named_container(
+            UX_ROOT_KEY,
+            NodeDebugMeta::new("WindowRoot")
+                .with_i18n_key("ux.window_root")
+                .with_role_name("Window"),
+            RawNodeDesc::container()
+                .column()
+                .width(Dim::px(1280.0))
+                .height(Dim::px(800.0)),
+            |root| {
+                root.named_container(
+                    UX_BROWSER_KEY,
+                    NodeDebugMeta::new("FileBrowser")
+                        .with_i18n_key("ux.file_browser")
+                        .with_role_name("Region"),
+                    RawNodeDesc::container()
+                        .column()
+                        .width(Dim::px(600.0))
+                        .height(Dim::px(500.0)),
+                    |browser| {
+                        browser.named_container(
+                            UX_GRID_KEY,
+                            NodeDebugMeta::new("ContentGrid")
+                                .with_i18n_key("ux.content_grid")
+                                .with_role_name("Grid"),
+                            RawNodeDesc::container()
+                                .row()
+                                .width(Dim::px(400.0))
+                                .height(Dim::px(200.0))
+                                .padding(Edges::all(12.0)),
+                            |grid| {
+                                grid.button(
+                                    UX_LEAF_BTN_KEY,
+                                    ButtonDesc::label("ExportReport")
+                                        .variant(ButtonVariant::Primary),
+                                );
+                            },
+                        );
+                    },
+                );
+            },
+        );
+    }
+}
+
+/// 构造 `Ctrl` 单修饰键。
+const fn ctrl_only() -> Modifiers {
+    Modifiers {
+        ctrl: true,
+        shift: false,
+        alt: false,
+        meta: false,
+    }
+}
+
+/// 辅助：在当前打开的 DevTools 右键菜单中按动作枚举查找条目下标并左键点击。
+fn click_devtools_menu_action<A: Application>(
+    rt: &mut AppRuntime<A>,
+    action: unbound_widgets::DevToolsContextAction,
+) {
+    let idx = rt
+        .devtools_state()
+        .context_menu
+        .items
+        .iter()
+        .position(|item| item.action == action && item.enabled)
+        .unwrap_or_else(|| panic!("expected enabled DevTools menu action {action:?}"));
+    let pos = devtools_hit_center(rt, unbound_widgets::devtools_context_menu_item_key(idx));
+    rt.pointer_move(pos);
+    rt.pointer_down(pos, PointerButton::Left);
+    rt.pointer_up(pos, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn devtools_detail_text_drag_double_click_and_ctrl_c_copy() {
+    use unbound_input::CursorKind;
+    use unbound_widgets::DevToolsSpanSection;
+
+    let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
+    assert!(rt.toggle_devtools());
+    rt.devtools_state_mut().selected_key = Some(UX_GRID_KEY);
+    let _ = rt.frame(0.0);
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 定位 Styles -> Identity 区中文本为 "ContentGrid" 的可选中跨度。
+    let span = rt
+        .devtools_state()
+        .selectable_spans
+        .iter()
+        .find(|s| s.tab_section == DevToolsSpanSection::StylesIdentity && s.text == "ContentGrid")
+        .cloned()
+        .expect("expected ContentGrid selectable span in Identity section");
+
+    // 悬停详情文本跨度必须呈现标准 I-beam（CursorKind::Text）光标。
+    let mid_y = span.rect.center().y;
+    let start_x = span.rect.origin.x + span.char_xs[0] + 0.5;
+    let end_x = span.rect.origin.x + span.char_xs[7] - 0.5;
+    rt.pointer_move(Vec2::new(start_x, mid_y));
+    assert_eq!(rt.cursor(), CursorKind::Text);
+
+    // 1. 鼠标拖选前 7 个字符（"Content"）并按 Ctrl+C 复制到 MemoryClipboard。
+    rt.pointer_down(Vec2::new(start_x, mid_y), PointerButton::Left);
+    rt.pointer_move(Vec2::new(end_x, mid_y));
+    rt.pointer_up(Vec2::new(end_x, mid_y), PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+
+    let sel_preview = rt
+        .devtools_state()
+        .selected_text()
+        .expect("drag selection must produce non-empty selected_text");
+    assert_eq!(sel_preview, "Content");
+
+    rt.key_tap(AppKey::Character('c'), ctrl_only());
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.context().clipboard_get().as_deref(),
+        Some("Content"),
+        "Ctrl+C must copy dragged substring into MemoryClipboard"
+    );
+    assert!(
+        rt.devtools_state().copy_feedback.is_some(),
+        "copying must trigger transient copy feedback badge"
+    );
+
+    // 2. 在 350ms 内双击同一跨度触发全选并 Ctrl+C 复制整段文本 "ContentGrid"。
+    let dbl_pos = Vec2::new(span.rect.origin.x + span.char_xs[2], mid_y);
+    rt.pointer_down(dbl_pos, PointerButton::Left);
+    rt.pointer_up(dbl_pos, PointerButton::Left);
+    let _ = rt.frame(0.05);
+    rt.pointer_down(dbl_pos, PointerButton::Left);
+    rt.pointer_up(dbl_pos, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+
+    assert_eq!(
+        rt.devtools_state().selected_text().as_deref(),
+        Some("ContentGrid")
+    );
+    rt.key_tap(AppKey::Character('c'), ctrl_only());
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.context().clipboard_get().as_deref(),
+        Some("ContentGrid"),
+        "double-click + Ctrl+C must copy entire span text"
+    );
+}
+
+#[test]
+fn devtools_tree_context_menu_isolated_and_all_actions_work() {
+    use unbound_widgets::DevToolsContextAction;
+
+    let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
+    assert!(rt.toggle_devtools());
+    let _ = rt.frame(0.0);
+    // 展开所有祖先以便 FileBrowser 行在 Elements 树中可见。
+    if let Some(snap) = rt.inspector().last_snapshot().cloned() {
+        rt.devtools_state_mut().expand_recursively(&snap, 0);
+    }
+    let _ = rt.frame(1.0 / 60.0);
+
+    let open_browser_menu = |rt: &mut AppRuntime<DevToolsUxProbeApp>| {
+        let browser_idx = devtools_node_index(rt, UX_BROWSER_KEY);
+        let row_pos = devtools_hit_center(rt, devtools_tree_row_key(browser_idx));
+        rt.pointer_down(row_pos, PointerButton::Right);
+        rt.pointer_up(row_pos, PointerButton::Right);
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(rt.devtools_state().context_menu.open);
+        // 严禁向宿主上下文菜单泄漏，也不得包含 ADR-0074 的 "Inspect Element"。
+        assert!(
+            !rt.has_active_context_menu(),
+            "DevTools right-click must never leak into host active_context_menus"
+        );
+        assert!(
+            rt.devtools_state()
+                .context_menu
+                .items
+                .iter()
+                .all(|item| !item.label.contains("Inspect Element")),
+            "DevTools menu must never inject host Inspect Element item"
+        );
+    };
+
+    // 1. CopyDisplayName
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyDisplayName);
+    assert_eq!(
+        rt.context().clipboard_get().as_deref(),
+        Some("File Browser")
+    );
+    assert!(!rt.devtools_state().context_menu.open);
+
+    // 2. CopySemanticId
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopySemanticId);
+    assert_eq!(rt.context().clipboard_get().as_deref(), Some("FileBrowser"));
+
+    // 3. CopyTreePath
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyTreePath);
+    let copied_path = rt
+        .context()
+        .clipboard_get()
+        .expect("CopyTreePath must write clipboard");
+    assert!(copied_path.ends_with("WindowRoot > FileBrowser"));
+
+    // 4. CopyNodeKey / CopySourceLocation / CopyNodeSummary
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyNodeKey);
+    assert_eq!(
+        rt.context().clipboard_get().as_deref(),
+        Some(format!("{UX_BROWSER_KEY:#x}").as_str())
+    );
+
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopySourceLocation);
+    let copied_loc = rt
+        .context()
+        .clipboard_get()
+        .expect("CopySourceLocation must write clipboard");
+    assert!(copied_loc.contains("devtools_inspector_l2.rs"));
+
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyNodeSummary);
+    let copied_summary = rt
+        .context()
+        .clipboard_get()
+        .expect("CopyNodeSummary must write clipboard");
+    assert!(copied_summary.contains("rect="));
+
+    // 5. CollapseChildren -> ExpandRecursively
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CollapseChildren);
+    assert!(!rt.devtools_state().expanded_keys.contains(&UX_BROWSER_KEY));
+    assert!(!rt.devtools_state().expanded_keys.contains(&UX_GRID_KEY));
+
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::ExpandRecursively);
+    assert!(rt.devtools_state().expanded_keys.contains(&UX_BROWSER_KEY));
+    assert!(rt.devtools_state().expanded_keys.contains(&UX_GRID_KEY));
+
+    // 6. ToggleBoxModel
+    let box_before = rt.devtools_state().show_box_model;
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::ToggleBoxModel);
+    assert_eq!(rt.devtools_state().show_box_model, !box_before);
+
+    // 7. SelectParent（FileBrowser 的父节点为 WindowRoot）
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::SelectParent);
+    assert_eq!(rt.devtools_state().selected_key, Some(UX_ROOT_KEY));
+
+    // 8. FilterByTag（FileBrowser 的 role_name 为 Region）
+    open_browser_menu(&mut rt);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::FilterByTag);
+    assert_eq!(rt.devtools_state().search_query, "Region");
+}
+
+#[test]
+fn devtools_detail_span_context_menu_copy_value_property_and_selection() {
+    use unbound_widgets::{
+        DevToolsContextAction, DevToolsSpanSection, devtools_selectable_span_key,
+    };
+
+    let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
+    assert!(rt.toggle_devtools());
+    rt.devtools_state_mut().selected_key = Some(UX_GRID_KEY);
+    let _ = rt.frame(0.0);
+    let _ = rt.frame(1.0 / 60.0);
+
+    let find_sem_span = |rt: &AppRuntime<DevToolsUxProbeApp>| {
+        rt.devtools_state()
+            .selectable_spans
+            .iter()
+            .find(|s| {
+                s.tab_section == DevToolsSpanSection::StylesIdentity && s.text == "ContentGrid"
+            })
+            .cloned()
+            .expect("expected ContentGrid span")
+    };
+
+    // 1. 右键属性行 -> CopyValue
+    let span = find_sem_span(&rt);
+    let pos = devtools_hit_center(&rt, devtools_selectable_span_key(span.id));
+    rt.pointer_down(pos, PointerButton::Right);
+    rt.pointer_up(pos, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_state().context_menu.open);
+    assert!(!rt.has_active_context_menu());
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyValue);
+    assert_eq!(rt.context().clipboard_get().as_deref(), Some("ContentGrid"));
+
+    // 2. 右键属性行 -> CopyProperty
+    let span = find_sem_span(&rt);
+    let pos = devtools_hit_center(&rt, devtools_selectable_span_key(span.id));
+    rt.pointer_down(pos, PointerButton::Right);
+    rt.pointer_up(pos, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopyProperty);
+    assert_eq!(
+        rt.context().clipboard_get().as_deref(),
+        Some("Semantic ID: ContentGrid")
+    );
+
+    // 3. 先拖选 "Content"，再右键 -> CopySelection
+    let span = find_sem_span(&rt);
+    let mid_y = span.rect.center().y;
+    let start_x = span.rect.origin.x + span.char_xs[0] + 0.5;
+    let end_x = span.rect.origin.x + span.char_xs[7] - 0.5;
+    rt.pointer_down(Vec2::new(start_x, mid_y), PointerButton::Left);
+    rt.pointer_move(Vec2::new(end_x, mid_y));
+    rt.pointer_up(Vec2::new(end_x, mid_y), PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+
+    let span = find_sem_span(&rt);
+    let pos = devtools_hit_center(&rt, devtools_selectable_span_key(span.id));
+    rt.pointer_down(pos, PointerButton::Right);
+    rt.pointer_up(pos, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+    click_devtools_menu_action(&mut rt, DevToolsContextAction::CopySelection);
+    assert_eq!(rt.context().clipboard_get().as_deref(), Some("Content"));
+}
+
+#[test]
+fn devtools_context_menu_tracks_zh_cn_locale_and_closes_on_escape_or_outside_click() {
+    use unbound_app::{DevToolsLocale, DevToolsStrings};
+    use unbound_widgets::DevToolsContextAction;
+
+    let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
+    assert!(rt.toggle_devtools());
+    let _ = rt.set_locale("zh-CN");
+    let _ = rt.frame(0.0);
+    if let Some(snap) = rt.inspector().last_snapshot().cloned() {
+        rt.devtools_state_mut().expand_recursively(&snap, 0);
+    }
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(rt.devtools_state().locale, DevToolsLocale::ZhCn);
+
+    let browser_idx = devtools_node_index(&rt, UX_BROWSER_KEY);
+    let row_pos = devtools_hit_center(&rt, devtools_tree_row_key(browser_idx));
+    rt.pointer_down(row_pos, PointerButton::Right);
+    rt.pointer_up(row_pos, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_state().context_menu.open);
+
+    // 校验右键菜单文案已同步中文化。
+    let zh = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+    let copy_item = rt
+        .devtools_state()
+        .context_menu
+        .items
+        .iter()
+        .find(|item| item.action == DevToolsContextAction::CopyDisplayName)
+        .expect("CopyDisplayName item");
+    assert_eq!(copy_item.label, zh.menu_copy_display_name);
+
+    // 1. 按 Escape 关闭右键菜单，且 DevTools 保持打开。
+    rt.key_tap(AppKey::Escape, Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.devtools_state().context_menu.open);
+    assert!(rt.inspector().enabled());
+
+    // 2. 再次打开菜单后点击菜单外部区域（例如页面左侧按钮处）：关闭菜单并消费事件不误触底层按钮。
+    let row_pos = devtools_hit_center(&rt, devtools_tree_row_key(browser_idx));
+    rt.pointer_down(row_pos, PointerButton::Right);
+    rt.pointer_up(row_pos, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_state().context_menu.open);
+
+    let outside_pos = rt
+        .widget_rect(UX_LEAF_BTN_KEY)
+        .map(|r| r.center())
+        .unwrap_or(Vec2::new(60.0, 60.0));
+    rt.pointer_down(outside_pos, PointerButton::Left);
+    rt.pointer_up(outside_pos, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.devtools_state().context_menu.open);
+    assert_eq!(
+        *rt.state(),
+        0,
+        "outside click that dismisses DevTools context menu must be consumed without triggering underlying button"
+    );
+}
+
+#[test]
+fn devtools_top_level_viewport_split_right_bottom_left_and_undocked_restore() {
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+    assert_eq!(rt.context().viewport, Vec2::new(1280.0, 800.0));
+    assert_eq!(rt.full_viewport(), Vec2::new(1280.0, 800.0));
+
+    // 1. 默认右侧停靠：宿主内容视口宽度被顶层切分收缩，高度保持 800。
+    rt.key_tap(AppKey::F(12), Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    let right_vp = rt.devtools_content_viewport();
+    assert_eq!(right_vp.origin, Vec2::ZERO);
+    assert!(
+        right_vp.size.x < 1280.0 && right_vp.size.x >= 240.0,
+        "Right dock must shrink host viewport width, got {right_vp:?}"
+    );
+    assert_eq!(right_vp.size.y, 800.0);
+    assert_eq!(rt.context().viewport, right_vp.size);
+
+    // 2. 切换到底部停靠：宿主宽度恢复 1280，高度收缩。
+    let full_vp = rt.full_viewport();
+    rt.devtools_state_mut().apply_action(
+        unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Bottom),
+        full_vp,
+    );
+    let _ = rt.frame(1.0 / 60.0);
+    let bottom_vp = rt.devtools_content_viewport();
+    assert_eq!(bottom_vp.origin, Vec2::ZERO);
+    assert_eq!(bottom_vp.size.x, 1280.0);
+    assert!(
+        bottom_vp.size.y < 800.0 && bottom_vp.size.y >= 180.0,
+        "Bottom dock must shrink host viewport height, got {bottom_vp:?}"
+    );
+    assert_eq!(rt.context().viewport, bottom_vp.size);
+
+    // 3. 切换到左侧停靠：宿主视口 origin.x > 0，宿主图元与热区向右平移 +origin.x，点击宿主按钮仍精准命中。
+    let full_vp = rt.full_viewport();
+    rt.devtools_state_mut().apply_action(
+        unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Left),
+        full_vp,
+    );
+    let _ = rt.frame(1.0 / 60.0);
+    let left_vp = rt.devtools_content_viewport();
+    assert!(
+        left_vp.origin.x > 200.0,
+        "Left dock must shift host content origin rightward, got {left_vp:?}"
+    );
+    assert_eq!(rt.context().viewport, left_vp.size);
+    let btn_rect = rt
+        .widget_rect(TARGET_BTN_KEY)
+        .expect("target button rect must exist under Left dock");
+    assert!(
+        btn_rect.origin.x >= left_vp.origin.x,
+        "target button {btn_rect:?} must be shifted right of left-dock panel ({})",
+        left_vp.origin.x
+    );
+    rt.pointer_move(btn_rect.center());
+    rt.pointer_down(btn_rect.center(), PointerButton::Left);
+    rt.pointer_up(btn_rect.center(), PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state().left_clicks,
+        1,
+        "clicking shifted host button under Left dock must reach host app"
+    );
+
+    // 4. 切换到 Undocked 独立窗口模式：宿主恢复完整视口，且宿主路由器不再含面板热区。
+    let full_vp = rt.full_viewport();
+    rt.devtools_state_mut().apply_action(
+        unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Undocked),
+        full_vp,
+    );
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_wants_undocked_window());
+    assert_eq!(rt.context().viewport, Vec2::new(1280.0, 800.0));
+    assert!(
+        !rt.router()
+            .regions()
+            .iter()
+            .any(|r| is_devtools_key(r.node)),
+        "Undocked mode must not emit DevTools panel hit regions in host window"
+    );
+}
+
+#[test]
+fn devtools_undocked_window_render_and_event_bridge_roundtrip() {
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+    rt.key_tap(AppKey::F(12), Modifiers::default());
+    let full_vp = rt.full_viewport();
+    rt.devtools_state_mut().apply_action(
+        unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Undocked),
+        full_vp,
+    );
+    rt.set_devtools_target_windows(
+        vec![
+            DevToolsTargetWindow {
+                id: 1,
+                title: "Main Window".to_owned(),
+                is_active: true,
+                is_ghost: false,
+            },
+            DevToolsTargetWindow {
+                id: 2,
+                title: "Secondary Window".to_owned(),
+                is_active: false,
+                is_ghost: false,
+            },
+        ],
+        1,
+    );
+    let _ = rt.frame(1.0 / 60.0);
+
+    let mut text_engine = unbound_text::TextEngine::new();
+    let mut glyph_cache = unbound_text::GlyphCache::new();
+    let dt_vp = Vec2::new(960.0, 640.0);
+    let primitives =
+        rt.render_undocked_devtools_primitives(dt_vp, 1.0, &mut text_engine, &mut glyph_cache);
+    assert!(
+        !primitives.is_empty(),
+        "undocked DevTools renderer must emit panel primitives"
+    );
+
+    // 向独立 DevTools 窗口发送 CloseRequested：仅关闭 DevTools，不破坏宿主状态。
+    let changed = rt.handle_undocked_devtools_window_event(
+        &unbound_platform::PlatformEvent::CloseRequested,
+        dt_vp,
+    );
+    assert!(changed);
+    assert!(!rt.inspector().enabled());
+    assert!(!rt.devtools_wants_undocked_window());
+}
+
+#[test]
+fn devtools_keyboard_navigation_search_cycling_hide_and_forced_pseudo_states() {
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+    rt.key_tap(AppKey::F(12), Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    if let Some(snap) = rt.inspector().last_snapshot().cloned() {
+        rt.devtools_state_mut().expand_recursively(&snap, 0);
+    }
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 聚焦面板并验证方向键树导航（Down / Up）。
+    let target_idx = devtools_node_index(&rt, TARGET_BTN_KEY);
+    let row_pos = devtools_hit_center(&rt, devtools_tree_row_key(target_idx));
+    rt.pointer_down(row_pos, PointerButton::Left);
+    rt.pointer_up(row_pos, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(rt.devtools_state().selected_key, Some(TARGET_BTN_KEY));
+
+    rt.key_tap(AppKey::Down, Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    let after_down = rt.devtools_state().selected_key;
+    assert_ne!(
+        after_down,
+        Some(TARGET_BTN_KEY),
+        "ArrowDown must move selection to next visible tree node"
+    );
+
+    rt.key_tap(AppKey::Up, Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.devtools_state().selected_key,
+        Some(TARGET_BTN_KEY),
+        "ArrowUp must move selection back to target button"
+    );
+
+    // 按 H 键隐藏选中节点，并验证图元数量减少；再按 H 键恢复。
+    let prims_before_hide = rt.scene().primitives.len();
+    rt.key_tap(AppKey::Character('h'), Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_state().is_node_hidden(TARGET_BTN_KEY));
+    assert!(
+        rt.scene().primitives.len() < prims_before_hide,
+        "hiding target node must omit its emitted primitives"
+    );
+    rt.key_tap(AppKey::Character('h'), Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.devtools_state().is_node_hidden(TARGET_BTN_KEY));
+
+    // 强制伪状态覆写（:hover / :active / :focus / :disabled）实时驱动 effective_control_state。
+    rt.devtools_state_mut()
+        .toggle_forced_state(TARGET_BTN_KEY, PseudoStateKind::Hover);
+    let hovered_state = rt.effective_control_state(TARGET_BTN_KEY, false, false);
+    assert_eq!(hovered_state.phase, PointerPhase::Hovered);
+
+    rt.devtools_state_mut()
+        .toggle_forced_state(TARGET_BTN_KEY, PseudoStateKind::Active);
+    let active_state = rt.effective_control_state(TARGET_BTN_KEY, false, false);
+    assert_eq!(active_state.phase, PointerPhase::Pressed);
+
+    rt.devtools_state_mut()
+        .toggle_forced_state(TARGET_BTN_KEY, PseudoStateKind::Focus);
+    let focused_state = rt.effective_control_state(TARGET_BTN_KEY, false, false);
+    assert!(focused_state.focused);
+
+    rt.devtools_state_mut()
+        .toggle_forced_state(TARGET_BTN_KEY, PseudoStateKind::Disabled);
+    let disabled_state = rt.effective_control_state(TARGET_BTN_KEY, false, false);
+    assert!(disabled_state.disabled);
+    assert_eq!(disabled_state.phase, PointerPhase::Idle);
+
+    // Ctrl+F 聚焦搜索框，输入过滤词并按 Enter / Shift+Enter 在匹配间跳转。
+    rt.key_tap(AppKey::Character('f'), ctrl_only());
+    assert!(rt.devtools_state().search_focused);
+    rt.text("Button");
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_state().search_match_count >= 1);
+    rt.key_tap(AppKey::Enter, Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_state().selected_key.is_some());
+
+    // 校验性能环形历史与事件录制暂停/清空。
+    assert!(
+        !rt.devtools_state()
+            .perf_stats
+            .frame_time_history_ms
+            .is_empty()
+    );
+    rt.devtools_state_mut().events_paused = true;
+    rt.inspector_mut().clear_events();
+    assert!(rt.inspector().event_history().is_empty());
+    rt.devtools_state_mut().event_filter = DevToolsEventFilter::Pointer;
+}
+
+#[test]
+fn devtools_layout_snapshot_roundtrip_persists_dock_size_tab_and_overlays() {
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+
+    let saved = DevToolsLayoutSnapshot {
+        dock_side: DevToolsDockSide::Left,
+        panel_size: 420.0,
+        split_ratio: 0.6,
+        active_tab: DevToolsTab::Perf,
+        show_box_model: false,
+        show_layout_bounds: true,
+        show_hit_regions: true,
+        show_health_overlay: false,
+    };
+    rt.apply_devtools_layout_snapshot(&saved);
+    let _ = rt.frame(1.0 / 60.0);
+
+    let restored = rt.devtools_layout_snapshot();
+    assert_eq!(restored.dock_side, DevToolsDockSide::Left);
+    assert!((restored.panel_size - 420.0).abs() < 1e-3);
+    assert!((restored.split_ratio - 0.6).abs() < 1e-3);
+    assert_eq!(restored.active_tab, DevToolsTab::Perf);
+    assert!(!restored.show_box_model);
+    assert!(restored.show_layout_bounds);
+    assert!(restored.show_hit_regions);
+    assert!(!restored.show_health_overlay);
+
+    // 校验 AppContext 镜像同步一致。
+    let ctx_snap = rt.context().devtools_layout_snapshot();
+    assert_eq!(ctx_snap, restored);
 }

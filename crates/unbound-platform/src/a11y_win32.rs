@@ -4,12 +4,12 @@
 //! 适配器在窗口显示前创建，每个脏帧发布一条增量 `TreeUpdate`，并将入站
 //! `ActionRequest` 排入通道由事件循环排空。
 
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use accesskit::{ActionRequest, TreeUpdate};
 use unbound_a11y::Semantics;
 
-use super::a11y_bridge::{engine_action, A11yBridge, A11yRequest, A11yTransport};
+use super::a11y_bridge::{A11yBridge, A11yRequest, A11yTransport, engine_action};
 
 #[cfg(windows)]
 use super::uia_win32::UiaProvider;

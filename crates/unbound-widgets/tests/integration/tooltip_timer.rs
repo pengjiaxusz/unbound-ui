@@ -9,11 +9,11 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphCache, TextEngine};
 use unbound_theme::Token;
 use unbound_widgets::ergonomics::{TextCtx, UiWidget};
-use unbound_widgets::kbd::{emit_kbd, KbdDesc, KbdSize};
+use unbound_widgets::kbd::{KbdDesc, KbdSize, emit_kbd};
 use unbound_widgets::overlay::OverlayKind;
 use unbound_widgets::tooltip::{
-    emit_tooltip, wrap_text, TooltipDelay, TooltipDesc, TooltipPadding, TooltipState,
-    TOOLTIP_BORDER_WIDTH, TOOLTIP_MAX_WIDTH, TOOLTIP_RADIUS, TOOLTIP_SHADOW,
+    TOOLTIP_BORDER_WIDTH, TOOLTIP_MAX_WIDTH, TOOLTIP_RADIUS, TOOLTIP_SHADOW, TooltipDelay,
+    TooltipDesc, TooltipPadding, TooltipState, emit_tooltip, wrap_text,
 };
 use unbound_widgets::{ControlState, WidgetOutput};
 

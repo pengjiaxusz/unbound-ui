@@ -11,12 +11,12 @@
 use showcase::layout_tree::ShellTree;
 use showcase::pages::{DemoKind, PageId};
 use showcase::shell::GalleryApp;
-use showcase::state::{reduce_showcase_component, ComponentSandboxState, GalleryState};
+use showcase::state::{ComponentSandboxState, GalleryState, reduce_showcase_component};
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{Modifiers, PlatformKey};
-use unbound_widgets::address_bar::{compute_layout, AddressBarDesc, ADDRESS_BAR_HEIGHT};
-use unbound_widgets::tag_input::{layout_tags, TagInputDesc};
 use unbound_widgets::WidgetCatalogId;
+use unbound_widgets::address_bar::{ADDRESS_BAR_HEIGHT, AddressBarDesc, compute_layout};
+use unbound_widgets::tag_input::{TagInputDesc, layout_tags};
 
 #[test]
 fn editable_controls_click_focuses_without_mutating_text() {
@@ -43,13 +43,8 @@ fn editable_controls_click_focuses_without_mutating_text() {
         let default = ComponentSandboxState::default_text_for(id);
         let before = sandbox.get_text(id, default).to_owned();
         for _ in 0..3 {
-            let changed = reduce_showcase_component(
-                id,
-                &mut sandbox,
-                Some(stage.center()),
-                Some(stage),
-                1,
-            );
+            let changed =
+                reduce_showcase_component(id, &mut sandbox, Some(stage.center()), Some(stage), 1);
             assert!(changed, "{id:?} click must focus editor");
             assert_eq!(
                 sandbox.active_text_widget,
@@ -117,7 +112,10 @@ fn multiline_textbox_supports_real_typing_newline_backspace_and_escape() {
         Some(stage),
         1,
     ));
-    assert!(app.ime_active(), "focusing TextBoxMultiline must activate IME");
+    assert!(
+        app.ime_active(),
+        "focusing TextBoxMultiline must activate IME"
+    );
 
     let initial = app
         .state
@@ -164,7 +162,9 @@ fn tag_input_supports_real_commit_and_close_chip() {
     assert!(initial_len >= 4);
 
     // 聚焦并输入新标签 + 回车提交。
-    app.state.sandbox.focus_text_widget(WidgetCatalogId::TagInput, "");
+    app.state
+        .sandbox
+        .focus_text_widget(WidgetCatalogId::TagInput, "");
     app.type_text("shaders");
     app.key(
         &PlatformKey::Named("Enter".to_owned()),
@@ -173,7 +173,12 @@ fn tag_input_supports_real_commit_and_close_chip() {
     );
     assert_eq!(app.state.sandbox.tag_input.tags().len(), initial_len + 1);
     assert_eq!(
-        app.state.sandbox.tag_input.tags().last().map(String::as_str),
+        app.state
+            .sandbox
+            .tag_input
+            .tags()
+            .last()
+            .map(String::as_str),
         Some("shaders")
     );
 
@@ -194,7 +199,14 @@ fn tag_input_supports_real_commit_and_close_chip() {
     );
     assert!(removed);
     assert_eq!(app.state.sandbox.tag_input.tags().len(), initial_len);
-    assert!(!app.state.sandbox.tag_input.tags().iter().any(|t| t == "rust"));
+    assert!(
+        !app.state
+            .sandbox
+            .tag_input
+            .tags()
+            .iter()
+            .any(|t| t == "rust")
+    );
 }
 
 #[test]
@@ -244,7 +256,10 @@ fn address_bar_supports_breadcrumb_history_up_refresh_and_edit_commit() {
     assert_eq!(app.state.sandbox.address_bar_refresh_count, 1);
 
     // 4. 点击路径空白区进入编辑态，输入新路径并回车提交
-    let blank_pos = Vec2::new(layout.address_rect.max().x - 16.0, layout.address_rect.center().y);
+    let blank_pos = Vec2::new(
+        layout.address_rect.max().x - 16.0,
+        layout.address_rect.center().y,
+    );
     assert!(reduce_showcase_component(
         WidgetCatalogId::AddressBar,
         &mut app.state.sandbox,

@@ -4,84 +4,84 @@
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::accordion::{
-    emit_accordion_body, emit_accordion_header, AccordionDesc, AccordionSection, AccordionState,
-    AccordionTokens,
+    AccordionDesc, AccordionSection, AccordionState, AccordionTokens, emit_accordion_body,
+    emit_accordion_header,
 };
-use unbound_widgets::app_window::{emit_app_window_with_shaper, AppWindowDesc};
-use unbound_widgets::attached_shadow::{emit_attached_shadow_with_shaper, AttachedShadowDesc};
-use unbound_widgets::blade_view::{emit_blade_view, BladeViewDesc};
+use unbound_widgets::app_window::{AppWindowDesc, emit_app_window_with_shaper};
+use unbound_widgets::attached_shadow::{AttachedShadowDesc, emit_attached_shadow_with_shaper};
+use unbound_widgets::blade_view::{BladeViewDesc, emit_blade_view};
 use unbound_widgets::canvas_layout::{
-    emit_canvas_layout_with_shaper, CanvasLayoutDesc, CanvasLayoutItem,
+    CanvasLayoutDesc, CanvasLayoutItem, emit_canvas_layout_with_shaper,
 };
-use unbound_widgets::canvas_panel::{emit_canvas_panel_with_shaper, CanvasChild, CanvasPanelDesc};
-use unbound_widgets::canvas_view::{emit_canvas_view_with_shaper, CanvasViewDesc, CanvasViewItem};
-use unbound_widgets::collapsible::{emit_collapsible, CollapsibleDesc};
-use unbound_widgets::constrained_box::{emit_constrained_box_with_shaper, ConstrainedBoxDesc};
+use unbound_widgets::canvas_panel::{CanvasChild, CanvasPanelDesc, emit_canvas_panel_with_shaper};
+use unbound_widgets::canvas_view::{CanvasViewDesc, CanvasViewItem, emit_canvas_view_with_shaper};
+use unbound_widgets::collapsible::{CollapsibleDesc, emit_collapsible};
+use unbound_widgets::constrained_box::{ConstrainedBoxDesc, emit_constrained_box_with_shaper};
 use unbound_widgets::containers::{
-    emit_border, emit_card, emit_stack, CardDesc, CardTokens, StackDesc, WrapDesc,
+    CardDesc, CardTokens, StackDesc, WrapDesc, emit_border, emit_card, emit_stack,
 };
 use unbound_widgets::content_presenter::{
-    emit_content_presenter_with_shaper, ContentPresenterDesc,
+    ContentPresenterDesc, emit_content_presenter_with_shaper,
 };
-use unbound_widgets::content_sizer::{emit_content_sizer, ContentSizerDesc};
-use unbound_widgets::divider::{emit_divider, DividerDesc, DividerTokens};
+use unbound_widgets::content_sizer::{ContentSizerDesc, emit_content_sizer};
+use unbound_widgets::divider::{DividerDesc, DividerTokens, emit_divider};
 use unbound_widgets::dock::{
-    emit_dock_pane, emit_dock_preview, emit_dock_tab, DockHover, DockNode, DockTab, DockTokens,
-    DockTree, DockZone,
+    DockHover, DockNode, DockTab, DockTokens, DockTree, DockZone, emit_dock_pane,
+    emit_dock_preview, emit_dock_tab,
 };
 use unbound_widgets::dock_layout::{
-    emit_dock_layout_with_shaper, DockLayoutDesc, DockLayoutEdge, DockLayoutItem,
+    DockLayoutDesc, DockLayoutEdge, DockLayoutItem, emit_dock_layout_with_shaper,
 };
 use unbound_widgets::dock_panel::{
-    emit_dock_panel_with_shaper, DockPanelDesc, DockPanelEdge, DockPanelItem,
+    DockPanelDesc, DockPanelEdge, DockPanelItem, emit_dock_panel_with_shaper,
 };
-use unbound_widgets::drawer::{drawer_rect, emit_drawer, DrawerDesc, DrawerSide, DrawerState};
-use unbound_widgets::drop_shadow_panel::{emit_drop_shadow_panel_with_shaper, DropShadowPanelDesc};
-use unbound_widgets::flip_side::{emit_flip_side_with_shaper, FlipSideDesc};
+use unbound_widgets::drawer::{DrawerDesc, DrawerSide, DrawerState, drawer_rect, emit_drawer};
+use unbound_widgets::drop_shadow_panel::{DropShadowPanelDesc, emit_drop_shadow_panel_with_shaper};
+use unbound_widgets::flip_side::{FlipSideDesc, emit_flip_side_with_shaper};
 use unbound_widgets::grid_panel::{
-    emit_grid_panel_with_shaper, GridCell, GridPanelDesc, GridTrack,
+    GridCell, GridPanelDesc, GridTrack, emit_grid_panel_with_shaper,
 };
-use unbound_widgets::headered_content::{emit_headered_content, HeaderedContentDesc};
-use unbound_widgets::hover_card::{emit_empty_state, EmptyStateDesc};
-use unbound_widgets::image::{emit_nine_patch, NinePatchDesc};
+use unbound_widgets::headered_content::{HeaderedContentDesc, emit_headered_content};
+use unbound_widgets::hover_card::{EmptyStateDesc, emit_empty_state};
+use unbound_widgets::image::{NinePatchDesc, emit_nine_patch};
 use unbound_widgets::layout_transform_control::{
-    emit_layout_transform_control_with_shaper, LayoutTransformControlDesc,
+    LayoutTransformControlDesc, emit_layout_transform_control_with_shaper,
 };
 use unbound_widgets::masonry::AspectRatioBoxDesc;
-use unbound_widgets::multi_split::{emit_multi_split, MultiSplitDesc, MultiSplitState};
-use unbound_widgets::opacity_mask_view::{emit_opacity_mask_view_with_shaper, OpacityMaskViewDesc};
+use unbound_widgets::multi_split::{MultiSplitDesc, MultiSplitState, emit_multi_split};
+use unbound_widgets::opacity_mask_view::{OpacityMaskViewDesc, emit_opacity_mask_view_with_shaper};
 use unbound_widgets::primitive;
-use unbound_widgets::property_sizer::{emit_property_sizer, PropertySizerDesc, SizerOrientation};
+use unbound_widgets::property_sizer::{PropertySizerDesc, SizerOrientation, emit_property_sizer};
 use unbound_widgets::relative_panel::{
-    emit_relative_panel_with_shaper, RelativeAnchor, RelativeChild, RelativePanelDesc,
+    RelativeAnchor, RelativeChild, RelativePanelDesc, emit_relative_panel_with_shaper,
 };
 use unbound_widgets::scroll::ScrollAxis;
 use unbound_widgets::settings_card::{
-    shape_and_emit_settings_card, SettingsCardDesc, SETTINGS_CARD_MIN_HEIGHT,
+    SETTINGS_CARD_MIN_HEIGHT, SettingsCardDesc, shape_and_emit_settings_card,
 };
 use unbound_widgets::settings_expander::{
-    shape_and_emit_settings_expander, SettingsExpanderDesc, SettingsExpanderItem,
-    SETTINGS_EXPANDER_ITEM_HEIGHT,
+    SETTINGS_EXPANDER_ITEM_HEIGHT, SettingsExpanderDesc, SettingsExpanderItem,
+    shape_and_emit_settings_expander,
 };
 use unbound_widgets::shell::ShellIcon;
 use unbound_widgets::split_pane::{
-    emit_split_pane, emit_split_pane_panes, SplitGripStyle, SplitPaneDesc, SplitPaneState,
-    SplitPaneTokens,
+    SplitGripStyle, SplitPaneDesc, SplitPaneState, SplitPaneTokens, emit_split_pane,
+    emit_split_pane_panes,
 };
 use unbound_widgets::switch_presenter::{
-    emit_switch_presenter_with_shaper, SwitchCase, SwitchPresenterDesc,
+    SwitchCase, SwitchPresenterDesc, emit_switch_presenter_with_shaper,
 };
-use unbound_widgets::two_pane_view::{emit_two_pane_view_with_shaper, TwoPaneViewDesc};
-use unbound_widgets::uniform_grid::{emit_uniform_grid_with_shaper, UniformGridDesc};
+use unbound_widgets::two_pane_view::{TwoPaneViewDesc, emit_two_pane_view_with_shaper};
+use unbound_widgets::uniform_grid::{UniformGridDesc, emit_uniform_grid_with_shaper};
 use unbound_widgets::uniform_grid_layout::{
-    emit_uniform_grid_layout_with_shaper, UniformGridLayoutDesc,
+    UniformGridLayoutDesc, emit_uniform_grid_layout_with_shaper,
 };
 use unbound_widgets::variable_sized_wrap_grid::{
-    emit_variable_sized_wrap_grid_with_shaper, VariableSizedWrapGridDesc, WrapGridTile,
+    VariableSizedWrapGridDesc, WrapGridTile, emit_variable_sized_wrap_grid_with_shaper,
 };
-use unbound_widgets::viewbox::{emit_viewbox_with_shaper, ViewboxDesc, ViewboxStretch};
-use unbound_widgets::watermark::{emit_watermark, WatermarkDesc};
-use unbound_widgets::wrap_layout::{emit_wrap_layout_with_shaper, WrapLayoutDesc};
+use unbound_widgets::viewbox::{ViewboxDesc, ViewboxStretch, emit_viewbox_with_shaper};
+use unbound_widgets::watermark::{WatermarkDesc, emit_watermark};
+use unbound_widgets::wrap_layout::{WrapLayoutDesc, emit_wrap_layout_with_shaper};
 use unbound_widgets::{WidgetCatalogId, WidgetOutput};
 
 use crate::canvas::{AlignX, AlignY};
@@ -375,132 +375,132 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
 #[must_use]
 pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
     match id {
-        WidgetCatalogId::Containers => {
-            Some("let desc = CardDesc::new(rect).elevated(1).with_header(36.0).with_footer(28.0);\nemit_card(&desc, CardTokens::standard())")
-        }
+        WidgetCatalogId::Containers => Some(
+            "let desc = CardDesc::new(rect).elevated(1).with_header(36.0).with_footer(28.0);\nemit_card(&desc, CardTokens::standard())",
+        ),
         WidgetCatalogId::StackPanel => {
             Some("let desc = StackDesc::new(rect);\nlet out = emit_stack(&desc, Token::SURFACE);")
         }
-        WidgetCatalogId::Wrap => {
-            Some("let wrap = WrapDesc::new(rect, 28.0).with_gaps(8.0, 8.0);\nlet slots = wrap.layout(&sizes);")
-        }
-        WidgetCatalogId::Expander => {
-            Some("let desc = CollapsibleDesc::new(rect, \"Rendering Details\", open);\nemit_collapsible(node, &desc, state, &glyphs)")
-        }
-        WidgetCatalogId::SettingsExpander => {
-            Some("let desc = SettingsExpanderDesc::new(rect, \"Graphics Pipeline\").expanded(true).with_items(items);\nshape_and_emit_settings_expander(node, &desc, state, &mut text_ctx)")
-        }
-        WidgetCatalogId::ExpanderGroup => {
-            Some("let desc = AccordionDesc::new(rect, sections).exclusive();\nemit_accordion_header(&desc, &accordion, 0, state, &glyphs, AccordionTokens::standard())")
-        }
-        WidgetCatalogId::SplitView => {
-            Some("let desc = DrawerDesc::new(rect, DrawerSide::Right, 200.0);\nemit_drawer(node, &desc, &DrawerState::new(true), &[], &glyphs, state)")
-        }
-        WidgetCatalogId::SplitPane => {
-            Some("let desc = SplitPaneDesc::horizontal(rect).with_grip_style(SplitGripStyle::Pill);\nemit_split_pane(node, &desc, &SplitPaneState::new(0.45), state, SplitPaneTokens::standard())")
-        }
-        WidgetCatalogId::MultiSplit => {
-            Some("let desc = MultiSplitDesc::new(rect, 3).axis(ScrollAxis::Horizontal);\nemit_multi_split(node, &desc, &MultiSplitState::new(3), state)")
-        }
-        WidgetCatalogId::Dock => {
-            Some("let mut tree = DockTree::new(tabs);\nlet panes = tree.layout(rect);\nemit_dock_pane(&panes[0], DockTokens::standard(), 10)")
-        }
-        WidgetCatalogId::BladeView => {
-            Some("let desc = BladeViewDesc::new(rect).with_blades(3).active(0);\nemit_blade_view(node, &desc, state, &mut glyphs)")
-        }
-        WidgetCatalogId::HeaderedContentControl => {
-            Some("let desc = HeaderedContentDesc::new(rect, \"Appearance\").with_header_height(34.0);\nemit_headered_content(node, &desc, state, &mut glyphs)")
-        }
-        WidgetCatalogId::Grid => {
-            Some("let desc = GridPanelDesc::new(rect).with_rows(rows).with_columns(cols).with_cells(cells).with_spacing(6.0, 6.0);\nemit_grid_panel_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::Canvas => {
-            Some("let desc = CanvasPanelDesc::new(rect).add_child(CanvasChild::new(16.0, 12.0, 112.0, 44.0, \"Node A\"));\nemit_canvas_panel_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::RelativePanel => {
-            Some("let desc = RelativePanelDesc::new(rect).with_padding(12.0).with_children(children);\nemit_relative_panel_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::VariableSizedWrapGrid => {
-            Some("let desc = VariableSizedWrapGridDesc::new(rect).with_item_size(52.0, 52.0).with_max_columns(4).with_tiles(tiles);\nemit_variable_sized_wrap_grid_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::Viewbox => {
-            Some("let desc = ViewboxDesc::new(rect, Vec2::new(160.0, 90.0)).with_stretch(ViewboxStretch::Uniform);\nemit_viewbox_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::ContentPresenter => {
-            Some("let desc = ContentPresenterDesc::new(rect, \"Presented Content\").with_padding(16.0, 12.0);\nemit_content_presenter_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::TwoPaneView => {
-            Some("let desc = TwoPaneViewDesc::new(rect).with_pane1_length(140.0).with_pane_gap(8.0).with_labels(\"Navigation\", \"Details\");\nemit_two_pane_view_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::UniformGrid => {
-            Some("let desc = UniformGridDesc::new(rect, items).with_grid(0, 3).with_spacing(6.0, 6.0);\nemit_uniform_grid_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::ConstrainedBox => {
-            Some("let desc = ConstrainedBoxDesc::new(rect, 16.0 / 9.0).with_scale(0.9, 0.9);\nemit_constrained_box_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::DockPanel => {
-            Some("let desc = DockPanelDesc::new(rect, items).with_spacing(6.0, 6.0).with_last_child_fill(true);\nemit_dock_panel_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::SwitchPresenter => {
-            Some("let desc = SwitchPresenterDesc::new(rect, \"Ready\", cases).with_default_content(\"Fallback\");\nemit_switch_presenter_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::PropertySizer => {
-            Some("let desc = PropertySizerDesc::new(rect).with_orientation(SizerOrientation::Vertical).with_range(220.0, 120.0, 360.0);\nemit_property_sizer(node, &desc, state)")
-        }
-        WidgetCatalogId::ContentSizer => {
-            Some("let desc = ContentSizerDesc::new(rect).with_orientation(SizerOrientation::Vertical).with_extent_bounds(200.0, 100.0, 320.0);\nemit_content_sizer(node, &desc, state)")
-        }
-        WidgetCatalogId::WrapLayout => {
-            Some("let desc = WrapLayoutDesc::new(rect, items).with_spacing(8.0, 8.0).with_item_size(76.0, 28.0);\nemit_wrap_layout_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::LayoutTransformControl => {
-            Some("let desc = LayoutTransformControlDesc::new(rect, \"Transformed\").with_angle(15.0).with_scale(0.9, 0.9);\nemit_layout_transform_control_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::CanvasLayout => {
-            Some("let desc = CanvasLayoutDesc::new(rect, vec![CanvasLayoutItem::new(16.0, 12.0, 108.0, 42.0, \"Item A\")]);\nemit_canvas_layout_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::AttachedShadow => {
-            Some("let desc = AttachedShadowDesc::new(rect, \"AttachedShadow\").with_blur_radius(14.0).with_corner_radius(8.0);\nemit_attached_shadow_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::DropShadowPanel => {
-            Some("let desc = DropShadowPanelDesc::new(rect, \"DropShadowPanel\").with_blur_radius(14.0).with_offset(4.0, 8.0);\nemit_drop_shadow_panel_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::OpacityMaskView => {
-            Some("let desc = OpacityMaskViewDesc::new(rect, \"Masked Surface\").with_mask_opacity(0.7);\nemit_opacity_mask_view_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::DockLayout => {
-            Some("let desc = DockLayoutDesc::new(rect).with_items(items).with_spacing(6.0).with_last_child_fill(true);\nemit_dock_layout_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::UniformGridLayout => {
-            Some("let desc = UniformGridLayoutDesc::new(rect).with_items(items).with_min_item_size(72.0, 44.0).with_spacing(6.0, 6.0);\nemit_uniform_grid_layout_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::CanvasView => {
-            Some("let desc = CanvasViewDesc::new(rect).with_grid_step(20.0).with_items(items);\nemit_canvas_view_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::FlipSide => {
-            Some("let desc = FlipSideDesc::new(rect, \"Front Face\", \"Back Face\").with_flipped(flipped);\nemit_flip_side_with_shaper(node, &desc, state, &mut shape)")
-        }
-        WidgetCatalogId::SettingsCard => {
-            Some("let desc = SettingsCardDesc::new(rect, \"Hardware Acceleration\").with_icon(ShellIcon::Grid).click_enabled(true);\nshape_and_emit_settings_card(node, &desc, state, &mut text_ctx)")
-        }
-        WidgetCatalogId::AspectRatioBox => {
-            Some("let fit = AspectRatioBoxDesc { bounds: rect, ratio: 16.0 / 9.0 }.fit();\nemit_card(&CardDesc::new(fit), CardTokens::standard())")
-        }
-        WidgetCatalogId::Divider => {
-            Some("let desc = DividerDesc::horizontal(rect).with_label(\"Section\").with_inset(0.0);\nemit_divider(&desc, &glyphs, 56.0, DividerTokens::standard())")
-        }
-        WidgetCatalogId::NinePatch => {
-            Some("let desc = NinePatchDesc::new(rect, Vec2::new(64.0, 64.0), 0, [16.0; 4]);\nemit_nine_patch(node, &desc, state)")
-        }
-        WidgetCatalogId::EmptyState => {
-            Some("let desc = EmptyStateDesc::new(rect, \"No results found\").with_action(\"Reset Filters\");\nemit_empty_state(node, &desc, &glyphs, state)")
-        }
-        WidgetCatalogId::Watermark => {
-            Some("let mut desc = WatermarkDesc::new(rect, \"CONFIDENTIAL\");\ndesc.opacity = 0.16;\nemit_watermark(&desc, state, &glyphs)")
-        }
-        WidgetCatalogId::AppWindow => {
-            Some("let desc = AppWindowDesc::new(rect, \"Unbound Studio\", \"Main workspace\");\nemit_app_window_with_shaper(node, &desc, state, &mut shape)")
-        }
+        WidgetCatalogId::Wrap => Some(
+            "let wrap = WrapDesc::new(rect, 28.0).with_gaps(8.0, 8.0);\nlet slots = wrap.layout(&sizes);",
+        ),
+        WidgetCatalogId::Expander => Some(
+            "let desc = CollapsibleDesc::new(rect, \"Rendering Details\", open);\nemit_collapsible(node, &desc, state, &glyphs)",
+        ),
+        WidgetCatalogId::SettingsExpander => Some(
+            "let desc = SettingsExpanderDesc::new(rect, \"Graphics Pipeline\").expanded(true).with_items(items);\nshape_and_emit_settings_expander(node, &desc, state, &mut text_ctx)",
+        ),
+        WidgetCatalogId::ExpanderGroup => Some(
+            "let desc = AccordionDesc::new(rect, sections).exclusive();\nemit_accordion_header(&desc, &accordion, 0, state, &glyphs, AccordionTokens::standard())",
+        ),
+        WidgetCatalogId::SplitView => Some(
+            "let desc = DrawerDesc::new(rect, DrawerSide::Right, 200.0);\nemit_drawer(node, &desc, &DrawerState::new(true), &[], &glyphs, state)",
+        ),
+        WidgetCatalogId::SplitPane => Some(
+            "let desc = SplitPaneDesc::horizontal(rect).with_grip_style(SplitGripStyle::Pill);\nemit_split_pane(node, &desc, &SplitPaneState::new(0.45), state, SplitPaneTokens::standard())",
+        ),
+        WidgetCatalogId::MultiSplit => Some(
+            "let desc = MultiSplitDesc::new(rect, 3).axis(ScrollAxis::Horizontal);\nemit_multi_split(node, &desc, &MultiSplitState::new(3), state)",
+        ),
+        WidgetCatalogId::Dock => Some(
+            "let mut tree = DockTree::new(tabs);\nlet panes = tree.layout(rect);\nemit_dock_pane(&panes[0], DockTokens::standard(), 10)",
+        ),
+        WidgetCatalogId::BladeView => Some(
+            "let desc = BladeViewDesc::new(rect).with_blades(3).active(0);\nemit_blade_view(node, &desc, state, &mut glyphs)",
+        ),
+        WidgetCatalogId::HeaderedContentControl => Some(
+            "let desc = HeaderedContentDesc::new(rect, \"Appearance\").with_header_height(34.0);\nemit_headered_content(node, &desc, state, &mut glyphs)",
+        ),
+        WidgetCatalogId::Grid => Some(
+            "let desc = GridPanelDesc::new(rect).with_rows(rows).with_columns(cols).with_cells(cells).with_spacing(6.0, 6.0);\nemit_grid_panel_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::Canvas => Some(
+            "let desc = CanvasPanelDesc::new(rect).add_child(CanvasChild::new(16.0, 12.0, 112.0, 44.0, \"Node A\"));\nemit_canvas_panel_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::RelativePanel => Some(
+            "let desc = RelativePanelDesc::new(rect).with_padding(12.0).with_children(children);\nemit_relative_panel_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::VariableSizedWrapGrid => Some(
+            "let desc = VariableSizedWrapGridDesc::new(rect).with_item_size(52.0, 52.0).with_max_columns(4).with_tiles(tiles);\nemit_variable_sized_wrap_grid_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::Viewbox => Some(
+            "let desc = ViewboxDesc::new(rect, Vec2::new(160.0, 90.0)).with_stretch(ViewboxStretch::Uniform);\nemit_viewbox_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::ContentPresenter => Some(
+            "let desc = ContentPresenterDesc::new(rect, \"Presented Content\").with_padding(16.0, 12.0);\nemit_content_presenter_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::TwoPaneView => Some(
+            "let desc = TwoPaneViewDesc::new(rect).with_pane1_length(140.0).with_pane_gap(8.0).with_labels(\"Navigation\", \"Details\");\nemit_two_pane_view_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::UniformGrid => Some(
+            "let desc = UniformGridDesc::new(rect, items).with_grid(0, 3).with_spacing(6.0, 6.0);\nemit_uniform_grid_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::ConstrainedBox => Some(
+            "let desc = ConstrainedBoxDesc::new(rect, 16.0 / 9.0).with_scale(0.9, 0.9);\nemit_constrained_box_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::DockPanel => Some(
+            "let desc = DockPanelDesc::new(rect, items).with_spacing(6.0, 6.0).with_last_child_fill(true);\nemit_dock_panel_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::SwitchPresenter => Some(
+            "let desc = SwitchPresenterDesc::new(rect, \"Ready\", cases).with_default_content(\"Fallback\");\nemit_switch_presenter_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::PropertySizer => Some(
+            "let desc = PropertySizerDesc::new(rect).with_orientation(SizerOrientation::Vertical).with_range(220.0, 120.0, 360.0);\nemit_property_sizer(node, &desc, state)",
+        ),
+        WidgetCatalogId::ContentSizer => Some(
+            "let desc = ContentSizerDesc::new(rect).with_orientation(SizerOrientation::Vertical).with_extent_bounds(200.0, 100.0, 320.0);\nemit_content_sizer(node, &desc, state)",
+        ),
+        WidgetCatalogId::WrapLayout => Some(
+            "let desc = WrapLayoutDesc::new(rect, items).with_spacing(8.0, 8.0).with_item_size(76.0, 28.0);\nemit_wrap_layout_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::LayoutTransformControl => Some(
+            "let desc = LayoutTransformControlDesc::new(rect, \"Transformed\").with_angle(15.0).with_scale(0.9, 0.9);\nemit_layout_transform_control_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::CanvasLayout => Some(
+            "let desc = CanvasLayoutDesc::new(rect, vec![CanvasLayoutItem::new(16.0, 12.0, 108.0, 42.0, \"Item A\")]);\nemit_canvas_layout_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::AttachedShadow => Some(
+            "let desc = AttachedShadowDesc::new(rect, \"AttachedShadow\").with_blur_radius(14.0).with_corner_radius(8.0);\nemit_attached_shadow_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::DropShadowPanel => Some(
+            "let desc = DropShadowPanelDesc::new(rect, \"DropShadowPanel\").with_blur_radius(14.0).with_offset(4.0, 8.0);\nemit_drop_shadow_panel_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::OpacityMaskView => Some(
+            "let desc = OpacityMaskViewDesc::new(rect, \"Masked Surface\").with_mask_opacity(0.7);\nemit_opacity_mask_view_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::DockLayout => Some(
+            "let desc = DockLayoutDesc::new(rect).with_items(items).with_spacing(6.0).with_last_child_fill(true);\nemit_dock_layout_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::UniformGridLayout => Some(
+            "let desc = UniformGridLayoutDesc::new(rect).with_items(items).with_min_item_size(72.0, 44.0).with_spacing(6.0, 6.0);\nemit_uniform_grid_layout_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::CanvasView => Some(
+            "let desc = CanvasViewDesc::new(rect).with_grid_step(20.0).with_items(items);\nemit_canvas_view_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::FlipSide => Some(
+            "let desc = FlipSideDesc::new(rect, \"Front Face\", \"Back Face\").with_flipped(flipped);\nemit_flip_side_with_shaper(node, &desc, state, &mut shape)",
+        ),
+        WidgetCatalogId::SettingsCard => Some(
+            "let desc = SettingsCardDesc::new(rect, \"Hardware Acceleration\").with_icon(ShellIcon::Grid).click_enabled(true);\nshape_and_emit_settings_card(node, &desc, state, &mut text_ctx)",
+        ),
+        WidgetCatalogId::AspectRatioBox => Some(
+            "let fit = AspectRatioBoxDesc { bounds: rect, ratio: 16.0 / 9.0 }.fit();\nemit_card(&CardDesc::new(fit), CardTokens::standard())",
+        ),
+        WidgetCatalogId::Divider => Some(
+            "let desc = DividerDesc::horizontal(rect).with_label(\"Section\").with_inset(0.0);\nemit_divider(&desc, &glyphs, 56.0, DividerTokens::standard())",
+        ),
+        WidgetCatalogId::NinePatch => Some(
+            "let desc = NinePatchDesc::new(rect, Vec2::new(64.0, 64.0), 0, [16.0; 4]);\nemit_nine_patch(node, &desc, state)",
+        ),
+        WidgetCatalogId::EmptyState => Some(
+            "let desc = EmptyStateDesc::new(rect, \"No results found\").with_action(\"Reset Filters\");\nemit_empty_state(node, &desc, &glyphs, state)",
+        ),
+        WidgetCatalogId::Watermark => Some(
+            "let mut desc = WatermarkDesc::new(rect, \"CONFIDENTIAL\");\ndesc.opacity = 0.16;\nemit_watermark(&desc, state, &glyphs)",
+        ),
+        WidgetCatalogId::AppWindow => Some(
+            "let desc = AppWindowDesc::new(rect, \"Unbound Studio\", \"Main workspace\");\nemit_app_window_with_shaper(node, &desc, state, &mut shape)",
+        ),
         _ => None,
     }
 }
@@ -1645,7 +1645,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     RelativeChild::new(118.0, 38.0, RelativeAnchor::RightOf(0), 10.0, "RightOf(0)"),
                     RelativeChild::new(232.0, 42.0, RelativeAnchor::Below(0), 10.0, "Below(0)"),
                     RelativeChild::new(112.0, 38.0, RelativeAnchor::AlignRight, 0.0, "AlignRight"),
-                    RelativeChild::new(148.0, 34.0, RelativeAnchor::AlignBottom, 0.0, "AlignBottom"),
+                    RelativeChild::new(
+                        148.0,
+                        34.0,
+                        RelativeAnchor::AlignBottom,
+                        0.0,
+                        "AlignBottom",
+                    ),
                 ]);
             emit_relative_panel_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
@@ -1862,17 +1868,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 0.0,
                 700,
             ));
-            let bound_label = format!(
-                "Bound: {val:.0}px{}",
-                if inverted { " (Inv)" } else { "" }
-            );
-            let (bg, _) = ctx.canvas.layout_text(
-                &bound_label,
-                bound_r,
-                12.0,
-                AlignX::Center,
-                AlignY::Center,
-            );
+            let bound_label = format!("Bound: {val:.0}px{}", if inverted { " (Inv)" } else { "" });
+            let (bg, _) =
+                ctx.canvas
+                    .layout_text(&bound_label, bound_r, 12.0, AlignX::Center, AlignY::Center);
             primitive::glyphs(
                 &bg,
                 Token::PRIMARY,
@@ -2235,7 +2234,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             // 补充分隔线两侧的上下文块，直观呈现水平/垂直方向与缩进边距效果。
             let (first_r, second_r, first_txt, second_txt) = if horizontal {
                 (
-                    Rect::new(o.x, o.y + 8.0, stage.size.x, (div_r.origin.y - o.y - 16.0).max(24.0)),
+                    Rect::new(
+                        o.x,
+                        o.y + 8.0,
+                        stage.size.x,
+                        (div_r.origin.y - o.y - 16.0).max(24.0),
+                    ),
                     Rect::new(
                         o.x,
                         div_r.max().y + 8.0,
@@ -2247,7 +2251,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 )
             } else {
                 (
-                    Rect::new(o.x, o.y + 8.0, (div_r.origin.x - o.x - 12.0).max(40.0), stage.size.y - 16.0),
+                    Rect::new(
+                        o.x,
+                        o.y + 8.0,
+                        (div_r.origin.x - o.x - 12.0).max(40.0),
+                        stage.size.y - 16.0,
+                    ),
                     Rect::new(
                         div_r.max().x + 12.0,
                         o.y + 8.0,
@@ -2384,7 +2393,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 }
                 let (dg, _) = ctx.canvas.layout_text(
                     line,
-                    Rect::new(wm_r.origin.x + 20.0, y, (wm_r.size.x - 40.0).max(40.0), 22.0),
+                    Rect::new(
+                        wm_r.origin.x + 20.0,
+                        y,
+                        (wm_r.size.x - 40.0).max(40.0),
+                        22.0,
+                    ),
                     if idx == 0 { 13.5 } else { 12.0 },
                     AlignX::Start,
                     AlignY::Center,

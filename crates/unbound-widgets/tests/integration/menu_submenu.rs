@@ -6,8 +6,8 @@
 
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
-use unbound_widgets::menu::{emit_menu, MenuDesc, MenuItem, MenuState};
 use unbound_widgets::ControlState;
+use unbound_widgets::menu::{MenuDesc, MenuItem, MenuState, emit_menu};
 
 fn nested() -> MenuDesc {
     MenuDesc::new(

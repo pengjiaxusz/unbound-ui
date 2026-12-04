@@ -5,11 +5,11 @@ use unbound_input::pick;
 use unbound_math::Rect;
 use unbound_widgets::elided_text::ELLIPSIS;
 use unbound_widgets::schema_form::{
-    emit_schema_form, estimate_label_text_width, schema_form_trailing_action_node,
-    FieldInheritanceState, SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc, SchemaFormEvent,
-    SchemaFormState, SchemaValue, DEFAULT_LABEL_MAX_RATIO, DEFAULT_LABEL_MAX_WIDTH,
-    DEFAULT_LABEL_MIN_WIDTH, DEFAULT_TRAILING_ACTION_WIDTH, LABEL_CONTROL_GAP, LABEL_FONT_SIZE,
-    TRAILING_ACTION_GAP,
+    DEFAULT_LABEL_MAX_RATIO, DEFAULT_LABEL_MAX_WIDTH, DEFAULT_LABEL_MIN_WIDTH,
+    DEFAULT_TRAILING_ACTION_WIDTH, FieldInheritanceState, LABEL_CONTROL_GAP, LABEL_FONT_SIZE,
+    SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc, SchemaFormEvent, SchemaFormState,
+    SchemaValue, TRAILING_ACTION_GAP, emit_schema_form, estimate_label_text_width,
+    schema_form_trailing_action_node,
 };
 use unbound_widgets::{ControlState, PointerPhase, SceneCollector};
 
@@ -100,17 +100,19 @@ fn cjk_long_labels_never_overlap_controls_across_800_1280_1920() {
 fn overly_long_cjk_label_automatically_elides_and_respects_builder_overrides() {
     let super_long_label =
         "超长中文配置项标签用于验证超出自适应上限时按省略规则自动截断绝不与右侧输入控件发生重叠";
-    let fields = vec![SchemaFieldSpec::new(
-        "long_key",
-        super_long_label,
-        "常规",
-        SchemaFieldKind::Text {
-            placeholder: "",
-            required: false,
-        },
-        SchemaValue::Text(String::from("value")),
-    )
-    .with_inheritance(FieldInheritanceState::InheritedFrom("BaseConfig".into()))];
+    let fields = vec![
+        SchemaFieldSpec::new(
+            "long_key",
+            super_long_label,
+            "常规",
+            SchemaFieldKind::Text {
+                placeholder: "",
+                required: false,
+            },
+            SchemaValue::Text(String::from("value")),
+        )
+        .with_inheritance(FieldInheritanceState::InheritedFrom("BaseConfig".into())),
+    ];
 
     let rect = Rect::new(0.0, 0.0, 800.0, 120.0);
     let desc = SchemaFormDesc::new(rect, fields.clone());

@@ -1045,7 +1045,11 @@ fn write_report(summary: &BatchSummary) -> Result<(), String> {
             case.intrinsic_matches(),
             case.cache_hit,
             status == CaseStatus::Pass,
-            if index + 1 == summary.cases.len() { "" } else { "," },
+            if index + 1 == summary.cases.len() {
+                ""
+            } else {
+                ","
+            },
         );
     }
     json.push_str("  ]\n}\n");

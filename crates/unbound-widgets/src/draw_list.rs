@@ -7,19 +7,19 @@
 use std::borrow::Cow;
 use unbound_canvas::ResolvedTileDraw;
 use unbound_gpu::data::{
-    pack_rgba8, BlendMode, ExternalTextureFilter, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
-    GpuTransform, ImageChannelMask, PassLayer, PrimFlags, PrimType, SubElement, CLIP_NONE,
-    TRIANGLE_EDGE_AA_0, TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2,
+    BlendMode, CLIP_NONE, ExternalTextureFilter, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
+    GpuTransform, ImageChannelMask, PassLayer, PrimFlags, PrimType, SubElement, TRIANGLE_EDGE_AA_0,
+    TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2, pack_rgba8,
 };
 
 use unbound_math::{Affine2, Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::elided_text::{elide_text_with_measure, ElideMode};
+use crate::elided_text::{ElideMode, elide_text_with_measure};
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::surface_fill::GradientDirection;
-use crate::{primitive, WidgetOutput};
+use crate::{WidgetOutput, primitive};
 
 /// Color source for 2D draw list glyph and text commands.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -2280,9 +2280,11 @@ mod tests {
                 [255, 0, 0, 0],
             ),
         ];
-        assert!(emit_draw_list(bounds, &degenerate, 10, false)
-            .primitives
-            .is_empty());
+        assert!(
+            emit_draw_list(bounds, &degenerate, 10, false)
+                .primitives
+                .is_empty()
+        );
     }
 
     #[test]

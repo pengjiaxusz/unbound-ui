@@ -12,14 +12,14 @@ use unbound_widgets::overlay::place_anchored_popup_detailed;
 use unbound_widgets::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use unbound_widgets::stacked_notifications_behavior::StackedNotificationItem;
 use unbound_widgets::{
-    emit_alert_dialog, emit_callout_with_glyphs, emit_growl_with_shaper, emit_hover_card,
-    emit_modal, emit_notification_center, emit_popconfirm, emit_popover, emit_popup_with_shaper,
-    emit_splash_screen_with_shaper, emit_stacked_notifications_behavior_with_shaper,
-    emit_teaching_tip, emit_toast, emit_tour, emit_transition_helper_with_shaper, AlertDialogDesc,
-    CalloutDesc, CalloutState, GrowlDesc, GrowlSeverity, HoverCardDesc, ModalDesc,
+    AlertDialogDesc, CalloutDesc, CalloutState, GrowlDesc, GrowlSeverity, HoverCardDesc, ModalDesc,
     NotificationCenterDesc, NotificationItem, Placement, PopconfirmDesc, PopoverDesc, PopupDesc,
     Severity, SplashScreenDesc, StackedNotificationsBehaviorDesc, TeachingTipDesc, TeachingTipTail,
     ToastEntry, TooltipDesc, TourDesc, TransitionHelperDesc, WidgetCatalogId, WidgetOutput,
+    emit_alert_dialog, emit_callout_with_glyphs, emit_growl_with_shaper, emit_hover_card,
+    emit_modal, emit_notification_center, emit_popconfirm, emit_popover, emit_popup_with_shaper,
+    emit_splash_screen_with_shaper, emit_stacked_notifications_behavior_with_shaper,
+    emit_teaching_tip, emit_toast, emit_tour, emit_transition_helper_with_shaper,
 };
 
 use crate::canvas::{AlignX, AlignY, Canvas};
@@ -670,7 +670,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 34.0,
             );
             if !open {
-                let out = emit_reopen_trigger(ctx.canvas, node, trig_r, "Empty cart", disabled, 200);
+                let out =
+                    emit_reopen_trigger(ctx.canvas, node, trig_r, "Empty cart", disabled, 200);
                 ctx.canvas.widget_output(id, node, &out);
                 return true;
             }
@@ -895,14 +896,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 34.0,
             );
             if !open || disabled {
-                let out = emit_reopen_trigger(
-                    ctx.canvas,
-                    node,
-                    trig_r,
-                    "Save workspace",
-                    disabled,
-                    200,
-                );
+                let out =
+                    emit_reopen_trigger(ctx.canvas, node, trig_r, "Save workspace", disabled, 200);
                 ctx.canvas.widget_output(id, node, &out);
                 return true;
             }
@@ -1029,7 +1024,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     11.5,
                 ));
             }
-            let primary_g = shape_centered(ctx.canvas, &desc.primary_label, desc.primary_rect(), 11.5);
+            let primary_g =
+                shape_centered(ctx.canvas, &desc.primary_label, desc.primary_rect(), 11.5);
             let mut out = emit_teaching_tip(node, &desc, state, &mut glyphs);
             push_glyphs(
                 &mut out,
@@ -1373,7 +1369,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
             let mut glyphs = ctx.canvas.shape(
                 title,
-                Vec2::new(bubble_r.origin.x + TOUR_BUBBLE_PADDING, bubble_r.origin.y + 5.0),
+                Vec2::new(
+                    bubble_r.origin.x + TOUR_BUBBLE_PADDING,
+                    bubble_r.origin.y + 5.0,
+                ),
                 11.5,
             );
             glyphs.extend(shape_centered(ctx.canvas, "Skip", skip_r, 11.5));
@@ -1671,7 +1670,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 th_w,
                 th_h,
             );
-            let desc = TransitionHelperDesc::new(th_r, from_label, to_label).with_progress(progress);
+            let desc =
+                TransitionHelperDesc::new(th_r, from_label, to_label).with_progress(progress);
             let out =
                 emit_transition_helper_with_shaper(node, &desc, state, |text, origin, size| {
                     ctx.canvas.shape(text, origin, size)

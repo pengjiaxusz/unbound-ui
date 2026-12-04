@@ -25,8 +25,8 @@ use ash::vk;
 
 use crate::bc7_atlas::Bc7AtlasManager;
 use crate::custom_pass::{
-    clamp_render_scale, CustomViewportPass, ViewportDepthMode, ViewportId, ViewportMsaa,
-    ViewportPassContext, ViewportReadback, ViewportRenderPassDesc,
+    CustomViewportPass, ViewportDepthMode, ViewportId, ViewportMsaa, ViewportPassContext,
+    ViewportReadback, ViewportRenderPassDesc, clamp_render_scale,
 };
 use crate::data::{
     BackdropCompositePush, BlurPush, FramePushConstants, GpuClipNode, GpuPayload,
@@ -34,7 +34,7 @@ use crate::data::{
 };
 use crate::device::{Buffer, CompressedTextureCapabilities, FrameSync, Gpu, GpuError, MemoryKind};
 use crate::pipeline::{
-    ExternalTextureSlots, GraphicsPipelineSet, Pipelines, COLOR_FORMAT, DEPTH_FORMAT,
+    COLOR_FORMAT, DEPTH_FORMAT, ExternalTextureSlots, GraphicsPipelineSet, Pipelines,
 };
 use crate::pool::{PersistentPool, PoolHandle};
 use crate::ring::TransientRing;
@@ -46,6 +46,39 @@ const RADIX_BLOCK: u32 = 256;
 /// 每个图层 Pass 允许的间接绘制批次上限。
 pub const MAX_DRAW_RUNS: u32 = 16;
 /// 写入命令缓冲区的阶段时间戳标记数量。
+/// 瞬态上传环按需扩容的绝对总字节上限（256 MiB），防止异常场景无限占用宿主可见显存。
+const MAX_TRANSIENT_RING_BYTES: u64 = 256 << 20;
+
+/// 计算满足单帧槽位 `needed_slot_bytes` 的新瞬态环总字节容量（256B 对齐、按 2 的幂增长）。
+///
+/// 若超过 [`MAX_TRANSIENT_RING_BYTES`] 或 `u32::MAX` 则返回 `None`。
+fn compute_grown_ring_total_bytes(
+    current_slot_bytes: u32,
+    needed_slot_bytes: usize,
+    frames_in_flight: u32,
+) -> Option<u32> {
+    if frames_in_flight == 0 {
+        return None;
+    }
+    let needed = u64::try_from(needed_slot_bytes).ok()?;
+    let aligned_need = align_up(needed.max(256), 256);
+    let max_slot =
+        (MAX_TRANSIENT_RING_BYTES.min(u64::from(u32::MAX))) / u64::from(frames_in_flight);
+    let max_slot_aligned = max_slot & !255;
+    if aligned_need > max_slot_aligned {
+        return None;
+    }
+    let min_slot = u64::from(current_slot_bytes)
+        .saturating_mul(2)
+        .max(aligned_need);
+    let grown_slot = min_slot
+        .checked_next_power_of_two()
+        .map_or(max_slot_aligned, |v| align_up(v, 256).min(max_slot_aligned));
+    let final_slot = grown_slot.max(aligned_need);
+    let total = final_slot.checked_mul(u64::from(frames_in_flight))?;
+    u32::try_from(total).ok()
+}
+
 const STAGE_MARKS: u32 = 6;
 /// 3D 视口离屏颜色附件格式（与托管外部纹理及 `uber.frag` 的 `srgb_to_linear` 路径保持一致）。
 const VIEWPORT_COLOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
@@ -233,11 +266,7 @@ pub(crate) fn backdrop_overlay_split_z(backdrops: &[BackdropRequest]) -> Option<
 pub(crate) const fn align_up(value: u64, align: u64) -> u64 {
     let a = if align == 0 { 1 } else { align };
     let rem = value % a;
-    if rem == 0 {
-        value
-    } else {
-        value + (a - rem)
-    }
+    if rem == 0 { value } else { value + (a - rem) }
 }
 
 /// 按在飞帧槽位切分的关键 CPU/GPU 缓冲步长布局。
@@ -703,6 +732,24 @@ impl BlurTargets {
             gpu.device.free_memory(texture.memory, None);
         }
     }
+}
+
+/// 背景模糊金字塔的 256px 桶对齐步长（与 `ensure_depth_size` 对齐策略一致）。
+const BLUR_BUCKET_PX: u32 = 256;
+
+/// 将背景模糊逻辑维度向上对齐到 256px 桶尺寸，消除窗口拖拽缩放时的逐像素纹理重建。
+#[inline]
+const fn blur_bucket_dim(dim: u32) -> u32 {
+    let clamped = if dim == 0 { 1 } else { dim };
+    clamped.div_ceil(BLUR_BUCKET_PX) * BLUR_BUCKET_PX
+}
+
+/// 计算桶对齐纹理中有效逻辑子区域的归一化 UV 矩形 `[0, 0, logical_w / alloc_w, logical_h / alloc_h]`。
+#[inline]
+fn blur_uv_rect(logical: (u32, u32), alloc: (u32, u32)) -> [f32; 4] {
+    let w = (logical.0 as f32 / alloc.0.max(1) as f32).clamp(0.0, 1.0);
+    let h = (logical.1 as f32 / alloc.1.max(1) as f32).clamp(0.0, 1.0);
+    [0.0, 0.0, w, h]
 }
 
 /// 渲染器托管的外部 RGBA8 纹理描述。
@@ -1477,6 +1524,8 @@ pub struct Renderer {
     backdrop_scratch: Option<BackdropScratch>,
     /// 尺寸或格式变更退役的旧中转附件延迟销毁队列。
     deferred_scratch_destroys: DeferredDestroyQueue<BackdropScratch>,
+    /// 按需扩容退役的旧瞬态上传环缓冲延迟销毁队列（保护在飞帧 BDA 读取）。
+    deferred_ring_destroys: DeferredDestroyQueue<Buffer>,
     /// 本帧是否通过 `backdrop_scratch` 渲染并在末尾拷贝回 `external_color`。
     using_backdrop_scratch: bool,
     /// 借用颜色附件的像素格式（默认 [`COLOR_FORMAT`]，窗口交换链可回退为 `R8G8B8A8_SRGB`）。
@@ -1889,6 +1938,7 @@ impl Renderer {
             external_color: None,
             backdrop_scratch: None,
             deferred_scratch_destroys: DeferredDestroyQueue::new(),
+            deferred_ring_destroys: DeferredDestroyQueue::new(),
             using_backdrop_scratch: false,
             external_color_format: COLOR_FORMAT,
             external_present: false,
@@ -2160,6 +2210,40 @@ impl Renderer {
         Ok(())
     }
 
+    /// 确保宿主可见瞬态上传环的单帧槽位至少可容纳 `needed_slot_bytes` 字节。
+    ///
+    /// 当密集文本或大型场景单帧上传超出当前槽位容量时，按 2 的幂次自动扩容至安全上限，
+    /// 并将旧 `ring_buffer` 推入延迟销毁队列，确保在飞帧的 BDA 散射拷贝安全完成。
+    fn ensure_ring_capacity(&mut self, needed_slot_bytes: usize) -> Result<(), GpuError> {
+        let current_slot = self.ring.slot_capacity();
+        if needed_slot_bytes <= current_slot as usize {
+            return Ok(());
+        }
+        let frames_in_flight = self.frames.len() as u32;
+        let Some(new_total) =
+            compute_grown_ring_total_bytes(current_slot, needed_slot_bytes, frames_in_flight)
+        else {
+            return Err(GpuError::Allocation(format!(
+                "transient ring exhausted: {needed_slot_bytes} bytes needed, {current_slot} available (max {} bytes)",
+                MAX_TRANSIENT_RING_BYTES / u64::from(frames_in_flight.max(1))
+            )));
+        };
+        let new_buffer = self.gpu.create_buffer(
+            u64::from(new_total),
+            vk::BufferUsageFlags::STORAGE_BUFFER
+                | vk::BufferUsageFlags::TRANSFER_SRC
+                | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+            MemoryKind::HostVisible,
+            "transient-ring",
+        )?;
+        let old_buffer = core::mem::replace(&mut self.ring_buffer, new_buffer);
+        self.deferred_ring_destroys
+            .defer(self.frame_index, frames_in_flight, old_buffer);
+        self.ring = TransientRing::new(new_total, frames_in_flight);
+        self.ring.begin_frame(self.frame_index);
+        Ok(())
+    }
+
     /// 离屏渲染单个图层 Pass 并返回帧统计信息。
     ///
     /// # Errors
@@ -2194,10 +2278,9 @@ impl Renderer {
         self.sync_lut_slot(frame_slot)?;
         {
             let gpu = &self.gpu;
-            let sync = &self.frames[frame_slot];
-            // SAFETY: 围栏与命令缓冲区归本渲染器独占；等待自身围栏不会死锁。
+            // SAFETY: 命令缓冲区归本渲染器独占，且前序提交围栏已等待完成。
+            // 围栏重置延后至紧邻 `submit_graphics_queue2` 前执行，防止提交前失败造成下帧死锁。
             unsafe {
-                gpu.device.reset_fences(&[sync.in_flight])?;
                 gpu.device
                     .reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())?;
             }
@@ -2285,6 +2368,7 @@ impl Renderer {
                     .command_buffer_infos(&command_infos)
                     .wait_semaphore_infos(&wait_infos[..wait_count as usize])
                     .signal_semaphore_infos(&signal_infos[..signal_count]);
+                gpu.device.reset_fences(&[fence])?;
                 gpu.submit_graphics_queue2(&[submit], fence)?;
             }
         }
@@ -3021,16 +3105,23 @@ impl Renderer {
         let current_frame = self.frame_index;
         let frames_in_flight = self.frames.len() as u32;
 
-        // 为单轮 Dual-Kawase 金字塔按级分配 `R16G16B16A16_SFLOAT` 中间纹理，
-        // 避免深色线性值在 8-bit UNORM 下量化塌陷。
+        // 为单轮 Dual-Kawase 金字塔按 256px 桶对齐分配 `R16G16B16A16_SFLOAT` 中间纹理：
+        // 拖拽缩放窗口时，只要仍在同一 256px 桶内即可直接复用底层纹理，消除逐像素重建与延后销毁抖动；
+        // 各 Pass 通过 `uv_rect` 严格限定有效逻辑子区域，且 `backdrop.frag` 按 `textureSize` 归一化采样，
+        // 保证视觉输出与精确尺寸分配完全一致。
+        let alloc_full_w = blur_bucket_dim(width);
+        let alloc_full_h = blur_bucket_dim(height);
         let mut mip_handles = Vec::with_capacity(levels);
         let mut mip_views = Vec::with_capacity(levels);
         let mut mip_sizes = Vec::with_capacity(levels);
+        let mut mip_alloc_sizes = Vec::with_capacity(levels);
         for lvl in 0..levels {
             let shift = (lvl + 1) as u32;
             let mw = (width >> shift).max(1);
             let mh = (height >> shift).max(1);
-            let desc = unbound_graph::TextureDesc::new(mw, mh, TextureFormat::Rgba16f);
+            let alloc_mw = (alloc_full_w >> shift).max(1);
+            let alloc_mh = (alloc_full_h >> shift).max(1);
+            let desc = unbound_graph::TextureDesc::new(alloc_mw, alloc_mh, TextureFormat::Rgba16f);
             let handle = self.blur.pool.acquire(desc);
             let (view, image, is_new) = self.blur.ensure(
                 &self.gpu,
@@ -3045,10 +3136,11 @@ impl Renderer {
             mip_handles.push(handle);
             mip_views.push(view);
             mip_sizes.push((mw, mh));
+            mip_alloc_sizes.push((alloc_mw, alloc_mh));
         }
 
         let full_desc =
-            unbound_graph::TextureDesc::new(width.max(1), height.max(1), TextureFormat::Rgba16f);
+            unbound_graph::TextureDesc::new(alloc_full_w, alloc_full_h, TextureFormat::Rgba16f);
         let full = self.blur.pool.acquire(full_desc);
         let (full_view, full_image, full_new) = self.blur.ensure(
             &self.gpu,
@@ -3067,6 +3159,7 @@ impl Renderer {
         let mut src_view = color_view;
         let mut src_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         let mut src_size = scene_size;
+        let mut src_uv_rect = [0.0, 0.0, 1.0, 1.0];
         for lvl in 0..levels {
             let set_idx = self.blur.set_cursor;
             self.blur.set_cursor += 1;
@@ -3080,12 +3173,14 @@ impl Renderer {
                 mip_views[lvl],
                 mip_sizes[lvl],
                 src_size,
+                src_uv_rect,
                 offset,
                 lvl as u32,
             )?;
             src_view = mip_views[lvl];
             src_layout = vk::ImageLayout::GENERAL;
             src_size = mip_sizes[lvl];
+            src_uv_rect = blur_uv_rect(mip_sizes[lvl], mip_alloc_sizes[lvl]);
         }
 
         // 单轮 Dual-Kawase 升采样：mip[levels - 1] -> ... -> mip[0] -> full。
@@ -3107,6 +3202,7 @@ impl Renderer {
                 dst_view,
                 dst_size,
                 mip_sizes[lvl],
+                blur_uv_rect(mip_sizes[lvl], mip_alloc_sizes[lvl]),
                 offset,
                 lvl as u32,
             )?;
@@ -3209,6 +3305,7 @@ impl Renderer {
         dest_view: vk::ImageView,
         dest_size: (u32, u32),
         _source_size: (u32, u32),
+        source_uv_rect: [f32; 4],
         radius: f32,
         iteration: u32,
     ) -> Result<(), GpuError> {
@@ -3216,7 +3313,7 @@ impl Renderer {
             self.bind_blur_binding(frame_slot, set_index, source_view, source_layout, dest_view)?;
 
         let push = BlurPush {
-            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            uv_rect: source_uv_rect,
             dst_size: [dest_size.0 as f32, dest_size.1 as f32],
             radius,
             iteration,
@@ -3611,7 +3708,19 @@ impl Renderer {
     /// 返回当前渲染器设备协商后的视频帧上传能力与层级画像。
     #[must_use]
     pub fn video_upload_capabilities(&self) -> crate::video::VideoUploadCapabilities {
-        self.gpu.video_upload_capabilities()
+        if self.video.is_external_zero_copy_demoted() {
+            crate::video::VideoUploadCapabilities::from_device_extensions(
+                false,
+                self.gpu.frames_in_flight() as usize,
+            )
+        } else {
+            self.gpu.video_upload_capabilities()
+        }
+    }
+
+    /// 在设备丢失恢复后将视频上传通路安全降级为 Tier 2 异步 Staging，禁止再次尝试 Win32 外部显存导入。
+    pub fn demote_video_upload_to_async_staging(&mut self) {
+        self.video.demote_to_async_staging();
     }
 
     /// 上传一帧 YUV/HDR 视频并转换为目标 Bindless 外部 RGBA8 纹理槽。
@@ -3885,6 +3994,7 @@ impl Renderer {
                     step_dst_view,
                     step.dst_size,
                     step.src_size,
+                    [0.0, 0.0, 1.0, 1.0],
                     step.offset_radius,
                     step.iteration,
                 )?;
@@ -4679,6 +4789,10 @@ impl Renderer {
         self.deferred_scratch_destroys
             .drain_ready_with(completed_frame, |scratch| unsafe {
                 scratch.destroy(gpu);
+            });
+        self.deferred_ring_destroys
+            .drain_ready_with(completed_frame, |buffer| unsafe {
+                gpu.destroy_buffer(&buffer);
             });
         Ok(())
     }
@@ -5551,6 +5665,11 @@ impl Renderer {
             return Ok(plan);
         }
 
+        let needed_bytes = bytes.len();
+        self.ensure_ring_capacity(needed_bytes)?;
+        let bytes = &self.staging_bytes;
+        let spans = &self.staging_spans;
+
         // 在宿主可见瞬态环中预留载荷空间，直接拷贝无需额外暂存缓冲区。
         let ring_slot = self.ring.allocate(bytes.len() as u32, 256).ok_or_else(|| {
             GpuError::Allocation(format!(
@@ -5700,6 +5819,9 @@ impl Renderer {
             }
             this.deferred_scratch_destroys.drain_all_with(|scratch| {
                 scratch.destroy(&this.gpu);
+            });
+            this.deferred_ring_destroys.drain_all_with(|buffer| {
+                this.gpu.destroy_buffer(&buffer);
             });
             this.target.destroy(&this.gpu);
             this.blur.destroy(&this.gpu);
@@ -5885,14 +6007,14 @@ mod tests {
     fn scene<'a>(
         prims: &'a [GpuPrimitiveInstance],
         transforms: &'a [GpuTransform],
-        gen: u64,
+        generation: u64,
     ) -> SceneUpload<'a> {
         SceneUpload {
             primitives: prims,
             transforms,
             clips: &[],
             payloads: &[],
-            generation: gen,
+            generation,
             camera: Camera::ui((128.0, 128.0), 1.0),
             key_prefix: (PassLayer::Ui as u64) << 56,
             dirty_ranges: &[],
@@ -5906,12 +6028,12 @@ mod tests {
     fn scene_at<'a>(
         prims: &'a [GpuPrimitiveInstance],
         transforms: &'a [GpuTransform],
-        gen: u64,
+        generation: u64,
         viewport: (f32, f32),
     ) -> SceneUpload<'a> {
         SceneUpload {
             camera: Camera::ui(viewport, 1.0),
-            ..scene(prims, transforms, gen)
+            ..scene(prims, transforms, generation)
         }
     }
 
@@ -6796,11 +6918,7 @@ mod tests {
         let timing = timing.expect("timing is enabled");
         eprintln!(
             "100k primitives: {:.3} ms total (cull {:.3}, sort {:.3}, indirect {:.3}, graphics {:.3})",
-            timing.total_ms,
-            timing.cull_ms,
-            timing.sort_ms,
-            timing.indirect_ms,
-            timing.graphics_ms
+            timing.total_ms, timing.cull_ms, timing.sort_ms, timing.indirect_ms, timing.graphics_ms
         );
 
         let pixels = renderer.read_pixels().expect("readback");
@@ -7016,6 +7134,24 @@ mod tests {
             assert!((renderer.surface_color[1] - expected_surface.g).abs() < 1e-2);
             assert!((renderer.surface_color[2] - expected_surface.b).abs() < 1e-2);
         }
+    }
+
+    #[test]
+    fn transient_ring_growth_computes_power_of_two_slots_and_enforces_cap() {
+        // 典型大文本/密集图元场景：当前槽位 2 MiB，单帧需要 5,959,008 B，应扩容至每槽位 8 MiB（总计 16 MiB）。
+        let total = compute_grown_ring_total_bytes(2 << 20, 5_959_008, 2)
+            .expect("5.96 MiB upload must fit within 256 MiB ceiling");
+        assert_eq!(total, 16 << 20);
+        let ring = TransientRing::new(total, 2);
+        assert_eq!(ring.slot_capacity(), 8 << 20);
+        assert!(ring.slot_capacity() as usize >= 5_959_008);
+
+        // 超过安全总上限（256 MiB / 2 = 128 MiB 单槽位）时必须拒绝并返回 None。
+        assert_eq!(
+            compute_grown_ring_total_bytes(2 << 20, (128 << 20) + 1, 2),
+            None
+        );
+        assert_eq!(compute_grown_ring_total_bytes(2 << 20, 1024, 0), None);
     }
 
     #[test]
@@ -7715,7 +7851,7 @@ mod tests {
 
         let center = ((32 * 64 + 32) * 4) as usize;
         let mut render_mode =
-            |gen: u64, mask: crate::data::ImageChannelMask, enable_alpha: bool| {
+            |generation: u64, mask: crate::data::ImageChannelMask, enable_alpha: bool| {
                 let prims = [image_quad(0.0, 0.0, 64.0, 64.0, slot, 1000)];
                 let payloads = [GpuPayload::image_with_channel(
                     [0.0, 0.0],
@@ -7725,7 +7861,7 @@ mod tests {
                 )];
                 let scene = SceneUpload {
                     payloads: &payloads,
-                    ..scene_at(&prims, &[], gen, (64.0, 64.0))
+                    ..scene_at(&prims, &[], generation, (64.0, 64.0))
                 };
                 renderer.render(&scene).expect("render image mask");
                 let px = renderer.read_pixels().expect("read pixels");
@@ -7851,5 +7987,21 @@ mod tests {
         assert_eq!(capped_blur_output_extent(400, 300), (400, 300));
         assert_eq!(capped_blur_output_extent(512, 512), (512, 512));
         assert_eq!(capped_blur_output_extent(0, 0), (1, 1));
+    }
+
+    #[test]
+    fn blur_bucket_alignment_and_uv_rect_are_consistent() {
+        assert_eq!(blur_bucket_dim(0), 256);
+        assert_eq!(blur_bucket_dim(1), 256);
+        assert_eq!(blur_bucket_dim(256), 256);
+        assert_eq!(blur_bucket_dim(257), 512);
+        assert_eq!(blur_bucket_dim(1100), 1280);
+        assert_eq!(blur_bucket_dim(1280), 1280);
+
+        let uv = blur_uv_rect((640, 360), (1280, 512));
+        assert_eq!(uv[0], 0.0);
+        assert_eq!(uv[1], 0.0);
+        assert!((uv[2] - 0.5).abs() < 1e-6);
+        assert!((uv[3] - (360.0 / 512.0)).abs() < 1e-6);
     }
 }

@@ -8,7 +8,7 @@ use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType, SubElement};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_widgets::button::{
-    emit_button, ButtonDesc, ButtonVariant, BUTTON_CONTENT_GAP, BUTTON_SHELL_ICON_SIZE,
+    BUTTON_CONTENT_GAP, BUTTON_SHELL_ICON_SIZE, ButtonDesc, ButtonVariant, emit_button,
 };
 use unbound_widgets::{ControlState, PointerPhase, ShellIcon, WidgetOutput};
 

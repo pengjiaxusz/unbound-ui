@@ -8,10 +8,10 @@
 //! 期望值全部手写，不从被测实现反推：因此这些断言是独立的事实来源。
 
 use unbound_backdrop::{
-    has_self_drawn_variant, required_build, system_material_request, BackdropCapabilities,
-    BackdropCompositeAlpha, BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource,
-    DwmMaterial, FallbackReason, MaterialKind, PixelRect, UnavailableReason, WallpaperTexture,
-    NATIVE_MICA_MIN_BUILD,
+    BackdropCapabilities, BackdropCompositeAlpha, BackdropInputs, BackdropPlan, BackdropSelection,
+    BackdropSource, DwmMaterial, FallbackReason, MaterialKind, NATIVE_MICA_MIN_BUILD, PixelRect,
+    UnavailableReason, WallpaperTexture, has_self_drawn_variant, required_build,
+    system_material_request,
 };
 
 /// 主屏物理矩形。

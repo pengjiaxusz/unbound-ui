@@ -2,19 +2,19 @@
 //! lang-allow: bilingual showcase labels and widget API snippets
 
 use unbound_math::Rect;
-use unbound_widgets::analog_clock::{emit_analog_clock_with_shaper, AnalogClockDesc};
+use unbound_widgets::analog_clock::{AnalogClockDesc, emit_analog_clock_with_shaper};
 use unbound_widgets::calendar_date_picker::{
-    CalendarDatePickerDesc, CALENDAR_DATE_PICKER_HEIGHT, CALENDAR_DATE_PICKER_PANEL_WIDTH,
+    CALENDAR_DATE_PICKER_HEIGHT, CALENDAR_DATE_PICKER_PANEL_WIDTH, CalendarDatePickerDesc,
 };
 use unbound_widgets::date_picker::{
-    days_in_month, emit_calendar_view, CalendarSelectionMode, DatePickerDesc,
+    CalendarSelectionMode, DatePickerDesc, days_in_month, emit_calendar_view,
 };
 use unbound_widgets::date_picker_wheel::{
-    emit_date_picker_wheel, DatePickerColumnOrder, DatePickerMonthFormat, DatePickerWheelDesc,
-    DatePickerWheelState, WheelColumn, DATE_PICKER_WHEEL_PANEL_HEIGHT, DATE_PICKER_WHEEL_ROWS,
-    DATE_PICKER_WHEEL_ROW_HEIGHT, DATE_PICKER_WHEEL_TRIGGER_HEIGHT,
+    DATE_PICKER_WHEEL_PANEL_HEIGHT, DATE_PICKER_WHEEL_ROW_HEIGHT, DATE_PICKER_WHEEL_ROWS,
+    DATE_PICKER_WHEEL_TRIGGER_HEIGHT, DatePickerColumnOrder, DatePickerMonthFormat,
+    DatePickerWheelDesc, DatePickerWheelState, WheelColumn, emit_date_picker_wheel,
 };
-use unbound_widgets::time_picker::{emit_time_picker, TimePickerDesc, TimeValue};
+use unbound_widgets::time_picker::{TimePickerDesc, TimeValue, emit_time_picker};
 use unbound_widgets::{PointerPhase, UiWidget, WidgetCatalogId};
 
 use crate::canvas::{AlignX, AlignY};
@@ -296,7 +296,12 @@ fn render_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
         DATE_PICKER_WHEEL_TRIGGER_HEIGHT
     };
     let trigger_y = stage.origin.y + ((stage.size.y - total_h) * 0.5).max(8.0);
-    let trigger_rect = Rect::new(trigger_x, trigger_y, trigger_w, DATE_PICKER_WHEEL_TRIGGER_HEIGHT);
+    let trigger_rect = Rect::new(
+        trigger_x,
+        trigger_y,
+        trigger_w,
+        DATE_PICKER_WHEEL_TRIGGER_HEIGHT,
+    );
 
     let desc = DatePickerWheelDesc::new(trigger_rect)
         .with_label("DatePicker")
@@ -424,7 +429,8 @@ fn render_calendar_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     }
 
     let mut text_ctx = ctx.canvas.text_ctx(1);
-    let mut output = UiWidget::emit_laid_out(&desc, node, ctrl_rect, control, &picker, &mut text_ctx);
+    let mut output =
+        UiWidget::emit_laid_out(&desc, node, ctrl_rect, control, &picker, &mut text_ctx);
     // 将浮层内的日历命中热区同步到 sub_hits，确保点击日历格与翻页箭头可路由回沙盒状态机。
     for overlay in &output.overlays {
         output.sub_hits.extend(overlay.hits.iter().cloned());

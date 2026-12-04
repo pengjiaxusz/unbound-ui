@@ -1543,10 +1543,12 @@ mod tests {
         // 2. RootEdge 整窗外缘吸附带作为外层候选存在
         let root_targets =
             resolve_candidates(source, Vec2::new(6.0, 150.0), core::slice::from_ref(&win));
-        assert!(root_targets
-            .iter()
-            .any(|t| t.kind == DockDropKind::RootEdge(DockEdge::Left)
-                && t.preview_rect == Rect::new(0.0, 0.0, 200.0, 300.0)));
+        assert!(
+            root_targets
+                .iter()
+                .any(|t| t.kind == DockDropKind::RootEdge(DockEdge::Left)
+                    && t.preview_rect == Rect::new(0.0, 0.0, 200.0, 300.0))
+        );
 
         // 3. Center 避开顶部标签栏高度
         let center_targets =

@@ -10,7 +10,7 @@
 
 use image::{DynamicImage, ImageBuffer, Rgba};
 
-use crate::mica::{render_texture, tint, TextureGeometry, ToneRecipe};
+use crate::mica::{TextureGeometry, ToneRecipe, render_texture, tint};
 use crate::selection::MaterialKind;
 
 /// 纹理统计请求。

@@ -6,66 +6,66 @@ use unbound_text::selection::merge_line_rects;
 use unbound_text::{TextSpan, TextStyle};
 use unbound_theme::Token;
 use unbound_widgets::autocomplete::{
-    emit_autocomplete_with_suggestions, AutoCompleteDesc, AutoCompleteState,
+    AutoCompleteDesc, AutoCompleteState, emit_autocomplete_with_suggestions,
 };
-use unbound_widgets::cascader::{emit_cascader, CascaderDesc, CascaderOption};
+use unbound_widgets::cascader::{CascaderDesc, CascaderOption, emit_cascader};
 use unbound_widgets::descriptions::{
-    emit_descriptions_with_glyphs, DescriptionsDesc, DescriptionsState, DESCRIPTION_ROW_HEIGHT,
+    DESCRIPTION_ROW_HEIGHT, DescriptionsDesc, DescriptionsState, emit_descriptions_with_glyphs,
 };
 use unbound_widgets::expression_number_box::{
-    emit_expression_number_box_with_shaper, ExpressionNumberBoxDesc,
+    ExpressionNumberBoxDesc, emit_expression_number_box_with_shaper,
 };
-use unbound_widgets::file_drop::{emit_file_drop, FileDropDesc, FileDropState};
+use unbound_widgets::file_drop::{FileDropDesc, FileDropState, emit_file_drop};
 use unbound_widgets::form::{
-    emit_form_label, emit_form_message, emit_form_root, layout_form, FormDesc, FormField,
-    FormFieldDesc, FormLayout,
+    FormDesc, FormField, FormFieldDesc, FormLayout, emit_form_label, emit_form_message,
+    emit_form_root, layout_form,
 };
 use unbound_widgets::headered_text_block::{
-    emit_headered_text_block_with_shaper, HeaderedTextBlockDesc,
+    HeaderedTextBlockDesc, emit_headered_text_block_with_shaper,
 };
-use unbound_widgets::hotkey_input::{emit_hotkey_input_with_text_ctx, HotkeyInputDesc};
+use unbound_widgets::hotkey_input::{HotkeyInputDesc, emit_hotkey_input_with_text_ctx};
 use unbound_widgets::markdown_text_block::{
-    emit_markdown_text_block, MarkdownBlock, MarkdownTextBlockDesc, MarkdownTextBlockState,
+    MarkdownBlock, MarkdownTextBlockDesc, MarkdownTextBlockState, emit_markdown_text_block,
 };
 use unbound_widgets::number_input::{
-    emit_number_input, evaluate_expression, NumberInputDesc, NumberInputState,
+    NumberInputDesc, NumberInputState, emit_number_input, evaluate_expression,
 };
-use unbound_widgets::password_box::{emit_password_box, PasswordBoxDesc, PasswordBoxState};
-use unbound_widgets::pin_input::{emit_pin_input, PinInputDesc};
+use unbound_widgets::password_box::{PasswordBoxDesc, PasswordBoxState, emit_password_box};
+use unbound_widgets::pin_input::{PinInputDesc, emit_pin_input};
 use unbound_widgets::primitive::{glyphs as push_glyphs, outlined, surface};
 use unbound_widgets::property_grid::{
-    emit_property_grid, PropertyDesc, PropertyGridDesc, PropertyGridState, PropertySection,
-    PropertyValue,
+    PropertyDesc, PropertyGridDesc, PropertyGridState, PropertySection, PropertyValue,
+    emit_property_grid,
 };
 use unbound_widgets::query_builder::{
-    emit_query_builder, QueryBuilderDesc, QueryCombinator, QueryRule,
+    QueryBuilderDesc, QueryCombinator, QueryRule, emit_query_builder,
 };
-use unbound_widgets::rich_edit_box::{emit_rich_edit_box, RichEditBoxDesc};
+use unbound_widgets::rich_edit_box::{RichEditBoxDesc, emit_rich_edit_box};
 use unbound_widgets::rich_suggest_box::{
-    emit_rich_suggest_box_with_shaper, extract_prefix_trigger, RichSuggestBoxDesc,
+    RichSuggestBoxDesc, emit_rich_suggest_box_with_shaper, extract_prefix_trigger,
 };
-use unbound_widgets::rich_text::{emit_rich_text, parse_markdown, BlockKind, RichTextDesc};
+use unbound_widgets::rich_text::{BlockKind, RichTextDesc, emit_rich_text, parse_markdown};
 use unbound_widgets::rich_text_block_overflow::{
-    emit_rich_text_block_overflow_with_shaper, RichTextBlockOverflowDesc,
+    RichTextBlockOverflowDesc, emit_rich_text_block_overflow_with_shaper,
 };
 use unbound_widgets::rich_text_line::{
-    emit_rich_text_line, ColoredGlyphQuad, RichTextLineDesc, SpanDecoration,
+    ColoredGlyphQuad, RichTextLineDesc, SpanDecoration, emit_rich_text_line,
 };
 use unbound_widgets::schema_form::{
-    emit_schema_form, SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc, SchemaFormState,
-    SchemaValue,
+    SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc, SchemaFormState, SchemaValue,
+    emit_schema_form,
 };
 use unbound_widgets::tag_input::{
-    emit_tag_input, layout_tags, TagInputDesc, TAG_GAP, TAG_HEIGHT, TAG_INSET,
+    TAG_GAP, TAG_HEIGHT, TAG_INSET, TagInputDesc, emit_tag_input, layout_tags,
 };
 use unbound_widgets::text_area::{
-    emit_text_area, logical_lines, TextAreaDesc, TextAreaState, TextAreaVisual,
+    TextAreaDesc, TextAreaState, TextAreaVisual, emit_text_area, logical_lines,
 };
-use unbound_widgets::text_block::{emit_text_block_with_shaper, TextBlockDesc};
+use unbound_widgets::text_block::{TextBlockDesc, emit_text_block_with_shaper};
 use unbound_widgets::text_input::{
-    emit_text_input, TextEditState, TextInputDesc, TextInputVisual, ValidationState,
+    TextEditState, TextInputDesc, TextInputVisual, ValidationState, emit_text_input,
 };
-use unbound_widgets::transfer::{emit_transfer, TransferDesc};
+use unbound_widgets::transfer::{TransferDesc, emit_transfer};
 use unbound_widgets::{PointerPhase, WidgetCatalogId, WidgetOutput};
 
 use crate::canvas::{AlignX, AlignY};
@@ -142,7 +142,11 @@ const KNOBS_HOTKEY_INPUT: &[KnobSpec] = &[
 const KNOBS_CASCADER: &[KnobSpec] = &[
     KnobSpec::segmented(
         "Path",
-        &["UI / Layout / Flex", "UI / Widgets / Table", "GPU / Vulkan / Pass"],
+        &[
+            "UI / Layout / Flex",
+            "UI / Widgets / Table",
+            "GPU / Vulkan / Pass",
+        ],
         0,
     ),
     KnobSpec::toggle("Disabled", false),
@@ -435,9 +439,7 @@ fn stage_header_text(ctx: &DemoCtx<'_, '_>, id: WidgetCatalogId) -> String {
             } else {
                 format!(
                     "{module} • {}",
-                    ctx.state
-                        .locale
-                        .pick("Click to type", "点击即可直接键入")
+                    ctx.state.locale.pick("Click to type", "点击即可直接键入")
                 )
             }
         }
@@ -615,11 +617,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let caret_rect = if let Some(line) = lines.get(caret_line_idx) {
                 let slice = &text[line.start..line.end];
                 let rel = cursor.saturating_sub(line.start).min(slice.len());
-                let cx = (text_rect.origin.x + caret_x(ctx.canvas.labels, slice, rel, 13.0))
-                    .clamp(
-                        text_rect.origin.x,
-                        (text_rect.max().x - 2.0).max(text_rect.origin.x),
-                    );
+                let cx = (text_rect.origin.x + caret_x(ctx.canvas.labels, slice, rel, 13.0)).clamp(
+                    text_rect.origin.x,
+                    (text_rect.max().x - 2.0).max(text_rect.origin.x),
+                );
                 let cy = (text_rect.origin.y + 3.0 + caret_line_idx as f32 * line_height)
                     .min((text_rect.max().y - line_height).max(text_rect.origin.y));
                 Rect::new(cx, cy, 1.5, (line_height - 4.0).max(12.0))
@@ -695,7 +696,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     + 10.0
                     + caret_x(ctx.canvas.labels, &display, disp_cursor, 13.0))
                 .clamp(pw_r.origin.x + 10.0, max_x);
-                append_caret(&mut out, cx, pw_r.origin.y + 7.0, pw_r.size.y - 14.0, desc.z + 4);
+                append_caret(
+                    &mut out,
+                    cx,
+                    pw_r.origin.y + 7.0,
+                    pw_r.size.y - 14.0,
+                    desc.z + 4,
+                );
             }
             out
         }
@@ -733,9 +740,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .clamp(desc.min, desc.max);
             let mut number = NumberInputState::new(numeric_val);
             let (display_text, caret_cursor) = if focused {
-                let edit = maybe_edit.unwrap_or_else(|| {
-                    TextEditState::with_text(number.format_value(&desc))
-                });
+                let edit = maybe_edit
+                    .unwrap_or_else(|| TextEditState::with_text(number.format_value(&desc)));
                 number.begin_edit(&desc);
                 let cur = edit.cursor();
                 (edit.text().to_owned(), Some(cur))
@@ -1296,7 +1302,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let pin_r = Rect::new(
                 stage.origin.x,
                 stage.origin.y,
-                stage.size.x.min(length as f32 * 44.0 + (length - 1) as f32 * 6.0),
+                stage
+                    .size
+                    .x
+                    .min(length as f32 * 44.0 + (length - 1) as f32 * 6.0),
                 42.0_f32.min(stage.size.y),
             );
             let edit = resolve_edit_state(&ctx.state.sandbox, id);
@@ -1329,7 +1338,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 } else {
                     (cell.max().x - 8.0).max(cell.center().x)
                 };
-                append_caret(&mut out, cx, cell.origin.y + 9.0, cell.size.y - 18.0, desc.z + 4);
+                append_caret(
+                    &mut out,
+                    cx,
+                    cell.origin.y + 9.0,
+                    cell.size.y - 18.0,
+                    desc.z + 4,
+                );
             }
             out
         }
@@ -1625,7 +1640,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .item("Accessibility", "AccessKit");
             desc.radius = radius;
             let total_rows = desc.items.len().div_ceil(cols).max(1) as f32;
-            let row_h = DESCRIPTION_ROW_HEIGHT.min(((stage.height() - 12.0) / total_rows).max(18.0));
+            let row_h =
+                DESCRIPTION_ROW_HEIGHT.min(((stage.height() - 12.0) / total_rows).max(18.0));
             let col_w = (stage.width() / cols as f32).max(80.0);
             let mut glyphs = Vec::new();
             for (idx, item) in desc.items.iter().enumerate() {
@@ -1653,11 +1669,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             }
             let desc = PropertyGridDesc::new(
                 stage,
-                vec![PropertySection::new("Transform")
-                    .with_row(PropertyDesc::new("Position X", PropertyValue::Number(120.0)))
-                    .with_row(PropertyDesc::new("Position Y", PropertyValue::Number(64.0)))
-                    .with_row(PropertyDesc::new("Scale", PropertyValue::Number(1.25)))
-                    .with_row(PropertyDesc::new("Visible", PropertyValue::Bool(true)))],
+                vec![
+                    PropertySection::new("Transform")
+                        .with_row(PropertyDesc::new(
+                            "Position X",
+                            PropertyValue::Number(120.0),
+                        ))
+                        .with_row(PropertyDesc::new("Position Y", PropertyValue::Number(64.0)))
+                        .with_row(PropertyDesc::new("Scale", PropertyValue::Number(1.25)))
+                        .with_row(PropertyDesc::new("Visible", PropertyValue::Bool(true))),
+                ],
             );
             let mut pg_state = PropertyGridState::new();
             if collapsed {
@@ -1740,7 +1761,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 stage.origin.x,
                 stage.origin.y,
                 stage.size.x,
-                (48.0 + rule_count as f32 * 34.0).min(stage.size.y).max(84.0),
+                (48.0 + rule_count as f32 * 34.0)
+                    .min(stage.size.y)
+                    .max(84.0),
             );
             let desc = QueryBuilderDesc::new(qb_r, comb, all_rules[..rule_count].to_vec());
             let comb_r = Rect::new(qb_r.origin.x + 12.0, qb_r.origin.y + 10.0, 56.0, 24.0);

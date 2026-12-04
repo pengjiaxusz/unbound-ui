@@ -29,11 +29,11 @@ use rustc_hash::FxHashMap;
 use unbound_abi::action::RawAction;
 use unbound_abi::desc::{RawNodeDesc, RawNodeId};
 use unbound_abi::plugin::{
-    check_abi, classify_handoff, AbiCompat, ByteBuffer, GuestEntryFn, GuestPluginVTable,
-    GuestState, HostAllocatorVTable, HostRenderContext, ABI_VERSION, GUEST_ENTRY_SYMBOL,
+    ABI_VERSION, AbiCompat, ByteBuffer, GUEST_ENTRY_SYMBOL, GuestEntryFn, GuestPluginVTable,
+    GuestState, HostAllocatorVTable, HostRenderContext, check_abi, classify_handoff,
 };
 
-pub use unbound_abi::plugin::{StateHandoff, ABI_VERSION as GUEST_ABI_VERSION};
+pub use unbound_abi::plugin::{ABI_VERSION as GUEST_ABI_VERSION, StateHandoff};
 
 /// 挂载 guest 时可能发生的各类错误。
 #[derive(Debug)]

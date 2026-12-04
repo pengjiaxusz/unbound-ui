@@ -4,13 +4,13 @@
 use accesskit::Role;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
-use unbound_widgets::chart::{emit_chart, ChartDesc, ChartSeries, ChartState};
-use unbound_widgets::curve_editor::{emit_curve_editor, CurveEditorDesc};
 use unbound_widgets::WidgetCatalogId;
+use unbound_widgets::chart::{ChartDesc, ChartSeries, ChartState, emit_chart};
+use unbound_widgets::curve_editor::{CurveEditorDesc, emit_curve_editor};
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
-use crate::state::{FrameSample, FRAME_HISTORY_CAP};
+use crate::state::{FRAME_HISTORY_CAP, FrameSample};
 use crate::widgets::{self, ButtonVariant, Icon};
 
 pub const SPRINGS_INFO: PageInfo = PageInfo {
@@ -1030,7 +1030,7 @@ pub fn about(ctx: &mut DemoCtx<'_, '_>) {
 
 /// 拼音与多方案双拼（默认小鹤双拼）运行时配置与实时编码检视台。
 pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
-    use unbound_text::{set_global_pinyin_config, PinyinConfig, PinyinMatcher, ShuangpinScheme};
+    use unbound_text::{PinyinConfig, PinyinMatcher, ShuangpinScheme, set_global_pinyin_config};
 
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
@@ -1083,7 +1083,9 @@ pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
         ShuangpinScheme::Microsoft => {
             "zh=v  ch=i  sh=u  |  zero initial: o + final key (a=oa, an=oj)  |  üe=v"
         }
-        ShuangpinScheme::Sogou => "zh=v  ch=i  sh=u  |  zero initial: o + final key (a=oa, an=oj)  |  üe=v",
+        ShuangpinScheme::Sogou => {
+            "zh=v  ch=i  sh=u  |  zero initial: o + final key (a=oa, an=oj)  |  üe=v"
+        }
         ShuangpinScheme::Ziguang => {
             "zh=u  ch=a  sh=i  |  zero initial: o + final key (a=oa, an=or)  |  Ziguang"
         }

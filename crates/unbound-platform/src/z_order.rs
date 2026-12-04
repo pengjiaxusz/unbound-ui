@@ -245,14 +245,14 @@ mod win32 {
     use core::ffi::c_void;
 
     use ::windows::Win32::Foundation::{HWND, RECT};
-    use ::windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use ::windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        GetLayeredWindowAttributes, GetTopWindow, GetWindow, GetWindowLongW, GetWindowRect,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_HWNDNEXT,
+        GW_HWNDNEXT, GWL_EXSTYLE, GetLayeredWindowAttributes, GetTopWindow, GetWindow,
+        GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
         LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, WS_EX_LAYERED, WS_EX_TRANSPARENT,
     };
 
-    use super::{TopLevelWindowEntry, ZOrderHitTarget, ZOrderProbeFilter, MAX_Z_ORDER_SCAN};
+    use super::{MAX_Z_ORDER_SCAN, TopLevelWindowEntry, ZOrderHitTarget, ZOrderProbeFilter};
     use crate::window::ScreenRect;
 
     /// 将 Win32 `HWND` 采集为 [`TopLevelWindowEntry`]。

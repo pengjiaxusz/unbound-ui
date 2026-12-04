@@ -13,30 +13,30 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{
-    pack_rgba8, BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+    BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
 use unbound_input::{
-    builtin_commands, CommandId, CommandRegistry, CursorKind, HitRegion, InputChord,
-    KeymapOverrides, PORTAL_LAYER,
+    CommandId, CommandRegistry, CursorKind, HitRegion, InputChord, KeymapOverrides, PORTAL_LAYER,
+    builtin_commands,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::{
-    build_highlight_spans, SearchConfig, SearchField, SearchMatcher, SearchOutcome,
+    SearchConfig, SearchField, SearchMatcher, SearchOutcome, build_highlight_spans,
 };
 use unbound_text::{TextSpan, TextStyle};
 use unbound_theme::Token;
 use unbound_workspace::{ClosedEntry, ClosedTabHistory};
 
-use crate::overlay::{place_anchored_popup_detailed, BackdropRequest, Placement};
+use crate::overlay::{BackdropRequest, Placement, place_anchored_popup_detailed};
 use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::search_box::{
-    emit_search_box, reduce_search_box, SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent,
-    SearchBoxKey, SearchBoxMode, SearchBoxOutcome, SearchBoxState, SearchBoxVisual,
+    SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
+    SearchBoxOutcome, SearchBoxState, SearchBoxVisual, emit_search_box, reduce_search_box,
 };
-use crate::shell::{emit_shell_icon_primitives, ShellIcon};
-use crate::shortcut_hint::{emit_shortcut_hint, ShortcutHintDesc};
+use crate::shell::{ShellIcon, emit_shell_icon_primitives};
+use crate::shortcut_hint::{ShortcutHintDesc, emit_shortcut_hint};
 use crate::text_input::TextInputVisual;
 use crate::workspace_chrome::WorkspaceTabColorGroupTag;
 use crate::{
@@ -1394,9 +1394,11 @@ mod tests {
         // 跨空间检索「spec」命中 Other workspaces。
         state.search.edit.set_text("spec");
         let ext_rows = state.resolve_rows(&open, &closed, &external);
-        assert!(ext_rows
-            .iter()
-            .any(|r| matches!(r.kind, TabFlyoutRowKind::ExternalSpaceTab(_))));
+        assert!(
+            ext_rows
+                .iter()
+                .any(|r| matches!(r.kind, TabFlyoutRowKind::ExternalSpaceTab(_)))
+        );
     }
 
     #[test]
@@ -1460,19 +1462,23 @@ mod tests {
             external_space_tabs: Vec::new(),
         };
         let geom_hidden = hidden_widget.compute_geometry(0);
-        assert!(!geom_hidden
-            .action_rects
-            .iter()
-            .any(|(a, _)| *a == TabActionsTopAction::OrganizeTabs));
+        assert!(
+            !geom_hidden
+                .action_rects
+                .iter()
+                .any(|(a, _)| *a == TabActionsTopAction::OrganizeTabs)
+        );
 
         let shown_widget = TabActionsFlyoutWidget {
             can_organize_tabs: true,
             ..hidden_widget
         };
         let geom_shown = shown_widget.compute_geometry(0);
-        assert!(geom_shown
-            .action_rects
-            .iter()
-            .any(|(a, _)| *a == TabActionsTopAction::OrganizeTabs));
+        assert!(
+            geom_shown
+                .action_rects
+                .iter()
+                .any(|(a, _)| *a == TabActionsTopAction::OrganizeTabs)
+        );
     }
 }

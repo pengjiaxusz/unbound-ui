@@ -5,20 +5,20 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use unbound_platform::{
-    default_tray_backend, TrayActivationPolicy, TrayBackend, TrayConfig, TrayEvent, TrayHandle,
-    TrayIconSource, TrayId, TrayMenuDiff, TrayMenuId, TrayMenuModel, TrayNotificationSeverity,
-    TrayStatus, TrayThemeMode, TrayWaker,
-};
 pub use unbound_platform::{
-    TrayCustomMenuRequest, TrayMenuAnchor, TrayMenuClaimState, TrayMenuDispatchKind,
-    TrayMenuPresentationPolicy, TrayMenuRequestId, DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
+    DEFAULT_CUSTOM_MENU_TIMEOUT_MS, TrayCustomMenuRequest, TrayMenuAnchor, TrayMenuClaimState,
+    TrayMenuDispatchKind, TrayMenuPresentationPolicy, TrayMenuRequestId,
+};
+use unbound_platform::{
+    TrayActivationPolicy, TrayBackend, TrayConfig, TrayEvent, TrayHandle, TrayIconSource, TrayId,
+    TrayMenuDiff, TrayMenuId, TrayMenuModel, TrayNotificationSeverity, TrayStatus, TrayThemeMode,
+    TrayWaker, default_tray_backend,
 };
 use unbound_theme::ThemeKind;
 
 pub use crate::tray_menu_host::{
-    build_tray_menu_tree, compute_tray_menu_popup_rect, TrayCustomMenuHost,
-    TrayCustomMenuPresentResult, TrayMappedMenu, TrayMenuPresentationOutcome, TrayMenuRenderFrame,
+    TrayCustomMenuHost, TrayCustomMenuPresentResult, TrayMappedMenu, TrayMenuPresentationOutcome,
+    TrayMenuRenderFrame, build_tray_menu_tree, compute_tray_menu_popup_rect,
 };
 
 /// 应用层托管系统托盘宿主：按 [`TrayId`] 索引管理多个存活的 [`TrayHandle`]，

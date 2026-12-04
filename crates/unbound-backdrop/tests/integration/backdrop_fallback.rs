@@ -11,10 +11,10 @@
 //! 期望值全部是手写字面量，独立于被测实现的推导。
 
 use unbound_backdrop::{
+    BackdropCapabilities, BackdropSelection, BackdropSource, FallbackReason,
+    IMMERSIVE_BACKDROP_MIN_BUILD, MaterialKind, NATIVE_MICA_MIN_BUILD, SelfDrawnCoverage,
     has_self_drawn_variant, is_illegal_combination, native_available, resolve_combination,
-    selectable, self_drawn_coverage, unavailable_reason, BackdropCapabilities, BackdropSelection,
-    BackdropSource, FallbackReason, MaterialKind, SelfDrawnCoverage, IMMERSIVE_BACKDROP_MIN_BUILD,
-    NATIVE_MICA_MIN_BUILD,
+    selectable, self_drawn_coverage, unavailable_reason,
 };
 
 /// 一档平台能力的期望，全部手写。

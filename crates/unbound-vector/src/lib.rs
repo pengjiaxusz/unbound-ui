@@ -16,15 +16,15 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
-use unbound_math::{Vec2, CHUNK_SIZE};
+use unbound_math::{CHUNK_SIZE, Vec2};
 
 pub mod curve;
 pub mod icons;
 pub mod svg_path;
 
-pub use curve::{cubic_bounds, cubic_to_instances, CurveInstance};
+pub use curve::{CurveInstance, cubic_bounds, cubic_to_instances};
 pub use icons::{FileTypeIcon, MaterialIcon};
-pub use svg_path::{parse_svg_path, SvgPath, SvgPathCache, SvgPathError, SvgSubpath};
+pub use svg_path::{SvgPath, SvgPathCache, SvgPathError, SvgSubpath, parse_svg_path};
 
 /// 每条三次曲线对应的二次段数量硬上限：既能在极端 10⁹ px 线段下
 /// 限制单帧数据负载，又能保证实际编辑器生成的所有曲线满足 0.05 px 精度。

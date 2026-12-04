@@ -4,10 +4,10 @@
 //!
 
 use unbound_gpu::data::PrimType;
-use unbound_math::{f16, Rect, Vec2};
+use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::Token;
-use unbound_widgets::image::{emit_image, emit_nine_patch, ImageDesc, NinePatchDesc};
 use unbound_widgets::ControlState;
+use unbound_widgets::image::{ImageDesc, NinePatchDesc, emit_image, emit_nine_patch};
 
 fn rect() -> Rect {
     Rect::new(10.0, 20.0, 200.0, 100.0)
@@ -68,14 +68,18 @@ fn a_nine_patch_emits_nine_uv_split_primitives() {
 
     assert_eq!(output.primitives.len(), 9);
     assert_eq!(output.payloads.len(), 9);
-    assert!(output
-        .primitives
-        .iter()
-        .all(|primitive| primitive.prim_type() == PrimType::Image));
-    assert!(output
-        .primitives
-        .iter()
-        .all(|primitive| primitive.border_token_or_tex == 5));
+    assert!(
+        output
+            .primitives
+            .iter()
+            .all(|primitive| primitive.prim_type() == PrimType::Image)
+    );
+    assert!(
+        output
+            .primitives
+            .iter()
+            .all(|primitive| primitive.border_token_or_tex == 5)
+    );
     for (index, primitive) in output.primitives.iter().enumerate() {
         assert_eq!(primitive.extra_payload_idx, index as u32);
     }

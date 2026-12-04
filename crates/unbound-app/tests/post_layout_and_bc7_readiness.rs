@@ -6,8 +6,8 @@ use unbound_app::{
     UploadPacingBudget,
 };
 use unbound_asset::AssetId;
-use unbound_gpu::device::CompressedTextureBackend;
 use unbound_gpu::PrimType;
+use unbound_gpu::device::CompressedTextureBackend;
 
 const KEY_CONTENT_PANE: u64 = 0x7001_0001;
 const KEY_GRID_CARD_BASE: u64 = 0x7001_1000;

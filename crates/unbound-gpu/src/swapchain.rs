@@ -69,8 +69,10 @@ impl CompositeAlphaMode {
 /// 请求使用的呈现模式。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PresentMode {
-    /// 无撕裂，配合 `maintenance1` 可获得最低延迟。
+    /// 无撕裂，配合 `VK_EXT/KHR_present_mode_fifo_latest_ready` 可获得最低延迟。
     FifoLatestReady,
+    /// 无撕裂低延迟三缓冲：丢弃排队中的旧帧以避免 VSync 掉半帧。
+    Mailbox,
     /// 无撕裂，但可能排队缓冲多帧。
     Fifo,
     /// 允许撕裂，延迟最低。
@@ -80,9 +82,8 @@ pub enum PresentMode {
 impl PresentMode {
     /// 根据表面支持情况决定请求的呈现模式。
     ///
-    /// 当维护扩展栈存在时优先选择 `FifoLatestReady`；`Fifo` 是所有 Vulkan 实现
-    /// 必须支持的唯一模式，因此作为安全回退。该偏好会在 [`crate::surface`] 中
-    /// 结合驱动实际支持的模式解析为具体的 `VkPresentModeKHR`。
+    /// 当低延迟维护/最新就绪扩展存在时优先选择 `FifoLatestReady`；否则优先选择 `Mailbox`
+    /// 以避免 VSync 掉半帧，实际驱动不支持时由 [`crate::surface`] 安全回退至 `Fifo`。
     ///
     /// `allow_tearing` 优先于垂直同步：无帧率上限运行（`0` FPS 限制）意味着
     /// 希望受 GPU 性能而非显示器刷新率限制，而 FIFO 会将其静默锁死在 60 Hz。
@@ -93,7 +94,7 @@ impl PresentMode {
         } else if have_extension(&["VK_EXT_swapchain_maintenance1"], has_maintenance1) {
             Self::FifoLatestReady
         } else {
-            Self::Fifo
+            Self::Mailbox
         }
     }
 
@@ -102,6 +103,7 @@ impl PresentMode {
     pub fn name(self) -> &'static str {
         match self {
             Self::FifoLatestReady => "VK_PRESENT_MODE_FIFO_LATEST_READY_EXT",
+            Self::Mailbox => "VK_PRESENT_MODE_MAILBOX_KHR",
             Self::Fifo => "VK_PRESENT_MODE_FIFO_KHR",
             Self::Immediate => "VK_PRESENT_MODE_IMMEDIATE_KHR",
         }
@@ -135,9 +137,13 @@ impl PresentConfig {
         let has_maintenance1 = extensions
             .iter()
             .any(|name| name == "VK_EXT_swapchain_maintenance1");
+        let has_latest_ready = extensions.iter().any(|name| {
+            name == "VK_KHR_present_mode_fifo_latest_ready"
+                || name == "VK_EXT_present_mode_fifo_latest_ready"
+        });
         let has_present_wait = extensions.iter().any(|name| name == "VK_KHR_present_wait");
         Self {
-            mode: PresentMode::choose(has_maintenance1, allow_tearing),
+            mode: PresentMode::choose(has_maintenance1 || has_latest_ready, allow_tearing),
             // 在尺寸变更与交换链重建之间的单帧内，将旧图像锚定在左上角而非拉伸铺满
             // 新窗口。
             resize: ResizeBehaviour::OneToOne,
@@ -194,10 +200,19 @@ mod tests {
     }
 
     #[test]
-    fn without_maintenance1_it_falls_back_to_fifo() {
+    fn without_maintenance1_it_falls_back_to_mailbox() {
         let config = PresentConfig::from_capabilities(&exts(&["VK_KHR_swapchain"]), false);
-        assert_eq!(config.mode, PresentMode::Fifo);
+        assert_eq!(config.mode, PresentMode::Mailbox);
         assert!(!config.present_fence);
+    }
+
+    #[test]
+    fn fifo_latest_ready_extension_enables_low_latency_mode() {
+        let config = PresentConfig::from_capabilities(
+            &exts(&["VK_KHR_swapchain", "VK_EXT_present_mode_fifo_latest_ready"]),
+            false,
+        );
+        assert_eq!(config.mode, PresentMode::FifoLatestReady);
     }
 
     /// 低延迟呈现路径仅在支持 `VK_KHR_present_wait` 时可用；缺乏该扩展时 CPU 无法获知图像何时上屏。
@@ -216,7 +231,7 @@ mod tests {
     #[test]
     fn tearing_is_only_used_when_allowed() {
         assert_eq!(PresentMode::choose(false, true), PresentMode::Immediate);
-        assert_eq!(PresentMode::choose(false, false), PresentMode::Fifo);
+        assert_eq!(PresentMode::choose(false, false), PresentMode::Mailbox);
     }
 
     #[test]
@@ -246,6 +261,7 @@ mod tests {
             PresentMode::FifoLatestReady.name(),
             "VK_PRESENT_MODE_FIFO_LATEST_READY_EXT"
         );
+        assert_eq!(PresentMode::Mailbox.name(), "VK_PRESENT_MODE_MAILBOX_KHR");
         assert_eq!(PresentMode::Fifo.name(), "VK_PRESENT_MODE_FIFO_KHR");
     }
 

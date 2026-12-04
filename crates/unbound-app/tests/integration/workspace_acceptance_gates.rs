@@ -12,32 +12,32 @@ use std::path::PathBuf;
 
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
-    emit_drag_feedback_hud, negotiate_drop_target, resolve_file_drop_effect, ActiveDragKind,
-    AppContext, AppEvent, AppRuntime, Application, DelegateCloneProvider, DragConflict,
-    DragFeedbackHudSpec, DragHudTokens, DragHudTone, DragModifiers, DragPayload, DragTypeId,
-    DropContext, DropEffect, DropResponse, DropTarget, EventOutcome, GhostPurpose,
+    ActiveDragKind, AppContext, AppEvent, AppRuntime, Application, DelegateCloneProvider,
+    DragConflict, DragFeedbackHudSpec, DragHudTokens, DragHudTone, DragModifiers, DragPayload,
+    DragTypeId, DropContext, DropEffect, DropResponse, DropTarget, EventOutcome, GhostPurpose,
     LivePreviewRenderMode, MultiWindowCoordinator, StandardPayload, TabDragStartParams,
     ViewBuilder, WindowCommand, WorkspaceContentRenderContext, WorkspaceDelegate,
     WorkspaceDragCommit, WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig,
-    WorkspaceTabMeta, WorkspaceWindowDescriptor, WorkspaceWindowShell,
+    WorkspaceTabMeta, WorkspaceWindowDescriptor, WorkspaceWindowShell, emit_drag_feedback_hud,
+    negotiate_drop_target, resolve_file_drop_effect,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{WindowConfig, WindowId as PlatformWindowId};
 use unbound_theme::{ThemeKind, ThemeSet, ThemeState, Token};
 use unbound_widgets::{
-    workspace_overflow_item_node, ChromeCollapsePhase, DockTokens, WorkspaceZLayer,
-    TITLE_BAR_MAXIMIZE_ID, WORKSPACE_TAB_MIN_WIDTH, WORKSPACE_Z_DOCKING_OVERLAY,
-    WORKSPACE_Z_FUSED_TAB_STRIP, WORKSPACE_Z_MODAL_POPUP, WORKSPACE_Z_PANE,
-    WORKSPACE_Z_TITLE_BAR_CONTROLS, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,
+    ChromeCollapsePhase, DockTokens, TITLE_BAR_MAXIMIZE_ID, WORKSPACE_TAB_MIN_WIDTH,
+    WORKSPACE_Z_DOCKING_OVERLAY, WORKSPACE_Z_FUSED_TAB_STRIP, WORKSPACE_Z_MODAL_POPUP,
+    WORKSPACE_Z_PANE, WORKSPACE_Z_TITLE_BAR_CONTROLS, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,
+    WorkspaceZLayer, workspace_overflow_item_node,
 };
 use unbound_workspace::{
-    resolve_restore_plan, BatchRestoreItemPlan, CloneOutcome, ClosedEntry, ClosedTabCapturePolicy,
-    ClosedTabHistory, ClosedTabItem, ClosedTabPayload, ContentId, DragSessionArbitrator,
-    ExistingTabLocation, LayoutNode, LayoutRect, LevelStep, NodeId as WorkspaceNodeId, Point2D,
-    RestoreAnchor, RestoreContext, RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection,
-    TabGroupNode, TabSlot, WindowGeometrySnapshot, WindowId as WorkspaceWindowId, WorkAreaRect,
-    Workspace, WorkspacePolicy,
+    BatchRestoreItemPlan, CloneOutcome, ClosedEntry, ClosedTabCapturePolicy, ClosedTabHistory,
+    ClosedTabItem, ClosedTabPayload, ContentId, DragSessionArbitrator, ExistingTabLocation,
+    LayoutNode, LayoutRect, LevelStep, NodeId as WorkspaceNodeId, Point2D, RestoreAnchor,
+    RestoreContext, RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection, TabGroupNode,
+    TabSlot, WindowGeometrySnapshot, WindowId as WorkspaceWindowId, WorkAreaRect, Workspace,
+    WorkspacePolicy, resolve_restore_plan,
 };
 
 const SETTINGS_SINGLETON_ID: ContentId = ContentId::new(900);
@@ -328,32 +328,38 @@ fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiati
     };
 
     // 无痕策略必须完全跳过入栈。
-    assert!(history
-        .push_single_tab(
-            make_payload(99, "Incognito", true),
-            anchor,
-            ClosedTabCapturePolicy::incognito(),
-            100,
-        )
-        .is_none());
+    assert!(
+        history
+            .push_single_tab(
+                make_payload(99, "Incognito", true),
+                anchor,
+                ClosedTabCapturePolicy::incognito(),
+                100,
+            )
+            .is_none()
+    );
 
     // 压入可持久化 SingleTab 与仅内存 Ephemeral SingleTab。
-    assert!(history
-        .push_single_tab(
-            make_payload(101, "Alpha", true),
-            anchor,
-            ClosedTabCapturePolicy::normal(),
-            200,
-        )
-        .is_some());
-    assert!(history
-        .push_single_tab(
-            make_payload(102, "PrivateToken", true),
-            anchor,
-            ClosedTabCapturePolicy::ephemeral(),
-            300,
-        )
-        .is_some());
+    assert!(
+        history
+            .push_single_tab(
+                make_payload(101, "Alpha", true),
+                anchor,
+                ClosedTabCapturePolicy::normal(),
+                200,
+            )
+            .is_some()
+    );
+    assert!(
+        history
+            .push_single_tab(
+                make_payload(102, "PrivateToken", true),
+                anchor,
+                ClosedTabCapturePolicy::ephemeral(),
+                300,
+            )
+            .is_some()
+    );
 
     // 压入 BatchTabs（含 1 个普通页 + 1 个已存活全局单例）。
     let batch_id = history
@@ -385,37 +391,41 @@ fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiati
         WorkspaceNodeId::new(88),
         vec![TabSlot::page(SlotId::new(881), ContentId::new(201))],
     ));
-    assert!(history
-        .push_nested_workbench(
-            Some("ShaderLab".to_owned()),
-            false,
-            nested_tree,
-            vec![make_payload(201, "Shader", true)],
-            anchor,
-            ClosedTabCapturePolicy::normal(),
-            500,
-        )
-        .is_some());
+    assert!(
+        history
+            .push_nested_workbench(
+                Some("ShaderLab".to_owned()),
+                false,
+                nested_tree,
+                vec![make_payload(201, "Shader", true)],
+                anchor,
+                ClosedTabCapturePolicy::normal(),
+                500,
+            )
+            .is_some()
+    );
 
     // 压入 ClosedWindow（原始几何位于已拔出外接屏，恢复时必须自动钳制回主屏工作区）。
     let closed_win_tree = LayoutNode::TabGroup(TabGroupNode::new(
         WorkspaceNodeId::new(99),
         vec![TabSlot::page(SlotId::new(991), ContentId::new(301))],
     ));
-    assert!(history
-        .push_closed_window(
-            WindowGeometrySnapshot {
-                normal_bounds: WorkAreaRect::new(4200, 2200, 960, 640),
-                is_maximized: false,
-                is_pinned: false,
-                monitor_id: Some("disconnected-display".to_owned()),
-            },
-            closed_win_tree,
-            vec![make_payload(301, "DetachedDoc", true)],
-            ClosedTabCapturePolicy::normal(),
-            600,
-        )
-        .is_some());
+    assert!(
+        history
+            .push_closed_window(
+                WindowGeometrySnapshot {
+                    normal_bounds: WorkAreaRect::new(4200, 2200, 960, 640),
+                    is_maximized: false,
+                    is_pinned: false,
+                    monitor_id: Some("disconnected-display".to_owned()),
+                },
+                closed_win_tree,
+                vec![make_payload(301, "DetachedDoc", true)],
+                ClosedTabCapturePolicy::normal(),
+                600,
+            )
+            .is_some()
+    );
 
     // 隐私持久化导出必须自动剔除 ephemeral 条目，保留 4 条可持久化记录。
     let persisted = history.to_persisted_snapshot();

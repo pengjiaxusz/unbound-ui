@@ -4,15 +4,15 @@ use std::collections::HashSet;
 
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType};
 use unbound_input::{
-    parse_shortcut_str, KeyDisplayDialect, MouseButton, TriggerPhase, WheelDirection,
+    KeyDisplayDialect, MouseButton, TriggerPhase, WheelDirection, parse_shortcut_str,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphCache, TextEngine};
-use unbound_widgets::kbd::{emit_kbd_with_text_ctx, KbdContent, KbdDesc, KbdSize, KbdVariant};
+use unbound_widgets::kbd::{KbdContent, KbdDesc, KbdSize, KbdVariant, emit_kbd_with_text_ctx};
 use unbound_widgets::shortcut_hint::{
-    emit_shortcut_hint, OverflowPolicy, ShortcutHintDegradeLevel, ShortcutHintDesc,
+    OverflowPolicy, ShortcutHintDegradeLevel, ShortcutHintDesc, emit_shortcut_hint,
 };
-use unbound_widgets::shortcut_key_visual::{emit_shortcut_key_visual, ShortcutKeyVisualDesc};
+use unbound_widgets::shortcut_key_visual::{ShortcutKeyVisualDesc, emit_shortcut_key_visual};
 use unbound_widgets::{ControlState, TextCtx, WidgetOutput};
 
 fn with_text_ctx<R>(f: impl FnOnce(&mut TextCtx<'_>) -> R) -> R {
@@ -400,4 +400,95 @@ fn q1_shortcut_key_visual_new_with_dialect_normalizes_key_names() {
         !out.primitives.is_empty(),
         "ShortcutKeyVisual must emit visual primitives"
     );
+}
+
+#[test]
+fn issue_694_shortcut_hint_rebases_glyph_payload_indices_across_caps() {
+    use unbound_gpu::data::PrimType;
+
+    let spec = parse_shortcut_str("Ctrl+Alt+L").expect("Ctrl+Alt+L should parse");
+    let desc = ShortcutHintDesc::from_spec(Rect::new(0.0, 0.0, 240.0, KbdSize::Xs.height()), spec)
+        .with_dialect(KeyDisplayDialect::Windows)
+        .with_size(KbdSize::Xs);
+
+    with_text_ctx(|ctx| {
+        let out = emit_shortcut_hint(694, &desc, ControlState::default(), Some(ctx));
+        let glyph_indices: Vec<u32> = out
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .map(|p| p.extra_payload_idx)
+            .collect();
+        assert!(
+            glyph_indices.len() >= 8,
+            "Ctrl+Alt+L should emit at least 8 glyph primitives, got {}",
+            glyph_indices.len()
+        );
+        let unique: HashSet<u32> = glyph_indices.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            glyph_indices.len(),
+            "every glyph in ShortcutHint must point to a distinct payload index, got {glyph_indices:?}"
+        );
+        for &idx in &glyph_indices {
+            assert!(
+                (idx as usize) < out.payloads.len(),
+                "payload index {idx} out of bounds (len={})",
+                out.payloads.len()
+            );
+        }
+    });
+}
+
+#[test]
+fn issue_694_menu_shortcut_hint_rebases_glyph_payload_indices_after_labels() {
+    use unbound_gpu::data::PrimType;
+    use unbound_widgets::PointerPhase;
+    use unbound_widgets::menu::{MenuDesc, MenuItem, MenuState, emit_menu_with_text_ctx};
+
+    let items = vec![
+        MenuItem::action("Hide to Tray"),
+        MenuItem::action("Privacy Mask").with_shortcut("Ctrl+Alt+L"),
+        MenuItem::action("Quit").with_shortcut("Ctrl+Q"),
+    ];
+    let desc = MenuDesc::context_menu(Rect::new(0.0, 0.0, 260.0, 120.0), items);
+    let state = MenuState::new();
+    let phases = vec![PointerPhase::Idle; 3];
+
+    with_text_ctx(|ctx| {
+        let (out, _) = emit_menu_with_text_ctx(
+            6940,
+            6941,
+            &desc,
+            &state,
+            ControlState::default(),
+            &phases,
+            14.0,
+            ctx,
+        );
+        let glyph_indices: Vec<u32> = out
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .map(|p| p.extra_payload_idx)
+            .collect();
+        assert!(
+            glyph_indices.len() > 20,
+            "menu with labels and shortcuts must emit >20 glyph primitives, got {}",
+            glyph_indices.len()
+        );
+        let unique: HashSet<u32> = glyph_indices.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            glyph_indices.len(),
+            "menu shortcut glyphs must not alias earlier label payload indices: {glyph_indices:?}"
+        );
+        for &idx in &glyph_indices {
+            assert!(
+                (idx as usize) < out.payloads.len(),
+                "payload index {idx} out of bounds (len={})",
+                out.payloads.len()
+            );
+        }
+    });
 }

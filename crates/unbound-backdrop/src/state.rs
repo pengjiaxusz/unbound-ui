@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use crate::mica::{generate, MicaImage, MicaRequest};
+use crate::mica::{MicaImage, MicaRequest, generate};
 
 /// 云母纹理生成完成后投递的自定义事件 ID。
 ///

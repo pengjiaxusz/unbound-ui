@@ -7,15 +7,15 @@
 
 use accesskit::Role;
 use showcase::button::{ButtonVisualState, PointerPhase};
-use showcase::gallery::{build, button_rect, palette, Labels};
+use showcase::gallery::{Labels, build, button_rect, palette};
 use showcase::keys::{self, KeyAction};
 use showcase::testing::ButtonHarness;
 use unbound_gpu::data::PrimType;
 use unbound_input::PointerEvent;
 use unbound_math::Vec2;
 use unbound_platform::{
-    apply, ButtonState, Extent, MouseButton, PlatformEvent, PlatformKey, PlatformState,
-    PresentWaitPolicy, WindowConfig,
+    ButtonState, Extent, MouseButton, PlatformEvent, PlatformKey, PlatformState, PresentWaitPolicy,
+    WindowConfig, apply,
 };
 
 const WIDTH: f32 = 1280.0;

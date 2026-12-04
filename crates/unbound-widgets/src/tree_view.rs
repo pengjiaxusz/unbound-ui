@@ -82,16 +82,19 @@ pub struct TreeRowOptions {
     pub hide_expand_chevron: bool,
     /// 可选行尾快捷键提示规格（默认 `None`，未设置时不渲染且不增加图元）。
     pub shortcut: Option<ShortcutDisplaySpec>,
+    /// 是否为当前上下文菜单目标行（用于在菜单打开期间保持目标行柔和保活高亮）。
+    pub context_target: bool,
 }
 
 impl TreeRowOptions {
-    /// 创建默认行选项（无尾缀图标、不隐藏展开箭头、无行尾快捷键）。
+    /// 创建默认行选项（无尾缀图标、不隐藏展开箭头、无行尾快捷键、非上下文目标行）。
     #[must_use]
     pub const fn new() -> Self {
         Self {
             trailing_icon: None,
             hide_expand_chevron: false,
             shortcut: None,
+            context_target: false,
         }
     }
 
@@ -113,6 +116,13 @@ impl TreeRowOptions {
     #[must_use]
     pub fn with_shortcut(mut self, shortcut: Option<ShortcutDisplaySpec>) -> Self {
         self.shortcut = shortcut;
+        self
+    }
+
+    /// 配置该行是否为当前上下文菜单目标行（保活高亮）。
+    #[must_use]
+    pub const fn with_context_target(mut self, context_target: bool) -> Self {
+        self.context_target = context_target;
         self
     }
 }
@@ -301,6 +311,8 @@ pub struct TreeViewState {
     pub focused: Option<u64>,
     /// 当前指针悬停的单行（`occurrence_key`），避免整棵树共享悬停态。
     pub hovered: Option<u64>,
+    /// 当前右键上下文菜单目标行（`occurrence_key`），用于在菜单打开期间保持目标行高亮锚点。
+    pub context_target: Option<u64>,
     /// 当前正在重命名的行及其编辑器。
     pub renaming: Option<(u64, TextEditState)>,
     /// 待宿主消费的离散交互事件队列。
@@ -345,6 +357,7 @@ impl TreeViewState {
             selected: FxHashSet::default(),
             focused: None,
             hovered: None,
+            context_target: None,
             renaming: None,
             pending_events: Vec::new(),
             row_icons: FxHashMap::default(),
@@ -438,13 +451,25 @@ impl TreeViewState {
         self.row_shortcuts.get(&occurrence_key)
     }
 
-    /// 汇总指定行的节点级扩展展示选项（右侧尾缀图标、展开箭头显隐覆盖与行尾快捷键）。
+    /// 设置或清除当前右键上下文菜单目标行（用于在菜单打开期间保持目标行保活高亮）。
+    pub fn set_context_target(&mut self, id: Option<u64>) {
+        self.context_target = id;
+    }
+
+    /// 查询当前右键上下文菜单目标行（`occurrence_key`）。
+    #[must_use]
+    pub const fn context_target(&self) -> Option<u64> {
+        self.context_target
+    }
+
+    /// 汇总指定行的节点级扩展展示选项（右侧尾缀图标、展开箭头显隐覆盖、行尾快捷键与上下文目标保活态）。
     #[must_use]
     pub fn row_options(&self, occurrence_key: u64) -> TreeRowOptions {
         TreeRowOptions {
             trailing_icon: self.row_trailing_icon(occurrence_key),
             hide_expand_chevron: self.is_row_expand_chevron_hidden(occurrence_key),
             shortcut: self.row_shortcut(occurrence_key).cloned(),
+            context_target: self.context_target == Some(occurrence_key),
         }
     }
 
@@ -1438,14 +1463,22 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     let mut payloads = Vec::with_capacity(label.len() + 4);
     let rect = row.rect;
 
+    let context_target = !disabled && options.context_target;
     let fill = if !disabled && control.phase == PointerPhase::Pressed {
         Token::PRESSED
     } else if selected {
         tokens.row_selected
-    } else if !disabled && control.phase == PointerPhase::Hovered {
+    } else if (!disabled && control.phase == PointerPhase::Hovered) || context_target {
         tokens.row_hover
     } else {
         tokens.row
+    };
+    // 右键上下文目标保活态：叠加 1.5px 柔和主题/聚焦描边；未选中时使用 row_hover 且不显示左侧 3px 选中指示条，
+    // 已选中时保留选中背景与选中条并叠加描边，确保与选中态视觉正交且图元数严格恒定。
+    let (border, border_width) = if context_target {
+        (tokens.focus_ring, 1.5)
+    } else {
+        (Token::NONE, 0.0)
     };
     // 行内容统一位于 `row_z = desc.z + 1`，与 `emit_tree_background`（`desc.z`）严格分离，
     // 消除文件树底板与行 Hover/选中胶囊同 `(z, SubElement::Background)` 互盖闪烁。
@@ -1462,8 +1495,8 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         background,
         4.0, // ControlCornerRadius = 4
         fill,
-        Token::NONE,
-        0.0,
+        border,
+        border_width,
         0.0,
         row_z,
     ));
@@ -1643,8 +1676,12 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
             } else {
                 emit_shortcut_hint(hint_node, &hint_desc, hint_state, text_ctx)
             };
-            primitives.extend(hint_out.primitives);
-            payloads.extend(hint_out.payloads);
+            WidgetOutput::extend_primitives_and_payloads(
+                &mut primitives,
+                &mut payloads,
+                hint_out.primitives,
+                hint_out.payloads,
+            );
             shortcut_a11y = spec.a11y_label(layout.dialect);
         }
     }
@@ -1671,8 +1708,9 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         control.focused && !disabled,
     ));
 
+    // 行命中区位于 `desc.z + 1`，严格高于视口背景（`desc.z`），低于展开箭头（`desc.z + 2`）与滚动条（`desc.z + 5`）。
     let hit = (!disabled).then(|| {
-        HitRegion::new(row.row.id, CONTROL_LAYER, u32::from(desc.z), rect)
+        HitRegion::new(row.row.id, CONTROL_LAYER, u32::from(row_z), rect)
             .with_shape(Shape::Rounded { radii: [4.0; 4] })
             .with_cursor(CursorKind::Pointer)
     });
@@ -1707,8 +1745,13 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         );
         out.with_sub_control(
             toggle_key,
-            HitRegion::new(toggle_key, CONTROL_LAYER, u32::from(desc.z) + 1, toggle_r)
-                .with_cursor(CursorKind::Pointer),
+            HitRegion::new(
+                toggle_key,
+                CONTROL_LAYER,
+                u32::from(row_z).saturating_add(1),
+                toggle_r,
+            )
+            .with_cursor(CursorKind::Pointer),
             A11yNode::new(Role::Button, "Toggle branch", toggle_r).clickable(),
             false,
         );
@@ -1772,7 +1815,7 @@ pub fn emit_tree_row_divider(
     }
 }
 
-/// 输出视口背景。
+/// 输出视口背景（不含命中热区，保持既有签名向后兼容）。
 #[must_use]
 pub fn emit_tree_background(desc: &TreeViewDesc, tokens: TreeViewTokens) -> WidgetOutput {
     WidgetOutput {
@@ -1791,6 +1834,24 @@ pub fn emit_tree_background(desc: &TreeViewDesc, tokens: TreeViewTokens) -> Widg
         focusable: false,
         ..Default::default()
     }
+}
+
+/// 输出带视口级命中热区的树形视图背景（`z = desc.z`，严格低于树行 `desc.z + 1`、展开箭头 `desc.z + 2` 与滚动条 `desc.z + 5`），
+/// 使树行下方空白区域支持上下文菜单右键命中与 DevTools 拾取。
+#[must_use]
+pub fn emit_tree_background_with_hit(
+    node: u64,
+    desc: &TreeViewDesc,
+    tokens: TreeViewTokens,
+) -> WidgetOutput {
+    let mut out = emit_tree_background(desc, tokens);
+    out.hit = Some(HitRegion::new(
+        node,
+        CONTROL_LAYER,
+        u32::from(desc.z),
+        desc.rect,
+    ));
+    out
 }
 
 /// 输出树形视图内容视口右缘的 Win11 按需叠加垂直滚动条（未溢出时返回空输出）。
@@ -2775,5 +2836,161 @@ mod tests {
             TreeViewTokens::standard(),
         );
         assert_eq!(narrow_out.primitives.len(), base_out.primitives.len());
+    }
+
+    #[test]
+    fn tree_background_with_hit_emits_region_strictly_below_rows_and_toggle() {
+        let mut desc = TreeViewDesc::new(Rect::new(10.0, 20.0, 260.0, 200.0))
+            .with_density(TreeViewDensity::Compact)
+            .with_navigation_pane(true);
+        desc.z = 10;
+        let tokens = TreeViewTokens::navigation_pane();
+
+        let tree_node = 0x7001_u64;
+        let bg_out = emit_tree_background_with_hit(tree_node, &desc, tokens);
+        let bg_hit = bg_out.hit.expect("background must emit a HitRegion");
+        assert_eq!(bg_hit.node, tree_node);
+        assert_eq!(bg_hit.layer, CONTROL_LAYER);
+        assert_eq!(bg_hit.z, u32::from(desc.z));
+        assert_eq!(bg_hit.bounds, desc.rect);
+
+        let row = TreeViewRow {
+            row: TreeRow::new(1, 0, true),
+            item: 0,
+            rect: Rect::new(10.0, 20.0, 260.0, TREE_ROW_COMPACT),
+        };
+        let row_out = emit_tree_row_with_options(
+            &desc,
+            &row,
+            TreeRowIcon::None,
+            TreeRowOptions::default(),
+            false,
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+        let row_hit = row_out.hit.expect("row must emit a HitRegion");
+        let toggle_hit = row_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == tree_toggle_node(1))
+            .expect("expandable row must emit toggle sub-control");
+
+        let scrollbar_z = u32::from(desc.z.saturating_add(5));
+        assert_eq!(row_hit.z, u32::from(desc.z) + 1);
+        assert_eq!(toggle_hit.z, u32::from(desc.z) + 2);
+        assert!(bg_hit.z < row_hit.z);
+        assert!(row_hit.z < toggle_hit.z);
+        assert!(toggle_hit.z < scrollbar_z);
+    }
+
+    #[test]
+    fn context_target_state_and_row_options_round_trip() {
+        let mut st = state();
+        assert_eq!(st.context_target(), None);
+        assert!(!st.row_options(1).context_target);
+        assert!(!st.row_options(2).context_target);
+
+        st.set_context_target(Some(2));
+        assert_eq!(st.context_target(), Some(2));
+        assert!(!st.row_options(1).context_target);
+        assert!(st.row_options(2).context_target);
+
+        st.set_context_target(None);
+        assert_eq!(st.context_target(), None);
+        assert!(!st.row_options(2).context_target);
+    }
+
+    #[test]
+    fn context_target_row_highlight_is_orthogonal_to_selection_and_keeps_constant_primitives() {
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 140.0))
+            .with_density(TreeViewDensity::Compact);
+        let row = TreeViewRow {
+            row: TreeRow::new(1, 0, true),
+            item: 0,
+            rect: Rect::new(0.0, 0.0, 260.0, TREE_ROW_COMPACT),
+        };
+        let tokens = TreeViewTokens::navigation_pane();
+
+        let idle = emit_tree_row_with_options(
+            &desc,
+            &row,
+            TreeRowIcon::None,
+            TreeRowOptions::new(),
+            false,
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+        let ctx_unselected = emit_tree_row_with_options(
+            &desc,
+            &row,
+            TreeRowIcon::None,
+            TreeRowOptions::new().with_context_target(true),
+            false,
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+        let ctx_selected = emit_tree_row_with_options(
+            &desc,
+            &row,
+            TreeRowIcon::None,
+            TreeRowOptions::new().with_context_target(true),
+            true,
+            ControlState {
+                selected: true,
+                ..ControlState::default()
+            },
+            &[],
+            tokens,
+        );
+        let ctx_disabled = emit_tree_row_with_options(
+            &desc,
+            &row,
+            TreeRowIcon::None,
+            TreeRowOptions::new().with_context_target(true),
+            false,
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+            &[],
+            tokens,
+        );
+
+        // 图元数在上下文目标保活切换下保持严格恒定
+        assert_eq!(ctx_unselected.primitives.len(), idle.primitives.len());
+        assert_eq!(ctx_selected.primitives.len(), idle.primitives.len());
+        assert_eq!(ctx_disabled.primitives.len(), idle.primitives.len());
+
+        // 未选中上下文目标行：柔和保活背景 + 1.5px 描边，左侧 3px 选中条保持不可见
+        let unsel_bg = ctx_unselected.primitives[0];
+        assert_eq!(unsel_bg.fill_token_or_uv, u32::from(tokens.row_hover.raw()));
+        assert_eq!(
+            unsel_bg.border_token_or_tex,
+            u32::from(tokens.focus_ring.raw())
+        );
+        assert_eq!(unsel_bg.border_width, unbound_math::f16::f32_to_f16(1.5));
+        assert_eq!(ctx_unselected.primitives[1].opacity(), 0.0);
+
+        // 已选中上下文目标行：保留选中背景与左侧选中条，并叠加 1.5px 描边
+        let sel_bg = ctx_selected.primitives[0];
+        assert_eq!(
+            sel_bg.fill_token_or_uv,
+            u32::from(tokens.row_selected.raw())
+        );
+        assert_eq!(
+            sel_bg.border_token_or_tex,
+            u32::from(tokens.focus_ring.raw())
+        );
+        assert_eq!(sel_bg.border_width, unbound_math::f16::f32_to_f16(1.5));
+        assert!((ctx_selected.primitives[1].opacity() - 1.0).abs() < 0.01);
+
+        // 禁用行不显示保活背景与描边
+        let dis_bg = ctx_disabled.primitives[0];
+        assert_eq!(dis_bg.fill_token_or_uv, u32::from(tokens.row.raw()));
+        assert_eq!(dis_bg.border_token_or_tex, u32::from(Token::NONE.raw()));
+        assert_eq!(dis_bg.border_width, 0);
     }
 }

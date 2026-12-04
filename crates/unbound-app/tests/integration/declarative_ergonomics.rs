@@ -5,8 +5,8 @@
 //! 2. 发出文本控件时，FrameReport 图集上传包含字形纹理更新。
 //! 3. 分发指针与文本事件自动更新 WidgetStateStore 与脏标志。
 
-use unbound_app::prelude::*;
 use unbound_app::ImeUpdate;
+use unbound_app::prelude::*;
 use unbound_input::PointerButton;
 use unbound_math::Vec2;
 

@@ -44,8 +44,8 @@ pub use atlas::{
 };
 pub use capabilities::{CapabilityStatus, TextCapabilities};
 pub use composite::{
-    bgra_premul_to_rgba, cluster_hash, cluster_ranges, composite, composite_layers, BitmapLayer,
-    ColorLayer, CompositeBitmap, CompositeOutcome, Layer as CompositeLayer, LayerColor,
+    BitmapLayer, ColorLayer, CompositeBitmap, CompositeOutcome, Layer as CompositeLayer,
+    LayerColor, bgra_premul_to_rgba, cluster_hash, cluster_ranges, composite, composite_layers,
 };
 #[cfg(all(windows, feature = "backend-directwrite"))]
 pub use directwrite::{DirectWriteEngine, DirectWriteRasterizer};
@@ -53,23 +53,24 @@ pub use directwrite::{DirectWriteEngine, DirectWriteRasterizer};
 pub use glyph::CosmicRaster;
 pub use glyph::{AtlasTarget, AtlasUpdate, GlyphCache, GlyphQuad, RasterBackend, ResolvedGlyph};
 pub use pinyin::{
-    global_pinyin_config, global_pinyin_epoch, global_shuangpin_scheme, set_global_pinyin_config,
-    set_global_shuangpin_scheme, PinyinConfig, PinyinMatch, PinyinMatcher, ShuangpinScheme,
+    PinyinConfig, PinyinMatch, PinyinMatcher, ShuangpinScheme, global_pinyin_config,
+    global_pinyin_epoch, global_shuangpin_scheme, set_global_pinyin_config,
+    set_global_shuangpin_scheme,
 };
 pub use report::TextRenderReport;
-pub use sdf::{from_coverage, reconstruct_coverage, SdfBitmap};
+pub use sdf::{SdfBitmap, from_coverage, reconstruct_coverage};
 pub use search::{
-    build_highlight_spans, char_ranges_to_byte_ranges, FieldMatch, QueryCache, SearchCache,
-    SearchConfig, SearchField, SearchMatcher, SearchOutcome,
+    FieldMatch, QueryCache, SearchCache, SearchConfig, SearchField, SearchMatcher, SearchOutcome,
+    build_highlight_spans, char_ranges_to_byte_ranges,
 };
-pub use selection::{ime_cursor_area, merge_line_rects, outline_polygon, RoundedSlot};
+pub use selection::{RoundedSlot, ime_cursor_area, merge_line_rects, outline_polygon};
 pub use settings::{
     BlendSpace, DistanceFieldMode, EmojiBackend, EmojiFallback, EmojiPresentation, EmojiSource,
     InvalidationTier, LayerMode, LineBreakMode, PhaseMode, TextRenderSettings, TextShaper,
 };
 pub use shaping::{
-    cjk_family_for_locale, PositionedGlyph, ShapedText, SymbolFontPolicy, TextCacheStats,
-    TextEngine, TextLine, TextSpan, TextStyle, WrappedText, WINDOWS_SYMBOL_FALLBACKS,
+    PositionedGlyph, ShapedText, SymbolFontPolicy, TextCacheStats, TextEngine, TextLine, TextSpan,
+    TextStyle, WINDOWS_SYMBOL_FALLBACKS, WrappedText, cjk_family_for_locale,
 };
 
 // 亚像素相位档位运行期可切与整表失效支持。

@@ -8,14 +8,14 @@
 
 use unbound_asset::AssetId;
 use unbound_gpu::data::{
-    ExternalTextureFilter, GpuPayload, ImageChannelMask, PrimType, IMAGE_FLAG_DISABLE_ALPHA,
-    IMAGE_FLAG_ROTATE_CCW90,
+    ExternalTextureFilter, GpuPayload, IMAGE_FLAG_DISABLE_ALPHA, IMAGE_FLAG_ROTATE_CCW90,
+    ImageChannelMask, PrimType,
 };
 use unbound_math::{Rect, Vec2};
-use unbound_widgets::image::{
-    emit_image, emit_image_with_assets, ImageAssetResolver, ImageDesc, ObjectFit, ResolvedImage,
-};
 use unbound_widgets::ControlState;
+use unbound_widgets::image::{
+    ImageAssetResolver, ImageDesc, ObjectFit, ResolvedImage, emit_image, emit_image_with_assets,
+};
 
 const EPS: f32 = 1e-5;
 

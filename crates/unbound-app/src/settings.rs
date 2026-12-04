@@ -14,17 +14,17 @@ use unbound_math::{Rect, Vec2};
 use unbound_widgets::divider::DividerDesc;
 use unbound_widgets::kbd::{KbdSize, KbdVariant};
 use unbound_widgets::menu::{
-    MenuItem, MENU_ITEM_HEIGHT, MENU_LABEL_SHORTCUT_GAP, MENU_MIN_LABEL_WIDTH, MENU_RADIUS,
-    MENU_SHADOW,
+    MENU_ITEM_HEIGHT, MENU_LABEL_SHORTCUT_GAP, MENU_MIN_LABEL_WIDTH, MENU_RADIUS, MENU_SHADOW,
+    MenuItem,
 };
-use unbound_widgets::overlay::{place_anchored_popup, PlacedPopup, Placement};
-use unbound_widgets::shortcut_hint::{emit_shortcut_hint, OverflowPolicy, ShortcutHintDesc};
+use unbound_widgets::overlay::{PlacedPopup, Placement, place_anchored_popup};
+use unbound_widgets::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
 use unbound_widgets::{
     ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ControlState, ShellIcon, ShellIconDesc,
     TextCtx, UiWidget, WidgetOutput,
 };
 
-use crate::{mix_key, KeyDiscriminator, NodeId, ViewBuilder};
+use crate::{KeyDiscriminator, NodeId, ViewBuilder, mix_key};
 
 /// 行尾 `···` 溢出菜单触发按钮的标准尺寸（28×28px，与 `ButtonSize::Sm` 对齐）。
 const OVERFLOW_TRIGGER_SIZE: f32 = 28.0;

@@ -24,22 +24,22 @@ pub mod workspace;
 
 pub use command::{BatchCloseScope, EscCancelContext, EscCancelStep, WorkspaceCommand};
 pub use docking::{
-    is_group_visible_in_active_chain, is_nested_inner_page, is_target_inside_nested_body,
-    simulate_drop, wrap_tree_as_nested, BaselineHitSnapshot, DockCandidate, DockCandidateValidity,
+    BaselineHitSnapshot, DEFAULT_HYSTERESIS_MARGIN_DP, DockCandidate, DockCandidateValidity,
     DockEdge, DockError, DockForbidReason, DockSession, DockSessionUpdate,
     DragModifiers as DockDragModifiers, DragSource, EvaluatedDockCandidate, GroupHitSnapshot,
-    LayoutRect, LevelBreadcrumb, LevelStep, NestingAncestor, Point2D, SnapshotLayoutMetrics,
-    TabCardHitSnapshot, WindowHitSnapshot, DEFAULT_HYSTERESIS_MARGIN_DP, MAX_HYSTERESIS_MARGIN_DP,
-    MIN_HYSTERESIS_MARGIN_DP, ROOT_EDGE_THRESHOLD_DP,
+    LayoutRect, LevelBreadcrumb, LevelStep, MAX_HYSTERESIS_MARGIN_DP, MIN_HYSTERESIS_MARGIN_DP,
+    NestingAncestor, Point2D, ROOT_EDGE_THRESHOLD_DP, SnapshotLayoutMetrics, TabCardHitSnapshot,
+    WindowHitSnapshot, is_group_visible_in_active_chain, is_nested_inner_page,
+    is_target_inside_nested_body, simulate_drop, wrap_tree_as_nested,
 };
 pub use drag::{
-    negotiate_drop_target, resolve_file_drop_effect, ActiveDragKind, DragConflict, DragGatePhase,
-    DragImageData, DragModifiers, DragMoveOutcome, DragPayload, DragReleaseOutcome,
-    DragSessionArbitrator, DragSourceGate, DragStartSurface, DragTypeId, DropContext, DropEffect,
-    DropResponse, DropTarget, HoldGate, StandardPayload, TabHoverActivateTimer, TabHoverActivated,
-    TabHoverTarget, VirtualFileDesc, DEFAULT_DOUBLE_CLICK_GUARD_MS,
-    DEFAULT_DRAG_START_THRESHOLD_DP, DEFAULT_HOLD_GATE_CHAIN_MS, DEFAULT_HOLD_GATE_CHAIN_WINDOW_MS,
-    DEFAULT_HOLD_GATE_INITIAL_MS, DEFAULT_TAB_HOVER_ACTIVATE_MS,
+    ActiveDragKind, DEFAULT_DOUBLE_CLICK_GUARD_MS, DEFAULT_DRAG_START_THRESHOLD_DP,
+    DEFAULT_HOLD_GATE_CHAIN_MS, DEFAULT_HOLD_GATE_CHAIN_WINDOW_MS, DEFAULT_HOLD_GATE_INITIAL_MS,
+    DEFAULT_TAB_HOVER_ACTIVATE_MS, DragConflict, DragGatePhase, DragImageData, DragModifiers,
+    DragMoveOutcome, DragPayload, DragReleaseOutcome, DragSessionArbitrator, DragSourceGate,
+    DragStartSurface, DragTypeId, DropContext, DropEffect, DropResponse, DropTarget, HoldGate,
+    StandardPayload, TabHoverActivateTimer, TabHoverActivated, TabHoverTarget, VirtualFileDesc,
+    negotiate_drop_target, resolve_file_drop_effect,
 };
 pub use error::WorkspaceError;
 pub use events::{
@@ -47,41 +47,41 @@ pub use events::{
     CloseDecision, CloseReason, CloseTabOutcome, WorkspaceLifecycleEvent,
 };
 pub use history::{
-    resolve_restore_plan, resolve_single_item_restore_plan, BatchRestoreItemPlan, ClosedEntry,
-    ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabItem, ClosedTabPayload, ExistingTabLocation,
-    PersistedClosedHistory, RestoreAnchor, RestoreContext, RestorePlan, RestoreTarget,
-    DEFAULT_CLOSED_HISTORY_LIMIT,
+    BatchRestoreItemPlan, ClosedEntry, ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabItem,
+    ClosedTabPayload, DEFAULT_CLOSED_HISTORY_LIMIT, ExistingTabLocation, PersistedClosedHistory,
+    RestoreAnchor, RestoreContext, RestorePlan, RestoreTarget, resolve_restore_plan,
+    resolve_single_item_restore_plan,
 };
 pub use id::{ColorGroupId, ContentId, IdGenerator, NodeId, SlotId, WindowId};
 pub use live_tab_drag::{
-    LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase, LiveTabDragSession,
-    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, DEFAULT_TAB_REATTACH_MARGIN_DP,
+    DEFAULT_TAB_REATTACH_MARGIN_DP, LiveDockIndicator, LiveTabDragAction, LiveTabDragError,
+    LiveTabDragPhase, LiveTabDragSession, LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry,
 };
 pub use persistence::{
-    clamp_window_to_work_areas, restore_session_tolerant, PrimaryClosePolicy,
+    MIN_VISIBLE_TITLEBAR_HEIGHT, MIN_VISIBLE_TITLEBAR_WIDTH, PrimaryClosePolicy,
     RestoredWindowSession, RestoredWorkspaceSession, SessionRestoreError, SkippedCorruptedPage,
-    WindowGeometrySnapshot, WindowSessionSnapshot, WorkAreaRect, WorkspaceSessionSnapshot,
-    MIN_VISIBLE_TITLEBAR_HEIGHT, MIN_VISIBLE_TITLEBAR_WIDTH, WORKSPACE_SESSION_SCHEMA_VERSION,
+    WORKSPACE_SESSION_SCHEMA_VERSION, WindowGeometrySnapshot, WindowSessionSnapshot, WorkAreaRect,
+    WorkspaceSessionSnapshot, clamp_window_to_work_areas, restore_session_tolerant,
 };
 pub use policy::{
-    CloseActivationOrder, DragPolicy, LastTabPolicy, WorkspacePolicy,
-    COLLAPSED_VERTICAL_STRIP_WIDTH_DP, DEFAULT_VERTICAL_STRIP_WIDTH_DP,
-    MAX_VERTICAL_STRIP_WIDTH_DP, MIN_VERTICAL_STRIP_WIDTH_DP,
+    COLLAPSED_VERTICAL_STRIP_WIDTH_DP, CloseActivationOrder, DEFAULT_VERTICAL_STRIP_WIDTH_DP,
+    DragPolicy, LastTabPolicy, MAX_VERTICAL_STRIP_WIDTH_DP, MIN_VERTICAL_STRIP_WIDTH_DP,
+    WorkspacePolicy,
 };
 pub use spaces::{
-    OpenSpaceInNewWindowOutcome, RestoredWorkspaceSpaces, SkippedCorruptedSpacePage,
-    SwitchSpaceInPlaceOutcome, WorkspaceSpace, WorkspaceSpaceError, WorkspaceSpaceIcon,
-    WorkspaceSpaceId, WorkspaceSpaceManager, WorkspaceSpacesSnapshot, DEFAULT_WORKSPACE_SPACE_NAME,
-    WORKSPACE_SPACES_SCHEMA_VERSION,
+    DEFAULT_WORKSPACE_SPACE_NAME, OpenSpaceInNewWindowOutcome, RestoredWorkspaceSpaces,
+    SkippedCorruptedSpacePage, SwitchSpaceInPlaceOutcome, WORKSPACE_SPACES_SCHEMA_VERSION,
+    WorkspaceSpace, WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId,
+    WorkspaceSpaceManager, WorkspaceSpacesSnapshot,
 };
 pub use transaction::{TransactionCommit, WorkspaceTransaction};
 pub use tree::{
-    find_nearest_surviving_group, normalize_tree, validate_tree, LayoutNode, NormalizedRect,
-    SplitDirection, SplitNode, SplitOrientation, TabColorGroup, TabGroupColor, TabGroupNode,
-    TabSlot, TabSlotKind, WEIGHT_SUM_EPSILON,
+    LayoutNode, NormalizedRect, SplitDirection, SplitNode, SplitOrientation, TabColorGroup,
+    TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, WEIGHT_SUM_EPSILON,
+    find_nearest_surviving_group, normalize_tree, validate_tree,
 };
 pub use undo::{
-    TopologyChangeKind, TopologySnapshot, TopologyUndoStack, DEFAULT_TOPOLOGY_UNDO_LIMIT,
+    DEFAULT_TOPOLOGY_UNDO_LIMIT, TopologyChangeKind, TopologySnapshot, TopologyUndoStack,
 };
 pub use workspace::Workspace;
 

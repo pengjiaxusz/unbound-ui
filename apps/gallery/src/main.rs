@@ -26,8 +26,8 @@ use unbound_asset::{AssetId, AssetKind, AssetPipeline, PipelineConfig};
 use unbound_canvas::{Handle, HandleDrag, Marquee, Modifiers, TransactionKind};
 use unbound_canvas::{LooseQuadtree, Selection, SelectionMode, SnapConfig, Snapper, UndoStack};
 use unbound_gpu::{
-    BlendMode, Camera, Gpu, GpuConfig, GpuPrimitiveInstance, GpuTransform, PrimFlags, PrimType,
-    Renderer, SceneUpload, SubElement, CLIP_NONE,
+    BlendMode, CLIP_NONE, Camera, Gpu, GpuConfig, GpuPrimitiveInstance, GpuTransform, PrimFlags,
+    PrimType, Renderer, SceneUpload, SubElement,
 };
 use unbound_graph::{
     OffscreenPool, PassKind, RenderGraph, TextureDesc, TextureFormat, TextureRole,
@@ -36,7 +36,7 @@ use unbound_headless::{FrameBuilder, Harness, NodeKind};
 use unbound_input::{CursorKind, HitRegion, Router};
 use unbound_layout::LayoutEngine;
 use unbound_math::{Rect, Vec2};
-use unbound_platform::{resize::DEFERRED_SETTLE, Extent, LatencyTracker, ResizeTracker};
+use unbound_platform::{Extent, LatencyTracker, ResizeTracker, resize::DEFERRED_SETTLE};
 use unbound_theme::{ThemeKind, ThemeState};
 use unbound_world::{NodeId, UiWorld};
 

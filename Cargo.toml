@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/unbound-math",
     "crates/unbound-abi",
@@ -33,10 +33,10 @@ members = [
 
 [workspace.package]
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/pengjiaxusz/unbound-ui"
+repository = "https://github.com/unbound-ui/unbound-ui"
 authors = ["Unbound UI Contributors"]
 
 [workspace.dependencies]

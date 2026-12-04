@@ -22,23 +22,24 @@ use showcase::shell::GalleryApp;
 use showcase::state::ThemeMode;
 use showcase::theme;
 use unbound_app::appearance::{
-    apply_appearance_diff_to_window, AppearanceCaps, AppearanceDiff, AppearanceIntent,
-    WindowAppearance,
+    AppearanceCaps, AppearanceDiff, AppearanceIntent, WindowAppearance,
+    apply_appearance_diff_to_window,
 };
 
 use raw_window_handle::HasDisplayHandle;
 use unbound_app::ThemeTransitionDriver;
 use unbound_app::{
-    decide_window_close, should_exit_windowless, AppKey, AppRuntime, CloseAction, DirtyFlags,
-    Modifiers as AppModifiers, WindowCommand as RuntimeWindowCommand, WindowResidencyState,
+    AppKey, AppRuntime, CloseAction, DirtyFlags, Modifiers as AppModifiers,
+    WindowCommand as RuntimeWindowCommand, WindowResidencyState, decide_window_close,
+    should_exit_windowless,
 };
 use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
 use unbound_gpu::data::PassLayer;
-use unbound_gpu::device::{create_headless_gpu, Gpu, GpuConfig};
+use unbound_gpu::device::{Gpu, GpuConfig, create_headless_gpu};
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
 use unbound_gpu::{Camera, Renderer, SceneUpload};
-use unbound_input::{resize_edge, CursorKind, PointerButton, ResizeEdge};
+use unbound_input::{CursorKind, PointerButton, ResizeEdge, resize_edge};
 use unbound_math::Vec2;
 use unbound_platform::backend::{Flow, PlatformApp, PlatformWindow};
 use unbound_platform::win32_frame::FrameHitMetrics;
@@ -165,6 +166,8 @@ impl Showcase {
                 //
                 app.set_external_diff(true);
                 let mut rt = AppRuntime::new(app, Vec2::new(1440.0, 900.0));
+                // 物理隔离运行时字形缓存到高位图集层（8..），彻底避免与展厅自持的 `labels.cache`（0..8）槽位互相覆盖。
+                rt.set_glyph_base_layer(8);
                 rt.set_clipboard(Box::new(unbound_platform::SystemClipboard::new()));
                 rt.application_mut().arm_tray_rescue_force_exit(true);
                 let backend_name = rt.tray_host().backend_name().to_owned();
@@ -2200,7 +2203,7 @@ fn main() {
         unbound_app::crash::CrashReportConfig::new("unbound-showcase", env!("CARGO_PKG_VERSION"))
             .with_interactive_dialog(interactive_crash_dialog)
             .with_copy_to_clipboard(true)
-            .with_issue_url("https://github.com/pengjiaxusz/unbound-ui/issues/new"),
+            .with_issue_url("https://github.com/unbound-ui/unbound-ui/issues/new"),
     );
 
     match command {

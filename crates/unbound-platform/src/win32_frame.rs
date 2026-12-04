@@ -11,8 +11,8 @@
 //!   - 沉浸式深色模式同步（`DWMWA_USE_IMMERSIVE_DARK_MODE`）。
 //!   - Windows 10 / 11 窗口阴影恢复（`DwmExtendFrameIntoClientArea`）。
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 pub use unbound_math::Rect;
 
@@ -42,6 +42,24 @@ impl WindowBackdropMaterial {
             Self::Mica => 2,    // DWMSBT_MAINWINDOW
             Self::Acrylic => 3, // DWMSBT_TRANSIENTWINDOW
             Self::Tabbed => 4,  // DWMSBT_TABBEDWINDOW
+        }
+    }
+}
+
+/// 无边框窗口的每窗 DWM 外观配置（圆角偏好与 1px 顶边阴影开关）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct BorderlessDwmConfig {
+    /// 窗口圆角偏好（映射至 Win11 `DWMWA_WINDOW_CORNER_PREFERENCE`）。
+    pub corner_preference: crate::window::WindowCornerPreference,
+    /// 未启用系统背景材质时是否扩展 1px 顶边帧以恢复无边框阴影。
+    pub borderless_shadow: bool,
+}
+
+impl Default for BorderlessDwmConfig {
+    fn default() -> Self {
+        Self {
+            corner_preference: crate::window::WindowCornerPreference::Default,
+            borderless_shadow: true,
         }
     }
 }
@@ -387,24 +405,25 @@ mod win32 {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
-    use ::windows::core::BOOL;
     use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use ::windows::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+        DWMWCP_ROUNDSMALL, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
     };
     use ::windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
     };
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use ::windows::Win32::UI::Controls::MARGINS;
     use ::windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, IsIconic, IsZoomed, SetWindowPos, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-        HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+        GetClientRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTCLOSE, HTLEFT,
+        HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsZoomed,
         NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SHOWWINDOW,
+        SetWindowPos, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SHOWWINDOW,
     };
+    use ::windows::core::BOOL;
 
     const SUBCLASS_ID: usize = 0x554E42; // "UNB" in hex
 
@@ -536,7 +555,7 @@ mod win32 {
     /// [`super::probe_immersive_backdrop`]。
     pub fn probe_immersive_backdrop(hwnd: isize) -> Option<i32> {
         use ::windows::Win32::Graphics::Dwm::{
-            DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
+            DWMWINDOWATTRIBUTE, DwmGetWindowAttribute, DwmSetWindowAttribute,
         };
 
         if hwnd == 0 {
@@ -686,36 +705,41 @@ mod win32 {
                     DefSubclassProc(hwnd, msg, wparam, LPARAM(-1))
                 }
                 WM_SHOWWINDOW => {
-                    // Re-apply extended DWM backdrop margins on initial show in case
-                    // `set_window_backdrop` ran before the window became visible.
+                    // 首次显示时重刷已启用的 DWM 后景扩展边距，避免显示前下发未生效。
                     if wparam.0 != 0
                         && !metrics.first_show_refreshed.swap(true, Ordering::AcqRel)
                         && metrics.backdrop_extended.load(Ordering::Acquire)
                     {
+                        let cfg = borderless_dwm_config(hwnd.0 as isize);
                         refresh_dwm_backdrop(
                             hwnd,
                             metrics.backdrop_material_raw.load(Ordering::Acquire),
                             true,
+                            cfg.borderless_shadow,
                         );
                     }
                     DefSubclassProc(hwnd, msg, wparam, lparam)
                 }
                 0x031E /* WM_DWMCOMPOSITIONCHANGED */ => {
+                    let cfg = borderless_dwm_config(hwnd.0 as isize);
                     let extended = metrics.backdrop_extended.load(Ordering::Acquire);
                     if extended {
+                        let _ = set_window_corner_preference(hwnd.0 as isize, cfg.corner_preference);
                         refresh_dwm_backdrop(
                             hwnd,
                             metrics.backdrop_material_raw.load(Ordering::Acquire),
                             true,
+                            cfg.borderless_shadow,
                         );
                     } else {
-                        apply_borderless_dwm(hwnd.0 as isize);
+                        apply_borderless_dwm_with_config(hwnd.0 as isize, cfg, false);
                     }
                     DefSubclassProc(hwnd, msg, wparam, lparam)
                 }
                 WM_NCDESTROY => {
                     destroy_owned_window_icons(hwnd.0 as isize);
                     unregister_subclass_metrics(hwnd.0 as isize);
+                    unregister_borderless_dwm_config(hwnd.0 as isize);
                     let _ =
                         RemoveWindowSubclass(hwnd, Some(custom_frame_subclass_proc), SUBCLASS_ID);
                     let _ = Arc::from_raw(metrics_ptr);
@@ -756,7 +780,78 @@ mod win32 {
         map.get(&hwnd).cloned()
     }
 
-    unsafe fn refresh_dwm_backdrop(hwnd_ptr: HWND, backdrop_raw: i32, extended: bool) -> bool {
+    /// 进程内无边框窗口 DWM 配置注册表（按窗口记录圆角偏好与 1px 阴影开关）。
+    fn borderless_dwm_config_registry() -> &'static Mutex<HashMap<isize, BorderlessDwmConfig>> {
+        static REGISTRY: OnceLock<Mutex<HashMap<isize, BorderlessDwmConfig>>> = OnceLock::new();
+        REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn register_borderless_dwm_config(hwnd: isize, config: BorderlessDwmConfig) {
+        let mut map = borderless_dwm_config_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.insert(hwnd, config);
+    }
+
+    pub fn unregister_borderless_dwm_config(hwnd: isize) {
+        let mut map = borderless_dwm_config_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.remove(&hwnd);
+    }
+
+    fn borderless_dwm_config(hwnd: isize) -> BorderlessDwmConfig {
+        let map = borderless_dwm_config_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(&hwnd).copied().unwrap_or_default()
+    }
+
+    fn to_dwm_corner_preference(
+        pref: crate::window::WindowCornerPreference,
+    ) -> DWM_WINDOW_CORNER_PREFERENCE {
+        match pref {
+            crate::window::WindowCornerPreference::Default => DWMWCP_DEFAULT,
+            crate::window::WindowCornerPreference::DoNotRound => DWMWCP_DONOTROUND,
+            crate::window::WindowCornerPreference::Round => DWMWCP_ROUND,
+            crate::window::WindowCornerPreference::RoundSmall => DWMWCP_ROUNDSMALL,
+        }
+    }
+
+    /// 单独为窗口应用 Win11 DWM 圆角偏好，并同步更新每窗配置记录。
+    pub fn set_window_corner_preference(
+        hwnd: isize,
+        preference: crate::window::WindowCornerPreference,
+    ) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        {
+            let mut map = borderless_dwm_config_registry()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = map.entry(hwnd).or_default();
+            entry.corner_preference = preference;
+        }
+        let hwnd_ptr = hwnd_from_isize(hwnd);
+        let corner_pref = to_dwm_corner_preference(preference);
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd_ptr,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const corner_pref).cast::<c_void>(),
+                core::mem::size_of_val(&corner_pref) as u32,
+            )
+            .is_ok()
+        }
+    }
+
+    unsafe fn refresh_dwm_backdrop(
+        hwnd_ptr: HWND,
+        backdrop_raw: i32,
+        extended: bool,
+        borderless_shadow: bool,
+    ) -> bool {
         use ::windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE;
 
         let ok = unsafe {
@@ -768,20 +863,18 @@ mod win32 {
             )
             .is_ok()
         };
-        let margins = if extended {
-            MARGINS {
-                cxLeftWidth: -1,
-                cxRightWidth: -1,
-                cyTopHeight: -1,
-                cyBottomHeight: -1,
-            }
+        let (left, right, top, bottom) = if extended {
+            (-1, -1, -1, -1)
+        } else if borderless_shadow {
+            (0, 0, 1, 0)
         } else {
-            MARGINS {
-                cxLeftWidth: 0,
-                cxRightWidth: 0,
-                cyTopHeight: 1,
-                cyBottomHeight: 0,
-            }
+            (0, 0, 0, 0)
+        };
+        let margins = MARGINS {
+            cxLeftWidth: left,
+            cxRightWidth: right,
+            cyTopHeight: top,
+            cyBottomHeight: bottom,
         };
         unsafe {
             let _ = DwmExtendFrameIntoClientArea(hwnd_ptr, &margins);
@@ -805,7 +898,8 @@ mod win32 {
         let hwnd_ptr = hwnd_from_isize(hwnd);
         let extended = material != WindowBackdropMaterial::None;
         let val = material.dwm_backdrop_type_raw();
-        let ok = unsafe { refresh_dwm_backdrop(hwnd_ptr, val, extended) };
+        let cfg = borderless_dwm_config(hwnd);
+        let ok = unsafe { refresh_dwm_backdrop(hwnd_ptr, val, extended, cfg.borderless_shadow) };
         if let Some(metrics) = subclass_metrics(hwnd) {
             metrics.backdrop_extended.store(extended, Ordering::Release);
             metrics.backdrop_material_raw.store(val, Ordering::Release);
@@ -813,16 +907,22 @@ mod win32 {
         ok
     }
 
-    /// 为无边框窗口应用 DWM 圆角与阴影（不涉及消息子类化）。
+    /// 按显式每窗配置为无边框窗口应用 DWM 圆角与阴影（不涉及消息子类化）。
     ///
-    /// `WS_POPUP | WS_THICKFRAME` 无边框窗口通过 `WM_NCCALCSIZE` 将非客户区裁切为 0，
-    /// 把顶边 1px 扩展进客户区并请求圆角，可在不引入系统标题栏的前提下恢复阴影与圆角。
-    /// 该函数是幂等的，窗口创建时与自定义边框子类安装时各调用一次均无副作用。
-    pub fn apply_borderless_dwm(hwnd: isize) {
+    /// 仅当 `borderless_shadow == true` 或存在活跃后景材质（`has_backdrop` / `backdrop_extended`）时
+    /// 调用 `DwmExtendFrameIntoClientArea`；当无阴影且无后景时不扩展 1px 顶边帧。
+    pub fn apply_borderless_dwm_with_config(
+        hwnd: isize,
+        config: BorderlessDwmConfig,
+        has_backdrop: bool,
+    ) {
+        if hwnd == 0 {
+            return;
+        }
+        register_borderless_dwm_config(hwnd, config);
         let hwnd_ptr = hwnd_from_isize(hwnd);
+        let corner_pref = to_dwm_corner_preference(config.corner_preference);
         unsafe {
-            // 启用 Win11 圆角。
-            let corner_pref = DWMWCP_ROUND;
             let _ = DwmSetWindowAttribute(
                 hwnd_ptr,
                 DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -830,25 +930,21 @@ mod win32 {
                 core::mem::size_of_val(&corner_pref) as u32,
             );
 
-            // 若自定义边框子类已在该窗口启用了 DWM 系统背景材质，则保留全客户区扩展边距。
-            let keep_extended = subclass_metrics(hwnd)
-                .is_some_and(|metrics| metrics.backdrop_extended.load(Ordering::Acquire));
-            let margins = if keep_extended {
-                MARGINS {
-                    cxLeftWidth: -1,
-                    cxRightWidth: -1,
-                    cyTopHeight: -1,
-                    cyBottomHeight: -1,
-                }
-            } else {
-                MARGINS {
-                    cxLeftWidth: 0,
-                    cxRightWidth: 0,
-                    cyTopHeight: 1,
-                    cyBottomHeight: 0,
-                }
-            };
-            let _ = DwmExtendFrameIntoClientArea(hwnd_ptr, &margins);
+            // 若自定义边框子类或窗口配置已启用 DWM 系统背景材质，则保留全客户区扩展边距。
+            let keep_extended = has_backdrop
+                || subclass_metrics(hwnd)
+                    .is_some_and(|metrics| metrics.backdrop_extended.load(Ordering::Acquire));
+            if let Some((left, right, top, bottom)) =
+                super::resolve_borderless_dwm_margins(keep_extended, config.borderless_shadow)
+            {
+                let margins = MARGINS {
+                    cxLeftWidth: left,
+                    cxRightWidth: right,
+                    cyTopHeight: top,
+                    cyBottomHeight: bottom,
+                };
+                let _ = DwmExtendFrameIntoClientArea(hwnd_ptr, &margins);
+            }
 
             // 触发非客户区重新计算。
             let _ = SetWindowPos(
@@ -861,6 +957,12 @@ mod win32 {
                 SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
         }
+    }
+
+    /// 按已记录的每窗配置为无边框窗口应用 DWM 圆角与阴影（未记录时沿用 [`BorderlessDwmConfig::default`]）。
+    pub fn apply_borderless_dwm(hwnd: isize) {
+        let cfg = borderless_dwm_config(hwnd);
+        apply_borderless_dwm_with_config(hwnd, cfg, false);
     }
 
     /// 安装 Win32 自定义边框子类化并启用 DWM 属性。
@@ -936,8 +1038,8 @@ mod win32 {
         frame: &crate::window::WindowIconFrame,
     ) -> Option<::windows::Win32::UI::WindowsAndMessaging::HICON> {
         use ::windows::Win32::Graphics::Gdi::{
-            CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-            DIB_RGB_COLORS, HGDIOBJ,
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
+            DeleteObject, HGDIOBJ,
         };
         use ::windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
 
@@ -1024,7 +1126,7 @@ mod win32 {
     /// 将多分辨率窗口图标写入指定 `HWND` 的大小图标槽位（`WM_SETICON`）。
     pub fn set_window_icon(hwnd: isize, icon: &crate::window::WindowIcon) -> bool {
         use ::windows::Win32::UI::WindowsAndMessaging::{
-            GetSystemMetrics, SendMessageW, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON,
+            GetSystemMetrics, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON, SendMessageW,
             WM_SETICON,
         };
 
@@ -1087,10 +1189,10 @@ mod win32 {
 
     /// 读取 Windows 注册表 `AppsUseLightTheme` 判断当前系统是否偏好深色模式。
     pub fn system_prefers_dark_mode() -> Option<bool> {
-        use ::windows::core::w;
         use ::windows::Win32::System::Registry::{
-            RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
+            HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW,
         };
+        use ::windows::core::w;
 
         let mut data: u32 = 1;
         let mut size = core::mem::size_of::<u32>() as u32;
@@ -1124,10 +1226,75 @@ pub fn install_custom_frame(hwnd: isize, metrics: Arc<FrameHitMetrics>) -> bool 
     }
 }
 
-/// 为无边框窗口应用 DWM 圆角与阴影。
+/// 根据后景扩展态与无边框阴影开关计算 `DwmExtendFrameIntoClientArea` 边距。
 ///
-/// 由窗口创建路径在 `decorations = false` 时调用，使未安装自定义边框子类
-/// 的窗口同样保留系统阴影与圆角。
+/// - 存在活跃后景材质（`backdrop_extended == true`）时返回 `Some((-1, -1, -1, -1))`；
+/// - 否则若 `borderless_shadow == true` 返回 `Some((0, 0, 1, 0))` 恢复无边框阴影；
+/// - 当 `borderless_shadow == false` 且无后景材质时返回 `None`（跳过 1px 顶边扩展）。
+#[must_use]
+pub const fn resolve_borderless_dwm_margins(
+    backdrop_extended: bool,
+    borderless_shadow: bool,
+) -> Option<(i32, i32, i32, i32)> {
+    if backdrop_extended {
+        Some((-1, -1, -1, -1))
+    } else if borderless_shadow {
+        Some((0, 0, 1, 0))
+    } else {
+        None
+    }
+}
+
+/// 为指定原生窗口应用 Win11 DWM 圆角偏好（`DWMWA_WINDOW_CORNER_PREFERENCE`）。
+///
+/// 非 Windows 平台或空句柄安全返回 `false`，从不 panic。
+pub fn set_window_corner_preference(
+    hwnd: isize,
+    preference: crate::window::WindowCornerPreference,
+) -> bool {
+    #[cfg(windows)]
+    {
+        win32::set_window_corner_preference(hwnd, preference)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, preference);
+        false
+    }
+}
+
+/// 按显式每窗配置为无边框窗口应用 DWM 圆角与阴影，并持久化记录该窗口配置供子类化与
+/// `WM_DWMCOMPOSITIONCHANGED` 复用。
+pub fn apply_borderless_dwm_with_config(
+    hwnd: isize,
+    config: BorderlessDwmConfig,
+    has_backdrop: bool,
+) {
+    #[cfg(windows)]
+    {
+        win32::apply_borderless_dwm_with_config(hwnd, config, has_backdrop);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, config, has_backdrop);
+    }
+}
+
+/// 清理指定原生窗口在进程内缓存的无边框 DWM 配置记录（窗口销毁时调用）。
+pub fn unregister_borderless_dwm_config(hwnd: isize) {
+    #[cfg(windows)]
+    {
+        win32::unregister_borderless_dwm_config(hwnd);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+}
+
+/// 按已记录的每窗配置为无边框窗口应用 DWM 圆角与阴影。
+///
+/// 若窗口尚未记录每窗配置，则回退至 [`BorderlessDwmConfig::default`]。
 pub fn apply_borderless_dwm(hwnd: isize) {
     #[cfg(windows)]
     {
@@ -1186,8 +1353,23 @@ pub fn system_prefers_dark_mode() -> Option<bool> {
 /// 关闭材质（[`WindowBackdropMaterial::None`]）时则恢复顶部 1px 阴影边距 `(0, 0, 1, 0)`。
 #[must_use]
 pub const fn backdrop_dwm_frame_margins(material: WindowBackdropMaterial) -> (i32, i32, i32, i32) {
+    backdrop_dwm_frame_margins_with_shadow(material, true)
+}
+
+/// 按后景材质与无边框阴影开关计算 `DwmExtendFrameIntoClientArea` 边距 `(left, right, top, bottom)`。
+#[must_use]
+pub const fn backdrop_dwm_frame_margins_with_shadow(
+    material: WindowBackdropMaterial,
+    borderless_shadow: bool,
+) -> (i32, i32, i32, i32) {
     match material {
-        WindowBackdropMaterial::None => (0, 0, 1, 0),
+        WindowBackdropMaterial::None => {
+            if borderless_shadow {
+                (0, 0, 1, 0)
+            } else {
+                (0, 0, 0, 0)
+            }
+        }
         WindowBackdropMaterial::System
         | WindowBackdropMaterial::Mica
         | WindowBackdropMaterial::Acrylic
@@ -1317,6 +1499,28 @@ mod tests {
             (0, 0, 1, 0),
             "disabling backdrop must restore borderless 1px top shadow margin"
         );
+        assert_eq!(
+            backdrop_dwm_frame_margins_with_shadow(WindowBackdropMaterial::None, false),
+            (0, 0, 0, 0),
+            "disabling backdrop without borderless shadow must use zero margins"
+        );
+        assert_eq!(
+            resolve_borderless_dwm_margins(true, false),
+            Some((-1, -1, -1, -1))
+        );
+        assert_eq!(
+            resolve_borderless_dwm_margins(true, true),
+            Some((-1, -1, -1, -1))
+        );
+        assert_eq!(
+            resolve_borderless_dwm_margins(false, true),
+            Some((0, 0, 1, 0))
+        );
+        assert_eq!(resolve_borderless_dwm_margins(false, false), None);
+        assert!(!set_window_corner_preference(
+            0,
+            crate::window::WindowCornerPreference::DoNotRound
+        ));
     }
 
     #[test]

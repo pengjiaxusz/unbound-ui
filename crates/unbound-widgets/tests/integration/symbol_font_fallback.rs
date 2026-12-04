@@ -8,18 +8,18 @@ use unbound_gpu::data::PrimType;
 use unbound_math::Rect;
 use unbound_text::{GlyphCache, SymbolFontPolicy, TextEngine};
 use unbound_theme::Token;
-use unbound_widgets::shell::{emit_shell_icon_primitives, ShellIcon};
+use unbound_widgets::shell::{ShellIcon, emit_shell_icon_primitives};
 use unbound_widgets::slot_fixture::{
+    CANONICAL_APP_BAR_BUTTON_HEIGHT, CANONICAL_APP_BAR_BUTTON_WIDTH,
+    CANONICAL_APP_BAR_TOGGLE_BUTTON_HEIGHT, CANONICAL_APP_BAR_TOGGLE_BUTTON_WIDTH, FixtureState,
     emit_canonical_app_bar_button_fixture, emit_canonical_app_bar_toggle_button_fixture,
-    emit_canonical_command_bar_fixture, FixtureState, CANONICAL_APP_BAR_BUTTON_HEIGHT,
-    CANONICAL_APP_BAR_BUTTON_WIDTH, CANONICAL_APP_BAR_TOGGLE_BUTTON_HEIGHT,
-    CANONICAL_APP_BAR_TOGGLE_BUTTON_WIDTH,
+    emit_canonical_command_bar_fixture,
 };
 use unbound_widgets::{
-    emit_calendar_view, emit_rating, render_rating_with_text, CalendarDatePickerDesc,
-    CalendarDatePickerState, CalendarSelectionMode, CalendarState, ControlState, DatePickerDesc,
-    NaiveDate, PointerPhase, RatingDesc, TextCtx, UiWidget, WidgetOutput,
-    CALENDAR_DATE_PICKER_HEIGHT,
+    CALENDAR_DATE_PICKER_HEIGHT, CalendarDatePickerDesc, CalendarDatePickerState,
+    CalendarSelectionMode, CalendarState, ControlState, DatePickerDesc, NaiveDate, PointerPhase,
+    RatingDesc, TextCtx, UiWidget, WidgetOutput, emit_calendar_view, emit_rating,
+    render_rating_with_text,
 };
 
 /// 构造无头测试用的文本上下文。

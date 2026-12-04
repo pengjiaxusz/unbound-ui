@@ -11,8 +11,8 @@ use unbound_app::prelude::*;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::ThemeKind;
 use unbound_widgets::address_bar::{
-    address_bar_sub_node, compute_layout as compute_address_bar_layout, AddressBarDesc,
-    AddressBarHitKind, AddressBarState, BreadcrumbDropdownAnchor, BreadcrumbDropdownItem,
+    AddressBarDesc, AddressBarHitKind, AddressBarState, BreadcrumbDropdownAnchor,
+    BreadcrumbDropdownItem, address_bar_sub_node, compute_layout as compute_address_bar_layout,
 };
 
 struct OverlayOcclusionTestApp {

@@ -21,20 +21,20 @@ use unbound_theme::{Palette, ThemeKind, ThemeLut, Token};
 use unbound_widgets::button::ButtonTokens;
 use unbound_widgets::primitive;
 use unbound_widgets::slot_fixture::{
-    emit_canonical_text_rows_fixture, FixtureState, STANDARD_STACK_SPACING,
+    FixtureState, STANDARD_STACK_SPACING, emit_canonical_text_rows_fixture,
 };
 use unbound_widgets::{
-    emit_calendar_view, emit_rich_edit_box, emit_scroll_view, AppBarSeparatorDesc, ButtonDesc,
-    ButtonVariant, CalendarDatePickerDesc, CalendarDatePickerState, CalendarDisplayMode,
-    CalendarSelectionMode, CalendarState, CheckboxDesc, ControlState, DatePickerDesc,
-    DatePickerWheelDesc, DatePickerWheelState, DropDownButtonDesc, DropDownButtonState,
-    HyperlinkButtonDesc, NaiveDate, PasswordBoxDesc, PasswordBoxState, PointerPhase,
-    RepeatButtonDesc, RepeatButtonState, RichEditBoxDesc, ScrollState, ScrollViewDesc, SelectDesc,
-    SliderDesc, SwitchDesc, TextCtx, TextInputDesc, ToggleSplitButtonDesc, ToggleSplitButtonState,
-    UiWidget, WidgetOutput,
+    AppBarSeparatorDesc, ButtonDesc, ButtonVariant, CalendarDatePickerDesc,
+    CalendarDatePickerState, CalendarDisplayMode, CalendarSelectionMode, CalendarState,
+    CheckboxDesc, ControlState, DatePickerDesc, DatePickerWheelDesc, DatePickerWheelState,
+    DropDownButtonDesc, DropDownButtonState, HyperlinkButtonDesc, NaiveDate, PasswordBoxDesc,
+    PasswordBoxState, PointerPhase, RepeatButtonDesc, RepeatButtonState, RichEditBoxDesc,
+    ScrollState, ScrollViewDesc, SelectDesc, SliderDesc, SwitchDesc, TextCtx, TextInputDesc,
+    ToggleSplitButtonDesc, ToggleSplitButtonState, UiWidget, WidgetOutput, emit_calendar_view,
+    emit_rich_edit_box, emit_scroll_view,
 };
 
-use crate::gallery::{palette, Gallery, Labels};
+use crate::gallery::{Gallery, Labels, palette};
 use crate::shot::write_bgra_png;
 use crate::theme;
 

@@ -17,7 +17,7 @@
 use unbound_math::Vec2;
 
 use crate::cursor::{CursorKind, CursorSource, CursorStack};
-use crate::hit::{pick, pick_stack, HitRegion, PORTAL_LAYER};
+use crate::hit::{HitRegion, PORTAL_LAYER, pick, pick_stack};
 use crate::pointer::{PointerButton, PointerConfig, PointerEvent, PointerState};
 
 /// 将指针输入路由到各命中区域。
@@ -101,6 +101,14 @@ impl Router {
     pub fn set_tool_cursor(&mut self, cursor: CursorKind) {
         self.tool_cursor = cursor;
         self.refresh_cursor();
+    }
+
+    /// 同步更新路由器记录的最近指针位置，不触发状态机事件派发。
+    ///
+    /// 用于 DevTools 等高优先级覆盖层在短路指针移动事件时保持 `last_position`
+    /// 与当前真实指针坐标一致，避免后续 `set_regions` 重放陈旧宿主坐标。
+    pub fn set_last_position(&mut self, pos: Vec2) {
+        self.last_position = Some(pos);
     }
 
     /// 指针状态，供需要原始捕获/拖拽标志的手势使用。
@@ -310,37 +318,48 @@ impl Router {
             };
             self.cursors.push(CursorSource::Capture, kind);
         }
-        const SOURCES: [CursorSource; 5] = [
-            CursorSource::Overlay,
-            CursorSource::Handle,
-            CursorSource::CanvasTool,
-            CursorSource::Text,
-            CursorSource::Default,
-        ];
-        for source in SOURCES {
-            let mut best: Option<((u8, u32, u64), CursorKind)> = None;
+        // 第一遍：找出覆盖 `position` 的所有命中区域中的最高 `layer`。
+        // 高层区域（如浮层或调试层）覆盖指针时，严格阻断低层宿主控件的光标穿透。
+        let mut top_layer: Option<u8> = None;
+        for region in &self.regions {
+            if !region.hit(position) {
+                continue;
+            }
+            top_layer = Some(top_layer.map_or(region.layer, |cur| cur.max(region.layer)));
+        }
+
+        // 第二遍：仅在最高 `layer` 内按 `(z, node)` 挑选声明了 `cursor.is_some()` 的最顶层区域；
+        // 若最高层覆盖了 `position` 但没有任何区域显式声明光标，则解析为 `CursorKind::Default`，
+        // 绝不穿透到低层宿主控件的 `Pointer` / `Text` 光标。
+        if let Some(layer) = top_layer {
+            let mut best: Option<((u32, u64), CursorKind)> = None;
             for region in &self.regions {
-                let Some(kind) = region.cursor else { continue };
-                let region_source = if region.layer >= PORTAL_LAYER {
-                    CursorSource::Overlay
-                } else {
-                    kind.source()
-                };
-                if region_source != source || !region.hit(position) {
+                if region.layer != layer || !region.hit(position) {
                     continue;
                 }
-                let rank = (region.layer, region.z, region.node);
+                let Some(kind) = region.cursor else { continue };
+                let rank = (region.z, region.node);
                 if best.is_none_or(|(current, _)| rank > current) {
                     best = Some((rank, kind));
                 }
             }
             if let Some((_, kind)) = best {
+                let source = if layer >= PORTAL_LAYER {
+                    CursorSource::Overlay
+                } else {
+                    kind.source()
+                };
                 self.cursors.push(source, kind);
+            } else if layer >= PORTAL_LAYER {
+                // 浮层或调试层覆盖了指针但未显式声明光标时，压入 Default 阻止工具光标穿透。
+                self.cursors
+                    .push(CursorSource::Overlay, CursorKind::Default);
             }
         }
-        // 仅当工具确实请求了光标时才占领工具槽位：
+
+        // 仅当工具确实请求了光标且未被浮层/调试层遮挡时才占领工具槽位：
         // 在此处推入 `Default` 会压过普通悬停控件的光标。
-        if self.tool_cursor != CursorKind::Default {
+        if self.tool_cursor != CursorKind::Default && top_layer.is_none_or(|l| l < PORTAL_LAYER) {
             self.cursors
                 .push(CursorSource::CanvasTool, self.tool_cursor);
         }
@@ -495,7 +514,7 @@ mod tests {
     fn a_grab_capture_turns_grabbing_only_while_dragging() {
         let mut r = router();
         r.set_regions(vec![
-            HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Grab)
+            HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Grab),
         ]);
         r.pointer_move(Vec2::new(10.0, 10.0));
         assert_eq!(r.cursor(), CursorKind::Grab);
@@ -533,8 +552,10 @@ mod tests {
     #[test]
     fn a_click_on_a_rounded_button_ignores_the_corner() {
         let mut r = router();
-        r.set_regions(vec![HitRegion::new(5, 1, 0, rect(0.0, 0.0, 100.0, 100.0))
-            .with_shape(Shape::Rounded { radii: [30.0; 4] })]);
+        r.set_regions(vec![
+            HitRegion::new(5, 1, 0, rect(0.0, 0.0, 100.0, 100.0))
+                .with_shape(Shape::Rounded { radii: [30.0; 4] }),
+        ]);
         let corner = r.pointer_down(Vec2::new(2.0, 2.0), 0.0).unwrap();
         assert_eq!(corner.target(), None);
         let centre = r.pointer_down(Vec2::new(50.0, 50.0), 0.1).unwrap();
@@ -783,8 +804,59 @@ mod tests {
                 ..
             }
         )));
-        assert!(!up_events
-            .iter()
-            .any(|ev| matches!(ev, PointerEvent::Click { .. })));
+        assert!(
+            !up_events
+                .iter()
+                .any(|ev| matches!(ev, PointerEvent::Click { .. }))
+        );
+    }
+
+    #[test]
+    fn higher_layer_occludes_lower_layer_pointer_cursor_even_without_explicit_cursor() {
+        let mut r = router();
+        let lower_button =
+            HitRegion::new(1, 1, 0, rect(0.0, 0.0, 200.0, 200.0)).with_cursor(CursorKind::Pointer);
+        // 高层调试遮挡区（cursor: None）覆盖低层按钮，绝不能穿透出 Pointer。
+        let debug_panel_no_cursor = HitRegion::new(
+            10,
+            crate::hit::DEBUG_LAYER,
+            100,
+            rect(50.0, 0.0, 150.0, 200.0),
+        );
+        r.set_regions(vec![lower_button.clone(), debug_panel_no_cursor]);
+
+        r.pointer_move(Vec2::new(100.0, 100.0));
+        assert_eq!(r.cursor(), CursorKind::Default);
+
+        // 高层显式声明 Default，且同层高 z_index 手柄声明 ResizeEastWest 时，手柄优先胜出。
+        let debug_panel_default = HitRegion::new(
+            10,
+            crate::hit::DEBUG_LAYER,
+            100,
+            rect(50.0, 0.0, 150.0, 200.0),
+        )
+        .with_cursor(CursorKind::Default);
+        let resize_handle = HitRegion::new(
+            11,
+            crate::hit::DEBUG_LAYER,
+            136,
+            rect(50.0, 0.0, 8.0, 200.0),
+        )
+        .with_cursor(CursorKind::ResizeEastWest);
+        r.set_regions(vec![lower_button, debug_panel_default, resize_handle]);
+
+        // 落在手柄区域内：必须稳定为 ResizeEastWest。
+        r.pointer_move(Vec2::new(54.0, 100.0));
+        assert_eq!(r.cursor(), CursorKind::ResizeEastWest);
+
+        // 落在面板空白区：阻断底层 Pointer，稳定为 Default。
+        r.pointer_move(Vec2::new(120.0, 100.0));
+        assert_eq!(r.cursor(), CursorKind::Default);
+
+        // 通过 set_last_position 同步位置后重设区域，不回放陈旧坐标。
+        r.set_last_position(Vec2::new(54.0, 100.0));
+        let regions = r.regions().to_vec();
+        r.set_regions(regions);
+        assert_eq!(r.cursor(), CursorKind::ResizeEastWest);
     }
 }

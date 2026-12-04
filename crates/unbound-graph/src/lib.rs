@@ -30,6 +30,6 @@ pub use graph::{
     TextureRole,
 };
 pub use pool::{
-    box_blur_passes, gaussian_kernel, kernel_weight, OffscreenPool, PooledTexture, TextureDesc,
-    TextureFormat,
+    OffscreenPool, PooledTexture, TextureDesc, TextureFormat, box_blur_passes, gaussian_kernel,
+    kernel_weight,
 };

@@ -24,7 +24,7 @@ use unbound_asset::video::{
 
 use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
 use crate::inspector::{
-    ExternalImageDesc, ExternalMemoryHandleKind, ExternalMemoryImporter, EXTENDED_EXTERNAL_SLOTS,
+    EXTENDED_EXTERNAL_SLOTS, ExternalImageDesc, ExternalMemoryHandleKind, ExternalMemoryImporter,
 };
 use crate::pipeline::{ExternalTextureSlots, Pipelines};
 
@@ -1130,13 +1130,15 @@ impl VideoAsyncStagingRing {
             let pre_compute = [
                 video_image_barrier(
                     imported.image,
-                    vk::ImageLayout::GENERAL,
+                    vk::ImageLayout::UNDEFINED,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     vk::PipelineStageFlags2::TOP_OF_PIPE,
                     vk::AccessFlags2::NONE,
                     vk::PipelineStageFlags2::COMPUTE_SHADER,
                     vk::AccessFlags2::SHADER_SAMPLED_READ,
-                ),
+                )
+                .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+                .dst_queue_family_index(gpu.families.graphics),
                 video_image_barrier(
                     target_rgba.image,
                     target_rgba.layout,
@@ -1231,6 +1233,8 @@ pub(crate) struct VideoSurfaceManager {
     ring: VideoAsyncStagingRing,
     surfaces: HashMap<u32, VideoSurface>,
     deferred_destroys: VideoDeferredDestroyQueue<VideoDeferredResource>,
+    /// 设备丢失恢复后将视频上传强制降级为安全的 Tier 2 异步 Staging，禁止再次尝试 Win32 外部显存零拷贝导入。
+    external_zero_copy_demoted: bool,
 }
 
 impl VideoSurfaceManager {
@@ -1240,7 +1244,19 @@ impl VideoSurfaceManager {
             ring,
             surfaces: HashMap::new(),
             deferred_destroys: VideoDeferredDestroyQueue::new(),
+            external_zero_copy_demoted: false,
         })
+    }
+
+    /// 在运行期发生 GPU 设备丢失后将当前渲染器降级为纯 Tier 2 异步 Staging 路径。
+    pub(crate) fn demote_to_async_staging(&mut self) {
+        self.external_zero_copy_demoted = true;
+    }
+
+    /// 返回是否已因运行期设备丢失将外部显存零拷贝路径降级为 Tier 2。
+    #[must_use]
+    pub(crate) const fn is_external_zero_copy_demoted(&self) -> bool {
+        self.external_zero_copy_demoted
     }
 
     pub(crate) fn contains_slot(&self, slot: u32) -> bool {
@@ -1360,15 +1376,23 @@ impl VideoSurfaceManager {
                 handle,
                 fallback_cpu,
             } => {
-                match self.try_upload_via_win32_zero_copy(
-                    gpu,
-                    pipelines,
-                    slot,
-                    current_frame,
-                    frames_in_flight,
-                    frame,
-                    handle,
-                ) {
+                let tier1_res = if self.external_zero_copy_demoted {
+                    Err(GpuError::InvalidArgument(
+                        "Win32 external memory zero-copy was demoted to AsyncStaging after GPU device loss"
+                            .into(),
+                    ))
+                } else {
+                    self.try_upload_via_win32_zero_copy(
+                        gpu,
+                        pipelines,
+                        slot,
+                        current_frame,
+                        frames_in_flight,
+                        frame,
+                        handle,
+                    )
+                };
+                match tier1_res {
                     Ok(()) => Ok(VideoUploadTier::ExternalMemoryZeroCopy),
                     Err(tier1_err) => {
                         if let Some((fb_data, fb_planes)) = fallback_cpu {
@@ -1648,15 +1672,54 @@ fn import_win32_external_video_image(
     let (vk_format, handle_type) = ExternalMemoryImporter::prepare_import(&desc)
         .map_err(|msg| GpuError::InvalidArgument(msg.to_string()))?;
 
-    // SAFETY: 已校验设备启用 `VK_KHR_external_memory_win32` 且描述符合法；失败时完整回滚已创建句柄。
+    // SAFETY: 已校验设备启用 `VK_KHR_external_memory_win32` 且描述符合法；导入前先通过物理设备
+    // 外部图像格式能力查询确认驱动支持 `IMPORTABLE` 与尺寸上限，失败时完整回滚已创建句柄。
     unsafe {
+        let image_flags =
+            vk::ImageCreateFlags::MUTABLE_FORMAT | vk::ImageCreateFlags::EXTENDED_USAGE;
+        let mut ext_fmt_info =
+            vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(handle_type);
+        let fmt_info = vk::PhysicalDeviceImageFormatInfo2::default()
+            .format(vk_format)
+            .ty(vk::ImageType::TYPE_2D)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(vk::ImageUsageFlags::SAMPLED)
+            .flags(image_flags)
+            .push_next(&mut ext_fmt_info);
+        let mut ext_fmt_props = vk::ExternalImageFormatProperties::default();
+        let mut fmt_props = vk::ImageFormatProperties2::default().push_next(&mut ext_fmt_props);
+        if let Err(err) = gpu.instance.get_physical_device_image_format_properties2(
+            gpu.physical,
+            &fmt_info,
+            &mut fmt_props,
+        ) {
+            return Err(GpuError::InvalidArgument(format!(
+                "physical device does not support importing external video format {vk_format:?} ({handle_type:?}): {err:?}"
+            )));
+        }
+        let max_extent = fmt_props.image_format_properties.max_extent;
+        let ext_features = ext_fmt_props
+            .external_memory_properties
+            .external_memory_features;
+        if !ext_features.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE) {
+            return Err(GpuError::InvalidArgument(format!(
+                "external video format {vk_format:?} ({handle_type:?}) lacks IMPORTABLE feature"
+            )));
+        }
+        if width > max_extent.width || height > max_extent.height {
+            return Err(GpuError::InvalidArgument(format!(
+                "external video extent {width}x{height} exceeds driver limit {}x{}",
+                max_extent.width, max_extent.height
+            )));
+        }
+
         let device = &gpu.device;
         let mut ext_image_info =
             vk::ExternalMemoryImageCreateInfo::default().handle_types(handle_type);
         let image = device
             .create_image(
                 &vk::ImageCreateInfo::default()
-                    .flags(vk::ImageCreateFlags::MUTABLE_FORMAT)
+                    .flags(image_flags)
                     .image_type(vk::ImageType::TYPE_2D)
                     .format(vk_format)
                     .extent(vk::Extent3D {
@@ -1803,11 +1866,7 @@ fn video_image_barrier(
 const fn align_up_u64(value: u64, align: u64) -> u64 {
     let a = if align == 0 { 1 } else { align };
     let rem = value % a;
-    if rem == 0 {
-        value
-    } else {
-        value + (a - rem)
-    }
+    if rem == 0 { value } else { value + (a - rem) }
 }
 
 // ---------------------------------------------------------------------------

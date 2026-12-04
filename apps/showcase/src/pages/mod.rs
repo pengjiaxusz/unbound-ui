@@ -28,8 +28,8 @@ use crate::canvas::Canvas;
 use crate::state::GalleryState;
 
 pub use components::{
-    component_card_index, component_nav_label, component_nav_label_localized,
-    component_scroll_offset, showcase_entry_for_widget, SIDEBAR_COMPONENT_IDS,
+    SIDEBAR_COMPONENT_IDS, component_card_index, component_nav_label,
+    component_nav_label_localized, component_scroll_offset, showcase_entry_for_widget,
 };
 pub use systems::SubsystemId;
 

@@ -3,7 +3,7 @@
 use accesskit::{Action, TreeUpdate};
 use unbound_a11y::{A11yAction, Semantics};
 use unbound_math::Rect;
-use unbound_platform::{action_request, A11yBridge, A11yTransport};
+use unbound_platform::{A11yBridge, A11yTransport, action_request};
 
 #[derive(Default)]
 struct Recorder {
@@ -67,9 +67,11 @@ fn set_value_carries_the_text_and_unknown_actions_are_dropped() {
     assert_eq!(translated.action, A11yAction::SetValue);
     assert_eq!(translated.value.as_deref(), Some("hello"));
 
-    assert!(bridge
-        .translate(&action_request(Action::ScrollLeft, 7, None))
-        .is_none());
+    assert!(
+        bridge
+            .translate(&action_request(Action::ScrollLeft, 7, None))
+            .is_none()
+    );
 }
 
 /// 模拟 UI Automation：辅助技术接入之前不消费任何更新。

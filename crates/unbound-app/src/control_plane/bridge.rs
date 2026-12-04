@@ -8,8 +8,8 @@
 //! 3. **禁止第二套语义**：树快照与节点查询直接消费 `unbound_a11y::Semantics`。
 
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashSet;
@@ -29,10 +29,10 @@ use crate::gesture_session::{GestureSessionManager, GestureStepOutcome, GestureT
 use crate::{AppEvent, AppKey, AppRuntime, Application, DirtyFlags, Modifiers};
 
 use super::protocol::{
-    encode_base64, ActionOutcome, ClockAdvanceOutcome, CommandInfo, DndInjectOutcome,
-    DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, GestureOutcome,
-    NodeQuerySpec, NodeSnapshot, ReproStep, ScreenshotResult, SemanticActionSpec, TreeSnapshot,
-    WaitConditionSpec,
+    ActionOutcome, ClockAdvanceOutcome, CommandInfo, DndInjectOutcome, DndInjectSpec,
+    DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, GestureOutcome, NodeQuerySpec,
+    NodeSnapshot, ReproStep, ScreenshotResult, SemanticActionSpec, TreeSnapshot, WaitConditionSpec,
+    encode_base64,
 };
 
 /// 默认单次请求等待 UI 线程回执的超时时间。

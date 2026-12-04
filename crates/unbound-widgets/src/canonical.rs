@@ -257,7 +257,7 @@ impl ControlOrigin {
                 "https://livecharts.dev/docs/winui/2.0.0-rc1/Overview.Installation"
             }
             Self::PowerToys => "https://github.com/microsoft/PowerToys",
-            Self::UnboundNative => "https://github.com/pengjiaxusz/unbound-ui",
+            Self::UnboundNative => "https://github.com/unbound-ui/unbound-ui",
         }
     }
 }
@@ -2164,10 +2164,12 @@ mod tests {
             WidgetCatalogId::TabView.capabilities().overflow,
             OverflowStrategy::TabStripButtons
         );
-        assert!(!WidgetCatalogId::TabView
-            .capabilities()
-            .overflow
-            .uses_overlay_scrollbar());
+        assert!(
+            !WidgetCatalogId::TabView
+                .capabilities()
+                .overflow
+                .uses_overlay_scrollbar()
+        );
         assert_eq!(
             WidgetCatalogId::Form.capabilities().overflow,
             OverflowStrategy::ExternalScrollView

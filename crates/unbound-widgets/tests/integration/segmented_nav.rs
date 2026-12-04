@@ -2,10 +2,10 @@
 //!
 
 use unbound_math::Rect;
-use unbound_widgets::segmented::{
-    emit_segmented_segment, reduce_segmented_key, SegmentedDesc, SegmentedKey, SegmentedTokens,
-};
 use unbound_widgets::ControlState;
+use unbound_widgets::segmented::{
+    SegmentedDesc, SegmentedKey, SegmentedTokens, emit_segmented_segment, reduce_segmented_key,
+};
 
 fn desc() -> SegmentedDesc {
     SegmentedDesc::new(

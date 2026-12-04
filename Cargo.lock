@@ -1491,6 +1491,7 @@ dependencies = [
  "unbound-theme",
  "unbound-vector",
  "unbound-widgets",
+ "unbound-workspace",
  "unbound-world",
 ]
 
@@ -2054,6 +2055,22 @@ name = "unbound-theme"
 version = "0.1.0"
 dependencies = [
  "unbound-math",
+]
+
+[[package]]
+name = "unbound-ui"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "raw-window-handle",
+ "unbound-gpu",
+ "unbound-headless",
+ "unbound-math",
+ "unbound-platform",
+ "unbound-text",
+ "unbound-theme",
+ "unbound-widgets",
+ "unbound-world",
 ]
 
 [[package]]

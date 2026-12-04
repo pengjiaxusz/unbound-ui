@@ -2,15 +2,15 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use unbound_app::control_plane::{
-    resolve_enabled_policy, run_headless_control_host, select_manifest, ControlPlaneConfig,
-    ControlPlaneGateway, ControlPlanePolicy, ExtensionCallback, ScreenshotCallback, WindowSummary,
-    TEST_INJECTORS_DISABLED_CODE,
+    ControlPlaneConfig, ControlPlaneGateway, ControlPlanePolicy, ExtensionCallback,
+    ScreenshotCallback, TEST_INJECTORS_DISABLED_CODE, WindowSummary, resolve_enabled_policy,
+    run_headless_control_host, select_manifest,
 };
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,

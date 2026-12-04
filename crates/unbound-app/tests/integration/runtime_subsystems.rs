@@ -2,8 +2,8 @@
 //! 跨线程结果、快捷键映射以及滚轮 / 右键菜单路径。
 //!
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use unbound_app::{

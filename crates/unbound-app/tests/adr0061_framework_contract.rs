@@ -17,12 +17,12 @@ use unbound_app::{
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType};
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
-use unbound_widgets::context_menu::{ContextClose, ContextMenuState};
-use unbound_widgets::menu::{MenuDesc, MenuItem, CONTEXT_MENU_ITEM_HEIGHT, MENU_PANEL_PADDING};
-use unbound_widgets::scroll::{
-    scrollbar_thumb_node, scrollbar_track_node, ScrollBarStyle, ScrollBarVisibility, ScrollbarAxis,
-};
 use unbound_widgets::Draw2dCommand;
+use unbound_widgets::context_menu::{ContextClose, ContextMenuState};
+use unbound_widgets::menu::{CONTEXT_MENU_ITEM_HEIGHT, MENU_PANEL_PADDING, MenuDesc, MenuItem};
+use unbound_widgets::scroll::{
+    ScrollBarStyle, ScrollBarVisibility, ScrollbarAxis, scrollbar_thumb_node, scrollbar_track_node,
+};
 
 // ============================================================================
 // #515：ViewBuilder::canvas_draw_list 批绘制与外部纹理句柄绑定
@@ -276,12 +276,14 @@ fn scroll_view_hidden_visibility_emits_no_scrollbar() {
     );
     rt.frame(1.0 / 60.0);
 
-    assert!(rt
-        .scrollbar_track_rect(SCROLL_KEY, ScrollbarAxis::Vertical)
-        .is_none());
-    assert!(rt
-        .scrollbar_thumb_rect(SCROLL_KEY, ScrollbarAxis::Vertical)
-        .is_none());
+    assert!(
+        rt.scrollbar_track_rect(SCROLL_KEY, ScrollbarAxis::Vertical)
+            .is_none()
+    );
+    assert!(
+        rt.scrollbar_thumb_rect(SCROLL_KEY, ScrollbarAxis::Vertical)
+            .is_none()
+    );
     assert!(!rt.is_scrollbar_hovered(SCROLL_KEY));
 
     let track_node = scrollbar_track_node(SCROLL_KEY, ScrollbarAxis::Vertical);

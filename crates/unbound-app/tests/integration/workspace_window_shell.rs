@@ -23,8 +23,8 @@ use unbound_input::PointerButton;
 use unbound_math::Vec2;
 use unbound_theme::Token;
 use unbound_widgets::{
-    workspace_overflow_item_node, ChromeCollapsePhase, WorkspaceZLayer, TITLE_BAR_MAXIMIZE_ID,
-    WORKSPACE_TAB_MIN_WIDTH,
+    ChromeCollapsePhase, TITLE_BAR_MAXIMIZE_ID, WORKSPACE_TAB_MIN_WIDTH, WorkspaceZLayer,
+    workspace_overflow_item_node,
 };
 use unbound_workspace::{
     BeforeCloseContext, CloseDecision, ContentId, LayoutNode, NodeId as WorkspaceNodeId, SlotId,
@@ -637,12 +637,13 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
     rt.tick(0.016);
     rt.tick(1.300);
     rt.frame(0.0);
-    assert!(rt
-        .app()
-        .shell
-        .borrow()
-        .chrome_collapse_state()
-        .is_collapsed());
+    assert!(
+        rt.app()
+            .shell
+            .borrow()
+            .chrome_collapse_state()
+            .is_collapsed()
+    );
 
     rt.app().shell.borrow_mut().set_docking_overlay_active(true);
     rt.frame(0.016);
@@ -659,12 +660,13 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
     rt.tick(0.016);
     rt.tick(1.300);
     rt.frame(0.0);
-    assert!(rt
-        .app()
-        .shell
-        .borrow()
-        .chrome_collapse_state()
-        .is_collapsed());
+    assert!(
+        rt.app()
+            .shell
+            .borrow()
+            .chrome_collapse_state()
+            .is_collapsed()
+    );
 
     rt.app()
         .shell

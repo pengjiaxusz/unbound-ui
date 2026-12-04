@@ -880,10 +880,11 @@ mod tests {
 
         let plan = cache.plan(Rect::new(0.0, 0.0, 1000.0, 700.0), 1.0, 0);
         assert_eq!(plan.draws.len(), 4);
-        assert!(plan
-            .draws
-            .iter()
-            .all(|d| d.is_fallback && d.resident_key == root));
+        assert!(
+            plan.draws
+                .iter()
+                .all(|d| d.is_fallback && d.resident_key == root)
+        );
 
         // 四个子块的 UV 面积之和应精确等于 1.0。
         let total_uv_area: f32 = plan.draws.iter().map(|d| d.sample_uv.area()).sum();

@@ -38,8 +38,8 @@ use core::time::Duration;
 use std::time::Instant;
 
 pub use frame::{Frame, FrameBuilder, NodeKind, NodeSnapshot, SourceLoc, TextColors};
-pub use rules::{check, Diagnostic, Rule};
-pub use snapshot::{capture, open, restore, FrameSnapshot, SnapNode, TimeTravel};
+pub use rules::{Diagnostic, Rule, check};
+pub use snapshot::{FrameSnapshot, SnapNode, TimeTravel, capture, open, restore};
 
 /// 单次验证过程的结果。
 #[derive(Clone, Debug)]

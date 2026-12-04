@@ -219,11 +219,7 @@ impl<'a> AgentView<'a> {
     #[must_use]
     pub fn find_unique(&self, query: &NodeQuery) -> Option<u64> {
         let mut hits = self.query(query);
-        if hits.len() == 1 {
-            hits.pop()
-        } else {
-            None
-        }
+        if hits.len() == 1 { hits.pop() } else { None }
     }
 
     /// 导出整棵语义树快照。

@@ -23,15 +23,16 @@ use unbound_math::{Rect, Vec2};
 use unbound_platform::backend::{Flow, PlatformApp, PlatformWindow};
 use unbound_platform::window::{
     ButtonState, MouseButton, PlatformEvent, PlatformState, SurfaceAlpha, WindowConfig,
+    WindowCornerPreference,
 };
 use unbound_platform::{
-    system_prefers_dark_mode, Extent, FrameHitMetrics, NativeWindow, WindowBackdropMaterial,
+    Extent, FrameHitMetrics, NativeWindow, WindowBackdropMaterial, system_prefers_dark_mode,
 };
 use unbound_theme::{ThemeKind, ThemeLut, ThemeSet, Token};
 use unbound_widgets::title_bar::{
-    TitleBarChrome, WindowCaptionButton, WindowCaptionKind, TITLE_BAR_CAPTION_WIDTH,
-    TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID, TITLE_BAR_HEIGHT, TITLE_BAR_MAXIMIZE_ID,
-    TITLE_BAR_MINIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH,
+    TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID, TITLE_BAR_HEIGHT,
+    TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID, TitleBarChrome,
+    WindowCaptionButton, WindowCaptionKind,
 };
 use unbound_widgets::{ControlState, PointerPhase, UiWidget};
 
@@ -207,6 +208,12 @@ pub struct AppConfig {
     pub splash: SplashConfig,
     /// 工作区、垂直标签栏与命名工作空间开关配置（默认保持单视图向后兼容）。
     pub workspace: WorkspaceConfig,
+    /// 内置 UI DevTools 启用策略（默认 [`unbound_widgets::DevToolsPolicy::Enabled`]）。
+    pub devtools_policy: unbound_widgets::DevToolsPolicy,
+    /// 窗口圆角偏好（默认 [`WindowCornerPreference::Default`]）。
+    pub corner_preference: WindowCornerPreference,
+    /// 无边框窗口是否启用 1px 顶边 DWM 阴影扩展（默认 `true`）。
+    pub borderless_shadow: bool,
 }
 
 impl Default for AppConfig {
@@ -225,6 +232,9 @@ impl Default for AppConfig {
             show_title_bar_icon: true,
             splash: SplashConfig::default(),
             workspace: WorkspaceConfig::default(),
+            devtools_policy: unbound_widgets::DevToolsPolicy::Enabled,
+            corner_preference: WindowCornerPreference::Default,
+            borderless_shadow: true,
         }
     }
 }
@@ -234,6 +244,20 @@ impl AppConfig {
     #[must_use]
     pub const fn with_workspace(mut self, workspace: WorkspaceConfig) -> Self {
         self.workspace = workspace;
+        self
+    }
+
+    /// 设置窗口圆角偏好（映射至 Win11 `DWMWA_WINDOW_CORNER_PREFERENCE`）。
+    #[must_use]
+    pub const fn with_corner_preference(mut self, preference: WindowCornerPreference) -> Self {
+        self.corner_preference = preference;
+        self
+    }
+
+    /// 设置无边框窗口是否启用 1px 顶边 DWM 阴影扩展。
+    #[must_use]
+    pub const fn with_borderless_shadow(mut self, enabled: bool) -> Self {
+        self.borderless_shadow = enabled;
         self
     }
 
@@ -1441,6 +1465,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 
         if let Err(err) = renderer.render_into_swapchain(&upload, &image, width, height) {
             eprintln!("warning: render_into_swapchain failed: {err}");
+            self.swapchain_dirty = true;
             return Flow::Continue;
         }
 
@@ -1506,6 +1531,8 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         backdrop: wants_backdrop,
         window_icon: Some(resolved_icon.to_window_icon()),
         dark_window_icon: resolved_icon.to_dark_window_icon(),
+        corner_preference: config.corner_preference,
+        borderless_shadow: config.borderless_shadow,
         ..Default::default()
     };
 

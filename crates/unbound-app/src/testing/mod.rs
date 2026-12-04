@@ -5,13 +5,13 @@ mod offscreen;
 mod virtual_desktop;
 
 #[cfg(feature = "offscreen-test")]
-pub use offscreen::{shared_offscreen_gpu, OffscreenInitError, OffscreenTestHarness, RgbaImage};
-#[cfg(feature = "offscreen-test")]
-pub use virtual_desktop::{composite_rgba_layers, VirtualDesktopComposite};
+pub use offscreen::{OffscreenInitError, OffscreenTestHarness, RgbaImage, shared_offscreen_gpu};
 pub use virtual_desktop::{
     DesktopCompositeMetadata, DesktopWindowCompositeEntry, GestureEvidenceBundle,
     GestureEvidenceStage, GestureEvidenceStageMetadata, VirtualDesktopHarness, VirtualMonitor,
 };
+#[cfg(feature = "offscreen-test")]
+pub use virtual_desktop::{VirtualDesktopComposite, composite_rgba_layers};
 
 use unbound_input::PointerButton;
 use unbound_math::Vec2;

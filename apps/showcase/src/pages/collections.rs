@@ -4,9 +4,9 @@
 use accesskit::Role;
 use unbound_app::AssetResidency;
 use unbound_math::{Rect, Vec2};
-use unbound_widgets::image::{emit_image_with_assets, ImageDesc, ObjectFit};
-use unbound_widgets::progress::{emit_progress, ProgressDesc, ProgressState};
-use unbound_widgets::skeleton::{emit_skeleton, SkeletonDesc, SkeletonState, SKELETON_PERIOD};
+use unbound_widgets::image::{ImageDesc, ObjectFit, emit_image_with_assets};
+use unbound_widgets::progress::{ProgressDesc, ProgressState, emit_progress};
+use unbound_widgets::skeleton::{SKELETON_PERIOD, SkeletonDesc, SkeletonState, emit_skeleton};
 use unbound_widgets::{ControlState, WidgetCatalogId};
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};

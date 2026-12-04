@@ -13,8 +13,8 @@ use rustc_hash::FxHashMap;
 use unbound_gpu::device::GpuError;
 use unbound_gpu::pipeline::{EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS};
 use unbound_gpu::tile_atlas::{
-    validate_tile_rgba8_bytes, TileAtlasAllocator, TileAtlasLayout, TileAtlasPagePreset,
-    DEFAULT_COLD_PAGE_RETAIN_FRAMES,
+    DEFAULT_COLD_PAGE_RETAIN_FRAMES, TileAtlasAllocator, TileAtlasLayout, TileAtlasPagePreset,
+    validate_tile_rgba8_bytes,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ResolvedImage;

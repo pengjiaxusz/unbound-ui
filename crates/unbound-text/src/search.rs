@@ -16,7 +16,7 @@ use std::ops::Range;
 use unbound_theme::Token;
 
 use crate::pinyin::{
-    global_pinyin_config, global_pinyin_epoch, PinyinConfig, PinyinMatcher, ShuangpinScheme,
+    PinyinConfig, PinyinMatcher, ShuangpinScheme, global_pinyin_config, global_pinyin_epoch,
 };
 use crate::shaping::{TextSpan, TextStyle};
 

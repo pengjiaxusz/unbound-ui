@@ -5,58 +5,58 @@ use unbound_input::KeyDisplayDialect;
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
-use unbound_widgets::badge::{emit_chip, ChipDesc};
+use unbound_widgets::badge::{ChipDesc, emit_chip};
 use unbound_widgets::button::{
-    emit_button, emit_button_with_tokens, ButtonDesc, ButtonSize, ButtonVariant,
+    ButtonDesc, ButtonSize, ButtonVariant, emit_button, emit_button_with_tokens,
 };
-use unbound_widgets::checkbox::{emit_checkbox, CheckState, CheckboxDesc, CheckboxTokens};
+use unbound_widgets::checkbox::{CheckState, CheckboxDesc, CheckboxTokens, emit_checkbox};
 use unbound_widgets::checkbox_with_description::{
-    emit_checkbox_with_description_with_shaper, CheckBoxWithDescriptionDesc,
+    CheckBoxWithDescriptionDesc, emit_checkbox_with_description_with_shaper,
 };
 use unbound_widgets::color_picker::{
-    emit_color_picker, ColorFormat, ColorPickerDesc, ColorPickerState, Hsva,
+    ColorFormat, ColorPickerDesc, ColorPickerState, Hsva, emit_color_picker,
 };
 use unbound_widgets::color_picker_button::{
-    emit_color_picker_button_with_shaper, ColorPickerButtonDesc,
+    ColorPickerButtonDesc, emit_color_picker_button_with_shaper,
 };
-use unbound_widgets::color_swatch::{emit_color_swatch, ColorSwatchDesc, SWATCH_SIZE};
+use unbound_widgets::color_swatch::{ColorSwatchDesc, SWATCH_SIZE, emit_color_swatch};
 use unbound_widgets::combobox::{
-    emit_combobox_popup, emit_combobox_trigger, ComboItem, ComboboxDesc, ComboboxState,
-    COMBO_PADDING, COMBO_ROW,
+    COMBO_PADDING, COMBO_ROW, ComboItem, ComboboxDesc, ComboboxState, emit_combobox_popup,
+    emit_combobox_trigger,
 };
 use unbound_widgets::drop_down_button::{
-    emit_drop_down_button, DropDownButtonDesc, DropDownButtonState, DROP_DOWN_BUTTON_CHEVRON_INSET,
+    DROP_DOWN_BUTTON_CHEVRON_INSET, DropDownButtonDesc, DropDownButtonState, emit_drop_down_button,
 };
-use unbound_widgets::eyedropper::{emit_eyedropper_with_shaper, EyedropperDesc};
-use unbound_widgets::hyperlink_button::{emit_hyperlink_button, HyperlinkButtonDesc};
-use unbound_widgets::radio::{emit_radio, RadioDesc, RadioTokens};
-use unbound_widgets::radio_buttons::{emit_radio_buttons_with_shaper, RadioButtonsDesc};
-use unbound_widgets::range_selector::{emit_range_selector, RangeSelectorDesc};
-use unbound_widgets::rating::{render_rating_with_text, RatingDesc};
-use unbound_widgets::repeat_button::{emit_repeat_button, RepeatButtonDesc, RepeatButtonState};
-use unbound_widgets::segmented::{emit_segmented_with_shaper, SegmentedDesc};
-use unbound_widgets::select::{emit_select_with_glyphs, SelectDesc, SelectState};
+use unbound_widgets::eyedropper::{EyedropperDesc, emit_eyedropper_with_shaper};
+use unbound_widgets::hyperlink_button::{HyperlinkButtonDesc, emit_hyperlink_button};
+use unbound_widgets::radio::{RadioDesc, RadioTokens, emit_radio};
+use unbound_widgets::radio_buttons::{RadioButtonsDesc, emit_radio_buttons_with_shaper};
+use unbound_widgets::range_selector::{RangeSelectorDesc, emit_range_selector};
+use unbound_widgets::rating::{RatingDesc, render_rating_with_text};
+use unbound_widgets::repeat_button::{RepeatButtonDesc, RepeatButtonState, emit_repeat_button};
+use unbound_widgets::segmented::{SegmentedDesc, emit_segmented_with_shaper};
+use unbound_widgets::select::{SelectDesc, SelectState, emit_select_with_glyphs};
 use unbound_widgets::shortcut_key_visual::{
-    emit_shortcut_key_visual_with_shaper, ShortcutKeyVisualDesc,
+    ShortcutKeyVisualDesc, emit_shortcut_key_visual_with_shaper,
 };
-use unbound_widgets::slider::{emit_slider, SliderDesc, SliderTokens, SLIDER_LABELED_HEIGHT};
+use unbound_widgets::slider::{SLIDER_LABELED_HEIGHT, SliderDesc, SliderTokens, emit_slider};
 use unbound_widgets::split_button::{
-    emit_split_button_with_glyphs, SplitButtonDesc, SplitButtonState, DROPDOWN_WIDTH,
+    DROPDOWN_WIDTH, SplitButtonDesc, SplitButtonState, emit_split_button_with_glyphs,
 };
 use unbound_widgets::stepper::{
-    emit_stepper, StepItem, StepStatus, StepperDesc, StepperOrientation,
+    StepItem, StepStatus, StepperDesc, StepperOrientation, emit_stepper,
 };
-use unbound_widgets::swipe_control::{emit_swipe_control, SwipeControlDesc, SwipeSide};
+use unbound_widgets::swipe_control::{SwipeControlDesc, SwipeSide, emit_swipe_control};
 use unbound_widgets::switch::{
-    emit_switch, SwitchDesc, SwitchLayout, SwitchTokens, SWITCH_HEADER_LINE,
+    SWITCH_HEADER_LINE, SwitchDesc, SwitchLayout, SwitchTokens, emit_switch,
 };
 use unbound_widgets::toggle_button::{
-    emit_toggle_button_with_glyphs, ToggleButtonDesc, ToggleButtonState,
+    ToggleButtonDesc, ToggleButtonState, emit_toggle_button_with_glyphs,
 };
 use unbound_widgets::toggle_split_button::{
-    emit_toggle_split_button, ToggleSplitButtonDesc, ToggleSplitButtonState,
+    ToggleSplitButtonDesc, ToggleSplitButtonState, emit_toggle_split_button,
 };
-use unbound_widgets::token_view::{emit_token_view_with_shaper, TokenViewDesc};
+use unbound_widgets::token_view::{TokenViewDesc, emit_token_view_with_shaper};
 use unbound_widgets::{PointerPhase, ShellIcon, WidgetCatalogId, WidgetOutput};
 
 use crate::canvas::{AlignX, AlignY};
@@ -199,7 +199,11 @@ const KNOBS_COMBO_BOX: &[KnobSpec] = &[
 
 const KNOBS_COMBO_BOX_EDITABLE: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
-    KnobSpec::segmented("Preset", &["Segoe UI Variable", "Cascadia Mono", "Consolas"], 0),
+    KnobSpec::segmented(
+        "Preset",
+        &["Segoe UI Variable", "Cascadia Mono", "Consolas"],
+        0,
+    ),
     KnobSpec::toggle("Show Popup", true),
 ];
 
@@ -683,7 +687,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let out = emit_hyperlink_button(node, &desc, state, &mut glyphs);
             ctx.canvas.widget_output(id, node, &out);
 
-            click_title(ctx, id, clicks, with_uri.then_some("https://unbound.ui/docs"))
+            click_title(
+                ctx,
+                id,
+                clicks,
+                with_uri.then_some("https://unbound.ui/docs"),
+            )
         }
 
         WidgetCatalogId::RepeatButton => {
@@ -703,7 +712,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             ctx.canvas.widget_output(id, node, &out);
 
             let suffix = if held {
-                format!("{interval_ms}ms • {}", ctx.state.locale.pick("Held", "长按中"))
+                format!(
+                    "{interval_ms}ms • {}",
+                    ctx.state.locale.pick("Held", "长按中")
+                )
             } else {
                 format!("{interval_ms}ms")
             };
@@ -771,8 +783,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::RadioButton => {
             let labels = ["Comfortable", "Compact", "Dense"];
-            let sel = sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1))
-                % labels.len();
+            let sel =
+                sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1)) % labels.len();
             let item_w = (stage.size.x / 3.0).clamp(96.0, 140.0);
             let row_h = stage.size.y.min(32.0);
             let mut out = WidgetOutput::default();
@@ -803,8 +815,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::RadioButtons => {
             let labels = ["Option A", "Option B", "Option C"];
-            let sel = sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1))
-                % labels.len();
+            let sel =
+                sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1)) % labels.len();
             let rb_r = Rect::new(o.x, o.y, stage.size.x.min(260.0), stage.size.y.min(144.0));
             let desc = RadioButtonsDesc::new(
                 rb_r,
@@ -843,9 +855,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     (sw_r.size.x - desc.track_rect().size.x - 12.0).max(40.0),
                     sw_r.size.y,
                 ),
-                SwitchLayout::Header => {
-                    Rect::new(sw_r.origin.x, sw_r.origin.y, sw_r.size.x, SWITCH_HEADER_LINE)
-                }
+                SwitchLayout::Header => Rect::new(
+                    sw_r.origin.x,
+                    sw_r.origin.y,
+                    sw_r.size.x,
+                    SWITCH_HEADER_LINE,
+                ),
             };
             let glyphs = shape_centered_y(
                 ctx,
@@ -872,8 +887,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         WidgetCatalogId::Segmented => {
             let labels = ["Day", "Week", "Month"];
             let disable_last = ctx.knob_on(2);
-            let raw_sel = sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1))
-                % labels.len();
+            let raw_sel =
+                sandbox_selected_opt(ctx, id).unwrap_or_else(|| knob_index(ctx, 1)) % labels.len();
             let sel = if disable_last && raw_sel == 2 {
                 1
             } else {
@@ -1044,7 +1059,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     let left_r = Rect::new(stp_r.origin.x, lbl_y, slot_w, 18.0);
                     let mid_r = Rect::new(stp_r.origin.x + slot_w, lbl_y, slot_w, 18.0);
                     let right_r = Rect::new(stp_r.max().x - slot_w, lbl_y, slot_w, 18.0);
-                    glyphs.extend(shape_centered_y(ctx, labels[0], left_r, left_r.origin.x, 11.5));
+                    glyphs.extend(shape_centered_y(
+                        ctx,
+                        labels[0],
+                        left_r,
+                        left_r.origin.x,
+                        11.5,
+                    ));
                     glyphs.extend(shape_centered(ctx, labels[1], mid_r, 11.5));
                     glyphs.extend(shape_right_y(ctx, labels[2], right_r, 11.5));
                 }
@@ -1053,7 +1074,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     let badge_sz = 22.0_f32.min(((stp_r.height() - pad_y * 2.0) / 3.0).max(4.0));
                     let span = (stp_r.height() - badge_sz - pad_y * 2.0).max(0.0);
                     for (idx, lbl) in labels.iter().enumerate() {
-                        let cy = stp_r.origin.y + pad_y + badge_sz * 0.5 + span * (idx as f32 * 0.5);
+                        let cy =
+                            stp_r.origin.y + pad_y + badge_sz * 0.5 + span * (idx as f32 * 0.5);
                         let lbl_r = Rect::new(
                             stp_r.origin.x + 48.0,
                             cy - 10.0,
@@ -1166,11 +1188,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let options = ["Apple", "Banana", "Cherry"];
             let disable_last = ctx.knob_on(2);
             let ctrl_r = Rect::new(o.x, o.y, stage.size.x.min(220.0), stage.size.y.min(34.0));
-            let mut desc = SelectDesc::new(
-                ctrl_r,
-                options.iter().map(|&s| s.to_owned()).collect(),
-            )
-            .with_placeholder("Choose fruit...");
+            let mut desc = SelectDesc::new(ctrl_r, options.iter().map(|&s| s.to_owned()).collect())
+                .with_placeholder("Choose fruit...");
             if disable_last {
                 desc = desc.with_disabled_option(2);
             }
@@ -1239,7 +1258,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 let visible_rows = filtered.len().max(1);
                 let popup_h = (COMBO_PADDING * 2.0 + visible_rows as f32 * COMBO_ROW)
                     .min((stage.max().y - ctrl_r.max().y - 4.0).max(40.0));
-                let popup_r = Rect::new(ctrl_r.origin.x, ctrl_r.max().y + 4.0, ctrl_r.width(), popup_h);
+                let popup_r = Rect::new(
+                    ctrl_r.origin.x,
+                    ctrl_r.max().y + 4.0,
+                    ctrl_r.width(),
+                    popup_h,
+                );
                 let mut popup_glyphs = Vec::new();
                 for (row, &item_idx) in filtered.iter().enumerate() {
                     let row_r = Rect::new(

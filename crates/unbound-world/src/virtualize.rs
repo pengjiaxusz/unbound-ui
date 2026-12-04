@@ -12,7 +12,7 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
-use crate::{no_node, NodeId};
+use crate::{NodeId, no_node};
 use unbound_math::Vec2;
 
 /// 单次更新的开销统计。

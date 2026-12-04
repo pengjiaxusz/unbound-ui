@@ -6,13 +6,13 @@
 //! 以及壁纸纹理生成与视图提交生命周期驱动。
 
 use unbound_backdrop::{
-    BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, FallbackReason, MaterialKind,
-    PixelRect, DEFAULT_ACRYLIC_TINT_ARGB,
+    BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_ACRYLIC_TINT_ARGB,
+    FallbackReason, MaterialKind, PixelRect,
 };
 use unbound_theme::ThemeKind;
 
 use crate::appearance::{
-    apply_appearance_diff_to_platform, AppearanceCaps, AppearanceDiff, WindowAppearance,
+    AppearanceCaps, AppearanceDiff, WindowAppearance, apply_appearance_diff_to_platform,
 };
 use crate::{MicaBackdrop, ViewBuilder};
 

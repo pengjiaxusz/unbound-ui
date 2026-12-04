@@ -17,18 +17,18 @@ pub mod splash;
 pub mod text;
 
 pub use app::{
-    hit_test_title_bar, run_app, AppConfig, AppContext, BackdropPreference, ThemePreference,
-    TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle, WorkspaceConfig,
-    DEFAULT_TITLE_BAR_HEIGHT,
+    AppConfig, AppContext, BackdropPreference, DEFAULT_TITLE_BAR_HEIGHT, ThemePreference,
+    TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle, WorkspaceConfig, hit_test_title_bar,
+    run_app,
 };
 pub use canvas::UiCanvas;
 pub use icon::AppIcon;
 pub use navigation::{
-    NavigationShell, NavigationViewBackButtonVisible, NavigationViewDesc,
-    NavigationViewDisplayMode, NavigationViewEvent, NavigationViewIcon, NavigationViewItem,
-    NavigationViewItemHeader, NavigationViewItemSeparator, NavigationViewLayout,
-    NavigationViewMenuItem, NavigationViewPaneDisplayMode, NavigationViewState,
-    NAVIGATION_VIEW_SETTINGS_ID,
+    NAVIGATION_VIEW_SETTINGS_ID, NavigationShell, NavigationViewBackButtonVisible,
+    NavigationViewDesc, NavigationViewDisplayMode, NavigationViewEvent, NavigationViewIcon,
+    NavigationViewItem, NavigationViewItemHeader, NavigationViewItemSeparator,
+    NavigationViewLayout, NavigationViewMenuItem, NavigationViewPaneDisplayMode,
+    NavigationViewState,
 };
 pub use splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, SplashTickResult,
@@ -36,11 +36,22 @@ pub use splash::{
 };
 pub use text::TextSystem;
 
+pub use unbound_app::{
+    ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, OperationSilenceGuard,
+    ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
+};
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_math::{Rect, Vec2};
-pub use unbound_platform::{WindowIcon, WindowIconFrame};
+pub use unbound_platform::{WindowCornerPreference, WindowIcon, WindowIconFrame};
 pub use unbound_theme::{Palette, ThemeKind, ThemeLut, ThemeSet, Token};
 pub use unbound_widgets::shell::ShellIcon;
 pub use unbound_widgets::title_bar::{TitleBarChrome, WindowCaptionButton, WindowCaptionKind};
 pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
 pub use unbound_widgets::{ControlState, PointerPhase, WidgetOutput};
+
+pub use unbound_widgets::{
+    DevToolsDockSide, DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsLocale,
+    DevToolsPerfStats, DevToolsPolicy, DevToolsStrings, DevToolsTab, DevToolsTargetWindow,
+    ForcedPseudoStates, PseudoStateKind,
+};
+pub use unbound_world::NodeDebugMeta;

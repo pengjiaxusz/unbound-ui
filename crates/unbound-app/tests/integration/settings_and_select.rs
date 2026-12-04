@@ -748,9 +748,10 @@ impl Application for OverflowEdgeClampApp {
 
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
         // 空菜单项切片应返回 None 且不挂载节点
-        assert!(view
-            .overflow_menu_popup(5199, self.anchor, view.ctx.viewport, &[])
-            .is_none());
+        assert!(
+            view.overflow_menu_popup(5199, self.anchor, view.ctx.viewport, &[])
+                .is_none()
+        );
 
         let items = [
             MenuItem::action("编辑条目"),

@@ -1,13 +1,13 @@
 //! L2 `<app> ctl` 控制端 CLI 参数解析、6 组子命令、截图落盘与 stdio MCP 桥接测试。
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use unbound_app::control_plane::{
-    run_headless_control_host, select_manifest, ControlPlaneConfig, ExtensionCallback,
-    ScreenshotCallback,
+    ControlPlaneConfig, ExtensionCallback, ScreenshotCallback, run_headless_control_host,
+    select_manifest,
 };
 use unbound_app::ctl::run_ctl_args;
 use unbound_app::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder};

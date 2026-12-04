@@ -646,6 +646,8 @@ pub struct GlyphAtlas {
     pub rgba: Option<Box<Atlas>>,
     /// 渲染器每帧递增的代际计数器。
     pub frame: u64,
+    /// 输出到 GPU `AtlasSet` 时的起始层偏移（默认 `0`，供多缓存共享同一 `AtlasSet` 时物理隔离层段）。
+    base_layer: u32,
 }
 
 /// R8 图集存储的水平亚像素相位数。
@@ -667,6 +669,7 @@ impl GlyphAtlas {
             r8: Atlas::new(config, 1),
             rgba: None,
             frame: 0,
+            base_layer: 0,
         }
     }
 
@@ -674,6 +677,17 @@ impl GlyphAtlas {
     #[must_use]
     pub fn config(&self) -> AtlasConfig {
         self.config
+    }
+
+    /// 返回输出到 GPU `AtlasSet` 时的层索引基址偏移。
+    #[must_use]
+    pub const fn base_layer(&self) -> u32 {
+        self.base_layer
+    }
+
+    /// 设置输出到 GPU `AtlasSet` 时的层索引基址偏移。
+    pub fn set_base_layer(&mut self, base_layer: u32) {
+        self.base_layer = base_layer;
     }
 
     /// 获取 RGBA 图集只读引用（若已分配）。
@@ -1132,18 +1146,26 @@ mod tests {
         let mut evicted = Vec::new();
         let mut atlas = GlyphAtlas::new(small());
         atlas.begin_frame(1);
-        assert!(atlas
-            .allocate_coverage(GlyphKey::new(1, 16.0, 0, false, 1), 12, 12, &mut evicted)
-            .is_some());
-        assert!(atlas
-            .allocate_coverage(GlyphKey::new(1, 16.0, 1, false, 1), 12, 12, &mut evicted)
-            .is_some());
-        assert!(atlas
-            .allocate_color(GlyphKey::new(2, 16.0, 0, false, 1), 16, 16, &mut evicted)
-            .is_some());
-        assert!(atlas
-            .allocate_color(GlyphKey::new(3, 16.0, 0, true, 1), 32, 32, &mut evicted)
-            .is_some());
+        assert!(
+            atlas
+                .allocate_coverage(GlyphKey::new(1, 16.0, 0, false, 1), 12, 12, &mut evicted)
+                .is_some()
+        );
+        assert!(
+            atlas
+                .allocate_coverage(GlyphKey::new(1, 16.0, 1, false, 1), 12, 12, &mut evicted)
+                .is_some()
+        );
+        assert!(
+            atlas
+                .allocate_color(GlyphKey::new(2, 16.0, 0, false, 1), 16, 16, &mut evicted)
+                .is_some()
+        );
+        assert!(
+            atlas
+                .allocate_color(GlyphKey::new(3, 16.0, 0, true, 1), 32, 32, &mut evicted)
+                .is_some()
+        );
         assert_eq!(atlas.r8.len(), 2);
         assert_eq!(atlas.rgba.as_ref().map(|a| a.len()), Some(2));
         assert!(atlas.memory_bytes() > 0);

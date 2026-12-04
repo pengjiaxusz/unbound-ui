@@ -108,11 +108,7 @@ impl PhaseMode {
 
 impl From<bool> for PhaseMode {
     fn from(snap_phases: bool) -> Self {
-        if snap_phases {
-            Self::One
-        } else {
-            Self::Eight
-        }
+        if snap_phases { Self::One } else { Self::Eight }
     }
 }
 

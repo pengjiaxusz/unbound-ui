@@ -5,8 +5,8 @@
 
 use std::cell::Cell;
 use std::num::NonZeroIsize;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
@@ -678,40 +678,39 @@ impl HasDisplayHandle for Window {
 pub(crate) mod win32 {
     use super::*;
     use crate::floating::{
-        win32_click_through_ex_style, Win32FullscreenRestore, Win32FullscreenSnapshot,
-        Win32FullscreenTransition,
+        Win32FullscreenRestore, Win32FullscreenSnapshot, Win32FullscreenTransition,
+        win32_click_through_ex_style,
     };
     use core::ffi::c_void;
 
-    use ::windows::core::{BOOL, PCWSTR};
     use ::windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
     use ::windows::Win32::Graphics::Gdi::{
-        ClientToScreen, EnumDisplayMonitors, GetDC, GetDeviceCaps, GetMonitorInfoW,
-        MonitorFromWindow, ReleaseDC, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-        VREFRESH,
+        ClientToScreen, EnumDisplayMonitors, GetDC, GetDeviceCaps, GetMonitorInfoW, HDC, HMONITOR,
+        MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC, VREFRESH,
     };
     use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use ::windows::Win32::UI::Input::Ime::{
+        CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, HIMC, IACE_CHILDREN, IACE_DEFAULT,
         ImmAssociateContextEx, ImmGetContext, ImmReleaseContext, ImmSetCandidateWindow,
-        ImmSetCompositionWindow, CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, HIMC,
-        IACE_CHILDREN, IACE_DEFAULT,
+        ImmSetCompositionWindow,
     };
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{
         GetCapture, GetFocus, ReleaseCapture, SetCapture,
     };
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, CreateCaret, DestroyCaret, GetClientRect, GetCursorPos,
-        GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
-        LoadCursorW, PostMessageW, SetCaretPos, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
-        SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
-        HCURSOR, HTCAPTION, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND,
-        IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
-        MONITORINFOF_PRIMARY, SC_SIZE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MINIMIZE,
-        SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WINDOWPLACEMENT,
-        WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP,
-        WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_CLOSE, WM_NCLBUTTONDOWN, WM_SYSCOMMAND, WS_EX_TOPMOST,
+        BringWindowToTop, CreateCaret, DestroyCaret, GWL_EXSTYLE, GWL_STYLE, GetClientRect,
+        GetCursorPos, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, HCURSOR, HTCAPTION,
+        HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO,
+        IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IsIconic, IsWindowVisible,
+        IsZoomed, LoadCursorW, MONITORINFOF_PRIMARY, PostMessageW, SC_SIZE, SW_HIDE, SW_MINIMIZE,
+        SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+        SetCaretPos, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPlacement,
+        SetWindowPos, SetWindowTextW, ShowWindow, WINDOWPLACEMENT, WM_CLOSE, WM_NCLBUTTONDOWN,
+        WM_SYSCOMMAND, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT,
+        WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WS_EX_TOPMOST,
     };
+    use ::windows::core::{BOOL, PCWSTR};
 
     #[inline]
     pub(crate) fn hwnd_from_isize(raw: isize) -> HWND {
@@ -769,11 +768,7 @@ pub(crate) mod win32 {
 
     pub(crate) fn scale_factor(hwnd: isize) -> f64 {
         let dpi = unsafe { GetDpiForWindow(hwnd_from_isize(hwnd)) };
-        if dpi == 0 {
-            1.0
-        } else {
-            f64::from(dpi) / 96.0
-        }
+        if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 }
     }
 
     pub(crate) fn is_visible(hwnd: isize) -> bool {

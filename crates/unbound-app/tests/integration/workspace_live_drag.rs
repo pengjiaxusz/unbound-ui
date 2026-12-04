@@ -7,13 +7,13 @@ use std::cell::RefCell;
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_anim::MotionPolicy;
 use unbound_app::{
-    AppContext, AppEvent, AppRuntime, Application, DragCancelReason, EventOutcome,
-    FocusSwitchTarget, GhostPurpose, LivePreviewRenderMode, MultiWindowCoordinator,
-    SecondaryDockPackaging, TabDragPhase, TabDragStartParams, TitleBarDragAction, ViewBuilder,
-    WatchdogTickInput, WatchdogVerdict, WindowDragStartParams, WorkspaceContentRenderContext,
-    WorkspaceDelegate, WorkspaceDragCommit, WorkspaceDragCoordinator, WorkspaceDragModifiers,
-    WorkspaceShellConfig, WorkspaceTabMeta, WorkspaceWindowDescriptor, WorkspaceWindowShell,
-    DEFAULT_SECONDARY_DRAG_OPACITY, DEFAULT_WATCHDOG_INTERVAL_MS,
+    AppContext, AppEvent, AppRuntime, Application, DEFAULT_SECONDARY_DRAG_OPACITY,
+    DEFAULT_WATCHDOG_INTERVAL_MS, DragCancelReason, EventOutcome, FocusSwitchTarget, GhostPurpose,
+    LivePreviewRenderMode, MultiWindowCoordinator, SecondaryDockPackaging, TabDragPhase,
+    TabDragStartParams, TitleBarDragAction, ViewBuilder, WatchdogTickInput, WatchdogVerdict,
+    WindowDragStartParams, WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceDragCommit,
+    WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig, WorkspaceTabMeta,
+    WorkspaceWindowDescriptor, WorkspaceWindowShell,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
@@ -1047,7 +1047,7 @@ fn regression_589_detach_no_activate_targeted_follow_and_single_drag_reuse() {
 
 #[test]
 fn regression_589_tab_item_node_real_rect_registration_and_query() {
-    use unbound_widgets::{tab_item_node, TabsDesc};
+    use unbound_widgets::{TabsDesc, tab_item_node};
 
     const TABS_KEY: u64 = 0x5890_0001;
 
@@ -1098,7 +1098,7 @@ fn regression_589_tab_item_node_real_rect_registration_and_query() {
 #[test]
 fn regression_589_title_bar_smart_routing_and_maximized_4dp_restore() {
     use unbound_app::{
-        compute_maximized_drag_restore, resolve_title_bar_drag_mode, MultiWindowTitleBarDragMode,
+        MultiWindowTitleBarDragMode, compute_maximized_drag_restore, resolve_title_bar_drag_mode,
     };
 
     let (ws_main, _) = make_workspace(1, true, &[1, 2]);
@@ -1108,16 +1108,20 @@ fn regression_589_title_bar_smart_routing_and_maximized_4dp_restore() {
         resolve_title_bar_drag_mode(1),
         MultiWindowTitleBarDragMode::OsNativeMove
     );
-    assert!(!shell
-        .title_bar_drag_mode_for_window_count(1)
-        .uses_software_drag());
+    assert!(
+        !shell
+            .title_bar_drag_mode_for_window_count(1)
+            .uses_software_drag()
+    );
     assert_eq!(
         shell.title_bar_drag_mode_for_window_count(2),
         MultiWindowTitleBarDragMode::WholeWindowDockDrag
     );
-    assert!(shell
-        .title_bar_drag_mode_for_window_count(2)
-        .uses_software_drag());
+    assert!(
+        shell
+            .title_bar_drag_mode_for_window_count(2)
+            .uses_software_drag()
+    );
 
     let max_bounds = LayoutRect::new(0.0, 0.0, 1920.0, 1040.0);
     let normal_bounds = LayoutRect::new(200.0, 120.0, 960.0, 640.0);
@@ -1254,18 +1258,20 @@ fn regression_589_whole_window_drag_self_exclusion_commit_sync_and_geometry_dedu
     );
     assert!(mw.finish_cross_window_drag(true).is_none());
     assert!(mw.take_committed_cross_window_drag().is_none());
-    assert!(mw
-        .registry_mut()
-        .get_mut(win_a)
-        .unwrap()
-        .runtime
-        .take_committed_cross_window_drag()
-        .is_none());
-    assert!(mw
-        .registry_mut()
-        .get_mut(win_b)
-        .unwrap()
-        .runtime
-        .take_committed_cross_window_drag()
-        .is_none());
+    assert!(
+        mw.registry_mut()
+            .get_mut(win_a)
+            .unwrap()
+            .runtime
+            .take_committed_cross_window_drag()
+            .is_none()
+    );
+    assert!(
+        mw.registry_mut()
+            .get_mut(win_b)
+            .unwrap()
+            .runtime
+            .take_committed_cross_window_drag()
+            .is_none()
+    );
 }

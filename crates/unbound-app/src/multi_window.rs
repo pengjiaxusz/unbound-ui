@@ -8,14 +8,14 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::theme_driver::{make_theme_snapshot_key, ThemeSnapshotKey, ThemeTransitionDriver};
+use crate::theme_driver::{ThemeSnapshotKey, ThemeTransitionDriver, make_theme_snapshot_key};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_asset::{
-    decode_bc7_to_rgba8_fallback, AssetId, AtlasPageId, CompressedTexturePayload,
-    BC7_ATLAS_PAGE_SIZE,
+    AssetId, AtlasPageId, BC7_ATLAS_PAGE_SIZE, CompressedTexturePayload,
+    decode_bc7_to_rgba8_fallback,
 };
 use unbound_gpu::atlas::AtlasSet;
-use unbound_gpu::debug::{is_device_lost, recover_with, RecoveryPolicy};
+use unbound_gpu::debug::{RecoveryPolicy, is_device_lost, recover_with};
 use unbound_gpu::device::{Gpu, GpuConfig};
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
@@ -29,10 +29,10 @@ use unbound_platform::window::{
     PlatformState, ScreenRect, SurfaceAlpha, WindowConfig, WindowPosition,
 };
 use unbound_platform::{
-    begin_outbound_file_drag, clamp_rect_to_work_area, resolve_floating_placement, solve_edge_snap,
     FloatingPlacementStrategy, FloatingWindowCapabilities, FloatingWindowPolicy, FramePacer,
     MonitorWorkArea, NativeWindow, OutboundFileDragOutcome, PopupHostRegistry, PopupWindowConfig,
-    RelativeMonitorAnchor, WindowId, WindowRegistry, WindowRole,
+    RelativeMonitorAnchor, WindowId, WindowRegistry, WindowRole, begin_outbound_file_drag,
+    clamp_rect_to_work_area, resolve_floating_placement, solve_edge_snap,
 };
 use unbound_theme::ThemeSet;
 
@@ -48,8 +48,8 @@ use crate::{
     ExternalTextureOp, ImeUpdate, Modifiers as AppModifiers, ThemeKind, VideoSurfaceOp,
     WindowCommand,
 };
-use unbound_widgets::context_menu::ContextMenuState;
 use unbound_widgets::ContextKey;
+use unbound_widgets::context_menu::ContextMenuState;
 
 pub use unbound_platform::window::{GhostPurpose, WindowLaunchToken};
 
@@ -720,12 +720,16 @@ impl<A: Application> WindowContext<A> {
         }
     }
 
-    fn process_external_texture_ops(&mut self, ops: Vec<ExternalTextureOp>, window: &NativeWindow) {
+    fn process_external_texture_ops(
+        &mut self,
+        ops: Vec<ExternalTextureOp>,
+        window: &NativeWindow,
+    ) -> bool {
         if ops.is_empty() {
-            return;
+            return false;
         }
         let Some(renderer) = &mut self.renderer else {
-            return;
+            return false;
         };
         let mut needs_redraw = false;
         for op in ops {
@@ -758,6 +762,9 @@ impl<A: Application> WindowContext<A> {
                             self.runtime
                                 .asset_hub_mut()
                                 .commit_external_texture_slot(handle, Err(format!("{error:?}")));
+                            if is_device_lost(&error) {
+                                return true;
+                            }
                             needs_redraw = true;
                         }
                     }
@@ -781,6 +788,9 @@ impl<A: Application> WindowContext<A> {
                             self.runtime
                                 .asset_hub_mut()
                                 .commit_external_texture_slot(handle, Err(format!("{error:?}")));
+                            if is_device_lost(&error) {
+                                return true;
+                            }
                         }
                     } else {
                         if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
@@ -812,6 +822,9 @@ impl<A: Application> WindowContext<A> {
                                     handle,
                                     Err(format!("{error:?}")),
                                 );
+                                if is_device_lost(&error) {
+                                    return true;
+                                }
                             }
                         }
                     }
@@ -858,15 +871,21 @@ impl<A: Application> WindowContext<A> {
             self.runtime.invalidate();
             window.request_redraw();
         }
+        false
     }
 
     /// 消费本窗口的视频表面上传、离屏驱逐与释放操作，并将分配结果回写至 `AssetHub`。
-    fn process_video_surface_ops(&mut self, ops: Vec<VideoSurfaceOp>, window: &NativeWindow) {
+    /// 返回 `true` 表示上传过程中捕获到 `DeviceLost`，调用方须立即短路并触发共享设备恢复。
+    fn process_video_surface_ops(
+        &mut self,
+        ops: Vec<VideoSurfaceOp>,
+        window: &NativeWindow,
+    ) -> bool {
         if ops.is_empty() {
-            return;
+            return false;
         }
         let Some(renderer) = &mut self.renderer else {
-            return;
+            return false;
         };
         let mut needs_redraw = false;
         for op in ops {
@@ -907,6 +926,7 @@ impl<A: Application> WindowContext<A> {
                             "[unbound-app] Could not upload video frame for {handle:?} ({}x{}): {error:?}",
                             frame.width, frame.height
                         );
+                        let lost = is_device_lost(&error);
                         if let Some(stale_slot) = self
                             .runtime
                             .asset_hub_mut()
@@ -917,17 +937,24 @@ impl<A: Application> WindowContext<A> {
                                 frame.format,
                             )
                         {
-                            if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot) {
-                                let _ = renderer.destroy_external_texture(blur_slot);
-                                self.runtime
-                                    .asset_hub_mut()
-                                    .commit_blurred_texture_slot(stale_slot, None);
+                            if !lost {
+                                if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot)
+                                {
+                                    let _ = renderer.destroy_external_texture(blur_slot);
+                                    self.runtime
+                                        .asset_hub_mut()
+                                        .commit_blurred_texture_slot(stale_slot, None);
+                                }
+                                if let Err(destroy_err) = renderer.destroy_video_surface(stale_slot)
+                                {
+                                    eprintln!(
+                                        "[unbound-app] Could not destroy failed video surface {handle:?} (slot {stale_slot}): {destroy_err:?}"
+                                    );
+                                }
                             }
-                            if let Err(destroy_err) = renderer.destroy_video_surface(stale_slot) {
-                                eprintln!(
-                                    "[unbound-app] Could not destroy failed video surface {handle:?} (slot {stale_slot}): {destroy_err:?}"
-                                );
-                            }
+                        }
+                        if lost {
+                            return true;
                         }
                         needs_redraw = true;
                     }
@@ -967,6 +994,7 @@ impl<A: Application> WindowContext<A> {
             self.runtime.invalidate();
             window.request_redraw();
         }
+        false
     }
 
     /// 执行本窗口外部纹理与视频表面的零拷贝 GPU 高斯模糊 Pass 并缓存输出槽位。
@@ -1650,11 +1678,34 @@ pub struct MultiWindowCoordinator<A: Application> {
     tray_menu_shown: bool,
     /// 最近一次同步到预热托盘菜单窗的物理弹窗矩形，用于去重定位与尺寸下发。
     tray_menu_last_rect: Option<ScreenRect>,
+    /// 按目标宿主 `WindowId` 1-to-1 索引的 Chrome 风格独立原生 DevTools 窗口表面表。
+    devtools_windows: FxHashMap<WindowId, crate::devtools_window::DevToolsWindowSurface>,
+    /// 独立 DevTools 原生窗口 ID 到目标宿主 `WindowId` 的反向索引表。
+    devtools_window_to_target: FxHashMap<WindowId, WindowId>,
+    /// 已向平台循环请求创建、等待 `window_created` 回调绑定的目标宿主 `WindowId` 队列。
+    pending_devtools_creations: VecDeque<WindowId>,
     /// 多窗共享 GPU 设备丢失恢复熔断器（ADR-0069）。
     gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker,
+    /// 一旦在存在活跃视频表面时发生 `DeviceLost`，后续恢复会话强制降级视频上传为安全的 Tier 2 `AsyncStaging`。
+    video_zero_copy_demoted: bool,
+    /// 上次触发全局资源协调器空闲回收的单调时钟时刻（每秒低频轮询一次）。
+    last_resource_reclaim_tick: Instant,
 }
 
 impl<A: Application> MultiWindowCoordinator<A> {
+    /// 进程级资源空闲回收的低频触发间隔（1 秒）。
+    const RESOURCE_IDLE_RECLAIM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// 按低频节流触发进程级 [`crate::resource::ResourceRegistry`] 的空闲资源回收钩子。
+    fn maybe_tick_resource_idle_reclaim(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.last_resource_reclaim_tick)
+            >= Self::RESOURCE_IDLE_RECLAIM_INTERVAL
+        {
+            self.last_resource_reclaim_tick = now;
+            crate::resource::ResourceRegistry::global().tick_idle_reclaim(now);
+        }
+    }
+
     /// 为指定窗口设置活跃的 2D 画布世界相机（供 `PassLayer::Canvas` 渲染通道使用）。
     pub fn set_window_canvas_camera(
         &mut self,
@@ -1732,7 +1783,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
             tray_menu_dirty: false,
             tray_menu_shown: false,
             tray_menu_last_rect: None,
+            devtools_windows: FxHashMap::default(),
+            devtools_window_to_target: FxHashMap::default(),
+            pending_devtools_creations: VecDeque::new(),
             gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker::default(),
+            video_zero_copy_demoted: false,
+            last_resource_reclaim_tick: Instant::now(),
         }
     }
 
@@ -1775,9 +1831,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
     #[must_use]
     pub fn with_control_extension(
         mut self,
-        handler: impl FnMut(&mut AppRuntime<A>, &str, serde_json::Value) -> Result<serde_json::Value, String>
-            + Send
-            + 'static,
+        handler: impl FnMut(
+            &mut AppRuntime<A>,
+            &str,
+            serde_json::Value,
+        ) -> Result<serde_json::Value, String>
+        + Send
+        + 'static,
     ) -> Self {
         self.control_extension = Some(Box::new(handler));
         self
@@ -3671,6 +3731,107 @@ impl<A: Application> MultiWindowCoordinator<A> {
     }
 
     /// 按严格回收顺序关闭并移除指定窗口；若无任何 `Standard` 窗口存活则级联关闭全部浮窗并释放共享 GPU。
+    /// 同步多窗口 DevTools 协调态：
+    /// 1. 禁止 `Ghost` 窗口内部开启停靠 DevTools；
+    /// 2. 向全部已开启 DevTools 的窗口同步可检查目标窗口列表；
+    /// 3. 处理独立 DevTools 窗口发起的目标窗口切换请求并平滑迁移绑定；
+    /// 4. 回收已退出 `Undocked` 或关闭检查器的独立 DevTools 窗口表面。
+    fn sync_devtools_coordination(&mut self) {
+        // 1. Ghost 窗口禁止在内部打开停靠 DevTools。
+        for slot in self.registry.iter_mut() {
+            if slot.context.config.role == WindowRole::Ghost
+                && slot.context.runtime.inspector().enabled()
+                && slot.context.runtime.devtools_state().dock.is_docked()
+            {
+                slot.context.runtime.inspector_mut().close();
+            }
+        }
+
+        // 2. 构造全部存活目标窗口列表（标准窗与幽灵窗均纳入并标注 `is_ghost`）。
+        let targets: Vec<unbound_widgets::DevToolsTargetWindow> = self
+            .registry
+            .iter()
+            .map(|slot| unbound_widgets::DevToolsTargetWindow {
+                id: slot.id.0,
+                title: slot.context.config.title.clone(),
+                is_active: self.focused_window_id == Some(slot.id),
+                is_ghost: slot.context.config.role == WindowRole::Ghost,
+            })
+            .collect();
+
+        let mut switch_requests: Vec<(WindowId, WindowId)> = Vec::new();
+        for slot in self.registry.iter_mut() {
+            if slot.context.runtime.inspector().enabled() {
+                slot.context
+                    .runtime
+                    .set_devtools_target_windows(targets.clone(), slot.id.0);
+                if let Some(next_raw) = slot.context.runtime.take_devtools_target_switch_request() {
+                    let next_id = WindowId(next_raw);
+                    if next_id != slot.id {
+                        switch_requests.push((slot.id, next_id));
+                    }
+                }
+            }
+        }
+
+        // 3. 平滑迁移独立 DevTools 窗口绑定至新目标宿主窗口。
+        for (old_host, new_host) in switch_requests {
+            if self.registry.get(new_host).is_none() {
+                continue;
+            }
+            if let Some(mut surf) = self.devtools_windows.remove(&old_host) {
+                if let Some(old_ctx) = self.registry.get_mut(old_host) {
+                    old_ctx.runtime.inspector_mut().close();
+                }
+                // 若新目标原本已绑定独立 DevTools 窗口，先销毁旧窗口避免重复。
+                if let Some(existing) = self.devtools_windows.remove(&new_host) {
+                    let existing_dt_id = existing.window_id();
+                    self.devtools_window_to_target.remove(&existing_dt_id);
+                    existing.destroy();
+                    self.pending_window_close_requests.push(existing_dt_id);
+                }
+                if let Some(new_ctx) = self.registry.get_mut(new_host) {
+                    new_ctx.runtime.devtools_state_mut().dock =
+                        unbound_widgets::DevToolsDockSide::Undocked;
+                    new_ctx.runtime.inspector_mut().set_enabled(true);
+                    new_ctx
+                        .runtime
+                        .set_devtools_target_windows(targets.clone(), new_host.0);
+                    new_ctx.pacer.note_activity(Instant::now());
+                }
+                let dt_wid = surf.window_id();
+                surf.mark_dirty();
+                self.devtools_windows.insert(new_host, surf);
+                self.devtools_window_to_target.insert(dt_wid, new_host);
+            }
+        }
+
+        // 4. 回收不再需要独立 DevTools 窗口的宿主绑定。
+        let stale_hosts: Vec<WindowId> = self
+            .devtools_windows
+            .keys()
+            .copied()
+            .filter(|host_id| {
+                self.registry
+                    .get(*host_id)
+                    .is_none_or(|ctx| !ctx.runtime.devtools_wants_undocked_window())
+            })
+            .collect();
+        for host_id in stale_hosts {
+            if let Some(surf) = self.devtools_windows.remove(&host_id) {
+                let dt_wid = surf.window_id();
+                self.devtools_window_to_target.remove(&dt_wid);
+                surf.destroy();
+                self.pending_window_close_requests.push(dt_wid);
+            }
+        }
+        self.pending_devtools_creations.retain(|host_id| {
+            self.registry
+                .get(*host_id)
+                .is_some_and(|ctx| ctx.runtime.devtools_wants_undocked_window())
+        });
+    }
+
     pub fn close_window(&mut self, id: WindowId) -> bool {
         if self
             .active_cross_window_drag
@@ -3679,6 +3840,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
         {
             let _ = self.finish_cross_window_drag(true);
         }
+        if let Some(devtools_surf) = self.devtools_windows.remove(&id) {
+            let dt_wid = devtools_surf.window_id();
+            self.devtools_window_to_target.remove(&dt_wid);
+            devtools_surf.destroy();
+            self.pending_window_close_requests.push(dt_wid);
+        }
+        self.pending_devtools_creations
+            .retain(|&host_id| host_id != id);
         let _ = self.floating_host.unregister(id);
         self.pending_floating_live_syncs.remove(&id);
         self.pending_window_activations.retain(|&wid| wid != id);
@@ -4169,6 +4338,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 device_extensions: vec![
                     "VK_KHR_swapchain".to_string(),
                     "VK_EXT_swapchain_maintenance1".to_string(),
+                    "VK_KHR_present_mode_fifo_latest_ready".to_string(),
+                    "VK_EXT_present_mode_fifo_latest_ready".to_string(),
                     "VK_KHR_present_wait".to_string(),
                     "VK_KHR_dynamic_rendering".to_string(),
                     "VK_KHR_synchronization2".to_string(),
@@ -4243,6 +4414,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             Vec2::new(chain_w.max(1) as f32, chain_h.max(1) as f32),
             os_scale,
         );
+        if self.video_zero_copy_demoted {
+            renderer.demote_video_upload_to_async_staging();
+        }
         let bc7_caps = renderer.compressed_texture_capabilities();
         ctx.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         ctx.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
@@ -4370,6 +4544,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 device_extensions: vec![
                     "VK_KHR_swapchain".to_string(),
                     "VK_EXT_swapchain_maintenance1".to_string(),
+                    "VK_KHR_present_mode_fifo_latest_ready".to_string(),
+                    "VK_EXT_present_mode_fifo_latest_ready".to_string(),
                     "VK_KHR_present_wait".to_string(),
                     "VK_KHR_dynamic_rendering".to_string(),
                     "VK_KHR_synchronization2".to_string(),
@@ -4476,6 +4652,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         ctx.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
         ctx.swapchain = Some(swapchain);
+        if self.video_zero_copy_demoted {
+            renderer.demote_video_upload_to_async_staging();
+        }
         let video_tier = renderer.video_upload_capabilities().active_tier;
         ctx.runtime
             .asset_hub_mut()
@@ -5142,6 +5321,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
 impl<A: Application> Drop for MultiWindowCoordinator<A> {
     fn drop(&mut self) {
+        self.devtools_window_to_target.clear();
+        for (_, surf) in self.devtools_windows.drain() {
+            surf.destroy();
+        }
         if let Some(tray_surface) = self.tray_menu_surface.take() {
             tray_surface.destroy();
         }
@@ -5166,7 +5349,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
 
     fn next_wake(&self) -> Option<Instant> {
         let now = Instant::now();
-        self.registry
+        let window_wake = self
+            .registry
             .iter()
             .filter(|slot| !slot.context.pacer.is_suspended())
             .filter_map(|slot| {
@@ -5177,7 +5361,14 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     (a, b) => a.or(b),
                 }
             })
-            .min()
+            .min();
+        let reclaim_wake = crate::resource::ResourceRegistry::global()
+            .has_idle_reclaim_owners()
+            .then_some(self.last_resource_reclaim_tick + Self::RESOURCE_IDLE_RECLAIM_INTERVAL);
+        match (window_wake, reclaim_wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn resumed(&mut self, state: &mut PlatformState, window: &NativeWindow) {
@@ -5198,6 +5389,32 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     let _ = owner_ctx
                         .popup_host
                         .bind_native_window(popup_id, popup_win_id);
+                }
+            }
+            return;
+        }
+        if !self.pending_devtools_creations.is_empty() && self.pending_created_configs.is_empty() {
+            if let Some(host_id) = self.pending_devtools_creations.pop_front() {
+                if let (Some(shared_gpu), Some(host_ctx)) = (
+                    self.shared_gpu.as_ref().map(Arc::clone),
+                    self.registry.get(host_id),
+                ) {
+                    let target_title = host_ctx.config.title.clone();
+                    match crate::devtools_window::DevToolsWindowSurface::create(
+                        shared_gpu,
+                        window,
+                        &target_title,
+                    ) {
+                        Ok(devtools_surface) => {
+                            let dt_wid = devtools_surface.window_id();
+                            self.devtools_windows.insert(host_id, devtools_surface);
+                            self.devtools_window_to_target.insert(dt_wid, host_id);
+                            window.request_redraw();
+                        }
+                        Err(err) => {
+                            eprintln!("[unbound-app] {err}");
+                        }
+                    }
                 }
             }
             return;
@@ -5260,6 +5477,18 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if window.is_popup() {
             return;
         }
+        if let Some(host_id) = self.devtools_window_to_target.remove(&id) {
+            if let Some(surf) = self.devtools_windows.remove(&host_id) {
+                surf.destroy();
+            }
+            if let Some(host_ctx) = self.registry.get_mut(host_id) {
+                if host_ctx.runtime.devtools_wants_undocked_window() {
+                    host_ctx.runtime.inspector_mut().close();
+                    host_ctx.pacer.note_activity(Instant::now());
+                }
+            }
+            return;
+        }
         if self.tray_menu_host.unbind_prewarmed_window(id) {
             if let Some(tray_surface) = self.tray_menu_surface.take() {
                 tray_surface.destroy();
@@ -5278,6 +5507,22 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             let config = req.config.clone();
             self.pending_created_configs.push_back(req);
             return Some(config);
+        }
+        if self.shared_gpu.is_some() {
+            let next_devtools_host = self.registry.iter().find_map(|slot| {
+                let host_id = slot.id;
+                let wants = slot.context.runtime.devtools_wants_undocked_window();
+                let already = self.devtools_windows.contains_key(&host_id)
+                    || self.pending_devtools_creations.contains(&host_id);
+                (wants && !already).then(|| (host_id, slot.context.config.title.clone()))
+            });
+            if let Some((host_id, title)) = next_devtools_host {
+                let token = WindowLaunchToken::next();
+                self.pending_devtools_creations.push_back(host_id);
+                return Some(
+                    crate::devtools_window::devtools_window_config(&title).with_launch_token(token),
+                );
+            }
         }
         if self.shared_gpu.is_some()
             && self
@@ -5318,7 +5563,74 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         window: &NativeWindow,
         event: PlatformEvent,
     ) -> Flow {
+        self.maybe_tick_resource_idle_reclaim(Instant::now());
         let id = platform_window_id(window);
+        if let Some(&host_id) = self.devtools_window_to_target.get(&id) {
+            let mut needs_redraw = false;
+            let (dt_vp, dt_scale) = self
+                .devtools_windows
+                .get(&host_id)
+                .map_or((Vec2::new(960.0, 640.0), 1.0), |s| {
+                    (s.viewport(), s.scale())
+                });
+            match &event {
+                PlatformEvent::Resized(extent) | PlatformEvent::RecreateSwapchain(extent) => {
+                    let next_scale = (window.scale_factor() as f32).clamp(0.5, 4.0);
+                    if let Some(surf) = self.devtools_windows.get_mut(&host_id) {
+                        surf.resize(extent.width, extent.height, next_scale);
+                    }
+                    needs_redraw = true;
+                }
+                PlatformEvent::ScaleFactorChanged(sf) => {
+                    let size = window.inner_size();
+                    if let Some(surf) = self.devtools_windows.get_mut(&host_id) {
+                        surf.resize(size.width, size.height, (*sf as f32).clamp(0.5, 4.0));
+                    }
+                    needs_redraw = true;
+                }
+                PlatformEvent::RedrawRequested => {
+                    if let Some(surf) = self.devtools_windows.get_mut(&host_id) {
+                        surf.mark_dirty();
+                    }
+                }
+                PlatformEvent::CursorMoved { x, y } => {
+                    let logical_event = PlatformEvent::CursorMoved {
+                        x: *x / f64::from(dt_scale),
+                        y: *y / f64::from(dt_scale),
+                    };
+                    if let Some(host_ctx) = self.registry.get_mut(host_id) {
+                        if host_ctx
+                            .runtime
+                            .handle_undocked_devtools_window_event(&logical_event, dt_vp)
+                        {
+                            host_ctx.pacer.note_activity(Instant::now());
+                            needs_redraw = true;
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(host_ctx) = self.registry.get_mut(host_id) {
+                        if host_ctx
+                            .runtime
+                            .handle_undocked_devtools_window_event(&event, dt_vp)
+                        {
+                            host_ctx.pacer.note_activity(Instant::now());
+                            needs_redraw = true;
+                        }
+                    }
+                }
+            }
+            self.sync_devtools_coordination();
+            if needs_redraw {
+                if let Some(&active_host) = self.devtools_window_to_target.get(&id) {
+                    if let Some(surf) = self.devtools_windows.get_mut(&active_host) {
+                        surf.mark_dirty();
+                        window.request_redraw();
+                    }
+                }
+            }
+            return Flow::Continue;
+        }
         if self.tray_menu_host.is_prewarmed_window(id) {
             let scale = self
                 .tray_menu_host
@@ -5829,10 +6141,45 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
     }
 
     fn frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
+        self.maybe_tick_resource_idle_reclaim(Instant::now());
         if window.is_popup() || self.resolve_popup_window(window).is_some() {
             return Flow::Continue;
         }
         let id = platform_window_id(window);
+        if let Some(&host_id) = self.devtools_window_to_target.get(&id) {
+            let Some(host_ctx) = self.registry.get_mut(host_id) else {
+                self.sync_devtools_coordination();
+                return Flow::Continue;
+            };
+            if !host_ctx.runtime.devtools_wants_undocked_window() {
+                self.sync_devtools_coordination();
+                return Flow::Continue;
+            }
+            let target_title = host_ctx.config.title.clone();
+            let theme_lut =
+                unbound_theme::ThemeLut::from_palette(&host_ctx.runtime.active_palette());
+            if let Some(mut surf) = self.devtools_windows.remove(&host_id) {
+                surf.set_title(window, &target_title);
+                if surf.dirty {
+                    let vp = surf.viewport();
+                    let scale = surf.scale();
+                    let frame = {
+                        let (text_engine, glyph_cache) = surf.text_and_glyph_cache_mut();
+                        host_ctx.runtime.render_undocked_devtools_frame(
+                            vp,
+                            scale,
+                            text_engine,
+                            glyph_cache,
+                        )
+                    };
+                    if let Err(err) = surf.render(&frame, &theme_lut) {
+                        eprintln!("[unbound-app] {err}");
+                    }
+                }
+                self.devtools_windows.insert(host_id, surf);
+            }
+            return Flow::Continue;
+        }
         if self.tray_menu_host.is_prewarmed_window(id) {
             if !self.tray_menu_host.is_open() {
                 if self.tray_menu_shown {
@@ -6053,22 +6400,52 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Continue;
         }
 
-        ctx.process_external_texture_ops(report.external_texture_ops, window);
-        ctx.process_video_surface_ops(report.video_surface_ops, window);
-        let blur_backfilled = ctx.process_texture_blurs(&report.texture_blurs, window);
-        ctx.sync_viewports_3d(&report.viewports_3d, window);
-        ctx.process_bc7_ops(report.bc7_ops, window);
+        let had_video_activity = !report.video_surface_ops.is_empty()
+            || ctx
+                .runtime
+                .asset_hub()
+                .video_surface_metrics()
+                .active_surfaces
+                > 0;
+        if ctx.process_external_texture_ops(report.external_texture_ops, window) {
+            ctx.frame_dropped = true;
+            device_lost = true;
+        }
+        if !device_lost && ctx.process_video_surface_ops(report.video_surface_ops, window) {
+            ctx.frame_dropped = true;
+            device_lost = true;
+        }
+        let blur_backfilled = if !device_lost {
+            let backfilled = ctx.process_texture_blurs(&report.texture_blurs, window);
+            ctx.sync_viewports_3d(&report.viewports_3d, window);
+            ctx.process_bc7_ops(report.bc7_ops, window);
+            backfilled
+        } else {
+            false
+        };
 
         let mut revealed_deferred_window = false;
         let mut should_focus_revealed = false;
-        if let Some(renderer) = &mut ctx.renderer {
-            if !report.atlas_uploads.is_empty() {
-                if let Some(atlases) = renderer.atlases() {
-                    if let Err(error) = atlases.upload_batch(&renderer.gpu, &report.atlas_uploads) {
-                        eprintln!("[unbound-app] Could not upload window atlas glyphs: {error:?}");
+        if !device_lost {
+            if let Some(renderer) = &mut ctx.renderer {
+                if !report.atlas_uploads.is_empty() {
+                    if let Some(atlases) = renderer.atlases() {
+                        if let Err(error) =
+                            atlases.upload_batch(&renderer.gpu, &report.atlas_uploads)
+                        {
+                            eprintln!(
+                                "[unbound-app] Could not upload window atlas glyphs: {error:?}"
+                            );
+                            if is_device_lost(&error) {
+                                ctx.frame_dropped = true;
+                                device_lost = true;
+                            }
+                        }
                     }
                 }
             }
+        }
+        if let Some(renderer) = (!device_lost).then_some(()).and(ctx.renderer.as_mut()) {
             if let Some(swapchain) = &mut ctx.swapchain {
                 match swapchain.acquire_outcome(1_000_000_000) {
                     Ok(AcquireOutcome::Ready { image, suboptimal }) => {
@@ -6246,7 +6623,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
                             renderer.render_into_swapchain(&scene, &image, actual_w, actual_h)
                         };
-                        if let Err(ref err) = render_result {
+                        let render_ok = if let Err(ref err) = render_result {
                             ctx.frame_dropped = true;
                             if is_device_lost(err) {
                                 eprintln!(
@@ -6255,11 +6632,16 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 device_lost = true;
                             } else {
                                 eprintln!("[unbound-app] multi-window render failed: {err:?}");
+                                // 渲染提交前失败时 `image.render_finished` 未被置位，严禁调用 present，
+                                // 并标记交换链重建以回收已获取的图像与 `image.available` 信号量。
+                                ctx.swapchain_dirty = true;
                             }
+                            false
                         } else {
                             ctx.frame_dropped = false;
-                        }
-                        if !device_lost {
+                            true
+                        };
+                        if render_ok && !device_lost {
                             match swapchain.present_outcome(
                                 &renderer.gpu,
                                 image.index,
@@ -6353,6 +6735,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
 
         if device_lost {
+            if had_video_activity {
+                self.video_zero_copy_demoted = true;
+            }
             if self.gpu_recovery_breaker.record_failure(Instant::now()) {
                 let failures = self.gpu_recovery_breaker.consecutive_failures();
                 let _ = crate::crash::report_runtime_fault(
@@ -6424,6 +6809,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 ctx.ime_allowed = Some(ime_needed);
                 window.set_ime_allowed(ime_needed);
             }
+        }
+        self.sync_devtools_coordination();
+        if let Some(surf) = self.devtools_windows.get_mut(&id) {
+            surf.mark_dirty();
         }
         if !self.drain_deferred_window_closes().is_empty() && self.registry.is_empty() {
             return Flow::Exit;
@@ -6658,16 +7047,20 @@ mod tests {
             unbound_platform::RenderThrottleState::Active
         );
 
-        assert!(coord
-            .registry_mut()
-            .get_mut(WindowId(1))
-            .unwrap()
-            .should_skip_frame_for_throttle());
-        assert!(!coord
-            .registry_mut()
-            .get_mut(WindowId(2))
-            .unwrap()
-            .should_skip_frame_for_throttle());
+        assert!(
+            coord
+                .registry_mut()
+                .get_mut(WindowId(1))
+                .unwrap()
+                .should_skip_frame_for_throttle()
+        );
+        assert!(
+            !coord
+                .registry_mut()
+                .get_mut(WindowId(2))
+                .unwrap()
+                .should_skip_frame_for_throttle()
+        );
 
         // 窗口 2 活跃动画时，即使窗口 1 遮挡暂停，协调器的 next_wake 仍返回窗口 2 的唤醒时间。
         coord
@@ -7457,26 +7850,30 @@ mod tests {
         assert_eq!(target_b.source_window, win_a);
         assert_eq!(target_b.local_logical, Vec2::new(200.0, 150.0));
         assert!(target_b.target.is_some());
-        assert!(coord
-            .registry()
-            .get(win_c)
-            .unwrap()
-            .runtime
-            .cross_window_drag_target()
-            .is_none());
+        assert!(
+            coord
+                .registry()
+                .get(win_c)
+                .unwrap()
+                .runtime
+                .cross_window_drag_target()
+                .is_none()
+        );
 
         // Move pointer into window C -> window B preview is cleared and window C becomes active.
         let route_c = coord
             .process_cross_window_drag_move(win_a, Vec2::new(1200.0, 150.0), 1.0 / 60.0)
             .expect("route into window C");
         assert_eq!(route_c.target_window, Some(win_c));
-        assert!(coord
-            .registry()
-            .get(win_b)
-            .unwrap()
-            .runtime
-            .cross_window_drag_target()
-            .is_none());
+        assert!(
+            coord
+                .registry()
+                .get(win_b)
+                .unwrap()
+                .runtime
+                .cross_window_drag_target()
+                .is_none()
+        );
         let target_c = coord
             .registry()
             .get(win_c)
@@ -7492,13 +7889,15 @@ mod tests {
             .process_cross_window_drag_move(win_a, Vec2::new(450.0, 150.0), 1.0 / 60.0)
             .expect("tear out route");
         assert!(tear.tear_out);
-        assert!(coord
-            .registry()
-            .get(win_c)
-            .unwrap()
-            .runtime
-            .cross_window_drag_target()
-            .is_none());
+        assert!(
+            coord
+                .registry()
+                .get(win_c)
+                .unwrap()
+                .runtime
+                .cross_window_drag_target()
+                .is_none()
+        );
 
         // Finishing drag clears active session cleanly.
         let _ = coord.finish_cross_window_drag(false);
@@ -7630,12 +8029,14 @@ mod tests {
         coord.set_headless_capabilities(FloatingWindowCapabilities::win32_full());
         coord.register_headless_window(WindowId(1), primary_cfg);
         assert_eq!(coord.window_role(WindowId(1)), Some(WindowRole::Standard));
-        assert!(!coord
-            .registry()
-            .get(WindowId(1))
-            .unwrap()
-            .runtime
-            .is_always_on_top());
+        assert!(
+            !coord
+                .registry()
+                .get(WindowId(1))
+                .unwrap()
+                .runtime
+                .is_always_on_top()
+        );
 
         // Toggle standard window topmost via SetWindowAlwaysOnTop.
         coord
@@ -7645,13 +8046,15 @@ mod tests {
             .runtime
             .set_window_always_on_top(WindowId(1), true);
         assert!(coord.route_window_commands(WindowId(1)).is_empty());
-        assert!(coord
-            .registry()
-            .get(WindowId(1))
-            .unwrap()
-            .runtime
-            .context()
-            .is_always_on_top());
+        assert!(
+            coord
+                .registry()
+                .get(WindowId(1))
+                .unwrap()
+                .runtime
+                .context()
+                .is_always_on_top()
+        );
 
         // Toggle back off via SetAlwaysOnTop on the current window.
         coord
@@ -7661,13 +8064,15 @@ mod tests {
             .runtime
             .set_always_on_top(false);
         assert!(coord.route_window_commands(WindowId(1)).is_empty());
-        assert!(!coord
-            .registry()
-            .get(WindowId(1))
-            .unwrap()
-            .runtime
-            .context()
-            .is_always_on_top());
+        assert!(
+            !coord
+                .registry()
+                .get(WindowId(1))
+                .unwrap()
+                .runtime
+                .context()
+                .is_always_on_top()
+        );
 
         // On Wayland xdg_toplevel fallback, supports_topmost is false so state degrades safely.
         coord.set_headless_capabilities(FloatingWindowCapabilities::wayland_xdg_fallback());
@@ -7678,13 +8083,15 @@ mod tests {
             .runtime
             .set_window_always_on_top(WindowId(1), true);
         assert!(coord.route_window_commands(WindowId(1)).is_empty());
-        assert!(!coord
-            .registry()
-            .get(WindowId(1))
-            .unwrap()
-            .runtime
-            .context()
-            .is_always_on_top());
+        assert!(
+            !coord
+                .registry()
+                .get(WindowId(1))
+                .unwrap()
+                .runtime
+                .context()
+                .is_always_on_top()
+        );
     }
 
     #[test]
@@ -8329,12 +8736,16 @@ mod tests {
         assert!(!coord.is_fullscreen(win1));
         assert!(coord.is_fullscreen(win2));
         let syncs_after = coord.take_pending_floating_syncs();
-        assert!(syncs_after
-            .iter()
-            .any(|(id, s)| *id == win1 && s.fullscreen == Some(false)));
-        assert!(syncs_after
-            .iter()
-            .any(|(id, s)| *id == win2 && s.fullscreen == Some(true)));
+        assert!(
+            syncs_after
+                .iter()
+                .any(|(id, s)| *id == win1 && s.fullscreen == Some(false))
+        );
+        assert!(
+            syncs_after
+                .iter()
+                .any(|(id, s)| *id == win2 && s.fullscreen == Some(true))
+        );
     }
 
     #[test]
@@ -8696,19 +9107,21 @@ mod tests {
         assert_eq!(coord.try_begin_drag_session(data_drag), Ok(()));
         assert!(coord.allows_file_drop_zone());
         assert!(!coord.allows_workspace_docking());
-        assert!(coord
-            .begin_cross_window_drag(
-                main_id,
-                unbound_widgets::DockDragSource::Tab {
-                    window_id: 1,
-                    pane_id: 1,
-                    tab_id: 7,
-                },
-                "Blocked Tab",
-                Vec2::new(20.0, 20.0),
-                (180, 44),
-            )
-            .is_none());
+        assert!(
+            coord
+                .begin_cross_window_drag(
+                    main_id,
+                    unbound_widgets::DockDragSource::Tab {
+                        window_id: 1,
+                        pane_id: 1,
+                        tab_id: 7,
+                    },
+                    "Blocked Tab",
+                    Vec2::new(20.0, 20.0),
+                    (180, 44),
+                )
+                .is_none()
+        );
 
         // 2. 数据拖拽悬停未激活 Tab 满 500ms 触发切页事件。
         let hover_target = unbound_workspace::TabHoverTarget {

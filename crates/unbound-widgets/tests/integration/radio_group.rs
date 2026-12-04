@@ -4,10 +4,10 @@
 //!
 
 use unbound_math::Rect;
-use unbound_widgets::radio::{
-    emit_radio, reduce_radio_group, RadioDesc, RadioGroupDesc, RadioGroupKey, RadioTokens,
-};
 use unbound_widgets::ControlState;
+use unbound_widgets::radio::{
+    RadioDesc, RadioGroupDesc, RadioGroupKey, RadioTokens, emit_radio, reduce_radio_group,
+};
 
 fn items() -> Vec<RadioDesc> {
     ["Compact", "Comfortable", "Spacious"]

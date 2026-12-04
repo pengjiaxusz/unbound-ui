@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use cosmic_text::{fontdb, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight};
+use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, fontdb};
 use rustc_hash::FxHashMap;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -471,16 +471,68 @@ fn split_east_asian(text: &str) -> Vec<(&str, bool)> {
     result
 }
 
+/// 双代近似 LRU 缓存：维护 `current` 与 `previous` 两代哈希表，
+/// `current` 达到单代容量上限时与 `previous` 交换并清空旧代（复用底表内存、零分配抖动），
+/// 命中 `previous` 时将热项晋升回 `current`，彻底消除满容量整表清空雪崩。
+struct GenerationalCache<K, V> {
+    current: FxHashMap<K, V>,
+    previous: FxHashMap<K, V>,
+}
+
+impl<K: Copy + Eq + core::hash::Hash, V: Clone> GenerationalCache<K, V> {
+    fn new() -> Self {
+        Self {
+            current: FxHashMap::default(),
+            previous: FxHashMap::default(),
+        }
+    }
+
+    fn get(&mut self, key: &K) -> Option<V> {
+        if let Some(value) = self.current.get(key) {
+            return Some(value.clone());
+        }
+        if let Some(value) = self.previous.remove(key) {
+            self.current.insert(*key, value.clone());
+            return Some(value);
+        }
+        None
+    }
+
+    fn insert(&mut self, key: K, value: V, max_entries: usize) {
+        let gen_limit = (max_entries / 2).max(1);
+        if self.current.len() >= gen_limit {
+            self.previous.clear();
+            core::mem::swap(&mut self.current, &mut self.previous);
+        }
+        self.previous.remove(&key);
+        self.current.insert(key, value);
+    }
+
+    fn clear(&mut self) {
+        self.current.clear();
+        self.previous.clear();
+    }
+
+    fn len(&self) -> usize {
+        self.current.len() + self.previous.len()
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.current.is_empty() && self.previous.is_empty()
+    }
+}
+
 /// 塑形引擎：持有字体系统与两级缓存。
 pub struct TextEngine {
     font_system: FontSystem,
     /// 跨调用复用，避免每个标签都分配一个 `Buffer`。
     buffer: Option<Buffer>,
     buffer_metrics: Option<(f32, f32)>,
-    shape_cache: FxHashMap<(u64, u64), Arc<ShapedText>>,
+    shape_cache: GenerationalCache<(u64, u64), Arc<ShapedText>>,
     /// 经 DirectWrite 布局校正后的塑形结果（键与 `shape_cache` 相同）。
-    layout_cache: FxHashMap<(u64, u64), Arc<ShapedText>>,
-    wrap_cache: FxHashMap<(u64, u64, u32), Arc<WrappedText>>,
+    layout_cache: GenerationalCache<(u64, u64), Arc<ShapedText>>,
+    wrap_cache: GenerationalCache<(u64, u64, u32), Arc<WrappedText>>,
     stats: TextCacheStats,
     max_cache_entries: usize,
     /// 运行期文本渲染设置快照。
@@ -794,9 +846,9 @@ impl TextEngine {
             font_system,
             buffer: None,
             buffer_metrics: None,
-            shape_cache: FxHashMap::default(),
-            layout_cache: FxHashMap::default(),
-            wrap_cache: FxHashMap::default(),
+            shape_cache: GenerationalCache::new(),
+            layout_cache: GenerationalCache::new(),
+            wrap_cache: GenerationalCache::new(),
             stats: TextCacheStats::default(),
             max_cache_entries: 4096,
             settings: TextRenderSettings::default(),
@@ -1063,16 +1115,12 @@ impl TextEngine {
         let key = (Self::hash_text(text), style_hash);
         if let Some(cached) = self.shape_cache.get(&key) {
             self.stats.shape_hits += 1;
-            return Arc::clone(cached);
+            return cached;
         }
         self.stats.shape_misses += 1;
         let shaped = Arc::new(self.shape_uncached(text, style));
-        if self.shape_cache.len() >= self.max_cache_entries {
-            // 廉价淘汰：对于仅在当前可见屏幕上热用的缓存，直接清空比维护 LRU 账本更划算。
-            //
-            self.shape_cache.clear();
-        }
-        self.shape_cache.insert(key, Arc::clone(&shaped));
+        self.shape_cache
+            .insert(key, Arc::clone(&shaped), self.max_cache_entries);
         self.stats.entries = self.shape_cache.len() + self.wrap_cache.len();
         shaped
     }
@@ -1092,7 +1140,7 @@ impl TextEngine {
         style.hash_into(&mut style_hash);
         let key = (Self::hash_text(text), style_hash);
         if let Some(cached) = self.layout_cache.get(&key) {
-            return Some(Arc::clone(cached));
+            return Some(cached);
         }
         let shaped = self.shape(text, style);
         #[cfg(all(windows, feature = "backend-directwrite"))]
@@ -1151,10 +1199,8 @@ impl TextEngine {
         };
         #[cfg(not(all(windows, feature = "backend-directwrite")))]
         let corrected = shaped;
-        if self.layout_cache.len() >= self.max_cache_entries {
-            self.layout_cache.clear();
-        }
-        self.layout_cache.insert(key, Arc::clone(&corrected));
+        self.layout_cache
+            .insert(key, Arc::clone(&corrected), self.max_cache_entries);
         Some(corrected)
     }
 
@@ -1297,14 +1343,12 @@ impl TextEngine {
         let key = (Self::hash_text(text), wrapped_hash);
         if let Some(cached) = self.shape_cache.get(&key) {
             self.stats.shape_hits += 1;
-            return Arc::clone(cached);
+            return cached;
         }
         self.stats.shape_misses += 1;
         let shaped = Arc::new(self.shape_wrapped_uncached(text, style, width_key as f32 * 0.25));
-        if self.shape_cache.len() >= self.max_cache_entries {
-            self.shape_cache.clear();
-        }
-        self.shape_cache.insert(key, Arc::clone(&shaped));
+        self.shape_cache
+            .insert(key, Arc::clone(&shaped), self.max_cache_entries);
         self.stats.entries = self.shape_cache.len() + self.wrap_cache.len();
         shaped
     }
@@ -1350,14 +1394,12 @@ impl TextEngine {
         let key = (Self::hash_text(text), style_hash, width_key);
         if let Some(cached) = self.wrap_cache.get(&key) {
             self.stats.wrap_hits += 1;
-            return Arc::clone(cached);
+            return cached;
         }
         self.stats.wrap_misses += 1;
         let wrapped = Arc::new(self.wrap_uncached(text, style, width_key as f32 * 0.25));
-        if self.wrap_cache.len() >= self.max_cache_entries {
-            self.wrap_cache.clear();
-        }
-        self.wrap_cache.insert(key, Arc::clone(&wrapped));
+        self.wrap_cache
+            .insert(key, Arc::clone(&wrapped), self.max_cache_entries);
         self.stats.entries = self.shape_cache.len() + self.wrap_cache.len();
         wrapped
     }
@@ -1500,7 +1542,7 @@ impl TextEngine {
         );
         if let Some(cached) = self.shape_cache.get(&key) {
             self.stats.shape_hits += 1;
-            return Arc::clone(cached);
+            return cached;
         }
         self.stats.shape_misses += 1;
 
@@ -1552,10 +1594,8 @@ impl TextEngine {
             self.settings.bidi,
             metrics.line_height,
         ));
-        if self.shape_cache.len() >= self.max_cache_entries {
-            self.shape_cache.clear();
-        }
-        self.shape_cache.insert(key, Arc::clone(&shaped));
+        self.shape_cache
+            .insert(key, Arc::clone(&shaped), self.max_cache_entries);
         self.stats.entries = self.shape_cache.len() + self.wrap_cache.len();
         shaped
     }
@@ -2131,5 +2171,35 @@ mod tests {
         e.set_symbol_font_policy(SymbolFontPolicy::Disabled);
         assert!(e.shape_cache.is_empty());
         assert_eq!(e.symbol_font_family(), None);
+    }
+
+    /// 双代缓存达到容量上限时应轮转代次并保留热项，避免整表清空雪崩。
+    #[test]
+    fn generational_cache_promotes_hot_entries_across_rollover() {
+        let mut cache: GenerationalCache<u32, u32> = GenerationalCache::new();
+        let max_entries = 8; // 每代上限 4
+
+        // 写入第一代 4 项（0..4）
+        for k in 0..4 {
+            cache.insert(k, k * 10, max_entries);
+        }
+        assert_eq!(cache.len(), 4);
+
+        // 写入第 5 项触发首次轮转：0..4 降级到 previous，4 进入 current
+        cache.insert(4, 40, max_entries);
+        assert_eq!(cache.len(), 5);
+
+        // 访问热项 0，应命中并晋升回 current
+        assert_eq!(cache.get(&0), Some(0));
+
+        // 继续写入 5, 6, 7 填满 current 并触发第二次轮转，淘汰未访问的冷项 1..4
+        cache.insert(5, 50, max_entries);
+        cache.insert(6, 60, max_entries);
+        cache.insert(7, 70, max_entries);
+
+        // 热项 0 应跨代存活，而冷项 1 已被自然淘汰
+        assert_eq!(cache.get(&0), Some(0));
+        assert_eq!(cache.get(&1), None);
+        assert!(cache.len() <= max_entries);
     }
 }

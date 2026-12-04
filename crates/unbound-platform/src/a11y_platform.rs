@@ -1,7 +1,7 @@
 //! 跨平台无障碍适配器统一封装（收口 Windows UIA 与 Linux AT-SPI）。
 
-use std::sync::mpsc::Sender;
 use std::sync::Arc;
+use std::sync::mpsc::Sender;
 
 use accesskit::{ActionRequest, TreeUpdate};
 use unbound_a11y::Semantics;

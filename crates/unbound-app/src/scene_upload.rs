@@ -181,14 +181,10 @@ mod tests {
         )
         .expect("transient acrylic request");
         let dark = unbound_theme::win11::dark();
-        assert!(collect_backdrops_for_theme(
-            &[widget_req],
-            1.0,
-            ThemeKind::HighContrast,
-            &dark,
-            true
-        )
-        .is_empty());
+        assert!(
+            collect_backdrops_for_theme(&[widget_req], 1.0, ThemeKind::HighContrast, &dark, true)
+                .is_empty()
+        );
         assert!(
             collect_backdrops_for_theme(&[widget_req], 1.0, ThemeKind::Dark, &dark, false)
                 .is_empty()

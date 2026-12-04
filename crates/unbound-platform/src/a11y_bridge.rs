@@ -218,10 +218,12 @@ mod tests {
         assert_eq!(bridge.transport_mut().updates.len(), 1);
 
         let update = &bridge.transport_mut().updates[0];
-        assert!(update
-            .nodes
-            .iter()
-            .any(|(id, node)| { id.0 == 5 && node.label() == Some("Save") }));
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(id, node)| { id.0 == 5 && node.label() == Some("Save") })
+        );
     }
 
     #[test]
@@ -249,12 +251,16 @@ mod tests {
     fn unknown_and_disabled_requests_are_dropped() {
         let mut bridge = A11yBridge::new(Recorder::default());
         bridge.set_enabled(false);
-        assert!(bridge
-            .translate(&action_request(Action::Click, 5, None))
-            .is_none());
+        assert!(
+            bridge
+                .translate(&action_request(Action::Click, 5, None))
+                .is_none()
+        );
         bridge.set_enabled(true);
-        assert!(bridge
-            .translate(&action_request(Action::ScrollLeft, 5, None))
-            .is_none());
+        assert!(
+            bridge
+                .translate(&action_request(Action::ScrollLeft, 5, None))
+                .is_none()
+        );
     }
 }

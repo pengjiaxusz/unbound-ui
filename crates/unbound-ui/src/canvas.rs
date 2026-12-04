@@ -4,10 +4,10 @@
 //! 自动维护裁剪栈、深度递增与文本图元转换，无需手写 `GpuPrimitiveInstance`。
 
 use unbound_gpu::data::{
-    BlendMode, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, ImageChannelMask,
-    PrimFlags, PrimType, SubElement, CLIP_NONE,
+    BlendMode, CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform,
+    ImageChannelMask, PrimFlags, PrimType, SubElement,
 };
-use unbound_math::{f16, Rect, Vec2};
+use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::Token;
 use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface};
 use unbound_widgets::{TextCtx, WidgetOutput};
@@ -254,10 +254,10 @@ impl<'a> UiCanvas<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_widgets::title_bar_widget::{
-        emit_title_bar_widget_with_shaper, TitleBarWidgetDesc,
-    };
     use unbound_widgets::ControlState;
+    use unbound_widgets::title_bar_widget::{
+        TitleBarWidgetDesc, emit_title_bar_widget_with_shaper,
+    };
 
     #[test]
     fn canvas_renders_text_images_clips_and_widgets_without_gpu() {

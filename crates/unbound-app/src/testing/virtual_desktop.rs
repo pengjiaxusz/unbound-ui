@@ -22,7 +22,7 @@ use unbound_platform::{
     SurfaceAlpha, VirtualPlatformDnD, WindowConfig, WindowId, WindowLaunchToken, WindowPosition,
     WindowRole, ZOrderHitTarget, ZOrderProbeFilter,
 };
-use unbound_widgets::{build_drag_hud_layout, DockDropKind, DockDropSemantic, DockEdge};
+use unbound_widgets::{DockDropKind, DockDropSemantic, DockEdge, build_drag_hud_layout};
 use unbound_workspace::{ActiveDragKind, DockCandidate, DockEdge as WorkspaceDockEdge};
 
 use crate::clock::{ClockAdvanceReport, TestClock};
@@ -40,7 +40,7 @@ use crate::{
 };
 
 #[cfg(feature = "offscreen-test")]
-use super::offscreen::{shared_offscreen_gpu, OffscreenInitError, OffscreenSurface, RgbaImage};
+use super::offscreen::{OffscreenInitError, OffscreenSurface, RgbaImage, shared_offscreen_gpu};
 
 /// 默认虚拟桌面背景色（深中性灰，便于区分透明幽灵窗与不透明主/副窗）。
 #[cfg(feature = "offscreen-test")]

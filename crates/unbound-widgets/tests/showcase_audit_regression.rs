@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use unbound_gpu::data::{GpuPayload, PrimType, SubElement};
-use unbound_gpu::{GpuClipNode, CLIP_NONE};
+use unbound_gpu::{CLIP_NONE, GpuClipNode};
 use unbound_math::Rect;
 use unbound_text::{GlyphCache, GlyphQuad, TextEngine};
 use unbound_theme::Token;
@@ -17,10 +17,10 @@ use unbound_widgets::calendar_date_picker::{CalendarDatePickerDesc, CalendarDate
 use unbound_widgets::date_picker::NaiveDate;
 use unbound_widgets::rich_text_line::ColoredGlyphQuad;
 use unbound_widgets::search_box::{
-    emit_search_box, SearchBoxDesc, SearchBoxMode, SearchBoxState, SearchBoxVisual, SearchItem,
+    SearchBoxDesc, SearchBoxMode, SearchBoxState, SearchBoxVisual, SearchItem, emit_search_box,
 };
 use unbound_widgets::tag_input::{
-    layout_tags, TagInputDesc, TagInputState, TAG_CLOSE, TAG_CLOSE_RIGHT_INSET,
+    TAG_CLOSE, TAG_CLOSE_RIGHT_INSET, TagInputDesc, TagInputState, layout_tags,
 };
 use unbound_widgets::{
     ControlState, OverlaySurface, ShellIcon, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
@@ -189,7 +189,10 @@ fn search_box_dropdown_relocates_row_glyph_payloads_and_clips_rows() {
             );
         }
     }
-    assert_eq!(glyph_count, 9, "expected 9 unique glyph payloads across 3 rows");
+    assert_eq!(
+        glyph_count, 9,
+        "expected 9 unique glyph payloads across 3 rows"
+    );
 }
 
 #[test]
@@ -210,10 +213,20 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
         raster_scale: 1.0,
     };
 
-    let closed_out =
-        desc.emit_laid_out(1, trigger, ControlState::default(), &closed_state, &mut text_ctx);
-    let open_out =
-        desc.emit_laid_out(1, trigger, ControlState::default(), &open_state, &mut text_ctx);
+    let closed_out = desc.emit_laid_out(
+        1,
+        trigger,
+        ControlState::default(),
+        &closed_state,
+        &mut text_ctx,
+    );
+    let open_out = desc.emit_laid_out(
+        1,
+        trigger,
+        ControlState::default(),
+        &open_state,
+        &mut text_ctx,
+    );
 
     assert!(
         closed_out.overlays.is_empty(),
@@ -241,5 +254,8 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
         },
     );
     assert!(toggled);
-    assert!(interactive.open, "clicking trigger must open calendar flyout");
+    assert!(
+        interactive.open,
+        "clicking trigger must open calendar flyout"
+    );
 }

@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::menu::{select_active_menu, TrayMenuDiff, TrayMenuModel, TrayMenuTracker};
+use super::menu::{TrayMenuDiff, TrayMenuModel, TrayMenuTracker, select_active_menu};
 use super::model::{
-    decide_menu_dispatch, resolve_activation_event, RescueCallback, TrayActivationPolicy,
-    TrayConfig, TrayCustomMenuRequest, TrayEvent, TrayHeartbeatState, TrayIconSource, TrayId,
-    TrayMenuAnchor, TrayMenuClaimState, TrayMenuClaimTracker, TrayMenuDispatchKind, TrayMenuId,
-    TrayMenuPresentationPolicy, TrayMenuRequestId, TrayStatus, TrayThemeMode, TrayWaker,
+    RescueCallback, TrayActivationPolicy, TrayConfig, TrayCustomMenuRequest, TrayEvent,
+    TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuAnchor, TrayMenuClaimState,
+    TrayMenuClaimTracker, TrayMenuDispatchKind, TrayMenuId, TrayMenuPresentationPolicy,
+    TrayMenuRequestId, TrayStatus, TrayThemeMode, TrayWaker, decide_menu_dispatch,
+    resolve_activation_event,
 };
 use super::{TrayBackend, TrayNotificationSeverity};
 

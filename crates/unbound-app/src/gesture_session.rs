@@ -10,10 +10,10 @@ use unbound_math::{Rect, Vec2};
 
 use crate::clock::TestClock;
 use crate::gesture::{
-    parse_gesture_key, resolve_anchor_point, resolve_outside_window_point, DragDiagnosticsSnapshot,
-    DragModifiersSnapshot, DragWindowSummary, GestureCancelReason, GestureLeaseState,
-    GestureLeaseVerdict, GesturePointerButton, SemanticAnchorTarget, StagedGestureAction,
-    DEFAULT_GESTURE_LEASE_TIMEOUT_MS,
+    DEFAULT_GESTURE_LEASE_TIMEOUT_MS, DragDiagnosticsSnapshot, DragModifiersSnapshot,
+    DragWindowSummary, GestureCancelReason, GestureLeaseState, GestureLeaseVerdict,
+    GesturePointerButton, SemanticAnchorTarget, StagedGestureAction, parse_gesture_key,
+    resolve_anchor_point, resolve_outside_window_point,
 };
 use crate::{AppKey, AppRuntime, Application, DirtyFlags, Modifiers};
 

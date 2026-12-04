@@ -27,7 +27,7 @@ use std::time::Instant;
 
 use unbound_canvas::{LooseQuadtree, SnapConfig, Snapper};
 use unbound_headless::{FrameBuilder, Harness, NodeKind};
-use unbound_input::{pick, CursorKind, HitRegion};
+use unbound_input::{CursorKind, HitRegion, pick};
 use unbound_math::{Rect, Vec2};
 use unbound_world::UiWorld;
 
@@ -463,9 +463,11 @@ mod tests {
             tolerance: 1.0,
         };
         assert!(report.passed());
-        assert!(report
-            .to_markdown()
-            .contains("| demo | 10.0µs | 5.0µs | pass |"));
+        assert!(
+            report
+                .to_markdown()
+                .contains("| demo | 10.0µs | 5.0µs | pass |")
+        );
         report.rows[0].observed_us = 5000.0;
         assert!(!report.passed());
         assert!(report.to_markdown().contains("5.0ms"));

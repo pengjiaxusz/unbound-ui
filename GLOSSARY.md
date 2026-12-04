@@ -926,3 +926,23 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 
 **点阵拼线反模式（Dot-Stamping Anti-Pattern）**：
 在循环中沿圆周或参数曲线批量发射 `surface()` 小圆点来近似弧线、曲线或辅助线的遗留做法；已由 `scripts/check_no_dot_stamping.py` 静态门禁永久禁止。
+
+## UI 调试工具
+
+**UI 调试工具（UI DevTools）**：
+框架默认内置于 `AppRuntime` 的 Chrome 风格可视化界面检视与诊断工具，支持热键（`F12` / `Ctrl+Shift+I` / `Ctrl+Shift+C`）、上下文菜单「Inspect Element」与 `Shift+右键` 直达元素检查，按 `DevToolsPolicy` 三态策略控制开放边界。
+
+**回退投影树（Fallback Projected Tree）**：
+当应用采用直拼场景而未写入 `UiWorld` 布局子树时，UI DevTools 自动从无障碍语义树（`Semantics`）与交互热区表（`HitRegion`）投影出的只读结构化节点树，保证所有渲染架构均可检视与拾取。
+
+## 节点语义调试元数据（NodeDebugMeta）
+
+存放在 `UiWorld` sidecar 映射表中的轻量级调试标注结构（含 `semantic_id`、`i18n_key`、`display_name` 与 `role_name`），用于为 DevTools Elements 树、画布悬停标牌与 Styles Identity 区块提供人类可读的节点名称与祖先路径，而不改变 `RawNodeDesc` 的 `Pod` ABI 布局或触发布局标脏。它不是无障碍语义树（`A11yNode`）的替代品，仅服务于调试与诊断可视化。
+
+## 跨层光标遮挡（Cross-Layer Cursor Occlusion）
+
+输入路由器在解析指针光标时，先锁定覆盖当前指针坐标的最高 `layer`，再仅在该层内按 `(z, node)` 选取显式光标的规则；当高层覆盖指针但未声明光标时解析为 `CursorKind::Default`，绝不穿透展示低层宿主控件的 `Pointer` 或 `Text` 光标。
+
+## DevTools 本地化词表（DevToolsStrings）
+
+位于 `unbound-widgets::devtools` 的零分配静态双语（`en-US` / `zh-CN`）文案表，配合 `DevToolsLocale` 与运行时对 `AppContext::locale()` 的同步机制，实现 DevTools 面板工具栏、页签、属性分组与右键菜单的实时语言切换，且不引入 `unbound-widgets` 对 `unbound-app` 的反向依赖。

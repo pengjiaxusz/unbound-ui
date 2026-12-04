@@ -3,8 +3,8 @@
 
 use accesskit::Role;
 use unbound_math::{Rect, Vec2};
-use unbound_widgets::progress::{emit_progress, ProgressDesc};
 use unbound_widgets::WidgetCatalogId;
+use unbound_widgets::progress::{ProgressDesc, emit_progress};
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
@@ -951,7 +951,7 @@ pub fn text_field(ctx: &mut DemoCtx<'_, '_>, selection: bool) {
 
 /// 全拼 + 6 套双拼（默认小鹤双拼）+ 全拼/双拼首字母实时检索与高亮区间沙盒。
 pub fn pinyin_sandbox(ctx: &mut DemoCtx<'_, '_>) {
-    use unbound_text::{set_global_shuangpin_scheme, PinyinMatcher, ShuangpinScheme};
+    use unbound_text::{PinyinMatcher, ShuangpinScheme, set_global_shuangpin_scheme};
 
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;

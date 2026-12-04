@@ -24,12 +24,12 @@ use std::alloc::{GlobalAlloc, Layout, System};
 
 use serde::{Deserialize, Serialize};
 use unbound_abi::action::{ActionKind, RawAction};
-use unbound_abi::desc::{RawNodeDesc, RawNodeId, NO_NODE};
+use unbound_abi::desc::{NO_NODE, RawNodeDesc, RawNodeId};
 use unbound_abi::migration::{
-    encode, encode_list, migrate, migrate_list, Field, FieldSpec, MigratedField, MigrationError,
+    Field, FieldSpec, MigratedField, MigrationError, encode, encode_list, migrate, migrate_list,
 };
 use unbound_abi::plugin::{
-    ByteBuffer, GuestPluginVTable, GuestState, HostAllocatorVTable, HostRenderContext, ABI_VERSION,
+    ABI_VERSION, ByteBuffer, GuestPluginVTable, GuestState, HostAllocatorVTable, HostRenderContext,
 };
 use unbound_abi::schema::StateSchema;
 
@@ -493,7 +493,7 @@ static VTABLE: GuestPluginVTable = GuestPluginVTable {
 /// # Safety
 /// 调用方必须在已加载库的整个生命周期内保持返回指针有效；
 /// 它指向 `static`，因此始终有效。
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn unbound_guest_entry() -> *const GuestPluginVTable {
     &VTABLE
 }

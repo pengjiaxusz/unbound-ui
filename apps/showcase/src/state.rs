@@ -9,17 +9,17 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use unbound_anim::{Spring, SpringPreset};
-use unbound_app::{set_global_locale, AssetHub, I18nBundle, Locale, TrayMenuPresentationOutcome};
+use unbound_app::{AssetHub, I18nBundle, Locale, TrayMenuPresentationOutcome, set_global_locale};
 use unbound_asset::{AssetId, StagingRing};
 use unbound_backdrop::{
-    is_illegal_combination, native_available, resolve_combination, selectable,
     BackdropCapabilities, BackdropCombination, BackdropPlan, BackdropSelection, BackdropSource,
-    MaterialKind, DEFAULT_ACRYLIC_TINT_ARGB,
+    DEFAULT_ACRYLIC_TINT_ARGB, MaterialKind, is_illegal_combination, native_available,
+    resolve_combination, selectable,
 };
 use unbound_canvas::{TransactionKind, UndoStack};
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{
-    TrayId, TrayMenuPresentationPolicy, TrayStatus, DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
+    DEFAULT_CUSTOM_MENU_TIMEOUT_MS, TrayId, TrayMenuPresentationPolicy, TrayStatus,
 };
 use unbound_widgets::curve_editor::CurveEditorState;
 use unbound_widgets::progress::ProgressState;
@@ -765,6 +765,8 @@ pub struct GalleryState {
     /// 自定义 FPS 上限的共享编辑状态。
     pub fps_input: TextEditor,
     pub show_hud: bool,
+    /// 当前内置 UI DevTools 面板是否处于开启状态（镜像运行时状态，用于顶栏按钮高亮）。
+    pub show_devtools: bool,
     /// 统一运行时性能采集器（ADR-0071），供浮层 HUD 与 Telemetry 专页共享真实快照。
     pub perf: unbound_app::PerformanceCollector,
     pub content_scroll: f32,
@@ -830,6 +832,7 @@ impl Default for GalleryState {
             // HUD 是从顶栏打开的浮动弹出层；默认显示会在 960×600 下遮挡首屏卡片。
             //
             show_hud: false,
+            show_devtools: false,
             perf: {
                 let mut collector = unbound_app::PerformanceCollector::new();
                 collector.set_fps_limit(120);
@@ -1900,7 +1903,10 @@ Type here to edit formatted notes."
 
     /// 读取指定控件的只读 `TextEditState`（未初始化时返回 `None`）。
     #[must_use]
-    pub fn text_edit(&self, id: WidgetCatalogId) -> Option<&unbound_widgets::text_input::TextEditState> {
+    pub fn text_edit(
+        &self,
+        id: WidgetCatalogId,
+    ) -> Option<&unbound_widgets::text_input::TextEditState> {
         self.text_edits.get(&(id as u8))
     }
 
@@ -2029,7 +2035,9 @@ pub fn reduce_showcase_component(
                 true
             } else if let (Some(pos), Some(rect)) = (click_pos, stage) {
                 let rel = ((pos.x - rect.origin.x) / rect.size.x.max(1.0)).clamp(0.0, 0.999);
-                sandbox.selected_indices.insert(key, (rel * 3.0).floor() as usize);
+                sandbox
+                    .selected_indices
+                    .insert(key, (rel * 3.0).floor() as usize);
                 true
             } else {
                 false
@@ -2443,7 +2451,8 @@ pub fn reduce_showcase_component(
                 if layout.back_rect.is_some_and(|r| r.contains_point(pos)) {
                     if sandbox.address_bar_history_pos > 0 {
                         sandbox.address_bar_history_pos -= 1;
-                        let target = sandbox.address_bar_history[sandbox.address_bar_history_pos].clone();
+                        let target =
+                            sandbox.address_bar_history[sandbox.address_bar_history_pos].clone();
                         sandbox.address_bar_depth = target.len();
                         sandbox.address_bar_segments = target;
                         sandbox.address_bar_editing = false;
@@ -2455,7 +2464,8 @@ pub fn reduce_showcase_component(
                 if layout.forward_rect.is_some_and(|r| r.contains_point(pos)) {
                     if sandbox.address_bar_history_pos + 1 < sandbox.address_bar_history.len() {
                         sandbox.address_bar_history_pos += 1;
-                        let target = sandbox.address_bar_history[sandbox.address_bar_history_pos].clone();
+                        let target =
+                            sandbox.address_bar_history[sandbox.address_bar_history_pos].clone();
                         sandbox.address_bar_depth = target.len();
                         sandbox.address_bar_segments = target;
                         sandbox.address_bar_editing = false;
@@ -2764,8 +2774,7 @@ pub fn reduce_showcase_component(
                 (click_pos, sandbox.calendar_date_picker_stage_rect.get())
             {
                 use unbound_widgets::UiWidget;
-                let desc =
-                    unbound_widgets::calendar_date_picker::CalendarDatePickerDesc::new(rect);
+                let desc = unbound_widgets::calendar_date_picker::CalendarDatePickerDesc::new(rect);
                 let event = unbound_widgets::WidgetInputEvent::PointerDown {
                     pos,
                     click_count: 1,
@@ -2825,11 +2834,14 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::Viewport3D => false,
         // `TagInput`：点击芯片关闭按钮删除该标签，点击芯片选中，点击空白区聚焦真实输入框。
         WidgetCatalogId::TagInput => {
-            if let (Some(pos), Some(rect)) = (click_pos, sandbox.tag_input_stage_rect.get().or(stage)) {
+            if let (Some(pos), Some(rect)) =
+                (click_pos, sandbox.tag_input_stage_rect.get().or(stage))
+            {
                 let desc = unbound_widgets::tag_input::TagInputDesc::new(rect);
-                let layout = unbound_widgets::tag_input::layout_tags(&desc, &sandbox.tag_input, |s| {
-                    s.chars().count() as f32 * 7.2
-                });
+                let layout =
+                    unbound_widgets::tag_input::layout_tags(&desc, &sandbox.tag_input, |s| {
+                        s.chars().count() as f32 * 7.2
+                    });
                 for (i, close_r) in layout.close.iter().enumerate() {
                     if close_r.contains_point(pos) {
                         sandbox.tag_input.delete_tag(i);
@@ -2871,7 +2883,7 @@ pub fn reduce_showcase_component(
 mod search_tests {
     use super::*;
     use unbound_widgets::text_input::TextInputEvent;
-    use unbound_widgets::{reduce_search_box, SearchBoxDesc, SearchBoxEvent, SearchBoxKey};
+    use unbound_widgets::{SearchBoxDesc, SearchBoxEvent, SearchBoxKey, reduce_search_box};
 
     fn test_desc() -> SearchBoxDesc {
         SearchBoxDesc::new(Rect::new(0.0, 0.0, 320.0, 32.0))

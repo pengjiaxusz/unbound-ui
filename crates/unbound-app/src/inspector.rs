@@ -12,26 +12,28 @@
 use std::collections::{HashMap, VecDeque};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use unbound_a11y::{Semantics, MAX_TREE_DEPTH};
+use unbound_a11y::{MAX_TREE_DEPTH, Semantics};
 use unbound_abi::{
-    unpack_rgba8, Dim, DimUnit, Display, NodeFlags, NodeTag, RawNodeDesc, PORTAL_Z_BASE,
+    Dim, DimUnit, Display, NodeFlags, NodeTag, PORTAL_Z_BASE, RawNodeDesc, unpack_rgba8,
 };
 use unbound_gpu::data::{
-    GpuPayload, GpuPrimitiveInstance, PassLayer, PrimType, SubElement, CLIP_NONE,
+    CLIP_NONE, GpuPayload, GpuPrimitiveInstance, PassLayer, PrimType, SubElement,
 };
 use unbound_headless::{Diagnostic, Frame, NodeKind, NodeSnapshot, SourceLoc};
-use unbound_input::{pick_stack, HitRegion, PointerButton, DEBUG_LAYER};
+use unbound_input::{DEBUG_LAYER, HitRegion, PointerButton, pick_stack};
 use unbound_layout::LayoutStats;
-use unbound_math::color::{linear_to_srgb, Color};
-use unbound_math::{f16, Rect, Vec2};
+use unbound_math::color::{Color, linear_to_srgb};
+use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::{ThemeLut, Token};
 use unbound_widgets::{
-    is_devtools_key, A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem,
-    DevToolsPanelLayout, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, EventTraceEntry,
-    PerfSummary, PerformanceSnapshot, SceneCollector, StyleProperty, StylePropertyGroup,
-    ViolationEntry,
+    A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem, DevToolsPanelLayout,
+    DevToolsSelectableSpan, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState,
+    EventTraceEntry, PerfSummary, PerformanceSnapshot, SceneCollector, StyleProperty,
+    StylePropertyGroup, ViolationEntry, is_devtools_key,
 };
-use unbound_world::{NodeId, UiWorld};
+use unbound_world::{NodeDebugMeta, NodeId, UiWorld};
+
+use crate::i18n::I18nBundle;
 
 /// 图元 `z` 范围顶部：调试通道绘制在所有内容之上。
 pub const INSPECTOR_Z: u16 = u16::MAX;
@@ -41,7 +43,7 @@ pub const PANEL_WIDTH: f32 = 300.0;
 /// 标题条高度常量（兼容既有引用，逻辑像素）。
 pub const PANEL_HEADER: f32 = 26.0;
 /// 事件冒泡历史保留条数上限。
-const MAX_EVENT_TRACE_HISTORY: usize = 24;
+const MAX_EVENT_TRACE_HISTORY: usize = 200;
 /// 节点树单行可读标签最大字符数。
 const MAX_NODE_LABEL_CHARS: usize = 48;
 
@@ -148,14 +150,25 @@ impl Inspector {
         self.sync_devtools_open();
     }
 
+    /// 关闭检查器并同步清空全部瞬态交互状态。
+    pub fn close(&mut self) {
+        self.set_enabled(false);
+    }
+
     /// 将 `enabled` 同步到 `DevToolsState`；关闭时清空瞬态交互状态。
     fn sync_devtools_open(&mut self) {
         self.devtools.open = self.enabled;
         if !self.enabled {
             self.devtools.pick_mode = false;
             self.devtools.search_focused = false;
+            self.devtools.style_filter_focused = false;
             self.devtools.resizing = false;
+            self.devtools.dock_menu_open = false;
+            self.devtools.target_menu_open = false;
             self.devtools.hovered_tree_key = None;
+            self.devtools.clear_text_selection();
+            self.devtools.panel_has_focus = false;
+            self.devtools.close_context_menu();
             self.resize_drag_origin = None;
             self.splitter_drag_origin = None;
         }
@@ -164,6 +177,12 @@ impl Inspector {
     /// 返回当前是否已开启检查器 / DevTools。
     #[must_use]
     pub const fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// 返回当前是否已开启检查器 / DevTools（[`Self::enabled`] 的语义别名）。
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
         self.enabled
     }
 
@@ -214,6 +233,37 @@ impl Inspector {
         self.last_panel_layout = Some(layout);
         self.last_tree_content_height = tree_content_height;
         self.last_detail_content_height = detail_content_height;
+    }
+
+    /// 同步本帧面板发射产出的可选中文本跨度列表与右键菜单布局矩形。
+    pub fn sync_emitted_panel_state(
+        &mut self,
+        selectable_spans: Vec<DevToolsSelectableSpan>,
+        context_menu_rect: Rect,
+        context_menu_item_rects: Vec<Rect>,
+    ) {
+        self.devtools.selectable_spans = selectable_spans;
+        if self.devtools.context_menu.open {
+            self.devtools.context_menu.menu_rect = context_menu_rect;
+            self.devtools.context_menu.item_rects = context_menu_item_rects;
+        }
+    }
+
+    /// 查询指定节点键在 `UiWorld` 中的声明源码位置（`"file:line:col"`）。
+    #[must_use]
+    pub fn node_source_loc(&self, world: &UiWorld, node_key: u64) -> Option<String> {
+        let id = world.find_key(node_key)?;
+        let data = world.get(id)?;
+        let file = data.source.file();
+        if file.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{}:{}:{}",
+            file,
+            data.source.line(),
+            data.source.column()
+        ))
     }
 
     /// 帧步进钩子（保留既有签名兼容）。
@@ -377,6 +427,22 @@ impl Inspector {
         regions: &[HitRegion],
         pointer: Vec2,
     ) -> Option<u64> {
+        // 应用热区优先：若命中的有效页面热区不在 `UiWorld` 中（自绘/直拼场景），直接返回该热区键，
+        // 与回退投影树节点键保持一一对应。
+        for region in regions.iter().rev() {
+            if region.layer == DEBUG_LAYER || is_devtools_key(region.node) || region.node == 0 {
+                continue;
+            }
+            if !region.bounds.contains_point(pointer)
+                || region.clip.is_some_and(|c| !c.rect.contains_point(pointer))
+            {
+                continue;
+            }
+            if let Some(id) = world.find_key(region.node) {
+                return resolve_snapshot_key_for_id(world, id);
+            }
+            return Some(region.node);
+        }
         let id = pick_page_node_id(world, regions, pointer)?;
         resolve_snapshot_key_for_id(world, id)
     }
@@ -404,7 +470,12 @@ impl Inspector {
     }
 
     /// 记录最近一次离散事件的冒泡轨迹，同时写入 DevTools 事件历史环形队列。
+    ///
+    /// 当 `devtools.events_paused` 为 `true` 时暂停写入。
     pub fn record_event(&mut self, trace: EventTrace) {
+        if self.devtools.events_paused {
+            return;
+        }
         let entry = EventTraceEntry {
             event_kind: trace.kind.to_owned(),
             target_key: trace.path.first().copied().unwrap_or(0),
@@ -416,6 +487,46 @@ impl Inspector {
             self.event_history.pop_back();
         }
         self.last_event = Some(trace);
+    }
+
+    /// 清空全部事件冒泡历史并重置展开详情游标。
+    pub fn clear_events(&mut self) {
+        self.event_history.clear();
+        self.last_event = None;
+        self.devtools.expanded_event_index = None;
+    }
+
+    /// 收集当前被 `hidden_nodes` 覆写隐藏的全部节点及其后代节点集合（含 `NodeId` 与稳定键）。
+    #[must_use]
+    pub fn collect_hidden_subtree(&self, world: &UiWorld) -> (FxHashSet<NodeId>, FxHashSet<u64>) {
+        let mut hidden_ids = FxHashSet::default();
+        let mut hidden_keys = FxHashSet::default();
+        if !self.enabled || self.devtools.hidden_nodes.is_empty() {
+            return (hidden_ids, hidden_keys);
+        }
+        let root = world.root();
+        let mut synthetic = 1u64 << 63;
+        for id in world.walk(root) {
+            let data = world.node(id);
+            let resolved_key = if data.desc.key == 0 {
+                synthetic += 1;
+                synthetic
+            } else {
+                data.desc.key
+            };
+            let parent_hidden = id != root && hidden_ids.contains(&data.parent);
+            if parent_hidden || self.devtools.hidden_nodes.contains(&resolved_key) {
+                hidden_ids.insert(id);
+                hidden_keys.insert(resolved_key);
+                if data.desc.key != 0 {
+                    hidden_keys.insert(data.desc.key);
+                }
+            }
+        }
+        for &key in &self.devtools.hidden_nodes {
+            hidden_keys.insert(key);
+        }
+        (hidden_ids, hidden_keys)
     }
 
     /// 读取最近一次记录的事件冒泡轨迹。
@@ -452,6 +563,7 @@ impl Inspector {
         perf_snapshot: &PerformanceSnapshot,
         layout_stats: &LayoutStats,
         viewport: Vec2,
+        i18n: &I18nBundle,
     ) -> DevToolsSnapshot {
         let root = world.root();
         let ids: Vec<NodeId> = world.walk(root).collect();
@@ -478,6 +590,8 @@ impl Inspector {
         let violation_keys: FxHashSet<u64> = self.violations.iter().map(|v| v.node).collect();
         let mut portal_ancestors: FxHashMap<NodeId, bool> = FxHashMap::default();
         portal_ancestors.reserve(ids.len());
+        let mut path_map: FxHashMap<NodeId, String> = FxHashMap::default();
+        path_map.reserve(ids.len());
 
         // 第二遍：前序遍历构造扁平节点摘要列表。
         let mut nodes = Vec::with_capacity(ids.len());
@@ -504,11 +618,32 @@ impl Inspector {
 
             let is_hidden = data.desc.has(NodeFlags::HIDDEN)
                 || data.desc.display_kind() == Display::None
+                || self.devtools.is_node_hidden(key)
                 || (data.world_rect.size.x <= 0.0 && data.world_rect.size.y <= 0.0);
 
             let a11y_node = semantics.get(key);
-            let tag = resolve_node_tag(data.tag(), a11y_node);
-            let label = resolve_node_label(key, a11y_node, world.text(id));
+            let debug_meta = world.debug_meta(id);
+            let tag = resolve_node_tag(data.tag(), a11y_node, debug_meta);
+            let display_name = resolve_display_name(debug_meta, a11y_node, world.text(id), i18n);
+            let semantic_id = debug_meta
+                .and_then(|m| m.semantic_id.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let label = display_name
+                .clone()
+                .unwrap_or_else(|| resolve_node_label(key, a11y_node, world.text(id)));
+            let segment =
+                resolve_path_segment(semantic_id.as_deref(), display_name.as_deref(), &tag);
+            let tree_path = if id == root {
+                segment
+            } else if let Some(parent_path) = path_map.get(&data.parent) {
+                format!("{parent_path} > {segment}")
+            } else {
+                segment
+            };
+            path_map.insert(id, tree_path.clone());
+
             let primitive_count = collector
                 .node_spans
                 .get(&key)
@@ -521,6 +656,9 @@ impl Inspector {
                 has_children,
                 tag,
                 label,
+                semantic_id,
+                display_name,
+                tree_path,
                 world_rect: data.world_rect,
                 primitive_count,
                 has_violation: violation_keys.contains(&key),
@@ -529,18 +667,38 @@ impl Inspector {
             });
         }
 
+        // 当应用采用自绘/直拼场景而未写入 `UiWorld` 子树时，自动从 `Semantics` 与 `HitRegion`
+        // 投影结构化节点树，保证 Elements 树与元素拾取在所有视图架构下开箱即用。
+        let used_fallback_tree = if nodes.len() <= 1 {
+            let projected =
+                build_projected_fallback_nodes(semantics, collector, &violation_keys, viewport);
+            if !projected.is_empty() {
+                nodes = projected;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
         let selected_key = self
             .devtools
             .selected_key
             .or_else(|| self.pick.as_ref().map(|p| p.key));
         let selected = selected_key.and_then(|key| {
-            let id = key_to_id
-                .get(&key)
-                .copied()
-                .or_else(|| world.find_key(key))?;
-            Some(build_selected_detail(
-                world, id, key, semantics, collector, theme_lut,
-            ))
+            if let Some(id) = key_to_id.get(&key).copied().or_else(|| world.find_key(key)) {
+                if !used_fallback_tree || key_to_id.contains_key(&key) {
+                    let tree_path = path_map.get(&id).cloned().unwrap_or_default();
+                    return Some(build_selected_detail(
+                        world, id, key, semantics, collector, theme_lut, i18n, tree_path,
+                    ));
+                }
+            }
+            nodes
+                .iter()
+                .find(|n| n.key == key)
+                .map(|node| build_projected_selected_detail(node, semantics))
         });
 
         let hovered_node_key = self.devtools.hovered_tree_key.or_else(|| {
@@ -571,6 +729,18 @@ impl Inspector {
             primitive_count: total_primitives,
         };
 
+        let hit_region_rects: Vec<Rect> = collector
+            .regions
+            .iter()
+            .filter(|r| {
+                r.layer != DEBUG_LAYER
+                    && !is_devtools_key(r.node)
+                    && r.bounds.size.x > 0.0
+                    && r.bounds.size.y > 0.0
+            })
+            .map(|r| r.bounds)
+            .collect();
+
         DevToolsSnapshot {
             viewport,
             nodes,
@@ -578,6 +748,7 @@ impl Inspector {
             hovered_node_key,
             event_trace: self.event_history.iter().cloned().collect(),
             violations,
+            hit_region_rects,
             perf,
             total_nodes,
             total_primitives,
@@ -650,8 +821,19 @@ impl Inspector {
     }
 }
 
-/// 解析节点在 Elements 树中展示的英文标签名：优先使用具体无障碍角色名，否则回退至 `NodeTag`。
-fn resolve_node_tag(tag: NodeTag, a11y: Option<&unbound_a11y::A11yNode>) -> String {
+/// 解析节点在 Elements 树中展示的标签名：优先 `NodeDebugMeta.role_name` → 具体无障碍角色名 → `NodeTag`。
+fn resolve_node_tag(
+    tag: NodeTag,
+    a11y: Option<&unbound_a11y::A11yNode>,
+    debug_meta: Option<&NodeDebugMeta>,
+) -> String {
+    if let Some(role) = debug_meta
+        .and_then(|m| m.role_name.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return role.to_owned();
+    }
     if let Some(node) = a11y {
         if !matches!(
             node.role,
@@ -661,6 +843,66 @@ fn resolve_node_tag(tag: NodeTag, a11y: Option<&unbound_a11y::A11yNode>) -> Stri
         }
     }
     format!("{tag:?}")
+}
+
+/// 按优先级解析节点本地化展示名称：
+/// `NodeDebugMeta.i18n_key`（经 `i18n.t(key)` 解析且不同于 key）→ `NodeDebugMeta.display_name`
+/// → `a11y.label` → `world.text(id)`。
+fn resolve_display_name(
+    debug_meta: Option<&NodeDebugMeta>,
+    a11y: Option<&unbound_a11y::A11yNode>,
+    text: Option<&str>,
+    i18n: &I18nBundle,
+) -> Option<String> {
+    if let Some(meta) = debug_meta {
+        if let Some(i18n_key) = meta
+            .i18n_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let translated = i18n.t(i18n_key).trim();
+            if translated != i18n_key && !translated.is_empty() {
+                return Some(truncate_label(translated, MAX_NODE_LABEL_CHARS));
+            }
+        }
+        if let Some(display_name) = meta
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(truncate_label(display_name, MAX_NODE_LABEL_CHARS));
+        }
+    }
+    if let Some(node) = a11y {
+        let trimmed = node.label.trim();
+        if !trimmed.is_empty() {
+            return Some(truncate_label(trimmed, MAX_NODE_LABEL_CHARS));
+        }
+    }
+    if let Some(raw_text) = text {
+        let trimmed = raw_text.trim();
+        if !trimmed.is_empty() {
+            return Some(truncate_label(trimmed, MAX_NODE_LABEL_CHARS));
+        }
+    }
+    None
+}
+
+/// 解析节点在 `tree_path` 中的路径段：优先 `semantic_id` → `display_name` → `tag`。
+fn resolve_path_segment(
+    semantic_id: Option<&str>,
+    display_name: Option<&str>,
+    tag: &str,
+) -> String {
+    if let Some(sem) = semantic_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return sem.to_owned();
+    }
+    if let Some(name) = display_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return name.to_owned();
+    }
+    tag.to_owned()
 }
 
 /// 解析节点在 Elements 树中展示的可读标识：优先 A11y `label` → `world.text(id)` 截断 → `#key`。
@@ -695,7 +937,231 @@ fn truncate_label(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// 在 `UiWorld` 仅含空根节点的非布局树视图下，从 `Semantics` 语义树与 `SceneCollector::regions`
+/// 投影结构化的只读节点列表，保证 Elements 树与拾取详情立即可用。
+fn build_projected_fallback_nodes(
+    semantics: &Semantics,
+    collector: &SceneCollector,
+    violation_keys: &FxHashSet<u64>,
+    viewport: Vec2,
+) -> Vec<DevToolsNodeItem> {
+    let mut nodes: Vec<DevToolsNodeItem> = Vec::new();
+    let mut seen: FxHashSet<u64> = FxHashSet::default();
+
+    let mut region_bounds: FxHashMap<u64, Rect> = FxHashMap::default();
+    for region in &collector.regions {
+        if region.layer == DEBUG_LAYER || is_devtools_key(region.node) || region.node == 0 {
+            continue;
+        }
+        region_bounds.entry(region.node).or_insert(region.bounds);
+    }
+
+    // 1. 优先从 `Semantics` 语义根做先序 DFS 投影，保留真实父子层级与角色标签。
+    let mut root_key: Option<u64> = None;
+    if !semantics.is_empty() {
+        let sem_root = semantics.root();
+        let mut stack: Vec<(u64, Option<u64>, u16)> = vec![(sem_root, None, 0)];
+        let mut guard = 0usize;
+        let max_visit = semantics.len().saturating_add(64);
+        while let Some((id, parent_key, depth)) = stack.pop() {
+            if guard > max_visit || !seen.insert(id) {
+                continue;
+            }
+            guard += 1;
+            let children = semantics.children_of(id);
+            let a11y = semantics.get(id);
+            let tag = a11y.map_or_else(|| "Root".to_owned(), |n| format!("{:?}", n.role));
+            let label = a11y.map_or_else(
+                || format!("#{id:x}"),
+                |n| {
+                    let trimmed = n.label.trim();
+                    if trimmed.is_empty() {
+                        format!("#{id:x}")
+                    } else {
+                        truncate_label(trimmed, 40)
+                    }
+                },
+            );
+            let mut world_rect =
+                a11y.map_or_else(|| Rect::new(0.0, 0.0, viewport.x, viewport.y), |n| n.bounds);
+            if world_rect.size.x <= 0.0 && world_rect.size.y <= 0.0 {
+                if let Some(&rb) = region_bounds.get(&id) {
+                    world_rect = rb;
+                } else if parent_key.is_none() {
+                    world_rect = Rect::new(0.0, 0.0, viewport.x, viewport.y);
+                }
+            }
+            let primitive_count = collector
+                .node_spans
+                .get(&id)
+                .map_or(0, |(start, end)| end.saturating_sub(*start));
+            let is_hidden = world_rect.size.x <= 0.0 && world_rect.size.y <= 0.0;
+            if root_key.is_none() {
+                root_key = Some(id);
+            }
+            let display_name = a11y
+                .map(|n| n.label.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| truncate_label(s, 40));
+            let tree_path = if let Some(pk) = parent_key {
+                let seg = display_name.as_deref().unwrap_or(tag.as_str());
+                nodes
+                    .iter()
+                    .find(|n| n.key == pk)
+                    .map_or_else(|| seg.to_owned(), |p| format!("{} > {seg}", p.tree_path))
+            } else {
+                display_name.clone().unwrap_or_else(|| tag.clone())
+            };
+            nodes.push(DevToolsNodeItem {
+                key: id,
+                parent_key,
+                depth,
+                has_children: !children.is_empty(),
+                tag,
+                label,
+                semantic_id: None,
+                display_name,
+                tree_path,
+                world_rect,
+                primitive_count,
+                has_violation: violation_keys.contains(&id),
+                is_hidden,
+                is_portal: false,
+            });
+            for &child in children.iter().rev() {
+                stack.push((child, Some(id), depth.saturating_add(1)));
+            }
+        }
+    }
+
+    // 2. 补充仅存在于 `collector.regions` 中的应用热区（排除 DEBUG_LAYER 与 DevTools 保留键）。
+    let mut orphan_regions: Vec<(u64, Rect, bool)> = Vec::new();
+    for region in &collector.regions {
+        if region.layer == DEBUG_LAYER || is_devtools_key(region.node) || region.node == 0 {
+            continue;
+        }
+        if seen.insert(region.node) {
+            orphan_regions.push((region.node, region.bounds, region.layer > 0));
+        }
+    }
+
+    if !orphan_regions.is_empty() {
+        let parent_for_orphans = if let Some(rk) = root_key {
+            if let Some(root_item) = nodes.iter_mut().find(|n| n.key == rk) {
+                root_item.has_children = true;
+            }
+            rk
+        } else {
+            let synthetic_root = (1u64 << 63) | 1;
+            nodes.push(DevToolsNodeItem {
+                key: synthetic_root,
+                parent_key: None,
+                depth: 0,
+                has_children: true,
+                tag: "Root".to_owned(),
+                label: "Viewport".to_owned(),
+                semantic_id: Some("Viewport".to_owned()),
+                display_name: Some("Viewport".to_owned()),
+                tree_path: "Viewport".to_owned(),
+                world_rect: Rect::new(0.0, 0.0, viewport.x, viewport.y),
+                primitive_count: 0,
+                has_violation: false,
+                is_hidden: false,
+                is_portal: false,
+            });
+            synthetic_root
+        };
+
+        for (key, bounds, is_portal) in orphan_regions {
+            let a11y = semantics.get(key);
+            let tag = a11y.map_or_else(|| "Region".to_owned(), |n| format!("{:?}", n.role));
+            let label = resolve_node_label(key, a11y, None);
+            let primitive_count = collector
+                .node_spans
+                .get(&key)
+                .map_or(0, |(start, end)| end.saturating_sub(*start));
+            let display_name = a11y
+                .map(|n| n.label.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| truncate_label(s, MAX_NODE_LABEL_CHARS));
+            let seg = display_name.as_deref().unwrap_or(tag.as_str());
+            let tree_path = nodes
+                .iter()
+                .find(|n| n.key == parent_for_orphans)
+                .map_or_else(|| seg.to_owned(), |p| format!("{} > {seg}", p.tree_path));
+            nodes.push(DevToolsNodeItem {
+                key,
+                parent_key: Some(parent_for_orphans),
+                depth: 1,
+                has_children: false,
+                tag,
+                label,
+                semantic_id: None,
+                display_name,
+                tree_path,
+                world_rect: bounds,
+                primitive_count,
+                has_violation: violation_keys.contains(&key),
+                is_hidden: bounds.size.x <= 0.0 && bounds.size.y <= 0.0,
+                is_portal,
+            });
+        }
+    }
+
+    nodes
+}
+
+/// 为非 `UiWorld` 回退投影节点构造只读 [`DevToolsSelectedDetail`]。
+fn build_projected_selected_detail(
+    node: &DevToolsNodeItem,
+    semantics: &Semantics,
+) -> DevToolsSelectedDetail {
+    let box_model =
+        BoxModelMetrics::from_border_rect(node.world_rect, [0.0; 4], [0.0; 4], [0.0; 4]);
+    let layout_props = vec![
+        StyleProperty {
+            name: "bounds".to_owned(),
+            value: format!(
+                "({:.1}, {:.1}) {:.1} x {:.1}",
+                node.world_rect.origin.x,
+                node.world_rect.origin.y,
+                node.world_rect.size.x,
+                node.world_rect.size.y
+            ),
+            swatch_rgba: None,
+        },
+        StyleProperty {
+            name: "source".to_owned(),
+            value: "Projected (Semantics / HitRegion)".to_owned(),
+            swatch_rgba: None,
+        },
+        StyleProperty {
+            name: "primitives".to_owned(),
+            value: node.primitive_count.to_string(),
+            swatch_rgba: None,
+        },
+    ];
+    DevToolsSelectedDetail {
+        key: node.key,
+        tag: node.tag.clone(),
+        label: node.label.clone(),
+        semantic_id: node.semantic_id.clone(),
+        i18n_key: None,
+        display_name: node.display_name.clone(),
+        tree_path: node.tree_path.clone(),
+        source_loc: String::new(),
+        box_model,
+        style_groups: vec![StylePropertyGroup {
+            title: "Layout".to_owned(),
+            properties: layout_props,
+        }],
+        a11y: build_a11y_info(node.key, semantics),
+        primitive_count: node.primitive_count,
+    }
+}
+
 /// 为当前选中节点构造完整的 [`DevToolsSelectedDetail`]。
+#[expect(clippy::too_many_arguments)]
 fn build_selected_detail(
     world: &UiWorld,
     id: NodeId,
@@ -703,6 +1169,8 @@ fn build_selected_detail(
     semantics: &Semantics,
     collector: &SceneCollector,
     theme_lut: &ThemeLut,
+    i18n: &I18nBundle,
+    tree_path: String,
 ) -> DevToolsSelectedDetail {
     let data = world.node(id);
     let desc = &data.desc;
@@ -730,8 +1198,22 @@ fn build_selected_detail(
         data.source.column()
     );
     let a11y_node = semantics.get(key);
-    let tag = resolve_node_tag(data.tag(), a11y_node);
-    let label = resolve_node_label(key, a11y_node, world.text(id));
+    let debug_meta = world.debug_meta(id);
+    let tag = resolve_node_tag(data.tag(), a11y_node, debug_meta);
+    let display_name = resolve_display_name(debug_meta, a11y_node, world.text(id), i18n);
+    let semantic_id = debug_meta
+        .and_then(|m| m.semantic_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let i18n_key = debug_meta
+        .and_then(|m| m.i18n_key.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let label = display_name
+        .clone()
+        .unwrap_or_else(|| resolve_node_label(key, a11y_node, world.text(id)));
     let primitive_count = collector
         .node_spans
         .get(&key)
@@ -748,6 +1230,10 @@ fn build_selected_detail(
         key,
         tag,
         label,
+        semantic_id,
+        i18n_key,
+        display_name,
+        tree_path,
         source_loc,
         box_model,
         style_groups,
@@ -1417,10 +1903,12 @@ mod tests {
         let scene = inspector.emit(Vec2::new(800.0, 600.0));
         assert_eq!(scene.layer, PassLayer::Debug);
         assert!(!scene.is_empty());
-        assert!(scene
-            .primitives
-            .iter()
-            .all(|p| p.depth_u16() >= INSPECTOR_Z - 20));
+        assert!(
+            scene
+                .primitives
+                .iter()
+                .all(|p| p.depth_u16() >= INSPECTOR_Z - 20)
+        );
         assert!(scene.lines.iter().any(|line| line.contains("key=42")));
     }
 
@@ -1509,6 +1997,7 @@ mod tests {
             stopped_at: Some(42),
         });
 
+        let i18n = I18nBundle::new("en-US");
         let snapshot = inspector.build_snapshot(
             &world,
             &collector.semantics,
@@ -1517,6 +2006,7 @@ mod tests {
             &perf,
             &layout_stats,
             Vec2::new(800.0, 600.0),
+            &i18n,
         );
 
         assert_eq!(snapshot.total_nodes, 2);
@@ -1637,6 +2127,9 @@ mod tests {
                     has_children: true,
                     tag: "Box".to_owned(),
                     label: "Root".to_owned(),
+                    semantic_id: None,
+                    display_name: None,
+                    tree_path: String::new(),
                     world_rect: Rect::new(0.0, 0.0, 800.0, 600.0),
                     primitive_count: 1,
                     has_violation: false,
@@ -1650,6 +2143,9 @@ mod tests {
                     has_children: true,
                     tag: "Box".to_owned(),
                     label: "Panel".to_owned(),
+                    semantic_id: None,
+                    display_name: None,
+                    tree_path: String::new(),
                     world_rect: Rect::new(0.0, 0.0, 400.0, 300.0),
                     primitive_count: 1,
                     has_violation: false,
@@ -1663,6 +2159,9 @@ mod tests {
                     has_children: false,
                     tag: "Button".to_owned(),
                     label: "Leaf".to_owned(),
+                    semantic_id: None,
+                    display_name: None,
+                    tree_path: String::new(),
                     world_rect: Rect::new(10.0, 10.0, 80.0, 30.0),
                     primitive_count: 1,
                     has_violation: true,
@@ -1719,6 +2218,7 @@ mod tests {
         assert_eq!(picked_id, unkeyed);
         assert_ne!(picked_key, 0, "unkeyed node must receive synthetic key");
 
+        let i18n = I18nBundle::new("en-US");
         // 非 Pick 模式下，页面悬停不得劫持 snapshot.hovered_node_key。
         let snap_locked = inspector.build_snapshot(
             &world,
@@ -1728,6 +2228,7 @@ mod tests {
             &perf,
             &layout_stats,
             Vec2::new(800.0, 600.0),
+            &i18n,
         );
         assert_eq!(snap_locked.hovered_node_key, None);
         assert!(snap_locked.nodes.iter().any(|n| n.key == picked_key));
@@ -1742,6 +2243,7 @@ mod tests {
             &perf,
             &layout_stats,
             Vec2::new(800.0, 600.0),
+            &i18n,
         );
         assert_eq!(snap_pick.hovered_node_key, Some(picked_key));
     }

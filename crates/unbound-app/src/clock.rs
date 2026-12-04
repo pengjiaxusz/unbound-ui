@@ -228,9 +228,10 @@ mod tests {
         assert_eq!(report.requested_ms, 500);
         assert_eq!(report.steps, 30);
         assert_eq!(seen.len(), 30);
-        assert!(seen
-            .iter()
-            .all(|&dt| (dt - VIRTUAL_FRAME_DT_SECS).abs() < 1e-6));
+        assert!(
+            seen.iter()
+                .all(|&dt| (dt - VIRTUAL_FRAME_DT_SECS).abs() < 1e-6)
+        );
         assert_eq!(clock.now_ms(), 500);
         assert_eq!(report.now_ms, 500);
     }

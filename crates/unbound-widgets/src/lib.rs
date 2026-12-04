@@ -43,26 +43,7 @@ pub mod workspace_chrome;
 pub mod workspace_spaces_flyout;
 
 pub use slot_fixture::{
-    apply_recursive_disabled_propagation, emit_canonical_annotated_scroll_bar_fixture,
-    emit_canonical_app_bar_button_fixture, emit_canonical_app_bar_toggle_button_fixture,
-    emit_canonical_command_bar_fixture, emit_canonical_expander_fixture,
-    emit_canonical_flip_view_fixture, emit_canonical_flyout_fixture,
-    emit_canonical_font_icon_fixture, emit_canonical_grid_fixture, emit_canonical_image_fixture,
-    emit_canonical_info_bar_fixture, emit_canonical_list_rows_fixture,
-    emit_canonical_menu_bar_fixture, emit_canonical_menu_flyout_fixture,
-    emit_canonical_path_fixture, emit_canonical_person_picture_fixture,
-    emit_canonical_pips_pager_fixture, emit_canonical_pivot_fixture,
-    emit_canonical_refresh_fixture, emit_canonical_segmented_fixture,
-    emit_canonical_split_view_fixture, emit_canonical_tab_view_fixture,
-    emit_canonical_text_rows_fixture, emit_canonical_time_picker_fixture,
-    emit_canonical_title_bar_fixture, emit_canonical_tree_fixture, remap_token_to_disabled,
     AnnotatedScrollBarFixtureOutput, AppBarButtonFixtureOutput, AppBarToggleButtonFixtureOutput,
-    CommandBarFixtureOutput, ExpanderFixtureOutput, FixtureState, FlipViewFixtureOutput,
-    FlyoutFixtureOutput, FontIconFixtureOutput, GridFixtureOutput, ImageFixtureOutput,
-    InfoBarFixtureOutput, ListRowsFixtureOutput, MenuBarFixtureOutput, MenuFlyoutFixtureOutput,
-    PathFixtureOutput, PersonPictureFixtureOutput, PipsPagerFixtureOutput, PivotFixtureOutput,
-    RefreshFixtureOutput, SplitViewFixtureOutput, TabViewFixtureOutput, TextRowsFixtureOutput,
-    TimePickerFixtureOutput, TitleBarFixtureOutput, TreeFixtureOutput,
     CANONICAL_APP_BAR_BUTTON_GLYPH, CANONICAL_APP_BAR_BUTTON_HEIGHT,
     CANONICAL_APP_BAR_BUTTON_LABEL, CANONICAL_APP_BAR_BUTTON_WIDTH,
     CANONICAL_APP_BAR_TOGGLE_BUTTON_GLYPH, CANONICAL_APP_BAR_TOGGLE_BUTTON_HEIGHT,
@@ -75,149 +56,185 @@ pub use slot_fixture::{
     CANONICAL_FONT_ICON_SIZE, CANONICAL_GRID_ITEMS, CANONICAL_IMAGE_SIZE,
     CANONICAL_INFOBAR_CLOSE_GLYPH, CANONICAL_INFOBAR_HEIGHT, CANONICAL_INFOBAR_ICON_GLYPH,
     CANONICAL_INFOBAR_MESSAGE, CANONICAL_INFOBAR_TITLE, CANONICAL_INFOBAR_WIDTH,
-    CANONICAL_LIST_ITEMS, CANONICAL_MENU_FLYOUT_ITEMS, CANONICAL_MENU_FLYOUT_ITEM_HEIGHT,
+    CANONICAL_LIST_ITEMS, CANONICAL_MENU_FLYOUT_ITEM_HEIGHT, CANONICAL_MENU_FLYOUT_ITEMS,
     CANONICAL_MENU_FLYOUT_WIDTH, CANONICAL_MENU_ITEMS, CANONICAL_PATH_ITEMS,
     CANONICAL_PATH_SEPARATOR, CANONICAL_PERSON_PICTURE_INITIALS, CANONICAL_PERSON_PICTURE_SIZE,
-    CANONICAL_PIPS_COUNT, CANONICAL_PIPS_SELECTED_INDEX, CANONICAL_PIP_SIZE_NORMAL,
-    CANONICAL_PIP_SIZE_SELECTED, CANONICAL_PIP_SPACING, CANONICAL_PIVOT_CONTENT,
+    CANONICAL_PIP_SIZE_NORMAL, CANONICAL_PIP_SIZE_SELECTED, CANONICAL_PIP_SPACING,
+    CANONICAL_PIPS_COUNT, CANONICAL_PIPS_SELECTED_INDEX, CANONICAL_PIVOT_CONTENT,
     CANONICAL_PIVOT_HEADER_HEIGHT, CANONICAL_PIVOT_HEIGHT, CANONICAL_PIVOT_ITEMS,
     CANONICAL_PIVOT_WIDTH, CANONICAL_REFRESH_TEXT, CANONICAL_ROW_ITEMS, CANONICAL_SEGMENTED_ITEMS,
     CANONICAL_SPLIT_VIEW_CONTENT_TEXT, CANONICAL_SPLIT_VIEW_HEIGHT, CANONICAL_SPLIT_VIEW_PANE_TEXT,
     CANONICAL_SPLIT_VIEW_PANE_WIDTH, CANONICAL_SPLIT_VIEW_WIDTH, CANONICAL_TAB_CLOSE_GLYPH,
     CANONICAL_TAB_CONTENT, CANONICAL_TAB_ITEMS, CANONICAL_TIME_COLUMNS,
     CANONICAL_TIME_PICKER_HEIGHT, CANONICAL_TIME_PICKER_WIDTH, CANONICAL_TITLE_BAR_SUBTITLE,
-    CANONICAL_TITLE_BAR_TITLE, CANONICAL_TREE_CHILD, CANONICAL_TREE_ROOT, STANDARD_FLIP_HEIGHT,
-    STANDARD_FLIP_WIDTH, STANDARD_FONT_SIZE, STANDARD_GRID_CELL_RADIUS, STANDARD_GRID_HEIGHT,
-    STANDARD_GRID_WIDTH, STANDARD_LIST_ITEM_HEIGHT, STANDARD_PILL_HEIGHT, STANDARD_PILL_RADIUS,
-    STANDARD_PILL_WIDTH, STANDARD_REFRESH_HEIGHT, STANDARD_REFRESH_INDICATOR_SIZE,
-    STANDARD_REFRESH_WIDTH, STANDARD_SCROLL_BAR_HEIGHT, STANDARD_SCROLL_BAR_TRACK_WIDTH,
-    STANDARD_SCROLL_BAR_WIDTH, STANDARD_STACK_SPACING, STANDARD_TREE_INDENT,
-    STANDARD_TREE_ITEM_HEIGHT, WINUI_DISABLED_OPACITY,
+    CANONICAL_TITLE_BAR_TITLE, CANONICAL_TREE_CHILD, CANONICAL_TREE_ROOT, CommandBarFixtureOutput,
+    ExpanderFixtureOutput, FixtureState, FlipViewFixtureOutput, FlyoutFixtureOutput,
+    FontIconFixtureOutput, GridFixtureOutput, ImageFixtureOutput, InfoBarFixtureOutput,
+    ListRowsFixtureOutput, MenuBarFixtureOutput, MenuFlyoutFixtureOutput, PathFixtureOutput,
+    PersonPictureFixtureOutput, PipsPagerFixtureOutput, PivotFixtureOutput, RefreshFixtureOutput,
+    STANDARD_FLIP_HEIGHT, STANDARD_FLIP_WIDTH, STANDARD_FONT_SIZE, STANDARD_GRID_CELL_RADIUS,
+    STANDARD_GRID_HEIGHT, STANDARD_GRID_WIDTH, STANDARD_LIST_ITEM_HEIGHT, STANDARD_PILL_HEIGHT,
+    STANDARD_PILL_RADIUS, STANDARD_PILL_WIDTH, STANDARD_REFRESH_HEIGHT,
+    STANDARD_REFRESH_INDICATOR_SIZE, STANDARD_REFRESH_WIDTH, STANDARD_SCROLL_BAR_HEIGHT,
+    STANDARD_SCROLL_BAR_TRACK_WIDTH, STANDARD_SCROLL_BAR_WIDTH, STANDARD_STACK_SPACING,
+    STANDARD_TREE_INDENT, STANDARD_TREE_ITEM_HEIGHT, SplitViewFixtureOutput, TabViewFixtureOutput,
+    TextRowsFixtureOutput, TimePickerFixtureOutput, TitleBarFixtureOutput, TreeFixtureOutput,
+    WINUI_DISABLED_OPACITY, apply_recursive_disabled_propagation,
+    emit_canonical_annotated_scroll_bar_fixture, emit_canonical_app_bar_button_fixture,
+    emit_canonical_app_bar_toggle_button_fixture, emit_canonical_command_bar_fixture,
+    emit_canonical_expander_fixture, emit_canonical_flip_view_fixture,
+    emit_canonical_flyout_fixture, emit_canonical_font_icon_fixture, emit_canonical_grid_fixture,
+    emit_canonical_image_fixture, emit_canonical_info_bar_fixture,
+    emit_canonical_list_rows_fixture, emit_canonical_menu_bar_fixture,
+    emit_canonical_menu_flyout_fixture, emit_canonical_path_fixture,
+    emit_canonical_person_picture_fixture, emit_canonical_pips_pager_fixture,
+    emit_canonical_pivot_fixture, emit_canonical_refresh_fixture, emit_canonical_segmented_fixture,
+    emit_canonical_split_view_fixture, emit_canonical_tab_view_fixture,
+    emit_canonical_text_rows_fixture, emit_canonical_time_picker_fixture,
+    emit_canonical_title_bar_fixture, emit_canonical_tree_fixture, remap_token_to_disabled,
 };
 
 pub use avoidance::{
-    build_draggable_avoidance_item, DrawerExpandSide, EdgeAnchor, EdgeAnchoredOffset,
-    FloatingRailDrawerGeometry, FloatingRailDrawerLayout, DEFAULT_EDGE_SNAP_THRESHOLD,
-    DRAGGING_AVOIDANCE_PRIORITY,
-};
-pub use avoidance::{
     AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
     AvoidanceOffsetAnimator, AvoidanceRole, AvoidanceSolution, AvoidanceSolvedItem,
-    LayeredAvoidanceSolver, DEFAULT_AVOIDANCE_ANIMATION_SPEED, DEFAULT_AVOIDANCE_DIRECTIONS,
-    DEFAULT_AVOIDANCE_GAP,
+    DEFAULT_AVOIDANCE_ANIMATION_SPEED, DEFAULT_AVOIDANCE_DIRECTIONS, DEFAULT_AVOIDANCE_GAP,
+    LayeredAvoidanceSolver,
+};
+pub use avoidance::{
+    DEFAULT_EDGE_SNAP_THRESHOLD, DRAGGING_AVOIDANCE_PRIORITY, DrawerExpandSide, EdgeAnchor,
+    EdgeAnchoredOffset, FloatingRailDrawerGeometry, FloatingRailDrawerLayout,
+    build_draggable_avoidance_item,
 };
 pub use column_header_bar::{
-    column_header_sub_node, compute_column_header_layout, emit_column_header_bar,
-    emit_column_header_bar_chrome, emit_column_header_bar_text_layer, ColumnHeaderAlign,
-    ColumnHeaderBarDesc, ColumnHeaderBarLayout, ColumnHeaderBarState, ColumnHeaderCellLayout,
-    ColumnHeaderEvent, ColumnHeaderHitKind, ColumnHeaderSpec, ColumnResizeDrag,
     COLUMN_DEFAULT_MAX_WIDTH, COLUMN_DEFAULT_MIN_WIDTH, COLUMN_DIVIDER_WIDTH,
     COLUMN_FILTER_BUTTON_WIDTH, COLUMN_HEADER_BAR_HEIGHT, COLUMN_RESIZE_HANDLE_WIDTH,
+    ColumnHeaderAlign, ColumnHeaderBarDesc, ColumnHeaderBarLayout, ColumnHeaderBarState,
+    ColumnHeaderCellLayout, ColumnHeaderEvent, ColumnHeaderHitKind, ColumnHeaderSpec,
+    ColumnResizeDrag, column_header_sub_node, compute_column_header_layout, emit_column_header_bar,
+    emit_column_header_bar_chrome, emit_column_header_bar_text_layer,
 };
 pub use devtools::{
-    compute_detail_content_height, compute_panel_layout, compute_tree_content_height,
-    decode_devtools_key, devtools_close_button_key, devtools_copy_source_key,
-    devtools_detail_scroll_key, devtools_dock_toggle_key, devtools_panel_key,
+    A11yNodeInfo, BoxModelMetrics, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_LEFT_WIDTH,
+    DEVTOOLS_DEFAULT_RIGHT_WIDTH, DEVTOOLS_DEFAULT_SPLIT_RATIO, DEVTOOLS_HIGHLIGHT_Z_BASE,
+    DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_INSPECT_CONTEXT_MENU_ID, DEVTOOLS_KEY_BASE,
+    DEVTOOLS_KEY_KIND_MASK, DEVTOOLS_KEY_MASK, DEVTOOLS_KEY_PAYLOAD_MASK, DEVTOOLS_MAX_SPLIT_RATIO,
+    DEVTOOLS_MAX_VIEWPORT_RATIO, DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_HOST_HEIGHT,
+    DEVTOOLS_MIN_HOST_WIDTH, DEVTOOLS_MIN_LEFT_WIDTH, DEVTOOLS_MIN_RIGHT_WIDTH,
+    DEVTOOLS_MIN_SPLIT_RATIO, DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX,
+    DEVTOOLS_PERF_HISTORY_CAPACITY, DevToolsAction, DevToolsContextAction, DevToolsContextMenuItem,
+    DevToolsContextMenuState, DevToolsContextTarget, DevToolsDockSide, DevToolsEventFilter,
+    DevToolsHitTarget, DevToolsLayoutSnapshot, DevToolsLocale, DevToolsNodeItem,
+    DevToolsPanelLayout, DevToolsPanelOutput, DevToolsPerfStats, DevToolsPolicy,
+    DevToolsSelectableSpan, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsSpanClickRecord,
+    DevToolsSpanSection, DevToolsState, DevToolsStrings, DevToolsTab, DevToolsTargetWindow,
+    DevToolsTextSelection, EventTraceEntry, ForcedPseudoStates, PerfSummary, PseudoStateKind,
+    StyleProperty, StylePropertyGroup, ViolationEntry, ancestor_chain_indices,
+    compute_char_x_offsets, compute_detail_content_height, compute_panel_layout,
+    compute_tree_content_height, decode_devtools_key, devtools_breadcrumb_node_key,
+    devtools_clear_overrides_key, devtools_close_button_key, devtools_context_menu_item_key,
+    devtools_context_menu_key, devtools_copy_source_key, devtools_copy_summary_key,
+    devtools_detail_scroll_key, devtools_dock_menu_key, devtools_dock_option_key,
+    devtools_dock_toggle_key, devtools_event_filter_key, devtools_event_jump_key,
+    devtools_event_row_key, devtools_events_clear_key, devtools_events_pause_key,
+    devtools_force_state_toggle_key, devtools_forced_pseudo_state_key, devtools_panel_key,
     devtools_pick_button_key, devtools_resize_handle_key, devtools_search_box_key,
-    devtools_splitter_handle_key, devtools_tab_key, devtools_toggle_box_model_key,
+    devtools_search_clear_key, devtools_search_next_key, devtools_search_prev_key,
+    devtools_selectable_span_key, devtools_splitter_handle_key, devtools_style_filter_box_key,
+    devtools_tab_key, devtools_target_window_button_key, devtools_target_window_item_key,
+    devtools_target_window_menu_key, devtools_toggle_box_model_key,
+    devtools_toggle_hit_regions_key, devtools_toggle_layout_bounds_key,
     devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_scroll_key,
     devtools_tree_toggle_key, devtools_violation_row_key, emit_devtools_highlight_overlay,
     emit_devtools_highlight_overlay_with_shaper, emit_devtools_panel,
-    emit_devtools_panel_with_shaper, encode_devtools_key, is_devtools_key, A11yNodeInfo,
-    BoxModelMetrics, DevToolsAction, DevToolsDockSide, DevToolsHitTarget, DevToolsNodeItem,
-    DevToolsPanelLayout, DevToolsPanelOutput, DevToolsSelectedDetail, DevToolsSnapshot,
-    DevToolsState, DevToolsTab, EventTraceEntry, PerfSummary, StyleProperty, StylePropertyGroup,
-    ViolationEntry, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH,
-    DEVTOOLS_DEFAULT_SPLIT_RATIO, DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX,
-    DEVTOOLS_KEY_BASE, DEVTOOLS_KEY_KIND_MASK, DEVTOOLS_KEY_MASK, DEVTOOLS_KEY_PAYLOAD_MASK,
-    DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MAX_VIEWPORT_RATIO, DEVTOOLS_MIN_BOTTOM_HEIGHT,
-    DEVTOOLS_MIN_RIGHT_WIDTH, DEVTOOLS_MIN_SPLIT_RATIO, DEVTOOLS_PANEL_Z_BASE,
-    DEVTOOLS_PANEL_Z_MAX,
+    emit_devtools_panel_with_shaper, emit_devtools_panel_with_shaper_and_char_measurer,
+    encode_devtools_key, format_diagnostic_summary, is_devtools_key,
 };
 pub use drag_hud::{
-    build_drag_hud_layout, emit_drag_feedback_hud, emit_drag_feedback_hud_with_text,
-    position_drag_hud_rect, DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone,
-    ExternalDropHint, DRAG_HUD_BORDER_WIDTH, DRAG_HUD_CORNER_RADIUS, DRAG_HUD_CURSOR_OFFSET,
-    DRAG_HUD_MAX_WIDTH, DRAG_HUD_MIN_WIDTH, DRAG_HUD_SINGLE_LINE_HEIGHT,
-    DRAG_HUD_THREE_LINE_HEIGHT, DRAG_HUD_TWO_LINE_HEIGHT,
+    DRAG_HUD_BORDER_WIDTH, DRAG_HUD_CORNER_RADIUS, DRAG_HUD_CURSOR_OFFSET, DRAG_HUD_MAX_WIDTH,
+    DRAG_HUD_MIN_WIDTH, DRAG_HUD_SINGLE_LINE_HEIGHT, DRAG_HUD_THREE_LINE_HEIGHT,
+    DRAG_HUD_TWO_LINE_HEIGHT, DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens,
+    DragHudTone, ExternalDropHint, build_drag_hud_layout, emit_drag_feedback_hud,
+    emit_drag_feedback_hud_with_text, position_drag_hud_rect,
 };
 pub use draw_list::{
-    emit_canvas_tile_layer, emit_canvas_tile_layer_in_layer, emit_draw_list,
+    CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, Draw2dColor, Draw2dCommand,
+    Draw2dListDesc, emit_canvas_tile_layer, emit_canvas_tile_layer_in_layer, emit_draw_list,
     emit_draw_list_in_layer, emit_draw_list_in_layer_with_text, emit_draw_list_with_text,
-    triangulate_polygon, CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, Draw2dColor,
-    Draw2dCommand, Draw2dListDesc,
+    triangulate_polygon,
 };
 pub use shell::{
-    emit_brand_badge, emit_feature_card, emit_hero_backdrop, emit_icon_button,
-    emit_shell_icon_primitives, emit_widget_icon_primitives, AppBrandBadgeDesc, FeatureCardDesc,
-    HeroBackdropDesc, IconButtonDesc, ShellIcon, ShellIconDesc, WidgetIcon,
+    AppBrandBadgeDesc, FeatureCardDesc, HeroBackdropDesc, IconButtonDesc, ShellIcon, ShellIconDesc,
+    WidgetIcon, emit_brand_badge, emit_feature_card, emit_hero_backdrop, emit_icon_button,
+    emit_shell_icon_primitives, emit_widget_icon_primitives,
 };
 pub use surface_fill::{
-    checkerboard_cell_parity, emit_checkerboard, emit_gradient_surface, CheckerboardDesc,
-    GradientDirection, GradientSurfaceDesc,
+    CheckerboardDesc, GradientDirection, GradientSurfaceDesc, checkerboard_cell_parity,
+    emit_checkerboard, emit_gradient_surface,
 };
 pub use tab_actions_flyout::{
-    collect_recently_closed_entries, flyout_search_box_desc, tab_actions_flyout_action_node,
-    tab_actions_flyout_item_node, tab_actions_flyout_overlay_node, tab_actions_flyout_scroll_node,
-    tab_actions_flyout_search_node, CrossSpaceJumpRequest, ExternalSpaceTabEntry,
-    OpenTabFlyoutEntry, RecentlyClosedFlyoutEntry, TabActionsFlyoutGeometry, TabActionsFlyoutState,
-    TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind,
+    CrossSpaceJumpRequest, ExternalSpaceTabEntry, OpenTabFlyoutEntry, RecentlyClosedFlyoutEntry,
     TAB_ACTIONS_FLYOUT_BLUR, TAB_ACTIONS_FLYOUT_MAX_HEIGHT, TAB_ACTIONS_FLYOUT_PADDING,
     TAB_ACTIONS_FLYOUT_RADIUS, TAB_ACTIONS_FLYOUT_WIDTH, TAB_ACTIONS_RESULT_ROW_HEIGHT,
     TAB_ACTIONS_ROW_HEIGHT, TAB_ACTIONS_SEARCH_HEIGHT, TAB_ACTIONS_SECTION_HEADER_HEIGHT,
+    TabActionsFlyoutGeometry, TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction,
+    TabFlyoutRow, TabFlyoutRowKind, collect_recently_closed_entries, flyout_search_box_desc,
+    tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
+    tab_actions_flyout_scroll_node, tab_actions_flyout_search_node,
 };
 pub use tiling::{
-    compute_tiling_range, emit_tiled_image, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
-    MAX_TILING_INSTANCES,
+    MAX_TILING_INSTANCES, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+    compute_tiling_range, emit_tiled_image,
 };
 pub use title_bar::{
-    emit_window_caption_buttons, TitleBarChrome, TitleBarDesc, WindowCaptionButton,
-    WindowCaptionButtonControlStates, WindowCaptionButtonEntry, WindowCaptionButtons,
-    WindowCaptionButtonsLayout, WindowCaptionButtonsOutput, WindowCaptionFrameHitContract,
-    WindowCaptionKind, TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID,
-    TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MINIMIZE_ID,
-    TITLE_BAR_MIN_DRAG_WIDTH,
+    TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
+    TITLE_BAR_HEIGHT, TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID,
+    TitleBarChrome, TitleBarDesc, WindowCaptionButton, WindowCaptionButtonControlStates,
+    WindowCaptionButtonEntry, WindowCaptionButtons, WindowCaptionButtonsLayout,
+    WindowCaptionButtonsOutput, WindowCaptionFrameHitContract, WindowCaptionKind,
+    emit_window_caption_buttons,
 };
 pub use vertical_tab_strip::{
-    vertical_tab_flyout_overlay_node, vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node,
-    vertical_tab_scroll_area_node, vertical_tab_workspace_menu_node, VerticalTabStripLayout,
-    VerticalTabStripWidget, VERTICAL_COLOR_GROUP_BAR_WIDTH, VERTICAL_COLOR_GROUP_HEADER_HEIGHT,
+    VERTICAL_COLOR_GROUP_BAR_WIDTH, VERTICAL_COLOR_GROUP_HEADER_HEIGHT,
     VERTICAL_PINNED_TILE_COMPACT_SIZE, VERTICAL_PINNED_TILE_GAP, VERTICAL_PINNED_TILE_SIZE,
     VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_FLYOUT_BLUR,
     VERTICAL_STRIP_HEADER_HEIGHT, VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH,
     VERTICAL_STRIP_RESIZE_HANDLE_WIDTH, VERTICAL_TAB_ROW_GAP, VERTICAL_TAB_ROW_HEIGHT,
+    VerticalTabStripLayout, VerticalTabStripWidget, vertical_tab_flyout_overlay_node,
+    vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node, vertical_tab_scroll_area_node,
+    vertical_tab_workspace_menu_node,
 };
 pub use workspace_chrome::{
+    ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState,
+    ColorGroupHeaderLayout, DEFAULT_CHROME_COLLAPSE_DWELL_MS, DEFAULT_CHROME_COLLAPSE_FADE_MS,
+    DEFAULT_CHROME_EDGE_TRIGGER_DP, DEFAULT_CHROME_SLIDE_IN_MS, FusedTitleBarLayout,
+    NestedFrameMetrics, WORKSPACE_ADD_BUTTON_WIDTH, WORKSPACE_COLOR_GROUP_BAR_HEIGHT,
+    WORKSPACE_COLOR_GROUP_HEADER_GAP, WORKSPACE_COLOR_GROUP_HEADER_MAX_WIDTH,
+    WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH, WORKSPACE_OVERFLOW_BUTTON_HEIGHT,
+    WORKSPACE_OVERFLOW_BUTTON_WIDTH, WORKSPACE_PINNED_DIVIDER_GAP, WORKSPACE_PINNED_TAB_WIDTH,
+    WORKSPACE_STRIP_BUTTON_GAP, WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH, WORKSPACE_TAB_MAX_WIDTH,
+    WORKSPACE_TAB_MIN_WIDTH, WORKSPACE_Z_DOCKING_OVERLAY, WORKSPACE_Z_FUSED_TAB_STRIP,
+    WORKSPACE_Z_MODAL_POPUP, WORKSPACE_Z_PANE, WORKSPACE_Z_TITLE_BAR_CONTROLS,
+    WORKSPACE_Z_WINDOW_CONTENT_OVERLAY, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
+    WorkspaceTabColorGroupTag, WorkspaceTabStripHit, WorkspaceTabStripLayout,
+    WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
     compute_fused_title_bar_layout, format_unnamed_nested_title, workspace_color_group_header_node,
     workspace_overflow_item_node, workspace_tab_actions_node, workspace_tab_add_node,
     workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
-    ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState,
-    ColorGroupHeaderLayout, FusedTitleBarLayout, NestedFrameMetrics, WorkspaceContentOverlayScrim,
-    WorkspacePaneFrameWidget, WorkspaceTabColorGroupTag, WorkspaceTabStripHit,
-    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
-    DEFAULT_CHROME_COLLAPSE_DWELL_MS, DEFAULT_CHROME_COLLAPSE_FADE_MS,
-    DEFAULT_CHROME_EDGE_TRIGGER_DP, DEFAULT_CHROME_SLIDE_IN_MS, WORKSPACE_ADD_BUTTON_WIDTH,
-    WORKSPACE_COLOR_GROUP_BAR_HEIGHT, WORKSPACE_COLOR_GROUP_HEADER_GAP,
-    WORKSPACE_COLOR_GROUP_HEADER_MAX_WIDTH, WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH,
-    WORKSPACE_OVERFLOW_BUTTON_HEIGHT, WORKSPACE_OVERFLOW_BUTTON_WIDTH,
-    WORKSPACE_PINNED_DIVIDER_GAP, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_STRIP_BUTTON_GAP,
-    WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH, WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
-    WORKSPACE_Z_DOCKING_OVERLAY, WORKSPACE_Z_FUSED_TAB_STRIP, WORKSPACE_Z_MODAL_POPUP,
-    WORKSPACE_Z_PANE, WORKSPACE_Z_TITLE_BAR_CONTROLS, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,
 };
 pub use workspace_spaces_flyout::{
-    workspace_space_color_label, workspace_space_shell_icon, workspace_space_swatch_token,
-    workspace_spaces_flyout_cancel_node, workspace_spaces_flyout_color_node,
-    workspace_spaces_flyout_delete_node, workspace_spaces_flyout_edit_node,
-    workspace_spaces_flyout_icon_node, workspace_spaces_flyout_item_node,
-    workspace_spaces_flyout_name_input_node, workspace_spaces_flyout_new_space_node,
-    workspace_spaces_flyout_new_win_node, workspace_spaces_flyout_overlay_node,
-    workspace_spaces_flyout_save_node, workspace_spaces_flyout_scroll_node, WorkspaceSpaceEditMode,
-    WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutGeometry, WorkspaceSpacesFlyoutState,
-    WorkspaceSpacesFlyoutWidget, WORKSPACE_SPACES_EDITOR_HEIGHT, WORKSPACE_SPACES_FLYOUT_BLUR,
+    WORKSPACE_SPACES_EDITOR_HEIGHT, WORKSPACE_SPACES_FLYOUT_BLUR,
     WORKSPACE_SPACES_FLYOUT_MAX_HEIGHT, WORKSPACE_SPACES_FLYOUT_PADDING,
     WORKSPACE_SPACES_FLYOUT_RADIUS, WORKSPACE_SPACES_FLYOUT_WIDTH, WORKSPACE_SPACES_FOOTER_HEIGHT,
-    WORKSPACE_SPACES_HEADER_HEIGHT, WORKSPACE_SPACES_ROW_HEIGHT,
+    WORKSPACE_SPACES_HEADER_HEIGHT, WORKSPACE_SPACES_ROW_HEIGHT, WorkspaceSpaceEditMode,
+    WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutGeometry, WorkspaceSpacesFlyoutState,
+    WorkspaceSpacesFlyoutWidget, workspace_space_color_label, workspace_space_shell_icon,
+    workspace_space_swatch_token, workspace_spaces_flyout_cancel_node,
+    workspace_spaces_flyout_color_node, workspace_spaces_flyout_delete_node,
+    workspace_spaces_flyout_edit_node, workspace_spaces_flyout_icon_node,
+    workspace_spaces_flyout_item_node, workspace_spaces_flyout_name_input_node,
+    workspace_spaces_flyout_new_space_node, workspace_spaces_flyout_new_win_node,
+    workspace_spaces_flyout_overlay_node, workspace_spaces_flyout_save_node,
+    workspace_spaces_flyout_scroll_node,
 };
 
 /// 声明所有业务组件模块并派生穷举目录。
@@ -742,408 +759,405 @@ impl WidgetShowcaseWitness {
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yNode, Semantics};
 use unbound_gpu::data::{
-    GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PassLayer, CLIP_NONE,
+    CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PassLayer,
     TRANSFORM_ANIMATED_BIT, TRANSFORM_INDEX_MASK,
 };
 use unbound_headless::driver::{ClickReport, TestApp};
 use unbound_input::{ClipRect, HitRegion, PointerEvent, Router};
-use unbound_math::{f16_to_f32, f32_to_f16, project_rounded_radii, Rect, Vec2};
+use unbound_math::{Rect, Vec2, f16_to_f32, f32_to_f16, project_rounded_radii};
 use unbound_text::GlyphQuad;
 use unbound_world::{NodeId, UiWorld};
 
 pub use address_bar::{
-    address_bar_breadcrumb_dropdown_overlay_key, address_bar_dropdown_overlay_key,
+    ADDRESS_BAR_FONT_SIZE, ADDRESS_BAR_HEIGHT, AddressBarChromeStyle, AddressBarDesc,
+    AddressBarDropdownLayout, AddressBarDropdownMode, AddressBarEvent, AddressBarHitKind,
+    AddressBarLayout, AddressBarState, AddressBarTextVisual, BreadcrumbDropdownAnchor,
+    BreadcrumbDropdownItem, BreadcrumbDropdownLayout, PathSegment, SearchIconPlacement,
+    SegmentLayout, address_bar_breadcrumb_dropdown_overlay_key, address_bar_dropdown_overlay_key,
     address_bar_owns_node, address_bar_sub_node, compute_layout, compute_text_edit_visual,
     emit_address_bar, emit_address_bar_chrome, emit_address_bar_dropdown_text_layer,
     emit_address_bar_dropdown_text_overlay, emit_address_bar_text_layer,
     emit_address_bar_with_dropdown, emit_address_bar_with_visual, resolve_address_bar_segment_hit,
-    resolve_address_bar_sub_node, AddressBarChromeStyle, AddressBarDesc, AddressBarDropdownLayout,
-    AddressBarDropdownMode, AddressBarEvent, AddressBarHitKind, AddressBarLayout, AddressBarState,
-    AddressBarTextVisual, BreadcrumbDropdownAnchor, BreadcrumbDropdownItem,
-    BreadcrumbDropdownLayout, PathSegment, SearchIconPlacement, SegmentLayout,
-    ADDRESS_BAR_FONT_SIZE, ADDRESS_BAR_HEIGHT,
+    resolve_address_bar_sub_node,
 };
 pub use copy_button::{
-    emit_copy_button, emit_read_only_input, read_only_copy_node, CopyButtonDesc, CopyButtonState,
-    ReadOnlyInputDesc, ReadOnlyInputState, COPY_FEEDBACK_DURATION_MS,
+    COPY_FEEDBACK_DURATION_MS, CopyButtonDesc, CopyButtonState, ReadOnlyInputDesc,
+    ReadOnlyInputState, emit_copy_button, emit_read_only_input, read_only_copy_node,
 };
 pub use duration_input::{
-    duration_spin_down_node, duration_spin_up_node, emit_duration_input, format_duration_ms,
-    parse_duration_ms, DurationInputDesc, DurationInputState, DurationUnit,
+    DurationInputDesc, DurationInputState, DurationUnit, duration_spin_down_node,
+    duration_spin_up_node, emit_duration_input, format_duration_ms, parse_duration_ms,
 };
 pub use elided_text::{
-    elide_text_with_measure, emit_elided_text, ElideMode, ElideResult, ElidedTextDesc,
-    ElidedTextState, ELLIPSIS,
+    ELLIPSIS, ElideMode, ElideResult, ElidedTextDesc, ElidedTextState, elide_text_with_measure,
+    emit_elided_text,
 };
 pub use generic_data_table::{
-    emit_generic_data_table, DataColumnSpec, DataTableEvent, DataTableKey, GenericDataTableDesc,
-    GenericDataTableState, SortDirection,
+    DataColumnSpec, DataTableEvent, DataTableKey, GenericDataTableDesc, GenericDataTableState,
+    SortDirection, emit_generic_data_table,
 };
 /// [`GenericDataTableDesc`] 的通用虚拟化数据表别名。
 pub type DataTableDesc = GenericDataTableDesc;
 /// [`GenericDataTableState`] 的通用虚拟化数据表状态别名。
 pub type DataTableState = GenericDataTableState;
 pub use inline_editable_text::{
-    emit_inline_editable_text, BlurBehavior, EditTrigger, InlineEditEvent, InlineEditableTextDesc,
-    InlineEditableTextState,
+    BlurBehavior, EditTrigger, InlineEditEvent, InlineEditableTextDesc, InlineEditableTextState,
+    emit_inline_editable_text,
 };
 pub use kbd::{
-    emit_kbd, emit_kbd_chord, emit_kbd_with_shaper, emit_kbd_with_text_ctx, normalize_key_label,
-    KbdChordDesc, KbdContent, KbdDesc, KbdSize, KbdVariant, CONTROL_RADIUS,
+    CONTROL_RADIUS, KbdChordDesc, KbdContent, KbdDesc, KbdSize, KbdVariant, emit_kbd,
+    emit_kbd_chord, emit_kbd_with_shaper, emit_kbd_with_text_ctx, normalize_key_label,
 };
 pub use shortcut_hint::{
-    emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDegradeLevel,
-    ShortcutHintDesc, ShortcutHintLayout,
+    OverflowPolicy, ShortcutHintDegradeLevel, ShortcutHintDesc, ShortcutHintLayout,
+    emit_shortcut_hint, emit_shortcut_hint_with_shaper,
 };
 
 pub use constrained_box::{
-    emit_constrained_box, emit_constrained_box_with_shaper, solve_constrained_rect,
-    ConstrainedBoxDesc,
+    ConstrainedBoxDesc, emit_constrained_box, emit_constrained_box_with_shaper,
+    solve_constrained_rect,
 };
-pub use content_sizer::{emit_content_sizer, ContentSizerDesc};
+pub use content_sizer::{ContentSizerDesc, emit_content_sizer};
 pub use dock_panel::{
-    emit_dock_panel, emit_dock_panel_with_shaper, solve_dock_panel_items, DockPanelDesc,
-    DockPanelEdge, DockPanelItem,
+    DockPanelDesc, DockPanelEdge, DockPanelItem, emit_dock_panel, emit_dock_panel_with_shaper,
+    solve_dock_panel_items,
 };
 pub use headered_items_control::{
-    emit_headered_items_control, emit_headered_items_control_with_shaper, HeaderedItemsControlDesc,
+    HeaderedItemsControlDesc, emit_headered_items_control, emit_headered_items_control_with_shaper,
 };
 pub use headered_tree_view::{
-    emit_headered_tree_view, emit_headered_tree_view_with_shaper, HeaderedTreeItem,
-    HeaderedTreeViewDesc,
+    HeaderedTreeItem, HeaderedTreeViewDesc, emit_headered_tree_view,
+    emit_headered_tree_view_with_shaper,
 };
-pub use property_sizer::{emit_property_sizer, PropertySizerDesc, SizerOrientation};
+pub use property_sizer::{PropertySizerDesc, SizerOrientation, emit_property_sizer};
 pub use switch_presenter::{
-    emit_switch_presenter, emit_switch_presenter_with_shaper, SwitchCase, SwitchPresenterDesc,
+    SwitchCase, SwitchPresenterDesc, emit_switch_presenter, emit_switch_presenter_with_shaper,
 };
 pub use uniform_grid::{
-    emit_uniform_grid, emit_uniform_grid_with_shaper, resolve_uniform_grid_dimensions,
-    solve_uniform_grid_cells, UniformGridDesc,
+    UniformGridDesc, emit_uniform_grid, emit_uniform_grid_with_shaper,
+    resolve_uniform_grid_dimensions, solve_uniform_grid_cells,
 };
 
 pub use color_picker_button::{
-    emit_color_picker_button, emit_color_picker_button_with_shaper, ColorPickerButtonDesc,
+    ColorPickerButtonDesc, emit_color_picker_button, emit_color_picker_button_with_shaper,
 };
 pub use layout_transform_control::{
-    emit_layout_transform_control, emit_layout_transform_control_with_shaper,
-    LayoutTransformControlDesc,
+    LayoutTransformControlDesc, emit_layout_transform_control,
+    emit_layout_transform_control_with_shaper,
 };
 pub use metadata_control::{
-    emit_metadata_control, emit_metadata_control_with_shaper, MetadataControlDesc, MetadataItem,
+    MetadataControlDesc, MetadataItem, emit_metadata_control, emit_metadata_control_with_shaper,
 };
 pub use rich_suggest_box::{
-    emit_rich_suggest_box, emit_rich_suggest_box_with_shaper, RichSuggestBoxDesc,
+    RichSuggestBoxDesc, emit_rich_suggest_box, emit_rich_suggest_box_with_shaper,
 };
 pub use segmented::{emit_segmented, emit_segmented_with_shaper};
 pub use staggered_layout::{
-    emit_staggered_layout, emit_staggered_layout_with_shaper, solve_staggered_layout,
-    StaggeredLayoutDesc, StaggeredLayoutItem,
+    StaggeredLayoutDesc, StaggeredLayoutItem, emit_staggered_layout,
+    emit_staggered_layout_with_shaper, solve_staggered_layout,
 };
 pub use tabbed_command_bar::{
-    emit_tabbed_command_bar, emit_tabbed_command_bar_with_shaper, TabbedCommandBarDesc,
-    TabbedCommandBarTab,
+    TabbedCommandBarDesc, TabbedCommandBarTab, emit_tabbed_command_bar,
+    emit_tabbed_command_bar_with_shaper,
 };
 pub use wrap_layout::{
-    emit_wrap_layout, emit_wrap_layout_with_shaper, solve_wrap_layout_items, WrapLayoutDesc,
+    WrapLayoutDesc, emit_wrap_layout, emit_wrap_layout_with_shaper, solve_wrap_layout_items,
 };
 
 pub use attached_shadow::{
-    emit_attached_shadow, emit_attached_shadow_with_shaper, AttachedShadowDesc,
+    AttachedShadowDesc, emit_attached_shadow, emit_attached_shadow_with_shaper,
 };
-pub use camera_preview::{emit_camera_preview, emit_camera_preview_with_shaper, CameraPreviewDesc};
-pub use canvas_layout::{emit_canvas_layout, emit_canvas_layout_with_shaper, CanvasLayoutDesc};
+pub use camera_preview::{CameraPreviewDesc, emit_camera_preview, emit_camera_preview_with_shaper};
+pub use canvas_layout::{CanvasLayoutDesc, emit_canvas_layout, emit_canvas_layout_with_shaper};
 pub use data_table_panel::{
-    emit_data_table_panel, emit_data_table_panel_with_shaper, DataTablePanelDesc,
+    DataTablePanelDesc, emit_data_table_panel, emit_data_table_panel_with_shaper,
 };
 pub use pipeline_visual::{
-    emit_pipeline_visual, emit_pipeline_visual_with_shaper, PipelineVisualDesc,
+    PipelineVisualDesc, emit_pipeline_visual, emit_pipeline_visual_with_shaper,
 };
 pub use radial_gradient_brush::{
-    emit_radial_gradient_brush, emit_radial_gradient_brush_with_shaper, RadialGradientBrushDesc,
+    RadialGradientBrushDesc, emit_radial_gradient_brush, emit_radial_gradient_brush_with_shaper,
 };
-pub use rive_player::{emit_rive_player, emit_rive_player_with_shaper, RivePlayerDesc};
+pub use rive_player::{RivePlayerDesc, emit_rive_player, emit_rive_player_with_shaper};
 pub use stacked_notifications_behavior::{
-    emit_stacked_notifications_behavior, emit_stacked_notifications_behavior_with_shaper,
-    StackedNotificationsBehaviorDesc,
+    StackedNotificationsBehaviorDesc, emit_stacked_notifications_behavior,
+    emit_stacked_notifications_behavior_with_shaper,
 };
 pub use transition_helper::{
-    emit_transition_helper, emit_transition_helper_with_shaper, TransitionHelperDesc,
+    TransitionHelperDesc, emit_transition_helper, emit_transition_helper_with_shaper,
 };
 
 pub use adaptive_grid_view::{
-    emit_adaptive_grid_view, emit_adaptive_grid_view_with_shaper, AdaptiveGridViewDesc,
+    AdaptiveGridViewDesc, emit_adaptive_grid_view, emit_adaptive_grid_view_with_shaper,
 };
-pub use canvas_view::{emit_canvas_view, emit_canvas_view_with_shaper, CanvasViewDesc};
-pub use dock_layout::{emit_dock_layout, emit_dock_layout_with_shaper, DockLayoutDesc};
+pub use canvas_view::{CanvasViewDesc, emit_canvas_view, emit_canvas_view_with_shaper};
+pub use dock_layout::{DockLayoutDesc, emit_dock_layout, emit_dock_layout_with_shaper};
 pub use drop_shadow_panel::{
-    emit_drop_shadow_panel, emit_drop_shadow_panel_with_shaper, DropShadowPanelDesc,
+    DropShadowPanelDesc, emit_drop_shadow_panel, emit_drop_shadow_panel_with_shaper,
 };
-pub use eyedropper::{emit_eyedropper, emit_eyedropper_with_shaper, EyedropperDesc};
+pub use eyedropper::{EyedropperDesc, emit_eyedropper, emit_eyedropper_with_shaper};
 pub use headered_text_block::{
-    emit_headered_text_block, emit_headered_text_block_with_shaper, HeaderedTextBlockDesc,
+    HeaderedTextBlockDesc, emit_headered_text_block, emit_headered_text_block_with_shaper,
 };
-pub use image_ex::{emit_image_ex, emit_image_ex_with_shaper, ImageExDesc};
-pub use marquee_text::{emit_marquee_text, emit_marquee_text_with_shaper, MarqueeTextDesc};
+pub use image_ex::{ImageExDesc, emit_image_ex, emit_image_ex_with_shaper};
+pub use marquee_text::{MarqueeTextDesc, emit_marquee_text, emit_marquee_text_with_shaper};
 pub use opacity_mask_view::{
-    emit_opacity_mask_view, emit_opacity_mask_view_with_shaper, OpacityMaskViewDesc,
+    OpacityMaskViewDesc, emit_opacity_mask_view, emit_opacity_mask_view_with_shaper,
 };
-pub use tile_control::{emit_tile_control, emit_tile_control_with_shaper, TileControlDesc};
-pub use token_view::{emit_token_view, emit_token_view_with_shaper, TokenViewDesc};
+pub use tile_control::{TileControlDesc, emit_tile_control, emit_tile_control_with_shaper};
+pub use token_view::{TokenViewDesc, emit_token_view, emit_token_view_with_shaper};
 pub use uniform_grid_layout::{
-    emit_uniform_grid_layout, emit_uniform_grid_layout_with_shaper, UniformGridLayoutDesc,
+    UniformGridLayoutDesc, emit_uniform_grid_layout, emit_uniform_grid_layout_with_shaper,
 };
 
-pub use analog_clock::{emit_analog_clock, emit_analog_clock_with_shaper, AnalogClockDesc};
+pub use analog_clock::{AnalogClockDesc, emit_analog_clock, emit_analog_clock_with_shaper};
 pub use checkbox_with_description::{
-    emit_checkbox_with_description, emit_checkbox_with_description_with_shaper,
-    CheckBoxWithDescriptionDesc,
+    CheckBoxWithDescriptionDesc, emit_checkbox_with_description,
+    emit_checkbox_with_description_with_shaper,
 };
 pub use excel_column_filter_table::{
-    emit_excel_column_filter_table, emit_excel_column_filter_table_with_shaper,
-    ExcelColumnFilterTableDesc, ExcelFilterColumn,
+    ExcelColumnFilterTableDesc, ExcelFilterColumn, emit_excel_column_filter_table,
+    emit_excel_column_filter_table_with_shaper,
 };
 pub use expression_number_box::{
-    emit_expression_number_box, emit_expression_number_box_with_shaper, eval_simple_expression,
-    ExpressionNumberBoxDesc,
+    ExpressionNumberBoxDesc, emit_expression_number_box, emit_expression_number_box_with_shaper,
+    eval_simple_expression,
 };
-pub use flip_side::{emit_flip_side, emit_flip_side_with_shaper, FlipSideDesc};
-pub use growl::{emit_growl, emit_growl_with_shaper, GrowlDesc, GrowlSeverity};
+pub use flip_side::{FlipSideDesc, emit_flip_side, emit_flip_side_with_shaper};
+pub use growl::{GrowlDesc, GrowlSeverity, emit_growl, emit_growl_with_shaper};
 pub use livecharts_suite::{
-    emit_livecharts_suite, emit_livecharts_suite_with_shaper, LiveChartKind, LiveChartsSuiteDesc,
+    LiveChartKind, LiveChartsSuiteDesc, emit_livecharts_suite, emit_livecharts_suite_with_shaper,
 };
-pub use magnifier::{emit_magnifier, emit_magnifier_with_shaper, MagnifierDesc};
-pub use shield::{emit_shield, emit_shield_with_shaper, ShieldDesc};
+pub use magnifier::{MagnifierDesc, emit_magnifier, emit_magnifier_with_shaper};
+pub use shield::{ShieldDesc, emit_shield, emit_shield_with_shaper};
 pub use shortcut_key_visual::{
-    emit_shortcut_key_visual, emit_shortcut_key_visual_with_shaper, ShortcutKeyVisualDesc,
+    ShortcutKeyVisualDesc, emit_shortcut_key_visual, emit_shortcut_key_visual_with_shaper,
 };
-pub use splash_screen::{emit_splash_screen, emit_splash_screen_with_shaper, SplashScreenDesc};
+pub use splash_screen::{SplashScreenDesc, emit_splash_screen, emit_splash_screen_with_shaper};
 pub use step_bar_wizard::{
-    emit_step_bar_wizard, emit_step_bar_wizard_with_shaper, StepBarWizardDesc,
+    StepBarWizardDesc, emit_step_bar_wizard, emit_step_bar_wizard_with_shaper,
 };
 
 pub use markdown_text_block::{
-    emit_markdown_text_block, markdown_link_node, parse_inline_markdown, parse_markdown_document,
-    MarkdownAlignment, MarkdownBlock, MarkdownInline, MarkdownLayout, MarkdownLink,
-    MarkdownLinkRect, MarkdownTextBlockDesc, MarkdownTextBlockState, MARKDOWN_BLOCK_GAP,
-    MARKDOWN_INDENT, MARKDOWN_LINE_HEIGHT,
+    MARKDOWN_BLOCK_GAP, MARKDOWN_INDENT, MARKDOWN_LINE_HEIGHT, MarkdownAlignment, MarkdownBlock,
+    MarkdownInline, MarkdownLayout, MarkdownLink, MarkdownLinkRect, MarkdownTextBlockDesc,
+    MarkdownTextBlockState, emit_markdown_text_block, markdown_link_node, parse_inline_markdown,
+    parse_markdown_document,
 };
 pub use media_transport_controls::{
+    MEDIA_DEFAULT_FPS, MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS, MEDIA_PREVIEW_GAP,
+    MEDIA_PROGRESS_THUMB_DIAMETER, MEDIA_PROGRESS_TRACK_ACTIVE_HEIGHT, MEDIA_PROGRESS_TRACK_HEIGHT,
+    MEDIA_TRANSPORT_COMPACT_HEIGHT, MEDIA_TRANSPORT_FULL_HEIGHT, MediaProgressBarDesc,
+    MediaProgressBarState, MediaRepeatMode, MediaTransportControlsDesc,
+    MediaTransportControlsLayout, MediaTransportControlsState, MediaTransportLayout,
+    MediaTransportMode, MediaTransportPart, TimeDisplayFormat, TimeDisplayMode,
     compute_contain_preview_size, compute_thumbnail_preview_rect, emit_media_progress_bar,
     emit_media_transport_controls, format_media_time, media_ratio_from_x,
-    media_transport_part_node, MediaProgressBarDesc, MediaProgressBarState, MediaRepeatMode,
-    MediaTransportControlsDesc, MediaTransportControlsLayout, MediaTransportControlsState,
-    MediaTransportLayout, MediaTransportMode, MediaTransportPart, TimeDisplayFormat,
-    TimeDisplayMode, MEDIA_DEFAULT_FPS, MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS,
-    MEDIA_PREVIEW_GAP, MEDIA_PROGRESS_THUMB_DIAMETER, MEDIA_PROGRESS_TRACK_ACTIVE_HEIGHT,
-    MEDIA_PROGRESS_TRACK_HEIGHT, MEDIA_TRANSPORT_COMPACT_HEIGHT, MEDIA_TRANSPORT_FULL_HEIGHT,
+    media_transport_part_node,
 };
 pub use performance_monitor::{
+    COMPACT_HUD_SIZE, CpuStageTiming, CustomMetric, DEFAULT_PERF_BUDGET_MS,
+    DEFAULT_PERF_HISTORY_CAP, DEFAULT_PERF_MARGIN, EXPANDED_PANEL_MIN_SIZE, GpuStageTiming,
+    PerformanceChartMetric, PerformanceFrameSample, PerformanceMonitorAction,
+    PerformanceMonitorCorner, PerformanceMonitorDesc, PerformanceMonitorMode,
+    PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks, STANDARD_HUD_SIZE,
     copy_button_key, corner_button_key, emit_performance_monitor,
     emit_performance_monitor_with_shaper, expand_button_key, format_bytes_compact,
     metric_button_key, metric_tab_key, pause_button_key, place_performance_monitor, status_token,
-    toggle_button_key, CpuStageTiming, CustomMetric, GpuStageTiming, PerformanceChartMetric,
-    PerformanceFrameSample, PerformanceMonitorAction, PerformanceMonitorCorner,
-    PerformanceMonitorDesc, PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot,
-    ResourceWatermarks, COMPACT_HUD_SIZE, DEFAULT_PERF_BUDGET_MS, DEFAULT_PERF_HISTORY_CAP,
-    DEFAULT_PERF_MARGIN, EXPANDED_PANEL_MIN_SIZE, STANDARD_HUD_SIZE,
+    toggle_button_key,
 };
 pub use pipeline_view::{
-    emit_pipeline_view, PipelineStageItem, PipelineStageStatus, PipelineSubStep, PipelineViewDesc,
-    PipelineViewState,
+    PipelineStageItem, PipelineStageStatus, PipelineSubStep, PipelineViewDesc, PipelineViewState,
+    emit_pipeline_view,
 };
 pub use pivot::{
-    emit_pivot_item, PivotDesc, PivotItem, PivotState, PIVOT_GAP, PIVOT_HEIGHT,
-    PIVOT_INDICATOR_HEIGHT,
+    PIVOT_GAP, PIVOT_HEIGHT, PIVOT_INDICATOR_HEIGHT, PivotDesc, PivotItem, PivotState,
+    emit_pivot_item,
 };
 pub use preset_number_input::{
-    emit_preset_number_input, emit_preset_number_popup, preset_dropdown_node, preset_item_node,
     NumberPreset, PresetDisplayMode, PresetNumberInputDesc, PresetNumberInputState,
+    emit_preset_number_input, emit_preset_number_popup, preset_dropdown_node, preset_item_node,
 };
 pub use query_builder::{
-    emit_query_builder, evaluate_rule, FilterPopupState, QueryBuilderDesc, QueryBuilderState,
-    QueryCombinator, QueryGroup, QueryRule,
+    FilterPopupState, QueryBuilderDesc, QueryBuilderState, QueryCombinator, QueryGroup, QueryRule,
+    emit_query_builder, evaluate_rule,
 };
 pub use scale_osd::{
-    emit_scale_osd, scale_osd_reset_node, scale_osd_zoom_in_node, scale_osd_zoom_out_node,
-    ScaleOsdAnchor, ScaleOsdDesc, ScaleOsdState, SCALE_OSD_DEFAULT_TIMEOUT_MS, SCALE_OSD_HEIGHT,
-    SCALE_OSD_MARGIN, SCALE_OSD_WIDTH,
+    SCALE_OSD_DEFAULT_TIMEOUT_MS, SCALE_OSD_HEIGHT, SCALE_OSD_MARGIN, SCALE_OSD_WIDTH,
+    ScaleOsdAnchor, ScaleOsdDesc, ScaleOsdState, emit_scale_osd, scale_osd_reset_node,
+    scale_osd_zoom_in_node, scale_osd_zoom_out_node,
 };
 pub use schema_form::{
-    emit_schema_form, estimate_label_text_width, schema_form_trailing_action_node,
-    FieldInheritanceState, SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc, SchemaFormEvent,
-    SchemaFormRowLayout, SchemaFormState, SchemaLabelColumnConfig, SchemaValue,
     DEFAULT_LABEL_MAX_RATIO, DEFAULT_LABEL_MAX_WIDTH, DEFAULT_LABEL_MIN_WIDTH,
-    DEFAULT_TRAILING_ACTION_WIDTH, LABEL_CONTROL_GAP, LABEL_FONT_SIZE, TRAILING_ACTION_GAP,
+    DEFAULT_TRAILING_ACTION_WIDTH, FieldInheritanceState, LABEL_CONTROL_GAP, LABEL_FONT_SIZE,
+    SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc, SchemaFormEvent, SchemaFormRowLayout,
+    SchemaFormState, SchemaLabelColumnConfig, SchemaValue, TRAILING_ACTION_GAP, emit_schema_form,
+    estimate_label_text_width, schema_form_trailing_action_node,
 };
 pub use shortcut_bar::{
-    emit_shortcut_bar, BindingOrigin, KeybindingManagerState, ShortcutBarDesc, ShortcutEntry,
+    BindingOrigin, KeybindingManagerState, ShortcutBarDesc, ShortcutEntry, emit_shortcut_bar,
 };
 pub use shortcut_manager::{
-    emit_shortcut_manager, emit_shortcut_manager_with_shaper, shortcut_manager_conflict_btn_node,
-    shortcut_manager_device_btn_node, shortcut_manager_reset_all_node, shortcut_manager_row_node,
-    shortcut_manager_row_reset_node, shortcut_manager_search_node, ConflictResolution,
-    DeviceFilter, ShortcutCommitOutcome, ShortcutManagerDesc, ShortcutManagerState,
+    ConflictResolution, DeviceFilter, ShortcutCommitOutcome, ShortcutManagerDesc,
+    ShortcutManagerState, emit_shortcut_manager, emit_shortcut_manager_with_shaper,
+    shortcut_manager_conflict_btn_node, shortcut_manager_device_btn_node,
+    shortcut_manager_reset_all_node, shortcut_manager_row_node, shortcut_manager_row_reset_node,
+    shortcut_manager_search_node,
 };
-pub use task_hud::{emit_task_hud, TaskActivityItem, TaskHudDesc, TaskHudState, TaskStatus};
+pub use task_hud::{TaskActivityItem, TaskHudDesc, TaskHudState, TaskStatus, emit_task_hud};
 pub use virtual_grid::{
-    emit_virtual_grid, emit_virtual_grid_scoped, virtual_grid_cell_node, GridColumnSizing,
-    VirtualGridDesc, VirtualGridState, VirtualGridWindow,
+    GridColumnSizing, VirtualGridDesc, VirtualGridState, VirtualGridWindow, emit_virtual_grid,
+    emit_virtual_grid_scoped, virtual_grid_cell_node,
 };
 
 pub use accordion::{
-    emit_accordion_body, emit_accordion_header, AccordionDesc, AccordionSection, AccordionState,
-    AccordionTokens,
+    AccordionDesc, AccordionSection, AccordionState, AccordionTokens, emit_accordion_body,
+    emit_accordion_header,
 };
 pub use alert::{
-    emit_alert, AlertDesc, Severity, ALERT_ACCENT_WIDTH, ALERT_CLOSE_SIZE, ALERT_ICON_SIZE,
-    ALERT_PADDING, ALERT_RADIUS,
+    ALERT_ACCENT_WIDTH, ALERT_CLOSE_SIZE, ALERT_ICON_SIZE, ALERT_PADDING, ALERT_RADIUS, AlertDesc,
+    Severity, emit_alert,
 };
 pub use alert_dialog::{
-    emit_alert_dialog, AlertDialogDesc, AlertDialogKey, AlertDialogLayout, AlertDialogOutcome,
-    AlertDialogOutput, AlertDialogState, AlertFocus, ConfirmTone, DIALOG_BUTTON_HEIGHT,
-    DIALOG_FOOTER, DIALOG_ICON, DIALOG_PADDING, DIALOG_RADIUS,
+    AlertDialogDesc, AlertDialogKey, AlertDialogLayout, AlertDialogOutcome, AlertDialogOutput,
+    AlertDialogState, AlertFocus, ConfirmTone, DIALOG_BUTTON_HEIGHT, DIALOG_FOOTER, DIALOG_ICON,
+    DIALOG_PADDING, DIALOG_RADIUS, emit_alert_dialog,
 };
-pub use autocomplete::{emit_autocomplete, AutoCompleteDesc, AutoCompleteState};
-pub use avatar::{emit_avatar, emit_avatar_group, initials, AvatarDesc, AvatarGroupDesc, Presence};
-pub use badge::{emit_badge, emit_chip, BadgeDesc, BadgeVariant, ChipDesc};
-pub use banner::{emit_banner, BannerDesc};
+pub use autocomplete::{AutoCompleteDesc, AutoCompleteState, emit_autocomplete};
+pub use avatar::{AvatarDesc, AvatarGroupDesc, Presence, emit_avatar, emit_avatar_group, initials};
+pub use badge::{BadgeDesc, BadgeVariant, ChipDesc, emit_badge, emit_chip};
+pub use banner::{BannerDesc, emit_banner};
 pub use breadcrumb::{
-    emit_crumb, emit_crumb_ellipsis, emit_crumb_separator, BreadcrumbDesc, BreadcrumbState,
-    BreadcrumbTokens, Crumb, CrumbSlot,
+    BreadcrumbDesc, BreadcrumbState, BreadcrumbTokens, Crumb, CrumbSlot, emit_crumb,
+    emit_crumb_ellipsis, emit_crumb_separator,
 };
 pub use button::{ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ButtonWidget};
-pub use callout::{emit_callout, emit_callout_with_glyphs, CalloutDesc, CalloutState};
+pub use callout::{CalloutDesc, CalloutState, emit_callout, emit_callout_with_glyphs};
 pub use canvas_toolbar::{
-    emit_canvas_toolbar, CanvasTool, CanvasToolbarDesc, CanvasToolbarOutput, CanvasToolbarState,
-    TOOLBAR_BLUR, TOOLBAR_HEIGHT, TOOL_BUTTON, TOOL_GAP, ZOOM_RANGE, ZOOM_WIDTH,
+    CanvasTool, CanvasToolbarDesc, CanvasToolbarOutput, CanvasToolbarState, TOOL_BUTTON, TOOL_GAP,
+    TOOLBAR_BLUR, TOOLBAR_HEIGHT, ZOOM_RANGE, ZOOM_WIDTH, emit_canvas_toolbar,
 };
-pub use carousel::{emit_carousel, CarouselDesc};
-pub use cascader::{emit_cascader, CascaderDesc, CascaderOption};
+pub use carousel::{CarouselDesc, emit_carousel};
+pub use cascader::{CascaderDesc, CascaderOption, emit_cascader};
 pub use chart::{
-    emit_chart, ChartDesc, ChartOutput, ChartSeries, ChartState, SeriesKind, CHART_INSET,
-    CHART_STROKE, HOVER_RADIUS, TOOLTIP_SIZE,
+    CHART_INSET, CHART_STROKE, ChartDesc, ChartOutput, ChartSeries, ChartState, HOVER_RADIUS,
+    SeriesKind, TOOLTIP_SIZE, emit_chart,
 };
 pub use checkbox::{CheckState, CheckboxDesc, CheckboxTokens};
 pub use code_block::{
-    emit_code_block, highlight_line, CodeBlockDesc, CodeBlockState, CodeLanguage, CodeSpan,
-    SyntaxToken, CODE_GUTTER, CODE_LINE_HEIGHT, COPY_CONFIRM_SECONDS,
+    CODE_GUTTER, CODE_LINE_HEIGHT, COPY_CONFIRM_SECONDS, CodeBlockDesc, CodeBlockState,
+    CodeLanguage, CodeSpan, SyntaxToken, emit_code_block, highlight_line,
 };
-pub use code_editor::{emit_code_editor, CodeEditorDesc, CodeEditorState};
-pub use collapsible::{emit_collapsible, CollapsibleDesc, CollapsibleState};
+pub use code_editor::{CodeEditorDesc, CodeEditorState, emit_code_editor};
+pub use collapsible::{CollapsibleDesc, CollapsibleState, emit_collapsible};
 pub use color_picker::{
-    emit_color_picker, parse_hex, parse_oklch, parse_rgba, ColorFormat, ColorPart, ColorPickerDesc,
-    ColorPickerLayout, ColorPickerState, Hsva, ThemeSettingsState,
+    ColorFormat, ColorPart, ColorPickerDesc, ColorPickerLayout, ColorPickerState, Hsva,
+    ThemeSettingsState, emit_color_picker, parse_hex, parse_oklch, parse_rgba,
 };
 pub use color_swatch::{
-    emit_color_swatch, ColorSwatchDesc, SWATCH_GAP, SWATCH_RADIUS, SWATCH_SIZE,
+    ColorSwatchDesc, SWATCH_GAP, SWATCH_RADIUS, SWATCH_SIZE, emit_color_swatch,
 };
 pub use combobox::{
-    emit_combobox_popup, emit_combobox_trigger, ComboItem, ComboboxDesc, ComboboxKey,
-    ComboboxOutcome, ComboboxState,
+    ComboItem, ComboboxDesc, ComboboxKey, ComboboxOutcome, ComboboxState, emit_combobox_popup,
+    emit_combobox_trigger,
 };
 pub use command_palette::{
-    emit_command_palette, emit_command_row, score_command, Command, CommandPaletteDesc,
-    CommandPaletteState, CommandPaletteTokens, MatchKind,
+    Command, CommandPaletteDesc, CommandPaletteState, CommandPaletteTokens, MatchKind,
+    emit_command_palette, emit_command_row, score_command,
 };
 pub use containers::{
-    emit_border, emit_card, emit_stack, CardDesc, CardTokens, StackDesc, WrapDesc,
-    CARD_BORDER_WIDTH, CARD_ELEVATIONS, CARD_RADIUS, WRAP_FLAG,
+    CARD_BORDER_WIDTH, CARD_ELEVATIONS, CARD_RADIUS, CardDesc, CardTokens, StackDesc, WRAP_FLAG,
+    WrapDesc, emit_border, emit_card, emit_stack,
 };
 pub use context_menu::{
-    compose_contributions, ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuService,
-    ContextMenuState, MenuComposer, MenuContribution, MenuContributor, MenuInteraction,
-    MenuSection, SessionToken,
+    ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuService, ContextMenuState,
+    MenuComposer, MenuContribution, MenuContributor, MenuInteraction, MenuSection, SessionToken,
+    compose_contributions,
 };
 pub use curve_editor::{
-    emit_curve_editor, emit_gradient_editor, CurveEditorDesc, CurveEditorState, CurveHandle,
-    GradientEditorState, GradientStop,
+    CurveEditorDesc, CurveEditorState, CurveHandle, GradientEditorState, GradientStop,
+    emit_curve_editor, emit_gradient_editor,
 };
-pub use data_grid::{emit_data_grid, DataGridDesc, DataGridState};
+pub use data_grid::{DataGridDesc, DataGridState, emit_data_grid};
 pub use date_picker::{
-    calendar_cell_node, calendar_header_node, calendar_next_node, calendar_prev_node,
-    days_in_month, emit_calendar, emit_calendar_view, is_leap_year, CalendarCell,
-    CalendarDisplayMode, CalendarHitTarget, CalendarSelectionMode, CalendarState, DatePickerDesc,
-    NaiveDate, SelectionMode, YearMonth, CALENDAR_CHEVRON_DOWN_GLYPH, CALENDAR_CHEVRON_UP_GLYPH,
+    CALENDAR_CHEVRON_DOWN_GLYPH, CALENDAR_CHEVRON_UP_GLYPH, CalendarCell, CalendarDisplayMode,
+    CalendarHitTarget, CalendarSelectionMode, CalendarState, DatePickerDesc, NaiveDate,
+    SelectionMode, YearMonth, calendar_cell_node, calendar_header_node, calendar_next_node,
+    calendar_prev_node, days_in_month, emit_calendar, emit_calendar_view, is_leap_year,
 };
 pub use date_range_picker::{
-    emit_date_range_picker, DateRange, DateRangePickerDesc, DateRangePickerState,
+    DateRange, DateRangePickerDesc, DateRangePickerState, emit_date_range_picker,
 };
 pub use descriptions::{
-    emit_descriptions, emit_descriptions_with_glyphs, DescriptionItem, DescriptionsDesc,
-    DescriptionsState,
+    DescriptionItem, DescriptionsDesc, DescriptionsState, emit_descriptions,
+    emit_descriptions_with_glyphs,
 };
-pub use divider::{emit_divider, DividerDesc, DividerOrientation, DividerTokens};
+pub use divider::{DividerDesc, DividerOrientation, DividerTokens, emit_divider};
 pub use dock::{
-    emit_dock_pane, emit_dock_preview, emit_dock_tab, DockDrag, DockHover, DockNode, DockPane,
-    DockState, DockTab, DockTokens, DockTree, DockZone,
+    DockDrag, DockHover, DockNode, DockPane, DockState, DockTab, DockTokens, DockTree, DockZone,
+    emit_dock_pane, emit_dock_preview, emit_dock_tab,
 };
 pub use docking_overlay::{
-    clamp_rect_to_bounds, elide_hint_label, emit_docking_overlay, emit_docking_overlay_with_text,
-    emit_drag_proxy, emit_drag_proxy_with_text, layout_hint_pill, resolve_candidates,
-    DockCandidatePane, DockCandidateWindow, DockDragProxy, DockDragSource, DockDropKind,
-    DockDropSemantic, DockDropTarget, DockEdge, DockOverlayState, DockOverlayTokens,
-    ALLOWED_FILL_ALPHA, BLOCKED_FILL_ALPHA, HINT_PILL_HEIGHT, HINT_PILL_MAX_WIDTH,
-    HINT_PILL_OFFSET, NEST_FILL_ALPHA, PREVIEW_BORDER_WIDTH, REORDER_INDICATOR_WIDTH,
-    ROOT_EDGE_BAND_PX, SHELL_DWELL_SECS, SHELL_DWELL_TOLERANCE_PX,
+    ALLOWED_FILL_ALPHA, BLOCKED_FILL_ALPHA, DockCandidatePane, DockCandidateWindow, DockDragProxy,
+    DockDragSource, DockDropKind, DockDropSemantic, DockDropTarget, DockEdge, DockOverlayState,
+    DockOverlayTokens, HINT_PILL_HEIGHT, HINT_PILL_MAX_WIDTH, HINT_PILL_OFFSET, NEST_FILL_ALPHA,
+    PREVIEW_BORDER_WIDTH, REORDER_INDICATOR_WIDTH, ROOT_EDGE_BAND_PX, SHELL_DWELL_SECS,
+    SHELL_DWELL_TOLERANCE_PX, clamp_rect_to_bounds, elide_hint_label, emit_docking_overlay,
+    emit_docking_overlay_with_text, emit_drag_proxy, emit_drag_proxy_with_text, layout_hint_pill,
+    resolve_candidates,
 };
 pub use drawer::{
-    drawer_rect, emit_drawer, DrawerDesc, DrawerOutput, DrawerSide, DrawerState, DRAWER_BLUR,
-    DRAWER_RADIUS,
+    DRAWER_BLUR, DRAWER_RADIUS, DrawerDesc, DrawerOutput, DrawerSide, DrawerState, drawer_rect,
+    emit_drawer,
 };
 pub use ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-pub use file_drop::{drop_point, emit_file_drop, FileDropDesc, FileDropState};
+pub use file_drop::{FileDropDesc, FileDropState, drop_point, emit_file_drop};
 pub use form::{
-    emit_form_label, emit_form_message, emit_form_root, layout_form, required_marker, reveal_field,
-    FormDesc, FormField, FormFieldDesc, FormFieldLayout, FormLayout, FormState, FORM_FIELD_GAP,
-    FORM_INPUT_HEIGHT, FORM_LABEL_GAP, FORM_LINE, FORM_MESSAGE_GAP,
+    FORM_FIELD_GAP, FORM_INPUT_HEIGHT, FORM_LABEL_GAP, FORM_LINE, FORM_MESSAGE_GAP, FormDesc,
+    FormField, FormFieldDesc, FormFieldLayout, FormLayout, FormState, emit_form_label,
+    emit_form_message, emit_form_root, layout_form, required_marker, reveal_field,
 };
 pub use gizmo::{
-    emit_gizmo, grip_rect_for, grip_rect_rotated, GizmoDesc, GizmoOutput, GRIP_SIZE, ROTATE_GRIP,
-    ROTATE_OFFSET, SIZE_BUBBLE,
+    GRIP_SIZE, GizmoDesc, GizmoOutput, ROTATE_GRIP, ROTATE_OFFSET, SIZE_BUBBLE, emit_gizmo,
+    grip_rect_for, grip_rect_rotated,
 };
-pub use hotkey_input::{emit_hotkey_input, HotkeyInputDesc, HotkeyInputState};
+pub use hotkey_input::{HotkeyInputDesc, HotkeyInputState, emit_hotkey_input};
 pub use hover_card::{
-    emit_empty_state, emit_hover_card, EmptyStateDesc, EmptyStateOutput, HoverCardDesc,
-    HoverCardState, EMPTY_ACTION_SIZE, EMPTY_ICON, HOVER_CARD_DELAY_MS, HOVER_CARD_GRACE_MS,
-    HOVER_CARD_RADIUS,
+    EMPTY_ACTION_SIZE, EMPTY_ICON, EmptyStateDesc, EmptyStateOutput, HOVER_CARD_DELAY_MS,
+    HOVER_CARD_GRACE_MS, HOVER_CARD_RADIUS, HoverCardDesc, HoverCardState, emit_empty_state,
+    emit_hover_card,
 };
 pub use image::{
-    emit_icon, emit_image, emit_image_with_assets, emit_nine_patch, fit_image,
     ExternalTextureFilter, IconDesc, ImageAssetResolver, ImageChannelMask, ImageDesc, ImageFit,
-    ImageSource, ImageWidget, NinePatchDesc, ObjectFit, ResolvedImage,
+    ImageSource, ImageWidget, NinePatchDesc, ObjectFit, ResolvedImage, emit_icon, emit_image,
+    emit_image_with_assets, emit_nine_patch, fit_image,
 };
 pub use marquee::{
-    emit_marquee_overlay, hit_items_strict, rects_strictly_intersect, MarqueeMode, MarqueePhase,
-    MarqueeSession, DEFAULT_MARQUEE_THRESHOLD_DP, FLUENT_MARQUEE_BORDER_WIDTH_DP,
-    FLUENT_MARQUEE_CORNER_RADIUS_DP, FLUENT_MARQUEE_FILL_ALPHA,
+    DEFAULT_MARQUEE_THRESHOLD_DP, FLUENT_MARQUEE_BORDER_WIDTH_DP, FLUENT_MARQUEE_CORNER_RADIUS_DP,
+    FLUENT_MARQUEE_FILL_ALPHA, MarqueeMode, MarqueePhase, MarqueeSession, emit_marquee_overlay,
+    hit_items_strict, rects_strictly_intersect,
 };
-pub use masonry::{emit_masonry, AspectRatioBoxDesc, MasonryDesc, MasonryItem};
+pub use masonry::{AspectRatioBoxDesc, MasonryDesc, MasonryItem, emit_masonry};
 pub use menu::{
+    CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY, MENU_BACKDROP_BLUR, MENU_ICON_SIZE,
+    MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_RADIUS, MENU_SEPARATOR_HEIGHT,
+    MenuDesc, MenuItem, MenuItemId, MenuItemRenderRow, MenuState, MenuWidget, SegmentOption,
     emit_menu, emit_menu_with_rows, find_menu_item_by_id, find_menu_item_by_path,
     find_menu_item_path_by_id, measure_menu_width, menu_item_node, place_submenu_rect,
     sanitize_menu_separators, set_menu_item_checked_by_id, set_menu_item_segment_by_id,
-    submenu_panel_node, MenuDesc, MenuItem, MenuItemId, MenuItemRenderRow, MenuState, MenuWidget,
-    SegmentOption, CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY, MENU_BACKDROP_BLUR,
-    MENU_ICON_SIZE, MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_RADIUS,
-    MENU_SEPARATOR_HEIGHT,
+    submenu_panel_node,
 };
 pub use menubar::{
-    emit_menubar, emit_menubar_item, reduce_menubar_key, MenuBarDesc, MenuBarItem, MenuBarKey,
-    MenuBarState, MenuBarTokens,
+    MenuBarDesc, MenuBarItem, MenuBarKey, MenuBarState, MenuBarTokens, emit_menubar,
+    emit_menubar_item, reduce_menubar_key,
 };
-pub use minimap::{emit_minimap, MinimapDesc, MinimapItem, MinimapState, MINIMAP_INSET};
+pub use minimap::{MINIMAP_INSET, MinimapDesc, MinimapItem, MinimapState, emit_minimap};
 pub use modal::{
-    emit_modal, DraggableModalState, ModalDesc, ModalFocus, ModalOutput, ModalSizePreset,
-    ModalWidget,
+    DraggableModalState, ModalDesc, ModalFocus, ModalOutput, ModalSizePreset, ModalWidget,
+    emit_modal,
 };
-pub use multi_split::{emit_multi_split, MultiSplitDesc, MultiSplitState, MULTI_SPLIT_GUTTER_SIZE};
+pub use multi_split::{MULTI_SPLIT_GUTTER_SIZE, MultiSplitDesc, MultiSplitState, emit_multi_split};
 pub use navigation_view::{
-    emit_navigation_view, navigation_view_row_node, NavigationViewBackButtonVisible,
-    NavigationViewDesc, NavigationViewDisplayMode, NavigationViewEvent, NavigationViewIcon,
-    NavigationViewItem, NavigationViewItemHeader, NavigationViewItemSeparator,
-    NavigationViewLayout, NavigationViewMenuItem, NavigationViewOutput,
-    NavigationViewOverflowLabelMode, NavigationViewPaneDisplayMode, NavigationViewRow,
-    NavigationViewRowKind, NavigationViewState, NavigationViewTitleBarSync,
     NAVIGATION_VIEW_BACK_BUTTON_ID, NAVIGATION_VIEW_BADGE_HEIGHT, NAVIGATION_VIEW_BADGE_WIDTH,
     NAVIGATION_VIEW_CHILD_INDENT, NAVIGATION_VIEW_COMPACT_PANE_LENGTH,
     NAVIGATION_VIEW_COMPACT_THRESHOLD_WIDTH, NAVIGATION_VIEW_CONTENT_CORNER_RADIUS,
@@ -1155,321 +1169,328 @@ pub use navigation_view::{
     NAVIGATION_VIEW_SEARCH_BUTTON_ID, NAVIGATION_VIEW_SECTION_HEADER_HEIGHT,
     NAVIGATION_VIEW_SEPARATOR_HEIGHT, NAVIGATION_VIEW_SETTINGS_ID,
     NAVIGATION_VIEW_TOP_INDICATOR_HEIGHT, NAVIGATION_VIEW_TOP_INDICATOR_WIDTH,
-    NAVIGATION_VIEW_TOP_PANE_HEIGHT,
+    NAVIGATION_VIEW_TOP_PANE_HEIGHT, NavigationViewBackButtonVisible, NavigationViewDesc,
+    NavigationViewDisplayMode, NavigationViewEvent, NavigationViewIcon, NavigationViewItem,
+    NavigationViewItemHeader, NavigationViewItemSeparator, NavigationViewLayout,
+    NavigationViewMenuItem, NavigationViewOutput, NavigationViewOverflowLabelMode,
+    NavigationViewPaneDisplayMode, NavigationViewRow, NavigationViewRowKind, NavigationViewState,
+    NavigationViewTitleBarSync, emit_navigation_view, navigation_view_row_node,
 };
 pub use node_graph::{
-    emit_node_graph, nearest_input, ActiveWire, GraphNodeDesc, GraphWire, NodeGraphOutput,
-    NodeGraphState, PinHit, PinKind, PinSpec, NODE_HEADER, PIN_RADIUS, PIN_SNAP, PIN_SPACING,
-    WIRE_WIDTH,
+    ActiveWire, GraphNodeDesc, GraphWire, NODE_HEADER, NodeGraphOutput, NodeGraphState, PIN_RADIUS,
+    PIN_SNAP, PIN_SPACING, PinHit, PinKind, PinSpec, WIRE_WIDTH, emit_node_graph, nearest_input,
 };
 pub use notification_center::{
-    emit_notification_center, NotificationCenterDesc, NotificationCenterState, NotificationItem,
+    NotificationCenterDesc, NotificationCenterState, NotificationItem, emit_notification_center,
 };
 pub use number_input::{
+    NUMBER_PADDING, NUMBER_RADIUS, NumberInputDesc, NumberInputState, NumberMode, SPIN_WIDTH,
     emit_number_input, evaluate_expression, format_number, number_text_rect, round_to,
-    spin_down_rect, spin_up_rect, NumberInputDesc, NumberInputState, NumberMode, NUMBER_PADDING,
-    NUMBER_RADIUS, SPIN_WIDTH,
+    spin_down_rect, spin_up_rect,
 };
 pub use overlay::{
+    ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, ACRYLIC_SURFACE_GLAZE_OPACITY, AcrylicPreset,
+    BackdropRequest, OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind,
+    OverlayLayerKind, OverlayStack, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN,
     acrylic_surface_primitives, place_anchored_popup, place_combo_popup, place_tooltip_in_window,
-    AcrylicPreset, BackdropRequest, OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayHubEntry,
-    OverlayKind, OverlayLayerKind, OverlayStack, PlacedPopup, Placement, ACRYLIC_OVERLAY_RADIUS,
-    ACRYLIC_OVERLAY_SHADOW, ACRYLIC_SURFACE_GLAZE_OPACITY, TOOLTIP_VIEWPORT_MARGIN,
 };
-pub use pagination::{emit_pagination, PaginationDesc, PaginationState, PaginationStyle};
-pub use pin_input::{emit_pin_input, PinInputDesc, PinInputState};
-pub use popconfirm::{emit_popconfirm, PopconfirmDesc};
-pub use popover::{emit_popover, PopoverDesc, PopoverOutput, PopoverWidget};
-pub use procedural_grid::{emit_procedural_grid, GridPatternMode, ProceduralGridDesc};
+pub use pagination::{PaginationDesc, PaginationState, PaginationStyle, emit_pagination};
+pub use pin_input::{PinInputDesc, PinInputState, emit_pin_input};
+pub use popconfirm::{PopconfirmDesc, emit_popconfirm};
+pub use popover::{PopoverDesc, PopoverOutput, PopoverWidget, emit_popover};
+pub use procedural_grid::{GridPatternMode, ProceduralGridDesc, emit_procedural_grid};
 pub use progress::{
-    emit_progress, ProgressDesc, ProgressKind, ProgressState, ProgressTokens, PROGRESS_RATE,
-    RING_SEGMENTS,
+    PROGRESS_RATE, ProgressDesc, ProgressKind, ProgressState, ProgressTokens, RING_SEGMENTS,
+    emit_progress,
 };
 pub use property_grid::{
-    emit_property_grid, PropertyDesc, PropertyGridDesc, PropertyGridState, PropertyGridTokens,
-    PropertyKind, PropertyRowLayout, PropertySection, PropertyValue,
+    PropertyDesc, PropertyGridDesc, PropertyGridState, PropertyGridTokens, PropertyKind,
+    PropertyRowLayout, PropertySection, PropertyValue, emit_property_grid,
 };
 pub use radio::{
-    reduce_radio_group, RadioDesc, RadioGroupDesc, RadioGroupKey, RadioGroupOutcome, RadioTokens,
+    RadioDesc, RadioGroupDesc, RadioGroupKey, RadioGroupOutcome, RadioTokens, reduce_radio_group,
 };
 pub use rating::{
-    emit_rating, render_rating_with_text, RatingDesc, RatingState, RATING_STAR_FILLED_GLYPH,
-    RATING_STAR_OUTLINE_GLYPH,
+    RATING_STAR_FILLED_GLYPH, RATING_STAR_OUTLINE_GLYPH, RatingDesc, RatingState, emit_rating,
+    render_rating_with_text,
 };
 pub use rich_text::{
-    emit_rich_text, parse_markdown, BlockKind, RichBlock, RichDocument, RichTextDesc,
-    HEADING_SCALE, RICH_TEXT_SIZE,
+    BlockKind, HEADING_SCALE, RICH_TEXT_SIZE, RichBlock, RichDocument, RichTextDesc,
+    emit_rich_text, parse_markdown,
 };
 pub use rich_text_line::{
-    emit_rich_text_line, ColoredGlyphQuad, RichTextLineDesc, SpanDecoration,
-    RICH_TEXT_LINE_DEFAULT_SIZE,
+    ColoredGlyphQuad, RICH_TEXT_LINE_DEFAULT_SIZE, RichTextLineDesc, SpanDecoration,
+    emit_rich_text_line,
 };
 pub use ruler::{
-    emit_rulers, nice_step, GuideAxis, GuideLine, RulerDesc, RulerOutput, RulerState, RULER_BAND,
-    RULER_MINOR_PER_MAJOR, RULER_MIN_STEP,
+    GuideAxis, GuideLine, RULER_BAND, RULER_MIN_STEP, RULER_MINOR_PER_MAJOR, RulerDesc,
+    RulerOutput, RulerState, emit_rulers, nice_step,
 };
 pub use scroll::{
+    AUTO_SCROLL_ANCHOR_RADIUS, AUTO_SCROLL_DEADZONE_RADIUS, AUTO_SCROLL_DRAG_THRESHOLD,
+    AUTO_SCROLL_MAX_SPEED, AnchoredZoomStep, AutoScrollAxes, AutoScrollDirection,
+    DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP,
+    DEFAULT_EDGE_AUTOSCROLL_MIN_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_OUTER_MAX_SPEED_DP_S,
+    DEFAULT_SMOOTH_WHEEL_EPSILON, DEFAULT_SMOOTH_WHEEL_OMEGA, EdgeAutoScrollConfig, EdgeScrollAxes,
+    OverscrollBehavior, PersistKey, SCROLLBAR_EDGE_INSET, SCROLLBAR_EXPANDED_OPACITY,
+    SCROLLBAR_HORIZONTAL_THUMB_HIT_MASK, SCROLLBAR_HORIZONTAL_TRACK_HIT_MASK,
+    SCROLLBAR_IDLE_OPACITY, SCROLLBAR_THUMB_IDLE_WIDTH, SCROLLBAR_THUMB_WIDTH,
+    SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_VERTICAL_THUMB_HIT_MASK,
+    SCROLLBAR_VERTICAL_TRACK_HIT_MASK, SCROLLBAR_WIDTH, ScrollAxis, ScrollBarDesc, ScrollBarOutput,
+    ScrollBarStyle, ScrollBarVisibility, ScrollPersistence, ScrollPointerEvent, ScrollState,
+    ScrollViewDesc, ScrollViewOutput, ScrollViewWidget, ScrollableArea, ScrollbarAxis,
+    SmoothWheel2D, SmoothWheelConfig, SmoothWheelHandler, VirtualWindow,
     build_auto_scroll_anchor_output, compute_anchored_zoom_pan,
     compute_anchored_zoom_scroll_offset, compute_auto_scroll_velocity, compute_edge_autoscroll_2d,
     compute_edge_autoscroll_velocity_2d, emit_scroll_view, emit_scrollbar, scrollbar_thumb_node,
     scrollbar_track_node, synthesize_scrollable_area_scrollbars, update_virtual_list,
-    AnchoredZoomStep, AutoScrollAxes, AutoScrollDirection, EdgeAutoScrollConfig, EdgeScrollAxes,
-    OverscrollBehavior, PersistKey, ScrollAxis, ScrollBarDesc, ScrollBarOutput, ScrollBarStyle,
-    ScrollBarVisibility, ScrollPersistence, ScrollPointerEvent, ScrollState, ScrollViewDesc,
-    ScrollViewOutput, ScrollViewWidget, ScrollableArea, ScrollbarAxis, SmoothWheel2D,
-    SmoothWheelConfig, SmoothWheelHandler, VirtualWindow, AUTO_SCROLL_ANCHOR_RADIUS,
-    AUTO_SCROLL_DEADZONE_RADIUS, AUTO_SCROLL_DRAG_THRESHOLD, AUTO_SCROLL_MAX_SPEED,
-    DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP,
-    DEFAULT_EDGE_AUTOSCROLL_MIN_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_OUTER_MAX_SPEED_DP_S,
-    DEFAULT_SMOOTH_WHEEL_EPSILON, DEFAULT_SMOOTH_WHEEL_OMEGA, SCROLLBAR_EDGE_INSET,
-    SCROLLBAR_EXPANDED_OPACITY, SCROLLBAR_HORIZONTAL_THUMB_HIT_MASK,
-    SCROLLBAR_HORIZONTAL_TRACK_HIT_MASK, SCROLLBAR_IDLE_OPACITY, SCROLLBAR_THUMB_IDLE_WIDTH,
-    SCROLLBAR_THUMB_WIDTH, SCROLLBAR_TRACK_CAPSULE_OPACITY, SCROLLBAR_VERTICAL_THUMB_HIT_MASK,
-    SCROLLBAR_VERTICAL_TRACK_HIT_MASK, SCROLLBAR_WIDTH,
 };
 pub use search_box::{
-    build_search_row_rich_text, emit_search_box, reduce_search_box, search_box_clear_node,
-    search_box_history_delete_node, search_box_overlay_key, search_box_row_node,
-    search_box_scroll_node, CompletionMode, ResolvedSearchItem, SearchBoxDesc,
-    SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode, SearchBoxOutcome,
-    SearchBoxState, SearchBoxVisual, SearchHistoryEntry, SearchItem, SearchItemKind,
-    SearchSelectionMode, SearchSource, SearchVisibility, SEARCH_BOX_DEFAULT_COLLAPSE_WIDTH,
+    CompletionMode, ResolvedSearchItem, SEARCH_BOX_DEFAULT_COLLAPSE_WIDTH,
     SEARCH_BOX_DEFAULT_HISTORY_CAP, SEARCH_BOX_DEFAULT_MAX_POPUP_HEIGHT,
     SEARCH_BOX_DISMISS_GUARD_MS, SEARCH_BOX_POINTER_DEADZONE_PX, SEARCH_BOX_POPUP_PADDING,
-    SEARCH_BOX_POPUP_RADIUS, SEARCH_BOX_RADIUS, SEARCH_BOX_ROW_HEIGHT,
+    SEARCH_BOX_POPUP_RADIUS, SEARCH_BOX_RADIUS, SEARCH_BOX_ROW_HEIGHT, SearchBoxDesc,
+    SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode, SearchBoxOutcome,
+    SearchBoxState, SearchBoxVisual, SearchHistoryEntry, SearchItem, SearchItemKind,
+    SearchSelectionMode, SearchSource, SearchVisibility, build_search_row_rich_text,
+    emit_search_box, reduce_search_box, search_box_clear_node, search_box_history_delete_node,
+    search_box_overlay_key, search_box_row_node, search_box_scroll_node,
 };
 pub use segmented::{SegmentedDesc, SegmentedTokens};
-pub use select::{emit_select, SelectDesc, SelectState, SelectWidget};
-pub use skeleton::{emit_skeleton, SkeletonDesc, SkeletonState, SKELETON_PERIOD, SKELETON_SHIMMER};
+pub use select::{SelectDesc, SelectState, SelectWidget, emit_select};
+pub use skeleton::{SKELETON_PERIOD, SKELETON_SHIMMER, SkeletonDesc, SkeletonState, emit_skeleton};
 pub use slider::{Orientation, SliderDesc, SliderOrientation, SliderTokens};
-pub use spinner::{emit_loading_overlay, emit_spinner, LoadingOverlayDesc, SpinnerDesc};
+pub use spinner::{LoadingOverlayDesc, SpinnerDesc, emit_loading_overlay, emit_spinner};
 pub use split_button::{
-    emit_split_button, emit_split_button_with_glyphs, SplitButtonDesc, SplitButtonState,
-    DROPDOWN_WIDTH,
+    DROPDOWN_WIDTH, SplitButtonDesc, SplitButtonState, emit_split_button,
+    emit_split_button_with_glyphs,
 };
 pub use split_pane::{
-    emit_split_pane, emit_split_pane_panes, reduce_split_key, SplitKey, SplitLayout, SplitPane,
-    SplitPaneDesc, SplitPaneState, SplitPaneTokens, SplitSide,
+    SplitKey, SplitLayout, SplitPane, SplitPaneDesc, SplitPaneState, SplitPaneTokens, SplitSide,
+    emit_split_pane, emit_split_pane_panes, reduce_split_key,
 };
-pub use stepper::{emit_stepper, StepItem, StepStatus, StepperDesc, StepperOrientation};
+pub use stepper::{StepItem, StepStatus, StepperDesc, StepperOrientation, emit_stepper};
 pub use switch::{SwitchDesc, SwitchLayout, SwitchTokens};
 pub use table::{
-    emit_table, AlignX as TableAlignX, ColumnSpec, RowWindow, SortDir, TableDesc, TableRow,
-    TableState, TableTokens,
+    AlignX as TableAlignX, ColumnSpec, RowWindow, SortDir, TableDesc, TableRow, TableState,
+    TableTokens, emit_table,
 };
 pub use tabs::{
-    emit_tab, emit_tab_close, emit_tabs_add, emit_tabs_strip, emit_tabs_with_control_states,
-    reduce_tabs_key, tab_add_node, tab_close_node, tab_item_node, TabDragSession, TabItem,
-    TabViewEvent, TabViewStyle, TabWidthMode, TabsDesc, TabsKey, TabsState, TabsTokens,
     TAB_ADD_GAP, TAB_ADD_HEIGHT, TAB_ADD_WIDTH, TAB_CLOSE, TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH,
     TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS, TAB_SHELL_ITEM_HEIGHT, TAB_SHELL_TOP_INSET,
-    TAB_STRIP_HEIGHT,
+    TAB_STRIP_HEIGHT, TabDragSession, TabItem, TabViewEvent, TabViewStyle, TabWidthMode, TabsDesc,
+    TabsKey, TabsState, TabsTokens, emit_tab, emit_tab_close, emit_tabs_add, emit_tabs_strip,
+    emit_tabs_with_control_states, reduce_tabs_key, tab_add_node, tab_close_node, tab_item_node,
 };
 pub use tag_input::{
-    emit_tag_input, layout_tags, TagInputDesc, TagInputOutcome, TagInputState, TagKey, TagLayout,
-    TAG_CLOSE, TAG_GAP, TAG_HEIGHT, TAG_INSET, TAG_PADDING, TAG_RADIUS,
+    TAG_CLOSE, TAG_GAP, TAG_HEIGHT, TAG_INSET, TAG_PADDING, TAG_RADIUS, TagInputDesc,
+    TagInputOutcome, TagInputState, TagKey, TagLayout, emit_tag_input, layout_tags,
 };
 pub use terminal_view::{
-    emit_terminal_view, emit_terminal_view_with_glyphs, TerminalViewDesc, TerminalViewState,
-    TERMINAL_LINE_HEIGHT,
+    TERMINAL_LINE_HEIGHT, TerminalViewDesc, TerminalViewState, emit_terminal_view,
+    emit_terminal_view_with_glyphs,
 };
 pub use text_area::{
-    emit_text_area, logical_lines, AreaLine, TextAreaDesc, TextAreaState, TextAreaVisual,
-    AREA_PADDING, AREA_RADIUS,
+    AREA_PADDING, AREA_RADIUS, AreaLine, TextAreaDesc, TextAreaState, TextAreaVisual,
+    emit_text_area, logical_lines,
 };
 pub use text_input::{
-    emit_text_input, reduce_text_input, TextEditState, TextInputDesc, TextInputEvent,
-    TextInputOutcome, TextInputVisual, TextInputWidget,
+    TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, TextInputVisual,
+    TextInputWidget, emit_text_input, reduce_text_input,
 };
-pub use time_picker::{emit_time_picker, TimePickerDesc, TimePickerState, TimeValue};
-pub use timeline::{emit_timeline, TimelineDesc, TimelineItem};
-pub use timeline_track::{emit_timeline_track, Keyframe, TimelineTrackDesc, TimelineTrackState};
+pub use time_picker::{TimePickerDesc, TimePickerState, TimeValue, emit_time_picker};
+pub use timeline::{TimelineDesc, TimelineItem, emit_timeline};
+pub use timeline_track::{Keyframe, TimelineTrackDesc, TimelineTrackState, emit_timeline_track};
 pub use toast::{
-    emit_toast, ToastEntry, ToastLayout, ToastOutput, ToastSpring, ToastStack, ToastTick,
     TOAST_ACTION_SIZE, TOAST_CLOSE_SIZE, TOAST_DURATION_MS, TOAST_RADIUS, TOAST_SLIDE_IN,
+    ToastEntry, ToastLayout, ToastOutput, ToastSpring, ToastStack, ToastTick, emit_toast,
+    toast_action_node, toast_close_node,
 };
 pub use toggle_button::{
-    emit_toggle_button, emit_toggle_button_with_glyphs, ToggleButtonDesc, ToggleButtonState,
+    ToggleButtonDesc, ToggleButtonState, emit_toggle_button, emit_toggle_button_with_glyphs,
 };
 pub use toolbar::{
+    StatusAlign, StatusBarDesc, StatusSegment, ToolbarDesc, ToolbarItem, ToolbarItemKind,
+    ToolbarLayout, ToolbarOverflowMenuItem, ToolbarOverflowMenuLayout, ToolbarState, ToolbarTokens,
     emit_status_bar, emit_status_segment, emit_toolbar, emit_toolbar_item, emit_toolbar_overflow,
-    emit_toolbar_overflow_menu, StatusAlign, StatusBarDesc, StatusSegment, ToolbarDesc,
-    ToolbarItem, ToolbarItemKind, ToolbarLayout, ToolbarOverflowMenuItem,
-    ToolbarOverflowMenuLayout, ToolbarState, ToolbarTokens,
+    emit_toolbar_overflow_menu,
 };
 pub use tooltip::{
-    emit_tooltip, wrap_text, TooltipDelay, TooltipDesc, TooltipLayout, TooltipPadding,
-    TooltipState, TooltipWidget, TOOLTIP_BORDER_WIDTH, TOOLTIP_DELAY_MS, TOOLTIP_FONT_SIZE,
-    TOOLTIP_LINE_HEIGHT, TOOLTIP_MAX_WIDTH, TOOLTIP_PADDING, TOOLTIP_RADIUS, TOOLTIP_SHADOW,
-    TOOLTIP_WARMUP_MS,
+    TOOLTIP_BORDER_WIDTH, TOOLTIP_DELAY_MS, TOOLTIP_FONT_SIZE, TOOLTIP_LINE_HEIGHT,
+    TOOLTIP_MAX_WIDTH, TOOLTIP_PADDING, TOOLTIP_RADIUS, TOOLTIP_SHADOW, TOOLTIP_WARMUP_MS,
+    TooltipDelay, TooltipDesc, TooltipLayout, TooltipPadding, TooltipState, TooltipWidget,
+    emit_tooltip, wrap_text,
 };
-pub use tour::{emit_tour, TourDesc, TourState, TourStep};
-pub use transfer::{emit_transfer, TransferDesc, TransferItem, TransferState};
+pub use tour::{TourDesc, TourState, TourStep, emit_tour};
+pub use transfer::{TransferDesc, TransferItem, TransferState, emit_transfer};
 pub use tree_table::{
-    emit_tree_table, emit_tree_table_with_glyphs, TreeTableDesc, TreeTableRow, TreeTableState,
-    TREE_TABLE_HEADER_HEIGHT, TREE_TABLE_ROW_HEIGHT,
+    TREE_TABLE_HEADER_HEIGHT, TREE_TABLE_ROW_HEIGHT, TreeTableDesc, TreeTableRow, TreeTableState,
+    emit_tree_table, emit_tree_table_with_glyphs,
 };
 pub use tree_view::{
-    emit_tree_background, emit_tree_row, emit_tree_row_divider, emit_tree_row_with_icon,
+    TREE_DIVIDER_HEIGHT, TREE_FONT_SIZE, TREE_ICON_GAP, TREE_ICON_SIZE, TREE_ROW_COMPACT,
+    TREE_TRAILING_ICON_SIZE, TreeRowIcon, TreeRowOptions, TreeViewDensity, TreeViewDesc,
+    TreeViewEvent, TreeViewRow, TreeViewState, TreeViewTokens, emit_tree_background,
+    emit_tree_background_with_hit, emit_tree_row, emit_tree_row_divider, emit_tree_row_with_icon,
     emit_tree_row_with_options, emit_tree_scrollbar, resolve_tree_row_hit,
     tree_row_label_max_width, tree_row_label_x, tree_row_trailing_icon_rect, tree_toggle_node,
-    TreeRowIcon, TreeRowOptions, TreeViewDensity, TreeViewDesc, TreeViewEvent, TreeViewRow,
-    TreeViewState, TreeViewTokens, TREE_DIVIDER_HEIGHT, TREE_FONT_SIZE, TREE_ICON_GAP,
-    TREE_ICON_SIZE, TREE_ROW_COMPACT, TREE_TRAILING_ICON_SIZE,
 };
-pub use virtual_masonry::{emit_virtual_masonry, VirtualMasonryDesc, VirtualMasonryState};
+pub use virtual_masonry::{VirtualMasonryDesc, VirtualMasonryState, emit_virtual_masonry};
 pub use virtual_views::{
-    emit_virtual_row, ReorderableListState, VariableVirtualList, VariableWindow, VirtualRowTokens,
+    ReorderableListState, VariableVirtualList, VariableWindow, VirtualRowTokens, emit_virtual_row,
 };
-pub use watermark::{emit_watermark, WatermarkDesc};
+pub use watermark::{WatermarkDesc, emit_watermark};
 
 pub use calendar_date_picker::{
-    calendar_icon_node, emit_calendar_date_picker, CalendarDatePickerDesc, CalendarDatePickerState,
-    CALENDAR_DATE_PICKER_HEIGHT,
+    CALENDAR_DATE_PICKER_HEIGHT, CalendarDatePickerDesc, CalendarDatePickerState,
+    calendar_icon_node, emit_calendar_date_picker,
 };
 pub use date_picker_wheel::{
-    emit_date_picker_wheel, DatePickerColumnOrder, DatePickerMonthFormat, DatePickerWheelDesc,
-    DatePickerWheelState, WheelColumn, DATE_PICKER_WHEEL_TRIGGER_HEIGHT,
+    DATE_PICKER_WHEEL_TRIGGER_HEIGHT, DatePickerColumnOrder, DatePickerMonthFormat,
+    DatePickerWheelDesc, DatePickerWheelState, WheelColumn, emit_date_picker_wheel,
 };
 pub use drop_down_button::{
-    emit_drop_down_button, DropDownButtonDesc, DropDownButtonKey, DropDownButtonState,
     DROP_DOWN_BUTTON_CHEVRON_INSET, DROP_DOWN_BUTTON_HEIGHT, DROP_DOWN_BUTTON_RADIUS,
+    DropDownButtonDesc, DropDownButtonKey, DropDownButtonState, emit_drop_down_button,
 };
 pub use hyperlink_button::{
-    emit_hyperlink_button, HyperlinkButtonDesc, HYPERLINK_BUTTON_HEIGHT, HYPERLINK_RADIUS,
+    HYPERLINK_BUTTON_HEIGHT, HYPERLINK_RADIUS, HyperlinkButtonDesc, emit_hyperlink_button,
 };
 pub use password_box::{
-    emit_password_box, reveal_button_node, PasswordBoxDesc, PasswordBoxState, MASK_CHAR,
+    MASK_CHAR, PasswordBoxDesc, PasswordBoxState, emit_password_box, reveal_button_node,
 };
 pub use repeat_button::{
-    emit_repeat_button, RepeatButtonDesc, RepeatButtonState, DEFAULT_REPEAT_DELAY_MS,
-    DEFAULT_REPEAT_INTERVAL_MS, REPEAT_BUTTON_HEIGHT, REPEAT_BUTTON_RADIUS,
+    DEFAULT_REPEAT_DELAY_MS, DEFAULT_REPEAT_INTERVAL_MS, REPEAT_BUTTON_HEIGHT,
+    REPEAT_BUTTON_RADIUS, RepeatButtonDesc, RepeatButtonState, emit_repeat_button,
 };
 pub use toggle_split_button::{
-    emit_toggle_split_button, ToggleSplitButtonDesc, ToggleSplitButtonState, ToggleSplitKey,
-    ToggleSplitPart, TOGGLE_SPLIT_DROPDOWN_WIDTH, TOGGLE_SPLIT_HEIGHT, TOGGLE_SPLIT_RADIUS,
+    TOGGLE_SPLIT_DROPDOWN_WIDTH, TOGGLE_SPLIT_HEIGHT, TOGGLE_SPLIT_RADIUS, ToggleSplitButtonDesc,
+    ToggleSplitButtonState, ToggleSplitKey, ToggleSplitPart, emit_toggle_split_button,
 };
 
-pub use animated_icon::{emit_animated_icon, AnimatedIconDesc};
+pub use animated_icon::{AnimatedIconDesc, emit_animated_icon};
 pub use animated_visual_player::{
-    emit_animated_visual_player, emit_animated_visual_player_with_shaper, AnimatedVisualPlayerDesc,
+    AnimatedVisualPlayerDesc, emit_animated_visual_player, emit_animated_visual_player_with_shaper,
 };
 pub use app_bar_element_container::{
-    emit_app_bar_element_container, emit_app_bar_element_container_with_shaper,
-    AppBarElementContainerDesc,
+    AppBarElementContainerDesc, emit_app_bar_element_container,
+    emit_app_bar_element_container_with_shaper,
 };
-pub use app_window::{emit_app_window, emit_app_window_with_shaper, AppWindowDesc};
-pub use bitmap_icon::{emit_bitmap_icon, BitmapIconDesc};
+pub use app_window::{AppWindowDesc, emit_app_window, emit_app_window_with_shaper};
+pub use bitmap_icon::{BitmapIconDesc, emit_bitmap_icon};
 pub use canonical::{
-    ControlCategory, ControlClass, ControlOrigin, ControlRoadmap, ControlRoadmapEntry,
-    ControlStatus, OverflowStrategy, ParityCoverage, RoadmapTier, WidgetCapabilities,
-    BASELINE_COUNT, COMMUNITY_COUNT, EXCLUSIVE_COUNT, EXCLUSIVE_NATIVE_COUNT,
+    BASELINE_COUNT, COMMUNITY_COUNT, ControlCategory, ControlClass, ControlOrigin, ControlRoadmap,
+    ControlRoadmapEntry, ControlStatus, EXCLUSIVE_COUNT, EXCLUSIVE_NATIVE_COUNT,
     HOST_OR_HARDWARE_DEPENDENT_COUNT, INTERNAL_PRIMITIVE_COUNT, NO_UPSTREAM_WINUI3_PACKAGE_COUNT,
-    REFERENCE_BACKED_COUNT,
+    OverflowStrategy, ParityCoverage, REFERENCE_BACKED_COUNT, RoadmapTier, WidgetCapabilities,
 };
 pub use canvas_panel::{
-    emit_canvas_panel, emit_canvas_panel_with_shaper, CanvasChild, CanvasPanelDesc,
+    CanvasChild, CanvasPanelDesc, emit_canvas_panel, emit_canvas_panel_with_shaper,
 };
 pub use capture_element::{
-    emit_capture_element, emit_capture_element_with_shaper, CaptureElementDesc,
+    CaptureElementDesc, emit_capture_element, emit_capture_element_with_shaper,
 };
-pub use chart_wasdk::{emit_chart_wasdk, emit_chart_wasdk_with_shaper, ChartWasdkDesc};
+pub use chart_wasdk::{ChartWasdkDesc, emit_chart_wasdk, emit_chart_wasdk_with_shaper};
 pub use content_presenter::{
-    emit_content_presenter, emit_content_presenter_with_shaper, ContentPresenterDesc,
+    ContentPresenterDesc, emit_content_presenter, emit_content_presenter_with_shaper,
 };
+<<<<<<< HEAD
 pub use frame::{
     emit_frame, emit_frame_with_shaper, FrameDesc, NavigationTransitionInfo, PageTransitionState,
     PageTransitionTransform,
 };
+=======
+pub use frame::{FrameDesc, emit_frame, emit_frame_with_shaper};
+>>>>>>> origin/main
 pub use grid_panel::{
-    emit_grid_panel, emit_grid_panel_with_shaper, solve_grid_cells, GridCell, GridPanelDesc,
-    GridTrack,
+    GridCell, GridPanelDesc, GridTrack, emit_grid_panel, emit_grid_panel_with_shaper,
+    solve_grid_cells,
 };
-pub use image_icon::{emit_image_icon, ImageIconDesc};
-pub use ink_canvas::{emit_ink_canvas, emit_ink_canvas_with_shaper, InkCanvasDesc};
-pub use ink_presenter::{emit_ink_presenter, InkPresenterDesc};
-pub use items_control::{emit_items_control, emit_items_control_with_shaper, ItemsControlDesc};
-pub use items_repeater::{emit_items_repeater, emit_items_repeater_with_shaper, ItemsRepeaterDesc};
+pub use image_icon::{ImageIconDesc, emit_image_icon};
+pub use ink_canvas::{InkCanvasDesc, emit_ink_canvas, emit_ink_canvas_with_shaper};
+pub use ink_presenter::{InkPresenterDesc, emit_ink_presenter};
+pub use items_control::{ItemsControlDesc, emit_items_control, emit_items_control_with_shaper};
+pub use items_repeater::{ItemsRepeaterDesc, emit_items_repeater, emit_items_repeater_with_shaper};
 pub use lottie_visual_source::{
-    emit_lottie_visual_source, emit_lottie_visual_source_with_shaper, LottieVisualSourceDesc,
+    LottieVisualSourceDesc, emit_lottie_visual_source, emit_lottie_visual_source_with_shaper,
 };
-pub use map_control::{emit_map_control, emit_map_control_with_shaper, MapControlDesc};
+pub use map_control::{MapControlDesc, emit_map_control, emit_map_control_with_shaper};
 pub use media_player_element::{
-    emit_media_player_element, emit_media_player_element_with_shaper, MediaPlayerElementDesc,
+    MediaPlayerElementDesc, emit_media_player_element, emit_media_player_element_with_shaper,
 };
-pub use parallax_view::{emit_parallax_view, emit_parallax_view_with_shaper, ParallaxViewDesc};
-pub use path_icon::{emit_path_icon, PathIconDesc};
-pub use popup::{emit_popup, emit_popup_with_shaper, PopupDesc};
-pub use radio_buttons::{emit_radio_buttons, emit_radio_buttons_with_shaper, RadioButtonsDesc};
+pub use parallax_view::{ParallaxViewDesc, emit_parallax_view, emit_parallax_view_with_shaper};
+pub use path_icon::{PathIconDesc, emit_path_icon};
+pub use popup::{PopupDesc, emit_popup, emit_popup_with_shaper};
+pub use radio_buttons::{RadioButtonsDesc, emit_radio_buttons, emit_radio_buttons_with_shaper};
 pub use relative_panel::{
-    emit_relative_panel, emit_relative_panel_with_shaper, solve_relative_children, RelativeAnchor,
-    RelativeChild, RelativePanelDesc,
+    RelativeAnchor, RelativeChild, RelativePanelDesc, emit_relative_panel,
+    emit_relative_panel_with_shaper, solve_relative_children,
 };
 pub use rich_text_block_overflow::{
-    emit_rich_text_block_overflow, emit_rich_text_block_overflow_with_shaper,
-    RichTextBlockOverflowDesc,
+    RichTextBlockOverflowDesc, emit_rich_text_block_overflow,
+    emit_rich_text_block_overflow_with_shaper,
 };
 pub use scroll_presenter::{
-    emit_scroll_presenter, emit_scroll_presenter_with_shaper, ScrollPresenterDesc,
+    ScrollPresenterDesc, emit_scroll_presenter, emit_scroll_presenter_with_shaper,
 };
-pub use scroll_viewer::{emit_scroll_viewer, emit_scroll_viewer_with_shaper, ScrollViewerDesc};
+pub use scroll_viewer::{ScrollViewerDesc, emit_scroll_viewer, emit_scroll_viewer_with_shaper};
 pub use semantic_zoom::{
-    emit_semantic_zoom, emit_semantic_zoom_with_shaper, SemanticZoomDesc, SemanticZoomView,
+    SemanticZoomDesc, SemanticZoomView, emit_semantic_zoom, emit_semantic_zoom_with_shaper,
 };
 pub use split_menu_flyout_item::{
-    emit_split_menu_flyout_item, emit_split_menu_flyout_item_with_shaper, SplitMenuFlyoutItemDesc,
+    SplitMenuFlyoutItemDesc, emit_split_menu_flyout_item, emit_split_menu_flyout_item_with_shaper,
 };
 pub use swap_chain_panel::{
-    emit_swap_chain_panel, emit_swap_chain_panel_with_shaper, SwapChainPanelDesc,
+    SwapChainPanelDesc, emit_swap_chain_panel, emit_swap_chain_panel_with_shaper,
 };
-pub use symbol_icon::{emit_symbol_icon, emit_symbol_icon_with_shaper, SymbolIconDesc};
+pub use symbol_icon::{SymbolIconDesc, emit_symbol_icon, emit_symbol_icon_with_shaper};
 pub use table_view_wasdk::{
-    emit_table_view_wasdk, emit_table_view_wasdk_with_shaper, TableViewWasdkDesc,
+    TableViewWasdkDesc, emit_table_view_wasdk, emit_table_view_wasdk_with_shaper,
 };
-pub use text_block::{emit_text_block, emit_text_block_with_shaper, TextBlockDesc};
+pub use text_block::{TextBlockDesc, emit_text_block, emit_text_block_with_shaper};
 pub use title_bar_widget::{
-    emit_title_bar_widget, emit_title_bar_widget_with_shaper, TitleBarWidgetDesc,
+    TitleBarWidgetDesc, emit_title_bar_widget, emit_title_bar_widget_with_shaper,
 };
 pub use two_pane_view::{
-    emit_two_pane_view, emit_two_pane_view_with_shaper, solve_two_pane_rects, TwoPaneViewDesc,
-    TwoPaneViewMode,
+    TwoPaneViewDesc, TwoPaneViewMode, emit_two_pane_view, emit_two_pane_view_with_shaper,
+    solve_two_pane_rects,
 };
 pub use variable_sized_wrap_grid::{
-    emit_variable_sized_wrap_grid, emit_variable_sized_wrap_grid_with_shaper,
-    solve_wrap_grid_tiles, VariableSizedWrapGridDesc, WrapGridTile,
+    VariableSizedWrapGridDesc, WrapGridTile, emit_variable_sized_wrap_grid,
+    emit_variable_sized_wrap_grid_with_shaper, solve_wrap_grid_tiles,
 };
 pub use viewbox::{
-    emit_viewbox, emit_viewbox_with_shaper, solve_viewbox_content_rect, ViewboxDesc, ViewboxStretch,
+    ViewboxDesc, ViewboxStretch, emit_viewbox, emit_viewbox_with_shaper, solve_viewbox_content_rect,
 };
-pub use web_view_2::{emit_web_view_2, emit_web_view_2_with_shaper, WebView2Desc};
+pub use web_view_2::{WebView2Desc, emit_web_view_2, emit_web_view_2_with_shaper};
 
 // 扩展控件（P1 / P2）：WinUI 3 官方核心控件与 Community Toolkit 选补控件。
-pub use annotated_scroll_bar::{emit_annotated_scroll_bar, AnnotatedScrollBarDesc};
+pub use annotated_scroll_bar::{AnnotatedScrollBarDesc, emit_annotated_scroll_bar};
 pub use app_bar::{
-    emit_app_bar_button, emit_app_bar_separator, emit_app_bar_toggle_button, AppBarButtonDesc,
-    AppBarSeparatorDesc, AppBarToggleButtonDesc,
+    AppBarButtonDesc, AppBarSeparatorDesc, AppBarToggleButtonDesc, emit_app_bar_button,
+    emit_app_bar_separator, emit_app_bar_toggle_button,
 };
-pub use blade_view::{emit_blade_view, BladeViewDesc};
-pub use command_bar_flyout::{emit_command_bar_flyout, CommandBarFlyoutDesc};
-pub use grid_view::{emit_grid_view, GridViewDesc};
-pub use headered_content::{emit_headered_content, HeaderedContentDesc};
-pub use image_cropper::{emit_image_cropper, ImageCropperDesc};
-pub use items_view::{emit_items_view, ItemsLayout, ItemsViewDesc};
-pub use list_box::{emit_list_box, ListBoxDesc};
-pub use orbit_view::{emit_orbit_view, OrbitViewDesc};
-pub use radial_gauge::{emit_radial_gauge, RadialGaugeDesc};
-pub use range_selector::{emit_range_selector, RangeSelectorDesc};
-pub use refresh_container::{emit_refresh_container, RefreshContainerDesc};
+pub use blade_view::{BladeViewDesc, emit_blade_view};
+pub use command_bar_flyout::{CommandBarFlyoutDesc, emit_command_bar_flyout};
+pub use grid_view::{GridViewDesc, emit_grid_view};
+pub use headered_content::{HeaderedContentDesc, emit_headered_content};
+pub use image_cropper::{ImageCropperDesc, emit_image_cropper};
+pub use items_view::{ItemsLayout, ItemsViewDesc, emit_items_view};
+pub use list_box::{ListBoxDesc, emit_list_box};
+pub use orbit_view::{OrbitViewDesc, emit_orbit_view};
+pub use radial_gauge::{RadialGaugeDesc, emit_radial_gauge};
+pub use range_selector::{RangeSelectorDesc, emit_range_selector};
+pub use refresh_container::{RefreshContainerDesc, emit_refresh_container};
 pub use rich_edit_box::{
-    emit_rich_edit_box, RichEditBoxDesc, RICH_EDIT_PADDING_X, RICH_EDIT_PADDING_Y, RICH_EDIT_RADIUS,
+    RICH_EDIT_PADDING_X, RICH_EDIT_PADDING_Y, RICH_EDIT_RADIUS, RichEditBoxDesc, emit_rich_edit_box,
 };
-pub use swipe_control::{emit_swipe_control, SwipeControlDesc, SwipeSide};
-pub use teaching_tip::{emit_teaching_tip, TeachingTipDesc, TeachingTipTail};
+pub use swipe_control::{SwipeControlDesc, SwipeSide, emit_swipe_control};
+pub use teaching_tip::{TeachingTipDesc, TeachingTipTail, emit_teaching_tip};
 pub use viewport_3d::{
-    clamp_render_scale, compute_viewport_physical_extent, emit_viewport_3d, Viewport3DDesc,
-    Viewport3DDragMode, Viewport3DGesture, Viewport3DGestureEvent, Viewport3DPointerTracker,
-    ViewportCamera3D, ViewportCameraConstraints, ViewportId, VIEWPORT_3D_DEFAULT_Z,
-    VIEWPORT_3D_RADIUS,
+    VIEWPORT_3D_DEFAULT_Z, VIEWPORT_3D_RADIUS, Viewport3DDesc, Viewport3DDragMode,
+    Viewport3DGesture, Viewport3DGestureEvent, Viewport3DPointerTracker, ViewportCamera3D,
+    ViewportCameraConstraints, ViewportId, clamp_render_scale, compute_viewport_physical_extent,
+    emit_viewport_3d,
 };
 
 // ---------------------------------------------------------------------------
@@ -1554,15 +1575,15 @@ pub type TableViewDesc = TableDesc;
 /// Community Toolkit `TokenizingTextBox` 的规范名别名。
 pub type TokenizingTextBoxDesc = TagInputDesc;
 pub use settings_card::{
-    emit_settings_card, shape_and_emit_settings_card, SettingsCardDesc, SettingsCardState,
     SETTINGS_CARD_CHEVRON_SIZE, SETTINGS_CARD_COMPACT_HEIGHT, SETTINGS_CARD_DEFAULT_WIDTH,
     SETTINGS_CARD_DESCRIPTION_FONT_SIZE, SETTINGS_CARD_HEADER_FONT_SIZE, SETTINGS_CARD_ICON_GAP,
     SETTINGS_CARD_ICON_SIZE, SETTINGS_CARD_MIN_HEIGHT, SETTINGS_CARD_PADDING_X,
-    SETTINGS_CARD_PADDING_Y, SETTINGS_CARD_RADIUS,
+    SETTINGS_CARD_PADDING_Y, SETTINGS_CARD_RADIUS, SettingsCardDesc, SettingsCardState,
+    emit_settings_card, shape_and_emit_settings_card,
 };
 pub use settings_expander::{
-    shape_and_emit_settings_expander, SettingsExpanderDesc, SettingsExpanderItem,
-    SettingsExpanderState, EXPANDER_CONTENT_BG_TOKEN, SETTINGS_EXPANDER_ITEM_HEIGHT,
+    EXPANDER_CONTENT_BG_TOKEN, SETTINGS_EXPANDER_ITEM_HEIGHT, SettingsExpanderDesc,
+    SettingsExpanderItem, SettingsExpanderState, shape_and_emit_settings_expander,
 };
 /// Community Toolkit `WrapPanel` 的规范名别名。
 pub type WrapPanelDesc = WrapDesc;
@@ -1951,6 +1972,25 @@ impl WidgetOutput {
                 | unbound_gpu::data::PrimFlags::CHECKERBOARD.bits()))
             != 0;
         uses_by_type || has_payload_flag
+    }
+
+    /// 将子组件生成的图元与载荷追加到目标缓冲区，并自动对使用载荷的图元重定位 `extra_payload_idx`。
+    pub fn extend_primitives_and_payloads(
+        dst_primitives: &mut Vec<GpuPrimitiveInstance>,
+        dst_payloads: &mut Vec<GpuPayload>,
+        mut src_primitives: Vec<GpuPrimitiveInstance>,
+        src_payloads: Vec<GpuPayload>,
+    ) {
+        let payload_base = u32::try_from(dst_payloads.len()).unwrap_or(u32::MAX);
+        if payload_base != 0 {
+            for prim in &mut src_primitives {
+                if Self::primitive_uses_payload(prim) {
+                    prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
+                }
+            }
+        }
+        dst_primitives.extend(src_primitives);
+        dst_payloads.extend(src_payloads);
     }
 
     /// 追加一条局部裁剪节点并返回其局部索引。
@@ -2640,7 +2680,16 @@ impl SceneCollector {
         canvas_count
     }
 
-    pub fn push(&mut self, key: u64, mut output: WidgetOutput) {
+    /// 追加控件输出，并默认将热区归属到 `key` 自身。
+    pub fn push(&mut self, key: u64, output: WidgetOutput) {
+        self.push_with_owner(key, key, output);
+    }
+
+    /// 追加控件输出：以 `span_key` 索引节点图元范围、语义与焦点，同时将全部命中热区归属至 `owner_key`。
+    ///
+    /// 适用于 `TreeView` 行、`Dock` 标签、`CommandPalette` 候选项等在控件内部发射子图元的场景：
+    /// 维持既有 `node_spans[&span_key]` 契约，并确保 `hit_owners` 指向已登记在 `seen_keys` 中的宿主控件键。
+    pub fn push_with_owner(&mut self, span_key: u64, owner_key: u64, mut output: WidgetOutput) {
         let active_opacity = self.current_opacity();
         if active_opacity < 0.9999 {
             for primitive in &mut output.primitives {
@@ -2731,11 +2780,11 @@ impl SceneCollector {
 
         if let Some(hit) = output.hit.as_mut() {
             self.scope_hit(hit);
-            self.hit_owners.push((hit.node, key));
+            self.hit_owners.push((hit.node, owner_key));
         }
         for sub_hit in &mut output.sub_hits {
             self.scope_hit(sub_hit);
-            self.hit_owners.push((sub_hit.node, key));
+            self.hit_owners.push((sub_hit.node, owner_key));
         }
 
         // 每个 widget 都从零开始索引*自己的* `payloads` 切片，而收集器把
@@ -2754,12 +2803,12 @@ impl SceneCollector {
             let start = u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX);
             self.canvas_primitives.extend(output.primitives);
             let end = u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX);
-            self.canvas_node_spans.insert(key, (start, end));
+            self.canvas_node_spans.insert(span_key, (start, end));
         } else {
             let start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
             self.primitives.extend(output.primitives);
             let end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
-            self.node_spans.insert(key, (start, end));
+            self.node_spans.insert(span_key, (start, end));
         }
         self.payloads.extend(output.payloads);
         if let Some(hit) = output.hit {
@@ -2767,7 +2816,7 @@ impl SceneCollector {
         }
         self.regions.extend(output.sub_hits);
         if let Some(node) = output.a11y {
-            self.upsert_semantic(key, node);
+            self.upsert_semantic(span_key, node);
         }
         for (sub_key, mut sub_node) in output.sub_a11y {
             if let Some((_, affine)) = active_transform {
@@ -2777,10 +2826,10 @@ impl SceneCollector {
                 sub_node.bounds = sub_node.bounds.intersect(&clip_rect);
             }
             self.upsert_semantic(sub_key, sub_node);
-            self.semantics.reparent(sub_key, key);
+            self.semantics.reparent(sub_key, span_key);
         }
         if output.focusable {
-            self.focus_order.push(key);
+            self.focus_order.push(span_key);
         }
         for mut area in output.scroll_areas {
             if let Some((_, affine)) = active_transform {
@@ -2799,7 +2848,7 @@ impl SceneCollector {
             self.focus_order.push(sub_focus);
         }
         for overlay in output.overlays {
-            self.push_overlay_surface(key, overlay, active_transform, active_opacity);
+            self.push_overlay_surface(owner_key, overlay, active_transform, active_opacity);
         }
     }
 
@@ -3572,5 +3621,27 @@ mod tests {
         assert_eq!(collector.clips[1].radii_0, collector.clips[0].radii_0);
         // `CLIP_NONE` 图元沿用外层栈顶索引 0。
         assert_eq!(collector.primitives[1].clip_idx, outer_idx);
+    }
+
+    #[test]
+    fn scene_collector_push_with_owner_preserves_span_key_and_maps_hit_owners() {
+        let mut collector = SceneCollector::new(0);
+        let owner_key = 0x7000;
+        let span_key = 0x7001;
+        let sub_key = 0x7002;
+        let rect = Rect::new(10.0, 10.0, 100.0, 28.0);
+        let mut out = WidgetOutput {
+            primitives: vec![GpuPrimitiveInstance::default()],
+            hit: Some(HitRegion::ui(span_key, 1, rect)),
+            ..Default::default()
+        };
+        out.sub_hits.push(HitRegion::ui(sub_key, 2, rect));
+
+        collector.push_with_owner(span_key, owner_key, out);
+
+        assert_eq!(collector.node_spans.get(&span_key), Some(&(0, 1)));
+        assert!(!collector.node_spans.contains_key(&owner_key));
+        assert!(collector.hit_owners.contains(&(span_key, owner_key)));
+        assert!(collector.hit_owners.contains(&(sub_key, owner_key)));
     }
 }

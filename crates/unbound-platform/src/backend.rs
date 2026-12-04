@@ -456,11 +456,7 @@ pub(crate) fn resolve_deferred_maximized_bounds(
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const fn win32_nchittest_passthrough(click_through: bool) -> Option<isize> {
-    if click_through {
-        Some(-1)
-    } else {
-        None
-    }
+    if click_through { Some(-1) } else { None }
 }
 
 #[must_use]
@@ -510,46 +506,44 @@ mod win32 {
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::time::Duration;
 
-    use ::windows::core::{s, w, BOOL, PCWSTR};
     use ::windows::Win32::Foundation::{
         CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
     };
     use ::windows::Win32::Graphics::Gdi::{
-        ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
-        MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+        MonitorFromWindow, ScreenToClient,
     };
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use ::windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
-    use ::windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    use ::windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     use ::windows::Win32::UI::Controls::WM_MOUSELEAVE;
     use ::windows::Win32::UI::HiDpi::{
-        GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
     };
     use ::windows::Win32::UI::Input::Ime::{
-        ImmGetCompositionStringW, ImmGetContext, ImmGetDescriptionW, ImmReleaseContext,
-        GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC, IMECHARPOSITION, IME_COMPOSITION_STRING,
-        IMR_QUERYCHARPOSITION,
+        GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC, IME_COMPOSITION_STRING, IMECHARPOSITION,
+        IMR_QUERYCHARPOSITION, ImmGetCompositionStringW, ImmGetContext, ImmGetDescriptionW,
+        ImmReleaseContext,
     };
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetCapture, GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, MapVirtualKeyW,
-        ReleaseCapture, SetCapture, ToUnicode, TrackMouseEvent, MAPVK_VSC_TO_VK, TME_LEAVE,
-        TME_NONCLIENT, TRACKMOUSEEVENT, VK_APPS, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE,
-        VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU,
-        VK_NEXT, VK_PRIOR, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
-        VK_UP,
+        GetCapture, GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, MAPVK_VSC_TO_VK,
+        MapVirtualKeyW, ReleaseCapture, SetCapture, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+        ToUnicode, TrackMouseEvent, VK_APPS, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN,
+        VK_END, VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT,
+        VK_PRIOR, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
     };
     use ::windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-        GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed, LoadCursorW,
-        MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, RegisterClassExW,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_HREDRAW,
-        CS_OWNDC, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+        CREATESTRUCTW, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
+        DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect,
+        GetCursorPos, GetWindowLongPtrW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
         HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-        HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MINMAXINFO, MSG,
-        MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SIZE_MAXIMIZED,
-        SIZE_MINIMIZED, SIZE_RESTORED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE,
-        SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_STYLE,
+        HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsIconic, IsZoomed, LoadCursorW, MA_NOACTIVATE,
+        MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, NCCALCSIZE_PARAMS,
+        PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassExW, SIZE_MAXIMIZED,
+        SIZE_MINIMIZED, SIZE_RESTORED, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+        SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
         WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
         WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST,
         WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
@@ -560,13 +554,14 @@ mod win32 {
         WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
         WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST,
     };
+    use ::windows::core::{BOOL, PCWSTR, s, w};
 
     use crate::pacing::PresentWaitPolicy;
     use crate::resize::Extent;
     use crate::win32_window::{CursorIcon, WM_APP_WAKE};
     use crate::window::{
-        apply, resolve_window_placement, ButtonState, ImeEvent, Modifiers, MouseButton,
-        PlatformEvent, PlatformKey, WindowPosition,
+        ButtonState, ImeEvent, Modifiers, MouseButton, PlatformEvent, PlatformKey, WindowPosition,
+        apply, resolve_window_placement,
     };
 
     const INFINITE_TIMEOUT: u32 = u32::MAX;
@@ -716,16 +711,20 @@ mod win32 {
         }
     }
 
+    /// 模态缩放即时帧的最小间隔：防止同 1~2ms 内连续重入两次 `WM_SIZE` 触发冗余整帧绘制。
+    /// 被节流的最新尺寸仍保留在 `push_coalesced_event` 队列中，由下一次 `WM_SIZE` 或退出模态后的主循环兜底消费。
+    const MODAL_FRAME_MIN_INTERVAL: Duration = Duration::from_millis(2);
+
     std::thread_local! {
-        /// 在 `DispatchMessageW` 进入系统模态移动/缩放循环期间挂载的单步即时渲染回调。
+        /// 在 `DispatchMessageW` 进入系统模态缩放循环期间挂载的单步即时渲染回调。
         static MODAL_FRAME_CALLBACK: std::cell::Cell<Option<*mut dyn FnMut(HWND)>> = const { std::cell::Cell::new(None) };
-        /// 防止模态移动/缩放即时渲染期间产生递归重入的守卫标志。
+        /// 防止模态缩放即时渲染期间产生递归重入的守卫标志。
         static MODAL_FRAME_BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// 上一次模态即时帧开始时间，用于过滤短时间窗内的重复 `WM_SIZE` 刷帧。
+        static MODAL_LAST_FRAME: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     }
 
     /// 在单次 `DispatchMessageW` 派发期间临时挂载模态即时帧回调，离开作用域即卸载。
-    ///
-    /// 该守卫同时服务系统模态移动与模态缩放：两者都在派发内高频产生几何变化，必须各自即时出帧。
     struct ModalDispatchGuard;
 
     impl ModalDispatchGuard {
@@ -744,11 +743,21 @@ mod win32 {
     impl Drop for ModalDispatchGuard {
         fn drop(&mut self) {
             MODAL_FRAME_CALLBACK.with(|slot| slot.set(None));
+            MODAL_LAST_FRAME.with(|slot| slot.set(None));
         }
     }
 
-    /// 模态移动与缩放共用的即时帧入口：请求并同步渲染一帧，避免几何变化积压到拖拽结束才消费。
+    /// 模态缩放即时帧入口：请求并同步渲染一帧，避免尺寸变化积压到拖拽结束才消费，
+    /// 同时施加最小帧间隔保护以避免极短时间内重复触发整帧绘制。
     fn trigger_modal_immediate_frame(hwnd: HWND) {
+        let now = Instant::now();
+        let throttled = MODAL_LAST_FRAME.with(|slot| {
+            slot.get()
+                .is_some_and(|last| now.duration_since(last) < MODAL_FRAME_MIN_INTERVAL)
+        });
+        if throttled {
+            return;
+        }
         let busy = MODAL_FRAME_BUSY.with(|flag| {
             if flag.get() {
                 true
@@ -760,6 +769,7 @@ mod win32 {
         if busy {
             return;
         }
+        MODAL_LAST_FRAME.with(|slot| slot.set(Some(now)));
         let cb_ptr = MODAL_FRAME_CALLBACK.with(std::cell::Cell::get);
         if let Some(ptr) = cb_ptr {
             // SAFETY: `ptr` 由当前线程上层的 `ModalDispatchGuard` 挂载，且 `MODAL_FRAME_BUSY` 已阻止重入。
@@ -1248,6 +1258,7 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_DESTROY => {
+                crate::win32_frame::unregister_borderless_dwm_config(hwnd.0 as isize);
                 if let Some(reg) = data.inbound_drop_reg.take() {
                     crate::drag_bridge::revoke_inbound_drop_bridge(hwnd.0 as isize, reg);
                 }
@@ -1314,12 +1325,12 @@ mod win32 {
                 LRESULT(0)
             }
             WM_MOVE => {
-                // `WM_MOVE` 的 lParam 是客户区左上角的屏幕物理坐标；尺寸变化由 `WM_SIZE` 处理。
+                // `WM_MOVE` 的 lParam 是客户区左上角的屏幕物理坐标，本身不改变窗口尺寸与内部布局。
+                // 拖拽左/上边框缩放时 Windows 会先派发 `WM_MOVE` 再紧跟 `WM_SIZE`；此处仅原地合并
+                // 位置事件，不立即同步刷帧，由紧随其后的 `WM_SIZE` 或退出模态后的主循环统一消费。
                 let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 push_coalesced_event(&mut data.events.borrow_mut(), PlatformEvent::Moved { x, y });
-                data.redraw_requested.store(true, Ordering::Release);
-                trigger_modal_immediate_frame(hwnd);
                 LRESULT(0)
             }
             WM_DPICHANGED => {
@@ -1934,22 +1945,24 @@ mod win32 {
             user_data.inbound_drop_reg.set(Some(reg));
         }
 
+        let has_backdrop = config
+            .backdrop
+            .is_some_and(|material| material != crate::win32_frame::WindowBackdropMaterial::None);
         if !config.decorations {
-            if config.role == crate::floating::WindowRole::Ghost {
-                // 幽灵窗跳过 `apply_borderless_dwm`（不扩展 1px DWM 顶边），并显式保持 Win11 方角。
-                let corner_pref = ::windows::Win32::Graphics::Dwm::DWMWCP_DONOTROUND;
-                unsafe {
-                    let _ = ::windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                        hwnd,
-                        ::windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE,
-                        (&raw const corner_pref).cast::<c_void>(),
-                        core::mem::size_of_val(&corner_pref) as u32,
-                    );
-                }
-            } else {
-                // 无边框窗口经 WM_NCCALCSIZE 去除非客户区后，通过扩展 1px 顶边帧恢复 DWM 阴影与圆角。
-                crate::win32_frame::apply_borderless_dwm(hwnd.0 as isize);
-            }
+            // 按每窗配置应用无边框 DWM 圆角偏好与 1px 顶边阴影开关，并记录供子类化与 DWM 重组复用。
+            crate::win32_frame::apply_borderless_dwm_with_config(
+                hwnd.0 as isize,
+                crate::win32_frame::BorderlessDwmConfig {
+                    corner_preference: config.corner_preference,
+                    borderless_shadow: config.borderless_shadow,
+                },
+                has_backdrop,
+            );
+        } else if config.corner_preference != crate::window::WindowCornerPreference::Default {
+            let _ = crate::win32_frame::set_window_corner_preference(
+                hwnd.0 as isize,
+                config.corner_preference,
+            );
         }
 
         let initial_dark = crate::win32_frame::system_prefers_dark_mode().unwrap_or(false);
@@ -2497,13 +2510,9 @@ mod win32 {
                         entry.state.pacer.request_immediate(now);
                         if app.frame(&mut entry.state, &entry.window) == Flow::Exit {
                             modal_exit = true;
-                            return;
                         }
-                        if pump_a11y(&mut app, &mut entry.a11y, &mut entry.state, &entry.window)
-                            == Flow::Exit
-                        {
-                            modal_exit = true;
-                        }
+                        // 模态拖拽缩放期间跳过高频同步无障碍树更新；退出模态拖拽（`WM_EXITSIZEMOVE`）后
+                        // 主循环会统一执行一次 `pump_a11y` 同步最终几何信息。
                     };
                     let _guard = ModalDispatchGuard::install(&mut modal_step);
                     unsafe {
@@ -2933,7 +2942,7 @@ mod win32 {
 
         #[test]
         fn high_res_waitable_timer_arms_or_falls_back_cleanly() {
-            use super::{wait_for_events_or_deadline, HighResWaitableTimer};
+            use super::{HighResWaitableTimer, wait_for_events_or_deadline};
             use std::time::Duration;
 
             // 在支持的 Windows 10 1803+ 系统上应可创建并成功装填，零时长拒绝装填以触发回退；

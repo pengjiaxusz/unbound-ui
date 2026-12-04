@@ -23,10 +23,12 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+use std::borrow::Cow;
+
 use rustc_hash::{FxHashMap, FxHashSet};
-use slotmap::{new_key_type, Key, SlotMap};
-use unbound_abi::{bitflags_like, NodeFlags, NodeTag, RawAction, RawNodeDesc};
-use unbound_math::{project_rounded_radii, Rect, Vec2};
+use slotmap::{Key, SlotMap, new_key_type};
+use unbound_abi::{NodeFlags, NodeTag, RawAction, RawNodeDesc, bitflags_like};
+use unbound_math::{Rect, Vec2, project_rounded_radii};
 
 pub mod virtualize;
 
@@ -243,6 +245,53 @@ impl<'a> Iterator for AncestorIter<'a> {
     }
 }
 
+/// 节点轻量级语义调试元数据（存于 [`UiWorld`] sidecar 表，不改变 [`RawNodeDesc`] ABI 布局）。
+///
+/// 供 DevTools Elements 树、画布悬停提示与 Styles Identity 面板展示可读的节点语义标识与多语言名称。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NodeDebugMeta {
+    /// 稳定英文语义标识符（如 `"FileBrowser"`、`"ContentGrid"`）。
+    pub semantic_id: Option<Cow<'static, str>>,
+    /// 关联的 i18n 词条键（如 `"devtools.node.file_browser"`），快照构建时优先经 `I18nBundle` 解析。
+    pub i18n_key: Option<Cow<'static, str>>,
+    /// 直接指定的可读展示名称（无 `i18n_key` 或词条缺失时使用）。
+    pub display_name: Option<Cow<'static, str>>,
+    /// 语义角色或控件类别名（如 `"ScrollView"`、`"VirtualList"`、`"TitleBar"`）。
+    pub role_name: Option<Cow<'static, str>>,
+}
+
+impl NodeDebugMeta {
+    /// 以指定 `semantic_id` 构造节点调试元数据。
+    #[must_use]
+    pub fn new(semantic_id: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            semantic_id: Some(semantic_id.into()),
+            ..Self::default()
+        }
+    }
+
+    /// 设置关联的 i18n 词条键。
+    #[must_use]
+    pub fn with_i18n_key(mut self, i18n_key: impl Into<Cow<'static, str>>) -> Self {
+        self.i18n_key = Some(i18n_key.into());
+        self
+    }
+
+    /// 设置直接可读展示名称。
+    #[must_use]
+    pub fn with_display_name(mut self, display_name: impl Into<Cow<'static, str>>) -> Self {
+        self.display_name = Some(display_name.into());
+        self
+    }
+
+    /// 设置语义角色或控件类别名。
+    #[must_use]
+    pub fn with_role_name(mut self, role_name: impl Into<Cow<'static, str>>) -> Self {
+        self.role_name = Some(role_name.into());
+        self
+    }
+}
+
 /// 单次重建的统计信息，供调试覆盖层与测试使用。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorldStats {
@@ -266,6 +315,7 @@ impl WorldStats {
 pub struct UiWorld {
     nodes: SlotMap<NodeId, NodeData>,
     texts: FxHashMap<NodeId, String>,
+    debug_metas: FxHashMap<NodeId, NodeDebugMeta>,
     paint_dirty: FxHashSet<NodeId>,
     layout_dirty: FxHashSet<NodeId>,
     topology_dirty: bool,
@@ -309,6 +359,7 @@ impl UiWorld {
         Self {
             nodes,
             texts: FxHashMap::default(),
+            debug_metas: FxHashMap::default(),
             paint_dirty: FxHashSet::default(),
             layout_dirty: FxHashSet::default(),
             topology_dirty: true,
@@ -472,6 +523,7 @@ impl UiWorld {
         }
         for n in doomed {
             self.texts.remove(&n);
+            self.debug_metas.remove(&n);
             self.paint_dirty.remove(&n);
             self.layout_dirty.remove(&n);
             self.nodes.remove(n);
@@ -732,6 +784,33 @@ impl UiWorld {
     #[must_use]
     pub fn text(&self, id: NodeId) -> Option<&str> {
         self.texts.get(&id).map(String::as_str)
+    }
+
+    /// 为节点设置或覆盖语义调试元数据（不触发布局或常规绘制标脏）。
+    pub fn set_debug_meta(&mut self, id: NodeId, meta: NodeDebugMeta) {
+        if !self.nodes.contains_key(id) {
+            return;
+        }
+        self.debug_metas.insert(id, meta);
+    }
+
+    /// 仅在节点尚未设置语义调试元数据时写入默认元数据，不覆盖调用方已显式标注的内容。
+    pub fn set_debug_meta_if_absent(&mut self, id: NodeId, meta: NodeDebugMeta) {
+        if !self.nodes.contains_key(id) || self.debug_metas.contains_key(&id) {
+            return;
+        }
+        self.debug_metas.insert(id, meta);
+    }
+
+    /// 读取节点的语义调试元数据（若有）。
+    #[must_use]
+    pub fn debug_meta(&self, id: NodeId) -> Option<&NodeDebugMeta> {
+        self.debug_metas.get(&id)
+    }
+
+    /// 清除节点的语义调试元数据。
+    pub fn clear_debug_meta(&mut self, id: NodeId) {
+        self.debug_metas.remove(&id);
     }
 
     /// 为节点绑定交互动作。

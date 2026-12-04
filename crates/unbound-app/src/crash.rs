@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use unbound_platform::{show_native_crash_dialog, ClipboardProvider, SystemClipboard};
+use unbound_platform::{ClipboardProvider, SystemClipboard, show_native_crash_dialog};
 
 /// 纯内存崩溃面包屑环形缓冲区的最大条目数。
 pub const MAX_CRASH_BREADCRUMBS: usize = 32;
@@ -693,14 +693,21 @@ pub fn report_runtime_fault(
 
 /// GPU 设备丢失恢复熔断器（ADR-0069）。
 ///
+/// 触发 `DeviceLost` 恢复后，重置熔断器连续失败计数所需的持续稳定健康帧数。
+///
+/// 避免“恢复 → 单帧空窗成功清零 → 下一帧周期性毒操作再次 DeviceLost”导致熔断器永远失效。
+pub const DEFAULT_GPU_RECOVERY_HEALTHY_FRAMES_TO_RESET: u32 = 60;
+
 /// 在指定时间窗内连续记录多次 `DeviceLost` 或恢复失败达到阈值后触发熔断，
 /// 防止渲染循环陷入无限重试与刷屏。
 #[derive(Clone, Debug)]
 pub struct GpuRecoveryBreaker {
     max_failures: u32,
     window: Duration,
+    healthy_frames_to_reset: u32,
     window_start: Option<Instant>,
     consecutive_failures: u32,
+    consecutive_healthy_frames: u32,
 }
 
 impl Default for GpuRecoveryBreaker {
@@ -719,13 +726,23 @@ impl GpuRecoveryBreaker {
         Self {
             max_failures: max_failures.max(1),
             window,
+            healthy_frames_to_reset: DEFAULT_GPU_RECOVERY_HEALTHY_FRAMES_TO_RESET,
             window_start: None,
             consecutive_failures: 0,
+            consecutive_healthy_frames: 0,
         }
+    }
+
+    /// 配置重置连续失败计数所需的连续健康帧数（至少 1 帧）。
+    #[must_use]
+    pub fn with_healthy_frames_to_reset(mut self, frames: u32) -> Self {
+        self.healthy_frames_to_reset = frames.max(1);
+        self
     }
 
     /// 记录一次 `DeviceLost` 或恢复失败；当连续次数达到阈值时返回 `true` 表示熔断。
     pub fn record_failure(&mut self, now: Instant) -> bool {
+        self.consecutive_healthy_frames = 0;
         let expired = self
             .window_start
             .is_none_or(|start| now.saturating_duration_since(start) > self.window);
@@ -738,10 +755,18 @@ impl GpuRecoveryBreaker {
         self.consecutive_failures >= self.max_failures
     }
 
-    /// 记录一帧健康渲染与呈现，重置连续失败计数。
+    /// 记录一帧健康渲染与呈现；仅在连续稳定呈现达到阈值帧数后重置连续失败计数。
     pub fn record_healthy_frame(&mut self) {
-        self.window_start = None;
-        self.consecutive_failures = 0;
+        if self.consecutive_failures == 0 {
+            self.consecutive_healthy_frames = 0;
+            return;
+        }
+        self.consecutive_healthy_frames = self.consecutive_healthy_frames.saturating_add(1);
+        if self.consecutive_healthy_frames >= self.healthy_frames_to_reset {
+            self.window_start = None;
+            self.consecutive_failures = 0;
+            self.consecutive_healthy_frames = 0;
+        }
     }
 
     /// 返回当前统计窗内的连续失败次数。
@@ -897,7 +922,7 @@ mod tests {
                 detail: "nodes=128".to_string(),
             }],
             backtrace: "0: test_frame\n1: main".to_string(),
-            issue_url: Some("https://github.com/pengjiaxusz/unbound-ui/issues/new".to_string()),
+            issue_url: Some("https://github.com/unbound-ui/unbound-ui/issues/new".to_string()),
         };
 
         let md = report.to_markdown();
@@ -909,7 +934,7 @@ mod tests {
         assert!(md.contains("frame=42 phase=layout nodes=128"));
         assert!(md.contains("## Backtrace"));
         assert!(md.contains("0: test_frame"));
-        assert!(md.contains("https://github.com/pengjiaxusz/unbound-ui/issues/new"));
+        assert!(md.contains("https://github.com/unbound-ui/unbound-ui/issues/new"));
     }
 
     #[test]
@@ -946,14 +971,16 @@ mod tests {
     #[test]
     fn reentrancy_guard_blocks_nested_entry_and_restores_on_drop() {
         let flag = AtomicBool::new(false);
-        assert!(flag
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok());
+        assert!(
+            flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        );
         {
             let _guard = ReentrancyReset(&flag);
-            assert!(flag
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err());
+            assert!(
+                flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+            );
         }
         assert!(!flag.load(Ordering::SeqCst));
     }
@@ -983,7 +1010,7 @@ mod tests {
                 phase: "gpu_recovery",
                 detail: "multi_window_device_lost".to_string(),
             }],
-            issue_url: Some("https://github.com/pengjiaxusz/unbound-ui/issues/new".to_string()),
+            issue_url: Some("https://github.com/unbound-ui/unbound-ui/issues/new".to_string()),
         };
 
         let md = report.to_markdown();
@@ -994,16 +1021,30 @@ mod tests {
     }
 
     #[test]
-    fn gpu_recovery_breaker_trips_at_threshold_and_resets_on_healthy_frame() {
-        let mut breaker = GpuRecoveryBreaker::new(3, Duration::from_secs(15));
+    fn gpu_recovery_breaker_trips_at_threshold_and_requires_sustained_healthy_frames() {
+        let mut breaker =
+            GpuRecoveryBreaker::new(3, Duration::from_secs(15)).with_healthy_frames_to_reset(4);
         let t0 = Instant::now();
         assert!(!breaker.record_failure(t0));
         assert_eq!(breaker.consecutive_failures(), 1);
+        // 偶发 1~3 帧健康渲染不得提前清零失败计数，避免周期性毒帧绕过熔断
+        breaker.record_healthy_frame();
+        breaker.record_healthy_frame();
+        assert_eq!(breaker.consecutive_failures(), 1);
+
         assert!(!breaker.record_failure(t0 + Duration::from_secs(1)));
         assert_eq!(breaker.consecutive_failures(), 2);
+        breaker.record_healthy_frame();
+        assert_eq!(breaker.consecutive_failures(), 2);
+
         assert!(breaker.record_failure(t0 + Duration::from_secs(2)));
         assert_eq!(breaker.consecutive_failures(), 3);
 
+        // 连续稳定 4 帧后才清零熔断计数
+        for _ in 0..3 {
+            breaker.record_healthy_frame();
+            assert_eq!(breaker.consecutive_failures(), 3);
+        }
         breaker.record_healthy_frame();
         assert_eq!(breaker.consecutive_failures(), 0);
         assert!(!breaker.record_failure(t0 + Duration::from_secs(3)));

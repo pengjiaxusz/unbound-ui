@@ -1,7 +1,7 @@
 //! SVG Path 解析器与二次降阶的集成测试（S5.6）。
 
 use unbound_math::Vec2;
-use unbound_vector::{parse_svg_path, SvgPathCache};
+use unbound_vector::{SvgPathCache, parse_svg_path};
 
 #[test]
 fn parses_all_svg_path_commands_into_quadratic_segments() {

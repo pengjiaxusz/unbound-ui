@@ -5,11 +5,11 @@
 
 use std::fmt::Write as _;
 
-use crate::canonical::{
-    ControlCategory, ControlClass, ControlOrigin, ControlRoadmap, ParityCoverage, RoadmapTier,
-    BASELINE_COUNT, COMMUNITY_COUNT, EXCLUSIVE_COUNT,
-};
 use crate::WidgetCatalogId;
+use crate::canonical::{
+    BASELINE_COUNT, COMMUNITY_COUNT, ControlCategory, ControlClass, ControlOrigin, ControlRoadmap,
+    EXCLUSIVE_COUNT, ParityCoverage, RoadmapTier,
+};
 
 /// 由编译期元数据生成完整的 `docs/winui3-control-inventory.md` 内容。
 #[must_use]

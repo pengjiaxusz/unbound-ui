@@ -4,8 +4,8 @@
 //! 不依赖 GPU、不依赖 COM，可在无显示器环境运行。
 
 use unbound_text::{
-    bgra_premul_to_rgba, cluster_hash, cluster_ranges, composite, composite_layers, BitmapLayer,
-    ColorLayer, CompositeLayer, CompositeOutcome, LayerColor, PositionedGlyph,
+    BitmapLayer, ColorLayer, CompositeLayer, CompositeOutcome, LayerColor, PositionedGlyph,
+    bgra_premul_to_rgba, cluster_hash, cluster_ranges, composite, composite_layers,
 };
 
 fn solid(w: u32, h: u32) -> Vec<u8> {
