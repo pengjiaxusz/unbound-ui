@@ -908,7 +908,14 @@ where
                             )
                         },
                     );
-                    primitives.extend(hint_out.primitives);
+                    let payload_base = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
+                    for mut prim in hint_out.primitives {
+                        if payload_base != 0 && WidgetOutput::primitive_uses_payload(&prim) {
+                            prim.extra_payload_idx =
+                                prim.extra_payload_idx.saturating_add(payload_base);
+                        }
+                        primitives.push(prim);
+                    }
                     payloads.extend(hint_out.payloads);
                     (hint_x - 8.0, a11y_text)
                 }

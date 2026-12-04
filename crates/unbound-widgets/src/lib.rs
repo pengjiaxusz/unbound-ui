@@ -1735,6 +1735,25 @@ impl OverlaySurface {
         self
     }
 
+    /// 合并子控件输出的图元、载荷与局部裁剪节点，并在拼接前自动重定位 `extra_payload_idx` 与 `clip_idx`。
+    pub fn append_child_primitives(&mut self, mut child: WidgetOutput) {
+        let payload_base = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
+        let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
+        if payload_base != 0 || clip_base != 0 {
+            for prim in &mut child.primitives {
+                if payload_base != 0 && WidgetOutput::primitive_uses_payload(prim) {
+                    prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
+                }
+                if clip_base != 0 && prim.clip_idx != CLIP_NONE {
+                    prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
+                }
+            }
+        }
+        self.primitives.extend(child.primitives);
+        self.payloads.extend(child.payloads);
+        self.clips.extend(child.clips);
+    }
+
     /// 将任意子控件产出的 [`WidgetOutput`] 归一化为从 `0` 起算局部相对深度的 [`OverlaySurface`]。
     ///
     /// 保留子控件内部各图元与热区的相对前后关系，交由 [`SceneCollector`] 统一抬升至对应 [`ZBand`]。

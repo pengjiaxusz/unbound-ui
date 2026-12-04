@@ -904,8 +904,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                     ControlState::default(),
                     Some(text_ctx),
                 );
-                overlay.primitives.extend(hint_out.primitives);
-                overlay.payloads.extend(hint_out.payloads);
+                overlay.append_child_primitives(hint_out);
             }
 
             overlay.hits.push(
@@ -987,8 +986,7 @@ impl UiWidget for TabActionsFlyoutWidget {
             geom.popup_rect,
             &sb_visual,
         );
-        overlay.primitives.extend(sb_out.primitives);
-        overlay.payloads.extend(sb_out.payloads);
+        overlay.append_child_primitives(sb_out);
         if let Some(hit) = sb_out.hit {
             overlay.hits.push(hit);
         }

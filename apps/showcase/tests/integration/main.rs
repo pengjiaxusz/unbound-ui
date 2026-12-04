@@ -13,6 +13,7 @@ mod gallery;
 mod i18n_regression;
 mod runtime_migration;
 mod shell;
+mod showcase_audit_regression;
 mod text_render;
 mod theme;
 mod tray;

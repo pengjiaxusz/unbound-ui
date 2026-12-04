@@ -421,7 +421,13 @@ pub fn emit_shortcut_hint(
 
     for cap in &layout.caps {
         let out = emit_kbd_with_text_ctx(node, cap, state, text_ctx.as_deref_mut());
-        primitives.extend(out.primitives);
+        let payload_base = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
+        for mut prim in out.primitives {
+            if payload_base != 0 && WidgetOutput::primitive_uses_payload(&prim) {
+                prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
+            }
+            primitives.push(prim);
+        }
         payloads.extend(out.payloads);
     }
 
@@ -471,7 +477,13 @@ pub fn emit_shortcut_hint_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
 
     for cap in &layout.caps {
         let out = emit_kbd_with_shaper(node, cap, state, &mut shape);
-        primitives.extend(out.primitives);
+        let payload_base = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
+        for mut prim in out.primitives {
+            if payload_base != 0 && WidgetOutput::primitive_uses_payload(&prim) {
+                prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
+            }
+            primitives.push(prim);
+        }
         payloads.extend(out.payloads);
     }
 

@@ -166,8 +166,10 @@ pub fn emit_tile_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>
     let rows = (inner_h / step).ceil() as usize;
     let phase_x = desc.offset_x.rem_euclid(step);
     let phase_y = desc.offset_y.rem_euclid(step);
+    let shift_cols = (desc.offset_x / step).floor() as i64;
+    let shift_rows = (desc.offset_y / step).floor() as i64;
 
-    let mut primitives = Vec::with_capacity(3 + cols * rows);
+    let mut primitives = Vec::with_capacity(3 + (cols + 1) * (rows + 1));
     let mut payloads = Vec::new();
 
     primitives.push(outlined(
@@ -181,13 +183,18 @@ pub fn emit_tile_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>
     ));
 
     let tile_z = base_z.saturating_add(1);
-    for row in 0..rows {
-        for col in 0..cols {
-            let x0 = inner_x + col as f32 * step;
-            let y0 = inner_y + row as f32 * step;
-            let w = (inner_x + inner_w - x0).clamp(0.0, step);
-            let h = (inner_y + inner_h - y0).clamp(0.0, step);
-            let parity = (row + col + usize::from(phase_x + phase_y >= step)) % 2;
+    for row in 0..=rows {
+        for col in 0..=cols {
+            let raw_x = inner_x + (col as f32 - 1.0) * step + phase_x;
+            let raw_y = inner_y + (row as f32 - 1.0) * step + phase_y;
+            let x0 = raw_x.clamp(inner_x, inner_x + inner_w);
+            let y0 = raw_y.clamp(inner_y, inner_y + inner_h);
+            let x1 = (raw_x + step).clamp(inner_x, inner_x + inner_w);
+            let y1 = (raw_y + step).clamp(inner_y, inner_y + inner_h);
+            let w = (x1 - x0).max(0.0);
+            let h = (y1 - y0).max(0.0);
+            let parity =
+                ((row as i64 - shift_rows) + (col as i64 - shift_cols)).rem_euclid(2) as usize;
             let fill = if parity == 0 { tile_even } else { tile_odd };
             primitives.push(surface(Rect::new(x0, y0, w, h), TILE_RADIUS, fill, tile_z));
         }

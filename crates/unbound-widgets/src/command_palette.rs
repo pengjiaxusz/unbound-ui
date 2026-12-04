@@ -786,8 +786,7 @@ pub fn emit_command_row_with_text_ctx(
     );
     if let Some(hint_desc) = arb.shortcut_hint {
         let hint_out = emit_shortcut_hint(command.id, &hint_desc, control, Some(text_ctx));
-        out.primitives.extend(hint_out.primitives);
-        out.payloads.extend(hint_out.payloads);
+        out.append_child_primitives(hint_out);
     }
     out
 }

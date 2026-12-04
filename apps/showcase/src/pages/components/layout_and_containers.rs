@@ -26,15 +26,21 @@ use unbound_widgets::content_presenter::{
 use unbound_widgets::content_sizer::{emit_content_sizer, ContentSizerDesc};
 use unbound_widgets::divider::{emit_divider, DividerDesc, DividerTokens};
 use unbound_widgets::dock::{
-    emit_dock_pane, emit_dock_preview, emit_dock_tab, DockHover, DockTab, DockTokens, DockTree,
-    DockZone,
+    emit_dock_pane, emit_dock_preview, emit_dock_tab, DockHover, DockNode, DockTab, DockTokens,
+    DockTree, DockZone,
 };
-use unbound_widgets::dock_layout::{emit_dock_layout_with_shaper, DockLayoutDesc};
-use unbound_widgets::dock_panel::{emit_dock_panel_with_shaper, DockPanelDesc};
+use unbound_widgets::dock_layout::{
+    emit_dock_layout_with_shaper, DockLayoutDesc, DockLayoutEdge, DockLayoutItem,
+};
+use unbound_widgets::dock_panel::{
+    emit_dock_panel_with_shaper, DockPanelDesc, DockPanelEdge, DockPanelItem,
+};
 use unbound_widgets::drawer::{drawer_rect, emit_drawer, DrawerDesc, DrawerSide, DrawerState};
 use unbound_widgets::drop_shadow_panel::{emit_drop_shadow_panel_with_shaper, DropShadowPanelDesc};
 use unbound_widgets::flip_side::{emit_flip_side_with_shaper, FlipSideDesc};
-use unbound_widgets::grid_panel::{emit_grid_panel_with_shaper, GridPanelDesc};
+use unbound_widgets::grid_panel::{
+    emit_grid_panel_with_shaper, GridCell, GridPanelDesc, GridTrack,
+};
 use unbound_widgets::headered_content::{emit_headered_content, HeaderedContentDesc};
 use unbound_widgets::hover_card::{emit_empty_state, EmptyStateDesc};
 use unbound_widgets::image::{emit_nine_patch, NinePatchDesc};
@@ -46,11 +52,12 @@ use unbound_widgets::multi_split::{emit_multi_split, MultiSplitDesc, MultiSplitS
 use unbound_widgets::opacity_mask_view::{emit_opacity_mask_view_with_shaper, OpacityMaskViewDesc};
 use unbound_widgets::primitive;
 use unbound_widgets::property_sizer::{emit_property_sizer, PropertySizerDesc, SizerOrientation};
-use unbound_widgets::relative_panel::{emit_relative_panel_with_shaper, RelativePanelDesc};
+use unbound_widgets::relative_panel::{
+    emit_relative_panel_with_shaper, RelativeAnchor, RelativeChild, RelativePanelDesc,
+};
 use unbound_widgets::scroll::ScrollAxis;
 use unbound_widgets::settings_card::{
-    emit_settings_card, SettingsCardDesc, SETTINGS_CARD_DEFAULT_WIDTH,
-    SETTINGS_CARD_DESCRIPTION_FONT_SIZE, SETTINGS_CARD_HEADER_FONT_SIZE, SETTINGS_CARD_MIN_HEIGHT,
+    shape_and_emit_settings_card, SettingsCardDesc, SETTINGS_CARD_MIN_HEIGHT,
 };
 use unbound_widgets::settings_expander::{
     shape_and_emit_settings_expander, SettingsExpanderDesc, SettingsExpanderItem,
@@ -70,7 +77,7 @@ use unbound_widgets::uniform_grid_layout::{
     emit_uniform_grid_layout_with_shaper, UniformGridLayoutDesc,
 };
 use unbound_widgets::variable_sized_wrap_grid::{
-    emit_variable_sized_wrap_grid_with_shaper, VariableSizedWrapGridDesc,
+    emit_variable_sized_wrap_grid_with_shaper, VariableSizedWrapGridDesc, WrapGridTile,
 };
 use unbound_widgets::viewbox::{emit_viewbox_with_shaper, ViewboxDesc, ViewboxStretch};
 use unbound_widgets::watermark::{emit_watermark, WatermarkDesc};
@@ -98,7 +105,7 @@ const KNOBS_STACK_PANEL: &[KnobSpec] = &[
 const KNOBS_WRAP: &[KnobSpec] = &[
     KnobSpec::slider("Gap X", 4.0, 20.0, 2.0, 8.0, "px"),
     KnobSpec::slider("Gap Y", 4.0, 20.0, 2.0, 8.0, "px"),
-    KnobSpec::slider("Items", 4.0, 8.0, 1.0, 7.0, ""),
+    KnobSpec::slider("Items", 4.0, 10.0, 1.0, 8.0, ""),
 ];
 
 const KNOBS_EXPANDER: &[KnobSpec] = &[
@@ -108,13 +115,13 @@ const KNOBS_EXPANDER: &[KnobSpec] = &[
 
 const KNOBS_SETTINGS_EXPANDER: &[KnobSpec] = &[
     KnobSpec::toggle("Expanded", true),
-    KnobSpec::slider("Items", 1.0, 3.0, 1.0, 2.0, ""),
+    KnobSpec::slider("Items", 1.0, 3.0, 1.0, 3.0, ""),
     KnobSpec::toggle("Disabled", false),
 ];
 
 const KNOBS_EXPANDER_GROUP: &[KnobSpec] = &[
     KnobSpec::toggle("Exclusive", false),
-    KnobSpec::segmented("Open Section", &["First", "Second", "Both"], 0),
+    KnobSpec::segmented("Open Section", &["First", "Second", "All"], 0),
 ];
 
 const KNOBS_SPLIT_VIEW: &[KnobSpec] = &[
@@ -150,7 +157,7 @@ const KNOBS_BLADE_VIEW: &[KnobSpec] = &[
 
 const KNOBS_HEADERED_CONTENT: &[KnobSpec] = &[
     KnobSpec::toggle("Chrome", true),
-    KnobSpec::slider("Header H", 24.0, 48.0, 4.0, 32.0, "px"),
+    KnobSpec::slider("Header H", 24.0, 48.0, 4.0, 34.0, "px"),
     KnobSpec::toggle("Disabled", false),
 ];
 
@@ -172,7 +179,7 @@ const KNOBS_RELATIVE_PANEL: &[KnobSpec] = &[
 ];
 
 const KNOBS_VAR_WRAP_GRID: &[KnobSpec] = &[
-    KnobSpec::slider("Item Size", 40.0, 72.0, 4.0, 52.0, "px"),
+    KnobSpec::slider("Item Size", 36.0, 64.0, 4.0, 52.0, "px"),
     KnobSpec::slider("Max Cols", 2.0, 5.0, 1.0, 4.0, ""),
     KnobSpec::toggle("Disabled", false),
 ];
@@ -189,7 +196,7 @@ const KNOBS_CONTENT_PRESENTER: &[KnobSpec] = &[
 ];
 
 const KNOBS_TWO_PANE_VIEW: &[KnobSpec] = &[
-    KnobSpec::slider("Pane1 Len", 80.0, 200.0, 10.0, 130.0, "px"),
+    KnobSpec::slider("Pane1 Len", 80.0, 200.0, 10.0, 140.0, "px"),
     KnobSpec::slider("Min Wide", 200.0, 600.0, 50.0, 300.0, "px"),
     KnobSpec::slider("Gap", 0.0, 16.0, 2.0, 8.0, "px"),
 ];
@@ -230,7 +237,7 @@ const KNOBS_CONTENT_SIZER: &[KnobSpec] = &[
 const KNOBS_WRAP_LAYOUT: &[KnobSpec] = &[
     KnobSpec::slider("Gap X", 2.0, 16.0, 2.0, 8.0, "px"),
     KnobSpec::slider("Gap Y", 2.0, 16.0, 2.0, 8.0, "px"),
-    KnobSpec::slider("Item Width", 56.0, 104.0, 8.0, 72.0, "px"),
+    KnobSpec::slider("Item Width", 56.0, 104.0, 8.0, 76.0, "px"),
 ];
 
 const KNOBS_LAYOUT_TRANSFORM: &[KnobSpec] = &[
@@ -378,10 +385,10 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
             Some("let wrap = WrapDesc::new(rect, 28.0).with_gaps(8.0, 8.0);\nlet slots = wrap.layout(&sizes);")
         }
         WidgetCatalogId::Expander => {
-            Some("let desc = CollapsibleDesc::new(rect, \"Details\", open);\nemit_collapsible(node, &desc, state, &glyphs)")
+            Some("let desc = CollapsibleDesc::new(rect, \"Rendering Details\", open);\nemit_collapsible(node, &desc, state, &glyphs)")
         }
         WidgetCatalogId::SettingsExpander => {
-            Some("let desc = SettingsExpanderDesc::new(rect, \"SettingsExpander\").expanded(true).with_items(items);\nshape_and_emit_settings_expander(node, &desc, state, &mut text_ctx)")
+            Some("let desc = SettingsExpanderDesc::new(rect, \"Graphics Pipeline\").expanded(true).with_items(items);\nshape_and_emit_settings_expander(node, &desc, state, &mut text_ctx)")
         }
         WidgetCatalogId::ExpanderGroup => {
             Some("let desc = AccordionDesc::new(rect, sections).exclusive();\nemit_accordion_header(&desc, &accordion, 0, state, &glyphs, AccordionTokens::standard())")
@@ -396,25 +403,25 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
             Some("let desc = MultiSplitDesc::new(rect, 3).axis(ScrollAxis::Horizontal);\nemit_multi_split(node, &desc, &MultiSplitState::new(3), state)")
         }
         WidgetCatalogId::Dock => {
-            Some("let panes = DockTree::new(tabs).layout(rect);\nemit_dock_pane(&panes[0], DockTokens::standard(), 10)")
+            Some("let mut tree = DockTree::new(tabs);\nlet panes = tree.layout(rect);\nemit_dock_pane(&panes[0], DockTokens::standard(), 10)")
         }
         WidgetCatalogId::BladeView => {
             Some("let desc = BladeViewDesc::new(rect).with_blades(3).active(0);\nemit_blade_view(node, &desc, state, &mut glyphs)")
         }
         WidgetCatalogId::HeaderedContentControl => {
-            Some("let desc = HeaderedContentDesc::new(rect, \"Appearance\").with_header_height(32.0);\nemit_headered_content(node, &desc, state, &mut glyphs)")
+            Some("let desc = HeaderedContentDesc::new(rect, \"Appearance\").with_header_height(34.0);\nemit_headered_content(node, &desc, state, &mut glyphs)")
         }
         WidgetCatalogId::Grid => {
-            Some("let desc = GridPanelDesc::default_parity(rect).with_spacing(6.0, 6.0);\nemit_grid_panel_with_shaper(node, &desc, state, &mut shape)")
+            Some("let desc = GridPanelDesc::new(rect).with_rows(rows).with_columns(cols).with_cells(cells).with_spacing(6.0, 6.0);\nemit_grid_panel_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::Canvas => {
-            Some("let desc = CanvasPanelDesc::new(rect).add_child(CanvasChild::new(16.0, 12.0, 96.0, 44.0, \"Node A\"));\nemit_canvas_panel_with_shaper(node, &desc, state, &mut shape)")
+            Some("let desc = CanvasPanelDesc::new(rect).add_child(CanvasChild::new(16.0, 12.0, 112.0, 44.0, \"Node A\"));\nemit_canvas_panel_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::RelativePanel => {
-            Some("let desc = RelativePanelDesc::default_parity(rect).with_padding(12.0);\nemit_relative_panel_with_shaper(node, &desc, state, &mut shape)")
+            Some("let desc = RelativePanelDesc::new(rect).with_padding(12.0).with_children(children);\nemit_relative_panel_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::VariableSizedWrapGrid => {
-            Some("let desc = VariableSizedWrapGridDesc::default_parity(rect).with_item_size(52.0, 52.0).with_max_columns(4);\nemit_variable_sized_wrap_grid_with_shaper(node, &desc, state, &mut shape)")
+            Some("let desc = VariableSizedWrapGridDesc::new(rect).with_item_size(52.0, 52.0).with_max_columns(4).with_tiles(tiles);\nemit_variable_sized_wrap_grid_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::Viewbox => {
             Some("let desc = ViewboxDesc::new(rect, Vec2::new(160.0, 90.0)).with_stretch(ViewboxStretch::Uniform);\nemit_viewbox_with_shaper(node, &desc, state, &mut shape)")
@@ -423,16 +430,16 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
             Some("let desc = ContentPresenterDesc::new(rect, \"Presented Content\").with_padding(16.0, 12.0);\nemit_content_presenter_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::TwoPaneView => {
-            Some("let desc = TwoPaneViewDesc::new(rect).with_pane1_length(130.0).with_pane_gap(8.0);\nemit_two_pane_view_with_shaper(node, &desc, state, &mut shape)")
+            Some("let desc = TwoPaneViewDesc::new(rect).with_pane1_length(140.0).with_pane_gap(8.0).with_labels(\"Navigation\", \"Details\");\nemit_two_pane_view_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::UniformGrid => {
-            Some("let desc = UniformGridDesc::default_parity(rect).with_grid(2, 3).with_spacing(6.0, 6.0);\nemit_uniform_grid_with_shaper(node, &desc, state, &mut shape)")
+            Some("let desc = UniformGridDesc::new(rect, items).with_grid(0, 3).with_spacing(6.0, 6.0);\nemit_uniform_grid_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::ConstrainedBox => {
             Some("let desc = ConstrainedBoxDesc::new(rect, 16.0 / 9.0).with_scale(0.9, 0.9);\nemit_constrained_box_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::DockPanel => {
-            Some("let desc = DockPanelDesc::default_parity(rect).with_spacing(6.0, 6.0).with_last_child_fill(true);\nemit_dock_panel_with_shaper(node, &desc, state, &mut shape)")
+            Some("let desc = DockPanelDesc::new(rect, items).with_spacing(6.0, 6.0).with_last_child_fill(true);\nemit_dock_panel_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::SwitchPresenter => {
             Some("let desc = SwitchPresenterDesc::new(rect, \"Ready\", cases).with_default_content(\"Fallback\");\nemit_switch_presenter_with_shaper(node, &desc, state, &mut shape)")
@@ -444,13 +451,13 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
             Some("let desc = ContentSizerDesc::new(rect).with_orientation(SizerOrientation::Vertical).with_extent_bounds(200.0, 100.0, 320.0);\nemit_content_sizer(node, &desc, state)")
         }
         WidgetCatalogId::WrapLayout => {
-            Some("let desc = WrapLayoutDesc::default_parity(rect).with_spacing(8.0, 8.0).with_item_size(72.0, 28.0);\nemit_wrap_layout_with_shaper(node, &desc, state, &mut shape)")
+            Some("let desc = WrapLayoutDesc::new(rect, items).with_spacing(8.0, 8.0).with_item_size(76.0, 28.0);\nemit_wrap_layout_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::LayoutTransformControl => {
             Some("let desc = LayoutTransformControlDesc::new(rect, \"Transformed\").with_angle(15.0).with_scale(0.9, 0.9);\nemit_layout_transform_control_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::CanvasLayout => {
-            Some("let desc = CanvasLayoutDesc::new(rect, vec![CanvasLayoutItem::new(16.0, 12.0, 96.0, 44.0, \"Item A\")]);\nemit_canvas_layout_with_shaper(node, &desc, state, &mut shape)")
+            Some("let desc = CanvasLayoutDesc::new(rect, vec![CanvasLayoutItem::new(16.0, 12.0, 108.0, 42.0, \"Item A\")]);\nemit_canvas_layout_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::AttachedShadow => {
             Some("let desc = AttachedShadowDesc::new(rect, \"AttachedShadow\").with_blur_radius(14.0).with_corner_radius(8.0);\nemit_attached_shadow_with_shaper(node, &desc, state, &mut shape)")
@@ -462,19 +469,19 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
             Some("let desc = OpacityMaskViewDesc::new(rect, \"Masked Surface\").with_mask_opacity(0.7);\nemit_opacity_mask_view_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::DockLayout => {
-            Some("let desc = DockLayoutDesc::default_parity(rect).with_spacing(6.0).with_last_child_fill(true);\nemit_dock_layout_with_shaper(node, &desc, state, &mut shape)")
+            Some("let desc = DockLayoutDesc::new(rect).with_items(items).with_spacing(6.0).with_last_child_fill(true);\nemit_dock_layout_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::UniformGridLayout => {
-            Some("let desc = UniformGridLayoutDesc::default_parity(rect).with_min_item_size(72.0, 44.0).with_spacing(6.0, 6.0);\nemit_uniform_grid_layout_with_shaper(node, &desc, state, &mut shape)")
+            Some("let desc = UniformGridLayoutDesc::new(rect).with_items(items).with_min_item_size(72.0, 44.0).with_spacing(6.0, 6.0);\nemit_uniform_grid_layout_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::CanvasView => {
-            Some("let desc = CanvasViewDesc::default_parity(rect).with_grid_step(20.0);\nemit_canvas_view_with_shaper(node, &desc, state, &mut shape)")
+            Some("let desc = CanvasViewDesc::new(rect).with_grid_step(20.0).with_items(items);\nemit_canvas_view_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::FlipSide => {
-            Some("let desc = FlipSideDesc::new(rect, \"Front Face\", \"Back Face\").with_flipped(false);\nemit_flip_side_with_shaper(node, &desc, state, &mut shape)")
+            Some("let desc = FlipSideDesc::new(rect, \"Front Face\", \"Back Face\").with_flipped(flipped);\nemit_flip_side_with_shaper(node, &desc, state, &mut shape)")
         }
         WidgetCatalogId::SettingsCard => {
-            Some("let desc = SettingsCardDesc::new(rect, \"SettingsCard\").with_icon(ShellIcon::Grid).click_enabled(true);\nemit_settings_card(node, &desc, state, &h_glyphs, &d_glyphs, &a_glyphs)")
+            Some("let desc = SettingsCardDesc::new(rect, \"Hardware Acceleration\").with_icon(ShellIcon::Grid).click_enabled(true);\nshape_and_emit_settings_card(node, &desc, state, &mut text_ctx)")
         }
         WidgetCatalogId::AspectRatioBox => {
             Some("let fit = AspectRatioBoxDesc { bounds: rect, ratio: 16.0 / 9.0 }.fit();\nemit_card(&CardDesc::new(fit), CardTokens::standard())")
@@ -502,23 +509,12 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
 // 真实发射器渲染舞台
 // ============================================================================
 
-/// 绘制卡片顶部标题（含点击计数反馈），并返回标准舞台矩形。
+/// 绘制卡片顶部模块名标题，并返回标准舞台矩形。
 fn begin_stage(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId, pad_x: f32) -> Rect {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
-    let clicks = ctx.state.sandbox.get_clicks(id);
-    let title_text = if clicks > 0 {
-        format!(
-            "{} • {} {}",
-            id.module_name(),
-            clicks,
-            ctx.state.locale.pick("clicks", "次点击")
-        )
-    } else {
-        id.module_name().to_string()
-    };
     ctx.canvas.text(
-        &title_text,
+        id.module_name(),
         Rect::new(
             rect.origin.x + 16.0,
             rect.origin.y + 12.0,
@@ -555,7 +551,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     let node = ctx.part(1);
     let checked = ctx.state.sandbox.get_toggle(id);
     let selected_idx = ctx.state.sandbox.get_selected(id);
-    let clicks = ctx.state.sandbox.get_clicks(id);
     let o = stage.origin;
 
     let output: WidgetOutput = match id {
@@ -565,7 +560,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let with_bands = ctx.knob_on(2);
             let mut desc = CardDesc::new(stage).elevated(elevation);
             if with_bands {
-                desc = desc.with_header(36.0).with_footer(28.0);
+                desc = desc.with_header(38.0).with_footer(32.0);
             }
             let mut out = if style_idx == 1 {
                 emit_border(&desc, Token::SURFACE, Token::CARD_BORDER)
@@ -574,11 +569,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             };
             if let Some(hdr) = desc.header_rect() {
                 let (g, _) = ctx.canvas.layout_text(
-                    "Card Header",
+                    "Release Summary Card",
                     Rect::new(
                         hdr.origin.x + 14.0,
                         hdr.origin.y,
-                        hdr.size.x - 28.0,
+                        (hdr.size.x - 28.0).max(20.0),
                         hdr.size.y,
                     ),
                     13.0,
@@ -594,25 +589,58 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 );
             }
             let body = desc.body_rect();
-            let body_label = if style_idx == 1 {
-                "Outlined border container"
+            let body_title = if style_idx == 1 {
+                "Outlined border container (1px hairline stroke)"
             } else {
-                "Elevated card surface"
+                "Elevated card surface with theme-aware shadow"
             };
             let (bg, _) = ctx.canvas.layout_text(
-                body_label,
+                body_title,
                 Rect::new(
                     body.origin.x + 14.0,
-                    body.origin.y + 8.0,
-                    body.size.x - 28.0,
-                    22.0,
+                    body.origin.y + 12.0,
+                    (body.size.x - 28.0).max(20.0),
+                    20.0,
                 ),
-                12.0,
+                12.5,
                 AlignX::Start,
                 AlignY::Top,
             );
             primitive::glyphs(
                 &bg,
+                Token::TEXT_PRIMARY,
+                desc.z + 1,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            let meta = format!(
+                "Variant: {}  |  Elevation: {}  |  Bands: {}",
+                if style_idx == 1 {
+                    "Outlined"
+                } else {
+                    "Elevated"
+                },
+                elevation,
+                if with_bands {
+                    "Header + Footer"
+                } else {
+                    "Body Only"
+                }
+            );
+            let (mg, _) = ctx.canvas.layout_text(
+                &meta,
+                Rect::new(
+                    body.origin.x + 14.0,
+                    body.origin.y + 38.0,
+                    (body.size.x - 28.0).max(20.0),
+                    20.0,
+                ),
+                11.5,
+                AlignX::Start,
+                AlignY::Top,
+            );
+            primitive::glyphs(
+                &mg,
                 Token::TEXT_SECONDARY,
                 desc.z + 1,
                 &mut out.primitives,
@@ -620,11 +648,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             );
             if let Some(ftr) = desc.footer_rect() {
                 let (fg, _) = ctx.canvas.layout_text(
-                    "Card Footer",
+                    "Status: Synced  •  Updated 2m ago",
                     Rect::new(
                         ftr.origin.x + 14.0,
                         ftr.origin.y,
-                        ftr.size.x - 28.0,
+                        (ftr.size.x - 28.0).max(20.0),
                         ftr.size.y,
                     ),
                     11.5,
@@ -650,11 +678,15 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let layers = desc.layout(count);
             for (idx, _) in layers.iter().enumerate() {
                 let inset = idx as f32 * step;
+                let max_inset_x = (stage.size.x - 108.0).max(0.0) * 0.5;
+                let max_inset_y = (stage.size.y - 40.0).max(0.0) * 0.5;
+                let ix = inset.min(max_inset_x);
+                let iy = (inset * 0.7).min(max_inset_y);
                 let layer_r = Rect::new(
-                    o.x + inset,
-                    o.y + inset * 0.65,
-                    (stage.size.x - inset * 2.0).max(72.0),
-                    (stage.size.y - inset * 1.3).max(30.0),
+                    o.x + ix,
+                    o.y + iy,
+                    (stage.size.x - ix * 2.0).max(96.0),
+                    (stage.size.y - iy * 2.0).max(32.0),
                 );
                 let fill = match idx % 3 {
                     0 => Token::SURFACE_SUNKEN,
@@ -670,10 +702,17 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 out.primitives
                     .push(primitive::outlined(layer_r, 8.0, fill, border, 1.0, 0.0, z));
                 let lbl = format!("Layer {} (z={})", idx + 1, z);
-                let g = ctx.canvas.shape(
+                let (g, _) = ctx.canvas.layout_text(
                     &lbl,
-                    Vec2::new(layer_r.origin.x + 12.0, layer_r.origin.y + 7.0),
+                    Rect::new(
+                        layer_r.origin.x + 12.0,
+                        layer_r.origin.y + 6.0,
+                        (layer_r.size.x - 24.0).max(20.0),
+                        18.0,
+                    ),
                     11.5,
+                    AlignX::Start,
+                    AlignY::Top,
                 );
                 primitive::glyphs(
                     &g,
@@ -689,28 +728,32 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         WidgetCatalogId::Wrap => {
             let gap_x = ctx.knob(0).clamp(4.0, 20.0);
             let gap_y = ctx.knob(1).clamp(4.0, 20.0);
-            let item_count = ctx.knob(2).round().clamp(4.0, 8.0) as usize;
+            let item_count = ctx.knob(2).round().clamp(4.0, 10.0) as usize;
             let card = CardDesc::new(stage);
             let mut out = emit_card(&card, CardTokens::standard());
             let items = [
-                "Layout", "Vulkan", "SDF", "Text", "Input", "Theme", "A11y", "Motion",
+                "Layout", "Vulkan", "SDF", "Text", "Input", "Theme", "A11y", "Motion", "Shader",
+                "HitTest",
             ];
-            let widths = [72.0, 72.0, 54.0, 56.0, 62.0, 70.0, 56.0, 68.0];
+            let widths = [74.0, 74.0, 56.0, 58.0, 64.0, 72.0, 58.0, 72.0, 76.0, 78.0];
             let inner = Rect::new(
-                o.x + 12.0,
-                o.y + 12.0,
-                (stage.size.x - 24.0).max(40.0),
-                (stage.size.y - 24.0).max(28.0),
+                o.x + 14.0,
+                o.y + 14.0,
+                (stage.size.x - 28.0).max(40.0),
+                (stage.size.y - 28.0).max(28.0),
             );
-            let wrap = WrapDesc::new(inner, 28.0).with_gaps(gap_x, gap_y);
+            let wrap = WrapDesc::new(inner, 30.0).with_gaps(gap_x, gap_y);
             let sizes: Vec<Vec2> = widths[..item_count]
                 .iter()
-                .map(|&w| Vec2::new(w, 28.0))
+                .map(|&w| Vec2::new(w, 30.0))
                 .collect();
             for (idx, item_r) in wrap.layout(&sizes).into_iter().enumerate() {
+                if item_r.max().y > inner.max().y + 1.0 {
+                    break;
+                }
                 out.primitives.push(primitive::outlined(
                     item_r,
-                    14.0,
+                    15.0,
                     Token::PRIMARY_SOFT,
                     Token::PRIMARY,
                     1.0,
@@ -739,19 +782,79 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let open = ctx.knob_on(0) ^ checked;
             let disabled = ctx.knob_on(1);
             let state = ctx.canvas.control_state(node, disabled, open);
-            let h = if open { stage.size.y.min(96.0) } else { 38.0 };
-            let desc = CollapsibleDesc::new(Rect::new(o.x, o.y, stage.size.x, h), "Details", open);
-            let mut glyphs = ctx
-                .canvas
-                .shape("Details", Vec2::new(o.x + 12.0, o.y + 10.0), 13.0);
+            // `emit_collapsible` 内部标题栏标准高度为 48px，折叠与展开态均需对齐 48px 基准。
+            let header_h = 48.0;
+            let h = if open {
+                stage.size.y.min(200.0).max(header_h + 64.0)
+            } else {
+                header_h
+            };
+            let exp_r = Rect::new(o.x, o.y, stage.size.x.min(520.0), h);
+            let desc = CollapsibleDesc::new(exp_r, "Rendering Details", open);
+            let (glyphs, _) = ctx.canvas.layout_text(
+                "Rendering Details",
+                Rect::new(
+                    exp_r.origin.x + 16.0,
+                    exp_r.origin.y,
+                    (exp_r.size.x - 56.0).max(40.0),
+                    header_h,
+                ),
+                13.5,
+                AlignX::Start,
+                AlignY::Center,
+            );
+            let mut out = emit_collapsible(node, &desc, state, &glyphs);
             if open {
-                glyphs.extend(ctx.canvas.shape(
-                    "Expanded disclosure panel content.",
-                    Vec2::new(o.x + 12.0, o.y + 46.0),
-                    12.5,
+                // 标题栏与内容区之间的细分隔线。
+                out.primitives.push(primitive::surface(
+                    Rect::new(
+                        exp_r.origin.x + 12.0,
+                        exp_r.origin.y + header_h,
+                        (exp_r.size.x - 24.0).max(1.0),
+                        1.0,
+                    ),
+                    0.0,
+                    Token::DIVIDER,
+                    desc.z + 2,
                 ));
+                let rows = [
+                    "Pipeline: Vulkan 1.3 SDF + Subpixel Glyph Atlas",
+                    "Frame Pacing: Adaptive VSync (120 Hz target)",
+                    "Accessibility: AccessKit tree synchronized per frame",
+                ];
+                let mut body_glyphs = Vec::new();
+                for (row_idx, line) in rows.iter().enumerate() {
+                    let y = exp_r.origin.y + header_h + 14.0 + row_idx as f32 * 26.0;
+                    if y + 18.0 > exp_r.max().y - 8.0 {
+                        break;
+                    }
+                    let (lg, _) = ctx.canvas.layout_text(
+                        line,
+                        Rect::new(
+                            exp_r.origin.x + 16.0,
+                            y,
+                            (exp_r.size.x - 32.0).max(40.0),
+                            20.0,
+                        ),
+                        12.0,
+                        AlignX::Start,
+                        AlignY::Center,
+                    );
+                    body_glyphs.extend(lg);
+                }
+                primitive::glyphs(
+                    &body_glyphs,
+                    if disabled {
+                        Token::TEXT_DISABLED
+                    } else {
+                        Token::TEXT_SECONDARY
+                    },
+                    desc.z + 4,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
             }
-            emit_collapsible(node, &desc, state, &glyphs)
+            out
         }
 
         WidgetCatalogId::SettingsExpander => {
@@ -760,14 +863,14 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let disabled = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, disabled, expanded);
             let all_items = [
-                SettingsExpanderItem::new("First option")
-                    .with_description("Nested configuration row")
+                SettingsExpanderItem::new("GPU Acceleration")
+                    .with_description("Use Vulkan compute pipeline for vector shadows")
                     .with_action_label("On"),
-                SettingsExpanderItem::new("Second option")
-                    .with_description("Automatic GPU fallback")
+                SettingsExpanderItem::new("Render Backend")
+                    .with_description("Automatic hardware adapter selection with fallback")
                     .with_action_label("Auto"),
-                SettingsExpanderItem::new("Third option")
-                    .with_description("Telemetry diagnostics")
+                SettingsExpanderItem::new("Frame Telemetry")
+                    .with_description("Collect per-frame layout and upload timings")
                     .with_action_label("Off"),
             ];
             let items = all_items[..item_count].to_vec();
@@ -779,11 +882,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let se_r = Rect::new(
                 o.x,
                 o.y,
-                stage.size.x.min(SETTINGS_CARD_DEFAULT_WIDTH),
+                stage.size.x.min(520.0),
                 total_h.min(stage.size.y.max(SETTINGS_CARD_MIN_HEIGHT)),
             );
-            let desc = SettingsExpanderDesc::new(se_r, "SettingsExpander")
-                .with_description("Expandable group with nested setting rows")
+            let desc = SettingsExpanderDesc::new(se_r, "Graphics Pipeline")
+                .with_description("Expandable Win11 settings group with nested rows")
                 .with_icon(ShellIcon::Layers)
                 .expanded(expanded)
                 .with_items(items)
@@ -796,47 +899,57 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let exclusive = ctx.knob_on(0);
             let mode = ctx.knob(1).round().clamp(0.0, 2.0) as usize;
             let mut desc = AccordionDesc::new(
-                Rect::new(o.x, o.y, stage.size.x, stage.size.y.max(180.0)),
+                Rect::new(o.x, o.y, stage.size.x.min(520.0), stage.size.y.max(220.0)),
                 vec![
-                    AccordionSection::new(1, "General", 72.0),
-                    AccordionSection::new(2, "Advanced", 64.0),
+                    AccordionSection::new(1, "General", 56.0),
+                    AccordionSection::new(2, "Rendering", 56.0),
+                    AccordionSection::new(3, "Accessibility", 52.0),
                 ],
             );
             if exclusive {
                 desc = desc.exclusive();
             }
-            let mut acc = AccordionState::new(2);
+            let mut acc = AccordionState::new(3);
+            let clicked_slot = selected_idx % 2;
             match mode {
                 0 => {
-                    acc.open(&desc, 0);
+                    acc.open(&desc, clicked_slot);
                 }
                 1 => {
-                    acc.open(&desc, 1);
+                    acc.open(&desc, (1 + clicked_slot) % 3);
                 }
                 _ => {
                     acc.open(&desc, 0);
                     acc.open(&desc, 1);
+                    if !exclusive {
+                        acc.open(&desc, 2);
+                    }
                 }
             }
             acc.snap(&desc);
             let tokens = AccordionTokens::standard();
-            let titles = ["General", "Advanced"];
+            let titles = ["General", "Rendering", "Accessibility"];
             let bodies = [
-                "Theme tokens, GPU pacing, and window chrome settings.",
-                "Subpixel glyph cache and SDF clip parameters.",
+                "Theme tokens, window chrome, and startup workspace preferences.",
+                "Subpixel glyph cache, MSAA sampling, and SDF clip tolerances.",
+                "AccessKit semantic roles, focus rings, and keyboard shortcuts.",
             ];
             let mut out = WidgetOutput::default();
-            for idx in 0..2 {
+            for idx in 0..3 {
                 let hdr_node = ctx.part(10 + idx as u16);
                 let hdr_state = ctx.canvas.control_state(hdr_node, false, acc.is_open(idx));
                 let hdr_r = desc.header_rect(&acc, idx);
-                let hdr_g = ctx.canvas.shape(
+                let (hdr_g, _) = ctx.canvas.layout_text(
                     titles[idx],
-                    Vec2::new(
+                    Rect::new(
                         hdr_r.origin.x + 30.0,
-                        hdr_r.origin.y + (hdr_r.size.y - 13.0) * 0.5,
+                        hdr_r.origin.y,
+                        (hdr_r.size.x - 44.0).max(20.0),
+                        hdr_r.size.y,
                     ),
                     13.0,
+                    AlignX::Start,
+                    AlignY::Center,
                 );
                 let hdr_out = emit_accordion_header(&desc, &acc, idx, hdr_state, &hdr_g, tokens);
                 out.append_child_primitives(hdr_out);
@@ -845,10 +958,17 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     let body_out = emit_accordion_body(&desc, &acc, idx, tokens);
                     out.append_child_primitives(body_out);
                     if body_r.size.y > 22.0 {
-                        let bg = ctx.canvas.shape(
+                        let (bg, _) = ctx.canvas.layout_text(
                             bodies[idx],
-                            Vec2::new(body_r.origin.x + 14.0, body_r.origin.y + 12.0),
+                            Rect::new(
+                                body_r.origin.x + 14.0,
+                                body_r.origin.y + 8.0,
+                                (body_r.size.x - 28.0).max(20.0),
+                                (body_r.size.y - 16.0).max(16.0),
+                            ),
                             12.0,
+                            AlignX::Start,
+                            AlignY::Center,
                         );
                         primitive::glyphs(
                             &bg,
@@ -870,31 +990,162 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             } else {
                 DrawerSide::Right
             };
-            let pane_w = ctx.knob(2).clamp(120.0, (stage.size.x * 0.65).max(120.0));
+            let pane_w = ctx.knob(2).clamp(140.0, (stage.size.x * 0.55).max(140.0));
             let state = ctx.canvas.control_state(node, false, open);
             let desc = DrawerDesc::new(stage, side, pane_w);
             let drawer = DrawerState::new(open);
             let panel = drawer_rect(&desc, drawer.openness());
-            let mut glyphs = Vec::new();
-            let mut out = emit_drawer(node, &desc, &drawer, &[10, 11], &glyphs, state).output;
+
+            // 绘制底层主内容视口，保证抽屉展开与收起两态均层次分明。
+            let mut out = WidgetOutput::default();
+            out.primitives.push(primitive::outlined(
+                stage,
+                8.0,
+                Token::SURFACE_SUNKEN,
+                Token::CARD_BORDER,
+                1.0,
+                0.0,
+                900,
+            ));
+            let content_x = if open && matches!(side, DrawerSide::Left) {
+                o.x + pane_w + 16.0
+            } else {
+                o.x + 18.0
+            };
+            let content_w = if open {
+                (stage.size.x - pane_w - 34.0).max(80.0)
+            } else {
+                (stage.size.x - 36.0).max(80.0)
+            };
+            let (main_title, _) = ctx.canvas.layout_text(
+                "Main Workspace View",
+                Rect::new(content_x, o.y + 18.0, content_w, 22.0),
+                13.5,
+                AlignX::Start,
+                AlignY::Center,
+            );
+            primitive::glyphs(
+                &main_title,
+                Token::TEXT_PRIMARY,
+                902,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            let status_line = if open {
+                "SplitView pane is open — click stage to collapse"
+            } else {
+                "SplitView pane is collapsed — click stage or toggle Open"
+            };
+            let (main_sub, _) = ctx.canvas.layout_text(
+                status_line,
+                Rect::new(content_x, o.y + 46.0, content_w, 20.0),
+                12.0,
+                AlignX::Start,
+                AlignY::Center,
+            );
+            primitive::glyphs(
+                &main_sub,
+                Token::TEXT_SECONDARY,
+                902,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            // 主内容区占位卡片块。
+            let card_r = Rect::new(
+                content_x,
+                o.y + 82.0,
+                content_w.min(260.0),
+                (stage.size.y - 102.0).clamp(48.0, 120.0),
+            );
+            out.primitives.push(primitive::outlined(
+                card_r,
+                6.0,
+                Token::CARD_BG,
+                Token::CARD_BORDER,
+                1.0,
+                0.0,
+                901,
+            ));
+            let (card_g, _) = ctx.canvas.layout_text(
+                "Document Viewport",
+                card_r,
+                12.0,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            primitive::glyphs(
+                &card_g,
+                Token::TEXT_SECONDARY,
+                902,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+
+            let drawer_out = emit_drawer(node, &desc, &drawer, &[10, 11], &[], state).output;
+            out.append_child_primitives(drawer_out);
+
             if open {
-                glyphs = ctx.canvas.shape(
-                    "SplitView Pane",
-                    Vec2::new(panel.origin.x + 14.0, panel.origin.y + 14.0),
+                let (hdr_g, _) = ctx.canvas.layout_text(
+                    "Navigation Pane",
+                    Rect::new(
+                        panel.origin.x + 14.0,
+                        panel.origin.y + 14.0,
+                        (panel.size.x - 28.0).max(20.0),
+                        22.0,
+                    ),
                     13.0,
+                    AlignX::Start,
+                    AlignY::Center,
                 );
-                glyphs.extend(ctx.canvas.shape(
-                    "Side drawer content",
-                    Vec2::new(panel.origin.x + 14.0, panel.origin.y + 42.0),
-                    12.0,
-                ));
                 primitive::glyphs(
-                    &glyphs,
+                    &hdr_g,
                     Token::TEXT_PRIMARY,
                     desc.z + 3,
                     &mut out.primitives,
                     &mut out.payloads,
                 );
+                let nav_items = ["Overview", "Workspace", "Assets", "Settings"];
+                for (idx, item) in nav_items.iter().enumerate() {
+                    let row_r = Rect::new(
+                        panel.origin.x + 10.0,
+                        panel.origin.y + 46.0 + idx as f32 * 34.0,
+                        (panel.size.x - 20.0).max(20.0),
+                        28.0,
+                    );
+                    if row_r.max().y > panel.max().y - 8.0 {
+                        break;
+                    }
+                    let row_fill = if idx == 0 {
+                        Token::PRIMARY_SOFT
+                    } else {
+                        Token::SURFACE_RAISED
+                    };
+                    out.primitives
+                        .push(primitive::surface(row_r, 4.0, row_fill, desc.z + 2));
+                    let (ig, _) = ctx.canvas.layout_text(
+                        item,
+                        Rect::new(
+                            row_r.origin.x + 10.0,
+                            row_r.origin.y,
+                            (row_r.size.x - 20.0).max(12.0),
+                            row_r.size.y,
+                        ),
+                        12.0,
+                        AlignX::Start,
+                        AlignY::Center,
+                    );
+                    primitive::glyphs(
+                        &ig,
+                        if idx == 0 {
+                            Token::PRIMARY
+                        } else {
+                            Token::TEXT_PRIMARY
+                        },
+                        desc.z + 3,
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                }
             }
             out
         }
@@ -928,26 +1179,44 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             );
             out.append_child_primitives(splitter);
             let layout = split_state.layout(&desc);
-            let g_first = ctx.canvas.shape(
-                "First Pane",
-                Vec2::new(layout.first.origin.x + 12.0, layout.first.origin.y + 12.0),
-                12.0,
+            let pct_first = (ratio * 100.0).round() as u32;
+            let pct_second = 100_u32.saturating_sub(pct_first);
+            let first_label = format!("First Pane ({pct_first}%)");
+            let second_label = format!("Second Pane ({pct_second}%)");
+            let (g_first, _) = ctx.canvas.layout_text(
+                &first_label,
+                Rect::new(
+                    layout.first.origin.x + 12.0,
+                    layout.first.origin.y + 12.0,
+                    (layout.first.size.x - 24.0).max(20.0),
+                    22.0,
+                ),
+                12.5,
+                AlignX::Start,
+                AlignY::Center,
             );
-            let g_second = ctx.canvas.shape(
-                "Second Pane",
-                Vec2::new(layout.second.origin.x + 12.0, layout.second.origin.y + 12.0),
-                12.0,
+            let (g_second, _) = ctx.canvas.layout_text(
+                &second_label,
+                Rect::new(
+                    layout.second.origin.x + 12.0,
+                    layout.second.origin.y + 12.0,
+                    (layout.second.size.x - 24.0).max(20.0),
+                    22.0,
+                ),
+                12.5,
+                AlignX::Start,
+                AlignY::Center,
             );
             primitive::glyphs(
                 &g_first,
-                Token::TEXT_SECONDARY,
+                Token::TEXT_PRIMARY,
                 desc.z + 1,
                 &mut out.primitives,
                 &mut out.payloads,
             );
             primitive::glyphs(
                 &g_second,
-                Token::TEXT_SECONDARY,
+                Token::TEXT_PRIMARY,
                 desc.z + 1,
                 &mut out.primitives,
                 &mut out.payloads,
@@ -969,26 +1238,55 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .with_gutter_size(gutter);
             let ms_state = MultiSplitState::new(count);
             let mut out = emit_multi_split(node, &desc, &ms_state, state);
-            let names = ["Pane 1", "Pane 2", "Pane 3", "Pane 4"];
+            let names = ["Navigation", "Editor", "Preview", "Console"];
             for (idx, pr) in ms_state.pane_rects(&desc).into_iter().enumerate() {
-                let g = ctx.canvas.shape(
+                let (g, _) = ctx.canvas.layout_text(
                     names[idx],
-                    Vec2::new(pr.origin.x + 10.0, pr.origin.y + 10.0),
-                    12.0,
+                    Rect::new(
+                        pr.origin.x + 10.0,
+                        pr.origin.y + 10.0,
+                        (pr.size.x - 20.0).max(16.0),
+                        20.0,
+                    ),
+                    12.5,
+                    AlignX::Start,
+                    AlignY::Center,
                 );
                 primitive::glyphs(
                     &g,
-                    Token::TEXT_SECONDARY,
+                    Token::TEXT_PRIMARY,
                     704,
                     &mut out.primitives,
                     &mut out.payloads,
                 );
+                if pr.size.y > 48.0 {
+                    let dim = format!("{:.0} × {:.0}px", pr.size.x, pr.size.y);
+                    let (dg, _) = ctx.canvas.layout_text(
+                        &dim,
+                        Rect::new(
+                            pr.origin.x + 10.0,
+                            pr.origin.y + 32.0,
+                            (pr.size.x - 20.0).max(16.0),
+                            18.0,
+                        ),
+                        11.0,
+                        AlignX::Start,
+                        AlignY::Center,
+                    );
+                    primitive::glyphs(
+                        &dg,
+                        Token::TEXT_SECONDARY,
+                        704,
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                }
             }
             out
         }
 
         WidgetCatalogId::Dock => {
-            let active_idx = (ctx.knob(0).round().max(0.0) as usize + selected_idx) % 3;
+            let active_idx = (ctx.knob(0).round().max(0.0) as usize).min(2);
             let split_right = ctx.knob_on(1);
             let show_preview = ctx.knob_on(2);
             let mut tree = DockTree::new(vec![
@@ -996,6 +1294,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 DockTab::new(2, "Search"),
                 DockTab::new(3, "Outline"),
             ]);
+            // 先把激活标签索引写入根标签组，再执行右侧分屏拷贝，确保左半区高亮同步。
+            if let Some(DockNode::Tabs { active, .. }) = tree.node_mut(0) {
+                *active = active_idx;
+            }
             if split_right {
                 tree.insert(0, DockZone::Right, vec![DockTab::new(4, "Inspector")]);
             }
@@ -1005,7 +1307,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             if let Some(pane) = panes.first() {
                 out.append_child_primitives(emit_dock_pane(pane, tokens, 10));
                 let tab_titles = ["Explorer", "Search", "Outline"];
-                let tab_w = 104.0;
+                let tab_w = ((pane.rect.size.x - 12.0) / 3.0).clamp(58.0, 104.0);
                 for (idx, title) in tab_titles.iter().enumerate() {
                     let tab_r = pane.tab_rect(idx, tab_w);
                     let tab_node = ctx.part(10 + idx as u16);
@@ -1017,22 +1319,57 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                         pane, idx, tab_w, tab_state, &tg, tokens, 11,
                     ));
                 }
-                let body = ctx.canvas.shape(
-                    "Workspace: src/lib.rs, src/main.rs",
-                    Vec2::new(pane.rect.origin.x + 16.0, pane.rect.origin.y + 44.0),
-                    12.0,
-                );
-                primitive::glyphs(
-                    &body,
-                    Token::TEXT_SECONDARY,
-                    12,
-                    &mut out.primitives,
-                    &mut out.payloads,
-                );
+                let tab_lines: &[&str] = match active_idx {
+                    0 => &[
+                        "src/lib.rs — Crate root & exports",
+                        "src/layout.rs — Flex & Grid solver",
+                        "src/theme.rs — Fluent design tokens",
+                    ],
+                    1 => &[
+                        "Query: \"emit_dock_pane\" (3 matches)",
+                        "dock.rs:640  pub fn emit_dock_pane",
+                        "showcase.rs:1006  emit_dock_pane(pane)",
+                    ],
+                    _ => &[
+                        "struct DockTree",
+                        "enum DockNode { Split, Tabs }",
+                        "fn layout(&self, rect: Rect)",
+                    ],
+                };
+                for (line_idx, text) in tab_lines.iter().enumerate() {
+                    let y = pane.rect.origin.y + 46.0 + line_idx as f32 * 24.0;
+                    if y + 18.0 > pane.rect.max().y - 8.0 {
+                        break;
+                    }
+                    let (body, _) = ctx.canvas.layout_text(
+                        text,
+                        Rect::new(
+                            pane.rect.origin.x + 14.0,
+                            y,
+                            (pane.rect.size.x - 28.0).max(20.0),
+                            20.0,
+                        ),
+                        12.0,
+                        AlignX::Start,
+                        AlignY::Center,
+                    );
+                    primitive::glyphs(
+                        &body,
+                        if line_idx == 0 {
+                            Token::TEXT_PRIMARY
+                        } else {
+                            Token::TEXT_SECONDARY
+                        },
+                        12,
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                }
             }
             if let Some(pane2) = panes.get(1) {
                 out.append_child_primitives(emit_dock_pane(pane2, tokens, 10));
-                let tab_r = pane2.tab_rect(0, 112.0);
+                let tab_w2 = (pane2.rect.size.x - 12.0).clamp(64.0, 112.0);
+                let tab_r = pane2.tab_rect(0, tab_w2);
                 let (tg, _) = ctx.canvas.layout_text(
                     "Inspector",
                     tab_r,
@@ -1041,9 +1378,36 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     AlignY::Center,
                 );
                 let t_state = ctx.canvas.control_state(ctx.part(20), false, true);
+                // `pane2.tabs` 中 Inspector 位于索引 `0`（原代码误传 tab id `4` 导致返回空输出）。
                 out.append_child_primitives(emit_dock_tab(
-                    pane2, 4, 112.0, t_state, &tg, tokens, 11,
+                    pane2, 0, tab_w2, t_state, &tg, tokens, 11,
                 ));
+                let props = ["Width: 50%", "Zone: Right", "Active: Inspector"];
+                for (line_idx, text) in props.iter().enumerate() {
+                    let y = pane2.rect.origin.y + 46.0 + line_idx as f32 * 24.0;
+                    if y + 18.0 > pane2.rect.max().y - 8.0 {
+                        break;
+                    }
+                    let (pg, _) = ctx.canvas.layout_text(
+                        text,
+                        Rect::new(
+                            pane2.rect.origin.x + 14.0,
+                            y,
+                            (pane2.rect.size.x - 28.0).max(20.0),
+                            20.0,
+                        ),
+                        12.0,
+                        AlignX::Start,
+                        AlignY::Center,
+                    );
+                    primitive::glyphs(
+                        &pg,
+                        Token::TEXT_SECONDARY,
+                        12,
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                }
             }
             if show_preview && !split_right {
                 let preview_zone = Rect::new(
@@ -1070,21 +1434,27 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let active = (ctx.knob(1).round().max(0.0) as usize) % blades;
             let disabled = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, disabled, false);
-            let bv_r = Rect::new(o.x, o.y, stage.size.x.min(420.0), stage.size.y.min(200.0));
+            let bv_r = Rect::new(o.x, o.y, stage.size.x, stage.size.y.min(260.0));
             let desc = BladeViewDesc::new(bv_r)
                 .with_blades(blades)
                 .active(active)
                 .disabled(disabled);
             let titles = ["Overview", "Settings", "Logs", "Metrics"];
+            let body_lines: [&[&str]; 4] = [
+                &["Cluster: East-1", "Nodes: 12 online", "Uptime: 99.98%"],
+                &["Auto-scale: On", "Tier: Standard", "Region: Taipei"],
+                &["14:20 Sync OK", "14:21 Cache hit", "14:22 Ready"],
+                &["CPU: 24%", "Mem: 1.4 GB", "P99: 4.2 ms"],
+            ];
             let mut glyphs = Vec::new();
             for (idx, title) in titles[..blades].iter().enumerate() {
                 if let Some(hdr) = desc.header_rect(idx) {
                     let (g, _) = ctx.canvas.layout_text(
                         title,
                         Rect::new(
-                            hdr.origin.x + 8.0,
+                            hdr.origin.x + 10.0,
                             hdr.origin.y,
-                            hdr.size.x - 16.0,
+                            (hdr.size.x - 20.0).max(16.0),
                             hdr.size.y,
                         ),
                         12.0,
@@ -1094,7 +1464,43 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     glyphs.extend(g);
                 }
             }
-            emit_blade_view(node, &desc, state, &mut glyphs)
+            let mut out = emit_blade_view(node, &desc, state, &mut glyphs);
+            for (idx, lines) in body_lines[..blades].iter().enumerate() {
+                if let (Some(blade), Some(hdr)) = (desc.blade_rect(idx), desc.header_rect(idx)) {
+                    let mut bg = Vec::new();
+                    for (row_idx, text) in lines.iter().enumerate() {
+                        let y = hdr.max().y + 12.0 + row_idx as f32 * 24.0;
+                        if y + 18.0 > blade.max().y - 8.0 {
+                            break;
+                        }
+                        let (lg, _) = ctx.canvas.layout_text(
+                            text,
+                            Rect::new(
+                                blade.origin.x + 10.0,
+                                y,
+                                (blade.size.x - 20.0).max(16.0),
+                                20.0,
+                            ),
+                            11.5,
+                            AlignX::Start,
+                            AlignY::Center,
+                        );
+                        bg.extend(lg);
+                    }
+                    primitive::glyphs(
+                        &bg,
+                        if disabled {
+                            Token::TEXT_DISABLED
+                        } else {
+                            Token::TEXT_SECONDARY
+                        },
+                        desc.z + 3,
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                }
+            }
+            out
         }
 
         WidgetCatalogId::HeaderedContentControl => {
@@ -1102,7 +1508,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let header_h = ctx.knob(1).clamp(24.0, 48.0);
             let disabled = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, disabled, checked);
-            let hc_r = Rect::new(o.x, o.y, stage.size.x.min(340.0), stage.size.y.min(160.0));
+            let hc_r = Rect::new(o.x, o.y, stage.size.x.min(500.0), stage.size.y.min(200.0));
             let desc = HeaderedContentDesc::new(hc_r, "Appearance")
                 .with_header_height(header_h)
                 .with_chrome(chrome)
@@ -1111,21 +1517,54 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let (mut glyphs, _) = ctx.canvas.layout_text(
                 &desc.header,
                 Rect::new(
-                    hdr.origin.x + 12.0,
+                    hdr.origin.x + 14.0,
                     hdr.origin.y,
-                    hdr.size.x - 24.0,
+                    (hdr.size.x - 28.0).max(20.0),
                     hdr.size.y,
                 ),
-                12.5,
+                13.0,
                 AlignX::Start,
                 AlignY::Center,
             );
-            glyphs.extend(ctx.canvas.shape(
-                "Content area",
-                Vec2::new(hc_r.origin.x + 12.0, desc.content_rect().origin.y + 12.0),
-                12.0,
-            ));
-            emit_headered_content(node, &desc, state, &mut glyphs)
+            let mut out = emit_headered_content(node, &desc, state, &mut glyphs);
+            let body_r = desc.content_rect();
+            let rows = [
+                "Theme Mode: System Default (Fluent Dark / Light)",
+                "Accent Color: Sky Blue (#60CDFF)",
+                "Density: Standard (48px row height)",
+            ];
+            let mut body_glyphs = Vec::new();
+            for (idx, line) in rows.iter().enumerate() {
+                let y = body_r.origin.y + 12.0 + idx as f32 * 26.0;
+                if y + 18.0 > body_r.max().y - 8.0 {
+                    break;
+                }
+                let (lg, _) = ctx.canvas.layout_text(
+                    line,
+                    Rect::new(
+                        body_r.origin.x + 14.0,
+                        y,
+                        (body_r.size.x - 28.0).max(20.0),
+                        20.0,
+                    ),
+                    12.0,
+                    AlignX::Start,
+                    AlignY::Center,
+                );
+                body_glyphs.extend(lg);
+            }
+            primitive::glyphs(
+                &body_glyphs,
+                if disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                desc.z + 3,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            out
         }
 
         WidgetCatalogId::Grid => {
@@ -1133,7 +1572,25 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let col_gap = ctx.knob(1).clamp(0.0, 16.0);
             let disabled = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, disabled, false);
-            let desc = GridPanelDesc::default_parity(stage).with_spacing(row_gap, col_gap);
+            let desc = GridPanelDesc::new(stage)
+                .with_rows(vec![
+                    GridTrack::Pixel(38.0),
+                    GridTrack::Star(1.0),
+                    GridTrack::Pixel(34.0),
+                ])
+                .with_columns(vec![
+                    GridTrack::Pixel(96.0),
+                    GridTrack::Star(1.5),
+                    GridTrack::Star(1.0),
+                ])
+                .with_spacing(row_gap, col_gap)
+                .with_cells(vec![
+                    GridCell::new(0, 0, 1, 3, "Header (col-span 3)"),
+                    GridCell::new(1, 0, 2, 1, "Sidebar (2r)"),
+                    GridCell::new(1, 1, 1, 1, "Workspace (1.5*)"),
+                    GridCell::new(1, 2, 1, 1, "Inspector (1*)"),
+                    GridCell::new(2, 1, 1, 2, "Status Bar (col-span 2)"),
+                ]);
             emit_grid_panel_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
             })
@@ -1144,20 +1601,33 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let oy = ctx.knob(1).clamp(0.0, 32.0);
             let disabled = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, disabled, false);
+            let x1 = 16.0 + ox;
+            let y1 = 14.0 + oy;
+            let x2 = (148.0 + ox).min((stage.size.x - 132.0).max(20.0));
+            let y2 = (56.0 + oy).min((stage.size.y - 58.0).max(20.0));
+            let x3 = (268.0 + ox * 0.5).min((stage.size.x - 124.0).max(20.0));
+            let y3 = (108.0 + oy * 0.5).min((stage.size.y - 54.0).max(20.0));
             let desc = CanvasPanelDesc::new(stage)
                 .add_child(CanvasChild::new(
-                    12.0 + ox,
-                    10.0 + oy,
-                    96.0,
-                    42.0,
-                    "Left=12",
+                    x1,
+                    y1,
+                    114.0,
+                    44.0,
+                    format!("A ({x1:.0}, {y1:.0})"),
                 ))
                 .add_child(CanvasChild::new(
-                    136.0 + ox,
-                    44.0 + oy,
-                    110.0,
+                    x2,
+                    y2,
+                    120.0,
                     46.0,
-                    "Top=44",
+                    format!("B ({x2:.0}, {y2:.0})"),
+                ))
+                .add_child(CanvasChild::new(
+                    x3,
+                    y3,
+                    114.0,
+                    44.0,
+                    format!("C ({x3:.0}, {y3:.0})"),
                 ));
             emit_canvas_panel_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
@@ -1168,20 +1638,36 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let padding = ctx.knob(0).clamp(4.0, 24.0);
             let disabled = ctx.knob_on(1);
             let state = ctx.canvas.control_state(node, disabled, false);
-            let desc = RelativePanelDesc::default_parity(stage).with_padding(padding);
+            let desc = RelativePanelDesc::new(stage)
+                .with_padding(padding)
+                .with_children(vec![
+                    RelativeChild::new(104.0, 38.0, RelativeAnchor::TopLeft, 0.0, "Anchor (TL)"),
+                    RelativeChild::new(118.0, 38.0, RelativeAnchor::RightOf(0), 10.0, "RightOf(0)"),
+                    RelativeChild::new(232.0, 42.0, RelativeAnchor::Below(0), 10.0, "Below(0)"),
+                    RelativeChild::new(112.0, 38.0, RelativeAnchor::AlignRight, 0.0, "AlignRight"),
+                    RelativeChild::new(148.0, 34.0, RelativeAnchor::AlignBottom, 0.0, "AlignBottom"),
+                ]);
             emit_relative_panel_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
             })
         }
 
         WidgetCatalogId::VariableSizedWrapGrid => {
-            let item_sz = ctx.knob(0).clamp(40.0, 72.0);
+            let item_sz = ctx.knob(0).clamp(36.0, 64.0);
             let max_cols = ctx.knob(1).round().clamp(2.0, 5.0) as usize;
             let disabled = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, disabled, false);
-            let desc = VariableSizedWrapGridDesc::default_parity(stage)
+            let desc = VariableSizedWrapGridDesc::new(stage)
                 .with_item_size(item_sz, item_sz)
-                .with_max_columns(max_cols);
+                .with_max_columns(max_cols)
+                .with_tiles(vec![
+                    WrapGridTile::new(2, 1, "Hero 2x1"),
+                    WrapGridTile::new(1, 2, "Tall 1x2"),
+                    WrapGridTile::new(1, 1, "1x1"),
+                    WrapGridTile::new(1, 1, "Stat"),
+                    WrapGridTile::new(2, 1, "Chart 2x1"),
+                    WrapGridTile::new(1, 1, "Log"),
+                ]);
             emit_variable_sized_wrap_grid_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
             })
@@ -1223,7 +1709,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let desc = TwoPaneViewDesc::new(stage)
                 .with_pane1_length(pane1_len)
                 .with_min_wide_width(min_wide)
-                .with_pane_gap(gap);
+                .with_pane_gap(gap)
+                .with_labels("Navigation (Pane 1)", "Detail Workspace (Pane 2)");
             emit_two_pane_view_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
             })
@@ -1234,8 +1721,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let first_col = ctx.knob(1).round().clamp(0.0, (cols - 1) as f32) as usize;
             let spacing = ctx.knob(2).clamp(0.0, 16.0);
             let state = ctx.canvas.control_state(node, false, false);
-            let desc = UniformGridDesc::default_parity(stage)
-                .with_grid(2, cols)
+            let items = vec![
+                "Tile 1".to_owned(),
+                "Tile 2".to_owned(),
+                "Tile 3".to_owned(),
+                "Tile 4".to_owned(),
+                "Tile 5".to_owned(),
+                "Tile 6".to_owned(),
+            ];
+            let desc = UniformGridDesc::new(stage, items)
+                .with_grid(0, cols)
                 .with_first_column(first_col)
                 .with_spacing(spacing, spacing);
             emit_uniform_grid_with_shaper(node, &desc, state, |text, pos, size| {
@@ -1263,9 +1758,18 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let fill = ctx.knob_on(0);
             let spacing = ctx.knob(1).clamp(0.0, 16.0);
             let state = ctx.canvas.control_state(node, false, false);
-            let desc = DockPanelDesc::default_parity(stage)
-                .with_last_child_fill(fill)
-                .with_spacing(spacing, spacing);
+            let desc = DockPanelDesc::new(
+                stage,
+                vec![
+                    DockPanelItem::new(DockPanelEdge::Top, 36.0, "Top Toolbar"),
+                    DockPanelItem::new(DockPanelEdge::Bottom, 28.0, "Bottom Status"),
+                    DockPanelItem::new(DockPanelEdge::Left, 96.0, "Left Nav"),
+                    DockPanelItem::new(DockPanelEdge::Right, 88.0, "Right Info"),
+                    DockPanelItem::new(DockPanelEdge::Right, 72.0, "Center Fill"),
+                ],
+            )
+            .with_last_child_fill(fill)
+            .with_spacing(spacing, spacing);
             emit_dock_panel_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
             })
@@ -1304,22 +1808,93 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let val = ctx.knob(1).clamp(120.0, 360.0);
             let inverted = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, false, false);
-            let sizer_r = match orient {
-                SizerOrientation::Vertical => Rect::new(
-                    o.x + (val - 120.0).min(stage.size.x - 16.0),
-                    o.y,
-                    12.0,
-                    stage.size.y,
-                ),
+            let frac = ((val - 120.0) / (360.0 - 120.0)).clamp(0.0, 1.0);
+            let (bound_r, sizer_r, rest_r) = match orient {
+                SizerOrientation::Vertical => {
+                    let bw = (88.0 + frac * (stage.size.x - 188.0).max(20.0))
+                        .min((stage.size.x - 72.0).max(40.0));
+                    (
+                        Rect::new(o.x, o.y, bw, stage.size.y),
+                        Rect::new(o.x + bw, o.y, 12.0, stage.size.y),
+                        Rect::new(
+                            o.x + bw + 12.0,
+                            o.y,
+                            (stage.size.x - bw - 12.0).max(24.0),
+                            stage.size.y,
+                        ),
+                    )
+                }
                 SizerOrientation::Horizontal => {
-                    Rect::new(o.x, o.y + (stage.size.y * 0.45), stage.size.x, 12.0)
+                    let bh = (44.0 + frac * (stage.size.y - 108.0).max(16.0))
+                        .min((stage.size.y - 52.0).max(32.0));
+                    (
+                        Rect::new(o.x, o.y, stage.size.x, bh),
+                        Rect::new(o.x, o.y + bh, stage.size.x, 12.0),
+                        Rect::new(
+                            o.x,
+                            o.y + bh + 12.0,
+                            stage.size.x,
+                            (stage.size.y - bh - 12.0).max(24.0),
+                        ),
+                    )
                 }
             };
             let desc = PropertySizerDesc::new(sizer_r)
                 .with_orientation(orient)
                 .with_range(val, 120.0, 360.0)
                 .with_drag_inverted(inverted);
-            emit_property_sizer(node, &desc, state)
+            let mut out = emit_property_sizer(node, &desc, state);
+            out.primitives.push(primitive::outlined(
+                bound_r,
+                6.0,
+                Token::PRIMARY_SOFT,
+                Token::PRIMARY,
+                1.0,
+                0.0,
+                700,
+            ));
+            out.primitives.push(primitive::outlined(
+                rest_r,
+                6.0,
+                Token::SURFACE_SUNKEN,
+                Token::CARD_BORDER,
+                1.0,
+                0.0,
+                700,
+            ));
+            let bound_label = format!(
+                "Bound: {val:.0}px{}",
+                if inverted { " (Inv)" } else { "" }
+            );
+            let (bg, _) = ctx.canvas.layout_text(
+                &bound_label,
+                bound_r,
+                12.0,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            primitive::glyphs(
+                &bg,
+                Token::PRIMARY,
+                702,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            let (rg, _) = ctx.canvas.layout_text(
+                "Flexible Sibling",
+                rest_r,
+                12.0,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            primitive::glyphs(
+                &rg,
+                Token::TEXT_SECONDARY,
+                702,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            out
         }
 
         WidgetCatalogId::ContentSizer => {
@@ -1331,22 +1906,93 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let target = ctx.knob(1).clamp(100.0, 320.0);
             let inverted = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, false, false);
-            let sizer_r = match orient {
-                SizerOrientation::Vertical => Rect::new(
-                    o.x + (target - 100.0).min(stage.size.x - 16.0),
-                    o.y,
-                    12.0,
-                    stage.size.y,
-                ),
+            let frac = ((target - 100.0) / (320.0 - 100.0)).clamp(0.0, 1.0);
+            let (target_r, sizer_r, rest_r) = match orient {
+                SizerOrientation::Vertical => {
+                    let tw = (88.0 + frac * (stage.size.x - 188.0).max(20.0))
+                        .min((stage.size.x - 72.0).max(40.0));
+                    (
+                        Rect::new(o.x, o.y, tw, stage.size.y),
+                        Rect::new(o.x + tw, o.y, 12.0, stage.size.y),
+                        Rect::new(
+                            o.x + tw + 12.0,
+                            o.y,
+                            (stage.size.x - tw - 12.0).max(24.0),
+                            stage.size.y,
+                        ),
+                    )
+                }
                 SizerOrientation::Horizontal => {
-                    Rect::new(o.x, o.y + (stage.size.y * 0.45), stage.size.x, 12.0)
+                    let th = (44.0 + frac * (stage.size.y - 108.0).max(16.0))
+                        .min((stage.size.y - 52.0).max(32.0));
+                    (
+                        Rect::new(o.x, o.y, stage.size.x, th),
+                        Rect::new(o.x, o.y + th, stage.size.x, 12.0),
+                        Rect::new(
+                            o.x,
+                            o.y + th + 12.0,
+                            stage.size.x,
+                            (stage.size.y - th - 12.0).max(24.0),
+                        ),
+                    )
                 }
             };
             let desc = ContentSizerDesc::new(sizer_r)
                 .with_orientation(orient)
                 .with_extent_bounds(target, 100.0, 320.0)
                 .with_drag_inverted(inverted);
-            emit_content_sizer(node, &desc, state)
+            let mut out = emit_content_sizer(node, &desc, state);
+            out.primitives.push(primitive::outlined(
+                target_r,
+                6.0,
+                Token::CARD_BG,
+                Token::PRIMARY,
+                1.0,
+                0.0,
+                700,
+            ));
+            out.primitives.push(primitive::outlined(
+                rest_r,
+                6.0,
+                Token::SURFACE_SUNKEN,
+                Token::CARD_BORDER,
+                1.0,
+                0.0,
+                700,
+            ));
+            let target_label = format!(
+                "Target Content: {target:.0}px{}",
+                if inverted { " (Inv)" } else { "" }
+            );
+            let (tg, _) = ctx.canvas.layout_text(
+                &target_label,
+                target_r,
+                12.0,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            primitive::glyphs(
+                &tg,
+                Token::TEXT_PRIMARY,
+                702,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            let (rg, _) = ctx.canvas.layout_text(
+                "Remaining Area",
+                rest_r,
+                12.0,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            primitive::glyphs(
+                &rg,
+                Token::TEXT_SECONDARY,
+                702,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            out
         }
 
         WidgetCatalogId::WrapLayout => {
@@ -1354,9 +2000,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let gap_y = ctx.knob(1).clamp(2.0, 16.0);
             let item_w = ctx.knob(2).clamp(56.0, 104.0);
             let state = ctx.canvas.control_state(node, false, false);
-            let desc = WrapLayoutDesc::default_parity(stage)
+            let items = (1..=10).map(|i| format!("Chip {i:02}")).collect();
+            let desc = WrapLayoutDesc::new(stage, items)
                 .with_spacing(gap_x, gap_y)
-                .with_item_size(item_w, 28.0);
+                .with_item_size(item_w, 30.0);
             emit_wrap_layout_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
             })
@@ -1379,11 +2026,18 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let oy = ctx.knob(1).clamp(0.0, 32.0);
             let disabled = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, disabled, false);
+            let x1 = 14.0 + ox;
+            let y1 = 14.0 + oy;
+            let x2 = (146.0 + ox).min((stage.size.x - 128.0).max(20.0));
+            let y2 = (56.0 + oy).min((stage.size.y - 56.0).max(20.0));
+            let x3 = (264.0 + ox * 0.5).min((stage.size.x - 122.0).max(20.0));
+            let y3 = (106.0 + oy * 0.5).min((stage.size.y - 54.0).max(20.0));
             let desc = CanvasLayoutDesc::new(
                 stage,
                 vec![
-                    CanvasLayoutItem::new(12.0 + ox, 10.0 + oy, 96.0, 40.0, "Item A"),
-                    CanvasLayoutItem::new(132.0 + ox, 44.0 + oy, 108.0, 44.0, "Item B"),
+                    CanvasLayoutItem::new(x1, y1, 110.0, 42.0, format!("Item A ({x1:.0},{y1:.0})")),
+                    CanvasLayoutItem::new(x2, y2, 118.0, 44.0, format!("Item B ({x2:.0},{y2:.0})")),
+                    CanvasLayoutItem::new(x3, y3, 112.0, 42.0, format!("Item C ({x3:.0},{y3:.0})")),
                 ],
             );
             emit_canvas_layout_with_shaper(node, &desc, state, |text, pos, size| {
@@ -1395,7 +2049,14 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let blur = ctx.knob(0).clamp(4.0, 28.0);
             let radius = ctx.knob(1).clamp(0.0, 20.0);
             let state = ctx.canvas.control_state(node, false, false);
-            let desc = AttachedShadowDesc::new(stage, "AttachedShadow")
+            // 留出外围边距，确保高模糊半径阴影完整呈现不被舞台边缘裁剪。
+            let shadow_r = Rect::new(
+                o.x + 28.0,
+                o.y + 20.0,
+                (stage.size.x - 56.0).max(80.0),
+                (stage.size.y - 44.0).max(60.0),
+            );
+            let desc = AttachedShadowDesc::new(shadow_r, "AttachedShadow")
                 .with_blur_radius(blur)
                 .with_corner_radius(radius);
             emit_attached_shadow_with_shaper(node, &desc, state, |text, pos, size| {
@@ -1408,7 +2069,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let ox = ctx.knob(1).clamp(-12.0, 16.0);
             let oy = ctx.knob(2).clamp(0.0, 20.0);
             let state = ctx.canvas.control_state(node, false, false);
-            let desc = DropShadowPanelDesc::new(stage, "DropShadowPanel")
+            let panel_r = Rect::new(
+                o.x + 28.0,
+                o.y + 18.0,
+                (stage.size.x - 56.0).max(80.0),
+                (stage.size.y - 46.0).max(60.0),
+            );
+            let desc = DropShadowPanelDesc::new(panel_r, "DropShadowPanel")
                 .with_blur_radius(blur)
                 .with_offset(ox, oy);
             emit_drop_shadow_panel_with_shaper(node, &desc, state, |text, pos, size| {
@@ -1430,9 +2097,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let fill = ctx.knob_on(0);
             let spacing = ctx.knob(1).clamp(0.0, 16.0);
             let state = ctx.canvas.control_state(node, false, false);
-            let desc = DockLayoutDesc::default_parity(stage)
+            let desc = DockLayoutDesc::new(stage)
                 .with_last_child_fill(fill)
-                .with_spacing(spacing);
+                .with_spacing(spacing)
+                .with_items(vec![
+                    DockLayoutItem::new(DockLayoutEdge::Top, 36.0, "Top Header"),
+                    DockLayoutItem::new(DockLayoutEdge::Bottom, 28.0, "Bottom Bar"),
+                    DockLayoutItem::new(DockLayoutEdge::Left, 96.0, "Left Sidebar"),
+                    DockLayoutItem::new(DockLayoutEdge::Right, 88.0, "Right Panel"),
+                    DockLayoutItem::new(DockLayoutEdge::Bottom, 52.0, "Center Fill"),
+                ]);
             emit_dock_layout_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
             })
@@ -1442,7 +2116,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let min_w = ctx.knob(0).clamp(56.0, 112.0);
             let spacing = ctx.knob(1).clamp(0.0, 16.0);
             let state = ctx.canvas.control_state(node, false, false);
-            let desc = UniformGridLayoutDesc::default_parity(stage)
+            let items = (1..=8).map(|i| format!("Cell {i}")).collect();
+            let desc = UniformGridLayoutDesc::new(stage)
+                .with_items(items)
                 .with_min_item_size(min_w, 44.0)
                 .with_spacing(spacing, spacing);
             emit_uniform_grid_layout_with_shaper(node, &desc, state, |text, pos, size| {
@@ -1454,11 +2130,14 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let grid_step = ctx.knob(0).clamp(12.0, 40.0);
             let disabled = ctx.knob_on(1);
             let state = ctx.canvas.control_state(node, disabled, false);
+            let x3 = (272.0_f32).min((stage.size.x - 116.0).max(24.0));
+            let y3 = (104.0_f32).min((stage.size.y - 54.0).max(24.0));
             let desc = CanvasViewDesc::new(stage)
                 .with_grid_step(grid_step)
                 .with_items(vec![
-                    CanvasViewItem::new(20.0, 16.0, 96.0, 42.0, "Node 1"),
+                    CanvasViewItem::new(20.0, 16.0, 102.0, 42.0, "Node 1"),
                     CanvasViewItem::new(148.0, 48.0, 108.0, 46.0, "Node 2"),
+                    CanvasViewItem::new(x3, y3, 104.0, 42.0, "Node 3"),
                 ]);
             emit_canvas_view_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
@@ -1466,11 +2145,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         }
 
         WidgetCatalogId::FlipSide => {
-            let flipped = ctx.knob_on(0) ^ (clicks % 2 == 1);
+            // 通过 `sandbox.toggles` 持久化翻转态，并与右侧 `Flipped` 旋钮异或联动。
+            let flipped = checked ^ ctx.knob_on(0);
             let disabled = ctx.knob_on(1);
             let state = ctx.canvas.control_state(node, disabled, flipped);
-            let desc = FlipSideDesc::new(stage, "Front Face (Click to flip)", "Back Face")
-                .with_flipped(flipped);
+            let desc = FlipSideDesc::new(
+                stage,
+                "Front Face — Click to flip",
+                "Back Face — Click to return",
+            )
+            .with_flipped(flipped);
             emit_flip_side_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
             })
@@ -1481,39 +2165,18 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let show_icon = ctx.knob_on(1);
             let disabled = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, disabled, checked);
-            let sc_r = Rect::new(
-                o.x,
-                o.y,
-                stage.size.x.min(SETTINGS_CARD_DEFAULT_WIDTH),
-                SETTINGS_CARD_MIN_HEIGHT,
-            );
-            let desc = SettingsCardDesc::new(sc_r, "SettingsCard")
-                .with_description("Configure application behavior and preferences")
+            let card_w = stage.size.x.min(520.0);
+            let card_y = o.y + ((stage.size.y - SETTINGS_CARD_MIN_HEIGHT) * 0.35).max(0.0);
+            let sc_r = Rect::new(o.x, card_y, card_w, SETTINGS_CARD_MIN_HEIGHT);
+            let desc = SettingsCardDesc::new(sc_r, "Hardware Acceleration")
+                .with_description("Use GPU rendering pipeline for Fluent materials and shadows")
                 .with_icon(ShellIcon::Grid)
                 .with_action_label(if checked { "Active" } else { "Enabled" })
                 .click_enabled(click_enabled)
                 .action_icon_visible(show_icon)
                 .disabled(disabled);
-            let title_r = desc.text_area_rect();
-            let h_glyphs = ctx.canvas.shape(
-                &desc.header,
-                Vec2::new(title_r.origin.x, title_r.origin.y + 2.0),
-                SETTINGS_CARD_HEADER_FONT_SIZE,
-            );
-            let d_glyphs = ctx.canvas.shape(
-                &desc.description,
-                Vec2::new(title_r.origin.x, title_r.origin.y + 24.0),
-                SETTINGS_CARD_DESCRIPTION_FONT_SIZE,
-            );
-            let a_glyphs = ctx.canvas.shape(
-                &desc.action_label,
-                Vec2::new(
-                    desc.content_slot_rect().max().x - 56.0,
-                    sc_r.origin.y + 24.0,
-                ),
-                SETTINGS_CARD_HEADER_FONT_SIZE,
-            );
-            emit_settings_card(node, &desc, state, &h_glyphs, &d_glyphs, &a_glyphs)
+            let mut text_ctx = ctx.canvas.text_ctx(1);
+            shape_and_emit_settings_card(node, &desc, state, &mut text_ctx)
         }
 
         WidgetCatalogId::AspectRatioBox => {
@@ -1549,7 +2212,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let with_label = ctx.knob_on(1);
             let inset = ctx.knob(2).clamp(0.0, 32.0);
             let div_r = if horizontal {
-                Rect::new(o.x, o.y + stage.size.y * 0.4, stage.size.x, 16.0)
+                Rect::new(o.x, o.y + stage.size.y * 0.5 - 8.0, stage.size.x, 16.0)
             } else {
                 Rect::new(o.x + stage.size.x * 0.5 - 8.0, o.y, 16.0, stage.size.y)
             };
@@ -1568,14 +2231,68 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             } else {
                 Vec::new()
             };
-            emit_divider(&desc, &glyphs, 56.0, DividerTokens::standard())
+            let mut out = emit_divider(&desc, &glyphs, 56.0, DividerTokens::standard());
+            // 补充分隔线两侧的上下文块，直观呈现水平/垂直方向与缩进边距效果。
+            let (first_r, second_r, first_txt, second_txt) = if horizontal {
+                (
+                    Rect::new(o.x, o.y + 8.0, stage.size.x, (div_r.origin.y - o.y - 16.0).max(24.0)),
+                    Rect::new(
+                        o.x,
+                        div_r.max().y + 8.0,
+                        stage.size.x,
+                        (stage.max().y - div_r.max().y - 16.0).max(24.0),
+                    ),
+                    "Primary Section Content",
+                    "Secondary Section Content",
+                )
+            } else {
+                (
+                    Rect::new(o.x, o.y + 8.0, (div_r.origin.x - o.x - 12.0).max(40.0), stage.size.y - 16.0),
+                    Rect::new(
+                        div_r.max().x + 12.0,
+                        o.y + 8.0,
+                        (stage.max().x - div_r.max().x - 12.0).max(40.0),
+                        stage.size.y - 16.0,
+                    ),
+                    "Left Column",
+                    "Right Column",
+                )
+            };
+            let (g1, _) =
+                ctx.canvas
+                    .layout_text(first_txt, first_r, 12.0, AlignX::Center, AlignY::Center);
+            let (g2, _) =
+                ctx.canvas
+                    .layout_text(second_txt, second_r, 12.0, AlignX::Center, AlignY::Center);
+            primitive::glyphs(
+                &g1,
+                Token::TEXT_SECONDARY,
+                desc.z + 1,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            primitive::glyphs(
+                &g2,
+                Token::TEXT_SECONDARY,
+                desc.z + 1,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            out
         }
 
         WidgetCatalogId::NinePatch => {
             let patch = ctx.knob(0).clamp(8.0, 24.0);
             let show_grid = ctx.knob_on(1);
             let state = ctx.canvas.control_state(node, false, false);
-            let np_r = Rect::new(o.x, o.y, stage.size.x.min(280.0), stage.size.y.min(140.0));
+            let np_w = stage.size.x.min(360.0);
+            let np_h = stage.size.y.min(180.0);
+            let np_r = Rect::new(
+                o.x + (stage.size.x - np_w) * 0.5,
+                o.y + (stage.size.y - np_h) * 0.5,
+                np_w,
+                np_h,
+            );
             let desc = NinePatchDesc::new(np_r, Vec2::new(64.0, 64.0), 0, [patch; 4]);
             let mut out = emit_nine_patch(node, &desc, state);
             if show_grid {
@@ -1651,14 +2368,48 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let opacity = ctx.knob(0).clamp(0.05, 0.45);
             let disabled = ctx.knob_on(1);
             let state = ctx.canvas.control_state(node, disabled, false);
-            let wm_r = Rect::new(o.x, o.y, stage.size.x, stage.size.y.min(100.0));
+            let wm_r = Rect::new(o.x, o.y, stage.size.x, stage.size.y);
+            // 先绘制底层文档预览卡，再覆盖平铺水印，使透明度变化清晰可见。
+            let card = CardDesc::new(wm_r);
+            let mut out = emit_card(&card, CardTokens::standard());
+            let doc_lines = [
+                "Quarterly Architecture Review — Draft",
+                "Prepared for Unbound UI Core Engineering",
+                "Distribution restricted to internal reviewers only.",
+            ];
+            for (idx, line) in doc_lines.iter().enumerate() {
+                let y = wm_r.origin.y + 20.0 + idx as f32 * 28.0;
+                if y + 20.0 > wm_r.max().y - 12.0 {
+                    break;
+                }
+                let (dg, _) = ctx.canvas.layout_text(
+                    line,
+                    Rect::new(wm_r.origin.x + 20.0, y, (wm_r.size.x - 40.0).max(40.0), 22.0),
+                    if idx == 0 { 13.5 } else { 12.0 },
+                    AlignX::Start,
+                    AlignY::Center,
+                );
+                primitive::glyphs(
+                    &dg,
+                    if idx == 0 {
+                        Token::TEXT_PRIMARY
+                    } else {
+                        Token::TEXT_SECONDARY
+                    },
+                    card.z + 1,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+            }
             let mut desc = WatermarkDesc::new(wm_r, "CONFIDENTIAL");
             desc.opacity = opacity;
             let mut glyphs = Vec::new();
-            let cw = wm_r.width() / 3.0;
-            let ch = wm_r.height() / 2.0;
-            for r in 0..2 {
-                for c in 0..3 {
+            let cols = 3;
+            let rows = 3;
+            let cw = wm_r.width() / cols as f32;
+            let ch = wm_r.height() / rows as f32;
+            for r in 0..rows {
+                for c in 0..cols {
                     let cell = Rect::new(
                         wm_r.origin.x + c as f32 * cw,
                         wm_r.origin.y + r as f32 * ch,
@@ -1675,16 +2426,95 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     glyphs.extend(g);
                 }
             }
-            emit_watermark(&desc, state, &glyphs)
+            out.append_child_primitives(emit_watermark(&desc, state, &glyphs));
+            out
         }
 
         WidgetCatalogId::AppWindow => {
             let disabled = ctx.knob_on(0);
             let state = ctx.canvas.control_state(node, disabled, false);
             let desc = AppWindowDesc::new(stage, "Unbound Studio", "Main workspace");
-            emit_app_window_with_shaper(node, &desc, state, |text, pos, size| {
+            let mut out = emit_app_window_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
-            })
+            });
+            // 在 420px 舞台的客户区下方补充缩微侧栏 + 内容卡布局，展示宿主窗口的真实承载层级。
+            let body_top = o.y + 68.0;
+            let body_h = (stage.max().y - body_top - 16.0).max(0.0);
+            if body_h >= 64.0 && stage.size.x >= 220.0 {
+                let side_w = (stage.size.x * 0.28).clamp(84.0, 148.0);
+                let side_r = Rect::new(o.x + 14.0, body_top, side_w, body_h);
+                let main_r = Rect::new(
+                    side_r.max().x + 10.0,
+                    body_top,
+                    (stage.max().x - side_r.max().x - 24.0).max(60.0),
+                    body_h,
+                );
+                let bg = if disabled {
+                    Token::CONTROL_DISABLED_BG
+                } else {
+                    Token::SURFACE_RAISED
+                };
+                let border = if disabled {
+                    Token::CONTROL_DISABLED_BORDER
+                } else {
+                    Token::CARD_BORDER
+                };
+                out.primitives
+                    .push(primitive::outlined(side_r, 6.0, bg, border, 1.0, 0.0, 105));
+                out.primitives
+                    .push(primitive::outlined(main_r, 6.0, bg, border, 1.0, 0.0, 105));
+                let nav = ["Explorer", "Components", "Settings"];
+                for (idx, item) in nav.iter().enumerate() {
+                    let y = side_r.origin.y + 12.0 + idx as f32 * 26.0;
+                    if y + 18.0 > side_r.max().y - 8.0 {
+                        break;
+                    }
+                    let (ng, _) = ctx.canvas.layout_text(
+                        item,
+                        Rect::new(
+                            side_r.origin.x + 10.0,
+                            y,
+                            (side_r.size.x - 20.0).max(16.0),
+                            20.0,
+                        ),
+                        11.5,
+                        AlignX::Start,
+                        AlignY::Center,
+                    );
+                    primitive::glyphs(
+                        &ng,
+                        if disabled {
+                            Token::TEXT_DISABLED
+                        } else if idx == 0 {
+                            Token::PRIMARY
+                        } else {
+                            Token::TEXT_SECONDARY
+                        },
+                        106,
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                }
+                let (mg, _) = ctx.canvas.layout_text(
+                    "Client Content Presenter",
+                    main_r,
+                    12.5,
+                    AlignX::Center,
+                    AlignY::Center,
+                );
+                primitive::glyphs(
+                    &mg,
+                    if disabled {
+                        Token::TEXT_DISABLED
+                    } else {
+                        Token::TEXT_SECONDARY
+                    },
+                    106,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+            }
+            out
         }
 
         _ => return false,

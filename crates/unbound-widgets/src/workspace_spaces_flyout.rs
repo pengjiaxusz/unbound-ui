@@ -754,8 +754,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 },
                 &label_glyphs,
             );
-            overlay.primitives.extend(edit_out.primitives);
-            overlay.payloads.extend(edit_out.payloads);
+            overlay.append_child_primitives(edit_out);
             if let Some(hit) = edit_out.hit {
                 overlay.hits.push(hit);
             }
@@ -824,8 +823,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 let swatch_node = workspace_spaces_flyout_color_node(self.base_key, idx);
                 let swatch_out =
                     emit_color_swatch(swatch_node, &swatch_desc, ControlState::default());
-                overlay.primitives.extend(swatch_out.primitives);
-                overlay.payloads.extend(swatch_out.payloads);
+                overlay.append_child_primitives(swatch_out);
                 if let Some(hit) = swatch_out.hit {
                     overlay.hits.push(hit);
                 }

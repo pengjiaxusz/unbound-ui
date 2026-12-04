@@ -155,7 +155,12 @@ pub fn emit_marquee_text_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>
     ));
 
     let origin = desc.text_origin();
-    let quads = shape(&desc.text, origin, TEXT_FONT_SIZE);
+    let clip_left = desc.rect.origin.x + 2.0;
+    let clip_right = desc.rect.max().x - 2.0;
+    let quads: Vec<GlyphQuad> = shape(&desc.text, origin, TEXT_FONT_SIZE)
+        .into_iter()
+        .filter(|q| q.rect.origin.x >= clip_left && q.rect.max().x <= clip_right)
+        .collect();
     emit_glyphs(
         &quads,
         text_color,

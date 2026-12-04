@@ -809,6 +809,31 @@ impl GalleryApp {
                 id,
                 unbound_widgets::text_input::TextInputEvent::Paste(text.to_string()),
             );
+            return;
+        }
+        if let Some(wid) = self.state.sandbox.active_text_widget {
+            if wid == WidgetCatalogId::TagInput {
+                let desc = unbound_widgets::tag_input::TagInputDesc::new(Rect::ZERO);
+                if self.state.sandbox.tag_input.handle_text_event(
+                    &desc,
+                    &unbound_widgets::text_input::TextInputEvent::Paste(text.to_string()),
+                ) {
+                    self.state.bump();
+                }
+                return;
+            }
+            let default = crate::state::ComponentSandboxState::default_text_for(wid);
+            let mut desc = unbound_widgets::text_input::TextInputDesc::new(Rect::new(0.0, 0.0, 1.0, 1.0));
+            desc.max_bytes = 4096;
+            let edit = self.state.sandbox.text_edit_mut(wid, default);
+            let outcome = unbound_widgets::text_input::reduce_text_input(
+                &desc,
+                edit,
+                &unbound_widgets::text_input::TextInputEvent::Paste(text.to_string()),
+            );
+            if outcome.changed {
+                self.state.bump();
+            }
         }
     }
 
@@ -2285,9 +2310,11 @@ impl GalleryApp {
                         Target::EditorMenuItem(_)
                             | Target::SearchResult(_)
                             | Target::SearchComponent(_)
+                            | Target::Demo(_, _, _)
                     )
             });
-        let had_focused_editor = self.focused_editor().is_some();
+        let had_focused_editor =
+            self.focused_editor().is_some() || self.state.sandbox.active_text_widget.is_some();
         if self.state.search.open && !editor_related {
             let now_ms = self.clock_ms();
             let desc = self.search_box_desc();
@@ -2443,6 +2470,14 @@ impl GalleryApp {
                         }
                     }
                 }
+                Some(WidgetCatalogId::CalendarDatePicker) => {
+                    if self.state.sandbox.calendar_date_picker.open
+                        && self.state.sandbox.calendar_date_picker.calendar.handle_wheel(delta_y)
+                    {
+                        self.state.bump();
+                        return;
+                    }
+                }
                 Some(id @ (WidgetCatalogId::ScrollView | WidgetCatalogId::ScrollViewer)) => {
                     if let Some(rect) = self.state.sandbox.stage_rect(id) {
                         if rect.contains_point(point) && self.wheel_sandbox_scrollbar(id, delta_y) {
@@ -2524,7 +2559,7 @@ impl GalleryApp {
     ///
     #[must_use]
     pub fn ime_active(&self) -> bool {
-        self.focused_editor().is_some()
+        self.focused_editor().is_some() || self.state.sandbox.active_text_widget.is_some()
     }
 
     /// 候选框应锚定的位置（逻辑像素），由绘制阶段按插入符位置更新。
@@ -2547,6 +2582,50 @@ impl GalleryApp {
                 id,
                 unbound_widgets::text_input::TextInputEvent::Insert(filtered),
             );
+            return;
+        }
+        if let Some(wid) = self.state.sandbox.active_text_widget {
+            if wid == WidgetCatalogId::TagInput {
+                let desc = unbound_widgets::tag_input::TagInputDesc::new(Rect::ZERO);
+                if self.state.sandbox.tag_input.handle_text_event(
+                    &desc,
+                    &unbound_widgets::text_input::TextInputEvent::Insert(filtered),
+                ) {
+                    self.state.bump();
+                }
+                return;
+            }
+            if wid == WidgetCatalogId::HotkeyInput {
+                return;
+            }
+            let filtered = if wid == WidgetCatalogId::PinInput {
+                let digits: String = filtered.chars().filter(|c| c.is_ascii_digit()).collect();
+                if digits.is_empty() {
+                    return;
+                }
+                digits
+            } else {
+                filtered
+            };
+            let default = crate::state::ComponentSandboxState::default_text_for(wid);
+            let max_bytes = if wid == WidgetCatalogId::PinInput {
+                6
+            } else if crate::state::ComponentSandboxState::is_multiline_widget(wid) {
+                4096
+            } else {
+                256
+            };
+            let mut desc = unbound_widgets::text_input::TextInputDesc::new(Rect::new(0.0, 0.0, 1.0, 1.0));
+            desc.max_bytes = max_bytes;
+            let edit = self.state.sandbox.text_edit_mut(wid, default);
+            let outcome = unbound_widgets::text_input::reduce_text_input(
+                &desc,
+                edit,
+                &unbound_widgets::text_input::TextInputEvent::Insert(filtered),
+            );
+            if outcome.changed {
+                self.state.bump();
+            }
         }
     }
 
@@ -2585,30 +2664,63 @@ impl GalleryApp {
     pub fn apply_ime(&mut self, update: &unbound_app::ImeUpdate) {
         use unbound_widgets::text_input::TextInputEvent;
 
-        let Some(id) = self.focused_editor() else {
-            return;
-        };
-        if update.cancelled {
-            self.editor_event(id, TextInputEvent::ImeCancel);
+        if let Some(id) = self.focused_editor() {
+            if update.cancelled {
+                self.editor_event(id, TextInputEvent::ImeCancel);
+                return;
+            }
+            if let Some(commit) = &update.commit {
+                self.editor_event(
+                    id,
+                    TextInputEvent::ImeCommit {
+                        text: commit.clone(),
+                    },
+                );
+                return;
+            }
+            if update.enabled || !update.preedit.is_empty() {
+                self.editor_event(
+                    id,
+                    TextInputEvent::ImePreedit {
+                        text: update.preedit.clone(),
+                        cursor: update.cursor,
+                    },
+                );
+            }
             return;
         }
-        if let Some(commit) = &update.commit {
-            self.editor_event(
-                id,
-                TextInputEvent::ImeCommit {
+        if let Some(wid) = self.state.sandbox.active_text_widget {
+            let ev = if update.cancelled {
+                Some(TextInputEvent::ImeCancel)
+            } else if let Some(commit) = &update.commit {
+                Some(TextInputEvent::ImeCommit {
                     text: commit.clone(),
-                },
-            );
-            return;
-        }
-        if update.enabled || !update.preedit.is_empty() {
-            self.editor_event(
-                id,
-                TextInputEvent::ImePreedit {
+                })
+            } else if update.enabled || !update.preedit.is_empty() {
+                Some(TextInputEvent::ImePreedit {
                     text: update.preedit.clone(),
-                    cursor: update.cursor_range.map(|(start, _)| start),
-                },
-            );
+                    cursor: update.cursor,
+                })
+            } else {
+                None
+            };
+            if let Some(ev) = ev {
+                if wid == WidgetCatalogId::TagInput {
+                    let desc = unbound_widgets::tag_input::TagInputDesc::new(Rect::ZERO);
+                    if self.state.sandbox.tag_input.handle_text_event(&desc, &ev) {
+                        self.state.bump();
+                    }
+                } else {
+                    let default = crate::state::ComponentSandboxState::default_text_for(wid);
+                    let mut desc = unbound_widgets::text_input::TextInputDesc::new(Rect::new(0.0, 0.0, 1.0, 1.0));
+                    desc.max_bytes = 4096;
+                    let edit = self.state.sandbox.text_edit_mut(wid, default);
+                    let outcome = unbound_widgets::text_input::reduce_text_input(&desc, edit, &ev);
+                    if outcome.changed {
+                        self.state.bump();
+                    }
+                }
+            }
         }
     }
 
@@ -2783,6 +2895,113 @@ impl GalleryApp {
             }
             if let Some(event) = Self::key_to_edit_event(key, modifiers) {
                 let _ = self.editor_event(id, event);
+            }
+            return;
+        }
+        if let Some(wid) = self.state.sandbox.active_text_widget {
+            if let PlatformKey::Character(text) = key {
+                if modifiers.control && text.eq_ignore_ascii_case("v") {
+                    self.pending_clipboard = Some(ClipboardRequest::Read);
+                    return;
+                }
+            }
+            if wid == WidgetCatalogId::HotkeyInput {
+                let key_label = match key {
+                    PlatformKey::Named(n) if n == "Escape" => {
+                        self.state.sandbox.blur_text_widget();
+                        self.state.bump();
+                        return;
+                    }
+                    PlatformKey::Named(n) => Some(n.clone()),
+                    PlatformKey::Character(c) => Some(c.to_uppercase()),
+                    PlatformKey::Other(_) => None,
+                };
+                if let Some(k) = key_label {
+                    let mut parts = Vec::new();
+                    if modifiers.control {
+                        parts.push("Ctrl".to_owned());
+                    }
+                    if modifiers.alt {
+                        parts.push("Alt".to_owned());
+                    }
+                    if modifiers.shift {
+                        parts.push("Shift".to_owned());
+                    }
+                    parts.push(k);
+                    self.state.sandbox.hotkey_text = parts.join("+");
+                    self.state.bump();
+                }
+                return;
+            }
+            match key {
+                PlatformKey::Named(name) if name == "Escape" => {
+                    self.state.sandbox.blur_text_widget();
+                    self.state.bump();
+                    return;
+                }
+                PlatformKey::Named(name) if name == "Enter" => {
+                    if wid == WidgetCatalogId::TagInput {
+                        let desc = unbound_widgets::tag_input::TagInputDesc::new(Rect::ZERO);
+                        if self.state.sandbox.tag_input.commit_input(&desc) {
+                            self.state.bump();
+                        }
+                    } else if wid == WidgetCatalogId::AddressBar {
+                        let raw = self.state.sandbox.get_text(wid, "Workspace/Assets/Shaders").to_owned();
+                        let segs: Vec<String> = raw
+                            .split(['/', '\\'])
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect();
+                        if !segs.is_empty() {
+                            self.state.sandbox.navigate_address_bar(segs);
+                        }
+                        self.state.sandbox.address_bar_editing = false;
+                        self.state.sandbox.blur_text_widget();
+                        self.state.bump();
+                    } else if crate::state::ComponentSandboxState::is_multiline_widget(wid) {
+                        let default = crate::state::ComponentSandboxState::default_text_for(wid);
+                        let mut desc = unbound_widgets::text_input::TextInputDesc::new(Rect::new(0.0, 0.0, 1.0, 1.0));
+                        desc.max_bytes = 4096;
+                        let edit = self.state.sandbox.text_edit_mut(wid, default);
+                        let outcome = unbound_widgets::text_input::reduce_text_input(
+                            &desc,
+                            edit,
+                            &unbound_widgets::text_input::TextInputEvent::Insert("\n".to_owned()),
+                        );
+                        if outcome.changed {
+                            self.state.bump();
+                        }
+                    } else {
+                        self.state.sandbox.blur_text_widget();
+                        self.state.bump();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+            if let Some(event) = Self::key_to_edit_event(key, modifiers) {
+                if wid == WidgetCatalogId::TagInput {
+                    let desc = unbound_widgets::tag_input::TagInputDesc::new(Rect::ZERO);
+                    if self.state.sandbox.tag_input.handle_text_event(&desc, &event) {
+                        self.state.bump();
+                    }
+                } else {
+                    let default = crate::state::ComponentSandboxState::default_text_for(wid);
+                    let mut desc = unbound_widgets::text_input::TextInputDesc::new(Rect::new(0.0, 0.0, 1.0, 1.0));
+                    desc.max_bytes = 4096;
+                    let edit = self.state.sandbox.text_edit_mut(wid, default);
+                    let outcome = unbound_widgets::text_input::reduce_text_input(&desc, edit, &event);
+                    if outcome.changed {
+                        self.state.bump();
+                    }
+                    if let Some(copied) = outcome.copied.or(outcome.cut) {
+                        self.pending_clipboard = Some(ClipboardRequest::Write(copied));
+                    }
+                    if outcome.paste_requested {
+                        self.pending_clipboard = Some(ClipboardRequest::Read);
+                    }
+                }
             }
             return;
         }
@@ -7397,7 +7616,8 @@ fn emit_showcase_search_overlay(
         .saturating_add(visible_slots)
         .min(resolved.len());
 
-    // 为分组标题行与条目的副标题补充文本塑形图元（遵循主题 Token）。
+    // 为分组标题行与条目的副标题补充文本塑形图元（遵循主题 Token），并归属到列表视口裁剪节点避免覆盖底部栏。
+    let extra_list_prim_start = overlay.primitives.len();
     for (idx, entry) in resolved
         .iter()
         .enumerate()
@@ -7451,6 +7671,14 @@ fn emit_showcase_search_overlay(
                     &mut overlay.primitives,
                     &mut overlay.payloads,
                 );
+            }
+        }
+    }
+
+    if !overlay.clips.is_empty() {
+        for prim in &mut overlay.primitives[extra_list_prim_start..] {
+            if prim.clip_idx == unbound_gpu::CLIP_NONE {
+                prim.clip_idx = 0;
             }
         }
     }
