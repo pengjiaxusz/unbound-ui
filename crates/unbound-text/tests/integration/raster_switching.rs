@@ -190,10 +190,16 @@ fn directwrite_init_failure_fallback_and_monotonic_counter() {
     struct ForceDwInitFailGuard;
     impl Drop for ForceDwInitFailGuard {
         fn drop(&mut self) {
-            std::env::remove_var("UNBOUND_TEXT_FORCE_DW_INIT_FAIL");
+            // SAFETY: 测试内单线程受控清理专用环境变量。
+            unsafe {
+                std::env::remove_var("UNBOUND_TEXT_FORCE_DW_INIT_FAIL");
+            }
         }
     }
-    std::env::set_var("UNBOUND_TEXT_FORCE_DW_INIT_FAIL", "1");
+    // SAFETY: 测试内单线程受控注入专用环境变量，并由 RAII 守卫清理。
+    unsafe {
+        std::env::set_var("UNBOUND_TEXT_FORCE_DW_INIT_FAIL", "1");
+    }
     let _dw_fail_guard = ForceDwInitFailGuard;
 
     let mut dw_settings = cache.settings().clone();

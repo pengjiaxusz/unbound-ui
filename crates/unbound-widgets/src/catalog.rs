@@ -21,18 +21,13 @@ use unbound_theme::Token;
 use unbound_world::virtualize::TreeRow;
 
 use crate::{
-    address_bar_dropdown_overlay_key, emit_address_bar, emit_address_bar_chrome,
-    emit_address_bar_dropdown_text_layer, emit_address_bar_dropdown_text_overlay,
-    emit_address_bar_text_layer, emit_address_bar_with_dropdown, emit_address_bar_with_visual,
-    emit_generic_data_table, emit_pipeline_view, emit_query_builder, emit_schema_form,
-    emit_shortcut_bar, emit_task_hud, emit_tree_row_divider, layout_form, layout_tags,
-    parse_markdown, AccordionDesc, AccordionSection, AccordionState, AccordionTokens,
-    AddressBarDesc, AddressBarState, AddressBarTextVisual, AlertDesc, AlertDialogDesc,
-    AspectRatioBoxDesc, AvatarDesc, AvatarGroupDesc, BadgeDesc, BreadcrumbDesc, BreadcrumbState,
-    BreadcrumbTokens, ButtonDesc, CalendarState, CanvasToolbarDesc, CanvasToolbarState, CardDesc,
-    CardTokens, ChartDesc, ChartSeries, ChartState, CheckboxDesc, CheckboxTokens, ChipDesc,
-    CodeBlockDesc, CodeBlockState, ColorPickerDesc, ColorPickerState, ColorSwatchDesc, ColumnSpec,
-    ComboItem, ComboboxDesc, ComboboxState, Command, CommandPaletteDesc, CommandPaletteState,
+    AccordionDesc, AccordionSection, AccordionState, AccordionTokens, AddressBarDesc,
+    AddressBarState, AddressBarTextVisual, AlertDesc, AlertDialogDesc, AspectRatioBoxDesc,
+    AvatarDesc, AvatarGroupDesc, BadgeDesc, BreadcrumbDesc, BreadcrumbState, BreadcrumbTokens,
+    ButtonDesc, CalendarState, CanvasToolbarDesc, CanvasToolbarState, CardDesc, CardTokens,
+    ChartDesc, ChartSeries, ChartState, CheckboxDesc, CheckboxTokens, ChipDesc, CodeBlockDesc,
+    CodeBlockState, ColorPickerDesc, ColorPickerState, ColorSwatchDesc, ColumnSpec, ComboItem,
+    ComboboxDesc, ComboboxState, Command, CommandPaletteDesc, CommandPaletteState,
     CommandPaletteTokens, ContextMenuState, ControlState, Crumb, CurveEditorDesc, CurveEditorState,
     DataColumnSpec, DatePickerDesc, DividerDesc, DividerTokens, DockTab, DockTokens, DockTree,
     DrawerDesc, DrawerSide, DrawerState, EmptyStateDesc, FileDropDesc, FileDropState, FormDesc,
@@ -40,21 +35,27 @@ use crate::{
     GradientEditorState, GraphNodeDesc, GraphWire, HoverCardDesc, IconDesc, ImageAssetResolver,
     ImageDesc, LoadingOverlayDesc, MenuBarDesc, MenuBarItem, MenuBarState, MenuBarTokens, MenuDesc,
     MenuItem, MenuState, MinimapDesc, MinimapItem, MinimapState, ModalDesc, NaiveDate,
-    NinePatchDesc, NodeGraphState, NumberInputDesc, NumberInputState, PerformanceMonitorDesc,
-    PerformanceMonitorMode, PerformanceSnapshot, PinSpec, PipelineStageItem, PipelineViewDesc,
-    PivotDesc, PointerPhase, PopoverDesc, Presence, ProgressDesc, ProgressState, PropertyDesc,
-    PropertyGridDesc, PropertyGridState, PropertySection, PropertyValue, QueryBuilderDesc,
-    QueryCombinator, QueryRule, RadioDesc, RadioGroupDesc, RadioTokens, ResolvedImage,
-    RichTextDesc, RulerDesc, RulerState, SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc,
-    SchemaFormState, SchemaValue, ScrollState, ScrollViewDesc, SegmentedDesc, SegmentedTokens,
-    SelectDesc, SelectState, SelectionMode, Severity, ShortcutBarDesc, ShortcutEntry,
-    ShortcutManagerDesc, ShortcutManagerState, SkeletonDesc, SkeletonState, SliderDesc,
-    SliderTokens, SplitPaneDesc, SplitPaneState, SplitPaneTokens, StackDesc, StatusBarDesc,
-    SwitchDesc, SwitchTokens, TableDesc, TableState, TabsDesc, TabsState, TabsTokens, TagInputDesc,
-    TagInputState, TaskActivityItem, TaskHudDesc, TextAreaDesc, TextAreaState, TextAreaVisual,
-    TextEditState, TextInputDesc, TextInputVisual, ToastEntry, ToolbarDesc, ToolbarItem,
-    ToolbarState, ToolbarTokens, TooltipDesc, TreeViewDesc, TreeViewRow, TreeViewTokens,
-    VirtualRowTokens, WidgetCatalogId, WidgetOutput, WidgetShowcaseWitness, WrapDesc, PIVOT_HEIGHT,
+    NinePatchDesc, NodeGraphState, NumberInputDesc, NumberInputState, PIVOT_HEIGHT,
+    PerformanceMonitorDesc, PerformanceMonitorMode, PerformanceSnapshot, PinSpec,
+    PipelineStageItem, PipelineViewDesc, PivotDesc, PointerPhase, PopoverDesc, Presence,
+    ProgressDesc, ProgressState, PropertyDesc, PropertyGridDesc, PropertyGridState,
+    PropertySection, PropertyValue, QueryBuilderDesc, QueryCombinator, QueryRule, RadioDesc,
+    RadioGroupDesc, RadioTokens, ResolvedImage, RichTextDesc, RulerDesc, RulerState,
+    SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc, SchemaFormState, SchemaValue, ScrollState,
+    ScrollViewDesc, SegmentedDesc, SegmentedTokens, SelectDesc, SelectState, SelectionMode,
+    Severity, ShortcutBarDesc, ShortcutEntry, ShortcutManagerDesc, ShortcutManagerState,
+    SkeletonDesc, SkeletonState, SliderDesc, SliderTokens, SplitPaneDesc, SplitPaneState,
+    SplitPaneTokens, StackDesc, StatusBarDesc, SwitchDesc, SwitchTokens, TableDesc, TableState,
+    TabsDesc, TabsState, TabsTokens, TagInputDesc, TagInputState, TaskActivityItem, TaskHudDesc,
+    TextAreaDesc, TextAreaState, TextAreaVisual, TextEditState, TextInputDesc, TextInputVisual,
+    ToastEntry, ToolbarDesc, ToolbarItem, ToolbarState, ToolbarTokens, TooltipDesc, TreeViewDesc,
+    TreeViewRow, TreeViewTokens, VirtualRowTokens, WidgetCatalogId, WidgetOutput,
+    WidgetShowcaseWitness, WrapDesc, address_bar_dropdown_overlay_key, emit_address_bar,
+    emit_address_bar_chrome, emit_address_bar_dropdown_text_layer,
+    emit_address_bar_dropdown_text_overlay, emit_address_bar_text_layer,
+    emit_address_bar_with_dropdown, emit_address_bar_with_visual, emit_generic_data_table,
+    emit_pipeline_view, emit_query_builder, emit_schema_form, emit_shortcut_bar, emit_task_hud,
+    emit_tree_row_divider, layout_form, layout_tags, parse_markdown,
 };
 
 struct ProbeImageResolver;
@@ -1791,10 +1792,12 @@ where
         WidgetCatalogId::PropertyGrid => {
             let desc = PropertyGridDesc::new(
                 rect,
-                vec![PropertySection::new("Transform")
-                    .with_row(PropertyDesc::new("Position X", PropertyValue::Number(10.0)))
-                    .with_row(PropertyDesc::new("Scale Y", PropertyValue::Number(1.25)))
-                    .with_row(PropertyDesc::new("Visible", PropertyValue::Bool(true)))],
+                vec![
+                    PropertySection::new("Transform")
+                        .with_row(PropertyDesc::new("Position X", PropertyValue::Number(10.0)))
+                        .with_row(PropertyDesc::new("Scale Y", PropertyValue::Number(1.25)))
+                        .with_row(PropertyDesc::new("Visible", PropertyValue::Bool(true))),
+                ],
             );
             let glyphs = shape("Transform", Vec2::new(o.x + 12.0, o.y + 8.0), 13.0);
             let mut out = crate::property_grid::emit_property_grid(
@@ -4820,7 +4823,7 @@ where
         }
         WidgetCatalogId::StackedNotificationsBehavior => {
             use crate::stacked_notifications_behavior::{
-                emit_stacked_notifications_behavior_with_shaper, StackedNotificationsBehaviorDesc,
+                StackedNotificationsBehaviorDesc, emit_stacked_notifications_behavior_with_shaper,
             };
             let desc = StackedNotificationsBehaviorDesc::default_parity(rect);
             emit_stacked_notifications_behavior_with_shaper(node, &desc, state, &mut shape)
@@ -4925,7 +4928,7 @@ where
         }
         WidgetCatalogId::CheckBoxWithDescription => {
             use crate::checkbox_with_description::{
-                emit_checkbox_with_description_with_shaper, CheckBoxWithDescriptionDesc,
+                CheckBoxWithDescriptionDesc, emit_checkbox_with_description_with_shaper,
             };
             let desc = CheckBoxWithDescriptionDesc::default_parity(rect);
             emit_checkbox_with_description_with_shaper(node, &desc, state, &mut shape)
@@ -4944,7 +4947,7 @@ where
         }
         WidgetCatalogId::ExcelColumnFilterTable => {
             use crate::excel_column_filter_table::{
-                emit_excel_column_filter_table_with_shaper, ExcelColumnFilterTableDesc,
+                ExcelColumnFilterTableDesc, emit_excel_column_filter_table_with_shaper,
             };
             let desc = ExcelColumnFilterTableDesc::default_parity(rect);
             emit_excel_column_filter_table_with_shaper(node, &desc, state, &mut shape)
@@ -4955,7 +4958,7 @@ where
         }
         WidgetCatalogId::ExpressionNumberBox => {
             use crate::expression_number_box::{
-                emit_expression_number_box_with_shaper, ExpressionNumberBoxDesc,
+                ExpressionNumberBoxDesc, emit_expression_number_box_with_shaper,
             };
             let desc = ExpressionNumberBoxDesc::default_parity(rect);
             emit_expression_number_box_with_shaper(node, &desc, state, &mut shape)

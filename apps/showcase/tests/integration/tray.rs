@@ -10,25 +10,24 @@ use unbound_app::{AppRuntime, TrayMenuPresentationOutcome, WindowClosePolicy, Wi
 use unbound_headless::Harness;
 use unbound_math::Vec2;
 use unbound_platform::{
-    MockTrayBackend, TrayBackend, TrayEvent, TrayIconSource, TrayMenuId,
-    TrayMenuPresentationPolicy, TrayNotificationSeverity, TrayStatus, TrayThemeMode,
-    DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
+    DEFAULT_CUSTOM_MENU_TIMEOUT_MS, MockTrayBackend, TrayBackend, TrayEvent, TrayIconSource,
+    TrayMenuId, TrayMenuPresentationPolicy, TrayNotificationSeverity, TrayStatus, TrayThemeMode,
 };
 
+use showcase::pages::PageId;
 use showcase::pages::systems::{
     TRAY_PART_CYCLE_ICON, TRAY_PART_CYCLE_STATUS, TRAY_PART_CYCLE_TOOLTIP, TRAY_PART_HIDE_WINDOW,
     TRAY_PART_SEND_NOTIFICATION, TRAY_PART_TOGGLE_CHECK_ITEM, TRAY_PART_TOGGLE_CLOSE_POLICY,
     TRAY_PART_TOGGLE_DYNAMIC_ITEM, TRAY_PART_TOGGLE_HEARTBEAT_STALL, TRAY_PART_TOGGLE_MENU_MODE,
 };
-use showcase::pages::PageId;
 use showcase::runtime_app::GalleryRuntime;
 use showcase::state::{ThemeMode, TrayIconMode};
 use showcase::target::{self, Target};
 use showcase::tray::{
-    build_showcase_rescue_menu, MENU_CHECK_NOTIFICATIONS, MENU_NAV_BACKDROP, MENU_NAV_COMPONENTS,
-    MENU_NAV_HOME, MENU_NAV_SYSTEMS, MENU_QUIT, MENU_THEME_DARK, MENU_THEME_LIGHT,
-    MENU_TOGGLE_WINDOW, MENU_USE_NATIVE_TRAY_MENU, RESCUE_FORCE_EXIT, RESCUE_RESUME_HEARTBEAT,
-    TOOLTIP_PRESETS,
+    MENU_CHECK_NOTIFICATIONS, MENU_NAV_BACKDROP, MENU_NAV_COMPONENTS, MENU_NAV_HOME,
+    MENU_NAV_SYSTEMS, MENU_QUIT, MENU_THEME_DARK, MENU_THEME_LIGHT, MENU_TOGGLE_WINDOW,
+    MENU_USE_NATIVE_TRAY_MENU, RESCUE_FORCE_EXIT, RESCUE_RESUME_HEARTBEAT, TOOLTIP_PRESETS,
+    build_showcase_rescue_menu,
 };
 
 /// 构造注入 `MockTrayBackend` 的无头 `AppRuntime<GalleryRuntime>` 并导航至系统集成页。
@@ -266,9 +265,10 @@ fn tray_events_drive_theme_navigation_window_toggle_and_event_log() {
     let _ = backend.simulate_activate(tray_id);
     let _ = rt.drain_tray_events();
     assert!(rt.app().state.tray.window_hidden_to_tray);
-    assert!(rt
-        .drain_window_commands()
-        .contains(&WindowCommand::SetVisible(false)));
+    assert!(
+        rt.drain_window_commands()
+            .contains(&WindowCommand::SetVisible(false))
+    );
 
     assert!(!backend.simulate_menu_command(tray_id, MENU_TOGGLE_WINDOW));
     let _ = rt.drain_tray_events();

@@ -4,15 +4,15 @@ use std::collections::HashSet;
 
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType};
 use unbound_input::{
-    parse_shortcut_str, KeyDisplayDialect, MouseButton, TriggerPhase, WheelDirection,
+    KeyDisplayDialect, MouseButton, TriggerPhase, WheelDirection, parse_shortcut_str,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphCache, TextEngine};
-use unbound_widgets::kbd::{emit_kbd_with_text_ctx, KbdContent, KbdDesc, KbdSize, KbdVariant};
+use unbound_widgets::kbd::{KbdContent, KbdDesc, KbdSize, KbdVariant, emit_kbd_with_text_ctx};
 use unbound_widgets::shortcut_hint::{
-    emit_shortcut_hint, OverflowPolicy, ShortcutHintDegradeLevel, ShortcutHintDesc,
+    OverflowPolicy, ShortcutHintDegradeLevel, ShortcutHintDesc, emit_shortcut_hint,
 };
-use unbound_widgets::shortcut_key_visual::{emit_shortcut_key_visual, ShortcutKeyVisualDesc};
+use unbound_widgets::shortcut_key_visual::{ShortcutKeyVisualDesc, emit_shortcut_key_visual};
 use unbound_widgets::{ControlState, TextCtx, WidgetOutput};
 
 fn with_text_ctx<R>(f: impl FnOnce(&mut TextCtx<'_>) -> R) -> R {
@@ -443,8 +443,8 @@ fn issue_694_shortcut_hint_rebases_glyph_payload_indices_across_caps() {
 #[test]
 fn issue_694_menu_shortcut_hint_rebases_glyph_payload_indices_after_labels() {
     use unbound_gpu::data::PrimType;
-    use unbound_widgets::menu::{emit_menu_with_text_ctx, MenuDesc, MenuItem, MenuState};
     use unbound_widgets::PointerPhase;
+    use unbound_widgets::menu::{MenuDesc, MenuItem, MenuState, emit_menu_with_text_ctx};
 
     let items = vec![
         MenuItem::action("Hide to Tray"),

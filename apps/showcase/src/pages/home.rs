@@ -9,8 +9,8 @@ use unbound_math::Rect;
 use unbound_widgets::{ControlCategory, ControlClass, ControlOrigin, WidgetCatalogId};
 
 use super::{
-    category_localized_label, category_localized_summary, DemoCtx, DemoKind, ExampleDef, PageId,
-    PageInfo,
+    DemoCtx, DemoKind, ExampleDef, PageId, PageInfo, category_localized_label,
+    category_localized_summary,
 };
 use crate::canvas::{AlignX, AlignY, Canvas};
 use crate::state::GalleryState;
@@ -21,7 +21,12 @@ pub const INFO: PageInfo = PageInfo {
     title: "Unbound UI Gallery",
     short: "Home",
     description: "A live tour of the GPU-driven UI engine: 133 categorized controls, infinite canvas, MTSDF typography, and WinUI 3 pixel parity.",
-    crates: &["unbound-gpu", "unbound-widgets", "unbound-canvas", "unbound-text"],
+    crates: &[
+        "unbound-gpu",
+        "unbound-widgets",
+        "unbound-canvas",
+        "unbound-text",
+    ],
     keywords: "overview hero gallery start home controls categories",
 };
 

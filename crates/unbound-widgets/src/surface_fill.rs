@@ -8,8 +8,8 @@ use unbound_gpu::data::{
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
-use crate::primitive::instance;
 use crate::WidgetOutput;
+use crate::primitive::instance;
 
 /// GPU 渐变方向枚举（支持水平、垂直、对角与径向 4 向）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]

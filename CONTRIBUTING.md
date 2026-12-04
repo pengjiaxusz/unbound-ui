@@ -4,7 +4,7 @@
 ## 1. 克隆仓库
 
 ```sh
-git clone https://github.com/pengjiaxusz/unbound-ui.git
+git clone https://github.com/unbound-ui/unbound-ui.git
 ```
 
 ## 2. 环境准备与自检

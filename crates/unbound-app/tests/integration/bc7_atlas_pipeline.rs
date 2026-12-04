@@ -13,7 +13,7 @@ use unbound_app::{
     CompressedTextureCapabilities, CompressedTextureError, CompressedTexturePayload, DirtyFlags,
     EventOutcome, UploadPacingBudget, ViewBuilder,
 };
-use unbound_asset::{bc7_solid_mode6_block, AssetId, BC7_BLOCK_BYTES, BC7_BLOCK_DIM};
+use unbound_asset::{AssetId, BC7_BLOCK_BYTES, BC7_BLOCK_DIM, bc7_solid_mode6_block};
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{ImageDesc, ObjectFit};

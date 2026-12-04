@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, mpsc};
 
 use futures_lite::StreamExt;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
@@ -18,8 +18,8 @@ use zbus::{Connection, MatchRule, MessageStream};
 
 use crate::dialogs::FileDialogConfig;
 use crate::portal_logic::{
-    convert_dialog_filters, decode_file_uri, parse_portal_accent_color, parse_portal_color_scheme,
-    LinuxAppearanceSnapshot,
+    LinuxAppearanceSnapshot, convert_dialog_filters, decode_file_uri, parse_portal_accent_color,
+    parse_portal_color_scheme,
 };
 
 const PORTAL_BUS_NAME: &str = "org.freedesktop.portal.Desktop";

@@ -17,11 +17,11 @@ use crate::error::WorkspaceError;
 use crate::history::{ClosedTabHistory, PersistedClosedHistory};
 use crate::id::{ContentId, IdGenerator, NodeId, SlotId, WindowId};
 use crate::policy::{
-    WorkspacePolicy, DEFAULT_VERTICAL_STRIP_WIDTH_DP, MAX_VERTICAL_STRIP_WIDTH_DP,
-    MIN_VERTICAL_STRIP_WIDTH_DP,
+    DEFAULT_VERTICAL_STRIP_WIDTH_DP, MAX_VERTICAL_STRIP_WIDTH_DP, MIN_VERTICAL_STRIP_WIDTH_DP,
+    WorkspacePolicy,
 };
 use crate::tree::{
-    normalize_tree, validate_tree, LayoutNode, TabGroupColor, TabGroupNode, TabSlot, TabSlotKind,
+    LayoutNode, TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, normalize_tree, validate_tree,
 };
 use crate::workspace::Workspace;
 

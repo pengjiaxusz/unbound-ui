@@ -3,31 +3,32 @@
 
 use unbound_math::Rect;
 use unbound_widgets::address_bar::{
-    compute_layout, compute_text_edit_visual, emit_address_bar_with_visual, AddressBarChromeStyle,
-    AddressBarDesc, AddressBarState, AddressBarTextVisual, ADDRESS_BAR_HEIGHT,
+    ADDRESS_BAR_HEIGHT, AddressBarChromeStyle, AddressBarDesc, AddressBarState,
+    AddressBarTextVisual, compute_layout, compute_text_edit_visual, emit_address_bar_with_visual,
 };
 use unbound_widgets::breadcrumb::{
-    emit_crumb, emit_crumb_ellipsis, emit_crumb_separator, BreadcrumbDesc, BreadcrumbState,
-    BreadcrumbTokens, Crumb,
+    BreadcrumbDesc, BreadcrumbState, BreadcrumbTokens, Crumb, emit_crumb, emit_crumb_ellipsis,
+    emit_crumb_separator,
 };
-use unbound_widgets::frame::{emit_frame_with_shaper, FrameDesc};
+use unbound_widgets::frame::{FrameDesc, emit_frame_with_shaper};
 use unbound_widgets::navigation_view::{
-    emit_navigation_view, navigation_view_row_node, NavigationViewBackButtonVisible,
-    NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem, NavigationViewPaneDisplayMode,
-    NavigationViewState, NAVIGATION_VIEW_OPEN_PANE_LENGTH, NAVIGATION_VIEW_PANE_TOGGLE_ID,
+    NAVIGATION_VIEW_OPEN_PANE_LENGTH, NAVIGATION_VIEW_PANE_TOGGLE_ID,
+    NavigationViewBackButtonVisible, NavigationViewDesc, NavigationViewItem,
+    NavigationViewMenuItem, NavigationViewPaneDisplayMode, NavigationViewState,
+    emit_navigation_view, navigation_view_row_node,
 };
-use unbound_widgets::pagination::{emit_pagination, PaginationDesc, PaginationStyle};
-use unbound_widgets::pivot::{emit_pivot_item, PivotDesc, PIVOT_HEIGHT};
+use unbound_widgets::pagination::{PaginationDesc, PaginationStyle, emit_pagination};
+use unbound_widgets::pivot::{PIVOT_HEIGHT, PivotDesc, emit_pivot_item};
 use unbound_widgets::segmented::{
-    emit_segmented_frame, emit_segmented_segment, SegmentedDesc, SegmentedTokens,
+    SegmentedDesc, SegmentedTokens, emit_segmented_frame, emit_segmented_segment,
 };
-use unbound_widgets::step_bar_wizard::{emit_step_bar_wizard_with_shaper, StepBarWizardDesc};
+use unbound_widgets::step_bar_wizard::{StepBarWizardDesc, emit_step_bar_wizard_with_shaper};
 use unbound_widgets::tabs::{
-    emit_tabs_with_control_states, tab_add_node, tab_close_node, tab_item_node, TabViewStyle,
-    TabWidthMode, TabsDesc, TabsState,
+    TabViewStyle, TabWidthMode, TabsDesc, TabsState, emit_tabs_with_control_states, tab_add_node,
+    tab_close_node, tab_item_node,
 };
 use unbound_widgets::text_input::TextEditState;
-use unbound_widgets::title_bar_widget::{emit_title_bar_widget_with_shaper, TitleBarWidgetDesc};
+use unbound_widgets::title_bar_widget::{TitleBarWidgetDesc, emit_title_bar_widget_with_shaper};
 use unbound_widgets::{ControlState, PointerPhase, ShellIcon, WidgetCatalogId, WidgetOutput};
 
 use crate::canvas::{AlignX, AlignY};

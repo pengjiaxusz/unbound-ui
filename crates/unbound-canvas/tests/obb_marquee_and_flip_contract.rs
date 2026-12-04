@@ -3,8 +3,8 @@
 use std::f32::consts::FRAC_PI_4;
 
 use unbound_canvas::{
-    Handle, HandleDrag, LooseQuadtree, Marquee, Modifiers, Obb, Selection, SelectionMode,
-    TilePyramidCache, TilePyramidSpec, DEFAULT_TILE_HALO_PX, DEFAULT_TILE_SIZE,
+    DEFAULT_TILE_HALO_PX, DEFAULT_TILE_SIZE, Handle, HandleDrag, LooseQuadtree, Marquee, Modifiers,
+    Obb, Selection, SelectionMode, TilePyramidCache, TilePyramidSpec,
 };
 use unbound_math::{Rect, Vec2};
 

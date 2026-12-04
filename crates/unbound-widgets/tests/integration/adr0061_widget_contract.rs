@@ -7,14 +7,14 @@
 
 use std::collections::HashSet;
 
-use unbound_gpu::data::{pack_rgba8, GpuPrimitiveInstance, PrimFlags, PrimType};
-use unbound_math::{f16_to_f32, Rect, Vec2};
-use unbound_widgets::menu::{measure_menu_width, place_submenu_rect, submenu_panel_node, MenuItem};
+use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType, pack_rgba8};
+use unbound_math::{Rect, Vec2, f16_to_f32};
+use unbound_widgets::menu::{MenuItem, measure_menu_width, place_submenu_rect, submenu_panel_node};
 use unbound_widgets::scroll::{
-    emit_scrollbar, scrollbar_thumb_node, scrollbar_track_node, ScrollBarDesc, ScrollBarStyle,
-    ScrollBarVisibility, ScrollPointerEvent, ScrollState, ScrollableArea, ScrollbarAxis,
+    ScrollBarDesc, ScrollBarStyle, ScrollBarVisibility, ScrollPointerEvent, ScrollState,
+    ScrollableArea, ScrollbarAxis, emit_scrollbar, scrollbar_thumb_node, scrollbar_track_node,
 };
-use unbound_widgets::{emit_draw_list, Draw2dCommand};
+use unbound_widgets::{Draw2dCommand, emit_draw_list};
 
 #[test]
 fn solid_rect_rgba_batch_1500_emits_exact_count_and_skips_zero_alpha_and_degenerate() {
@@ -285,14 +285,18 @@ fn scrollbar_style_custom_14_4_10_geometry_and_idle_vs_expanded_thickness() {
     assert!((visible_idle_v.width() - 4.0).abs() < 1e-3);
     assert!(viewport.contains_rect(&track_v));
     assert!(track_v.contains_rect(&thumb_hit_v));
-    assert!(out_idle_v
-        .hits
-        .iter()
-        .any(|h| h.node == scrollbar_track_node(owner, ScrollbarAxis::Vertical)));
-    assert!(out_idle_v
-        .hits
-        .iter()
-        .any(|h| h.node == scrollbar_thumb_node(owner, ScrollbarAxis::Vertical)));
+    assert!(
+        out_idle_v
+            .hits
+            .iter()
+            .any(|h| h.node == scrollbar_track_node(owner, ScrollbarAxis::Vertical))
+    );
+    assert!(
+        out_idle_v
+            .hits
+            .iter()
+            .any(|h| h.node == scrollbar_thumb_node(owner, ScrollbarAxis::Vertical))
+    );
 
     let mut hovered_v = idle_v.clone();
     hovered_v.hovered = true;

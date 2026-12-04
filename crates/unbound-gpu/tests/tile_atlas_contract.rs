@@ -9,14 +9,14 @@
 
 use ash::vk;
 use unbound_gpu::device::{build_gpu_vram_telemetry, sum_device_local_heap_bytes};
-use unbound_gpu::inspector::{ExtendedExternalSlots, EXTENDED_EXTERNAL_SLOTS};
+use unbound_gpu::inspector::{EXTENDED_EXTERNAL_SLOTS, ExtendedExternalSlots};
 use unbound_gpu::pipeline::{
-    ExternalTextureSlots, EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, MAX_RGBA_BINDLESS_SLOTS,
+    EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, ExternalTextureSlots, MAX_RGBA_BINDLESS_SLOTS,
 };
 use unbound_gpu::tile_atlas::{
-    compute_tile_cell_uv, validate_tile_rgba8_bytes, TileAtlasAllocator, TileAtlasLayout,
-    TileAtlasPagePreset, DEFAULT_CELL_PX, DEFAULT_TILE_HALO_PX, DEFAULT_TILE_PX, MAX_TILE_GRID_DIM,
-    MAX_TILE_PAGE_DIM, RGBA8_BYTES_PER_PIXEL,
+    DEFAULT_CELL_PX, DEFAULT_TILE_HALO_PX, DEFAULT_TILE_PX, MAX_TILE_GRID_DIM, MAX_TILE_PAGE_DIM,
+    RGBA8_BYTES_PER_PIXEL, TileAtlasAllocator, TileAtlasLayout, TileAtlasPagePreset,
+    compute_tile_cell_uv, validate_tile_rgba8_bytes,
 };
 
 #[test]

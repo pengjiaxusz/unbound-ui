@@ -13,8 +13,8 @@ use unbound_theme::typography::font_size;
 use unbound_widgets::context_menu::{ContextClose, ContextKey, ContextMenuState};
 use unbound_widgets::kbd::KbdSize;
 use unbound_widgets::menu::{
-    emit_menu_with_text_ctx, MenuDesc, MenuItem, CONTEXT_MENU_ITEM_HEIGHT, MENU_ICON_SIZE,
-    MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT,
+    CONTEXT_MENU_ITEM_HEIGHT, MENU_ICON_SIZE, MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT, MenuDesc,
+    MenuItem, emit_menu_with_text_ctx,
 };
 use unbound_widgets::shell::{ShellIcon, WidgetIcon};
 use unbound_widgets::shortcut_hint::ShortcutHintDesc;
@@ -1011,8 +1011,8 @@ impl TrayCustomMenuHost {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_tray_menu_tree, compute_tray_menu_popup_rect, TrayCustomMenuHost,
-        TrayCustomMenuPresentResult, TrayMenuPresentationOutcome,
+        TrayCustomMenuHost, TrayCustomMenuPresentResult, TrayMenuPresentationOutcome,
+        build_tray_menu_tree, compute_tray_menu_popup_rect,
     };
     use std::sync::Arc;
     use unbound_math::Vec2;
@@ -1120,9 +1120,11 @@ mod tests {
             .mount(TrayConfig::new("Host Test").with_menu(menu))
             .expect("mount tray");
 
-        assert!(backend
-            .simulate_context_menu(tray_id, TrayMenuAnchor::new((400, 400)))
-            .is_some());
+        assert!(
+            backend
+                .simulate_context_menu(tray_id, TrayMenuAnchor::new((400, 400)))
+                .is_some()
+        );
         let requests = tray_host.drain_custom_menu_requests();
         assert_eq!(requests.len(), 1);
 
@@ -1298,12 +1300,14 @@ mod tests {
             .item_rect(2)
             .center();
         assert!(custom_host.handle_pointer_move(submenu_row_center));
-        assert!(custom_host
-            .active_state()
-            .expect("state")
-            .menu
-            .open_path
-            .is_empty());
+        assert!(
+            custom_host
+                .active_state()
+                .expect("state")
+                .menu
+                .open_path
+                .is_empty()
+        );
         assert_eq!(
             custom_host.active_state().and_then(|s| s.menu.highlighted),
             Some(2)

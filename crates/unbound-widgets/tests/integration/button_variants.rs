@@ -5,7 +5,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 use unbound_widgets::button::{
-    self, keyboard_activation, ButtonDesc, ButtonSize, ButtonVariant, BUTTON_LOADING_SIZE,
+    self, BUTTON_LOADING_SIZE, ButtonDesc, ButtonSize, ButtonVariant, keyboard_activation,
 };
 use unbound_widgets::image::IconDesc;
 use unbound_widgets::{ControlState, PointerPhase};

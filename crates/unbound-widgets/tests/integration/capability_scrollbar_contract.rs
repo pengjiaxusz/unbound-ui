@@ -18,22 +18,22 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphCache, TextEngine};
 use unbound_widgets::context_menu::ContextMenuState;
 use unbound_widgets::generic_data_table::{
-    emit_generic_data_table, DataColumnSpec, GenericDataTableDesc, GenericDataTableState,
+    DataColumnSpec, GenericDataTableDesc, GenericDataTableState, emit_generic_data_table,
 };
-use unbound_widgets::menu::{emit_menu, MenuDesc, MenuItem, MenuState};
+use unbound_widgets::menu::{MenuDesc, MenuItem, MenuState, emit_menu};
 use unbound_widgets::navigation_view::{
-    emit_navigation_view, NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem,
-    NavigationViewPaneDisplayMode, NavigationViewState,
+    NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem, NavigationViewPaneDisplayMode,
+    NavigationViewState, emit_navigation_view,
 };
 use unbound_widgets::scroll::{
-    emit_scroll_view, scrollbar_thumb_node, scrollbar_track_node, ScrollAxis, ScrollState,
-    ScrollViewDesc, ScrollbarAxis,
+    ScrollAxis, ScrollState, ScrollViewDesc, ScrollbarAxis, emit_scroll_view, scrollbar_thumb_node,
+    scrollbar_track_node,
 };
-use unbound_widgets::table::{emit_table, ColumnSpec, TableDesc, TableRow, TableState};
-use unbound_widgets::text_area::{emit_text_area, TextAreaDesc, TextAreaState, TextAreaVisual};
-use unbound_widgets::tree_view::{emit_tree_scrollbar, TreeViewDesc, TreeViewState};
+use unbound_widgets::table::{ColumnSpec, TableDesc, TableRow, TableState, emit_table};
+use unbound_widgets::text_area::{TextAreaDesc, TextAreaState, TextAreaVisual, emit_text_area};
+use unbound_widgets::tree_view::{TreeViewDesc, TreeViewState, emit_tree_scrollbar};
 use unbound_widgets::virtual_grid::{
-    emit_virtual_grid, GridColumnSizing, VirtualGridDesc, VirtualGridState,
+    GridColumnSizing, VirtualGridDesc, VirtualGridState, emit_virtual_grid,
 };
 use unbound_widgets::{ControlState, OverflowStrategy, ShellIcon, TextCtx, WidgetCatalogId};
 use unbound_world::TreeRow;

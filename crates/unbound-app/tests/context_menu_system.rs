@@ -12,8 +12,8 @@ use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, Eve
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
-    address_bar_sub_node, tree_toggle_node, AddressBarHitKind, MenuComposer, MenuContribution,
-    MenuDesc, MenuItem, MenuSection,
+    AddressBarHitKind, MenuComposer, MenuContribution, MenuDesc, MenuItem, MenuSection,
+    address_bar_sub_node, tree_toggle_node,
 };
 
 const ANCHOR_KEY: u64 = 0xA001;

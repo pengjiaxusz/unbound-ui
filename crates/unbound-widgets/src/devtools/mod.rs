@@ -22,11 +22,11 @@ mod i18n;
 pub use i18n::{DevToolsLocale, DevToolsStrings};
 
 pub use emit::{
-    compute_detail_content_height, compute_panel_layout, compute_tree_content_height,
-    emit_devtools_highlight_overlay, emit_devtools_highlight_overlay_with_shaper,
-    emit_devtools_panel, emit_devtools_panel_with_shaper, DevToolsPanelLayout, DevToolsPanelOutput,
     DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
-    DEVTOOLS_PANEL_Z_MAX,
+    DEVTOOLS_PANEL_Z_MAX, DevToolsPanelLayout, DevToolsPanelOutput, compute_detail_content_height,
+    compute_panel_layout, compute_tree_content_height, emit_devtools_highlight_overlay,
+    emit_devtools_highlight_overlay_with_shaper, emit_devtools_panel,
+    emit_devtools_panel_with_shaper,
 };
 
 /// DevTools 面板热区高位保留键命名空间基址（高 32 位固定为 `0xDEAD_7001`）。
@@ -1787,15 +1787,15 @@ pub fn format_diagnostic_summary(detail: &DevToolsSelectedDetail) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
+        BoxModelMetrics, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH,
+        DEVTOOLS_KEY_BASE, DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsAction,
+        DevToolsDockSide, DevToolsHitTarget, DevToolsNodeItem, DevToolsState, DevToolsTab,
         decode_devtools_key, devtools_close_button_key, devtools_copy_source_key,
         devtools_detail_scroll_key, devtools_dock_toggle_key, devtools_panel_key,
         devtools_pick_button_key, devtools_resize_handle_key, devtools_search_box_key,
         devtools_splitter_handle_key, devtools_tab_key, devtools_toggle_box_model_key,
         devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_scroll_key,
         devtools_tree_toggle_key, devtools_violation_row_key, encode_devtools_key, is_devtools_key,
-        BoxModelMetrics, DevToolsAction, DevToolsDockSide, DevToolsHitTarget, DevToolsNodeItem,
-        DevToolsState, DevToolsTab, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH,
-        DEVTOOLS_KEY_BASE, DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_RIGHT_WIDTH,
     };
     use crate::scroll::ScrollPersistence;
     use rustc_hash::FxHashSet;
@@ -2185,8 +2185,8 @@ mod tests {
     #[test]
     fn selectable_span_hit_slice_and_context_menu_keys_work() {
         use super::{
-            devtools_context_menu_item_key, devtools_context_menu_key,
-            devtools_selectable_span_key, DevToolsSelectableSpan, DevToolsSpanSection,
+            DevToolsSelectableSpan, DevToolsSpanSection, devtools_context_menu_item_key,
+            devtools_context_menu_key, devtools_selectable_span_key,
         };
 
         let span_key = devtools_selectable_span_key(17);

@@ -11,8 +11,8 @@
 //!   - 沉浸式深色模式同步（`DWMWA_USE_IMMERSIVE_DARK_MODE`）。
 //!   - Windows 10 / 11 窗口阴影恢复（`DwmExtendFrameIntoClientArea`）。
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 pub use unbound_math::Rect;
 
@@ -387,24 +387,24 @@ mod win32 {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
-    use ::windows::core::BOOL;
     use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use ::windows::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
     };
     use ::windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
     };
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use ::windows::Win32::UI::Controls::MARGINS;
     use ::windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, IsIconic, IsZoomed, SetWindowPos, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-        HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+        GetClientRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTCLOSE, HTLEFT,
+        HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsZoomed,
         NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SHOWWINDOW,
+        SetWindowPos, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SHOWWINDOW,
     };
+    use ::windows::core::BOOL;
 
     const SUBCLASS_ID: usize = 0x554E42; // "UNB" in hex
 
@@ -536,7 +536,7 @@ mod win32 {
     /// [`super::probe_immersive_backdrop`]。
     pub fn probe_immersive_backdrop(hwnd: isize) -> Option<i32> {
         use ::windows::Win32::Graphics::Dwm::{
-            DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
+            DWMWINDOWATTRIBUTE, DwmGetWindowAttribute, DwmSetWindowAttribute,
         };
 
         if hwnd == 0 {
@@ -936,8 +936,8 @@ mod win32 {
         frame: &crate::window::WindowIconFrame,
     ) -> Option<::windows::Win32::UI::WindowsAndMessaging::HICON> {
         use ::windows::Win32::Graphics::Gdi::{
-            CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-            DIB_RGB_COLORS, HGDIOBJ,
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
+            DeleteObject, HGDIOBJ,
         };
         use ::windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
 
@@ -1024,7 +1024,7 @@ mod win32 {
     /// 将多分辨率窗口图标写入指定 `HWND` 的大小图标槽位（`WM_SETICON`）。
     pub fn set_window_icon(hwnd: isize, icon: &crate::window::WindowIcon) -> bool {
         use ::windows::Win32::UI::WindowsAndMessaging::{
-            GetSystemMetrics, SendMessageW, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON,
+            GetSystemMetrics, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON, SendMessageW,
             WM_SETICON,
         };
 
@@ -1087,10 +1087,10 @@ mod win32 {
 
     /// 读取 Windows 注册表 `AppsUseLightTheme` 判断当前系统是否偏好深色模式。
     pub fn system_prefers_dark_mode() -> Option<bool> {
-        use ::windows::core::w;
         use ::windows::Win32::System::Registry::{
-            RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
+            HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW,
         };
+        use ::windows::core::w;
 
         let mut data: u32 = 1;
         let mut size = core::mem::size_of::<u32>() as u32;

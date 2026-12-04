@@ -17,7 +17,7 @@
 use unbound_math::Vec2;
 
 use crate::cursor::{CursorKind, CursorSource, CursorStack};
-use crate::hit::{pick, pick_stack, HitRegion, PORTAL_LAYER};
+use crate::hit::{HitRegion, PORTAL_LAYER, pick, pick_stack};
 use crate::pointer::{PointerButton, PointerConfig, PointerEvent, PointerState};
 
 /// 将指针输入路由到各命中区域。
@@ -514,7 +514,7 @@ mod tests {
     fn a_grab_capture_turns_grabbing_only_while_dragging() {
         let mut r = router();
         r.set_regions(vec![
-            HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Grab)
+            HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Grab),
         ]);
         r.pointer_move(Vec2::new(10.0, 10.0));
         assert_eq!(r.cursor(), CursorKind::Grab);
@@ -552,8 +552,10 @@ mod tests {
     #[test]
     fn a_click_on_a_rounded_button_ignores_the_corner() {
         let mut r = router();
-        r.set_regions(vec![HitRegion::new(5, 1, 0, rect(0.0, 0.0, 100.0, 100.0))
-            .with_shape(Shape::Rounded { radii: [30.0; 4] })]);
+        r.set_regions(vec![
+            HitRegion::new(5, 1, 0, rect(0.0, 0.0, 100.0, 100.0))
+                .with_shape(Shape::Rounded { radii: [30.0; 4] }),
+        ]);
         let corner = r.pointer_down(Vec2::new(2.0, 2.0), 0.0).unwrap();
         assert_eq!(corner.target(), None);
         let centre = r.pointer_down(Vec2::new(50.0, 50.0), 0.1).unwrap();
@@ -802,9 +804,11 @@ mod tests {
                 ..
             }
         )));
-        assert!(!up_events
-            .iter()
-            .any(|ev| matches!(ev, PointerEvent::Click { .. })));
+        assert!(
+            !up_events
+                .iter()
+                .any(|ev| matches!(ev, PointerEvent::Click { .. }))
+        );
     }
 
     #[test]

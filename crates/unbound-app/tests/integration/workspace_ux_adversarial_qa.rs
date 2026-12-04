@@ -11,21 +11,21 @@ use std::sync::{Arc, Mutex};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
-    mix_key, AppContext, AppEvent, AppKey, AppRuntime, Application, DragCancelReason,
-    DragUpgradeMode, EventOutcome, GhostPurpose, LivePreviewRenderMode, Modifiers,
-    MultiWindowCoordinator, TabDragPhase, TearOutFrameSnapshot, ViewBuilder, WatchdogTickInput,
+    AppContext, AppEvent, AppKey, AppRuntime, Application, DragCancelReason, DragUpgradeMode,
+    EventOutcome, GhostPurpose, LivePreviewRenderMode, MAX_TEAR_OUT_WORK_AREA_RATIO,
+    MIN_TEAR_OUT_PREVIEW_SIZE, Modifiers, MultiWindowCoordinator, TabDragPhase,
+    TearOutFrameSnapshot, ViewBuilder, WORKSPACE_SHELL_BASE_KEY, WatchdogTickInput,
     WatchdogVerdict, WindowCommand, WorkspaceContentRenderContext, WorkspaceDelegate,
-    WorkspaceShellConfig, WorkspaceTabMeta, WorkspaceWindowShell, MAX_TEAR_OUT_WORK_AREA_RATIO,
-    MIN_TEAR_OUT_PREVIEW_SIZE, WORKSPACE_SHELL_BASE_KEY,
+    WorkspaceShellConfig, WorkspaceTabMeta, WorkspaceWindowShell, mix_key,
 };
 use unbound_gpu::data::PrimType;
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{WindowConfig, WindowId as PlatformWindowId};
 use unbound_widgets::{
-    build_drag_hud_layout, format_unnamed_nested_title, workspace_tab_card_node,
-    workspace_tab_close_node, DragFeedbackHudSpec, DragHudTone, WorkspaceZLayer,
-    TITLE_BAR_MAXIMIZE_ID, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
+    DragFeedbackHudSpec, DragHudTone, TITLE_BAR_MAXIMIZE_ID, WORKSPACE_PINNED_TAB_WIDTH,
+    WORKSPACE_TAB_MIN_WIDTH, WorkspaceZLayer, build_drag_hud_layout, format_unnamed_nested_title,
+    workspace_tab_card_node, workspace_tab_close_node,
 };
 use unbound_workspace::{
     ActiveDragKind, BeforeCloseContext, CloseDecision, ContentId, DockCandidate, EscCancelStep,
@@ -1950,9 +1950,10 @@ fn qa_14_fused_shell_edge_title_strip_and_tab_zero_false_trigger() {
     let blank_drag = fused.drag_strip_rect.center();
     rt.pointer_move(blank_drag);
     rt.pointer_down(blank_drag, PointerButton::Left);
-    assert!(rt
-        .drain_window_commands()
-        .contains(&WindowCommand::StartDrag));
+    assert!(
+        rt.drain_window_commands()
+            .contains(&WindowCommand::StartDrag)
+    );
     assert!(rt.app().shell.borrow().active_tab_drag().is_none());
     assert!(rt.app().shell.borrow().active_drag_hud().is_none());
     rt.pointer_up(blank_drag, PointerButton::Left);
@@ -1963,9 +1964,10 @@ fn qa_14_fused_shell_edge_title_strip_and_tab_zero_false_trigger() {
         .widget_rect(TITLE_BAR_MAXIMIZE_ID)
         .expect("maximize button");
     real_click(&mut rt, max_rect.center());
-    assert!(rt
-        .drain_window_commands()
-        .contains(&WindowCommand::ToggleMaximize));
+    assert!(
+        rt.drain_window_commands()
+            .contains(&WindowCommand::ToggleMaximize)
+    );
     assert_eq!(
         rt.app().shell.borrow().workspace().total_leaf_tab_count(),
         2

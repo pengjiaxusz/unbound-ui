@@ -8,8 +8,8 @@
 //!
 //!
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use unbound_app::{
     AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, Locale,
@@ -28,7 +28,7 @@ use unbound_math::Vec2;
 
 use crate::pages::PageId;
 use crate::shell::{
-    ClipboardRequest, GalleryApp, Interaction, CONTENT_SCROLL_AREA_ID, LIST_SCROLL_AREA_IDS,
+    CONTENT_SCROLL_AREA_ID, ClipboardRequest, GalleryApp, Interaction, LIST_SCROLL_AREA_IDS,
     NAV_SCROLL_AREA_ID, PARITY_LIST_SCROLL_AREA_ID,
 };
 use crate::state::ThemeMode;

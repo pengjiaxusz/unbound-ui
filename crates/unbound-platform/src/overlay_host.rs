@@ -419,10 +419,10 @@ pub fn probe_hwnd_occluded(hwnd: isize) -> bool {
     #[cfg(windows)]
     {
         use ::windows::Win32::Foundation::{HWND, RECT};
-        use ::windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+        use ::windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
         use ::windows::Win32::UI::WindowsAndMessaging::{
-            GetWindow, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, GWL_EXSTYLE,
-            GW_HWNDPREV, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+            GW_HWNDPREV, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowRect, IsIconic,
+            IsWindowVisible, WS_EX_LAYERED, WS_EX_TRANSPARENT,
         };
         use core::ffi::c_void;
 

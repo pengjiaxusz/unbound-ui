@@ -17,7 +17,7 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use unbound_math::{Affine2, Rect, Vec2};
-use unbound_vector::{hit_quad, QuadSegment};
+use unbound_vector::{QuadSegment, hit_quad};
 
 use crate::cursor::CursorKind;
 
@@ -284,11 +284,7 @@ pub fn rounded_rect_sdf(bounds: Rect, radii: [f32; 4], point: Vec2) -> f32 {
     }
     let local = point - bounds.center();
     let radius = if local.x >= 0.0 {
-        if local.y >= 0.0 {
-            radii[2]
-        } else {
-            radii[1]
-        }
+        if local.y >= 0.0 { radii[2] } else { radii[1] }
     } else if local.y >= 0.0 {
         radii[3]
     } else {

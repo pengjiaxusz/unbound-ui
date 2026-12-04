@@ -115,7 +115,7 @@ pub fn pointer_offset(
 mod tests {
     use super::*;
     use unbound_widgets::text_input::{
-        reduce_text_input, TextEditState, TextInputDesc, TextInputEvent,
+        TextEditState, TextInputDesc, TextInputEvent, reduce_text_input,
     };
 
     /// 组合下划线必须落在基线下方，而不是压进拼音字母的墨水底边。

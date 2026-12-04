@@ -16,7 +16,7 @@ use crate::events::WorkspaceLifecycleEvent;
 use crate::id::{ContentId, NodeId, SlotId, WindowId};
 use crate::policy::{CloseActivationOrder, DragPolicy, WorkspacePolicy};
 use crate::tree::{
-    normalize_tree, LayoutNode, SplitDirection, SplitNode, TabGroupNode, TabSlot, TabSlotKind,
+    LayoutNode, SplitDirection, SplitNode, TabGroupNode, TabSlot, TabSlotKind, normalize_tree,
 };
 use crate::undo::TopologyChangeKind;
 use crate::workspace::Workspace;
@@ -2305,11 +2305,12 @@ mod tests {
             )
             .expect("create nested workbench");
         assert_eq!(ws.root().group_nesting_depth(inner_group), Some(1));
-        assert!(ws
-            .root()
-            .find_group(root_group)
-            .and_then(|g| g.find_slot(nested_slot))
-            .is_some());
+        assert!(
+            ws.root()
+                .find_group(root_group)
+                .and_then(|g| g.find_slot(nested_slot))
+                .is_some()
+        );
 
         // 策略关闭 allow_nested_workbench 时拒绝创建。
         ws.policy_mut().allow_nested_workbench = false;
@@ -2509,10 +2510,12 @@ mod tests {
                 ..
             } if target_group_id == inner_group
         ));
-        assert!(session
-            .candidate_stack()
-            .iter()
-            .all(|c| !matches!(c.candidate, DockCandidate::RootEdge { .. })));
+        assert!(
+            session
+                .candidate_stack()
+                .iter()
+                .all(|c| !matches!(c.candidate, DockCandidate::RootEdge { .. }))
+        );
 
         // 允许拖入外层可见标签条（y = 18.0 落在 g0 的 tab_bar_rect 内）。
         let outer_tab_bar_update =

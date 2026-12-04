@@ -23,11 +23,11 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::TextEngine;
 use unbound_widgets::{ImageAssetResolver, ResolvedImage};
 
+use crate::DirtyFlags;
 use crate::bc7_assets::{Bc7AssetPool, Bc7GpuOp, CompressedAssetState};
 use crate::video::{
     VideoSurfaceHandle, VideoSurfaceManager, VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState,
 };
-use crate::DirtyFlags;
 
 /// 外部托管 RGBA8 纹理的逻辑句柄。
 ///
@@ -584,8 +584,8 @@ impl AssetHub {
                         width,
                         height,
                     };
-                    let gen = self.slot_generations.entry(slot).or_insert(0);
-                    *gen = gen.saturating_add(1).max(1);
+                    let generation = self.slot_generations.entry(slot).or_insert(0);
+                    *generation = generation.saturating_add(1).max(1);
                 }
                 self.external_ops.push(ExternalTextureOp::Update {
                     handle,
@@ -690,8 +690,8 @@ impl AssetHub {
                     width: record.width,
                     height: record.height,
                 };
-                let gen = self.slot_generations.entry(slot).or_insert(0);
-                *gen = gen.saturating_add(1).max(1);
+                let generation = self.slot_generations.entry(slot).or_insert(0);
+                *generation = generation.saturating_add(1).max(1);
             }
             Err(_) => {
                 record.state = ExternalTextureState::Failed;
@@ -797,8 +797,8 @@ impl AssetHub {
             self.blurred_slots.remove(&stale);
             self.slot_generations.remove(&stale);
         }
-        let gen = self.slot_generations.entry(slot).or_insert(0);
-        *gen = gen.saturating_add(1).max(1);
+        let generation = self.slot_generations.entry(slot).or_insert(0);
+        *generation = generation.saturating_add(1).max(1);
         old
     }
 
@@ -849,9 +849,9 @@ impl AssetHub {
 
     /// 手动递增源纹理槽位的内容代次（例如原地像素覆写后通知模糊管线刷新）。
     pub fn bump_slot_generation(&mut self, source_slot: u32) -> u64 {
-        let gen = self.slot_generations.entry(source_slot).or_insert(0);
-        *gen = gen.saturating_add(1).max(1);
-        *gen
+        let generation = self.slot_generations.entry(source_slot).or_insert(0);
+        *generation = generation.saturating_add(1).max(1);
+        *generation
     }
 
     /// 查询当前视频表面子系统的帧级观测指标快照。

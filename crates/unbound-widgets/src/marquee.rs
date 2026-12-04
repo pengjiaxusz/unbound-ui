@@ -8,20 +8,20 @@
 //!   `1px` 强调色描边与 `2px` 圆角，并强制绑定视口裁剪节点，绝不溢出视口。
 
 use unbound_gpu::data::{
-    pack_rgba8, BlendMode, GpuClipNode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+    BlendMode, GpuClipNode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
 use unbound_math::color::linear_to_srgb;
 use unbound_math::{Color, Rect, Vec2};
 use unbound_theme::Token;
 
-use crate::primitive;
 use crate::WidgetOutput;
+use crate::primitive;
 
 pub use crate::scroll::{
-    compute_edge_autoscroll_2d, compute_edge_autoscroll_velocity_2d, EdgeAutoScrollConfig,
-    EdgeScrollAxes, DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S,
-    DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP, DEFAULT_EDGE_AUTOSCROLL_MIN_SPEED_DP_S,
-    DEFAULT_EDGE_AUTOSCROLL_OUTER_MAX_SPEED_DP_S,
+    DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP,
+    DEFAULT_EDGE_AUTOSCROLL_MIN_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_OUTER_MAX_SPEED_DP_S,
+    EdgeAutoScrollConfig, EdgeScrollAxes, compute_edge_autoscroll_2d,
+    compute_edge_autoscroll_velocity_2d,
 };
 
 /// 框选起拖默认欧氏距离死区（单位：逻辑像素 dp）。
@@ -441,7 +441,7 @@ pub fn emit_marquee_overlay(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_gpu::data::{unpack_rgba8, CLIP_NONE};
+    use unbound_gpu::data::{CLIP_NONE, unpack_rgba8};
 
     #[test]
     fn marquee_mode_follows_strict_modifier_priority() {

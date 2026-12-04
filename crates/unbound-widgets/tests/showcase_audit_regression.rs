@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use unbound_gpu::data::{GpuPayload, PrimType, SubElement};
-use unbound_gpu::{GpuClipNode, CLIP_NONE};
+use unbound_gpu::{CLIP_NONE, GpuClipNode};
 use unbound_math::Rect;
 use unbound_text::{GlyphCache, GlyphQuad, TextEngine};
 use unbound_theme::Token;
@@ -17,10 +17,10 @@ use unbound_widgets::calendar_date_picker::{CalendarDatePickerDesc, CalendarDate
 use unbound_widgets::date_picker::NaiveDate;
 use unbound_widgets::rich_text_line::ColoredGlyphQuad;
 use unbound_widgets::search_box::{
-    emit_search_box, SearchBoxDesc, SearchBoxMode, SearchBoxState, SearchBoxVisual, SearchItem,
+    SearchBoxDesc, SearchBoxMode, SearchBoxState, SearchBoxVisual, SearchItem, emit_search_box,
 };
 use unbound_widgets::tag_input::{
-    layout_tags, TagInputDesc, TagInputState, TAG_CLOSE, TAG_CLOSE_RIGHT_INSET,
+    TAG_CLOSE, TAG_CLOSE_RIGHT_INSET, TagInputDesc, TagInputState, layout_tags,
 };
 use unbound_widgets::{
     ControlState, OverlaySurface, ShellIcon, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,

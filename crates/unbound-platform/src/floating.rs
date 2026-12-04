@@ -603,11 +603,7 @@ pub fn place_anchor_rect_avoid(
     let y_above = i64::from(anchor.y) - gap64 - i64::from(h);
 
     let y = if work_area.is_empty() {
-        if prefer_below {
-            y_below
-        } else {
-            y_above
-        }
+        if prefer_below { y_below } else { y_above }
     } else {
         let wa_top = i64::from(work_area.y);
         let wa_bottom = wa_top + i64::from(work_area.height);
@@ -990,13 +986,13 @@ pub fn work_area_for_point(x: i32, y: i32) -> Option<MonitorWorkArea> {
 #[cfg(windows)]
 pub(crate) mod win32_monitors {
     use super::*;
-    use ::windows::core::BOOL;
     use ::windows::Win32::Foundation::{LPARAM, POINT, RECT};
     use ::windows::Win32::Graphics::Gdi::{
-        EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO,
-        MONITOR_DEFAULTTONEAREST,
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+        MonitorFromPoint,
     };
     use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use ::windows::core::BOOL;
 
     /// Win32 主显示器标志位（对应 `MONITORINFOF_PRIMARY`）。
     const MONITORINFOF_PRIMARY_FLAG: u32 = 1;

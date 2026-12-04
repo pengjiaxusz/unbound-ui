@@ -463,11 +463,7 @@ pub fn primary_screen_scale() -> f32 {
 
         // SAFETY: 无参数的系统指标查询，不涉及指针或句柄。
         let dpi = unsafe { GetDpiForSystem() };
-        if dpi > 0 {
-            dpi as f32 / 96.0
-        } else {
-            1.0
-        }
+        if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 }
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -515,7 +511,7 @@ fn windows_wallpaper_path() -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
 
     use windows::Win32::UI::WindowsAndMessaging::{
-        SystemParametersInfoW, SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
     };
 
     let mut buffer = vec![0u16; 2048];
@@ -544,7 +540,7 @@ mod tests {
     use super::*;
     use crate::mica::{DEFAULT_MAX_WIDTH, DEFAULT_SIGMA};
     use crate::selection::MaterialKind;
-    use crate::stats::{texture_statistics, StatisticsRequest};
+    use crate::stats::{StatisticsRequest, texture_statistics};
 
     #[test]
     fn a_wallpaper_path_is_absolute_when_available() {

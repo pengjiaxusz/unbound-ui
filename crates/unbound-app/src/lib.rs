@@ -29,18 +29,19 @@ use accesskit::Role;
 use crossbeam_channel::{Receiver, Sender};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yAction, A11yNode, SemanticIntent};
-use unbound_abi::{Dim, NodeFlags, RawNodeDesc, PORTAL_Z_BASE};
+use unbound_abi::{Dim, NodeFlags, PORTAL_Z_BASE, RawNodeDesc};
 use unbound_gpu::atlas::AtlasUpload;
 use unbound_gpu::data::{
-    BlendMode, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags, PrimType,
-    SubElement, CLIP_NONE,
+    BlendMode, CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags,
+    PrimType, SubElement,
 };
 use unbound_input::{
-    detect_conflicts, is_forbidden_global_left_click, should_isolate_for_text_input, CommandId,
-    CommandMeta, CommandRegistry, CommandSource, CursorKind, DefaultBinding, EffectiveBinding,
-    FocusCause, FocusKey, FocusManager, InputChord, InputSequence, KeyChord, KeyName, Keymap,
-    KeymapOverrides, MouseButton, PointerButton, PointerEvent, Router, ShortcutConflict,
-    ShortcutContextStack, ShortcutEngine, ShortcutInputEvent, TriggerPhase, WheelDirection,
+    CommandId, CommandMeta, CommandRegistry, CommandSource, CursorKind, DefaultBinding,
+    EffectiveBinding, FocusCause, FocusKey, FocusManager, InputChord, InputSequence, KeyChord,
+    KeyName, Keymap, KeymapOverrides, MouseButton, PointerButton, PointerEvent, Router,
+    ShortcutConflict, ShortcutContextStack, ShortcutEngine, ShortcutInputEvent, TriggerPhase,
+    WheelDirection, detect_conflicts, is_forbidden_global_left_click,
+    should_isolate_for_text_input,
 };
 use unbound_layout::{LayoutEngine, LayoutStats};
 use unbound_math::{Rect, Vec2};
@@ -50,7 +51,7 @@ use unbound_widgets::alert::AlertDesc;
 use unbound_widgets::badge::BadgeDesc;
 use unbound_widgets::button::ButtonDesc;
 use unbound_widgets::checkbox::CheckboxDesc;
-use unbound_widgets::diff::{diff_primitives, SceneDiff};
+use unbound_widgets::diff::{SceneDiff, diff_primitives};
 use unbound_widgets::divider::DividerDesc;
 use unbound_widgets::progress::{ProgressDesc, ProgressState};
 use unbound_widgets::slider::SliderDesc;
@@ -109,67 +110,68 @@ pub mod workspace_drag;
 pub mod workspace_shell;
 
 pub use appearance::{
+    AppearanceCaps, AppearanceDiff, AppearanceIntent, BackdropChannel, WindowAppearance,
     apply_appearance_diff_to_platform, apply_appearance_diff_to_window, backdrop_channel_request,
-    dwm_material_to_platform, AppearanceCaps, AppearanceDiff, AppearanceIntent, BackdropChannel,
-    WindowAppearance,
+    dwm_material_to_platform,
 };
 pub use assets::{
     AssetHub, AssetResidency, ExternalTextureHandle, ExternalTextureOp, ExternalTextureState,
     TextureBlurRequest,
 };
 pub use backdrop::{
-    fallback_reason_zh, is_mica_ready_event, material_name_zh, plan_summary_zh, MicaBackdrop,
-    WindowBackdropController, MICA_READY_EVENT_ID,
+    MICA_READY_EVENT_ID, MicaBackdrop, WindowBackdropController, fallback_reason_zh,
+    is_mica_ready_event, material_name_zh, plan_summary_zh,
 };
 pub use bc7_assets::{Bc7GpuOp, CompressedAssetState, DEFAULT_BC7_VRAM_BUDGET_BYTES};
 pub use canvas_camera::CanvasCamera2D;
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
 pub use crash::{
-    clear_breadcrumbs, install_panic_hook, install_runtime_fault_handler, is_headless_or_ci_env,
-    recent_breadcrumbs, record_breadcrumb, report_runtime_fault, runtime_metadata,
-    set_runtime_metadata, CrashBreadcrumb, CrashBreadcrumbRing, CrashReportCallback,
-    CrashReportConfig, GpuRecoveryBreaker, PanicReport, RuntimeFaultCallback, RuntimeFaultConfig,
-    RuntimeFaultKind, RuntimeFaultReport, RuntimeMetadata, DEFAULT_GPU_RECOVERY_MAX_FAILURES,
-    DEFAULT_GPU_RECOVERY_WINDOW_SECS, MAX_CRASH_BREADCRUMBS,
+    CrashBreadcrumb, CrashBreadcrumbRing, CrashReportCallback, CrashReportConfig,
+    DEFAULT_GPU_RECOVERY_MAX_FAILURES, DEFAULT_GPU_RECOVERY_WINDOW_SECS, GpuRecoveryBreaker,
+    MAX_CRASH_BREADCRUMBS, PanicReport, RuntimeFaultCallback, RuntimeFaultConfig, RuntimeFaultKind,
+    RuntimeFaultReport, RuntimeMetadata, clear_breadcrumbs, install_panic_hook,
+    install_runtime_fault_handler, is_headless_or_ci_env, recent_breadcrumbs, record_breadcrumb,
+    report_runtime_fault, runtime_metadata, set_runtime_metadata,
 };
 pub use floating_host::{
-    compute_drag_proxy_rect, effective_policy, DragProxyGhostState, FloatingHost,
-    FloatingHostState, FloatingWindowSpec, DEFAULT_DRAG_PROXY_CURSOR_OFFSET,
+    DEFAULT_DRAG_PROXY_CURSOR_OFFSET, DragProxyGhostState, FloatingHost, FloatingHostState,
+    FloatingWindowSpec, compute_drag_proxy_rect, effective_policy,
 };
 pub use form::{FormBindingStore, FormMutator, WidgetValue};
 pub use gesture::{
-    parse_gesture_key, resolve_anchor_point, resolve_outside_window_point, DockCandidateSnapshot,
-    DragDiagnosticsSnapshot, DragModifiersSnapshot, DragWindowSummary, DropNegotiationSnapshot,
-    GestureCancelReason, GestureLeaseState, GestureLeaseVerdict, GesturePointerButton,
-    SemanticAnchor, SemanticAnchorTarget, StagedGestureAction, DEFAULT_GESTURE_LEASE_TIMEOUT_MS,
+    DEFAULT_GESTURE_LEASE_TIMEOUT_MS, DockCandidateSnapshot, DragDiagnosticsSnapshot,
+    DragModifiersSnapshot, DragWindowSummary, DropNegotiationSnapshot, GestureCancelReason,
+    GestureLeaseState, GestureLeaseVerdict, GesturePointerButton, SemanticAnchor,
+    SemanticAnchorTarget, StagedGestureAction, parse_gesture_key, resolve_anchor_point,
+    resolve_outside_window_point,
 };
 pub use gesture_session::{
     GesturePhase, GestureSession, GestureSessionError, GestureSessionManager, GestureStepOutcome,
     GestureTermination,
 };
 pub use guest_bridge::GuestAppAdapter;
-pub use i18n::{global_locale, set_global_locale, I18nBundle, LayoutDirection, Locale};
+pub use i18n::{I18nBundle, LayoutDirection, Locale, global_locale, set_global_locale};
 pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};
 pub use key_scope::KeyScope;
 pub use layer_transition::{
-    CrossFadeLayer, LayerCrossFadeState, OpacityEasing, OpacityTransitionConfig,
-    DEFAULT_CROSS_FADE_DURATION, DEFAULT_MIN_VISIBLE_OPACITY,
+    CrossFadeLayer, DEFAULT_CROSS_FADE_DURATION, DEFAULT_MIN_VISIBLE_OPACITY, LayerCrossFadeState,
+    OpacityEasing, OpacityTransitionConfig,
 };
 pub use local_hover::LocalHoverState;
 pub use multi_window::{
-    run_multi_window, run_multi_window_with_config, BeforeRenderHook, CrossWindowDragRoute,
-    CrossWindowDragTargetState, GhostPurpose, MultiWindowConfig, MultiWindowCoordinator,
-    MultiWindowFactory, WindowAcquireStrategy, WindowContext, WindowCreatedHook, WindowGeometry,
-    WindowLaunchToken,
+    BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState, GhostPurpose,
+    MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory, WindowAcquireStrategy,
+    WindowContext, WindowCreatedHook, WindowGeometry, WindowLaunchToken, run_multi_window,
+    run_multi_window_with_config,
 };
 pub use overlay_manager::OverlayManager;
 pub use performance::{
-    FrameTelemetryInput, PerformanceCollector, DISPLAY_THROTTLE_MS, IDLE_WAKE_THRESHOLD_MS,
-    MANAGED_PERF_MONITOR_KEY,
+    DISPLAY_THROTTLE_MS, FrameTelemetryInput, IDLE_WAKE_THRESHOLD_MS, MANAGED_PERF_MONITOR_KEY,
+    PerformanceCollector,
 };
 pub use persistence::{
-    PersistedScrollEntry, PersistedUiStateSnapshot, ScrollPersistenceManager, ScrollRestoreTicket,
-    DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, PERSISTED_UI_STATE_SCHEMA_VERSION,
+    DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedScrollEntry,
+    PersistedUiStateSnapshot, ScrollPersistenceManager, ScrollRestoreTicket,
 };
 pub use router::{RouteEntry, RouterStack, TransitionDirection};
 pub use scene_upload::{
@@ -177,43 +179,43 @@ pub use scene_upload::{
 };
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
-    overflow_menu_item_key, overflow_menu_popup_key, select_option_key, select_popup_key,
-    SettingsCard,
+    SettingsCard, overflow_menu_item_key, overflow_menu_popup_key, select_option_key,
+    select_popup_key,
 };
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use telemetry::{
-    ResourceTelemetryInput, ResourceTelemetrySampler, ResourceTelemetrySnapshot,
-    DEFAULT_TELEMETRY_SAMPLE_INTERVAL,
+    DEFAULT_TELEMETRY_SAMPLE_INTERVAL, ResourceTelemetryInput, ResourceTelemetrySampler,
+    ResourceTelemetrySnapshot,
 };
 pub use testing::{HeadlessTestHarness, InteractionDriver};
 #[cfg(feature = "offscreen-test")]
 pub use testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use theme_driver::{
-    make_theme_snapshot_key, ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver,
+    ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver, make_theme_snapshot_key,
 };
 pub use tile_assets::{
-    ResolvedTile, TileAtlasEntryState, TileAtlasHandle, TileAtlasOp, TileAtlasPool,
-    DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES,
+    DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES, ResolvedTile, TileAtlasEntryState, TileAtlasHandle,
+    TileAtlasOp, TileAtlasPool,
 };
 pub use tray::{
-    build_tray_menu_tree, compute_tray_menu_popup_rect, ManagedTrayHost, TrayCustomMenuHost,
+    DEFAULT_CUSTOM_MENU_TIMEOUT_MS, ManagedTrayHost, TrayCustomMenuHost,
     TrayCustomMenuPresentResult, TrayCustomMenuRequest, TrayMappedMenu, TrayMenuAnchor,
     TrayMenuClaimState, TrayMenuDispatchKind, TrayMenuPresentationOutcome,
-    TrayMenuPresentationPolicy, TrayMenuRenderFrame, TrayMenuRequestId,
-    DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
+    TrayMenuPresentationPolicy, TrayMenuRenderFrame, TrayMenuRequestId, build_tray_menu_tree,
+    compute_tray_menu_popup_rect,
 };
 pub use unbound_abi::{FillColor, NodeCursorIcon};
 pub use unbound_input::CustomCursorId;
 pub use unbound_widgets::DevToolsPolicy;
 pub use unbound_widgets::{
-    build_drag_hud_layout, emit_canvas_tile_layer_in_layer, emit_checkerboard,
-    emit_drag_feedback_hud, emit_drag_feedback_hud_with_text, emit_draw_list,
-    emit_draw_list_in_layer, emit_draw_list_in_layer_with_text, emit_draw_list_with_text,
-    emit_gradient_surface, emit_tiled_image, position_drag_hud_rect, triangulate_polygon,
     CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, CheckerboardDesc,
     DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dColor,
     Draw2dCommand, Draw2dListDesc, ExternalDropHint, GradientDirection, GradientSurfaceDesc,
-    TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+    TiledImageDesc, TilingBasis, TilingMode, TilingRange, build_drag_hud_layout,
+    emit_canvas_tile_layer_in_layer, emit_checkerboard, emit_drag_feedback_hud,
+    emit_drag_feedback_hud_with_text, emit_draw_list, emit_draw_list_in_layer,
+    emit_draw_list_in_layer_with_text, emit_draw_list_with_text, emit_gradient_surface,
+    emit_tiled_image, position_drag_hud_rect, triangulate_polygon,
 };
 pub use unbound_widgets::{
     CpuStageTiming, CustomMetric, GpuStageTiming, PerformanceChartMetric, PerformanceFrameSample,
@@ -221,15 +223,15 @@ pub use unbound_widgets::{
     PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
 };
 pub use unbound_workspace::{
-    negotiate_drop_target, resolve_file_drop_effect, ActiveDragKind, DragConflict, DragGatePhase,
-    DragImageData, DragModifiers, DragMoveOutcome, DragPayload, DragReleaseOutcome,
-    DragSessionArbitrator, DragSourceGate, DragStartSurface, DragTypeId, DropContext, DropEffect,
-    DropResponse, DropTarget, HoldGate, StandardPayload, TabHoverActivateTimer, TabHoverActivated,
-    TabHoverTarget, VirtualFileDesc,
+    ActiveDragKind, DragConflict, DragGatePhase, DragImageData, DragModifiers, DragMoveOutcome,
+    DragPayload, DragReleaseOutcome, DragSessionArbitrator, DragSourceGate, DragStartSurface,
+    DragTypeId, DropContext, DropEffect, DropResponse, DropTarget, HoldGate, StandardPayload,
+    TabHoverActivateTimer, TabHoverActivated, TabHoverTarget, VirtualFileDesc,
+    negotiate_drop_target, resolve_file_drop_effect,
 };
 pub use window_content_overlay::{
-    ActiveWindowContentOverlay, OcclusionCullingStats, WindowContentOverlayDesc,
-    WindowContentOverlayMode, WindowContentOverlayState, WINDOW_CONTENT_OVERLAY_Z_BASE,
+    ActiveWindowContentOverlay, OcclusionCullingStats, WINDOW_CONTENT_OVERLAY_Z_BASE,
+    WindowContentOverlayDesc, WindowContentOverlayMode, WindowContentOverlayState,
 };
 
 /// 非 Portal 全悬浮亚克力浮岛（`floating_acrylic_row`/`floating_acrylic_column` 及独立 `acrylic_flyout`）的默认基准绘制深度。
@@ -303,49 +305,50 @@ pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::UiWidget;
 pub use unbound_widgets::slider::{Orientation, SliderOrientation};
 pub use unbound_widgets::{
+    MEDIA_DEFAULT_FPS, MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS, MEDIA_PREVIEW_GAP,
+    MEDIA_PROGRESS_THUMB_DIAMETER, MEDIA_PROGRESS_TRACK_ACTIVE_HEIGHT, MEDIA_PROGRESS_TRACK_HEIGHT,
+    MEDIA_TRANSPORT_COMPACT_HEIGHT, MEDIA_TRANSPORT_FULL_HEIGHT, MediaProgressBarDesc,
+    MediaProgressBarState, MediaRepeatMode, MediaTransportControlsDesc,
+    MediaTransportControlsLayout, MediaTransportControlsState, MediaTransportLayout,
+    MediaTransportMode, MediaTransportPart, TimeDisplayFormat, TimeDisplayMode,
     compute_contain_preview_size, compute_thumbnail_preview_rect, emit_media_progress_bar,
     emit_media_transport_controls, format_media_time, media_ratio_from_x,
-    media_transport_part_node, MediaProgressBarDesc, MediaProgressBarState, MediaRepeatMode,
-    MediaTransportControlsDesc, MediaTransportControlsLayout, MediaTransportControlsState,
-    MediaTransportLayout, MediaTransportMode, MediaTransportPart, TimeDisplayFormat,
-    TimeDisplayMode, MEDIA_DEFAULT_FPS, MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS,
-    MEDIA_PREVIEW_GAP, MEDIA_PROGRESS_THUMB_DIAMETER, MEDIA_PROGRESS_TRACK_ACTIVE_HEIGHT,
-    MEDIA_PROGRESS_TRACK_HEIGHT, MEDIA_TRANSPORT_COMPACT_HEIGHT, MEDIA_TRANSPORT_FULL_HEIGHT,
+    media_transport_part_node,
 };
-pub use unbound_widgets::{emit_procedural_grid, ProceduralGridDesc};
+pub use unbound_widgets::{ProceduralGridDesc, emit_procedural_grid};
 pub use unbound_workspace::{
-    LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase, LiveTabDragSession,
-    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, DEFAULT_TAB_REATTACH_MARGIN_DP,
+    DEFAULT_TAB_REATTACH_MARGIN_DP, LiveDockIndicator, LiveTabDragAction, LiveTabDragError,
+    LiveTabDragPhase, LiveTabDragSession, LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry,
 };
 pub use video::{
-    VideoSurfaceDesc, VideoSurfaceHandle, VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState,
-    DEFAULT_VIDEO_VRAM_BUDGET_BYTES,
+    DEFAULT_VIDEO_VRAM_BUDGET_BYTES, VideoSurfaceDesc, VideoSurfaceHandle, VideoSurfaceMetrics,
+    VideoSurfaceOp, VideoSurfaceState,
 };
 pub use window_runner::{
-    run_windowed, run_windowed_with_frame_callback, run_windowed_with_hooks,
-    run_windowed_with_hwnd, ViewportPassFactory, WindowedRunner,
+    ViewportPassFactory, WindowedRunner, run_windowed, run_windowed_with_frame_callback,
+    run_windowed_with_hooks, run_windowed_with_hwnd,
 };
 pub use workspace_delegate::{
-    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContentInset,
+    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext,
+    STANDARD_TAB_CONTENT_INSET_X, STANDARD_TAB_CONTENT_INSET_Y, TabContentInset,
     TabContextMenuContext, WorkspaceContentRenderContext, WorkspaceContentSnapshot,
-    WorkspaceDelegate, WorkspaceMenuAction, WorkspaceTabMeta, STANDARD_TAB_CONTENT_INSET_X,
-    STANDARD_TAB_CONTENT_INSET_Y,
+    WorkspaceDelegate, WorkspaceMenuAction, WorkspaceTabMeta,
 };
 pub use workspace_drag::{
-    AnimatedPanePreview, DragCancelReason, DragCoordinatorUpdate, DragUpgradeMode, DragWatchdog,
-    FocusSwitchTarget, GhostWindowDirective, LivePreviewRenderMode, SecondaryDockPackaging,
-    SlotTransferRequest, TabDragPhase, TabDragStartParams, TearOutFrameSnapshot,
-    TitleBarDragAction, WatchdogTickInput, WatchdogVerdict, WindowDragStartParams,
-    WorkspaceDragCommit, WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceDragStartError,
-    WorkspaceWindowDescriptor, DEFAULT_PREVIEW_BORDER_ALPHA, DEFAULT_PREVIEW_BORDER_WIDTH_DP,
+    AnimatedPanePreview, DEFAULT_PREVIEW_BORDER_ALPHA, DEFAULT_PREVIEW_BORDER_WIDTH_DP,
     DEFAULT_SECONDARY_DRAG_OPACITY, DEFAULT_TEAR_OUT_PREVIEW_SIZE, DEFAULT_WATCHDOG_INTERVAL_MS,
-    MAX_TEAR_OUT_WORK_AREA_RATIO, MIN_TEAR_OUT_PREVIEW_SIZE,
+    DragCancelReason, DragCoordinatorUpdate, DragUpgradeMode, DragWatchdog, FocusSwitchTarget,
+    GhostWindowDirective, LivePreviewRenderMode, MAX_TEAR_OUT_WORK_AREA_RATIO,
+    MIN_TEAR_OUT_PREVIEW_SIZE, SecondaryDockPackaging, SlotTransferRequest, TabDragPhase,
+    TabDragStartParams, TearOutFrameSnapshot, TitleBarDragAction, WatchdogTickInput,
+    WatchdogVerdict, WindowDragStartParams, WorkspaceDragCommit, WorkspaceDragCoordinator,
+    WorkspaceDragModifiers, WorkspaceDragStartError, WorkspaceWindowDescriptor,
 };
 pub use workspace_shell::{
-    compute_maximized_drag_restore, resolve_title_bar_drag_mode, MaximizedDragRestoreBounds,
-    MultiWindowTitleBarDragMode, ShellTabDragSession, WholeWindowDockRequest, WorkspaceShellConfig,
-    WorkspaceShellEventOutcome, WorkspaceWindowShell, MAXIMIZED_DRAG_RESTORE_THRESHOLD_DP,
-    WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
+    MAXIMIZED_DRAG_RESTORE_THRESHOLD_DP, MaximizedDragRestoreBounds, MultiWindowTitleBarDragMode,
+    ShellTabDragSession, WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
+    WholeWindowDockRequest, WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
+    compute_maximized_drag_restore, resolve_title_bar_drag_mode,
 };
 
 /// [`ui_key!`] 使用的编译期 64 位 FNV-1a 哈希。
@@ -491,9 +494,7 @@ macro_rules! ui_key {
         const KEY: u64 = $crate::const_fnv1a_hash(file!(), line!(), column!());
         KEY
     }};
-    ($discriminator:expr) => {{
-        $crate::KeyDiscriminator::into_u64($discriminator)
-    }};
+    ($discriminator:expr) => {{ $crate::KeyDiscriminator::into_u64($discriminator) }};
 }
 
 /// [`unbound_widgets::UiWidget`] 的类型擦除 trait 对象适配器。
@@ -15616,7 +15617,7 @@ impl<A: Application> AppRuntime<A> {
                     let resolve_sub_hit =
                         |target: Option<u64>| -> Option<unbound_widgets::AddressBarHitKind> {
                             let key = target?;
-                            use unbound_widgets::{address_bar_sub_node, AddressBarHitKind};
+                            use unbound_widgets::{AddressBarHitKind, address_bar_sub_node};
                             for kind in [
                                 AddressBarHitKind::NavBack,
                                 AddressBarHitKind::NavForward,
@@ -16084,7 +16085,7 @@ impl<A: Application> AppRuntime<A> {
                     let resolve_sub_hit =
                         |target: Option<u64>| -> Option<unbound_widgets::ColumnHeaderHitKind> {
                             let key = target?;
-                            use unbound_widgets::{column_header_sub_node, ColumnHeaderHitKind};
+                            use unbound_widgets::{ColumnHeaderHitKind, column_header_sub_node};
                             for idx in 0..desc.columns.len() {
                                 for kind in [
                                     ColumnHeaderHitKind::ResizeHandle(idx),
@@ -18797,9 +18798,10 @@ mod tests {
             Some((50, 2, 2))
         );
 
-        assert!(rt
-            .asset_hub_mut()
-            .update_external_rgba8(handle, 2, 2, vec![100u8; 16]));
+        assert!(
+            rt.asset_hub_mut()
+                .update_external_rgba8(handle, 2, 2, vec![100u8; 16])
+        );
         assert!(rt.asset_hub_mut().release_external_texture(handle));
         let report2 = rt.frame(0.0);
         assert_eq!(
@@ -18937,29 +18939,31 @@ mod tests {
         assert!(!rt.semantics().is_empty());
         let pending_rect = rt.widget_rect(11).expect("external image laid out");
         assert_eq!(pending_rect.size, Vec2::new(80.0, 60.0));
-        assert!(!rt
-            .scene()
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex == 55));
+        assert!(
+            !rt.scene()
+                .primitives
+                .iter()
+                .any(|p| p.border_token_or_tex == 55)
+        );
 
         rt.asset_hub_mut()
             .commit_external_texture_slot(ext_h, Ok(55));
         let _ = rt.frame(0.0);
         let ready_rect = rt.widget_rect(11).expect("external image still laid out");
         assert_eq!(ready_rect.size, pending_rect.size);
-        assert!(rt
-            .scene()
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex == 55));
+        assert!(
+            rt.scene()
+                .primitives
+                .iter()
+                .any(|p| p.border_token_or_tex == 55)
+        );
     }
 
     #[test]
     fn virtual_list_and_virtual_masonry_only_build_visible_plus_overscan() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use unbound_widgets::{
-            virtual_masonry::MasonryItem, VariableVirtualList, VirtualMasonryDesc,
+            VariableVirtualList, VirtualMasonryDesc, virtual_masonry::MasonryItem,
         };
 
         struct VirtApp {
@@ -19041,8 +19045,8 @@ mod tests {
 
     #[test]
     fn overlay_layer_and_popover_dismiss_on_outside_click_escape_and_anchor_removal() {
-        use unbound_widgets::overlay::OverlayEntry;
         use unbound_widgets::PopoverDesc;
+        use unbound_widgets::overlay::OverlayEntry;
 
         struct OverlayApp {
             show_anchor: bool,
@@ -19511,7 +19515,7 @@ mod tests {
     #[test]
     fn address_bar_defaults_height_clips_path_and_search_and_keeps_search_text_inside() {
         use unbound_theme::Token;
-        use unbound_widgets::{AddressBarDesc, AddressBarState, PathSegment, ADDRESS_BAR_HEIGHT};
+        use unbound_widgets::{ADDRESS_BAR_HEIGHT, AddressBarDesc, AddressBarState, PathSegment};
 
         struct AddressBarTestApp {
             bar_state: AddressBarState,
@@ -19620,8 +19624,8 @@ mod tests {
     #[test]
     fn zero_sized_address_bar_and_tree_view_fill_flex_parent_and_shrink_on_resize() {
         use unbound_widgets::{
-            AddressBarDesc, AddressBarState, TreeViewDensity, TreeViewDesc, TreeViewState,
-            ADDRESS_BAR_HEIGHT,
+            ADDRESS_BAR_HEIGHT, AddressBarDesc, AddressBarState, TreeViewDensity, TreeViewDesc,
+            TreeViewState,
         };
         use unbound_world::TreeRow;
 
@@ -19799,7 +19803,7 @@ mod tests {
 
     #[test]
     fn address_bar_active_edit_does_not_elide_and_shifts_by_scroll_x() {
-        use unbound_widgets::{AddressBarDesc, AddressBarState, ADDRESS_BAR_HEIGHT};
+        use unbound_widgets::{ADDRESS_BAR_HEIGHT, AddressBarDesc, AddressBarState};
 
         struct EditBarApp {
             bar_state: AddressBarState,
@@ -20242,8 +20246,8 @@ mod tests {
         use unbound_gpu::data::PrimType;
         use unbound_theme::Token;
         use unbound_widgets::{
-            ContextMenuState, MenuDesc, MenuItem, WidgetIcon, CONTEXT_MENU_ITEM_HEIGHT,
-            MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT,
+            CONTEXT_MENU_ITEM_HEIGHT, ContextMenuState, MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT,
+            MenuDesc, MenuItem, WidgetIcon,
         };
 
         const MENU_KEY: u64 = 7200;
@@ -20330,11 +20334,13 @@ mod tests {
             && p.fill_token_or_uv == u32::from(Token::TEXT_PRIMARY.raw())));
         assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Curve
             && p.fill_token_or_uv == u32::from(Token::TEXT_SECONDARY.raw())));
-        assert!(menu_prims
-            .iter()
-            .any(|p| p.prim_type() == PrimType::RoundedRect
-                && p.fill_token_or_uv == u32::from(Token::SURFACE_RAISED.raw())
-                && p.border_token_or_tex == u32::from(Token::CONTROL_STROKE.raw())));
+        assert!(
+            menu_prims
+                .iter()
+                .any(|p| p.prim_type() == PrimType::RoundedRect
+                    && p.fill_token_or_uv == u32::from(Token::SURFACE_RAISED.raw())
+                    && p.border_token_or_tex == u32::from(Token::CONTROL_STROKE.raw()))
+        );
         assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Glyph
             && p.fill_token_or_uv == u32::from(Token::ERROR.raw())));
         assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Glyph
@@ -20519,12 +20525,13 @@ mod tests {
         rt.pointer_down(row0_pos, PointerButton::Left);
         rt.pointer_up(row0_pos, PointerButton::Left);
         let _ = rt.frame(0.016);
-        assert!(rt
-            .application()
-            .tree_state
-            .borrow()
-            .selected
-            .contains(&1001));
+        assert!(
+            rt.application()
+                .tree_state
+                .borrow()
+                .selected
+                .contains(&1001)
+        );
 
         // 2. 将指针移动到第 1 行（1002），校验事件与上下文即时同步且无滞后。
         rt.application_mut().move_events.clear();
@@ -21234,17 +21241,19 @@ mod tests {
             }
             fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
                 if let Some(handle) = *state {
-                    let tiles = vec![CanvasTileDraw::external(
-                        handle.0,
-                        Rect::new(0.0, 0.0, 512.0, 512.0),
-                        [4.0 / 520.0, 4.0 / 520.0, 516.0 / 520.0, 516.0 / 520.0],
-                    )
-                    .with_filter(ExternalTextureFilter::Lanczos3)
-                    .with_channel_mask(ImageChannelMask::Red)
-                    .with_enable_alpha(false)
-                    .with_rotation_flip(0.5, true, false)
-                    .with_fallback(true)
-                    .with_fallback_dim([0, 0, 0, 64])];
+                    let tiles = vec![
+                        CanvasTileDraw::external(
+                            handle.0,
+                            Rect::new(0.0, 0.0, 512.0, 512.0),
+                            [4.0 / 520.0, 4.0 / 520.0, 516.0 / 520.0, 516.0 / 520.0],
+                        )
+                        .with_filter(ExternalTextureFilter::Lanczos3)
+                        .with_channel_mask(ImageChannelMask::Red)
+                        .with_enable_alpha(false)
+                        .with_rotation_flip(0.5, true, false)
+                        .with_fallback(true)
+                        .with_fallback_dim([0, 0, 0, 64]),
+                    ];
                     ui.canvas_tile_layer(tiles);
                 }
             }
@@ -21296,9 +21305,10 @@ mod tests {
         let ctx = rt.context_mut();
         let invalid = ctx.register_custom_cursor(&[], 0, 0, 0, 0);
         assert_eq!(invalid, CustomCursorId(0));
-        assert!(ctx
-            .try_register_custom_cursor(&[0; 8], 4, 4, 0, 0)
-            .is_none());
+        assert!(
+            ctx.try_register_custom_cursor(&[0; 8], 4, 4, 0, 0)
+                .is_none()
+        );
 
         let rgba = vec![255u8; 8 * 8 * 4];
         let id = ctx.register_custom_cursor(&rgba, 8, 8, 3, 4);
@@ -22030,14 +22040,18 @@ mod tests {
 
         let report1 = rt.frame(0.0);
         assert_eq!(report1.texture_blurs.len(), 2);
-        assert!(report1
-            .texture_blurs
-            .iter()
-            .any(|r| r.source_slot == 54 && (r.params.radius - 16.0).abs() < 1e-4));
-        assert!(report1
-            .texture_blurs
-            .iter()
-            .any(|r| r.source_slot == 55 && (r.params.radius - 16.0).abs() < 1e-4));
+        assert!(
+            report1
+                .texture_blurs
+                .iter()
+                .any(|r| r.source_slot == 54 && (r.params.radius - 16.0).abs() < 1e-4)
+        );
+        assert!(
+            report1
+                .texture_blurs
+                .iter()
+                .any(|r| r.source_slot == 55 && (r.params.radius - 16.0).abs() < 1e-4)
+        );
 
         // 模拟 GPU 运行器完成零拷贝模糊并回写模糊输出槽位。
         rt.asset_hub_mut().commit_blurred_texture_slot(54, Some(64));
@@ -22942,25 +22956,28 @@ mod tests {
         rt.application_mut().handle = handle;
 
         let _ = rt.frame(0.0);
-        assert!(rt
-            .scene()
-            .primitives
-            .iter()
-            .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48));
+        assert!(
+            rt.scene()
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48)
+        );
 
         rt.asset_hub_mut().commit_blurred_texture_slot(48, Some(49));
         rt.backfill_blurred_texture_slots();
 
-        assert!(rt
-            .scene()
-            .primitives
-            .iter()
-            .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 49));
-        assert!(!rt
-            .scene()
-            .primitives
-            .iter()
-            .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48));
+        assert!(
+            rt.scene()
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 49)
+        );
+        assert!(
+            !rt.scene()
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48)
+        );
     }
 
     #[test]

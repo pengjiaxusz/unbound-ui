@@ -22,23 +22,24 @@ use showcase::shell::GalleryApp;
 use showcase::state::ThemeMode;
 use showcase::theme;
 use unbound_app::appearance::{
-    apply_appearance_diff_to_window, AppearanceCaps, AppearanceDiff, AppearanceIntent,
-    WindowAppearance,
+    AppearanceCaps, AppearanceDiff, AppearanceIntent, WindowAppearance,
+    apply_appearance_diff_to_window,
 };
 
 use raw_window_handle::HasDisplayHandle;
 use unbound_app::ThemeTransitionDriver;
 use unbound_app::{
-    decide_window_close, should_exit_windowless, AppKey, AppRuntime, CloseAction, DirtyFlags,
-    Modifiers as AppModifiers, WindowCommand as RuntimeWindowCommand, WindowResidencyState,
+    AppKey, AppRuntime, CloseAction, DirtyFlags, Modifiers as AppModifiers,
+    WindowCommand as RuntimeWindowCommand, WindowResidencyState, decide_window_close,
+    should_exit_windowless,
 };
 use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
 use unbound_gpu::data::PassLayer;
-use unbound_gpu::device::{create_headless_gpu, Gpu, GpuConfig};
+use unbound_gpu::device::{Gpu, GpuConfig, create_headless_gpu};
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
 use unbound_gpu::{Camera, Renderer, SceneUpload};
-use unbound_input::{resize_edge, CursorKind, PointerButton, ResizeEdge};
+use unbound_input::{CursorKind, PointerButton, ResizeEdge, resize_edge};
 use unbound_math::Vec2;
 use unbound_platform::backend::{Flow, PlatformApp, PlatformWindow};
 use unbound_platform::win32_frame::FrameHitMetrics;

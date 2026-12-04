@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use unbound_gpu::device::{Gpu, GpuVramTelemetry};
 use unbound_gpu::pipeline::EXTERNAL_TEXTURE_SLOTS;
-use unbound_platform::{query_host_memory_telemetry, HostMemoryTelemetry};
+use unbound_platform::{HostMemoryTelemetry, query_host_memory_telemetry};
 
 use crate::assets::AssetHub;
 

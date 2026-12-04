@@ -9,7 +9,7 @@
 use unbound_app::prelude::*;
 use unbound_input::PointerButton;
 use unbound_widgets::button::emit_button;
-use unbound_widgets::kbd::{emit_kbd, KbdDesc, KbdSize};
+use unbound_widgets::kbd::{KbdDesc, KbdSize, emit_kbd};
 
 const ANCHOR_BTN: u64 = 3001;
 const UNDERLYING_BTN: u64 = 3002;
@@ -268,12 +268,13 @@ fn managed_tooltip_waits_for_timer_wake_uses_warmup_and_builds_rich_lazily() {
     assert_ne!(dirty, DirtyFlags::NONE);
     assert_eq!(rt.active_managed_tooltip(), Some(MANAGED_BTN_A));
     rt.frame(0.0);
-    assert!(rt
-        .overlays()
-        .stack()
-        .entries()
-        .iter()
-        .any(|e| e.kind == OverlayKind::Tooltip && e.anchor == Some(MANAGED_BTN_A)));
+    assert!(
+        rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.kind == OverlayKind::Tooltip && e.anchor == Some(MANAGED_BTN_A))
+    );
     assert_eq!(rt.state().rich_builds.get(), 0);
 
     // 在 300ms 悬停预热窗口内直接移到按钮 B：免延迟立即切换，且富内容闭包按需执行。

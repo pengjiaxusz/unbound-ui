@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use ash::vk;
-use unbound_gpu::pipeline::{ExternalTextureSlots, Pipelines, EXTERNAL_TEXTURE_SLOTS};
+use unbound_gpu::pipeline::{EXTERNAL_TEXTURE_SLOTS, ExternalTextureSlots, Pipelines};
 use unbound_gpu::{Buffer, Gpu, GpuConfig, GpuError, MemoryKind, TestGpuMode, TimestampScope};
 
 const TILE_DIM: u32 = 512;
@@ -28,11 +28,7 @@ const STEADY_RESIDENT_TILES: usize = 256;
 const fn align_up(value: u64, align: u64) -> u64 {
     let a = if align == 0 { 1 } else { align };
     let rem = value % a;
-    if rem == 0 {
-        value
-    } else {
-        value + (a - rem)
-    }
+    if rem == 0 { value } else { value + (a - rem) }
 }
 
 struct ManagedImage {
@@ -1099,7 +1095,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut harness = BenchHarness::new(&gpu, staging_cap)?;
 
     println!("=== Scenario 1: Cold Start (64 x 512x512 RGBA8 = 64 MiB) ===");
-    println!("| Variant | Create+Bind (ms) | Upload CPU (ms) | GPU Time (ms) | Total (ms) | Effective Throughput (GB/s) | GPU Copy BW (GB/s) | vkAlloc | Slots |");
+    println!(
+        "| Variant | Create+Bind (ms) | Upload CPU (ms) | GPU Time (ms) | Total (ms) | Effective Throughput (GB/s) | GPU Copy BW (GB/s) | vkAlloc | Slots |"
+    );
     println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
     let cold_results = [
         run_cold_start_atlas(&gpu, &pipelines, &mut harness, 2048, "A-2048 (16/page)")?,
@@ -1138,7 +1136,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "=== Scenario 2: High-Freq Pan/Zoom LRU Streaming (200 frames, 64 resident tiles) ==="
     );
-    println!("| Batch | Variant | CPU Mean (ms) | CPU P95 (ms) | CPU P99 (ms) | CPU Max (ms) | GPU Mean (ms) | GPU P95 (ms) | GPU P99 (ms) | GPU Max (ms) | Wall Mean (ms) |");
+    println!(
+        "| Batch | Variant | CPU Mean (ms) | CPU P95 (ms) | CPU P99 (ms) | CPU Max (ms) | GPU Mean (ms) | GPU P95 (ms) | GPU P99 (ms) | GPU Max (ms) | Wall Mean (ms) |"
+    );
     println!("|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     for &k in &[8usize, 16, 32] {
         let rows = [
@@ -1179,8 +1179,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!();
 
-    println!("=== Scenario 3: Multi-Tab / Canvas Steady State (256 resident tiles = 256 MiB logical) ===");
-    println!("| Variant | Bindless Slots | Slot Utilization (/256) | vkAllocateMemory | Actual VRAM (MiB) | Overhead vs 256 MiB | Alloc+Bind 256 Tiles (ms) |");
+    println!(
+        "=== Scenario 3: Multi-Tab / Canvas Steady State (256 resident tiles = 256 MiB logical) ==="
+    );
+    println!(
+        "| Variant | Bindless Slots | Slot Utilization (/256) | vkAllocateMemory | Actual VRAM (MiB) | Overhead vs 256 MiB | Alloc+Bind 256 Tiles (ms) |"
+    );
     println!("|---|---:|---:|---:|---:|---:|---:|");
     let steady_rows = [
         run_steady_state(&gpu, &pipelines, Some(2048), "A-2048 (16 pages)")?,

@@ -8,17 +8,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_asset::{
-    decode_bc7_to_rgba8_fallback, AssetId, AtlasPageId, CompressedTexturePayload,
-    BC7_ATLAS_PAGE_SIZE,
+    AssetId, AtlasPageId, BC7_ATLAS_PAGE_SIZE, CompressedTexturePayload,
+    decode_bc7_to_rgba8_fallback,
 };
 use unbound_gpu::atlas::AtlasSet;
-use unbound_gpu::device::{create_headless_gpu, is_l3_required_from_env, Gpu};
+use unbound_gpu::device::{Gpu, create_headless_gpu, is_l3_required_from_env};
 use unbound_gpu::{Camera, CustomViewportPass, ManagedExternalTextureDesc, Renderer};
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::ThemeSet;
 
-use crate::theme_driver::{make_theme_snapshot_key, ThemeTransitionDriver};
+use crate::theme_driver::{ThemeTransitionDriver, make_theme_snapshot_key};
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureHandle,
     ExternalTextureOp, FrameReport, Modifiers, VideoSurfaceOp, Viewport3DFrameEntry,

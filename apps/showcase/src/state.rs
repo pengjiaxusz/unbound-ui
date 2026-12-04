@@ -9,17 +9,17 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use unbound_anim::{Spring, SpringPreset};
-use unbound_app::{set_global_locale, AssetHub, I18nBundle, Locale, TrayMenuPresentationOutcome};
+use unbound_app::{AssetHub, I18nBundle, Locale, TrayMenuPresentationOutcome, set_global_locale};
 use unbound_asset::{AssetId, StagingRing};
 use unbound_backdrop::{
-    is_illegal_combination, native_available, resolve_combination, selectable,
     BackdropCapabilities, BackdropCombination, BackdropPlan, BackdropSelection, BackdropSource,
-    MaterialKind, DEFAULT_ACRYLIC_TINT_ARGB,
+    DEFAULT_ACRYLIC_TINT_ARGB, MaterialKind, is_illegal_combination, native_available,
+    resolve_combination, selectable,
 };
 use unbound_canvas::{TransactionKind, UndoStack};
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{
-    TrayId, TrayMenuPresentationPolicy, TrayStatus, DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
+    DEFAULT_CUSTOM_MENU_TIMEOUT_MS, TrayId, TrayMenuPresentationPolicy, TrayStatus,
 };
 use unbound_widgets::curve_editor::CurveEditorState;
 use unbound_widgets::progress::ProgressState;
@@ -2883,7 +2883,7 @@ pub fn reduce_showcase_component(
 mod search_tests {
     use super::*;
     use unbound_widgets::text_input::TextInputEvent;
-    use unbound_widgets::{reduce_search_box, SearchBoxDesc, SearchBoxEvent, SearchBoxKey};
+    use unbound_widgets::{SearchBoxDesc, SearchBoxEvent, SearchBoxKey, reduce_search_box};
 
     fn test_desc() -> SearchBoxDesc {
         SearchBoxDesc::new(Rect::new(0.0, 0.0, 320.0, 32.0))

@@ -5,58 +5,58 @@ use unbound_input::KeyDisplayDialect;
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
-use unbound_widgets::badge::{emit_chip, ChipDesc};
+use unbound_widgets::badge::{ChipDesc, emit_chip};
 use unbound_widgets::button::{
-    emit_button, emit_button_with_tokens, ButtonDesc, ButtonSize, ButtonVariant,
+    ButtonDesc, ButtonSize, ButtonVariant, emit_button, emit_button_with_tokens,
 };
-use unbound_widgets::checkbox::{emit_checkbox, CheckState, CheckboxDesc, CheckboxTokens};
+use unbound_widgets::checkbox::{CheckState, CheckboxDesc, CheckboxTokens, emit_checkbox};
 use unbound_widgets::checkbox_with_description::{
-    emit_checkbox_with_description_with_shaper, CheckBoxWithDescriptionDesc,
+    CheckBoxWithDescriptionDesc, emit_checkbox_with_description_with_shaper,
 };
 use unbound_widgets::color_picker::{
-    emit_color_picker, ColorFormat, ColorPickerDesc, ColorPickerState, Hsva,
+    ColorFormat, ColorPickerDesc, ColorPickerState, Hsva, emit_color_picker,
 };
 use unbound_widgets::color_picker_button::{
-    emit_color_picker_button_with_shaper, ColorPickerButtonDesc,
+    ColorPickerButtonDesc, emit_color_picker_button_with_shaper,
 };
-use unbound_widgets::color_swatch::{emit_color_swatch, ColorSwatchDesc, SWATCH_SIZE};
+use unbound_widgets::color_swatch::{ColorSwatchDesc, SWATCH_SIZE, emit_color_swatch};
 use unbound_widgets::combobox::{
-    emit_combobox_popup, emit_combobox_trigger, ComboItem, ComboboxDesc, ComboboxState,
-    COMBO_PADDING, COMBO_ROW,
+    COMBO_PADDING, COMBO_ROW, ComboItem, ComboboxDesc, ComboboxState, emit_combobox_popup,
+    emit_combobox_trigger,
 };
 use unbound_widgets::drop_down_button::{
-    emit_drop_down_button, DropDownButtonDesc, DropDownButtonState, DROP_DOWN_BUTTON_CHEVRON_INSET,
+    DROP_DOWN_BUTTON_CHEVRON_INSET, DropDownButtonDesc, DropDownButtonState, emit_drop_down_button,
 };
-use unbound_widgets::eyedropper::{emit_eyedropper_with_shaper, EyedropperDesc};
-use unbound_widgets::hyperlink_button::{emit_hyperlink_button, HyperlinkButtonDesc};
-use unbound_widgets::radio::{emit_radio, RadioDesc, RadioTokens};
-use unbound_widgets::radio_buttons::{emit_radio_buttons_with_shaper, RadioButtonsDesc};
-use unbound_widgets::range_selector::{emit_range_selector, RangeSelectorDesc};
-use unbound_widgets::rating::{render_rating_with_text, RatingDesc};
-use unbound_widgets::repeat_button::{emit_repeat_button, RepeatButtonDesc, RepeatButtonState};
-use unbound_widgets::segmented::{emit_segmented_with_shaper, SegmentedDesc};
-use unbound_widgets::select::{emit_select_with_glyphs, SelectDesc, SelectState};
+use unbound_widgets::eyedropper::{EyedropperDesc, emit_eyedropper_with_shaper};
+use unbound_widgets::hyperlink_button::{HyperlinkButtonDesc, emit_hyperlink_button};
+use unbound_widgets::radio::{RadioDesc, RadioTokens, emit_radio};
+use unbound_widgets::radio_buttons::{RadioButtonsDesc, emit_radio_buttons_with_shaper};
+use unbound_widgets::range_selector::{RangeSelectorDesc, emit_range_selector};
+use unbound_widgets::rating::{RatingDesc, render_rating_with_text};
+use unbound_widgets::repeat_button::{RepeatButtonDesc, RepeatButtonState, emit_repeat_button};
+use unbound_widgets::segmented::{SegmentedDesc, emit_segmented_with_shaper};
+use unbound_widgets::select::{SelectDesc, SelectState, emit_select_with_glyphs};
 use unbound_widgets::shortcut_key_visual::{
-    emit_shortcut_key_visual_with_shaper, ShortcutKeyVisualDesc,
+    ShortcutKeyVisualDesc, emit_shortcut_key_visual_with_shaper,
 };
-use unbound_widgets::slider::{emit_slider, SliderDesc, SliderTokens, SLIDER_LABELED_HEIGHT};
+use unbound_widgets::slider::{SLIDER_LABELED_HEIGHT, SliderDesc, SliderTokens, emit_slider};
 use unbound_widgets::split_button::{
-    emit_split_button_with_glyphs, SplitButtonDesc, SplitButtonState, DROPDOWN_WIDTH,
+    DROPDOWN_WIDTH, SplitButtonDesc, SplitButtonState, emit_split_button_with_glyphs,
 };
 use unbound_widgets::stepper::{
-    emit_stepper, StepItem, StepStatus, StepperDesc, StepperOrientation,
+    StepItem, StepStatus, StepperDesc, StepperOrientation, emit_stepper,
 };
-use unbound_widgets::swipe_control::{emit_swipe_control, SwipeControlDesc, SwipeSide};
+use unbound_widgets::swipe_control::{SwipeControlDesc, SwipeSide, emit_swipe_control};
 use unbound_widgets::switch::{
-    emit_switch, SwitchDesc, SwitchLayout, SwitchTokens, SWITCH_HEADER_LINE,
+    SWITCH_HEADER_LINE, SwitchDesc, SwitchLayout, SwitchTokens, emit_switch,
 };
 use unbound_widgets::toggle_button::{
-    emit_toggle_button_with_glyphs, ToggleButtonDesc, ToggleButtonState,
+    ToggleButtonDesc, ToggleButtonState, emit_toggle_button_with_glyphs,
 };
 use unbound_widgets::toggle_split_button::{
-    emit_toggle_split_button, ToggleSplitButtonDesc, ToggleSplitButtonState,
+    ToggleSplitButtonDesc, ToggleSplitButtonState, emit_toggle_split_button,
 };
-use unbound_widgets::token_view::{emit_token_view_with_shaper, TokenViewDesc};
+use unbound_widgets::token_view::{TokenViewDesc, emit_token_view_with_shaper};
 use unbound_widgets::{PointerPhase, ShellIcon, WidgetCatalogId, WidgetOutput};
 
 use crate::canvas::{AlignX, AlignY};

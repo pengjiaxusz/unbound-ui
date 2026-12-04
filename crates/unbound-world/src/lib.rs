@@ -26,9 +26,9 @@
 use std::borrow::Cow;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use slotmap::{new_key_type, Key, SlotMap};
-use unbound_abi::{bitflags_like, NodeFlags, NodeTag, RawAction, RawNodeDesc};
-use unbound_math::{project_rounded_radii, Rect, Vec2};
+use slotmap::{Key, SlotMap, new_key_type};
+use unbound_abi::{NodeFlags, NodeTag, RawAction, RawNodeDesc, bitflags_like};
+use unbound_math::{Rect, Vec2, project_rounded_radii};
 
 pub mod virtualize;
 

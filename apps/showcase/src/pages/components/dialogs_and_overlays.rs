@@ -12,14 +12,14 @@ use unbound_widgets::overlay::place_anchored_popup_detailed;
 use unbound_widgets::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use unbound_widgets::stacked_notifications_behavior::StackedNotificationItem;
 use unbound_widgets::{
-    emit_alert_dialog, emit_callout_with_glyphs, emit_growl_with_shaper, emit_hover_card,
-    emit_modal, emit_notification_center, emit_popconfirm, emit_popover, emit_popup_with_shaper,
-    emit_splash_screen_with_shaper, emit_stacked_notifications_behavior_with_shaper,
-    emit_teaching_tip, emit_toast, emit_tour, emit_transition_helper_with_shaper, AlertDialogDesc,
-    CalloutDesc, CalloutState, GrowlDesc, GrowlSeverity, HoverCardDesc, ModalDesc,
+    AlertDialogDesc, CalloutDesc, CalloutState, GrowlDesc, GrowlSeverity, HoverCardDesc, ModalDesc,
     NotificationCenterDesc, NotificationItem, Placement, PopconfirmDesc, PopoverDesc, PopupDesc,
     Severity, SplashScreenDesc, StackedNotificationsBehaviorDesc, TeachingTipDesc, TeachingTipTail,
     ToastEntry, TooltipDesc, TourDesc, TransitionHelperDesc, WidgetCatalogId, WidgetOutput,
+    emit_alert_dialog, emit_callout_with_glyphs, emit_growl_with_shaper, emit_hover_card,
+    emit_modal, emit_notification_center, emit_popconfirm, emit_popover, emit_popup_with_shaper,
+    emit_splash_screen_with_shaper, emit_stacked_notifications_behavior_with_shaper,
+    emit_teaching_tip, emit_toast, emit_tour, emit_transition_helper_with_shaper,
 };
 
 use crate::canvas::{AlignX, AlignY, Canvas};

@@ -25,8 +25,8 @@ use ash::vk;
 
 use crate::bc7_atlas::Bc7AtlasManager;
 use crate::custom_pass::{
-    clamp_render_scale, CustomViewportPass, ViewportDepthMode, ViewportId, ViewportMsaa,
-    ViewportPassContext, ViewportReadback, ViewportRenderPassDesc,
+    CustomViewportPass, ViewportDepthMode, ViewportId, ViewportMsaa, ViewportPassContext,
+    ViewportReadback, ViewportRenderPassDesc, clamp_render_scale,
 };
 use crate::data::{
     BackdropCompositePush, BlurPush, FramePushConstants, GpuClipNode, GpuPayload,
@@ -34,7 +34,7 @@ use crate::data::{
 };
 use crate::device::{Buffer, CompressedTextureCapabilities, FrameSync, Gpu, GpuError, MemoryKind};
 use crate::pipeline::{
-    ExternalTextureSlots, GraphicsPipelineSet, Pipelines, COLOR_FORMAT, DEPTH_FORMAT,
+    COLOR_FORMAT, DEPTH_FORMAT, ExternalTextureSlots, GraphicsPipelineSet, Pipelines,
 };
 use crate::pool::{PersistentPool, PoolHandle};
 use crate::ring::TransientRing;
@@ -233,11 +233,7 @@ pub(crate) fn backdrop_overlay_split_z(backdrops: &[BackdropRequest]) -> Option<
 pub(crate) const fn align_up(value: u64, align: u64) -> u64 {
     let a = if align == 0 { 1 } else { align };
     let rem = value % a;
-    if rem == 0 {
-        value
-    } else {
-        value + (a - rem)
-    }
+    if rem == 0 { value } else { value + (a - rem) }
 }
 
 /// 按在飞帧槽位切分的关键 CPU/GPU 缓冲步长布局。
@@ -5897,14 +5893,14 @@ mod tests {
     fn scene<'a>(
         prims: &'a [GpuPrimitiveInstance],
         transforms: &'a [GpuTransform],
-        gen: u64,
+        generation: u64,
     ) -> SceneUpload<'a> {
         SceneUpload {
             primitives: prims,
             transforms,
             clips: &[],
             payloads: &[],
-            generation: gen,
+            generation,
             camera: Camera::ui((128.0, 128.0), 1.0),
             key_prefix: (PassLayer::Ui as u64) << 56,
             dirty_ranges: &[],
@@ -5918,12 +5914,12 @@ mod tests {
     fn scene_at<'a>(
         prims: &'a [GpuPrimitiveInstance],
         transforms: &'a [GpuTransform],
-        gen: u64,
+        generation: u64,
         viewport: (f32, f32),
     ) -> SceneUpload<'a> {
         SceneUpload {
             camera: Camera::ui(viewport, 1.0),
-            ..scene(prims, transforms, gen)
+            ..scene(prims, transforms, generation)
         }
     }
 
@@ -6808,11 +6804,7 @@ mod tests {
         let timing = timing.expect("timing is enabled");
         eprintln!(
             "100k primitives: {:.3} ms total (cull {:.3}, sort {:.3}, indirect {:.3}, graphics {:.3})",
-            timing.total_ms,
-            timing.cull_ms,
-            timing.sort_ms,
-            timing.indirect_ms,
-            timing.graphics_ms
+            timing.total_ms, timing.cull_ms, timing.sort_ms, timing.indirect_ms, timing.graphics_ms
         );
 
         let pixels = renderer.read_pixels().expect("readback");
@@ -7727,7 +7719,7 @@ mod tests {
 
         let center = ((32 * 64 + 32) * 4) as usize;
         let mut render_mode =
-            |gen: u64, mask: crate::data::ImageChannelMask, enable_alpha: bool| {
+            |generation: u64, mask: crate::data::ImageChannelMask, enable_alpha: bool| {
                 let prims = [image_quad(0.0, 0.0, 64.0, 64.0, slot, 1000)];
                 let payloads = [GpuPayload::image_with_channel(
                     [0.0, 0.0],
@@ -7737,7 +7729,7 @@ mod tests {
                 )];
                 let scene = SceneUpload {
                     payloads: &payloads,
-                    ..scene_at(&prims, &[], gen, (64.0, 64.0))
+                    ..scene_at(&prims, &[], generation, (64.0, 64.0))
                 };
                 renderer.render(&scene).expect("render image mask");
                 let px = renderer.read_pixels().expect("read pixels");

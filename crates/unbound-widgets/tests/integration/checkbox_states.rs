@@ -83,10 +83,12 @@ fn an_indeterminate_box_paints_a_dash_and_reports_mixed() {
         &[],
     );
     assert_eq!(output.primitives.len(), 3, "box, dash, ring");
-    assert!(!output
-        .primitives
-        .iter()
-        .any(|primitive| primitive.prim_type() == PrimType::Curve));
+    assert!(
+        !output
+            .primitives
+            .iter()
+            .any(|primitive| primitive.prim_type() == PrimType::Curve)
+    );
 
     let dash = output
         .primitives

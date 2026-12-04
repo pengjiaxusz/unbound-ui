@@ -5,7 +5,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use unbound_math::Vec2;
 
-use crate::{cubic_to_quads, QuadSegment};
+use crate::{QuadSegment, cubic_to_quads};
 
 /// SVG 路径 `d` 属性格式错误时返回的错误类型。
 #[derive(Clone, Debug, PartialEq, Eq)]

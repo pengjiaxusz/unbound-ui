@@ -1,25 +1,26 @@
 //! ADR-0060 统一浮层通道（`OverlaySurface`）与五段式 `ZBand` 不变量守卫测试。
 
-use unbound_abi::{ZBand, PORTAL_Z_BASE};
-use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, GpuTransform, CLIP_NONE};
+use unbound_abi::{PORTAL_Z_BASE, ZBand};
+use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance, GpuTransform};
 use unbound_input::{HitRegion, PORTAL_LAYER};
 use unbound_math::{Affine2, Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::address_bar::{
-    address_bar_breadcrumb_dropdown_overlay_key, address_bar_dropdown_overlay_key,
-    address_bar_owns_node, compute_layout as compute_address_bar_layout,
-    emit_address_bar_dropdown_text_overlay, emit_address_bar_with_dropdown, AddressBarDesc,
-    AddressBarState, AddressBarTextVisual, BreadcrumbDropdownAnchor, BreadcrumbDropdownItem,
+    AddressBarDesc, AddressBarState, AddressBarTextVisual, BreadcrumbDropdownAnchor,
+    BreadcrumbDropdownItem, address_bar_breadcrumb_dropdown_overlay_key,
+    address_bar_dropdown_overlay_key, address_bar_owns_node,
+    compute_layout as compute_address_bar_layout, emit_address_bar_dropdown_text_overlay,
+    emit_address_bar_with_dropdown,
 };
-use unbound_widgets::alert_dialog::{emit_alert_dialog, AlertDialogDesc};
-use unbound_widgets::combobox::{emit_combobox_popup, ComboItem, ComboboxDesc, ComboboxState};
-use unbound_widgets::hover_card::{emit_hover_card, HoverCardDesc};
+use unbound_widgets::alert_dialog::{AlertDialogDesc, emit_alert_dialog};
+use unbound_widgets::combobox::{ComboItem, ComboboxDesc, ComboboxState, emit_combobox_popup};
+use unbound_widgets::hover_card::{HoverCardDesc, emit_hover_card};
 use unbound_widgets::overlay::BackdropRequest;
 use unbound_widgets::preset_number_input::{
-    emit_preset_number_popup, NumberPreset, PresetNumberInputDesc,
+    NumberPreset, PresetNumberInputDesc, emit_preset_number_popup,
 };
 use unbound_widgets::toolbar::{
-    emit_toolbar_overflow_menu, ToolbarDesc, ToolbarItem, ToolbarState, ToolbarTokens,
+    ToolbarDesc, ToolbarItem, ToolbarState, ToolbarTokens, emit_toolbar_overflow_menu,
 };
 use unbound_widgets::{ControlState, OverlaySurface, SceneCollector, WidgetOutput};
 

@@ -108,10 +108,10 @@ fn l2_headless_harness_unified_interaction_primitives_work() {
 #[cfg(feature = "offscreen-test")]
 mod l3_offscreen {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
-    use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use unbound_app::ExternalTextureHandle;
+    use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
     use unbound_gpu::{
         CustomViewportPass, ViewportId, ViewportPassContext, ViewportRenderPassDesc,
     };
@@ -419,10 +419,10 @@ mod l3_offscreen {
         unbound_widgets::address_bar::AddressBarDesc,
         unbound_widgets::toolbar::ToolbarDesc,
     ) {
-        use unbound_widgets::address_bar::{AddressBarDesc, PathSegment, ADDRESS_BAR_HEIGHT};
-        use unbound_widgets::tabs::{TabViewStyle, TabsDesc};
-        use unbound_widgets::toolbar::{ToolbarDesc, ToolbarItem, TOOLBAR_HEIGHT};
         use unbound_widgets::ShellIcon;
+        use unbound_widgets::address_bar::{ADDRESS_BAR_HEIGHT, AddressBarDesc, PathSegment};
+        use unbound_widgets::tabs::{TabViewStyle, TabsDesc};
+        use unbound_widgets::toolbar::{TOOLBAR_HEIGHT, ToolbarDesc, ToolbarItem};
 
         let tabs_desc = TabsDesc::new(Rect::new(0.0, 0.0, 820.0, 40.0), &["Home", "Workspace"])
             .with_style(TabViewStyle::ShellChrome);
@@ -498,10 +498,10 @@ mod l3_offscreen {
         }
 
         fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
-            use unbound_widgets::address_bar::{emit_address_bar, AddressBarState};
-            use unbound_widgets::tabs::{emit_tab, emit_tabs_strip, TabsState, TabsTokens};
+            use unbound_widgets::address_bar::{AddressBarState, emit_address_bar};
+            use unbound_widgets::tabs::{TabsState, TabsTokens, emit_tab, emit_tabs_strip};
             use unbound_widgets::toolbar::{
-                emit_toolbar, emit_toolbar_item, emit_toolbar_overflow, ToolbarState, ToolbarTokens,
+                ToolbarState, ToolbarTokens, emit_toolbar, emit_toolbar_item, emit_toolbar_overflow,
             };
             use unbound_widgets::{ControlState, ObjectFit};
 
@@ -575,7 +575,7 @@ mod l3_offscreen {
 
     #[test]
     fn l3_offscreen_win11_explorer_metrics_zero_clipping_and_low_saturation_topbar() {
-        use unbound_backdrop::{generate_from_rgba8, MaterialKind, MicaRequest};
+        use unbound_backdrop::{MaterialKind, MicaRequest, generate_from_rgba8};
         use unbound_theme::ThemeKind;
         use unbound_widgets::address_bar::compute_layout as compute_address_bar_layout;
         use unbound_widgets::tabs::TabsState;
@@ -688,7 +688,7 @@ mod l3_offscreen {
 fn l2_consecutive_double_split_reflow_preserves_glyph_uvs_and_clips() {
     use unbound_app::testing::HeadlessTestHarness;
     use unbound_app::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder};
-    use unbound_gpu::data::{PrimType, CLIP_NONE};
+    use unbound_gpu::data::{CLIP_NONE, PrimType};
     use unbound_text::TextStyle;
     use unbound_widgets::{DockState, DockTab, DockTree, DockZone};
 

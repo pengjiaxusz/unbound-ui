@@ -5,42 +5,42 @@ use unbound_input::{CommandRegistry, KeyDisplayDialect, KeymapOverrides};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::app_bar::{
-    emit_app_bar_button, emit_app_bar_separator, emit_app_bar_toggle_button, AppBarButtonDesc,
-    AppBarSeparatorDesc, AppBarToggleButtonDesc, APP_BAR_ITEM_SIZE,
+    APP_BAR_ITEM_SIZE, AppBarButtonDesc, AppBarSeparatorDesc, AppBarToggleButtonDesc,
+    emit_app_bar_button, emit_app_bar_separator, emit_app_bar_toggle_button,
 };
 use unbound_widgets::app_bar_element_container::{
-    emit_app_bar_element_container_with_shaper, AppBarElementContainerDesc,
+    AppBarElementContainerDesc, emit_app_bar_element_container_with_shaper,
 };
-use unbound_widgets::command_bar_flyout::{emit_command_bar_flyout, CommandBarFlyoutDesc};
+use unbound_widgets::command_bar_flyout::{CommandBarFlyoutDesc, emit_command_bar_flyout};
 use unbound_widgets::command_palette::{
-    emit_command_palette, emit_command_row_with_text_ctx, Command, CommandPaletteDesc,
-    CommandPaletteState, CommandPaletteTokens, COMMAND_INPUT, COMMAND_ROW,
+    COMMAND_INPUT, COMMAND_ROW, Command, CommandPaletteDesc, CommandPaletteState,
+    CommandPaletteTokens, emit_command_palette, emit_command_row_with_text_ctx,
 };
 use unbound_widgets::context_menu::ContextMenuState;
 use unbound_widgets::kbd::{KbdSize, KbdVariant};
 use unbound_widgets::menu::{
-    emit_menu_with_text_ctx, menu_item_node, MenuDesc, MenuItem, MenuState,
+    MenuDesc, MenuItem, MenuState, emit_menu_with_text_ctx, menu_item_node,
 };
 use unbound_widgets::menubar::{
-    emit_menubar, emit_menubar_item, MenuBarDesc, MenuBarItem, MenuBarState, MenuBarTokens,
-    MENUBAR_HEIGHT,
+    MENUBAR_HEIGHT, MenuBarDesc, MenuBarItem, MenuBarState, MenuBarTokens, emit_menubar,
+    emit_menubar_item,
 };
 use unbound_widgets::shell::emit_shell_icon_primitives;
 use unbound_widgets::shortcut_bar::{
-    emit_shortcut_bar_with_state, ShortcutBarDesc, ShortcutBarState, ShortcutEntry,
+    ShortcutBarDesc, ShortcutBarState, ShortcutEntry, emit_shortcut_bar_with_state,
 };
-use unbound_widgets::shortcut_hint::{emit_shortcut_hint, ShortcutHintDesc};
-use unbound_widgets::shortcut_manager::{emit_shortcut_manager, DeviceFilter, ShortcutManagerDesc};
+use unbound_widgets::shortcut_hint::{ShortcutHintDesc, emit_shortcut_hint};
+use unbound_widgets::shortcut_manager::{DeviceFilter, ShortcutManagerDesc, emit_shortcut_manager};
 use unbound_widgets::split_menu_flyout_item::{
-    emit_split_menu_flyout_item_with_shaper, SplitMenuFlyoutItemDesc,
+    SplitMenuFlyoutItemDesc, emit_split_menu_flyout_item_with_shaper,
 };
 use unbound_widgets::tabbed_command_bar::{
-    emit_tabbed_command_bar_with_shaper, TabbedCommandBarDesc, TabbedCommandBarTab,
+    TabbedCommandBarDesc, TabbedCommandBarTab, emit_tabbed_command_bar_with_shaper,
 };
 use unbound_widgets::toolbar::{
-    emit_status_bar, emit_status_segment, emit_toolbar, emit_toolbar_item, emit_toolbar_overflow,
-    emit_toolbar_overflow_menu, StatusBarDesc, StatusSegment, ToolbarDesc, ToolbarItem,
-    ToolbarItemKind, ToolbarState, ToolbarTokens, TOOLBAR_HEIGHT,
+    StatusBarDesc, StatusSegment, TOOLBAR_HEIGHT, ToolbarDesc, ToolbarItem, ToolbarItemKind,
+    ToolbarState, ToolbarTokens, emit_status_bar, emit_status_segment, emit_toolbar,
+    emit_toolbar_item, emit_toolbar_overflow, emit_toolbar_overflow_menu,
 };
 use unbound_widgets::{ControlState, PointerPhase, ShellIcon, WidgetCatalogId, WidgetIcon};
 

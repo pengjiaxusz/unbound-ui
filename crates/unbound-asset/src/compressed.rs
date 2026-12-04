@@ -1220,9 +1220,11 @@ mod tests {
 
         let white_payload = make_solid_bc7_payload(4, 4, 255, 255, 255, 255);
         let white_rgba = decode_bc7_to_rgba8_fallback(&white_payload);
-        assert!(white_rgba
-            .chunks_exact(4)
-            .all(|px| px == [255, 255, 255, 255]));
+        assert!(
+            white_rgba
+                .chunks_exact(4)
+                .all(|px| px == [255, 255, 255, 255])
+        );
 
         // 验证任意颜色 Mode 6 纯色块误差不超过 1 LSB（共享 p-bit 的理论极限）。
         let target = [200u8, 121, 64, 255];

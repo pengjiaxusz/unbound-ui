@@ -11,70 +11,70 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 
 use crate::address_bar::{
-    compute_text_edit_visual, emit_address_bar_with_dropdown, AddressBarDesc, AddressBarState,
-    AddressBarTextVisual,
+    AddressBarDesc, AddressBarState, AddressBarTextVisual, compute_text_edit_visual,
+    emit_address_bar_with_dropdown,
 };
-use crate::alert::{emit_alert, AlertDesc, Severity};
-use crate::badge::{emit_badge, BadgeDesc};
-use crate::button::{emit_button, ButtonDesc, ButtonSize, ButtonVariant};
-use crate::callout::{emit_callout_with_glyphs, CalloutDesc, CalloutState};
-use crate::catalog::{emit_widget_with_shaper, CatalogParams};
-use crate::checkbox::{emit_checkbox, CheckState, CheckboxDesc, CheckboxTokens};
-use crate::code_editor::{emit_code_editor, CodeEditorDesc, CodeEditorState};
-use crate::containers::{emit_card, CardDesc, CardTokens};
-use crate::data_grid::{emit_data_grid, DataGridDesc, DataGridState};
+use crate::alert::{AlertDesc, Severity, emit_alert};
+use crate::badge::{BadgeDesc, emit_badge};
+use crate::button::{ButtonDesc, ButtonSize, ButtonVariant, emit_button};
+use crate::callout::{CalloutDesc, CalloutState, emit_callout_with_glyphs};
+use crate::catalog::{CatalogParams, emit_widget_with_shaper};
+use crate::checkbox::{CheckState, CheckboxDesc, CheckboxTokens, emit_checkbox};
+use crate::code_editor::{CodeEditorDesc, CodeEditorState, emit_code_editor};
+use crate::containers::{CardDesc, CardTokens, emit_card};
+use crate::data_grid::{DataGridDesc, DataGridState, emit_data_grid};
 use crate::descriptions::{
-    emit_descriptions_with_glyphs, DescriptionsDesc, DescriptionsState, DESCRIPTION_ROW_HEIGHT,
+    DESCRIPTION_ROW_HEIGHT, DescriptionsDesc, DescriptionsState, emit_descriptions_with_glyphs,
 };
-use crate::divider::{emit_divider, DividerDesc, DividerOrientation, DividerTokens};
+use crate::divider::{DividerDesc, DividerOrientation, DividerTokens, emit_divider};
 use crate::generic_data_table::{
-    emit_generic_data_table, GenericDataTableDesc, GenericDataTableState,
+    GenericDataTableDesc, GenericDataTableState, emit_generic_data_table,
 };
-use crate::multi_split::{emit_multi_split, MultiSplitDesc, MultiSplitState};
-use crate::pagination::{emit_pagination, PaginationDesc, PaginationState};
+use crate::multi_split::{MultiSplitDesc, MultiSplitState, emit_multi_split};
+use crate::pagination::{PaginationDesc, PaginationState, emit_pagination};
 use crate::performance_monitor::{
-    emit_performance_monitor_with_shaper, PerformanceMonitorDesc, PerformanceMonitorMode,
-    PerformanceMonitorState, COMPACT_HUD_SIZE, EXPANDED_PANEL_MIN_SIZE, STANDARD_HUD_SIZE,
+    COMPACT_HUD_SIZE, EXPANDED_PANEL_MIN_SIZE, PerformanceMonitorDesc, PerformanceMonitorMode,
+    PerformanceMonitorState, STANDARD_HUD_SIZE, emit_performance_monitor_with_shaper,
 };
-use crate::pipeline_view::{emit_pipeline_view, PipelineViewDesc};
-use crate::popconfirm::{emit_popconfirm, PopconfirmDesc};
-use crate::progress::{emit_progress, ProgressDesc, ProgressState};
-use crate::query_builder::{emit_query_builder, QueryBuilderDesc};
+use crate::pipeline_view::{PipelineViewDesc, emit_pipeline_view};
+use crate::popconfirm::{PopconfirmDesc, emit_popconfirm};
+use crate::progress::{ProgressDesc, ProgressState, emit_progress};
+use crate::query_builder::{QueryBuilderDesc, emit_query_builder};
 use crate::schema_form::{
-    emit_schema_form, SchemaFormDesc, SchemaFormEvent, SchemaFormState, LABEL_FONT_SIZE,
+    LABEL_FONT_SIZE, SchemaFormDesc, SchemaFormEvent, SchemaFormState, emit_schema_form,
 };
-use crate::select::{emit_select_with_glyphs, SelectDesc, SelectState};
-use crate::shortcut_bar::{emit_shortcut_bar_with_state, ShortcutBarDesc, ShortcutBarState};
+use crate::select::{SelectDesc, SelectState, emit_select_with_glyphs};
+use crate::shortcut_bar::{ShortcutBarDesc, ShortcutBarState, emit_shortcut_bar_with_state};
 use crate::slider::{
-    emit_slider, reduce_slider_key, value_from_pointer, Orientation, SliderDesc, SliderKey,
-    SliderTokens,
+    Orientation, SliderDesc, SliderKey, SliderTokens, emit_slider, reduce_slider_key,
+    value_from_pointer,
 };
 use crate::split_button::{
-    emit_split_button_with_glyphs, SplitButtonDesc, SplitButtonState, DROPDOWN_WIDTH,
+    DROPDOWN_WIDTH, SplitButtonDesc, SplitButtonState, emit_split_button_with_glyphs,
 };
 use crate::switch::{
-    emit_switch, SwitchDesc, SwitchLayout, SwitchTokens, SWITCH_HEADER_GAP, SWITCH_HEADER_LINE,
-    SWITCH_LABEL_GAP,
+    SWITCH_HEADER_GAP, SWITCH_HEADER_LINE, SWITCH_LABEL_GAP, SwitchDesc, SwitchLayout,
+    SwitchTokens, emit_switch,
 };
-use crate::table::{emit_table, ColumnSpec, TableDesc, TableRow, TableState};
-use crate::task_hud::{emit_task_hud, TaskHudDesc};
+use crate::table::{ColumnSpec, TableDesc, TableRow, TableState, emit_table};
+use crate::task_hud::{TaskHudDesc, emit_task_hud};
 use crate::terminal_view::{
-    emit_terminal_view_with_glyphs, TerminalViewDesc, TerminalViewState, TERMINAL_LINE_HEIGHT,
+    TERMINAL_LINE_HEIGHT, TerminalViewDesc, TerminalViewState, emit_terminal_view_with_glyphs,
 };
 use crate::text_input::{
-    emit_text_input, reduce_text_input, TextEditState, TextInputDesc, TextInputEvent,
-    TextInputVisual,
+    TextEditState, TextInputDesc, TextInputEvent, TextInputVisual, emit_text_input,
+    reduce_text_input,
 };
-use crate::timeline_track::{emit_timeline_track, TimelineTrackDesc, TimelineTrackState};
-use crate::toggle_button::{emit_toggle_button_with_glyphs, ToggleButtonDesc, ToggleButtonState};
-use crate::tooltip::{TooltipDesc, TooltipState, TOOLTIP_FONT_SIZE, TOOLTIP_LINE_HEIGHT};
-use crate::tour::{emit_tour, TourDesc};
-use crate::transfer::{emit_transfer, TransferDesc, TransferState};
+use crate::timeline_track::{TimelineTrackDesc, TimelineTrackState, emit_timeline_track};
+use crate::toggle_button::{ToggleButtonDesc, ToggleButtonState, emit_toggle_button_with_glyphs};
+use crate::tooltip::{TOOLTIP_FONT_SIZE, TOOLTIP_LINE_HEIGHT, TooltipDesc, TooltipState};
+use crate::tour::{TourDesc, emit_tour};
+use crate::transfer::{TransferDesc, TransferState, emit_transfer};
 use crate::tree_table::{
-    emit_tree_table_with_glyphs, TreeTableDesc, TreeTableState, TREE_TABLE_HEADER_HEIGHT,
-    TREE_TABLE_ROW_HEIGHT,
+    TREE_TABLE_HEADER_HEIGHT, TREE_TABLE_ROW_HEIGHT, TreeTableDesc, TreeTableState,
+    emit_tree_table_with_glyphs,
 };
-use crate::virtual_masonry::{emit_virtual_masonry, VirtualMasonryDesc, VirtualMasonryState};
+use crate::virtual_masonry::{VirtualMasonryDesc, VirtualMasonryState, emit_virtual_masonry};
 use crate::{ControlState, WidgetCatalogId, WidgetOutput};
 
 /// 边界矩形内的水平文本对齐方式。
@@ -488,11 +488,7 @@ impl TextCtx<'_> {
                 quad.rect.size.y /= scale;
             }
         }
-        if quads.is_empty() {
-            None
-        } else {
-            Some(quads)
-        }
+        if quads.is_empty() { None } else { Some(quads) }
     }
 }
 

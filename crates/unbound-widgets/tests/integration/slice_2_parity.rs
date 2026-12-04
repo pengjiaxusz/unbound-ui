@@ -15,16 +15,16 @@ use unbound_math::Rect;
 use unbound_text::{GlyphCache, TextEngine};
 use unbound_theme::Token;
 use unbound_widgets::slot_fixture::{
-    emit_canonical_command_bar_fixture, emit_canonical_menu_bar_fixture,
+    CANONICAL_COMMAND_ITEMS, CANONICAL_MENU_ITEMS, CANONICAL_PATH_ITEMS, CANONICAL_PIPS_COUNT,
+    CANONICAL_PIPS_SELECTED_INDEX, CANONICAL_TAB_ITEMS, FixtureState, STANDARD_PILL_HEIGHT,
+    STANDARD_PILL_WIDTH, emit_canonical_command_bar_fixture, emit_canonical_menu_bar_fixture,
     emit_canonical_path_fixture, emit_canonical_pips_pager_fixture,
     emit_canonical_segmented_fixture, emit_canonical_tab_view_fixture,
-    emit_canonical_title_bar_fixture, FixtureState, CANONICAL_COMMAND_ITEMS, CANONICAL_MENU_ITEMS,
-    CANONICAL_PATH_ITEMS, CANONICAL_PIPS_COUNT, CANONICAL_PIPS_SELECTED_INDEX, CANONICAL_TAB_ITEMS,
-    STANDARD_PILL_HEIGHT, STANDARD_PILL_WIDTH,
+    emit_canonical_title_bar_fixture,
 };
 use unbound_widgets::{
-    emit_navigation_view, ControlState, NavigationViewDesc, NavigationViewItem,
-    NavigationViewMenuItem, NavigationViewPaneDisplayMode, NavigationViewState, ShellIcon, TextCtx,
+    ControlState, NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem,
+    NavigationViewPaneDisplayMode, NavigationViewState, ShellIcon, TextCtx, emit_navigation_view,
 };
 
 /// 构造供纯代码级测试使用的测量上下文。
@@ -387,11 +387,13 @@ fn navigation_view_normal_and_disabled_and_focused_states() {
             &nav_state,
             text_ctx,
         );
-        assert!(focused
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw()));
+        assert!(
+            focused
+                .output
+                .primitives
+                .iter()
+                .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw())
+        );
 
         // 3. 禁用态契约：保持恒定图元数量
         let disabled = emit_navigation_view(

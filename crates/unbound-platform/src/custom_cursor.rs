@@ -14,8 +14,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
 use unbound_input::{
-    quantize_cursor_angle_5deg, quantize_cursor_dpr, CustomCursorId, RotatedCursorKind,
-    CURSOR_ANGLE_BUCKETS, CURSOR_ANGLE_STEP_DEG,
+    CURSOR_ANGLE_BUCKETS, CURSOR_ANGLE_STEP_DEG, CustomCursorId, RotatedCursorKind,
+    quantize_cursor_angle_5deg, quantize_cursor_dpr,
 };
 
 /// 自定义位图光标单边最大像素尺寸。
@@ -949,12 +949,12 @@ pub fn lookup_or_create_win32_hcursor(id: u16) -> Option<isize> {
 #[cfg(target_os = "windows")]
 #[must_use]
 pub fn create_win32_hcursor(bitmap: &CustomCursorBitmap) -> Option<isize> {
-    use ::windows::core::BOOL;
     use ::windows::Win32::Graphics::Gdi::{
-        CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-        DIB_RGB_COLORS, HGDIOBJ,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
+        DeleteObject, HGDIOBJ,
     };
     use ::windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
+    use ::windows::core::BOOL;
     use core::ffi::c_void;
     use core::mem::size_of;
 
@@ -1095,12 +1095,16 @@ mod tests {
         let mut registry = CustomCursorRegistry::new();
         assert!(registry.register(&[], 0, 16, 0, 0).is_none());
         assert!(registry.register(&[], 16, 0, 0, 0).is_none());
-        assert!(registry
-            .register(&solid_rgba(4, 4, [0, 0, 0, 255]), 257, 1, 0, 0)
-            .is_none());
-        assert!(registry
-            .register(&solid_rgba(4, 4, [0, 0, 0, 255]), 1, 257, 0, 0)
-            .is_none());
+        assert!(
+            registry
+                .register(&solid_rgba(4, 4, [0, 0, 0, 255]), 257, 1, 0, 0)
+                .is_none()
+        );
+        assert!(
+            registry
+                .register(&solid_rgba(4, 4, [0, 0, 0, 255]), 1, 257, 0, 0)
+                .is_none()
+        );
         assert!(registry.register(&[255; 12], 2, 2, 0, 0).is_none());
         assert!(registry.is_empty());
     }

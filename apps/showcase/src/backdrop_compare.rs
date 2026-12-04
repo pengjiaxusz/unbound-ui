@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use unbound_backdrop::{BackdropSource, MaterialKind};
 use unbound_platform::screen_capture::{
-    capture_screen_region, screen_rect_uv, CaptureError, CapturedScreen,
+    CaptureError, CapturedScreen, capture_screen_region, screen_rect_uv,
 };
 use unbound_platform::{NativeWindow, ScreenRect};
 
@@ -394,10 +394,11 @@ mod tests {
     fn identical_images_produce_black_heat() {
         let reference = image(2, 2, [12, 34, 56, 255]);
         let heat = difference_heat(&reference, &reference).expect("identical sizes compose");
-        assert!(heat
-            .bgra
-            .chunks_exact(4)
-            .all(|pixel| pixel == [0, 0, 0, 255]));
+        assert!(
+            heat.bgra
+                .chunks_exact(4)
+                .all(|pixel| pixel == [0, 0, 0, 255])
+        );
     }
 
     #[test]

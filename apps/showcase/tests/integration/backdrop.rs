@@ -7,17 +7,17 @@
 use std::ops::{Deref, DerefMut};
 
 use accesskit::Role;
-use showcase::pages::backdrop::{MATERIAL_PART_BASE, SOURCE_PART_BASE};
 use showcase::pages::PageId;
+use showcase::pages::backdrop::{MATERIAL_PART_BASE, SOURCE_PART_BASE};
 use showcase::shell::GalleryApp;
 use showcase::state::ThemeMode;
 use showcase::target::{self, Target};
-use unbound_app::appearance::{backdrop_channel_request, BackdropChannel};
 use unbound_app::AppRuntime;
+use unbound_app::appearance::{BackdropChannel, backdrop_channel_request};
 use unbound_backdrop::{
-    native_available, unavailable_reason, BackdropCompositeAlpha, BackdropSelection,
-    BackdropSource, DwmMaterial, FallbackReason, MaterialKind, UnavailableReason, WallpaperTexture,
-    DEFAULT_ACRYLIC_TINT_ARGB,
+    BackdropCompositeAlpha, BackdropSelection, BackdropSource, DEFAULT_ACRYLIC_TINT_ARGB,
+    DwmMaterial, FallbackReason, MaterialKind, UnavailableReason, WallpaperTexture,
+    native_available, unavailable_reason,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};

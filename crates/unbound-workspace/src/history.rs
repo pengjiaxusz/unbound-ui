@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::{ContentId, NodeId, SlotId, WindowId};
 use crate::persistence::{
-    clamp_window_to_work_areas, prune_layout_slots, WindowGeometrySnapshot, WorkAreaRect,
+    WindowGeometrySnapshot, WorkAreaRect, clamp_window_to_work_areas, prune_layout_slots,
 };
 use crate::tree::{LayoutNode, TabSlot, TabSlotKind};
 use crate::workspace::Workspace;

@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 use unbound_abi::migration::{
-    encode, encode_list, migrate, migrate_list, Field, FieldSpec, MigratedField, MigrationError,
+    Field, FieldSpec, MigratedField, MigrationError, encode, encode_list, migrate, migrate_list,
 };
 
 const ROW_LABEL: u16 = 1;

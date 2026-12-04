@@ -3,7 +3,7 @@
 use core::f32::consts::FRAC_PI_6;
 
 use unbound_app::prelude::*;
-use unbound_gpu::{pack_rgba8, GpuPrimitiveInstance, PrimFlags, PrimType};
+use unbound_gpu::{GpuPrimitiveInstance, PrimFlags, PrimType, pack_rgba8};
 use unbound_widgets::ObjectFit;
 
 #[derive(Default)]

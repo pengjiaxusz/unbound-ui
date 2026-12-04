@@ -17,10 +17,10 @@ use unbound_app::{
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
+    ButtonDesc, ButtonVariant, DevToolsDockSide, DevToolsTab, ScrollPersistence, ScrollableArea,
     devtools_copy_source_key, devtools_dock_toggle_key, devtools_resize_handle_key,
     devtools_search_box_key, devtools_tab_key, devtools_tree_row_key, devtools_tree_toggle_key,
-    devtools_violation_row_key, is_devtools_key, ButtonDesc, ButtonVariant, DevToolsDockSide,
-    DevToolsTab, ScrollPersistence, ScrollableArea,
+    devtools_violation_row_key, is_devtools_key,
 };
 
 const ROOT_KEY: u64 = 1000;
@@ -505,11 +505,13 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
     let toggle_pos = devtools_hit_center(harness.runtime(), devtools_tree_toggle_key(section_idx));
     harness.click(toggle_pos);
     harness.step_frames(1, 1.0 / 60.0);
-    assert!(!harness
-        .runtime()
-        .devtools_state()
-        .expanded_keys
-        .contains(&LEFT_SECTION_KEY));
+    assert!(
+        !harness
+            .runtime()
+            .devtools_state()
+            .expanded_keys
+            .contains(&LEFT_SECTION_KEY)
+    );
     {
         let snap = harness.runtime().inspector().last_snapshot().unwrap();
         let visible = harness
@@ -527,11 +529,13 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
     let toggle_pos = devtools_hit_center(harness.runtime(), devtools_tree_toggle_key(section_idx));
     harness.click(toggle_pos);
     harness.step_frames(1, 1.0 / 60.0);
-    assert!(harness
-        .runtime()
-        .devtools_state()
-        .expanded_keys
-        .contains(&LEFT_SECTION_KEY));
+    assert!(
+        harness
+            .runtime()
+            .devtools_state()
+            .expanded_keys
+            .contains(&LEFT_SECTION_KEY)
+    );
 
     // 悬停树行更新 hovered_tree_key，点击树行切换 selected_key。
     let target_idx = devtools_node_index(harness.runtime(), TARGET_BTN_KEY);
@@ -1339,7 +1343,7 @@ fn devtools_tree_context_menu_isolated_and_all_actions_work() {
 #[test]
 fn devtools_detail_span_context_menu_copy_value_property_and_selection() {
     use unbound_widgets::{
-        devtools_selectable_span_key, DevToolsContextAction, DevToolsSpanSection,
+        DevToolsContextAction, DevToolsSpanSection, devtools_selectable_span_key,
     };
 
     let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));

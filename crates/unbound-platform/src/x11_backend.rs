@@ -13,14 +13,16 @@ use core::ptr::NonNull;
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, WindowHandle, XcbDisplayHandle, XcbWindowHandle,
 };
+use x11rb::COPY_DEPTH_FROM_PARENT;
 use x11rb::connection::Connection;
+use x11rb::protocol::Event as X11Event;
 use x11rb::protocol::randr::ConnectionExt as RandrConnectionExt;
 use x11rb::protocol::xfixes::ConnectionExt as XfixesConnectionExt;
 use x11rb::protocol::xproto::{
@@ -28,31 +30,30 @@ use x11rb::protocol::xproto::{
     ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, Font, GrabMode, PropMode,
     Rectangle, SelectionNotifyEvent, Window as X11WindowId, WindowClass,
 };
-use x11rb::protocol::Event as X11Event;
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 use x11rb::xcb_ffi::XCBConnection;
-use x11rb::COPY_DEPTH_FROM_PARENT;
 
-use crate::backend::{push_coalesced_event, Flow, PlatformApp};
+use crate::backend::{Flow, PlatformApp, push_coalesced_event};
 use crate::floating::{FloatingWindowCapabilities, MonitorBounds, MonitorWorkArea, WindowRole};
 use crate::linux_backend::{
-    compute_interactive_resize_rect, place_x11_popup_in_work_area, set_active_linux_backend,
-    LinuxBackendKind,
+    LinuxBackendKind, compute_interactive_resize_rect, place_x11_popup_in_work_area,
+    set_active_linux_backend,
 };
 use crate::native_window::NativeWindow;
 use crate::pacing::PresentWaitPolicy;
 use crate::resize::Extent;
 use crate::wayland_logic::{
-    csd_resize_direction_at, cursor_for_resize_direction, register_wayland_clipboard,
-    set_primary_output_metrics, translate_evdev_key, PrimaryOutputMetrics, WaylandClipboardBackend,
+    PrimaryOutputMetrics, WaylandClipboardBackend, csd_resize_direction_at,
+    cursor_for_resize_direction, register_wayland_clipboard, set_primary_output_metrics,
+    translate_evdev_key,
 };
 use crate::win32_frame::FrameHitMetrics;
 use crate::win32_window::{
     CursorIcon, PhysicalPosition, PhysicalSize, ResizeDirection, WindowId as NativeWindowId,
 };
 use crate::window::{
-    apply, resolve_window_placement, ButtonState, Modifiers, MouseButton, PlatformError,
-    PlatformEvent, PlatformState, ScreenRect, WindowConfig,
+    ButtonState, Modifiers, MouseButton, PlatformError, PlatformEvent, PlatformState, ScreenRect,
+    WindowConfig, apply, resolve_window_placement,
 };
 
 const X11_CSD_RESIZE_BORDER: f64 = 8.0;

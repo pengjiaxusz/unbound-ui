@@ -197,27 +197,69 @@ impl SubsystemId {
     #[deny(unreachable_patterns)]
     pub const fn summary(self) -> &'static str {
         match self {
-            Self::Math => "2D/3D geometry primitives, f16 packing, OKLCH color, and rounded-rect radius projection",
-            Self::Abi => "C-stable memory layout descriptors, cross-process POD protocol, and node flags",
-            Self::Gpu => "Vulkan 1.3 dynamic rendering, bindless atlases, 64-byte primitive instances, and radix sorting",
-            Self::Vector => "CPU Bezier flattening, analytic anti-aliased strokes, and boolean path meshes",
-            Self::Text => "Cosmic-Text multilingual bidi shaping, four-phase glyph cache, and atlas eviction",
-            Self::World => "SlotMap entity tree, relayout boundary tracking, spatial quadtree, and virtualization",
-            Self::Layout => "Incremental Flexbox/Grid solver, dirty-subtree skipping, and stats probes",
-            Self::Anim => "Critically/under-damped analytic spring physics, cubic Bezier curves, and interpolation",
-            Self::Canvas => "Infinite-canvas camera transforms, snapping grids, and a CoW transactional undo stack",
-            Self::Input => "Layered hit routing, pointer capture, focus traversal, shortcuts, and drag state machines",
-            Self::A11y => "AccessKit a11y tree builder with zero-overhead incremental publishing for static frames",
-            Self::Theme => "OKLCH-aware palettes, a 4 KiB GPU color LUT, and zero-retransfer theme switching",
-            Self::Widgets => "109 standard widgets, a 24-state constant-shape primitive contract, and in-window adaptive overlays",
-            Self::Platform => "Native Win32 windows on windows 0.62.2, DWM frame resizing, clipboard, and tray",
-            Self::App => "MVU app runtime, two-pass declarative view builder, timers, and an async task pool",
-            Self::Asset => "Async PNG streaming decoder, ring staging buffers, and batched atlas uploads",
-            Self::Graph => "FrameGraph pass orchestration, Kawase backdrop blur, and barrier scheduling",
-            Self::Headless => "Headless geometry validator, five layout sanitization rules, and time-travel binary snapshots",
-            Self::Host => "Sandboxed plugin host, dynamic-library hot reload, and a cross-ABI shared-memory channel",
-            Self::AppGuest => "Guest SDK with zero engine dependencies; declarative UI through unbound-abi only",
-            Self::Kpi => "Performance guardrail benchmarks (8.3 ms latency budget, partial-repair byte cap)",
+            Self::Math => {
+                "2D/3D geometry primitives, f16 packing, OKLCH color, and rounded-rect radius projection"
+            }
+            Self::Abi => {
+                "C-stable memory layout descriptors, cross-process POD protocol, and node flags"
+            }
+            Self::Gpu => {
+                "Vulkan 1.3 dynamic rendering, bindless atlases, 64-byte primitive instances, and radix sorting"
+            }
+            Self::Vector => {
+                "CPU Bezier flattening, analytic anti-aliased strokes, and boolean path meshes"
+            }
+            Self::Text => {
+                "Cosmic-Text multilingual bidi shaping, four-phase glyph cache, and atlas eviction"
+            }
+            Self::World => {
+                "SlotMap entity tree, relayout boundary tracking, spatial quadtree, and virtualization"
+            }
+            Self::Layout => {
+                "Incremental Flexbox/Grid solver, dirty-subtree skipping, and stats probes"
+            }
+            Self::Anim => {
+                "Critically/under-damped analytic spring physics, cubic Bezier curves, and interpolation"
+            }
+            Self::Canvas => {
+                "Infinite-canvas camera transforms, snapping grids, and a CoW transactional undo stack"
+            }
+            Self::Input => {
+                "Layered hit routing, pointer capture, focus traversal, shortcuts, and drag state machines"
+            }
+            Self::A11y => {
+                "AccessKit a11y tree builder with zero-overhead incremental publishing for static frames"
+            }
+            Self::Theme => {
+                "OKLCH-aware palettes, a 4 KiB GPU color LUT, and zero-retransfer theme switching"
+            }
+            Self::Widgets => {
+                "109 standard widgets, a 24-state constant-shape primitive contract, and in-window adaptive overlays"
+            }
+            Self::Platform => {
+                "Native Win32 windows on windows 0.62.2, DWM frame resizing, clipboard, and tray"
+            }
+            Self::App => {
+                "MVU app runtime, two-pass declarative view builder, timers, and an async task pool"
+            }
+            Self::Asset => {
+                "Async PNG streaming decoder, ring staging buffers, and batched atlas uploads"
+            }
+            Self::Graph => {
+                "FrameGraph pass orchestration, Kawase backdrop blur, and barrier scheduling"
+            }
+            Self::Headless => {
+                "Headless geometry validator, five layout sanitization rules, and time-travel binary snapshots"
+            }
+            Self::Host => {
+                "Sandboxed plugin host, dynamic-library hot reload, and a cross-ABI shared-memory channel"
+            }
+            Self::AppGuest => {
+                "Guest SDK with zero engine dependencies; declarative UI through unbound-abi only"
+            }
+            Self::Kpi => {
+                "Performance guardrail benchmarks (8.3 ms latency budget, partial-repair byte cap)"
+            }
         }
     }
 

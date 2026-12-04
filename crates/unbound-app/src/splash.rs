@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use unbound_gpu::data::{
-    BlendMode, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags, PrimType,
-    SubElement, CLIP_NONE,
-};
 use unbound_gpu::ImageChannelMask;
-use unbound_math::{f16, Vec2};
+use unbound_gpu::data::{
+    BlendMode, CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags,
+    PrimType, SubElement,
+};
+use unbound_math::{Vec2, f16};
 use unbound_theme::Token;
 
 type WakerFn = Arc<dyn Fn() + Send + Sync>;

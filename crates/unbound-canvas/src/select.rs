@@ -14,7 +14,7 @@
 
 use unbound_math::{Rect, Vec2};
 
-use crate::obb::{quad_intersects_rect, Obb};
+use crate::obb::{Obb, quad_intersects_rect};
 use crate::quadtree::LooseQuadtree;
 
 /// 改变手势语义的键盘修饰键状态。

@@ -14,22 +14,22 @@ pub mod model;
 #[cfg(windows)]
 pub mod win32;
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
 pub use linux::LinuxTrayBackend;
 pub use menu::{
-    select_active_menu, TrayMenuDiff, TrayMenuIcon, TrayMenuModel, TrayMenuNode, TrayMenuTracker,
+    TrayMenuDiff, TrayMenuIcon, TrayMenuModel, TrayMenuNode, TrayMenuTracker, select_active_menu,
 };
 pub use mock::{MockTrayBackend, MockTrayNotification, MockTraySnapshot};
 pub use model::{
-    decide_menu_dispatch, resolve_activation_event, resolve_menu_presentation_policy,
-    rgba_to_argb32_be, select_best_frame, RescueCallback, TrayActivationPolicy, TrayConfig,
-    TrayCustomMenuRequest, TrayEvent, TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuAnchor,
-    TrayMenuClaimState, TrayMenuClaimTracker, TrayMenuDispatchKind, TrayMenuId,
-    TrayMenuPresentationPolicy, TrayMenuRequestId, TrayRgbaFrame, TrayStatus, TrayThemeMode,
-    TrayWaker, DEFAULT_CUSTOM_MENU_TIMEOUT_MS, DEFAULT_HEARTBEAT_TIMEOUT_MS,
+    DEFAULT_CUSTOM_MENU_TIMEOUT_MS, DEFAULT_HEARTBEAT_TIMEOUT_MS, RescueCallback,
+    TrayActivationPolicy, TrayConfig, TrayCustomMenuRequest, TrayEvent, TrayHeartbeatState,
+    TrayIconSource, TrayId, TrayMenuAnchor, TrayMenuClaimState, TrayMenuClaimTracker,
+    TrayMenuDispatchKind, TrayMenuId, TrayMenuPresentationPolicy, TrayMenuRequestId, TrayRgbaFrame,
+    TrayStatus, TrayThemeMode, TrayWaker, decide_menu_dispatch, resolve_activation_event,
+    resolve_menu_presentation_policy, rgba_to_argb32_be, select_best_frame,
 };
 #[cfg(windows)]
 pub use win32::Win32TrayBackend;
@@ -487,18 +487,17 @@ pub fn default_tray_backend() -> Arc<dyn TrayBackend> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{
-        decide_menu_dispatch, notification_urgency, resolve_activation_event,
+        DEFAULT_CUSTOM_MENU_TIMEOUT_MS, DEFAULT_HEARTBEAT_TIMEOUT_MS, MockTrayBackend,
+        TrayActivationPolicy, TrayBackend, TrayConfig, TrayEvent, TrayHandle, TrayHeartbeatState,
+        TrayIconSource, TrayId, TrayMenuAnchor, TrayMenuClaimState, TrayMenuClaimTracker,
+        TrayMenuDispatchKind, TrayMenuId, TrayMenuModel, TrayMenuNode, TrayMenuPresentationPolicy,
+        TrayMenuRequestId, TrayMenuTracker, TrayNotificationSeverity, TrayRgbaFrame, TrayStatus,
+        TrayThemeMode, decide_menu_dispatch, notification_urgency, resolve_activation_event,
         resolve_menu_presentation_policy, rgba_to_argb32_be, select_active_menu, select_best_frame,
-        MockTrayBackend, TrayActivationPolicy, TrayBackend, TrayConfig, TrayEvent, TrayHandle,
-        TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuAnchor, TrayMenuClaimState,
-        TrayMenuClaimTracker, TrayMenuDispatchKind, TrayMenuId, TrayMenuModel, TrayMenuNode,
-        TrayMenuPresentationPolicy, TrayMenuRequestId, TrayMenuTracker, TrayNotificationSeverity,
-        TrayRgbaFrame, TrayStatus, TrayThemeMode, DEFAULT_CUSTOM_MENU_TIMEOUT_MS,
-        DEFAULT_HEARTBEAT_TIMEOUT_MS,
     };
     use crate::ScreenRect;
 
@@ -655,9 +654,11 @@ mod tests {
         assert!(!zero_dim.is_valid());
 
         assert!(TrayIconSource::app_default().is_valid());
-        assert!(TrayIconSource::theme_name("unbound-tray")
-            .with_template(true)
-            .is_template());
+        assert!(
+            TrayIconSource::theme_name("unbound-tray")
+                .with_template(true)
+                .is_template()
+        );
         assert!(!TrayIconSource::theme_name("   ").is_valid());
         assert!(!TrayIconSource::rgba(Vec::new()).is_valid());
         assert!(!TrayIconSource::rgba(vec![invalid_size.clone()]).is_valid());

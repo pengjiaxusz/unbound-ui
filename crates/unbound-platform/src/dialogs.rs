@@ -121,19 +121,19 @@ fn infer_default_extension(
 #[cfg(windows)]
 mod win32 {
     use super::*;
-    use ::windows::core::PCWSTR;
     use ::windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
     use ::windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+        CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+        CoInitializeEx, CoTaskMemFree, CoUninitialize,
     };
     use ::windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use ::windows::Win32::UI::Shell::{
-        FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem,
-        SHCreateItemFromParsingName, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
-        FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+        FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
+        FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog,
+        IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName,
         SIGDN_FILESYSPATH,
     };
+    use ::windows::core::PCWSTR;
     use core::ffi::c_void;
 
     struct ComScope {
@@ -582,10 +582,10 @@ fn encode_utf16_nul_sanitized(text: &str) -> Vec<u16> {
 pub fn show_native_crash_dialog(title: &str, summary: &str) -> bool {
     #[cfg(windows)]
     {
-        use ::windows::core::PCWSTR;
         use ::windows::Win32::UI::WindowsAndMessaging::{
-            MessageBoxW, IDYES, MB_ICONERROR, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+            IDYES, MB_ICONERROR, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
         };
+        use ::windows::core::PCWSTR;
         let title_w = encode_utf16_nul_sanitized(title);
         let body_w = encode_utf16_nul_sanitized(summary);
         // SAFETY: `body_w` 与 `title_w` 均以 NUL 结尾且在调用期间保持存活；`hwnd = None` 为合法顶层对话框调用。

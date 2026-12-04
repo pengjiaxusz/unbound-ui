@@ -12,24 +12,24 @@
 use std::collections::{HashMap, VecDeque};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use unbound_a11y::{Semantics, MAX_TREE_DEPTH};
+use unbound_a11y::{MAX_TREE_DEPTH, Semantics};
 use unbound_abi::{
-    unpack_rgba8, Dim, DimUnit, Display, NodeFlags, NodeTag, RawNodeDesc, PORTAL_Z_BASE,
+    Dim, DimUnit, Display, NodeFlags, NodeTag, PORTAL_Z_BASE, RawNodeDesc, unpack_rgba8,
 };
 use unbound_gpu::data::{
-    GpuPayload, GpuPrimitiveInstance, PassLayer, PrimType, SubElement, CLIP_NONE,
+    CLIP_NONE, GpuPayload, GpuPrimitiveInstance, PassLayer, PrimType, SubElement,
 };
 use unbound_headless::{Diagnostic, Frame, NodeKind, NodeSnapshot, SourceLoc};
-use unbound_input::{pick_stack, HitRegion, PointerButton, DEBUG_LAYER};
+use unbound_input::{DEBUG_LAYER, HitRegion, PointerButton, pick_stack};
 use unbound_layout::LayoutStats;
-use unbound_math::color::{linear_to_srgb, Color};
-use unbound_math::{f16, Rect, Vec2};
+use unbound_math::color::{Color, linear_to_srgb};
+use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::{ThemeLut, Token};
 use unbound_widgets::{
-    is_devtools_key, A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem,
-    DevToolsPanelLayout, DevToolsSelectableSpan, DevToolsSelectedDetail, DevToolsSnapshot,
-    DevToolsState, EventTraceEntry, PerfSummary, PerformanceSnapshot, SceneCollector,
-    StyleProperty, StylePropertyGroup, ViolationEntry,
+    A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem, DevToolsPanelLayout,
+    DevToolsSelectableSpan, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState,
+    EventTraceEntry, PerfSummary, PerformanceSnapshot, SceneCollector, StyleProperty,
+    StylePropertyGroup, ViolationEntry, is_devtools_key,
 };
 use unbound_world::{NodeDebugMeta, NodeId, UiWorld};
 
@@ -1830,10 +1830,12 @@ mod tests {
         let scene = inspector.emit(Vec2::new(800.0, 600.0));
         assert_eq!(scene.layer, PassLayer::Debug);
         assert!(!scene.is_empty());
-        assert!(scene
-            .primitives
-            .iter()
-            .all(|p| p.depth_u16() >= INSPECTOR_Z - 20));
+        assert!(
+            scene
+                .primitives
+                .iter()
+                .all(|p| p.depth_u16() >= INSPECTOR_Z - 20)
+        );
         assert!(scene.lines.iter().any(|line| line.contains("key=42")));
     }
 

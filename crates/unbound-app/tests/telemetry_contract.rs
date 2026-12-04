@@ -10,13 +10,12 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use unbound_app::{
-    AssetHub, GpuVramTelemetry, HostMemoryTelemetry, ResourceTelemetryInput,
-    ResourceTelemetrySampler, ResourceTelemetrySnapshot, TileAtlasPool,
-    DEFAULT_TELEMETRY_SAMPLE_INTERVAL,
+    AssetHub, DEFAULT_TELEMETRY_SAMPLE_INTERVAL, GpuVramTelemetry, HostMemoryTelemetry,
+    ResourceTelemetryInput, ResourceTelemetrySampler, ResourceTelemetrySnapshot, TileAtlasPool,
 };
 use unbound_gpu::device::is_optional_device_extension;
 use unbound_gpu::pipeline::{
-    ExternalTextureSlots, EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, MAX_RGBA_BINDLESS_SLOTS,
+    EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, ExternalTextureSlots, MAX_RGBA_BINDLESS_SLOTS,
 };
 use unbound_gpu::tile_atlas::TileAtlasPagePreset;
 use unbound_platform::{parse_proc_meminfo, parse_proc_status_vm_rss, query_host_memory_telemetry};

@@ -65,7 +65,7 @@ mod offscreen_pixel_gates {
         Draw2dCommand, EventOutcome, ExternalTextureFilter, ExternalTextureHandle,
         ImageChannelMask, ViewBuilder,
     };
-    use unbound_canvas::{TilePyramidSpec, DEFAULT_TILE_HALO_PX};
+    use unbound_canvas::{DEFAULT_TILE_HALO_PX, TilePyramidSpec};
     use unbound_gpu::PassLayer;
     use unbound_math::{Rect, Vec2};
 

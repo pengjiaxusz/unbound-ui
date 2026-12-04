@@ -7,10 +7,10 @@ use unbound_app::{
 use unbound_asset::{VideoColorSpace, VideoFramePayload, VideoPixelFormat};
 use unbound_gpu::data::PrimType;
 use unbound_input::PointerButton;
-use unbound_math::{f16, Rect, Vec2};
+use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::Token;
-use unbound_widgets::diff::SceneDiff;
 use unbound_widgets::ObjectFit;
+use unbound_widgets::diff::SceneDiff;
 
 const VIDEO_KEY_A: u64 = 1001;
 const VIDEO_KEY_B: u64 = 1002;
@@ -490,12 +490,14 @@ fn multi_stream_vram_budget_evicts_offscreen_lru_and_recovers_seamlessly() {
     assert!(report_after_c.video_eviction_count >= 1);
     assert!(report_after_c.video_vram_bytes <= budget);
     assert_eq!(report_after_c.active_video_surfaces, 2);
-    assert!(report_after_c
-        .video_surface_ops
-        .contains(&VideoSurfaceOp::Evict {
-            handle: h_a,
-            slot: 48
-        }));
+    assert!(
+        report_after_c
+            .video_surface_ops
+            .contains(&VideoSurfaceOp::Evict {
+                handle: h_a,
+                slot: 48
+            })
+    );
     assert!(matches!(
         rt.asset_hub().video_surface_state(h_a),
         Some(VideoSurfaceState::Evicted {
@@ -542,11 +544,12 @@ fn multi_stream_vram_budget_evicts_offscreen_lru_and_recovers_seamlessly() {
         rt.asset_hub().video_surface_state(h_a),
         Some(VideoSurfaceState::Ready { slot: 51, .. })
     ));
-    assert!(rt
-        .scene()
-        .primitives
-        .iter()
-        .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 51));
+    assert!(
+        rt.scene()
+            .primitives
+            .iter()
+            .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 51)
+    );
 }
 
 #[test]

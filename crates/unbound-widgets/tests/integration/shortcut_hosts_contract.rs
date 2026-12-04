@@ -2,9 +2,9 @@
 
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType};
 use unbound_input::{
-    parse_shortcut_str, CommandId, CommandMeta, CommandRegistry, DefaultBinding, InputChord,
-    InputSequence, KeyChord, KeyDisplayDialect, KeyName, KeymapOverrides, MouseButton,
-    TriggerPhase, WheelDirection,
+    CommandId, CommandMeta, CommandRegistry, DefaultBinding, InputChord, InputSequence, KeyChord,
+    KeyDisplayDialect, KeyName, KeymapOverrides, MouseButton, TriggerPhase, WheelDirection,
+    parse_shortcut_str,
 };
 use unbound_math::Rect;
 use unbound_platform::tray::menu::format_shortcut_hint_for_dialect;
@@ -12,38 +12,38 @@ use unbound_text::{GlyphCache, TextEngine};
 use unbound_widgets::button::ButtonDesc;
 use unbound_widgets::canvas_toolbar::{CanvasTool, CanvasToolbarDesc};
 use unbound_widgets::command_palette::{
-    emit_command_row_with_text_ctx, CommandPaletteDesc, CommandPaletteState, CommandPaletteTokens,
+    CommandPaletteDesc, CommandPaletteState, CommandPaletteTokens, emit_command_row_with_text_ctx,
 };
-use unbound_widgets::hotkey_input::{emit_hotkey_input_with_text_ctx, HotkeyInputDesc};
+use unbound_widgets::hotkey_input::{HotkeyInputDesc, emit_hotkey_input_with_text_ctx};
 use unbound_widgets::list_box::{
-    emit_list_box_with_text_ctx, ListBoxDesc, ListBoxItem, LIST_BOX_ROW_HEIGHT,
+    LIST_BOX_ROW_HEIGHT, ListBoxDesc, ListBoxItem, emit_list_box_with_text_ctx,
 };
 use unbound_widgets::menu::{
-    arbitrate_row_shortcut, emit_menu_with_text_ctx, MenuDesc, MenuItem, MenuState,
-    MENU_LABEL_SHORTCUT_GAP, MENU_MIN_LABEL_WIDTH,
+    MENU_LABEL_SHORTCUT_GAP, MENU_MIN_LABEL_WIDTH, MenuDesc, MenuItem, MenuState,
+    arbitrate_row_shortcut, emit_menu_with_text_ctx,
 };
 use unbound_widgets::navigation_view::NavigationViewItem;
 use unbound_widgets::shortcut_bar::{
-    emit_shortcut_bar_with_state, ShortcutBarDesc, ShortcutBarStage, ShortcutBarState,
-    ShortcutEntry, ShortcutItemMode,
+    ShortcutBarDesc, ShortcutBarStage, ShortcutBarState, ShortcutEntry, ShortcutItemMode,
+    emit_shortcut_bar_with_state,
 };
 use unbound_widgets::shortcut_manager::{
-    emit_shortcut_manager, ConflictResolution, ShortcutCommitOutcome, ShortcutManagerDesc,
-    ShortcutManagerState,
+    ConflictResolution, ShortcutCommitOutcome, ShortcutManagerDesc, ShortcutManagerState,
+    emit_shortcut_manager,
 };
 use unbound_widgets::split_menu_flyout_item::{
-    emit_split_menu_flyout_item_with_shaper, SplitMenuFlyoutItemDesc,
+    SplitMenuFlyoutItemDesc, emit_split_menu_flyout_item_with_shaper,
 };
 use unbound_widgets::toolbar::ToolbarItem;
-use unbound_widgets::tooltip::{emit_tooltip, TooltipDesc, TOOLTIP_MAX_WIDTH};
+use unbound_widgets::tooltip::{TOOLTIP_MAX_WIDTH, TooltipDesc, emit_tooltip};
 use unbound_widgets::tree_view::{
-    emit_tree_row_with_options_and_text_ctx, tree_row_label_max_width_with_options,
-    tree_row_label_x, TreeRowIcon, TreeRowOptions, TreeViewDesc, TreeViewRow, TreeViewTokens,
-    TREE_FONT_SIZE, TREE_ROW,
+    TREE_FONT_SIZE, TREE_ROW, TreeRowIcon, TreeRowOptions, TreeViewDesc, TreeViewRow,
+    TreeViewTokens, emit_tree_row_with_options_and_text_ctx, tree_row_label_max_width_with_options,
+    tree_row_label_x,
 };
 use unbound_widgets::{
-    kbd::{KbdSize, KbdVariant},
     AlignX, AlignY, ControlState, TextCtx, WidgetInputEvent,
+    kbd::{KbdSize, KbdVariant},
 };
 use unbound_world::virtualize::TreeRow;
 
@@ -258,34 +258,48 @@ fn issue_550_static_hosts_resolve_shortcut_and_unbind_returns_none() {
     let toolbar_item = ToolbarItem::button(1, "Save").with_shortcut_command(cmd_id.clone());
     let nav_item = NavigationViewItem::new(1, "Save").with_shortcut_command(cmd_id.clone());
 
-    assert!(button
-        .resolved_tooltip_shortcut(&registry, &overrides)
-        .is_some());
-    assert!(toolbar_item
-        .resolved_tooltip_shortcut(&registry, &overrides)
-        .is_some());
-    assert!(nav_item
-        .resolved_tooltip_shortcut(&registry, &overrides)
-        .is_some());
+    assert!(
+        button
+            .resolved_tooltip_shortcut(&registry, &overrides)
+            .is_some()
+    );
+    assert!(
+        toolbar_item
+            .resolved_tooltip_shortcut(&registry, &overrides)
+            .is_some()
+    );
+    assert!(
+        nav_item
+            .resolved_tooltip_shortcut(&registry, &overrides)
+            .is_some()
+    );
 
     // 显式静态字符串声明也应可解析。
     let static_btn = ButtonDesc::new(Rect::new(0.0, 0.0, 96.0, 32.0), "Paste")
         .with_tooltip_shortcut_str("Ctrl+V");
-    assert!(static_btn
-        .resolved_tooltip_shortcut(&registry, &overrides)
-        .is_some());
+    assert!(
+        static_btn
+            .resolved_tooltip_shortcut(&registry, &overrides)
+            .is_some()
+    );
 
     // 解绑命令后，command-bound 静态宿主均返回 None。
     overrides.unbind(cmd_id);
-    assert!(button
-        .resolved_tooltip_shortcut(&registry, &overrides)
-        .is_none());
-    assert!(toolbar_item
-        .resolved_tooltip_shortcut(&registry, &overrides)
-        .is_none());
-    assert!(nav_item
-        .resolved_tooltip_shortcut(&registry, &overrides)
-        .is_none());
+    assert!(
+        button
+            .resolved_tooltip_shortcut(&registry, &overrides)
+            .is_none()
+    );
+    assert!(
+        toolbar_item
+            .resolved_tooltip_shortcut(&registry, &overrides)
+            .is_none()
+    );
+    assert!(
+        nav_item
+            .resolved_tooltip_shortcut(&registry, &overrides)
+            .is_none()
+    );
 
     // CanvasToolbarDesc::all_tool_tooltip_metas 应覆盖全部 6 个工具且附带有效锚点与快捷键。
     let canvas_toolbar = CanvasToolbarDesc::new(Rect::new(0.0, 0.0, 1280.0, 720.0));
@@ -787,10 +801,12 @@ fn issue_553_shortcut_bar_five_stages_and_reflow_enlarges_high_priority() {
                 ShortcutBarStage::Full => {
                     saw_full = true;
                     assert_eq!(layout.visible_items.len(), 3);
-                    assert!(layout
-                        .visible_items
-                        .iter()
-                        .all(|item| item.mode == ShortcutItemMode::Full));
+                    assert!(
+                        layout
+                            .visible_items
+                            .iter()
+                            .all(|item| item.mode == ShortcutItemMode::Full)
+                    );
                 }
                 ShortcutBarStage::Squeezed => {
                     // 校验从右向左挤压：右侧项先进入 Squeezed，不会出现左侧已 Squeezed 而右侧仍为 Full。
@@ -816,10 +832,12 @@ fn issue_553_shortcut_bar_five_stages_and_reflow_enlarges_high_priority() {
                 }
                 ShortcutBarStage::Collapsed => {
                     assert!(!layout.overflow_indices.is_empty());
-                    assert!(layout
-                        .overflow_label
-                        .as_deref()
-                        .is_some_and(|l| l.starts_with('+')));
+                    assert!(
+                        layout
+                            .overflow_label
+                            .as_deref()
+                            .is_some_and(|l| l.starts_with('+'))
+                    );
                     // 折叠低优宽项后，剩余高优项应有机会重新放大回 Full。
                     if layout
                         .visible_items

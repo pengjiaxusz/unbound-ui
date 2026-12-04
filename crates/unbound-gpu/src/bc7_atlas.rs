@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use ash::vk;
 
 use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
-use crate::frame::{align_up, DeferredDestroyQueue};
+use crate::frame::{DeferredDestroyQueue, align_up};
 use crate::pipeline::{ExternalTextureSlots, Pipelines};
 
 /// 单张 BC7 动态图集页的固定宽高（像素）。
@@ -855,7 +855,7 @@ impl Bc7AtlasManager {
 mod tests {
     use super::*;
     use crate::data::{
-        BlendMode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PassLayer, PrimType, CLIP_NONE,
+        BlendMode, CLIP_NONE, GpuPayload, GpuPrimitiveInstance, GpuTransform, PassLayer, PrimType,
     };
     use crate::device::{CompressedTextureBackend, GpuError};
     use crate::frame::{Camera, Renderer, SceneUpload};

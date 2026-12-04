@@ -10,12 +10,12 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use unbound_abi::action::{ActionKind, RawAction};
-use unbound_abi::desc::{RawNodeDesc, RawNodeId, NO_NODE};
+use unbound_abi::desc::{NO_NODE, RawNodeDesc, RawNodeId};
 use unbound_abi::plugin::{
-    ByteBuffer, GuestPluginVTable, GuestState, HostAllocatorVTable, HostRenderContext, ABI_VERSION,
+    ABI_VERSION, ByteBuffer, GuestPluginVTable, GuestState, HostAllocatorVTable, HostRenderContext,
 };
 
-use crate::{system_allocator, GuestHost, HostError, StateHandoff};
+use crate::{GuestHost, HostError, StateHandoff, system_allocator};
 
 static INITIALIZED: AtomicU32 = AtomicU32::new(0);
 static ADOPTED: AtomicU32 = AtomicU32::new(0);

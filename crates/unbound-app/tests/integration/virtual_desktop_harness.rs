@@ -488,12 +488,14 @@ fn tab_drag_alt_nest_wheel_arrow_levels_and_staged_evidence_bundle() {
 
     // 校验真实按键与滚轮均穿透至 AppRuntime。
     assert!(!harness.primary_runtime().state().wheels.is_empty());
-    assert!(harness
-        .primary_runtime()
-        .state()
-        .keys
-        .iter()
-        .any(|(k, pressed, _)| *k == AppKey::Left && *pressed));
+    assert!(
+        harness
+            .primary_runtime()
+            .state()
+            .keys
+            .iter()
+            .any(|(k, pressed, _)| *k == AppKey::Left && *pressed)
+    );
 
     // 提交手势并落盘 L2 取证包 JSON。
     let _ = coord.commit_tab_drag();
@@ -628,9 +630,11 @@ fn tear_out_outside_window_spawns_ghost_and_commits_new_window() {
             let (new_win_id, paired_token) = harness.open_window_with_token(new_cfg);
             assert_eq!(paired_token, token);
             assert_eq!(harness.window_role(new_win_id), Some(WindowRole::Standard));
-            assert!(harness
-                .ghosts_by_purpose(GhostPurpose::TearOutPreview)
-                .is_empty());
+            assert!(
+                harness
+                    .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+                    .is_empty()
+            );
         }
         other => panic!("expected TearOutNewWindow commit, got {other:?}"),
     }
@@ -788,10 +792,12 @@ fn virtual_dnd_cross_privilege_uipi_occlusion_and_interrupt_rollback() {
         .inject_interrupt(PlatformDragInterrupt::AltTab {
             to_external_process: true,
         });
-    assert!(!harness
-        .virtual_dnd()
-        .drain_and_evaluate_interrupts(PlatformDragCategory::FileData)
-        .should_cancel());
+    assert!(
+        !harness
+            .virtual_dnd()
+            .drain_and_evaluate_interrupts(PlatformDragCategory::FileData)
+            .should_cancel()
+    );
 
     harness
         .virtual_dnd()
@@ -814,7 +820,7 @@ fn virtual_dnd_cross_privilege_uipi_occlusion_and_interrupt_rollback() {
 #[cfg(feature = "offscreen-test")]
 mod l3_virtual_desktop {
     use super::*;
-    use unbound_app::testing::{composite_rgba_layers, OffscreenInitError, RgbaImage};
+    use unbound_app::testing::{OffscreenInitError, RgbaImage, composite_rgba_layers};
 
     #[test]
     fn composite_rgba_layers_respects_z_order_and_alpha_blending() {

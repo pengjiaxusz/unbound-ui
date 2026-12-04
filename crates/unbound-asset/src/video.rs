@@ -1255,15 +1255,17 @@ mod tests {
             subresource_index: 0,
             fence_value: 7,
         };
-        assert!(VideoFramePayload::from_external_handle(
-            16,
-            8,
-            VideoPixelFormat::Nv12,
-            VideoColorSpace::bt709_limited(),
-            30,
-            valid_handle,
-        )
-        .is_ok());
+        assert!(
+            VideoFramePayload::from_external_handle(
+                16,
+                8,
+                VideoPixelFormat::Nv12,
+                VideoColorSpace::bt709_limited(),
+                30,
+                valid_handle,
+            )
+            .is_ok()
+        );
 
         // 带无效 CPU 回退平面的外部句柄也应报错。
         let bad_fallback = VideoFramePayload::with_external_handle_and_fallback(

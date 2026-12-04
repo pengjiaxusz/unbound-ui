@@ -162,10 +162,11 @@ fn overrides_callback_left_click_guard_and_ecosystem_sync() {
         rt.keymap_overrides(),
         None,
     );
-    assert!(bar
-        .entries
-        .iter()
-        .any(|e| e.action_id == builtin_commands::PALETTE_TOGGLE && e.chord == "F1"));
+    assert!(
+        bar.entries
+            .iter()
+            .any(|e| e.action_id == builtin_commands::PALETTE_TOGGLE && e.chord == "F1")
+    );
 
     // 再修改一次并通过 sync_shortcuts 同步
     let ok2 = rt.apply_keymap_override(

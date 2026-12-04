@@ -7,25 +7,25 @@
 use unbound_gpu::data::PrimType;
 use unbound_math::Rect;
 use unbound_text::{GlyphCache, TextEngine};
-use unbound_theme::{win11, Token};
+use unbound_theme::{Token, win11};
 use unbound_widgets::slot_fixture::{
-    apply_recursive_disabled_propagation, emit_canonical_annotated_scroll_bar_fixture,
-    emit_canonical_command_bar_fixture, emit_canonical_flip_view_fixture,
-    emit_canonical_grid_fixture, emit_canonical_list_rows_fixture, emit_canonical_menu_bar_fixture,
-    emit_canonical_path_fixture, emit_canonical_pips_pager_fixture, emit_canonical_refresh_fixture,
+    CANONICAL_COMMAND_ITEMS, CANONICAL_GRID_ITEMS, CANONICAL_LIST_ITEMS, CANONICAL_MENU_ITEMS,
+    CANONICAL_PIP_SIZE_NORMAL, CANONICAL_PIP_SIZE_SELECTED, CANONICAL_PIPS_COUNT,
+    CANONICAL_PIPS_SELECTED_INDEX, CANONICAL_TAB_ITEMS, FixtureState, STANDARD_FLIP_HEIGHT,
+    STANDARD_FLIP_WIDTH, STANDARD_GRID_CELL_RADIUS, STANDARD_GRID_HEIGHT, STANDARD_GRID_WIDTH,
+    STANDARD_LIST_ITEM_HEIGHT, STANDARD_PILL_HEIGHT, STANDARD_PILL_WIDTH, STANDARD_REFRESH_HEIGHT,
+    STANDARD_REFRESH_INDICATOR_SIZE, STANDARD_REFRESH_WIDTH, STANDARD_SCROLL_BAR_HEIGHT,
+    STANDARD_SCROLL_BAR_WIDTH, STANDARD_STACK_SPACING, STANDARD_TREE_INDENT,
+    STANDARD_TREE_ITEM_HEIGHT, WINUI_DISABLED_OPACITY, apply_recursive_disabled_propagation,
+    emit_canonical_annotated_scroll_bar_fixture, emit_canonical_command_bar_fixture,
+    emit_canonical_flip_view_fixture, emit_canonical_grid_fixture,
+    emit_canonical_list_rows_fixture, emit_canonical_menu_bar_fixture, emit_canonical_path_fixture,
+    emit_canonical_pips_pager_fixture, emit_canonical_refresh_fixture,
     emit_canonical_segmented_fixture, emit_canonical_tab_view_fixture,
     emit_canonical_text_rows_fixture, emit_canonical_title_bar_fixture,
-    emit_canonical_tree_fixture, FixtureState, CANONICAL_COMMAND_ITEMS, CANONICAL_GRID_ITEMS,
-    CANONICAL_LIST_ITEMS, CANONICAL_MENU_ITEMS, CANONICAL_PIPS_COUNT,
-    CANONICAL_PIPS_SELECTED_INDEX, CANONICAL_PIP_SIZE_NORMAL, CANONICAL_PIP_SIZE_SELECTED,
-    CANONICAL_TAB_ITEMS, STANDARD_FLIP_HEIGHT, STANDARD_FLIP_WIDTH, STANDARD_GRID_CELL_RADIUS,
-    STANDARD_GRID_HEIGHT, STANDARD_GRID_WIDTH, STANDARD_LIST_ITEM_HEIGHT, STANDARD_PILL_HEIGHT,
-    STANDARD_PILL_WIDTH, STANDARD_REFRESH_HEIGHT, STANDARD_REFRESH_INDICATOR_SIZE,
-    STANDARD_REFRESH_WIDTH, STANDARD_SCROLL_BAR_HEIGHT, STANDARD_SCROLL_BAR_WIDTH,
-    STANDARD_STACK_SPACING, STANDARD_TREE_INDENT, STANDARD_TREE_ITEM_HEIGHT,
-    WINUI_DISABLED_OPACITY,
+    emit_canonical_tree_fixture,
 };
-use unbound_widgets::{primitive, TextCtx, WidgetOutput};
+use unbound_widgets::{TextCtx, WidgetOutput, primitive};
 
 /// 构造供纯代码级测试使用的测量上下文。
 fn with_test_ctx<F, R>(f: F) -> R

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use unbound_input::{parse_shortcut_str, KeyDisplayDialect, ShortcutDisplaySpec};
+use unbound_input::{KeyDisplayDialect, ShortcutDisplaySpec, parse_shortcut_str};
 
 use super::model::{TrayMenuId, TrayRgbaFrame};
 

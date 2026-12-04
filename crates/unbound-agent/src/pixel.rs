@@ -11,9 +11,9 @@
 
 use std::sync::Arc;
 
-use unbound_app::{collect_backdrops, scene_upload, AppContext};
+use unbound_app::{AppContext, collect_backdrops, scene_upload};
 use unbound_gpu::atlas::{AtlasSet, AtlasUpload};
-use unbound_gpu::device::{create_headless_gpu, Gpu};
+use unbound_gpu::device::{Gpu, create_headless_gpu};
 use unbound_gpu::{Camera, GpuError, Renderer};
 use unbound_math::{Color, Vec2};
 use unbound_theme::{ThemeSet, ThemeState};

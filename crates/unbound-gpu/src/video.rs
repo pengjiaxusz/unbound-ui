@@ -24,7 +24,7 @@ use unbound_asset::video::{
 
 use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
 use crate::inspector::{
-    ExternalImageDesc, ExternalMemoryHandleKind, ExternalMemoryImporter, EXTENDED_EXTERNAL_SLOTS,
+    EXTENDED_EXTERNAL_SLOTS, ExternalImageDesc, ExternalMemoryHandleKind, ExternalMemoryImporter,
 };
 use crate::pipeline::{ExternalTextureSlots, Pipelines};
 
@@ -1866,11 +1866,7 @@ fn video_image_barrier(
 const fn align_up_u64(value: u64, align: u64) -> u64 {
     let a = if align == 0 { 1 } else { align };
     let rem = value % a;
-    if rem == 0 {
-        value
-    } else {
-        value + (a - rem)
-    }
+    if rem == 0 { value } else { value + (a - rem) }
 }
 
 // ---------------------------------------------------------------------------

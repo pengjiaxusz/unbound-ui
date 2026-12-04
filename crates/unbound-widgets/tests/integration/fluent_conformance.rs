@@ -13,8 +13,8 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use unbound_widgets::canonical::{ControlClass, EXCLUSIVE_COUNT};
 use unbound_widgets::WidgetCatalogId;
+use unbound_widgets::canonical::{ControlClass, EXCLUSIVE_COUNT};
 
 /// 去掉单元测试区段，避免把测试里的示意数值当成生产样式。
 fn production_source(source: &str) -> &str {

@@ -183,12 +183,16 @@ fn browser_live_detach_reattach_roundtrip_spawns_real_windows_and_zero_ghosts() 
         .unwrap();
     harness.apply_live_tab_drag_action(&hyst.action, &mut window_map, make_secondary_config);
     assert_eq!(harness.window_ids().len(), 2);
-    assert!(harness
-        .ghosts_by_purpose(GhostPurpose::TearOutPreview)
-        .is_empty());
-    assert!(harness
-        .ghosts_by_purpose(GhostPurpose::DragProxy)
-        .is_empty());
+    assert!(
+        harness
+            .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .is_empty()
+    );
+    assert!(
+        harness
+            .ghosts_by_purpose(GhostPurpose::DragProxy)
+            .is_empty()
+    );
 
     // 2. 垂直拉过 36dp -> 立刻拆出 100% 不透明真实副窗（绝不创建幽灵窗）！
     let detach = coord
@@ -206,12 +210,16 @@ fn browser_live_detach_reattach_roundtrip_spawns_real_windows_and_zero_ghosts() 
         Some(WindowRole::default())
     );
     assert_eq!(harness.ghost_purpose(live_plat_id), None);
-    assert!(harness
-        .ghosts_by_purpose(GhostPurpose::TearOutPreview)
-        .is_empty());
-    assert!(harness
-        .ghosts_by_purpose(GhostPurpose::DragProxy)
-        .is_empty());
+    assert!(
+        harness
+            .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .is_empty()
+    );
+    assert!(
+        harness
+            .ghosts_by_purpose(GhostPurpose::DragProxy)
+            .is_empty()
+    );
     assert!(coord.ghost_directive().is_none());
 
     // 3. 跳过被拖真窗做 Z 序穿透探测，准确命中下方 WindowB。
@@ -550,10 +558,14 @@ fn l3_offscreen_detached_live_window_renders_real_content_with_zero_ghosts() {
         non_transparent_pixels > (img.width as usize * img.height as usize) / 2,
         "detached live window must be 100% opaque real content"
     );
-    assert!(harness
-        .ghosts_by_purpose(GhostPurpose::TearOutPreview)
-        .is_empty());
-    assert!(harness
-        .ghosts_by_purpose(GhostPurpose::DragProxy)
-        .is_empty());
+    assert!(
+        harness
+            .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .is_empty()
+    );
+    assert!(
+        harness
+            .ghosts_by_purpose(GhostPurpose::DragProxy)
+            .is_empty()
+    );
 }

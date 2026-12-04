@@ -11,8 +11,8 @@
 //! 向 `WidgetCatalogId` 新增变体。下方的 `const` 断言在编译期将三者严格绑定到 `WidgetCatalogId::ALL`。
 
 use unbound_math::Rect;
-use unbound_widgets::catalog::{emit_widget_with_shaper, CatalogParams};
 use unbound_widgets::WidgetCatalogId;
+use unbound_widgets::catalog::{CatalogParams, emit_widget_with_shaper};
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
@@ -392,145 +392,337 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         return c;
     }
     match id {
-        WidgetCatalogId::ExpanderGroup => "view.accordion(ui_key!(\"acc\"), AccordionDesc::new(rect, sections));",
-        WidgetCatalogId::InfoBar => "view.alert(ui_key!(\"alt\"), AlertDesc::message(\"Notice\").severity(Severity::Info));",
-        WidgetCatalogId::AlertDialog => "view.add(ui_key!(\"dlg\"), AlertDialogDesc::new(rect, \"Confirm Action\"));",
-        WidgetCatalogId::AspectRatioBox => "view.add(ui_key!(\"box\"), AspectRatioBoxDesc::new(rect, 16.0 / 9.0));",
-        WidgetCatalogId::AutoSuggestBox => "view.add(ui_key!(\"ac\"), AutoCompleteDesc::new(rect, suggestions));",
-        WidgetCatalogId::PersonPicture => "view.add(ui_key!(\"ava\"), AvatarDesc::initials(rect, \"JD\"));",
-        WidgetCatalogId::AvatarGroup => "view.add(ui_key!(\"grp\"), AvatarGroupDesc::new(rect, avatars));",
+        WidgetCatalogId::ExpanderGroup => {
+            "view.accordion(ui_key!(\"acc\"), AccordionDesc::new(rect, sections));"
+        }
+        WidgetCatalogId::InfoBar => {
+            "view.alert(ui_key!(\"alt\"), AlertDesc::message(\"Notice\").severity(Severity::Info));"
+        }
+        WidgetCatalogId::AlertDialog => {
+            "view.add(ui_key!(\"dlg\"), AlertDialogDesc::new(rect, \"Confirm Action\"));"
+        }
+        WidgetCatalogId::AspectRatioBox => {
+            "view.add(ui_key!(\"box\"), AspectRatioBoxDesc::new(rect, 16.0 / 9.0));"
+        }
+        WidgetCatalogId::AutoSuggestBox => {
+            "view.add(ui_key!(\"ac\"), AutoCompleteDesc::new(rect, suggestions));"
+        }
+        WidgetCatalogId::PersonPicture => {
+            "view.add(ui_key!(\"ava\"), AvatarDesc::initials(rect, \"JD\"));"
+        }
+        WidgetCatalogId::AvatarGroup => {
+            "view.add(ui_key!(\"grp\"), AvatarGroupDesc::new(rect, avatars));"
+        }
         WidgetCatalogId::InfoBadge => "view.badge(ui_key!(\"bdg\"), BadgeDesc::label(\"New\"));",
-        WidgetCatalogId::Banner => "view.add(ui_key!(\"bnr\"), BannerDesc::new(rect, \"System Banner\"));",
-        WidgetCatalogId::BreadcrumbBar => "view.add(ui_key!(\"bc\"), BreadcrumbDesc::new(rect, crumbs));",
-        WidgetCatalogId::Button => "view.button(ui_key!(\"btn\"), ButtonDesc::label(\"Click Me\").variant(ButtonVariant::Primary));",
-        WidgetCatalogId::HyperlinkButton => "view.add(ui_key!(\"link\"), HyperlinkButtonDesc::new(rect, \"Open docs\"));",
-        WidgetCatalogId::RepeatButton => "view.add(ui_key!(\"rep\"), RepeatButtonDesc::new(rect, \"Repeat\"));",
-        WidgetCatalogId::DropDownButton => "view.add(ui_key!(\"ddb\"), DropDownButtonDesc::new(rect, \"Options\"));",
-        WidgetCatalogId::ToggleSplitButton => "view.add(ui_key!(\"tsb\"), ToggleSplitButtonDesc::new(rect, \"Bold\"));",
-        WidgetCatalogId::Callout => "view.callout(ui_key!(\"cal\"), CalloutDesc::new(rect, \"Tip\", \"GPU memory is optimal.\"));",
-        WidgetCatalogId::CanvasToolbar => "view.add(ui_key!(\"tb\"), CanvasToolbarDesc::new(rect));",
+        WidgetCatalogId::Banner => {
+            "view.add(ui_key!(\"bnr\"), BannerDesc::new(rect, \"System Banner\"));"
+        }
+        WidgetCatalogId::BreadcrumbBar => {
+            "view.add(ui_key!(\"bc\"), BreadcrumbDesc::new(rect, crumbs));"
+        }
+        WidgetCatalogId::Button => {
+            "view.button(ui_key!(\"btn\"), ButtonDesc::label(\"Click Me\").variant(ButtonVariant::Primary));"
+        }
+        WidgetCatalogId::HyperlinkButton => {
+            "view.add(ui_key!(\"link\"), HyperlinkButtonDesc::new(rect, \"Open docs\"));"
+        }
+        WidgetCatalogId::RepeatButton => {
+            "view.add(ui_key!(\"rep\"), RepeatButtonDesc::new(rect, \"Repeat\"));"
+        }
+        WidgetCatalogId::DropDownButton => {
+            "view.add(ui_key!(\"ddb\"), DropDownButtonDesc::new(rect, \"Options\"));"
+        }
+        WidgetCatalogId::ToggleSplitButton => {
+            "view.add(ui_key!(\"tsb\"), ToggleSplitButtonDesc::new(rect, \"Bold\"));"
+        }
+        WidgetCatalogId::Callout => {
+            "view.callout(ui_key!(\"cal\"), CalloutDesc::new(rect, \"Tip\", \"GPU memory is optimal.\"));"
+        }
+        WidgetCatalogId::CanvasToolbar => {
+            "view.add(ui_key!(\"tb\"), CanvasToolbarDesc::new(rect));"
+        }
         WidgetCatalogId::FlipView => "view.add(ui_key!(\"car\"), CarouselDesc::new(rect, slides));",
         WidgetCatalogId::Cascader => "view.add(ui_key!(\"cas\"), CascaderDesc::new(rect, tree));",
         WidgetCatalogId::Chart => "view.add(ui_key!(\"chr\"), ChartDesc::new(rect, series));",
-        WidgetCatalogId::CheckBox => "view.checkbox(ui_key!(\"chk\"), CheckboxDesc::labeled(\"Accept terms\", true));",
+        WidgetCatalogId::CheckBox => {
+            "view.checkbox(ui_key!(\"chk\"), CheckboxDesc::labeled(\"Accept terms\", true));"
+        }
         WidgetCatalogId::Chip => "view.badge(ui_key!(\"chp\"), BadgeDesc::label(\"Filter\"));",
-        WidgetCatalogId::CodeBlock => "view.add(ui_key!(\"cb\"), CodeBlockDesc::new(rect, code, \"rust\"));",
-        WidgetCatalogId::CodeEditor => "view.add(ui_key!(\"ce\"), CodeEditorDesc::new(rect, buffer));",
-        WidgetCatalogId::Expander => "view.add(ui_key!(\"col\"), CollapsibleDesc::new(rect, \"Details\"));",
-        WidgetCatalogId::SettingsCard => "view.add(ui_key!(\"sc\"), SettingsCardDesc::new(rect, \"SettingsCard\"));",
-        WidgetCatalogId::SettingsExpander => "view.add(ui_key!(\"se\"), SettingsExpanderDesc::new(rect, \"SettingsExpander\"));",
+        WidgetCatalogId::CodeBlock => {
+            "view.add(ui_key!(\"cb\"), CodeBlockDesc::new(rect, code, \"rust\"));"
+        }
+        WidgetCatalogId::CodeEditor => {
+            "view.add(ui_key!(\"ce\"), CodeEditorDesc::new(rect, buffer));"
+        }
+        WidgetCatalogId::Expander => {
+            "view.add(ui_key!(\"col\"), CollapsibleDesc::new(rect, \"Details\"));"
+        }
+        WidgetCatalogId::SettingsCard => {
+            "view.add(ui_key!(\"sc\"), SettingsCardDesc::new(rect, \"SettingsCard\"));"
+        }
+        WidgetCatalogId::SettingsExpander => {
+            "view.add(ui_key!(\"se\"), SettingsExpanderDesc::new(rect, \"SettingsExpander\"));"
+        }
         WidgetCatalogId::ColorPicker => "view.add(ui_key!(\"cp\"), ColorPickerDesc::new(rect));",
-        WidgetCatalogId::ColorSwatch => "view.color_swatch(ui_key!(\"csw\"), ColorSwatchDesc::swatch(Token::accent_swatch(0), \"Accent\"));",
-        WidgetCatalogId::ComboBoxEditable => "view.add(ui_key!(\"cmb\"), ComboboxDesc::new(rect, items));",
-        WidgetCatalogId::CommandPalette => "view.add(ui_key!(\"cmd\"), CommandPaletteDesc::new(rect));",
-        WidgetCatalogId::Containers => "view.card(ui_key!(\"crd\"), CardDesc::default(), |card| { /* content */ });",
-        WidgetCatalogId::ContextMenu => "view.add(ui_key!(\"ctx\"), ContextMenuDesc::new(rect, menu));",
+        WidgetCatalogId::ColorSwatch => {
+            "view.color_swatch(ui_key!(\"csw\"), ColorSwatchDesc::swatch(Token::accent_swatch(0), \"Accent\"));"
+        }
+        WidgetCatalogId::ComboBoxEditable => {
+            "view.add(ui_key!(\"cmb\"), ComboboxDesc::new(rect, items));"
+        }
+        WidgetCatalogId::CommandPalette => {
+            "view.add(ui_key!(\"cmd\"), CommandPaletteDesc::new(rect));"
+        }
+        WidgetCatalogId::Containers => {
+            "view.card(ui_key!(\"crd\"), CardDesc::default(), |card| { /* content */ });"
+        }
+        WidgetCatalogId::ContextMenu => {
+            "view.add(ui_key!(\"ctx\"), ContextMenuDesc::new(rect, menu));"
+        }
         WidgetCatalogId::CurveEditor => "view.add(ui_key!(\"crv\"), CurveEditorDesc::new(rect));",
-        WidgetCatalogId::DataGrid => "view.add(ui_key!(\"dg\"), DataGridDesc::new(rect, grid_model));",
+        WidgetCatalogId::DataGrid => {
+            "view.add(ui_key!(\"dg\"), DataGridDesc::new(rect, grid_model));"
+        }
         WidgetCatalogId::CalendarView => "view.add(ui_key!(\"dp\"), DatePickerDesc::new(rect));",
-        WidgetCatalogId::DatePicker => "view.add(ui_key!(\"dpw\"), DatePickerWheelDesc::new(rect, date));",
-        WidgetCatalogId::CalendarDatePicker => "view.add(ui_key!(\"cdp\"), CalendarDatePickerDesc::new(rect, date));",
-        WidgetCatalogId::DateRangePicker => "view.add(ui_key!(\"drp\"), DateRangePickerDesc::new(rect));",
-        WidgetCatalogId::Descriptions => "view.descriptions(ui_key!(\"desc\"), DescriptionsDesc::new(rect, items));",
+        WidgetCatalogId::DatePicker => {
+            "view.add(ui_key!(\"dpw\"), DatePickerWheelDesc::new(rect, date));"
+        }
+        WidgetCatalogId::CalendarDatePicker => {
+            "view.add(ui_key!(\"cdp\"), CalendarDatePickerDesc::new(rect, date));"
+        }
+        WidgetCatalogId::DateRangePicker => {
+            "view.add(ui_key!(\"drp\"), DateRangePickerDesc::new(rect));"
+        }
+        WidgetCatalogId::Descriptions => {
+            "view.descriptions(ui_key!(\"desc\"), DescriptionsDesc::new(rect, items));"
+        }
         WidgetCatalogId::Divider => "view.divider(ui_key!(\"div\"), DividerDesc::rule());",
         WidgetCatalogId::Dock => "view.add(ui_key!(\"dck\"), DockDesc::new(rect, dock_tree));",
-        WidgetCatalogId::SplitView => "view.add(ui_key!(\"drw\"), DrawerDesc::new(rect, DrawerSide::Right));",
-        WidgetCatalogId::EmptyState => "view.add(ui_key!(\"emp\"), EmptyStateDesc::new(rect, \"No Items\"));",
+        WidgetCatalogId::SplitView => {
+            "view.add(ui_key!(\"drw\"), DrawerDesc::new(rect, DrawerSide::Right));"
+        }
+        WidgetCatalogId::EmptyState => {
+            "view.add(ui_key!(\"emp\"), EmptyStateDesc::new(rect, \"No Items\"));"
+        }
         WidgetCatalogId::FileDrop => "view.add(ui_key!(\"fd\"), FileDropDesc::new(rect));",
         WidgetCatalogId::Form => "view.add(ui_key!(\"frm\"), FormDesc::new(rect, fields));",
         WidgetCatalogId::Gizmo => "view.add(ui_key!(\"gz\"), GizmoDesc::new(rect));",
-        WidgetCatalogId::GradientEditor => "view.add(ui_key!(\"ge\"), GradientEditorDesc::new(rect));",
+        WidgetCatalogId::GradientEditor => {
+            "view.add(ui_key!(\"ge\"), GradientEditorDesc::new(rect));"
+        }
         WidgetCatalogId::HotkeyInput => "view.add(ui_key!(\"hk\"), HotkeyInputDesc::new(rect));",
         WidgetCatalogId::HoverCard => "view.add(ui_key!(\"hc\"), HoverCardDesc::new(rect));",
         WidgetCatalogId::FontIcon => "view.add(ui_key!(\"ic\"), IconDesc::new(rect, icon_name));",
         WidgetCatalogId::Image => "view.add(ui_key!(\"img\"), ImageDesc::new(rect, asset_id));",
-        WidgetCatalogId::LoadingOverlay => "view.add(ui_key!(\"lo\"), LoadingOverlayDesc::new(rect));",
+        WidgetCatalogId::LoadingOverlay => {
+            "view.add(ui_key!(\"lo\"), LoadingOverlayDesc::new(rect));"
+        }
         WidgetCatalogId::Masonry => "view.add(ui_key!(\"msn\"), MasonryDesc::new(rect, items));",
         WidgetCatalogId::MenuFlyout => "view.add(ui_key!(\"mnu\"), MenuDesc::new(rect, items));",
         WidgetCatalogId::MenuBar => "view.add(ui_key!(\"mb\"), MenuBarDesc::new(rect, menus));",
         WidgetCatalogId::Minimap => "view.add(ui_key!(\"mm\"), MinimapDesc::new(rect));",
-        WidgetCatalogId::ContentDialog => "view.add(ui_key!(\"mdl\"), ModalDesc::new(rect, \"Modal Dialog\"));",
-        WidgetCatalogId::MultiSplit => "view.multi_split(ui_key!(\"msplit\"), MultiSplitDesc::new(rect, panes));",
-        WidgetCatalogId::NinePatch => "view.add(ui_key!(\"np\"), NinePatchDesc::new(rect, asset_id));",
+        WidgetCatalogId::ContentDialog => {
+            "view.add(ui_key!(\"mdl\"), ModalDesc::new(rect, \"Modal Dialog\"));"
+        }
+        WidgetCatalogId::MultiSplit => {
+            "view.multi_split(ui_key!(\"msplit\"), MultiSplitDesc::new(rect, panes));"
+        }
+        WidgetCatalogId::NinePatch => {
+            "view.add(ui_key!(\"np\"), NinePatchDesc::new(rect, asset_id));"
+        }
         WidgetCatalogId::NodeGraph => "view.add(ui_key!(\"ng\"), NodeGraphDesc::new(rect, graph));",
-        WidgetCatalogId::NotificationCenter => "view.add(ui_key!(\"nc\"), NotificationCenterDesc::new(rect));",
-        WidgetCatalogId::NumberBox => "view.add(ui_key!(\"ni\"), NumberInputDesc::new(rect).min(0.0).max(100.0));",
+        WidgetCatalogId::NotificationCenter => {
+            "view.add(ui_key!(\"nc\"), NotificationCenterDesc::new(rect));"
+        }
+        WidgetCatalogId::NumberBox => {
+            "view.add(ui_key!(\"ni\"), NumberInputDesc::new(rect).min(0.0).max(100.0));"
+        }
         WidgetCatalogId::Overlay => "view.add(ui_key!(\"ov\"), OverlayDesc::new(rect));",
-        WidgetCatalogId::PipsPager => "view.add(ui_key!(\"pg\"), PaginationDesc::new(rect, 100).page_size(10));",
+        WidgetCatalogId::PipsPager => {
+            "view.add(ui_key!(\"pg\"), PaginationDesc::new(rect, 100).page_size(10));"
+        }
         WidgetCatalogId::PinInput => "view.add(ui_key!(\"pin\"), PinInputDesc::new(rect, 6));",
-        WidgetCatalogId::Popconfirm => "view.add(ui_key!(\"pcf\"), PopconfirmDesc::new(rect, \"Delete item?\"));",
+        WidgetCatalogId::Popconfirm => {
+            "view.add(ui_key!(\"pcf\"), PopconfirmDesc::new(rect, \"Delete item?\"));"
+        }
         WidgetCatalogId::Flyout => "view.add(ui_key!(\"pop\"), PopoverDesc::new(rect));",
         WidgetCatalogId::ProgressBar => "view.progress(ui_key!(\"prg\"), ProgressDesc::bar(0.75));",
-        WidgetCatalogId::PropertyGrid => "view.add(ui_key!(\"pgd\"), PropertyGridDesc::new(rect, props));",
-        WidgetCatalogId::RadioButton => "view.add(ui_key!(\"rad\"), RadioGroupDesc::new(rect, options));",
-        WidgetCatalogId::RatingControl => "view.add(ui_key!(\"rtg\"), RatingDesc::new(rect, 5).value(4.5));",
-        WidgetCatalogId::RichTextBlock => "view.add(ui_key!(\"rt\"), RichTextDesc::new(rect, markdown));",
-        WidgetCatalogId::RichTextLine => "view.rich_text_line_mono(ui_key!(\"rtl\"), code, spans, 13.0);",
+        WidgetCatalogId::PropertyGrid => {
+            "view.add(ui_key!(\"pgd\"), PropertyGridDesc::new(rect, props));"
+        }
+        WidgetCatalogId::RadioButton => {
+            "view.add(ui_key!(\"rad\"), RadioGroupDesc::new(rect, options));"
+        }
+        WidgetCatalogId::RatingControl => {
+            "view.add(ui_key!(\"rtg\"), RatingDesc::new(rect, 5).value(4.5));"
+        }
+        WidgetCatalogId::RichTextBlock => {
+            "view.add(ui_key!(\"rt\"), RichTextDesc::new(rect, markdown));"
+        }
+        WidgetCatalogId::RichTextLine => {
+            "view.rich_text_line_mono(ui_key!(\"rtl\"), code, spans, 13.0);"
+        }
         WidgetCatalogId::Ruler => "view.add(ui_key!(\"rlr\"), RulerDesc::new(rect));",
-        WidgetCatalogId::ScrollView => "view.scroll_view(ui_key!(\"sc\"), true, |ui| { /* content */ });",
-        WidgetCatalogId::SelectorBar => "view.add(ui_key!(\"seg\"), SegmentedDesc::new(rect, options));",
-        WidgetCatalogId::ComboBox => "view.select(ui_key!(\"sel\"), SelectDesc::options(&[\"A\", \"B\"]).selected(0));",
+        WidgetCatalogId::ScrollView => {
+            "view.scroll_view(ui_key!(\"sc\"), true, |ui| { /* content */ });"
+        }
+        WidgetCatalogId::SelectorBar => {
+            "view.add(ui_key!(\"seg\"), SegmentedDesc::new(rect, options));"
+        }
+        WidgetCatalogId::ComboBox => {
+            "view.select(ui_key!(\"sel\"), SelectDesc::options(&[\"A\", \"B\"]).selected(0));"
+        }
         WidgetCatalogId::Skeleton => "view.add(ui_key!(\"skl\"), SkeletonDesc::new(rect));",
-        WidgetCatalogId::Slider => "view.slider(ui_key!(\"sld\"), SliderDesc::range(0.0..=100.0).value(50.0));",
+        WidgetCatalogId::Slider => {
+            "view.slider(ui_key!(\"sld\"), SliderDesc::range(0.0..=100.0).value(50.0));"
+        }
         WidgetCatalogId::ProgressRing => "view.add(ui_key!(\"spn\"), SpinnerDesc::new(rect));",
-        WidgetCatalogId::SplitButton => "view.split_button(ui_key!(\"sbtn\"), SplitButtonDesc::new(rect, \"Run\", \"Build & Run\"));",
-        WidgetCatalogId::SplitPane => "view.split_pane(ui_key!(\"sp\"), true, |left| {}, |right| {});",
+        WidgetCatalogId::SplitButton => {
+            "view.split_button(ui_key!(\"sbtn\"), SplitButtonDesc::new(rect, \"Run\", \"Build & Run\"));"
+        }
+        WidgetCatalogId::SplitPane => {
+            "view.split_pane(ui_key!(\"sp\"), true, |left| {}, |right| {});"
+        }
         WidgetCatalogId::StackPanel => "view.add(ui_key!(\"stk\"), StackDesc::new(rect));",
-        WidgetCatalogId::StatusBar => "view.add(ui_key!(\"sb\"), StatusBarDesc::new(rect, segments));",
+        WidgetCatalogId::StatusBar => {
+            "view.add(ui_key!(\"sb\"), StatusBarDesc::new(rect, segments));"
+        }
         WidgetCatalogId::Stepper => "view.add(ui_key!(\"stp\"), StepperDesc::new(rect, steps));",
         WidgetCatalogId::ToggleSwitch => "view.switch(ui_key!(\"sw\"), SwitchDesc::on(true));",
-        WidgetCatalogId::Table => "view.table(ui_key!(\"tbl\"), TableDesc::columns(cols).rows(rows));",
+        WidgetCatalogId::Table => {
+            "view.table(ui_key!(\"tbl\"), TableDesc::columns(cols).rows(rows));"
+        }
         WidgetCatalogId::TabView => "view.add(ui_key!(\"tb\"), TabsDesc::new(rect, tabs));",
         WidgetCatalogId::TagInput => "view.add(ui_key!(\"tag\"), TagInputDesc::new(rect, tags));",
-        WidgetCatalogId::TerminalView => "view.terminal_view(ui_key!(\"term\"), TerminalViewDesc::new(rect, lines));",
+        WidgetCatalogId::TerminalView => {
+            "view.terminal_view(ui_key!(\"term\"), TerminalViewDesc::new(rect, lines));"
+        }
         WidgetCatalogId::TextBoxMultiline => "view.add(ui_key!(\"ta\"), TextAreaDesc::new(rect));",
-        WidgetCatalogId::TextBox => "view.text_input(ui_key!(\"txt\"), TextInputDesc::text(\"\").placeholder(\"Search...\"));",
-        WidgetCatalogId::PasswordBox => "view.add(ui_key!(\"pwd\"), PasswordBoxDesc::new(rect, \"Password\"));",
+        WidgetCatalogId::TextBox => {
+            "view.text_input(ui_key!(\"txt\"), TextInputDesc::text(\"\").placeholder(\"Search...\"));"
+        }
+        WidgetCatalogId::PasswordBox => {
+            "view.add(ui_key!(\"pwd\"), PasswordBoxDesc::new(rect, \"Password\"));"
+        }
         WidgetCatalogId::TimePicker => "view.add(ui_key!(\"tp\"), TimePickerDesc::new(rect));",
         WidgetCatalogId::Timeline => "view.add(ui_key!(\"tl\"), TimelineDesc::new(rect, events));",
-        WidgetCatalogId::TimelineTrack => "view.add(ui_key!(\"tlt\"), TimelineTrackDesc::new(rect));",
-        WidgetCatalogId::Toast => "view.add(ui_key!(\"tst\"), ToastDesc::new(rect, \"Notification\"));",
-        WidgetCatalogId::ToggleButton => "view.toggle_button(ui_key!(\"tbtn\"), ToggleButtonDesc::new(rect, \"Pin\", true));",
+        WidgetCatalogId::TimelineTrack => {
+            "view.add(ui_key!(\"tlt\"), TimelineTrackDesc::new(rect));"
+        }
+        WidgetCatalogId::Toast => {
+            "view.add(ui_key!(\"tst\"), ToastDesc::new(rect, \"Notification\"));"
+        }
+        WidgetCatalogId::ToggleButton => {
+            "view.toggle_button(ui_key!(\"tbtn\"), ToggleButtonDesc::new(rect, \"Pin\", true));"
+        }
         WidgetCatalogId::CommandBar => "view.add(ui_key!(\"tbr\"), ToolbarDesc::new(rect, tools));",
-        WidgetCatalogId::ToolTip => "view.tooltip(ui_key!(\"ttp\"), TooltipDesc::labeled(anchor, viewport, \"Auto-flipping hint\"));",
+        WidgetCatalogId::ToolTip => {
+            "view.tooltip(ui_key!(\"ttp\"), TooltipDesc::labeled(anchor, viewport, \"Auto-flipping hint\"));"
+        }
         WidgetCatalogId::Tour => "view.add(ui_key!(\"tur\"), TourDesc::new(rect, step));",
         WidgetCatalogId::Transfer => "view.add(ui_key!(\"tr\"), TransferDesc::new(rect, items));",
-        WidgetCatalogId::TreeTable => "view.tree_table(ui_key!(\"ttbl\"), TreeTableDesc::new(rect, rows));",
-        WidgetCatalogId::TreeView => "view.add(ui_key!(\"tv\"), TreeViewDesc::new(rect, tree_nodes));",
+        WidgetCatalogId::TreeTable => {
+            "view.tree_table(ui_key!(\"ttbl\"), TreeTableDesc::new(rect, rows));"
+        }
+        WidgetCatalogId::TreeView => {
+            "view.add(ui_key!(\"tv\"), TreeViewDesc::new(rect, tree_nodes));"
+        }
         WidgetCatalogId::ListView => "view.add(ui_key!(\"vv\"), VirtualViewsDesc::new(rect));",
-        WidgetCatalogId::VirtualMasonry => "view.virtual_masonry(ui_key!(\"vm\"), VirtualMasonryDesc::new(rect, 4, 1000));",
-        WidgetCatalogId::Watermark => "view.add(ui_key!(\"wm\"), WatermarkDesc::new(rect, \"CONFIDENTIAL\"));",
+        WidgetCatalogId::VirtualMasonry => {
+            "view.virtual_masonry(ui_key!(\"vm\"), VirtualMasonryDesc::new(rect, 4, 1000));"
+        }
+        WidgetCatalogId::Watermark => {
+            "view.add(ui_key!(\"wm\"), WatermarkDesc::new(rect, \"CONFIDENTIAL\"));"
+        }
         WidgetCatalogId::Wrap => "view.add(ui_key!(\"wrp\"), WrapDesc::new(rect));",
-        WidgetCatalogId::AddressBar => "view.add(ui_key!(\"addr\"), AddressBarDesc::new(rect, segments));",
-        WidgetCatalogId::GenericDataTable => "view.add(ui_key!(\"gdt\"), GenericDataTableDesc::new(rect, cols, 6));",
-        WidgetCatalogId::PipelineView => "view.add(ui_key!(\"pipe\"), PipelineViewDesc::new(rect, stages));",
-        WidgetCatalogId::Pivot => "view.add(ui_key!(\"pivot\"), PivotDesc::new(rect, &[\"Overview\", \"Activity\", \"Settings\"]).with_selected(0));",
-        WidgetCatalogId::QueryBuilder => "view.add(ui_key!(\"qb\"), QueryBuilderDesc::new(rect, QueryCombinator::And, rules));",
-        WidgetCatalogId::SchemaForm => "view.add(ui_key!(\"sf\"), SchemaFormDesc::new(rect, fields));",
-        WidgetCatalogId::ShortcutBar => "view.add(ui_key!(\"scb\"), ShortcutBarDesc::new(rect, entries));",
-        WidgetCatalogId::ShortcutManager => "emit_shortcut_manager(node, &desc, &mgr, &reg, &ov, ctrl, text_ctx);",
-        WidgetCatalogId::NavigationView => "view.add(ui_key!(\"nav\"), NavigationViewDesc::new(rect, menu_items));",
-        WidgetCatalogId::PerformanceMonitor => "view.performance_monitor(ui_key!(\"perf\"), PerformanceMonitorDesc::embedded(rect, snapshot));",
+        WidgetCatalogId::AddressBar => {
+            "view.add(ui_key!(\"addr\"), AddressBarDesc::new(rect, segments));"
+        }
+        WidgetCatalogId::GenericDataTable => {
+            "view.add(ui_key!(\"gdt\"), GenericDataTableDesc::new(rect, cols, 6));"
+        }
+        WidgetCatalogId::PipelineView => {
+            "view.add(ui_key!(\"pipe\"), PipelineViewDesc::new(rect, stages));"
+        }
+        WidgetCatalogId::Pivot => {
+            "view.add(ui_key!(\"pivot\"), PivotDesc::new(rect, &[\"Overview\", \"Activity\", \"Settings\"]).with_selected(0));"
+        }
+        WidgetCatalogId::QueryBuilder => {
+            "view.add(ui_key!(\"qb\"), QueryBuilderDesc::new(rect, QueryCombinator::And, rules));"
+        }
+        WidgetCatalogId::SchemaForm => {
+            "view.add(ui_key!(\"sf\"), SchemaFormDesc::new(rect, fields));"
+        }
+        WidgetCatalogId::ShortcutBar => {
+            "view.add(ui_key!(\"scb\"), ShortcutBarDesc::new(rect, entries));"
+        }
+        WidgetCatalogId::ShortcutManager => {
+            "emit_shortcut_manager(node, &desc, &mgr, &reg, &ov, ctrl, text_ctx);"
+        }
+        WidgetCatalogId::NavigationView => {
+            "view.add(ui_key!(\"nav\"), NavigationViewDesc::new(rect, menu_items));"
+        }
+        WidgetCatalogId::PerformanceMonitor => {
+            "view.performance_monitor(ui_key!(\"perf\"), PerformanceMonitorDesc::embedded(rect, snapshot));"
+        }
         WidgetCatalogId::TaskHud => "view.add(ui_key!(\"hud\"), TaskHudDesc::new(rect, tasks));",
-        WidgetCatalogId::RichEditBox => "view.add(ui_key!(\"reb\"), RichEditBoxDesc::new(rect, \"Document\"));",
-        WidgetCatalogId::GridView => "view.add(ui_key!(\"gv\"), GridViewDesc::new(rect, 3, 2).selected(0));",
-        WidgetCatalogId::ListBox => "view.add(ui_key!(\"lb\"), ListBoxDesc::new(rect, items).selected(0));",
-        WidgetCatalogId::CommandBarFlyout => "view.add(ui_key!(\"cbf\"), CommandBarFlyoutDesc::new(rect));",
-        WidgetCatalogId::AppBarButton => "view.add(ui_key!(\"abb\"), AppBarButtonDesc::new(rect, \"Add\"));",
-        WidgetCatalogId::AppBarToggleButton => "view.add(ui_key!(\"atb\"), AppBarToggleButtonDesc::new(rect, \"Bold\", true));",
-        WidgetCatalogId::AppBarSeparator => "view.add(ui_key!(\"abs\"), AppBarSeparatorDesc::vertical(rect));",
-        WidgetCatalogId::SwipeControl => "view.add(ui_key!(\"swp\"), SwipeControlDesc::new(rect).with_left(\"Delete\"));",
-        WidgetCatalogId::RefreshContainer => "view.add(ui_key!(\"rfc\"), RefreshContainerDesc::new(rect).pull(0.6));",
-        WidgetCatalogId::TeachingTip => "view.add(ui_key!(\"tip\"), TeachingTipDesc::new(rect, \"Title\", \"Body\"));",
-        WidgetCatalogId::AnnotatedScrollBar => "view.add(ui_key!(\"asb\"), AnnotatedScrollBarDesc::new(rect).thumb(0.5));",
-        WidgetCatalogId::ItemsView => "view.add(ui_key!(\"iv\"), ItemsViewDesc::new(rect, 6).grid(3));",
-        WidgetCatalogId::RangeSelector => "view.add(ui_key!(\"rng\"), RangeSelectorDesc::new(rect, 0.0, 100.0).with_range(20.0, 80.0));",
-        WidgetCatalogId::RadialGauge => "view.add(ui_key!(\"rg\"), RadialGaugeDesc::new(rect).value_norm(0.65));",
-        WidgetCatalogId::OrbitView => "view.add(ui_key!(\"orb\"), OrbitViewDesc::new(rect).with_nodes(6));",
-        WidgetCatalogId::BladeView => "view.add(ui_key!(\"blv\"), BladeViewDesc::new(rect).with_blades(3));",
-        WidgetCatalogId::HeaderedContentControl => "view.add(ui_key!(\"hcc\"), HeaderedContentDesc::new(rect, \"Appearance\"));",
-        WidgetCatalogId::ImageCropper => "view.add(ui_key!(\"crop\"), ImageCropperDesc::new(rect));",
-        WidgetCatalogId::Viewport3D => "view.add(ui_key!(\"vp3d\"), Viewport3DDesc::new(ViewportId::new(1)));",
+        WidgetCatalogId::RichEditBox => {
+            "view.add(ui_key!(\"reb\"), RichEditBoxDesc::new(rect, \"Document\"));"
+        }
+        WidgetCatalogId::GridView => {
+            "view.add(ui_key!(\"gv\"), GridViewDesc::new(rect, 3, 2).selected(0));"
+        }
+        WidgetCatalogId::ListBox => {
+            "view.add(ui_key!(\"lb\"), ListBoxDesc::new(rect, items).selected(0));"
+        }
+        WidgetCatalogId::CommandBarFlyout => {
+            "view.add(ui_key!(\"cbf\"), CommandBarFlyoutDesc::new(rect));"
+        }
+        WidgetCatalogId::AppBarButton => {
+            "view.add(ui_key!(\"abb\"), AppBarButtonDesc::new(rect, \"Add\"));"
+        }
+        WidgetCatalogId::AppBarToggleButton => {
+            "view.add(ui_key!(\"atb\"), AppBarToggleButtonDesc::new(rect, \"Bold\", true));"
+        }
+        WidgetCatalogId::AppBarSeparator => {
+            "view.add(ui_key!(\"abs\"), AppBarSeparatorDesc::vertical(rect));"
+        }
+        WidgetCatalogId::SwipeControl => {
+            "view.add(ui_key!(\"swp\"), SwipeControlDesc::new(rect).with_left(\"Delete\"));"
+        }
+        WidgetCatalogId::RefreshContainer => {
+            "view.add(ui_key!(\"rfc\"), RefreshContainerDesc::new(rect).pull(0.6));"
+        }
+        WidgetCatalogId::TeachingTip => {
+            "view.add(ui_key!(\"tip\"), TeachingTipDesc::new(rect, \"Title\", \"Body\"));"
+        }
+        WidgetCatalogId::AnnotatedScrollBar => {
+            "view.add(ui_key!(\"asb\"), AnnotatedScrollBarDesc::new(rect).thumb(0.5));"
+        }
+        WidgetCatalogId::ItemsView => {
+            "view.add(ui_key!(\"iv\"), ItemsViewDesc::new(rect, 6).grid(3));"
+        }
+        WidgetCatalogId::RangeSelector => {
+            "view.add(ui_key!(\"rng\"), RangeSelectorDesc::new(rect, 0.0, 100.0).with_range(20.0, 80.0));"
+        }
+        WidgetCatalogId::RadialGauge => {
+            "view.add(ui_key!(\"rg\"), RadialGaugeDesc::new(rect).value_norm(0.65));"
+        }
+        WidgetCatalogId::OrbitView => {
+            "view.add(ui_key!(\"orb\"), OrbitViewDesc::new(rect).with_nodes(6));"
+        }
+        WidgetCatalogId::BladeView => {
+            "view.add(ui_key!(\"blv\"), BladeViewDesc::new(rect).with_blades(3));"
+        }
+        WidgetCatalogId::HeaderedContentControl => {
+            "view.add(ui_key!(\"hcc\"), HeaderedContentDesc::new(rect, \"Appearance\"));"
+        }
+        WidgetCatalogId::ImageCropper => {
+            "view.add(ui_key!(\"crop\"), ImageCropperDesc::new(rect));"
+        }
+        WidgetCatalogId::Viewport3D => {
+            "view.add(ui_key!(\"vp3d\"), Viewport3DDesc::new(ViewportId::new(1)));"
+        }
         WidgetCatalogId::Grid => "view.add(ui_key!(\"grid\"), GridDesc::new(rect, 3, 2));",
         WidgetCatalogId::Canvas => "view.add(ui_key!(\"cnv\"), CanvasDesc::new(rect));",
         WidgetCatalogId::RelativePanel => {
@@ -748,12 +940,8 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::TileControl => {
             "view.add(ui_key!(\"tile\"), TileControlDesc::default_parity(rect));"
         }
-        WidgetCatalogId::Growl => {
-            "view.add(ui_key!(\"growl\"), GrowlDesc::default_parity(rect));"
-        }
-        WidgetCatalogId::Shield => {
-            "view.add(ui_key!(\"shld\"), ShieldDesc::default_parity(rect));"
-        }
+        WidgetCatalogId::Growl => "view.add(ui_key!(\"growl\"), GrowlDesc::default_parity(rect));",
+        WidgetCatalogId::Shield => "view.add(ui_key!(\"shld\"), ShieldDesc::default_parity(rect));",
         WidgetCatalogId::StepBarWizard => {
             "view.add(ui_key!(\"stepw\"), StepBarWizardDesc::default_parity(rect));"
         }

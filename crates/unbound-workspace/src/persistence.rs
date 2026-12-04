@@ -13,7 +13,7 @@ use crate::error::WorkspaceError;
 use crate::history::{ClosedTabHistory, PersistedClosedHistory};
 use crate::id::{ContentId, NodeId, WindowId};
 use crate::policy::WorkspacePolicy;
-use crate::tree::{normalize_tree, LayoutNode, TabSlot, TabSlotKind};
+use crate::tree::{LayoutNode, TabSlot, TabSlotKind, normalize_tree};
 use crate::workspace::Workspace;
 
 /// 当前支持的工作区会话快照协议版本号。

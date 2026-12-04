@@ -17,7 +17,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{glyphs as emit_glyphs, instance, surface};
-use crate::shell::{emit_shell_icon_primitives, ShellIcon};
+use crate::shell::{ShellIcon, emit_shell_icon_primitives};
 use crate::table::SortDir;
 use crate::{ControlState, WidgetOutput};
 

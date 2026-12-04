@@ -651,11 +651,7 @@ impl PinyinMatcher {
                 let span_len = (end - start).max(1);
                 let base_score = if q_lower.len() > span_len {
                     // 全拼或双拼匹配得分高于纯首字母缩写
-                    if is_prefix {
-                        700
-                    } else {
-                        550
-                    }
+                    if is_prefix { 700 } else { 550 }
                 } else if is_prefix {
                     600
                 } else {
@@ -858,9 +854,11 @@ mod tests {
         assert!(matcher.match_text("魑魅魍魉", "chimeiwangliang").is_some());
         assert!(matcher.match_text("魑魅魍魉", "cmwl").is_some());
         assert!(matcher.match_text("饕餮盛宴", "taotieshengyan").is_some());
-        assert!(matcher
-            .match_text("鑫森淼焱垚", "xinsenmiaoyanyao")
-            .is_some());
+        assert!(
+            matcher
+                .match_text("鑫森淼焱垚", "xinsenmiaoyanyao")
+                .is_some()
+        );
     }
 
     #[test]

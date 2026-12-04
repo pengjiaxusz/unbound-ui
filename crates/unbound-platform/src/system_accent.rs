@@ -68,8 +68,8 @@ pub fn system_accent_color() -> Color {
 mod win32 {
     use core::ffi::c_void;
 
-    use ::windows::core::{w, PCWSTR};
-    use ::windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    use ::windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use ::windows::core::{PCWSTR, w};
 
     use super::{decode_abgr_accent, decode_argb_colorization};
 

@@ -9,7 +9,7 @@
 
 use unbound_math::color::Color;
 
-use crate::{Palette, ThemeKind, ThemeLut, Token, MAX_TOKENS};
+use crate::{MAX_TOKENS, Palette, ThemeKind, ThemeLut, Token};
 
 /// 框架默认主题过渡时长（秒）：240ms，兼顾暗光护眼与桌面响应速度。
 pub const DEFAULT_THEME_TRANSITION_DURATION_SECS: f32 = 0.24;

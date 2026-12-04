@@ -14,7 +14,7 @@ use unbound_app::AssetHub;
 use unbound_asset::AssetId;
 use unbound_input::CursorKind;
 use unbound_math::{Rect, Vec2};
-use unbound_widgets::image::{emit_image_with_assets, ImageDesc, ObjectFit};
+use unbound_widgets::image::{ImageDesc, ObjectFit, emit_image_with_assets};
 use unbound_widgets::{ControlState, WidgetCatalogId};
 
 use super::{DemoCtx, DemoKind, ExampleDef, PageId, PageInfo};
@@ -640,7 +640,7 @@ impl ParityReport {
                     cache_hits: 0,
                     error: Some(format!("{REPORT_DIR}/report.json: {error}")),
                     hint,
-                }
+                };
             }
         };
         let reference = reference_dir(root);
@@ -1172,11 +1172,7 @@ fn draw_toolbar(
         rx -= 6.0;
     }
     let disabled_label = if inspector.show_disabled {
-        if zh {
-            "禁用态: 开"
-        } else {
-            "Disabled: On"
-        }
+        if zh { "禁用态: 开" } else { "Disabled: On" }
     } else if zh {
         "禁用态: 关"
     } else {
@@ -1601,11 +1597,7 @@ fn draw_detail_stage(
             };
             let auto_label = if zh { "自动扫描" } else { "Auto Sweep" };
             let dir_label = if inspector.curtain_vertical {
-                if zh {
-                    "方向: 上下"
-                } else {
-                    "Dir: V"
-                }
+                if zh { "方向: 上下" } else { "Dir: V" }
             } else if zh {
                 "方向: 左右"
             } else {

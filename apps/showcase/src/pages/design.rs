@@ -1,8 +1,8 @@
 //! 设计指南：色彩、排版、层级阴影与矢量图形。
 //! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
-use unbound_math::f16::f16_to_f32;
 use unbound_math::Rect;
+use unbound_math::f16::f16_to_f32;
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};

@@ -3,7 +3,7 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yNode, Semantics};
-use unbound_headless::driver::{TestApp, DEFAULT_ROOT};
+use unbound_headless::driver::{DEFAULT_ROOT, TestApp};
 use unbound_headless::{FrameBuilder, NodeKind};
 use unbound_input::{HitRegion, PointerEvent};
 use unbound_math::{Rect, Vec2};

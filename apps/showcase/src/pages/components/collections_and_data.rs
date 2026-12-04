@@ -5,65 +5,65 @@ use unbound_input::HitRegion;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::adaptive_grid_view::{
-    emit_adaptive_grid_view_with_shaper, AdaptiveGridViewDesc,
+    AdaptiveGridViewDesc, emit_adaptive_grid_view_with_shaper,
 };
-use unbound_widgets::carousel::{emit_carousel, CarouselDesc};
-use unbound_widgets::chart::{emit_chart, ChartDesc, ChartSeries, ChartState};
-use unbound_widgets::chart_wasdk::{emit_chart_wasdk_with_shaper, ChartWasdkDesc};
-use unbound_widgets::data_grid::{emit_data_grid, DataGridDesc};
+use unbound_widgets::carousel::{CarouselDesc, emit_carousel};
+use unbound_widgets::chart::{ChartDesc, ChartSeries, ChartState, emit_chart};
+use unbound_widgets::chart_wasdk::{ChartWasdkDesc, emit_chart_wasdk_with_shaper};
+use unbound_widgets::data_grid::{DataGridDesc, emit_data_grid};
 use unbound_widgets::data_table_panel::{
-    emit_data_table_panel_with_shaper, DataTableColumn, DataTablePanelDesc,
+    DataTableColumn, DataTablePanelDesc, emit_data_table_panel_with_shaper,
 };
 use unbound_widgets::excel_column_filter_table::{
-    emit_excel_column_filter_table_with_shaper, ExcelColumnFilterTableDesc, ExcelFilterColumn,
+    ExcelColumnFilterTableDesc, ExcelFilterColumn, emit_excel_column_filter_table_with_shaper,
 };
 use unbound_widgets::generic_data_table::{
-    emit_generic_data_table, DataColumnSpec, GenericDataTableDesc, GenericDataTableState,
-    SortDirection,
+    DataColumnSpec, GenericDataTableDesc, GenericDataTableState, SortDirection,
+    emit_generic_data_table,
 };
-use unbound_widgets::grid_view::{emit_grid_view, GridViewDesc};
+use unbound_widgets::grid_view::{GridViewDesc, emit_grid_view};
 use unbound_widgets::headered_items_control::{
-    emit_headered_items_control_with_shaper, HeaderedItemsControlDesc,
+    HeaderedItemsControlDesc, emit_headered_items_control_with_shaper,
 };
 use unbound_widgets::headered_tree_view::{
-    emit_headered_tree_view_with_shaper, HeaderedTreeItem, HeaderedTreeViewDesc,
+    HeaderedTreeItem, HeaderedTreeViewDesc, emit_headered_tree_view_with_shaper,
 };
-use unbound_widgets::items_control::{emit_items_control_with_shaper, ItemsControlDesc};
-use unbound_widgets::items_repeater::{emit_items_repeater_with_shaper, ItemsRepeaterDesc};
-use unbound_widgets::items_view::{emit_items_view, ItemsViewDesc};
-use unbound_widgets::list_box::{emit_list_box, ListBoxDesc};
+use unbound_widgets::items_control::{ItemsControlDesc, emit_items_control_with_shaper};
+use unbound_widgets::items_repeater::{ItemsRepeaterDesc, emit_items_repeater_with_shaper};
+use unbound_widgets::items_view::{ItemsViewDesc, emit_items_view};
+use unbound_widgets::list_box::{ListBoxDesc, emit_list_box};
 use unbound_widgets::livecharts_suite::{
-    emit_livecharts_suite_with_shaper, LiveChartKind, LiveChartsSuiteDesc,
+    LiveChartKind, LiveChartsSuiteDesc, emit_livecharts_suite_with_shaper,
 };
-use unbound_widgets::masonry::{emit_masonry, layout_masonry, MasonryDesc, MasonryItem};
-use unbound_widgets::orbit_view::{emit_orbit_view, OrbitViewDesc};
+use unbound_widgets::masonry::{MasonryDesc, MasonryItem, emit_masonry, layout_masonry};
+use unbound_widgets::orbit_view::{OrbitViewDesc, emit_orbit_view};
 use unbound_widgets::pipeline_view::{
-    emit_pipeline_view, PipelineStageItem, PipelineStageStatus, PipelineViewDesc,
+    PipelineStageItem, PipelineStageStatus, PipelineViewDesc, emit_pipeline_view,
 };
 use unbound_widgets::primitive::glyphs as push_glyphs;
 use unbound_widgets::semantic_zoom::{
-    emit_semantic_zoom_with_shaper, SemanticZoomDesc, SemanticZoomView,
+    SemanticZoomDesc, SemanticZoomView, emit_semantic_zoom_with_shaper,
 };
 use unbound_widgets::shell::ShellIcon;
 use unbound_widgets::staggered_layout::{
-    emit_staggered_layout_with_shaper, StaggeredLayoutDesc, StaggeredLayoutItem,
+    StaggeredLayoutDesc, StaggeredLayoutItem, emit_staggered_layout_with_shaper,
 };
-use unbound_widgets::table::{emit_table, ColumnSpec, SortDir, TableDesc, TableRow, TableState};
-use unbound_widgets::table_view_wasdk::{emit_table_view_wasdk_with_shaper, TableViewWasdkDesc};
-use unbound_widgets::timeline::{emit_timeline, TimelineDesc, TimelineItem};
+use unbound_widgets::table::{ColumnSpec, SortDir, TableDesc, TableRow, TableState, emit_table};
+use unbound_widgets::table_view_wasdk::{TableViewWasdkDesc, emit_table_view_wasdk_with_shaper};
+use unbound_widgets::timeline::{TimelineDesc, TimelineItem, emit_timeline};
 use unbound_widgets::tree_table::{
-    emit_tree_table_with_glyphs, TreeTableDesc, TreeTableRow, TreeTableState,
-    TREE_TABLE_HEADER_HEIGHT, TREE_TABLE_ROW_HEIGHT,
+    TREE_TABLE_HEADER_HEIGHT, TREE_TABLE_ROW_HEIGHT, TreeTableDesc, TreeTableRow, TreeTableState,
+    emit_tree_table_with_glyphs,
 };
 use unbound_widgets::tree_view::{
-    emit_tree_background, emit_tree_row_divider, emit_tree_row_with_icon,
-    emit_tree_row_with_options, emit_tree_scrollbar, TreeRowIcon, TreeRowOptions, TreeViewDensity,
-    TreeViewDesc, TreeViewRow, TreeViewState, TreeViewTokens,
+    TreeRowIcon, TreeRowOptions, TreeViewDensity, TreeViewDesc, TreeViewRow, TreeViewState,
+    TreeViewTokens, emit_tree_background, emit_tree_row_divider, emit_tree_row_with_icon,
+    emit_tree_row_with_options, emit_tree_scrollbar,
 };
 use unbound_widgets::virtual_masonry::{
-    emit_virtual_masonry, VirtualMasonryDesc, VirtualMasonryState,
+    VirtualMasonryDesc, VirtualMasonryState, emit_virtual_masonry,
 };
-use unbound_widgets::virtual_views::{emit_virtual_row, VirtualRowTokens};
+use unbound_widgets::virtual_views::{VirtualRowTokens, emit_virtual_row};
 use unbound_widgets::{Severity, WidgetCatalogId, WidgetOutput};
 use unbound_world::virtualize::TreeRow;
 

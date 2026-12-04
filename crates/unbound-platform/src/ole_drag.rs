@@ -14,8 +14,8 @@
 use std::path::PathBuf;
 
 use crate::drag_bridge::{
-    encode_cf_unicodetext, encode_uniform_resource_locator_w, ExternalDragFeedback,
-    PlatformDragPayload,
+    ExternalDragFeedback, PlatformDragPayload, encode_cf_unicodetext,
+    encode_uniform_resource_locator_w,
 };
 use crate::overlay_host::FileDragEffect;
 use crate::window::PlatformError;
@@ -534,36 +534,36 @@ mod win32 {
     use std::sync::OnceLock;
     use std::time::Instant;
 
-    use ::windows::core::{implement, s, w, Error, Ref, BOOL, HRESULT, PCWSTR};
     use ::windows::Win32::Foundation::{
-        GlobalFree, DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP,
-        DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY,
+        DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
+        DV_E_FORMATETC, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, GlobalFree,
         OLE_E_ADVISENOTSUPPORTED, POINT, RPC_E_CHANGED_MODE, S_OK,
     };
     use ::windows::Win32::System::Com::{
-        IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, DATADIR_GET,
-        DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+        DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl,
+        IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
     };
     use ::windows::Win32::System::DataExchange::RegisterClipboardFormatW;
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use ::windows::Win32::System::Memory::{
-        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+        GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock,
     };
     use ::windows::Win32::System::Ole::{
-        DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, OleUninitialize, DROPEFFECT,
+        DROPEFFECT, DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, OleUninitialize,
     };
     use ::windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
     use ::windows::Win32::UI::Shell::SHCreateStdEnumFmtEtc;
     use ::windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    use ::windows::core::{BOOL, Error, HRESULT, PCWSTR, Ref, implement, s, w};
 
     use super::{
-        effect_from_win32_mask, evaluate_ole_continue_drag, ComSecurityInitStatus,
-        OleContinueAction, OutboundFileDragOutcome, COM_LOW_MANDATORY_LABEL_SDDL,
+        COM_LOW_MANDATORY_LABEL_SDDL, ComSecurityInitStatus, OleContinueAction,
+        OutboundFileDragOutcome, effect_from_win32_mask, evaluate_ole_continue_drag,
     };
     use crate::drag_bridge::{
-        current_process_integrity, probe_external_drag_feedback, ExternalDragFeedback,
-        ProcessIntegrityLevel, CF_HDROP_FORMAT, CF_UNICODETEXT_FORMAT,
-        EXTERNAL_DRAG_PROBE_INTERVAL, UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME,
+        CF_HDROP_FORMAT, CF_UNICODETEXT_FORMAT, EXTERNAL_DRAG_PROBE_INTERVAL, ExternalDragFeedback,
+        ProcessIntegrityLevel, UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME, current_process_integrity,
+        probe_external_drag_feedback,
     };
     use crate::overlay_host::FileDragEffect;
     use crate::window::PlatformError;

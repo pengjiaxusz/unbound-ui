@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use cosmic_text::{fontdb, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight};
+use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, fontdb};
 use rustc_hash::FxHashMap;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;

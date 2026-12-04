@@ -115,9 +115,11 @@ mod tests {
         assert_eq!(state.local_pos(), Some(Vec2::new(25.0, 20.0)));
 
         // 同一坐标重复上报不产生冗余 NodePointerMove。
-        assert!(state
-            .update(Vec2::new(125.0, 70.0), Some((1, rect_a)))
-            .is_empty());
+        assert!(
+            state
+                .update(Vec2::new(125.0, 70.0), Some((1, rect_a)))
+                .is_empty()
+        );
 
         // 在节点 A 内移动：产出 NodePointerMove。
         let move_a = state.update(Vec2::new(140.0, 90.0), Some((1, rect_a)));

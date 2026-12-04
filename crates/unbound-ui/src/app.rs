@@ -25,13 +25,13 @@ use unbound_platform::window::{
     ButtonState, MouseButton, PlatformEvent, PlatformState, SurfaceAlpha, WindowConfig,
 };
 use unbound_platform::{
-    system_prefers_dark_mode, Extent, FrameHitMetrics, NativeWindow, WindowBackdropMaterial,
+    Extent, FrameHitMetrics, NativeWindow, WindowBackdropMaterial, system_prefers_dark_mode,
 };
 use unbound_theme::{ThemeKind, ThemeLut, ThemeSet, Token};
 use unbound_widgets::title_bar::{
-    TitleBarChrome, WindowCaptionButton, WindowCaptionKind, TITLE_BAR_CAPTION_WIDTH,
-    TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID, TITLE_BAR_HEIGHT, TITLE_BAR_MAXIMIZE_ID,
-    TITLE_BAR_MINIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH,
+    TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID, TITLE_BAR_HEIGHT,
+    TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID, TitleBarChrome,
+    WindowCaptionButton, WindowCaptionKind,
 };
 use unbound_widgets::{ControlState, PointerPhase, UiWidget};
 
