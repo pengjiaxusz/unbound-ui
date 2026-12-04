@@ -23879,7 +23879,7 @@ mod tests {
             for prim in prims {
                 let z = prim.depth_u16();
                 assert!(
-                    z >= FLOATING_ACRYLIC_Z_BASE && z < unbound_abi::ZBand::POPUP_BASE,
+                    (FLOATING_ACRYLIC_Z_BASE..unbound_abi::ZBand::POPUP_BASE).contains(&z),
                     "child {child_key} primitive z={z} must lie in [FLOATING_ACRYLIC_Z_BASE, POPUP_BASE)"
                 );
             }
