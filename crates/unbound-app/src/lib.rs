@@ -10680,6 +10680,9 @@ impl<A: Application> AppRuntime<A> {
     /// 移动指针，产生悬停 / 移动事件。
     pub fn pointer_move(&mut self, pos: Vec2) -> DirtyFlags {
         self.ctx.pointer = pos;
+        // 无论 DevTools 是否短路消费移动事件，都同步更新路由器最近坐标，
+        // 杜绝后续 `set_regions` 重放进入面板前的陈旧宿主坐标导致光标闪烁。
+        self.router.set_last_position(pos);
         if let Some(flags) = self.handle_devtools_pointer_move(pos) {
             return flags;
         }
@@ -17836,6 +17839,43 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.cursor =
                 auto_scroll_cursor::auto_scroll_cursor_kind(session.axes, session.direction);
             return;
+        }
+        if self.inspector.enabled() {
+            let dock = self.inspector.devtools().dock;
+            if self.inspector.devtools().resizing {
+                self.ctx.hovered = None;
+                self.ctx.pressed = None;
+                self.ctx.cursor = match dock {
+                    unbound_widgets::DevToolsDockSide::Right => CursorKind::ResizeEastWest,
+                    unbound_widgets::DevToolsDockSide::Bottom => CursorKind::ResizeNorthSouth,
+                };
+                return;
+            }
+            if self.inspector.splitter_drag_origin().is_some() {
+                self.ctx.hovered = None;
+                self.ctx.pressed = None;
+                self.ctx.cursor = match dock {
+                    unbound_widgets::DevToolsDockSide::Right => CursorKind::ResizeNorthSouth,
+                    unbound_widgets::DevToolsDockSide::Bottom => CursorKind::ResizeEastWest,
+                };
+                return;
+            }
+            let pos = self.ctx.pointer;
+            let layout = self.devtools_layout();
+            let hit_devtools = self.devtools_hit_at(pos);
+            let in_panel = hit_devtools.is_some() || layout.panel_rect.contains_point(pos);
+            if in_panel {
+                self.ctx.hovered = None;
+                self.ctx.pressed = self.router.pointer().pressed();
+                self.ctx.cursor = hit_devtools.map_or(CursorKind::Default, |(_, cursor)| cursor);
+                return;
+            }
+            if self.inspector.devtools().pick_mode {
+                self.ctx.hovered = None;
+                self.ctx.pressed = None;
+                self.ctx.cursor = CursorKind::Crosshair;
+                return;
+            }
         }
         self.ctx.hovered = self
             .router

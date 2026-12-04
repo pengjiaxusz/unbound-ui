@@ -398,12 +398,15 @@ where
         10.0,
         z_bg,
     ));
-    out.hit = Some(HitRegion::new(
-        devtools_panel_key(),
-        DEBUG_LAYER,
-        u32::from(z_bg),
-        layout.panel_rect,
-    ));
+    out.hit = Some(
+        HitRegion::new(
+            devtools_panel_key(),
+            DEBUG_LAYER,
+            u32::from(z_bg),
+            layout.panel_rect,
+        )
+        .with_cursor(CursorKind::Default),
+    );
 
     // 注册显式瞬态滚动容器元数据（ADR-0062），树区与详情区使用独立静态子键。
     out.scroll_areas.push(state.tree_scrollable_area(

@@ -808,3 +808,97 @@ fn devtools_fallback_projected_tree_populates_non_world_views() {
     assert_eq!(detail.key, 0xABCD_0001);
     assert_eq!(detail.label, "ProjectedButton");
 }
+
+#[test]
+fn devtools_resize_and_splitter_cursors_stay_stable_across_redraw_frames() {
+    use unbound_input::CursorKind;
+    use unbound_widgets::{
+        compute_panel_layout, devtools_pick_button_key, devtools_splitter_handle_key,
+    };
+
+    let viewport = Vec2::new(1280.0, 800.0);
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), viewport);
+    let _ = rt.frame(0.0);
+
+    // 1. 先将鼠标移至带 `CursorKind::Pointer` 的宿主交互按钮，模拟用户从宿主区进入面板前状态。
+    let btn_rect = rt
+        .widget_rect(TARGET_BTN_KEY)
+        .expect("TARGET_BTN_KEY must have a layout rect");
+    let btn_center = btn_rect.center();
+    rt.pointer_move(btn_center);
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.cursor(),
+        CursorKind::Pointer,
+        "hovering host interactive button must resolve to Pointer"
+    );
+
+    // 2. 开启 DevTools（默认右侧停靠），渲染一帧以生成面板全部热区。
+    rt.set_inspector_enabled(true);
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 3. 移入外边缘调宽手柄，连续执行多轮重绘帧（每帧触发 router.set_regions + sync_router_context），
+    //    断言每帧前后光标均稳定为 ResizeEastWest，绝不闪回宿主按钮的 Pointer。
+    let resize_pos = devtools_hit_center(&rt, devtools_resize_handle_key());
+    rt.pointer_move(resize_pos);
+    assert_eq!(rt.cursor(), CursorKind::ResizeEastWest);
+    for step in 0..5 {
+        let _ = rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.cursor(),
+            CursorKind::ResizeEastWest,
+            "resize handle cursor flickered on frame {step}"
+        );
+        // 模拟在手柄上微动 0.5px 触发下一轮移动与重绘。
+        rt.pointer_move(Vec2::new(resize_pos.x, resize_pos.y + (step as f32) * 0.5));
+        assert_eq!(rt.cursor(), CursorKind::ResizeEastWest);
+    }
+
+    // 4. 移入内部树/详情分隔条，连续多轮重绘断言始终稳定为 ResizeNorthSouth。
+    let splitter_pos = devtools_hit_center(&rt, devtools_splitter_handle_key());
+    rt.pointer_move(splitter_pos);
+    assert_eq!(rt.cursor(), CursorKind::ResizeNorthSouth);
+    for step in 0..5 {
+        let _ = rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.cursor(),
+            CursorKind::ResizeNorthSouth,
+            "splitter handle cursor flickered on frame {step}"
+        );
+    }
+
+    // 5. 移入面板空白区（底层右侧按钮在其正下方），连续重绘断言稳定为 Default，不被底层 Pointer 穿透。
+    let layout = compute_panel_layout(rt.devtools_state(), viewport);
+    let blank_pos = Vec2::new(
+        layout.detail_rect.origin.x + layout.detail_rect.size.x - 12.0,
+        layout.detail_rect.origin.y + layout.detail_rect.size.y - 12.0,
+    );
+    rt.pointer_move(blank_pos);
+    assert_eq!(rt.cursor(), CursorKind::Default);
+    for step in 0..3 {
+        let _ = rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.cursor(),
+            CursorKind::Default,
+            "panel blank area cursor leaked lower-layer cursor on frame {step}"
+        );
+    }
+
+    // 6. 开启 Pick 模式并将鼠标移到画布按钮上，连续多帧断言稳定为 Crosshair。
+    let pick_btn = devtools_hit_center(&rt, devtools_pick_button_key());
+    rt.pointer_down(pick_btn, PointerButton::Left);
+    rt.pointer_up(pick_btn, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.devtools_state().pick_mode);
+
+    rt.pointer_move(btn_center);
+    assert_eq!(rt.cursor(), CursorKind::Crosshair);
+    for step in 0..3 {
+        let _ = rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.cursor(),
+            CursorKind::Crosshair,
+            "pick mode canvas cursor must stay Crosshair on frame {step}"
+        );
+    }
+}
