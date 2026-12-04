@@ -216,10 +216,18 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
         desc.emit_laid_out(1, trigger, ControlState::default(), &open_state, &mut text_ctx);
 
     assert!(
-        open_out.primitives.len() > closed_out.primitives.len() + 20,
-        "open CalendarDatePicker must render full calendar primitives (closed={}, open={})",
-        closed_out.primitives.len(),
-        open_out.primitives.len()
+        closed_out.overlays.is_empty(),
+        "closed CalendarDatePicker must not emit calendar overlay"
+    );
+    assert_eq!(
+        open_out.overlays.len(),
+        1,
+        "open CalendarDatePicker must emit 1 calendar popover overlay"
+    );
+    assert!(
+        open_out.overlays[0].primitives.len() > 20,
+        "open CalendarDatePicker overlay must render full calendar primitives (got {})",
+        open_out.overlays[0].primitives.len()
     );
 
     let mut interactive = CalendarDatePickerState::with_date(today);
