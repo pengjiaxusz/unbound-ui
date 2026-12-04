@@ -6091,7 +6091,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
 
         let had_video_activity = !report.video_surface_ops.is_empty()
-            || ctx.runtime.asset_hub().video_surface_metrics().active_surfaces > 0;
+            || ctx
+                .runtime
+                .asset_hub()
+                .video_surface_metrics()
+                .active_surfaces
+                > 0;
         if ctx.process_external_texture_ops(report.external_texture_ops, window) {
             ctx.frame_dropped = true;
             device_lost = true;
