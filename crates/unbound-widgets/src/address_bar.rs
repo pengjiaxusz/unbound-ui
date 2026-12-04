@@ -16,15 +16,15 @@ use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined
 use crate::rich_text_line::RichTextLineDesc;
 use crate::search_box::{
     build_search_row_rich_text, reduce_search_box, CompletionMode, ResolvedSearchItem,
-    SearchBoxDesc, SearchBoxEvent, SearchBoxKey, SearchBoxMode, SearchBoxState,
-    SearchHistoryEntry, SearchItem, SearchSelectionMode, SearchSource,
+    SearchBoxDesc, SearchBoxEvent, SearchBoxKey, SearchBoxMode, SearchBoxState, SearchHistoryEntry,
+    SearchItem, SearchSelectionMode, SearchSource,
 };
 use crate::shell::{
     emit_shell_icon_primitives, emit_widget_icon_primitives, ShellIcon, WidgetIcon,
 };
 use crate::text_input::{
-    floor_boundary, focus_underline, TextEditState,
-    TextInputEvent, TextInputOutcome, TextInputVisual,
+    floor_boundary, focus_underline, TextEditState, TextInputEvent, TextInputOutcome,
+    TextInputVisual,
 };
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -1327,7 +1327,11 @@ impl AddressBarState {
         if !self.path_search.delete_history_item(&entry.id) {
             return false;
         }
-        let remaining = self.path_search.history.len().min(DROPDOWN_MAX_VISIBLE_ITEMS);
+        let remaining = self
+            .path_search
+            .history
+            .len()
+            .min(DROPDOWN_MAX_VISIBLE_ITEMS);
         if remaining == 0 {
             self.dropdown_highlighted = None;
             self.path_search.highlighted_index = None;
@@ -1400,7 +1404,10 @@ impl AddressBarState {
         self.inline_search.focused = self.search_focused;
     }
 
-    fn active_dropdown_info(&self, desc: &AddressBarDesc) -> Option<(AddressBarDropdownMode, usize)> {
+    fn active_dropdown_info(
+        &self,
+        desc: &AddressBarDesc,
+    ) -> Option<(AddressBarDropdownMode, usize)> {
         if self.editing
             && (!desc.completion_suggestions.is_empty()
                 || (matches!(desc.path_source, SearchSource::External { .. })
@@ -1661,8 +1668,8 @@ impl AddressBarState {
             return true;
         }
         let step = if delta_y < 0.0 { 1isize } else { -1isize };
-        let next = (self.breadcrumb_dropdown_scroll as isize + step)
-            .clamp(0, max_scroll as isize) as usize;
+        let next = (self.breadcrumb_dropdown_scroll as isize + step).clamp(0, max_scroll as isize)
+            as usize;
         self.breadcrumb_dropdown_scroll = next;
         true
     }
@@ -1689,8 +1696,7 @@ impl AddressBarState {
         if next < self.breadcrumb_dropdown_scroll {
             self.breadcrumb_dropdown_scroll = next;
         } else if next >= self.breadcrumb_dropdown_scroll + BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS {
-            self.breadcrumb_dropdown_scroll =
-                next + 1 - BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS;
+            self.breadcrumb_dropdown_scroll = next + 1 - BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS;
         }
         true
     }
@@ -1756,7 +1762,10 @@ impl AddressBarState {
             let (_, items) = self.resolve_dropdown_items(desc);
             items.len().min(DROPDOWN_MAX_VISIBLE_ITEMS)
         } else {
-            self.path_search.history.len().min(DROPDOWN_MAX_VISIBLE_ITEMS)
+            self.path_search
+                .history
+                .len()
+                .min(DROPDOWN_MAX_VISIBLE_ITEMS)
         };
         if visible_len == 0 {
             return false;
@@ -1872,7 +1881,11 @@ impl AddressBarState {
         let sb_desc = SearchBoxDesc::new(layout.search_rect.unwrap_or(Rect::ZERO))
             .with_mode(SearchBoxMode::InlineFilter)
             .with_collapse_below_width(None);
-        let outcome = reduce_search_box(&sb_desc, &mut self.inline_search, &SearchBoxEvent::ClickClear);
+        let outcome = reduce_search_box(
+            &sb_desc,
+            &mut self.inline_search,
+            &SearchBoxEvent::ClickClear,
+        );
         self.sync_inline_to_legacy();
         if outcome.query_changed {
             self.pending_events
@@ -2036,11 +2049,18 @@ impl AddressBarState {
                     self.editing,
                 )
                 .is_some_and(|bdd| bdd.popup_rect.contains_point(point))
-                || self.active_dropdown_info(desc).is_some_and(|(mode, count)| {
-                    layout
-                        .compute_dropdown_layout_for_count(desc, mode, count, self.dropdown_open)
-                        .is_some_and(|dd| dd.popup_rect.contains_point(point))
-                }))
+                || self
+                    .active_dropdown_info(desc)
+                    .is_some_and(|(mode, count)| {
+                        layout
+                            .compute_dropdown_layout_for_count(
+                                desc,
+                                mode,
+                                count,
+                                self.dropdown_open,
+                            )
+                            .is_some_and(|dd| dd.popup_rect.contains_point(point))
+                    }))
         {
             return true;
         }
@@ -2519,8 +2539,11 @@ impl AddressBarState {
             self.sync_legacy_to_path();
             let layout = compute_layout(desc);
             let sb_desc = desc.path_search_desc(&layout);
-            let outcome =
-                reduce_search_box(&sb_desc, &mut self.path_search, &SearchBoxEvent::Text(event.clone()));
+            let outcome = reduce_search_box(
+                &sb_desc,
+                &mut self.path_search,
+                &SearchBoxEvent::Text(event.clone()),
+            );
             if outcome.query_changed {
                 // 查询变更时重置主动选择状态（Q9），并清除自动预选高亮。
                 self.user_selected_suggestion = false;
@@ -2533,9 +2556,9 @@ impl AddressBarState {
         if self.search_focused {
             self.sync_legacy_to_inline();
             let layout = compute_layout(desc);
-            let sb_desc = desc
-                .inline_search_desc(&layout)
-                .unwrap_or_else(|| SearchBoxDesc::new(desc.rect).with_mode(SearchBoxMode::InlineFilter));
+            let sb_desc = desc.inline_search_desc(&layout).unwrap_or_else(|| {
+                SearchBoxDesc::new(desc.rect).with_mode(SearchBoxMode::InlineFilter)
+            });
             let outcome = reduce_search_box(
                 &sb_desc,
                 &mut self.inline_search,
@@ -2578,6 +2601,61 @@ pub const fn address_bar_sub_node(node: u64, kind: AddressBarHitKind) -> u64 {
 }
 
 /// 判断给定命中节点键是否归属于当前地址栏主体或其任意子热区（含历史/补全与面包屑下拉浮层条目）。
+/// 将命中的地址栏子热区节点键反解为对应的面包屑分段下标（O(1) 常量盐值反解）。
+#[must_use]
+pub const fn resolve_address_bar_segment_hit(
+    root_node: u64,
+    hit_node: u64,
+    segment_count: usize,
+) -> Option<usize> {
+    let salt = hit_node ^ root_node;
+    if salt >= 0x4142_1000 && salt < 0x4142_1000 + segment_count as u64 {
+        return Some((salt - 0x4142_1000) as usize);
+    }
+    None
+}
+
+/// 将命中的地址栏子热区节点键反解为 [`AddressBarHitKind`]（供右键菜单等宿主交互直接复用）。
+#[must_use]
+pub const fn resolve_address_bar_sub_node(
+    root_node: u64,
+    hit_node: u64,
+    segment_count: usize,
+    dropdown_count: usize,
+    breadcrumb_dropdown_count: usize,
+) -> Option<AddressBarHitKind> {
+    let salt = hit_node ^ root_node;
+    match salt {
+        0x4142_0001 => Some(AddressBarHitKind::NavBack),
+        0x4142_0002 => Some(AddressBarHitKind::NavForward),
+        0x4142_0003 => Some(AddressBarHitKind::NavUp),
+        0x4142_0004 => Some(AddressBarHitKind::Refresh),
+        0x4142_0009 => Some(AddressBarHitKind::RootChevron),
+        0x4142_0005 => Some(AddressBarHitKind::OverflowButton),
+        0x4142_0006 => Some(AddressBarHitKind::EditTrigger),
+        0x4142_0007 => Some(AddressBarHitKind::SearchBox),
+        0x4142_0008 => Some(AddressBarHitKind::SearchClear),
+        0x4142_000A => Some(AddressBarHitKind::EditClear),
+        0x4142_000B => Some(AddressBarHitKind::HistoryDropdownButton),
+        _ if salt >= 0x4142_1000 && salt < 0x4142_1000 + segment_count as u64 => {
+            Some(AddressBarHitKind::Segment((salt - 0x4142_1000) as usize))
+        }
+        _ if salt >= 0x4142_2000 && salt < 0x4142_2000 + segment_count as u64 => Some(
+            AddressBarHitKind::SegmentChevron((salt - 0x4142_2000) as usize),
+        ),
+        _ if salt >= 0x4142_3000 && salt < 0x4142_3000 + dropdown_count as u64 => Some(
+            AddressBarHitKind::DropdownItem((salt - 0x4142_3000) as usize),
+        ),
+        _ if salt >= 0x4142_4000 && salt < 0x4142_4000 + breadcrumb_dropdown_count as u64 => Some(
+            AddressBarHitKind::BreadcrumbDropdownItem((salt - 0x4142_4000) as usize),
+        ),
+        _ if salt >= 0x4142_5000 && salt < 0x4142_5000 + dropdown_count as u64 => Some(
+            AddressBarHitKind::DropdownHistoryDelete((salt - 0x4142_5000) as usize),
+        ),
+        _ => None,
+    }
+}
+
 /// 为地址栏历史/自动补全下拉浮层派生稳定浮层表面键（ADR-0060）。
 #[must_use]
 pub const fn address_bar_dropdown_overlay_key(root_node: u64) -> u64 {
@@ -2635,7 +2713,10 @@ pub fn address_bar_owns_node(
             if candidate_node
                 == address_bar_sub_node(root_node, AddressBarHitKind::DropdownItem(idx))
                 || candidate_node
-                    == address_bar_sub_node(root_node, AddressBarHitKind::DropdownHistoryDelete(idx))
+                    == address_bar_sub_node(
+                        root_node,
+                        AddressBarHitKind::DropdownHistoryDelete(idx),
+                    )
             {
                 return true;
             }
@@ -3377,8 +3458,8 @@ fn emit_address_bar_inner(
 
     // 根图标后置 `›` 分隔箭头（支持独立悬停/按压与展开态反馈；编辑态置透明以保持图元数恒定）
     if let Some(rc_r) = layout.root_chevron_rect {
-        let rc_open =
-            !state.editing && state.breadcrumb_dropdown_anchor == Some(BreadcrumbDropdownAnchor::Root);
+        let rc_open = !state.editing
+            && state.breadcrumb_dropdown_anchor == Some(BreadcrumbDropdownAnchor::Root);
         let rc_fill = if state.editing || control.disabled {
             Token::NONE
         } else if rc_open
@@ -3935,12 +4016,16 @@ fn emit_address_bar_inner(
         }
 
         if let Some((dd_mode, dd_count)) = state.active_dropdown_info(desc) {
-            if let Some(dd) =
-                layout.compute_dropdown_layout_for_count(desc, dd_mode, dd_count, state.dropdown_open)
-            {
+            if let Some(dd) = layout.compute_dropdown_layout_for_count(
+                desc,
+                dd_mode,
+                dd_count,
+                state.dropdown_open,
+            ) {
                 let use_mem_history = dd_mode == AddressBarDropdownMode::History
                     && (state.last_desc_history == desc.history_paths
-                        || (desc.history_paths.is_empty() && !state.path_search.history.is_empty()));
+                        || (desc.history_paths.is_empty()
+                            && !state.path_search.history.is_empty()));
                 let fallback_items = desc
                     .active_dropdown_items(state.editing)
                     .map_or(&[][..], |(_, slice)| slice);
@@ -4956,7 +5041,11 @@ mod tests {
 
         // 验证浮层通道（ADR-0060）图元与子热区注册
         let out = emit_address_bar(1, &desc, &state, ControlState::default(), &[]);
-        assert_eq!(out.overlays.len(), 1, "open dropdown must emit via OverlaySurface");
+        assert_eq!(
+            out.overlays.len(),
+            1,
+            "open dropdown must emit via OverlaySurface"
+        );
         let ov = &out.overlays[0];
         assert!(
             ov.primitives
@@ -5188,8 +5277,11 @@ mod tests {
         let mut items = Vec::new();
         for idx in 0..14 {
             items.push(
-                BreadcrumbDropdownItem::new(format!("Folder {idx}"), format!("C:/Work/Folder{idx}"))
-                    .with_current(idx == 1),
+                BreadcrumbDropdownItem::new(
+                    format!("Folder {idx}"),
+                    format!("C:/Work/Folder{idx}"),
+                )
+                .with_current(idx == 1),
             );
         }
         let desc = AddressBarDesc::with_path_segments(
@@ -5228,7 +5320,10 @@ mod tests {
                 state.editing,
             )
             .expect("breadcrumb dropdown layout");
-        assert_eq!(bdd.visible_items.len(), BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS);
+        assert_eq!(
+            bdd.visible_items.len(),
+            BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS
+        );
         assert!(state.handle_wheel(&desc, bdd.popup_rect.center(), -1.0));
         assert_eq!(state.breadcrumb_dropdown_scroll, 1);
 
@@ -5302,7 +5397,9 @@ mod tests {
         assert_eq!(path_sb.mode, SearchBoxMode::DropdownSuggest);
         assert_eq!(path_sb.completion, CompletionMode::InlineGhost);
 
-        let inline_sb = desc.inline_search_desc(&layout).expect("inline search desc");
+        let inline_sb = desc
+            .inline_search_desc(&layout)
+            .expect("inline search desc");
         assert_eq!(inline_sb.mode, SearchBoxMode::InlineFilter);
         assert_eq!(inline_sb.completion, CompletionMode::None);
 
@@ -5323,10 +5420,7 @@ mod tests {
             2,
         );
         assert_eq!(rich.text, "C:/Workspace/Assets/Shaders");
-        assert_eq!(
-            state.inline_ghost_suffix(&desc).as_deref(),
-            Some("haders")
-        );
+        assert_eq!(state.inline_ghost_suffix(&desc).as_deref(), Some("haders"));
 
         // 末尾 ArrowRight 接受 InlineGhost 幽灵补全
         assert!(state.handle_key(&desc, KeyChord::named("ArrowRight")));

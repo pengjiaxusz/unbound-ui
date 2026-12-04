@@ -208,13 +208,19 @@ pub use unbound_widgets::{
     WORKSPACE_Z_PANE, WORKSPACE_Z_TITLE_BAR_CONTROLS, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,
 };
 pub use unbound_widgets::{
-    emit_menu, emit_menu_with_rows, measure_menu_width, menu_item_node, place_submenu_rect,
-    submenu_panel_node, Command, CommandPaletteDesc, CommandPaletteState, CommandPaletteTokens,
-    ContextClose, ContextKey, ContextMenuState, DockNode, DockPane, DockState, DockTab, DockTokens,
-    DockTree, DockZone, ImageDesc, ImageSource, MenuDesc, MenuItem, MenuItemRenderRow, MenuState,
-    MinimapDesc, MinimapItem, MinimapState, ObjectFit, PopoverDesc, PopoverOutput, TreeViewRow,
-    TreeViewTokens, VariableVirtualList, VariableWindow, CONTEXT_MENU_ITEM_HEIGHT, MENU_ICON_SIZE,
-    MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT,
+    compose_contributions, emit_menu, emit_menu_with_rows, find_menu_item_by_id,
+    find_menu_item_by_path, find_menu_item_path_by_id, measure_menu_width, menu_item_node,
+    place_submenu_rect, resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
+    resolve_tree_row_hit, sanitize_menu_separators, set_menu_item_checked_by_id,
+    set_menu_item_segment_by_id, submenu_panel_node, Command, CommandPaletteDesc,
+    CommandPaletteState, CommandPaletteTokens, ContextClose, ContextKey, ContextMenuDismissReason,
+    ContextMenuService, ContextMenuState, DockNode, DockPane, DockState, DockTab, DockTokens,
+    DockTree, DockZone, ImageDesc, ImageSource, MenuComposer, MenuContribution, MenuContributor,
+    MenuDesc, MenuInteraction, MenuItem, MenuItemId, MenuItemRenderRow, MenuSection, MenuState,
+    MinimapDesc, MinimapItem, MinimapState, ObjectFit, PopoverDesc, PopoverOutput, SegmentOption,
+    SessionToken, TreeViewRow, TreeViewTokens, VariableVirtualList, VariableWindow,
+    CONTEXT_MENU_ITEM_HEIGHT, MENU_ICON_SIZE, MENU_ITEM_RADIUS, MENU_PANEL_PADDING,
+    MENU_SEPARATOR_HEIGHT,
 };
 pub use unbound_world::{NodeId, TreeRow};
 

@@ -5,7 +5,11 @@
 
 use unbound_math::{Rect, Vec2};
 
-use crate::menu::{measure_menu_width, MenuDesc, MenuState};
+use crate::menu::{
+    find_menu_item_by_id, find_menu_item_by_path, measure_menu_width, sanitize_menu_separators,
+    set_menu_item_checked_by_id, set_menu_item_segment_by_id, MenuDesc, MenuItem, MenuItemId,
+    MenuState,
+};
 use crate::overlay::{place_anchored_popup, Placement};
 
 /// 上下文菜单关闭的原因。
@@ -19,6 +23,467 @@ pub enum ContextClose {
     Selection,
     /// 菜单下方的表面发生了滚动。
     Scroll,
+}
+
+/// 单会话上下文菜单的 64 位单调递增会话令牌（防止延迟事件或陈旧回调串台）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SessionToken(pub u64);
+
+impl SessionToken {
+    /// 返回底层 64 位无符号数值。
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// 单会话上下文菜单收敛后的 8 类解散原因。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContextMenuDismissReason {
+    /// 按下 Escape 或键盘退出。
+    Escape,
+    /// 点击菜单有效几何区域之外。
+    ClickOutside,
+    /// 成功激活普通叶子项后自动解散。
+    Activated,
+    /// 菜单下方表面发生滚动。
+    Scroll,
+    /// 主窗失焦或应用切换至后台。
+    FocusLost,
+    /// 停靠/分栏/拖拽会话开始。
+    DockMutation,
+    /// 在已开启状态下由新一次 `open` 原子替换。
+    Replaced,
+    /// 调用方宿主销毁或切换。
+    HostGone,
+}
+
+impl From<ContextClose> for ContextMenuDismissReason {
+    fn from(value: ContextClose) -> Self {
+        match value {
+            ContextClose::Escape => Self::Escape,
+            ContextClose::ClickOutside => Self::ClickOutside,
+            ContextClose::Selection => Self::Activated,
+            ContextClose::Scroll => Self::Scroll,
+        }
+    }
+}
+
+/// 单会话上下文菜单交互结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuInteraction {
+    /// 普通动作项被激活（若为非保活项，服务已同步解散）。
+    Activated {
+        /// 被激活条目的稳定语义标识。
+        id: MenuItemId,
+        /// 触发本次交互的会话令牌。
+        token: SessionToken,
+    },
+    /// 开关/保活勾选行切换完成（保持菜单开启，不解散）。
+    Toggled {
+        /// 被切换条目的稳定语义标识。
+        id: MenuItemId,
+        /// 切换后的新勾选态。
+        checked: bool,
+        /// 触发本次交互的会话令牌。
+        token: SessionToken,
+    },
+    /// 分段切换行选中新值（保持菜单开启，不解散）。
+    SegmentSelected {
+        /// 分段行条目的稳定语义标识。
+        id: MenuItemId,
+        /// 选中的分段语义值。
+        value: String,
+        /// 触发本次交互的会话令牌。
+        token: SessionToken,
+    },
+}
+
+/// 进程/应用级单会话上下文菜单协调服务。
+///
+/// 统一托管当前唯一活跃菜单会话：
+/// - 拒绝空菜单或纯分隔符菜单；
+/// - 重复打开时自动以 [`ContextMenuDismissReason::Replaced`] 原子替换旧会话并递增 [`SessionToken`]；
+/// - 所有激活与切换调用均强校验令牌与启用/叶子态，陈旧令牌静默无副作用；
+/// - 支持 `Switch` / `Segment` / `keep_open` 行零解散保活（Zero-Dismiss on Toggle）。
+#[derive(Clone, Debug, Default)]
+pub struct ContextMenuService {
+    open: bool,
+    session_token: SessionToken,
+    last_dismiss_reason: Option<ContextMenuDismissReason>,
+    items: Vec<MenuItem>,
+    state: ContextMenuState,
+}
+
+impl ContextMenuService {
+    /// 创建初始关闭状态的单会话上下文菜单服务。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 当前是否存在打开的菜单会话。
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// 返回当前会话令牌（从未打开时为 `SessionToken(0)`）。
+    #[must_use]
+    pub const fn session_token(&self) -> SessionToken {
+        self.session_token
+    }
+
+    /// 返回最近一次解散原因。
+    #[must_use]
+    pub const fn last_dismiss_reason(&self) -> Option<ContextMenuDismissReason> {
+        self.last_dismiss_reason
+    }
+
+    /// 返回当前菜单打开锚点。
+    #[must_use]
+    pub const fn open_anchor(&self) -> Vec2 {
+        self.state.anchor
+    }
+
+    /// 只读访问底层 [`ContextMenuState`]（供 `ViewBuilder::context_menu` 渲染）。
+    #[must_use]
+    pub const fn state(&self) -> &ContextMenuState {
+        &self.state
+    }
+
+    /// 可变访问底层 [`ContextMenuState`]。
+    pub fn state_mut(&mut self) -> &mut ContextMenuState {
+        &mut self.state
+    }
+
+    /// 只读访问当前会话持有的已清理菜单项切片。
+    #[must_use]
+    pub fn items(&self) -> &[MenuItem] {
+        &self.items
+    }
+
+    /// 打开或原子替换当前上下文菜单会话。
+    ///
+    /// 若清理分隔符后没有任何非分隔项，返回 `None` 且不改变原状态与令牌。
+    pub fn open(
+        &mut self,
+        anchor: Vec2,
+        target: u64,
+        return_focus: Option<u64>,
+        items: Vec<MenuItem>,
+    ) -> Option<SessionToken> {
+        let cleaned = sanitize_menu_separators(items);
+        if !cleaned.iter().any(|item| !item.separator) {
+            return None;
+        }
+        if self.open {
+            self.last_dismiss_reason = Some(ContextMenuDismissReason::Replaced);
+            self.state.close(ContextClose::ClickOutside);
+        }
+        self.session_token = SessionToken(self.session_token.0.saturating_add(1).max(1));
+        self.open = true;
+        self.items = cleaned;
+        self.state.open_at(anchor, target, return_focus);
+        Some(self.session_token)
+    }
+
+    /// 按指定原因关闭当前菜单会话，返回被关闭的会话令牌（未打开时返回 `None`）。
+    pub fn dismiss(&mut self, reason: ContextMenuDismissReason) -> Option<SessionToken> {
+        if !self.open {
+            return None;
+        }
+        self.open = false;
+        self.last_dismiss_reason = Some(reason);
+        self.items.clear();
+        let close = match reason {
+            ContextMenuDismissReason::Escape => ContextClose::Escape,
+            ContextMenuDismissReason::Activated => ContextClose::Selection,
+            ContextMenuDismissReason::Scroll => ContextClose::Scroll,
+            ContextMenuDismissReason::ClickOutside
+            | ContextMenuDismissReason::FocusLost
+            | ContextMenuDismissReason::DockMutation
+            | ContextMenuDismissReason::Replaced
+            | ContextMenuDismissReason::HostGone => ContextClose::ClickOutside,
+        };
+        self.state.close(close);
+        Some(self.session_token)
+    }
+
+    /// 按稳定语义标识激活菜单项（支持级联子菜单深搜与零解散保活）。
+    pub fn activate_by_id(&mut self, id: &str, token: SessionToken) -> Option<MenuInteraction> {
+        if !self.open || token != self.session_token {
+            return None;
+        }
+        let target = find_menu_item_by_id(&self.items, id)?;
+        if !target.is_leaf() || target.disabled {
+            return None;
+        }
+        let semantic_id = target.id.clone()?;
+        let keep_open = target.is_keep_open();
+        let checked_now = target.checked;
+        let is_switch = target.is_switch;
+
+        if is_switch || keep_open {
+            if let Some(cur) = checked_now {
+                let next = !cur;
+                set_menu_item_checked_by_id(&mut self.items, id, next);
+                return Some(MenuInteraction::Toggled {
+                    id: semantic_id,
+                    checked: next,
+                    token,
+                });
+            }
+        }
+
+        if keep_open {
+            return Some(MenuInteraction::Activated {
+                id: semantic_id,
+                token,
+            });
+        }
+
+        let _ = self.dismiss(ContextMenuDismissReason::Activated);
+        Some(MenuInteraction::Activated {
+            id: semantic_id,
+            token,
+        })
+    }
+
+    /// 按多级索引路径桥接激活菜单项（供 `AppEvent::ContextMenuAction { path }` 无缝接入）。
+    pub fn activate_by_path(
+        &mut self,
+        path: &[usize],
+        token: SessionToken,
+    ) -> Option<MenuInteraction> {
+        if !self.open || token != self.session_token {
+            return None;
+        }
+        let id = find_menu_item_by_path(&self.items, path)?
+            .id
+            .as_ref()?
+            .as_str()
+            .to_owned();
+        self.activate_by_id(&id, token)
+    }
+
+    /// 显式切换保活开关行的布尔状态（保持菜单打开，校验会话令牌）。
+    pub fn toggle_by_id(
+        &mut self,
+        id: &str,
+        checked: bool,
+        token: SessionToken,
+    ) -> Option<MenuInteraction> {
+        if !self.open || token != self.session_token {
+            return None;
+        }
+        let target = find_menu_item_by_id(&self.items, id)?;
+        if !target.is_leaf() || target.disabled {
+            return None;
+        }
+        let semantic_id = target.id.clone()?;
+        set_menu_item_checked_by_id(&mut self.items, id, checked);
+        Some(MenuInteraction::Toggled {
+            id: semantic_id,
+            checked,
+            token,
+        })
+    }
+
+    /// 切换分段切换行的当前激活值（保持菜单打开，校验会话令牌与选项合法性）。
+    pub fn select_segment(
+        &mut self,
+        id: &str,
+        value: impl Into<String>,
+        token: SessionToken,
+    ) -> Option<MenuInteraction> {
+        if !self.open || token != self.session_token {
+            return None;
+        }
+        let val = value.into();
+        let target = find_menu_item_by_id(&self.items, id)?;
+        if target.disabled || target.separator {
+            return None;
+        }
+        let semantic_id = target.id.clone()?;
+        if !set_menu_item_segment_by_id(&mut self.items, id, val.clone()) {
+            return None;
+        }
+        Some(MenuInteraction::SegmentSelected {
+            id: semantic_id,
+            value: val,
+            token,
+        })
+    }
+
+    /// 基于当前会话项自动测宽并在视口内锚定构造 Win11 上下文菜单描述符。
+    #[must_use]
+    pub fn current_desc(&self, min_width: f32, max_width: f32, viewport: Rect) -> Option<MenuDesc> {
+        if !self.open || self.items.is_empty() {
+            return None;
+        }
+        let base = MenuDesc::context_menu(Rect::new(0.0, 0.0, min_width, 0.0), self.items.clone());
+        Some(
+            self.state
+                .desc_at_auto_width(base, min_width, max_width, viewport),
+        )
+    }
+}
+
+/// 菜单语义分组定义（决定相邻组间的自动分隔符与排序权重）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MenuSection {
+    /// 稳定分组标识（用于合并来自不同贡献者的同组条目）。
+    pub id: &'static str,
+    /// 分组排序权重（数值越小越靠前）。
+    pub order: i32,
+}
+
+impl MenuSection {
+    /// 创建语义菜单分组。
+    #[must_use]
+    pub const fn new(id: &'static str, order: i32) -> Self {
+        Self { id, order }
+    }
+}
+
+/// 单条声明式菜单贡献记录。
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuContribution {
+    /// 目标语义分组。
+    pub section: MenuSection,
+    /// 组内排序权重（数值越小越靠前）。
+    pub order: i32,
+    /// 具体菜单项（可含语义 ID、快捷键、保活开关或级联子菜单）。
+    pub item: MenuItem,
+}
+
+impl MenuContribution {
+    /// 构造归属于指定分组与组内权重的菜单贡献。
+    #[must_use]
+    pub fn new(section: MenuSection, order: i32, item: MenuItem) -> Self {
+        Self {
+            section,
+            order,
+            item,
+        }
+    }
+}
+
+/// 上下文菜单贡献者接口。
+///
+/// 实现方根据泛型上下文 `Ctx` 决定是否产出条目，框架层零业务耦合。
+pub trait MenuContributor<Ctx> {
+    /// 针对给定上下文向输出缓冲区追加菜单贡献。
+    fn contribute(&self, ctx: &Ctx, out: &mut Vec<MenuContribution>);
+}
+
+struct FnContributor<Ctx, F> {
+    func: F,
+    _marker: core::marker::PhantomData<fn(&Ctx)>,
+}
+
+impl<Ctx, F> MenuContributor<Ctx> for FnContributor<Ctx, F>
+where
+    F: Fn(&Ctx, &mut Vec<MenuContribution>),
+{
+    fn contribute(&self, ctx: &Ctx, out: &mut Vec<MenuContribution>) {
+        (self.func)(ctx, out);
+    }
+}
+
+/// 泛型声明式上下文菜单装配引擎（支持含生命周期借用的上下文类型）。
+pub struct MenuComposer<'a, Ctx> {
+    contributors: Vec<Box<dyn MenuContributor<Ctx> + 'a>>,
+}
+
+impl<'a, Ctx: 'a> Default for MenuComposer<'a, Ctx> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<'a, Ctx: 'a> MenuComposer<'a, Ctx> {
+    /// 创建空的菜单装配引擎。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            contributors: Vec::new(),
+        }
+    }
+
+    /// 注册一个实现了 [`MenuContributor`] 的菜单贡献者。
+    pub fn register<C>(&mut self, contributor: C) -> &mut Self
+    where
+        C: MenuContributor<Ctx> + 'a,
+    {
+        self.contributors.push(Box::new(contributor));
+        self
+    }
+
+    /// 以闭包形式注册轻量菜单贡献者。
+    pub fn register_fn<F>(&mut self, func: F) -> &mut Self
+    where
+        F: Fn(&Ctx, &mut Vec<MenuContribution>) + 'a,
+    {
+        self.contributors.push(Box::new(FnContributor {
+            func,
+            _marker: core::marker::PhantomData,
+        }));
+        self
+    }
+
+    /// 返回当前已注册的贡献者数量。
+    #[must_use]
+    pub fn contributor_count(&self) -> usize {
+        self.contributors.len()
+    }
+
+    /// 针对给定上下文执行全部贡献者，完成排序、分组插分隔符与首尾/连续分隔符清理。
+    #[must_use]
+    pub fn compose(&self, ctx: &Ctx) -> Vec<MenuItem> {
+        let mut raw: Vec<MenuContribution> = Vec::new();
+        for contributor in &self.contributors {
+            contributor.contribute(ctx, &mut raw);
+        }
+        compose_contributions(raw)
+    }
+}
+
+/// 将一组原始 [`MenuContribution`] 排序、按分组插入分隔符并清理多余分隔符。
+#[must_use]
+pub fn compose_contributions(contributions: Vec<MenuContribution>) -> Vec<MenuItem> {
+    if contributions.is_empty() {
+        return Vec::new();
+    }
+
+    let mut indexed: Vec<(usize, MenuContribution)> =
+        contributions.into_iter().enumerate().collect();
+    indexed.sort_by(|(idx_a, a), (idx_b, b)| {
+        a.section
+            .order
+            .cmp(&b.section.order)
+            .then_with(|| a.section.id.cmp(b.section.id))
+            .then_with(|| a.order.cmp(&b.order))
+            .then_with(|| idx_a.cmp(idx_b))
+    });
+
+    let mut assembled: Vec<MenuItem> = Vec::with_capacity(indexed.len() + 8);
+    let mut last_section_id: Option<&'static str> = None;
+
+    for (_, contrib) in indexed {
+        if let Some(prev_sec) = last_section_id {
+            if prev_sec != contrib.section.id
+                && !assembled.last().is_some_and(|item| item.separator)
+            {
+                assembled.push(MenuItem::separator());
+            }
+        }
+        last_section_id = Some(contrib.section.id);
+        assembled.push(contrib.item);
+    }
+
+    sanitize_menu_separators(assembled)
 }
 
 /// 上下文菜单识别的按键。
@@ -252,6 +717,125 @@ mod tests {
     }
 
     #[test]
+    fn service_rejects_empty_or_separator_only_menus() {
+        let mut svc = ContextMenuService::new();
+        assert!(svc.open(Vec2::ZERO, 1, None, vec![]).is_none());
+        assert!(svc
+            .open(Vec2::ZERO, 1, None, vec![MenuItem::separator()])
+            .is_none());
+        assert!(!svc.is_open());
+        assert_eq!(svc.session_token(), SessionToken(0));
+    }
+
+    #[test]
+    fn service_replaces_atomically_and_rejects_stale_tokens() {
+        let mut svc = ContextMenuService::new();
+        let t1 = svc
+            .open(
+                Vec2::new(10.0, 20.0),
+                1,
+                None,
+                vec![MenuItem::action("Open").with_id("open")],
+            )
+            .expect("first open succeeds");
+        let t2 = svc
+            .open(
+                Vec2::new(30.0, 40.0),
+                2,
+                None,
+                vec![MenuItem::action("Copy").with_id("copy")],
+            )
+            .expect("second open replaces first");
+        assert!(t2 > t1);
+        assert_eq!(
+            svc.last_dismiss_reason(),
+            Some(ContextMenuDismissReason::Replaced)
+        );
+        assert!(
+            svc.activate_by_id("copy", t1).is_none(),
+            "stale token must be silently ignored"
+        );
+        assert!(svc.is_open());
+        assert_eq!(
+            svc.activate_by_id("copy", t2),
+            Some(MenuInteraction::Activated {
+                id: MenuItemId::new("copy"),
+                token: t2,
+            })
+        );
+        assert!(!svc.is_open());
+        assert_eq!(
+            svc.last_dismiss_reason(),
+            Some(ContextMenuDismissReason::Activated)
+        );
+    }
+
+    #[test]
+    fn service_keeps_menu_open_on_switch_and_segment_and_resolves_nested_leaf() {
+        use crate::menu::SegmentOption;
+        let mut svc = ContextMenuService::new();
+        let token = svc
+            .open(
+                Vec2::new(12.0, 24.0),
+                7,
+                None,
+                vec![MenuItem::action("Generate")
+                    .with_id("gen")
+                    .with_submenu(vec![
+                        MenuItem::switch("gen.sub", "Include subfolders", false),
+                        MenuItem::segment(
+                            "gen.quality",
+                            "Quality",
+                            vec![
+                                SegmentOption::new("fast", "Fast"),
+                                SegmentOption::new("high", "High"),
+                            ],
+                            "fast",
+                        ),
+                        MenuItem::separator(),
+                        MenuItem::action("Run").with_id("gen.run"),
+                    ])],
+            )
+            .expect("open submenu");
+
+        // 点击父项不激活
+        assert!(svc.activate_by_id("gen", token).is_none());
+        assert!(svc.is_open());
+
+        // 切换开关项保持菜单开启
+        assert_eq!(
+            svc.activate_by_path(&[0, 0], token),
+            Some(MenuInteraction::Toggled {
+                id: MenuItemId::new("gen.sub"),
+                checked: true,
+                token,
+            })
+        );
+        assert!(svc.is_open());
+
+        // 切换分段项保持菜单开启
+        assert_eq!(
+            svc.select_segment("gen.quality", "high", token),
+            Some(MenuInteraction::SegmentSelected {
+                id: MenuItemId::new("gen.quality"),
+                value: "high".to_owned(),
+                token,
+            })
+        );
+        assert!(svc.is_open());
+
+        // 激活普通叶子项后自动解散
+        assert_eq!(
+            svc.activate_by_path(&[0, 3], token),
+            Some(MenuInteraction::Activated {
+                id: MenuItemId::new("gen.run"),
+                token,
+            })
+        );
+        assert!(!svc.is_open());
+    }
+
+    #[test]
     fn the_descriptor_gets_the_placed_rectangle_and_its_content_height() {
         let mut state = ContextMenuState::new();
         state.open_at(Vec2::new(10.0, 20.0), 1, None);
@@ -291,5 +875,116 @@ mod tests {
         state.key(&desc, ContextKey::Down);
         // 从未选中状态步进两步会落在“Copy”（索引 2）；中间的分隔符不可选中。
         assert_eq!(state.menu.highlighted, Some(2));
+    }
+
+    const SEC_NAV: MenuSection = MenuSection::new("navigation", 10);
+    const SEC_EDIT: MenuSection = MenuSection::new("edit", 20);
+    const SEC_META: MenuSection = MenuSection::new("meta", 30);
+
+    #[derive(Clone, Copy)]
+    struct ViewCtx {
+        is_tree: bool,
+        allow_delete: bool,
+    }
+
+    #[test]
+    fn composer_merges_shared_contributors_and_inserts_section_separators() {
+        let mut composer = MenuComposer::<ViewCtx>::new();
+        composer.register_fn(|_ctx, out| {
+            out.push(MenuContribution::new(
+                SEC_NAV,
+                10,
+                MenuItem::action("Open").with_id("nav.open"),
+            ));
+            out.push(MenuContribution::new(
+                SEC_META,
+                10,
+                MenuItem::action("Properties").with_id("meta.props"),
+            ));
+        });
+        composer.register_fn(|ctx, out| {
+            if ctx.is_tree {
+                out.push(MenuContribution::new(
+                    SEC_NAV,
+                    20,
+                    MenuItem::action("Expand").with_id("nav.expand"),
+                ));
+            }
+            if ctx.allow_delete {
+                out.push(MenuContribution::new(
+                    SEC_EDIT,
+                    10,
+                    MenuItem::action("Delete")
+                        .with_id("edit.delete")
+                        .danger(true),
+                ));
+            }
+        });
+
+        let tree_items = composer.compose(&ViewCtx {
+            is_tree: true,
+            allow_delete: false,
+        });
+        let ids: Vec<Option<&str>> = tree_items
+            .iter()
+            .map(|i| {
+                if i.separator {
+                    Some("---")
+                } else {
+                    i.id.as_ref().map(|id| id.as_str())
+                }
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                Some("nav.open"),
+                Some("nav.expand"),
+                Some("---"),
+                Some("meta.props"),
+            ],
+            "empty middle section must not leave duplicate separators"
+        );
+
+        let full_items = composer.compose(&ViewCtx {
+            is_tree: false,
+            allow_delete: true,
+        });
+        let full_ids: Vec<Option<&str>> = full_items
+            .iter()
+            .map(|i| {
+                if i.separator {
+                    Some("---")
+                } else {
+                    i.id.as_ref().map(|id| id.as_str())
+                }
+            })
+            .collect();
+        assert_eq!(
+            full_ids,
+            vec![
+                Some("nav.open"),
+                Some("---"),
+                Some("edit.delete"),
+                Some("---"),
+                Some("meta.props"),
+            ]
+        );
+    }
+
+    #[test]
+    fn composer_sanitizes_leading_trailing_and_adjacent_separators() {
+        let items = compose_contributions(vec![
+            MenuContribution::new(SEC_NAV, 0, MenuItem::separator()),
+            MenuContribution::new(SEC_NAV, 10, MenuItem::action("Copy").with_id("copy")),
+            MenuContribution::new(SEC_NAV, 20, MenuItem::separator()),
+            MenuContribution::new(SEC_EDIT, 0, MenuItem::separator()),
+            MenuContribution::new(SEC_EDIT, 10, MenuItem::action("Paste").with_id("paste")),
+            MenuContribution::new(SEC_META, 0, MenuItem::separator()),
+        ]);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].id.as_ref().map(|id| id.as_str()), Some("copy"));
+        assert!(items[1].separator);
+        assert_eq!(items[2].id.as_ref().map(|id| id.as_str()), Some("paste"));
     }
 }

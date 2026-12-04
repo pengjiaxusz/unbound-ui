@@ -2437,6 +2437,19 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.geometry_broadcast_count = self.geometry_broadcast_count.saturating_add(1);
     }
 
+    /// 跨窗口单会话互斥：关闭除 `except` 以外所有窗口内的可轻关闭临时浮层（如上下文菜单）。
+    pub fn dismiss_other_windows_transient_overlays(&mut self, except: Option<WindowId>) -> usize {
+        let mut closed_count = 0usize;
+        for slot in self.registry.iter_mut() {
+            if Some(slot.id) == except {
+                continue;
+            }
+            let closed = slot.context.runtime.dismiss_transient_overlays(false);
+            closed_count += closed.len();
+        }
+        closed_count
+    }
+
     /// 查询指定窗口当前是否可见。
     #[must_use]
     pub fn window_visible(&self, id: WindowId) -> Option<bool> {

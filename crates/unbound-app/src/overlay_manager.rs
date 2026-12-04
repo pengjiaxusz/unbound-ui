@@ -237,6 +237,40 @@ impl OverlayManager {
         self.dismissed.remove(&node);
     }
 
+    /// 批量关闭当前栈中全部可轻关闭临时浮层（供失焦或跨窗单会话互斥使用），返回已关闭节点键列表。
+    pub fn dismiss_all_light_dismiss(
+        &mut self,
+        focus: &mut FocusManager,
+        restore_focus: bool,
+    ) -> Vec<u64> {
+        let targets: Vec<u64> = self
+            .stack
+            .entries()
+            .iter()
+            .rev()
+            .filter(|entry| entry.kind.light_dismiss())
+            .map(|entry| entry.node)
+            .collect();
+        let mut closed = Vec::with_capacity(targets.len());
+        for node in targets {
+            let removed_stack = self.stack.close(node);
+            let removed_hub = self.hub.unregister(node);
+            if removed_stack || removed_hub {
+                self.dismissed.insert(node);
+                if removed_stack {
+                    if restore_focus {
+                        self.restore_and_sync(node, focus);
+                    } else {
+                        self.return_focus.retain(|(n, _)| *n != node);
+                        self.sync_focus_trap(focus);
+                    }
+                }
+                closed.push(node);
+            }
+        }
+        closed
+    }
+
     /// 在单帧视图声明结束后同步声明式浮层状态：
     /// 1. 清理本帧不再声明的浮层的已关闭标记，便于下次重新打开；
     /// 2. 裁剪锚点已不在本帧活跃节点集合中的浮层，并同步焦点陷阱；
