@@ -6418,7 +6418,7 @@ impl<'a> ViewBuilder<'a> {
             desc.viewport = self.viewport_rect();
         }
         let has_shortcut = desc.shortcut.as_ref().is_some_and(|s| !s.is_empty());
-        if has_shortcut {
+        {
             let mut text_ctx = unbound_widgets::TextCtx {
                 engine: self.text_engine,
                 cache: self.glyph_cache,
@@ -8927,6 +8927,8 @@ pub struct AppRuntime<A: Application> {
     tooltip_pending_indices: FxHashSet<usize>,
     /// 运行时全局唯一的托管工具提示状态机（ADR-0035）。
     managed_tooltip: ManagedTooltipState,
+    /// 应用层在指针事件归约中显式覆写的光标形态（跨重绘帧保活，避免帧末 `sync_router_context` 冲刷导致闪烁）。
+    app_cursor_override: Option<CursorKind>,
     /// 已提交的 3D 视口 GPU Bindless 纹理槽位表。
     viewport_3d_slots: FxHashMap<unbound_gpu::ViewportId, u32>,
     /// 上一次观测到的 3D 视口物理像素尺寸表（用于统计 resize 次数）。
@@ -9064,6 +9066,7 @@ impl<A: Application> AppRuntime<A> {
             active_native_popups: FxHashMap::default(),
             tooltip_pending_indices: FxHashSet::default(),
             managed_tooltip: ManagedTooltipState::default(),
+            app_cursor_override: None,
             viewport_3d_slots: FxHashMap::default(),
             viewport_3d_last_physical: FxHashMap::default(),
             viewport_3d_nodes: FxHashMap::default(),
@@ -11341,10 +11344,17 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         let event = self.router.pointer_move(pos);
+        if self.router.pointer().capture().is_none() {
+            self.app_cursor_override = None;
+        }
         // 先同步路由悬停态到 `ctx`，确保 `reduce_pointer` 与后续渲染立即可见当前帧悬停目标。
         self.sync_router_context();
+        let synced_cursor = self.ctx.cursor;
         if let Some(event) = event {
             flags = flags.merge(self.reduce_pointer(event));
+        }
+        if self.ctx.cursor != synced_cursor {
+            self.app_cursor_override = Some(self.ctx.cursor);
         }
         let hovered_with_rect = self.router.hover().and_then(|node| {
             let rect = self.widget_rect(node).or_else(|| {
@@ -11498,8 +11508,14 @@ impl<A: Application> AppRuntime<A> {
         }
         let event = self.router.pointer_down_button(pos, button, self.time);
         self.ctx.pointer = pos;
+        self.app_cursor_override = None;
+        let synced_cursor = self.router.cursor();
+        self.ctx.cursor = synced_cursor;
         self.last_pointer_down_stopped = false;
         flags = flags.merge(event.map_or(DirtyFlags::NONE, |event| self.reduce_pointer(event)));
+        if self.ctx.cursor != synced_cursor {
+            self.app_cursor_override = Some(self.ctx.cursor);
+        }
         if button == PointerButton::Middle
             && !self.last_pointer_down_stopped
             && self.drag_arbitrator.allows_middle_auto_scroll()
@@ -11619,9 +11635,15 @@ impl<A: Application> AppRuntime<A> {
                 }
             )
         });
+        self.app_cursor_override = None;
+        let synced_cursor = self.router.cursor();
+        self.ctx.cursor = synced_cursor;
         let mut flags = DirtyFlags::PAINT;
         for event in events {
             flags = flags.merge(self.reduce_pointer(event));
+        }
+        if self.ctx.cursor != synced_cursor {
+            self.app_cursor_override = Some(self.ctx.cursor);
         }
         self.suppress_context_menu_on_up = false;
         if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
@@ -11655,6 +11677,7 @@ impl<A: Application> AppRuntime<A> {
     ///
     pub fn cancel_pointer(&mut self) -> DirtyFlags {
         self.suppress_pointer_up_button = None;
+        self.app_cursor_override = None;
         self.inspector.cancel_drags();
         self.inspector.clear_pick_swallow_next_up();
         self.inspector.clear_panel_swallow_next_up();
@@ -17027,6 +17050,15 @@ impl<A: Application> AppRuntime<A> {
                 }
                 WidgetSpec::AcrylicBackdrop { preset, radius } => {
                     if !rect.is_empty() {
+                        // 在浮岛基准深度 `entry.z_base` 发射不透明命中区（严格高于底层舞台且低于浮岛子控件），
+                        // 阻止留白/内边距区域的悬停光标与点击事件穿透到底层内容。
+                        let hit = Some(
+                            unbound_input::HitRegion::ui(entry.key, u32::from(entry.z_base), rect)
+                                .with_shape(unbound_input::Shape::Rounded {
+                                    radii: [*radius; 4],
+                                })
+                                .with_cursor(CursorKind::Default),
+                        );
                         if matches!(self.ctx.theme, ThemeKind::HighContrast)
                             || matches!(preset, unbound_theme::AcrylicPreset::Solid)
                         {
@@ -17040,15 +17072,25 @@ impl<A: Application> AppRuntime<A> {
                                 entry.key,
                                 unbound_widgets::WidgetOutput {
                                     primitives: vec![fallback],
+                                    hit,
                                     ..Default::default()
                                 },
                             );
-                        } else if let Some(bd) =
-                            unbound_widgets::BackdropRequest::acrylic(entry.key, rect, *preset)
-                        {
-                            self.collector
-                                .backdrops
-                                .push(bd.with_corner_radius(*radius).with_z(entry.z_base));
+                        } else {
+                            if let Some(bd) =
+                                unbound_widgets::BackdropRequest::acrylic(entry.key, rect, *preset)
+                            {
+                                self.collector
+                                    .backdrops
+                                    .push(bd.with_corner_radius(*radius).with_z(entry.z_base));
+                            }
+                            self.collector.push(
+                                entry.key,
+                                unbound_widgets::WidgetOutput {
+                                    hit,
+                                    ..Default::default()
+                                },
+                            );
                         }
                     }
                 }
@@ -18555,7 +18597,9 @@ impl<A: Application> AppRuntime<A> {
             .hover()
             .filter(|&k| !unbound_widgets::is_devtools_key(k));
         self.ctx.pressed = self.router.pointer().pressed();
-        self.ctx.cursor = self.router.cursor();
+        self.ctx.cursor = self
+            .app_cursor_override
+            .unwrap_or_else(|| self.router.cursor());
     }
 
     fn sync_focus_context(&mut self) {
@@ -24765,5 +24809,85 @@ mod tests {
                 solid_bg_max_z
             );
         }
+    }
+
+    #[test]
+    fn floating_acrylic_backdrop_blocks_stage_hover_and_preserves_app_cursor_override() {
+        const STAGE_KEY: u64 = 0xAC10_0001;
+        const ISLAND_KEY: u64 = 0xAC10_0002;
+        const ISLAND_BTN: u64 = 0xAC10_0003;
+
+        struct App;
+        impl Application for App {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+                let stage_desc = RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::percent(100.0))
+                    .flags(NodeFlags::INTERACTIVE)
+                    .cursor_icon(NodeCursorIcon::Default);
+                view.container(STAGE_KEY, stage_desc, |stage| {
+                    stage.floating_acrylic_row(
+                        ISLAND_KEY,
+                        Rect::new(40.0, 40.0, 220.0, 48.0),
+                        unbound_abi::Edges::xy(16.0, 8.0),
+                        8.0,
+                        unbound_theme::AcrylicPreset::Transient,
+                        |island| {
+                            island.button(ISLAND_BTN, ButtonDesc::label("Action"));
+                        },
+                    );
+                });
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::PointerMove { hovered, .. } = event {
+                    if hovered == Some(STAGE_KEY) {
+                        ctx.cursor = CursorKind::Grab;
+                    }
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+
+        let mut rt = AppRuntime::new(App, Vec2::new(640.0, 400.0));
+        rt.frame(0.0);
+
+        // 1. 悬停底层舞台：应用层覆写为 Grab，且后续重绘帧不得冲刷回 Default。
+        rt.pointer_move(Vec2::new(10.0, 10.0));
+        assert_eq!(rt.cursor(), CursorKind::Grab);
+        rt.force_rebuild = true;
+        rt.frame(0.016);
+        assert_eq!(
+            rt.cursor(),
+            CursorKind::Grab,
+            "app cursor override must persist across frame rebuilds without flickering"
+        );
+
+        // 2. 悬停浮岛内边距留白：由 AcrylicBackdrop 命中区接管为 Default，严禁穿透到底层舞台。
+        rt.pointer_move(Vec2::new(44.0, 60.0));
+        assert_eq!(rt.context().hovered, Some(ISLAND_KEY));
+        assert_eq!(rt.cursor(), CursorKind::Default);
+
+        // 3. 悬停浮岛内部按钮：命中子按钮并稳定呈现 Pointer 光标。
+        let btn_rect = rt.widget_rect(ISLAND_BTN).expect("ISLAND_BTN rect");
+        let btn_center = Vec2::new(
+            btn_rect.origin.x + btn_rect.width() * 0.5,
+            btn_rect.origin.y + btn_rect.height() * 0.5,
+        );
+        rt.pointer_move(btn_center);
+        assert_eq!(rt.context().hovered, Some(ISLAND_BTN));
+        assert_eq!(rt.cursor(), CursorKind::Pointer);
+        rt.force_rebuild = true;
+        rt.frame(0.016);
+        assert_eq!(rt.cursor(), CursorKind::Pointer);
     }
 }
