@@ -79,7 +79,8 @@ pub use crate::{
     VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState, VideoUploadTier, ViewBuilder,
     ViewContext, Viewport3DFrameEntry, WidgetSpec, WindowClosePolicy, WindowCommand,
     WindowContentOverlayDesc, WindowContentOverlayMode, WindowContentOverlayState,
-    WindowResidencyState, DEFAULT_VIDEO_VRAM_BUDGET_BYTES, ROOT, WINDOW_CONTENT_OVERLAY_Z_BASE,
+    WindowResidencyState, DEFAULT_VIDEO_VRAM_BUDGET_BYTES, FLOATING_ACRYLIC_Z_BASE, ROOT,
+    WINDOW_CONTENT_OVERLAY_Z_BASE,
 };
 
 pub use accesskit::Role;
