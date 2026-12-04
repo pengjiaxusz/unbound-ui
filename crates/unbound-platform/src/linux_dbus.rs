@@ -142,9 +142,16 @@ pub(crate) fn portal_open_files(config: &FileDialogConfig) -> Vec<PathBuf> {
     reply_rx.recv().unwrap_or_default()
 }
 
-/// 通过 `xdg-desktop-portal` `FileChooser` 选择目录（无服务时返回 `None`）。
+/// 通过 `xdg-desktop-portal` `FileChooser` 选择单个目录（无服务时返回 `None`）。
 pub(crate) fn portal_pick_folder(config: &FileDialogConfig) -> Option<PathBuf> {
-    let rt = runtime()?;
+    portal_pick_folders(config).into_iter().next()
+}
+
+/// 通过 `xdg-desktop-portal` `FileChooser` 选择单个或多个目录（无服务时返回空列表）。
+pub(crate) fn portal_pick_folders(config: &FileDialogConfig) -> Vec<PathBuf> {
+    let Some(rt) = runtime() else {
+        return Vec::new();
+    };
     let (reply_tx, reply_rx) = mpsc::channel();
     let sent = rt.cmd_tx.lock().ok().is_some_and(|tx| {
         tx.send(DbusCommand::OpenFile {
@@ -155,9 +162,9 @@ pub(crate) fn portal_pick_folder(config: &FileDialogConfig) -> Option<PathBuf> {
         .is_ok()
     });
     if !sent {
-        return None;
+        return Vec::new();
     }
-    reply_rx.recv().ok()?.into_iter().next()
+    reply_rx.recv().unwrap_or_default()
 }
 
 /// 通过 `org.freedesktop.Notifications` 发送桌面气泡通知（无通知守护进程时返回 `false`）。
@@ -474,7 +481,7 @@ async fn handle_open_file(
     let token = next_handle_token();
     let mut options: HashMap<&str, Value<'_>> = HashMap::new();
     options.insert("handle_token", Value::from(token.as_str()));
-    options.insert("multiple", Value::from(config.multi_select && !directory));
+    options.insert("multiple", Value::from(config.multi_select));
     options.insert("directory", Value::from(directory));
     let folder_bytes: Option<Vec<u8>> = config.initial_dir.as_ref().map(|dir| {
         let mut b = dir.to_string_lossy().as_bytes().to_vec();
