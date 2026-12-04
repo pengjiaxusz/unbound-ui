@@ -45,6 +45,6 @@ void main() {
     }
     vec2 uv = (vec2(p) + 0.5) / pc.dst_size;
     vec2 suv = pc.uv_rect.xy + uv * pc.uv_rect.zw;
-    vec2 o = pc.uv_rect.zw / pc.dst_size * max(pc.radius, 1.0) * 0.75;
+    vec2 o = pc.uv_rect.zw / pc.dst_size * max(pc.radius, 0.0) * 0.75;
     imageStore(u_dest, p, tent(suv, o));
 }

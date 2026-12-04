@@ -230,25 +230,36 @@ impl TextureBlurPlan {
         let r = norm.radius;
         let can_two_levels =
             source_width >= MIN_TWO_LEVEL_EXTENT && source_height >= MIN_TWO_LEVEL_EXTENT;
-        // 连续半径映射：小半径使用 1 轮单级平滑起步，随半径增大依次扩展至 2/3 轮双级金字塔。
-        let (rounds, use_two_levels) = if r <= 6.0 {
-            (1, false)
-        } else if r <= 20.0 {
-            (2, can_two_levels)
-        } else {
-            (MAX_KAWASE_ROUNDS, can_two_levels)
-        };
-
-        // 连续偏移权重：在轮次边界处平滑衔接，确保动态调节半径时画面连续变化无硬跳变。
-        let effective_passes = if use_two_levels {
-            (rounds * 2) as f32
-        } else {
-            rounds as f32
-        };
-        let step_radius = (r / effective_passes.sqrt()).max(0.25);
-
         let source_size = (source_width, source_height);
-        let half_size = ((source_width / 2).max(1), (source_height / 2).max(1));
+        // 连续半径分段映射：
+        // - 微弱模糊（<= 4.0）：保持全分辨率 1 轮轻量柔化与亚像素偏移，避免小半径一上来就因降采样而过糊；
+        // - 轻中模糊（4.0..=18.0）：半分辨率 1 轮平滑过渡；
+        // - 中高模糊（18.0..=48.0）：2 轮双级金字塔拉开中段层次；
+        // - 重度模糊（> 48.0）：3 轮双级金字塔持续扩展大范围散焦光晕。
+        let (rounds, use_two_levels, half_size, step_radius) = if r <= 4.0 {
+            (1, false, source_size, (r * 0.25).clamp(0.08, 1.0))
+        } else if r <= 18.0 {
+            (
+                1,
+                false,
+                ((source_width / 2).max(1), (source_height / 2).max(1)),
+                0.35 + (r - 4.0) * 0.14,
+            )
+        } else if r <= 48.0 {
+            (
+                2,
+                can_two_levels,
+                ((source_width / 2).max(1), (source_height / 2).max(1)),
+                0.75 + (r - 18.0) * 0.075,
+            )
+        } else {
+            (
+                MAX_KAWASE_ROUNDS,
+                can_two_levels,
+                ((source_width / 2).max(1), (source_height / 2).max(1)),
+                1.6 + (r - 48.0) * 0.075,
+            )
+        };
         let quarter_size =
             use_two_levels.then_some(((source_width / 4).max(1), (source_height / 4).max(1)));
 
@@ -481,28 +492,41 @@ mod tests {
 
     #[test]
     fn continuous_radius_scales_rounds_and_step_weights_monotonically() {
-        let small = TextureBlurPlan::compute(1280, 720, TextureBlurParams::new(3.0));
+        let gentle = TextureBlurPlan::compute(1280, 720, TextureBlurParams::new(1.0));
+        assert!(!gentle.passthrough);
+        assert_eq!(gentle.rounds, 1);
+        assert!(!gentle.use_two_levels);
+        assert_eq!(gentle.steps.len(), 2);
+        assert_eq!(gentle.half_size, (1280, 720));
+        assert_eq!(gentle.quarter_size, None);
+        assert!(gentle.step_radius < 0.5);
+
+        let small = TextureBlurPlan::compute(1280, 720, TextureBlurParams::new(8.0));
         assert!(!small.passthrough);
         assert_eq!(small.rounds, 1);
         assert!(!small.use_two_levels);
         assert_eq!(small.steps.len(), 2);
         assert_eq!(small.half_size, (640, 360));
         assert_eq!(small.quarter_size, None);
+        assert!(small.step_radius > gentle.step_radius);
 
-        let medium = TextureBlurPlan::compute(1280, 720, TextureBlurParams::new(14.0));
+        let medium = TextureBlurPlan::compute(1280, 720, TextureBlurParams::new(28.0));
         assert!(!medium.passthrough);
         assert_eq!(medium.rounds, 2);
         assert!(medium.use_two_levels);
         assert_eq!(medium.steps.len(), 8);
         assert_eq!(medium.quarter_size, Some((320, 180)));
 
-        let large = TextureBlurPlan::compute(1280, 720, TextureBlurParams::new(48.0));
+        let large = TextureBlurPlan::compute(1280, 720, TextureBlurParams::new(64.0));
         assert!(!large.passthrough);
         assert_eq!(large.rounds, MAX_KAWASE_ROUNDS);
         assert!(large.use_two_levels);
         assert_eq!(large.steps.len(), 12);
         assert!(large.step_radius > medium.step_radius);
-        assert!(medium.step_radius > small.step_radius);
+
+        let extra_large = TextureBlurPlan::compute(1280, 720, TextureBlurParams::new(100.0));
+        assert_eq!(extra_large.rounds, MAX_KAWASE_ROUNDS);
+        assert!(extra_large.step_radius > large.step_radius);
 
         // 校验每条描述符集索引均处于 `blur_sets[0..12]` 安全范围内。
         for step in &large.steps {
@@ -515,7 +539,7 @@ mod tests {
 
     #[test]
     fn tiny_textures_fallback_to_single_level_pyramid() {
-        let plan = TextureBlurPlan::compute(4, 4, TextureBlurParams::new(32.0));
+        let plan = TextureBlurPlan::compute(4, 4, TextureBlurParams::new(64.0));
         assert!(!plan.passthrough);
         assert!(!plan.use_two_levels);
         assert_eq!(plan.quarter_size, None);
