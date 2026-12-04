@@ -21655,9 +21655,11 @@ mod tests {
         let _ = rt.frame(0.0);
         assert_eq!(rt.active_select_popups.len(), 1);
         let popup_bounds = rt.active_select_popups[0].bounds;
+        let expected_popup_y =
+            select_visual_rect.center().y - 0.5 * unbound_widgets::select::SELECT_ROW_HEIGHT;
         assert!(
-            (popup_bounds.origin.y - (select_visual_rect.max().y + 4.0)).abs() < 6.0,
-            "popup_bounds {:?} should align near scrolled select {:?}",
+            (popup_bounds.origin.y - expected_popup_y).abs() < 2.0,
+            "popup_bounds {:?} should align selected row center with scrolled select {:?}",
             popup_bounds,
             select_visual_rect
         );
