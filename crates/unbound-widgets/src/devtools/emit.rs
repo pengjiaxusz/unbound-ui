@@ -31,8 +31,8 @@ use super::{
     devtools_tab_key, devtools_toggle_box_model_key, devtools_toggle_violations_key,
     devtools_tree_row_key, devtools_tree_scroll_key, devtools_tree_toggle_key,
     devtools_violation_row_key, BoxModelMetrics, DevToolsDockSide, DevToolsNodeItem,
-    DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsTab, DEVTOOLS_MAX_SPLIT_RATIO,
-    DEVTOOLS_MIN_SPLIT_RATIO,
+    DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsStrings, DevToolsTab,
+    DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO,
 };
 
 /// 画布高亮覆盖层基准深度（位于 `ZBand::TopMost` 最大值 `64_999` 之上，区间 `65_000..=65_199`）。
@@ -298,8 +298,15 @@ pub fn compute_detail_content_height(snapshot: &DevToolsSnapshot, state: &DevToo
             let Some(detail) = snapshot.selected.as_ref() else {
                 return DETAIL_PADDING * 2.0 + DETAIL_ROW_HEIGHT;
             };
-            let mut h =
-                DETAIL_PADDING * 2.0 + BOX_MODEL_DIAGRAM_HEIGHT + 8.0 + SOURCE_ROW_HEIGHT + 8.0;
+            let mut h = DETAIL_PADDING * 2.0
+                + BOX_MODEL_DIAGRAM_HEIGHT
+                + 8.0
+                + SOURCE_ROW_HEIGHT
+                + 8.0
+                + SECTION_HEADER_HEIGHT
+                + 4.0
+                + 4.0 * DETAIL_ROW_HEIGHT
+                + 6.0;
             for group in &detail.style_groups {
                 h += SECTION_HEADER_HEIGHT + 4.0;
                 h += (group.properties.len() as f32) * DETAIL_ROW_HEIGHT;
@@ -619,6 +626,8 @@ struct HighlightTarget<'a> {
     key: u64,
     tag: &'a str,
     label: &'a str,
+    display_name: Option<&'a str>,
+    semantic_id: Option<&'a str>,
     source_loc: &'a str,
     box_model: BoxModelMetrics,
 }
@@ -637,6 +646,8 @@ fn resolve_highlight_target<'a>(
                     key: selected.key,
                     tag: selected.tag.as_str(),
                     label: selected.label.as_str(),
+                    display_name: selected.display_name.as_deref(),
+                    semantic_id: selected.semantic_id.as_deref(),
                     source_loc: selected.source_loc.as_str(),
                     box_model: selected.box_model,
                 });
@@ -647,6 +658,8 @@ fn resolve_highlight_target<'a>(
                 key: node.key,
                 tag: node.tag.as_str(),
                 label: node.label.as_str(),
+                display_name: node.display_name.as_deref(),
+                semantic_id: node.semantic_id.as_deref(),
                 source_loc: "",
                 box_model: BoxModelMetrics::from_border_rect(
                     node.world_rect,
@@ -662,6 +675,8 @@ fn resolve_highlight_target<'a>(
         key: selected.key,
         tag: selected.tag.as_str(),
         label: selected.label.as_str(),
+        display_name: selected.display_name.as_deref(),
+        semantic_id: selected.semantic_id.as_deref(),
         source_loc: selected.source_loc.as_str(),
         box_model: selected.box_model,
     })
@@ -755,7 +770,20 @@ fn emit_box_model_highlight<F>(
     }
 
     // Chrome 风格浮动节点信息标牌（tag#key / label · WxH · source_loc），自动钳制在视口范围内不溢出。
-    let identity = if !target.label.is_empty() {
+    let display = target.display_name.map(str::trim).filter(|s| !s.is_empty());
+    let semantic = target.semantic_id.map(str::trim).filter(|s| !s.is_empty());
+    let identity = if let Some(name) = display {
+        let short_name: String = name.chars().take(20).collect();
+        if let Some(sem) = semantic {
+            let short_sem: String = sem.chars().take(18).collect();
+            format!("{short_name} <{}> #{short_sem}", target.tag)
+        } else {
+            format!("{short_name} <{}>", target.tag)
+        }
+    } else if let Some(sem) = semantic {
+        let short_sem: String = sem.chars().take(20).collect();
+        format!("<{}> #{short_sem}", target.tag)
+    } else if !target.label.is_empty() {
         let short_name: String = target.label.chars().take(20).collect();
         format!("{} \"{}\"", target.tag, short_name)
     } else {
@@ -907,22 +935,28 @@ fn emit_toolbar<T>(
         btn_h,
     );
 
+    let strings = DevToolsStrings::for_locale(state.locale);
     let dock_label = match state.dock {
-        DevToolsDockSide::Right => "Right",
-        DevToolsDockSide::Bottom => "Bottom",
+        DevToolsDockSide::Right => strings.dock_right,
+        DevToolsDockSide::Bottom => strings.dock_bottom,
     };
     let health_label = if snapshot.violations.is_empty() {
-        "Health".to_owned()
+        strings.health.to_owned()
     } else {
-        format!("Health ({})", snapshot.violations.len())
+        format!("{} ({})", strings.health, snapshot.violations.len())
     };
 
     let left_buttons: [(u64, &str, bool, bool); 4] = [
-        (devtools_pick_button_key(), "Pick", state.pick_mode, false),
+        (
+            devtools_pick_button_key(),
+            strings.pick,
+            state.pick_mode,
+            false,
+        ),
         (devtools_dock_toggle_key(), dock_label, false, false),
         (
             devtools_toggle_box_model_key(),
-            "Box",
+            strings.box_model,
             state.show_box_model,
             false,
         ),
@@ -992,7 +1026,7 @@ fn emit_toolbar<T>(
         ));
         push_text(
             out,
-            "Close",
+            strings.close,
             close_rect,
             11.0,
             500,
@@ -1055,8 +1089,9 @@ fn emit_search_bar<T>(
         z_bg + 2,
     ));
 
+    let strings = DevToolsStrings::for_locale(state.locale);
     let (display_text, color) = if state.search_query.is_empty() {
-        ("Filter nodes...", Token::TEXT_SECONDARY)
+        (strings.search_placeholder, Token::TEXT_SECONDARY)
     } else {
         (state.search_query.as_str(), Token::TEXT_PRIMARY)
     };
@@ -1301,10 +1336,33 @@ fn emit_tree_pane<T>(
     }
 }
 
-/// 格式化 Elements 树单行展示文本：`Tag "label" WxH`。
+/// 格式化 Elements 树单行展示文本：优先本地化 `display_name` + `<Tag>` + `#semantic_id` + `WxH`，
+/// 无语义元数据时优雅回退至原有 `Tag "label"  WxH` 格式。
 fn format_tree_row_label(node: &DevToolsNodeItem) -> String {
     let w = node.world_rect.size.x.round() as i32;
     let h = node.world_rect.size.y.round() as i32;
+    let display = node
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let semantic = node
+        .semantic_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(name) = display {
+        let short_name = truncate_ascii_or_chars(name, 24);
+        if let Some(sem) = semantic {
+            let short_sem = truncate_ascii_or_chars(sem, 20);
+            return format!("{short_name} <{}> #{short_sem}  {w}x{h}", node.tag);
+        }
+        return format!("{short_name} <{}>  {w}x{h}", node.tag);
+    }
+    if let Some(sem) = semantic {
+        let short_sem = truncate_ascii_or_chars(sem, 24);
+        return format!("<{}> #{short_sem}  {w}x{h}", node.tag);
+    }
     if node.label.is_empty() {
         format!("{}  {}x{}", node.tag, w, h)
     } else {
@@ -1412,11 +1470,12 @@ fn emit_tab_bar<T>(
             ));
         }
 
+        let strings = DevToolsStrings::for_locale(state.locale);
         let short_label = match tab {
-            DevToolsTab::StylesAndLayout => "Styles",
-            DevToolsTab::A11y => "A11y",
-            DevToolsTab::EventsAndHealth => "Events",
-            DevToolsTab::Perf => "Perf",
+            DevToolsTab::StylesAndLayout => strings.tab_styles,
+            DevToolsTab::A11y => strings.tab_a11y,
+            DevToolsTab::EventsAndHealth => strings.tab_events,
+            DevToolsTab::Perf => strings.tab_perf,
         };
         push_text(
             out,
@@ -1490,6 +1549,7 @@ fn emit_detail_pane<T>(
             content_w,
             start_y,
             snapshot.selected.as_ref(),
+            DevToolsStrings::for_locale(state.locale),
             z_base,
             z_text,
             out,
@@ -1501,6 +1561,7 @@ fn emit_detail_pane<T>(
             content_w,
             start_y,
             snapshot,
+            DevToolsStrings::for_locale(state.locale),
             clip,
             z_base,
             z_text,
@@ -1513,6 +1574,7 @@ fn emit_detail_pane<T>(
             content_w,
             start_y,
             snapshot,
+            DevToolsStrings::for_locale(state.locale),
             z_base,
             z_text,
             out,
@@ -1538,6 +1600,7 @@ fn emit_styles_tab<T>(
 ) where
     T: FnMut(&mut WidgetOutput, &str, Rect, f32, u16, AlignX, AlignY, Token, u16),
 {
+    let strings = DevToolsStrings::for_locale(state.locale);
     let Some(detail) = selected else {
         out.primitives.push(outlined(
             Rect::new(x, detail_rect.origin.y + DETAIL_PADDING, w, 28.0),
@@ -1550,7 +1613,7 @@ fn emit_styles_tab<T>(
         ));
         push_text(
             out,
-            "Select a node to inspect",
+            strings.select_node_hint,
             Rect::new(x, detail_rect.origin.y + DETAIL_PADDING, w, 28.0),
             11.0,
             400,
@@ -1603,7 +1666,7 @@ fn emit_styles_tab<T>(
             (SOURCE_ROW_HEIGHT - 6.0).max(0.0),
         );
         let loc_text = if detail.source_loc.is_empty() {
-            "No source location"
+            strings.no_source_location
         } else {
             detail.source_loc.as_str()
         };
@@ -1642,7 +1705,7 @@ fn emit_styles_tab<T>(
         ));
         push_text(
             out,
-            if copied { "Copied" } else { "Copy" },
+            if copied { strings.copied } else { strings.copy },
             copy_rect,
             10.0,
             600,
@@ -1682,7 +1745,11 @@ fn emit_styles_tab<T>(
         ));
         push_text(
             out,
-            if summary_copied { "Copied" } else { "Summary" },
+            if summary_copied {
+                strings.copied
+            } else {
+                strings.summary
+            },
             summary_rect,
             10.0,
             600,
@@ -1707,6 +1774,57 @@ fn emit_styles_tab<T>(
         );
     }
     y += SOURCE_ROW_HEIGHT + 8.0;
+
+    // 2.5 Identity / 语义标识区（展示 Display Name / Semantic ID / i18n Key / Tree Path）。
+    let id_header = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
+    if rect_intersects_y(id_header, *detail_rect) {
+        out.primitives
+            .push(surface(id_header, 3.0, Token::SURFACE_RAISED, z_base));
+        push_text(
+            out,
+            strings.identity_section,
+            Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
+            11.0,
+            600,
+            AlignX::Left,
+            AlignY::Middle,
+            Token::TEXT_PRIMARY,
+            z_text,
+        );
+    }
+    y += SECTION_HEADER_HEIGHT + 4.0;
+
+    let display_val = detail
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| non_empty_or_dash(&detail.label));
+    let semantic_val = detail
+        .semantic_id
+        .as_deref()
+        .map(non_empty_or_dash)
+        .unwrap_or("-");
+    let i18n_val = detail
+        .i18n_key
+        .as_deref()
+        .map(non_empty_or_dash)
+        .unwrap_or("-");
+    let path_val = non_empty_or_dash(&detail.tree_path);
+    let identity_rows: [(&str, &str); 4] = [
+        (strings.display_name, display_val),
+        (strings.semantic_id, semantic_val),
+        (strings.i18n_key, i18n_val),
+        (strings.tree_path, path_val),
+    ];
+    for (label, value) in identity_rows {
+        let row_rect = Rect::new(x, y, w, DETAIL_ROW_HEIGHT);
+        if rect_intersects_y(row_rect, *detail_rect) {
+            emit_kv_row(row_rect, label, value, z_text, out, push_text);
+        }
+        y += DETAIL_ROW_HEIGHT;
+    }
+    y += 6.0;
 
     // 3. 样式属性分组列表（含 10x10 颜色小方块预览）。
     for group in &detail.style_groups {
@@ -2017,6 +2135,7 @@ fn emit_a11y_tab<T>(
     w: f32,
     mut y: f32,
     selected: Option<&DevToolsSelectedDetail>,
+    strings: &DevToolsStrings,
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
@@ -2038,7 +2157,7 @@ fn emit_a11y_tab<T>(
         ));
         push_text(
             out,
-            "No accessibility node",
+            strings.no_a11y_node,
             box_rect,
             11.0,
             400,
@@ -2056,7 +2175,7 @@ fn emit_a11y_tab<T>(
             .push(surface(header_rect, 3.0, Token::SURFACE_RAISED, z_base));
         push_text(
             out,
-            "Accessibility Node",
+            strings.a11y_section,
             Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
             11.0,
             600,
@@ -2084,14 +2203,20 @@ fn emit_a11y_tab<T>(
     };
 
     let rows: [(&str, &str); 8] = [
-        ("Role", non_empty_or_dash(&info.role)),
-        ("Label", non_empty_or_dash(&info.label)),
-        ("Value", non_empty_or_dash(&info.value)),
-        ("Description", non_empty_or_dash(&info.description)),
-        ("Bounds", bounds_text.as_str()),
-        ("States", states_text.as_str()),
-        ("Actions", actions_text.as_str()),
-        ("Semantic Path", non_empty_or_dash(&info.semantic_path)),
+        (strings.a11y_role, non_empty_or_dash(&info.role)),
+        (strings.a11y_label, non_empty_or_dash(&info.label)),
+        (strings.a11y_value, non_empty_or_dash(&info.value)),
+        (
+            strings.a11y_description,
+            non_empty_or_dash(&info.description),
+        ),
+        (strings.a11y_bounds, bounds_text.as_str()),
+        (strings.a11y_states, states_text.as_str()),
+        (strings.a11y_actions, actions_text.as_str()),
+        (
+            strings.a11y_semantic_path,
+            non_empty_or_dash(&info.semantic_path),
+        ),
     ];
 
     for (label, value) in rows {
@@ -2111,6 +2236,7 @@ fn emit_events_and_health_tab<T>(
     w: f32,
     mut y: f32,
     snapshot: &DevToolsSnapshot,
+    strings: &DevToolsStrings,
     clip: ClipRect,
     z_base: u16,
     z_text: u16,
@@ -2126,7 +2252,7 @@ fn emit_events_and_health_tab<T>(
             .push(surface(trace_header, 3.0, Token::SURFACE_RAISED, z_base));
         push_text(
             out,
-            &format!("Event Trace ({})", snapshot.event_trace.len()),
+            &format!("{} ({})", strings.event_trace, snapshot.event_trace.len()),
             Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
             11.0,
             600,
@@ -2143,7 +2269,7 @@ fn emit_events_and_health_tab<T>(
         if rect_intersects_y(empty_rect, *detail_rect) {
             push_text(
                 out,
-                "No recent events",
+                strings.no_recent_events,
                 empty_rect,
                 10.5,
                 400,
@@ -2227,7 +2353,7 @@ fn emit_events_and_health_tab<T>(
             .push(surface(health_header, 3.0, Token::SURFACE_RAISED, z_base));
         push_text(
             out,
-            &format!("Violations ({})", snapshot.violations.len()),
+            &format!("{} ({})", strings.violations, snapshot.violations.len()),
             Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
             11.0,
             600,
@@ -2248,7 +2374,7 @@ fn emit_events_and_health_tab<T>(
         if rect_intersects_y(empty_rect, *detail_rect) {
             push_text(
                 out,
-                "No layout violations",
+                strings.no_layout_violations,
                 empty_rect,
                 10.5,
                 400,
@@ -2319,6 +2445,7 @@ fn emit_perf_tab<T>(
     w: f32,
     mut y: f32,
     snapshot: &DevToolsSnapshot,
+    strings: &DevToolsStrings,
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
@@ -2332,7 +2459,7 @@ fn emit_perf_tab<T>(
             .push(surface(header_rect, 3.0, Token::SURFACE_RAISED, z_base));
         push_text(
             out,
-            "Frame Performance Summary",
+            strings.perf_summary,
             Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
             11.0,
             600,
@@ -2346,11 +2473,11 @@ fn emit_perf_tab<T>(
 
     let perf = snapshot.perf;
     let metrics = [
-        ("FPS", format!("{:.1}", perf.fps)),
-        ("Frame Time", format!("{:.2} ms", perf.frame_ms)),
-        ("Layout Time", format!("{} us", perf.layout_us)),
-        ("Nodes", format!("{}", perf.node_count)),
-        ("Primitives", format!("{}", perf.primitive_count)),
+        (strings.perf_fps, format!("{:.1}", perf.fps)),
+        (strings.perf_frame_time, format!("{:.2} ms", perf.frame_ms)),
+        (strings.perf_layout_time, format!("{} us", perf.layout_us)),
+        (strings.perf_nodes, format!("{}", perf.node_count)),
+        (strings.perf_primitives, format!("{}", perf.primitive_count)),
     ];
 
     for (label, value) in metrics {
@@ -2785,6 +2912,9 @@ mod tests {
             has_children,
             tag: "Button".to_owned(),
             label: format!("Item {key}"),
+            semantic_id: None,
+            display_name: None,
+            tree_path: String::new(),
             world_rect: Rect::new(20.0, 40.0 + (key as f32) * 2.0, 120.0, 32.0),
             primitive_count: 3,
             has_violation: key % 10 == 0,
@@ -2805,6 +2935,10 @@ mod tests {
             key: 2,
             tag: "Button".to_owned(),
             label: "Save".to_owned(),
+            semantic_id: Some("SaveButton".to_owned()),
+            i18n_key: None,
+            display_name: Some("Save".to_owned()),
+            tree_path: "Root > SaveButton".to_owned(),
             source_loc: "crates/unbound-app/src/demo.rs:88:12".to_owned(),
             box_model: BoxModelMetrics::from_border_rect(
                 Rect::new(120.0, 100.0, 180.0, 44.0),

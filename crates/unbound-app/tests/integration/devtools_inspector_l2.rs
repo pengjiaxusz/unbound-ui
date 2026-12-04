@@ -902,3 +902,140 @@ fn devtools_resize_and_splitter_cursors_stay_stable_across_redraw_frames() {
         );
     }
 }
+
+#[test]
+fn devtools_semantic_meta_bilingual_i18n_tree_path_and_track_caller_source_loc() {
+    use unbound_app::{DevToolsLocale, NodeDebugMeta};
+
+    const WIN_ROOT_KEY: u64 = 9001;
+    const BROWSER_KEY: u64 = 9002;
+    const GRID_KEY: u64 = 9003;
+
+    struct SemanticI18nApp;
+
+    impl Application for SemanticI18nApp {
+        type State = ();
+
+        fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+            ctx.i18n_mut().register_bilingual(&[
+                ("node.window_root", "Window Root", "窗口根容器"), // lang-ok: zh-CN i18n test fixture
+                ("node.file_browser", "File Browser", "文件浏览器"), // lang-ok: zh-CN i18n test fixture
+                ("node.content_grid", "Content Grid", "内容网格"), // lang-ok: zh-CN i18n test fixture
+            ]);
+            ctx.set_locale("en-US");
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            view.named_container(
+                WIN_ROOT_KEY,
+                NodeDebugMeta::new("WindowRoot")
+                    .with_i18n_key("node.window_root")
+                    .with_role_name("Window"),
+                RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(1280.0))
+                    .height(Dim::px(800.0)),
+                |root| {
+                    root.named_container(
+                        BROWSER_KEY,
+                        NodeDebugMeta::new("FileBrowser")
+                            .with_i18n_key("node.file_browser")
+                            .with_role_name("Region"),
+                        RawNodeDesc::container()
+                            .column()
+                            .width(Dim::px(800.0))
+                            .height(Dim::px(600.0)),
+                        |browser| {
+                            browser.container(
+                                GRID_KEY,
+                                RawNodeDesc::container()
+                                    .row()
+                                    .width(Dim::px(600.0))
+                                    .height(Dim::px(400.0)),
+                                |grid| {
+                                    grid.annotate_current_node(
+                                        NodeDebugMeta::new("ContentGrid")
+                                            .with_i18n_key("node.content_grid")
+                                            .with_role_name("Grid"),
+                                    );
+                                },
+                            );
+                        },
+                    );
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(SemanticI18nApp, Vec2::new(1280.0, 800.0));
+    rt.set_inspector_enabled(true);
+    rt.devtools_state_mut().selected_key = Some(GRID_KEY);
+    let _ = rt.frame(0.0);
+
+    // 1. 英文环境下校验 DevToolsLocale、本地化 display_name、tree_path 与 #[track_caller] 源码位置。
+    assert_eq!(rt.devtools_state().locale, DevToolsLocale::EnUs);
+    let snap_en = rt.inspector().last_snapshot().expect("en-US snapshot");
+    let grid_en = snap_en
+        .nodes
+        .iter()
+        .find(|n| n.key == GRID_KEY)
+        .expect("ContentGrid node in en-US snapshot");
+    assert_eq!(grid_en.tag, "Grid");
+    assert_eq!(grid_en.semantic_id.as_deref(), Some("ContentGrid"));
+    assert_eq!(grid_en.display_name.as_deref(), Some("Content Grid"));
+    assert!(
+        grid_en
+            .tree_path
+            .ends_with("WindowRoot > FileBrowser > ContentGrid"),
+        "unexpected tree_path: {}",
+        grid_en.tree_path
+    );
+
+    let detail_en = snap_en.selected.as_ref().expect("selected detail");
+    assert_eq!(detail_en.semantic_id.as_deref(), Some("ContentGrid"));
+    assert_eq!(detail_en.i18n_key.as_deref(), Some("node.content_grid"));
+    assert_eq!(detail_en.display_name.as_deref(), Some("Content Grid"));
+    assert!(
+        detail_en.source_loc.contains("devtools_inspector_l2.rs"),
+        "source_loc must point to caller test file, got: {}",
+        detail_en.source_loc
+    );
+    assert!(
+        !detail_en.source_loc.contains("unbound-app/src/lib.rs"),
+        "source_loc must not point to framework internal lib.rs, got: {}",
+        detail_en.source_loc
+    );
+
+    // 2. 热切换至 zh-CN 后，DevToolsState::locale 与 Elements 树节点名立即中文化。
+    let _ = rt.set_locale("zh-CN");
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(rt.devtools_state().locale, DevToolsLocale::ZhCn);
+    let snap_zh = rt.inspector().last_snapshot().expect("zh-CN snapshot");
+    let browser_zh = snap_zh
+        .nodes
+        .iter()
+        .find(|n| n.key == BROWSER_KEY)
+        .expect("FileBrowser node in zh-CN snapshot");
+    assert_eq!(
+        browser_zh.display_name.as_deref(),
+        Some("文件浏览器") // lang-ok: zh-CN i18n test fixture
+    );
+    let grid_zh = snap_zh
+        .nodes
+        .iter()
+        .find(|n| n.key == GRID_KEY)
+        .expect("ContentGrid node in zh-CN snapshot");
+    assert_eq!(
+        grid_zh.display_name.as_deref(),
+        Some("内容网格") // lang-ok: zh-CN i18n test fixture
+    );
+}

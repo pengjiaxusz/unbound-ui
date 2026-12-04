@@ -17,6 +17,9 @@ use unbound_math::{Rect, Vec2};
 use crate::scroll::{ScrollPersistence, ScrollState, ScrollableArea};
 
 mod emit;
+mod i18n;
+
+pub use i18n::{DevToolsLocale, DevToolsStrings};
 
 pub use emit::{
     compute_detail_content_height, compute_panel_layout, compute_tree_content_height,
@@ -432,6 +435,12 @@ pub struct DevToolsNodeItem {
     pub tag: String,
     /// 可读标识文本（优先 A11y label，其次文本内容截断，否则为空串）。
     pub label: String,
+    /// 节点稳定语义标识符（来自 `NodeDebugMeta::semantic_id`）。
+    pub semantic_id: Option<String>,
+    /// 解析后的本地化展示名称（优先 `i18n_key` → `display_name` → A11y `label` → 文本内容）。
+    pub display_name: Option<String>,
+    /// 从根到当前节点的祖先语义路径（如 `"WindowRoot > FileBrowser > ContentGrid"`）。
+    pub tree_path: String,
     /// 节点在世界/视口坐标系中的最终包围盒。
     pub world_rect: Rect,
     /// 该节点发射的 GPU 图元数量。
@@ -560,6 +569,14 @@ pub struct DevToolsSelectedDetail {
     pub tag: String,
     /// 节点可读标识。
     pub label: String,
+    /// 节点稳定语义标识符（来自 `NodeDebugMeta::semantic_id`）。
+    pub semantic_id: Option<String>,
+    /// 节点关联的 i18n 词条键（来自 `NodeDebugMeta::i18n_key`）。
+    pub i18n_key: Option<String>,
+    /// 解析后的本地化展示名称。
+    pub display_name: Option<String>,
+    /// 从根到当前节点的祖先语义路径。
+    pub tree_path: String,
     /// 声明源码位置（例如 `"crates/app/src/main.rs:42:9"`）。
     pub source_loc: String,
     /// 四层盒模型度量。
@@ -676,6 +693,8 @@ pub enum DevToolsAction {
 pub struct DevToolsState {
     /// 面板是否打开。
     pub open: bool,
+    /// 面板界面当前语言（由运行时从 `AppContext::locale()` 实时同步）。
+    pub locale: DevToolsLocale,
     /// 是否处于画布元素拾取（Pick）模式。
     pub pick_mode: bool,
     /// 当前停靠方向。
@@ -737,6 +756,7 @@ impl DevToolsState {
     pub fn new() -> Self {
         Self {
             open: false,
+            locale: DevToolsLocale::EnUs,
             pick_mode: false,
             dock: DevToolsDockSide::Right,
             panel_size: DEVTOOLS_DEFAULT_RIGHT_WIDTH,
@@ -1004,7 +1024,7 @@ impl DevToolsState {
 
 /// 有搜索词时忽略大小写匹配 `tag` / `label` / `#key`，并保留全部祖先路径，返回原始下标。
 fn visible_indices_filtered(nodes: &[DevToolsNodeItem], trimmed_query: &str) -> Vec<usize> {
-    let needle = trimmed_query.to_ascii_lowercase();
+    let needle = trimmed_query.to_lowercase();
     let mut parent_map: FxHashMap<u64, Option<u64>> = FxHashMap::default();
     for node in nodes {
         parent_map.insert(node.key, node.parent_key);
@@ -1033,13 +1053,23 @@ fn visible_indices_filtered(nodes: &[DevToolsNodeItem], trimmed_query: &str) -> 
         .collect()
 }
 
-/// 判断单个节点是否匹配小写化后的搜索词（支持 `tag`、`label` 与 `#key`）。
+/// 判断单个节点是否匹配小写化后的搜索词（支持 `tag`、`label`、`display_name`、`semantic_id` 与 `#key`）。
 fn node_matches_query(node: &DevToolsNodeItem, needle_lower: &str) -> bool {
-    if node.tag.to_ascii_lowercase().contains(needle_lower) {
+    if node.tag.to_lowercase().contains(needle_lower) {
         return true;
     }
-    if node.label.to_ascii_lowercase().contains(needle_lower) {
+    if node.label.to_lowercase().contains(needle_lower) {
         return true;
+    }
+    if let Some(display_name) = node.display_name.as_deref() {
+        if display_name.to_lowercase().contains(needle_lower) {
+            return true;
+        }
+    }
+    if let Some(semantic_id) = node.semantic_id.as_deref() {
+        if semantic_id.to_lowercase().contains(needle_lower) {
+            return true;
+        }
     }
     let key_tag = format!("#{}", node.key);
     key_tag.contains(needle_lower)
@@ -1160,6 +1190,9 @@ mod tests {
             has_children,
             tag: tag.to_owned(),
             label: label.to_owned(),
+            semantic_id: None,
+            display_name: None,
+            tree_path: String::new(),
             world_rect: Rect::new(0.0, 0.0, 100.0, 32.0),
             primitive_count: 2,
             has_violation: false,

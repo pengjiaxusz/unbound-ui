@@ -31,7 +31,9 @@ use unbound_widgets::{
     PerfSummary, PerformanceSnapshot, SceneCollector, StyleProperty, StylePropertyGroup,
     ViolationEntry,
 };
-use unbound_world::{NodeId, UiWorld};
+use unbound_world::{NodeDebugMeta, NodeId, UiWorld};
+
+use crate::i18n::I18nBundle;
 
 /// 图元 `z` 范围顶部：调试通道绘制在所有内容之上。
 pub const INSPECTOR_Z: u16 = u16::MAX;
@@ -468,6 +470,7 @@ impl Inspector {
         perf_snapshot: &PerformanceSnapshot,
         layout_stats: &LayoutStats,
         viewport: Vec2,
+        i18n: &I18nBundle,
     ) -> DevToolsSnapshot {
         let root = world.root();
         let ids: Vec<NodeId> = world.walk(root).collect();
@@ -494,6 +497,8 @@ impl Inspector {
         let violation_keys: FxHashSet<u64> = self.violations.iter().map(|v| v.node).collect();
         let mut portal_ancestors: FxHashMap<NodeId, bool> = FxHashMap::default();
         portal_ancestors.reserve(ids.len());
+        let mut path_map: FxHashMap<NodeId, String> = FxHashMap::default();
+        path_map.reserve(ids.len());
 
         // 第二遍：前序遍历构造扁平节点摘要列表。
         let mut nodes = Vec::with_capacity(ids.len());
@@ -523,8 +528,28 @@ impl Inspector {
                 || (data.world_rect.size.x <= 0.0 && data.world_rect.size.y <= 0.0);
 
             let a11y_node = semantics.get(key);
-            let tag = resolve_node_tag(data.tag(), a11y_node);
-            let label = resolve_node_label(key, a11y_node, world.text(id));
+            let debug_meta = world.debug_meta(id);
+            let tag = resolve_node_tag(data.tag(), a11y_node, debug_meta);
+            let display_name = resolve_display_name(debug_meta, a11y_node, world.text(id), i18n);
+            let semantic_id = debug_meta
+                .and_then(|m| m.semantic_id.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let label = display_name
+                .clone()
+                .unwrap_or_else(|| resolve_node_label(key, a11y_node, world.text(id)));
+            let segment =
+                resolve_path_segment(semantic_id.as_deref(), display_name.as_deref(), &tag);
+            let tree_path = if id == root {
+                segment
+            } else if let Some(parent_path) = path_map.get(&data.parent) {
+                format!("{parent_path} > {segment}")
+            } else {
+                segment
+            };
+            path_map.insert(id, tree_path.clone());
+
             let primitive_count = collector
                 .node_spans
                 .get(&key)
@@ -537,6 +562,9 @@ impl Inspector {
                 has_children,
                 tag,
                 label,
+                semantic_id,
+                display_name,
+                tree_path,
                 world_rect: data.world_rect,
                 primitive_count,
                 has_violation: violation_keys.contains(&key),
@@ -567,8 +595,9 @@ impl Inspector {
         let selected = selected_key.and_then(|key| {
             if let Some(id) = key_to_id.get(&key).copied().or_else(|| world.find_key(key)) {
                 if !used_fallback_tree || key_to_id.contains_key(&key) {
+                    let tree_path = path_map.get(&id).cloned().unwrap_or_default();
                     return Some(build_selected_detail(
-                        world, id, key, semantics, collector, theme_lut,
+                        world, id, key, semantics, collector, theme_lut, i18n, tree_path,
                     ));
                 }
             }
@@ -685,8 +714,19 @@ impl Inspector {
     }
 }
 
-/// 解析节点在 Elements 树中展示的英文标签名：优先使用具体无障碍角色名，否则回退至 `NodeTag`。
-fn resolve_node_tag(tag: NodeTag, a11y: Option<&unbound_a11y::A11yNode>) -> String {
+/// 解析节点在 Elements 树中展示的标签名：优先 `NodeDebugMeta.role_name` → 具体无障碍角色名 → `NodeTag`。
+fn resolve_node_tag(
+    tag: NodeTag,
+    a11y: Option<&unbound_a11y::A11yNode>,
+    debug_meta: Option<&NodeDebugMeta>,
+) -> String {
+    if let Some(role) = debug_meta
+        .and_then(|m| m.role_name.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return role.to_owned();
+    }
     if let Some(node) = a11y {
         if !matches!(
             node.role,
@@ -696,6 +736,66 @@ fn resolve_node_tag(tag: NodeTag, a11y: Option<&unbound_a11y::A11yNode>) -> Stri
         }
     }
     format!("{tag:?}")
+}
+
+/// 按优先级解析节点本地化展示名称：
+/// `NodeDebugMeta.i18n_key`（经 `i18n.t(key)` 解析且不同于 key）→ `NodeDebugMeta.display_name`
+/// → `a11y.label` → `world.text(id)`。
+fn resolve_display_name(
+    debug_meta: Option<&NodeDebugMeta>,
+    a11y: Option<&unbound_a11y::A11yNode>,
+    text: Option<&str>,
+    i18n: &I18nBundle,
+) -> Option<String> {
+    if let Some(meta) = debug_meta {
+        if let Some(i18n_key) = meta
+            .i18n_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let translated = i18n.t(i18n_key).trim();
+            if translated != i18n_key && !translated.is_empty() {
+                return Some(truncate_label(translated, MAX_NODE_LABEL_CHARS));
+            }
+        }
+        if let Some(display_name) = meta
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(truncate_label(display_name, MAX_NODE_LABEL_CHARS));
+        }
+    }
+    if let Some(node) = a11y {
+        let trimmed = node.label.trim();
+        if !trimmed.is_empty() {
+            return Some(truncate_label(trimmed, MAX_NODE_LABEL_CHARS));
+        }
+    }
+    if let Some(raw_text) = text {
+        let trimmed = raw_text.trim();
+        if !trimmed.is_empty() {
+            return Some(truncate_label(trimmed, MAX_NODE_LABEL_CHARS));
+        }
+    }
+    None
+}
+
+/// 解析节点在 `tree_path` 中的路径段：优先 `semantic_id` → `display_name` → `tag`。
+fn resolve_path_segment(
+    semantic_id: Option<&str>,
+    display_name: Option<&str>,
+    tag: &str,
+) -> String {
+    if let Some(sem) = semantic_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return sem.to_owned();
+    }
+    if let Some(name) = display_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return name.to_owned();
+    }
+    tag.to_owned()
 }
 
 /// 解析节点在 Elements 树中展示的可读标识：优先 A11y `label` → `world.text(id)` 截断 → `#key`。
@@ -792,6 +892,19 @@ fn build_projected_fallback_nodes(
             if root_key.is_none() {
                 root_key = Some(id);
             }
+            let display_name = a11y
+                .map(|n| n.label.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| truncate_label(s, 40));
+            let tree_path = if let Some(pk) = parent_key {
+                let seg = display_name.as_deref().unwrap_or(tag.as_str());
+                nodes
+                    .iter()
+                    .find(|n| n.key == pk)
+                    .map_or_else(|| seg.to_owned(), |p| format!("{} > {seg}", p.tree_path))
+            } else {
+                display_name.clone().unwrap_or_else(|| tag.clone())
+            };
             nodes.push(DevToolsNodeItem {
                 key: id,
                 parent_key,
@@ -799,6 +912,9 @@ fn build_projected_fallback_nodes(
                 has_children: !children.is_empty(),
                 tag,
                 label,
+                semantic_id: None,
+                display_name,
+                tree_path,
                 world_rect,
                 primitive_count,
                 has_violation: violation_keys.contains(&id),
@@ -837,6 +953,9 @@ fn build_projected_fallback_nodes(
                 has_children: true,
                 tag: "Root".to_owned(),
                 label: "Viewport".to_owned(),
+                semantic_id: Some("Viewport".to_owned()),
+                display_name: Some("Viewport".to_owned()),
+                tree_path: "Viewport".to_owned(),
                 world_rect: Rect::new(0.0, 0.0, viewport.x, viewport.y),
                 primitive_count: 0,
                 has_violation: false,
@@ -854,6 +973,15 @@ fn build_projected_fallback_nodes(
                 .node_spans
                 .get(&key)
                 .map_or(0, |(start, end)| end.saturating_sub(*start));
+            let display_name = a11y
+                .map(|n| n.label.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| truncate_label(s, MAX_NODE_LABEL_CHARS));
+            let seg = display_name.as_deref().unwrap_or(tag.as_str());
+            let tree_path = nodes
+                .iter()
+                .find(|n| n.key == parent_for_orphans)
+                .map_or_else(|| seg.to_owned(), |p| format!("{} > {seg}", p.tree_path));
             nodes.push(DevToolsNodeItem {
                 key,
                 parent_key: Some(parent_for_orphans),
@@ -861,6 +989,9 @@ fn build_projected_fallback_nodes(
                 has_children: false,
                 tag,
                 label,
+                semantic_id: None,
+                display_name,
+                tree_path,
                 world_rect: bounds,
                 primitive_count,
                 has_violation: violation_keys.contains(&key),
@@ -907,6 +1038,10 @@ fn build_projected_selected_detail(
         key: node.key,
         tag: node.tag.clone(),
         label: node.label.clone(),
+        semantic_id: node.semantic_id.clone(),
+        i18n_key: None,
+        display_name: node.display_name.clone(),
+        tree_path: node.tree_path.clone(),
         source_loc: String::new(),
         box_model,
         style_groups: vec![StylePropertyGroup {
@@ -919,6 +1054,7 @@ fn build_projected_selected_detail(
 }
 
 /// 为当前选中节点构造完整的 [`DevToolsSelectedDetail`]。
+#[expect(clippy::too_many_arguments)]
 fn build_selected_detail(
     world: &UiWorld,
     id: NodeId,
@@ -926,6 +1062,8 @@ fn build_selected_detail(
     semantics: &Semantics,
     collector: &SceneCollector,
     theme_lut: &ThemeLut,
+    i18n: &I18nBundle,
+    tree_path: String,
 ) -> DevToolsSelectedDetail {
     let data = world.node(id);
     let desc = &data.desc;
@@ -953,8 +1091,22 @@ fn build_selected_detail(
         data.source.column()
     );
     let a11y_node = semantics.get(key);
-    let tag = resolve_node_tag(data.tag(), a11y_node);
-    let label = resolve_node_label(key, a11y_node, world.text(id));
+    let debug_meta = world.debug_meta(id);
+    let tag = resolve_node_tag(data.tag(), a11y_node, debug_meta);
+    let display_name = resolve_display_name(debug_meta, a11y_node, world.text(id), i18n);
+    let semantic_id = debug_meta
+        .and_then(|m| m.semantic_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let i18n_key = debug_meta
+        .and_then(|m| m.i18n_key.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let label = display_name
+        .clone()
+        .unwrap_or_else(|| resolve_node_label(key, a11y_node, world.text(id)));
     let primitive_count = collector
         .node_spans
         .get(&key)
@@ -971,6 +1123,10 @@ fn build_selected_detail(
         key,
         tag,
         label,
+        semantic_id,
+        i18n_key,
+        display_name,
+        tree_path,
         source_loc,
         box_model,
         style_groups,
@@ -1732,6 +1888,7 @@ mod tests {
             stopped_at: Some(42),
         });
 
+        let i18n = I18nBundle::new("en-US");
         let snapshot = inspector.build_snapshot(
             &world,
             &collector.semantics,
@@ -1740,6 +1897,7 @@ mod tests {
             &perf,
             &layout_stats,
             Vec2::new(800.0, 600.0),
+            &i18n,
         );
 
         assert_eq!(snapshot.total_nodes, 2);
@@ -1860,6 +2018,9 @@ mod tests {
                     has_children: true,
                     tag: "Box".to_owned(),
                     label: "Root".to_owned(),
+                    semantic_id: None,
+                    display_name: None,
+                    tree_path: String::new(),
                     world_rect: Rect::new(0.0, 0.0, 800.0, 600.0),
                     primitive_count: 1,
                     has_violation: false,
@@ -1873,6 +2034,9 @@ mod tests {
                     has_children: true,
                     tag: "Box".to_owned(),
                     label: "Panel".to_owned(),
+                    semantic_id: None,
+                    display_name: None,
+                    tree_path: String::new(),
                     world_rect: Rect::new(0.0, 0.0, 400.0, 300.0),
                     primitive_count: 1,
                     has_violation: false,
@@ -1886,6 +2050,9 @@ mod tests {
                     has_children: false,
                     tag: "Button".to_owned(),
                     label: "Leaf".to_owned(),
+                    semantic_id: None,
+                    display_name: None,
+                    tree_path: String::new(),
                     world_rect: Rect::new(10.0, 10.0, 80.0, 30.0),
                     primitive_count: 1,
                     has_violation: true,
@@ -1942,6 +2109,7 @@ mod tests {
         assert_eq!(picked_id, unkeyed);
         assert_ne!(picked_key, 0, "unkeyed node must receive synthetic key");
 
+        let i18n = I18nBundle::new("en-US");
         // 非 Pick 模式下，页面悬停不得劫持 snapshot.hovered_node_key。
         let snap_locked = inspector.build_snapshot(
             &world,
@@ -1951,6 +2119,7 @@ mod tests {
             &perf,
             &layout_stats,
             Vec2::new(800.0, 600.0),
+            &i18n,
         );
         assert_eq!(snap_locked.hovered_node_key, None);
         assert!(snap_locked.nodes.iter().any(|n| n.key == picked_key));
@@ -1965,6 +2134,7 @@ mod tests {
             &perf,
             &layout_stats,
             Vec2::new(800.0, 600.0),
+            &i18n,
         );
         assert_eq!(snap_pick.hovered_node_key, Some(picked_key));
     }
