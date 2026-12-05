@@ -11,9 +11,9 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
 use unbound_math::{Rect, Vec2};
-use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_theme::Token;
 use unbound_workspace::{TabGroupColor, WorkspaceSpaceIcon, WorkspaceSpaceId};
 

@@ -14675,7 +14675,10 @@ impl<A: Application> AppRuntime<A> {
                         let mut resolved = tabs_desc.clone();
                         resolved.rect = rect;
                         for it in &mut resolved.items {
-                            it.widget_icon = resolve_widget_icon(&self.asset_hub, core::mem::take(&mut it.widget_icon));
+                            it.widget_icon = resolve_widget_icon(
+                                &self.asset_hub,
+                                core::mem::take(&mut it.widget_icon),
+                            );
                         }
                         let tabs_state = store
                             .get::<unbound_widgets::TabsState>(entry.key)
@@ -14739,8 +14742,10 @@ impl<A: Application> AppRuntime<A> {
                         {
                             let mut resolved = addr_desc.clone();
                             for seg in &mut resolved.segments {
-                                seg.widget_icon =
-                                    resolve_widget_icon(&self.asset_hub, core::mem::take(&mut seg.widget_icon));
+                                seg.widget_icon = resolve_widget_icon(
+                                    &self.asset_hub,
+                                    core::mem::take(&mut seg.widget_icon),
+                                );
                             }
                             resolved.emit_laid_out_erased(
                                 entry.key,
@@ -14764,8 +14769,10 @@ impl<A: Application> AppRuntime<A> {
                     {
                         if btn_desc.widget_icon.external_texture_slot().is_some() {
                             let mut resolved = btn_desc.clone();
-                            resolved.widget_icon =
-                                resolve_widget_icon(&self.asset_hub, core::mem::take(&mut resolved.widget_icon));
+                            resolved.widget_icon = resolve_widget_icon(
+                                &self.asset_hub,
+                                core::mem::take(&mut resolved.widget_icon),
+                            );
                             resolved.emit_laid_out_erased(
                                 entry.key,
                                 rect,
@@ -14786,17 +14793,34 @@ impl<A: Application> AppRuntime<A> {
                         widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
                     };
                     let output = apply_z_base(raw_output, entry.z_base);
-                    push_resolved_widget_output(&mut self.collector, entry.key, output, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        output,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::Button(desc) => {
                     let mut desc = desc.clone();
                     desc.rect = rect;
-                    desc.widget_icon = resolve_widget_icon(&self.asset_hub, core::mem::take(&mut desc.widget_icon));
+                    desc.widget_icon = resolve_widget_icon(
+                        &self.asset_hub,
+                        core::mem::take(&mut desc.widget_icon),
+                    );
                     let output = apply_z_base(
                         desc.emit_laid_out(entry.key, rect, state, &(), &mut text_ctx),
                         entry.z_base,
                     );
-                    push_resolved_widget_output(&mut self.collector, entry.key, output, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        output,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::Checkbox(desc) => {
                     let mut desc = desc.clone();
@@ -14805,7 +14829,14 @@ impl<A: Application> AppRuntime<A> {
                         desc.emit_laid_out(entry.key, rect, state, &desc.state, &mut text_ctx),
                         entry.z_base,
                     );
-                    push_resolved_widget_output(&mut self.collector, entry.key, output, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        output,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::Switch(desc) => {
                     let mut desc = desc.clone();
@@ -14814,7 +14845,14 @@ impl<A: Application> AppRuntime<A> {
                         desc.emit_laid_out(entry.key, rect, state, &desc.on, &mut text_ctx),
                         entry.z_base,
                     );
-                    push_resolved_widget_output(&mut self.collector, entry.key, output, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        output,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::Slider(desc) => {
                     let mut desc = desc.clone();
@@ -14823,7 +14861,14 @@ impl<A: Application> AppRuntime<A> {
                         desc.emit_laid_out(entry.key, rect, state, &desc.value, &mut text_ctx),
                         entry.z_base,
                     );
-                    push_resolved_widget_output(&mut self.collector, entry.key, output, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        output,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::Progress {
                     desc,
@@ -14835,7 +14880,14 @@ impl<A: Application> AppRuntime<A> {
                         desc.emit_laid_out(entry.key, rect, state, pstate, &mut text_ctx),
                         entry.z_base,
                     );
-                    push_resolved_widget_output(&mut self.collector, entry.key, output, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        output,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::Badge(desc) => {
                     let mut desc = desc.clone();
@@ -14844,7 +14896,14 @@ impl<A: Application> AppRuntime<A> {
                         desc.emit_laid_out(entry.key, rect, state, &(), &mut text_ctx),
                         entry.z_base,
                     );
-                    push_resolved_widget_output(&mut self.collector, entry.key, output, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        output,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::Divider(desc) => {
                     let mut desc = desc.clone();
@@ -14853,7 +14912,14 @@ impl<A: Application> AppRuntime<A> {
                         desc.emit_laid_out(entry.key, rect, state, &(), &mut text_ctx),
                         entry.z_base,
                     );
-                    push_resolved_widget_output(&mut self.collector, entry.key, output, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        output,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::Alert(desc) => {
                     let mut desc = desc.clone();
@@ -14862,7 +14928,14 @@ impl<A: Application> AppRuntime<A> {
                         desc.emit_laid_out(entry.key, rect, state, &(), &mut text_ctx),
                         entry.z_base,
                     );
-                    push_resolved_widget_output(&mut self.collector, entry.key, output, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        output,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::Image(desc) => {
                     let mut desc = desc.clone();
@@ -14876,7 +14949,14 @@ impl<A: Application> AppRuntime<A> {
                         state,
                         &self.asset_hub,
                     );
-                    push_resolved_widget_output(&mut self.collector, entry.key, out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::ProceduralGrid(desc) => {
                     let mut desc = *desc;
@@ -14888,7 +14968,14 @@ impl<A: Application> AppRuntime<A> {
                     }
                     desc.z = entry.z_base.saturating_add(desc.z);
                     let out = unbound_widgets::emit_procedural_grid(&desc);
-                    push_resolved_widget_output(&mut self.collector, entry.key, out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::GradientSurface(desc) => {
                     let mut desc = *desc;
@@ -14900,7 +14987,14 @@ impl<A: Application> AppRuntime<A> {
                     }
                     desc.z = entry.z_base.saturating_add(desc.z);
                     let out = unbound_widgets::emit_gradient_surface(&desc);
-                    push_resolved_widget_output(&mut self.collector, entry.key, out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::Checkerboard(desc) => {
                     let mut desc = *desc;
@@ -14912,7 +15006,14 @@ impl<A: Application> AppRuntime<A> {
                     }
                     desc.z = entry.z_base.saturating_add(desc.z);
                     let out = unbound_widgets::emit_checkerboard(&desc);
-                    push_resolved_widget_output(&mut self.collector, entry.key, out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::ExternalImage(ext) => {
                     let draw_rect = if rect.width() > 0.0 && rect.height() > 0.0 {
@@ -15066,7 +15167,14 @@ impl<A: Application> AppRuntime<A> {
                             .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
                     }
                     let prim_start = self.collector.primitives.len();
-                    push_resolved_widget_output(&mut self.collector, entry.key, out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                     if !ext.blur.is_passthrough() {
                         if let Some((src_slot, _, _)) = resolved_slot {
                             for idx in prim_start..self.collector.primitives.len() {
@@ -15114,7 +15222,14 @@ impl<A: Application> AppRuntime<A> {
                         .sub_hits
                         .extend(gizmo_out.hits.into_iter().map(|(_, hit)| hit));
                     let output = apply_z_base(gizmo_out.output, entry.z_base);
-                    push_resolved_widget_output(&mut self.collector, entry.key, output, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        output,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::TransformScopeBegin { transform } => {
                     let raw = self
@@ -15343,7 +15458,14 @@ impl<A: Application> AppRuntime<A> {
                             .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
                     }
                     let prim_start = self.collector.primitives.len();
-                    push_resolved_widget_output(&mut self.collector, entry.key, out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                     if !desc.blur.is_passthrough() {
                         if let Some((src_slot, _, _)) =
                             self.asset_hub.video_surface_slot(desc.handle)
@@ -15429,7 +15551,14 @@ impl<A: Application> AppRuntime<A> {
                                 sub_hit.layer = unbound_input::PORTAL_LAYER;
                             }
                         }
-                        push_resolved_widget_output(&mut self.collector, entry.key, out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                        push_resolved_widget_output(
+                            &mut self.collector,
+                            entry.key,
+                            out,
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            raster_scale,
+                        );
                         self.viewport_3d_nodes
                             .insert(entry.key, (*viewport_id, *interactive));
                         self.viewport_3d_last_entries.push(Viewport3DFrameEntry {
@@ -15472,7 +15601,14 @@ impl<A: Application> AppRuntime<A> {
                     if bg.a11y.is_none() {
                         bg.a11y = Some(A11yNode::new(Role::Tree, "TreeView", desc.rect));
                     }
-                    push_resolved_widget_output(&mut self.collector, entry.key, bg, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        bg,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
 
                     // 基于最终布局视口钳制有效滚动偏移，并反向对齐运行时 `ScrollState` 与同步水位，
                     // 确保程序化滚动与后续滚轮增量从同一基线衔接，同时建立严格对齐视口边界的 GPU 裁剪作用域。
@@ -15522,7 +15658,14 @@ impl<A: Application> AppRuntime<A> {
                         if snap.divider_before {
                             let divider_out =
                                 unbound_widgets::emit_tree_row_divider(&desc, &row, tokens);
-                            push_resolved_widget_output(&mut self.collector, row.row.id ^ 0x5452_4545_0002, divider_out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                            push_resolved_widget_output(
+                                &mut self.collector,
+                                row.row.id ^ 0x5452_4545_0002,
+                                divider_out,
+                                &mut self.icon_atlas,
+                                &mut text_ctx,
+                                raster_scale,
+                            );
                         }
                         // 将 `WidgetIcon::ExternalTexture(handle_raw)` 统一桥接至 `AssetHub` 已上传的外部纹理 GPU 槽位；
                         // 若句柄尚未驻留则退化为 `WidgetIcon::None`，避免绑定无效纹理槽。
@@ -15599,7 +15742,15 @@ impl<A: Application> AppRuntime<A> {
                         if let Some(a11y) = row_out.a11y.as_mut() {
                             a11y.label = raw_label;
                         }
-                        push_resolved_widget_output_with_owner(&mut self.collector, row.row.id, entry.key, row_out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                        push_resolved_widget_output_with_owner(
+                            &mut self.collector,
+                            row.row.id,
+                            entry.key,
+                            row_out,
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            raster_scale,
+                        );
                     }
                     self.collector.pop_clip();
 
@@ -15692,7 +15843,10 @@ impl<A: Application> AppRuntime<A> {
                     }
                     desc.z = entry.z_base.saturating_add(desc.z);
                     for seg in &mut desc.segments {
-                        seg.widget_icon = resolve_widget_icon(&self.asset_hub, core::mem::take(&mut seg.widget_icon));
+                        seg.widget_icon = resolve_widget_icon(
+                            &self.asset_hub,
+                            core::mem::take(&mut seg.widget_icon),
+                        );
                     }
                     let layout = unbound_widgets::compute_layout(&desc);
                     // 按 `address_bar_sub_node(entry.key, kind)` 自动反解悬停与按压子热区，
@@ -15773,7 +15927,14 @@ impl<A: Application> AppRuntime<A> {
                         &effective_state,
                         state,
                     );
-                    push_resolved_widget_output(&mut self.collector, entry.key, chrome_out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        chrome_out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
 
                     // 路径区：施加独立 GPU 裁剪作用域；面包屑执行尾部省略，活动编辑态保留未省略原文并按 `scroll_x` 平移
                     let mut addr_glyphs = Vec::new();
@@ -15891,7 +16052,14 @@ impl<A: Application> AppRuntime<A> {
                         state.disabled,
                         desc.z,
                     );
-                    push_resolved_widget_output(&mut self.collector, entry.key ^ 0x4142_5458_0001, addr_text_out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key ^ 0x4142_5458_0001,
+                        addr_text_out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                     self.collector.pop_clip();
 
                     // 面包屑内置子目录/命名空间下拉浮层文本：按独立裁剪作用域绘制，支持当前段加粗与空态提示
@@ -15971,7 +16139,14 @@ impl<A: Application> AppRuntime<A> {
                                     &bdd_glyphs,
                                     state.disabled || bdd.empty_rect.is_some(),
                                 );
-                            push_resolved_widget_output(&mut self.collector, entry.key ^ 0x4142_5458_0004, bdd_text_out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                            push_resolved_widget_output(
+                                &mut self.collector,
+                                entry.key ^ 0x4142_5458_0004,
+                                bdd_text_out,
+                                &mut self.icon_atlas,
+                                &mut text_ctx,
+                                raster_scale,
+                            );
                         }
                     }
 
@@ -16031,7 +16206,14 @@ impl<A: Application> AppRuntime<A> {
                                         &dd_glyphs,
                                         state.disabled,
                                     );
-                                push_resolved_widget_output(&mut self.collector, entry.key ^ 0x4142_5458_0003, dd_text_out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                                push_resolved_widget_output(
+                                    &mut self.collector,
+                                    entry.key ^ 0x4142_5458_0003,
+                                    dd_text_out,
+                                    &mut self.icon_atlas,
+                                    &mut text_ctx,
+                                    raster_scale,
+                                );
                             }
                         }
                     }
@@ -16143,7 +16325,14 @@ impl<A: Application> AppRuntime<A> {
                                 state.disabled,
                                 desc.z,
                             );
-                            push_resolved_widget_output(&mut self.collector, entry.key ^ 0x4142_5458_0002, search_text_out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                            push_resolved_widget_output(
+                                &mut self.collector,
+                                entry.key ^ 0x4142_5458_0002,
+                                search_text_out,
+                                &mut self.icon_atlas,
+                                &mut text_ctx,
+                                raster_scale,
+                            );
                             self.collector.pop_clip();
                         }
                     }
@@ -16202,7 +16391,14 @@ impl<A: Application> AppRuntime<A> {
                         &effective_state,
                         state,
                     );
-                    push_resolved_widget_output(&mut self.collector, entry.key, chrome_out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        chrome_out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
 
                     let mut header_glyphs = Vec::new();
                     for cell in &layout.cells {
@@ -16246,10 +16442,15 @@ impl<A: Application> AppRuntime<A> {
                         state.disabled,
                         desc.z,
                     );
-                    push_resolved_widget_output_with_owner(&mut self.collector, 
+                    push_resolved_widget_output_with_owner(
+                        &mut self.collector,
                         entry.key ^ 0x4348_5458_0001,
                         entry.key,
-                        text_out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                        text_out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                     self.collector.pop_clip();
                 }
                 WidgetSpec::Dock { state: dock_state } => {
@@ -16268,7 +16469,14 @@ impl<A: Application> AppRuntime<A> {
                             pane_out.a11y = Some(A11yNode::new(Role::Region, "Dock", dock_rect));
                             root_a11y_pushed = true;
                         }
-                        push_resolved_widget_output(&mut self.collector, entry.key, pane_out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                        push_resolved_widget_output(
+                            &mut self.collector,
+                            entry.key,
+                            pane_out,
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            raster_scale,
+                        );
                         let tab_count = pane.tabs.len().max(1);
                         let tab_w = (pane.tab_bar().width() / tab_count as f32).clamp(64.0, 180.0);
                         for (idx, tab) in pane.tabs.iter().enumerate() {
@@ -16290,7 +16498,15 @@ impl<A: Application> AppRuntime<A> {
                                 tokens,
                                 z.saturating_add(2),
                             );
-                            push_resolved_widget_output_with_owner(&mut self.collector, tab.id, entry.key, tab_out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                            push_resolved_widget_output_with_owner(
+                                &mut self.collector,
+                                tab.id,
+                                entry.key,
+                                tab_out,
+                                &mut self.icon_atlas,
+                                &mut text_ctx,
+                                raster_scale,
+                            );
                         }
                     }
                     if !root_a11y_pushed {
@@ -16298,15 +16514,27 @@ impl<A: Application> AppRuntime<A> {
                             a11y: Some(A11yNode::new(Role::Region, "Dock", dock_rect)),
                             ..WidgetOutput::default()
                         };
-                        push_resolved_widget_output(&mut self.collector, entry.key, out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                        push_resolved_widget_output(
+                            &mut self.collector,
+                            entry.key,
+                            out,
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            raster_scale,
+                        );
                     }
                     if let Some(hover) = dock_state.hover {
                         let preview =
                             unbound_widgets::emit_dock_preview(hover, tokens, z.saturating_add(20));
-                        push_resolved_widget_output_with_owner(&mut self.collector, 
+                        push_resolved_widget_output_with_owner(
+                            &mut self.collector,
                             mix_key(entry.key, 0x444F_434B),
                             entry.key,
-                            preview, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                            preview,
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            raster_scale,
+                        );
                     }
                 }
                 WidgetSpec::Minimap { desc, items } => {
@@ -16329,7 +16557,14 @@ impl<A: Application> AppRuntime<A> {
                     if out.a11y.is_none() {
                         out.a11y = Some(A11yNode::new(Role::Region, "Minimap", desc.rect));
                     }
-                    push_resolved_widget_output(&mut self.collector, entry.key, out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::Popover { anchor_key, desc } => {
                     let mut desc = desc.clone();
@@ -16346,7 +16581,14 @@ impl<A: Application> AppRuntime<A> {
                     if let Some(backdrop) = pop.backdrop {
                         self.collector.backdrops.push(backdrop);
                     }
-                    push_resolved_widget_output(&mut self.collector, entry.key, pop.output, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        pop.output,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::TooltipShell {
                     anchor_key,
@@ -16364,7 +16606,14 @@ impl<A: Application> AppRuntime<A> {
                     out.hit = None;
                     out.sub_hits.clear();
                     out.focusable = false;
-                    push_resolved_widget_output(&mut self.collector, entry.key, out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                 }
                 WidgetSpec::ContextMenu {
                     owner_key,
@@ -16464,7 +16713,14 @@ impl<A: Application> AppRuntime<A> {
                         sub_hit.layer = unbound_input::PORTAL_LAYER;
                         sub_hit.z = sub_hit.z.saturating_add(u32::from(entry.z_base));
                     }
-                    push_resolved_widget_output(&mut self.collector, entry.key, out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
 
                     let mut levels = Vec::with_capacity(1 + open_submenu_path.len());
                     levels.push(ActiveContextMenuLevel {
@@ -16553,7 +16809,15 @@ impl<A: Application> AppRuntime<A> {
                             sub_hit.z = sub_hit.z.saturating_add(u32::from(entry.z_base));
                         }
                         // 将级联子菜单面板与子项热区归属至根菜单节点，确保轻关闭不会误判子菜单为外部点击。
-                        push_resolved_widget_output_with_owner(&mut self.collector, panel_key, entry.key, sub_out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                        push_resolved_widget_output_with_owner(
+                            &mut self.collector,
+                            panel_key,
+                            entry.key,
+                            sub_out,
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            raster_scale,
+                        );
                         levels.push(ActiveContextMenuLevel {
                             panel_key,
                             path: path_prefix.clone(),
@@ -16597,7 +16861,14 @@ impl<A: Application> AppRuntime<A> {
                         hit.layer = unbound_input::PORTAL_LAYER;
                         hit.z = hit.z.saturating_add(u32::from(entry.z_base));
                     }
-                    push_resolved_widget_output(&mut self.collector, entry.key, out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                    push_resolved_widget_output(
+                        &mut self.collector,
+                        entry.key,
+                        out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                    );
                     let visible = cp_state.visible_results(&desc);
                     for (vis_idx, cmd_idx) in visible.into_iter().enumerate() {
                         if let Some(cmd) = cp_state.commands.get(cmd_idx) {
@@ -16611,10 +16882,15 @@ impl<A: Application> AppRuntime<A> {
                                     tokens,
                                     &mut text_ctx,
                                 );
-                            push_resolved_widget_output_with_owner(&mut self.collector, 
+                            push_resolved_widget_output_with_owner(
+                                &mut self.collector,
                                 mix_key(entry.key, cmd.id),
                                 entry.key,
-                                row_out, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                                row_out,
+                                &mut self.icon_atlas,
+                                &mut text_ctx,
+                                raster_scale,
+                            );
                         }
                     }
                 }
@@ -16729,13 +17005,18 @@ impl<A: Application> AppRuntime<A> {
                         } else {
                             None
                         };
-                        push_resolved_widget_output(&mut self.collector, 
+                        push_resolved_widget_output(
+                            &mut self.collector,
                             entry.key,
                             WidgetOutput {
                                 primitives,
                                 hit,
                                 ..Default::default()
-                            }, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                            },
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            raster_scale,
+                        );
                     }
                 }
                 WidgetSpec::InteractiveHit { z, cursor } => {
@@ -16747,12 +17028,17 @@ impl<A: Application> AppRuntime<A> {
                             unbound_input::HitRegion::ui(entry.key, u32::from(*z), rect)
                                 .with_cursor(*cursor)
                         });
-                        push_resolved_widget_output(&mut self.collector, 
+                        push_resolved_widget_output(
+                            &mut self.collector,
                             entry.key,
                             WidgetOutput {
                                 hit,
                                 ..Default::default()
-                            }, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                            },
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            raster_scale,
+                        );
                     }
                 }
                 WidgetSpec::CanvasDrawList {
@@ -16889,7 +17175,14 @@ impl<A: Application> AppRuntime<A> {
                         )
                     };
                     if !output.primitives.is_empty() {
-                        push_resolved_widget_output(&mut self.collector, entry.key, output, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                        push_resolved_widget_output(
+                            &mut self.collector,
+                            entry.key,
+                            output,
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            raster_scale,
+                        );
                     }
                 }
                 WidgetSpec::CanvasTileLayer {
@@ -16961,7 +17254,14 @@ impl<A: Application> AppRuntime<A> {
                             *chunk_id,
                         );
                         if !output.primitives.is_empty() {
-                            push_resolved_widget_output(&mut self.collector, entry.key, output, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                            push_resolved_widget_output(
+                                &mut self.collector,
+                                entry.key,
+                                output,
+                                &mut self.icon_atlas,
+                                &mut text_ctx,
+                                raster_scale,
+                            );
                         }
                     }
                 }
@@ -17128,13 +17428,18 @@ impl<A: Application> AppRuntime<A> {
                                 unbound_theme::Token::ACRYLIC_FALLBACK,
                                 entry.z_base,
                             );
-                            push_resolved_widget_output(&mut self.collector, 
+                            push_resolved_widget_output(
+                                &mut self.collector,
                                 entry.key,
                                 unbound_widgets::WidgetOutput {
                                     primitives: vec![fallback],
                                     hit,
                                     ..Default::default()
-                                }, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                                },
+                                &mut self.icon_atlas,
+                                &mut text_ctx,
+                                raster_scale,
+                            );
                         } else {
                             if let Some(bd) =
                                 unbound_widgets::BackdropRequest::acrylic(entry.key, rect, *preset)
@@ -17143,12 +17448,17 @@ impl<A: Application> AppRuntime<A> {
                                     .backdrops
                                     .push(bd.with_corner_radius(*radius).with_z(entry.z_base));
                             }
-                            push_resolved_widget_output(&mut self.collector, 
+                            push_resolved_widget_output(
+                                &mut self.collector,
                                 entry.key,
                                 unbound_widgets::WidgetOutput {
                                     hit,
                                     ..Default::default()
-                                }, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                                },
+                                &mut self.icon_atlas,
+                                &mut text_ctx,
+                                raster_scale,
+                            );
                         }
                     }
                 }
@@ -17172,7 +17482,8 @@ impl<A: Application> AppRuntime<A> {
                             &mut primitives,
                             &mut payloads,
                         );
-                        push_resolved_widget_output(&mut self.collector, 
+                        push_resolved_widget_output(
+                            &mut self.collector,
                             entry.key,
                             WidgetOutput {
                                 primitives,
@@ -17182,7 +17493,11 @@ impl<A: Application> AppRuntime<A> {
                                 // 界面在这两者眼里都是空的。
                                 a11y: Some(A11yNode::static_text(text.clone(), rect)),
                                 ..Default::default()
-                            }, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                            },
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            raster_scale,
+                        );
                     }
                 }
                 WidgetSpec::RichTextLine(desc) => {
@@ -17198,7 +17513,14 @@ impl<A: Application> AppRuntime<A> {
                             &decorations,
                             unbound_widgets::ControlState::default(),
                         );
-                        push_resolved_widget_output(&mut self.collector, entry.key, output, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                        push_resolved_widget_output(
+                            &mut self.collector,
+                            entry.key,
+                            output,
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            raster_scale,
+                        );
                     }
                 }
                 WidgetSpec::Text { text, style } => {
@@ -17239,7 +17561,8 @@ impl<A: Application> AppRuntime<A> {
                                 );
                             }
                         }
-                        push_resolved_widget_output(&mut self.collector, 
+                        push_resolved_widget_output(
+                            &mut self.collector,
                             entry.key,
                             WidgetOutput {
                                 primitives,
@@ -17248,7 +17571,11 @@ impl<A: Application> AppRuntime<A> {
                                 // Agent 一次读取即可，不必逐行拼接。
                                 a11y: Some(A11yNode::static_text(text.clone(), rect)),
                                 ..Default::default()
-                            }, &mut self.icon_atlas, &mut text_ctx, raster_scale);
+                            },
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            raster_scale,
+                        );
                     }
                 }
             }
@@ -20416,8 +20743,7 @@ mod tests {
                             Rect::new(0.0, 0.0, 420.0, 32.0),
                             "C:\\Work",
                             vec![
-                                PathSegment::new("C:", "C:\\")
-                                    .with_widget_icon(ready_icon.clone()),
+                                PathSegment::new("C:", "C:\\").with_widget_icon(ready_icon.clone()),
                                 PathSegment::new("Work", "C:\\Work"),
                             ],
                         ),

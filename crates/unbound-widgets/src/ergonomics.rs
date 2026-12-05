@@ -887,7 +887,6 @@ impl UiWidget for ButtonDesc {
             crate::button::BUTTON_LOADING_SIZE + crate::button::BUTTON_CONTENT_GAP
         } else if has_widget_icon {
             crate::button::BUTTON_SHELL_ICON_SIZE + crate::button::BUTTON_CONTENT_GAP
-
         } else {
             0.0
         };

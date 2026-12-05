@@ -11,20 +11,21 @@ use unbound_widgets::scroll::{
     ScrollbarAxis, scrollbar_thumb_node, scrollbar_track_node,
 };
 use unbound_widgets::{
-    ControlState, NAVIGATION_VIEW_BACK_BUTTON_ID, NAVIGATION_VIEW_COMPACT_PANE_LENGTH,
-    NAVIGATION_VIEW_OPEN_PANE_LENGTH, NAVIGATION_VIEW_OVERFLOW_BUTTON_ID,
-    NAVIGATION_VIEW_PANE_PADDING, NAVIGATION_VIEW_PANE_TOGGLE_ID, NAVIGATION_VIEW_SEARCH_BUTTON_ID,
-    NAVIGATION_VIEW_SETTINGS_ID, NavigationViewBackButtonVisible, NavigationViewDesc,
-    NavigationViewDisplayMode, NavigationViewEvent, NavigationViewItem, NavigationViewMenuItem,
-    FluentIcon, IconSource, NavigationViewPaneDisplayMode, NavigationViewState, PointerPhase,
-    TextCtx, UiWidget,
-    WidgetInputEvent, emit_navigation_view,
+    ControlState, FluentIcon, IconSource, NAVIGATION_VIEW_BACK_BUTTON_ID,
+    NAVIGATION_VIEW_COMPACT_PANE_LENGTH, NAVIGATION_VIEW_OPEN_PANE_LENGTH,
+    NAVIGATION_VIEW_OVERFLOW_BUTTON_ID, NAVIGATION_VIEW_PANE_PADDING,
+    NAVIGATION_VIEW_PANE_TOGGLE_ID, NAVIGATION_VIEW_SEARCH_BUTTON_ID, NAVIGATION_VIEW_SETTINGS_ID,
+    NavigationViewBackButtonVisible, NavigationViewDesc, NavigationViewDisplayMode,
+    NavigationViewEvent, NavigationViewItem, NavigationViewMenuItem, NavigationViewPaneDisplayMode,
+    NavigationViewState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, emit_navigation_view,
 };
 
 fn sample_desc(rect: Rect, mode: NavigationViewPaneDisplayMode) -> NavigationViewDesc {
     let menu = vec![
         NavigationViewMenuItem::header("Workspace"),
-        NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home").with_icon(FluentIcon::Grid)),
+        NavigationViewMenuItem::item(
+            NavigationViewItem::new(1, "Home").with_icon(FluentIcon::Grid),
+        ),
         NavigationViewMenuItem::item(
             NavigationViewItem::new(2, "Collections")
                 .with_icon(FluentIcon::Layers)

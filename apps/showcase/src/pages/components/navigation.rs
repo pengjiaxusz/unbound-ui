@@ -1,6 +1,7 @@
 //! `navigation` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_widgets::address_bar::{
     ADDRESS_BAR_HEIGHT, AddressBarChromeStyle, AddressBarDesc, AddressBarState,
@@ -29,7 +30,6 @@ use unbound_widgets::tabs::{
 };
 use unbound_widgets::text_input::TextEditState;
 use unbound_widgets::title_bar_widget::{TitleBarWidgetDesc, emit_title_bar_widget_with_shaper};
-use unbound_icons::FluentIcon;
 use unbound_widgets::{ControlState, PointerPhase, WidgetCatalogId, WidgetOutput};
 
 use crate::canvas::{AlignX, AlignY};

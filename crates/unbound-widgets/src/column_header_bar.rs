@@ -1225,8 +1225,14 @@ mod tests {
 
         // 独立排序箭头 + 悬停列过滤 `⌄` 均应作为统一延迟图标指令发射
         assert_eq!(out.icons.len(), 2);
-        assert_eq!(out.icons[0].source, IconSource::fluent(FluentIcon::ChevronUp));
-        assert_eq!(out.icons[1].source, IconSource::fluent(FluentIcon::ChevronDown));
+        assert_eq!(
+            out.icons[0].source,
+            IconSource::fluent(FluentIcon::ChevronUp)
+        );
+        assert_eq!(
+            out.icons[1].source,
+            IconSource::fluent(FluentIcon::ChevronDown)
+        );
 
         // 3 条 1px 竖分隔线 + 1 条底部分隔线 = 4 个 Border 子元素
         let border_count = out

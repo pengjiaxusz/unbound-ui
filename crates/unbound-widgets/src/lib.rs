@@ -173,7 +173,6 @@ pub use shell::{
     WidgetIcon, emit_brand_badge, emit_feature_card, emit_hero_backdrop, emit_icon_button,
     push_widget_icon_command,
 };
-pub use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource, IconVariant};
 pub use surface_fill::{
     CheckerboardDesc, GradientDirection, GradientSurfaceDesc, checkerboard_cell_parity,
     emit_checkerboard, emit_gradient_surface,
@@ -200,6 +199,7 @@ pub use title_bar::{
     WindowCaptionButtonsOutput, WindowCaptionFrameHitContract, WindowCaptionKind,
     emit_window_caption_buttons,
 };
+pub use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource, IconVariant};
 pub use vertical_tab_strip::{
     VERTICAL_COLOR_GROUP_BAR_WIDTH, VERTICAL_COLOR_GROUP_HEADER_HEIGHT,
     VERTICAL_PINNED_TILE_COMPACT_SIZE, VERTICAL_PINNED_TILE_GAP, VERTICAL_PINNED_TILE_SIZE,

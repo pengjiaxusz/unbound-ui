@@ -23,8 +23,8 @@ use unbound_widgets::slot_fixture::{
     emit_canonical_title_bar_fixture,
 };
 use unbound_widgets::{
-    ControlState, NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem,
-    NavigationViewPaneDisplayMode, NavigationViewState, FluentIcon, TextCtx, emit_navigation_view,
+    ControlState, FluentIcon, NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem,
+    NavigationViewPaneDisplayMode, NavigationViewState, TextCtx, emit_navigation_view,
 };
 
 /// 构造供纯代码级测试使用的测量上下文。

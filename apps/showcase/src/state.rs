@@ -17,6 +17,7 @@ use unbound_backdrop::{
     resolve_combination, selectable,
 };
 use unbound_canvas::{TransactionKind, UndoStack};
+use unbound_icons::FluentIcon;
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{
     DEFAULT_CUSTOM_MENU_TIMEOUT_MS, TrayId, TrayMenuPresentationPolicy, TrayStatus,
@@ -24,11 +25,9 @@ use unbound_platform::{
 use unbound_widgets::curve_editor::CurveEditorState;
 use unbound_widgets::progress::ProgressState;
 use unbound_widgets::text_input::TextEditState;
-use unbound_icons::FluentIcon;
 use unbound_widgets::{
     CalendarSelectionMode, CalendarState, ControlCategory, ControlClass, ControlOrigin,
-    ControlRoadmap, DatePickerDesc, NaiveDate, SearchBoxState, SearchItem,
-    WidgetCatalogId,
+    ControlRoadmap, DatePickerDesc, NaiveDate, SearchBoxState, SearchItem, WidgetCatalogId,
 };
 use unbound_world::virtualize::{VirtualList, WindowUpdate};
 

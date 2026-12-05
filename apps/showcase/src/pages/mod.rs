@@ -247,9 +247,7 @@ pub const fn category_shell_icon(
         unbound_widgets::ControlCategory::StatusMediaAndScrolling => {
             unbound_icons::FluentIcon::Chart
         }
-        unbound_widgets::ControlCategory::CanvasGraphAndDevTools => {
-            unbound_icons::FluentIcon::Snap
-        }
+        unbound_widgets::ControlCategory::CanvasGraphAndDevTools => unbound_icons::FluentIcon::Snap,
     }
 }
 

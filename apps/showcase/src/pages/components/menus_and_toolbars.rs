@@ -1,6 +1,7 @@
 //! `menus_and_toolbars` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CommandRegistry, KeyDisplayDialect, KeymapOverrides};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -25,7 +26,6 @@ use unbound_widgets::menubar::{
     MENUBAR_HEIGHT, MenuBarDesc, MenuBarItem, MenuBarState, MenuBarTokens, emit_menubar,
     emit_menubar_item,
 };
-use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_widgets::shortcut_bar::{
     ShortcutBarDesc, ShortcutBarState, ShortcutEntry, emit_shortcut_bar_with_state,
 };

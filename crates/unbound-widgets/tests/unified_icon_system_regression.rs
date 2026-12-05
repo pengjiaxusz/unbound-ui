@@ -24,17 +24,13 @@ use unbound_widgets::address_bar::{
 };
 use unbound_widgets::animated_icon::{AnimatedIconDesc, emit_animated_icon};
 use unbound_widgets::bitmap_icon::{BitmapIconDesc, emit_bitmap_icon};
-use unbound_widgets::font_icon::{
-    FontIconDesc, emit_font_icon, emit_font_icon_with_shaper,
-};
+use unbound_widgets::font_icon::{FontIconDesc, emit_font_icon, emit_font_icon_with_shaper};
 use unbound_widgets::image_icon::{ImageIconDesc, emit_image_icon};
 use unbound_widgets::path_icon::{PathIconDesc, emit_path_icon};
 use unbound_widgets::symbol_icon::{
     SymbolIconDesc, emit_symbol_icon, emit_symbol_icon_with_shaper,
 };
-use unbound_widgets::{
-    ControlState, IconDrawCommand, IconEmitContext, OverlaySurface,
-};
+use unbound_widgets::{ControlState, IconDrawCommand, IconEmitContext, OverlaySurface};
 
 fn prim_rect(prim: &GpuPrimitiveInstance) -> Rect {
     Rect::new(
@@ -342,9 +338,8 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
     atlas.begin_frame(1);
 
     // 1. PathIconDesc::from_source -> 消耗自定义路径并产出 R8 PrimType::Glyph。
-    let custom_path =
-        PathIconSource::new("M4 4L20 4L20 20L4 20Z", Rect::new(0.0, 0.0, 24.0, 24.0))
-            .with_stroke(2.0);
+    let custom_path = PathIconSource::new("M4 4L20 4L20 20L4 20Z", Rect::new(0.0, 0.0, 24.0, 24.0))
+        .with_stroke(2.0);
     let path_desc = PathIconDesc::from_source(rect, custom_path.clone());
     let mut path_out = emit_path_icon(1, &path_desc, ControlState::default());
     assert_eq!(path_out.icons.len(), 1);
@@ -491,12 +486,10 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
 
     // 5. SymbolIconDesc：有 shaper 时走符号字形，无 shaper 时确定性回退至内置 FluentIcon R8 光栅。
     let sym_desc = SymbolIconDesc::from_source(rect, SymbolIconSource::new(Symbol::Settings));
-    let sym_shaped = emit_symbol_icon_with_shaper(
-        6,
-        &sym_desc,
-        ControlState::default(),
-        |_, origin, sz| vec![sample_shaper_quad(origin, sz)],
-    );
+    let sym_shaped =
+        emit_symbol_icon_with_shaper(6, &sym_desc, ControlState::default(), |_, origin, sz| {
+            vec![sample_shaper_quad(origin, sz)]
+        });
     assert!(
         sym_shaped.icons.is_empty(),
         "SymbolIcon with active shaper should emit symbol glyph directly without fallback command"
@@ -524,12 +517,10 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
         rect,
         FontIconSource::system("\u{E71D}").with_fallback(FluentIcon::AllApps),
     );
-    let font_shaped = emit_font_icon_with_shaper(
-        8,
-        &font_desc,
-        ControlState::default(),
-        |_, origin, sz| vec![sample_shaper_quad(origin, sz)],
-    );
+    let font_shaped =
+        emit_font_icon_with_shaper(8, &font_desc, ControlState::default(), |_, origin, sz| {
+            vec![sample_shaper_quad(origin, sz)]
+        });
     assert!(font_shaped.icons.is_empty());
     assert!(
         font_shaped
@@ -600,9 +591,9 @@ fn overlay_deferred_icons_preserve_clip_index_and_z_order_on_resolve() {
 
     // 2. Menu 浮层：显式绑定局部裁剪节点 `clip_idx`，验证 `resolve_overlay` 严格保留裁剪索引与 Z 序。
     let mut menu_overlay = OverlaySurface::menu(300, Rect::new(40.0, 60.0, 220.0, 140.0));
-    menu_overlay.clips.push(GpuClipNode::from_aabb([
-        44.0, 64.0, 256.0, 196.0,
-    ]));
+    menu_overlay
+        .clips
+        .push(GpuClipNode::from_aabb([44.0, 64.0, 256.0, 196.0]));
     let menu_clip_idx = 0_u32;
     menu_overlay.icons.push(
         IconDrawCommand::centered(

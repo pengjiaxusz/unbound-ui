@@ -96,7 +96,10 @@ fn command_bar_falls_back_to_save_folder_open_ellipsis_when_symbol_font_disabled
         // Save + FolderOpen + Ellipsis 三枚延迟矢量图标指令，外加 1 枚竖向分隔线图元。
         assert_eq!(normal.output.icons.len(), 3);
         assert_eq!(disabled.output.icons.len(), 3);
-        assert_eq!(normal.output.icons[0].source, IconSource::fluent(FluentIcon::Save));
+        assert_eq!(
+            normal.output.icons[0].source,
+            IconSource::fluent(FluentIcon::Save)
+        );
         assert_eq!(
             normal.output.icons[1].source,
             IconSource::fluent(FluentIcon::FolderOpen)

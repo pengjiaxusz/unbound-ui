@@ -1144,7 +1144,10 @@ mod tests {
             .with_rect(Rect::new(0.0, 0.0, 280.0, 84.0));
         let mut out = emit_feature_card(7, &desc, ControlState::default(), &[], &[]);
         assert_eq!(out.icons.len(), 2);
-        assert_eq!(out.icons[0].source, IconSource::fluent(FluentIcon::Sparkles));
+        assert_eq!(
+            out.icons[0].source,
+            IconSource::fluent(FluentIcon::Sparkles)
+        );
         assert_eq!(
             out.icons[1].source,
             IconSource::fluent(FluentIcon::ArrowRight)

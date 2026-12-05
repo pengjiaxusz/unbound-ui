@@ -1,6 +1,7 @@
 //! `basic_input` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use unbound_icons::FluentIcon;
 use unbound_input::KeyDisplayDialect;
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -57,7 +58,6 @@ use unbound_widgets::toggle_split_button::{
     ToggleSplitButtonDesc, ToggleSplitButtonState, emit_toggle_split_button,
 };
 use unbound_widgets::token_view::{TokenViewDesc, emit_token_view_with_shaper};
-use unbound_icons::FluentIcon;
 use unbound_widgets::{PointerPhase, WidgetCatalogId, WidgetIcon, WidgetOutput};
 
 use crate::canvas::{AlignX, AlignY};

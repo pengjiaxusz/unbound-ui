@@ -15,6 +15,7 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::{
     BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
     CommandId, CommandRegistry, CursorKind, HitRegion, InputChord, KeymapOverrides, PORTAL_LAYER,
     builtin_commands,
@@ -24,7 +25,6 @@ use unbound_text::search::{
     SearchConfig, SearchField, SearchMatcher, SearchOutcome, build_highlight_spans,
 };
 use unbound_text::{TextSpan, TextStyle};
-use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_theme::Token;
 use unbound_workspace::{ClosedEntry, ClosedTabHistory};
 

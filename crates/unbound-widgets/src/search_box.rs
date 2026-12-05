@@ -12,12 +12,12 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::{
     SearchCache, SearchConfig, SearchField, SearchMatcher, SearchOutcome, build_highlight_spans,
 };
-use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_text::{GlyphQuad, TextSpan, TextStyle};
 use unbound_theme::Token;
 
@@ -1703,13 +1703,13 @@ pub fn emit_search_box(
         let primitives = vec![
             surface(desc.rect, SEARCH_BOX_RADIUS, fill, desc.z),
             focus_ring(
-            desc.rect.inflate(1.0),
-            SEARCH_BOX_RADIUS + 1.0,
-            Token::FOCUS_RING,
-            2.0,
-            desc.z.saturating_add(2),
-            control.focused,
-        ),
+                desc.rect.inflate(1.0),
+                SEARCH_BOX_RADIUS + 1.0,
+                Token::FOCUS_RING,
+                2.0,
+                desc.z.saturating_add(2),
+                control.focused,
+            ),
         ];
         let icons = vec![IconDrawCommand::centered(
             IconSource::fluent(FluentIcon::Search),

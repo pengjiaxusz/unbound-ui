@@ -10,6 +10,7 @@
 use accesskit::Role;
 use unbound_a11y::SemanticIntent;
 use unbound_abi::{Dim, Edges, Justify, NodeFlags, RawNodeDesc};
+use unbound_icons::FluentIcon;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::divider::DividerDesc;
 use unbound_widgets::kbd::{KbdSize, KbdVariant};
@@ -19,10 +20,9 @@ use unbound_widgets::menu::{
 };
 use unbound_widgets::overlay::{PlacedPopup, Placement, place_anchored_popup};
 use unbound_widgets::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
-use unbound_icons::FluentIcon;
 use unbound_widgets::{
-    ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ControlState, ShellIconDesc,
-    TextCtx, UiWidget, WidgetOutput,
+    ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ControlState, ShellIconDesc, TextCtx,
+    UiWidget, WidgetOutput,
 };
 
 use crate::{KeyDiscriminator, NodeId, ViewBuilder, mix_key};

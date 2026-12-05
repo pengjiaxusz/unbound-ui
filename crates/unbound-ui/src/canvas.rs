@@ -440,12 +440,14 @@ mod tests {
             );
 
             let mut output = WidgetOutput::default();
-            output.icons.push(unbound_widgets::IconDrawCommand::centered(
-                IconSource::fluent(unbound_icons::FluentIcon::Search),
-                Rect::new(32.0, 8.0, 24.0, 24.0),
-                16.0,
-                IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(1),
-            ));
+            output
+                .icons
+                .push(unbound_widgets::IconDrawCommand::centered(
+                    IconSource::fluent(unbound_icons::FluentIcon::Search),
+                    Rect::new(32.0, 8.0, 24.0, 24.0),
+                    16.0,
+                    IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(1),
+                ));
             canvas.widget(output);
 
             assert_eq!(canvas.primitives.len(), 2);

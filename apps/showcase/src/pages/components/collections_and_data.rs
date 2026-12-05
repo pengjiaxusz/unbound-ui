@@ -1,6 +1,7 @@
 //! `collections_and_data` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use unbound_icons::FluentIcon;
 use unbound_input::HitRegion;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -44,7 +45,6 @@ use unbound_widgets::primitive::glyphs as push_glyphs;
 use unbound_widgets::semantic_zoom::{
     SemanticZoomDesc, SemanticZoomView, emit_semantic_zoom_with_shaper,
 };
-use unbound_icons::FluentIcon;
 use unbound_widgets::staggered_layout::{
     StaggeredLayoutDesc, StaggeredLayoutItem, emit_staggered_layout_with_shaper,
 };

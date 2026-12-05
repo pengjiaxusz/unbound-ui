@@ -23,7 +23,7 @@ use unbound_widgets::tag_input::{
     TAG_CLOSE, TAG_CLOSE_RIGHT_INSET, TagInputDesc, TagInputState, layout_tags,
 };
 use unbound_widgets::{
-    ControlState, OverlaySurface, FluentIcon, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    ControlState, FluentIcon, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
 };
 
 #[test]

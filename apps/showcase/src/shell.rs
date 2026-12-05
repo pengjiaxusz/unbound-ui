@@ -9,6 +9,7 @@ use accesskit::Role;
 use unbound_anim::CubicBezier;
 use unbound_backdrop::{BackdropCombination, BackdropPlan, BackdropSource, MaterialKind};
 use unbound_headless::{Frame, FrameBuilder, NodeKind};
+use unbound_icons::FluentIcon;
 use unbound_input::{CursorKind, PointerButton};
 use unbound_layout::LayoutStats;
 use unbound_math::{Rect, Vec2};
@@ -27,7 +28,6 @@ use unbound_widgets::overlay::{Placement, place_anchored_popup};
 use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
 use unbound_widgets::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use unbound_widgets::scroll::{ScrollbarAxis, scrollbar_thumb_node, scrollbar_track_node};
-use unbound_icons::FluentIcon;
 use unbound_widgets::{
     CompletionMode, ControlState, OverlaySurface, ResolvedSearchItem, SEARCH_BOX_POPUP_PADDING,
     SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,

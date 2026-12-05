@@ -1,6 +1,7 @@
 //! `layout_and_containers` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use unbound_icons::FluentIcon;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::accordion::{
@@ -63,7 +64,6 @@ use unbound_widgets::settings_expander::{
     SETTINGS_EXPANDER_ITEM_HEIGHT, SettingsExpanderDesc, SettingsExpanderItem,
     shape_and_emit_settings_expander,
 };
-use unbound_icons::FluentIcon;
 use unbound_widgets::split_pane::{
     SplitGripStyle, SplitPaneDesc, SplitPaneState, SplitPaneTokens, emit_split_pane,
     emit_split_pane_panes,

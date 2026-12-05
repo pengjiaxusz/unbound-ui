@@ -151,28 +151,17 @@ impl<'a> IconEmitContext<'a> {
         match source {
             IconSource::Fluent { icon, variant } => {
                 emit_fluent_icon(
-                    *icon,
-                    *variant,
-                    target,
-                    options,
-                    self.scale,
-                    self.atlas,
-                    primitives,
-                    payloads,
+                    *icon, *variant, target, options, self.scale, self.atlas, primitives, payloads,
                 );
             }
             IconSource::Svg(svg) => {
-                emit_svg_icon(svg, target, options, self.scale, self.atlas, primitives, payloads);
+                emit_svg_icon(
+                    svg, target, options, self.scale, self.atlas, primitives, payloads,
+                );
             }
             IconSource::Path(path) => {
                 emit_path_icon_source(
-                    path,
-                    target,
-                    options,
-                    self.scale,
-                    self.atlas,
-                    primitives,
-                    payloads,
+                    path, target, options, self.scale, self.atlas, primitives, payloads,
                 );
             }
             IconSource::Symbol(sym) => {
@@ -201,24 +190,12 @@ impl<'a> IconEmitContext<'a> {
             }
             IconSource::Bitmap(bmp) => {
                 emit_bitmap_icon_source(
-                    bmp,
-                    target,
-                    options,
-                    self.scale,
-                    self.atlas,
-                    primitives,
-                    payloads,
+                    bmp, target, options, self.scale, self.atlas, primitives, payloads,
                 );
             }
             IconSource::Image(img) => {
                 emit_image_icon_source(
-                    img,
-                    target,
-                    options,
-                    self.scale,
-                    self.atlas,
-                    primitives,
-                    payloads,
+                    img, target, options, self.scale, self.atlas, primitives, payloads,
                 );
             }
             IconSource::Layered(layered) => {
@@ -298,12 +275,7 @@ impl<'a> IconEmitContext<'a> {
 /// 原点按 `(origin * scale).round() / scale` 吸附到物理像素边界，宽高严格等于
 /// `phys_w / scale` 与 `phys_h / scale`，彻底消除 125% / 150% DPI 下的亚像素重采样模糊。
 #[must_use]
-pub fn snap_icon_rect_to_physical_pixels(
-    rect: Rect,
-    phys_w: u32,
-    phys_h: u32,
-    scale: f32,
-) -> Rect {
+pub fn snap_icon_rect_to_physical_pixels(rect: Rect, phys_w: u32, phys_h: u32, scale: f32) -> Rect {
     let s = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
@@ -1415,21 +1387,27 @@ mod tests {
     #[test]
     fn snap_icon_rect_aligns_origin_and_size_to_physical_pixels() {
         let rect = Rect::new(10.3, 20.7, 16.0, 16.0);
-        let snapped_125 = crate::icon_renderer::snap_icon_rect_to_physical_pixels(rect, 20, 20, 1.25);
-        assert!(((snapped_125.origin.x * 1.25) - (snapped_125.origin.x * 1.25).round()).abs() < 1e-4);
-        assert!(((snapped_125.origin.y * 1.25) - (snapped_125.origin.y * 1.25).round()).abs() < 1e-4);
+        let snapped_125 =
+            crate::icon_renderer::snap_icon_rect_to_physical_pixels(rect, 20, 20, 1.25);
+        assert!(
+            ((snapped_125.origin.x * 1.25) - (snapped_125.origin.x * 1.25).round()).abs() < 1e-4
+        );
+        assert!(
+            ((snapped_125.origin.y * 1.25) - (snapped_125.origin.y * 1.25).round()).abs() < 1e-4
+        );
         assert!((snapped_125.width() * 1.25 - 20.0).abs() < 1e-4);
         assert!((snapped_125.height() * 1.25 - 20.0).abs() < 1e-4);
 
-        let snapped_150 = crate::icon_renderer::snap_icon_rect_to_physical_pixels(rect, 24, 24, 1.5);
+        let snapped_150 =
+            crate::icon_renderer::snap_icon_rect_to_physical_pixels(rect, 24, 24, 1.5);
         assert!((snapped_150.width() * 1.5 - 24.0).abs() < 1e-4);
         assert!((snapped_150.height() * 1.5 - 24.0).abs() < 1e-4);
     }
 
     #[test]
     fn icon_emit_context_resolves_widget_output_and_overlays_preserving_clip_and_transform() {
-        use crate::{OverlaySurface, WidgetOutput};
         use crate::icon_renderer::{IconDrawCommand, IconEmitContext};
+        use crate::{OverlaySurface, WidgetOutput};
 
         let mut atlas = IconAtlas::new();
         atlas.begin_frame(1);

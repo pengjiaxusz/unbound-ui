@@ -15,6 +15,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_abi::{Align, Dim, DimUnit, Edges, Justify, NodeCursorIcon, NodeFlags, RawNodeDesc};
+use unbound_icons::FluentIcon;
 use unbound_input::FocusCause;
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextStyle;
@@ -28,7 +29,6 @@ use unbound_widgets::checkbox::{CheckState, CheckboxDesc};
 use unbound_widgets::modal::{MODAL_ACTION_GAP, MODAL_BORDER_WIDTH, MODAL_RADIUS, MODAL_SHADOW};
 use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
-use unbound_icons::FluentIcon;
 use unbound_widgets::shell::IconButtonDesc;
 use unbound_widgets::{
     AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
